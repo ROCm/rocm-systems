@@ -231,6 +231,15 @@ void *safe_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t of
   return map_memory_backing(addr, length, prot, flags, fd, offset);
 }
 
+// Caller holds the host mapping lock and has checked for live doorbell views.
+void copy_resident_pages_to_backing(void *va, size_t length, int backing_fd) {
+  void *temp = safe_mmap(nullptr, length, PROT_WRITE, MAP_SHARED, backing_fd, 0);
+  if (temp != MAP_FAILED) {
+    (void)copy_resident_host_pages(temp, va, length);
+    syscall(SYS_munmap, temp, length);
+  }
+}
+
 Sysfs::GpuInfo gpu_info_from_rpc(const RpcGpuInfo &src) {
   Sysfs::GpuInfo gpu{};
   gpu.gpu_id = src.gpu_id;
@@ -878,6 +887,29 @@ int RemoteDriver::send_ioctl(unsigned long request, void *arg,
                              const std::function<std::shared_ptr<LinuxKfd>()> &current_local_driver,
                              uint32_t *export_mapping_flags) {
   std::lock_guard<std::mutex> lock(rpc_mutex_);
+  if (request == AMDKFD_IOC_ALLOC_MEMORY_OF_GPU && current_local_driver && arg &&
+      !protocol_failed_.load(std::memory_order_acquire)) {
+    const auto &alloc = *static_cast<const kfd_ioctl_alloc_memory_of_gpu_args *>(arg);
+    if ((alloc.flags & KFD_IOC_ALLOC_MEM_FLAGS_USERPTR) && alloc.mmap_offset) {
+      if (auto local = current_local_driver()) {
+        // ALLOC changes daemon policy that FREE cannot restore. Admit the
+        // CPU replacement first and keep the local locks through promotion.
+        const std::array replaced{std::pair{uint64_t{alloc.mmap_offset}, uint64_t{alloc.size}}};
+        int result = -EPERM;
+        local->run_host_vma_replacement(replaced, [&] {
+          bool promoted = false;
+          result = send_ioctl_locked(request, arg, export_mapping_flags, &promoted);
+          return promoted;
+        });
+        return result;
+      }
+    }
+  }
+  return send_ioctl_locked(request, arg, export_mapping_flags);
+}
+
+int RemoteDriver::send_ioctl_locked(unsigned long request, void *arg,
+                                    uint32_t *export_mapping_flags, bool *promoted) {
   // The stream is misaligned past a rejected reply; every later header would be
   // parsed out of stale bytes. Fail closed instead of returning bogus results.
   // Tested under rpc_mutex_, not before it: a thread that read the flag first
@@ -1526,64 +1558,53 @@ int RemoteDriver::send_ioctl(unsigned long request, void *arg,
     auto *va = reinterpret_cast<void *>(va_addr);
     auto length = static_cast<size_t>(size);
 
-    constexpr size_t page_size = 4096;
-    size_t num_pages = (length + page_size - 1) / page_size;
-    std::vector<uint8_t> resident(num_pages);
-    auto mc_rc = syscall(SYS_mincore, va, length, resident.data());
-
-    auto *temp =
-        static_cast<uint8_t *>(safe_mmap(nullptr, length, PROT_WRITE, MAP_SHARED, backing_fd, 0));
-    if (temp != MAP_FAILED) {
-      if (mc_rc == 0) {
-        auto *src = static_cast<uint8_t *>(va);
-        for (size_t i = 0; i < num_pages; ++i) {
-          if (resident[i] & 1) {
-            size_t off = i * page_size;
-            size_t n = std::min(page_size, length - off);
-            std::memcpy(temp + off, src + off, n);
-          }
-        }
-      }
-      syscall(SYS_munmap, temp, length);
-    }
-
     void *mapped = MAP_FAILED;
-    const std::array replaced{std::pair{va_addr, size}};
-    const auto bare_mapping_change = [&] {
+    {
       auto host_lock = host_mapping_lock().lock_exclusive();
+      copy_resident_pages_to_backing(va, length, backing_fd);
       mapped = safe_mmap(va, length, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, backing_fd, 0);
-      return mapped != MAP_FAILED;
-    };
-    if (auto local = current_local_driver ? current_local_driver() : nullptr) {
-      local->run_host_vma_replacement(replaced, bare_mapping_change);
-    } else {
-      (void)bare_mapping_change();
+      if (mapped == MAP_FAILED) {
+        return -errno;
+      }
     }
-    if (mapped != MAP_FAILED) {
-      (void)send_host_vma_replaced_locked(va_addr, size, handle);
+    if (promoted) {
+      *promoted = true;
     }
-    if (mapped != MAP_FAILED) {
-      syscall(SYS_madvise, mapped, length, MADV_POPULATE_WRITE);
-    }
+    (void)send_host_vma_replaced_locked(va_addr, size, handle);
+    syscall(SYS_madvise, mapped, length, MADV_POPULATE_WRITE);
+    return 0;
   };
 
   // Store backing descriptor received from ALLOC_MEMORY for use in the subsequent mmap().
   // Also register the address range for anonymous MAP_FIXED interception.
   if (request == AMDKFD_IOC_ALLOC_MEMORY_OF_GPU && resp->result == 0) {
     auto *alloc_args = static_cast<kfd_ioctl_alloc_memory_of_gpu_args *>(arg);
+    if (num_fds > 0 && received_fds[0] >= 0) {
+      if (alloc_args->flags & KFD_IOC_ALLOC_MEM_FLAGS_USERPTR) {
+        const int rc = promote_userptr(alloc_args->handle, userptr_cpu_address, alloc_args->size,
+                                       received_fds[0]);
+        if (rc != 0) {
+          // The daemon already allocated the BO. Undo that allocation before
+          // publishing any client state or returning a disconnected snapshot.
+          syscall(SYS_close, received_fds[0]);
+          kfd_ioctl_free_memory_of_gpu_args undo{};
+          undo.handle = alloc_args->handle;
+          alloc_args->handle = 0;
+          alloc_args->mmap_offset = userptr_cpu_address;
+          if (send_ioctl_locked(AMDKFD_IOC_FREE_MEMORY_OF_GPU, &undo, nullptr) != 0) {
+            return poison_stream();
+          }
+          return rc;
+        }
+      }
+      register_allocation(alloc_args->handle, alloc_args->va_addr, alloc_args->size,
+                          received_fds[0]);
+    }
     // A later FREE may leave a host-backed tombstone. USERPTR's CPU VMA can
     // differ from the GPU VA returned by the daemon.
     remember_host_svm_range_locked(alloc_args->va_addr, alloc_args->size);
     if (alloc_args->flags & KFD_IOC_ALLOC_MEM_FLAGS_USERPTR) {
       remember_host_svm_range_locked(userptr_cpu_address, alloc_args->size);
-    }
-    if (num_fds > 0 && received_fds[0] >= 0) {
-      register_allocation(alloc_args->handle, alloc_args->va_addr, alloc_args->size,
-                          received_fds[0]);
-
-      if (alloc_args->flags & KFD_IOC_ALLOC_MEM_FLAGS_USERPTR) {
-        promote_userptr(alloc_args->handle, userptr_cpu_address, alloc_args->size, received_fds[0]);
-      }
     }
   }
 
@@ -1669,6 +1690,12 @@ void *RemoteDriver::mmap(void *addr, size_t length, int prot, int flags, off_t o
     void *mapped = MAP_FAILED;
     const auto bare_mapping_change = [&] {
       auto host_lock = host_mapping_lock().lock_exclusive();
+      // Preserve committed pages before replacing an anonymous reservation.
+      // A refused fixed mapping must not change permissions or existing BO aliases.
+      if ((flags & MAP_FIXED) && addr && mapping_fd >= 0 &&
+          syscall(SYS_mprotect, addr, length, PROT_READ | PROT_WRITE) == 0) {
+        copy_resident_pages_to_backing(addr, length, mapping_fd);
+      }
       mapped = safe_mmap(addr, length, PROT_READ | PROT_WRITE, mapping_flags, mapping_fd, 0);
       return mapped != MAP_FAILED;
     };
@@ -1702,34 +1729,6 @@ void *RemoteDriver::mmap(void *addr, size_t length, int prot, int flags, off_t o
   if (mapping_backing >= 0) {
     if (check_memory_backing_size(mapping_backing, length) != 0) {
       return MAP_FAILED;
-    }
-
-    // Pre-copy committed pages (code objects) from the existing anonymous
-    // reservation into the backing descriptor before MAP_FIXED replaces them. Uses a temp
-    // mapping outside the GPUVM range for the copy target.
-    if ((flags & MAP_FIXED) && addr != nullptr) {
-      auto prot_rc = syscall(SYS_mprotect, addr, length, PROT_READ | PROT_WRITE);
-      if (prot_rc == 0) {
-        constexpr size_t page_size = 4096;
-        size_t num_pages = (length + page_size - 1) / page_size;
-        std::vector<uint8_t> page_resident(num_pages);
-        auto mc_rc = syscall(SYS_mincore, addr, length, page_resident.data());
-        auto *temp = static_cast<uint8_t *>(
-            safe_mmap(nullptr, length, PROT_WRITE, MAP_SHARED, mapping_backing, 0));
-        if (temp != MAP_FAILED) {
-          if (mc_rc == 0) {
-            auto *src = static_cast<uint8_t *>(addr);
-            for (size_t i = 0; i < num_pages; ++i) {
-              if (page_resident[i] & 1) {
-                size_t off = i * page_size;
-                size_t n = std::min(page_size, length - off);
-                std::memcpy(temp + off, src + off, n);
-              }
-            }
-          }
-          syscall(SYS_munmap, temp, length);
-        }
-      }
     }
 
     // Map the per-allocation backing through its adapter, then use
@@ -1805,12 +1804,11 @@ int RemoteDriver::munmap(void *addr, size_t length,
   }
 
   if (resp.result == 0) {
-    int host_result = -1;
-    int host_errno = 0;
+    // A local doorbell guard can refuse the unmap without invoking the callback.
+    int host_result = -EPERM;
     const auto bare_mapping_change = [&] {
       auto host_lock = host_mapping_lock().lock_exclusive();
-      host_result = static_cast<int>(syscall(SYS_munmap, addr, length));
-      host_errno = errno;
+      host_result = syscall(SYS_munmap, addr, length) == 0 ? 0 : -errno;
       return host_result == 0;
     };
     const std::array replaced{
@@ -1821,7 +1819,7 @@ int RemoteDriver::munmap(void *addr, size_t length,
       (void)bare_mapping_change();
     }
     if (host_result != 0) {
-      return -host_errno;
+      return host_result;
     }
     (void)send_host_vma_replaced_locked(replaced[0].first, replaced[0].second);
   }

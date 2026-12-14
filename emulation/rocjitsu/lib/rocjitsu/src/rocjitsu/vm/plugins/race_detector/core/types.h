@@ -3,13 +3,11 @@
 
 #pragma once
 
-#include "rocjitsu/isa/instruction_snapshot.h"
 #include "rocjitsu/vm/plugins/race_detector/core/common_register.h"
 #include "rocjitsu/vm/plugins/race_detector/core/dim3d.h"
 #include <algorithm>
 #include <compare>
 #include <cstdint>
-#include <optional>
 #include <utility>
 #include <vector>
 
@@ -99,25 +97,21 @@ enum class EventStatus {
 /// Describes a detected race condition. Used by the race detection layer
 /// to report violations without depending on any exception type.
 struct RaceViolation {
-  enum class Space { VGPR, SGPR, TTMP, LDS, EXEC };
-  Space space;
-  int index;    ///< Register index (VGPR/SGPR) or byte address (LDS).
+  int index;    ///< Conflicting LDS byte address.
   int wave;     ///< Wave that triggered the violation.
   int lane;     ///< Lane within the wave, or -1 for no lane (scalar or tensor DMA).
   bool isWrite; ///< True if the violating access was a write.
   Dim3d workgroupId;
   EventId conflictingEvent; ///< Exact pending memory event that caused the violation.
 
-  // Wave-local source locks own their instruction outside the event registry.
-  std::optional<InstructionSnapshot> sourceInstruction;
   bool conflictsWithSrc2Read = false; ///< The conflicting bytes are the LDS source operand.
   /// The conflicting bytes are the barrier cell a tensor transfer arrives at.
   bool conflictsWithBarrierArrive = false;
 
-  RaceViolation(Space space, int index, int wave, int lane, bool isWrite, Dim3d workgroupId,
+  RaceViolation(int index, int wave, int lane, bool isWrite, Dim3d workgroupId,
                 EventId conflictingEvent)
-      : space(space), index(index), wave(wave), lane(lane), isWrite(isWrite),
-        workgroupId(workgroupId), conflictingEvent(conflictingEvent) {}
+      : index(index), wave(wave), lane(lane), isWrite(isWrite), workgroupId(workgroupId),
+        conflictingEvent(conflictingEvent) {}
 };
 
 struct WaitCounterUpdate {

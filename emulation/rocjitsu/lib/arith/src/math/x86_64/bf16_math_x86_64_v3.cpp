@@ -78,9 +78,7 @@ int bf16_math_x86_64_v3(Bf16MathCore core, uint64_t flags, uint32_t exec_mask, u
   }
   const uint32_t *sources[] = {input};
   uint32_t *destinations[] = {output};
-  const auto semantics = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY
-                             ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT
-                             : RJ_ARITH_SEMANTICS_LOOSE;
+  const auto semantics = RJ_ARITH_SEMANTICS_LOOSE;
   if (int error = core((flags & RJ_CPU_LEVEL_MASK) | semantics, exec_mask, 0, destinations, sources,
                        nullptr)) {
     return error;
@@ -115,5 +113,4 @@ template void bf16_math_loose_x86_64_v3<Bf16MathOp::Log>(uint32_t, uint32_t, uin
                                                          const uint32_t *);
 template void bf16_math_loose_x86_64_v3<Bf16MathOp::Tanh>(uint32_t, uint32_t, uint32_t *,
                                                           const uint32_t *);
-
 } // namespace rocjitsu::arith

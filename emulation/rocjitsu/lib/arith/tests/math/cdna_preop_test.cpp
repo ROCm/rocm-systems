@@ -78,7 +78,7 @@ template <int Lanes, bool Gfx1250, typename Call> void check(Call call) {
               constexpr Mask exec_mask = Mask(0xaaaaaaaaaaaaaaaaULL) | 1;
               uint32_t state = 0x55;
               const uint64_t flags =
-                  cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | fp | (uint64_t(rounding) << 24);
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | fp | (uint64_t(rounding) << 24);
               const uint64_t mode = uint64_t(omod) * RJ_ARITH_ALU_OMOD_2 | RJ_ARITH_ALU_ABS_A |
                                     RJ_ARITH_ALU_NEG_A |
                                     (destination == 3 ? RJ_ARITH_ALU_CLAMP : 0);
@@ -135,7 +135,8 @@ TEST(CdnaTrigPreop, SimdMatchesScalarWindows) {
       }
       for (int omod = 0; omod < 4; ++omod) {
         auto expected = input, actual = input;
-        const uint64_t flags = RJ_ARITH_SEMANTICS_COMPATIBILITY | (uint64_t(exponent % 4) << 24);
+        const uint64_t flags =
+            RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (uint64_t(exponent % 4) << 24);
         const uint64_t mode = uint64_t(omod) * RJ_ARITH_ALU_OMOD_2;
         ASSERT_EQ(rj_arith_v_trig_preop_f64_w32_gfx1250(flags, ~0U, mode, expected.v + 3,
                                                         expected.v, expected.v + 2, nullptr),

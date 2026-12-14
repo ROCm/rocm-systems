@@ -86,6 +86,7 @@ struct InputProgram {
   };
   std::vector<TerminalExit> terminal_exits;
   std::vector<NativeLdsAccess> accesses;
+  uint32_t address_groups_per_site = kAddressGroupsPerSite;
   SiteSelection site_selection{};
   WorkgroupSelection workgroup_selection{};
   CellSelection cell_selection{};

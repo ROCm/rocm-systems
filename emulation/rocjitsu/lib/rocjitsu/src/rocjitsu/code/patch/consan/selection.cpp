@@ -96,7 +96,7 @@ FailureOr<PreparationResult>
 prepare_image_best_effort(std::span<const uint8_t> original, const TargetProfile &target,
                           std::span<const std::string_view> entries, InputError &error,
                           FlatPolicy flat_policy, ScopeKind scope, SiteSelection site_selection,
-                          WorkgroupSelection workgroups, CellSelection cells) {
+                          WorkgroupSelection workgroups, CellSelection cells, uint32_t quota) {
   error = {};
   const InputLimits limits;
   if (entries.size() > kImageEntryLimit || original.size() > limits.image_bytes) {
@@ -132,6 +132,12 @@ prepare_image_best_effort(std::span<const uint8_t> original, const TargetProfile
              .message = "site, workgroup, and cell sampling apply only to the LDS profile"};
     return Result::failure();
   }
+  if (scope == ScopeKind::ExecutionTrace && quota != kAddressGroupsPerSite) {
+    error = {.code = InputErrorCode::ResourceLimit,
+             .text_offset = {},
+             .message = "address groups per site apply only to the LDS profile"};
+    return Result::failure();
+  }
   if (site_selection.stride == 0 || site_selection.offset >= site_selection.stride ||
       !workgroups.valid() || !cells.valid()) {
     error = {.code = InputErrorCode::ResourceLimit,
@@ -162,6 +168,12 @@ prepare_image_best_effort(std::span<const uint8_t> original, const TargetProfile
   if (inventory.failed()) {
     error = {
         .code = InputErrorCode::InvalidImage, .text_offset = {}, .message = diagnostic.message()};
+    return Result::failure();
+  }
+  if (!supported_address_quota(quota, inventory.value().wave_size)) {
+    error = {.code = InputErrorCode::ResourceLimit,
+             .text_offset = {},
+             .message = "address groups per site must be a power of two up to the wave size"};
     return Result::failure();
   }
   std::vector<std::string_view> automatic_entries;
@@ -232,8 +244,9 @@ prepare_image_best_effort(std::span<const uint8_t> original, const TargetProfile
     }
   }
   if (!selected.empty()) {
-    FailureOr<PreparedImageArtifact> artifact = prepare_image(
-        original, target, selected, error, flat_policy, scope, site_selection, workgroups, cells);
+    FailureOr<PreparedImageArtifact> artifact =
+        prepare_image(original, target, selected, error, flat_policy, scope, site_selection,
+                      workgroups, cells, quota);
     if (artifact.succeeded()) {
       result.artifact = std::move(artifact.value());
     } else {
@@ -252,7 +265,7 @@ prepare_image_best_effort(std::span<const uint8_t> original, const TargetProfile
         InputError candidate_error;
         FailureOr<PreparedImageArtifact> candidate =
             prepare_image(original, target, accepted, candidate_error, flat_policy, scope,
-                          site_selection, workgroups, cells);
+                          site_selection, workgroups, cells, quota);
         if (candidate.succeeded()) {
           result.artifact = std::move(candidate.value());
           continue;

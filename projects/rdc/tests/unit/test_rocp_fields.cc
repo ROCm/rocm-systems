@@ -122,6 +122,9 @@ std::shared_ptr<const GpuHandleTable> get_flat_gpu_table() {
   return table;
 }
 
+// The table above is made at each call, so the module's reset at init has nothing to drop.
+void reset_flat_gpu_table() {}
+
 CounterSampler::CounterSampler(rocprofiler_agent_id_t agent) : agent_(agent) {}
 
 CounterSampler::~CounterSampler() = default;
@@ -299,6 +302,30 @@ TEST_F(RocpFieldsTest, FlopsPercentsAreTheRatioToThePeak) {
   EXPECT_DOUBLE_EQ(reads[2].value, 0.25);
 }
 
+// A GPU that reports no SIMD per CU has no value for any FLOPS percent, as they are per SIMD,
+// and the other fields of the batch are still read.
+TEST_F(RocpFieldsTest, FlopsPercentsNeedSimdsPerCu) {
+  g_gpus[kMi300].simd_per_cu = 0;
+  g_gpus[kMi300].counters = {{"RDC_OPS_16_PER_SIMDCYCLE", 384.0},
+                             {"RDC_OPS_32_PER_SIMDCYCLE", 48.0},
+                             {"RDC_OPS_64_PER_SIMDCYCLE", 16.0},
+                             {"GRBM_GUI_ACTIVE", 3.0e8}};
+
+  const auto reads =
+      bulk(kMi300, {RDC_FI_PROF_EVAL_FLOPS_16_PERCENT, RDC_FI_PROF_EVAL_FLOPS_32_PERCENT,
+                    RDC_FI_PROF_EVAL_FLOPS_64_PERCENT, RDC_FI_PROF_ACTIVE_CYCLES});
+
+  for (size_t i = 0; i < 3; ++i) {
+    EXPECT_EQ(reads[i].field_status, RDC_ST_NOT_SUPPORTED) << i;
+  }
+  EXPECT_EQ(reads[3].field_status, RDC_ST_OK);
+  // The FLOPS counters are not sampled for values that would be thrown away; the other is.
+  EXPECT_FALSE(sampled("RDC_OPS_16_PER_SIMDCYCLE"));
+  EXPECT_FALSE(sampled("RDC_OPS_32_PER_SIMDCYCLE"));
+  EXPECT_FALSE(sampled("RDC_OPS_64_PER_SIMDCYCLE"));
+  EXPECT_TRUE(sampled("GRBM_GUI_ACTIVE"));
+}
+
 // SIMD_UTILIZATION makes the batch sample for 500 ms instead of 100 ms. The FLOPS percents are
 // per cycle, so the window must not change them; the rate fields are per millisecond of it.
 TEST_F(RocpFieldsTest, FlopsPercentsDoNotDependOnTheSampleWindow) {
@@ -463,14 +490,13 @@ TEST_F(RocpFieldsTest, OccElapsedWithItsInputsInTheBatch) {
   }
 }
 
-// rocp_lookup() reads each counter in its own sample, and must derive the same values. It looks
-// the GPU up before it starts the profiler, so a bulk read starts the profiler first.
+// rocp_lookup() reads each counter in its own sample, and must derive the same values, also as
+// the first read, which starts the profiler.
 TEST_F(RocpFieldsTest, SingleLookupDerivesTheSameValues) {
   g_gpus[kMi300].counters = {{"RDC_OPS_32_PER_SIMDCYCLE", 48.0},
                              {"MeanOccupancyPerActiveCU", 40.0},
                              {"GRBM_GUI_ACTIVE", 3.0e8},
                              {"GRBM_COUNT", 6.0e8}};
-  ASSERT_EQ(bulk(kMi300, RDC_FI_PROF_ACTIVE_CYCLES).field_status, RDC_ST_OK);
 
   const Read percent = single(kMi300, RDC_FI_PROF_EVAL_FLOPS_32_PERCENT);
   const Read occupancy = single(kMi300, RDC_FI_PROF_OCC_ELAPSED);

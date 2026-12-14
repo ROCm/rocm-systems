@@ -262,6 +262,12 @@ public:
                                  spans, begin, end, vmid_, original_request_mutex_, page_policies_);
   }
 
+  uint64_t read_mapping_generation(const PhysicalMemoryAccess *physical) const override {
+    // This binding uses the default, unconditional PT admission. A different
+    // physical transport may require an independent permit.
+    return physical == this && page_policies_ ? page_policies_->generation() : 0;
+  }
+
   const VmLocalGrants *local_grants() const override {
     return local_grants_.publication() ? &local_grants_ : nullptr;
   }
@@ -562,26 +568,26 @@ public:
     return address_space_->pte_mtype(address, vmid_);
   }
 
-  [[nodiscard]] VmMtypeSnapshot snapshot_mtype(uint64_t address) const override {
+  void snapshot_mtype(uint64_t address, VmMtypeSnapshot &slot) const override {
     // The binding retains its registration's request mutex. Acquiring it
     // directly still revalidates the VMID before exposing page-table state.
     auto guard = original_request_mutex_
                      ? address_space_->borrow_page_table_request(vmid_, *original_request_mutex_)
                      : address_space_->acquire_page_table_request(vmid_);
     if (!mutation_epoch_ || !guard.cacheable()) {
-      return {.mtype = guard.owns_lock() ? address_space_->pte_mtype(address, guard)
+      slot = {.mtype = guard.owns_lock() ? address_space_->pte_mtype(address, guard)
                                          : query_mtype(address)};
+      return;
     }
-    bool may_batch_private_uc = false, may_batch_private_ram = false;
-    const auto mtype =
-        address_space_->pte_mtype(address, guard, &may_batch_private_uc, &may_batch_private_ram);
-    return {.mtype = mtype,
-            .may_batch_private_uc = may_batch_private_uc,
-            .may_batch_private_ram = may_batch_private_ram,
-            .begin = address & ~(kLegacyPageSize - 1),
-            .size = kLegacyPageSize,
-            .mutation_epoch = mutation_epoch_,
-            .captured_epoch = mutation_epoch_->value.load(std::memory_order_relaxed)};
+    slot.mtype = address_space_->pte_mtype(address, guard, &slot, page_policies_.get());
+    slot.begin = address & ~(kLegacyPageSize - 1);
+    slot.size = kLegacyPageSize;
+    // Many CUs refill independent slots from the same page table. Keep an
+    // existing reference to its token without contending on the shared count.
+    if (slot.mutation_epoch != mutation_epoch_) {
+      slot.mutation_epoch = mutation_epoch_;
+    }
+    slot.captured_epoch = mutation_epoch_->value.load(std::memory_order_relaxed);
   }
 
   [[nodiscard]] VmTranslationResult probe_translation(uint64_t address, std::size_t size,

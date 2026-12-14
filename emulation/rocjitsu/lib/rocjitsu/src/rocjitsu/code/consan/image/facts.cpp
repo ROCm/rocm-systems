@@ -21,7 +21,7 @@ constexpr uint64_t kImageFixedBytes = 144;
 constexpr uint64_t kEntryFixedBytes = 128;
 constexpr uint64_t kNativeCodeRangeBytes = 24;
 constexpr uint64_t kNoProbesNeededProofBytes = 56;
-constexpr uint64_t kManifestFixedBytes = 64 + 248;
+constexpr uint64_t kManifestFixedBytes = 64 + 252;
 constexpr uint64_t kSiteBytes = 68;
 constexpr uint64_t kBarrierBytes = 60;
 constexpr uint64_t kBoundaryBytes = 36;
@@ -67,12 +67,14 @@ Digest selection_profile_digest(std::span<const EntryKey> selected_keys, ScopeKi
 
 Digest selection_profile_digest(std::span<const EntryKey> selected_keys, ScopeKind scope,
                                 const Digest &options, SiteSelection sites,
-                                WorkgroupSelection workgroups, CellSelection cells) {
+                                WorkgroupSelection workgroups, CellSelection cells,
+                                uint32_t address_groups_per_site) {
   util::Sha256 hash;
-  hash.update("consan-image-selection-v2");
-  std::array<uint8_t, 4> scope_bytes{};
-  wire::write_u32(scope_bytes, 0, static_cast<uint32_t>(scope));
-  hash.update(scope_bytes.data(), scope_bytes.size());
+  hash.update("consan-image-selection-v3");
+  std::array<uint8_t, 8> profile{};
+  wire::write_u32(profile, 0, static_cast<uint32_t>(scope));
+  wire::write_u32(profile, 4, address_groups_per_site);
+  hash.update(profile.data(), profile.size());
   hash.update(options.data(), options.size());
   std::array<uint8_t, 4> count{};
   wire::write_u32(count, 0, static_cast<uint32_t>(selected_keys.size()));
@@ -112,10 +114,11 @@ Digest image_selection_profile_digest(const ImageFacts &image) {
   }
   if (scope) {
     return selection_profile_digest(keys, *scope, selected->options, selected->site_selection,
-                                    selected->workgroup_selection, selected->cell_selection);
+                                    selected->workgroup_selection, selected->cell_selection,
+                                    selected->address_groups_per_site);
   }
   util::Sha256 hash;
-  hash.update("consan-image-mixed-lds-selection-v1");
+  hash.update("consan-image-mixed-lds-selection-v2");
   std::array<uint8_t, 4> count{};
   wire::write_u32(count, 0, static_cast<uint32_t>(keys.size()));
   hash.update(count.data(), count.size());
@@ -123,9 +126,10 @@ Digest image_selection_profile_digest(const ImageFacts &image) {
     if (!entry.selected) {
       continue;
     }
-    std::array<uint8_t, 12> identity{};
+    std::array<uint8_t, 16> identity{};
     wire::write_u64(identity, 0, entry.key);
     wire::write_u32(identity, 8, static_cast<uint32_t>(entry.selected->scope));
+    wire::write_u32(identity, 12, entry.selected->address_groups_per_site);
     hash.update(identity.data(), identity.size());
     hash.update(entry.selected->options.data(), entry.selected->options.size());
   }
@@ -156,7 +160,8 @@ ImageFacts single_entry_image_facts(const Manifest &manifest, uint32_t original_
                     .prepared = manifest.prepared,
                     .selection_profile = selection_profile_digest(
                         keys, manifest.scope, manifest.options, manifest.site_selection,
-                        manifest.workgroup_selection, manifest.cell_selection),
+                        manifest.workgroup_selection, manifest.cell_selection,
+                        manifest.address_groups_per_site),
                     .target = manifest.target,
                     .wave_size = manifest.wave_size,
                     .code_object_abi = manifest.code_object_abi,
@@ -370,7 +375,8 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
           (previous_manifest->options != manifest.options ||
            previous_manifest->site_selection != manifest.site_selection ||
            previous_manifest->workgroup_selection != manifest.workgroup_selection ||
-           previous_manifest->cell_selection != manifest.cell_selection)) {
+           previous_manifest->cell_selection != manifest.cell_selection ||
+           previous_manifest->address_groups_per_site != manifest.address_groups_per_site)) {
         same_options = false;
       }
       previous_manifest = &manifest;

@@ -392,6 +392,8 @@ def _gen_float(mnemonic, dst, src, *, gfx1250=False, gfx1150=False):
         '  amdgpu::RegisterAccess registers(wf);',
         f'  uint64_t flags = wf.cu().arithmetic_flags();',
     ]
+    if gfx1150:
+        lines.append('  if (!wf.dx10_clamp()) flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;')
     if gfx1150 and not comparison:
         lines.append('  if (wf.ieee_mode()) flags |= RJ_ARITH_FP_IEEE_MODE;')
     if mnemonic in (
@@ -433,8 +435,7 @@ def _gen_float(mnemonic, dst, src, *, gfx1250=False, gfx1150=False):
     lines += [f'  uint32_t result = {initial};', '  uint32_t causes = 0;']
     arguments = '&result, ' + ', '.join(f'input{i}' for i in range(len(src)))
     lines += _call(
-        api_name
-        + ('_GFX1250' if gfx1250 else '_GFX1150' if gfx1150 and not comparison else ''),
+        api_name + ('_GFX1250' if gfx1250 else '_GFX1150' if gfx1150 else ''),
         arguments + ', &causes',
         'flags',
     )
@@ -443,14 +444,9 @@ def _gen_float(mnemonic, dst, src, *, gfx1250=False, gfx1150=False):
         if comparison
         else f'  registers.write_scalar({dst[0]}, result);'
     )
-    if gfx1150:
-        lines += [
-            '  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {',
-            '    wf.set_trapsts(wf.trapsts() | causes);',
-            '    wf.raise_alu_causes(causes);',
-            '  }',
-        ]
-    elif not gfx1250:
+    if gfx1150 and not comparison:
+        lines.append('  if (wf.instruction_execution_failed()) return;')
+    if not gfx1250:
         lines += [
             '  wf.set_trapsts(wf.trapsts() | causes);',
             '  wf.raise_alu_causes(causes);',

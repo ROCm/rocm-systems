@@ -57,12 +57,12 @@ TEST(WmmaF16F16W64Gfx11, Arithmetic) {
   Registers input;
   for (int row = 0; row < 16; ++row) {
     for (int k = 0; k < 16; ++k) {
-      rocjitsu::arith::test::set_wmma_gfx11<16, 64>(input.v, row, k, a[row][k]);
+      rocjitsu::arith::test::set_wmma_gfx11_replicated<16, 64>(input.v, row, k, a[row][k]);
     }
   }
   for (int k = 0; k < 16; ++k) {
     for (int col = 0; col < 16; ++col) {
-      rocjitsu::arith::test::set_wmma_gfx11<16, 64>(input.v + 8, col, k, b[k][col]);
+      rocjitsu::arith::test::set_wmma_gfx11_replicated<16, 64>(input.v + 8, col, k, b[k][col]);
     }
   }
   // C/D layout: register and lane select a row/column; packed gfx12
@@ -150,5 +150,10 @@ TEST(WmmaF16F16W64Gfx11, Arithmetic) {
   rocjitsu::arith::test::expect_packed_wmma_capture<false, 64, true>(
       rj_arith_v_wmma_f16_16x16x16_f16_w64);
   rocjitsu::arith::test::expect_wmma_exact_simd<false, 64, true, true>(
+      rj_arith_v_wmma_f16_16x16x16_f16_w64);
+}
+
+TEST(WmmaF16F16W64Gfx11, GroupOperands) {
+  rocjitsu::arith::test::expect_gfx11_wmma_group_operands_float<false, 64, true>(
       rj_arith_v_wmma_f16_16x16x16_f16_w64);
 }

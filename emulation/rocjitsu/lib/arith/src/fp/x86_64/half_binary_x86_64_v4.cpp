@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 // AVX-512 ordinary and packed FP16 arithmetic with guest rounding and modifiers.
-// Compatibility retains the inherited intermediate rounding and NaN priority.
 
 #include "common/packed_alu.h"
 #include "common/x86_64/half_x86_64_v4.h"
@@ -13,7 +12,6 @@
 #include <stdint.h>
 
 namespace {
-
 // SIMD equivalent of half_rounds_below for a positive power-of-two FP32 limit.
 // An FP16 ULP below the boundary spans 0x2000 FP32 encodings; away rounding
 // includes that boundary, hence the +1 encoded in 0x1fff.
@@ -78,17 +76,15 @@ __m512 flush(__m512 value) {
   return _mm512_castsi512_ps(
       _mm512_mask_and_epi32(bits, tiny, bits, _mm512_set1_epi32(0x80000000U)));
 }
-
 } // namespace
 
 namespace rocjitsu::arith {
-
 // Evaluate ordinary/packed half arithmetic without scalar fallbacks for guest modes.
 // Requires validated controls and AVX-512; inactive and unselected storage is preserved.
 template <Binary Op, bool Packed>
 void half_binary_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
                            uint32_t *d, const uint32_t *a, const uint32_t *b, bool exact,
-                           bool preserve_input_snan, HalfOutputPolicy output) {
+                           bool preserve_input_snan) {
   const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
   const bool saturate = flags & RJ_ARITH_FP16_OVFL;
   const int d_shift = instruction_flags & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
@@ -128,24 +124,18 @@ void half_binary_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t instruct
       auto tiny = (omod || (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS))
                       ? rounds_below(value, 0x38800000, rounding)
                       : __mmask16(0);
-      if (output.rounded_tininess && (omod || (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS))) {
-        auto encoded = narrow(value, rounding, saturate);
-        tiny = _mm512_cmplt_epi32_mask(_mm512_and_si512(encoded, _mm512_set1_epi32(0x7fff)),
-                                       _mm512_set1_epi32(0x400));
-      }
+
       if (omod) {
-        if (exact && !Packed && !output.scale_before_rounding) {
+        if (exact && !Packed) {
           value = half_input(narrow(value, rounding, saturate), 0, 0);
         }
         auto bits = _mm512_castps_si512(value);
 
-        if (omod == 3 && !output.scale_before_rounding) {
+        if (omod == 3) {
           auto underflow = rounds_below(value, 0x39000000, rounding);
           bits = _mm512_mask_and_epi32(bits, underflow, bits, _mm512_set1_epi32(0x80000000U));
         }
-        if (!output.scale_before_rounding) {
-          bits = _mm512_mask_mov_epi32(bits, tiny, _mm512_setzero_si512());
-        }
+        bits = _mm512_mask_mov_epi32(bits, tiny, _mm512_setzero_si512());
         value = _mm512_mul_ps(_mm512_castsi512_ps(bits), _mm512_set1_ps(scales[omod]));
       }
       if (m & RJ_ARITH_ALU_CLAMP) {
@@ -179,17 +169,9 @@ void half_binary_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t instruct
       }
       if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
 
-        if (output.rounded_tininess) {
-          tiny = _mm512_cmplt_epi32_mask(_mm512_and_si512(encoded, _mm512_set1_epi32(0x7fff)),
-                                         _mm512_set1_epi32(0x400));
-        }
         encoded = _mm512_mask_and_epi32(encoded, tiny, encoded, _mm512_set1_epi32(0x8000));
       }
-      if (output.scale_before_rounding && omod) {
-        auto tiny_result = _mm512_cmplt_epi32_mask(
-            _mm512_and_si512(encoded, _mm512_set1_epi32(0x7fff)), _mm512_set1_epi32(0x400));
-        encoded = _mm512_mask_mov_epi32(encoded, tiny_result, _mm512_setzero_si512());
-      }
+
       result = _mm512_or_si512(
           result, _mm512_sll_epi32(encoded, _mm_cvtsi32_si128(Packed ? half * 16 : d_shift)));
     }
@@ -204,21 +186,20 @@ void half_binary_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t instruct
 
 template void half_binary_x86_64_v4<Binary::Add, false>(uint64_t, uint32_t, uint32_t, uint32_t *,
                                                         const uint32_t *, const uint32_t *, bool,
-                                                        bool, HalfOutputPolicy);
+                                                        bool);
 template void half_binary_x86_64_v4<Binary::Sub, false>(uint64_t, uint32_t, uint32_t, uint32_t *,
                                                         const uint32_t *, const uint32_t *, bool,
-                                                        bool, HalfOutputPolicy);
+                                                        bool);
 template void half_binary_x86_64_v4<Binary::Subrev, false>(uint64_t, uint32_t, uint32_t, uint32_t *,
                                                            const uint32_t *, const uint32_t *, bool,
-                                                           bool, HalfOutputPolicy);
+                                                           bool);
 template void half_binary_x86_64_v4<Binary::Mul, false>(uint64_t, uint32_t, uint32_t, uint32_t *,
                                                         const uint32_t *, const uint32_t *, bool,
-                                                        bool, HalfOutputPolicy);
+                                                        bool);
 template void half_binary_x86_64_v4<Binary::Add, true>(uint64_t, uint32_t, uint32_t, uint32_t *,
                                                        const uint32_t *, const uint32_t *, bool,
-                                                       bool, HalfOutputPolicy);
+                                                       bool);
 template void half_binary_x86_64_v4<Binary::Mul, true>(uint64_t, uint32_t, uint32_t, uint32_t *,
                                                        const uint32_t *, const uint32_t *, bool,
-                                                       bool, HalfOutputPolicy);
-
+                                                       bool);
 } // namespace rocjitsu::arith

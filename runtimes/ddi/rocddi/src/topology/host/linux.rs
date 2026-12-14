@@ -149,22 +149,22 @@ fn parse_cache_size(contents: &str) -> Option<u64> {
     value.checked_mul(multiplier)
 }
 
-fn discover_caches(root: &Path) -> HostCaches {
-    let (cpus, mut complete) = numeric_directories(root, "cpu");
+fn cpu_caches(cpu: u32, cpu_path: &Path) -> HostCaches {
+    let mut complete = true;
     let mut records = Vec::new();
-    for (cpu, cpu_path) in cpus {
-        let (indices, indices_complete) = numeric_directories(&cpu_path.join("cache"), "index");
-        complete &= indices_complete;
-        for (_, cache_path) in indices {
-            let shared_cpus = std::fs::read_to_string(cache_path.join("shared_cpu_list"))
-                .ok()
-                .and_then(|contents| parse_cpu_set(&contents));
-            let line_size_bytes = std::fs::read_to_string(cache_path.join("coherency_line_size"))
-                .ok()
-                .and_then(|value| value.trim().parse::<u32>().ok())
-                .filter(|size| *size != 0);
-            complete &= shared_cpus.is_some() && line_size_bytes.is_some();
-            let Some(kind) = std::fs::read_to_string(cache_path.join("type"))
+    let (indices, indices_complete) = numeric_directories(&cpu_path.join("cache"), "index");
+    complete &= indices_complete;
+    for (_, cache_path) in indices {
+        let shared_cpus = std::fs::read_to_string(cache_path.join("shared_cpu_list"))
+            .ok()
+            .and_then(|contents| parse_cpu_set(&contents));
+        let line_size_bytes = std::fs::read_to_string(cache_path.join("coherency_line_size"))
+            .ok()
+            .and_then(|value| value.trim().parse::<u32>().ok())
+            .filter(|size| *size != 0);
+        complete &= shared_cpus.is_some() && line_size_bytes.is_some();
+        let Some(kind) =
+            std::fs::read_to_string(cache_path.join("type"))
                 .ok()
                 .map(|kind| match kind.trim() {
                     "Data" => CpuCacheKind::Data,
@@ -172,35 +172,98 @@ fn discover_caches(root: &Path) -> HostCaches {
                     "Unified" => CpuCacheKind::Unified,
                     _ => CpuCacheKind::Other,
                 })
-            else {
-                complete = false;
-                continue;
-            };
-            let Some(level) = std::fs::read_to_string(cache_path.join("level"))
-                .ok()
-                .and_then(|value| value.trim().parse::<u32>().ok())
-            else {
-                complete = false;
-                continue;
-            };
-            let Some(size_bytes) = std::fs::read_to_string(cache_path.join("size"))
-                .ok()
-                .and_then(|value| parse_cache_size(&value))
-            else {
-                complete = false;
-                continue;
-            };
-            records.push(CpuCache {
-                cpu: CpuId::linux(cpu),
-                shared_cpus,
-                info: CacheInfo {
-                    associations: CacheAssociations::CPU,
-                    ..CacheInfo::new(level, size_bytes, line_size_bytes, kind)
-                },
-            });
-        }
+        else {
+            complete = false;
+            continue;
+        };
+        let Some(level) = std::fs::read_to_string(cache_path.join("level"))
+            .ok()
+            .and_then(|value| value.trim().parse::<u32>().ok())
+        else {
+            complete = false;
+            continue;
+        };
+        let Some(size_bytes) = std::fs::read_to_string(cache_path.join("size"))
+            .ok()
+            .and_then(|value| parse_cache_size(&value))
+        else {
+            complete = false;
+            continue;
+        };
+        records.push(CpuCache {
+            cpu: CpuId::linux(cpu),
+            shared_cpus,
+            info: CacheInfo {
+                associations: CacheAssociations::CPU,
+                ..CacheInfo::new(level, size_bytes, line_size_bytes, kind)
+            },
+        });
     }
     HostCaches { records, complete }
+}
+
+/// Track complete per-CPU observations separately. An offline sibling can
+/// lack a cache directory without invalidating any online NUMA node.
+struct CacheScan {
+    caches: HostCaches,
+    complete_cpus: Vec<CpuId>,
+}
+
+impl CacheScan {
+    fn covers(&self, cpus: &CpuSet) -> bool {
+        let requested: u64 = cpus
+            .ranges
+            .iter()
+            .map(|(first, last)| last - first + 1)
+            .sum();
+        self.complete_cpus
+            .iter()
+            .filter(|cpu| cpus.contains(**cpu))
+            .count() as u64
+            == requested
+    }
+}
+
+/// Preserve CPU order while reading independent sysfs directories. Use up
+/// to four readers on larger hosts. Missing workers fall back to serial reads.
+fn discover_caches(root: &Path) -> CacheScan {
+    let (cpus, mut complete) = numeric_directories(root, "cpu");
+    let mut results: Vec<_> = cpus.iter().map(|_| None).collect();
+    let chunk_size = cpus.len().div_ceil(4).max(16);
+    std::thread::scope(|scope| {
+        for (index, (group, output)) in cpus
+            .chunks(chunk_size)
+            .zip(results.chunks_mut(chunk_size))
+            .enumerate()
+            .rev()
+        {
+            let read = move || {
+                for ((cpu, path), slot) in group.iter().zip(output) {
+                    *slot = Some(cpu_caches(*cpu, path));
+                }
+            };
+            if index == 0 {
+                read();
+            } else {
+                let _ = std::thread::Builder::new().spawn_scoped(scope, read);
+            }
+        }
+    });
+    let mut records = Vec::new();
+    let mut complete_cpus = Vec::new();
+    for ((cpu, path), result) in cpus.iter().zip(results) {
+        let caches = result.unwrap_or_else(|| cpu_caches(*cpu, path));
+        if caches.complete {
+            complete_cpus.push(CpuId::linux(*cpu));
+        } else {
+            complete = false;
+        }
+        records.extend(caches.records);
+    }
+    CacheScan {
+        caches: HostCaches { records, complete },
+        complete_cpus,
+    }
 }
 
 fn graph_snapshot_from(
@@ -222,7 +285,7 @@ fn graph_snapshot_from(
     let online_cpus = std::fs::read_to_string(online)
         .ok()
         .and_then(|contents| parse_cpu_set(&contents));
-    let caches = discover_caches(cpu_root);
+    let scan = discover_caches(cpu_root);
     let (entries, mut domains_complete) = if node_root.exists() {
         numeric_directories(node_root, "node")
     } else {
@@ -233,13 +296,15 @@ fn graph_snapshot_from(
         let cpus = std::fs::read_to_string(path.join("cpulist"))
             .ok()
             .and_then(|contents| parse_node_cpu_set(&contents));
-        // The node CPU entries normally link to the same cache directories as
-        // cpu_root. Reuse a complete global scan instead of reading every
-        // cache file once more for each NUMA node. A partial scan or missing
-        // CPU list still gets the node-local best-effort scan.
-        let node_caches = if let Some(cpus) = cpus.as_ref().filter(|_| caches.complete) {
+        // Node CPU entries normally link to the same directories. Reuse
+        // global observations only when every requested CPU was covered.
+        let node_caches = if let Some(cpus) = cpus
+            .as_ref()
+            .filter(|set| scan.caches.complete || scan.covers(set))
+        {
             HostCaches {
-                records: caches
+                records: scan
+                    .caches
                     .records
                     .iter()
                     .filter(|cache| cpus.contains(cache.cpu))
@@ -248,7 +313,7 @@ fn graph_snapshot_from(
                 complete: true,
             }
         } else {
-            discover_caches(&path)
+            discover_caches(&path).caches
         };
         domains_complete &= cpus.is_some() && node_caches.complete;
         domains.push(HostDomain {
@@ -262,7 +327,7 @@ fn graph_snapshot_from(
         cpu,
         cpu_apic_ids,
         online_cpus,
-        caches,
+        caches: scan.caches,
         domains,
         domains_complete,
     }
@@ -503,9 +568,52 @@ mod tests {
         fixture.cache("cpu", 0, 0, "0-1\n", "Data\n", 1);
         fixture.cache("cpu", 0, 1, "0-1\n", "Data\n", 2);
         std::fs::remove_file(fixture.0.join("cpu/cpu0/cache/index1/size")).unwrap();
-        let caches = discover_caches(&fixture.0.join("cpu"));
+        let caches = discover_caches(&fixture.0.join("cpu")).caches;
         assert_eq!(caches.records.len(), 1);
         assert!(!caches.complete);
+    }
+
+    #[test]
+    fn cache_scan_distinguishes_unknown_types_from_unusable_records() {
+        let fixture = Fixture::new();
+        for index in 0..6 {
+            fixture.cache("cpu", 0, index, "0", "Vendor", 2);
+        }
+        let base = "cpu/cpu0/cache";
+        for (index, size) in ["512", "2 M", "1G", "3T", "18446744073709551615K"]
+            .iter()
+            .enumerate()
+        {
+            fixture.write(&format!("{base}/index{index}/size"), size);
+        }
+        std::fs::remove_file(fixture.0.join(base).join("index5/type")).unwrap();
+        fixture.cache("cpu", 0, 6, "0", "Data", 1);
+        fixture.write(&format!("{base}/index6/level"), "unknown");
+        let caches = discover_caches(&fixture.0.join("cpu")).caches;
+        assert!(!caches.complete);
+        assert_eq!(caches.records.len(), 3);
+        for (record, size) in caches.records.iter().zip([512, 2 << 20, 1 << 30]) {
+            assert_eq!(record.info.kind, CpuCacheKind::Other);
+            assert_eq!(record.info.size_bytes, size);
+        }
+    }
+
+    #[test]
+    fn missing_offline_cpu_does_not_force_a_second_scan_of_online_cpus() {
+        let fixture = Fixture::new();
+        for cpu in 0..33 {
+            fixture.cache("cpu", cpu, 0, &cpu.to_string(), "Data", 1);
+        }
+        fixture.write("cpu/cpu33/online", "0");
+        fixture.write("node/node0/cpulist", "0-32");
+        let snapshot = fixture.graph_snapshot();
+        assert!(!snapshot.caches.complete);
+        let node = snapshot.domain(0).unwrap();
+        assert!(node.caches.complete);
+        assert_eq!(node.caches.records.len(), 33);
+        for (index, cache) in node.caches.records.iter().enumerate() {
+            assert_eq!(cache.cpu, CpuId::linux(u32::try_from(index).unwrap()));
+        }
     }
 
     #[test]
