@@ -168,7 +168,6 @@ tables:
   - metric: gl0.utcl0_utcl1_returns_xnack_retry
   - metric: gl0.utcl0_utcl1_returns_partial_resident_fault
   - metric: gl0.utcl0_utcl1_returns_no_retry_fault
-  - metric: gl0.utcl1_req_lat
   - metric: gl0.utcl1_req_stall
 - title: UTCL0 Lookup
   header:
