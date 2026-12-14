@@ -228,9 +228,9 @@ def test_uses_vgpr_msb_indexing(profile, expected):
 @pytest.mark.parametrize(
     ('profile', 'expected'),
     [
-        (CdnaProfile(), False),
+        (CdnaProfile(), True),
         (Cdna1Profile(), False),
-        (Cdna2Profile(), False),
+        (Cdna2Profile(), True),
         (Cdna4Profile(), True),
         (Rdna1Profile(), True),
         (Rdna3Profile(), True),
