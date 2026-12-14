@@ -207,7 +207,6 @@ struct ncclCeColl {
   uint8_t* ceARTmpBuf;
   struct ncclDevrWindow* ceARTmpWin;
   bool stagingPending;     // set at task append, consumed by the group's SymRegister job
-  size_t ceArMaxBytes;     // RCCL: 2-shot cap from RCCL_CE_AR_2SHOT_MAX_BYTES, else the arch table.
   size_t ceArStagingBytes; // resolved at init: env var RCCL_CE_AR_STAGING_BYTES > NCCL_CE_AR_STAGING_BYTES
   size_t numStagingSlots;  // NCCL_CE_NUM_SLOTS, or the per-chunk RS slot count when that mode is enabled
   uint32_t* signalBuffer;

@@ -18,10 +18,10 @@ execution.
 | `amdgpu/hbm_controller.h` | HBM request adapter that routes VM-tagged traffic through GpuVm before accessing GpuMemory |
 | `rj_vm.cpp` | C API: create, step, run, checkpoint |
 | `amdgpu/command_processor.h/cpp` | CP: dispatch packets, doorbell loop |
-| `amdgpu/compute_unit.h/cpp` | CU: wavefront slots, register files, execution |
-| `amdgpu/shader_engine.h/cpp` | SE: container of compute units |
+| `amdgpu/cu/compute_unit.h/cpp` | CU: wavefront slots, register files, execution |
+| `amdgpu/cu/shader_engine.h/cpp` | SE: container of compute units |
 | `amdgpu/xcd.h/cpp` | XCD: CP + shader engines |
-| `amdgpu/wavefront.h/cpp` | Wavefront: ISA-specific thread state |
+| `amdgpu/cu/wavefront.h/cpp` | Wavefront: ISA-specific thread state |
 | `amdgpu/gpu_vm.h/cpp` | GpuVm: address-space identity, translation, permissions, lifetime, and physical-access routing |
 | `kmd/linux/legacy_gpu_vm.h/cpp` | LegacyGpuVmAdapter: KFD-owned compatibility bindings registered with GpuVm |
 | `amdgpu/legacy_address_space.h` | LegacyAddressSpace: interposer compatibility translation, passthrough, faults, and client-process access |
@@ -204,6 +204,14 @@ decision without re-evaluating it, but does not advance beyond the producer-visi
 ring extent. An unavailable access retains the snapshot and exact progress for a
 later retry; faulted or malformed work becomes terminal after any required cursor
 publication.
+
+The extended-count legacy SDMA layout used by CDNA4 accepts the plain
+20-dword large sub-window copy packet (subopcode 36). It uses byte
+strides, 32-bit coordinates and 48-bit slice pitches. Both this layout and
+the 13-dword rectangle use the same range checks and resumable row copies.
+Standalone atomic add packets support 32-bit counters (operation 15) and
+64-bit operands (operation 47). Only the 64-bit form can publish an HSA
+signal through the mailbox and interrupt callback.
 
 `COPY_LINEAR_SWAP` supports disjoint, adjacent, and identical operand ranges.
 Partially overlapping ranges are unsupported: the processor rejects them before
