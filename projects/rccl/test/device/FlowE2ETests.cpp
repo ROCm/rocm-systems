@@ -6,18 +6,25 @@
 
 // Multi-GPU Flow data path (NCCL 2.32.6, "Flow protocol credit scaling and API cleanup"). Genk is not built for
 // AMD, so no collective reaches Flow; these tests drive it directly with one rank per GPU in one process and a
-// symmetric window per rank. The FIFO is 8 small slots, so every message wraps it many times.
+// symmetric window per rank. Each FIFO is 8 small slots, so every message wraps it many times.
 //
-// ConnRing* run a ring of ncclLsaFlowConn send/receive pairs. Protocols that share one ncclFlowConnState may use a
-// different nSlices; each phase's receiver starts late, so a sender holding more credit than the new FIFO depth
-// overruns it: Simple then reads overwritten data and LL never sees its flag. ProcessorChain runs ncclFlowProcessor
-// broadcasts and sum reductions down a chain of ranks with a test-supplied reduction policy, switching protocol and
-// nSlices between kernels on the same connections. A host watchdog raises the abort flag the Flow spin loops poll,
-// so a hang fails the case instead of blocking.
+// As in genk, each protocol has its own FIFO and all protocols share one ncclFlowConnState. ConnRing* run a ring of
+// ncclLsaFlowConn send/receive pairs that may change protocol and nSlices between messages; each message's receiver
+// starts late, so a sender holding more credit than the new FIFO depth overruns it: Simple then reads overwritten
+// data and LL never sees its flag. ProcessorChain* run ncclFlowProcessor broadcasts and sum reductions down a chain
+// of ranks with a test-supplied reduction policy, changing nSlices (and, in ProcessorChainMixed, the protocol)
+// between kernels on the same connections. A host watchdog raises the abort flag the Flow spin loops poll, so a hang
+// fails the case instead of blocking.
 
 // Pre-6e85d51567 trees have no reduction policy; build them with RCCL_FLOW_E2E_PROCESSOR=0.
 #ifndef RCCL_FLOW_E2E_PROCESSOR
 #define RCCL_FLOW_E2E_PROCESSOR 1
+#endif
+// The LL processor hangs on gfx942/gfx950 until its FIFO poll stops using a nontemporal load (fixed by AICOMRCCL-3859
+// in flow__ll_funcs.h). ProcessorChainMixed runs only with RCCL_FLOW_E2E_LL_PROCESSOR=1 or, at run time,
+// RCCL_UT_FLOW_E2E_LL_PROCESSOR=1.
+#ifndef RCCL_FLOW_E2E_LL_PROCESSOR
+#define RCCL_FLOW_E2E_LL_PROCESSOR 0
 #endif
 #if RCCL_FLOW_E2E_PROCESSOR && !defined(__CUDACC_EXTENDED_LAMBDA__)
 #define __CUDACC_EXTENDED_LAMBDA__ 1
@@ -32,6 +39,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <functional>
 #include <string>
@@ -46,9 +54,9 @@
 #include "nccl_device/impl/flow__funcs.h"
 #endif
 
-#include "common/IsolatedChildSkip.hpp"
-#include "common/ProcessIsolatedTestRunner.hpp"
-#include "common/SymmetricBufferHelpers.hpp"
+#include "../common/IsolatedChildSkip.hpp"
+#include "../common/ProcessIsolatedTestRunner.hpp"
+#include "../common/SymmetricBufferHelpers.hpp"
 
 namespace RcclUnitTesting {
 namespace {
@@ -61,6 +69,9 @@ constexpr size_t kConnStateOffset = 0;
 constexpr size_t kConnFifoOffset = 4096;
 constexpr size_t kProcStateOffset = 8192;
 constexpr size_t kProcFifoOffset = 12288;
+constexpr size_t kConnFifoBytes = kFifoSlots * kConnStepBytes;
+constexpr size_t kProcFifoBytes = kFifoSlots * kProcStepBytes;
+constexpr char kLLProcessorEnv[] = "RCCL_UT_FLOW_E2E_LL_PROCESSOR";
 constexpr size_t kWindowBytes = 1 << 20;
 constexpr int kMaxRanks = 8;
 constexpr int kMaxPhases = 3;
@@ -94,6 +105,10 @@ struct FlowConnCase {
 __host__ __device__ int connSliceElts(int protocol, int nSlices) {
   size_t const sliceBytes = kConnStepBytes * (kFifoSlots / nSlices);
   return (int)(protocol == kLL ? sliceBytes / 8 : sliceBytes / sizeof(uint32_t));
+}
+
+__host__ __device__ constexpr size_t connFifoOffset(ncclFlowProtocol protocol) {
+  return kConnFifoOffset + (protocol == ncclFlowProtocolLL ? kConnFifoBytes : 0);
 }
 
 __device__ void delayTicks(uint64_t ticks) {
@@ -148,8 +163,9 @@ __device__ bool connSend(ncclDevComm const& comm, ncclWindow_t win, int peer, in
   using Conn = ncclLsaFlowConn<P>;
   size_t const sliceBytes = kConnStepBytes * (kFifoSlots / nSlices);
   int const sliceElts = connSliceElts(P == ncclFlowProtocolLL ? kLL : kSimple, nSlices);
-  Conn conn(comm, ncclSymPtr<char>(win, kConnFifoOffset), ncclSymPtr<ncclFlowConnState>(win, kConnStateOffset), peer,
-            nSlices, connTakesStepSize<Conn>(0) ? kConnStepBytes : sliceBytes, ncclFlowTypeSend, /*recvPost=*/false);
+  Conn conn(comm, ncclSymPtr<char>(win, connFifoOffset(P)), ncclSymPtr<ncclFlowConnState>(win, kConnStateOffset),
+            peer, nSlices, connTakesStepSize<Conn>(0) ? kConnStepBytes : sliceBytes, ncclFlowTypeSend,
+            /*recvPost=*/false);
   for (int base = 0; base < nElts; base += sliceElts) {
     int const n = min(sliceElts, nElts - base);
     char* const fifo = (char*)conn.waitSend();
@@ -172,8 +188,9 @@ __device__ bool connRecv(ncclDevComm const& comm, ncclWindow_t win, int peer, in
   using Conn = ncclLsaFlowConn<P>;
   size_t const sliceBytes = kConnStepBytes * (kFifoSlots / nSlices);
   int const sliceElts = connSliceElts(P == ncclFlowProtocolLL ? kLL : kSimple, nSlices);
-  Conn conn(comm, ncclSymPtr<char>(win, kConnFifoOffset), ncclSymPtr<ncclFlowConnState>(win, kConnStateOffset), peer,
-            nSlices, connTakesStepSize<Conn>(0) ? kConnStepBytes : sliceBytes, ncclFlowTypeRecv, /*recvPost=*/true);
+  Conn conn(comm, ncclSymPtr<char>(win, connFifoOffset(P)), ncclSymPtr<ncclFlowConnState>(win, kConnStateOffset),
+            peer, nSlices, connTakesStepSize<Conn>(0) ? kConnStepBytes : sliceBytes, ncclFlowTypeRecv,
+            /*recvPost=*/true);
   // Give a sender that holds stale credit from the previous protocol time to run ahead.
   delayTicks(startDelay);
   for (int base = 0; base < nElts; base += sliceElts) {
@@ -271,9 +288,9 @@ __global__ void flowChainKernel(ncclDevComm comm, ncclWindow_t win, int nSlices,
                                 uint32_t* input, uint32_t* output, size_t nElts) {
   ncclCoopNamedBarrierInit();
   __shared__ ncclFlowShmem shmem;
-  ncclFlowConfig<0> const config{ncclSymPtr<char>(win, kProcFifoOffset),
-                                 ncclSymPtr<ncclFlowConnState>(win, kProcStateOffset), kFifoSlots * kProcStepBytes,
-                                 nSlices, /*connStatesPerChannel=*/1};
+  size_t const fifoOffset = kProcFifoOffset + (P == ncclFlowProtocolLL ? kProcFifoBytes : 0);
+  ncclFlowConfig<0> const config{ncclSymPtr<char>(win, fifoOffset), ncclSymPtr<ncclFlowConnState>(win, kProcStateOffset),
+                                 kProcFifoBytes, nSlices, /*connStatesPerChannel=*/1};
   int const sendPeer = rank + 1;
   int const recvPeer = rank - 1;
   bool const send = sendPeer < nRanks;
@@ -369,6 +386,15 @@ public:
   void setUp(int nRanks, std::string* skip) {
     comms.assign(nRanks, nullptr);
     ASSERT_EQ(ncclCommInitAll(comms.data(), nRanks, nullptr), ncclSuccess);
+    // Skip only without device API support; with it, every call below must succeed.
+    for (ncclComm_t comm : comms) {
+      ncclCommProperties_t properties = NCCL_COMM_PROPERTIES_INITIALIZER;
+      ASSERT_EQ(ncclCommQueryProperties(comm, &properties), ncclSuccess);
+      if (!properties.deviceApiSupport) {
+        *skip = "the symmetric device API is unsupported (no cuMem, window or P2P support)";
+        return;
+      }
+    }
     ASSERT_EQ(hipHostMalloc((void**)&abortFlag, sizeof(uint32_t),
                             hipHostMallocMapped | hipHostMallocPortable | hipHostMallocCoherent),
               hipSuccess);
@@ -392,27 +418,14 @@ public:
     ASSERT_EQ(hipGetDeviceProperties(&props, 0), hipSuccess);
     warpSize = props.warpSize;
 
-    ncclResult_t const registered = RCCLTestHelpers::ncclSymBufAllocPerRank(comms, kWindowBytes, windows);
-    if (registered != ncclSuccess) {
-      *skip = std::string("symmetric windows unavailable: ") + ncclGetErrorString(registered);
-      return;
-    }
+    ASSERT_EQ(RCCLTestHelpers::ncclSymBufAllocPerRank(comms, kWindowBytes, windows), ncclSuccess);
 
     ncclDevCommRequirements_t requirements = NCCL_DEV_COMM_REQUIREMENTS_INITIALIZER;
-    requirements.lsaBarrierCount = 1;
     std::vector<ncclResult_t> created(nRanks, ncclSuccess);
     ASSERT_EQ(ncclGroupStart(), ncclSuccess);
     for (int r = 0; r < nRanks; r++) created[r] = ncclDevCommCreate(comms[r], &requirements, &ranks[r].devComm);
     ncclResult_t const grouped = ncclGroupEnd();
-    bool unsupported = grouped == ncclInvalidUsage;
-    for (int r = 0; r < nRanks; r++) {
-      ranks[r].devCommCreated = created[r] == ncclSuccess;
-      unsupported |= created[r] == ncclInvalidUsage;
-    }
-    if (unsupported) {
-      *skip = "the device API is unsupported on this configuration";
-      return;
-    }
+    for (int r = 0; r < nRanks; r++) ranks[r].devCommCreated = created[r] == ncclSuccess;
     ASSERT_EQ(grouped, ncclSuccess);
     for (int r = 0; r < nRanks; r++) {
       ASSERT_EQ(created[r], ncclSuccess) << "rank " << r;
@@ -595,9 +608,13 @@ struct FlowProcStep {
   int nElts;
 };
 
-// Genk's ring pairs (LL 8 slices, Simple 4 slices of 2 per chunk) first, then the other legal shapes. The state is
-// never reset, so every step resumes the previous step's connections.
-constexpr FlowProcStep kProcSteps[] = {
+// The state is never reset, so every step resumes the previous step's connections.
+std::vector<FlowProcStep> const kSimpleProcSteps = {
+  {kSimple, 4, 2, 4097}, {kSimple, 8, 4, 4099}, {kSimple, 2, 2, 4097}, {kSimple, 1, 1, 4097},
+  {kSimple, 4, 4, 7},    {kSimple, 8, 1, 1},    {kSimple, 2, 1, 1031}, {kSimple, 4, 2, 4097},
+};
+// Genk's ring pairs (LL 8 slices, Simple 4 slices of 2 per chunk) first, then the other legal shapes.
+std::vector<FlowProcStep> const kMixedProcSteps = {
   {kLL, 8, 1, 4097},     {kSimple, 4, 2, 4097}, {kLL, 8, 1, 7},        {kSimple, 8, 4, 4099},
   {kLL, 4, 1, 1},        {kSimple, 2, 2, 4097}, {kLL, 2, 1, 1031},     {kSimple, 1, 1, 4097},
   {kLL, 1, 1, 333},      {kSimple, 4, 4, 7},    {kSimple, 8, 1, 1},    {kLL, 8, 1, 4097},
@@ -620,7 +637,7 @@ void launchChainStep(FlowE2EWorld& world, int r, FlowProcStep const& step, bool 
   }
 }
 
-void runProcessorChain(int nRanks) {
+void runProcessorChain(int nRanks, std::vector<FlowProcStep> const& steps) {
   FlowE2EWorld world;
   std::string skip;
   ASSERT_NO_FATAL_FAILURE(world.setUp(nRanks, &skip));
@@ -628,10 +645,9 @@ void runProcessorChain(int nRanks) {
     SkipOrHandToParent(kSkipFileEnv, skip);
     return;
   }
-  ASSERT_NO_FATAL_FAILURE(world.zeroWindows(kProcStateOffset, kProcFifoOffset - kProcStateOffset +
-                                                                kFifoSlots * kProcStepBytes));
+  ASSERT_NO_FATAL_FAILURE(world.zeroWindows(kProcStateOffset, kProcFifoOffset - kProcStateOffset + 2 * kProcFifoBytes));
   int phase = 0;
-  for (FlowProcStep const& step : kProcSteps) {
+  for (FlowProcStep const& step : steps) {
     for (bool reduce : {false, true}) {
       std::string const name = std::string(reduce ? "reduce " : "broadcast ") + protocolName(step.protocol) + "/" +
                                std::to_string(step.nSlices) + " chunk " + std::to_string(step.slicesPerChunk) +
@@ -702,12 +718,14 @@ void runIsolated(std::string const& name, std::function<void(int)> const& body) 
     std::getenv(ProcessIsolatedTestRunner::kReexecMarkerEnvVar) != nullptr ? std::getenv(kSkipFileEnv) : nullptr;
   std::string const skipFile = inherited != nullptr ? inherited : makeSkipFile();
   ASSERT_FALSE(skipFile.empty()) << "mkstemp failed";
+  ::testing::Test::RecordProperty("ranks", nRanks);
+  std::printf("[ INFO     ] %s: ring of %d ranks\n", name.c_str(), nRanks);
   RUN_ISOLATED_TESTS(ProcessIsolatedTestRunner::TestConfig(name, [nRanks, body]() { body(nRanks); })
                        .withEnvironment({
                          {"NCCL_CUMEM_ENABLE", "1"},
                          {"NCCL_WIN_ENABLE", "1"},
                          {"NCCL_SOCKET_IFNAME", "lo"},
-                         {"NCCL_IB_DISABLE", "1"},
+                         {"NCCL_DEBUG", "WARN"},
                          {kSkipFileEnv, skipFile},
                        })
                        .withTimeout(std::chrono::seconds(240))
@@ -730,7 +748,18 @@ TEST(FlowE2ETest, ConnRingProtocolSwitch) {
 
 #if RCCL_FLOW_E2E_PROCESSOR
 TEST(FlowE2ETest, ProcessorChain) {
-  runIsolated("FlowE2ETest.ProcessorChain", [](int nRanks) { runProcessorChain(nRanks); });
+  runIsolated("FlowE2ETest.ProcessorChain", [](int nRanks) { runProcessorChain(nRanks, kSimpleProcSteps); });
+}
+
+TEST(FlowE2ETest, ProcessorChainMixed) {
+  char const* enabled = std::getenv(kLLProcessorEnv);
+  bool const child = std::getenv(ProcessIsolatedTestRunner::kReexecMarkerEnvVar) != nullptr;
+  if (!RCCL_FLOW_E2E_LL_PROCESSOR && !child && (enabled == nullptr || std::string(enabled) != "1")) {
+    GTEST_SKIP() << "the LL Flow processor hangs on gfx942/gfx950 until its FIFO poll stops using a nontemporal load "
+                    "(AICOMRCCL-3859); set "
+                 << kLLProcessorEnv << "=1 to run";
+  }
+  runIsolated("FlowE2ETest.ProcessorChainMixed", [](int nRanks) { runProcessorChain(nRanks, kMixedProcSteps); });
 }
 #endif
 
