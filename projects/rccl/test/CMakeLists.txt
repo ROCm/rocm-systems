@@ -544,6 +544,7 @@ if(BUILD_TESTS)
       device/FlowReducePolicyTests.cpp
       device/FlowCreditSweepTests.cpp
       device/FlowSlotIndexTests.cpp
+      device/GinFlowCreditTests.cpp
       device/ChannelMaskMapTests.cpp
       device/CoopApplicationBuildTests.cpp
       DeviceApiTests.cpp
