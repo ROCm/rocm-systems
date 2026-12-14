@@ -235,5 +235,6 @@
   "tools/config_management/metric_descriptions/gfx908.yaml": "8f6eec8de7ecbfef0c7500af97d56dc5",
   "tools/config_management/metric_descriptions/gfx90a.yaml": "b2c2a1f2334c272f46c5fb226289761e",
   "tools/config_management/metric_descriptions/gfx942.yaml": "d395d5121685bc52b9b9a67f61554192",
-  "tools/config_management/metric_descriptions/gfx950.yaml": "c98b0d7913ed30dd1c031df6ce98bb45"
+  "tools/config_management/metric_descriptions/gfx950.yaml": "c98b0d7913ed30dd1c031df6ce98bb45",
+  "src/rocprof_compute_soc/metric_views/gfx110x/0400_roofline.yaml": "ba426ce634d707771f047723701077d2"
 }
