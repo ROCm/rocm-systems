@@ -449,12 +449,11 @@ void process_pm4_packets(ComputeQueueRecord &queue, GpuVm *gpu_vm,
                                                  : tc_operations[operation - 15];
         const auto mutate = [&]<typename T>() {
           return access->atomic_modify(address(1), sizeof(T), [&](std::span<std::byte> bytes) {
-            T value;
-            std::memcpy(&value, bytes.data(), sizeof(value));
-            value = apply_int_atomic(atomic, value, static_cast<T>(address(3)),
-                                     static_cast<T>(address(5)))
-                        .value();
-            std::memcpy(bytes.data(), &value, sizeof(value));
+            atomic_update<T>(bytes.data(), [&](T value) {
+              return apply_int_atomic(atomic, value, static_cast<T>(address(3)),
+                                      static_cast<T>(address(5)))
+                  .value();
+            });
           });
         };
         const auto outcome = width == 8 ? mutate.template operator()<uint64_t>()
@@ -478,7 +477,7 @@ void process_pm4_packets(ComputeQueueRecord &queue, GpuVm *gpu_vm,
         const uint32_t selection = words[1] >> 29;
         uint64_t value = address(4);
         if (selection == 3) {
-          value = gpu_timestamp(context.arch);
+          value = context.timestamp ? context.timestamp() : gpu_timestamp(context.arch);
         } else if (selection != 0 && selection != 1 && selection != 2) {
           return fail("unsupported RELEASE_MEM data source");
         }
@@ -527,7 +526,7 @@ void process_pm4_packets(ComputeQueueRecord &queue, GpuVm *gpu_vm,
         } else if (source == 5) {
           value = address(1);
         } else if (source == 9) {
-          value = gpu_timestamp(context.arch);
+          value = context.timestamp ? context.timestamp() : gpu_timestamp(context.arch);
         } else if (source != 1 && source != 2) {
           return fail("unsupported COPY_DATA source");
         }

@@ -76,18 +76,15 @@ TEST(RaceDetectorDefaults, CoversEveryMemoryEventType) {
        MemoryOrderClass::UNORDERED},
       {MemoryEventType::SCALAR_TO_GLOBAL, amdgpu::WaitCounterType::LGKMCNT,
        MemoryOrderClass::UNORDERED},
-      {MemoryEventType::GDS_ORDERED_COUNT_SOURCE, amdgpu::WaitCounterType::EXPCNT,
-       MemoryOrderClass::UNORDERED},
       {MemoryEventType::LDS_TO_GLOBAL, amdgpu::WaitCounterType::TENSORCNT,
        MemoryOrderClass::TENSOR},
   };
   RaceDetector detector(
-      1, 8, 8, Dim3d(0), [](RaceViolation) {}, counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna4),
+      1, Dim3d(0), [](RaceViolation) {}, counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna4),
       /*ldsSizeBytes=*/1024);
   for (const TestCase &test : cases) {
     SCOPED_TRACE(static_cast<int>(test.type));
-    const EventId event = detector.allocateEventId(WaveId{0}, testInstruction(0), test.type,
-                                                   /*registers=*/{}, /*execMask=*/1);
+    const EventId event = detector.allocateEventId(WaveId{0}, testInstruction(0), test.type);
     const auto &events = detector.events();
     EXPECT_TRUE(events.hasPendingWaitCounter(event, test.counter));
     EXPECT_EQ(events.pendingCompletionClass(event, test.counter), test.order);
@@ -101,59 +98,26 @@ TEST(RaceDetectorDefaults, CoversEveryMemoryEventType) {
 
 // ---- VGPR races (vmcnt) ----
 
-TEST(RaceDetector, Vgpr_InsufficientVmcnt) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/1, /*numRegs=*/1);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/2, /*numRegs=*/1);
-  b.waitcnt(/*wave=*/0, /*vmcnt=*/1);                 // drains oldest (v1), v2 still in flight
-  b.checkVgprRead(/*wave=*/0, /*reg=*/2, /*lane=*/0); // read v2 → RACE
-  EXPECT_TRUE(b.hasVgprRace(2));
-}
-
-TEST(RaceDetector, Vgpr_ViolationFields) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/3, /*numRegs=*/1);
-  b.checkVgprRead(/*wave=*/0, /*reg=*/3, /*lane=*/5);
-  ASSERT_EQ(b.raceCount(), 1);
-  auto &v = b.violations()[0];
-  EXPECT_EQ(v.space, RaceViolation::Space::VGPR);
-  EXPECT_EQ(v.index, 3);
-  EXPECT_EQ(v.wave, 0);
-  EXPECT_EQ(v.lane, 5);
-}
-
-TEST(RaceDetector, Vgpr_WaitcntClearsRace) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/1, /*numRegs=*/1);
-  b.waitcnt(/*wave=*/0, /*vmcnt=*/0);
-  b.checkVgprRead(/*wave=*/0, /*reg=*/1, /*lane=*/0);
-  EXPECT_FALSE(b.hasRace());
-}
-
 TEST(RaceDetector, UnorderedGlobalLoadRequiresBothCounterWaits) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.globalLoadWithObligations(/*wave=*/0, /*vgprBase=*/1, /*numRegs=*/1,
-                              kUnorderedVmAndLgkmObligations);
+  RaceTestBuilder b(/*numWaves=*/1);
+  b.globalLoadWithObligations(/*wave=*/0, kUnorderedVmAndLgkmObligations);
 
   b.waitcnt(/*wave=*/0, /*vmcnt=*/0);
-  b.checkVgprRead(/*wave=*/0, /*reg=*/1, /*lane=*/0);
-  EXPECT_TRUE(b.hasVgprRace(1));
+  EXPECT_EQ(b.events().status(EventId{0}), EventStatus::ACTIVE);
 
   b.clearViolations();
   b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/0);
-  b.checkVgprRead(/*wave=*/0, /*reg=*/1, /*lane=*/0);
-  EXPECT_FALSE(b.hasRace());
+  EXPECT_NE(b.events().status(EventId{0}), EventStatus::ACTIVE);
 }
 
 TEST(RaceDetector, UnorderedLdsReadRequiresBothCounterWaits) {
   for (bool vmcnt_first : {false, true}) {
     SCOPED_TRACE(vmcnt_first ? "vmcnt first" : "lgkmcnt first");
-    RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-    b.unorderedLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/1);
+    RaceTestBuilder b(/*numWaves=*/1);
+    b.unorderedLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
 
     b.waitcnt(/*wave=*/0, /*vmcnt=*/vmcnt_first ? 0 : -1, /*lgkmcnt=*/vmcnt_first ? -1 : 0);
-    b.checkVgprRead(/*wave=*/0, /*reg=*/1, /*lane=*/0);
-    EXPECT_TRUE(b.hasVgprRace(1));
+    EXPECT_EQ(b.events().status(EventId{0}), EventStatus::ACTIVE);
 
     b.clearViolations();
     b.checkLdsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
@@ -161,7 +125,6 @@ TEST(RaceDetector, UnorderedLdsReadRequiresBothCounterWaits) {
 
     b.clearViolations();
     b.waitcnt(/*wave=*/0, /*vmcnt=*/vmcnt_first ? -1 : 0, /*lgkmcnt=*/vmcnt_first ? 0 : -1);
-    b.checkVgprRead(/*wave=*/0, /*reg=*/1, /*lane=*/0);
     b.checkLdsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
     EXPECT_FALSE(b.hasRace());
   }
@@ -170,7 +133,7 @@ TEST(RaceDetector, UnorderedLdsReadRequiresBothCounterWaits) {
 TEST(RaceDetector, UnorderedLdsWriteRequiresBothCounterWaits) {
   for (bool vmcnt_first : {false, true}) {
     SCOPED_TRACE(vmcnt_first ? "vmcnt first" : "lgkmcnt first");
-    RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
+    RaceTestBuilder b(/*numWaves=*/1);
     b.unorderedLdsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
 
     b.waitcnt(/*wave=*/0, /*vmcnt=*/vmcnt_first ? 0 : -1, /*lgkmcnt=*/vmcnt_first ? -1 : 0);
@@ -184,25 +147,24 @@ TEST(RaceDetector, UnorderedLdsWriteRequiresBothCounterWaits) {
   }
 }
 
-TEST(RaceDetector, MixedFlatKeepsOneCounterEntryAndAllRegisterLanes) {
+TEST(RaceDetector, MixedFlatKeepsOneCounterEntryAndOnlyTheAccessedLdsIntervals) {
   for (uint64_t lds_mask : {0u, 1u, 2u, 5u}) {
     SCOPED_TRACE(lds_mask);
     std::vector<RaceViolation> violations;
     RaceDetector detector(
-        1, 8, 8, Dim3d(0), [&](RaceViolation v) { violations.push_back(v); },
+        1, Dim3d(0), [&](RaceViolation v) { violations.push_back(v); },
         counterCapacitiesForArch(rocjitsu::IsaFamily::Rdna4), /*ldsSizeBytes=*/64 * 1024);
     auto &wave = detector.getWaveRaceState(0);
     const std::array<uint32_t, 32> addresses{64, 128, 256};
     for (uint32_t reg : {1u, 2u}) {
-      wave.registerLdsEvent(
-          testInstruction(reg), MemoryEventType::LDS_TO_VGPR, {reg}, /*execMask=*/3,
-          /*waveSize=*/32, addresses, /*bytesPerLane=*/4, 0xf,
-          kMixedOrderGenericFlatLoadObligations, MemoryOrderClass::UNORDERED, lds_mask);
+      wave.registerLdsEvent(testInstruction(reg), MemoryEventType::LDS_TO_VGPR, /*execMask=*/3,
+                            /*waveSize=*/32, addresses, /*bytesPerLane=*/4,
+                            kMixedOrderGenericFlatLoadObligations, MemoryOrderClass::UNORDERED,
+                            lds_mask);
     }
     const auto &events = detector.events();
     ASSERT_EQ(events.totalAllocated(), 2);
     for (const EventId event : {EventId{0}, EventId{1}}) {
-      EXPECT_EQ(events.execMask(event), 3u);
       EXPECT_EQ(events.ldsIntervals(event).contains(64), (lds_mask & 1) != 0);
       EXPECT_EQ(events.ldsIntervals(event).contains(128), (lds_mask & 2) != 0);
       EXPECT_FALSE(events.ldsIntervals(event).contains(256)); // Outside EXEC.
@@ -213,41 +175,27 @@ TEST(RaceDetector, MixedFlatKeepsOneCounterEntryAndAllRegisterLanes) {
     wait.add(amdgpu::WaitCounterType::LOADCNT, 1);
     wait.add(amdgpu::WaitCounterType::DSCNT, 1);
     wave.dispatch(wait);
-    // A single-wave workgroup retires a completed event with LDS bytes at once;
-    // one without LDS bytes stays wave-complete until the registry trims it.
-    EXPECT_EQ(events.status(EventId{0}),
-              lds_mask != 0 ? EventStatus::RETIRED : EventStatus::WAVE_COMPLETE);
+    EXPECT_EQ(events.status(EventId{0}), EventStatus::RETIRED);
     EXPECT_EQ(events.status(EventId{1}), EventStatus::ACTIVE);
-    for (int lane : {0, 1}) {
-      wave.checkVgprReadLanes(1, uint64_t{1} << lane, 0xf);
-      EXPECT_TRUE(violations.empty());
-    }
-    for (int lane : {0, 1}) {
-      wave.checkVgprReadLanes(2, uint64_t{1} << lane, 0xf);
-      ASSERT_EQ(violations.size(), 1u);
-      EXPECT_EQ(violations.front().lane, lane);
-      violations.clear();
-    }
     wait.updates.clear();
     wait.add(amdgpu::WaitCounterType::LOADCNT, 0);
     wait.add(amdgpu::WaitCounterType::DSCNT, 0);
     wave.dispatch(wait);
-    wave.checkVgprReadLanes(2, 3, 0xf);
-    EXPECT_TRUE(violations.empty());
+    EXPECT_NE(events.status(EventId{1}), EventStatus::ACTIVE);
   }
 }
 
 TEST(RaceDetector, LdsValidationRejectsNegativeAndOverflowingRanges) {
   std::vector<RaceViolation> violations;
   RaceDetector detector(
-      2, 8, 8, Dim3d(0), [&](RaceViolation v) { violations.push_back(v); },
+      2, Dim3d(0), [&](RaceViolation v) { violations.push_back(v); },
       counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna5), /*ldsSizeBytes=*/64 * 1024,
       /*checkLdsWaw=*/true);
   for (const auto type : {MemoryEventType::LDS_TO_VGPR, MemoryEventType::VGPR_TO_LDS}) {
     IntervalSet intervals;
     intervals.append(64, 68);
     detector.allocateEventId(
-        WaveId{0}, testInstruction(0), type, {}, 1, 0xf, std::move(intervals),
+        WaveId{0}, testInstruction(0), type, std::move(intervals),
         CounterObligations{amdgpu::WaitCounterType::DSCNT, MemoryOrderClass::LDS},
         MemoryOrderClass::LDS);
   }
@@ -269,38 +217,33 @@ TEST(RaceDetector, LdsValidationRejectsNegativeAndOverflowingRanges) {
   EXPECT_EQ(violations.size(), 3u);
 }
 
-TEST(RaceDetector, InvalidLdsAddressesKeepRegisterAndCounterDependencies) {
+TEST(RaceDetector, InvalidLdsAddressesKeepCounterPositions) {
   for (bool dual_access : {false, true}) {
     SCOPED_TRACE(dual_access);
     std::vector<RaceViolation> violations;
     RaceDetector detector(
-        1, 8, 8, Dim3d(0), [&](RaceViolation v) { violations.push_back(v); },
+        1, Dim3d(0), [&](RaceViolation v) { violations.push_back(v); },
         counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna5), /*ldsSizeBytes=*/64 * 1024);
     auto &wave = detector.getWaveRaceState(0);
     const std::array<uint32_t, 4> addresses{0x80000040u, UINT32_MAX, 0x7ffffffeu, 64};
     const std::array<uint32_t, 4> second_addresses{0x80000080u, UINT32_MAX, 0x7fffffffu, 96};
     if (dual_access) {
-      wave.registerLdsEvent(testInstruction(0), MemoryEventType::LDS_TO_VGPR, {1}, 0xf, 4,
-                            addresses, second_addresses, 4, 0xf,
-                            kMixedOrderGenericFlatLoadObligations, MemoryOrderClass::UNORDERED);
-    } else {
-      wave.registerLdsEvent(testInstruction(0), MemoryEventType::LDS_TO_VGPR, {1}, 0xf, 4,
-                            addresses, 4, 0xf, kMixedOrderGenericFlatLoadObligations,
+      wave.registerLdsEvent(testInstruction(0), MemoryEventType::LDS_TO_VGPR, 0xf, 4, addresses,
+                            second_addresses, 4, kMixedOrderGenericFlatLoadObligations,
                             MemoryOrderClass::UNORDERED);
+    } else {
+      wave.registerLdsEvent(testInstruction(0), MemoryEventType::LDS_TO_VGPR, 0xf, 4, addresses, 4,
+                            kMixedOrderGenericFlatLoadObligations, MemoryOrderClass::UNORDERED);
     }
     const auto &events = detector.events();
     const EventId event{0};
     ASSERT_EQ(events.totalAllocated(), 1);
-    EXPECT_EQ(events.execMask(event), 0xfu);
     EXPECT_EQ(events.ldsIntervals(event).getTotalBytes(), dual_access ? 8 : 4);
     EXPECT_TRUE(events.ldsIntervals(event).contains(64));
     EXPECT_EQ(events.ldsIntervals(event).contains(96), dual_access);
     EXPECT_EQ(events.pendingCounterIncrement(event, amdgpu::WaitCounterType::LOADCNT), 1);
     EXPECT_EQ(events.pendingCounterIncrement(event, amdgpu::WaitCounterType::DSCNT), 1);
-    for (int lane = 0; lane < 4; ++lane) {
-      wave.checkVgprReadLanes(1, uint64_t{1} << lane, 0xf);
-    }
-    EXPECT_EQ(violations.size(), 4u);
+    EXPECT_TRUE(violations.empty());
     PendingWaitCount wait;
     wait.add(amdgpu::WaitCounterType::LOADCNT, 0);
     wave.dispatch(wait);
@@ -310,8 +253,6 @@ TEST(RaceDetector, InvalidLdsAddressesKeepRegisterAndCounterDependencies) {
     wave.dispatch(wait);
     // The event has LDS bytes, so the single-wave workgroup retires it at once.
     EXPECT_EQ(events.status(event), EventStatus::RETIRED);
-    violations.clear();
-    wave.checkVgprReadLanes(1, 0xf, 0xf);
     EXPECT_TRUE(violations.empty());
   }
 }
@@ -320,14 +261,13 @@ TEST(RaceDetector, PositiveOutOfBoundsLdsKeepsDependencies) {
   for (uint32_t capacity : {32u * 1024, 64u * 1024}) {
     std::vector<RaceViolation> violations;
     RaceDetector detector(
-        2, 8, 8, Dim3d(0), [&](RaceViolation v) { violations.push_back(v); },
+        2, Dim3d(0), [&](RaceViolation v) { violations.push_back(v); },
         counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna5), capacity);
     auto &wave = detector.getWaveRaceState(0);
     const std::array<uint32_t, 5> addresses{capacity - 4, capacity - 2, capacity, 0x100000,
                                             0x70000000};
-    wave.registerLdsEvent(testInstruction(0), MemoryEventType::LDS_TO_VGPR, {1}, 0x1f, 5, addresses,
-                          4, 0xf, kMixedOrderGenericFlatLoadObligations,
-                          MemoryOrderClass::UNORDERED);
+    wave.registerLdsEvent(testInstruction(0), MemoryEventType::LDS_TO_VGPR, 0x1f, 5, addresses, 4,
+                          kMixedOrderGenericFlatLoadObligations, MemoryOrderClass::UNORDERED);
     const EventId event{0};
     const auto &events = detector.events();
     EXPECT_EQ(events.ldsIntervals(event).getTotalBytes(), 4);
@@ -341,8 +281,6 @@ TEST(RaceDetector, PositiveOutOfBoundsLdsKeepsDependencies) {
     EXPECT_TRUE(violations.empty());
     detector.validateWrite(capacity - 4, WaveId{1}, 0, 4);
     EXPECT_EQ(violations.size(), 1u);
-    EXPECT_EQ(events.execMask(event), 0x1fu);
-    EXPECT_EQ(events.registers(event).size(), 1u);
     PendingWaitCount wait;
     wait.add(amdgpu::WaitCounterType::LOADCNT, 0);
     wave.dispatch(wait);
@@ -357,20 +295,17 @@ TEST(RaceDetector, PositiveOutOfBoundsLdsKeepsDependencies) {
 TEST(RaceDetector, LdsVectorIntervalsRetainOnlyCompleteElementsAtBackingEnd) {
   constexpr uint32_t capacity = 64 * 1024;
   RaceDetector detector(
-      1, 8, 8, Dim3d(0), [](RaceViolation) {}, counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna5),
+      1, Dim3d(0), [](RaceViolation) {}, counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna5),
       capacity);
   auto &wave = detector.getWaveRaceState(0);
   const std::array<uint32_t, 3> addresses{capacity - 8, capacity - 2, capacity};
-  wave.registerLdsEvent(testInstruction(0), MemoryEventType::LDS_TO_VGPR, {1, 2, 3, 4}, 7, 3,
-                        addresses,
-                        /*bytesPerLane=*/16, 0xf, kMixedOrderGenericFlatLoadObligations,
+  wave.registerLdsEvent(testInstruction(0), MemoryEventType::LDS_TO_VGPR, 7, 3, addresses,
+                        /*bytesPerLane=*/16, kMixedOrderGenericFlatLoadObligations,
                         MemoryOrderClass::UNORDERED, /*ldsLaneMask=*/7, /*elementBytes=*/4);
   const auto &events = detector.events();
   EXPECT_EQ(events.ldsIntervals(EventId{0}).getTotalBytes(), 8);
   EXPECT_TRUE(events.ldsIntervals(EventId{0}).contains(capacity - 1));
   EXPECT_FALSE(events.ldsIntervals(EventId{0}).contains(capacity));
-  EXPECT_EQ(events.registers(EventId{0}).size(), 4u);
-  EXPECT_EQ(events.execMask(EventId{0}), 7u);
   EXPECT_EQ(events.pendingCounterIncrement(EventId{0}, amdgpu::WaitCounterType::LOADCNT), 1);
   EXPECT_EQ(events.pendingCounterIncrement(EventId{0}, amdgpu::WaitCounterType::DSCNT), 1);
 }
@@ -380,14 +315,14 @@ TEST(RaceDetector, LdsCounterAccountingIgnoresNegativeIntervals) {
     SCOPED_TRACE(static_cast<int>(type));
     std::vector<RaceViolation> violations;
     RaceDetector detector(
-        2, 8, 8, Dim3d(0), [&](RaceViolation v) { violations.push_back(v); },
+        2, Dim3d(0), [&](RaceViolation v) { violations.push_back(v); },
         counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna5), /*ldsSizeBytes=*/64 * 1024,
         /*checkLdsWaw=*/true);
     IntervalSet intervals;
     intervals.append(std::numeric_limits<int>::min() + 64, std::numeric_limits<int>::min() + 68);
     intervals.append(64, 68);
     const auto event = detector.allocateEventId(
-        WaveId{0}, testInstruction(0), type, {}, 1, 0xf, std::move(intervals),
+        WaveId{0}, testInstruction(0), type, std::move(intervals),
         CounterObligations{amdgpu::WaitCounterType::DSCNT, MemoryOrderClass::LDS},
         MemoryOrderClass::LDS);
     detector.validateRead(64, WaveId{1}, 0, 4);
@@ -403,8 +338,8 @@ TEST(RaceDetector, LdsCounterAccountingIgnoresNegativeIntervals) {
 }
 
 TEST(RaceDetector, UnorderedLdsReadRacesWithSameWaveWrite) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.unorderedLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/1);
+  RaceTestBuilder b(/*numWaves=*/1);
+  b.unorderedLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
 
   b.checkLdsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
 
@@ -412,8 +347,8 @@ TEST(RaceDetector, UnorderedLdsReadRacesWithSameWaveWrite) {
 }
 
 TEST(RaceDetector, LdsReadRacesWithSameWaveUnorderedWrite) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/1);
+  RaceTestBuilder b(/*numWaves=*/1);
+  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
 
   b.unorderedLdsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
 
@@ -421,7 +356,7 @@ TEST(RaceDetector, LdsReadRacesWithSameWaveUnorderedWrite) {
 }
 
 TEST(RaceDetector, UnorderedLdsWriteRacesWithSameWaveRead) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.unorderedLdsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
 
   b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
@@ -430,16 +365,16 @@ TEST(RaceDetector, UnorderedLdsWriteRacesWithSameWaveRead) {
 }
 
 TEST(RaceDetector, LdsWriteRacesWithSameWaveUnorderedRead) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
 
-  b.unorderedLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/1);
+  b.unorderedLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
 
   EXPECT_TRUE(b.hasLdsRace(0));
 }
 
 TEST(RaceDetector, CompletedUnorderedLdsWriteIsSafeForSameWaveRead) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.unorderedLdsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   b.waitcnt(/*wave=*/0, /*vmcnt=*/0, /*lgkmcnt=*/0);
 
@@ -449,110 +384,74 @@ TEST(RaceDetector, CompletedUnorderedLdsWriteIsSafeForSameWaveRead) {
 }
 
 TEST(RaceDetector, UnorderedGlobalLoadCombinedZeroWaitClearsBothCounters) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.globalLoadWithObligations(/*wave=*/0, /*vgprBase=*/1, /*numRegs=*/1,
-                              kUnorderedVmAndLgkmObligations);
+  RaceTestBuilder b(/*numWaves=*/1);
+  b.globalLoadWithObligations(/*wave=*/0, kUnorderedVmAndLgkmObligations);
 
   b.waitcnt(/*wave=*/0, /*vmcnt=*/0, /*lgkmcnt=*/0);
-  b.checkVgprRead(/*wave=*/0, /*reg=*/1, /*lane=*/0);
-  EXPECT_FALSE(b.hasRace());
+  EXPECT_NE(b.events().status(EventId{0}), EventStatus::ACTIVE);
 }
 
 // ---- SGPR races (lgkmcnt) ----
 
-TEST(RaceDetector, Sgpr_MissingWaitcnt) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.scalarLoad(/*wave=*/0, /*sgprBase=*/4, /*numRegs=*/1);
-  b.checkSgprRead(/*wave=*/0, /*reg=*/4); // no waitcnt → RACE
-  EXPECT_TRUE(b.hasSgprRace(4));
-}
-
-TEST(RaceDetector, Sgpr_WithWaitcnt) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.scalarLoad(/*wave=*/0, /*sgprBase=*/4, /*numRegs=*/1);
-  b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/0);
-  b.checkSgprRead(/*wave=*/0, /*reg=*/4);
-  EXPECT_FALSE(b.hasRace());
-}
-
-TEST(RaceDetector, Sgpr_PartialWaitcntDoesNotSelectOutOfOrderResult) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.scalarLoad(/*wave=*/0, /*sgprBase=*/4, /*numRegs=*/1);
-  b.scalarLoad(/*wave=*/0, /*sgprBase=*/5, /*numRegs=*/1);
-  b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/1);
-
-  // Scalar-memory loads can complete out of order, so a nonzero wait does not
-  // identify either destination as complete.
-  b.checkSgprRead(/*wave=*/0, /*reg=*/4);
-  EXPECT_TRUE(b.hasSgprRace(4));
-  b.clearViolations();
-  b.checkSgprRead(/*wave=*/0, /*reg=*/5);
-  EXPECT_TRUE(b.hasSgprRace(5));
-}
-
 TEST(RaceDetector, SgprAndLds_PartialCombinedWaitRetiresOnlyProvablyCompletedDs) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.scalarLoad(/*wave=*/0, /*sgprBase=*/4, /*numRegs=*/1);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/2);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/4, /*bytes=*/4, /*vgprDst=*/3);
+  RaceTestBuilder b(/*numWaves=*/1);
+  b.counterIssue(0, amdgpu::WaitCounterType::LGKMCNT, MemoryOrderClass::UNORDERED);
+  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/4, /*bytes=*/4);
   b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/1);
 
-  b.checkVgprRead(/*wave=*/0, /*reg=*/2, /*lane=*/0);
-  EXPECT_FALSE(b.hasVgprRace(2));
-  b.checkVgprRead(/*wave=*/0, /*reg=*/3, /*lane=*/0);
-  EXPECT_TRUE(b.hasVgprRace(3));
+  b.checkLdsWrite(0, 0, 0, 4, MemoryOrderClass::UNORDERED);
+  EXPECT_FALSE(b.hasLdsRace(0));
   b.clearViolations();
-  b.checkSgprRead(/*wave=*/0, /*reg=*/4);
-  EXPECT_TRUE(b.hasSgprRace(4));
+  b.checkLdsWrite(0, 0, 4, 4, MemoryOrderClass::UNORDERED);
+  EXPECT_TRUE(b.hasLdsRace(4));
+  b.clearViolations();
 }
 
 TEST(RaceDetector, SgprAndLds_PartialCombinedWaitDoesNotOverRetireDsAtBoundary) {
   // lgkmcnt(2) permits both DS reads to remain after the scalar load completes,
   // so neither ordered DS destination is provably safe yet.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.scalarLoad(/*wave=*/0, /*sgprBase=*/4, /*numRegs=*/1);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/2);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/4, /*bytes=*/4, /*vgprDst=*/3);
+  RaceTestBuilder b(/*numWaves=*/1);
+  b.counterIssue(0, amdgpu::WaitCounterType::LGKMCNT, MemoryOrderClass::UNORDERED);
+  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/4, /*bytes=*/4);
   b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/2);
 
-  b.checkVgprRead(/*wave=*/0, /*reg=*/2, /*lane=*/0);
-  EXPECT_TRUE(b.hasVgprRace(2));
+  b.checkLdsWrite(0, 0, 0, 4, MemoryOrderClass::UNORDERED);
+  EXPECT_TRUE(b.hasLdsRace(0));
   b.clearViolations();
-  b.checkVgprRead(/*wave=*/0, /*reg=*/3, /*lane=*/0);
-  EXPECT_TRUE(b.hasVgprRace(3));
+  b.checkLdsWrite(0, 0, 4, 4, MemoryOrderClass::UNORDERED);
+  EXPECT_TRUE(b.hasLdsRace(4));
   b.clearViolations();
-  b.checkSgprRead(/*wave=*/0, /*reg=*/4);
-  EXPECT_TRUE(b.hasSgprRace(4));
 }
 
 TEST(RaceDetector, SgprAndLds_PartialCombinedWaitUsesDsOrderAcrossInterleaving) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/2);
-  b.scalarLoad(/*wave=*/0, /*sgprBase=*/4, /*numRegs=*/1);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/4, /*bytes=*/4, /*vgprDst=*/3);
+  RaceTestBuilder b(/*numWaves=*/1);
+  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  b.counterIssue(0, amdgpu::WaitCounterType::LGKMCNT, MemoryOrderClass::UNORDERED);
+  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/4, /*bytes=*/4);
   b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/1);
 
-  b.checkVgprRead(/*wave=*/0, /*reg=*/2, /*lane=*/0);
-  EXPECT_FALSE(b.hasVgprRace(2));
-  b.checkVgprRead(/*wave=*/0, /*reg=*/3, /*lane=*/0);
-  EXPECT_TRUE(b.hasVgprRace(3));
+  b.checkLdsWrite(0, 0, 0, 4, MemoryOrderClass::UNORDERED);
+  EXPECT_FALSE(b.hasLdsRace(0));
   b.clearViolations();
-  b.checkSgprRead(/*wave=*/0, /*reg=*/4);
-  EXPECT_TRUE(b.hasSgprRace(4));
+  b.checkLdsWrite(0, 0, 4, 4, MemoryOrderClass::UNORDERED);
+  EXPECT_TRUE(b.hasLdsRace(4));
+  b.clearViolations();
 }
 
 TEST(RaceDetector, SgprAndLds_PartialCombinedWaitOrdersNativeDsOperations) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8);
-  b.scalarLoad(/*wave=*/0, /*sgprBase=*/4, /*numRegs=*/1);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/2);
+  RaceTestBuilder b(/*numWaves=*/2);
+  b.counterIssue(0, amdgpu::WaitCounterType::LGKMCNT, MemoryOrderClass::UNORDERED);
+  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   b.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/4, /*bytes=*/4);
   b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/1);
 
   // Native LDS reads and writes share one FIFO completion class. Even with an
   // unordered scalar-memory event on the counter, at most one outstanding
   // event means that the older DS read has completed.
-  b.checkVgprRead(/*wave=*/0, /*reg=*/2, /*lane=*/0);
-  EXPECT_FALSE(b.hasVgprRace(2));
+  b.checkLdsWrite(0, 0, 0, 4, MemoryOrderClass::UNORDERED);
+  EXPECT_FALSE(b.hasLdsRace(0));
   b.clearViolations();
   b.barrier();
   b.checkLdsRead(/*wave=*/1, /*lane=*/0, /*addr=*/4, /*bytes=*/4);
@@ -560,8 +459,8 @@ TEST(RaceDetector, SgprAndLds_PartialCombinedWaitOrdersNativeDsOperations) {
 }
 
 TEST(RaceDetector, SgprAndLds_PartialCombinedWaitMakesOldestDsWriteBarrierEligible) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8);
-  b.scalarLoad(/*wave=*/0, /*sgprBase=*/4, /*numRegs=*/1);
+  RaceTestBuilder b(/*numWaves=*/2);
+  b.counterIssue(0, amdgpu::WaitCounterType::LGKMCNT, MemoryOrderClass::UNORDERED);
   b.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   b.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/4, /*bytes=*/4);
   b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/1);
@@ -572,194 +471,6 @@ TEST(RaceDetector, SgprAndLds_PartialCombinedWaitMakesOldestDsWriteBarrierEligib
   b.checkLdsRead(/*wave=*/1, /*lane=*/0, /*addr=*/4, /*bytes=*/4);
   EXPECT_TRUE(b.hasLdsRace(4));
   b.clearViolations();
-  b.checkSgprRead(/*wave=*/0, /*reg=*/4);
-  EXPECT_TRUE(b.hasSgprRace(4));
-}
-
-TEST(RaceDetector, Ttmp_MissingWaitcnt) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.ttmpLoad(/*wave=*/0, /*ttmpBase=*/2, /*numRegs=*/2);
-  b.checkTtmpRead(/*wave=*/0, /*reg=*/3);
-  EXPECT_TRUE(b.hasTtmpRace(3));
-}
-
-TEST(RaceDetector, Ttmp_WithWaitcnt) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.ttmpLoad(/*wave=*/0, /*ttmpBase=*/2, /*numRegs=*/2);
-  b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/0);
-  b.checkTtmpRead(/*wave=*/0, /*reg=*/3);
-  EXPECT_FALSE(b.hasRace());
-}
-
-TEST(RaceDetector, Ttmp_KmcntRetiresOnlyScalarCounterDomain) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.ttmpLoad(/*wave=*/0, /*ttmpBase=*/2, /*numRegs=*/1, rocjitsu::amdgpu::WaitCounterType::KMCNT);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/3,
-            /*byteMask=*/0xF, rocjitsu::amdgpu::WaitCounterType::DSCNT);
-
-  b.waitKmcnt(/*wave=*/0, /*kmcnt=*/0);
-  b.checkTtmpRead(/*wave=*/0, /*reg=*/2);
-  EXPECT_FALSE(b.hasRace());
-
-  b.checkVgprRead(/*wave=*/0, /*reg=*/3, /*lane=*/0);
-  EXPECT_TRUE(b.hasVgprRace(3));
-}
-
-TEST(RaceDetector, Ttmp_PartialKmcntKeepsUnorderedScalarLoad) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.ttmpLoad(/*wave=*/0, /*ttmpBase=*/2, /*numRegs=*/1, rocjitsu::amdgpu::WaitCounterType::KMCNT);
-  b.scalarStore(/*wave=*/0, rocjitsu::amdgpu::WaitCounterType::KMCNT);
-
-  b.waitKmcnt(/*wave=*/0, /*kmcnt=*/1);
-  b.checkTtmpRead(/*wave=*/0, /*reg=*/2);
-  EXPECT_TRUE(b.hasTtmpRace(2));
-
-  b.clearViolations();
-  b.waitKmcnt(/*wave=*/0, /*kmcnt=*/0);
-  b.checkTtmpRead(/*wave=*/0, /*reg=*/2);
-  EXPECT_FALSE(b.hasRace());
-}
-
-TEST(RaceDetector, RejectsOutOfRangeScalarLoadDestination) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.ttmpLoad(/*wave=*/0, /*ttmpBase=*/15, /*numRegs=*/2);
-  b.scalarLoad(/*wave=*/0, /*sgprBase=*/7, /*numRegs=*/2);
-  EXPECT_EQ(b.events().totalAllocated(), 0);
-}
-
-// ---- Scalar write-after-write races ----
-
-TEST(RaceDetector, SgprWaw_ScalarLoadThenInstructionWrite) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.scalarLoad(/*wave=*/0, /*sgprBase=*/4, /*numRegs=*/1);
-  b.checkSgprWrite(/*wave=*/0, /*reg=*/4);
-
-  ASSERT_EQ(b.raceCount(), 1);
-  const auto &violation = b.violations().front();
-  EXPECT_EQ(violation.space, RaceViolation::Space::SGPR);
-  EXPECT_EQ(violation.index, 4);
-  EXPECT_EQ(violation.lane, -1);
-  EXPECT_TRUE(violation.isWrite);
-  EXPECT_EQ(violation.conflictingEvent, EventId{0});
-}
-
-TEST(RaceDetector, TtmpWaw_ScalarLoadThenInstructionWrite) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.ttmpLoad(/*wave=*/0, /*ttmpBase=*/4, /*numRegs=*/1);
-  b.checkTtmpWrite(/*wave=*/0, /*reg=*/4);
-
-  ASSERT_EQ(b.raceCount(), 1);
-  const auto &violation = b.violations().front();
-  EXPECT_EQ(violation.space, RaceViolation::Space::TTMP);
-  EXPECT_EQ(violation.index, 4);
-  EXPECT_EQ(violation.lane, -1);
-  EXPECT_TRUE(violation.isWrite);
-  EXPECT_EQ(violation.conflictingEvent, EventId{0});
-}
-
-TEST(RaceDetector, SgprWaw_ScalarLoadThenScalarLoad) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.scalarLoad(/*wave=*/0, /*sgprBase=*/4, /*numRegs=*/1);
-  b.scalarLoad(/*wave=*/0, /*sgprBase=*/4, /*numRegs=*/1);
-
-  ASSERT_EQ(b.raceCount(), 1);
-  EXPECT_TRUE(b.hasSgprRace(4));
-  EXPECT_TRUE(b.violations().front().isWrite);
-  EXPECT_EQ(b.violations().front().conflictingEvent, EventId{0});
-}
-
-TEST(RaceDetector, TtmpWaw_ScalarLoadThenScalarLoad) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.ttmpLoad(/*wave=*/0, /*ttmpBase=*/4, /*numRegs=*/1);
-  b.ttmpLoad(/*wave=*/0, /*ttmpBase=*/4, /*numRegs=*/1);
-
-  ASSERT_EQ(b.raceCount(), 1);
-  EXPECT_TRUE(b.hasTtmpRace(4));
-  EXPECT_TRUE(b.violations().front().isWrite);
-  EXPECT_EQ(b.violations().front().conflictingEvent, EventId{0});
-}
-
-TEST(RaceDetector, SgprWaw_WaitClearsPendingLoad) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.scalarLoad(/*wave=*/0, /*sgprBase=*/4, /*numRegs=*/1);
-  b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/0);
-  b.checkSgprWrite(/*wave=*/0, /*reg=*/4);
-  EXPECT_FALSE(b.hasRace());
-}
-
-TEST(RaceDetector, TtmpWaw_WaitClearsPendingLoad) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.ttmpLoad(/*wave=*/0, /*ttmpBase=*/4, /*numRegs=*/1);
-  b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/0);
-  b.checkTtmpWrite(/*wave=*/0, /*reg=*/4);
-  EXPECT_FALSE(b.hasRace());
-}
-
-TEST(RaceDetector, SgprWaw_CleanRegisterNoRace) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.scalarLoad(/*wave=*/0, /*sgprBase=*/4, /*numRegs=*/1);
-  b.checkSgprWrite(/*wave=*/0, /*reg=*/5);
-  EXPECT_FALSE(b.hasRace());
-}
-
-TEST(RaceDetector, SgprWaw_WideLoadReportsOnlyOverlappingRegister) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.scalarLoad(/*wave=*/0, /*sgprBase=*/3, /*numRegs=*/2);
-  b.checkSgprWrite(/*wave=*/0, /*reg=*/4);
-
-  ASSERT_EQ(b.raceCount(), 1);
-  EXPECT_EQ(b.violations().front().index, 4);
-  EXPECT_EQ(b.violations().front().conflictingEvent, EventId{0});
-
-  b.clearViolations();
-  b.checkSgprWrite(/*wave=*/0, /*reg=*/5);
-  EXPECT_FALSE(b.hasRace());
-}
-
-TEST(RaceDetector, Sgpr_WideReadReportsPendingEventOnce) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.scalarLoad(/*wave=*/0, /*sgprBase=*/3, /*numRegs=*/2);
-  b.checkSgprRead(/*wave=*/0, /*reg=*/3, /*width=*/2);
-
-  ASSERT_EQ(b.raceCount(), 1);
-  const auto &violation = b.violations().front();
-  EXPECT_EQ(violation.index, 3);
-  EXPECT_FALSE(violation.isWrite);
-  EXPECT_EQ(violation.conflictingEvent, EventId{0});
-}
-
-TEST(RaceDetector, SgprWaw_WideInstructionWriteReportsPendingEventOnce) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.scalarLoad(/*wave=*/0, /*sgprBase=*/3, /*numRegs=*/2);
-  b.checkSgprWrite(/*wave=*/0, /*reg=*/3, /*width=*/2);
-
-  ASSERT_EQ(b.raceCount(), 1);
-  EXPECT_EQ(b.violations().front().index, 3);
-  EXPECT_EQ(b.violations().front().conflictingEvent, EventId{0});
-}
-
-TEST(RaceDetector, TtmpWaw_WideScalarLoadReportsPendingEventOnce) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.ttmpLoad(/*wave=*/0, /*ttmpBase=*/3, /*numRegs=*/2);
-  b.ttmpLoad(/*wave=*/0, /*ttmpBase=*/3, /*numRegs=*/2);
-
-  ASSERT_EQ(b.raceCount(), 1);
-  EXPECT_EQ(b.violations().front().space, RaceViolation::Space::TTMP);
-  EXPECT_EQ(b.violations().front().index, 3);
-  EXPECT_EQ(b.violations().front().conflictingEvent, EventId{0});
-}
-
-TEST(RaceDetector, SgprWaw_PreservesEachPendingConflictingEvent) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.scalarLoad(/*wave=*/0, /*sgprBase=*/4, /*numRegs=*/1);
-  b.scalarLoad(/*wave=*/0, /*sgprBase=*/4, /*numRegs=*/1);
-  b.clearViolations();
-
-  b.checkSgprWrite(/*wave=*/0, /*reg=*/4);
-
-  ASSERT_EQ(b.raceCount(), 2);
-  EXPECT_EQ(b.violations()[0].conflictingEvent, EventId{0});
-  EXPECT_EQ(b.violations()[1].conflictingEvent, EventId{1});
 }
 
 // ---- LDS cross-wave races ----
@@ -768,7 +479,7 @@ TEST(RaceDetector, LdsCrossWave_ZeroLdsSize) {
   // LDS size hint is 0 (e.g. compiler metadata says no LDS) but LDS events
   // arrive anyway (e.g. via inline asm buffer_load_dword lds).
   // Byte counters must grow dynamically to accommodate.
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/1, /*sgprs=*/1);
+  RaceTestBuilder b(/*numWaves=*/2);
   b.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/100, /*bytes=*/4);
   b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/0);
   // Missing barrier → cross-wave race.
@@ -779,7 +490,7 @@ TEST(RaceDetector, LdsCrossWave_ZeroLdsSize) {
 TEST(RaceDetector, LdsCrossWave_MissingBarrier) {
   // Wave 0 writes 1 byte to LDS[1] (covering [1,2)), wave 1 reads without
   // barrier. Byte-level precision: [0,1) should NOT race, [1,2) should.
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/1, /*sgprs=*/1);
+  RaceTestBuilder b(/*numWaves=*/2);
   b.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/1, /*bytes=*/1);
   b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/0);
   // Missing barrier!
@@ -793,7 +504,7 @@ TEST(RaceDetector, LdsCrossWave_MissingBarrier) {
 
 TEST(RaceDetector, LdsCrossWave_WithBarrier) {
   // Wave 0 writes, waitcnt, barrier, then wave 1 reads → safe.
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8);
+  RaceTestBuilder b(/*numWaves=*/2);
   b.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/0);
   b.barrier();
@@ -804,8 +515,8 @@ TEST(RaceDetector, LdsCrossWave_WithBarrier) {
 TEST(RaceDetector, LdsCrossWave_WarMissingBarrier) {
   // WAR: wave 0 reads LDS[0], waitcnt, then wave 1 writes to LDS[0]
   // without barrier → RACE on the write.
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/0);
+  RaceTestBuilder b(/*numWaves=*/2);
+  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/0);
   // Missing barrier!
   b.checkLdsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
@@ -814,8 +525,8 @@ TEST(RaceDetector, LdsCrossWave_WarMissingBarrier) {
 
 TEST(RaceDetector, LdsCrossWave_WarWithBarrier) {
   // WAR: wave 0 reads LDS[0], waitcnt, barrier, then wave 1 writes → safe.
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/0);
+  RaceTestBuilder b(/*numWaves=*/2);
+  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/0);
   b.barrier();
   b.checkLdsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
@@ -824,8 +535,8 @@ TEST(RaceDetector, LdsCrossWave_WarWithBarrier) {
 
 TEST(RaceDetector, LdsCrossWave_WarNoOverlap) {
   // WAR: wave 0 reads LDS[0..4), wave 1 writes LDS[4..8) → safe (no overlap).
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/0);
+  RaceTestBuilder b(/*numWaves=*/2);
+  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/0);
   b.checkLdsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/4, /*bytes=*/4);
   EXPECT_FALSE(b.hasRace());
@@ -834,7 +545,7 @@ TEST(RaceDetector, LdsCrossWave_WarNoOverlap) {
 TEST(RaceDetector, LdsCrossWave_WawMissingBarrier) {
   // WAW: wave 0 writes LDS[0], waitcnt, then wave 1 writes LDS[0] without a
   // barrier. Either write can land last, so the write races.
-  RaceTestBuilder builder(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8);
+  RaceTestBuilder builder(/*numWaves=*/2);
   builder.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   builder.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/0);
   builder.checkLdsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
@@ -843,7 +554,7 @@ TEST(RaceDetector, LdsCrossWave_WawMissingBarrier) {
 
 TEST(RaceDetector, LdsCrossWave_WawWithBarrier) {
   // WAW: wave 0 writes LDS[0], waitcnt, barrier, then wave 1 writes → safe.
-  RaceTestBuilder builder(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8);
+  RaceTestBuilder builder(/*numWaves=*/2);
   builder.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   builder.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/0);
   builder.barrier();
@@ -854,7 +565,7 @@ TEST(RaceDetector, LdsCrossWave_WawWithBarrier) {
 TEST(RaceDetector, LdsCrossWave_WawBarrierWithoutWait) {
   // WAW: a barrier does not order wave 0's write before wave 1's until wave 0
   // has waited for it.
-  RaceTestBuilder builder(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8);
+  RaceTestBuilder builder(/*numWaves=*/2);
   builder.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   builder.barrier();
   builder.checkLdsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
@@ -863,15 +574,14 @@ TEST(RaceDetector, LdsCrossWave_WawBarrierWithoutWait) {
 
 TEST(RaceDetector, LdsCrossWave_WawNoOverlap) {
   // WAW: wave 0 writes LDS[0..4), wave 1 writes LDS[4..8) → safe (no overlap).
-  RaceTestBuilder builder(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8);
+  RaceTestBuilder builder(/*numWaves=*/2);
   builder.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   builder.checkLdsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/4, /*bytes=*/4);
   EXPECT_FALSE(builder.hasRace());
 }
 
 TEST(RaceDetector, LdsWawDisabledPreservesReadWriteChecks) {
-  RaceTestBuilder builder(2, 8, 8, 64, Dim3d(0),
-                          counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna4),
+  RaceTestBuilder builder(2, 64, Dim3d(0), counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna4),
                           /*checkLdsWaw=*/false);
   builder.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   builder.ldsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
@@ -886,7 +596,7 @@ TEST(RaceDetector, LdsWawDisabledPreservesReadWriteChecks) {
   EXPECT_TRUE(builder.hasLdsRace(0));
 
   builder.clearViolations();
-  builder.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/8, /*bytes=*/4, /*vgprDst=*/0);
+  builder.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/8, /*bytes=*/4);
   builder.checkLdsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/8, /*bytes=*/4);
   EXPECT_TRUE(builder.hasLdsRace(8));
 
@@ -902,7 +612,7 @@ TEST(RaceDetector, LdsCrossWave_WawGlobalToLdsMissingBarrier) {
   // orders them.
   for (bool barrier : {false, true}) {
     SCOPED_TRACE(barrier);
-    RaceTestBuilder builder(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, /*waveSize=*/4);
+    RaceTestBuilder builder(/*numWaves=*/2, /*waveSize=*/4);
     builder.globalToLds(/*wave=*/0, /*ldsAddrs=*/{0, 4, 8, 12}, /*bytesPerLane=*/4);
     builder.waitcnt(/*wave=*/0, /*vmcnt=*/0, /*lgkmcnt=*/-1);
     if (barrier)
@@ -918,7 +628,7 @@ TEST(RaceDetector, LdsSameWave_WriteWriteOk) {
   // Two writes to same address, same wave → not a race.
   // Same-wave LDS writes are ordered (same LDS unit, program order).
   // Cross-wave WAW without barrier would be a race, but same-wave is safe.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   b.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   EXPECT_FALSE(b.hasRace());
@@ -926,7 +636,7 @@ TEST(RaceDetector, LdsSameWave_WriteWriteOk) {
 
 TEST(RaceDetector, LdsSameWave_ReadReadOk) {
   // Two reads from same address → not a race.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/0);
   b.barrier();
@@ -936,7 +646,7 @@ TEST(RaceDetector, LdsSameWave_ReadReadOk) {
 }
 
 TEST(RaceDetector, LdsSameWave_WriteReadSameLaneOk) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   EXPECT_FALSE(b.hasRace());
@@ -945,15 +655,15 @@ TEST(RaceDetector, LdsSameWave_WriteReadSameLaneOk) {
 TEST(RaceDetector, LdsSameWave_WriteReadCrossLaneOk) {
   // DS instructions are wave-wide, so a later lane 1 read cannot overtake
   // lane 0's write from the earlier instruction.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   b.checkLdsRead(/*wave=*/0, /*lane=*/1, /*addr=*/0, /*bytes=*/4);
   EXPECT_FALSE(b.hasRace());
 }
 
 TEST(RaceDetector, LdsSameWave_ReadWriteSameLaneOk) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/2);
+  RaceTestBuilder b(/*numWaves=*/1);
+  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   b.checkLdsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   EXPECT_FALSE(b.hasRace());
 }
@@ -961,14 +671,14 @@ TEST(RaceDetector, LdsSameWave_ReadWriteSameLaneOk) {
 TEST(RaceDetector, LdsSameWave_ReadWriteCrossLaneOk) {
   // A later lane 1 write cannot overtake lane 0's read from the earlier
   // wave-wide DS instruction.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/2);
+  RaceTestBuilder b(/*numWaves=*/1);
+  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   b.checkLdsWrite(/*wave=*/0, /*lane=*/1, /*addr=*/0, /*bytes=*/4);
   EXPECT_FALSE(b.hasRace());
 }
 
 TEST(RaceDetector, LdsSameWave_LongHistoryRemainsVisibleToOtherWaves) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8);
+  RaceTestBuilder b(/*numWaves=*/2);
   constexpr int iterations = 600;
   for (int i = 0; i < iterations; ++i) {
     for (int wave = 0; wave < 2; ++wave) {
@@ -977,7 +687,7 @@ TEST(RaceDetector, LdsSameWave_LongHistoryRemainsVisibleToOtherWaves) {
       // before another wave can reuse either region.
       const int addr = wave * 64 + 12;
       b.ldsWrite(wave, /*lane=*/0, addr, /*bytes=*/8);
-      b.ldsRead(wave, /*lane=*/0, addr, /*bytes=*/8, /*vgprDst=*/2);
+      b.ldsRead(wave, /*lane=*/0, addr, /*bytes=*/8);
       b.waitcnt(wave, /*vmcnt=*/-1, /*lgkmcnt=*/0);
     }
   }
@@ -996,7 +706,7 @@ TEST(RaceDetector, LdsSameWave_LongHistoryRemainsVisibleToOtherWaves) {
   // After retirement, the old owner's counts must not hide new accesses
   // from the other wave at the same addresses.
   b.ldsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/12, /*bytes=*/8);
-  b.ldsRead(/*wave=*/1, /*lane=*/0, /*addr=*/12, /*bytes=*/8, /*vgprDst=*/2);
+  b.ldsRead(/*wave=*/1, /*lane=*/0, /*addr=*/12, /*bytes=*/8);
   b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/12, /*bytes=*/4);
   b.checkLdsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/12, /*bytes=*/4);
   EXPECT_EQ(b.raceCount(), 3);
@@ -1005,12 +715,12 @@ TEST(RaceDetector, LdsSameWave_LongHistoryRemainsVisibleToOtherWaves) {
 TEST(RaceDetector, LdsSameWave_SharedChunksKeepOtherWaveHazards) {
   for (bool writes : {false, true}) {
     SCOPED_TRACE(writes ? "RAW" : "WAR");
-    RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8);
+    RaceTestBuilder b(/*numWaves=*/2);
     auto issue = [&](int wave, int addr, int bytes) {
       if (writes) {
         b.ldsWrite(wave, /*lane=*/0, addr, bytes);
       } else {
-        b.ldsRead(wave, /*lane=*/0, addr, bytes, /*vgprDst=*/2);
+        b.ldsRead(wave, /*lane=*/0, addr, bytes);
       }
     };
     auto check = [&](int addr, int bytes) {
@@ -1039,13 +749,13 @@ TEST(RaceDetector, LdsSameWave_SharedChunksKeepOtherWaveHazards) {
 TEST(RaceDetector, LdsSameWave_SpanningAccessChecksLaterChunks) {
   for (bool writes : {false, true}) {
     SCOPED_TRACE(writes ? "RAW" : "WAR");
-    RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8);
+    RaceTestBuilder b(/*numWaves=*/2);
     if (writes) {
       b.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/8, /*bytes=*/4);
       b.ldsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/16, /*bytes=*/4);
     } else {
-      b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/8, /*bytes=*/4, /*vgprDst=*/2);
-      b.ldsRead(/*wave=*/1, /*lane=*/0, /*addr=*/16, /*bytes=*/4, /*vgprDst=*/2);
+      b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/8, /*bytes=*/4);
+      b.ldsRead(/*wave=*/1, /*lane=*/0, /*addr=*/16, /*bytes=*/4);
     }
     ASSERT_FALSE(b.hasRace());
     // The first chunk belongs only to wave 0; the query must reach the second
@@ -1062,12 +772,12 @@ TEST(RaceDetector, LdsSameWave_SpanningAccessChecksLaterChunks) {
 TEST(RaceDetector, LdsMayConflictChecksOnlyTheAccessedChunks) {
   for (bool writes : {false, true}) {
     SCOPED_TRACE(writes ? "RAW" : "WAR");
-    RaceTestBuilder builder(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8);
+    RaceTestBuilder builder(/*numWaves=*/2);
     // Wave 1's pending access lies in the gap between wave 0's two ranges.
     if (writes) {
       builder.ldsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/1024, /*bytes=*/4);
     } else {
-      builder.ldsRead(/*wave=*/1, /*lane=*/0, /*addr=*/1024, /*bytes=*/4, /*vgprDst=*/2);
+      builder.ldsRead(/*wave=*/1, /*lane=*/0, /*addr=*/1024, /*bytes=*/4);
     }
     auto intervals = [](std::initializer_list<Interval> ranges) {
       IntervalSet set;
@@ -1097,11 +807,11 @@ TEST(RaceDetector, LdsMayConflictChecksOnlyTheAccessedChunks) {
 TEST(RaceDetector, LdsMayConflictScansTheEventsOfALiveChunk) {
   for (bool writes : {false, true}) {
     SCOPED_TRACE(writes ? "RAW" : "WAR");
-    RaceTestBuilder builder(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8);
+    RaceTestBuilder builder(/*numWaves=*/2);
     if (writes) {
       builder.ldsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/1024, /*bytes=*/4);
     } else {
-      builder.ldsRead(/*wave=*/1, /*lane=*/0, /*addr=*/1024, /*bytes=*/4, /*vgprDst=*/2);
+      builder.ldsRead(/*wave=*/1, /*lane=*/0, /*addr=*/1024, /*bytes=*/4);
     }
     auto range = [](int start, int end) {
       IntervalSet set;
@@ -1123,12 +833,12 @@ TEST(RaceDetector, LdsMayConflictScansTheEventsOfALiveChunk) {
 TEST(RaceDetector, LdsSameWave_MixedOrderingSurvivesPartialRetirement) {
   for (bool writes : {false, true}) {
     SCOPED_TRACE(writes ? "RAW" : "WAR");
-    RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8);
+    RaceTestBuilder b(/*numWaves=*/2);
     auto ordinary = [&](int wave) {
       if (writes) {
         b.ldsWrite(wave, /*lane=*/0, /*addr=*/12, /*bytes=*/8);
       } else {
-        b.ldsRead(wave, /*lane=*/0, /*addr=*/12, /*bytes=*/8, /*vgprDst=*/2);
+        b.ldsRead(wave, /*lane=*/0, /*addr=*/12, /*bytes=*/8);
       }
     };
     auto check = [&](int wave) {
@@ -1145,7 +855,7 @@ TEST(RaceDetector, LdsSameWave_MixedOrderingSurvivesPartialRetirement) {
     if (writes) {
       b.unorderedLdsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/14, /*bytes=*/4);
     } else {
-      b.unorderedLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/14, /*bytes=*/4, /*vgprDst=*/4);
+      b.unorderedLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/14, /*bytes=*/4);
     }
     // The unordered store overlaps the wave's own pending DS write.
     ASSERT_EQ(b.raceCount(), writes ? 1 : 0);
@@ -1181,318 +891,12 @@ TEST(RaceDetector, LdsSameWave_MixedOrderingSurvivesPartialRetirement) {
   }
 }
 
-// ---- Same-wave VGPR via LDS load ----
-
-TEST(RaceDetector, SameWave_WriteReadRace) {
-  // LDS load into VGPR, read VGPR without waitcnt → RACE.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/2);
-  b.checkVgprRead(/*wave=*/0, /*reg=*/2, /*lane=*/0);
-  EXPECT_TRUE(b.hasVgprRace(2));
-}
-
-TEST(RaceDetector, SameWave_WriteWaitcntOk) {
-  // LDS load into VGPR, waitcnt, read VGPR → safe.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/2);
-  b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/0);
-  b.checkVgprRead(/*wave=*/0, /*reg=*/2, /*lane=*/0);
-  EXPECT_FALSE(b.hasRace());
-}
-
-TEST(RaceDetector, SameWave_DoubleWriteRace) {
-  // Two LDS loads into same VGPR, waitcnt(1) drains oldest → newest RACE.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4,
-            /*vgprDst=*/2); // oldest
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/64, /*bytes=*/4,
-            /*vgprDst=*/2);                           // newest
-  b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/1); // drain oldest
-  b.checkVgprRead(/*wave=*/0, /*reg=*/2, /*lane=*/0); // still racing
-  EXPECT_TRUE(b.hasVgprRace(2));
-}
-
-TEST(RaceDetector, SameWave_BarrierNoWaitcnt) {
-  // Barrier without waitcnt doesn't clear same-wave events.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/2);
-  b.barrier(); // no waitcnt first!
-  b.checkVgprRead(/*wave=*/0, /*reg=*/2, /*lane=*/0);
-  EXPECT_TRUE(b.hasVgprRace(2));
-}
-
-TEST(RaceDetector, SameWave_WaitcntBarrierOk) {
-  // Waitcnt then barrier → safe.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/2);
-  b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/0);
-  b.barrier();
-  b.checkVgprRead(/*wave=*/0, /*reg=*/2, /*lane=*/0);
-  EXPECT_FALSE(b.hasRace());
-}
-
-// ---- VGPR write-after-write races ----
-
-TEST(RaceDetector, VgprWaw_GlobalLoadThenInstructionWrite) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/2, /*numRegs=*/1);
-  b.checkVgprWrite(/*wave=*/0, /*reg=*/2, /*lane=*/0);
-
-  ASSERT_EQ(b.raceCount(), 1);
-  const auto &violation = b.violations().front();
-  EXPECT_EQ(violation.space, RaceViolation::Space::VGPR);
-  EXPECT_EQ(violation.index, 2);
-  EXPECT_EQ(violation.lane, 0);
-  EXPECT_TRUE(violation.isWrite);
-  EXPECT_EQ(violation.conflictingEvent, EventId{0});
-}
-
-TEST(RaceDetector, VgprWaw_LdsReadThenInstructionWrite) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/2);
-  b.checkVgprWrite(/*wave=*/0, /*reg=*/2, /*lane=*/0);
-  EXPECT_TRUE(b.hasVgprRace(2));
-}
-
-TEST(RaceDetector, VgprWaw_SameCompletionClassIsOrdered) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/2, /*numRegs=*/1);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/2, /*numRegs=*/1);
-
-  EXPECT_FALSE(b.hasRace());
-}
-
-TEST(RaceDetector, VgprWaw_UnorderedLoadsRace) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/2, /*numRegs=*/1, /*exec=*/0,
-               /*byteMask=*/0xF, MemoryOrderClass::UNORDERED);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/2, /*numRegs=*/1, /*exec=*/0,
-               /*byteMask=*/0xF, MemoryOrderClass::UNORDERED);
-
-  EXPECT_TRUE(b.hasVgprRace(2));
-}
-
-TEST(RaceDetector, VgprWaw_DifferentCompletionClassesAreUnordered) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/2, /*numRegs=*/1);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/2, /*numRegs=*/1, /*exec=*/0,
-               /*byteMask=*/0xF, MemoryOrderClass::UNORDERED);
-
-  EXPECT_TRUE(b.hasVgprRace(2));
-}
-
-TEST(RaceDetector, VgprWaw_MixedOrderFlatLoadThenGlobalLoadRace) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.globalLoadWithObligations(/*wave=*/0, /*vgprBase=*/2, /*numRegs=*/1,
-                              kMixedOrderGenericFlatLoadObligations);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/2, /*numRegs=*/1);
-
-  EXPECT_TRUE(b.hasVgprRace(2));
-}
-
-TEST(RaceDetector, VgprWaw_GlobalLoadThenMixedOrderFlatLoadRace) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/2, /*numRegs=*/1);
-  b.globalLoadWithObligations(/*wave=*/0, /*vgprBase=*/2, /*numRegs=*/1,
-                              kMixedOrderGenericFlatLoadObligations);
-
-  EXPECT_TRUE(b.hasVgprRace(2));
-}
-
-TEST(RaceDetector, VgprWaw_WaitcntClearsPendingLoad) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/2, /*numRegs=*/1);
-  b.waitcnt(/*wave=*/0, /*vmcnt=*/0);
-  b.checkVgprWrite(/*wave=*/0, /*reg=*/2, /*lane=*/0);
-  EXPECT_FALSE(b.hasRace());
-}
-
-TEST(RaceDetector, VgprWaw_CleanRegisterNoRace) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/1, /*numRegs=*/1);
-  b.checkVgprWrite(/*wave=*/0, /*reg=*/2, /*lane=*/0);
-  EXPECT_FALSE(b.hasRace());
-}
-
-TEST(RaceDetector, VgprWaw_WriteLaneMaskHonorsPendingLoadLanes) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8, /*waveSize=*/32);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/2, /*numRegs=*/1, /*exec=*/1ULL << 5);
-
-  b.checkVgprWriteLanes(/*wave=*/0, /*reg=*/2, /*laneMask=*/1ULL << 3);
-  EXPECT_FALSE(b.hasRace());
-  b.checkVgprWriteLanes(/*wave=*/0, /*reg=*/2,
-                        /*laneMask=*/(1ULL << 3) | (1ULL << 5));
-
-  ASSERT_EQ(b.raceCount(), 1);
-  EXPECT_EQ(b.violations().front().lane, 5);
-}
-
-TEST(RaceDetector, OrderedCountExportSourceProtectsOverlappingBytesAndLanes) {
-  std::vector<RaceViolation> reports;
-  RaceDetector detector(
-      1, 8, 8, Dim3d(0), [&](RaceViolation v) { reports.push_back(v); },
-      counterCapacitiesForArch(rocjitsu::IsaFamily::Rdna1), 64 * 1024);
-  auto &wave = detector.getWaveRaceState(0);
-  constexpr uint64_t lane5 = uint64_t{1} << 5;
-  wave.registerEvent(testInstruction(0), MemoryEventType::GDS_ORDERED_COUNT_SOURCE, {1}, lane5,
-                     /*byteMask=*/0xc);
-  wave.registerEvent(testInstruction(8), MemoryEventType::VGPR_TO_LDS, {2}, lane5, 0xc);
-
-  wave.checkVgprReadLanes(1, lane5, 0xf);
-  wave.checkVgprWriteLanes(1, lane5 >> 1, 0xf);
-  wave.checkVgprWriteLanes(1, lane5, 0x3);
-  wave.checkVgprWrite(1, lane5, 0x3, MemoryOrderClass::GDS);
-  wave.checkVgprWriteLanes(2, lane5, 0xc);
-  EXPECT_TRUE(reports.empty());
-
-  wave.checkVgprWriteLanes(1, lane5 | (lane5 >> 1), 0x6);
-  wave.checkVgprWrite(1, lane5, 0x8, MemoryOrderClass::GDS);
-  ASSERT_EQ(reports.size(), 2u);
-  for (const auto &report : reports) {
-    EXPECT_TRUE(report.isWrite);
-    EXPECT_EQ(report.index, 1);
-    EXPECT_EQ(report.lane, 5);
-  }
-}
-
-TEST(RaceDetector, VgprWaw_SubDwordDisjointBytesNoRace) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/2, /*vgprDst=*/2,
-            /*byteMask=*/0b0011);
-  b.checkVgprWrite(/*wave=*/0, /*reg=*/2, /*lane=*/0, /*byteMask=*/0b1100);
-  EXPECT_FALSE(b.hasRace());
-}
-
-TEST(RaceDetector, VgprWaw_SubDwordOverlappingBytesRace) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/2, /*vgprDst=*/2,
-            /*byteMask=*/0b0011);
-  b.checkVgprWrite(/*wave=*/0, /*reg=*/2, /*lane=*/0, /*byteMask=*/0b0011);
-  EXPECT_TRUE(b.hasVgprRace(2));
-}
-
-TEST(RaceDetector, VgprWaw_PreservesExactConflictForMultiplePendingLoads) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/2, /*numRegs=*/1);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/2, /*numRegs=*/1);
-  b.checkVgprWrite(/*wave=*/0, /*reg=*/2, /*lane=*/0);
-
-  ASSERT_EQ(b.raceCount(), 2);
-  EXPECT_EQ(b.violations()[0].conflictingEvent, EventId{0});
-  EXPECT_EQ(b.violations()[1].conflictingEvent, EventId{1});
-}
-
-// ---- Deep event stack ----
-
-TEST(RaceDetector, DeepStack_PartialWaitcnt) {
-  // 3 loads, waitcnt(1) drains oldest, newest two still pending.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/0, /*numRegs=*/1); // oldest
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/1, /*numRegs=*/1);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/2, /*numRegs=*/1); // newest
-  b.waitcnt(/*wave=*/0, /*vmcnt=*/1);
-  b.checkVgprRead(/*wave=*/0, /*reg=*/0, /*lane=*/0); // safe (drained)
-  EXPECT_FALSE(b.hasVgprRace(0));
-  b.checkVgprRead(/*wave=*/0, /*reg=*/2, /*lane=*/0); // RACE (newest)
-  EXPECT_TRUE(b.hasVgprRace(2));
-}
-
-TEST(RaceDetector, DeepStack_FullWaitcnt) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/0, /*numRegs=*/1);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/1, /*numRegs=*/1);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/2, /*numRegs=*/1);
-  b.waitcnt(/*wave=*/0, /*vmcnt=*/0);
-  b.checkVgprRead(/*wave=*/0, /*reg=*/0, /*lane=*/0);
-  b.checkVgprRead(/*wave=*/0, /*reg=*/1, /*lane=*/0);
-  b.checkVgprRead(/*wave=*/0, /*reg=*/2, /*lane=*/0);
-  EXPECT_FALSE(b.hasRace());
-}
-
-TEST(RaceDetector, DeepStack_ConsecutiveWaitcnts) {
-  // Two partial waitcnts in sequence. The second drain must retire the
-  // correct (oldest) event — not a newer one that got reordered.
-  //   load v0, load v1, load v2  (3 outstanding, oldest first)
-  //   waitcnt vmcnt(2)           → drain oldest (v0), keep v1 and v2
-  //   load v3                    (v1, v2, v3 outstanding)
-  //   waitcnt vmcnt(2)           → drain oldest (v1), keep v2 and v3
-  //   read v0 → safe  (drained by first waitcnt)
-  //   read v1 → safe  (drained by second waitcnt)
-  //   read v2 → RACE  (still pending)
-  //   read v3 → RACE  (still pending)
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/0, /*numRegs=*/1);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/1, /*numRegs=*/1);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/2, /*numRegs=*/1);
-  b.waitcnt(/*wave=*/0, /*vmcnt=*/2);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/3, /*numRegs=*/1);
-  b.waitcnt(/*wave=*/0, /*vmcnt=*/2);
-  b.checkVgprRead(/*wave=*/0, /*reg=*/0, /*lane=*/0);
-  EXPECT_FALSE(b.hasVgprRace(0));
-  b.checkVgprRead(/*wave=*/0, /*reg=*/1, /*lane=*/0);
-  EXPECT_FALSE(b.hasVgprRace(1));
-  b.checkVgprRead(/*wave=*/0, /*reg=*/2, /*lane=*/0);
-  EXPECT_TRUE(b.hasVgprRace(2));
-  b.checkVgprRead(/*wave=*/0, /*reg=*/3, /*lane=*/0);
-  EXPECT_TRUE(b.hasVgprRace(3));
-}
-
-// ---- D16 (byte-level VGPR races) ----
-
-TEST(RaceDetector, D16_LoHiLoadDrained) {
-  // Load lo half, load hi half, drain oldest (lo) → lo read safe.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/2,
-            /*byteMask=*/0x3); // lo
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/2,
-            /*byteMask=*/0xC);                        // hi
-  b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/1); // drain oldest (lo)
-  b.checkVgprRead(/*wave=*/0, /*reg=*/2, /*lane=*/0,
-                  /*byteMask=*/0x3); // lo safe
-  EXPECT_FALSE(b.hasRace());
-}
-
-TEST(RaceDetector, D16_HiOutstanding_LoSafe) {
-  // Hi half still outstanding, but we only read lo → safe.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/2,
-            /*byteMask=*/0x3); // lo
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/2,
-            /*byteMask=*/0xC);                        // hi
-  b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/1); // drain lo
-  b.checkVgprRead(/*wave=*/0, /*reg=*/2, /*lane=*/0,
-                  /*byteMask=*/0x3); // read lo only
-  EXPECT_FALSE(b.hasRace());
-}
-
-TEST(RaceDetector, D16_FullLoadRaces) {
-  // Full-register load, partial waitcnt → full read races.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/2,
-            /*byteMask=*/0xF);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/64, /*bytes=*/4, /*vgprDst=*/3,
-            /*byteMask=*/0xF);
-  b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/1); // drain oldest (v2)
-  b.checkVgprRead(/*wave=*/0, /*reg=*/3, /*lane=*/0); // v3 still pending → RACE
-  EXPECT_TRUE(b.hasVgprRace(3));
-}
-
-TEST(RaceDetector, D16_LoOutstanding_FullRaces) {
-  // Lo half outstanding, full read → races (overlapping bytes).
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/2,
-            /*byteMask=*/0x3);
-  b.checkVgprRead(/*wave=*/0, /*reg=*/2, /*lane=*/0,
-                  /*byteMask=*/0xF); // full read → RACE
-  EXPECT_TRUE(b.hasVgprRace(2));
-}
-
 // ---- Direct-to-LDS (GlobalToLds) ----
 
 TEST(RaceDetector, Dtl_CrossWaveRace) {
   // Wave 0 does DTL load to LDS, waitcnt, but no barrier.
   // Wave 1 reads LDS → RACE (WAVE_COMPLETE but not RETIRED).
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/2);
   b.globalToLds(/*wave=*/0, /*ldsAddrs=*/{0}, /*bytesPerLane=*/64);
   b.waitcnt(/*wave=*/0, /*vmcnt=*/0);
   b.checkLdsRead(/*wave=*/1, /*lane=*/0, /*addr=*/0, /*bytes=*/4); // RACE
@@ -1501,7 +905,7 @@ TEST(RaceDetector, Dtl_CrossWaveRace) {
 
 TEST(RaceDetector, Dtl_CrossWaveSafe) {
   // Same as above but with barrier → safe.
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/2);
   b.globalToLds(/*wave=*/0, /*ldsAddrs=*/{0}, /*bytesPerLane=*/64);
   b.waitcnt(/*wave=*/0, /*vmcnt=*/0);
   b.barrier();
@@ -1512,14 +916,14 @@ TEST(RaceDetector, Dtl_CrossWaveSafe) {
 TEST(RaceDetector, Dtl_SameWaveMissingVmcntRace) {
   // Direct-to-LDS arrives through VMEM, so unlike an ordinary DS write the
   // owning wave must wait for vmcnt before reading the LDS bytes.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.globalToLds(/*wave=*/0, /*ldsAddrs=*/{0}, /*bytesPerLane=*/4);
   b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   EXPECT_TRUE(b.hasLdsRace(0));
 }
 
 TEST(RaceDetector, Dtl_SameWaveWithVmcntSafe) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.globalToLds(/*wave=*/0, /*ldsAddrs=*/{0}, /*bytesPerLane=*/4);
   b.waitcnt(/*wave=*/0, /*vmcnt=*/0);
   b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
@@ -1527,7 +931,7 @@ TEST(RaceDetector, Dtl_SameWaveWithVmcntSafe) {
 }
 
 TEST(RaceDetector, Dtl_SameWavePartialVmcntRetiresOldest) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.globalToLds(/*wave=*/0, /*ldsAddrs=*/{16}, /*bytesPerLane=*/4, /*exec=*/1);
   b.globalToLds(/*wave=*/0, /*ldsAddrs=*/{64}, /*bytesPerLane=*/4, /*exec=*/1);
   b.waitcnt(/*wave=*/0, /*vmcnt=*/1);
@@ -1543,7 +947,7 @@ TEST(RaceDetector, Dtl_SameWavePartialVmcntRetiresOldest) {
 
 TEST(RaceDetector, TensorDma_CrossWaveLoadRace) {
   // Wave 1 reads the destination of wave 0's tensor load with no wait or barrier.
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/2);
   b.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.checkLdsRead(/*wave=*/1, /*lane=*/0, /*addr=*/4, /*bytes=*/4);
   EXPECT_TRUE(b.hasLdsRace(4));
@@ -1551,7 +955,7 @@ TEST(RaceDetector, TensorDma_CrossWaveLoadRace) {
 
 TEST(RaceDetector, TensorDma_CrossWaveLoadWaitWithoutBarrierRace) {
   // tensorcnt completes the load for wave 0 only; other waves need a barrier.
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/2);
   b.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.waitTensorcnt(/*wave=*/0, /*tensorcnt=*/0);
   b.checkLdsRead(/*wave=*/1, /*lane=*/0, /*addr=*/4, /*bytes=*/4);
@@ -1559,7 +963,7 @@ TEST(RaceDetector, TensorDma_CrossWaveLoadWaitWithoutBarrierRace) {
 }
 
 TEST(RaceDetector, TensorDma_CrossWaveLoadSafe) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/2);
   b.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.waitTensorcnt(/*wave=*/0, /*tensorcnt=*/0);
   b.barrier();
@@ -1570,14 +974,14 @@ TEST(RaceDetector, TensorDma_CrossWaveLoadSafe) {
 TEST(RaceDetector, TensorDma_SameWaveMissingTensorcntRace) {
   // Tensor DMA completes independently of DS, so the issuing wave must wait
   // for tensorcnt before reading the destination.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/12, /*bytes=*/4);
   EXPECT_TRUE(b.hasLdsRace(12));
 }
 
 TEST(RaceDetector, TensorDma_SameWaveWithTensorcntSafe) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.waitTensorcnt(/*wave=*/0, /*tensorcnt=*/0);
   b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/12, /*bytes=*/4);
@@ -1586,7 +990,7 @@ TEST(RaceDetector, TensorDma_SameWaveWithTensorcntSafe) {
 
 TEST(RaceDetector, TensorDma_OnlyTransferredRangesAreTracked) {
   // A padded tile leaves the padding bytes between its rows untouched.
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/2);
   b.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 8}, {.address = 12, .bytes = 8}});
   b.checkLdsRead(/*wave=*/1, /*lane=*/0, /*addr=*/8, /*bytes=*/4);
   b.checkLdsRead(/*wave=*/1, /*lane=*/0, /*addr=*/20, /*bytes=*/4);
@@ -1613,7 +1017,7 @@ TEST(RaceDetector, TensorDma_PartialWaitsUseTheObligationClassNotTheEventOrder) 
                                                           : "UNORDERED obligation");
     std::vector<RaceViolation> violations;
     RaceDetector detector(
-        1, 4, 4, Dim3d(0), [&](RaceViolation v) { violations.push_back(v); },
+        1, Dim3d(0), [&](RaceViolation v) { violations.push_back(v); },
         counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna5), /*ldsSizeBytes=*/64 * 1024);
     auto &wave = detector.getWaveRaceState(0);
     const std::array obligations{
@@ -1638,7 +1042,7 @@ TEST(RaceDetector, TensorDma_PartialWaitsUseTheObligationClassNotTheEventOrder) 
 TEST(RaceDetector, TensorDma_WaitedTransfersWithoutRangesDoNotAccumulate) {
   std::vector<RaceViolation> violations;
   RaceDetector detector(
-      1, 4, 4, Dim3d(0), [&](RaceViolation v) { violations.push_back(v); },
+      1, Dim3d(0), [&](RaceViolation v) { violations.push_back(v); },
       counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna5), /*ldsSizeBytes=*/64 * 1024);
   auto &wave = detector.getWaveRaceState(0);
   const std::array obligations{amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::TENSORCNT,
@@ -1661,16 +1065,16 @@ TEST(RaceDetector, TensorDma_WaitedTransfersWithoutRangesDoNotAccumulate) {
 // A waited transfer with LDS bytes is still visible to other waves until a
 // barrier retires it.
 TEST(RaceDetector, TensorDma_WaitedTransferWithRangesWaitsForABarrier) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/2);
   b.tensorStoreFromLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.waitTensorcnt(/*wave=*/0, /*tensorcnt=*/0);
-  EXPECT_FALSE(b.events().isTrimmable(EventId{0}));
+  EXPECT_EQ(b.events().status(EventId{0}), EventStatus::WAVE_COMPLETE);
   b.barrier();
   EXPECT_EQ(b.events().status(EventId{0}), EventStatus::RETIRED);
 }
 
 TEST(RaceDetector, TensorDma_SameWavePartialTensorcntRetiresOldest) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.tensorLoadToLds(/*wave=*/0, {{.address = 64, .bytes = 16}});
   b.waitTensorcnt(/*wave=*/0, /*tensorcnt=*/1);
@@ -1682,7 +1086,7 @@ TEST(RaceDetector, TensorDma_SameWavePartialTensorcntRetiresOldest) {
 
 TEST(RaceDetector, TensorDma_SameWavePartialTensorcntRetiresStoreAheadOfLoad) {
   // Loads and stores share one tensorcnt FIFO.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.tensorStoreFromLds(/*wave=*/0, {{.address = 32, .bytes = 16}});
   b.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.waitTensorcnt(/*wave=*/0, /*tensorcnt=*/1);
@@ -1697,21 +1101,21 @@ TEST(RaceDetector, TensorDma_SameWavePartialTensorcntRetiresStoreAheadOfLoad) {
 // detector conservatively reports a tensor load and a tensor store from the same
 // wave that touch the same bytes, in either order, until s_wait_tensorcnt.
 TEST(RaceDetector, TensorDma_SameWaveLoadOverwritingAPendingStoreSourceRaces) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.tensorStoreFromLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.tensorLoadToLds(/*wave=*/0, {{.address = 4, .bytes = 8}});
   EXPECT_TRUE(b.hasLdsRace(4));
 }
 
 TEST(RaceDetector, TensorDma_SameWaveStoreReadingAPendingLoadDestinationRaces) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.tensorStoreFromLds(/*wave=*/0, {{.address = 4, .bytes = 8}});
   EXPECT_TRUE(b.hasLdsRace(4));
 }
 
 TEST(RaceDetector, TensorDma_SameWaveOverlappingTransfersAfterTensorcntAreSafe) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.tensorStoreFromLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.waitTensorcnt(/*wave=*/0, /*tensorcnt=*/0);
   b.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
@@ -1722,7 +1126,7 @@ TEST(RaceDetector, TensorDma_SameWaveOverlappingTransfersAfterTensorcntAreSafe) 
 
 TEST(RaceDetector, TensorDma_SameWaveStoresOfTheSameTileAreSafe) {
   // Both only read the tile.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.tensorStoreFromLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.tensorStoreFromLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   EXPECT_FALSE(b.hasRace());
@@ -1730,7 +1134,7 @@ TEST(RaceDetector, TensorDma_SameWaveStoresOfTheSameTileAreSafe) {
 
 TEST(RaceDetector, TensorDma_SameWaveLoadsOverTheSameTileRace) {
   // The detector treats tensor LDS accesses as unordered until a tensor wait.
-  RaceTestBuilder builder(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder builder(/*numWaves=*/1);
   builder.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   builder.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   EXPECT_TRUE(builder.hasRace());
@@ -1741,7 +1145,7 @@ TEST(RaceDetector, TensorDma_SameWaveLoadsOverTheSameTileRace) {
 }
 
 TEST(RaceDetector, TensorDma_SameWaveLoadsAfterTensorcntAreSafe) {
-  RaceTestBuilder builder(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder builder(/*numWaves=*/1);
   builder.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   builder.waitTensorcnt(/*wave=*/0, /*tensorcnt=*/0);
   builder.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
@@ -1752,7 +1156,7 @@ TEST(RaceDetector, TensorDma_SameWaveLoadsAfterTensorcntAreSafe) {
 }
 
 TEST(RaceDetector, TensorDma_SameWaveDisjointTransfersAreSafe) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.tensorStoreFromLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.tensorLoadToLds(/*wave=*/0, {{.address = 16, .bytes = 16}});
   EXPECT_FALSE(b.hasRace());
@@ -1760,7 +1164,7 @@ TEST(RaceDetector, TensorDma_SameWaveDisjointTransfersAreSafe) {
 
 TEST(RaceDetector, TensorDma_CrossWaveLoadThenStoreRace) {
   // Wave 1's store reads bytes wave 0's load may still be writing.
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/2);
   b.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.tensorStoreFromLds(/*wave=*/1, {{.address = 4, .bytes = 8}});
   EXPECT_TRUE(b.hasLdsRace(4));
@@ -1768,21 +1172,21 @@ TEST(RaceDetector, TensorDma_CrossWaveLoadThenStoreRace) {
 
 TEST(RaceDetector, TensorDma_CrossWaveStoreThenLoadRace) {
   // Wave 1's load overwrites bytes wave 0's store may still be reading.
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/2);
   b.tensorStoreFromLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.tensorLoadToLds(/*wave=*/1, {{.address = 4, .bytes = 8}});
   EXPECT_TRUE(b.hasLdsRace(4));
 }
 
 TEST(RaceDetector, TensorDma_CrossWaveStoreSourceOverwriteRace) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/2);
   b.tensorStoreFromLds(/*wave=*/0, {{.address = 32, .bytes = 16}});
   b.checkLdsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/40, /*bytes=*/4);
   EXPECT_TRUE(b.hasLdsRace(40));
 }
 
 TEST(RaceDetector, TensorDma_CrossWaveStoreSourceOverwriteSafe) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/2);
   b.tensorStoreFromLds(/*wave=*/0, {{.address = 32, .bytes = 16}});
   b.waitTensorcnt(/*wave=*/0, /*tensorcnt=*/0);
   b.barrier();
@@ -1791,22 +1195,22 @@ TEST(RaceDetector, TensorDma_CrossWaveStoreSourceOverwriteSafe) {
 }
 
 TEST(RaceDetector, TensorDma_StoreReadsPendingCrossWaveWriteRace) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/2);
   b.ldsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/36, /*bytes=*/4);
   b.tensorStoreFromLds(/*wave=*/0, {{.address = 32, .bytes = 16}});
   EXPECT_TRUE(b.hasLdsRace(36));
 }
 
 TEST(RaceDetector, TensorDma_LoadOverwritesPendingCrossWaveReadRace) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4);
-  b.ldsRead(/*wave=*/1, /*lane=*/0, /*addr=*/4, /*bytes=*/4, /*vgprDst=*/0);
+  RaceTestBuilder b(/*numWaves=*/2);
+  b.ldsRead(/*wave=*/1, /*lane=*/0, /*addr=*/4, /*bytes=*/4);
   b.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   EXPECT_TRUE(b.hasLdsRace(4));
 }
 
 TEST(RaceDetector, TensorDma_LoadAfterCrossWaveReadRetiredSafe) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4);
-  b.ldsRead(/*wave=*/1, /*lane=*/0, /*addr=*/4, /*bytes=*/4, /*vgprDst=*/0);
+  RaceTestBuilder b(/*numWaves=*/2);
+  b.ldsRead(/*wave=*/1, /*lane=*/0, /*addr=*/4, /*bytes=*/4);
   b.waitcnt(/*wave=*/1, /*vmcnt=*/-1, /*lgkmcnt=*/0);
   b.barrier();
   b.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
@@ -1815,7 +1219,7 @@ TEST(RaceDetector, TensorDma_LoadAfterCrossWaveReadRetiredSafe) {
 
 TEST(RaceDetector, TensorDma_StoreReadsSameWavePendingDsWriteRace) {
   // DS and tensor DMA complete independently, so the store needs a DS wait.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/36, /*bytes=*/4);
   b.tensorStoreFromLds(/*wave=*/0, {{.address = 32, .bytes = 16}});
   EXPECT_TRUE(b.hasLdsRace(36));
@@ -1824,7 +1228,7 @@ TEST(RaceDetector, TensorDma_StoreReadsSameWavePendingDsWriteRace) {
 TEST(RaceDetector, TensorDma_RaceIsReportedAtAByteBothAccessesTouch) {
   // The store reads bytes 0-127 but shares only bytes 120-123 with the DS
   // write, so the report names byte 120, not the start of the store.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/120, /*bytes=*/4);
   b.tensorStoreFromLds(/*wave=*/0, {{.address = 0, .bytes = 128}});
   EXPECT_TRUE(b.hasLdsRace(120));
@@ -1832,7 +1236,7 @@ TEST(RaceDetector, TensorDma_RaceIsReportedAtAByteBothAccessesTouch) {
 }
 
 TEST(RaceDetector, TensorDma_StoreReadsSameWaveCompletedDsWriteSafe) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/36, /*bytes=*/4);
   b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/0);
   b.tensorStoreFromLds(/*wave=*/0, {{.address = 32, .bytes = 16}});
@@ -1841,7 +1245,7 @@ TEST(RaceDetector, TensorDma_StoreReadsSameWaveCompletedDsWriteSafe) {
 
 TEST(RaceDetector, TensorDma_OtherCountersDoNotRetireTransfer) {
   // Only tensorcnt tracks tensor DMA.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.waitcnt(/*wave=*/0, /*vmcnt=*/0, /*lgkmcnt=*/0);
   b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/12, /*bytes=*/4);
@@ -1849,7 +1253,7 @@ TEST(RaceDetector, TensorDma_OtherCountersDoNotRetireTransfer) {
 }
 
 TEST(RaceDetector, TensorDma_TensorcntDoesNotRetireDsWrite) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/36, /*bytes=*/4);
   b.waitTensorcnt(/*wave=*/0, /*tensorcnt=*/0);
   b.tensorStoreFromLds(/*wave=*/0, {{.address = 32, .bytes = 16}});
@@ -1858,7 +1262,7 @@ TEST(RaceDetector, TensorDma_TensorcntDoesNotRetireDsWrite) {
 
 TEST(RaceDetector, TensorDma_CrossWaveLoadBarrierWithoutTensorcntRace) {
   // A barrier retires only transfers that their wave has already waited for.
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/2);
   b.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.barrier();
   b.checkLdsRead(/*wave=*/1, /*lane=*/0, /*addr=*/4, /*bytes=*/4);
@@ -1866,7 +1270,7 @@ TEST(RaceDetector, TensorDma_CrossWaveLoadBarrierWithoutTensorcntRace) {
 }
 
 TEST(RaceDetector, TensorDma_CrossWaveStoreWaitWithoutBarrierRace) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/2);
   b.tensorStoreFromLds(/*wave=*/0, {{.address = 32, .bytes = 16}});
   b.waitTensorcnt(/*wave=*/0, /*tensorcnt=*/0);
   b.checkLdsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/40, /*bytes=*/4);
@@ -1875,7 +1279,7 @@ TEST(RaceDetector, TensorDma_CrossWaveStoreWaitWithoutBarrierRace) {
 
 TEST(RaceDetector, TensorDma_DoubleBufferedPartialWaitAndBarrier) {
   // Pipelined kernels wait for all but the newest transfer, then synchronize.
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/2);
   b.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.tensorLoadToLds(/*wave=*/0, {{.address = 64, .bytes = 16}});
   b.waitTensorcnt(/*wave=*/0, /*tensorcnt=*/1);
@@ -1888,7 +1292,7 @@ TEST(RaceDetector, TensorDma_DoubleBufferedPartialWaitAndBarrier) {
 
 TEST(RaceDetector, TensorDma_LaterWaitNeedsAnotherBarrier) {
   // A barrier retires only transfers that were complete when it executed.
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/2);
   b.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.tensorLoadToLds(/*wave=*/0, {{.address = 64, .bytes = 16}});
   b.waitTensorcnt(/*wave=*/0, /*tensorcnt=*/1);
@@ -1905,14 +1309,14 @@ TEST(RaceDetector, TensorDma_LaterWaitNeedsAnotherBarrier) {
 TEST(RaceDetector, TensorDma_DtlOverwritingPendingStoreSourceRace) {
   // Direct-to-LDS completes independently of tensor DMA, so overwriting a
   // pending store's source races until tensorcnt retires the store.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.tensorStoreFromLds(/*wave=*/0, {{.address = 32, .bytes = 16}});
   b.globalToLds(/*wave=*/0, /*ldsAddrs=*/{36}, /*bytesPerLane=*/4, /*exec=*/1);
   EXPECT_TRUE(b.hasLdsRace(36));
 }
 
 TEST(RaceDetector, TensorDma_DtlAfterStoreRetiredSafe) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.tensorStoreFromLds(/*wave=*/0, {{.address = 32, .bytes = 16}});
   b.waitTensorcnt(/*wave=*/0, /*tensorcnt=*/0);
   b.globalToLds(/*wave=*/0, /*ldsAddrs=*/{36}, /*bytesPerLane=*/4, /*exec=*/1);
@@ -1921,14 +1325,14 @@ TEST(RaceDetector, TensorDma_DtlAfterStoreRetiredSafe) {
 
 TEST(RaceDetector, TensorDma_StoreReadsSameWavePendingDtlRace) {
   // Direct-to-LDS completes on vmcnt, independently of tensor DMA.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.globalToLds(/*wave=*/0, /*ldsAddrs=*/{32}, /*bytesPerLane=*/4, /*exec=*/1);
   b.tensorStoreFromLds(/*wave=*/0, {{.address = 32, .bytes = 16}});
   EXPECT_TRUE(b.hasLdsRace(32));
 }
 
 TEST(RaceDetector, TensorDma_StoreReadsSameWaveCompletedDtlSafe) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.globalToLds(/*wave=*/0, /*ldsAddrs=*/{32}, /*bytesPerLane=*/4, /*exec=*/1);
   b.waitcnt(/*wave=*/0, /*vmcnt=*/0);
   b.tensorStoreFromLds(/*wave=*/0, {{.address = 32, .bytes = 16}});
@@ -1936,7 +1340,7 @@ TEST(RaceDetector, TensorDma_StoreReadsSameWaveCompletedDtlSafe) {
 }
 
 TEST(RaceDetector, TensorDma_TransferWithoutRangesTakesATensorcntSlot) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.tensorLoadToLds(/*wave=*/0, {});
   b.waitTensorcnt(/*wave=*/0, /*tensorcnt=*/1);
@@ -1945,7 +1349,7 @@ TEST(RaceDetector, TensorDma_TransferWithoutRangesTakesATensorcntSlot) {
 }
 
 TEST(RaceDetector, TensorDma_EachTransferWithoutRangesTakesOneTensorcntSlot) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.tensorLoadToLds(/*wave=*/0, {});
   b.tensorLoadToLds(/*wave=*/0, {});
@@ -1955,7 +1359,7 @@ TEST(RaceDetector, TensorDma_EachTransferWithoutRangesTakesOneTensorcntSlot) {
 }
 
 TEST(RaceDetector, TensorDma_PartialWaitRetiresAnOlderTransferWithoutRanges) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.tensorLoadToLds(/*wave=*/0, {});
   b.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.waitTensorcnt(/*wave=*/0, /*tensorcnt=*/1);
@@ -1964,7 +1368,7 @@ TEST(RaceDetector, TensorDma_PartialWaitRetiresAnOlderTransferWithoutRanges) {
 }
 
 TEST(RaceDetector, TensorDma_StoreWithoutRangesTakesATensorcntSlot) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.tensorStoreFromLds(/*wave=*/0, {});
   b.waitTensorcnt(/*wave=*/0, /*tensorcnt=*/1);
@@ -1973,7 +1377,7 @@ TEST(RaceDetector, TensorDma_StoreWithoutRangesTakesATensorcntSlot) {
 }
 
 TEST(RaceDetector, TensorDma_TransferWithoutRangesConflictsWithNothing) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/2);
   b.tensorLoadToLds(/*wave=*/0, {});
   b.tensorStoreFromLds(/*wave=*/0, {});
   for (int wave : {0, 1}) {
@@ -1983,15 +1387,26 @@ TEST(RaceDetector, TensorDma_TransferWithoutRangesConflictsWithNothing) {
   EXPECT_FALSE(b.hasRace());
 }
 
+TEST(RaceDetector, EmptyTransfersRetireOnTheirOwnWaitWithPeerWaves) {
+  RaceTestBuilder b(/*numWaves=*/2);
+  b.tensorLoadToLds(0, {});
+  b.tensorStoreFromLds(0, {});
+  b.waitTensorcnt(0, 1);
+  EXPECT_EQ(b.events().status(EventId{0}), EventStatus::RETIRED);
+  EXPECT_EQ(b.events().status(EventId{1}), EventStatus::ACTIVE);
+  b.waitTensorcnt(0, 0);
+  EXPECT_EQ(b.events().status(EventId{1}), EventStatus::RETIRED);
+}
+
 TEST(RaceDetector, TensorDma_RetiredTransferWithoutRangesNoLongerCounts) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.tensorLoadToLds(/*wave=*/0, {});
   b.waitTensorcnt(/*wave=*/0, /*tensorcnt=*/0);
   // Without LDS bytes, the wait alone finishes the transfer; it needs no
   // barrier. Later loads alone could not show that, since they are newer.
   const EventId empty{0};
   ASSERT_EQ(b.events().totalAllocated(), 1);
-  EXPECT_TRUE(b.events().isTrimmable(empty));
+  EXPECT_EQ(b.events().status(empty), EventStatus::RETIRED);
   b.barrier();
   b.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.tensorLoadToLds(/*wave=*/0, {{.address = 64, .bytes = 16}});
@@ -2007,7 +1422,7 @@ TEST(RaceDetector, TensorDma_UnwaitedTransferWithoutRangesKeepsItsSlotAcrossBarr
   // unwaited transfer without ranges still holds the newest slot afterwards:
   // waiting for all but one completes the load before it. Had it lost its
   // slot, the load would still be pending and the read would race.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.tensorLoadToLds(/*wave=*/0, {});
   b.barrier();
@@ -2017,7 +1432,7 @@ TEST(RaceDetector, TensorDma_UnwaitedTransferWithoutRangesKeepsItsSlotAcrossBarr
 }
 
 TEST(RaceDetector, TensorDma_RangeEdgesAreBytePrecise) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/2);
   b.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 16}});
   b.checkLdsRead(/*wave=*/1, /*lane=*/0, /*addr=*/16, /*bytes=*/4);
   EXPECT_FALSE(b.hasRace());
@@ -2030,7 +1445,7 @@ TEST(RaceDetector, TensorDma_RangeEdgesAreBytePrecise) {
 TEST(RaceDetector, TensorDma_RangeEndingMidElementTracksItsTailBytes) {
   // A range can end mid-element, as when an element straddles the end of the
   // wave's LDS allocation. Its trailing bytes are tracked, not rounded away.
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/2);
   b.tensorLoadToLds(/*wave=*/0, {{.address = 0, .bytes = 6}});
   b.checkLdsRead(/*wave=*/1, /*lane=*/0, /*addr=*/4, /*bytes=*/2);
   EXPECT_TRUE(b.hasLdsRace(4));
@@ -2039,7 +1454,7 @@ TEST(RaceDetector, TensorDma_RangeEndingMidElementTracksItsTailBytes) {
 // ---- Exec mask ----
 
 TEST(RaceDetector, Exec_DirectToLdsTracksOnlyActiveLaneIntervals) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.globalToLds(/*wave=*/0, /*ldsAddrs=*/{16}, /*bytesPerLane=*/4, /*exec=*/1);
 
   // globalToLds pads inactive lane addresses with zero. The explicit one-lane
@@ -2051,36 +1466,10 @@ TEST(RaceDetector, Exec_DirectToLdsTracksOnlyActiveLaneIntervals) {
   EXPECT_TRUE(b.hasLdsRace(16));
 }
 
-// ---- Multi-workgroup ----
-
-TEST(RaceDetector, MultiWorkgroup_ReportsIndex) {
-  // Race violation reports correct workgroup index.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8,
-                    /*waveSize=*/64, Dim3d(7, 3, 1));
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/1, /*numRegs=*/1);
-  b.checkVgprRead(/*wave=*/0, /*reg=*/1, /*lane=*/0);
-  ASSERT_EQ(b.raceCount(), 1);
-  auto &v = b.violations()[0];
-  EXPECT_EQ(v.workgroupId.x, 7);
-  EXPECT_EQ(v.workgroupId.y, 3);
-  EXPECT_EQ(v.workgroupId.z, 1);
-}
-
 // ---- LDS additional patterns ----
 
-TEST(RaceDetector, LdsCrossWave_GlobalLoadToLdsWriteMissingVmcnt) {
-  // Global load into VGPR, then LDS write using that VGPR without vmcnt.
-  // The VGPR race fires when the LDS write reads the VGPR source.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/1, /*numRegs=*/1);
-  // no vmcnt before reading v1
-  b.checkVgprRead(/*wave=*/0, /*reg=*/1,
-                  /*lane=*/0); // simulates ds_write reading v1
-  EXPECT_TRUE(b.hasVgprRace(1));
-}
-
 TEST(RaceDetector, GlobalToLdsHonorsLaneMask) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, /*waveSize=*/4);
+  RaceTestBuilder b(/*numWaves=*/2, /*waveSize=*/4);
   b.globalToLds(/*wave=*/0, /*ldsAddrs=*/{0, 4, 8, 12}, /*bytesPerLane=*/4,
                 /*exec=*/0x1);
 
@@ -2094,7 +1483,7 @@ TEST(RaceDetector, GlobalToLdsHonorsLaneMask) {
 TEST(RaceDetector, LdsSameWave_MultiLaneReadOk) {
   // All lanes read same LDS byte after write+waitcnt → safe.
   // Multiple lanes reading same address is not a race.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/0);
   b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
@@ -2105,7 +1494,7 @@ TEST(RaceDetector, LdsSameWave_MultiLaneReadOk) {
 
 TEST(RaceDetector, LdsSameWave_ScatterBroadcastOk) {
   // Each lane writes unique addr, waitcnt, then all read addr 0 → safe.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   b.ldsWrite(/*wave=*/0, /*lane=*/1, /*addr=*/4, /*bytes=*/4);
   b.ldsWrite(/*wave=*/0, /*lane=*/2, /*addr=*/8, /*bytes=*/4);
@@ -2120,7 +1509,7 @@ TEST(RaceDetector, LdsSameWave_ScatterBroadcastOk) {
 TEST(RaceDetector, LdsSameWave_SeparateWritesToSameAddrAreOrdered) {
   // Each call issues a separate DS instruction, so these writes are ordered
   // even though the active lane differs between instructions.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8);
+  RaceTestBuilder b(/*numWaves=*/1);
   b.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   b.ldsWrite(/*wave=*/0, /*lane=*/1, /*addr=*/0, /*bytes=*/4);
   b.ldsWrite(/*wave=*/0, /*lane=*/2, /*addr=*/0, /*bytes=*/4);
@@ -2132,7 +1521,7 @@ TEST(RaceDetector, LdsSameWave_SeparateWritesToSameAddrAreOrdered) {
 TEST(RaceDetector, LdsCrossWave_IrregularSizesAndOffsets) {
   // Exercises byte-count tracking with non-aligned, varying-size accesses
   // that may share or straddle count granularity boundaries.
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8);
+  RaceTestBuilder b(/*numWaves=*/2);
 
   // Wave 0: irregular writes at odd offsets and sizes.
   b.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/3, /*bytes=*/1);   // [3,4)
@@ -2205,7 +1594,7 @@ TEST(RaceDetector, LdsCrossWave_IrregularSizesAndOffsets) {
 // the barrier retired enough events.
 static void crossWaveExecTest(int lgkmcnt1, int lgkmcnt2, bool barrier1, bool barrier2,
                               bool expectFirstReadRace, bool expectSecondReadRace) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8);
+  RaceTestBuilder b(/*numWaves=*/2);
 
   // Wave 0: 4 writes to addrs 0, 4, 8, 12
   b.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
@@ -2312,78 +1701,12 @@ TEST(RaceDetector, Exec_CrossWaveMissingBarrier2) {
                     /*expectSecondReadRace=*/true);
 }
 
-// ---- Global stores ----
-
-TEST(RaceDetector, GlobalStore_CountedByVmcnt) {
-  // Global store is tracked by vmcnt. Issuing a store then a global load
-  // means the load is the 2nd vmcnt event. waitcnt(1) should NOT drain it.
-  // This test verifies that global stores consume vmcnt slots.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
-  b.globalStore(/*wave=*/0);                               // vmcnt event 0 (oldest)
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/1, /*numRegs=*/1); // vmcnt event 1
-  b.waitcnt(/*wave=*/0, /*vmcnt=*/1);                      // drain oldest (store), load stays
-  b.checkVgprRead(/*wave=*/0, /*reg=*/1,
-                  /*lane=*/0); // load still pending → RACE
-  EXPECT_TRUE(b.hasVgprRace(1));
-}
-
-TEST(RaceDetector, GlobalStore_NoVgprRaceOnSource) {
-  // Global stores read VGPRs at issue time. Writing to the source VGPR
-  // after issuing the store should NOT race — the store already captured
-  // the value. (Store has no destination registers.)
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
-  b.globalStore(/*wave=*/0);
-  // Overwriting the "source" VGPR is fine — store doesn't track dest regs.
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/0, /*numRegs=*/1);
-  b.waitcnt(/*wave=*/0, /*vmcnt=*/0);
-  b.checkVgprRead(/*wave=*/0, /*reg=*/0, /*lane=*/0);
-  EXPECT_FALSE(b.hasRace());
-}
-
-// ---- Multi-register loads ----
-
-TEST(RaceDetector, MultiReg_PartialWaitcnt) {
-  // Load 4 registers in one event (like global_load_dwordx4 into v[0:3]).
-  // waitcnt(0) should clear all 4.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/4);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/0, /*numRegs=*/4);
-  b.waitcnt(/*wave=*/0, /*vmcnt=*/0);
-  b.checkVgprRead(/*wave=*/0, /*reg=*/0, /*lane=*/0);
-  b.checkVgprRead(/*wave=*/0, /*reg=*/1, /*lane=*/0);
-  b.checkVgprRead(/*wave=*/0, /*reg=*/2, /*lane=*/0);
-  b.checkVgprRead(/*wave=*/0, /*reg=*/3, /*lane=*/0);
-  EXPECT_FALSE(b.hasRace());
-}
-
-TEST(RaceDetector, MultiReg_NoWaitcnt) {
-  // Load 4 registers, no waitcnt. All 4 should race.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/4);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/0, /*numRegs=*/4);
-  b.checkVgprRead(/*wave=*/0, /*reg=*/0, /*lane=*/0);
-  b.checkVgprRead(/*wave=*/0, /*reg=*/3, /*lane=*/0);
-  EXPECT_TRUE(b.hasVgprRace(0));
-  EXPECT_TRUE(b.hasVgprRace(3));
-}
-
-TEST(RaceDetector, MultiReg_TwoLoads_PartialDrain) {
-  // Two 2-register loads. waitcnt(1) drains the oldest (v[0:1]).
-  // Reading v0 is safe, reading v2 races.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/4);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/0, /*numRegs=*/2); // oldest: v0,v1
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/2, /*numRegs=*/2); // newest: v2,v3
-  b.waitcnt(/*wave=*/0, /*vmcnt=*/1);                      // drain oldest
-  b.checkVgprRead(/*wave=*/0, /*reg=*/0, /*lane=*/0);      // safe
-  EXPECT_FALSE(b.hasVgprRace(0));
-  b.checkVgprRead(/*wave=*/0, /*reg=*/2, /*lane=*/0); // RACE
-  EXPECT_TRUE(b.hasVgprRace(2));
-}
-
 // ---- DTL multi-lane ----
 
 TEST(RaceDetector, Dtl_MultiLane_CrossWaveRace) {
   // DTL with 4 active lanes, each writing 16 bytes to different LDS offsets.
   // Cross-wave read to lane 2's region should detect the race.
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/2);
   // Wave 0: DTL load, lanes 0-3 active, each gets 16 bytes.
   // Lane 0 → LDS[0..16), lane 1 → LDS[16..32), lane 2 → LDS[32..48), lane 3 →
   // LDS[48..64)
@@ -2398,7 +1721,7 @@ TEST(RaceDetector, Dtl_MultiLane_CrossWaveRace) {
 
 TEST(RaceDetector, Dtl_MultiLane_CrossWaveSafeWithBarrier) {
   // Same as above but with barrier → all lanes' regions safe.
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/2);
   b.globalToLds(/*wave=*/0, {0, 16, 32, 48}, /*bytesPerLane=*/16, /*exec=*/0xF);
   b.waitcnt(/*wave=*/0, /*vmcnt=*/0);
   b.barrier();
@@ -2416,9 +1739,7 @@ TEST(RaceDetector, DualAddress_CrossWaveRace) {
   // reading either interval without a barrier races.
   std::vector<RaceViolation> violations;
   RaceDetector detector(/*nWaves=*/
-                        2, /*vgprCount=*/4,
-                        /*sgprCount=*/4, Dim3d(0),
-                        [&](RaceViolation v) { violations.push_back(v); },
+                        2, Dim3d(0), [&](RaceViolation v) { violations.push_back(v); },
                         counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna4),
                         /*ldsSizeBytes=*/64 * 1024);
   auto &rs = detector.getWaveRaceState(0);
@@ -2429,9 +1750,8 @@ TEST(RaceDetector, DualAddress_CrossWaveRace) {
   const std::array obligations{
       amdgpu::MemoryCounterObligation{defaultWaitCounterType(MemoryEventType::VGPR_TO_LDS),
                                       defaultMemoryOrder(MemoryEventType::VGPR_TO_LDS)}};
-  rs.registerLdsEvent(testInstruction(/*pc=*/0), MemoryEventType::VGPR_TO_LDS,
-                      /*registers=*/{}, /*execMask=*/1, /*waveSize=*/64, firstAddrs, secondAddrs,
-                      /*bytesPerLane=*/8, /*byteMask=*/0xF, obligations,
+  rs.registerLdsEvent(testInstruction(/*pc=*/0), MemoryEventType::VGPR_TO_LDS, /*execMask=*/1,
+                      /*waveSize=*/64, firstAddrs, secondAddrs, /*bytesPerLane=*/8, obligations,
                       defaultMemoryOrder(MemoryEventType::VGPR_TO_LDS));
   detector.validateRead(/*addr=*/100, WaveId{1}, /*lane=*/0, /*nBytes=*/4);
   EXPECT_EQ(violations.size(), 1u); // first interval
@@ -2442,147 +1762,60 @@ TEST(RaceDetector, DualAddress_CrossWaveRace) {
   EXPECT_EQ(violations.size(), 2u); // still 2
 }
 
-// ---- Exec mask and lane-level checks ----
-
-TEST(RaceDetector, CheckVgprReadOnlyReportsLanesInLoadExecMask) {
-  RaceTestBuilder active(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
-  active.globalLoad(/*wave=*/0, /*vgprBase=*/1, /*numRegs=*/1, /*exec=*/1ULL << 5);
-  active.checkVgprRead(/*wave=*/0, /*reg=*/1, /*lane=*/5);
-  EXPECT_TRUE(active.hasVgprRace(1));
-
-  RaceTestBuilder inactive(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
-  inactive.globalLoad(/*wave=*/0, /*vgprBase=*/1, /*numRegs=*/1, /*exec=*/1ULL << 5);
-  inactive.checkVgprRead(/*wave=*/0, /*reg=*/1, /*lane=*/0);
-  EXPECT_FALSE(inactive.hasRace());
-}
-
-TEST(RaceDetector, CheckVgprReadLanesReportsMaskedLane) {
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/1, /*numRegs=*/1, /*exec=*/1ULL << 5);
-  b.checkVgprReadLanes(/*wave=*/0, /*reg=*/1, /*laneMask=*/(1ULL << 0) | (1ULL << 5));
-
-  ASSERT_EQ(b.raceCount(), 1);
-  const auto &v = b.violations()[0];
-  EXPECT_EQ(v.space, RaceViolation::Space::VGPR);
-  EXPECT_EQ(v.index, 1);
-  EXPECT_EQ(v.lane, 5);
-}
-
 // ---- Mixed counter types ----
 
-TEST(RaceDetector, Mixed_VmcntAndLgkmcnt) {
-  // Global load (vmcnt) and LDS load (lgkmcnt) in flight simultaneously.
-  // waitcnt vmcnt(0) clears global load but not LDS load.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/0, /*numRegs=*/1); // vmcnt
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4,
-            /*vgprDst=*/1);           // lgkmcnt
-  b.waitcnt(/*wave=*/0, /*vmcnt=*/0); // clear global load only
-  b.checkVgprRead(/*wave=*/0, /*reg=*/0,
-                  /*lane=*/0); // global load cleared → safe
-  EXPECT_FALSE(b.hasVgprRace(0));
-  b.checkVgprRead(/*wave=*/0, /*reg=*/1,
-                  /*lane=*/0); // LDS load still pending → RACE
-  EXPECT_TRUE(b.hasVgprRace(1));
-}
-
-TEST(RaceDetector, Mixed_LgkmcntAndVmcnt) {
-  // Reverse: waitcnt lgkmcnt(0) clears LDS load but not global load.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/0, /*numRegs=*/1); // vmcnt
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4,
-            /*vgprDst=*/1);                           // lgkmcnt
-  b.waitcnt(/*wave=*/0, /*vmcnt=*/-1, /*lgkmcnt=*/0); // clear LDS load only
-  b.checkVgprRead(/*wave=*/0, /*reg=*/1, /*lane=*/0); // LDS load cleared → safe
-  EXPECT_FALSE(b.hasVgprRace(1));
-  b.checkVgprRead(/*wave=*/0, /*reg=*/0,
-                  /*lane=*/0); // global load still pending → RACE
-  EXPECT_TRUE(b.hasVgprRace(0));
-}
-
-TEST(RaceDetector, Mixed_BothCleared) {
-  // Both vmcnt(0) and lgkmcnt(0) → everything safe.
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/4, /*sgprs=*/4);
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/0, /*numRegs=*/1);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/1);
-  b.scalarLoad(/*wave=*/0, /*sgprBase=*/0, /*numRegs=*/1);
-  b.waitcnt(/*wave=*/0, /*vmcnt=*/0, /*lgkmcnt=*/0);
-  b.checkVgprRead(/*wave=*/0, /*reg=*/0, /*lane=*/0);
-  b.checkVgprRead(/*wave=*/0, /*reg=*/1, /*lane=*/0);
-  b.checkSgprRead(/*wave=*/0, /*reg=*/0);
-  EXPECT_FALSE(b.hasRace());
-}
-
 TEST(RaceDetector, EventRegistry_NarrowWindow) {
-  // Circular buffer: 4 VGPRs loaded in rotation. Each iteration drains
-  // the oldest, checks that it's safe, checks that others still race,
-  // then reloads into the freed register.
-  int N = 10;
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/N, /*sgprs=*/4);
+  constexpr int window = 10;
+  RaceTestBuilder b(1);
+  for (int i = 0; i < window; ++i)
+    b.counterIssue(0, amdgpu::WaitCounterType::VMCNT, MemoryOrderClass::VMEM);
 
-  for (int i = 0; i < N; ++i) {
-    b.globalLoad(/*wave=*/0, /*vgprBase=*/i, /*numRegs=*/1);
+  for (int i = 0; i < 1000; ++i) {
+    SCOPED_TRACE(i);
+    b.waitcnt(0, window - 1);
+    EXPECT_EQ(b.events().status(EventId{i}), EventStatus::RETIRED);
+    EXPECT_EQ(b.events().status(EventId{i + 1}), EventStatus::ACTIVE);
+    EXPECT_EQ(b.events().status(EventId{i + window - 1}), EventStatus::ACTIVE);
+    b.counterIssue(0, amdgpu::WaitCounterType::VMCNT, MemoryOrderClass::VMEM);
   }
-
-  for (int iter = 0; iter < 1000; ++iter) {
-    int drained = iter % N;
-    int stillPending0 = (iter + 1) % N;
-    int stillPending1 = (iter + N + 1) % N;
-
-    b.waitcnt(/*wave=*/0, /*vmcnt=*/N - 1);
-
-    b.clearViolations();
-    b.checkVgprRead(/*wave=*/0, /*reg=*/drained, /*lane=*/0);
-    EXPECT_FALSE(b.hasVgprRace(drained)) << "iter=" << iter;
-
-    b.clearViolations();
-    b.checkVgprRead(/*wave=*/0, /*reg=*/stillPending0, /*lane=*/0);
-    EXPECT_TRUE(b.hasVgprRace(stillPending0)) << "iter=" << iter;
-
-    b.clearViolations();
-    b.checkVgprRead(/*wave=*/0, /*reg=*/stillPending1, /*lane=*/0);
-    EXPECT_TRUE(b.hasVgprRace(stillPending1)) << "iter=" << iter;
-
-    b.globalLoad(/*wave=*/0, /*vgprBase=*/drained, /*numRegs=*/1);
-  }
+  EXPECT_GT(b.events().trimmedCount(), 0);
 }
 
 // ---- EventRegistry trimming ----
 
 TEST(RaceDetector, EventRegistry_TrimWithoutBarrier) {
-  // Single wave, no LDS, no barrier. WAVE_COMPLETE non-LDS events are
-  // trimmable. Trimming is triggered automatically inside add() every
-  // kTrimAttemptInterval allocations.
+  // Single wave, no LDS, no barrier. Completed wave-local events retire. Trimming is triggered
+  // automatically inside add() every kTrimAttemptInterval allocations.
   int N = EventRegistry::kTrimAttemptInterval - 1;
-  RaceTestBuilder b(/*numWaves=*/1, /*vgprs=*/2, /*sgprs=*/2);
+  RaceTestBuilder b(/*numWaves=*/1);
 
   // Allocate N events (one short of the trim interval) — no trim yet.
   for (int i = 0; i < N; ++i) {
-    b.globalLoad(/*wave=*/0, /*vgprBase=*/0, /*numRegs=*/1);
+    b.counterIssue(/*wave=*/0, amdgpu::WaitCounterType::VMCNT, MemoryOrderClass::VMEM);
     b.waitcnt(/*wave=*/0, /*vmcnt=*/0);
   }
   EXPECT_EQ(b.events().totalAllocated(), N);
   EXPECT_EQ(b.events().trimmedCount(), 0);
 
   // One more allocation triggers trimming.
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/0, /*numRegs=*/1);
+  b.counterIssue(/*wave=*/0, amdgpu::WaitCounterType::VMCNT, MemoryOrderClass::VMEM);
   b.waitcnt(/*wave=*/0, /*vmcnt=*/0);
 
   EXPECT_EQ(b.events().totalAllocated(), N + 1);
   EXPECT_GT(b.events().trimmedCount(), 0);
   EXPECT_LT(b.events().size(), N);
 
-  // Race detection still works after trimming.
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/1, /*numRegs=*/1);
-  b.checkVgprRead(/*wave=*/0, /*reg=*/1, /*lane=*/0);
-  EXPECT_TRUE(b.hasVgprRace(1));
+  // LDS detection still works after trimming counter-only events.
+  b.globalToLds(0, {0}, 4, 1);
+  b.checkLdsRead(0, 0, 0, 4);
+  EXPECT_TRUE(b.hasLdsRace(0));
 }
 
 TEST(RaceDetector, EventRegistry_TrimWithBarrier) {
   // Two waves, LDS events require s_barrier to reach RETIRED.
   // Trimming is triggered inside add() after enough allocations.
   int N = EventRegistry::kTrimAttemptInterval - 1;
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4);
+  RaceTestBuilder b(/*numWaves=*/2);
 
   // Allocate N events (one short of the trim interval) — no trim yet.
   for (int i = 0; i < N; ++i) {
@@ -2615,65 +1848,6 @@ TEST(RaceDetector, EventRegistry_TrimWithBarrier) {
 // handle millions of handler calls efficiently. These tests verify the raw
 // handler invocation count at the core level.
 
-TEST(RaceDetector, HandlerFiresPerLane) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/256, /*sgprs=*/32);
-
-  // Global load into v0 with full exec mask (all 64 lanes active).
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/0, /*numRegs=*/1);
-
-  // Check v0 across all 64 lanes without waitcnt — each lane fires the handler.
-  for (int lane = 0; lane < 64; ++lane) {
-    b.checkVgprRead(/*wave=*/0, /*reg=*/0, lane);
-  }
-
-  EXPECT_EQ(b.raceCount(), 64);
-}
-
-TEST(RaceDetector, HandlerFiresPerRegister) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/256, /*sgprs=*/32);
-
-  // Load into v0..v3 (4 registers).
-  b.globalLoad(/*wave=*/0, /*vgprBase=*/0, /*numRegs=*/4);
-
-  // Read all 4 without waitcnt.
-  for (int reg = 0; reg < 4; ++reg) {
-    b.checkVgprRead(/*wave=*/0, reg, /*lane=*/0);
-  }
-
-  EXPECT_EQ(b.raceCount(), 4);
-}
-
-TEST(RaceDetector, MultipleDistinctRaces) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/256, /*sgprs=*/32);
-
-  // Two independent races at different PCs.
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/10);
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/16, /*bytes=*/4, /*vgprDst=*/20);
-
-  // Read both without waitcnt — two distinct races.
-  b.checkVgprRead(/*wave=*/0, /*reg=*/10, /*lane=*/0);
-  b.checkVgprRead(/*wave=*/0, /*reg=*/20, /*lane=*/0);
-
-  EXPECT_EQ(b.raceCount(), 2);
-  EXPECT_TRUE(b.hasVgprRace(10));
-  EXPECT_TRUE(b.hasVgprRace(20));
-}
-
-TEST(RaceDetector, RepeatedCheckSameRace) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/256, /*sgprs=*/32);
-
-  b.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4, /*vgprDst=*/0);
-
-  // Check the same register+lane 100 times. The handler fires every time
-  // because the core race detector does not deduplicate — that is the
-  // plugin's responsibility.
-  for (int i = 0; i < 100; ++i) {
-    b.checkVgprRead(/*wave=*/0, /*reg=*/0, /*lane=*/0);
-  }
-
-  EXPECT_EQ(b.raceCount(), 100);
-}
-
 // ---- Split barriers (s_barrier_signal / s_barrier_wait) ----
 //
 // In the detector's direct signal/wait handoff, the issuing wave completes its
@@ -2694,16 +1868,14 @@ void dsWrite(RaceTestBuilder &b, int wave, int addr = kX) {
              amdgpu::WaitCounterType::DSCNT);
 }
 
-void dsRead(RaceTestBuilder &b, int wave, int vgprDst, int addr = kX) {
-  b.ldsRead(wave, /*lane=*/0, addr, /*bytes=*/4, vgprDst, /*byteMask=*/0xF,
-            amdgpu::WaitCounterType::DSCNT);
+void dsRead(RaceTestBuilder &b, int wave, int addr = kX) {
+  b.ldsRead(wave, /*lane=*/0, addr, /*bytes=*/4, amdgpu::WaitCounterType::DSCNT);
 }
 
 /// Exactly one LDS race, by `wave`'s access of the byte at `addr`.
 void expectOneLdsRace(const RaceTestBuilder &b, int wave, int addr, bool isWrite) {
   ASSERT_EQ(b.raceCount(), 1);
   const RaceViolation &violation = b.violations().front();
-  EXPECT_EQ(violation.space, RaceViolation::Space::LDS);
   EXPECT_EQ(violation.index, addr);
   EXPECT_EQ(violation.wave, wave);
   EXPECT_EQ(violation.isWrite, isWrite);
@@ -2720,7 +1892,7 @@ void signalAndComplete(RaceTestBuilder &b, BarrierRoundId round, const std::vect
 } // namespace
 
 TEST(RaceDetector, SplitBarrier_WaitedBeforeSignalOrdersReaderAfterWait) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
   const BarrierRoundId round = RaceTestBuilder::workgroupRound(0);
   dsWrite(b, 0);
   b.waitDscnt(0, 0);
@@ -2735,7 +1907,7 @@ TEST(RaceDetector, SplitBarrier_ThresholdSelectsWhichProducerIsAcquired) {
     for (int first : {0, 1}) {
       SCOPED_TRACE(threshold);
       SCOPED_TRACE(first);
-      RaceTestBuilder b(/*numWaves=*/3, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+      RaceTestBuilder b(/*numWaves=*/3, kWave32);
       dsWrite(b, 0, kX);
       dsWrite(b, 1, kY);
       b.waitDscnt(0, 0);
@@ -2761,7 +1933,7 @@ TEST(RaceDetector, SplitBarrier_ThresholdSelectsWhichProducerIsAcquired) {
 
 // The write completes after the round, so nothing released it.
 TEST(RaceDetector, SplitBarrier_CompletedAfterRoundCompletesRaces) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
   const BarrierRoundId round = RaceTestBuilder::workgroupRound(0);
   dsWrite(b, 0);
   signalAndComplete(b, round, {0, 1});
@@ -2774,7 +1946,7 @@ TEST(RaceDetector, SplitBarrier_CompletedAfterRoundCompletesRaces) {
 // The write completes after its wave's signal but before the round completes.
 // The signal released only what had completed when it executed.
 TEST(RaceDetector, SplitBarrier_CompletedAfterSignalBeforeRoundCompletesRaces) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
   const BarrierRoundId round = RaceTestBuilder::workgroupRound(0);
   dsWrite(b, 0);
   b.signal(0, round);
@@ -2788,7 +1960,7 @@ TEST(RaceDetector, SplitBarrier_CompletedAfterSignalBeforeRoundCompletesRaces) {
 
 // The reader's access precedes its own wait, so it acquired nothing.
 TEST(RaceDetector, SplitBarrier_ReadBeforeOwnWaitRaces) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
   const BarrierRoundId round = RaceTestBuilder::workgroupRound(0);
   dsWrite(b, 0);
   b.waitDscnt(0, 0);
@@ -2799,7 +1971,7 @@ TEST(RaceDetector, SplitBarrier_ReadBeforeOwnWaitRaces) {
 }
 
 TEST(RaceDetector, SplitBarrier_ReaderAfterWaitIsSafeWhileWriterInWindow) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
   const BarrierRoundId round = RaceTestBuilder::workgroupRound(0);
   dsWrite(b, 0);
   b.waitDscnt(0, 0);
@@ -2811,7 +1983,7 @@ TEST(RaceDetector, SplitBarrier_ReaderAfterWaitIsSafeWhileWriterInWindow) {
 
 // Acquisition is per wave: wave 1 has passed its wait and wave 2 has not.
 TEST(RaceDetector, SplitBarrier_MemberStillInWindowRaces) {
-  RaceTestBuilder b(/*numWaves=*/3, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/3, kWave32);
   const BarrierRoundId round = RaceTestBuilder::workgroupRound(0);
   dsWrite(b, 0);
   b.waitDscnt(0, 0);
@@ -2825,7 +1997,7 @@ TEST(RaceDetector, SplitBarrier_MemberStillInWindowRaces) {
 
 // An event leaves the LDS history only once no member can still race with it.
 TEST(RaceDetector, SplitBarrier_RetiresOnlyAfterLastMemberWaits) {
-  RaceTestBuilder b(/*numWaves=*/3, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/3, kWave32);
   const BarrierRoundId round = RaceTestBuilder::workgroupRound(0);
   dsWrite(b, 0);
   b.waitDscnt(0, 0);
@@ -2844,7 +2016,7 @@ TEST(RaceDetector, SplitBarrier_RetiresOnlyAfterLastMemberWaits) {
 
 // A write completed in round 0's window is released by its wave's next signal.
 TEST(RaceDetector, SplitBarrier_WindowCompletionReleasedByNextRound) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
   const BarrierRoundId round0 = RaceTestBuilder::workgroupRound(0);
   const BarrierRoundId round1 = RaceTestBuilder::workgroupRound(1);
   dsWrite(b, 0);
@@ -2866,9 +2038,9 @@ TEST(RaceDetector, SplitBarrier_WindowCompletionReleasedByNextRound) {
 }
 
 TEST(RaceDetector, SplitBarrier_WarCompletedBeforeSignalIsSafe) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
   const BarrierRoundId round = RaceTestBuilder::workgroupRound(0);
-  dsRead(b, 1, /*vgprDst=*/0);
+  dsRead(b, 1);
   b.waitDscnt(1, 0);
   signalAndComplete(b, round, {1, 0});
   b.waitPassed(0, round);
@@ -2877,9 +2049,9 @@ TEST(RaceDetector, SplitBarrier_WarCompletedBeforeSignalIsSafe) {
 }
 
 TEST(RaceDetector, SplitBarrier_WarCompletedAfterSignalRaces) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
   const BarrierRoundId round = RaceTestBuilder::workgroupRound(0);
-  dsRead(b, 1, /*vgprDst=*/0);
+  dsRead(b, 1);
   b.signal(1, round);
   b.waitDscnt(1, 0);
   b.signal(0, round);
@@ -2891,7 +2063,7 @@ TEST(RaceDetector, SplitBarrier_WarCompletedAfterSignalRaces) {
 
 // A write its wave never waited for is not released by any signal.
 TEST(RaceDetector, SplitBarrier_ActiveAtSignalNeverReleased) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
   const BarrierRoundId round = RaceTestBuilder::workgroupRound(0);
   dsWrite(b, 0);
   signalAndComplete(b, round, {0, 1});
@@ -2904,7 +2076,7 @@ TEST(RaceDetector, SplitBarrier_ActiveAtSignalNeverReleased) {
 // Wave 1's completion bit was set by round 0, and a flag does not count, so
 // its wait acquires round 0 and not round 1 (CDNA5 ISA 5.6.1).
 TEST(RaceDetector, SplitBarrier_WaitPassedForOlderRoundAcquiresOnlyIt) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
   const BarrierRoundId round0 = RaceTestBuilder::workgroupRound(0);
   const BarrierRoundId round1 = RaceTestBuilder::workgroupRound(1);
   dsWrite(b, 0, kX);
@@ -2958,7 +2130,7 @@ constexpr std::array kSplitBarrierTransfers{SplitBarrierTransfer::DsWrite,
 TEST(RaceDetector, SplitBarrier_TransfersCompletedBeforeSignalAreOrdered) {
   for (SplitBarrierTransfer transfer : kSplitBarrierTransfers) {
     SCOPED_TRACE(static_cast<int>(transfer));
-    RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+    RaceTestBuilder b(/*numWaves=*/2, kWave32);
     const BarrierRoundId round = RaceTestBuilder::workgroupRound(0);
     const bool consumerWrites = issueTransfer(b, transfer);
     completeTransfer(b, transfer);
@@ -2976,7 +2148,7 @@ TEST(RaceDetector, SplitBarrier_TransfersCompletedBeforeSignalAreOrdered) {
 TEST(RaceDetector, SplitBarrier_TransfersCompletedAfterSignalRace) {
   for (SplitBarrierTransfer transfer : kSplitBarrierTransfers) {
     SCOPED_TRACE(static_cast<int>(transfer));
-    RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+    RaceTestBuilder b(/*numWaves=*/2, kWave32);
     const BarrierRoundId round = RaceTestBuilder::workgroupRound(0);
     const bool consumerWrites = issueTransfer(b, transfer);
     b.signal(0, round);
@@ -3001,7 +2173,7 @@ TEST(RaceDetector, SplitBarrier_CapacityCompletionBeforeSignalIsReleased) {
   // here: the test is that a completion by backpressure is released like one
   // by an explicit wait.
   constexpr int kLgkmcntCapacity = counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna4).lgkmcnt;
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
   const BarrierRoundId round = RaceTestBuilder::workgroupRound(0);
   // One more write than the counter holds: issuing the last one completes
   // the first.
@@ -3019,7 +2191,7 @@ TEST(RaceDetector, SplitBarrier_CapacityCompletionBeforeSignalIsReleased) {
 // Wave 1 acquires wave 0's write on named barrier 1 and releases it to wave 2
 // on named barrier 2.
 TEST(RaceDetector, SplitBarrier_TransitiveThroughNamedRounds) {
-  RaceTestBuilder b(/*numWaves=*/3, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/3, kWave32);
   const BarrierRoundId first = RaceTestBuilder::namedRound(1, 0);
   const BarrierRoundId second = RaceTestBuilder::namedRound(2, 0);
   dsWrite(b, 0);
@@ -3037,7 +2209,7 @@ TEST(RaceDetector, SplitBarrier_TransitiveThroughNamedRounds) {
 // Wave 2 is not a member of the named round, so only a later workgroup round
 // orders wave 0's write for it.
 TEST(RaceDetector, SplitBarrier_NamedRoundNonMemberRaces) {
-  RaceTestBuilder b(/*numWaves=*/3, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/3, kWave32);
   const BarrierRoundId named = RaceTestBuilder::namedRound(1, 0);
   const BarrierRoundId workgroup = RaceTestBuilder::workgroupRound(0);
   dsWrite(b, 0);
@@ -3061,9 +2233,9 @@ TEST(RaceDetector, SplitBarrier_NamedRoundNonMemberRaces) {
 // When the read itself completes with no other wave live, it stays queued
 // with its LDS bytes live until a barrier retires it.
 TEST(RaceDetector, SplitBarrier_QueuedEventCompletingAsOnlyLiveWaveStaysQueued) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
   const BarrierRoundId round = RaceTestBuilder::workgroupRound(0);
-  b.flatLdsRead(/*wave=*/0, /*lane=*/0, kX, /*bytes=*/4, /*vgprDst=*/1);
+  b.flatLdsRead(/*wave=*/0, /*lane=*/0, kX, /*bytes=*/4);
   b.waitcnt(0, /*vmcnt=*/-1, /*lgkmcnt=*/0);
   EXPECT_EQ(b.barrierPendingEventCount(0), 1u);
   EXPECT_EQ(b.ldsReadEventCount(), 1u);
@@ -3083,7 +2255,7 @@ TEST(RaceDetector, SplitBarrier_QueuedEventCompletingAsOnlyLiveWaveStaysQueued) 
 // A workgroup round cannot complete until every wave has signalled or ended
 // (CDNA5 ISA 5.6), so it orders an ended wave's completed write.
 TEST(RaceDetector, SplitBarrier_EndedWaveReleasedToNextWorkgroupRound) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
   const BarrierRoundId round = RaceTestBuilder::workgroupRound(0);
   dsWrite(b, 0);
   b.endWave(0);
@@ -3096,7 +2268,7 @@ TEST(RaceDetector, SplitBarrier_EndedWaveReleasedToNextWorkgroupRound) {
 // The ended wave's write is released into the round, which wave 1 acquires
 // only at its wait.
 TEST(RaceDetector, SplitBarrier_EndedWaveReleasedOnlyAtWait) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
   const BarrierRoundId round = RaceTestBuilder::workgroupRound(0);
   dsWrite(b, 0);
   b.endWave(0);
@@ -3109,7 +2281,7 @@ TEST(RaceDetector, SplitBarrier_EndedWaveReleasedOnlyAtWait) {
 // A named round can complete without the ended wave, so it orders nothing the
 // ended wave did.
 TEST(RaceDetector, SplitBarrier_EndedWaveNotReleasedToNamedRound) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
   const BarrierRoundId round = RaceTestBuilder::namedRound(1, 0);
   dsWrite(b, 0);
   b.endWave(0);
@@ -3122,7 +2294,7 @@ TEST(RaceDetector, SplitBarrier_EndedWaveNotReleasedToNamedRound) {
 // Wave 2 ends without signalling; the round completes for waves 0 and 1, and
 // the write retires once both have passed their waits.
 TEST(RaceDetector, SplitBarrier_EndedWithoutSignalDoesNotBlockRetirement) {
-  RaceTestBuilder b(/*numWaves=*/3, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/3, kWave32);
   const BarrierRoundId round = RaceTestBuilder::workgroupRound(0);
   dsWrite(b, 0);
   b.waitDscnt(0, 0);
@@ -3141,7 +2313,7 @@ TEST(RaceDetector, SplitBarrier_EndedWithoutSignalDoesNotBlockRetirement) {
 // untrimmed events behind.
 TEST(RaceDetector, SplitBarrier_LoopDoesNotAccumulate) {
   constexpr int kIterations = 3 * EventRegistry::kTrimAttemptInterval;
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
   for (int iteration = 0; iteration < kIterations; ++iteration) {
     const BarrierRoundId round = RaceTestBuilder::workgroupRound(iteration);
     dsWrite(b, 0);
@@ -3166,7 +2338,7 @@ TEST(RaceDetector, SplitBarrier_LoopDoesNotAccumulate) {
 // next signal releases it; a read between the signal and the wait is not
 // released by that round.
 TEST(RaceDetector, SplitBarrier_OperandReadBeforeSignalIsOrdered) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
   const BarrierRoundId round = RaceTestBuilder::workgroupRound(0);
   b.ldsOperandRead(/*wave=*/1, /*lane=*/0, kX, /*bytes=*/4);
   signalAndComplete(b, round, {1, 0});
@@ -3176,7 +2348,7 @@ TEST(RaceDetector, SplitBarrier_OperandReadBeforeSignalIsOrdered) {
 }
 
 TEST(RaceDetector, SplitBarrier_OperandReadAfterSignalRaces) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
   const BarrierRoundId round = RaceTestBuilder::workgroupRound(0);
   b.signal(1, round);
   b.ldsOperandRead(/*wave=*/1, /*lane=*/0, kX, /*bytes=*/4);
@@ -3190,7 +2362,7 @@ TEST(RaceDetector, SplitBarrier_OperandReadAfterSignalRaces) {
 // Once a wave's operand read of a DWORD retires, a later read of the same
 // DWORD is recorded again, so a write racing with it is reported.
 TEST(RaceDetector, SplitBarrier_OperandReadAfterRetirementIsRecordedAgain) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
   const BarrierRoundId round0 = RaceTestBuilder::workgroupRound(0);
   const BarrierRoundId round1 = RaceTestBuilder::workgroupRound(1);
   b.ldsOperandRead(/*wave=*/1, /*lane=*/0, kX, /*bytes=*/4);
@@ -3212,7 +2384,7 @@ TEST(RaceDetector, SplitBarrier_OperandReadAfterRetirementIsRecordedAgain) {
 // Retirement waits for every other live wave, whatever order they pass their
 // waits in: each wave's write retires when the last of the others has waited.
 TEST(RaceDetector, SplitBarrier_EachWavesEventsRetireAfterTheOthersWait) {
-  RaceTestBuilder b(/*numWaves=*/3, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/3, kWave32);
   const BarrierRoundId round = RaceTestBuilder::workgroupRound(0);
   for (int wave : {0, 1, 2}) {
     dsWrite(b, wave, /*addr=*/wave * 4);
@@ -3238,7 +2410,7 @@ TEST(RaceDetector, SplitBarrier_EachWavesEventsRetireAfterTheOthersWait) {
 // events, so they retire as soon as they complete, as in a single-wave
 // workgroup. The write it completed before then stays until the next wait.
 TEST(RaceDetector, SplitBarrier_OnlyLiveWaveRetiresEventsOnCompletion) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
   dsWrite(b, 0);
   b.waitDscnt(0, 0);
   EXPECT_EQ(b.ldsWriteEventCount(), 1u);
@@ -3253,7 +2425,7 @@ TEST(RaceDetector, SplitBarrier_OnlyLiveWaveRetiresEventsOnCompletion) {
 // wave was holding back is recomputed at the next barrier wait. Until then the
 // covered event is still in the history but ordered for every live wave.
 TEST(RaceDetector, SplitBarrier_WaveEndDefersRetirementToNextWait) {
-  RaceTestBuilder b(/*numWaves=*/3, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/3, kWave32);
   const BarrierRoundId round0 = RaceTestBuilder::workgroupRound(0);
   const BarrierRoundId round1 = RaceTestBuilder::workgroupRound(1);
   dsWrite(b, 0);
@@ -3277,7 +2449,7 @@ TEST(RaceDetector, SplitBarrier_WaveEndDefersRetirementToNextWait) {
 // wave's end completes afterwards is released by the next round, which it did
 // not signal and which therefore cannot complete until it has ended.
 TEST(RaceDetector, SplitBarrier_SignalThenEndReleasesOnlyWhatTheSignalDid) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
   const BarrierRoundId round0 = RaceTestBuilder::workgroupRound(0);
   const BarrierRoundId round1 = RaceTestBuilder::workgroupRound(1);
   dsWrite(b, 0);
@@ -3299,7 +2471,7 @@ TEST(RaceDetector, SplitBarrier_SignalThenEndReleasesOnlyWhatTheSignalDid) {
 // signals every round and never waits, so only round 0 set its bit; the later
 // rounds close once wave 1 has waited.
 TEST(RaceDetector, SplitBarrier_MemberThatNeverWaitsLeavesOneOpenRound) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
   for (uint64_t generation = 0; generation < 4; ++generation) {
     const BarrierRoundId round = RaceTestBuilder::workgroupRound(generation);
     b.signal(0, round);
@@ -3318,7 +2490,7 @@ TEST(RaceDetector, SplitBarrier_MemberThatNeverWaitsLeavesOneOpenRound) {
 // and a named round can complete while no live wave has joined it. The next
 // generation's first signal closes the round that will never complete.
 TEST(RaceDetector, SplitBarrier_NewerNamedGenerationClosesAnUncompletedRound) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
   b.signal(0, RaceTestBuilder::namedRound(1, 0));
   EXPECT_EQ(b.openBarrierRounds(), 1u);
   // Another named barrier's round is unaffected.
@@ -3339,7 +2511,7 @@ TEST(RaceDetector, SplitBarrier_NewerNamedGenerationClosesAnUncompletedRound) {
 // history, because wave 2 has not waited yet. The earlier read is released by
 // the round; the later one is not.
 TEST(RaceDetector, SplitBarrier_OperandReadAfterSignalIsRecordedBesideAnEarlierRead) {
-  RaceTestBuilder b(/*numWaves=*/3, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/3, kWave32);
   const BarrierRoundId round = RaceTestBuilder::workgroupRound(0);
   b.ldsOperandRead(/*wave=*/1, /*lane=*/0, kX, /*bytes=*/4);
   signalAndComplete(b, round, {0, 1, 2});
@@ -3354,12 +2526,12 @@ TEST(RaceDetector, SplitBarrier_OperandReadAfterSignalIsRecordedBesideAnEarlierR
 // No other wave can race with the only live wave's operand reads, so they are
 // checked but not recorded.
 TEST(RaceDetector, SplitBarrier_OnlyLiveWaveDoesNotRecordOperandReads) {
-  RaceTestBuilder single(/*numWaves=*/1, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder single(/*numWaves=*/1, kWave32);
   single.ldsOperandRead(/*wave=*/0, /*lane=*/0, kX, /*bytes=*/4);
   EXPECT_EQ(single.ldsReadEventCount(), 0u);
   EXPECT_EQ(single.barrierPendingEventCount(0), 0u);
 
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
   b.endWave(1);
   b.ldsOperandRead(/*wave=*/0, /*lane=*/0, kX, /*bytes=*/4);
   EXPECT_EQ(b.ldsReadEventCount(), 0u);
@@ -3371,8 +2543,8 @@ TEST(RaceDetector, SplitBarrier_OnlyLiveWaveDoesNotRecordOperandReads) {
 TEST(RaceDetector, SplitBarrier_RejectsMoreWavesThanARoundCanTrack) {
   const auto make = [](int waves) {
     RaceDetector detector(
-        waves, /*vgprCount=*/1, /*sgprCount=*/1, Dim3d(0), [](RaceViolation) {},
-        counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna5), /*ldsSizeBytes=*/64 * 1024);
+        waves, Dim3d(0), [](RaceViolation) {}, counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna5),
+        /*ldsSizeBytes=*/64 * 1024);
   };
   EXPECT_TRUE(RaceDetector::validate_wave_count(RaceDetector::kMaxWaves).succeeded());
   make(RaceDetector::kMaxWaves);
@@ -3386,7 +2558,7 @@ TEST(RaceDetector, SplitBarrier_RejectsMoreWavesThanARoundCanTrack) {
 // still set by an earlier round, has no wave to wait for it and closes when it
 // completes.
 TEST(RaceDetector, SplitBarrier_RoundThatArmsNoWaveCloses) {
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
   const BarrierRoundId round = RaceTestBuilder::workgroupRound(0);
   b.signal(0, round);
   b.signal(1, round);
@@ -3402,7 +2574,7 @@ TEST(RaceDetector, SplitBarrier_RoundThatArmsNoWaveCloses) {
 // round open, however many workgroup barriers pass in between.
 TEST(RaceDetector, SplitBarrier_RejoiningANamedBarrierDoesNotRetainItsRounds) {
   constexpr uint64_t kIterations = 16;
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
   for (uint64_t generation = 0; generation < kIterations; ++generation) {
     const BarrierRoundId round = RaceTestBuilder::namedRound(1, generation);
     signalAndComplete(b, round, {0, 1});
@@ -3418,7 +2590,7 @@ TEST(RaceDetector, SplitBarrier_RejoiningANamedBarrierDoesNotRetainItsRounds) {
 // still set by the first round, so the second round does not arm it; it still
 // waits for the first round and acquires what that round released.
 TEST(RaceDetector, SplitBarrier_RearmedWaveKeepsItsPeersWaitsForTheOlderRound) {
-  RaceTestBuilder b(/*numWaves=*/3, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/3, kWave32);
   const BarrierRoundId round0 = RaceTestBuilder::namedRound(1, 0);
   const BarrierRoundId round1 = RaceTestBuilder::namedRound(1, 1);
   dsWrite(b, 0);
@@ -3459,7 +2631,7 @@ void exchangeOneDword(RaceTestBuilder &b) {
     dsWrite(b, 0);
     b.waitDscnt(0, 0);
     exchangeThroughNamedBarrier(b, 2 * exchange);
-    dsRead(b, 1, /*vgprDst=*/1);
+    dsRead(b, 1);
     b.waitDscnt(1, 0);
     exchangeThroughNamedBarrier(b, 2 * exchange + 1);
   }
@@ -3471,7 +2643,7 @@ void exchangeOneDword(RaceTestBuilder &b) {
 // in the history only for the wave outside the barrier: every one of them
 // still races with that wave's access.
 TEST(RaceDetector, SplitBarrier_AcquiredHistoryStillRacesWithANonMember) {
-  RaceTestBuilder b(/*numWaves=*/3, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/3, kWave32);
   exchangeOneDword(b);
   EXPECT_EQ(b.raceCount(), 0);
   EXPECT_EQ(b.ldsWriteEventCount(), size_t{kExchanges});
@@ -3514,7 +2686,7 @@ TEST(RaceDetector, SplitBarrier_AcquiredHistoryStillRacesWithANonMember) {
 // A member skips the history it has acquired, and is still checked against
 // what its peer completed since: only the write no barrier has released.
 TEST(RaceDetector, SplitBarrier_MemberRacesOnlyWithHistoryItHasNotAcquired) {
-  RaceTestBuilder b(/*numWaves=*/3, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/3, kWave32);
   exchangeOneDword(b);
   dsWrite(b, 0);
   b.waitDscnt(0, 0);
@@ -3536,7 +2708,7 @@ TEST(RaceDetector, SplitBarrier_MemberRacesOnlyWithHistoryItHasNotAcquired) {
 // waves' reads and writes. Each access is checked only against the peer's
 // unacquired accesses, and wave 2 against all of them.
 TEST(RaceDetector, SplitBarrier_MembersAlternatingOnOneDwordSkipAcquiredHistory) {
-  RaceTestBuilder b(/*numWaves=*/3, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/3, kWave32);
   uint64_t generation = 0;
   for (int exchange = 0; exchange < kExchanges; ++exchange) {
     for (int writer : {0, 1}) {
@@ -3544,7 +2716,7 @@ TEST(RaceDetector, SplitBarrier_MembersAlternatingOnOneDwordSkipAcquiredHistory)
       dsWrite(b, writer);
       b.waitDscnt(writer, 0);
       exchangeThroughNamedBarrier(b, generation++);
-      dsRead(b, reader, /*vgprDst=*/1);
+      dsRead(b, reader);
       b.waitDscnt(reader, 0);
       exchangeThroughNamedBarrier(b, generation++);
     }
@@ -3563,7 +2735,7 @@ TEST(RaceDetector, SplitBarrier_MembersAlternatingOnOneDwordSkipAcquiredHistory)
 // Two pairs use disjoint tiles. Each pair's history remains necessary for
 // detecting a later access by the other pair, even though their loop is safe.
 TEST(RaceDetector, SplitBarrier_IndependentPairsKeepHistoryForEachOther) {
-  RaceTestBuilder b(/*numWaves=*/4, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/4, kWave32);
   for (int exchange = 0; exchange < kExchanges; ++exchange) {
     for (int pair = 0; pair < 2; ++pair) {
       const int writer = 2 * pair;
@@ -3578,7 +2750,7 @@ TEST(RaceDetector, SplitBarrier_IndependentPairsKeepHistoryForEachOther) {
       dsWrite(b, writer, address);
       b.waitDscnt(writer, 0);
       synchronize(0);
-      dsRead(b, reader, /*vgprDst=*/1, address);
+      dsRead(b, reader, address);
       b.waitDscnt(reader, 0);
       synchronize(1);
     }
@@ -3598,7 +2770,7 @@ TEST(RaceDetector, SplitBarrier_IndependentPairsKeepHistoryForEachOther) {
 // Bounds must expand in both directions and cover every interval of a
 // transfer. After retirement, a new history can occupy a different tile.
 TEST(RaceDetector, SplitBarrier_HistoryBoundsKeepNewRangesAndBoundaryBytes) {
-  RaceTestBuilder b(/*numWaves=*/3, /*vgprs=*/8, /*sgprs=*/8, kWave32);
+  RaceTestBuilder b(/*numWaves=*/3, kWave32);
   dsWrite(b, 0, kY);
   b.waitDscnt(0, 0);
   exchangeThroughNamedBarrier(b, 0);
@@ -3658,13 +2830,11 @@ void tensorLoad(RaceTestBuilder &b, int wave, int addr = kX) {
 
 /// Wave `wave` polls the cell and waits for the loaded value.
 void pollCell(RaceTestBuilder &b, int wave, int cell = kCell) {
-  b.cellRead(wave, cell, /*vgprDst=*/7);
+  b.cellRead(wave, cell);
   b.waitDscnt(wave, 0);
 }
 
-RaceTestBuilder cellBuilder(int numWaves = 2) {
-  return RaceTestBuilder(numWaves, /*vgprs=*/8, /*sgprs=*/8, kWave32);
-}
+RaceTestBuilder cellBuilder(int numWaves = 2) { return RaceTestBuilder(numWaves, kWave32); }
 
 } // namespace
 
@@ -3829,7 +2999,7 @@ TEST(RaceDetector, BarrierCell_WriteAfterArriveIsReleasedByTheNextArrival) {
 // reads the cell before it overwrites.
 TEST(RaceDetector, BarrierCell_WarHandedBack) {
   RaceTestBuilder b = cellBuilder();
-  dsRead(b, 1, /*vgprDst=*/0);
+  dsRead(b, 1);
   b.waitDscnt(1, 0);
   b.cellArrive(1, kCell, Arrival::Ds, /*completes=*/true);
   pollCell(b, 0);
@@ -3839,7 +3009,7 @@ TEST(RaceDetector, BarrierCell_WarHandedBack) {
 
 TEST(RaceDetector, BarrierCell_WarWithoutReadOfCellRaces) {
   RaceTestBuilder b = cellBuilder();
-  dsRead(b, 1, /*vgprDst=*/0);
+  dsRead(b, 1);
   b.waitDscnt(1, 0);
   b.cellArrive(1, kCell, Arrival::Ds, /*completes=*/true);
   b.checkLdsWrite(/*wave=*/0, /*lane=*/0, kX, /*bytes=*/4);
@@ -3908,7 +3078,7 @@ TEST(RaceDetector, BarrierCell_OnlyAReadOfTheStateDwordAcquires) {
     dsWrite(b, 0);
     b.waitDscnt(0, 0);
     b.cellArrive(0, kCell, Arrival::Ds, /*completes=*/true);
-    b.cellRead(1, kCell + c.offset, /*vgprDst=*/7, c.bytes);
+    b.cellRead(1, kCell + c.offset, c.bytes);
     b.waitDscnt(1, 0);
     b.checkLdsRead(/*wave=*/1, /*lane=*/0, kX, /*bytes=*/4);
     if (c.acquires) {
@@ -4047,6 +3217,34 @@ TEST(RaceDetector, BarrierCell_TensorArrivalOfATransferWithNoLdsBytesIsHandedOff
   b.checkLdsWrite(/*wave=*/1, /*lane=*/0, kCell, kBarrierCellBytes);
   expectOneLdsRace(b, /*wave=*/1, kCell, /*isWrite=*/true);
   pollCell(b, 1);
+  b.checkLdsWrite(/*wave=*/1, /*lane=*/0, kCell, kBarrierCellBytes);
+  EXPECT_EQ(b.raceCount(), 1);
+}
+
+// The arrival's cell update is the only LDS evidence of a transfer that touches
+// no LDS bytes. The issuing wave's wait does not order it for other waves, so
+// it outlives registry compaction until a barrier does.
+TEST(RaceDetector, BarrierCell_WaitedTransferWithNoLdsBytesKeepsItsArrivalForPeers) {
+  RaceTestBuilder b = cellBuilder();
+  const EventId transfer{0};
+  b.tensorLoadToLds(0, {});
+  b.cellArrive(0, kCell, Arrival::Tensor, /*completes=*/true);
+  b.waitTensorcnt(0, 0);
+  EXPECT_EQ(b.events().status(transfer), EventStatus::WAVE_COMPLETE);
+
+  for (int i = 0; i < EventRegistry::kTrimAttemptInterval; ++i) {
+    b.counterIssue(/*wave=*/0, amdgpu::WaitCounterType::VMCNT, MemoryOrderClass::VMEM);
+    b.waitcnt(/*wave=*/0, /*vmcnt=*/0);
+  }
+  ASSERT_GT(b.events().trimmedCount(), 0);
+  ASSERT_TRUE(b.events().contains(transfer));
+
+  b.checkLdsWrite(/*wave=*/1, /*lane=*/0, kCell, kBarrierCellBytes);
+  expectOneLdsRace(b, /*wave=*/1, kCell, /*isWrite=*/true);
+  EXPECT_EQ(b.violations().front().conflictingEvent, transfer);
+  EXPECT_TRUE(b.violations().front().conflictsWithBarrierArrive);
+
+  b.barrier();
   b.checkLdsWrite(/*wave=*/1, /*lane=*/0, kCell, kBarrierCellBytes);
   EXPECT_EQ(b.raceCount(), 1);
 }
@@ -4256,7 +3454,7 @@ TEST(RaceDetector, BarrierCell_HandoffIsAcquiredOnceItsPhaseCompletes) {
 // what it read.
 TEST(RaceDetector, BarrierCell_RtnArriveHandsOffPendingDsRead) {
   RaceTestBuilder b = cellBuilder();
-  dsRead(b, 1, /*vgprDst=*/0);
+  dsRead(b, 1);
   b.cellArrive(1, kCell, Arrival::Ds, /*completes=*/true);
   pollCell(b, 0);
   b.checkLdsWrite(/*wave=*/0, /*lane=*/0, kX, /*bytes=*/4);
@@ -4270,7 +3468,7 @@ TEST(RaceDetector, BarrierCell_RtnArriveHandsOffPendingDsRead) {
 // operations, does not.
 TEST(RaceDetector, BarrierCell_RtnArriveHandsOffPendingFlatLdsRead) {
   RaceTestBuilder b = cellBuilder();
-  b.flatLdsRead(/*wave=*/1, /*lane=*/0, kX, /*bytes=*/4, /*vgprDst=*/1);
+  b.flatLdsRead(/*wave=*/1, /*lane=*/0, kX, /*bytes=*/4);
   b.cellArrive(1, kCell, Arrival::Ds, /*completes=*/true);
   pollCell(b, 0);
   b.checkLdsWrite(/*wave=*/0, /*lane=*/0, kX, /*bytes=*/4);
@@ -4279,7 +3477,7 @@ TEST(RaceDetector, BarrierCell_RtnArriveHandsOffPendingFlatLdsRead) {
 
 TEST(RaceDetector, BarrierCell_AsyncArriveDoesNotHandOffPendingFlatLdsRead) {
   RaceTestBuilder b = cellBuilder();
-  b.flatLdsRead(/*wave=*/1, /*lane=*/0, kX, /*bytes=*/4, /*vgprDst=*/1);
+  b.flatLdsRead(/*wave=*/1, /*lane=*/0, kX, /*bytes=*/4);
   b.cellArrive(1, kCell, Arrival::Async, /*completes=*/true);
   pollCell(b, 0);
   b.checkLdsWrite(/*wave=*/0, /*lane=*/0, kX, /*bytes=*/4);
@@ -4291,7 +3489,7 @@ TEST(RaceDetector, BarrierCell_AsyncArriveDoesNotHandOffPendingFlatLdsRead) {
 // not handed off.
 TEST(RaceDetector, BarrierCell_FlatLdsReadWithACompletedLdsAccessIsReleased) {
   RaceTestBuilder b = cellBuilder();
-  b.flatLdsRead(/*wave=*/1, /*lane=*/0, kX, /*bytes=*/4, /*vgprDst=*/1);
+  b.flatLdsRead(/*wave=*/1, /*lane=*/0, kX, /*bytes=*/4);
   b.waitcnt(1, /*vmcnt=*/-1, /*lgkmcnt=*/0);
   // An async arrive hands off no LDS operation, so only the release orders it.
   b.cellArrive(1, kCell, Arrival::Async, /*completes=*/true);
@@ -4321,7 +3519,7 @@ TEST(RaceDetector, BarrierCell_ArriveDoesNotRaceWithPendingRead) {
   for (Arrival kind : {Arrival::Ds, Arrival::Async, Arrival::Tensor}) {
     SCOPED_TRACE(static_cast<int>(kind));
     RaceTestBuilder b = cellBuilder();
-    b.cellRead(1, kCell, /*vgprDst=*/7);
+    b.cellRead(1, kCell);
     b.cellArrive(0, kCell, kind, /*completes=*/true);
     EXPECT_EQ(b.raceCount(), 0);
   }

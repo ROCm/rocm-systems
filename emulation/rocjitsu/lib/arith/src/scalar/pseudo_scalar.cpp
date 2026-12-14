@@ -12,6 +12,7 @@
 #include "fp/half_fma_scalar.h"
 #include "math/half_unary.h"
 #include "math/half_unary_exact.h"
+#include "math/sfu_status.h"
 #include "math/unary_exact.h"
 #include "math/unary_impl.h"
 #include "rj_arith/detail/rj_arith_scalar.h"
@@ -19,7 +20,6 @@
 #include <stdint.h>
 
 namespace {
-
 constexpr uint64_t kModifiers =
     RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP;
 
@@ -156,38 +156,61 @@ template <rocjitsu::arith::Unary Op, bool Half>
 }
 
 // Validate an ordinary scalar-result instruction before numerical evaluation.
-template <rocjitsu::arith::Unary Op, bool Half>
-int run(uint64_t flags, uint32_t mode, uint32_t *d, uint32_t raw) {
+template <rocjitsu::arith::Unary Op, bool Half, bool Report>
+int evaluate(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t raw, uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate(flags, mode & ~kModifiers,
                                             RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
                                                 RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
     return error;
   }
+  if constexpr (Report) {
+    if (!excp_flag_user) {
+      return RJ_ARITH_ERROR_INVALID_FLAGS;
+    }
+  }
   // Every FP32 and FP16 form has a hardware model: the VALU EXP/LOG F16 model also matches the
   // gfx1201 V_S_EXP_F16/V_S_LOG_F16 captures.
-  if (rocjitsu::arith::is_exact(flags)) {
+  if (Report || rocjitsu::arith::is_exact(flags)) {
     if constexpr (Half) {
       *d = rocjitsu::arith::half_unary_exact_value<Op>(flags, mode, uint16_t(raw));
     } else {
       *d = rocjitsu::arith::unary_exact_value<Op>(flags, mode, raw, false);
+    }
+    if constexpr (Report) {
+      *excp_flag_user |=
+          rocjitsu::arith::sfu_input_causes<Op, Half>(flags, uint32_t(mode), raw, *d);
     }
     return RJ_ARITH_SUCCESS;
   }
   return evaluate_loose<Op, Half>(flags, mode, d, raw);
 }
 
+// Keep the reporting path out of numeric-only callers: holding source and status live
+// through a hardware SFU model otherwise spills registers on every mode-2 call.
+template <rocjitsu::arith::Unary Op, bool Half>
+[[gnu::noinline]] int evaluate_with_status(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t raw,
+                                           uint32_t *excp_flag_user) {
+  return evaluate<Op, Half, true>(flags, mode, d, raw, excp_flag_user);
+}
+
+template <rocjitsu::arith::Unary Op, bool Half>
+int run(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t raw, uint32_t *excp_flag_user) {
+  if (rocjitsu::arith::reports_fp_status(flags)) {
+    return evaluate_with_status<Op, Half>(flags, mode, d, raw, excp_flag_user);
+  }
+  return evaluate<Op, Half, false>(flags, mode, d, raw, nullptr);
+}
+
 // Preserve the inherited gfx1250 model without claiming hardware-validated exactness.
 // Strict semantics reject before outputs; fallback semantics use the ordinary Loose path.
 template <rocjitsu::arith::Unary Op, bool Half>
 int run_gfx1250(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t raw) {
-  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
   if (int error = rocjitsu::arith::validate(flags, mode & ~kModifiers,
                                             RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
                                                 RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
     return error;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   // Both policies can publish a NaN without entering their numerical helpers.
@@ -197,264 +220,146 @@ int run_gfx1250(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t raw) {
     *d = nan_result<Half>(raw, uint32_t(mode));
     return RJ_ARITH_SUCCESS;
   }
-  if (compatibility) {
-    if constexpr (Half) {
-      *d = rocjitsu::arith::half_unary_exact_value<Op>(flags, uint32_t(mode), uint16_t(raw));
-    } else {
-      *d = rocjitsu::arith::unary_exact_value<Op>(flags, uint32_t(mode), raw, false);
-    }
-    return RJ_ARITH_SUCCESS;
-  }
+
   return evaluate_loose<Op, Half>(flags & ~RJ_ARITH_SEMANTICS_MASK, uint32_t(mode), d, raw);
 }
-
 } // namespace
 
 // Compute base-two exponentiation.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_arith_v_s_exp_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
-                         [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return run<rocjitsu::arith::Unary::Exp, false>(flags, instruction_flags, d, a);
+                         uint32_t *excp_flag_user) {
+  return run<rocjitsu::arith::Unary::Exp, false>(flags, instruction_flags, d, a, excp_flag_user);
 }
 
 // Compute base-two exponentiation.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_arith_v_s_exp_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
-                         [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return run<rocjitsu::arith::Unary::Exp, true>(flags, instruction_flags, d, a);
+                         uint32_t *excp_flag_user) {
+  return run<rocjitsu::arith::Unary::Exp, true>(flags, instruction_flags, d, a, excp_flag_user);
 }
 
 // Compute the base-two logarithm.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_arith_v_s_log_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
-                         [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return run<rocjitsu::arith::Unary::Log, false>(flags, instruction_flags, d, a);
+                         uint32_t *excp_flag_user) {
+  return run<rocjitsu::arith::Unary::Log, false>(flags, instruction_flags, d, a, excp_flag_user);
 }
 
 // Compute the base-two logarithm.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_arith_v_s_log_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
-                         [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return run<rocjitsu::arith::Unary::Log, true>(flags, instruction_flags, d, a);
+                         uint32_t *excp_flag_user) {
+  return run<rocjitsu::arith::Unary::Log, true>(flags, instruction_flags, d, a, excp_flag_user);
 }
 
 // Compute the reciprocal.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_arith_v_s_rcp_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
-                         [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return run<rocjitsu::arith::Unary::Rcp, false>(flags, instruction_flags, d, a);
+                         uint32_t *excp_flag_user) {
+  return run<rocjitsu::arith::Unary::Rcp, false>(flags, instruction_flags, d, a, excp_flag_user);
 }
 
 // Compute the reciprocal.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_arith_v_s_rcp_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
-                         [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return run<rocjitsu::arith::Unary::Rcp, true>(flags, instruction_flags, d, a);
+                         uint32_t *excp_flag_user) {
+  return run<rocjitsu::arith::Unary::Rcp, true>(flags, instruction_flags, d, a, excp_flag_user);
 }
 
 // Compute the reciprocal square root.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_arith_v_s_rsq_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
-                         [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return run<rocjitsu::arith::Unary::Rsq, false>(flags, instruction_flags, d, a);
+                         uint32_t *excp_flag_user) {
+  return run<rocjitsu::arith::Unary::Rsq, false>(flags, instruction_flags, d, a, excp_flag_user);
 }
 
 // Compute the reciprocal square root.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_arith_v_s_rsq_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
-                         [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return run<rocjitsu::arith::Unary::Rsq, true>(flags, instruction_flags, d, a);
+                         uint32_t *excp_flag_user) {
+  return run<rocjitsu::arith::Unary::Rsq, true>(flags, instruction_flags, d, a, excp_flag_user);
 }
 
 // Compute the square root.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_arith_v_s_sqrt_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
-                          [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return run<rocjitsu::arith::Unary::Sqrt, false>(flags, instruction_flags, d, a);
+                          uint32_t *excp_flag_user) {
+  return run<rocjitsu::arith::Unary::Sqrt, false>(flags, instruction_flags, d, a, excp_flag_user);
 }
 
 // Compute the square root.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_arith_v_s_sqrt_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
-                          [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return run<rocjitsu::arith::Unary::Sqrt, true>(flags, instruction_flags, d, a);
+                          uint32_t *excp_flag_user) {
+  return run<rocjitsu::arith::Unary::Sqrt, true>(flags, instruction_flags, d, a, excp_flag_user);
 }
 
-// Evaluate gfx1250 EXP with inherited Compatibility or Loose arithmetic.
+// Evaluate gfx1250 EXP with inherited Loose arithmetic.
 int rj_arith_v_s_exp_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                  uint32_t a, [[maybe_unused]] uint32_t *excp_flag_user) {
   return run_gfx1250<rocjitsu::arith::Unary::Exp, true>(flags, instruction_flags, d, a);
 }
 
-// Evaluate gfx1250 EXP with inherited Compatibility or Loose arithmetic.
+// Evaluate gfx1250 EXP with inherited Loose arithmetic.
 int rj_arith_v_s_exp_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                  uint32_t a, [[maybe_unused]] uint32_t *excp_flag_user) {
   return run_gfx1250<rocjitsu::arith::Unary::Exp, false>(flags, instruction_flags, d, a);
 }
 
-// Evaluate gfx1250 LOG with inherited Compatibility or Loose arithmetic.
+// Evaluate gfx1250 LOG with inherited Loose arithmetic.
 int rj_arith_v_s_log_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                  uint32_t a, [[maybe_unused]] uint32_t *excp_flag_user) {
   return run_gfx1250<rocjitsu::arith::Unary::Log, true>(flags, instruction_flags, d, a);
 }
 
-// Evaluate gfx1250 LOG with inherited Compatibility or Loose arithmetic.
+// Evaluate gfx1250 LOG with inherited Loose arithmetic.
 int rj_arith_v_s_log_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                  uint32_t a, [[maybe_unused]] uint32_t *excp_flag_user) {
   return run_gfx1250<rocjitsu::arith::Unary::Log, false>(flags, instruction_flags, d, a);
 }
 
-// Evaluate gfx1250 RCP with inherited Compatibility or Loose arithmetic.
+// Evaluate gfx1250 RCP with inherited Loose arithmetic.
 int rj_arith_v_s_rcp_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                  uint32_t a, [[maybe_unused]] uint32_t *excp_flag_user) {
   return run_gfx1250<rocjitsu::arith::Unary::Rcp, true>(flags, instruction_flags, d, a);
 }
 
-// Evaluate gfx1250 RCP with inherited Compatibility or Loose arithmetic.
+// Evaluate gfx1250 RCP with inherited Loose arithmetic.
 int rj_arith_v_s_rcp_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                  uint32_t a, [[maybe_unused]] uint32_t *excp_flag_user) {
   return run_gfx1250<rocjitsu::arith::Unary::Rcp, false>(flags, instruction_flags, d, a);
 }
 
-// Evaluate gfx1250 RSQ with inherited Compatibility or Loose arithmetic.
+// Evaluate gfx1250 RSQ with inherited Loose arithmetic.
 int rj_arith_v_s_rsq_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                  uint32_t a, [[maybe_unused]] uint32_t *excp_flag_user) {
   return run_gfx1250<rocjitsu::arith::Unary::Rsq, true>(flags, instruction_flags, d, a);
 }
 
-// Evaluate gfx1250 RSQ with inherited Compatibility or Loose arithmetic.
+// Evaluate gfx1250 RSQ with inherited Loose arithmetic.
 int rj_arith_v_s_rsq_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                  uint32_t a, [[maybe_unused]] uint32_t *excp_flag_user) {
   return run_gfx1250<rocjitsu::arith::Unary::Rsq, false>(flags, instruction_flags, d, a);
 }
 
-// Evaluate gfx1250 SQRT with inherited Compatibility or Loose arithmetic.
+// Evaluate gfx1250 SQRT with inherited Loose arithmetic.
 int rj_arith_v_s_sqrt_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                   uint32_t a, [[maybe_unused]] uint32_t *excp_flag_user) {
   return run_gfx1250<rocjitsu::arith::Unary::Sqrt, true>(flags, instruction_flags, d, a);
 }
 
-// Evaluate gfx1250 SQRT with inherited Compatibility or Loose arithmetic.
+// Evaluate gfx1250 SQRT with inherited Loose arithmetic.
 int rj_arith_v_s_sqrt_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                   uint32_t a, [[maybe_unused]] uint32_t *excp_flag_user) {
   return run_gfx1250<rocjitsu::arith::Unary::Sqrt, false>(flags, instruction_flags, d, a);

@@ -25,6 +25,7 @@
 #include "fakes/hip_fakes.h"
 #include "fakes/nccl_fakes.h"
 #include "fakes/param_redirect.h"
+#include "graph/topo.h"
 #include "sym_kernels.h"
 #include "tuning.h"
 
@@ -320,22 +321,27 @@ TEST_F(SymModelTdmReachableTest, DefaultParam_OneSidedRegistration_TmaValidOnlyO
   }
 }
 
-TEST_F(SymModelTdmTest, AgHierCtas_SymCtasCannotExceedTheDefaultCap) {
-  g_loadParam = ParamOverride({{"SYM_CTAS", 96}});
+TEST_F(SymModelTdmTest, HierCtas_SymCtasCannotExceedTheDefaultCap) {
+  g_loadParam = ParamOverride({{"SYM_CTAS", 128}});
   EXPECT_EQ(ncclSymkModelCtasEnvOverride(ncclSymkKernelId_AllGather_HierLsaST), ncclSymkAgHierMaxBlocks);
+  EXPECT_EQ(ncclSymkModelCtasEnvOverride(ncclSymkKernelId_ReduceScatter_HierLsaLDST), ncclSymkHierMaxBlocks);
+  EXPECT_EQ(ncclSymkModelCtasEnvOverride(ncclSymkKernelId_AllReduce_HierLsaLDST), ncclSymkHierMaxBlocks);
   EXPECT_EQ(ncclSymkModelCtasEnvOverride(ncclSymkKernelId_AllGather_ST), ncclSymkMaxBlocks);
 }
 
-TEST_F(SymModelTdmTest, AgHierCtas_EnvSetsTheCountAboveTheDefaultCap) {
-  g_loadParam = ParamOverride({{"SYM_AG_HIER_CTAS", 96}});
-  EXPECT_EQ(ncclSymkModelCtasEnvOverride(ncclSymkKernelId_AllGather_HierLsaST), 96);
+TEST_F(SymModelTdmTest, HierCtas_EnvSetsTheCountOfEveryHierarchicalKernel) {
+  g_loadParam = ParamOverride({{"SYM_HIER_CTAS", 120}});
+  EXPECT_EQ(ncclSymkModelCtasEnvOverride(ncclSymkKernelId_AllGather_HierLsaST), 120);
+  EXPECT_EQ(ncclSymkModelCtasEnvOverride(ncclSymkKernelId_AllGather_HierLsaTmaST), ncclSymkAgHierTmaMaxBlocks);
+  EXPECT_EQ(ncclSymkModelCtasEnvOverride(ncclSymkKernelId_ReduceScatter_HierLsaLDST), 120);
+  EXPECT_EQ(ncclSymkModelCtasEnvOverride(ncclSymkKernelId_AllReduce_HierLsaLDST), 120);
   EXPECT_EQ(ncclSymkModelCtasEnvOverride(ncclSymkKernelId_AllGather_ST), 0);
 }
 
-TEST_F(SymModelTdmTest, AgHierCtas_SymCtasReducesFromTheOverriddenCap) {
-  g_loadParam = ParamOverride({{"SYM_AG_HIER_CTAS", 96}, {"SYM_CTAS", 40}});
+TEST_F(SymModelTdmTest, HierCtas_SymCtasReducesFromTheOverriddenCap) {
+  g_loadParam = ParamOverride({{"SYM_HIER_CTAS", 96}, {"SYM_CTAS", 40}});
   EXPECT_EQ(ncclSymkModelCtasEnvOverride(ncclSymkKernelId_AllGather_HierLsaST), 40);
-  g_loadParam = ParamOverride({{"SYM_AG_HIER_CTAS", 96}, {"SYM_CTAS", 128}});
+  g_loadParam = ParamOverride({{"SYM_HIER_CTAS", 96}, {"SYM_CTAS", 128}});
   EXPECT_EQ(ncclSymkModelCtasEnvOverride(ncclSymkKernelId_AllGather_HierLsaST), 96);
 }
 
@@ -363,13 +369,20 @@ class SymModelTdmHierTest : public SymModelTdmReachableTest {
     SymModelTdmReachableTest::SetUp();
     comm_->hasMloPart = true;
     comm_->symkState.kcomm.hierScaleInSize = 2;
-    comm_->symkState.agHierMaxBlocks = ncclSymkAgHierMaxBlocks;
+    comm_->symkState.hierMaxBlocks = ncclSymkAgHierMaxBlocks;
   }
 
   // What NCCL_SYM_KERNEL=AllGather_HierLsaTmaST leaves to the model.
   ncclTuningResult_t EvaluateForcedHierTma(size_t nBytes) {
     comm_->tuningContext.forced[ncclFuncAllGather] = 1;
     return Evaluate(Input(ncclFuncAllGather, nBytes), ncclSymkKernelId_AllGather_HierLsaTmaST);
+  }
+
+  // Blocks the vector kernel's groups use out of nBlocks.
+  int AgHierLaunchBlocks(int nBlocks) {
+    struct ncclSymkHierTuning tuned;
+    bool hier = ncclSymkHierLaunchTuning(comm_.get(), ncclSymkKernelId_AllGather_HierLsaST, 0, nBlocks, &tuned);
+    return hier ? tuned.blocks : nBlocks;
   }
 };
 
@@ -439,16 +452,16 @@ TEST_F(SymModelTdmHierTest, VectorKernel_HonorsMinCtas) {
   in.maxCTAs = MAXCHANNELS;
   ncclTuningResult_t r = Evaluate(in, ncclSymkKernelId_AllGather_HierLsaST);
   ASSERT_TRUE(r.valid);
-  EXPECT_EQ(r.nChannels, ncclSymkAgHierLaunchBlocks(comm_.get(), ncclSymkAgHierMaxBlocks));
+  EXPECT_EQ(r.nChannels, AgHierLaunchBlocks(ncclSymkAgHierMaxBlocks));
 }
 
-// hierPushFlags is sized at init, so NCCL_SYM_AG_HIER_CTAS raised after init cannot launch past its rows.
+// hierPushFlags is sized at init, so NCCL_SYM_HIER_CTAS raised after init cannot launch past its rows.
 TEST_F(SymModelTdmHierTest, VectorKernel_HierCtasAboveTheInitRows_LaunchesTheRows) {
-  ScopedHook loadParam(g_loadParam, ParamOverride({{"SYM_AG_HIER_CTAS", 96}}));
+  ScopedHook loadParam(g_loadParam, ParamOverride({{"SYM_HIER_CTAS", 96}}));
   comm_->tuningContext.forced[ncclFuncAllGather] = 1;
   ncclTuningResult_t r = Evaluate(Input(ncclFuncAllGather, size_t(64) << 20), ncclSymkKernelId_AllGather_HierLsaST);
   ASSERT_TRUE(r.valid);
-  EXPECT_EQ(r.nChannels, ncclSymkAgHierLaunchBlocks(comm_.get(), comm_->symkState.agHierMaxBlocks));
+  EXPECT_EQ(r.nChannels, AgHierLaunchBlocks(comm_->symkState.hierMaxBlocks));
 }
 
 // The vector kernels hold every size range, so neither TDM kernel runs unless asked for.
@@ -502,6 +515,97 @@ TEST_F(SymModelTdmTest, Gfx1250PartitionMode_ReduceScatterOrder) {
     EXPECT_EQ(p.kernelId, c.expected) << c.nBytes << " B " << (c.avg ? "avg" : "sum") << " picked "
                                       << ncclSymkKernelIdToString(p.kernelId);
   }
+}
+
+// gfx1250 partition mode runs AllReduce on the hierarchical kernel from the floor of its window, at its tuned width.
+TEST_F(SymModelTdmTest, Gfx1250PartitionMode_AllReducePicksHier) {
+  comm_->hasMloPart = true;
+  comm_->symkState.kcomm.hierScaleInSize = 2;
+  rcclArchThresholds table{};
+  table.arHierSymMinR2 = size_t(8) << 20;
+  comm_->archThresholds = &table;
+  struct {
+    size_t nBytes;
+    int nChannels;
+    int nThreads;
+  } const cases[] = {
+      {size_t(8) << 20, 64, 256},
+      {size_t(64) << 20, 64, 256},
+      {(size_t(64) << 20) + 4096, 88, 512},
+      {size_t(1) << 30, 88, 512},
+  };
+  for (const auto& c : cases) {
+    ncclTuningInput_t in = Input(ncclFuncAllReduce, c.nBytes);
+    in.maxCTAs = MAXCHANNELS;
+    Pick p = Select(in);
+    EXPECT_EQ(p.kernelId, ncclSymkKernelId_AllReduce_HierLsaLDST)
+        << c.nBytes << " B picked " << ncclSymkKernelIdToString(p.kernelId);
+    EXPECT_EQ(p.nChannels, c.nChannels) << c.nBytes;
+    EXPECT_EQ(p.nWarps, c.nThreads / comm_->WarpSize) << c.nBytes;
+  }
+}
+
+// The flat kernels keep their range below the window's floor, which is lower across hosts, and wherever the table
+// opens no window, as SPX's does for CPX.
+TEST_F(SymModelTdmTest, Gfx1250PartitionMode_AllReduceYieldsOnlyInsideTheHierWindow) {
+  comm_->hasMloPart = true;
+  comm_->symkState.kcomm.hierScaleInSize = 2;
+  constexpr ncclSymkKernelId vec = ncclSymkKernelId_AllReduce_RSxLD_AGxST;
+  rcclArchThresholds table{};
+  table.arHierSymMinR2 = size_t(8) << 20;
+  table.arHierSymMinR2MultiNode = size_t(2) << 20;
+  const ncclTuningInput_t atFloor = Input(ncclFuncAllReduce, table.arHierSymMinR2);
+  const ncclTuningInput_t belowFloor = Input(ncclFuncAllReduce, table.arHierSymMinR2 - 1);
+  const ncclTuningInput_t aboveMultiHostFloor = Input(ncclFuncAllReduce, table.arHierSymMinR2MultiNode);
+
+  comm_->archThresholds = &table;
+  EXPECT_FALSE(Evaluate(atFloor, vec).valid);
+  EXPECT_TRUE(Evaluate(belowFloor, vec).valid);
+  EXPECT_TRUE(Evaluate(aboveMultiHostFloor, vec).valid);
+
+  auto topo = std::make_unique<ncclTopoSystem>();
+  topo->nHosts = 2;
+  comm_->topo = topo.get();
+  EXPECT_FALSE(Evaluate(aboveMultiHostFloor, vec).valid) << "multi-host floor";
+  EXPECT_TRUE(Evaluate(Input(ncclFuncAllReduce, table.arHierSymMinR2MultiNode - 1), vec).valid);
+  comm_->topo = nullptr;
+
+  comm_->archThresholds = nullptr;
+  EXPECT_TRUE(Evaluate(atFloor, vec).valid) << "no table";
+  rcclArchThresholds noWindow{};
+  comm_->archThresholds = &noWindow;
+  EXPECT_TRUE(Evaluate(atFloor, vec).valid) << "table without a hierarchical window";
+}
+
+// The other kernels give way only where the hierarchical one can run and the user left the choice to the model.
+TEST_F(SymModelTdmTest, Gfx1250PartitionMode_AllReduceYieldsOnlyWhereHierRuns) {
+  comm_->hasMloPart = true;
+  comm_->symkState.kcomm.hierScaleInSize = 2;
+  rcclArchThresholds table{};
+  table.arHierSymMinR2 = size_t(8) << 20;
+  comm_->archThresholds = &table;
+  constexpr ncclSymkKernelId vec = ncclSymkKernelId_AllReduce_RSxLD_AGxST;
+  const ncclTuningInput_t in = Input(ncclFuncAllReduce, size_t(16) << 20);
+  EXPECT_FALSE(Evaluate(in, vec).valid);
+
+  comm_->tuningContext.forced[ncclFuncAllReduce] = 1;
+  EXPECT_TRUE(Evaluate(in, vec).valid) << "forced";
+  comm_->tuningContext.forced[ncclFuncAllReduce] = 0;
+
+  ncclTuningInput_t notHier = in;
+  notHier.tuningMask = NCCL_TUNING_MASK_ALL &
+                       ~rcclTuningMask::bit(NCCL_TUNING_SYM_KERNEL_ID_OFFSET + ncclSymkKernelId_AllReduce_HierLsaLDST);
+  EXPECT_TRUE(Evaluate(notHier, vec).valid) << "selection without the hierarchical kernel";
+
+  ncclTuningInput_t partial = in;
+  for (ncclSymRegType_t reg : {ncclSymSendRegRecvNonreg, ncclSymSendNonregRecvReg}) {
+    partial.winRegType = reg;
+    EXPECT_FALSE(Evaluate(partial, ncclSymkKernelId_AllReduce_HierLsaLDST).valid) << "winRegType " << reg;
+    EXPECT_NE(Select(partial).kernelId, ncclSymkKernelId_Count) << "winRegType " << reg;
+  }
+
+  comm_->symkState.kcomm.hierScaleInSize = 4;
+  EXPECT_TRUE(Evaluate(in, vec).valid) << "one package";
 }
 
 // Where the preferred ReduceScatter kernel can't run, the next one takes its range: LD for a grouped launch below the
@@ -621,6 +725,116 @@ TEST_F(SymModelLsaCtaTest, AllGatherST_ChargesThePerCtaPenaltyOnlyToSelectionTim
     EXPECT_NEAR(choice.timeUs, c.unpenalizedTimeUs, 0.001f) << c.nBlocks << " CTAs";
     EXPECT_FLOAT_EQ(choice.selectionTimeUs, choice.timeUs * (1.0f + kSelectionCostPerCta * c.nBlocks));
   }
+}
+
+// The CTA search prices each candidate from setup computed once per search. That must give exactly what the base
+// model's ncclSoftMin/ncclSoftPlus formula gives from the same setup, for every kernel and CTA count.
+TEST_F(SymModelLsaCtaTest, BaseEstimateFromSetupMatchesTheFormulaForEveryKernelAndCtaCount) {
+  for (ncclFunc_t func : {ncclFuncAllReduce, ncclFuncAllGather, ncclFuncReduceScatter}) {
+    for (size_t nBytes : {size_t(1) << 10, size_t(64) << 10, size_t(1) << 20, size_t(64) << 20}) {
+      ncclTuningInput_t in = Input(func, nBytes);
+      for (int k = 0; k < ncclSymkKernelId_Count; ++k) {
+        ncclSymkKernelId kernelId = static_cast<ncclSymkKernelId>(k);
+        ncclSymkLsaBaseParams p{};
+        ncclSymkLsaBaseParamsFor(&in, kernelId, nBytes, &p);
+        ASSERT_EQ(p.softMinExpM1, std::exp(p.peakBw / p.smBw) - 1) << ncclSymkKernelIdToString(kernelId);
+        for (int nBlocks = 1; nBlocks <= ncclSymkMaxBlocks; ++nBlocks) {
+          ncclSymkLsaEstimate e;
+          bool modeled = false;
+          ncclSymkLsaBaseEstimate(&p, nBlocks, &e, &modeled);
+          double bw = ncclSoftMin(nBlocks * p.smBw * p.busMultiplier, p.peakBw, p.smBw);
+          double expected = p.baseLat + ncclSoftPlus(p.busBytes / bw - 1, 1);
+          ASSERT_EQ(e.ctaSelectionTimeUs, expected) << ncclSymkKernelIdToString(kernelId) << " " << nBlocks << " CTAs";
+          EXPECT_EQ(e.timeUs, static_cast<float>(expected));
+        }
+      }
+    }
+  }
+}
+
+// The setup half, as the CTA search uses it: timeUs for one LL and one Simple kernel of each collective the AllGather
+// ST tests above leave out, at 1 CTA (below the peak) and 64 (at it). The values were worked out outside the code under
+// test, from rcclSymkTuningModel_0 and the busBytes rules in lsa_base.cc, so a wrong table entry, byte count or LL
+// rescale moves only the result.
+TEST_F(SymModelLsaCtaTest, BaseSetupPricesEachCollectiveAndProtocolFromItsTableEntries) {
+  const struct {
+    ncclFunc_t func;
+    ncclSymkKernelId kernelId;
+    size_t nBytes;
+    int nBlocks;
+    float timeUs;
+  } cases[] = {
+    {ncclFuncAllReduce, ncclSymkKernelId_AllReduce_AGxLL_R, size_t(64) << 10, 1, 244.3750f},
+    {ncclFuncAllReduce, ncclSymkKernelId_AllReduce_AGxLL_R, size_t(64) << 10, 64, 17.3260f},
+    {ncclFuncAllReduce, ncclSymkKernelId_AllReduce_RSxLD_AGxST, size_t(1) << 20, 1, 360.2969f},
+    {ncclFuncAllReduce, ncclSymkKernelId_AllReduce_RSxLD_AGxST, size_t(1) << 20, 64, 23.8535f},
+    {ncclFuncAllGather, ncclSymkKernelId_AllGather_LL, size_t(64) << 10, 1, 96.2784f},
+    {ncclFuncAllGather, ncclSymkKernelId_AllGather_LL, size_t(64) << 10, 64, 9.5554f},
+    {ncclFuncReduceScatter, ncclSymkKernelId_ReduceScatter_LL, size_t(64) << 10, 1, 156.4844f},
+    {ncclFuncReduceScatter, ncclSymkKernelId_ReduceScatter_LL, size_t(64) << 10, 64, 12.5322f},
+    {ncclFuncReduceScatter, ncclSymkKernelId_ReduceScatter_LD, size_t(1) << 20, 1, 355.7969f},
+    {ncclFuncReduceScatter, ncclSymkKernelId_ReduceScatter_LD, size_t(1) << 20, 64, 19.7074f},
+  };
+  for (const auto& c : cases) {
+    ncclTuningInput_t in = Input(c.func, c.nBytes);
+    ncclSymkLsaBaseParams p{};
+    ncclSymkLsaBaseParamsFor(&in, c.kernelId, c.nBytes, &p);
+    ncclSymkLsaEstimate e;
+    bool modeled = false;
+    ncclSymkLsaBaseEstimate(&p, c.nBlocks, &e, &modeled);
+    ASSERT_TRUE(modeled) << ncclSymkKernelIdToString(c.kernelId) << " " << c.nBlocks << " CTAs";
+    EXPECT_NEAR(e.timeUs, c.timeUs, 0.001f) << ncclSymkKernelIdToString(c.kernelId) << " " << c.nBlocks << " CTAs";
+  }
+}
+
+// ---- Window-optional symmetric LL kernels (NCCL 2.32.6 "Make the new cost model work with genkernels") ----
+
+// The model itself drops the symmetric LL kernels for unregistered buffers, so tuning.cc can pick the next-best
+// kernel, unless NCCL_SYM_NOWIN_ENABLE asks for them.
+class SymModelNoWinTest : public SymModelTdmTest {
+ protected:
+  void SetUp() override {
+    SymModelTdmTest::SetUp();
+    SetArch("gfx950", 95, /*warpSize=*/64);
+    comm_->intraRanks = 1;
+  }
+
+  bool LlValid(ncclSymRegType_t reg) {
+    ncclTuningInput_t in = Input(ncclFuncAllReduce, 4 << 10);
+    in.winRegType = reg;
+    return Evaluate(in, ncclSymkKernelId_AllReduce_AGxLL_R).valid != 0;
+  }
+};
+
+TEST_F(SymModelNoWinTest, DefaultParam_UnregisteredBuffers_SymkLlInvalid) {
+  ScopedHook loadParam(g_loadParam, ParamOverride({{"SYM_NOWIN_ENABLE", 0}}));
+  ASSERT_TRUE(LlValid(ncclSymSendRegRecvReg)) << "precondition: the LL kernel is valid with both windows registered";
+  EXPECT_TRUE(LlValid(ncclSymSendRegRecvNonreg)) << "one registered window is enough";
+  EXPECT_FALSE(LlValid(ncclSymSendNonregRecvNonreg));
+}
+
+TEST_F(SymModelNoWinTest, NoWinEnabled_UnregisteredBuffers_SymkLlValid) {
+  ScopedHook loadParam(g_loadParam, ParamOverride({{"SYM_NOWIN_ENABLE", 1}}));
+  EXPECT_TRUE(LlValid(ncclSymSendNonregRecvNonreg));
+}
+
+// With several GPUs per thread the LL kernel can only run once the internal symk devComm exists.
+TEST_F(SymModelNoWinTest, NoWinEnabled_MultipleGpusPerThread_SymkLlNeedsInitializedDevComm) {
+  ScopedHook loadParam(g_loadParam, ParamOverride({{"SYM_NOWIN_ENABLE", 1}}));
+  comm_->intraRanks = 2;
+  comm_->symkState.initialized = false;
+  EXPECT_FALSE(LlValid(ncclSymSendNonregRecvNonreg)) << "devComm not yet created";
+  EXPECT_TRUE(LlValid(ncclSymSendRegRecvReg)) << "registered windows are not gated";
+  comm_->symkState.initialized = true;
+  EXPECT_TRUE(LlValid(ncclSymSendNonregRecvNonreg)) << "devComm already created";
+}
+
+// NCCL_SINGLE_PROC_MEM_REG_ENABLE lifts the several-GPUs-per-thread gate before the devComm exists.
+TEST_F(SymModelNoWinTest, NoWinEnabled_MultipleGpusPerThreadWithSingleProcMemReg_SymkLlValid) {
+  ScopedHook loadParam(g_loadParam, ParamOverride({{"SYM_NOWIN_ENABLE", 1}, {"SINGLE_PROC_MEM_REG_ENABLE", 1}}));
+  comm_->intraRanks = 2;
+  comm_->symkState.initialized = false;
+  EXPECT_TRUE(LlValid(ncclSymSendNonregRecvNonreg));
 }
 
 }  // namespace

@@ -17,9 +17,7 @@
 #endif
 
 namespace rocjitsu::arith {
-
 namespace {
-
 // Decode mixed f8/f6/f4 operand directly into K-paired BF16 [K/2][M] with halves swapped
 // (even K in high 16 bits, odd K in low 16 bits) to match vdpbf16ps's high-half-first order.
 template <int Format, int M, int K>
@@ -115,20 +113,16 @@ void decode_mixed_bf16_dispatch(const uint32_t *const *input, int format,
     return decode_mixed_bf16_pairs<RJ_ARITH_MATRIX_FORMAT_FP4, M, K>(input, out);
   }
 }
-
 } // namespace
 
-// Unscaled mixed MFMA via vdpbf16ps; Compatibility preserves subnormal C through fallback.
+// Unscaled mixed MFMA via vdpbf16ps.
 template <int M, int K>
 bool mfma_mixed_x86_64_v4_bf16(uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
-                               const uint32_t *const *b, const uint32_t *const *c,
-                               bool preserve_compatibility) {
+                               const uint32_t *const *b, const uint32_t *const *c) {
   constexpr int registers = M * M / 64;
   constexpr int col_vecs = M / 16;
   constexpr int row_tile = M == 16 ? 16 : 8;
-  if (preserve_compatibility && __builtin_expect(mfma_c_has_subnormal<registers>(c), 0)) {
-    return false;
-  }
+
   alignas(64) uint32_t left[K / 2][M], right[K / 2][M];
   decode_mixed_bf16_dispatch<M, K>(a, int(controls & 7), left);
   decode_mixed_bf16_dispatch<M, K>(b, int((controls >> 3) & 7), right);
@@ -290,10 +284,10 @@ void mfma_scaled_x86_64_v4_bf16(uint64_t controls, uint32_t *const *d, const uin
 
 template bool mfma_mixed_x86_64_v4_bf16<16, 128>(uint64_t, uint32_t *const *,
                                                  const uint32_t *const *, const uint32_t *const *,
-                                                 const uint32_t *const *, bool);
+                                                 const uint32_t *const *);
 template bool mfma_mixed_x86_64_v4_bf16<32, 64>(uint64_t, uint32_t *const *,
                                                 const uint32_t *const *, const uint32_t *const *,
-                                                const uint32_t *const *, bool);
+                                                const uint32_t *const *);
 template void mfma_scaled_x86_64_v4_bf16<16, 128>(uint64_t, uint32_t *const *,
                                                   const uint32_t *const *, const uint32_t *const *,
                                                   const uint32_t *const *, const uint32_t *,
@@ -302,5 +296,4 @@ template void mfma_scaled_x86_64_v4_bf16<32, 64>(uint64_t, uint32_t *const *,
                                                  const uint32_t *const *, const uint32_t *const *,
                                                  const uint32_t *const *, const uint32_t *,
                                                  const uint32_t *, bool);
-
 } // namespace rocjitsu::arith

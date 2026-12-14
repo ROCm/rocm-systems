@@ -68,7 +68,7 @@ template <typename V> V polynomial(V mantissa) {
       mantissa, coefficient(mantissa, 0), coefficient(mantissa, 1), coefficient(mantissa, 2));
 }
 
-// Compute empirical exact reciprocals with modifiers and guest denormal rules; preserve
+// Compute bit-exact reciprocals with modifiers and guest denormal rules; preserve
 // inactive D lanes.
 template <typename V>
 void run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a,

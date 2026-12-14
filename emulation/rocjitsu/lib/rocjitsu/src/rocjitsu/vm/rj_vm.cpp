@@ -30,6 +30,7 @@ RJ_DIAGNOSTIC_POP
 #include <cerrno>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -150,6 +151,7 @@ rj_status_t create_from_loaded(config::LoadedConfig &loaded, rj_vm_mode_t mode, 
     s->vm->driver()->open();
   }
 
+  s->vm->log_arithmetic_policy();
   s->loaded = std::move(loaded);
   *handle = s.release();
   return ROCJITSU_STATUS_SUCCESS;

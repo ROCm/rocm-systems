@@ -10,6 +10,9 @@ pub struct VirtualMemoryOptions {
     pub pinned: bool,
     /// Request an uncached backing where the selected placement supports it.
     pub uncached: bool,
+    /// Request executable physical backing. Each mapping still needs its
+    /// own explicit execute permission.
+    pub executable: bool,
 }
 
 /// Returns the aligned base and page cover for `size` bytes starting at the
@@ -108,7 +111,9 @@ pub enum MemoryKind {
         extended_coherent: bool,
         /// Bypass device caches for this allocation.
         uncached: bool,
-        /// Request physically contiguous backing.
+        /// Request physically contiguous backing. Linux KFD makes a
+        /// best-effort request. Successful allocation does not establish
+        /// physical contiguity on that backend.
         contiguous: bool,
     },
 }

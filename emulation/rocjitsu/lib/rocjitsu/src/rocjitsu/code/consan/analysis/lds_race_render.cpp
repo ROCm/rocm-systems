@@ -55,7 +55,17 @@ void write_participant(std::ostream &out, const LdsRaceParticipant &value) {
   if (value.origin == AccessOrigin::GroupFlat) {
     out << ",\"origin\":\"group_flat\"";
     write_flat_confidence(out, value.assumption);
+  } else if (value.origin == AccessOrigin::DirectToLds) {
+    out << ",\"origin\":\"direct_to_lds\"";
+  } else if (value.origin == AccessOrigin::AsyncToLds) {
+    out << ",\"origin\":\"async_to_lds\"";
+  } else if (value.origin == AccessOrigin::AsyncFromLds) {
+    out << ",\"origin\":\"async_from_lds\"";
   }
+  if (value.origin == AccessOrigin::TensorToLds)
+    out << ",\"origin\":\"tensor_to_lds\",\"mask_role\":\"tensor_samples\"";
+  if (value.origin == AccessOrigin::TensorFromLds)
+    out << ",\"origin\":\"tensor_from_lds\",\"mask_role\":\"tensor_samples\"";
   if (value.transpose_exec)
     out << ",\"mask_role\":\"transpose_source_lanes\",\"anchor_exec\":" << *value.transpose_exec;
   out << '}';
@@ -149,12 +159,13 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
       << "\",\"scope\":\"" << (result.has_group_flat ? "native_and_group_flat_lds_" : "native_lds_")
       << (result.has_dual_ranges ? "multi_range_" : "single_range_")
       << (result.has_transpose ? "transpose_" : "")
-      << (result.scope != ScopeKind::NativeLdsNoSynchronization ? "epoch_workgroup_barriers"
-                                                                : "no_sync_bounded_1d")
-      << "\"" << ",\"run_identity\":\"" << hex_bytes(result.run_identity)
-      << "\",\"original_sha256\":\"" << hex_bytes(result.original.sha256)
-      << "\",\"original_bytes\":" << result.original.bytes << ",\"selection_profile\":\""
-      << hex_bytes(result.selection_profile) << "\",\"entries\":[";
+      << (!result.scope                                            ? "mixed_scopes"
+          : *result.scope != ScopeKind::NativeLdsNoSynchronization ? "epoch_workgroup_barriers"
+                                                                   : "no_sync_bounded_1d")
+      << "\",\"lds_analysis\":\"" << (result.executions.empty() ? "not_performed" : "performed")
+      << "\",\"run_identity\":\"" << hex_bytes(result.run_identity) << "\",\"original_sha256\":\""
+      << hex_bytes(result.original.sha256) << "\",\"original_bytes\":" << result.original.bytes
+      << ",\"selection_profile\":\"" << hex_bytes(result.selection_profile) << "\",\"entries\":[";
   bool first_entry = true;
   for (const LdsRaceImageEntry &entry : result.entries) {
     if (!first_entry) {
@@ -164,11 +175,21 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
     out << "{\"entry_key\":" << entry.key << ",\"entry\":";
     write_json_string(out, entry.name);
     out << ",\"disposition\":\""
-        << (entry.disposition == EntryDisposition::Selected ? "selected" : "native_uncovered")
+        << (entry.disposition == EntryDisposition::Selected ? "selected"
+            : entry.no_probes_needed                        ? "no_probes_needed"
+                                                            : "native_uncovered")
         << '"';
+    if (entry.no_probes_needed) {
+      const NoProbesNeededProof &proof = *entry.no_probes_needed;
+      out << ",\"no_probes_needed\":{\"version\":" << proof.version
+          << ",\"scope\":\"lds\",\"instruction_count\":" << proof.instruction_count
+          << ",\"code_bytes\":" << proof.code_bytes << ",\"code_sha256\":\""
+          << hex_bytes(proof.code_sha256) << "\"}";
+    }
     if (entry.disposition == EntryDisposition::Selected) {
       out << ",\"cell_selection\":{\"stride\":" << entry.cell_selection.stride
           << ",\"offset\":" << entry.cell_selection.offset << '}';
+      out << ",\"address_groups_per_site\":" << entry.address_groups_per_site;
       out << ",\"site_selection\":{\"stride\":" << entry.site_selection.stride
           << ",\"offset\":" << entry.site_selection.offset << ",\"eligible_sites\":"
           << entry.selected_offsets.size() + entry.excluded_offsets.size();
@@ -205,6 +226,7 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
   out << ",\"target\":" << result.target << ",\"wave_size\":" << result.wave_size
       << ",\"execution_conditions\":" << result.execution_conditions
       << ",\"coverage_complete\":" << result.coverage_complete
+      << ",\"provided_entry_coverage_complete\":" << result.provided_entry_coverage_complete
       << ",\"ordering_unresolved_pairs\":" << result.ordering_unresolved_pairs
       << ",\"ordered_pairs\":" << result.ordered_pairs
       << ",\"cross_wave_pairs\":" << result.cross_wave_pairs
@@ -230,6 +252,8 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
     out << ",\"observed_x\":";
     write_numbers(out, execution.observed_workgroups);
     out << '}';
+    if (execution.tensor_element_sampling)
+      out << ",\"tensor_element_sampling\":true";
     out << ",\"workgroup_count\":" << execution.workgroup_count
         << ",\"waves_per_workgroup\":" << execution.waves_per_workgroup
         << ",\"lds_extent_bytes\":" << execution.lds_extent_bytes

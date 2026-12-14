@@ -7,21 +7,19 @@
 #include "mfma/sparse_float.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_mfma.h"
+#include "rj_cpu/rj_cpu.h"
 namespace {
 // Validate policy and controls before accessing any operand.
 template <int M, int K, int Bits, bool BfA, bool BfB, bool Fnuz, bool Gfx942 = false>
 int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
              const uint32_t *const *b, const uint32_t *const *index) {
   using namespace rocjitsu::arith;
-  const bool preserve_compatibility =
-      (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+
   if (int error = validate(flags, controls & ~0x7fULL,
                            kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
   }
   // All 12 captured gfx942 forms support exact modes for both FP16_OVFL=0 and 1.
-  // Compatibility retains the existing fast approximate implementation.
   if constexpr (Gfx942) {
     if (is_exact(flags)) {
       constexpr MfmaGfx942Format format =
@@ -30,13 +28,13 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
                             : (BfB ? MfmaGfx942Format::Fp8Bf8 : MfmaGfx942Format::Fp8Fp8));
       const bool no_inf_nan = (flags & RJ_ARITH_FP16_OVFL) != 0;
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-      if (!no_inf_nan && cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+      if (!no_inf_nan && cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
         smfmac_gfx942_exact_x86_64_v4<format, M, K>(controls, d, a, b, index);
         return RJ_ARITH_SUCCESS;
       }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-      if (!no_inf_nan && cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+      if (!no_inf_nan && cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
         smfmac_gfx942_exact_x86_64_v3<format, M, K>(controls, d, a, b, index);
         return RJ_ARITH_SUCCESS;
       }
@@ -45,7 +43,7 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
       return RJ_ARITH_SUCCESS;
     }
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   // gfx942's inherited approximate policy ignores RJ_ARITH_FP16_OVFL; approximate
@@ -64,20 +62,18 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
     index = selected_index;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     smfmac_float_x86_64_v4<M, K, Bits, BfA, BfB, Fnuz>(d, a, b, index, clamp_overflow);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
-    smfmac_float_x86_64_v3<M, K, Bits, BfA, BfB, Fnuz>(d, a, b, index, clamp_overflow,
-                                                       preserve_compatibility);
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+    smfmac_float_x86_64_v3<M, K, Bits, BfA, BfB, Fnuz>(d, a, b, index, clamp_overflow);
     return RJ_ARITH_SUCCESS;
   }
 #endif
-  smfmac_float_kernel<M, K, Bits, BfA, BfB, Fnuz>(d, a, b, index, clamp_overflow,
-                                                  preserve_compatibility);
+  smfmac_float_kernel<M, K, Bits, BfA, BfB, Fnuz>(d, a, b, index, clamp_overflow);
   return RJ_ARITH_SUCCESS;
 }
 } // namespace

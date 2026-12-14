@@ -78,6 +78,11 @@ else()
   endif(rocjpeg_FOUND)
 endif(BUILD_FROM_SOURCE)
 
+# FFmpeg is optional: the MD5 tests need it. FindFFmpeg.cmake is installed in
+# share/rocjpeg/cmake, next to this directory (cmake/ in the source tree).
+list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/../cmake)
+find_package(FFmpeg QUIET)
+
 add_test(
   NAME
     jpeg-decode-fmt-native
@@ -399,3 +404,76 @@ add_test(
             --build-generator "${CMAKE_GENERATOR}"
             --test-command "rocjpegnegativetest"
 )
+
+if(FFMPEG_FOUND)
+  # The MD5 tests decode the images to the native output format with each decode API and
+  # compare the MD5 digest of each decoded image to its reference digest in share/rocjpeg/md5
+  # (data/md5 in the source tree). The decode APIs produce the same native output, so the
+  # tests share the reference digests. The samples compute the digests with FFmpeg's
+  # libavutil. The reference digests come from FFmpeg's hardware-accelerated decode, which
+  # outputs the native layout. For an image <name>.jpg with an even width and height, on the
+  # render node of an AMD GPU:
+  #   ffmpeg -v error -hwaccel vaapi -hwaccel_device /dev/dri/renderD128
+  #          -hwaccel_output_format vaapi -i <name>.jpg -vf hwdownload,format=<format>
+  #          -f md5 - | sed 's/^MD5=//' > <name>_native.md5
+  # where <format> is gray, nv12, yuyv422, yuv440p or yuv444p for 4:0:0, 4:2:0, 4:2:2,
+  # 4:4:0 or 4:4:4 chroma subsampling. With hwdownload, the command fails instead of
+  # falling back to FFmpeg's software decode, which is not a valid reference: JPEG does
+  # not define the inverse DCT exactly, so its output differs by 1 in some samples.
+  # The batched tests decode batches of 4 of the 10 images, so each batch mixes chroma
+  # subsamplings and the last batch is partial.
+
+  # rocJpegDecode
+  add_test(
+    NAME
+      jpeg-decode-md5-fmt-native
+    COMMAND
+      "${CMAKE_CTEST_COMMAND}"
+              --build-and-test "${ROCM_PATH}/share/rocjpeg/samples/jpegDecode"
+                                "${CMAKE_CURRENT_BINARY_DIR}/jpegDecode-md5"
+              --build-generator "${CMAKE_GENERATOR}"
+              --test-command "jpegdecode"
+              -i ${ROCM_PATH}/share/rocjpeg/images/ -md5_check ${ROCM_PATH}/share/rocjpeg/md5/
+  )
+
+  # rocJpegDecodeBatched
+  add_test(
+    NAME
+      jpeg-decode-batch-md5-fmt-native
+    COMMAND
+      "${CMAKE_CTEST_COMMAND}"
+              --build-and-test "${ROCM_PATH}/share/rocjpeg/samples/jpegDecodeBatched"
+                                "${CMAKE_CURRENT_BINARY_DIR}/jpegDecodeBatched-md5"
+              --build-generator "${CMAKE_GENERATOR}"
+              --test-command "jpegdecodebatched"
+              -i ${ROCM_PATH}/share/rocjpeg/images/ -b 4 -md5_check ${ROCM_PATH}/share/rocjpeg/md5/
+  )
+
+  # rocJpegDecodeAsync and rocJpegDecodeSync
+  add_test(
+    NAME
+      jpeg-decode-async-md5-fmt-native
+    COMMAND
+      "${CMAKE_CTEST_COMMAND}"
+              --build-and-test "${ROCM_PATH}/share/rocjpeg/samples/jpegDecodeAsync"
+                                "${CMAKE_CURRENT_BINARY_DIR}/jpegDecodeAsync-md5"
+              --build-generator "${CMAKE_GENERATOR}"
+              --test-command "jpegdecodeasync"
+              -i ${ROCM_PATH}/share/rocjpeg/images/ -md5_check ${ROCM_PATH}/share/rocjpeg/md5/
+  )
+
+  # rocJpegDecodeBatchedAsync and rocJpegDecodeBatchedSync
+  add_test(
+    NAME
+      jpeg-decode-batch-async-md5-fmt-native
+    COMMAND
+      "${CMAKE_CTEST_COMMAND}"
+              --build-and-test "${ROCM_PATH}/share/rocjpeg/samples/jpegDecodeBatchedAsync"
+                                "${CMAKE_CURRENT_BINARY_DIR}/jpegDecodeBatchedAsync-md5"
+              --build-generator "${CMAKE_GENERATOR}"
+              --test-command "jpegdecodebatchedasync"
+              -i ${ROCM_PATH}/share/rocjpeg/images/ -b 4 -md5_check ${ROCM_PATH}/share/rocjpeg/md5/
+  )
+else()
+  message("-- ${Yellow}${PROJECT_NAME}: FFmpeg NOT found -- the MD5 tests (jpeg-decode-*md5-fmt-native) are excluded${ColourReset}")
+endif(FFMPEG_FOUND)

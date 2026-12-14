@@ -19,11 +19,13 @@
 #include <ctype.h>
 #include <mutex>
 #include <condition_variable>
+#include <cstdint>
 #include <thread>
 #include <vector>
 #include "cuda.h"
 #include <utility>
 #include <dlfcn.h>
+#include <unistd.h>
 //#define DEBUG_PRINT
 
 #include "verifiable.h"
@@ -205,6 +207,17 @@ static int local_register = 0;
 static int ctaPolicy = -1;
 #endif
 #endif
+
+enum { kLayoutDefault = 0, kLayoutMultiseg = 1, kLayoutElastic = 2 };
+static int bufferLayout = kLayoutDefault;
+static int vmmSegments = -1;
+static int hostSegments = -1;
+static int vmmSegmentsSet = 0;
+static int hostSegmentsSet = 0;
+static size_t layoutMappedBytes = 0;
+static size_t layoutSegBytes = 0;
+static int layoutGpuSegs = 0;
+static int layoutHostSegs = 0;
 static int minCudaArch = 1<<30;
 
 // Test bias
@@ -256,6 +269,17 @@ void Reporter::addResult(int gpusPerRank, int ranksPerNode, int totalRanks, size
   outputValuesKeys.push_back(makeValueKeyPair(algBw, "algBw"));
   outputValuesKeys.push_back(makeValueKeyPair(busBw, "busBw"));
   outputValuesKeys.push_back(makeValueKeyPair(wrongEltsStr, "wrong"));
+  if (bufferLayout != kLayoutDefault) {
+    const std::string kind = bufferLayout == kLayoutElastic ? "elastic" : "multiseg";
+    outputValuesKeys.push_back(makeValueKeyPair(kind, "bufferLayout"));
+    outputValuesKeys.push_back(makeValueKeyPair(layoutGpuSegs, "gpuSegments"));
+    outputValuesKeys.push_back(makeValueKeyPair(layoutHostSegs, "hostSegments"));
+    outputValuesKeys.push_back(makeValueKeyPair(layoutSegBytes, "segmentBytes"));
+    outputValuesKeys.push_back(makeValueKeyPair(layoutMappedBytes, "mappedBytes"));
+#if NCCL_VERSION_CODE >= NCCL_VERSION(2,19,0)
+    outputValuesKeys.push_back(makeValueKeyPair(local_register, "localRegister"));
+#endif
+  }
 
   _outputData.push_back(outputValuesKeys);
 }
@@ -272,7 +296,14 @@ void Reporter::writeFile() {
 #else
     _out << "gpus,";
 #endif
-    _out << "size,type,redop,inplace,time,algbw,busbw,#wrong\n";
+    _out << "size,type,redop,inplace,time,algbw,busbw,#wrong";
+    if (bufferLayout != kLayoutDefault) {
+      _out << ",bufferLayout,gpuSegments,hostSegments,segmentBytes,mappedBytes";
+#if NCCL_VERSION_CODE >= NCCL_VERSION(2,19,0)
+      _out << ",localRegister";
+#endif
+    }
+    _out << "\n";
     for (auto iterEntries = _outputData.begin(); iterEntries != _outputData.end(); ++iterEntries) {
       for (auto iterVals = (*iterEntries).begin(); iterVals != (*iterEntries).end(); ++iterVals) {
 	_out << iterVals->first;
@@ -797,19 +828,541 @@ testResult_t testStreamSynchronize(int ngpus, cudaStream_t* streams, ncclComm_t*
   return testSuccess;
 }
 
+// Set by the build's HIP header probes; HIP_VERSION cannot tell stock 7.0.2 from the backport.
+#ifndef RCCL_TESTS_HIP_MEM_LOCATION_HOST
+#define RCCL_TESTS_HIP_MEM_LOCATION_HOST 0
+#endif
+#ifndef RCCL_TESTS_HIP_VMM_UNCACHED
+#define RCCL_TESTS_HIP_VMM_UNCACHED 0
+#endif
+#ifndef RCCL_TESTS_HIP_FABRIC_HANDLE
+#define RCCL_TESTS_HIP_FABRIC_HANDLE 0
+#endif
+
+// FABRIC only when NCCL_MNNVL_ENABLE=1 on a non-gfx9 GPU that supports it, else a POSIX fd.
+// Same choice as DefaultDeviceVmmHandleType in rccl's test/common/MultiSegmentVmmHelpers.hpp; change both.
+static hipMemAllocationHandleType deviceSegmentHandleType(int dev) {
+#if RCCL_TESTS_HIP_FABRIC_HANDLE
+  const char* mnnvl = getenv("NCCL_MNNVL_ENABLE");
+  hipDeviceProp_t prop = {};
+  int fabric = 0;
+  if (mnnvl != nullptr && atoi(mnnvl) == 1 && hipGetDeviceProperties(&prop, dev) == hipSuccess &&
+      strncmp(prop.gcnArchName, "gfx9", 4) != 0 &&
+      hipDeviceGetAttribute(&fabric, hipDeviceAttributeHandleTypeFabricSupported, dev) == hipSuccess && fabric)
+    return hipMemHandleTypeFabric;
+  (void)hipGetLastError();
+#else
+  (void)dev;
+#endif
+  return hipMemHandleTypePosixFileDescriptor;
+}
+
+struct VmmRange {
+  void* ptr = nullptr;
+  hipDeviceptr_t base = 0;
+  size_t totalSize = 0;
+  int nGpu = 0;
+  int nHost = 0;
+  std::vector<hipMemGenericAllocationHandle_t> handles;
+  std::vector<size_t> segSizes;
+};
+
+static std::mutex vmmMu;
+static std::vector<VmmRange> vmmRanges;
+
+static void releaseVmmRange(VmmRange& b) {
+  size_t off = 0;
+  for (size_t i = 0; i < b.handles.size(); i++) {
+    const size_t len = i < b.segSizes.size() ? b.segSizes[i] : 0;
+    if (b.base != 0 && len != 0) {
+      hipDeviceptr_t seg = reinterpret_cast<hipDeviceptr_t>(
+          reinterpret_cast<uintptr_t>(b.base) + off);
+      (void)hipMemUnmap(seg, len);
+    }
+    if (b.handles[i] != 0) (void)hipMemRelease(b.handles[i]);
+    off += len;
+  }
+  if (b.base != 0 && b.totalSize != 0) (void)hipMemAddressFree(b.base, b.totalSize);
+  b = VmmRange{};
+}
+
+static void freeVmmPtr(void* ptr) {
+  if (ptr == nullptr) return;
+  std::lock_guard<std::mutex> lock(vmmMu);
+  for (auto it = vmmRanges.begin(); it != vmmRanges.end(); ++it) {
+    if (it->ptr == ptr) {
+      releaseVmmRange(*it);
+      vmmRanges.erase(it);
+      return;
+    }
+  }
+}
+
+static size_t vmmBytes(void* ptr) {
+  std::lock_guard<std::mutex> lock(vmmMu);
+  for (const auto& r : vmmRanges) {
+    if (r.ptr == ptr) return r.totalSize;
+  }
+  return 0;
+}
+
+struct LayoutSlot {
+  size_t bytes;
+  void* send;
+  void* recv;
+  void* sendReg;
+  void* recvReg;
+};
+
+struct LayoutPool {
+  ncclComm_t comm;
+  std::vector<LayoutSlot> slots;
+};
+
+static std::mutex layoutPoolMu;
+static std::vector<LayoutPool> layoutPools;
+
+// Copies the slot out under the lock, so a pool erased by another thread is never read here.
+static bool findLayoutSlot(void* send, size_t bytes, LayoutSlot* out) {
+  if (send == nullptr) return false;
+  std::lock_guard<std::mutex> lock(layoutPoolMu);
+  for (const auto& pool : layoutPools) {
+    bool mine = false;
+    for (const auto& slot : pool.slots) {
+      if (slot.send == send) { mine = true; break; }
+    }
+    if (!mine) continue;
+    for (const auto& slot : pool.slots) {
+      if (slot.bytes == bytes) { *out = slot; return true; }
+    }
+    return false;
+  }
+  return false;
+}
+
+static void collectSweepSizes(std::vector<size_t>& sizes, size_t minB, size_t maxB, size_t factor, size_t step) {
+  auto push = [&](size_t size) {
+    if (std::find(sizes.begin(), sizes.end(), size) == sizes.end()) sizes.push_back(size);
+  };
+  for (size_t size = minB; size <= maxB; ) {
+    push(size);
+    if (factor > 1) {
+      if (size > maxB / factor) break;
+      size *= factor;
+    } else {
+      if (step == 0 || size > maxB - step) break;
+      size += step;
+    }
+  }
+  for (size_t size = minB; size <= maxB; ) {
+    push(size);
+    if (size > maxB / 2) break;
+    size *= 2;
+  }
+  std::sort(sizes.begin(), sizes.end());
+}
+
+// Result rows read these globals; only the main thread writes rows, so only it sets them.
+static void noteLayoutReport(void* send, void* recv) {
+  std::lock_guard<std::mutex> lock(vmmMu);
+  const VmmRange* best = nullptr;
+  for (const auto& r : vmmRanges) {
+    if (r.ptr != send && r.ptr != recv) continue;
+    if (best == nullptr || r.totalSize > best->totalSize) best = &r;
+  }
+  if (best == nullptr) return;
+  layoutMappedBytes = best->totalSize;
+  layoutSegBytes = best->segSizes.empty() ? 0 : best->segSizes[0];
+  layoutGpuSegs = best->nGpu;
+  layoutHostSegs = best->nHost;
+}
+
+static testResult_t bindLayoutForSize(struct threadArgs* args, size_t size, ncclDataType_t type) {
+  if (bufferLayout == kLayoutDefault) return testSuccess;
+  const size_t delta = (size_t)unalign * wordSize(type);
+  for (int i = 0; i < args->nGpus; i++) {
+    void* cur = args->sendbuffs[i];
+    LayoutSlot slot = {};
+    bool found = findLayoutSlot(cur, size, &slot);
+    if (!found && delta != 0) found = findLayoutSlot((char*)cur - delta, size, &slot);
+    if (!found) {
+      fprintf(stderr, "layout buffer for size %zu is not allocated\n", size);
+      return testInternalError;
+    }
+    args->sendbuffs[i] = (char*)slot.send + delta;
+    args->recvbuffs[i] = (char*)slot.recv + delta;
+#if NCCL_VERSION_CODE >= NCCL_VERSION(2,19,0)
+    if (args->sendRegHandles) args->sendRegHandles[i] = slot.sendReg;
+    if (args->recvRegHandles) args->recvRegHandles[i] = slot.recvReg;
+#endif
+    if (i == 0 && is_main_thread) noteLayoutReport(slot.send, slot.recv);
+  }
+  return testSuccess;
+}
+
+struct LayoutGeometry {
+  int nSeg = 0;
+  int nGpu = 0;
+  int nHost = 0;
+  size_t gran = 0;
+  hipMemAllocationProp devProp = {};
+  hipMemAllocationProp hostProp = {};
+};
+
+static testResult_t getLayoutGeometry(int dev, LayoutGeometry* g) {
+  g->nHost = bufferLayout == kLayoutElastic ? hostSegments : 0;
+  g->nSeg = vmmSegments;
+  g->nGpu = g->nSeg - g->nHost;
+  if (g->nGpu < 1 || g->nSeg < 2 || g->nHost < 0) {
+    fprintf(stderr, "buffer layout needs at least one GPU segment and two segments total\n");
+    return testInvalidUsage;
+  }
+
+  hipMemAllocationProp& devProp = g->devProp;
+#if RCCL_TESTS_HIP_VMM_UNCACHED && USE_NCCL_MEM_ALLOC
+  // Match the default allocation: ncclMemAlloc is uncached, cudaMalloc is cached.
+  devProp.type = hipMemAllocationTypeUncached;
+#else
+  devProp.type = hipMemAllocationTypePinned;
+#endif
+  devProp.location.type = hipMemLocationTypeDevice;
+  devProp.location.id = dev;
+  devProp.requestedHandleType = deviceSegmentHandleType(dev);
+  devProp.allocFlags.gpuDirectRDMACapable = 1;
+
+  // Minimum rather than recommended granularity, so that small messages already span several segments.
+  size_t devGran = 0;
+  if (hipMemGetAllocationGranularity(&devGran, &devProp, hipMemAllocationGranularityMinimum) != hipSuccess
+      || devGran == 0) {
+    fprintf(stderr, "hipMemGetAllocationGranularity failed for device %d\n", dev);
+    return testCudaError;
+  }
+  g->gran = devGran;
+
+#if RCCL_TESTS_HIP_MEM_LOCATION_HOST
+  if (g->nHost > 0) {
+    hipMemAllocationProp& hostProp = g->hostProp;
+    hostProp.type = hipMemAllocationTypePinned;
+    hostProp.location.type = hipMemLocationTypeHost;
+    hostProp.location.id = 0;
+    hostProp.requestedHandleType = hipMemHandleTypePosixFileDescriptor;
+    size_t hostGran = 0;
+    if (hipMemGetAllocationGranularity(&hostGran, &hostProp, hipMemAllocationGranularityMinimum) != hipSuccess
+        || hostGran == 0) {
+      fprintf(stderr, "hipMemGetAllocationGranularity failed for host memory\n");
+      return testCudaError;
+    }
+    if (hostGran > g->gran) g->gran = hostGran;
+  }
+#else
+  if (g->nHost > 0) {
+    fprintf(stderr, "elastic host segments need a HIP with host VMM (hipMemLocationTypeHost)\n");
+    return testNotImplemented;
+  }
+#endif
+  return testSuccess;
+}
+
+static size_t layoutSegmentBytes(const LayoutGeometry& g, size_t minBytes) {
+  size_t segSize = (minBytes + static_cast<size_t>(g.nSeg) - 1) / static_cast<size_t>(g.nSeg);
+  segSize = ((segSize + g.gran - 1) / g.gran) * g.gran;
+  return segSize == 0 ? g.gran : segSize;
+}
+
+// Where HIP reports the mapped layout segments of one GPU are backed, read back from each handle.
+struct LayoutBacking {
+  size_t ranges = 0;
+  size_t gpuSegs = 0;
+  size_t hostSegs = 0;
+  bool lastHost = false;
+  size_t registered = 0;  // ranges RCCL accepted for registration
+};
+
+static testResult_t allocVmmRange(size_t minBytes, void** out, LayoutBacking* backing) {
+  int dev = 0;
+  CUDACHECK(cudaGetDevice(&dev));
+  LayoutGeometry g;
+  TESTCHECK(getLayoutGeometry(dev, &g));
+  const int nSeg = g.nSeg;
+  const int nGpu = g.nGpu;
+  const size_t gran = g.gran;
+  const size_t segSize = layoutSegmentBytes(g, minBytes);
+  const size_t totalSize = segSize * static_cast<size_t>(nSeg);
+
+  hipDeviceptr_t base = 0;
+  if (hipMemAddressReserve(&base, totalSize, gran, 0, 0) != hipSuccess) {
+    fprintf(stderr, "hipMemAddressReserve failed for %zu bytes\n", totalSize);
+    return testCudaError;
+  }
+
+  VmmRange range;
+  range.base = base;
+  range.totalSize = totalSize;
+  range.nGpu = nGpu;
+  range.nHost = g.nHost;
+  range.handles.assign(nSeg, 0);
+  range.segSizes.assign(nSeg, segSize);
+
+  hipMemAccessDesc accessDesc = {};
+  accessDesc.location.type = hipMemLocationTypeDevice;
+  accessDesc.location.id = dev;
+  accessDesc.flags = hipMemAccessFlagsProtReadWrite;
+
+  for (int s = 0; s < nSeg; s++) {
+    const bool isHost = s >= nGpu;
+    hipMemAllocationProp* prop = isHost ? &g.hostProp : &g.devProp;
+    hipDeviceptr_t segVa = reinterpret_cast<hipDeviceptr_t>(
+        reinterpret_cast<uintptr_t>(base) + static_cast<uintptr_t>(s) * segSize);
+    if (hipMemCreate(&range.handles[s], segSize, prop, 0) != hipSuccess ||
+        hipMemMap(segVa, segSize, 0, range.handles[s], 0) != hipSuccess) {
+      fprintf(stderr, "failed to map %s segment %d/%d (%zu bytes)\n",
+              isHost ? "host" : "device", s, nSeg, segSize);
+      releaseVmmRange(range);
+      return testCudaError;
+    }
+    hipMemAllocationProp got = {};
+    if (hipMemGetAllocationPropertiesFromHandle(&got, range.handles[s]) != hipSuccess) {
+      fprintf(stderr, "failed to read back the location of segment %d/%d\n", s, nSeg);
+      releaseVmmRange(range);
+      return testCudaError;
+    }
+    backing->lastHost = got.location.type != hipMemLocationTypeDevice;
+    if (backing->lastHost) backing->hostSegs++; else backing->gpuSegs++;
+  }
+  backing->ranges++;
+  if (hipMemSetAccess(base, totalSize, &accessDesc, 1) != hipSuccess) {
+    fprintf(stderr, "hipMemSetAccess failed\n");
+    releaseVmmRange(range);
+    return testCudaError;
+  }
+
+  range.ptr = reinterpret_cast<void*>(base);
+  {
+    std::lock_guard<std::mutex> lock(vmmMu);
+    vmmRanges.push_back(range);
+  }
+  *out = range.ptr;
+  return testSuccess;
+}
+
+// Every sweep size gets its own send and recv range, so the budget must cover their sum, not one maxBytes buffer.
+// nodeGpus is the number of GPUs this job drives on this node; their host segments share the node's memory.
+static testResult_t checkLayoutPlan(size_t nranks, size_t budget, size_t maxMem, size_t nodeGpus) {
+  int dev = 0;
+  CUDACHECK(cudaGetDevice(&dev));
+  LayoutGeometry g;
+  TESTCHECK(getLayoutGeometry(dev, &g));
+  std::vector<size_t> sizes;
+  collectSweepSizes(sizes, minBytes, maxBytes, stepFactor, stepBytes);
+  const size_t pad = 8 * (size_t)unalign;
+  const char* kind = bufferLayout == kLayoutElastic ? "elastic" : "multiseg";
+#if NCCL_VERSION_CODE >= NCCL_VERSION(2,19,0)
+  const int reg = local_register;
+#else
+  const int reg = 0;
+#endif
+  size_t devBytes = 0, hostBytes = 0, mappedBytes = 0, lastMapped = 0, lastSeg = 0, expectBytes = 0;
+  for (size_t size : sizes) {
+    size_t sendBytes = 0, recvBytes = 0;
+    ncclTestEngine.getBuffSize(&sendBytes, &recvBytes, size, nranks);
+    if (recvBytes > expectBytes) expectBytes = recvBytes;
+    const size_t sendSeg = layoutSegmentBytes(g, sendBytes + pad);
+    const size_t recvSeg = layoutSegmentBytes(g, recvBytes + pad);
+    devBytes += (sendSeg + recvSeg) * g.nGpu;
+    hostBytes += (sendSeg + recvSeg) * g.nHost;
+    mappedBytes += (sendSeg + recvSeg) * g.nSeg;
+    // Report the larger of the two ranges, as the result rows do (recv for all_gather and gather).
+    lastSeg = std::max(sendSeg, recvSeg);
+    lastMapped = lastSeg * g.nSeg;
+    if (is_main_thread) {
+      printf("# buffer_layout %s mapped_bytes %zu gpu_segments %d host_segments %d segment_bytes %zu "
+             "local_register %d message_bytes %zu\n",
+             kind, lastMapped, g.nGpu, g.nHost, lastSeg, reg, std::max(sendBytes, recvBytes));
+    }
+  }
+  jsonOutputBufferLayout(kind, lastMapped, g.nGpu, g.nHost, lastSeg, reg);
+  if (datacheck) devBytes += expectBytes + pad;
+  if (test_bias) devBytes += maxBytes + pad;
+  if (devBytes > budget) {
+    fprintf(stderr, "--buffer_layout needs %zu bytes of GPU memory for %zu sizes, but %zu are available; "
+                    "use a larger -f or a smaller -e\n", devBytes, sizes.size(), budget);
+    return testInvalidUsage;
+  }
+  // Host segments are pinned host memory; every GPU of this job on the node maps its own.
+  // RCCL_TESTS_LAYOUT_HOST_MEM_BYTES stands in for the node's memory so a test can hit the limit with small buffers.
+  const long physPages = sysconf(_SC_PHYS_PAGES), pageBytes = sysconf(_SC_PAGE_SIZE);
+  const char* hostMemEnv = getenv("RCCL_TESTS_LAYOUT_HOST_MEM_BYTES");
+  const size_t hostMem = hostMemEnv ? strtoull(hostMemEnv, NULL, 0)
+                       : physPages > 0 && pageBytes > 0 ? (size_t)physPages * (size_t)pageBytes : 0;
+  if (hostMem != 0 && hostBytes != 0 && hostBytes > hostMem / nodeGpus) {
+    fprintf(stderr, "--buffer_layout elastic needs %zu bytes of pinned host memory per GPU for %zu sizes "
+                    "(%zu GPUs on this node), but the node has %zu; use a larger -f or a smaller -e\n",
+            hostBytes, sizes.size(), nodeGpus, hostMem);
+    return testInvalidUsage;
+  }
+#if NCCL_VERSION_CODE >= NCCL_VERSION(2,19,0)
+  // A rank's symmetric windows share one VA space the size of device memory; host segments count too.
+  if (local_register == SYMMETRIC_REGISTER && mappedBytes > maxMem) {
+    fprintf(stderr, "--buffer_layout with -R 2 maps %zu bytes of windows, more than the %zu-byte symmetric space; "
+                    "use a larger -f or a smaller -e\n", mappedBytes, maxMem);
+    return testInvalidUsage;
+  }
+#endif
+  return testSuccess;
+}
+
+// Layouts require coarse memory, so the expected and bias buffers take the coarse branch of AllocateBuffs.
+static testResult_t allocDefaultOne(void** ptr, size_t bytes) {
+#if USE_NCCL_MEM_ALLOC
+  NCCLCHECK(ncclMemAlloc(ptr, bytes));
+#else
+  CUDACHECK(cudaMalloc(ptr, bytes));
+#endif
+  return testSuccess;
+}
+
+static testResult_t freeDefaultOne(void* ptr) {
+  if (ptr == nullptr) return testSuccess;
+#if USE_NCCL_MEM_ALLOC
+  NCCLCHECK(ncclMemFree(ptr));
+#else
+  CUDACHECK(cudaFree(ptr));
+#endif
+  return testSuccess;
+}
+
+#if NCCL_VERSION_CODE >= NCCL_VERSION(2,19,0)
+static testResult_t registerLayoutBuffers(ncclComm_t comm, void* sendbuf, void* recvbuf, void** sendReg,
+                                         void** recvReg, size_t* registered) {
+  const size_t sendBytes = vmmBytes(sendbuf);
+  const size_t recvBytes = vmmBytes(recvbuf);
+  if (sendBytes == 0 || recvBytes == 0) {
+    fprintf(stderr, "layout buffer is missing a VMM registration size\n");
+    return testInternalError;
+  }
+#if NCCL_VERSION_CODE >= NCCL_VERSION(2,27,0)
+  if (test_ncclVersion >= NCCL_VERSION(2,27,0) && local_register == SYMMETRIC_REGISTER) {
+    NCCLCHECK(ncclCommWindowRegister(comm, sendbuf, sendBytes, (ncclWindow_t*)sendReg, NCCL_WIN_COLL_SYMMETRIC));
+    NCCLCHECK(ncclCommWindowRegister(comm, recvbuf, recvBytes, (ncclWindow_t*)recvReg, NCCL_WIN_COLL_SYMMETRIC));
+    *registered += 2;
+    return testSuccess;
+  }
+#endif
+  if (local_register) {
+    NCCLCHECK(ncclCommRegister(comm, sendbuf, sendBytes, sendReg));
+    NCCLCHECK(ncclCommRegister(comm, recvbuf, recvBytes, recvReg));
+    *registered += 2;
+  }
+  return testSuccess;
+}
+#endif
+
+static testResult_t allocLayoutGpu(ncclComm_t comm, void** sendbuff, void** recvbuff,
+                                   void** expected, void** bias, void** sendReg, void** recvReg, void** biasReg,
+                                   int nranks) {
+  std::vector<size_t> sizes;
+  collectSweepSizes(sizes, minBytes, maxBytes, stepFactor, stepBytes);
+  if (sizes.empty()) return testInternalError;
+
+  LayoutPool pool;
+  pool.comm = comm;
+  // Window registration inside a group writes the handle at ncclGroupEnd, so slots must not move.
+  pool.slots.reserve(sizes.size());
+  const size_t pad = 8 * (size_t)unalign;
+  size_t expectBytes = 0;
+  LayoutBacking backing;
+  for (size_t size : sizes) {
+    size_t sendBytes = 0, recvBytes = 0;
+    ncclTestEngine.getBuffSize(&sendBytes, &recvBytes, size, nranks);
+    if (recvBytes > expectBytes) expectBytes = recvBytes;
+    LayoutSlot slot = {};
+    slot.bytes = size;
+    TESTCHECK(allocVmmRange(sendBytes + pad, &slot.send, &backing));
+    TESTCHECK(allocVmmRange(recvBytes + pad, &slot.recv, &backing));
+    CUDACHECK(hipMemset(slot.send, 1, sendBytes + pad));
+    CUDACHECK(hipMemset(slot.recv, 1, recvBytes + pad));
+    pool.slots.push_back(slot);
+#if NCCL_VERSION_CODE >= NCCL_VERSION(2,19,0)
+    if (sendReg && recvReg) {
+      LayoutSlot& kept = pool.slots.back();
+      TESTCHECK(registerLayoutBuffers(comm, kept.send, kept.recv, &kept.sendReg, &kept.recvReg,
+                                      &backing.registered));
+    }
+#else
+    (void)sendReg;
+    (void)recvReg;
+#endif
+  }
+  // Main thread only, one line per GPU it allocates, so a large job does not repeat it on every rank.
+  if (is_main_thread) {
+    printf("# buffer_layout_backing ranges %zu gpu_segments %zu host_segments %zu last_segment %s "
+           "registered_ranges %zu\n", backing.ranges, backing.gpuSegs, backing.hostSegs,
+           backing.lastHost ? "host" : "device", backing.registered);
+  }
+  if (datacheck && expected) TESTCHECK(allocDefaultOne(expected, expectBytes + pad));
+  if (bias && test_bias) {
+    TESTCHECK(allocDefaultOne(bias, maxBytes + pad));
+    CUDACHECK(hipMemset(*bias, 1, maxBytes + pad));
+#if NCCL_VERSION_CODE >= NCCL_VERSION(2,19,0)
+    if (biasReg && local_register) {
+#if NCCL_VERSION_CODE >= NCCL_VERSION(2,27,0)
+      if (!(test_ncclVersion >= NCCL_VERSION(2,27,0) && local_register == SYMMETRIC_REGISTER))
+#endif
+        NCCLCHECK(ncclCommRegister(comm, *bias, maxBytes, biasReg));
+    }
+#else
+    (void)biasReg;
+#endif
+  }
+  *sendbuff = pool.slots.front().send;
+  *recvbuff = pool.slots.front().recv;
+  // The handles are installed per size by bindLayoutForSize; symmetric ones are only valid after ncclGroupEnd.
+  {
+    std::lock_guard<std::mutex> lock(layoutPoolMu);
+    layoutPools.push_back(std::move(pool));
+  }
+  return testSuccess;
+}
+
 #if NCCL_VERSION_CODE >= NCCL_VERSION(2,19,0)
 static testResult_t deregisterTestWindows(
     ncclComm_t* comms, void** sendRegHandles, void** recvRegHandles, void** biasRegHandles,
     int count) {
-  for (int i = 0; i < count; i++) {
 #if NCCL_VERSION_CODE >= NCCL_VERSION(2,27,0)
-    // Symmetric windows are drained by ncclDevrFinalize during comm destroy;
-    // explicit deregister here can leave lsaFlatBase in a state where
-    // cuMemAddressFree double-frees during ncclCommDestroy (MI455 GIN path).
-    if (test_ncclVersion >= NCCL_VERSION(2,27,0) && (local_register == SYMMETRIC_REGISTER)) {
-      continue;
-    }
+  const bool symmetric = test_ncclVersion >= NCCL_VERSION(2,27,0) && local_register == SYMMETRIC_REGISTER;
+#else
+  const bool symmetric = false;
 #endif
+  if (bufferLayout != kLayoutDefault && local_register && !symmetric) {
+    std::vector<std::pair<ncclComm_t, void*>> regs;
+    {
+      std::lock_guard<std::mutex> lock(layoutPoolMu);
+      for (auto& pool : layoutPools) {
+        bool mine = false;
+        for (int i = 0; i < count; i++) if (comms[i] == pool.comm) mine = true;
+        if (!mine) continue;
+        for (auto& slot : pool.slots) {
+          if (slot.sendReg) regs.emplace_back(pool.comm, slot.sendReg);
+          if (slot.recvReg) regs.emplace_back(pool.comm, slot.recvReg);
+          slot.sendReg = nullptr;
+          slot.recvReg = nullptr;
+        }
+      }
+    }
+    for (auto& reg : regs) NCCLCHECK(ncclCommDeregister(reg.first, reg.second));
+    for (int i = 0; i < count; i++) {
+      sendRegHandles[i] = nullptr;
+      recvRegHandles[i] = nullptr;
+      if (test_bias && biasRegHandles[i]) {
+        NCCLCHECK(ncclCommDeregister(comms[i], biasRegHandles[i]));
+        biasRegHandles[i] = nullptr;
+      }
+    }
+    return testSuccess;
+  }
+  for (int i = 0; i < count; i++) {
+    // Symmetric windows are drained by ncclDevrFinalize during comm destroy.
+    if (symmetric) continue;
     if (local_register) NCCLCHECK(ncclCommDeregister(comms[i], sendRegHandles[i]));
     if (local_register) NCCLCHECK(ncclCommDeregister(comms[i], recvRegHandles[i]));
     if (local_register && test_bias) NCCLCHECK(ncclCommDeregister(comms[i], biasRegHandles[i]));
@@ -838,6 +1391,41 @@ static testResult_t freeTestBuffer(void** buff) {
 
 static testResult_t freeTestDeviceBuffers(
     void** sendbuffs, void** recvbuffs, void** bias, void** expected, int count) {
+  if (bufferLayout != kLayoutDefault) {
+    std::vector<LayoutSlot> doomed;
+    {
+      std::lock_guard<std::mutex> lock(layoutPoolMu);
+      for (int i = 0; i < count; i++) {
+        void* key = sendbuffs[i];
+        if (key == nullptr) continue;
+        for (auto it = layoutPools.begin(); it != layoutPools.end(); ++it) {
+          bool hit = false;
+          for (const auto& slot : it->slots) if (slot.send == key) hit = true;
+          if (!hit) continue;
+          doomed.insert(doomed.end(), it->slots.begin(), it->slots.end());
+          layoutPools.erase(it);
+          break;
+        }
+      }
+    }
+    for (auto& slot : doomed) {
+      freeVmmPtr(slot.send);
+      freeVmmPtr(slot.recv);
+    }
+    for (int i = 0; i < count; i++) {
+      sendbuffs[i] = nullptr;
+      recvbuffs[i] = nullptr;
+      if (test_bias && bias[i]) {
+        TESTCHECK(freeDefaultOne(bias[i]));
+        bias[i] = nullptr;
+      }
+      if (datacheck && expected[i]) {
+        TESTCHECK(freeDefaultOne(expected[i]));
+        expected[i] = nullptr;
+      }
+    }
+    return testSuccess;
+  }
   for (int i = 0; i < count; i++) {
     TESTCHECK(freeTestBuffer(&sendbuffs[i]));
     TESTCHECK(freeTestBuffer(&recvbuffs[i]));
@@ -857,15 +1445,17 @@ static testResult_t destroyTestComms(ncclComm_t* comms, int count) {
 testResult_t startColl(struct threadArgs* args, ncclDataType_t type, ncclRedOp_t opIndex, int root, int in_place, int iter) {
   size_t count = args->nbytes / wordSize(type);
 
-  // Try to change offset for each iteration so that we avoid cache effects and catch race conditions in ptrExchange
+  // Only the default layout slides. Multiseg and elastic buffers are sized to the message.
   size_t shift = 0;
-  if(enable_rotating_tensor) {
-    shift = cache_bytes * (iter % 2);
-  }
-  else {
-    size_t totalnbytes = std::max(args->sendBytes, args->expectedBytes);
-    size_t steps = totalnbytes ? args->maxbytes / totalnbytes : 1;
-    shift = totalnbytes * (iter % steps);
+  if (bufferLayout == kLayoutDefault) {
+    if(enable_rotating_tensor) {
+      shift = cache_bytes * (iter % 2);
+    }
+    else {
+      size_t totalnbytes = std::max(args->sendBytes, args->expectedBytes);
+      size_t steps = totalnbytes ? args->maxbytes / totalnbytes : 1;
+      shift = totalnbytes * (iter % steps);
+    }
   }
 
   if (args->nGpus > 1) NCCLCHECK(ncclGroupStart());
@@ -1427,6 +2017,7 @@ testResult_t TimeTest(struct threadArgs* args, ncclDataType_t type, const char* 
   // Warm-up for all sizes (using a stepfactor of 2)
   for (size_t size = args->minbytes; size <= args->maxbytes; size = size * 2) {
     setupArgs(size, type, args);
+    TESTCHECK(bindLayoutForSize(args, size, type));
 #if HIP_VERSION >= 50221310
     std::vector<cudaGraph_t> graphs(args->nGpus);
     std::vector<cudaGraphExec_t> graphExec(args->nGpus);
@@ -1501,6 +2092,7 @@ testResult_t TimeTest(struct threadArgs* args, ncclDataType_t type, const char* 
     }
     for (size_t size = args->minbytes; size<=args->maxbytes; size = ((args->stepfactor > 1) ? size*args->stepfactor : size+args->stepbytes)) {
       setupArgs(size, type, args);
+      TESTCHECK(bindLayoutForSize(args, size, type));
 #if defined(ENABLE_DEVICE_API) && NCCL_VERSION_CODE >= NCCL_VERSION(2,28,7)
       args->devtimeAugmentLine[0] = '\0';
 #endif
@@ -1509,8 +2101,39 @@ testResult_t TimeTest(struct threadArgs* args, ncclDataType_t type, const char* 
         TESTCHECK(BenchTime(args, type, op, root, 0));
         usleep(delay_inout_place);
       }
-      if (enable_in_place)
+      if (enable_in_place) {
+        // In-place uses the recv allocation as the single buffer. Reduce-scatter's
+        // input is the send size, so that pass has to run on the send allocation.
+        const bool inplaceUsesSend = bufferLayout != kLayoutDefault && args->sendBytes > args->expectedBytes;
+        std::vector<void*> savedRecv;
+#if NCCL_VERSION_CODE >= NCCL_VERSION(2,19,0)
+        std::vector<void*> savedRecvReg;
+#endif
+        if (inplaceUsesSend) {
+          savedRecv.resize(args->nGpus);
+          for (int i = 0; i < args->nGpus; i++) {
+            savedRecv[i] = args->recvbuffs[i];
+            args->recvbuffs[i] = args->sendbuffs[i];
+          }
+#if NCCL_VERSION_CODE >= NCCL_VERSION(2,19,0)
+          // The device path passes the window, not the raw pointer.
+          if (args->recvRegHandles && args->sendRegHandles) {
+            savedRecvReg.resize(args->nGpus);
+            for (int i = 0; i < args->nGpus; i++) {
+              savedRecvReg[i] = args->recvRegHandles[i];
+              args->recvRegHandles[i] = args->sendRegHandles[i];
+            }
+          }
+#endif
+        }
         TESTCHECK(BenchTime(args, type, op, root, 1));
+        if (inplaceUsesSend) {
+          for (int i = 0; i < args->nGpus; i++) args->recvbuffs[i] = savedRecv[i];
+#if NCCL_VERSION_CODE >= NCCL_VERSION(2,19,0)
+          for (int i = 0; i < (int)savedRecvReg.size(); i++) args->recvRegHandles[i] = savedRecvReg[i];
+#endif
+        }
+      }
       if(output_algo_proto_channels) {
         if (deviceImpl != 0) {
           // -D != 0 launches the test's own device kernel (e.g. GIN-SDMA) and
@@ -1864,7 +2487,23 @@ testResult_t threadInit(struct threadArgs* args) {
   NCCLCHECK(ncclGroupStart());
   for (int i = 0; i < args->nGpus; i++) {
     CUDACHECK(cudaSetDevice(args->gpus[i]));
-    TESTCHECK(AllocateBuffs(args->sendbuffs + i, sendBytes, args->recvbuffs + i, recvBytes, args->expected + i, (size_t)args->maxbytes, test_bias ? args->bias + i : NULL));
+    if (bufferLayout != kLayoutDefault) {
+#if NCCL_VERSION_CODE >= NCCL_VERSION(2,19,0)
+      void** sendReg = &args->sendRegHandles[i];
+      void** recvReg = &args->recvRegHandles[i];
+      void** biasReg = &args->biasRegHandles[i];
+#else
+      void** sendReg = nullptr;
+      void** recvReg = nullptr;
+      void** biasReg = nullptr;
+#endif
+      TESTCHECK(allocLayoutGpu(args->comms[i],
+                               args->sendbuffs + i, args->recvbuffs + i, args->expected + i,
+                               test_bias ? args->bias + i : NULL, sendReg, recvReg, biasReg, nranks));
+    } else {
+      TESTCHECK(AllocateBuffs(args->sendbuffs + i, sendBytes, args->recvbuffs + i, recvBytes, args->expected + i,
+                              (size_t)args->maxbytes, test_bias ? args->bias + i : NULL));
+    }
   }
   NCCLCHECK(ncclGroupEnd());
 
@@ -1876,6 +2515,7 @@ testResult_t threadInit(struct threadArgs* args) {
   }
 
 #if NCCL_VERSION_CODE >= NCCL_VERSION(2,19,0)
+  if (bufferLayout == kLayoutDefault) {
   NCCLCHECK(ncclGroupStart());
   for (int i=0; i<args->nGpus; i++) {
 #if NCCL_VERSION_CODE >= NCCL_VERSION(2,27,0)
@@ -1891,6 +2531,7 @@ testResult_t threadInit(struct threadArgs* args) {
     }
   }
   NCCLCHECK(ncclGroupEnd());
+  }
 #endif
   // Capture memory used by test buffers
   for (int g = 0; g < args->nGpus; ++g) {
@@ -1947,6 +2588,8 @@ testResult_t threadLaunch(struct testThread* thread) {
 }
 
 testResult_t AllocateBuffs(void **sendbuff, size_t sendBytes, void **recvbuff, size_t recvBytes, void **expected, size_t nbytes, void **bias) {
+  // Layout buffers are allocated per size by allocLayoutGpu.
+  if (bufferLayout != kLayoutDefault) return testInvalidUsage;
   nbytes += 8*unalign; // pad with size of max datatype in case all datatypes selected; applies to all memory_type branches
   if(enable_rotating_tensor) {
     recvBytes = recvBytes + cache_bytes;
@@ -2107,6 +2750,9 @@ int main(int argc, char* argv[], char **envp) {
     {"devtime_skip_large", required_argument, 0, 'k'},
     {"devtime_check", required_argument, 0, 'H'},
     {"gin_resource_sharing", required_argument, 0, 1000},
+    {"buffer_layout", required_argument, 0, 256},
+    {"nsegments", required_argument, 0, 257},
+    {"host_segments", required_argument, 0, 258},
     {"help", no_argument, 0, 'h'},
     {}
   };
@@ -2343,6 +2989,23 @@ int main(int argc, char* argv[], char **envp) {
       case 'u':
         unalign = (int)strtol(optarg, NULL, 0);
         break;
+      case 256:
+        if (strcmp(optarg, "default") == 0) bufferLayout = kLayoutDefault;
+        else if (strcmp(optarg, "multiseg") == 0) bufferLayout = kLayoutMultiseg;
+        else if (strcmp(optarg, "elastic") == 0) bufferLayout = kLayoutElastic;
+        else {
+          fprintf(stderr, "invalid --buffer_layout '%s' (default, multiseg, elastic)\n", optarg);
+          return -1;
+        }
+        break;
+      case 257:
+        vmmSegments = (int)strtol(optarg, NULL, 0);
+        vmmSegmentsSet = 1;
+        break;
+      case 258:
+        hostSegments = (int)strtol(optarg, NULL, 0);
+        hostSegmentsSet = 1;
+        break;
       case 'h':
       default:
         if (c != 'h') printf("invalid option '%c'\n", c);
@@ -2405,9 +3068,53 @@ int main(int argc, char* argv[], char **envp) {
             "[-k,--devtime_skip_large <count> skip at large tier (-1=min(-P,1); default: -1)] \n\t"
             "[-H,--devtime_check <0/1> validate timed-kernel output before datacheck (default: 0)] \n\t"
             "[--gin_resource_sharing <0/1/2> GIN tester ncclGin resource-sharing mode: 0=thread (exclusive-QP, drops SQ lock), 1=CTA, 2=device (default: 0). all_gather ignores this and stays GPU-locked (multi-CTA poster); alltoall -D 5 applies it to the network DevComm only] \n\t"
+            "[--buffer_layout <default/multiseg/elastic> send/recv layout (default: default)] \n\t"
+            "[--nsegments <count> segments for multiseg/elastic (default: 2)] \n\t"
+            "[--host_segments <count> trailing host segments for elastic (default: 1)] \n\t"
             "[-h,--help]\n",
           programName);
         return 0;
+    }
+  }
+
+  if (bufferLayout == kLayoutDefault) {
+    if (vmmSegmentsSet || hostSegmentsSet) {
+      fprintf(stderr, "--nsegments and --host_segments require --buffer_layout multiseg or elastic\n");
+      return -1;
+    }
+  } else {
+    if (memorytype != ncclCoarse) {
+      fprintf(stderr, "--buffer_layout requires the default coarse memory type\n");
+      return -1;
+    }
+    if (enable_rotating_tensor) {
+      fprintf(stderr, "--buffer_layout does not support -E; layout buffers are sized to each message\n");
+      return -1;
+    }
+    if (!vmmSegmentsSet) vmmSegments = 2;
+    if (vmmSegments < 2) {
+      fprintf(stderr, "--nsegments must be at least 2\n");
+      return -1;
+    }
+    if (bufferLayout == kLayoutMultiseg) {
+      if (hostSegmentsSet && hostSegments != 0) {
+        fprintf(stderr, "--host_segments is only valid with --buffer_layout elastic\n");
+        return -1;
+      }
+      hostSegments = 0;
+    } else {
+      if (!hostSegmentsSet) hostSegments = 1;
+      if (hostSegments < 1 || hostSegments >= vmmSegments) {
+        fprintf(stderr, "elastic --host_segments must be at least 1 and less than --nsegments\n");
+        return -1;
+      }
+#if NCCL_VERSION_CODE >= NCCL_VERSION(2,19,0)
+      if (local_register == LOCAL_REGISTER) {
+        fprintf(stderr, "elastic layout does not support -R 1; ncclCommRegister skips a buffer that has "
+                        "host-backed segments. Use -R 0 or -R 2\n");
+        return -1;
+      }
+#endif
     }
   }
 
@@ -2694,6 +3401,12 @@ testResult_t run() {
   }
 #endif
 
+  if (bufferLayout != kLayoutDefault) {
+    CUDACHECK(cudaSetDevice(gpus[0]));
+    TESTCHECK(checkLayoutPlan((size_t)ncclProcs*nGpus*nThreads, maxMem - reserveMem - 1*GB, maxMem,
+                              (size_t)nGpus*nThreads*std::max(localSize, 1)));
+  }
+
   //if parallel init is not selected, use main thread to initialize NCCL
   ncclComm_t* comms = (ncclComm_t*)malloc(sizeof(ncclComm_t)*nThreads*nGpus);
 #if NCCL_VERSION_CODE >= NCCL_VERSION(2,19,0)
@@ -2753,11 +3466,18 @@ testResult_t run() {
      NCCLCHECK(ncclGroupStart());
      for (int i=0; i<nGpus*nThreads; i++) {
        CUDACHECK(cudaSetDevice(gpus[i]));
-       if(test_bias) {
+       if (bufferLayout != kLayoutDefault) {
+         TESTCHECK(allocLayoutGpu(comms[i],
+                                  sendbuffs.data()+i, recvbuffs.data()+i, expected.data()+i,
+                                  test_bias ? bias.data()+i : nullptr,
+                                  &sendRegHandles[i], &recvRegHandles[i], &biasRegHandles[i],
+                                  ncclProcs*nGpus*nThreads));
+       } else if(test_bias) {
          TESTCHECK(AllocateBuffs(sendbuffs.data()+i, sendBytes, recvbuffs.data()+i, recvBytes, expected.data()+i, (size_t)maxBytes, bias.data()+i));
        } else {
          TESTCHECK(AllocateBuffs(sendbuffs.data()+i, sendBytes, recvbuffs.data()+i, recvBytes, expected.data()+i, (size_t)maxBytes, NULL));
        }
+       if (bufferLayout == kLayoutDefault) {
 #if NCCL_VERSION_CODE >= NCCL_VERSION(2,27,0)
        if (test_ncclVersion >= NCCL_VERSION(2,27,0) && (local_register == SYMMETRIC_REGISTER)) {
          NCCLCHECK(ncclCommWindowRegister(comms[i], sendbuffs[i], maxBytes, (ncclWindow_t*)&sendRegHandles[i], NCCL_WIN_COLL_SYMMETRIC));
@@ -2768,6 +3488,7 @@ testResult_t run() {
          if (local_register) NCCLCHECK(ncclCommRegister(comms[i], sendbuffs[i], maxBytes, &sendRegHandles[i]));
          if (local_register) NCCLCHECK(ncclCommRegister(comms[i], recvbuffs[i], maxBytes, &recvRegHandles[i]));
          if (local_register && test_bias) NCCLCHECK(ncclCommRegister(comms[i], bias[i], maxBytes, &biasRegHandles[i]));
+       }
        }
      }
      NCCLCHECK(ncclGroupEnd());

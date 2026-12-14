@@ -426,8 +426,8 @@ class TestConfigurePowerStabilizationFromFileNpmNote(unittest.TestCase):
             "delay": {"value": 0, "unit": "ms"},
             "insertion_priority": "DYNAMIC",
             "ramp_enabled": True,
-            "ramp_max_ramp_up_rate": {"value": 10, "unit": "%PL/sec"},
-            "ramp_max_ramp_down_rate": {"value": 10, "unit": "%PL/sec"},
+            "ramp_max_ramp_up_rate": {"value": 10, "unit": "tenths of %PL/sec"},
+            "ramp_max_ramp_down_rate": {"value": 10, "unit": "tenths of %PL/sec"},
             "ramp_min_time_at_power_floor": {"value": 2, "unit": "sec"},
             "ramp_stop_delay": {"value": 1, "unit": "sec"},
         }
