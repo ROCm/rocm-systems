@@ -131,6 +131,7 @@ during development; earlier versions are not guaranteed to work.
 * libdrm-dev (for Ubuntu and Debian)
 * libmnl-dev (for Ubuntu and Debian)
 * libnl-3-dev (for Ubuntu and Debian)
+* libnl-genl-3-dev (for Ubuntu and Debian)
 * libssl-dev (for Ubuntu and Debian)
 * libdrm-devel (for RPM-based distributions)
 * libmnl-devel (for RPM-based distributions)
@@ -216,7 +217,7 @@ be found at `build/tests/amd_smi_test/`.
 ### Build the examples
 
 To invoke and test the basic functionality a specific C++ API on your system, you can update,
-build and run the available sample code[examples in the repository](https://github.com/ROCm/rocm-systems/tree/develop/projects/amdsmi/examples). Follow
+build and run the available sample code[examples in the repository](https://github.com/ROCm/rocm-systems/tree/develop/projects/amdsmi/example). Follow
 these steps to build the examples:
 
 ```bash
@@ -229,7 +230,7 @@ make -j $(nproc)
 #### Run the examples
 
 Once the examples are [built](#build-the-examples), you can run them by executing the respective elf. The executable can
-be found at `build/examples/`.
+be found at `build/example/`.
 
 ### Build the docs
 
