@@ -4710,6 +4710,12 @@ void Device::ApplyHwEventPatches(const std::vector<HwEventPatch>& patches,
       ps->binary_use_ = true;
       auto* pkt = reinterpret_cast<hsa_barrier_and_packet_t*>(raw);
       pkt->completion_signal = ps->PacketHandle(profiled);
+      // Captured with no completion signal, the metadata says event_id 0. Pooled signals
+      // differ from launch to launch.
+      if (patch.flat_metadata != nullptr) {
+        memcpy(patch.flat_metadata + kMetadataEventIdOffset, &ps->event_id_,
+               sizeof(ps->event_id_));
+      }
 
       // Prepare this signal for profiling. The dispatch path assigns this
       // launch's slot only when the actual carrier is a kernel dispatch.
