@@ -81,7 +81,7 @@ static bool ihipGraphHasActiveCapture(hip::Graph* graph) {
 }
 
 //! True when an active stream capture, including an invalidated one not yet ended, records
-//! into `graph`. The capturing stream owns that graph until the capture ends.
+//! into `graph` itself. The capturing stream owns that graph until the capture ends.
 static bool ihipGraphIsActiveCaptureGraph(hip::Graph* graph) {
   amd::ScopedLock lock(g_streamSetLock);
   for (auto stream : g_allCapturingStreams) {
@@ -1499,6 +1499,11 @@ hipError_t hipStreamBeginCaptureToGraph(hipStream_t stream, hipGraph_t graph,
   // graph is already owned by its parent, so capturing into one is not supported.
   if (!hip::Graph::isGraphValid(g) || g->IsMovedIntoNode()) {
     HIP_RETURN(hipErrorInvalidValue);
+  }
+  // Each capture owns the graph it records into, so a second capture into the same graph
+  // would destroy it twice. CUDA rejects it with the same error.
+  if (ihipGraphIsActiveCaptureGraph(g)) {
+    HIP_RETURN(hipErrorIllegalState);
   }
   const std::vector<Node> nodes = g->GetNodes();
   for (auto& node : nodes) {
