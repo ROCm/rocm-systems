@@ -242,26 +242,15 @@ rocprofiler_ompt_is_finalized(int* status)
 ompt_start_tool_result_t*
 rocprofiler_ompt_start_tool(unsigned int omp_version, const char* /*runtime_version*/)
 {
-    // A status of -1 means SDK initialization is already in progress on this thread:
-    // proceeding would re-enter the locked std::call_once guard in
-    // registration::initialize() and deadlock (the original ROCM-25067 scenario).
-    //
-    // A status of 0 (not started) is safe to handle here when this function is reached
-    // via librocprof-sys-dl.so's ompt_start_tool wrapper:
-    //   1. That wrapper calls get_indirect() first. By the time ompt_start_tool_f is
-    //      invoked, get_indirect() has already returned and its static-init guard is
-    //      unlocked -- so the registration::initialize() -> rocprofiler_configure ->
-    //      get_indirect() path below cannot cause recursive_init_error.
-    //   2. find_clients() discovers the dl.so client via RTLD_NOLOAD (it is already in
-    //      the process via LD_PRELOAD), so no new dlopen is performed, no library
-    //      constructors run, and no OpenMP re-entry can occur.
-    // This fixes GPU OpenMP offloading binaries where the offload library's .init_array
-    // triggers HSA -> rocprofiler-register -> rocprofiler_configure before the OpenMP
-    // runtime has finished initializing (AIPROFSYST-894, regression from ROCM-25067).
-    if(::rocprofiler::registration::get_init_status() < 0)
+    // The OpenMP runtime discovers tools while holding its initialization lock. Initializing
+    // rocprofiler-sdk here loads client tool libraries, and their constructors can call back into
+    // the OpenMP runtime and re-enter that lock on the same thread. A status of 0 is "not
+    // started" and -1 is "in progress"; only a completed initialization proceeds.
+    if(::rocprofiler::registration::get_init_status() <= 0)
     {
-        ROCP_WARNING << "rocprofiler-sdk OMPT support is not enabled: rocprofiler-sdk "
-                        "initialization is already in progress on this thread.";
+        ROCP_WARNING << "rocprofiler-sdk OMPT support is not enabled because the OpenMP runtime "
+                        "initialized before rocprofiler-sdk. Initialize rocprofiler-sdk before "
+                        "the first OpenMP call to enable OMPT.";
         return nullptr;
     }
 
@@ -272,9 +261,9 @@ rocprofiler_ompt_start_tool(unsigned int omp_version, const char* /*runtime_vers
         return nullptr;
     }
 
-    // When get_init_status() was already > 0 on entry the call below is idempotent.
-    // When get_init_status() was 0 on entry (GPU offload path, see comment above) this
-    // performs the full client discovery and initialization now.
+    // The guard above already implies client tool_init callbacks have run, so this is idempotent
+    // and does no work. Relaxing that guard makes it load client tool libraries on this thread,
+    // which is the re-entry the guard exists to prevent.
     ::rocprofiler::registration::initialize();
 
     // Take the OMPT tool role only when a registered client subscribes to OMPT. Every route

@@ -1196,30 +1196,28 @@ extern "C"
         // librocprofiler-sdk.so is a dep of librocprof-sys.so (opened RTLD_LOCAL),
         // so its symbols are not in RTLD_DEFAULT.  Use RTLD_NOLOAD to get the
         // already-loaded handle and reach rocprofiler_force_configure through it.
+        void* omptarget_h = dlopen("libomptarget.so", RTLD_NOLOAD | RTLD_LAZY);
+        if(omptarget_h)
         {
-            void* omptarget_h = dlopen("libomptarget.so", RTLD_NOLOAD | RTLD_LAZY);
-            if(omptarget_h)
+            dlclose(omptarget_h);
+            const auto& omnilib = get_indirect().get_omni_library();
+            if(!omnilib.empty())
             {
-                dlclose(omptarget_h);
-                const auto& omnilib = get_indirect().get_omni_library();
-                if(!omnilib.empty())
+                void* handle = dlopen(omnilib.c_str(), RTLD_NOLOAD | RTLD_LAZY);
+                if(handle)
                 {
-                    void* handle = dlopen(omnilib.c_str(), RTLD_NOLOAD | RTLD_LAZY);
-                    if(handle)
+                    using configure_func_t =
+                        void* (*) (unsigned int, void*, unsigned int, void*, void*);
+                    using force_configure_t = int (*)(configure_func_t);
+                    auto* configure         = reinterpret_cast<configure_func_t>(
+                        dlsym(handle, "rocprofiler_configure"));
+                    auto* force_config = reinterpret_cast<force_configure_t>(
+                        dlsym(handle, "rocprofiler_force_configure"));
+                    if(force_config && configure)
                     {
-                        using configure_func_t =
-                            void* (*) (unsigned int, void*, unsigned int, void*, void*);
-                        using force_configure_t = int (*)(configure_func_t);
-                        auto* configure         = reinterpret_cast<configure_func_t>(
-                            dlsym(handle, "rocprofiler_configure"));
-                        auto* force_config = reinterpret_cast<force_configure_t>(
-                            dlsym(handle, "rocprofiler_force_configure"));
-                        if(force_config && configure)
-                        {
-                            force_config(configure);
-                        }
-                        dlclose(handle);
+                        force_config(configure);
                     }
+                    dlclose(handle);
                 }
             }
         }
