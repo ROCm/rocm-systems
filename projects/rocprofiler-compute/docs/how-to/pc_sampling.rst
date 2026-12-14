@@ -17,7 +17,7 @@ Using PC sampling in ROCm Compute Profiler
 Program Counter (PC) sampling service for GPU profiling is a profiling technique that periodically samples the program counter during the GPU kernel execution to understand code execution patterns and hotspots.
 
 ROCm Compute Profiler supports Host Trap PC sampling and Stochastic (Hardware-Based) PC sampling.
-Host Trap PC sampling is enabled for AMD Instinct MI200 Series and later
+Host Trap PC sampling is enabled for AMD Instinct™ MI200 Series and later
 GPUs. Stochastic (hardware-based) PC sampling is enabled for
 AMD Instinct MI300 Series and later GPUs. Stochastic PC sampling provides additional information that tells whether a sampled wave issued an instruction for a particular PC. It also provides the reason
 for not issuing the instruction (stall reason). This type of information is

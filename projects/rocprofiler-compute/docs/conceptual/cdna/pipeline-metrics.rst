@@ -254,7 +254,7 @@ as a single operation regardless of the instruction type.
    are counted identically to the underlying instruction type. For example, the
    ``v_pk_add_f32`` instruction on :ref:`MI2XX <mixxx-note>`, which performs an
    add operation on two pairs of aligned 32-bit floating-point operands is
-   counted only as a single addition -- that is, 1 operation.
+   counted only as a single addition, that is, 1 operation.
 
 As discussed in the :ref:`instruction-mix` section, the FLOP/IOP
 metrics in this section do not take into account the execution mask of

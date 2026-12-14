@@ -225,7 +225,7 @@ At the end of profiling, you can find all resulting ``csv`` files in a
 :ref:`SoC <def-soc>`-specific target directory; for
 example:
 
-* "MI300A" or "MI300X" for the AMD Instinct MI300 Series GPUs
+* "MI300A" or "MI300X" for the AMD Instinct™ MI300 Series GPUs
 * "MI200" for the AMD Instinct MI200 Series GPUs
 * "MI100" for the AMD Instinct MI100 Series GPUs
 
@@ -818,9 +818,6 @@ The following example demonstrates profiling roofline data only:
    ...
    INFO [roofline] Checking for roofline.csv in /home/auser/rocprofiler-compute/workloads/occupancy/MI325X
    INFO [roofline] No roofline data found. Generating...
-   Empirical Roofline Calculation
-   Copyright © 2026  Advanced Micro Devices, Inc. All rights reserved.
-   Total detected GPU devices: 8
    GPU Device 0 (gfx942) with 304 CUs: Profiling...
    99% [||||||||||||||||||||||||||||||||||||||||||||||||||||||||||| ]
    ...
