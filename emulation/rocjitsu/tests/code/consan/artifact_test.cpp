@@ -268,6 +268,23 @@ TEST_F(ConSanWholeImageStructure, UnspecifiedDescriptorCannotHideWrongKernargBin
   EXPECT_EQ(error_.message(), "artifact kernarg metadata differs from its binding facts");
 }
 
+TEST_F(ConSanWholeImageStructure, PreparedSelectedDescriptorRequiresExplicitWrapperSize) {
+  ASSERT_NO_FATAL_FAILURE(leave_original_kernarg_sizes_unspecified());
+  bind_code_object_version(5);
+  ASSERT_TRUE(verify_artifact_images(facts_, original_, prepared_, error_.emitter()).succeeded())
+      << error_.message();
+  const ImageEntryFacts &selected = facts_.entries.front();
+  ASSERT_EQ(selected.disposition, EntryDisposition::Selected);
+  ASSERT_NO_FATAL_FAILURE(
+      set_descriptor_kernarg_size(prepared_, selected.binding.prepared_descriptor_offset, 0));
+  rehash();
+  ASSERT_TRUE(
+      match_image_facts(facts_, original_, prepared_, facts_.selection_profile).succeeded());
+  EXPECT_TRUE(verify_artifact_images(facts_, original_, prepared_, error_.emitter()).failed());
+  EXPECT_EQ(error_.message(),
+            "artifact prepared descriptor does not declare its kernarg wrapper size");
+}
+
 TEST_F(ConSanWholeImageStructure, NonzeroDescriptorKernargsStillMustMatchRequiredMetadata) {
   for (const uint32_t abi : {4u, 5u, 6u}) {
     SCOPED_TRACE(abi);
