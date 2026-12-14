@@ -705,10 +705,6 @@ bool GpuPciDevice::enqueue_interrupt(const InterruptEntry &entry, InterruptReque
   return true;
 }
 
-bool GpuPciDevice::request_interrupt(const InterruptEntry &entry) {
-  return enqueue_interrupt(entry, InterruptRequestKind::Diagnostic);
-}
-
 void GpuPciDevice::enqueue_cp_interrupt(uint32_t process_id, uint32_t event_id) {
   if (process_id == 0 || process_id > std::numeric_limits<uint16_t>::max()) {
     util::Logger::warn(
@@ -776,7 +772,7 @@ void GpuPciDevice::drain_interrupts() {
         util::Logger::warn(std::format("{}: could not deliver CP event {} for PASID {}", name(),
                                        request.entry.data[0], request.entry.pasid));
       }
-    } else if (request.kind == InterruptRequestKind::VmFault) {
+    } else {
       util::Logger::cp([&](auto &os) {
         os << std::format("{}: VM_FAULT_INTERRUPT delivered={} pasid={} page={:#x}", name(),
                           delivered, request.entry.pasid,
@@ -787,14 +783,6 @@ void GpuPciDevice::drain_interrupts() {
         util::Logger::warn(std::format("{}: could not deliver VM fault for PASID {}", name(),
                                        request.entry.pasid));
       }
-    } else if (delivered) {
-      util::Logger::warn(interrupt_ring().raises_messages
-                             ? "vfu: delivered an interrupt on request"
-                             : "vfu: put an entry in the ring on request, with messages switched "
-                               "off by the driver");
-    } else {
-      util::Logger::warn(
-          std::format("vfu: cannot deliver an interrupt: {}", describe(interrupt_ring())));
     }
   }
 }

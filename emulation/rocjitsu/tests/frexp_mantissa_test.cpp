@@ -292,12 +292,16 @@ TEST(FrexpMantissa, Arithmetic) {
                       modern || (!wave->ieee_mode() && !(denorm & 2)) ? omod : 0,
                       wide ? wave->fp_round_mode_f16_f64() : wave->fp_round_mode_f32(),
                       sample.modifiers == 2, modern || wave->dx10_clamp()};
+                  // MI300X and MI350X also keep an F64 sNaN at IEEE=0.
+                  const bool cdna3_or_4 = family.arch == rocjitsu::IsaFamily::Cdna3 ||
+                                          family.arch == rocjitsu::IsaFamily::Cdna4;
+                  const bool gfx10_strict = gfx10 && semantics != ArithmeticSemantics::Loose;
                   const bool preserve_snan =
-                      ((family.arch == rocjitsu::IsaFamily::Cdna4 && !wide) ||
-                       (gfx10 && semantics != ArithmeticSemantics::Loose)) &&
                       !sdwa && !wave->ieee_mode() &&
-                      (wide ? (bits & 0x7fffffffffffffffULL) > 0x7ff0000000000000ULL
-                            : (uint32_t(bits) & 0x7fffffffU) > 0x7f800000U);
+                      (wide ? (cdna3_or_4 || gfx10_strict) &&
+                                  (bits & 0x7fffffffffffffffULL) > 0x7ff0000000000000ULL
+                            : (family.arch == rocjitsu::IsaFamily::Cdna4 || gfx10_strict) &&
+                                  (uint32_t(bits) & 0x7fffffffU) > 0x7f800000U);
                   const auto value =
                       preserve_snan ? ((output.clamp && output.nan_to_zero) ? 0ULL : bits)
                       : wide        ? std::bit_cast<uint64_t>(rocjitsu::test::finish_floating(

@@ -7,17 +7,16 @@
 #include "common/integer.h"
 #include "common/semantics.h"
 #include "rj_arith/rj_arith.h"
-#define RJ_ARITH_IMPL_NAMESPACE interp_test
-#include "graphics/rounding.h"
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cfenv>
 #if defined(__x86_64__)
-#include <immintrin.h>
+#include <xmmintrin.h>
 #endif
 #include <gtest/gtest.h>
 #include <random>
+#include <span>
 
 namespace {
 using namespace rocjitsu::arith;
@@ -159,93 +158,102 @@ TEST(Gfx10Interpolation, HalfNonfinitePolicy) {
   }
 }
 
-TEST(Gfx10InterpolationModel, RoundingAndSignedZero) {
-  for (uint32_t mode = 0; mode < 4; ++mode) {
-    const uint32_t expected = mode == 1 ? 0x3f800001u : 0x3f800000u;
-    EXPECT_EQ(
-        std::bit_cast<uint32_t>(graphics_rounding::fma_f32(1.0f, 1.0f, 0x1p-24f, mode, 3, false)),
-        expected);
-    EXPECT_EQ(
-        std::bit_cast<uint32_t>(graphics_rounding::fma_f32(1.0f, 1.0f, -1.0f, mode, 3, false)),
-        mode == 2 ? 0x80000000u : 0u);
-    EXPECT_EQ(
-        std::bit_cast<uint32_t>(graphics_rounding::fma_f32(-0.0f, 1.0f, -0.0f, mode, 3, false)),
-        0x80000000u);
-  }
-}
+// P2 computes slope * coordinate + addend. The expected VGPR words are in
+// guest rounding order: nearest-even, up, down, toward zero.
+struct P2Case {
+  uint32_t slope, coordinate, addend;
+  uint32_t expected[4];
+};
 
-TEST(Gfx10InterpolationModel, MixedF16FmaExactZeroSigns) {
-  struct Case {
-    uint32_t a, b, c;
-    std::array<uint16_t, 4> expected;
-  };
-  constexpr std::array<Case, 8> cases{{
-      {0, 0x3f800000, 0, {0, 0, 0, 0}},
-      {0, 0x3f800000, 0x80000000, {0, 0, 0x8000, 0}},
-      {0x80000000, 0x3f800000, 0, {0, 0, 0x8000, 0}},
-      {0x80000000, 0x3f800000, 0x80000000, {0x8000, 0x8000, 0x8000, 0x8000}},
-      {0, 0xbf800000, 0, {0, 0, 0x8000, 0}},
-      {0, 0xbf800000, 0x80000000, {0x8000, 0x8000, 0x8000, 0x8000}},
-      {0x80000000, 0xbf800000, 0, {0, 0, 0, 0}},
-      {0x80000000, 0xbf800000, 0x80000000, {0, 0, 0x8000, 0}},
-  }};
-  for (const auto &test : cases) {
-    for (bool zero_second : {false, true}) {
-      for (bool swap : {false, true}) {
-        for (bool clamp : {false, true}) {
-          for (uint32_t mode = 0; mode < 4; ++mode) {
-            uint32_t a = test.a, b = zero_second ? test.b & 0x80000000u : test.b;
-            if (swap) {
-              std::swap(a, b);
-            }
-            const uint16_t actual = graphics_rounding::fma_f32_to_f16_nearest_environment(
-                std::bit_cast<float>(a), std::bit_cast<float>(b), std::bit_cast<float>(test.c),
-                mode, clamp, false, false);
-            EXPECT_EQ(actual, clamp ? 0u : test.expected[mode]);
-          }
+// Put different cases in adjacent lanes and exercise every supported CPU level.
+void check_p2(auto call, std::span<const P2Case> cases, uint64_t flags, uint64_t modifiers = 0) {
+  uint32_t a[32], b[32], c[32], d[32];
+  for (int lane = 0; lane < 32; ++lane) {
+    const auto &input = cases[lane % cases.size()];
+    a[lane] = input.slope;
+    b[lane] = input.coordinate;
+    c[lane] = input.addend;
+  }
+  const uint32_t *ap = a, *bp = b, *cp = c;
+  uint32_t *dp = d;
+  ASSERT_EQ(std::fegetround(), FE_TONEAREST);
+#if defined(__x86_64__)
+  // MXCSR also controls denormal flushing and exception masks. Sticky flags may change.
+  const auto host_controls = _mm_getcsr() & ~uint32_t(_MM_EXCEPT_MASK);
+#endif
+  for (uint64_t cpu : test::supported_cpu_levels()) {
+    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+      // Loose may use native nearest arithmetic, but honors directed guest rounding.
+      for (unsigned rounding = semantics == RJ_ARITH_SEMANTICS_LOOSE ? 1 : 0; rounding < 4;
+           ++rounding) {
+        SCOPED_TRACE(testing::Message()
+                     << "cpu=" << cpu << " semantics=" << semantics << " rounding=" << rounding);
+        std::fill_n(d, 32, 0xdeadU); // A zero result must overwrite the low half.
+        ASSERT_EQ(call(cpu | semantics | flags | (uint64_t(rounding) << 24), ~0u, modifiers, &dp,
+                       &ap, &bp, &cp),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(std::fegetround(), FE_TONEAREST);
+#if defined(__x86_64__)
+        EXPECT_EQ(_mm_getcsr() & ~uint32_t(_MM_EXCEPT_MASK), host_controls);
+#endif
+        for (int lane = 0; lane < 32; ++lane) {
+          EXPECT_EQ(d[lane], cases[lane % cases.size()].expected[rounding]) << "lane=" << lane;
         }
       }
     }
   }
 }
 
-TEST(Gfx10InterpolationModel, MixedF16FmaCancellationAcrossF32Range) {
-  constexpr std::array<std::array<uint32_t, 3>, 5> cases{{
-      {0x7f7fffff, 0x3f800000, 0xff7fffff},
-      {1, 0x3f800000, 0x80000001},
-      {0x00800000, 0x3f000000, 0x80400000},
-      {0x5f800000, 0x1f800000, 0xbf800000},
-      {0x00800000, 0x34000000, 0x80000001},
-  }};
-  for (const auto &test : cases) {
-    for (uint32_t mode = 0; mode < 4; ++mode) {
-      EXPECT_EQ(graphics_rounding::fma_f32_to_f16_nearest_environment(
-                    std::bit_cast<float>(test[0]), std::bit_cast<float>(test[1]),
-                    std::bit_cast<float>(test[2]), mode, false, false, false),
-                mode == 2 ? 0x8000u : 0u);
-    }
-  }
-  // These products are far below F16 range, but are nonzero F64 values. A
-  // sign-only repair must not turn directed underflow into exact cancellation.
-  for (uint32_t mode = 0; mode < 4; ++mode) {
-    EXPECT_EQ(graphics_rounding::fma_f32_to_f16_nearest_environment(std::bit_cast<float>(1u),
-                                                                    std::bit_cast<float>(1u), 0.0f,
-                                                                    mode, false, false, false),
-              mode == 1 ? 1u : 0u);
-    EXPECT_EQ(graphics_rounding::fma_f32_to_f16_nearest_environment(
-                  std::bit_cast<float>(0x80000001u), std::bit_cast<float>(1u), 0.0f, mode, false,
-                  false, false),
-              mode == 2 ? 0x8001u : 0x8000u);
-  }
+TEST(Gfx10Interpolation, FusedF32Rounding) {
+  constexpr P2Case cases[] = {
+      // A halfway sum and a much smaller addend both advance 1 only when rounding up.
+      {0x3f800000, 0x3f800000, 0x33800000, {0x3f800000, 0x3f800001, 0x3f800000, 0x3f800000}},
+      {0x3f800000, 0x3f800000, 1, {0x3f800000, 0x3f800001, 0x3f800000, 0x3f800000}},
+      {0x3f800000, 0x3f800000, 0xbf800000, {0, 0, 0x80000000, 0}},
+      {0x80000000, 0x3f800000, 0x80000000, {0x80000000, 0x80000000, 0x80000000, 0x80000000}},
+      // Rounding the product before the addition would erase the -2^-46 residual.
+      {0x3f800001, 0x3f7ffffe, 0xbf800000, {0xa8800000, 0xa8800000, 0xa8800000, 0xa8800000}},
+      {1, 0x3f000000, 0, {0, 1, 0, 0}},
+      {0x7f7fffff, 0x40000000, 0, {0x7f800000, 0x7f800000, 0x7f7fffff, 0x7f7fffff}},
+  };
+  constexpr auto call = gfx1030_with_status<rj_arith_v_interp_p2_f32_w32_gfx1030, uint32_t>;
+  check_p2(call, cases, 0);
+  // The product -2^-126 * 0.5 flushes to negative zero.
+  constexpr P2Case flush[] = {
+      {0x80800000, 0x3f000000, 0x80000000, {0x80000000, 0x80000000, 0x80000000, 0x80000000}},
+  };
+  check_p2(call, flush, RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
 }
 
-TEST(Gfx10InterpolationModel, FusedResultAndOutputFlush) {
-  EXPECT_EQ(std::bit_cast<uint32_t>(
-                graphics_rounding::fma_f32(0x1.000002p0f, 0x1.fffffcp-1f, -1.0f, 0, 3, false)),
-            0xa8800000u);
-  EXPECT_EQ(
-      std::bit_cast<uint32_t>(graphics_rounding::fma_f32(-0x1p-126f, 0.5f, -0.0f, 0, 1, false)),
-      0x80000000u);
+TEST(Gfx10Interpolation, MixedF16CancellationAndUnderflow) {
+  // The slope is FP16; the FP32 coordinate and addend can cancel across the
+  // full FP32 range. Opposite signs give -0 only when rounding down.
+  constexpr P2Case cases[] = {
+      {0x8000, 0x3f800000, 0x80000000, {0x8000, 0x8000, 0x8000, 0x8000}},
+      {0x3c00, 0x80000000, 0x80000000, {0x8000, 0x8000, 0x8000, 0x8000}},
+      {0, 0xbf800000, 0, {0, 0, 0x8000, 0}},
+      {0x8000, 0x80000000, 0, {0, 0, 0, 0}},
+      {0x3c00, 0x7f7fffff, 0xff7fffff, {0, 0, 0x8000, 0}},
+      {0x3800, 0x00800000, 0x80400000, {0, 0, 0x8000, 0}},
+      {0x3c00, 1, 0x80000001, {0, 0, 0x8000, 0}},
+      // 65520 is halfway beyond the largest finite FP16 value.
+      {0x3c00, std::bit_cast<uint32_t>(65520.f), 0, {0x7c00, 0x7c00, 0x7bff, 0x7bff}},
+  };
+  constexpr P2Case clamped[] = {
+      {0x8000, 0x3f800000, 0x80000000, {0, 0, 0, 0}},
+      {0x3c00, 1, 0x80000001, {0, 0, 0, 0}},
+  };
+  // Multiplying the smallest subnormal in each input format gives a nonzero
+  // product. Directed rounding can return the smallest signed FP16 subnormal.
+  constexpr P2Case tiny[] = {
+      {1, 1, 0, {0, 1, 0, 0}},
+      {0x8001, 1, 0, {0x8000, 0x8000, 0x8001, 0x8000}},
+  };
+  constexpr auto call = rj_arith_v_interp_p2_f16_w32_gfx10;
+  constexpr uint64_t flags = RJ_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16;
+  check_p2(call, cases, flags);
+  check_p2(call, clamped, flags, RJ_ARITH_ALU_CLAMP);
+  check_p2(call, tiny, flags);
 }
 
 TEST(Gfx10Interpolation, Arithmetic) {
@@ -327,33 +335,6 @@ TEST(Gfx10Interpolation, Arithmetic) {
     }
   }
 }
-// Guest rounding must not become host rounding, including the atomic exact-zero path.
-TEST(Gfx10InterpolationModel, ExplicitRoundingPreservesHostControls) {
-  ASSERT_EQ(std::fegetround(), FE_TONEAREST);
-#if defined(__x86_64__)
-  const uint32_t controls = _mm_getcsr() & ~uint32_t(_MM_EXCEPT_MASK);
-#endif
-  const float tiny = std::bit_cast<float>(1u);
-  for (uint32_t mode = 0; mode < 4; ++mode) {
-    SCOPED_TRACE(mode);
-    EXPECT_EQ(std::bit_cast<uint32_t>(graphics_rounding::add_f32(1.0f, tiny, mode)),
-              mode == 1 ? 0x3f800001u : 0x3f800000u);
-    EXPECT_EQ(std::bit_cast<uint32_t>(graphics_rounding::multiply_f32(tiny, 0.5f, mode)),
-              mode == 1 ? 1u : 0u);
-    EXPECT_EQ(std::bit_cast<uint32_t>(
-                  graphics_rounding::multiply_f32(std::bit_cast<float>(0x7f7fffffu), 2.0f, mode)),
-              mode <= 1 ? 0x7f800000u : 0x7f7fffffu);
-    EXPECT_EQ(
-        std::bit_cast<uint32_t>(graphics_rounding::fma_f32(1.0f, 1.0f, -1.0f, mode, 3, false)),
-        mode == 2 ? 0x80000000u : 0u);
-    EXPECT_EQ(std::fegetround(), FE_TONEAREST);
-  }
-#if defined(__x86_64__)
-  // Ordinary arithmetic is allowed to raise sticky flags; compare controls only.
-  EXPECT_EQ(_mm_getcsr() & ~uint32_t(_MM_EXCEPT_MASK), controls);
-#endif
-}
-
 // RX 5700 XT gfx1010, scratch/interp-modifiers-audit-1202/gfx1010.bin:
 // MODE 0xf0, value 0, lane 0, P1/P2: 2*1+0 with OMOD 2/4/0.5 -> 4/8/1.
 // This guest MODE preserves denormals, but interpolation's OMOD gate ignores it.

@@ -975,7 +975,7 @@ TEST(FpFmaF64Gfx11, CapturedTininess) {
   check_captured_gfx11_exact<64, 64>(rj_arith_v_fma_f64_w64, fma_f64_rules);
 }
 
-// Every CPU path rounds CDNA OMOD underflow before deciding whether to flush the output.
+// Every CPU path applies the same CDNA OMOD underflow rule before flushing the output.
 TEST(FpFmaF64Cdna, ScaledMinimumNormal) {
   using namespace rocjitsu::arith::test;
   for (auto cpu : supported_cpu_levels()) {
@@ -1012,7 +1012,10 @@ TEST(FpFmaF64Cdna, ScaledMinimumNormal) {
         ASSERT_EQ(call(flags, 1, RJ_ARITH_ALU_OMOD_HALF, r.v + 6, r.v, r.v + 2, r.v + 4, nullptr),
                   RJ_ARITH_SUCCESS);
         EXPECT_EQ(r.v[6][0], 0U);
-        EXPECT_EQ(r.v[7][0], rounding <= 1 ? 0x00100000U : 0U);
+        // MI300X, MI210 and RX 5700 XT flush 0x001fffff_ffffffff div:2 to +0 even under RNE and
+        // RUP: tininess is judged before rounding. gfx1250 keeps rounding first.
+        EXPECT_EQ(r.v[7][0],
+                  call == rj_arith_v_fma_f64_w32_gfx1250 && rounding <= 1 ? 0x00100000U : 0U);
       }
     }
   }

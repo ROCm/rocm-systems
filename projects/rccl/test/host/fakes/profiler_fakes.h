@@ -35,6 +35,8 @@ extern std::function<ncclResult_t(struct ncclInfo*, bool)> g_profilerStartCollAp
 extern std::function<ncclResult_t()> g_profilerStopCollApiEvent;
 extern std::function<ncclResult_t(struct ncclInfo*, bool)> g_profilerStartP2pApiEvent;
 extern std::function<ncclResult_t()> g_profilerStopP2pApiEvent;
+// ncclProfilerStartP2pCollApiEvent. Default succeeds without starting the event (*started = false).
+extern std::function<ncclResult_t(struct ncclInfo*, bool, bool*)> g_profilerStartP2pCollApiEvent;
 
 // ncclProfilerStart/Stop{Group,Task}Event(s). Default succeed.
 extern std::function<ncclResult_t(struct ncclKernelPlan*)> g_profilerStartGroupEvent;

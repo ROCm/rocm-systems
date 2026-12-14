@@ -208,7 +208,7 @@ int rj_arith_v_dot4_f32_bf8_bf8_w64(uint64_t flags, uint64_t exec_mask, uint64_t
 // Integer DOT modifiers: SIGNED selects signed factors for I32_IU forms.
 // Ordinary integer DOT entry points accept CLAMP and source-half selection. CLAMP
 // saturates the final accumulator to its signed/unsigned 32-bit range; otherwise
-// arithmetic wraps modulo 2^32. The gfx1250 DOT4 variants below ignore CLAMP.
+// arithmetic wraps modulo 2^32. The gfx1250 U32_U8 DOT4 variant below ignores CLAMP.
 constexpr uint32_t RJ_ARITH_DOT_SIGNED_A = 1U << 0;
 constexpr uint32_t RJ_ARITH_DOT_SIGNED_B = 1U << 1;
 constexpr uint32_t RJ_ARITH_DOT_CLAMP = 1U << 6;
@@ -254,7 +254,8 @@ int rj_arith_v_dot8_u32_u4_w64(uint64_t flags, uint64_t exec_mask, uint64_t inst
 // packed 16/8/4-bit factors. Source-half selectors and CLAMP are accepted;
 // SIGNED_A/B are rejected. Saturation occurs only after all products and C.
 // DOT*C reads D as the accumulator, wraps, and requires instruction_flags == 0.
-// gfx1250 DOT4 keeps IU signedness and half selection but accepts and ignores CLAMP.
+// gfx1250 DOT4 keeps IU signedness and half selection. I32_IU8 saturates with CLAMP like
+// the unsuffixed entry; U32_U8 accepts and ignores CLAMP (no overflowing capture yet).
 // Wave32/64 use 32/64 lanes per VGPR. All semantics have the same integer result.
 
 int rj_arith_v_dot2_i32_i16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,

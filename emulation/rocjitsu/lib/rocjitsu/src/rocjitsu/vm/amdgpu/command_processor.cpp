@@ -78,6 +78,9 @@ CommandProcessor::CommandProcessor(std::string name, simdojo::ExecMode exec_mode
       [this](uint32_t dispatch_id, uint32_t workgroup_id, uint32_t mask) {
         return cluster_lds_targets(dispatch_id, workgroup_id, mask);
       }};
+  shader_engine_scratch_operations_ = {
+      [this]() -> const std::vector<ComputeUnitCore *> & { return cus_; },
+      [this] { return scratch_waves_per_se_; }};
 
   // Bind the doorbell handler at construction, not in startup(): register_queue()
   // may start the doorbell poll thread (which fires doorbell_event_ via
@@ -441,12 +444,24 @@ bool plan_cluster_workgroups(const DispatchEntry &entry, uint32_t cluster_base_l
       uint64_t reserved_wfs = static_cast<uint64_t>(entry.wfs_per_workgroup) * reserved_wgs;
       uint64_t reserved_lds =
           lds_allocation_bytes(cu->arch(), entry.group_segment_fixed_size) * reserved_wgs;
-      if (reserved_wfs > kU32Max || reserved_lds > kU32Max) {
+      // Peers planned on other CUs of this CU's shader engine have not taken
+      // their shader-engine scratch IDs yet, but will hold them alongside
+      // this CU's waves (takes_shader_engine_scratch_ids()).
+      uint64_t engine_pending_wfs = 0;
+      for (size_t other = 0; other < cus.size(); ++other) {
+        if (other != cu_idx && planned_per_cu[other] != 0 &&
+            cus[other]->shader_engine_id() == cu->shader_engine_id()) {
+          engine_pending_wfs +=
+              static_cast<uint64_t>(entry.wfs_per_workgroup) * planned_per_cu[other];
+        }
+      }
+      if (reserved_wfs > kU32Max || reserved_lds > kU32Max || engine_pending_wfs > kU32Max) {
         continue;
       }
       if (!cu->can_accept_workgroup(static_cast<uint32_t>(reserved_wfs),
                                     static_cast<uint32_t>(reserved_lds),
-                                    entry.scratch_wave_limit_per_se, entry.vgprs_per_wf)) {
+                                    entry.scratch_wave_limit_per_se, entry.vgprs_per_wf,
+                                    static_cast<uint32_t>(engine_pending_wfs))) {
         continue;
       }
 
@@ -655,14 +670,16 @@ VmAccessOutcome CommandProcessor::init_wavefront_regs(ComputeUnitCore *cu, Wavef
   // Order: private_segment_buffer(4), dispatch_ptr(2), queue_ptr(2),
   //        kernarg_segment_ptr(2), dispatch_id(2), flat_scratch_init(2),
   //        private_segment_size(1).
-  // When kernel_code_properties is 0 (internal test dispatches), fall back to
-  // the legacy layout: kernarg at s[0:1].
+  // Preloaded arguments follow the enabled SGPRs, starting at s0 if none
+  // are enabled. Only use the legacy layout when both fields are zero.
+  const uint32_t preload_length =
+      RJ_AMDHSA_BITS_GET(pkt.kernarg_preload, KERNARG_PRELOAD_SPEC_LENGTH);
   int flat_scratch_init_sgpr = -1;
   if (pkt.pm4_abi) {
     for (uint32_t i = 0; i < pkt.num_user_sgprs; ++i) {
       cu->write_sgpr(sbase + i, pkt.user_sgprs[i]);
     }
-  } else if (kcp != 0) {
+  } else if (kcp != 0 || preload_length != 0) {
     const DispatchLaunchMetadata *launch_metadata = nullptr;
     if (pkt.queue_ptr != 0) {
       const std::unordered_map<uint32_t, DispatchLaunchMetadata>::const_iterator metadata_entry =
@@ -722,7 +739,6 @@ VmAccessOutcome CommandProcessor::init_wavefront_regs(ComputeUnitCore *cu, Wavef
       idx += 1;
     }
 
-    uint32_t preload_length = RJ_AMDHSA_BITS_GET(pkt.kernarg_preload, KERNARG_PRELOAD_SPEC_LENGTH);
     uint32_t preload_offset = RJ_AMDHSA_BITS_GET(pkt.kernarg_preload, KERNARG_PRELOAD_SPEC_OFFSET);
     if (preload_length != 0) {
       if (pkt.kernarg_addr == 0) {
@@ -943,7 +959,10 @@ VmAccessOutcome CommandProcessor::init_wavefront_regs(ComputeUnitCore *cu, Wavef
               scratch_wave_stride_per_se +
           scoreboard_id;
     } else {
-      // Legacy CWSR records use the dispatch-wide logical scratch slot.
+      // Legacy CWSR records use the dispatch-wide logical scratch slot. A wave
+      // that took a shader-engine scratch ID (takes_shader_engine_scratch_ids())
+      // still holds that ID against its engine's free IDs, so on this path the
+      // ID it reports and the ID it holds disagree.
       wf->set_scratch_scoreboard_id(static_cast<uint32_t>(global_wave_idx));
     }
     if (scratch_slot > (std::numeric_limits<uint64_t>::max() - scratch_pool) / per_wave_size) {
@@ -4611,7 +4630,7 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   uint32_t sgprs = sgpr_count_is_descriptor_encoded(arch, sgpr_gran) ? (sgpr_gran + 1) * 8 : 0;
   uint32_t user_sgprs = kernel_descriptor_user_sgpr_count(arch, kd);
   uint64_t entry_pc = pkt.kernel_object + static_cast<uint64_t>(kd.kernel_code_entry_byte_offset);
-  // CDNA3/CDNA4 preload kernargs through the firmware compatibility window:
+  // CDNA2 through CDNA4 preload kernargs through the firmware compatibility window:
   // firmware that writes the preload SGPRs, as init_wf() does, enters
   // kKernargPreloadSkipBytes past the descriptor entry and skips the code's
   // s_load fallback.
