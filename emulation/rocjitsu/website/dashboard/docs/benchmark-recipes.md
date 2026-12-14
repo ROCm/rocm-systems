@@ -17,7 +17,7 @@ No execution or elapsed timings are shown.
 
 ## performance-v1
 
-[performance-v1.toml](https://github.com/ROCm/rocjitsu-test-corpus/blob/970fb7cb6d94f818a6dd65f9a928eeee26edce7a/benchmarks/suites/performance-v1.toml) — **20 workloads; 38 enabled target/policy combinations.**
+[performance-v1.toml](https://github.com/ROCm/rocjitsu-test-corpus/blob/b7fd094ada7cfc6b0f070943353ad3ac9164199d/benchmarks/suites/performance-v1.toml) — **20 workloads; 38 enabled target/policy combinations.**
 
 | Benchmark suite | Workload | Coverage | gfx950 | gfx1250 |
 | --- | --- | --- | --- | --- |
@@ -44,7 +44,7 @@ No execution or elapsed timings are shown.
 
 ## performance-v2 — v1 + RDNA3/RDNA4 additions
 
-[performance-v2.toml](https://github.com/ROCm/rocjitsu-test-corpus/blob/970fb7cb6d94f818a6dd65f9a928eeee26edce7a/benchmarks/suites/performance-v2.toml)
+[performance-v2.toml](https://github.com/ROCm/rocjitsu-test-corpus/blob/b7fd094ada7cfc6b0f070943353ad3ac9164199d/benchmarks/suites/performance-v2.toml)
 preserves all **38 v1 target/policy combinations** and appends **28 combinations**
 for **RDNA3 (`gfx1100`) and RDNA4 (`gfx1201`)**. The complete recipe has
 **31 workload definitions and 66 enabled combinations**.
