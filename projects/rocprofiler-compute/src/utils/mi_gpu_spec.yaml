@@ -499,7 +499,6 @@ mi_gpu_spec:
               physical: 29824  # 0x7480  RX 7600
       # Phoenix / Hawk Point iGPU (Radeon 780M). Unified memory; no MALL/VRAM.
       - gpu_arch: gfx1103
-        experimental: true
         l2_banks: 8
         perfmon_config:
           SQ: 8

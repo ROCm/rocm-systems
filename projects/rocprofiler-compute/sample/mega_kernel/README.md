@@ -24,7 +24,7 @@
 | **Navi 31** | RDNA3 | gfx1100 | Wave32; shared `gfx110x` metrics / Memory Chart |
 | **Navi 32** | RDNA3 | gfx1101 | Same as gfx1100 |
 | **Navi 33** | RDNA3 | gfx1102 | Same as gfx1100 |
-| **Phoenix / Hawk Point** | RDNA3 | gfx1103 | iGPU; same shared `gfx110x` configs (experimental) |
+| **Phoenix / Hawk Point** | RDNA3 | gfx1103 | iGPU; same shared `gfx110x` configs |
 
 ### RDNA 3.5(gfx115x-class APU)
 

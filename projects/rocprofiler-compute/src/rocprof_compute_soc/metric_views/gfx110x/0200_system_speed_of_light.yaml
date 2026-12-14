@@ -24,6 +24,7 @@ tables:
     pct_of_peak: Percent of Peak
   metrics:
   - metric: compute.valu_flops
+  - metric: compute.valu_flops_f64
   - metric: compute.ipc
 - title: Memory Throughput
   header:
@@ -34,6 +35,8 @@ tables:
     pct_of_peak: Percent of Peak
   metrics:
   - metric: gl0.bw
+  - metric: gl1.gl2_bw
+    label: GL2 Cache Bandwidth
   - metric: gl0.busy
     pct_of_peak: false
   - metric: lds.theoretical_bw
