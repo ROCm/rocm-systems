@@ -4,12 +4,12 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// Size bands for the gfx950 symmetric kernel block widths.
+// Size bands for the gfx950 and gfx1250 symmetric kernel block widths.
 //
-// ncclSymkGfx950BlockThreads() is the width decision lifted out of the
-// symmetric tuning model. It is a pure function of the collective, the kernel
-// class, the rank count and the message size, so these tests need no
-// communicator and no GPU.
+// ncclSymkGfx950BlockThreads() and ncclSymkGfx1250BlockThreads() are the width
+// decisions lifted out of the symmetric tuning model. They are pure functions
+// of the collective, the kernel class, the rank count and the message size, so
+// these tests need no communicator and no GPU.
 //
 // The expected widths below are written as literals on purpose. Asserting
 // against the same constants the implementation uses would pass even if a
@@ -239,6 +239,116 @@ TEST(SymkBlockWidthTest, AllWidthsAreLaunchable)
                 if(isLL)
                 {
                     EXPECT_LE(nThreads, ncclSymkGfx950LLThreads)
+                        << "LL width exceeds the slot pool sized in ncclSymkInitOnce";
+                }
+            }
+        }
+    }
+}
+
+// ===========================================================================
+// gfx1250 in SPX and DPX. Its bands start from gfx950's, so the widths below
+// match the gfx950 tests above until a gfx1250 sweep refits them. Like those,
+// they are literals so a changed constant fails here.
+// ===========================================================================
+
+namespace
+{
+
+int gfx1250Width(ncclFunc_t coll, bool isLL, size_t nBytes)
+{
+    return ncclSymkGfx1250BlockThreads(coll, isLL, kRanks, nBytes);
+}
+
+struct Gfx1250Band
+{
+    ncclFunc_t coll;
+    bool       isLL;
+    size_t     nBytes; // message bytes for AllReduce, per-rank bytes for the others
+    int        expected;
+};
+
+} // namespace
+
+TEST(SymkBlockWidthTest, Gfx1250Bands)
+{
+    const Gfx1250Band bands[] = {
+        // AllReduce LL narrows below 64 KB.
+        {ncclFuncAllReduce, true, 64 * KiB - sizeof(float), kNarrow},
+        {ncclFuncAllReduce, true, 64 * KiB, kWide},
+        // ReduceScatter LL never narrows.
+        {ncclFuncReduceScatter, true, 128, kWide},
+        {ncclFuncReduceScatter, true, 256 * KiB, kWide},
+        // AllReduce LD: narrow, wide from 512 KB, narrow from 2 MB, wide from 1 GB.
+        {ncclFuncAllReduce, false, 512 * KiB - sizeof(float), kNarrow},
+        {ncclFuncAllReduce, false, 512 * KiB, kWide},
+        {ncclFuncAllReduce, false, 2 * MiB - sizeof(float), kWide},
+        {ncclFuncAllReduce, false, 2 * MiB, kNarrow},
+        {ncclFuncAllReduce, false, 1 * GiB - sizeof(float), kNarrow},
+        {ncclFuncAllReduce, false, 1 * GiB, kWide},
+        // ReduceScatter LD: wide, widest from 1 MB bus, narrow from 16 MB bus.
+        {ncclFuncReduceScatter, false, busToBytes(1 * MiB) - 1, kWide},
+        {ncclFuncReduceScatter, false, busToBytes(1 * MiB), kWidest},
+        {ncclFuncReduceScatter, false, busToBytes(16 * MiB) - 1, kWidest},
+        {ncclFuncReduceScatter, false, busToBytes(16 * MiB), kNarrow},
+        // AllGather LL widens from 512 KB bus, the store kernel from 64 MB bus.
+        {ncclFuncAllGather, true, busToBytes(512 * KiB) - 1, kNarrow},
+        {ncclFuncAllGather, true, busToBytes(512 * KiB), kWide},
+        {ncclFuncAllGather, false, busToBytes(64 * MiB) - 1, kNarrow},
+        {ncclFuncAllGather, false, busToBytes(64 * MiB), kWide},
+    };
+    for(const Gfx1250Band& b : bands)
+    {
+        EXPECT_EQ(gfx1250Width(b.coll, b.isLL, b.nBytes), b.expected)
+            << ncclFuncToString(b.coll) << (b.isLL ? " LL" : " LD/ST") << " at " << b.nBytes;
+    }
+}
+
+TEST(SymkBlockWidthTest, Gfx1250AllGatherPrefersStoreFrom1MInSpx)
+{
+    EXPECT_FALSE(ncclSymkGfx1250SpxAllGatherPrefersStore(kRanks, busToBytes(1 * MiB) - 1));
+    EXPECT_TRUE(ncclSymkGfx1250SpxAllGatherPrefersStore(kRanks, busToBytes(1 * MiB)));
+    EXPECT_TRUE(ncclSymkGfx1250SpxAllGatherPrefersStore(kRanks, busToBytes(4 * GiB)));
+}
+
+TEST(SymkBlockWidthTest, Gfx1250UntunedCollectivesKeepUpstreamWidth)
+{
+    const ncclFunc_t colls[] = {ncclFuncBroadcast, ncclFuncReduce, ncclFuncAlltoAll};
+    const size_t     sizes[] = {4, 64 * KiB, 8 * MiB, 1 * GiB};
+
+    for(ncclFunc_t coll : colls)
+    {
+        for(size_t nBytes : sizes)
+        {
+            for(bool isLL : {false, true})
+            {
+                EXPECT_EQ(gfx1250Width(coll, isLL, nBytes), kNarrow)
+                    << "coll " << ncclFuncToString(coll) << " width changed at " << nBytes;
+            }
+        }
+    }
+}
+
+// gfx1250 runs a 32-wide wavefront, so nWarps * WarpSize must reproduce every width.
+TEST(SymkBlockWidthTest, Gfx1250AllWidthsAreLaunchable)
+{
+    const ncclFunc_t colls[] = {ncclFuncAllReduce, ncclFuncReduceScatter, ncclFuncAllGather};
+    const size_t     sizes[] = {4, 2 * KiB, 64 * KiB, 512 * KiB, 1 * MiB, 2 * MiB, 16 * MiB, 1 * GiB, 4 * GiB};
+
+    for(ncclFunc_t coll : colls)
+    {
+        for(size_t nBytes : sizes)
+        {
+            for(bool isLL : {false, true})
+            {
+                int nThreads = gfx1250Width(coll, isLL, nBytes);
+
+                EXPECT_GE(nThreads, kNarrow);
+                EXPECT_LE(nThreads, kWidest) << "exceeds the 1024 thread workgroup limit";
+                EXPECT_EQ(nThreads % 32, 0) << "not a multiple of a 32-wide wavefront";
+                if(isLL)
+                {
+                    EXPECT_LE(nThreads, ncclSymkGfx1250WideLLThreads)
                         << "LL width exceeds the slot pool sized in ncclSymkInitOnce";
                 }
             }

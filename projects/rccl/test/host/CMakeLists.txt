@@ -1469,6 +1469,7 @@ if(_MICRO_BUILD_SYM_KERNELS)
       fakes/devcomm_fakes.cc
       fakes/gin_fakes.cc
       fakes/nccl_fakes.cc
+      fakes/rccl_arch_thresholds_fakes.cc
       ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc
     EXTRA_DEFS
       ${_MICRO_AMDSMI_DEF}

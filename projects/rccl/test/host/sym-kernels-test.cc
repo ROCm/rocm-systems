@@ -22,6 +22,7 @@
 #include "fakes/hip_fakes.h"
 #include "fakes/nccl_fakes.h"
 #include "fakes/param_redirect.h"
+#include "fakes/rccl_arch_thresholds_fakes.h"
 #include "sym_kernels.h"
 
 #include "fakes/sym_kernels_host_include.h"
@@ -50,8 +51,14 @@ ncclTeam_t ncclTeamRail(ncclComm_t comm) { return {comm->nRanks / 2, comm->rank 
 
 int64_t ncclParamSymCTAs() { return -2; }
 
+// maxElts of the last ncclLLA2ACalcSlots call: LSA ranks times the widest LL block ncclSymkInitOnce sized for.
+static int g_llA2ACalcSlotsMaxElts = 0;
+
 extern "C" {
-int ncclLLA2ACalcSlots(int, int) { return 8; }
+int ncclLLA2ACalcSlots(int maxElts, int) {
+  g_llA2ACalcSlotsMaxElts = maxElts;
+  return 8;
+}
 ncclResult_t ncclLLA2ACreateRequirement(int, int, ncclLLA2AHandle_t*, struct ncclDevResourceRequirements* req) {
   *req = {};
   return ncclSuccess;
@@ -123,6 +130,7 @@ class SymKernelMicrotest : public ::testing::Test {
     g_symKernelTuning = {};
     ResetDevcommFakes();
     ResetNcclFakes();
+    ResetRcclArchThresholdsFakes();
   }
 
   std::unique_ptr<ncclComm> comm_;
@@ -1105,6 +1113,63 @@ TEST_F(SymKernelMicrotest, SymkInitOnce_HierBuffersCoverEveryRow) {
         << rows << " rows";
   }
   comm_->peerInfo = nullptr;
+}
+
+// The gfx1250 tuning applies in SPX, where no rank is partitioned, and in DPX, where every rank reads the DPX table.
+// CPX is partitioned but reads the SPX table.
+TEST_F(SymKernelMicrotest, Gfx1250Tuned_OnlyInSpxAndDpx) {
+  rcclArchThresholds spxTable{}, dpxTable{};
+  g_archThresholdsTable[RCCL_TUNING_PARTITION_DPX] = &dpxTable;
+  SetTdmCapableArch(comm_.get());
+  EXPECT_TRUE(ncclSymkGfx1250Tuned(comm_.get())) << "SPX";
+  comm_->hasMloPart = true;
+  comm_->archThresholds = &dpxTable;
+  EXPECT_TRUE(ncclSymkGfx1250Tuned(comm_.get())) << "DPX";
+  comm_->archThresholds = &spxTable;
+  EXPECT_FALSE(ncclSymkGfx1250Tuned(comm_.get())) << "CPX";
+  comm_->archThresholds = nullptr;
+  EXPECT_FALSE(ncclSymkGfx1250Tuned(comm_.get())) << "partitioned without a table";
+  comm_->hasMloPart = false;
+  comm_->minCompCap -= 1;
+  EXPECT_FALSE(ncclSymkGfx1250Tuned(comm_.get())) << "mixed architectures";
+  SetSymkArch(comm_.get(), "gfx950", 95, /*warpSize=*/64);
+  EXPECT_FALSE(ncclSymkGfx1250Tuned(comm_.get())) << "gfx950";
+}
+
+// The shared LL slot buffer is sized at init for the widest LL block any launch on the comm may use: 512 threads on
+// gfx950, and on gfx1250 in SPX and DPX up to eight LSA ranks; 256 everywhere else.
+TEST_F(SymKernelMicrotest, SymkInitOnce_LLSlotsFitTheWidestLLBlock) {
+  g_devrCommCreateInternal = [](struct ncclComm*, struct ncclDevCommRequirements*, struct ncclDevComm*, bool,
+                                uint32_t) -> ncclResult_t { return ncclSuccess; };
+  rcclArchThresholds spxTable{}, dpxTable{};
+  g_archThresholdsTable[RCCL_TUNING_PARTITION_DPX] = &dpxTable;
+  const struct {
+    const char* name;
+    const char* arch;
+    int compCap;
+    int warpSize;
+    int nRanks;
+    bool partitioned;
+    const rcclArchThresholds* table;
+    int threads;
+  } cases[] = {
+      {"gfx1250 SPX", "gfx1250", kGfx1250CompCap, 32, 8, false, nullptr, 512},
+      {"gfx1250 SPX above the cap", "gfx1250", kGfx1250CompCap, 32, 16, false, nullptr, 256},
+      {"gfx1250 DPX", "gfx1250", kGfx1250CompCap, 32, 8, true, &dpxTable, 512},
+      {"gfx1250 CPX", "gfx1250", kGfx1250CompCap, 32, 8, true, &spxTable, 256},
+      {"gfx950", "gfx950", 95, 64, 8, false, nullptr, 512},
+      {"gfx942", "gfx942", 94, 64, 8, false, nullptr, 256},
+  };
+  for (const auto& c : cases) {
+    SetSymkArch(comm_.get(), c.arch, c.compCap, c.warpSize);
+    comm_->nRanks = c.nRanks;
+    comm_->hasMloPart = c.partitioned;
+    comm_->archThresholds = c.table;
+    comm_->symkState.initialized = false;
+    g_llA2ACalcSlotsMaxElts = 0;
+    ASSERT_EQ(ncclSymkInitOnce(comm_.get()), ncclSuccess) << c.name;
+    EXPECT_EQ(g_llA2ACalcSlotsMaxElts, c.nRanks * c.threads) << c.name;
+  }
 }
 
 }  // namespace

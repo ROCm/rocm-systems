@@ -467,6 +467,20 @@ bool ncclSymkIsGfx1250(struct ncclComm* comm) {
   return comm->minCompCap == comm->maxCompCap && comm->archName != nullptr &&
          IsArchMatch(comm->archName, "gfx1250");
 }
+
+// A partitioned comm reads the DPX table only in DPX, so CPX, which reads the SPX one, keeps the defaults. Every rank
+// sees the same partition flag and table, so peers agree on the width and LL slots this gates.
+bool ncclSymkGfx1250Tuned(struct ncclComm* comm) {
+  if (!ncclSymkIsGfx1250(comm)) return false;
+  if (!comm->hasMloPart) return true;
+  return comm->archThresholds != nullptr &&
+         comm->archThresholds == rcclGetArchThresholds(comm->archName, RCCL_TUNING_PARTITION_DPX);
+}
+
+int ncclSymkGfx1250LLMaxThreads(struct ncclComm* comm) {
+  bool wide = ncclSymkGfx1250Tuned(comm) && ncclTeamLsa(comm).nRanks <= ncclSymkGfx1250WideLLMaxRanks;
+  return wide ? ncclSymkGfx1250WideLLThreads : ncclSymkMaxThreads;
+}
 #endif
 
 // The hierarchical kernels are validated only on gfx1250 in partition mode.
@@ -604,6 +618,7 @@ ncclResult_t ncclSymkInitOnce(struct ncclComm* comm) {
     int llThreads = ncclSymkMaxThreads;
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
     if (ncclSymkIsGfx950(comm)) llThreads = ncclSymkGfx950LLThreads;
+    if (ncclSymkIsGfx1250(comm)) llThreads = ncclSymkGfx1250LLMaxThreads(comm);
 #endif
 
     // Preserve the existing LSA LL resource used by AllGather and
@@ -1020,6 +1035,52 @@ int ncclSymkGfx950BlockThreads(ncclFunc_t coll, bool isLL, int nRanks, size_t nB
   bool narrowBlock = nBytes < ncclSymkArTailSaturatedBytes ||
                      (ncclSymkArDeepTierBytes <= nBytes && nBytes < ncclSymkArOccupancyBoundBytes);
   return narrowBlock ? ncclSymkGfx950NarrowThreads : ncclSymkGfx950WideThreads;
+}
+
+// gfx1250's bands in SPX and DPX start from gfx950's above, which were fitted on 8 gfx950 ranks; gfx1250 has not been
+// swept yet. As for gfx950, ReduceScatter's and AllGather's are bus bytes and AllReduce's are message bytes.
+static constexpr size_t ncclSymkGfx1250RsWideBlockMinBusBytes = 1 << 20;
+static constexpr size_t ncclSymkGfx1250RsNarrowBlockBusBytes = 16 << 20;
+static constexpr size_t ncclSymkGfx1250ArTailSaturatedBytes = 512 << 10;
+static constexpr size_t ncclSymkGfx1250ArDeepTierBytes = 2 << 20;
+static constexpr size_t ncclSymkGfx1250ArOccupancyBoundBytes = 1 << 30;
+static constexpr size_t ncclSymkGfx1250ArLLWideBytes = 64 << 10;
+static constexpr size_t ncclSymkGfx1250AgLLWideBusBytes = 512 << 10;
+static constexpr size_t ncclSymkGfx1250AgWideBlockBusBytes = 64 << 20;
+static constexpr size_t ncclSymkGfx1250SpxAgStoreMinBusBytes = 1 << 20;
+static constexpr int ncclSymkGfx1250NarrowThreads = 256;
+static constexpr int ncclSymkGfx1250WideThreads = 512;
+static constexpr int ncclSymkGfx1250WidestThreads = 1024;
+
+bool ncclSymkGfx1250SpxAllGatherPrefersStore(int nRanks, size_t nBytes) {
+  return size_t(nRanks) * nBytes >= ncclSymkGfx1250SpxAgStoreMinBusBytes;
+}
+
+int ncclSymkGfx1250BlockThreads(ncclFunc_t coll, bool isLL, int nRanks, size_t nBytes) {
+  if (coll == ncclFuncAllGather) {
+    size_t busBytes = size_t(nRanks) * nBytes;
+    if (isLL) {
+      return busBytes >= ncclSymkGfx1250AgLLWideBusBytes ? ncclSymkGfx1250WideLLThreads : ncclSymkGfx1250NarrowThreads;
+    }
+    return busBytes >= ncclSymkGfx1250AgWideBlockBusBytes ? ncclSymkGfx1250WideThreads : ncclSymkGfx1250NarrowThreads;
+  }
+  if (coll != ncclFuncReduceScatter && coll != ncclFuncAllReduce) return ncclSymkMaxThreads;
+
+  if (isLL) {
+    bool narrowLL = coll == ncclFuncAllReduce && nBytes < ncclSymkGfx1250ArLLWideBytes;
+    return narrowLL ? ncclSymkGfx1250NarrowThreads : ncclSymkGfx1250WideLLThreads;
+  }
+
+  if (coll == ncclFuncReduceScatter) {
+    size_t busBytes = size_t(nRanks) * nBytes;
+    if (busBytes >= ncclSymkGfx1250RsNarrowBlockBusBytes) return ncclSymkGfx1250NarrowThreads;
+    if (busBytes >= ncclSymkGfx1250RsWideBlockMinBusBytes) return ncclSymkGfx1250WidestThreads;
+    return ncclSymkGfx1250WideThreads;
+  }
+
+  bool narrowBlock = nBytes < ncclSymkGfx1250ArTailSaturatedBytes ||
+                     (ncclSymkGfx1250ArDeepTierBytes <= nBytes && nBytes < ncclSymkGfx1250ArOccupancyBoundBytes);
+  return narrowBlock ? ncclSymkGfx1250NarrowThreads : ncclSymkGfx1250WideThreads;
 }
 #endif
 

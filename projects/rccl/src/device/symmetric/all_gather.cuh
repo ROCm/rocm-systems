@@ -186,7 +186,14 @@ static __device__ void bcast(ncclSymkArgsHandler const& handler, int tn, int t, 
   uint32_t const chunkFloor = uint32_t(nBlocks);
 #else
   uint32_t nBlocks_rcp32 = nccl::utility::idivRcp32_upto64(nBlocks);
+#if NCCL_SYMK_GFX1250_TIERS
+  // gfx950's tiers reach only the flat store kernel. AllGather_TmaST stages its 16 B tier through TDM, and the
+  // hierarchical kernels' chunk sizing assumes the Deep unroll, so both keep the upstream tiers.
+  constexpr bool Gfx1250Tiers = !EnableTma && !Deep;
+  uint32_t const chunkFloor = Gfx1250Tiers ? uint32_t(nBlocks) : 1;
+#else
   uint32_t const chunkFloor = 1;
+#endif
 #endif
 
   uint32_t alignment = uint32_t(input.offset - output.offset);
@@ -263,13 +270,19 @@ static __device__ void bcast(ncclSymkArgsHandler const& handler, int tn, int t, 
     // Dropping to one pack cuts BytePerChunk to a quarter, so mid sizes reach this tier's floor instead
     // of falling to the 4-byte and per-byte paths. One pack per peer lets UnrollPeers batch them all.
     constexpr int UnrollPacks = 1, UnrollPeers = 8;
+#elif NCCL_SYMK_GFX1250_TIERS
+    constexpr int UnrollPacksUpstream = Deep ? 4 * ncclSymkUnrollPacks : ncclSymkUnrollPacks;
+    constexpr int UnrollPacks = Gfx1250Tiers ? ncclSymkGfx1250UnrollPacks : UnrollPacksUpstream,
+                  UnrollPeers = Gfx1250Tiers ? ncclSymkGfx1250UnrollPeers : 2;
 #else
     constexpr int UnrollPacks = Deep ? 4 * ncclSymkUnrollPacks : ncclSymkUnrollPacks, UnrollPeers = 2;
 #endif
     constexpr int BytePerPack = ncclSymkBytePerPack;
     constexpr int BytePerChunk = ncclSymkGetBytesPerChunk(ncclSymkMinWarpsPerBlock, UnrollPacks);
     uint32_t chunks = (nBytes - cursor) / BytePerChunk;
-#if !defined(__gfx950__)
+#if NCCL_SYMK_GFX1250_TIERS
+    if NCCL_IF_CONSTEXPR (!Gfx1250Tiers) chunks -= imodFast32(chunks, nBlocks, nBlocks_rcp32);
+#elif !defined(__gfx950__)
     chunks -= imodFast32(chunks, nBlocks, nBlocks_rcp32);
 #endif
     if (chunks >= chunkFloor) {
@@ -287,13 +300,17 @@ static __device__ void bcast(ncclSymkArgsHandler const& handler, int tn, int t, 
 #if defined(__gfx950__)
     // Only reached by 16-byte misaligned buffers, since the tier above shares this chunk size.
     constexpr int UnrollPeers = 8;
+#elif NCCL_SYMK_GFX1250_TIERS
+    constexpr int UnrollPeers = Gfx1250Tiers ? ncclSymkGfx1250UnrollPeers : 4;
 #else
     constexpr int UnrollPeers = 4;
 #endif
     constexpr int BytePerPack = 4, UnrollPacks = 4;
     constexpr int BytePerChunk = ncclSymkMinWarpsPerBlock * UnrollPacks * WARP_SIZE * BytePerPack;
     uint32_t chunks = (nBytes - cursor) / BytePerChunk;
-#if !defined(__gfx950__)
+#if NCCL_SYMK_GFX1250_TIERS
+    if NCCL_IF_CONSTEXPR (!Gfx1250Tiers) chunks -= imodFast32(chunks, nBlocks, nBlocks_rcp32);
+#elif !defined(__gfx950__)
     chunks -= imodFast32(chunks, nBlocks, nBlocks_rcp32);
 #endif
     if (chunks >= chunkFloor) {

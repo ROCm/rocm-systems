@@ -325,7 +325,15 @@ static __device__ void allreduce(ncclSymkArgsHandler const& handler, int tn, int
   int const& nRanks_rcp32 = handler.nRanks_rcp32;
   uint32_t nBlocks_rcp32 = nccl::utility::idivRcp32_upto64(nBlocks);
   uint32_t nRanks_nBlocks_rcp32 = nccl::utility::imulRcp32(nRanks, nRanks_rcp32, nBlocks, nBlocks_rcp32);
+#if NCCL_SYMK_GFX1250_TIERS
+  // gfx950's floor on the vector path. Four warps are half a 256-thread block on a 32-wide wavefront, as gfx950's
+  // two are on a 64-wide one. The TDM path keeps trimming, which ncclSymkTmaDeepEligible() mirrors.
+  constexpr int MinEngagedWarpPerBlock = 4;
+  uint32_t const chunkFloor =
+    EnableTma ? 1 : uint32_t(MinEngagedWarpPerBlock * nRanks * nBlocks) / ncclSymkMinWarpsPerBlock;
+#else
   uint32_t const chunkFloor = 1;
+#endif
 #endif
 
   // True only where the deep loop really stages through a TDM engine.
@@ -340,6 +348,10 @@ static __device__ void allreduce(ncclSymkArgsHandler const& handler, int tn, int
     // Dropping to one pack cuts BytePerChunk to a quarter, which a 64-wide wavefront needs to keep
     // iterations per warp in range at 8 MB. One pack per peer also lets UnrollPeers batch them all.
     constexpr int UnrollPacksPlain = 1, UnrollPeers = 8;
+#elif NCCL_SYMK_GFX1250_TIERS
+    // The TDM path keeps two peers: eight staged tiles would overflow its per-warp LDS window.
+    constexpr int UnrollPacksPlain = EnableTma ? ncclSymkUnrollPacks : ncclSymkGfx1250UnrollPacks,
+                  UnrollPeers = EnableTma ? 2 : ncclSymkGfx1250UnrollPeers;
 #else
     constexpr int UnrollPacksPlain = ncclSymkUnrollPacks, UnrollPeers = 2;
 #endif
@@ -350,7 +362,9 @@ static __device__ void allreduce(ncclSymkArgsHandler const& handler, int tn, int
     // reduces would leave the difference unreduced.
     constexpr int BytePerChunk = ncclSymkGetBytesPerChunk(ncclSymkMinWarpsPerBlock, UnrollPacks);
     uint32_t chunks = (nBytes - cursor) / BytePerChunk;
-#if !defined(__gfx950__)
+#if NCCL_SYMK_GFX1250_TIERS
+    if NCCL_IF_CONSTEXPR (EnableTma) chunks -= imodFast32(chunks, nRanks * nBlocks, nRanks_nBlocks_rcp32);
+#elif !defined(__gfx950__)
     chunks -= imodFast32(chunks, nRanks * nBlocks, nRanks_nBlocks_rcp32);
 #endif
     if (chunks >= chunkFloor) {
@@ -368,13 +382,17 @@ static __device__ void allreduce(ncclSymkArgsHandler const& handler, int tn, int
 #if defined(__gfx950__)
     // Only reached by 16-byte misaligned buffers, since the tier above shares this chunk size.
     constexpr int UnrollPeers = 8;
+#elif NCCL_SYMK_GFX1250_TIERS
+    constexpr int UnrollPeers = EnableTma ? 4 : ncclSymkGfx1250UnrollPeers;
 #else
     constexpr int UnrollPeers = 4;
 #endif
     constexpr int BytePerPack = 4, UnrollPacks = 4;
     constexpr int BytePerChunk = ncclSymkMinWarpsPerBlock * UnrollPacks * WARP_SIZE * BytePerPack;
     uint32_t chunks = (nBytes - cursor) / BytePerChunk;
-#if !defined(__gfx950__)
+#if NCCL_SYMK_GFX1250_TIERS
+    if NCCL_IF_CONSTEXPR (EnableTma) chunks -= imodFast32(chunks, nRanks * nBlocks, nRanks_nBlocks_rcp32);
+#elif !defined(__gfx950__)
     chunks -= imodFast32(chunks, nRanks * nBlocks, nRanks_nBlocks_rcp32);
 #endif
     if (chunks >= chunkFloor) {

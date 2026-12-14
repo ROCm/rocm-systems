@@ -323,6 +323,11 @@ constexpr int ncclSymkWarpsPerBlock = 16;
 // host allocates; the kernels take their slot stride from blockDim.
 constexpr int ncclSymkGfx950LLThreads = 512;
 
+// Widest LL block the gfx1250 symmetric kernels launch in SPX and DPX, gfx950's width. Only LSA teams of up to
+// ncclSymkGfx1250WideLLMaxRanks take it, since the shared slot buffer grows with ranks times width.
+constexpr int ncclSymkGfx1250WideLLThreads = 512;
+constexpr int ncclSymkGfx1250WideLLMaxRanks = 8;
+
 constexpr __host__ __device__ int ncclSymkLLMaxSlots(int eltSize = ncclSymkLLMaxEltSize) {
   return ncclSymkMaxThreads * ncclSymkLLMaxEltSize / eltSize;
 }
@@ -680,6 +685,10 @@ bool ncclSymkHierLaunchTuning(struct ncclComm* comm, enum ncclSymkKernelId kerne
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
 bool ncclSymkIsGfx950(struct ncclComm* comm);
 bool ncclSymkIsGfx1250(struct ncclComm* comm);
+// Whether the gfx1250 block width, LL slot and AllGather tuning applies: gfx1250 in SPX or DPX. CPX keeps the defaults.
+bool ncclSymkGfx1250Tuned(struct ncclComm* comm);
+// Widest LL block the gfx1250 symmetric kernels launch on this comm, which sizes the shared LL slot buffer.
+int ncclSymkGfx1250LLMaxThreads(struct ncclComm* comm);
 #endif
 
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
@@ -696,6 +705,13 @@ bool ncclSymkGfx1250AllGatherPrefersStore(int nRanks, size_t nBytes);
 bool ncclSymkGfx1250AllGatherPrefersHier(int nRanks, size_t nBytes);
 // On gfx1250 in partition mode ReduceScatter prefers the hierarchical kernel over LL above this many bus bytes.
 constexpr size_t ncclSymkGfx1250RsLLMaxBytes = 1 << 20;
+// Block width the gfx1250 symmetric kernels launch at in SPX and DPX, before ncclSymkGfx1250LLMaxThreads() caps the LL
+// widths. Returns ncclSymkMaxThreads for any collective without width bands.
+int ncclSymkGfx1250BlockThreads(ncclFunc_t coll, bool isLL, int nRanks, size_t nBytes);
+// Whether AllGather should take the store kernel over LL on gfx1250 in SPX. Partition mode has its own order.
+bool ncclSymkGfx1250SpxAllGatherPrefersStore(int nRanks, size_t nBytes);
+// Most blocks the gfx1250 AllGather store kernel launches in SPX and DPX.
+constexpr int ncclSymkGfx1250AgStMaxBlocks = 24;
 #endif
 
 ncclResult_t ncclSymkMakeDevWork(struct ncclComm* comm, struct ncclTaskColl* task, struct ncclSymkDevWork* outDevWork);

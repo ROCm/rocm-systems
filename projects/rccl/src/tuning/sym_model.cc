@@ -68,6 +68,22 @@ struct AllowMask {
   }
 };
 
+// On gfx1250 in SPX AllGather's LL gives way to the store kernel as it does on gfx950, from gfx950's crossover. TmaST
+// stands in for ST in a selection that allows only the TDM store kernel. Partition mode orders AllGather in
+// rcclSymkAllGatherYieldsInPartitionMode() instead.
+static bool rcclSymkAllGatherLLYieldsToSTGfx1250Spx(struct ncclTuningInput_t* const inputs,
+                                                    enum ncclSymkKernelId kernelId, ncclSymkKernelMask valid_kmask) {
+  struct ncclComm* comm = inputs->comm;
+  if (kernelId != ncclSymkKernelId_AllGather_LL || !ncclSymkIsGfx1250(comm) || comm->hasMloPart ||
+      rcclSymkFuncForced(comm, inputs->func) ||
+      (inputs->winRegType != ncclSymSendRegRecvReg && inputs->winRegType != ncclSymSendNonregRecvReg)) {
+    return false;
+  }
+  const AllowMask allowed{valid_kmask & rcclSymkMaskFromTuning(inputs->tuningMask)};
+  bool hasSt = allowed.has(ncclSymkKernelId_AllGather_ST) || allowed.has(ncclSymkKernelId_AllGather_TmaST);
+  return hasSt && ncclSymkGfx1250SpxAllGatherPrefersStore(comm->nRanks, inputs->nBytes);
+}
+
 // In gfx1250 partition mode AllGather runs LL, then the store kernel, then the hierarchical kernel, each
 // from where it overtakes the one before, unless the user forced the choice. If either of the latter two
 // can't run, the other covers its range. Below the store kernel's threshold the cost model picks LL, and
@@ -155,6 +171,10 @@ static int rcclSymkCalculateWarps(struct ncclTuningInput_t* const inputs, enum n
   } else if (ncclSymkIsGfx950(comm) && isLsa) {
     // The width tuning is fitted to the gfx950 LSA kernels.
     nThreads = ncclSymkGfx950BlockThreads(inputs->func, isLL, comm->nRanks, inputs->nBytes);
+  } else if (ncclSymkGfx1250Tuned(comm) && isLsa) {
+    // LL widths stay within the slot buffer ncclSymkInitOnce() sized for this comm.
+    nThreads = ncclSymkGfx1250BlockThreads(inputs->func, isLL, comm->nRanks, inputs->nBytes);
+    if (isLL) nThreads = std::min(nThreads, ncclSymkGfx1250LLMaxThreads(comm));
   }
   struct ncclSymkHierTuning tuned;
   if (ncclSymkHierLaunchTuning(comm, kernelId, inputs->nBytes, 0, &tuned) && tuned.threads) nThreads = tuned.threads;
@@ -235,6 +255,7 @@ ncclResult_t ncclTuningSymkModelSim(struct ncclTuningInput_t* const inputs, stru
 
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
   if (rcclSymkAllGatherLLYieldsToST(inputs, (enum ncclSymkKernelId)tuning->symKernelId, valid_kmask) ||
+      rcclSymkAllGatherLLYieldsToSTGfx1250Spx(inputs, (enum ncclSymkKernelId)tuning->symKernelId, valid_kmask) ||
       rcclSymkAllGatherYieldsInPartitionMode(inputs, (enum ncclSymkKernelId)tuning->symKernelId, valid_kmask) ||
       rcclSymkReduceScatterYieldsInPartitionMode(inputs, (enum ncclSymkKernelId)tuning->symKernelId, valid_kmask) ||
       rcclSymkAllReduceYieldsInPartitionMode(inputs, (enum ncclSymkKernelId)tuning->symKernelId, valid_kmask)) {

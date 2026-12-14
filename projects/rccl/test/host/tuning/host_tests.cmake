@@ -114,6 +114,7 @@ if(_MICRO_BUILD_SYM_KERNELS)
       fakes/devcomm_fakes.cc
       fakes/gin_fakes.cc                   # ncclGetRailedGinType, read by sym_kernels.cc
       fakes/nccl_device_core_fakes.cc      # ncclTeamRail, read by the GIN cost model
+      fakes/rccl_arch_thresholds_fakes.cc  # rcclGetArchThresholds, read by sym_kernels.cc
       ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc
     EXTRA_DEFS
       ${_MICRO_AMDSMI_DEF}

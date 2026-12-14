@@ -25,6 +25,7 @@
 #include "fakes/hip_fakes.h"
 #include "fakes/nccl_fakes.h"
 #include "fakes/param_redirect.h"
+#include "fakes/rccl_arch_thresholds_fakes.h"
 #include "graph/topo.h"
 #include "sym_kernels.h"
 #include "tuning.h"
@@ -95,6 +96,7 @@ class SymModelTdmTest : public ::testing::Test {
   void TearDown() override {
     ResetDevcommFakes();
     ResetNcclFakes();
+    ResetRcclArchThresholdsFakes();
   }
 
   void SetArch(const char* arch, int compCap, int warpSize) { SetSymkArch(comm_.get(), arch, compCap, warpSize); }
@@ -646,6 +648,117 @@ TEST_F(SymModelTdmHierTest, SelectionOfOnlyHierTma_KeepsItValid) {
   ncclTuningInput_t in = Input(ncclFuncAllGather, size_t(1) << 20);
   in.tuningMask = rcclTuningMask::bit(NCCL_TUNING_SYM_KERNEL_ID_OFFSET + ncclSymkKernelId_AllGather_HierLsaTmaST);
   EXPECT_TRUE(Evaluate(in, ncclSymkKernelId_AllGather_HierLsaTmaST).valid);
+}
+
+// ---- gfx1250 in SPX and DPX: gfx950's block widths, LL slot cap, AllGather store switch and store block cap ----
+
+class SymModelGfx1250TunedTest : public SymModelTdmTest {
+ protected:
+  // Every rank of a DPX comm reads the DPX table. A CPX comm is partitioned too but reads the SPX one.
+  void MakeDpx() {
+    comm_->hasMloPart = true;
+    g_archThresholdsTable[RCCL_TUNING_PARTITION_DPX] = &dpxTable_;
+    comm_->archThresholds = &dpxTable_;
+  }
+  void MakeCpx() {
+    comm_->hasMloPart = true;
+    g_archThresholdsTable[RCCL_TUNING_PARTITION_DPX] = &dpxTable_;
+    comm_->archThresholds = &spxTable_;
+  }
+
+  int WarpsFor(ncclFunc_t func, int kernelId, size_t nBytes) {
+    ncclTuningResult_t r = Evaluate(Input(func, nBytes), kernelId);
+    EXPECT_TRUE(r.valid) << ncclSymkKernelIdToString(kernelId) << " at " << nBytes << " B";
+    return r.nWarps;
+  }
+
+  rcclArchThresholds spxTable_{};
+  rcclArchThresholds dpxTable_{};
+};
+
+// Widths are thread counts over a 32-wide wavefront. The fixture's four ranks are within the wide LL cap.
+TEST_F(SymModelGfx1250TunedTest, Spx_LsaKernelsLaunchAtTheirBandWidth) {
+  const struct {
+    ncclFunc_t func;
+    ncclSymkKernelId kernelId;
+    size_t nBytes;  // per rank for AllGather/ReduceScatter, message for AllReduce
+    int nThreads;
+  } cases[] = {
+      {ncclFuncAllReduce, ncclSymkKernelId_AllReduce_AGxLL_R, 32 << 10, 256},
+      {ncclFuncAllReduce, ncclSymkKernelId_AllReduce_AGxLL_R, 64 << 10, 512},
+      {ncclFuncAllReduce, ncclSymkKernelId_AllReduce_RSxLD_AGxST, 256 << 10, 256},
+      {ncclFuncAllReduce, ncclSymkKernelId_AllReduce_RSxLD_AGxST, 1 << 20, 512},
+      {ncclFuncReduceScatter, ncclSymkKernelId_ReduceScatter_LL, 16 << 10, 512},
+      {ncclFuncReduceScatter, ncclSymkKernelId_ReduceScatter_LD, 128 << 10, 512},
+      {ncclFuncReduceScatter, ncclSymkKernelId_ReduceScatter_LD, 1 << 20, 1024},
+      {ncclFuncReduceScatter, ncclSymkKernelId_ReduceScatter_LD, 4 << 20, 256},
+      {ncclFuncAllGather, ncclSymkKernelId_AllGather_LL, 64 << 10, 256},
+      {ncclFuncAllGather, ncclSymkKernelId_AllGather_LL, 128 << 10, 512},
+      {ncclFuncAllGather, ncclSymkKernelId_AllGather_ST, 4 << 20, 256},
+      {ncclFuncAllGather, ncclSymkKernelId_AllGather_ST, 16 << 20, 512},
+  };
+  for (const auto& c : cases) {
+    EXPECT_EQ(WarpsFor(c.func, c.kernelId, c.nBytes), c.nThreads / 32)
+        << ncclSymkKernelIdToString(c.kernelId) << " at " << c.nBytes << " B";
+  }
+}
+
+TEST_F(SymModelGfx1250TunedTest, VectorKernelWidth_SpxAndDpxTakeTheBands_CpxAndOtherArchesKeepTheDefault) {
+  constexpr ncclSymkKernelId ar = ncclSymkKernelId_AllReduce_RSxLD_AGxST;
+  constexpr size_t nBytes = size_t(1) << 20;  // inside AllReduce's 512-thread band
+  EXPECT_EQ(WarpsFor(ncclFuncAllReduce, ar, nBytes), 512 / 32) << "SPX";
+  MakeDpx();
+  EXPECT_EQ(WarpsFor(ncclFuncAllReduce, ar, nBytes), 512 / 32) << "DPX";
+  MakeCpx();
+  EXPECT_EQ(WarpsFor(ncclFuncAllReduce, ar, nBytes), 256 / 32) << "CPX";
+
+  comm_->hasMloPart = false;
+  comm_->archThresholds = nullptr;
+  SetArch("gfx942", /*compCap=*/94, /*warpSize=*/64);
+  EXPECT_EQ(WarpsFor(ncclFuncAllReduce, ar, nBytes), 256 / 64) << "gfx942";
+}
+
+// The shared LL slot buffer holds 512-thread blocks only up to eight LSA ranks, so larger teams stay at 256.
+TEST_F(SymModelGfx1250TunedTest, Spx_LLWidthCappedAboveEightLsaRanks) {
+  for (int nRanks : {8, 16}) {
+    comm_->nRanks = nRanks;
+    int nThreads = nRanks <= 8 ? 512 : 256;
+    EXPECT_EQ(WarpsFor(ncclFuncAllReduce, ncclSymkKernelId_AllReduce_AGxLL_R, 64 << 10), nThreads / 32) << nRanks;
+    EXPECT_EQ(WarpsFor(ncclFuncReduceScatter, ncclSymkKernelId_ReduceScatter_LL, 16 << 10), nThreads / 32) << nRanks;
+    EXPECT_EQ(ncclSymkGfx1250LLMaxThreads(comm_.get()), nThreads) << nRanks;
+  }
+}
+
+// From 1 MiB of bus bytes AllGather's LL gives way to the store kernel, unless the choice is forced or the selection
+// leaves no store kernel. Partition mode keeps its own order.
+TEST_F(SymModelGfx1250TunedTest, Spx_AllGatherLLYieldsToTheStoreKernelFrom1MiB) {
+  constexpr ncclSymkKernelId ll = ncclSymkKernelId_AllGather_LL;
+  const size_t switchBytes = (size_t(1) << 20) / kRanks;  // per rank
+  EXPECT_TRUE(Evaluate(Input(ncclFuncAllGather, switchBytes - (4 << 10)), ll).valid) << "below the switch";
+  EXPECT_FALSE(Evaluate(Input(ncclFuncAllGather, switchBytes), ll).valid) << "at the switch";
+
+  ncclTuningInput_t noStore = Input(ncclFuncAllGather, switchBytes);
+  noStore.tuningMask = rcclTuningMask::bit(NCCL_TUNING_SYM_KERNEL_ID_OFFSET + ll);
+  EXPECT_TRUE(Evaluate(noStore, ll).valid) << "selection without a store kernel";
+
+  ncclTuningInput_t in = Input(ncclFuncAllGather, switchBytes);
+  comm_->hasMloPart = true;
+  EXPECT_FALSE(rcclSymkAllGatherLLYieldsToSTGfx1250Spx(&in, ll, ~ncclSymkKernelMask(0))) << "partition mode";
+  comm_->hasMloPart = false;
+
+  comm_->tuningContext.forced[ncclFuncAllGather] = 1;
+  EXPECT_TRUE(Evaluate(in, ll).valid) << "forced";
+}
+
+// The store kernel launches at most 24 blocks in SPX and DPX. CPX keeps the full range.
+TEST_F(SymModelGfx1250TunedTest, AllGatherStoreKernelCappedAt24BlocksInSpxAndDpx) {
+  comm_->nRanks = 8;
+  const ncclTuningInput_t in = Input(ncclFuncAllGather, size_t(1) << 20);
+  EXPECT_EQ(Evaluate(in, ncclSymkKernelId_AllGather_ST).nChannels, 24) << "SPX";
+  MakeDpx();
+  EXPECT_EQ(Evaluate(in, ncclSymkKernelId_AllGather_ST).nChannels, 24) << "DPX";
+  MakeCpx();
+  EXPECT_EQ(Evaluate(in, ncclSymkKernelId_AllGather_ST).nChannels, ncclSymkMaxBlocks) << "CPX";
 }
 
 // ---- LSA CTA selection: the legacy rule lsa.cc keeps after the NCCL 2.32.3 refactor ----

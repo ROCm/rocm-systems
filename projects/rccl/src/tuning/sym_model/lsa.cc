@@ -21,6 +21,7 @@ static int maxBlocksLsa(struct ncclComm* comm, enum ncclSymkKernelId kernelId) {
   switch (kernelId) {
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
   case ncclSymkKernelId_AllGather_ST:
+    if (ncclSymkGfx1250Tuned(comm)) return std::min(ncclSymkMaxBlocks, ncclSymkGfx1250AgStMaxBlocks);
     return ncclSymkIsGfx950(comm) ? std::min(ncclSymkMaxBlocks, 24) : ncclSymkMaxBlocks;
 #endif
   case ncclSymkKernelId_AllGather_HierLsaST:

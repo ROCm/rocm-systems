@@ -73,8 +73,8 @@ inline uint8_t agStValue(int rank, size_t idx)
     return static_cast<uint8_t>((idx + 37 * static_cast<size_t>(rank)) % kAgStPatternPeriod);
 }
 
-// Prime, so the period does not divide the 1024-float gfx950 chunk and a chunk-aligned
-// misplacement still changes the values.
+// Prime, so the period does not divide the 1024-float chunk gfx950 and gfx1250 use, and a
+// chunk-aligned misplacement still changes the values.
 constexpr size_t kLdPatternPeriod = 1021;
 
 // Value a rank writes at a global index, small enough to be exact in float.
@@ -1416,11 +1416,11 @@ TEST_F(SymmetricKernelCorruptionTest, AllReduceLL_PinnedTailWave)
 }
 
 // ===========================================================================
-// Test group 4: gfx950 LD tuning, chunk floor, pack tier and AllGather kernel selection. The
-// data tests use position-dependent data, since a constant fill hides a mispartitioned range.
+// Test group 4: gfx950 and gfx1250 LD tuning, chunk floor, pack tier and AllGather kernel selection.
+// The data tests use position-dependent data, since a constant fill hides a mispartitioned range.
 // ===========================================================================
 
-// gfx950 gates the deep path on a floor instead of trimming to a whole wave.
+// gfx950 and gfx1250 gate the deep path on a floor instead of trimming to a whole wave.
 // The large counts are not multiples of the chunk size, so the last wave is partial, while the
 // small ones stay on the LL kernels, where a stride disagreeing with the launch width would alias
 // one rank's slots onto another's.
@@ -1438,7 +1438,7 @@ TEST_F(SymmetricKernelCorruptionTest, CountSweep_PartitioningAndSlots)
     // The first three land on the LL kernels: ReduceScatter runs wide at all of its LL sizes, and
     // AllReduce runs narrow below 64 KB of message bytes and wide at 16K floats. The rest have an
     // odd chunk count (count / 1024), which nRanks * nBlocks cannot divide for any block count the
-    // cost model picks, so the trim gfx950 drops would always have removed a partial wave.
+    // cost model picks, so the trim gfx950 and gfx1250 drop would always have removed a partial wave.
     // AllGather reuses the AllReduce input and reaches its store kernel at the larger counts.
     const std::vector<size_t> counts = {2 * 1024,
                                         8 * 1024,
@@ -1542,7 +1542,7 @@ TEST_F(SymmetricKernelCorruptionTest, CountSweep_PartitioningAndSlots)
 }
 
 // Skewing the input by one float makes the relative offset non 16-byte aligned,
-// which skips the 16-byte tier and reaches the 4-byte tier gfx950 widens.
+// which skips the 16-byte tier and reaches the 4-byte tier gfx950 and gfx1250 widen.
 TEST_F(SymmetricKernelCorruptionTest, MisalignedBuffers_FourBytePackTier)
 {
     if(!validateTestPrerequisites(2))
@@ -1847,9 +1847,9 @@ TEST_F(SymmetricKernelCorruptionTest, AllReduceSubWord_SkewedHeadAndFourByteTier
     }
 }
 
-// On gfx950 AllGather moves from LL to the store kernel at 1 MB of bus bytes, and the store kernel
-// launches at most 24 blocks. The data tests above pass on either kernel, so this asks the symmetric
-// tuner through the reporter rccl-tests uses.
+// On gfx950, and on gfx1250 in SPX, AllGather moves from LL to the store kernel at 1 MB of bus bytes,
+// and the store kernel launches at most 24 blocks. The data tests above pass on either kernel, so this
+// asks the symmetric tuner through the reporter rccl-tests uses.
 TEST_F(SymmetricKernelCorruptionTest, AllGather_StoreKernelFrom1MB)
 {
     if(!validateTestPrerequisites(2))
@@ -1861,12 +1861,23 @@ TEST_F(SymmetricKernelCorruptionTest, AllGather_StoreKernelFrom1MB)
     hipDeviceProp_t prop{};
     ASSERT_EQ(hipSuccess, hipGetDevice(&dev));
     ASSERT_EQ(hipSuccess, hipGetDeviceProperties(&prop, dev));
-    if(std::strncmp(prop.gcnArchName, "gfx950", 6) != 0)
-        GTEST_SKIP() << "The AllGather store crossover is tuned for gfx950 only";
-
     ncclCommCount(getActiveCommunicator(), &nRanks);
-    if(nRanks != 8)
-        GTEST_SKIP() << "The AllGather store crossover is fitted on 8 ranks";
+    const ncclComm* comm = getActiveCommunicator();
+    if(std::strncmp(prop.gcnArchName, "gfx950", 6) == 0)
+    {
+        if(nRanks != 8)
+            GTEST_SKIP() << "The gfx950 AllGather store crossover is fitted on 8 ranks";
+    }
+    else if(std::strncmp(prop.gcnArchName, "gfx1250", 7) == 0)
+    {
+        // Partition mode orders AllGather on its own, and across trays the reporter names only the TDM kernel.
+        if(comm->hasMloPart || comm->spansTrays)
+            GTEST_SKIP() << "The gfx1250 AllGather store crossover applies in SPX within one tray";
+    }
+    else
+    {
+        GTEST_SKIP() << "The AllGather store crossover is tuned for gfx950 and gfx1250 only";
+    }
 
     // The threshold counts bus bytes, which is nRanks times AllGather's per-rank count.
     constexpr size_t kStoreFromBusBytes = 1 << 20;
@@ -1898,7 +1909,7 @@ TEST_F(SymmetricKernelCorruptionTest, AllGather_StoreKernelFrom1MB)
                               ncclSum, &algo, &proto, &nChannels));
     EXPECT_EQ(static_cast<int>(RCCL_SYMMETRIC), algo) << "AllGather at 1 MB left the symmetric kernels";
     EXPECT_EQ(NCCL_PROTO_SIMPLE, proto) << "AllGather at 1 MB should take the store kernel";
-    EXPECT_LE(nChannels, 24) << "gfx950 caps the AllGather store kernel at 24 blocks";
+    EXPECT_LE(nChannels, 24) << prop.gcnArchName << " caps the AllGather store kernel at 24 blocks";
 }
 
 // ===========================================================================

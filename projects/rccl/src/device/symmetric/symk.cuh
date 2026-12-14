@@ -75,6 +75,17 @@ constexpr bool ncclSymkAsyncTile = true;
 constexpr bool ncclSymkAsyncTile = false;
 #endif
 
+// [RCCL] gfx1250 runs gfx950's vector tiers in allreduce(), reduce() and bcast(), refitted to its 32-wide wavefront:
+// two packs per warp give gfx950's 4 KB chunk. The TDM kernels and the hierarchical AllGather keep the upstream
+// tiers, which their host-side chunk arithmetic assumes.
+#if defined(__gfx1250__) || defined(__gfx1250_strict__)
+#define NCCL_SYMK_GFX1250_TIERS 1
+#else
+#define NCCL_SYMK_GFX1250_TIERS 0
+#endif
+constexpr int ncclSymkGfx1250UnrollPacks = 2;
+constexpr int ncclSymkGfx1250UnrollPeers = 8;
+
 // CCCL headers declare constants referenced by host registration, so NVIDIA includes them in the
 // host pass as well as on sm_100+. AMD has no CCCL; gfx1250 stages tiles through tdm/tdmCopy.h.
 #if !defined(__HIP_PLATFORM_AMD__) && (!defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 1000)
