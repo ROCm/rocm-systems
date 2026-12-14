@@ -71,6 +71,7 @@ struct InputProgram {
   // Canonical static table entry; never borrows the caller's aggregate/name.
   const TargetProfile *target = nullptr;
   ScopeKind scope = ScopeKind::NativeLdsNoSynchronization;
+  uint32_t code_object_abi = 0;
   uint32_t wave_size = 0;
   uint32_t maximum_workgroup_size = 0;
   uint32_t kernarg_alignment = 8;
@@ -86,6 +87,7 @@ struct InputProgram {
   };
   std::vector<TerminalExit> terminal_exits;
   std::vector<NativeLdsAccess> accesses;
+  uint32_t address_groups_per_site = kAddressGroupsPerSite;
   SiteSelection site_selection{};
   WorkgroupSelection workgroup_selection{};
   CellSelection cell_selection{};

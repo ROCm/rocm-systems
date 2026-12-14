@@ -68,6 +68,72 @@ static void staged(unsigned char *first, unsigned char *second, size_t span) {
   CHECK(hsa_signal_destroy(gate));
 }
 
+// Alternate symbols and change arguments across a full private AQL ring.
+// Then release independent workers together to exercise exclusive checkout.
+static void reuse_compute_queue(unsigned char *first, unsigned char *second) {
+  uint32_t output[bytes / sizeof(uint32_t)];
+  CHECK(hsa_amd_memory_fill(second, 0, COUNT(output)));
+  for (size_t i = 0; i < COUNT(output); ++i) {
+    CHECK(hsa_amd_memory_fill(first, (uint32_t)i + 1, 1));
+    CHECK(hsa_memory_copy(second + i * sizeof(uint32_t), first,
+                          sizeof(uint32_t)));
+  }
+
+  enum { parts = 4, chunk = bytes / parts };
+  hsa_signal_t gate = signal_with_value(1), done = signal_with_value(parts);
+  for (size_t i = 0; i < parts; ++i) {
+    CHECK(hsa_amd_memory_async_copy(first + i * chunk, device.agent,
+                                    second + (parts - 1 - i) * chunk,
+                                    device.agent, chunk, 1, &gate, done));
+  }
+  hsa_signal_store_screlease(gate, 0);
+  join(done);
+  CHECK(hsa_memory_copy(output, first, sizeof(output)));
+  size_t words = chunk / sizeof(uint32_t);
+  for (size_t i = 0; i < COUNT(output); ++i)
+    REQUIRE(output[i] == (parts - 1 - i / words) * words + i % words + 1);
+  CHECK(hsa_signal_destroy(done));
+  CHECK(hsa_signal_destroy(gate));
+}
+
+// Cover aligned vector tails and independent misalignment of each operand.
+// Check untouched bytes on both sides of every copy.
+static void copy_edges(unsigned char *first, unsigned char *second) {
+  unsigned char input[bytes], expected[bytes], output[bytes];
+  for (size_t i = 0; i < bytes; ++i)
+    input[i] = (unsigned char)(i * 17 + 11);
+  memset(expected, 0xc3, bytes);
+  CHECK(hsa_memory_copy(first, input, bytes));
+  CHECK(hsa_memory_copy(second, expected, bytes));
+
+  const struct {
+    size_t src, dst, size;
+  } cases[] = {{0, 16, 1}, {32, 48, 15}, {64, 80, 16}, {96, 112, 17},
+               {145, 160, 63}, {224, 241, 64}, {337, 354, 65},
+               {448, 464, 255}};
+  for (size_t i = 0; i < COUNT(cases); ++i) {
+    CHECK(hsa_memory_copy(second + cases[i].dst, first + cases[i].src,
+                          cases[i].size));
+    memcpy(expected + cases[i].dst, input + cases[i].src, cases[i].size);
+  }
+  CHECK(hsa_memory_copy(output, second, bytes));
+  REQUIRE(!memcmp(output, expected, bytes));
+}
+
+// Cross the 4 MiB staging boundary with an ordinary host allocation. The
+// upload and download own different buffers but can use the same queue.
+static void staged_chunks(unsigned char *local, size_t size) {
+  unsigned char *input = malloc(size), *output = malloc(size);
+  REQUIRE(input && output);
+  for (size_t i = 0; i < size; ++i)
+    input[i] = (unsigned char)(i * 29 + (i >> 16));
+  CHECK(hsa_memory_copy(local, input, size));
+  CHECK(hsa_memory_copy(output, local, size));
+  REQUIRE(!memcmp(input, output, size));
+  free(output);
+  free(input);
+}
+
 static void engines(unsigned char *first, unsigned char *second, bool compute) {
   hsa_agent_t gpu = device.agent;
   uint32_t available = UINT32_MAX, preferred = UINT32_MAX;
@@ -356,12 +422,44 @@ static void batch_boxes(void *first, void *second, bool compute) {
   CHECK(hsa_signal_destroy(deps[0]));
 }
 
+// Reuse download storage across differently sized and unaligned pool views.
+// Guard both ends and vary the data so a stale completion cannot pass.
+static void pool_readback(void) {
+  enum { extent = 1024 * 1024 + 8192 };
+  unsigned char *input = malloc(extent), *output = malloc(extent + 2);
+  REQUIRE(input && output);
+  void *a, *b;
+  CHECK(hsa_amd_memory_pool_allocate(device.pool, extent, 0, &a));
+  CHECK(hsa_amd_memory_pool_allocate(device.pool, extent, 0, &b));
+  const size_t lengths[] = {4097, 1023, 1024, 4095, extent - 7};
+  for (size_t j = 0; j < COUNT(lengths); ++j) {
+    size_t n = lengths[j];
+    for (size_t i = 0; i < n; ++i)
+      input[i] = (unsigned char)(i * 17 + j);
+    CHECK(hsa_memory_copy((char *)a + 3, input, n));
+    CHECK(hsa_memory_copy((char *)b + 7, (char *)a + 3, n));
+    output[0] = 0x3c;
+    output[n + 1] = 0xc3;
+    CHECK(hsa_memory_copy(output + 1, (char *)b + 7, n));
+    REQUIRE(output[0] == 0x3c && output[n + 1] == 0xc3);
+    REQUIRE(!memcmp(input, output + 1, n));
+  }
+  CHECK(hsa_amd_memory_pool_free(b));
+  CHECK(hsa_amd_memory_pool_free(a));
+  free(output);
+  free(input);
+}
+
 int main(int argc, char **argv) {
   bool compute = argc == 2 && !strcmp(argv[1], "compute");
   REQUIRE(argc == 1 || compute);
   start();
+  pool_readback();
   CHECK(hsa_amd_profiling_async_copy_enable(true));
   size_t size = device.granule;
+  const size_t staged_size = 4 * 1024 * 1024 + 31;
+  if (compute)
+    size = ((staged_size + size - 1) / size) * size;
   REQUIRE(size >= bytes);
   void *va;
   CHECK(hsa_amd_vmem_address_reserve(&va, 2 * size, 0, 0));
@@ -379,6 +477,11 @@ int main(int argc, char **argv) {
   REQUIRE(!describe(first).hostBaseAddress &&
           !describe(second).hostBaseAddress);
   staged(first, second, 2 * size);
+  if (compute) {
+    staged_chunks(first, staged_size);
+    reuse_compute_queue(first, second);
+    copy_edges(first, second);
+  }
   engines(first, second, compute);
   rectangular(first, compute);
   fanout(first, second, compute);

@@ -930,6 +930,9 @@ public:
   [[nodiscard]] std::optional<Mtype> query_mtype(uint64_t address) const;
   /// @brief Reuse a copied policy while its access state and mutation token are valid.
   [[nodiscard]] std::optional<Mtype> query_mtype(uint64_t address, VmMtypeCache &cache) const;
+  /// @brief Look up copied policy without taking a request lease on a miss.
+  [[nodiscard]] std::optional<Mtype> cached_mtype(uint64_t address,
+                                                  const VmMtypeCache &cache) const;
   /// Read a copied optimization hint without refreshing policy or invoking a
   /// translator. Uncertain/stale policy declines; true never grants access.
   [[nodiscard]] bool cached_private_uc_hint(uint64_t address, const VmMtypeCache &cache) const;
@@ -1052,6 +1055,7 @@ private:
 
   GpuVmAccess(AddressSpaceHandle address_space, AddressSpaceInfo info,
               std::shared_ptr<GpuVmAccessState> access_state);
+  const VmMtypeSnapshot *cached_snapshot(uint64_t address, const VmMtypeCache &cache) const;
 
   friend class GpuVmTransferBatch;
   void report_terminal_fault(uint64_t address, VmAccessKind access, VmAccessOutcome outcome) const;

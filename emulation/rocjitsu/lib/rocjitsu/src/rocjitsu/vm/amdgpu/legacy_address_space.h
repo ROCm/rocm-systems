@@ -293,6 +293,8 @@ public:
     friend class LegacyAddressSpace;
 
     explicit PageTableRequestGuard(util::DistributedSharedMutex &mutex) : lock_(mutex) {}
+    PageTableRequestGuard(util::DistributedSharedMutex &mutex, std::try_to_lock_t)
+        : lock_(mutex, std::try_to_lock) {}
 
     void bind(LegacyPageTable *page_table, util::DistributedSharedMutex *page_table_mutex,
               const uint64_t *generation, uint64_t registry_generation,
@@ -361,11 +363,16 @@ public:
   /// @brief Lock the expected request mutex and revalidate its registration.
   /// @pre Its owner must outlive the returned guard.
   PageTableRequestGuard borrow_page_table_request(uint32_t vmid,
-                                                  util::DistributedSharedMutex &expected) const {
+                                                  util::DistributedSharedMutex &expected,
+                                                  bool try_only = false) const {
     if (vmid == 0) {
       return {};
     }
-    PageTableRequestGuard guard(expected);
+    auto guard = try_only ? PageTableRequestGuard(expected, std::try_to_lock)
+                          : PageTableRequestGuard(expected);
+    if (!guard.owns_lock()) {
+      return {};
+    }
     std::shared_lock lock(vmid_mutex_);
     auto it = vmid_table_.find(vmid);
     if (it == vmid_table_.end() || it->second.request_mutex.get() != &expected) {
@@ -884,7 +891,9 @@ public:
         return false;
       }
     }
-    auto request = borrow_page_table_request(vmid, *expected);
+    // A request writer may need L2 maintenance. This optional store runs
+    // under L2 locks and must decline before any effect if it would wait.
+    auto request = borrow_page_table_request(vmid, *expected, /*try_only=*/true);
     if (!request.owns_lock()) {
       return false;
     }
@@ -950,7 +959,8 @@ public:
         dst.size() > PAGE_SIZE - (addr & PAGE_MASK)) {
       return false;
     }
-    auto request = borrow_page_table_request(vmid, *expected);
+    // As for private stores, never wait for a request writer under L2.
+    auto request = borrow_page_table_request(vmid, *expected, /*try_only=*/true);
     if (!request.owns_lock()) {
       return false;
     }
@@ -2089,6 +2099,12 @@ private:
     uintptr_t mask = UINTPTR_MAX;
     uintptr_t delta = 0;
   };
+
+  // System V shmid 0 appears as a shared mapping with inode 0.
+  static uintptr_t shared_backing_base(unsigned major, unsigned minor, uint64_t inode) {
+    return (inode * 0x9e3779b97f4a7c15ULL ^ (uint64_t{major} << 32) ^ minor)
+           << kBackingAtomicGranuleShift;
+  }
 
   // The mapping lease pins both the address and the generation of the
   // identity used to synchronize it. The range cache is per host thread.

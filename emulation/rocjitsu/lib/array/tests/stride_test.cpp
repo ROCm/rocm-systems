@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Exact stride prefixes across every runnable backend, including bounded tails.
+#include "cpu_levels.h"
 #include "rj_array/rj_array.h"
 #include <gtest/gtest.h>
 #include <random>
@@ -11,31 +12,8 @@
 #include <unistd.h>
 #endif
 
-namespace {
-// Query once; explicitly enumerate tiers rather than iterating over flag words.
-const std::vector<uint64_t> &levels() {
-  static const auto result = [] {
-    const uint64_t host = rj_cpu_init_flags() & RJ_CPU_LEVEL_MASK;
-    std::vector<uint64_t> result{RJ_CPU_BASELINE};
-#if defined(RJ_ARRAY_HAVE_X86_64_V3)
-    if (host >= RJ_CPU_X86_64_V3) {
-      result.push_back(RJ_CPU_X86_64_V3);
-    }
-#endif
-#if defined(RJ_ARRAY_HAVE_X86_64_V4)
-    if (host >= RJ_CPU_X86_64_V4) {
-      result.push_back(RJ_CPU_X86_64_V4);
-    }
-#endif
-    (void)host;
-    return result;
-  }();
-  return result;
-}
-} // namespace
-
 TEST(Stride, ProgressionsMismatchesAndOverflow) {
-  for (uint64_t cpu : levels()) {
+  for (uint64_t cpu : array_test::levels()) {
     std::minstd_rand rng;
     SCOPED_TRACE(rj_cpu_name(cpu));
     EXPECT_EQ(rj_array_strided_prefix_u64(cpu, nullptr, 0, 1), 0);
@@ -85,7 +63,7 @@ TEST(Stride, NoReadBeyondLogicalEnd) {
       mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   ASSERT_NE(mapping, MAP_FAILED);
   ASSERT_EQ(mprotect(static_cast<char *>(mapping) + page, page, PROT_NONE), 0);
-  for (uint64_t cpu : levels()) {
+  for (uint64_t cpu : array_test::levels()) {
     for (int count : {1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65}) {
       uint64_t *values = reinterpret_cast<uint64_t *>(static_cast<char *>(mapping) + page) - count;
       for (int i = 0; i < count; ++i) {
@@ -126,18 +104,23 @@ TEST(Stride, RequestedBackendsActuallyExecute) {
   for (int i = 0; i < 32; ++i) {
     values[i] = uint64_t(i) * 4;
   }
-  for (uint64_t cpu : levels()) {
+  for (uint64_t cpu : array_test::levels()) {
     calls[0] = calls[1] = calls[2] = 0;
     EXPECT_EQ(rj_array_strided_prefix_u64(cpu, values, 32, 4), 32);
-    for (int i = 0; i < 3; ++i) {
-      EXPECT_EQ(calls[i], uint64_t(i) == cpu ? 1 : 0);
+    int expected = 0;
+#if defined(RJ_ARRAY_HAVE_X86_64_V3)
+    if (cpu >= RJ_CPU_X86_64_V3) {
+      expected = 1;
     }
-  }
-  if ((rj_cpu_init_flags() & RJ_CPU_LEVEL_MASK) >= RJ_CPU_X86_64_ZEN4) {
-    calls[0] = calls[1] = calls[2] = 0;
-    EXPECT_EQ(rj_array_strided_prefix_u64(RJ_CPU_X86_64_ZEN4, values, 32, 4), 32);
-    // There is deliberately one AVX-512 implementation, reused by higher tiers.
-    EXPECT_EQ(calls[levels().back()], 1);
+#endif
+#if defined(RJ_ARRAY_HAVE_X86_64_V4)
+    if (cpu >= RJ_CPU_X86_64_V4) {
+      expected = 2;
+    }
+#endif
+    for (int i = 0; i < 3; ++i) {
+      EXPECT_EQ(calls[i], i == expected);
+    }
   }
 }
 #endif

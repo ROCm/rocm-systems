@@ -119,7 +119,7 @@ def gen_mfma(ctx: ExecuteContext) -> str:
             )
 
         flags = 'cu.arithmetic_flags()'
-        if arch_name == 'cdna4':
+        if arch_name in ('cdna3', 'cdna4'):
             flags += ' | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0)'
 
         if (
@@ -127,8 +127,6 @@ def gen_mfma(ctx: ExecuteContext) -> str:
             and result_type == 'F32'
             and input_type in ('F16', 'BF16', *_F8_FIXED)
         ):
-            if arch_name == 'cdna3':
-                flags += ' | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0)'
             bits = 16 if input_type in ('F16', 'BF16') else 8
             suffix = '_gfx950' if arch_name == 'cdna4' and M * K * bits == 8192 else ''
             entry = f'rj_arith_{name.lower()}_w64{suffix}'
@@ -390,18 +388,9 @@ def gen_mfma(ctx: ExecuteContext) -> str:
         else:
             controls = 'inst_.blgp'
         outputs = M * N * B // 32
-        L.append(
-            '  const bool compatibility = (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK)'
-        )
-        L.append('      == RJ_ARITH_SEMANTICS_COMPATIBILITY;')
-        L.append('  // Preserve legacy FP32 widening only in Compatibility.')
         L.append('  std::optional<uint64_t> inline_c;')
         L.append(f'  if (!{s2}.decoded_vgpr()) {{')
-        L.append('    inline_c = compatibility')
-        L.append(
-            '        ? std::bit_cast<uint64_t>(double(std::bit_cast<float>(const_acc)))'
-        )
-        L.append(f'        : amdgpu::RegisterAccess(wf).read_scalar64({s2});')
+        L.append(f'    inline_c = amdgpu::RegisterAccess(wf).read_scalar64({s2});')
         L.append('  }')
         L.append(
             f'  amdgpu::arith::exec_dense_fp_matrix<2, {outputs}, 64, {outputs}, false, true>('
@@ -472,8 +461,9 @@ def gen_mfma(ctx: ExecuteContext) -> str:
         flags = 'cu.arithmetic_flags()'
         # MI300 §7.1 Table 28 and CDNA4 §7.1.2 specify I32 saturation. The model
         # follows those control tables over the statements in MI300 §7.3 and
-        # CDNA4 §7.4 that integer operations ignore MODE.
-        if is_dense_i8_mfma and not older_i8_mfma:
+        # CDNA4 §7.4 that integer operations ignore MODE. MI210 also saturates;
+        # gfx908 has no capture and keeps wrapping.
+        if is_dense_i8_mfma and arch != 'cdna1':
             flags += ' | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0)'
         L.append(f'      wf, {api}, {flags}, controls,')
         L.append(f'      dst, {src0_base_expr}, {src1_base_expr}, s2,')
@@ -659,10 +649,7 @@ def gen_mfma(ctx: ExecuteContext) -> str:
         factors = 2 if is_split_f32 else K // 8 if is_split_f8 else 8
         if result_type in ('F16', 'BF16'):
             bf16 = 'true' if result_type == 'BF16' else 'false'
-            L.append('  if (!src2_off &&')
-            L.append(
-                '      (cu.arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {'
-            )
+            L.append('  if (!src2_off) {')
             L.append(
                 f'    const_acc = amdgpu::dot_packed16::inline_word<{bf16}>(const_acc, inst_.src2);'
             )

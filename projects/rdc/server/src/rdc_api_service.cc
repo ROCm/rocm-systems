@@ -67,8 +67,8 @@ uint32_t clamp_count(uint64_t count, const T (&)[N], const char* rpc) {
   return static_cast<uint32_t>(count);
 }
 
-// The status of a request whose job ID does not fit the C API (char[64]) or
-// has control characters, which rdcd's log would carry; else RDC_ST_OK.
+// The status of a request whose job ID does not fit the C API (char[64]) or is
+// not clean text (rdc_valid_job_id()); else RDC_ST_OK.
 rdc_status_t check_job_id(const std::string& job_id) {
   return rdc_valid_job_id(job_id.data(), job_id.size()) ? RDC_ST_OK : RDC_ST_BAD_PARAMETER;
 }
@@ -231,14 +231,21 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
     return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
   }
 
+  // A client can send any number. Casting one outside rdc_group_type_t to it is undefined.
+  const int type = request->type();
+  if (type != RDC_GROUP_DEFAULT && type != RDC_GROUP_EMPTY) {
+    reply->set_status(RDC_ST_BAD_PARAMETER);
+    return ::grpc::Status::OK;
+  }
   const std::string& group_name = request->group_name();
   if (!rdc_valid_name(group_name.data(), group_name.size())) {
     reply->set_status(RDC_ST_BAD_PARAMETER);
     return ::grpc::Status::OK;
   }
+
   rdc_gpu_group_t group_id = 0;
-  rdc_status_t result = rdc_group_gpu_create(
-      rdc_handle_, static_cast<rdc_group_type_t>(request->type()), group_name.c_str(), &group_id);
+  rdc_status_t result = rdc_group_gpu_create(rdc_handle_, static_cast<rdc_group_type_t>(type),
+                                             group_name.c_str(), &group_id);
   reply->set_status(result);
   if (result != RDC_ST_OK) {
     return ::grpc::Status::OK;
@@ -753,6 +760,11 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
   (void)(context);
   if (!writer || !request) {
     return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
+  }
+  if (request->level() < RDC_DIAG_LVL_SHORT || request->level() > RDC_DIAG_LVL_LONG) {
+    ::rdc::DiagnosticRunResponse reply;
+    reply.set_status(RDC_ST_BAD_PARAMETER);
+    return writer->Write(reply) ? ::grpc::Status::OK : ::grpc::Status::CANCELLED;
   }
   DiagnosticSlot slot(&diagnostic_runs_);  // released when the run returns
   if (!slot.held()) {

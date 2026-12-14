@@ -61,7 +61,6 @@ uint64_t encode(uint64_t value, int scale) {
 template <int Lanes, bool Gfx1250, typename Mask>
 int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const uint32_t *const *a,
         const uint32_t *const *b) {
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
   constexpr uint64_t controls =
       RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP;
   constexpr uint64_t fp = RJ_ARITH_FP_ROUND_MASK | RJ_ARITH_FP_IEEE_MODE |

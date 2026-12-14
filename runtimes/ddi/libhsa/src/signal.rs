@@ -619,25 +619,35 @@ impl HsaSession {
 
     /// Allocates signal for runtime use.
     fn allocate_signal(&mut self, signal: AmdSignal) -> Result<HsaSignal, Status> {
-        reserve_wait_signal_slots(1)?;
-        if let Some(address) = self.signal_state.recycled_signals.pop() {
+        if self.signal_state.recycled_signals.is_empty() {
+            self.ensure_signal_slab()?;
+        }
+        // Reserve and publish under one lock. Any slow slab allocation is
+        // complete before we exclude concurrent waiters.
+        let mut handles = WAIT_SIGNAL_HANDLES
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        handles.try_reserve(1).map_err(|_| OUT_OF_RESOURCES)?;
+        let handle = if let Some(address) = self.signal_state.recycled_signals.pop() {
             // SAFETY: The slot was invalidated after its final asynchronous
             // registration retired. Its slab remains mapped until shutdown.
             unsafe { (address as *mut AmdSignal).write(signal) };
-            publish_wait_signal(address);
-            return Ok(HsaSignal {
+            HsaSignal {
                 handle: address as u64,
-            });
-        }
-        self.ensure_signal_slab()?;
-        let slab = self
-            .signal_state
-            .signal_slabs
-            .last_mut()
-            .ok_or(OUT_OF_RESOURCES)?;
-        // SAFETY: The selected slab has one unused aligned slot.
-        let handle = unsafe { slab.allocate(signal) };
-        publish_wait_signal(handle.handle as usize);
+            }
+        } else {
+            let slab = self
+                .signal_state
+                .signal_slabs
+                .last_mut()
+                .ok_or(OUT_OF_RESOURCES)?;
+            // SAFETY: The selected slab has one unused aligned slot.
+            unsafe { slab.allocate(signal) }
+        };
+        handles.insert(
+            handle.handle as usize,
+            NEXT_WAIT_SIGNAL_GENERATION.fetch_add(1, Ordering::Relaxed),
+        );
         Ok(handle)
     }
 
@@ -967,7 +977,15 @@ impl SignalState {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let status = self.destroy_signal_inner(signal);
-        if status == SUCCESS && !self.owns_signal(signal) {
+        // Only an imported IPC handle can have another public reference
+        // after successful destruction. Deferred storage is already retired
+        // from public use even when an asynchronous operation retains it.
+        if status == SUCCESS
+            && self
+                .imported_ipc_signals
+                .get(&(signal.handle as usize))
+                .is_none_or(|imported| imported.references == 0)
+        {
             wait_handles.remove(&(signal.handle as usize));
         }
         status

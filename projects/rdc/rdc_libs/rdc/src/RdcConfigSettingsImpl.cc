@@ -149,9 +149,20 @@ void RdcConfigSettingsImpl::monitorSettings() {
     if (cv_.wait_for(lock, monitor_period_, [this] { return !is_running_; })) {
       break;
     }
-    for (const auto& group_pair : cached_group_settings_) {
+    for (auto next = cached_group_settings_.begin(); next != cached_group_settings_.end();) {
+      const auto group_iter = next++;
+      const auto& group_pair = *group_iter;
       rdc_group_info_t rdc_group_info;
-      if (get_group_info(group_pair.first, &rdc_group_info) != RDC_ST_OK) {
+      const rdc_status_t group_status = get_group_info(group_pair.first, &rdc_group_info);
+      if (group_status == RDC_ST_GROUP_NOT_FOUND) {
+        // The group was destroyed, and its ID is not given to another group: its
+        // settings go.
+        RDC_LOG(RDC_INFO, "RdcConfigSettingsImpl::monitorSettings(): group "
+                              << group_pair.first << " no longer exists, its settings are dropped");
+        cached_group_settings_.erase(group_iter);
+        continue;
+      }
+      if (group_status != RDC_ST_OK) {
         // Error log handled in get_group_info
         continue;
       }
@@ -351,6 +362,12 @@ rdc_status_t RdcConfigSettingsImpl::rdc_config_get(rdc_gpu_group_t group_id,
     RDC_LOG(RDC_ERROR, "rdc_config_get: group_id not found in cache: " << RDC_ST_NOT_FOUND);
     return RDC_ST_NOT_FOUND;
   }
+  // The settings of a group destroyed since were reported as set.
+  rdc_group_info_t rdc_group_info;
+  if (get_group_info(group_id, &rdc_group_info) == RDC_ST_GROUP_NOT_FOUND) {
+    cached_group_settings_.erase(group_iter);
+    return RDC_ST_GROUP_NOT_FOUND;
+  }
 
   // Iterate through cached settings for this group
   int i = 0;
@@ -382,7 +399,13 @@ rdc_status_t RdcConfigSettingsImpl::rdc_config_clear(rdc_gpu_group_t group_id) {
   }
 
   rdc_group_info_t rdc_group_info;
-  if (get_group_info(group_id, &rdc_group_info) != RDC_ST_OK) {
+  const rdc_status_t group_status = get_group_info(group_id, &rdc_group_info);
+  if (group_status == RDC_ST_GROUP_NOT_FOUND) {
+    // The group was destroyed: no GPU is known to reset, but its settings go.
+    cached_group_settings_.erase(group_iter);
+    return RDC_ST_GROUP_NOT_FOUND;
+  }
+  if (group_status != RDC_ST_OK) {
     return RDC_ST_UNKNOWN_ERROR;
   }
   // Reset each cached setting on each GPU of the group: one that fails does not keep

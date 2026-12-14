@@ -12,12 +12,12 @@ namespace hipFile {
 
 class Configuration {
 
-    // Atomic since the fastpath can be disabled from one thread while other
-    // threads read this flag. This does not prevent stale reads, but it does
-    // prevent a torn read while the flag is being written.
+    // Atomic since a backend can be enabled or disabled from one thread while
+    // other threads read its flag. This does not prevent stale reads, but it
+    // does prevent a torn read while the flag is being written.
     std::atomic<std::optional<bool>> m_fastpath_override;
-    std::optional<bool>              m_fallback_override;
-    std::optional<bool>              m_host_override;
+    std::atomic<std::optional<bool>> m_fallback_override;
+    std::atomic<std::optional<bool>> m_host_override;
 
 public:
     virtual ~Configuration() = default;

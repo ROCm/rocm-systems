@@ -54,6 +54,8 @@ extern int g_rcclUpdateRemoteFlushAlgoProtoChannels;
 // rcclScaleCollLl128BuffSize fake: counts calls and multiplies buffSizes[NCCL_PROTO_LL128] by the factor.
 extern int g_rcclScaleCollLl128BuffSizeCalls;
 extern int g_rcclScaleCollLl128BuffSizeFactor;
+// Size the rcclSetP2pNetChunkSize fake reports (default 1 << 17); RCCL_VALUE_INVALID defers to NCCL_P2P_NET_CHUNKSIZE.
+extern int g_rcclSetP2pNetChunkSizeValue;
 extern int g_rcclUpdateCollectiveChannelsCalls;
 extern int g_rcclSetPipeliningCalls;
 extern int g_rcclUpdateThreadThresholdCalls;
@@ -119,7 +121,7 @@ extern int64_t g_rcclParamHierarchicalReduceScatter;
 extern int64_t g_rcclParamCeAllReduce;
 extern int64_t g_rcclParamCeReduceScatter;
 extern int64_t g_rcclParamCeArStagingBytes;
-// rcclCeArNonRegCap, which ncclCeInit and taskAppend call. Fails loud until a test installs it.
+// rcclCeArNonRegCap, which taskAppend calls. Fails loud until a test installs it.
 extern std::function<size_t(const struct ncclComm*)> g_rcclCeArNonRegCap;
 
 // checkHsaEnvSetting's HSA_* scratch validation (rccl_wrap.cc). g_lastHsaScratchEnv records the
@@ -171,6 +173,7 @@ extern std::function<size_t(const struct ncclComm*, ncclFunc_t)> g_rcclDdaLLThre
 extern std::function<size_t(const struct ncclComm*, ncclFunc_t)> g_rcclDdaLL128Threshold;  // 0
 extern std::function<size_t(const struct ncclComm*, ncclFunc_t)> g_rcclDdaVmmThreshold;  // kDdaVmmBaseDefault, UNDRIVEN
 extern std::function<size_t(const struct ncclComm*)> g_rcclDdaScratchPayloadCap;
+extern std::function<bool(const struct ncclComm*)> g_rcclDdaIpcLLWanted;
 
 void ResetRcclWrapFakes();
 

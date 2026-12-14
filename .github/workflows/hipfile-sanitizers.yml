@@ -1,4 +1,4 @@
-name: hipfile-sanitizers
+name: "hipFile sanitizers"
 run-name: Run sanitizer-instrumented unit tests on hipFile
 
 env:

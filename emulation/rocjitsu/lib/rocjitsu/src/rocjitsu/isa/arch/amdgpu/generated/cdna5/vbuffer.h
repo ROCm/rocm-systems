@@ -11,9 +11,32 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/encodings.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/operand.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/register_modifiers.h"
+#include <utility>
 
 namespace rocjitsu {
 namespace cdna5 {
+
+enum class InstructionExecutionId : size_t;
+
+class VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands : public Vbuffer {
+protected:
+  VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands(std::in_place_index_t<0>,
+                                                     std::string_view mnemonic,
+                                                     const MachineInst *inst,
+                                                     InstructionExecutionId id);
+  VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands(std::in_place_index_t<1>,
+                                                     std::string_view mnemonic,
+                                                     const MachineInst *inst,
+                                                     InstructionExecutionId id);
+
+public:
+  Operand vdata;
+  Operand vaddr;
+  Operand rsrc;
+  Operand soffset;
+  Operand gpumem;
+  Operand gpumem_in;
+};
 
 class BufferLoadU8Vbuffer : public Vbuffer {
 public:
@@ -323,19 +346,13 @@ public:
   Operand gpumem;
 };
 
-class BufferAtomicSwapB32Vbuffer : public Vbuffer {
+class BufferAtomicSwapB32Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicSwapB32Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
 class BufferAtomicCmpswapB32Vbuffer : public Vbuffer {
@@ -354,199 +371,121 @@ public:
   Operand gpumem_in;
 };
 
-class BufferAtomicAddU32Vbuffer : public Vbuffer {
+class BufferAtomicAddU32Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicAddU32Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicSubU32Vbuffer : public Vbuffer {
+class BufferAtomicSubU32Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicSubU32Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicSubClampU32Vbuffer : public Vbuffer {
+class BufferAtomicSubClampU32Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicSubClampU32Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicMinI32Vbuffer : public Vbuffer {
+class BufferAtomicMinI32Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicMinI32Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicMinU32Vbuffer : public Vbuffer {
+class BufferAtomicMinU32Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicMinU32Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicMaxI32Vbuffer : public Vbuffer {
+class BufferAtomicMaxI32Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicMaxI32Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicMaxU32Vbuffer : public Vbuffer {
+class BufferAtomicMaxU32Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicMaxU32Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicAndB32Vbuffer : public Vbuffer {
+class BufferAtomicAndB32Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicAndB32Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicOrB32Vbuffer : public Vbuffer {
+class BufferAtomicOrB32Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicOrB32Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicXorB32Vbuffer : public Vbuffer {
+class BufferAtomicXorB32Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicXorB32Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicIncU32Vbuffer : public Vbuffer {
+class BufferAtomicIncU32Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicIncU32Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicDecU32Vbuffer : public Vbuffer {
+class BufferAtomicDecU32Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicDecU32Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicSwapB64Vbuffer : public Vbuffer {
+class BufferAtomicSwapB64Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicSwapB64Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
 class BufferAtomicCmpswapB64Vbuffer : public Vbuffer {
@@ -565,304 +504,184 @@ public:
   Operand gpumem_in;
 };
 
-class BufferAtomicAddU64Vbuffer : public Vbuffer {
+class BufferAtomicAddU64Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicAddU64Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicSubU64Vbuffer : public Vbuffer {
+class BufferAtomicSubU64Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicSubU64Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicMinI64Vbuffer : public Vbuffer {
+class BufferAtomicMinI64Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicMinI64Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicMinU64Vbuffer : public Vbuffer {
+class BufferAtomicMinU64Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicMinU64Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicMaxI64Vbuffer : public Vbuffer {
+class BufferAtomicMaxI64Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicMaxI64Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicMaxU64Vbuffer : public Vbuffer {
+class BufferAtomicMaxU64Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicMaxU64Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicAndB64Vbuffer : public Vbuffer {
+class BufferAtomicAndB64Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicAndB64Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicOrB64Vbuffer : public Vbuffer {
+class BufferAtomicOrB64Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicOrB64Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicXorB64Vbuffer : public Vbuffer {
+class BufferAtomicXorB64Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicXorB64Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicIncU64Vbuffer : public Vbuffer {
+class BufferAtomicIncU64Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicIncU64Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicDecU64Vbuffer : public Vbuffer {
+class BufferAtomicDecU64Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicDecU64Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicCondSubU32Vbuffer : public Vbuffer {
+class BufferAtomicCondSubU32Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicCondSubU32Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicMinNumF32Vbuffer : public Vbuffer {
+class BufferAtomicMinNumF32Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicMinNumF32Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicMaxNumF32Vbuffer : public Vbuffer {
+class BufferAtomicMaxNumF32Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicMaxNumF32Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicAddF64Vbuffer : public Vbuffer {
+class BufferAtomicAddF64Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicAddF64Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicAddF32Vbuffer : public Vbuffer {
+class BufferAtomicAddF32Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicAddF32Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicPkAddF16Vbuffer : public Vbuffer {
+class BufferAtomicPkAddF16Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicPkAddF16Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicPkAddBf16Vbuffer : public Vbuffer {
+class BufferAtomicPkAddBf16Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicPkAddBf16Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicMinNumF64Vbuffer : public Vbuffer {
+class BufferAtomicMinNumF64Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicMinNumF64Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class BufferAtomicMaxNumF64Vbuffer : public Vbuffer {
+class BufferAtomicMaxNumF64Vbuffer : public VbufferVdataVaddrRsrcSoffsetGpumemGpumemInOperands {
 public:
   BufferAtomicMaxNumF64Vbuffer(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     amdgpu::buffer_register_modifiers<true>(*this, modifiers);
   }
-  Operand vdata;
-  Operand vaddr;
-  Operand rsrc;
-  Operand soffset;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
 } // namespace cdna5

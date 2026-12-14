@@ -1290,9 +1290,11 @@ DecodeResult decodeImageSampleBMimg(const MachineInst *opcode,
 }
 } // namespace detail
 
-ImageSampleBClMimg::ImageSampleBClMimg(const MachineInst *inst)
-    : Mimg("image_sample_b_cl", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::ImageSampleBClMimg)),
+MimgVdataVaddrSrsrcSsampOperands::MimgVdataVaddrSrsrcSsampOperands(std::in_place_index_t<0>,
+                                                                   std::string_view mnemonic,
+                                                                   const MachineInst *inst,
+                                                                   InstructionExecutionId id)
+    : Mimg(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(160, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vaddr),
@@ -1305,6 +1307,11 @@ ImageSampleBClMimg::ImageSampleBClMimg(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   flags_ |= MEMORY_WAIT_PRODUCER;
+}
+
+ImageSampleBClMimg::ImageSampleBClMimg(const MachineInst *inst)
+    : MimgVdataVaddrSrsrcSsampOperands(std::in_place_index<0>, "image_sample_b_cl", inst,
+                                       InstructionExecutionId::ImageSampleBClMimg) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_B_CL);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
 }
@@ -1419,20 +1426,8 @@ DecodeResult decodeImageSampleCMimg(const MachineInst *opcode,
 } // namespace detail
 
 ImageSampleCClMimg::ImageSampleCClMimg(const MachineInst *inst)
-    : Mimg("image_sample_c_cl", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::ImageSampleCClMimg)),
-      vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(160, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(256, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      ssamp(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->ssamp * 4)) {
-  dst_operands_[0] = &vdata;
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &srsrc;
-  src_operands_[2] = &ssamp;
-  num_src_ = 3;
-  num_dst_ = 1;
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MimgVdataVaddrSrsrcSsampOperands(std::in_place_index<0>, "image_sample_c_cl", inst,
+                                       InstructionExecutionId::ImageSampleCClMimg) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_C_CL);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
 }
@@ -1512,20 +1507,8 @@ DecodeResult decodeImageSampleCDClMimg(const MachineInst *opcode,
 } // namespace detail
 
 ImageSampleCLMimg::ImageSampleCLMimg(const MachineInst *inst)
-    : Mimg("image_sample_c_l", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::ImageSampleCLMimg)),
-      vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(160, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(256, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      ssamp(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->ssamp * 4)) {
-  dst_operands_[0] = &vdata;
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &srsrc;
-  src_operands_[2] = &ssamp;
-  num_src_ = 3;
-  num_dst_ = 1;
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MimgVdataVaddrSrsrcSsampOperands(std::in_place_index<0>, "image_sample_c_l", inst,
+                                       InstructionExecutionId::ImageSampleCLMimg) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_C_L);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
 }
@@ -1543,20 +1526,8 @@ DecodeResult decodeImageSampleCLMimg(const MachineInst *opcode,
 } // namespace detail
 
 ImageSampleCBMimg::ImageSampleCBMimg(const MachineInst *inst)
-    : Mimg("image_sample_c_b", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::ImageSampleCBMimg)),
-      vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(160, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(256, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      ssamp(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->ssamp * 4)) {
-  dst_operands_[0] = &vdata;
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &srsrc;
-  src_operands_[2] = &ssamp;
-  num_src_ = 3;
-  num_dst_ = 1;
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MimgVdataVaddrSrsrcSsampOperands(std::in_place_index<0>, "image_sample_c_b", inst,
+                                       InstructionExecutionId::ImageSampleCBMimg) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_C_B);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
 }
@@ -1667,20 +1638,8 @@ DecodeResult decodeImageSampleOMimg(const MachineInst *opcode,
 } // namespace detail
 
 ImageSampleClOMimg::ImageSampleClOMimg(const MachineInst *inst)
-    : Mimg("image_sample_cl_o", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::ImageSampleClOMimg)),
-      vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(160, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(256, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      ssamp(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->ssamp * 4)) {
-  dst_operands_[0] = &vdata;
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &srsrc;
-  src_operands_[2] = &ssamp;
-  num_src_ = 3;
-  num_dst_ = 1;
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MimgVdataVaddrSrsrcSsampOperands(std::in_place_index<0>, "image_sample_cl_o", inst,
+                                       InstructionExecutionId::ImageSampleClOMimg) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_CL_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
 }
@@ -1760,20 +1719,8 @@ DecodeResult decodeImageSampleDClOMimg(const MachineInst *opcode,
 } // namespace detail
 
 ImageSampleLOMimg::ImageSampleLOMimg(const MachineInst *inst)
-    : Mimg("image_sample_l_o", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::ImageSampleLOMimg)),
-      vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(160, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(256, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      ssamp(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->ssamp * 4)) {
-  dst_operands_[0] = &vdata;
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &srsrc;
-  src_operands_[2] = &ssamp;
-  num_src_ = 3;
-  num_dst_ = 1;
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MimgVdataVaddrSrsrcSsampOperands(std::in_place_index<0>, "image_sample_l_o", inst,
+                                       InstructionExecutionId::ImageSampleLOMimg) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_L_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
 }
@@ -1791,20 +1738,8 @@ DecodeResult decodeImageSampleLOMimg(const MachineInst *opcode,
 } // namespace detail
 
 ImageSampleBOMimg::ImageSampleBOMimg(const MachineInst *inst)
-    : Mimg("image_sample_b_o", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::ImageSampleBOMimg)),
-      vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(160, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(256, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      ssamp(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->ssamp * 4)) {
-  dst_operands_[0] = &vdata;
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &srsrc;
-  src_operands_[2] = &ssamp;
-  num_src_ = 3;
-  num_dst_ = 1;
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MimgVdataVaddrSrsrcSsampOperands(std::in_place_index<0>, "image_sample_b_o", inst,
+                                       InstructionExecutionId::ImageSampleBOMimg) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_B_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
 }
@@ -1884,20 +1819,8 @@ DecodeResult decodeImageSampleLzOMimg(const MachineInst *opcode,
 } // namespace detail
 
 ImageSampleCOMimg::ImageSampleCOMimg(const MachineInst *inst)
-    : Mimg("image_sample_c_o", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::ImageSampleCOMimg)),
-      vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(160, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(256, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      ssamp(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->ssamp * 4)) {
-  dst_operands_[0] = &vdata;
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &srsrc;
-  src_operands_[2] = &ssamp;
-  num_src_ = 3;
-  num_dst_ = 1;
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MimgVdataVaddrSrsrcSsampOperands(std::in_place_index<0>, "image_sample_c_o", inst,
+                                       InstructionExecutionId::ImageSampleCOMimg) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_C_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
 }
@@ -2101,20 +2024,8 @@ DecodeResult decodeImageSampleCBClOMimg(const MachineInst *opcode,
 } // namespace detail
 
 ImageSampleCLzOMimg::ImageSampleCLzOMimg(const MachineInst *inst)
-    : Mimg("image_sample_c_lz_o", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::ImageSampleCLzOMimg)),
-      vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(160, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(256, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      ssamp(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->ssamp * 4)) {
-  dst_operands_[0] = &vdata;
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &srsrc;
-  src_operands_[2] = &ssamp;
-  num_src_ = 3;
-  num_dst_ = 1;
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MimgVdataVaddrSrsrcSsampOperands(std::in_place_index<0>, "image_sample_c_lz_o", inst,
+                                       InstructionExecutionId::ImageSampleCLzOMimg) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_C_LZ_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
 }
@@ -2286,9 +2197,11 @@ DecodeResult decodeImageGather4BMimg(const MachineInst *opcode,
 }
 } // namespace detail
 
-ImageGather4BClMimg::ImageGather4BClMimg(const MachineInst *inst)
-    : Mimg("image_gather4_b_cl", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::ImageGather4BClMimg)),
+MimgVdataVaddrSrsrcSsampOperands::MimgVdataVaddrSrsrcSsampOperands(std::in_place_index_t<1>,
+                                                                   std::string_view mnemonic,
+                                                                   const MachineInst *inst,
+                                                                   InstructionExecutionId id)
+    : Mimg(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), true, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(160, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vaddr),
@@ -2301,6 +2214,11 @@ ImageGather4BClMimg::ImageGather4BClMimg(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   flags_ |= MEMORY_WAIT_PRODUCER;
+}
+
+ImageGather4BClMimg::ImageGather4BClMimg(const MachineInst *inst)
+    : MimgVdataVaddrSrsrcSsampOperands(std::in_place_index<1>, "image_gather4_b_cl", inst,
+                                       InstructionExecutionId::ImageGather4BClMimg) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_GATHER4_B_CL);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
 }
@@ -2396,20 +2314,8 @@ DecodeResult decodeImageGather4CMimg(const MachineInst *opcode,
 } // namespace detail
 
 ImageGather4CClMimg::ImageGather4CClMimg(const MachineInst *inst)
-    : Mimg("image_gather4_c_cl", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::ImageGather4CClMimg)),
-      vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), true, true, true, true),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(160, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(256, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      ssamp(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->ssamp * 4)) {
-  dst_operands_[0] = &vdata;
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &srsrc;
-  src_operands_[2] = &ssamp;
-  num_src_ = 3;
-  num_dst_ = 1;
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MimgVdataVaddrSrsrcSsampOperands(std::in_place_index<1>, "image_gather4_c_cl", inst,
+                                       InstructionExecutionId::ImageGather4CClMimg) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_GATHER4_C_CL);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
 }
@@ -2489,20 +2395,8 @@ DecodeResult decodeImageGather8hPckMimg(const MachineInst *opcode,
 } // namespace detail
 
 ImageGather4CLMimg::ImageGather4CLMimg(const MachineInst *inst)
-    : Mimg("image_gather4_c_l", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::ImageGather4CLMimg)),
-      vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), true, true, true, true),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(160, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(256, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      ssamp(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->ssamp * 4)) {
-  dst_operands_[0] = &vdata;
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &srsrc;
-  src_operands_[2] = &ssamp;
-  num_src_ = 3;
-  num_dst_ = 1;
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MimgVdataVaddrSrsrcSsampOperands(std::in_place_index<1>, "image_gather4_c_l", inst,
+                                       InstructionExecutionId::ImageGather4CLMimg) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_GATHER4_C_L);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
 }
@@ -2520,20 +2414,8 @@ DecodeResult decodeImageGather4CLMimg(const MachineInst *opcode,
 } // namespace detail
 
 ImageGather4CBMimg::ImageGather4CBMimg(const MachineInst *inst)
-    : Mimg("image_gather4_c_b", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::ImageGather4CBMimg)),
-      vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), true, true, true, true),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(160, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(256, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      ssamp(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->ssamp * 4)) {
-  dst_operands_[0] = &vdata;
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &srsrc;
-  src_operands_[2] = &ssamp;
-  num_src_ = 3;
-  num_dst_ = 1;
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MimgVdataVaddrSrsrcSsampOperands(std::in_place_index<1>, "image_gather4_c_b", inst,
+                                       InstructionExecutionId::ImageGather4CBMimg) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_GATHER4_C_B);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
 }
@@ -2644,20 +2526,8 @@ DecodeResult decodeImageGather4OMimg(const MachineInst *opcode,
 } // namespace detail
 
 ImageGather4ClOMimg::ImageGather4ClOMimg(const MachineInst *inst)
-    : Mimg("image_gather4_cl_o", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::ImageGather4ClOMimg)),
-      vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), true, true, true, true),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(160, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(256, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      ssamp(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->ssamp * 4)) {
-  dst_operands_[0] = &vdata;
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &srsrc;
-  src_operands_[2] = &ssamp;
-  num_src_ = 3;
-  num_dst_ = 1;
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MimgVdataVaddrSrsrcSsampOperands(std::in_place_index<1>, "image_gather4_cl_o", inst,
+                                       InstructionExecutionId::ImageGather4ClOMimg) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_GATHER4_CL_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
 }
@@ -2675,20 +2545,8 @@ DecodeResult decodeImageGather4ClOMimg(const MachineInst *opcode,
 } // namespace detail
 
 ImageGather4LOMimg::ImageGather4LOMimg(const MachineInst *inst)
-    : Mimg("image_gather4_l_o", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::ImageGather4LOMimg)),
-      vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), true, true, true, true),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(160, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(256, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      ssamp(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->ssamp * 4)) {
-  dst_operands_[0] = &vdata;
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &srsrc;
-  src_operands_[2] = &ssamp;
-  num_src_ = 3;
-  num_dst_ = 1;
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MimgVdataVaddrSrsrcSsampOperands(std::in_place_index<1>, "image_gather4_l_o", inst,
+                                       InstructionExecutionId::ImageGather4LOMimg) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_GATHER4_L_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
 }
@@ -2706,20 +2564,8 @@ DecodeResult decodeImageGather4LOMimg(const MachineInst *opcode,
 } // namespace detail
 
 ImageGather4BOMimg::ImageGather4BOMimg(const MachineInst *inst)
-    : Mimg("image_gather4_b_o", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::ImageGather4BOMimg)),
-      vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), true, true, true, true),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(160, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(256, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      ssamp(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->ssamp * 4)) {
-  dst_operands_[0] = &vdata;
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &srsrc;
-  src_operands_[2] = &ssamp;
-  num_src_ = 3;
-  num_dst_ = 1;
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MimgVdataVaddrSrsrcSsampOperands(std::in_place_index<1>, "image_gather4_b_o", inst,
+                                       InstructionExecutionId::ImageGather4BOMimg) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_GATHER4_B_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
 }
@@ -2799,20 +2645,8 @@ DecodeResult decodeImageGather4LzOMimg(const MachineInst *opcode,
 } // namespace detail
 
 ImageGather4COMimg::ImageGather4COMimg(const MachineInst *inst)
-    : Mimg("image_gather4_c_o", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::ImageGather4COMimg)),
-      vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), true, true, true, true),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(160, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(256, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      ssamp(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->ssamp * 4)) {
-  dst_operands_[0] = &vdata;
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &srsrc;
-  src_operands_[2] = &ssamp;
-  num_src_ = 3;
-  num_dst_ = 1;
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MimgVdataVaddrSrsrcSsampOperands(std::in_place_index<1>, "image_gather4_c_o", inst,
+                                       InstructionExecutionId::ImageGather4COMimg) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_GATHER4_C_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
 }
@@ -2954,20 +2788,8 @@ DecodeResult decodeImageGather4CBClOMimg(const MachineInst *opcode,
 } // namespace detail
 
 ImageGather4CLzOMimg::ImageGather4CLzOMimg(const MachineInst *inst)
-    : Mimg("image_gather4_c_lz_o", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::ImageGather4CLzOMimg)),
-      vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), true, true, true, true),
-            OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(160, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(256, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      ssamp(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->ssamp * 4)) {
-  dst_operands_[0] = &vdata;
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &srsrc;
-  src_operands_[2] = &ssamp;
-  num_src_ = 3;
-  num_dst_ = 1;
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MimgVdataVaddrSrsrcSsampOperands(std::in_place_index<1>, "image_gather4_c_lz_o", inst,
+                                       InstructionExecutionId::ImageGather4CLzOMimg) {
   set_amdgpu_operation(amdgpu::Operation::IMAGE_GATHER4_C_LZ_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
 }

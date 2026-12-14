@@ -1761,6 +1761,63 @@ ComgrBinaryData::~ComgrBinaryData() {
   }
 }
 
+static amd_comgr_status_t getSymbolNameAndType(amd_comgr_symbol_t symbol, std::string* name,
+                                               amd_comgr_symbol_type_t* type) {
+  size_t nlen = 0;
+  amd_comgr_status_t status =
+      amd::Comgr::symbol_get_info(symbol, AMD_COMGR_SYMBOL_INFO_NAME_LENGTH, &nlen);
+  if (status != AMD_COMGR_STATUS_SUCCESS) {
+    return status;
+  }
+
+  name->assign(nlen + 1, '\0');
+  status = amd::Comgr::symbol_get_info(symbol, AMD_COMGR_SYMBOL_INFO_NAME, name->data());
+  if (status != AMD_COMGR_STATUS_SUCCESS) {
+    return status;
+  }
+  name->resize(nlen);
+
+  return amd::Comgr::symbol_get_info(symbol, AMD_COMGR_SYMBOL_INFO_TYPE, type);
+}
+
+static amd_comgr_status_t getSymbolFromModule(amd_comgr_symbol_t symbol, void* userData) {
+  SymbolInfo* sym_info = reinterpret_cast<SymbolInfo*>(userData);
+  if (!sym_info) {
+    return AMD_COMGR_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+
+  std::string name;
+  amd_comgr_symbol_type_t type;
+  amd_comgr_status_t status = getSymbolNameAndType(symbol, &name, &type);
+  if (status == AMD_COMGR_STATUS_SUCCESS && !name.empty() && type == sym_info->sym_type) {
+    sym_info->var_names->push_back(std::move(name));
+  }
+  return status;
+}
+
+static amd_comgr_status_t cacheSymbolFromModule(amd_comgr_symbol_t symbol, void* userData) {
+  auto* symbols =
+      reinterpret_cast<std::vector<std::pair<amd_comgr_symbol_type_t, std::string>>*>(userData);
+  if (!symbols) {
+    return AMD_COMGR_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+
+  std::string name;
+  amd_comgr_symbol_type_t type;
+  amd_comgr_status_t status = getSymbolNameAndType(symbol, &name, &type);
+  if (status == AMD_COMGR_STATUS_SUCCESS && !name.empty() &&
+      (type == AMD_COMGR_SYMBOL_TYPE_OBJECT || type == AMD_COMGR_SYMBOL_TYPE_FUNC)) {
+    symbols->emplace_back(type, std::move(name));
+  }
+  return status;
+}
+
+void Program::releaseCodeObjSymbolCache() {
+  codeObjSymbolCache_ = CodeObjSymbolCache::kOff;
+  codeObjSymbols_.clear();
+  codeObjSymbols_.shrink_to_fit();
+}
+
 bool Program::createKernelMetadataMap(void* binary, size_t binSize) {
   ComgrBinaryData binaryData;
   if (!binaryData.create(AMD_COMGR_DATA_KIND_EXECUTABLE, binary, binSize)) {
@@ -1795,6 +1852,18 @@ bool Program::createKernelMetadataMap(void* binary, size_t binSize) {
       buildLog_ += "Error: The program ISA " + std::string(binaryIsaName.data());
       buildLog_ += " is not compatible with the device ISA " + device().isa().isaName() + "\n";
       return false;
+    }
+  }
+
+  // Only DynCO loads read symbol names, so collect them only when the cache is enabled
+  if (codeObjSymbolCache_ != CodeObjSymbolCache::kOff) {
+    codeObjSymbols_.clear();
+    if (amd::Comgr::iterate_symbols(binaryData.data(), cacheSymbolFromModule, &codeObjSymbols_) ==
+        AMD_COMGR_STATUS_SUCCESS) {
+      codeObjSymbolCache_ = CodeObjSymbolCache::kFilled;
+    } else {
+      codeObjSymbols_.clear();
+      codeObjSymbolCache_ = CodeObjSymbolCache::kRequested;
     }
   }
 
@@ -1990,48 +2059,18 @@ bool Program::FindGlobalVarSize(void* binary, size_t binSize) {
   return true;
 }
 
-amd_comgr_status_t getSymbolFromModule(amd_comgr_symbol_t symbol, void* userData) {
-  size_t nlen = 0;
-  amd_comgr_status_t status;
-  amd_comgr_symbol_type_t type;
-
-  /* Unpack the user data */
-  SymbolInfo* sym_info = reinterpret_cast<SymbolInfo*>(userData);
-
-  if (!sym_info) {
-    return AMD_COMGR_STATUS_ERROR_INVALID_ARGUMENT;
-  }
-
-  /* Retrieve the symbol info */
-  status = amd::Comgr::symbol_get_info(symbol, AMD_COMGR_SYMBOL_INFO_NAME_LENGTH, &nlen);
-  if (status != AMD_COMGR_STATUS_SUCCESS) {
-    return status;
-  }
-
-  /* Retrieve the symbol name */
-  char* name = new char[nlen + 1];
-  status = amd::Comgr::symbol_get_info(symbol, AMD_COMGR_SYMBOL_INFO_NAME, name);
-  if (status != AMD_COMGR_STATUS_SUCCESS) {
-    return status;
-  }
-
-  /* Retrieve the symbol type*/
-  status = amd::Comgr::symbol_get_info(symbol, AMD_COMGR_SYMBOL_INFO_TYPE, &type);
-  if (status != AMD_COMGR_STATUS_SUCCESS) {
-    return status;
-  }
-
-  /* If symbol type is object(Variable) add it to vector */
-  if ((std::strcmp(name, "") != 0) && (type == sym_info->sym_type)) {
-    sym_info->var_names->push_back(std::string(name));
-  }
-
-  delete[] name;
-  return status;
-}
-
 bool Program::getSymbolsFromCodeObj(std::vector<std::string>* var_names,
                                     amd_comgr_symbol_type_t sym_type) const {
+  if (codeObjSymbolCache_ == CodeObjSymbolCache::kFilled &&
+      (sym_type == AMD_COMGR_SYMBOL_TYPE_OBJECT || sym_type == AMD_COMGR_SYMBOL_TYPE_FUNC)) {
+    for (const auto& [type, name] : codeObjSymbols_) {
+      if (type == sym_type) {
+        var_names->push_back(name);
+      }
+    }
+    return true;
+  }
+
   amd_comgr_status_t status = AMD_COMGR_STATUS_SUCCESS;
   amd_comgr_data_t dataObject;
   SymbolInfo sym_info;
@@ -2051,6 +2090,7 @@ bool Program::getSymbolsFromCodeObj(std::vector<std::string>* var_names,
                                   reinterpret_cast<const char*>(clBinary_->data().first));
     if (status != AMD_COMGR_STATUS_SUCCESS) {
       buildLog_ += "COMGR:  Cannot set comgr data \n";
+      amd::Comgr::release_data(dataObject);
       ret_val = false;
       break;
     }
@@ -2061,12 +2101,12 @@ bool Program::getSymbolsFromCodeObj(std::vector<std::string>* var_names,
 
     /* Iterate through list of symbols */
     status = amd::Comgr::iterate_symbols(dataObject, getSymbolFromModule, &sym_info);
+    amd::Comgr::release_data(dataObject);
     if (status != AMD_COMGR_STATUS_SUCCESS) {
       buildLog_ += "COMGR:  Cannot iterate comgr symbols \n";
       ret_val = false;
       break;
     }
-    amd::Comgr::release_data(dataObject);
   } while (0);
 
   return ret_val;

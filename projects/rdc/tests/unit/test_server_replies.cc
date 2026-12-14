@@ -59,6 +59,7 @@ Fill g_fill = Fill::kNothing;
 int g_calls = 0;                // calls that reached the fake library
 std::string g_job_id;           // the job ID of the last job call
 std::string g_name;             // the name of the last group or field group created
+int g_group_type = -1;          // the type of the last GPU group created
 std::string g_field_str;        // the string value of a field, when set
 bool g_negative_links = false;  // the link status has a negative GPU count
 
@@ -174,8 +175,9 @@ rdc_status_t rdc_device_get_component_version(rdc_handle_t, rdc_component_t,
                                               rdc_component_version_t* version) {
   return fill(version);
 }
-rdc_status_t rdc_group_gpu_create(rdc_handle_t, rdc_group_type_t, const char* group_name,
+rdc_status_t rdc_group_gpu_create(rdc_handle_t, rdc_group_type_t type, const char* group_name,
                                   rdc_gpu_group_t* group_id) {
+  g_group_type = type;
   g_name = group_name;
   *group_id = 1;
   ++g_calls;
@@ -618,12 +620,18 @@ TEST(ServerReplies, LinksOfANegativeGpuCountAreNone) {
   g_negative_links = false;
 }
 
-// Job IDs the C API takes (char job_id[64]) and names that fit RDC's buffers, without
+// Job IDs the C API takes (char job_id[64]) and names that fit RDC's buffers, valid UTF-8 without
 // control characters, reach the library; others fail with RDC_ST_BAD_PARAMETER before it.
 TEST(ServerReplies, JobCallsTakeOnlyJobIdsThatFitTheCApi) {
   const std::string longest(63, 'j');
-  const std::string rejected[] = {std::string(64, 'j'), "a\nb", "tab\there",
-                                  std::string("nul\0in", 6), "del\x7f"};
+  const std::string rejected[] = {std::string(64, 'j'),
+                                  "a\nb",
+                                  "tab\there",
+                                  std::string("nul\0in", 6),
+                                  "del\x7f",
+                                  "calf\xe9_job",
+                                  "csi\xc2\x9b"
+                                  "31m"};
   auto run = [&](auto handler, auto request, auto reply) {
     for (const std::string& job_id : rejected) {
       in_child([&] {
@@ -658,8 +666,14 @@ TEST(ServerReplies, JobCallsTakeOnlyJobIdsThatFitTheCApi) {
 
 TEST(ServerReplies, GroupsTakeOnlyNamesThatFitRdcsBuffers) {
   const std::string longest(RDC_MAX_STR_LENGTH - 1, 'g');
-  const std::string rejected[] = {std::string(RDC_MAX_STR_LENGTH, 'g'), std::string("nul\0in", 6),
-                                  "a\nb", "esc\x1b[31m", "del\x7f"};
+  const std::string rejected[] = {std::string(RDC_MAX_STR_LENGTH, 'g'),
+                                  std::string("nul\0in", 6),
+                                  "a\nb",
+                                  "esc\x1b[31m",
+                                  "del\x7f",
+                                  "calf\xe9",
+                                  "csi\xc2\x9b"
+                                  "31m"};
   for (const std::string& name : rejected) {
     in_child([&] {
       RdcAPIServiceImpl service;
@@ -697,6 +711,34 @@ TEST(ServerReplies, GroupsTakeOnlyNamesThatFitRdcsBuffers) {
       EXPECT_EQ(field_reply.status(), RDC_ST_OK);
       EXPECT_EQ(g_name, name);
     });
+  }
+}
+
+// A raw gRPC client can send any group type: one that rdc_group_type_t does not have (casting
+// it to rdc_group_type_t is undefined) fails with RDC_ST_BAD_PARAMETER before the library.
+TEST(ServerReplies, GpuGroupsTakeOnlyTheGroupTypesOfTheCApi) {
+  auto create = [](int type, rdc_status_t expected) {
+    in_child([&] {
+      RdcAPIServiceImpl service;
+      ::grpc::ServerContext context;
+      ::rdc::CreateGpuGroupRequest request;
+      ::rdc::CreateGpuGroupResponse reply;
+      request.set_type(static_cast<::rdc::CreateGpuGroupRequest_GpuGroupType>(type));
+      request.set_group_name("group");
+      ASSERT_TRUE(service.CreateGpuGroup(&context, &request, &reply).ok());
+      EXPECT_EQ(reply.status(), expected) << "for group type " << type;
+      if (expected == RDC_ST_OK) {
+        EXPECT_EQ(g_group_type, type);
+      } else {
+        EXPECT_EQ(g_calls, 0) << "the library got group type " << type;
+      }
+    });
+  };
+  for (const int type : {2, 1000, -1}) {
+    create(type, RDC_ST_BAD_PARAMETER);
+  }
+  for (const int type : {RDC_GROUP_DEFAULT, RDC_GROUP_EMPTY}) {
+    create(type, RDC_ST_OK);
   }
 }
 
@@ -751,6 +793,7 @@ TEST(ServerReplies, DiagnosticResultsStayWithinTheirArrays) {
       ::grpc::ClientContext context;
       set_deadline(&context);
       ::rdc::DiagnosticRunRequest request;
+      request.set_level(RDC_DIAG_LVL_SHORT);
       auto reader = server.stub().DiagnosticRun(&context, request);
       ::rdc::DiagnosticRunResponse reply;
       ASSERT_TRUE(reader->Read(&reply));

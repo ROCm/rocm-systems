@@ -40,7 +40,7 @@ pub(crate) fn boundary_with_rejection(
     }
     #[cfg(not(test))]
     {
-        let Some(token) = process_admission().enter() else {
+        let Some(token) = process_admission().enter_static() else {
             return plain_boundary(|| {
                 on_closed();
                 NOT_INITIALIZED

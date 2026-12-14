@@ -7,29 +7,99 @@
 #include "common/integer.h"
 #include "common/semantics.h"
 #include "rj_arith/rj_arith.h"
-#define RJ_ARITH_IMPL_NAMESPACE interp_test
-#include "graphics/rounding.h"
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cfenv>
 #if defined(__x86_64__)
-#include <immintrin.h>
+#include <xmmintrin.h>
 #endif
 #include <gtest/gtest.h>
 #include <random>
+#include <span>
 
 namespace {
 using namespace rocjitsu::arith;
+
+template <auto Fn, typename Mask>
+int gfx1030_with_status(uint64_t flags, Mask mask, uint64_t mode, uint32_t *const *d,
+                        const uint32_t *const *a, const uint32_t *const *b,
+                        const uint32_t *const *c) {
+  uint32_t status = 0;
+  return Fn(flags, mask, mode, d, a, b, c, &status);
+}
+
+// RX 6800 XT, archived row 357. P2 underflows while its rounded result
+// remains subnormal. D aliases the slope in the highest active lane.
+TEST(Gfx10Interpolation, Gfx1030FusedUnderflowStatus) {
+  for (uint64_t cpu : test::supported_cpu_levels()) {
+    const uint64_t policy = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    uint32_t slope[64]{}, coord[64]{}, origin[64]{};
+    uint32_t *d = slope;
+    const uint32_t *a = slope, *b = coord, *c = origin;
+    slope[0] = 0x7f80002a;
+    slope[63] = 0x00800001;
+    coord[63] = 0x3f000000;
+    // A non-INVALID sticky seed keeps an INVALID leak from inactive lane 0 visible.
+    uint32_t status = RJ_ARITH_EXCEPTION_INT_DIV0;
+    const uint64_t flags = cpu | policy | RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP_IEEE_MODE;
+    ASSERT_EQ(rj_arith_v_interp_p2_f32_w64_gfx1030(flags, 1ULL << 63, 0, &d, &a, &b, &c, &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(slope[63], 0x00400000u);
+    EXPECT_EQ(slope[0], 0x7f80002au);
+    EXPECT_EQ(status, 0x70u);
+    slope[63] = 0x00800001;
+    const int rc =
+        rj_arith_v_interp_p2_f32_w64_gfx1030(flags, 1ULL << 63, 0, &d, &a, &b, &c, nullptr);
+    EXPECT_EQ(rc, RJ_ARITH_ERROR_INVALID_FLAGS);
+    EXPECT_EQ(slope[63], 0x00800001u);
+  }
+}
+
+// An early ordinary lane raises INEXACT. The top lane must still contribute
+// its independent cause after a dense batch of ordinary lanes.
+TEST(Gfx10Interpolation, DenseFusedStatusIncludesExceptionalTail) {
+  for (auto cpu : test::supported_cpu_levels()) {
+    for (uint32_t input : {0x7f800001u, 0x00800001u, 0x7f7fffffu}) {
+      uint32_t slope[64], coord[64], origin[64];
+      for (unsigned lane = 0; lane < 64; ++lane) {
+        slope[lane] = 0x3f800001u;
+        coord[lane] = 0x3f800001u;
+        origin[lane] = 0x3f800000u;
+      }
+      slope[63] = input;
+      coord[63] = input == 0x00800001u ? 0x3f000000u : 0x40000000u;
+      origin[63] = 0;
+      const uint32_t cause = input == 0x00800001u   ? RJ_ARITH_EXCEPTION_UNDERFLOW
+                             : input == 0x7f7fffffu ? RJ_ARITH_EXCEPTION_OVERFLOW
+                                                    : RJ_ARITH_EXCEPTION_INVALID;
+      const uint32_t *a = slope, *b = coord, *c = origin;
+      uint32_t *d = slope, status = 0x80;
+      ASSERT_EQ(rj_arith_v_interp_p2_f32_w64_gfx1030(
+                    cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                        RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP_IEEE_MODE,
+                    UINT64_MAX, 0, &d, &a, &b, &c, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x80u | RJ_ARITH_EXCEPTION_INEXACT | cause);
+      EXPECT_EQ(slope[0], 0x40000001u);
+    }
+  }
+}
+
 // Wave64 uses both halves of EXEC and retains the shared half-source selector.
 TEST(Gfx10Interpolation, Wave64) {
   using Call = int (*)(uint64_t, uint64_t, uint64_t, uint32_t *const *, const uint32_t *const *,
                        const uint32_t *const *, const uint32_t *const *);
-  const Call calls[] = {rj_arith_v_interp_mov_f32_w64_gfx10,  rj_arith_v_interp_p1_f32_w64_gfx10,
-                        rj_arith_v_interp_p2_f32_w64_gfx10,   rj_arith_v_interp_p1ll_f16_w64_gfx10,
-                        rj_arith_v_interp_p1lv_f16_w64_gfx10, rj_arith_v_interp_p2_f16_w64_gfx10,
-                        rj_arith_v_interp_p1_f32_w64_gfx1010, rj_arith_v_interp_p2_f32_w64_gfx1010,
-                        rj_arith_v_interp_p1_f32_w64_gfx1030, rj_arith_v_interp_p2_f32_w64_gfx1030};
+  const Call calls[] = {rj_arith_v_interp_mov_f32_w64_gfx10,
+                        rj_arith_v_interp_p1_f32_w64_gfx10,
+                        rj_arith_v_interp_p2_f32_w64_gfx10,
+                        rj_arith_v_interp_p1ll_f16_w64_gfx10,
+                        rj_arith_v_interp_p1lv_f16_w64_gfx10,
+                        rj_arith_v_interp_p2_f16_w64_gfx10,
+                        rj_arith_v_interp_p1_f32_w64_gfx1010,
+                        rj_arith_v_interp_p2_f32_w64_gfx1010,
+                        gfx1030_with_status<rj_arith_v_interp_p1_f32_w64_gfx1030, uint64_t>,
+                        gfx1030_with_status<rj_arith_v_interp_p2_f32_w64_gfx1030, uint64_t>};
   for (int op = 0; op < 10; ++op) {
     const bool is_half = op >= 3 && op <= 5;
     const bool is_p1_half = op == 3 || op == 4;
@@ -47,9 +117,9 @@ TEST(Gfx10Interpolation, Wave64) {
         const uint64_t mode = (is_half ? RJ_ARITH_ALU_HIGH_A : 0) |
                               (is_p2_half ? RJ_ARITH_ALU_HIGH_D : 0) |
                               (negative ? RJ_ARITH_ALU_NEG_B : 0);
-        ASSERT_EQ(
-            calls[op](cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, exec_mask, mode, &d, &ap, &bp, &cp),
-            RJ_ARITH_SUCCESS);
+        ASSERT_EQ(calls[op](cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, exec_mask, mode, &d,
+                            &ap, &bp, &cp),
+                  RJ_ARITH_SUCCESS);
         uint32_t expected = op == 0      ? 0x3f800000
                             : is_p1_half ? (negative ? 0xbf800000 : 0x40400000)
                                          : (negative ? 0x3f800000 : 0x40a00000);
@@ -88,103 +158,117 @@ TEST(Gfx10Interpolation, HalfNonfinitePolicy) {
   }
 }
 
-TEST(Gfx10InterpolationModel, RoundingAndSignedZero) {
-  for (uint32_t mode = 0; mode < 4; ++mode) {
-    const uint32_t expected = mode == 1 ? 0x3f800001u : 0x3f800000u;
-    EXPECT_EQ(
-        std::bit_cast<uint32_t>(graphics_rounding::fma_f32(1.0f, 1.0f, 0x1p-24f, mode, 3, false)),
-        expected);
-    EXPECT_EQ(
-        std::bit_cast<uint32_t>(graphics_rounding::fma_f32(1.0f, 1.0f, -1.0f, mode, 3, false)),
-        mode == 2 ? 0x80000000u : 0u);
-    EXPECT_EQ(
-        std::bit_cast<uint32_t>(graphics_rounding::fma_f32(-0.0f, 1.0f, -0.0f, mode, 3, false)),
-        0x80000000u);
-  }
-}
+// P2 computes slope * coordinate + addend. The expected VGPR words are in
+// guest rounding order: nearest-even, up, down, toward zero.
+struct P2Case {
+  uint32_t slope, coordinate, addend;
+  uint32_t expected[4];
+};
 
-TEST(Gfx10InterpolationModel, MixedF16FmaExactZeroSigns) {
-  struct Case {
-    uint32_t a, b, c;
-    std::array<uint16_t, 4> expected;
-  };
-  constexpr std::array<Case, 8> cases{{
-      {0, 0x3f800000, 0, {0, 0, 0, 0}},
-      {0, 0x3f800000, 0x80000000, {0, 0, 0x8000, 0}},
-      {0x80000000, 0x3f800000, 0, {0, 0, 0x8000, 0}},
-      {0x80000000, 0x3f800000, 0x80000000, {0x8000, 0x8000, 0x8000, 0x8000}},
-      {0, 0xbf800000, 0, {0, 0, 0x8000, 0}},
-      {0, 0xbf800000, 0x80000000, {0x8000, 0x8000, 0x8000, 0x8000}},
-      {0x80000000, 0xbf800000, 0, {0, 0, 0, 0}},
-      {0x80000000, 0xbf800000, 0x80000000, {0, 0, 0x8000, 0}},
-  }};
-  for (const auto &test : cases) {
-    for (bool zero_second : {false, true}) {
-      for (bool swap : {false, true}) {
-        for (bool clamp : {false, true}) {
-          for (uint32_t mode = 0; mode < 4; ++mode) {
-            uint32_t a = test.a, b = zero_second ? test.b & 0x80000000u : test.b;
-            if (swap) {
-              std::swap(a, b);
-            }
-            const uint16_t actual = graphics_rounding::fma_f32_to_f16_nearest_environment(
-                std::bit_cast<float>(a), std::bit_cast<float>(b), std::bit_cast<float>(test.c),
-                mode, clamp, false, false);
-            EXPECT_EQ(actual, clamp ? 0u : test.expected[mode]);
-          }
+// Put different cases in adjacent lanes and exercise every supported CPU level.
+void check_p2(auto call, std::span<const P2Case> cases, uint64_t flags, uint64_t modifiers = 0) {
+  uint32_t a[32], b[32], c[32], d[32];
+  for (int lane = 0; lane < 32; ++lane) {
+    const auto &input = cases[lane % cases.size()];
+    a[lane] = input.slope;
+    b[lane] = input.coordinate;
+    c[lane] = input.addend;
+  }
+  const uint32_t *ap = a, *bp = b, *cp = c;
+  uint32_t *dp = d;
+  ASSERT_EQ(std::fegetround(), FE_TONEAREST);
+#if defined(__x86_64__)
+  // MXCSR also controls denormal flushing and exception masks. Sticky flags may change.
+  const auto host_controls = _mm_getcsr() & ~uint32_t(_MM_EXCEPT_MASK);
+#endif
+  for (uint64_t cpu : test::supported_cpu_levels()) {
+    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+      // Loose may use native nearest arithmetic, but honors directed guest rounding.
+      for (unsigned rounding = semantics == RJ_ARITH_SEMANTICS_LOOSE ? 1 : 0; rounding < 4;
+           ++rounding) {
+        SCOPED_TRACE(testing::Message()
+                     << "cpu=" << cpu << " semantics=" << semantics << " rounding=" << rounding);
+        std::fill_n(d, 32, 0xdeadU); // A zero result must overwrite the low half.
+        ASSERT_EQ(call(cpu | semantics | flags | (uint64_t(rounding) << 24), ~0u, modifiers, &dp,
+                       &ap, &bp, &cp),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(std::fegetround(), FE_TONEAREST);
+#if defined(__x86_64__)
+        EXPECT_EQ(_mm_getcsr() & ~uint32_t(_MM_EXCEPT_MASK), host_controls);
+#endif
+        for (int lane = 0; lane < 32; ++lane) {
+          EXPECT_EQ(d[lane], cases[lane % cases.size()].expected[rounding]) << "lane=" << lane;
         }
       }
     }
   }
 }
 
-TEST(Gfx10InterpolationModel, MixedF16FmaCancellationAcrossF32Range) {
-  constexpr std::array<std::array<uint32_t, 3>, 5> cases{{
-      {0x7f7fffff, 0x3f800000, 0xff7fffff},
-      {1, 0x3f800000, 0x80000001},
-      {0x00800000, 0x3f000000, 0x80400000},
-      {0x5f800000, 0x1f800000, 0xbf800000},
-      {0x00800000, 0x34000000, 0x80000001},
-  }};
-  for (const auto &test : cases) {
-    for (uint32_t mode = 0; mode < 4; ++mode) {
-      EXPECT_EQ(graphics_rounding::fma_f32_to_f16_nearest_environment(
-                    std::bit_cast<float>(test[0]), std::bit_cast<float>(test[1]),
-                    std::bit_cast<float>(test[2]), mode, false, false, false),
-                mode == 2 ? 0x8000u : 0u);
-    }
-  }
-  // These products are far below F16 range, but are nonzero F64 values. A
-  // sign-only repair must not turn directed underflow into exact cancellation.
-  for (uint32_t mode = 0; mode < 4; ++mode) {
-    EXPECT_EQ(graphics_rounding::fma_f32_to_f16_nearest_environment(std::bit_cast<float>(1u),
-                                                                    std::bit_cast<float>(1u), 0.0f,
-                                                                    mode, false, false, false),
-              mode == 1 ? 1u : 0u);
-    EXPECT_EQ(graphics_rounding::fma_f32_to_f16_nearest_environment(
-                  std::bit_cast<float>(0x80000001u), std::bit_cast<float>(1u), 0.0f, mode, false,
-                  false, false),
-              mode == 2 ? 0x8001u : 0x8000u);
-  }
+TEST(Gfx10Interpolation, FusedF32Rounding) {
+  constexpr P2Case cases[] = {
+      // A halfway sum and a much smaller addend both advance 1 only when rounding up.
+      {0x3f800000, 0x3f800000, 0x33800000, {0x3f800000, 0x3f800001, 0x3f800000, 0x3f800000}},
+      {0x3f800000, 0x3f800000, 1, {0x3f800000, 0x3f800001, 0x3f800000, 0x3f800000}},
+      {0x3f800000, 0x3f800000, 0xbf800000, {0, 0, 0x80000000, 0}},
+      {0x80000000, 0x3f800000, 0x80000000, {0x80000000, 0x80000000, 0x80000000, 0x80000000}},
+      // Rounding the product before the addition would erase the -2^-46 residual.
+      {0x3f800001, 0x3f7ffffe, 0xbf800000, {0xa8800000, 0xa8800000, 0xa8800000, 0xa8800000}},
+      {1, 0x3f000000, 0, {0, 1, 0, 0}},
+      {0x7f7fffff, 0x40000000, 0, {0x7f800000, 0x7f800000, 0x7f7fffff, 0x7f7fffff}},
+  };
+  constexpr auto call = gfx1030_with_status<rj_arith_v_interp_p2_f32_w32_gfx1030, uint32_t>;
+  check_p2(call, cases, 0);
+  // The product -2^-126 * 0.5 flushes to negative zero.
+  constexpr P2Case flush[] = {
+      {0x80800000, 0x3f000000, 0x80000000, {0x80000000, 0x80000000, 0x80000000, 0x80000000}},
+  };
+  check_p2(call, flush, RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
 }
 
-TEST(Gfx10InterpolationModel, FusedResultAndOutputFlush) {
-  EXPECT_EQ(std::bit_cast<uint32_t>(
-                graphics_rounding::fma_f32(0x1.000002p0f, 0x1.fffffcp-1f, -1.0f, 0, 3, false)),
-            0xa8800000u);
-  EXPECT_EQ(
-      std::bit_cast<uint32_t>(graphics_rounding::fma_f32(-0x1p-126f, 0.5f, -0.0f, 0, 1, false)),
-      0x80000000u);
+TEST(Gfx10Interpolation, MixedF16CancellationAndUnderflow) {
+  // The slope is FP16; the FP32 coordinate and addend can cancel across the
+  // full FP32 range. Opposite signs give -0 only when rounding down.
+  constexpr P2Case cases[] = {
+      {0x8000, 0x3f800000, 0x80000000, {0x8000, 0x8000, 0x8000, 0x8000}},
+      {0x3c00, 0x80000000, 0x80000000, {0x8000, 0x8000, 0x8000, 0x8000}},
+      {0, 0xbf800000, 0, {0, 0, 0x8000, 0}},
+      {0x8000, 0x80000000, 0, {0, 0, 0, 0}},
+      {0x3c00, 0x7f7fffff, 0xff7fffff, {0, 0, 0x8000, 0}},
+      {0x3800, 0x00800000, 0x80400000, {0, 0, 0x8000, 0}},
+      {0x3c00, 1, 0x80000001, {0, 0, 0x8000, 0}},
+      // 65520 is halfway beyond the largest finite FP16 value.
+      {0x3c00, std::bit_cast<uint32_t>(65520.f), 0, {0x7c00, 0x7c00, 0x7bff, 0x7bff}},
+  };
+  constexpr P2Case clamped[] = {
+      {0x8000, 0x3f800000, 0x80000000, {0, 0, 0, 0}},
+      {0x3c00, 1, 0x80000001, {0, 0, 0, 0}},
+  };
+  // Multiplying the smallest subnormal in each input format gives a nonzero
+  // product. Directed rounding can return the smallest signed FP16 subnormal.
+  constexpr P2Case tiny[] = {
+      {1, 1, 0, {0, 1, 0, 0}},
+      {0x8001, 1, 0, {0x8000, 0x8000, 0x8001, 0x8000}},
+  };
+  constexpr auto call = rj_arith_v_interp_p2_f16_w32_gfx10;
+  constexpr uint64_t flags = RJ_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16;
+  check_p2(call, cases, flags);
+  check_p2(call, clamped, flags, RJ_ARITH_ALU_CLAMP);
+  check_p2(call, tiny, flags);
 }
 
 TEST(Gfx10Interpolation, Arithmetic) {
   using Call = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *,
                        const uint32_t *const *, const uint32_t *const *);
-  const Call calls[] = {rj_arith_v_interp_mov_f32_w32_gfx10,  rj_arith_v_interp_p1_f32_w32_gfx10,
-                        rj_arith_v_interp_p2_f32_w32_gfx10,   rj_arith_v_interp_p1ll_f16_w32_gfx10,
-                        rj_arith_v_interp_p1lv_f16_w32_gfx10, rj_arith_v_interp_p2_f16_w32_gfx10,
-                        rj_arith_v_interp_p1_f32_w32_gfx1010, rj_arith_v_interp_p2_f32_w32_gfx1010,
-                        rj_arith_v_interp_p1_f32_w32_gfx1030, rj_arith_v_interp_p2_f32_w32_gfx1030};
+  const Call calls[] = {rj_arith_v_interp_mov_f32_w32_gfx10,
+                        rj_arith_v_interp_p1_f32_w32_gfx10,
+                        rj_arith_v_interp_p2_f32_w32_gfx10,
+                        rj_arith_v_interp_p1ll_f16_w32_gfx10,
+                        rj_arith_v_interp_p1lv_f16_w32_gfx10,
+                        rj_arith_v_interp_p2_f16_w32_gfx10,
+                        rj_arith_v_interp_p1_f32_w32_gfx1010,
+                        rj_arith_v_interp_p2_f32_w32_gfx1010,
+                        gfx1030_with_status<rj_arith_v_interp_p1_f32_w32_gfx1030, uint32_t>,
+                        gfx1030_with_status<rj_arith_v_interp_p2_f32_w32_gfx1030, uint32_t>};
   const bool qualified[] = {true, false, false, true, true, true, true, true, true, true};
   std::minstd_rand random;
   for (int op = 0; op < 10; ++op) {
@@ -208,20 +292,14 @@ TEST(Gfx10Interpolation, Arithmetic) {
           std::fill_n(reference, 32, 0xdeadbeef);
           std::fill_n(output, 32, 0xdeadbeef);
           int expected = RJ_ARITH_SUCCESS;
-          if (qualified[op]) {
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS && op != 6 &&
-                op != 7) {
-              expected = RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-            }
-          } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
-                     semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+          if (!qualified[op] && (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
+                                 semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT)) {
             expected = RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
           }
           ASSERT_EQ(calls[op](flags, 0xaaaaaaaa, 0, &ref, &ap, &bp, &cp), expected);
           ASSERT_EQ(calls[op](flags | cpu, 0xaaaaaaaa, 0, &out, &ap, &bp, &cp), expected);
           // Loose may differ in intermediate rounding and NaN payloads across CPU paths.
-          const bool exact_path = qualified[op] ? semantics != RJ_ARITH_SEMANTICS_LOOSE
-                                                : semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY;
+          const bool exact_path = qualified[op] ? semantics != RJ_ARITH_SEMANTICS_LOOSE : false;
           const auto expect_result = [&](uint32_t actual, uint32_t value, bool written) {
             if (written && op != 0 && !exact_path) {
               if (op == 5) {
@@ -257,33 +335,6 @@ TEST(Gfx10Interpolation, Arithmetic) {
     }
   }
 }
-// Guest rounding must not become host rounding, including the atomic exact-zero path.
-TEST(Gfx10InterpolationModel, ExplicitRoundingPreservesHostControls) {
-  ASSERT_EQ(std::fegetround(), FE_TONEAREST);
-#if defined(__x86_64__)
-  const uint32_t controls = _mm_getcsr() & ~uint32_t(_MM_EXCEPT_MASK);
-#endif
-  const float tiny = std::bit_cast<float>(1u);
-  for (uint32_t mode = 0; mode < 4; ++mode) {
-    SCOPED_TRACE(mode);
-    EXPECT_EQ(std::bit_cast<uint32_t>(graphics_rounding::add_f32(1.0f, tiny, mode)),
-              mode == 1 ? 0x3f800001u : 0x3f800000u);
-    EXPECT_EQ(std::bit_cast<uint32_t>(graphics_rounding::multiply_f32(tiny, 0.5f, mode)),
-              mode == 1 ? 1u : 0u);
-    EXPECT_EQ(std::bit_cast<uint32_t>(
-                  graphics_rounding::multiply_f32(std::bit_cast<float>(0x7f7fffffu), 2.0f, mode)),
-              mode <= 1 ? 0x7f800000u : 0x7f7fffffu);
-    EXPECT_EQ(
-        std::bit_cast<uint32_t>(graphics_rounding::fma_f32(1.0f, 1.0f, -1.0f, mode, 3, false)),
-        mode == 2 ? 0x80000000u : 0u);
-    EXPECT_EQ(std::fegetround(), FE_TONEAREST);
-  }
-#if defined(__x86_64__)
-  // Ordinary arithmetic is allowed to raise sticky flags; compare controls only.
-  EXPECT_EQ(_mm_getcsr() & ~uint32_t(_MM_EXCEPT_MASK), controls);
-#endif
-}
-
 // RX 5700 XT gfx1010, scratch/interp-modifiers-audit-1202/gfx1010.bin:
 // MODE 0xf0, value 0, lane 0, P1/P2: 2*1+0 with OMOD 2/4/0.5 -> 4/8/1.
 // This guest MODE preserves denormals, but interpolation's OMOD gate ignores it.
@@ -299,8 +350,7 @@ TEST(Gfx10Interpolation, Rdna1OutputModifiersHardwareCaptures) {
   const uint32_t expected[] = {0x40800000u, 0x41000000u, 0x3f800000u};
   for (Call call : calls) {
     for (uint64_t cpu : test::supported_cpu_levels()) {
-      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_LOOSE,
-                                 RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
         for (bool ieee : {false, true}) {
           for (bool flush_output : {false, true}) {
             for (unsigned omod = 1; omod <= 3; ++omod) {
@@ -503,7 +553,6 @@ TEST(Gfx10Interpolation, Rdna1IsolatedProductAndSumHardwareCaptures) {
     }
   }
 }
-
 } // namespace
 
 // Directed guest rounding remains observable even when Loose uses native arithmetic.
@@ -588,7 +637,7 @@ TEST(Gfx10Interpolation, Rdna2FusedF32HardwareCaptures) {
             tc.p2 ? rj_arith_v_interp_p2_f32_w32_gfx1030 : rj_arith_v_interp_p1_f32_w32_gfx1030;
         const auto call64 =
             tc.p2 ? rj_arith_v_interp_p2_f32_w64_gfx1030 : rj_arith_v_interp_p1_f32_w64_gfx1030;
-        ASSERT_EQ(call64(flags, mask64, tc.mode, &dp, &ap, &bp, &cp), RJ_ARITH_SUCCESS);
+        ASSERT_EQ(call64(flags, mask64, tc.mode, &dp, &ap, &bp, &cp, nullptr), RJ_ARITH_SUCCESS);
         for (int lane = 0; lane < 64; ++lane) {
           if (!((mask64 >> lane) & 1ULL)) {
             EXPECT_EQ(d[lane], 0xcafebabeu);
@@ -601,7 +650,8 @@ TEST(Gfx10Interpolation, Rdna2FusedF32HardwareCaptures) {
           }
         }
         std::fill_n(d, 32, 0xdeadbeefu);
-        ASSERT_EQ(call32(flags, uint32_t(mask64), tc.mode, &dp, &ap, &bp, &cp), RJ_ARITH_SUCCESS);
+        ASSERT_EQ(call32(flags, uint32_t(mask64), tc.mode, &dp, &ap, &bp, &cp, nullptr),
+                  RJ_ARITH_SUCCESS);
         for (int lane = 0; lane < 32; ++lane) {
           if (!((mask64 >> lane) & 1ULL)) {
             EXPECT_EQ(d[lane], 0xdeadbeefu);
@@ -609,11 +659,11 @@ TEST(Gfx10Interpolation, Rdna2FusedF32HardwareCaptures) {
             EXPECT_EQ(d[lane], tc.expected) << "w32 lane=" << lane << " cpu=" << cpu;
           }
         }
-        // Mode 3 must be rejected without touching D.
+        // Active mode 3 requires status storage before touching D.
         std::fill_n(d, 64, 0x13579bdfu);
         EXPECT_EQ(call64(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | tc.fp_flags,
-                         mask64, tc.mode, &dp, &ap, &bp, &cp),
-                  RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+                         mask64, tc.mode, &dp, &ap, &bp, &cp, nullptr),
+                  RJ_ARITH_ERROR_INVALID_FLAGS);
         EXPECT_EQ(d[0], 0x13579bdfu);
       }
     }
@@ -627,8 +677,7 @@ TEST(Gfx10Interpolation, MovIgnoresOutputModifiersIncludingLoose) {
   std::fill_n(a, 32, 0x40000000u);
   const uint32_t *ap = a, *bp = b, *cp = c;
   uint32_t *dp = d;
-  for (uint64_t semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_LOOSE,
-                             RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+  for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
     for (uint64_t cpu : test::supported_cpu_levels()) {
       for (uint64_t modifiers : {uint64_t(RJ_ARITH_ALU_CLAMP), uint64_t(RJ_ARITH_ALU_OMOD_2),
                                  uint64_t(RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_2)}) {
@@ -673,7 +722,10 @@ TEST(Gfx10Interpolation, SharedF16AndMovHardwareCaptures) {
         EXPECT_EQ(rj_arith_v_interp_mov_f32_w32_gfx10(
                       cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, ~0U, mode, &dp, &ap,
                       &bp, &cp),
-                  RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+                  RJ_ARITH_SUCCESS);
+        for (int lane = 0; lane < 32; ++lane) {
+          EXPECT_EQ(d[lane], mov_words[lane & 3]);
+        }
       }
 
       // 2. V_INTERP_P1LL_F16 lo/hi and V_INTERP_P1LV_F16 with non-uniform lanes.
@@ -834,8 +886,8 @@ TEST(Gfx10Interpolation, Rdna1UnfusedF32HardwareCaptures) {
       {false, kFlushIeee, RJ_ARITH_ALU_NEG_B, 0x00800001u, 0xff7fffffu, 0x3ccd0c7du, 0x4080cd0cu},
   }};
 
-  for (uint64_t semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                             RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+  for (uint64_t semantics :
+       {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
     for (uint64_t cpu : test::supported_cpu_levels()) {
       for (const auto &tc : cases) {
         alignas(64) uint32_t a[64], b[64], c[64], d[64];

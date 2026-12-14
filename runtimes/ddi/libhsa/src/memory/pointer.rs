@@ -4,11 +4,24 @@
 //! HSA pointer metadata, access, and migration operations.
 
 use super::*;
+use std::borrow::Cow;
 
 /// Finds the owned allocation containing a device address.
 pub(crate) fn owned_memory(runtime: &HsaSession, address: usize) -> Option<&Memory> {
-    runtime
-        .memory_state
+    let state = &runtime.memory_state;
+    let end = state
+        .allocation_bases
+        .partition_point(|base| *base <= address);
+    if let Some(memory) = state.allocation_bases[..end]
+        .last()
+        .and_then(|base| state.allocations.get(base))
+        .filter(|memory| memory.contains(address))
+    {
+        return Some(memory);
+    }
+    // A failed native free may restore a registration without indexing it.
+    // A mapping can also have a second, nonadjacent device address.
+    state
         .allocations
         .values()
         .find(|memory| memory.contains(address))
@@ -42,15 +55,25 @@ pub(crate) fn pointer_description_for_range(
     address: usize,
     size: usize,
 ) -> Option<PointerDescription> {
-    vmem_pointer_description(runtime, address).or_else(|| {
-        owned_memory(runtime, address)
-            .map(|memory| memory.description.clone())
-            .or_else(|| {
-                runtime
-                    .memory_state
-                    .locked_pointer_description(address, size)
-            })
-    })
+    describe_range(runtime, address, size).map(Cow::into_owned)
+}
+
+/// Pool and import records can be read in place while the registry is locked.
+/// Virtual and locked ranges need a projection specific to the supplied view.
+fn describe_range(
+    runtime: &HsaSession,
+    address: usize,
+    size: usize,
+) -> Option<Cow<'_, PointerDescription>> {
+    vmem_pointer_description(runtime, address)
+        .map(Cow::Owned)
+        .or_else(|| owned_memory(runtime, address).map(|memory| Cow::Borrowed(&memory.description)))
+        .or_else(|| {
+            runtime
+                .memory_state
+                .locked_pointer_description(address, size)
+                .map(Cow::Owned)
+        })
 }
 
 impl MemoryState {
@@ -120,8 +143,8 @@ impl MemoryState {
 pub(crate) fn pointer_info_description(
     runtime: &HsaSession,
     address: usize,
-) -> Option<PointerDescription> {
-    let mut description = pointer_description(runtime, address)?;
+) -> Option<Cow<'_, PointerDescription>> {
+    let mut description = describe_range(runtime, address, 1)?;
     let imported = runtime
         .memory_state
         .vmem_mappings
@@ -133,7 +156,7 @@ pub(crate) fn pointer_info_description(
     if imported {
         // Import placement is useful for selecting copy agents, but does not
         // identify the exporter's owning agent.
-        description.owner = HsaAgent { handle: 0 };
+        description.to_mut().owner = HsaAgent { handle: 0 };
     }
     Some(description)
 }

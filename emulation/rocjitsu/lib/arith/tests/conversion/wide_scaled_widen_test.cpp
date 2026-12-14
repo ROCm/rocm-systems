@@ -107,8 +107,12 @@ void check(Call call) {
         int error = call(flags, exec_mask, mode, actual.v + destination, actual.v, actual.v + 6);
         bool exact = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
                      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
-        bool rejected = ByteScale && exact;
-        ASSERT_EQ(error, rejected ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);
+        bool status_rejected = !ByteScale && Dst != 2 &&
+                               semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+        bool rejected = (ByteScale && exact) || status_rejected;
+        ASSERT_EQ(error, ByteScale && exact ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
+                         : status_rejected  ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+                                            : RJ_ARITH_SUCCESS);
         auto expected = input;
         if (!rejected) {
           for (int lane = 0; lane < Lanes; ++lane) {

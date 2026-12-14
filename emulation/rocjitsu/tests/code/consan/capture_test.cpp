@@ -139,6 +139,20 @@ TEST_F(ConSanCapture, CompleteContainerOwnsFactsArgumentsContextAndRawBytes) {
   EXPECT_EQ(test::manifest(decoded.value().header).entry.name, "synthetic_codec_fixture");
 }
 
+TEST_F(ConSanCapture, NarrowReportCannotBeAttachedToEightSlotFacts) {
+  const CapturedExecution narrow = test::execution(test::manifest(header_), 1);
+  Manifest &manifest = test::manifest(header_);
+  manifest.address_groups_per_site = 8;
+  manifest.sites[1].first_slot = 8;
+  test::refresh_image(header_);
+  CaptureEncoder encoder;
+  ASSERT_TRUE(encoder.start(header_, error_.emitter()).succeeded()) << error_.message();
+  EXPECT_TRUE(encoder.append(narrow, error_.emitter()).failed());
+  EXPECT_EQ(error_.message(), "invalid execution ownership, extent or completion");
+  EXPECT_TRUE(encoder.append(test::execution(manifest, 1), error_.emitter()).succeeded())
+      << error_.message();
+}
+
 TEST_F(ConSanCapture, EveryTruncatedPrefixAndTrailingBytesLackACompleteContainer) {
   for (size_t length = 0; length < bytes_.size(); ++length) {
     EXPECT_TRUE(decode_capture(std::span(bytes_).first(length)).failed()) << length;
