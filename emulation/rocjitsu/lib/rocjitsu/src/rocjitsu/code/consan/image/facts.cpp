@@ -182,8 +182,9 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
       image.original.bytes > limits.image_bytes || image.prepared.bytes > limits.image_bytes) {
     return diagnostic.emit() << "image entry or byte budget exceeded";
   }
-  if (target == nullptr || !supports_wave(*target, image.wave_size) || image.code_object_abi != 5 ||
-      image.original.bytes == 0 || image.prepared.bytes == 0 || image.original_text_bytes == 0 ||
+  if (target == nullptr || !supports_wave(*target, image.wave_size) ||
+      !supports_code_object_version(image.code_object_abi) || image.original.bytes == 0 ||
+      image.prepared.bytes == 0 || image.original_text_bytes == 0 ||
       image.original_text_bytes > image.original.bytes || image.prepared_text_bytes == 0 ||
       image.prepared_text_bytes > image.prepared.bytes) {
     return diagnostic.emit() << "invalid common image facts";
