@@ -23,10 +23,8 @@
 /**
  * Test Description
  * ------------------------
- *  - Handle the attempt to open memory handle in the same process
- *    that has created it.
- *      -# When the process is the same
- *        - Expected output: return `hipErrorInvalidContext`
+ *  - Checks that `hipIpcOpenMemHandle` returns `hipErrorInvalidContext`
+ *    when the exporting process tries to open its own IPC memory handle.
  * Test source
  * ------------------------
  *  - unit/device/hipIpcOpenMemHandle.cc
@@ -51,13 +49,17 @@ HIP_TEST_CASE(Unit_hipIpcOpenMemHandle_Negative_Open_In_Creating_Process) {
 /**
  * Test Description
  * ------------------------
- *  - Both opens happen in one importer on the same GPU. IPC allows reopening
- *    in the same context, but not in a different context on that device.
- *  - BACKEND-DIFF: NVIDIA's `hipCtxCreate` creates a distinct CUDA context, so
- *    the second open must return `hipErrorInvalidResourceHandle`. AMD's legacy
- *    `hipCtxCreate` retains the importer's existing per-device primary context.
- *    The second open then adds a reference to the same mapping: the first
- *    close leaves it mapped, and the final close makes it unregistered.
+ *  - Checks that reopening the same IPC memory handle in a distinct context
+ *    on the same GPU returns `hipErrorInvalidResourceHandle`.
+ *  - On AMD, reopening in the retained primary context must return
+ *    `hipSuccess` and the same pointer, adding a reference to the mapping.
+ *    `hipPointerGetAttributes` must report `hipMemoryTypeDevice` after the
+ *    first close and `hipMemoryTypeUnregistered` after the final close.
+ *
+ * BACKEND-DIFF: The importer calls `hipCtxCreate` on the same GPU between the
+ * two opens. On NVIDIA, that call makes a new CUDA context current. On AMD,
+ * it returns the same primary context that was current for the first open.
+ *
  * Test source
  * ------------------------
  *  - unit/device/hipIpcOpenMemHandle.cc
