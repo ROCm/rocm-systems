@@ -16,6 +16,11 @@
 
 namespace rocjitsu {
 
+/// Some barrier instructions, including state reads and LDS arrivals, lack the BARRIER flag.
+inline bool is_barrier_for_trace(const Instruction &inst) {
+  return inst.is_barrier() || inst.mnemonic().find("barrier") != std::string_view::npos;
+}
+
 /// @brief A copy of one executed instruction's PC and encoding.
 ///
 /// @details The copy does not depend on code mappings or decoded-instruction
@@ -46,10 +51,8 @@ public:
         static_cast<size_t>(inst.size()) > InstructionSnapshot::kMaxWords * sizeof(uint32_t)) {
       return std::nullopt;
     }
-    // Some synchronization operations lack the BARRIER flag.
     const bool preserve_in_trace = inst.is_waitcnt() || inst.has_embedded_memory_wait() ||
-                                   inst.is_barrier() ||
-                                   inst.mnemonic().find("barrier") != std::string_view::npos ||
+                                   is_barrier_for_trace(inst) ||
                                    inst.mnemonic().starts_with("ds_gws_") || inst.writes_pc();
     return InstructionSnapshot{pc, std::span(inst.raw_encoding(), inst.size() / sizeof(uint32_t)),
                                preserve_in_trace, inst.mnemonic() == "s_nop"};
