@@ -182,8 +182,9 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
       image.original.bytes > limits.image_bytes || image.prepared.bytes > limits.image_bytes) {
     return diagnostic.emit() << "image entry or byte budget exceeded";
   }
-  if (target == nullptr || !supports_wave(*target, image.wave_size) || image.code_object_abi != 5 ||
-      image.original.bytes == 0 || image.prepared.bytes == 0 || image.original_text_bytes == 0 ||
+  if (target == nullptr || !supports_wave(*target, image.wave_size) ||
+      !supports_code_object_version(image.code_object_abi) || image.original.bytes == 0 ||
+      image.prepared.bytes == 0 || image.original_text_bytes == 0 ||
       image.original_text_bytes > image.original.bytes || image.prepared_text_bytes == 0 ||
       image.prepared_text_bytes > image.prepared.bytes) {
     return diagnostic.emit() << "invalid common image facts";
@@ -205,6 +206,8 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
   std::vector<std::pair<uint64_t, uint64_t>> prepared_descriptors;
   std::vector<std::pair<uint64_t, uint64_t>> original_sites;
   std::vector<std::pair<uint64_t, uint64_t>> prepared_observations;
+  const bool split_barrier = uses_split_workgroup_barrier(target->arch);
+  std::vector<uint64_t> split_barrier_drains;
   uint64_t previous_descriptor_end = 0;
   for (const ImageEntryFacts &entry : image.entries) {
     const EntryFacts &binding = entry.binding;
@@ -347,9 +350,11 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
         original_sites.emplace_back(excluded.original_offset,
                                     excluded.original_offset + excluded.original_size);
       for (const BarrierFacts &barrier : manifest.barriers) {
-        original_sites.emplace_back(barrier.drain_proof == BarrierDrainProof::AdjacentZeroWait
-                                        ? barrier.original_drain
-                                        : barrier.original_signal,
+        const bool adjacent = barrier.drain_proof == BarrierDrainProof::AdjacentZeroWait;
+        if (split_barrier && adjacent) {
+          split_barrier_drains.push_back(barrier.original_drain);
+        }
+        original_sites.emplace_back(adjacent ? barrier.original_drain : barrier.original_signal,
                                     barrier.original_wait + 4);
         if (barrier.prepared_signal != barrier.prepared_wait) {
           prepared_observations.emplace_back(barrier.prepared_signal, barrier.prepared_signal + 4);
@@ -390,6 +395,22 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
     for (size_t index = 1; index < ranges->size(); ++index) {
       if ((*ranges)[index].first < (*ranges)[index - 1].second) {
         return diagnostic.emit() << "overlapping image entry ownership";
+      }
+    }
+  }
+  // Selected entries share the original text. Collect every drain before
+  // comparing transfer completions, since descriptor order is independent of PC order.
+  if (!split_barrier_drains.empty()) {
+    std::ranges::sort(split_barrier_drains);
+    for (const ImageEntryFacts &entry : image.entries) {
+      if (!entry.selected) {
+        continue;
+      }
+      for (const SiteFacts &site : entry.selected->sites) {
+        if (requires_transfer_wait(site.origin) &&
+            std::ranges::binary_search(split_barrier_drains, site.original_completion_wait)) {
+          return diagnostic.emit() << "transfer and split barrier require distinct original drains";
+        }
       }
     }
   }

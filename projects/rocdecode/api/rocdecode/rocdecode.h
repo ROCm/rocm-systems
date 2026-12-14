@@ -181,8 +181,12 @@ typedef struct _RocdecDecodeCaps {
 typedef struct _RocDecoderCreateInfo {
     uint8_t device_id;                     /**< IN: the device id for which a decoder should be created
                                                 0 for the first device, 1 for the second device on the system, etc.*/
-    uint32_t width;                        /**< IN: Coded sequence width in pixels */
-    uint32_t height;                       /**< IN: Coded sequence height in pixels */
+    uint32_t width;                        /**< IN: Coded sequence width in pixels. rocDecCreateDecoder returns ROCDEC_NOT_SUPPORTED
+                                                if it is outside the RocdecDecodeCaps::min_width to max_width range that
+                                                rocDecGetDecoderCaps reports for this device_id, codec_type, chroma_format and
+                                                bit_depth_minus_8 */
+    uint32_t height;                       /**< IN: Coded sequence height in pixels. Same rule as width, against
+                                                RocdecDecodeCaps::min_height and max_height */
     uint32_t num_decode_surfaces;          /**< IN: Maximum number of internal decode surfaces */
     rocDecVideoCodec codec_type;           /**< IN: rocDecVideoCodec_XXX */
     rocDecVideoChromaFormat chroma_format; /**< IN: rocDecVideoChromaFormat_XXX */

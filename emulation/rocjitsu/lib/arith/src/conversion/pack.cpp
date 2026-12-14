@@ -14,7 +14,7 @@
 
 namespace {
 
-// Classify one gfx12 V_PACK_B32_F16 lane (sNaN -> INVALID, unflushed denormal -> INPUT_DENORM).
+// Classify one V_PACK_B32_F16 lane (sNaN -> INVALID, unflushed denormal -> INPUT_DENORM).
 inline uint32_t pack_f16_causes(uint32_t a, uint32_t b, uint64_t flags, uint32_t mode) {
   const uint32_t x = (a >> (mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0)) & 0x7fffU;
   const uint32_t y = (b >> (mode & RJ_ARITH_ALU_HIGH_B ? 16 : 0)) & 0x7fffU;
@@ -298,33 +298,76 @@ int rj_arith_v_sat_pk_u8_i16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
   return run_wave64<true>(flags, exec_mask, instruction_flags, d, a, nullptr, true, false);
 }
 
-// gfx942 shares the RDNA3 packing model; empirically exact on MI300X.
+namespace {
+
+template <int Lanes, typename Mask, typename NumericCall>
+int run_cdna_pack_b32_f16(NumericCall numeric, uint64_t flags, Mask exec_mask,
+                          uint64_t instruction_flags, uint32_t *const *d, const uint32_t *const *a,
+                          const uint32_t *const *b, uint32_t *trapsts) {
+  const bool dx10_clamp_off = (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) != 0;
+  flags &= ~uint64_t(RJ_ARITH_FP_DX10_CLAMP_OFF);
+  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+    return error;
+  }
+  if (!rocjitsu::arith::reports_fp_status(flags)) {
+    return numeric(flags, exec_mask, instruction_flags, d, a, b, nullptr);
+  }
+  const uint64_t numeric_flags = rocjitsu::arith::without_fp_status(flags);
+  if (int error =
+          numeric(numeric_flags, 0, instruction_flags, nullptr, nullptr, nullptr, nullptr)) {
+    return error;
+  }
+  if (instruction_flags >> 32) {
+    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  }
+  uint32_t exceptions = 0;
+  if (dx10_clamp_off && exec_mask) {
+    for (int lane = 0; lane < Lanes; ++lane) {
+      if ((exec_mask >> lane) & 1U) {
+        exceptions |= pack_f16_causes(a[0][lane], b[0][lane], flags, uint32_t(instruction_flags));
+      }
+    }
+  }
+  if (int error = numeric(numeric_flags, exec_mask, instruction_flags, d, a, b, nullptr)) {
+    return error;
+  }
+  if (exceptions) {
+    *trapsts |= exceptions;
+  }
+  return RJ_ARITH_SUCCESS;
+}
+
+} // namespace
+
+// gfx942 and gfx950 share the MI300X/MI350X packing and DX10_CLAMP-gated TRAPSTS model.
 int rj_arith_v_pack_b32_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
-                                       [[maybe_unused]] uint32_t *trapsts) {
-  return rj_arith_v_pack_b32_f16_w32(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+                                       uint32_t *trapsts) {
+  return run_cdna_pack_b32_f16<32>(rj_arith_v_pack_b32_f16_w32, flags, exec_mask, instruction_flags,
+                                   d, a, b, trapsts);
 }
 
 int rj_arith_v_pack_b32_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
-                                       [[maybe_unused]] uint32_t *trapsts) {
-  return rj_arith_v_pack_b32_f16_w64(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+                                       uint32_t *trapsts) {
+  return run_cdna_pack_b32_f16<64>(rj_arith_v_pack_b32_f16_w64, flags, exec_mask, instruction_flags,
+                                   d, a, b, trapsts);
 }
 
-// gfx950 shares the gfx942 numeric model; empirically exact on MI350X.
+// gfx950 shares the gfx942 numeric and TRAPSTS model; empirically exact on MI350X.
 int rj_arith_v_pack_b32_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
-                                       [[maybe_unused]] uint32_t *trapsts) {
+                                       uint32_t *trapsts) {
   return rj_arith_v_pack_b32_f16_w32_gfx942(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 int rj_arith_v_pack_b32_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
-                                       [[maybe_unused]] uint32_t *trapsts) {
+                                       uint32_t *trapsts) {
   return rj_arith_v_pack_b32_f16_w64_gfx942(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
@@ -332,14 +375,14 @@ int rj_arith_v_pack_b32_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
 int rj_arith_v_pack_b32_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
-                                      [[maybe_unused]] uint32_t *trapsts) {
+                                      uint32_t *trapsts) {
   return rj_arith_v_pack_b32_f16_w32(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 int rj_arith_v_pack_b32_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
-                                      [[maybe_unused]] uint32_t *trapsts) {
+                                      uint32_t *trapsts) {
   return rj_arith_v_pack_b32_f16_w64(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 

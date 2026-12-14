@@ -200,9 +200,23 @@ rocDecStatus VaapiVideoDecoder::InitializeDecoder() {
     CheckOutputFormat();
 
     // Before initializing the VAAPI, first check to see if the requested codec config is supported
+    RocdecDecodeCaps decode_caps = {};
     if (!IsCodecConfigSupported(decoder_create_info_.device_id, decoder_create_info_.codec_type, decoder_create_info_.chroma_format,
-        decoder_create_info_.bit_depth_minus_8, decoder_create_info_.output_format)) {
+        decoder_create_info_.bit_depth_minus_8, decoder_create_info_.output_format, decode_caps)) {
         CriticalLog(g_rocdec_logger, "The codec config combination is not supported.");
+        FunctionExitLog(g_rocdec_logger);
+        return ROCDEC_NOT_SUPPORTED;
+    }
+    // A coded size outside the range in the caps would only fail later, when the VA surfaces or context are created,
+    // and be reported as a runtime error. A maximum of 0 means the driver reported none, so it isn't checked.
+    const uint32_t width = decoder_create_info_.width;
+    const uint32_t height = decoder_create_info_.height;
+    if (width < decode_caps.min_width || height < decode_caps.min_height ||
+        (decode_caps.max_width != 0 && width > decode_caps.max_width) ||
+        (decode_caps.max_height != 0 && height > decode_caps.max_height)) {
+        CriticalLog(g_rocdec_logger, "The coded size " + ROCDEC_TOSTR(width) + "x" + ROCDEC_TOSTR(height) +
+                    " is outside the supported range of " + ROCDEC_TOSTR(decode_caps.min_width) + "x" + ROCDEC_TOSTR(decode_caps.min_height) +
+                    " to " + ROCDEC_TOSTR(decode_caps.max_width) + "x" + ROCDEC_TOSTR(decode_caps.max_height) + ".");
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_NOT_SUPPORTED;
     }
@@ -582,10 +596,9 @@ rocDecStatus VaapiVideoDecoder::ReconfigureDecoder(RocdecReconfigureDecoderInfo 
     return rocdec_status;
 }
 
-bool VaapiVideoDecoder::IsCodecConfigSupported(int device_id, rocDecVideoCodec codec_type, rocDecVideoChromaFormat chroma_format, uint32_t bit_depth_minus8, rocDecVideoSurfaceFormat output_format) {
+bool VaapiVideoDecoder::IsCodecConfigSupported(int device_id, rocDecVideoCodec codec_type, rocDecVideoChromaFormat chroma_format, uint32_t bit_depth_minus8, rocDecVideoSurfaceFormat output_format, RocdecDecodeCaps &decode_caps) {
     FunctionEntryLogWithArgs(g_rocdec_logger, ROCDEC_TOSTR(device_id) + ", " + ROCDEC_TOSTR(codec_type) + ", " +
                              ROCDEC_TOSTR(chroma_format) + ", " + ROCDEC_TOSTR(bit_depth_minus8) + ", " + ROCDEC_TOSTR(output_format));
-    RocdecDecodeCaps decode_caps;
     decode_caps.device_id = device_id;
     decode_caps.codec_type = codec_type;
     decode_caps.chroma_format = chroma_format;
