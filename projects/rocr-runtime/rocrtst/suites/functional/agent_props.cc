@@ -59,9 +59,12 @@
 
 namespace {
 
-// gfx12.5 and later place a workgroup cluster on one shader engine.
-// Processor names are "gfx12<minor>..." with an optional "-strict" suffix.
+// gfx12.5 and later, and gfx13, place a workgroup cluster on one shader engine.
+// Processor names are "gfx12<minor>..." or "gfx13..." with an optional
+// "-strict" suffix.
 bool WorkgroupClustersSupported(const char* name) {
+  if (std::strncmp(name, "gfx13", 5) == 0)
+    return true;
   if (std::strncmp(name, "gfx12", 5) != 0)
     return false;
   const char minor = name[5];
@@ -302,7 +305,7 @@ void AgentPropTest::QueryGpuShaderEngineTopology() {
         agent, (hsa_agent_info_t)HSA_AMD_AGENT_INFO_CLUSTER_MAX_SIZE, &cluster_max);
     ASSERT_EQ(err, HSA_STATUS_SUCCESS) << name;
 
-    // gfx12.5 reports the active CUs in one shader engine. Other GPUs report 1.
+    // gfx12.5 and gfx13 report the active CUs in one shader engine. Other GPUs report 1.
     const uint64_t expected = WorkgroupClustersSupported(name)
                                   ? num_cus / num_shader_engines
                                   : 1;
