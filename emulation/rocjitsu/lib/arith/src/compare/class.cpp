@@ -8,6 +8,7 @@
 
 #include "compare/class.h"
 #include "common/validation.h"
+#include "compare/sdwa_operand.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_compare.h"
 #include "rj_cpu/rj_cpu.h"
@@ -15,13 +16,11 @@
 #include <stdint.h>
 
 namespace {
-
 // Test floating-point classes for the selected lanes. Reject invalid controls before changing
 // outputs.
 template <int Bits>
 int classify_wave32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d,
                     const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (mode >> 32) {
     if constexpr (Bits == 64) {
       return RJ_ARITH_ERROR_INVALID_FLAGS;
@@ -147,13 +146,62 @@ int classify_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint64_t 
   return RJ_ARITH_SUCCESS;
 }
 
+// SDWA selects the raw input bits before the existing scalar/SIMD class test.
+template <int Bits, typename Mask>
+int classify_sdwa(uint64_t flags, Mask exec, uint64_t mode, Mask *result, const uint32_t *const *a,
+                  const uint32_t *const *b) {
+  constexpr uint64_t fields = (7u << RJ_ARITH_CMP_SDWA_SEL_A_SHIFT) |
+                              (7u << RJ_ARITH_CMP_SDWA_SEL_B_SHIFT) | RJ_ARITH_CMP_SDWA_SEXT_A |
+                              RJ_ARITH_CMP_SDWA_SEXT_B | RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A |
+                              RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_NEG_B;
+  const unsigned sel_a = (mode >> RJ_ARITH_CMP_SDWA_SEL_A_SHIFT) & 7;
+  const unsigned sel_b = (mode >> RJ_ARITH_CMP_SDWA_SEL_B_SHIFT) & 7;
+  if ((mode & ~fields) || sel_a == 7 || sel_b == 7 || !result ||
+      (exec && (!a || !b || !a[0] || !b[0]))) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
+  if (int error = rocjitsu::arith::validate(flags, 0,
+                                            RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                                                RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                                                RJ_ARITH_FP_IEEE_MODE)) {
+    return error;
+  }
+  uint64_t signs = mode & (RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A);
+  auto classify = [&](const uint32_t *const *left, const uint32_t *const *right) {
+    if constexpr (sizeof(Mask) == 4) {
+      return classify_wave32<Bits>(flags, exec, signs, result, left, right);
+    } else {
+      return classify_wave64<Bits>(flags, exec, signs, result, left, right);
+    }
+  };
+  if (!exec || (sel_a == 6 && sel_b == 6)) {
+    return classify(a, b);
+  }
+  if constexpr (Bits == 16) {
+    if (sel_a >= 4 && sel_b >= 4) {
+      // Sign extension cannot affect the low half of a selected word.
+      signs |= (sel_a == 5 ? RJ_ARITH_ALU_HIGH_A : 0u) | (sel_b == 5 ? RJ_ARITH_ALU_HIGH_B : 0u);
+      return classify(a, b);
+    }
+  }
+  constexpr unsigned lanes = sizeof(Mask) * 8;
+  uint32_t left[lanes], right[lanes];
+  for (unsigned lane = 0; lane < lanes; ++lane) {
+    left[lane] =
+        rocjitsu::arith::compare_sdwa_word(a[0][lane], sel_a, mode & RJ_ARITH_CMP_SDWA_SEXT_A);
+    right[lane] =
+        rocjitsu::arith::compare_sdwa_word(b[0][lane], sel_b, mode & RJ_ARITH_CMP_SDWA_SEXT_B);
+  }
+  const uint32_t *pa = left, *pb = right;
+  return classify(&pa, &pb);
+}
+
 } // namespace
 
 // Write the Wave32 mask of A values whose FP class is selected by B.
 // Errors preserve outputs.
 int rj_arith_v_cmp_class_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *d, const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -167,7 +215,6 @@ int rj_arith_v_cmp_class_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t in
 // Errors preserve outputs.
 int rj_arith_v_cmp_class_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *d, const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -181,7 +228,6 @@ int rj_arith_v_cmp_class_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t in
 // Errors preserve outputs.
 int rj_arith_v_cmp_class_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *d, const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -195,7 +241,6 @@ int rj_arith_v_cmp_class_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t in
 // Errors preserve outputs.
 int rj_arith_v_cmpx_class_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *d, const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -209,7 +254,6 @@ int rj_arith_v_cmpx_class_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t i
 // Errors preserve outputs.
 int rj_arith_v_cmpx_class_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *d, const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -223,7 +267,6 @@ int rj_arith_v_cmpx_class_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t i
 // Errors preserve outputs.
 int rj_arith_v_cmpx_class_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *d, const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -237,7 +280,6 @@ int rj_arith_v_cmpx_class_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t i
 // Errors preserve outputs.
 int rj_arith_v_cmp_class_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                  uint64_t *d, const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -251,7 +293,6 @@ int rj_arith_v_cmp_class_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t in
 // Errors preserve outputs.
 int rj_arith_v_cmp_class_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                  uint64_t *d, const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -265,7 +306,6 @@ int rj_arith_v_cmp_class_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t in
 // Errors preserve outputs.
 int rj_arith_v_cmp_class_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                  uint64_t *d, const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -279,7 +319,6 @@ int rj_arith_v_cmp_class_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t in
 // Errors preserve outputs.
 int rj_arith_v_cmpx_class_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint64_t *d, const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -293,7 +332,6 @@ int rj_arith_v_cmpx_class_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t i
 // Errors preserve outputs.
 int rj_arith_v_cmpx_class_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint64_t *d, const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -307,7 +345,6 @@ int rj_arith_v_cmpx_class_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t i
 // Errors preserve outputs.
 int rj_arith_v_cmpx_class_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint64_t *d, const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -399,4 +436,28 @@ int rj_arith_v_cmpx_class_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint64_t *d,
                                         const uint32_t *const *a, const uint32_t *const *b) {
   return classify_wave64<64>(flags, exec_mask, instruction_flags, d, a, b);
+}
+
+int rj_arith_v_cmp_class_sdwa_f16_w32_gfx10(uint64_t flags, uint32_t exec, uint64_t modifiers,
+                                            uint32_t *result, const uint32_t *const *a,
+                                            const uint32_t *const *b) {
+  return classify_sdwa<16>(flags, exec, modifiers, result, a, b);
+}
+
+int rj_arith_v_cmp_class_sdwa_f16_w64_gfx10(uint64_t flags, uint64_t exec, uint64_t modifiers,
+                                            uint64_t *result, const uint32_t *const *a,
+                                            const uint32_t *const *b) {
+  return classify_sdwa<16>(flags, exec, modifiers, result, a, b);
+}
+
+int rj_arith_v_cmp_class_sdwa_f32_w32_gfx10(uint64_t flags, uint32_t exec, uint64_t modifiers,
+                                            uint32_t *result, const uint32_t *const *a,
+                                            const uint32_t *const *b) {
+  return classify_sdwa<32>(flags, exec, modifiers, result, a, b);
+}
+
+int rj_arith_v_cmp_class_sdwa_f32_w64_gfx10(uint64_t flags, uint64_t exec, uint64_t modifiers,
+                                            uint64_t *result, const uint32_t *const *a,
+                                            const uint32_t *const *b) {
+  return classify_sdwa<32>(flags, exec, modifiers, result, a, b);
 }

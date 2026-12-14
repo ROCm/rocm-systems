@@ -7,7 +7,7 @@
 #ifndef ROCJITSU_VM_AMDGPU_CPU_DISPATCH_POOL_H_
 #define ROCJITSU_VM_AMDGPU_CPU_DISPATCH_POOL_H_
 
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 
 #include <algorithm>
 #include <atomic>
@@ -50,7 +50,7 @@ public:
   explicit CpuDispatchPool(uint32_t threads) : CpuDispatchPool() {
     const uint32_t worker_count = std::max(threads, 1u) - 1;
     workers_.reserve(worker_count);
-    parked_.resize(worker_count);
+    parked_ = std::vector<std::atomic<unsigned>>(worker_count);
     for (uint32_t i = 0; i < worker_count; ++i) {
       workers_.emplace_back([this, i] { worker_loop(i); });
     }
@@ -61,8 +61,8 @@ public:
     {
       std::lock_guard lock(mutex_);
       stopping_ = true;
-      wake_workers(parked_.size());
     }
+    wake_workers(parked_.size());
     for (auto &worker : workers_) {
       worker.join();
     }
@@ -92,8 +92,10 @@ public:
         std::min<uint32_t>(threads - 1, static_cast<uint32_t>(workers_.size()));
     Submission submission(tasks, results, worker_goal);
     if (worker_goal != 0) {
-      std::lock_guard lock(mutex_);
-      enqueue(submission);
+      {
+        std::lock_guard lock(mutex_);
+        enqueue(submission);
+      }
       wake_workers(worker_goal);
     }
 
@@ -213,13 +215,16 @@ private:
     }
   }
 
-  // Reuse the same workers across narrow batches, even when the width
-  // changes. The shared queue still assigns tickets under mutex_.
+  // Signal after releasing mutex_ so early workers can claim tickets
+  // while the caller wakes the others. Workers check the queue and
+  // set their park flag under the same mutex used to publish work.
+  // Only the worker rearms its flag, after seeing it cleared.
   void wake_workers(size_t count) {
-    for (auto &ready : parked_) {
-      if (ready) {
-        ready->notify_one();
-        ready = nullptr;
+    for (auto &parked : parked_) {
+      // As in L2MaintenanceMutex, order the reset before the library
+      // checks for waiters, even with libstdc++ affected by GCC PR127757.
+      if (parked.load(std::memory_order_relaxed) && parked.exchange(0)) {
+        parked.notify_one();
         if (--count == 0) {
           break;
         }
@@ -228,15 +233,17 @@ private:
   }
 
   void worker_loop(uint32_t worker) {
-    std::condition_variable ready;
+    auto &parked = parked_[worker];
     const unsigned preferred = worker < 63 ? worker + 1 : 1;
     std::unique_lock lock(mutex_);
     while (!stopping_) {
       if (!ready_head_) {
-        parked_[worker] = &ready;
+        parked.store(1, std::memory_order_relaxed);
+        lock.unlock();
+        parked.wait(1, std::memory_order_relaxed);
+        lock.lock();
         // Another worker or the caller may exhaust the queue by the
         // time we reacquire the lock. Park again if the queue is empty.
-        ready.wait(lock, [&] { return !parked_[worker]; });
         continue;
       }
       Submission &submission = *ready_head_;
@@ -260,7 +267,7 @@ private:
   }
 
   std::mutex mutex_;
-  std::vector<std::condition_variable *> parked_;
+  std::vector<std::atomic<unsigned>> parked_;
   Submission *ready_head_ = nullptr;
   Submission *ready_tail_ = nullptr;
   bool stopping_ = false;

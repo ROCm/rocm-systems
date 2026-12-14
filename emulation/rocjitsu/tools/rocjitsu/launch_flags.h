@@ -188,6 +188,20 @@ struct LaunchFlags {
   std::shared_ptr<rjtools::OptionalUInt32Flag> gpus_per_node =
       std::make_shared<rjtools::OptionalUInt32Flag>(
           ucli::FlagInfo{"--gpus-per-node", {}, "Override the emulated GPU count for this launch"});
+  std::shared_ptr<rjtools::OptionalUInt32Flag> num_nodes =
+      std::make_shared<rjtools::OptionalUInt32Flag>(
+          ucli::FlagInfo{"--num-nodes",
+                         {},
+                         "Number of nodes to launch in a local process grid",
+                         ucli::ValueMode::Required,
+                         "N"});
+  std::shared_ptr<rjtools::OptionalUInt32Flag> nproc_per_node =
+      std::make_shared<rjtools::OptionalUInt32Flag>(
+          ucli::FlagInfo{"--nproc-per-node",
+                         {"--nproc_per_node"},
+                         "Number of local ranks to launch per process-grid node",
+                         ucli::ValueMode::Required,
+                         "N"});
   std::shared_ptr<rjtools::StringListFlag> option = std::make_shared<rjtools::StringListFlag>(
       ucli::FlagInfo{"--option",
                      {"-o"},
@@ -195,6 +209,13 @@ struct LaunchFlags {
                      ucli::ValueMode::Required,
                      "KEY=VALUE"},
       "requires KEY=VALUE");
+  std::shared_ptr<ucli::BoolFlag> bit_exact = std::make_shared<ucli::BoolFlag>(
+      ucli::FlagInfo{"--bit-exact",
+                     {},
+                     "Prefer bit-exact CPU arithmetic for instructions handled by rj-arith, "
+                     "allowing approximate fallback where unsupported (bit_exact_best_effort). "
+                     "Overrides JSON when enabled. Not available with --attach or hardware DBT",
+                     ucli::ValueMode::Switch});
   std::shared_ptr<ucli::BoolFlag> thread_budget_table = std::make_shared<ucli::BoolFlag>(
       ucli::FlagInfo{"--thread-budget-table",
                      {},
@@ -273,13 +294,13 @@ struct LaunchFlags {
     if (command
             .add_flags("Simulation configuration",
                        {config, profile, node, exec_mode, plugin, gpus_per_node, cpu_thread_budget,
-                        wait_checking, option, thread_budget_table},
+                        wait_checking, bit_exact, option, thread_budget_table},
                        diagnostic)
             .failed() ||
         command
             .add_flags("Launch modes",
-                       {daemon, attach, fabric_effect_trace, env, clear_env_vars, workdir, gdb,
-                        gdb_ex, vfio_socket, vfio_ready_fd},
+                       {daemon, attach, fabric_effect_trace, num_nodes, nproc_per_node, env,
+                        clear_env_vars, workdir, gdb, gdb_ex, vfio_socket, vfio_ready_fd},
                        diagnostic)
             .failed()) {
       return util::Result::failure();

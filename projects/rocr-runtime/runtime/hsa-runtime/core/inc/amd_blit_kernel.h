@@ -170,7 +170,24 @@ class BlitKernel : public core::Blit {
   void PopulateQueue(uint64_t index, uint64_t code_handle, void* args,
                      uint32_t grid_size_x, hsa_signal_t completion_signal);
 
-  KernelArgs* ObtainAsyncKernelCopyArg();
+  // kernarg_slot comes from ReserveKernargSlot(); this generation's entry call
+  // waited there, under reservation_lock_, for the slot's prior occupant.
+  KernelArgs* ObtainAsyncKernelCopyArg(uint32_t kernarg_slot);
+
+  // Under reservation_lock_: takes this object's next kernarg sequence number.
+  // On a segment entry, waits on epoch[(segment+2) % kKernargSegments_], arms
+  // epoch[segment], sets *out_segment and returns 1; otherwise returns 0.
+  uint32_t ReserveKernargSlot(uint32_t* out_slot, uint32_t* out_segment);
+
+  // Outside the lock: publishes the marker for the epoch ReserveKernargSlot
+  // just armed, at *write_index_inout, advancing it past each one.
+  void PublishKernargSegmentMarkers(const uint32_t* segments, uint32_t count,
+                                     uint64_t* write_index_inout);
+
+  // Writes one barrier-bit, no-dep marker packet at write_index on queue_,
+  // completing into completion_signal. Shared by PublishKernargSegmentMarkers
+  // and Destroy()'s teardown flush.
+  void PublishBarrierMarker(hsa_signal_t completion_signal, uint64_t write_index);
 
   void RecordBlitHistory(uint64_t size, uint64_t index);
 
@@ -194,10 +211,27 @@ class BlitKernel : public core::Blit {
   core::Queue* queue_;
   uint32_t queue_bitmask_;
 
-  /// Pointer to the kernel argument buffer.
+  /// Kernel argument buffer, kKernargSegments_ segments of
+  /// kernarg_segment_size_ slots, indexed by (kernarg_seq_ & kernarg_async_mask_).
   KernelArgs* kernarg_async_;
   uint32_t kernarg_async_mask_;
-  volatile uint32_t kernarg_async_counter_;
+
+  /// Segments the kernarg ring is split into. Must stay >= 3: a segment's
+  /// entry waits on epoch[(segment+2) % kKernargSegments_], not epoch[segment].
+  static constexpr uint32_t kKernargSegments_ = 4;
+  static_assert(kKernargSegments_ >= 3, "epoch look-back needs 3+ segments");
+
+  /// Slots per kernarg-ring segment; equals the AQL queue size, a power of two.
+  uint32_t kernarg_segment_size_;
+
+  /// Dispatches reserved by this object; selects the kernarg slot. Per object,
+  /// not the queue write index, since other writers share the AQL queue.
+  uint64_t kernarg_seq_;
+
+  /// One barrier-bit marker signal per segment; completion_signal of a no-dep
+  /// barrier-AND packet published on entering that segment, proving every
+  /// dispatch from that segment's prior lap has retired.
+  std::vector<hsa_signal_t> kernarg_segment_epoch_;
 
   /// Completion signal for every kernel dispatched.
   hsa_signal_t completion_signal_;

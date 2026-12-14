@@ -27,7 +27,6 @@
 #include <climits>
 #include <cstdint>
 #include <cstring>
-#include <fcntl.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
@@ -35,7 +34,7 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
-#include <unistd.h>
+#include <sys/types.h>
 #include <vector>
 
 using namespace hipFile;
@@ -44,27 +43,6 @@ using namespace std;
 
 // Put tests inside the macros to suppress the global constructor warnings
 HIPFILE_WARN_NO_GLOBAL_CTOR_OFF
-
-// Fills vector with random data
-static void
-rand_fill(std::vector<uint8_t> &v)
-{
-    auto fd{open("/dev/urandom", O_RDONLY)};
-    if (fd == -1) {
-        throw std::runtime_error("Can't open /dev/urandom");
-    }
-    size_t total_bytes_read{0};
-    while (total_bytes_read < v.size()) {
-        auto bytes_read{read(fd, v.data() + total_bytes_read, v.size() - total_bytes_read)};
-        if (bytes_read == -1) {
-            throw std::runtime_error("Can't read from /dev/urandom");
-        }
-        total_bytes_read += static_cast<size_t>(bytes_read);
-    }
-    if (close(fd) == -1) {
-        throw std::runtime_error("Can't close /dev/urandom");
-    }
-}
 
 // ***********************************************************************
 //  SCORING TESTS

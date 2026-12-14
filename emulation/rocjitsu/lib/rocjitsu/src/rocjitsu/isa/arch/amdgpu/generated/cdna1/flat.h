@@ -10,9 +10,34 @@
 #include "rocjitsu/isa/arch/amdgpu/cdna1/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/encodings.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/operand.h"
+#include <utility>
 
 namespace rocjitsu {
 namespace cdna1 {
+
+enum class InstructionExecutionId : size_t;
+
+class FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands : public Flat {
+protected:
+  FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(std::in_place_index_t<0>,
+                                                           std::string_view mnemonic,
+                                                           const MachineInst *inst,
+                                                           InstructionExecutionId id);
+  FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(std::in_place_index_t<1>,
+                                                           std::string_view mnemonic,
+                                                           const MachineInst *inst,
+                                                           InstructionExecutionId id);
+
+public:
+  Operand vdst;
+  Operand addr;
+  Operand data;
+  Operand gpumem;
+  Operand flat_scratch;
+  Operand gpumem_in;
+  Operand m0;
+  Operand saddr;
+};
 
 class FlatLoadUbyteFlat : public Flat {
 public:
@@ -378,7 +403,7 @@ public:
   Operand saddr;
 };
 
-class FlatAtomicSwapFlat : public Flat {
+class FlatAtomicSwapFlat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicSwapFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -386,14 +411,6 @@ public:
     modifiers.flat_address = &addr;
     modifiers.flat_offset = inst_.offset & 0xfff;
   }
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand gpumem;
-  Operand flat_scratch;
-  Operand gpumem_in;
-  Operand m0;
-  Operand saddr;
 };
 
 class FlatAtomicCmpswapFlat : public Flat {
@@ -414,7 +431,7 @@ public:
   Operand saddr;
 };
 
-class FlatAtomicAddFlat : public Flat {
+class FlatAtomicAddFlat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicAddFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -422,17 +439,9 @@ public:
     modifiers.flat_address = &addr;
     modifiers.flat_offset = inst_.offset & 0xfff;
   }
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand gpumem;
-  Operand flat_scratch;
-  Operand gpumem_in;
-  Operand m0;
-  Operand saddr;
 };
 
-class FlatAtomicSubFlat : public Flat {
+class FlatAtomicSubFlat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicSubFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -440,17 +449,9 @@ public:
     modifiers.flat_address = &addr;
     modifiers.flat_offset = inst_.offset & 0xfff;
   }
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand gpumem;
-  Operand flat_scratch;
-  Operand gpumem_in;
-  Operand m0;
-  Operand saddr;
 };
 
-class FlatAtomicSminFlat : public Flat {
+class FlatAtomicSminFlat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicSminFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -458,17 +459,9 @@ public:
     modifiers.flat_address = &addr;
     modifiers.flat_offset = inst_.offset & 0xfff;
   }
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand gpumem;
-  Operand flat_scratch;
-  Operand gpumem_in;
-  Operand m0;
-  Operand saddr;
 };
 
-class FlatAtomicUminFlat : public Flat {
+class FlatAtomicUminFlat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicUminFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -476,17 +469,9 @@ public:
     modifiers.flat_address = &addr;
     modifiers.flat_offset = inst_.offset & 0xfff;
   }
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand gpumem;
-  Operand flat_scratch;
-  Operand gpumem_in;
-  Operand m0;
-  Operand saddr;
 };
 
-class FlatAtomicSmaxFlat : public Flat {
+class FlatAtomicSmaxFlat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicSmaxFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -494,17 +479,9 @@ public:
     modifiers.flat_address = &addr;
     modifiers.flat_offset = inst_.offset & 0xfff;
   }
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand gpumem;
-  Operand flat_scratch;
-  Operand gpumem_in;
-  Operand m0;
-  Operand saddr;
 };
 
-class FlatAtomicUmaxFlat : public Flat {
+class FlatAtomicUmaxFlat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicUmaxFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -512,17 +489,9 @@ public:
     modifiers.flat_address = &addr;
     modifiers.flat_offset = inst_.offset & 0xfff;
   }
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand gpumem;
-  Operand flat_scratch;
-  Operand gpumem_in;
-  Operand m0;
-  Operand saddr;
 };
 
-class FlatAtomicAndFlat : public Flat {
+class FlatAtomicAndFlat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicAndFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -530,17 +499,9 @@ public:
     modifiers.flat_address = &addr;
     modifiers.flat_offset = inst_.offset & 0xfff;
   }
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand gpumem;
-  Operand flat_scratch;
-  Operand gpumem_in;
-  Operand m0;
-  Operand saddr;
 };
 
-class FlatAtomicOrFlat : public Flat {
+class FlatAtomicOrFlat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicOrFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -548,17 +509,9 @@ public:
     modifiers.flat_address = &addr;
     modifiers.flat_offset = inst_.offset & 0xfff;
   }
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand gpumem;
-  Operand flat_scratch;
-  Operand gpumem_in;
-  Operand m0;
-  Operand saddr;
 };
 
-class FlatAtomicXorFlat : public Flat {
+class FlatAtomicXorFlat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicXorFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -566,17 +519,9 @@ public:
     modifiers.flat_address = &addr;
     modifiers.flat_offset = inst_.offset & 0xfff;
   }
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand gpumem;
-  Operand flat_scratch;
-  Operand gpumem_in;
-  Operand m0;
-  Operand saddr;
 };
 
-class FlatAtomicIncFlat : public Flat {
+class FlatAtomicIncFlat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicIncFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -584,17 +529,9 @@ public:
     modifiers.flat_address = &addr;
     modifiers.flat_offset = inst_.offset & 0xfff;
   }
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand gpumem;
-  Operand flat_scratch;
-  Operand gpumem_in;
-  Operand m0;
-  Operand saddr;
 };
 
-class FlatAtomicDecFlat : public Flat {
+class FlatAtomicDecFlat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicDecFlat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -602,17 +539,9 @@ public:
     modifiers.flat_address = &addr;
     modifiers.flat_offset = inst_.offset & 0xfff;
   }
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand gpumem;
-  Operand flat_scratch;
-  Operand gpumem_in;
-  Operand m0;
-  Operand saddr;
 };
 
-class FlatAtomicSwapX2Flat : public Flat {
+class FlatAtomicSwapX2Flat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicSwapX2Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -620,14 +549,6 @@ public:
     modifiers.flat_address = &addr;
     modifiers.flat_offset = inst_.offset & 0xfff;
   }
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand gpumem;
-  Operand flat_scratch;
-  Operand gpumem_in;
-  Operand m0;
-  Operand saddr;
 };
 
 class FlatAtomicCmpswapX2Flat : public Flat {
@@ -648,7 +569,7 @@ public:
   Operand saddr;
 };
 
-class FlatAtomicAddX2Flat : public Flat {
+class FlatAtomicAddX2Flat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicAddX2Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -656,17 +577,9 @@ public:
     modifiers.flat_address = &addr;
     modifiers.flat_offset = inst_.offset & 0xfff;
   }
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand gpumem;
-  Operand flat_scratch;
-  Operand gpumem_in;
-  Operand m0;
-  Operand saddr;
 };
 
-class FlatAtomicSubX2Flat : public Flat {
+class FlatAtomicSubX2Flat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicSubX2Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -674,17 +587,9 @@ public:
     modifiers.flat_address = &addr;
     modifiers.flat_offset = inst_.offset & 0xfff;
   }
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand gpumem;
-  Operand flat_scratch;
-  Operand gpumem_in;
-  Operand m0;
-  Operand saddr;
 };
 
-class FlatAtomicSminX2Flat : public Flat {
+class FlatAtomicSminX2Flat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicSminX2Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -692,17 +597,9 @@ public:
     modifiers.flat_address = &addr;
     modifiers.flat_offset = inst_.offset & 0xfff;
   }
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand gpumem;
-  Operand flat_scratch;
-  Operand gpumem_in;
-  Operand m0;
-  Operand saddr;
 };
 
-class FlatAtomicUminX2Flat : public Flat {
+class FlatAtomicUminX2Flat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicUminX2Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -710,17 +607,9 @@ public:
     modifiers.flat_address = &addr;
     modifiers.flat_offset = inst_.offset & 0xfff;
   }
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand gpumem;
-  Operand flat_scratch;
-  Operand gpumem_in;
-  Operand m0;
-  Operand saddr;
 };
 
-class FlatAtomicSmaxX2Flat : public Flat {
+class FlatAtomicSmaxX2Flat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicSmaxX2Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -728,17 +617,9 @@ public:
     modifiers.flat_address = &addr;
     modifiers.flat_offset = inst_.offset & 0xfff;
   }
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand gpumem;
-  Operand flat_scratch;
-  Operand gpumem_in;
-  Operand m0;
-  Operand saddr;
 };
 
-class FlatAtomicUmaxX2Flat : public Flat {
+class FlatAtomicUmaxX2Flat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicUmaxX2Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -746,17 +627,9 @@ public:
     modifiers.flat_address = &addr;
     modifiers.flat_offset = inst_.offset & 0xfff;
   }
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand gpumem;
-  Operand flat_scratch;
-  Operand gpumem_in;
-  Operand m0;
-  Operand saddr;
 };
 
-class FlatAtomicAndX2Flat : public Flat {
+class FlatAtomicAndX2Flat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicAndX2Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -764,17 +637,9 @@ public:
     modifiers.flat_address = &addr;
     modifiers.flat_offset = inst_.offset & 0xfff;
   }
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand gpumem;
-  Operand flat_scratch;
-  Operand gpumem_in;
-  Operand m0;
-  Operand saddr;
 };
 
-class FlatAtomicOrX2Flat : public Flat {
+class FlatAtomicOrX2Flat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicOrX2Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -782,17 +647,9 @@ public:
     modifiers.flat_address = &addr;
     modifiers.flat_offset = inst_.offset & 0xfff;
   }
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand gpumem;
-  Operand flat_scratch;
-  Operand gpumem_in;
-  Operand m0;
-  Operand saddr;
 };
 
-class FlatAtomicXorX2Flat : public Flat {
+class FlatAtomicXorX2Flat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicXorX2Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -800,17 +657,9 @@ public:
     modifiers.flat_address = &addr;
     modifiers.flat_offset = inst_.offset & 0xfff;
   }
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand gpumem;
-  Operand flat_scratch;
-  Operand gpumem_in;
-  Operand m0;
-  Operand saddr;
 };
 
-class FlatAtomicIncX2Flat : public Flat {
+class FlatAtomicIncX2Flat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicIncX2Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -818,17 +667,9 @@ public:
     modifiers.flat_address = &addr;
     modifiers.flat_offset = inst_.offset & 0xfff;
   }
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand gpumem;
-  Operand flat_scratch;
-  Operand gpumem_in;
-  Operand m0;
-  Operand saddr;
 };
 
-class FlatAtomicDecX2Flat : public Flat {
+class FlatAtomicDecX2Flat : public FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands {
 public:
   FlatAtomicDecX2Flat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -836,14 +677,6 @@ public:
     modifiers.flat_address = &addr;
     modifiers.flat_offset = inst_.offset & 0xfff;
   }
-  Operand vdst;
-  Operand addr;
-  Operand data;
-  Operand gpumem;
-  Operand flat_scratch;
-  Operand gpumem_in;
-  Operand m0;
-  Operand saddr;
 };
 
 class GlobalAtomicAddF32Flat : public Flat {

@@ -14,15 +14,12 @@ template <int M, int K, int Bits, bool BfA, bool BfB, bool Fnuz, bool Gfx942 = f
 int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
              const uint32_t *const *b, const uint32_t *const *index) {
   using namespace rocjitsu::arith;
-  const bool preserve_compatibility =
-      (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+
   if (int error = validate(flags, controls & ~0x7fULL,
                            kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
   }
   // All 12 captured gfx942 forms support exact modes for both FP16_OVFL=0 and 1.
-  // Compatibility retains the existing fast approximate implementation.
   if constexpr (Gfx942) {
     if (is_exact(flags)) {
       constexpr MfmaGfx942Format format =
@@ -72,13 +69,11 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
-    smfmac_float_x86_64_v3<M, K, Bits, BfA, BfB, Fnuz>(d, a, b, index, clamp_overflow,
-                                                       preserve_compatibility);
+    smfmac_float_x86_64_v3<M, K, Bits, BfA, BfB, Fnuz>(d, a, b, index, clamp_overflow);
     return RJ_ARITH_SUCCESS;
   }
 #endif
-  smfmac_float_kernel<M, K, Bits, BfA, BfB, Fnuz>(d, a, b, index, clamp_overflow,
-                                                  preserve_compatibility);
+  smfmac_float_kernel<M, K, Bits, BfA, BfB, Fnuz>(d, a, b, index, clamp_overflow);
   return RJ_ARITH_SUCCESS;
 }
 } // namespace

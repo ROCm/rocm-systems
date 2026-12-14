@@ -1,4 +1,4 @@
-name: hipfile-python-bindings
+name: "hipFile Python bindings"
 run-name: Build and install hipFile Python bindings
 
 env:

@@ -14,9 +14,10 @@ system that separates diagnostic content from its destination.
 
 ## Hook points
 
-Plugins implement a common interface that defines several callback hook
-points. The compute unit and command processor invoke these hooks during
-simulation, and every active plugin receives each callback:
+Plugins implement callbacks on `ExecutionPlugin`. The compute unit and
+command processor invoke these hooks during simulation. The plugin group
+filters high-frequency callbacks by each plugin's hook settings and wave
+subscription.
 
 ### Dispatch
 
@@ -34,16 +35,17 @@ information to track data flow and detect hazards.
 
 ### Register
 
-Called when a wavefront reads a register (SGPR or VGPR). Plugins that
-track register-level hazards use this callback to check whether a
-pending memory operation has been properly waited on before the
-destination register is consumed.
+Implement `AmdgpuRegisterHazardObserver::onAmdgpuRegisterHazard` to receive
+findings from the core memory-wait scoreboard for subscribed waves. Set
+top-level `wait_checking` to `"on"` when loading an observer. Each finding
+identifies the producing and consuming instructions, register overlap and
+required wait. The same pending operation can produce findings at several
+instruction PCs.
 
-Plugins can also implement `AmdgpuRegisterHazardObserver` to receive hazards
-from the core memory-wait scoreboard. Set top-level `wait_checking` to `"on"`
-for these observers. Each finding identifies the producing and consuming
-instructions, register overlap and required wait. The same pending operation
-can produce findings at several instruction PCs.
+Raw register reads and writes have separate callbacks. The group samples
+`observes_sgpr_reads()`, `observes_vgpr_reads()`, `observes_vgpr_writes()` and
+`observes_scalar_register_writes()` when it adds a plugin. Return `false`
+for callbacks the plugin does not use.
 
 ### Barrier
 
@@ -67,10 +69,9 @@ known to have completed from the issuing wave's perspective.
 
 ## Multi-plugin dispatch
 
-Multiple plugins can be active simultaneously. An aggregation layer
-dispatches each callback to every registered plugin in sequence. When a
-plugin is added to this group, the group assigns it a sink for output.
-If no sink is explicitly configured, the default is standard error.
+Multiple plugins can be active simultaneously. The plugin group dispatches
+each callback to its subscribers in registration order and assigns each
+plugin a sink for output. The default sink is standard error.
 
 ## Sink system
 
@@ -98,7 +99,7 @@ JSON config when they need custom settings. `--plugin` is repeatable and require
 that each named plugin load successfully for that launch:
 
 ``` bash
-rocjitsu --plugin race -- ./my_app
+rocjitsu --wait-checking=on --plugin race -- ./my_app
 rocjitsu --profile mi350x --plugin logging -- ./my_app
 ```
 
@@ -106,34 +107,31 @@ rocjitsu --profile mi350x --plugin logging -- ./my_app
 
 ### Race detector
 
-The race detector plugin hooks memory instructions, register reads,
-barriers, and `s_waitcnt` events to detect data races within a
-workgroup. It tracks in-flight memory events through a lifecycle ---
-active, wave-complete, and retired --- and reports when a register or
-LDS byte is accessed before the operation that produced it has been
-properly synchronized.
+The race plugin reports register hazards found by the core memory-wait scoreboard. It checks LDS byte accesses and synchronization within each workgroup and attaches an instruction trace to each report.
 
-The detector identifies three categories of hazard:
+The race plugin requires ordinary register wait checking on every compute unit, with XCNT replay checking disabled. Set top-level `"wait_checking": "on"` or pass `--wait-checking=on`. The loader checks the effective per-CU settings, including overrides.
 
--   **VGPR races**: a vector register is read before a pending global or
-    LDS load has completed.
--   **SGPR races**: a scalar register is read before a pending scalar
-    load has completed.
--   **LDS races**: an LDS byte is read or written by one wave while
-    another wave has an outstanding write to the same byte, without an
-    intervening `s_barrier`.
+The detector reports accesses to pending register results and overwrites
+of registers still held as GDS or export sources. It also reports
+conflicting accesses to the same LDS bytes when a wait or workgroup
+synchronization is missing.
 
 Detection operates at byte granularity: D16 (half-register) loads flag
 races only on the affected bytes, and LDS races are tracked per byte.
 
-Enable the race detector and direct output to files by selecting the plugin and configuring a file sink:
+Add the following top-level settings to a copy of the target configuration named `my_config.json`.
 
-``` json
-{ "plugins": { "race": {} }, "sinks": { "types": ["file"], "dir": "/tmp/output" } }
+```json
+{
+  "wait_checking": "on",
+  "require_all_plugins": true,
+  "plugins": { "race": {} },
+  "sinks": { "types": ["file"], "dir": "/tmp/output" }
+}
 ```
 
 ``` bash
-rocjitsu --config configs/gfx950_mi350x_kmd.json -- ./my_app
+rocjitsu --config my_config.json -- ./my_app
 # Race reports are written to /tmp/output/race.log
 ```
 
@@ -155,34 +153,6 @@ The plugin name for file sinks is `logging`.
 
 ``` bash
 rocjitsu --plugin logging -- ./my_app
-```
-
-## Usage examples
-
-Interactive use with default stderr output:
-
-``` bash
-rocjitsu --plugin race -- ./my_app
-```
-
-Save race reports to files for CI or scripted workflows:
-
-``` json
-{ "plugins": { "race": {} }, "sinks": { "types": ["file"], "dir": "/tmp/output" } }
-```
-
-``` bash
-rocjitsu --config configs/gfx950_mi350x_kmd.json -- ./my_app
-```
-
-Send output to both stderr and a file simultaneously:
-
-``` json
-{ "plugins": { "race": {} }, "sinks": { "types": ["stderr", "file"], "dir": "/tmp/output" } }
-```
-
-``` bash
-rocjitsu --config configs/gfx950_mi350x_kmd.json -- ./my_app
 ```
 
 ## Related pages

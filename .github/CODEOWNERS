@@ -12,7 +12,7 @@
 /.github/workflows/cuid-*.yml                                         @gabrpham @dmitrii-galantsev
 /.github/workflows/hipfile-*.yml                                      @ROCm/hipfile-reviewers
 /.github/workflows/lstt-*.yml                                         @ROCm/lstt
-/.github/workflows/media-libs-ci.yml                                  @ROCm/cv-ml-team
+/.github/workflows/media-libs-ci.yml                                  @ROCm/cv-ml-team @ROCm/therock-infra-write
 /.github/workflows/profiler-hub-*.yml                                 @ROCm/rocm-profiler-hub
 /.github/workflows/rdc-*.yml                                          @ROCm/rdc-reviewers
 /.github/workflows/rocjitsu-*.yml                                     @ROCm/rocjitsu-core-team
@@ -115,6 +115,9 @@
 
 # Profilers
 /profilers/profiler-hub                                               @ROCm/rocm-profiler-hub
+
+# Shared components
+/shared/rocm-trace/                                                   @ROCm/rocm-devtools-team
 
 # Documentation-specific ownership by project (last to take precedence)
 
