@@ -562,6 +562,232 @@ int RocDecodeApiNegativeTests::TestinvalidParseVideoData() {
     return EXIT_SUCCESS;
 }
 
+namespace {
+
+// Display callbacks seen by TestParseVideoDataNotifyEos()
+struct EndOfStreamDisplayCounts {
+    bool in_end_of_stream_packet = false;  // set while a packet with ROCDEC_PKT_ENDOFSTREAM is parsed
+    bool null_call_in_stream = false;      // set by a call with NULL, cleared by the test when it starts a stream
+    int pictures = 0;                      // calls with a RocdecParserDispInfo
+    int pictures_in_end_of_stream_packet = 0;
+    int pictures_after_null = 0;           // calls with a RocdecParserDispInfo after a call with NULL in the same stream
+    int null_calls = 0;                    // calls with a NULL RocdecParserDispInfo
+    int null_calls_elsewhere = 0;          // calls with NULL outside a packet with ROCDEC_PKT_ENDOFSTREAM, for example
+                                           // in a packet without it or in rocDecDestroyVideoParser
+};
+
+int ROCDECAPI EndOfStreamSequenceCallback(void *, RocdecVideoFormat *) { return 1; }
+int ROCDECAPI EndOfStreamDecodeCallback(void *, RocdecPicParams *) { return 1; }
+int ROCDECAPI EndOfStreamDisplayCallback(void *user_data, RocdecParserDispInfo *disp_info) {
+    EndOfStreamDisplayCounts *counts = static_cast<EndOfStreamDisplayCounts *>(user_data);
+    if (disp_info == nullptr) {
+        counts->null_calls++;
+        counts->null_call_in_stream = true;
+        if (!counts->in_end_of_stream_packet) {
+            counts->null_calls_elsewhere++;
+        }
+    } else {
+        counts->pictures++;
+        if (counts->in_end_of_stream_packet) {
+            counts->pictures_in_end_of_stream_packet++;
+        }
+        if (counts->null_call_in_stream) {
+            counts->pictures_after_null++;
+        }
+    }
+    return 1;
+}
+
+// The decode callback only reports success, so these tests need no decoder and no GPU.
+rocDecStatus CreateEndOfStreamTestParser(rocDecVideoCodec codec, bool display_callback, EndOfStreamDisplayCounts *counts,
+                                         RocdecVideoParser *parser_handle) {
+    RocdecParserParams params = {};
+    params.codec_type = codec;
+    params.max_num_decode_surfaces = 1;
+    params.max_display_delay = 1;
+    params.user_data = counts;
+    params.pfn_sequence_callback = EndOfStreamSequenceCallback;
+    params.pfn_decode_picture = EndOfStreamDecodeCallback;
+    params.pfn_display_picture = display_callback ? EndOfStreamDisplayCallback : nullptr;
+    return rocDecCreateVideoParser(parser_handle, &params);
+}
+
+rocDecStatus ParseEndOfStreamTestPacket(RocdecVideoParser parser_handle, EndOfStreamDisplayCounts *counts, const uint8_t *payload,
+                                        uint32_t payload_size, uint32_t flags) {
+    RocdecSourceDataPacket packet = {};
+    packet.payload = payload;
+    packet.payload_size = payload_size;
+    packet.flags = flags;
+    counts->in_end_of_stream_packet = (flags & ROCDEC_PKT_ENDOFSTREAM) != 0;
+    rocDecStatus rocdecode_status = rocDecParseVideoData(parser_handle, &packet);
+    counts->in_end_of_stream_packet = false;
+    return rocdecode_status;
+}
+
+// 8 frames of 64x64 H.264 Main profile, decode order I P B B P B B P, one picture per entry of
+// kNotifyEosAvcPictureSizes. These are the pictures that rocDecGetBitstreamPicData returns from the file that this
+// command writes, which drops the first zero byte of the first start code:
+//   ffmpeg -f lavfi -i testsrc=size=64x64:rate=25 -frames:v 8 -pix_fmt yuv420p -c:v libx264 -preset medium
+//     -profile:v main -bf 2 -g 8 -x264-params scenecut=0:b-pyramid=0:keyint=8:min-keyint=8:ref=2:crf=45
+//     -bsf:v filter_units=remove_types=6 -f h264 notify_eos.264
+const uint8_t kNotifyEosAvcStream[] = {
+    0x00, 0x00, 0x01, 0x67, 0x4d, 0x40, 0x0a, 0xe9, 0x88, 0x4d, 0x80, 0x88, 0x00, 0x00, 0x03, 0x00,
+    0x08, 0x00, 0x00, 0x03, 0x01, 0x90, 0x78, 0x91, 0x29, 0xc0, 0x00, 0x00, 0x00, 0x01, 0x68, 0xea,
+    0xe0, 0x4d, 0x2c, 0x80, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x00, 0xcf, 0x1b, 0x57, 0xba, 0x3e,
+    0x0b, 0x48, 0x08, 0xb1, 0xba, 0x75, 0xb0, 0xdf, 0xed, 0x23, 0x52, 0xd4, 0x6f, 0xff, 0xd1, 0x39,
+    0xe9, 0x91, 0xdc, 0x3f, 0xd8, 0x3f, 0x61, 0xaf, 0x56, 0x21, 0xcb, 0x59, 0x91, 0x5f, 0x4f, 0x55,
+    0x4a, 0x0c, 0xce, 0x37, 0x07, 0x24, 0x50, 0x1f, 0xf3, 0xc0, 0xcf, 0x29, 0xd7, 0xec, 0x5f, 0xeb,
+    0xbc, 0xff, 0x93, 0x97, 0x41, 0xab, 0x84, 0x78, 0x47, 0x8a, 0xf9, 0xfb, 0xe4, 0x70, 0xc2, 0x4b,
+    0x8b, 0x58, 0x21, 0xa5, 0x45, 0x8a, 0xec, 0xd2, 0x5c, 0x82, 0xa5, 0x38, 0x24, 0x16, 0xf7, 0x7d,
+    0xf7, 0xe9, 0x3e, 0x6c, 0xd9, 0x68, 0xfb, 0x0e, 0xb0, 0xf0, 0x1c, 0x53, 0x6c, 0x5b, 0xc3, 0xd5,
+    0x24, 0x4a, 0xfd, 0x63, 0xdf, 0xfa, 0xa2, 0x88, 0xe7, 0x43, 0xd9, 0x5d, 0xa0, 0xd4, 0xb2, 0x29,
+    0xe1, 0x91, 0x44, 0xa6, 0x05, 0x17, 0x84, 0x10, 0xca, 0x49, 0xbd, 0x29, 0xba, 0xc6, 0xdb, 0x2f,
+    0x98, 0xf3, 0x42, 0x23, 0xf9, 0x8d, 0x4d, 0x64, 0x9b, 0x5d, 0x03, 0xe7, 0x78, 0x19, 0x28, 0xf3,
+    0x06, 0x14, 0xb4, 0x0c, 0x22, 0x91, 0xf0, 0x44, 0x90, 0xc6, 0x9d, 0xcd, 0xdb, 0xfa, 0xff, 0xcd,
+    0xdd, 0x59, 0xc0, 0x45, 0x32, 0x6b, 0x39, 0x17, 0xde, 0xc6, 0xc0, 0x9f, 0x3e, 0x47, 0x35, 0xfd,
+    0x79, 0xc2, 0xfd, 0x34, 0x7e, 0xe0, 0xd4, 0x63, 0x27, 0x33, 0x3a, 0xd0, 0x86, 0x0c, 0x4c, 0x2d,
+    0x9c, 0x89, 0x3e, 0xd7, 0x48, 0xb2, 0xde, 0xa1, 0x1d, 0x5d, 0xa3, 0x85, 0x0a, 0x4a, 0x75, 0xd5,
+    0xfc, 0xf8, 0x9f, 0x67, 0xbd, 0xde, 0xa5, 0x81, 0x00, 0x00, 0x00, 0x01, 0x41, 0x9a, 0x26, 0xd8,
+    0x8c, 0xff, 0x89, 0xfa, 0xeb, 0xd7, 0x24, 0x25, 0x6f, 0x18, 0x00, 0x00, 0x00, 0x01, 0x01, 0x9e,
+    0x42, 0xf2, 0x33, 0xff, 0xa9, 0x81, 0x00, 0x00, 0x00, 0x01, 0x01, 0x9e, 0x44, 0xf2, 0x33, 0xff,
+    0xa9, 0x80, 0x00, 0x00, 0x00, 0x01, 0x41, 0x9a, 0x4c, 0xbf, 0x08, 0x64, 0xca, 0x61, 0x19, 0xff,
+    0x8b, 0xfe, 0x3d, 0x64, 0xa6, 0xb5, 0x92, 0xe1, 0x00, 0x00, 0x00, 0x01, 0x01, 0x9e, 0x68, 0xf2,
+    0x33, 0xff, 0xa9, 0x81, 0x00, 0x00, 0x00, 0x01, 0x01, 0x9e, 0x6a, 0xf2, 0x33, 0xff, 0xa9, 0x81,
+    0x00, 0x00, 0x00, 0x01, 0x41, 0x9a, 0x6e, 0xbf, 0x08, 0x64, 0xca, 0x61, 0x19, 0xff, 0x8c, 0xd4,
+    0x96, 0x09, 0xd6, 0x99, 0x41,
+};
+const uint32_t kNotifyEosAvcPictureSizes[] = {265, 18, 12, 12, 22, 12, 12, 20};
+
+} // namespace
+
+int RocDecodeApiNegativeTests::TestParseVideoDataNotifyEos() {
+    std::cout << "info: Executing ROCDEC_PKT_NOTIFY_EOS test cases for the rocDecParseVideoData API" << std::endl;
+    int result = EXIT_SUCCESS;
+
+    // Each codec parser handles the end of stream packet itself, so the NULL call is checked for every codec. A new
+    // parser needs no bitstream for this: the end of stream packet flushes an empty buffer, so the only display
+    // callback expected is the NULL one that ROCDEC_PKT_NOTIFY_EOS asks for. The order and failure checks further
+    // down use AVC only: RocParserHandle sends the NULL call the same way for every codec, once the codec parser has
+    // handled the packet.
+    const struct {
+        rocDecVideoCodec codec;
+        const char *name;
+    } codecs[] = {{rocDecVideoCodec_AVC, "AVC"}, {rocDecVideoCodec_HEVC, "HEVC"}, {rocDecVideoCodec_AV1, "AV1"}, {rocDecVideoCodec_VP9, "VP9"}};
+    const struct {
+        uint32_t flags;
+        bool display_callback;
+        int expected_null_calls;
+        const char *name;
+    } empty_cases[] = {
+        {ROCDEC_PKT_ENDOFSTREAM | ROCDEC_PKT_NOTIFY_EOS, true, 1, "ROCDEC_PKT_ENDOFSTREAM | ROCDEC_PKT_NOTIFY_EOS"},
+        {ROCDEC_PKT_ENDOFSTREAM, true, 0, "ROCDEC_PKT_ENDOFSTREAM"},
+        // There is nothing to count without a display callback, so this case only checks that the call returns
+        // ROCDEC_SUCCESS without crashing.
+        {ROCDEC_PKT_ENDOFSTREAM | ROCDEC_PKT_NOTIFY_EOS, false, 0, "ROCDEC_PKT_ENDOFSTREAM | ROCDEC_PKT_NOTIFY_EOS without a display callback"},
+    };
+    for (const auto &codec : codecs) {
+        for (const auto &test_case : empty_cases) {
+            EndOfStreamDisplayCounts counts;
+            RocdecVideoParser parser_handle = nullptr;
+            rocDecStatus rocdecode_status = CreateEndOfStreamTestParser(codec.codec, test_case.display_callback, &counts, &parser_handle);
+            if (rocdecode_status != ROCDEC_SUCCESS) {
+                std::cerr << codec.name << ", " << test_case.name << ": rocDecCreateVideoParser returned status " << rocdecode_status << std::endl;
+                result = EXIT_FAILURE;
+                continue;
+            }
+            rocdecode_status = ParseEndOfStreamTestPacket(parser_handle, &counts, nullptr, 0, test_case.flags);
+            rocDecDestroyVideoParser(parser_handle);
+            if (rocdecode_status != ROCDEC_SUCCESS || counts.null_calls != test_case.expected_null_calls || counts.pictures != 0) {
+                std::cerr << codec.name << ", " << test_case.name << ": expected status " << ROCDEC_SUCCESS << " and "
+                          << test_case.expected_null_calls << " display callback(s) with NULL, but got status " << rocdecode_status
+                          << ", " << counts.null_calls << " with NULL and " << counts.pictures << " with a picture" << std::endl;
+                result = EXIT_FAILURE;
+            }
+        }
+    }
+
+    // An end of stream packet that fails has not flushed the remaining pictures, so it gets no NULL call. The AVC
+    // parser rejects a payload without a start code.
+    {
+        const uint8_t no_start_code[8] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+        const char *name = "AVC, ROCDEC_PKT_ENDOFSTREAM | ROCDEC_PKT_NOTIFY_EOS with a payload that fails to parse";
+        EndOfStreamDisplayCounts counts;
+        RocdecVideoParser parser_handle = nullptr;
+        rocDecStatus rocdecode_status = CreateEndOfStreamTestParser(rocDecVideoCodec_AVC, true, &counts, &parser_handle);
+        if (rocdecode_status != ROCDEC_SUCCESS) {
+            std::cerr << name << ": rocDecCreateVideoParser returned status " << rocdecode_status << std::endl;
+            result = EXIT_FAILURE;
+        } else {
+            rocdecode_status = ParseEndOfStreamTestPacket(parser_handle, &counts, no_start_code, sizeof(no_start_code),
+                                                          ROCDEC_PKT_ENDOFSTREAM | ROCDEC_PKT_NOTIFY_EOS);
+            rocDecDestroyVideoParser(parser_handle);
+            if (rocdecode_status == ROCDEC_SUCCESS || counts.null_calls != 0) {
+                std::cerr << name << ": expected an error status and no display callback with NULL, but got status "
+                          << rocdecode_status << " and " << counts.null_calls << " with NULL" << std::endl;
+                result = EXIT_FAILURE;
+            }
+        }
+    }
+
+    // With pictures, check that the NULL call comes after all of them, that ROCDEC_PKT_NOTIFY_EOS without
+    // ROCDEC_PKT_ENDOFSTREAM asks for nothing, and that a parser that goes on to another stream sends the NULL call at
+    // the end of each one. The display delay of 1 leaves at least the last picture of a stream for its end of stream
+    // packet to output, so a NULL call sent before it would be seen.
+    const struct {
+        uint32_t picture_flags;       // flags of every packet with a picture
+        uint32_t last_picture_flags;  // added to the flags of the packet with the last picture
+        uint32_t end_flags;           // flags of an empty packet sent after the pictures, 0 to send none
+        int streams;                  // times the pictures and the empty packet are sent to the same parser
+        int expected_null_calls;      // per stream
+        const char *name;
+    } stream_cases[] = {
+        {0, 0, ROCDEC_PKT_ENDOFSTREAM, 1, 0, "pictures, then ROCDEC_PKT_ENDOFSTREAM"},
+        // Other flags don't matter, such as the ROCDEC_PKT_TIMESTAMP that RocVideoDecoder adds to every packet.
+        {0, 0, ROCDEC_PKT_TIMESTAMP | ROCDEC_PKT_ENDOFSTREAM | ROCDEC_PKT_NOTIFY_EOS, 1, 1,
+         "pictures, then ROCDEC_PKT_TIMESTAMP | ROCDEC_PKT_ENDOFSTREAM | ROCDEC_PKT_NOTIFY_EOS"},
+        {ROCDEC_PKT_NOTIFY_EOS, 0, ROCDEC_PKT_ENDOFSTREAM, 1, 0, "pictures with ROCDEC_PKT_NOTIFY_EOS, then ROCDEC_PKT_ENDOFSTREAM"},
+        {0, ROCDEC_PKT_ENDOFSTREAM | ROCDEC_PKT_NOTIFY_EOS, 0, 1, 1, "pictures, the last one with ROCDEC_PKT_ENDOFSTREAM | ROCDEC_PKT_NOTIFY_EOS"},
+        {0, 0, ROCDEC_PKT_ENDOFSTREAM | ROCDEC_PKT_NOTIFY_EOS, 2, 1, "two streams, each with pictures, then ROCDEC_PKT_ENDOFSTREAM | ROCDEC_PKT_NOTIFY_EOS"},
+    };
+    const int num_pictures = static_cast<int>(sizeof(kNotifyEosAvcPictureSizes) / sizeof(kNotifyEosAvcPictureSizes[0]));
+    for (const auto &test_case : stream_cases) {
+        EndOfStreamDisplayCounts counts;
+        RocdecVideoParser parser_handle = nullptr;
+        rocDecStatus rocdecode_status = CreateEndOfStreamTestParser(rocDecVideoCodec_AVC, true, &counts, &parser_handle);
+        if (rocdecode_status != ROCDEC_SUCCESS) {
+            std::cerr << "AVC, " << test_case.name << ": rocDecCreateVideoParser returned status " << rocdecode_status << std::endl;
+            result = EXIT_FAILURE;
+            continue;
+        }
+        for (int stream = 0; stream < test_case.streams && rocdecode_status == ROCDEC_SUCCESS; stream++) {
+            counts.null_call_in_stream = false;
+            const uint8_t *picture = kNotifyEosAvcStream;
+            for (int i = 0; i < num_pictures && rocdecode_status == ROCDEC_SUCCESS; i++) {
+                uint32_t flags = test_case.picture_flags | (i == num_pictures - 1 ? test_case.last_picture_flags : 0);
+                rocdecode_status = ParseEndOfStreamTestPacket(parser_handle, &counts, picture, kNotifyEosAvcPictureSizes[i], flags);
+                picture += kNotifyEosAvcPictureSizes[i];
+            }
+            if (rocdecode_status == ROCDEC_SUCCESS && test_case.end_flags != 0) {
+                rocdecode_status = ParseEndOfStreamTestPacket(parser_handle, &counts, nullptr, 0, test_case.end_flags);
+            }
+        }
+        rocDecDestroyVideoParser(parser_handle);
+        const int expected_pictures = num_pictures * test_case.streams;
+        const int expected_null_calls = test_case.expected_null_calls * test_case.streams;
+        if (rocdecode_status != ROCDEC_SUCCESS || counts.pictures != expected_pictures || counts.pictures_in_end_of_stream_packet < test_case.streams ||
+            counts.null_calls != expected_null_calls || counts.null_calls_elsewhere != 0 || counts.pictures_after_null != 0) {
+            std::cerr << "AVC, " << test_case.name << ": expected status " << ROCDEC_SUCCESS << ", " << expected_pictures
+                      << " pictures, at least one per stream from its end of stream packet, then " << expected_null_calls
+                      << " display callback(s) with NULL, but got status " << rocdecode_status << ", " << counts.pictures << " pictures ("
+                      << counts.pictures_in_end_of_stream_packet << " from end of stream packets, " << counts.pictures_after_null
+                      << " after a NULL call in the same stream) and " << counts.null_calls << " with NULL (" << counts.null_calls_elsewhere
+                      << " outside end of stream packets)" << std::endl;
+            result = EXIT_FAILURE;
+        }
+    }
+    return result;
+}
+
 int RocDecodeApiNegativeTests::TestinvalidDestroyVideoParser() {
     std::cout << "info: Executing negative test cases for the rocDecDestroyVideoParser API" << std::endl;
     // Scenario 1: Pass nullptr for parser_handle
@@ -669,7 +895,7 @@ int RocDecodeApiNegativeTests::RunTests() {
     if (TestInvalidCreateDecoder() || TestCreateDecoderSizeOutsideCaps() || TestInvalidDestroyDecoder() || TestInvalidGetDecoderCaps() || TestInvalidDecodeFrame() ||
         TestInvalidGetDecodeStatus() || TestInvalidReconfigureDecoder() || TestFailedReconfigureDecoder() ||
         TestinvalidGetVideoFrame() || TestinvalidGetErrorName() ||
-        TestinvalidCreateVideoParser() || TestinvalidParseVideoData() || TestinvalidDestroyVideoParser() ||
+        TestinvalidCreateVideoParser() || TestinvalidParseVideoData() || TestParseVideoDataNotifyEos() || TestinvalidDestroyVideoParser() ||
         TestinvalidCreateBitstreamReader() || TestinvalidGetBitstreamCodecType() || TestinvalidGetBitstreamBitDepth() ||
         TestinvalidGetBitstreamPicData() || TestinvalidDestroyBitstreamReader()) {
             std::cerr << "One or more negative tests failed." << std::endl;
