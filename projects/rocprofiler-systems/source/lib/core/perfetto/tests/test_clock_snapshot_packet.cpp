@@ -14,9 +14,7 @@ namespace
 {
 namespace pbzero = ::perfetto::protos::pbzero;
 
-// Uptime of about 59 days.
 constexpr std::uint64_t k_boottime_ns = 5'084'580'500'000'000;
-// Wall-clock nanoseconds
 constexpr std::uint64_t k_realtime_ns = 1'796'800'000'000'001'000;
 
 constexpr auto k_boottime_id = static_cast<std::uint32_t>(pbzero::BUILTIN_CLOCK_BOOTTIME);

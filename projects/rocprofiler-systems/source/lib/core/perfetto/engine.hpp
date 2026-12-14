@@ -54,10 +54,11 @@ inline constexpr std::uint32_t k_fallback_machine_id = 1;
 [[nodiscard]] std::uint32_t
 perfetto_machine_id(std::uint64_t node_id);
 
-/// @brief Returns the protobuf bytes of the field TracePacket.machine_id = @p machine_id.
-/// The engine appends these bytes to every packet that it collects.
+/// @brief Returns TracePacket.machine_id = @p machine_id serialized as protobuf bytes:
+/// the tag, then the value. The engine appends these bytes to every packet that it
+/// collects.
 [[nodiscard]] std::vector<char>
-encode_machine_id_field(std::uint32_t machine_id);
+serialize_machine_id(std::uint32_t machine_id);
 
 engine_config
 build_engine_config_from_settings();
@@ -108,7 +109,7 @@ private:
                                      std::size_t size) noexcept;
 
     engine_config                       m_cfg{};
-    std::vector<char>                   m_machine_id_field;
+    std::vector<char>                   m_serialized_machine_id;
     Backend                             m_backend{};
     bool                                m_running{ false };
     std::weak_ptr<trace_sink_interface> m_active_sink;

@@ -164,22 +164,22 @@ perfetto_machine_id(std::uint64_t node_id)
     const auto low_bits = static_cast<std::uint32_t>(node_id);
     if(low_bits == 0)
     {
-        LOG_WARNING(
-            "The low 32 bits of this node's ID are 0, which Perfetto reads as no machine "
-            "ID, so this node's Perfetto traces use the fallback machine ID {0}.",
-            k_fallback_machine_id);
+        LOG_WARNING("The low 32 bits of this node's ID are 0. These bits are used as the "
+                    "Perfetto machine ID, and Perfetto reads 0 as no machine ID. "
+                    "To prevent this, the fallback machine ID {} is used.",
+                    k_fallback_machine_id);
         return k_fallback_machine_id;
     }
     return low_bits;
 }
 
-// The engine appends this field to packets that are already serialized, so it needs the
-// field as raw protobuf bytes. Written by hand, the bytes would hard-code the field
+// The engine appends the machine ID to packets that are already serialized, so it needs
+// the machine ID serialized too. Written by hand, the bytes would hard-code the field
 // number and the wire type, and asserts would have to check them against the SDK.
-// Instead, the SDK's own encoder writes the field from its TracePacket definition. A
-// TracePacket that holds only machine_id serializes to exactly this field.
+// Instead, the SDK's own encoder writes the bytes from its TracePacket definition. A
+// TracePacket that holds only machine_id serializes to exactly these bytes.
 std::vector<char>
-encode_machine_id_field(std::uint32_t machine_id)
+serialize_machine_id(std::uint32_t machine_id)
 {
     protozero::HeapBuffered<::perfetto::protos::pbzero::TracePacket> packet;
     packet->set_machine_id(machine_id);

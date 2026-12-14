@@ -66,20 +66,20 @@ TEST(perfetto_machine_id, replaces_zero_low_bits_with_a_fallback)
 }
 
 // ----------------------------------------------------------------------------
-// encode_machine_id_field
+// serialize_machine_id
 // ----------------------------------------------------------------------------
 
-TEST(encode_machine_id_field, writes_tag_and_value_as_varints)
+TEST(serialize_machine_id, writes_tag_and_value_as_varints)
 {
     // 0x1111: its varint takes two bytes, like the tag of field 98.
     constexpr std::uint32_t k_machine_id = 0x1111;
     // Tag of field 98 with wire type varint (0x90 0x06), then 0x1111 (0x91 0x22).
     constexpr std::array<unsigned char, 4> k_expected_bytes{ 0x90, 0x06, 0x91, 0x22 };
 
-    const auto field = rocprofsys::core::encode_machine_id_field(k_machine_id);
+    const auto bytes = rocprofsys::core::serialize_machine_id(k_machine_id);
 
     EXPECT_EQ(
-        std::vector<unsigned char>(field.begin(), field.end()),
+        std::vector<unsigned char>(bytes.begin(), bytes.end()),
         std::vector<unsigned char>(k_expected_bytes.begin(), k_expected_bytes.end()));
 }
 
@@ -330,19 +330,19 @@ TEST(perfetto_engine_cached, start_then_stop_with_no_emission_drains_empty)
     EXPECT_TRUE(sink->records().empty());
 }
 
-// Builds the expected framed byte sequence for a raw TracePacket payload
-// by reusing the production helpers — keeps the test in lockstep with the
-// engine's framing rather than re-deriving the protobuf wire format here.
 namespace
 {
+// Builds the bytes that cached_perfetto_engine::append_packet_with_machine_id stores
+// for one packet: Trace.packets tag, length, payload, machine ID field. Reuses the
+// production encoders instead of re-deriving the protobuf wire format.
 std::vector<char>
 frame_packet(const std::vector<char>& payload)
 {
-    // The engine appends the configured machine ID to every packet.
     auto       packet = payload;
-    const auto machine_id_field =
-        rocprofsys::core::encode_machine_id_field(k_test_machine_id);
-    packet.insert(packet.end(), machine_id_field.begin(), machine_id_field.end());
+    const auto serialized_machine_id =
+        rocprofsys::core::serialize_machine_id(k_test_machine_id);
+    packet.insert(packet.end(), serialized_machine_id.begin(),
+                  serialized_machine_id.end());
 
     std::vector<char> out;
     out.reserve(packet.size() + rocprofsys::core::TRACE_PACKETS_TAG_BYTES +
@@ -377,11 +377,11 @@ TEST(perfetto_engine_cached, drain_one_source_one_record)
     EXPECT_TRUE(sink->finalized());
 }
 
-TEST(perfetto_engine_cached, drain_two_sources_no_cross_bleed)
+TEST(perfetto_engine_cached, drain_two_sources_no_cross_mixing)
 {
     // Two sources with different pids; engine.stop() must produce two
     // records, each containing only its source's framed bytes (no
-    // cross-pid bleed in the engine's per-pid collector). Per-source
+    // cross-pid mixing in the engine's per-pid collector). Per-source
     // drain order is intentionally unspecified — the engine iterates an
     // unordered_map, so assertions accept either order.
     rocprofsys::core::cached_perfetto_engine engine{ make_test_config() };
@@ -619,7 +619,7 @@ TEST(perfetto_engine_cached, stop_rethrows_first_drain_exception_after_finalize)
         << target->first_thrown_pid() << "), got: " << caught_message;
 }
 
-TEST(perfetto_engine_cached, concurrent_append_packet_with_machine_id_no_loss_or_bleed)
+TEST(perfetto_engine_cached, concurrent_append_packet_with_machine_id_no_loss_or_mixing)
 {
     // The lock-free hot path: after preregister_pids freezes the per-pid
     // map, parser threads call append_packet_with_machine_id against their own pid
@@ -646,7 +646,7 @@ TEST(perfetto_engine_cached, concurrent_append_packet_with_machine_id_no_loss_or
     }
     engine.preregister_pids(pids);
 
-    // Per-pid payloads are tagged with (pid, index) so cross-pid bleed
+    // Per-pid payloads are tagged with (pid, index) so cross-pid mixing
     // is detectable by inspecting any single byte of any record.
     auto make_payload = [](int pid, int idx) {
         std::vector<char> payload;

@@ -43,14 +43,3 @@ now_ns() noexcept
     return static_cast<std::uint64_t>(now().count());
 }
 }  // namespace rocprofsys::inline common::clocks::timeline
-
-namespace rocprofsys::inline common::clocks::thread_cpu
-{
-/// CPU time used so far by the calling thread (`CLOCK_THREAD_CPUTIME_ID`); zero if
-/// the clock fails. Only the difference between two reads on one thread is meaningful.
-[[nodiscard]] inline std::chrono::nanoseconds
-now() noexcept
-{
-    return clocks::read(CLOCK_THREAD_CPUTIME_ID);
-}
-}  // namespace rocprofsys::inline common::clocks::thread_cpu

@@ -91,15 +91,15 @@ fill_clock_snapshot_packet(::perfetto::protos::pbzero::TracePacket& packet,
     // boottime_ns as a delta instead of an absolute timestamp.
     packet.set_timestamp_clock_id(k_boottime_id);
 
-    auto*      snapshot  = packet.set_clock_snapshot();
-    const auto add_clock = [snapshot](std::uint32_t clock_id,
-                                      std::uint64_t timestamp_ns) {
-        auto* clock = snapshot->add_clocks();
-        clock->set_clock_id(clock_id);
-        clock->set_timestamp(timestamp_ns);
-    };
-    add_clock(k_boottime_id, boottime_ns);
-    add_clock(k_realtime_id, realtime_ns);
+    auto* snapshot = packet.set_clock_snapshot();
+
+    auto* boottime_clock = snapshot->add_clocks();
+    boottime_clock->set_clock_id(k_boottime_id);
+    boottime_clock->set_timestamp(boottime_ns);
+
+    auto* realtime_clock = snapshot->add_clocks();
+    realtime_clock->set_clock_id(k_realtime_id);
+    realtime_clock->set_timestamp(realtime_ns);
 }
 
 void

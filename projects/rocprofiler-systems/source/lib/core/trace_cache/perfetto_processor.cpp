@@ -26,6 +26,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <fmt/format.h>
 #include <functional>
 #include <map>
 #include <nlohmann/json.hpp>
@@ -35,6 +36,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -598,20 +600,6 @@ emit_grouped_event(bool group_by_queue, QueueCategory queue_cat,
                                            end_ts);
     }
 }
-
-void
-emit_process_clock_snapshot(const info::process& process)
-{
-    if(process.start_realtime_ns == 0)
-    {
-        LOG_WARNING("pid {}: the process metadata has no wall-clock reading; Perfetto "
-                    "cannot align this trace with traces from other nodes",
-                    process.pid);
-        return;
-    }
-    core::perfetto::emit_clock_snapshot_packet(process.start_timeline_ns,
-                                               process.start_realtime_ns);
-}
 }  // namespace
 
 perfetto_processor_t::perfetto_processor_t(
@@ -652,7 +640,17 @@ perfetto_processor_t::prepare_for_processing()
     core::perfetto::ensure_synthetic_process_track_emitted(
         static_cast<int>(m_process_id));
     core::perfetto::emit_system_info_packet(node_info::get_instance());
-    emit_process_clock_snapshot(m_metadata.get_process_info());
+
+    // Process start always stores a wall-clock reading; 0 means that the CLOCK_REALTIME
+    // read failed, which Linux does not do for a valid clock.
+    const auto process = m_metadata.get_process_info();
+    if(process.start_realtime_ns == 0)
+    {
+        throw std::logic_error(fmt::format(
+            "pid {}: the process metadata has no wall-clock reading", process.pid));
+    }
+    core::perfetto::emit_clock_snapshot_packet(process.start_timeline_ns,
+                                               process.start_realtime_ns);
 }
 
 template <typename CategoryT, typename FuncT, typename... Args>
