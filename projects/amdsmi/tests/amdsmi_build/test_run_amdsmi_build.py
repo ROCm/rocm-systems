@@ -19,11 +19,14 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 def _load_module():
     here = Path(__file__).resolve().parent
-    spec = importlib.util.spec_from_file_location("run_amdsmi_build", here / "run_amdsmi_build.py")
+    spec = importlib.util.spec_from_file_location(
+        "run_amdsmi_build", here / "run_amdsmi_build.py"
+    )
     mod = importlib.util.module_from_spec(spec)
     # Register before exec: @dataclass resolves its module via sys.modules on
     # Python 3.12+, so a module loaded outside sys.modules fails to import.
@@ -228,9 +231,7 @@ class SummarizeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             results = Path(td)
             (results / "test_nic_vpd_suite.log").write_text("20 tests run, 0 failed\n")
-            (results / "test_nic_stats_suite.log").write_text(
-                "175 tests run, 1 failed\nExit code: 1\n"
-            )
+            (results / "test_nic_stats_suite.log").write_text("175 tests run, 1 failed\nExit code: 1\n")
             summary = results / "summary.md"
             n = rab.summarize_results(results, "TestOS", summary)
             text = summary.read_text()
@@ -343,7 +344,7 @@ class SummarizeTests(unittest.TestCase):
         block = "".join(f"detail line {k} " + "x" * 300 + "\n" for k in range(6))
         log = "".join(block + f"[  FAILED  ] Suite.Test{i}\n" for i in range(100))
         excerpt = rab._excerpt(log, re.compile(r"\[  FAILED  \]"), before=6)
-        self.assertLess(len(excerpt), rab.SUMMARY_MAX_CHARS + 25_000)
+        self.assertLess(len(excerpt), rab.SUMMARY_MAX_CHARS + 2_000)
         self.assertIn("[  FAILED  ] Suite.Test0", excerpt)
         self.assertIn("detail line 5", excerpt)
 
@@ -374,6 +375,64 @@ class SummarizeTests(unittest.TestCase):
         self.assertIn("FAIL: x", excerpt)
         self.assertNotIn("noise 99", excerpt)
         self.assertNotIn("after 0\n", excerpt)
+
+    def _summary_text(self, name, content):
+        with tempfile.TemporaryDirectory() as td:
+            results = Path(td)
+            (results / name).write_text(content)
+            summary = results / "summary.md"
+            rab.summarize_results(results, "TestOS", summary)
+            return summary.read_text()
+
+    def test_nic_failing_check_early_in_a_long_suite_is_kept(self):
+        checks = "".join(f"  PASS: check {i}\n" for i in range(177))
+        checks = checks.replace("  PASS: check 50\n", "  FAIL: check 50 - bad value\n")
+        text = self._summary_text(
+            "test_nic_stats_suite.log", checks + "\n177 tests run, 1 failed\nExit code: 1\n"
+        )
+        self.assertIn("FAIL: check 50 - bad value", text)
+        self.assertNotIn("PASS: check 60", text)
+
+    def test_nic_crash_without_a_failing_check_shows_the_tail(self):
+        text = self._summary_text(
+            "test_nic_stats_suite.log", "  PASS: check 1\nsegmentation fault\nExit code: 139\n"
+        )
+        self.assertIn("segmentation fault", text)
+
+    def test_stage_failure_keeps_its_headline_and_last_error(self):
+        steps = "".join(f"step {i}\n" for i in range(100))
+        text = self._summary_text(
+            "build_result.txt", "BUILD FAILED: make exited 2\n" + steps + "last error\n"
+        )
+        self.assertIn("BUILD FAILED: make exited 2", text)
+        self.assertIn("last error", text)
+        self.assertNotIn("step 50\n", text)
+
+    def test_example_crash_keeps_three_lines_each_side(self):
+        pre = "".join(f"pre {i}\n" for i in range(100))
+        post = "".join(f"post {i}\n" for i in range(100))
+        text = self._summary_text("amd_smi_drm_ex.log", pre + "SIGSEGV\n" + post)
+        self.assertIn("pre 97\n", text)
+        self.assertNotIn("pre 96\n", text)
+        self.assertIn("post 2\n", text)
+        self.assertNotIn("post 3\n", text)
+
+    def test_python_failure_keeps_twelve_lines_after_and_none_before(self):
+        pre = "".join(f"pre {i}\n" for i in range(100))
+        post = "".join(f"post {i}\n" for i in range(100))
+        text = self._summary_text("unit_test_output.txt", pre + "FAIL: test_a\n" + post)
+        self.assertIn("post 11\n", text)
+        self.assertNotIn("post 12\n", text)
+        self.assertNotIn("pre 99\n", text)
+
+    def test_a_line_that_does_not_fit_ends_the_context(self):
+        log = "noise\n" * 10 + "MATCH\n" + "B" * 60 + "\nc\n" + "noise\n" * 50
+        with mock.patch.object(rab, "SUMMARY_TAIL_LINES", 1), mock.patch.object(
+            rab, "SUMMARY_MAX_CHARS", 50
+        ):
+            excerpt = rab._excerpt(log, re.compile("MATCH"), after=3)
+        self.assertIn("MATCH", excerpt)
+        self.assertNotIn("\nc\n", excerpt)
 
 
 if __name__ == "__main__":

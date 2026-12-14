@@ -195,7 +195,7 @@ import sysconfig
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, List, Optional
+from typing import Iterable, List, Optional, Pattern
 
 DEFAULT_LOG_DIR = Path("logs") / "amdsmi"
 
@@ -943,7 +943,12 @@ def verify_wheel_site_packages(cfg: "RunnerConfig") -> None:
         # instead. The runner is a disposable container, so overriding PEP 668
         # is safe here.
         install_cmd.append("--break-system-packages")
-    run_command(install_cmd, name="pip-install-wheel", retries=1, log_dir=cfg.log_dir)
+    run_command(
+        install_cmd,
+        name="pip-install-wheel",
+        retries=1,
+        log_dir=cfg.log_dir,
+    )
 
     run_command(
         ["python3", "-m", "pip", "show", "amdsmi"],
@@ -1245,7 +1250,13 @@ SUMMARY_MAX_LINE = 400
 SUMMARY_MAX_CHARS = 20000
 
 
-def _excerpt(text: str, pattern=None, head: int = 0, before: int = 0, after: int = 0) -> str:
+def _excerpt(
+    text: str,
+    pattern: Optional[Pattern] = None,
+    head: int = 0,
+    before: int = 0,
+    after: int = 0,
+) -> str:
     """Short, fenced view of a log, with context around the matching lines, nearest first.
 
     A whole log can pass GitHub's 1024k step summary limit, which drops the summary.
@@ -1291,8 +1302,6 @@ def _excerpt(text: str, pattern=None, head: int = 0, before: int = 0, after: int
             out.append(f"... ({i - last - 1} lines not shown)")
         out.append(clip(lines[i]))
         last = i
-    if last < len(lines) - 1:
-        out.append(f"... ({len(lines) - last - 1} lines not shown)")
     return _fenced("\n".join(out))
 
 
@@ -1381,14 +1390,16 @@ def summarize_results(results_dir: Path, os_label: str, summary_file: Optional[P
             failures.append(f"{name} ({count})")
             details.append(f"#### {name} \u2014 {title}\n\n" + _excerpt(text, fail_re, after=12))
 
-    # 4b. standalone NIC suites run next to amdsmitst; they print no FAIL: line the gtest or
-    # unittest checks above would match, so the exit code is the only signal.
+    # 4b. standalone NIC suites run next to amdsmitst. They print one indented "  FAIL: <check>"
+    # line per failed check and only totals at the end, so the failing line is excerpted; a crash
+    # that prints none is still covered by the tail.
+    nic_fail_re = _re.compile(r"^\s*FAIL:")
     for suite_log in sorted(results_dir.glob("test_nic_*_suite.log")):
         text = suite_log.read_text(encoding="utf-8", errors="replace")
         rc = _exit_code(text)
         if rc:
             failures.append(f"{suite_log.stem} (exit {rc})")
-            details.append(f"#### {suite_log.stem}: exit {rc}\n\n" + _excerpt(text))
+            details.append(f"#### {suite_log.stem}: exit {rc}\n\n" + _excerpt(text, nic_fail_re))
 
     # 5. example test results (segfault detection)
     crash_re = _re.compile(r"segfault|SIGSEGV|abort", _re.IGNORECASE)
