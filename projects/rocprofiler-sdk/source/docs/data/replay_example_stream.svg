@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="760" viewBox="0 0 1120 760" font-family="Inter, 'Noto Sans', 'DejaVu Sans', sans-serif">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#7c3aed"/></marker></defs>
+<rect x="0" y="0" width="1120" height="760" rx="0" fill="#ffffff"/>
+<text x="30" y="40" font-size="21" fill="#1f2937" font-weight="700" text-anchor="start">How the example runs with three counter groups</text>
+<text x="30" y="66" font-size="14.5" fill="#4b5563" font-weight="400" text-anchor="start">The time-step loop is the range. It runs three times in one run of the application: one pass per --pmc group.</text>
+<rect x="30" y="92" width="430" height="500" rx="12" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.5"/>
+<text x="50" y="122" font-size="16.5" fill="#1f2937" font-weight="700" text-anchor="start">The application</text>
+<rect x="50" y="138" width="390" height="40" rx="8" fill="#e5e7eb"/>
+<text x="245.0" y="163.0" font-size="13.5" fill="#374151" font-weight="600" text-anchor="middle">warm-up, start values, hipDeviceSynchronize()</text>
+<rect x="50" y="188" width="390" height="52" rx="8" fill="#0d9488"/>
+<text x="245.0" y="211.0" font-size="13.5" fill="#ffffff" font-weight="600" text-anchor="middle">rocprofiler_range_replay_begin(1)</text>
+<text x="245.0" y="229.0" font-size="11.5" fill="#ffffff" font-weight="400" text-anchor="middle">after registering the host state and sigsetjmp: the range starts here</text>
+<rect x="50" y="250" width="390" height="196" rx="10" fill="#ffffff" stroke="#64748b" stroke-width="1.5"/>
+<text x="66" y="276" font-size="13.5" fill="#4b5563" font-weight="600" text-anchor="start">the range: the time-step loop</text>
+<rect x="66" y="288" width="358" height="40" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="245.0" y="313.0" font-size="13.5" fill="#1f2937" font-weight="600" text-anchor="middle">kernels: copy, mul, add, triad, dot</text>
+<rect x="66" y="336" width="358" height="40" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="245.0" y="361.0" font-size="13.5" fill="#1f2937" font-weight="600" text-anchor="middle">copy of the dot parts to the host</text>
+<rect x="66" y="384" width="358" height="40" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="245.0" y="409.0" font-size="13.5" fill="#1f2937" font-weight="600" text-anchor="middle">host: add the parts, count the step</text>
+<rect x="50" y="456" width="390" height="52" rx="8" fill="#0d9488"/>
+<text x="245.0" y="479.0" font-size="13.5" fill="#ffffff" font-weight="600" text-anchor="middle">rocprofiler_range_replay_end()</text>
+<text x="245.0" y="497.0" font-size="11.5" fill="#ffffff" font-weight="400" text-anchor="middle">after hipDeviceSynchronize(): restores and jumps back, or returns</text>
+<rect x="50" y="518" width="390" height="40" rx="8" fill="#e5e7eb"/>
+<text x="245.0" y="543.0" font-size="13.5" fill="#374151" font-weight="600" text-anchor="middle">check and print the results</text>
+<path d="M 440 482 C 484 482, 484 214, 444 214" fill="none" stroke="#7c3aed" stroke-width="2.5" stroke-dasharray="6 4" marker-end="url(#arrow)"/>
+<text x="480" y="352.0" font-size="12" fill="#7c3aed" font-weight="700" text-anchor="start">jump</text>
+<rect x="520" y="92" width="570" height="500" rx="12" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.5"/>
+<text x="540" y="122" font-size="16.5" fill="#1f2937" font-weight="700" text-anchor="start">What the profiler does, in order</text>
+<rect x="540" y="138" width="530" height="54" rx="8" fill="#7c3aed"/>
+<text x="556" y="162.0" font-size="13.5" fill="#ffffff" font-weight="600" text-anchor="start">1  Snapshot at the start of the range</text>
+<text x="556" y="180.0" font-size="11.5" fill="#ffffff" font-weight="400" text-anchor="start">saves the device memory of every GPU and the registered host state</text>
+<rect x="540" y="201" width="530" height="54" rx="8" fill="#2563eb"/>
+<text x="556" y="225.0" font-size="13.5" fill="#ffffff" font-weight="600" text-anchor="start">2  Pass 0: the application's own run of the loop</text>
+<text x="556" y="243.0" font-size="11.5" fill="#ffffff" font-weight="400" text-anchor="start">counters = group 1: SQ_WAVES, SQ_INSTS_VALU, GRBM_COUNT</text>
+<rect x="540" y="264" width="530" height="54" rx="8" fill="#7c3aed"/>
+<text x="556" y="288.0" font-size="13.5" fill="#ffffff" font-weight="600" text-anchor="start">3  Restore and jump back</text>
+<text x="556" y="306.0" font-size="11.5" fill="#ffffff" font-weight="400" text-anchor="start">memory returns to the snapshot; execution returns to the start of the range</text>
+<rect x="540" y="327" width="530" height="54" rx="8" fill="#ea580c"/>
+<text x="556" y="351.0" font-size="13.5" fill="#ffffff" font-weight="600" text-anchor="start">4  Pass 1: the loop runs again</text>
+<text x="556" y="369.0" font-size="11.5" fill="#ffffff" font-weight="400" text-anchor="start">counters = group 2: SQ_WAVES, SQ_INSTS_VALU, GRBM_GUI_ACTIVE</text>
+<rect x="540" y="390" width="530" height="54" rx="8" fill="#7c3aed"/>
+<text x="556" y="414.0" font-size="13.5" fill="#ffffff" font-weight="600" text-anchor="start">5  Restore and jump back</text>
+<text x="556" y="432.0" font-size="11.5" fill="#ffffff" font-weight="400" text-anchor="start">the same as step 3</text>
+<rect x="540" y="453" width="530" height="54" rx="8" fill="#16a34a"/>
+<text x="556" y="477.0" font-size="13.5" fill="#ffffff" font-weight="600" text-anchor="start">6  Pass 2: the loop runs again</text>
+<text x="556" y="495.0" font-size="11.5" fill="#ffffff" font-weight="400" text-anchor="start">counters = group 3: SQ_WAVES, SQ_INSTS_VALU, SQ_INSTS_SMEM</text>
+<rect x="540" y="516" width="530" height="54" rx="8" fill="#64748b"/>
+<text x="556" y="540.0" font-size="13.5" fill="#ffffff" font-weight="600" text-anchor="start">7  Continue</text>
+<text x="556" y="558.0" font-size="11.5" fill="#ffffff" font-weight="400" text-anchor="start">rocprofiler_range_replay_end() returns; the application goes on with the results of pass 2</text>
+<rect x="30" y="612" width="1060" height="124" rx="12" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.5"/>
+<text x="50" y="642" font-size="16.5" fill="#1f2937" font-weight="700" text-anchor="start">Where the results go</text>
+<text x="50" y="668" font-size="13.5" fill="#4b5563" font-weight="400" text-anchor="start">Each kernel launch of each pass has one counter record, identified by its dispatch ID and its replay pass.</text>
+<rect x="50" y="682" width="330.6666666666667" height="40" rx="8" fill="#ffffff" stroke="#64748b" stroke-width="1.5"/>
+<text x="64" y="707" font-size="13.5" fill="#1f2937" font-weight="700" text-anchor="start">JSON</text>
+<text x="116" y="707" font-size="12.5" fill="#4b5563" font-weight="400" text-anchor="start">replay_pass in each counter record</text>
+<rect x="394.6666666666667" y="682" width="330.6666666666667" height="40" rx="8" fill="#ffffff" stroke="#64748b" stroke-width="1.5"/>
+<text x="408.6666666666667" y="707" font-size="13.5" fill="#1f2937" font-weight="700" text-anchor="start">rocpd</text>
+<text x="460.6666666666667" y="707" font-size="12.5" fill="#4b5563" font-weight="400" text-anchor="start">replay_pass column of pmc_events</text>
+<rect x="739.3333333333334" y="682" width="330.6666666666667" height="40" rx="8" fill="#ffffff" stroke="#64748b" stroke-width="1.5"/>
+<text x="753.3333333333334" y="707" font-size="13.5" fill="#1f2937" font-weight="700" text-anchor="start">CSV</text>
+<text x="805.3333333333334" y="707" font-size="12.5" fill="#4b5563" font-weight="400" text-anchor="start">no pass column</text>
+</svg>
