@@ -7,12 +7,17 @@
 #include <hip_test_common.hh>
 #include <hip_test_process.hh>
 
+#include <sys/stat.h>
+
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <map>
 #include <string>
+#include <tuple>
 
 /**
  * @addtogroup hipMemcpy hipMemcpy
@@ -25,6 +30,29 @@
 namespace {
 
 namespace fs = std::filesystem;
+
+// Which file an entry is and when it was last written. The runtime replaces an entry by
+// renaming a new file over it, so an entry that was built again has a different stamp, even
+// when its contents came out the same.
+using EntryStamp = std::tuple<ino_t, time_t, long>;
+
+// The start of a cache entry, as the runtime writes it (BlitCacheHeader in rocclr's
+// device.cpp). The code object follows.
+struct EntryHeader {
+  char magic[8];
+  uint64_t key_check;
+  uint64_t payload_size;
+  uint64_t payload_hash;
+};
+
+// The hash the runtime stores of an entry's code object: 64-bit FNV-1a.
+uint64_t PayloadHash(const char* data, size_t size) {
+  uint64_t hash = 0xcbf29ce484222325ull;
+  for (size_t i = 0; i < size; ++i) {
+    hash = (hash ^ static_cast<unsigned char>(data[i])) * 0x100000001b3ull;
+  }
+  return hash;
+}
 
 // A directory of its own for one test's cache, removed again when the test ends.
 class ScratchCacheHome {
@@ -59,6 +87,16 @@ class ScratchCacheHome {
     return entries;
   }
 
+  // The path of the entry called @p name.
+  fs::path EntryPath(const std::string& name) const { return path_ / "rocclr" / name; }
+
+  // The stamp of the entry called @p name.
+  EntryStamp Stamp(const std::string& name) const {
+    struct stat st = {};
+    REQUIRE(::stat(EntryPath(name).c_str(), &st) == 0);
+    return EntryStamp(st.st_ino, st.st_mtim.tv_sec, st.st_mtim.tv_nsec);
+  }
+
  private:
   fs::path path_;
 };
@@ -87,9 +125,9 @@ bool HelperPasses(const ScratchCacheHome& home, const char* variable = nullptr,
  * ------------------------
  *    - The first process to build the runtime's blit kernels saves their code object in the
  *      blit program cache, and later processes create the kernels from it. Verifies that an
- *      entry is written, that copies and fills are correct both when the kernels are built
- *      from source and when they come from the cache, that using an entry leaves it as it
- *      was, and that a damaged entry is ignored and replaced.
+ *      entry is written; that a second process gives correct copies and fills and does not
+ *      write the entry again, which it would have done had it built the kernels from source;
+ *      and that an entry which fails the runtime's checks is not used and is replaced.
  * Test source
  * ------------------------
  *    - catch\unit\memory\hipBlitProgramCache.cc
@@ -104,19 +142,71 @@ HIP_TEST_CASE(Unit_BlitProgramCache_ReusedAcrossProcesses) {
   // Built from source; the code object is saved.
   REQUIRE(HelperPasses(home));
   const auto written = home.Entries();
-  REQUIRE(!written.empty());
+  REQUIRE(written.size() == 1);
+  const std::string& name = written.begin()->first;
+  const std::string& contents = written.begin()->second;
+  const EntryStamp saved = home.Stamp(name);
 
-  // Created from the saved code object, which is left as it was.
+  // Created from the saved code object. A process that builds from source writes the entry
+  // again, as the next step shows, so an entry with the same stamp was used, not rebuilt.
   REQUIRE(HelperPasses(home));
   REQUIRE(home.Entries() == written);
+  REQUIRE(home.Stamp(name) == saved);
 
-  // A damaged entry is not used: the kernels are built from source again and the entry is
-  // replaced by a good one.
-  const auto& [name, contents] = *written.begin();
-  const fs::path entry = home.path() / "rocclr" / name;
-  fs::resize_file(entry, contents.size() / 2);
+  // A truncated entry fails the size check: the kernels are built from source again and the
+  // entry is replaced by a good one.
+  fs::resize_file(home.EntryPath(name), contents.size() / 2);
   REQUIRE(HelperPasses(home));
   REQUIRE(home.Entries() == written);
+  REQUIRE(home.Stamp(name) != saved);
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *    - Verifies that an entry which passes every check of its header and hash, but does not
+ *      hold a code object, is survived: the program cannot be created from it, the kernels
+ *      are built from source, copies and fills are correct, and the entry is replaced.
+ * Test source
+ * ------------------------
+ *    - catch\unit\memory\hipBlitProgramCache.cc
+ *    - catch\unit\memory\hipBlitProgramCache_Exe.cc
+ * Test requirements
+ * ------------------------
+ *    - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_BlitProgramCache_UnusableCodeObject) {
+  ScratchCacheHome home;
+
+  REQUIRE(HelperPasses(home));
+  const auto written = home.Entries();
+  REQUIRE(written.size() == 1);
+  const std::string& name = written.begin()->first;
+  const std::string& contents = written.begin()->second;
+  REQUIRE(contents.size() > sizeof(EntryHeader));
+
+  // Keep the header, so that the entry still belongs to this runtime, compiler and device;
+  // put bytes that are not a code object after it; and store their hash, so that the entry is
+  // intact as far as the cache can tell.
+  std::string forged = contents;
+  const size_t payload_size = forged.size() - sizeof(EntryHeader);
+  memset(forged.data() + sizeof(EntryHeader), 0x5a, payload_size);
+  EntryHeader header;
+  memcpy(&header, forged.data(), sizeof(header));
+  REQUIRE(header.payload_size == payload_size);
+  header.payload_hash = PayloadHash(forged.data() + sizeof(EntryHeader), payload_size);
+  memcpy(forged.data(), &header, sizeof(header));
+  {
+    std::ofstream file(home.EntryPath(name), std::ios::binary | std::ios::trunc);
+    file.write(forged.data(), static_cast<std::streamsize>(forged.size()));
+    REQUIRE(file.good());
+  }
+  REQUIRE(home.Entries().at(name) == forged);
+  const EntryStamp forged_stamp = home.Stamp(name);
+
+  REQUIRE(HelperPasses(home));
+  REQUIRE(home.Entries() == written);
+  REQUIRE(home.Stamp(name) != forged_stamp);
 }
 
 /**

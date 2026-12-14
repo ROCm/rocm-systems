@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstdint>
 #include <cstring>
 
 #if defined(WITH_HSA_DEVICE)
@@ -39,7 +40,6 @@ extern void PalDeviceUnload();
 
 #if defined(__linux__)
 #include <dirent.h>
-#include <dlfcn.h>
 #include <fcntl.h>
 #include <link.h>
 #include <sys/stat.h>
@@ -908,10 +908,11 @@ constexpr time_t kBlitCacheTempMaxAgeSeconds = 60 * 60;
 
 //! Appends the path, size and modification time of a loaded library to the key, so that
 //! installing a different runtime or compiler build invalidates the cache.
-void AppendFileIdentity(const char* path, std::string* key) {
+//! @return whether the file could be examined
+bool AppendFileIdentity(const char* path, std::string* key) {
   struct stat st;
   if (path == nullptr || ::stat(path, &st) != 0) {
-    return;
+    return false;
   }
   *key += path;
   *key += ':';
@@ -921,11 +922,82 @@ void AppendFileIdentity(const char* path, std::string* key) {
   *key += '.';
   *key += std::to_string(static_cast<long long>(st.st_mtim.tv_nsec));
   *key += '\n';
+  return true;
 }
 
-int AppendComgrIdentity(struct dl_phdr_info* info, size_t, void* data) {
-  if (info->dlpi_name != nullptr && strstr(info->dlpi_name, "amd_comgr") != nullptr) {
-    AppendFileIdentity(info->dlpi_name, static_cast<std::string*>(data));
+//! Appends the GNU build ID of a loaded object to the key. Two builds of a library differ in
+//! their build ID even when they were installed with the same size and modification time.
+//! @return whether the object has a build ID
+bool AppendBuildId(const struct dl_phdr_info* info, std::string* key) {
+  for (size_t i = 0; i < info->dlpi_phnum; ++i) {
+    const auto& segment = info->dlpi_phdr[i];
+    if (segment.p_type != PT_NOTE) {
+      continue;
+    }
+    // A note is a header, a name and a descriptor; the last two are padded to the segment's
+    // alignment, which is four bytes unless it is eight.
+    const size_t pad = (segment.p_align == 8) ? 7 : 3;
+    const char* note = reinterpret_cast<const char*>(info->dlpi_addr + segment.p_vaddr);
+    const char* const end = note + segment.p_memsz;
+    while (static_cast<size_t>(end - note) >= sizeof(::ElfW(Nhdr))) {
+      ::ElfW(Nhdr) header;
+      memcpy(&header, note, sizeof(header));
+      const char* const name = note + sizeof(header);
+      const size_t left = static_cast<size_t>(end - name);
+      const size_t name_size = (static_cast<size_t>(header.n_namesz) + pad) & ~pad;
+      const size_t desc_size = (static_cast<size_t>(header.n_descsz) + pad) & ~pad;
+      if (name_size > left || desc_size > left - name_size) {
+        break;
+      }
+      const char* const desc = name + name_size;
+      if (header.n_type == NT_GNU_BUILD_ID && header.n_namesz == 4 && memcmp(name, "GNU", 4) == 0 &&
+          header.n_descsz != 0) {
+        static constexpr char kHex[] = "0123456789abcdef";
+        *key += "build-id:";
+        for (size_t b = 0; b < header.n_descsz; ++b) {
+          const auto byte = static_cast<unsigned char>(desc[b]);
+          *key += kHex[byte >> 4];
+          *key += kHex[byte & 15];
+        }
+        *key += '\n';
+        return true;
+      }
+      note = desc + desc_size;
+    }
+  }
+  return false;
+}
+
+//! What AppendLibraryIdentity looks for among the loaded objects.
+struct LoadedLibraries {
+  uintptr_t own_address;  //!< An address inside this runtime
+  std::string* key;       //!< Where the identities go
+  bool runtime = false;   //!< This runtime was found and identified
+  bool comgr = false;     //!< A Comgr library was found and identified
+};
+
+//! dl_iterate_phdr callback: appends to the key what identifies this runtime and the Comgr
+//! library, and records which of the two it could identify.
+int AppendLibraryIdentity(struct dl_phdr_info* info, size_t, void* data) {
+  auto* libraries = static_cast<LoadedLibraries*>(data);
+  bool is_runtime = false;
+  for (size_t i = 0; i < info->dlpi_phnum && !is_runtime; ++i) {
+    const auto& segment = info->dlpi_phdr[i];
+    const uintptr_t begin = info->dlpi_addr + segment.p_vaddr;
+    is_runtime = (segment.p_type == PT_LOAD) && (libraries->own_address >= begin) &&
+                 (libraries->own_address - begin < segment.p_memsz);
+  }
+  const bool is_comgr =
+      (info->dlpi_name != nullptr) && (strstr(info->dlpi_name, "amd_comgr") != nullptr);
+  if (!is_runtime && !is_comgr) {
+    return 0;
+  }
+  // Either one tells a build of the library from the next; both go in when both are there.
+  const bool by_file = AppendFileIdentity(info->dlpi_name, libraries->key);
+  const bool by_build_id = AppendBuildId(info, libraries->key);
+  if (by_file || by_build_id) {
+    libraries->runtime = libraries->runtime || is_runtime;
+    libraries->comgr = libraries->comgr || is_comgr;
   }
   return 0;
 }
@@ -1063,21 +1135,24 @@ std::string BlitCacheFile(const amd::Device& device, const std::string& kernels,
   if (amd::Os::getEnvironment("AMD_COMGR_CACHE") == "0") {
     return std::string();
   }
-  const std::string dir = BlitCacheDir();
-  if (dir.empty()) {
-    return std::string();
-  }
 
   // The key covers what a HIP build of the blit program depends on: this runtime, the Comgr
   // library (which carries the compiler and the device libraries), the target, the device
   // settings that device::Program turns into compiler options, the options and the source.
   // A setting that comes to affect how the blit program is compiled has to be added here.
   std::string key = "rocclr blit program\n" AMD_PLATFORM_INFO "\n";
-  Dl_info self;
-  if (::dladdr(reinterpret_cast<const void*>(&Fnv1a64), &self) != 0) {
-    AppendFileIdentity(self.dli_fname, &key);
+  // An entry must not outlive the runtime or the compiler that built it. If either cannot be
+  // identified (Comgr linked in statically or loaded under another name, say), a later build
+  // of it would be handed the old code object, so there is no cache.
+  LoadedLibraries libraries = {reinterpret_cast<uintptr_t>(&Fnv1a64), &key};
+  ::dl_iterate_phdr(AppendLibraryIdentity, &libraries);
+  if (!libraries.runtime || !libraries.comgr) {
+    return std::string();
   }
-  ::dl_iterate_phdr(AppendComgrIdentity, &key);
+  const std::string dir = BlitCacheDir();
+  if (dir.empty()) {
+    return std::string();
+  }
   size_t comgr_major = 0, comgr_minor = 0;
   amd::Comgr::get_version(&comgr_major, &comgr_minor);
   key += std::to_string(comgr_major) + "." + std::to_string(comgr_minor) + "\n";
@@ -1147,14 +1222,15 @@ bool Device::BlitProgram::create(amd::Device* device, const std::string& extraKe
           program_->load()) {
         return true;
       }
-      // The code object in the entry could not be used. Drop it and build from source.
+      // The program could not be created from the entry. Build it from source, which writes
+      // the entry again. The entry is not deleted here: the failure may have nothing to do with
+      // it (memory ran out while loading, say), and every process of this user shares it.
       ClPrint(amd::LOG_INFO, amd::LOG_KERN, "Ignoring unusable blit program cache entry %s",
               cache_file.c_str());
       if (program_ != nullptr) {
         program_->release();
         program_ = nullptr;
       }
-      ::unlink(cache_file.c_str());
     }
   }
 #endif

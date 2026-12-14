@@ -373,6 +373,9 @@ memory:
   Unit_BlitProgramCache_ReusedAcrossProcesses:
     <<: *level_default
     tags: [transfer, memset, P1]
+  Unit_BlitProgramCache_UnusableCodeObject:
+    <<: *level_default
+    tags: [transfer, memset, P1]
   Unit_BlitProgramCache_Disabled:
     <<: *level_default
     tags: [transfer, memset, P1]
