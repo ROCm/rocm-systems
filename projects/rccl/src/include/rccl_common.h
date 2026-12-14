@@ -544,16 +544,14 @@ inline int rcclComputeCheapPostSendFenceOff(int cudaArch, int64_t param, bool un
   return 1;
 }
 
-// RDNA4 (gfx1200/gfx1201) PCIe: concurrent uncached (MTYPE_UC) writes from one GPU to multiple
-// peer BARs collapse throughput. Splitting the Simple FIFO onto cached (MTYPE_NC) memory avoids
-// the collapse while keeping head/tail and LL/LL128 uncached; safe only when Simple emits the full
-// __threadfence_system() (cheapPostSendFenceOff != 0).
-inline bool rcclUseCachedP2pSimpleFifo(const char* gcnArch, bool isXgmi, int cheapPostSendFenceOff,
+// RDNA4 PCIe: cached Simple FIFO avoids the multi-peer MTYPE_UC write collapse;
+// requires both the full post-send fence and the gfx120x acquire step poll.
+inline bool rcclUseCachedP2pSimpleFifo(const char* gcnArch, bool isXGMI, int cheapPostSendFenceOff,
                                        int64_t param) {
-  if (cheapPostSendFenceOff == 0) return false;
+  if (cheapPostSendFenceOff == 0 || gcnArch == nullptr) return false;
+  if (!IsArchMatch(gcnArch, "gfx1200") && !IsArchMatch(gcnArch, "gfx1201")) return false;
   if (param >= 0) return param != 0;
-  if (isXgmi || gcnArch == nullptr) return false;
-  return IsArchMatch(gcnArch, "gfx1200") || IsArchMatch(gcnArch, "gfx1201");
+  return !isXGMI;
 }
 
 // RDNA4 cached Simple FIFO halves per-slice global_wb stalls at 8 MiB (1 MiB step size).

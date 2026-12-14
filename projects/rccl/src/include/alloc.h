@@ -749,6 +749,7 @@ static inline ncclResult_t ncclCuMemAlloc(void** ptr, CUmemGenericAllocationHand
   /* Track allocation in memory manager */
   if (manager != nullptr) {
     NCCLCHECKGOTO(ncclMemTrack(manager, *ptr, size, handle, type, memType), result, fail);
+    if (cached) ncclMemMarkCached(manager, *ptr);
   }
 
   ncclAllocTrack(cudaDev, size, "ncclCuMemAlloc");

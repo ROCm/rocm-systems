@@ -516,6 +516,8 @@ ncclResult_t ncclMemTrack(struct ncclMemManager*          manager,
     return g_memTrack(manager, ptr, size, handle, handleType, memType);
 }
 
+void ncclMemMarkCached(struct ncclMemManager*, void*) {}
+
 // --- Controllable seam: ncclMemTrackImportFromPeer ----------------------
 // ncclP2pImportShareableBuffer's cuMem arm records the mapped remote buffer
 // through this before returning success. Default succeeds; the import test

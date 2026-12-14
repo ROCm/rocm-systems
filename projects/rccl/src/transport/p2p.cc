@@ -294,15 +294,11 @@ RCCL_PARAM(P2pCachedSimpleFifo, "P2P_CACHED_SIMPLE_FIFO", -1);
 
 static bool p2pCachedSimpleFifoEnabled(struct ncclComm* comm, struct ncclPeerInfo* myInfo,
                                        struct ncclPeerInfo* peerInfo) {
-  if (comm->cheapPostSendFenceOff == 0) return false;
-  int64_t param = rcclParamP2pCachedSimpleFifo();
-  if (param >= 0) return param != 0;
   if (comm->topo == nullptr || comm->topo->nodes[GPU].count <= 0) return false;
   const char* gcn = comm->topo->nodes[GPU].nodes[0].gpu.gcn;
-  if (!IsArchMatch(gcn, "gfx1200") && !IsArchMatch(gcn, "gfx1201")) return false;
   bool isXGMI = false;
   if (ncclTopoGetLinkType(comm->topo, myInfo->nvmlDev, peerInfo->nvmlDev, &isXGMI) != ncclSuccess) return false;
-  return rcclUseCachedP2pSimpleFifo(gcn, isXGMI, comm->cheapPostSendFenceOff, param);
+  return rcclUseCachedP2pSimpleFifo(gcn, isXGMI, comm->cheapPostSendFenceOff, rcclParamP2pCachedSimpleFifo());
 }
 
 // cuMem API support
@@ -1060,6 +1056,17 @@ static ncclResult_t p2pSendProxySetup(struct ncclProxyConnection* connection, st
   return ncclSuccess;
 }
 
+static void p2pProxyFreeBuff(struct ncclP2pBuff* buff, bool forceLegacyIpc, struct ncclMemManager* mgr) {
+  if (buff->directPtr == nullptr) return;
+  if (ncclCuMemEnable() && !forceLegacyIpc) {
+    ncclP2pFreeShareableBuffer(&buff->ipcDesc);
+    ncclCudaFree(buff->directPtr, mgr);
+  } else {
+    // Do not check return code as CUDA may have already shut down
+    ncclCudaFree(buff->directPtr, mgr, /*numSegments=*/1, /*forceLegacy=*/forceLegacyIpc);
+  }
+}
+
 static ncclResult_t p2pRecvProxySetup(struct ncclProxyConnection* connection, struct ncclProxyState* proxyState,
                                       void* reqBuff, int reqSize, void* respBuff, int respSize, int* done) {
   struct ncclP2pRequest* req = (struct ncclP2pRequest*)reqBuff;
@@ -1089,8 +1096,7 @@ static ncclResult_t p2pRecvProxySetup(struct ncclProxyConnection* connection, st
                                                        proxyState->memManager, actualLegacyIpc, &simpleLegacyIpc,
                                                        req->directMap, /*cached=*/true);
     if (ret != ncclSuccess) {
-      if (ncclCuMemEnable() && !actualLegacyIpc) ncclP2pFreeShareableBuffer(&p2pBuff->ipcDesc);
-      ncclCudaFree(p2pBuff->directPtr, proxyState->memManager, /*numSegments=*/1, /*forceLegacy=*/actualLegacyIpc);
+      p2pProxyFreeBuff(p2pBuff, actualLegacyIpc, proxyState->memManager);
       connection->p2pSplitSimple = 0;
       return ret;
     }
@@ -1212,32 +1218,16 @@ static ncclResult_t p2pRecvProxyFree(struct ncclProxyConnection* connection, str
   if (connection->p2pSplitSimple) {
     struct p2pCuMemProxyInfo* proxyInfo = (struct p2pCuMemProxyInfo*)connection->transportResources;
     if (proxyInfo) {
-      struct ncclP2pBuff* p2pBuff = &proxyInfo->p2pBuff;
-      struct ncclP2pBuff* simpleBuff = &proxyInfo->simpleBuff;
-      if (ncclCuMemEnable() && !connection->p2pForceLegacyIpc) {
-        ncclP2pFreeShareableBuffer(&p2pBuff->ipcDesc);
-        ncclCudaFree(p2pBuff->directPtr, proxyState->memManager);
-      } else {
-        ncclCudaFree(p2pBuff->directPtr, proxyState->memManager, /*numSegments=*/1,
-                     /*forceLegacy=*/connection->p2pForceLegacyIpc);
-      }
-      if (simpleBuff->size > 0 && simpleBuff->directPtr) {
-        if (ncclCuMemEnable() && !simpleBuff->forceLegacyIpc) {
-          ncclP2pFreeShareableBuffer(&simpleBuff->ipcDesc);
-          ncclCudaFree(simpleBuff->directPtr, proxyState->memManager);
-        } else {
-          ncclCudaFree(simpleBuff->directPtr, proxyState->memManager, /*numSegments=*/1,
-                       /*forceLegacy=*/simpleBuff->forceLegacyIpc);
-        }
+      p2pProxyFreeBuff(&proxyInfo->p2pBuff, connection->p2pForceLegacyIpc, proxyState->memManager);
+      if (proxyInfo->simpleBuff.size > 0) {
+        p2pProxyFreeBuff(&proxyInfo->simpleBuff, proxyInfo->simpleBuff.forceLegacyIpc, proxyState->memManager);
       }
       free(proxyInfo);
     }
   } else if (ncclCuMemEnable() && !connection->p2pForceLegacyIpc) {
     struct p2pCuMemProxyInfo* proxyInfo = (struct p2pCuMemProxyInfo*)connection->transportResources;
     if (proxyInfo) {
-      struct ncclP2pBuff* p2pBuff = &proxyInfo->p2pBuff;
-      ncclP2pFreeShareableBuffer(&p2pBuff->ipcDesc);
-      ncclCudaFree(p2pBuff->directPtr, proxyState->memManager);
+      p2pProxyFreeBuff(&proxyInfo->p2pBuff, /*forceLegacyIpc=*/false, proxyState->memManager);
       free(proxyInfo);
     }
   } else {

@@ -106,21 +106,36 @@ static void ResetP2pFakes();
 #define ncclCudaCallocAsync(ptr, nelem, stream, ...) \
     g_fakeCudaCallocAsync(reinterpret_cast<void**>(ptr), \
                           (nelem) * sizeof(**(ptr)), (stream))
-// ncclCudaCalloc (non-async): the legacy-IPC arm of
-// ncclP2pAllocateShareableBuffer allocates the buffer through this before
-// hipIpcGetMemHandle. Route it through the same honest emulator (a NULL
-// stream stands in for the synchronous call). The variadic tail swallows the
-// trailing manager/memType/flags arguments.
+namespace {
+std::vector<unsigned int> g_cudaCallocFlags;
+std::vector<bool> g_cuMemAllocCached;
+
+template <typename T>
+inline ncclResult_t RecordFakeCudaCalloc(T** ptr, std::size_t nelem,
+                                         struct ncclMemManager* = nullptr,
+                                         ncclMemType_t = ncclMemPersist,
+                                         unsigned int flags = hipDeviceMallocDefault,
+                                         bool = false,
+                                         ncclCallocPostZeroFn = nullptr) {
+    g_cudaCallocFlags.push_back(flags);
+    return g_fakeCudaCallocAsync(reinterpret_cast<void**>(ptr), nelem * sizeof(T), nullptr);
+}
+
+inline ncclResult_t RecordFakeCuMemAlloc(void** ptr,
+                                         hipMemGenericAllocationHandle_t* handlep,
+                                         hipMemAllocationHandleType,
+                                         std::size_t size,
+                                         struct ncclMemManager* = nullptr,
+                                         ncclMemType_t = ncclMemPersist,
+                                         bool cached = false) {
+    g_cuMemAllocCached.push_back(cached);
+    return g_fakeCuMemAlloc(ptr, handlep, size);
+}
+}  // namespace
+
 #undef ncclCudaCalloc
-#define ncclCudaCalloc(ptr, nelem, ...) \
-    g_fakeCudaCallocAsync(reinterpret_cast<void**>(ptr), \
-                          (nelem) * sizeof(**(ptr)), nullptr)
-// ncclCuMemAlloc: the cuMem arm of ncclP2pAllocateShareableBuffer allocates
-// through this. Route it to the file-local g_fakeCuMemAlloc seam so the call
-// site never reaches the real VMM primitives. The variadic tail swallows the
-// trailing manager/memType arguments.
-#define ncclCuMemAlloc(ptr, handlep, type, size, ...) \
-    g_fakeCuMemAlloc(reinterpret_cast<void**>(ptr), (handlep), (size))
+#define ncclCudaCalloc(...) RecordFakeCudaCalloc(__VA_ARGS__)
+#define ncclCuMemAlloc(...) RecordFakeCuMemAlloc(__VA_ARGS__)
 #define ncclCudaMemcpyAsync(dst, src, nelem, stream) \
     g_fakeCudaMemcpyAsync(reinterpret_cast<void*>(dst), \
                           reinterpret_cast<void*>(src), \
@@ -297,6 +312,8 @@ static void ResetP2pFakes()
     for (void* p : g_fakeAllocations) std::free(p);
     g_fakeAllocations.clear();
     g_freeCalls.clear();  // discard any recorded alloc.h free calls
+    g_cudaCallocFlags.clear();
+    g_cuMemAllocCached.clear();
 }
 
 // ===========================================================================
@@ -8178,21 +8195,24 @@ TEST_F(P2pProxyLifecycleMicrotest, RecvProxySetup_WrongRequestSize_ReturnsIntern
 TEST(P2pCachedSimpleFifoPolicyMicrotest, ArchLinkFenceAndEnvMatrix)
 {
     // Auto (-1): enabled only on gfx1200/gfx1201 non-XGMI with full post-send fence.
-    EXPECT_TRUE(rcclUseCachedP2pSimpleFifo("gfx1201", /*isXgmi=*/false, /*cheapPostSendFenceOff=*/1, -1));
-    EXPECT_TRUE(rcclUseCachedP2pSimpleFifo("gfx1200", /*isXgmi=*/false, /*cheapPostSendFenceOff=*/1, -1));
-    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo("gfx1201", /*isXgmi=*/true,  /*cheapPostSendFenceOff=*/1, -1));
-    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo("gfx1100", /*isXgmi=*/false, /*cheapPostSendFenceOff=*/1, -1));
-    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo("gfx942",  /*isXgmi=*/false, /*cheapPostSendFenceOff=*/1, -1));
-    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo("gfx1250", /*isXgmi=*/false, /*cheapPostSendFenceOff=*/1, -1));
-    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo(nullptr,   /*isXgmi=*/false, /*cheapPostSendFenceOff=*/1, -1));
+    EXPECT_TRUE(rcclUseCachedP2pSimpleFifo("gfx1201", /*isXGMI=*/false, /*cheapPostSendFenceOff=*/1, -1));
+    EXPECT_TRUE(rcclUseCachedP2pSimpleFifo("gfx1200", /*isXGMI=*/false, /*cheapPostSendFenceOff=*/1, -1));
+    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo("gfx1201", /*isXGMI=*/true,  /*cheapPostSendFenceOff=*/1, -1));
+    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo("gfx1100", /*isXGMI=*/false, /*cheapPostSendFenceOff=*/1, -1));
+    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo("gfx942",  /*isXGMI=*/false, /*cheapPostSendFenceOff=*/1, -1));
+    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo("gfx1250", /*isXGMI=*/false, /*cheapPostSendFenceOff=*/1, -1));
+    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo(nullptr,   /*isXGMI=*/false, /*cheapPostSendFenceOff=*/1, -1));
 
-    // Safety invariant: never enable cached Simple FIFO when cheap post-send fence is active.
-    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo("gfx1201", /*isXgmi=*/false, /*cheapPostSendFenceOff=*/0, -1));
-    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo("gfx1201", /*isXgmi=*/false, /*cheapPostSendFenceOff=*/0,  1));
+    // Safety invariants: never enable when cheap fence is active or on archs without the gfx120x acquire poll.
+    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo("gfx1201", /*isXGMI=*/false, /*cheapPostSendFenceOff=*/0, -1));
+    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo("gfx1201", /*isXGMI=*/false, /*cheapPostSendFenceOff=*/0,  1));
+    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo("gfx908",  /*isXGMI=*/false, /*cheapPostSendFenceOff=*/1,  1));
+    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo("gfx90a",  /*isXGMI=*/false, /*cheapPostSendFenceOff=*/1,  1));
+    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo("gfx1100", /*isXGMI=*/false, /*cheapPostSendFenceOff=*/1,  1));
 
-    // Explicit env override when full fence is active.
-    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo("gfx1201", /*isXgmi=*/false, /*cheapPostSendFenceOff=*/1,  0));
-    EXPECT_TRUE(rcclUseCachedP2pSimpleFifo("gfx942",   /*isXgmi=*/true,  /*cheapPostSendFenceOff=*/1,  1));
+    // Explicit env override on gfx1200/gfx1201 when full fence is active.
+    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo("gfx1201", /*isXGMI=*/false, /*cheapPostSendFenceOff=*/1,  0));
+    EXPECT_TRUE(rcclUseCachedP2pSimpleFifo("gfx1201",  /*isXGMI=*/true,  /*cheapPostSendFenceOff=*/1,  1));
 }
 
 TEST_F(P2pProxyLifecycleMicrotest, RecvProxySetup_SplitSimpleFifo_AllocatesAndFreesBothBuffers)
@@ -8207,6 +8227,7 @@ TEST_F(P2pProxyLifecycleMicrotest, RecvProxySetup_SplitSimpleFifo_AllocatesAndFr
 
     p2pRecvProxyResp resp{};
     int done = 0;
+    g_cudaCallocFlags.clear();
     auto r = p2pTransport.recv.proxySetup(&conn_, &state_, &req, sizeof(req),
                                           &resp, sizeof(resp), &done);
 
@@ -8218,10 +8239,52 @@ TEST_F(P2pProxyLifecycleMicrotest, RecvProxySetup_SplitSimpleFifo_AllocatesAndFr
     EXPECT_NE(resp.simpleBuff.directPtr, nullptr);
     EXPECT_NE(resp.simpleBuff.directPtr, resp.p2pBuff.directPtr);
     EXPECT_EQ(resp.simpleBuff.size, static_cast<size_t>(0x1000));
+    ASSERT_EQ(g_cudaCallocFlags.size(), 2u);
+#if defined(HIP_UNCACHED_MEMORY)
+    EXPECT_EQ(g_cudaCallocFlags[0], static_cast<unsigned int>(hipDeviceMallocUncached));
+#else
+    EXPECT_EQ(g_cudaCallocFlags[0], static_cast<unsigned int>(hipDeviceMallocFinegrained));
+#endif
+    EXPECT_EQ(g_cudaCallocFlags[1], static_cast<unsigned int>(hipDeviceMallocDefault));
 
     ShutdownFlagGuard shutdown;
+    g_freeCalls.clear();
     EXPECT_EQ(p2pTransport.recv.proxyFree(&conn_, &state_), ncclSuccess);
+    EXPECT_EQ(g_freeCalls, (std::vector<FreeCall>{
+        {FreeKind::CudaFree, resp.p2pBuff.directPtr, false},
+        {FreeKind::CudaFree, resp.simpleBuff.directPtr, false}}));
 }
+
+#if ROCM_VERSION >= 70000
+TEST_F(P2pProxyLifecycleMicrotest, RecvProxySetup_SplitSimpleFifo_CuMem_AllocatesCachedAndFreesBoth)
+{
+    ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
+    ScopedCuMemHandleType handleType(hipMemHandleTypePosixFileDescriptor);
+
+    ncclP2pRequest req{};
+    req.size       = 0x400;
+    req.simpleSize = 0x1000;
+    req.peerRank   = 1;
+
+    p2pRecvProxyResp resp{};
+    int done = 0;
+    g_cuMemAllocCached.clear();
+    auto r = p2pTransport.recv.proxySetup(&conn_, &state_, &req, sizeof(req),
+                                          &resp, sizeof(resp), &done);
+
+    EXPECT_EQ(r, ncclSuccess);
+    EXPECT_EQ(done, 1);
+    EXPECT_EQ(conn_.p2pSplitSimple, 1);
+    EXPECT_EQ(g_cuMemAllocCached, (std::vector<bool>{false, true}));
+
+    ShutdownFlagGuard shutdown;
+    g_freeCalls.clear();
+    EXPECT_EQ(p2pTransport.recv.proxyFree(&conn_, &state_), ncclSuccess);
+    EXPECT_EQ(g_freeCalls, (std::vector<FreeCall>{
+        {FreeKind::CudaFree, resp.p2pBuff.directPtr, false},
+        {FreeKind::CudaFree, resp.simpleBuff.directPtr, false}}));
+}
+#endif
 
 TEST_F(P2pProxyLifecycleMicrotest, RecvProxySetup_SplitSimpleFifo_WrongResponseSize_ReturnsInternalError)
 {
@@ -8256,6 +8319,7 @@ TEST_F(P2pProxyLifecycleMicrotest, RecvProxySetup_SplitSimpleFifo_SecondAllocFai
     p2pRecvProxyResp resp{};
     int done = 0;
     ShutdownFlagGuard shutdown;
+    g_freeCalls.clear();
     auto r = p2pTransport.recv.proxySetup(&conn_, &state_, &req, sizeof(req),
                                           &resp, sizeof(resp), &done);
 
@@ -8263,7 +8327,92 @@ TEST_F(P2pProxyLifecycleMicrotest, RecvProxySetup_SplitSimpleFifo_SecondAllocFai
     EXPECT_EQ(done, 0);
     EXPECT_EQ(conn_.p2pSplitSimple, 0);
     EXPECT_EQ(conn_.transportResources, nullptr);
+    EXPECT_EQ(g_freeCalls, (std::vector<FreeCall>{
+        {FreeKind::CudaFree, resp.p2pBuff.directPtr, false}}));
     std::free(resp.p2pBuff.directPtr);
+}
+
+TEST_F(P2pSetupMicrotest, RecvSetupConnectAndFree_Gfx1201SplitSimpleFifo_WiresAndReleasesBoth)
+{
+    // Cross-process non-XGMI gfx1201 topology so both recv and send map and close
+    // the split Simple FIFO independently from ncclRecvMem.
+    auto topo = std::make_unique<ncclTopoSystem>();
+    topo->nodes[GPU].count = 1;
+    std::snprintf(topo->nodes[GPU].nodes[0].gpu.gcn, sizeof(topo->nodes[GPU].nodes[0].gpu.gcn), "gfx1201");
+    comm_.topo = topo.get();
+    comm_.cheapPostSendFenceOff = 1;
+    comm_.buffSizes[NCCL_PROTO_SIMPLE] = 0x4000;
+    peer_.pidHash = kPid + 1;
+    peers_[1] = peer_;
+
+    std::vector<char> simpleBacking(0x4000, 0);
+    InstallTopo(/*read=*/0);
+    link_.emplace(g_ncclTopoGetLinkType,
+        [](int, int, bool* isXGMI, int) -> ncclResult_t {
+            if (isXGMI) *isXGMI = false;
+            return ncclSuccess;
+        });
+    connect_.emplace(g_proxyConnect, MarkProxyConnInitialized());
+    proxy_.emplace(g_proxyCallBlocking,
+        [&](struct ncclComm*, struct ncclProxyConnector*, int,
+            void* req, int reqSize, void* resp, int respSize) -> ncclResult_t {
+            EXPECT_EQ(reqSize, int(sizeof(ncclP2pRequest)));
+            auto* r = static_cast<ncclP2pRequest*>(req);
+            EXPECT_EQ(r->simpleSize, static_cast<size_t>(CUDA_IPC_MIN));
+            EXPECT_EQ(respSize, int(sizeof(p2pRecvProxyResp)));
+            auto* out = static_cast<p2pRecvProxyResp*>(resp);
+            out->p2pBuff.directPtr    = backing_.data();
+            out->p2pBuff.size         = backing_.size();
+            out->simpleBuff.directPtr = simpleBacking.data();
+            out->simpleBuff.size      = simpleBacking.size();
+            return ncclSuccess;
+        });
+
+    ncclConnector recv{};
+    ASSERT_EQ(p2pTransport.recv.setup(&comm_, nullptr, &myInfo_, &peer_, &connect_info_, &recv, 0, 0),
+              ncclSuccess);
+    auto* recvRes = static_cast<p2pResources*>(recv.transportResources);
+    ASSERT_NE(recvRes, nullptr);
+    EXPECT_EQ(recvRes->simpleDevBuff, simpleBacking.data());
+
+    // Simulate send side (rank 1, different PID) importing both handles via legacy IPC.
+    int openCalls = 0;
+    std::vector<void*> closedPtrs;
+    ScopedHook ipcOpen(g_hipIpcOpenMemHandle,
+        [&](void** devPtr, hipIpcMemHandle_t, unsigned int) -> hipError_t {
+            *devPtr = (openCalls++ == 0) ? backing_.data() : simpleBacking.data();
+            return hipSuccess;
+        });
+    ScopedHook ipcClose(g_hipIpcCloseMemHandle,
+        [&](void* devPtr) -> hipError_t {
+            closedPtrs.push_back(devPtr);
+            return hipSuccess;
+        });
+
+    auto* sendRes = static_cast<p2pResources*>(std::calloc(1, sizeof(p2pResources)));
+    ncclSendMem fakeSendMem{};
+    sendRes->sendDevMem = &fakeSendMem;
+    send_.transportResources = sendRes;
+
+    ASSERT_EQ(p2pTransport.send.connect(&comm_, &connect_info_, comm_.nRanks, /*rank=*/1, &send_),
+              ncclSuccess);
+    EXPECT_EQ(send_.conn.buffs[NCCL_PROTO_SIMPLE], simpleBacking.data());
+
+    // Recv side connect binds its own buffs[SIMPLE] to simpleDevBuff.
+    ncclConnect sendConnectInfo{};
+    auto* sendInfo = reinterpret_cast<p2pConnectInfo*>(sendConnectInfo.data);
+    sendInfo->rank = 0;
+    sendInfo->read = 0;
+    sendInfo->p2pBuff.directPtr = &fakeSendMem;
+    sendInfo->p2pBuff.size = sizeof(fakeSendMem);
+    ASSERT_EQ(p2pTransport.recv.connect(&comm_, &sendConnectInfo, comm_.nRanks, /*rank=*/0, &recv),
+              ncclSuccess);
+    EXPECT_EQ(recv.conn.buffs[NCCL_PROTO_SIMPLE], simpleBacking.data());
+
+    EXPECT_EQ(p2pTransport.send.free(&comm_, &send_), ncclSuccess);
+    EXPECT_EQ(closedPtrs, (std::vector<void*>{backing_.data(), simpleBacking.data()}));
+    EXPECT_EQ(p2pTransport.recv.free(&comm_, &recv), ncclSuccess);
+    comm_.topo = nullptr;
 }
 
 // Send proxyFree with no stashed resources and an empty mem-handle queue is a

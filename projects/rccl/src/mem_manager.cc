@@ -174,6 +174,7 @@ static ncclResult_t ncclMemTrackInternal(struct ncclMemManager* manager, void* p
   entry->state = ncclDynMemStateActive;
   entry->cudaDev = manager->commCudaDev;
   entry->cpuBackup = nullptr;
+  entry->cached = false;
   entry->isImportedFromPeer = isImportedFromPeer;
 
   // Initialize ownership-specific fields
@@ -225,6 +226,18 @@ static ncclResult_t ncclMemTrackInternal(struct ncclMemManager* manager, void* p
 ncclResult_t ncclMemTrack(struct ncclMemManager* manager, void* ptr, size_t size, CUmemGenericAllocationHandle handle,
                           CUmemAllocationHandleType handleType, ncclMemType_t memType) {
   return ncclMemTrackInternal(manager, ptr, size, handle, handleType, memType, false, -1, -1, nullptr);
+}
+
+void ncclMemMarkCached(struct ncclMemManager* manager, void* ptr) {
+  if (ncclParamMemManagerDisable() || manager == nullptr || ptr == nullptr) return;
+  if (!COMPILER_ATOMIC_LOAD(&manager->initialized, std::memory_order_acquire)) return;
+  std::lock_guard<std::mutex> lock(manager->lock);
+  for (ncclDynMemEntry* entry = manager->entries; entry != nullptr; entry = entry->next) {
+    if (entry->ptr == ptr) {
+      entry->cached = true;
+      break;
+    }
+  }
 }
 
 // Track imported allocation from peer
@@ -647,7 +660,7 @@ ncclResult_t ncclCommMemResume(struct ncclComm* comm) {
     // HIP_VMM_UNCACHED_MEMORY build flag.
     CUmemAllocationProp prop = {};
 #if defined(HIP_VMM_UNCACHED_MEMORY)
-    prop.type = hipMemAllocationTypeUncached;
+    prop.type = entry->cached ? CU_MEM_ALLOCATION_TYPE_PINNED : hipMemAllocationTypeUncached;
 #else
     prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
 #endif
