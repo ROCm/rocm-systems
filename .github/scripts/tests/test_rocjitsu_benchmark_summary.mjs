@@ -451,3 +451,26 @@ test('separates plugin benchmark profiles into dedicated overview tables without
   assert.match(summary.markdown, /\*\*1 faster, 0 slower\*\*/);
   assert.match(summary.markdown, /\\\(race detector\\\).*\| 200 s \| 100 s \| -50\.0% \|/);
 });
+
+test('failed plugin benchmark in a plain suite does not disqualify the plain 1W reference', async () => {
+  const runs = publication();
+  for (const entry of runs) {
+    entry.benchmark_results.push({
+      ...structuredClone(entry.benchmark_results[0]),
+      id: `${entry.benchmark_results[0].id}.race`,
+      plugin_profile: 'race',
+    });
+  }
+  runs[0].benchmark_results.at(-1).status = 'failed';
+  const summary = await summarize(runs);
+  assert.equal(summary.overview.weeklyRunId, 'baseline');
+  assert.match(summary.markdown, /\| gfx950 \| default \| 3\/3 \| 300 s \| 300 s \/ 1.000× \| 300 s \/ 1.000× \|/);
+  assert.match(summary.markdown, /#### Plugin benchmarks \(`race`\)\n\n.*\n.*\n\| gfx950 \| default \| 1\/1 \| 120 s \| N\/A \| N\/A \|/);
+});
+
+test('a plugin profile change on the same benchmark IDs is reported as a workload change', async () => {
+  const runs = publication();
+  for (const result of runs[1].benchmark_results) result.plugin_profile = 'race';
+  const { markdown } = await summarize(runs);
+  assert.match(markdown, /Changed inputs:.*workload definitions or coverage/);
+});
