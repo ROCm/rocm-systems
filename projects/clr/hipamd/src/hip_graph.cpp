@@ -2663,14 +2663,18 @@ hipError_t hipGraphNodeGetDependencies_v2(hipGraphNode_t node,
                                           size_t* pNumDependencies) {
   hipError_t result;
   HIP_INIT_API(hipGraphNodeGetDependencies_v2, node, pDependencies, edgeData, pNumDependencies);
-  // capture the edgeData array size before it gets overwritten
   size_t capacity = 0;
 
   if (edgeData) {
+    // capture the edgeData array size before it gets overwritten
     capacity = pNumDependencies? *pNumDependencies : 0;
 
-    // TODO g-h-c check this
-    if (!pDependencies) {
+    if (pDependencies) {
+     if (capacity == 0) {
+       // if pDendencies has a non-nullptr value, then the array cannot be empty
+       HIP_RETURN(hipErrorInvalidValue);
+     }
+    } else {
       HIP_RETURN(hipErrorInvalidValue);
     }
   }
@@ -2729,8 +2733,13 @@ hipError_t hipGraphNodeGetDependentNodes_v2(hipGraphNode_t node, hipGraphNode_t*
 
   if (edgeData) {
     capacity = pNumDependentNodes? *pNumDependentNodes : 0;
-    // TODO g-h-c check this
-    if (!pDependentNodes) {
+
+    if (pDependentNodes) {
+      if (capacity == 0) {
+        // if pDependentNodes has a non-nullptr value, then the array cannot be empty
+        HIP_RETURN(hipErrorInvalidValue);
+      }
+    } else {
       HIP_RETURN(hipErrorInvalidValue);
     }
   }
