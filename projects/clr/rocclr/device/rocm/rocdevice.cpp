@@ -1994,7 +1994,8 @@ void Device::ResolveCpFirmwareCaps() {
       // by a runtime that does not report the AQL extension. A profiler tool hands packet
       // completion signals to ROCr, which rejects a hinted handle.
       signal_hints_.store(
-          hsa_flag_isset64(aql_extensions, HSA_AMD_AQL_PROPERTY_SIGNAL_HINTS) &&
+          DEBUG_CLR_SIGNAL_HINTS &&
+              hsa_flag_isset64(aql_extensions, HSA_AMD_AQL_PROPERTY_SIGNAL_HINTS) &&
               !amd::activity_prof::tool_attached.load(std::memory_order_relaxed),
           std::memory_order_relaxed);
     }
