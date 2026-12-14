@@ -221,7 +221,7 @@ it starts the first run. You can also keep ``replay_mode`` out of the file and p
 rotated across dispatches instead (see *Iteration based counter multiplexing* in :ref:`using-rocprofv3`).
 
 Example
-=======
+========
 
 :ref:`kernel-replay-example-stream` runs a HIP application with six kernels under kernel replay
 with three counter groups. Its last section, :ref:`kernel-replay-example-rocprofv3`, uses the

@@ -23,7 +23,7 @@ that hold the details. For a complete run on one application, see
    `Availability`_ for what is in a release.
 
 Purpose
-=======
+========
 
 A GPU has a limited number of counter registers, so it can count only a limited number of hardware
 events during one execution of a kernel. A profile that needs more counters than fit has to
