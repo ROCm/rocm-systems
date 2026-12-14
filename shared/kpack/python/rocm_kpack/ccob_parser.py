@@ -159,17 +159,27 @@ class UncompressedBundle:
         Raises:
             ValueError: If magic is wrong or format is invalid
         """
-        if len(data) < 32:
-            raise ValueError(f"Bundle too short: {len(data)} bytes")
+        return cls._parse_at(data, 0)
 
-        magic = data[0:24].rstrip(b"\x00").decode("ascii", errors="replace")
+    @classmethod
+    def _parse_at(cls, data: bytes, bundle_offset: int) -> "UncompressedBundle":
+        """Parse one bundle without copying the remaining concatenated input."""
+        available_size = len(data) - bundle_offset
+        if available_size < 32:
+            raise ValueError(f"Bundle too short: {available_size} bytes")
+
+        magic = (
+            data[bundle_offset : bundle_offset + 24]
+            .rstrip(b"\x00")
+            .decode("ascii", errors="replace")
+        )
         if not magic.startswith("__CLANG_OFFLOAD_BUNDLE__"):
             raise ValueError(f"Invalid bundle magic: {magic!r}")
 
-        num_entries = struct.unpack("<Q", data[24:32])[0]
+        num_entries = struct.unpack_from("<Q", data, bundle_offset + 24)[0]
 
         entries = []
-        pos = 32
+        pos = bundle_offset + 32
 
         for i in range(num_entries):
             if pos + 24 > len(data):
@@ -195,11 +205,26 @@ class UncompressedBundle:
                 )
             )
 
+        descriptor_size = pos - bundle_offset
+        bundle_size = descriptor_size
+        for entry_index, entry in enumerate(entries):
+            entry_end = entry.offset + entry.size
+            if entry_end > available_size:
+                raise ValueError(
+                    f"Entry {entry_index} payload truncated: end {entry_end}, "
+                    f"available {available_size}"
+                )
+            if entry.size and entry.offset < descriptor_size:
+                raise ValueError(
+                    f"Entry {entry_index} payload overlaps bundle descriptors"
+                )
+            bundle_size = max(bundle_size, entry_end)
+
         return cls(
             magic=magic,
             num_entries=num_entries,
             entries=entries,
-            data=data,
+            data=data[bundle_offset : bundle_offset + bundle_size],
         )
 
     def get_code_object(self, triple: str) -> bytes | None:
@@ -415,24 +440,17 @@ def parse_concatenated_bundles(data: bytes) -> list[UncompressedBundle]:
         List of parsed UncompressedBundle objects
 
     Raises:
-        ValueError: If no bundles found
+        ValueError: If no bundles found or a bundle is malformed
     """
-    offsets = find_bundle_offsets(data)
-    if not offsets:
+    offset = data.find(UNCOMPRESSED_BUNDLE_MAGIC)
+    if offset == -1:
         raise ValueError("No bundle headers found in data")
 
     bundles = []
-    for i, start in enumerate(offsets):
-        # Slice data from this bundle's start to next bundle (or end)
-        end = offsets[i + 1] if i + 1 < len(offsets) else len(data)
-        bundle_data = data[start:end]
-
-        try:
-            bundle = UncompressedBundle.parse(bundle_data)
-            bundles.append(bundle)
-        except ValueError:
-            # Skip invalid data between bundles
-            pass
+    while offset != -1:
+        bundle = UncompressedBundle._parse_at(data, offset)
+        bundles.append(bundle)
+        offset = data.find(UNCOMPRESSED_BUNDLE_MAGIC, offset + len(bundle.data))
 
     return bundles
 
@@ -535,14 +553,10 @@ def parse_fatbin_data(data: bytes) -> list[UncompressedBundle]:
     """Parse fatbin data in any supported format.
 
     A .hip_fatbin section can contain multiple back-to-back bundles, each
-    independently compressed (CCOB) or uncompressed. This loop matches the
-    iteration strategy in LLVM's extractOffloadBundle():
-
-        llvm/lib/Object/OffloadBundle.cpp:33-99
-
-    The LLVM code scans for magic strings ("CCOB" or
-    "__CLANG_OFFLOAD_BUNDLE__") to find bundle boundaries, advancing past
-    each bundle to find the next. We replicate that here.
+    independently compressed (CCOB) or uncompressed. Compressed bundles use
+    the total size in their header; uncompressed bundles use the maximum
+    descriptor or payload end. Magic scanning starts after the complete bundle,
+    so magic bytes inside code objects cannot be mistaken for another header.
 
     Note: All reads use index slicing with explicit offsets rather than
     ``data[offset:]`` to avoid O(n) copies of the remaining buffer on
@@ -574,15 +588,9 @@ def parse_fatbin_data(data: bytes) -> list[UncompressedBundle]:
             offset += header.total_size
 
         elif data[offset : offset + 24] == UNCOMPRESSED_BUNDLE_MAGIC:
-            # Uncompressed bundle. Find next magic of either type.
-            next_magic = _find_next_magic(data, offset + 24)
-            if next_magic != -1:
-                chunk = data[offset:next_magic]
-            else:
-                chunk = data[offset:]
-
-            bundles.extend(parse_concatenated_bundles(chunk))
-            offset += len(chunk)
+            bundle = UncompressedBundle._parse_at(data, offset)
+            bundles.append(bundle)
+            offset += len(bundle.data)
 
         else:
             # Should not happen since we always seek to next magic,
