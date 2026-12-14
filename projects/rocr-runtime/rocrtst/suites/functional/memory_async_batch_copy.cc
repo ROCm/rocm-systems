@@ -412,7 +412,8 @@ void MemoryAsyncBatchCopy::LinearSingleTest() {
     for (uint32_t i = 0; i < kOps; ++i) {
       h_src[i] = static_cast<uint8_t*>(AllocHost(res, c, size));
       if (!h_src[i]) return;
-      h_dst[i] = static_cast<uint8_t*>(AllocHost(res, c, size));
+      // One extra page behind the destination catches a copy that writes past its size.
+      h_dst[i] = static_cast<uint8_t*>(AllocHost(res, c, size + kPage));
       if (!h_dst[i]) return;
       dev[i] = AllocDev(res, c, size);
       if (!dev[i]) return;
@@ -441,7 +442,7 @@ void MemoryAsyncBatchCopy::LinearSingleTest() {
     ASSERT_TRUE(RunBatch(res, ops, done, (tag + " D2D").c_str()));
 
     // Device to host, from the D2D destination.
-    for (uint32_t i = 0; i < kOps; ++i) memset(h_dst[i], kPoison, size);
+    for (uint32_t i = 0; i < kOps; ++i) memset(h_dst[i], kPoison, size + kPage);
     ASSERT_TRUE(NewSignal(res, kOps, &done));
     ops.clear();
     for (uint32_t i = 0; i < kOps; ++i) {
@@ -450,7 +451,9 @@ void MemoryAsyncBatchCopy::LinearSingleTest() {
     ASSERT_TRUE(RunBatch(res, ops, done, (tag + " D2H").c_str()));
 
     for (uint32_t i = 0; i < kOps; ++i) {
-      ASSERT_TRUE(SameBytes(h_dst[i], h_src[i], size, tag + " op " + std::to_string(i)));
+      const std::string what = tag + " op " + std::to_string(i);
+      ASSERT_TRUE(SameBytes(h_dst[i], h_src[i], size, what));
+      ASSERT_TRUE(IsPoison(h_dst[i] + size, kPage)) << what << " wrote past its size";
     }
   }
 }
@@ -1071,14 +1074,15 @@ void MemoryAsyncBatchCopy::DependencyTest() {
     for (uint32_t i = 0; i < kOps; ++i) {
       h_src[i] = static_cast<uint8_t*>(AllocHost(res, c, kSize));
       if (!h_src[i]) return;
-      h_dst[i] = static_cast<uint8_t*>(AllocHost(res, c, kSize));
+      // One extra page behind the destination catches a copy that writes past its size.
+      h_dst[i] = static_cast<uint8_t*>(AllocHost(res, c, kSize + kPage));
       if (!h_dst[i]) return;
       dev[i] = AllocDev(res, c, kSize);
       if (!dev[i]) return;
       ASSERT_TRUE(h_src[i] && h_dst[i] && dev[i]);
       FillPattern(h_src[i], kSize, i + 20);
       ASSERT_TRUE(Stage(res, dev[i], c.gpu, h_src[i], c.cpu, kSize));
-      memset(h_dst[i], kPoison, kSize);
+      memset(h_dst[i], kPoison, kSize + kPage);
     }
 
     hsa_signal_t done;
@@ -1133,7 +1137,9 @@ void MemoryAsyncBatchCopy::DependencyTest() {
 
     ASSERT_TRUE(WaitDone(res, done, tag.c_str()));
     for (uint32_t i = 0; i < kOps; ++i) {
-      ASSERT_TRUE(SameBytes(h_dst[i], h_src[i], kSize, tag + " op " + std::to_string(i)));
+      const std::string what = tag + " op " + std::to_string(i);
+      ASSERT_TRUE(SameBytes(h_dst[i], h_src[i], kSize, what));
+      ASSERT_TRUE(IsPoison(h_dst[i] + kSize, kPage)) << what << " wrote past its size";
     }
   }
 }
