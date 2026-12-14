@@ -839,6 +839,8 @@ if(ENABLE_FULL_COVERAGE)
     "${DEVICE_LINKER_OBJECTS}")
   file(GENERATE OUTPUT "${DEVICE_BUILD_DIR}/coverage_objects.txt"
     CONTENT "$<JOIN:${_coverage_objects},\n>\n")
+else()
+  file(REMOVE "${DEVICE_BUILD_DIR}/coverage_objects.txt")
 endif()
 
 add_custom_target(device_linker_build ALL
