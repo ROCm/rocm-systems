@@ -53,13 +53,14 @@ struct buffer_plan
 // process within buffer_budget_per_process, and within a quarter of the free /dev/shm so
 // that at least four traced processes fit, clamped to [min_subbuffer_size,
 // max_subbuffer_size]. Returns false, with the reason, when the buffers of one traced
-// process do not fit in /dev/shm.
+// process, given or clamped, take more than that quarter: the free space is read once, and
+// the next process (a child, another session) would otherwise find none and not be traced.
 bool
 plan_buffers(const buffer_request& request, buffer_plan* plan, std::string* reason);
 
-// Where the buffers go: in /dev/shm when they fit there; otherwise in a directory of an
-// ordinary file system (fallback_available: its free bytes), sized as if there were room,
-// when they fit there. A container's /dev/shm is often 64 MiB, less than the buffers of one
+// Where the buffers go: in /dev/shm when they fit there (in a quarter of it); otherwise in a
+// directory of an ordinary file system (fallback_available: its free bytes), sized as if there were
+// room, when they fit there. A container's /dev/shm is often 64 MiB, less than the buffers of one
 // traced process on a large node; buffers in a file system directory measured the same. Returns
 // false, with the reason, when they fit in neither.
 struct buffer_location
@@ -78,6 +79,8 @@ constexpr uint64_t buffer_budget_per_process = 256ULL * 1024 * 1024;
 constexpr uint64_t min_subbuffer_size        = 64ULL * 1024;
 constexpr uint64_t max_subbuffer_size        = 4ULL * 1024 * 1024;
 constexpr uint64_t default_num_subbuffers    = 4;
+// The buffers of one traced process take at most 1/this of the free space.
+constexpr uint64_t traced_processes_with_room = 4;
 // Per-process shared memory LTTng allocates besides the ring buffers (measured: about 2 MiB).
 constexpr uint64_t buffer_overhead_per_process = 4ULL * 1024 * 1024;
 

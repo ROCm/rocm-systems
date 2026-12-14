@@ -184,8 +184,9 @@ rocprofiler_collector_create(const rocprofiler_collector_config_t* config,
         return ROCPROFILER_COLLECTOR_STATUS_ERROR_INVALID_ARGUMENT;
 
     // Buffer sizes: from the budget and the free shared memory, unless given. A process whose
-    // buffers do not fit would not be traced at all: when /dev/shm is too small, they go in the
-    // daemon's temporary home instead, and when that is too small too, create fails.
+    // buffers do not fit would not be traced at all: when they would take more than a quarter
+    // of the free /dev/shm, they go in the daemon's temporary home instead, and when that is
+    // too small too, create fails.
     auto buffers             = collector::buffer_plan{};
     auto buffers_outside_shm = false;
     {

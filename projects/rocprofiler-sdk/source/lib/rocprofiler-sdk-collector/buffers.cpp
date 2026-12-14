@@ -75,7 +75,7 @@ plan_buffers(const buffer_request& request, buffer_plan* plan, std::string* reas
     {
         auto budget = buffer_budget_per_process;
         if(request.shm_available != std::numeric_limits<uint64_t>::max())
-            budget = std::min(budget, request.shm_available / 4);
+            budget = std::min(budget, request.shm_available / traced_processes_with_room);
         auto per_subbuffer = (budget > buffer_overhead_per_process)
                                  ? (budget - buffer_overhead_per_process) / ((num + 1) * cpus)
                                  : 0;
@@ -86,8 +86,11 @@ plan_buffers(const buffer_request& request, buffer_plan* plan, std::string* reas
     plan->num_subbuffers    = num;
     plan->bytes_per_process = bytes_needed(size, num, cpus);
 
+    // The space is checked once, here, and taken later by each traced process (its child
+    // processes too, and other sessions): buffers that would leave less than three more
+    // processes room do not go there.
     if(request.shm_available != std::numeric_limits<uint64_t>::max() &&
-       plan->bytes_per_process > request.shm_available)
+       plan->bytes_per_process > request.shm_available / traced_processes_with_room)
     {
         if(reason)
         {
@@ -95,8 +98,9 @@ plan_buffers(const buffer_request& request, buffer_plan* plan, std::string* reas
             msg << "the trace buffers of one traced process need "
                 << to_mib(plan->bytes_per_process) << " of shared memory (" << (num + 1)
                 << " sub-buffers of " << (size / 1024) << " KiB for each of " << cpus
-                << " possible CPUs), but /dev/shm has " << to_mib(request.shm_available)
-                << " free. To keep them in shared memory, make /dev/shm larger (in a "
+                << " possible CPUs), more than a quarter of the " << to_mib(request.shm_available)
+                << " free in /dev/shm (kept for " << traced_processes_with_room
+                << " traced processes). To keep them in shared memory, make /dev/shm larger (in a "
                    "container: docker run --shm-size, or a memory-backed volume at /dev/shm)";
             if(request.subbuffer_size > 0) msg << ", or use smaller sub-buffers";
             *reason = msg.str();
@@ -129,8 +133,8 @@ choose_buffer_location(const buffer_request& request,
     }
     if(reason)
     {
-        *reason = shm_reason + "; nor do they fit in the temporary directory, which has " +
-                  to_mib(fallback_available) + " free";
+        *reason = shm_reason + "; nor in a quarter of the " + to_mib(fallback_available) +
+                  " free in the temporary directory";
     }
     return false;
 }

@@ -113,9 +113,13 @@ TEST(buffers, reports_buffers_that_do_not_fit)
     EXPECT_EQ(result.subbuffer_size, 8 * mib);
     EXPECT_NE(reason.find("smaller sub-buffers"), std::string::npos) << reason;
 
-    request.subbuffer_size = 2 * mib;
+    request.subbuffer_size = 512 * kib;
     EXPECT_TRUE(collector::plan_buffers(request, &result, nullptr));
-    EXPECT_EQ(result.subbuffer_size, 2 * mib);
+    EXPECT_EQ(result.subbuffer_size, 512 * kib);
+
+    // 2 MiB (324 MiB per process) fits the 1 GiB but leaves no room for four processes.
+    request.subbuffer_size = 2 * mib;
+    EXPECT_FALSE(collector::plan_buffers(request, &result, nullptr));
 }
 
 TEST(buffers, chooses_where_the_buffers_go)
@@ -138,6 +142,15 @@ TEST(buffers, chooses_where_the_buffers_go)
     EXPECT_TRUE(location.outside_shm);
     EXPECT_EQ(location.plan.subbuffer_size, 1 * mib);
     EXPECT_NE(reason.find("/dev/shm"), std::string::npos) << reason;
+
+    // Room for one process but not four (1 MiB buffers, 164 MiB, in 300 MiB): the fallback
+    // directory, so that the next process (a child, another session) still finds room.
+    request.subbuffer_size = 1 * mib;
+    request.shm_available  = 300 * mib;
+    ASSERT_TRUE(collector::choose_buffer_location(request, 100 * gib, &location, &reason));
+    EXPECT_TRUE(location.outside_shm);
+    request.subbuffer_size = 0;
+    request.shm_available  = 8 * mib;
 
     // Neither has room: an error naming both.
     reason.clear();

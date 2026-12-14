@@ -105,9 +105,10 @@ rocprofiler_collector_get_version(uint32_t* major,
  *   - ::ROCPROFILER_COLLECTOR_STATUS_ERROR_OUTPUT_DIRECTORY: not creatable, or not empty
  *   - ::ROCPROFILER_COLLECTOR_STATUS_ERROR_LTTNG_NOT_FOUND: no lttng-sessiond found
  *   - ::ROCPROFILER_COLLECTOR_STATUS_ERROR_SHARED_MEMORY: the trace buffers of one traced
- *     process fit neither in /dev/shm, where the consumer daemon allocates them, nor in the
- *     temporary directory, where it allocates them when /dev/shm is too small (a process whose
- *     buffers do not fit would not be traced)
+ *     process fit in neither a quarter of the free /dev/shm, where the consumer daemon allocates
+ *     them, nor a quarter of the free temporary directory, where it allocates them otherwise
+ *     (a process whose buffers do not fit would not be traced; the quarter leaves room for
+ *     its child processes and other sessions)
  *   - ::ROCPROFILER_COLLECTOR_STATUS_ERROR_SESSION_DAEMON: the daemon did not start
  *   - ::ROCPROFILER_COLLECTOR_STATUS_ERROR_SESSION: creating the session failed
  */
