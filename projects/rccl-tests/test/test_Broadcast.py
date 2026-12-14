@@ -34,6 +34,7 @@ from .gin_sdma_harness import (
     bcast_data_failed,
     bcast_rows,
     bcast_tiers,
+    detect_gcn_arch,
     detect_ngpus,
     env_int,
     gin_perf_argv,
@@ -124,8 +125,9 @@ def test_BroadcastSingleProcess(
 # backend Put. For Broadcast the root issues one gin.put() per peer with the
 # full message, so -b/-e is the broadcast payload size (not total/NP as in
 # AllGather). The segmented suite disables the scatter+allgather and ring large
-# tiers so the flat root-fanout GIN path is exercised; the hang guard uses
-# default tier selection (ring at 2 GiB).
+# tiers so the flat root-fanout GIN path is exercised. The 2 GiB hang guard uses
+# default tier selection (pipelined SAG on gfx1250, the ring elsewhere); the
+# 4 GiB guard forces the ring with NCCL_GIN_ANVIL_BCAST_RING_MIN_BYTES=32M.
 #
 # Opt-in via RCCL_TESTS_GIN_SDMA_BCAST=1 on a GIN-SDMA-capable node. Config:
 # - RCCL_TESTS_BCAST_NP
@@ -270,18 +272,31 @@ def test_BroadcastGinSdmaPipelinedScatterAllgather(request):
     )
 
 
+def _bcast_default_2gib_tier(arch):
+    """Tier default selection gives a 2 GiB broadcast on one node, by arch."""
+    if arch == "gfx1250":
+        return "scatter-allgather-pipelined"
+    return ("ring-table", "ring-multi")
+
+
 @_bcast_skip
 def test_BroadcastGinSdma2GiBHangGuard(request):
-    """2 GiB completion guard on the ring tier."""
-    rc, out, debug = _run_bcast_gin_sdma(
-        request, 2 * GiB, "int32", force_ring_gin=True
-    )
+    """2 GiB completion guard with default tier selection.
+
+    gfx1250 has no ring default and pipelines SAG at this size; other arches
+    take the ring. No large-tier env override, so a change to either default
+    shows up as a tier mismatch.
+    """
+    arch = detect_gcn_arch()
+    if arch is None:
+        pytest.skip("cannot detect the GPU arch (rocminfo) to pick the expected tier")
+    rc, out, debug = _run_bcast_gin_sdma(request, 2 * GiB, "int32")
     assert_bcast_ok(
         rc,
         out,
         debug,
-        "2 GiB ring",
-        expect_tier=("ring-table", "ring-multi"),
+        "2 GiB default tiers ({})".format(arch),
+        expect_tier=_bcast_default_2gib_tier(arch),
     )
 
 
@@ -402,6 +417,40 @@ def test_BroadcastGinSdmaDetectNgpusRequiresRocminfo(monkeypatch):
     monkeypatch.setattr(harness.shutil, "which", lambda _cmd: None)
     with pytest.raises(RuntimeError, match="rocminfo"):
         harness.detect_ngpus()
+
+
+def test_BroadcastGinSdmaDetectGcnArchReturnsBaseName(monkeypatch):
+    from . import gin_sdma_harness as harness
+
+    rocminfo_out = "\n".join(
+        [
+            "Agent 1",
+            "  Name:                    AMD EPYC 9575F 64-Core Processor",
+            "Agent 2",
+            "  Name:                    gfx1250-strict",
+            "Agent 3",
+            "  Name:                    gfx1250-strict",
+        ]
+    )
+    monkeypatch.setattr(harness.shutil, "which", lambda _cmd: "/opt/rocm/bin/rocminfo")
+    monkeypatch.setattr(
+        harness.subprocess, "check_output", lambda *_a, **_k: rocminfo_out
+    )
+    assert harness.detect_gcn_arch() == "gfx1250"
+    monkeypatch.setattr(
+        harness.subprocess,
+        "check_output",
+        lambda *_a, **_k: "  Name:                    gfx942:sramecc+:xnack-",
+    )
+    assert harness.detect_gcn_arch() == "gfx942"
+    monkeypatch.setattr(harness.shutil, "which", lambda _cmd: None)
+    assert harness.detect_gcn_arch() is None
+
+
+def test_BroadcastGinSdmaDefault2GiBTierFollowsArch():
+    assert _bcast_default_2gib_tier("gfx1250") == "scatter-allgather-pipelined"
+    for arch in ("gfx950", "gfx942", "gfx12500"):
+        assert _bcast_default_2gib_tier(arch) == ("ring-table", "ring-multi")
 
 
 def test_BroadcastGinSdmaPerfArgvMakesAverageCountGapExplicit():

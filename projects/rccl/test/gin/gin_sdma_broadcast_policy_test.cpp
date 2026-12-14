@@ -290,16 +290,6 @@ TEST(BcastArchRingMinDefault, Gfx1250PodSelectsScatterAllgather) {
   }
 }
 
-TEST(GcnArchMatches, BaseNameUpToSuffix) {
-  EXPECT_TRUE(gcnArchMatches("gfx1250", "gfx1250"));
-  EXPECT_TRUE(gcnArchMatches("gfx1250-strict", "gfx1250"));
-  EXPECT_TRUE(gcnArchMatches("gfx942:sramecc+:xnack-", "gfx942"));
-  EXPECT_FALSE(gcnArchMatches("gfx9420", "gfx942"));
-  EXPECT_FALSE(gcnArchMatches("gfx94", "gfx942"));
-  EXPECT_FALSE(gcnArchMatches(nullptr, "gfx942"));
-  EXPECT_FALSE(gcnArchMatches("gfx942", nullptr));
-}
-
 // ------------------------------- bcastRingChunks -----------------------------
 
 TEST(BcastRingChunks, EnvOverrideWinsClampedToMax) {
