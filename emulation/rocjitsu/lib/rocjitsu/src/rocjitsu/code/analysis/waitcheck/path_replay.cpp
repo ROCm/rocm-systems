@@ -1708,6 +1708,13 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
     if (reachable_from_producer[block_index] != 0 && can_reach_consumer[block_index] != 0 &&
         section_offset >= event.section_offset) {
       const bool repeated = !predicates_after_producer.insert(key).second;
+      // The same test repeated after the producer can decide both whether a
+      // younger operation issues and whether a partial wait before the
+      // consumer runs, so the search must correlate it. A search that counts
+      // only full drains ignores partial waits and gains nothing from it.
+      if (repeated && !track_younger_predicates && !scalar_full_drains_only) {
+        relevant_predicates.insert(key);
+      }
       if (track_younger_predicates && section_offset <= consumer_offset) {
         if (repeated) {
           relevant_predicates.insert(key);
