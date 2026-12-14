@@ -542,6 +542,7 @@ if(BUILD_TESTS)
       device/SymkWorldPointerGetterTests.cpp
       device/FlowCreditTests.cpp
       device/FlowReducePolicyTests.cpp
+      device/FlowCreditSweepTests.cpp
       device/ChannelMaskMapTests.cpp
       device/CoopApplicationBuildTests.cpp
       DeviceApiTests.cpp
