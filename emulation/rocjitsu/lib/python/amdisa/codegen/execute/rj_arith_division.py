@@ -18,15 +18,16 @@ DIVISION_NAMES = {
 CDNA_FIXUP_NAMES = {'V_DIV_FIXUP_F16', 'V_DIV_FIXUP_F32', 'V_DIV_FIXUP_F64'}
 CDNA_FMAS_NAMES = {'V_DIV_FMAS_F32', 'V_DIV_FMAS_F64'}
 
-# All five profiles inherit the preexisting division model, not new hardware qualification.
-OLDER_DIVISION_ARCHS = ('cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5')
+# All four profiles inherit the preexisting division model, not new hardware qualification.
+OLDER_DIVISION_ARCHS = ('cdna1', 'cdna2', 'rdna1', 'rdna2')
 
 
 def supports_division(arch: str, mnemonic: str) -> bool:
     if mnemonic == 'V_DIV_FIXUP_LEGACY_F16':
         return arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4')
     return (
-        arch in ('rdna3', 'rdna4') + OLDER_DIVISION_ARCHS and mnemonic in DIVISION_NAMES
+        arch in ('rdna3', 'rdna3_5', 'rdna4') + OLDER_DIVISION_ARCHS
+        and mnemonic in DIVISION_NAMES
     ) or (
         arch in ('cdna3', 'cdna4', 'cdna5')
         and mnemonic
@@ -39,7 +40,7 @@ def gen_division(ctx: ExecuteContext) -> str | None:
     dst, src = ctx.dst_ops, ctx.src_ops
     is_vop3, result_writer = ctx.is_vop3, ctx.result_writer
     older = arch in OLDER_DIVISION_ARCHS
-    inherited_scale = (older or arch in ('cdna3', 'cdna4', 'cdna5')) and mnemonic in {
+    inherited_scale = arch.startswith('cdna') and mnemonic in {
         'V_DIV_SCALE_F32',
         'V_DIV_SCALE_F64',
     }
@@ -59,6 +60,8 @@ def gen_division(ctx: ExecuteContext) -> str | None:
             'cdna4': '_gfx950',
             'cdna5': '_gfx1250',
         }.get(arch, '')
+        if arch in ('rdna1', 'rdna2') and mnemonic == 'V_DIV_FIXUP_F16':
+            suffix = '_gfx10'
         api = (
             'rj_arith_v_div_fixup_legacy_f16' + ('_gfx950' if arch == 'cdna4' else '')
             if mnemonic == 'V_DIV_FIXUP_LEGACY_F16'
@@ -83,7 +86,7 @@ def gen_division(ctx: ExecuteContext) -> str | None:
                 '  const uint64_t modifiers = ' + ' | '.join(terms) + ';',
                 f'  amdgpu::arith::execute_float_ternary16(wf, {wave_api(api, 32)}, {wave_api(wide_api, 64)},',
                 '      wf.cu().arithmetic_flags(), modifiers,',
-                f'      {dst[0]}, {", ".join(src)}, /*rdna3=*/{str(older or arch in ("rdna3", "cdna3", "cdna4")).lower()},'
+                f'      {dst[0]}, {", ".join(src)}, /*rdna3=*/{str(older or arch in ("rdna3", "rdna3_5", "cdna3", "cdna4")).lower()},'
                 f'      /*low_dst_zeroes_high=*/{str(mnemonic == "V_DIV_FIXUP_LEGACY_F16").lower()});',
             ]
         )
@@ -95,7 +98,9 @@ def gen_division(ctx: ExecuteContext) -> str | None:
         'cdna4': '_gfx950',
         'cdna5': '_gfx1250',
     }.get(arch, '')
-    if inherited_scale and arch != 'cdna4':
+    if arch in ('rdna1', 'rdna2'):
+        suffix = '' if scale else '_gfx10'
+    elif inherited_scale and arch != 'cdna4':
         suffix = '_gfx942'
     api = 'rj_arith_' + mnemonic.lower() + suffix
     # gfx1250 is Wave32-only; the generic adapter still needs a typed Wave64 callback.
@@ -127,7 +132,7 @@ def gen_division(ctx: ExecuteContext) -> str | None:
             f'      wf, {wave_api(api, 32)}, {wave_api(wide_api, 64)},',
             f'      wf.cu().arithmetic_flags(), modifiers,',
             f'      {dst[0]}, {", ".join(src)},',
-            f'      /*rdna3=*/{str(older or arch in ("rdna3", "cdna3", "cdna4")).lower()}'
+            f'      /*rdna3=*/{str(older or arch in ("rdna3", "rdna3_5", "cdna3", "cdna4")).lower()}'
             + writer
             + ');',
         ]

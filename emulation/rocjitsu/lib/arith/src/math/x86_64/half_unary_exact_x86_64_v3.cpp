@@ -10,6 +10,7 @@
 #include "math/x86_64/rcp_exact.h"
 #include "math/x86_64/root_exact.h"
 #include "rj_arith/detail/rj_arith_math.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <immintrin.h>
 #include <stdint.h>
@@ -38,7 +39,7 @@ void half_unary_exact_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t mod
   // Guest half denormals have already been handled. Wide results must not be
   // clamped/scaled/flushed until they have been narrowed to the half format.
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     if constexpr (Op == Unary::Rcp) {
       rcp_exact_x86_64_v4(0, 0xffffffffU, 0, output, input, quiet_snan);
     }

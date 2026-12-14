@@ -1048,9 +1048,11 @@ DecodeResult decodeSDcacheDiscardX2Smem(const MachineInst *opcode,
 }
 } // namespace detail
 
-SBufferAtomicSwapSmem::SBufferAtomicSwapSmem(const MachineInst *inst)
-    : Smem("s_buffer_atomic_swap", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SBufferAtomicSwapSmem)),
+SmemSdataSbaseSoffsetOperands::SmemSdataSbaseSoffsetOperands(std::in_place_index_t<0>,
+                                                             std::string_view mnemonic,
+                                                             const MachineInst *inst,
+                                                             InstructionExecutionId id)
+    : Smem(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       sdata(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
       sbase(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
       soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
@@ -1066,6 +1068,11 @@ SBufferAtomicSwapSmem::SBufferAtomicSwapSmem(const MachineInst *inst)
                                                          amdgpu::MemoryCompletionClass::UNORDERED}},
                         false);
   flags_ |= MEMORY_WAIT_PRODUCER;
+}
+
+SBufferAtomicSwapSmem::SBufferAtomicSwapSmem(const MachineInst *inst)
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<0>, "s_buffer_atomic_swap", inst,
+                                    InstructionExecutionId::SBufferAtomicSwapSmem) {
   set_amdgpu_operation(amdgpu::Operation::S_BUFFER_ATOMIC_SWAP);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -1118,23 +1125,8 @@ DecodeResult decodeSBufferAtomicCmpswapSmem(const MachineInst *opcode,
 } // namespace detail
 
 SBufferAtomicAddSmem::SBufferAtomicAddSmem(const MachineInst *inst)
-    : Smem("s_buffer_atomic_add", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SBufferAtomicAddSmem)),
-      sdata(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}},
-                        false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<0>, "s_buffer_atomic_add", inst,
+                                    InstructionExecutionId::SBufferAtomicAddSmem) {
   set_amdgpu_operation(amdgpu::Operation::S_BUFFER_ATOMIC_ADD);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -1152,23 +1144,8 @@ DecodeResult decodeSBufferAtomicAddSmem(const MachineInst *opcode,
 } // namespace detail
 
 SBufferAtomicSubSmem::SBufferAtomicSubSmem(const MachineInst *inst)
-    : Smem("s_buffer_atomic_sub", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SBufferAtomicSubSmem)),
-      sdata(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}},
-                        false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<0>, "s_buffer_atomic_sub", inst,
+                                    InstructionExecutionId::SBufferAtomicSubSmem) {
   set_amdgpu_operation(amdgpu::Operation::S_BUFFER_ATOMIC_SUB);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -1186,23 +1163,8 @@ DecodeResult decodeSBufferAtomicSubSmem(const MachineInst *opcode,
 } // namespace detail
 
 SBufferAtomicSminSmem::SBufferAtomicSminSmem(const MachineInst *inst)
-    : Smem("s_buffer_atomic_smin", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SBufferAtomicSminSmem)),
-      sdata(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}},
-                        false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<0>, "s_buffer_atomic_smin", inst,
+                                    InstructionExecutionId::SBufferAtomicSminSmem) {
   set_amdgpu_operation(amdgpu::Operation::S_BUFFER_ATOMIC_SMIN);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -1220,23 +1182,8 @@ DecodeResult decodeSBufferAtomicSminSmem(const MachineInst *opcode,
 } // namespace detail
 
 SBufferAtomicUminSmem::SBufferAtomicUminSmem(const MachineInst *inst)
-    : Smem("s_buffer_atomic_umin", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SBufferAtomicUminSmem)),
-      sdata(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}},
-                        false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<0>, "s_buffer_atomic_umin", inst,
+                                    InstructionExecutionId::SBufferAtomicUminSmem) {
   set_amdgpu_operation(amdgpu::Operation::S_BUFFER_ATOMIC_UMIN);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -1254,23 +1201,8 @@ DecodeResult decodeSBufferAtomicUminSmem(const MachineInst *opcode,
 } // namespace detail
 
 SBufferAtomicSmaxSmem::SBufferAtomicSmaxSmem(const MachineInst *inst)
-    : Smem("s_buffer_atomic_smax", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SBufferAtomicSmaxSmem)),
-      sdata(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}},
-                        false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<0>, "s_buffer_atomic_smax", inst,
+                                    InstructionExecutionId::SBufferAtomicSmaxSmem) {
   set_amdgpu_operation(amdgpu::Operation::S_BUFFER_ATOMIC_SMAX);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -1288,23 +1220,8 @@ DecodeResult decodeSBufferAtomicSmaxSmem(const MachineInst *opcode,
 } // namespace detail
 
 SBufferAtomicUmaxSmem::SBufferAtomicUmaxSmem(const MachineInst *inst)
-    : Smem("s_buffer_atomic_umax", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SBufferAtomicUmaxSmem)),
-      sdata(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}},
-                        false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<0>, "s_buffer_atomic_umax", inst,
+                                    InstructionExecutionId::SBufferAtomicUmaxSmem) {
   set_amdgpu_operation(amdgpu::Operation::S_BUFFER_ATOMIC_UMAX);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -1322,23 +1239,8 @@ DecodeResult decodeSBufferAtomicUmaxSmem(const MachineInst *opcode,
 } // namespace detail
 
 SBufferAtomicAndSmem::SBufferAtomicAndSmem(const MachineInst *inst)
-    : Smem("s_buffer_atomic_and", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SBufferAtomicAndSmem)),
-      sdata(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}},
-                        false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<0>, "s_buffer_atomic_and", inst,
+                                    InstructionExecutionId::SBufferAtomicAndSmem) {
   set_amdgpu_operation(amdgpu::Operation::S_BUFFER_ATOMIC_AND);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -1356,23 +1258,8 @@ DecodeResult decodeSBufferAtomicAndSmem(const MachineInst *opcode,
 } // namespace detail
 
 SBufferAtomicOrSmem::SBufferAtomicOrSmem(const MachineInst *inst)
-    : Smem("s_buffer_atomic_or", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SBufferAtomicOrSmem)),
-      sdata(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}},
-                        false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<0>, "s_buffer_atomic_or", inst,
+                                    InstructionExecutionId::SBufferAtomicOrSmem) {
   set_amdgpu_operation(amdgpu::Operation::S_BUFFER_ATOMIC_OR);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -1390,23 +1277,8 @@ DecodeResult decodeSBufferAtomicOrSmem(const MachineInst *opcode,
 } // namespace detail
 
 SBufferAtomicXorSmem::SBufferAtomicXorSmem(const MachineInst *inst)
-    : Smem("s_buffer_atomic_xor", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SBufferAtomicXorSmem)),
-      sdata(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}},
-                        false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<0>, "s_buffer_atomic_xor", inst,
+                                    InstructionExecutionId::SBufferAtomicXorSmem) {
   set_amdgpu_operation(amdgpu::Operation::S_BUFFER_ATOMIC_XOR);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -1424,23 +1296,8 @@ DecodeResult decodeSBufferAtomicXorSmem(const MachineInst *opcode,
 } // namespace detail
 
 SBufferAtomicIncSmem::SBufferAtomicIncSmem(const MachineInst *inst)
-    : Smem("s_buffer_atomic_inc", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SBufferAtomicIncSmem)),
-      sdata(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}},
-                        false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<0>, "s_buffer_atomic_inc", inst,
+                                    InstructionExecutionId::SBufferAtomicIncSmem) {
   set_amdgpu_operation(amdgpu::Operation::S_BUFFER_ATOMIC_INC);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -1458,23 +1315,8 @@ DecodeResult decodeSBufferAtomicIncSmem(const MachineInst *opcode,
 } // namespace detail
 
 SBufferAtomicDecSmem::SBufferAtomicDecSmem(const MachineInst *inst)
-    : Smem("s_buffer_atomic_dec", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SBufferAtomicDecSmem)),
-      sdata(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}},
-                        false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<0>, "s_buffer_atomic_dec", inst,
+                                    InstructionExecutionId::SBufferAtomicDecSmem) {
   set_amdgpu_operation(amdgpu::Operation::S_BUFFER_ATOMIC_DEC);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -1491,9 +1333,11 @@ DecodeResult decodeSBufferAtomicDecSmem(const MachineInst *opcode,
 }
 } // namespace detail
 
-SBufferAtomicSwapX2Smem::SBufferAtomicSwapX2Smem(const MachineInst *inst)
-    : Smem("s_buffer_atomic_swap_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SBufferAtomicSwapX2Smem)),
+SmemSdataSbaseSoffsetOperands::SmemSdataSbaseSoffsetOperands(std::in_place_index_t<2>,
+                                                             std::string_view mnemonic,
+                                                             const MachineInst *inst,
+                                                             InstructionExecutionId id)
+    : Smem(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       sdata(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
       sbase(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
       soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
@@ -1510,6 +1354,11 @@ SBufferAtomicSwapX2Smem::SBufferAtomicSwapX2Smem(const MachineInst *inst)
                                        amdgpu::MemoryCompletionClass::UNORDERED, 2}},
       false);
   flags_ |= MEMORY_WAIT_PRODUCER;
+}
+
+SBufferAtomicSwapX2Smem::SBufferAtomicSwapX2Smem(const MachineInst *inst)
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<2>, "s_buffer_atomic_swap_x2", inst,
+                                    InstructionExecutionId::SBufferAtomicSwapX2Smem) {
   set_amdgpu_operation(amdgpu::Operation::S_BUFFER_ATOMIC_SWAP_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -1563,24 +1412,8 @@ DecodeResult decodeSBufferAtomicCmpswapX2Smem(const MachineInst *opcode,
 } // namespace detail
 
 SBufferAtomicAddX2Smem::SBufferAtomicAddX2Smem(const MachineInst *inst)
-    : Smem("s_buffer_atomic_add_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SBufferAtomicAddX2Smem)),
-      sdata(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                       amdgpu::MemoryCompletionClass::UNORDERED, 2}},
-      false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<2>, "s_buffer_atomic_add_x2", inst,
+                                    InstructionExecutionId::SBufferAtomicAddX2Smem) {
   set_amdgpu_operation(amdgpu::Operation::S_BUFFER_ATOMIC_ADD_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -1598,24 +1431,8 @@ DecodeResult decodeSBufferAtomicAddX2Smem(const MachineInst *opcode,
 } // namespace detail
 
 SBufferAtomicSubX2Smem::SBufferAtomicSubX2Smem(const MachineInst *inst)
-    : Smem("s_buffer_atomic_sub_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SBufferAtomicSubX2Smem)),
-      sdata(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                       amdgpu::MemoryCompletionClass::UNORDERED, 2}},
-      false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<2>, "s_buffer_atomic_sub_x2", inst,
+                                    InstructionExecutionId::SBufferAtomicSubX2Smem) {
   set_amdgpu_operation(amdgpu::Operation::S_BUFFER_ATOMIC_SUB_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -1633,24 +1450,8 @@ DecodeResult decodeSBufferAtomicSubX2Smem(const MachineInst *opcode,
 } // namespace detail
 
 SBufferAtomicSminX2Smem::SBufferAtomicSminX2Smem(const MachineInst *inst)
-    : Smem("s_buffer_atomic_smin_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SBufferAtomicSminX2Smem)),
-      sdata(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                       amdgpu::MemoryCompletionClass::UNORDERED, 2}},
-      false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<2>, "s_buffer_atomic_smin_x2", inst,
+                                    InstructionExecutionId::SBufferAtomicSminX2Smem) {
   set_amdgpu_operation(amdgpu::Operation::S_BUFFER_ATOMIC_SMIN_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -1668,24 +1469,8 @@ DecodeResult decodeSBufferAtomicSminX2Smem(const MachineInst *opcode,
 } // namespace detail
 
 SBufferAtomicUminX2Smem::SBufferAtomicUminX2Smem(const MachineInst *inst)
-    : Smem("s_buffer_atomic_umin_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SBufferAtomicUminX2Smem)),
-      sdata(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                       amdgpu::MemoryCompletionClass::UNORDERED, 2}},
-      false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<2>, "s_buffer_atomic_umin_x2", inst,
+                                    InstructionExecutionId::SBufferAtomicUminX2Smem) {
   set_amdgpu_operation(amdgpu::Operation::S_BUFFER_ATOMIC_UMIN_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -1703,24 +1488,8 @@ DecodeResult decodeSBufferAtomicUminX2Smem(const MachineInst *opcode,
 } // namespace detail
 
 SBufferAtomicSmaxX2Smem::SBufferAtomicSmaxX2Smem(const MachineInst *inst)
-    : Smem("s_buffer_atomic_smax_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SBufferAtomicSmaxX2Smem)),
-      sdata(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                       amdgpu::MemoryCompletionClass::UNORDERED, 2}},
-      false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<2>, "s_buffer_atomic_smax_x2", inst,
+                                    InstructionExecutionId::SBufferAtomicSmaxX2Smem) {
   set_amdgpu_operation(amdgpu::Operation::S_BUFFER_ATOMIC_SMAX_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -1738,24 +1507,8 @@ DecodeResult decodeSBufferAtomicSmaxX2Smem(const MachineInst *opcode,
 } // namespace detail
 
 SBufferAtomicUmaxX2Smem::SBufferAtomicUmaxX2Smem(const MachineInst *inst)
-    : Smem("s_buffer_atomic_umax_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SBufferAtomicUmaxX2Smem)),
-      sdata(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                       amdgpu::MemoryCompletionClass::UNORDERED, 2}},
-      false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<2>, "s_buffer_atomic_umax_x2", inst,
+                                    InstructionExecutionId::SBufferAtomicUmaxX2Smem) {
   set_amdgpu_operation(amdgpu::Operation::S_BUFFER_ATOMIC_UMAX_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -1773,24 +1526,8 @@ DecodeResult decodeSBufferAtomicUmaxX2Smem(const MachineInst *opcode,
 } // namespace detail
 
 SBufferAtomicAndX2Smem::SBufferAtomicAndX2Smem(const MachineInst *inst)
-    : Smem("s_buffer_atomic_and_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SBufferAtomicAndX2Smem)),
-      sdata(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                       amdgpu::MemoryCompletionClass::UNORDERED, 2}},
-      false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<2>, "s_buffer_atomic_and_x2", inst,
+                                    InstructionExecutionId::SBufferAtomicAndX2Smem) {
   set_amdgpu_operation(amdgpu::Operation::S_BUFFER_ATOMIC_AND_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -1808,24 +1545,8 @@ DecodeResult decodeSBufferAtomicAndX2Smem(const MachineInst *opcode,
 } // namespace detail
 
 SBufferAtomicOrX2Smem::SBufferAtomicOrX2Smem(const MachineInst *inst)
-    : Smem("s_buffer_atomic_or_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SBufferAtomicOrX2Smem)),
-      sdata(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                       amdgpu::MemoryCompletionClass::UNORDERED, 2}},
-      false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<2>, "s_buffer_atomic_or_x2", inst,
+                                    InstructionExecutionId::SBufferAtomicOrX2Smem) {
   set_amdgpu_operation(amdgpu::Operation::S_BUFFER_ATOMIC_OR_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -1843,24 +1564,8 @@ DecodeResult decodeSBufferAtomicOrX2Smem(const MachineInst *opcode,
 } // namespace detail
 
 SBufferAtomicXorX2Smem::SBufferAtomicXorX2Smem(const MachineInst *inst)
-    : Smem("s_buffer_atomic_xor_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SBufferAtomicXorX2Smem)),
-      sdata(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                       amdgpu::MemoryCompletionClass::UNORDERED, 2}},
-      false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<2>, "s_buffer_atomic_xor_x2", inst,
+                                    InstructionExecutionId::SBufferAtomicXorX2Smem) {
   set_amdgpu_operation(amdgpu::Operation::S_BUFFER_ATOMIC_XOR_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -1878,24 +1583,8 @@ DecodeResult decodeSBufferAtomicXorX2Smem(const MachineInst *opcode,
 } // namespace detail
 
 SBufferAtomicIncX2Smem::SBufferAtomicIncX2Smem(const MachineInst *inst)
-    : Smem("s_buffer_atomic_inc_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SBufferAtomicIncX2Smem)),
-      sdata(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                       amdgpu::MemoryCompletionClass::UNORDERED, 2}},
-      false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<2>, "s_buffer_atomic_inc_x2", inst,
+                                    InstructionExecutionId::SBufferAtomicIncX2Smem) {
   set_amdgpu_operation(amdgpu::Operation::S_BUFFER_ATOMIC_INC_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -1913,24 +1602,8 @@ DecodeResult decodeSBufferAtomicIncX2Smem(const MachineInst *opcode,
 } // namespace detail
 
 SBufferAtomicDecX2Smem::SBufferAtomicDecX2Smem(const MachineInst *inst)
-    : Smem("s_buffer_atomic_dec_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SBufferAtomicDecX2Smem)),
-      sdata(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                       amdgpu::MemoryCompletionClass::UNORDERED, 2}},
-      false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<2>, "s_buffer_atomic_dec_x2", inst,
+                                    InstructionExecutionId::SBufferAtomicDecX2Smem) {
   set_amdgpu_operation(amdgpu::Operation::S_BUFFER_ATOMIC_DEC_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -1947,9 +1620,11 @@ DecodeResult decodeSBufferAtomicDecX2Smem(const MachineInst *opcode,
 }
 } // namespace detail
 
-SAtomicSwapSmem::SAtomicSwapSmem(const MachineInst *inst)
-    : Smem("s_atomic_swap", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAtomicSwapSmem)),
+SmemSdataSbaseSoffsetOperands::SmemSdataSbaseSoffsetOperands(std::in_place_index_t<1>,
+                                                             std::string_view mnemonic,
+                                                             const MachineInst *inst,
+                                                             InstructionExecutionId id)
+    : Smem(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       sdata(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
       sbase(64, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
       soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
@@ -1965,6 +1640,11 @@ SAtomicSwapSmem::SAtomicSwapSmem(const MachineInst *inst)
                                                          amdgpu::MemoryCompletionClass::UNORDERED}},
                         false);
   flags_ |= MEMORY_WAIT_PRODUCER;
+}
+
+SAtomicSwapSmem::SAtomicSwapSmem(const MachineInst *inst)
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<1>, "s_atomic_swap", inst,
+                                    InstructionExecutionId::SAtomicSwapSmem) {
   set_amdgpu_operation(amdgpu::Operation::S_ATOMIC_SWAP);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -2017,23 +1697,8 @@ DecodeResult decodeSAtomicCmpswapSmem(const MachineInst *opcode,
 } // namespace detail
 
 SAtomicAddSmem::SAtomicAddSmem(const MachineInst *inst)
-    : Smem("s_atomic_add", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAtomicAddSmem)),
-      sdata(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(64, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}},
-                        false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<1>, "s_atomic_add", inst,
+                                    InstructionExecutionId::SAtomicAddSmem) {
   set_amdgpu_operation(amdgpu::Operation::S_ATOMIC_ADD);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -2050,23 +1715,8 @@ DecodeResult decodeSAtomicAddSmem(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 SAtomicSubSmem::SAtomicSubSmem(const MachineInst *inst)
-    : Smem("s_atomic_sub", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAtomicSubSmem)),
-      sdata(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(64, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}},
-                        false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<1>, "s_atomic_sub", inst,
+                                    InstructionExecutionId::SAtomicSubSmem) {
   set_amdgpu_operation(amdgpu::Operation::S_ATOMIC_SUB);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -2083,23 +1733,8 @@ DecodeResult decodeSAtomicSubSmem(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 SAtomicSminSmem::SAtomicSminSmem(const MachineInst *inst)
-    : Smem("s_atomic_smin", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAtomicSminSmem)),
-      sdata(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(64, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}},
-                        false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<1>, "s_atomic_smin", inst,
+                                    InstructionExecutionId::SAtomicSminSmem) {
   set_amdgpu_operation(amdgpu::Operation::S_ATOMIC_SMIN);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -2117,23 +1752,8 @@ DecodeResult decodeSAtomicSminSmem(const MachineInst *opcode,
 } // namespace detail
 
 SAtomicUminSmem::SAtomicUminSmem(const MachineInst *inst)
-    : Smem("s_atomic_umin", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAtomicUminSmem)),
-      sdata(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(64, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}},
-                        false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<1>, "s_atomic_umin", inst,
+                                    InstructionExecutionId::SAtomicUminSmem) {
   set_amdgpu_operation(amdgpu::Operation::S_ATOMIC_UMIN);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -2151,23 +1771,8 @@ DecodeResult decodeSAtomicUminSmem(const MachineInst *opcode,
 } // namespace detail
 
 SAtomicSmaxSmem::SAtomicSmaxSmem(const MachineInst *inst)
-    : Smem("s_atomic_smax", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAtomicSmaxSmem)),
-      sdata(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(64, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}},
-                        false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<1>, "s_atomic_smax", inst,
+                                    InstructionExecutionId::SAtomicSmaxSmem) {
   set_amdgpu_operation(amdgpu::Operation::S_ATOMIC_SMAX);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -2185,23 +1790,8 @@ DecodeResult decodeSAtomicSmaxSmem(const MachineInst *opcode,
 } // namespace detail
 
 SAtomicUmaxSmem::SAtomicUmaxSmem(const MachineInst *inst)
-    : Smem("s_atomic_umax", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAtomicUmaxSmem)),
-      sdata(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(64, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}},
-                        false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<1>, "s_atomic_umax", inst,
+                                    InstructionExecutionId::SAtomicUmaxSmem) {
   set_amdgpu_operation(amdgpu::Operation::S_ATOMIC_UMAX);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -2219,23 +1809,8 @@ DecodeResult decodeSAtomicUmaxSmem(const MachineInst *opcode,
 } // namespace detail
 
 SAtomicAndSmem::SAtomicAndSmem(const MachineInst *inst)
-    : Smem("s_atomic_and", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAtomicAndSmem)),
-      sdata(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(64, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}},
-                        false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<1>, "s_atomic_and", inst,
+                                    InstructionExecutionId::SAtomicAndSmem) {
   set_amdgpu_operation(amdgpu::Operation::S_ATOMIC_AND);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -2252,23 +1827,8 @@ DecodeResult decodeSAtomicAndSmem(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 SAtomicOrSmem::SAtomicOrSmem(const MachineInst *inst)
-    : Smem("s_atomic_or", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAtomicOrSmem)),
-      sdata(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(64, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}},
-                        false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<1>, "s_atomic_or", inst,
+                                    InstructionExecutionId::SAtomicOrSmem) {
   set_amdgpu_operation(amdgpu::Operation::S_ATOMIC_OR);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -2285,23 +1845,8 @@ DecodeResult decodeSAtomicOrSmem(const MachineInst *opcode, const DecodeErrorEmi
 } // namespace detail
 
 SAtomicXorSmem::SAtomicXorSmem(const MachineInst *inst)
-    : Smem("s_atomic_xor", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAtomicXorSmem)),
-      sdata(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(64, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}},
-                        false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<1>, "s_atomic_xor", inst,
+                                    InstructionExecutionId::SAtomicXorSmem) {
   set_amdgpu_operation(amdgpu::Operation::S_ATOMIC_XOR);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -2318,23 +1863,8 @@ DecodeResult decodeSAtomicXorSmem(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 SAtomicIncSmem::SAtomicIncSmem(const MachineInst *inst)
-    : Smem("s_atomic_inc", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAtomicIncSmem)),
-      sdata(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(64, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}},
-                        false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<1>, "s_atomic_inc", inst,
+                                    InstructionExecutionId::SAtomicIncSmem) {
   set_amdgpu_operation(amdgpu::Operation::S_ATOMIC_INC);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -2351,23 +1881,8 @@ DecodeResult decodeSAtomicIncSmem(const MachineInst *opcode, const DecodeErrorEm
 } // namespace detail
 
 SAtomicDecSmem::SAtomicDecSmem(const MachineInst *inst)
-    : Smem("s_atomic_dec", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAtomicDecSmem)),
-      sdata(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(64, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}},
-                        false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<1>, "s_atomic_dec", inst,
+                                    InstructionExecutionId::SAtomicDecSmem) {
   set_amdgpu_operation(amdgpu::Operation::S_ATOMIC_DEC);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -2383,9 +1898,11 @@ DecodeResult decodeSAtomicDecSmem(const MachineInst *opcode, const DecodeErrorEm
 }
 } // namespace detail
 
-SAtomicSwapX2Smem::SAtomicSwapX2Smem(const MachineInst *inst)
-    : Smem("s_atomic_swap_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAtomicSwapX2Smem)),
+SmemSdataSbaseSoffsetOperands::SmemSdataSbaseSoffsetOperands(std::in_place_index_t<3>,
+                                                             std::string_view mnemonic,
+                                                             const MachineInst *inst,
+                                                             InstructionExecutionId id)
+    : Smem(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       sdata(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
       sbase(64, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
       soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
@@ -2402,6 +1919,11 @@ SAtomicSwapX2Smem::SAtomicSwapX2Smem(const MachineInst *inst)
                                        amdgpu::MemoryCompletionClass::UNORDERED, 2}},
       false);
   flags_ |= MEMORY_WAIT_PRODUCER;
+}
+
+SAtomicSwapX2Smem::SAtomicSwapX2Smem(const MachineInst *inst)
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<3>, "s_atomic_swap_x2", inst,
+                                    InstructionExecutionId::SAtomicSwapX2Smem) {
   set_amdgpu_operation(amdgpu::Operation::S_ATOMIC_SWAP_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -2455,24 +1977,8 @@ DecodeResult decodeSAtomicCmpswapX2Smem(const MachineInst *opcode,
 } // namespace detail
 
 SAtomicAddX2Smem::SAtomicAddX2Smem(const MachineInst *inst)
-    : Smem("s_atomic_add_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAtomicAddX2Smem)),
-      sdata(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(64, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                       amdgpu::MemoryCompletionClass::UNORDERED, 2}},
-      false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<3>, "s_atomic_add_x2", inst,
+                                    InstructionExecutionId::SAtomicAddX2Smem) {
   set_amdgpu_operation(amdgpu::Operation::S_ATOMIC_ADD_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -2490,24 +1996,8 @@ DecodeResult decodeSAtomicAddX2Smem(const MachineInst *opcode,
 } // namespace detail
 
 SAtomicSubX2Smem::SAtomicSubX2Smem(const MachineInst *inst)
-    : Smem("s_atomic_sub_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAtomicSubX2Smem)),
-      sdata(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(64, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                       amdgpu::MemoryCompletionClass::UNORDERED, 2}},
-      false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<3>, "s_atomic_sub_x2", inst,
+                                    InstructionExecutionId::SAtomicSubX2Smem) {
   set_amdgpu_operation(amdgpu::Operation::S_ATOMIC_SUB_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -2525,24 +2015,8 @@ DecodeResult decodeSAtomicSubX2Smem(const MachineInst *opcode,
 } // namespace detail
 
 SAtomicSminX2Smem::SAtomicSminX2Smem(const MachineInst *inst)
-    : Smem("s_atomic_smin_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAtomicSminX2Smem)),
-      sdata(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(64, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                       amdgpu::MemoryCompletionClass::UNORDERED, 2}},
-      false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<3>, "s_atomic_smin_x2", inst,
+                                    InstructionExecutionId::SAtomicSminX2Smem) {
   set_amdgpu_operation(amdgpu::Operation::S_ATOMIC_SMIN_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -2560,24 +2034,8 @@ DecodeResult decodeSAtomicSminX2Smem(const MachineInst *opcode,
 } // namespace detail
 
 SAtomicUminX2Smem::SAtomicUminX2Smem(const MachineInst *inst)
-    : Smem("s_atomic_umin_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAtomicUminX2Smem)),
-      sdata(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(64, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                       amdgpu::MemoryCompletionClass::UNORDERED, 2}},
-      false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<3>, "s_atomic_umin_x2", inst,
+                                    InstructionExecutionId::SAtomicUminX2Smem) {
   set_amdgpu_operation(amdgpu::Operation::S_ATOMIC_UMIN_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -2595,24 +2053,8 @@ DecodeResult decodeSAtomicUminX2Smem(const MachineInst *opcode,
 } // namespace detail
 
 SAtomicSmaxX2Smem::SAtomicSmaxX2Smem(const MachineInst *inst)
-    : Smem("s_atomic_smax_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAtomicSmaxX2Smem)),
-      sdata(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(64, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                       amdgpu::MemoryCompletionClass::UNORDERED, 2}},
-      false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<3>, "s_atomic_smax_x2", inst,
+                                    InstructionExecutionId::SAtomicSmaxX2Smem) {
   set_amdgpu_operation(amdgpu::Operation::S_ATOMIC_SMAX_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -2630,24 +2072,8 @@ DecodeResult decodeSAtomicSmaxX2Smem(const MachineInst *opcode,
 } // namespace detail
 
 SAtomicUmaxX2Smem::SAtomicUmaxX2Smem(const MachineInst *inst)
-    : Smem("s_atomic_umax_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAtomicUmaxX2Smem)),
-      sdata(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(64, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                       amdgpu::MemoryCompletionClass::UNORDERED, 2}},
-      false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<3>, "s_atomic_umax_x2", inst,
+                                    InstructionExecutionId::SAtomicUmaxX2Smem) {
   set_amdgpu_operation(amdgpu::Operation::S_ATOMIC_UMAX_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -2665,24 +2091,8 @@ DecodeResult decodeSAtomicUmaxX2Smem(const MachineInst *opcode,
 } // namespace detail
 
 SAtomicAndX2Smem::SAtomicAndX2Smem(const MachineInst *inst)
-    : Smem("s_atomic_and_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAtomicAndX2Smem)),
-      sdata(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(64, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                       amdgpu::MemoryCompletionClass::UNORDERED, 2}},
-      false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<3>, "s_atomic_and_x2", inst,
+                                    InstructionExecutionId::SAtomicAndX2Smem) {
   set_amdgpu_operation(amdgpu::Operation::S_ATOMIC_AND_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -2700,24 +2110,8 @@ DecodeResult decodeSAtomicAndX2Smem(const MachineInst *opcode,
 } // namespace detail
 
 SAtomicOrX2Smem::SAtomicOrX2Smem(const MachineInst *inst)
-    : Smem("s_atomic_or_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAtomicOrX2Smem)),
-      sdata(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(64, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                       amdgpu::MemoryCompletionClass::UNORDERED, 2}},
-      false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<3>, "s_atomic_or_x2", inst,
+                                    InstructionExecutionId::SAtomicOrX2Smem) {
   set_amdgpu_operation(amdgpu::Operation::S_ATOMIC_OR_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -2735,24 +2129,8 @@ DecodeResult decodeSAtomicOrX2Smem(const MachineInst *opcode,
 } // namespace detail
 
 SAtomicXorX2Smem::SAtomicXorX2Smem(const MachineInst *inst)
-    : Smem("s_atomic_xor_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAtomicXorX2Smem)),
-      sdata(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(64, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                       amdgpu::MemoryCompletionClass::UNORDERED, 2}},
-      false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<3>, "s_atomic_xor_x2", inst,
+                                    InstructionExecutionId::SAtomicXorX2Smem) {
   set_amdgpu_operation(amdgpu::Operation::S_ATOMIC_XOR_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -2770,24 +2148,8 @@ DecodeResult decodeSAtomicXorX2Smem(const MachineInst *opcode,
 } // namespace detail
 
 SAtomicIncX2Smem::SAtomicIncX2Smem(const MachineInst *inst)
-    : Smem("s_atomic_inc_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAtomicIncX2Smem)),
-      sdata(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(64, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                       amdgpu::MemoryCompletionClass::UNORDERED, 2}},
-      false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<3>, "s_atomic_inc_x2", inst,
+                                    InstructionExecutionId::SAtomicIncX2Smem) {
   set_amdgpu_operation(amdgpu::Operation::S_ATOMIC_INC_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }
@@ -2805,24 +2167,8 @@ DecodeResult decodeSAtomicIncX2Smem(const MachineInst *opcode,
 } // namespace detail
 
 SAtomicDecX2Smem::SAtomicDecX2Smem(const MachineInst *inst)
-    : Smem("s_atomic_dec_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAtomicDecX2Smem)),
-      sdata(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdata),
-      sbase(64, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->sbase * 2)),
-      soffset(make_smem_offset(reinterpret_cast<const OpEncoding *>(inst))) {
-  src_operands_[0] = &sdata;
-  src_operands_[1] = &sbase;
-  src_operands_[2] = &soffset;
-  num_src_ = 3;
-  num_dst_ = 0;
-  if (inst_.glc != 0) {
-    dst_operands_[num_dst_++] = &sdata;
-  }
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                       amdgpu::MemoryCompletionClass::UNORDERED, 2}},
-      false);
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : SmemSdataSbaseSoffsetOperands(std::in_place_index<3>, "s_atomic_dec_x2", inst,
+                                    InstructionExecutionId::SAtomicDecX2Smem) {
   set_amdgpu_operation(amdgpu::Operation::S_ATOMIC_DEC_X2);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Scalar, amdgpu::MemoryKind::Atomic);
 }

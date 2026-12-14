@@ -191,7 +191,7 @@ pub unsafe extern "C" fn hsa_executable_symbol_get_info(
                         .write(if frozen { symbol.address } else { 0 });
                 }
                 SYMBOL_INFO_KERNEL_KERNARG_SEGMENT_SIZE => {
-                    value.cast::<u32>().write(symbol.kernarg_size);
+                    value.cast::<u32>().write(symbol.kernarg_segment_size);
                 }
                 SYMBOL_INFO_KERNEL_KERNARG_SEGMENT_ALIGNMENT => {
                     value.cast::<u32>().write(symbol.kernarg_alignment);

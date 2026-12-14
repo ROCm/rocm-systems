@@ -211,6 +211,7 @@ bool MemorySideCache::try_read_peer_cached(uint64_t addr, std::span<uint8_t> dst
   const simdojo::CacheTag *tag = cache_.peek(addr, vmid);
   if (tag == nullptr || tag->admission_generation != admission_generation ||
       tag->cache_identity != cache_identity ||
+      tag->coherence_epoch != coherence_->current_epoch() ||
       !CacheStore::bytes_valid(*tag, offset, static_cast<uint32_t>(dst.size()))) {
     return false;
   }
@@ -240,7 +241,10 @@ bool MemorySideCache::try_fill_peer_cached(uint64_t addr, std::span<const uint8_
   if (resident != nullptr && resident->dirty) {
     return false;
   }
-  if (resident != nullptr && (resident->admission_generation != admission_generation ||
+  // A partial fill must not carry valid bytes across a device-wide invalidation.
+  const uint64_t epoch = coherence_->current_epoch();
+  if (resident != nullptr && (resident->coherence_epoch != epoch ||
+                              resident->admission_generation != admission_generation ||
                               resident->cache_identity != cache_identity)) {
     cache_.invalidate(addr, vmid);
     resident = nullptr;
@@ -250,6 +254,7 @@ bool MemorySideCache::try_fill_peer_cached(uint64_t addr, std::span<const uint8_
     if (allocated.tag == nullptr) {
       return false;
     }
+    allocated.tag->coherence_epoch = epoch;
     allocated.tag->admission_generation = admission_generation;
     allocated.tag->cache_identity = cache_identity;
     allocated.tag->coherence = simdojo::CoherenceState::EXCLUSIVE;

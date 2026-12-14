@@ -48,9 +48,9 @@ TEST(SwmmacF32F16K32W32, Arithmetic) {
         std::fill_n(r.v[reg + 24], 32, capture.c);
       }
       std::fill_n(r.v[16], 32, 0xeeddc988U);
-      ASSERT_EQ(rj_arith_v_swmmac_f32_16x16x32_f16_w32(
-                    cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, capture.mode,
-                    r.v + 24, r.v, r.v + 8, r.v + 16),
+      ASSERT_EQ(rj_arith_v_swmmac_f32_16x16x32_f16_w32(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                                       capture.mode, r.v + 24, r.v, r.v + 8,
+                                                       r.v + 16),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(r.v[24][0], capture.expected);
     }

@@ -11,7 +11,6 @@
 #include <stdint.h>
 
 namespace {
-
 using namespace rocjitsu::arith::test;
 
 // Decode the inherited unsigned E5M3 format without production conversion helpers.
@@ -69,7 +68,6 @@ void check_fp8_widen(Call call) {
                 : 0),
       Arch != 1251);
 }
-
 } // namespace
 
 // Check FP8/BF8 widening and packed source selection.
@@ -192,8 +190,9 @@ TEST(ConversionCdnaFp8, AllCodes) {
         uint32_t *d = result;
         const uint32_t *a = source;
         uint64_t mode = operation == 4 ? RJ_ARITH_ALU_CLAMP : 0;
-        ASSERT_EQ(calls[operation](cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, ~0ULL, mode, &d, &a),
-                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(
+            calls[operation](cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, ~0ULL, mode, &d, &a),
+            RJ_ARITH_SUCCESS);
         for (int lane = 0; lane < 64; ++lane) {
           uint8_t code = uint8_t(start + lane);
           uint32_t expected =
@@ -252,8 +251,8 @@ TEST(ConversionGfx1250WidenLooseOnly, Bf8NanCode0x7dAndPackedStrictRejection) {
         d1[lane] = 0xdeadbeefU;
       }
     };
-    for (uint64_t strict : {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                            RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+    for (uint64_t strict : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       reset_dst();
       EXPECT_EQ(rj_arith_v_cvt_f32_bf8_w32_gfx1250(cpu | strict, ~0U, 0, d, &a),
                 RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
@@ -272,17 +271,17 @@ TEST(ConversionGfx1250WidenLooseOnly, Bf8NanCode0x7dAndPackedStrictRejection) {
         EXPECT_EQ(d1[lane], 0xdeadbeefU);
       }
     }
-    const uint64_t compat = cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY;
+    const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
     reset_dst();
-    ASSERT_EQ(rj_arith_v_cvt_f32_bf8_w64_gfx1250(compat, ~0ULL, 0, d, &a), RJ_ARITH_SUCCESS);
+    ASSERT_EQ(rj_arith_v_cvt_f32_bf8_w64_gfx1250(flags, ~0ULL, 0, d, &a), RJ_ARITH_SUCCESS);
     EXPECT_EQ(d0[0], 0x7fc00000U);
     EXPECT_EQ(d0[63], 0x7fc00000U);
     reset_dst();
-    ASSERT_EQ(rj_arith_v_cvt_pk_f32_bf8_w64_gfx1250(compat, ~0ULL, 0, d, &a), RJ_ARITH_SUCCESS);
+    ASSERT_EQ(rj_arith_v_cvt_pk_f32_bf8_w64_gfx1250(flags, ~0ULL, 0, d, &a), RJ_ARITH_SUCCESS);
     EXPECT_EQ(d0[0], 0x7fc00000U);
     EXPECT_EQ(d1[0], 0x7fc00000U);
     reset_dst();
-    ASSERT_EQ(rj_arith_v_cvt_pk_f32_fp8_w64_gfx1250(compat, ~0ULL, 0, d, &a), RJ_ARITH_SUCCESS);
+    ASSERT_EQ(rj_arith_v_cvt_pk_f32_fp8_w64_gfx1250(flags, ~0ULL, 0, d, &a), RJ_ARITH_SUCCESS);
     EXPECT_EQ(d0[0], 0x43d00000U);
     EXPECT_EQ(d1[0], 0x43d00000U);
   }

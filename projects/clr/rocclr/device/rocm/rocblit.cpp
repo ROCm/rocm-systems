@@ -11,6 +11,7 @@
 #include "device/rocm/rockernel.hpp"
 #include "device/rocm/rocsched.hpp"
 #include "utils/debug.hpp"
+#include "utils/util.hpp"
 #include "utils/nontemporal.hpp"
 #include <algorithm>
 #include <limits>
@@ -1079,6 +1080,23 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
 
     std::vector<hsa_amd_memory_copy_op_t> finalOps;
 
+    // ROCr's num_entries is a uint16_t (indirect ops: at most 1024), so split larger ops instead of
+    // letting the count wrap.
+    auto pushMultiOp = [&finalOps](const hsa_amd_memory_copy_op_t& op, size_t total,
+                                   size_t maxEntries = std::numeric_limits<uint16_t>::max()) {
+      for (size_t first = 0; first < total; first += maxEntries) {
+        hsa_amd_memory_copy_op_t part = op;
+        part.num_entries = static_cast<uint16_t>(std::min(total - first, maxEntries));
+        part.dst_list += first;
+        part.dst_agent_list += first;
+        if (op.type != HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST) {  // src and size are scalars there
+          part.src_list += first;
+          part.size_list += first;
+        }
+        finalOps.push_back(part);
+      }
+    };
+
     // --- Emit SWAP batch ---
     if (!swapPending.srcs.empty()) {
       const bool has_asymmetric = swapPending.sizes != swapPending.dst_sizes;
@@ -1111,8 +1129,7 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
         swap.dst_list = stored.dsts.data();
         swap.dst_agent_list = stored.dst_agents.data();
         swap.size_list = stored.sizes.data();
-        swap.num_entries = static_cast<uint16_t>(stored.srcs.size());
-        finalOps.push_back(swap);
+        pushMultiOp(swap, stored.srcs.size());
       }
     }
 
@@ -1126,9 +1143,8 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
         bcast.src_agent = linear_src_agent;
         bcast.dst_list = broadcast_entry.dsts.data();
         bcast.dst_agent_list = broadcast_entry.dst_agents.data();
-        bcast.num_entries = static_cast<uint16_t>(broadcast_entry.dsts.size());
         bcast.size = broadcast_entry.tmpl.size;
-        finalOps.push_back(bcast);
+        pushMultiOp(bcast, broadcast_entry.dsts.size());
       } else {
         for (size_t i = 0; i < broadcast_entry.dsts.size(); ++i) {
           linear_pending.srcs.push_back(const_cast<void*>(broadcast_entry.tmpl.src));
@@ -1151,8 +1167,7 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
       multi.dst_list = stored.dsts.data();
       multi.dst_agent_list = stored.dst_agents.data();
       multi.size_list = stored.sizes.data();
-      multi.num_entries = static_cast<uint16_t>(stored.srcs.size());
-      finalOps.push_back(multi);
+      pushMultiOp(multi, stored.srcs.size());
     } else if (linear_pending.srcs.size() == 1) {
       hsa_amd_memory_copy_op_t linear = {};
       linear.version = HSA_AMD_MEMORY_COPY_OP_VERSION;
@@ -1182,8 +1197,8 @@ bool DmaBlitManager::rocrCopyBufferBatch(const std::vector<hsa_amd_memory_copy_o
       indirect.dst_list = stored.dsts.data();
       indirect.dst_agent_list = stored.dst_agents.data();
       indirect.size_list = stored.sizes.data();
-      indirect.num_entries = static_cast<uint16_t>(stored.srcs.size());
-      finalOps.push_back(indirect);
+      constexpr size_t kMaxIndirectEntries = 1024;
+      pushMultiOp(indirect, stored.srcs.size(), kMaxIndirectEntries);
     }
 
     if (!finalOps.empty() && !submitOps(finalOps, engine)) {
@@ -2724,6 +2739,10 @@ bool KernelBlitManager::fillBuffer1D(device::Memory& memory, const void* pattern
       isGraphPktCapturing
           ? (unsigned char*)gpu().command()->getGraphKernArg(kCBSize, kCBAlignment, dev().index())
           : (unsigned char*)gpu().allocKernArg(kCBSize, kCBAlignment);
+  if (kernArgBase == nullptr) {
+    LogError("Couldn't allocate fill kernel arguments!");
+    return false;
+  }
 
   assert((patternSize == 1 || patternSize == 2 || patternSize == 4 || patternSize == 8 ||
           patternSize == 16) &&
@@ -2904,6 +2923,10 @@ bool KernelBlitManager::fillBuffer2D(device::Memory& memory, const void* pattern
     auto constBuf = isGraphPktCapturing
                         ? gpu().command()->getGraphKernArg(kCBSize, kCBAlignment, dev().index())
                         : gpu().allocKernArg(kCBSize, kCBAlignment);
+    if (constBuf == nullptr) {
+      LogError("Couldn't allocate fill kernel arguments!");
+      return false;
+    }
     copyFillPattern(constBuf, pattern, patternSize);
 
     constexpr bool kDirectVa = true;
@@ -3100,7 +3123,21 @@ bool KernelBlitManager::useShaderCopyBufferPath(const Memory& srcMemory, const M
   bool nonP2PIpcOrDirectAccess =
       !isP2pOrIpc && neitherMemoryIsHostDirectAccess && !isSdmaPreference;
 
-  return smallSizeWithNonSdmaPreference || nonP2PIpcOrDirectAccess || isBlitPreference;
+  // When only 1 same-device SDMA engine is available and both source and
+  // destination are on the same device, use the blit kernel to avoid serializing
+  // concurrent copies from different streams onto that single engine.
+  // Uses GetSdmaD2DMask() (self-to-self query) — not GetSdmaValidMask() which
+  // drives engine allocation and must not be constrained by the D2D mask.
+  bool singleSdmaD2D = false;
+  if (imported && isP2pOrIpc && neitherMemoryIsHostDirectAccess && !isSdmaPreference) {
+    uint32_t d2dMask = dev().GetSdmaD2DMask();
+    if (d2dMask == 0) d2dMask = dev().GetSdmaValidMask(HwQueueEngine::SdmaD2D);
+    if (&srcMemory.dev() == &dstMemory.dev() && countBitsSet32(d2dMask) <= 1) {
+      singleSdmaD2D = true;
+    }
+  }
+
+  return smallSizeWithNonSdmaPreference || nonP2PIpcOrDirectAccess || isBlitPreference || singleSdmaD2D;
 }
 
 // ================================================================================================
@@ -3991,6 +4028,10 @@ bool KernelBlitManager::batchMemOps(const void* paramArray, size_t paramSize,
   auto constBuf = isGraphPktCapturing
       ? gpu().command()->getGraphKernArg(count * paramSize, kCBAlignment, dev().index())
       : gpu().allocKernArg(count * paramSize, kCBAlignment);
+  if (constBuf == nullptr) {
+    LogError("Couldn't allocate batch memory operation arguments!");
+    return false;
+  }
   if (isGraphPktCapturing) {
     // Every launch of the graph reads these, so keep them out of the CPU cache of a host that
     // maps device memory write-back. An immediate submit keeps plain stores: the locked

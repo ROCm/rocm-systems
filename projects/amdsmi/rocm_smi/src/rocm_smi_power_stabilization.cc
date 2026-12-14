@@ -8,6 +8,8 @@
 // contract this file implements (through rsmi_dev_power_stabilization_*
 // below).
 
+#include "rocm_smi/rocm_smi_power_stabilization.h"
+
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -118,6 +120,10 @@ const char* power_stabilization_param_relpath(rsmi_power_stabilization_param_id_
   return nullptr;
 }
 
+}  // namespace
+
+namespace amd::smi {
+
 // Shared by both the read (ifstream open failure) and write (open()/write()
 // failure) paths, so a permission-restricted or driver-rejected node is
 // classified identically regardless of which helper hit it. The read path
@@ -126,7 +132,10 @@ const char* power_stabilization_param_relpath(rsmi_power_stabilization_param_id_
 // exception: its constructor's own LOG_ERROR call can clobber errno before
 // the caller gets to read it, so that path must use ScopedFD::open_errno()
 // (saved at construction time) instead. Mirrors convert_ampp_errno()
-// (rocm_smi_ampp.cc) for the errno values both nodes can produce.
+// (rocm_smi_ampp.cc) for the errno values both nodes can produce. EIO is
+// deliberately not special-cased here (see classify_power_stabilization_
+// write_errno() for the write-only reason why) -- it falls to the default
+// RSMI_STATUS_FILE_ERROR, matching convert_ampp_errno()'s default too.
 rsmi_status_t classify_power_stabilization_errno(int err) {
   if (err == EACCES || err == EPERM) {
     return RSMI_STATUS_PERMISSION;
@@ -148,6 +157,24 @@ rsmi_status_t classify_power_stabilization_errno(int err) {
   }
   return RSMI_STATUS_FILE_ERROR;
 }
+
+rsmi_status_t classify_power_stabilization_write_errno(int err) {
+  if (err == EIO) {
+    // The driver returns EIO for a write rejected because host_control_enabled
+    // is false (the host does not currently have control of Power
+    // Stabilization) -- an unmet dependency, not an I/O fault. A read
+    // returning EIO has no such meaning, so this override is write-only.
+    return RSMI_STATUS_NOT_SUPPORTED;
+  }
+  return classify_power_stabilization_errno(err);
+}
+
+}  // namespace amd::smi
+
+namespace {
+
+using amd::smi::classify_power_stabilization_errno;
+using amd::smi::classify_power_stabilization_write_errno;
 
 // After a successful extraction, trailing non-whitespace content (e.g.
 // "0x10", which `>>` would otherwise silently parse as 0) is rejected
@@ -251,7 +278,7 @@ rsmi_status_t get_power_stabilization_info_internal(const std::string& base,
 rsmi_status_t write_sysfs_value(const std::string& path, int64_t value) {
   ScopedFD fd(path, O_WRONLY | O_TRUNC | O_CLOEXEC | O_NOFOLLOW);
   if (!fd.valid()) {
-    return classify_power_stabilization_errno(fd.open_errno());
+    return classify_power_stabilization_write_errno(fd.open_errno());
   }
 
   std::string text = std::to_string(value);
@@ -260,7 +287,7 @@ rsmi_status_t write_sysfs_value(const std::string& path, int64_t value) {
     written = write(fd.get(), text.c_str(), text.size());
   } while (written < 0 && errno == EINTR);
   if (written < 0) {
-    return classify_power_stabilization_errno(errno);
+    return classify_power_stabilization_write_errno(errno);
   }
   if (static_cast<size_t>(written) != text.size()) {
     return RSMI_STATUS_FILE_ERROR;

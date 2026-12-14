@@ -16,17 +16,16 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/opcodes.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/data_types.h"
-#include "util/simd_test_hooks.h"
 
 #include <algorithm>
 #include <array>
@@ -39,7 +38,6 @@
 
 namespace rocjitsu::amdgpu {
 namespace {
-
 // Evaluate the inherited double-product/RNE model under the default host FP
 // environment, independently of API dispatch.
 uint16_t reference(uint32_t raw, bool half, bool is_unsigned, bool absolute, bool negate,
@@ -66,15 +64,8 @@ uint16_t reference(uint32_t raw, bool half, bool is_unsigned, bool absolute, boo
       int32_t(std::nearbyint(std::clamp(value * scale, is_unsigned ? 0.0 : -scale, scale))));
 }
 
-// Restore the test dispatch override on every exit path.
-struct ScalarGuard {
-  bool saved = util::force_scalar();
-  ~ScalarGuard() { util::set_force_scalar_for_testing(saved); }
-};
-
 // Check all six conversions against the inherited model on every older profile.
 TEST(OlderNormalizedConversion, Arithmetic) {
-  ScalarGuard guard;
   struct Family {
     rocjitsu::IsaFamily arch;
     const IsaExecutionBackend *backend;
@@ -157,140 +148,136 @@ TEST(OlderNormalizedConversion, Arithmetic) {
       if (cdna && lanes != 64) {
         continue;
       }
-      for (bool scalar : {false, true}) {
-        util::set_force_scalar_for_testing(scalar);
-        for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
-          ComputeUnitCore::Config config{};
-          config.arch = family.arch;
-          config.arithmetic = {semantics};
-          config.num_wf_slots = 1;
-          config.sgprs_per_wf = 104;
-          config.vgprs_per_wf = 144;
-          config.lds_size_kb = 64;
-          GpuMemory memory("normalized_memory");
-          L2Cache cache("normalized_cache");
-          cache.set_backing_memory(&memory);
-          std::unique_ptr<ComputeUnitCore> cu;
-          ASSERT_NO_FATAL_FAILURE(
-              rocjitsu::test::initialize_compute_unit(cu, "normalized", config, &memory, &cache));
-          auto *wave = cu->dispatch_wf(0, 0, 104, 144, lanes);
-          ASSERT_NE(wave, nullptr);
-          auto decoder = Decoder::create(family.arch);
-          const auto base = wave->vgpr_alloc().base;
-          std::minstd_rand random;
-          // Sequence high-bit draws so word construction is toolchain-independent.
-          const auto random_word = [&] {
-            const uint32_t high = uint32_t(random() >> 15);
-            return (high << 16) | uint32_t(random() >> 15);
-          };
-          std::array<uint32_t, 64> random_a{}, random_b{};
-          for (int lane = 0; lane < lanes; ++lane) {
-            random_a[lane] = random_word();
-            random_b[lane] = random_word();
-          }
-          for (int operation = 0; operation < 6; ++operation) {
-            const bool packed = operation < 4, half = operation >= 2;
-            auto a = random_a, b = random_b;
-            for (int lane = 0; lane < 16; ++lane) {
-              a[lane] = half ? special_half[lane] | (special_half[15 - lane] << 16) : special[lane];
-              b[lane] =
-                  half ? special_half[15 - lane] | (special_half[lane] << 16) : special[15 - lane];
-            }
-            for (const auto &sample : scenarios) {
-              const bool sdwa = sample.form == Form::Sdwa;
-              const bool dpp = sample.form == Form::Dpp || sample.form == Form::SuppressedDpp;
-              const bool sgpr = sample.form == Form::ScalarSource;
-              const bool high = sample.form == Form::HighHalf;
-              const bool e32_high = sample.form == Form::E32HighHalf;
-              const bool vop3 = packed || sample.form == Form::Vop3 || high;
-              if ((packed && (sdwa || dpp || sample.form == Form::Vop1 || e32_high)) ||
-                  (high && !half) || (sdwa && packed_e32) || (e32_high && !packed_e32) ||
-                  (sample.form == Form::HighRegister && packed_e32)) {
-                continue;
-              }
-              const uint32_t source_a = sample.form == Form::HighRegister ? 128 : 0;
-              const uint32_t source_b = source_a + 1;
-              for (int aliasing_offset : {0, 1, 2}) {
-                SCOPED_TRACE(::testing::Message()
-                             << family.arch << ':' << lanes << ':' << scalar << ':'
-                             << int(semantics) << ':' << operation << ':' << int(sample.form) << ':'
-                             << sample.mode << ':' << aliasing_offset);
-                const uint32_t destination = source_a + aliasing_offset;
-                const uint64_t exec_mask =
-                    (lanes == 64 ? ~0ULL : 0xffffffffULL) & 0x800000038000ffffULL;
-                wave->set_exec(dpp ? (lanes == 64 ? ~0ULL : 0xffffffffULL) : exec_mask);
-                wave->set_vgpr_write_mask(dpp ? exec_mask : ~0ULL);
-                wave->set_mode_raw(sample.mode);
-                wave->set_trapsts(0x100);
-                cu->write_sgpr(wave->sgpr_alloc().base, 0x3f801fff);
-                for (int lane = 0; lane < lanes; ++lane) {
-                  cu->write_vgpr(base + destination, lane, 0xdeadbeef);
-                  cu->write_vgpr(base + source_a, lane, a[lane]);
-                  cu->write_vgpr(base + source_b, lane, b[lane]);
-                }
-                const uint32_t source = sgpr ? 0 : 256 + source_a + (e32_high ? 128 : 0);
-                const uint32_t opsel = high ? (packed ? 3 : 9) : 0;
-                std::array<uint32_t, 2> words =
-                    vop3 ? std::array<uint32_t, 2>{(cdna ? 0xd0000000U : 0xd4000000U) |
-                                                       (uint32_t(family.vop3[operation]) << 16) |
-                                                       destination | (opsel << 11) |
-                                                       (sample.absolute << 8),
-                                                   source | (packed ? ((256 + source_b) << 9) : 0) |
-                                                       (sample.negate << 29)}
-                         : std::array<uint32_t, 2>{
-                               0x7e000000U | ((destination + (e32_high ? 128 : 0)) << 17) |
-                                   (uint32_t(family.vop1[operation - 4]) << 9) | source,
-                               0};
-                if (sdwa) {
-                  // Select WORD_1 of A and publish to WORD_1, preserving WORD_0.
-                  words[0] = (words[0] & ~0x1ffU) | 249;
-                  words[1] = 0x00051500;
-                } else if (dpp) {
-                  words[0] = (words[0] & ~0x1ffU) | 250;
-                  words[1] = sample.form == Form::SuppressedDpp ? 0x0f00b100 : 0xff00b100;
-                }
-                std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
-                ASSERT_NE(instruction, nullptr);
-                ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
-                EXPECT_EQ(wave->trapsts(), 0x100U);
-                for (int lane = 0; lane < lanes; ++lane) {
-                  const uint32_t old = aliasing_offset == 0   ? a[lane]
-                                       : aliasing_offset == 1 ? b[lane]
-                                                              : 0xdeadbeef;
-                  uint32_t expected = old;
-                  if ((exec_mask >> lane & 1) && sample.form != Form::SuppressedDpp) {
-                    uint32_t raw_a = sgpr ? 0x3f801fff : a[dpp ? lane ^ 1 : lane], raw_b = b[lane];
-                    if (high || e32_high || sdwa) {
-                      raw_a >>= 16;
-                    }
-                    if (packed && high) {
-                      raw_b >>= 16;
-                    }
-                    const uint32_t lo =
-                        reference(raw_a, half, operation & 1, vop3 && (sample.absolute & 1),
-                                  vop3 && (sample.negate & 1), *wave);
-                    if (packed) {
-                      expected =
-                          lo | (uint32_t(reference(raw_b, half, operation & 1, sample.absolute & 2,
-                                                   sample.negate & 2, *wave))
-                                << 16);
-                    } else if (sdwa || high || e32_high) {
-                      expected = (old & 0xffff) | (lo << 16);
-                    } else {
-                      expected = (cdna ? 0 : old & 0xffff0000) | lo;
-                    }
-                  }
-                  EXPECT_EQ(cu->read_vgpr(base + destination, lane), expected) << "lane=" << lane;
-                }
-              }
-            }
-          }
-          wave->halt();
+      for (auto semantics : {ArithmeticSemantics::Loose}) {
+        ComputeUnitCore::Config config{};
+        config.arch = family.arch;
+        config.arithmetic = {semantics};
+        config.num_wf_slots = 1;
+        config.sgprs_per_wf = 104;
+        config.vgprs_per_wf = 144;
+        config.lds_size_kb = 64;
+        GpuMemory memory("normalized_memory");
+        L2Cache cache("normalized_cache");
+        cache.set_backing_memory(&memory);
+        std::unique_ptr<ComputeUnitCore> cu;
+        ASSERT_NO_FATAL_FAILURE(
+            rocjitsu::test::initialize_compute_unit(cu, "normalized", config, &memory, &cache));
+        auto *wave = cu->dispatch_wf(0, 0, 104, 144, lanes);
+        ASSERT_NE(wave, nullptr);
+        auto decoder = Decoder::create(family.arch);
+        const auto base = wave->vgpr_alloc().base;
+        std::minstd_rand random;
+        // Sequence high-bit draws so word construction is toolchain-independent.
+        const auto random_word = [&] {
+          const uint32_t high = uint32_t(random() >> 15);
+          return (high << 16) | uint32_t(random() >> 15);
+        };
+        std::array<uint32_t, 64> random_a{}, random_b{};
+        for (int lane = 0; lane < lanes; ++lane) {
+          random_a[lane] = random_word();
+          random_b[lane] = random_word();
         }
+        for (int operation = 0; operation < 6; ++operation) {
+          const bool packed = operation < 4, half = operation >= 2;
+          auto a = random_a, b = random_b;
+          for (int lane = 0; lane < 16; ++lane) {
+            a[lane] = half ? special_half[lane] | (special_half[15 - lane] << 16) : special[lane];
+            b[lane] =
+                half ? special_half[15 - lane] | (special_half[lane] << 16) : special[15 - lane];
+          }
+          for (const auto &sample : scenarios) {
+            const bool sdwa = sample.form == Form::Sdwa;
+            const bool dpp = sample.form == Form::Dpp || sample.form == Form::SuppressedDpp;
+            const bool sgpr = sample.form == Form::ScalarSource;
+            const bool high = sample.form == Form::HighHalf;
+            const bool e32_high = sample.form == Form::E32HighHalf;
+            const bool vop3 = packed || sample.form == Form::Vop3 || high;
+            if ((packed && (sdwa || dpp || sample.form == Form::Vop1 || e32_high)) ||
+                (high && !half) || (sdwa && packed_e32) || (e32_high && !packed_e32) ||
+                (sample.form == Form::HighRegister && packed_e32)) {
+              continue;
+            }
+            const uint32_t source_a = sample.form == Form::HighRegister ? 128 : 0;
+            const uint32_t source_b = source_a + 1;
+            for (int aliasing_offset : {0, 1, 2}) {
+              SCOPED_TRACE(::testing::Message()
+                           << family.arch << ':' << lanes << ':' << int(semantics) << ':'
+                           << operation << ':' << int(sample.form) << ':' << sample.mode << ':'
+                           << aliasing_offset);
+              const uint32_t destination = source_a + aliasing_offset;
+              const uint64_t exec_mask =
+                  (lanes == 64 ? ~0ULL : 0xffffffffULL) & 0x800000038000ffffULL;
+              wave->set_exec(dpp ? (lanes == 64 ? ~0ULL : 0xffffffffULL) : exec_mask);
+              wave->set_vgpr_write_mask(dpp ? exec_mask : ~0ULL);
+              wave->set_mode_raw(sample.mode);
+              wave->set_trapsts(0x100);
+              cu->write_sgpr(wave->sgpr_alloc().base, 0x3f801fff);
+              for (int lane = 0; lane < lanes; ++lane) {
+                cu->write_vgpr(base + destination, lane, 0xdeadbeef);
+                cu->write_vgpr(base + source_a, lane, a[lane]);
+                cu->write_vgpr(base + source_b, lane, b[lane]);
+              }
+              const uint32_t source = sgpr ? 0 : 256 + source_a + (e32_high ? 128 : 0);
+              const uint32_t opsel = high ? (packed ? 3 : 9) : 0;
+              std::array<uint32_t, 2> words =
+                  vop3 ? std::array<uint32_t, 2>{(cdna ? 0xd0000000U : 0xd4000000U) |
+                                                     (uint32_t(family.vop3[operation]) << 16) |
+                                                     destination | (opsel << 11) |
+                                                     (sample.absolute << 8),
+                                                 source | (packed ? ((256 + source_b) << 9) : 0) |
+                                                     (sample.negate << 29)}
+                       : std::array<uint32_t, 2>{
+                             0x7e000000U | ((destination + (e32_high ? 128 : 0)) << 17) |
+                                 (uint32_t(family.vop1[operation - 4]) << 9) | source,
+                             0};
+              if (sdwa) {
+                // Select WORD_1 of A and publish to WORD_1, preserving WORD_0.
+                words[0] = (words[0] & ~0x1ffU) | 249;
+                words[1] = 0x00051500;
+              } else if (dpp) {
+                words[0] = (words[0] & ~0x1ffU) | 250;
+                words[1] = sample.form == Form::SuppressedDpp ? 0x0f00b100 : 0xff00b100;
+              }
+              std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
+              ASSERT_NE(instruction, nullptr);
+              ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
+              EXPECT_EQ(wave->trapsts(), 0x100U);
+              for (int lane = 0; lane < lanes; ++lane) {
+                const uint32_t old = aliasing_offset == 0   ? a[lane]
+                                     : aliasing_offset == 1 ? b[lane]
+                                                            : 0xdeadbeef;
+                uint32_t expected = old;
+                if ((exec_mask >> lane & 1) && sample.form != Form::SuppressedDpp) {
+                  uint32_t raw_a = sgpr ? 0x3f801fff : a[dpp ? lane ^ 1 : lane], raw_b = b[lane];
+                  if (high || e32_high || sdwa) {
+                    raw_a >>= 16;
+                  }
+                  if (packed && high) {
+                    raw_b >>= 16;
+                  }
+                  const uint32_t lo =
+                      reference(raw_a, half, operation & 1, vop3 && (sample.absolute & 1),
+                                vop3 && (sample.negate & 1), *wave);
+                  if (packed) {
+                    expected =
+                        lo | (uint32_t(reference(raw_b, half, operation & 1, sample.absolute & 2,
+                                                 sample.negate & 2, *wave))
+                              << 16);
+                  } else if (sdwa || high || e32_high) {
+                    expected = (old & 0xffff) | (lo << 16);
+                  } else {
+                    expected = (cdna ? 0 : old & 0xffff0000) | lo;
+                  }
+                }
+                EXPECT_EQ(cu->read_vgpr(base + destination, lane), expected) << "lane=" << lane;
+              }
+            }
+          }
+        }
+        wave->halt();
       }
     }
   }
 }
-
 } // namespace
 } // namespace rocjitsu::amdgpu

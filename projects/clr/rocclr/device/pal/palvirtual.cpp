@@ -3259,7 +3259,9 @@ void VirtualGPU::submitReleaseExtObjects(amd::ReleaseExtObjectsCommand& vcmd) {
     // amd::Memory object should never be nullptr
     assert(it && "Memory object for interop is nullptr");
     pal::Memory* memory = dev().getGpuMemory(it);
-
+    // Wait for the GPU to finish any operations on this memory before copying back
+    // to the original resource
+    memory->wait(*this);
     // If resource is a shared copy of original resource, then
     // runtime needs to copy data back to original resource
     it->getInteropObj()->copySharedToOrig();

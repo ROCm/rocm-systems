@@ -114,7 +114,7 @@ template <int Lanes, int Src, bool Bf8, bool Stochastic, typename Call> void che
         return (old & ~selected) | (value << shift);
       },
       conversion_bits, Stochastic ? RJ_ARITH_CVT_BYTE_3 : RJ_ARITH_ALU_HIGH_D, true,
-      RJ_ARITH_FP_FLUSH_INPUT_DENORMALS);
+      RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, 0, Src == 2);
 }
 } // namespace
 
@@ -242,8 +242,8 @@ TEST(ScaledNarrowBF16BF8SRW64, Arithmetic) {
 // FP16_OVFL and PK scale exponent 0 (E8M0 divisor 2^-127) across strict modes.
 TEST(ScaledFp8NarrowCapturedCorners, Mi350xInfOvflAndZeroScaleExponent) {
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t sem : {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                         RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+    for (uint64_t sem : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                         RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       // MI350X gfx950_cvt_valu.bin v_cvt_scalef32_sr_fp8_f32_b0:
       // idx=327: D=0x605fc89d, A=+Inf, seed=1, scale=0x3f000000 -> 0x7f (OVFL=0), 0x7e (OVFL=1).
       // idx=328: D=0x5a5aa5a5, A=-Inf, seed=1, scale=0x3f800000 -> 0xff (OVFL=0), 0xfe (OVFL=1).
@@ -266,10 +266,15 @@ TEST(ScaledFp8NarrowCapturedCorners, Mi350xInfOvflAndZeroScaleExponent) {
           uint32_t *dp = d;
           const uint32_t *ap = a, *bp = b, *sp = s;
           uint64_t flags = cpu | sem | (ovfl ? RJ_ARITH_FP16_OVFL : 0);
-          ASSERT_EQ(
-              rj_arith_v_cvt_scalef32_sr_fp8_f32_w64_gfx950(flags, 1ULL, 0, &dp, &ap, &bp, &sp),
-              RJ_ARITH_SUCCESS);
-          EXPECT_EQ(d[0], ovfl ? row.expect_ovfl1 : row.expect_ovfl0);
+          const int err =
+              rj_arith_v_cvt_scalef32_sr_fp8_f32_w64_gfx950(flags, 1ULL, 0, &dp, &ap, &bp, &sp);
+          if (sem == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            ASSERT_EQ(err, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+            EXPECT_EQ(d[0], row.d_init);
+          } else {
+            ASSERT_EQ(err, RJ_ARITH_SUCCESS);
+            EXPECT_EQ(d[0], ovfl ? row.expect_ovfl1 : row.expect_ovfl0);
+          }
         }
       }
 
@@ -296,10 +301,15 @@ TEST(ScaledFp8NarrowCapturedCorners, Mi350xInfOvflAndZeroScaleExponent) {
           uint32_t *dp = d;
           const uint32_t *ap = a, *bp = b, *sp = s;
           uint64_t flags = cpu | sem | (flush_in ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0);
-          ASSERT_EQ(
-              rj_arith_v_cvt_scalef32_pk_fp8_f32_w64_gfx950(flags, 1ULL, 0, &dp, &ap, &bp, &sp),
-              RJ_ARITH_SUCCESS);
-          EXPECT_EQ(d[0], flush_in ? row.expect_flush : row.expect_keep);
+          const int err =
+              rj_arith_v_cvt_scalef32_pk_fp8_f32_w64_gfx950(flags, 1ULL, 0, &dp, &ap, &bp, &sp);
+          if (sem == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            ASSERT_EQ(err, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+            EXPECT_EQ(d[0], row.d_init);
+          } else {
+            ASSERT_EQ(err, RJ_ARITH_SUCCESS);
+            EXPECT_EQ(d[0], flush_in ? row.expect_flush : row.expect_keep);
+          }
         }
       }
     }

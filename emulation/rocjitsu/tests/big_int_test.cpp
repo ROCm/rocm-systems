@@ -55,6 +55,12 @@ template <typename Wide> void expect_documented_unsigned_128_arithmetic() {
   EXPECT_EQ(static_cast<uint64_t>((max64 * max64) >> 64), std::numeric_limits<uint64_t>::max() - 1);
   EXPECT_EQ(max128 * max128, one);
   EXPECT_EQ((limb + one) * (limb + 2), (limb * 3) + 2);
+  EXPECT_EQ((max64 * max64) / max64, max64);
+  EXPECT_EQ(max128 / max128, one);
+  EXPECT_EQ(max128 / limb, max64);
+  EXPECT_EQ(max128 / top, one);
+  EXPECT_EQ((limb * 7 + 6) / Wide{7}, limb);
+  EXPECT_EQ(max64 / limb, Wide{0});
   EXPECT_EQ((top | max64) & limb, Wide{0});
   EXPECT_EQ((top | max64) & max64, max64);
   EXPECT_EQ(limb << 63, top);
@@ -95,6 +101,9 @@ TEST(BigIntTest, FallbackUint128MatchesNativeAcrossBothWords) {
     expect_equal(a + b, na + nb);
     expect_equal(a - b, na - nb);
     expect_equal(a * b, na * nb);
+    expect_equal(a / (b | Fallback{1}), na / (nb | 1));
+    expect_equal(a / Fallback{b0 | 1}, na / (b0 | 1));
+    expect_equal(a / (Fallback{b0 | 1} << shift), na / (Native{b0 | 1} << shift));
     expect_equal(a & b, na & nb);
     expect_equal(a | b, na | nb);
     expect_equal(a << shift, na << shift);

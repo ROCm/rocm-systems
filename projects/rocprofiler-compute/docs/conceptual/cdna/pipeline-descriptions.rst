@@ -83,20 +83,20 @@ arguments, or HIP’s ``__constant__`` memory.
 
 .. _desc-lds:
 
-Local data share (LDS)
+Local Data Share (LDS)
 ----------------------
 
-The local data share (LDS, a.k.a., "shared memory") is fast on-CU scratchpad
+The Local Data Share (LDS, a.k.a., "shared memory") is fast on-CU scratchpad
 that can be explicitly managed by software to effectively share data and to
 coordinate between wavefronts in a workgroup.
 
 .. figure:: ../../data/performance-model/lds.*
    :align: center
-   :alt: Performance model of the local data share (LDS) on AMD Instinct
+   :alt: Performance model of the LDS on AMD Instinct
          GPUs
    :width: 800
 
-   Performance model of the local data share (LDS) on AMD Instinct MI-series
+   Performance model of the LDS on AMD Instinct MI-series
    GPUs.
 
 This image is the performance model of the LDS on CDNA architecture-based GPUs (adapted

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "rocjitsu/code/consan/analysis/render_helpers.h"
 #include "rocjitsu/code/consan/capture.h"
 #include "rocjitsu/code/consan/encoding.h"
 #include "util/diagnostic.h"
@@ -8,14 +9,16 @@
 #include <array>
 #include <fstream>
 #include <iostream>
+#include <string_view>
 
 int main(int argc, char **argv) {
   using namespace rocjitsu::consan;
   using rocjitsu::FailureOr;
-  if (argc != 2) {
+  const bool summary = argc == 3 && std::string_view(argv[1]) == "--summary";
+  if (argc != 2 && !summary) {
     return 2;
   }
-  std::ifstream file(argv[1], std::ios::binary | std::ios::ate);
+  std::ifstream file(argv[summary ? 2 : 1], std::ios::binary | std::ios::ate);
   if (!file || file.tellg() < 0 || uint64_t(file.tellg()) > CaptureLimits{}.file_bytes) {
     return 2;
   }
@@ -32,6 +35,33 @@ int main(int argc, char **argv) {
     return 2;
   }
   const Capture &capture = captured.value();
+  if (summary) {
+    std::cout << "{\"original_sha256\":\""
+              << render_detail::hex_bytes(capture.header.image.original.sha256)
+              << "\",\"entries\":[";
+    bool first = true;
+    for (const ImageEntryFacts &entry : capture.header.image.entries) {
+      if (!first)
+        std::cout << ',';
+      first = false;
+      std::cout << "{\"entry_key\":" << entry.key << ",\"entry\":";
+      render_detail::write_json_string(std::cout, entry.binding.name);
+      std::cout << ",\"selected\":" << (entry.selected ? "true" : "false");
+      if (entry.selected) {
+        const Manifest &manifest = *entry.selected;
+        std::cout << ",\"lds_access_sites\":"
+                  << (manifest.scope == ScopeKind::ExecutionTrace ? 0 : manifest.sites.size())
+                  << ",\"barrier_completion_sites\":" << manifest.barriers.size()
+                  << ",\"trace_boundary_sites\":" << manifest.boundaries.size();
+      } else {
+        std::cout << ",\"lds_access_sites\":null,\"barrier_completion_sites\":null,"
+                     "\"trace_boundary_sites\":null";
+      }
+      std::cout << '}';
+    }
+    std::cout << "]}\n";
+    return 0;
+  }
   const auto write_sites = [](const Manifest &manifest) {
     bool first_site = true;
     for (const SiteFacts &site : manifest.sites) {
@@ -94,6 +124,7 @@ int main(int argc, char **argv) {
       return 2;
     }
     std::cout << "{\"serial\":" << execution.serial << ",\"slot\":" << execution.storage_slot
+              << ",\"completion\":" << execution.completion
               << ",\"entry_key\":" << execution.entry_key
               << ",\"generation\":" << execution.storage_generation << ",\"report_address\":"
               << *wire::read_u64(execution.context, wire::kContextReportPointer)
@@ -105,7 +136,8 @@ int main(int argc, char **argv) {
     } else {
       std::cout << "null";
     }
-    std::cout << ",\"rows\":[";
+    std::cout << ",\"address_groups_per_site\":" << manifest->address_groups_per_site
+              << ",\"report_bytes\":" << execution.report.size() << ",\"rows\":[";
     for (uint32_t wave = 0; wave < layout.value().wave_count; ++wave) {
       if (wave != 0) {
         std::cout << ',';
@@ -142,7 +174,9 @@ int main(int argc, char **argv) {
       bool first_completion = true;
       if (!manifest->barriers.empty()) {
         for (uint32_t slot = 0; slot < kSyncCapacity; ++slot) {
-          const size_t offset = row + sync_offset(manifest->sites.size()) + slot * kSyncRecordBytes;
+          const size_t offset =
+              row + sync_offset(manifest->sites.size(), manifest->address_groups_per_site) +
+              slot * kSyncRecordBytes;
           if (wire::read_u32(execution.report, offset + wire::kSyncCommit) == 0) {
             continue;
           }
@@ -166,7 +200,8 @@ int main(int argc, char **argv) {
       std::cout << ']' << ",\"records\":[";
       bool first_record = true;
       for (const SiteFacts &site : manifest->sites) {
-        for (uint32_t address_group = 0; address_group < kAddressGroupsPerSite; ++address_group) {
+        for (uint32_t address_group = 0; address_group < manifest->address_groups_per_site;
+             ++address_group) {
           const size_t record =
               row + kRowHeaderBytes + (site.first_slot + address_group) * kAccessRecordBytes;
           const uint32_t commit = *wire::read_u32(execution.report, record + wire::kRecordCommit);

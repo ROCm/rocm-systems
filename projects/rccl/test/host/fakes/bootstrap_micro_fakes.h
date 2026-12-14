@@ -43,6 +43,7 @@ extern std::map<ncclComm*, ProxyInitCall> g_proxyInits;
 extern ncclResult_t g_proxyInitResult;
 extern int g_rasCommInits;
 extern ncclResult_t g_rasCommInitResult;
+extern int g_rasCommInitFailRank;
 extern std::vector<rasRankInit> g_rasAdded;
 extern ncclResult_t g_rasAddRanksResult;
 extern int g_ifCount;

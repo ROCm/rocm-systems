@@ -6,11 +6,16 @@
 hipFile file registration
 **************************
 
-Before performing any I/O on a file, the file must be registered with hipFile through ``hipFileHandleRegister()``.
+Before performing any I/O on a file, the file must be registered with hipFile
+through ``hipFileHandleRegister()``.
 
-File registration is required before any call to ``hipFileRead()`` or ``hipFileWrite()``. ``hipFileHandleRegister()`` takes a descriptor of type ``hipFileDescr_t`` that specifies the handle type. It returns a file handle that is then passed to ``hipFileRead()`` and ``hipFileWrite()``.
+File registration is required before any call to ``hipFileRead()`` or
+``hipFileWrite()``. ``hipFileHandleRegister()`` takes a descriptor of type
+``hipFileDescr_t`` that specifies the handle type. It returns a file handle
+that is then passed to ``hipFileRead()`` and ``hipFileWrite()``.
 
-For example, the |roundtrip_verify|_  example first calls ``open_file()`` from |examples_common|_ before calling ``hipFileWrite()``:
+For example, the |roundtrip_verify|_ example first calls ``open_file()``
+from |examples_common|_ before calling ``hipFileWrite()``:
 
 .. code:: cpp
 
@@ -48,13 +53,37 @@ For example, the |roundtrip_verify|_  example first calls ``open_file()`` from |
     return 0;
   }
 
-The file must be a regular file or a block device. ``hipFileHandleRegister()`` returns ``hipFileInvalidFileType`` for any other type of file, such as a directory, a pipe or FIFO, a socket, or a character device, without opening it again.
+The file must be a regular file or a block device. ``hipFileHandleRegister()``
+returns ``hipFileInvalidFileType`` for any other type of file, such as a
+directory, a pipe or FIFO, a socket, or a character device, without opening it
+again.
 
-Two file descriptors, a buffered file descriptor and an unbuffered file descriptor, are kept for the registered file. The unbuffered descriptor is used by the fastpath backend and the buffered descriptor is used by the fallback backend.
+The file must not be open with ``O_APPEND``, whatever its access mode. Linux
+writes to an ``O_APPEND`` file at its end rather than at the offset requested,
+so ``hipFileHandleRegister()`` returns ``hipFileInvalidFileOpenFlag`` for such
+a file, without opening it again. To append to a file, write at an offset equal
+to the file's size.
 
-If the file doesn't support direct I/O and was not opened with ``O_DIRECT``, the unbuffered descriptor will not be available and fastpath will decline the I/O request. For more information on backend selection, see :doc:`/reference/hipFile-io-backends`.
+Setting ``O_APPEND`` on the file descriptor while the file is registered, such
+as with ``fcntl(F_SETFL)``, is an error. hipFile only checks for ``O_APPEND``
+when the file is registered, so it won't report the error, and writes can go to
+the end of the file rather than to the offset requested. ``O_APPEND`` belongs
+to the open file description, so this includes setting it through another
+descriptor that shares it, such as one made with ``dup()`` or inherited by a
+child process. To use ``O_APPEND``, deregister the file first.
 
-When the file handle is no longer needed, ``hipFileHandleDeregister()`` must be called to release the associated resources.
+Two file descriptors, a buffered file descriptor and an unbuffered file
+descriptor, are kept for the registered file. The unbuffered descriptor is used
+by the fastpath backend and the buffered descriptor is used by the fallback
+backend.
+
+If the file doesn't support direct I/O and was not opened with ``O_DIRECT``,
+the unbuffered descriptor will not be available and fastpath will decline the
+I/O request. For more information on backend selection,
+see :doc:`/reference/hipFile-io-backends`.
+
+When the file handle is no longer needed, ``hipFileHandleDeregister()`` must be
+called to release the associated resources.
 
 
 
