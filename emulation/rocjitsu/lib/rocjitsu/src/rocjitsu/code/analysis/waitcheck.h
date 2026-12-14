@@ -196,6 +196,8 @@ struct WaitcheckKernelInfo {
   bool has_kernarg_preload = false;
   /// All descriptors for this GFX11 entry and wave size order VMcnt across loads and samples.
   bool ordered_vmcnt = false;
+  /// Minimum fixed group segment size across descriptors sharing this entry and wave size.
+  uint32_t min_lds_bytes = 0;
 };
 
 /// @brief Result of one waitcheck analysis run.

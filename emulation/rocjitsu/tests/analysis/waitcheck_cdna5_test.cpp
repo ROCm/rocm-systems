@@ -3,6 +3,9 @@
 
 #include "waitcheck_test_helpers.h"
 
+#include <cstddef>
+#include <cstring>
+
 namespace {
 using namespace waitcheck_helpers;
 
@@ -2888,6 +2891,75 @@ TEST(WaitcheckTest, Cdna5AsyncLdsUsesUniformByteRanges) {
   words[0] = 0xbf800000u; // s_nop 0
   words[7] |= 128;
   check(words, true, "offset:128");
+}
+
+TEST(WaitcheckTest, Cdna5ReportsOverlappingAsyncLdsTransfers) {
+  constexpr auto load = cdna5::kGlobalLoadAsyncToLdsB32Vglobal;
+  constexpr auto wide_load = cdna5::kGlobalLoadAsyncToLdsB64Vglobal;
+  constexpr auto store = cdna5::kGlobalStoreAsyncFromLdsB32Vglobal;
+  struct Case {
+    uint16_t first;
+    uint16_t second;
+    uint32_t second_address;
+    bool wait;
+    bool conflict;
+    uint32_t lds_bytes = 16;
+    bool alias_without_lds = false;
+  };
+  constexpr Case cases[] = {
+      {load, store, 0, false, true},
+      {wide_load, store, 4, false, true},
+      {load, load, 0, false, true},
+      {store, load, 0, false, true},
+      {store, store, 0, false, false},
+      {wide_load, store, 8, false, false},
+      {load, store, 0, true, false},
+      {load, store, 0, false, false, 0},
+      {wide_load, store, 4, false, true, 8},
+      {wide_load, store, 4, false, false, 7},
+      {load, store, 0, false, false, 16, true},
+  };
+  const auto transfer = [](uint16_t op, uint8_t lds, uint8_t global) {
+    cdna5::VglobalBuilderFields fields{.saddr = amdgpu::kModernNullSelector, .vaddr = global};
+    if (op == store) {
+      fields.vsrc = lds;
+    } else {
+      fields.vdst = lds;
+    }
+    return cdna5::build_vglobal(op, fields);
+  };
+  for (const auto &test : cases) {
+    SCOPED_TRACE(testing::Message()
+                 << test.first << ", " << test.second << ", " << test.second_address << ", "
+                 << test.wait << ", " << test.lds_bytes << ", " << test.alias_without_lds);
+    std::vector<uint32_t> words{0x7e060280u, 0x7e080280u + test.second_address}; // v3, v4
+    append_inst(words, transfer(test.first, 3, 8));
+    if (test.wait) {
+      append_inst(words, sopp(74, 0)); // s_wait_asynccnt 0
+    }
+    append_inst(words, transfer(test.second, 4, 10));
+    append_inst(words, sopp(74, 0));
+    append_inst(words, s_endpgm());
+
+    auto image = waitcheck_test::make_gfx_code_object(words, EF_AMDGPU_MACH_AMDGCN_GFX1250, true,
+                                                      test.alias_without_lds);
+    Elf64_Ehdr header{};
+    std::memcpy(&header, image.data(), sizeof(header));
+    Elf64_Shdr rodata{};
+    std::memcpy(&rodata, image.data() + header.e_shoff + 2 * sizeof(rodata), sizeof(rodata));
+    std::memcpy(image.data() + rodata.sh_offset +
+                    offsetof(amdhsa::kernel_descriptor_t, group_segment_fixed_size),
+                &test.lds_bytes, sizeof(test.lds_bytes));
+    const AmdGpuCodeObject object(image.data(), image.size());
+    const auto report = analyze_waitcnts_for_kernel(object, IsaFamily::Cdna5, 0);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    ASSERT_EQ(report.diagnostics.size(), test.conflict ? 1u : 0u) << diagnostic_summary(report);
+    if (test.conflict) {
+      EXPECT_EQ(report.diagnostics.front().counter, WaitCounterKind::Async);
+      EXPECT_EQ(report.diagnostics.front().access, WaitcheckAccessKind::MemoryOrder);
+      EXPECT_EQ(report.diagnostics.front().required_count, 0u);
+    }
+  }
 }
 
 TEST(WaitcheckTest, Gfx1250ReportsAsynccntBeforeLdsUse) {

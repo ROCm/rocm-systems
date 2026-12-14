@@ -396,6 +396,7 @@ group_waitcheck_kernels(std::vector<WaitcheckKernelInfo> descriptors) {
       kernel.alias_descriptor_vaddrs.push_back(exact.descriptor_vaddr);
       kernel.has_kernarg_preload |= exact.has_kernarg_preload;
       kernel.ordered_vmcnt &= exact.ordered_vmcnt;
+      kernel.min_lds_bytes = std::min(kernel.min_lds_bytes, exact.min_lds_bytes);
       kernel.min_vgprs = std::min(kernel.min_vgprs, exact.min_vgprs);
       kernel.max_vgprs = std::max(kernel.max_vgprs, exact.max_vgprs);
       kernel.min_sgprs = std::min(kernel.min_sgprs, exact.min_sgprs);
@@ -4367,17 +4368,18 @@ ProducerText Analyzer::producer_text(const Instruction &inst, bool lds_offsets) 
   return stream_words_.empty() ? ProducerText(inst, format) : ProducerText(format(inst));
 }
 
-bool Analyzer::disjoint_async_lds_accesses(const PendingEvent &event,
-                                           const Instruction &consumer) const {
+IntervalRelation Analyzer::async_lds_access_relation(const PendingEvent &event,
+                                                     const Instruction &consumer,
+                                                     uint32_t lds_bytes) const {
   if (event.counter != WaitCounterKind::Async || report_.arch != IsaFamily::Cdna5 ||
       !current_kernel_ || !current_cfg_view_index_ || cfg_has_unknown_successor_ ||
       source_allocation_may_change_ || event.section_offset >= consumer.src_loc()) {
-    return false;
+    return IntervalRelation::Unknown;
   }
   const auto &block = cfg_views_[*current_cfg_view_index_];
   if (event.section_offset < block.block->start_offset() ||
       path_query_starts_.at(block.block->start_offset()).contexts != 1) {
-    return false;
+    return IntervalRelation::Unknown;
   }
   const auto &items = block.instructions;
   // Different lanes may alias even when the two instructions use the
@@ -4423,19 +4425,27 @@ bool Analyzer::disjoint_async_lds_accesses(const PendingEvent &event,
         if (begin % address->alignment) {
           break;
         }
-        return ByteInterval::within(begin, address->bytes, UINT32_MAX);
+        return ByteInterval::within(begin, address->bytes, lds_bytes);
       }
     }
     return std::nullopt;
   };
-  return compare_intervals(interval(event.section_offset), interval(consumer.src_loc())) ==
-         IntervalRelation::Disjoint;
+  return compare_intervals(interval(event.section_offset), interval(consumer.src_loc()));
 }
 
 bool Analyzer::is_lds_transfer_consumer(const PendingEvent &event, const Instruction &inst) const {
   const auto mnemonic = inst.mnemonic();
   if (mnemonic.starts_with("s_barrier_wait")) {
     return true;
+  }
+  if (event.counter == WaitCounterKind::Async && current_kernel_ &&
+      (event.kind == WaitEventKind::AsyncLdsLoad || event.kind == WaitEventKind::AsyncLdsStore) &&
+      (is_async_lds_load(inst) ||
+       (event.kind == WaitEventKind::AsyncLdsLoad && is_async_lds_store(inst)))) {
+    // Async transfers can access LDS out of order even within one wave
+    // (CDNA5 ISA 10.8). Only report conflicts proved within the allocation.
+    const auto relation = async_lds_access_relation(event, inst, current_kernel_->min_lds_bytes);
+    return relation == IntervalRelation::Overlap || relation == IntervalRelation::Identical;
   }
   if (event.kind == WaitEventKind::AsyncBarrier || !mnemonic.starts_with("ds_") ||
       mnemonic == "ds_atomic_async_barrier_arrive_b64" || mnemonic == "ds_nop") {
@@ -4451,7 +4461,7 @@ bool Analyzer::is_lds_transfer_consumer(const PendingEvent &event, const Instruc
   amdgpu::RegisterModifiers modifiers;
   inst.amdgpu_register_modifiers(modifiers);
   return modifiers.ds_permutation == amdgpu::DsPermutation::None &&
-         !disjoint_async_lds_accesses(event, inst);
+         async_lds_access_relation(event, inst, UINT32_MAX) != IntervalRelation::Disjoint;
 }
 
 bool Analyzer::is_memory_ordering_consumer(std::string_view mnemonic) {
@@ -8389,7 +8399,8 @@ WaitcheckKernelInfo waitcheck_kernel_from_descriptor(
           accumulators,
           kernarg_preload_length(descriptor) != 0,
           (arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5) &&
-              RJ_AMDHSA_BITS_GET(rsrc1, amdhsa::COMPUTE_PGM_RSRC1_MEM_ORDERED)};
+              RJ_AMDHSA_BITS_GET(rsrc1, amdhsa::COMPUTE_PGM_RSRC1_MEM_ORDERED),
+          descriptor.group_segment_fixed_size};
 }
 
 rocjitsu::IsaFamily waitcheck_arch_for_target(rj_code_target_id_t target) {
