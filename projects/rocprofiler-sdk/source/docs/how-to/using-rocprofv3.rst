@@ -344,6 +344,16 @@ files in every format, with the same columns and argument text:
 
   An application that loads a different HIP runtime, without the probes, cannot be detected
   before it runs: no calls are recorded, and ``rocprofv3`` warns.
+- **Shared memory for the trace buffers.** Each traced process is recorded in buffers that
+  LTTng keeps in ``/dev/shm``, one per *possible* CPU, sized automatically to at most 256 MiB
+  per traced process and a quarter of the free space. On a node with 256 CPUs, a traced
+  process needs at least about 84 MiB. Container runtimes (Docker, Podman, Kubernetes) give
+  ``/dev/shm`` only 64 MiB by default: when the buffers do not fit there, they are created in
+  the temporary directory instead (``TMPDIR``, else ``/tmp``), with a warning, and removed at
+  the end. This measured the same as ``/dev/shm``. To keep them in shared memory, give the
+  container more, for example ``docker run --shm-size=8g`` or a memory-backed volume at
+  ``/dev/shm`` in Kubernetes: about 160 MiB per traced process on large nodes, 64 MiB or less
+  on nodes with up to 64 CPUs. ``rocprofv3`` stops with an error only when neither has room.
 - Every process of the application's tree that loads HIP is traced, each with its own output
   files, as without ``--collector``.
 - Calls that complete outside ``rocprofv3``'s interception today are included: calls made
