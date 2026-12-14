@@ -26,6 +26,7 @@
 #include "rocjitsu/vm/amdgpu/memory_side_cache.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
 #include "rocjitsu/vm/virtual_machine.h"
+#include "scoped_temp.h"
 #include "simdojo/sim/simulation.h"
 #include "util/diagnostic.h"
 #include "util/unique_handle.h"
@@ -53,6 +54,7 @@ RJ_DIAGNOSTIC_POP
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <future>
 #include <iterator>
