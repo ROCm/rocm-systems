@@ -77,7 +77,10 @@ info::process
 from_json_process(const nlohmann::json& json)
 {
     info::process process;
-    process.pid               = json["pid"].get<pid_t>();
+    // metadata_registry.hpp includes <sys/types.h> for pid_t, but <time.h> arrives
+    // earlier through the standard library headers, so glibc defines pid_t there and
+    // clang-tidy reports no direct include.
+    process.pid               = json["pid"].get<pid_t>();  // NOLINT(misc-include-cleaner)
     process.ppid              = json["ppid"].get<pid_t>();
     process.command           = json["command"].get<std::string>();
     process.start_timeline_ns = json["start_timeline_ns"].get<std::uint64_t>();
