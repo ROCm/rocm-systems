@@ -2,9 +2,16 @@
 # SPDX-License-Identifier: MIT
 
 # Deliberately does not link rocprofiler-systems-papi-backend: that target pulls in
-# <papi.h>. These tests drive backend<> through a mock wrapper, so they build without
+# <papi.h>. These tests drive backend<> through a fake wrapper, so they build without
 # PAPI installed.
-add_library(papi-backend-tests OBJECT compile_check.cpp)
+add_library(
+    papi-backend-tests
+    OBJECT
+    test_lifecycle.cpp
+    test_listing.cpp
+    test_sets.cpp
+    test_validate.cpp
+)
 
 target_link_libraries(
     papi-backend-tests
