@@ -409,6 +409,74 @@ TEST_F(ConSanPrepareImage, V4GenericPointersRetainWidthAndAlignmentRequirements)
   }
 }
 
+TEST_F(ConSanPrepareImage, V4HiddenNoneSlotsAllowSelectedAndNativeEntries) {
+  const std::filesystem::path fixture =
+      std::filesystem::path(CONSAN_MULTI_ENTRY_FIXTURE).parent_path() /
+      "multi-entry-v4-hidden-args.hsaco";
+  const std::vector<uint8_t> original = test::read_fixture(fixture);
+  ASSERT_FALSE(original.empty());
+  ASSERT_EQ(original[EI_ABIVERSION], ELFABIVERSION_AMDGPU_HSA_V4);
+
+  const TargetProfile &target = *target_profile("gfx1250");
+  for (const std::string_view name : {"mk_a", "mk_b"}) {
+    SCOPED_TRACE(name);
+    const std::array<std::string_view, 1> requested = {name};
+    const FailureOr<PreparationResult> result =
+        prepare_image_best_effort(original, target, requested, error_);
+    ASSERT_TRUE(result.succeeded()) << error_.message;
+    ASSERT_TRUE(result.value().artifact);
+    const ImageFacts &facts = result.value().artifact->facts;
+    EXPECT_EQ(facts.code_object_abi, 4u);
+
+    const std::vector<ImageEntryFacts>::const_iterator hidden_args_entry = std::ranges::find_if(
+        facts.entries, [](const ImageEntryFacts &entry) { return entry.binding.name == "mk_b"; });
+    ASSERT_NE(hidden_args_entry, facts.entries.end());
+    EXPECT_EQ(hidden_args_entry->binding.original_kernarg_bytes, 96u);
+    EXPECT_EQ(hidden_args_entry->disposition,
+              name == "mk_b" ? EntryDisposition::Selected : EntryDisposition::Native);
+  }
+}
+
+TEST_F(ConSanPrepareImage, V4HiddenNoneSlotsRetainArgumentValidation) {
+  const std::filesystem::path fixture =
+      std::filesystem::path(CONSAN_MULTI_ENTRY_FIXTURE).parent_path() /
+      "multi-entry-v4-hidden-args.hsaco";
+  const std::vector<uint8_t> original = test::read_fixture(fixture);
+  const FailureOr<amdhsa::MetadataDocument> metadata = amdhsa::MetadataDocument::parse(original);
+  ASSERT_TRUE(metadata.succeeded());
+  const amdhsa::MetadataValue *kernels = metadata.value().root().field("amdhsa.kernels");
+  ASSERT_NE(kernels, nullptr);
+  ASSERT_GT(kernels->array.size(), 1u);
+  ASSERT_TRUE(kernels->array[1].text_field_is(".name", "mk_b"));
+  const amdhsa::MetadataValue *arguments = kernels->array[1].field(".args");
+  ASSERT_NE(arguments, nullptr);
+  ASSERT_FALSE(arguments->array.empty());
+  const amdhsa::MetadataValue &slot = arguments->array.back();
+  ASSERT_TRUE(slot.text_field_is(".value_kind", "hidden_none"));
+  ASSERT_EQ(slot.integer_field(".size"), 8u);
+  ASSERT_EQ(slot.integer_field(".offset"), 80u);
+  const size_t payload_offset = metadata.value().payload().data() - original.data();
+
+  // Leave mk_b native to check that inventory rejects invalid argument rows.
+  const std::array<std::string_view, 1> requested = {"mk_a"};
+  const TargetProfile &target = *target_profile("gfx1250");
+  for (const auto &[field, value] : {std::pair<std::string_view, uint8_t>{".size", 4},
+                                     {".offset", 81},    // misaligned but in bounds
+                                     {".offset", 96},    // past the segment end
+                                     {".offset", 72}}) { // overlaps the previous slot
+    SCOPED_TRACE(field);
+    SCOPED_TRACE(value);
+    const amdhsa::MetadataValue *number = slot.field(field);
+    ASSERT_NE(number, nullptr);
+    ASSERT_EQ(number->integer_bytes, 0u);
+    std::vector<uint8_t> invalid = original;
+    invalid[payload_offset + number->offset] = value;
+    EXPECT_TRUE(prepare_image_best_effort(invalid, target, requested, error_).failed());
+    EXPECT_EQ(error_.code, InputErrorCode::InvalidImage);
+    EXPECT_EQ(error_.message, "unsupported or inconsistent AMDHSA metadata/argument ABI for mk_b");
+  }
+}
+
 TEST_F(ConSanPrepareImage, ExecutionTraceOwnsBoundariesAndADistinctSelectionIdentity) {
   const std::array<std::string_view, 2> selected = {"mk_a", "mk_b"};
   const FailureOr<PreparedImageArtifact> trace =

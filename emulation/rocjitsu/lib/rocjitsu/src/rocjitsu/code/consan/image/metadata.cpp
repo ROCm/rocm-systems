@@ -37,7 +37,11 @@ bool matches_target(const amdhsa::MetadataValue &root, std::string_view processo
   return false;
 }
 
-uint32_t hidden_argument_width(std::string_view kind) {
+uint32_t hidden_argument_width(std::string_view kind, uint32_t code_object_abi) {
+  // V4 producers reserve unused implicit kernarg slots after the global offsets.
+  if (code_object_abi == 4 && kind == "hidden_none") {
+    return 8;
+  }
   constexpr std::array<std::pair<std::string_view, uint32_t>, 4> prefixes = {
       {{"hidden_block_count_", 4},
        {"hidden_group_size_", 2},
@@ -218,7 +222,7 @@ bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
       return false;
     }
     if (kind->string != "by_value" && kind->string != "global_buffer") {
-      const uint32_t width = hidden_argument_width(kind->string);
+      const uint32_t width = hidden_argument_width(kind->string, code_object_abi);
       if (width == 0 || *size != width || *offset % width != 0) {
         return false;
       }

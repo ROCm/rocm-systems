@@ -856,11 +856,9 @@ if(TARGET consan_hsa_runner)
                         barrier_site_none ${_threads} production analysis
                     )
                 endif()
-                if(_environment STREQUAL "Sim" OR _gpu STREQUAL "gfx1100")
-                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} ${_kind}
-                        disjoint ${_threads} production analysis 1 6
-                    )
-                endif()
+                consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} ${_kind}
+                    disjoint ${_threads} production analysis 1 6
+                )
                 if(_gpu STREQUAL "gfx950" OR _gpu STREQUAL "gfx1250")
                     foreach(_bits IN ITEMS 4 6 8 16)
                         foreach(
