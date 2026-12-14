@@ -7,9 +7,11 @@
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/kmd/linux/kfd_process.h"
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
+#include "rocjitsu/vm/amdgpu/cu/lds_barrier_cell.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -1656,8 +1658,7 @@ TEST(Gfx1250ExecutionTest, TensorDmaIssueReportsEveryIssuedInstruction) {
   EXPECT_TRUE(observer.issues.empty());
 }
 
-/// Records tensor DMA issues and loads that have written LDS, with the LDS
-/// dword at the wave's LDS base when the write is reported.
+/// Records tensor DMA issues and snapshots LDS and TENSORcnt at writeback.
 class TensorDmaLdsWritePlugin final : public ExecutionPlugin,
                                       public AmdgpuLdsDestinationWriteObserver {
 public:
@@ -1670,19 +1671,21 @@ public:
     issued.push_back(issue.instruction);
   }
   void onAmdgpuLdsDestinationWritten(const Instruction &inst, amdgpu::Wavefront &wf) override {
-    written.push_back({&inst, std::as_const(wf.lds()).read32(wf.lds_base())});
+    written.push_back(
+        {&inst, std::as_const(wf.lds()).read64(wf.lds_base()), wf.wait_counters().tensorcnt});
   }
 
   struct Write {
     const Instruction *instruction;
-    uint32_t first_lds_dword;
+    uint64_t lds_value;
+    uint8_t tensorcnt;
   };
   std::vector<const Instruction *> issued;
   std::vector<Write> written;
 };
 
-// A tensor load reports that it has written LDS, naming the instruction from its
-// issue observation, once its tile (here a zero fill) is in LDS. A store does not.
+// The tensor load's barrier arrival overwrites the same LDS bytes as the tile.
+// The observer must see the tile while it still contains the load's bytes.
 TEST(Gfx1250ExecutionTest, TensorDmaLoadReportsLdsWrittenAfterWritingItsTile) {
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
@@ -1697,10 +1700,10 @@ TEST(Gfx1250ExecutionTest, TensorDmaLoadReportsLdsWrittenAfterWritingItsTile) {
   ASSERT_NE(wf, nullptr);
   wf->set_lds_base(cu->allocate_lds(256));
   wf->set_lds_size(256);
-  cu->lds().write32(wf->lds_base(), 0xdeadbeefu);
+  cu->lds().write64(wf->lds_base(), 0xdeadbeefdeadbeefull);
   write_tensor_dma_d0(*cu, *wf, 0, 0x188000);
-  write_wave_sgpr(*cu, *wf, 12, 2u << 16); // i32 elements.
-  write_wave_sgpr(*cu, *wf, 13, 0);        // tensor dim0 0: every element is zero-filled.
+  write_wave_sgpr(*cu, *wf, 12, (3u << 16) | (1u << 18)); // 64-bit element with barrier.
+  write_wave_sgpr(*cu, *wf, 13, 0); // Zero-filled tile and barrier cell both at LDS offset 0.
   write_wave_sgpr(*cu, *wf, 14, 0);
   write_wave_sgpr(*cu, *wf, 15, 1u << 16); // tile dim0.
   for (uint32_t reg = 16; reg < 20; ++reg) {
@@ -1717,10 +1720,15 @@ TEST(Gfx1250ExecutionTest, TensorDmaLoadReportsLdsWrittenAfterWritingItsTile) {
   ASSERT_EQ(observer.issued, std::vector<const Instruction *>{load.get()});
   ASSERT_EQ(observer.written.size(), 1u);
   EXPECT_EQ(observer.written[0].instruction, load.get());
-  EXPECT_EQ(observer.written[0].first_lds_dword, 0u);
+  EXPECT_EQ(observer.written[0].lds_value, 0u);
+  EXPECT_EQ(observer.written[0].tensorcnt, 1u);
+  EXPECT_EQ(wf->wait_counters().tensorcnt, 0u);
+  EXPECT_EQ(cu->lds().read64(wf->lds_base()), amdgpu::lds_barrier_cell_update_arrive(0));
 
+  write_wave_sgpr(*cu, *wf, 12, 3u << 16); // Disable the barrier for the store.
+  write_wave_sgpr(*cu, *wf, 13, 1u << 16); // The store reads one in-bounds element.
   EXPECT_TRUE(cu->execute_instruction(store.get(), *wf).succeeded());
-  EXPECT_EQ(observer.issued.size(), 2u);
+  EXPECT_EQ(observer.issued, (std::vector<const Instruction *>{load.get(), store.get()}));
   EXPECT_EQ(observer.written.size(), 1u);
 }
 

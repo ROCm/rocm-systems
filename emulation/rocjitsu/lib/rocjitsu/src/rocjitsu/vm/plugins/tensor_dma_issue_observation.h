@@ -41,8 +41,8 @@ struct TensorDmaLdsRange {
 ///
 /// The LDS ranges are the bytes the transfer will write (loads) or read
 /// (stores), in element order, with adjacent elements merged. A load writes
-/// every element of its tile, zero-filling those outside the tensor, which
-/// form runs of their own marked zero_fill; a store
+/// every element of its tile. Runs marked zero_fill contain elements outside
+/// the tensor. Runs can overlap when iterations reuse LDS addresses. A store
 /// reads only in-bounds elements. Padding bytes and bytes outside the wave's
 /// LDS allocation, which are not transferred, are excluded, so a range can end
 /// mid-element: an element that straddles the end of the allocation contributes
@@ -59,7 +59,7 @@ struct TensorDmaLdsRange {
 struct TensorDmaIssueObservation {
   bool is_load = true; ///< True for a global-to-LDS load, false for an LDS-to-global store.
   std::span<const TensorDmaLdsRange> lds_ranges{}; ///< LDS bytes the transfer will touch.
-  /// The issuing instruction. A load's later
+  /// The issuing instruction, borrowed during the issue callback. A load's later
   /// AmdgpuLdsDestinationWriteObserver::onAmdgpuLdsDestinationWritten() names
   /// the same instruction, once its LDS bytes are written.
   const Instruction *instruction = nullptr;

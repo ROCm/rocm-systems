@@ -875,10 +875,6 @@ inline void report_completed_tensor_dma(const Instruction &inst, Wavefront &wf,
   }
 
   state.observation_reported = true;
-  // A load has now written its tile, including any zero fill, to LDS.
-  if (!state.store_from_lds) {
-    wf.cu().report_lds_destination_written(inst);
-  }
   if (!wf.cu().observes_tensor_dma_memory_access()) {
     return;
   }
@@ -1025,7 +1021,8 @@ inline size_t try_coalesced_transfer(TensorDmaState &state, Wavefront &wf) {
 }
 
 template <bool Coalesce = true>
-inline VmAccessOutcome resume_tensor_dma_state(TensorDmaState &state, Wavefront &wf) {
+inline VmAccessOutcome resume_tensor_dma_state(TensorDmaState &state, Wavefront &wf,
+                                               const Instruction *inst = nullptr) {
   if (state.outcome != VmAccessOutcome::Complete && state.outcome != VmAccessOutcome::Unavailable) {
     return state.outcome;
   }
@@ -1083,6 +1080,10 @@ inline VmAccessOutcome resume_tensor_dma_state(TensorDmaState &state, Wavefront 
     }
     if (!state.store_from_lds) {
       copy_tensor_lds(state, wf);
+      // The barrier arrival can overwrite bytes inside the tile.
+      if (inst) {
+        wf.cu().report_lds_destination_written(*inst);
+      }
     }
     if (state.desc.atomic_barrier) {
       arrive_atomic_barrier(state.desc, wf);
@@ -1169,7 +1170,7 @@ util::Result execute_tensor_dma(Inst &inst, Wavefront &wf, bool store_from_lds) 
   if (!state.desc.active()) {
     return util::Result::success();
   }
-  state.outcome = resume_tensor_dma_state(state, wf);
+  state.outcome = resume_tensor_dma_state(state, wf, &inst);
   report_completed_tensor_dma(inst, wf, state);
   return util::Result::success();
 }
@@ -1186,7 +1187,7 @@ inline VmAccessOutcome tensor_dma_outcome(const Instruction &inst) {
 
 inline VmAccessOutcome resume_tensor_dma(Instruction &inst, Wavefront &wf) {
   tensor_dma_detail::TensorDmaState &state = *inst.data_as<tensor_dma_detail::TensorDmaState>();
-  state.outcome = tensor_dma_detail::resume_tensor_dma_state(state, wf);
+  state.outcome = tensor_dma_detail::resume_tensor_dma_state(state, wf, &inst);
   tensor_dma_detail::report_completed_tensor_dma(inst, wf, state);
   if (wf.instruction_execution_failed()) [[unlikely]] {
     return VmAccessOutcome::Malformed;
