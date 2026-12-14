@@ -56,6 +56,7 @@
 #include "core/inc/signal.h"
 #include "core/inc/interrupt_signal.h"
 #include "core/inc/default_signal.h"
+#include "core/util/logging.h"
 
 namespace rocr {
 namespace AMD {
@@ -143,8 +144,8 @@ uint32_t BlitSdma<useGCR, scopeFields>::broadcast_copy_command_size() {
 
 template <bool useGCR, bool scopeFields>
 BlitSdma<useGCR, scopeFields>::BlitSdma()
-    : agent_(NULL),
-      queue_start_addr_(NULL),
+    : agent_(nullptr),
+      queue_start_addr_(nullptr),
       bytes_queued_(0),
       parity_(false),
       cached_reserve_index_(0),
@@ -176,7 +177,7 @@ template <bool useGCR, bool scopeFields> BlitSdma<useGCR, scopeFields>::~BlitSdm
 template <bool useGCR, bool scopeFields>
 hsa_status_t BlitSdma<useGCR, scopeFields>::Initialize(const core::Agent& agent, bool use_xgmi,
                                           size_t linear_copy_size_override, int rec_eng) {
-  if (queue_start_addr_ != NULL) {
+  if (queue_start_addr_ != nullptr) {
     // Already initialized.
     return HSA_STATUS_SUCCESS;
   }
@@ -208,11 +209,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::Initialize(const core::Agent& agent,
   const core::Runtime::LinkInfo& link =
             core::Runtime::runtime_singleton_->GetLinkInfo( agent_->node_id(),
                 core::Runtime::runtime_singleton_->cpu_agents()[0]->node_id());
-  if (isa_version == core::Isa::Version(7, 0, 1)) {
-    platform_atomic_support_ = false;
-  } else {
-    platform_atomic_support_ = link.info.atomic_support_64bit;
-  }
+  platform_atomic_support_ = link.info.atomic_support_64bit;
 
   // HDP flush supported on gfx900 and forward.
   // gfx90a can support xGMI host to device connections so bypass HDP flush
@@ -244,7 +241,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::Initialize(const core::Agent& agent,
       kQueueSize, 0x1000,
       core::MemoryRegion::AllocateExecutable | core::MemoryRegion::AllocateNonPaged);
 
-  if (queue_start_addr_ == NULL) {
+  if (queue_start_addr_ == nullptr) {
     return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
   }
   MAKE_NAMED_SCOPE_GUARD(cleanupOnException, [&]() { Destroy(); };);
@@ -262,8 +259,10 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::Initialize(const core::Agent& agent,
   if (agent_->driver().CreateQueue(agent_->node_id(), kQueueType_, 100, HSA::HSA_AMD_QUEUE_PRIORITY_MAXIMUM,
                                    rec_eng, queue_start_addr_, kQueueSize, 0, nullptr,
                                    queue_resource_) != HSA_STATUS_SUCCESS) {
-    LogPrint(HSA_AMD_LOG_FLAG_INFO, "Failed to create queue, size=%d, type=%d,"
-       " priority=%d, engine_id=%d", kQueueSize, kQueueType_, HSA_QUEUE_PRIORITY_MAXIMUM, rec_eng);
+    LogWarning(rocr::LOG_SDMA,
+               "Failed to create queue, size=%zu, type=%d,"
+               " priority=%d, engine_id=%d",
+               kQueueSize, (int)kQueueType_, (int)HSA_QUEUE_PRIORITY_MAXIMUM, rec_eng);
     return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
   }
 
@@ -311,17 +310,19 @@ template <bool useGCR, bool scopeFields> hsa_status_t BlitSdma<useGCR, scopeFiel
   if (queue_resource_.QueueId != 0) {
     // Release queue resources from the kernel
     auto err = agent_->driver().DestroyQueue(queue_resource_.QueueId);
-    assert(err == HSA_STATUS_SUCCESS);
-    (void)err;
+    if (err != HSA_STATUS_SUCCESS) {
+      assert(false && "DestroyQueue failed");
+      log_warning_n(1, "BlitSdma::Destroy: DestroyQueue failed, status %d.\n", err);
+    }
     memset(&queue_resource_, 0, sizeof(queue_resource_));
   }
 
-  if (queue_start_addr_ != NULL) {
+  if (queue_start_addr_ != nullptr) {
     // Release queue buffer.
     agent_->system_deallocator()(queue_start_addr_);
   }
 
-  queue_start_addr_ = NULL;
+  queue_start_addr_ = nullptr;
   cached_reserve_index_ = 0;
   cached_commit_index_ = 0;
 
@@ -427,8 +428,14 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitCommand(const void* cmd, size_
   uint32_t num_poll_command = 0;
   uint32_t num_poll_signals = 0;
 
-  // Cached copy of dep_signals[i]->LoadRelaxed
-  uint64_t dep_signals_value[HSA_MAX_DEP_SIGNALS];
+  // Cached copy of dep_signals[i]->LoadRelaxed. Inline storage for up to
+  // HSA_MAX_DEP_SIGNALS entries, heap only above that.
+  uint64_t dep_signals_value_stack[HSA_MAX_DEP_SIGNALS];
+  std::vector<uint64_t> dep_signals_value_heap(
+      dep_signals.size() > HSA_MAX_DEP_SIGNALS ? dep_signals.size() : 0);
+  uint64_t* dep_signals_value = dep_signals.size() <= HSA_MAX_DEP_SIGNALS
+      ? dep_signals_value_stack
+      : dep_signals_value_heap.data();
 
   for (size_t i = 0; i < dep_signals.size(); ++i) {
     // The signal is 64 bit value, and poll checks for 32 bit value.
@@ -854,7 +861,14 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitPrologue(
   const bool emit_deps = !fused_bodies || profiling_enabled;
 
   uint32_t num_poll_command = 0;
-  uint64_t dep_signals_value[HSA_MAX_DEP_SIGNALS];
+  // Cached copy of dep_signals[i]->LoadRelaxed. Inline storage for up to
+  // HSA_MAX_DEP_SIGNALS entries, heap only above that.
+  uint64_t dep_signals_value_stack[HSA_MAX_DEP_SIGNALS];
+  std::vector<uint64_t> dep_signals_value_heap(
+      dep_signals.size() > HSA_MAX_DEP_SIGNALS ? dep_signals.size() : 0);
+  uint64_t* dep_signals_value = dep_signals.size() <= HSA_MAX_DEP_SIGNALS
+      ? dep_signals_value_stack
+      : dep_signals_value_heap.data();
 
   if (emit_deps) {
     for (size_t i = 0; i < dep_signals.size(); ++i) {
@@ -1145,7 +1159,14 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
   // --- Prologue size computation ---
   uint32_t prologue_size = 0;
   uint32_t num_poll_command = 0;
-  uint64_t dep_signals_value[HSA_MAX_DEP_SIGNALS];
+  // Cached copy of dep_signals[i]->LoadRelaxed. Inline storage for up to
+  // HSA_MAX_DEP_SIGNALS entries, heap only above that.
+  uint64_t dep_signals_value_stack[HSA_MAX_DEP_SIGNALS];
+  std::vector<uint64_t> dep_signals_value_heap(
+      dep_signals.size() > HSA_MAX_DEP_SIGNALS ? dep_signals.size() : 0);
+  uint64_t* dep_signals_value = dep_signals.size() <= HSA_MAX_DEP_SIGNALS
+      ? dep_signals_value_stack
+      : dep_signals_value_heap.data();
 
   if (need_prologue) {
     const bool emit_deps = profiling_enabled;
@@ -2111,9 +2132,10 @@ void BlitSdma<useGCR, scopeFields>::UpdateWriteAndDoorbellRegister(uint64_t curr
       }
 
       LogPrint(HSA_AMD_LOG_FLAG_SDMA,
-               "SDMA ReleaseWrite: QueueId=%u, cmd_size=%lu, wptr=0x%lx, rptr=0x%lx",
-               queue_resource_.QueueId, new_index - curr_index, new_index,
-               *queue_rptr_);
+               "SDMA ReleaseWrite: QueueId=%llu, cmd_size=%llu, wptr=0x%llx, rptr=0x%llx",
+               (unsigned long long)queue_resource_.QueueId,
+               (unsigned long long)(new_index - curr_index), (unsigned long long)new_index,
+               (unsigned long long)*queue_rptr_);
 
       atomic::Store(&cached_commit_index_, new_index, std::memory_order_release);
       break;
@@ -2186,7 +2208,11 @@ template <bool useGCR, bool scopeFields> bool BlitSdma<useGCR, scopeFields>::Can
 template <bool useGCR, bool scopeFields>
 void BlitSdma<useGCR, scopeFields>::BuildFenceCommand(char* fence_command_addr, uint32_t* fence,
                                          uint32_t fence_value) {
-  assert(fence_command_addr != NULL);
+  if (fence_command_addr == nullptr) {
+    // Unrecoverable: a null command address would submit garbage to the SDMA ring.
+    throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ARGUMENT,
+                             "BuildFenceCommand: fence_command_addr is NULL.");
+  }
 
   // GFX12 or later use a different packet format that is incompatible (fields changed in size and location).
   if (agent_->supported_isas()[0]->GetMajorVersion() >= 12) {
@@ -2857,7 +2883,8 @@ void BlitSdma<useGCR, scopeFields>::BuildFillCommand(char* cmd_addr, uint32_t nu
 }
 
 template <bool useGCR, bool scopeFields>
-void BlitSdma<useGCR, scopeFields>::BuildPollCommand(char* cmd_addr, void* addr, uint32_t reference) {
+void BlitSdma<useGCR, scopeFields>::BuildPollCommand(char* cmd_addr, void* addr, uint32_t reference,
+                                                     uint32_t mask, uint32_t func) {
   SDMA_PKT_POLL_REGMEM* packet_addr =
       reinterpret_cast<SDMA_PKT_POLL_REGMEM*>(cmd_addr);
 
@@ -2865,7 +2892,7 @@ void BlitSdma<useGCR, scopeFields>::BuildPollCommand(char* cmd_addr, void* addr,
 
   packet_addr->HEADER_UNION.op = SDMA_OP_POLL_REGMEM;
   packet_addr->HEADER_UNION.mem_poll = 1;
-  packet_addr->HEADER_UNION.func = 0x3;  // IsEqual.
+  packet_addr->HEADER_UNION.func = func;
   if (is_dxg_) {
     // On Windows/DXG, set the HDP flush bit if enabled and supported.
     // while on other platforms this bit keep as default (0).
@@ -2876,7 +2903,7 @@ void BlitSdma<useGCR, scopeFields>::BuildPollCommand(char* cmd_addr, void* addr,
 
   packet_addr->VALUE_UNION.value = reference;
 
-  packet_addr->MASK_UNION.mask = 0xffffffff;  // Compare the whole content.
+  packet_addr->MASK_UNION.mask = mask;
 
   packet_addr->DW5_UNION.interval = 0x04;
   packet_addr->DW5_UNION.retry_count = 0xfff;  // Retry forever.
@@ -2884,7 +2911,9 @@ void BlitSdma<useGCR, scopeFields>::BuildPollCommand(char* cmd_addr, void* addr,
 }
 
 template <bool useGCR, bool scopeFields>
-void BlitSdma<useGCR, scopeFields>::BuildPoll64bCommand(char* cmd_addr, void* addr, uint64_t reference) {
+void BlitSdma<useGCR, scopeFields>::BuildPoll64bCommand(char* cmd_addr, void* addr,
+                                                        uint64_t reference, uint64_t mask,
+                                                        uint32_t func) {
   SDMA_PKT_POLL_MEM_64B_GFX1250* pkt =
       reinterpret_cast<SDMA_PKT_POLL_MEM_64B_GFX1250*>(cmd_addr);
 
@@ -2892,7 +2921,7 @@ void BlitSdma<useGCR, scopeFields>::BuildPoll64bCommand(char* cmd_addr, void* ad
 
   pkt->HEADER_UNION.op = SDMA_OP_POLL_REGMEM;
   pkt->HEADER_UNION.sub_op = SDMA_SUBOP_POLL_MEM_64B;
-  pkt->HEADER_UNION.func = 0x3;  // Equal
+  pkt->HEADER_UNION.func = func;
 
   pkt->ADDR_LO_UNION.addr_31_3 = ptrlow32(addr) >> 3;
   pkt->ADDR_HI_UNION.addr_63_32 = ptrhigh32(addr);
@@ -2900,10 +2929,10 @@ void BlitSdma<useGCR, scopeFields>::BuildPoll64bCommand(char* cmd_addr, void* ad
   pkt->REFERENCE_LO_UNION.reference_31_0 = static_cast<uint32_t>(reference);
   pkt->REFERENCE_HI_UNION.reference_63_32 = static_cast<uint32_t>(reference >> 32);
 
-  pkt->MASK_LO_UNION.mask_31_0 = 0xffffffff;
-  pkt->MASK_HI_UNION.mask_63_32 = 0xffffffff;
+  pkt->MASK_LO_UNION.mask_31_0 = static_cast<uint32_t>(mask);
+  pkt->MASK_HI_UNION.mask_63_32 = static_cast<uint32_t>(mask >> 32);
 
-  pkt->HEADER_UNION.sys = 1;  // Address is in system memory.
+  pkt->HEADER_UNION.sys = 1;  // Ignored for virtual addresses (GPA=0).
   pkt->DW7_UNION.retry_count = 0;  // Infinite retry
 
   if (scopeFields)
@@ -3169,19 +3198,149 @@ void BlitSdma<useGCR, scopeFields>::BuildWaitSignalSwapCommand(
 
 template <bool useGCR, bool scopeFields>
 void BlitSdma<useGCR, scopeFields>::BuildAtomicDecrementCommand(char* cmd_addr, void* addr) {
+  BuildAtomicCommand(cmd_addr, addr, SDMA_ATOMIC_ADD64, UINT64_MAX);
+}
+
+template <bool useGCR, bool scopeFields>
+void BlitSdma<useGCR, scopeFields>::BuildAtomicCommand(char* cmd_addr, void* addr,
+                                                       uint32_t operation, uint64_t data) {
   SDMA_PKT_ATOMIC* packet_addr = reinterpret_cast<SDMA_PKT_ATOMIC*>(cmd_addr);
 
   memset(packet_addr, 0, sizeof(SDMA_PKT_ATOMIC));
 
   packet_addr->HEADER_UNION.op = SDMA_OP_ATOMIC;
-  packet_addr->HEADER_UNION.operation = SDMA_ATOMIC_ADD64;
+  packet_addr->HEADER_UNION.operation = operation;
   if (scopeFields) packet_addr->HEADER_UNION.scope = SDMA_MEMORY_SCOPE_SYS;
 
   packet_addr->ADDR_LO_UNION.addr_31_0 = ptrlow32(addr);
   packet_addr->ADDR_HI_UNION.addr_63_32 = ptrhigh32(addr);
 
-  packet_addr->SRC_DATA_LO_UNION.src_data_31_0 = 0xffffffff;
-  packet_addr->SRC_DATA_HI_UNION.src_data_63_32 = 0xffffffff;
+  packet_addr->SRC_DATA_LO_UNION.src_data_31_0 = static_cast<uint32_t>(data);
+  packet_addr->SRC_DATA_HI_UNION.src_data_63_32 = static_cast<uint32_t>(data >> 32);
+}
+
+template <bool useGCR, bool scopeFields>
+hsa_status_t BlitSdma<useGCR, scopeFields>::BuildMemoryWaitCommand(char* cmd_addr, void* addr,
+                                                                   uint32_t function,
+                                                                   uint64_t value, uint64_t mask,
+                                                                   size_t* cmd_size) {
+  if (function == HSA_AMD_MEMORY_COPY_WAIT_ALWAYS) {
+    *cmd_size = 0;
+  } else if (is_gfx125plus_) {
+    BuildPoll64bCommand(cmd_addr, addr, value, mask, function);
+    *cmd_size = poll_64b_command_size_;
+  } else {
+    // POLL_REGMEM compares one dword: the masked compare must fit in one half.
+    uint32_t* dw = reinterpret_cast<uint32_t*>(addr);
+    if ((mask >> 32) == 0 && (value >> 32) == 0) {
+      BuildPollCommand(cmd_addr, &dw[0], static_cast<uint32_t>(value), static_cast<uint32_t>(mask),
+                       function);
+    } else if (static_cast<uint32_t>(mask) == 0 && static_cast<uint32_t>(value) == 0) {
+      BuildPollCommand(cmd_addr, &dw[1], static_cast<uint32_t>(value >> 32),
+                       static_cast<uint32_t>(mask >> 32), function);
+    } else {
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    }
+    *cmd_size = poll_command_size_;
+  }
+  return HSA_STATUS_SUCCESS;
+}
+
+template <bool useGCR, bool scopeFields>
+hsa_status_t BlitSdma<useGCR, scopeFields>::BuildMemorySignalCommand(char* cmd_addr, void* addr,
+                                                                     uint32_t operation,
+                                                                     uint64_t data,
+                                                                     size_t* cmd_size) {
+  *cmd_size = atomic_command_size_;
+  switch (operation) {
+    case HSA_AMD_MEMORY_COPY_SIGNAL_NONE:
+      *cmd_size = 0;
+      break;
+    case HSA_AMD_MEMORY_COPY_SIGNAL_WRITE:
+      BuildAtomicCommand(cmd_addr, addr, SDMA_ATOMIC_SWAP64, data);
+      break;
+    case HSA_AMD_MEMORY_COPY_SIGNAL_ADD:
+      BuildAtomicCommand(cmd_addr, addr, SDMA_ATOMIC_ADD64, data);
+      break;
+    case HSA_AMD_MEMORY_COPY_SIGNAL_SUB:
+      BuildAtomicCommand(cmd_addr, addr, SDMA_ATOMIC_ADD64, 0 - data);
+      break;
+    default:
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+  return HSA_STATUS_SUCCESS;
+}
+
+template <bool useGCR, bool scopeFields>
+hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitMemoryWait(
+    void* addr, uint32_t function, uint64_t value, uint64_t mask,
+    const std::vector<core::Signal*>& dep_signals, core::Signal& out_signal) {
+  char cmd[sizeof(SDMA_PKT_POLL_MEM_64B_GFX1250)];
+  size_t cmd_size;
+  hsa_status_t status = BuildMemoryWaitCommand(cmd, addr, function, value, mask, &cmd_size);
+  if (status != HSA_STATUS_SUCCESS) return status;
+  std::vector<core::Signal*> gang_signals;
+  return SubmitCommand(cmd, cmd_size, 0, dep_signals, out_signal, gang_signals);
+}
+
+template <bool useGCR, bool scopeFields>
+hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitMemorySignal(
+    void* addr, uint32_t operation, uint64_t data, const std::vector<core::Signal*>& dep_signals,
+    core::Signal& out_signal, core::Signal* ts_src) {
+  char cmd[std::max(sizeof(SDMA_PKT_COPY_LINEAR), sizeof(SDMA_PKT_COPY_LINEAR_GFX13)) +
+           sizeof(SDMA_PKT_ATOMIC)];
+  size_t ts_size = 0;
+  if (ts_src != nullptr && agent_->profiling_enabled()) {
+    // Overwrites the start timestamp SubmitCommand writes ahead of the body.
+    uint64_t *src_start, *src_end, *dst_start, *dst_end;
+    ts_src->GetSdmaTsAddresses(src_start, src_end);
+    out_signal.GetSdmaTsAddresses(dst_start, dst_end);
+    BuildCopyCommand(cmd, 1, dst_start, src_start, sizeof(uint64_t));
+    ts_size = linear_copy_command_size();
+  }
+  size_t cmd_size;
+  hsa_status_t status = BuildMemorySignalCommand(cmd + ts_size, addr, operation, data, &cmd_size);
+  if (status != HSA_STATUS_SUCCESS) return status;
+  std::vector<core::Signal*> gang_signals;
+  return SubmitCommand(cmd, ts_size + cmd_size, 0, dep_signals, out_signal, gang_signals);
+}
+
+template <bool useGCR, bool scopeFields>
+hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitLinearCopyWaitSignal(
+    void* dst, const void* src, size_t size, void* wait_addr, uint32_t wait_function,
+    uint64_t wait_value, uint64_t wait_mask, void* signal_addr, uint32_t signal_operation,
+    uint64_t signal_data, std::vector<core::Signal*>& dep_signals, core::Signal& out_signal) {
+  const size_t max_copy_size =
+      max_single_linear_copy_size_ ? max_single_linear_copy_size_ : kMaxSingleCopySize;
+  const uint32_t num_copy_command = (size + max_copy_size - 1) / max_copy_size;
+
+  // Poll, copies and atomic share one SubmitCommand: no internal signals between them.
+  const size_t gcr_size = useGCR ? gcr_command_size() : 0;
+  std::vector<char> cmd(sizeof(SDMA_PKT_POLL_MEM_64B_GFX1250) + 2 * gcr_size +
+                        num_copy_command * linear_copy_command_size() + sizeof(SDMA_PKT_ATOMIC));
+  size_t wait_size, signal_size;
+  hsa_status_t status = BuildMemoryWaitCommand(cmd.data(), wait_addr, wait_function, wait_value,
+                                               wait_mask, &wait_size);
+  if (status != HSA_STATUS_SUCCESS) return status;
+  size_t cmd_size = wait_size;
+  // SubmitCommand's GCRs bracket the whole body; repeat them around the user poll/atomic.
+  if (useGCR && wait_size != 0) {
+    BuildGCRCommand(cmd.data() + cmd_size, true);
+    cmd_size += gcr_size;
+  }
+  BuildCopyCommand(cmd.data() + cmd_size, num_copy_command, dst, src, size);
+  cmd_size += num_copy_command * linear_copy_command_size();
+  if (useGCR && signal_operation != HSA_AMD_MEMORY_COPY_SIGNAL_NONE) {
+    BuildGCRCommand(cmd.data() + cmd_size, false);
+    cmd_size += gcr_size;
+  }
+  status = BuildMemorySignalCommand(cmd.data() + cmd_size, signal_addr, signal_operation,
+                                    signal_data, &signal_size);
+  if (status != HSA_STATUS_SUCCESS) return status;
+  cmd_size += signal_size;
+
+  std::vector<core::Signal*> gang_signals;
+  return SubmitCommand(cmd.data(), cmd_size, size, dep_signals, out_signal, gang_signals);
 }
 
 template <bool useGCR, bool scopeFields>
@@ -3211,13 +3370,21 @@ template <bool useGCR, bool scopeFields> void BlitSdma<useGCR, scopeFields>::Bui
 }
 
 template <bool useGCR, bool scopeFields> void BlitSdma<useGCR, scopeFields>::BuildHdpFlushCommand(char* cmd_addr) {
-  assert(cmd_addr != NULL);
+  if (cmd_addr == nullptr) {
+    // Unrecoverable: a null command address would submit garbage to the SDMA ring.
+    throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ARGUMENT,
+                             "BuildHdpFlushCommand: cmd_addr is NULL.");
+  }
   SDMA_PKT_HDP_FLUSH* addr = reinterpret_cast<SDMA_PKT_HDP_FLUSH*>(cmd_addr);
   memcpy(addr, &hdp_flush_cmd, flush_command_size_);
 }
 
 template <bool useGCR, bool scopeFields> void BlitSdma<useGCR, scopeFields>::BuildGCRCommand(char* cmd_addr, bool invalidate) {
-  assert(cmd_addr != NULL);
+  if (cmd_addr == nullptr) {
+    // Unrecoverable: a null command address would submit garbage to the SDMA ring.
+    throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ARGUMENT,
+                             "BuildGCRCommand: cmd_addr is NULL.");
+  }
   assert(useGCR && "Unsupported SDMA command - GCR.");
 
   if (is_gfx125plus_) {

@@ -148,15 +148,15 @@ void integer_wmma_x86_64_v3(uint32_t instruction_flags, uint32_t *const *d,
                             const uint32_t *const *a, const uint32_t *const *b,
                             const uint32_t *const *c);
 
-// Exact integer WMMA in gfx11 replicated layout for either wave size.
+// Exact integer WMMA in gfx11 layout for either wave size.
 // D may alias inputs; each sixteen-lane group supplies its own factors.
 // Requires the named CPU features and validated instruction controls.
 template <int Bits, int Lanes>
-void integer_wmma_replicated_x86_64_v3(uint32_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       const uint32_t *const *c);
+void integer_wmma_gfx11_x86_64_v3(uint32_t instruction_flags, uint32_t *const *d,
+                                  const uint32_t *const *a, const uint32_t *const *b,
+                                  const uint32_t *const *c);
 
-// Loose FP16/BF16 WMMA with FP32 output in gfx11 replicated or gfx12 layout.
+// Loose FP16/BF16 WMMA with FP32 output in gfx11 or gfx12 layout.
 // Supports both wave sizes and D/input aliasing.
 // Requires the named CPU features and validated instruction controls.
 template <bool Bf16, int Lanes, bool Rdna3>
@@ -170,7 +170,7 @@ void wmma_exact_x86_64_v3(uint32_t instruction_flags, bool saturate, uint32_t *c
                           const uint32_t *const *a, const uint32_t *const *b,
                           const uint32_t *const *c);
 
-// Loose WMMA with packed FP16/BF16 output in gfx11 replicated or gfx12 layout.
+// Loose WMMA with packed FP16/BF16 output in gfx11 or gfx12 layout.
 // Supports both wave sizes, saturation, and D/input aliasing.
 // Requires the named CPU features and validated instruction controls.
 template <bool Bf16, int Lanes, bool Rdna3>
@@ -294,9 +294,9 @@ void integer_wmma_x86_64_v4(uint32_t instruction_flags, uint32_t *const *d,
 // Compute a gfx11 integer tile with independent sixteen-lane factor groups.
 // Requires validated modifiers. D may overlap any input.
 template <int Bits, int Lanes>
-void integer_wmma_replicated_x86_64_v4(uint32_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       const uint32_t *const *c);
+void integer_wmma_gfx11_x86_64_v4(uint32_t instruction_flags, uint32_t *const *d,
+                                  const uint32_t *const *a, const uint32_t *const *b,
+                                  const uint32_t *const *c);
 
 // Compute empirical bit-exact FP16/BF16 A*B+C for the selected gfx layout
 // and wave size. Requires validated instruction flags; D may alias inputs.
@@ -342,13 +342,6 @@ template <int Lanes, int Bits, bool Unsigned>
 void integer_dot_avx512vnni(uint64_t exec_mask, uint32_t instruction_flags, uint32_t *d,
                             const uint32_t *a, const uint32_t *b, const uint32_t *c);
 
-// Compute a gfx11 integer tile with independent sixteen-lane factor groups.
-// Requires validated modifiers. D may overlap any input.
-template <int Bits, int Lanes>
-void integer_wmma_replicated_avx512vnni(uint32_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        const uint32_t *const *c);
-
 // Exact integer WMMA in gfx12 Wave32 layout, with staged CLAMP. D may alias inputs.
 // Requires the named CPU features and validated instruction controls.
 template <int Bits, int K>
@@ -356,12 +349,13 @@ void integer_wmma_avx512vnni(uint32_t instruction_flags, uint32_t *const *d,
                              const uint32_t *const *a, const uint32_t *const *b,
                              const uint32_t *const *c);
 
-// Exact integer WMMA in gfx11 replicated layout, with staged CLAMP. D may alias inputs.
+// Exact integer WMMA in gfx11 layout, with staged CLAMP. Each sixteen-lane
+// group supplies its own factors, and D may overlap any input.
 // Requires Zen4/VNNI support and validated instruction controls.
 template <int Bits, int Lanes>
-void integer_wmma_replicated_avx512vnni(uint32_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        const uint32_t *const *c);
+void integer_wmma_gfx11_avx512vnni(uint32_t instruction_flags, uint32_t *const *d,
+                                   const uint32_t *const *a, const uint32_t *const *b,
+                                   const uint32_t *const *c);
 
 #endif
 

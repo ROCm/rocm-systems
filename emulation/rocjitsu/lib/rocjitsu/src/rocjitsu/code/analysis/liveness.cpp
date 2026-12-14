@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/code/analysis/liveness.h"
+#include "rj_array/rj_array.h"
 #include "rocjitsu/isa/isa_family.h"
 
 #include "rocjitsu/code/analysis/def_use_chain.h"
@@ -270,7 +271,8 @@ bool accesses_sgprs_indirectly_via_movrel(KernelBlockScope blocks) {
 LivenessAnalysis::LivenessAnalysis(KernelBlockScope blocks, uint8_t wave_size,
                                    std::unique_ptr<ExecMaskAnalysis> exec,
                                    LivenessAnalysisOptions options,
-                                   std::span<const ScopedCfgEdge> extra_edges) {
+                                   std::span<const ScopedCfgEdge> extra_edges, uint64_t cpu_flags)
+    : cpu_flags_(cpu_flags) {
   assert(wave_size == 32 || wave_size == 64);
   assert((!exec || exec->wave_size() == wave_size) &&
          "the EXEC analysis must be computed for the same wave size");
@@ -589,21 +591,17 @@ void LivenessAnalysis::analyze(KernelBlockScope blocks, bool restrict_live_befor
       }
       InstDefUse du(inst, wave_size_, gfx1250_vgpr_msb_.get());
       RegisterSet kills = kill_defs(du, exec_before(inst), may_skip(inst));
-      RegisterSet upward_uses = du.uses.ordinary_only();
+      state.gen.add_difference<RegisterSet::Portion::Ordinary>(du.uses, state.kill);
       const std::unordered_map<const Instruction *, RegisterSet>::const_iterator before =
           additional_uses_before_.find(&inst);
       if (before != additional_uses_before_.end()) {
-        upward_uses |= before->second;
+        state.gen.add_difference(before->second, state.kill);
       }
-      upward_uses -= state.kill;
-      state.gen |= upward_uses;
       state.kill |= kills;
       const std::unordered_map<const Instruction *, RegisterSet>::const_iterator after =
           additional_uses_after_.find(&inst);
       if (after != additional_uses_after_.end()) {
-        RegisterSet after_uses = after->second;
-        after_uses -= state.kill;
-        state.gen |= after_uses;
+        state.gen.add_difference(after->second, state.kill);
       }
     }
   }
@@ -625,6 +623,23 @@ void LivenessAnalysis::analyze(KernelBlockScope blocks, bool restrict_live_befor
     enqueue(idx);
   }
 
+  // liveness_ no longer grows: cache source pointers once, not on each worklist visit.
+  auto *const states = liveness_.data();
+  size_t edge_count = 0;
+  for (const auto &edges : successors) {
+    edge_count += edges.size();
+  }
+  std::vector<const uint64_t *> successor_words;
+  successor_words.reserve(edge_count);
+  std::vector<size_t> successor_offsets(blocks.size());
+  for (size_t i = 0; i < blocks.size(); ++i) {
+    successor_offsets[i] = successor_words.size();
+    for (size_t succ : successors[i]) {
+      successor_words.push_back(states[succ].live_in.bit_words().data());
+    }
+  }
+  const uint64_t cpu_flags = cpu_flags_;
+
   while (!worklist.empty()) {
     const size_t idx = worklist.front();
     worklist.pop_front();
@@ -635,25 +650,16 @@ void LivenessAnalysis::analyze(KernelBlockScope blocks, bool restrict_live_befor
       continue;
     }
 
-    RegisterSet live_out;
-    for (size_t succ_idx : successors[idx]) {
-      live_out |= liveness_[succ_idx].live_in;
-    }
-
-    RegisterSet live_in = live_out;
-    live_in -= liveness_[idx].kill;
-    live_in |= liveness_[idx].gen;
-
-    auto &state = liveness_[idx];
-    const bool live_in_changed = state.live_in != live_in;
-    if (state.live_out != live_out || live_in_changed) {
-      state.live_out = live_out;
-      state.live_in = live_in;
-
-      if (live_in_changed) {
-        for (size_t pred_idx : predecessors[idx]) {
-          enqueue(pred_idx);
-        }
+    auto &state = states[idx];
+    const int successor_count = static_cast<int>(successors[idx].size());
+    const uint64_t *const *sources =
+        successor_count == 0 ? nullptr : successor_words.data() + successor_offsets[idx];
+    if (rj_array_update_liveness_u64(
+            cpu_flags, state.live_in.bit_words().data(), state.live_out.bit_words().data(),
+            state.kill.bit_words().data(), state.gen.bit_words().data(), sources, successor_count,
+            static_cast<int>(state.live_in.bit_words().size()))) {
+      for (size_t pred_idx : predecessors[idx]) {
+        enqueue(pred_idx);
       }
     }
   }
@@ -683,8 +689,7 @@ void LivenessAnalysis::analyze(KernelBlockScope blocks, bool restrict_live_befor
       if (after != additional_uses_after_.end()) {
         live |= after->second;
       }
-      live -= kills;
-      live |= du.uses.ordinary_only();
+      live.apply_ordinary_transfer(kills, du.uses);
       const std::unordered_map<const Instruction *, RegisterSet>::const_iterator before =
           additional_uses_before_.find(inst);
       if (before != additional_uses_before_.end()) {
@@ -774,7 +779,8 @@ LivenessAnalysis::find_globally_unused_sgpr_pair(const Instruction *inst) const 
   if (!global_sgpr_usage_is_complete_ || !inst || !scoped_blocks_.contains(inst->parent())) {
     return std::optional<uint16_t>{};
   }
-  return rocjitsu::find_free_sgpr_pair(globally_used_registers_, REGISTER_SET_ALLOCATABLE_SGPRS);
+  return rocjitsu::find_free_sgpr_pair(globally_used_registers_, REGISTER_SET_ALLOCATABLE_SGPRS, 0,
+                                       cpu_flags_);
 }
 
 FailureOr<std::optional<uint16_t>>
@@ -796,7 +802,7 @@ LivenessAnalysis::find_globally_unused_vgpr_run(const Instruction *inst, uint16_
   const auto limit = static_cast<uint32_t>(std::min<size_t>(available_count, max_free_vgpr_));
   return rocjitsu::find_free_run(globally_used_registers_, RegClass::VGPR,
                                  static_cast<uint8_t>(count), first_candidate, base_alignment,
-                                 limit);
+                                 limit, cpu_flags_);
 }
 
 FailureOr<std::optional<uint16_t>> LivenessAnalysis::find_free_run(const Instruction *inst,
@@ -814,7 +820,7 @@ FailureOr<std::optional<uint16_t>> LivenessAnalysis::find_free_run(const Instruc
   const auto first_candidate =
       static_cast<uint16_t>(std::max<size_t>(search_start, min_free_vgpr_));
   return rocjitsu::find_free_run(live_it->second, RegClass::VGPR, static_cast<uint8_t>(count),
-                                 first_candidate, base_alignment, max_free_vgpr_);
+                                 first_candidate, base_alignment, max_free_vgpr_, cpu_flags_);
 }
 
 FailureOr<std::optional<uint16_t>>
@@ -828,7 +834,7 @@ LivenessAnalysis::find_free_sgpr_pair(const Instruction *inst, uint16_t search_s
   }
 
   return rocjitsu::find_free_sgpr_pair(live_it->second, REGISTER_SET_ALLOCATABLE_SGPRS,
-                                       search_start);
+                                       search_start, cpu_flags_);
 }
 
 FailureOr<std::optional<uint16_t>> LivenessAnalysis::find_free_sgpr(const Instruction *inst,
@@ -844,7 +850,8 @@ FailureOr<std::optional<uint16_t>> LivenessAnalysis::find_free_sgpr(const Instru
   // Only normal SGPRs that are valid across supported families are candidates
   // for temporary allocation, which is what REGISTER_SET_ALLOCATABLE_SGPRS
   // bounds here and in find_free_sgpr_pair().
-  return rocjitsu::find_free_sgpr(live_it->second, REGISTER_SET_ALLOCATABLE_SGPRS, search_start);
+  return rocjitsu::find_free_sgpr(live_it->second, REGISTER_SET_ALLOCATABLE_SGPRS, search_start,
+                                  cpu_flags_);
 }
 
 } // namespace rocjitsu

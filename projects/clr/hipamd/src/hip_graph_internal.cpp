@@ -28,6 +28,8 @@ const char* GetGraphNodeTypeString(uint32_t op) {
     CASE_STRING(hipGraphNodeTypeMemFree, MemFreeNode)
     CASE_STRING(hipGraphNodeTypeMemcpyFromSymbol, MemcpyFromSymbolNode)
     CASE_STRING(hipGraphNodeTypeMemcpyToSymbol, MemcpyToSymbolNode)
+    CASE_STRING(hipGraphNodeTypeMemcpyBatch, MemcpyBatchNode)
+    CASE_STRING(hipGraphNodeTypeExtMemcpyBatch, ExtMemcpyBatchNode)
     default:
       case_string = "Unknown node type";
   };
@@ -413,6 +415,17 @@ static bool IsUncapturedSdmaMemcpy(const std::vector<bool>& capture_status,
   return (memcpy_node == nullptr) || !memcpy_node->WillBypassSdmaEngine();
 }
 
+// True for a format-3 ext kernel dispatch, the only packet with a dep_signal of its own.
+static bool IsExtDispatchFormat3(const uint8_t* pkt) {
+  uint16_t hdr;
+  memcpy(&hdr, pkt, sizeof(hdr));
+  constexpr uint16_t kPktTypeMask = 0xFF;
+  constexpr uint16_t kVendorSpecificType = 0;
+  constexpr uint8_t kExtKernelDispatchFormat = 3;
+  return ((hdr & kPktTypeMask) == kVendorSpecificType) && (hdr != 0) &&
+         (pkt[2] == kExtKernelDispatchFormat);
+}
+
 // ================================================================================================
 void GraphExecSegmented::BuildSyncPlan() {
   // Clean up any prior barrier packets
@@ -451,8 +464,21 @@ void GraphExecSegmented::BuildSyncPlan() {
   //    root off this segment's stream. This segment's leading batch completes it to
   //    release those roots. The child's BuildSyncPlan has already run.
   //    A child's own entry waits take no slot: they name the parent's entry signal.
+  //  - A leaf on the stream of its join takes no slot either: the in-order queue orders it before
+  //    the join, which skips it (the root accumulate on stream slot 0, or the parent segment's
+  //    trailing batch on the child-node stream).
+  auto leaf_on_join_stream = [this](const Segment& segment) {
+    if (!segment.segment_ids_edges.empty()) {
+      return false;
+    }
+    if (inherited_exec_stream_id_ < 0) {
+      return segment.stream_id == 0;
+    }
+    return segment.dev_id == inherited_exec_dev_id_ &&
+           segment.stream_id == inherited_exec_stream_id_;
+  };
   for (size_t i = 0; i < segments_.size(); ++i) {
-    if (segments_[i].needs_completion_signal) {
+    if (segments_[i].needs_completion_signal && !leaf_on_join_stream(segments_[i])) {
       sync_plan_.seg_to_hw_event[i] = sync_plan_.num_hw_events++;
     }
     if (segments_[i].child_graph_ptr != nullptr) {
@@ -484,18 +510,7 @@ void GraphExecSegmented::BuildSyncPlan() {
   // An ext kernel dispatch can carry one dependency in its own dep_signal, so a segment whose
   // first packet is one needs no separate wait packet for a single dependency.
   auto starts_with_ext_dispatch = [](const PacketBatch& batch) {
-    if (batch.dispatchPackets.empty()) {
-      return false;
-    }
-    const uint8_t* pkt = batch.dispatchPackets[0];
-    uint16_t first_hdr;
-    memcpy(&first_hdr, pkt, sizeof(first_hdr));
-    constexpr uint16_t kPktTypeMask = 0xFF;
-    constexpr uint16_t kVendorSpecificType = 0;
-    constexpr uint8_t kExtKernelDispatchFormat = 3;
-    uint8_t amd_format = pkt[2];
-    return ((first_hdr & kPktTypeMask) == kVendorSpecificType) && (first_hdr != 0) &&
-           (amd_format == kExtKernelDispatchFormat);
+    return !batch.dispatchPackets.empty() && IsExtDispatchFormat3(batch.dispatchPackets[0]);
   };
 
   // follows_level_peer[seg.id]: the segment is queued behind a segment of the same level on its
@@ -1259,8 +1274,12 @@ void Graph::clone(Graph* newGraph, bool cloneNodes) const {
   newGraph->originalTopologyVersion_ = topologyVersion_;
   newGraph->originalGraphId_ = id_;
   newGraph->nextNodeID_ = nextNodeID_;
+  // Child graph nodes copied into an exec need an exec of their own; elsewhere a plain graph.
+  const bool forExec = newGraph->IsExec();
   for (hip::GraphNode* entry : vertices_) {
-    GraphNode* node = entry->clone();
+    GraphNode* node = (forExec && entry->GetType() == hipGraphNodeTypeGraph)
+        ? static_cast<const ChildGraphNode*>(entry)->CloneForExec()
+        : entry->clone();
     node->originalNode_ = entry;
     node->SetParentGraph(newGraph);
     newGraph->vertices_.push_back(node);
@@ -1457,7 +1476,10 @@ void GraphExecBase::FindStreamsReqPerDev() {
   // Recursively process child graphs to determine their stream requirements
   for (auto node : vertices_) {
     if (node->GetType() == hipGraphNodeTypeGraph) {
-      auto childNode = reinterpret_cast<ChildGraphNode*>(node);
+      GraphExecSegmented* childNode = reinterpret_cast<ChildGraphNode*>(node)->GetChildExec();
+      if (childNode == nullptr) {
+        continue;
+      }
 
       // Recursively find stream requirements for child graph
       childNode->FindStreamsReqPerDev();
@@ -2270,6 +2292,19 @@ void GraphExecSegmented::PacketBatch::setEnabled(GraphNode* node, bool enabled) 
 // but are not tracked in nodeRanges.  A linear scan with a per-index enabled
 // bitmap preserves them while filtering out disabled node packets.
 // ================================================================================================
+// True when |fullHeader| is a format-4 ext dispatch, which carries a launch descriptor.
+static bool HasLaunchDescriptor(uint32_t fullHeader) {
+  constexpr uint32_t kPktTypeMask = 0xFF;
+  constexpr uint32_t kVendorSpecificType = 0;
+  constexpr uint32_t kExtDispatchWithLaunchDescriptor = 4;
+  return ((fullHeader & kPktTypeMask) == kVendorSpecificType) &&
+         (((fullHeader >> 16) & 0xFF) == kExtDispatchWithLaunchDescriptor);
+}
+
+static bool HasLaunchDescriptors(const std::vector<uint32_t>& fullHeaders) {
+  return std::any_of(fullHeaders.begin(), fullHeaders.end(), HasLaunchDescriptor);
+}
+
 void GraphExecSegmented::PacketBatch::rebuildFilteredLists(
     std::vector<amd::Device::HwEventPatch>& patch_list) {
   if (filteredCacheValid) {
@@ -2376,6 +2411,7 @@ void GraphExecSegmented::PacketBatch::rebuildFilteredLists(
     }
   }
 
+  filteredHasLaunchDescriptors = HasLaunchDescriptors(filteredValidPacketFullHeaders);
   filteredCacheValid = true;
 }
 
@@ -2746,6 +2782,19 @@ hipError_t GraphExecSegmented::UpdateAQLPacket(hip::GraphNode* node) {
   const std::vector<uint8_t*>& newPackets = node->GetAqlPackets();
   const std::vector<uint8_t*>& newMetadataPackets = node->GetMetadataPackets();
   const std::string* newKernelName = node->GetKernelName();
+
+  // BuildSyncPlan embeds a single dependency only in the first packet of a batch, and only
+  // when it is a format-3 ext dispatch. Format 4 keeps its launch descriptor in those dwords,
+  // so when an update changes that packet's format, rebuild the plan to wait with a barrier.
+  if (range.startIndex == 0 && (newPackets.empty() || !IsExtDispatchFormat3(newPackets[0]))) {
+    for (const auto& owned : packetBatch.ownedPatches) {
+      const auto& patch = sync_plan_.patch_list[owned.patch];
+      if (patch.dep_slot == amd::Device::HwEventPatch::kExtDispatchDepSignal &&
+          patch.packet == packetBatch.dispatchPackets[0]) {
+        return rebuildPackets();
+      }
+    }
+  }
   // Number of packets per node can change
   const size_t oldPacketCount = range.packetCount;
   const size_t newPacketCount = newPackets.size();
@@ -2942,6 +2991,7 @@ void GraphExecSegmented::PacketBatch::rewriteFlatSlot(size_t idx) {
   writePacketToFlatSlot(dispatchPackets[idx], metadata_raw,
                         flatPacketData.data() + idx * kAqlPktSize, &validPacketFullHeaders[idx],
                         flatMetadataData.data() + idx * kMetadataPktSize);
+  flatHasLaunchDescriptors |= HasLaunchDescriptor(validPacketFullHeaders[idx]);
   if (idx == 0) {
     clearFirstBarrierBit(validPacketFullHeaders);
   }
@@ -2960,6 +3010,7 @@ void GraphExecSegmented::PacketBatch::rewriteFilteredSlot(size_t idx) {
                         filteredFlatPacketData.data() + filteredIdx * kAqlPktSize,
                         &filteredValidPacketFullHeaders[filteredIdx],
                         filteredFlatMetadataData.data() + filteredIdx * kMetadataPktSize);
+  filteredHasLaunchDescriptors |= HasLaunchDescriptor(filteredValidPacketFullHeaders[filteredIdx]);
   enabledPackets[filteredIdx] = dispatchPackets[idx];
   enabledKernelNames[filteredIdx] = dispatchKernelNames[idx];
   // An enabled first packet stays at filtered slot 0: the dependency barrier is only spliced
@@ -2998,6 +3049,7 @@ void GraphExecSegmented::PacketBatch::rebuildFlatBuffer() {
     appendPacketToFlatBuffer(dispatchPackets[i], metadata_raw, flatPacketData,
                              validPacketFullHeaders, flatMetadataData);
   }
+  flatHasLaunchDescriptors = HasLaunchDescriptors(validPacketFullHeaders);
   clearFirstBarrierBit(validPacketFullHeaders);
 }
 
@@ -3216,7 +3268,7 @@ amd::Command* GraphExecSegmented::EnqueueSegmentedGraph(hip::Stream* launch_stre
       if (seg_id < 0 || seg_id >= static_cast<int>(segments_.size())) continue;
       hip::Stream* seg_stream = resolveSegmentStream(segments_[seg_id]);
       if (seg_stream == launch_stream) continue;
-      int hw_slot = sync_plan_.seg_to_hw_event[seg_id];  // PASS 1 guarantees >= 0; guard defensively.
+      int hw_slot = sync_plan_.seg_to_hw_event[seg_id];
       if (hw_slot < 0 || hw_slot >= static_cast<int>(segment_hw_events.size())) continue;
       graph_accumulate->addDepHwEvent(segment_hw_events[hw_slot]);
     }
@@ -3268,13 +3320,15 @@ hipError_t GraphExecSegmented::EnqueueSegment(const Segment& segment, hip::Strea
       return hipSuccess;
     }
 
-    const amd::AlignedVector64<uint8_t>* flatData;
+    amd::AlignedVector64<uint8_t>* flatData;
     const std::vector<uint32_t>* flatHdrs;
     const std::vector<uint8_t>* metaData = nullptr;
+    bool hasLaunchDescriptors = false;
 
     if (packetBatch.disabledNodeCount == 0) {
       flatData = &packetBatch.flatPacketData;
       flatHdrs = &packetBatch.validPacketFullHeaders;
+      hasLaunchDescriptors = packetBatch.flatHasLaunchDescriptors;
       if (!packetBatch.flatMetadataData.empty()) {
         metaData = &packetBatch.flatMetadataData;
       }
@@ -3284,6 +3338,7 @@ hipError_t GraphExecSegmented::EnqueueSegment(const Segment& segment, hip::Strea
       packetBatch.rebuildFilteredLists(sync_plan_.patch_list);
       flatData = &packetBatch.filteredFlatPacketData;
       flatHdrs = &packetBatch.filteredValidPacketFullHeaders;
+      hasLaunchDescriptors = packetBatch.filteredHasLaunchDescriptors;
       if (!packetBatch.filteredFlatMetadataData.empty()) {
         metaData = &packetBatch.filteredFlatMetadataData;
       }
@@ -3291,7 +3346,8 @@ hipError_t GraphExecSegmented::EnqueueSegment(const Segment& segment, hip::Strea
 
     if (!flatData->empty()) {
       bool batchStatus = stream->vdev()->dispatchAqlPacketBatchFlat(
-          *flatData, *flatHdrs, accumulate, attach_signal, true, false, metaData);
+          *flatData, *flatHdrs, accumulate, attach_signal, true, false, metaData,
+          hasLaunchDescriptors);
       if (!batchStatus) {
         return hipErrorUnknown;
       }
@@ -3469,6 +3525,86 @@ void GraphExecBase::UpdateStreams(hip::Stream* launch_stream) {
   }
 }
 // ================================================================================================
+hipError_t ChildGraphNode::EnqueueCommands(hip::Stream* stream) {
+  // Only nodes of an executable graph run, and those always hold a child exec.
+  GraphExecSegmented* exec = childExec_;
+  if (exec == nullptr) {
+    return hipErrorInvalidValue;
+  }
+  // Note: For segmented graphs, EnqueueSegment now calls EnqueueSegmentedGraph recursively
+  // This method is kept as a fallback for non-segmented execution or legacy paths
+  if (graphCaptureStatus_ || exec->HasSegments()) {
+    // Use hierarchical segment-based enqueue via EnqueueSegmentedGraph
+    // Use this child graph's own parallel_streams_, so pass empty vector
+    hipError_t status = hipSuccess;
+    amd::Command* last_cmd = exec->EnqueueSegmentedGraph(stream, {}, &status);
+
+    if (last_cmd != nullptr) {
+      // This is a fallback path - we don't need to track the command
+      last_cmd->release();
+    }
+
+    if (status != hipSuccess) {
+      ClPrint(amd::LOG_ERROR, amd::LOG_CODE,
+              "[hipGraph] ChildGraphNode::EnqueueCommands failed with status=%d", status);
+    }
+    return status;
+  }
+  // Classic path: no segments, no AQL capture — walk the child's topological order directly.
+  // Populate it on first launch if not yet done.
+  if (exec->GetTopoOrder().empty() && !exec->TopologicalOrder()) {
+    return hipErrorInvalidValue;
+  }
+  for (auto* node : exec->GetTopoOrder()) {
+    node->SetStream(stream);
+    hipError_t status = node->CreateCommand(node->GetQueue());
+    if (status != hipSuccess) {
+      return status;
+    }
+    status = node->EnqueueCommands(stream);
+    if (status != hipSuccess) {
+      return status;
+    }
+  }
+  return hipSuccess;
+}
+
+// ================================================================================================
+hipError_t ChildGraphNode::SetParamsInternal(const Graph* childGraph, bool allowKernargReuse) {
+  // A node of a graph that is still being built has no child exec, hence no packets to
+  // update: only the node params are copied, and instantiate captures them later.
+  GraphExecSegmented* exec = childExec_;
+  const std::vector<Node>& newNodes = childGraph->GetNodes();
+  const std::vector<Node>& oldNodes = childGraph_->GetNodes();
+  if (exec != nullptr) {
+    exec->BeginAQLPacketUpdates(allowKernargReuse);
+  }
+  MAKE_SCOPE_GUARD(endAQLPacketUpdates, [&]() {
+    if (exec != nullptr) {
+      exec->EndAQLPacketUpdates();
+    }
+  });
+  for (std::vector<Node>::size_type i = 0; i != newNodes.size(); i++) {
+    if (!oldNodes[i]->NeedsRecapture() && oldNodes[i]->HasSameParams(newNodes[i])) {
+      continue;
+    }
+    hipError_t status = oldNodes[i]->SetParams(newNodes[i]);
+    if (status != hipSuccess) {
+      return status;
+    }
+    if (exec == nullptr) {
+      continue;
+    }
+    status = exec->UpdateAQLPacket(oldNodes[i]);
+    oldNodes[i]->SetNeedsRecapture(status != hipSuccess);
+    if (status != hipSuccess) {
+      return status;
+    }
+  }
+  return hipSuccess;
+}
+
+// ================================================================================================
 GraphExecBase::ResolvedExecNode GraphExecBase::ResolveClonedNode(Node node) {
   if (node == nullptr) {
     return {};
@@ -3480,7 +3616,8 @@ GraphExecBase::ResolvedExecNode GraphExecBase::ResolveClonedNode(Node node) {
   }
   // Depth >= 1: the node may live inside a child graph. Its parent graph is then the
   // caller-visible ChildGraphNode; resolve that one level up, then translate within it.
-  auto* parentChildNode = dynamic_cast<ChildGraphNode*>(node->GetParentGraph());
+  auto* parentGraph = node->GetParentGraph();
+  auto* parentChildNode = (parentGraph != nullptr) ? parentGraph->GetOwningNode() : nullptr;
   if (parentChildNode == nullptr) {
     return {};  // not a member of any child graph -> not part of this exec
   }
@@ -3488,12 +3625,16 @@ GraphExecBase::ResolvedExecNode GraphExecBase::ResolveClonedNode(Node node) {
   if (!resolvedParent) {
     return {};
   }
-  auto* execChildNode = static_cast<ChildGraphNode*>(resolvedParent.node);
-  Node cloned = execChildNode->GetClonedNode(node);
+  GraphExecSegmented* childExec =
+      static_cast<ChildGraphNode*>(resolvedParent.node)->GetChildExec();
+  if (childExec == nullptr) {
+    return {};
+  }
+  Node cloned = childExec->GetClonedNode(node);
   if (cloned == nullptr) {
     return {};
   }
-  return {cloned, execChildNode};
+  return {cloned, childExec};
 }
 // ================================================================================================
 hipError_t Graph::RunOneNode(Node node) {
@@ -3518,12 +3659,22 @@ hipError_t Graph::RunOneNode(Node node) {
       // assumption does not hold.  Always treat them as cross-stream deps.
       if (depNode->stream_id_ != node->stream_id_ ||
           depNode->GetType() == hipGraphNodeTypeGraph) {
-        // If there is no wait node on the stream, then assign one
-        if ((wait_order_[depNode->stream_id_] == nullptr) ||
-            // If another node executed on the same stream, then use the latest launch only,
-            // since the same stream has in-order run
-            (wait_order_[depNode->stream_id_]->launch_id_ < depNode->launch_id_)) {
-          wait_order_[depNode->stream_id_] = depNode;
+        // Wait only on the latest launch per stream, since the stream runs in order. Each edge
+        // holds a reference on its dependency's commands, so release the one of the dependency
+        // dropped here (the queue keeps its own). E.g. C depends on A and B, both on stream 0
+        // with B launched later: C waits on B and releases A's reference for the A->C edge.
+        Node& kept = wait_order_[depNode->stream_id_];
+        if (kept == nullptr) {
+          kept = depNode;
+        } else {
+          Node dropped = depNode;
+          if (kept->launch_id_ < depNode->launch_id_) {
+            dropped = kept;
+            kept = depNode;
+          }
+          for (auto command : dropped->GetCommands()) {
+            command->release();
+          }
         }
       } else {
         // Release nodes that were enqueued on the same stream, since they are not included in the
@@ -3617,7 +3768,15 @@ hipError_t Graph::RunOneNode(Node node) {
   }
   if (node->GetEdges().size() == 0) {
     // Add a leaf node into the list for a wait.
-    // Always use the last node, since it's the latest for the particular queue
+    // Always use the last node, since it's the latest for the particular queue.
+    // RunNodes() releases only the last leaf per stream, so release the extra reference of
+    // the leaf replaced here. leafs_ holds only leaves of this launch: RunNodes() clears it
+    // before running the nodes and empties each slot once it releases that leaf.
+    if (leafs_[node->stream_id_] != nullptr) {
+      for (auto command : leafs_[node->stream_id_]->GetCommands()) {
+        command->release();
+      }
+    }
     leafs_[node->stream_id_] = node;
     // An extra retain is needed for the leaves in order to be able to later enqueue a marker
     // on the app stream that has these commands in the waitlist.
@@ -3696,6 +3855,8 @@ hipError_t Graph::RunNodes(int32_t base_stream, const std::vector<hip::Stream*>*
           command->release();
         }
       }
+      // Released here or after the end marker below; empty the slot so it is not released twice.
+      leafs_[i] = nullptr;
     }
   }
   // Wait for leafs in the graph's app stream

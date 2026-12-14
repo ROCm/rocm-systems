@@ -13,6 +13,16 @@ use std::ffi::c_void;
 /// Linux I/O error fallback when native progress is unknown.
 const EIO: i32 = 5;
 
+/// Keep the native operation status while distinguishing an invalid file
+/// descriptor from other I/O failures in the public HSA status.
+fn ais_status(status: i32) -> Status {
+    match status {
+        0 => SUCCESS,
+        code if code == -libc::EBADF => INVALID_ARGUMENT,
+        _ => ERROR,
+    }
+}
+
 /// Writes an AIS transfer result into the caller’s output record.
 unsafe fn publish_ais_result(
     result: linux_interop::AisFileResult,
@@ -29,7 +39,7 @@ unsafe fn publish_ais_result(
             operation_status.write(result.status);
         }
     }
-    if result.status == 0 { SUCCESS } else { ERROR }
+    ais_status(result.status)
 }
 
 /// Transfers data between an HSA allocation and an AIS file handle.
@@ -83,7 +93,7 @@ pub(crate) unsafe fn ais_file_io(
     let Some(runtime) = guard.as_ref() else {
         return NOT_INITIALIZED;
     };
-    if device_pointer.is_null() || descriptor < 0 {
+    if device_pointer.is_null() || descriptor < 0 || size == 0 {
         return INVALID_ARGUMENT;
     }
     let transfer_size = match usize::try_from(size.min(linux_interop::AIS_MAX_TRANSFER_BYTES)) {
@@ -91,14 +101,14 @@ pub(crate) unsafe fn ais_file_io(
         Err(_) => return ERROR,
     };
     let Some(description) = pointer_description(runtime, device_pointer as usize) else {
-        return ERROR;
+        return INVALID_ALLOCATION;
     };
     if runtime.agents.is_cpu_agent(description.owner) {
         return ERROR;
     }
     let address = device_pointer as usize;
     let Some(offset) = description.offset_range(address, transfer_size) else {
-        return ERROR;
+        return INVALID_ALLOCATION;
     };
     // A CPU-visible VRAM mapping is not ordinary host memory: direct file I/O
     // may be unable to pin its pages, especially for a write into the mapping.
@@ -149,7 +159,7 @@ pub(crate) unsafe fn ais_file_io(
                     // SAFETY: The non-null optional output is caller-owned.
                     unsafe { operation_status.write(-errno) };
                 }
-                return ERROR;
+                return ais_status(-errno);
             }
         }
     }

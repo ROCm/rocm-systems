@@ -7,6 +7,7 @@
 #include "common/sdwa_output.h"
 #include "common/validation.h"
 #include "rj_arith/detail/rj_arith_common.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -34,12 +35,12 @@ void finalize_sdwa_half_wave(uint64_t flags, uint64_t exec_mask, int lanes, uint
     return;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     return finalize_sdwa_half_x86_64_v4(flags, exec_mask, lanes, mode, data);
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     return finalize_sdwa_half_x86_64_v3(flags, exec_mask, lanes, mode, data);
   }
 #endif
@@ -61,12 +62,12 @@ void scale_sdwa_wave(uint64_t flags, uint64_t exec_mask, int lanes, uint32_t mod
     return;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     return scale_sdwa_x86_64_v4(flags, exec_mask, lanes, mode, data, output);
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     return scale_sdwa_x86_64_v3(flags, exec_mask, lanes, mode, data, output);
   }
 #endif

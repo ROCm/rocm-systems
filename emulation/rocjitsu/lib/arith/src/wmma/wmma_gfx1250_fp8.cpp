@@ -6,54 +6,53 @@
 #include "common/internal.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
+#include "rj_cpu/rj_cpu.h"
 #include "wmma/flags.h"
 #include "wmma/gfx1250_backends.h"
 #include "wmma/gfx1250_fp8.h"
 #include "wmma/gfx1250_half.h"
 namespace {
-// Evaluate the legacy approximate model, rejecting strict exact modes before operand access.
+// Evaluate the legacy approximate model, rejecting bit_exact_strict and
+// bit_exact_strict_with_fp_status before operand access.
 template <int K, bool Bf8A, bool Bf8B, bool Packed>
 int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
              const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
+
   [[maybe_unused]] const uint64_t implementation_flags = flags;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+
   if (int error = validate(
           flags,
           controls & ~uint64_t(kWmmaInstructionFlags | (Packed ? RJ_ARITH_WMMA_INLINE_C : 0)),
           kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   uint32_t inline_word = 0;
   const uint32_t *inline_c[] = {&inline_word};
   if constexpr (Packed) {
-    if (compatibility) {
-      // Preserve the legacy packed-C signs and full-width inline constant.
-      controls &= ~(RJ_ARITH_WMMA_ABS_C | RJ_ARITH_WMMA_NEG_C);
-    } else if (controls & RJ_ARITH_WMMA_INLINE_C) {
+    if (controls & RJ_ARITH_WMMA_INLINE_C) {
       inline_word = as_bits(f16_to_float(uint16_t(c[0][0])));
       c = inline_c;
     }
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4_BF16)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_ZEN4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4)) {
     wmma_gfx1250_fp8_x86_64_v4_bf16<K, Bf8A, Bf8B, Packed>(implementation_flags, controls, d, a, b,
                                                            c);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     wmma_gfx1250_fp8_x86_64_v4<K, Bf8A, Bf8B, Packed>(flags, controls, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     wmma_gfx1250_fp8_x86_64_v3<K, Bf8A, Bf8B, Packed>(flags, controls, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }

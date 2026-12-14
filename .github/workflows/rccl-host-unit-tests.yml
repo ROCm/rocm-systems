@@ -14,6 +14,14 @@ name: RCCL host unit tests
 # gate stabilizes
 
 on:
+  # Pushes to develop seed the ccache that PR runs restore (caches are only
+  # readable from the same branch or the base branch).
+  push:
+    branches:
+      - develop
+    paths:
+      - 'projects/rccl/**'
+      - '.github/workflows/rccl-host-unit-tests.yml'
   pull_request:
     branches:
       - develop
@@ -61,12 +69,32 @@ jobs:
       # Pin a valid arch so RCCL's configure never probes for a GPU (none on CI).
       # hipify compiles no device code, so any gfx9xx works identically.
       GPU_TARGETS: gfx942
+      # ccache is installed by `run_host_tests.sh deps` and picked up by the
+      # host-test CMake (HOST_TEST_CCACHE). CCACHE_DIR/CCACHE_BASEDIR are set in
+      # the "Configure ccache paths" step: github.workspace is the *host* path,
+      # which differs from the in-container path (/__w/...).
+      CCACHE_COMPILERCHECK: '/opt/rocm/bin/hipcc --version'
+      CCACHE_COMPRESS: '1'
+      CCACHE_MAXSIZE: 2G
     steps:
       - name: Checkout rccl
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # rocm-systems is a large monorepo; only fetch what the host tests need.
           sparse-checkout: projects/rccl
+
+      - name: Configure ccache paths
+        run: |
+          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          echo "CCACHE_DIR=$GITHUB_WORKSPACE/.ccache" >> "$GITHUB_ENV"
+
+      - name: Restore ccache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-rccl-host-tests-${{ github.sha }}
+          restore-keys: |
+            ccache-rccl-host-tests-
 
       - name: Install build deps
         # The ROCm dev image ships hipcc/hipify but not cmake or a host toolchain.
@@ -93,7 +121,11 @@ jobs:
         run: bash projects/rccl/test/host/run_host_tests.sh configure
 
       - name: Build host tests
-        run: bash projects/rccl/test/host/run_host_tests.sh build
+        run: |
+          ccache --version | head -1
+          ccache --zero-stats
+          bash projects/rccl/test/host/run_host_tests.sh build
+          ccache --show-stats
 
       - name: Run host tests
         run: bash projects/rccl/test/host/run_host_tests.sh run

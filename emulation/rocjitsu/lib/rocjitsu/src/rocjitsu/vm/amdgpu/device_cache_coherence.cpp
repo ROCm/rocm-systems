@@ -1030,7 +1030,6 @@ DeviceCacheCoherence::acquire_prepared_cache_maintenance_group(
     simdojo::RetainedMemoryRange fallible_destination;
     uint32_t size;
     L2Cache *l2;
-    uint64_t address;
   };
   std::shared_ptr<std::vector<PreparedCanonicalWriteback>> prepared;
   std::shared_ptr<std::vector<CanonicalLineWitness>> witnesses;
@@ -1343,7 +1342,6 @@ DeviceCacheCoherence::acquire_prepared_cache_maintenance_group(
     const auto add_write = [&writes, &fail](const CommitLine &line,
                                             const PreparedCanonicalWriteback::ResolvedLine &backing,
                                             uint32_t begin, uint32_t size) -> util::Result {
-      const uint64_t address = line.snapshot->address + begin;
       std::byte *destination = nullptr;
       simdojo::RetainedMemoryRange fallible;
       if (!backing.direct_bytes.empty()) {
@@ -1354,8 +1352,8 @@ DeviceCacheCoherence::acquire_prepared_cache_maintenance_group(
           return fail("prepared cache writeback run is unavailable");
         }
       }
-      writes.push_back({line.source + begin, destination, std::move(fallible), size,
-                        line.snapshot->l2, address});
+      writes.push_back(
+          {line.source + begin, destination, std::move(fallible), size, line.snapshot->l2});
       return util::Result::success();
     };
     // The MSC image can be older than the L2 dirty bytes. Apply all whole MSC
@@ -1426,7 +1424,7 @@ DeviceCacheCoherence::acquire_prepared_cache_maintenance_group(
     }
     for (const WriteOp &write : writes) {
       if (write.l2 != nullptr) {
-        write.l2->diagnostics(write.address).backing_writes.fetch_add(1, std::memory_order_relaxed);
+        write.l2->diagnostics().backing_writes.fetch_add(1, std::memory_order_relaxed);
       }
     }
     for (const CommitLine &line : commit_lines) {
@@ -1454,6 +1452,8 @@ DeviceCacheCoherence::acquire_prepared_cache_maintenance_group(
       } else {
         line.tag->dirty = false;
         line.tag->coherence = simdojo::CoherenceState::SHARED;
+        if (line.snapshot->l2 != nullptr)
+          line.snapshot->l2->may_have_shared_lines_.store(true, std::memory_order_relaxed);
       }
     }
     for (const CommitLine &line : clean_lines) {

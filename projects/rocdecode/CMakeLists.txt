@@ -43,7 +43,7 @@ if(NOT WIN32)
 endif()
 
 # rocdecode Version
-set(VERSION "1.13.0")
+set(VERSION "1.14.0")
 
 # Set Project Version and Language
 project(rocdecode VERSION ${VERSION} LANGUAGES CXX)
@@ -245,10 +245,6 @@ if(_deps_met)
 
   if(NOT WIN32)
     set_target_properties(${PROJECT_NAME} PROPERTIES INSTALL_RPATH "$ORIGIN;$ORIGIN/rocm_sysdeps/lib" BUILD_WITH_INSTALL_RPATH TRUE)
-  endif()
-  # Enable runtime-loaded VA isolation.
-  target_compile_definitions(${PROJECT_NAME} PRIVATE ROCDECODE_USE_DLOPEN_VA)
-  if(NOT WIN32)
     # Link against libdl for dlopen/dlsym/dlclose. On Windows,
     # LoadLibraryExW/GetProcAddress come from kernel32, linked by default.
     target_link_libraries(${PROJECT_NAME} dl)
@@ -329,6 +325,8 @@ if(_deps_met)
   install(PROGRAMS test/run_rocdecode.py DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test)
   install(DIRECTORY test/testScripts DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test)
   install(FILES test/rocDecodeNegativeApiTests/CMakeLists.txt test/rocDecodeNegativeApiTests/README.md test/rocDecodeNegativeApiTests/rocdecode_api_negative_tests.cpp test/rocDecodeNegativeApiTests/rocdecode_api_negative_tests.h test/rocDecodeNegativeApiTests/rocdecodenegativetest.cpp DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test/rocDecodeNegativeApiTests)
+  install(FILES test/rocDecodeDestroyAtExitTest/CMakeLists.txt test/rocDecodeDestroyAtExitTest/rocdecodedestroyatexittest.cpp DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test/rocDecodeDestroyAtExitTest)
+  install(FILES test/rocDecodeDeviceContextTest/CMakeLists.txt test/rocDecodeDeviceContextTest/rocdecodedevicecontexttest.cpp DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test/rocDecodeDeviceContextTest)
   if(WIN32)
     install(FILES test/rocDecodeMissingVaLibTest/CMakeLists.txt test/rocDecodeMissingVaLibTest/rocdecodemissingvalibtest.cpp DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test/rocDecodeMissingVaLibTest)
   endif()

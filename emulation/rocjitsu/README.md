@@ -16,18 +16,21 @@ real hardware. Supports three execution strategies:
 
 | Architecture | GFX Target | ISA Family | Simulation |
 |---|---|---|---|
-| CDNA1&trade; | gfx908 | GFX9 | Experimental |
-| CDNA2&trade; | gfx90a | GFX9 | Experimental |
-| CDNA3&trade; | gfx94x | GFX9 | Beta |
-| CDNA4&trade; | gfx950 | GFX9 | Beta |
-| CDNA5&trade; | gfx1250 | GFX12.5 | Beta |
-| CDNA5&trade; | gfx1251 | GFX12.5 | Experimental |
-| RDNA1&trade; | gfx1010 | GFX10 | Experimental |
-| RDNA2&trade; | gfx1030 | GFX10 | Experimental |
-| RDNA3&trade; | gfx110x | GFX11 | Beta |
-| RDNA3.5&trade; | gfx1151 | GFX11.5 | Experimental |
-| RDNA4&trade; | gfx120x | GFX12 | Beta |
+| CDNA1&trade; | gfx908 | gfx9.08 | Experimental |
+| CDNA2&trade; | gfx90a | gfx9.0a | Experimental |
+| CDNA3&trade; | gfx942 | gfx9.4 | Beta |
+| CDNA4&trade; | gfx950 | gfx9.4 | Beta |
+| CDNA5&trade; | gfx1250 | gfx12.5 | Beta |
+| CDNA5&trade; | gfx1251 | gfx12.5 | Experimental |
+| RDNA1&trade; | gfx1010 | gfx10.1 | Beta |
+| RDNA2&trade; | gfx1030 | gfx10.3 | Beta |
+| RDNA3&trade; | gfx110x | gfx11 | Beta |
+| RDNA3.5&trade; | gfx1151 | gfx11 | Beta |
+| RDNA4&trade; | gfx120x | gfx12 | Beta |
 | RISC-V | RV64I | RV | Experimental |
+
+AMDGPU ISA families follow [LLVM's major subarchitectures](https://llvm.org/docs/AMDGPUUsage.html#amdgpu-major-subarch-table).
+LLVM lists no [generic processor](https://llvm.org/docs/AMDGPUUsage.html#amdgpu-generic-processor-table) for gfx908 or gfx90a.
 
 CDNA4&trade; to CDNA3&trade; dynamic binary translation is experimental.
 
@@ -123,6 +126,13 @@ rocjitsu --config configs/gfx950_mi350x_kmd.json -- ./my_hip_app
 rocjitsu --daemon --config configs/gfx950_mi350x_kmd.json -- ./my_hip_app
 ```
 
+If you encounter numerical discrepancies, try `rocjitsu --bit-exact` (also
+available with `mirage run`). This selects `bit_exact_best_effort`: bit-exact
+arithmetic where supported by rj-arith, with approximate fallback elsewhere.
+The expert JSON setting also offers strict guarantees for instructions handled
+by rj-arith; see [CPU arithmetic policy](docs/configuration.md#cpu-arithmetic-policy)
+for the modes and default. `RJ_LOG=info` reports the effective policy at VM initialization.
+
 See [docs/rocjitsu-cli.md](docs/rocjitsu-cli.md) for all CLI modes.
 
 ## VGPR observation contract
@@ -159,6 +169,7 @@ workers. Scripts, tests, interactive shells, and notebooks use the same library.
 |---|---|
 | [Building](docs/building.md) | Build options, sanitizers, container setup |
 | [Benchmarking](docs/benchmarking.md) | Reproducible performance and memory measurement protocol |
+| [Statistics](docs/statistics.md) | Counters, histograms, configuration, and SQLite/CSV export |
 | [Configuration](docs/configuration.md) | JSON config format and topology |
 | [Two-node RCCL NET smoke](docs/rccl-scaleout.md) | Reproduce an unqualified gfx1250 daemon-mode control |
 | [QEMU VFIO-user compute](docs/qemu-vfio.md) | Run a gfx1250 guest and qualify a GEMM workload |

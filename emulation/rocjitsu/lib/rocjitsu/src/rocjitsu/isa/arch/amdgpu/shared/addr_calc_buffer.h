@@ -17,10 +17,10 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_resolve.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/isa_traits.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/log.h"
 
 #include <algorithm>
@@ -108,6 +108,29 @@ constexpr uint32_t buffer_offset_part(uint32_t voffset, int64_t inst_offset) {
   // Hardware forms this sub-expression in 32-bit offset space before it is
   // widened and added to the descriptor base address.
   return voffset + static_cast<uint32_t>(inst_offset);
+}
+
+/// Compute dense linear buffer addresses and return the mask of whole payloads.
+/// The caller folds the uniform terms into the address and inclusive limit.
+/// Only the immediate passed here wraps with the VGPR offset in 32 bits.
+template <typename Address>
+inline uint64_t dense_buffer_addresses(VectorMemState &d, std::span<const uint32_t> offsets,
+                                       unsigned lanes, uint32_t immediate, uint32_t limit,
+                                       Address address) {
+  assert((lanes == 32 || lanes == 64) && offsets.size() >= lanes);
+  uint64_t whole = 0;
+  // Reduce one 32-lane EXEC word at a time.
+  for (unsigned first = 0; first < lanes; first += 32) {
+    uint32_t mask = 0;
+    for (unsigned lane = 0; lane < 32; ++lane) {
+      const uint32_t offset = buffer_offset_part(offsets[first + lane], immediate);
+      const bool valid = offset <= limit;
+      mask |= uint32_t{valid} << lane;
+      d.per_lane_addr[first + lane] = valid ? address(offset) : 0;
+    }
+    whole |= uint64_t{mask} << first;
+  }
+  return whole;
 }
 
 constexpr uint64_t buffer_total_offset(uint32_t index, uint32_t stride, uint32_t offset_part,
@@ -250,8 +273,13 @@ struct RdnaBufferAddress {
   uint64_t offset;
 };
 
-/// IDXEN supplies the index instead of ADD_TID. Swizzling requires an index source.
+/// IDXEN supplies the index instead of ADD_TID. Swizzling requires an index source
+/// and bit 30 (SWIZZLE_ENABLE) set; bit 31 selects 16-byte vs 4-byte elements.
 /// Physical gfx11/gfx12 keep SOFFSET outside the swizzle, including 16-byte elements.
+/// A swizzled access with IDXEN transfers multi-dword and unaligned payloads
+/// contiguously from the swizzled starting byte address; swizzled ADD_TID without
+/// IDXEN re-swizzles every dword instead, which
+/// rdna_buffer_apply_add_tid_swizzle() below describes.
 constexpr RdnaBufferAddress rdna_buffer_address(uint32_t srd1, uint32_t srd3, uint32_t stride,
                                                 bool idxen, uint32_t index, uint32_t offset,
                                                 uint32_t soffset, uint32_t lane) {
@@ -260,7 +288,7 @@ constexpr RdnaBufferAddress rdna_buffer_address(uint32_t srd1, uint32_t srd3, ui
   if (!idxen) {
     index = add_tid ? lane : 0;
   }
-  const bool swizzled = swizzle != 0 && (idxen || add_tid);
+  const bool swizzled = (swizzle & 1u) != 0 && (idxen || add_tid);
   if (!swizzled) {
     return {index, false, buffer_total_offset(index, stride, offset, soffset)};
   }
@@ -271,17 +299,25 @@ constexpr RdnaBufferAddress rdna_buffer_address(uint32_t srd1, uint32_t srd3, ui
               (index % group) * size + offset % size + soffset};
 }
 
-inline void rdna_buffer_apply_swizzle(VectorMemState &d, uint32_t srd1, uint32_t srd3, bool idxen,
-                                      uint64_t exec, uint64_t base, uint32_t soffset) {
-  const uint32_t swizzle = srd1 >> 30;
-  if (!swizzle || (!idxen && !(srd3 & (1u << 23)))) {
+/// gfx1100 and gfx1201 re-swizzle every dword of a swizzled ADD_TID access that has no IDXEN,
+/// at 4-byte granularity even when the descriptor selects 16-byte elements. Swizzled accesses
+/// with IDXEN stay contiguous from the swizzled first byte.
+inline void rdna_buffer_apply_add_tid_swizzle(VectorMemState &d, uint32_t srd1, uint32_t srd3,
+                                              bool idxen, uint64_t exec) {
+  const bool swizzle_enable = (srd1 & (1u << 30)) != 0;
+  const bool add_tid = (srd3 & (1u << 23)) != 0;
+  if (!swizzle_enable || !add_tid || idxen) {
     return;
   }
   d.scratch_swizzle = true;
   d.scratch_lane_mask = exec;
-  d.scratch_swizzle_unit = swizzle == 3 ? 16 : 4;
-  d.scratch_addr_stride = d.scratch_swizzle_unit * (8u << ((srd3 >> 21) & 3));
-  d.scratch_addr_base_offset = (base + soffset) % d.scratch_swizzle_unit;
+  d.scratch_swizzle_unit = 4;
+  d.scratch_addr_stride = 4 * (8u << ((srd3 >> 21) & 3));
+  // Both GPUs split the payload at dword boundaries of the final lane address, so
+  // the span walker must not shift the split by an unaligned descriptor base or
+  // SOFFSET: lane 0 of a stride-16 ADD_TID buffer_load_b64 at SOFFSET 1 reads bytes
+  // 1,2,3 then 32,33,34,35 then 64, not 1,2,3,4 then 33,34,35,36.
+  d.scratch_addr_base_offset = 0;
 }
 
 /// @brief Apply the GFX10+ buffer bounds policy, hardware-qualified on GFX11/12.
@@ -518,15 +554,40 @@ void mubuf_calculate_addresses(const MubufInst &inst, amdgpu::Wavefront &wf, Vec
   } else if (gfx10) {
     gfx10_buffer_apply_swizzle(d, srd1, srd3, exec, base_addr, soffset_val);
   } else {
-    rdna_buffer_apply_swizzle(d, srd1, srd3, inst.idxen != 0, exec, base_addr, soffset_val);
+    rdna_buffer_apply_add_tid_swizzle(d, srd1, srd3, inst.idxen != 0, exec);
   }
   uint32_t vgpr_base = wf.vgpr_alloc().base + inst.vaddr;
   const auto address_regs =
       read_buffer_address_registers(regs, vgpr_base, inst.idxen, inst.offen, exec);
-  for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-    if (!(exec & (1ULL << lane))) {
-      continue;
+  // GFX9 and GFX11+ COMPLETE share a linear byte limit without an index.
+  // On GFX11+ swizzling requires IDXEN or ADD_TID (word 3 bit 23).
+  // MI100 includes SOFFSET in the address but excludes it from the bound.
+  const bool linear_bound =
+      gfx9 ? !gfx9_srd.add_tid_enable && !gfx9_srd.swizzle_enable
+           : !gfx10 && mode == RdnaBufferOobSelect::Complete && !(srd3 & (1u << 23));
+  uint64_t remaining = exec;
+  if (linear_bound && inst.offen && !inst.idxen && (exec == UINT32_MAX || exec == UINT64_MAX)) {
+    const uint64_t bytes = uint64_t{d.elem_size} * d.num_elems;
+    const uint32_t bias = arch == rocjitsu::IsaFamily::Cdna1 ? 0 : soffset_val;
+    const unsigned lanes = exec == UINT32_MAX ? 32 : 64;
+    if (bytes != 0 && bytes + bias <= num_records) {
+      const uint32_t limit = static_cast<uint32_t>(num_records - bytes - bias);
+      const uint64_t base = base_addr + soffset_val;
+      const uint64_t whole = dense_buffer_addresses(
+          d, address_regs.offsets, lanes, inst.offset, limit,
+          [base](uint32_t offset) { return buffer_virtual_address(base + offset); });
+      if (per_element) {
+        // The initialized component masks retain every whole lane. Resolve
+        // only the others to distinguish partial payloads from wholly OOB ones.
+        remaining &= ~whole;
+      } else {
+        d.lane_mask = whole;
+        remaining = 0;
+      }
     }
+  }
+  for (; remaining; remaining &= remaining - 1) {
+    const uint32_t lane = std::countr_zero(remaining);
     const uint32_t index = inst.idxen ? address_regs.indices[lane] : 0;
     const uint32_t voffset = inst.offen ? address_regs.offsets[lane] : 0;
     uint32_t offset_part = buffer_offset_part(voffset, inst.offset);
@@ -635,7 +696,7 @@ void mtbuf_calculate_addresses(const MtbufInst &inst, amdgpu::Wavefront &wf, Vec
   } else if (gfx10) {
     gfx10_buffer_apply_swizzle(d, srd1, srd3, exec, base_addr, soffset_val);
   } else {
-    rdna_buffer_apply_swizzle(d, srd1, srd3, inst.idxen != 0, exec, base_addr, soffset_val);
+    rdna_buffer_apply_add_tid_swizzle(d, srd1, srd3, inst.idxen != 0, exec);
   }
   uint32_t vgpr_base = wf.vgpr_alloc().base + inst.vaddr;
   const auto address_regs =

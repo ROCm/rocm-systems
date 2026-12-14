@@ -8,7 +8,6 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h"
 
 namespace rocjitsu::amdgpu::arith {
-
 // Capture both sources before writing an aliased destination. For SDWA, the
 // arithmetic API applies scaling/clamp and the final store only places bytes.
 template <typename Inst>
@@ -53,7 +52,6 @@ inline void execute_legacy_multiply32(Inst &inst, Wavefront &wave, FloatBinary32
     }
   }
   execute_float_binary32(wave, wave32, wave64, flags, modifiers, destination, lhs, rhs,
-                         /*rdna3=*/true, /*compatibility_mul=*/false);
+                         /*rdna3=*/true);
 }
-
 } // namespace rocjitsu::amdgpu::arith

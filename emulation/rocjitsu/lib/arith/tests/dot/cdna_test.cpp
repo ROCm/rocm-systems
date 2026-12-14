@@ -33,8 +33,8 @@ template <int Lanes, bool Bf16, bool Accumulate, typename Call> void check(Call 
             uint32_t status = 0x123U;
             const int expected_error =
                 (mode & ~(Accumulate ? 0ULL : 0x7ffULL)) ? RJ_ARITH_ERROR_INVALID_FLAGS
-                : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
+                : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                     ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
                     : RJ_ARITH_SUCCESS;
             const uint64_t flags = cpu | semantics | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
@@ -72,12 +72,7 @@ template <int Lanes, bool Bf16, bool Accumulate, typename Call> void check(Call 
                     (mode & RJ_ARITH_DOT_NEG_C ? 0x80000000U : 0U);
               expect_f32(regs.v[destination][lane], (low + high) + std::bit_cast<float>(acc),
                          RJ_ARITH_SEMANTICS_LOOSE, /*atol=*/1e-6, /*rtol=*/1e-6);
-              // Compatibility adds the pair before C; native Loose may round each update.
-              // CLAMP remains ignored in both modes.
-              if (semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY && lane == 0 &&
-                  (mode == 0 || mode == RJ_ARITH_DOT_CLAMP) && destination >= 2) {
-                EXPECT_EQ(regs.v[destination][lane], 0x4b800001U);
-              }
+              // Native Loose may round each update. CLAMP remains ignored in both modes.
             }
           }
         }
@@ -85,7 +80,6 @@ template <int Lanes, bool Bf16, bool Accumulate, typename Call> void check(Call 
     }
   }
 }
-
 } // namespace
 
 // Check this instruction form with shared inputs and contract checks.
@@ -175,35 +169,34 @@ TEST(Dot2F32F16Gfx950, ExactArithmeticAndContracts) {
     for (uint64_t cpu : supported_cpu_levels()) {
       for (uint64_t semantics : semantics_modes()) {
         for (uint64_t mode : {uint64_t(0), uint64_t(RJ_ARITH_DOT_CLAMP), uint64_t(1) << 40}) {
-          auto regs = input;
-          uint32_t status = 0x55aaU;
-          const int expected_error = (mode & ~(Accumulate ? 0ULL : 0x7ffULL))
-                                         ? RJ_ARITH_ERROR_INVALID_FLAGS
-                                     : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
-                                         ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                                         : RJ_ARITH_SUCCESS;
-          const uint64_t flags = cpu | semantics | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
-                                 RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_ROUND_MASK |
-                                 RJ_ARITH_FP16_OVFL;
-          ASSERT_EQ((invoke_dot<Accumulate, true>(call, flags, ~Mask(0), mode, regs.v + 3, regs.v,
-                                                  regs.v + 1, regs.v + 2, &status)),
-                    expected_error);
-          EXPECT_EQ(status, 0x55aaU);
-          if (expected_error) {
-            regs.expect_preserved(input, 0, 0);
-            continue;
-          }
-          EXPECT_EQ(regs.v[3][0], 0x4b800001U);
-          if (semantics != RJ_ARITH_SEMANTICS_LOOSE &&
-              semantics != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
-            EXPECT_EQ(regs.v[3][1], 0xffc00000U);
-            EXPECT_EQ(regs.v[3][2], 0x34000000U);
-            EXPECT_EQ(regs.v[3][3], 0x4087ffc9U);
-            EXPECT_EQ(regs.v[3][4], 0x3878bffcU);
-            EXPECT_EQ(regs.v[3][5], 0x4727ba6cU);
-            EXPECT_EQ(regs.v[3][6], 0x45449c38U);
-            EXPECT_EQ(regs.v[3][7], 0x3f800002U);
-            EXPECT_EQ(regs.v[3][8], 0x3f7fffffU);
+          for (uint32_t init_status : {0U, 0x55aaU}) {
+            auto regs = input;
+            uint32_t status = init_status;
+            const int expected_error = (mode & ~(Accumulate ? 0ULL : 0x7ffULL))
+                                           ? RJ_ARITH_ERROR_INVALID_FLAGS
+                                           : RJ_ARITH_SUCCESS;
+            const uint64_t flags = cpu | semantics | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                                   RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_ROUND_MASK |
+                                   RJ_ARITH_FP16_OVFL;
+            ASSERT_EQ((invoke_dot<Accumulate, true>(call, flags, ~Mask(0), mode, regs.v + 3, regs.v,
+                                                    regs.v + 1, regs.v + 2, &status)),
+                      expected_error);
+            EXPECT_EQ(status, init_status);
+            if (expected_error) {
+              regs.expect_preserved(input, 0, 0);
+              continue;
+            }
+            EXPECT_EQ(regs.v[3][0], 0x4b800001U);
+            if (semantics != RJ_ARITH_SEMANTICS_LOOSE) {
+              EXPECT_EQ(regs.v[3][1], 0xffc00000U);
+              EXPECT_EQ(regs.v[3][2], 0x34000000U);
+              EXPECT_EQ(regs.v[3][3], 0x4087ffc9U);
+              EXPECT_EQ(regs.v[3][4], 0x3878bffcU);
+              EXPECT_EQ(regs.v[3][5], 0x4727ba6cU);
+              EXPECT_EQ(regs.v[3][6], 0x45449c38U);
+              EXPECT_EQ(regs.v[3][7], 0x3f800002U);
+              EXPECT_EQ(regs.v[3][8], 0x3f7fffffU);
+            }
           }
         }
       }

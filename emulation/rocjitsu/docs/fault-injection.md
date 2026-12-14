@@ -531,7 +531,7 @@ preparation consumes `mutant.hsaco` as its new original image:
 
 ```bash
 emulation/rocjitsu/build/tools/rj_consan_prepare \
-  mutant.hsaco gfx1250 my_kernel mutant-artifact
+  mutant.hsaco gfx1250 my_kernel mutant-artifact --sampling-preset=max
 ```
 
 Preparation requires `RJ_BUILD_CONSAN_COMPILER=ON`. Use the new artifact when

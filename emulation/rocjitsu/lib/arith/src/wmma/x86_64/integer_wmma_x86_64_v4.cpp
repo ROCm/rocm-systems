@@ -188,27 +188,22 @@ template void integer_wmma_x86_64_v4<4, 32>(uint32_t, uint32_t *const *, const u
 // Compute a gfx11 integer tile for the selected wave size and factor width.
 // Requires validated modifiers; D may overlap source registers.
 template <int Bits, int Lanes>
-void integer_wmma_replicated_x86_64_v4(uint32_t modifiers, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b,
-                                       const uint32_t *const *c) {
+void integer_wmma_gfx11_x86_64_v4(uint32_t modifiers, uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, const uint32_t *const *c) {
   dense_integer<Bits, 16, Lanes, true>(modifiers, d, a, b, c);
 }
 
-template void integer_wmma_replicated_x86_64_v4<4, 32>(uint32_t, uint32_t *const *,
-                                                       const uint32_t *const *,
-                                                       const uint32_t *const *,
-                                                       const uint32_t *const *);
-template void integer_wmma_replicated_x86_64_v4<4, 64>(uint32_t, uint32_t *const *,
-                                                       const uint32_t *const *,
-                                                       const uint32_t *const *,
-                                                       const uint32_t *const *);
-template void integer_wmma_replicated_x86_64_v4<8, 32>(uint32_t, uint32_t *const *,
-                                                       const uint32_t *const *,
-                                                       const uint32_t *const *,
-                                                       const uint32_t *const *);
-template void integer_wmma_replicated_x86_64_v4<8, 64>(uint32_t, uint32_t *const *,
-                                                       const uint32_t *const *,
-                                                       const uint32_t *const *,
-                                                       const uint32_t *const *);
+template void integer_wmma_gfx11_x86_64_v4<4, 32>(uint32_t, uint32_t *const *,
+                                                  const uint32_t *const *, const uint32_t *const *,
+                                                  const uint32_t *const *);
+template void integer_wmma_gfx11_x86_64_v4<4, 64>(uint32_t, uint32_t *const *,
+                                                  const uint32_t *const *, const uint32_t *const *,
+                                                  const uint32_t *const *);
+template void integer_wmma_gfx11_x86_64_v4<8, 32>(uint32_t, uint32_t *const *,
+                                                  const uint32_t *const *, const uint32_t *const *,
+                                                  const uint32_t *const *);
+template void integer_wmma_gfx11_x86_64_v4<8, 64>(uint32_t, uint32_t *const *,
+                                                  const uint32_t *const *, const uint32_t *const *,
+                                                  const uint32_t *const *);
 
 } // namespace rocjitsu::arith
