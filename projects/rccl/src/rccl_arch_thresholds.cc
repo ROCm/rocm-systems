@@ -256,6 +256,10 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250 = {
   .rsRingLL128MaxPerRank1B = 32ULL*1024*1024,     // fp8: LL128 holds to 32M per rank
   .rsRingSimpleCappedMaxPerRank = 32ULL*1024*1024,// 128 channels beat 192 by 1.1-1.3x in (8M, 32M]
   .rsRingSimpleCappedChannels = 128,
+  // Two soft MNNVL cliques of 16 ranks (fp8 and bf16): Ring LL128 beats Simple 1.2-2.3x to 32M per rank,
+  // Simple wins from 48M.
+  .agRingLL128MaxPerRankMultiNode = 32ULL*1024*1024,
+  .rsRingLL128MaxPerRankMultiNode = 32ULL*1024*1024,
   // CE-Scratch trails the DDA / Ring / Direct kernels it displaces between the DDA
   // ceiling and the scratch size (nRanks x 64 MiB) (AICOMRCCL-2876).
   .forceCeScratch = false,

@@ -233,6 +233,16 @@ static const rcclArchThresholds* rcclBroadcastTotalByteTable(const struct ncclCo
 // Arch-table replacements for the tuning model's LL / LL128 ranges (rank-scaled entries).
 static void rcclArchProtoRanges(const struct ncclComm* comm, const struct ncclTaskColl* info, uint64_t& llMax,
                                 uint64_t& ll128Min, uint64_t& ll128Max) {
+  if (comm->nNodes > 1) {
+    const rcclArchThresholds* mn = extAlgoArchTable(comm);
+    if (mn == nullptr) return;
+    if (info->func == ncclFuncAllGather) {
+      ll128Max = std::max<uint64_t>(ll128Max, mn->agRingLL128MaxPerRankMultiNode);
+    } else if (info->func == ncclFuncReduceScatter) {
+      ll128Max = std::max<uint64_t>(ll128Max, mn->rsRingLL128MaxPerRankMultiNode);
+    }
+    return;
+  }
   const rcclArchThresholds* t = rcclRingTreeTable(comm, /*rankScaled=*/true);
   if (t == nullptr) return;
   const uint64_t nRanks = (uint64_t)comm->nRanks;

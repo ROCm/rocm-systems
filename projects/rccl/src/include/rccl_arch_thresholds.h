@@ -166,6 +166,11 @@ struct rcclArchThresholds {
   size_t rsRingSimpleCappedMaxPerRank;  // Ring Simple ReduceScatter above the LL128 band,
   int rsRingSimpleCappedChannels;       // up to this per rank, runs on at most this many channels
 
+  // Multi-node (nNodes > 1) Ring LL128 ceilings, used when above the tuning model's. 0 = the model's range.
+  // Single-node comms never read them.
+  size_t agRingLL128MaxPerRankMultiNode;  // AllGather Ring LL128 up to this per rank
+  size_t rsRingLL128MaxPerRankMultiNode;  // ReduceScatter Ring LL128 up to this per rank (all types)
+
   // Force CE-Scratch for unregistered AllGather / AlltoAll / Gather / Scatter
   // whenever the receive fits ddaScratch, on top of the ceNonRegMin/Max window.
   // NCCL_CTA_POLICY_ZERO forces it on every arch (it is the one zero-CU path for
