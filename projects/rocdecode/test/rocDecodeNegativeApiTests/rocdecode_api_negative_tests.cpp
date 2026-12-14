@@ -610,33 +610,43 @@ int RocDecodeApiNegativeTests::TestinvalidGetVideoFrame() {
 
 int RocDecodeApiNegativeTests::TestinvalidGetErrorName(){
     std::cout << "info: Executing negative test cases for the rocDecGetErrorName API" << std::endl;
-    // Scenario 1: Pass an invalid error code
-    rocDecStatus invalid_status = static_cast<rocDecStatus>(-999); // Invalid error code
-    const char *error_name = rocDecGetErrorName(invalid_status);
-    if (error_name == nullptr) {
-        std::cerr << "Expected a valid error but got nullptr" << std::endl;
-        return EXIT_FAILURE;
-    }
-
-    // Scenario 2: Pass a valid error code and ensure it returns a non-null name
-    for (int i = 0; i >= -8; i--) {
-        rocDecStatus valid_status = static_cast<rocDecStatus>(i);;
-        error_name = rocDecGetErrorName(valid_status);
-        if (error_name == nullptr) {
-            std::cerr << "Expected a valid error but got nullptr" << std::endl;
-            return EXIT_FAILURE;
+    int result = EXIT_SUCCESS;
+    // Scenario 1: Every rocDecStatus code, including ROCDEC_SUCCESS, returns its own name
+    const struct {
+        rocDecStatus status;
+        const char *name;
+    } status_names[] = {
+        {ROCDEC_SUCCESS, "ROCDEC_SUCCESS"},
+        {ROCDEC_DEVICE_INVALID, "ROCDEC_DEVICE_INVALID"},
+        {ROCDEC_CONTEXT_INVALID, "ROCDEC_CONTEXT_INVALID"},
+        {ROCDEC_RUNTIME_ERROR, "ROCDEC_RUNTIME_ERROR"},
+        {ROCDEC_OUTOF_MEMORY, "ROCDEC_OUTOF_MEMORY"},
+        {ROCDEC_INVALID_PARAMETER, "ROCDEC_INVALID_PARAMETER"},
+        {ROCDEC_NOT_IMPLEMENTED, "ROCDEC_NOT_IMPLEMENTED"},
+        {ROCDEC_NOT_INITIALIZED, "ROCDEC_NOT_INITIALIZED"},
+        {ROCDEC_NOT_SUPPORTED, "ROCDEC_NOT_SUPPORTED"},
+    };
+    for (const auto &entry : status_names) {
+        const char *error_name = rocDecGetErrorName(entry.status);
+        if (error_name == nullptr || strcmp(error_name, entry.name) != 0) {
+            std::cerr << "Expected " << entry.name << " from rocDecGetErrorName(" << static_cast<int>(entry.status) << ") but got "
+                      << (error_name ? error_name : "nullptr") << std::endl;
+            result = EXIT_FAILURE;
         }
     }
 
-    // Scenario 3: Pass a boundary value (e.g., maximum enum value + 1)
-    rocDecStatus boundary_status = static_cast<rocDecStatus>(ROCDEC_SUCCESS + 1);
-    error_name = rocDecGetErrorName(boundary_status);
-    if (error_name == nullptr) {
-        std::cerr << "Expected a valid error but got nullptr" << std::endl;
-        return EXIT_FAILURE;
+    // Scenario 2: Values that aren't rocDecStatus codes, -999 and ROCDEC_SUCCESS + 1, return UNKNOWN_ERROR
+    const int unknown_values[] = {-999, ROCDEC_SUCCESS + 1};
+    for (int value : unknown_values) {
+        const char *error_name = rocDecGetErrorName(static_cast<rocDecStatus>(value));
+        if (error_name == nullptr || strcmp(error_name, "UNKNOWN_ERROR") != 0) {
+            std::cerr << "Expected UNKNOWN_ERROR from rocDecGetErrorName(" << value << ") but got "
+                      << (error_name ? error_name : "nullptr") << std::endl;
+            result = EXIT_FAILURE;
+        }
     }
 
-    return EXIT_SUCCESS;
+    return result;
 }
 
 int RocDecodeApiNegativeTests::TestinvalidCreateVideoParser() {
