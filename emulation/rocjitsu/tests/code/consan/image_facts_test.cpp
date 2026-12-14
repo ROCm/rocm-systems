@@ -951,6 +951,81 @@ TEST(ConSanImageFacts, SelectedEntriesCannotShareOriginalOrPreparedBarrierObserv
   }
 }
 
+TEST(ConSanImageFacts, RejectsTransferCompletionAtSiblingSplitBarrierDrain) {
+  for (const size_t transfer_entry : {0u, 1u}) {
+    for (const AccessOrigin origin : {AccessOrigin::TensorToLds, AccessOrigin::TensorFromLds}) {
+      SCOPED_TRACE(transfer_entry);
+      SCOPED_TRACE(static_cast<uint32_t>(origin));
+      ImageFacts image =
+          qualified_image(*target_profile(1250), 32, ScopeKind::NativeLdsWorkgroupBarrier);
+      image.entries.pop_back();
+      Manifest &transfer = *image.entries[transfer_entry].selected;
+      transfer.barriers.clear();
+      transfer.scope = ScopeKind::NativeLdsNoSynchronization;
+      SiteFacts &site = transfer.sites.front();
+      site.origin = origin;
+      site.access = origin == AccessOrigin::TensorToLds ? AccessKind::Write : AccessKind::Read;
+      site.width = 0;
+      site.original_size = site.prepared_guest_size = 12;
+      site.original_completion_wait = site.original_offset + site.original_size;
+
+      // Descriptor order is independent of text order. The sibling's barrier
+      // can lie after the transfer whichever descriptor is listed first.
+      BarrierFacts &sibling = image.entries[1 - transfer_entry].selected->barriers.front();
+      sibling.original_drain = 384;
+      sibling.original_signal = 388;
+      sibling.original_wait = 392;
+      image.selection_profile = image_selection_profile_digest(image);
+
+      util::StringDiagnostic error;
+      const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(image, error.emitter());
+      ASSERT_TRUE(encoded.succeeded()) << error.message();
+      EXPECT_TRUE(decode_image_facts(encoded.value(), error.emitter()).succeeded())
+          << error.message();
+      const FailureOr<std::vector<uint8_t>> original_manifest = encode_manifest(transfer);
+      ASSERT_TRUE(original_manifest.succeeded());
+
+      site.original_completion_wait = sibling.original_drain;
+      const FailureOr<std::vector<uint8_t>> aliased_manifest = encode_manifest(transfer);
+      ASSERT_TRUE(aliased_manifest.succeeded());
+      EXPECT_TRUE(validate_image_facts(image, error.emitter()).failed());
+      EXPECT_EQ(error.message(), "transfer and split barrier require distinct original drains");
+      EXPECT_TRUE(encode_image_facts(image, error.emitter()).failed());
+
+      // Each manifest still encodes on its own. Replace the nested manifest and
+      // refresh the outer checksum to exercise offline decoding of older facts.
+      std::vector<uint8_t> bytes = encoded.value();
+      std::vector<uint8_t>::iterator start =
+          std::search(bytes.begin(), bytes.end(), original_manifest.value().begin(),
+                      original_manifest.value().end());
+      ASSERT_NE(start, bytes.end());
+      ASSERT_EQ(original_manifest.value().size(), aliased_manifest.value().size());
+      std::ranges::copy(aliased_manifest.value(), start);
+      rehash(bytes);
+      EXPECT_TRUE(decode_image_facts(bytes, error.emitter()).failed());
+      EXPECT_EQ(error.message(), "transfer and split barrier require distinct original drains");
+    }
+  }
+}
+
+TEST(ConSanImageFacts, LegacyTransferCanShareCombinedBarrierDrain) {
+  ImageFacts image =
+      qualified_image(*target_profile(950), 64, ScopeKind::NativeLdsWorkgroupBarrier);
+  Manifest &manifest = *image.entries.front().selected;
+  SiteFacts &site = manifest.sites.front();
+  BarrierFacts &barrier = manifest.barriers.front();
+  site.origin = AccessOrigin::DirectToLds;
+  site.original_completion_wait = site.original_offset + site.original_size;
+  barrier.original_drain = site.original_completion_wait;
+  barrier.original_signal = barrier.original_wait = barrier.original_drain + 4;
+  util::StringDiagnostic error;
+  const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(image, error.emitter());
+  ASSERT_TRUE(encoded.succeeded()) << error.message();
+  const FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value(), error.emitter());
+  ASSERT_TRUE(decoded.succeeded()) << error.message();
+  EXPECT_EQ(decoded.value(), image);
+}
+
 TEST(ConSanImageFacts, RequiredShapesPreserveQScopesSourcesAndMultiWorkgroupRows) {
   for (const TargetProfile &target : kNativeLdsTargets)
     for (const uint32_t wave_size : {32u, 64u}) {
