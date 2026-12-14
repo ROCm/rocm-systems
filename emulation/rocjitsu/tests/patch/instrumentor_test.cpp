@@ -4144,8 +4144,10 @@ constexpr uint32_t kTestKernargSize = 20;
 // gfx950 kernel whose descriptor advertises a kernarg segment pointer, so the
 // prologue's success path is reachable. Entry at .text offset 0.
 std::vector<uint8_t> make_gfx950_kernarg_kernel_elf() {
-  return test::make_kernarg_kernel_elf({0xBF800000u, 0xBF800000u}, /*private_bytes=*/0,
-                                       EF_AMDGPU_MACH_AMDGCN_GFX950, kTestKernargSize);
+  return test::with_descriptor_metadata(
+      test::make_kernarg_kernel_elf({0xBF800000u, 0xBF800000u}, /*private_bytes=*/0,
+                                    EF_AMDGPU_MACH_AMDGCN_GFX950, kTestKernargSize),
+      rocjitsu::IsaFamily::Cdna4);
 }
 
 bool contains_words(const std::vector<uint32_t> &haystack, std::span<const uint32_t> needle) {
@@ -4207,10 +4209,12 @@ InstrumentedCodeObjectDebug patch_five_log_buffer_args(const std::vector<uint8_t
 // 16 unified VGPRs with the AGPR window at v8 leaves v0..v7 ordinary.
 TEST(InstrumentorEntryPrologue, AWiderVgprAllocationAdmitsAFifthArgument) {
   namespace kd = rocjitsu::amdhsa;
-  const auto target = test::make_kernarg_kernel_elf(
-      {0xBF800000u, 0xBF800000u}, /*private_bytes=*/0, EF_AMDGPU_MACH_AMDGCN_GFX950,
-      kTestKernargSize, /*wave32=*/false, /*granulated_sgpr_count=*/3, /*entry_text_offset=*/0,
-      /*granulated_vgpr_count=*/1, /*accum_offset=*/1);
+  const std::vector<uint8_t> target = test::with_descriptor_metadata(
+      test::make_kernarg_kernel_elf(
+          {0xBF800000u, 0xBF800000u}, /*private_bytes=*/0, EF_AMDGPU_MACH_AMDGCN_GFX950,
+          kTestKernargSize, /*wave32=*/false, /*granulated_sgpr_count=*/3, /*entry_text_offset=*/0,
+          /*granulated_vgpr_count=*/1, /*accum_offset=*/1),
+      rocjitsu::IsaFamily::Cdna4);
 
   // The patch outcome turns on the AGPR window alone, so check that the helper
   // wrote both fields.
@@ -4262,6 +4266,48 @@ TEST(InstrumentorEntryPrologue, KernelWithoutAKernargPointerFailsClosed) {
       << result.errors.front();
 }
 
+TEST(InstrumentorEntryPrologue, NonzeroKernargDescriptorMustAgreeWithMetadataBeforePlanning) {
+  const std::vector<uint8_t> body = make_gfx950_probe_elf("rj_test_probe", {kProbeSetpcS30S31});
+  const AmdGpuCodeObject probe(body.data(), body.size());
+  for (const uint32_t declared : {kTestKernargSize, kTestKernargSize + 8}) {
+    SCOPED_TRACE(declared);
+    std::vector<uint8_t> image = make_gfx950_kernarg_kernel_elf();
+    const AmdGpuCodeObject before(image.data(), image.size());
+    ASSERT_TRUE(before.is_valid());
+    const Section *text = before.text_sections().front();
+    const std::vector<KernelDescriptorInfo> kernels =
+        scan_kernel_descriptors(image, text->sectionOffset(), text->size());
+    ASSERT_EQ(kernels.size(), 1u);
+    amdhsa::kernel_descriptor_t descriptor = kernels.front().descriptor;
+    descriptor.kernarg_size = declared;
+    std::memcpy(image.data() + kernels.front().descriptor_file_offset, &descriptor,
+                sizeof(descriptor));
+    const std::vector<uint8_t> original = image;
+    const AmdGpuCodeObject source(image.data(), image.size());
+    Instrumentor instrumentor(source, rocjitsu::IsaFamily::Cdna4);
+    instrumentor.add_point(log_buffer_point(probe, 4));
+    // Isolate planning from resource metadata updates, which already reject
+    // this mismatch during production wrapper emission.
+    InstrumentorTestAccess::skip_patch_gates(instrumentor);
+    const InstrumentedCodeObjectDebug result = instrumentor.patch_with_debug_summaries();
+    EXPECT_EQ(image, original);
+    if (declared == kTestKernargSize) {
+      ASSERT_TRUE(result.errors.empty()) << result.errors.front();
+      EXPECT_FALSE(result.elf_bytes.empty());
+      EXPECT_EQ(result.patches.size(), 1u);
+      continue;
+    }
+    ASSERT_FALSE(result.errors.empty());
+    EXPECT_NE(result.errors.front().find("AMDHSA kernarg size disagrees with the descriptor"),
+              std::string::npos)
+        << result.errors.front();
+    EXPECT_TRUE(result.elf_bytes.empty());
+    EXPECT_TRUE(result.entries.empty());
+    EXPECT_TRUE(result.sites.empty());
+    EXPECT_TRUE(result.patches.empty());
+  }
+}
+
 // The prologue runs from a stub dispatch enters at, so the entry is an ordinary
 // anchor: a point on it composes, running after the prologue.
 TEST(InstrumentorEntryPrologue, PointOnTheKernelEntryComposesWithThePrologue) {
@@ -4311,8 +4357,10 @@ namespace {
 InstrumentedCodeObjectDebug patch_kernel_of_size(uint64_t text_bytes) {
   std::vector<uint32_t> words(text_bytes / sizeof(uint32_t), 0xBF800000u);
   words.back() = 0xBF810000u;
-  auto target = test::make_kernarg_kernel_elf(words, /*private_bytes=*/0,
-                                              EF_AMDGPU_MACH_AMDGCN_GFX950, kTestKernargSize);
+  const std::vector<uint8_t> target = test::with_descriptor_metadata(
+      test::make_kernarg_kernel_elf(words, /*private_bytes=*/0, EF_AMDGPU_MACH_AMDGCN_GFX950,
+                                    kTestKernargSize),
+      rocjitsu::IsaFamily::Cdna4);
   auto probe = make_gfx950_probe_elf("rj_test_probe", {kProbeSetpcS30S31});
   AmdGpuCodeObject obj(target.data(), target.size());
   AmdGpuCodeObject probe_obj(probe.data(), probe.size());
@@ -4356,10 +4404,12 @@ TEST(InstrumentorEntryPrologue, StubPaddedOutOfBranchRangeFailsClosed) {
 // too. Hardware alignment then follows from the entry's own.
 TEST(InstrumentorEntryPrologue, StubKeepsANonzeroEntryResidue) {
   constexpr uint64_t kEntry = 8;
-  auto target = test::make_kernarg_kernel_elf(
-      {0xBF800000u, 0xBF800000u, 0xBF800000u, 0xBF800000u, 0xBF810000u}, /*private_bytes=*/0,
-      EF_AMDGPU_MACH_AMDGCN_GFX950, kTestKernargSize, /*wave32=*/false,
-      /*granulated_sgpr_count=*/3, kEntry);
+  const std::vector<uint8_t> target = test::with_descriptor_metadata(
+      test::make_kernarg_kernel_elf(
+          {0xBF800000u, 0xBF800000u, 0xBF800000u, 0xBF800000u, 0xBF810000u}, /*private_bytes=*/0,
+          EF_AMDGPU_MACH_AMDGCN_GFX950, kTestKernargSize, /*wave32=*/false,
+          /*granulated_sgpr_count=*/3, kEntry),
+      rocjitsu::IsaFamily::Cdna4);
   auto probe = make_gfx950_probe_elf("rj_test_probe", {kProbeSetpcS30S31});
   AmdGpuCodeObject obj(target.data(), target.size());
   AmdGpuCodeObject probe_obj(probe.data(), probe.size());
@@ -4396,8 +4446,10 @@ TEST(InstrumentorEntryPrologue, KernelEntryKeepsItsBytes) {
   util::FailureOr<uint32_t> maybe_s_branch_8 = build_s_branch(0, rocjitsu::IsaFamily::Cdna4);
   ASSERT_TRUE(maybe_s_branch_8.succeeded());
   const uint32_t branch = maybe_s_branch_8.value();
-  auto target = test::make_kernarg_kernel_elf({branch, 0xBF800000u}, /*private_bytes=*/0,
-                                              EF_AMDGPU_MACH_AMDGCN_GFX950, kTestKernargSize);
+  const std::vector<uint8_t> target = test::with_descriptor_metadata(
+      test::make_kernarg_kernel_elf({branch, 0xBF800000u}, /*private_bytes=*/0,
+                                    EF_AMDGPU_MACH_AMDGCN_GFX950, kTestKernargSize),
+      rocjitsu::IsaFamily::Cdna4);
   auto probe = make_gfx950_probe_elf("rj_test_probe", {kProbeSetpcS30S31});
   AmdGpuCodeObject obj(target.data(), target.size());
   AmdGpuCodeObject probe_obj(probe.data(), probe.size());
@@ -4706,9 +4758,10 @@ TEST(InstrumentorEntryPrologue, StorageAvoidsAProbeThatDoesNotReadIt) {
   clobbers.push_back(kProbeSetpcS30S31);
 
   // Three words, so the two probes get distinct sites.
-  auto target = test::make_kernarg_kernel_elf({0xBF800000u, 0xBF800000u, 0xBF800000u},
-                                              /*private_bytes=*/0, EF_AMDGPU_MACH_AMDGCN_GFX950,
-                                              kTestKernargSize);
+  const std::vector<uint8_t> target = test::with_descriptor_metadata(
+      test::make_kernarg_kernel_elf({0xBF800000u, 0xBF800000u, 0xBF800000u}, /*private_bytes=*/0,
+                                    EF_AMDGPU_MACH_AMDGCN_GFX950, kTestKernargSize),
+      rocjitsu::IsaFamily::Cdna4);
   auto reader = make_gfx950_probe_elf("rj_test_probe", {kProbeSetpcS30S31});
   auto writer = make_gfx950_probe_elf("rj_test_writer", clobbers);
   AmdGpuCodeObject obj(target.data(), target.size());

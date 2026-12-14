@@ -1980,8 +1980,8 @@ std::optional<Instrumentor::EntryProloguePatch> Instrumentor::plan_entry_prologu
 
   std::optional<DbiEntryProloguePlan> planned;
   if (probes_read_entry_storage(probes)) {
-    uint32_t original_kernarg_size = kernel.descriptor.kernarg_size;
-    if (original_kernarg_size == 0 && has_kernarg_segment_ptr(kernel.descriptor)) {
+    std::optional<uint32_t> original_kernarg_size;
+    if (has_kernarg_segment_ptr(kernel.descriptor)) {
       const std::span<const uint8_t> image(reinterpret_cast<const uint8_t *>(obj_.image_data()),
                                            obj_.image_size());
       const FailureOr<uint32_t> effective =
