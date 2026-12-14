@@ -70,10 +70,15 @@ struct spm_set_dest_buffer_args
     bool        is_data_loss{false};
 };
 
+bool
+has_new_visible_begin_timestamp(uint32_t                       num_xcc,
+                                const std::array<uint64_t, 8>& current_begin_ts,
+                                const std::array<uint64_t, 8>& last_begin_ts);
+
 struct spm_state_t : public spm_set_dest_buffer_args
 {
-    static constexpr auto     kDrainTimeout = std::chrono::seconds{1};
-    static constexpr uint32_t kMaxXcc       = 8;
+    static constexpr auto     kPerXccDrainTimeout = std::chrono::seconds{1};
+    static constexpr uint32_t kMaxXcc             = 8;
 
     aqlprofile_agent_handle_t aql_agent{};
     std::thread*              manager_thread{nullptr};
@@ -118,6 +123,10 @@ struct spm_state_t : public spm_set_dest_buffer_args
 
         for(auto& emitted : post_end_segment_emitted)
             emitted.store(false, std::memory_order_relaxed);
+
+        end_ts_visible_start   = std::chrono::steady_clock::time_point{};
+        ready_signals_released = false;
+        last_begin_ts.fill(0);
     }
 
     bool drained_past_end_timestamps() const
@@ -127,6 +136,31 @@ struct spm_state_t : public spm_set_dest_buffer_args
             last_ts.at(xcc_index) = consumer_last_ts.at(xcc_index).load(std::memory_order_acquire);
 
         return has_drained_past_end_timestamps(num_xcc, controls, last_ts);
+    }
+
+    void check_timeout()
+    {
+        if(!wait_mode) return;
+
+        // Re-arm the watchdog for the next begin/end window. Repeated Begin()/End() pairs can
+        // run inside one long-lived SPM session, so timeout state must reset on a new begin
+        // timestamp, not only when the producer thread starts.
+        if(has_visible_begin_timestamps())
+        {
+            auto current_begin_ts = current_begin_timestamps();
+            if(has_new_visible_begin_timestamp(num_xcc, current_begin_ts, last_begin_ts))
+            {
+                end_ts_visible_start   = std::chrono::steady_clock::time_point{};
+                ready_signals_released = false;
+                last_begin_ts          = current_begin_ts;
+            }
+        }
+
+        // Once End() has published end_ts, start a bounded grace window in the normal producer
+        // path. If the consumer still has not drained past end_ts after that window, release the
+        // ready signal so the later stop packet wait does not deadlock forever upstream of
+        // aqlprofile_spm_stop().
+        release_ready_signals_on_end_timestamp_timeout();
     }
 
     void release_ready_signals() const
@@ -145,19 +179,52 @@ struct spm_state_t : public spm_set_dest_buffer_args
         }
     }
 
-    bool should_continue_drain_wait(std::chrono::steady_clock::time_point& drain_start) const
+    bool has_visible_end_timestamps() const
     {
-        if(!wait_mode) return false;
-        if(drained_past_end_timestamps()) return false;
+        for(uint32_t xcc_index = 0; xcc_index < num_xcc; ++xcc_index)
+        {
+            if(controls[xcc_index].end_ts > controls[xcc_index].begin_ts) return true;
+        }
 
-        if(drain_start == std::chrono::steady_clock::time_point{})
-            drain_start = std::chrono::steady_clock::now();
-
-        if(std::chrono::steady_clock::now() - drain_start < kDrainTimeout) return true;
-
-        ROCP_WARNING << "SPM stop drain timed out, forcing ready_signal release";
-        release_ready_signals();
         return false;
+    }
+
+    bool has_visible_begin_timestamps() const
+    {
+        for(uint32_t xcc_index = 0; xcc_index < num_xcc; ++xcc_index)
+        {
+            if(controls[xcc_index].begin_ts != 0) return true;
+        }
+
+        return false;
+    }
+
+    std::array<uint64_t, 8> current_begin_timestamps() const
+    {
+        std::array<uint64_t, 8> begin_ts{};
+
+        for(uint32_t xcc_index = 0; xcc_index < num_xcc; ++xcc_index)
+            begin_ts[xcc_index] = controls[xcc_index].begin_ts;
+
+        return begin_ts;
+    }
+
+    auto drain_timeout() const { return kPerXccDrainTimeout * std::max<uint32_t>(num_xcc, 1); }
+
+    void release_ready_signals_on_end_timestamp_timeout()
+    {
+        if(ready_signals_released || drained_past_end_timestamps()) return;
+        if(!has_visible_end_timestamps()) return;
+
+        if(end_ts_visible_start == std::chrono::steady_clock::time_point{})
+            end_ts_visible_start = std::chrono::steady_clock::now();
+
+        if(std::chrono::steady_clock::now() - end_ts_visible_start < drain_timeout()) return;
+
+        ROCP_WARNING << "SPM end timestamp visible but consumer did not drain past end in time; "
+                        "forcing ready_signal release";
+        release_ready_signals();
+        ready_signals_released = true;
     }
 
     void emit_trimmed_callback(int                            xcc_index,
@@ -205,18 +272,15 @@ struct spm_state_t : public spm_set_dest_buffer_args
     }
 
 private:
-    SpmBufferDesc*                       desc{nullptr};
-    SpmControl*                          controls{nullptr};
-    bool                                 wait_mode{false};
-    std::array<std::atomic<uint64_t>, 8> consumer_last_ts{};
-    std::array<std::atomic<bool>, 8>     post_end_segment_emitted{};
+    SpmBufferDesc*                        desc{nullptr};
+    SpmControl*                           controls{nullptr};
+    bool                                  wait_mode{false};
+    std::array<std::atomic<uint64_t>, 8>  consumer_last_ts{};
+    std::array<std::atomic<bool>, 8>      post_end_segment_emitted{};
+    std::chrono::steady_clock::time_point end_ts_visible_start{};
+    bool                                  ready_signals_released{false};
+    std::array<uint64_t, 8>               last_begin_ts{};
 };
-
-static uint64_t
-load_timestamp_slot(const void* base, uint32_t xcc_index)
-{
-    return static_cast<const uint64_t*>(base)[xcc_index];
-}
 
 uint64_t
 decode_segment_timestamp(const SpmBufferDesc& desc, const void* spm_data, size_t size)
@@ -248,6 +312,20 @@ has_drained_past_end_timestamps(uint32_t                       num_xcc,
     return true;
 }
 
+bool
+has_new_visible_begin_timestamp(uint32_t                       num_xcc,
+                                const std::array<uint64_t, 8>& current_begin_ts,
+                                const std::array<uint64_t, 8>& last_begin_ts)
+{
+    for(uint32_t xcc_index = 0; xcc_index < num_xcc; ++xcc_index)
+    {
+        const auto begin_ts = current_begin_ts.at(xcc_index);
+        if(begin_ts != 0 && begin_ts != last_begin_ts.at(xcc_index)) return true;
+    }
+
+    return false;
+}
+
 size_t
 trim_spm_segments(const SpmBufferDesc& desc,
                   const void*          spm_data,
@@ -269,8 +347,9 @@ trim_spm_segments(const SpmBufferDesc& desc,
     const auto  seg_count = size / seg_size;
     const auto* bytes     = static_cast<const uint8_t*>(spm_data);
 
-    ROCP_FATAL_IF(begin_ts == 0) << fmt::format(
-        "SPM trim saw begin_ts == 0 with non-empty callback payload (size={})", size);
+    // SPM can start streaming before Begin() has copied out begin_ts. In that transient window,
+    // drop the payload instead of treating it as fatal because those samples are still pre-begin.
+    if(begin_ts == 0) return 0;
 
     size_t first_keep = 0;
     while(first_keep < seg_count)
@@ -1014,10 +1093,8 @@ struct consumer_thread_handle_t
 static void
 producer(std::shared_ptr<spm_state_t> s)
 {
-    hsa_status_t             status      = HSA_STATUS_SUCCESS;
-    spm_set_dest_buffer_args args        = *s;
-    bool                     exiting     = false;
-    auto                     drain_start = std::chrono::steady_clock::time_point{};
+    hsa_status_t             status = HSA_STATUS_SUCCESS;
+    spm_set_dest_buffer_args args   = *s;
 
     consumer_thread_handle_t consumer_handle(s);
 
@@ -1026,12 +1103,6 @@ producer(std::shared_ptr<spm_state_t> s)
     {
         args.size_copied = 0;
         args.dest_buf    = s->prod_buf;
-        // s->stop_prod_thread should be set after SPM End() sequence is submitted, this is the
-        // handshake protocol between app/library and aqlprofile.
-        // If s->stop_prod_thread is set in current loop, producer thread will exit after all
-        // SPM counters are drained (args.size_copied == 0) which could be at least one
-        // HsaSpmSetDestBuffer() call or maybe more than one.
-        if(s->stop_prod_thread) exiting = true;
 
         if(HsaSpmSetDestBuffer(args) != HSA_STATUS_SUCCESS)
         {
@@ -1041,6 +1112,8 @@ producer(std::shared_ptr<spm_state_t> s)
             consumer_handle.notify();
             return;
         }
+
+        s->check_timeout();
 
         {
             std::unique_lock<std::mutex> lock(s->work_mutex);
@@ -1072,15 +1145,7 @@ producer(std::shared_ptr<spm_state_t> s)
             consumer_handle.notify();
         }
 
-        if(exiting)
-        {
-            if(s->should_continue_drain_wait(drain_start)) continue;
-            // We cannot directly use s->stop_prod_thread here, otherwise we might miss the last
-            // HsaSpmSetDestBuffer() call if s->stop_prod_thread is set after the
-            // HsaSpmSetDestBuffer() call from this loop!
-            //
-            break;
-        }
+        if(s->stop_prod_thread) break;
         if(s->stop_cons_thread) break;
     }
 }

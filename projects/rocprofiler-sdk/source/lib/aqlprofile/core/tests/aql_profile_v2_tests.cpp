@@ -27,6 +27,10 @@ bool
 has_drained_past_end_timestamps(uint32_t                       num_xcc,
                                 const SpmControl*              controls,
                                 const std::array<uint64_t, 8>& consumer_last_ts);
+bool
+has_new_visible_begin_timestamp(uint32_t                       num_xcc,
+                                const std::array<uint64_t, 8>& current_begin_ts,
+                                const std::array<uint64_t, 8>& last_begin_ts);
 size_t
 trim_spm_segments(const SpmBufferDesc& desc,
                   const void*          spm_data,
@@ -1307,6 +1311,18 @@ TEST_F(AqlProfileV2Test, SpmTrimSegmentsReturnsZeroWhenAllSegmentsPrecedeBegin)
     EXPECT_EQ(trimmed, 0u);
 }
 
+TEST_F(AqlProfileV2Test, SpmTrimSegmentsDropsPayloadWhenBeginTimestampUnavailable)
+{
+    auto   desc   = make_test_spm_desc();
+    auto   data   = make_spm_segments({10, 15});
+    size_t offset = 123;
+
+    const auto trimmed = trim_spm_segments(desc, data.data(), data.size(), 0, 35, true, &offset);
+
+    EXPECT_EQ(offset, 0u);
+    EXPECT_EQ(trimmed, 0u);
+}
+
 TEST_F(AqlProfileV2Test, HasDrainedPastEndTimestampsSkipsMissingEndWindow)
 {
     std::array<uint64_t, 8> consumer_last_ts{};
@@ -1330,5 +1346,22 @@ TEST_F(AqlProfileV2Test, HasDrainedPastEndTimestampsRequiresClosedXccWindows)
 
     consumer_last_ts[0] = 21;
     EXPECT_TRUE(has_drained_past_end_timestamps(2, controls, consumer_last_ts));
+}
+
+TEST_F(AqlProfileV2Test, HasNewVisibleBeginTimestampIgnoresZerosAndDetectsRearm)
+{
+    std::array<uint64_t, 8> last_begin_ts{};
+    std::array<uint64_t, 8> current_begin_ts{};
+
+    EXPECT_FALSE(has_new_visible_begin_timestamp(2, current_begin_ts, last_begin_ts));
+
+    current_begin_ts[0] = 10;
+    EXPECT_TRUE(has_new_visible_begin_timestamp(2, current_begin_ts, last_begin_ts));
+
+    last_begin_ts = current_begin_ts;
+    EXPECT_FALSE(has_new_visible_begin_timestamp(2, current_begin_ts, last_begin_ts));
+
+    current_begin_ts[1] = 25;
+    EXPECT_TRUE(has_new_visible_begin_timestamp(2, current_begin_ts, last_begin_ts));
 }
 }  // namespace aql_profile_v2_tests
