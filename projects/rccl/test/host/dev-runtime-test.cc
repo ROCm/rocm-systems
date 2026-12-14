@@ -9253,8 +9253,8 @@ protected:
     // not pass 0 to idivRcp32. A value-initialized comm would.
     comm->devrState.cftSize = 1;
     comm->devrState.cftMcSize = 1;
-    // granularity 1 keeps the signal-region size assertion exact: alignUp
-    // would otherwise round the 96-byte window up to a page.
+    // granularity 1 keeps the signal-region size assertions exact: alignUp
+    // would otherwise round the window up to a page.
     comm->devrState.granularity = 1;
   }
 
@@ -9463,7 +9463,8 @@ TEST_F(DevrCommCreateInternalTest, GinSignalRegions_UseSetupsRoundedContextCount
   EXPECT_EQ(allocTracker[comm->cudaDev].totalAlloc, 0u);
 }
 
-// AICOMRCCL-3181: a 0 request still gets one context per connection, and both regions must cover all of them.
+// A 0 request: both regions are sized for the context count setup reports, not for the request. The fake setup
+// promotes 0 to one context per connection itself, so whether the real ncclGinDevCommSetup does is not covered.
 TEST_F(DevrCommCreateInternalTest, GinSignalRegions_ZeroContextRequest_SizedForPromotedCount) {
   reqs.ginConnectionType = NCCL_GIN_CONNECTION_FULL;
   reqs.ginContextCount = 0;
@@ -9484,6 +9485,8 @@ TEST_F(DevrCommCreateInternalTest, GinSignalRegions_ZeroContextRequest_SizedForP
   });
 
   EXPECT_NE(Create(), ncclSuccess);
+  EXPECT_EQ(ginSetup.calls, 1);
+  EXPECT_EQ(create.calls, 1);
   // ncclGinContextCount(0, 3) = 3 contexts; shadow and Anvil regions each use 3 * 1 * 8 bytes.
   EXPECT_EQ(allocationSize, 48u);
 }
