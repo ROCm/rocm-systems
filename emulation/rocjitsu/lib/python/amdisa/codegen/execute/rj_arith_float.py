@@ -3228,14 +3228,18 @@ def gen_mixed_fma(ctx: ExecuteContext) -> str | None:
             '_gfx908'
             if arch == 'cdna1'
             else (
-                '_gfx950'
-                if arch == 'cdna4'
-                # gfx1250 shares RDNA4's mixed-FMA values but not its qualified exception
-                # status, so it routes through the isolated _gfx1250 entries.
+                '_gfx942'
+                if arch == 'cdna3'
                 else (
-                    '_gfx1250'
-                    if not bf16 and arch == 'cdna5'
-                    else '_gfx12' if not bf16 and arch == 'rdna4' else ''
+                    '_gfx950'
+                    if arch == 'cdna4'
+                    # gfx1250 shares RDNA4's mixed-FMA values but not its qualified exception
+                    # status, so it routes through the isolated _gfx1250 entries.
+                    else (
+                        '_gfx1250'
+                        if not bf16 and arch == 'cdna5'
+                        else '_gfx12' if not bf16 and arch == 'rdna4' else ''
+                    )
                 )
             )
         )
