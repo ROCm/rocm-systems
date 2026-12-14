@@ -603,6 +603,16 @@ translation_refusal(const CodeObjectPatcher &patcher, rocjitsu::IsaFamily guest_
     return error(DiagnosticKind::Legalization, "cross-target CDNA5 translation is unsupported");
   }
 
+  if (guest_arch == IsaFamily::Rdna1 && host_arch == IsaFamily::Rdna1 && guest_binding) {
+    const IsaTargetBinding *host = registry.find_target_by_elf_machine(target_machine);
+    if (guest_binding->capabilities.instruction_features &&
+        (!host || (guest_binding->capabilities.instruction_features &
+                   ~host->capabilities.instruction_features))) {
+      return error(DiagnosticKind::Legalization,
+                   "RDNA1 host lacks instruction features required by the guest target");
+    }
+  }
+
   if (patcher.text_bytes().empty()) {
     const std::span<const uint8_t> image = patcher.image_bytes();
     if (image.size() < sizeof(Elf64_Ehdr)) {

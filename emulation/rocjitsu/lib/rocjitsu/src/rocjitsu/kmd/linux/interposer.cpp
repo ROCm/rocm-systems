@@ -5865,9 +5865,9 @@ RJ_INTERPOSER_EXPORT int rj_ioctl(int fd, unsigned long request, ...) {
       }
       std::memset(out, 0, info->return_size);
       const uint32_t major = gpu->gfx_target_version / 10000;
-      const bool rdna_compute = gpu->gfx_target_version == 100100 ||
-                                gpu->gfx_target_version == 100300 || major == 11 ||
-                                gpu->gfx_target_version / 100 == 1200;
+      const bool rdna_compute =
+          (gpu->gfx_target_version >= 100100 && gpu->gfx_target_version <= 100102) ||
+          gpu->gfx_target_version == 100300 || major == 11 || gpu->gfx_target_version / 100 == 1200;
 
       switch (info->query) {
       case AMDGPU_INFO_TIMESTAMP: {

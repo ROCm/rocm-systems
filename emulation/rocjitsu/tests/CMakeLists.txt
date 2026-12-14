@@ -4597,6 +4597,45 @@ if(RJ_INSTALL_TESTS)
         LIBRARY DESTINATION ${RJ_INSTALL_TEST_BIN_DIR}
     )
 endif()
+# Keep the same CU topology for both synthetic devices so only the target identity changes.
+file(READ "${PROJECT_SOURCE_DIR}/configs/gfx1010_rx5700xt.json" _rdna1_fixture)
+foreach(_minor IN ITEMS 1 2)
+    math(EXPR _gc_revision "3 - ${_minor}")
+    set(_target "gfx101${_minor}")
+    string(JSON _config SET "${_rdna1_fixture}" vm target "\"${_target}\"")
+    string(
+        JSON _config
+        SET "${_config}"
+        vm
+        gpu
+        device
+        gfx_target_version
+        "10010${_minor}"
+    )
+    string(
+        JSON _config
+        SET "${_config}"
+        vm
+        gpu
+        device
+        ip_versions
+        0
+        revision
+        "${_gc_revision}"
+    )
+    set(_fixture "${CMAKE_CURRENT_BINARY_DIR}/${_target}_discovery.json")
+    file(WRITE "${_fixture}" "${_config}")
+    rj_add_test(
+        REQUIRES_INTERPOSER
+        NAME "InterposerDrmTest.Rdna1MinorComputeDiscovery.${_target}"
+        COMMAND
+            ${RJ_CLI} --config "${_fixture}" -- $<TARGET_FILE:interposer_dup_test>
+            "--gtest_filter=InterposerDrmTest.Rdna1MinorComputeDiscovery"
+        ENVIRONMENT "RJ_TEST_GC_REVISION=${_gc_revision}"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    )
+endforeach()
+
 foreach(_config IN ITEMS gfx1100_w7900 gfx1201_r9700 gfx950_mi350x_kmd_2gpu)
     foreach(
         _case

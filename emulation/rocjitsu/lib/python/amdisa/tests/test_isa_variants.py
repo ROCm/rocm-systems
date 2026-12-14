@@ -10,6 +10,7 @@ from amdisa import IsaVariantsError, load_isa_variants
 from amdisa.__main__ import _group_isa_variant_args
 from amdisa.gpuisa import InstEncoding, Instruction, IsaSpec
 from amdisa.isa_profile import Cdna5Profile
+from amdisa.legalization import LegalizationGenerator
 
 
 def _spec() -> IsaSpec:
@@ -74,6 +75,19 @@ def test_loads_instruction_and_encoding_requirements(tmp_path: Path) -> None:
         instruction.encoding_feature_masks == {'VOP1_VOP_DPP16': 1}
         for instruction in instructions
     )
+
+
+def test_family_legalization_intersects_the_entire_feature_mask() -> None:
+    spec = _spec()
+    feature = 1 << 40
+    spec.inst_encodings[0].insts[0].required_feature_mask = feature
+    for second_mask in (0, feature):
+        spec.isa_variants = {'first': feature, 'second': second_mask}
+        generator = LegalizationGenerator([('cdna5', spec, None)])
+        entries = generator.classify('cdna5', 'cdna5')
+        assert any(entry.src_encoding == 'ENC_VOP1' for entry in entries) == bool(
+            second_mask
+        )
 
 
 def test_rejects_more_features_than_instruction_mask_can_represent(

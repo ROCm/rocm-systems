@@ -540,7 +540,7 @@ class LegalizationGenerator:
         for isa_name, spec, _ in self._specs:
             records: list[_InstRecord] = []
             # A family-wide table cannot assume a concrete target's features.
-            common_features = reduce(and_, spec.isa_variants.values(), 0xFFFFFFFF)
+            common_features = reduce(and_, spec.isa_variants.values(), -1)
             for enc in spec.inst_encodings:
                 if not enc.insts:
                     continue

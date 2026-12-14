@@ -14,6 +14,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -81,7 +82,7 @@ TEST(Rdna1DotVariantTest, ArchitectureDefaultKeepsGfx1010Legality) {
   }
 }
 
-TEST(Rdna1DotVariantTest, SignedDot4ExecutesInBothWaveSizesAndPreservesInactiveLanes) {
+TEST(Rdna1DotVariantTest, DotProductsExecuteInBothWaveSizesAndPreserveInactiveLanes) {
   constexpr std::array targets{ROCJITSU_CODE_TARGET_GFX1011, ROCJITSU_CODE_TARGET_GFX1012};
   constexpr std::array<uint32_t, 3> words{0xcc164000, 0x1c0e0501, 0};
   constexpr uint32_t sentinel = 0xdeadbeef;
@@ -125,6 +126,37 @@ TEST(Rdna1DotVariantTest, SignedDot4ExecutesInBothWaveSizesAndPreservesInactiveL
         EXPECT_EQ(cu->read_vgpr(base, lane), expected) << "lane " << lane;
       }
       EXPECT_EQ(wave->trapsts(), 0x10u);
+      struct AccumulatingCase {
+        std::array<uint32_t, 2> words;
+        uint32_t a, b, old_dst, expected;
+      };
+      constexpr auto bits = [](float value) { return std::bit_cast<uint32_t>(value); };
+      // DPP uses an identity lane permutation. NEG changes the low half and ABS the high half.
+      constexpr AccumulatingCase cases[] = {
+          {{0x1a000501, 0}, 0x807fff01, 0x02ff037f, 1000, 741},
+          {{0x04000501, 0}, 0x40003c00, 0x44004200, bits(5), bits(16)},
+          {{0x040004f2, 0}, 0, 0x3c003c00, bits(5), bits(6)}, // inline 1.0
+          {{0x040004fa, 0xff10e401}, 0x40003c00, 0x3c003c00, bits(5), bits(6)},
+          {{0x040004fa, 0xff20e401}, 0x40003c00, 0x3c003c00, bits(5), bits(4)},
+      };
+      for (const AccumulatingCase &c : cases) {
+        SCOPED_TRACE(c.words[0]);
+        SCOPED_TRACE(c.words[1]);
+        std::unique_ptr<Instruction> dot(decode_valid(*decoder, c.words.data()));
+        ASSERT_NE(dot, nullptr);
+        for (uint32_t lane = 0; lane < wave_size; ++lane) {
+          cu->write_vgpr(base, lane, c.old_dst);
+          cu->write_vgpr(base + 1, lane, c.a);
+          cu->write_vgpr(base + 2, lane, c.b);
+        }
+        std::string error;
+        ASSERT_TRUE(cu->execute_instruction(dot.get(), *wave, &error).succeeded()) << error;
+        for (uint32_t lane = 0; lane < wave_size; ++lane) {
+          EXPECT_EQ(cu->read_vgpr(base, lane),
+                    active_lanes & (uint64_t{1} << lane) ? c.expected : c.old_dst)
+              << lane;
+        }
+      }
       wave->halt();
     }
   }

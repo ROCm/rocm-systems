@@ -2159,6 +2159,42 @@ TEST(InterposerDrmTest, DeviceInfoReportsActiveCuCount) {
   EXPECT_EQ(close(kfd), 0);
 }
 
+TEST(InterposerDrmTest, Rdna1MinorComputeDiscovery) {
+  const char *revision = std::getenv("RJ_TEST_GC_REVISION");
+  ASSERT_NE(revision, nullptr);
+  const uint32_t gc_revision = std::string_view(revision) == "2" ? 2 : 1;
+  const int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  const int drm = open_drm_render();
+  ASSERT_GE(drm, 0);
+
+  uint32_t count = 0;
+  drm_amdgpu_info query{};
+  query.query_hw_ip.type = AMDGPU_HW_IP_COMPUTE;
+  query.query = AMDGPU_INFO_HW_IP_COUNT;
+  query.return_pointer = reinterpret_cast<uint64_t>(&count);
+  query.return_size = sizeof(count);
+  ASSERT_EQ(ioctl(drm, DRM_IOCTL_AMDGPU_INFO, &query), 0);
+  EXPECT_EQ(count, 1u);
+
+  drm_amdgpu_info_hw_ip ip{};
+  query.query = AMDGPU_INFO_HW_IP_INFO;
+  query.return_pointer = reinterpret_cast<uint64_t>(&ip);
+  query.return_size = sizeof(ip);
+  ASSERT_EQ(ioctl(drm, DRM_IOCTL_AMDGPU_INFO, &query), 0);
+  EXPECT_EQ(ip.ip_discovery_version, 0x0a0100u | gc_revision);
+  EXPECT_NE(ip.available_rings, 0u);
+
+  drm_amdgpu_info_device device{};
+  ASSERT_TRUE(query_drm_device_info(drm, &device));
+  EXPECT_EQ(device.external_rev, device.chip_rev + (gc_revision == 2 ? 0xau : 20u));
+  EXPECT_NE(device.cu_bitmap[0][0], 0u);
+  EXPECT_NE(device.num_rb_pipes, 0u);
+  EXPECT_NE(device.gl2c_cache_size, 0u);
+  EXPECT_EQ(close(drm), 0);
+  EXPECT_EQ(close(kfd), 0);
+}
+
 TEST(InterposerDrmTest, Gfx10CuBitmapMatchesActiveCount) {
   const int kfd = open_kfd();
   ASSERT_GE(kfd, 0);

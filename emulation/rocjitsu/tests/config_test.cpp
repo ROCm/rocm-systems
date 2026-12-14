@@ -4857,6 +4857,10 @@ TEST(ConfigLoaderTest, ResolvesRdna1MinorTargets) {
                                      std::format(R"("target": "{}")", test_case.name)));
     ASSERT_TRUE(replace_exactly_once(json, "100100", std::to_string(test_case.version)));
 
+    const uint32_t gc_revision = (test_case.gc_ip >> 8) & 0xff;
+    ASSERT_TRUE(replace_exactly_once(json, R"("revision": 10)",
+                                     std::format(R"("revision": {})", gc_revision)));
+
     util::StringDiagnostic diagnostic;
     auto loaded =
         config::load_config_from_string(json, rocjitsu::kEmbeddedSchema, diagnostic.emitter());
@@ -4864,6 +4868,9 @@ TEST(ConfigLoaderTest, ResolvesRdna1MinorTargets) {
     EXPECT_EQ(loaded.value().target, test_case.target);
     EXPECT_EQ(loaded.value().device.gfx_target_version, test_case.version);
     EXPECT_EQ(kmd::gc_ip_version_for_gfx_target_version(test_case.version), test_case.gc_ip);
+
+    ASSERT_FALSE(loaded.value().device.ip_versions.empty());
+    EXPECT_EQ(loaded.value().device.ip_versions.front().revision, gc_revision);
 
     ASSERT_TRUE(replace_exactly_once(json, std::to_string(test_case.version), "100100"));
     expect_config_target_failure(json, "vm target does not match device.gfx_target_version");

@@ -143,9 +143,15 @@ inline std::optional<uint32_t> gfx_target_version_from_name(std::string_view nam
 
 constexpr uint32_t external_rev_id_for_gfx_target_version(uint32_t gfx_target_version,
                                                           uint32_t revision_id) {
-  // Navi10/Navi21 offsets from the amdgpu driver's nv_common_early_init.
+  // Navi offsets from the amdgpu driver's nv_common_early_init.
   if (gfx_target_version == 100100) {
     return revision_id + 0x1;
+  }
+  if (gfx_target_version == 100101) {
+    return revision_id + 0xa;
+  }
+  if (gfx_target_version == 100102) {
+    return revision_id + 20;
   }
   if (gfx_target_version == 100300) {
     return revision_id + 0x28;
@@ -224,6 +230,7 @@ constexpr uint32_t gb_addr_config_for_arch(rocjitsu::IsaFamily arch) {
 }
 
 constexpr uint32_t gb_addr_config_for_gfx_target_version(uint32_t gfx_target_version) {
+  // Navi12 and Navi14 tile configurations are unqualified and use the zero fallback.
   // Navi10/Navi21 GB_ADDR_CONFIG defaults in gc_10_1_0/gc_10_3_0_default.h.
   if (gfx_target_version == 100100) {
     return 0x44;
