@@ -4,6 +4,7 @@
  */
 
 #include "context.h"
+#include "hipfile-span.h"
 #include "mountinfo.h"
 
 #include <libmount/libmount.h>
@@ -101,7 +102,7 @@ LibMountHelper::getMountInfo(dev_t dev) const
             case 0: { // option found
                 std::string_view mode{};
                 if (value) {
-                    mode = std::string_view(value, length);
+                    mode = asStringView(spanFromPointer(value, length));
                 }
                 if (mode == "ordered") {
                     mountinfo.options.ext4.journaling_mode = ExtJournalingMode::ordered;
@@ -140,7 +141,7 @@ LibMountHelper::getMountInfo(dev_t dev) const
             throw std::runtime_error("libmount: Could not get mount option: proto");
         }
         if (result == 0 && value) {
-            std::string_view proto(value, length);
+            const std::string_view proto{asStringView(spanFromPointer(value, length))};
             if (proto == "tcp") {
                 mountinfo.options.nfs.proto = NfsProto::tcp;
             }
