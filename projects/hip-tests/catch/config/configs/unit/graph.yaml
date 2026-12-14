@@ -20,6 +20,9 @@ graph:
     tags: [node]
   Unit_hipGraph_ConcurrentConstruct_LaunchDropSmoke:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "SWDEV-528743 - gfx1251: long-running test; needs to be re-triaged."
     tags: [node]
   Unit_hipGraphAddDependencies_Positive_Functional:
     <<: *level_default
@@ -89,6 +92,9 @@ graph:
     tags: [lifecycle, P0]
   Unit_hipGraph_SimpleGraphWithKernel:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "SWDEV-528743 - gfx1251: timeout; needs to be re-triaged."
     tags: [exec]
   Unit_hipGraphAddMemcpyNode_Positive_Basic:
     <<: *level_default

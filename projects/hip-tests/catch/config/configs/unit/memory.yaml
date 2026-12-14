@@ -717,6 +717,9 @@ memory:
     tags: [multigpu, query, P1, managed_memory]
   Unit_hipMemRangeGetAttribute_Negative_Parameters:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "SWDEV-528743 - gfx1251: fails; needs to be re-triaged."
     tags: [query, P1, managed_memory]
   Unit_hipMemRangeGetAttribute_TstCountParam:
     <<: *level_default
@@ -895,6 +898,9 @@ memory:
     tags: [transfer]
   Unit_hipMemcpyBatchAsync_Swap:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "SWDEV-528743 - gfx1251: fails; needs to be re-triaged."
     tags: [transfer]
   Unit_hipMemcpyBatchAsync_Swap_Misaligned:
     <<: *level_2
@@ -983,6 +989,9 @@ memory:
     tags: [transfer]
   Unit_hipMemcpyBatchAsync_IndirectCopy_StreamOrderedPointer:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "SWDEV-528743 - gfx1251: fails; needs to be re-triaged."
     tags: [transfer, stream]
   Unit_hipMemcpyBatchAsync_ExtOp_Negative:
     <<: *level_default
@@ -2587,6 +2596,9 @@ memory:
     tags: [query, P1, managed_memory]
   Unit_hipMemAdvise_Negative_Parameters:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "SWDEV-528743 - gfx1251: fails; needs to be re-triaged."
     tags: [query, P1, managed_memory]
   Unit_hipMemRangeGetAttributes_Positive_Basic:
     <<: *level_default

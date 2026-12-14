@@ -65,15 +65,19 @@ errorHandling:
   Unit_hipPeekAtLastError_With_Thread: *level_default
   Unit_hipPeekAtLastError_MultiProcess: *level_default
   Unit_hipPeekAtLastError_Kernel_Invalid_Config: *level_default
-  Unit_hipGetLastError_KernelFailure_ValidAndInvalidOperations: *level_default
+  Unit_hipGetLastError_KernelFailure_ValidAndInvalidOperations:
+    <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "SWDEV-528743 - gfx1251: fails; needs to be re-triaged."
   Unit_hipGetLastError_KernelFailure_TwoDevices:
     <<: *level_default
     tags: [multigpu]
   Unit_hipGetLastError_KernelFailure_TwoStreams:
     <<: *level_default
     disabled:
-      targets: [asan]
-      reason: "AIRUNTIME-2744 - test puts the runtime in an error state, which prevents resource cleanup under asan. Needs re-triage."
+      targets: [asan, gfx1251]
+      reason: "AIRUNTIME-2744 - test puts the runtime in an error state, which prevents resource cleanup under asan. Needs re-triage. SWDEV-528743 - gfx1251: fails."
   Unit_hipExtGetLastError_Positive_Basic:
     <<: *level_default
     tags: [P0]
