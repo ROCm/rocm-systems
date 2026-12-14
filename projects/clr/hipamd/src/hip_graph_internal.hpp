@@ -2446,8 +2446,18 @@ class GraphMemcpyNode : public GraphNode {
       return hipSuccess;
     }
     commands_.reserve(1);
-    amd::Command* command;
+    amd::Command* command = nullptr;
     status = ihipMemcpy3DCommand(command, &copyParams_, stream);
+    // A capture-eligible same-device rect copy must stay on the shader blit kernel:
+    // SDMA work writes no AQL packet, so it would run at instantiation instead of
+    // being recorded. GraphMemcpyNode1D::CreateCommand pins hipCopyBuffer the same way.
+    if (status == hipSuccess && command != nullptr &&
+        command->type() == CL_COMMAND_COPY_BUFFER_RECT && GraphCaptureEnabled()) {
+      amd::CopyMemoryCommand* cpycmd = static_cast<amd::CopyMemoryCommand*>(command);
+      amd::CopyMetadata copyMetadata = cpycmd->copyMetadata();
+      copyMetadata.copyEnginePreference_ = amd::CopyMetadata::CopyEnginePreference::BLIT;
+      cpycmd->SetCopyMetadata(copyMetadata);
+    }
     commands_.emplace_back(command);
 
     return status;
@@ -2589,7 +2599,23 @@ class GraphMemcpyNode : public GraphNode {
     }
   }
   virtual bool GraphCaptureEnabled() override {
-    return copyParams_.kind == hipMemcpyDeviceToDevice;
+    if (copyParams_.kind != hipMemcpyDeviceToDevice) {
+      return false;
+    }
+    // Array copies run on the image blit kernels, which are always captured.
+    if (copyParams_.srcArray != nullptr || copyParams_.dstArray != nullptr) {
+      return true;
+    }
+    // Pointer copies are captured only when both sides sit on the same device, like
+    // GraphMemcpyNode1D. A peer copy takes the SDMA path, which records no packet, so
+    // it has to run uncaptured at launch instead.
+    size_t sOffset = 0, dOffset = 0;
+    amd::Memory* srcMemory = getMemoryObjectForCurrentDevice(copyParams_.srcPtr.ptr, sOffset);
+    amd::Memory* dstMemory = getMemoryObjectForCurrentDevice(copyParams_.dstPtr.ptr, dOffset);
+    if (srcMemory == nullptr || dstMemory == nullptr) {
+      return false;
+    }
+    return hipCopyBuffer == ihipGetMemcpyType(srcMemory, dstMemory, copyParams_.kind);
   }
 
   // Returns true when this memcpy will NOT use the SDMA engine, so no

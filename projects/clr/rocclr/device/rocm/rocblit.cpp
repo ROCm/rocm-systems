@@ -2215,10 +2215,20 @@ bool KernelBlitManager::copyBufferRect(device::Memory& srcMemory, device::Memory
   const bool sdmaRectWouldSerialize =
       !dwordAlignedRect && hostDeviceRect && ((sizeIn[1] * sizeIn[2]) > kSdmaRectRowSerializeLimit);
 
+  // SDMA writes no AQL packet, so a copy that is being captured into a graph, or that
+  // asked for the shader engine, has to stay on the rect kernel below. Otherwise it
+  // would run right here at capture time and record nothing. submitFillMemory() forces
+  // the blit path during capture for the same reason. disableCopyBufferRect_ still wins:
+  // the rect kernel is not available then.
+  const bool preferBlit =
+      (copyMetadata.copyEnginePreference_ == amd::CopyMetadata::CopyEnginePreference::BLIT) ||
+      (gpu().command() != nullptr && gpu().command()->getPktCapturingState());
+
   // Fall into the ROC path for rejected transfers
   if (dev().info().pcie_atomics_ && !sdmaRectWouldSerialize &&
-      (setup_.disableCopyBufferRect_ || srcMemory.isHostMemDirectAccess() ||
-       dstMemory.isHostMemDirectAccess())) {
+      (setup_.disableCopyBufferRect_ ||
+       (!preferBlit &&
+        (srcMemory.isHostMemDirectAccess() || dstMemory.isHostMemDirectAccess())))) {
     result = DmaBlitManager::copyBufferRect(srcMemory, dstMemory, srcRectIn, dstRectIn, sizeIn,
                                             entire, copyMetadata);
 

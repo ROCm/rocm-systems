@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include <algorithm>
 #include <functional>
 
 #include <hip_test_common.hh>
@@ -330,6 +331,79 @@ HIP_TEST_CASE(Unit_hipGraphAddMemcpyNode_Negative_Parameters) {
 
     HIP_CHECK(hipGraphDestroy(graph));
   }
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *    - Verify that a 2D device-to-device memcpy node on host-direct-access memory is captured
+ * instead of being executed by hipGraphInstantiate. Such a copy used to be routed to the SDMA
+ * engine, which writes no AQL packet: instantiation recorded nothing, wrote the destination
+ * early and returned hipErrorUnknown. Managed memory is host-direct-access on hardware; so is
+ * every hipMalloc allocation under DTIF fast copy on the functional model. The row pitch is
+ * deliberately not dword-aligned, matching the reported case.
+ * Test source
+ * ------------------------
+ *    - unit/graph/hipGraphAddMemcpyNode.cc
+ * Test requirements
+ * ------------------------
+ *    - Managed memory support on device 0
+ *    - HIP_VERSION >= 5.2
+ */
+HIP_TEST_CASE(Unit_hipGraphAddMemcpyNode_Positive_ManagedMemory2D) {
+  CHECK_MANAGED_MEMORY_SUPPORT
+
+  constexpr size_t kWidth = 255;  // Not dword aligned, as in the reported failure.
+  constexpr size_t kHeight = 4;
+  constexpr size_t kBytes = kWidth * kHeight;
+  constexpr char kSrcValue = 1;
+
+  char* src = nullptr;
+  char* dst = nullptr;
+  HIP_CHECK(hipMallocManaged(&src, kBytes));
+  HIP_CHECK(hipMallocManaged(&dst, kBytes));
+  std::fill_n(src, kBytes, kSrcValue);
+  std::fill_n(dst, kBytes, static_cast<char>(0));
+
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+
+  hipMemcpy3DParms params = {};
+  params.srcPtr = make_hipPitchedPtr(src, kWidth, kWidth, kHeight);
+  params.dstPtr = make_hipPitchedPtr(dst, kWidth, kWidth, kHeight);
+  params.srcPos = make_hipPos(0, 0, 0);
+  params.dstPos = make_hipPos(0, 0, 0);
+  params.extent = make_hipExtent(kWidth, kHeight, 1);
+  params.kind = hipMemcpyDeviceToDevice;
+
+  hipGraphNode_t node = nullptr;
+  HIP_CHECK(hipGraphAddMemcpyNode(&node, graph, nullptr, 0, &params));
+
+  hipGraphExec_t graph_exec = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+
+  // The node must not have run yet: instantiation only records it.
+  HIP_CHECK(hipDeviceSynchronize());
+  for (size_t i = 0; i < kBytes; ++i) {
+    INFO("Destination written at instantiation, index " << i);
+    REQUIRE(dst[i] == 0);
+  }
+
+  hipStream_t stream = nullptr;
+  HIP_CHECK(hipStreamCreate(&stream));
+  HIP_CHECK(hipGraphLaunch(graph_exec, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  for (size_t i = 0; i < kBytes; ++i) {
+    INFO("Destination mismatch at index " << i);
+    REQUIRE(dst[i] == kSrcValue);
+  }
+
+  HIP_CHECK(hipStreamDestroy(stream));
+  HIP_CHECK(hipGraphExecDestroy(graph_exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+  HIP_CHECK(hipFree(dst));
+  HIP_CHECK(hipFree(src));
 }
 
 /**
