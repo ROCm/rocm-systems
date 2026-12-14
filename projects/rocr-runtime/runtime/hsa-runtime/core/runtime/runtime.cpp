@@ -1073,21 +1073,24 @@ hsa_status_t Runtime::InteropMap(uint32_t num_agents, Agent** agents, hsa_handle
 hsa_status_t Runtime::InteropUnmap(void* ptr) {
   auto& driver = core::Runtime::runtime_singleton_->AgentDriver(DriverType::KFD);
 
+  // Remove the entry before releasing the address: once DeregisterMemory returns, a concurrent
+  // InteropMap may be handed the same address and insert a new entry for it.
+  AllocationRegion entry;
   {
     std::lock_guard<std::shared_mutex> lock(memory_lock_);
-    if (allocation_map_.find(ptr) == allocation_map_.end())
-      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    auto it = allocation_map_.find(ptr);
+    if (it == allocation_map_.end()) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    entry = std::move(it->second);
+    allocation_map_.erase(it);
   }
 
   hsa_status_t err = driver.MakeMemoryUnresident(ptr);
-  if (err != HSA_STATUS_SUCCESS) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-
-  err = driver.DeregisterMemory(ptr);
-  if (err != HSA_STATUS_SUCCESS) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-
-  {
+  if (err == HSA_STATUS_SUCCESS) err = driver.DeregisterMemory(ptr);
+  if (err != HSA_STATUS_SUCCESS) {
+    // Still registered with the thunk: put the entry back so the caller can retry.
     std::lock_guard<std::shared_mutex> lock(memory_lock_);
-    allocation_map_.erase(ptr);
+    allocation_map_[ptr] = std::move(entry);
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
   return HSA_STATUS_SUCCESS;
 }
