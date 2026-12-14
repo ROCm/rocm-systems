@@ -63,6 +63,11 @@ chronology without replacing them with execution time. Download JSON preserves
 the full parsed `{index,runs}`, including ordered samples, exit codes and
 diagnostics, independently of filters.
 
+Until the user chooses a scope, filters select every target, thread policy and
+suite except suites whose workloads all record a `plugin_profile`, such as
+`Race Detector`. Overview totals and their 1W eligibility therefore follow the
+plain emulator; selecting the suite adds its workloads to them.
+
 ## Preparing and publishing measurements
 
 See [Benchmark recipes](benchmark-recipes.md) for the v1/v2/v3 workload tables and
