@@ -5,6 +5,7 @@
 // Owns validation and dispatch for RDNA VOPDXY, which has no arithmetic modifiers.
 
 #include "common/validation.h"
+#include "fp/selection_status.h"
 #include "rj_arith/detail/rj_arith_dot.h"
 #include "rj_arith/detail/rj_arith_dual.h"
 #include "rj_arith/detail/rj_arith_fp.h"
@@ -19,14 +20,11 @@
 int rj_arith_v_dual_fmac_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
-    int error = rj_arith_v_fmac_f32_w32(flags, 0, 0, d, a, b, trapsts);
+    const int error = rj_arith_v_fmac_f32_w32_gfx10(flags, 0, 0, d, a, b, trapsts);
     return error ? error : RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  return rj_arith_v_fmac_f32_w32(flags, exec_mask, 0, d, a, b, trapsts);
+  return rj_arith_v_fmac_f32_w32_gfx10(flags, exec_mask, 0, d, a, b, trapsts);
 }
 
 // Accumulate fused A*B into D for selected lanes.
@@ -36,9 +34,6 @@ int rj_arith_v_dual_fmac_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
                                        uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
     int error = rj_arith_v_fmac_f32_w32_gfx12(flags, 0, 0, d, a, b, excp_flag_user);
     return error ? error : RJ_ARITH_ERROR_INVALID_FLAGS;
@@ -52,14 +47,11 @@ int rj_arith_v_dual_fmac_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 int rj_arith_v_dual_fmaak_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, uint32_t literal, uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
-    int error = rj_arith_v_fmaak_f32_w32(flags, 0, 0, d, a, b, literal, trapsts);
+    const int error = rj_arith_v_fmaak_f32_w32_gfx10(flags, 0, 0, d, a, b, literal, trapsts);
     return error ? error : RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  return rj_arith_v_fmaak_f32_w32(flags, exec_mask, 0, d, a, b, literal, trapsts);
+  return rj_arith_v_fmaak_f32_w32_gfx10(flags, exec_mask, 0, d, a, b, literal, trapsts);
 }
 
 // Compute fused A*B+literal for selected lanes.
@@ -69,9 +61,6 @@ int rj_arith_v_dual_fmaak_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         uint32_t literal, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
     int error = rj_arith_v_fmaak_f32_w32_gfx12(flags, 0, 0, d, a, b, literal, excp_flag_user);
     return error ? error : RJ_ARITH_ERROR_INVALID_FLAGS;
@@ -85,14 +74,11 @@ int rj_arith_v_dual_fmaak_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 int rj_arith_v_dual_fmamk_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t literal,
                                   const uint32_t *const *b, uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
-    int error = rj_arith_v_fmamk_f32_w32(flags, 0, 0, d, a, literal, b, trapsts);
+    const int error = rj_arith_v_fmamk_f32_w32_gfx10(flags, 0, 0, d, a, literal, b, trapsts);
     return error ? error : RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  return rj_arith_v_fmamk_f32_w32(flags, exec_mask, 0, d, a, literal, b, trapsts);
+  return rj_arith_v_fmamk_f32_w32_gfx10(flags, exec_mask, 0, d, a, literal, b, trapsts);
 }
 
 // Compute fused A*literal+B for selected lanes.
@@ -102,9 +88,6 @@ int rj_arith_v_dual_fmamk_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *const *a, uint32_t literal,
                                         const uint32_t *const *b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
     int error = rj_arith_v_fmamk_f32_w32_gfx12(flags, 0, 0, d, a, literal, b, excp_flag_user);
     return error ? error : RJ_ARITH_ERROR_INVALID_FLAGS;
@@ -118,14 +101,11 @@ int rj_arith_v_dual_fmamk_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 int rj_arith_v_dual_mul_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
-    int error = rj_arith_v_mul_f32_w32(flags, 0, 0, d, a, b, trapsts);
+    const int error = rj_arith_v_mul_f32_w32_gfx10(flags, 0, 0, d, a, b, trapsts);
     return error ? error : RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  return rj_arith_v_mul_f32_w32(flags, exec_mask, 0, d, a, b, trapsts);
+  return rj_arith_v_mul_f32_w32_gfx10(flags, exec_mask, 0, d, a, b, trapsts);
 }
 
 // Multiply the operands for selected lanes.
@@ -135,11 +115,6 @@ int rj_arith_v_dual_mul_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *excp_flag_user) {
-  using namespace rocjitsu::arith;
-
-  if (int error = validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
     int error = rj_arith_v_mul_f32_w32_gfx12(flags, 0, 0, d, a, b, excp_flag_user);
     return error ? error : RJ_ARITH_ERROR_INVALID_FLAGS;
@@ -153,14 +128,11 @@ int rj_arith_v_dual_mul_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 int rj_arith_v_dual_add_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
-    int error = rj_arith_v_add_f32_w32(flags, 0, 0, d, a, b, trapsts);
+    const int error = rj_arith_v_add_f32_w32_gfx10(flags, 0, 0, d, a, b, trapsts);
     return error ? error : RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  return rj_arith_v_add_f32_w32(flags, exec_mask, 0, d, a, b, trapsts);
+  return rj_arith_v_add_f32_w32_gfx10(flags, exec_mask, 0, d, a, b, trapsts);
 }
 
 // Add the operands for selected lanes.
@@ -170,9 +142,6 @@ int rj_arith_v_dual_add_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
     int error = rj_arith_v_add_f32_w32_gfx12(flags, 0, 0, d, a, b, excp_flag_user);
     return error ? error : RJ_ARITH_ERROR_INVALID_FLAGS;
@@ -186,14 +155,11 @@ int rj_arith_v_dual_add_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 int rj_arith_v_dual_sub_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
-    int error = rj_arith_v_sub_f32_w32(flags, 0, 0, d, a, b, trapsts);
+    const int error = rj_arith_v_sub_f32_w32_gfx10(flags, 0, 0, d, a, b, trapsts);
     return error ? error : RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  return rj_arith_v_sub_f32_w32(flags, exec_mask, 0, d, a, b, trapsts);
+  return rj_arith_v_sub_f32_w32_gfx10(flags, exec_mask, 0, d, a, b, trapsts);
 }
 
 // Subtract B from A for selected lanes.
@@ -203,9 +169,6 @@ int rj_arith_v_dual_sub_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
     int error = rj_arith_v_sub_f32_w32_gfx12(flags, 0, 0, d, a, b, excp_flag_user);
     return error ? error : RJ_ARITH_ERROR_INVALID_FLAGS;
@@ -219,14 +182,11 @@ int rj_arith_v_dual_sub_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 int rj_arith_v_dual_subrev_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
-    int error = rj_arith_v_subrev_f32_w32(flags, 0, 0, d, a, b, trapsts);
+    const int error = rj_arith_v_subrev_f32_w32_gfx10(flags, 0, 0, d, a, b, trapsts);
     return error ? error : RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  return rj_arith_v_subrev_f32_w32(flags, exec_mask, 0, d, a, b, trapsts);
+  return rj_arith_v_subrev_f32_w32_gfx10(flags, exec_mask, 0, d, a, b, trapsts);
 }
 
 // Subtract A from B for selected lanes.
@@ -236,9 +196,6 @@ int rj_arith_v_dual_subrev_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,
                                          uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
     int error = rj_arith_v_subrev_f32_w32_gfx12(flags, 0, 0, d, a, b, excp_flag_user);
     return error ? error : RJ_ARITH_ERROR_INVALID_FLAGS;
@@ -253,9 +210,6 @@ int rj_arith_v_dual_mul_dx9_zero_f32_w32(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,
                                          uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
     int error = rj_arith_v_mul_dx9_zero_f32_w32(flags, 0, 0, d, a, b, trapsts);
     return error ? error : RJ_ARITH_ERROR_INVALID_FLAGS;
@@ -270,9 +224,6 @@ int rj_arith_v_dual_mul_dx9_zero_f32_w32_gfx12(uint64_t flags, uint32_t exec_mas
                                                uint64_t instruction_flags, uint32_t *const *d,
                                                const uint32_t *const *a, const uint32_t *const *b,
                                                uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
     int error = rj_arith_v_mul_dx9_zero_f32_w32_gfx12(flags, 0, 0, d, a, b, excp_flag_user);
     return error ? error : RJ_ARITH_ERROR_INVALID_FLAGS;
@@ -315,14 +266,11 @@ int rj_arith_v_dual_cndmask_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 int rj_arith_v_dual_max_num_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
-    int error = rj_arith_v_max_num_f32_w32(flags, 0, 0, d, a, b, excp_flag_user);
-    return error ? error : RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  return rj_arith_v_max_num_f32_w32(flags, exec_mask, 0, d, a, b, excp_flag_user);
+  return rocjitsu::arith::rdna_binary_selection<32, false, true, false>(
+      flags, exec_mask, 0, d, a, b, excp_flag_user, rj_arith_v_max_num_f32_w32);
 }
 
 // Select the minimum with numeric-preferred NaN selection for selected lanes.
@@ -331,14 +279,11 @@ int rj_arith_v_dual_max_num_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 int rj_arith_v_dual_min_num_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
-    int error = rj_arith_v_min_num_f32_w32(flags, 0, 0, d, a, b, excp_flag_user);
-    return error ? error : RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  return rj_arith_v_min_num_f32_w32(flags, exec_mask, 0, d, a, b, excp_flag_user);
+  return rocjitsu::arith::rdna_binary_selection<32, false, false, false>(
+      flags, exec_mask, 0, d, a, b, excp_flag_user, rj_arith_v_min_num_f32_w32);
 }
 
 // Select the maximum for selected lanes.
@@ -347,14 +292,11 @@ int rj_arith_v_dual_min_num_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 int rj_arith_v_dual_max_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
-    int error = rj_arith_v_max_f32_w32(flags, 0, 0, d, a, b, trapsts);
-    return error ? error : RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  return rj_arith_v_max_f32_w32(flags, exec_mask, 0, d, a, b, trapsts);
+  return rocjitsu::arith::rdna_binary_selection<32, true, true, false>(
+      flags, exec_mask, 0, d, a, b, trapsts, rj_arith_v_max_f32_w32);
 }
 
 // Select the minimum for selected lanes.
@@ -363,14 +305,11 @@ int rj_arith_v_dual_max_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t ins
 int rj_arith_v_dual_min_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
-    int error = rj_arith_v_min_f32_w32(flags, 0, 0, d, a, b, trapsts);
-    return error ? error : RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  return rj_arith_v_min_f32_w32(flags, exec_mask, 0, d, a, b, trapsts);
+  return rocjitsu::arith::rdna_binary_selection<32, true, false, false>(
+      flags, exec_mask, 0, d, a, b, trapsts, rj_arith_v_min_f32_w32);
 }
 
 // Add the operands for selected lanes.

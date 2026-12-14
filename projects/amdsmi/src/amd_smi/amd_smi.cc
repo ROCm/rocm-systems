@@ -6762,6 +6762,9 @@ amdsmi_status_t amdsmi_get_pcie_info(amdsmi_processor_handle processor_handle,
       case RSMI_PCIE_SLOT_CEM:
         info->pcie_static.slot_type = AMDSMI_CARD_FORM_FACTOR_CEM;
         break;
+      case RSMI_PCIE_SLOT_EAM:
+        info->pcie_static.slot_type = AMDSMI_CARD_FORM_FACTOR_EAM;
+        break;
       default:
         info->pcie_static.slot_type = AMDSMI_CARD_FORM_FACTOR_UNKNOWN;
     }

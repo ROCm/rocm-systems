@@ -3,7 +3,6 @@
 
 // Low/high-half integer multiplication with signed or unsigned operands.
 // Owns public entry points and their validation/dispatch policy.
-// 24-bit truncation/sign extension follow rocjitsu shared/simd_glue.h.
 
 #include "integer/integer_mul.h"
 #include "common/bits.h"

@@ -10,9 +10,26 @@
 #include "rocjitsu/isa/arch/amdgpu/cdna3/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/encodings.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/operand.h"
+#include <utility>
 
 namespace rocjitsu {
 namespace cdna3 {
+
+enum class InstructionExecutionId : size_t;
+
+class Vop3pMfmaVdstSrc0Src1Src2Operands : public Vop3pMfma {
+protected:
+  Vop3pMfmaVdstSrc0Src1Src2Operands(std::in_place_index_t<0>, std::string_view mnemonic,
+                                    const MachineInst *inst, InstructionExecutionId id);
+  Vop3pMfmaVdstSrc0Src1Src2Operands(std::in_place_index_t<1>, std::string_view mnemonic,
+                                    const MachineInst *inst, InstructionExecutionId id);
+
+public:
+  Operand vdst;
+  Operand src0;
+  Operand src1;
+  Operand src2;
+};
 
 class VPkMadI16Vop3p : public Vop3p {
 public:
@@ -343,7 +360,7 @@ public:
   Operand src0;
 };
 
-class VMfmaF3216x16x8Xf32Vop3pMfma : public Vop3pMfma {
+class VMfmaF3216x16x8Xf32Vop3pMfma : public Vop3pMfmaVdstSrc0Src1Src2Operands {
 public:
   VMfmaF3216x16x8Xf32Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -354,13 +371,9 @@ public:
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
   }
-  Operand vdst;
-  Operand src0;
-  Operand src1;
-  Operand src2;
 };
 
-class VMfmaF3232x32x4Xf32Vop3pMfma : public Vop3pMfma {
+class VMfmaF3232x32x4Xf32Vop3pMfma : public Vop3pMfmaVdstSrc0Src1Src2Operands {
 public:
   VMfmaF3232x32x4Xf32Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -371,10 +384,6 @@ public:
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
   }
-  Operand vdst;
-  Operand src0;
-  Operand src1;
-  Operand src2;
 };
 
 class VMfmaF3232x32x12bF32Vop3pMfma : public Vop3pMfma {
@@ -513,7 +522,7 @@ public:
   Operand src2;
 };
 
-class VMfmaF3232x32x8F16Vop3pMfma : public Vop3pMfma {
+class VMfmaF3232x32x8F16Vop3pMfma : public Vop3pMfmaVdstSrc0Src1Src2Operands {
 public:
   VMfmaF3232x32x8F16Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -524,13 +533,9 @@ public:
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
   }
-  Operand vdst;
-  Operand src0;
-  Operand src1;
-  Operand src2;
 };
 
-class VMfmaF3216x16x16F16Vop3pMfma : public Vop3pMfma {
+class VMfmaF3216x16x16F16Vop3pMfma : public Vop3pMfmaVdstSrc0Src1Src2Operands {
 public:
   VMfmaF3216x16x16F16Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -541,10 +546,6 @@ public:
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
   }
-  Operand vdst;
-  Operand src0;
-  Operand src1;
-  Operand src2;
 };
 
 class VMfmaI3232x32x42bI8Vop3pMfma : public Vop3pMfma {
@@ -598,7 +599,7 @@ public:
   Operand src2;
 };
 
-class VMfmaI3232x32x16I8Vop3pMfma : public Vop3pMfma {
+class VMfmaI3232x32x16I8Vop3pMfma : public Vop3pMfmaVdstSrc0Src1Src2Operands {
 public:
   VMfmaI3232x32x16I8Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -609,13 +610,9 @@ public:
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
   }
-  Operand vdst;
-  Operand src0;
-  Operand src1;
-  Operand src2;
 };
 
-class VMfmaI3216x16x32I8Vop3pMfma : public Vop3pMfma {
+class VMfmaI3216x16x32I8Vop3pMfma : public Vop3pMfmaVdstSrc0Src1Src2Operands {
 public:
   VMfmaI3216x16x32I8Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -626,10 +623,6 @@ public:
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
   }
-  Operand vdst;
-  Operand src0;
-  Operand src1;
-  Operand src2;
 };
 
 class VMfmaF3232x32x42bBf16Vop3pMfma : public Vop3pMfma {
@@ -683,7 +676,7 @@ public:
   Operand src2;
 };
 
-class VMfmaF3232x32x8Bf16Vop3pMfma : public Vop3pMfma {
+class VMfmaF3232x32x8Bf16Vop3pMfma : public Vop3pMfmaVdstSrc0Src1Src2Operands {
 public:
   VMfmaF3232x32x8Bf16Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -694,13 +687,9 @@ public:
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
   }
-  Operand vdst;
-  Operand src0;
-  Operand src1;
-  Operand src2;
 };
 
-class VMfmaF3216x16x16Bf16Vop3pMfma : public Vop3pMfma {
+class VMfmaF3216x16x16Bf16Vop3pMfma : public Vop3pMfmaVdstSrc0Src1Src2Operands {
 public:
   VMfmaF3216x16x16Bf16Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -711,10 +700,6 @@ public:
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
   }
-  Operand vdst;
-  Operand src0;
-  Operand src1;
-  Operand src2;
 };
 
 class VSmfmacF3216x16x32F16Vop3pMfma : public Vop3pMfma {
@@ -797,7 +782,7 @@ public:
   Operand src2;
 };
 
-class VMfmaF3216x16x32Bf8Bf8Vop3pMfma : public Vop3pMfma {
+class VMfmaF3216x16x32Bf8Bf8Vop3pMfma : public Vop3pMfmaVdstSrc0Src1Src2Operands {
 public:
   VMfmaF3216x16x32Bf8Bf8Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -808,13 +793,9 @@ public:
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
   }
-  Operand vdst;
-  Operand src0;
-  Operand src1;
-  Operand src2;
 };
 
-class VMfmaF3216x16x32Bf8Fp8Vop3pMfma : public Vop3pMfma {
+class VMfmaF3216x16x32Bf8Fp8Vop3pMfma : public Vop3pMfmaVdstSrc0Src1Src2Operands {
 public:
   VMfmaF3216x16x32Bf8Fp8Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -825,13 +806,9 @@ public:
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
   }
-  Operand vdst;
-  Operand src0;
-  Operand src1;
-  Operand src2;
 };
 
-class VMfmaF3216x16x32Fp8Bf8Vop3pMfma : public Vop3pMfma {
+class VMfmaF3216x16x32Fp8Bf8Vop3pMfma : public Vop3pMfmaVdstSrc0Src1Src2Operands {
 public:
   VMfmaF3216x16x32Fp8Bf8Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -842,13 +819,9 @@ public:
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
   }
-  Operand vdst;
-  Operand src0;
-  Operand src1;
-  Operand src2;
 };
 
-class VMfmaF3216x16x32Fp8Fp8Vop3pMfma : public Vop3pMfma {
+class VMfmaF3216x16x32Fp8Fp8Vop3pMfma : public Vop3pMfmaVdstSrc0Src1Src2Operands {
 public:
   VMfmaF3216x16x32Fp8Fp8Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -859,13 +832,9 @@ public:
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
   }
-  Operand vdst;
-  Operand src0;
-  Operand src1;
-  Operand src2;
 };
 
-class VMfmaF3232x32x16Bf8Bf8Vop3pMfma : public Vop3pMfma {
+class VMfmaF3232x32x16Bf8Bf8Vop3pMfma : public Vop3pMfmaVdstSrc0Src1Src2Operands {
 public:
   VMfmaF3232x32x16Bf8Bf8Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -876,13 +845,9 @@ public:
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
   }
-  Operand vdst;
-  Operand src0;
-  Operand src1;
-  Operand src2;
 };
 
-class VMfmaF3232x32x16Bf8Fp8Vop3pMfma : public Vop3pMfma {
+class VMfmaF3232x32x16Bf8Fp8Vop3pMfma : public Vop3pMfmaVdstSrc0Src1Src2Operands {
 public:
   VMfmaF3232x32x16Bf8Fp8Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -893,13 +858,9 @@ public:
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
   }
-  Operand vdst;
-  Operand src0;
-  Operand src1;
-  Operand src2;
 };
 
-class VMfmaF3232x32x16Fp8Bf8Vop3pMfma : public Vop3pMfma {
+class VMfmaF3232x32x16Fp8Bf8Vop3pMfma : public Vop3pMfmaVdstSrc0Src1Src2Operands {
 public:
   VMfmaF3232x32x16Fp8Bf8Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -910,13 +871,9 @@ public:
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
   }
-  Operand vdst;
-  Operand src0;
-  Operand src1;
-  Operand src2;
 };
 
-class VMfmaF3232x32x16Fp8Fp8Vop3pMfma : public Vop3pMfma {
+class VMfmaF3232x32x16Fp8Fp8Vop3pMfma : public Vop3pMfmaVdstSrc0Src1Src2Operands {
 public:
   VMfmaF3232x32x16Fp8Fp8Vop3pMfma(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -927,10 +884,6 @@ public:
   void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
     modifiers.mfma = mfma_broadcast();
   }
-  Operand vdst;
-  Operand src0;
-  Operand src1;
-  Operand src2;
 };
 
 class VSmfmacF3216x16x64Bf8Bf8Vop3pMfma : public Vop3pMfma {

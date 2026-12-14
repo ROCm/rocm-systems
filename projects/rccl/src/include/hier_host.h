@@ -33,6 +33,9 @@ struct rcclHostLayout {
   int localRank; // Position among this host's ranks, in rank order
 };
 
+// Scratch at least doubles each time it grows, so this covers any size.
+constexpr int kHostHierMaxRetired = 64;
+
 struct rcclHostHier {
   struct rcclHostLayout layout;
   ncclComm_t intra; // Ranks of this host, ordered by local rank
@@ -41,9 +44,8 @@ struct rcclHostHier {
   // concurrently on two streams is unsafe.
   void* scratch;
   size_t scratchBytes;
-  // Recorded after each host-hierarchical collective, on whichever stream it ran. Consecutive collectives on the comm
-  // are ordered on the device, so the latest record follows every earlier use of scratch.
-  cudaEvent_t scratchUsed;
+  void* retired[kHostHierMaxRetired]; // Outgrown scratch buffers, freed at teardown
+  int nRetired;
 };
 
 // Returns true and fills layout when every host holds the same number of ranks,
@@ -71,6 +73,12 @@ int rcclHostHierChildren(const struct ncclComm* comm, ncclComm_t children[2]);
 // Sizes, in bytes, at which host-hierarchical AllReduce beat the default path in
 // gfx1250 MNNVL fp32 sum measurements with 8 ranks per host. False for unmeasured host counts.
 bool rcclHostHierAllReduceAutoWindow(int nHosts, size_t bytes);
+
+// Datatype and op combinations that auto mode uses at the fp32-sum sizes of rcclHostHierAllReduceAutoWindow, from
+// gfx1250 DPX measurements: sum on fp32, fp16, bf16 and fp8, which gained at every size of the window on two, four and
+// eight hosts. Prod, max, min, avg and integer sums lost at some window sizes. The caller still applies
+// opSplitsAcrossStages, which drops integer avg and PreMulSum.
+bool rcclHostHierAllReduceAutoType(ncclDataType_t datatype, ncclRedOp_t op);
 
 // Whether RCCL_HOST_HIER_ALLREDUCE and the operands allow host-hierarchical
 // AllReduce. registeredBuffers: the send or receive buffer is in a registered

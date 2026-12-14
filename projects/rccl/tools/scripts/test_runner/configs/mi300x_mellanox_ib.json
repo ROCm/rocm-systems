@@ -229,7 +229,7 @@
       "timeout": 180,
       "env_variables": {
         "NCCL_MULTI_SEGMENT_REGISTER": "1",
-        "NCCL_DEBUG_SUBSYS": "REG",
+        "NCCL_DEBUG_SUBSYS": "REG,TUNING",
         "NCCL_LOCAL_REGISTER": "1",
         "NCCL_CUMEM_ENABLE": "1",
         "NCCL_WIN_ENABLE": "1",
@@ -240,12 +240,22 @@
         {
           "name": "UBR_MultiSegment_All_Core",
           "description": "Single-node UBR multi-segment tests except jobs that need a dedicated env or two nodes",
-          "test_filter": "UBR_MultiSegment.*-UBR_MultiSegment.Generic:UBR_MultiSegment.GenericGraph:UBR_MultiSegment.Generic_Reuse:UBR_MultiSegment.Symmetric_Lsa:UBR_MultiSegment.Symmetric_Lsa_BeforeLegacyRecvOffsetCorruptsResult:UBR_MultiSegment.Symmetric_Lsa_RecvRangePastWindow*:UBR_MultiSegment.Symmetric_LsaGin:UBR_MultiSegment.Symmetric_Elastic_Gating:UBR_MultiSegment.DeepEP_Hybrid*:UBR_MultiSegment.NetProxyPartialFinalSegment:UBR_MultiSegment.DeepEP_ElasticWindowRegistration"
+          "test_filter": "UBR_MultiSegment.*-UBR_MultiSegment.Generic:UBR_MultiSegment.GenericGraph:UBR_MultiSegment.Generic_Reuse:UBR_MultiSegment.Symmetric_Lsa:UBR_MultiSegment.Symmetric_Lsa_AllGather:UBR_MultiSegment.Symmetric_Lsa_ReduceScatter:UBR_MultiSegment.Symmetric_Elastic_Lsa:UBR_MultiSegment.Symmetric_Elastic_Lsa_AllGather:UBR_MultiSegment.Symmetric_Elastic_Lsa_AlltoAll:UBR_MultiSegment.Symmetric_Elastic_Lsa_ReduceScatter:UBR_MultiSegment.CE_RecvOffset:UBR_MultiSegment.CE_RecvOffset_BeforeLegacyCorruptsResult:UBR_MultiSegment.Symmetric_Lsa_RecvRange*:UBR_MultiSegment.Symmetric_LsaGin:UBR_MultiSegment.Symmetric_Elastic_Gating:UBR_MultiSegment.DeepEP_Hybrid*:UBR_MultiSegment.NetProxyPartialFinalSegment:UBR_MultiSegment.DeepEP_ElasticWindowRegistration:UBR_MultiSegment.HandleType_*IpcRegistration"
         },
         {
           "name": "UBR_MultiSegment_Generic_Reuse",
           "description": "Register once, AllReduce twice - multi-segment registration reuse (IPC or NET)",
           "test_filter": "UBR_MultiSegment.Generic_Reuse",
+          "env_variables": {
+            "RCCL_CE_ALLREDUCE": "0",
+            "NCCL_ALGO": "Ring",
+            "NCCL_PROTO": "Simple"
+          }
+        },
+        {
+          "name": "UBR_MultiSegment_HandleType_IPC",
+          "description": "FABRIC and mixed FABRIC/POSIX segments through P2P IPC registration; Ring/Simple with CE off so the AllReduce reaches the IPC path",
+          "test_filter": "UBR_MultiSegment.HandleType_*IpcRegistration",
           "env_variables": {
             "RCCL_CE_ALLREDUCE": "0",
             "NCCL_ALGO": "Ring",
@@ -259,6 +269,28 @@
           "env_variables": {
             "NCCL_ELASTIC_BUFFER_REGISTER": "0"
           }
+        },
+        {
+          "name": "UBR_MultiSegment_Generic_IPC",
+          "description": "Single-node 8-segment AllReduce. IPC cache must record numSegments 8 on every peer.",
+          "test_filter": "UBR_MultiSegment.Generic"
+        },
+        {
+          "name": "UBR_MultiSegment_Symmetric_Lsa",
+          "description": "Single-node symmetric AllReduce, AllGather, and ReduceScatter on GPU multi-segment windows",
+          "test_filter": "UBR_MultiSegment.Symmetric_Lsa:UBR_MultiSegment.Symmetric_Lsa_AllGather:UBR_MultiSegment.Symmetric_Lsa_ReduceScatter",
+          "env_variables": {
+            "NCCL_DEBUG_SUBSYS": "REG,TUNING",
+            "RCCL_CE_ALLREDUCE": "0"
+          }
+        },
+        {
+          "name": "UBR_MultiSegment_Symmetric_Elastic_Lsa",
+          "description": "Single-node elastic AllReduce, AllGather, AlltoAll, and ReduceScatter on the normal algorithm",
+          "test_filter": "UBR_MultiSegment.Symmetric_Elastic_Lsa:UBR_MultiSegment.Symmetric_Elastic_Lsa_AllGather:UBR_MultiSegment.Symmetric_Elastic_Lsa_AlltoAll:UBR_MultiSegment.Symmetric_Elastic_Lsa_ReduceScatter",
+          "env_variables": {
+            "NCCL_DEBUG_SUBSYS": "REG,TUNING"
+          }
         }
       ]
     },
@@ -271,7 +303,7 @@
       "num_gpus": 2,
       "timeout": 180,
       "env_variables": {
-        "NCCL_DEBUG_SUBSYS": "REG",
+        "NCCL_DEBUG_SUBSYS": "REG,TUNING",
         "NCCL_LOCAL_REGISTER": "1",
         "NCCL_CUMEM_ENABLE": "1",
         "NCCL_MULTI_SEGMENT_REGISTER": "1",
@@ -283,7 +315,7 @@
       "tests": [
         {
           "name": "UBR_MultiSegment_Symmetric_Elastic_Lsa_ReuseSysmemHandles",
-          "description": "Hybrid device+host symmetric window with NCCL_SYM_REUSE_SYSMEM_HANDLES=1: each host owner exports its POSIX fd, every rank joins the owner-fd allgather, and the LSA AllReduce stays correct",
+          "description": "Smoke run of the elastic device+host symmetric window with NCCL_SYM_REUSE_SYSMEM_HANDLES=1: the owner-fd export path runs and the LSA AllReduce stays correct. Handle reuse itself is asserted by the DeepEP HandleReuse tests.",
           "test_filter": "UBR_MultiSegment.Symmetric_Elastic_Lsa"
         }
       ]
@@ -311,7 +343,8 @@
         "RCCL_TEST_HYBRID_VMM_REQUIRE": "1",
         "NCCL_GIN_ENABLE": "1",
         "NCCL_GIN_TYPE": "2",
-        "RCCL_MPI_LOG_ALL_RANKS": "1"
+        "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "RCCL_TEST_NET_MSEG_REQUIRE": "1"
       },
       "tests": [
         {
@@ -351,7 +384,15 @@
         {
           "name": "UBR_MultiSegment_Symmetric_LsaGin",
           "description": "Cross-node AllGather over multi-segment symmetric windows exercising both the LSA (intra-node) and GIN (inter-node) legs; requires >=2 nodes and >=2 ranks per node",
-          "test_filter": "UBR_MultiSegment.Symmetric_LsaGin"
+          "test_filter": "UBR_MultiSegment.Symmetric_LsaGin:UBR_MultiSegment.Symmetric_LsaGin_AllGather:UBR_MultiSegment.Symmetric_LsaGin_AllReduce"
+        },
+        {
+          "name": "UBR_MultiSegment_Symmetric_LsaGin_LegacyFallback",
+          "description": "Cross-node multi-segment AllGather with the GIN symmetric kernels disabled takes the legacy path and still matches",
+          "test_filter": "UBR_MultiSegment.Symmetric_LsaGin_AllGather_LegacyFallback",
+          "env_variables": {
+            "NCCL_SYM_GIN_KERNELS_ENABLE": "0"
+          }
         },
         {
           "name": "DeepEP_Hybrid_Elastic_Gating",
@@ -368,6 +409,21 @@
           "env_variables": {
             "NCCL_SYM_REUSE_SYSMEM_HANDLES": "0"
           }
+        },
+        {
+          "name": "UBR_MultiSegment_Elastic_LsaGin",
+          "description": "DeepEP [GPU][CPU] AllGather, AllReduce, and ReduceScatter register per segment and take the legacy scheduler",
+          "test_filter": "UBR_MultiSegment.Symmetric_Elastic_LsaGin_AllGather:UBR_MultiSegment.Symmetric_Elastic_LsaGin_AllReduce:UBR_MultiSegment.Symmetric_Elastic_LsaGin_ReduceScatter"
+        },
+        {
+          "name": "UBR_MultiSegment_Hybrid_Collectives",
+          "description": "Hybrid imported-host AllGather, AllReduce, and ReduceScatter on two nodes. Handle reuse, then the normal algorithm.",
+          "test_filter": "UBR_MultiSegment.DeepEP_HybridAllGather:UBR_MultiSegment.DeepEP_HybridAllReduce:UBR_MultiSegment.DeepEP_HybridReduceScatter:UBR_MultiSegment.DeepEP_HybridGinOnlyWindowRegistration"
+        },
+        {
+          "name": "DeepEP_Hybrid_Rma_Positive",
+          "description": "Hybrid imported-CPU RMA IGet and out-of-range reject",
+          "test_filter": "RmaMultiSegmentMPITest.DeepEP_HybridImportedCpuSegmentIGet:RmaMultiSegmentMPITest.DeepEP_HybridOutOfRangeIGetRejected"
         },
         {
           "name": "UBR_MultiSegment_Symmetric_Elastic_RmaRegistration",
@@ -1549,6 +1605,11 @@
         {"name": "Register.CommRegisterHandleOutput", "description": "ncclCommRegister rejects a NULL handle pointer and returns a NULL handle for a CPU-backed buffer (NCCL PR #2433)", "test_filter": "Register.CommRegisterHandleOutput"},
         {"name": "SendRecv.SinglePairs", "description": "SendRecv single pairs", "test_filter": "SendRecv.SinglePairs"},
         {"name": "SendRecv.UserBufferRegister", "description": "SendRecv user buffer register", "test_filter": "SendRecv.UserBufferRegister"},
+        {"name": "SendRecv.LegacyLLExtendsPastPerChannelThreshold", "description": "Legacy LL extends past the per-channel P2P_LL_THRESHOLD when the payload fits one LL step (NCCL 2.32.6)", "test_filter": "SendRecv.LegacyLLExtendsPastPerChannelThreshold"},
+        {"name": "SendRecv.LegacyLLStaysSimpleAboveOneLLStep", "description": "Legacy LL stays SIMPLE when the payload no longer fits one LL step (NCCL 2.32.6)", "test_filter": "SendRecv.LegacyLLStaysSimpleAboveOneLLStep"},
+        {"name": "SendRecv.LegacyLLStaysSimpleAboveChannelBoundCap", "description": "Legacy LL stays SIMPLE above the channel-bound cap even though one LL step still fits (NCCL 2.32.6)", "test_filter": "SendRecv.LegacyLLStaysSimpleAboveChannelBoundCap"},
+        {"name": "SendRecv.LegacyLLExtendsWhenLLPlanExactlyFits", "description": "Legacy LL extends when the LL channel plan carries exactly the payload (NCCL 2.32.6)", "test_filter": "SendRecv.LegacyLLExtendsWhenLLPlanExactlyFits"},
+        {"name": "SendRecv.LegacyLLStaysSimpleWhenLLPlanCarriesHalfThePayload", "description": "Legacy LL stays SIMPLE when the LL plan carries half the payload (NCCL 2.32.6)", "test_filter": "SendRecv.LegacyLLStaysSimpleWhenLLPlanCarriesHalfThePayload"},
         {"name": "SendRecv.SingleRankGroupedSendRecvToSelf", "description": "1-rank grouped send/recv to self, default env and forced 256 P2P channels per peer", "test_filter": "SendRecv.SingleRankGroupedSendRecvToSelf"},
         {"name": "P2pMaxCtas", "description": "maxCTAs bounds P2P kernel grids (comm cap not a power of two, per-call Scatter/Gather and AlltoAll cap)", "test_filter": "P2pMaxCtas.*"},
         {"name": "GroupCall.Identical", "description": "GroupCall identical", "test_filter": "GroupCall.Identical"},
@@ -1604,13 +1665,19 @@
         {"name": "CollImplInfo.ReduceScatterMatchesDispatchLog", "description": "rcclGetCollImplInfo reports the ReduceScatter algo/proto/channels the dispatch log recorded, at every size", "test_filter": "CollImplInfo.ReduceScatterMatchesDispatchLog"},
         {"name": "CollImplInfo.ReduceScatterSymmetricMatchesDispatchLog", "description": "Same for ReduceScatter with buffers registered as symmetric windows (-R 2 path)", "test_filter": "CollImplInfo.ReduceScatterSymmetricMatchesDispatchLog"},
         {"name": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled", "description": "With cuMem disabled, rcclSymKGetInfo falls back to the real ReduceScatter backend and never claims SYM", "test_filter": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled"},
+        {"name": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedCpuClock", "description": "Verify a v8 profiler plugin that selects CLOCK_MONOTONIC gets host API events stamped by RCCL on that clock", "test_filter": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedCpuClock"},
+        {"name": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedRealtimeClock", "description": "Verify a v8 profiler plugin that selects CLOCK_REALTIME gets host API events stamped on that clock, not on CLOCK_MONOTONIC", "test_filter": "ProfilerV8Timestamp.HostApiEventsCarryNcclStampedRealtimeClock"},
+        {"name": "ProfilerV8Timestamp.KernelChannelEventsMapOntoSelectedCpuClock", "description": "Verify gpuClockSync maps GPU-timed KernelCh events onto the selected CPU clock, scaling the AMD wall_clock64 counter", "test_filter": "ProfilerV8Timestamp.KernelChannelEventsMapOntoSelectedCpuClock"},
+        {"name": "ProfilerNetPluginEvents.NetPluginMaskStartsNoProxyEvents", "description": "Verify a NetPlugin-only profiler mask starts no ProxyOp/ProxyStep events (NCCL 2.32.6 decoupling)", "test_filter": "ProfilerNetPluginEvents.NetPluginMaskStartsNoProxyEvents"},
         {"name": "IbTypedParam", "description": "NCCL_IB_* connection settings are typed params: AUTO/-1 named values, out-of-range rejection, boolean spellings", "test_filter": "IbTypedParam.*"},
         {"name": "ProfilerMultiPlugin", "description": "Verify independent plugin masks, contexts and parent handles with each plugin receiving child events", "test_filter": "ProfilerMultiPlugin.*"},
         {"name": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost", "description": "NCCL 71ef2f4: init peer checks run for every rank after hosts turn out nonuniform", "test_filter": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost"},
         {"name": "NonuniformHostLayout.DuplicateGpuUniformHosts", "description": "Duplicate GPU on one host is refused with uniform hosts", "test_filter": "NonuniformHostLayout.DuplicateGpuUniformHosts"},
         {"name": "InspectorUserTag.WritesCollRecords", "description": "Verify the Inspector plugin writes coll_perf records for AllReduces issued with a per-call profiler tag", "test_filter": "InspectorUserTag.WritesCollRecords"},
         {"name": "InspectorUserTag.CollRecordsCarryUserTag", "description": "Verify Inspector coll_perf records carry the per-call ncclCollConfig_t userProfilerTag as coll_user_tag (NCCL 2.32.6)", "test_filter": "InspectorUserTag.CollRecordsCarryUserTag"},
-        {"name": "ProfilerBatchedBroadcast.CollEventKeepsApiParent", "description": "A batched single-root broadcast keeps its profiler activation mask, user tag and API event handles when it becomes a Broadcast task", "test_filter": "ProfilerBatchedBroadcast.CollEventKeepsApiParent"}
+        {"name": "ProfilerBatchedBroadcast.CollEventKeepsApiParent", "description": "A batched single-root broadcast keeps its profiler activation mask, user tag and API event handles when it becomes a Broadcast task", "test_filter": "ProfilerBatchedBroadcast.CollEventKeepsApiParent"},
+        {"name": "InspectorCollAlgo.CollPerfCarriesAlgoProto", "description": "NCCL 2.32.6: Inspector JSON coll_perf records carry the collective's algorithm and protocol (coll_algo/coll_proto)", "test_filter": "InspectorCollAlgo.CollPerfCarriesAlgoProto"},
+        {"name": "InspectorCollAlgo.WritesCollRecords", "description": "Inspector profiler plugin writes coll_perf records for grouped AllReduces", "test_filter": "InspectorCollAlgo.WritesCollRecords"}
       ]
     },
     "collimplinfo_symmetric_cumem": {
@@ -1728,7 +1795,10 @@
       "tests": [
         {"name": "GinPluginInitFail.FinalizesWhenDevicesFailsAfterInit", "description": "NCCL 2.30.7 / NVIDIA/nccl#2179: ncclGinPluginInit() must finalize() the context when devices() fails after a successful init()", "test_filter": "GinPluginInitFail.FinalizesWhenDevicesFailsAfterInit"},
         {"name": "GinPluginInitFail.FinalizesWhenDevicesReportsZero", "description": "NCCL 2.30.7 / NVIDIA/nccl#2179: ncclGinPluginInit() must finalize() the context when devices() reports ndev <= 0 after a successful init()", "test_filter": "GinPluginInitFail.FinalizesWhenDevicesReportsZero"},
-        {"name": "GinPluginInitFail.DoesNotFinalizeAfterFailedInit", "description": "NCCL 2.30.7 / NVIDIA/nccl#2179: finalize() must not run for a GIN plugin whose init() failed", "test_filter": "GinPluginInitFail.DoesNotFinalizeAfterFailedInit"}
+        {"name": "GinPluginInitFail.DoesNotFinalizeAfterFailedInit", "description": "NCCL 2.30.7 / NVIDIA/nccl#2179: finalize() must not run for a GIN plugin whose init() failed", "test_filter": "GinPluginInitFail.DoesNotFinalizeAfterFailedInit"},
+        {"name": "GinRmaPluginVersion.LoadsGinPluginV15", "description": "NCCL 2.32.6 GIN plugin API v15: an external GIN plugin exporting only ncclGinPlugin_v15 is loaded and initialized", "test_filter": "GinRmaPluginVersion.LoadsGinPluginV15"},
+        {"name": "GinRmaPluginVersion.LoadsRmaPluginV17", "description": "NCCL 2.32.6 RMA plugin API v17: an external RMA plugin exporting only ncclRmaPlugin_v17 is loaded and initialized", "test_filter": "GinRmaPluginVersion.LoadsRmaPluginV17"},
+        {"name": "GinRmaPluginVersion.LoadsLegacyRmaPluginV13", "description": "An external RMA plugin exporting only the v13 symbol still loads through the compatibility path", "test_filter": "GinRmaPluginVersion.LoadsLegacyRmaPluginV13"}
       ]
     },
     "debug_tests": {
@@ -3824,6 +3894,36 @@
           "name": "CE_AllReduce_ProdOp_2Ranks",
           "description": "128 MiB Prod AllReduce: CE registered on the first call, CE 2-shot after, exact data and pipelined chunking",
           "test_filter": "CeMPI_AllReduce.ProdOp"
+        },
+        {
+          "name": "CE_MultiSegment_SingleNode",
+          "description": "GPU multi-segment AllGather, AlltoAll, AlltoAllv, Scatter, and Gather take single-node CE",
+          "test_filter": "CeMPI_MultiSegment.SingleNodeAllGather:CeMPI_MultiSegment.SingleNodeAlltoAll:CeMPI_MultiSegment.SingleNodeAlltoAllv:CeMPI_MultiSegment.SingleNodeScatter:CeMPI_MultiSegment.SingleNodeGather",
+          "env_variables": {
+            "NCCL_WIN_ENABLE": "1",
+            "NCCL_MULTI_SEGMENT_REGISTER": "1"
+          }
+        },
+        {
+          "name": "CE_MultiSegment_SingleNode_AllReduce",
+          "description": "GPU multi-segment AllReduce takes single-node CE. Separate process because RCCL_CE_ALLREDUCE is cached on first read.",
+          "test_filter": "CeMPI_MultiSegment.SingleNodeAllReduce",
+          "env_variables": {
+            "NCCL_WIN_ENABLE": "1",
+            "NCCL_MULTI_SEGMENT_REGISTER": "1",
+            "RCCL_CE_ALLREDUCE": "1"
+          }
+        },
+        {
+          "name": "CE_MultiSegment_Elastic_Gating",
+          "description": "CE selects the GPU multi-segment window and rejects the elastic window",
+          "test_filter": "UBR_MultiSegment.CE_Elastic_Gating",
+          "env_variables": {
+            "NCCL_WIN_ENABLE": "1",
+            "NCCL_ELASTIC_BUFFER_REGISTER": "1",
+            "NCCL_MULTI_SEGMENT_REGISTER": "1",
+            "RCCL_CE_ALLREDUCE": "1"
+          }
         }
       ]
     },
@@ -4286,12 +4386,12 @@
         {
           "name": "CE_RecvOffset_Symmetric_Lsa",
           "description": "Registered CE AllReduce into a multi-segment symmetric window at a non-zero receive offset uses the window-relative offset",
-          "test_filter": "UBR_MultiSegment.Symmetric_Lsa"
+          "test_filter": "UBR_MultiSegment.CE_RecvOffset"
         },
         {
           "name": "CE_RecvOffset_BeforeLegacyRecvOffsetCorruptsResult",
           "description": "BEFORE control: fault injection restores the legacy base-relative offset and the result must be corrupted (ENABLE_FAULT_INJECTION build)",
-          "test_filter": "UBR_MultiSegment.Symmetric_Lsa_BeforeLegacyRecvOffsetCorruptsResult"
+          "test_filter": "UBR_MultiSegment.CE_RecvOffset_BeforeLegacyCorruptsResult"
         },
         {
           "name": "CE_RecvOffset_RecvRangePastWindowFallsBack",
@@ -4302,6 +4402,21 @@
           "name": "CE_RecvOffset_RecvRangePastWindowChunkedFallback",
           "description": "Chunked registered CE AllReduce whose receive range runs past the window tail falls back to staging for every chunk",
           "test_filter": "UBR_MultiSegment.Symmetric_Lsa_RecvRangePastWindowChunkedFallback"
+        },
+        {
+          "name": "CE_RecvOffset_RecvRangePastWindowStagingOverflow",
+          "description": "CE AllReduce larger than the staging buffer whose receive range runs past the window tail takes the pipelined staging path and completes",
+          "test_filter": "UBR_MultiSegment.Symmetric_Lsa_RecvRangePastWindowStagingOverflow"
+        },
+        {
+          "name": "CE_RecvOffset_RecvRangeSpansSegmentsPipelined",
+          "description": "CE AllReduce larger than the staging buffer whose receive range crosses segment boundaries inside the window takes the registered pipelined path",
+          "test_filter": "UBR_MultiSegment.Symmetric_Lsa_RecvRangeSpansSegmentsPipelined"
+        },
+        {
+          "name": "CE_RecvOffset_RecvRangeSpansSegmentsPipelinedFault",
+          "description": "Fault twin of the pipelined case: the result is corrupted only if the fast path ran",
+          "test_filter": "UBR_MultiSegment.Symmetric_Lsa_RecvRangeSpansSegmentsPipelined_LegacyOffsetFault"
         }
       ]
     },
@@ -5813,6 +5928,14 @@
           "name": "SymmetricKernel_ReduceScatterLL_PositionDependentData",
           "description": "Forced ReduceScatter_LL symmetric kernel with per-(rank, index) unique data; skips when the kernel is ineligible",
           "test_filter": "SymmetricKernelCorruptionTest.ReduceScatterLL_PositionDependentData"
+        },
+        {
+          "name": "SymmetricKernel_LLA2A_EpochWraparound",
+          "description": "LL A2A header seeded to -4u on one block: two forced ReduceScatter_LL calls cross the -2u/-1u wrap; checks data, header 0 and cleared slots",
+          "test_filter": "SymmetricKernelCorruptionTest.LLA2A_EpochWraparound",
+          "env_variables": {
+            "NCCL_SYM_CTAS": "1"
+          }
         }
       ]
     },
@@ -6132,7 +6255,8 @@
         "NCCL_LOCAL_REGISTER": "1",
         "NCCL_DEBUG_SUBSYS": "REG",
         "RCCL_MPI_LOG_ALL_RANKS": "1",
-        "RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING": "0"
+        "RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING": "0",
+        "RCCL_TEST_NET_MSEG_REQUIRE": "1"
       },
       "tests": [
         {
@@ -6511,6 +6635,194 @@
           "test_filter": "SymmetricKernelCorruptionTest.AllReduceDeep_PeerRotationTail",
           "num_ranks": 7,
           "num_gpus": 7
+        }
+      ]
+    },
+    "ubr_multisegment_hybrid_singlenode": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 4,
+      "num_nodes": 1,
+      "num_gpus": 4,
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_DEBUG": "INFO",
+        "NCCL_DEBUG_SUBSYS": "REG,TUNING",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_WIN_ENABLE": "1",
+        "NCCL_ELASTIC_BUFFER_REGISTER": "1",
+        "NCCL_SYM_REUSE_SYSMEM_HANDLES": "1",
+        "NCCL_LOCAL_REGISTER": "1",
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "RCCL_TEST_HYBRID_VMM_REQUIRE": "1"
+      },
+      "tests": [
+        {
+          "name": "UBR_MultiSegment_Hybrid_SingleNode_Registration",
+          "description": "Four ranks on one node. Hybrid window registers and LSA reuses imported host handles.",
+          "test_filter": "UBR_MultiSegment.DeepEP_HybridSingleNodeRegistrationAndHandleReuse"
+        },
+        {
+          "name": "UBR_MultiSegment_Hybrid_SingleNode_Collectives",
+          "description": "Hybrid AllGather, AllReduce, and ReduceScatter on one node. Normal algorithm, imported CPU tail.",
+          "test_filter": "UBR_MultiSegment.DeepEP_HybridSingleNodeAllGather:UBR_MultiSegment.DeepEP_HybridSingleNodeAllReduce:UBR_MultiSegment.DeepEP_HybridSingleNodeReduceScatter"
+        },
+        {
+          "name": "UBR_MultiSegment_Hybrid_SingleNode_Elastic_Gating",
+          "description": "Same imported-handle layout rejected when elastic registration is off",
+          "test_filter": "UBR_MultiSegment.DeepEP_HybridSingleNodeElasticRegistrationDisabled",
+          "env_variables": {
+            "NCCL_ELASTIC_BUFFER_REGISTER": "0"
+          }
+        }
+      ]
+    },
+    "multisegment_hier_ce_8node": {
+      "extends": "ce_base",
+      "num_ranks": 16,
+      "num_nodes": 8,
+      "num_gpus": 2,
+      "timeout": 600,
+      "env_variables": {
+        "NCCL_NET": "IB",
+        "RCCL_TEST_NET_MSEG_REQUIRE": "1",
+        "NCCL_WIN_ENABLE": "1",
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_ELASTIC_BUFFER_REGISTER": "1",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_GIN_TYPE": "2",
+        "RCCL_DDA_ENABLE": "0",
+        "NCCL_DEBUG_SUBSYS": "INIT,COLL,REG"
+      },
+      "tests": [
+        {
+          "name": "CE_MultiSegment_HierarchicalAllGather",
+          "description": "GPU multi-segment AllGather on hierarchical CE",
+          "test_filter": "CeMPI_MultiSegment.HierarchicalAllGather"
+        },
+        {
+          "name": "CE_MultiSegment_HierarchicalAlltoAll",
+          "description": "GPU multi-segment AlltoAll on hierarchical CE",
+          "test_filter": "CeMPI_MultiSegment.HierarchicalAlltoAll"
+        },
+        {
+          "name": "CE_MultiSegment_Elastic_HierarchicalGating",
+          "description": "Hierarchical CE selects the GPU window and rejects the elastic window",
+          "test_filter": "UBR_MultiSegment.CE_Elastic_HierarchicalGating"
+        }
+      ]
+    },
+    "multisegment_stress_nightly": {
+      "extends": "net_ib_base",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 2,
+      "num_gpus": 1,
+      "timeout": 900,
+      "env_variables": {
+        "NCCL_NET": "IB",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_LOCAL_REGISTER": "1",
+        "NCCL_DEBUG": "INFO",
+        "NCCL_DEBUG_SUBSYS": "ALL",
+        "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "UT_NET_IB_MSEG_REQUIRE_DMABUF": "1",
+        "RCCL_TEST_RMA_MSEG_REQUIRE": "1",
+        "RCCL_MSEG_SQ_STRESS": "1",
+        "NCCL_IB_QPS_PER_CONNECTION": "1"
+      },
+      "tests": [
+        {
+          "name": "NetIB_MultiSeg_SendQueueFatChainOversubscribe",
+          "description": "Opt-in send-queue oversubscribe",
+          "test_filter": "NetIbMultiSegmentMPITest.SendQueueFatChainOversubscribe"
+        },
+        {
+          "name": "NetIB_MultiSeg_DeepEP_MultiNodeAsymmetricCrossBoundaryStress",
+          "description": "DeepEP asymmetric cross-boundary stress",
+          "test_filter": "NetIbMultiSegmentMPITest.DeepEP_MultiNodeAsymmetricCrossBoundaryStress"
+        },
+        {
+          "name": "RMA_MultiSeg_IPutSignalSendQueueOversubscribe",
+          "description": "Opt-in RMA send-queue oversubscribe",
+          "test_filter": "RmaMultiSegmentPostMPITest.IPutSignalSendQueueOversubscribe"
+        },
+        {
+          "name": "RMA_MultiSeg_BoundaryStressNoCorruption",
+          "description": "Boundary stress leaves neighboring bytes intact",
+          "test_filter": "RmaMultiSegmentMPITest.BoundaryStressNoCorruption"
+        },
+        {
+          "name": "RMA_MultiSeg_MultiNodeAsymmetricIGetBoundaryStress",
+          "description": "Multi-node asymmetric IGet boundary stress",
+          "test_filter": "RmaMultiSegmentMPITest.MultiNodeAsymmetricIGetBoundaryStress"
+        },
+        {
+          "name": "RMA_MultiSeg_DeepEP_MultiNodeEngramMixedWindowIGetStress",
+          "description": "DeepEP Engram mixed-window IGet stress",
+          "test_filter": "RmaMultiSegmentMPITest.DeepEP_MultiNodeEngramMixedWindowIGetStress"
+        }
+      ]
+    },
+    "multisegment_hybrid_stress_nightly": {
+      "extends": "net_ib_base",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 8,
+      "num_nodes": 2,
+      "num_gpus": 4,
+      "timeout": 900,
+      "env_variables": {
+        "NCCL_NET": "IB",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_ELASTIC_BUFFER_REGISTER": "1",
+        "NCCL_SYM_REUSE_SYSMEM_HANDLES": "1",
+        "NCCL_WIN_ENABLE": "1",
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_LOCAL_REGISTER": "1",
+        "RCCL_TEST_RMA_MSEG_REQUIRE": "1",
+        "RCCL_TEST_HYBRID_VMM_REQUIRE": "1",
+        "NCCL_DEBUG": "INFO",
+        "NCCL_DEBUG_SUBSYS": "ALL",
+        "RCCL_MPI_LOG_ALL_RANKS": "1"
+      },
+      "tests": [
+        {
+          "name": "DeepEP_HybridMultiNodeIGetStress",
+          "description": "32 iterations alternating the remote node's imported CPU-owner segment",
+          "test_filter": "RmaMultiSegmentMPITest.DeepEP_HybridMultiNodeIGetStress"
+        }
+      ]
+    },
+    "ubr_multisegment_ce_before": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 1,
+      "num_gpus": 2,
+      "timeout": 180,
+      "env_variables": {
+        "NCCL_DEBUG_SUBSYS": "REG",
+        "NCCL_LOCAL_REGISTER": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_WIN_ENABLE": "1",
+        "NCCL_ELASTIC_BUFFER_REGISTER": "1",
+        "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "RCCL_CE_ALLREDUCE": "1",
+        "RCCL_FORCE_CE_ALLREDUCE": "1",
+        "NCCL_CTA_POLICY": "2"
+      },
+      "tests": [
+        {
+          "name": "UBR_MultiSegment_Generic_Reuse_BEFORE",
+          "description": "Forced-CE BEFORE control that must not complete IPC/NET registration",
+          "test_filter": "UBR_MultiSegment.Generic_Reuse_BeforeCePlanBypassesRegistrationCache"
         }
       ]
     }
@@ -7449,7 +7761,7 @@
     
     {
       "name": "Device API MPI - LSA Reduce/Copy",
-      "description": "DeviceApiMPITests memory/LSA pointer, barrier, reduce/copy, and custom RedOp coverage, plus the ReduceScatter_LL placement test, on 2 co-located ranks (NCCL_CUMEM_ENABLE=1)",
+      "description": "DeviceApiMPITests memory/LSA pointer, barrier, reduce/copy, and custom RedOp coverage, plus the ReduceScatter_LL placement and LL A2A epoch-wrap tests, on 2 co-located ranks (NCCL_CUMEM_ENABLE=1)",
       "config": "device_api_mpi_lsa",
       "enabled": true
     },
@@ -7654,6 +7966,36 @@
       "name": "Symmetric Kernels (odd ranks)",
       "description": "Symmetric AllReduce deep-loop peer rotation on 3, 5 and 7 co-located ranks (NCCL_CUMEM_ENABLE=1, NCCL_SYM_CTAS=2)",
       "config": "symmetric_kernel_mpi_odd_ranks",
+      "enabled": true
+    },
+    {
+      "name": "Multi-Segment - Hybrid single node",
+      "description": "Four ranks on one node. Hybrid registration, handle reuse, AllGather, AllReduce, ReduceScatter, and the elastic-off rejection.",
+      "config": "ubr_multisegment_hybrid_singlenode",
+      "enabled": true
+    },
+    {
+      "name": "Multi-Segment - CE BEFORE registration cache",
+      "description": "CE-forced process for Generic_Reuse_BeforeCePlanBypassesRegistrationCache",
+      "config": "ubr_multisegment_ce_before",
+      "enabled": true
+    },
+    {
+      "name": "Multi-Segment - Hierarchical CE (8 nodes)",
+      "description": "Disabled on this profile. Enable on an allocation of at least 8 nodes.",
+      "config": "multisegment_hier_ce_8node",
+      "enabled": false
+    },
+    {
+      "name": "Multi-Segment - Stress (nightly)",
+      "description": "Queue-oversubscribe and boundary stress.",
+      "config": "multisegment_stress_nightly",
+      "enabled": true
+    },
+    {
+      "name": "Multi-Segment - Hybrid RMA stress (nightly)",
+      "description": "8-rank hybrid IGet stress.",
+      "config": "multisegment_hybrid_stress_nightly",
       "enabled": true
     }
   ]
