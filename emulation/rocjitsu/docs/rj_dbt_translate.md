@@ -161,7 +161,9 @@ the dynamic-loader allowlist above. An allocated, zero-addend explicit-target
 non-`R_AMDGPU_NONE` relocation type. An explicit-target `STT_NOTYPE` reference
 also creates an entry for `R_AMDGPU_ABS64`; other ordinary non-section text
 symbols require only symbol remapping. Explicit-target `R_AMDGPU_NONE` records
-are ignored.
+are ignored, offsets included: when `.text` grows, an offset growth cannot
+carry, such as one past the last LOAD, is left as it is instead of refusing the
+rewrite.
 
 An `ET_DYN` `SHT_RELA` section is malformed when its nonzero `sh_info` is out of
 range or names an `SHT_NULL` section. Translation rejects that section metadata

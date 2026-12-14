@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -822,8 +823,9 @@ TEST(TextGrowthPlan, ReplacementRefusesAForeignKernelEntryAtTheTextEnd) {
   EXPECT_TRUE(result.elf_bytes.empty());
 }
 
-// The default layout plus a target-less `.rela.dyn` below `.text` holding @p records, and
-// optionally a LOAD above `.text` that growth leaves in place.
+// The default layout plus a relocation section below `.text` holding @p records (a target-less
+// `.rela.dyn` unless the layout says otherwise), and optionally a LOAD above `.text` that growth
+// leaves in place.
 constexpr uint64_t kRelocationsVaddr = 0x180;
 constexpr size_t kRelocationsIndex = 5;
 constexpr uint64_t kLeftInPlaceVaddr = 0x2800;
@@ -833,22 +835,25 @@ struct RelocationLayout {
   bool load_left_in_place = false;
   // Size of the LOAD holding .dynamic; above 0x20 it also loads bytes no section covers.
   uint64_t dynamic_load_size = 0x20;
+  // SHT_REL sections hold Elf64_Rel records. A nonzero target makes the section explicit-target.
+  uint32_t relocations_type = SHT_RELA;
+  uint32_t relocations_target = 0;
 };
 
-std::vector<uint8_t> make_relocation_elf(std::span<const Elf64_Rela> records,
-                                         const RelocationLayout &layout = {}) {
-  const std::span<const uint8_t> bytes(reinterpret_cast<const uint8_t *>(records.data()),
-                                       records.size_bytes());
+std::vector<uint8_t> make_relocation_elf(std::span<const uint8_t> bytes,
+                                         const RelocationLayout &layout) {
   std::vector<SectionSpec> sections = storage_sections(layout.dynamic_vaddr);
-  sections.push_back({.name = ".rela.dyn",
-                      .type = SHT_RELA,
-                      .flags = SHF_ALLOC,
-                      .vaddr = kRelocationsVaddr,
-                      .offset = kRelocationsVaddr,
-                      .size = bytes.size(),
-                      .align = 8,
-                      .entsize = sizeof(Elf64_Rela),
-                      .contents = bytes});
+  sections.push_back(
+      {.name = layout.relocations_type == SHT_RELA ? ".rela.dyn" : ".rel.dyn",
+       .type = layout.relocations_type,
+       .flags = SHF_ALLOC,
+       .vaddr = kRelocationsVaddr,
+       .offset = kRelocationsVaddr,
+       .size = bytes.size(),
+       .align = 8,
+       .info = layout.relocations_target,
+       .entsize = layout.relocations_type == SHT_RELA ? sizeof(Elf64_Rela) : sizeof(Elf64_Rel),
+       .contents = bytes});
   std::vector<SegmentSpec> segments = storage_segments(layout.dynamic_vaddr);
   segments[1].filesz = layout.dynamic_load_size;
   segments[1].memsz = layout.dynamic_load_size;
@@ -861,6 +866,12 @@ std::vector<uint8_t> make_relocation_elf(std::span<const Elf64_Rela> records,
                                            .align = 1});
   }
   return make_layout_elf(sections, segments, storage_symbols());
+}
+
+std::vector<uint8_t> make_relocation_elf(std::span<const Elf64_Rela> records,
+                                         const RelocationLayout &layout = {}) {
+  return make_relocation_elf(
+      std::span(reinterpret_cast<const uint8_t *>(records.data()), records.size_bytes()), layout);
 }
 
 Elf64_Rela relative64(uint64_t place, uint64_t addend) {
@@ -995,6 +1006,50 @@ TEST(TextGrowthPlan, ReplaceTextWritesNoAddressUntilEveryRecordPasses) {
   const std::array<Elf64_Rela, 2> records = {relative64(kGapVaddr, kTextVaddr - 0x100),
                                              relative64(kTextEnd + 0x800, kTextVaddr - 0x100)};
   EXPECT_FALSE(relocation_after_growth(make_relocation_elf(records)));
+}
+
+// The loader never applies an R_AMDGPU_NONE record outside a target-less RELA section, so its
+// offset cannot refuse growth: the offset moves where the plan moves that byte and otherwise stays.
+TEST(TextGrowthPlan, ReplaceTextKeepsOffsetsOfIgnoredRecordsItCannotMove) {
+  constexpr uint64_t kHole = kTextEnd + 0x800;
+  constexpr uint64_t kPastEveryLoad = std::numeric_limits<uint64_t>::max();
+  struct Case {
+    uint32_t type;
+    uint32_t target;
+    uint64_t place;
+    uint64_t expected;
+  };
+  const std::array<Case, 5> cases = {{
+      {.type = SHT_RELA,
+       .target = kDataIndex,
+       .place = kDataVaddr,
+       .expected = kDataVaddr + kDelta},
+      {.type = SHT_RELA, .target = kDataIndex, .place = kHole, .expected = kHole},
+      {.type = SHT_RELA, .target = kDataIndex, .place = kLoadEnd, .expected = kLoadEnd},
+      {.type = SHT_RELA, .target = kDataIndex, .place = kPastEveryLoad, .expected = kPastEveryLoad},
+      {.type = SHT_REL, .target = 0, .place = kHole, .expected = kHole},
+  }};
+  for (const Case &test_case : cases) {
+    SCOPED_TRACE(test_case.type == SHT_REL ? "target-less REL" : "explicit-target RELA");
+    SCOPED_TRACE(test_case.place);
+    const Elf64_Rela rela = {.r_offset = test_case.place, .r_info = R_AMDGPU_NONE, .r_addend = 0};
+    const Elf64_Rel rel = {.r_offset = test_case.place, .r_info = R_AMDGPU_NONE};
+    const std::span<const uint8_t> bytes =
+        test_case.type == SHT_RELA
+            ? std::span(reinterpret_cast<const uint8_t *>(&rela), sizeof(rela))
+            : std::span(reinterpret_cast<const uint8_t *>(&rel), sizeof(rel));
+    const std::vector<uint8_t> image = make_relocation_elf(
+        bytes, {.relocations_type = test_case.type, .relocations_target = test_case.target});
+    const AmdGpuCodeObject object(image.data(), image.size());
+    ASSERT_TRUE(object.is_valid());
+    CodeObjectPatcher patcher(object);
+    const std::vector<uint8_t> text(kTextSize + kGrowth, 0);
+    ASSERT_TRUE(patcher.replace_text(text));
+    const Elf64_Shdr relocations = patcher.section_headers()[kRelocationsIndex];
+    EXPECT_EQ(test_support::read_elf_struct_for_test<uint64_t>(std::move(patcher).emit(),
+                                                               relocations.sh_offset),
+              test_case.expected);
+  }
 }
 
 // A relocation section that targets nonallocated metadata holds section-relative offsets, not
