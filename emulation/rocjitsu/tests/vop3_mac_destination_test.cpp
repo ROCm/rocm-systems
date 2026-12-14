@@ -205,95 +205,112 @@ TEST(Vop3FmacDecoded, Cdna4HalfMadAndMacAcceptMode3AndRejectDppMode3) {
   wf->set_mode_raw(0x0f0u); // DX10_CLAMP=0, IEEE=0, denorms preserved.
   const uint32_t vb = wf->vgpr_alloc().base;
 
-  auto seed = [&]() {
-    // 2.0h (0x4000) * 3.0h (0x4200) + 1.0h (0x3c00) = 7.0h (0x4700).
-    cu->write_vgpr(vb + 0, 0, 0xaaaa4000u);
-    cu->write_vgpr(vb + 1, 0, 0xbbbb4200u);
-    cu->write_vgpr(vb + 2, 0, 0xcccc3c00u);
-    cu->write_vgpr(vb + kAccVgpr, 0, 0xdead3c00u);
-    wf->set_trapsts(0x55u);
-  };
+  for (uint32_t init_trapsts : {0u, 0x40u, 0x55u}) {
+    SCOPED_TRACE(init_trapsts);
+    auto seed = [&](uint32_t a = 0xaaaa4000u, uint32_t b = 0xbbbb4200u, uint32_t c = 0xcccc3c00u) {
+      // Default: 2.0h (0x4000) * 3.0h (0x4200) + 1.0h (0x3c00) = 7.0h (0x4700).
+      cu->write_vgpr(vb + 0, 0, a);
+      cu->write_vgpr(vb + 1, 0, b);
+      cu->write_vgpr(vb + 2, 0, c);
+      cu->write_vgpr(vb + kAccVgpr, 0, 0xdead0000u | (c & 0xffffu));
+      wf->set_trapsts(init_trapsts);
+    };
 
-  // V_MAD_F16 (VOP3) succeeds in mode 3, preserves VDST[31:16], and preserves TRAPSTS.
-  {
-    seed();
-    const uint32_t words[2] = {kAccVgpr | (uint32_t{cdna4::kVMadF16Vop3} << 16) | (0x34u << 26),
-                               256u | (257u << 9) | (258u << 18)};
-    std::unique_ptr<Instruction> inst(decode_valid(*decoder, words));
-    ASSERT_NE(inst, nullptr);
-    ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
-    EXPECT_EQ(cu->read_vgpr(vb + kAccVgpr, 0), 0xdead4700u);
-    EXPECT_EQ(wf->trapsts(), 0x55u);
-  }
+    // V_MAD_F16 (VOP3) succeeds in mode 3, preserves VDST[31:16], and leaves TRAPSTS unchanged
+    // (including on 0 * Inf and sNaN when INVALID is initially clear).
+    {
+      seed();
+      const uint32_t words[2] = {kAccVgpr | (uint32_t{cdna4::kVMadF16Vop3} << 16) | (0x34u << 26),
+                                 256u | (257u << 9) | (258u << 18)};
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words));
+      ASSERT_NE(inst, nullptr);
+      ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+      EXPECT_EQ(cu->read_vgpr(vb + kAccVgpr, 0), 0xdead4700u);
+      EXPECT_EQ(wf->trapsts(), init_trapsts);
 
-  // V_MAD_LEGACY_F16 (VOP3) succeeds in mode 3, clears VDST[31:16], and preserves TRAPSTS.
-  {
-    seed();
-    const uint32_t words[2] = {kAccVgpr | (uint32_t{cdna4::kVMadLegacyF16Vop3} << 16) |
-                                   (0x34u << 26),
-                               256u | (257u << 9) | (258u << 18)};
-    std::unique_ptr<Instruction> inst(decode_valid(*decoder, words));
-    ASSERT_NE(inst, nullptr);
-    ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
-    EXPECT_EQ(cu->read_vgpr(vb + kAccVgpr, 0), 0x00004700u);
-    EXPECT_EQ(wf->trapsts(), 0x55u);
-  }
+      seed(0x0000u, 0x7c00u, 0x3c00u); // 0 * +Inf + 1 -> 0xfe00, TRAPSTS unchanged.
+      ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+      EXPECT_EQ(cu->read_vgpr(vb + kAccVgpr, 0), 0xdeadfe00u);
+      EXPECT_EQ(wf->trapsts(), init_trapsts);
 
-  // V_MAC_F16 (VOP3 and VOP2 register) succeed in mode 3, clear VDST[31:16], and preserve TRAPSTS.
-  {
-    seed();
-    uint32_t words[2]{};
-    vop3_encode(cdna4::kVMacF16Vop3, kAccVgpr, 256, 257, 0, 0, 0, 0, words);
-    std::unique_ptr<Instruction> vop3(decode_valid(*decoder, words));
-    ASSERT_NE(vop3, nullptr);
-    ASSERT_TRUE(cu->execute_instruction(vop3.get(), *wf).succeeded());
-    EXPECT_EQ(cu->read_vgpr(vb + kAccVgpr, 0), 0x00004700u);
-    EXPECT_EQ(wf->trapsts(), 0x55u);
+      seed(0x7c01u, 0x3c00u, 0x0000u); // sNaN * 1 + 0 at IEEE=0 -> 0x7c01, TRAPSTS unchanged.
+      ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+      EXPECT_EQ(cu->read_vgpr(vb + kAccVgpr, 0), 0xdead7c01u);
+      EXPECT_EQ(wf->trapsts(), init_trapsts);
+    }
 
-    seed();
-    const uint32_t vop2_word =
-        256u | (1u << 9) | (kAccVgpr << 17) | (uint32_t{cdna4::kVMacF16Vop2} << 25);
-    std::unique_ptr<Instruction> vop2(decode_valid(*decoder, &vop2_word));
-    ASSERT_NE(vop2, nullptr);
-    ASSERT_TRUE(cu->execute_instruction(vop2.get(), *wf).succeeded());
-    EXPECT_EQ(cu->read_vgpr(vb + kAccVgpr, 0), 0x00004700u);
-    EXPECT_EQ(wf->trapsts(), 0x55u);
-  }
+    // V_MAD_LEGACY_F16 (VOP3) succeeds in mode 3, clears VDST[31:16], and preserves TRAPSTS.
+    {
+      seed();
+      const uint32_t words[2] = {kAccVgpr | (uint32_t{cdna4::kVMadLegacyF16Vop3} << 16) |
+                                     (0x34u << 26),
+                                 256u | (257u << 9) | (258u << 18)};
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words));
+      ASSERT_NE(inst, nullptr);
+      ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+      EXPECT_EQ(cu->read_vgpr(vb + kAccVgpr, 0), 0x00004700u);
+      EXPECT_EQ(wf->trapsts(), init_trapsts);
+    }
 
-  // V_MADMK_F16 and V_MADAK_F16 succeed in mode 3, clear VDST[31:16], and preserve TRAPSTS.
-  {
-    seed();
-    // V_MADMK_F16 v4, v0, 0x4200 (3.0h), v2 (1.0h) -> 2*3 + 1 = 7.0h.
-    const uint32_t madmk_words[2] = {
-        256u | (2u << 9) | (kAccVgpr << 17) | (uint32_t{cdna4::kVMadmkF16Vop2} << 25), 0x00004200u};
-    std::unique_ptr<Instruction> madmk(decode_valid(*decoder, madmk_words));
-    ASSERT_NE(madmk, nullptr);
-    ASSERT_TRUE(cu->execute_instruction(madmk.get(), *wf).succeeded());
-    EXPECT_EQ(cu->read_vgpr(vb + kAccVgpr, 0), 0x00004700u);
-    EXPECT_EQ(wf->trapsts(), 0x55u);
+    // V_MAC_F16 (VOP3 and VOP2 register) succeed in mode 3, clear VDST[31:16], and preserve
+    // TRAPSTS.
+    {
+      seed();
+      uint32_t words[2]{};
+      vop3_encode(cdna4::kVMacF16Vop3, kAccVgpr, 256, 257, 0, 0, 0, 0, words);
+      std::unique_ptr<Instruction> vop3(decode_valid(*decoder, words));
+      ASSERT_NE(vop3, nullptr);
+      ASSERT_TRUE(cu->execute_instruction(vop3.get(), *wf).succeeded());
+      EXPECT_EQ(cu->read_vgpr(vb + kAccVgpr, 0), 0x00004700u);
+      EXPECT_EQ(wf->trapsts(), init_trapsts);
 
-    seed();
-    // V_MADAK_F16 v4, v0 (2.0h), v1 (3.0h), 0x3c00 (1.0h) -> 2*3 + 1 = 7.0h.
-    const uint32_t madak_words[2] = {
-        256u | (1u << 9) | (kAccVgpr << 17) | (uint32_t{cdna4::kVMadakF16Vop2} << 25), 0x00003c00u};
-    std::unique_ptr<Instruction> madak(decode_valid(*decoder, madak_words));
-    ASSERT_NE(madak, nullptr);
-    ASSERT_TRUE(cu->execute_instruction(madak.get(), *wf).succeeded());
-    EXPECT_EQ(cu->read_vgpr(vb + kAccVgpr, 0), 0x00004700u);
-    EXPECT_EQ(wf->trapsts(), 0x55u);
-  }
+      seed(0x0000u, 0x7c00u, 0x3c00u); // 0 * +Inf + 1 -> 0x0000fe00, TRAPSTS unchanged.
+      const uint32_t vop2_word =
+          256u | (1u << 9) | (kAccVgpr << 17) | (uint32_t{cdna4::kVMacF16Vop2} << 25);
+      std::unique_ptr<Instruction> vop2(decode_valid(*decoder, &vop2_word));
+      ASSERT_NE(vop2, nullptr);
+      ASSERT_TRUE(cu->execute_instruction(vop2.get(), *wf).succeeded());
+      EXPECT_EQ(cu->read_vgpr(vb + kAccVgpr, 0), 0x0000fe00u);
+      EXPECT_EQ(wf->trapsts(), init_trapsts);
+    }
 
-  // Uncaptured V_MAC_F16 DPP16 rejects mode 3 without modifying VDST or TRAPSTS.
-  {
-    seed();
-    const uint32_t dpp_words[2] = {0xfau | (1u << 9) | (kAccVgpr << 17) |
-                                       (uint32_t{cdna4::kVMacF16Vop2} << 25),
-                                   0xff000000u | (0xe4u << 8)};
-    std::unique_ptr<Instruction> dpp(decode_valid(*decoder, dpp_words));
-    ASSERT_NE(dpp, nullptr);
-    EXPECT_FALSE(cu->execute_instruction(dpp.get(), *wf).succeeded());
-    EXPECT_EQ(cu->read_vgpr(vb + kAccVgpr, 0), 0xdead3c00u);
-    EXPECT_EQ(wf->trapsts(), 0x55u);
+    // V_MADMK_F16 and V_MADAK_F16 succeed in mode 3, clear VDST[31:16], and preserve TRAPSTS.
+    {
+      seed();
+      // V_MADMK_F16 v4, v0, 0x4200 (3.0h), v2 (1.0h) -> 2*3 + 1 = 7.0h.
+      const uint32_t madmk_words[2] = {256u | (2u << 9) | (kAccVgpr << 17) |
+                                           (uint32_t{cdna4::kVMadmkF16Vop2} << 25),
+                                       0x00004200u};
+      std::unique_ptr<Instruction> madmk(decode_valid(*decoder, madmk_words));
+      ASSERT_NE(madmk, nullptr);
+      ASSERT_TRUE(cu->execute_instruction(madmk.get(), *wf).succeeded());
+      EXPECT_EQ(cu->read_vgpr(vb + kAccVgpr, 0), 0x00004700u);
+      EXPECT_EQ(wf->trapsts(), init_trapsts);
+
+      seed(0x0000u, 0x7c00u, 0x3c00u);
+      // V_MADAK_F16 v4, v0 (0.0h), v1 (+Inf), 0x3c00 (1.0h) -> 0x0000fe00, TRAPSTS unchanged.
+      const uint32_t madak_words[2] = {256u | (1u << 9) | (kAccVgpr << 17) |
+                                           (uint32_t{cdna4::kVMadakF16Vop2} << 25),
+                                       0x00003c00u};
+      std::unique_ptr<Instruction> madak(decode_valid(*decoder, madak_words));
+      ASSERT_NE(madak, nullptr);
+      ASSERT_TRUE(cu->execute_instruction(madak.get(), *wf).succeeded());
+      EXPECT_EQ(cu->read_vgpr(vb + kAccVgpr, 0), 0x0000fe00u);
+      EXPECT_EQ(wf->trapsts(), init_trapsts);
+    }
+
+    // Uncaptured V_MAC_F16 DPP16 rejects mode 3 without modifying VDST or TRAPSTS.
+    {
+      seed();
+      const uint32_t dpp_words[2] = {0xfau | (1u << 9) | (kAccVgpr << 17) |
+                                         (uint32_t{cdna4::kVMacF16Vop2} << 25),
+                                     0xff000000u | (0xe4u << 8)};
+      std::unique_ptr<Instruction> dpp(decode_valid(*decoder, dpp_words));
+      ASSERT_NE(dpp, nullptr);
+      EXPECT_FALSE(cu->execute_instruction(dpp.get(), *wf).succeeded());
+      EXPECT_EQ(cu->read_vgpr(vb + kAccVgpr, 0), 0xdead3c00u);
+      EXPECT_EQ(wf->trapsts(), init_trapsts);
+    }
   }
   wf->halt();
 
