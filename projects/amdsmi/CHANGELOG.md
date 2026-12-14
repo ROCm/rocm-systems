@@ -295,6 +295,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amd-smi static` showing 255 as the NUMA node of an AI NIC that has none**.  
   - An AI NIC NUMA node, maximum PCIe width, or maximum PCIe speed that can't be read now shows `N/A` in `amd-smi` and the Python interface, instead of 255 or 4294967295.
 
+- **Fixed `amdsmi_get_temp_metric()` returning `AMDSMI_STATUS_UNEXPECTED_DATA` for a temperature sensor the GPU does not support**.  
+  - A temperature, fan, power or voltage sensor that the driver lists but refuses to read now returns the status for that error, `AMDSMI_STATUS_NOT_SUPPORTED` for an unsupported sensor.
+
 - **Fixed `amdsmi_get_gpu_total_ecc_count()` in the Rust API returning wrong totals**.  
   - The counts were added to uninitialized memory, so the totals could be wrong. The Rust activity, power, clock and per-block ECC queries now also zero their output before the call.
 
