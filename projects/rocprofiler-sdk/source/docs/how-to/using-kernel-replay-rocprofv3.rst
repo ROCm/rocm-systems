@@ -888,13 +888,13 @@ The process stops during a replayed launch
 See also
 ========
 
-* :ref:`using-application-replay` — one process per counter group
-* :ref:`using-kernel-replay` — the same service from a custom tool
-* :ref:`kernel-replay-sdk-api` — payload and operations
-* :ref:`kernel-replay-callback-api` — API contract
-* :ref:`kernel-replay-memory-snapshot` — what ``snap()`` and ``restore()`` capture
-* :ref:`kernel-replay-performance` — the cost model
-* :ref:`kernel-counter-collection` — ``--pmc``, input files, and group rotation
-* :ref:`gpu-performance-level` — pinning clocks
-* :ref:`using-rocprofiler-sdk-roctx` — markers and ``roctxProfilerPause``
+* :ref:`using-application-replay`: one process per counter group
+* :ref:`using-kernel-replay`: the same service from a custom tool
+* :ref:`kernel-replay-sdk-api`: payload and operations
+* :ref:`kernel-replay-callback-api`: API contract
+* :ref:`kernel-replay-memory-snapshot`: what ``snap()`` and ``restore()`` capture
+* :ref:`kernel-replay-performance`: the cost model
+* :ref:`kernel-counter-collection`: ``--pmc``, input files, and group rotation
+* :ref:`gpu-performance-level`: pinning clocks
+* :ref:`using-rocprofiler-sdk-roctx`: markers and ``roctxProfilerPause``
 * `HIP memory management <https://rocm.docs.amd.com/projects/HIP/en/latest/how-to/hip_runtime_api/memory_management.html>`_
