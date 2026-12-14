@@ -58,6 +58,7 @@ struct odl_tb5_login_response {
 
 struct odl_tb5_logout_msg {
 	struct odl_tb5_xd_header xd_hdr;
+	uuid_t sender_uuid;	/* absent in logouts from older drivers */
 };
 
 static void odl_tb5_login_work_fn(struct work_struct *work);
@@ -79,24 +80,35 @@ static void odl_tb5_xd_header_init(struct odl_tb5_xd_header *hdr,
 	hdr->type      = type;
 }
 
+/*
+ * Every directly cabled peer sits at route 2 of its own domain, so with two
+ * or more peers the route alone does not say which link a message is for.
+ * Match the sender's UUID.  Only a message without one (a logout from an
+ * older driver) falls back to the route, and only if a single device has it.
+ * A login from a peer whose device is not probed yet matches nothing; the
+ * peer retries it.
+ */
 static struct odl_tb5_device *
 odl_tb5_find_device_by_route(u64 route, const uuid_t *sender_uuid)
 {
 	struct odl_tb5_device *dev;
 	struct odl_tb5_device *route_match = NULL;
+	int route_matches = 0;
 
 	list_for_each_entry(dev, &odl_tb5_devices_list, list) {
 		if (dev->xd->route != route)
 			continue;
 
-		if (!route_match)
-			route_match = dev;
-
-		if (sender_uuid && dev->xd->remote_uuid &&
-		    uuid_equal(dev->xd->remote_uuid, sender_uuid))
-			return dev;
+		if (sender_uuid) {
+			if (dev->xd->remote_uuid &&
+			    uuid_equal(dev->xd->remote_uuid, sender_uuid))
+				return dev;
+			continue;
+		}
+		route_match = dev;
+		route_matches++;
 	}
-	return route_match;
+	return route_matches == 1 ? route_match : NULL;
 }
 
 static int odl_tb5_proto_handle_packet(const void *buf, size_t size,
@@ -113,14 +125,6 @@ static int odl_tb5_proto_handle_packet(const void *buf, size_t size,
 	route = (((u64)hdr->route_hi << 32) | hdr->route_lo) & ~BIT_ULL(63);
 
 	mutex_lock(&odl_tb5_devices_lock);
-	dev = odl_tb5_find_device_by_route(route, NULL);
-
-	if (!dev) {
-		mutex_unlock(&odl_tb5_devices_lock);
-		pr_warn("OdinLink: incoming packet route %llx — no matching device\n",
-			route);
-		return 0;
-	}
 
 	switch (hdr->type) {
 	case ODL_TB5_MSG_LOGIN: {
@@ -136,8 +140,8 @@ static int odl_tb5_proto_handle_packet(const void *buf, size_t size,
 		dev = odl_tb5_find_device_by_route(route, &pkg->sender_uuid);
 		if (!dev) {
 			mutex_unlock(&odl_tb5_devices_lock);
-			pr_warn("OdinLink: login route %llx — no matching device\n",
-				route);
+			pr_warn("OdinLink: login route %llx from %pUb — no matching device\n",
+				route, &pkg->sender_uuid);
 			return 0;
 		}
 
@@ -208,8 +212,20 @@ static int odl_tb5_proto_handle_packet(const void *buf, size_t size,
 		return 1;
 	}
 
-	case ODL_TB5_MSG_LOGOUT:
-		pr_info("OdinLink: received logout from peer\n");
+	case ODL_TB5_MSG_LOGOUT: {
+		const struct odl_tb5_logout_msg *pkg = buf;
+
+		dev = odl_tb5_find_device_by_route(route,
+				size >= sizeof(*pkg) ? &pkg->sender_uuid : NULL);
+		if (!dev) {
+			mutex_unlock(&odl_tb5_devices_lock);
+			pr_warn("OdinLink: logout route %llx — no matching device\n",
+				route);
+			return 0;
+		}
+
+		pr_info("OdinLink: received logout from peer %pUb\n",
+			dev->xd->remote_uuid);
 
 		mutex_lock(&dev->state_lock);
 		dev->stale_remote_tx_hopid = dev->remote_tx_hopid;
@@ -222,6 +238,7 @@ static int odl_tb5_proto_handle_packet(const void *buf, size_t size,
 		mutex_unlock(&odl_tb5_devices_lock);
 
 		return 1;
+	}
 
 	default:
 		mutex_unlock(&odl_tb5_devices_lock);
@@ -766,6 +783,9 @@ int odl_tb5_proto_send_logout(struct odl_tb5_device *dev)
 
 	odl_tb5_xd_header_init(&msg.xd_hdr, dev->xd, ODL_TB5_MSG_LOGOUT,
 			       sizeof(msg));
+	if (dev->xd->local_uuid)
+		memcpy(&msg.sender_uuid, dev->xd->local_uuid,
+		       sizeof(msg.sender_uuid));
 
 	tb_xdomain_request(dev->xd, &msg, sizeof(msg),
 			   TB_CFG_PKG_XDOMAIN_REQ,
