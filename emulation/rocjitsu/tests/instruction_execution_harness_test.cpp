@@ -11234,6 +11234,16 @@ TEST(HwregHelperTest, Gfx12WaveSchedModeHwreg) {
               amdgpu::HwregAccessResult::Success);
     EXPECT_EQ(value, arch_case.read_after_partial_write);
 
+    // We have only seen usage or documentation of modes 0 and 2, but just
+    // generally check that dep mode is read back as written.
+    for (uint32_t dep_mode = 0; dep_mode <= 3; ++dep_mode) {
+      EXPECT_EQ(amdgpu::write_hwreg_field(*wf, encode_hwreg(26, 0, 2), dep_mode),
+                amdgpu::HwregAccessResult::Success);
+      EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(26, 0, 2), value),
+                amdgpu::HwregAccessResult::Success);
+      EXPECT_EQ(value, dep_mode);
+    }
+
     if (!wf->is_halted()) {
       wf->halt();
     }
