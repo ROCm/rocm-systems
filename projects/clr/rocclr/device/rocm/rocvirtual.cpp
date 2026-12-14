@@ -2353,10 +2353,16 @@ std::string VirtualGPU::AnalyzeAqlQueueBody() const {
 //   AQL body NT → metadata 4x64B NT (staged) → sfence → AQL header → sfence → doorbell
 //   (body+header within each 64B NT copy share one WC buffer fill — no internal sfence)
 //
-// Legacy + system memory (2 sfences):
+// APU + system memory (2 sfences):
 //   AQL body WB (bytes 4-63, hdr skipped) → metadata direct writes →
 //   sfence (drains NT kernarg stores) → AQL header → ROCr doorbell sfence → doorbell
 //   WB stores are TSO-ordered; sfence is needed only to drain preceding NT kernarg stores.
+//   APU only: CPU and GPU share coherent DRAM, so WB stores reach the CP without NT.
+//   Discrete GPUs with system-memory rings still require NT stores (PCIe, no cache coherence).
+//
+// Legacy + system memory (3 sfences):
+//   AQL body NT → metadata direct writes → sfence(body→hdr) → metadata headers →
+//   sfence → AQL header → sfence → doorbell
 template <typename AqlPacket>
 void VirtualGPU::writePacketToRingBuffer(AqlPacket* aql_loc, AqlPacket* packet,
                                          uint16_t header, uint16_t rest, uint64_t slot_index) {
@@ -2365,8 +2371,8 @@ void VirtualGPU::writePacketToRingBuffer(AqlPacket* aql_loc, AqlPacket* packet,
                                     rest, aql_loc);
     amd::nontemporalStoreFence();
     amd::nontemporalWriteAQL(aql_loc, packet, header, rest);
-  } else if (!device_mem_ring_buf_) {
-    // WB-mapped ring: plain stores avoid the ~450 ns NT/WC-drain penalty on WB memory.
+  } else if (!device_mem_ring_buf_ && roc_device_.settings().apuSystem_) {
+    // APU WB-mapped ring: plain stores avoid the ~450 ns NT/WC-drain penalty on WB memory.
     // Skip header word (bytes 4-63) to keep the slot INVALID until packet_store_release;
     // zero-initialised callers leave header = HSA_PACKET_TYPE_VENDOR_SPECIFIC (valid to CP).
     // sfence drains preceding NT kernarg stores before the valid header is published.
