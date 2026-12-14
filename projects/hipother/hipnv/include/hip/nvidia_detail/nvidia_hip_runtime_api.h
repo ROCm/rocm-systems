@@ -5207,6 +5207,99 @@ inline static hipError_t hipGraphNodeGetDependentNodes(hipGraphNode_t node,
 #endif
 }
 
+#if CUDA_VERSION >= 13000
+// hipGraphEdgeData and cudaGraphEdgeData share identical field names, types, and order, so
+// entries can be reinterpret_cast across instead of converted member-by-member.
+static_assert(sizeof(hipGraphEdgeData) == sizeof(cudaGraphEdgeData),
+              "hipGraphEdgeData and cudaGraphEdgeData layouts must match for reinterpret_cast");
+#endif
+
+inline static hipError_t hipGraphAddDependencies_v2(hipGraph_t graph, const hipGraphNode_t* from,
+                                                    const hipGraphNode_t* to,
+                                                    const hipGraphEdgeData* edgeData,
+                                                    size_t numDependencies) {
+#if CUDA_VERSION >= 13000
+  return hipCUDAErrorTohipError(cudaGraphAddDependencies(
+      graph, from, to, reinterpret_cast<const cudaGraphEdgeData*>(edgeData), numDependencies));
+#else
+  // Pre-13.0 CUDA runtimes have no concept of per-edge metadata.
+  return hipCUDAErrorTohipError(cudaGraphAddDependencies(graph, from, to, numDependencies));
+#endif
+}
+
+inline static hipError_t hipGraphRemoveDependencies_v2(hipGraph_t graph,
+                                                       const hipGraphNode_t* from,
+                                                       const hipGraphNode_t* to,
+                                                       const hipGraphEdgeData* edgeData,
+                                                       size_t numDependencies) {
+#if CUDA_VERSION >= 13000
+  return hipCUDAErrorTohipError(cudaGraphRemoveDependencies(
+      graph, from, to, reinterpret_cast<const cudaGraphEdgeData*>(edgeData), numDependencies));
+#else
+  // Pre-13.0 CUDA runtimes have no concept of per-edge metadata.
+  return hipCUDAErrorTohipError(cudaGraphRemoveDependencies(graph, from, to, numDependencies));
+#endif
+}
+
+inline static hipError_t hipGraphGetEdges_v2(hipGraph_t graph, hipGraphNode_t* from,
+                                             hipGraphNode_t* to, hipGraphEdgeData* edgeData,
+                                             size_t* numEdges) {
+#if CUDA_VERSION >= 13000
+  return hipCUDAErrorTohipError(cudaGraphGetEdges(
+      graph, from, to, reinterpret_cast<cudaGraphEdgeData*>(edgeData), numEdges));
+#else
+  // Pre-13.0 CUDA runtimes have no concept of per-edge metadata: report default annotations.
+  hipError_t status = hipCUDAErrorTohipError(cudaGraphGetEdges(graph, from, to, numEdges));
+  if (status == hipSuccess && edgeData != nullptr) {
+    for (size_t i = 0; i < *numEdges; i++) {
+      edgeData[i] = {};
+    }
+  }
+  return status;
+#endif
+}
+
+inline static hipError_t hipGraphNodeGetDependencies_v2(hipGraphNode_t node,
+                                                        hipGraphNode_t* pDependencies,
+                                                        hipGraphEdgeData* edgeData,
+                                                        size_t* pNumDependencies) {
+#if CUDA_VERSION >= 13000
+  return hipCUDAErrorTohipError(cudaGraphNodeGetDependencies(
+      node, pDependencies, reinterpret_cast<cudaGraphEdgeData*>(edgeData), pNumDependencies));
+#else
+  // Pre-13.0 CUDA runtimes have no concept of per-edge metadata: report default annotations.
+  hipError_t status =
+      hipCUDAErrorTohipError(cudaGraphNodeGetDependencies(node, pDependencies, pNumDependencies));
+  if (status == hipSuccess && edgeData != nullptr) {
+    for (size_t i = 0; i < *pNumDependencies; i++) {
+      edgeData[i] = {};
+    }
+  }
+  return status;
+#endif
+}
+
+inline static hipError_t hipGraphNodeGetDependentNodes_v2(hipGraphNode_t node,
+                                                          hipGraphNode_t* pDependentNodes,
+                                                          hipGraphEdgeData* edgeData,
+                                                          size_t* pNumDependentNodes) {
+#if CUDA_VERSION >= 13000
+  return hipCUDAErrorTohipError(cudaGraphNodeGetDependentNodes(
+      node, pDependentNodes, reinterpret_cast<cudaGraphEdgeData*>(edgeData),
+      pNumDependentNodes));
+#else
+  // Pre-13.0 CUDA runtimes have no concept of per-edge metadata: report default annotations.
+  hipError_t status = hipCUDAErrorTohipError(
+      cudaGraphNodeGetDependentNodes(node, pDependentNodes, pNumDependentNodes));
+  if (status == hipSuccess && edgeData != nullptr) {
+    for (size_t i = 0; i < *pNumDependentNodes; i++) {
+      edgeData[i] = {};
+    }
+  }
+  return status;
+#endif
+}
+
 inline static hipError_t hipGraphNodeGetType(hipGraphNode_t node, hipGraphNodeType* pType) {
   return hipCUDAErrorTohipError(cudaGraphNodeGetType(node, pType));
 }
