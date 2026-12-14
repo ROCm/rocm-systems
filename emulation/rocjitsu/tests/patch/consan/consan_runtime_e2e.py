@@ -70,6 +70,7 @@ PUBLICATION_CASES = (
     'publication_earlier_ds_wait',
     'publication_wrong_token',
     'publication_sampled_out',
+    'publication_upper_exec',
 )
 
 # Materialize every tile in issue order before selecting an element and iteration.
@@ -750,9 +751,12 @@ class Driver:
                 acquire = struct.pack('<5I', 0xEE0AC07C, 0x00080000, 0, load, ds)
             if earlier_ds_wait:
                 # The original LDS drain precedes the addend definition.
+                wait_distance = 16 if args.target == 'gfx1201' else 44
+                guest_wait = pc - wait_distance
+                prepared_wait = final - wait_distance
                 assert (
-                    guest[pc - 44 : pc - 40]
-                    == prepared[final - 44 : final - 40]
+                    guest[guest_wait : guest_wait + 4]
+                    == prepared[prepared_wait : prepared_wait + 4]
                     == struct.pack('<I', ds)
                 )
             assert (
@@ -1458,12 +1462,13 @@ class Driver:
             address = int(re.search(r'counter_address=(\d+)', output)[1])
             assert sorted(int(values[i]) for i in (1, 2)) == [0, 1]
             sampled_out = self.args.case == 'publication_sampled_out'
+            upper_exec = fixture == 'publication_upper_exec'
             for wave, row in enumerate(rows):
                 assert row['wave'] == wave
                 old = int(values[wave + 1])
                 assert row['publication'] == [
                     0x43535041,
-                    1,
+                    0 if upper_exec else 1,
                     address + (4 * wave if fixture == 'publication_wrong_token' else 0),
                     old,
                     old + 1,
@@ -2117,9 +2122,9 @@ def parse_target_arguments(parser, argv=None):
         type=int,
         help=(
             'threads per workgroup. tensor_pipeline_* requires one workgroup of three '
-            'full waves, which is the default for those cases. Atomic, Group-FLAT, '
-            'and other LDS transfer cases default to two waves. Remaining cases '
-            'default to 64 threads.'
+            'full waves, which is the default for those cases. Publication, atomic, '
+            'Group-FLAT, and other LDS transfer cases default to two waves. '
+            'Remaining cases default to 64 threads.'
         ),
     )
     parser.add_argument('--workgroups', type=int, default=1)
@@ -2136,7 +2141,12 @@ def parse_target_arguments(parser, argv=None):
     args = parser.parse_args(argv)
     if (args.address_groups_per_site or 4) > args.wave_size:
         parser.error('--address-groups-per-site must not exceed --wave-size')
-    two_waves = args.case.startswith(
+    if args.case == 'publication_upper_exec' and (args.target, args.wave_size) != (
+        'gfx1201',
+        64,
+    ):
+        parser.error('publication_upper_exec requires --target gfx1201 --wave-size 64')
+    two_waves = args.case in PUBLICATION_CASES or args.case.startswith(
         (
             'atomic_',
             'flat_',

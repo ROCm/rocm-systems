@@ -219,8 +219,10 @@ int run(int argc, char **argv) {
       mode == "tensor_store_b32_scatter" || mode == "tensor_load_b32_iterate" ||
       mode == "tensor_store_b32_iterate" || tensor_iterate_alias;
   const bool wrong_token = mode == "publication_wrong_token";
+  const bool upper_exec = mode == "publication_upper_exec";
+  const bool two_tokens = wrong_token || upper_exec;
   const bool publication = mode == "publication" || mode == "publication_no_release" ||
-                           mode == "publication_earlier_ds_wait" || wrong_token;
+                           mode == "publication_earlier_ds_wait" || two_tokens;
   const bool pipeline = mode.starts_with("tensor_pipeline_");
   const bool tensor_extent = mode == "tensor_load_b32_extent";
   const bool tensor_multi = mode == "tensor_load_multi";
@@ -316,6 +318,8 @@ int run(int argc, char **argv) {
   }
   if (publication && (launches != 1 || workgroups != 1 || threads != wave_size * 2 ||
                       (target != "gfx1250" && target != "gfx1201")))
+    return 3;
+  if (upper_exec && (target != "gfx1201" || wave_size != 64))
     return 3;
   if (direct_lds && (threads != 128 || wave_size != 64 || workgroups != 1))
     return 3;
@@ -471,8 +475,9 @@ int run(int argc, char **argv) {
     }
   }
   if (result == 0 && publication &&
-      (!require(hsa_amd_memory_pool_allocate(pool, wrong_token ? 8 : 4, 0, &counter),
-                "counter allocation") ||
+      (!require(
+           hsa_amd_memory_pool_allocate(pool, (two_tokens ? 2 : 1) * sizeof(uint32_t), 0, &counter),
+           "counter allocation") ||
        !require(hsa_amd_agents_allow_access(1, &hardware.gpu, nullptr, counter), "counter access")))
     result = 20;
   if (result == 0 && profiling) {
@@ -517,12 +522,12 @@ int run(int argc, char **argv) {
         break;
       }
       *static_cast<uint32_t *>(counter) = 0;
-      if (wrong_token) {
+      if (two_tokens) {
         if (reinterpret_cast<uintptr_t>(counter) % 8) {
           result = 20;
           break;
         }
-        static_cast<uint32_t *>(counter)[1] = 1;
+        static_cast<uint32_t *>(counter)[1] = wrong_token ? 1 : 0;
       }
       std::memcpy(arguments, &counter, sizeof(counter));
       std::memset(output, 0xff, output_bytes);
@@ -655,15 +660,15 @@ int run(int argc, char **argv) {
     std::cout << "launch=" << index + 1 << " input=" << input << " output=" << last_output[0] << ','
               << last_output[1] << '\n';
     if (publication) {
-      const uint32_t total = *static_cast<uint32_t *>(counter);
+      const uint32_t *counter_words = static_cast<const uint32_t *>(counter);
+      const uint32_t total = counter_words[0];
       std::cout << "counter_address=" << reinterpret_cast<uintptr_t>(counter)
                 << " counter=" << total << " sum=" << last_output[2] << '\n';
-      const bool valid_counter =
-          wrong_token
-              ? total == 1 && static_cast<uint32_t *>(counter)[1] == 2 && last_output[0] == 0
-              : total == 2;
+      const bool valid_counter = wrong_token
+                                     ? total == 1 && counter_words[1] == 2 && last_output[0] == 0
+                                     : total == 2 && (!upper_exec || counter_words[1] == 2);
       if (!valid_counter || last_output[0] > 1 || last_output[1] != 1 - last_output[0] ||
-          (mode == "publication" && last_output[2] != 20 + wave_size) ||
+          ((mode == "publication" || upper_exec) && last_output[2] != 20 + wave_size) ||
           last_output[3] != 0x12500001 || last_output[4] != 0x12500001 || last_output[5] != 1 ||
           last_output[6] != 1)
         result = 23;

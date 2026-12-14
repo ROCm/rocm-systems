@@ -10,6 +10,13 @@
 #define PUBLICATION_ADDEND v4
 #endif
 
+#if CONSAN_CASE == 10
+// Keep v7 available for a fresh lane-zero store offset after the atomic.
+#define PUBLICATION_LDS_OFFSET v14
+#else
+#define PUBLICATION_LDS_OFFSET v7
+#endif
+
 #include "lds_fixture_macros.s"
 
 .amdgcn_target CONSAN_TARGET
@@ -29,13 +36,13 @@ CONSAN_KERNEL:
   s_cmp_eq_u32 s0, s0
   v_mov_b32 v2, s4
   v_mov_b32 v3, s5
-  v_lshrrev_b32 v7, WAVE_SHIFT-2, v0
+  v_lshrrev_b32 PUBLICATION_LDS_OFFSET, WAVE_SHIFT-2, v0
 #if CONSAN_CASE == 3
   // Lane zero in waves 0 and 1 selects the first and second aligned U32.
   VECTOR_ADD v2, v7, v2
 #endif
   VECTOR_ADD v8, 10, v0
-  ds_store_b32 v7, v8
+  ds_store_b32 PUBLICATION_LDS_OFFSET, v8
 #if CONSAN_CASE == 5 || CONSAN_CASE == 9
   s_wait_dscnt 0
 #endif
@@ -64,6 +71,16 @@ CONSAN_KERNEL:
 #if CONSAN_CASE == 9
   ds_load_b32 v2, v7
   s_nop 0
+#endif
+#if CONSAN_CASE == 10
+  // Give lane 32 its own aligned counter word, leaving lane 0's address intact.
+  s_mov_b32 exec_lo, 0
+  s_mov_b32 exec_hi, 1
+  s_or_b32 s8, s4, 4
+  v_mov_b32 v2, s8
+  v_mov_b32 v3, s5
+  s_cmp_eq_u32 s0, s0
+  s_mov_b32 exec_lo, 1
 #endif
   v_mov_b32 PUBLICATION_ADDEND, 1
 #if defined(__gfx1201__)
@@ -98,6 +115,10 @@ CONSAN_KERNEL:
 #if !defined(__gfx1201__)
   s_wait_loadcnt 0
   s_wait_dscnt 0
+#endif
+#if CONSAN_CASE == 10
+  MASK_MOVE MASK_EXEC, 1
+  v_lshrrev_b32 v7, WAVE_SHIFT-2, v0
 #endif
   s_cselect_b32 s8, vcc_lo, 0
   v_mov_b32 v13, s8

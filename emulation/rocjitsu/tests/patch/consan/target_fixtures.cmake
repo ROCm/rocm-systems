@@ -127,6 +127,9 @@ foreach(
                 publication_outcome_load
             )
         endif()
+        if(_gpu STREQUAL "gfx1201" AND _wave_size EQUAL 64)
+            list(APPEND _publication_cases publication_upper_exec)
+        endif()
         set(_pipeline_cases)
         set(_tensor_cases)
         set(_transfer_cases)
@@ -258,6 +261,8 @@ foreach(
                     set(_case_number 8)
                 elseif(_case STREQUAL "publication_outcome_load")
                     set(_case_number 9)
+                elseif(_case STREQUAL "publication_upper_exec")
+                    set(_case_number 10)
                 endif()
             elseif(_case IN_LIST _pipeline_cases)
                 set(_case_number 1)
