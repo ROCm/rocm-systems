@@ -9,7 +9,6 @@
 #include <resource_guards.hh>
 
 #include "hipIpcHandleHex.hh"
-#include "hipIpcMemHandleTest.hh"
 
 /**
  * @addtogroup hipIpcOpenMemHandle hipIpcOpenMemHandle
@@ -78,9 +77,7 @@ HIP_TEST_CASE(Unit_hipIpcOpenMemHandle_Negative_Open_In_Two_Contexts_Same_Device
 
   hip::SpawnProc child("hipIpcMemHandle_Exe", true, true);
   child.setEnv("HIP_IPC_HANDLE", ipcHandleToHex(handle));
-  const auto* scenario =
-      HipTest::ipcMemHandleScenarioArg(HipTest::IpcMemHandleScenario::openInTwoContexts);
-  const int status = child.run(std::string(scenario) + " " + std::to_string(device));
+  const int status = child.run(std::to_string(device) + " --create-context");
   INFO(child.getOutput());
   REQUIRE(status == 0);
 }

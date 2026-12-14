@@ -9,7 +9,6 @@
 #include <resource_guards.hh>
 
 #include "hipIpcHandleHex.hh"
-#include "hipIpcMemHandleTest.hh"
 
 /**
  * @addtogroup hipIpcCloseMemHandle hipIpcCloseMemHandle
@@ -48,9 +47,7 @@ HIP_TEST_CASE(Unit_hipIpcCloseMemHandle_Positive_Reference_Counting) {
 
   hip::SpawnProc child("hipIpcMemHandle_Exe", true, true);
   child.setEnv("HIP_IPC_HANDLE", ipcHandleToHex(handle));
-  const auto* scenario =
-      HipTest::ipcMemHandleScenarioArg(HipTest::IpcMemHandleScenario::closeReferenceCounting);
-  const int status = child.run(std::string(scenario) + " " + std::to_string(device));
+  const int status = child.run(std::to_string(device));
   INFO(child.getOutput());
   REQUIRE(status == 0);
 

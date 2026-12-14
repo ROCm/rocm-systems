@@ -510,8 +510,6 @@ device:
     tags: [P0]
   Unit_hipIpcOpenMemHandle_Negative_Open_In_Two_Contexts_Same_Device:
     <<: *level_default
-    # AIRUNTIME-2892 (SWDEV-511679): The gfx1030 Linux stress run returned success
-    # instead of an error in all three attempts with a stale DeviceTest binary.
     tags: [P0]
   Unit_hipIpcGetMemHandle_Positive_Unique_Handles_Separate_Allocations:
     <<: *level_default
@@ -524,8 +522,6 @@ device:
     tags: [P0]
   Unit_hipIpcCloseMemHandle_Positive_Reference_Counting:
     <<: *level_default
-    # AIRUNTIME-2892 (SWDEV-511679): The gfx1030 Linux stress run returned success
-    # instead of an error in all three attempts with a stale DeviceTest binary.
     tags: [P0]
   Unit_hipIpcCloseMemHandle_Negative_Close_In_Originating_Process:
     <<: *level_default
