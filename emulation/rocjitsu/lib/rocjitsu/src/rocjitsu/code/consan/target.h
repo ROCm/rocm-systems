@@ -13,6 +13,10 @@
 
 namespace rocjitsu::consan {
 
+inline constexpr bool supports_code_object_version(uint32_t version) {
+  return version == 3 || version == 4 || version == 5 || version == 6;
+}
+
 /// @brief Declarative identities for the native LDS lowering implemented here.
 /// @details Compiler consumers additionally resolve the selected registry binding;
 /// runtime and offline readers do not link a decoder or execution provider.

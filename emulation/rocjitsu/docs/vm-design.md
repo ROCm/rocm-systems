@@ -205,6 +205,14 @@ ring extent. An unavailable access retains the snapshot and exact progress for a
 later retry; faulted or malformed work becomes terminal after any required cursor
 publication.
 
+The extended-count legacy SDMA layout used by CDNA4 accepts the plain
+20-dword large sub-window copy packet (subopcode 36). It uses byte
+strides, 32-bit coordinates and 48-bit slice pitches. Both this layout and
+the 13-dword rectangle use the same range checks and resumable row copies.
+Standalone atomic add packets support 32-bit counters (operation 15) and
+64-bit operands (operation 47). Only the 64-bit form can publish an HSA
+signal through the mailbox and interrupt callback.
+
 `COPY_LINEAR_SWAP` supports disjoint, adjacent, and identical operand ranges.
 Partially overlapping ranges are unsupported: the processor rejects them before
 writing either operand and logs the packet operands `address_a` and `address_b`
@@ -839,6 +847,19 @@ ROCm application
 | `DESTROY_EVENT` | `destroy_event_ioctl` | Removes event slot; wakes any WAIT_EVENTS callers |
 | `SET_EVENT` | `set_event_ioctl` | Marks slot non-zero with `memory_order_release`; notifies waiters |
 | `WAIT_EVENTS` | `wait_events_ioctl` | Waits up to 100ms then returns; simulates `wake_up_interruptible` |
+
+In functional daemon mode, an aligned 32- or 64-bit atomic may operate on
+a writable, uncached peer VRAM mapping backed by one shared allocation. This
+requires a live grant and a unique route whose every hop is Infinity Fabric. The
+strict VM atomic updates the same storage as the owner synchronously. It
+does not model fabric latency or count as a fabric transfer. Ordinary peer
+reads and writes still use the fabric. Cacheable peers, clocked execution
+and VFIO peer BAR atomics are outside this support.
+
+SDMA polls use atomic ingress for these peer counters and read ingress for
+local counters, including read-only waits. A peer decrement updates only the
+counter. The HSA mailbox and event ID following a local signal do not belong
+to the imported counter and SDMA skips those reads.
 
 ### Signal event page
 

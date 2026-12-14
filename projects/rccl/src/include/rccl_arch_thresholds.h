@@ -234,6 +234,11 @@ struct rcclArchThresholds {
   // no pass through the slice loop. false = a slice a warp.
   bool rsDdaLL128PackSlices;
 
+  // Multi-node (nNodes > 1) Ring LL128 ceilings, used when above the tuning model's. 0 = the model's range.
+  // Single-node comms never read them.
+  size_t agRingLL128MaxPerRankMultiNode;  // AllGather Ring LL128 up to this per rank
+  size_t rsRingLL128MaxPerRankMultiNode;  // ReduceScatter Ring LL128 up to this per rank (all types)
+
   // Multi-node (nNodes > 1) AllReduce with 8 ranks per node runs Tree instead of Ring up to nRanks x this;
   // rcclUpdateCollectiveProtocol then picks the Tree protocol. 0 = keep the cost model's choice.
   size_t arTreeMaxPerRankMultiNode;

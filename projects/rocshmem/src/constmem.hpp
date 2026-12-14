@@ -30,8 +30,11 @@
 #include <cstdint>
 #include "gda/gda_enums.hpp"
 #include "rocshmem/rocshmem_common.hpp"
+#include "log.hpp"
 
 namespace rocshmem {
+
+class Backend;
 
 struct constmem_t {
   BackendType backend_type;
@@ -48,9 +51,13 @@ struct constmem_t {
   size_t ipc_sdma_threshold;  // SDMA_THRESHOLD_DISABLED = SDMA disabled
   uintptr_t heap_base;  // Local symmetric heap base
   size_t heap_size;     // Local symmetric heap size in bytes
+  Backend *backend_proxy;
+  logd_constants logd;
 } __attribute__ ((aligned (16)));
 
 extern __constant__ constmem_t constmem;
+
+__device__ inline int logd_pe_number() { return constmem.logd.pe_number; }
 void init_constant_memory(void);
 
 }  // namespace rocshmem

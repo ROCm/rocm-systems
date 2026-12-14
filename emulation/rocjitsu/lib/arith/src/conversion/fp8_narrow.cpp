@@ -61,11 +61,13 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
            ((mode & RJ_ARITH_ALU_ABS_A) ? RJ_ARITH_ALU_ABS_B : 0) |
            ((mode & RJ_ARITH_ALU_NEG_A) ? RJ_ARITH_ALU_NEG_B : 0);
   }
+  // Only gfx1250 entries keep CLAMP, which selects E5M3 for FP8 and is ignored for BF8.
+  const bool gfx1250 = policy == Fp8NarrowPolicy::Gfx1250 || policy == Fp8NarrowPolicy::E5M3;
   const uint32_t known =
       RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A |
       (Stochastic ? RJ_ARITH_CVT_BYTE_3
                   : RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_HIGH_D) |
-      (Half ? RJ_ARITH_ALU_HIGH_A : 0);
+      (Half ? RJ_ARITH_ALU_HIGH_A : 0) | (gfx1250 ? RJ_ARITH_ALU_CLAMP : 0);
   // FP16 sources reach E5M3 only through the gfx1250 FP8 CLAMP form.
   const bool gfx1250_half = Half && policy == Fp8NarrowPolicy::Gfx1250;
   const bool e5m3_half = Half && policy == Fp8NarrowPolicy::E5M3;
@@ -77,11 +79,12 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
   if (int error = rocjitsu::arith::validate(flags, mode & ~known, supported_fp_flags)) {
     return error;
   }
-  // No MI455X capture combines CLAMP with the FP16 input flush; looser modes ignore the flush.
-  if (e5m3_half && (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) &&
+  // No MI455X capture sets CLAMP on FP8/BF8 narrowing; looser modes keep the inherited model.
+  if ((mode & RJ_ARITH_ALU_CLAMP) &&
       (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
+  mode &= ~uint64_t(RJ_ARITH_ALU_CLAMP);
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
   }
@@ -214,10 +217,13 @@ int convert_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *
   return RJ_ARITH_SUCCESS;
 }
 
-// Keep floating-source modifiers; output scaling is ignored. The legacy E5M3
-// path converts raw sources, and stochastic B is an integer seed.
+// Keep floating-source modifiers; output scaling is ignored. gfx1250 keeps CLAMP so strict modes
+// can refuse it. The legacy E5M3 path converts raw sources, and stochastic B is an integer seed.
 template <bool Stochastic> uint64_t cdna_narrow_mode(uint64_t mode, Fp8NarrowPolicy policy) {
-  uint64_t ignored = RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_MASK;
+  uint64_t ignored = RJ_ARITH_ALU_OMOD_MASK;
+  if (policy != Fp8NarrowPolicy::Gfx1250 && policy != Fp8NarrowPolicy::E5M3) {
+    ignored |= RJ_ARITH_ALU_CLAMP;
+  }
   if (Stochastic || policy == Fp8NarrowPolicy::E5M3) {
     ignored |= RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_NEG_B;
   }

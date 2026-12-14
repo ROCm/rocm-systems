@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -93,6 +94,10 @@ CASES = (
         f'{prefix}_{case}'
         for prefix in ('direct_lds', 'async_to_lds', 'async_from_lds')
         for case in ('correct', 'racy', 'overlap', 'adjacent')
+    ),
+    *(
+        f'tensor_pipeline_{case}'
+        for case in ('full', 'partial', 'zero', 'no_a', 'no_b', 'loop')
     ),
     'tensor_load_b8_overlap',
     'tensor_load_b16_overlap',
@@ -406,6 +411,8 @@ class Driver:
         fixture_directory = (
             args.fixtures / 'targets' / args.target / f'wave{args.wave_size}'
         )
+        if getattr(args, 'code_object_version', None) is not None:
+            fixture_directory /= f'code-object-v{args.code_object_version}'
         if args.fixture_kind == 'named-assembly':
             fixture = fixture_directory / f'{fixture_name}.hsaco'
         elif fixture_name in SITE_SELECTION:
@@ -495,6 +502,9 @@ class Driver:
             self.inputs[str(path)] = identity(path)
         original = self.directory / 'original.hsaco'
         entry = self.prepare_original(fixture, original)
+        original_version = None
+        if getattr(args, 'code_object_version', None) is not None:
+            original_version = self.code_object_version(original, 'original-version')
         artifact = self.directory / 'artifact'
         launches = (
             2
@@ -705,7 +715,24 @@ class Driver:
                 issue = struct.pack('<III', *words)
                 assert guest_image.count(issue + wait) == 1
                 assert prepared_image.count(issue) == 1
-        if fixture_name.startswith('tensor_'):
+        if fixture_name.startswith('tensor_pipeline_'):
+            guest = original.read_bytes()
+            prepared = (artifact / 'prepared.hsaco').read_bytes()
+            wait = struct.pack('<I', 0xBFCB0000)
+            successor = wait + struct.pack('<I', 0x9807806A)
+            assert guest.count(wait) == prepared.count(wait) == 2
+            targets = []
+            for opcode in (0xD0710001, 0xD0714001):
+                issue = struct.pack('<III', opcode, 0x7C000000, 0x7C7C0800)
+                assert guest.count(issue + successor) == prepared.count(issue) == 1
+                branch = prepared.index(issue) + len(issue)
+                displacement, opcode = struct.unpack_from('<hH', prepared, branch)
+                assert opcode == 0xBFA0
+                target = branch + 4 + 4 * displacement
+                assert prepared[target : target + len(successor)] == successor
+                targets.append(target)
+            assert targets[0] < targets[1]
+        elif fixture_name.startswith('tensor_'):
             store = fixture_name.startswith('tensor_store_')
             groups = 0x7C7C0800  # null D2 and D3
             if fixture_name.endswith(('_gather', '_scatter', '_iterate')):
@@ -732,6 +759,19 @@ class Driver:
             displacement, opcode = struct.unpack_from('<hH', prepared, branch)
             assert opcode == 0xBFA0
             assert branch + 4 + 4 * displacement == prepared.index(continuation + wait)
+        if original_version is not None:
+            prepared_version = self.code_object_version(
+                artifact / 'prepared.hsaco', 'prepared-version'
+            )
+            assert (
+                prepared_version == original_version
+            ), 'prepared code-object version changed'
+            (self.directory / 'code-object-versions.json').write_text(
+                json.dumps(
+                    {'original': original_version, 'prepared': prepared_version},
+                    indent=2,
+                )
+            )
         capture = self.directory / 'capture.bin'
         environment = self.environment | {
             'HSA_TOOLS_LIB': str(args.plugin),
@@ -879,6 +919,27 @@ class Driver:
     def prepare_original(self, fixture, original):
         shutil.copyfile(fixture, original)
         return 'lds_producer_consumer'
+
+    def code_object_version(self, image, label):
+        data = image.read_bytes()
+        assert len(data) >= 64 and data[:4] == b'\x7fELF'
+        assert data[4:6] == bytes((2, 1)), 'expected ELF64 little endian'
+        version = self.args.code_object_version
+        assert (
+            data[7] == 64 and data[8] == version - 2
+        ), 'unexpected emitted ELF ABI version'
+        notes = self.run(label, [self.args.readelf, '--notes', image])
+        metadata = re.findall(
+            r'^amdhsa.version:\s*\n\s*- (\d+)\s*\n\s*- (\d+)', notes, re.M
+        )
+        assert len(metadata) == 1, 'expected one AMDHSA metadata version'
+        metadata_version = [int(value) for value in metadata[0]]
+        assert metadata_version == [1, 2], 'unexpected emitted AMDHSA metadata version'
+        return {
+            'code_object_version': version,
+            'elf_abi': data[8],
+            'metadata_version': metadata_version,
+        }
 
     def assert_workgroup_output_allocation(self, statistics):
         waves = (self.args.threads + self.args.wave_size - 1) // self.args.wave_size
@@ -1291,6 +1352,45 @@ class Driver:
         ] == expected_peer
 
     def assert_observations(self, decoded, fixture):
+        if fixture.startswith('tensor_pipeline_'):
+            no_a, no_b = fixture.endswith('_no_a'), fixture.endswith('_no_b')
+            loop = fixture.endswith('_loop')
+            phases = 2 - no_a - no_b
+            sites = [(2, 0), (2 if loop else 1, 4), (1 if loop else 2, 4), (1, 0)]
+            assert [(s['access'], s['width']) for s in decoded['sites']] == sites
+            (execution,) = decoded['executions']
+            assert len(execution['rows']) == 3
+            full = 0xFFFFFFFF
+            records = [
+                [(0, 32, full, 0)],
+                (
+                    [(1, 64, 1, 0), (2, 32, 1, 2)]
+                    if loop
+                    else [(1, 32, 1, int(not no_a)), (2, 64, 1, int(not no_a))]
+                ),
+                [(3, 64, full, phases)],
+            ]
+            for wave, row in enumerate(execution['rows']):
+                assert row['wave'] == wave and row['status'] == ROW_ENTERED | ROW_EXITED
+                assert row['loss'] == 0 and row['final_phase'] == phases
+                assert [
+                    (r['site'], r['offset'], r['mask'], r['phase'])
+                    for r in row['records']
+                ] == records[wave]
+                assert all(r['width'] == 4 for r in row['records'])
+                for completion in row['completions']:
+                    assert completion['commit'] == 0x43534243
+                    assert completion['sequence'] == sum(
+                        phase < completion['phase'] for _, _, _, phase in records[wave]
+                    )
+                assert [
+                    (c['group'], c['occurrence'], c['phase'], c['participants'])
+                    for c in row['completions']
+                ] == [
+                    (0 if loop else i, i + 1 if loop else 1, i + 1, 3)
+                    for i in range(phases)
+                ]
+            return
         if fixture.startswith('tensor_'):
             self.assert_tensor_observations(decoded, fixture)
             return
@@ -1886,9 +1986,16 @@ def parse_target_arguments(parser, argv=None):
     parser.add_argument(
         '--threads',
         type=int,
-        help='threads per workgroup (default: two waves for atomic and Group-FLAT cases, otherwise 64)',
+        help=(
+            'threads per workgroup. tensor_pipeline_* requires one workgroup of three '
+            'full waves, which is the default for those cases. Atomic, Group-FLAT, '
+            'and other LDS transfer cases default to two waves. Remaining cases '
+            'default to 64 threads.'
+        ),
     )
     parser.add_argument('--workgroups', type=int, default=1)
+    parser.add_argument('--code-object-version', type=int, choices=(6,))
+    parser.add_argument('--readelf', type=lambda value: Path(value).resolve())
     parser.add_argument(
         '--fixture-kind',
         choices=('named-assembly', 'assembly', 'hip'),
@@ -1907,9 +2014,15 @@ def parse_target_arguments(parser, argv=None):
             'direct_lds_',
             'async_to_lds_',
             'async_from_lds_',
-            'tensor_',
+            'tensor_load_',
+            'tensor_store_',
         )
     )
+    if args.case.startswith('tensor_pipeline_'):
+        if args.threads is None:
+            args.threads = 3 * args.wave_size
+        if args.threads != 3 * args.wave_size or args.workgroups != 1:
+            parser.error(f'{args.case} requires one workgroup of three full waves')
     if args.threads is None:
         args.threads = 2 * args.wave_size if two_waves else 64
     if two_waves and (args.threads != 2 * args.wave_size or args.workgroups != 1):

@@ -33,6 +33,25 @@ target_link_libraries(
 )
 rj_configure_target(rocjitsu_translate_cli TOOL)
 
+add_library(rocjitsu_cli_json STATIC rocjitsu/json_output.cpp)
+target_include_directories(
+    rocjitsu_cli_json
+    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/rocjitsu"
+)
+rj_configure_target(rocjitsu_cli_json WARNINGS)
+
+add_executable(rj_waitcheck waitcheck_main.cpp)
+target_link_libraries(
+    rj_waitcheck
+    PRIVATE
+        rocjitsu_cli
+        rocjitsu_cli_json
+        rocjitsu_waitcheck_internal
+        rocjitsu_amdgpu_isa_model_registry
+        rocjitsu_executable
+)
+rj_configure_target(rj_waitcheck PRIVATE_INCLUDES WARNINGS)
+
 add_executable(rj_dbt_translate rj_dbt_translate_main.cpp)
 target_link_libraries(rj_dbt_translate PRIVATE rocjitsu_translate_cli)
 rj_configure_target(rj_dbt_translate TOOL)
@@ -193,12 +212,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         rocjitsu_memory.cpp
         ${ROCJITSU_SRC_DIR}/rocjitsu/kmd/linux/memory_keeper.cpp
         ${ROCJITSU_SRC_DIR}/rocjitsu/kmd/linux/memory_keeper_protocol.cpp
-        ${ROCJITSU_SRC_DIR}/rocjitsu/kmd/linux/libc_passthrough.cpp
+        ${ROCJITSU_SRC_DIR}/rocjitsu/kmd/linux/host_calls.cpp
     )
-    target_link_libraries(
-        rocjitsu_memory
-        PRIVATE util Threads::Threads ${CMAKE_DL_LIBS}
-    )
+    target_compile_definitions(rocjitsu_memory PRIVATE RJ_STANDALONE_KEEPER)
+    target_link_libraries(rocjitsu_memory PRIVATE util Threads::Threads)
     rj_configure_target(rocjitsu_memory PRIVATE_INCLUDES WARNINGS)
     set_target_properties(
         rocjitsu_memory
@@ -207,9 +224,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # Exec deliberately omits application loader configuration. Keep the private
     # helper independent of LD_LIBRARY_PATH for compiler runtime libraries.
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        # Some C++ drivers also link libm even when the helper uses no math symbols.
         target_link_options(
             rocjitsu_memory
-            PRIVATE -static-libstdc++ -static-libgcc
+            PRIVATE -static-libstdc++ -static-libgcc "LINKER:--as-needed"
         )
     endif()
     add_dependencies(rocjitsu_kmd rocjitsu_memory)
