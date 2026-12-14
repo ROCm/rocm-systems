@@ -417,6 +417,25 @@ std::optional<AqlPacketDiagnostic> validate_cluster_shape(const DispatchEntry &d
   return std::nullopt;
 }
 
+bool workgroup_fits_vgpr_pool(const DispatchEntry &entry,
+                              const std::vector<ComputeUnitCore *> &cus) {
+  if (entry.total_wgs == 0 || entry.wgp_mode) {
+    return true;
+  }
+  bool has_eligible_cu = false;
+  for (const ComputeUnitCore *cu : cus) {
+    if (!entry.allows_cu(cu)) {
+      continue;
+    }
+    has_eligible_cu = true;
+    if (cu->workgroup_fits_vgpr_pool(entry.wfs_per_workgroup, entry.vgprs_per_wf,
+                                     entry.kernel_wave_size)) {
+      return true;
+    }
+  }
+  return !has_eligible_cu;
+}
+
 bool any_active_wavefronts(const std::vector<ComputeUnitCore *> &cus) {
   return std::ranges::any_of(cus, [](const auto *cu) { return cu->has_active_wfs(); });
 }
@@ -458,10 +477,10 @@ bool plan_cluster_workgroups(const DispatchEntry &entry, uint32_t cluster_base_l
       if (reserved_wfs > kU32Max || reserved_lds > kU32Max || engine_pending_wfs > kU32Max) {
         continue;
       }
-      if (!cu->can_accept_workgroup(static_cast<uint32_t>(reserved_wfs),
-                                    static_cast<uint32_t>(reserved_lds),
-                                    entry.scratch_wave_limit_per_se, entry.vgprs_per_wf,
-                                    static_cast<uint32_t>(engine_pending_wfs))) {
+      if (!cu->can_accept_workgroup(
+              static_cast<uint32_t>(reserved_wfs), static_cast<uint32_t>(reserved_lds),
+              entry.scratch_wave_limit_per_se, entry.vgprs_per_wf,
+              static_cast<uint32_t>(engine_pending_wfs), entry.kernel_wave_size)) {
         continue;
       }
 
@@ -2940,7 +2959,7 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     }
     const size_t reserved_wavefronts = cu->dispatch_wfs(
         wg_wavefronts, global_wg_id, entry.kernel_entry_pc, entry.sgprs_per_wf, entry.vgprs_per_wf,
-        entry.kernel_wave_size, entry.scratch_wave_limit_per_se);
+        entry.kernel_wave_size, entry.scratch_wave_limit_per_se, entry.wgp_mode);
     const auto free_reserved = [&]() {
       for (auto *claimed : wg_wavefronts.first(reserved_wavefronts)) {
         cu->free_wavefront_resources(*claimed);
@@ -3120,7 +3139,7 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
         }
         if (cus_[cu_idx]->can_accept_workgroup(
                 entry.wfs_per_workgroup, entry.group_segment_fixed_size,
-                entry.scratch_wave_limit_per_se, entry.vgprs_per_wf)) {
+                entry.scratch_wave_limit_per_se, entry.vgprs_per_wf, 0, entry.kernel_wave_size)) {
           auto *cu = cus_[cu_idx];
           placement = ShaderProcessorInput::WorkgroupPlacement{
               cu, &cu->lds(), cu->allocate_lds(entry.group_segment_fixed_size)};
@@ -3936,6 +3955,9 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
     total *= counts[i];
   }
   dp.total_wgs = total;
+  if (!workgroup_fits_vgpr_pool(dp, cus_)) {
+    return emit_error.emit() << "PM4 workgroup exceeds available VGPR pool capacity";
+  }
   if (dp.pm4_scratch_pool && dp.total_wgs) {
     if (!dp.pm4_scratch_pool->available(dp.wfs_per_workgroup)) {
       return emit_error.emit() << "PM4 scratch cannot accommodate one workgroup";
@@ -4979,6 +5001,11 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   }
   if (const std::optional<AqlPacketDiagnostic> diagnostic = validate_cluster_shape(dp)) {
     return {.status = AqlAdmissionStatus::Malformed, .diagnostic = *diagnostic};
+  }
+
+  if (!workgroup_fits_vgpr_pool(dp, cus_)) {
+    return {.status = AqlAdmissionStatus::Malformed,
+            .diagnostic = AqlPacketDiagnostic::VgprCapacityExceeded};
   }
 
   // No guest-controlled validation may fail after this point: admitting a

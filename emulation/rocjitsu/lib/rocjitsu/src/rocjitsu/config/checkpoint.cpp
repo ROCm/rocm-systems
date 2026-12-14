@@ -12,6 +12,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/cu/matrix_coexecution.h"
+#include "rocjitsu/vm/amdgpu/cu/vgpr_pool.h"
 #include "rocjitsu/vm/amdgpu/cu/workgroup_key.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/virtual_machine.h"
@@ -345,6 +346,7 @@ serialize_config(flatbuffers::FlatBufferBuilder &builder, const SoC &soc,
   uint32_t num_cus = 0;
   uint32_t cus_per_shader_array = 0;
   flatbuffers::Offset<fb::ComputeUnitConfig> fb_cu;
+  flatbuffers::Offset<fb::KfdDeviceInfo> fb_device;
 
   if (num_xcds > 0) {
     auto *xcd = soc.xcd(0);
@@ -355,6 +357,13 @@ serialize_config(flatbuffers::FlatBufferBuilder &builder, const SoC &soc,
       if (num_cus > 0) {
         cus_per_shader_array = se->compute_unit(0)->cus_per_shader_array();
         const auto &cu_cfg = se->compute_unit(0)->config();
+        if (cu_cfg.arch == IsaFamily::Rdna3 || cu_cfg.arch == IsaFamily::Rdna3_5) {
+          const auto version =
+              amdgpu::vgpr_pool_target_version(cu_cfg.target, cu_cfg.gfx_target_version);
+          if (version) {
+            fb_device = fb::CreateKfdDeviceInfo(builder, /*gpu_id=*/0, version);
+          }
+        }
         // Store an explicit zero even though it is the stable wire default. It
         // means unbounded for a new checkpoint, while field absence remains the
         // legacy signal that restore should use ComputeUnitCore's native default.
@@ -371,7 +380,7 @@ serialize_config(flatbuffers::FlatBufferBuilder &builder, const SoC &soc,
 
   auto fb_se = fb::CreateShaderEngineConfig(builder, num_cus, fb_cu, cus_per_shader_array);
   auto fb_xcd = fb::CreateXcdConfig(builder, num_ses, fb_se);
-  auto fb_gpu = fb::CreateAmdgpuConfig(builder, num_xcds, num_iods, fb_xcd);
+  auto fb_gpu = fb::CreateAmdgpuConfig(builder, num_xcds, num_iods, fb_xcd, 0, fb_device);
   auto fb_vm = fb::CreateVirtualMachineConfig(builder, arch_str, fb_gpu);
 
   std::vector<flatbuffers::Offset<fb::ExecutionThreadChoice>> choices;
@@ -434,6 +443,9 @@ config_from_checkpoint(const fb::SimulationConfig *fb_config, util::DiagnosticEm
           cu_cfg.sgprs_per_wf = cu->sgprs_per_wf();
           cu_cfg.vgprs_per_wf = cu->vgprs_per_wf();
           cu_cfg.lds_size_kb = cu->lds_size_kb();
+          if (gpu->device()) {
+            cu_cfg.gfx_target_version = gpu->device()->gfx_target_version();
+          }
           // An absent field is a legacy checkpoint. Keep Config's native
           // default instead of changing the FlatBuffers wire default: changing
           // a scalar default makes old and new schemas non-conforming, and an
