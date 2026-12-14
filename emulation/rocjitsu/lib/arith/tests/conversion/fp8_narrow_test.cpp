@@ -78,11 +78,11 @@ void check_fp8_narrow(Call call) {
         return fp8_narrow_result(
             (Stochastic ? 2 : 0) + (Bf8 ? 1 : 0), uint32_t(a), b, old, mode,
             (!Half || gfx1250_half) && (flags & RJ_ARITH_FP16_OVFL), Arch, Half,
-            Arch == 950 && !Half && (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS));
+            (Arch == 950 || Arch == 942) && !Half && (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS));
       },
       conversion_bits, modifiers, true,
       (Arch == 12 && !Half) || (Arch == 1250 && Half) ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS
-      : Arch == 950 && !Half                          ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS
+      : (Arch == 950 || Arch == 942) && !Half         ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS
                                                       : 0,
       /*separately_tested_modifiers=*/clamp_tested_separately, /*status_free=*/true,
       /*status_noop_exact=*/false, /*reports_status=*/Arch == 12 && !Half);
@@ -160,6 +160,59 @@ TEST(ConversionCvtSrBf8F32W32Gfx942, Arithmetic) {
 
 TEST(ConversionCvtSrBf8F32W64Gfx942, Arithmetic) {
   check_fp8_narrow<64, true, true, 942>(rj_arith_v_cvt_sr_bf8_f32_w64_gfx942);
+}
+
+// MI300A (gfx942) captures, MODE.FP_DENORM 0x0 (flush) and 0xf (keep): with MODE[7] clear, PK
+// flushes inputs below 1 - 2^-(fraction_bits + 2) of the smallest FNUZ normal to 0x00 and SR
+// flushes subnormal results to 0x00. SR truncates alignment bits before adding the seed, so values
+// far below the smallest subnormal still round up with a large seed.
+TEST(ConversionCvtFp8NarrowGfx942, TinyResultWitnesses) {
+  using namespace rocjitsu::arith::test;
+  struct Row {
+    uint32_t a, b, flushed[4], kept[4]; // pk_fp8, pk_bf8, sr_fp8, sr_bf8
+  };
+  // clang-format off
+  const Row rows[] = {
+      {0x3bf7ffffU, 0x37efffffU, {0x0000U, 0x0024U, 0x00U, 0x23U}, {0x0008U, 0x0424U, 0x07U, 0x23U}},
+      {0x3bf80000U, 0x37f00000U, {0x0008U, 0x0424U, 0x00U, 0x23U}, {0x0008U, 0x0424U, 0x07U, 0x23U}},
+      {0xbbf7ffffU, 0xb7efffffU, {0x0000U, 0x00a4U, 0x88U, 0xa4U}, {0x0088U, 0x84a4U, 0x88U, 0xa4U}},
+      {0x3b800000U, 0x37800000U, {0x0000U, 0x0020U, 0x00U, 0x20U}, {0x0004U, 0x0220U, 0x04U, 0x20U}},
+      {0x3bffffffU, 0x00000000U, {0x0008U, 0x0024U, 0x00U, 0x23U}, {0x0008U, 0x0024U, 0x07U, 0x23U}},
+      {0x3bffffffU, 0xffffffffU, {0x8008U, 0x8024U, 0x08U, 0x24U}, {0x8008U, 0x8024U, 0x08U, 0x24U}},
+      {0x384b85fdU, 0xffffffffU, {0x8000U, 0x8006U, 0x00U, 0x07U}, {0x8000U, 0x8006U, 0x01U, 0x07U}},
+      {0xb68225b0U, 0xfffffffdU, {0x8000U, 0x8000U, 0x00U, 0x00U}, {0x8000U, 0x8081U, 0x81U, 0x81U}},
+      {0x2f07ace8U, 0xffffffd0U, {0x8000U, 0x8000U, 0x00U, 0x00U}, {0x8000U, 0x8000U, 0x00U, 0x01U}},
+      {0xaf964e23U, 0xfffffffaU, {0x8000U, 0x8000U, 0x00U, 0x00U}, {0x8000U, 0x8000U, 0x00U, 0x81U}},
+      {0x3a000000U, 0x80000000U, {0x0000U, 0x0014U, 0x00U, 0x14U}, {0x0000U, 0x0014U, 0x01U, 0x14U}},
+  };
+  // clang-format on
+  using Entry = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *,
+                        const uint32_t *const *);
+  const Entry entries[] = {
+      rj_arith_v_cvt_pk_fp8_f32_w32_gfx942, rj_arith_v_cvt_pk_bf8_f32_w32_gfx942,
+      rj_arith_v_cvt_sr_fp8_f32_w32_gfx942, rj_arith_v_cvt_sr_bf8_f32_w32_gfx942};
+  const int count = int(sizeof(rows) / sizeof(rows[0]));
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (bool flush : {true, false}) {
+      for (int op = 0; op < 4; ++op) {
+        Registers<3, 32> r;
+        for (int lane = 0; lane < count; ++lane) {
+          r.v[0][lane] = rows[lane].a;
+          r.v[1][lane] = rows[lane].b;
+          r.v[2][lane] = 0;
+        }
+        uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                         (flush ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0);
+        ASSERT_EQ(entries[op](flags, (1U << count) - 1, 0, r.v + 2, r.v, r.v + 1),
+                  RJ_ARITH_SUCCESS);
+        for (int lane = 0; lane < count; ++lane) {
+          EXPECT_EQ(r.v[2][lane], flush ? rows[lane].flushed[op] : rows[lane].kept[op])
+              << "cpu " << cpu << " op " << op << " flush " << flush << " a 0x" << std::hex
+              << rows[lane].a << " b 0x" << rows[lane].b;
+        }
+      }
+    }
+  }
 }
 
 TEST(ConversionCvtPkFp8F32W32Gfx950, Arithmetic) {

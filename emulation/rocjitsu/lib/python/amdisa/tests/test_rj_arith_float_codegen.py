@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from amdisa.codegen.execute import ExecuteContext
-from amdisa.isa_profile import Rdna1Profile, Rdna2Profile
+from amdisa.isa_profile import Cdna4Profile, CdnaProfile, Rdna1Profile, Rdna2Profile
 from amdisa.codegen.execute.rj_arith_float import (
     FMA_F32,
     CDNA_MATH_F16,
@@ -30,9 +30,10 @@ from rj_arith_headers import (
 
 # Expected architecture routing of the shared entry points. RDNA3 owns the unsuffixed
 # entries, RDNA4 the _gfx12 entries, CDNA3 (gfx942) the _gfx942 entries, and CDNA4
-# (gfx950) the _gfx950 entries; all four accept bit-exact semantics. The remaining
-# architectures must reach a suffixed loose-only wrapper. These are spelled out rather
-# than imported from the generator so that changing its map fails these tests.
+# (gfx950) the _gfx950 entries. Gfx10 conversions accept numeric mode 2 based on
+# RDNA1/2 captures; CDNA1/2 remain isolated through _gfx9. RDNA3.5 routing
+# is owned by its separate qualification change.
+# These are spelled out rather than imported so changing the map fails these tests.
 CONVERSION_SUFFIX = {
     'rdna3': '',
     'rdna3_5': '',
@@ -173,13 +174,14 @@ def context(
     enc_name='',
     opsel_exprs=('', ''),
     op_sel_hi_2_expr='',
+    profile=None,
 ):
     return ExecuteContext(
         inst=SimpleNamespace(name=name),
         sem=None,
         dst_ops=dst,
         src_ops=src,
-        profile=None,
+        profile=profile,
         enc_name=enc_name,
         is_vop3=is_vop3,
         has_abs=is_vop3,
@@ -1063,7 +1065,10 @@ def test_fp8_narrow_modes_and_partial_destination(stochastic):
             assert_routes_symbol(body, f'rj_arith_{name.lower()}_w64_{suffix}')
             assert 'amdgpu::vop3_opsel(inst_)' in body
             assert ('inst_.clamp' in body) == (suffix == 'gfx1250' and kind == 'FP8')
-            assert ('!(wf.fp_denorm_mode_f16_f64() & 2)' in body) == (arch == 'cdna4')
+            # MI300X and MI350X flush tiny FP8/BF8 results when MODE[7] is clear.
+            assert ('!(wf.fp_denorm_mode_f16_f64() & 2)' in body) == (
+                arch in ('cdna3', 'cdna4')
+            )
             assert 'fp_denorm_mode_f32' not in body
             assert 'UnsupportedOperandValue' not in body
         assert (
@@ -1314,6 +1319,12 @@ def test_bit_pack_input_layouts_and_state_policy(arch):
         assert ('RJ_ARITH_ALU_HIGH_B' in body) == half
         assert ('RJ_ARITH_ALU_ABS_B' in body) == half
         assert ('RJ_ARITH_ALU_CLAMP' in body) == (not half)
+        assert ('RJ_ARITH_FP_DX10_CLAMP_OFF' in body) == (
+            half and arch in ('cdna3', 'cdna4')
+        )
+        assert ('inst_.clamp && wf.exec()' in body) == (
+            half and arch in ('cdna3', 'cdna4')
+        )
         assert 'RJ_ARITH_ALU_OMOD' not in body
         assert 'RJ_ARITH_ALU_NEG_C' not in body
         assert 'RJ_ARITH_ALU_HIGH_D' not in body
@@ -3767,11 +3778,35 @@ def test_cdna_half_math_binding(arch, name, vop3):
 @pytest.mark.parametrize('name', ['V_EXP_LEGACY_F32', 'V_LOG_LEGACY_F32'])
 @pytest.mark.parametrize('vop3', [False, True])
 def test_cdna_legacy_math_keeps_sdwa_policy(arch, name, vop3):
-    body = gen_float_unary32(context(arch, name, ['dst'], ['src'], is_vop3=vop3))
-    assert_routes_to(
-        body, f'rj_arith_{name.lower()}', '_gfx950' if arch == 'cdna4' else '_gfx942'
+    profile = Cdna4Profile() if arch == 'cdna4' else CdnaProfile()
+    body = gen_float_unary32(
+        context(arch, name, ['dst'], ['src'], is_vop3=vop3, profile=profile)
     )
+    suffix = '_gfx950' if arch == 'cdna4' else '_gfx942'
+    assert_routes_to(body, f'rj_arith_{name.lower()}', suffix)
     assert ('execute_cdna_float_unary' in body) == (not vop3)
+    assert ('amdgpu::dpp::ROW_SHARE_BASE' in body) == (arch == 'cdna4' and not vop3)
+    assert bool(getattr(body, 'dpp_prefix', '')) == (not vop3)
+    if not vop3:
+        assert 'RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' in body.dpp_prefix
+        assert ('dpp_selects_inactive_source' in body.dpp_prefix) == (
+            not profile.dpp_bound_ctrl_applies_to_inactive_sources
+        )
+        if arch == 'cdna3':
+            no_bc = SimpleNamespace(dpp_bound_ctrl_applies_to_inactive_sources=False)
+            with_bc = SimpleNamespace(dpp_bound_ctrl_applies_to_inactive_sources=True)
+            assert (
+                'dpp_selects_inactive_source'
+                in gen_float_unary32(
+                    context(arch, name, ['dst'], ['src'], profile=no_bc)
+                ).dpp_prefix
+            )
+            assert (
+                'dpp_selects_inactive_source'
+                not in gen_float_unary32(
+                    context(arch, name, ['dst'], ['src'], profile=with_bc)
+                ).dpp_prefix
+            )
     assert (
         gen_float_unary32(context('cdna5', name, ['dst'], ['src'], is_vop3=vop3))
         is None
@@ -4189,7 +4224,7 @@ def test_older_packed_rtz_routes_existing_kernels_and_sdwa(arch):
         sdwa = re.search(r'execute_packed_rtz_sdwa\(\*this, wf, ([^;]+);', body)
         if arch in ('rdna1', 'rdna2') and not vop3:
             assert sdwa is not None
-            assert_routes_to(sdwa.group(1), 'rj_arith_v_cvt_pk_rtz_f16_f32')
+            assert_routes_to(sdwa.group(1), 'rj_arith_v_cvt_pk_rtz_f16_f32', '_gfx10')
         else:
             assert sdwa is None
         assert 'RJ_ARITH_FP16_OVFL' in body
@@ -4198,6 +4233,12 @@ def test_older_packed_rtz_routes_existing_kernels_and_sdwa(arch):
         assert ('execute_packed_rtz_sdwa' in body) == (
             arch in ('rdna1', 'rdna2') and not vop3
         )
+        if arch in ('rdna1', 'rdna2') and not vop3:
+            assert (
+                'execute_packed_rtz_sdwa(*this, wf, '
+                'rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx10, '
+                'rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx10,' in body
+            )
         assert ('RJ_ARITH_ALU_ABS_B' in body) == vop3
 
 
@@ -4947,7 +4988,7 @@ def test_older_trig_preop_reuses_legacy_table_alongside_ldexp(arch):
 def test_older_legacy_exp_log_reuses_the_ordinary_math_model(arch, name, vop3):
     body = gen_float_unary32(context(arch, name, ['dst'], ['src'], is_vop3=vop3))
     for wave in (32, 64):
-        assert f'rj_arith_{name.lower()}_w{wave}_gfx942,' in body
+        assert f'rj_arith_{name.lower()}_w{wave}_gfx908,' in body
     assert ('execute_cdna_float_unary(' in body) == (not vop3)
 
 

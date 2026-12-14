@@ -97,7 +97,7 @@ NORMALIZED_NAMES = {
 # Architecture suffix of conversion entry points. RDNA3/3.5 use the qualified
 # unsuffixed entries, RDNA4 _gfx12, CDNA3 _gfx942 and CDNA4 _gfx950.
 # CDNA1/2 retain isolated loose-only _gfx9 entries; RDNA1/2 use _gfx10
-# and gfx1250 uses _gfx1250 pending qualification.
+# with numeric mode 2 qualified by captures; gfx1250 remains unqualified.
 CONVERSION_ARCH_SUFFIX = {
     'rdna3': '',
     'rdna3_5': '',
@@ -714,13 +714,18 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
         return None
     if len(dst) != 1 or len(src) != 1:
         return None
+    cdna_math_or_legacy = CDNA_MATH_F32 | CDNA_LEGACY_MATH_F32
     suffix = (
         '_gfx1250'
         if arch == 'cdna5'
         else (
-            '_gfx950'
-            if arch == 'cdna4' and mnemonic in (CDNA_MATH_F32 | CDNA_LEGACY_MATH_F32)
-            else '_gfx942' if cdna else '_gfx12' if arch == 'rdna4' else ''
+            '_gfx908'
+            if arch in ('cdna1', 'cdna2') and mnemonic in CDNA_LEGACY_MATH_F32
+            else (
+                '_gfx950'
+                if arch == 'cdna4' and mnemonic in cdna_math_or_legacy
+                else '_gfx942' if cdna else '_gfx12' if arch == 'rdna4' else ''
+            )
         )
     )
     if (mnemonic in SFU_F32_NAMES or mnemonic == 'V_SQRT_F32') and arch in (
@@ -742,7 +747,7 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
         else wave_api(api, 64)
     )
     lines = cdna_qualification_guard(arch) if mnemonic == 'V_FREXP_EXP_I32_F32' else []
-    if arch == 'cdna4' and not is_vop3 and mnemonic in CDNA_MATH_F32:
+    if arch == 'cdna4' and not is_vop3 and mnemonic in cdna_math_or_legacy:
         lines += [
             '  if (inst_.src0 == amdgpu::SRC_DPP && dpp_ctrl_ >= amdgpu::dpp::ROW_SHARE_BASE &&',
             '      dpp_ctrl_ <= amdgpu::dpp::ROW_SHARE_MAX && wf.exec()) {',
@@ -793,6 +798,34 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
         f'      {dst[0]}, {src[0]}, {str(older or arch in ("rdna3", "rdna3_5", "cdna3", "cdna4")).lower()}, /*guest_rounding=*/{str(guest_rounding).lower()});',
     ]
     body = with_selection_dpp(ctx, api, lines)
+    if arch in ('cdna3', 'cdna4') and not is_vop3 and mnemonic in CDNA_LEGACY_MATH_F32:
+        reject_inactive_dpp = arch == 'cdna3' and not (
+            ctx.profile and ctx.profile.dpp_bound_ctrl_applies_to_inactive_sources
+        )
+        if reject_inactive_dpp:
+            body.dpp_prefix = (
+                '  if (inst_.src0 == amdgpu::SRC_DPP && wf.exec()) {\n'
+                '    const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;\n'
+                '    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||\n'
+                '        (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT && dpp_fi_ &&\n'
+                '         amdgpu::dpp::dpp_selects_inactive_source(\n'
+                '             wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_, wf.exec()))) {\n'
+                '      wf.report_instruction_execution_error(\n'
+                '          amdgpu::InstructionExecutionError::UnsupportedOperandValue);\n'
+                '      return;\n'
+                '    }\n'
+                '  }\n'
+            )
+        else:
+            body.dpp_prefix = (
+                '  if (inst_.src0 == amdgpu::SRC_DPP && wf.exec() &&\n'
+                '      (wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==\n'
+                '          RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {\n'
+                '    wf.report_instruction_execution_error(\n'
+                '        amdgpu::InstructionExecutionError::UnsupportedOperandValue);\n'
+                '    return;\n'
+                '  }\n'
+            )
     if rdna_sqrt:
         body.native_dpp = (
             f'  amdgpu::arith::execute_dpp_sqrt_f32(*this, wf, {wave_api(api, 32)}, {wave64},\n'
@@ -1498,10 +1531,9 @@ def gen_packed_conversion(ctx: ExecuteContext) -> str | None:
         lines += ['  const uint64_t modifiers = ' + ' | '.join(terms) + ';']
         modifiers = 'modifiers'
     if arch in ('rdna1', 'rdna2') and not is_vop3:
-        sdwa_api = 'rj_arith_' + mnemonic.lower()
         lines += [
             '  if (inst_.src0 == amdgpu::SRC_SDWA) {',
-            f'    amdgpu::arith::execute_packed_rtz_sdwa(*this, wf, {wave_api(sdwa_api, 32)}, {wave_api(sdwa_api, 64)},',
+            f'    amdgpu::arith::execute_packed_rtz_sdwa(*this, wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
             f'        flags, {dst[0]}, {src[0]}, {src[1]});',
             '    return;',
             '  }',
@@ -2287,10 +2319,11 @@ def gen_fp8_narrow(ctx: ExecuteContext) -> str | None:
         '  uint64_t modifiers = ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |',
         '      ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u);',
     ]
-    if arch == 'cdna4':
+    if arch in ('cdna3', 'cdna4'):
         # MI350X split-MODE captures (w3c_asym_denorm_mxfp.bin, 0x200..0x2f0 and
         # 0x000/0x030/0x0c0/0x0f0) establish that FP8/BF8 narrowing follows
         # MODE.FP_DENORM_16_64[1] (MODE[7]) exclusively and ignores FP_DENORM_32.
+        # The MI300X FNUZ corpus (all 16 FP_DENORM values) shows the same split.
         lines += [
             '  if (!(wf.fp_denorm_mode_f16_f64() & 2)) { flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS; }',
         ]
@@ -2541,6 +2574,17 @@ def gen_bit_pack(ctx: ExecuteContext) -> str | None:
     ]
     if half:
         lines += ['  if (wf.ieee_mode()) flags |= RJ_ARITH_FP_IEEE_MODE;']
+        if arch in ('cdna3', 'cdna4'):
+            lines += [
+                '  if (inst_.clamp && wf.exec() &&',
+                '      (flags & RJ_ARITH_SEMANTICS_MASK) ==',
+                '          RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {',
+                '    wf.report_instruction_execution_error(',
+                '        amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
+                '    return;',
+                '  }',
+                '  if (!wf.dx10_clamp()) flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;',
+            ]
     if not half:
         lines += ['  flags |= uint64_t(wf.fp_round_mode_f32()) << 24;']
     terms = []

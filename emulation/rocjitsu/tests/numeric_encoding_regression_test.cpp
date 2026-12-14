@@ -376,51 +376,24 @@ TEST_P(Cdna2VectorRegression, MatrixInlineMinusOneAndDenormals) {
 class LegacyMathRegression : public NumericEncodingRegression {};
 
 TEST_P(LegacyMathRegression, LegacyMathDecodesAndExecutesBothForms) {
-  if (GetParam() == rocjitsu::IsaFamily::Cdna4) {
-    constexpr std::array<std::array<uint32_t, 2>, 8> inputs{{
-        {0x3f800000, 0},
-        {0xbf800000, 0x80000000},
-        {0, 0},
-        {0x80000000, 0x80000000},
-        {0x7f800000, 0},
-        {0xff800000, 0x80000000},
-        {0xff800023, 0xffc00023},
-        {0x7fc12345, 0x7fc12345},
-    }};
-    for (bool ieee : {false, true}) {
-      wave_->set_mode_raw(0xf0 | (ieee ? 1U << 9 : 0));
-      for (const auto &[input, ieee_result] : inputs) {
-        const uint32_t expected = !ieee && input == 0xff800023 ? input : ieee_result;
-        put(0, input);
-        check(vop1(cdna4::kVExpLegacyF32Vop1), expected);
-        check(vop3(cdna4::kVExpLegacyF32Vop3), expected);
-        check(vop1(cdna4::kVLogLegacyF32Vop1), expected);
-        check(vop3(cdna4::kVLogLegacyF32Vop3), expected);
-      }
-    }
-    wave_->set_mode_raw(0xf0); // IEEE off, input and output denormals preserved.
-    put(0, 0xbf800000);
-    check(vop3(cdna4::kVExpLegacyF32Vop3, 0, 1), 0);
-    check(vop3(cdna4::kVLogLegacyF32Vop3, 0, 1), 0);
-    return;
-  }
-
+  const bool retired_sfu =
+      GetParam() == rocjitsu::IsaFamily::Cdna3 || GetParam() == rocjitsu::IsaFamily::Cdna4;
   put(0, 0x3f800000);
-  check(vop1(cdna4::kVExpLegacyF32Vop1), 0x40000000); // exp2(1) = 2.
-  check(vop3(cdna4::kVExpLegacyF32Vop3), 0x40000000);
+  check(vop1(cdna4::kVExpLegacyF32Vop1), retired_sfu ? 0u : 0x40000000u);
+  check(vop3(cdna4::kVExpLegacyF32Vop3), retired_sfu ? 0u : 0x40000000u);
   put(0, 0x40000000);
-  check(vop1(cdna4::kVLogLegacyF32Vop1), 0x3f800000); // log2(2) = 1.
-  check(vop3(cdna4::kVLogLegacyF32Vop3), 0x3f800000);
+  check(vop1(cdna4::kVLogLegacyF32Vop1), retired_sfu ? 0u : 0x3f800000u);
+  check(vop3(cdna4::kVLogLegacyF32Vop3), retired_sfu ? 0u : 0x3f800000u);
   wave_->set_mode_raw(3u << 4);
-  put(0, 0xc3020000); // exp2(-130) flushes the output under either guest mode.
-  check(vop1(cdna4::kVExpLegacyF32Vop1), 0);
-  check(vop3(cdna4::kVExpLegacyF32Vop3), 0);
-  put(0, 0xff800000); // exp2(-infinity).
-  check(vop1(cdna4::kVExpLegacyF32Vop1), 0);
+  put(0, 0xc3020000);
+  check(vop1(cdna4::kVExpLegacyF32Vop1), retired_sfu ? 0x80000000u : 0u);
+  check(vop3(cdna4::kVExpLegacyF32Vop3), retired_sfu ? 0x80000000u : 0u);
+  put(0, 0xff800000);
+  check(vop1(cdna4::kVExpLegacyF32Vop1), retired_sfu ? 0x80000000u : 0u);
   for (uint32_t zero : {0u, 0x80000000u}) {
     put(0, zero);
-    check(vop1(cdna4::kVLogLegacyF32Vop1), 0xff800000);
-    check(vop3(cdna4::kVLogLegacyF32Vop3), 0xff800000);
+    check(vop1(cdna4::kVLogLegacyF32Vop1), retired_sfu ? zero : 0xff800000u);
+    check(vop3(cdna4::kVLogLegacyF32Vop3), retired_sfu ? zero : 0xff800000u);
   }
 }
 

@@ -59,7 +59,7 @@ inline uint32_t fp8_narrow_reference(bool bf8, bool stochastic, uint32_t raw, ui
   // draw.
   if (stochastic) {
     unsigned precision = 23 - fraction_bits;
-    if (!rdna && power == minimum_power) {
+    if (!rdna && !fnuz && power == minimum_power) {
       int subnormal_precision = minimum_power - exponent + 24;
       if (x == 0 || subnormal_precision > 24) {
         return encode(0);
@@ -82,7 +82,7 @@ inline uint32_t fp8_narrow_reference(bool bf8, bool stochastic, uint32_t raw, ui
       if ((code >> fraction_bits) == 0) {
         code = 0;
       }
-    } else if (magnitude < (bf8 ? 0x38700000U : 0x3c780000U)) {
+    } else if (magnitude < (bf8 ? 0x38700000U : 0x3c780000U) - (fnuz ? 0x800000U : 0)) {
       code = 0;
     }
   }

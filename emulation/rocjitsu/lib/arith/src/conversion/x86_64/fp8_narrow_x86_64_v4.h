@@ -36,7 +36,7 @@ inline __m512i narrow(__m512i raw, __m512i seed, bool saturate, Fp8NarrowPolicy 
   auto alignment = _mm512_max_epi32(_mm512_sub_epi32(one, exponent), zero);
   __m512i result;
   if constexpr (Stochastic) {
-    if (rdna) {
+    if (rdna || fnuz) {
       significand = _mm512_srlv_epi32(significand, alignment);
       result = _mm512_srli_epi32(
           _mm512_add_epi32(significand, _mm512_srli_epi32(seed, 9 + fraction_bits)),
@@ -71,7 +71,8 @@ inline __m512i narrow(__m512i raw, __m512i seed, bool saturate, Fp8NarrowPolicy 
       result = select_greater(_mm512_set1_epi32(1 << fraction_bits), result, zero, result);
     } else {
       result =
-          select_greater(_mm512_set1_epi32(Bf8 ? 0x38700000 : 0x3c780000), magnitude, zero, result);
+          select_greater(_mm512_set1_epi32((Bf8 ? 0x38700000 : 0x3c780000) - (fnuz ? 0x800000 : 0)),
+                         magnitude, zero, result);
     }
   }
   auto sign =

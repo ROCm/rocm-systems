@@ -319,8 +319,11 @@ TEST(OlderConversion16, Arithmetic) {
                   raw = (raw >> (high_half ? 16 : 0)) & 0xffffU;
                 }
                 if (sdwa_scale) {
-                  // Inherited SDWA producer order: 65535 / 2 rounds to half 32768.
-                  expected = sample.clamp ? 0x3c00U : 0x7800U;
+                  // Probe 1A: RDNA1/2 narrow before scaling. CDNA keeps its
+                  // inherited result; this is not a CDNA hardware oracle.
+                  const bool rdna12 = family.arch == rocjitsu::IsaFamily::Rdna1 ||
+                                      family.arch == rocjitsu::IsaFamily::Rdna2;
+                  expected = sample.clamp ? 0x3c00U : rdna12 ? 0x7c00U : 0x7800U;
                 } else {
                   expected = reference(operation, raw, *wave, vop3 || sdwa ? sample.omod : 0,
                                        (vop3 || sdwa) && sample.clamp, vop3 && sample.absolute,

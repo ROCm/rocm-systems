@@ -53,6 +53,7 @@
 #include "suites/functional/memory_basic.h"
 #include "suites/functional/memory_access.h"
 #include "suites/functional/ipc.h"
+#include "suites/functional/ipc_extended.h"
 #include "suites/functional/memory_alignment.h"
 #include "suites/functional/memory_atomics.h"
 #include "suites/functional/memory_allocation.h"
@@ -60,6 +61,7 @@
 #include "suites/functional/device_mem_no_host_access.h"
 #include "suites/functional/memory_fill.h"
 #include "suites/functional/memory_copy_engine.h"
+#include "suites/functional/batch_copy_dep_signal_limit_test.h"
 #include "suites/functional/scratch_memory.h"
 #include "suites/functional/deallocation_notifier.h"
 #include "suites/functional/virtual_memory.h"
@@ -88,6 +90,7 @@
 #include "suites/functional/concurrent_init_shutdown.h"
 #include "suites/functional/concurrent_shutdown.h"
 #include "suites/functional/reference_count.h"
+#include "suites/functional/pc_sampling_extension_table_test.h"
 #include "suites/functional/signal_concurrent.h"
 #include "suites/functional/signal_allocation_validation.h"
 #include "suites/functional/signal_wait_multi.h"
@@ -260,6 +263,11 @@ TEST(rocrtstFunc, Reference_Count) {
   RunCustomTestEpilog(&rc);
 }
 
+TEST(rocrtstFunc, PcSamplingExtensionTable) {
+  PcSamplingExtensionTableTest test;
+  RunGenericTest(&test);
+}
+
 TEST(rocrtstFunc, Max_Reference_Count) {
   ReferenceCountTest rc(false, true);
   if (!RunCustomTestProlog(&rc)) return;
@@ -362,6 +370,21 @@ TEST(rocrtstFunc, IPC) {
     RunGenericTest(&ipc);
 }
 
+TEST(rocrtstFunc, IPC_ServerRestart) {
+  IPCServerRestartTest test;
+  RunGenericTest(&test);
+}
+
+TEST(rocrtstFunc, IPC_FreeBeforeDetach) {
+  IPCFreeBeforeDetachTest test;
+  RunGenericTest(&test);
+}
+
+TEST(rocrtstFunc, IPC_RepeatedHandle) {
+  IPCRepeatedHandleTest test;
+  RunGenericTest(&test);
+}
+
 TEST(rocrtstFunc, DISABLED_Signal_Kernel_Set) {
     SignalKernelTest sk(SET);
     if (!RunCustomTestProlog(&sk)) return;
@@ -446,6 +469,20 @@ TEST(rocrtstFunc, MemoryCopyEngine_Peer) {
     if (!RunCustomTestProlog(&ce)) return;
     ce.PeerCopyTest();
     RunCustomTestEpilog(&ce);
+}
+
+TEST(rocrtstFunc, BatchCopyDepSignalLimit_ManyDepSignals) {
+    BatchCopyDepSignalLimitTest dt;
+    if (!RunCustomTestProlog(&dt)) return;
+    dt.ManyDepSignalsTest();
+    RunCustomTestEpilog(&dt);
+}
+
+TEST(rocrtstFunc, BatchCopyDepSignalLimit_ManyDepSignalsMultiEntry) {
+    BatchCopyDepSignalLimitTest dt;
+    if (!RunCustomTestProlog(&dt)) return;
+    dt.ManyDepSignalsMultiEntryTest();
+    RunCustomTestEpilog(&dt);
 }
 
 TEST(rocrtstFunc, Scratch_Dynamic_Growth_Test) {
@@ -1285,7 +1322,25 @@ TEST(rocrtstStress, Queue_LoadStore_Write_Index_ConcurrentTest) {
     RunCustomTestEpilog(&Qw);
 }
 
+// Memory_Async_Copy_Blit repeats Memory_Async_Copy with HSA_ENABLE_SDMA=0 so
+// the copies go through the blit kernels. If the caller already exported
+// HSA_ENABLE_SDMA=0, the plain test is a blit run too, so the Blit test is
+// skipped once the plain test has run in this process.
+//
+// There is no Blit variant of Memory_Async_Copy_On_Engine: with SDMA disabled
+// the runtime forces every on-engine copy onto the device-to-device blit, so
+// the engine selection that test exercises has no effect.
+static bool sAsyncCopyRan = false;
+
+static bool SkipBlitDuplicate(bool plain_test_ran) {
+  const char* sdma = rocrtst::GetEnv("HSA_ENABLE_SDMA");
+  if (!plain_test_ran || sdma == nullptr || std::string(sdma) != "0") return false;
+  return rocrtst::SkipCurrentTest("HSA_ENABLE_SDMA=0 is already exported and the "
+                                  "non-Blit test already ran");
+}
+
 TEST(rocrtstPerf, Memory_Async_Copy) {
+  sAsyncCopyRan = true;
   MemoryAsyncCopy mac;
   // To do full test, uncomment this:
   //  mac.set_full_test(true);
@@ -1294,6 +1349,15 @@ TEST(rocrtstPerf, Memory_Async_Copy) {
   //  mac.set_dst_pool(<dst pool id>);
   // The default is to and from the cpu to 1 gpu, and to/from a gpu to
   // another gpu
+  RunGenericTest(&mac);
+}
+
+TEST(rocrtstPerf, Memory_Async_Copy_Blit) {
+  if (SkipBlitDuplicate(sAsyncCopyRan)) return;
+  // Declared before the test object so the variable is restored after Close().
+  RestoreEnvironmentVariable restore_sdma("HSA_ENABLE_SDMA");
+  rocrtst::SetEnv("HSA_ENABLE_SDMA", "0");
+  MemoryAsyncCopy mac;
   RunGenericTest(&mac);
 }
 

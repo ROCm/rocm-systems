@@ -339,6 +339,10 @@ endfunction()
 function(rj_add_gtest_tests target)
     # Mirror PROPERTIES TIMEOUT in the installed cases as well.
     cmake_parse_arguments(ARG "" "TEST_FILTER;TEST_PREFIX;TIMEOUT" "" ${ARGN})
+    # An inherited GTEST_FILTER must not narrow the list that CTest caches.
+    if(NOT DEFINED ARG_TEST_FILTER)
+        list(PREPEND ARGN TEST_FILTER "*")
+    endif()
     gtest_discover_tests(${target} ${ARGN})
     if(RJ_INSTALL_TESTS)
         rj_install_test_target(${target})
