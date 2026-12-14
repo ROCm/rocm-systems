@@ -57,6 +57,7 @@ extern "C" {
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -129,6 +130,23 @@ bool finish_protocol_request(rocjitsu::test::VfioUserClient &client) {
   uint32_t regions = 0;
   uint32_t irqs = 0;
   return client.device_info(regions, irqs);
+}
+
+bool wait_for_disconnects(const rocjitsu::VfioDeviceHost &host, uint64_t expected) {
+  for (int attempt = 0; attempt < 500 && host.client_snapshot().completed_disconnects < expected;
+       ++attempt) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  return host.client_snapshot().completed_disconnects >= expected;
+}
+
+std::size_t count_occurrences(std::string_view text, std::string_view needle) {
+  std::size_t count = 0;
+  for (std::size_t at = text.find(needle); at != std::string_view::npos;
+       at = text.find(needle, at + 1)) {
+    ++count;
+  }
+  return count;
 }
 
 bool program_peer_bar0(rocjitsu::test::VfioUserClient &owner, uint64_t base,
@@ -2220,6 +2238,45 @@ TEST(VfioDeviceHostLifecycle, CountsAFaultNotedWhileTheDisconnectResetRuns) {
   host.detach();
 
   EXPECT_NE(warnings.find("vfu: 2 device access(es) to guest memory faulted"), std::string::npos)
+      << warnings;
+}
+
+TEST(VfioDeviceHostLifecycle, ReportsFaultedAccessesPerClient) {
+  ServedDevice served;
+  ASSERT_TRUE(served.start());
+  const std::array<std::byte, 4> doorbell{};
+  using simdojo::DmaAccessOutcome;
+
+  testing::internal::CaptureStderr();
+  {
+    rocjitsu::test::VfioUserClient client;
+    ASSERT_TRUE(served.attach(client));
+    ASSERT_TRUE(finish_protocol_request(client));
+    EXPECT_EQ(served.host().write_outcome(0xfe001008, doorbell), DmaAccessOutcome::Faulted);
+    EXPECT_EQ(served.host().write_outcome(0xfe001008, doorbell), DmaAccessOutcome::Faulted);
+  }
+  EXPECT_TRUE(wait_for_disconnects(served.host(), 1));
+  {
+    rocjitsu::test::VfioUserClient client;
+    ASSERT_TRUE(served.attach(client));
+    ASSERT_TRUE(finish_protocol_request(client));
+    EXPECT_EQ(served.host().write_outcome(0xfe002008, doorbell), DmaAccessOutcome::Faulted);
+  }
+  EXPECT_TRUE(wait_for_disconnects(served.host(), 2));
+  served.stop_serving();
+  const std::string warnings = testing::internal::GetCapturedStderr();
+
+  EXPECT_EQ(count_occurrences(warnings, "a device write of guest memory at 0xfe001008+4 faulted"),
+            1u)
+      << warnings;
+  EXPECT_EQ(count_occurrences(warnings, "a device write of guest memory at 0xfe002008+4 faulted"),
+            1u)
+      << "the second client must get a warning of its own:\n"
+      << warnings;
+  EXPECT_EQ(count_occurrences(warnings, "vfu: 2 device access(es) to guest memory faulted"), 1u)
+      << warnings;
+  EXPECT_EQ(count_occurrences(warnings, "vfu: 1 device access(es) to guest memory faulted"), 1u)
+      << "the second client's total must not include the first client's faults:\n"
       << warnings;
 }
 
