@@ -100,6 +100,12 @@ groups:
     - rocrtstNeg.Queue_Validation_InvalidGroupMemory
     - rocrtstNeg.Queue_Validation_InvalidKernelObject
     - rocrtstNeg.Queue_Validation_InvalidPacket
+    - rocrtstFunc.Queue_Error_Recovery_TrapAbort
+    - rocrtstFunc.Queue_Error_Recovery_MultiQueueParallel
+    - rocrtstFunc.Queue_Error_Recovery_InterleavedGoodBad
+    - rocrtstFunc.Queue_Error_Recovery_CrossAgent
+    - rocrtstFunc.Queue_Error_Recovery_ExtendedCycles
+    - rocrtstFunc.Queue_Error_Recovery_Fuzz
 
   Atomics:
     - rocrtstFunc.Memory_Atomic_Add_Test
@@ -240,6 +246,13 @@ platforms:
       # Exercises the WSL/DXG thunk's heap VA reservations; that backend does
       # not exist here, so the test would only ever report itself skipped.
       - rocrtstFunc.Heap_Reservation
+      # Queue error recovery tests require real device exception handling
+      - rocrtstFunc.Queue_Error_Recovery_TrapAbort
+      - rocrtstFunc.Queue_Error_Recovery_MultiQueueParallel
+      - rocrtstFunc.Queue_Error_Recovery_InterleavedGoodBad
+      - rocrtstFunc.Queue_Error_Recovery_CrossAgent
+      - rocrtstFunc.Queue_Error_Recovery_ExtendedCycles
+      - rocrtstFunc.Queue_Error_Recovery_Fuzz
 
   # FFM Simulator - only Core and Extended groups allowed
   FFM_SIMULATOR:
@@ -270,4 +283,6 @@ platforms:
       # real host mapping would.
       - rocrtstFunc.Device_Mem_No_Host_Access_Default_Test
       - rocrtstFunc.Device_Mem_No_Host_Access_Enabled_Test
+      # Queue error recovery tests require real device exception handling
+      - rocrtstFunc.Queue_Error_Recovery_*
 
