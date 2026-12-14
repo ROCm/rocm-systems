@@ -25,6 +25,10 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
 
+#include <cstdint>
+#include <utility>
+#include <vector>
+
 namespace {
 
 using namespace rocjitsu;
@@ -56,12 +60,13 @@ public:
   void onAmdgpuLdsDestinationWritten(const Instruction &inst, amdgpu::Wavefront &wf) override {
     uint32_t value = 0;
     std::as_const(wf.lds()).read(lds_address, reinterpret_cast<uint8_t *>(&value), sizeof(value));
-    writes.push_back({&inst, value});
+    writes.push_back({&inst, value, wf.wait_counters().vmcnt});
   }
 
   struct Write {
     const Instruction *instruction;
     uint32_t lds_value;
+    uint8_t vmcnt;
   };
   uint32_t lds_address = 0;
   std::vector<Write> writes;
@@ -104,11 +109,13 @@ TEST(ExecutionPluginTest, LdsDestinationLoadNotifiesAfterWritingLds) {
   auto *load = new TestMemoryInstruction(std::move(state));
 
   GlobalMemPipeline pipeline(&cu->l1_vector(), cu->l2());
-  pipeline.issue(load, *wf);
+  ASSERT_EQ(pipeline.issue(load, *wf), VmAccessOutcome::Complete);
 
   ASSERT_EQ(observer->writes.size(), 1u);
   EXPECT_EQ(observer->writes[0].instruction, load);
   EXPECT_EQ(observer->writes[0].lds_value, kLoadedValue);
+  EXPECT_EQ(observer->writes[0].vmcnt, 1u);
+  EXPECT_EQ(wf->wait_counters().vmcnt, 0u);
 }
 
 TEST(ExecutionPluginTest, MemoryPipelineCompletionDoesNotObserveInstructionWrite) {
