@@ -2401,3 +2401,6 @@ graph:
   Unit_hipGraphExecChildGraphNodeSetParams_MovedChildGraphNested:
     <<: *level_default
     tags: [node, child]
+  Unit_hipGraphExecChildGraphNodeSetParams_NestedCaptureGraphs:
+    <<: *level_default
+    tags: [node, child, capture]
