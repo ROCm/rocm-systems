@@ -115,23 +115,13 @@ TEST(CounterMemoryManagerTest, CopyEvents)
     ASSERT_GE(ev.size(), 2u);
 }
 
-TEST(TraceMemoryManagerTest, TraceControlBufAndATTParams)
+TEST(TraceMemoryManagerTest, TraceControlBuf)
 {
     aqlprofile_agent_handle_t agent = {.handle = 1};
     TraceMemoryManager        mgr(agent, dummy_alloc, dummy_dealloc, dummy_copy, nullptr);
     mgr.CreateTraceControlBuf(64);
     auto buf = mgr.GetTraceControlBuf<uint8_t>();
     ASSERT_NE(buf, nullptr);
-
-    hsa_ven_amd_aqlprofile_parameter_t params[2]{};
-    params[0].parameter_name = HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_COMPUTE_UNIT_TARGET;
-    params[0].value          = 42;
-    params[1].parameter_name = HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SIMD_SELECTION;
-    params[1].value          = 0xF;
-
-    mgr.CopyATTParams(params, 2);
-    const auto& att_params = mgr.GetATTParams();
-    ASSERT_EQ(att_params.size(), 2u);
 }
 
 TEST(TraceMemoryManagerTest, MultiSEDrainResetsAllSwapCountersOnCallbackError)

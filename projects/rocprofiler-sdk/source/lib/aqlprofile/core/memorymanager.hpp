@@ -302,21 +302,6 @@ public:
         trace_control_buf                       = AllocMemory(size, flags);
     }
 
-    const std::vector<hsa_ven_amd_aqlprofile_parameter_t>& GetATTParams() const
-    {
-        return att_params;
-    }
-    void CopyATTParams(hsa_ven_amd_aqlprofile_parameter_t* params, size_t count)
-    {
-        for(size_t i = 0; i < count; i++)
-            this->att_params.push_back(params[i]);
-        for(auto& param : att_params)
-        {
-            if(param.parameter_name == HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_COMPUTE_UNIT_TARGET)
-                target_cu = param.value;
-        }
-    }
-
     template <typename Type>
     Type* GetTraceControlBuf() const
     {
@@ -339,10 +324,8 @@ public:
     std::vector<uint64_t> read_offsets{};
 
 protected:
-    int                                             target_cu = -1;
-    aqlprofile_memory_copy_t                        copy_fn;
-    std::vector<hsa_ven_amd_aqlprofile_parameter_t> att_params;
-    std::unique_ptr<void, MemoryDeleter>            trace_control_buf = nullptr;
+    aqlprofile_memory_copy_t             copy_fn;
+    std::unique_ptr<void, MemoryDeleter> trace_control_buf = nullptr;
 
     std::vector<std::unique_ptr<void, MemoryDeleter>> extra_output_buffers{};
     std::vector<std::unique_ptr<void, MemoryDeleter>> extra_cmd_buffers{};
