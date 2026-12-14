@@ -112,7 +112,7 @@ CommandProcessor::CommandProcessor(std::string name, simdojo::ExecMode exec_mode
       return;
     }
     stall_recheck_pending_ = false;
-    stall_recheck_tick_ = simdojo::TICK_MAX;
+    stall_recheck_tick_ = simdojo::kMaxTick;
     handle_doorbell(ts);
   });
   dispatch_continuation_event_.set_handler([this](simdojo::Tick ts, simdojo::Message *message) {
@@ -120,7 +120,7 @@ CommandProcessor::CommandProcessor(std::string name, simdojo::ExecMode exec_mode
       return;
     }
     dispatch_continuation_pending_ = false;
-    dispatch_continuation_tick_ = simdojo::TICK_MAX;
+    dispatch_continuation_tick_ = simdojo::kMaxTick;
     handle_doorbell_sync(ts);
   });
 }
@@ -656,7 +656,7 @@ void CommandProcessor::set_dispatch_threads(uint32_t threads) {
       const simdojo::Tick serial_due = cu->suspend_scheduled_work();
       cu->set_dispatch_driver(true, capacity_event_);
       if (cu->has_runnable_wfs()) {
-        simdojo::Tick tick = serial_due == simdojo::TICK_MAX ? now + 1 : serial_due;
+        simdojo::Tick tick = serial_due == simdojo::kMaxTick ? now + 1 : serial_due;
         if (tick < now) {
           tick = now + 1;
         }
@@ -664,7 +664,7 @@ void CommandProcessor::set_dispatch_threads(uint32_t threads) {
       }
     }
     const simdojo::Tick next = next_pooled_due_tick();
-    if (next != simdojo::TICK_MAX) {
+    if (next != simdojo::kMaxTick) {
       arm_dispatch_continuation(next);
     }
     return;
@@ -703,7 +703,7 @@ void CommandProcessor::arm_dispatch_continuation(simdojo::Tick tick) {
 
 void CommandProcessor::cancel_dispatch_continuation() {
   dispatch_continuation_pending_ = false;
-  dispatch_continuation_tick_ = simdojo::TICK_MAX;
+  dispatch_continuation_tick_ = simdojo::kMaxTick;
   ++dispatch_continuation_generation_;
 }
 
@@ -720,14 +720,16 @@ VmAccessOutcome CommandProcessor::init_wavefront_regs(ComputeUnitCore *cu, Wavef
   // Order: private_segment_buffer(4), dispatch_ptr(2), queue_ptr(2),
   //        kernarg_segment_ptr(2), dispatch_id(2), flat_scratch_init(2),
   //        private_segment_size(1).
-  // When kernel_code_properties is 0 (internal test dispatches), fall back to
-  // the legacy layout: kernarg at s[0:1].
+  // Preloaded arguments follow the enabled SGPRs, starting at s0 if none
+  // are enabled. Only use the legacy layout when both fields are zero.
+  const uint32_t preload_length =
+      RJ_AMDHSA_BITS_GET(pkt.kernarg_preload, KERNARG_PRELOAD_SPEC_LENGTH);
   int flat_scratch_init_sgpr = -1;
   if (pkt.pm4_abi) {
     for (uint32_t i = 0; i < pkt.num_user_sgprs; ++i) {
       cu->write_sgpr(sbase + i, pkt.user_sgprs[i]);
     }
-  } else if (kcp != 0) {
+  } else if (kcp != 0 || preload_length != 0) {
     const DispatchLaunchMetadata *launch_metadata = nullptr;
     if (pkt.queue_ptr != 0) {
       const std::unordered_map<uint32_t, DispatchLaunchMetadata>::const_iterator metadata_entry =
@@ -787,7 +789,6 @@ VmAccessOutcome CommandProcessor::init_wavefront_regs(ComputeUnitCore *cu, Wavef
       idx += 1;
     }
 
-    uint32_t preload_length = RJ_AMDHSA_BITS_GET(pkt.kernarg_preload, KERNARG_PRELOAD_SPEC_LENGTH);
     uint32_t preload_offset = RJ_AMDHSA_BITS_GET(pkt.kernarg_preload, KERNARG_PRELOAD_SPEC_OFFSET);
     if (preload_length != 0) {
       if (pkt.kernarg_addr == 0) {
@@ -1188,7 +1189,7 @@ void CommandProcessor::shutdown() {
   }
   retry_event_pending_.store(false, std::memory_order_release);
   stall_recheck_pending_ = false;
-  stall_recheck_tick_ = simdojo::TICK_MAX;
+  stall_recheck_tick_ = simdojo::kMaxTick;
   ++stall_recheck_generation_;
   if (is_primary_ && engine()) {
     engine()->primary_release();
@@ -3600,7 +3601,7 @@ void CommandProcessor::prune_pooled_due_ticks() {
 
 simdojo::Tick CommandProcessor::next_pooled_due_tick() {
   prune_pooled_due_ticks();
-  simdojo::Tick next = simdojo::TICK_MAX;
+  simdojo::Tick next = simdojo::kMaxTick;
   for (const auto &[_, tick] : pooled_due_ticks_) {
     next = std::min(next, tick);
   }
@@ -4734,7 +4735,7 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   const uint32_t sgprs = kernel_wave_sgprs(arch, kd.compute_pgm_rsrc1);
   uint32_t user_sgprs = kernel_descriptor_user_sgpr_count(arch, kd);
   uint64_t entry_pc = pkt.kernel_object + static_cast<uint64_t>(kd.kernel_code_entry_byte_offset);
-  // CDNA3/CDNA4 preload kernargs through the firmware compatibility window:
+  // CDNA2 through CDNA4 preload kernargs through the firmware compatibility window:
   // firmware that writes the preload SGPRs, as init_wf() does, enters
   // kKernargPreloadSkipBytes past the descriptor entry and skips the code's
   // s_load fallback.
@@ -5310,7 +5311,7 @@ void CommandProcessor::arm_grid_wait_recheck() {
   // The XCD that retires the grid does call wake_all_xcds(), but that wake
   // travels the engine's cross-thread async queue, which neither contributes to
   // LBTS nor counts as outstanding work when the engine tests for termination.
-  // With one partition per XCD, every partition can publish TICK_MAX in the same
+  // With one partition per XCD, every partition can publish kMaxTick in the same
   // epoch the wake is deposited, and the run ends on that before the next epoch
   // drains it -- so the XCD holding the completion signal never re-drains and
   // never writes it. Keeping a re-check on this CP's own event queue holds its
@@ -5954,7 +5955,7 @@ void CommandProcessor::handle_doorbell_sync(simdojo::Tick now) {
 
   if (dispatch_threads_ > 1) {
     const simdojo::Tick next = next_pooled_due_tick();
-    if (next != simdojo::TICK_MAX) {
+    if (next != simdojo::kMaxTick) {
       arm_dispatch_continuation(next);
     } else {
       cancel_dispatch_continuation();

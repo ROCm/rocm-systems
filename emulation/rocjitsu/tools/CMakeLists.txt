@@ -33,6 +33,25 @@ target_link_libraries(
 )
 rj_configure_target(rocjitsu_translate_cli TOOL)
 
+add_library(rocjitsu_cli_json STATIC rocjitsu/json_output.cpp)
+target_include_directories(
+    rocjitsu_cli_json
+    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/rocjitsu"
+)
+rj_configure_target(rocjitsu_cli_json WARNINGS)
+
+add_executable(rj_waitcheck waitcheck_main.cpp)
+target_link_libraries(
+    rj_waitcheck
+    PRIVATE
+        rocjitsu_cli
+        rocjitsu_cli_json
+        rocjitsu_waitcheck_internal
+        rocjitsu_amdgpu_isa_model_registry
+        rocjitsu_executable
+)
+rj_configure_target(rj_waitcheck PRIVATE_INCLUDES WARNINGS)
+
 add_executable(rj_dbt_translate rj_dbt_translate_main.cpp)
 target_link_libraries(rj_dbt_translate PRIVATE rocjitsu_translate_cli)
 rj_configure_target(rj_dbt_translate TOOL)
