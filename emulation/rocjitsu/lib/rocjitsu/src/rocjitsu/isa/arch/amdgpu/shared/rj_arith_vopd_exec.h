@@ -6,7 +6,6 @@
 #include "rj_arith/detail/rj_arith_dual.h"
 #include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
-#include "util/simd_control.h"
 
 #include <array>
 #include <cstdint>

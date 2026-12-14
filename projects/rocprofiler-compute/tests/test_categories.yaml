@@ -47,6 +47,7 @@ test_categories:
       - test_analysis_cli
       - test_pattern_matching
       - test_pc_sampling_analysis
+      - test_pc_samples
       - test_analysis_db
       - test_analysis_base
       - test_analysis_orm
@@ -206,6 +207,7 @@ test_categories:
       - test_per_source_line_export
       - test_pc_sampling_csv_export
       - test_pc_sampling_analysis
+      - test_pc_samples
       - test_pc_sampling_analyze_cli
       - test_file_io
       - test_utils_profile_csv
@@ -367,6 +369,7 @@ test_categories:
       - test_per_source_line_export
       - test_pc_sampling_csv_export
       - test_pc_sampling_analysis
+      - test_pc_samples
       - test_pc_sampling_analyze_cli
       - test_file_io
       - test_utils_profile_csv
@@ -528,6 +531,7 @@ test_categories:
       - test_per_source_line_export
       - test_pc_sampling_csv_export
       - test_pc_sampling_analysis
+      - test_pc_samples
       - test_pc_sampling_analyze_cli
       - test_file_io
       - test_utils_profile_csv

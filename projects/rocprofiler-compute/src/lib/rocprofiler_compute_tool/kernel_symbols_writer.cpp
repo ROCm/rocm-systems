@@ -16,7 +16,7 @@ namespace rocprofiler_compute_tool
 namespace
 {
 constexpr std::string_view kHeader = "kernel_id,kernel_name,kernel_short_name,arch_vgpr,"
-                                     "accum_vgpr,sgpr\n";
+                                     "accum_vgpr,sgpr,code_object_id,mangled_name\n";
 
 // The filename advertises gzip, so the writer must actually produce it.
 static_assert(KernelSymbolsWriter::kFileSuffix.size() >= compression::kGzipSuffix.size() &&
@@ -41,7 +41,8 @@ bool format_kernel_symbols_csv(const tool_data_t& tool_data, const csv::Sink& si
         const auto& symbol = tool_data.kernel_symbols.at(kernel_id);
         out << kernel_id << ',' << csv::quote(symbol.kernel_name) << ','
             << csv::quote(symbol.kernel_short_name) << ',' << symbol.arch_vgpr_count << ','
-            << symbol.accum_vgpr_count << ',' << symbol.sgpr_count;
+            << symbol.accum_vgpr_count << ',' << symbol.sgpr_count << ',' << symbol.code_object_id
+            << ',' << csv::quote(symbol.mangled_name);
     };
 
     return csv::format(kHeader, kernel_ids, write_row, sink);

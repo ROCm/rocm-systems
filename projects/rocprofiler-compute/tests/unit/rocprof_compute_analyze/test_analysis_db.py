@@ -25,7 +25,12 @@ from pc_sampling import (
     per_source_line_export,
     source_snapshot_analysis,
 )
-from pc_sampling.code_object_analysis import CodeObjectInstruction, CodeObjectSymbol
+from pc_sampling.code_object_analysis import (
+    CodeObjectInstruction,
+    CodeObjectSymbol,
+    load_code_object_disassemblies,
+)
+from pc_sampling.pc_samples import pc_samples_from_sdk_json
 from pc_sampling.pc_sampling_analysis import SOURCE_LINE_MISSING, InstructionLineRecord
 from rocprof_compute_analyze.analysis_db import (
     SourceFrameCollector,
@@ -132,6 +137,17 @@ def make_colliding_pc_sampling_tool_data(process_id: int, sample_count: int):
     return tool_data
 
 
+def make_pc_samples(tool_data_records, workload_path):
+    """Build the PC samples of a workload, with its code object info files."""
+    disassemblies = load_code_object_disassemblies(workload_path)
+    return [
+        pc_samples_from_sdk_json(
+            tool_data, disassemblies.get(tool_data["metadata"]["pid"], [])
+        )
+        for tool_data in tool_data_records
+    ]
+
+
 def make_source_frame_collector(workload, workload_path="/fake/workload"):
     """Build a collector for tests that call the insert paths directly."""
     return SourceFrameCollector(Path(workload_path), workload)
@@ -163,12 +179,15 @@ def make_pc_sampling_database_analyzer(
     }
     analyzer._roofline_ceilings_per_workload = {}
     analyzer._profiling_config = {"pc_sampling": True, "filter_blocks": []}
-    analyzer._pc_sampling_tool_data_per_workload = tool_data_per_workload
+    analyzer._pc_samples_per_workload = {
+        workload_path: make_pc_samples(tool_data_records, workload_path)
+        for workload_path, tool_data_records in tool_data_per_workload.items()
+    }
     analyzer._dispatch_data_per_workload = {
         workload_path: analyzer._build_pc_sampling_dispatch_data(
-            tool_data_records, analyzer._runs[workload_path]
+            pc_samples, analyzer._runs[workload_path]
         )
-        for workload_path, tool_data_records in tool_data_per_workload.items()
+        for workload_path, pc_samples in (analyzer._pc_samples_per_workload.items())
     }
     analyzer._roofline_data_per_kernel = {}
     return analyzer
@@ -206,7 +225,9 @@ def make_counter_backed_database_analyzer(
         "pc_sampling": pc_sampling,
         "filter_blocks": filter_blocks,
     }
-    analyzer._pc_sampling_tool_data_per_workload = {workload_path: tool_data_records}
+    analyzer._pc_samples_per_workload = {
+        workload_path: make_pc_samples(tool_data_records, workload_path)
+    }
     analyzer._dispatch_data_per_workload = {
         workload_path: pd.DataFrame([
             {
@@ -1238,7 +1259,7 @@ def test_add_pc_sampling_data_no_tool_data_is_noop(db_session):
     workload = orm.Workload(name="w", sub_name="s")
     db_session.add(workload)
     analyzer = db_analysis(MagicMock())
-    analyzer._pc_sampling_tool_data_per_workload = {"/fake/workload": []}
+    analyzer._pc_samples_per_workload = {"/fake/workload": []}
 
     code_object_stores = analyzer.add_pc_sampling_data(
         "/fake/workload",
@@ -1268,8 +1289,8 @@ def test_add_pc_sampling_data_populates_and_attributes_kernels(db_session):
         db_session.add(kernel)
 
     analyzer = db_analysis(MagicMock())
-    analyzer._pc_sampling_tool_data_per_workload = {
-        workload_path: [make_pc_sampling_tool_data()]
+    analyzer._pc_samples_per_workload = {
+        workload_path: make_pc_samples([make_pc_sampling_tool_data()], workload_path)
     }
     code_object_stores = analyzer.add_pc_sampling_data(
         workload_path,
@@ -1388,8 +1409,10 @@ def test_add_pc_sampling_data_separates_shared_code_object_ids_across_pids(
     second_tool_data["code_objects"][0]["load_base"] = 0x3000
 
     analyzer = db_analysis(MagicMock())
-    analyzer._pc_sampling_tool_data_per_workload = {
-        workload_path: [first_tool_data, second_tool_data]
+    analyzer._pc_samples_per_workload = {
+        workload_path: make_pc_samples(
+            [first_tool_data, second_tool_data], workload_path
+        )
     }
     code_object_stores = analyzer.add_pc_sampling_data(
         workload_path,
@@ -1441,11 +1464,10 @@ def test_run_analysis_scopes_pc_sampling_uuids_by_process(db_session):
     analyzer._runs = {workload_path: workload}
     analyzer._roofline_ceilings_per_workload = {}
     analyzer._profiling_config = {"pc_sampling": True, "filter_blocks": []}
-    analyzer._pc_sampling_tool_data_per_workload = {workload_path: tool_data_records}
+    pc_samples = make_pc_samples(tool_data_records, workload_path)
+    analyzer._pc_samples_per_workload = {workload_path: pc_samples}
     analyzer._dispatch_data_per_workload = {
-        workload_path: analyzer._build_pc_sampling_dispatch_data(
-            tool_data_records, workload
-        )
+        workload_path: analyzer._build_pc_sampling_dispatch_data(pc_samples, workload)
     }
     analyzer._roofline_data_per_kernel = {}
 
@@ -2450,8 +2472,10 @@ def test_add_code_object_isa_adds_unsampled_lines(db_session):
             db_session.add(kernel)
 
         analyzer = db_analysis(MagicMock())
-        analyzer._pc_sampling_tool_data_per_workload = {
-            workload_path: [make_pc_sampling_tool_data()]
+        analyzer._pc_samples_per_workload = {
+            workload_path: make_pc_samples(
+                [make_pc_sampling_tool_data()], workload_path
+            )
         }
         kernel_symbols = {}
         source_frames = make_source_frame_collector(workload)
@@ -2564,8 +2588,10 @@ def test_add_code_object_isa_scopes_unsampled_code_objects_by_process(db_session
         db_session.add_all(kernel_objs.values())
 
         analyzer = db_analysis(MagicMock())
-        analyzer._pc_sampling_tool_data_per_workload = {
-            workload_path: [first_tool_data, second_tool_data]
+        analyzer._pc_samples_per_workload = {
+            workload_path: make_pc_samples(
+                [first_tool_data, second_tool_data], workload_path
+            )
         }
         kernel_symbols = {}
         source_frames = make_source_frame_collector(workload, workload_path)
@@ -2643,7 +2669,9 @@ def test_add_code_object_isa_skips_code_object_without_load_base(db_session):
         kernel_objs = {"helper": helper}
 
         analyzer = db_analysis(MagicMock())
-        analyzer._pc_sampling_tool_data_per_workload = {workload_path: [tool_data]}
+        analyzer._pc_samples_per_workload = {
+            workload_path: make_pc_samples([tool_data], workload_path)
+        }
         kernel_symbols = {}
         source_frames = make_source_frame_collector(workload)
         code_object_stores = analyzer.add_pc_sampling_data(
@@ -2734,8 +2762,10 @@ def test_add_code_object_isa_scopes_duplicate_offsets_by_process(db_session):
             db_session.add(kernel)
 
         analyzer = db_analysis(MagicMock())
-        analyzer._pc_sampling_tool_data_per_workload = {
-            workload_path: [first_tool_data, second_tool_data]
+        analyzer._pc_samples_per_workload = {
+            workload_path: make_pc_samples(
+                [first_tool_data, second_tool_data], workload_path
+            )
         }
         kernel_symbols = {}
         source_frames = make_source_frame_collector(workload)
@@ -2847,8 +2877,10 @@ def test_add_code_object_isa_requires_process_local_dispatch(db_session):
         db_session.add_all(kernel_objs.values())
 
         analyzer = db_analysis(MagicMock())
-        analyzer._pc_sampling_tool_data_per_workload = {
-            workload_path: [first_tool_data, second_tool_data]
+        analyzer._pc_samples_per_workload = {
+            workload_path: make_pc_samples(
+                [first_tool_data, second_tool_data], workload_path
+            )
         }
         code_object_stores = {}
         analyzer.add_code_object_isa(
@@ -2886,8 +2918,8 @@ def test_add_pc_sampling_data_drops_lines_without_kernel(db_session):
     db_session.add(kernel_objs["vecCopy"])
 
     analyzer = db_analysis(MagicMock())
-    analyzer._pc_sampling_tool_data_per_workload = {
-        workload_path: [make_pc_sampling_tool_data()]
+    analyzer._pc_samples_per_workload = {
+        workload_path: make_pc_samples([make_pc_sampling_tool_data()], workload_path)
     }
     analyzer.add_pc_sampling_data(
         workload_path,

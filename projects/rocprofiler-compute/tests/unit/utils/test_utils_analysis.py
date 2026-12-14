@@ -112,43 +112,6 @@ def touch_native_process(workload_dir, fbase, pid, kinds):
         (workload_dir / f"{kind}_{fbase}_{pid}.csv.gz").touch()
 
 
-# =============================================================================
-# TESTS FOR EMPTY WORKLOAD
-#
-# Normal Functionality:
-#
-# Valid CSV files with data
-# Mixed valid and invalid data
-# Large datasets
-# Unicode content handling
-# Edge Cases:
-#
-# Empty CSV files
-# CSV with only headers
-# Files with all NaN values that become empty after dropna()
-# Malformed CSV files
-# Missing result artifact
-# Nonexistent directories
-# Error Conditions:
-#
-# File permission errors
-# CSV reading errors
-# Directory access issues
-# String Formatting and Dependencies:
-#
-# Console error message formatting
-# Path handling (string vs Path)
-# Pandas dependency verification
-# Return value consistency
-# Special Scenarios:
-#
-# Special characters in paths
-# Unicode content in CSV files
-# Large datasets with performance implications
-# Different input path types
-# =============================================================================
-
-
 def test_validate_workload_valid_data_file(tmp_path):
     """
     Test validate_workload with a valid result artifact containing data.
@@ -2222,10 +2185,39 @@ def test_find_native_artifacts_ignores_the_rocpd_csvs(tmp_path):
     assert find_native_artifacts(tmp_path) == []
 
 
+def test_find_native_artifacts_records_the_markers_file_only_where_written(tmp_path):
+    touch_native_process(tmp_path, "pmc_perf_0", 100, (*ALL_NATIVE_KINDS, "markers"))
+    touch_native_process(tmp_path, "pmc_perf_0", 200, ALL_NATIVE_KINDS)
+
+    artifacts = find_native_artifacts(tmp_path)
+
+    assert [a.markers for a in artifacts] == [
+        tmp_path / "markers_pmc_perf_0_100.csv.gz",
+        None,
+    ]
+
+
 def test_find_native_artifacts_skips_an_incomplete_set(tmp_path):
     touch_native_process(tmp_path, "pmc_perf_0", 100, ("counters",))
 
     assert find_native_artifacts(tmp_path) == []
+
+
+def test_find_native_artifacts_finds_the_pc_sampling_pass_without_counters(
+    tmp_path,
+):
+    """The PC sampling pass has no counters file, and its samples file is found."""
+    touch_native_process(
+        tmp_path,
+        "pc_sampling",
+        100,
+        ("dispatch", "kernel_symbols", "agents", "pc_samples"),
+    )
+
+    (artifact,) = find_native_artifacts(tmp_path)
+
+    assert artifact.counters is None
+    assert artifact.pc_samples == tmp_path / "pc_samples_pc_sampling_100.csv.gz"
 
 
 def test_number_gpus_by_node_numbers_every_node_once_in_order():

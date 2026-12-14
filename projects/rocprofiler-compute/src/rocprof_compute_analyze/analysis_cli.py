@@ -40,8 +40,13 @@ class cli_analysis(OmniAnalyze_Base):
 
         for path_info in args.path:
             workload = self._runs[path_info[0]]
-
-            pc_sampling_data = self.load_pc_sampling_tool_data(path_info[0])
+            profiling_config = (
+                self.get_profiling_config()
+                if path_info[0] == args.path[0][0]
+                else file_io.load_profiling_config(path_info[0])
+            )
+            pc_samples = self.load_collected_pc_samples(path_info[0])
+            pc_sampling_method = profiling_config.get("pc_sampling_method")
 
             # No counters collected -- derive scaffolding from the PC sampling
             # kernel trace and skip metrics calculation.
@@ -53,16 +58,11 @@ class cli_analysis(OmniAnalyze_Base):
                     " skipped",
                 )
                 self.build_pc_sampling_only_workload(
-                    workload, path_info[0], args, pc_sampling_data
+                    workload, path_info[0], args, pc_samples, pc_sampling_method
                 )
                 continue
 
             if listing_requested or filter_requested:
-                profiling_config = (
-                    self.get_profiling_config()
-                    if path_info[0] == args.path[0][0]
-                    else file_io.load_profiling_config(path_info[0])
-                )
                 bound_patterns = validate_operator_trace_options(
                     path_info[0], args.list_operators, args.operator, profiling_config
                 )
@@ -124,7 +124,10 @@ class cli_analysis(OmniAnalyze_Base):
                 dfs_expressions=self._arch_configs[gpu_arch].dfs_expressions,
             )
             workload.pc_sampling = parser.load_pc_sampling_data(
-                workload, pc_sampling_data, num_rows=args.pc_sampling_rows
+                workload,
+                pc_samples,
+                pc_sampling_method,
+                num_rows=args.pc_sampling_rows,
             )
 
             if self.membw_analysis_collected():
