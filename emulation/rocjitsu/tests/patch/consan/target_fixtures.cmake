@@ -115,6 +115,7 @@ foreach(
         if(_gpu STREQUAL "gfx942")
             list(APPEND _target_recording_cases recording_full_wave)
         endif()
+        set(_pipeline_cases)
         set(_tensor_cases)
         set(_transfer_cases)
         if(_legacy)
@@ -125,6 +126,14 @@ foreach(
                 direct_lds_adjacent
             )
         elseif(_gpu STREQUAL "gfx1250")
+            set(_pipeline_cases
+                tensor_pipeline_full
+                tensor_pipeline_partial
+                tensor_pipeline_zero
+                tensor_pipeline_no_a
+                tensor_pipeline_no_b
+                tensor_pipeline_loop
+            )
             set(_tensor_cases
                 tensor_load_b8_overlap
                 tensor_load_b16_overlap
@@ -180,6 +189,7 @@ foreach(
                 ${_names}
                 ${_barrier_cases}
                 ${_transfer_cases}
+                ${_pipeline_cases}
                 ${_tensor_cases}
                 ${_target_recording_cases}
                 ${_uniform_store_cases}
@@ -209,7 +219,24 @@ foreach(
                     -DCONSAN_METADATA_TARGET="amdgcn-amd-amdhsa-unknown-${_gpu}"
                 )
             endif()
-            if(_case IN_LIST _tensor_cases)
+            if(_case IN_LIST _pipeline_cases)
+                set(_case_number 1)
+                set(_includes fixtures/lds_fixture_macros.s)
+                set(_fixture_name ${_case})
+                set(_source fixtures/tensor_pipeline.s)
+                if(_case STREQUAL "tensor_pipeline_full")
+                    set(_layout_options -DCONSAN_TENSOR_EXEC=-1)
+                elseif(_case STREQUAL "tensor_pipeline_partial")
+                    set(_layout_options -DCONSAN_TENSOR_EXEC=0x81000009)
+                else()
+                    string(REPLACE "tensor_pipeline_" "" _variant ${_case})
+                    string(TOUPPER "${_variant}" _variant)
+                    set(_layout_options
+                        -DCONSAN_TENSOR_EXEC=0
+                        -DCONSAN_PIPELINE_${_variant}=1
+                    )
+                endif()
+            elseif(_case IN_LIST _tensor_cases)
                 set(_case_number 1)
                 set(_includes fixtures/lds_fixture_macros.s)
                 set(_fixture_name ${_case})
