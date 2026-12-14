@@ -10,7 +10,6 @@
 #include "rocsettings.hpp"
 #include "device/rocm/rocglinterop.hpp"
 
-#include <algorithm>
 #include <limits>
 
 namespace amd::roc {
