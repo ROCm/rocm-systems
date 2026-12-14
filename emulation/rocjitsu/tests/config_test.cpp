@@ -5208,9 +5208,10 @@ TEST(CheckpointTest, RoundTripsScratchIdsOfCusWithFewerWaveSlots) {
     std::vector<uint32_t> scratch_slots;
     uint32_t waves_per_se = 0;
   };
-  const auto layout = [](const config::LoadedConfig &loaded) {
+  const auto layout = [](config::LoadedConfig &loaded) {
     auto *cp = loaded.soc()->xcd(0)->command_processor();
-    Layout result{.waves_per_se = cp->scratch_waves_per_se()};
+    Layout result;
+    result.waves_per_se = cp->scratch_waves_per_se();
     for (const auto *cu : cp->compute_units()) {
       result.bases.push_back(cu->scratch_scoreboard_base());
       result.scratch_slots.push_back(cu->scratch_slots_per_cu());
