@@ -314,8 +314,6 @@ public:
         {
             if(param.parameter_name == HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_COMPUTE_UNIT_TARGET)
                 target_cu = param.value;
-            else if(param.parameter_name == HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SIMD_SELECTION)
-                simd_mask = param.value;
         }
     }
 
@@ -330,7 +328,6 @@ public:
         return size == 0 ? HSA_STATUS_SUCCESS : this->copy_fn(dst, src, size, this->userdata);
     }
 
-    int  GetSimdMask() const { return simd_mask; }
     bool isDoubleBuffer() const
     {
         return !extra_cmd_buffers.empty() && !extra_output_buffers.empty();
@@ -343,7 +340,6 @@ public:
 
 protected:
     int                                             target_cu = -1;
-    int                                             simd_mask = 0xF;
     aqlprofile_memory_copy_t                        copy_fn;
     std::vector<hsa_ven_amd_aqlprofile_parameter_t> att_params;
     std::unique_ptr<void, MemoryDeleter>            trace_control_buf = nullptr;

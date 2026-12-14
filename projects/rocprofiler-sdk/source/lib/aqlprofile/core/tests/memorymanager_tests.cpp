@@ -130,7 +130,6 @@ TEST(TraceMemoryManagerTest, TraceControlBufAndATTParams)
     params[1].value          = 0xF;
 
     mgr.CopyATTParams(params, 2);
-    ASSERT_EQ(mgr.GetSimdMask(), 0xF);
     const auto& att_params = mgr.GetATTParams();
     ASSERT_EQ(att_params.size(), 2u);
 }
