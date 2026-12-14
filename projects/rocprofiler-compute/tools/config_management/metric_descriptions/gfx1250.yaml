@@ -997,11 +997,6 @@ WGP Compute Pipeline Utilization:
     plain: Percentage of WGP-busy cycles the XDL (WMMA) pipeline is busy.
     rst: Percentage of WGP-busy cycles the XDL (WMMA) pipeline is busy.
     unit: Percent
-WGP Latencies:
-  LDS Access Latency:
-    plain: Average LDS access latency in cycles.
-    rst: Average LDS access latency in cycles.
-    unit: Cycles
 WGP-TXA Interface:
   WGP-GL0 Request Bus Utilization:
     plain: Percentage of cycles the WGP-to-GL0 request bus is carrying a valid request.
@@ -1514,10 +1509,6 @@ UTCL0-UTCL1 Interface:
     plain: Number of UTCL1 returns with a non-retriable fault.
     rst: Number of UTCL1 returns with a non-retriable fault.
     unit: Count
-  UTCL1 Request Latency:
-    plain: Average UTCL0-to-UTCL1 translation latency.
-    rst: Average UTCL0-to-UTCL1 translation latency.
-    unit: Cycles
   UTCL1 Request Stall:
     plain: Percentage of VMW-busy cycles UTCL0 is stalled sending to UTCL1.
     rst: Percentage of VMW-busy cycles UTCL0 is stalled sending to UTCL1.
