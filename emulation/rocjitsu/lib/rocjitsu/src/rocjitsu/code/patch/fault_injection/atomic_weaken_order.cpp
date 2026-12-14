@@ -13,6 +13,9 @@
 #include "rocjitsu/code/patch/fault_injection/fault_mutation_internal.h"
 #include "rocjitsu/code/patch/instrumentor.h"
 #include "rocjitsu/code/relocation_function_table.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/machine_insts.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna4/machine_insts.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
@@ -49,6 +52,9 @@ constexpr uint64_t kMaximumPollingLoopPrefixBytes = 128;
 
 enum class AtomicOrderProfileKind {
   Rdna4Gfx1201,
+  Cdna5Gfx1250,
+  Cdna34,
+  Rdna3Gfx1100,
 };
 
 struct AtomicOrderProfile {
@@ -60,17 +66,41 @@ struct AtomicOrderProfile {
   bool allow_buffer_atomic = false;
 };
 
-constexpr std::array<AtomicOrderProfile, 1> kAtomicOrderProfiles = {{
+constexpr std::array<AtomicOrderProfile, 5> kAtomicOrderProfiles = {{
     {.target = ROCJITSU_CODE_TARGET_GFX1201,
      .arch = IsaFamily::Rdna4,
      .kind = AtomicOrderProfileKind::Rdna4Gfx1201,
      .allow_wave32 = true,
      .allow_wave64 = true,
      .allow_buffer_atomic = true},
+    {.target = ROCJITSU_CODE_TARGET_GFX1250,
+     .arch = IsaFamily::Cdna5,
+     .kind = AtomicOrderProfileKind::Cdna5Gfx1250,
+     .allow_wave32 = true,
+     .allow_wave64 = false,
+     .allow_buffer_atomic = true},
+    {.target = ROCJITSU_CODE_TARGET_GFX950,
+     .arch = IsaFamily::Cdna4,
+     .kind = AtomicOrderProfileKind::Cdna34,
+     .allow_wave32 = false,
+     .allow_wave64 = true,
+     .allow_buffer_atomic = false},
+    {.target = ROCJITSU_CODE_TARGET_GFX942,
+     .arch = IsaFamily::Cdna3,
+     .kind = AtomicOrderProfileKind::Cdna34,
+     .allow_wave32 = false,
+     .allow_wave64 = true,
+     .allow_buffer_atomic = false},
+    {.target = ROCJITSU_CODE_TARGET_GFX1100,
+     .arch = IsaFamily::Rdna3,
+     .kind = AtomicOrderProfileKind::Rdna3Gfx1100,
+     .allow_wave32 = true,
+     .allow_wave64 = true,
+     .allow_buffer_atomic = false},
 }};
 
 const AtomicOrderProfile *find_order_profile(rj_code_target_id_t target) {
-  const std::array<AtomicOrderProfile, 1>::const_iterator found =
+  const std::array<AtomicOrderProfile, 5>::const_iterator found =
       std::ranges::find(kAtomicOrderProfiles, target, &AtomicOrderProfile::target);
   return found == kAtomicOrderProfiles.end() ? nullptr : &*found;
 }
@@ -128,6 +158,8 @@ struct InstructionPoint {
   std::vector<FaultMutationOwner> owners;
   std::vector<uint8_t> bytes;
   bool standalone = false;
+  bool is_clause = false;
+  bool is_clause_member = false;
 };
 
 bool valid_extent(const FaultMutationSection &section, std::span<const uint8_t> image,
@@ -171,14 +203,33 @@ bool is_gfx12_native_global_cache(const InstructionPoint &point, uint32_t expect
   return scope >= minimum_scope;
 }
 
+template <typename Raw>
+bool is_cdna34_native_mubuf_cache(const InstructionPoint &point, std::string_view expected_form) {
+  if (point.instruction->mnemonic() != expected_form || point.bytes.size() != sizeof(Raw) ||
+      point.instruction->size() != static_cast<int>(sizeof(Raw))) {
+    return false;
+  }
+  Raw raw = {};
+  std::memcpy(&raw, point.bytes.data(), sizeof(raw));
+  // Native CDNA3/CDNA4 buffer_wbl2/buffer_inv require SC1 for at least Agent/Device scope.
+  return raw.encoding == 0x38u && raw.sc1 != 0;
+}
+
 bool is_release_cache(const AtomicOrderProfile &profile, const InstructionPoint &point) {
   if (!point.standalone) {
     return false;
   }
   switch (profile.kind) {
   case AtomicOrderProfileKind::Rdna4Gfx1201:
+  case AtomicOrderProfileKind::Cdna5Gfx1250:
     return point.instruction->mnemonic() == "global_wb" &&
            is_gfx12_native_global_cache(point, 0xee0b007cu, 1u);
+  case AtomicOrderProfileKind::Cdna34:
+    return profile.arch == IsaFamily::Cdna3
+               ? is_cdna34_native_mubuf_cache<cdna3::MubufMachineInst>(point, "buffer_wbl2")
+               : is_cdna34_native_mubuf_cache<cdna4::MubufMachineInst>(point, "buffer_wbl2");
+  case AtomicOrderProfileKind::Rdna3Gfx1100:
+    return false;
   }
   return false;
 }
@@ -189,8 +240,15 @@ bool is_acquire_cache(const AtomicOrderProfile &profile, const InstructionPoint 
   }
   switch (profile.kind) {
   case AtomicOrderProfileKind::Rdna4Gfx1201:
+  case AtomicOrderProfileKind::Cdna5Gfx1250:
     return point.instruction->mnemonic() == "global_inv" &&
            is_gfx12_native_global_cache(point, 0xee0ac07cu, 1u);
+  case AtomicOrderProfileKind::Cdna34:
+    return profile.arch == IsaFamily::Cdna3
+               ? is_cdna34_native_mubuf_cache<cdna3::MubufMachineInst>(point, "buffer_inv")
+               : is_cdna34_native_mubuf_cache<cdna4::MubufMachineInst>(point, "buffer_inv");
+  case AtomicOrderProfileKind::Rdna3Gfx1100:
+    return false;
   }
   return false;
 }
@@ -200,6 +258,7 @@ struct ClassifiedWait {
   bool drains_store = false;
   bool drains_load = false;
   bool drains_lds = false;
+  bool constrains_load = false;
   bool constrains_lds = false;
   bool is_idle_wait = false;
   bool bounded_release_counter_form = false;
@@ -218,6 +277,7 @@ ClassifiedWait classify_wait(const AtomicOrderProfile &profile, const Instructio
     result.drains_store = true;
     result.drains_load = true;
     result.drains_lds = true;
+    result.constrains_load = true;
     result.constrains_lds = true;
     return result;
   }
@@ -233,6 +293,7 @@ ClassifiedWait classify_wait(const AtomicOrderProfile &profile, const Instructio
     const uint32_t value = static_cast<uint32_t>(imm->encoding_value());
     if (op == amdgpu::Operation::S_WAIT_LOADCNT) {
       result.drains_load = (value & 0x3fu) == 0;
+      result.constrains_load = (value & 0x3fu) < 0x3fu;
     } else if (op == amdgpu::Operation::S_WAIT_STORECNT) {
       result.drains_store = (value & 0x3fu) == 0;
     } else if (op == amdgpu::Operation::S_WAIT_DSCNT) {
@@ -240,12 +301,64 @@ ClassifiedWait classify_wait(const AtomicOrderProfile &profile, const Instructio
       result.constrains_lds = (value & 0x3fu) < 0x3fu;
     } else if (op == amdgpu::Operation::S_WAIT_LOADCNT_DSCNT) {
       result.drains_load = ((value >> 8u) & 0x3fu) == 0;
+      result.constrains_load = ((value >> 8u) & 0x3fu) < 0x3fu;
       result.drains_lds = (value & 0x3fu) == 0;
       result.constrains_lds = (value & 0x3fu) < 0x3fu;
     } else if (op == amdgpu::Operation::S_WAIT_STORECNT_DSCNT) {
       result.drains_store = ((value >> 8u) & 0x3fu) == 0;
       result.drains_lds = (value & 0x3fu) == 0;
       result.constrains_lds = (value & 0x3fu) < 0x3fu;
+    }
+    return result;
+  }
+  if (profile.arch == IsaFamily::Cdna3 || profile.arch == IsaFamily::Cdna4) {
+    if (op == amdgpu::Operation::S_WAITCNT) {
+      result.bounded_release_counter_form = true;
+      const Operand *imm = instruction.src_operand(0);
+      if (imm) {
+        const amdgpu::LegacyWaitcnt fields = amdgpu::decode_legacy_waitcnt(
+            static_cast<uint32_t>(imm->encoding_value()), profile.arch);
+        result.drains_load = fields.vmcnt == 0;
+        result.constrains_load = fields.vmcnt < 0x3fu;
+        result.drains_lds = fields.lgkmcnt == 0;
+        result.constrains_lds = fields.lgkmcnt < 0x0fu;
+      }
+    }
+    return result;
+  }
+  if (profile.arch == IsaFamily::Rdna3) {
+    if (op == amdgpu::Operation::S_WAITCNT) {
+      result.bounded_release_counter_form = true;
+      const Operand *imm = instruction.src_operand(0);
+      if (imm) {
+        const amdgpu::LegacyWaitcnt fields = amdgpu::decode_legacy_waitcnt(
+            static_cast<uint32_t>(imm->encoding_value()), profile.arch);
+        result.drains_load = fields.vmcnt == 0;
+        result.constrains_load = fields.vmcnt < 0x3fu;
+        result.drains_lds = fields.lgkmcnt == 0;
+        result.constrains_lds = fields.lgkmcnt < 0x3fu;
+      }
+      return result;
+    }
+    if (op == amdgpu::Operation::S_WAITCNT_VSCNT || op == amdgpu::Operation::S_WAITCNT_VMCNT ||
+        op == amdgpu::Operation::S_WAITCNT_LGKMCNT) {
+      result.bounded_release_counter_form = true;
+      const Operand *selector = instruction.src_operand(0);
+      const Operand *imm = instruction.src_operand(1);
+      if (selector && imm &&
+          amdgpu::scalar_selector_is_null(profile.arch,
+                                          static_cast<uint32_t>(selector->encoding_value()))) {
+        const uint32_t count = static_cast<uint32_t>(imm->encoding_value()) & 0x3fu;
+        if (op == amdgpu::Operation::S_WAITCNT_VSCNT) {
+          result.drains_store = count == 0;
+        } else if (op == amdgpu::Operation::S_WAITCNT_VMCNT) {
+          result.drains_load = count == 0;
+          result.constrains_load = count < 0x3fu;
+        } else {
+          result.drains_lds = count == 0;
+          result.constrains_lds = count < 0x3fu;
+        }
+      }
     }
     return result;
   }
@@ -418,6 +531,8 @@ bool writes_register_operand(const Instruction &instruction) {
     if (!dst) {
       continue;
     }
+    // Use model-safe operand metadata: to_register_ref() and has_register_selector()
+    // work without an execution backend while rejecting fieldless memory placeholders.
     if (dst->to_register_ref().has_value() || dst->has_register_selector() ||
         dst->decoded_vgpr().has_value()) {
       return true;
@@ -426,22 +541,38 @@ bool writes_register_operand(const Instruction &instruction) {
   return false;
 }
 
-bool produces_pending_lds_register_result(const Instruction &instruction) {
+enum class PendingWaitDomain { LdsOrLgkm, VmemLoad };
+
+bool produces_pending_register_result(const AtomicOrderProfile &profile,
+                                      const Instruction &instruction, PendingWaitDomain domain) {
   if (!writes_register_operand(instruction)) {
     return false;
   }
   if (const amdgpu::MemoryIssueInfo *issue = instruction.amdgpu_memory_issue_info()) {
     for (const amdgpu::MemoryCounterObligation obligation : issue->counter_obligations()) {
       const amdgpu::WaitCounterType counter = obligation.wait_counter_type();
-      if (counter == amdgpu::WaitCounterType::DSCNT ||
-          counter == amdgpu::WaitCounterType::LGKMCNT) {
-        return true;
+      if (domain == PendingWaitDomain::LdsOrLgkm) {
+        if (counter == amdgpu::WaitCounterType::DSCNT ||
+            counter == amdgpu::WaitCounterType::LGKMCNT) {
+          return true;
+        }
+      } else {
+        if (counter == amdgpu::WaitCounterType::VMCNT ||
+            counter == amdgpu::WaitCounterType::LOADCNT) {
+          return true;
+        }
       }
     }
     return false;
   }
-  if (instruction.is_memory_wait_producer() &&
-      instruction.amdgpu_memory_addressing() != amdgpu::MemoryAddressing::Scalar) {
+  // Counter-producing operations without MemoryIssueInfo (such as s_memtime and
+  // s_memrealtime) still carry MEMORY_WAIT_PRODUCER and addressing metadata.
+  if (instruction.is_memory_wait_producer()) {
+    if (instruction.amdgpu_memory_addressing() == amdgpu::MemoryAddressing::Scalar) {
+      return domain == PendingWaitDomain::LdsOrLgkm &&
+             (profile.arch == IsaFamily::Cdna3 || profile.arch == IsaFamily::Cdna4 ||
+              profile.arch == IsaFamily::Rdna3);
+    }
     return true;
   }
   return false;
@@ -453,10 +584,10 @@ bool is_owner_entry_block(const InstructionPoint &atomic, uint64_t block_start) 
   });
 }
 
-bool scan_block_for_pending_lds_register_result(const AtomicOrderProfile &profile,
-                                                const BasicBlock &block, uint64_t end_offset,
-                                                const std::unordered_set<uint64_t> &removed_waits,
-                                                bool &drained_by_wait) {
+bool scan_block_for_pending_register_result(const AtomicOrderProfile &profile,
+                                            const BasicBlock &block, uint64_t end_offset,
+                                            const std::unordered_set<uint64_t> &removed_waits,
+                                            PendingWaitDomain domain, bool &drained_by_wait) {
   drained_by_wait = false;
   std::vector<const Instruction *> instructions;
   for (const Instruction &instruction : block.instructions()) {
@@ -470,12 +601,14 @@ bool scan_block_for_pending_lds_register_result(const AtomicOrderProfile &profil
     const Instruction &inst = **it;
     if (inst.mnemonic().starts_with("s_wait") && !removed_waits.contains(inst.src_loc())) {
       const ClassifiedWait wait = classify_wait(profile, inst);
-      if (wait.drains_lds || inst.amdgpu_operation() == amdgpu::Operation::S_WAIT_IDLE) {
+      const bool drains_domain =
+          domain == PendingWaitDomain::LdsOrLgkm ? wait.drains_lds : wait.drains_load;
+      if (drains_domain || wait.is_idle_wait) {
         drained_by_wait = true;
         return false;
       }
     }
-    if (produces_pending_lds_register_result(inst)) {
+    if (produces_pending_register_result(profile, inst, domain)) {
       return true;
     }
     if ((inst.flags() & INDIRECT_CALL) != 0 || inst.mnemonic().starts_with("s_call") ||
@@ -486,17 +619,19 @@ bool scan_block_for_pending_lds_register_result(const AtomicOrderProfile &profil
   return false;
 }
 
-// Combined release waits that also drain DSCNT cannot be removed whole-instruction
-// if any incoming CFG path can reach the wait with a pending LDS/FLAT register result.
-bool has_pending_lds_register_result(const AtomicOrderProfile &profile,
-                                     const InstructionPoint &atomic, uint64_t wait_offset,
-                                     const std::unordered_set<uint64_t> &removed_waits) {
+// Combined or LDS/LGKM release waits cannot be removed whole-instruction if any
+// incoming CFG path can reach the wait with a pending register-writing load in
+// the drained counter domain.
+bool has_pending_register_result(const AtomicOrderProfile &profile, const InstructionPoint &atomic,
+                                 uint64_t wait_offset,
+                                 const std::unordered_set<uint64_t> &removed_waits,
+                                 PendingWaitDomain domain) {
   if (!atomic.block) {
     return true;
   }
   bool drained = false;
-  if (scan_block_for_pending_lds_register_result(profile, *atomic.block, wait_offset, removed_waits,
-                                                 drained)) {
+  if (scan_block_for_pending_register_result(profile, *atomic.block, wait_offset, removed_waits,
+                                             domain, drained)) {
     return true;
   }
   if (drained) {
@@ -515,8 +650,8 @@ bool has_pending_lds_register_result(const AtomicOrderProfile &profile,
       continue;
     }
     bool pred_drained = false;
-    if (scan_block_for_pending_lds_register_result(profile, *pred, pred->end_offset(),
-                                                   removed_waits, pred_drained)) {
+    if (scan_block_for_pending_register_result(profile, *pred, pred->end_offset(), removed_waits,
+                                               domain, pred_drained)) {
       return true;
     }
     if (pred_drained) {
@@ -556,6 +691,7 @@ qualify_release_members(const AtomicOrderProfile &profile, const InstructionPoin
   std::vector<std::pair<const InstructionPoint *, ClassifiedWait>> release_waits;
   const InstructionPoint *release_cache = nullptr;
   bool rejected_wait_suffix = false;
+  bool admitted_leading_clause = false;
   for (std::vector<const Instruction *>::const_reverse_iterator it = preceding.rbegin();
        it != preceding.rend(); ++it) {
     const Instruction &inst = **it;
@@ -571,6 +707,18 @@ qualify_release_members(const AtomicOrderProfile &profile, const InstructionPoin
     const InstructionPoint &candidate = found->second;
     if (!same_owners_and_container(atomic, candidate, has_containers)) {
       break;
+    }
+    // On RDNA3, LLVM may group a release atomic with an immediately following
+    // relaxed atomic under a single leading s_clause. Step over that one
+    // clause header only for the first covered atomic; later atomics inside
+    // the clause have an intervening memory operation and do not inherit the
+    // preceding release wait.
+    if (profile.kind == AtomicOrderProfileKind::Rdna3Gfx1100 && !admitted_leading_clause &&
+        expected_end == atomic_offset && atomic.is_clause_member && candidate.is_clause &&
+        size == static_cast<int>(sizeof(uint32_t))) {
+      admitted_leading_clause = true;
+      expected_end = offset;
+      continue;
     }
     if (inst.mnemonic().starts_with("s_wait")) {
       expected_end = offset;
@@ -591,7 +739,12 @@ qualify_release_members(const AtomicOrderProfile &profile, const InstructionPoin
         rejected_wait_suffix = true;
         break;
       }
-      if (wait.drains_store) {
+      // CDNA3/CDNA4 release boundaries drop an LDS-draining s_waitcnt (including
+      // a combined s_waitcnt vmcnt(0) lgkmcnt(0)) as a complete instruction,
+      // while preserving vmcnt(0)-only waits. RDNA3/RDNA4/CDNA5 drop store waits.
+      const bool removable_release_wait =
+          profile.kind == AtomicOrderProfileKind::Cdna34 ? wait.drains_lds : wait.drains_store;
+      if (removable_release_wait) {
         if (claimed.contains(offset)) {
           rejected_wait_suffix = true;
           break;
@@ -630,7 +783,10 @@ qualify_release_members(const AtomicOrderProfile &profile, const InstructionPoin
         }
         if (prev.mnemonic().starts_with("s_wait")) {
           const ClassifiedWait prev_wait = classify_wait(profile, prev);
-          if (prev_wait.is_idle_wait || prev_wait.drains_store) {
+          const bool prev_is_release_wait = profile.kind == AtomicOrderProfileKind::Cdna34
+                                                ? prev_wait.drains_lds
+                                                : prev_wait.drains_store;
+          if (prev_wait.is_idle_wait || prev_is_release_wait) {
             rejected_wait_suffix = true;
             break;
           }
@@ -653,8 +809,13 @@ qualify_release_members(const AtomicOrderProfile &profile, const InstructionPoin
   }
   for (const std::pair<const InstructionPoint *, ClassifiedWait> &entry : release_waits) {
     if ((entry.second.drains_lds || entry.second.constrains_lds) &&
-        has_pending_lds_register_result(profile, atomic, entry.first->instruction->src_loc(),
-                                        removed_wait_offsets)) {
+        has_pending_register_result(profile, atomic, entry.first->instruction->src_loc(),
+                                    removed_wait_offsets, PendingWaitDomain::LdsOrLgkm)) {
+      return {};
+    }
+    if ((entry.second.drains_load || entry.second.constrains_load) &&
+        has_pending_register_result(profile, atomic, entry.first->instruction->src_loc(),
+                                    removed_wait_offsets, PendingWaitDomain::VmemLoad)) {
       return {};
     }
   }
@@ -676,6 +837,49 @@ qualify_acquire_members(const AtomicOrderProfile &profile, const InstructionPoin
   }
   const uint64_t atomic_end =
       atomic.instruction->src_loc() + static_cast<uint64_t>(atomic.instruction->size());
+  if (profile.kind == AtomicOrderProfileKind::Rdna3Gfx1100) {
+    std::vector<std::vector<const InstructionPoint *>> pair_matches;
+    for (std::map<uint64_t, InstructionPoint>::const_iterator it = points.lower_bound(atomic_end);
+         it != points.end() && it->first - atomic_end <= kMaximumAcquireBookkeepingBytes; ++it) {
+      const InstructionPoint &first = it->second;
+      if (!first.standalone || first.instruction->mnemonic() != "buffer_gl1_inv" ||
+          first.bytes.size() != 8 || !first.block || claimed.contains(it->first) ||
+          !same_owners_and_container(atomic, first, has_containers) ||
+          !prove_bounded_acquire_path(profile, atomic, first)) {
+        continue;
+      }
+      // RDNA3 acquire requires the complete ordered buffer_gl1_inv + buffer_gl0_inv
+      // pair in the same block, separated only by optional wait instructions, with
+      // both members within the same bounded acquire proof window.
+      uint64_t next_offset = it->first + 8;
+      while (next_offset - atomic_end <= kMaximumAcquireBookkeepingBytes) {
+        const std::map<uint64_t, InstructionPoint>::const_iterator next_it =
+            points.find(next_offset);
+        if (next_it == points.end() || next_it->second.block != first.block ||
+            !same_owners_and_container(atomic, next_it->second, has_containers)) {
+          break;
+        }
+        const InstructionPoint &candidate = next_it->second;
+        if (candidate.instruction->mnemonic().starts_with("s_wait")) {
+          if (candidate.instruction->size() <= 0 ||
+              !is_bounded_acquire_bookkeeping(*candidate.instruction)) {
+            break;
+          }
+          next_offset += static_cast<uint64_t>(candidate.instruction->size());
+          continue;
+        }
+        if (candidate.standalone && candidate.instruction->mnemonic() == "buffer_gl0_inv" &&
+            candidate.bytes.size() == 8 && !claimed.contains(next_offset)) {
+          pair_matches.push_back({&first, &candidate});
+        }
+        break;
+      }
+    }
+    if (pair_matches.size() != 1) {
+      return {};
+    }
+    return pair_matches.front();
+  }
   std::vector<const InstructionPoint *> matches;
   for (std::map<uint64_t, InstructionPoint>::const_iterator it = points.lower_bound(atomic_end);
        it != points.end() && it->first - atomic_end <= kMaximumAcquireBookkeepingBytes; ++it) {
@@ -852,7 +1056,12 @@ FailureOr<AtomicOrderInventory> discover_atomic_weaken_order(const FaultMutation
           .bytes = {image.begin() + section.file_offset + offset,
                     image.begin() + section.file_offset + offset + size},
           .standalone = boundary != nullptr && boundary->size == static_cast<uint32_t>(size) &&
-                        !boundary->clause && !boundary->clause_member};
+                        !boundary->clause && !boundary->clause_member,
+          .is_clause = boundary != nullptr && boundary->size == static_cast<uint32_t>(size) &&
+                       boundary->clause,
+          .is_clause_member = boundary != nullptr &&
+                              boundary->size == static_cast<uint32_t>(size) &&
+                              boundary->clause_member};
       if (!points.emplace(offset, std::move(point)).second) {
         return reject_fault_mutation(error, FaultMutationErrorCode::AmbiguousSelection,
                                      "duplicate instruction offset in atomic ordering inventory",
