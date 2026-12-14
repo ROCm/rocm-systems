@@ -733,6 +733,9 @@ public:
     if (displaced) {
       auto lifecycle = lock_fd_lifecycle();
       local_event_.reset();
+      std::lock_guard lock(fd_mutex_);
+      if (kfd_fds_.empty())
+        event_probe_.reset();
     }
   }
   /// @brief Publish (or clear) the active remote driver.
@@ -1186,8 +1189,11 @@ public:
       displaced = it->second.backend;
     if (file)
       kfd_fds_.insert_or_assign(fd, *file);
-    else if (displaced)
+    else if (displaced) {
       kfd_fds_.erase(it);
+      if (kfd_fds_.empty() && !local_event_)
+        event_probe_.reset();
+    }
     return displaced;
   }
 
@@ -1605,30 +1611,89 @@ public:
     return std::nullopt;
   }
 
-  // Older kernels don't implement F_DUPFD_QUERY. The private reference
-  // keeps the eventfd-id unique even after libc closes the last public alias.
-  static int eventfd_id(int fd) {
-    DeferCancellation guard;
-    const auto path = "/proc/self/fdinfo/" + std::to_string(fd);
-    FILE *info = real().fopen(path.c_str(), "re");
-    if (!info)
-      return -1;
-    char line[128];
-    int id = -1;
-    while (std::fgets(line, sizeof(line), info)) {
-      if (std::sscanf(line, "eventfd-id: %d", &id) == 1)
-        break;
+  // On kernels without F_DUPFD_QUERY, fdinfo resolves the current file
+  // in its numbered slot on each read from offset zero. Reserve that slot
+  // and its reader before publication, so identity checks work at EMFILE.
+  // PrivateDrmFd::use serializes probes with each other and with replacement.
+  struct EventFdProbe {
+    rocjitsu::PrivateKfdFd slot;
+    rocjitsu::PrivateKfdFd info;
+
+    int read_id(int fd) const {
+      if (real().dup3(fd, slot.get(), O_CLOEXEC) < 0)
+        return -1;
+      char buffer[512];
+      const auto n = pread(info.get(), buffer, sizeof(buffer), 0);
+      if (n < 0)
+        return -1;
+      const std::string_view text(buffer, static_cast<size_t>(n));
+      constexpr std::string_view field = "\neventfd-id: ";
+      const auto pos = text.find(field);
+      if (pos == std::string_view::npos) {
+        errno = ENOTTY;
+        return -1;
+      }
+      int id = -1;
+      const auto result = std::from_chars(buffer + pos + field.size(), buffer + n, id);
+      if (result.ec != std::errc{} || id < 0) {
+        errno = EIO;
+        return -1;
+      }
+      return id;
     }
-    const int error = std::ferror(info) ? errno : ENOTTY;
-    std::fclose(info);
-    if (id < 0)
+
+    int compare(int ref, int fd) {
+      DeferCancellation guard;
+      if (slot.get() < 0 || info.get() < 0) {
+        // A fixed dup onto either private number disarms the old owner.
+        info = {};
+        if (slot.ensure([] { return real().openat(AT_FDCWD, "/dev/null", O_RDONLY | O_CLOEXEC); }) <
+            0)
+          return -1;
+        const auto path = "/proc/self/fdinfo/" + std::to_string(slot.get());
+        if (info.ensure(
+                [&] { return real().openat(AT_FDCWD, path.c_str(), O_RDONLY | O_CLOEXEC); }) < 0) {
+          const int error = errno;
+          slot = {};
+          errno = error;
+          return -1;
+        }
+      }
+      if (fd == slot.get() || fd == info.get())
+        return 0;
+      // libc can recycle an alias for a regular file. Duplicating and
+      // dropping that file could clear the process's POSIX record locks.
+      const auto link = "/proc/self/fd/" + std::to_string(fd);
+      char name[32];
+      const auto length = real().readlink_fn(link.c_str(), name, sizeof(name));
+      if (length < 0) {
+        if (errno == ENOENT)
+          errno = EBADF;
+        return -1;
+      }
+      if (std::string_view(name, static_cast<size_t>(length)) != "anon_inode:[eventfd]")
+        return 0;
+      const int expected = read_id(ref);
+      const int current = expected >= 0 ? read_id(fd) : -1;
+      const int error = errno;
+      // Don't keep an application file alive between probes.
+      if (real().dup3(info.get(), slot.get(), O_CLOEXEC) < 0) {
+        const int restore_error = errno;
+        slot = {};
+        info = {};
+        errno = restore_error;
+        return -1;
+      }
       errno = error;
-    return id;
-  }
+      if (expected < 0 || (current < 0 && error != ENOTTY))
+        return -1;
+      return current == expected ? 1 : 0;
+    }
+  };
 
   // Eventfds share an anonymous inode. Compare the open file descriptions
   // against a private reference shared by every duplicate of this file.
-  static int same_eventfd(const PrivateDrmFd &event, int fd) {
+  int same_eventfd(const PrivateDrmFd &event, int fd) {
     return event.use([&](int ref) {
 #ifdef F_DUPFD_QUERY
       constexpr int query = F_DUPFD_QUERY;
@@ -1638,13 +1703,9 @@ public:
       const int result = real().fcntl(ref, query, fd);
       if (result >= 0 || errno != EINVAL)
         return result;
-      const int expected = eventfd_id(ref);
-      if (expected < 0)
-        return -1;
-      const int current = eventfd_id(fd);
-      if (current < 0)
-        return errno == ENOTTY ? 0 : -1;
-      return current == expected ? 1 : 0;
+      if (!event_probe_)
+        event_probe_.emplace();
+      return event_probe_->compare(ref, fd);
     });
   }
 
@@ -1711,6 +1772,7 @@ public:
   };
 
   bool closing(int fd) {
+    std::lock_guard lock(closing_mutex_);
     const auto it = closing_fds_.find(fd);
     if (it == closing_fds_.end())
       return false;
@@ -1719,8 +1781,10 @@ public:
     const bool detached =
         current ? it->second->identity && it->second->identity != current : errno == EBADF;
     errno = saved;
-    if (detached)
-      retire_close(fd);
+    if (detached) {
+      closing_fds_.erase(it);
+      fd_closed_.notify_all();
+    }
     return !detached;
   }
 
@@ -1792,12 +1856,16 @@ public:
   // Allocation of a fresh fd proves that Linux has already detached the
   // previous file. Its close may still be waiting on a flush or SO_LINGER.
   // That close must neither block nor clear a later close of the same number.
-  void retire_close(int fd, const PendingClose *expected = nullptr) {
+  bool retire_close(int fd, uint64_t before = UINT64_MAX) {
+    std::lock_guard lock(closing_mutex_);
     auto it = closing_fds_.find(fd);
-    if (it != closing_fds_.end() && (!expected || it->second == expected)) {
-      closing_fds_.erase(it);
-      fd_closed_.notify_all();
-    }
+    if (it == closing_fds_.end())
+      return true;
+    if (it->second->serial > before)
+      return false;
+    closing_fds_.erase(it);
+    fd_closed_.notify_all();
+    return true;
   }
 
   /// Serialize only competing closes and fixed replacements during the wait.
@@ -1809,7 +1877,10 @@ public:
     const int saved = errno;
     PendingClose pending{*this, fd, file_identity(fd), ++fd_serial_, stale};
     errno = saved;
-    closing_fds_[fd] = &pending;
+    {
+      std::lock_guard closing_lock(closing_mutex_);
+      closing_fds_[fd] = &pending;
+    }
     lock.unlock();
     driver.reset(); // Unrelated VM teardown may be waiting for this snapshot.
 #ifdef RJ_INTERPOSER_TEST_HOOKS
@@ -1819,10 +1890,7 @@ public:
       const int error = errno;
       auto &p = *static_cast<PendingClose *>(arg);
       DeferCancellation release;
-      {
-        auto lifecycle = p.ctx.lock_fd_lifecycle();
-        p.ctx.retire_close(p.fd, &p);
-      }
+      p.ctx.retire_close(p.fd, p.serial);
       if (p.stale)
         p.ctx.release_backend(*p.stale, &release);
       errno = error;
@@ -1915,13 +1983,8 @@ public:
   FILE *open_stream(const char *path, const char *mode) {
     const uint64_t before = fd_serial_.load();
     FILE *stream = real().fopen(path, mode);
-    if (stream) {
-      auto lock = lock_fd_lifecycle();
-      const int fd = fileno(stream);
-      auto it = closing_fds_.find(fd);
-      if (it != closing_fds_.end() && it->second->serial <= before)
-        retire_close(fd);
-    }
+    if (stream)
+      retire_close(fileno(stream), before);
     return stream;
   }
 
@@ -1941,12 +2004,8 @@ public:
 #endif
     auto lifecycle = lock_fd_lifecycle();
     wait_for_route(lifecycle, fd);
-    if (auto it = closing_fds_.find(fd); it != closing_fds_.end()) {
-      if (it->second->serial > before)
-        return fd;
-      // Linux detached the old file even if its flush is still running.
-      retire_close(fd);
-    }
+    if (!retire_close(fd, before))
+      return fd;
     // fclose can bypass interposed close and leave a counted backend
     // reference. Release only the stale route for this particular slot.
     uint64_t serial = 0;
@@ -4593,6 +4652,9 @@ private:
   std::atomic<uint32_t> imported_syncobj_generation_{0};
   /// See lock_fd_lifecycle() for the required lock order.
   std::mutex fd_lifecycle_mutex_;
+  // Leaf lock. RemoteDriver can call fopen while holding its RPC lock,
+  // so stream allocation must never take fd_lifecycle_mutex_ or fd_mutex_.
+  std::mutex closing_mutex_;
   std::unordered_map<int, const PendingClose *> closing_fds_;
   std::condition_variable fd_closed_;
   std::mutex remote_mutex_;
@@ -4609,6 +4671,8 @@ private:
   // Keep the simulator's shared identity through its last application close
   // so a reopen needs only one vacant slot. Protected by fd_lifecycle_mutex_.
   std::shared_ptr<PrivateDrmFd> local_event_;
+  // Teardown holds both the lifecycle and fd table locks to exclude all probes.
+  std::optional<EventFdProbe> event_probe_;
   // ROCR can enter close from a DSO finalizer after static destructors.
   // Keep the registry alive for exactly as long as the interposer tables.
   std::unordered_map<int, PrivateDrmFd *> private_drm_fds_;

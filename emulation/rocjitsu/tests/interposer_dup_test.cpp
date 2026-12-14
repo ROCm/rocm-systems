@@ -1739,18 +1739,12 @@ TEST(InterposerDupTest, KfdDuplicatesDoNotNeedNewIdentityRegistrations) {
     EXPECT_EQ(close(alias), 0);
   });
   worker.join();
-  // Exercise the fdinfo fallback on hosts with F_DUPFD_QUERY.
-  std::jthread legacy([&] {
-    rocjitsu::test::set_syscall_error(SYS_fcntl, EINVAL);
-    EXPECT_TRUE(kfd_version_ok(target));
-  });
-  legacy.join();
   EXPECT_TRUE(kfd_version_ok(target));
   EXPECT_EQ(close(target), 0);
   EXPECT_EQ(close(kfd), 0);
 }
 
-TEST(InterposerDupTest, OneVacantSlotPreservesKfdIdentity) {
+static void check_one_vacant_slot() {
   const int first = open_kfd();
   ASSERT_GE(first, 0);
   ASSERT_EQ(close(first), 0);
@@ -1774,6 +1768,9 @@ TEST(InterposerDupTest, OneVacantSlotPreservesKfdIdentity) {
   ASSERT_EQ(close(slot), 0);
   ASSERT_EQ(open_kfd(), slot);
   EXPECT_TRUE(kfd_version_ok(slot));
+  ASSERT_FALSE(fillers.empty());
+  ASSERT_EQ(dup2(slot, fillers.back()), fillers.back());
+  EXPECT_TRUE(kfd_version_ok(fillers.back()));
   FILE *stream = fdopen(slot, "r");
   ASSERT_NE(stream, nullptr);
   ASSERT_EQ(fclose(stream), 0);
@@ -1782,6 +1779,16 @@ TEST(InterposerDupTest, OneVacantSlotPreservesKfdIdentity) {
   EXPECT_EQ(close(slot), 0);
   for (int fd : fillers)
     EXPECT_EQ(close(fd), 0);
+}
+
+TEST(InterposerDupTest, OneVacantSlotPreservesKfdIdentity) {
+  ASSERT_NO_FATAL_FAILURE(check_one_vacant_slot());
+  // Keep all other fcntl commands available. Older kernels reject only
+  // the open-file-description query, even when the fd table is full.
+  std::jthread legacy([] {
+    rocjitsu::test::set_syscall_error(SYS_fcntl, EINVAL, 1027 /* F_DUPFD_QUERY */);
+    check_one_vacant_slot();
+  });
 }
 
 // With exceptions disabled a cancelled libc close cannot unwind an
@@ -2075,8 +2082,9 @@ TEST(InterposerDupTest, CancelledDaemonWaitDisconnectsAndAllowsReopen) {
       EXPECT_EQ(close(stale.load()), 0);
       EXPECT_EQ(fcntl(stale.load(), F_GETFD), -1);
       EXPECT_EQ(errno, EBADF);
-      // A native allocation won't disarm the old cleanup. Close must do it.
-      EXPECT_EQ(eventfd(0, 0), stale.load());
+      // Bypass publication and skip any lower slots freed by teardown.
+      // Only close can have disarmed the old cancellation cleanup.
+      EXPECT_EQ(syscall(SYS_fcntl, listener, F_DUPFD, stale.load()), stale.load());
     }
     if (replaced) {
       EXPECT_GE(stale.load(), 0);
