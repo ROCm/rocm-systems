@@ -4929,34 +4929,39 @@ TEST_F(P2pFreeMicrotest, SendFree_CuMemResources_ReleasesEachRetainedHandle)
     // ncclCuMemFreeAddr (same-proc) and ncclCudaFree (cross-proc) arm is hit.
     ncclConnector send{};
     auto* res = MakeResources();
-    res->sendMemIpc      = reinterpret_cast<void*>(0x1000);
-    res->recvMemIpc      = reinterpret_cast<void*>(0x2000);
-    res->sendMemSameProc = 1;  // same-proc => ncclCuMemFreeAddr
-    res->recvMemSameProc = 0;  // cross-proc => ncclCudaFree
+    res->sendMemIpc        = reinterpret_cast<void*>(0x1000);
+    res->recvMemIpc        = reinterpret_cast<void*>(0x2000);
+    res->simpleMemIpc      = reinterpret_cast<void*>(0x3000);
+    res->sendMemSameProc   = 1;  // same-proc => ncclCuMemFreeAddr
+    res->recvMemSameProc   = 0;  // cross-proc => ncclCudaFree
+    res->simpleMemSameProc = 1;  // same-proc => ncclCuMemFreeAddr
     send.transportResources = res;
     g_freeCalls.clear();
     EXPECT_EQ(p2pTransport.send.free(nullptr, &send), ncclSuccess);
     // Each retained handle is released on its selected arm, in order: the
     // send handle same-proc (ncclCuMemFreeAddr), the recv handle cross-proc
-    // (ncclCudaFree). Deleting either release call under test drops the
-    // matching entry and fails this.
+    // (ncclCudaFree), and the split Simple FIFO same-proc (ncclCuMemFreeAddr).
     EXPECT_EQ(g_freeCalls, (std::vector<FreeCall>{
         {FreeKind::CuMemFreeAddr, reinterpret_cast<void*>(0x1000)},
-        {FreeKind::CudaFree,      reinterpret_cast<void*>(0x2000)}}));
+        {FreeKind::CudaFree,      reinterpret_cast<void*>(0x2000)},
+        {FreeKind::CuMemFreeAddr, reinterpret_cast<void*>(0x3000)}}));
 
     ncclConnector send2{};
     auto* res2 = MakeResources();
-    res2->sendMemIpc      = reinterpret_cast<void*>(0x1000);
-    res2->recvMemIpc      = reinterpret_cast<void*>(0x2000);
-    res2->sendMemSameProc = 0;  // cross-proc => ncclCudaFree
-    res2->recvMemSameProc = 1;  // same-proc => ncclCuMemFreeAddr
+    res2->sendMemIpc        = reinterpret_cast<void*>(0x1000);
+    res2->recvMemIpc        = reinterpret_cast<void*>(0x2000);
+    res2->simpleMemIpc      = reinterpret_cast<void*>(0x3000);
+    res2->sendMemSameProc   = 0;  // cross-proc => ncclCudaFree
+    res2->recvMemSameProc   = 1;  // same-proc => ncclCuMemFreeAddr
+    res2->simpleMemSameProc = 0;  // cross-proc => ncclCudaFree
     send2.transportResources = res2;
     g_freeCalls.clear();
     EXPECT_EQ(p2pTransport.send.free(nullptr, &send2), ncclSuccess);
     // Complementary flags swap the arms.
     EXPECT_EQ(g_freeCalls, (std::vector<FreeCall>{
         {FreeKind::CudaFree,      reinterpret_cast<void*>(0x1000)},
-        {FreeKind::CuMemFreeAddr, reinterpret_cast<void*>(0x2000)}}));
+        {FreeKind::CuMemFreeAddr, reinterpret_cast<void*>(0x2000)},
+        {FreeKind::CudaFree,      reinterpret_cast<void*>(0x3000)}}));
 }
 
 #endif  // ROCM_VERSION >= 70000
