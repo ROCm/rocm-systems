@@ -20,8 +20,9 @@ name: RCCL coco PR (fork)
 # link to this run, and re-runs the failed jobs of the fork's own
 # rccl-coco-pr.yml run (start, wake). Its "RCCL PR gate" job then waits for that
 # check, so the pull request shows a running gate. When the cluster jobs end,
-# the check gets the result (report) and the gate ends with it. No secret goes
-# to the cluster jobs.
+# the bot posts the coco report of each cluster (comment). Then the check gets
+# the result, and a new comment of the bot gives it (report). The gate ends
+# with the check. No secret goes to the cluster jobs.
 run-name: >-
   ${{ github.event_name == 'issue_comment'
   && (startsWith(github.event.comment.body, '/run-coco ')
@@ -284,6 +285,7 @@ jobs:
 
   # Finishes the check that `start` posted, on the authorized sha, not on a
   # later one. It runs after `comment`, so the result is the newest comment.
+  # It reads the jobs of this run to say which one failed.
   report:
     name: Post the approval check
     needs: [authorize, start, setup, run, comment]
@@ -292,6 +294,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      actions: read
       checks: write
       pull-requests: write
     steps:
@@ -310,6 +313,8 @@ jobs:
           APPROVER: ${{ needs.authorize.outputs.approver }}
           CHECK_ID: ${{ needs.start.outputs.check_id }}
           RUN_ID: ${{ github.run_id }}
+          START_RESULT: ${{ needs.start.result }}
+          COMMENT_RESULT: ${{ needs.comment.result }}
           SETUP_RESULT: ${{ needs.setup.result }}
           RUN_RESULT: ${{ needs.run.result }}
         run: python3 .github/scripts/rccl_coco_fork_gate.py report
