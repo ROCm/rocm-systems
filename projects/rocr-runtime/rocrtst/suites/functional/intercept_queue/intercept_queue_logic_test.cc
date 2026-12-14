@@ -93,6 +93,44 @@ TEST(PlanSubmit, MarkerPacketsExcludedFromSubmitCount) {
   EXPECT_EQ(p.submitted_count, 7u);  // 10 - 3 markers
 }
 
+// EffectiveRead: the read index used for slot accounting once a retry barrier has retired.
+
+TEST(EffectiveRead, RetiredInsideWindowReplacesStaleRead) {
+  EXPECT_EQ(EffectiveRead(/*read=*/10, /*write=*/20, /*retired=*/15), 15u);
+  EXPECT_EQ(EffectiveRead(/*read=*/10, /*write=*/20, /*retired=*/20), 20u);  // up to write
+}
+
+TEST(EffectiveRead, RetiredAtOrBelowReadIsIgnored) {
+  EXPECT_EQ(EffectiveRead(/*read=*/10, /*write=*/20, /*retired=*/10), 10u);
+  EXPECT_EQ(EffectiveRead(/*read=*/10, /*write=*/20, /*retired=*/3), 10u);
+  EXPECT_EQ(EffectiveRead(/*read=*/10, /*write=*/20, /*retired=*/0), 10u);  // none recorded
+}
+
+TEST(EffectiveRead, RetiredAboveWriteIsIgnored) {
+  EXPECT_EQ(EffectiveRead(/*read=*/10, /*write=*/20, /*retired=*/21), 10u);
+}
+
+TEST(PlanSubmit, StaleReadAfterRetiredBarrierDoesNotStall) {
+  // Regression for the stall after a retry barrier completes: the ring is empty (the barrier
+  // was the last packet, at index B), but the hardware read index still lags a full ring
+  // behind. Slot accounting on the stale read sees a full ring and submits nothing, with no
+  // barrier to wake it, so the overflow packets are never drained.
+  const uint64_t b = 2000;
+  const uint64_t write = b + 1;
+  const uint64_t stale_read = write - kQSize;
+  const uint64_t retired = b + 1;
+
+  auto stale = PlanSubmit(write, stale_read, kQSize, /*count=*/4, /*marker=*/0,
+                          /*pending=*/false, /*overflow=*/true);
+  EXPECT_EQ(stale.submitted_count, 0u);
+  EXPECT_FALSE(stale.insert_retry_barrier);
+
+  auto fixed = PlanSubmit(write, EffectiveRead(stale_read, write, retired), kQSize, /*count=*/4,
+                          /*marker=*/0, /*pending=*/false, /*overflow=*/true);
+  EXPECT_EQ(fixed.submitted_count, 4u);
+  EXPECT_FALSE(fixed.insert_retry_barrier);
+}
+
 // Exhaustive guard: across a wide range of (possibly inconsistent) snapshots, the two
 // safety invariants must always hold so the ring copy can never go OOB or overcommit.
 TEST(PlanSubmit, InvariantsHoldOverManySnapshots) {
