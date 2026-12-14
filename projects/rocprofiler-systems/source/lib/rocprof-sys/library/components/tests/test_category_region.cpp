@@ -788,7 +788,7 @@ TEST_F(category_region_policy_test, cache_stop_pops_only_the_innermost_frame)
     EXPECT_EQ(itr->second.back().start_ts, 100u);
 }
 
-TEST_F(category_region_policy_test, cache_stop_emits_zero_thread_id_when_unresolved)
+TEST_F(category_region_policy_test, cache_stop_skips_region_when_thread_id_is_zero)
 {
     using ::testing::_;
     using ::testing::Return;
@@ -798,14 +798,12 @@ TEST_F(category_region_policy_test, cache_stop_emits_zero_thread_id_when_unresol
     EXPECT_CALL(*test_globals::g_clock_gmock, now())
         .WillOnce(Return(10u))
         .WillOnce(Return(20u));
-    // no thread info available -> resolve returns 0, which flows through to the sink
+    // an unresolved thread id (0) would create a conflicting Perfetto track
     EXPECT_CALL(*test_globals::g_thread_meta_gmock, resolve_current_thread())
         .Times(1)
         .WillOnce(Return(0u));
-    EXPECT_CALL(
-        *test_globals::g_region_sink_gmock,
-        store_region(0u, std::string{ "region" }, 10u, 20u, std::string{ "cat" }, _))
-        .Times(1);
+    EXPECT_CALL(*test_globals::g_region_sink_gmock, store_region(_, _, _, _, _, _))
+        .Times(0);
 
     region.cache_start("region", "cat");
     region.cache_stop("region", "cat");

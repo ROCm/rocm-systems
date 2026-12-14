@@ -116,7 +116,16 @@ struct thread_metadata_source
     // Reads the current thread's system_value and registers its metadata
     std::uint64_t resolve_current_thread() const
     {
-        return resolve_thread(std::this_thread::get_id());
+        if(auto thread_id = resolve_thread(std::this_thread::get_id()); thread_id != 0)
+        {
+            return thread_id;
+        }
+
+        // Threads past the thread limit have no thread_info. Tid 0 would make Perfetto
+        // report a track conflicting with the process track, so use the OS thread id
+        const auto thread_id = current_system_tid();
+        register_thread(thread_id);
+        return thread_id;
     }
 
     // Like resolve_current_thread(), but for a given thread id rather than the caller's.
@@ -577,6 +586,10 @@ private:
                       std::uint64_t start_ts, std::uint64_t end_ts,
                       const std::string& category, const std::string& args_str = {})
     {
+        if(thread_id == 0)
+        {
+            return;
+        }
         sink_.store_region(thread_id, name.c_str(), start_ts, end_ts, category.c_str(),
                            args_str.c_str());
     }
@@ -603,6 +616,11 @@ private:
         const std::map<entry_key, std::vector<pending_cache_entry>>& entries,
         timestamp_t                                                  end_ts)
     {
+        if(thread_id == 0)
+        {
+            return;
+        }
+
         static constexpr std::string_view incomplete_suffix{ "incomplete" };
         const auto&                       exe_name = rocprofsys::config::get_exe_name();
 
