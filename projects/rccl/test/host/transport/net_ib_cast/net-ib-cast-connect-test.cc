@@ -1245,6 +1245,19 @@ TEST_F(NetIbCastConnectQpMicrotest, Create_IonicSetsFeatureBitsAndCtsSlot) {
   EXPECT_EQ(verbs_.creates.back().attr.cap.max_inline_data, sizeof(ncclIbSendFifoCtsInline));
 }
 
+// NIC Fusion clears CTS Inline Data but keeps IB Use Inline, which then posts the full CTS entry.
+TEST_F(NetIbCastConnectQpMicrotest, Create_IonicIbInlineWithoutCtsInlineData_FitsTheFullCtsEntry) {
+  ncclIbQpCreateAttr a = Attr(/*ionic=*/true);
+  ncclIbQp qp = {};
+  IbCastUseInline = true;
+  IbCastAinicCtsInlineData = false;
+  ASSERT_EQ(IbCastQpCreate(&qp, &a), ncclSuccess);
+  EXPECT_EQ(verbs_.creates.back().attr.cap.max_inline_data, sizeof(ncclIbSendFifo));
+  IbCastAinicCtsInlineData = true;
+  ASSERT_EQ(IbCastQpCreate(&qp, &a), ncclSuccess);
+  EXPECT_EQ(verbs_.creates.back().attr.cap.max_inline_data, sizeof(ncclIbSendFifoCtsInline));
+}
+
 TEST_F(NetIbCastConnectQpMicrotest, Create_IonicScalesQueueDepthsOnlyForSharedQps) {
   const int mult = rcclParamIbCastQpDepthMultiplier();
   ASSERT_GT(mult, 1);
