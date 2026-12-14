@@ -116,3 +116,54 @@ class TestPthreads(RocprofsysTest):
             mode,
             binary_rewrite_pass_regex=self.OVERHEAD_LOCKS_TIMEMORY_PASS_REGEX,
         )
+
+
+# =============================================================================
+# thread monitor tests
+# =============================================================================
+
+# Each worker must outlive several monitor scans (100 ms period) to be observed.
+THREAD_MONITOR_FIB = "42"
+THREAD_MONITOR_WORKERS = 4
+
+
+@pytest.fixture
+def thread_monitor_env() -> dict[str, str]:
+    """Environment variables for thread monitor tests."""
+    return {
+        "ROCPROFSYS_USE_SAMPLING": "ON",
+        "ROCPROFSYS_USE_PROCESS_SAMPLING": "OFF",
+        "ROCPROFSYS_LOG_LEVEL": "debug",
+    }
+
+
+THREAD_MONITOR_PASS_REGEX = [
+    r"Thread \d+ 'parallel-overhe' application started",
+    r"Thread \d+ 'omni\.thread_mon' internal started",
+    *(
+        rf"Thread \d+ 'Thread {worker}' application {event}"
+        for worker in range(1, THREAD_MONITOR_WORKERS + 1)
+        for event in ("started", "exited")
+    ),
+]
+THREAD_MONITOR_FAIL_REGEX = [
+    r"Thread \d+ 'omni\.\w+' application",
+    r"Thread \d+ 'Thread \d+' internal",
+]
+
+
+class TestThreadMonitor(RocprofsysTest):
+    @pytest.mark.parametrize("mode", ["sampling", "sys_run"])
+    def test_thread_origin(self, mode, thread_monitor_env):
+        result = self.run_test(
+            mode,
+            "parallel-overhead-locks",
+            env=thread_monitor_env,
+            run_args=[THREAD_MONITOR_FIB, str(THREAD_MONITOR_WORKERS), "1"],
+        )
+        self.assert_regex(
+            result,
+            mode,
+            pass_regex=THREAD_MONITOR_PASS_REGEX,
+            fail_regex=THREAD_MONITOR_FAIL_REGEX,
+        )

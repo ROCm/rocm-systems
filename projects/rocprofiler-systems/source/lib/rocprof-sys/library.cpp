@@ -885,7 +885,7 @@ rocprofsys_init_tooling_hidden(void)
             trace_cache::get_buffer_storage().start(getpid());
         }
 
-        if(logger_t::instance().should_log(spdlog::level::warn))
+        if(logger_t::instance().should_log(spdlog::level::debug))
         {
             const auto internal_state = state::thread::scoped(state::thread::Internal);
             ROCPROFSYS_SCOPED_SAMPLING_ON_CHILD_THREADS(false);

@@ -153,8 +153,8 @@ private:
 
     void report(pid_type tid, bool started, thread_origin origin, const std::string& name)
     {
-        LOG_WARNING("Thread {} '{}' {} {}", tid, name, to_string(origin),
-                    started ? "started" : "exited");
+        LOG_DEBUG("Thread {} '{}' {} {}", tid, name, to_string(origin),
+                  started ? "started" : "exited");
         m_events.push_back(
             { .tid = tid, .origin = origin, .started = started, .name = name });
     }

@@ -49,6 +49,7 @@ rescan_scope::owns_lock() const noexcept
 void
 internal_thread_list::add(pid_type tid)
 {
+    const auto            internal = state::thread::scoped(state::thread::Internal);
     const std::lock_guard lock{ m_mutex };
     m_tids.insert(tid);
 }
@@ -56,6 +57,7 @@ internal_thread_list::add(pid_type tid)
 void
 internal_thread_list::remove(pid_type tid)
 {
+    const auto            internal = state::thread::scoped(state::thread::Internal);
     const std::lock_guard lock{ m_mutex };
     m_tids.erase(tid);
 }
@@ -63,6 +65,7 @@ internal_thread_list::remove(pid_type tid)
 bool
 internal_thread_list::contains(pid_type tid) const
 {
+    const auto            internal = state::thread::scoped(state::thread::Internal);
     const std::lock_guard lock{ m_mutex };
     return m_tids.contains(tid);
 }
@@ -70,6 +73,7 @@ internal_thread_list::contains(pid_type tid) const
 void
 internal_thread_list::prune_exited(std::span<const pid_type> live_tids)
 {
+    const auto            internal = state::thread::scoped(state::thread::Internal);
     const std::lock_guard lock{ m_mutex };
     std::erase_if(m_tids, [live_tids](pid_type tid) {
         return std::ranges::find(live_tids, tid) == live_tids.end();
