@@ -16,20 +16,20 @@ violations. A review flags what the change introduces or moves.
 
 | Topic | Rules |
 |---|---|
-| Language version, interfaces, functions, classes, RAII, errors, `const`, `constexpr`, `noexcept`, attributes | [`core.md`](.ai/rules/cpp/core.md) |
-| Allocation, copies, moves, cache behaviour, the hot path | [`performance.md`](.ai/rules/cpp/performance.md) |
-| Dependency injection, mockable seams, gtest and gmock conventions | [`testability.md`](.ai/rules/cpp/testability.md) |
-| Threading, exceptions at a host boundary, process-lifetime state | [`callback-boundaries.md`](.ai/rules/cpp/callback-boundaries.md) |
-| Type names | [`naming.md`](.ai/rules/cpp/naming.md) |
-| Doxygen blocks and when an inline comment earns its place | [`comments-and-docs.md`](.ai/rules/cpp/comments-and-docs.md) |
-| Algorithms instead of raw loops, picking a container | [`stl-algorithms.md`](.ai/rules/cpp/stl-algorithms.md) |
-| Choosing a pattern, and the two this project requires | [`design-patterns.md`](.ai/rules/cpp/design-patterns.md) |
-| Target-based CMake | [`cmake.md`](.ai/rules/cpp/cmake.md) |
+| Language version, interfaces, functions, classes, RAII, errors, `const`, `constexpr`, `noexcept`, attributes | [`core.md`](cpp/core.md) |
+| Allocation, copies, moves, cache behaviour, the hot path | [`performance.md`](cpp/performance.md) |
+| Dependency injection, mockable seams, gtest and gmock conventions | [`testability.md`](cpp/testability.md) |
+| Threading, exceptions at a host boundary, process-lifetime state | [`callback-boundaries.md`](cpp/callback-boundaries.md) |
+| Type names | [`naming.md`](cpp/naming.md) |
+| Doxygen blocks and when an inline comment earns its place | [`comments-and-docs.md`](cpp/comments-and-docs.md) |
+| Algorithms instead of raw loops, picking a container | [`stl-algorithms.md`](cpp/stl-algorithms.md) |
+| Choosing a pattern, and the two this project requires | [`design-patterns.md`](cpp/design-patterns.md) |
+| Target-based CMake | [`cmake.md`](cpp/cmake.md) |
 
 ## The short version
 
 - C++17 for our code. `test-torch-trace-collector` compiles as C++20 only so it can include libtorch headers.
-- RAII for every resource. No raw `new` or `delete`, except the never-destroyed process-lifetime object in [`callback-boundaries.md`](.ai/rules/cpp/callback-boundaries.md).
+- RAII for every resource. No raw `new` or `delete`, except the never-destroyed process-lifetime object in [`callback-boundaries.md`](cpp/callback-boundaries.md).
 - Types are PascalCase or `*_t` snake case.
 - Everything must be unit testable without a GPU. Dependencies come in through a
   virtual interface.

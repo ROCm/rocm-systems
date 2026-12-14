@@ -1,5 +1,9 @@
 # LLD: C++ coding guidelines
 
+> **Historical note:** This document records the original design. The rules now
+> live in [`development_guidelines/cpp-coding-style.md`](../development_guidelines/cpp-coding-style.md),
+> and the paths below (`.ai/rules/cpp/`, root `CPP_CODING_STYLE.md`) no longer exist.
+
 ## Motivation
 
 - We have no C++ coding standard in this repo.
