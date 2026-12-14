@@ -8,6 +8,7 @@
 #include "rj_arith/detail/rj_arith_conversion.h"
 
 #include <gtest/gtest.h>
+#include <span>
 #include <stdint.h>
 #include <type_traits>
 
@@ -47,9 +48,8 @@ void check_fp8_narrow(Call call) {
     modifiers |=
         RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_NEG_B;
   }
-  // gfx1250 FP16 E5M3 refuses the input flush in strict modes; Gfx1250F16E5m3 covers CLAMP.
-  constexpr uint64_t clamp_tested_separately =
-      Arch == 1250 && Half && !Bf8 ? RJ_ARITH_ALU_CLAMP : 0;
+  // gfx1250 strict modes refuse CLAMP; ClampRefusedInStrictModes covers it.
+  constexpr uint64_t clamp_tested_separately = Arch == 1250 ? RJ_ARITH_ALU_CLAMP : 0;
   modifiers &= ~clamp_tested_separately;
   if constexpr (Half) {
     modifiers |= RJ_ARITH_ALU_HIGH_A;
@@ -465,57 +465,84 @@ TEST(ConversionCvtFp8NarrowGfx1250, HardwareWitnesses) {
             0x01000000U, 0, 0x00000007U);
 }
 
-// FP8 CLAMP narrows FP16 to unsigned E5M3. No MI455X capture sets CLAMP (all witnesses above have
-// it clear), so strict modes refuse it with the FP16 input flush; looser modes ignore the flush.
-TEST(ConversionCvtFp8F16Gfx1250, ClampE5m3InputFlush) {
+// No MI455X capture sets CLAMP on FP8/BF8 narrowing (all witnesses above have it clear), so both
+// strict modes refuse it before writing D, on PK and SR, FP16 and FP32 sources, and both entry
+// sets. Looser modes keep the inherited model: FP8 narrows to unsigned E5M3, ignoring ABS/NEG and,
+// for FP16 sources, FP16_OVFL and the input flush; BF8 ignores CLAMP.
+TEST(ConversionCvtFp8NarrowGfx1250, ClampRefusedInStrictModes) {
   uint32_t a[64], b[64], d[64];
   const uint32_t *source_a = a, *source_b = b;
   uint32_t *dest = d;
-  auto run = [&](auto entry, auto exec_mask, uint64_t flags) {
+  auto run = [&](auto entry, auto exec_mask, uint64_t flags, uint64_t mode) {
     if constexpr (std::is_invocable_v<decltype(entry), uint64_t, decltype(exec_mask), uint64_t,
                                       uint32_t *const *, const uint32_t *const *,
                                       const uint32_t *const *>) {
-      return entry(flags, exec_mask, RJ_ARITH_ALU_CLAMP, &dest, &source_a, &source_b);
+      return entry(flags, exec_mask, mode, &dest, &source_a, &source_b);
     } else {
-      return entry(flags, exec_mask, RJ_ARITH_ALU_CLAMP, &dest, &source_a);
+      return entry(flags, exec_mask, mode, &dest, &source_a);
     }
   };
-  auto check = [&](auto w32, auto w64, bool sr) {
+  // op follows fp8_narrow_result: bit 0 selects BF8, bit 1 SR.
+  auto check = [&](auto w32, auto w64, int op, bool half) {
+    const bool sr = op >= 2, bf8 = op & 1;
+    const uint64_t modifiers =
+        RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A | (sr ? RJ_ARITH_CVT_BYTE_2 : RJ_ARITH_ALU_HIGH_D);
+    const uint64_t guests[] = {0, RJ_ARITH_FP16_OVFL, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS,
+                               RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP16_OVFL};
     for (uint64_t cpu : supported_cpu_levels()) {
       for (uint64_t semantics : semantics_modes()) {
-        for (uint64_t guest : {uint64_t(0), uint64_t(RJ_ARITH_FP_FLUSH_INPUT_DENORMALS),
-                               uint64_t(RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP16_OVFL)}) {
+        // FP32 sources accept no input-flush flag.
+        for (uint64_t guest : std::span<const uint64_t>(guests, half ? 4 : 2)) {
           const uint64_t flags = cpu | semantics | guest;
-          const bool refused = (guest & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) &&
-                               semantics >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
-          SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << guest);
-          // FP16 0x03ff is a subnormal; flushing first would give zero.
-          for (int batch = 0; batch < 64; ++batch) {
+          const bool refused = semantics >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+          SCOPED_TRACE(::testing::Message()
+                       << op << '/' << half << '/' << cpu << '/' << semantics << '/' << guest);
+          for (int batch = 0; batch < 16; ++batch) {
             for (int lane = 0; lane < 64; ++lane) {
-              uint32_t low = (batch * 64 + lane) * 61 % 65536, high = low ^ 0x83ffU;
-              a[lane] = batch == 0 && lane == 0 ? 0x000003ffU : low | (high << 16);
-              b[lane] = 0x9e3779b9U * uint32_t(batch * 64 + lane + 1);
-              d[lane] = 0xa5a5a5a5U ^ uint32_t(lane);
+              uint32_t i = uint32_t(batch * 64 + lane);
+              uint32_t low = i * 61 % 65536, high = low ^ 0x83ffU;
+              a[lane] = half ? low | (high << 16) : (0x9e3779b9U * (i + 1)) ^ (i << 23);
+              // FP16 0x03ff is a subnormal; FP8 E5M3 keeps it (0x08) even under the input flush.
+              a[lane] = half && i == 0 ? 0x000003ffU : a[lane];
+              b[lane] = 0x85ebca6bU * (i + 7);
+              d[lane] = 0xa5a5a5a5U ^ i;
             }
             for (int lanes : {32, 64}) {
-              uint32_t old[64];
+              uint32_t old[64], want[64];
               for (int lane = 0; lane < 64; ++lane) {
-                old[lane] = d[lane];
+                old[lane] = want[lane] = d[lane];
               }
-              ASSERT_EQ(lanes == 32 ? run(w32, ~0U, flags) : run(w64, ~uint64_t(0), flags),
+              if (!refused && bf8) {
+                // BF8 ignores CLAMP: the CLAMP-clear call gives the expected bytes.
+                ASSERT_EQ(lanes == 32 ? run(w32, ~0U, flags, modifiers)
+                                      : run(w64, ~uint64_t(0), flags, modifiers),
+                          RJ_ARITH_SUCCESS);
+                for (int lane = 0; lane < 64; ++lane) {
+                  want[lane] = d[lane];
+                  d[lane] = old[lane];
+                }
+              } else if (!refused) {
+                for (int lane = 0; lane < lanes; ++lane) {
+                  uint32_t x = a[lane], y = sr ? b[lane] : 0;
+                  if (half) {
+                    y = sr ? y : std::bit_cast<uint32_t>(f16_value(uint16_t(x >> 16)));
+                    x = std::bit_cast<uint32_t>(f16_value(uint16_t(x)));
+                  } else if (!sr) {
+                    y = b[lane];
+                  }
+                  want[lane] =
+                      fp8_narrow_result(op, x, y, old[lane], modifiers | RJ_ARITH_ALU_CLAMP,
+                                        !half && (guest & RJ_ARITH_FP16_OVFL), 1250, half);
+                }
+              }
+              ASSERT_EQ(lanes == 32 ? run(w32, ~0U, flags, modifiers | RJ_ARITH_ALU_CLAMP)
+                                    : run(w64, ~uint64_t(0), flags, modifiers | RJ_ARITH_ALU_CLAMP),
                         refused ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);
               for (int lane = 0; lane < 64; ++lane) {
-                uint32_t want = old[lane];
-                if (!refused && lane < lanes) {
-                  uint32_t low = std::bit_cast<uint32_t>(f16_value(uint16_t(a[lane])));
-                  uint32_t high = std::bit_cast<uint32_t>(f16_value(uint16_t(a[lane] >> 16)));
-                  want = fp8_narrow_result(sr ? 2 : 0, low, sr ? b[lane] : high, old[lane],
-                                           RJ_ARITH_ALU_CLAMP, false, 1250, true);
-                }
-                EXPECT_EQ(d[lane], want) << "wave" << lanes << " lane " << lane;
+                EXPECT_EQ(d[lane], want[lane]) << "wave" << lanes << " lane " << lane;
               }
-              if (!refused && batch == 0 && !sr) {
-                EXPECT_EQ(d[0] & 0xffffU, 0x0008U);
+              if (!refused && half && !bf8 && batch == 0 && !sr) {
+                EXPECT_EQ((d[0] >> 16) & 0xffU, 0x08U);
               }
             }
           }
@@ -523,10 +550,18 @@ TEST(ConversionCvtFp8F16Gfx1250, ClampE5m3InputFlush) {
       }
     }
   };
-  check(rj_arith_v_cvt_pk_fp8_f16_w32_gfx1250, rj_arith_v_cvt_pk_fp8_f16_w64_gfx1250, false);
-  check(rj_arith_v_cvt_sr_fp8_f16_w32_gfx1250, rj_arith_v_cvt_sr_fp8_f16_w64_gfx1250, true);
-  check(rj_arith_v_cvt_pk_fp8_f16_w32, rj_arith_v_cvt_pk_fp8_f16_w64, false);
-  check(rj_arith_v_cvt_sr_fp8_f16_w32, rj_arith_v_cvt_sr_fp8_f16_w64, true);
+  check(rj_arith_v_cvt_pk_fp8_f32_w32_gfx1250, rj_arith_v_cvt_pk_fp8_f32_w64_gfx1250, 0, false);
+  check(rj_arith_v_cvt_pk_bf8_f32_w32_gfx1250, rj_arith_v_cvt_pk_bf8_f32_w64_gfx1250, 1, false);
+  check(rj_arith_v_cvt_sr_fp8_f32_w32_gfx1250, rj_arith_v_cvt_sr_fp8_f32_w64_gfx1250, 2, false);
+  check(rj_arith_v_cvt_sr_bf8_f32_w32_gfx1250, rj_arith_v_cvt_sr_bf8_f32_w64_gfx1250, 3, false);
+  check(rj_arith_v_cvt_pk_fp8_f16_w32_gfx1250, rj_arith_v_cvt_pk_fp8_f16_w64_gfx1250, 0, true);
+  check(rj_arith_v_cvt_pk_bf8_f16_w32_gfx1250, rj_arith_v_cvt_pk_bf8_f16_w64_gfx1250, 1, true);
+  check(rj_arith_v_cvt_sr_fp8_f16_w32_gfx1250, rj_arith_v_cvt_sr_fp8_f16_w64_gfx1250, 2, true);
+  check(rj_arith_v_cvt_sr_bf8_f16_w32_gfx1250, rj_arith_v_cvt_sr_bf8_f16_w64_gfx1250, 3, true);
+  check(rj_arith_v_cvt_pk_fp8_f16_w32, rj_arith_v_cvt_pk_fp8_f16_w64, 0, true);
+  check(rj_arith_v_cvt_pk_bf8_f16_w32, rj_arith_v_cvt_pk_bf8_f16_w64, 1, true);
+  check(rj_arith_v_cvt_sr_fp8_f16_w32, rj_arith_v_cvt_sr_fp8_f16_w64, 2, true);
+  check(rj_arith_v_cvt_sr_bf8_f16_w32, rj_arith_v_cvt_sr_bf8_f16_w64, 3, true);
 }
 
 // gfx1201 hardware-verified status for v_cvt_{pk,sr}_{fp8,bf8}_f32: INV on sNaN, DEN on
