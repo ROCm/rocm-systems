@@ -30,12 +30,11 @@ struct SmiAmdgpuOdClkRange {
 
 // Per-domain clock ranges produced by smi_amdgpu_parse_dpm_ranges(). An unset
 // field keeps the "unavailable" marker (-1 as int / UINT32_MAX to callers): a
-// domain with no minimum dpm level or no sleep state reports it as unavailable.
+// domain with no minimum dpm level reports it as unavailable.
 struct SmiAmdgpuClkRanges {
   int max_freq = 0;
   int min_freq = -1;
   int num_dpm = 0;
-  int sleep_state_freq = -1;
   // The "S:" row is the current ("*") level. amdgpu only prints that row while
   // the clock is in deep sleep.
   bool in_deep_sleep = false;
