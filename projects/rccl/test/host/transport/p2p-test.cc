@@ -8175,6 +8175,97 @@ TEST_F(P2pProxyLifecycleMicrotest, RecvProxySetup_WrongRequestSize_ReturnsIntern
     EXPECT_EQ(done, 0);
 }
 
+TEST(P2pCachedSimpleFifoPolicyMicrotest, ArchLinkFenceAndEnvMatrix)
+{
+    // Auto (-1): enabled only on gfx1200/gfx1201 non-XGMI with full post-send fence.
+    EXPECT_TRUE(rcclUseCachedP2pSimpleFifo("gfx1201", /*isXgmi=*/false, /*cheapPostSendFenceOff=*/1, -1));
+    EXPECT_TRUE(rcclUseCachedP2pSimpleFifo("gfx1200", /*isXgmi=*/false, /*cheapPostSendFenceOff=*/1, -1));
+    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo("gfx1201", /*isXgmi=*/true,  /*cheapPostSendFenceOff=*/1, -1));
+    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo("gfx1100", /*isXgmi=*/false, /*cheapPostSendFenceOff=*/1, -1));
+    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo("gfx942",  /*isXgmi=*/false, /*cheapPostSendFenceOff=*/1, -1));
+    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo("gfx1250", /*isXgmi=*/false, /*cheapPostSendFenceOff=*/1, -1));
+    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo(nullptr,   /*isXgmi=*/false, /*cheapPostSendFenceOff=*/1, -1));
+
+    // Safety invariant: never enable cached Simple FIFO when cheap post-send fence is active.
+    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo("gfx1201", /*isXgmi=*/false, /*cheapPostSendFenceOff=*/0, -1));
+    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo("gfx1201", /*isXgmi=*/false, /*cheapPostSendFenceOff=*/0,  1));
+
+    // Explicit env override when full fence is active.
+    EXPECT_FALSE(rcclUseCachedP2pSimpleFifo("gfx1201", /*isXgmi=*/false, /*cheapPostSendFenceOff=*/1,  0));
+    EXPECT_TRUE(rcclUseCachedP2pSimpleFifo("gfx942",   /*isXgmi=*/true,  /*cheapPostSendFenceOff=*/1,  1));
+}
+
+TEST_F(P2pProxyLifecycleMicrotest, RecvProxySetup_SplitSimpleFifo_AllocatesAndFreesBothBuffers)
+{
+    ScopedHook ipcGet(g_hipIpcGetMemHandle,
+        [](hipIpcMemHandle_t*, void*) -> hipError_t { return hipSuccess; });
+
+    ncclP2pRequest req{};
+    req.size       = 0x400;
+    req.simpleSize = 0x1000;
+    req.peerRank   = 1;
+
+    p2pRecvProxyResp resp{};
+    int done = 0;
+    auto r = p2pTransport.recv.proxySetup(&conn_, &state_, &req, sizeof(req),
+                                          &resp, sizeof(resp), &done);
+
+    EXPECT_EQ(r, ncclSuccess);
+    EXPECT_EQ(done, 1);
+    EXPECT_EQ(conn_.p2pSplitSimple, 1);
+    EXPECT_NE(resp.p2pBuff.directPtr, nullptr);
+    EXPECT_EQ(resp.p2pBuff.size, static_cast<size_t>(0x400));
+    EXPECT_NE(resp.simpleBuff.directPtr, nullptr);
+    EXPECT_NE(resp.simpleBuff.directPtr, resp.p2pBuff.directPtr);
+    EXPECT_EQ(resp.simpleBuff.size, static_cast<size_t>(0x1000));
+
+    ShutdownFlagGuard shutdown;
+    EXPECT_EQ(p2pTransport.recv.proxyFree(&conn_, &state_), ncclSuccess);
+}
+
+TEST_F(P2pProxyLifecycleMicrotest, RecvProxySetup_SplitSimpleFifo_WrongResponseSize_ReturnsInternalError)
+{
+    ncclP2pRequest req{};
+    req.size       = 0x400;
+    req.simpleSize = 0x1000;
+    ncclP2pBuff smallResp{};
+    int done = 0;
+    auto r = p2pTransport.recv.proxySetup(&conn_, &state_, &req, sizeof(req),
+                                          &smallResp, sizeof(smallResp), &done);
+
+    EXPECT_EQ(r, ncclInternalError);
+    EXPECT_EQ(done, 0);
+    EXPECT_EQ(conn_.transportResources, nullptr);
+}
+
+TEST_F(P2pProxyLifecycleMicrotest, RecvProxySetup_SplitSimpleFifo_SecondAllocFails_RollsBackFirst)
+{
+    ScopedHook ipcGet(g_hipIpcGetMemHandle,
+        [](hipIpcMemHandle_t*, void*) -> hipError_t { return hipSuccess; });
+    int calls = 0;
+    ScopedHook alloc(g_fakeCudaCallocAsync,
+        [&calls](void** ptr, std::size_t sz, hipStream_t) -> ncclResult_t {
+            if (++calls == 2) return ncclSystemError;
+            *ptr = std::calloc(1, sz);
+            return ncclSuccess;
+        });
+
+    ncclP2pRequest req{};
+    req.size       = 0x400;
+    req.simpleSize = 0x1000;
+    p2pRecvProxyResp resp{};
+    int done = 0;
+    ShutdownFlagGuard shutdown;
+    auto r = p2pTransport.recv.proxySetup(&conn_, &state_, &req, sizeof(req),
+                                          &resp, sizeof(resp), &done);
+
+    EXPECT_EQ(r, ncclSystemError);
+    EXPECT_EQ(done, 0);
+    EXPECT_EQ(conn_.p2pSplitSimple, 0);
+    EXPECT_EQ(conn_.transportResources, nullptr);
+    std::free(resp.p2pBuff.directPtr);
+}
+
 // Send proxyFree with no stashed resources and an empty mem-handle queue is a
 // no-op that succeeds (nothing to release).
 TEST_F(P2pProxyLifecycleMicrotest, SendProxyFree_NoResources_IsNoopSuccess)
