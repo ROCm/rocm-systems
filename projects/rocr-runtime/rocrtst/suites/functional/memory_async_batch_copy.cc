@@ -166,11 +166,14 @@ bool WaitDone(Resources& r, hsa_signal_t sig, const char* what) {
   return true;
 }
 
-// Submits the batch. On success a copy may be in flight until WaitDone().
+// Submits the batch. A copy may be in flight until WaitDone(). The runtime queues the ops one
+// at a time and returns the first error without undoing the ops it has already queued, so a
+// failed call can still leave copies running. Every return therefore counts as possibly
+// outstanding: on failure the resources are leaked rather than freed under a running copy.
 hsa_status_t Submit(Resources& r, const hsa_amd_memory_copy_op_t* ops, uint32_t n,
                     uint32_t num_deps = 0, const hsa_signal_t* deps = nullptr) {
   const hsa_status_t st = hsa_amd_memory_async_batch_copy(ops, n, num_deps, deps);
-  if (st == HSA_STATUS_SUCCESS) r.outstanding = true;
+  r.outstanding = true;
   return st;
 }
 
