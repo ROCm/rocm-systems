@@ -51,7 +51,10 @@ class ExecutionPluginGroupTestAccess;
 /// deleter that created it, and `std::unique_ptr` never invokes the deleter on
 /// a null instance, so no null check is needed here.
 struct PluginDeleter {
+  /// Plugin-owned destruction entry point for this instance.
   void (*destroyFn)(void *) = nullptr;
+  /// Keeps a dynamically loaded plugin image mapped through destroyFn.
+  std::shared_ptr<void> library;
   void operator()(ExecutionPlugin *p) const { destroyFn(static_cast<void *>(p)); }
 };
 
@@ -174,7 +177,7 @@ public:
 
   /// Add an in-tree plugin freed with `delete` (host/test convenience).
   bool add(std::unique_ptr<ExecutionPlugin> p) {
-    return add(OwnedPlugin(p.release(), PluginDeleter{&delete_execution_plugin}));
+    return add(OwnedPlugin(p.release(), PluginDeleter{&delete_execution_plugin, {}}));
   }
 
   /// @brief Remove one plugin while the group and its consumers are quiescent.

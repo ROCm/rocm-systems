@@ -51,10 +51,10 @@ public:
   /// checks its configured build output or installed prefix. Both then fall
   /// back to a bare soname through the standard dynamic-linker search path.
   ///
-  /// Loaded shared objects remain mapped while their loader module can own
-  /// plugin instances. Explicit hosts release the references when unloading
-  /// librocjitsu after VM teardown; the interposer retains them through process
-  /// finalization.
+  /// Every dynamically loaded plugin instance retains its image through its
+  /// destruction callback. The loader also retains each image until an
+  /// explicit host unloads librocjitsu after VM teardown; the interposer keeps
+  /// those references through process finalization.
   /// Failures (missing library, missing exports, bad config) are reported to the
   /// plugin log and skip that plugin without aborting the others. This low-level
   /// entry point is always best-effort; use configure_plugin_group() with

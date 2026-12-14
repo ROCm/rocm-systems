@@ -80,30 +80,32 @@ std::string existing_plugin_path(const std::filesystem::path &candidate) {
 }
 #endif
 
+using PluginLibrary = std::shared_ptr<void>;
+
 class PluginLibraryTable {
 public:
   ~PluginLibraryTable() {
-    std::vector<util::LibraryHandle> handles;
+    std::vector<PluginLibrary> libraries;
     {
       std::lock_guard lock(mutex_);
-      handles.swap(handles_);
+      libraries.swap(libraries_);
     }
     // Plugin finalizers run outside the table lock and in reverse load order.
-    for (auto iterator = handles.rbegin(); iterator != handles.rend(); ++iterator) {
-      util::close_library(*iterator);
+    for (auto iterator = libraries.rbegin(); iterator != libraries.rend(); ++iterator) {
+      iterator->reset();
     }
   }
 
-  void retain(util::LibraryHandle handle) {
+  void retain(const PluginLibrary &library) {
     std::lock_guard lock(mutex_);
-    handles_.push_back(handle);
+    libraries_.push_back(library);
   }
 
 private:
   // Serializes publication from independent VMs loading plugins concurrently.
   std::mutex mutex_;
-  // One retained reference for each successfully constructed plugin instance.
-  std::vector<util::LibraryHandle> handles_;
+  // One retained owner for each successfully constructed plugin instance.
+  std::vector<PluginLibrary> libraries_;
 };
 
 PluginLibraryTable &plugin_libraries() {
@@ -253,20 +255,19 @@ bool load_one(const std::string &name, const flexbuffers::Reference &user_cfg,
                        util::last_library_error());
     return false;
   }
+  PluginLibrary library(handle, [](util::LibraryHandle loaded) { util::close_library(loaded); });
 
   auto meta_fn = util::lookup_symbol<PluginMetadataFn>(handle, kPluginMetadataSymbol);
   auto create_fn = util::lookup_symbol<PluginCreateFn>(handle, kPluginCreateSymbol);
   auto destroy_fn = util::lookup_symbol<PluginDestroyFn>(handle, kPluginDestroySymbol);
   if (!meta_fn || !create_fn || !destroy_fn) {
     util::Logger::warn("plugin '", name, "': ", soname, " is missing required exports");
-    util::close_library(handle);
     return false;
   }
 
   const PluginMetadata *meta = meta_fn();
   if (!meta) {
     util::Logger::warn("plugin '", name, "': metadata export returned null");
-    util::close_library(handle);
     return false;
   }
   if (meta->name && name != meta->name) {
@@ -276,7 +277,6 @@ bool load_one(const std::string &name, const flexbuffers::Reference &user_cfg,
 
   std::string resolved;
   if (!resolve_config(name, meta->config_schema, user_cfg, resolved)) {
-    util::close_library(handle);
     return false;
   }
 
@@ -284,7 +284,6 @@ bool load_one(const std::string &name, const flexbuffers::Reference &user_cfg,
   auto *plugin = static_cast<ExecutionPlugin *>(raw);
   if (!plugin) {
     util::Logger::warn("plugin '", name, "': create returned null");
-    util::close_library(handle);
     return false;
   }
 
@@ -295,19 +294,18 @@ bool load_one(const std::string &name, const flexbuffers::Reference &user_cfg,
   // this library, so the library must still be loaded when that happens.
   bool added = false;
   {
-    OwnedPlugin owned(plugin, PluginDeleter{destroy_fn});
+    OwnedPlugin owned(plugin, PluginDeleter{destroy_fn, library});
     added = group.add(std::move(owned));
   }
   if (!added) {
     util::Logger::warn("plugin '", name, "': already loaded, skipping duplicate");
-    util::close_library(handle);
     return false;
   }
 
   // Only publication of the owning reference is shared. Plugin construction,
   // group mutation, callbacks, and eventual dlclose finalizers stay outside
   // the table lock.
-  plugin_libraries().retain(handle);
+  plugin_libraries().retain(library);
   util::Logger::plugins("plugin '", name, "' loaded");
   return true;
 }
