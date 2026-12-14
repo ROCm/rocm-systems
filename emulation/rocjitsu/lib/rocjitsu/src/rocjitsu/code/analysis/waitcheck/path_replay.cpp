@@ -1693,6 +1693,7 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
   using PredicateKey = std::tuple<SccPredicate::Kind, uint16_t, uint32_t>;
   std::set<PredicateKey> predicates_before_producer;
   std::set<PredicateKey> predicates_after_producer;
+  std::set<PredicateKey> lower_address_successor_predicates;
   std::set<PredicateKey> repeated_after_producer;
   std::set<uint16_t> split_counts;
   // The CFG is immutable during these searches. Index scalar comparisons
@@ -1713,29 +1714,43 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
     if (can_reach_producer[block_index] != 0 && section_offset < event.section_offset) {
       predicates_before_producer.insert(key);
     }
-    if (reachable_from_producer[block_index] != 0 && can_reach_consumer[block_index] != 0 &&
-        section_offset >= event.section_offset) {
-      const bool repeated = !predicates_after_producer.insert(key).second;
-      if (include_post_issue_repeats && repeated) {
+    if (reachable_from_producer[block_index] == 0 || can_reach_consumer[block_index] == 0) {
+      continue;
+    }
+    if (section_offset < event.section_offset) {
+      // A successor at a lower address can still run after issue. If it
+      // cannot return to the producer, it is safe to count as a later test.
+      if (include_post_issue_repeats && can_reach_producer[block_index] == 0 &&
+          !lower_address_successor_predicates.insert(key).second) {
         repeated_after_producer.insert(key);
       }
-      if (track_younger_predicates && section_offset <= consumer_offset) {
-        if (repeated) {
-          relevant_predicates.insert(key);
-        }
-        if (predicate.kind == SccPredicate::Kind::LeUnsignedImm) {
-          split_counts.insert(predicate.sgpr);
-        }
-        if (find_cyclic_vmem_guard && predicate.kind == SccPredicate::Kind::EqImm &&
-            std::ranges::any_of(producer_block_indices, [&](size_t producer) {
-              return cfg_component_[producer] == cfg_component_[block_index] &&
-                     std::ranges::any_of(cfg_views_[producer].predecessors, [&](size_t pred) {
-                       return cfg_component_[pred] == cfg_component_[producer];
-                     });
-            })) {
-          cyclic_guard_registers.insert(predicate.sgpr);
-        }
+      continue;
+    }
+    const bool repeated = !predicates_after_producer.insert(key).second;
+    if (include_post_issue_repeats && repeated) {
+      repeated_after_producer.insert(key);
+    }
+    if (track_younger_predicates && section_offset <= consumer_offset) {
+      if (repeated) {
+        relevant_predicates.insert(key);
       }
+      if (predicate.kind == SccPredicate::Kind::LeUnsignedImm) {
+        split_counts.insert(predicate.sgpr);
+      }
+      if (find_cyclic_vmem_guard && predicate.kind == SccPredicate::Kind::EqImm &&
+          std::ranges::any_of(producer_block_indices, [&](size_t producer) {
+            return cfg_component_[producer] == cfg_component_[block_index] &&
+                   std::ranges::any_of(cfg_views_[producer].predecessors, [&](size_t pred) {
+                     return cfg_component_[pred] == cfg_component_[producer];
+                   });
+          })) {
+        cyclic_guard_registers.insert(predicate.sgpr);
+      }
+    }
+  }
+  for (const auto &key : lower_address_successor_predicates) {
+    if (predicates_before_producer.contains(key) || predicates_after_producer.contains(key)) {
+      repeated_after_producer.insert(key);
     }
   }
   // The same count can skip younger issues at equality and select its
