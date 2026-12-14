@@ -357,6 +357,104 @@ GIN_SDMA_HD inline Chunk sagChunk(size_t totalCount, int nRanks, int rank) {
   return c;
 }
 
+// ----------------------- pipelined scatter+allgather -----------------------
+// The SAG kernel above sends about 2(N-1)/N of the message out of the root (its
+// scatter, then its own slice again in the allgather) and runs the two phases
+// back to back, so it takes about 2M/B where B is a GPU's SDMA egress. The
+// pipelined variant gives the root no slice: the message is cut into K chunks,
+// each chunk into N-1 pieces owned by the non-root ranks. The root puts piece o of
+// every chunk to owner o, and each owner forwards a piece to every other rank as
+// soon as it lands, so chunk k's allgather overlaps chunk k+1's scatter. Every GPU
+// then sends and receives about M (the root's out-of-place recvbuff is filled by
+// the owners' forwards), which bounds the time near M/B plus one chunk of fill.
+// Measured on an MI450 pod: B is about 760 GB/s whether the root feeds 3, 7 or 15
+// peers, and one SDMA queue moves about 254 GB/s.
+//
+// Chunks stay large because each one is a dependent SDMA step. On the pod, posting
+// one put takes the issuing thread about 8 us whatever its size, and a weak signal
+// then waits for the copy before its atomic, so a step costs 25-40 us. With more
+// ranks than SDMA engines peers share queues, which makes small chunks worse still.
+
+// Pieces are whole multiples of this many bytes (bar the message tail), so no put
+// starts mid-page.
+static constexpr size_t kBroadcastSagPipeAlignBytes = 4096;
+// Default bytes per chunk (the whole chunk, split over the N-1 owners).
+static constexpr size_t kBroadcastSagPipeChunkBytes = 128ull * 1024 * 1024;  // 128 MiB
+// Worlds up to this size start pipelining at one chunk's worth of message and may
+// use up to kBroadcastSagPipeMaxChunksSmall chunks; larger worlds start at two
+// chunks' worth and stop at kBroadcastSagPipeMaxChunksLarge.
+static constexpr int    kBroadcastSagPipeSmallWorld     = 8;
+static constexpr int    kBroadcastSagPipeMaxChunksSmall = 8;
+static constexpr int    kBroadcastSagPipeMaxChunksLarge = 4;
+// Clamp for NCCL_GIN_ANVIL_BCAST_SAG_CHUNKS.
+static constexpr int    kBroadcastSagPipeMaxChunks      = 64;
+
+// Default chunk count, 0 meaning the unpipelined SAG kernel. Fitted on an MI450 pod
+// (1 to 8 hosts of 4 GPUs, float, in and out of place): from those sizes on, two
+// chunks beat or match the unpipelined kernel at every host count, and more chunks
+// only pay off at 512 MiB and above.
+GIN_SDMA_HD inline int bcastSagPipeChunksDefault(size_t msgBytes, int nRanks) {
+  const bool small = nRanks <= kBroadcastSagPipeSmallWorld;
+  const size_t minBytes = small ? kBroadcastSagPipeChunkBytes : 2 * kBroadcastSagPipeChunkBytes;
+  if (msgBytes < minBytes) return 0;
+  const size_t maxChunks = (size_t)(small ? kBroadcastSagPipeMaxChunksSmall : kBroadcastSagPipeMaxChunksLarge);
+  size_t c = msgBytes / kBroadcastSagPipeChunkBytes;
+  if (c < 2) c = 2;
+  if (c > maxChunks) c = maxChunks;
+  return (int)c;
+}
+
+// SAG pipeline chunk count, 0 meaning the unpipelined kernel. envChunks
+// (NCCL_GIN_ANVIL_BCAST_SAG_CHUNKS) wins when set, clamped to the max; otherwise
+// the default applies where the arch pipelines (bcastArchSagPipelined). The count
+// is then cut so each of the K*(N-1) pieces gets at least one alignment unit: the
+// kernel puts every piece and counts one signal per put, so none may be empty.
+GIN_SDMA_HD inline int bcastSagPipeChunks(size_t msgBytes, int nRanks, size_t envChunks, bool archPipelined) {
+  if (nRanks < 2) return 0;
+  size_t c;
+  if (envChunks != kThresholdUnset) {
+    c = (envChunks > (size_t)kBroadcastSagPipeMaxChunks) ? (size_t)kBroadcastSagPipeMaxChunks : envChunks;
+  } else {
+    c = archPipelined ? (size_t)bcastSagPipeChunksDefault(msgBytes, nRanks) : 0;
+  }
+  const size_t nUnits = (msgBytes + kBroadcastSagPipeAlignBytes - 1) / kBroadcastSagPipeAlignBytes;
+  const size_t maxByUnits = nUnits / (size_t)(nRanks - 1);
+  return (int)(c < maxByUnits ? c : maxByUnits);
+}
+
+// Owner index of `rank` in the pipelined SAG: ranks after the root in ring order
+// own pieces 0..N-2; the root owns none and gets -1.
+GIN_SDMA_HD inline int bcastSagPipeOwner(int rank, int root, int nRanks) {
+  if (nRanks <= 0 || rank == root) return -1;
+  return ((rank - root - 1) % nRanks + nRanks) % nRanks;
+}
+
+// Piece owned by owner o in chunk k: piece p = k*nOwners + o of K*nOwners pieces
+// tiling [0,count) in order. Boundaries fall on multiples of `unit` elements (the
+// alignment in elements), so pieces differ by at most one unit and only the last
+// can end mid-unit. Pieces are empty when count has fewer units than pieces.
+GIN_SDMA_HD inline Chunk bcastSagPipePiece(size_t count, size_t unit, int K, int nOwners, int k, int o) {
+  Chunk c{0, 0};
+  if (K <= 0 || nOwners <= 0 || k < 0 || k >= K || o < 0 || o >= nOwners) return c;
+  if (unit == 0) unit = 1;
+  const size_t P = (size_t)K * (size_t)nOwners;
+  const size_t p = (size_t)k * (size_t)nOwners + (size_t)o;
+  const size_t nUnits = (count + unit - 1) / unit;
+  size_t s = nUnits * p / P * unit;
+  size_t e = nUnits * (p + 1) / P * unit;
+  if (s > count) s = count;
+  if (e > count) e = count;
+  c.eltOffset = s;
+  c.count = e - s;
+  return c;
+}
+
+// Whether SAG runs pipelined when NCCL_GIN_ANVIL_BCAST_SAG_CHUNKS is unset. On by
+// default on gfx1250, where it was measured; elsewhere the original kernel stays.
+inline bool bcastArchSagPipelined(const char* gcnArchName) {
+  return gcnArchMatches(gcnArchName, "gfx1250");
+}
+
 // ------------------------------ ring tiling ------------------------------
 // The default large tier is the SM ring, and its two-level split -- a CTA stripe
 // of the buffer, then a pipeline chunk of that stripe -- used to be open-coded at

@@ -200,6 +200,7 @@ def _run_bcast_gin_sdma(
     force_flat_gin=False,
     force_sag_gin=False,
     force_ring_gin=False,
+    sag_chunks=None,
 ):
     if BCAST_NP < 2:
         pytest.skip("need >= 2 ranks/GPUs for GIN-SDMA Broadcast")
@@ -211,6 +212,7 @@ def _run_bcast_gin_sdma(
             force_flat_gin=force_flat_gin,
             force_sag_gin=force_sag_gin,
             force_ring_gin=force_ring_gin,
+            sag_chunks=sag_chunks,
             **_bcast_launch_kwargs(),
         ),
         BCAST_CONN_RETRIES,
@@ -236,12 +238,35 @@ def test_BroadcastGinSdmaLargeSegmented(request, msg_mib, dtype):
 
 @_bcast_skip
 def test_BroadcastGinSdmaScatterAllgather(request):
-    """256 MiB scatter+allgather tier (ring disabled via RING_MIN_BYTES=0)."""
+    """256 MiB scatter+allgather tier (ring disabled via RING_MIN_BYTES=0).
+
+    SAG_CHUNKS=0 keeps the unpipelined kernel, which gfx1250 would otherwise
+    replace with the pipelined one at this size.
+    """
     rc, out, debug = _run_bcast_gin_sdma(
-        request, 256 * MiB, "int32", force_sag_gin=True
+        request, 256 * MiB, "int32", force_sag_gin=True, sag_chunks=0
     )
     assert_bcast_ok(
         rc, out, debug, "SAG 256 MiB", expect_tier="scatter-allgather"
+    )
+
+
+@_bcast_skip
+def test_BroadcastGinSdmaPipelinedScatterAllgather(request):
+    """Pipelined scatter+allgather, 4 chunks, on any arch.
+
+    The 12-byte tail leaves the last piece short of a 4 KiB unit, so the
+    piece tiling's remainder handling is checked too.
+    """
+    rc, out, debug = _run_bcast_gin_sdma(
+        request, 256 * MiB + 12, "int32", force_sag_gin=True, sag_chunks=4
+    )
+    assert_bcast_ok(
+        rc,
+        out,
+        debug,
+        "pipelined SAG 256 MiB + 12 B",
+        expect_tier="scatter-allgather-pipelined",
     )
 
 

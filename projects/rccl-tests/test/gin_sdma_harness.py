@@ -342,8 +342,12 @@ def launch_bcast_gin_sdma(
     force_flat_gin=False,
     force_sag_gin=False,
     force_ring_gin=False,
+    sag_chunks=None,
 ):
-    """Launch broadcast_perf -D 3; returns (returncode, stdout, debug_text)."""
+    """Launch broadcast_perf -D 3; returns (returncode, stdout, debug_text).
+
+    sag_chunks sets NCCL_GIN_ANVIL_BCAST_SAG_CHUNKS (0 = unpipelined SAG kernel).
+    """
     size = str(int(msg_bytes))
     debug_dir = tempfile.mkdtemp(prefix="bcast-gin-dbg-")
     gin_env = [
@@ -366,6 +370,8 @@ def launch_bcast_gin_sdma(
     elif force_ring_gin:
         # gfx1250 has no ring default, so name the cutover explicitly.
         gin_env += ["NCCL_GIN_ANVIL_BCAST_RING_MIN_BYTES=32M"]
+    if sag_chunks is not None:
+        gin_env += ["NCCL_GIN_ANVIL_BCAST_SAG_CHUNKS={}".format(int(sag_chunks))]
     gin_env += list(xenv)
 
     args = (
