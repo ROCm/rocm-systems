@@ -84,12 +84,12 @@ if ! [[ "$GPUS" =~ ^[1-9][0-9]*$ ]]; then
     exit 2
 fi
 if [[ "$GPUS" -ne 1 ]]; then
-    echo "gpus must be 1: sglang_engine_offline.py is profiled on one GPU" >&2
+    echo "gpus must be 1: sglang_offline.py is profiled on one GPU" >&2
     exit 2
 fi
 
 ROOT=$(cd "$(dirname "$0")" && pwd)
-WORKLOAD=(python "$ROOT/sglang_engine_offline.py" --model "$MODEL" --gpus "$GPUS")
+WORKLOAD=(python "$ROOT/sglang_offline.py" --model "$MODEL" --gpus "$GPUS")
 if [[ -n "$MODEL_WEIGHTS" ]]; then
     WORKLOAD+=(--model-weights "$MODEL_WEIGHTS")
 fi
