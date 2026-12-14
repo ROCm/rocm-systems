@@ -20,6 +20,27 @@
 
 namespace dda::common {
 
+namespace {
+
+// A null-stream cudaMemset is not ordered before kernels on non-blocking streams. Fill on a private non-blocking
+// stream and sync it, so the zeros land before ncclDdaIpcCommInit's ready gather lets any rank launch DDA.
+cudaError_t zeroFillSynced(void* ptr, size_t bytes) {
+  cudaStream_t stream = nullptr;
+  cudaError_t err = cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking);
+  if (err != cudaSuccess) {
+    return err;
+  }
+  err = cudaMemsetAsync(ptr, 0, bytes, stream);
+  const cudaError_t syncErr = cudaStreamSynchronize(stream);
+  const cudaError_t destroyErr = cudaStreamDestroy(stream);
+  if (err == cudaSuccess) {
+    err = syncErr;
+  }
+  return err != cudaSuccess ? err : destroyErr;
+}
+
+} // namespace
+
 __host__ DeviceMailbox::DeviceMailbox(int nRanks, int nBlocks, void* flagsBuf)
   : nBlocks_(nBlocks), flags_(static_cast<FlagType*>(flagsBuf)) {
   assert(nRanks == NRANKS);
@@ -36,13 +57,13 @@ __host__ DeviceMailbox::DeviceMailbox(int nRanks, int nBlocks, void* flagsBuf)
   size_t allocBytes = nRanks * nBlocks * sizeof(FlagType);
   ALIGN_SIZE(allocBytes, CUDA_IPC_MIN);
   auto flagBuf = std::make_unique<DeviceBuffer>(allocBytes);
-  if (flagBuf == nullptr) {
-    ERROR("DeviceMailbox::mallocAndInit: allocation failed");
+  if (flagBuf->get() == nullptr) {
+    WARN("DeviceMailbox::mallocAndInit: allocation failed");
     return {nullptr, DeviceMailbox{}};
   }
-  cudaError_t err = cudaMemset(flagBuf->get(), 0, nRanks * nBlocks * sizeof(FlagType));
+  cudaError_t err = zeroFillSynced(flagBuf->get(), nRanks * nBlocks * sizeof(FlagType));
   if (err != cudaSuccess) {
-    WARN("DeviceMailbox::mallocAndInit: cudaMemset failed (%s)", cudaGetErrorString(err));
+    WARN("DeviceMailbox::mallocAndInit: zero fill failed (%s)", cudaGetErrorString(err));
     return {nullptr, DeviceMailbox{}};
   }
   DeviceMailbox mailbox{nRanks, nBlocks, static_cast<FlagType*>(flagBuf->get())};
@@ -106,7 +127,7 @@ __host__ IpcGpuBarrier::IpcGpuBarrier(int nRanks, int nBlocks, int selfRank,
   // A separate small allocation avoids stale writes from a revoked comm under a known runtime coherence issue.
   // Zeroed epochs make every block's first barrier post epoch 1 on every rank.
   auto ctlBuf = std::make_unique<DeviceBuffer>(kIpcBarrierCtlBytes);
-  if (ctlBuf->get() == nullptr || cudaMemset(ctlBuf->get(), 0, kIpcBarrierCtlBytes) != cudaSuccess) {
+  if (ctlBuf->get() == nullptr || zeroFillSynced(ctlBuf->get(), kIpcBarrierCtlBytes) != cudaSuccess) {
     WARN("IpcGpuBarrier::mallocAndInit: barrier control words allocation or zero fill failed");
     return {std::move(resources), IpcGpuBarrier{}};
   }

@@ -238,7 +238,8 @@ protected:
     kMailboxOpen,
     kMailboxZero,
     kBarrierControlAlloc,
-    kBarrierControlZero
+    kBarrierControlZero,
+    kZeroFillSync
   };
   static constexpr int kFailRank = 3;
   bool failsHere(Fail failure) const { return fail_ == failure && t_rank == kFailRank; }
@@ -264,7 +265,7 @@ protected:
     EXPECT_EQ(0, importsOfFreedAllocations_);
     EXPECT_EQ(0, openMappingCount());
     EXPECT_TRUE(liveAllocations_.empty());
-    EXPECT_EQ(fail == Fail::kMailboxAlloc ? 1 : 0, nullMemsets_.load());
+    EXPECT_EQ(0, unsyncedFillsAtGather_);
   }
 
   // The control-word fill fails after both exports, so every rank cleans up with its scratch and mailbox exported.
@@ -310,6 +311,16 @@ protected:
   std::map<void*, int> openMappings_;
   int earlyFrees_ = 0;
   std::map<void*, size_t> zeroFills_;
+  // Fake zero-fill streams: creating rank, flags, and fills not yet synced.
+  struct FakeStream {
+    int rank;
+    unsigned flags;
+    int pendingFills;
+  };
+  std::map<hipStream_t, FakeStream> streams_;
+  uintptr_t nextStream_ = 0x5000;
+  int streamDestroys_ = 0;
+  int unsyncedFillsAtGather_ = 0;
   int importsOfFreedAllocations_ = 0;
   int scratchOpenCalls_ = 0;
   int mailboxOpenCalls_ = 0;
@@ -320,8 +331,16 @@ protected:
   int failedScratchCloses_ = 0;
 
   ScopedHook<ncclResult_t(void*, void*, int)> bootstrapAllGatherHook_{
-    g_bootstrapAllGather, [](void* state, void* allData, int size) {
+    g_bootstrapAllGather, [this](void* state, void* allData, int size) {
     auto* handle = static_cast<SimBootstrap::Handle*>(state);
+    {
+      std::lock_guard<std::mutex> lock(memoryMu_);
+      for (const auto& entry : streams_) {
+        if (entry.second.rank == handle->rank) {
+          unsyncedFillsAtGather_ += entry.second.pendingFills;
+        }
+      }
+    }
     return handle->sim->allGather(handle->rank, allData, size);
   }};
   ScopedHook<ncclResult_t(void*, int, int, int)> bootstrapBarrierHook_{
@@ -371,30 +390,50 @@ protected:
     std::free(ptr);
     return hipSuccess;
   }};
-  std::atomic<int> nullMemsets_{0};
-  ScopedHook<hipError_t(void*, int, size_t)> memsetHook_{g_hipMemset, [this](void* ptr, int, size_t bytes) {
-    if (ptr == nullptr) {
-      ++nullMemsets_;
-      return hipErrorInvalidValue;
-    }
+  // A null-stream fill is not ordered before a DDA kernel on a non-blocking stream.
+  ScopedHook<hipError_t(void*, int, size_t)> memsetHook_{g_hipMemset, [](void*, int, size_t) {
+    ADD_FAILURE() << "unexpected null-stream hipMemset";
+    return hipErrorInvalidValue;
+  }};
+  // The mailbox and barrier control words are the only fills; the IPC scratch holds no LL lines or epoch cells.
+  ScopedHook<hipError_t(void*, int, size_t, hipStream_t)> memsetAsyncHook_{
+    g_hipMemsetAsync, [this](void* ptr, int, size_t bytes, hipStream_t stream) {
+    EXPECT_NE(nullptr, ptr);
     if (failsHere(Fail::kMailboxZero) ||
         (bytes == dda::common::kIpcBarrierCtlBytes && failsHere(Fail::kBarrierControlZero))) {
       return hipErrorInvalidValue;
     }
     std::lock_guard<std::mutex> lock(memoryMu_);
+    auto it = streams_.find(stream);
+    if (it == streams_.end() || it->second.rank != t_rank || it->second.flags != hipStreamNonBlocking) {
+      ADD_FAILURE() << "zero fill on a stream this rank did not create non-blocking";
+      return hipErrorInvalidValue;
+    }
+    ++it->second.pendingFills;
     zeroFills_[ptr] = bytes;
     return hipSuccess;
   }};
-  // Init fills nothing on a stream: no LL lines or epoch cells live in the IPC scratch.
-  ScopedHook<hipError_t(void*, int, size_t, hipStream_t)> memsetAsyncHook_{
-    g_hipMemsetAsync, [](void*, int, size_t, hipStream_t) {
-    ADD_FAILURE() << "unexpected hipMemsetAsync";
-    return hipErrorInvalidValue;
-  }};
   ScopedHook<hipError_t(hipStream_t*, unsigned)> streamCreateHook_{
-    g_hipStreamCreateWithFlags, [](hipStream_t*, unsigned) {
-    ADD_FAILURE() << "unexpected hipStreamCreateWithFlags";
-    return hipErrorInvalidValue;
+    g_hipStreamCreateWithFlags, [this](hipStream_t* stream, unsigned flags) {
+    std::lock_guard<std::mutex> lock(memoryMu_);
+    *stream = reinterpret_cast<hipStream_t>(nextStream_++);
+    streams_[*stream] = FakeStream{t_rank, flags, 0};
+    return hipSuccess;
+  }};
+  // A failed sync still returns after the stream drains; the rank must then vote not ready.
+  ScopedHook<hipError_t(hipStream_t)> streamSyncHook_{g_hipStreamSynchronize, [this](hipStream_t stream) {
+    std::lock_guard<std::mutex> lock(memoryMu_);
+    auto it = streams_.find(stream);
+    EXPECT_NE(it, streams_.end());
+    if (it != streams_.end()) {
+      it->second.pendingFills = 0;
+    }
+    return failsHere(Fail::kZeroFillSync) ? hipErrorLaunchFailure : hipSuccess;
+  }};
+  ScopedHook<hipError_t(hipStream_t)> streamDestroyHook_{g_hipStreamDestroy, [this](hipStream_t) {
+    std::lock_guard<std::mutex> lock(memoryMu_);
+    ++streamDestroys_;
+    return hipSuccess;
   }};
   ScopedHook<hipError_t(void*, const void*, size_t, hipMemcpyKind)> memcpyHook_{
     g_hipMemcpy, [](void* dst, const void* src, size_t bytes, hipMemcpyKind) {
@@ -564,6 +603,28 @@ TEST_F(DdaIpcLifecycleMicrotest, BarrierControlAllocFailureOnOneRankClosesImport
 
 TEST_F(DdaIpcLifecycleMicrotest, BarrierControlZeroFailureOnOneRankClosesImportsBeforeFreeingExports) {
   expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail::kBarrierControlZero);
+}
+
+// A first DDA kernel on a non-blocking stream must see zeroed mailbox flags and barrier epochs, so both fills run on
+// a private non-blocking stream that is synced before the ready gather lets any rank launch.
+TEST_F(DdaIpcLifecycleMicrotest, ZeroFillsAreSyncedOnANonBlockingStreamBeforeTheReadyGather) {
+  initializeDdaIpcForAllRanks();
+  const size_t mailboxBytes =
+    kRanks * nccl_dda_detail::ddaMaxNBlocksForScratch() * sizeof(dda::common::DeviceMailbox::FlagType);
+  for (int rank = 0; rank < kRanks; ++rank) {
+    ASSERT_EQ(ncclSuccess, initResults_[rank]) << "rank " << rank;
+    const auto& resources = comms_[rank]->ddaIpcBarrierState->resources;
+    ASSERT_NE(nullptr, resources->selfMailboxBuf) << "rank " << rank;
+    EXPECT_EQ(mailboxBytes, zeroFills_[resources->selfMailboxBuf->get()]) << "rank " << rank;
+    EXPECT_EQ(dda::common::kIpcBarrierCtlBytes, zeroFills_[resources->barrierCtlBuf->get()]) << "rank " << rank;
+  }
+  EXPECT_EQ(0, unsyncedFillsAtGather_);
+  EXPECT_EQ(static_cast<int>(streams_.size()), streamDestroys_);
+  EXPECT_EQ(2u * kRanks, streams_.size());
+}
+
+TEST_F(DdaIpcLifecycleMicrotest, ZeroFillSyncFailureOnOneRankSkipsDdaIpcWithoutHanging) {
+  expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail::kZeroFillSync);
 }
 
 TEST_F(DdaIpcLifecycleMicrotest, FailedImportCloseRetainsExportsAndReportsSystemErrorOnEveryRank) {

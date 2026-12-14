@@ -9,6 +9,7 @@
 #include "algorithms/dda/DdaCollSeams.h"
 
 #include "fakes/param_redirect.h"
+#include "fakes/signature-drift.h"
 #include "rccl_arch_thresholds.h"
 #include "rccl_common.h"
 
@@ -117,6 +118,7 @@ const rcclArchThresholds* rcclDdaFabricRsLL128ShapeTable(const ncclComm* comm) {
 }
 size_t rcclDdaIpcArTreeKernelCopyMaxBytes(const ncclComm* comm) { return g_rcclDdaIpcArTreeKernelCopyMaxBytes(comm); }
 const rcclArchThresholds* rcclDdaIpcGeomTable(const ncclComm* comm) { return g_rcclDdaIpcGeomTable(comm); }
+ASSERT_HOOK_MATCHES_PROD(g_rcclDdaIpcGeomTable, rcclDdaIpcGeomTable);
 bool rcclDdaDatatypeSupported(const ncclComm* comm, ncclDataType_t datatype) {
   return g_rcclDdaDatatypeSupported(comm, datatype);
 }
