@@ -217,6 +217,8 @@ def _build_fake_modules():
     class _FakeAMDSMIHelpers:
         is_valid_ampp_field_name = staticmethod(_RealAMDSMIHelpers.is_valid_ampp_field_name)
         parse_ampp_field_value = staticmethod(_RealAMDSMIHelpers.parse_ampp_field_value)
+        resolve_ampp_field_key = staticmethod(_RealAMDSMIHelpers.resolve_ampp_field_key)
+        ampp_display_name = staticmethod(_RealAMDSMIHelpers.ampp_display_name)
 
     helpers_mod = fake_module("amdsmi_helpers", AMDSMIHelpers=_FakeAMDSMIHelpers)
     version_mod = fake_module("_version", __version__="0.0.0-test")
@@ -311,6 +313,13 @@ class TestAmppConfigureParserAction(unittest.TestCase):
             result.fields,
             [{"name": "PPT0_Limit", "value": 300}, {"name": "PPT1_Limit", "value": 150}],
         )
+
+    def test_renamed_field_display_name_resolves_to_raw_name(self):
+        # A KEY copied straight out of `static --ampp`'s FIELDS block (the
+        # displayed, renamed form) must resolve to the raw driver name before
+        # it reaches amdsmi_configure_ampp_profile().
+        result = self._invoke(["profile_2", "NODE_POWER_MANAGEMENT_BALANCING_MODE=2"])
+        self.assertEqual(result.fields, [{"name": "node_power_balancing_mode", "value": 2}])
 
     def test_missing_profile_name_raises(self):
         with self.assertRaises(self.exceptions_module.AmdSmiInvalidParameterException):
@@ -525,6 +534,23 @@ class TestSetGpuAmppConfigureCallSite(unittest.TestCase):
         message = logger.last_output("ampp_configure")
         self.assertIn("Successfully configured AMPP profile profile_2", message)
         self.assertIn("PPT0_Limit=300", message)
+
+    def test_configure_success_message_shows_display_name_not_raw_name(self):
+        # The parser already resolves a display-name KEY (e.g.
+        # NODE_POWER_MANAGEMENT_BALANCING_MODE) to its raw field name before
+        # it reaches here, so `fields` only ever carries the raw name -- the
+        # success message must translate it back to the display name users
+        # actually typed/saw, not echo the internal raw name.
+        self.interface.amdsmi_configure_ampp_profile = lambda *a, **k: None
+
+        ampp_configure = _AmppConfigureArgs(
+            "profile_2", [{"name": "node_power_balancing_mode", "value": 2}]
+        )
+        logger = self._run_set_gpu(ampp_configure)
+
+        message = logger.last_output("ampp_configure")
+        self.assertIn("node_power_management_balancing_mode=2", message)
+        self.assertNotIn("node_power_balancing_mode=2", message)
 
     def test_configure_with_no_fields_reports_no_fields_staged(self):
         self.interface.amdsmi_configure_ampp_profile = lambda *a, **k: None
@@ -761,6 +787,45 @@ class TestSetGpuAmppConfigureFromFile(unittest.TestCase):
         self.assertEqual(len(results), 2)
         self.assertIn("profile_5: Successfully configured (PPT0_Limit=550)", results[0])
         self.assertIn("profile_6: Successfully configured (MaxGfxclkFreq=1900)", results[1])
+
+    def test_field_display_name_in_file_resolves_to_raw_name(self):
+        # A hand-edited replay file may carry a renamed field's displayed
+        # name (copied from `static --ampp`'s FIELDS block) instead of the
+        # raw name `static --ampp --json` itself would have emitted; it must
+        # still resolve to the raw name before reaching
+        # amdsmi_configure_ampp_profile().
+        set_calls = []
+        self.interface.amdsmi_configure_ampp_profile = lambda gpu, name, fields=None: (
+            set_calls.append((gpu, name, fields))
+        )
+        file_path = self._write_json(
+            {
+                "gpu_data": [
+                    {
+                        "gpu": 0,
+                        "ampp": {
+                            "version": "1.0",
+                            "profiles": [
+                                {
+                                    "name": "profile_5",
+                                    "is_writable": True,
+                                    "fields": [
+                                        {"name": "NODE_POWER_MANAGEMENT_BALANCING_MODE", "value": 2}
+                                    ],
+                                }
+                            ],
+                        },
+                    }
+                ]
+            }
+        )
+
+        self._run_set_gpu(file_path)
+
+        self.assertEqual(len(set_calls), 1)
+        self.assertEqual(
+            set_calls[0], ("gpu0", "profile_5", [{"name": "node_power_balancing_mode", "value": 2}])
+        )
 
     def test_no_writable_profiles_reports_message(self):
         file_path = self._write_json(

@@ -1012,7 +1012,16 @@ class SetValueCommands:
         available_str = None  # Lazily fetched writable-profile list, shared across failures.
         for profile_entry in writable_profiles:
             profile_name = profile_entry["name"]
-            fields = profile_entry["fields"]
+            # A field's "name" may be a renamed field's display name (the
+            # same file could be hand-edited after copying from `static
+            # --ampp`'s FIELDS block); resolve it to the raw name before
+            # validating/sending it, mirroring the argv --ampp-configure path.
+            fields = [
+                {**f, "name": AMDSMIHelpers.resolve_ampp_field_key(f["name"])}
+                if isinstance(f, dict) and isinstance(f.get("name"), str)
+                else f
+                for f in profile_entry["fields"]
+            ]
             # amdsmi_activate/configure_ampp_profile() encodes the name to
             # UTF-8, which raises for a lone surrogate; reject it here so one
             # bad entry can't abort the restore part-way through.
@@ -1024,7 +1033,9 @@ class SetValueCommands:
                 continue
             try:
                 amdsmi_interface.amdsmi_configure_ampp_profile(args.gpu, profile_name, fields)
-                field_str = ", ".join(f"{f['name']}={f['value']}" for f in fields)
+                field_str = ", ".join(
+                    f"{AMDSMIHelpers.ampp_display_name(f['name'])}={f['value']}" for f in fields
+                )
                 results.append(f"{profile_name}: Successfully configured ({field_str})")
             except amdsmi_exception.AmdSmiLibraryException as e:
                 if e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NO_PERM:
@@ -2492,7 +2503,9 @@ class SetValueCommands:
             fields = args.ampp_configure.fields
             try:
                 amdsmi_interface.amdsmi_configure_ampp_profile(args.gpu, profile_name, fields)
-                field_str = ", ".join(f"{f['name']}={f['value']}" for f in fields)
+                field_str = ", ".join(
+                    f"{AMDSMIHelpers.ampp_display_name(f['name'])}={f['value']}" for f in fields
+                )
                 self.logger.store_output(
                     args.gpu,
                     "ampp_configure",

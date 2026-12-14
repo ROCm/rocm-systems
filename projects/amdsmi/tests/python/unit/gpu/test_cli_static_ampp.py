@@ -157,6 +157,47 @@ class _FakeLogger:
 class _FakeHelpers:
     """Minimal helpers stub for the single-GPU ampp path."""
 
+    # Mirrors AMDSMIHelpers.AMPP_FIELD_DISPLAY_OVERRIDES/format_ampp_field --
+    # duplicated here since this test stubs out the real amdsmi_helpers module.
+    AMPP_FIELD_DISPLAY_OVERRIDES = {
+        "boost_mode": {"display_name": None, "value_labels": {0: "No Boost", 1: "Boost"}},
+        "node_power_balancing_mode": {
+            "display_name": "node_power_management_balancing_mode",
+            "value_labels": {1: "Frequency", 2: "Power"},
+        },
+        "node_power_boost_mode": {
+            "display_name": "node_power_management_boost_mode",
+            "value_labels": {0: "No Boost", 1: "Boost"},
+        },
+        "node_power_limit": {"display_name": "node_power_management_limit", "value_labels": {}},
+        "max_ucie_dpm_level": {"display_name": None, "value_labels": {0: "lower", 1: "higher"}},
+        "min_ucie_dpm_level": {"display_name": None, "value_labels": {0: "lower", 1: "higher"}},
+    }
+
+    def ampp_display_name(self, raw_name):
+        lookup_name = raw_name.strip().lower().replace(" ", "_")
+        override = self.AMPP_FIELD_DISPLAY_OVERRIDES.get(lookup_name)
+        return (override["display_name"] if override else None) or raw_name
+
+    def format_ampp_field(self, field):
+        lookup_name = field["name"].strip().lower().replace(" ", "_")
+        override = self.AMPP_FIELD_DISPLAY_OVERRIDES.get(lookup_name)
+        display_name = self.ampp_display_name(field["name"])
+        current_label = None
+        if override:
+            current_label = override["value_labels"].get(field["value"])
+
+        if override and current_label is not None:
+            legend = ", ".join(
+                f"{value}={label}" for value, label in sorted(override["value_labels"].items())
+            )
+            return display_name, f"{field['value']} ({legend})"
+
+        value_str = f"{field['value']} {field['unit']}"
+        if field["has_limits"]:
+            value_str += f" (min={field['limit_min']}, max={field['limit_max']})"
+        return display_name, value_str
+
     def handle_gpus(self, args, _logger, _func):
         return False, args.gpu
 
@@ -415,3 +456,152 @@ class TestCliStaticAmpp(unittest.TestCase):
             v for v in ampp_dict.values() if isinstance(v, dict) and v.get("name") == "profile_0"
         )
         self.assertEqual(profile_0["fields"], {"SomeCount": "5 "})
+
+    def test_known_field_override_renames_and_decodes_value(self):
+        # The real driver's sysfs field name is lowercase (see
+        # is_node_scoped_field()'s literal "node_" prefix check in
+        # rocm_smi_ampp.cc) -- the override must match it case-insensitively.
+        self.holder["get_profiles"] = lambda: ("1.0", copy.deepcopy(_PROFILES))
+        self.holder["get_fields"] = lambda _name: [
+            {
+                "name": "node_power_balancing_mode",
+                "unit": "-",
+                "value": 2,
+                "limit_min": 1,
+                "limit_max": 2,
+                "has_limits": True,
+            }
+        ]
+        static_dict = self._run_ampp("human")
+        ampp_dict = static_dict["ampp"]
+        profile_0 = next(
+            v for v in ampp_dict.values() if isinstance(v, dict) and v.get("name") == "profile_0"
+        )
+        self.assertEqual(
+            profile_0["fields"],
+            {"node_power_management_balancing_mode": "2 (1=Frequency, 2=Power)"},
+        )
+
+    def test_unknown_value_for_overridden_field_falls_back_to_raw_rendering(self):
+        self.holder["get_profiles"] = lambda: ("1.0", copy.deepcopy(_PROFILES))
+        self.holder["get_fields"] = lambda _name: [
+            {
+                "name": "node_power_balancing_mode",
+                "unit": "-",
+                "value": 9,
+                "limit_min": 1,
+                "limit_max": 2,
+                "has_limits": True,
+            }
+        ]
+        static_dict = self._run_ampp("human")
+        ampp_dict = static_dict["ampp"]
+        profile_0 = next(
+            v for v in ampp_dict.values() if isinstance(v, dict) and v.get("name") == "profile_0"
+        )
+        self.assertEqual(
+            profile_0["fields"], {"node_power_management_balancing_mode": "9 - (min=1, max=2)"}
+        )
+
+    def test_node_power_limit_override_renames_only_without_decoding(self):
+        # NODE_POWER_LIMIT is the rename-only case (continuous Watts value,
+        # no value_labels) -- confirm the display name changes but the
+        # value/unit/min/max rendering stays the original raw format.
+        self.holder["get_profiles"] = lambda: ("1.0", copy.deepcopy(_PROFILES))
+        self.holder["get_fields"] = lambda _name: [
+            {
+                "name": "node_power_limit",
+                "unit": "W",
+                "value": 16000,
+                "limit_min": 8000,
+                "limit_max": 16000,
+                "has_limits": True,
+            }
+        ]
+        static_dict = self._run_ampp("human")
+        ampp_dict = static_dict["ampp"]
+        profile_0 = next(
+            v for v in ampp_dict.values() if isinstance(v, dict) and v.get("name") == "profile_0"
+        )
+        self.assertEqual(
+            profile_0["fields"], {"node_power_management_limit": "16000 W (min=8000, max=16000)"}
+        )
+
+    def test_json_output_renamed_field_uses_display_name_but_keeps_raw_value(self):
+        # JSON must match the human-readable view's field name for a renamed
+        # override, while value/unit/limits stay raw/undecoded so
+        # --ampp-configure @<path> round-tripping still works with real
+        # numbers, not decoded label strings.
+        self.holder["get_profiles"] = lambda: ("1.0", copy.deepcopy(_PROFILES))
+        self.holder["get_fields"] = lambda _name: [
+            {
+                "name": "node_power_balancing_mode",
+                "unit": "-",
+                "value": 2,
+                "limit_min": 1,
+                "limit_max": 2,
+                "has_limits": True,
+            }
+        ]
+        static_dict = self._run_ampp("json")
+        field = static_dict["ampp"]["profiles"][0]["fields"][0]
+        self.assertEqual(
+            field,
+            {
+                "name": "node_power_management_balancing_mode",
+                "unit": "-",
+                "value": 2,
+                "limit_min": 1,
+                "limit_max": 2,
+                "has_limits": True,
+            },
+        )
+
+    def test_json_output_decode_only_field_name_unchanged(self):
+        # BOOST_MODE/MAX_UCIE_DPM_LEVEL/MIN_UCIE_DPM_LEVEL were never renamed, so
+        # JSON's "name" must stay exactly as the driver reported it --
+        # including its original case -- rather than being normalized to the
+        # override table's own (lowercase) key. Only the value legend is
+        # decode-only, and that stays out of JSON entirely -- "value" below
+        # is the raw int, not "1 (0=No Boost, 1=Boost)".
+        self.holder["get_profiles"] = lambda: ("1.0", copy.deepcopy(_PROFILES))
+        self.holder["get_fields"] = lambda _name: [
+            {
+                "name": "boost_mode",
+                "unit": "-",
+                "value": 1,
+                "limit_min": 0,
+                "limit_max": 0,
+                "has_limits": False,
+            }
+        ]
+        static_dict = self._run_ampp("json")
+        field = static_dict["ampp"]["profiles"][0]["fields"][0]
+        self.assertEqual(field["name"], "boost_mode")
+        self.assertEqual(field["value"], 1)
+
+    def test_json_output_field_without_override_unaffected(self):
+        self.holder["get_profiles"] = lambda: ("1.0", copy.deepcopy(_PROFILES))
+        self.holder["get_fields"] = lambda _name: [
+            {
+                "name": "ppt0_limit",
+                "unit": "W",
+                "value": 300,
+                "limit_min": 100,
+                "limit_max": 700,
+                "has_limits": True,
+            }
+        ]
+        static_dict = self._run_ampp("json")
+        field = static_dict["ampp"]["profiles"][0]["fields"][0]
+        self.assertEqual(
+            field,
+            {
+                "name": "ppt0_limit",
+                "unit": "W",
+                "value": 300,
+                "limit_min": 100,
+                "limit_max": 700,
+                "has_limits": True,
+            },
+        )

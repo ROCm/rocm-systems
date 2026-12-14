@@ -3686,6 +3686,87 @@ class AMDSMIHelpers:
     NPM_BALANCING_MODE_TO_CLI = {"PB": "POWER_BALANCING", "FB": "FREQUENCY_BALANCING"}
     NPM_BALANCING_MODE_FROM_CLI = {"POWER_BALANCING": "PB", "FREQUENCY_BALANCING": "FB"}
 
+    # AMPP fields are opaque name/value/unit tuples taken verbatim from sysfs
+    # (amdsmi_ampp_field_t never maps them to an enum). Keys are the field's
+    # lowercased, whitespace-normalized name -- deliberately more permissive
+    # than amdsmi_configure_ampp_profile()'s own ASCII case-insensitive match,
+    # to tolerate minor spelling drift against this table specifically. An
+    # empty "value_labels" means rename-only (raw rendering kept, just under
+    # the new display name); "display_name": None means decode-only (no
+    # rename, keeps the field's own as-reported name). Add an entry here for
+    # similar display-only workarounds.
+    AMPP_FIELD_DISPLAY_OVERRIDES = {
+        "boost_mode": {"display_name": None, "value_labels": {0: "No Boost", 1: "Boost"}},
+        "node_power_balancing_mode": {
+            "display_name": "node_power_management_balancing_mode",
+            "value_labels": {1: "Frequency", 2: "Power"},
+        },
+        "node_power_boost_mode": {
+            "display_name": "node_power_management_boost_mode",
+            "value_labels": {0: "No Boost", 1: "Boost"},
+        },
+        "node_power_limit": {"display_name": "node_power_management_limit", "value_labels": {}},
+        "max_ucie_dpm_level": {"display_name": None, "value_labels": {0: "lower", 1: "higher"}},
+        "min_ucie_dpm_level": {"display_name": None, "value_labels": {0: "lower", 1: "higher"}},
+    }
+
+    @staticmethod
+    def format_ampp_field(field):
+        """Return (display_name, formatted_value) for one AMPP field dict
+        (as returned by amdsmi_get_ampp_fields), applying
+        AMPP_FIELD_DISPLAY_OVERRIDES when the field name has a known override.
+
+        Falls back to the raw "<value> <unit> (min=.., max=..)" rendering
+        when there is no override, or when an override's value doesn't match
+        one of its known value_labels (e.g. an unexpected driver value).
+        """
+        lookup_name = field["name"].strip().lower().replace(" ", "_")
+        override = AMDSMIHelpers.AMPP_FIELD_DISPLAY_OVERRIDES.get(lookup_name)
+        display_name = AMDSMIHelpers.ampp_display_name(field["name"])
+        current_label = None
+        if override:
+            current_label = override["value_labels"].get(field["value"])
+
+        if override and current_label is not None:
+            legend = ", ".join(
+                f"{value}={label}" for value, label in sorted(override["value_labels"].items())
+            )
+            return display_name, f"{field['value']} ({legend})"
+
+        value_str = f"{field['value']} {field['unit']}"
+        if field["has_limits"]:
+            value_str += f" (min={field['limit_min']}, max={field['limit_max']})"
+        return display_name, value_str
+
+    @staticmethod
+    def ampp_display_name(raw_name):
+        """Just the display-name half of format_ampp_field's rename, for
+        callers that only have a name (no full field dict) -- e.g. the
+        --ampp-configure confirmation message, which should echo back the
+        same name `static --ampp` shows rather than the raw key it resolved
+        to internally.
+        """
+        lookup_name = raw_name.strip().lower().replace(" ", "_")
+        override = AMDSMIHelpers.AMPP_FIELD_DISPLAY_OVERRIDES.get(lookup_name)
+        return (override["display_name"] if override else None) or raw_name
+
+    @staticmethod
+    def resolve_ampp_field_key(key):
+        """Inverse of format_ampp_field's rename, for the --ampp-configure
+        write direction: if *key* matches some override's display_name
+        (case-insensitively), return that override's raw key instead, so a
+        name copied straight out of `static --ampp`'s output is also
+        accepted. Anything else (an already-raw name, or an unknown field)
+        passes through unchanged.
+        """
+        lookup_name = key.strip().lower().replace(" ", "_")
+        for raw_name, override in AMDSMIHelpers.AMPP_FIELD_DISPLAY_OVERRIDES.items():
+            if override["display_name"] is None:
+                continue  # decode-only override, not a rename -- nothing to resolve
+            if override["display_name"] == lookup_name:
+                return raw_name
+        return key
+
     def is_npm_enabled(self, node_handle) -> bool:
         """Check whether NPM (Node Power Management) is enabled on a node.
 
