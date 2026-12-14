@@ -666,8 +666,11 @@ An acquire-only gfx1250 control replaces the three-dword device writeback
 and one-dword LDS drain with four NOPs. Its load, store and XNACK waits remain
 in place. On gfx1201 the acquire-only control replaces the combined load/LDS
 drain with a NOP.
-On gfx1100 the returning `global_atomic_add_u32 ... glc` overwrites a literal
-zero vector offset and leaves the scalar address intact. Two e32 moves establish
+On gfx1100 an original `s_waitcnt` with a zero LGKM limit completes the
+kernarg pointer loads used to bound the output stores. The same wait can
+also drain other counters. The returning `global_atomic_add_u32 ... glc`
+overwrites a literal zero vector offset and leaves the scalar address intact.
+Two e32 moves establish
 the zero offset and addend one. The original release waits for VS and LGKM. The
 acquire-only control replaces the LGKM drain with a NOP and keeps the VS wait,
 the VM return-ready wait and both cache invalidations (`buffer_gl1_inv` then
