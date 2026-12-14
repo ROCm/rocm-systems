@@ -144,8 +144,8 @@ uint32_t BlitSdma<useGCR, scopeFields>::broadcast_copy_command_size() {
 
 template <bool useGCR, bool scopeFields>
 BlitSdma<useGCR, scopeFields>::BlitSdma()
-    : agent_(NULL),
-      queue_start_addr_(NULL),
+    : agent_(nullptr),
+      queue_start_addr_(nullptr),
       bytes_queued_(0),
       parity_(false),
       cached_reserve_index_(0),
@@ -177,7 +177,7 @@ template <bool useGCR, bool scopeFields> BlitSdma<useGCR, scopeFields>::~BlitSdm
 template <bool useGCR, bool scopeFields>
 hsa_status_t BlitSdma<useGCR, scopeFields>::Initialize(const core::Agent& agent, bool use_xgmi,
                                           size_t linear_copy_size_override, int rec_eng) {
-  if (queue_start_addr_ != NULL) {
+  if (queue_start_addr_ != nullptr) {
     // Already initialized.
     return HSA_STATUS_SUCCESS;
   }
@@ -241,7 +241,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::Initialize(const core::Agent& agent,
       kQueueSize, 0x1000,
       core::MemoryRegion::AllocateExecutable | core::MemoryRegion::AllocateNonPaged);
 
-  if (queue_start_addr_ == NULL) {
+  if (queue_start_addr_ == nullptr) {
     return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
   }
   MAKE_NAMED_SCOPE_GUARD(cleanupOnException, [&]() { Destroy(); };);
@@ -310,17 +310,19 @@ template <bool useGCR, bool scopeFields> hsa_status_t BlitSdma<useGCR, scopeFiel
   if (queue_resource_.QueueId != 0) {
     // Release queue resources from the kernel
     auto err = agent_->driver().DestroyQueue(queue_resource_.QueueId);
-    assert(err == HSA_STATUS_SUCCESS);
-    (void)err;
+    if (err != HSA_STATUS_SUCCESS) {
+      assert(false && "DestroyQueue failed");
+      log_warning_n(1, "BlitSdma::Destroy: DestroyQueue failed, status %d.\n", err);
+    }
     memset(&queue_resource_, 0, sizeof(queue_resource_));
   }
 
-  if (queue_start_addr_ != NULL) {
+  if (queue_start_addr_ != nullptr) {
     // Release queue buffer.
     agent_->system_deallocator()(queue_start_addr_);
   }
 
-  queue_start_addr_ = NULL;
+  queue_start_addr_ = nullptr;
   cached_reserve_index_ = 0;
   cached_commit_index_ = 0;
 
@@ -426,8 +428,14 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitCommand(const void* cmd, size_
   uint32_t num_poll_command = 0;
   uint32_t num_poll_signals = 0;
 
-  // Cached copy of dep_signals[i]->LoadRelaxed
-  uint64_t dep_signals_value[HSA_MAX_DEP_SIGNALS];
+  // Cached copy of dep_signals[i]->LoadRelaxed. Inline storage for up to
+  // HSA_MAX_DEP_SIGNALS entries, heap only above that.
+  uint64_t dep_signals_value_stack[HSA_MAX_DEP_SIGNALS];
+  std::vector<uint64_t> dep_signals_value_heap(
+      dep_signals.size() > HSA_MAX_DEP_SIGNALS ? dep_signals.size() : 0);
+  uint64_t* dep_signals_value = dep_signals.size() <= HSA_MAX_DEP_SIGNALS
+      ? dep_signals_value_stack
+      : dep_signals_value_heap.data();
 
   for (size_t i = 0; i < dep_signals.size(); ++i) {
     // The signal is 64 bit value, and poll checks for 32 bit value.
@@ -853,7 +861,14 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitPrologue(
   const bool emit_deps = !fused_bodies || profiling_enabled;
 
   uint32_t num_poll_command = 0;
-  uint64_t dep_signals_value[HSA_MAX_DEP_SIGNALS];
+  // Cached copy of dep_signals[i]->LoadRelaxed. Inline storage for up to
+  // HSA_MAX_DEP_SIGNALS entries, heap only above that.
+  uint64_t dep_signals_value_stack[HSA_MAX_DEP_SIGNALS];
+  std::vector<uint64_t> dep_signals_value_heap(
+      dep_signals.size() > HSA_MAX_DEP_SIGNALS ? dep_signals.size() : 0);
+  uint64_t* dep_signals_value = dep_signals.size() <= HSA_MAX_DEP_SIGNALS
+      ? dep_signals_value_stack
+      : dep_signals_value_heap.data();
 
   if (emit_deps) {
     for (size_t i = 0; i < dep_signals.size(); ++i) {
@@ -1144,7 +1159,14 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
   // --- Prologue size computation ---
   uint32_t prologue_size = 0;
   uint32_t num_poll_command = 0;
-  uint64_t dep_signals_value[HSA_MAX_DEP_SIGNALS];
+  // Cached copy of dep_signals[i]->LoadRelaxed. Inline storage for up to
+  // HSA_MAX_DEP_SIGNALS entries, heap only above that.
+  uint64_t dep_signals_value_stack[HSA_MAX_DEP_SIGNALS];
+  std::vector<uint64_t> dep_signals_value_heap(
+      dep_signals.size() > HSA_MAX_DEP_SIGNALS ? dep_signals.size() : 0);
+  uint64_t* dep_signals_value = dep_signals.size() <= HSA_MAX_DEP_SIGNALS
+      ? dep_signals_value_stack
+      : dep_signals_value_heap.data();
 
   if (need_prologue) {
     const bool emit_deps = profiling_enabled;
@@ -2186,7 +2208,11 @@ template <bool useGCR, bool scopeFields> bool BlitSdma<useGCR, scopeFields>::Can
 template <bool useGCR, bool scopeFields>
 void BlitSdma<useGCR, scopeFields>::BuildFenceCommand(char* fence_command_addr, uint32_t* fence,
                                          uint32_t fence_value) {
-  assert(fence_command_addr != NULL);
+  if (fence_command_addr == nullptr) {
+    // Unrecoverable: a null command address would submit garbage to the SDMA ring.
+    throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ARGUMENT,
+                             "BuildFenceCommand: fence_command_addr is NULL.");
+  }
 
   // GFX12 or later use a different packet format that is incompatible (fields changed in size and location).
   if (agent_->supported_isas()[0]->GetMajorVersion() >= 12) {
@@ -3344,13 +3370,21 @@ template <bool useGCR, bool scopeFields> void BlitSdma<useGCR, scopeFields>::Bui
 }
 
 template <bool useGCR, bool scopeFields> void BlitSdma<useGCR, scopeFields>::BuildHdpFlushCommand(char* cmd_addr) {
-  assert(cmd_addr != NULL);
+  if (cmd_addr == nullptr) {
+    // Unrecoverable: a null command address would submit garbage to the SDMA ring.
+    throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ARGUMENT,
+                             "BuildHdpFlushCommand: cmd_addr is NULL.");
+  }
   SDMA_PKT_HDP_FLUSH* addr = reinterpret_cast<SDMA_PKT_HDP_FLUSH*>(cmd_addr);
   memcpy(addr, &hdp_flush_cmd, flush_command_size_);
 }
 
 template <bool useGCR, bool scopeFields> void BlitSdma<useGCR, scopeFields>::BuildGCRCommand(char* cmd_addr, bool invalidate) {
-  assert(cmd_addr != NULL);
+  if (cmd_addr == nullptr) {
+    // Unrecoverable: a null command address would submit garbage to the SDMA ring.
+    throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ARGUMENT,
+                             "BuildGCRCommand: cmd_addr is NULL.");
+  }
   assert(useGCR && "Unsupported SDMA command - GCR.");
 
   if (is_gfx125plus_) {
