@@ -495,6 +495,25 @@ TEST(SysfsTopologyTest, W7900PublishesComputeIpDiscoveryVersions) {
   }
 }
 
+TEST(SysfsTopologyTest, Rx9060XtPublishesGraphicsIpVersion) {
+  Sysfs sysfs;
+  util::StringDiagnostic diagnostic;
+  auto identity_result = config::load_device_identity(
+      std::string(CONFIG_DIR) + "/gfx1200_rx9060xt.json", kEmbeddedSchema, diagnostic.emitter());
+  ASSERT_TRUE(identity_result.succeeded()) << diagnostic.message();
+  const auto &identity = identity_result.value();
+  auto gpu = gpu_info_from_config(identity.device, 1);
+  gpu.drm_render_minor = 128;
+  ASSERT_FALSE(sysfs.generate(gpu).empty());
+
+  for (const std::string node : {"card0", "renderD128"}) {
+    const std::string base = sysfs.drm_path() + "/" + node + "/device/ip_discovery/die/0/";
+    EXPECT_EQ(read_sysfs_file(base + "11/0/major"), "12\n");
+    EXPECT_EQ(read_sysfs_file(base + "11/0/minor"), "0\n");
+    EXPECT_EQ(read_sysfs_file(base + "11/0/revision"), "0\n");
+  }
+}
+
 TEST(SysfsTopologyTest, R9700PublishesComputeIpDiscoveryVersions) {
   Sysfs sysfs;
   util::StringDiagnostic diagnostic;

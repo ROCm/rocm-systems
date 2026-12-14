@@ -2435,6 +2435,7 @@ TEST(ConfigLoaderTest, LoadRx9060XtProfile) {
   EXPECT_EQ(loaded.target, ROCJITSU_CODE_TARGET_GFX1200);
   EXPECT_EQ(loaded.device.gfx_target_version, 120000u);
   EXPECT_EQ(loaded.device.device_id, 0x7590u);
+  EXPECT_EQ(loaded.device.pci_revision_id, 0xc0u);
   EXPECT_EQ(loaded.device.local_mem_size, 16ull << 30);
   EXPECT_EQ(loaded.device.simd_count, 64u);
   EXPECT_EQ(loaded.device.simd_per_cu, 2u);

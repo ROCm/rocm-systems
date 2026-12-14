@@ -9,8 +9,12 @@
       "device": {
         "gpu_id": 1200,
         "gfx_target_version": 120000,
+        "ip_versions": [
+          {"hardware_id": 11, "major": 12, "minor": 0, "revision": 0}
+        ],
         "vendor_id": 4098,
         "device_id": 30096,
+        "pci_revision_id": 192,
         "family_id": 152,
         "marketing_name": "AMD Radeon RX 9060 XT",
         "num_shader_engines": 2,
