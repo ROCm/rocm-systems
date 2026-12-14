@@ -44,15 +44,15 @@ struct engine_config
     std::uint32_t machine_id = 0;
 };
 
-/// Machine ID used when the low 32 bits of the node ID are 0: Perfetto reads machine ID 0
-/// as "no machine ID".
+/// Machine ID used when the low 32 bits of the machine hash are 0: Perfetto reads machine
+/// ID 0 as "no machine ID".
 inline constexpr std::uint32_t k_fallback_machine_id = 1;
 
-/// @brief Returns the Perfetto machine ID for a node: the low 32 bits of @p node_id, or
-/// k_fallback_machine_id when they are 0. Logs a warning when it uses the fallback.
-/// @param node_id the 64-bit ID of the node
+/// @brief Returns the Perfetto machine ID for a machine hash: the low 32 bits of
+/// @p machine_hash, or k_fallback_machine_id when they are 0.
+/// @param machine_hash 64-bit hash of what identifies the machine
 [[nodiscard]] std::uint32_t
-perfetto_machine_id(std::uint64_t node_id);
+perfetto_machine_id(std::uint64_t machine_hash);
 
 /// @brief Returns TracePacket.machine_id = @p machine_id serialized as protobuf bytes:
 /// the tag, then the value. The engine appends these bytes to every packet that it

@@ -50,7 +50,7 @@ make_test_config()
 // perfetto_machine_id
 // ----------------------------------------------------------------------------
 
-TEST(perfetto_machine_id, uses_the_low_32_bits_of_the_node_id)
+TEST(perfetto_machine_id, uses_the_low_32_bits_of_the_hash)
 {
     constexpr std::uint32_t k_low_bits  = 0x2345'6789;
     constexpr std::uint64_t k_high_bits = 0xABCD'EF01'0000'0000;
@@ -63,9 +63,9 @@ TEST(perfetto_machine_id, uses_the_low_32_bits_of_the_node_id)
 
 TEST(perfetto_machine_id, replaces_zero_low_bits_with_a_fallback)
 {
-    constexpr std::uint64_t k_node_id = 0xABCD'EF01'0000'0000;
+    constexpr std::uint64_t k_machine_hash = 0xABCD'EF01'0000'0000;
 
-    const auto machine_id = rocprofsys::core::perfetto_machine_id(k_node_id);
+    const auto machine_id = rocprofsys::core::perfetto_machine_id(k_machine_hash);
 
     EXPECT_EQ(machine_id, rocprofsys::core::k_fallback_machine_id);
 }

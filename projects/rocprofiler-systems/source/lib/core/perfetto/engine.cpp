@@ -13,7 +13,9 @@
 #include <perfetto.h>
 
 #include <atomic>
+#include <functional>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -158,19 +160,11 @@ std::once_flag g_sdk_init_flag;
 }  // namespace
 
 std::uint32_t
-perfetto_machine_id(std::uint64_t node_id)
+perfetto_machine_id(std::uint64_t machine_hash)
 {
-    // TracePacket.machine_id has 32 bits: keep the low 32 bits of the node ID.
-    const auto low_bits = static_cast<std::uint32_t>(node_id);
-    if(low_bits == 0)
-    {
-        LOG_WARNING("The low 32 bits of this node's ID are 0. These bits are used as the "
-                    "Perfetto machine ID, and Perfetto reads 0 as no machine ID. "
-                    "To prevent this, the fallback machine ID {} is used.",
-                    k_fallback_machine_id);
-        return k_fallback_machine_id;
-    }
-    return low_bits;
+    // TracePacket.machine_id has 32 bits: keep the low 32 bits of the hash
+    const auto low_bits = static_cast<std::uint32_t>(machine_hash);
+    return low_bits == 0 ? k_fallback_machine_id : low_bits;
 }
 
 // The engine appends the machine ID to packets that are already serialized, so it needs
@@ -221,7 +215,9 @@ build_engine_config_from_settings()
     out.suppress_sdk_log_output =
         !config::output_filtering::is_log_output_enabled_for_current_mpi_rank();
 
-    out.machine_id = perfetto_machine_id(node_info::get_instance().id);
+    const auto& node = node_info::get_instance();
+    out.machine_id =
+        perfetto_machine_id(std::hash<std::string>{}(node.boot_id + node.pid_namespace));
 
     return out;
 }
