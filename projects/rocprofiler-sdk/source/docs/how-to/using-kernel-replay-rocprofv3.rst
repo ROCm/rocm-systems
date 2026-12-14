@@ -370,14 +370,10 @@ Upon execution, ``rocprofv3`` generates one set of files for all three groups un
 - demo_results.json
 - demo_counter_collection.csv
 
-The application prints the same result it prints without the profiler. Each kernel ran three
-times, and ``y`` still holds one ``saxpy``:
-
-.. code-block:: text
-
-   y[0] = 4.0 (expected 4.0)
-
-Without the restore between passes, three runs of ``saxpy`` would have left ``8.0`` in ``y``.
+The application's last line prints ``y[0]`` next to the value that one ``saxpy`` leaves there,
+``4.0``. Each kernel runs three times, and ``y`` still has to hold one ``saxpy``. Without the
+restore between passes, three runs of ``saxpy`` would leave ``8.0`` in ``y``. The line is not
+shown here, because this example has not been run on a GPU.
 
 Reading the results
 -------------------

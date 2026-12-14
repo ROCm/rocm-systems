@@ -356,15 +356,11 @@ such as:
 - demo_results.json
 - demo_counter_collection.csv
 
-The application prints the same result it prints without the profiler. The phase ran twice, and
-``z`` holds the result of one run of it:
-
-.. code-block:: text
-
-   z[0] = 5.0 (expected 5.0)
-
-Without the restore between passes, the second ``saxpy`` would have started from the ``y`` the
-first one wrote, and ``z[0]`` would be ``7.0``.
+The application's last line prints ``z[0]`` next to the value that one run of the phase leaves
+there, ``5.0``. The phase runs twice, and ``z`` still has to hold the result of one run of it.
+Without the restore between passes, the second ``saxpy`` would start from the ``y`` the first one
+wrote, and ``z[0]`` would be ``7.0``. The line is not shown here, because this example has not
+been run on a GPU.
 
 Reading the results
 -------------------
