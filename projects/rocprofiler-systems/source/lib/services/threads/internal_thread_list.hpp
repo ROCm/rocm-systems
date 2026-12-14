@@ -38,9 +38,11 @@ public:
     explicit rescan_scope(std::shared_mutex& gate);
 
     /// Does not block; owns_lock() is false when a creation is in flight.
+    /// Not used in production yet: the monitor takes the blocking form. Kept for a
+    /// rescanner that must skip a pass instead of waiting for creations.
     rescan_scope(std::shared_mutex& gate, std::try_to_lock_t);
 
-    /// True when the scope owns the gate.
+    /// True when the scope owns the gate. Only meaningful for the try_to_lock form.
     [[nodiscard("ownership decides whether the rescan may proceed")]] bool owns_lock()
         const noexcept;
 
@@ -65,7 +67,10 @@ public:
     /// Forgets @p tid. No-op if it is not in the list.
     void remove(pid_type tid);
 
-    /// True when @p tid is in the list.
+    /// True when @p tid is in the list. Production readers today: thread_monitor (to
+    /// classify a started thread) and pthread_create_gotcha (to classify a creator).
+    /// Neither sampler consults it yet; that is a follow-up change. The list only
+    /// records what a thread is; the caller decides what to do with it.
     [[nodiscard("the membership result must be used")]] bool contains(pid_type tid) const;
 
     /// Removes every listed TID that is not in @p live_tids. Other TIDs are untouched.
@@ -80,7 +85,7 @@ public:
     begin_rescan() const;
 
     /// Non-blocking begin_rescan(). The scope does not own the gate when a creation
-    /// is in flight.
+    /// is in flight. Not used in production yet; see rescan_scope.
     [[nodiscard("the scope releases the gate when destroyed")]] rescan_scope
     try_begin_rescan() const;
 

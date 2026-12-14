@@ -7,6 +7,7 @@
 #include "services/threads/internal_thread_list.hpp"
 #include "services/threads/task_reader.hpp"
 #include "services/threads/thread_observer_interface.hpp"
+#include "services/threads/thread_subscriber_interface.hpp"
 #include "services/threads/thread_watcher.hpp"
 
 #include <fmt/format.h>
@@ -29,7 +30,9 @@ enum class thread_origin
 };
 
 /// One reported change of a thread. `origin` and `name` of an exited thread are the
-/// ones recorded when it started.
+/// ones recorded when it started. The only production caller of run_once() ignores the
+/// returned events (the monitor logs them itself); a caller that acts on a pass
+/// subscribes with thread_monitor::subscribe() instead.
 struct thread_event
 {
     pid_type      tid;
@@ -51,6 +54,19 @@ public:
     explicit thread_monitor(internal_thread_list& list)
     : m_list{ &list }
     {}
+
+    /**
+     * @brief Publish application threads to @p subscriber.
+     *
+     * It is told of every application thread that starts or exits from now on, in the
+     * order subscribers were added. Not thread-safe: call it before the thread that
+     * calls run_once() starts. The subscriber must outlive the monitor. No production
+     * code subscribes yet.
+     */
+    void subscribe(thread_subscriber_interface& subscriber)
+    {
+        m_subscribers.push_back(&subscriber);
+    }
 
     /**
      * @brief Run one scan while holding the rescan gate for the whole pass.
@@ -83,6 +99,13 @@ public:
         auto       name   = task_reader<Posix>::read_comm(entry.tid);
         report(entry.tid, true, origin, name);
         m_started[entry.tid] = { .origin = origin, .name = std::move(name) };
+        if(origin == thread_origin::application)
+        {
+            for(auto* subscriber : m_subscribers)
+            {
+                subscriber->register_thread(entry.tid);
+            }
+        }
     }
 
     void on_thread_exited(const thread_entry& entry) override
@@ -96,6 +119,13 @@ public:
                 fmt::format("thread {} exited without a recorded start", entry.tid));
         }
         report(entry.tid, false, found->second.origin, found->second.name);
+        if(found->second.origin == thread_origin::application)
+        {
+            for(auto* subscriber : m_subscribers)
+            {
+                subscriber->unregister_thread(entry.tid);
+            }
+        }
         m_started.erase(found);
     }
 
@@ -129,10 +159,11 @@ private:
             { .tid = tid, .origin = origin, .started = started, .name = name });
     }
 
-    internal_thread_list*              m_list;
-    thread_watcher<Posix>              m_watcher;
-    std::vector<thread_event>          m_events;
-    std::map<pid_type, started_thread> m_started;
-    bool                               m_listing_failed = false;
+    internal_thread_list*                     m_list;
+    std::vector<thread_subscriber_interface*> m_subscribers;
+    thread_watcher<Posix>                     m_watcher;
+    std::vector<thread_event>                 m_events;
+    std::map<pid_type, started_thread>        m_started;
+    bool                                      m_listing_failed = false;
 };
 }  // namespace rocprofsys::services::threads

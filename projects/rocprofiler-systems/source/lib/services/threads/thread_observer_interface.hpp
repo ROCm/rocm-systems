@@ -18,7 +18,10 @@ struct thread_entry
     std::optional<std::uint64_t> start_ticks;
 };
 
-/// Receives the changes a thread_watcher finds in one scan.
+/// Receives the changes a thread_watcher finds in one scan. thread_monitor (logging and
+/// pruning the internal list) is the only implementation today; the cpu-snap sampler
+/// becomes a second one in a follow-up change, attaching and detaching per thread in
+/// the two thread callbacks.
 class thread_observer_interface
 {
 public:

@@ -3,8 +3,10 @@
 
 #include "services/threads/internal_thread_list.hpp"
 #include "services/threads/tests/mock_posix.hpp"
+#include "services/threads/tests/mock_thread_subscriber.hpp"
 #include "services/threads/thread_monitor.hpp"
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <cstdint>
@@ -21,7 +23,10 @@ using rocprofsys::services::threads::tests::expect_failed_listing;
 using rocprofsys::services::threads::tests::expect_listing;
 using rocprofsys::services::threads::tests::gmock_posix_api;
 using rocprofsys::services::threads::tests::mock_posix;
+using rocprofsys::services::threads::tests::mock_thread_subscriber;
 using rocprofsys::services::threads::tests::posix_mock_session;
+using testing::InSequence;
+using testing::StrictMock;
 
 constexpr pid_type k_tid_internal    = 201;
 constexpr pid_type k_tid_application = 202;
@@ -198,5 +203,85 @@ TEST(thread_monitor, run_once_holds_the_rescan_gate_during_the_scan)
 
     EXPECT_FALSE(gate_owned_by_other);
     EXPECT_TRUE(list.try_begin_rescan().owns_lock());
+}
+
+TEST(thread_monitor, subscriber_is_told_of_application_threads_only)
+{
+    posix_mock_session                 posix;
+    internal_thread_list               list;
+    thread_monitor<mock_posix>         monitor{ list };
+    StrictMock<mock_thread_subscriber> subscriber;
+
+    monitor.subscribe(subscriber);
+    list.add(k_tid_internal);
+    expect_first_scan(posix.api);
+    EXPECT_CALL(subscriber, register_thread(k_tid_application));
+
+    ASSERT_EQ(monitor.run_once().size(), 2U);
+}
+
+TEST(thread_monitor, subscriber_is_told_when_an_application_thread_exits)
+{
+    posix_mock_session                 posix;
+    internal_thread_list               list;
+    thread_monitor<mock_posix>         monitor{ list };
+    StrictMock<mock_thread_subscriber> subscriber;
+
+    monitor.subscribe(subscriber);
+    list.add(k_tid_internal);
+    expect_first_scan(posix.api);
+    EXPECT_CALL(subscriber, register_thread(k_tid_application));
+    ASSERT_EQ(monitor.run_once().size(), 2U);
+
+    // The internal thread exits as well; only the application exit is published.
+    list.remove(k_tid_internal);
+    expect_listing(posix.api, {});
+    EXPECT_CALL(subscriber, unregister_thread(k_tid_application));
+    ASSERT_EQ(monitor.run_once().size(), 2U);
+}
+
+TEST(thread_monitor, every_subscriber_is_told_in_the_order_it_subscribed)
+{
+    posix_mock_session                 posix;
+    internal_thread_list               list;
+    thread_monitor<mock_posix>         monitor{ list };
+    StrictMock<mock_thread_subscriber> first;
+    StrictMock<mock_thread_subscriber> second;
+
+    monitor.subscribe(first);
+    monitor.subscribe(second);
+    list.add(k_tid_internal);
+    expect_first_scan(posix.api);
+    const InSequence order;
+    EXPECT_CALL(first, register_thread(k_tid_application));
+    EXPECT_CALL(second, register_thread(k_tid_application));
+
+    ASSERT_EQ(monitor.run_once().size(), 2U);
+}
+
+TEST(thread_monitor, recycled_tid_is_unregistered_then_registered_again)
+{
+    posix_mock_session                 posix;
+    internal_thread_list               list;
+    thread_monitor<mock_posix>         monitor{ list };
+    StrictMock<mock_thread_subscriber> subscriber;
+
+    monitor.subscribe(subscriber);
+    list.add(k_tid_internal);
+    expect_first_scan(posix.api);
+    EXPECT_CALL(subscriber, register_thread(k_tid_application));
+    ASSERT_EQ(monitor.run_once().size(), 2U);
+
+    // The application TID is reused by a new thread with a different start time.
+    expect_listing(
+        posix.api,
+        { { .tid = k_tid_internal, .start_ticks = k_ticks_internal },
+          { .tid = k_tid_application, .start_ticks = k_ticks_application + 1 } });
+    expect_comm(posix.api, k_tid_application, "reused");
+    const InSequence order;
+    EXPECT_CALL(subscriber, unregister_thread(k_tid_application));
+    EXPECT_CALL(subscriber, register_thread(k_tid_application));
+
+    ASSERT_EQ(monitor.run_once().size(), 2U);
 }
 }  // namespace
