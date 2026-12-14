@@ -22,8 +22,17 @@
  */
 
 #include "KFDTestUtil.hpp"
+#include <errno.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 #include <sys/time.h>
+#include <sys/wait.h>
+#include <iostream>
+#include <string>
 #include <sys/mman.h>
 #include <algorithm>
 #include <vector>
@@ -282,6 +291,84 @@ HSAuint64 GetSystemTickCountInMicroSec() {
     struct timeval t;
     gettimeofday(&t, 0);
     return t.tv_sec * 1000000ULL + t.tv_usec;
+}
+
+bool WaitChildExit(pid_t pid, unsigned int timeoutMs, std::string *why) {
+    const HSAuint64 deadline = GetSystemTickCountInMicroSec() + timeoutMs * 1000ULL;
+    int status = 0;
+    pid_t ret;
+
+    while ((ret = waitpid(pid, &status, WNOHANG)) == 0 ||
+           (ret < 0 && errno == EINTR)) {
+        if (GetSystemTickCountInMicroSec() >= deadline) {
+            kill(pid, SIGKILL);
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+                ;
+            if (why)
+                *why = "child " + std::to_string(pid) + " did not exit within " +
+                       std::to_string(timeoutMs) + " ms, killed";
+            return false;
+        }
+        usleep(10000);
+    }
+
+    if (ret < 0) {
+        if (why)
+            *why = "waitpid(" + std::to_string(pid) + ") failed: " + strerror(errno);
+        return false;
+    }
+
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+        return true;
+
+    if (why) {
+        if (WIFEXITED(status))
+            *why = "child " + std::to_string(pid) + " exited with status " +
+                   std::to_string(WEXITSTATUS(status));
+        else if (WIFSIGNALED(status))
+            *why = "child " + std::to_string(pid) + " killed by signal " +
+                   std::to_string(WTERMSIG(status));
+        else
+            *why = "child " + std::to_string(pid) + " ended abnormally";
+    }
+    return false;
+}
+
+unsigned int ChildWaitTimeoutMs() {
+    return g_TestTimeOut + 30000;
+}
+
+unsigned int MultiProcessChildWaitTimeoutMs() {
+    return 5 * g_TestTimeOut + 30000;
+}
+
+bool ReadPipeTimeout(int fd, char *c, unsigned int timeoutMs) {
+    struct pollfd pfd = { fd, POLLIN, 0 };
+    const HSAuint64 deadline = GetSystemTickCountInMicroSec() + timeoutMs * 1000ULL;
+    int ret;
+
+    for (;;) {
+        const HSAuint64 now = GetSystemTickCountInMicroSec();
+        const int remainMs = (now >= deadline) ? 0 : (int)((deadline - now + 999) / 1000);
+
+        ret = poll(&pfd, 1, remainMs);
+        if (ret > 0)
+            break;
+        if (ret == 0 || errno != EINTR)
+            return false;
+    }
+
+    ssize_t n;
+    while ((n = read(fd, c, 1)) < 0 && errno == EINTR)
+        ;
+    return n == 1;
+}
+
+[[noreturn]] void ExitChildProcess() {
+    std::cout.flush();
+    std::cerr.flush();
+    fflush(nullptr);
+    _exit(::testing::Test::HasFailure() ? 1 : 0);
 }
 
 bool GPUMemCopy(void* dst, void* src, size_t size, unsigned int node, bool useSdma) {
