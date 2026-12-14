@@ -64,6 +64,8 @@ void write_participant(std::ostream &out, const LdsRaceParticipant &value) {
   }
   if (value.origin == AccessOrigin::TensorToLds)
     out << ",\"origin\":\"tensor_to_lds\",\"mask_role\":\"tensor_samples\"";
+  if (value.origin == AccessOrigin::TensorFromLds)
+    out << ",\"origin\":\"tensor_from_lds\",\"mask_role\":\"tensor_samples\"";
   if (value.transpose_exec)
     out << ",\"mask_role\":\"transpose_source_lanes\",\"anchor_exec\":" << *value.transpose_exec;
   out << '}';

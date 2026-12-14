@@ -975,6 +975,9 @@ memory:
   Unit_hipMemcpyBatchAsync_P2P_Functional:
     <<: *level_default
     tags: [transfer, multigpu]
+  Unit_hipMemcpyBatchAsync_EntryCount:
+    <<: *level_default
+    tags: [transfer]
   Unit_hipMemcpyBatchAsync_IndirectCopy:
     <<: *level_default
     tags: [transfer]
@@ -1050,7 +1053,7 @@ memory:
   Unit_hipExtMemcpyBatchAsync_Wait_OtherDeviceProducer:
     <<: *level_2
     tags: [P1, multigpu]
-  Unit_hipExtMemcpyBatchAsync_StreamCapture_Negative:
+  Unit_hipExtMemcpyBatchAsync_StreamCapture_Positive:
     <<: *level_2
     tags: [P1]
   Unit_hipExtMemcpyBatchAsync_SizesDst_Constraint_Negative:

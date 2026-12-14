@@ -30,6 +30,49 @@ namespace {
 
 namespace aql = rocjitsu::consan::test;
 
+constexpr uint32_t kTensorAliasGlobalIncrementWords = 1u << 16;
+
+// Word 0 starts the global tensor, word 8 holds per-thread state, and word
+// 72 starts the issuing wave's readback of the entire eight-word LDS region.
+bool check_tensor_layout(std::string_view mode, const std::vector<uint32_t> &last_output) {
+  std::array<uint32_t, 8> lds{}, global{};
+  for (uint32_t i = 0; i < lds.size(); ++i) {
+    lds[i] = 100 + i;
+    global[i] = 1000 + i;
+  }
+  if (mode == "tensor_store_b32_rank2") {
+    global[0] = lds[0];
+    global[3] = lds[2];
+  } else if (mode == "tensor_store_b32_iterate") {
+    global[0] = lds[0];
+    global[3] = lds[4];
+  } else if (mode.ends_with("_scatter")) {
+    lds[1] = lds[0];
+    lds[5] = lds[4];
+    global[3] = lds[0];
+  } else if (mode.ends_with("_gather")) {
+    lds[0] = lds[1] = global[3];
+    lds[2] = 0;
+  } else {
+    lds[0] = global[0];
+    lds[1] = global[1];
+    if (!mode.ends_with("_alias")) {
+      const uint32_t second = mode.ends_with("_padding") ? 3 : mode.ends_with("_iterate") ? 4 : 2;
+      lds[second] = global[3];
+      lds[second + 1] = global[4];
+    }
+  }
+  for (uint32_t i = 0; i < lds.size(); ++i) {
+    if (last_output[72 + i] != lds[i] || last_output[i] != global[i]) {
+      std::cerr << mode << " tensor layout word " << i << " LDS=" << last_output[72 + i]
+                << " expected=" << lds[i] << " global=" << last_output[i]
+                << " expected=" << global[i] << '\n';
+      return false;
+    }
+  }
+  return true;
+}
+
 struct Agents {
   hsa_agent_t cpu{}, gpu{};
   std::string_view target;
@@ -138,7 +181,7 @@ int run(int argc, char **argv) {
            "atomic_f64_count, atomic_cas_count, flat_half_values, flat_b64_values, "
            "flat_b128_values, transpose_BITS_SCENARIO, direct_lds_correct, direct_lds_unordered, "
            "async_to_lds_correct, async_to_lds_unordered, async_from_lds_correct, "
-           "async_from_lds_unordered, tensor_load_SCENARIO, observe\n";
+           "async_from_lds_unordered, tensor_load_SCENARIO, tensor_store_SCENARIO, observe\n";
     return 3;
   }
   uint32_t launches = 0;
@@ -169,15 +212,26 @@ int run(int argc, char **argv) {
   const uint32_t flat_width = mode == "flat_b64_values" ? 8 : mode == "flat_b128_values" ? 16 : 0;
   const bool uniform_subword = mode.starts_with("uniform_b8_") || mode.starts_with("uniform_b16_");
   const bool flat_half = mode == "flat_half_values";
-  const bool tensor_rank2 = mode == "tensor_load_b32_rank2";
+  const bool tensor_iterate_alias = mode == "tensor_load_b32_iterate_alias";
+  const bool tensor_layout =
+      mode == "tensor_load_b32_rank2" || mode == "tensor_store_b32_rank2" ||
+      mode == "tensor_load_b32_padding" || mode == "tensor_load_b32_gather" ||
+      mode == "tensor_store_b32_scatter" || mode == "tensor_load_b32_iterate" ||
+      mode == "tensor_store_b32_iterate" || tensor_iterate_alias;
+  const bool pipeline = mode.starts_with("tensor_pipeline_");
+  const bool tensor_extent = mode == "tensor_load_b32_extent";
   const bool tensor_multi = mode == "tensor_load_multi";
   const bool tensor_two_writers = mode == "tensor_load_b32_two_writers";
+  const bool tensor_store = mode.starts_with("tensor_store_");
+  const bool tensor_masked = mode == "tensor_store_b32_masked";
   const uint32_t tensor_width =
-      mode == "tensor_load_b8_overlap"                                                          ? 1
-      : mode == "tensor_load_b16_overlap"                                                       ? 2
-      : mode == "tensor_load_b64_adjacent"                                                      ? 8
-      : mode == "tensor_load_b32_overlap" || tensor_multi || tensor_rank2 || tensor_two_writers ? 4
-                                                                                                : 0;
+      mode == "tensor_load_b8_overlap" || mode == "tensor_store_b8_readread"      ? 1
+      : mode == "tensor_load_b16_overlap" || mode == "tensor_store_b16_overlap"   ? 2
+      : mode == "tensor_load_b64_adjacent" || mode == "tensor_store_b64_adjacent" ? 8
+      : mode == "tensor_load_b32_overlap" || tensor_multi || tensor_layout || tensor_extent ||
+              tensor_two_writers || mode == "tensor_store_b32_mixed" || tensor_masked
+          ? 4
+          : 0;
   const bool async_transfer = mode == "async_to_lds_correct" || mode == "async_to_lds_unordered" ||
                               mode == "async_from_lds_correct" ||
                               mode == "async_from_lds_unordered";
@@ -200,7 +254,7 @@ int run(int argc, char **argv) {
                                                                                                : 0;
   if (!uniform_subword && !flat_width && !flat_half && !atomic_wide && !atomic_cas && !defined &&
       !synchronized && !grouped && wide_width == 0 && !d16 && !transpose_bits && !direct_lds &&
-      !async_transfer && !tensor_width && mode != "observe") {
+      !async_transfer && !tensor_width && !pipeline && mode != "observe") {
     return 3;
   }
   std::string_view target = "gfx1100";
@@ -259,14 +313,17 @@ int run(int argc, char **argv) {
   }
   if (direct_lds && (threads != 128 || wave_size != 64 || workgroups != 1))
     return 3;
-  if ((async_transfer || tensor_width) &&
-      (target != "gfx1250" || threads != 64 || wave_size != 32 || workgroups != 1))
+  if ((async_transfer || tensor_width || pipeline) &&
+      (target != "gfx1250" || threads != (pipeline ? 96u : 64u) || wave_size != 32 ||
+       workgroups != 1))
     return 3;
   const uint32_t transfer_words = async_transfer ? 256u : (target == "gfx942" ? 64u : 320u);
   const uint32_t wave_count = (threads + wave_size - 1) / wave_size;
   const uint32_t tensor_state_word = tensor_two_writers ? 128u : 8u;
   const uint32_t output_words =
-      tensor_width                     ? tensor_state_word + threads
+      tensor_iterate_alias             ? kTensorAliasGlobalIncrementWords + 2
+      : tensor_layout                  ? 80
+      : (tensor_width || pipeline)     ? tensor_state_word + threads
       : (async_transfer || direct_lds) ? 2 * transfer_words + threads
       : uniform_subword                ? 4u
       : transpose_bits                 ? 4u * threads * workgroups
@@ -439,12 +496,28 @@ int run(int argc, char **argv) {
     std::memcpy(static_cast<uint8_t *>(arguments) + 4, &wave_count, 4);
     std::memcpy(static_cast<uint8_t *>(arguments) + 8, &output, 8);
     std::memset(output, 0, output_bytes);
+    if (pipeline) {
+      auto *words = static_cast<uint32_t *>(output);
+      words[0] = 0x1250d001;
+      words[1] = words[2] = words[3] = 0xcccccccc;
+    }
     if (tensor_width) {
       auto *words = static_cast<uint32_t *>(output);
-      words[0] = 0xf4c38167u;
-      words[1] = 0xb598273du;
-      words[2] = (tensor_width == 8 ? 3u : tensor_width / 2) << 16;
-      words[5] = 0xfeedaa55u;
+      if (tensor_layout) {
+        for (uint32_t word = 0; word < 8; ++word)
+          words[word] = 1000 + word;
+        if (tensor_iterate_alias) {
+          // Both iterations write the same LDS slots and carry identical values.
+          words[kTensorAliasGlobalIncrementWords] = words[0];
+          words[kTensorAliasGlobalIncrementWords + 1] = words[1];
+        }
+      } else {
+        words[0] = tensor_store ? 0xaaaaaaaaU : 0xf4c38167u;
+        words[1] = tensor_store ? 0xaaaaaaaaU : 0xb598273du;
+        // These workgroups run outside a cluster, so the multicast mask is zero.
+        words[2] = (tensor_width == 8 ? 3u : tensor_width / 2) << 16;
+        words[5] = 0xfeedaa55u;
+      }
     }
     if (direct_lds || mode.starts_with("async_to_lds_")) {
       for (uint32_t word = 0; word < transfer_words; ++word)
@@ -550,11 +623,57 @@ int run(int argc, char **argv) {
     std::memcpy(last_output.data(), output, output_bytes);
     std::cout << "launch=" << index + 1 << " input=" << input << " output=" << last_output[0] << ','
               << last_output[1] << '\n';
+    if (pipeline) {
+      const bool no_a = mode == "tensor_pipeline_no_a";
+      const bool no_b = mode == "tensor_pipeline_no_b";
+      const bool loop = mode == "tensor_pipeline_loop";
+      const uint32_t payload = last_output[0] + 7;
+      if (last_output[0] != 0x1250d001 || last_output[3] != 0xcccccccc ||
+          (!no_a && last_output[2] != payload) ||
+          (!no_b && last_output[1] != (loop ? 0x1250cafe : last_output[2]))) {
+        std::cerr << mode << " pipeline payload mismatch\n";
+        result = 23;
+      }
+      const uint32_t exec = mode == "tensor_pipeline_full"      ? ~0u
+                            : mode == "tensor_pipeline_partial" ? 0x81000009u
+                                                                : 0;
+      for (uint32_t tid = 0; tid < threads; ++tid) {
+        const uint32_t checkpoints = 2u - no_a - no_b + (tid / wave_size != 1);
+        const uint32_t update = 0x81000009u + ((exec >> (tid % wave_size)) & 1);
+        if (last_output[8 + tid] != 0x1250c000u + tid + checkpoints * update) {
+          std::cerr << mode << " pipeline state mismatch at thread " << tid << '\n';
+          result = 23;
+          break;
+        }
+      }
+    }
     if (tensor_width) {
       const uint32_t mask = tensor_width == 1 ? 0xffu : tensor_width == 2 ? 0xffffu : ~0u;
-      if (!tensor_two_writers && ((last_output[3] & mask) != (0xf4c38167u & mask) ||
-                                  (tensor_width == 8 && last_output[4] != 0xb598273du) ||
-                                  (tensor_multi && last_output[5] != 0))) {
+      if (tensor_layout) {
+        if (!check_tensor_layout(mode, last_output))
+          result = 23;
+      } else if (tensor_extent) {
+        if (last_output[3] >> 16 != 0x8167u) {
+          std::cerr << mode << " retained tensor bytes mismatch\n";
+          result = 23;
+        }
+      } else if (tensor_store) {
+        const uint64_t payload = 0xb598273df4c38167ull;
+        const uint64_t observed = last_output[0] | (uint64_t{last_output[1]} << 32);
+        for (uint32_t byte = 0; byte < 8; ++byte) {
+          const uint8_t expected =
+              byte < tensor_width && !tensor_masked ? payload >> (8 * byte) : 0xaa;
+          const uint8_t actual = observed >> (8 * byte);
+          // Lane 29 in the peer wave can replace the second source byte with 61.
+          if (actual != expected &&
+              !(mode == "tensor_store_b16_overlap" && byte == 1 && actual == 61)) {
+            std::cerr << mode << " tensor destination mismatch at byte " << byte << '\n';
+            result = 23;
+          }
+        }
+      } else if (!tensor_two_writers && ((last_output[3] & mask) != (0xf4c38167u & mask) ||
+                                         (tensor_width == 8 && last_output[4] != 0xb598273du) ||
+                                         (tensor_multi && last_output[5] != 0))) {
         std::cerr << mode << " tensor payload mismatch\n";
         result = 23;
       }

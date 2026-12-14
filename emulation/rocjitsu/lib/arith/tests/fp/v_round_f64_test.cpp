@@ -19,7 +19,7 @@ TEST(FpCeilF64W32Gfx12, Arithmetic) {
         double value = std::ceil(x);
         return value;
       },
-      true);
+      true, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_integral=*/true);
 }
 
 // Check this FP64 rounding operation across CPU paths and output modifiers.
@@ -30,7 +30,7 @@ TEST(FpCeilF64W32Gfx11, Arithmetic) {
         double value = std::ceil(x);
         return value;
       },
-      false);
+      false, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_integral=*/true);
 }
 
 // Check this FP64 rounding operation across CPU paths and output modifiers.
@@ -41,7 +41,7 @@ TEST(FpCeilF64W64Gfx12, Arithmetic) {
         double value = std::ceil(x);
         return value;
       },
-      true);
+      true, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_integral=*/true);
 }
 
 // Check this FP64 rounding operation across CPU paths and output modifiers.
@@ -52,7 +52,7 @@ TEST(FpCeilF64W64Gfx11, Arithmetic) {
         double value = std::ceil(x);
         return value;
       },
-      false);
+      false, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_integral=*/true);
 }
 
 // Check this FP64 rounding operation across CPU paths and output modifiers.
@@ -63,7 +63,7 @@ TEST(FpFloorF64W32Gfx12, Arithmetic) {
         double value = std::floor(x);
         return value;
       },
-      true);
+      true, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_integral=*/true);
 }
 
 // Check this FP64 rounding operation across CPU paths and output modifiers.
@@ -74,7 +74,7 @@ TEST(FpFloorF64W32Gfx11, Arithmetic) {
         double value = std::floor(x);
         return value;
       },
-      false);
+      false, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_integral=*/true);
 }
 
 // Check this FP64 rounding operation across CPU paths and output modifiers.
@@ -85,7 +85,7 @@ TEST(FpFloorF64W64Gfx12, Arithmetic) {
         double value = std::floor(x);
         return value;
       },
-      true);
+      true, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_integral=*/true);
 }
 
 // Check this FP64 rounding operation across CPU paths and output modifiers.
@@ -96,7 +96,7 @@ TEST(FpFloorF64W64Gfx11, Arithmetic) {
         double value = std::floor(x);
         return value;
       },
-      false);
+      false, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_integral=*/true);
 }
 
 // Check this FP64 rounding operation across CPU paths and output modifiers.
@@ -107,7 +107,7 @@ TEST(FpTruncF64W32Gfx12, Arithmetic) {
         double value = std::trunc(x);
         return value;
       },
-      true);
+      true, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_integral=*/true);
 }
 
 // Check this FP64 rounding operation across CPU paths and output modifiers.
@@ -118,7 +118,7 @@ TEST(FpTruncF64W32Gfx11, Arithmetic) {
         double value = std::trunc(x);
         return value;
       },
-      false);
+      false, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_integral=*/true);
 }
 
 // Check this FP64 rounding operation across CPU paths and output modifiers.
@@ -129,7 +129,7 @@ TEST(FpTruncF64W64Gfx12, Arithmetic) {
         double value = std::trunc(x);
         return value;
       },
-      true);
+      true, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_integral=*/true);
 }
 
 // Check this FP64 rounding operation across CPU paths and output modifiers.
@@ -140,7 +140,7 @@ TEST(FpTruncF64W64Gfx11, Arithmetic) {
         double value = std::trunc(x);
         return value;
       },
-      false);
+      false, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_integral=*/true);
 }
 
 // Check this FP64 rounding operation across CPU paths and output modifiers.
@@ -151,7 +151,7 @@ TEST(FpRndneF64W32Gfx12, Arithmetic) {
         double value = std::nearbyint(x);
         return value;
       },
-      true);
+      true, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_integral=*/true);
 }
 
 // Check this FP64 rounding operation across CPU paths and output modifiers.
@@ -162,7 +162,7 @@ TEST(FpRndneF64W32Gfx11, Arithmetic) {
         double value = std::nearbyint(x);
         return value;
       },
-      false);
+      false, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_integral=*/true);
 }
 
 // Check this FP64 rounding operation across CPU paths and output modifiers.
@@ -173,7 +173,7 @@ TEST(FpRndneF64W64Gfx12, Arithmetic) {
         double value = std::nearbyint(x);
         return value;
       },
-      true);
+      true, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_integral=*/true);
 }
 
 // Check this FP64 rounding operation across CPU paths and output modifiers.
@@ -184,7 +184,7 @@ TEST(FpRndneF64W64Gfx11, Arithmetic) {
         double value = std::nearbyint(x);
         return value;
       },
-      false);
+      false, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_integral=*/true);
 }
 
 // Check the fractional part, including the upper bound below one.
@@ -195,7 +195,8 @@ TEST(FpFractF64W32Gfx12, Arithmetic) {
         double value = std::min(x - std::floor(x), 0x1.fffffffffffffp-1);
         return value;
       },
-      true, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_fract=*/true);
+      true, /*check_omod=*/true, /*accepts_exact=*/true,
+      /*reports_integral=*/false, /*frexp=*/false, /*reports_fract=*/true);
 }
 
 // Check the fractional part, including the upper bound below one.
@@ -206,7 +207,8 @@ TEST(FpFractF64W32Gfx11, Arithmetic) {
         double value = std::min(x - std::floor(x), 0x1.fffffffffffffp-1);
         return value;
       },
-      false, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_fract=*/true);
+      false, /*check_omod=*/true, /*accepts_exact=*/true,
+      /*reports_integral=*/false, /*frexp=*/false, /*reports_fract=*/true);
 }
 
 // Check the fractional part, including the upper bound below one.
@@ -217,7 +219,8 @@ TEST(FpFractF64W64Gfx12, Arithmetic) {
         double value = std::min(x - std::floor(x), 0x1.fffffffffffffp-1);
         return value;
       },
-      true, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_fract=*/true);
+      true, /*check_omod=*/true, /*accepts_exact=*/true,
+      /*reports_integral=*/false, /*frexp=*/false, /*reports_fract=*/true);
 }
 
 // Check the fractional part, including the upper bound below one.
@@ -228,7 +231,8 @@ TEST(FpFractF64W64Gfx11, Arithmetic) {
         double value = std::min(x - std::floor(x), 0x1.fffffffffffffp-1);
         return value;
       },
-      false, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_fract=*/true);
+      false, /*check_omod=*/true, /*accepts_exact=*/true,
+      /*reports_integral=*/false, /*frexp=*/false, /*reports_fract=*/true);
 }
 
 // Guest input flushing turns a positive subnormal into zero before CEIL.

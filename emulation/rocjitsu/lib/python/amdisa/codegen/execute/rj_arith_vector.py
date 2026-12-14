@@ -493,7 +493,9 @@ def gen_carry32(ctx: ExecuteContext) -> str | None:
         carry = f'wf.exec() ? {carry} : 0u'
     modifiers = 'inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u' if is_vop3 else '0u'
     api = 'rj_arith_' + mnemonic.lower()
-    # The staged path also serves CDNA, SDWA and scalar-source forms.
+    # The staged path also serves CDNA, SDWA and scalar-source forms. CDNA and
+    # pre-gfx11 Radeon compute carry on EXEC; profiles with dpp_masks_carry
+    # clear DPP-suppressed carry bits in the commit.
     carry_policy = (
         ', false' if arch.startswith('cdna') or arch in ('rdna1', 'rdna2') else ''
     )
@@ -693,7 +695,7 @@ def gen_integer16(ctx: ExecuteContext) -> str | None:
     count = 1 if mnemonic in UNARY16 else 2 if mnemonic in BINARY16 else 3
     if len(dst) != 1 or len(src) != count:
         return None
-    # Preserve CDNA2's saturating legacy MAD; other legacy forms wrap.
+    # Legacy halfword MAD ignores CLAMP unless the profile measured saturation.
     clamp = (
         '0u'
         if ctx.inst.name.startswith('V_MAD_LEGACY_')

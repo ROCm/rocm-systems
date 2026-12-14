@@ -115,6 +115,7 @@ foreach(
         if(_gpu STREQUAL "gfx942")
             list(APPEND _target_recording_cases recording_full_wave)
         endif()
+        set(_pipeline_cases)
         set(_tensor_cases)
         set(_transfer_cases)
         if(_legacy)
@@ -125,6 +126,14 @@ foreach(
                 direct_lds_adjacent
             )
         elseif(_gpu STREQUAL "gfx1250")
+            set(_pipeline_cases
+                tensor_pipeline_full
+                tensor_pipeline_partial
+                tensor_pipeline_zero
+                tensor_pipeline_no_a
+                tensor_pipeline_no_b
+                tensor_pipeline_loop
+            )
             set(_tensor_cases
                 tensor_load_b8_overlap
                 tensor_load_b16_overlap
@@ -133,6 +142,19 @@ foreach(
                 tensor_load_b64_adjacent
                 tensor_load_multi
                 tensor_load_b32_rank2
+                tensor_store_b32_rank2
+                tensor_load_b32_padding
+                tensor_load_b32_gather
+                tensor_store_b32_scatter
+                tensor_load_b32_iterate
+                tensor_store_b32_iterate
+                tensor_load_b32_iterate_alias
+                tensor_load_b32_extent
+                tensor_store_b8_readread
+                tensor_store_b16_overlap
+                tensor_store_b32_mixed
+                tensor_store_b32_masked
+                tensor_store_b64_adjacent
             )
             set(_transfer_cases
                 async_to_lds_correct
@@ -167,6 +189,7 @@ foreach(
                 ${_names}
                 ${_barrier_cases}
                 ${_transfer_cases}
+                ${_pipeline_cases}
                 ${_tensor_cases}
                 ${_target_recording_cases}
                 ${_uniform_store_cases}
@@ -196,11 +219,28 @@ foreach(
                     -DCONSAN_METADATA_TARGET="amdgcn-amd-amdhsa-unknown-${_gpu}"
                 )
             endif()
-            if(_case IN_LIST _tensor_cases)
+            if(_case IN_LIST _pipeline_cases)
                 set(_case_number 1)
                 set(_includes fixtures/lds_fixture_macros.s)
                 set(_fixture_name ${_case})
-                set(_source fixtures/tensor_load.s)
+                set(_source fixtures/tensor_pipeline.s)
+                if(_case STREQUAL "tensor_pipeline_full")
+                    set(_layout_options -DCONSAN_TENSOR_EXEC=-1)
+                elseif(_case STREQUAL "tensor_pipeline_partial")
+                    set(_layout_options -DCONSAN_TENSOR_EXEC=0x81000009)
+                else()
+                    string(REPLACE "tensor_pipeline_" "" _variant ${_case})
+                    string(TOUPPER "${_variant}" _variant)
+                    set(_layout_options
+                        -DCONSAN_TENSOR_EXEC=0
+                        -DCONSAN_PIPELINE_${_variant}=1
+                    )
+                endif()
+            elseif(_case IN_LIST _tensor_cases)
+                set(_case_number 1)
+                set(_includes fixtures/lds_fixture_macros.s)
+                set(_fixture_name ${_case})
+                set(_source fixtures/tensor.s)
                 if(_case STREQUAL "tensor_load_b32_two_writers")
                     set(_layout_options -DCONSAN_TENSOR_TWO_WRITERS=1)
                     set(_exec 0x81000009)
@@ -210,13 +250,33 @@ foreach(
                         -DCONSAN_TENSOR_PEER=32
                     )
                     set(_exec 0)
-                elseif(_case STREQUAL "tensor_load_b32_rank2")
+                elseif(
+                    _case
+                        MATCHES
+                        "^tensor_(load|store)_b32_(rank2|padding|gather|scatter|iterate|iterate_alias)$"
+                )
+                    string(TOUPPER "${CMAKE_MATCH_2}" _layout)
                     set(_layout_options
-                        -DCONSAN_TENSOR_UNSUPPORTED=1
+                        -DCONSAN_DESCRIPTOR_LAYOUT=1
+                        -DCONSAN_TENSOR_${_layout}=1
+                        -DCONSAN_TENSOR_PEER=32
+                    )
+                    set(_exec 0x81000009)
+                elseif(_case STREQUAL "tensor_load_b32_extent")
+                    set(_layout_options
+                        -DCONSAN_TENSOR_EXTENT=1
                         -DCONSAN_TENSOR_PEER=4
                     )
                     set(_exec 0x81000009)
-                elseif(_case STREQUAL "tensor_load_b64_adjacent")
+                elseif(_case MATCHES "^tensor_store_b32_(mixed|masked)$")
+                    set(_layout_options -DCONSAN_TENSOR_PEER=8)
+                    set(_exec 0x81000009)
+                    if(_case MATCHES "_mixed$")
+                        list(APPEND _layout_options -DCONSAN_TENSOR_MIXED=1)
+                    else()
+                        list(APPEND _layout_options -DCONSAN_TENSOR_MASKED=1)
+                    endif()
+                elseif(_case MATCHES "_b64_adjacent$")
                     set(_layout_options -DCONSAN_TENSOR_PEER=8)
                     set(_exec 0)
                 else()
@@ -226,6 +286,17 @@ foreach(
                     set(_exec 0x81000009)
                     if(_peer EQUAL 0)
                         set(_exec -1)
+                    endif()
+                endif()
+                if(_case MATCHES "^tensor_store_")
+                    list(APPEND _layout_options -DCONSAN_TENSOR_STORE=1)
+                    if(_case MATCHES "_readread$")
+                        list(APPEND _layout_options -DCONSAN_TENSOR_READ_PEER=1)
+                    elseif(_case MATCHES "_b64_adjacent$")
+                        list(
+                            APPEND _layout_options
+                            -DCONSAN_TENSOR_HIGH_BOUND=1
+                        )
                     endif()
                 endif()
                 list(APPEND _layout_options -DCONSAN_TENSOR_EXEC=${_exec})
@@ -686,6 +757,64 @@ foreach(
                 endforeach()
             endforeach()
         endif()
+        # Keep toolchain-produced V6 inputs within the existing entry profile.
+        # gfx1250 uses assembly because its HIP startup prefetch needs separate
+        # instruction admission. HIP inputs disable argument preloads.
+        set(_v6_directory ${_directory}/code-object-v6)
+        file(MAKE_DIRECTORY ${_v6_directory})
+        if(_gpu STREQUAL "gfx1250")
+            set(_v6_object ${_v6_directory}/native-2.o)
+            set(_v6_image ${_v6_directory}/native-2.hsaco)
+            add_custom_command(
+                OUTPUT ${_v6_object}
+                COMMAND
+                    ${CMAKE_CXX_COMPILER_LAUNCHER} ${AMDCXX} -x
+                    assembler-with-cpp -P -target amdgcn-amd-amdhsa
+                    -mcpu=${_gpu} -mcode-object-version=6 ${_wave_size_options}
+                    -DCONSAN_TARGET="amdgcn-amd-amdhsa--${_gpu}"
+                    -DCONSAN_METADATA_TARGET="amdgcn-amd-amdhsa--${_gpu}"
+                    -DCONSAN_WAVE_SIZE=${_wave_size} -DCONSAN_LEGACY=0
+                    -DCONSAN_GFX12=1 -DCONSAN_CASE=2 -DCONSAN_GROUP_BYTES=128 -c
+                    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/native_lds.s -o
+                    ${_v6_object}
+                DEPENDS fixtures/native_lds.s ${AMDCXX}
+                VERBATIM
+            )
+            add_custom_command(
+                OUTPUT ${_v6_image}
+                COMMAND
+                    ${ROCM_PATH}/lib/llvm/bin/ld.lld -shared ${_v6_object} -o
+                    ${_v6_image}
+                DEPENDS ${_v6_object}
+                VERBATIM
+            )
+        else()
+            set(_v6_bundle ${_v6_directory}/hip-2.bundle)
+            set(_v6_image ${_v6_directory}/hip-2.hsaco)
+            add_custom_command(
+                OUTPUT ${_v6_bundle}
+                COMMAND
+                    ${CMAKE_CXX_COMPILER_LAUNCHER} ${AMDCXX} -x hip
+                    --offload-arch=${_gpu} --rocm-path=${ROCM_PATH}
+                    --cuda-device-only -O2 -mcode-object-version=6 -mllvm
+                    -amdgpu-enable-vopd=0 -mllvm -amdgpu-kernarg-preload=false
+                    ${_wave_size_options} -DCONSAN_CASE=2 -fno-exceptions
+                    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/native_lds.hip -o
+                    ${_v6_bundle}
+                DEPENDS fixtures/native_lds.hip ${AMDCXX}
+                VERBATIM
+            )
+            add_custom_command(
+                OUTPUT ${_v6_image}
+                COMMAND
+                    ${ROCM_PATH}/lib/llvm/bin/clang-offload-bundler --type=o
+                    --unbundle --targets=hipv4-amdgcn-amd-amdhsa--${_gpu}
+                    --input=${_v6_bundle} --output=${_v6_image}
+                DEPENDS ${_v6_bundle}
+                VERBATIM
+            )
+        endif()
+        list(APPEND _target_fixtures ${_v6_image})
         foreach(
             _spec
             IN

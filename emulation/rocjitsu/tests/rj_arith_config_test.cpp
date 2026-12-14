@@ -341,6 +341,7 @@ TEST_F(ArithConfigTest, CheckpointPreservesPerCuPolicyAndCachedFlags) {
 TEST_F(ArithConfigTest, CheckpointRejectsNonuniformCuMembership) {
   // Six CUs arranged 2/3/1 cannot round-trip through a uniform 2/2/2 template.
   const char *json = R"({
+    "config_version": 1,
     "num_threads": 1, "vm": {"arch": "rdna4"},
     "topology": {"root": {"name": "soc", "type": "soc", "children": [
       {"name": "vram", "type": "gpu_memory"},
@@ -378,7 +379,7 @@ TEST_F(ArithConfigTest, CheckpointRejectsUnserializedCus) {
        {xcd + cp + cu + "]}", cp + cu,
         cp + cu + ',' + xcd + R"({"name":"se0","type":"shader_engine","children":[)" + cu +
             "]}]}"}) {
-    auto json = R"({"num_threads":1,"vm":{"arch":"rdna4"},
+    auto json = R"({"config_version":1,"num_threads":1,"vm":{"arch":"rdna4"},
       "arithmetic":{"semantics":"bit_exact_strict_with_fp_status"},
       "topology":{"root":{"name":"soc","type":"soc","children":[
         {"name":"vram","type":"gpu_memory"},)" +
@@ -406,7 +407,7 @@ TEST_F(ArithConfigTest, CheckpointRejectsUnserializedCus) {
 }
 
 TEST_F(ArithConfigTest, CheckpointUsesPerGpuComponentRoot) {
-  const char *json = R"({"num_threads":1,"vm":{"arch":"rdna4"},
+  const char *json = R"({"config_version":1,"num_threads":1,"vm":{"arch":"rdna4"},
     "topology":{"root":{"name":"soc","type":"soc","children":[
       {"name":"vram","type":"gpu_memory"},
       {"name":"xcd0","type":"xcd","children":[

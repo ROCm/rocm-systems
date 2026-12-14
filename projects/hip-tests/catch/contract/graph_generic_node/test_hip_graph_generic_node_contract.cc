@@ -235,3 +235,57 @@ HIP_TEST_CASE(Contract_GraphGenericNode_HipGraphAddNode_AddMemcpyBatchNode_Launc
   }
 }
 #endif
+
+// BACKEND-DIFF: hipExtMemcpyBatchAsync and its graph node are AMD extensions with no NVIDIA
+// counterpart.
+#if HT_AMD
+// @asserts: hipGraphAddNode - an extended batch memcpy node added via the generic entry point reports its batch and launches every copy
+HIP_TEST_CASE(Contract_GraphGenericNode_HipGraphAddNode_AddExtMemcpyBatchNode_LaunchesEveryCopy) {
+  constexpr size_t kNumCopies = 2;
+  hip::contract::ContractCleanup cleanup;
+  std::array<void*, kNumCopies> dsts{};
+  std::array<void*, kNumCopies> srcs{};
+  std::array<size_t, kNumCopies> sizes{};
+  for (size_t copy_idx = 0; copy_idx < kNumCopies; ++copy_idx) {
+    HIP_CHECK(hipMalloc(&dsts[copy_idx], kByteCount));
+    HIP_CHECK(hipMalloc(&srcs[copy_idx], kByteCount));
+    void* dst = dsts[copy_idx];
+    void* src = srcs[copy_idx];
+    cleanup.Add([dst, src] {
+      (void)hipFree(dst);
+      (void)hipFree(src);
+    });
+    HIP_CHECK(hipMemset(dst, 0, kByteCount));
+    HIP_CHECK(hipMemset(src, static_cast<int>(0x50 + copy_idx), kByteCount));
+    sizes[copy_idx] = kByteCount;
+  }
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+  cleanup.Add([graph] { (void)hipGraphDestroy(graph); });
+
+  hipGraphNodeParams node_params{};
+  node_params.type = hipGraphNodeTypeExtMemcpyBatch;
+  node_params.extMemcpyBatch.dsts = dsts.data();
+  node_params.extMemcpyBatch.srcs = srcs.data();
+  node_params.extMemcpyBatch.sizes = sizes.data();
+  node_params.extMemcpyBatch.count = kNumCopies;
+  hipGraphNode_t node = nullptr;
+  HIP_CHECK(hipGraphAddNode(&node, graph, nullptr, 0, &node_params));
+
+  hipGraphNodeParams retrieved{};
+  HIP_CHECK(hipGraphNodeGetParams(node, &retrieved));
+  REQUIRE(retrieved.type == hipGraphNodeTypeExtMemcpyBatch);
+  REQUIRE(retrieved.extMemcpyBatch.count == kNumCopies);
+
+  hipGraphExec_t exec = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
+  cleanup.Add([exec] { (void)hipGraphExecDestroy(exec); });
+  HIP_CHECK(hipGraphLaunch(exec, nullptr));
+  HIP_CHECK(hipStreamSynchronize(nullptr));
+  for (size_t copy_idx = 0; copy_idx < kNumCopies; ++copy_idx) {
+    uint8_t host = 0;
+    HIP_CHECK(hipMemcpy(&host, dsts[copy_idx], sizeof(host), hipMemcpyDeviceToHost));
+    REQUIRE(host == static_cast<uint8_t>(0x50 + copy_idx));
+  }
+}
+#endif  // HT_AMD

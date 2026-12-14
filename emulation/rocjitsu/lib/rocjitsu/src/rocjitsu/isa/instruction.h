@@ -11,6 +11,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/instruction_encoding.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/instruction_metadata.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/memory_issue.h"
+#include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/operand.h"
 #include "rocjitsu/result.h"
 #include "util/intrusive_list.h"
@@ -419,6 +420,14 @@ public:
   /// encoding decorations and is not a semantic classification interface.
   std::string_view mnemonic() const { return mnemonic_; }
 
+  /// @brief Whether a qualified built-in decoder supplied this operand layout.
+  /// @details Custom instructions may describe encoded inputs as implicit uses
+  /// even with a known operation, valid bytes and a complete list of VGPRs.
+  [[nodiscard]] bool has_builtin_operands(IsaFamily family) const {
+    return family != IsaFamily::Invalid &&
+           static_cast<IsaFamily>(builtin_operand_family_) == family;
+  }
+
   /// @brief Canonical AMDGPU operation, independent of display encoding suffixes.
   /// @details VOPD exposes the X operation here and the Y operation separately.
   /// Unknown represents a synthetic or custom operation outside the generated
@@ -747,6 +756,13 @@ protected:
                 "decoded identity and memory facts must remain compact");
   amdgpu::MemoryAddressing memory_addressing_ = amdgpu::MemoryAddressing::None;
   amdgpu::MemoryKind memory_kind_ = amdgpu::MemoryKind::None;
+
+private:
+  template <typename Isa, IsaFamily Family> friend class IsaDecoder;
+  static_assert(static_cast<unsigned>(IsaFamily::Invalid) <= UINT8_MAX);
+  uint8_t builtin_operand_family_ = static_cast<uint8_t>(IsaFamily::Invalid);
+
+protected:
   amdgpu::Operation operation_ = amdgpu::Operation::Unknown;
   amdgpu::Operation secondary_operation_ = amdgpu::Operation::Unknown;
   /// @brief Instruction's destination operands (max 3). KEEP IN SYNC with

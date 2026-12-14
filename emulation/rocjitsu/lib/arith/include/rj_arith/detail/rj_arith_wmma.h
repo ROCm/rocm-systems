@@ -268,13 +268,12 @@ constexpr uint32_t RJ_ARITH_WMMA_CLAMP = 1U << 6;
 
 // gfx11 dense FP16 matrix multiply-accumulate. A/B each use eight packed VGPRs; C/D use eight FP32
 // VGPRs in Wave32 and four in Wave64. A[row][k] and B[k][col] map to [k / 2][row or col + 16 *
-// group], half k % 2, replicated across every 16-lane group. Results are unspecified without this
-// replication. C/D[row][col] maps to [row / 2][col + 16 * (row % 2)] in Wave32 and [row / 4][col +
-// 16 * (row % 4)] in Wave64. Whole-VGPR aliases are supported. These gfx11 entry points support
-// modes 0..3 without an FP-status output. Mixed-format FP16 input-denormal overrides are rejected.
-// The six source/accumulator modifiers above are supported. Common guest denormal and IEEE,
-// rounding and DX10 controls are accepted but ignored. FP16_OVFL has no effect on these FP32
-// results.
+// group], half k % 2. Each output row uses its own group's A and B, where group = row % (wave size
+// / 16). C/D[row][col] maps to [row / 2][col + 16 * (row % 2)] in Wave32 and [row / 4][col + 16 *
+// (row % 4)] in Wave64. Whole-VGPR aliases are supported. These gfx11 entry points support modes
+// 0..3 without an FP-status output. Mixed-format FP16 input-denormal overrides are rejected. The
+// six source/accumulator modifiers above are supported. Common guest denormal and IEEE, rounding
+// and DX10 controls are accepted but ignored. FP16_OVFL has no effect on these FP32 results.
 int rj_arith_v_wmma_f32_16x16x16_f16_w32(uint64_t flags, uint64_t instruction_flags,
                                          uint32_t *const *d, const uint32_t *const *a,
                                          const uint32_t *const *b, const uint32_t *const *c);

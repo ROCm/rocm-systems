@@ -91,6 +91,8 @@ if(HIP_PLATFORM MATCHES "amd")
     hipStreamCaptureAPIRestrictions.cc
     hipGraphExternalSemaphoresNodes.cc
     hipGraphInstantiateNullStreamFence.cc
+    # hipExtMemcpyBatchAsync and its graph node are AMD extensions
+    hipGraphExtMemcpyBatchNode.cc
   )
   set(TEST_SRC ${TEST_SRC} ${AMD_SRC})
 endif()

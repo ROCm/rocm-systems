@@ -102,6 +102,11 @@ void stagingSetVerbose(bool verbose);
  * NCCL_RESHARD_STAGING_TARGET_CTAS still overrides the default heuristic. */
 int stagingResolveNumChannelsForTransfer(const StagingTransferDescriptor* desc);
 
+/* Channel capacity of a staging pool. PIPE keeps one pool per communicator, so its capacity must not depend on
+ * the call that creates it: a later plan with more edge colors would otherwise pass or fail depending on what
+ * ran first. */
+int stagingPoolCapacityChannels(bool pipe, bool pipeHostRma, int requestedChannels);
+
 /* Allocate the staging pool. DIRECT and device PIPE lazily allocate their
  * device-only plan/scratch slots.
  * NOT collective. Sizes default from reshard_limits.h, with internal

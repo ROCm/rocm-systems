@@ -57,6 +57,10 @@ public:
 
 struct BindingControl {
   std::atomic<QueuePrepareCloseStatus> prepare_status{QueuePrepareCloseStatus::Ready};
+  std::atomic<bool> selecting_cus{false};
+  std::atomic<bool> hold_selection{false};
+  std::atomic<bool> destroying{false};
+  std::atomic<bool> hold_destruction{false};
   std::atomic<QueueSubmissionStatus> submit_status{QueueSubmissionStatus::Accepted};
   std::atomic<int> destructions{0};
   std::mutex mutex;
@@ -93,7 +97,11 @@ class TestQueueBinding final : public QueueBinding {
 public:
   explicit TestQueueBinding(std::shared_ptr<BindingControl> control)
       : control_(std::move(control)) {}
-  ~TestQueueBinding() override { ++control_->destructions; }
+  ~TestQueueBinding() override {
+    control_->destroying = true;
+    control_->hold_destruction.wait(true);
+    ++control_->destructions;
+  }
 
   QueuePrepareCloseStatus prepare_close() noexcept override {
     return control_->prepare_status.load();
@@ -105,6 +113,12 @@ public:
     control_->condition.notify_all();
     control_->condition.wait(lock, [this] { return control_->reconfigure_released; });
     return QueueReconfigureStatus::Applied;
+  }
+
+  QueueCuSelectionStatus set_cu_mask(const QueueCuMask &mask) override {
+    control_->selecting_cus = true;
+    control_->hold_selection.wait(true);
+    return mask.words.empty() ? QueueBinding::set_cu_mask(mask) : QueueCuSelectionStatus::Applied;
   }
 
   QueueSubmissionStatus submit_producer(uint64_t) override {
@@ -285,6 +299,8 @@ TEST_F(GpuQueueRegistryTest, ClosedHandlesStayStaleAfterSlotReuse) {
   ASSERT_TRUE(current);
   EXPECT_EQ(current.slot, stale.slot);
   EXPECT_NE(current.generation, stale.generation);
+  EXPECT_EQ(registry_.set_cu_mask(stale, {}), QueueCuSelectionStatus::Stale);
+  EXPECT_EQ(registry_.set_cu_mask(current, {}), QueueCuSelectionStatus::Unsupported);
   EXPECT_FALSE(registry_.submit_producer(stale, 1).found);
   EXPECT_TRUE(registry_.submit_producer(current, 1).found);
   EXPECT_TRUE(registry_.unregister_queue(current, QueueCloseMode::ForceCancel));
@@ -318,6 +334,58 @@ TEST_F(GpuQueueRegistryTest, GracefulClosePreservesBusyAndFaultedBindingsForForc
 
   EXPECT_TRUE(registry_.unregister_queue(handle, QueueCloseMode::ForceCancel));
   EXPECT_EQ(control->destructions, 1);
+}
+
+TEST_F(GpuQueueRegistryTest, ForceCancelWaitsForConcurrentBindingDestruction) {
+  auto control = std::make_shared<BindingControl>();
+  auto factory = std::make_shared<TestQueueFactory>(factory_control(control));
+  const QueueHandle handle = registry_.register_queue(request(factory));
+  ASSERT_TRUE(handle);
+  control->hold_destruction = true;
+  auto close = std::async(std::launch::async, [&] { return registry_.unregister_queue(handle); });
+  const bool destroying = wait_until([&] { return control->destroying.load(); });
+  auto cancel = std::async(std::launch::async, [&] {
+    return registry_.unregister_queue(handle, QueueCloseMode::ForceCancel);
+  });
+  const auto before_release = cancel.wait_for(50ms);
+  auto replacement = std::make_shared<TestQueueFactory>(factory_control());
+  EXPECT_FALSE(registry_.register_queue(request(replacement)));
+  EXPECT_EQ(gpu_vm_.lookup(address_space_)->queue_references, 1u);
+  control->hold_destruction = false;
+  control->hold_destruction.notify_all();
+  EXPECT_TRUE(destroying);
+  EXPECT_EQ(before_release, std::future_status::timeout);
+  EXPECT_TRUE(close.get());
+  EXPECT_FALSE(cancel.get().found);
+  EXPECT_EQ(control->destructions, 1);
+  EXPECT_EQ(gpu_vm_.lookup(address_space_)->queue_references, 0u);
+  EXPECT_TRUE(registry_.register_queue(request(replacement)));
+}
+
+TEST_F(GpuQueueRegistryTest, CloseWaitsForAnAdmittedCuMaskUpdate) {
+  auto control = std::make_shared<BindingControl>();
+  auto factory = std::make_shared<TestQueueFactory>(factory_control(control));
+  const QueueHandle handle = registry_.register_queue(request(factory));
+  ASSERT_TRUE(handle);
+  control->hold_selection = true;
+  auto update = std::async(std::launch::async, [&] {
+    const uint32_t bits[] = {0};
+    return registry_.set_cu_mask(handle, {.words = bits});
+  });
+  const bool entered = wait_until([&] { return control->selecting_cus.load(); });
+  auto close = std::async(std::launch::async, [&] {
+    return registry_.unregister_queue(handle, QueueCloseMode::ForceCancel);
+  });
+  const bool closing = wait_until([&] { return !registry_.contains(handle); });
+  const auto before_release = close.wait_for(50ms);
+  control->hold_selection = false;
+  control->hold_selection.notify_all();
+  EXPECT_TRUE(entered);
+  EXPECT_TRUE(closing);
+  EXPECT_EQ(before_release, std::future_status::timeout);
+  EXPECT_EQ(update.get(), QueueCuSelectionStatus::Applied);
+  EXPECT_TRUE(close.get());
+  EXPECT_EQ(registry_.set_cu_mask(handle, {}), QueueCuSelectionStatus::Stale);
 }
 
 TEST_F(GpuQueueRegistryTest, CloseWaitsForAnAdmittedProducerSubmission) {

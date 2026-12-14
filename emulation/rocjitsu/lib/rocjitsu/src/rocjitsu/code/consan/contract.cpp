@@ -278,7 +278,8 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
   const TargetProfile *target = target_profile(manifest.target);
   const bool trace = manifest.scope == ScopeKind::ExecutionTrace;
   if (manifest.original.bytes == 0 || manifest.prepared.bytes == 0 || target == nullptr ||
-      !supports_wave(*target, manifest.wave_size) || manifest.code_object_abi != 5 ||
+      !supports_wave(*target, manifest.wave_size) ||
+      !supports_code_object_version(manifest.code_object_abi) ||
       (manifest.scope != ScopeKind::NativeLdsNoSynchronization &&
        manifest.scope != ScopeKind::NativeLdsWorkgroupBarrier &&
        manifest.scope != ScopeKind::NativeLdsWorkgroupBarrierLoop && !trace) ||
@@ -370,6 +371,10 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
     }
     previous_barrier_end = barrier.original_wait + 4;
     for (const SiteFacts &site : manifest.sites) {
+      // Only a legacy combined waitcnt can drain both a transfer and LDS.
+      if (split_barrier && adjacent && requires_transfer_wait(site.origin) &&
+          site.original_completion_wait == barrier.original_drain)
+        return diagnostic.emit() << "transfer and split barrier require distinct original drains";
       if (requires_transfer_wait(site.origin) && site.original_offset < barrier.original_signal &&
           site.original_completion_wait >= barrier.original_signal)
         return diagnostic.emit() << "LDS transfer completion crosses a workgroup barrier";
@@ -448,9 +453,10 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
          (site.origin == AccessOrigin::AsyncFromLds && site.access == AccessKind::Read)) &&
         target->arch == IsaFamily::Cdna5 && manifest.wave_size == 32 &&
         (site.width == 1 || site.width == 4 || site.width == 8 || site.width == 16);
-    const bool tensor = site.origin == AccessOrigin::TensorToLds &&
-                        site.access == AccessKind::Write && target->arch == IsaFamily::Cdna5 &&
-                        manifest.wave_size == 32 && site.width == 0;
+    const bool tensor =
+        ((site.origin == AccessOrigin::TensorToLds && site.access == AccessKind::Write) ||
+         (site.origin == AccessOrigin::TensorFromLds && site.access == AccessKind::Read)) &&
+        target->arch == IsaFamily::Cdna5 && manifest.wave_size == 32 && site.width == 0;
     const bool valid_origin =
         (site.origin == AccessOrigin::Native && !site.original_completion_wait) ||
         ((direct_write || async_transfer || tensor) && ranges.shape == LdsRangeShape::Single &&

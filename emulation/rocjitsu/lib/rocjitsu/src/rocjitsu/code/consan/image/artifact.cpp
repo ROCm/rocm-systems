@@ -9,6 +9,7 @@
 #include "rocjitsu/code/consan/image/metadata.h"
 #include "rocjitsu/code/consan/target.h"
 #include "rocjitsu/code/consan/transfer_wait.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/isa_properties.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "util/bit.h"
@@ -25,6 +26,14 @@ struct InspectedImage {
   std::vector<KernelDescriptorInfo> kernels;
   amdhsa::MetadataDocument metadata;
 };
+
+std::optional<uint32_t> code_object_abi(uint8_t elf_abi) {
+  const std::optional<amdhsa::CodeObjectVersion> version = amdhsa::code_object_version(elf_abi);
+  if (!version || !supports_code_object_version(version->number)) {
+    return std::nullopt;
+  }
+  return version->number;
+}
 
 const amdhsa::MetadataValue *metadata_entry(const amdhsa::MetadataDocument &document,
                                             std::string_view name) {
@@ -133,11 +142,12 @@ FailureOr<InspectedImage> inspect_image(const ImageFacts &facts, std::span<const
     return diagnostic.emit() << "artifact has truncated ELF header";
   }
   std::memcpy(&header, image.data(), sizeof(header));
+  const std::optional<uint32_t> abi = code_object_abi(header.e_ident[EI_ABIVERSION]);
   if (std::memcmp(header.e_ident, EI_MAGIC, EI_MAGIC_SIZE) != 0 ||
       header.e_ident[EI_CLASS] != ELFCLASS64 || header.e_ident[EI_DATA] != ELFDATA2LSB ||
-      header.e_ident[EI_OSABI] != ELFOSABI_AMDGPU_HSA ||
-      header.e_ident[EI_ABIVERSION] != ELFABIVERSION_AMDGPU_HSA_V5 || header.e_type != ET_DYN ||
-      header.e_machine != EM_AMDGPU || (header.e_flags & EF_AMDGPU_MACH) != target->elf_machine ||
+      header.e_ident[EI_OSABI] != ELFOSABI_AMDGPU_HSA || !abi || *abi != facts.code_object_abi ||
+      header.e_type != ET_DYN || header.e_machine != EM_AMDGPU ||
+      (header.e_flags & EF_AMDGPU_MACH) != target->elf_machine ||
       (header.e_flags & ~uint32_t{0xfff}) != 0 || header.e_shentsize != sizeof(Elf64_Shdr) ||
       header.e_phentsize != sizeof(Elf64_Phdr) || header.e_shstrndx >= header.e_shnum) {
     return diagnostic.emit() << "artifact ELF target, ABI or tables are inconsistent";
@@ -358,6 +368,10 @@ FailureOr<NativeImageInventory> inspect_native_image(std::span<const uint8_t> or
   }
   Elf64_Ehdr header = {};
   std::memcpy(&header, original.data(), sizeof(header));
+  const std::optional<uint32_t> abi = code_object_abi(header.e_ident[EI_ABIVERSION]);
+  if (!abi) {
+    return diagnostic.emit() << "unsupported native code-object ABI";
+  }
   const std::optional<std::vector<Elf64_Shdr>> sections =
       read_elf_table<Elf64_Shdr>(original, header.e_shoff, header.e_shnum, header.e_shentsize);
   if (!sections) {
@@ -415,7 +429,7 @@ FailureOr<NativeImageInventory> inspect_native_image(std::span<const uint8_t> or
   bindings.prepared = bindings.original;
   bindings.target = target->id;
   bindings.wave_size = kernel_wavefront_size(target->arch, kernels.front().descriptor);
-  bindings.code_object_abi = 5;
+  bindings.code_object_abi = *abi;
   bindings.original_text_bytes = text->sh_size;
   bindings.prepared_text_bytes = text->sh_size;
   for (const KernelDescriptorInfo &kernel : kernels) {
@@ -484,6 +498,23 @@ Result verify_artifact_images(const ImageFacts &facts, std::span<const uint8_t> 
       for (const SiteFacts &site : entry.selected->sites) {
         if (!requires_transfer_wait(site.origin))
           continue;
+        if (is_tensor_transfer(site.origin)) {
+          cdna5::VimageMachineInst issue{};
+          const uint8_t *guest =
+              original.data() + original_image.value().text.sh_offset + site.original_offset;
+          std::memcpy(&issue, guest, sizeof(issue));
+          const auto expected =
+              tensor_issue(site.origin, issue.vaddr0, issue.vaddr1, issue.vaddr2, issue.vaddr3);
+          const uint8_t *relocated =
+              prepared.data() + prepared_image.value().text.sh_offset + site.prepared_guest_offset;
+          if (!valid_tensor_groups(issue.vaddr0, issue.vaddr1, issue.vaddr2, issue.vaddr3,
+                                   entry.original_sgprs))
+            return diagnostic.emit() << "tensor issue uses invalid descriptor register groups";
+          if (std::memcmp(expected.data(), guest, sizeof(issue)) != 0 ||
+              std::memcmp(guest, relocated, sizeof(issue)) != 0)
+            return diagnostic.emit()
+                   << "tensor issue does not match its recorded direction or original bytes";
+        }
         const uint64_t pc = site.original_completion_wait;
         uint32_t wait = 0;
         std::memcpy(&wait, original.data() + original_image.value().text.sh_offset + pc, 4);

@@ -4,6 +4,21 @@ rocjitsu behavior is configured declaratively in JSON. Simulator configs
 specify the component hierarchy, link connectivity, and simulation parameters;
 DBT guest configs select the guest and host targets and execution backend.
 
+## Config version
+
+Every simulator and DBT guest JSON config must include a top-level integer
+`config_version`. This also applies to a separate simulator file referenced by
+`dbt_guest.simulator_config`.
+
+The value must match the config version reported by the rocjitsu build you run.
+Check it with `rocjitsu --version` or read `config_version` from
+`rocjitsu backends --json`. The current config version is `1`.
+
+The version identifies the JSON format and its defaults independently of the
+rocjitsu build number. Increment it when removing a setting or changing its
+meaning or default. To update an unversioned file, review its settings and
+defaults against the current presets before adding the version.
+
 ## Simulator configs
 
 Pre-built simulator configs are in `configs/`:
@@ -30,7 +45,9 @@ Pre-built simulator configs are in `configs/`:
 
 For scripts that used the retired `gfx950_mi355x*.json` files, use the corresponding `gfx950_mi350x*.json` paths. All three configurations describe the MI350X (PCI device ID `0x75a0`).
 
-Existing HIP test builds can retain the old paths in `CMakeCache.txt`. When reconfiguring, pass `-U RJ_HIP_TEST_CONFIG` if that entry points to the retired single-GPU config, and `-U RJ_HIP_TEST_2GPU_CONFIG` if it points to the retired two-GPU config. CMake restores the corresponding MI350X default for each entry you unset. Keep any custom paths you still use.
+Existing HIP test builds can retain the retired single-GPU path in `CMakeCache.txt`.
+Reconfigure with `-U RJ_HIP_TEST_CONFIG` to restore the MI350X default if that
+entry points to a retired file.
 
 `system.coherence_domains` describes GPU membership for inventory and
 validation. Changing that grouping does not grant peer-memory access or change
@@ -83,6 +100,7 @@ The remaining sections describe simulator topology configs.
 
 ```json
 {
+  "config_version": 1,
   "max_ticks": 100000,
   "cpu_dispatch_threads": 1,
   "exec_mode": "functional",
@@ -451,10 +469,12 @@ Loose permits numerical differences, including NaN handling and intermediate
 rounding, and skips FP status reporting. For instructions handled by rj-arith,
 strict modes reject unsupported requests rather than silently weakening their
 contract; FP status is required only for instructions to which it applies.
-For example, on RDNA4, multiplying infinity by zero with `s_mul_f32` used to
-stop the debugger when the guest enabled INVALID under `compatibility`.
-Modes 0–2 write NaN without that stop. Mode 3 reports an unsupported operand
-value because FP status is unavailable for this instruction.
+For example, on RDNA4 with INVALID enabled in `TRAP_CTRL`, multiplying
+infinity by zero with `s_mul_f32` in mode 3 writes NaN, sets the INVALID flag
+and enters the ALU exception handler once. Modes 0–2 write the same NaN without
+raising the exception. Delivery also requires `STATUS.TRAP_EN`: on a queue with
+no guest trap handler or runtime trap route, mode 3 still writes NaN and sets
+INVALID, but the debugger does not stop.
 
 The shared rocjitsu library logs the effective arithmetic policies once per VM
 initialization at info level. This includes per-CU policies, checkpoint restores
@@ -612,12 +632,9 @@ describe a physical tray, switch, bandwidth, timing, or peer-memory
 coherence. KFD peer discovery stays off until the routed data and coherence
 paths qualify separately.
 
-When the selected ROCm compiler parses `gfx1250`, its HIP runtime advertises
-that target, and its RCCL library exists, the build also produces
-`tests/hip_rccl_gfx1250_test`. This is a compilation gate for the numerically
-checked CDNA5 rank workload; its runtime payload and data checks need separate
-qualification. The registered daemon RCCL CTests still use the `gfx950`
-binary and configuration.
+The corpus builds `hip_rccl_gfx1250_test` for the CDNA5 workload and
+`hip_rccl_gfx950_test` for its two-GPU daemon cases. See the
+[system CTS build and run instructions](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/README.md).
 
 ## GWS wait budget
 

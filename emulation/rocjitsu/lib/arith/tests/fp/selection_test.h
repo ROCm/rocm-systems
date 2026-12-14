@@ -96,8 +96,8 @@ template <int Width, int Operands, typename Call> void check_selection_omod_nan(
 // Test min/max/median selection, with the operation's independent
 // scalar expression supplied by its named test. Packed instructions write both
 // halves; ordinary FP16 instructions preserve the unselected half.
-template <int Width, int Lanes, int Operands, bool Packed = false, typename Call,
-          typename Reference>
+template <int Width, int Lanes, int Operands, bool Packed = false, bool ReportsOrdinary = false,
+          typename Call, typename Reference>
 void check_selection(Call call, Reference reference) {
   static_assert(Width == 16 || Width == 32 || Width == 64);
   static_assert(Lanes == 32 || Lanes == 64);
@@ -173,8 +173,16 @@ void check_selection(Call call, Reference reference) {
             uint32_t fp_status = 0x80000000U;
             int error =
                 invoke(cpu | semantics, exec_mask, mode, &result, aliasing_offset, &fp_status);
-            EXPECT_EQ(fp_status, 0x80000000U);
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            const bool ordinary_report =
+                ReportsOrdinary && (Operands == 2 || !(mode >> 32)) &&
+                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+            if (ordinary_report) {
+              EXPECT_EQ(fp_status & 0x80000000U, 0x80000000U);
+            } else {
+              EXPECT_EQ(fp_status, 0x80000000U);
+            }
+            if (!ordinary_report &&
+                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               EXPECT_EQ(error, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               result.expect_preserved(input, 0, 0);
               continue;

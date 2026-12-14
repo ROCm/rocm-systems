@@ -39,7 +39,7 @@ struct Observation {
   bool phase_valid = true;
   bool uniform_store = false;
   uint32_t lanes() const {
-    return participant.origin == AccessOrigin::TensorToLds ? 1 : std::popcount(participant.mask);
+    return is_tensor_transfer(participant.origin) ? 1 : std::popcount(participant.mask);
   }
 };
 
@@ -142,7 +142,7 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
   const uint32_t final = *wire::read_u32(row, wire::kRowFinalSequence);
   const uint32_t tensor_status = *wire::read_u32(row, wire::kRowTensorStatus);
   const bool tensor_entry = std::ranges::any_of(
-      facts.sites, [](const SiteFacts &site) { return site.origin == AccessOrigin::TensorToLds; });
+      facts.sites, [](const SiteFacts &site) { return is_tensor_transfer(site.origin); });
   const uint32_t reserved = wire::kRowReservedBegin + (tensor_entry ? 4 : 0);
   constexpr uint32_t kCompletedRowStatus = wire::kRowEntered | wire::kRowExited;
   if (wire::read_u64(row, wire::kRowSerial) != execution.serial ||
@@ -248,7 +248,7 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
   const uint64_t physical_mask = facts.wave_size == 64 ? UINT64_MAX : UINT32_MAX;
   for (const SiteFacts &site : facts.sites) {
     const bool transpose = is_transpose(site.lds_ranges.shape);
-    const bool tensor = site.origin == AccessOrigin::TensorToLds;
+    const bool tensor = is_tensor_transfer(site.origin);
     const uint64_t request_mask = transpose || tensor ? physical_mask : active_mask;
     const bool sampled_transpose = transpose && facts.cell_selection != CellSelection{};
     const uint32_t reserved_begin = sampled_transpose ? wire::kRecordSelectedRequestMask + 8

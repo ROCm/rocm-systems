@@ -163,7 +163,7 @@ add_library(
     wmma/wmma_gfx1250_half.cpp
     wmma/wmma.cpp
     wmma/wmma_fp8_integer.cpp
-    wmma/wmma_replicated.cpp
+    wmma/wmma_gfx11.cpp
 )
 
 target_include_directories(rj_arith PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

@@ -7,7 +7,6 @@
 #include "decode_test_util.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/fp_mode.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "scoped_fp_environment.h"
 
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/builders.h"
@@ -397,7 +396,6 @@ std::array<uint32_t, 2> f16_output_words(const F16OutputCase &test, uint8_t opse
 class Vop3F16TernaryOutputOrderTest : public testing::TestWithParam<F16OutputCase> {};
 
 TEST_P(Vop3F16TernaryOutputOrderTest, MatchesDecodedOutputContract) {
-  rocjitsu::ScopedDefaultFpEnvironment environment;
   const auto &test = GetParam();
   // The RDNA2 MIN3/MAX3/MED3 cases here use the generic low-half executor.
   const uint8_t selection_count = test.arch == rocjitsu::IsaFamily::Rdna2 ? 1 : 2;
