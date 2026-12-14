@@ -276,6 +276,56 @@ int RocDecodeApiNegativeTests::TestInvalidGetDecoderCaps() {
         std::cerr << "Expected ROCDEC_INVALID_PARAMETER but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
         return EXIT_FAILURE;
     }
+    // Scenario 3: Every OUT field must be 0 for a configuration that isn't supported, whatever the struct held before the
+    // call, such as the caps from an earlier query or uninitialized memory, and must be written for one that is. Each query
+    // starts from OUT fields that no real caps hold. The sweep includes codecs that are never supported, such as JPEG, and a
+    // 9-bit depth, so it finds unsupported configurations on any GPU.
+    int num_configs = 0, num_unsupported = 0;
+    for (int codec = rocDecVideoCodec_MPEG1; codec < rocDecVideoCodec_NumCodecs; codec++) {
+        for (int chroma = rocDecVideoChromaFormat_Monochrome; chroma <= rocDecVideoChromaFormat_444; chroma++) {
+            for (uint32_t bit_depth_minus_8 : {0u, 1u, 2u, 4u}) {
+                RocdecDecodeCaps caps = {};
+                caps.codec_type = static_cast<rocDecVideoCodec>(codec);
+                caps.chroma_format = static_cast<rocDecVideoChromaFormat>(chroma);
+                caps.bit_depth_minus_8 = bit_depth_minus_8;
+                caps.is_supported = 0xAB;
+                caps.num_decoders = 0xAB;
+                caps.output_format_mask = 0xABAB;
+                caps.max_width = 0xABABABAB;
+                caps.max_height = 0xABABABAB;
+                caps.min_width = 0xABAB;
+                caps.min_height = 0xABAB;
+                const std::string config_name = "codec_type " + std::to_string(codec) + ", chroma_format " + std::to_string(chroma) +
+                                                ", bit_depth_minus_8 " + std::to_string(bit_depth_minus_8);
+                rocdecode_status = rocDecGetDecoderCaps(&caps);
+                if (rocdecode_status != ROCDEC_SUCCESS) {
+                    std::cerr << config_name << ": expected ROCDEC_SUCCESS from rocDecGetDecoderCaps but got "
+                              << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
+                    return EXIT_FAILURE;
+                }
+                num_configs++;
+                bool out_fields_ok;
+                if (caps.is_supported == 1) {
+                    out_fields_ok = caps.num_decoders != 0xAB && caps.output_format_mask != 0xABAB && caps.max_width != 0xABABABAB &&
+                                    caps.max_height != 0xABABABAB && caps.min_width != 0xABAB && caps.min_height != 0xABAB;
+                } else {
+                    num_unsupported++;
+                    out_fields_ok = caps.is_supported == 0 && caps.num_decoders == 0 && caps.output_format_mask == 0 && caps.max_width == 0 &&
+                                    caps.max_height == 0 && caps.min_width == 0 && caps.min_height == 0;
+                }
+                if (!out_fields_ok) {
+                    std::cerr << config_name << ": expected is_supported 1 with every other OUT field written, or 0 with every other "
+                              << "OUT field 0, but got is_supported " << static_cast<unsigned>(caps.is_supported) << ", num_decoders "
+                              << static_cast<unsigned>(caps.num_decoders) << ", output_format_mask 0x" << std::hex << caps.output_format_mask
+                              << std::dec << ", max_width " << caps.max_width << ", max_height " << caps.max_height << ", min_width "
+                              << caps.min_width << ", min_height " << caps.min_height << std::endl;
+                    return EXIT_FAILURE;
+                }
+            }
+        }
+    }
+    std::cout << "info: rocDecGetDecoderCaps reported " << num_unsupported << " of " << num_configs
+              << " configurations as unsupported, each with every OUT field 0" << std::endl;
 
     return EXIT_SUCCESS;
 }
