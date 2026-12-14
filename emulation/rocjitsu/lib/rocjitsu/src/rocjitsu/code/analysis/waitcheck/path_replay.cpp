@@ -1445,7 +1445,9 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
     std::optional<WaitRange> weakened, std::optional<LaneOperand> lane_operand,
     bool scalar_full_drains_only, bool track_younger_predicates,
     std::optional<MaskedSccPredicate> masked_guard, std::optional<LoopParity> parity,
-    std::optional<WaitcheckAccessKind> query_access, std::optional<unsigned> source_lookback) {
+    std::optional<WaitcheckAccessKind> query_access, std::optional<unsigned> source_lookback,
+    bool include_post_issue_repeats) {
+  include_post_issue_repeats &= !scalar_full_drains_only && !track_younger_predicates;
   const bool producer_root = source_lookback.has_value();
   const bool partial_trans = event.partial_trans_write;
   const bool rdna3_trans_root = producer_root && arch == rocjitsu::IsaFamily::Rdna3 &&
@@ -1520,6 +1522,7 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
                                     lane_operand,
                                     scalar_full_drains_only,
                                     track_younger_predicates,
+                                    include_post_issue_repeats,
                                     masked_guard,
                                     parity,
                                     expert ? event.kind : WaitEventKind::Unknown,
@@ -1565,8 +1568,8 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
       (before_target || query_access == WaitcheckAccessKind::Def)) {
     for (unsigned lookback : {0u, 3u}) {
       if (has_cfg_path_with_event_pending(event, consumer_offset, arch, before_target, false, 0, {},
-                                          {}, false, false, {}, {}, query_access,
-                                          lookback) == false) {
+                                          {}, false, false, {}, {}, query_access, lookback,
+                                          include_post_issue_repeats) == false) {
         return feasible_path_cache_[cache_key] = false;
       }
     }
@@ -1684,12 +1687,12 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
   const auto &can_reach_producer = *producer_reaching;
   const auto &reachable_from_producer = *producer_reachable;
 
-  // An earlier predicate can select the producer. A repeated predicate after
-  // issue can select younger ordered operations and the consuming matrix path.
-  // Track the second group only on the additional check of a reported hazard.
+  // Tests before issue can select the producer. Repeated tests after issue
+  // can tie a younger operation to the partial wait that depends on it.
   using PredicateKey = std::tuple<SccPredicate::Kind, uint16_t, uint32_t>;
   std::set<PredicateKey> predicates_before_producer;
   std::set<PredicateKey> predicates_after_producer;
+  std::set<PredicateKey> repeated_after_producer;
   std::set<uint16_t> split_counts;
   // The CFG is immutable during these searches. Index scalar comparisons
   // once rather than re-decoding every instruction for every event pair.
@@ -1712,12 +1715,8 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
     if (reachable_from_producer[block_index] != 0 && can_reach_consumer[block_index] != 0 &&
         section_offset >= event.section_offset) {
       const bool repeated = !predicates_after_producer.insert(key).second;
-      // The same test repeated after the producer can decide both whether a
-      // younger operation issues and whether a partial wait before the
-      // consumer runs, so the search must correlate it. A search that counts
-      // only full drains ignores partial waits and gains nothing from it.
-      if (repeated && !track_younger_predicates && !scalar_full_drains_only) {
-        relevant_predicates.insert(key);
+      if (include_post_issue_repeats && repeated) {
+        repeated_after_producer.insert(key);
       }
       if (track_younger_predicates && section_offset <= consumer_offset) {
         if (repeated) {
@@ -1758,6 +1757,9 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
   }
   std::ranges::set_intersection(predicates_before_producer, predicates_after_producer,
                                 std::inserter(relevant_predicates, relevant_predicates.end()));
+  const size_t original_predicate_count = relevant_predicates.size();
+  relevant_predicates.merge(repeated_after_producer);
+  const bool added_predicates = relevant_predicates.size() != original_predicate_count;
   const bool track_masks =
       requires_active_lane || weakened || track_async_issue || cyclic_guard || expert ||
       scratch_guard || pc_guard ||
@@ -1985,6 +1987,17 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
   auto can_continue_from = [&](size_t block_index, bool pending) {
     return pending ? can_reach_consumer[block_index] != 0 : can_reach_producer[block_index] != 0;
   };
+  auto on_search_budget_exhausted = [&]() -> std::optional<bool> {
+    if (!added_predicates) {
+      return std::nullopt;
+    }
+    // More predicates can consume the budget even when the original set
+    // already suffices to disprove a pending path.
+    return has_cfg_path_with_event_pending(
+        event, consumer_offset, arch, before_target, requires_active_lane, minimum_younger,
+        weakened, lane_operand, scalar_full_drains_only, track_younger_predicates, masked_guard,
+        parity, query_access, source_lookback, /*include_post_issue_repeats=*/false);
+  };
 
   // A single continuation is always next in this depth-first search. Keep
   // its scalar facts in place and use the worklist for alternate paths.
@@ -2109,8 +2122,7 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
     }
     last_visit->second.set(bit);
     if (++states_processed > max_path_states) {
-      feasible_path_cache_[cache_key] = std::nullopt;
-      return std::nullopt;
+      return feasible_path_cache_[cache_key] = on_search_budget_exhausted();
     }
 
     if (state.inst_index >= block_view.instructions.size()) {
@@ -2184,8 +2196,7 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
       if (run_end > state.inst_index) {
         const size_t additional_states = run_end - state.inst_index - 1;
         if (additional_states > max_path_states - states_processed) {
-          feasible_path_cache_[cache_key] = std::nullopt;
-          return std::nullopt;
+          return feasible_path_cache_[cache_key] = on_search_budget_exhausted();
         }
         states_processed += additional_states;
         state.inst_index = run_end;

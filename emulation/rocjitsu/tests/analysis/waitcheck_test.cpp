@@ -8762,6 +8762,40 @@ TEST(WaitcheckTest, Gfx942RepeatedTestDoesNotCorrelatePendingScalarLoad) {
   }));
 }
 
+TEST(WaitcheckTest, Gfx942RepeatedTestsPreserveProofWhenSearchRunsOutOfStates) {
+  // The first comparison guards the producer. The second ensures that
+  // every path that issued it also issues the younger load and waits.
+  std::vector<uint32_t> program{
+      0xbf068104u, // s_cmp_eq_u32 s4, 1
+      0xbf850002u, // s_cbranch_scc1 +2
+      0xe05c1000u,
+      0x80000402u, // buffer_load_dwordx4 v[4:7], v2, s[0:3], 0 offen
+  };
+  // These independent tests multiply the replay states without affecting
+  // either load or the guard on the partial wait.
+  constexpr unsigned flag_count = 13;
+  for (unsigned test_index = 0; test_index < 2 * flag_count; ++test_index) {
+    const unsigned flag = test_index % flag_count;
+    const unsigned sgpr = flag < 4 ? flag : flag + 1;
+    program.insert(program.end(), {0xbf068100u | sgpr, // s_cmp_eq_u32 s[sgpr], 1
+                                   0xbf850001u,        // s_cbranch_scc1 +1
+                                   0x7e3c031fu});      // v_mov_b32 v30, v31
+  }
+  program.insert(program.end(), {0xbf068104u, // s_cmp_eq_u32 s4, 1
+                                 0xbf850003u, // s_cbranch_scc1 +3
+                                 0xe05c1000u,
+                                 0x80000802u,   // buffer_load_dwordx4 v[8:11], v2, s[0:3], 0 offen
+                                 0xbf8c0f71u,   // s_waitcnt vmcnt(1)
+                                 0x02280904u,   // v_add_f32 v20, v4, v4
+                                 0xbf8c0f70u,   // s_waitcnt vmcnt(0)
+                                 0xbf810000u}); // s_endpgm
+  const auto image = waitcheck_test::make_gfx_code_object(program, EF_AMDGPU_MACH_AMDGCN_GFX942);
+  const AmdGpuCodeObject object(image.data(), image.size());
+  const auto report = analyze_waitcnts(object, rocjitsu::IsaFamily::Cdna3);
+  ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+  EXPECT_TRUE(report.diagnostics.empty()) << diagnostic_summary(report);
+}
+
 TEST(WaitcheckTest, ObjectAnalysisIgnoresBranchInfeasibleSkippedWaitPath) {
   std::vector<uint32_t> program;
   append_inst(program, s_cmp_eq_u32(0, 129)); // s0 == 1

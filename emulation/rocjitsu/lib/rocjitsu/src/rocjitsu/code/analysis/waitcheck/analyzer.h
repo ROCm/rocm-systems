@@ -942,7 +942,7 @@ private:
       bool scalar_full_drains_only = false, bool track_younger_predicates = false,
       std::optional<MaskedSccPredicate> masked_guard = {}, std::optional<LoopParity> parity = {},
       std::optional<WaitcheckAccessKind> query_access = {},
-      std::optional<unsigned> source_lookback = {});
+      std::optional<unsigned> source_lookback = {}, bool include_post_issue_repeats = true);
   [[nodiscard]] static bool is_exec_masked_lane_access(const Instruction &consumer,
                                                        RegisterRef reg);
   [[nodiscard]] bool access_requires_active_lane(const Instruction &consumer,
@@ -1452,7 +1452,7 @@ private:
   std::optional<uint64_t> current_function_entry_;
   std::optional<uint16_t> current_call_return_sreg_;
   std::map<std::tuple<uint64_t, uint64_t, WaitCounterKind, bool, bool, uint32_t,
-                      std::optional<WaitRange>, std::optional<LaneOperand>, bool, bool,
+                      std::optional<WaitRange>, std::optional<LaneOperand>, bool, bool, bool,
                       std::optional<MaskedSccPredicate>, std::optional<LoopParity>, WaitEventKind,
                       bool, uint8_t, bool, uint16_t, bool, std::optional<unsigned>>,
            std::optional<bool>>
