@@ -23,8 +23,8 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <format>
 #include <hip/hip_runtime_api.h>
 #include <memory>
@@ -868,8 +868,8 @@ hipFileGetStatsL3(hipFileStatsLevel3_t *stats)
 
             try {
                 hipUUID uuid{Context<Hip>::get()->hipDeviceGetUuid(static_cast<int>(gpuId))};
-                static_assert(sizeof(uuid.bytes) == HIPFILE_GPU_UUID_LEN);
-                std::memcpy(g.uuid, uuid.bytes, HIPFILE_GPU_UUID_LEN);
+                static_assert(sizeof(uuid.bytes) == sizeof(g.uuid));
+                std::ranges::copy(uuid.bytes, g.uuid);
             }
             catch (const Hip::RuntimeError &e) {
                 // The UUID stays zero-filled, as hipfile.h documents
