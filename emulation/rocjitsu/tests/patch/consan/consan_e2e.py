@@ -218,6 +218,7 @@ class AnalysisDriver(Driver):
                 execution['publication_modifiers_closed']
                 and execution['publication_isolated']
                 and execution['publication_addend_proven']
+                and execution['publication_outcomes_usable']
             )
             assert execution['cross_wave_pairs'] == int(conflict)
             assert execution['ordered_pairs'] == int(case == 'publication')

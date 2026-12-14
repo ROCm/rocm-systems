@@ -544,7 +544,7 @@ struct Bucket {
 bool close_publication_modifiers(const Manifest &facts, const CapturedExecution &execution,
                                  const LdsRaceExecutionResult &result) {
   const PublicationFacts &pub = *facts.publication;
-  if (pub.version != kPublicationProofVersion || !result.publication_isolated ||
+  if (!result.publication_outcomes_usable || !result.publication_isolated ||
       result.publication_outcomes.size() != 2 || result.publication_outcomes[0].wave != 0 ||
       result.publication_outcomes[1].wave != 1)
     return false;
@@ -825,7 +825,10 @@ LdsRaceExecutionResult analyze_lds_race_execution(const Manifest &facts,
   }
   if (facts.publication) {
     result.publication_release = facts.publication->release;
-    result.publication_addend_proven = facts.publication->addend_proven;
+    if (facts.publication->version == kPublicationOutcomeProofVersion) {
+      result.publication_addend_proven = facts.publication->addend_proven;
+      result.publication_outcomes_usable = facts.publication->outcomes_usable;
+    }
     result.publication_isolated = execution.publication_isolation == kPublicationExclusiveDispatch;
     result.publication_modifiers_closed = close_publication_modifiers(facts, execution, result);
   }

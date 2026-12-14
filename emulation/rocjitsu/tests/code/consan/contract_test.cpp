@@ -670,6 +670,54 @@ TEST_F(ConSanContract, PublicationRejectsTransferIssuedBeforeTheAtomicAndComplet
   EXPECT_EQ(error_.message(), "device publication requires native LDS sites");
 }
 
+TEST_F(ConSanContract, CheckedPublicationStoreRangeMustCoverAB32) {
+  Manifest manifest = publication_example();
+  PublicationFacts &publication = *manifest.publication;
+  publication.possible_stores = {140};
+  for (uint32_t version : {kPublicationProofVersion, kPublicationOutcomeProofVersion}) {
+    SCOPED_TRACE(version);
+    publication.version = version;
+    publication.store_base_argument = 8;
+    publication.store_extent = 4;
+    const FailureOr<std::vector<uint8_t>> encoded = encode_manifest(manifest, error_.emitter());
+    ASSERT_TRUE(encoded.succeeded()) << error_.message();
+    const FailureOr<Manifest> decoded = decode_manifest(encoded.value(), error_.emitter());
+    ASSERT_TRUE(decoded.succeeded()) << error_.message();
+    EXPECT_EQ(decoded.value(), manifest);
+
+    // The extent is followed by the single store PC.
+    const size_t extent_offset = encoded.value().size() - sizeof(uint64_t) - sizeof(uint32_t);
+    ASSERT_EQ(wire::read_u32(encoded.value(), extent_offset), 4u);
+    for (uint32_t extent : {1u, 2u, 3u}) {
+      SCOPED_TRACE(extent);
+      publication.store_extent = extent;
+      EXPECT_TRUE(validate_manifest(manifest, error_.emitter()).failed());
+      EXPECT_EQ(error_.message(), "invalid publication store bounds");
+      EXPECT_TRUE(encode_manifest(manifest, error_.emitter()).failed());
+
+      bytes_ = encoded.value();
+      put32(extent_offset, extent);
+      rehash();
+      EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
+      EXPECT_EQ(error_.message(), "invalid publication store bounds");
+    }
+
+    publication.store_extent = 0;
+    publication.store_base_argument = 0;
+    EXPECT_TRUE(encode_manifest(manifest, error_.emitter()).succeeded()) << error_.message();
+  }
+
+  // Version 1 bounds are never trusted by replay. Keep their existing decoding.
+  publication.version = 1;
+  publication.store_extent = 1;
+  publication.store_base_argument = 8;
+  const FailureOr<std::vector<uint8_t>> legacy = encode_manifest(manifest, error_.emitter());
+  ASSERT_TRUE(legacy.succeeded()) << error_.message();
+  const FailureOr<Manifest> legacy_decoded = decode_manifest(legacy.value(), error_.emitter());
+  ASSERT_TRUE(legacy_decoded.succeeded()) << error_.message();
+  EXPECT_EQ(legacy_decoded.value(), manifest);
+}
+
 TEST_F(ConSanContract, EveryTruncatedPrefixAndTrailingBytesAreRejected) {
   for (size_t size = 0; size < bytes_.size(); ++size) {
     EXPECT_TRUE(decode_manifest(std::span<const uint8_t>(bytes_).first(size)).failed()) << size;

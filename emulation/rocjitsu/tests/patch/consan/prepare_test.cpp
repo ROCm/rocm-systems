@@ -351,7 +351,7 @@ TEST(ConSanPublication, EarlierLdsLoadMustCompleteBeforeTheAddendMove) {
         build_input_program(changed, target, "lds_producer_consumer", error);
     ASSERT_TRUE(result.succeeded()) << error.message;
     ASSERT_TRUE(result.value().publication);
-    EXPECT_EQ(result.value().publication->version, kPublicationProofVersion);
+    EXPECT_EQ(result.value().publication->version, kPublicationOutcomeProofVersion);
     EXPECT_EQ(result.value().publication->addend_proven, addend_proven);
     EXPECT_EQ(result.value().publication->release, PublicationRelease::Device);
   };
@@ -375,6 +375,64 @@ TEST(ConSanPublication, EarlierLdsLoadMustCompleteBeforeTheAddendMove) {
   wire::write_u32(independent, wait - 4, 0x06000007u); // ds_load_b32 v6, v7
   wire::write_u32(independent, wait, 0xbf800000u);
   check_addend(independent, true);
+}
+
+TEST(ConSanPublication, OverlappingWmmaNeedsValuSpacingBeforeTheAddendMove) {
+  const TargetProfile &target = *target_profile("gfx1250");
+  for (const bool spaced : {false, true}) {
+    SCOPED_TRACE(spaced);
+    const std::vector<uint8_t> bytes = test::read_fixture(test::target_fixture_path(
+        {"gfx1250", 32}, spaced ? "publication_wmma_addend_spaced" : "publication_wmma_addend"));
+    InputError error;
+    const FailureOr<InputProgram> result =
+        build_input_program(bytes, target, "lds_producer_consumer", error);
+    ASSERT_TRUE(result.succeeded()) << error.message;
+    ASSERT_TRUE(result.value().publication);
+    const PublicationFacts &publication = *result.value().publication;
+    EXPECT_EQ(publication.version, kPublicationOutcomeProofVersion);
+    EXPECT_EQ(publication.addend_proven, spaced);
+    EXPECT_TRUE(publication.outcomes_usable);
+    EXPECT_EQ(publication.store_extent, 31u);
+  }
+}
+
+TEST(ConSanPublication, PendingLdsLoadsCanInvalidateAtomicAddressOrReturn) {
+  const TargetProfile &target = *target_profile("gfx1250");
+  const std::vector<uint8_t> bytes =
+      test::read_fixture(test::target_fixture_path({"gfx1250", 32}, "publication_outcome_load"));
+  InputError error;
+  const FailureOr<InputProgram> original =
+      build_input_program(bytes, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(original.succeeded()) << error.message;
+  ASSERT_TRUE(original.value().publication);
+  const size_t wait =
+      original.value().text_file_offset + original.value().publication->atomic_offset - 44;
+  ASSERT_EQ(wire::read_u32(bytes, wait - 8), 0xd8d80000u); // ds_load_b32
+  ASSERT_EQ(wire::read_u32(bytes, wait - 4), 0x02000007u); // v2, v7
+  ASSERT_EQ(wire::read_u32(bytes, wait), 0xbf800000u);     // s_nop 0
+
+  for (uint32_t destination : {2u, 3u, 5u, 6u}) {
+    SCOPED_TRACE(destination);
+    for (const bool drained : {false, true}) {
+      SCOPED_TRACE(drained);
+      std::vector<uint8_t> changed = bytes;
+      wire::write_u32(changed, wait - 4, (destination << 24) | 7);
+      if (drained)
+        wire::write_u32(changed, wait, 0xbfc60000u); // s_wait_dscnt 0
+      const FailureOr<InputProgram> result =
+          build_input_program(changed, target, "lds_producer_consumer", error);
+      ASSERT_TRUE(result.succeeded()) << error.message;
+      ASSERT_TRUE(result.value().publication);
+      const PublicationFacts &publication = *result.value().publication;
+      // The original wait before the load may release the LDS write.
+      // Only a wait after the load can make its destination ready.
+      EXPECT_EQ(publication.release, PublicationRelease::Unknown);
+      EXPECT_EQ(publication.version, kPublicationOutcomeProofVersion);
+      EXPECT_TRUE(publication.addend_proven);
+      EXPECT_EQ(publication.outcomes_usable, drained || destination == 6);
+      EXPECT_EQ(publication.store_extent, 31u);
+    }
+  }
 }
 #endif
 

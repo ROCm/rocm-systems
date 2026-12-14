@@ -565,13 +565,12 @@ bool may_have_drained_lds_writes(std::span<const Instruction *const> prefix) {
   return false;
 }
 
-bool prove_publication_addend(std::span<const Instruction *const> prefix, uint8_t addend) {
+bool prove_publication_registers_ready(std::span<const Instruction *const> prefix,
+                                       const RegisterSet &registers) {
   using amdgpu::WaitCounterPolicy;
-  const RegisterRef addend_reg = {RegClass::VGPR, addend, 1};
   std::array<bool, amdgpu::kWaitCounterCount> drained = {};
-  // A load still pending when the literal move executes can overwrite it.
-  // Walk backward from the move so only original waits between a producer
-  // and the move can establish that its result is ready.
+  // Only original waits between a producer and the end of the prefix can
+  // establish that its result is ready at the next instruction.
   for (const Instruction *instruction : prefix | std::views::reverse) {
     const FailureOr<std::optional<amdgpu::WaitFields>> wait =
         WaitCounterPolicy::explicit_wait_fields(*instruction, IsaFamily::Cdna5);
@@ -587,10 +586,10 @@ bool prove_publication_addend(std::span<const Instruction *const> prefix, uint8_
     InstDefUse effects(*instruction, 32, nullptr, UnknownVgprDefPolicy::ExpandAll);
     if (effects.conditional_vgpr_def)
       effects.defs.expand(*effects.conditional_vgpr_def);
-    if (!effects.defs.intersects(addend_reg))
+    if (!effects.defs.intersects(registers))
       continue;
     const amdgpu::MemoryIssueInfo *issue = instruction->amdgpu_memory_issue_info();
-    if (!issue || issue->empty() ||
+    if (!issue ||
         !std::ranges::all_of(
             issue->counter_obligations(), [&](amdgpu::MemoryCounterObligation obligation) {
               const amdgpu::WaitCounterKind counter = amdgpu::canonical_wait_counter(
@@ -599,6 +598,32 @@ bool prove_publication_addend(std::span<const Instruction *const> prefix, uint8_
                      drained[WaitCounterPolicy::counter_index(counter)];
             }))
       return false;
+  }
+  return true;
+}
+
+bool prove_publication_wmma_spacing(std::span<const Instruction *const> prefix,
+                                    const RegisterSet &addend) {
+  using namespace cdna5;
+  constexpr std::array<uint32_t, 1> v_nop = build_vop1(kVNopVop1);
+  // The admitted dense F16 WMMA requires four intervening VALU issue slots
+  // before an overlapping VALU write on gfx1250. Credit adjacent canonical
+  // V_NOPs, which cannot change the WMMA's EXEC along the way.
+  constexpr size_t kRequiredVnops = 4;
+  size_t following_v_nops = 0;
+  for (const Instruction *instruction : prefix | std::views::reverse) {
+    if (exact_encoding(*instruction, v_nop)) {
+      ++following_v_nops;
+      continue;
+    }
+    if (instruction->flags() & MATRIX_OP) {
+      const InstDefUse effects(*instruction, 32, nullptr, UnknownVgprDefPolicy::ExpandAll);
+      if ((effects.defs.intersects(addend) || effects.uses.intersects(addend)) &&
+          (instruction->amdgpu_operation() != amdgpu::Operation::V_WMMA_F32_16X16X32_F16 ||
+           following_v_nops < kRequiredVnops))
+        return false;
+    }
+    following_v_nops = 0;
   }
   return true;
 }
@@ -666,9 +691,21 @@ Result qualify_publication(const BasicBlock &block, InputProgram &program, Input
         !matches(3, load) || !matches(4, ds))
       return fail();
     program.publication.emplace().atomic_offset = inst.src_loc();
-    program.publication->version = kPublicationProofVersion;
-    program.publication->addend_proven = prove_publication_addend(
-        std::span(sequence).first(index - static_cast<size_t>(-start)), addend);
+    program.publication->version = kPublicationOutcomeProofVersion;
+    const std::span<const Instruction *const> addend_prefix =
+        std::span(sequence).first(index - static_cast<size_t>(-start));
+    RegisterSet addend_registers;
+    addend_registers.expand({RegClass::VGPR, addend, 1});
+    program.publication->addend_proven =
+        prove_publication_registers_ready(addend_prefix, addend_registers) &&
+        prove_publication_wmma_spacing(addend_prefix, addend_registers);
+    // The probe can itself drain DS before copying the address and return.
+    // Establish that earlier writers have completed by the original RMW.
+    RegisterSet outcome_registers;
+    outcome_registers.expand({RegClass::VGPR, address, 2});
+    outcome_registers.expand({RegClass::VGPR, result, 1});
+    program.publication->outcomes_usable =
+        prove_publication_registers_ready(std::span(sequence).first(index), outcome_registers);
     if (!release) {
       // A workgroup release can drain LDS earlier in the entry block and use
       // the retained load/store waits before the device-scope atomic.

@@ -460,14 +460,31 @@ TEST_F(ConSanAnalysis, PublicationProofNeedsClosedModifiersAndBothLaneLocalEndpo
   EXPECT_EQ(replay.value().executions.front().publication_outcomes.size(), 2u);
   EXPECT_NE(render_analysis(replay.value()).find("\"new\":null"), std::string::npos);
 
-  // Checked store bounds cannot compensate for an unproved addend.
   pub.version = kPublicationProofVersion;
+  pub.addend_proven = true;
+  // V2 could certify the addend without checking WMMA or the captured VGPRs.
+  check(0, 1, 1);
+
+  // Checked store bounds cannot compensate for an unproved addend.
+  pub.version = kPublicationOutcomeProofVersion;
+  pub.addend_proven = false;
+  pub.outcomes_usable = true;
   check(0, 1, 1);
   replay = analyze();
   ASSERT_TRUE(replay.succeeded()) << error_.message();
   EXPECT_TRUE(replay.value().executions.front().publication_modifiers_closed);
   EXPECT_FALSE(replay.value().executions.front().publication_addend_proven);
   pub.addend_proven = true;
+  pub.outcomes_usable = false;
+  wire::write_u64(execution.report, event(0) + wire::kPublicationAddress, 0x3000);
+  check(0, 1, 1); // An unusable address cannot establish a distinct token.
+  replay = analyze();
+  ASSERT_TRUE(replay.succeeded()) << error_.message();
+  EXPECT_FALSE(replay.value().executions.front().publication_outcomes_usable);
+  EXPECT_EQ(replay.value().executions.front().publication_outcomes.size(), 2u);
+  EXPECT_NE(render_analysis(replay.value()).find("\"new\":null"), std::string::npos);
+  wire::write_u64(execution.report, event(0) + wire::kPublicationAddress, 0x1000);
+  pub.outcomes_usable = true;
   check(1, 0, 1);
   // A disjoint malformed evidence slot does not participate in the handoff.
   wire::write_u32(execution.report, record(0, 1, 1) + wire::kRecordCommit, 123);

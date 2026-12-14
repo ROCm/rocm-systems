@@ -2,6 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 #define CONSAN_PUBLICATION 1
+
+#if CONSAN_CASE == 7 || CONSAN_CASE == 8
+#define CONSAN_VGPRS 24
+#define PUBLICATION_ADDEND v16
+#else
+#define PUBLICATION_ADDEND v4
+#endif
+
 #include "lds_fixture_macros.s"
 
 .amdgcn_target CONSAN_TARGET
@@ -28,7 +36,7 @@ CONSAN_KERNEL:
 #endif
   VECTOR_ADD v8, 10, v0
   ds_store_b32 v7, v8
-#if CONSAN_CASE == 5
+#if CONSAN_CASE == 5 || CONSAN_CASE == 9
   s_wait_dscnt 0
 #endif
 #if CONSAN_CASE == 4
@@ -41,10 +49,22 @@ CONSAN_KERNEL:
   ds_load_b32 v4, v7
   s_wait_dscnt 0
 #endif
-  v_mov_b32 v4, 1
+#if CONSAN_CASE == 7 || CONSAN_CASE == 8
+  v_wmma_f32_16x16x32_f16 v[16:23], v[0:7], v[0:7], v[16:23]
+#if CONSAN_CASE == 8
+  .rept 4
+    v_nop
+  .endr
+#endif
+#endif
+#if CONSAN_CASE == 9
+  ds_load_b32 v2, v7
+  s_nop 0
+#endif
+  v_mov_b32 PUBLICATION_ADDEND, 1
   s_wait_loadcnt 0
   s_wait_storecnt 0
-#if CONSAN_CASE == 2 || CONSAN_CASE == 5
+#if CONSAN_CASE == 2 || CONSAN_CASE == 5 || CONSAN_CASE == 9
   .rept 3
     s_nop 0
   .endr
@@ -53,13 +73,13 @@ CONSAN_KERNEL:
 #endif
   s_wait_storecnt 0
   s_wait_loadcnt 0
-#if CONSAN_CASE == 2 || CONSAN_CASE == 5
+#if CONSAN_CASE == 2 || CONSAN_CASE == 5 || CONSAN_CASE == 9
   s_nop 0
 #else
   s_wait_dscnt 0
 #endif
   s_wait_xcnt 0
-  global_atomic_add_u32 v5, v[2:3], v4, off th:TH_ATOMIC_RETURN scope:SCOPE_DEV
+  global_atomic_add_u32 v5, v[2:3], PUBLICATION_ADDEND, off th:TH_ATOMIC_RETURN scope:SCOPE_DEV
   s_wait_loadcnt 0
   global_inv scope:SCOPE_DEV
   s_wait_loadcnt 0

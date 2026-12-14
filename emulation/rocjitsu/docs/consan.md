@@ -623,12 +623,16 @@ The probe records the runtime mask. A mask such as `3` can pass preparation.
 Replay marks the recorded outcome invalid when the mask differs from `1`.
 
 Each wave has one outcome slot independent of LDS sampling. Replay reports
-the lane-zero address, returned old value, wave-local sequence and possible
-global store sites. It reports the inferred new value only when the addend is
-proven, with `new: null` otherwise. Replay checks that retained pre-atomic
-accesses have sequence numbers at or below the saved boundary and that
-post-atomic accesses have higher sequence numbers. A contradiction invalidates that
-wave's outcome. Use `--sampling-preset=max` to record the LDS accesses.
+the lane-zero address and old value copied by the probe, the wave-local
+sequence, and possible global store sites. If an earlier memory result can
+write either address word or the return VGPR after the atomic issues, the
+report marks the saved values unusable for ordering. Only original waits
+before issue can establish readiness. Replay reports `new: null` when the
+saved values are unusable or the addend is unproven. It also checks that
+retained pre-atomic accesses have sequence numbers at or below the saved
+boundary and that post-atomic accesses have higher sequence numbers. A
+contradiction invalidates that wave's outcome. Use `--sampling-preset=max`
+to record the LDS accesses.
 The default preset skips workgroup 0 on dispatch serial 1, so a default
 capture of this profile can show both counter transitions and no LDS pair.
 
@@ -636,10 +640,12 @@ For a lane-zero write and peer lane-zero read, replay checks their
 original program order and observed sequences against the two returning
 operations. An aligned four-byte token with unique transitions 0→1 and 1→2
 can order the pair when every possible modifier is accounted for and the
-original addend move is safe from outstanding memory results. Preparation
-requires an original completion wait before the move if an earlier load
-could overwrite the addend. Otherwise, it retains the capture and replay
-leaves the dependent pair unresolved. An
+original addend move is safe from outstanding memory results and overlapping
+WMMA operands. An earlier load that could overwrite the addend needs an
+original completion wait before the move. For the admitted gfx1250 F16 WMMA,
+preparation credits four adjacent canonical `v_nop` instructions after the
+WMMA as proof of spacing for an overlapping move. If either check fails, replay retains
+the capture and leaves the dependent pair unresolved. An
 acquire-only control replaces the three-dword device writeback and one-dword
 LDS drain with four NOPs. Its load, store and XNACK waits remain in place.
 With complete evidence the overlapping pair remains a confirmed conflict
@@ -657,10 +663,10 @@ pointer slot. The vector byte offset is either
 zero or the initial workitem X shifted right by three under lane-zero EXEC.
 Replay checks the aggregate byte range against both observed token addresses
 using the saved pointer argument. An unknown or overlapping range leaves
-the affected cross-phase pair unresolved. Replay only trusts store bounds
-from the checked proof profile. Older captures and dispatches using an older
-prepared artifact still report the outcomes and possible stores, with no
-cross-phase ordering proof.
+the affected cross-phase pair unresolved. Checked nonzero bounds cover at
+least the four-byte store width. Older captures and dispatches using an older
+prepared artifact still report the saved values and possible stores, with no
+cross-phase ordering proof when the newer operand checks are absent.
 
 The controlled caller can set
 `RJ_CONSAN_PUBLICATION_ISOLATION=exclusive-unaliased-dispatch` before

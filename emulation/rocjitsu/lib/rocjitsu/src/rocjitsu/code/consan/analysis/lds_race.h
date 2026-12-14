@@ -68,6 +68,7 @@ struct LdsRaceExecutionResult {
   bool publication_isolated = false;
   bool publication_modifiers_closed = false;
   bool publication_addend_proven = false;
+  bool publication_outcomes_usable = false;
   PublicationRelease publication_release = PublicationRelease::Device;
   uint64_t serial = 0;
   EntryKey entry_key = 0;

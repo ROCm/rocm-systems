@@ -329,6 +329,8 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
           << (execution.publication_modifiers_closed ? "true" : "false")
           << ",\"publication_addend_proven\":"
           << (execution.publication_addend_proven ? "true" : "false")
+          << ",\"publication_outcomes_usable\":"
+          << (execution.publication_outcomes_usable ? "true" : "false")
           << ",\"possible_token_stores\":[";
       for (size_t i = 0; i < execution.possible_token_stores.size(); ++i)
         out << (i ? "," : "") << execution.possible_token_stores[i];
@@ -339,7 +341,7 @@ std::string render_lds_race_analysis(const LdsRaceResult &result) {
             << ",\"lane\":0,\"occurrence\":1,\"site\":" << event.site
             << ",\"address\":" << event.address << ",\"width\":4,\"old\":" << event.old_value
             << ",\"new\":";
-        if (execution.publication_addend_proven)
+        if (execution.publication_outcomes_usable && execution.publication_addend_proven)
           out << event.new_value;
         else
           out << "null";
