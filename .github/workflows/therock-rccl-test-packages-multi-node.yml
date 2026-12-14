@@ -134,12 +134,12 @@ jobs:
         if: always()
         working-directory: ${{ github.workspace }}
         env:
-          INPUTS_AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
+          AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
         run: |
           export PYTHONPATH="${PYTHONPATH}:${{ github.workspace }}/build_tools"
           python3 build_tools/github_actions/upload_test_report_script.py \
             --run-id "${{ github.run_id }}" \
-            --amdgpu-family "${INPUTS_AMDGPU_FAMILIES}" \
+            --amdgpu-family "${AMDGPU_FAMILIES}" \
             --report-path "${REPORT_PATH}" \
             --log-destination "${LOG_DEST}" \
             --index-file-name "index_rccl_test_report.html"
