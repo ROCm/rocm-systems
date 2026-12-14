@@ -179,10 +179,7 @@ release(uint, HIP_HIDDEN_FREE_MEM, 0,                                         \
         "Reserve free mem reporting in Mb"                                    \
         "0 = Disable")                                                        \
 release(size_t, GPU_FORCE_BLIT_COPY_SIZE, 16,                                 \
-        "Use blit (shader) copies up to this size in KB, SDMA above it. "     \
-        "0 forces SDMA for every copy class, including P2P and IPC. A "       \
-        "non-zero value sets the host/staging cutoff and raises the P2P/IPC " \
-        "cutoff if it is above 1024 KB")                                      \
+        "Use Blit until this size(in KB) for copies")                         \
 release(uint, ROC_ACTIVE_WAIT_TIMEOUT, 0,                                     \
         "Forces active wait of GPU interrup for the timeout(us)")             \
 release(bool, ROC_ENABLE_LARGE_BAR, true,                                     \

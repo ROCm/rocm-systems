@@ -63,9 +63,7 @@ Settings::Settings() {
   lcWavefrontSize64_ = true;
   imageBufferWar_ = false;
 
-  // GPU_FORCE_BLIT_COPY_SIZE=0 set explicitly forces SDMA for every copy class. Otherwise the flag
-  // is the host/staging cutoff and raises the P2P/IPC cutoff above its built-in size. OpenCL
-  // assigns 0 when the flag is unset, which is not a request to force SDMA.
+  // An explicit GPU_FORCE_BLIT_COPY_SIZE=0 forces SDMA; OpenCL's implicit 0 does not.
   constexpr size_t kP2pBlitSize = 1024 * Ki;  // built-in P2P/IPC shader cutoff
   const bool forceSdma = !flagIsDefault(GPU_FORCE_BLIT_COPY_SIZE) && GPU_FORCE_BLIT_COPY_SIZE == 0;
   sdma_p2p_threshold_ = forceSdma ? 0 : std::max(kP2pBlitSize, sdmaCopyThreshold_);

@@ -6,9 +6,9 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 ### Changed
 
-* `GPU_FORCE_BLIT_COPY_SIZE=0` now sends every copy that has an SDMA path to SDMA, including P2P
-  and IPC copies of any size. Previously this also required `ROC_P2P_SDMA_SIZE=0`. A non-zero
-  `GPU_FORCE_BLIT_COPY_SIZE` behaves as before.
+* `GPU_FORCE_BLIT_COPY_SIZE=0` now sends host, staging, P2P and IPC copies of any size to SDMA.
+  Previously this also required `ROC_P2P_SDMA_SIZE=0`. Same-device copies between device
+  allocations stay on the shader. The default behavior is unchanged.
 * The `ROC_P2P_SDMA_SIZE` environment variable has been removed and a set value is now ignored.
   The P2P/IPC shader cutoff is 1 MB, raised by a larger `GPU_FORCE_BLIT_COPY_SIZE`. Setting only
   `ROC_P2P_SDMA_SIZE=0` no longer sends P2P and IPC copies up to 1 MB to SDMA; use
