@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc. All rights reserved.
 #
 # SPDX-License-Identifier: MIT
-name: hipfile-codeql
+name: "hipFile CodeQL"
 run-name: Run CodeQL C/C++ analysis on hipFile
 
 # CodeQL's C/C++ extractor works by tracing the real compiler invocations, so
@@ -41,7 +41,7 @@ permissions:
 jobs:
   analyze:
     name: Analyze (c-cpp)
-    runs-on: [ubuntu-24.04]
+    runs-on: [ubuntu-26.04]
     timeout-minutes: 45
     container:
       # The hipFile CI image is built from this repo's Dockerfiles by

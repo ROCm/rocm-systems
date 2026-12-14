@@ -744,6 +744,20 @@ impl Drop for Reservation {
 #[allow(unsafe_code, clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::FileExt;
+
+    fn backing_file(name: &str, size: usize) -> File {
+        let path = std::env::temp_dir().join(format!("rocddi-{name}-{}", std::process::id()));
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        std::fs::remove_file(&path).unwrap();
+        file.set_len(size as u64).unwrap();
+        file
+    }
 
     #[test]
     fn failed_file_map_keeps_its_original_reservation_live() {
@@ -787,23 +801,14 @@ mod tests {
 
     #[test]
     fn fresh_kfd_mapping_uses_and_releases_its_reserved_address() {
-        use std::os::unix::fs::FileExt;
         let page = page_size().unwrap();
-        let path =
-            std::env::temp_dir().join(format!("rocddi-kfd-in-place-map-{}", std::process::id()));
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .unwrap();
-        std::fs::remove_file(&path).unwrap();
-        file.set_len(page as u64).unwrap();
+        let file = backing_file("kfd-in-place-map", page);
         file.write_all_at(&[0x5a], 0).unwrap();
         let mut reservation = Reservation::new(page, page, (0, u64::MAX), false).unwrap();
         let address = reservation.address();
         reservation.map_kfd_file_in_place(&file, 0).unwrap();
         assert_eq!(reservation.address(), address);
+        assert!(reservation.map_kfd_file_in_place(&file, 0).is_err());
         // SAFETY: The live mapping is writable and the file is retained.
         assert_eq!(unsafe { (address as *const u8).read_volatile() }, 0x5a);
         reservation.release().unwrap();
@@ -829,11 +834,18 @@ mod tests {
     #[test]
     fn foreign_process_rejects_release_and_keeps_the_reservation_owned() {
         let page = page_size().unwrap();
+        let foreign_pid = std::process::id().wrapping_add(1);
+        assert_eq!(
+            Reservation::new_host_in_process(page, page, (0, u64::MAX), foreign_pid)
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::Unsupported
+        );
         let mut reservation = Reservation::new(page, page * 4, (0, u64::MAX), false).unwrap();
         assert_eq!(reservation.address() % (page * 4), 0);
         let length = reservation.length;
-        reservation.process =
-            ProcessIdentity::with_pid_for_test(std::process::id().wrapping_add(1));
+        reservation.process = ProcessIdentity::with_pid_for_test(foreign_pid);
         assert_eq!(
             reservation.release().unwrap_err().kind(),
             io::ErrorKind::Unsupported
@@ -850,17 +862,8 @@ mod tests {
 
     #[test]
     fn render_mapping_replaces_only_the_owned_usable_extent() {
-        use std::os::unix::fs::FileExt;
         let page = page_size().unwrap();
-        let path = std::env::temp_dir().join(format!("rocddi-render-map-{}", std::process::id()));
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .unwrap();
-        std::fs::remove_file(&path).unwrap();
-        file.set_len(page as u64).unwrap();
+        let file = backing_file("render-map", page);
         file.write_all_at(&[0x5a], 0).unwrap();
         let mut reservation = Reservation::new(page, page * 4, (0, u64::MAX), false).unwrap();
         let base = reservation.base;
@@ -885,18 +888,7 @@ mod tests {
     #[test]
     fn inaccessible_view_restores_its_parent_reservation() {
         let page = page_size().unwrap();
-        let path = std::env::temp_dir().join(format!(
-            "rocddi-inaccessible-render-map-{}",
-            std::process::id()
-        ));
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .unwrap();
-        std::fs::remove_file(&path).unwrap();
-        file.set_len(page as u64).unwrap();
+        let file = backing_file("inaccessible-render-map", page);
         let parent = Reservation::new(page * 2, page, (0, u64::MAX), false).unwrap();
         let mut view = Reservation::view(parent.address(), page).unwrap();
 
@@ -911,18 +903,52 @@ mod tests {
     }
 
     #[test]
+    fn reservation_layout_errors_are_distinct_from_exhausted_address_space() {
+        let page = page_size().unwrap();
+        let bounds = (0, u64::MAX);
+        for result in [
+            Reservation::new(page - 1, page, bounds, false),
+            Reservation::new_at(page, page / 2, bounds, 0),
+            Reservation::new_aligned_host(page, 3 * page, bounds),
+        ] {
+            assert_eq!(result.err().unwrap().kind(), io::ErrorKind::InvalidInput);
+        }
+        let too_small = (0, page as u64 - 2);
+        for result in [
+            Reservation::new(page, page, too_small, false),
+            Reservation::new_aligned_host(page, 2 * page, too_small),
+        ] {
+            assert_eq!(result.err().unwrap().kind(), io::ErrorKind::OutOfMemory);
+        }
+    }
+
+    #[test]
     fn requested_virtual_address_falls_back_without_replacing_live_memory() {
         let page = page_size().unwrap();
-        let occupied = Reservation::new(page, page, (0, u64::MAX), false).unwrap();
+        let mut occupied = Reservation::new(page, page, (0, u64::MAX), true).unwrap();
+        occupied.write_bytes(0, &37_u64.to_ne_bytes()).unwrap();
         let requested = occupied.address();
         let fallback = Reservation::new_at(page, page, (0, u64::MAX), requested).unwrap();
 
         assert_ne!(fallback.address(), requested);
-        assert_eq!(occupied.address(), requested);
+        assert_eq!(
+            occupied.atomic_u64_at(0).unwrap().load(Ordering::Relaxed),
+            37
+        );
+        occupied.release().unwrap();
+
+        // The hint is now available unless a concurrent mapping claimed it.
+        // Either placement must support the same access and release operations.
+        let mut retry = Reservation::new_at(page, page, (0, u64::MAX), requested).unwrap();
+        assert_ne!(retry.address(), fallback.address());
+        retry.set_permissions(3).unwrap();
+        retry.write_bytes(page - 1, &[1]).unwrap();
+        retry.release().unwrap();
+        assert!(fallback.is_live());
     }
 
     #[test]
-    fn virtual_host_mapping_rejects_unknown_permission_bits() {
+    fn virtual_host_mapping_rejects_unknown_bits_and_denied_permission_upgrades() {
         let page = page_size().unwrap();
         let parent = Reservation::new(page, page, (0, u64::MAX), false).unwrap();
         let file = File::open("/dev/zero").unwrap();
@@ -934,6 +960,14 @@ mod tests {
                 .kind(),
             io::ErrorKind::InvalidInput
         );
+        view.map_dma_buf_with_permissions(&file, 0, 1).unwrap();
+        assert_eq!(
+            view.set_permissions(3).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert!(view.atomic_u64_at(0).is_err());
+        view.set_permissions(1).unwrap();
+        view.release().unwrap();
     }
 
     #[test]
@@ -957,5 +991,48 @@ mod tests {
         );
         assert_eq!(view.address(), address);
         view.release().unwrap();
+    }
+
+    #[test]
+    fn file_permissions_preserve_the_offset_and_end_at_release() {
+        let page = page_size().unwrap();
+        let file = backing_file("permission-map", 2 * page);
+        let offset = page as u64;
+        file.write_all_at(&37_u64.to_ne_bytes(), offset).unwrap();
+        for (initial, marker) in [(0, 0x5a), (2, 0xa5)] {
+            let mut mapping = Reservation::new(page, page, (0, u64::MAX), false).unwrap();
+            mapping
+                .map_dma_buf_with_permissions(&file, offset, initial)
+                .unwrap();
+            // Atomic words require both read and write access.
+            assert!(mapping.atomic_u64_at(0).is_err());
+            mapping.set_permissions(3).unwrap();
+            assert_eq!(
+                mapping.atomic_u64_at(0).unwrap().load(Ordering::Relaxed),
+                37
+            );
+            mapping.set_permissions(0).unwrap();
+            assert!(!mapping.has_writable_mapping());
+            mapping.set_permissions(2).unwrap();
+            assert!(mapping.atomic_u64_at(0).is_err());
+            mapping.set_permissions(3).unwrap();
+            assert!(mapping.has_writable_mapping());
+            assert!(mapping.map_dma_buf_with_permissions(&file, 1, 3).is_err());
+            assert!(mapping.atomic_u64_at(1).is_err());
+            assert!(mapping.write_bytes(page - 1, &[1, 2]).is_err());
+            mapping.write_bytes(page - 1, &[marker]).unwrap();
+            mapping.release().unwrap();
+            assert!(!mapping.is_live());
+            assert!(mapping.set_permissions(3).is_err());
+            assert!(mapping.dont_fork().is_err());
+            assert!(mapping.map_dma_buf(&file).is_err());
+            mapping.release().unwrap();
+
+            let mut byte = [0];
+            file.read_exact_at(&mut byte, 2 * offset - 1).unwrap();
+            assert_eq!(byte, [marker]);
+            file.read_exact_at(&mut byte, offset - 1).unwrap();
+            assert_eq!(byte, [0]);
+        }
     }
 }

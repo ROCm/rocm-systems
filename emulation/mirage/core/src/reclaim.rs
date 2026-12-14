@@ -552,7 +552,16 @@ mod tests {
 
         reap(&found);
         let gone = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while std::path::Path::new(&format!("/proc/{grandchild}")).exists() {
+        let status = format!("/proc/{grandchild}/status");
+        loop {
+            // Container PID 1 may leave a killed orphan as a zombie. It has
+            // exited even though its /proc entry still exists.
+            match std::fs::read_to_string(&status) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) => panic!("reading {status}: {e}"),
+                Ok(s) if s.lines().any(|line| line.starts_with("State:\tZ")) => break,
+                Ok(_) => {}
+            }
             assert!(
                 std::time::Instant::now() < gone,
                 "grandchild {grandchild} survived the reap"

@@ -138,9 +138,10 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250 = {
   .ceRegMax = {
     0,                             // [0] Broadcast      -- not used
     0,                             // [1] Reduce          -- not used
-    8ULL*1024*1024*1024,           // [2] AllGather
+    32ULL*1024*1024,               // [2] AllGather       -- types DDA cannot run: CE beats Ring up to 7x to 32M, Ring
+                                   //                        beats CE from 64M; DDA / TDM / symk run the others first (SPX)
     0,                             // [3] ReduceScatter   -- not used
-    256ULL*1024*1024,              // [4] AllReduce
+    4ULL*1024*1024,                // [4] AllReduce       -- non-sum ops below symMinR2; symk or Ring beats CE 1.4-2x from 8M (SPX)
     0,                             // [5] SendRecv        -- not used
     0,                             // [6] Send            -- not used
     0,                             // [7] Recv            -- not used
@@ -187,12 +188,18 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250 = {
     kThreshUnlimited,     // [7] Recv            -- not used on gfx1250
     kThreshUnlimited,     // [8] AlltoAll        -- not used on gfx1250
   },
-  // symTdm*: [2] AllGather -- TDM beats DDA LL128 from 64M; eagerly CE-registered wins past 128M.
-  // Under graph capture TDM beats Ring to 4G in one tray and to 512M across trays.
+  // symTdm*: [2] AllGather -- TDM beats DDA LL128 from 64M; eagerly DDA LL128 or Ring takes over past 128M.
+  // Under graph capture TDM beats Ring to 4G in one tray and to 1G across trays (Ring wins from 2G).
   .symTdmMinR2 = {0, 0, 64ULL*1024*1024, 0, 0, 0, 0, 0, 0},
   .symTdmMaxR2 = {0, 0, 128ULL*1024*1024, 0, 0, 0, 0, 0, 0},
   .symTdmMaxR2Graph = {0, 0, 4096ULL*1024*1024, 0, 0, 0, 0, 0, 0},
-  .symTdmCrossTrayMaxR2 = {0, 0, 512ULL*1024*1024, 0, 0, 0, 0, 0, 0},
+  .symTdmCrossTrayMaxR2 = {0, 0, 1024ULL*1024*1024, 0, 0, 0, 0, 0, 0},
+  // symk beats Ring from symMinR2 to 256K elements per rank from 16 ranks: fp32 to 16M on 16 and 32M on 32,
+  // bf16 to 8M on 16 and 16M on 32. On 8 ranks Ring beats it 1.1x at 8M (SPX). Capped at 32M, the largest size
+  // measured, on 64+ ranks.
+  .arSymMaxR2PerRankElems = 256ULL*1024,
+  .arSymMaxR2MinRanks = 16,
+  .arSymMaxR2MaxBytes = 32ULL*1024*1024,
   // Rank-scaled caps from the 8-64 rank H13 sweep, AICOMRCCL-1756. The
   // crossovers move with the per-rank share, so on 8+ rank comms these replace the
   // totals above (which stay in force for smaller comms).
@@ -289,12 +296,20 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250 = {
   // median of 2-5). Above the DDA LL128 caps that is 512M on 16 ranks and 1G on 32, 1.1x each.
   .rsSmallCommMaxRanks = 32,
   .rsSmallCommRingLL128MaxPerRank = 32ULL*1024*1024,
+  .rsDdaLL128NarrowMaxPerRank = 1ULL*1024*1024,   // batched shards to 1M start at 128 threads: 512K-1M at 8 and 64
+  .rsDdaLL128PackSlices = true,                    // larger batched shards pack slices while that adds no pass
   // CE-Scratch trails the DDA / Ring / Direct kernels it displaces between the DDA
   // ceiling and the scratch size (nRanks x 64 MiB) (AICOMRCCL-2876).
   .forceCeScratch = false,
   // Zero: keep tuning_model_11's per-rank broadcast ranges.
   .bcRingLLMaxBytes = 0,
   .bcRingLL128MaxBytes = 0,
+  // Zero: unmeasured, keep the tuning model.
+  .bcSingleNodeRingLLBaseBytes = 0,
+  .bcSingleNodeRingLLChannelPowHalves = 0,
+  .bcSingleNodeRingLLHopPowHalves = 0,
+  .bcSingleNodeRingLLCapBytes = 0,
+  .ddaIpcBankedScratch = false,
   // DDA IPC AllReduce does not run on gfx1250 (it takes the fabric path).
   .ddaArTreeKernelCopyMaxBytes = 0,
 };
@@ -409,9 +424,9 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
   .ceRegMax = {
     0,                             // [0] Broadcast      -- not used
     0,                             // [1] Reduce          -- not used
-    8ULL*1024*1024*1024,           // [2] AllGather
+    0,                             // [2] AllGather       -- 0 = disabled: hier symk beats CE 2.5-4x from 16M, Ring 2.4x (DPX)
     0,                             // [3] ReduceScatter   -- not used
-    256ULL*1024*1024,              // [4] AllReduce
+    4ULL*1024*1024,                // [4] AllReduce       -- non-sum ops below symMinR2; symk or Ring beats CE 1.3-3.4x from 8M (DPX)
     0,                             // [5] SendRecv        -- not used
     0,                             // [6] Send            -- not used
     0,                             // [7] Recv            -- not used
@@ -425,7 +440,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
     0,                    // [1] Reduce          -- not used on gfx1250
     2ULL*1024*1024,       // [2] AllGather
     kThreshUnlimited,     // [3] ReduceScatter
-    0,                    // [4] AllReduce
+    0,                    // [4] AllReduce       -- eager cap from arSymMaxR2PerRankElems (DPX)
     0,                    // [5] SendRecv        -- not used on gfx1250
     0,                    // [6] Send            -- not used on gfx1250
     0,                    // [7] Recv            -- not used on gfx1250
@@ -460,6 +475,13 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
   },
   .agHierSymMinR2 = 16ULL*1024*1024,
   .agHierSymMaxR2 = kThreshUnlimited,
+  .arHierSymMinR2 = 8ULL*1024*1024,
+  .arHierSymMinR2MultiNode = 2ULL*1024*1024,
+  .arHierSymMaxR2 = kThreshUnlimited,
+  // symk beats Ring from symMinR2 to 128K elements per rank: fp32 to 8M on 16 ranks, 16M on 32 and 32M on 64;
+  // bf16 to 8M on 32 and 16M on 64 (DPX). Capped at 32M, the largest size measured, past 64 ranks.
+  .arSymMaxR2PerRankElems = 128ULL*1024,
+  .arSymMaxR2MaxBytes = 32ULL*1024*1024,
   // Rank-scaled caps from the 8-64 rank H13 sweep, AICOMRCCL-1756. The
   // crossovers move with the per-rank share, so on 8+ rank comms these replace the
   // totals above (which stay in force for smaller comms).
@@ -558,19 +580,26 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
   // Total message bytes at every node count. See rcclArchThresholds.
   .bcRingLLMaxBytes = 16ULL*1024,
   .bcRingLL128MaxBytes = 512ULL*1024*1024,
+  // Unused: the total-byte ceilings above take precedence.
+  .bcSingleNodeRingLLBaseBytes = 0,
+  .bcSingleNodeRingLLChannelPowHalves = 0,
+  .bcSingleNodeRingLLHopPowHalves = 0,
+  .bcSingleNodeRingLLCapBytes = 0,
+  .ddaIpcBankedScratch = false,
   // DDA IPC AllReduce does not run on gfx1250 (it takes the fabric path).
   .ddaArTreeKernelCopyMaxBytes = 0,
 };
 
 // gfx950: DDA-IPC cap is 64 MiB for AG, 128 MiB for AR/RS and 4 MiB for AlltoAll. No fabric LL/LL128.
 static const rcclArchThresholds rcclArchThresholds_gfx950 = {
-  // ddaLLMax: no fabric LL on gfx950.
+  // ddaLLMax: LL one-shots over the IPC LL region; no fabric LL on gfx950. The AR and RS caps are the crossovers
+  // with IPC Simple measured on gfx950 at 8 ranks.
   .ddaLLMax = {
-    0,                    // [0] Broadcast      -- not used
+    256ULL*1024,          // [0] Broadcast      -- 8-rank IPC one-shot; measured ahead of Ring to here
     0,                    // [1] Reduce          -- not used
     0,                    // [2] AllGather       -- no fabric LL
-    0,                    // [3] ReduceScatter   -- no fabric LL
-    0,                    // [4] AllReduce       -- no fabric LL
+    32ULL*1024,           // [3] ReduceScatter   -- 8-rank IPC one-shot; IPC Simple above it
+    4ULL*1024,            // [4] AllReduce       -- 8-rank IPC one-shot; IPC Simple above it
     0,                    // [5] SendRecv        -- not used
     0,                    // [6] Send            -- not used
     0,                    // [7] Recv            -- not used
@@ -713,19 +742,29 @@ static const rcclArchThresholds rcclArchThresholds_gfx950 = {
   .forceCeScratch = true,
   .bcRingLLMaxBytes = 0,
   .bcRingLL128MaxBytes = 0,
+  // 4 KiB x nChannels x (nRanks - 1)^2, up to 16 MiB total. Fit on 2- to 8-rank single-node SPX comms (one rank per
+  // GPU), each rank count at its default ring channel count; other channel counts are unmeasured. It follows the
+  // measured LL / Simple crossover at every rank count and past 16 MiB Simple wins. Accepted: at 7 ranks the
+  // ceiling keeps LL at 1152K, where Simple measured slightly faster.
+  .bcSingleNodeRingLLBaseBytes = 4096,
+  .bcSingleNodeRingLLChannelPowHalves = 2,
+  .bcSingleNodeRingLLHopPowHalves = 4,
+  .bcSingleNodeRingLLCapBytes = 16ULL*1024*1024,
+  .ddaIpcBankedScratch = true,
   // DDA IPC tree AllReduce up to 4 MiB is one kernel: it copies its own input, no copy before the launch.
   .ddaArTreeKernelCopyMaxBytes = 4ULL*1024*1024,
 };
 
 // gfx942: DDA-IPC cap is 8 MiB for AR/AG/RS and 4 MiB for AlltoAll. No fabric LL/LL128.
 static const rcclArchThresholds rcclArchThresholds_gfx942 = {
-  // ddaLLMax: no fabric LL on gfx942.
+  // ddaLLMax: LL one-shots over the IPC LL region; no fabric LL on gfx942. The AR and RS caps are the crossovers
+  // with IPC Simple measured on gfx942 at 8 ranks.
   .ddaLLMax = {
-    0,                    // [0] Broadcast      -- not used
+    256ULL*1024,          // [0] Broadcast      -- 8-rank IPC one-shot; measured ahead of Ring to here
     0,                    // [1] Reduce          -- not used
     0,                    // [2] AllGather       -- no fabric LL
-    0,                    // [3] ReduceScatter   -- no fabric LL
-    0,                    // [4] AllReduce       -- no fabric LL
+    32ULL*1024,           // [3] ReduceScatter   -- 8-rank IPC one-shot; IPC Simple above it
+    4ULL*1024,            // [4] AllReduce       -- 8-rank IPC one-shot; IPC Simple above it
     0,                    // [5] SendRecv        -- not used
     0,                    // [6] Send            -- not used
     0,                    // [7] Recv            -- not used
@@ -867,6 +906,15 @@ static const rcclArchThresholds rcclArchThresholds_gfx942 = {
   .forceCeScratch = true,
   .bcRingLLMaxBytes = 0,
   .bcRingLL128MaxBytes = 0,
+  // 768 B x (nChannels x (nRanks - 1))^1.5, up to 5 MiB total. Fit on 2- to 8-rank single-node SPX comms (one rank
+  // per GPU), each rank count at its default ring channel count; other channel counts are unmeasured. It keeps every
+  // power-of-two size where LL wins at 2, 4 and 8 ranks and none where it loses; at 3 and 5 to 7 ranks it stays
+  // below the sizes where the model already picks LL. Past 5 MiB Simple wins.
+  .bcSingleNodeRingLLBaseBytes = 768,
+  .bcSingleNodeRingLLChannelPowHalves = 3,
+  .bcSingleNodeRingLLHopPowHalves = 3,
+  .bcSingleNodeRingLLCapBytes = 5ULL*1024*1024,
+  .ddaIpcBankedScratch = true,
   // DDA IPC tree AllReduce up to 4 MiB is one kernel: it copies its own input, no copy before the launch.
   .ddaArTreeKernelCopyMaxBytes = 4ULL*1024*1024,
 };

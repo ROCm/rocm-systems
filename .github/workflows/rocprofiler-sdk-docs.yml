@@ -123,7 +123,6 @@ jobs:
         password: ${{ secrets.ROCPROFILER_AZURE_CI_PASS }}
       env:
         DEBIAN_FRONTEND: noninteractive
-      options: --privileged
     env:
       GIT_DISCOVERY_ACROSS_FILESYSTEM: 1
     steps:

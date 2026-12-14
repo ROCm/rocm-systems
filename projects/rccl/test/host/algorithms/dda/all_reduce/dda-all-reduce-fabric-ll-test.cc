@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <utility>
 
 #include "../common/DdaFabricTestHelpers.hpp"
 #include "algorithms/dda/DdaCollSeams.h"
@@ -38,6 +39,10 @@ constexpr size_t kSliceWire = 2048;
 template <typename T, int N>
 const void* LLOneShot() {
   return KernelPtr(&dda::common::ddaAllReduceFlatLL<T, N>);
+}
+template <typename T, int N>
+const void* LLOneShotInPlace() {
+  return KernelPtr(&dda::common::ddaAllReduceFlatLL<T, N, true>);
 }
 template <typename T, int N>
 const void* LLTwoShot() {
@@ -77,13 +82,13 @@ const void* LLTypeTier(bool spread, ncclDataType_t datatype, int nRanks) {
 constexpr size_t Floats(size_t bytes) {
   return bytes / sizeof(float);
 }
-template <typename T, int N>
+template <typename T, int N, bool kAligned = true>
 const void* LL128OneShot() {
-  return KernelPtr(&dda::common::ddaAllReduceFlatLL128<T, N>);
+  return KernelPtr(&dda::common::ddaAllReduceFlatLL128<T, N, kAligned>);
 }
-template <typename T, int N>
+template <typename T, int N, bool kAligned = true>
 const void* LL128TwoShot() {
-  return KernelPtr(&dda::common::ddaAllReduceTwoShotLL128<T, N>);
+  return KernelPtr(&dda::common::ddaAllReduceTwoShotLL128<T, N, dda::common::kDdaLL128WireCoop, kAligned>);
 }
 
 using EligibleFn = bool (*)(ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t);
@@ -123,6 +128,13 @@ class DdaAllReduceFabricLLMicrotest : public ::testing::Test {
     return ncclAllReduceDdaFabricLL(kSendbuff, kRecvbuff, count, datatype, ncclSum, mock_.get(), kStream, cap);
   }
 
+  const DdaLaunch& RunOneLLOn(const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype) {
+    g_ddaLaunches.clear();
+    EXPECT_EQ(ncclAllReduceDdaFabricLL(sendbuff, recvbuff, count, datatype, ncclSum, mock_.get(), kStream, {}),
+              ncclSuccess);
+    return Only();
+  }
+
   ncclResult_t RunLL128(size_t count, ncclDataType_t datatype = ncclFloat32, rcclDdaLaunchCap cap = {}) {
     return ncclAllReduceDdaFabricLL128(kSendbuff, kRecvbuff, count, datatype, ncclSum, mock_.get(), kStream, cap);
   }
@@ -142,6 +154,15 @@ class DdaAllReduceFabricLLMicrotest : public ::testing::Test {
     g_ddaLaunches.clear();
     EXPECT_EQ(RunLL128(count, datatype, cap), ncclSuccess);
     return Only();
+  }
+
+  // The kernel the LL128 launcher picks for fp32 `count` on these buffers.
+  const void* LL128KernelFor(size_t count, uintptr_t sendbuff, uintptr_t recvbuff) {
+    g_ddaLaunches.clear();
+    EXPECT_EQ(ncclAllReduceDdaFabricLL128(reinterpret_cast<const void*>(sendbuff), reinterpret_cast<void*>(recvbuff),
+                                          count, ncclFloat32, ncclSum, mock_.get(), kStream, rcclDdaLaunchCap{}),
+              ncclSuccess);
+    return Only().kernel;
   }
 
   // One-shot thresholds low enough that 1 KiB messages and up run two-shot.
@@ -331,10 +352,11 @@ TEST_F(DdaAllReduceFabricLLMicrotest, LL128OneShotEligible_UpToOneShotThresholdO
   EXPECT_FALSE(Eligible(ddaLL128ArOneShotEligible, 260));
 }
 
+// Buffer alignment differs between ranks and every rank must pick the same tier, so it never decides eligibility.
 TEST_F(DdaAllReduceFabricLLMicrotest, LL128OneShotEligible_AlignedWholeMessageWithinTheSlotSlices) {
   EXPECT_FALSE(Eligible(ddaLL128ArOneShotEligible, 6));
-  EXPECT_FALSE(Eligible(ddaLL128ArOneShotEligible, 64, ncclFloat32, ncclSum, reinterpret_cast<void*>(0x1008)));
-  EXPECT_FALSE(
+  EXPECT_TRUE(Eligible(ddaLL128ArOneShotEligible, 64, ncclFloat32, ncclSum, reinterpret_cast<void*>(0x1008)));
+  EXPECT_TRUE(
       Eligible(ddaLL128ArOneShotEligible, 64, ncclFloat32, ncclSum, kSendbuff, reinterpret_cast<void*>(0x2001)));
   // 8 ranks, a bank of two 2 KiB slices per rank.
   comm().ddaScratchBytes = 2 * 8 * 2 * kSliceWire;
@@ -363,8 +385,8 @@ TEST_F(DdaAllReduceFabricLLMicrotest, LL128TwoShotEligible_AlignedShardsWithinHa
   EXPECT_TRUE(Eligible(ddaLL128ArTwoShotEligible, 12));
   comm().nRanks = 8;
   EXPECT_FALSE(Eligible(ddaLL128ArTwoShotEligible, 16));
-  EXPECT_FALSE(Eligible(ddaLL128ArTwoShotEligible, 64, ncclFloat32, ncclSum, reinterpret_cast<void*>(0x1004)));
-  EXPECT_FALSE(
+  EXPECT_TRUE(Eligible(ddaLL128ArTwoShotEligible, 64, ncclFloat32, ncclSum, reinterpret_cast<void*>(0x1004)));
+  EXPECT_TRUE(
       Eligible(ddaLL128ArTwoShotEligible, 64, ncclFloat32, ncclSum, kSendbuff, reinterpret_cast<void*>(0x2002)));
   // 8 ranks, a bank holding two staging areas of two 2 KiB slices per rank.
   comm().ddaScratchBytes = 2 * 2 * 8 * 2 * kSliceWire;
@@ -401,6 +423,19 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL128_OneShotFirstThenTwoShotElseIntern
   EXPECT_EQ(RunLL128(260), ncclInternalError);
   EXPECT_EQ(RunLL128(256, ncclInt32), ncclInternalError);
   EXPECT_TRUE(g_ddaLaunches.empty());
+}
+
+// Each LL128 kernel comes in an aligned and an any-address instance; my own buffers pick which.
+TEST_F(DdaAllReduceFabricLLMicrotest, RunLL128_AlignedKernelFrom16ByteOwnBuffersOnly) {
+  EXPECT_EQ(LL128KernelFor(64, 0x1000, 0x2010), (LL128OneShot<float, 8, true>()));
+  EXPECT_EQ(LL128KernelFor(64, 0x1008, 0x2000), (LL128OneShot<float, 8, false>()));
+  EXPECT_EQ(LL128KernelFor(64, 0x1000, 0x2001), (LL128OneShot<float, 8, false>()));
+  OnlyTwoShot();
+  EXPECT_EQ(LL128KernelFor(256, 0x1010, 0x2000), (LL128TwoShot<float, 8, true>()));
+  EXPECT_EQ(LL128KernelFor(256, 0x1004, 0x2000), (LL128TwoShot<float, 8, false>()));
+  EXPECT_EQ(LL128KernelFor(256, 0x1000, 0x2002), (LL128TwoShot<float, 8, false>()));
+  comm().nRanks = 6;
+  EXPECT_EQ(LL128KernelFor(240, 0x1000, 0x2008), (LL128TwoShot<float, 0, false>()));
 }
 
 TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_EachDatatypeLaunchesItsOwnKernelForBothShots) {
@@ -544,6 +579,108 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_OneShotGridFollowsMessagePackets) {
   comm().ddaFabricMaxBlocks = 0;
   EXPECT_EQ(RunOneLL(1u << 16).grid.x, 1u);
   EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), 1u << 16, ncclFloat32), 1u);
+}
+
+// IPC (gfx942/gfx950 only): the one-shot needs the LL region, the epoch cells and the 8-rank single-node comm; the
+// two-shot stays fabric only.
+TEST_F(DdaAllReduceFabricLLMicrotest, LLOneShotEligible_IpcNeedsTheLLRegionAndEpochCells) {
+  mock_.setIpcResourcesPresent();
+  EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, 64));
+  // No pointer enters the decision: a 2-byte aligned in-place bf16 buffer qualifies on every rank.
+  void* odd = reinterpret_cast<void*>(0x2002);
+  EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, 64, ncclBfloat16, ncclSum, odd, odd));
+  EXPECT_FALSE(Eligible(ddaLLArTwoShotEligible, 64));
+  for (int missing = 0; missing < 6; ++missing) {
+    mock_.setIpcResourcesPresent();
+    comm().ddaLLEpochDev = missing == 0 ? nullptr : comm().ddaLLEpochDev;
+    comm().ddaLLEpochLen = missing == 1 ? 0 : comm().ddaLLEpochLen;
+    comm().nRanks = missing == 2 ? 4 : comm().nRanks;
+    comm().nNodes = missing == 3 ? 2 : comm().nNodes;
+    comm().ddaIpcMemHandler = missing == 4 ? nullptr : comm().ddaIpcMemHandler;
+    comm().archName = missing == 5 ? const_cast<char*>("gfx1250") : comm().archName;
+    EXPECT_FALSE(Eligible(ddaLLArOneShotEligible, 64)) << "missing " << missing;
+  }
+  mock_.setIpcResourcesPresent();
+  comm().archName = const_cast<char*>("gfx942");
+  EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, 64));
+}
+
+// The IPC slot is a 4 MiB bank's per-rank share, 256 KiB of payload, whatever the Simple scratch below it holds. The
+// fabric slot comes from that scratch, so on the fabric handler the same 4 KiB scratch takes the message out.
+TEST_F(DdaAllReduceFabricLLMicrotest, LLOneShotEligible_IpcSlotIsTheLLBank) {
+  mock_.setIpcResourcesPresent();
+  EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, Floats(256u << 10)));
+  EXPECT_FALSE(Eligible(ddaLLArOneShotEligible, Floats(256u << 10) + 4));
+  comm().ddaScratchBytes = 4096;
+  EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, Floats(256u << 10)));
+  EXPECT_FALSE(Eligible(ddaLLArOneShotEligible, Floats(256u << 10) + 4));
+  comm().ddaIpcMemHandler = nullptr;
+  comm().ddaFabricMemHandler = reinterpret_cast<ncclFabricMemHandler*>(0x1);
+  EXPECT_FALSE(Eligible(ddaLLArOneShotEligible, Floats(256u << 10)));
+  comm().ddaScratchBytes = DDA_IPC_BUFFER_SIZE;
+  EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, Floats(256u << 10)));
+}
+
+TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_IpcPassesTheLLRegionPeersAndBank) {
+  mock_.setIpcResourcesPresent();
+  const DdaLaunch& launch = RunOneLL(64);
+  EXPECT_EQ(launch.kernel, (LLOneShot<float, 8>()));
+  EXPECT_EQ(launch.block.x, 512u);
+  ASSERT_EQ(launch.args.size(), 10u);
+  EXPECT_EQ(launch.Arg<float**>(0), mock_.ipcLLPeers<float>());
+  EXPECT_EQ(launch.Arg<int>(5), 8);
+  EXPECT_EQ(launch.Arg<uint32_t*>(6), comm().ddaLLEpochDev);
+  EXPECT_EQ(launch.Arg<int>(7), comm().ddaLLEpochLen);
+  EXPECT_EQ(launch.Arg<size_t>(8), dda::common::kDdaIpcLLRegionBytes / 2);
+}
+
+// The IPC grid is the IPC Simple kernel's for the message or the epoch cells, whichever is less; the kernel strides it.
+TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_IpcGridIsTheIpcKernelGrid) {
+  mock_.setIpcResourcesPresent();
+  const std::pair<size_t, unsigned> cases[] = {{2u << 10, 1},  {4u << 10, 1},   {8u << 10, 1},   {16u << 10, 2},
+                                               {32u << 10, 4}, {64u << 10, 8},  {128u << 10, 16}, {256u << 10, 24}};
+  for (const auto& [bytes, blocks] : cases) {
+    EXPECT_EQ(RunOneLL(Floats(bytes)).grid.x, blocks) << "bytes " << bytes;
+    EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), Floats(bytes), ncclFloat32), blocks) << "bytes " << bytes;
+    EXPECT_EQ(nccl_dda_detail::ddaIpcSimpleGeom(bytes, 1).first.x, blocks) << "bytes " << bytes;
+  }
+  // 16 B is one packet: one block.
+  EXPECT_EQ(RunOneLL(4).grid.x, 1u);
+  comm().ddaLLEpochLen = 10;
+  EXPECT_EQ(RunOneLL(Floats(256u << 10)).grid.x, 10u);
+}
+
+// sendbuff == recvbuff takes the kInPlace one-shot, which reads its input through recvbuff, on IPC and fabric alike.
+TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_InPlaceTakesTheInPlaceOneShot) {
+  ASSERT_NE((LLOneShot<float, 8>()), (LLOneShotInPlace<float, 8>()));
+  const std::pair<int, std::pair<const void*, const void*>> cases[] = {
+      {4, {LLOneShot<float, 4>(), LLOneShotInPlace<float, 4>()}},
+      {8, {LLOneShot<float, 8>(), LLOneShotInPlace<float, 8>()}},
+      {2, {LLOneShot<float, 0>(), LLOneShotInPlace<float, 0>()}}};
+  for (const auto& [nRanks, kernels] : cases) {
+    comm().nRanks = nRanks;
+    EXPECT_EQ(RunOneLLOn(kRecvbuff, kRecvbuff, 64, ncclFloat32).kernel, kernels.second) << "nRanks " << nRanks;
+    EXPECT_EQ(Only().Arg<float*>(1), kRecvbuff);
+    EXPECT_EQ(Only().Arg<const float*>(2), kRecvbuff);
+    EXPECT_EQ(RunOneLLOn(kSendbuff, kRecvbuff, 64, ncclFloat32).kernel, kernels.first) << "nRanks " << nRanks;
+  }
+  mock_.setIpcResourcesPresent();
+  EXPECT_EQ(RunOneLLOn(kRecvbuff, kRecvbuff, 64, ncclFloat32).kernel, (LLOneShotInPlace<float, 8>()));
+  EXPECT_EQ(RunOneLLOn(kRecvbuff, kRecvbuff, 128, ncclBfloat16).kernel, (LLOneShotInPlace<bf16, 8>()));
+  EXPECT_EQ(RunOneLLOn(kSendbuff, kRecvbuff, 128, ncclBfloat16).kernel, (LLOneShot<bf16, 8>()));
+  // Overlapping but distinct buffers are not an in-place call.
+  void* shifted = static_cast<char*>(kRecvbuff) + 16;
+  EXPECT_EQ(RunOneLLOn(kRecvbuff, shifted, 64, ncclFloat32).kernel, (LLOneShot<float, 8>()));
+}
+
+// The spread two-shot rule would fire for this message on fabric; the IPC path runs the one-shot only.
+TEST_F(DdaAllReduceFabricLLMicrotest, LLSpreadSelected_NeverOnIpc) {
+  constexpr size_t kBytes = 1u << 20;
+  const unsigned threads = (unsigned)dda::common::kDdaLLSpreadThreads;
+  comm().nRanks = 8;
+  EXPECT_TRUE(ddaLLArSpreadSelected(mock_.get(), kBytes, threads));
+  mock_.setIpcResourcesPresent();
+  EXPECT_FALSE(ddaLLArSpreadSelected(mock_.get(), kBytes, threads));
 }
 
 // Two-shot LL: a block per 1024 packets of one shard.
@@ -906,9 +1043,9 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_SpreadEachDatatypeLaunchesItsOwnKern
 
 // ---- LDS-staged LL128 wire writer ----
 
-template <typename T, int N, int W>
+template <typename T, int N, int W, bool kAligned = true>
 const void* LL128TwoShotW() {
-  return KernelPtr(&dda::common::ddaAllReduceTwoShotLL128<T, N, W>);
+  return KernelPtr(&dda::common::ddaAllReduceTwoShotLL128<T, N, W, kAligned>);
 }
 
 constexpr int kAsync = dda::common::kDdaLL128WireAsync;
@@ -929,6 +1066,13 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL128_StagedWriterOffByDefault) {
   }
   params_["RCCL_DDA_LL128_ASYNC_WIRE"] = 1;
   EXPECT_EQ(RunOneLL128(16 * kMiB / 4).kernel, (LL128TwoShotW<float, 8, kAsync>())) << "1 opts in";
+}
+
+TEST_F(DdaAllReduceFabricLLMicrotest, RunLL128_StagedWriterAlignedKernelFrom16ByteOwnBuffersOnly) {
+  params_["RCCL_DDA_LL128_ASYNC_WIRE"] = 1;
+  comm().WarpSize = 32;
+  EXPECT_EQ(LL128KernelFor(16 * kMiB / 4, 0x1000, 0x2000), (LL128TwoShotW<float, 8, kAsync, true>()));
+  EXPECT_EQ(LL128KernelFor(16 * kMiB / 4, 0x1004, 0x2000), (LL128TwoShotW<float, 8, kAsync, false>()));
 }
 
 // With RCCL_DDA_LL128_ASYNC_WIRE=1, from a 2 MiB shard a gfx1250 wave32 comm takes the staged writer on the same grid.
@@ -998,13 +1142,13 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL128_StagedKernelsPerRankCountAndDatat
 
 // ---- Peer-parallel LL128 kernels (RCCL_DDA_LL128_AR_PEER_PARALLEL, on by default) ----
 
-template <typename T, int N>
+template <typename T, int N, bool kAligned = true>
 const void* LL128OneShotPP() {
-  return KernelPtr(&dda::common::ddaAllReduceFlatLL128PeerPar<T, N>);
+  return KernelPtr(&dda::common::ddaAllReduceFlatLL128PeerPar<T, N, kAligned>);
 }
-template <typename T, int N>
+template <typename T, int N, bool kAligned = true>
 const void* LL128TwoShotPP() {
-  return KernelPtr(&dda::common::ddaAllReduceTwoShotLL128PeerPar<T, N>);
+  return KernelPtr(&dda::common::ddaAllReduceTwoShotLL128PeerPar<T, N, kAligned>);
 }
 
 // Floats in `slices` LL128 slices.
@@ -1052,6 +1196,16 @@ TEST_F(DdaAllReduceFabricLL128PeerParMicrotest, RunLL128_BothShotsTakeThePeerPar
   EXPECT_EQ(RunOneLL128(512, ncclBfloat16).kernel, (LL128TwoShotPP<bf16, 8>()));
   EXPECT_EQ(RunOneLL128(2048, ncclFloat8e4m3).kernel, (LL128TwoShotPP<dda::common::fp8e4m3, 8>()));
   EXPECT_EQ(RunOneLL128(2048, ncclFloat8e5m2).kernel, (LL128TwoShotPP<dda::common::fp8e5m2, 8>()));
+}
+
+TEST_F(DdaAllReduceFabricLL128PeerParMicrotest, RunLL128_AlignedKernelFrom16ByteOwnBuffersOnly) {
+  EXPECT_EQ(LL128KernelFor(64, 0x1000, 0x2000), (LL128OneShotPP<float, 8, true>()));
+  EXPECT_EQ(LL128KernelFor(64, 0x1008, 0x2000), (LL128OneShotPP<float, 8, false>()));
+  EXPECT_EQ(LL128KernelFor(64, 0x1000, 0x2004), (LL128OneShotPP<float, 8, false>()));
+  OnlyTwoShot();
+  EXPECT_EQ(LL128KernelFor(256, 0x1000, 0x2000), (LL128TwoShotPP<float, 8, true>()));
+  EXPECT_EQ(LL128KernelFor(256, 0x1001, 0x2000), (LL128TwoShotPP<float, 8, false>()));
+  EXPECT_EQ(LL128KernelFor(256, 0x1000, 0x2008), (LL128TwoShotPP<float, 8, false>()));
 }
 
 // RCCL_DDA_LL128_AR_PEER_PARALLEL=0 restores the one-warp-per-slice kernels and their 512-thread blocks.

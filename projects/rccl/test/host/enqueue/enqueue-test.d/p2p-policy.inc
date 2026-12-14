@@ -9,12 +9,12 @@
 // Included into enqueue-test.cc's translation unit; see README.md.
 
 // ===========================================================================
-// rcclP2pTaskParts (enqueue.cc:1333) and rcclP2pPolicyChannels (enqueue.cc:1342)
+// rcclP2pTaskParts and rcclP2pPolicyChannels
 //
-// Multi-node AINIC Scatter takes the most power-of-two parts whose nRanks - 1
-// flows fit p2pnChannels, at most p2pnChannelsPerPeer; everything else takes
-// p2pnChannelsPerPeer. Both ends of a pair must get the same answer, so it may
-// depend only on comm-wide fields.
+// Multi-node AINIC Scatter and AlltoAll take the most power-of-two parts whose
+// nRanks - 1 flows fit p2pnChannels, at most p2pnChannelsPerPeer; everything else
+// takes p2pnChannelsPerPeer. Both ends of a pair must get the same answer, so it
+// may depend only on comm-wide fields.
 // ===========================================================================
 
 namespace {
@@ -29,58 +29,65 @@ std::unique_ptr<ncclComm> P2pPartsComm(int nNodes, int nRanks, int p2pnChannels,
 }
 }  // namespace
 
-TEST_F(EnqueueMicrotest, P2pTaskParts_AinicScatterTakesThePartsWhoseFlowsFitThePool) {
+TEST_F(EnqueueMicrotest, P2pTaskParts_AinicScatterAndAlltoAllTakeThePartsWhoseFlowsFitThePool) {
   g_rcclUseAinicValue = true;
   struct Case {
-    int nNodes, nRanks, p2pnChannels, perPeer, scatterParts;
+    int nNodes, nRanks, p2pnChannels, perPeer, limitedParts;
   };
   // 8 GPUs per node with the MI355X pools, the pool boundary (16 peers x 2 parts fill 32 channels,
   // 17 peers do not), power-of-two rounding (64 / 19 = 3) and the one-part floor (64 / 127 = 0).
   for (Case k : {Case{2, 16, 32, 2, 2}, Case{3, 24, 64, 4, 2}, Case{4, 32, 32, 2, 1}, Case{8, 64, 64, 2, 1},
                  Case{2, 17, 32, 2, 2}, Case{2, 18, 32, 2, 1}, Case{3, 20, 64, 8, 2}, Case{16, 128, 64, 2, 1}}) {
     auto comm = P2pPartsComm(k.nNodes, k.nRanks, k.p2pnChannels, k.perPeer);
-    EXPECT_EQ(k.scatterParts, rcclP2pTaskParts(comm.get(), ncclFuncScatter, /*peer=*/0))
-      << k.nRanks << " ranks, " << k.p2pnChannels << " channels";
-    for (ncclFunc_t f : {ncclFuncSendRecv, ncclFuncSend, ncclFuncRecv, ncclFuncAlltoAll, ncclFuncGather,
-                         ncclFuncAlltoAllv}) {
+    for (ncclFunc_t f : {ncclFuncScatter, ncclFuncAlltoAll}) {
+      EXPECT_EQ(k.limitedParts, rcclP2pTaskParts(comm.get(), f, /*peer=*/0))
+        << "collAPI=" << int(f) << ", " << k.nRanks << " ranks, " << k.p2pnChannels << " channels";
+    }
+    for (ncclFunc_t f : {ncclFuncSendRecv, ncclFuncSend, ncclFuncRecv, ncclFuncGather, ncclFuncAlltoAllv}) {
       EXPECT_EQ(k.perPeer, rcclP2pTaskParts(comm.get(), f, /*peer=*/0)) << "collAPI=" << int(f);
     }
   }
 }
 
-TEST_F(EnqueueMicrotest, P2pTaskParts_ScatterKeepsPerPeerOutsideMultiNodeAinicOrWithAUserCount) {
-  auto comm = P2pPartsComm(/*nNodes=*/4, /*nRanks=*/32, /*p2pnChannels=*/32, /*perPeer=*/2);
-  g_rcclUseAinicValue = false;
-  EXPECT_EQ(2, rcclP2pTaskParts(comm.get(), ncclFuncScatter, /*peer=*/0)) << "not AINIC";
-  g_rcclUseAinicValue = true;
-  comm->config.nChannelsPerNetPeer = 2;
-  EXPECT_EQ(2, rcclP2pTaskParts(comm.get(), ncclFuncScatter, /*peer=*/0))
-    << "NCCL_NCHANNELS_PER_NET_PEER set";
-  comm->config.nChannelsPerNetPeer = NCCL_CONFIG_UNDEF_INT;
-  comm->nNodes = 1;
-  EXPECT_EQ(2, rcclP2pTaskParts(comm.get(), ncclFuncScatter, /*peer=*/0)) << "single node";
+TEST_F(EnqueueMicrotest, P2pTaskParts_ScatterAndAlltoAllKeepPerPeerOutsideMultiNodeAinicOrWithAUserCount) {
+  for (ncclFunc_t f : {ncclFuncScatter, ncclFuncAlltoAll}) {
+    auto comm = P2pPartsComm(/*nNodes=*/4, /*nRanks=*/32, /*p2pnChannels=*/32, /*perPeer=*/2);
+    g_rcclUseAinicValue = false;
+    EXPECT_EQ(2, rcclP2pTaskParts(comm.get(), f, /*peer=*/0)) << "collAPI=" << int(f) << ", not AINIC";
+    g_rcclUseAinicValue = true;
+    comm->config.nChannelsPerNetPeer = 2;
+    EXPECT_EQ(2, rcclP2pTaskParts(comm.get(), f, /*peer=*/0))
+      << "collAPI=" << int(f) << ", NCCL_NCHANNELS_PER_NET_PEER set";
+    comm->config.nChannelsPerNetPeer = NCCL_CONFIG_UNDEF_INT;
+    comm->nNodes = 1;
+    EXPECT_EQ(2, rcclP2pTaskParts(comm.get(), f, /*peer=*/0)) << "collAPI=" << int(f) << ", single node";
+  }
 }
 
-TEST_F(EnqueueMicrotest, P2pPolicyChannels_ScatterBelowPerPeerReturnsItsParts) {
+TEST_F(EnqueueMicrotest, P2pPolicyChannels_ScatterAndAlltoAllBelowPerPeerReturnTheirParts) {
   // Returns before the arch policy table, so comm->topo is never read.
   g_rcclUseAinicValue = true;
   auto comm = P2pPartsComm(/*nNodes=*/4, /*nRanks=*/32, /*p2pnChannels=*/32, /*perPeer=*/2);
-  ncclTaskP2p task{};
-  task.collAPI = ncclFuncScatter;
-  EXPECT_EQ(1, rcclP2pPolicyChannels(comm.get(), &task));
+  for (ncclFunc_t f : {ncclFuncScatter, ncclFuncAlltoAll}) {
+    ncclTaskP2p task{};
+    task.collAPI = f;
+    EXPECT_EQ(1, rcclP2pPolicyChannels(comm.get(), &task)) << "collAPI=" << int(f);
+  }
   EXPECT_EQ(-1, rcclP2pPolicyChannels(comm.get(), nullptr));
 }
 
-TEST_F(EnqueueMicrotest, P2pReservationChannels_P2pNetPreservesAinicScatterLimit) {
+TEST_F(EnqueueMicrotest, P2pReservationChannels_P2pNetPreservesAinicScatterAndAlltoAllLimit) {
   g_rcclUseAinicValue = true;
   auto comm = P2pPartsComm(/*nNodes=*/4, /*nRanks=*/32, /*p2pnChannels=*/32, /*perPeer=*/2);
   comm->p2pNet = 1;
-  ncclTaskP2p task{};
-  task.collAPI = ncclFuncScatter;
-  task.root = 1;
-  task.bytes = 64 << 20;
+  for (ncclFunc_t f : {ncclFuncScatter, ncclFuncAlltoAll}) {
+    ncclTaskP2p task{};
+    task.collAPI = f;
+    task.root = 1;
+    task.bytes = 64 << 20;
 
-  EXPECT_EQ(1, rcclP2pReservationChannels(comm.get(), /*recv=*/nullptr, &task));
+    EXPECT_EQ(1, rcclP2pReservationChannels(comm.get(), /*recv=*/nullptr, &task)) << "collAPI=" << int(f);
+  }
 }
 
 // gfx942 remote alltoall cap (enqueue.cc). Returns 2 when the stored
@@ -269,19 +276,6 @@ TEST_F(EnqueueMicrotest, CalcP2pChannelCount_MinSizeFloorsInitialSizeOnly) {
 
 namespace {
 
-struct BatchComm {
-  std::unique_ptr<ncclTopoSystem> topo{new ncclTopoSystem{}};
-  std::unique_ptr<ncclComm> comm{new ncclComm{}};
-  BatchComm(int nNodes, const char* gcn) {
-    comm->nNodes = nNodes;
-    comm->topo = topo.get();
-    SetSingleGpuArch(topo.get(), gcn);
-  }
-  ncclComm* get() { return comm.get(); }
-};
-
-void SetBatchParam(int64_t v) { SetParam("RCCL_P2P_BATCH_ENABLE", v); }
-
 // Forces batching on; with thresholdSet false the threshold lookup falls back
 // to its parameter default.
 void SetBatchEnableAndThreshold(int64_t threshold, bool thresholdSet = true) {
@@ -409,4 +403,102 @@ TEST_F(EnqueueMicrotest, P2pBatchEligible_UnsetThresholdOtherArchsKeepNodeScoped
   EXPECT_TRUE(rcclP2pBatchEligible(gfx950At16.get(), 64 * 1024, 64 * 1024));
   BatchComm gfx1250At8(/*nNodes=*/8, "gfx1250");
   EXPECT_TRUE(rcclP2pBatchEligible(gfx1250At8.get(), perPeer, perPeer));
+}
+
+// ===========================================================================
+// computeP2pChannels / computeP2pChunkSize / p2pPayloadPerChunk (enqueue.cc:1476, :1495, :1507)
+//
+// addP2pToPlan plans channels twice: once from the SIMPLE connector step to pick
+// a protocol, and again from the legacy-LL FIFO step once LL wins. Both calls go
+// through computeP2pChannels, so the step size is the only thing that separates
+// the two plans. The addP2pToPlan tests in p2p-add-to-plan.inc hold nChannelsMax
+// at 1 to isolate the protocol decision, which leaves these three pure helpers
+// -- and the step-size dependence that makes the second plan worth doing -- with
+// no coverage of their own.
+// ===========================================================================
+
+// A larger step size means fewer, fatter parts. The same message therefore gets a different channel
+// count under SIMPLE (connector step) than under legacy LL (buffSizes[LL] / NCCL_STEPS), which is
+// what the second planning pass exists for.
+TEST_F(EnqueueMicrotest, ComputeP2pChannels_StepSizeAloneChangesThePlan) {
+  constexpr ssize_t kBytes = 1 << 20;
+  // 1 MiB step: maxPartSize is 32 MiB, so one channel already fits.
+  EXPECT_EQ(1, computeP2pChannels(kBytes, /*min=*/1, /*max=*/8, /*stepSize=*/1 << 20, /*nNodes=*/1));
+  // 16 KiB LL step: maxPartSize is 512 KiB, so the message needs two.
+  EXPECT_EQ(2, computeP2pChannels(kBytes, /*min=*/1, /*max=*/8, /*stepSize=*/16 << 10, /*nNodes=*/1));
+}
+
+// -1 is the no-op encoding addP2pToPlan uses for a direction with no task; 0 bytes still needs one
+// channel so the proxy emits its single empty step.
+TEST_F(EnqueueMicrotest, ComputeP2pChannels_NoOpAndEmptyTransfersBypassThePlan) {
+  EXPECT_EQ(0, computeP2pChannels(/*bytes=*/-1, /*min=*/4, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/1));
+  EXPECT_EQ(1, computeP2pChannels(/*bytes=*/0, /*min=*/4, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/1));
+}
+
+// minPartSize floors the part, so a small message takes fewer channels than nChannelsMin asks for.
+// Multi-node floors four times higher (stepSize/2 against stepSize/8), so it strips more.
+TEST_F(EnqueueMicrotest, ComputeP2pChannels_MinPartSizeCapsSmallTransfersAndIsNodeCountDependent) {
+  EXPECT_EQ(2, computeP2pChannels(/*bytes=*/256, /*min=*/8, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/1));
+  EXPECT_EQ(1, computeP2pChannels(/*bytes=*/256, /*min=*/8, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/2));
+}
+
+// The doubling guard is `nChannels <= nChannelsMax / 2`, so the last legal step lands exactly on
+// nChannelsMax and a part still over maxPartSize cannot push past it.
+TEST_F(EnqueueMicrotest, ComputeP2pChannels_DoublingStopsAtTheChannelCap) {
+  EXPECT_EQ(8, computeP2pChannels(/*bytes=*/1 << 20, /*min=*/1, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/1));
+  EXPECT_EQ(4, computeP2pChannels(/*bytes=*/1 << 20, /*min=*/1, /*max=*/4, /*stepSize=*/1024, /*nNodes=*/1));
+  // Multi-node caps maxPartSize at stepSize instead of stepSize * 32, so the same step size doubles
+  // on a payload that needs no doubling at all on one node.
+  EXPECT_EQ(4, computeP2pChannels(/*bytes=*/4096, /*min=*/1, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/2));
+  EXPECT_EQ(1, computeP2pChannels(/*bytes=*/4096, /*min=*/1, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/1));
+  // And the multi-node minimum part is stepSize / 2, so a sub-part payload still takes one channel
+  // however high nChannelsMin is.
+  EXPECT_EQ(1, computeP2pChannels(/*bytes=*/512, /*min=*/8, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/2));
+}
+
+// NCCL_CHUNK_SIZE is taken verbatim, except on a CE connector whose step buffer is sized
+// independently of it -- there it is clamped down to the step.
+TEST_F(EnqueueMicrotest, ComputeP2pChunkSize_UserChunkIsClampedOnlyOnACopyEngine) {
+  constexpr int kStep = 4096;
+  EXPECT_EQ(8192, computeP2pChunkSize(kStep, NCCL_PROTO_SIMPLE, /*bytes=*/1 << 20, /*network=*/false,
+                                      /*copyEngine=*/false, /*paramChunkSize=*/8192));
+  EXPECT_EQ(kStep, computeP2pChunkSize(kStep, NCCL_PROTO_SIMPLE, /*bytes=*/1 << 20, /*network=*/false,
+                                       /*copyEngine=*/true, /*paramChunkSize=*/8192));
+  EXPECT_EQ(1024, computeP2pChunkSize(kStep, NCCL_PROTO_SIMPLE, /*bytes=*/1 << 20, /*network=*/false,
+                                      /*copyEngine=*/true, /*paramChunkSize=*/1024));
+}
+
+// Only a network connector shrinks the chunk, and the quartering arm is SIMPLE-only: the same
+// sub-step message on legacy LL takes the halving arm instead.
+TEST_F(EnqueueMicrotest, ComputeP2pChunkSize_NetworkShrinkIsSizeAndProtocolDependent) {
+  constexpr int kStep = 4096;
+  auto chunk = [](int protocol, ssize_t bytes, bool network) {
+    return computeP2pChunkSize(kStep, protocol, bytes, network, /*copyEngine=*/false, /*paramChunkSize=*/0);
+  };
+  EXPECT_EQ(kStep, chunk(NCCL_PROTO_SIMPLE, 1, /*network=*/false));
+  EXPECT_EQ(kStep / 4, chunk(NCCL_PROTO_SIMPLE, kStep - 1, /*network=*/true));
+  EXPECT_EQ(kStep / 2, chunk(NCCL_PROTO_SIMPLE, kStep, /*network=*/true));
+  EXPECT_EQ(kStep / 2, chunk(NCCL_PROTO_SIMPLE, 8 * kStep - 1, /*network=*/true));
+  EXPECT_EQ(kStep, chunk(NCCL_PROTO_SIMPLE, 8 * kStep, /*network=*/true));
+  EXPECT_EQ(kStep / 2, chunk(NCCL_PROTO_LL, kStep - 1, /*network=*/true));
+}
+
+// Legacy LL spends half the wire on flag words; LL128's line/data ratio is applied by the caller,
+// so this helper must leave both LL128 and SIMPLE alone.
+TEST_F(EnqueueMicrotest, P2pPayloadPerChunk_OnlyLegacyLlHalvesTheWire) {
+  EXPECT_EQ(2048, p2pPayloadPerChunk(4096, NCCL_PROTO_LL));
+  EXPECT_EQ(4096, p2pPayloadPerChunk(4096, NCCL_PROTO_SIMPLE));
+  EXPECT_EQ(4096, p2pPayloadPerChunk(4096, NCCL_PROTO_LL128));
+}
+
+// RCCL diverges from upstream NCCL here, which uses 16384. A sync that quietly restores the upstream
+// default would widen legacy-LL P2P fourfold with no other code change to review.
+TEST_F(EnqueueMicrotest, P2pLlThresholdDefaultIsRcclsFourKiBNotUpstreams16KiB) {
+  int64_t seen = -1;
+  g_loadParam = [&seen](const char* env, int64_t deft) {
+    if (std::strcmp(env, "P2P_LL_THRESHOLD") == 0) seen = deft;
+    return deft;
+  };
+  EXPECT_EQ(4096, ncclParamP2pLLThreshold());
+  EXPECT_EQ(4096, seen) << "the compile-time default the param was declared with";
 }

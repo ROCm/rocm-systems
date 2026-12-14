@@ -45,11 +45,13 @@
 #ifndef HSA_RUNTIME_CORE_INC_AMD_GPU_AGENT_H_
 #define HSA_RUNTIME_CORE_INC_AMD_GPU_AGENT_H_
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
 #include <vector>
+#include <deque>
 #include <list>
 #include <map>
 
@@ -303,6 +305,10 @@ class GpuAgent : public GpuAgentInt {
   // @brief Override from core::Agent.
   hsa_status_t DmaPreferredEngine(core::Agent& dst_agent, core::Agent& src_agent,
                                   uint32_t* recommended_ids_mask) override;
+
+  // @brief Override from core::Agent.
+  hsa_status_t QueryPreferredEngine(core::Agent& dst_agent, core::Agent& src_agent,
+                                    uint32_t* recommended_ids_mask) override;
 
   // @brief Pick the k-th engine (wrapping) from a preferred-engine mask.
   // Returns a blit object index (1-indexed, suitable for GetBlitObject), or 0
@@ -659,6 +665,30 @@ class GpuAgent : public GpuAgentInt {
   // conversions establish the offset too.
   int64_t ClockEpochOffsetLocked(uint64_t raw_tick);
 
+  // @brief Packet-clock epoch offset to subtract from @p tick before
+  // interpolation, resolving it from the platform's detection path.  Assumes
+  // ::t1_lock_ is held.
+  int64_t EpochOffsetForTickLocked(uint64_t tick);
+
+  // @brief Re-synchronize the correlated clock pair if @p tick lies beyond the
+  // bound within which extrapolation from that pair stays accurate.  At most
+  // one re-synchronization is performed: if the tick is still out of bounds
+  // afterwards the GPU tick itself disagrees with the CPU clock, and further
+  // syncing cannot bring it into range.  Assumes ::t1_lock_ is held.
+  void SyncClocksForTick(uint64_t tick);
+
+  // @brief Translate a GPU tick to a system tick using the current correlated
+  // clock pair, without re-synchronizing it.  Assumes ::t1_lock_ is held and
+  // that any packet-clock epoch offset has already been removed from @p tick.
+  // Keeping the pair fixed is what lets two ticks translated back to back share
+  // one calibration, so an interval measured across them cannot invert.
+  uint64_t TranslateTimeLocked(uint64_t tick);
+
+  // @brief Translate a start/end GPU tick pair against a single correlated
+  // clock pair, under one hold of ::t1_lock_.
+  void TranslateTimePair(uint64_t start_tick, uint64_t end_tick, uint64_t& start_out,
+                         uint64_t& end_out);
+
   // @brief Binds the second-level trap handler to this node.
   void BindTrapHandler();
 
@@ -754,6 +784,10 @@ class GpuAgent : public GpuAgentInt {
 
   // @brief Mutex to protect sdma gang submissions.
   std::mutex sdma_gang_lock_;
+
+  // @brief Internal batch wait/signal chain signals, last one is the SDMA retire fence.
+  std::mutex ws_retire_lock_;
+  std::deque<std::array<core::Signal*, 3>> ws_retire_;
 
   // @brief GPU tick on initialization.  Set once at construction and never
   // modified afterwards, so lock-free reads (e.g. in RawTsValid) are safe.
@@ -888,6 +922,13 @@ class GpuAgent : public GpuAgentInt {
   hsa_status_t DmaCopyMulti(
       const hsa_amd_memory_copy_op_t& op,
       std::vector<core::Signal*>& dep_signals);
+
+  // Frees batch wait/signal chains whose retire fence has fired, or all of them.
+  void RetireWaitSignalChains(bool all);
+
+  // Validates engine_offset for this copy and redirects same-GPU copies to the shader blit.
+  hsa_status_t ResolveDmaEngine(core::Agent& dst_agent, core::Agent& src_agent,
+                                bool force_copy_on_sdma, int* engine_offset);
 
   // SDMA-disabled shader-blit fallback for a single DmaCopyBatch op.  Selects
   // the blit shader based on op type: plain LINEAR uses the BlitDevToDev linear
