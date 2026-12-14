@@ -92,9 +92,6 @@ using NDRange32 = NDRangeImpl<uint32_t>;  //!< AQL grid_size_{x,y,z}
 using NDRange16 = NDRangeImpl<uint16_t>;  //!< AQL workgroup_size_{x,y,z}
 using NDRange8 = NDRangeImpl<uint8_t>;    //!< AQL cluster_size_{x,y,z}
 
-//! Return false if \a device cannot run every workgroup of the dispatch \a global / \a local.
-bool IsGridDimSupported(const Device& device, const NDRange32& global, const NDRange16& local);
-
 //! Stucture to store launch parameters.
 struct LaunchParams {
   NDRange32 global_;         //!< Total number of work-items in N-dims (matches AQL grid_size)
@@ -149,7 +146,7 @@ struct LaunchParams {
       grid_[2] = global_[2] / local_[2];
     }
 
-    if (!IsGridDimSupported(device, global_, local_)) {
+    if (!CheckWorkGroupCount(device)) {
       validConfig_ = false;
     }
 
@@ -185,6 +182,10 @@ struct LaunchParams {
     }
     return true;
   }
+
+  //! Check the number of work-groups against the device's maxWorkGroupCount_. Defined in
+  //! device.cpp, where Device is a complete type.
+  bool CheckWorkGroupCount(const Device& device) const;
 
   bool IsValidConfig() const { return validConfig_; }
 };

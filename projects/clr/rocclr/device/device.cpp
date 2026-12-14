@@ -73,17 +73,14 @@ static_assert(static_cast<uint32_t>(device::Memory::MemAccess::kMemAccessReadWri
 
 namespace amd {
 
-bool IsGridDimSupported(const Device& device, const NDRange32& global, const NDRange16& local) {
-  // Gfx12 has 16 bits for the workgroup id in Y/Z. The hardware does not reject a larger grid:
-  // the workgroups beyond the limit run with their id wrapped modulo 65536, so they redo the
-  // first workgroups' work and the work of the higher ids is never done.
-  if (device.isa().versionMajor() < 12) {
-    return true;
-  }
-  constexpr uint64_t kMaxWorkGroupsYZ = std::numeric_limits<uint16_t>::max() + 1;
-  for (size_t dim : {1, 2}) {
-    if (local[dim] != 0 &&
-        (static_cast<uint64_t>(global[dim]) + local[dim] - 1) / local[dim] > kMaxWorkGroupsYZ) {
+bool LaunchParams::CheckWorkGroupCount(const Device& device) const {
+  for (uint32_t dim = 0; dim < 3; ++dim) {
+    const uint32_t maxCount = device.info().maxWorkGroupCount_[dim];
+    // grid_ does not count a partial last work-group (global size not a multiple of the local
+    // size), which is launched as well.
+    const uint64_t numGroups = static_cast<uint64_t>(grid_[dim]) +
+        ((global_[dim] > static_cast<uint64_t>(grid_[dim]) * local_[dim]) ? 1 : 0);
+    if ((maxCount != 0) && (numGroups > maxCount)) {
       return false;
     }
   }

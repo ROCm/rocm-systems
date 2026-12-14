@@ -198,7 +198,7 @@ static void kernelFnChange(int* A_d, int* A_h, int* B_d, int* B_h, int* C_d, int
   HIP_CHECK(hipGraphDestroy(graph));
   HIPCHECK(hipModuleUnload(Module));
 }
-#if HT_AMD
+
 static __global__ void markLastBlock(int* flag) {
   if (blockIdx.x == gridDim.x - 1 && blockIdx.y == gridDim.y - 1 && blockIdx.z == gridDim.z - 1) {
     *flag = 1;
@@ -264,7 +264,6 @@ HIP_TEST_CASE(Unit_hipGraphAddKernelNode_gfx12_GridDimYZ) {
   HIP_CHECK(hipGraphDestroy(graph));
   HIP_CHECK(hipFree(flag_d));
 }
-#endif
 
 /**
  * Test Description
