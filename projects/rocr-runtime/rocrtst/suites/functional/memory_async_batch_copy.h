@@ -20,7 +20,8 @@
 // Linear copies run on every platform. The other operation types need SDMA and
 // some of them a particular gfx target; those tests skip the data checks where
 // the runtime is expected to refuse the operation, and fail when the runtime
-// refuses an operation the target supports.
+// Functional tests for hsa_amd_memory_async_batch_copy. Operation types other than
+// LINEAR need SDMA; their tests skip where the agent does not support them.
 class MemoryAsyncBatchCopy : public TestBase {
  public:
   MemoryAsyncBatchCopy();
