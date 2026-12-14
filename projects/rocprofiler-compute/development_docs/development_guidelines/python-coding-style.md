@@ -19,6 +19,7 @@ This document outlines coding conventions and best practices for Python developm
 - [Levels of Abstraction](#levels-of-abstraction)
 - [Avoiding Deep Nesting](#avoiding-deep-nesting)
 - [Code Organization](#code-organization)
+- [Error Handling](#error-handling)
 - [Testing Conventions](#testing-conventions)
 - [Key Principles Summary](#key-principles-summary)
 
@@ -953,6 +954,57 @@ def _other_helper():
     pass
 ```
 
+## Error Handling
+
+An exception tells the caller that a function cannot do its job. Its type says what went wrong, so the caller can react without reading the message.
+
+### Rules
+
+- Raise an exception when a function cannot do its job. Use exceptions only for errors, never for control flow.
+- Name an exception for what went wrong, not for the code that raises it.
+- Derive an exception from the closest built-in type, such as `ValueError` or `RuntimeError`. `InvalidExpressionError(ValueError)` in `src/utils/metrics/expression.py` is an example.
+- Define an exception in the module that raises it. When several modules in a component raise the same exceptions, put them in one `errors.py` for that component, as `src/ml_api_tracing/analyze/errors.py` does.
+- Catch an exception only where you can handle it. Never catch one to silence it.
+- Release resources with `with` and a context manager, not in an `except` block.
+- Let the exception type decide the message the user sees. Use the exception text only for extra detail.
+
+### Example
+
+**Good:** The type names the cause, and the handler writes the user message
+
+```python
+class DispatchCorrelationError(RuntimeError):
+    """Kernel dispatches do not match their markers."""
+
+
+try:
+    correlate_dispatches(workload)
+except DispatchCorrelationError as error:
+    console_error("analysis", f"Could not correlate dispatches. Details: {error}")
+```
+
+**Bad:** The type names the code that raised it, and the user sees only the raw text
+
+```python
+class AnalyzerError(Exception):
+    """Something in the analyzer failed."""
+
+
+try:
+    correlate_dispatches(workload)
+except AnalyzerError as error:
+    console_error("analysis", str(error))
+```
+
+**Bad:** The handler silences the error
+
+```python
+try:
+    correlate_dispatches(workload)
+except Exception:
+    pass
+```
+
 ## Testing Conventions
 
 Before adding or modifying tests, read the existing test modules to understand the project's conventions for class-vs-function grouping, marker usage, import style, and helper naming. Identify whether the change calls for a unit test or an integration test and place it in the appropriate module. Do not mix the two in the same file.
@@ -963,6 +1015,7 @@ Before adding or modifying tests, read the existing test modules to understand t
 - Integration test modules are named after the user-facing feature or workflow they exercise end-to-end (e.g. `test_roofline_workflow.py`, `test_profile_export.py`), not after a single source file. The name should tell a reader what scenario is being validated without opening the file.
 - Prefer `monkeypatch` (pytest fixture) over `unittest.mock.Mock` / `MagicMock`. `monkeypatch` integrates with pytest's fixture lifecycle and is the dominant pattern in this project. Reserve `Mock` / `MagicMock` for cases that genuinely need call tracking or attribute auto-creation.
 - Use `types.SimpleNamespace` or `argparse.Namespace` for plain attribute bags instead of mock objects.
+- Assert an exception by its type with `pytest.raises(Type)`. Add `match=` only when the test must tell apart failures of the same type. Match the specific fact the test checks, such as a name or a value, not the whole message.
 - Define module-level helpers, constants, and fixtures at the top of a test module, above the first test. Do not interleave them between test functions, even when a helper serves only one section.
 - Test behavior that exists. When code is removed, delete its tests instead of inverting them into assertions that the old behavior no longer happens. A test named for a feature the codebase no longer has misleads the next reader into thinking the feature is still there.
 

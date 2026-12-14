@@ -69,8 +69,14 @@ pass a pointer and a size, or an iterator pair.
 - Throw to signal that a function cannot do its job. Use exceptions only for
   errors, never for control flow.
 - Throw purpose-built exception types, not built-in ones.
+- Name an exception type for what went wrong, not for the code that throws it.
+- Derive an exception type from the closest standard type, such as
+  `std::runtime_error` or `std::logic_error`.
 - Destructors, deallocation, `swap`, and exception copy or move must never fail.
 - Do not catch in every function. Minimize explicit `try`/`catch`.
+- Catch an exception only where you can handle it. Never catch one to silence
+  it. The recovery code in [`callback-boundaries.md`](callback-boundaries.md)
+  is the one exception.
 - Exceptions must not escape a host callback. See
   [`callback-boundaries.md`](callback-boundaries.md).
 

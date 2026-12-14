@@ -81,6 +81,10 @@ comes first, the expected result second, as in
 already describes the case, so the test body needs no comment saying the same
 thing.
 
+Assert an exception by its type with `EXPECT_THROW(statement, Type)`. Check
+`what()` only when the test must tell apart failures of the same type. Check the
+specific fact the test is about, not the full text.
+
 ## Checklist
 
 - [ ] No hidden dependency on the sdk, filesystem, environment, clock, or
