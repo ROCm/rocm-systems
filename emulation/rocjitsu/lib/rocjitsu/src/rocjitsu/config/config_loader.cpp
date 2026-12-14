@@ -836,6 +836,12 @@ parse_compute_unit_config(const CfgMap &cfg, rocjitsu::IsaFamily arch, rj_code_t
       return emit_error.emit() << "memory_wait_diagnostics must be warn or off";
     }
   }
+  if (auto it = cfg.find("instruction_hazard_diagnostics"); it != cfg.end()) {
+    if (it->second != "off" && it->second != "warn") {
+      return emit_error.emit() << "instruction_hazard_diagnostics must be warn or off";
+    }
+    cc.instruction_hazard_diagnostics = it->second == "warn";
+  }
   if (auto it = cfg.find("xcnt_diagnostics"); it != cfg.end()) {
     if (it->second == "off") {
       cc.xcnt_diagnostics = amdgpu::MemoryWaitDiagnostics::Off;
@@ -1584,6 +1590,7 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
       return emit_error.emit() << "wait_checking must be on, off, or all";
     }
     cu_overrides["memory_wait_diagnostics"] = *mode == WaitChecking::Off ? "off" : "warn";
+    cu_overrides["instruction_hazard_diagnostics"] = *mode == WaitChecking::All ? "warn" : "off";
     cu_overrides["xcnt_diagnostics"] = *mode == WaitChecking::All ? "warn" : "off";
   }
   LoadedConfig result;

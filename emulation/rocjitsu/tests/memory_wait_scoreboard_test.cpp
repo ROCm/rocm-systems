@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "instruction_hazard_cases.h"
+
 #include "cdna5_sim_test_common.h"
 #include "compute_unit_test_util.h"
 #include "mma_test_util.h"
@@ -4982,6 +4984,36 @@ TEST_F(MemoryWaitOrderingTest, DirectSourcesCoverCompleteTuplesAtTheAllocationBo
   check(cdna5::build_vop3p(cdna5::kVWmmaF3216x16x32Bf16Vop3p,
                            {.vdst = 0, .src0 = 256 + 24, .src1 = 256 + 8, .src2 = 256}),
         24);
+}
+
+TEST_F(MemoryWaitOrderingTest, Gfx1250DenseWmmaExecutesAndChecksTheSameFallbackTuple) {
+  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna5));
+  const auto base = wf->vgpr_alloc().base;
+  for (unsigned i = 0; i < 32; ++i)
+    for (unsigned lane = 0; lane < 32; ++lane)
+      cu->write_vgpr(base + i, lane, i < 16 ? 0x3c003c00u : 0u); // packed FP16 ones
+  auto decoder = Decoder::create(cu->arch());
+  for (const unsigned start : {0u, 28u, 32u}) {
+    const std::array words{0xcc600010u, 0x1c621100u | start};
+    auto decoded = decoder->decode_window(words);
+    ASSERT_TRUE(decoded.succeeded());
+    auto &state = wf->ensure_memory_wait_scoreboard();
+    state.clear();
+    bool seen = false;
+    state.bind(0x200, &seen, [](void *p, const auto &) { *static_cast<bool *>(p) = true; });
+    state.add({state.issue(WaitCounterKind::Load),
+               0x100,
+               1,
+               {RegClass::VGPR, 7, 1},
+               WaitCounterKind::Load,
+               0xf});
+    state.check_instruction(*decoded.value(), *wf);
+    EXPECT_TRUE(seen) << start;
+    cu->write_vgpr(base + 16, 0, 0);
+    decoded.value()->execute(*decoded.value(), wf);
+    ASSERT_FALSE(wf->instruction_execution_failed());
+    EXPECT_EQ(std::bit_cast<float>(cu->read_vgpr(base + 16, 0)), 32.0f) << start;
+  }
 }
 
 TEST_F(MemoryWaitOrderingTest, PairedDsWriteIgnoresSecondSourceOnlyForEqualOffsets) {
@@ -11375,4 +11407,169 @@ TEST(XcntExecutionTest, WordwiseBufferDataRetainsItsBackedReplaySource) {
     }
     EXPECT_EQ(recorded, exec);
   }
+}
+
+static void run_instruction_probe(rocjitsu::IsaFamily arch, unsigned wave,
+                                  const std::vector<uint32_t> &words, bool missing,
+                                  rj_code_target_id_t target = ROCJITSU_CODE_TARGET_INVALID,
+                                  bool all = true) {
+  GpuMemory memory("trans_use_memory");
+  L2Cache l2("trans_use_cache");
+  l2.set_backing_memory(&memory);
+  ComputeUnitCore::Config config{};
+  config.memory_wait_diagnostics = MemoryWaitDiagnostics::Warn;
+  config.instruction_hazard_diagnostics = all;
+  config.target = target;
+  config.arch = arch;
+  config.num_wf_slots = 1;
+  config.sgprs_per_wf = 96;
+  config.vgprs_per_wf = 32;
+  config.lds_size_kb = 64;
+  config.functional_quantum = 1;
+  auto cu = ComputeUnitCore::create("trans_use_cu", config, &memory, &l2);
+  ASSERT_NE(cu, nullptr);
+  constexpr uint64_t pc = 0x4000;
+  auto *wf = cu->dispatch_wf(0, pc, 96, 32, wave);
+  ASSERT_NE(wf, nullptr);
+  if (arch == IsaFamily::Cdna3 || arch == IsaFamily::Cdna4)
+    wf->set_accum_vgpr_base(16);
+  wf->set_exec(target == ROCJITSU_CODE_TARGET_INVALID ? 1ull
+                                                      : (wave == 64 ? ~0ull : 0xffffffffull));
+  cu->write_vgpr(wf->vgpr_alloc().base, 0, pc); // Mapped address for FLAT loads.
+  cu->write_vgpr(wf->vgpr_alloc().base + 4, 0, std::bit_cast<uint32_t>(2.0f));
+  for (size_t i = 0; i < words.size(); ++i) {
+    memory.write32(pc + i * 4, words[i]);
+  }
+  const auto end = pc + words.size() * 4;
+  memory.write32(end, 0xbfb00000); // s_endpgm
+  for (unsigned step = 0; step < 32 && wf->pc != end; ++step) {
+    cu->step();
+  }
+  ASSERT_EQ(wf->pc, end);
+  EXPECT_EQ(cu->instruction_hazard_count(), unsigned(missing));
+}
+
+TEST(MemoryWaitExecutionTest, Gfx1250PartialTransDestinationNeedsFourValusOrVaVdstZero) {
+  constexpr uint32_t trans = 0x7f06a904;    // v_rcp_f16 v3.h, v4.l
+  constexpr uint32_t opposite = 0x7e063905; // v_mov_b16 v3.l, v5.l
+  constexpr uint32_t other = 0x7e14030b;    // v_mov_b32 v10, v11
+  constexpr uint32_t zero = 0xbf880f9f;     // s_wait_alu depctr_va_vdst(0)
+  constexpr uint32_t one = 0xbf881f9f;      // s_wait_alu depctr_va_vdst(1)
+  struct Probe {
+    std::vector<uint32_t> words;
+    bool missing;
+  };
+  const Probe probes[] = {
+      {{trans, opposite}, true},
+      {{trans, zero, opposite}, false},
+      {{trans, one, opposite}, true},
+      {{trans, zero, other, opposite}, false},
+      {{trans, other, other, other, opposite}, true},
+      {{trans, other, other, other, other, opposite}, false},
+      {{trans, 0x7e08a985, 0x7e08a985, opposite}, true},        // Two intervening TRANS.
+      {{trans, 0x7f063905}, false},                             // Same half.
+      {{trans, 0x7e060305}, false},                             // Full dword.
+      {{trans, 0x7e143983}, true},                              // Co-execution RAW.
+      {{0x7e065504, opposite}, false},                          // Full-width TRANS.
+      {{0x7f06f304, opposite}, true},                           // v_rcp_bf16 v3.h, v4.l
+      {{0xd5d40803, 0x02010104, 0xd59c4003, 0x02010105}, true}, // e64 low then high.
+      {{0xd5d40803, 0x02010104, opposite}, false},
+      {{trans, 0xbf800000, 0xbfa00001, zero, opposite}, true}, // Branch skips wait.
+      {{trans, 0xd8500000, 0, opposite}, true},                // DS_NOP is not a VALU slot.
+      {{trans, 0xbefe0080, other, other, other, other, 0xbefe0081, opposite}, true},
+      {{0xb980081a, 2, trans, opposite}, true},        // Only the opposite-half write.
+      {{0xb980081a, 2, trans, other, opposite}, true}, // Expert co-execution gap.
+      {{0xb980081a, 2, trans, other, zero, opposite}, false},
+      {{0xbefe0081, trans, 0xbefe0082, opposite}, false}, // Disjoint EXEC masks.
+      {{trans, 0xbefe0080, opposite}, false},             // No active lane.
+  };
+  for (const auto &probe : probes) {
+    SCOPED_TRACE(&probe - probes);
+    run_instruction_probe(rocjitsu::IsaFamily::Cdna5, 32, probe.words, probe.missing);
+  }
+  run_instruction_probe(rocjitsu::IsaFamily::Rdna4, 32, {trans, opposite}, false);
+}
+
+TEST(MemoryWaitExecutionTest, Rdna3TransUseNeedsZeroVaVdstWithinBothIssueWindows) {
+  constexpr uint32_t rcp = 0x7e065504;   // v_rcp_f32 v3, v4
+  constexpr uint32_t read = 0x7e140303;  // v_mov_b32 v10, v3
+  constexpr uint32_t other = 0x7e14030b; // v_mov_b32 v10, v11
+  constexpr uint32_t trans = 0x7e0a5506; // v_rcp_f32 v5, v6
+  constexpr uint32_t zero = 0xbf880f9f;  // s_waitcnt_depctr depctr_va_vdst(0)
+  constexpr uint32_t one = 0xbf881f9f;   // s_waitcnt_depctr depctr_va_vdst(1)
+  struct Probe {
+    std::vector<uint32_t> words;
+    bool missing;
+  };
+  const Probe cases[] = {
+      {{rcp, read}, true},
+      {{rcp, zero, read}, false},
+      {{rcp, trans, one, read}, true},
+      {{rcp, other, other, other, other, other, read}, true},
+      {{rcp, other, other, other, other, other, other, read}, false},
+      {{rcp, trans, trans, read}, false},
+      {{rcp, trans, trans, 0x7e140305}, true},           // Newer result in v5 survives.
+      {{rcp, 0xbf800000, 0xbfa00001, zero, read}, true}, // S_NOP and branch around the wait.
+      {{rcp, 0xd8500000, 0, read}, false},               // DS_NOP drains VA_VDST.
+      {{rcp, 0xf8000001, 0, read}, false},               // exp mrt0 v0, off, off, off
+      {{rcp, 0x7e06030b}, false},                        // Independent overwrite of v3.
+      {{rcp, 0xbefe0082, read}, false},                  // Disjoint lanes.
+      {{rcp, 0xbefe0080, 0xf8000001, 0, 0xbefe0081, read}, true}, // Empty EXEC skips the export.
+      {{rcp, 0xdc500000, 0x087c0000, read}, false}, // flat_load_b32 v8, v[0:1] issues.
+      {{rcp, 0xbefe0080, 0xdc500000, 0x087c0000, 0xbefe0081, read}, true}, // Empty EXEC skips it.
+      {{rcp, 0xdc500000, 0x207c0000, read}, true}, // Unallocated v32 skips it with EXEC=1.
+      {{rcp, 0xbefe0080, other, other, other, other, other, other, 0xbefe0081, read}, true},
+      {{0x7e085f04, 0x7e020305}, true},              // Read high dword of v_rcp_f64 v[4:5].
+      {{0x7e06a904, 0x6c060b04}, true},              // FMAC reads its v3.lo accumulator.
+      {{0x7e06a904, 0x6d060b04}, false},             // FMAC uses v3.hi.
+      {{0x7e06a904, 0xd5364003, 0x02020b04}, false}, // e64 FMAC also reads v3.hi.
+      {{0x7f06a904, 0xd5364003, 0x02020b04}, true},
+      {{0xd5d74003, 0x02010104, 0x7e143903}, false}, // e64 LOG writes v3.hi, MOV reads v3.lo.
+      {{0xd5d74003, 0x02010104, 0x7f143983}, true},
+      {{0xbefd0081, rcp, 0x7e148703}, false}, // M0=1, MOVRELS v3 reads v4.
+      {{0xbefd0081, rcp, 0x7e148702}, true},
+  };
+  for (auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5}) {
+    for (unsigned wave : {32u, 64u}) {
+      for (const auto &probe : cases) {
+        SCOPED_TRACE(testing::Message() << arch << "/" << wave << "/" << (&probe - cases));
+        run_instruction_probe(arch, wave, probe.words,
+                              arch == rocjitsu::IsaFamily::Rdna3 && probe.missing);
+      }
+    }
+  }
+}
+
+TEST(InstructionHazardTest, DynamicSpacing) {
+  rocjitsu::test::check_instruction_spacing_examples(
+      [](auto arch, auto target, unsigned wave, const auto &words, unsigned slots) {
+        SCOPED_TRACE(testing::PrintToString(words));
+        run_instruction_probe(arch, wave, words, slots != 0, target);
+      });
+}
+
+TEST(InstructionHazardTest, Rdna4BothConsumersNeedTheMatchingField) {
+  constexpr uint32_t prime = 0x7e000201; // v_mov_b32 v0, s1
+  constexpr uint32_t write = 0xbe800087; // s_mov_b32 s0, 7
+  for (uint32_t read : {0xbe820000u, 0x7e040200u}) {
+    run_instruction_probe(IsaFamily::Rdna4, 32, {prime, write, read}, true);
+    run_instruction_probe(IsaFamily::Rdna4, 32, {prime, write, 0xbf870009, read}, true);
+    run_instruction_probe(IsaFamily::Rdna4, 32, {prime, write, 0xbf88f1ff, read}, true);
+    run_instruction_probe(IsaFamily::Rdna4, 32, {prime, write, 0xbf88fffe, read}, false);
+    run_instruction_probe(IsaFamily::Rdna4, 32, {prime + 2, write, read}, false);
+  }
+  run_instruction_probe(IsaFamily::Rdna4, 32, {prime, write, 0xbe820000}, false,
+                        ROCJITSU_CODE_TARGET_GFX1201, false);
+}
+
+TEST(InstructionHazardTest, DynamicRdna4SecondCarryChainNeedsVaVcc) {
+  for (bool guard : {false, true})
+    run_instruction_probe(IsaFamily::Rdna4, 32, rocjitsu::test::rdna4_carry_chain(guard), !guard);
+}
+
+TEST(InstructionHazardTest, DynamicRdna4CompatibilityDrainAndBranch) {
+  rocjitsu::test::check_rdna4_scalar_examples([](const auto &words, bool missing) {
+    SCOPED_TRACE(testing::PrintToString(words));
+    run_instruction_probe(IsaFamily::Rdna4, 32, words, missing);
+  });
 }

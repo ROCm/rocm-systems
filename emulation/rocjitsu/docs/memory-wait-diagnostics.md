@@ -20,8 +20,8 @@ hazard before the output limit is applied.
 Registers in diagnostics use the scoreboard's physical numbering. On targets
 with an accumulator bank, `v256+n` names `aN` (for example, `v288` is `a32`).
 
-If warnings appear incorrect or checking slows a workload, disable both ordinary
-and XCNT checks for a launch without editing the config or rebuilding:
+If warnings appear incorrect or checking slows a workload, disable wait checking
+for a launch without editing the config or rebuilding.
 
 ```sh
 rocjitsu --config /path/to/config.json --wait-checking=off -- <command>
@@ -31,7 +31,7 @@ With Mirage, use `mirage run --wait-checking=off -- <command>`. The flag works
 with profiles or `--config` and composes with `--cpu-thread-budget`.
 
 Use `--wait-checking=on` for ordinary checks only, or `--wait-checking=all` to include
-gfx1250 XCNT. These modes override both per-CU settings on every GPU. Omitting the
+instruction hazards and gfx1250 XCNT. These modes override the per-CU settings on every GPU. Omitting the
 flag preserves JSON settings and defaults. See [configuration](configuration.md#memory-wait-diagnostics)
 for persistent global overrides and launch-mode restrictions.
 
@@ -46,6 +46,26 @@ Without a global override, memory-result diagnostics default to
 `warn` and `off` are the accepted values. Invalid values reject the configuration.
 This is a core simulator feature and requires no plugin. XCNT replay-source
 diagnostics remain independently disabled by default, as described below.
+
+## Instruction hazards
+
+Use `--wait-checking=all` to check software-managed ALU dependencies in
+each executing wave. To enable the instruction checker independently, omit
+the global override and set `instruction_hazard_diagnostics` to `warn` in
+the CU config. Its default is `off`.
+
+`instruction-hazard` warnings include the consumer and producer PCs, the
+physical register, the guard or additional spacing needed, and the wave's
+EXEC and M0 at the consumer. Each CU prints up to 16 distinct warnings.
+`ComputeUnitCore::instruction_hazard_count()` counts repeat occurrences too.
+Checks cover only the instructions that run. The checker assumes
+co-execution for the selected CDNA5 matrix operations. These per-wave
+checks exclude general expert-scheduling VA_VDST and VM_VSRC counters. They do not model stale values
+or change the result of functional execution. Checkpoints retain the
+setting. Pending instruction windows start empty after a restore.
+
+[Static wait checking](waitcheck/README.md#instruction-hazards) lists the
+rules and explains how static and runtime findings can differ.
 
 ## XCNT replay-source diagnostics
 
@@ -67,7 +87,7 @@ to each `compute_unit` node's `config` array:
 The accepted values are `warn` and `off`; invalid values reject the configuration.
 This setting has no effect on other architectures. It controls diagnostics, not
 hardware XNACK support. A global `wait_checking` override takes precedence over
-both per-CU keys. Without one, setting `memory_wait_diagnostics=off` leaves an
+the per-CU keys. Without one, setting `memory_wait_diagnostics=off` leaves an
 explicitly enabled XCNT check active. Use `--wait-checking=off` to disable both.
 
 VMEM coverage is qualified for `MODE.REPLAY_MODE=1` (bit 25), the multi-group mode

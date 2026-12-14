@@ -94,6 +94,30 @@ void Analyzer::record_vm_vsrc_parity_companions(PendingWaitGroup &group, const W
   }
 }
 
+std::optional<CounterParityRequirement>
+Analyzer::spacing_requirement(const PendingState &state, const Instruction &inst,
+                              const InstDefUse &du, IsaFamily arch, uint64_t section_offset,
+                              uint64_t file_offset) const {
+  if (arch != IsaFamily::Cdna5 || state.spacing.empty() || !(inst.flags() & VALU))
+    return std::nullopt;
+  // Test the counterfactual issue without changing the replay state. A
+  // zero VA_VDST wait drains both TRANS and WMMA co-execution windows.
+  auto windows = state.spacing;
+  const auto conflict =
+      advance_spacing(state, windows, inst, du, arch, section_offset, nullptr, file_offset);
+  if (!conflict)
+    return std::nullopt;
+  PendingEvent event;
+  event.counter = WaitCounterKind::VaVdst;
+  event.section_name = conflict->producer.section_name;
+  event.section_offset = conflict->producer.section_offset;
+  event.file_offset = conflict->producer.file_offset;
+  event.instruction = conflict->producer.instruction;
+  const auto access = conflict->overwrite ? WaitcheckAccessKind::Def : WaitcheckAccessKind::Use;
+  return CounterParityRequirement{std::move(event), conflict->reg, access, 0, &inst,
+                                  section_offset,   file_offset};
+}
+
 bool Analyzer::has_counter_parity_candidate(const PendingState &state, WaitCounterKind counter) {
   if (counter == WaitCounterKind::VaVdst) {
     return !state.pending[counter_index(counter)].empty() || !state.va_vdst_hazards.hazards.empty();
@@ -617,6 +641,10 @@ void Analyzer::collect_counter_parity_requirements(
               trans_result_requirement(*requirement_state, consumer, du, arch,
                                        consumer_section_offset, consumer_file_offset, &group)) {
         requirement = std::move(trans);
+      } else if (auto spacing =
+                     spacing_requirement(*requirement_state, consumer, du, arch,
+                                         consumer_section_offset, consumer_file_offset)) {
+        requirement = std::move(spacing);
       }
     }
   }
@@ -1347,7 +1375,8 @@ std::optional<CounterParityRequirement> Analyzer::find_staged_counter_parity_req
   };
   auto has_original = [&](const PendingState &state) {
     if (counter == WaitCounterKind::VaVdst &&
-        (!state.va_vdst_hazards.hazards.empty() || !state.trans_result_hazards.empty())) {
+        (!state.va_vdst_hazards.hazards.empty() || !state.trans_result_hazards.empty() ||
+         !state.spacing.empty())) {
       return true;
     }
     for (auto kind : {counter, WaitCounterKind::X, WaitCounterKind::VmVsrc}) {
@@ -1367,7 +1396,7 @@ std::optional<CounterParityRequirement> Analyzer::find_staged_counter_parity_req
     if (!current_cfg_view_index_ || *current_cfg_view_index_ >= cfg_views_.size() ||
         (counter == WaitCounterKind::VaVdst && !actual &&
          initial_state.pending[counter_index(counter)].empty() &&
-         initial_state.trans_result_hazards.empty())) {
+         initial_state.trans_result_hazards.empty() && initial_state.spacing.empty())) {
       if (weakened_flat_count || mode != StagedWait::OmitField) {
         complete = false;
       }
@@ -1452,6 +1481,17 @@ std::optional<CounterParityRequirement> Analyzer::find_staged_counter_parity_req
       const CfgBlockView &block = cfg_views_[block_index];
       if (instruction_index >= block.instructions.size()) {
         for (size_t successor : block.successors) {
+          if (arch == IsaFamily::Cdna5 && counter == WaitCounterKind::VaVdst) {
+            const auto dest = cfg_views_[successor].block->start_offset();
+            if (auto active = exec_branch_nonzero(*block.block, dest)) {
+              if (!exec_edge_possible(state, *active))
+                continue;
+              auto edge = state;
+              restrict_exec_edge(edge, *active);
+              enqueue({successor, 0}, edge);
+              continue;
+            }
+          }
           enqueue({successor, 0}, state);
         }
         continue;
@@ -1517,6 +1557,10 @@ std::optional<CounterParityRequirement> Analyzer::find_staged_counter_parity_req
           trans_result_requirement(state, instruction, du, arch, view.section_offset,
                                    group.file_offset - group.section_offset + view.section_offset,
                                    actual ? nullptr : &group);
+      if (!hazard)
+        hazard =
+            spacing_requirement(state, instruction, du, arch, view.section_offset,
+                                group.file_offset - group.section_offset + view.section_offset);
       if (hazard) {
         if (stream) {
           hazard->consumer = nullptr;
@@ -1697,9 +1741,16 @@ std::optional<CounterParityRequirement> Analyzer::find_staged_counter_parity_req
           view.section_offset == group.last_wait_section_offset &&
           dsdir_wait_va_vdst(instruction) == 0u) {
         state.trans_result_hazards = initial_state.trans_result_hazards;
+        state.spacing = initial_state.spacing;
       }
       // Later TRANS instructions age earlier results. Their own results
       // cannot justify a field that preceded their issue.
+      std::erase_if(state.spacing, [&](const SpacingWindow &w) {
+        return w.producer.section_offset == view.section_offset ||
+               std::ranges::none_of(initial_state.spacing, [&](const SpacingWindow &initial) {
+                 return initial.producer == w.producer && initial.rule == w.rule;
+               });
+      });
       std::erase_if(state.trans_result_hazards, [&](const auto &entry) {
         return !initial_state.trans_result_hazards.contains(entry.first);
       });
@@ -2233,7 +2284,8 @@ void Analyzer::audit_counter_parity_group(PendingWaitGroup &group, const Instruc
     bool unexamined_partial = false;
     bool reached_expert_completion = false;
     const bool trans_results =
-        counter == WaitCounterKind::VaVdst && !group.state_before.trans_result_hazards.empty();
+        counter == WaitCounterKind::VaVdst &&
+        (!group.state_before.trans_result_hazards.empty() || !group.state_before.spacing.empty());
     if ((trans_results || has_counter_parity_candidate(group.state_before, counter)) &&
         (!requirement || requirement->witness_unknown ||
          requirement->required_count > emitted_count)) {

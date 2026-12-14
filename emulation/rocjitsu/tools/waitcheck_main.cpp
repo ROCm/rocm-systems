@@ -318,7 +318,10 @@ public:
         output_ << "null,\"kernel_entry\":null,\"kernel_entry_hex\":null,\"wavefront_size\":null";
       }
       output_ << ",\"counter\":";
-      write_json_string(output_, wait_counter_name(diagnostic.counter));
+      if (diagnostic.counter == rocjitsu::amdgpu::WaitCounterKind::Count)
+        write_json_string(output_, "instruction-spacing");
+      else
+        write_json_string(output_, wait_counter_name(diagnostic.counter));
       write_details(diagnostic);
       output_ << ",\"message\":";
       write_json_string(output_, diagnostic.message);

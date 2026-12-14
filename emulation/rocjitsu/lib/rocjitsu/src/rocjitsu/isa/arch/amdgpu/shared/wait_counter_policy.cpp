@@ -10,6 +10,13 @@
 #include <algorithm>
 
 namespace rocjitsu::amdgpu {
+
+bool WaitCounterPolicy::waits_for_idle(const Instruction &inst, rocjitsu::IsaFamily arch) {
+  const auto op = inst.amdgpu_operation();
+  return op == Operation::S_WAIT_IDLE ||
+         (arch == rocjitsu::IsaFamily::Rdna4 && op == Operation::S_WAITCNT);
+}
+
 std::string_view wait_counter_name(WaitCounterKind counter) {
   switch (counter) {
   case WaitCounterKind::Load:
@@ -182,8 +189,7 @@ WaitCounterPolicy::explicit_wait_fields(const Instruction &inst, rocjitsu::IsaFa
   };
 
   const Operation operation = inst.amdgpu_operation();
-  if (operation == Operation::S_WAIT_IDLE ||
-      (arch == rocjitsu::IsaFamily::Rdna4 && operation == Operation::S_WAITCNT)) {
+  if (WaitCounterPolicy::waits_for_idle(inst, arch)) {
     // RDNA4's compatibility S_WAITCNT is S_WAIT_IDLE regardless of SIMM16.
     for (size_t counter_idx = 0; counter_idx < kWaitCounterCount; ++counter_idx) {
       const auto counter = static_cast<WaitCounterKind>(counter_idx);

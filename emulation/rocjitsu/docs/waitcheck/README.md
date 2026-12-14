@@ -6,6 +6,44 @@ ELFs that contain HIP bundles, including compressed bundles. By default it
 checks every supported image in each file. Run `rj_waitcheck --help` for the
 target list and options.
 
+## Instruction hazards
+
+In addition to counter waits, the tool checks selected software-managed
+instruction dependencies. `instruction-spacing` diagnostics give the physical
+register, the two instruction locations and the additional separation needed.
+For these diagnostics, `required_count` counts missing wait states or VALU
+slots. The C API returns an invalid counter because no memory counter applies.
+
+| Targets | Examples |
+|---|---|
+| gfx942, gfx950 | VALU to DPP, VALU to VMEM scalar input, VALU to `v_readlane`, TRANS to non-TRANS VALU, and `v_mfma_f32_16x16x4_f32` result read or overwrite by a VALU |
+| gfx1100 | TRANS result read within both the VALU and TRANS forwarding windows |
+| gfx1200, gfx1201 | SGPR pair or VCC read by a VALU, then written and read again. A SALU write requires SA_SDST(0) before a scalar or vector read, including a scalar branch on VCC. |
+| gfx1250, gfx1251 | TRANS result reads and source overwrites, opposite-half writes after a true16 TRANS, and dense 16×16×32 FP16/BF16 WMMA overlaps with an ordinary VALU |
+
+On gfx942, `v_sqrt_f32 v1, v0` immediately followed by `v_add_f32 v3, v1, v2`
+needs one wait state. Either `s_nop 0` or an independent instruction fills
+it. On gfx1250 a scalar move cannot cover the co-execution slot. Use
+`v_nop` or an independent VALU. An optional `s_delay_alu` scheduling hint
+can issue in zero cycles and does not prove a mandatory wait.
+
+On gfx1250 the WMMA check assumes co-execution is enabled. The
+[CDNA5 ISA, sections 5.7.2 and 7.12.1](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna5-instruction-set-architecture.pdf#page=108)
+specifies four independent slots for these overlaps and zero when
+co-execution is disabled. Neither checker measures an individual GPU's
+stall timing. A report identifies an instruction dependency under the
+stated scheduling rules. It does not establish a numerical error.
+
+These checks use the same instruction rules as the
+[optional per-wave checker](../memory-wait-diagnostics.md#instruction-hazards).
+Static analysis retains possible register aliases and paths. A dynamic input
+can select an indexed register, skip a lane read on a loop backedge, or
+suppress an intervening VALU through EXEC. For example, an unconditional
+WMMA followed by four masked moves and an EXEC restore can violate the
+gap if EXEC suppressed the moves. The dynamic checker
+identifies the producer and consumer on the path taken. An unresolved indirect branch still makes the
+static result incomplete.
+
 ## Check a kernel
 
 ```sh

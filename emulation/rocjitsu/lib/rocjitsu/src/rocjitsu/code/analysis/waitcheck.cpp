@@ -66,8 +66,6 @@ namespace {
 
 using namespace waitcheck_detail;
 
-constexpr uint8_t kGfx11TransValuDistance = 6;
-
 [[nodiscard]] bool is_supported_waitcheck_arch(rocjitsu::IsaFamily arch) {
   return arch == rocjitsu::IsaFamily::Cdna3 || arch == rocjitsu::IsaFamily::Cdna4 ||
          arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5 ||
@@ -604,6 +602,7 @@ std::vector<size_t> cfg_reverse_postorder(const std::vector<std::vector<size_t>>
 size_t cfg_event_bytes(const PendingState &state) {
   size_t bytes = state.trans_result_hazards.size() *
                  (sizeof(TransResultHazards::value_type) + 4 * sizeof(void *));
+  bytes += state.spacing.capacity() * sizeof(SpacingWindow);
   for (const auto &events : state.pending) {
     bytes += events.capacity() * sizeof(PendingEvent);
   }
@@ -1368,17 +1367,19 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
         });
       });
 
-  // On a guarded edge the instruction itself tests EXEC. No scalar register
-  // or pending operand can substitute for that test at a CFG merge.
+  // A direct EXEC branch tests the current lane mask. RDNA4 wave32
+  // can also branch on a waited subset of EXEC in VCC_LO.
   const bool track_saved_exec =
       amdgpu::supports_expert_scheduling(arch) || rdna1_saved_exec_enabled_;
   const bool track_trans_exec =
       arch == rocjitsu::IsaFamily::Rdna3 && wavefront_size == 32 && !vskip_may_enable;
+  const bool rdna4_wave32 = arch == IsaFamily::Rdna4 && wavefront_size == 32;
   const auto exec_edge_nonzero = [&](size_t predecessor, uint64_t dest) {
-    return exec_branch_nonzero(*analysis_blocks[predecessor], dest);
+    return exec_branch_nonzero(*analysis_blocks[predecessor], dest, rdna4_wave32);
   };
   std::vector<bool> guarded_entry_nonzero(analysis_blocks.size());
-  if ((track_saved_exec || track_trans_exec) && !missing_successor) {
+  const bool track_exec_edges = (arch == IsaFamily::Cdna5 || rdna4_wave32) && !missing_successor;
+  if (!track_exec_edges && (track_saved_exec || track_trans_exec) && !missing_successor) {
     for (size_t i = 0; i < analysis_blocks.size(); ++i) {
       if (is_root_node[i]) {
         continue;
@@ -1511,14 +1512,16 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
     if (lhs.async_barrier_post_wait != rhs.async_barrier_post_wait) {
       append("async-barrier-post-wait");
     }
-    if (lhs.delay_alu != rhs.delay_alu) {
-      append("delay-alu");
+    if (lhs.spacing != rhs.spacing) {
+      append("instruction-spacing");
     }
     if (lhs.expert_scheduling != rhs.expert_scheduling) {
       append("expert-scheduling");
     }
     return result;
   };
+  std::vector<std::optional<bool>> incoming_exec;
+  std::vector<size_t> live_predecessors;
   const size_t max_node_visits = analysis_blocks.size() * 64 + 1024;
   while (!dataflow_worklist.empty() && node_visits++ < max_node_visits) {
     const size_t i = dataflow_worklist.front();
@@ -1528,7 +1531,27 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
     // Accumulate inputs across visits so pending events and conservative
     // ordering facts cannot disappear as earlier states circulate in a loop.
     // An unvisited input is bottom, not an initialized empty state.
-    PendingState merged = merge_predecessors(cfg_predecessors[i], out, out_initialized).value();
+    std::span<const size_t> incoming = cfg_predecessors[i];
+    if (track_exec_edges) {
+      live_predecessors.clear();
+      incoming_exec.clear();
+      for (size_t pred : cfg_predecessors[i]) {
+        auto active = exec_edge_nonzero(pred, analysis_blocks[i]->start_offset());
+        if (!out_initialized[pred])
+          continue;
+        // An impossible edge must not weaken the mask proof at a subsequent join.
+        if (active.has_value() && !exec_edge_possible(out[pred], *active))
+          continue;
+        if (!active.has_value() && out[pred].exec_empty)
+          active = false;
+        live_predecessors.push_back(pred);
+        incoming_exec.push_back(active);
+      }
+      if (live_predecessors.empty() && !is_root_node[i] && !entry_offsets.empty())
+        continue;
+      incoming = live_predecessors;
+    }
+    PendingState merged = merge_predecessors(incoming, out, out_initialized, incoming_exec).value();
     if (is_root_node[i]) {
       // A backedge or compatibility prologue can reach a dispatch entry.
       // Neither can establish a mode or saved mask for a fresh launch.
@@ -1537,8 +1560,8 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
         dispatch.exec_nonzero = true;
         dispatch.expert_exec_nonzero = track_saved_exec;
       }
-      const bool has_initialized_predecessor = std::ranges::any_of(
-          cfg_predecessors[i], [&](size_t pred) { return out_initialized[pred] != 0; });
+      const bool has_initialized_predecessor =
+          std::ranges::any_of(incoming, [&](size_t pred) { return out_initialized[pred] != 0; });
       if (has_initialized_predecessor) {
         merge_into(merged, dispatch);
       } else {
@@ -1548,11 +1571,11 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
     if (out_initialized[i]) {
       merge_into(merged, in[i]);
     }
-    if (rdna1_saved_exec_enabled_ && !is_root_node[i]) {
+    if ((rdna1_saved_exec_enabled_ || track_exec_edges) && !is_root_node[i]) {
       bool have_predecessor = false;
       std::bitset<amdgpu::kVccSelectorLast + 1> saved_on_edges;
       std::optional<decltype(saved_on_edges)> saved_if_empty;
-      for (size_t pred : cfg_predecessors[i]) {
+      for (size_t pred : incoming) {
         if (!out_initialized[pred]) {
           continue;
         }
@@ -1698,6 +1721,8 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
   cfg_outputs_ = out;
   relative_entry_proven_ = current_kernel_ && !missing_successor;
   for (size_t i = 0; i < analysis_blocks.size(); ++i) {
+    if (!out_initialized[i])
+      continue;
     current_cfg_view_index_ = i;
     lds_dma_lane_.reset();
     if (check_dispatch_dma && is_root_node[i]) {
@@ -2455,7 +2480,7 @@ void Analyzer::prepare_cfg_path_filter(const std::vector<BasicBlock *> &blocks,
       const bool invalidates_exec =
           writes_exec_mask(inst) || du.defs.contains({RegClass::EXEC, 0, 1});
       cfg_has_salu_exec_write_ |= invalidates_exec && inst.mnemonic().starts_with("s_");
-      const bool invalidates_vcc = instruction_defines_vcc(inst, du);
+      const bool invalidates_vcc = instruction_defines_vcc(inst, du.defs);
       const bool invalidates_vcc_condition =
           invalidates_vcc && (!track_wave32_vcc_lo || !only_defines_vcc_hi(inst, du, arch));
       if (mask_branch_class(inst.mnemonic()) == RegClass::EXEC ||
@@ -3115,74 +3140,6 @@ void Analyzer::clear_expert_wait_state(PendingState &state) {
     state.uncertain_order[i] = false;
   }
   clear_va_vdst_hazards(state.va_vdst_hazards);
-}
-
-void Analyzer::clear_all_sgpr_hazards(SgprHazardState &state) {
-  clear_salu_sgpr_hazards(state);
-  clear_valu_sgpr_hazards(state);
-  clear_valu_vcc_hazard(state);
-}
-
-DelayAluEffect Analyzer::decode_delay_alu_effect(uint32_t instid) {
-  if (instid >= 1 && instid <= 8) {
-    return DelayAluEffect::Valu;
-  }
-  if (instid >= 9 && instid <= 11) {
-    return DelayAluEffect::Salu;
-  }
-  return DelayAluEffect::None;
-}
-
-void Analyzer::append_delay_alu(PendingState &state, uint32_t countdown, DelayAluEffect effect) {
-  if (effect == DelayAluEffect::None) {
-    return;
-  }
-  PendingDelayAlu delay{static_cast<uint8_t>(countdown), effect};
-  if (std::find(state.delay_alu.begin(), state.delay_alu.end(), delay) == state.delay_alu.end()) {
-    state.delay_alu.push_back(delay);
-  }
-}
-
-void Analyzer::apply_s_delay_alu(PendingState &state, const Instruction &inst) {
-  constexpr uint32_t kInstidMask = 0xfu;
-  constexpr uint32_t kInstskipShift = 4;
-  constexpr uint32_t kInstskipMask = 0x7u;
-  constexpr uint32_t kInstid1Shift = 7;
-
-  const Operand *op = inst.src_operand(0);
-  const uint32_t value = op ? static_cast<uint32_t>(op->encoding_value()) : 0;
-  append_delay_alu(state, 0, decode_delay_alu_effect(value & kInstidMask));
-  append_delay_alu(state, (value >> kInstskipShift) & kInstskipMask,
-                   decode_delay_alu_effect((value >> kInstid1Shift) & kInstidMask));
-  state.sgpr_hazards.consecutive_ds_nops = 0;
-}
-
-void Analyzer::apply_due_delay_alu(PendingState &state) {
-  for (const PendingDelayAlu &delay : state.delay_alu) {
-    if (delay.countdown != 0) {
-      continue;
-    }
-    switch (delay.effect) {
-    case DelayAluEffect::Valu:
-      clear_valu_sgpr_hazards(state.sgpr_hazards);
-      clear_valu_vcc_hazard(state.sgpr_hazards);
-      break;
-    case DelayAluEffect::Salu:
-      clear_salu_sgpr_hazards(state.sgpr_hazards);
-      break;
-    case DelayAluEffect::None:
-      break;
-    }
-  }
-  std::erase_if(state.delay_alu, [](const PendingDelayAlu &delay) { return delay.countdown == 0; });
-}
-
-void Analyzer::advance_delay_alu(PendingState &state) {
-  for (PendingDelayAlu &delay : state.delay_alu) {
-    if (delay.countdown > 0) {
-      --delay.countdown;
-    }
-  }
 }
 
 bool Analyzer::is_vm_vsrc_zero_wait(const Instruction &inst) {
@@ -4230,6 +4187,21 @@ InstDefUse Analyzer::inst_def_use_for_waitcheck(const Instruction &inst, const V
     du.defs = selected;
     du.has_exec_masked_vector_def = selected.size() != 0;
   }
+  // Liveness includes lanes left unchanged by DPP and the high half of a
+  // scalar conversion. Neither is an operand read at issue. Only filter the
+  // implicit destination, keeping explicit sources (including tied FMAC)
+  // and their resolved GPR indices in du.uses.
+  if (!implicit_uses.none() && inst.num_dst_operands()) {
+    const bool scalar_half =
+        arch == IsaFamily::Rdna4 && inst.amdgpu_operation() == amdgpu::Operation::S_CVT_F16_F32;
+    amdgpu::RegisterModifiers mods;
+    if ((inst.flags() & VALU) && has_spacing_rules(arch) && arch != IsaFamily::Cdna5)
+      inst.amdgpu_register_modifiers(mods);
+    if (mods.dpp || scalar_half) {
+      if (const auto dst = inst.dst_operand(0)->to_register_ref())
+        implicit_uses.erase(*dst);
+    }
+  }
   // D16 memory loads preserve the opposite half for liveness, but the two
   // asynchronous half writes do not consume one another at issue time.
   if (const auto partial = partial_load_destination(inst, state, arch)) {
@@ -4255,81 +4227,6 @@ void Analyzer::clear_matching_barrier_scc_write(PendingState &state, const Instr
   std::erase_if(events, [&](const PendingEvent &event) {
     return event.kind == WaitEventKind::SccWrite && event.barrier_id == barrier_id;
   });
-}
-
-void Analyzer::apply_sgpr_hazard_memory_cull(SgprHazardState &state, const Instruction &inst) {
-  const auto mnemonic = inst.mnemonic();
-  if (!is_scalar_memory_op(inst) && !is_nonflat_vmem_op(mnemonic)) {
-    return;
-  }
-  clear_all_sgpr_hazards(state);
-}
-
-bool Analyzer::apply_sgpr_hazard_ds_nop_cull(SgprHazardState &state, std::string_view mnemonic) {
-  constexpr uint8_t kWave32DsNopCullCount = 4;
-  if (mnemonic != "ds_nop") {
-    state.consecutive_ds_nops = 0;
-    return false;
-  }
-
-  if (state.consecutive_ds_nops < kWave32DsNopCullCount) {
-    ++state.consecutive_ds_nops;
-  }
-  if (state.consecutive_ds_nops >= kWave32DsNopCullCount) {
-    state.tracked_pairs.reset();
-    state.tracked_vcc = false;
-  }
-  return true;
-}
-
-bool Analyzer::is_scalar_alu(const Instruction &inst) {
-  const auto mnemonic = inst.mnemonic();
-  return mnemonic.starts_with("s_") && !inst.is_waitcnt() && !inst.is_barrier() &&
-         !inst.is_branch() && !is_scalar_memory_op(inst);
-}
-
-bool Analyzer::has_implicit_registers(const Instruction &inst) {
-  RegisterSet registers;
-  inst.implicit_uses(registers);
-  inst.implicit_defs(registers);
-  return !registers.none();
-}
-
-bool Analyzer::instruction_has_register_operand(const Instruction &inst) {
-  if (has_implicit_registers(inst) || inst.mnemonic() == "s_setreg_imm32_b32") {
-    return true;
-  }
-  for (int i = 0; i < inst.num_dst_operands(); ++i) {
-    const Operand *operand = inst.dst_operand(i);
-    if (operand != nullptr &&
-        (operand->to_register_ref() || operand->to_special_reg_class() ||
-         (operand->has_register_selector() && operand->encoding_value() >= 235 &&
-          operand->encoding_value() <= 239))) {
-      return true;
-    }
-  }
-  for (int i = 0; i < inst.num_src_operands(); ++i) {
-    const Operand *operand = inst.src_operand(i);
-    if (operand != nullptr &&
-        (operand->to_register_ref() || operand->to_special_reg_class() ||
-         (operand->has_register_selector() && operand->encoding_value() >= 235 &&
-          operand->encoding_value() <= 239))) {
-      return true;
-    }
-  }
-  return false;
-}
-
-bool Analyzer::instruction_waits_for_valu_sgpr_writes(const Instruction &inst) {
-  // Scalar memory is handled by apply_sgpr_hazard_memory_cull(). For SALU,
-  // model the issue stall used by LLVM's
-  // AMDGPUInsertDelayAlu::instructionWaitsForSGPRWrites: any explicit or
-  // implicit register operand waits for VA_SDST==0, even when unrelated to
-  // the outstanding destination. This deliberately differs from the more
-  // conservative data-dependency repair in AMDGPUWaitSGPRHazards; see
-  // llvm-project#131111 and llvm-project#145728.
-  return !is_scalar_memory_op(inst) && inst.mnemonic().starts_with("s_") &&
-         instruction_has_register_operand(inst);
 }
 
 bool Analyzer::is_trans_valu(const Instruction &inst) {
@@ -4544,15 +4441,6 @@ bool Analyzer::is_memory_ordering_consumer(std::string_view mnemonic) {
          mnemonic.starts_with("s_buffer_load") || mnemonic == "export";
 }
 
-bool Analyzer::is_va_vdst_expiring_instruction(const Instruction &inst) {
-  const auto mnemonic = inst.mnemonic();
-  const bool vmem = mnemonic.starts_with("flat_") || mnemonic.starts_with("global_") ||
-                    mnemonic.starts_with("scratch_") || mnemonic.starts_with("buffer_") ||
-                    mnemonic.starts_with("tbuffer_") || mnemonic.starts_with("image_");
-  const bool ds = mnemonic.starts_with("ds_") && !is_dsdir(inst);
-  return vmem || ds || mnemonic == "export";
-}
-
 bool Analyzer::source_operand_contains(const Instruction &inst, const Operand &op, RegisterRef word,
                                        const VgprMsbState &banks, rocjitsu::IsaFamily arch) const {
   const auto ref = op.to_register_ref();
@@ -4721,7 +4609,7 @@ uint8_t Analyzer::mask_access_halves(RegClass cls, const Instruction &inst, cons
       halves |= wave_mask;
     }
   } else if (read ? instruction_uses_vcc_implicit(inst) || mask_branch_class(name) == RegClass::VCC
-                  : instruction_defines_vcc_implicit(inst, du)) {
+                  : instruction_defines_vcc_implicit(inst, du.defs)) {
     halves |= wave_mask;
   }
   return halves;
@@ -4907,41 +4795,6 @@ void Analyzer::apply_implicit_xcnt_ordering(PendingState &state, const Instructi
   if (single_access || has_multiple_vgpr_allocations()) {
     std::erase_if(state.pending[idx], overwrites_source);
   }
-}
-
-std::string Analyzer::reg_name(RegisterRef ref) {
-  const char *prefix = "?";
-  switch (ref.cls) {
-  case RegClass::SGPR:
-    prefix = "s";
-    break;
-  case RegClass::VGPR:
-    prefix = "v";
-    break;
-  case RegClass::ACC_VGPR:
-    prefix = "acc";
-    break;
-  case RegClass::FLAT_SCRATCH:
-    return ref.index == 1 ? "flat_scratch_hi" : "flat_scratch";
-  case RegClass::EXEC:
-    return ref.index == 1 ? "exec_hi" : "exec";
-  case RegClass::VCC:
-    return ref.index == 1 ? "vcc_hi" : "vcc";
-  case RegClass::SCC:
-    return "scc";
-  case RegClass::PC:
-    return "memory operation";
-  case RegClass::M0:
-    return "m0";
-  case RegClass::TTMP:
-    prefix = "ttmp";
-    break;
-  }
-  if (ref.width <= 1) {
-    return std::string(prefix) + std::to_string(ref.index);
-  }
-  return std::string(prefix) + "[" + std::to_string(ref.index) + ":" +
-         std::to_string(ref.index + ref.width - 1) + "]";
 }
 
 bool Analyzer::has_guarded_matrix_input(const Instruction &inst, rocjitsu::IsaFamily arch) {
@@ -5271,7 +5124,8 @@ uint8_t Analyzer::trans_operand_bytes(const Instruction &inst, RegisterRef word,
   if (read && (inst.flags() & DIRECT_REGISTER_ACCESSES)) {
     const auto *dst = inst.dst_operand(0);
     const auto ref = dst && dst->size_bits() == 16 ? dst->to_register_ref() : std::nullopt;
-    if (ref && half_destination(*ref, *dst, banks, arch) == word) {
+    if (ref && ref->cls == RegClass::VGPR &&
+        (arch == IsaFamily::Cdna5 ? word.index % 256 : word.index) == ref->index) {
       amdgpu::RegisterModifiers modifiers;
       inst.amdgpu_register_modifiers(modifiers);
       if (!modifiers.dpp && !modifiers.dpp8 && !modifiers.sdwa) {
@@ -5298,14 +5152,13 @@ Analyzer::trans_result_requirement(const PendingState &state, const Instruction 
     const auto &[word_half, producer] = key;
     const RegisterRef reg{RegClass::VGPR, static_cast<uint16_t>(word_half / 2), 1};
     const uint8_t half = word_half % 2 ? 0xc : 0x3;
-    if (partial) {
-      if (!du.defs.contains(reg) || cdna5::true16_destination_bytes(consumer) != (half ^ 0xf)) {
-        continue;
-      }
-    } else if (!du.uses.contains(reg) ||
-               !(trans_operand_bytes(consumer, reg, true, state.vgpr_msb, arch) & half)) {
+    const uint8_t wrote =
+        partial && du.defs.contains(reg) ? cdna5::true16_destination_bytes(consumer) : 0;
+    const uint8_t read = !partial && du.uses.contains(reg)
+                             ? trans_operand_bytes(consumer, reg, true, state.vgpr_msb, arch)
+                             : 0;
+    if (!trans_conflict(arch, half, read, wrote))
       continue;
-    }
     PendingEvent event;
     event.counter = WaitCounterKind::VaVdst;
     event.partial_trans_write = partial;
@@ -5345,6 +5198,49 @@ Analyzer::trans_result_requirement(const PendingState &state, const Instruction 
                                     section_offset,   file_offset};
   }
   return std::nullopt;
+}
+
+std::optional<SpacingViolation>
+Analyzer::advance_spacing(const PendingState &state, SpacingWindows &windows,
+                          const Instruction &inst, const InstDefUse &du, IsaFamily arch,
+                          uint64_t section_offset, const std::string *section_name,
+                          uint64_t file_offset) const {
+  const bool unconditional = !(inst.flags() & VALU) || expert_valu_issues_without_active_lanes(
+                                                           inst, du.defs, arch, wavefront_size_);
+  const bool active_exec = state.exec_nonzero || state.expert_exec_nonzero;
+  SpacingIssue issue{unconditional || !state.exec_empty, unconditional || active_exec,
+                     writes_exec_mask(inst) || du.defs.contains({RegClass::EXEC, 0, 1}),
+                     active_exec};
+  std::optional<RegisterSet> factors;
+  if (wmma_valu_wait_states(inst, arch, target_)) {
+    factors.emplace();
+    // Resolve the factors separately. Intersecting encoded indices with
+    // all uses loses allocation fallbacks and can select C by mistake.
+    for (int i = 0; i < 2; ++i) {
+      const auto &op = *inst.src_operand(i);
+      if (const auto ref = op.to_register_ref())
+        add_source_use(*factors, *ref, op, inst, state.vgpr_msb, arch);
+    }
+    issue.wmma_factors = &*factors;
+  }
+  auto uses = du.uses;
+  if (arch == IsaFamily::Cdna5 && cdna5::true16_destination_bytes(inst)) {
+    du.defs.for_each([&](RegisterRef ref) {
+      if (ref.cls == RegClass::VGPR && !trans_operand_bytes(inst, ref, true, state.vgpr_msb, arch))
+        uses.erase(ref);
+    });
+  }
+  std::optional<HalfReads> halves;
+  if (arch == IsaFamily::Cdna5 && HalfReads::needed(windows, inst)) {
+    halves.emplace();
+    uses.for_each([&](RegisterRef word) {
+      if (word.cls == RegClass::VGPR)
+        halves->add(word, trans_operand_bytes(inst, word, true, state.vgpr_msb, arch));
+    });
+    issue.half_reads = &*halves;
+  }
+  return step_spacing(windows, inst, du.defs, uses, arch, target_, issue, section_offset,
+                      section_name, file_offset);
 }
 
 bool Analyzer::export_issues_without_active_lanes(const Instruction &inst) {
@@ -5393,16 +5289,7 @@ void Analyzer::advance_trans_result_hazards(PendingState &state, const Instructi
       ++it;
       continue;
     }
-    if (trans) {
-      hazard.slots_after_trans = std::exchange(hazard.slots, 0);
-    }
-    if (hazard.slots) {
-      --hazard.slots;
-    }
-    if (hazard.slots_after_trans) {
-      --hazard.slots_after_trans;
-    }
-    if (!hazard.slots && !hazard.slots_after_trans) {
+    if (!hazard.advance(trans)) {
       it = hazards.erase(it);
     } else {
       ++it;
@@ -5856,12 +5743,14 @@ bool Analyzer::excluded_copy_lanes(LanePosition start, LanePosition stop, LaneFa
   return reached || !capture;
 }
 
-std::optional<bool> Analyzer::exec_branch_nonzero(const BasicBlock &pred, uint64_t dest) {
+std::optional<bool> Analyzer::exec_branch_nonzero(const BasicBlock &pred, uint64_t dest,
+                                                  bool rdna4_wave32) {
   const auto *branch = pred.terminator();
-  if (!branch ||
-      (branch->mnemonic() != "s_cbranch_execz" && branch->mnemonic() != "s_cbranch_execnz")) {
+  if (!branch)
     return std::nullopt;
-  }
+  const auto cls = mask_branch_class(branch->mnemonic());
+  if (!cls || (*cls == RegClass::VCC && !rdna4_wave32))
+    return std::nullopt;
   const auto delta = branch->branch_offset_bytes();
   if (!delta || *delta == 0) {
     return std::nullopt;
@@ -5871,7 +5760,26 @@ std::optional<bool> Analyzer::exec_branch_nonzero(const BasicBlock &pred, uint64
   if (dest != taken && dest != fallthrough) {
     return std::nullopt;
   }
-  return branch->mnemonic() == "s_cbranch_execz" ? dest == fallthrough : dest == taken;
+  const bool nonzero = branch->mnemonic().ends_with("nz") ? dest == taken : dest == fallthrough;
+  if (*cls == RegClass::EXEC)
+    return nonzero;
+
+  // A nonzero masked VCC proves EXEC nonempty. A zero subset cannot
+  // prove the converse. Require adjacent operations in this block and
+  // an explicit SA_SDST drain before consuming the scalar result.
+  const auto *wait = branch->previous_instruction();
+  if (!nonzero || !wait || wait->amdgpu_operation() != amdgpu::Operation::S_WAIT_ALU ||
+      !wait->src_operand(0) || !drains_sa_sdst(wait->src_operand(0)->encoding_value()))
+    return std::nullopt;
+  const auto *mask = wait->previous_instruction();
+  if (!mask || !low_selector(mask->dst_operand(0), amdgpu::kVccSelectorFirst))
+    return std::nullopt;
+  const auto name = mask->mnemonic();
+  if ((name == "s_and_not1_b32" || name == "s_and_b32") &&
+      (low_selector(mask->src_operand(0), amdgpu::kExecSelectorFirst) ||
+       (name == "s_and_b32" && low_selector(mask->src_operand(1), amdgpu::kExecSelectorFirst))))
+    return true;
+  return std::nullopt;
 }
 
 // A nonempty GFX11 FLAT reserves an LGKM FIFO position even if all addresses
@@ -6397,114 +6305,6 @@ bool Analyzer::writes_exec_mask(const Instruction &inst) {
          mnemonic.find("_wrexec_") != std::string_view::npos;
 }
 
-void Analyzer::track_sgpr_uses(SgprHazardState &state, const RegisterSet &uses) {
-  uses.for_each([&](RegisterRef ref) {
-    if (ref.cls == RegClass::SGPR) {
-      state.tracked_pairs.set(sgpr_pair(ref));
-    }
-  });
-}
-
-bool Analyzer::operand_is_vcc(const Operand *op) {
-  if (op == nullptr) {
-    return false;
-  }
-  const auto ref = op->to_register_ref();
-  return (ref && ref->cls == RegClass::VCC) || op->to_special_reg_class() == RegClass::VCC ||
-         (op->has_register_selector() && (op->encoding_value() == amdgpu::kVccSelectorFirst ||
-                                          op->encoding_value() == amdgpu::kVccSelectorLast));
-}
-
-bool Analyzer::instruction_uses_vcc_explicit(const Instruction &inst) {
-  for (int i = 0; i < inst.num_src_operands(); ++i) {
-    if (operand_is_vcc(inst.src_operand(i))) {
-      return true;
-    }
-  }
-  return false;
-}
-
-bool Analyzer::instruction_defines_vcc_explicit(const Instruction &inst) {
-  for (int i = 0; i < inst.num_dst_operands(); ++i) {
-    if (operand_is_vcc(inst.dst_operand(i))) {
-      return true;
-    }
-  }
-  return false;
-}
-
-bool Analyzer::has_sgpr_def(const RegisterSet &defs) {
-  bool result = false;
-  defs.for_each([&](RegisterRef ref) {
-    if (ref.cls == RegClass::SGPR) {
-      result = true;
-    }
-  });
-  return result;
-}
-
-bool Analyzer::instruction_uses_vcc_implicit(const Instruction &inst) {
-  const std::string_view mnemonic = inst.mnemonic();
-  constexpr uint16_t kVopdXyEncodingId = 0x32;
-  constexpr uint16_t kVopdCndmaskOp = 9;
-  const bool vopd_xy_uses_vcc =
-      inst.encoding_id() == kVopdXyEncodingId &&
-      ((inst.opcode() >> 8u) == kVopdCndmaskOp || (inst.opcode() & 0xffu) == kVopdCndmaskOp);
-  return mnemonic == "v_cndmask_b32_e32" || mnemonic == "v_add_co_ci_u32_e32" ||
-         mnemonic == "v_sub_co_ci_u32_e32" || mnemonic == "v_subrev_co_ci_u32_e32" ||
-         vopd_xy_uses_vcc;
-}
-
-bool Analyzer::instruction_defines_vcc_implicit(const Instruction &inst, const InstDefUse &du) {
-  const std::string_view mnemonic = inst.mnemonic();
-  if (mnemonic.starts_with("v_cmp_") && !has_sgpr_def(du.defs)) {
-    return true;
-  }
-  return mnemonic == "v_add_co_ci_u32_e32" || mnemonic == "v_sub_co_ci_u32_e32" ||
-         mnemonic == "v_subrev_co_ci_u32_e32";
-}
-
-bool Analyzer::instruction_uses_vcc(const Instruction &inst) {
-  RegisterSet uses;
-  inst.implicit_uses(uses);
-  return uses.contains({RegClass::VCC, 0, 1}) || instruction_uses_vcc_explicit(inst) ||
-         instruction_uses_vcc_implicit(inst);
-}
-
-void Analyzer::set_sgpr_hazard(SgprHazardState &state, RegisterRef ref, bool is_valu,
-                               const SgprHazardProducer &producer) {
-  if (ref.cls != RegClass::SGPR || ref.index >= 128) {
-    return;
-  }
-  if (!state.tracked_pairs.test(sgpr_pair(ref))) {
-    return;
-  }
-
-  if (is_valu) {
-    state.valu_hazards.set(ref.index);
-    state.valu_producers.insert_or_assign(ref.index, producer);
-  } else {
-    state.salu_hazards.set(ref.index);
-    state.salu_producers.insert_or_assign(ref.index, producer);
-  }
-}
-
-void Analyzer::set_vcc_hazard(SgprHazardState &state, bool is_valu,
-                              const SgprHazardProducer &producer) {
-  if (!state.tracked_vcc) {
-    return;
-  }
-
-  state.vcc_hazard = is_valu ? kSgprHazardValu : kSgprHazardSalu;
-  if (is_valu) {
-    state.valu_vcc_producer = producer;
-    state.salu_vcc_producer.reset();
-  } else {
-    state.salu_vcc_producer = producer;
-    state.valu_vcc_producer.reset();
-  }
-}
-
 std::optional<uint16_t> Analyzer::first_sgpr_hazard_lane(const std::bitset<128> &hazards) {
   for (uint16_t lane = 0; lane < hazards.size(); ++lane) {
     if (hazards.test(lane)) {
@@ -6574,49 +6374,6 @@ void Analyzer::check_sgpr_control_transfer_hazards(const SgprHazardState &state,
   }
 }
 
-void Analyzer::check_sgpr_hazard_uses(const SgprHazardState &state, const Instruction &inst,
-                                      const RegisterSet &uses, bool is_valu,
-                                      uint64_t section_offset, uint64_t file_offset) {
-  uses.for_each([&](RegisterRef ref) {
-    if (ref.cls != RegClass::SGPR || ref.index >= 128) {
-      return;
-    }
-    if (!state.tracked_pairs.test(sgpr_pair(ref))) {
-      return;
-    }
-
-    if (is_valu && state.salu_hazards.test(ref.index)) {
-      const auto producer = state.salu_producers.find(ref.index);
-      emit_sgpr_hazard_diagnostic(
-          inst, producer == state.salu_producers.end() ? nullptr : &producer->second, ref,
-          "depctr_sa_sdst", section_offset, file_offset);
-    }
-    if (is_valu && state.valu_hazards.test(ref.index)) {
-      const auto producer = state.valu_producers.find(ref.index);
-      emit_sgpr_hazard_diagnostic(
-          inst, producer == state.valu_producers.end() ? nullptr : &producer->second, ref,
-          "depctr_va_sdst", section_offset, file_offset);
-    }
-  });
-}
-
-void Analyzer::check_vcc_hazard_use(const SgprHazardState &state, const Instruction &inst,
-                                    bool is_valu, uint64_t section_offset, uint64_t file_offset) {
-  if (!state.tracked_vcc) {
-    return;
-  }
-
-  RegisterRef vcc{RegClass::VCC, 0, 1};
-  if (is_valu && (state.vcc_hazard & kSgprHazardSalu)) {
-    emit_sgpr_hazard_diagnostic(inst, state.salu_vcc_producer ? &*state.salu_vcc_producer : nullptr,
-                                vcc, "depctr_sa_sdst", section_offset, file_offset);
-  }
-  if (is_valu && (state.vcc_hazard & kSgprHazardValu)) {
-    emit_sgpr_hazard_diagnostic(inst, state.valu_vcc_producer ? &*state.valu_vcc_producer : nullptr,
-                                vcc, "depctr_va_vcc", section_offset, file_offset);
-  }
-}
-
 void Analyzer::update_sgpr_hazards(SgprHazardState &state, const Instruction &inst,
                                    const InstDefUse &du, const std::string &section_name,
                                    uint64_t section_offset, uint64_t file_offset,
@@ -6635,46 +6392,14 @@ void Analyzer::update_sgpr_hazards(SgprHazardState &state, const Instruction &in
     return;
   }
 
-  if (instruction_waits_for_valu_sgpr_writes(inst)) {
-    clear_valu_sgpr_hazards(state);
-  }
-
-  // SOPP VCC branches read the VALU result before either successor issues.
-  if (mask_branch_class(inst.mnemonic()) == RegClass::VCC) {
-    clear_valu_vcc_hazard(state);
-    return;
-  }
-
-  const bool is_salu = is_scalar_alu(inst);
-  const bool is_valu = is_vector_alu(inst);
-  if (!is_salu && !is_valu) {
-    return;
-  }
-
-  const bool uses_vcc = instruction_uses_vcc(inst);
-  const bool defines_vcc = instruction_defines_vcc(inst, du);
-  if (is_salu && uses_vcc) {
-    clear_valu_vcc_hazard(state);
-  }
+  SgprReport report;
   if (emit_diagnostics) {
-    check_sgpr_hazard_uses(state, inst, du.uses, is_valu, section_offset, file_offset);
-    if (uses_vcc) {
-      check_vcc_hazard_use(state, inst, is_valu, section_offset, file_offset);
-    }
+    report = [&](const SgprHazardProducer *producer, RegisterRef reg, std::string_view field) {
+      emit_sgpr_hazard_diagnostic(inst, producer, reg, field, section_offset, file_offset);
+    };
   }
-
-  if (is_valu) {
-    track_sgpr_uses(state, du.uses);
-    if (uses_vcc) {
-      state.tracked_vcc = true;
-    }
-  }
-
-  SgprHazardProducer producer{section_name, section_offset, file_offset, inst.disassemble()};
-  du.defs.for_each([&](RegisterRef ref) { set_sgpr_hazard(state, ref, is_valu, producer); });
-  if (defines_vcc) {
-    set_vcc_hazard(state, is_valu, producer);
-  }
+  step_sgpr(state, inst, du.defs, du.uses,
+            {section_name, section_offset, file_offset, inst.disassemble()}, report);
 }
 
 // Both VOPD formats concatenate the X and Y source lists. Use the
@@ -8185,14 +7910,13 @@ void Analyzer::analyze_instruction(PendingState &state, const Instruction &inst,
     state.async_barrier_post_wait.reset();
   }
   if (inst.mnemonic() == "s_delay_alu") {
-    apply_s_delay_alu(state, inst);
+    // Optional scheduling hints can cost zero cycles. Do not use one
+    // as proof of a mandatory spacing interval or a cleared depctr field.
+    state.sgpr_hazards.consecutive_ds_nops = 0;
     return;
   }
-  apply_due_delay_alu(state);
-  auto finish_instruction = [&]() { advance_delay_alu(state); };
   const bool prefetch = arch == rocjitsu::IsaFamily::Cdna5 && is_scalar_prefetch(inst);
   if (prefetch && state.prefetch_enabled == false) {
-    finish_instruction();
     return;
   }
   const bool empty_export =
@@ -8202,7 +7926,6 @@ void Analyzer::analyze_instruction(PendingState &state, const Instruction &inst,
       (arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5 ||
        arch == rocjitsu::IsaFamily::Rdna4) &&
       !export_issues_without_active_lanes(inst)) {
-    finish_instruction();
     return;
   }
   if (apply_sgpr_hazard_ds_nop_cull(state.sgpr_hazards, inst.mnemonic())) {
@@ -8210,6 +7933,10 @@ void Analyzer::analyze_instruction(PendingState &state, const Instruction &inst,
   }
   apply_xcnt_drain(state, inst, arch, immediately_after_mode_setreg);
   if (inst.is_waitcnt()) {
+    if (!state.spacing.empty()) {
+      step_spacing(state.spacing, inst, {}, {}, arch, target_, {true, true, false, false},
+                   section_offset);
+    }
     if ((emit_report_diagnostics || observe) && relative_wait_operand(inst, arch)) {
       const auto uses = inst_def_use_for_waitcheck(inst, state.vgpr_msb, arch, wavefront_size_,
                                                    state.m0, state.gpr_index);
@@ -8222,11 +7949,9 @@ void Analyzer::analyze_instruction(PendingState &state, const Instruction &inst,
     }
     (void)apply_waitcnt(state, inst, arch);
     state.previous_vm_vsrc_zero_wait = current_vm_vsrc_zero_wait;
-    finish_instruction();
     return;
   }
   if (apply_vgpr_msb_mode(state, inst, arch, immediately_after_mode_setreg)) {
-    finish_instruction();
     return;
   }
   if (const auto mode = expert_scheduling_mode_write(inst, arch)) {
@@ -8253,6 +7978,27 @@ void Analyzer::analyze_instruction(PendingState &state, const Instruction &inst,
 
   InstDefUse du = inst_def_use_for_waitcheck(inst, state.vgpr_msb, arch, wavefront_size_, state.m0,
                                              state.gpr_index);
+  if (has_spacing_rules(arch) && (!state.spacing.empty() || (inst.flags() & VALU))) {
+    const auto hazard = advance_spacing(state, state.spacing, inst, du, arch, section_offset,
+                                        &section_name, file_offset);
+    if (emit_report_diagnostics && hazard) {
+      WaitcheckDiagnostic diag;
+      diag.kind = WaitcheckDiagnosticKind::InstructionSpacing;
+      diag.counter = WaitCounterKind::Count;
+      diag.access = hazard->overwrite ? WaitcheckAccessKind::Def : WaitcheckAccessKind::Use;
+      diag.reg = hazard->reg;
+      diag.section_name = section_name;
+      diag.section_offset = section_offset;
+      diag.file_offset = file_offset;
+      diag.instruction = inst.disassemble();
+      diag.producer_section_offset = hazard->producer.section_offset;
+      diag.producer_file_offset = hazard->producer.file_offset;
+      diag.producer_instruction = hazard->producer.instruction;
+      diag.required_count = hazard->remaining;
+      diag.message = hazard->message();
+      record_diagnostic(std::move(diag));
+    }
+  }
   if (empty_export) {
     // POS0 and DONE still reserve an export position and protect EXEC when
     // every lane is inactive, but read no enabled VGPR channel.
@@ -8326,8 +8072,7 @@ void Analyzer::analyze_instruction(PendingState &state, const Instruction &inst,
           if (bytes & (half ? 0xc : 0x3)) {
             auto &hazard =
                 state.trans_result_hazards[{static_cast<uint16_t>(2 * ref.index + half), producer}];
-            hazard.slots =
-                partial_trans ? cdna5::kPartialTransValuDistance : kGfx11TransValuDistance;
+            hazard.slots = trans_window(arch);
           }
         }
       });
@@ -8365,7 +8110,9 @@ void Analyzer::analyze_instruction(PendingState &state, const Instruction &inst,
                                    ? current_kernel_->min_sgprs
                                    : amdgpu::kVccSelectorFirst;
   bool restores_partition = false;
-  if (rdna1_wave32) {
+  // CDNA5 WMMA can issue with an empty mask. After OR restores the
+  // two sides of a partition, ordinary masked VALUs issue again.
+  if (rdna1_wave32 || (arch == IsaFamily::Cdna5 && wavefront_size_ == 32)) {
     auto &conditional = state.saved_nonzero_if_exec_empty;
     const auto name = inst.mnemonic();
     const auto available = [&](RegisterRef reg) {
@@ -8444,7 +8191,6 @@ void Analyzer::analyze_instruction(PendingState &state, const Instruction &inst,
     state.async_barrier_post_wait =
         SgprHazardProducer{section_name, section_offset, file_offset, inst.disassemble()};
   }
-  finish_instruction();
 }
 
 void Analyzer::set_analysis_error(std::string_view section_name, uint64_t section_offset,

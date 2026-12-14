@@ -221,6 +221,7 @@ table ComputeUnitState {
   model_realtime: uint64 = null;
   // Shader performance counters. Older GFX10 checkpoints use gfx10_scheduling.
   shader_perf_levels: [uint32];
+  instruction_hazard_checks: bool = false;
 }
 
 /// Serialized state of a command processor.

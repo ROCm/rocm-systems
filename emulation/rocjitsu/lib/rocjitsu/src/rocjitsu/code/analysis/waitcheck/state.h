@@ -43,7 +43,7 @@
 /// queues and CFG joins. See PendingState and PendingEvent for the
 /// representation.
 
-#include "rocjitsu/code/analysis/waitcheck/target.h"
+#include "rocjitsu/code/analysis/waitcheck/instruction_hazards.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/vgpr_msb.h"
 #include "rocjitsu/isa/isa_family.h"
@@ -168,42 +168,6 @@ struct PendingEvent {
   bool operator==(const PendingEvent &) const = default;
 };
 
-/// A representative instruction location used to explain a scheduling hazard.
-/// Joins can retain either incoming witness for the same hazard; the chosen
-/// location affects diagnostics, not the hazard's completion guarantee.
-struct SgprHazardProducer {
-  std::string section_name;
-  uint64_t section_offset = 0;
-  uint64_t file_offset = 0;
-  std::string instruction;
-
-  auto operator<=>(const SgprHazardProducer &) const = default;
-};
-
-constexpr uint8_t kSgprHazardSalu = 1u << 0u;
-constexpr uint8_t kSgprHazardValu = 1u << 1u;
-
-/// Scalar-register scheduling hazards and progress toward clearing them.
-/// tracked_pairs/tracked_vcc record scalar sources whose later writes may need
-/// a dependency wait; SALU
-/// and VALU hazard bits select lanes requiring the corresponding wait.
-/// Sparse producer maps retain diagnostic witnesses. Joins union possible hazards
-/// and take the minimum guaranteed consecutive DS-NOP progress.
-struct SgprHazardState {
-  std::bitset<64> tracked_pairs;
-  bool tracked_vcc = false;
-  std::bitset<128> salu_hazards;
-  std::bitset<128> valu_hazards;
-  uint8_t vcc_hazard = 0;
-  std::unordered_map<uint16_t, SgprHazardProducer> salu_producers;
-  std::unordered_map<uint16_t, SgprHazardProducer> valu_producers;
-  std::optional<SgprHazardProducer> salu_vcc_producer;
-  std::optional<SgprHazardProducer> valu_vcc_producer;
-  uint8_t consecutive_ds_nops = 0;
-
-  bool operator==(const SgprHazardState &) const = default;
-};
-
 /// A possible VA_VDST producer, ordered by least VALU progress then stable location.
 struct VaVdstHazard {
   uint8_t age = 0;
@@ -211,22 +175,6 @@ struct VaVdstHazard {
 
   auto operator<=>(const VaVdstHazard &) const = default;
 };
-
-// RDNA3 allows at most five intervening VALUs and one intervening TRANS.
-// Keep remaining slots separate by TRANS count so CFG joins cannot combine
-// distances from incompatible paths. CDNA5 only uses the first window.
-struct TransResultHazard {
-  uint8_t slots = 0;
-  uint8_t slots_after_trans = 0;
-  bool implies_active_exec = true;
-  // While this result is live, EXEC_LO or this SGPR contains an active lane.
-  std::optional<uint16_t> nonzero_if_exec_empty;
-
-  bool operator==(const TransResultHazard &) const = default;
-};
-// Reachability and lane overlap depend on the producer, even when several
-// possible writes target the same physical 16-bit VGPR half.
-using TransResultHazards = std::map<std::pair<uint16_t, SgprHazardProducer>, TransResultHazard>;
 
 /// Both paths expire at age 15. A path containing a TRANS needs a zero wait
 /// until then. Keep its age and witness separate from an ordinary path.
@@ -251,22 +199,6 @@ struct VgprMsbState {
   [[nodiscard]] uint32_t for_role(amdgpu::VgprMsbRole role) const;
 
   bool operator==(const VgprMsbState &) const = default;
-};
-
-/// The dependency domain cleared when a delayed ALU wait takes effect.
-enum class DelayAluEffect : uint8_t {
-  None,
-  Valu,
-  Salu,
-};
-
-/// A scheduled dependency clear that becomes effective after countdown steps.
-/// All incoming paths must agree on the effect and its countdown.
-struct PendingDelayAlu {
-  uint8_t countdown = 0;
-  DelayAluEffect effect = DelayAluEffect::None;
-
-  bool operator==(const PendingDelayAlu &) const = default;
 };
 
 /// Whether instructions use expert scheduling. Conflicting incoming values set
@@ -342,7 +274,7 @@ struct PendingState {
   bool vgpr_msb_setreg_hazard = false;
   bool previous_vm_vsrc_zero_wait = false;
   std::optional<SgprHazardProducer> async_barrier_post_wait;
-  std::vector<PendingDelayAlu> delay_alu;
+  SpacingWindows spacing;
   ExpertSchedulingState expert_scheduling;
 
   bool operator==(const PendingState &) const = default;
@@ -356,7 +288,7 @@ static_assert(sizeof(PendingState) < 4096,
 /// The driver owns issue/aging and traversal; these operations update supplied
 /// states without emitting diagnostics. Architecture-aware transfers report
 /// unsupported targets through Result/FailureOr.
-struct WaitcheckStateOps : WaitcheckTarget {
+struct WaitcheckStateOps : InstructionHazards {
   static bool tracks_d16_subregisters(rocjitsu::IsaFamily arch, uint32_t flags = 0,
                                       uint8_t hsa_abi = 0);
   static std::optional<PartialRegisterAccess> partial_d16_load_def(const Instruction &inst,
@@ -403,17 +335,20 @@ struct WaitcheckStateOps : WaitcheckTarget {
 
   static void merge_va_vdst_hazards(VaVdstHazardState &dst, const VaVdstHazardState &src);
 
-  static void merge_delay_alu(std::vector<PendingDelayAlu> &dst,
-                              const std::vector<PendingDelayAlu> &src);
-
   // Join two initialized states. An unvisited predecessor is not an empty state.
   static void merge_into(PendingState &dst, const PendingState &src);
+
+  static bool exec_edge_possible(const PendingState &state, bool active) {
+    return active ? !state.exec_empty : !state.expert_exec_nonzero;
+  }
+  static void restrict_exec_edge(PendingState &state, bool active);
 
   // Skip valid unvisited predecessors; fail if any index is outside either
   // input array. An invalid edge must not silently drop hazards or must facts.
   [[nodiscard]] static util::FailureOr<PendingState>
   merge_predecessors(std::span<const size_t> predecessors, const std::vector<PendingState> &outputs,
-                     std::span<const uint8_t> output_initialized);
+                     std::span<const uint8_t> output_initialized,
+                     std::span<const std::optional<bool>> exec_edges = {});
 
   static void apply_wait_to_event_ages(PendingState &state, WaitCounterKind counter,
                                        uint32_t count);
@@ -468,18 +403,10 @@ struct WaitcheckStateOps : WaitcheckTarget {
   static util::Result apply_memory_wait(PendingState &state, WaitCounterKind counter,
                                         uint32_t count, rocjitsu::IsaFamily arch);
 
-  static void clear_salu_sgpr_hazards(SgprHazardState &state);
-
-  static void clear_valu_sgpr_hazards(SgprHazardState &state);
-
-  static void clear_valu_vcc_hazard(SgprHazardState &state);
-
   static void merge_lane_producers(std::unordered_map<uint16_t, SgprHazardProducer> &dst,
                                    const std::unordered_map<uint16_t, SgprHazardProducer> &src);
 
   static void merge_sgpr_hazards(SgprHazardState &dst, const SgprHazardState &src);
-
-  static void apply_sgpr_hazard_wait(SgprHazardState &state, uint32_t depctr);
 
   static util::Result apply_wait_fields(PendingState &state, const WaitFields &fields,
                                         rocjitsu::IsaFamily arch);

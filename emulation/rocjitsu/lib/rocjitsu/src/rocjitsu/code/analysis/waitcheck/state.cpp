@@ -715,14 +715,6 @@ void WaitcheckStateOps::merge_va_vdst_hazards(VaVdstHazardState &dst,
   }
 }
 
-void WaitcheckStateOps::merge_delay_alu(std::vector<PendingDelayAlu> &dst,
-                                        const std::vector<PendingDelayAlu> &src) {
-  // Moving a clear later could retire a write that followed the earlier clear.
-  std::erase_if(dst, [&](const PendingDelayAlu &delay) {
-    return std::ranges::find(src, delay) == src.end();
-  });
-}
-
 void ScalarOffsetValues::merge(const ScalarOffsetValues &other) {
   if (count == 0 || *this == other) {
     return;
@@ -863,25 +855,57 @@ void WaitcheckStateOps::merge_into(PendingState &dst, const PendingState &src) {
   if (!dst.async_barrier_post_wait && src.async_barrier_post_wait) {
     dst.async_barrier_post_wait = src.async_barrier_post_wait;
   }
-  merge_delay_alu(dst.delay_alu, src.delay_alu);
+  merge_spacing(dst.spacing, src.spacing);
 }
 
-util::FailureOr<PendingState>
-WaitcheckStateOps::merge_predecessors(std::span<const size_t> predecessors,
-                                      const std::vector<PendingState> &outputs,
-                                      std::span<const uint8_t> output_initialized) {
+void WaitcheckStateOps::restrict_exec_edge(PendingState &state, bool active) {
+  state.exec_empty = state.expert_exec_empty = !active;
+  state.expert_exec_nonzero = active;
+  state.expert_valu_may_skip = !active;
+  if (!active) {
+    state.exec_nonzero = false;
+    state.expert_saved_nonzero_exec |= state.saved_nonzero_if_exec_empty;
+  }
+  for (auto &window : state.spacing) {
+    // An empty edge contributes no deficit to a masked consumer. It still
+    // contributes to unmasked consumers and to paths that later restore EXEC.
+    if (active) {
+      window.remaining = window.active_remaining;
+    } else if (window.implies_active_exec) {
+      // An unchanged empty mask also suppressed this producer.
+      window.remaining = 0;
+    } else {
+      window.active_remaining = 0;
+    }
+  }
+  std::erase_if(state.spacing, [](const auto &window) { return !window.remaining; });
+}
+
+util::FailureOr<PendingState> WaitcheckStateOps::merge_predecessors(
+    std::span<const size_t> predecessors, const std::vector<PendingState> &outputs,
+    std::span<const uint8_t> output_initialized, std::span<const std::optional<bool>> exec_edges) {
+  if (!exec_edges.empty() && exec_edges.size() != predecessors.size())
+    return util::Result::failure();
   PendingState merged;
   bool initialized = false;
-  for (size_t predecessor : predecessors) {
+  for (size_t i = 0; i < predecessors.size(); ++i) {
+    const size_t predecessor = predecessors[i];
     if (predecessor >= outputs.size() || predecessor >= output_initialized.size()) {
       return util::Result::failure();
     }
     if (output_initialized[predecessor] == 0) {
       continue;
     }
+    const auto active = exec_edges.empty() ? std::nullopt : exec_edges[i];
     if (!initialized) {
       merged = outputs[predecessor];
+      if (active.has_value())
+        restrict_exec_edge(merged, *active);
       initialized = true;
+    } else if (active.has_value()) {
+      auto edge = outputs[predecessor];
+      restrict_exec_edge(edge, *active);
+      merge_into(merged, edge);
     } else {
       merge_into(merged, outputs[predecessor]);
     }
@@ -1402,23 +1426,6 @@ util::Result WaitcheckStateOps::apply_memory_wait(PendingState &state, WaitCount
   return util::Result::success();
 }
 
-void WaitcheckStateOps::clear_salu_sgpr_hazards(SgprHazardState &state) {
-  state.salu_hazards.reset();
-  state.salu_producers.clear();
-  state.vcc_hazard = static_cast<uint8_t>(state.vcc_hazard & ~kSgprHazardSalu);
-  state.salu_vcc_producer.reset();
-}
-
-void WaitcheckStateOps::clear_valu_sgpr_hazards(SgprHazardState &state) {
-  state.valu_hazards.reset();
-  state.valu_producers.clear();
-}
-
-void WaitcheckStateOps::clear_valu_vcc_hazard(SgprHazardState &state) {
-  state.vcc_hazard = static_cast<uint8_t>(state.vcc_hazard & ~kSgprHazardValu);
-  state.valu_vcc_producer.reset();
-}
-
 void WaitcheckStateOps::merge_lane_producers(
     std::unordered_map<uint16_t, SgprHazardProducer> &dst,
     const std::unordered_map<uint16_t, SgprHazardProducer> &src) {
@@ -1441,25 +1448,6 @@ void WaitcheckStateOps::merge_sgpr_hazards(SgprHazardState &dst, const SgprHazar
   }
   if (!dst.valu_vcc_producer && src.valu_vcc_producer) {
     dst.valu_vcc_producer = src.valu_vcc_producer;
-  }
-}
-
-void WaitcheckStateOps::apply_sgpr_hazard_wait(SgprHazardState &state, uint32_t depctr) {
-  constexpr uint32_t kDepctrSaSdstShift = 0;
-  constexpr uint32_t kDepctrVaVccShift = 1;
-  constexpr uint32_t kDepctrVaSdstShift = 9;
-  constexpr uint32_t kDepctrSaSdstWidth = 1;
-  constexpr uint32_t kDepctrVaVccWidth = 1;
-  constexpr uint32_t kDepctrVaSdstWidth = 3;
-
-  if (depctr_field(depctr, kDepctrSaSdstShift, kDepctrSaSdstWidth) == 0) {
-    clear_salu_sgpr_hazards(state);
-  }
-  if (depctr_field(depctr, kDepctrVaVccShift, kDepctrVaVccWidth) == 0) {
-    clear_valu_vcc_hazard(state);
-  }
-  if (depctr_field(depctr, kDepctrVaSdstShift, kDepctrVaSdstWidth) == 0) {
-    clear_valu_sgpr_hazards(state);
   }
 }
 
@@ -1496,6 +1484,7 @@ util::Result WaitcheckStateOps::apply_wait_fields(PendingState &state, const Wai
     case WaitCounterKind::VaVdst:
       if (count == 0) {
         state.trans_result_hazards.clear();
+        state.spacing.clear();
       }
       std::erase_if(state.va_vdst_hazards.hazards, [count](const auto &entry) {
         return count == 0 || (!entry.first.second && entry.second.age >= count);
@@ -1556,14 +1545,22 @@ util::Result WaitcheckStateOps::apply_waitcnt(PendingState &state, const Instruc
   if (!fields.value()) {
     return util::Result::success();
   }
-  if (inst.amdgpu_operation() == amdgpu::Operation::S_WAIT_IDLE) {
-    VgprMsbState vgpr_msb = state.vgpr_msb;
-    ExpertSchedulingState expert_scheduling = state.expert_scheduling;
-    const auto prefetch_enabled = state.prefetch_enabled;
-    state = {};
-    state.vgpr_msb = vgpr_msb;
-    state.prefetch_enabled = prefetch_enabled;
-    state.expert_scheduling = expert_scheduling;
+  if (waits_for_idle(inst, arch)) {
+    // Completion drains outstanding work. It does not change register
+    // values, addressing modes or the RDNA4 pairs previously read by VALU.
+    for (auto &events : state.pending)
+      events.clear();
+    state.pending_event_ages = {};
+    state.pending_smem = {};
+    state.uncertain_order = {};
+    clear_all_sgpr_hazards(state.sgpr_hazards);
+    state.sgpr_hazards.consecutive_ds_nops = 0;
+    state.va_vdst_hazards = {};
+    state.trans_result_hazards.clear();
+    state.spacing.clear();
+    state.vgpr_msb_setreg_hazard = false;
+    state.previous_vm_vsrc_zero_wait = false;
+    state.async_barrier_post_wait.reset();
     return util::Result::success();
   }
   if (inst.amdgpu_operation() == amdgpu::Operation::S_WAIT_ALU ||

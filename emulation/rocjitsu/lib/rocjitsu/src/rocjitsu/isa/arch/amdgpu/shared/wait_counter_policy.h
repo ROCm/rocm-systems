@@ -306,6 +306,9 @@ memory_wait_counter_type(WaitCounterKind counter, WaitcntModel model) {
 
 /// Architectural wait encodings and counter limits.
 struct WaitCounterPolicy {
+  /// Full issue and counter drain, including RDNA4's compatibility S_WAITCNT.
+  [[nodiscard]] static bool waits_for_idle(const Instruction &inst, rocjitsu::IsaFamily arch);
+
   [[nodiscard]] static size_t counter_index(WaitCounterKind counter);
 
   [[nodiscard]] static util::FailureOr<uint32_t> maximum_dependency_wait(rocjitsu::IsaFamily arch,

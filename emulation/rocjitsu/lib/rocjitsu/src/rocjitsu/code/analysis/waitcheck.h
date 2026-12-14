@@ -50,6 +50,7 @@ enum class WaitcheckDiagnosticKind : uint8_t {
   AsyncBarrierPreWait = 3,
   AsyncBarrierPostWait = 4,
   VaVdst = 5,
+  InstructionSpacing = 6,
 };
 
 /// @brief One static waitcnt hazard diagnostic.

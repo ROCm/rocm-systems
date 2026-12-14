@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/vm/amdgpu/cu/memory_wait_scoreboard.h"
+#include "rocjitsu/code/analysis/waitcheck/instruction_hazards.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna1/addr_calc.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna2/register_destinations.h"
+#include "rocjitsu/isa/arch/amdgpu/cdna5/partial_trans.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/encodings.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/encodings.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3/encodings.h"
@@ -19,6 +21,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/mfma_lane_permutation.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rdna_compare_input.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/register_modifiers.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_resolve.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_static_resolve.h"
@@ -675,6 +678,16 @@ void MemoryWaitScoreboard::check_instruction(const Instruction &inst, Wavefront 
 }
 
 namespace {
+std::optional<RegisterRef> cdna5_dense_source(const Operand &op, const Wavefront &wf) {
+  auto reg = op.decoded_vgpr();
+  if (!reg)
+    return std::nullopt;
+  const auto base = wf.vgpr_alloc().base;
+  const auto first = base + reg->index + 256u * wf.vgpr_msb_for_role(op.vgpr_msb_role());
+  reg->index = static_cast<uint16_t>(arith::matrix_source_base(wf, first, reg->width) - base);
+  return reg;
+}
+
 bool is_ds_src2(Operation operation) {
   switch (operation) {
   case Operation::DS_ADD_SRC2_F32:
@@ -835,6 +848,12 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
     }
     this->access(reg, lanes, bytes, write);
   };
+  visit_registers(inst, wf, false, access);
+}
+
+template <typename Visitor>
+void MemoryWaitScoreboard::visit_registers(const Instruction &inst, Wavefront &wf, bool all,
+                                           Visitor &&access) {
   RegisterModifiers modifiers;
   inst.amdgpu_register_modifiers(modifiers);
   // Routed image instructions validate their descriptors even with no result lanes.
@@ -1147,7 +1166,7 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
   }
   // FLAT's result ordering depends on its planned memory domains. The issuer
   // checks those results after checking address sources, still before execution.
-  if (inst.is_memory_wait_producer() && addressing != MemoryAddressing::Flat) {
+  if (!all && inst.is_memory_wait_producer() && addressing != MemoryAddressing::Flat) {
     const uint64_t results = ordered                                     ? ordered->result
                              : (inst.flags() & CONDITIONAL_MEMORY_LANES) ? result_lanes(inst, wf)
                                                                          : lanes;
@@ -1325,6 +1344,11 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
     }
     // MMA execution applies GPR_IDX only to ordinary VGPRs, never its
     // separate accumulator bank. Keep that bank's decoded identity intact.
+    if (matrix && !write && wf.cu().arch() == IsaFamily::Cdna5 &&
+        inst.mnemonic().starts_with("v_wmma_")) {
+      if (auto reg = cdna5_dense_source(op, wf))
+        return reg;
+    }
     if (matrix && wf.cu().arch() == rocjitsu::IsaFamily::Rdna3_5) {
       if (auto reg = registers.gfx115_wmma_register(op, write)) {
         return reg;
@@ -1614,7 +1638,7 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
       needs_buffer_payload_lanes(inst, wf.cu().arch()) ? inst.src_operand(0) : nullptr;
   const bool reads_buffer_payload =
       wf.cu().arch() == rocjitsu::IsaFamily::Cdna5 ? !cdna5_type_mismatch : read_buffer_address;
-  auto check_operand = [&](const Operand *op, bool write) {
+  auto check_operand = [&](const Operand *op, bool write, int idx) {
     const bool mix_preservation =
         !write && op == inst.dst_operand(0) &&
         (operation == Operation::V_MAD_MIXLO_F16 || operation == Operation::V_MAD_MIXHI_F16 ||
@@ -1626,7 +1650,7 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
         (!write && op == modifiers.buffer_offset && !read_buffer_offset) ||
         (!write && gfx11_or_gfx12_sample && !modifiers.image_reads_address && !op->is_vgpr()) ||
         op == modifiers.image_address || op == modifiers.image_atomic_data ||
-        op == modifiers.image_store_data || (!pending_scalar_ && !op->is_vgpr())) {
+        op == modifiers.image_store_data || (!all && !pending_scalar_ && !op->is_vgpr())) {
       return;
     }
     if (!write && ds_vgpr0 && op->decoded_vgpr()) {
@@ -1732,7 +1756,9 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
     if (vector && !lanes && !write && !inst.is_memory_op()) {
       return;
     }
-    uint8_t bytes = op->register_byte_mask();
+    uint8_t bytes = all && op->is_vgpr() && amdgpu::has_wide_true16_dependencies(wf.cu().arch())
+                        ? amdgpu::valu_operand_bytes(inst, *op, idx)
+                        : op->register_byte_mask();
     if (!write && op == modifiers.packed_store_data && reg->width == (op->size_bits() + 31) / 32) {
       const RegisterRef tail{reg->cls, static_cast<uint16_t>(reg->index + reg->width - 1), 1};
       if (--reg->width) {
@@ -1781,11 +1807,12 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
       if (!inst.tracks_explicit_source(i)) {
         continue;
       }
-      check_operand(inst.src_operand(i), false);
+      check_operand(inst.src_operand(i), false, i);
     }
   }
   const bool partial_destination =
-      inst.dst_operand(0) && inst.dst_operand(0)->register_byte_mask() != 0xf;
+      inst.dst_operand(0) && (inst.dst_operand(0)->register_byte_mask() != 0xf ||
+                              (all && inst.dst_operand(0)->size_bits() == 16));
   // Liveness models preservation as a use; preserving an untouched byte or
   // lane does not consume its pending memory result.
   const bool preserves_destination = partial_destination || modifiers.sdwa || modifiers.dpp ||
@@ -1796,7 +1823,7 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
     inst.implicit_use_operands(implicit_operands);
   }
   for (const Operand *op : implicit_operands) {
-    check_operand(op, false);
+    check_operand(op, false, 3);
   }
   // Legacy FLAT selects scratch backing from the active lanes' addresses.
   // Compute that predicate once and check the backing register outside the loop.
@@ -1876,7 +1903,7 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
   }
   if (!inst.is_memory_wait_producer()) {
     for (int i = 0; i < inst.num_dst_operands(); ++i) {
-      check_operand(inst.dst_operand(i), true);
+      check_operand(inst.dst_operand(i), true, i);
     }
     implicit = RegisterSet{};
     if (!branch_stack) {
@@ -2018,7 +2045,173 @@ void MemoryWaitScoreboard::bind_observation(const Instruction *observed) {
   instruction_ = observed ? InstructionSnapshot::capture(pc_, *observed) : std::nullopt;
 }
 
+struct MemoryWaitScoreboard::InstructionState {
+  waitcheck_detail::SpacingWindows spacing;
+  waitcheck_detail::SgprHazardState scalar;
+  struct TransWord {
+    uint64_t pc;
+    uint64_t lanes;
+    RegisterRef reg;
+    uint8_t half;
+    waitcheck_detail::TransResultHazard window;
+  };
+  std::vector<TransWord> trans;
+};
+
+MemoryWaitScoreboard::MemoryWaitScoreboard(MemoryWaitShadow &shadow, const Wavefront *wave)
+    : pending_(shadow), wave_(wave) {
+  last_order_.fill(kUnordered);
+}
+MemoryWaitScoreboard::~MemoryWaitScoreboard() = default;
+
+void MemoryWaitScoreboard::check_issue(const Instruction &inst, Wavefront &wf,
+                                       ComputeUnitCore &cu) {
+  const auto target = cu.config().target;
+  using Rules = waitcheck_detail::InstructionHazards;
+  const auto arch = wf.cu().arch();
+  const auto op = inst.amdgpu_operation();
+  const bool valu = inst.flags() & VALU;
+  const bool rdna4 = arch == IsaFamily::Rdna4;
+  if (Rules::waits_for_idle(inst, arch)) {
+    if (instruction_state_) {
+      instruction_state_->spacing.clear();
+      instruction_state_->trans.clear();
+      Rules::clear_all_sgpr_hazards(instruction_state_->scalar);
+      instruction_state_->scalar.consecutive_ds_nops = 0;
+    }
+    return;
+  }
+  if (!instruction_state_) {
+    if (!valu || !(rdna4 || Rules::has_spacing_rules(arch) || Rules::trans_window(arch)))
+      return;
+    instruction_state_ = std::make_unique<InstructionState>();
+  }
+  auto &state = *instruction_state_;
+  if (rdna4) {
+    (void)Rules::apply_sgpr_hazard_ds_nop_cull(state.scalar, inst.mnemonic());
+    Rules::apply_sgpr_hazard_memory_cull(state.scalar, inst);
+  }
+  if ((op == Operation::S_WAIT_ALU || op == Operation::S_WAITCNT_DEPCTR) &&
+      inst.num_src_operands()) {
+    const auto value = static_cast<uint32_t>(inst.src_operand(0)->encoding_value());
+    if (rdna4)
+      Rules::apply_sgpr_hazard_wait(state.scalar, value);
+    const auto fields = Rules::explicit_wait_fields(inst, arch);
+    if (fields.succeeded() && fields.value() &&
+        (*fields.value())[static_cast<size_t>(WaitCounterKind::VaVdst)] == 0) {
+      state.trans.clear();
+      state.spacing.clear();
+    }
+    return;
+  }
+  if (arch == IsaFamily::Rdna3 && !state.trans.empty() &&
+      (op == Operation::EXP || Rules::is_va_vdst_expiring_instruction(inst))) {
+    RegisterModifiers mods;
+    inst.amdgpu_register_modifiers(mods);
+    if (op == Operation::EXP
+            ? mods.shader_export &&
+                  wf.shader_export_issue(*mods.shader_export) == ShaderExportIssue::Accept
+            : inst.amdgpu_memory_addressing() != MemoryAddressing::Flat ||
+                  (wf.exec() && RegisterAccess(wf).vgpr_results_fit_allocation(inst))) {
+      state.trans.clear();
+    }
+  }
+
+  if (!valu && !rdna4 && state.spacing.empty())
+    return;
+  RegisterSet defs, uses;
+  std::vector<InstructionState::TransWord> produced;
+  const uint8_t distance = Rules::trans_window(arch);
+  const bool trans = inst.is_transcendental();
+  const uint8_t partial = arch == IsaFamily::Cdna5 ? cdna5::true16_destination_bytes(inst) : 0;
+  const bool track_trans = trans && distance && (arch != IsaFamily::Cdna5 || partial);
+  std::optional<InstructionState::TransWord> conflict;
+  std::optional<waitcheck_detail::HalfReads> halves;
+  if (arch == IsaFamily::Cdna5 && waitcheck_detail::HalfReads::needed(state.spacing, inst))
+    halves.emplace();
+  const bool vector_sources =
+      (inst.flags() & VMEM) && std::ranges::any_of(state.spacing, [](const auto &window) {
+        return window.rule == waitcheck_detail::SpacingRule::VmemScalar;
+      });
+  if (valu || vector_sources || (rdna4 && !inst.is_memory_op())) {
+    visit_registers(
+        inst, wf, true, [&](RegisterRef reg, uint64_t lanes, uint8_t bytes, bool write) {
+          if (!lanes || !bytes)
+            return;
+          (write ? defs : uses).expand(reg);
+          if (!valu || reg.cls != RegClass::VGPR)
+            return;
+          if (!write && halves)
+            halves->add(reg, bytes);
+          for (const auto &word : state.trans) {
+            if (word.reg.index >= reg.index && word.reg.index < reg.index + reg.width &&
+                (lanes & word.lanes) &&
+                Rules::trans_conflict(arch, word.half, write ? 0 : bytes, write ? partial : 0))
+              conflict = word;
+          }
+          if (track_trans && write) {
+            for (uint16_t i = 0; i < reg.width; ++i) {
+              for (uint8_t half : {3, 12}) {
+                if (!(half & (partial ? partial : bytes)))
+                  continue;
+                waitcheck_detail::TransResultHazard window;
+                window.slots = distance;
+                produced.push_back(
+                    {wf.pc, lanes, {RegClass::VGPR, uint16_t(reg.index + i), 1}, half, window});
+              }
+            }
+          }
+        });
+  }
+  const bool issued =
+      !valu || wf.exec() ||
+      Rules::expert_valu_issues_without_active_lanes(inst, defs, arch, wf.wf_size());
+  if (Rules::has_spacing_rules(arch) && (valu || !state.spacing.empty())) {
+    waitcheck_detail::SpacingIssue issue{issued, issued, defs.contains({RegClass::EXEC, 0, 1}),
+                                         wf.exec() != 0};
+    if (halves)
+      issue.half_reads = &*halves;
+    std::optional<RegisterSet> factors;
+    if (Rules::wmma_valu_wait_states(inst, arch, target)) {
+      factors.emplace();
+      for (int i = 0; i < 2; ++i)
+        if (auto reg = cdna5_dense_source(*inst.src_operand(i), wf))
+          factors->expand(*reg);
+      issue.wmma_factors = &*factors;
+    }
+    auto violation =
+        Rules::step_spacing(state.spacing, inst, defs, uses, arch, target, issue, wf.pc);
+    if (violation) {
+      cu.report_instruction_hazard(wf, violation->producer.section_offset, violation->message());
+    }
+  }
+  if (!issued)
+    return;
+  if (valu && distance) {
+    if (conflict) {
+      cu.report_instruction_hazard(
+          wf, conflict->pc,
+          "missing " + waitcheck_detail::wait_expression(WaitCounterKind::VaVdst, 0, arch).value() +
+              " for " + Rules::reg_name(conflict->reg));
+    }
+    std::erase_if(state.trans, [&](auto &word) {
+      return !word.window.advance(arch == IsaFamily::Rdna3 && trans);
+    });
+    state.trans.insert(state.trans.end(), produced.begin(), produced.end());
+  }
+  if (rdna4 && inst.mnemonic() != "s_delay_alu" && !inst.is_waitcnt()) {
+    Rules::step_sgpr(state.scalar, inst, defs, uses, {"", wf.pc, 0, ""},
+                     [&](const auto *producer, RegisterRef reg, std::string_view field) {
+                       cu.report_instruction_hazard(wf, producer ? producer->section_offset : wf.pc,
+                                                    "missing s_wait_alu " + std::string(field) +
+                                                        "(0) before use of " +
+                                                        Rules::reg_name(reg));
+                     });
+  }
+}
+
 void MemoryWaitScoreboard::clear() {
+  instruction_state_.reset();
   instruction_.reset();
   observing_ = false;
   events_.clear();

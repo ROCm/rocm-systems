@@ -48,7 +48,9 @@ class SharedCliToolsProcessTest(unittest.TestCase):
         self.assertIn(b"do not rewrite the source config", launcher_help)
         self.assertIn(b"off disables checks", launcher_help)
         self.assertIn(b"on enables ordinary checks", launcher_help)
-        self.assertIn(b"all includes gfx1250 XCNT checks", launcher_help)
+        self.assertIn(
+            b"all includes instruction hazards and gfx1250 XCNT", launcher_help
+        )
         self.assertIn(b"--bit-exact", launcher_help)
         self.assertIn(b"bit_exact_best_effort", launcher_help)
         self.assertIn(b"arithmetic.semantics in JSON for strict modes", launcher_help)

@@ -840,7 +840,8 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
             cu->config().gws_wait_limit, arithmetic_to_fb(builder, cu->config().arithmetic),
             cu_resources, register_blocks.empty() ? 0 : builder.CreateVector(register_blocks), lds,
             lds_cursor, cu_scheduling, cu->cycle_count(), group_vec,
-            gfx10 ? std::nullopt : std::optional{cu->model_realtime_timestamp()}, saved_levels);
+            gfx10 ? std::nullopt : std::optional{cu->model_realtime_timestamp()}, saved_levels,
+            cu->config().instruction_hazard_diagnostics);
 
         cu_offsets.push_back(cus);
       }
@@ -1121,7 +1122,8 @@ util::FailureOr<LoadedConfig> restore_checkpoint(const std::string &path,
               ? (*memory_checks ? MemoryWaitDiagnostics::Warn : MemoryWaitDiagnostics::Off)
               : cu->config().memory_wait_diagnostics,
           xcnt_checks ? (*xcnt_checks ? MemoryWaitDiagnostics::Warn : MemoryWaitDiagnostics::Off)
-                      : cu->config().xcnt_diagnostics);
+                      : cu->config().xcnt_diagnostics,
+          cu_state->instruction_hazard_checks());
       const auto *groups = cu_state->rdna4_workgroups();
       if (groups) {
         for (const auto *g : *groups) {

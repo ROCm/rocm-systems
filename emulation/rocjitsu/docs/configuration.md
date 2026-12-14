@@ -548,11 +548,10 @@ machine. `rj_vm_restore_checkpoint()` offers no CPU-level override.
 
 ### Memory wait diagnostics
 
-Ordinary memory wait diagnostics are enabled by default; gfx1250 XCNT replay-source
-checks are off. Compute units warn when an instruction reads or overwrites a pending
+Only ordinary memory wait diagnostics are enabled by default. Compute units warn when an instruction reads or overwrites a pending
 memory result without a sufficient wait. Execution continues with eagerly computed values.
 
-If warnings appear incorrect or checking slows a workload, disable both checks:
+If warnings appear incorrect or checking slows a workload, disable checking for this launch.
 
 ```sh
 rocjitsu --config /path/to/config.json --wait-checking=off -- <command>
@@ -560,13 +559,13 @@ rocjitsu --config /path/to/config.json --wait-checking=off -- <command>
 
 `--wait-checking MODE` and `--wait-checking=MODE` accept:
 
-| Mode | Ordinary checks | gfx1250 XCNT checks |
+| Mode | Ordinary checks | Instruction hazards and gfx1250 XCNT checks |
 |---|---|---|
 | `on` | Enabled | Disabled |
 | `off` | Disabled | Disabled |
 | `all` | Enabled | Enabled |
 
-The flag overrides both settings on every CU and GPU for this launch. It uses the
+The flag overrides all three settings on every CU and GPU for this launch. It uses the
 same config-copy mechanism as `--cpu-thread-budget`, leaving the source file unchanged.
 Omitting it preserves the JSON settings and defaults. No rebuild is needed.
 Both flags also work with `mirage run`, for profiles and explicit `--config`
@@ -577,7 +576,8 @@ external `dbt_guest.simulator_config`; configure the daemon or host simulator in
 
 For a persistent override, set top-level `"wait_checking": "off"` (or `"on"` / `"all"`).
 Without a global override, each `compute_unit` node's `config` array accepts
-`memory_wait_diagnostics` (`warn` by default) and `xcnt_diagnostics` (`off` by default),
+`memory_wait_diagnostics` (`warn` by default), `instruction_hazard_diagnostics` and
+`xcnt_diagnostics` (both `off` by default),
 each with values `warn` or `off`. Invalid per-CU values are rejected even with a
 global override. Checkpoints preserve each CU's effective diagnostic settings;
 older checkpoints without these fields use the defaults. See

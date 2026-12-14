@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 # Waitcheck's target policies can be tested independently of the checker driver.
-rj_add_object_library(rocjitsu_waitcheck_target waitcheck/target.cpp)
+rj_add_object_library(rocjitsu_waitcheck_target waitcheck/target.cpp waitcheck/instruction_hazards.cpp)
 target_link_libraries(
     rocjitsu_waitcheck_target
     INTERFACE $<TARGET_OBJECTS:rocjitsu_wait_counter_policy>

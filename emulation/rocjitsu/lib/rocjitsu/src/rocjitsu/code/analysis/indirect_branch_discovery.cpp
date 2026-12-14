@@ -424,6 +424,7 @@ struct AnalysisContext {
   uint8_t wave_size = 0;
   bool setreg_vgpr_msb_fixup = false;
   bool verify_closed_zero_bank_calls = false;
+  bool has_register_bounds = false;
   bool trap_two_may_resume = false;
   uint32_t pc_sgprs = REGISTER_SET_MAX_SGPRS;
   uint32_t lane_vgprs = REGISTER_SET_MAX_VGPRS;
@@ -1558,6 +1559,7 @@ void join_lattice_value(LatticeValue &dst, const LatticeValue &src) {
   ctx.setreg_vgpr_msb_fixup = target != nullptr && target->capabilities.setreg_vgpr_msb_fixup;
 
   if (register_bounds) {
+    ctx.has_register_bounds = true;
     ctx.pc_sgprs = std::min(ctx.pc_sgprs, register_bounds->sgprs);
     ctx.lane_vgprs = register_bounds->vgprs;
   }
@@ -2054,6 +2056,56 @@ void emit_fixups_for_values(const AnalysisContext &ctx, size_t inst_index, uint1
   }
 }
 
+// A bounded forward dispatch may add K - (x & bit) to GETPC. Require a
+// block-local, unbroken carry chain and a descriptor-bound, nonaliasing
+// temporary. The two CFG successors are useful for checking, but there
+// is no single constant delta that a translator can write back.
+std::optional<std::array<PcValue, 2>> masked_dispatch_targets(const AnalysisContext &ctx,
+                                                              const AnalysisBlock &block,
+                                                              size_t setpc, uint16_t pair) {
+  if (!ctx.has_register_bounds || (ctx.arch != IsaFamily::Cdna3 && ctx.arch != IsaFamily::Cdna4) ||
+      setpc < block.first_index + 5 || pair % 2 || unsigned(pair) + 1 >= ctx.pc_sgprs)
+    return std::nullopt;
+  const size_t getpc = setpc - 3;
+  if (ctx.facts[getpc].getpc_sdst != pair)
+    return std::nullopt;
+  const unsigned tmp = (ctx.facts[getpc + 1].word >> 8) & 0xff;
+  if (tmp >= ctx.pc_sgprs || tmp / 2 == pair / 2 ||
+      match_signed_delta_add_consumer(ctx, getpc + 1, setpc, pair, tmp) != setpc)
+    return std::nullopt;
+
+  size_t sub = getpc - 1;
+  // A scalar NOP or plain VGPR move cannot redefine the scalar offset.
+  while (sub > block.first_index &&
+         (ctx.insts[sub]->mnemonic() == "s_nop" || ctx.insts[sub]->mnemonic() == "v_mov_b32_e32"))
+    --sub;
+  if (sub == block.first_index || ctx.insts[sub]->mnemonic() != "s_sub_i32" ||
+      ctx.insts[sub - 1]->mnemonic() != "s_and_b32")
+    return std::nullopt;
+  const uint32_t mask = ctx.facts[sub - 1].word, diff = ctx.facts[sub].word;
+  const auto dst = [](uint32_t word) { return (word >> 16) & 0x7f; };
+  if (dst(mask) != tmp || dst(diff) != tmp || ((diff >> 8) & 0xff) != tmp)
+    return std::nullopt;
+  const unsigned bit = ((mask >> 8) & 0xff) - kInlineInt0;
+  const unsigned base = (diff & 0xff) - kInlineInt0;
+  if (base > 64 || !std::has_single_bit(bit) || bit > base || ((bit | base) & 3))
+    return std::nullopt;
+  const auto start = ctx.insts[getpc]->src_loc();
+  const auto next = start + sizeof(uint32_t);
+  const auto end = ctx.insts[setpc]->src_loc();
+  if (next + base - bit <= end || next + base >= ctx.text.size())
+    return std::nullopt;
+  PcValue high{.offset = static_cast<int64_t>(next + base),
+               .source_getpc_offset = start,
+               .source_sreg = pair,
+               .source_recovery_begin_offset = next,
+               .source_recovery_end_offset = end,
+               .contiguous = false};
+  PcValue low = high;
+  low.offset -= bit;
+  return std::array{low, high};
+}
+
 void scan_block(AnalysisContext &ctx, size_t block_index, std::vector<AnalysisBlock> &blocks,
                 std::vector<PendingConsumer> &pending_consumers,
                 std::vector<IndirectCallFixup> &recovered, FixupIndex &recovered_index,
@@ -2145,6 +2197,8 @@ void scan_block(AnalysisContext &ctx, size_t block_index, std::vector<AnalysisBl
         // source pair unless the instruction also defines it. Real kernels can
         // build one callee address once and issue multiple swappc calls through
         // that same pair on the fallthrough path.
+      } else if (const auto targets = masked_dispatch_targets(ctx, block, index, *consumer_pair)) {
+        emit_fixups_for_values(ctx, index, *consumer_pair, *targets, recovered, recovered_index);
       } else if (*consumer_pair < kMaxTrackedSgprPair && !state.pair_dirty(*consumer_pair)) {
         // The block did not touch the pair, so any useful fact must come from
         // predecessor blocks. Defer classification until the block-entry

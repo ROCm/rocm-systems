@@ -19,7 +19,6 @@ namespace rocjitsu::amdgpu::arith {
 // Execute dense MFMA/WMMA on the issuer after resolving physical register bases.
 // Error state belongs to the current instruction and must not be shared with helpers. Integer and
 // floating entry points share this pointer ABI; inline values are passed as raw operand bits.
-// Unlike RDNA matrix sources, CDNA tuples are not redirected to v0 here.
 template <uint32_t FactorRegisters, uint32_t ResultRegisters, uint32_t Lanes,
           uint32_t AccumulatorRegisters = ResultRegisters, bool PackedAccumulator = false,
           bool WideAccumulator = false, typename Function = WmmaFunction>
@@ -43,6 +42,17 @@ inline void exec_dense_fp_matrix(Wavefront &wave, Function function, uint64_t fl
   if (a_registers > FactorRegisters || b_registers > FactorRegisters) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return;
+  }
+  if constexpr (Lanes == 32) {
+    // CDNA5 ISA 3.3.2.2 redirects the whole source tuple to v0.
+    // Earlier CDNA MFMA operations use wave64 and different bank rules.
+    if (wave.cu().arch() == IsaFamily::Cdna5) {
+      if (!wave.vgpr_alloc().contains(destination, ResultRegisters))
+        return;
+      source_a = matrix_source_base(wave, source_a, a_registers);
+      source_b = matrix_source_base(wave, source_b, b_registers);
+      source_c = matrix_source_base(wave, source_c, AccumulatorRegisters);
+    }
   }
   RegisterAccess registers(wave);
   constexpr uint64_t all_lanes = ~uint64_t{0} >> (64 - Lanes);

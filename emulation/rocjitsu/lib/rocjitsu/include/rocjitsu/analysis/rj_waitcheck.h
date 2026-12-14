@@ -56,7 +56,9 @@ typedef enum rj_experimental_waitcheck_diagnostic_code_e {
   /// @brief depctr_vm_vsrc(0) is required immediately after async barrier arrival.
   ROCJITSU_EXPERIMENTAL_WAITCHECK_DIAGNOSTIC_ASYNC_BARRIER_POST_WAIT = 4,
   /// @brief The encoded wait_va_vdst value is too weak.
-  ROCJITSU_EXPERIMENTAL_WAITCHECK_DIAGNOSTIC_VA_VDST = 5
+  ROCJITSU_EXPERIMENTAL_WAITCHECK_DIAGNOSTIC_VA_VDST = 5,
+  /// required_count is the additional spacing needed. The counter is INVALID.
+  ROCJITSU_EXPERIMENTAL_WAITCHECK_DIAGNOSTIC_INSTRUCTION_SPACING = 6
 } rj_experimental_waitcheck_diagnostic_code_t;
 
 /// @brief Hardware wait counter associated with a diagnostic.

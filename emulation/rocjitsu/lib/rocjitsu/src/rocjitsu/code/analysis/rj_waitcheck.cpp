@@ -166,6 +166,8 @@ public_diagnostic_code(WaitcheckDiagnosticKind kind) {
     return ROCJITSU_EXPERIMENTAL_WAITCHECK_DIAGNOSTIC_ASYNC_BARRIER_PRE_WAIT;
   case WaitcheckDiagnosticKind::AsyncBarrierPostWait:
     return ROCJITSU_EXPERIMENTAL_WAITCHECK_DIAGNOSTIC_ASYNC_BARRIER_POST_WAIT;
+  case WaitcheckDiagnosticKind::InstructionSpacing:
+    return ROCJITSU_EXPERIMENTAL_WAITCHECK_DIAGNOSTIC_INSTRUCTION_SPACING;
   case WaitcheckDiagnosticKind::VaVdst:
     return ROCJITSU_EXPERIMENTAL_WAITCHECK_DIAGNOSTIC_VA_VDST;
   }
@@ -314,6 +316,8 @@ rj_experimental_waitcheck_diagnostic_code_name(rj_experimental_waitcheck_diagnos
     return "async-barrier-pre-wait";
   case ROCJITSU_EXPERIMENTAL_WAITCHECK_DIAGNOSTIC_ASYNC_BARRIER_POST_WAIT:
     return "async-barrier-post-wait";
+  case ROCJITSU_EXPERIMENTAL_WAITCHECK_DIAGNOSTIC_INSTRUCTION_SPACING:
+    return "instruction-spacing";
   case ROCJITSU_EXPERIMENTAL_WAITCHECK_DIAGNOSTIC_VA_VDST:
     return "va-vdst";
   case ROCJITSU_EXPERIMENTAL_WAITCHECK_DIAGNOSTIC_UNKNOWN:

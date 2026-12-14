@@ -2396,6 +2396,25 @@ void ComputeUnitCore::report_undefined_behavior(const Wavefront &wf, std::string
   }
 }
 
+void ComputeUnitCore::report_instruction_hazard(const Wavefront &wf, uint64_t producer,
+                                                std::string_view message) {
+  ++instruction_hazard_count_;
+  // Many waves can hit the same instruction. Reserve the warning budget
+  // for distinct sites, while counting every occurrence.
+  auto &seen = reported_instruction_hazards_;
+  if (seen.size() == kMaxIsaDiagnostics || std::ranges::any_of(seen, [&](const auto &site) {
+        return site.producer == producer && site.consumer == wf.pc && site.message == message;
+      }))
+    return;
+  seen.push_back({producer, wf.pc, std::string(message)});
+
+  util::Logger::warn(std::format(
+      "instruction-hazard: {} wg={} wave={} pc={:#x} producer={:#x} exec={:#x} m0={:#x}: {}",
+      full_path(), wf.wg_id(), wf.wf_id(), wf.pc, producer, wf.exec(), wf.m0(), message));
+  if (seen.size() == kMaxIsaDiagnostics)
+    util::Logger::warn("instruction-hazard: further reports suppressed on ", full_path());
+}
+
 void ComputeUnitCore::report_memory_wait(void *context,
                                          const MemoryWaitScoreboard::Hazard &hazard) {
   auto &wf = *static_cast<Wavefront *>(context);
@@ -3719,9 +3738,9 @@ template <bool EnableAsync, bool RetainedSync>
                   wait == cdna5::kSWaitAluSopp);
     const uint32_t prefix = words[0] & 0xffff0000u;
     if ((prefix == rdna4::build_sopp(delay)[0] || prefix == rdna4::build_sopp(wait)[0]) &&
-        direct_alu_hints_ && !debugger_active && !observes_before_execute_instruction_ &&
-        !observes_after_execute_instruction_ && !plugin_group_->observes_register_hazards() &&
-        !ScopedOperandDelegate::active()) {
+        direct_alu_hints_ && !config_.instruction_hazard_diagnostics && !debugger_active &&
+        !observes_before_execute_instruction_ && !observes_after_execute_instruction_ &&
+        !plugin_group_->observes_register_hazards() && !ScopedOperandDelegate::active()) {
       active->begin_instruction_execution();
       ++active->trace_inst_count_;
       active->note_potential_execution_effect();
@@ -3930,6 +3949,7 @@ template <bool EnableAsync, bool RetainedSync>
        !wait_state->empty() &&
        MemoryWaitScoreboard::needs_prepared_payload_lanes(*inst, config_.arch));
   bool wait_checked = false;
+  bool issue_checked = false;
 
   if constexpr (EnableAsync) {
     bool may_submit = true;
@@ -3970,6 +3990,13 @@ template <bool EnableAsync, bool RetainedSync>
         wait_checked = true;
       }
       const auto submitted_mnemonic = inst->mnemonic();
+      // Sample register selectors before the worker takes ownership. If
+      // submission falls back to synchronous execution, count this issue once.
+      if (config_.instruction_hazard_diagnostics && may_submit &&
+          matrix_coexecution::async_candidate(*inst)) [[unlikely]] {
+        active->ensure_memory_wait_scoreboard().check_issue(*inst, *active, *this);
+        issue_checked = true;
+      }
       const bool submitted = may_submit && window->submit_mma(decoded.value());
       if (submitted) {
         check_static_isa_diagnostics(*inst, *active);
@@ -4171,6 +4198,9 @@ template <bool EnableAsync, bool RetainedSync>
   if (reuse_decoded && inst->is_memory_op() &&
       inst->amdgpu_memory_addressing() != MemoryAddressing::Tensor) {
     memory_storage().offer(*inst);
+  }
+  if (config_.instruction_hazard_diagnostics && !issue_checked) [[unlikely]] {
+    active->ensure_memory_wait_scoreboard().check_issue(*inst, *active, *this);
   }
   const uint32_t executing_process = active->process_id();
   const util::Result execution_result =

@@ -1350,7 +1350,7 @@ void print_usage() {
          "  --wait-checking <mode>, --wait-checking=<mode>\n"
          "                    Override every CU and GPU for this launch:\n"
          "                    off disables checks, on enables ordinary checks, and\n"
-         "                    all includes gfx1250 XCNT checks.\n"
+         "                    all includes instruction hazards and gfx1250 XCNT.\n"
          "                    Omission keeps JSON settings and defaults. The source\n"
          "                    config is unchanged. Not available with --attach.\n"
          "  --bit-exact\n"

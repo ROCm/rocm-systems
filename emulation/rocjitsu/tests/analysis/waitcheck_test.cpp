@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "instruction_hazard_cases.h"
+
 #include "waitcheck_test_helpers.h"
 
 #include <thread>
@@ -5382,7 +5384,7 @@ TEST(WaitcheckTest, ReportsMissingWaitAluSaSdstBeforeValuReadsTrackedSgpr) {
   EXPECT_NE(report.diagnostics[0].message.find("depctr_sa_sdst(0)"), std::string::npos);
 }
 
-TEST(WaitcheckTest, SaluConsumerDoesNotRequireWaitAluSaSdst) {
+TEST(WaitcheckTest, SaluConsumerRequiresWaitAluSaSdst) {
   std::vector<uint32_t> program;
   append_inst(program, v_add_f32_e32(0, 102, 0));
   append_inst(program, s_mov_b32(102, 128));
@@ -5391,7 +5393,8 @@ TEST(WaitcheckTest, SaluConsumerDoesNotRequireWaitAluSaSdst) {
   auto report = analyze_waitcnts(program, rocjitsu::IsaFamily::Rdna4);
 
   EXPECT_TRUE(report.supported) << report.analysis_error;
-  EXPECT_TRUE(report.diagnostics.empty()) << diagnostic_summary(report);
+  ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+  EXPECT_EQ(report.diagnostics[0].kind, WaitcheckDiagnosticKind::SgprDepctr);
 }
 
 TEST(WaitcheckTest, AcceptsWaitAluSaSdstBeforeValuReadsTrackedSgpr) {
@@ -5407,7 +5410,7 @@ TEST(WaitcheckTest, AcceptsWaitAluSaSdstBeforeValuReadsTrackedSgpr) {
   EXPECT_TRUE(report.diagnostics.empty());
 }
 
-TEST(WaitcheckTest, AcceptsDelayAluSaluCycleBeforeValuReadsTrackedSgpr) {
+TEST(WaitcheckTest, RejectsDelayAluSaluCycleBeforeValuReadsTrackedSgpr) {
   std::vector<uint32_t> program;
   append_inst(program, v_add_f32_e32(0, 102, 0));
   append_inst(program, s_mov_b32(102, 128));
@@ -5417,10 +5420,11 @@ TEST(WaitcheckTest, AcceptsDelayAluSaluCycleBeforeValuReadsTrackedSgpr) {
   auto report = analyze_waitcnts(program, rocjitsu::IsaFamily::Rdna4);
 
   EXPECT_TRUE(report.supported);
-  EXPECT_TRUE(report.diagnostics.empty()) << diagnostic_summary(report);
+  ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+  EXPECT_EQ(report.diagnostics[0].kind, WaitcheckDiagnosticKind::SgprDepctr);
 }
 
-TEST(WaitcheckTest, AcceptsDelayAluSkippedSaluCycleBeforeValuReadsTrackedSgpr) {
+TEST(WaitcheckTest, RejectsDelayAluSkippedSaluCycleBeforeValuReadsTrackedSgpr) {
   std::vector<uint32_t> program;
   append_inst(program, v_add_f32_e32(0, 102, 0));
   append_inst(program, s_mov_b32(102, 128));
@@ -5433,7 +5437,8 @@ TEST(WaitcheckTest, AcceptsDelayAluSkippedSaluCycleBeforeValuReadsTrackedSgpr) {
   auto report = analyze_waitcnts(program, rocjitsu::IsaFamily::Rdna4);
 
   EXPECT_TRUE(report.supported);
-  EXPECT_TRUE(report.diagnostics.empty()) << diagnostic_summary(report);
+  ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+  EXPECT_EQ(report.diagnostics[0].kind, WaitcheckDiagnosticKind::SgprDepctr);
 }
 
 TEST(WaitcheckTest, JoinedSaluDelaysCannotClearAnInterveningWrite) {
@@ -5444,8 +5449,7 @@ TEST(WaitcheckTest, JoinedSaluDelaysCannotClearAnInterveningWrite) {
     program.push_back(0xbfa20002); // s_cbranch_scc1 other
     append_inst(program, s_delay_alu((2u << 4u) | (9u << 7u)));
     program.push_back(0xbfa00001); // s_branch join
-    // At the join there is one step left on the first arm. An immediate
-    // clear on the other arm would leave the S8 write pending.
+    // Neither a matching nor a different hint deadline proves SA_SDST(0).
     append_inst(program, s_delay_alu(same_deadline ? (1u << 4u) | (9u << 7u) : 9u));
     append_inst(program, s_mov_b32(8, 128));
     append_inst(program, v_add_f32_e32(1, 8, 1));
@@ -5453,12 +5457,10 @@ TEST(WaitcheckTest, JoinedSaluDelaysCannotClearAnInterveningWrite) {
 
     const auto report = analyze_waitcnts(TestCodeObject(program), rocjitsu::IsaFamily::Rdna4);
     ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
-    ASSERT_EQ(report.diagnostics.size(), same_deadline ? 0u : 1u) << diagnostic_summary(report);
-    if (!same_deadline) {
-      EXPECT_EQ(report.diagnostics.front().kind, WaitcheckDiagnosticKind::SgprDepctr);
-      EXPECT_EQ(report.diagnostics.front().producer_section_offset, 24u);
-      EXPECT_EQ(report.diagnostics.front().reg.index, 8u);
-    }
+    ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+    EXPECT_EQ(report.diagnostics.front().kind, WaitcheckDiagnosticKind::SgprDepctr);
+    EXPECT_EQ(report.diagnostics.front().producer_section_offset, 24u);
+    EXPECT_EQ(report.diagnostics.front().reg.index, 8u);
   }
 }
 
@@ -5647,7 +5649,7 @@ TEST(WaitcheckTest, AcceptsWaitAluVaSdstBeforeValuReadsTrackedSgpr) {
   EXPECT_TRUE(report.diagnostics.empty());
 }
 
-TEST(WaitcheckTest, AcceptsDelayAluValuDepBeforeValuReadsTrackedSgpr) {
+TEST(WaitcheckTest, RejectsDelayAluValuDepBeforeValuReadsTrackedSgpr) {
   std::vector<uint32_t> program;
   append_inst(program, v_add_f32_e32(0, 2, 0));
   append_v_cmp_gt_u32_s2_s5_v12(program);
@@ -5657,7 +5659,8 @@ TEST(WaitcheckTest, AcceptsDelayAluValuDepBeforeValuReadsTrackedSgpr) {
   auto report = analyze_waitcnts(program, rocjitsu::IsaFamily::Rdna4);
 
   EXPECT_TRUE(report.supported);
-  EXPECT_TRUE(report.diagnostics.empty()) << diagnostic_summary(report);
+  ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+  EXPECT_EQ(report.diagnostics[0].kind, WaitcheckDiagnosticKind::SgprDepctr);
 }
 
 TEST(WaitcheckTest, ReportsMissingWaitAluVaVccBeforeValuReadsTrackedVcc) {
@@ -5689,7 +5692,7 @@ TEST(WaitcheckTest, AcceptsWaitAluVaVccBeforeValuReadsTrackedVcc) {
   EXPECT_TRUE(report.diagnostics.empty());
 }
 
-TEST(WaitcheckTest, AcceptsDelayAluValuDepBeforeValuReadsTrackedVcc) {
+TEST(WaitcheckTest, RejectsDelayAluValuDepBeforeValuReadsTrackedVcc) {
   std::vector<uint32_t> program;
   append_inst(program, v_cndmask_b32_e32(0, 128, 1));
   append_inst(program, v_cmp_gt_u32_e32(5, 12));
@@ -5699,7 +5702,8 @@ TEST(WaitcheckTest, AcceptsDelayAluValuDepBeforeValuReadsTrackedVcc) {
   auto report = analyze_waitcnts(program, rocjitsu::IsaFamily::Rdna4);
 
   EXPECT_TRUE(report.supported);
-  EXPECT_TRUE(report.diagnostics.empty()) << diagnostic_summary(report);
+  ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+  EXPECT_EQ(report.diagnostics[0].kind, WaitcheckDiagnosticKind::SgprDepctr);
 }
 
 TEST(WaitcheckTest, ReportsMissingWaitAluSaSdstBeforeValuReadsSaluWrittenVcc) {
@@ -6232,8 +6236,15 @@ TEST(WaitcheckTest, SymbolLessWave32FallbackGuidesIndirectCfgRecovery) {
   ASSERT_TRUE(automatic.supported && explicit32.supported);
   EXPECT_FALSE(automatic.complete);
   EXPECT_FALSE(explicit32.complete);
-  EXPECT_TRUE(automatic.diagnostics.empty()) << diagnostic_summary(automatic);
-  EXPECT_TRUE(explicit32.diagnostics.empty()) << diagnostic_summary(explicit32);
+  // Descriptorless function entries conservatively track all SGPR pairs.
+  // Both additions read the unguarded GETPC result.
+  for (const auto *report : {&automatic, &explicit32}) {
+    ASSERT_EQ(report->diagnostics.size(), 2u) << diagnostic_summary(*report);
+    for (const auto &diag : report->diagnostics) {
+      EXPECT_EQ(diag.kind, WaitcheckDiagnosticKind::SgprDepctr);
+      EXPECT_EQ(diag.producer_section_offset, 0u);
+    }
+  }
 }
 
 TEST(WaitcheckTest, ExplicitEntryDecodesSymbolLessDescriptorlessTextWithoutAllocation) {
@@ -9015,6 +9026,7 @@ TEST(WaitcheckTest, ObjectAnalysisPreservesPredicatesAndConsumersAcrossNeutralRu
       neutral_run();
       if (rewrite) {
         append_inst(program, s_mov_b32(0, 129)); // invalidate the load's s0 != 1 fact
+        append_inst(program, s_wait_alu_sa_sdst_0());
       }
       neutral_run();
       append_inst(program, s_cmp_eq_u32(0, 129));
@@ -9126,8 +9138,9 @@ TEST(WaitcheckTest, ObjectAnalysisKeepsPathFeasibleAfterScalarRewrite) {
   std::vector<uint32_t> program;
   append_inst(program, global_load_b32(0));
   append_inst(program, s_cmp_eq_u32(0, 129)); // s0 == 1
-  append_inst(program, sopp(34, 3));          // s_cbranch_scc1 to the wait
+  append_inst(program, sopp(34, 4));          // s_cbranch_scc1 to the wait
   append_inst(program, s_mov_b32(0, 129));    // redefine s0, invalidating prior path fact
+  append_inst(program, s_wait_alu_sa_sdst_0());
   append_inst(program, s_cmp_eq_u32(0, 129)); // s0 == 1
   append_inst(program, sopp(34, 1));          // s_cbranch_scc1 over the wait
   append_inst(program, sopp(64, 0));          // s_wait_loadcnt 0
@@ -10595,3 +10608,185 @@ TEST(WaitcheckTest, ExecutableSectionOutsideTextReportsIncomplete) {
 }
 
 } // namespace
+
+TEST(InstructionHazardTest, StaticSpacing) {
+  rocjitsu::test::check_instruction_spacing_examples([](auto arch, auto target, unsigned wave,
+                                                        const auto &words, unsigned slots) {
+    SCOPED_TRACE(testing::PrintToString(words));
+    rocjitsu::WaitcheckOptions options;
+    options.concrete_gpu_target = target;
+    options.fallback_wavefront_size = wave;
+    auto text = words;
+    text.push_back(wave == 64 ? 0xbf810000 : 0xbfb00000);
+    rocjitsu::WaitcheckKernelInfo kernel;
+    kernel.code_size = text.size() * sizeof(uint32_t);
+    kernel.wavefront_size = wave;
+    kernel.min_sgprs = kernel.max_sgprs = 96;
+    kernel.min_vgprs = kernel.max_vgprs = wave == 64 ? 16 : 32;
+    if (wave == 64)
+      kernel.max_memory_vgprs = kernel.max_memory_acc_vgprs = 16;
+    auto r = rocjitsu::analyze_waitcnts_for_kernel(waitcheck_helpers::TestCodeObject(text), arch,
+                                                   kernel, options);
+    ASSERT_TRUE(r.supported) << r.analysis_error;
+    ASSERT_EQ(r.diagnostics.size(), unsigned(slots != 0))
+        << waitcheck_helpers::diagnostic_summary(r);
+    if (slots) {
+      EXPECT_EQ(r.diagnostics.front().kind, rocjitsu::WaitcheckDiagnosticKind::InstructionSpacing);
+      EXPECT_EQ(r.diagnostics.front().required_count, slots);
+    }
+  });
+}
+
+TEST(InstructionHazardTest, MaskedDispatchFollowsBothTargetsAndRejectsUnknownOffsets) {
+  using namespace waitcheck_helpers;
+  for (auto arch : {IsaFamily::Cdna3, IsaFamily::Cdna4}) {
+    std::vector<uint32_t> words{
+        0x86008400,             // s_and_b32 s0, s0, 4
+        0x81800090,             // s_sub_i32 s0, 16, s0
+        0x7e0a028b,             // v_mov_b32 v5, 11
+        0xbe8c1c00,             // s_getpc_b64 s[12:13]
+        0x800c000c,             // s_add_u32 s12, s12, s0
+        0x820d800d,             // s_addc_u32 s13, s13, 0
+        0xbe801d0c,             // s_setpc_b64 s[12:13]
+        0x7e0a02a5,             // v_mov_b32 v5, 37 (skipped for offset 16)
+        0xd2890001, 0x00010105, // v_readlane_b32 s1, v5, 0
+        0xbf810000,
+    };
+    const auto analyze = [&] {
+      WaitcheckKernelInfo kernel;
+      kernel.code_size = words.size() * sizeof(uint32_t);
+      kernel.min_sgprs = kernel.max_sgprs = 32;
+      kernel.min_vgprs = kernel.max_vgprs = 8;
+      return analyze_waitcnts_for_kernel(TestCodeObject(words), arch, kernel);
+    };
+    const auto result = analyze();
+    ASSERT_TRUE(result.supported && result.complete) << result.analysis_error;
+    ASSERT_EQ(result.diagnostics.size(), 1u);
+    EXPECT_EQ(result.diagnostics[0].kind, WaitcheckDiagnosticKind::InstructionSpacing);
+    EXPECT_EQ(result.diagnostics[0].producer_section_offset, 28u);
+    EXPECT_EQ(result.diagnostics[0].section_offset, 32u);
+    words.insert(words.begin() + 8, 0xbf800000); // s_nop 0
+    EXPECT_TRUE(analyze().passed());
+    words[0] = 0x86008c00; // Mask has two bits.
+    EXPECT_FALSE(analyze().complete);
+    words[0] = 0x86008400;
+    words[2] = 0xbe800002; // s_mov_b32 s0, s2 destroys the bound.
+    EXPECT_FALSE(analyze().complete);
+  }
+}
+
+TEST(InstructionHazardTest, Rdna4GuardedVccBranchIdentifiesTheReachableWriter) {
+  using namespace waitcheck_helpers;
+  for (bool subset : {false, true}) {
+    for (bool guard : {false, true}) {
+      // AOTriton branches on (EXEC & ~VCC_HI) in wave32. The
+      // nonzero edge cannot then skip the OR via S_CBRANCH_EXECZ.
+      std::vector<uint32_t> code{
+          0x02000280, // v_cndmask_b32 uses VCC
+          0xbe942006, // s_and_saveexec_b32 s20, s6
+          subset ? 0x916a6b7eu : 0x916a7e6bu,
+          0xbf88ff9e, // s_wait_alu depctr_sa_sdst(0)
+          0xbfa40001, // s_cbranch_vccnz
+          0xbfb00000, // s_endpgm
+          0xbeeb0080, // s_mov_b32 vcc_hi, 0
+          0xbfa50003, // s_cbranch_execz
+          0xbf88ff9e, // s_wait_alu depctr_sa_sdst(0)
+          0x8c6b7e6b, // s_or_b32 vcc_hi, vcc_hi, exec_lo
+          guard ? 0xbf88ff9eu : 0xbf800000u,
+          0xbe83206b, // s_and_saveexec_b32 s3, vcc_hi
+          0xbfb00000,
+      };
+      WaitcheckKernelInfo kernel;
+      kernel.wavefront_size = 32;
+      kernel.code_size = code.size() * sizeof(uint32_t);
+      const auto r = analyze_waitcnts_for_kernel(TestCodeObject(code), IsaFamily::Rdna4, kernel);
+      ASSERT_TRUE(r.supported && r.complete) << r.analysis_error;
+      ASSERT_EQ(r.diagnostics.size(), unsigned(!(subset && guard))) << diagnostic_summary(r);
+      if (subset && !guard)
+        EXPECT_EQ(r.diagnostics[0].producer_section_offset, 36u);
+    }
+  }
+}
+
+TEST(InstructionHazardTest, StaticRdna4SecondCarryChainNeedsVaVcc) {
+  using namespace waitcheck_helpers;
+  for (bool guard : {false, true}) {
+    auto code = rocjitsu::test::rdna4_carry_chain(guard);
+    code.push_back(0xbfb00000);
+    WaitcheckKernelInfo kernel;
+    kernel.wavefront_size = 32;
+    kernel.code_size = code.size() * sizeof(uint32_t);
+    auto result = analyze_waitcnts_for_kernel(TestCodeObject(code), IsaFamily::Rdna4, kernel);
+    ASSERT_TRUE(result.supported && result.complete) << result.analysis_error;
+    ASSERT_EQ(result.diagnostics.size(), unsigned(!guard));
+    if (!guard) {
+      EXPECT_EQ(result.diagnostics[0].reg.cls, RegClass::VCC);
+      EXPECT_EQ(result.diagnostics[0].producer_section_offset, 20u);
+      EXPECT_EQ(result.diagnostics[0].section_offset, 28u);
+    }
+  }
+}
+
+TEST(InstructionHazardTest, StaticRdna4CompatibilityDrainAndBranch) {
+  using namespace waitcheck_helpers;
+  rocjitsu::test::check_rdna4_scalar_examples([](auto code, bool missing) {
+    SCOPED_TRACE(testing::PrintToString(code));
+    code.push_back(0xbfb00000);
+    WaitcheckKernelInfo kernel;
+    kernel.wavefront_size = 32;
+    kernel.code_size = code.size() * sizeof(uint32_t);
+    auto result = analyze_waitcnts_for_kernel(TestCodeObject(code), IsaFamily::Rdna4, kernel);
+    ASSERT_TRUE(result.supported && result.complete) << result.analysis_error;
+    EXPECT_EQ(result.diagnostics_observed, unsigned(missing)) << diagnostic_summary(result);
+  });
+}
+
+TEST(InstructionHazardTest, VaVdstParityAccountsForCoexecutionOutsideExpertMode) {
+  using namespace waitcheck_helpers;
+  for (bool overwrite : {false, true}) {
+    for (unsigned gap : {0u, 1u, 2u}) {
+      std::vector<uint32_t> text{0x7e026700, 0xbf880f9f}; // sqrt v1, v0 then VA_VDST(0)
+      if (gap)
+        text.push_back(gap == 1 ? 0xbe820087 : 0x7e000000); // scalar move or V_NOP
+      text.push_back(overwrite ? 0x7e000287 : 0x06060501);
+      text.push_back(0xbfb00000);
+      WaitcheckOptions options;
+      options.check_counter_parity = true;
+      options.concrete_gpu_target = ROCJITSU_CODE_TARGET_GFX1250;
+      WaitcheckKernelInfo kernel;
+      kernel.wavefront_size = 32;
+      kernel.code_size = text.size() * sizeof(uint32_t);
+      auto result =
+          analyze_waitcnts_for_kernel(TestCodeObject(text), IsaFamily::Cdna5, kernel, options);
+      ASSERT_TRUE(result.supported && result.complete) << result.analysis_error;
+      EXPECT_EQ(result.diagnostics_observed, 0u);
+      EXPECT_EQ(result.counter_parity_exact, unsigned(gap != 2));
+      EXPECT_EQ(result.counter_unmodeled_wait_observed, unsigned(gap == 2));
+    }
+  }
+}
+
+TEST(InstructionHazardTest, VaVdstParityExcludesSuppressedConsumers) {
+  using namespace waitcheck_helpers;
+  for (const bool active : {false, true}) {
+    const std::vector<uint32_t> text{0x7e026700,
+                                     0xbe942006,
+                                     0xbf880f9f, // sqrt, mask EXEC, VA_VDST(0)
+                                     active ? 0xbfa50001u
+                                            : 0xbfa60001u, // EXECZ or EXECNZ skips the add
+                                     0x06060501,
+                                     0xbfb00000};
+    WaitcheckOptions options;
+    options.check_counter_parity = true;
+    options.concrete_gpu_target = ROCJITSU_CODE_TARGET_GFX1250;
+    WaitcheckKernelInfo kernel;
+    kernel.wavefront_size = 32;
+    kernel.code_size = text.size() * sizeof(uint32_t);
+    auto result =
+        analyze_waitcnts_for_kernel(TestCodeObject(text), IsaFamily::Cdna5, kernel, options);
+    ASSERT_TRUE(result.supported && result.complete) << result.analysis_error;
+    EXPECT_EQ(result.diagnostics_observed, 0u);
+    EXPECT_EQ(result.counter_parity_exact, unsigned(active));
+    EXPECT_EQ(result.counter_unmodeled_wait_observed, unsigned(!active));
+  }
+}

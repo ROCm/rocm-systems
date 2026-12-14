@@ -24,6 +24,7 @@ class Instruction;
 class Operand;
 namespace amdgpu {
 class Wavefront;
+class ComputeUnitCore;
 enum class WaitCounterType : uint8_t;
 struct RegisterModifiers;
 
@@ -162,10 +163,10 @@ public:
     VmemWriteback writeback;
     bool native_vmem = false;
   };
-  explicit MemoryWaitScoreboard(MemoryWaitShadow &shadow, const Wavefront *wave = nullptr)
-      : pending_(shadow), wave_(wave) {
-    last_order_.fill(kUnordered);
-  }
+  explicit MemoryWaitScoreboard(MemoryWaitShadow &shadow, const Wavefront *wave = nullptr);
+  ~MemoryWaitScoreboard();
+  /// Check an issued instruction before its architectural register effects.
+  void check_issue(const Instruction &inst, Wavefront &wf, ComputeUnitCore &cu);
   class Event {
   public:
     uint64_t sequence;
@@ -315,6 +316,10 @@ private:
   static constexpr size_t kRegisters = MemoryWaitShadow::kRegisters;
   static size_t index(RegisterRef reg) { return MemoryWaitShadow::index(reg); }
 
+  struct InstructionState;
+  std::unique_ptr<InstructionState> instruction_state_;
+  template <typename Visitor>
+  void visit_registers(const Instruction &inst, Wavefront &wf, bool all, Visitor &&access);
   [[gnu::cold]] RJ_NOINLINE void check_instruction_pending(const Instruction &inst, Wavefront &wf);
   void check_memory_result(const Instruction &inst, Wavefront &wf, uint64_t vector_lanes,
                            const RegisterModifiers &modifiers);

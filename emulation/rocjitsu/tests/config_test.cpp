@@ -3952,6 +3952,7 @@ TEST(ConfigLoaderTest, WaitCheckingOverridesEveryCuAndGpu) {
         EXPECT_EQ(config.memory_wait_diagnostics, mode && *mode != WaitChecking::Off
                                                       ? MemoryWaitDiagnostics::Warn
                                                       : MemoryWaitDiagnostics::Off);
+        EXPECT_EQ(config.instruction_hazard_diagnostics, mode == WaitChecking::All);
         EXPECT_EQ(config.xcnt_diagnostics, !mode || *mode == WaitChecking::All
                                                ? MemoryWaitDiagnostics::Warn
                                                : MemoryWaitDiagnostics::Off);
@@ -3976,7 +3977,8 @@ TEST(ConfigLoaderTest, RejectsInvalidWaitChecking) {
 }
 
 TEST(ConfigLoaderTest, WaitCheckingStillRejectsInvalidPerCuSettings) {
-  for (const char *key : {"memory_wait_diagnostics", "xcnt_diagnostics"}) {
+  for (const char *key :
+       {"memory_wait_diagnostics", "xcnt_diagnostics", "instruction_hazard_diagnostics"}) {
     for (const char *mode : {"on", "off", "all"}) {
       SCOPED_TRACE(key);
       SCOPED_TRACE(mode);
@@ -6662,6 +6664,7 @@ TEST(CheckpointTest, RoundTripsWaitCheckingModes) {
           EXPECT_EQ(cu->config().memory_wait_diagnostics, mode == config::WaitChecking::Off
                                                               ? MemoryWaitDiagnostics::Off
                                                               : MemoryWaitDiagnostics::Warn);
+          EXPECT_EQ(cu->config().instruction_hazard_diagnostics, mode == config::WaitChecking::All);
           EXPECT_EQ(cu->config().xcnt_diagnostics, mode == config::WaitChecking::All
                                                        ? MemoryWaitDiagnostics::Warn
                                                        : MemoryWaitDiagnostics::Off);

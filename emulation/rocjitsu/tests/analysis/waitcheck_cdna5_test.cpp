@@ -3429,12 +3429,12 @@ TEST(WaitcheckTest, Gfx1250PartialTransDestinationNeedsFourValusOrVaVdstZero) {
       {{trans, zero, other, opposite}, false, 1},
       {{trans, other, other, other, opposite}, true},
       {{trans, other, other, other, other, opposite}, false},
-      {{trans, 0x7e08a985, 0x7e08a985, opposite}, true},        // Two intervening TRANS.
-      {{trans, 0x7f063905}, false},                             // Same half.
-      {{trans, 0x7e060305}, false},                             // Full dword.
-      {{trans, 0x7e143983}, false},                             // Read the result.
-      {{0x7e065504, opposite}, false},                          // Full-width TRANS.
-      {{0x7f06f304, opposite}, true},                           // v_rcp_bf16 v3.h, v4.l
+      {{trans, 0x7e08a985, 0x7e08a985, opposite}, true}, // Two intervening TRANS.
+      {{trans, 0x7f063905}, false},                      // Same half.
+      {{trans, 0x7e060305}, false},                      // Full dword.
+      {{trans, other, 0x7e143983}, false}, // Read after covering the co-execution slot.
+      {{0x7e065504, opposite}, false},     // Full-width TRANS.
+      {{0x7f06f304, opposite}, true},      // v_rcp_bf16 v3.h, v4.l
       {{0xd5d40803, 0x02010104, 0xd59c4003, 0x02010105}, true}, // e64 low then high.
       {{0xd5d40803, 0x02010104, opposite}, false},
       {{trans, 0xbf800000, 0xbfa00001, zero, opposite}, true}, // Branch skips wait.

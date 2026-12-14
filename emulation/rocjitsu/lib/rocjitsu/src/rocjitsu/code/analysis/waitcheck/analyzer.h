@@ -404,12 +404,6 @@ private:
   }
 
   static void clear_expert_wait_state(PendingState &state);
-  static void clear_all_sgpr_hazards(SgprHazardState &state);
-  [[nodiscard]] static DelayAluEffect decode_delay_alu_effect(uint32_t instid);
-  static void append_delay_alu(PendingState &state, uint32_t countdown, DelayAluEffect effect);
-  static void apply_s_delay_alu(PendingState &state, const Instruction &inst);
-  static void apply_due_delay_alu(PendingState &state);
-  static void advance_delay_alu(PendingState &state);
   [[nodiscard]] static bool is_vm_vsrc_zero_wait(const Instruction &inst);
   [[nodiscard]] static std::optional<int64_t> first_operand_value(const Instruction &inst);
   [[nodiscard]] static bool is_xcnt_drain(const Instruction &inst,
@@ -491,28 +485,6 @@ private:
                              const ScalarOffsetValues &m0 = {}, const GprIndexState &index = {},
                              bool guaranteed_vmem_sources = false) const;
   static void clear_matching_barrier_scc_write(PendingState &state, const Instruction &inst);
-  [[nodiscard]] static bool is_nonflat_vmem_op(std::string_view mnemonic) {
-    return mnemonic.starts_with("global_") || mnemonic.starts_with("buffer_") ||
-           mnemonic.starts_with("tbuffer_") || mnemonic.starts_with("image_");
-  }
-
-  static void apply_sgpr_hazard_memory_cull(SgprHazardState &state, const Instruction &inst);
-  [[nodiscard]] static bool apply_sgpr_hazard_ds_nop_cull(SgprHazardState &state,
-                                                          std::string_view mnemonic);
-  [[nodiscard]] static bool is_scalar_alu(const Instruction &inst);
-  static bool has_implicit_registers(const Instruction &inst);
-  [[nodiscard]] static bool instruction_has_register_operand(const Instruction &inst);
-  [[nodiscard]] static bool is_sgpr_hazard_control_transfer(const Instruction &inst) {
-    constexpr uint64_t kControlTransferFlags = INDIRECT_CALL | INDIRECT_BRANCH;
-    return (inst.flags() & kControlTransferFlags) != 0;
-  }
-
-  [[nodiscard]] static bool instruction_waits_for_valu_sgpr_writes(const Instruction &inst);
-  [[nodiscard]] static bool is_vector_alu(const Instruction &inst) {
-    const auto mnemonic = inst.mnemonic();
-    return mnemonic.starts_with("v_") && !inst.is_memory_op();
-  }
-
   [[nodiscard]] static bool is_trans_valu(const Instruction &inst);
   [[nodiscard]] static bool is_short_cdna5_trans_event(const PendingEvent &event,
                                                        rocjitsu::IsaFamily arch);
@@ -528,7 +500,7 @@ private:
   [[nodiscard]] bool is_lds_transfer_consumer(const PendingEvent &event,
                                               const Instruction &inst) const;
   [[nodiscard]] static bool is_memory_ordering_consumer(std::string_view mnemonic);
-  [[nodiscard]] static bool is_va_vdst_expiring_instruction(const Instruction &inst);
+
   [[nodiscard]] static bool is_program_end(std::string_view mnemonic) {
     return mnemonic == "s_endpgm" || mnemonic == "s_endpgm_saved";
   }
@@ -571,7 +543,6 @@ private:
                                     const InstDefUse &du,
                                     std::span<const ClassifiedEvent> current_events,
                                     rocjitsu::IsaFamily arch);
-  [[nodiscard]] static std::string reg_name(RegisterRef ref);
   static bool has_guarded_matrix_input(const Instruction &inst, rocjitsu::IsaFamily arch);
   std::optional<bool> guarded_load_witness(const PendingEvent &event, const Instruction &inst,
                                            uint64_t offset, rocjitsu::IsaFamily arch,
@@ -604,6 +575,13 @@ private:
   trans_result_requirement(const PendingState &state, const Instruction &consumer,
                            const InstDefUse &du, rocjitsu::IsaFamily arch, uint64_t section_offset,
                            uint64_t file_offset, const PendingWaitGroup *omitted = nullptr);
+  std::optional<SpacingViolation>
+  advance_spacing(const PendingState &state, SpacingWindows &windows, const Instruction &inst,
+                  const InstDefUse &du, IsaFamily arch, uint64_t section_offset,
+                  const std::string *section_name, uint64_t file_offset) const;
+  std::optional<CounterParityRequirement>
+  spacing_requirement(const PendingState &state, const Instruction &inst, const InstDefUse &du,
+                      IsaFamily arch, uint64_t section_offset, uint64_t file_offset) const;
   static bool export_issues_without_active_lanes(const Instruction &inst);
   void advance_trans_result_hazards(PendingState &state, const Instruction &inst,
                                     const InstDefUse &du, rocjitsu::IsaFamily arch) const;
@@ -679,7 +657,7 @@ private:
                               bool branch_condition_true);
   [[nodiscard]] static std::string constraints_key(const ScalarConstraints &constraints,
                                                    const std::optional<SccPredicate> &predicate);
-  [[nodiscard]] static std::optional<RegClass> mask_branch_class(std::string_view mnemonic);
+
   struct Wave32Lanes {
     // Any participating lane must be in this set. An unknown literal mask
     // therefore starts with all lanes possible.
@@ -901,7 +879,8 @@ private:
                            std::optional<LanePosition> capture, unsigned saved,
                            const std::set<size_t> &reachable, rocjitsu::IsaFamily arch,
                            unsigned &budget);
-  static std::optional<bool> exec_branch_nonzero(const BasicBlock &pred, uint64_t dest);
+  static std::optional<bool> exec_branch_nonzero(const BasicBlock &pred, uint64_t dest,
+                                                 bool rdna4_wave32 = false);
   bool gfx11_flat_credit(const Instruction &inst) const;
 
   // Starting from issue lets all consumers reuse one bounded walk.
@@ -1129,38 +1108,11 @@ private:
                                                         const VgprMsbState &state,
                                                         rocjitsu::IsaFamily arch);
   [[nodiscard]] static bool writes_exec_mask(const Instruction &inst);
-  [[nodiscard]] static uint16_t sgpr_pair(RegisterRef ref) {
-    return static_cast<uint16_t>((ref.index >> 1u) & 0x3fu);
-  }
-
-  static void track_sgpr_uses(SgprHazardState &state, const RegisterSet &uses);
-  [[nodiscard]] static bool operand_is_vcc(const Operand *op);
-  [[nodiscard]] static bool instruction_uses_vcc_explicit(const Instruction &inst);
-  [[nodiscard]] static bool instruction_defines_vcc_explicit(const Instruction &inst);
-  [[nodiscard]] static bool has_sgpr_def(const RegisterSet &defs);
-  [[nodiscard]] static bool instruction_uses_vcc_implicit(const Instruction &inst);
-  [[nodiscard]] static bool instruction_defines_vcc_implicit(const Instruction &inst,
-                                                             const InstDefUse &du);
-  [[nodiscard]] static bool instruction_uses_vcc(const Instruction &inst);
-  [[nodiscard]] static bool instruction_defines_vcc(const Instruction &inst, const InstDefUse &du) {
-    return du.defs.contains({RegClass::VCC, 0, 1}) || instruction_defines_vcc_explicit(inst) ||
-           instruction_defines_vcc_implicit(inst, du);
-  }
-
-  static void set_sgpr_hazard(SgprHazardState &state, RegisterRef ref, bool is_valu,
-                              const SgprHazardProducer &producer);
-  static void set_vcc_hazard(SgprHazardState &state, bool is_valu,
-                             const SgprHazardProducer &producer);
   [[nodiscard]] static std::optional<uint16_t>
   first_sgpr_hazard_lane(const std::bitset<128> &hazards);
   static bool branches_directly_to_program_end(const Instruction &inst);
   void check_sgpr_control_transfer_hazards(const SgprHazardState &state, const Instruction &inst,
                                            uint64_t section_offset, uint64_t file_offset);
-  void check_sgpr_hazard_uses(const SgprHazardState &state, const Instruction &inst,
-                              const RegisterSet &uses, bool is_valu, uint64_t section_offset,
-                              uint64_t file_offset);
-  void check_vcc_hazard_use(const SgprHazardState &state, const Instruction &inst, bool is_valu,
-                            uint64_t section_offset, uint64_t file_offset);
   void update_sgpr_hazards(SgprHazardState &state, const Instruction &inst, const InstDefUse &du,
                            const std::string &section_name, uint64_t section_offset,
                            uint64_t file_offset, bool emit_diagnostics);

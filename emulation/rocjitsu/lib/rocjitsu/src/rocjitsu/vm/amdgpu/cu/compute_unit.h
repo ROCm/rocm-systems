@@ -172,6 +172,8 @@ public:
     MemoryWaitDiagnostics memory_wait_diagnostics = MemoryWaitDiagnostics::Warn;
     /// Opt in to gfx1250 replay-source overwrite diagnostics independently.
     MemoryWaitDiagnostics xcnt_diagnostics = MemoryWaitDiagnostics::Off;
+    /// Check software-managed instruction dependencies at wave issue.
+    bool instruction_hazard_diagnostics = false;
 
     ArithmeticPolicy arithmetic{};
     std::optional<uint64_t> host_cpu_flags = std::nullopt; ///< Absent for standalone construction.
@@ -189,6 +191,8 @@ public:
   ~ComputeUnitCore() override;
   /// @brief Number of memory-wait hazards observed, including suppressed reports.
   uint64_t memory_wait_diagnostic_count() const { return memory_wait_diagnostic_count_; }
+  uint64_t instruction_hazard_count() const { return instruction_hazard_count_; }
+  void report_instruction_hazard(const Wavefront &wf, uint64_t producer, std::string_view message);
   /// @brief Number of replay-source hazards, including suppressed reports.
   uint64_t xcnt_diagnostic_count() const { return xcnt_diagnostic_count_; }
   /// @brief Number of ISA diagnostics, including suppressed reports.
@@ -525,10 +529,12 @@ public:
   void set_gws_wait_limit(uint32_t limit) { config_.gws_wait_limit = limit; }
 
   /// @brief Restore wait policies before populating checkpoint wavefront slots.
-  void restore_wait_diagnostics(MemoryWaitDiagnostics memory, MemoryWaitDiagnostics xcnt) {
+  void restore_wait_diagnostics(MemoryWaitDiagnostics memory, MemoryWaitDiagnostics xcnt,
+                                bool instruction_hazards = false) {
     assert(!has_active_wfs());
     config_.memory_wait_diagnostics = memory;
     config_.xcnt_diagnostics = xcnt;
+    config_.instruction_hazard_diagnostics = instruction_hazards;
   }
 
   /// @brief Restore arithmetic configuration before resuming checkpoint execution.
@@ -2638,6 +2644,13 @@ protected:
   bool observes_register_access_ = false;
   RoutedMemoryListener *routed_memory_listener_ = nullptr;
   uint64_t memory_wait_diagnostic_count_ = 0;
+  uint64_t instruction_hazard_count_ = 0;
+  struct ReportedInstructionHazard {
+    uint64_t producer;
+    uint64_t consumer;
+    std::string message;
+  };
+  std::vector<ReportedInstructionHazard> reported_instruction_hazards_;
   // Written only when decoding or executing fails and cleared once reported,
   // so the issue loop does not construct and destroy them per instruction.
   util::StringDiagnostic decode_error_;

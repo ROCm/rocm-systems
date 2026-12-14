@@ -149,7 +149,7 @@ When `--summary-only` is used, only final batch totals are printed. For `--exhau
 
 -   waitcheck validates final encoded programs. It does not rewrite code.
 -   The analyzer is only as complete as the ISA metadata available to rocjitsu. Missing implicit operands, instruction-class flags, wait-counter effects, or target predicates can cause false negatives or false positives.
--   Hazards whose architectural fix is instruction spacing, `s_nop`, or `s_delay_alu` are separate from wait-counter validation unless they also expose a wait-like dependency.
+-   The checker covers selected software spacing rules on gfx942, gfx950 and gfx1250/1251. Optional scheduling hints do not substitute for a mandatory dependency wait.
 -   AMDGPU relocatable device ELF objects (`ET_REL`) are rejected because they are not final loadable code objects. Host `.o` files containing final HIP code objects in `.hip_fatbin` are accepted.
 -   Host ELF discovery requires the `.hip_fatbin` section header. After `llvm-objcopy --strip-sections`, the host can still contain device code but count as `ignored` in a sweep. Check the original host ELF or the device code object.
 -   Software trap ID 2 can have a fallthrough path. When `--assume-trap-two-aborts` is enabled, summaries and JSONL replay commands record the assumption. Independent entry points and other trap IDs keep their usual analysis.

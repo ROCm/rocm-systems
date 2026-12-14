@@ -480,16 +480,6 @@ std::string Analyzer::constraints_key(const ScalarConstraints &constraints,
   return os.str();
 }
 
-std::optional<RegClass> Analyzer::mask_branch_class(std::string_view mnemonic) {
-  if (mnemonic == "s_cbranch_execz" || mnemonic == "s_cbranch_execnz") {
-    return RegClass::EXEC;
-  }
-  if (mnemonic == "s_cbranch_vccz" || mnemonic == "s_cbranch_vccnz") {
-    return RegClass::VCC;
-  }
-  return std::nullopt;
-}
-
 bool Analyzer::path_operand_has_pending_scalar_result(const Operand *op, const PathMasks &masks) {
   if (masks.scalar_pending_unknown) {
     return true;

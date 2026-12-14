@@ -727,23 +727,6 @@ TEST(WaitcheckState, DirectJoinIncludesModesAndSgprProgress) {
   EXPECT_EQ(Ops::merge_predecessors(predecessors, outputs, first_only).value(), outputs[0]);
 }
 
-TEST(WaitcheckState, DelayedWaitMustBeGuaranteedOnEveryIncomingPath) {
-  PendingState left, right;
-  left.sgpr_hazards.salu_hazards.set(0);
-  right.sgpr_hazards.salu_hazards.set(0);
-  left.delay_alu.push_back({1, DelayAluEffect::Salu});
-  Ops::merge_into(left, right);
-  EXPECT_TRUE(left.delay_alu.empty());
-  EXPECT_TRUE(left.sgpr_hazards.salu_hazards.test(0));
-  left.delay_alu = {
-      {1, DelayAluEffect::Salu}, {3, DelayAluEffect::Salu}, {1, DelayAluEffect::Valu}};
-  right.delay_alu = {{2, DelayAluEffect::Salu}, {3, DelayAluEffect::Salu}};
-  Ops::merge_into(left, right);
-  ASSERT_EQ(left.delay_alu.size(), 1u);
-  EXPECT_EQ(left.delay_alu[0].effect, DelayAluEffect::Salu);
-  EXPECT_EQ(left.delay_alu[0].countdown, 3u);
-}
-
 TEST(WaitcheckState, CrossedIssueOrderRetainsEveryPossiblyPendingEvent) {
   PendingState left, right;
   left.pending[kLoad] = {load(0, 1, 0), load(1, 0, 4)};
