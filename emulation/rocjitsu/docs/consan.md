@@ -626,11 +626,13 @@ to reject outcomes with other active lanes.
 
 Each wave has one outcome slot independent of LDS sampling. Replay reports
 the lane-zero address and old value copied by the probe, the wave-local
-sequence, and possible global store sites. If an earlier memory result can
-write either address word or the return VGPR after the atomic issues, the
-report marks the saved values unusable for ordering. Only original waits
-before issue can establish readiness. Replay reports `new: null` when the
-saved values are unusable or the addend is unproven. It also checks that
+sequence, and possible global store sites. Preparation rejects a gfx1201
+entry if an earlier memory result can still write either address word or the
+return VGPR when the atomic issues. An original wait before issue can
+establish readiness, including a wait after the addend move. On gfx1250,
+the report marks the saved values unusable for ordering when that check
+fails. Replay reports `new: null` when the saved values are unusable or the
+addend is unproven. It also checks that
 retained pre-atomic accesses have sequence numbers at or below the saved
 boundary and that post-atomic accesses have higher sequence numbers. A
 contradiction invalidates that wave's outcome. Use `--sampling-preset=max`

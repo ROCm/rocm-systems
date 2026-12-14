@@ -721,23 +721,29 @@ Result qualify_publication(const BasicBlock &block, InputProgram &program, Input
     if (gfx1201 && !addend_proven)
       return reject(error, InputErrorCode::UnsupportedSynchronization,
                     "cannot prove publication addend is one before the atomic", inst.src_loc());
-    program.publication.emplace().atomic_offset = inst.src_loc();
-    program.publication->version = kPublicationOutcomeProofVersion;
-    program.publication->addend_proven = addend_proven;
     // The probe can itself drain DS before copying the address and return.
     // Establish that earlier writers have completed by the original RMW.
+    const std::span<const Instruction *const> atomic_prefix = std::span(sequence).first(index);
     RegisterSet outcome_registers;
     outcome_registers.expand({RegClass::VGPR, address, 2});
     outcome_registers.expand({RegClass::VGPR, result, 1});
-    program.publication->outcomes_usable = prove_publication_registers_ready(
-        std::span(sequence).first(index), outcome_registers, arch, program.wave_size);
+    const bool outcomes_usable = prove_publication_registers_ready(atomic_prefix, outcome_registers,
+                                                                   arch, program.wave_size);
+    if (gfx1201 && !outcomes_usable)
+      return reject(
+          error, InputErrorCode::UnsupportedSynchronization,
+          "cannot prove publication address and return registers are ready before the atomic",
+          inst.src_loc());
+    program.publication.emplace().atomic_offset = inst.src_loc();
+    program.publication->version = kPublicationOutcomeProofVersion;
+    program.publication->addend_proven = addend_proven;
+    program.publication->outcomes_usable = outcomes_usable;
     if (!release) {
       // A workgroup release can drain LDS earlier in the entry block and use
       // the retained load/store waits before the device-scope atomic.
-      program.publication->release =
-          may_have_drained_lds_writes(std::span(sequence).first(index), arch)
-              ? PublicationRelease::Unknown
-              : PublicationRelease::Absent;
+      program.publication->release = may_have_drained_lds_writes(atomic_prefix, arch)
+                                         ? PublicationRelease::Unknown
+                                         : PublicationRelease::Absent;
     }
     program.publication_ready_offset = sequence[index + 1]->src_loc();
     program.publication_global_offsets.push_back(inst.src_loc());
