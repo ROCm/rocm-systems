@@ -1036,7 +1036,33 @@ foreach(
             5
             6
         )
+        foreach(_version IN ITEMS 4 5 6)
+            list(
+                APPEND _group_cases
+                wg-xyz-v${_version}
+                packed-xyz-v${_version}
+            )
+        endforeach()
         foreach(_case IN LISTS _group_cases)
+            if(_case MATCHES "^(wg|packed)-xyz-v([456])$")
+                set(_version ${CMAKE_MATCH_2})
+                if(CMAKE_MATCH_1 STREQUAL "packed")
+                    set(_workitem_mode 2)
+                else()
+                    set(_workitem_mode 0)
+                endif()
+                set(_group_options
+                    -mcode-object-version=${_version}
+                    -DCONSAN_CODE_OBJECT_VERSION=${_version}
+                    -DCONSAN_GROUP_CASE=1
+                    -DCONSAN_XYZ_WORKITEM_MODE=${_workitem_mode}
+                )
+            else()
+                set(_group_options
+                    -mcode-object-version=5
+                    -DCONSAN_GROUP_CASE=${_case}
+                )
+            endif()
             set(_object ${_directory}/group-${_case}.o)
             set(_image ${_directory}/group-${_case}.hsaco)
             add_custom_command(
@@ -1044,10 +1070,10 @@ foreach(
                 COMMAND
                     ${CMAKE_CXX_COMPILER_LAUNCHER} ${AMDCXX} -x
                     assembler-with-cpp -P -target amdgcn-amd-amdhsa
-                    -mcpu=${_gpu} -mcode-object-version=5 ${_wave_size_options}
+                    -mcpu=${_gpu} ${_group_options} ${_wave_size_options}
                     -DCONSAN_TARGET="amdgcn-amd-amdhsa--${_gpu}"
                     -DCONSAN_WAVE_SIZE=${_wave_size} -DCONSAN_LEGACY=${_legacy}
-                    -DCONSAN_GFX12=${_gfx12} -DCONSAN_GROUP_CASE=${_case} -c
+                    -DCONSAN_GFX12=${_gfx12} -c
                     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/workgroup_lds.s -o
                     ${_object}
                 DEPENDS fixtures/workgroup_lds.s ${AMDCXX}
