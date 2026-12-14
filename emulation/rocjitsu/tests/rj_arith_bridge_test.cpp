@@ -18865,8 +18865,10 @@ TEST(ArithBridgeTest, Cdna4LiteralTernaryFrexp64AndMinmax3Omod) {
       const uint32_t op0 =
           cdna4::build_vop2(multiply_literal ? cdna4::kVMadmkF16Vop2 : cdna4::kVMadakF16Vop2,
                             {.src0 = 256, .vsrc1 = 1, .vdst = 2})[0];
-      auto run_mad = [&](uint32_t mode_raw, uint16_t a, uint16_t b, uint16_t c) {
+      auto run_mad = [&](uint32_t mode_raw, uint16_t a, uint16_t b, uint16_t c,
+                         uint32_t init_trapsts = 0x40U) {
         f.wave->set_mode_raw(mode_raw);
+        f.wave->set_trapsts(init_trapsts);
         f.cu->write_vgpr(f.base(), 0, 0xcafe0000U | a);
         f.cu->write_vgpr(f.base() + 1, 0, multiply_literal ? c : b);
         f.cu->write_vgpr(f.base() + 2, 0, 0xdeadbeefU);
@@ -18876,32 +18878,34 @@ TEST(ArithBridgeTest, Cdna4LiteralTernaryFrexp64AndMinmax3Omod) {
         return f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded();
       };
       // Two-step rounding (0x3be0 * 0x3be0 -> 0x3bc0, - 0.5 -> 0x3780) + [31:16] zero-extended.
-      EXPECT_EQ(run_mad(0x2f0U, 0x3be0U, 0x3be0U, 0xb800U), !mode3);
-      if (!mode3 && semantics != ArithmeticSemantics::Loose) {
+      EXPECT_TRUE(run_mad(0x2f0U, 0x3be0U, 0x3be0U, 0xb800U));
+      if (semantics != ArithmeticSemantics::Loose) {
         EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x00003780U);
       }
       // Mandatory subnormal flush even when FP_DENORM_16_64 allows subnormals.
-      EXPECT_EQ(run_mad(0x2f0U, 0x0001U, 0x3c00U, 0x0000U), !mode3);
-      if (!mode3 && semantics != ArithmeticSemantics::Loose) {
+      EXPECT_TRUE(run_mad(0x2f0U, 0x0001U, 0x3c00U, 0x0000U, 0U));
+      EXPECT_EQ(f.wave->trapsts(), 0U);
+      if (semantics != ArithmeticSemantics::Loose) {
         EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x00000000U);
       }
       // Guest RTP rounding (1U << 2) and FP16_OVFL saturation.
-      EXPECT_EQ(run_mad(0x2f4U, 0x3c00U, 0x3c00U, 0x1000U), !mode3);
-      if (!mode3) {
-        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x00003c01U);
-      }
-      EXPECT_EQ(run_mad(0x2f0U | Wavefront::FP16_OVFL_BIT, 0x7bffU, 0x4000U, 0x0000U), !mode3);
-      if (!mode3) {
-        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x00007bffU);
-      }
-      // IEEE=0 preserves sNaN, and fresh 0 * Inf invalid yields -qNaN (0xfe00).
-      EXPECT_EQ(run_mad(0x0f0U, 0x7c01U, 0x3c00U, 0x0000U), !mode3);
-      if (!mode3 && semantics != ArithmeticSemantics::Loose) {
-        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x00007c01U);
-      }
-      EXPECT_EQ(run_mad(0x2f0U, 0x0000U, 0x7c00U, 0x0000U), !mode3);
-      if (!mode3 && semantics != ArithmeticSemantics::Loose) {
-        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x0000fe00U);
+      EXPECT_TRUE(run_mad(0x2f4U, 0x3c00U, 0x3c00U, 0x1000U));
+      EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x00003c01U);
+      EXPECT_TRUE(run_mad(0x2f0U | Wavefront::FP16_OVFL_BIT, 0x7bffU, 0x4000U, 0x0000U));
+      EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x00007bffU);
+      // IEEE=0 preserves sNaN, fresh 0 * Inf invalid yields -qNaN (0xfe00), and TRAPSTS stays
+      // unchanged on MI350X even when INVALID is initially clear.
+      for (uint32_t init_ts : {0U, 0x40U}) {
+        EXPECT_TRUE(run_mad(0x0f0U, 0x7c01U, 0x3c00U, 0x0000U, init_ts));
+        EXPECT_EQ(f.wave->trapsts(), init_ts);
+        if (semantics != ArithmeticSemantics::Loose) {
+          EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x00007c01U);
+        }
+        EXPECT_TRUE(run_mad(0x2f0U, 0x0000U, 0x7c00U, 0x3c00U, init_ts));
+        EXPECT_EQ(f.wave->trapsts(), init_ts);
+        if (semantics != ArithmeticSemantics::Loose) {
+          EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x0000fe00U);
+        }
       }
     }
 
@@ -25828,13 +25832,14 @@ TEST(ArithBridgeTest, Gfx950ValuFpCalibrationAndQualification) {
                                            {.vdst = 3, .src0 = 256, .src1 = 257, .src2 = 258});
       auto inst = f.decoder->decode_window(words);
       ASSERT_TRUE(inst.succeeded());
-      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !mode3);
-      if (!mode3) {
+      const bool two_step = variant >= 2;
+      const bool expect_ok = two_step || !mode3;
+      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), expect_ok);
+      if (expect_ok) {
         const uint32_t out = f.cu->read_vgpr(f.base() + 3, 0);
         const bool preserve_hi = variant == 0 || variant == 2;
         EXPECT_EQ(out >> 16, preserve_hi ? 0xdeadU : 0x0000U) << "variant=" << variant;
         // Two-step MAD/MAC (0x3be0 * 0x3be0 -> 0x3bc0, - 0.5 -> 0x3780) vs fused FMA (0x3781).
-        const bool two_step = variant >= 2;
         EXPECT_EQ(out & 0xffffU, two_step ? 0x3780U : 0x3781U) << "variant=" << variant;
       }
     }

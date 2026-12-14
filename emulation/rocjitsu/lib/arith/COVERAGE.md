@@ -204,9 +204,9 @@ half MAD/MAC, `[31:16]` preservation on `V_FMA_F16`/`V_MAD_F16` vs zero-extensio
 on `V_FMA_LEGACY_F16`/`V_MAD_LEGACY_F16`/`V_MAC_F16`/`V_MADMK_F16`/`V_MADAK_F16`,
 and the 1184-bit `TRIG_PREOP`
 table; `v_trig_preop_f64_gfx950` accepts `bit_exact_strict_with_fp_status` in both the C API and decoded VM
-leaving `TRAPSTS` unchanged, and `v_mad{,_legacy}_f16_gfx950` accept `bit_exact_strict_with_fp_status` in the
-direct C API while decoded `V_MAD_F16`/`V_MAD_LEGACY_F16`/`V_MAC_F16`/`V_MADMK_F16`/
-`V_MADAK_F16` still report `UnsupportedOperandValue`, with the remaining VALU FP
+leaving `TRAPSTS` unchanged, and `v_mad{,_legacy}_f16_gfx950` accept `bit_exact_strict_with_fp_status` in
+both the direct C API and decoded non-DPP `V_MAD_F16`/`V_MAD_LEGACY_F16`/`V_MAC_F16`/`V_MADMK_F16`/
+`V_MADAK_F16` VM execution leaving `TRAPSTS` unchanged, with the remaining VALU FP
 operations and uncaptured DPP/SDWA still rejected in `bit_exact_strict_with_fp_status` / strict modes); gfx950 signed-byte dense MFMA and
 sparse SMFMAC entry points saturate signed accumulation per hardware pass under
 `RJ_ARITH_FP16_OVFL` (as the unsuffixed gfx942 forms do: 16 dense or 16 stored sparse

@@ -4147,9 +4147,15 @@ def gen_float_fma16(ctx: ExecuteContext) -> str | None:
     older = arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2')
     if arch == 'cdna4':
         lines = (
-            cdna_qualification_guard(arch)
-            if literal_fma
-            else cdna4_qualification_guard(e32_routed=not is_vop3 and not literal_mad)
+            []
+            if legacy_mad
+            else (
+                cdna_qualification_guard(arch)
+                if literal_fma
+                else cdna4_qualification_guard(
+                    e32_routed=not is_vop3 and not literal_mad
+                )
+            )
         )
     else:
         lines = inherited_half_qualification_guard(arch) if not legacy_mad else []
@@ -4202,7 +4208,24 @@ def gen_float_fma16(ctx: ExecuteContext) -> str | None:
         + (', true' if zero_extend_low else '')
         + ');',
     ]
-    return rdna_ordinary_arithmetic_body(ctx, api, lines)
+    result = rdna_ordinary_arithmetic_body(ctx, api, lines)
+    if arch == 'cdna4' and legacy_mad and not is_vop3 and not literal_mad:
+        body = RjArithBody(result)
+        body.dpp_prefix = (
+            '  if (inst_.src0 == amdgpu::SRC_DPP && wf.exec()) {\n'
+            '    const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;\n'
+            '    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||\n'
+            '        (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT &&\n'
+            '         dpp_ctrl_ >= amdgpu::dpp::ROW_SHARE_BASE &&\n'
+            '         dpp_ctrl_ <= amdgpu::dpp::ROW_SHARE_MAX)) {\n'
+            '      wf.report_instruction_execution_error(\n'
+            '          amdgpu::InstructionExecutionError::UnsupportedOperandValue);\n'
+            '      return;\n'
+            '    }\n'
+            '  }\n'
+        )
+        return body
+    return result
 
 
 def gen_float_unary16(ctx: ExecuteContext) -> str | None:
