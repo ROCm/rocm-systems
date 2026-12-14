@@ -248,11 +248,16 @@ FailureOr<InspectedImage> inspect_image(const ImageFacts &facts, std::span<const
         return diagnostic.emit() << "artifact kernarg wrapper overflows";
       }
       kernarg = wrapper->wrapper_size;
+      if (kernel.descriptor.kernarg_size != kernarg) {
+        return diagnostic.emit()
+               << "artifact prepared descriptor does not declare its kernarg wrapper size";
+      }
+    } else if (kernel.descriptor.kernarg_size != 0 && kernel.descriptor.kernarg_size != kernarg) {
+      return diagnostic.emit() << "artifact descriptor differs from its binding facts";
     }
     if (kernel.entry_text_offset != entry_offset || entry_offset > UINT64_MAX - text->sh_addr ||
         ((text->sh_addr + entry_offset) % 256) != 0 ||
         kernel_wavefront_size(target->arch, kernel.descriptor) != facts.wave_size ||
-        (kernel.descriptor.kernarg_size != 0 && kernel.descriptor.kernarg_size != kernarg) ||
         kernel.descriptor.private_segment_fixed_size !=
             (prepared ? entry.prepared_private_bytes : entry.original_private_bytes) ||
         kernel.descriptor.group_segment_fixed_size !=
