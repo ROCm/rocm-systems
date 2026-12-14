@@ -58,8 +58,9 @@ namespace fs = std::filesystem;
 constexpr auto daemon_ready_timeout = std::chrono::seconds{10};
 constexpr auto daemon_stop_timeout  = std::chrono::seconds{10};
 constexpr auto poll_interval        = std::chrono::milliseconds{20};
-// The session and consumer daemons' soft limit of open files (see start_session_daemon).
-constexpr rlim_t max_daemon_open_files = 65536;
+// The session and consumer daemons' soft limit of open files, if the hard limit allows (see
+// start_session_daemon).
+constexpr rlim_t daemon_open_files = 65536;
 
 bool
 is_executable(const fs::path& path)
@@ -224,16 +225,23 @@ start_session_daemon(const lttng_tools& tools,
             {
                 ::prctl(PR_SET_PDEATHSIG, SIGTERM);
                 if(::getppid() != parent) ::_exit(1);
-                // lttng-sessiond and the consumer daemon it starts each close every file
-                // descriptor up to the soft limit when they start a helper: with a
-                // container's limit of about a million, about 0.5 s each. A bounded soft
-                // limit, still far above what they use, removes that.
+                // The daemons' soft limit of open files, within the hard limit. Not too
+                // high: lttng-sessiond and the consumer daemon it starts each close every
+                // descriptor up to it when they start a helper (about 0.5 s each with a
+                // container's limit of about a million). Not too low: the consumer daemon
+                // holds several descriptors per CPU for each traced process, more than a
+                // default of 1,024 on a 256-CPU node, where the trace was then empty.
                 auto files = rlimit{};
-                if(::getrlimit(RLIMIT_NOFILE, &files) == 0 &&
-                   files.rlim_cur > max_daemon_open_files)
+                if(::getrlimit(RLIMIT_NOFILE, &files) == 0)
                 {
-                    files.rlim_cur = max_daemon_open_files;
-                    ::setrlimit(RLIMIT_NOFILE, &files);
+                    auto target = daemon_open_files;
+                    if(files.rlim_max != RLIM_INFINITY && files.rlim_max < target)
+                        target = files.rlim_max;
+                    if(files.rlim_cur != target)
+                    {
+                        files.rlim_cur = target;
+                        ::setrlimit(RLIMIT_NOFILE, &files);
+                    }
                 }
                 auto fd = ::open(log_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
                 if(fd >= 0)
