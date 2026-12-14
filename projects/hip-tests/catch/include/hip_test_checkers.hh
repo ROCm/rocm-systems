@@ -11,6 +11,7 @@
 #include <fstream>
 #include <regex>
 #include <type_traits>
+#include <filesystem>
 #define TOL 0.001
 #define guarantee(cond, str)                                                                       \
   {                                                                                                \
@@ -421,6 +422,31 @@ static bool assemblyFile_Verification(std::string assemfilename, std::string ins
       }
     }
   } else {
+    // TEMPORARY DIAGNOSTIC (ROCm/rocm-systems#16731): show what the lookup sees.
+    try {
+      std::cerr << "ASM_DIAG cwd=" << std::filesystem::current_path().string()
+                << " requested=" << assemfilename << " opened=" << filename << std::endl;
+      std::filesystem::path dir(filePath);
+      std::cerr << "ASM_DIAG dir_exists=" << std::filesystem::is_directory(dir) << std::endl;
+      if (std::filesystem::is_directory(dir)) {
+        for (auto it = std::filesystem::directory_iterator(dir);
+             it != std::filesystem::directory_iterator(); ++it) {
+          std::cerr << "ASM_DIAG entry " << it->path().string() << std::endl;
+        }
+      }
+      int listed = 0;
+      for (auto it = std::filesystem::recursive_directory_iterator(
+               ".", std::filesystem::directory_options::skip_permission_denied);
+           it != std::filesystem::recursive_directory_iterator(); ++it) {
+        if (it->path().extension() == ".s" && listed < 200) {
+          std::cerr << "ASM_DIAG s_file " << it->path().string() << std::endl;
+          listed++;
+        }
+      }
+      std::cerr << "ASM_DIAG s_files_listed=" << listed << std::endl;
+    } catch (const std::exception& ex) {
+      std::cerr << "ASM_DIAG error " << ex.what() << std::endl;
+    }
     result = true;
     HIP_SKIP_TEST("expected assembly file not found.");
   }
