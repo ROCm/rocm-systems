@@ -11,7 +11,7 @@ fieldless operand type maps to a single :class:`FieldlessPolicy` object whose
 columns are
 
   * ``role``    -- coarse semantic category (:class:`FieldlessCategory`),
-  * ``caps``    -- runtime capability for the normal read/write/SIMD accessors
+  * ``caps``    -- runtime capability for the normal read/write/bulk accessors
                    (:class:`FieldlessCaps`),
   * ``display`` -- disassembly display policy (:class:`FieldlessDisplay`),
   * ``effect``  -- architectural-effect metadata (:class:`FieldlessEffect`): the
@@ -113,12 +113,12 @@ class FieldlessCaps:
     """Runtime capability of a fieldless operand for the normal accessors.
 
     These map directly to construction-time capability flags on the C++
-    ``Operand``; the normal read/write/SIMD accessors query the stored flags
+    ``Operand``; the normal read/write/bulk accessors query the stored flags
     instead of re-deriving them from ``fieldless_`` plus operand type.
 
     Attributes:
         reads_value: The operand yields a real value through the normal read /
-            SIMD accessors (``read_scalar``/``read_lane``/``simd_capable``/...).
+            bulk accessors (``read_scalar``/``read_lane``/``supports_bulk_access``/...).
             False means those accessors are inert (benign zero / no-op). Only
             the literal ``OPR_SIMM32`` reads a value today.
         writable: The operand is a valid write target for the normal write
@@ -130,12 +130,12 @@ class FieldlessCaps:
             like a real ``v0``.
 
     Invariant: ``writable`` and ``is_vgpr`` each imply ``reads_value``. In
-    ``isa_operand_simd_inl.h`` the SIMD write path (``write_lane_chunk``) gates
-    on ``is_writable()``, but ``simd_capable()`` -- required on every operand,
-    including the destination, for the SIMD fast path to run at all -- gates on
+    ``isa_operand_bulk_inl.h`` the bulk write path (``write_lane_chunk``) gates
+    on ``is_writable()``, but ``supports_bulk_access()`` -- required on every operand,
+    including the destination, for the bulk access path to run at all -- gates on
     ``reads_value()``, and ``resolved_vgpr_offset_for_operand`` (the write fast
     path's address resolution) is inert when ``!reads_value()``. So a writable
-    (or VGPR) operand that does not read a value would be dropped from the SIMD
+    (or VGPR) operand that does not read a value would be dropped from the bulk
     path and its write silently no-op the fast path. ``__post_init__`` enforces
     the invariant to keep that combination unrepresentable.
     """
@@ -149,8 +149,8 @@ class FieldlessCaps:
             raise ValueError(
                 f'FieldlessCaps invariant violated: writable/is_vgpr implies '
                 f'reads_value ({self!r}). Before adding such an entry, revisit '
-                f'the reads_value() gates on simd_capable() and '
-                f'resolved_vgpr_offset_for_operand in isa_operand_simd_inl.h.'
+                f'the reads_value() gates on supports_bulk_access() and '
+                f'resolved_vgpr_offset_for_operand in isa_operand_bulk_inl.h.'
             )
 
 

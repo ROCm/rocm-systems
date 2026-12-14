@@ -21,6 +21,7 @@
 #include <sstream>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <unordered_set>
 
 namespace rocprofsys::common_utils
 {
@@ -32,9 +33,11 @@ constexpr std::string_view rocprofsys_prefix = "ROCPROFSYS";
 [[nodiscard]] std::string_view
 env_key(std::string_view entry) noexcept
 {
-    const auto eq_pos = entry.find('=');
-    return (eq_pos == std::string_view::npos) ? std::string_view{}
-                                              : entry.substr(0, eq_pos);
+    if(const auto parsed = utility::string::split_key_value(entry))
+    {
+        return parsed->key;
+    }
+    return {};
 }
 }  // namespace
 
@@ -419,42 +422,22 @@ validate_domain_flags(bool gpu_enabled, bool rocm_enabled, bool cpu_enabled,
 
 std::map<std::string, std::string>
 collect_resolved_settings(const std::vector<std::string>&        current_env,
-                          const std::unordered_set<std::string>& initial_envs)
+                          const std::unordered_set<std::string>& updated_envs)
 {
     std::map<std::string, std::string> result;
 
-    // Build a map of initial env vars for efficient lookup
-    std::unordered_map<std::string, std::string> initial_map;
-    for(const auto& env_str : initial_envs)
-    {
-        auto const eq_pos = env_str.find('=');
-        if(eq_pos != std::string::npos)
-        {
-            initial_map[env_str.substr(0, eq_pos)] = env_str.substr(eq_pos + 1);
-        }
-    }
-
     for(const auto& env_entry : current_env)
     {
-        const std::string_view entry{ env_entry };
-        auto const             eq_pos = entry.find('=');
-        if(eq_pos == std::string_view::npos)
+        auto const parsed = utility::string::split_key_value(env_entry);
+        if(!parsed || !parsed->key.starts_with("ROCPROFSYS_"))
         {
             continue;
         }
 
-        const std::string key(entry.substr(0, eq_pos));
-        const std::string val(entry.substr(eq_pos + 1));
-
-        if(!key.starts_with("ROCPROFSYS_"))
+        const std::string key{ parsed->key };
+        if(updated_envs.contains(key))
         {
-            continue;
-        }
-
-        auto const match = initial_map.find(key);
-        if(match == initial_map.end() || match->second != val)
-        {
-            result[key] = val;
+            result[key] = std::string{ parsed->value };
         }
     }
     return result;
@@ -462,11 +445,11 @@ collect_resolved_settings(const std::vector<std::string>&        current_env,
 
 void
 export_config(const std::vector<std::string>&        current_env,
-              const std::unordered_set<std::string>& initial_envs,
+              const std::unordered_set<std::string>& updated_envs,
               const std::string& preset_name, std::string_view tool_name,
               const std::string& output_file)
 {
-    auto const settings = collect_resolved_settings(current_env, initial_envs);
+    auto const settings = collect_resolved_settings(current_env, updated_envs);
     auto const json_str =
         rocprofsys::json_config::export_config_as_json(settings, preset_name, tool_name);
 

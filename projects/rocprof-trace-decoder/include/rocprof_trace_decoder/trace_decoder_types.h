@@ -89,8 +89,9 @@ typedef struct rocprofiler_thread_trace_decoder_occupancy_t
     uint32_t pipe_id      : 4;
     uint32_t is_ext       : 1; ///< Is workgroup_id valid?
     uint32_t workgroup_id : 7;
-    uint32_t cluster_id   : 5; ///< 0 = not in a cluster; only valid on wavestart
-    uint32_t _rsvd        : 11;
+    uint32_t cluster_id   : 5;  ///< 0 = not in a cluster; only valid on wavestart
+    uint32_t dispatch_id  : 10; ///< Low 10 bits of dispatch ID
+    uint32_t _rsvd        : 1;
 } rocprofiler_thread_trace_decoder_occupancy_t;
 
 /**
@@ -154,6 +155,16 @@ typedef struct rocprofiler_thread_trace_decoder_inst_t
 } rocprofiler_thread_trace_decoder_inst_t;
 
 /**
+ * @brief Tracks exec mask changes (exec_lo and exec_hi register writes).
+ */
+typedef struct rocprofiler_thread_trace_decoder_exec_popcnt_t
+{
+    uint64_t time;
+    uint64_t index; ///< Instruction index within instructions_array
+    uint64_t count; ///< Number of nonzero bits in the new exec mask
+} rocprofiler_thread_trace_decoder_exec_popcnt_t;
+
+/**
  * @brief Struct describing a wave during it's lifetime.
  * This record is only generated for waves executing in the target_cu and target_simd, selected by
  * ROCPROFILER_THREAD_TRACE_PARAMETER_TARGET_CU and ROCPROFILER_THREAD_TRACE_PARAMETER_SIMD_SELECT
@@ -180,6 +191,8 @@ typedef struct rocprofiler_thread_trace_decoder_wave_t
     uint64_t instructions_size;                                    ///< instructions_array size
     rocprofiler_thread_trace_decoder_wave_state_t* timeline_array; ///< wave state change events
     rocprofiler_thread_trace_decoder_inst_t* instructions_array;   ///< Instructions executed
+    rocprofiler_thread_trace_decoder_exec_popcnt_t* execmask;      ///< Exec mask changes
+    uint64_t execmask_size;                                        ///< Number execmask entries
 } rocprofiler_thread_trace_decoder_wave_t;
 
 /**
@@ -225,6 +238,63 @@ typedef struct rocprofiler_thread_trace_decoder_shaderdata_t
     uint32_t reserved;
 } rocprofiler_thread_trace_decoder_shaderdata_t;
 
+typedef enum rocprofiler_thread_trace_decoder_marker_kind_t
+{
+    ROCPROFILER_THREAD_TRACE_DECODER_MARKER_KIND_UNKNOWN = 0,
+    ROCPROFILER_THREAD_TRACE_DECODER_MARKER_KIND_FUNCTION,
+    ROCPROFILER_THREAD_TRACE_DECODER_MARKER_KIND_USER_SCOPE,
+    ROCPROFILER_THREAD_TRACE_DECODER_MARKER_KIND_POINT,
+    ROCPROFILER_THREAD_TRACE_DECODER_MARKER_KIND_LAST
+} rocprofiler_thread_trace_decoder_marker_kind_t;
+
+typedef enum rocprofiler_thread_trace_decoder_marker_flags_t
+{
+    ROCPROFILER_THREAD_TRACE_DECODER_MARKER_FLAGS_NONE = 0x0,
+    ROCPROFILER_THREAD_TRACE_DECODER_MARKER_FLAGS_EXIT_PREVIOUS = 0x1,
+    ROCPROFILER_THREAD_TRACE_DECODER_MARKER_FLAGS_ENTER = 0x2,
+    ROCPROFILER_THREAD_TRACE_DECODER_MARKER_FLAGS_NEW_WAVE = 0x4,
+    ROCPROFILER_THREAD_TRACE_DECODER_MARKER_FLAGS_INVALID = 0x8,
+    ROCPROFILER_THREAD_TRACE_DECODER_MARKER_FLAGS_LAST = ROCPROFILER_THREAD_TRACE_DECODER_MARKER_FLAGS_INVALID
+} rocprofiler_thread_trace_decoder_marker_flags_t;
+
+/**
+ * @brief One decoded marker with its raw payload words.
+ *
+ * A callback batch is an array of markers. The record, its strings and its
+ * payload are valid during the callback.
+ *
+ * Markers have no global timestamp ordering; preserve callback order within
+ * each (cu, simd, wave_id) slot. NEW_WAVE marks the first marker of a wave in
+ * its slot: reset scope state there. EXIT_PREVIOUS and ENTER together mean pop
+ * then push; with neither flag set, the marker is a point. A bare exit names
+ * the scope it closes, or has marker_id zero if no scope was open.
+ *
+ * INVALID reports shaderdata words of a wave that could not be decoded, for
+ * example after packet loss or when the wave's code object is unknown. It is
+ * the last marker of its wave: close the open scopes there. shaderdata is the
+ * first such word, payload_dropped counts the words, and kernel_entry is zero
+ * if the code object is unknown. It has no name, ID or payload.
+ *
+ * shaderdata.time is the marker timestamp, in the shader clock of the trace's
+ * shader engine. Original timestamps and per-word flags of every token are
+ * available through SHADERDATA records.
+ */
+typedef struct rocprofiler_thread_trace_decoder_marker_t
+{
+    uint64_t size;                                           ///< sizeof(rocprofiler_thread_trace_decoder_marker_t).
+    rocprofiler_thread_trace_decoder_shaderdata_t shaderdata; ///< Header value, location, and timestamp.
+    rocprofiler_thread_trace_decoder_pc_t kernel_entry;       ///< Wave entry point; identifies the code object.
+    const char* name;            ///< Marker name, or NULL if the code object does not declare this marker.
+    const char* source_location; ///< Source location, or NULL if unavailable.
+    const uint32_t* payload;     ///< Raw payload words; NULL if payload_count is zero.
+    uint32_t marker_id;
+    uint32_t marker_kind;     ///< rocprofiler_thread_trace_decoder_marker_kind_t.
+    uint32_t marker_flags;    ///< bitmask of rocprofiler_thread_trace_decoder_marker_flags_t.
+    uint32_t payload_count;   ///< Payload words received.
+    uint32_t payload_dropped; ///< Declared payload words that were lost, or undecodable words if INVALID.
+    uint32_t reserved;
+} rocprofiler_thread_trace_decoder_marker_t;
+
 /**
  * @brief Tracks VMEM operations on the other SIMD
  * Gfx11+ only. Added in rocprof-trace-decoder 0.1.5
@@ -244,7 +314,7 @@ typedef enum rocprofiler_thread_trace_decoder_event_type_t
     ROCPROF_TRACE_DECODER_EVENT_CS_PARTIAL_FLUSH,
     ROCPROF_TRACE_DECODER_EVENT_BOTTOM_OF_PIPE_TS,
     ROCPROF_TRACE_DECODER_EVENT_SAVE_CONTEXT,
-    ROCPROF_TRACE_DECODER_EVENT_DISPATCH_END,
+    ROCPROF_TRACE_DECODER_EVENT_DISPATCH_END, ///< Payload is the dispatch ID
     ROCPROF_TRACE_DECODER_EVENT_CACHE_FLUSH,
     ROCPROF_TRACE_DECODER_EVENT_PACKET_LOSS,
     ROCPROF_TRACE_DECODER_EVENT_CODE_OBJECT_LOAD,   ///< ID = payload.code_object_id
@@ -320,10 +390,15 @@ typedef struct rocprofiler_thread_trace_decoder_dispatch_t
     uint64_t dispatch_pkt_addr;
     uint64_t byte_offset; ///< Byte offset within the trace data
     rocprofiler_thread_trace_decoder_pc_t entry_point;
+    uint64_t dispatch_id; ///< Unique only within ME/PIPE
 } rocprofiler_thread_trace_decoder_dispatch_t;
 
 /**
  * @brief Defines the type of payload received by rocprofiler_thread_trace_decoder_callback_t
+ *
+ * This enum is
+ * extensible. Callback consumers must ignore record types they do
+ * not understand.
  */
 typedef enum rocprofiler_thread_trace_decoder_record_type_t
 {
@@ -338,12 +413,15 @@ typedef enum rocprofiler_thread_trace_decoder_record_type_t
     ROCPROFILER_THREAD_TRACE_DECODER_RECORD_RT_FREQUENCY,
     ROCPROFILER_THREAD_TRACE_DECODER_RECORD_INST_OTHER_SIMD,
     ROCPROFILER_THREAD_TRACE_DECODER_RECORD_DISPATCH,
+    ROCPROFILER_THREAD_TRACE_DECODER_RECORD_MARKER,
     ROCPROFILER_THREAD_TRACE_DECODER_RECORD_LAST
 
     /// @var ROCPROFILER_THREAD_TRACE_DECODER_RECORD_RT_FREQUENCY
     /// @brief uint64_t*. Realtime clock frequency in Hz.
     /// @var ROCPROFILER_THREAD_TRACE_DECODER_RECORD_INST_OTHER_SIMD
     /// @brief rocprofiler_thread_trace_decoder_inst_other_simd_t*. Instruction issue on other simd.
+    /// @var ROCPROFILER_THREAD_TRACE_DECODER_RECORD_MARKER
+    /// @brief rocprofiler_thread_trace_decoder_marker_t*.
 } rocprofiler_thread_trace_decoder_record_type_t;
 
 /** @} */

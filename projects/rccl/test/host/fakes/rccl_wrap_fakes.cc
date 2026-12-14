@@ -21,13 +21,16 @@ ASSERT_HOOK_MATCHES_PROD(g_rcclSelectAllReduce, rcclSelectAllReduce);
 ASSERT_HOOK_MATCHES_PROD(g_rcclSelectAllGather, rcclSelectAllGather);
 ASSERT_HOOK_MATCHES_PROD(g_rcclSelectReduceScatter, rcclSelectReduceScatter);
 ASSERT_HOOK_MATCHES_PROD(g_rcclSelectAlltoAll, rcclSelectAlltoAll);
+ASSERT_HOOK_MATCHES_PROD(g_rcclSelectBroadcast, rcclSelectBroadcast);
 ASSERT_HOOK_MATCHES_PROD(g_rcclDdaEnabled, rcclDdaEnabled);
 ASSERT_HOOK_MATCHES_PROD(g_rcclDdaEntryThreshold, rcclDdaEntryThreshold);
 ASSERT_HOOK_MATCHES_PROD(g_rcclGetAlgoName, rcclGetAlgoName);
 ASSERT_HOOK_MATCHES_PROD(g_rcclUseAllGatherDirect, rcclUseAllGatherDirect);
 ASSERT_HOOK_MATCHES_PROD(g_rcclUseReduceScatterDirect, rcclUseReduceScatterDirect);
+ASSERT_HOOK_MATCHES_PROD(g_rcclSetCeAllReduceFastPath, rcclSetCeAllReduceFastPath);
 ASSERT_HOOK_MATCHES_PROD(g_rcclNetRegSegmentCount, rcclNetRegSegmentCount);
 ASSERT_HOOK_MATCHES_PROD(g_rcclNetGraphRegSegmentCount, rcclNetGraphRegSegmentCount);
+ASSERT_HOOK_MATCHES_PROD(g_rcclCeArNonRegCap, rcclCeArNonRegCap);
 #undef ASSERT_HOOK_MATCHES_PROD
 
 // ===========================================================================
@@ -44,13 +47,15 @@ std::function<void(struct ncclComm*, size_t const&, struct ncclTaskColl*)>
 std::function<void(struct ncclComm*, size_t const&, struct ncclTaskColl*)>
     g_rcclSetPipelining = DefaultNoOpTune;
 int g_rcclUpdateCollectiveProtocolCalls = 0;
+float (*g_rcclUpdateCollectiveProtocolTable)[NCCL_NUM_PROTOCOLS] = nullptr;
 int g_rcclSetPipeliningCalls = 0;
 int g_rcclUpdateThreadThresholdCalls = 0;
 int g_rcclOptThreadBlockSizeCalls = 0;
 
 void rcclUpdateCollectiveProtocol(struct ncclComm* comm, size_t const& nBytes,
-                                  struct ncclTaskColl* info) {
+                                  struct ncclTaskColl* info, float (*table)[NCCL_NUM_PROTOCOLS]) {
   ++g_rcclUpdateCollectiveProtocolCalls;
+  g_rcclUpdateCollectiveProtocolTable = table;
   g_rcclUpdateCollectiveProtocol(comm, nBytes, info);
 }
 void rcclSetPipelining(struct ncclComm* comm, size_t const& nBytes, struct ncclTaskColl* info) {
@@ -140,11 +145,22 @@ void rcclCeAllReduceGraphLatchTick(struct ncclComm*, bool ceCapturing) {
 // definitions are dropped by --gc-sections when the option is off.
 bool g_rcclWarpSpeedSupported = false;
 int g_rcclWarpSpeedSupportedCalls = 0;
-bool rcclWarpSpeedSupported(struct ncclComm*, struct ncclKernelPlan*) {
-  ++g_rcclWarpSpeedSupportedCalls;
+struct ncclTaskColl* g_rcclWarpSpeedSupportedLastCollHead = nullptr;
+int g_rcclWarpSpeedSupportedLastNCollTasks = 0;
+static bool DefaultWarpSpeedSupportedPrefix(struct ncclComm*, struct ncclKernelPlan*,
+                                            struct ncclTaskColl*, int) {
   return g_rcclWarpSpeedSupported;
 }
-
+std::function<bool(struct ncclComm*, struct ncclKernelPlan*,
+                   struct ncclTaskColl*, int)> g_rcclWarpSpeedSupportedPrefix =
+    DefaultWarpSpeedSupportedPrefix;
+bool rcclWarpSpeedSupported(struct ncclComm* comm, struct ncclKernelPlan* plan,
+                            struct ncclTaskColl* collHead, int nCollTasks) {
+  ++g_rcclWarpSpeedSupportedCalls;
+  g_rcclWarpSpeedSupportedLastCollHead = collHead;
+  g_rcclWarpSpeedSupportedLastNCollTasks = nCollTasks;
+  return g_rcclWarpSpeedSupportedPrefix(comm, plan, collHead, nCollTasks);
+}
 // Identity by default, so an ENABLE_WARP_SPEED=ON build computes the same
 // channel count as an OFF one and the existing topoGetAlgoInfo expectations hold.
 static int DefaultWarpSpeedAdjustChannels(struct ncclComm*, struct ncclTaskColl*, int nc) {
@@ -192,8 +208,13 @@ int64_t g_rcclParamHierarchicalReduceScatter = 0;  // RCCL_PARAM(HierarchicalRed
 int64_t rcclParamHierarchicalReduceScatter() { return g_rcclParamHierarchicalReduceScatter; }
 int64_t g_rcclParamCeAllReduce = -1;               // rccl_wrap.cc:65 RCCL_PARAM default
 int64_t rcclParamCeAllReduce() { return g_rcclParamCeAllReduce; }
-int64_t g_rcclParamCeArStagingBytes = -1;          // rccl_wrap.cc:70 RCCL_PARAM default
+int64_t g_rcclParamCeReduceScatter = 0;            // rccl_wrap.cc:70 RCCL_PARAM default (opt-in)
+int64_t rcclParamCeReduceScatter() { return g_rcclParamCeReduceScatter; }
+int64_t g_rcclParamCeArStagingBytes = -1;          // rccl_wrap.cc:73 RCCL_PARAM default
 int64_t rcclParamCeArStagingBytes() { return g_rcclParamCeArStagingBytes; }
+static size_t DefaultCeArNonRegCap(const ncclComm*) { FailLoudUnfaked("rccl_wrap_fakes", "rcclCeArNonRegCap"); }
+std::function<size_t(const ncclComm*)> g_rcclCeArNonRegCap = DefaultCeArNonRegCap;
+size_t rcclCeArNonRegCap(const ncclComm* comm) { return g_rcclCeArNonRegCap(comm); }
 
 static ncclResult_t DefaultSelectAllReduce(struct ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t,
                                            hipStream_t, bool, bool, struct rcclCollDecision*) {
@@ -223,17 +244,29 @@ ncclResult_t rcclSelectAllGather(struct ncclComm* comm, const void* sendbuff, vo
                                decision);
 }
 
+static ncclResult_t DefaultSelectBroadcast(struct ncclComm*, size_t, ncclDataType_t, int, bool,
+                                           struct rcclCollDecision*) {
+  FailLoudUnfaked("rccl_wrap_fakes", "rcclSelectBroadcast");
+}
+std::function<ncclResult_t(struct ncclComm*, size_t, ncclDataType_t, int, bool, struct rcclCollDecision*)>
+    g_rcclSelectBroadcast = DefaultSelectBroadcast;
+ncclResult_t rcclSelectBroadcast(struct ncclComm* comm, size_t count, ncclDataType_t datatype, int root, bool query,
+                                 struct rcclCollDecision* decision) {
+  return g_rcclSelectBroadcast(comm, count, datatype, root, query, decision);
+}
+
 static ncclResult_t DefaultSelectReduceScatter(struct ncclComm*, const void*, void*, size_t, ncclDataType_t,
-                                               ncclRedOp_t, bool, struct rcclCollDecision*) {
+                                               ncclRedOp_t, bool, struct rcclCollDecision*, bool) {
   FailLoudUnfaked("rccl_wrap_fakes", "rcclSelectReduceScatter");
 }
 std::function<ncclResult_t(struct ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t, bool,
-                           struct rcclCollDecision*)>
+                           struct rcclCollDecision*, bool)>
     g_rcclSelectReduceScatter = DefaultSelectReduceScatter;
 ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff, void* recvbuff, size_t recvcount,
                                      ncclDataType_t datatype, ncclRedOp_t op, bool query,
-                                     struct rcclCollDecision* decision) {
-  return g_rcclSelectReduceScatter(comm, sendbuff, recvbuff, recvcount, datatype, op, query, decision);
+                                     struct rcclCollDecision* decision, bool graphCapturingHint) {
+  return g_rcclSelectReduceScatter(comm, sendbuff, recvbuff, recvcount, datatype, op, query, decision,
+                                   graphCapturingHint);
 }
 
 static ncclResult_t DefaultSelectAlltoAll(struct ncclComm*, const void*, void*, size_t, ncclDataType_t, hipStream_t,
@@ -283,6 +316,12 @@ bool rcclUseReduceScatterDirect(struct ncclComm* comm, size_t& msgSize) {
   return g_rcclUseReduceScatterDirect(comm, msgSize);
 }
 
+static void DefaultSetCeAllReduceFastPath(struct ncclComm*) {
+  FailLoudUnfaked("rccl_wrap_fakes", "rcclSetCeAllReduceFastPath");
+}
+std::function<void(struct ncclComm*)> g_rcclSetCeAllReduceFastPath = DefaultSetCeAllReduceFastPath;
+void rcclSetCeAllReduceFastPath(struct ncclComm* comm) { g_rcclSetCeAllReduceFastPath(comm); }
+
 int64_t g_rcclParamDdaEnable = 1;  // rccl_wrap.cc:98 RCCL_PARAM default
 int64_t rcclParamDdaEnable() { return g_rcclParamDdaEnable; }
 int64_t g_rcclParamDdaLL = 1;                     // RCCL_PARAM(DdaLL) default
@@ -291,6 +330,7 @@ int64_t g_rcclParamDdaLL128 = kDdaThresholdUnset;  // RCCL_PARAM(DdaLL128) defau
 int64_t rcclParamDdaLL128() { return g_rcclParamDdaLL128; }
 
 static size_t DefaultDdaLLThreshold(const struct ncclComm*, ncclFunc_t) { return kDdaLLBaseDefault; }
+static bool DefaultDdaIpcLLWanted(const struct ncclComm*) { return true; }
 // DDA_LL128 unset with no arch table: off.
 static size_t DefaultDdaLL128Threshold(const struct ncclComm*, ncclFunc_t) { return 0; }
 static size_t DefaultDdaVmmThreshold(const struct ncclComm*, ncclFunc_t) { return kDdaVmmBaseDefault; }
@@ -301,6 +341,8 @@ std::function<size_t(const struct ncclComm*, ncclFunc_t)> g_rcclDdaLLThreshold =
 std::function<size_t(const struct ncclComm*, ncclFunc_t)> g_rcclDdaLL128Threshold = DefaultDdaLL128Threshold;
 std::function<size_t(const struct ncclComm*, ncclFunc_t)> g_rcclDdaVmmThreshold = DefaultDdaVmmThreshold;
 std::function<size_t(const struct ncclComm*)> g_rcclDdaScratchPayloadCap = DefaultDdaScratchPayloadCap;
+std::function<bool(const struct ncclComm*)> g_rcclDdaIpcLLWanted = DefaultDdaIpcLLWanted;
+bool rcclDdaIpcLLWanted(const ncclComm* comm) { return g_rcclDdaIpcLLWanted(comm); }
 size_t rcclDdaLLThreshold(const ncclComm* comm, ncclFunc_t func) { return g_rcclDdaLLThreshold(comm, func); }
 size_t rcclDdaLL128Threshold(const ncclComm* comm, ncclFunc_t func) { return g_rcclDdaLL128Threshold(comm, func); }
 size_t rcclDdaVmmThreshold(const ncclComm* comm, ncclFunc_t func) { return g_rcclDdaVmmThreshold(comm, func); }
@@ -331,6 +373,7 @@ void ResetRcclWrapFakes() {
   g_rcclDdaLL128Threshold = DefaultDdaLL128Threshold;
   g_rcclDdaVmmThreshold = DefaultDdaVmmThreshold;
   g_rcclDdaScratchPayloadCap = DefaultDdaScratchPayloadCap;
+  g_rcclDdaIpcLLWanted = DefaultDdaIpcLLWanted;
   g_rcclUpdateCollectiveProtocol = DefaultNoOpTune;
   g_rcclSetPipelining = DefaultNoOpTune;
   g_rcclOverrideChannels = DefaultOverrideChannels;
@@ -341,8 +384,11 @@ void ResetRcclWrapFakes() {
   g_rcclParamHierarchicalAllGather = 1;
   g_rcclParamHierarchicalReduceScatter = 0;
   g_rcclParamCeAllReduce = -1;
+  g_rcclParamCeReduceScatter = 0;
   g_rcclParamCeArStagingBytes = -1;
+  g_rcclCeArNonRegCap = DefaultCeArNonRegCap;
   g_rcclUpdateCollectiveProtocolCalls = 0;
+  g_rcclUpdateCollectiveProtocolTable = nullptr;
   g_rcclUpdateCollectiveAlgorithmCalls = 0;
   g_rcclUpdateCollectiveAlgorithmBeforeProtocol = false;
   g_rcclUpdateRemoteFlushAlgoProtoCalls = 0;
@@ -350,6 +396,7 @@ void ResetRcclWrapFakes() {
   g_rcclUpdateRemoteFlushAlgoProtoChannels = 0;
   g_rcclScaleCollLl128BuffSizeCalls = 0;
   g_rcclScaleCollLl128BuffSizeFactor = 1;
+  g_rcclSetP2pNetChunkSizeValue = 1 << 17;
   g_rcclUpdateCollectiveChannelsCalls = 0;
   g_rcclSetPipeliningCalls = 0;
   g_rcclUpdateThreadThresholdCalls = 0;
@@ -363,6 +410,9 @@ void ResetRcclWrapFakes() {
   g_rcclCeAllReduceGraphLatchTickLastCapturing = false;
   g_rcclWarpSpeedSupported = false;
   g_rcclWarpSpeedSupportedCalls = 0;
+  g_rcclWarpSpeedSupportedLastCollHead = nullptr;
+  g_rcclWarpSpeedSupportedLastNCollTasks = 0;
+  g_rcclWarpSpeedSupportedPrefix = DefaultWarpSpeedSupportedPrefix;
   g_rcclWarpSpeedAdjustChannels = DefaultWarpSpeedAdjustChannels;
   g_rcclSetWarpSpeedAutoResult = ncclSuccess;
   g_rcclSetWarpSpeedAutoCalls = 0;
@@ -378,11 +428,13 @@ void ResetRcclWrapFakes() {
   g_rcclSelectAllGather = DefaultSelectAllGather;
   g_rcclSelectReduceScatter = DefaultSelectReduceScatter;
   g_rcclSelectAlltoAll = DefaultSelectAlltoAll;
+  g_rcclSelectBroadcast = DefaultSelectBroadcast;
   g_rcclDdaEnabled = DefaultDdaEnabled;
   g_rcclDdaEntryThreshold = DefaultDdaEntryThreshold;
   g_rcclGetAlgoName = DefaultGetAlgoName;
   g_rcclUseAllGatherDirect = DefaultUseAllGatherDirect;
   g_rcclUseReduceScatterDirect = DefaultUseReduceScatterDirect;
+  g_rcclSetCeAllReduceFastPath = DefaultSetCeAllReduceFastPath;
   g_rcclParamDdaEnable = 1;
   g_rcclNetRegSegmentCount = DefaultNetRegSegmentCount;
   g_rcclNetGraphRegSegmentCount = DefaultNetRegSegmentCount;
@@ -407,7 +459,17 @@ void rcclSetDefaultBuffSizes(struct ncclComm*, int* defaults) {
   defaults[1] = 1 << 18;  // LL128
   defaults[2] = 1 << 22;  // SIMPLE
 }
-void rcclSetP2pNetChunkSize(struct ncclComm*, int& sz) { sz = 1 << 17; }
+int g_rcclSetP2pNetChunkSizeValue = 1 << 17;
+void rcclSetP2pNetChunkSize(struct ncclComm*, int& sz) { sz = g_rcclSetP2pNetChunkSizeValue; }
+
+bool rcclCeAllReduceEnabled(const struct ncclComm*) {
+  if (g_rcclParamCeAllReduce >= 0) return g_rcclParamCeAllReduce != 0;
+  return true;  // arch default: enabled
+}
+bool rcclForceCeAllReduceEnabled(const struct ncclComm*) { return false; }
+// taskAppend reads both on its way to the per-peer Send/Recv fan-out: an unset environment.
+bool rcclForceCeScratchEnabled(const ncclComm*) { return false; }
+bool rcclNcclAlgoEnvIsSet() { return false; }
 
 // ===========================================================================
 // Fail-loud floor -- rccl_wrap.cc entry points no host-only microtest executes.
@@ -422,8 +484,17 @@ int64_t rcclParamHierarchicalLazyInit() {
   FailLoudUnfaked("rccl_wrap_fakes", "rcclParamHierarchicalLazyInit");
 }
 void rcclSetPxn(struct ncclComm*, int&) { FailLoudUnfaked("rccl_wrap_fakes", "rcclSetPxn"); }
-void rcclSetCeAllReduceFastPath(struct ncclComm*) {
-  FailLoudUnfaked("rccl_wrap_fakes", "rcclSetCeAllReduceFastPath");
+// rcclCeAllReduceEnabled, rcclForceCeAllReduceEnabled, rcclForceCeScratchEnabled and rcclNcclAlgoEnvIsSet have
+// fakes above.
+size_t rcclCeAr2ShotMax(const ncclComm*) {
+  FailLoudUnfaked("rccl_wrap_fakes", "rcclCeAr2ShotMax");
+}
+size_t rcclCeAr2ShotMin(const ncclComm*) {
+  FailLoudUnfaked("rccl_wrap_fakes", "rcclCeAr2ShotMin");
+}
+// rcclCeArNonRegCap, which taskAppend calls instead of rcclCeAr2ShotMax, is a seam above.
+bool rcclAllGatherCeRegisteredWindow(const ncclComm*, size_t, ncclSymRegType_t, bool) {
+  FailLoudUnfaked("rccl_wrap_fakes", "rcclAllGatherCeRegisteredWindow");
 }
 int64_t g_rcclParamDirectReduceScatterThreshold = 8388608;     // rccl_wrap.cc:51 default
 int64_t rcclParamDirectReduceScatterThreshold() {              // rccl_wrap.cc:51

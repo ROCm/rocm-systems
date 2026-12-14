@@ -96,13 +96,9 @@ __attribute__((visibility("default"))) ROCSHMEM_CTX_DEFAULT{};
 
 __constant__  rocshmem_ctx_t *rocshmem_ctx_array;
 
-__constant__ Backend *device_backend_proxy;
-
 __constant__ constmem_t constmem;
 
 __constant__ rocshmem_ctx_t ROCSHMEM_CTX_INVALID = {nullptr, nullptr};
-
-__constant__ struct logd_constants logd_constants;
 
 namespace device {
     extern "C" __constant__ rocshmem_team_t
@@ -142,19 +138,29 @@ __device__ void rocshmem_query_thread(int *provided) {
 #endif
 }
 
-__device__ size_t rocshmem_query_tdm_lds_bytes() {
-#if ROCSHMEM_TDM_ENABLED
-  return tdm::lds_bytes_for_tile(constmem.tdm_tile_bytes);
+__device__ size_t rocshmem_query_lds_stage_bytes() {
+#if ROCSHMEM_LDS_STAGE_ENABLED
+  return lds_stage::lds_bytes_for_tile(constmem.lds_stage_tile_bytes);
 #else
   return 0;
 #endif
 }
 
-__device__ void rocshmem_set_tdm_lds([[maybe_unused]] void *lds,
-                                     [[maybe_unused]] size_t lds_bytes) {
-#if ROCSHMEM_TDM_ENABLED
-  tdm::set_lds(lds, lds_bytes);
+// Deprecated: Use rocshmem_query_lds_stage_bytes() instead
+__device__ size_t rocshmem_query_tdm_lds_bytes() {
+  return rocshmem_query_lds_stage_bytes();
+}
+
+__device__ void rocshmem_set_lds_stage([[maybe_unused]] void *lds,
+                                       [[maybe_unused]] size_t lds_bytes) {
+#if ROCSHMEM_LDS_STAGE_ENABLED
+  lds_stage::set_lds(lds, lds_bytes);
 #endif
+}
+
+// Deprecated: Use rocshmem_set_lds_stage() instead
+__device__ void rocshmem_set_tdm_lds(void *lds, size_t lds_bytes) {
+  rocshmem_set_lds_stage(lds, lds_bytes);
 }
 
 __device__ void rocshmem_wg_finalize() {}
@@ -1228,7 +1234,7 @@ __device__ __forceinline__ size_t direct_ctx_wait_until_some_vector(
 #undef ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET_PTR
 
 /*
- * Part 2: direct dispatch for device_backend_proxy->create_ctx/destroy_ctx,
+ * Part 2: direct dispatch for constmem.backend_proxy->create_ctx/destroy_ctx,
  * bypassing Backend::create_ctx/destroy_ctx's runtime switch(this->type)
  * (backend_bc_device.cpp) in favor of the already-resident
  * constmem.backend_type scalar.
@@ -1268,24 +1274,24 @@ __device__ __forceinline__ bool direct_create_ctx(int64_t options,
 #if defined(USE_GDA) && defined(USE_RO) && defined(USE_IPC)
   switch (constmem.backend_type) {
     case BackendType::GDA_BACKEND:
-      return get_backend<BackendType::GDA_BACKEND>(device_backend_proxy)
+      return get_backend<BackendType::GDA_BACKEND>(constmem.backend_proxy)
           ->create_ctx(options, ctx);
     case BackendType::RO_BACKEND:
-      return get_backend<BackendType::RO_BACKEND>(device_backend_proxy)
+      return get_backend<BackendType::RO_BACKEND>(constmem.backend_proxy)
           ->create_ctx(options, ctx);
     case BackendType::IPC_BACKEND:
     default:
-      return get_backend<BackendType::IPC_BACKEND>(device_backend_proxy)
+      return get_backend<BackendType::IPC_BACKEND>(constmem.backend_proxy)
           ->create_ctx(options, ctx);
   }
 #elif defined(USE_GDA)
-  return get_backend<BackendType::GDA_BACKEND>(device_backend_proxy)
+  return get_backend<BackendType::GDA_BACKEND>(constmem.backend_proxy)
       ->create_ctx(options, ctx);
 #elif defined(USE_RO)
-  return get_backend<BackendType::RO_BACKEND>(device_backend_proxy)
+  return get_backend<BackendType::RO_BACKEND>(constmem.backend_proxy)
       ->create_ctx(options, ctx);
 #elif defined(USE_IPC)
-  return get_backend<BackendType::IPC_BACKEND>(device_backend_proxy)
+  return get_backend<BackendType::IPC_BACKEND>(constmem.backend_proxy)
       ->create_ctx(options, ctx);
 #endif
 }
@@ -1294,26 +1300,26 @@ __device__ __forceinline__ void direct_destroy_ctx(rocshmem_ctx_t *ctx) {
 #if defined(USE_GDA) && defined(USE_RO) && defined(USE_IPC)
   switch (constmem.backend_type) {
     case BackendType::GDA_BACKEND:
-      get_backend<BackendType::GDA_BACKEND>(device_backend_proxy)
+      get_backend<BackendType::GDA_BACKEND>(constmem.backend_proxy)
           ->destroy_ctx(ctx);
       break;
     case BackendType::RO_BACKEND:
-      get_backend<BackendType::RO_BACKEND>(device_backend_proxy)
+      get_backend<BackendType::RO_BACKEND>(constmem.backend_proxy)
           ->destroy_ctx(ctx);
       break;
     case BackendType::IPC_BACKEND:
     default:
-      get_backend<BackendType::IPC_BACKEND>(device_backend_proxy)
+      get_backend<BackendType::IPC_BACKEND>(constmem.backend_proxy)
           ->destroy_ctx(ctx);
       break;
   }
 #elif defined(USE_GDA)
-  get_backend<BackendType::GDA_BACKEND>(device_backend_proxy)
+  get_backend<BackendType::GDA_BACKEND>(constmem.backend_proxy)
       ->destroy_ctx(ctx);
 #elif defined(USE_RO)
-  get_backend<BackendType::RO_BACKEND>(device_backend_proxy)->destroy_ctx(ctx);
+  get_backend<BackendType::RO_BACKEND>(constmem.backend_proxy)->destroy_ctx(ctx);
 #elif defined(USE_IPC)
-  get_backend<BackendType::IPC_BACKEND>(device_backend_proxy)
+  get_backend<BackendType::IPC_BACKEND>(constmem.backend_proxy)
       ->destroy_ctx(ctx);
 #endif
 }
@@ -1322,8 +1328,8 @@ __device__ __forceinline__ void direct_destroy_ctx(rocshmem_ctx_t *ctx) {
 
 __device__ int rocshmem_wg_ctx_create(long options, rocshmem_ctx_t *ctx) {
   LOGD_API("device::wg_ctx_create (options=%ld)", options);
-#if ROCSHMEM_TDM_ENABLED
-  tdm::set_lds(nullptr, 0);
+#if ROCSHMEM_LDS_STAGE_ENABLED
+  lds_stage::set_lds(nullptr, 0);
 #endif
   bool result{true};
   if (get_flat_block_id() == 0) {
@@ -1557,12 +1563,30 @@ __device__ void rocshmem_broadcast_wg(rocshmem_ctx_t ctx,
   direct_ctx_broadcast_wg<T>(ctx, team, dest, source, nelems, pe_root);
 }
 
+template <typename T>
+__device__ void rocshmem_broadcast_wg(rocshmem_team_t team, T *dest,
+                                       const T *source, int nelems,
+                                       int pe_root) {
+  LOGD_API("device::broadcast_wg (team=%zd, dest=%p, source=%p, nelems=%d, root=%d)",
+    team, dest, source, nelems, pe_root);
+
+  direct_ctx_broadcast_wg<T>(ROCSHMEM_CTX_DEFAULT, team, dest, source, nelems, pe_root);
+}
+
 __device__ void rocshmem_ctx_broadcastmem_wg(rocshmem_ctx_t ctx, rocshmem_team_t team,
   void *dest, const void *source, int nelems, int pe_root) {
     LOGD_API("device::broadcastmem_wg (ctx=%zd, team=%zd, dest=%p, source=%p, nelems=%d, root=%d)",
       ctx.ctx_opaque, team, dest, source, nelems, pe_root);
 
     direct_ctx_broadcastmem_wg(ctx, team, dest, source, nelems, pe_root);
+}
+
+__device__ void rocshmem_broadcastmem_wg(rocshmem_team_t team,
+  void *dest, const void *source, int nelems, int pe_root) {
+    LOGD_API("device::broadcastmem_wg (team=%zd, dest=%p, source=%p, nelems=%d, root=%d)",
+      team, dest, source, nelems, pe_root);
+
+    direct_ctx_broadcastmem_wg(ROCSHMEM_CTX_DEFAULT, team, dest, source, nelems, pe_root);
 }
 
 template <typename T>
@@ -1574,12 +1598,29 @@ __device__ int rocshmem_broadcast_wave(rocshmem_ctx_t ctx, rocshmem_team_t team,
   return direct_ctx_broadcast_wave<T>(ctx, team, dest, source, nelems, pe_root);
 }
 
+template <typename T>
+__device__ int rocshmem_broadcast_wave(rocshmem_team_t team, T *dest,
+                                        const T *source, int nelems, int pe_root) {
+  LOGD_API("device::broadcast_wave (team=%zd, dest=%p, source=%p, nelems=%d, root=%d)",
+    team, dest, source, nelems, pe_root);
+
+  return direct_ctx_broadcast_wave<T>(ROCSHMEM_CTX_DEFAULT, team, dest, source, nelems, pe_root);
+}
+
 __device__ int rocshmem_ctx_broadcastmem_wave(rocshmem_ctx_t ctx, rocshmem_team_t team,
   void *dest, const void *source, int nelems, int pe_root) {
     LOGD_API("device::broadcastmem_wave (ctx=%zd, team=%zd, dest=%p, source=%p, nelems=%d, root=%d)",
       ctx.ctx_opaque, team, dest, source, nelems, pe_root);
 
     return direct_ctx_broadcastmem_wave(ctx, team, dest, source, nelems, pe_root);
+}
+
+__device__ int rocshmem_broadcastmem_wave(rocshmem_team_t team,
+  void *dest, const void *source, int nelems, int pe_root) {
+    LOGD_API("device::broadcastmem_wave (team=%zd, dest=%p, source=%p, nelems=%d, root=%d)",
+      team, dest, source, nelems, pe_root);
+
+    return direct_ctx_broadcastmem_wave(ROCSHMEM_CTX_DEFAULT, team, dest, source, nelems, pe_root);
 }
 
 template <typename T>
@@ -1609,6 +1650,14 @@ __device__ void rocshmem_ctx_alltoallmem_wg(rocshmem_ctx_t ctx,
   direct_ctx_alltoallmem_wg(ctx, team, dest, source, nelems);
 }
 
+__device__ void rocshmem_alltoallmem_wg(
+    rocshmem_team_t team, void *dest, const void *source, int nelems) {
+  LOGD_API("device::alltoallmem_wg (team=%zd, dest=%p, source=%p, nelems=%d)",
+              team, dest, source, nelems);
+
+  direct_ctx_alltoallmem_wg(ROCSHMEM_CTX_DEFAULT, team, dest, source, nelems);
+}
+
 template <typename T>
 __device__ void rocshmem_alltoallv_wg(rocshmem_team_t team,
                                       T *dest, const size_t dest_nelems[],
@@ -1634,12 +1683,29 @@ __device__ int rocshmem_ctx_alltoall_wave(rocshmem_ctx_t ctx,
   return direct_ctx_alltoall_wave<T>(ctx, team, dest, source, nelems);
 }
 
+template <typename T>
+__device__ int rocshmem_alltoall_wave(rocshmem_team_t team, T *dest,
+                                       const T *source, int nelems) {
+  LOGD_API("device::alltoall_wave (team=%zd, dest=%p, source=%p, nelems=%d)",
+              team, dest, source, nelems);
+
+  return direct_ctx_alltoall_wave<T>(ROCSHMEM_CTX_DEFAULT, team, dest, source, nelems);
+}
+
 __device__ int rocshmem_ctx_alltoallmem_wave(rocshmem_ctx_t ctx,
           rocshmem_team_t team, void *dest, const void *source, int nelems){
   LOGD_API("device::ctx_alltoallmem_wave (ctx=%zd, team=%zd, dest=%p, source=%p, nelems=%d)",
               ctx.ctx_opaque, team, dest, source, nelems);
 
   return direct_ctx_alltoallmem_wave(ctx, team, dest, source, nelems);
+}
+
+__device__ int rocshmem_alltoallmem_wave(
+          rocshmem_team_t team, void *dest, const void *source, int nelems){
+  LOGD_API("device::alltoallmem_wave (team=%zd, dest=%p, source=%p, nelems=%d)",
+              team, dest, source, nelems);
+
+  return direct_ctx_alltoallmem_wave(ROCSHMEM_CTX_DEFAULT, team, dest, source, nelems);
 }
 
 template <typename T>
@@ -1782,9 +1848,9 @@ __global__ ATTR_NO_INLINE void rocshmem_alltoallmem_kernel(rocshmem_team_t team,
                                                            const void *source,
                                                            size_t size) {
   // rocSHMEM owns this launch (see alltoallmem_on_stream in host.cpp), so it
-  // can safely claim the kernel's whole dynamic LDS for the TDM fast path
+  // can safely claim the kernel's whole dynamic LDS for the LDS-staged copy fast path
   extern __shared__ uint8_t lds[];
-  rocshmem_set_tdm_lds(lds, rocshmem_query_tdm_lds_bytes());
+  rocshmem_set_lds_stage(lds, rocshmem_query_lds_stage_bytes());
   rocshmem_ctx_alltoall_wg<char>(ROCSHMEM_CTX_DEFAULT, team, (char *) dest,
                                  (const char *) source, (int) size);
 }
@@ -1827,9 +1893,9 @@ __global__ ATTR_NO_INLINE void rocshmem_broadcastmem_kernel(
     rocshmem_team_t team, void *dest, const void *source, size_t nelems,
     int pe_root) {
   // rocSHMEM owns this launch (see broadcastmem_on_stream in host.cpp), so it
-  // can safely claim the kernel's whole dynamic LDS for the TDM fast path --
+  // can safely claim the kernel's whole dynamic LDS for the LDS-staged copy fast path --
   extern __shared__ uint8_t lds[];
-  rocshmem_set_tdm_lds(lds, rocshmem_query_tdm_lds_bytes());
+  rocshmem_set_lds_stage(lds, rocshmem_query_lds_stage_bytes());
   rocshmem_broadcast_wg<char>(ROCSHMEM_CTX_DEFAULT, team, (char *) dest, (const char *) source,
                               (int) nelems, pe_root);
 }
@@ -1839,10 +1905,10 @@ __global__ ATTR_NO_INLINE void rocshmem_getmem_kernel(void *dest,
                                                       size_t nelems, int pe) {
   // rocSHMEM owns this launch (see putmem_on_stream/getmem_on_stream in
   // host.cpp), so it can safely claim the kernel's whole dynamic LDS for the
-  // TDM fast path -- this is the same opt-in rocshmem_set_tdm_lds() API any
+  // LDS-staged copy fast path -- this is the same opt-in rocshmem_set_lds_stage() API any
   // user kernel would call, just wired up internally here.
   extern __shared__ uint8_t lds[];
-  rocshmem_set_tdm_lds(lds, rocshmem_query_tdm_lds_bytes());
+  rocshmem_set_lds_stage(lds, rocshmem_query_lds_stage_bytes());
   // Use work-group collective getmem with default context
   rocshmem_getmem_wg(dest, source, nelems, pe);
 }
@@ -1851,7 +1917,7 @@ __global__ ATTR_NO_INLINE void rocshmem_putmem_kernel(void *dest,
                                                       const void *source,
                                                       size_t nelems, int pe) {
   extern __shared__ uint8_t lds[];
-  rocshmem_set_tdm_lds(lds, rocshmem_query_tdm_lds_bytes());
+  rocshmem_set_lds_stage(lds, rocshmem_query_lds_stage_bytes());
   // Use work-group collective putmem with default context
   rocshmem_putmem_wg(dest, source, nelems, pe);
 }
@@ -1860,15 +1926,27 @@ __global__ ATTR_NO_INLINE void rocshmem_putmem_signal_kernel(
     void *dest, const void *source, size_t nelems, uint64_t *sig_addr,
     uint64_t signal, int sig_op, int pe) {
   extern __shared__ uint8_t lds[];
-  rocshmem_set_tdm_lds(lds, rocshmem_query_tdm_lds_bytes());
+  rocshmem_set_lds_stage(lds, rocshmem_query_lds_stage_bytes());
   // Use work-group collective putmem_signal with default context
   rocshmem_putmem_signal_wg(dest, source, nelems, sig_addr, signal, sig_op, pe);
+}
+
+__global__ ATTR_NO_INLINE void rocshmem_signal_add_kernel(uint64_t *sig_addr,
+                                                          uint64_t signal,
+                                                          int pe) {
+  rocshmem_signal_add(sig_addr, signal, pe);
+}
+
+__global__ ATTR_NO_INLINE void rocshmem_signal_set_kernel(uint64_t *sig_addr,
+                                                          uint64_t signal,
+                                                          int pe) {
+  rocshmem_signal_set(sig_addr, signal, pe);
 }
 
 __global__ ATTR_NO_INLINE void rocshmem_signal_wait_until_kernel(
     uint64_t *sig_addr, int cmp, uint64_t cmp_value) {
   // Use default context to wait on signal
-  rocshmem_uint64_wait_until(sig_addr, cmp, cmp_value);
+  rocshmem_signal_wait_until(sig_addr, cmp, cmp_value);
 }
 
 __device__ void rocshmem_barrier_all() {
@@ -2422,6 +2500,12 @@ __device__ int rocshmem_team_translate_pe(rocshmem_team_t src_team, int src_pe,
   template __device__ int rocshmem_broadcast_wave<T>(                          \
       rocshmem_ctx_t ctx, rocshmem_team_t team, T * dest, const T *source,     \
       int nelems, int pe_root);                                                \
+  template __device__ void rocshmem_broadcast_wg<T>(                           \
+      rocshmem_team_t team, T * dest, const T *source,                         \
+      int nelems, int pe_root);                                                \
+  template __device__ int rocshmem_broadcast_wave<T>(                          \
+      rocshmem_team_t team, T * dest, const T *source,                         \
+      int nelems, int pe_root);                                                \
   template __device__ void rocshmem_ctx_alltoall_wg<T>(                        \
       rocshmem_ctx_t ctx, rocshmem_team_t team, T * dest, const T *source,     \
       int nelems);                                                             \
@@ -2429,6 +2513,8 @@ __device__ int rocshmem_team_translate_pe(rocshmem_team_t src_team, int src_pe,
       rocshmem_team_t team, T * dest, const T *source,                         \
       int nelems);                                                             \
   template __device__ int rocshmem_ctx_alltoall_wave<T>(rocshmem_ctx_t ctx,    \
+      rocshmem_team_t team, T *dest, const T *source, int nelems);             \
+  template __device__ int rocshmem_alltoall_wave<T>(                           \
       rocshmem_team_t team, T *dest, const T *source, int nelems);             \
   template __device__ void rocshmem_alltoallv_wg<T>(                           \
                                       rocshmem_team_t team,                    \
@@ -2783,11 +2869,21 @@ __device__ int rocshmem_team_translate_pe(rocshmem_team_t src_team, int src_pe,
       int nelems, int pe_root) {                                              \
     rocshmem_broadcast_wg<T>(ctx, team, dest, source, nelems, pe_root);       \
   }                                                                           \
+  __device__ void rocshmem_##TNAME##_broadcast_wg(                            \
+      rocshmem_team_t team, T *dest, const T *source,                         \
+      int nelems, int pe_root) {                                              \
+    rocshmem_broadcast_wg<T>(team, dest, source, nelems, pe_root);            \
+  }                                                                           \
   __device__ int rocshmem_ctx_##TNAME##_broadcast_wave(                       \
       rocshmem_ctx_t ctx, rocshmem_team_t team, T *dest, const T *source,     \
       int nelems, int pe_root) {                                              \
     return rocshmem_broadcast_wave<T>(ctx, team, dest,                        \
                                        source, nelems, pe_root);              \
+  }                                                                           \
+  __device__ int rocshmem_##TNAME##_broadcast_wave(                           \
+      rocshmem_team_t team, T *dest, const T *source,                         \
+      int nelems, int pe_root) {                                              \
+    return rocshmem_broadcast_wave<T>(team, dest, source, nelems, pe_root);   \
   }                                                                           \
   __device__ void rocshmem_ctx_##TNAME##_alltoall_wg(                         \
       rocshmem_ctx_t ctx, rocshmem_team_t team, T *dest, const T *source,     \
@@ -2802,6 +2898,10 @@ __device__ int rocshmem_team_translate_pe(rocshmem_team_t src_team, int src_pe,
   __device__ int rocshmem_ctx_##TNAME##_alltoall_wave(rocshmem_ctx_t ctx,     \
       rocshmem_team_t team, T *dest, const T *source, int nelems) {           \
     return rocshmem_ctx_alltoall_wave<T>(ctx, team, dest, source, nelems);    \
+  }                                                                           \
+  __device__ int rocshmem_##TNAME##_alltoall_wave(                            \
+      rocshmem_team_t team, T *dest, const T *source, int nelems) {           \
+    return rocshmem_alltoall_wave<T>(team, dest, source, nelems);             \
   }                                                                           \
   __device__ void rocshmem_##TNAME##_alltoallv_wg(                            \
                                       rocshmem_team_t team,                   \

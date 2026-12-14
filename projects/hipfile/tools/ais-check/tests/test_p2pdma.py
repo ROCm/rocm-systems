@@ -8,6 +8,7 @@
 # pylint: disable=missing-function-docstring
 
 import io
+import subprocess
 from collections import namedtuple
 
 import pytest
@@ -123,24 +124,17 @@ def test_first_matching_source_wins(monkeypatch, ais_check):
 # amdgpu_dkms_version(): parse the build number out of `dkms status`.
 # ---------------------------------------------------------------------------
 
-_Completed = namedtuple("CompletedProcess", "stdout")
 
-
-def _patch_dkms(monkeypatch, ais_check, *, stdout=None, exc=None, release="6.8.0-101"):
+def _patch_dkms(monkeypatch, ais_check, patch_run, *, stdout, release="6.8.0-101"):
     monkeypatch.setattr(ais_check.os, "uname", lambda: _fake_uname(release))
-
-    def fake_run(*_args, **_kwargs):
-        if exc is not None:
-            raise exc
-        return _Completed(stdout)
-
-    monkeypatch.setattr(ais_check.subprocess, "run", fake_run)
+    patch_run(stdout=stdout)
 
 
-def test_dkms_version_new_format(monkeypatch, ais_check):
+def test_dkms_version_new_format(monkeypatch, ais_check, patch_run):
     _patch_dkms(
         monkeypatch,
         ais_check,
+        patch_run,
         stdout=(
             "amdgpu/6.16.13-2278356.24.04, 6.8.0-101, x86_64: installed\n"
             "nvidia/555.42.06, 6.8.0-101, x86_64: installed\n"
@@ -150,20 +144,22 @@ def test_dkms_version_new_format(monkeypatch, ais_check):
     assert ais_check.amdgpu_dkms_version() == 2278356
 
 
-def test_dkms_version_old_format(monkeypatch, ais_check):
+def test_dkms_version_old_format(monkeypatch, ais_check, patch_run):
     _patch_dkms(
         monkeypatch,
         ais_check,
+        patch_run,
         stdout="amdgpu, 6.16.13-2327937.24.04, 6.8.0-101, x86_64: installed\n",
     )
 
     assert ais_check.amdgpu_dkms_version() == 2327937
 
 
-def test_dkms_version_prefers_running_kernel(monkeypatch, ais_check):
+def test_dkms_version_prefers_running_kernel(monkeypatch, ais_check, patch_run):
     _patch_dkms(
         monkeypatch,
         ais_check,
+        patch_run,
         release="6.8.0-101",
         stdout=(
             "amdgpu/6.16.13-1111111.24.04, 6.8.0-100, x86_64: installed\n"
@@ -174,10 +170,13 @@ def test_dkms_version_prefers_running_kernel(monkeypatch, ais_check):
     assert ais_check.amdgpu_dkms_version() == 2278356
 
 
-def test_dkms_version_falls_back_to_max_when_no_running_match(monkeypatch, ais_check):
+def test_dkms_version_falls_back_to_max_when_no_running_match(
+    monkeypatch, ais_check, patch_run
+):
     _patch_dkms(
         monkeypatch,
         ais_check,
+        patch_run,
         release="6.8.0-999",
         stdout=(
             "amdgpu/6.16.13-1111111.24.04, 6.8.0-100, x86_64: installed\n"
@@ -188,18 +187,25 @@ def test_dkms_version_falls_back_to_max_when_no_running_match(monkeypatch, ais_c
     assert ais_check.amdgpu_dkms_version() == 2278356
 
 
-def test_dkms_version_no_amdgpu_entry(monkeypatch, ais_check):
+def test_dkms_version_no_amdgpu_entry(monkeypatch, ais_check, patch_run):
     _patch_dkms(
         monkeypatch,
         ais_check,
+        patch_run,
         stdout="nvidia/555.42.06, 6.8.0-101, x86_64: installed\n",
     )
 
     assert ais_check.amdgpu_dkms_version() is None
 
 
-def test_dkms_version_missing_binary(monkeypatch, ais_check):
-    _patch_dkms(monkeypatch, ais_check, exc=FileNotFoundError())
+def test_dkms_version_missing_binary(ais_check, patch_run):
+    patch_run(exc=FileNotFoundError())
+
+    assert ais_check.amdgpu_dkms_version() is None
+
+
+def test_dkms_version_timeout(ais_check, patch_run):
+    patch_run(exc=subprocess.TimeoutExpired("dkms", ais_check.SUBPROCESS_TIMEOUT))
 
     assert ais_check.amdgpu_dkms_version() is None
 

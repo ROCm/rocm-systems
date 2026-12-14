@@ -266,12 +266,24 @@ static std::array<uint8_t, 16> make_token_buffer(uint64_t raw, size_t num_bytes)
 TEST(MI400TokenGeneratorTest, ConstructorThrowsOnNullBuffer)
 {
     EXPECT_THROW(mi400::TokenGenerator(nullptr, 10, 0, 0), std::exception);
+    EXPECT_THROW(mi400::TokenGenerator(nullptr, 10, 0, 0, false), std::exception);
 }
 
 TEST(MI400TokenGeneratorTest, ConstructorThrowsOnZeroSize)
 {
     uint8_t dummy[10] = {0};
     EXPECT_THROW(mi400::TokenGenerator(dummy, 0, 0, 0), std::exception);
+    EXPECT_THROW(mi400::TokenGenerator(dummy, 0, 0, 0, false), std::exception);
+}
+
+TEST(MI400TokenGeneratorTest, ConstructorThrowsOnTruncatedHeader)
+{
+    std::array<uint8_t, sizeof(mi400::header_type)> buffer{};
+    for (size_t size = 1; size < buffer.size(); ++size)
+    {
+        EXPECT_THROW(mi400::TokenGenerator(buffer.data(), size, 0, 0), std::exception);
+        EXPECT_NO_THROW(mi400::TokenGenerator(buffer.data(), size, 0, 0, false));
+    }
 }
 
 TEST(MI400TokenGeneratorTest, UpdateFifoAndGetValuInst)
@@ -391,7 +403,7 @@ TEST(MI400TokenGeneratorTest, NextInstPathsUpdateFifo)
         buffer[offset + 1] = static_cast<uint8_t>((inst.raw >> 8) & 0xFF);
         buffer[offset + 2] = static_cast<uint8_t>((inst.raw >> 16) & 0xFF);
 
-        TestMI400TokenGenerator gen(buffer.data(), c.buffer_size, 0, 0);
+        TestMI400TokenGenerator gen(buffer.data(), c.buffer_size, 0, 0, false);
         auto token = gen.next();
 
         EXPECT_EQ(token.type, RdnaType::INST);
@@ -410,7 +422,7 @@ TEST(MI400TokenGeneratorTest, NextValuAndLongTokenPaths)
         valu.wavetm = 0;
 
         auto buffer = make_token_buffer(valu.raw, 1);
-        TestMI400TokenGenerator gen(buffer.data(), buffer.size(), 0, 0);
+        TestMI400TokenGenerator gen(buffer.data(), buffer.size(), 0, 0, false);
         gen.FIFO[0] = 9;
 
         auto token = gen.next();
@@ -427,12 +439,71 @@ TEST(MI400TokenGeneratorTest, NextValuAndLongTokenPaths)
         buffer[0] = 0x21; // NEW_PC_GFX12 encoding: {1,0,0,0,0,1,0}
         buffer[8] = 0xAB; // consumed by bits_toread > 64 path
 
-        TestMI400TokenGenerator gen(buffer.data(), buffer.size(), 0, 0);
+        TestMI400TokenGenerator gen(buffer.data(), buffer.size(), 0, 0, false);
         auto token = gen.next();
 
         EXPECT_EQ(token.type, RdnaType::NEW_PC_GFX12);
         EXPECT_EQ(token.contents, 0xAB00000000000000ull);
     }
+}
+
+// The padded (fast) and unpadded (tail) read loops must treat realtime timestamps the same way:
+// duplicates on the same shader clock are merged, and the token is handed to the parser.
+TEST(MI400TokenGeneratorTest, TailLoopMatchesPaddedLoopForRealtimeTimestamp)
+{
+    gfx12::timestamp_type ts{};
+    ts.header = 0b0000001;
+    ts.rt = 1;
+    ts.pl = 0;
+    ts.time = 0x1000ull;
+
+    // 16 bytes: the first timestamp is read by the padded loop, the second by the tail loop.
+    std::array<uint8_t, 2 * sizeof(uint64_t)> buffer{};
+    std::memcpy(buffer.data(), &ts.raw, sizeof(ts.raw));
+    std::memcpy(buffer.data() + sizeof(ts.raw), &ts.raw, sizeof(ts.raw));
+
+    mi400::TokenGenerator gen(buffer.data(), buffer.size(), 0, 0, false);
+
+    auto first = gen.next();
+    EXPECT_EQ(first.type, RdnaType::TIMESTAMP);
+    EXPECT_EQ(first.contents, ts.raw);
+
+    auto second = gen.next();
+    EXPECT_EQ(second.type, RdnaType::TIMESTAMP);
+    EXPECT_EQ(second.contents, ts.raw);
+
+    ASSERT_EQ(gen.realtime.size(), 1u);
+    EXPECT_EQ(gen.realtime.front().realtime_clock, ts.time);
+}
+
+// After a WAVE_START_EXT with WSM != 3 exactly one extension byte is skipped; the tokens that
+// follow must still be decoded.
+TEST(MI400TokenGeneratorTest, WaveStartExtExtensionByteDoesNotSwallowStream)
+{
+    mi400::header_type header{};
+    header.header = 0b0010001;
+    header.version = 5;
+    header.WSM = 0;
+
+    std::array<uint8_t, 8 + 5 + 1 + 3 + 16> buffer{};
+    std::memcpy(buffer.data(), &header.raw, sizeof(header.raw));
+    buffer[8] = 0b11100;     // WAVE_START_EXT, 40 bits
+    buffer[13] = 0xFF;       // extension byte, must be skipped whatever it holds
+    buffer[14] = 0b01100001; // EVENT, 24 bits
+
+    mi400::TokenGenerator gen(buffer.data(), buffer.size(), 0, 0);
+
+    int events = 0;
+    for (int i = 0; i < 64 && gen.nextValid(); i++)
+        if (gen.next().type == RdnaType::EVENT) events++;
+
+    EXPECT_EQ(events, 1);
+}
+
+// tdm_other_simd used to be listed twice, and the NONE entry won.
+TEST(MI400WaveTest, TdmOtherSimdIsReportedAsOtherSimd)
+{
+    EXPECT_EQ(mi400::map_to_common_type(172, 0).category, WaveInstCategory::VMEM_OTHER_SIMD);
 }
 
 TEST(MI400TokenGeneratorTest, SafeReaderHandlesRealtimeValuAndExtendedPcTokens)
@@ -447,7 +518,7 @@ TEST(MI400TokenGeneratorTest, SafeReaderHandlesRealtimeValuAndExtendedPcTokens)
         std::array<uint8_t, sizeof(uint64_t)> buffer{};
         std::memcpy(buffer.data(), &ts.raw, sizeof(ts.raw));
 
-        mi400::TokenGenerator gen(buffer.data(), buffer.size(), 0, 0);
+        mi400::TokenGenerator gen(buffer.data(), buffer.size(), 0, 0, false);
         auto token = gen.next();
 
         EXPECT_EQ(token.type, RdnaType::TIMESTAMP);
@@ -462,7 +533,7 @@ TEST(MI400TokenGeneratorTest, SafeReaderHandlesRealtimeValuAndExtendedPcTokens)
         valu.wavetm = 0;
 
         std::array<uint8_t, 1> buffer{static_cast<uint8_t>(valu.raw)};
-        TestMI400TokenGenerator gen(buffer.data(), buffer.size(), 0, 0);
+        TestMI400TokenGenerator gen(buffer.data(), buffer.size(), 0, 0, false);
         gen.FIFO[0] = 9;
 
         auto token = gen.next();
@@ -479,7 +550,7 @@ TEST(MI400TokenGeneratorTest, SafeReaderHandlesRealtimeValuAndExtendedPcTokens)
         buffer[0] = 0x21; // NEW_PC_GFX12 encoding: {1,0,0,0,0,1,0}
         buffer[8] = 0xAB;
 
-        TestMI400TokenGenerator gen(buffer.data(), buffer.size(), 0, 0);
+        TestMI400TokenGenerator gen(buffer.data(), buffer.size(), 0, 0, false);
         auto token = gen.next();
 
         EXPECT_EQ(token.type, RdnaType::NEW_PC_GFX12);
@@ -490,7 +561,7 @@ TEST(MI400TokenGeneratorTest, SafeReaderHandlesRealtimeValuAndExtendedPcTokens)
 TEST(MI400TokenGeneratorTest, EmptyBufferTerminates)
 {
     uint8_t buffer[1] = {0};
-    mi400::TokenGenerator gen(buffer, 1, 0, 0);
+    mi400::TokenGenerator gen(buffer, 1, 0, 0, false);
 
     int count = 0;
     while (gen.nextValid() && count < 100)

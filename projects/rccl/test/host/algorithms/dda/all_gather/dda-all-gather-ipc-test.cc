@@ -111,11 +111,16 @@ TEST_F(DdaAllGatherIpcMicrotest, Eligible_PerRankBytesMustBeMultipleOf16) {
   EXPECT_TRUE(Eligible(16, ncclBfloat16));
 }
 
-// Eligibility compares one rank's bytes with scratch, but the launcher needs room for all eight; a fix flips this pin.
-TEST_F(DdaAllGatherIpcMicrotest, Eligible_KnownBug_ScratchCheckUsesPerRankBytesNotGatheredTotal) {
-  comm().ddaScratchBytes = 64;
+// Eligibility checks the gathered total against scratch, as the launcher does, so an eligible call always launches.
+TEST_F(DdaAllGatherIpcMicrotest, Eligible_ScratchCheckUsesGatheredTotal) {
+  comm().ddaScratchBytes = 8 * 64;
   EXPECT_TRUE(Eligible(16));
   EXPECT_FALSE(Eligible(20));
+  comm().ddaScratchBytes = 8 * 64 - 1;
+  EXPECT_FALSE(Eligible(16));
+  // One rank's 64 bytes fit, but the gathered 512 do not.
+  comm().ddaScratchBytes = 64;
+  EXPECT_FALSE(Eligible(16));
   EXPECT_EQ(Run(16), ncclInvalidArgument);
   EXPECT_TRUE(g_ddaLaunches.empty());
 }
@@ -181,6 +186,21 @@ TEST_F(DdaAllGatherIpcMicrotest, Launch_GridMatchesBlocksAndCapsAt24) {
 TEST_F(DdaAllGatherIpcMicrotest, Blocks_SizedOnBytesNotElements) {
   EXPECT_EQ(ncclAllGatherDdaIpcBlocks(nullptr, 1u << 13, ncclFloat16), 2u);
   EXPECT_EQ(ncclAllGatherDdaIpcBlocks(nullptr, 1u << 13, ncclFloat32), 4u);
+}
+
+void* const kStagingBankPeerPtrsDev = reinterpret_cast<void*>(0xBA0);
+
+// The banked footprint is the shard this rank stages, not the gathered total.
+TEST_F(DdaAllGatherIpcMicrotest, Launch_BankedScratchBanksAShardThatFitsABank) {
+  comm().ddaIpcBarrierState = BankedBarrierState<DdaIpcBarrierState>(1024, kStagingBankPeerPtrsDev);
+  ASSERT_EQ(Run(256), ncclSuccess);
+  ASSERT_EQ(Run(260), ncclSuccess);
+  ASSERT_EQ(g_ddaLaunches.size(), 2u);
+  EXPECT_EQ(g_ddaLaunches[0].kernel, KernelPtr(&dda::common::ddaAllGatherIpc<int8_t, 8, false, true>));
+  EXPECT_EQ(g_ddaLaunches[0].Arg<int8_t**>(0), kStagingBankPeerPtrsDev);
+  EXPECT_TRUE(SameBarrier(g_ddaLaunches[0].Arg<IpcGpuBarrier>(5), comm().ddaIpcBarrierState->barrierHost));
+  EXPECT_EQ(g_ddaLaunches[1].kernel, Kernel());
+  EXPECT_EQ(g_ddaLaunches[1].Arg<int8_t**>(0), comm().ddaPeerPtrsDev);
 }
 
 TEST_F(DdaAllGatherIpcMicrotest, Launch_LaunchErrorIsReported) {

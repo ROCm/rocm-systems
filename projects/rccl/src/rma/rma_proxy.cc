@@ -14,6 +14,7 @@
 #include "gdrwrap.h"
 #include "comm.h"
 #include "bootstrap.h"
+#include "bootstrap_agree.h"
 #include "compiler.h"
 #include "rma/rma.h"
 #include "rma/rma_proxy.h"
@@ -28,6 +29,42 @@ NCCL_PARAM(RmaProxyQueueSize, "RMA_PROXY_QUEUE_SIZE", -1);
 // [RCCL] Off by default: cpuAccessSignals/flush buffers may be host memory whose
 // dmabuf export fails (INVALID_AGENT) on ROCm; opt in via NCCL_RMA_USE_DMABUF=1.
 RCCL_PARAM(RmaProxyUseDMABUF, "RMA_USE_DMABUF", 0);
+
+// [RCCL] Applies the RMA_USE_DMABUF=0 default only where the NIC takes GPU VAs; without NCCL_PTR_CUDA
+// it registers GPU memory only through DMA-BUF.
+static void rcclRmaProxyStripDmaBuf(ncclNetProperties_t* props) {
+  if (rcclParamRmaProxyUseDMABUF() == 0 && (props->ptrSupport & NCCL_PTR_CUDA)) {
+    props->ptrSupport &= ~NCCL_PTR_DMABUF;
+  }
+}
+
+// world / rail-peer indexing conversion
+ncclResult_t ncclRmaProxyWorldToPeer(const struct ncclRmaProxyCtx* ctx, int worldRank, int* peer) {
+  struct ncclComm* comm = ctx->comm;
+  if (worldRank < 0 || worldRank >= comm->nRanks) {
+    WARN("Rank %d cannot map world rank %d to RMA rail peer (nRanks=%d)", comm->rank, worldRank, comm->nRanks);
+    return ncclInvalidArgument;
+  }
+  if (ctx->ctxStride <= 0 || (worldRank - comm->rank) % ctx->ctxStride != 0) {
+    WARN("Rank %d cannot reach world rank %d on this RMA context: addresses world ranks at stride %d only", comm->rank,
+         worldRank, ctx->ctxStride);
+    return ncclInvalidArgument;
+  }
+  int railPeer = (int)idivFast32((uint32_t)worldRank, (uint32_t)comm->rmaBaseStride, comm->rmaBaseStride_rcp32);
+  int nPeers = (int)idivFast32((uint32_t)comm->nRanks, (uint32_t)comm->rmaBaseStride, comm->rmaBaseStride_rcp32);
+  if (railPeer >= nPeers) {
+    WARN("Rank %d mapped world rank %d to rail peer %d, which is out of range (nPeers=%d)", comm->rank, worldRank,
+         railPeer, nPeers);
+    return ncclInternalError;
+  }
+  *peer = railPeer;
+  return ncclSuccess;
+}
+
+int ncclRmaProxyPeerToWorld(struct ncclComm* comm, int peer) {
+  return peer * comm->rmaBaseStride +
+         (int)imodFast32((uint32_t)comm->rank, (uint32_t)comm->rmaBaseStride, comm->rmaBaseStride_rcp32);
+}
 
 // Default total number of internal RMA contexts provisioned for hierarchical CE
 // collectives. The contexts are distributed round-robin across the available
@@ -147,9 +184,7 @@ static ncclResult_t ncclRmaProxyCtxAlloc(struct ncclComm* comm, ncclRma_t* rmaCo
   size_t signalsBufSize = signalSlots * sizeof(uint64_t);
   // [RCCL] Optionally strip DMA-BUF: signals may back onto memory whose dmabuf export fails on ROCm.
   ncclNetProperties_t props_tmp = rmaProxyCtx->props;
-  if (rcclParamRmaProxyUseDMABUF() == 0) {
-    props_tmp.ptrSupport &= ~NCCL_PTR_DMABUF;
-  }
+  rcclRmaProxyStripDmaBuf(&props_tmp);
 #if !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
   NCCLCHECK(ncclCuMemAlloc((void**)&rmaProxyCtx->signalsDev, &rmaProxyCtx->signalsCumemhandle, CU_MEM_HANDLE_TYPE_NONE,
                            signalsBufSize, comm->memManager));
@@ -173,7 +208,12 @@ static ncclResult_t ncclRmaProxyCtxAlloc(struct ncclComm* comm, ncclRma_t* rmaCo
   // Sanitize and set up the lock-free circular buffer queue size
   uint64_t queueSize = ncclParamRmaProxyQueueSize();
   uint32_t maxRequests = NCCL_NET_MAX_REQUESTS * rmaProxyCtx->props.maxRecvs;
-  rmaProxyCtx->maxInflightRequests = maxRequests;
+  // RCCL: a multi-segment request may post a whole round of WRs, so the backend's send queue bounds requests in flight.
+  rmaProxyCtx->maxInflightRequests = rcclRmaProxyMaxInflightRequests(comm->rcclMultiSegRma, maxRequests);
+  if (rmaProxyCtx->maxInflightRequests < maxRequests) {
+    INFO(NCCL_INIT | NCCL_NET, "RMA proxy: %u requests in flight per peer (of %u) for multi-segment RMA chains",
+         rmaProxyCtx->maxInflightRequests, maxRequests);
+  }
   if (queueSize == -1) {
     queueSize = maxRequests;
   }
@@ -219,9 +259,7 @@ static ncclResult_t ncclRmaProxyCtxAllocGraph(struct ncclComm* comm, ncclRma_t* 
   // [RCCL] Strip DMA-BUF like ncclRmaProxyCtxAlloc: cpuAccessSignals may be
   // host memory (GDRCopy off), whose dmabuf export fails (INVALID_AGENT).
   ncclNetProperties_t props_tmp = rmaProxyCtx->props;
-  if (rcclParamRmaProxyUseDMABUF() == 0) {
-    props_tmp.ptrSupport &= ~NCCL_PTR_DMABUF;
-  }
+  rcclRmaProxyStripDmaBuf(&props_tmp);
   // Allocate the CPU-accessible signal for graph capture and then register the memory region with the RMA plugin.
   NCCLCHECK(allocMemCPUAccessible(&rmaProxyCtx->cpuAccessSignals, &rmaProxyCtx->cpuAccessSignalsDev, signalSlots, 0,
                                   &rmaProxyCtx->cpuAccessSignalsGdrHandle, comm->memManager));
@@ -254,16 +292,25 @@ static ncclResult_t ncclRmaProxyCtxAllocGraph(struct ncclComm* comm, ncclRma_t* 
   return ncclSuccess;
 }
 
-ncclResult_t ncclRmaProxyCreateContext(struct ncclComm* comm, void* collComm, ncclNetProperties_t props,
+ncclResult_t ncclRmaProxyCreateContext(struct ncclComm* comm, void* collComm, int rankStride, ncclNetProperties_t props,
                                        int collCommIdx, void** outRmaProxyCtx) {
   ncclResult_t ret = ncclSuccess;
   // Get the RMA plugin interface
   ncclRma_t* rmaComm = (ncclRma_t*)comm->rmaState.rmaProxyState.ncclRma;
+  int* peerArray = nullptr;
+  int peerArrayCount = 0;
+  ncclRmaConfig_t config;
+  struct ncclRmaProxyCtx* rmaProxyCtx = nullptr;
 
-  ncclRmaConfig_t config = {1, comm->config.trafficClass, 1};
+  int nPeers = (int)idivFast32((uint32_t)comm->nRanks, (uint32_t)comm->rmaBaseStride, comm->rmaBaseStride_rcp32);
+  int myPeer = (int)idivFast32((uint32_t)comm->rank, (uint32_t)comm->rmaBaseStride, comm->rmaBaseStride_rcp32);
+  NCCLCHECKGOTO(ncclCalloc(&peerArray, DIVUP(nPeers, rankStride)), ret, fail);
+  for (int peer = myPeer % rankStride; peer < nPeers; peer += rankStride) {
+    peerArray[peerArrayCount++] = peer;
+  }
+  config = {1, comm->config.trafficClass, peerArray, peerArrayCount};
 
   // Allocate the RMA proxy context
-  struct ncclRmaProxyCtx* rmaProxyCtx = nullptr;
   NCCLCHECKGOTO(ncclCalloc(&rmaProxyCtx, 1), ret, fail);
 
   rmaProxyCtx->comm = comm;
@@ -271,16 +318,19 @@ ncclResult_t ncclRmaProxyCreateContext(struct ncclComm* comm, void* collComm, nc
   rmaProxyCtx->props = props;
   // rmaComm (NIC) this context uses for its data-window MR handle lookups.
   rmaProxyCtx->collCommIdx = collCommIdx;
+  rmaProxyCtx->ctxStride = comm->rmaBaseStride * rankStride;
+
   NCCLCHECKGOTO(rmaComm->createContext(collComm, &config, &rmaProxyCtx->rmaCtx), ret, fail);
 
   NCCLCHECKGOTO(ncclRmaProxyCtxAlloc(comm, rmaComm, rmaProxyCtx), ret, fail);
   NCCLCHECKGOTO(ncclRmaProxyCtxAllocGraph(comm, rmaComm, rmaProxyCtx), ret, fail);
 
   *outRmaProxyCtx = rmaProxyCtx;
-
-  return ncclSuccess;
+  goto exit;
 fail:
   ncclRmaProxyDestroyContext(rmaComm, rmaProxyCtx);
+exit:
+  free(peerArray);
   return ret;
 }
 
@@ -380,8 +430,17 @@ ncclResult_t ncclRmaProxyDestroyContext(ncclRma_t* rmaComm, void* rmaProxyCtx) {
 
 // ---- Memory registration ----
 
-ncclResult_t ncclRmaProxyRegister(struct ncclComm* comm, void* address, size_t size,
-                                  void* rmaHostWins[NCCL_RMA_MAX_CONNECTIONS]) {
+// RCCL: fd -1 asks a per-segment backend to walk the window (see transport/rccl_mseg.h); no DMA-BUF uses regMrSym.
+static ncclResult_t rcclRmaProxyRegMrSymSegments(ncclRma_t* rmaComm, void* rmaCollComm, ncclNetProperties_t props,
+                                                 void* addr, size_t size, void** mhandle) {
+  if (ncclParamDmaBufEnable() && rmaComm->regMrSymDmaBuf != nullptr && (props.ptrSupport & NCCL_PTR_DMABUF)) {
+    return rmaComm->regMrSymDmaBuf(rmaCollComm, addr, size, NCCL_PTR_CUDA, 0, -1, 0, mhandle);
+  }
+  return rmaComm->regMrSym(rmaCollComm, addr, size, NCCL_PTR_CUDA, 0, mhandle);
+}
+
+static ncclResult_t rmaProxyRegister(struct ncclComm* comm, void* address, size_t size,
+                                     void* rmaHostWins[NCCL_RMA_MAX_CONNECTIONS], bool walkSegments) {
   struct ncclRmaProxyState* rmaProxyState = &comm->rmaState.rmaProxyState;
   for (int n = 0; n < rmaProxyState->rmaCommCount; n++) {
     // [RCCL] Symmetric windows are cuMem/VMM allocations; export their dmabuf via
@@ -393,18 +452,31 @@ ncclResult_t ncclRmaProxyRegister(struct ncclComm* comm, void* address, size_t s
       props_tmp.ptrSupport &= ~NCCL_PTR_DMABUF;
     }
 #else
-    if (rcclParamRmaProxyUseDMABUF() == 0) {
-      props_tmp.ptrSupport &= ~NCCL_PTR_DMABUF;
-    }
+    rcclRmaProxyStripDmaBuf(&props_tmp);
 #endif
-    NCCLCHECK(ncclRmaProxyRegMrSym(rmaProxyState->ncclRma, rmaProxyState->rmaComms[n], props_tmp, address, size,
-                                   NCCL_PTR_CUDA, 0, &rmaHostWins[n], true));
+    if (walkSegments) {
+      NCCLCHECK(rcclRmaProxyRegMrSymSegments(rmaProxyState->ncclRma, rmaProxyState->rmaComms[n],
+                                             rmaProxyState->props[n], address, size, &rmaHostWins[n]));
+    } else {
+      NCCLCHECK(ncclRmaProxyRegMrSym(rmaProxyState->ncclRma, rmaProxyState->rmaComms[n], props_tmp, address, size,
+                                     NCCL_PTR_CUDA, 0, &rmaHostWins[n], true));
+    }
     if (rmaHostWins[n] == NULL) {
       WARN("rank %d - RMA Symmetric register failed: buff %p, size %ld", comm->rank, address, size);
       return ncclSystemError;
     }
   }
   return ncclSuccess;
+}
+
+ncclResult_t ncclRmaProxyRegister(struct ncclComm* comm, void* address, size_t size,
+                                  void* rmaHostWins[NCCL_RMA_MAX_CONNECTIONS]) {
+  return rmaProxyRegister(comm, address, size, rmaHostWins, false);
+}
+
+ncclResult_t rcclRmaProxyRegisterMultiSeg(struct ncclComm* comm, void* address, size_t size,
+                                          void* rmaHostWins[NCCL_RMA_MAX_CONNECTIONS]) {
+  return rmaProxyRegister(comm, address, size, rmaHostWins, comm->rcclMultiSegRma);
 }
 
 ncclResult_t ncclRmaProxyDeregister(struct ncclComm* comm, void* rmaHostWins[NCCL_RMA_MAX_CONNECTIONS]) {
@@ -495,30 +567,32 @@ ncclResult_t ncclRmaProxyConnectOnce(struct ncclComm* comm) {
   rmaCommCount = std::min<int>(rmaProxyState->rmaCommCount, NCCL_RMA_MAX_CONNECTIONS);
   rmaCommCount = std::min<int>(rmaCommCount, ndev);
 
-  int* allCommCounts = NULL;
   void** handles = NULL;
   char* allHandles = NULL;
 
   // Get the min local net count from all ranks
-  NCCLCHECK(ncclCalloc(&allCommCounts, comm->nRanks));
-  allCommCounts[comm->rank] = rmaCommCount;
-  NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, allCommCounts, sizeof(int)), ret, fail);
-  for (int i = 0; i < comm->nRanks; i++) {
-    rmaCommCount = std::min<int>(rmaCommCount, allCommCounts[i]);
-  }
-  free(allCommCounts);
-  allCommCounts = NULL;
+  NCCLCHECKGOTO(ncclBootstrapAllReduceMin(comm, &rmaCommCount), ret, fail);
 
   if (rmaCommCount == 0) {
-    WARN("Rma connect : min local net count is zero");
-    ret = ncclSystemError;
+    // [RCCL] All ranks see 0 after the count allgather when any rank's NIC is cross-domain on gfx1250;
+    // disable RMA proxy globally so internal init paths (e.g. ncclSymkInitOnce) can fall back cleanly.
+    WARN("RMA connect: a rank selected a NIC outside its GPU's PCI domain");
+    comm->globalRmaProxySupport = false;
+    ret = ncclInvalidUsage;
     goto fail;
   }
   rmaProxyState->rmaCommCount = rmaCommCount;
 
   NCCLCHECKGOTO(ncclCalloc(&allHandles, (size_t)comm->nRanks * NCCL_NET_HANDLE_MAXSIZE), ret, fail);
-  NCCLCHECKGOTO(ncclCalloc(&handles, comm->nRanks), ret, fail);
-  for (int r = 0; r < comm->nRanks; r++) handles[r] = allHandles + r * NCCL_NET_HANDLE_MAXSIZE;
+  // Loop over peers (rail-mates) only: we only connect to the specified rail's subset of handles, not every NIC (allHandles)
+  int nPeers, myPeer;
+  nPeers = (int)idivFast32((uint32_t)comm->nRanks, (uint32_t)comm->rmaBaseStride, comm->rmaBaseStride_rcp32);
+  myPeer = (int)idivFast32((uint32_t)comm->rank, (uint32_t)comm->rmaBaseStride, comm->rmaBaseStride_rcp32);
+  NCCLCHECKGOTO(ncclCalloc(&handles, nPeers), ret, fail);
+  for (int peer = 0; peer < nPeers; peer++) {
+    // Select each railmate's handle by its WORLD rank; handles[] points into allHandles[].
+    handles[peer] = allHandles + (size_t)ncclRmaProxyPeerToWorld(comm, peer) * NCCL_NET_HANDLE_MAXSIZE;
+  }
 
   for (int n = 0; n < rmaCommCount; n++) {
     void* listenComm;
@@ -526,8 +600,8 @@ ncclResult_t ncclRmaProxyConnectOnce(struct ncclComm* comm) {
                                                  allHandles + NCCL_NET_HANDLE_MAXSIZE * comm->rank, &listenComm),
                   ret, fail);
     NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, allHandles, NCCL_NET_HANDLE_MAXSIZE), ret, fail);
-    NCCLCHECKGOTO(rmaProxyState->ncclRma->connect(comm->netContext, handles, comm->nRanks, comm->rank, listenComm,
-                                                  rmaProxyState->rmaComms + n),
+    NCCLCHECKGOTO(rmaProxyState->ncclRma->connect(comm->netContext, handles, nPeers, myPeer, listenComm,
+                                                  rmaProxyState->rmaComms + n, comm->abortFlag),
                   ret, fail);
     NCCLCHECKGOTO(rmaProxyState->ncclRma->getProperties(localRmaDevs[n], &rmaProxyState->props[n]), ret, fail);
     NCCLCHECKGOTO(rmaProxyState->ncclRma->closeListen(listenComm), ret, fail);
@@ -546,13 +620,27 @@ ncclResult_t ncclRmaProxyConnectOnce(struct ncclComm* comm) {
   rmaProxyState->numIntCtx = ncclRmaWantInternalCtx(comm) ? ncclNumRmaIntCtx() : 0;
   rmaProxyState->rmaProxyCtxCount = comm->config.numRmaCtx + rmaProxyState->numIntCtx;
   NCCLCHECK(ncclCalloc(&rmaProxyState->rmaProxyCtxs, rmaProxyState->rmaProxyCtxCount));
-  for (int n = 0; n < rmaProxyState->rmaProxyCtxCount; n++) {
-    // Both ranges map round-robin to the physical RMA communicators; the
-    // internal range lands NCCL_RMA_INT_CTX_PER_NIC contexts on each.
-    int collCommIdx = (n < comm->config.numRmaCtx ? n : n - comm->config.numRmaCtx) % rmaProxyState->rmaCommCount;
-    NCCLCHECKGOTO(ncclRmaProxyCreateContext(comm, rmaProxyState->rmaComms[collCommIdx],
+
+  int userRankStride;
+  userRankStride =
+    comm->config.numRmaCtx > 0 ?
+      (int)idivFast32((uint32_t)comm->rmaUserCtxStride, (uint32_t)comm->rmaBaseStride, comm->rmaBaseStride_rcp32) :
+      1;
+  // USER CONTEXTS: use rankStride=(userStride / baseStride)
+  for (int n = 0; n < comm->config.numRmaCtx; n++) {
+    int collCommIdx = n % rmaProxyState->rmaCommCount;
+    NCCLCHECKGOTO(ncclRmaProxyCreateContext(comm, rmaProxyState->rmaComms[collCommIdx], userRankStride,
                                             rmaProxyState->props[collCommIdx], collCommIdx,
                                             &rmaProxyState->rmaProxyCtxs[n]),
+                  ret, fail);
+  }
+
+  // INTERNAL CONTEXTS: use rankStride=1 (full rail); don't want NCCL_RMA_RANK_STRIDE affecting NCCL's own algorithms
+  for (int n = 0; n < rmaProxyState->numIntCtx; n++) {
+    int collCommIdx = n % rmaProxyState->rmaCommCount;
+    NCCLCHECKGOTO(ncclRmaProxyCreateContext(comm, rmaProxyState->rmaComms[collCommIdx], /*rankStride=*/1,
+                                            rmaProxyState->props[collCommIdx], collCommIdx,
+                                            &rmaProxyState->rmaProxyCtxs[comm->config.numRmaCtx + n]),
                   ret, fail);
   }
 
@@ -561,14 +649,16 @@ ncclResult_t ncclRmaProxyConnectOnce(struct ncclComm* comm) {
   rmaProxyState->thread = std::thread(ncclRmaProxyProgressThread, rmaProxyState);
   ncclSetThreadName(rmaProxyState->thread, "NCCL RMA PPrg%2d", comm->cudaDev);
 
-  INFO(NCCL_INIT, "Rank %d ncclRmaProxyConnectOnce: rmaCommCount %d rmaProxyCtxCount:%d", comm->rank, rmaCommCount,
-       rmaProxyState->rmaProxyCtxCount);
+  INFO(NCCL_INIT,
+       "Rank %d ncclRmaProxyConnectOnce: rmaCommCount %d rmaProxyCtxCount:%d baseStride %d rail(nPeers %d myPeer %d) "
+       "userCtxStride %d userRankStride %d",
+       comm->rank, rmaCommCount, rmaProxyState->rmaProxyCtxCount, comm->rmaBaseStride, nPeers, myPeer,
+       comm->rmaUserCtxStride, userRankStride);
 
 exit:
   if (ret == ncclSuccess) rmaProxyState->connected = true;
   return ret;
 fail:
-  free(allCommCounts);
   free(allHandles);
   free(handles);
   goto exit;
@@ -628,6 +718,12 @@ ncclResult_t dumpRmaProxyState(struct ncclRmaProxyState* rmaProxyState) {
       printf("    rmaCollComms: %p\n", ctx->rmaCollComm);
       if (ctx && ctx->comm) {
         printf("    nRanks: %d, myRank: %d\n", ctx->comm->nRanks, ctx->comm->rank);
+        printf("    rail: num_ranks_on_rail %d, my_index_on_rail %d, baseStride %d, ctxStride %d\n",
+               (int)idivFast32((uint32_t)ctx->comm->nRanks, (uint32_t)ctx->comm->rmaBaseStride,
+                               ctx->comm->rmaBaseStride_rcp32),
+               (int)idivFast32((uint32_t)ctx->comm->rank, (uint32_t)ctx->comm->rmaBaseStride,
+                               ctx->comm->rmaBaseStride_rcp32),
+               ctx->comm->rmaBaseStride, ctx->ctxStride);
         printf("    queueSize: %zu\n", ctx->queueSize);
         // dump per-peer information
         for (int peer = 0; peer < ctx->comm->nRanks; peer++) {

@@ -34,6 +34,7 @@ using bf162 = __nv_bfloat162;
 #endif
 
 #include "algorithms/dda/device/dda_kernel_params.h"
+#include "bitops.h"
 #include "nccl_device/rccl_ptr.h"
 
 namespace dda::common {
@@ -211,28 +212,38 @@ static inline __device__ void allGather(T* const* __restrict__ ipcbuffs, T* __re
   }
 }
 
-inline uint32_t divRoundUp(size_t a, size_t b) {
-  uint32_t y = static_cast<uint32_t>((a + b - 1) / b);
+// Returns size_t: at >= 64 GiB the thread and warp counts exceed uint32, so narrow only after clamping.
+inline size_t divRoundUp(size_t a, size_t b) {
+  size_t y = (a + b - 1) / b;
   if (y == 0) {
     y = 1;
   }
   return y;
 }
 
+// Block width of the DDA Simple kernels (getGridAndBlockDims).
+constexpr uint32_t kDdaSimpleThreads = 512;
+
 // True if per-rank data fits in one CUDA block (512 threads, 16-byte loads per thread).
 // Same threshold as getGridAndBlockDims(). DDA AlltoAll uses it to choose in-kernel
 // staging copy for small messages vs pre-kernel cudaMemcpyAsync for larger ones.
 inline bool ddaAlltoAllSingleBlockGrid(size_t count, int typeSize) {
-  constexpr uint32_t kThreadsPerBlock = 512;
   const uint32_t elementsPerThread = 16 / typeSize;
-  return count < elementsPerThread * kThreadsPerBlock;
+  return count < elementsPerThread * kDdaSimpleThreads;
 }
 
 // copyFromSrcToDest loads user buffers as uint4, so both pointers have to be
-// 16-byte aligned. Shared by the IPC eligibility checks.
+// 16-byte aligned. Shared by the IPC eligibility checks, and by the fabric LL128
+// launchers to pick their kernels' user-buffer access (never their eligibility).
 inline bool ddaUserBuffers16ByteAligned(const void* sendbuff, const void* recvbuff) {
   return (reinterpret_cast<uintptr_t>(sendbuff) % 16) == 0 &&
          (reinterpret_cast<uintptr_t>(recvbuff) % 16) == 0;
+}
+
+// Picks this rank's aligned or any-address user-buffer instance; both use the same wire format.
+template <typename Pick>
+inline auto ddaPickAligned(bool aligned, Pick pick) {
+  return aligned ? pick(std::true_type{}) : pick(std::false_type{});
 }
 
 // Reduce-scatter IPC copies each shard inside the kernel at or below this size.
@@ -247,10 +258,16 @@ enum class DdaRsIpcStaging {
 };
 
 inline DdaRsIpcStaging ddaReduceScatterIpcStaging(size_t recvcount, int typeSize) {
-  if (recvcount * static_cast<size_t>(typeSize) <= kDdaRsIpcKernelCopyMaxBytes) {
+  if (recvcount * static_cast<size_t>(typeSize) < kDdaRsIpcKernelCopyMaxBytes) {
     return DdaRsIpcStaging::InKernel;
   }
   return DdaRsIpcStaging::HostPreCopy;
+}
+
+// True when the DDA IPC AllReduce tree kernel copies sendbuff itself.
+// 0 keeps every tree on the host copy.
+inline bool ddaAllReduceTreeIpcStagesInKernel(size_t bytes, size_t kernelCopyMaxBytes) {
+  return bytes <= kernelCopyMaxBytes;
 }
 
 constexpr uint32_t calcBlockCount(size_t numThreads, size_t threadsPerBlock, size_t maxBlocks) {
@@ -265,25 +282,37 @@ constexpr uint32_t calcBlockCount(size_t numThreads, size_t threadsPerBlock, siz
   return y;
 }
 
-inline std::pair<dim3, dim3> getGridAndBlockDims(size_t count, int typeSize, size_t maxBlocks) {
-  constexpr uint32_t kThreadsPerWarp = 64;
-  constexpr uint32_t kThreadsPerBlock = 512;
+// DDA block widths come in 64-thread units: one wave64 or two wave32 waves, so no block ends in a partial wave.
+constexpr uint32_t kDdaThreadGranule = 64;
 
+// Blocks under a grid cap: `capBlocks` when set and lower, else `blocks`.
+inline size_t ddaCapBlocks(size_t blocks, uint32_t capBlocks) {
+  return (capBlocks > 0 && capBlocks < blocks) ? capBlocks : blocks;
+}
+
+// Block width under a grid cap: `capThreads` rounded down to whole granules, floored at one; kernels stride the grid.
+inline uint32_t ddaCapThreads(uint32_t threads, uint32_t capThreads) {
+  if (capThreads == 0 || threads <= capThreads) {
+    return threads;
+  }
+  return std::max(capThreads / kDdaThreadGranule * kDdaThreadGranule, kDdaThreadGranule);
+}
+
+inline std::pair<dim3, dim3> getGridAndBlockDims(size_t count, int typeSize, size_t maxBlocks) {
   const uint32_t elementsPerThread = 16 / typeSize; // we do 16 Byte load in kernel
 
-  const uint32_t elementsPerWarp = elementsPerThread * kThreadsPerWarp;
+  const uint32_t elementsPerWarp = elementsPerThread * kDdaThreadGranule;
 
   dim3 threads(0, 1, 1);
   dim3 blocks(0, 1, 1);
   if (ddaAlltoAllSingleBlockGrid(count, typeSize)) {
-    threads.x = divRoundUp(count, elementsPerWarp) * kThreadsPerWarp;
+    threads.x = static_cast<uint32_t>(divRoundUp(count, elementsPerWarp) * kDdaThreadGranule);
     blocks.x = 1;
   } else {
     auto warpsRequired = divRoundUp(count, elementsPerWarp);
-    blocks.x = calcBlockCount(divRoundUp(count, elementsPerThread), kThreadsPerBlock, maxBlocks);
+    blocks.x = calcBlockCount(divRoundUp(count, elementsPerThread), kDdaSimpleThreads, maxBlocks);
     auto warpsPerBlock = divRoundUp(warpsRequired, blocks.x);
-    auto threadsPerBlock = std::min<uint32_t>(kThreadsPerBlock, warpsPerBlock * kThreadsPerWarp);
-    threads.x = threadsPerBlock;
+    threads.x = static_cast<uint32_t>(std::min<size_t>(kDdaSimpleThreads, warpsPerBlock * kDdaThreadGranule));
   }
 
   return std::make_pair(blocks, threads);
@@ -297,12 +326,21 @@ inline std::pair<dim3, dim3> getGridAndBlockDims(size_t count, int typeSize, siz
 constexpr size_t kDdaLLMaxBytes = (size_t)(32) * 1024 * 1024;
 
 // Scratch is double buffered under a single epoch counter, so a bank is half of
-// it, floored to 16B. Every LL/LL128 tier that derives its slot stride from the
-// bank rather than a fixed constant puts bank 1 at the same byte offset, which
-// is what stops one tier landing on flag words another is still polling.
+// it, floored to 128B so LL128 lines in bank 1 stay 128B-aligned. Every LL/LL128
+// tier that derives its slot stride from the bank rather than a fixed constant
+// puts bank 1 at the same byte offset, which is what stops one tier landing on
+// flag words another is still polling. On IPC the LL tiers keep their banks in the
+// kDdaIpcLLRegionBytes region at the top of the scratch (nccl_dda_detail::ddaLLRegion).
 constexpr size_t ddaBankSize(size_t bytes) {
-  return (bytes / 2) / 16 * 16;
+  return (bytes / 2) / 128 * 128;
 }
+
+// Top of the single-node IPC scratch kept for LL (two banks). When every rank has an IPC LL tier ready (Broadcast,
+// AllReduce or ReduceScatter; see rcclDdaIpcLLWanted()), ncclDdaIpcCommInit sets ddaScratchBytes below it, so no Simple
+// path or CE copy stages user data there that an LL poll could take for its flags. When no IPC LL tier is on at init
+// (e.g. RCCL_DDA_LL=0, NCCL_ALGO set, or RCCL_DDA_BC=0 with RCCL_DDA_IPC_LL_THRESHOLD=0) or its epoch cells fail on a
+// rank, the whole scratch stays available to Simple.
+constexpr size_t kDdaIpcLLRegionBytes = (size_t)(8) * 1024 * 1024;
 
 // Per-rank slot carved out of a bank, counted in whatever unit the protocol
 // addresses the wire with -- 16B packets for LL, 8B words for LL128. `div` folds
@@ -317,6 +355,40 @@ constexpr size_t ddaLLSlotPkts(size_t bankSize, size_t div, size_t align) {
   const size_t slotUnits = bankSize / div;
   return (slotUnits / align) * align;
 }
+
+// Grid of peer columns that stays within totalBlockCap: past the cap a column serves
+// several peers (DdaPeerColumns). Each column gets blocksWanted blocks, at most its
+// share of the cap and at least one.
+struct DdaPeerGrid {
+  unsigned cols;
+  unsigned blocksPerCol;
+};
+constexpr DdaPeerGrid ddaPeerGrid(int nPeers, size_t blocksWanted, size_t totalBlockCap) {
+  const size_t cap = totalBlockCap < 1 ? 1 : totalBlockCap;
+  const size_t peers = nPeers < 1 ? 1 : (size_t)nPeers;
+  const size_t cols = peers < cap ? peers : cap;
+  const size_t share = cap / cols;
+  const size_t perCol = blocksWanted < share ? blocksWanted : share;
+  return {(unsigned)cols, perCol < 1 ? 1u : (unsigned)perCol};
+}
+
+// Peers this block's column serves: blockIdx.x, blockIdx.x + gridDim.x, ... below nPeers.
+// Issue every send before the first poll, or two columns can each wait on the other's send.
+struct DdaPeerColumns {
+  struct Iter {
+    int x;
+    int step;
+    __device__ int operator*() const { return x; }
+    __device__ Iter& operator++() {
+      x += step;
+      return *this;
+    }
+    __device__ bool operator!=(const Iter& end) const { return x < end.x; }
+  };
+  int nPeers;
+  __device__ Iter begin() const { return {(int)blockIdx.x, (int)gridDim.x}; }
+  __device__ Iter end() const { return {nPeers, 0}; }
+};
 
 // Peers staged in one pass. A runtime-sized array, or a runtime index into
 // one, is placed in scratch. 8 covers rank counts 4 and 8 in a single pass.
@@ -334,6 +406,23 @@ union LLPacket16 {
 };
 static_assert(sizeof(LLPacket16) == 16, "LLPacket16 must be exactly 16 bytes");
 
+// Per-peer slot in 16-byte packets for an LL tier that keeps one staging area per rank in a bank,
+// so bank 1 sits at the offset every DDA LL/LL128 tier uses. Kernel and eligibility both call this.
+constexpr size_t ddaLLPeerSlotPkts(size_t bankSize, int nRanks) {
+  return ddaLLSlotPkts(bankSize, sizeof(LLPacket16) * (size_t)nRanks, 16);
+}
+
+// Blocks per peer of a block-per-peer LL grid (grid.x = peer, grid.y = blocks per peer): one block
+// per kDdaLLPeerPktsPerBlock packets, at most maxPerPeer, and at most the block budget's share per
+// peer. The floor is one block per peer, so the grid fits totalBlockCap only when nRanks <= totalBlockCap.
+constexpr size_t kDdaLLPeerPktsPerBlock = 256;
+constexpr unsigned ddaLLBlocksPerPeer(size_t perPeerBytes, int nRanks, size_t maxPerPeer, size_t totalBlockCap) {
+  const size_t nPk = perPeerBytes >> 3; // 8 payload bytes per packet
+  const size_t share = totalBlockCap / (nRanks < 1 ? 1 : (size_t)nRanks);
+  const size_t bpp = minval(divUp(nPk, kDdaLLPeerPktsPerBlock), maxPerPeer, share);
+  return bpp < 1 ? 1u : (unsigned)bpp;
+}
+
 // Folds one packet's 8B payload (d0, d1) into the accumulator (acc0, acc1).
 template <typename T>
 __device__ __forceinline__ void ddaLLAddPayload(uint32_t& acc0, uint32_t& acc1, uint32_t d0, uint32_t d1) {
@@ -347,22 +436,14 @@ __device__ __forceinline__ void ddaLLAddPayload(uint32_t& acc0, uint32_t& acc1, 
   }
 }
 
+// One 16B line moves as a single 128-bit op so a reader never sees a flag word next to stale data. Without the b128
+// builtins this is one vector store / nontemporal vector load, as Ring LL does (storeLLLine/loadLLLine).
 __device__ __forceinline__ void ddaLLStoreLineB128(uint32_t* dst, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
-#if RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS
-  union {
-    v4u v;
-    uint32_t w[4];
-  } u;
-  u.w[0] = a0;
-  u.w[1] = a1;
-  u.w[2] = a2;
-  u.w[3] = a3;
-  __builtin_amdgcn_global_store_b128((v4u_gptr)dst, u.v, RCCL_SYSTEM_SYNCSCOPE);
+  const v4u v = {a0, a1, a2, a3};
+#if RCCL_HAVE_SYS_B128
+  RCCL_STORE_B128_SYS(dst, v);
 #else
-  __builtin_nontemporal_store(a0, (u32_gptr)dst + 0);
-  __builtin_nontemporal_store(a1, (u32_gptr)dst + 1);
-  __builtin_nontemporal_store(a2, (u32_gptr)dst + 2);
-  __builtin_nontemporal_store(a3, (u32_gptr)dst + 3);
+  *(v4u_gptr)dst = v;
 #endif
   asm volatile("" ::: "memory");
 }
@@ -370,22 +451,15 @@ __device__ __forceinline__ void ddaLLStoreLineB128(uint32_t* dst, uint32_t a0, u
 __device__ __forceinline__ void ddaLLLoadLineB128(const uint32_t* src, uint32_t& o0, uint32_t& o1, uint32_t& o2,
                                                   uint32_t& o3) {
   asm volatile("" ::: "memory");
-#if RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS
-  union {
-    v4u v;
-    uint32_t w[4];
-  } u;
-  u.v = __builtin_amdgcn_global_load_b128((v4u_gptr)src, RCCL_SYSTEM_SYNCSCOPE);
-  o0 = u.w[0];
-  o1 = u.w[1];
-  o2 = u.w[2];
-  o3 = u.w[3];
+#if RCCL_HAVE_SYS_B128
+  const v4u v = RCCL_LOAD_B128_SYS(src);
 #else
-  o0 = __builtin_nontemporal_load((u32_gptr)src + 0);
-  o1 = __builtin_nontemporal_load((u32_gptr)src + 1);
-  o2 = __builtin_nontemporal_load((u32_gptr)src + 2);
-  o3 = __builtin_nontemporal_load((u32_gptr)src + 3);
+  const v4u v = __builtin_nontemporal_load((v4u_gptr)src);
 #endif
+  o0 = v[0];
+  o1 = v[1];
+  o2 = v[2];
+  o3 = v[3];
 }
 
 // Poll one 16B LL line until both flags match, or the comm abort flag is set.
@@ -402,9 +476,181 @@ __device__ __forceinline__ bool ddaLLWaitLineFlags(const volatile LLPacket16* sr
   return false;
 }
 
+// Lines one sweep of ddaLLWaitLineFlagsBatched polls at most: a 4- or 8-rank comm's peers fit one sweep.
+constexpr int kDdaLLRecvBatch = 8;
+
+// Sweep size for n lines known at compile time (0 < n <= kDdaLLRecvBatch), else kDdaLLRecvBatch.
+constexpr int ddaLLRecvBatch(int n) {
+  return n > 0 && n <= kDdaLLRecvBatch ? n : kDdaLLRecvBatch;
+}
+
+// Polled lines from which a waiting lane spins on one stale line between sweeps: with many loads per sweep the re-sweep
+// crowds the CU memory path its remote stores also use; with few the extra sweep costs more than it saves.
+constexpr int kDdaLLSpinOneMinLines = 5;
+
+// Payload bytes one LL packet carries; the send buffer is read one packet per thread.
+constexpr int kDdaLLPayloadBytes = 8;
+static_assert(sizeof(LLPacket16) == 2 * kDdaLLPayloadBytes, "an LL line is payload plus one flag per 4B word");
+
+// Bytes one global_prefetch pulls into L2: a 128B cache line.
+constexpr int kDdaLLPrefetchLineBytes = 128;
+
+// Consecutive threads whose packets share a prefetch line; one per group issues it, for any wave size.
+constexpr int kDdaLLPrefetchThreadsPerLine = kDdaLLPrefetchLineBytes / kDdaLLPayloadBytes;
+static_assert((kDdaLLPrefetchThreadsPerLine & (kDdaLLPrefetchThreadsPerLine - 1)) == 0, "thread group is a power of 2");
+
+// L2-prefetches send packets first + k * step (k < count, below limit) before the LL epoch barrier; gfx1250 only.
+__device__ __forceinline__ void ddaLLPrefetchSend(const void* sendbuff, size_t first, size_t step, int count,
+                                                  size_t limit) {
+#if (defined(__gfx1250__) || defined(__gfx1250_strict__)) && __has_builtin(__builtin_amdgcn_global_prefetch)
+  if (threadIdx.x % kDdaLLPrefetchThreadsPerLine != 0) {
+    return;
+  }
+  const char* base = reinterpret_cast<const char*>(sendbuff);
+#pragma unroll 1
+  for (int k = 0; k < count && first + (size_t)k * step < limit; ++k) {
+    const char* pkt = base + (first + (size_t)k * step) * kDdaLLPayloadBytes;
+    // th 1 also walks the page tables, so the first post-barrier read of the line does not.
+    __builtin_amdgcn_global_prefetch((const __attribute__((address_space(1))) void*)pkt, 0x11);
+  }
+#else
+  (void)sendbuff;
+  (void)first;
+  (void)step;
+  (void)count;
+  (void)limit;
+#endif
+}
+
+// Spins on the first stale line alone until both its flags land, so a waiting lane keeps one load in flight, not kN.
+// Returns false if aborted.
+template <int kN>
+__device__ __forceinline__ bool ddaLLSpinOneStale(const uint32_t* const (&line)[kN], const bool (&stale)[kN],
+                                                  uint32_t flag, DdaKernelParams params, int& spins) {
+  const uint32_t* wait = line[0];
+  bool found = false;
+#pragma unroll
+  for (int i = 0; i < kN; ++i) {
+    wait = stale[i] && !found ? line[i] : wait;
+    found |= stale[i];
+  }
+  if (!found) {
+    return true;
+  }
+  while (true) {
+    uint32_t d0, f0, d1, f1;
+    ddaLLLoadLineB128(wait, d0, f0, d1, f1);
+    if (f0 == flag && f1 == flag) {
+      return true;
+    }
+    if (params.abortSpinTick(spins)) {
+      return false;
+    }
+  }
+}
+
+// Waits until both flags of every line selected by mask (per lane) match. Each sweep issues kN loads before testing
+// any flag, so they share one wait (a load under a per-line branch would wait on its own); a slot outside mask reloads
+// the first selected line, so only selected lines are read. Sweeps repeat until every selected line is fresh, one abort
+// spin tick per sweep; with kDdaLLSpinOneMinLines or more selected lines a waiting lane spins on one stale line between
+// sweeps. A single selected line is polled alone: there is no other load to share its wait, and a sweep would issue kN
+// loads of it. d0/d1 of slots outside mask are overwritten. Returns false if aborted.
+template <int kN>
+__device__ __forceinline__ bool ddaLLWaitLineFlagsBatched(const uint32_t* const (&line)[kN], uint32_t mask,
+                                                          uint32_t flag, DdaKernelParams params, uint32_t (&d0)[kN],
+                                                          uint32_t (&d1)[kN]) {
+  static_assert(kN > 0 && kN <= 32, "one mask bit per line");
+  if (mask == 0) {
+    return true;
+  }
+  const uint32_t* first = line[0];
+#pragma unroll
+  for (int i = kN - 1; i >= 0; --i) {
+    first = ((mask >> i) & 1u) != 0 ? line[i] : first;
+  }
+  if (__builtin_popcount(mask) == 1) {
+    uint32_t w0, f0, w1, f1;
+    const auto* only = reinterpret_cast<const volatile LLPacket16*>(first);
+    const bool ok = ddaLLWaitLineFlags(only, flag, params, w0, f0, w1, f1);
+#pragma unroll
+    for (int i = 0; i < kN; ++i) {
+      d0[i] = w0;
+      d1[i] = w1;
+    }
+    return ok;
+  }
+  const uint32_t* src[kN];
+#pragma unroll
+  for (int i = 0; i < kN; ++i) {
+    src[i] = ((mask >> i) & 1u) != 0 ? line[i] : first;
+  }
+  const bool spinOne = __builtin_popcount(mask) >= kDdaLLSpinOneMinLines;
+  int spins = 0;
+  while (true) {
+    uint32_t f0[kN], f1[kN];
+#if RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS
+    asm volatile("" ::: "memory");
+    v4u got[kN];
+#pragma unroll
+    for (int i = 0; i < kN; ++i) {
+      got[i] = __builtin_amdgcn_global_load_b128((v4u_gptr)src[i], RCCL_SYSTEM_SYNCSCOPE);
+    }
+    // Keep every load above this point so the flag tests cannot sink one between them.
+    asm volatile("" ::: "memory");
+#pragma unroll
+    for (int i = 0; i < kN; ++i) {
+      d0[i] = got[i][0];
+      f0[i] = got[i][1];
+      d1[i] = got[i][2];
+      f1[i] = got[i][3];
+    }
+#else
+#pragma unroll
+    for (int i = 0; i < kN; ++i) {
+      ddaLLLoadLineB128(src[i], d0[i], f0[i], d1[i], f1[i]);
+    }
+    // Keep every load above this point so none sinks past the flag tests or out of the loop.
+    asm volatile("" ::: "memory");
+#endif
+    bool stale = false;
+    bool staleLine[kN];
+#pragma unroll
+    for (int i = 0; i < kN; ++i) {
+      staleLine[i] = ((mask >> i) & 1u) != 0 && ((f0[i] != flag) | (f1[i] != flag));
+      stale |= staleLine[i];
+    }
+    if (!stale) {
+      return true;
+    }
+    if (params.abortSpinTick(spins)) {
+      return false;
+    }
+    if (spinOne && !ddaLLSpinOneStale(src, staleLine, flag, params, spins)) {
+      return false;
+    }
+  }
+}
+
+// Workgroup barrier for LDS only: on gfx1250 __syncthreads() would also wait for every remote store in flight.
+__device__ __forceinline__ void ddaLLSpreadLdsBarrier() {
+#if defined(__gfx1250__) || defined(__gfx1250_strict__)
+  __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup", "local");
+  __builtin_amdgcn_s_barrier();
+  __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup", "local");
+#else
+  __syncthreads();
+#endif
+}
+
+// This block's next LL epoch flag. It adds no barrier, so the caller needs one before ddaSetLLEpoch rewrites the cell.
+__device__ __forceinline__ uint32_t ddaNextLLEpoch(const uint32_t* __restrict__ epochDev, int flatBlockId,
+                                                   uint32_t inc) {
+  const uint32_t flag = epochDev[flatBlockId] + inc;
+  return flag == 0u ? 2u : flag; // skip the 0 sentinel and keep bank parity
+}
+
 __device__ __forceinline__ uint32_t ddaGetLLEpochInc(const uint32_t* __restrict__ epochDev, int flatBlockId, uint32_t inc) {
-  uint32_t flag = epochDev[flatBlockId] + inc;
-  if (flag == 0u) flag = 2u; // skip 0 sentinel; keep bank parity
+  const uint32_t flag = ddaNextLLEpoch(epochDev, flatBlockId, inc);
   __syncthreads();
   return flag;
 }
@@ -420,6 +666,26 @@ __device__ __forceinline__ void ddaSetLLEpoch(uint32_t* __restrict__ epochDev, i
        e += total * (int)blockDim.x) {
     epochDev[e] = flag;
   }
+}
+
+// Copies `bytes` (a multiple of 16) from src to dst in 16-byte vectors, thread `gtid` of
+// `gstride` threads taking every gstride-th vector, so the whole grid shares the copy.
+__device__ __forceinline__ void ddaGridCopy16B(const void* src, void* dst, size_t bytes, size_t gtid, size_t gstride) {
+  v4u_gptr s4 = (v4u_gptr)src;
+  v4u_gptr d4 = (v4u_gptr)dst;
+  const size_t nVec = bytes >> 4;
+  for (size_t i = gtid; i < nVec; i += gstride) d4[i] = s4[i];
+}
+
+// Workgroup barrier for LDS only: on gfx1250 __syncthreads() would also wait for every remote store in flight.
+__device__ __forceinline__ void ddaLdsBarrier() {
+#if defined(__gfx1250__) || defined(__gfx1250_strict__)
+  __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup", "local");
+  __builtin_amdgcn_s_barrier();
+  __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup", "local");
+#else
+  __syncthreads();
+#endif
 }
 
 } // namespace dda::common

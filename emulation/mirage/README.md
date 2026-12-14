@@ -103,6 +103,13 @@ mirage run --profile cdna4 -- ./my-rocm-app --flag
 mirage run --profile cdna4 -- bash
 ```
 
+With the rocjitsu backend, try `mirage run --bit-exact --profile cdna4 -- ./my-rocm-app`
+if results differ numerically. This selects `bit_exact_best_effort`: bit-exact
+arithmetic where supported by rj-arith, allowing approximate fallback elsewhere.
+For strict guarantees on instructions handled by rj-arith, configure the expert
+[CPU arithmetic policy](../rocjitsu/docs/configuration.md#cpu-arithmetic-policy)
+in JSON. `RJ_LOG=info` reports the effective policy at VM initialization.
+
 `mirage run` prints the session id it created on stderr
 (`mirage: session <id>`). From a **second terminal**, while that run is
 still up:

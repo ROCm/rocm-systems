@@ -53,6 +53,9 @@ struct SystemLink {
   SystemLinkClass link_class = SystemLinkClass::ScaleUp;
 };
 
+/// Descriptive GPU membership from a manifest. Runtime cache-maintenance
+/// domains are built per SoC; this grouping grants neither cache coherence
+/// nor peer-memory access.
 struct SystemCoherenceDomain {
   std::string id;
   std::vector<std::string> gpus;
@@ -100,22 +103,34 @@ public:
   std::vector<SystemCoherenceDomain> coherence_domains;
 
   /// Select one local node. An empty selector is valid only for one-node input.
-  /// Throws std::invalid_argument for an unknown or ambiguous selection.
-  const SystemNode &select_node(std::string_view node_id = {}) const;
+  /// Returns failure with one diagnostic for an unknown or ambiguous selection.
+  /// The returned pointer borrows this graph.
+  util::FailureOr<const SystemNode *> select_node(util::DiagnosticEmitter emit_error,
+                                                  std::string_view node_id = {}) const;
 
-  /// Return local GPU instances in stable node order.
-  std::span<const SystemGpuInstance> local_gpus(std::string_view node_id = {}) const;
+  /// Return local GPU instances in stable node order, borrowing this graph.
+  /// Returns failure with one diagnostic when node selection fails.
+  util::FailureOr<std::span<const SystemGpuInstance>>
+  local_gpus(util::DiagnosticEmitter emit_error, std::string_view node_id = {}) const;
 
   /// Copy eligible local peer paths. Descriptive legacy links never qualify.
   /// Missing, ambiguous, GPU-transit, remote-tainted, or overlong paths grant
   /// no route.
-  SystemPeerRouteProjection local_peer_routes(std::string_view node_id = {}) const;
+  /// Returns failure with one diagnostic when node selection fails.
+  util::FailureOr<SystemPeerRouteProjection> local_peer_routes(util::DiagnosticEmitter emit_error,
+                                                               std::string_view node_id = {}) const;
 };
 
 /// Normalize and validate an in-scope FlatBuffers configuration. The returned
-/// graph does not retain any FlatBuffers pointers.
+/// graph does not retain any FlatBuffers pointers. Invalid input returns failure
+/// after emitting one diagnostic.
 util::FailureOr<SystemGraph> system_graph_from_fb(const fb::SimulationConfig *config,
                                                   util::DiagnosticEmitter emit_error);
+
+/// Strictly validate an explicit-system config after removing plugin-owned
+/// top-level fields that are parsed by the plugin loader instead.
+util::Result validate_system_config_json(std::string_view json, const std::string &schema_text,
+                                         util::DiagnosticEmitter emit_error);
 
 /// Parse a JSON file or string through the supplied FlatBuffers schema.
 util::FailureOr<SystemGraph> load_system_graph(const std::string &json_path,
