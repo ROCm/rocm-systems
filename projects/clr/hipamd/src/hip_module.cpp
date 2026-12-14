@@ -763,6 +763,12 @@ hipError_t ihipModuleLaunchKernel(hipFunction_t f, amd::LaunchParams& launch_par
   }
   amd::Command* command = nullptr;
   hip::Stream* hip_stream = hip::getStream(hStream);
+  // getStream() can return nullptr: for the null stream it forwards to getNullStream(), which
+  // logs "Invalid device" and returns nullptr when getCurrentDevice() is null. Every use of
+  // hip_stream below dereferences it, so bail out here instead of faulting.
+  if (hip_stream == nullptr) {
+    return hipErrorInvalidValue;
+  }
   status = ihipLaunchKernelCommandWithAttributes(
       command, f, launch_params, hip_stream, kernelParams, extra, startEvent, stopEvent, flags,
       params, gridId, numGrids, prevGridSum, allGridSum, firstDevice);
