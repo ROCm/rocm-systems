@@ -17,6 +17,11 @@
 
 namespace rocjitsu {
 
+/// Some barrier instructions, including state reads and LDS arrivals, lack the BARRIER flag.
+inline bool is_barrier_for_trace(const Instruction &inst) {
+  return inst.is_barrier() || inst.mnemonic().find("barrier") != std::string_view::npos;
+}
+
 /// @brief A copy of one executed instruction's PC and encoding.
 ///
 /// @details The copy does not depend on code mappings or decoded-instruction

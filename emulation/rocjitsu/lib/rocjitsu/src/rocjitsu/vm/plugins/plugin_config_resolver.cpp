@@ -63,6 +63,9 @@ bool type_matches(const std::string &type, const flexbuffers::Reference &v) {
   if (type == "boolean" || type == "bool") {
     return v.IsBool();
   }
+  if (type == "object") {
+    return v.IsMap();
+  }
   return false; // Unknown schema type.
 }
 

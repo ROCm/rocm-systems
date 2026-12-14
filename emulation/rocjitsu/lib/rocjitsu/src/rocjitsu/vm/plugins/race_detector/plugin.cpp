@@ -11,6 +11,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/memory_issue.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/instruction.h"
+#include "rocjitsu/isa/instruction_snapshot.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/cu/indexed_ds_bounds.h"
 #include "rocjitsu/vm/amdgpu/cu/lds.h"
@@ -1601,16 +1602,16 @@ void RaceDetectorPlugin::onAmdgpuLdsBarrierArrived(
   if (arrival.old_state == arrival.new_state) {
     return;
   }
-  const auto kind = [&] {
+  const auto [kind, source_name] = [&] {
     switch (arrival.source) {
     case Source::DsAtomic:
-      return BarrierCellArrival::Ds;
+      return std::pair{BarrierCellArrival::Ds, "ds_atomic"};
     case Source::AsyncDsAtomic:
-      return BarrierCellArrival::Async;
+      return std::pair{BarrierCellArrival::Async, "async_ds_atomic"};
     case Source::TensorDma:
-      return BarrierCellArrival::Tensor;
+      break;
     }
-    return BarrierCellArrival::Tensor;
+    return std::pair{BarrierCellArrival::Tensor, "tensor_dma"};
   }();
   // The DS arrives were checked as LDS atomics when they issued. A tensor
   // transfer's arrival is checked here, against non-atomic writes of the cell:
@@ -1630,6 +1631,12 @@ void RaceDetectorPlugin::onAmdgpuLdsBarrierArrived(
     }
   }
   detector->barrierCellArrived(waveId, arrival.cell_address, kind, arrival.phase_completed);
+  if (traces(wf, TraceBarrier)) {
+    sink().write(
+        std::format("{} event=barrier_arrive source={} ranges=[{},{}) phase_completed={}\n",
+                    trace_wave(wf, waveId.value), source_name, arrival.cell_address,
+                    arrival.cell_address + kBarrierCellBytes, arrival.phase_completed));
+  }
 }
 
 void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Instruction &inst,
@@ -1646,8 +1653,7 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
     const char *event = nullptr;
     if ((trace_events_ & TraceWait) && (inst.is_waitcnt() || inst.has_embedded_memory_wait())) {
       event = "wait";
-    } else if ((trace_events_ & TraceBarrier) &&
-               (inst.is_barrier() || inst.mnemonic().starts_with("s_barrier"))) {
+    } else if ((trace_events_ & TraceBarrier) && is_barrier_for_trace(inst)) {
       event = "barrier";
     } else if (trace_events_ & TraceInstruction) {
       event = "instruction";
