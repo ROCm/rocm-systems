@@ -119,6 +119,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     )
 endif()
 
+# The LDS bank model has no simulator dependencies, so its test builds without the simulator.
+add_executable(
+    lds_banks_model_test
+    lds-banks/bank_model_test.cpp
+    ../lib/rocjitsu/src/rocjitsu/vm/plugins/lds_banks/bank_model.cpp
+)
+target_include_directories(lds_banks_model_test PRIVATE ../lib/rocjitsu/src)
+target_link_libraries(lds_banks_model_test PRIVATE GTest::gtest_main)
+rj_configure_target(lds_banks_model_test WARNINGS)
+rj_add_gtest_tests(lds_banks_model_test)
+
 # Device kernels (compiled from HIP sources for simulator testing).
 add_subdirectory(kernels)
 
