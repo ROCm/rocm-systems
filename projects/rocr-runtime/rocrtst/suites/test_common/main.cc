@@ -53,6 +53,7 @@
 #include "suites/functional/memory_basic.h"
 #include "suites/functional/memory_access.h"
 #include "suites/functional/ipc.h"
+#include "suites/functional/ipc_extended.h"
 #include "suites/functional/memory_alignment.h"
 #include "suites/functional/memory_atomics.h"
 #include "suites/functional/memory_allocation.h"
@@ -60,6 +61,7 @@
 #include "suites/functional/device_mem_no_host_access.h"
 #include "suites/functional/memory_fill.h"
 #include "suites/functional/memory_copy_engine.h"
+#include "suites/functional/batch_copy_dep_signal_limit_test.h"
 #include "suites/functional/scratch_memory.h"
 #include "suites/functional/deallocation_notifier.h"
 #include "suites/functional/virtual_memory.h"
@@ -362,6 +364,21 @@ TEST(rocrtstFunc, IPC) {
     RunGenericTest(&ipc);
 }
 
+TEST(rocrtstFunc, IPC_ServerRestart) {
+  IPCServerRestartTest test;
+  RunGenericTest(&test);
+}
+
+TEST(rocrtstFunc, IPC_FreeBeforeDetach) {
+  IPCFreeBeforeDetachTest test;
+  RunGenericTest(&test);
+}
+
+TEST(rocrtstFunc, IPC_RepeatedHandle) {
+  IPCRepeatedHandleTest test;
+  RunGenericTest(&test);
+}
+
 TEST(rocrtstFunc, DISABLED_Signal_Kernel_Set) {
     SignalKernelTest sk(SET);
     if (!RunCustomTestProlog(&sk)) return;
@@ -446,6 +463,20 @@ TEST(rocrtstFunc, MemoryCopyEngine_Peer) {
     if (!RunCustomTestProlog(&ce)) return;
     ce.PeerCopyTest();
     RunCustomTestEpilog(&ce);
+}
+
+TEST(rocrtstFunc, BatchCopyDepSignalLimit_ManyDepSignals) {
+    BatchCopyDepSignalLimitTest dt;
+    if (!RunCustomTestProlog(&dt)) return;
+    dt.ManyDepSignalsTest();
+    RunCustomTestEpilog(&dt);
+}
+
+TEST(rocrtstFunc, BatchCopyDepSignalLimit_ManyDepSignalsMultiEntry) {
+    BatchCopyDepSignalLimitTest dt;
+    if (!RunCustomTestProlog(&dt)) return;
+    dt.ManyDepSignalsMultiEntryTest();
+    RunCustomTestEpilog(&dt);
 }
 
 TEST(rocrtstFunc, Scratch_Dynamic_Growth_Test) {

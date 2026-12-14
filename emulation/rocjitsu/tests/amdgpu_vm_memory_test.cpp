@@ -2061,6 +2061,35 @@ TEST(GpuMemoryTest, CachedReadProbeRequiresLiveGrantAndCompletePage) {
   EXPECT_FALSE(next->has_cached_read_coverage(address, 128, cache, grant));
 }
 
+TEST(GpuMemoryTest, LocalIngressRefillCoversWideWriteAndRechecksHole) {
+  using namespace amdgpu;
+  constexpr uint64_t address = StridedReadMemory::kRead;
+  constexpr size_t page = StridedReadMemory::kPage;
+  std::vector<uint8_t> bytes(32 * page);
+  StridedReadMemory memory;
+  memory.process.map_pages(address, bytes.data(), bytes.size(), Mtype::RW,
+                           KfdProcess::HostExtentOwner::Driver);
+  const auto access = memory.vm.snapshot(memory.handle);
+  ASSERT_TRUE(access);
+  const auto covered = [&](size_t size) {
+    const MemoryIngressSpan span{address, size, VmAccessKind::Write};
+    return access->local_ingress_mapped({&span, 1}, address, address + size);
+  };
+#if defined(RJ_AMDGPU_VM_TEST_WITH_ASAN)
+  EXPECT_FALSE(covered(4));
+#else
+  EXPECT_TRUE(covered(4));
+  EXPECT_TRUE(covered(bytes.size()));
+  memory.process.unmap_pages(address + 24 * page, page);
+  EXPECT_FALSE(covered(bytes.size()));
+  EXPECT_TRUE(covered(24 * page));
+
+  const std::array sparse{MemoryIngressSpan{address, 4, VmAccessKind::Write},
+                          MemoryIngressSpan{address + bytes.size() - 4, 4, VmAccessKind::Write}};
+  EXPECT_TRUE(access->local_ingress_mapped(sparse, address, address + bytes.size()));
+#endif
+}
+
 TEST(GpuMemoryTest, StridedReadStopsAtFirstMissingRowAndRevalidatesOnRetry) {
   using namespace amdgpu;
   using Mem = StridedReadMemory;
