@@ -663,6 +663,7 @@ rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportNetIbCastConnect net
     fakes/net_ib_cast_multiplane_fakes.cc
     fakes/net_ib_cast_p2p_fakes.cc
     fakes/net_ib_cast_p2p_resiliency_fakes.cc
+    fakes/net_ib_cast_scheduler_fakes.cc
     fakes/os_fakes.cc
     fakes/rocmwrap_fakes.cc
     fakes/socket_fakes.cc

@@ -164,15 +164,12 @@ __device__ void ginAllGatherBody(ncclWindow_t sendwin, size_t sendoffset, ncclWi
         sendwin, sendoffset,
         chunkBytes, TEST_GIN_WEAK_SIGNAL_INC(signalIndex));
   }
-  // The puts above are per-thread; the flush below is CTA-collective and must not
-  // run until every issuing thread in this CTA has submitted.
-  __syncthreads();
-
+  // No exit barrier: waitSignal completes the inbound chunks (each SignalInc lands
+  // after its put's data) and flush completes this rank's outbound puts. Both open
+  // with a CTA sync, so every thread has submitted its puts before either runs.
   if (blockIdx.x == (devComm.rank % peerStride))
     gin.waitSignal(ncclCoopCta(), signalIndex, signalValue + devComm.nRanks);
   gin.flush(ncclCoopCta());
-
-  bar.sync(ncclCoopCta(), cuda::memory_order_release, ncclGinFenceLevel::Relaxed);
 }
 
 // Single-node hybrid AllGather (-D 3): one AllGather via the shared body.

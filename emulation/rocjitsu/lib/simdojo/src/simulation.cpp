@@ -243,7 +243,7 @@ bool SimulationEngine::step() {
   PartitionContext &ctx = *contexts_[0];
 
   if (ctx.event_queue.empty()) {
-    if (check_termination(TICK_MAX)) {
+    if (check_termination(kMaxTick)) {
       running_ = false;
       return false;
     }
@@ -253,11 +253,11 @@ bool SimulationEngine::step() {
   // The max-ticks sentinel is a horizon, not simulated work. If it is the only
   // queued event before that horizon, first classify the drained state at the
   // real current time. This keeps finite runs consistent with the partitioned
-  // engine, which publishes TICK_MAX when no work remains.
+  // engine, which publishes kMaxTick when no work remains.
   if (config_.max_ticks > 0 && ctx.event_queue.current_tick() < config_.max_ticks &&
       ctx.event_queue.contains_only(&max_ticks_event_)) {
     current_time_.store(ctx.event_queue.current_tick(), std::memory_order_release);
-    if (check_termination(TICK_MAX)) {
+    if (check_termination(kMaxTick)) {
       running_ = false;
       return false;
     }
@@ -315,7 +315,7 @@ void SimulationEngine::worker_loop(PartitionID partition_id) {
         if (config_.max_ticks > 0 && ctx.event_queue.current_tick() < config_.max_ticks &&
             ctx.event_queue.contains_only(&max_ticks_event_)) {
           current_time_.store(ctx.event_queue.current_tick(), std::memory_order_release);
-          if (check_termination(TICK_MAX)) {
+          if (check_termination(kMaxTick)) {
             return;
           }
           drain_async_events();
@@ -357,7 +357,7 @@ void SimulationEngine::worker_loop(PartitionID partition_id) {
       }
 
       // Quiescent, check termination.
-      if (check_termination(TICK_MAX)) {
+      if (check_termination(kMaxTick)) {
         break;
       }
 
@@ -413,7 +413,7 @@ void SimulationEngine::worker_loop(PartitionID partition_id) {
       // barrier's expected count, then exit. This prevents deadlock when some
       // workers exit while others are still processing.
       if (done_.load(std::memory_order_acquire)) {
-        ctx.local_next.store(TICK_MAX, std::memory_order_relaxed);
+        ctx.local_next.store(kMaxTick, std::memory_order_relaxed);
         barrier_->arrive_and_drop();
         return;
       }
@@ -424,7 +424,7 @@ void SimulationEngine::worker_loop(PartitionID partition_id) {
 
       // Phase 2: Process all events with timestamp <= global LBTS.
       //
-      // TICK_MAX is the absence of a horizon, not an infinite one: it says every
+      // kMaxTick is the absence of a horizon, not an infinite one: it says every
       // partition published "nothing scheduled" at the last barrier, so this
       // epoch has no bound to process against. Treating it as one lets a
       // partition whose handlers keep re-arming (the command processor's stall
@@ -435,12 +435,12 @@ void SimulationEngine::worker_loop(PartitionID partition_id) {
       // a finite LBTS, and the next epoch processes it. The cost is one extra
       // epoch per idle-to-busy transition.
       Tick lbts = global_lbts_.load(std::memory_order_acquire);
-      while (lbts != TICK_MAX && !ctx.event_queue.empty() &&
+      while (lbts != kMaxTick && !ctx.event_queue.empty() &&
              ctx.event_queue.next_event_time() <= lbts) {
         auto entry = ctx.event_queue.pop();
         process_event(ctx, entry);
         if (done_.load(std::memory_order_acquire)) {
-          ctx.local_next.store(TICK_MAX, std::memory_order_relaxed);
+          ctx.local_next.store(kMaxTick, std::memory_order_relaxed);
           barrier_->arrive_and_drop();
           return;
         }
@@ -449,7 +449,7 @@ void SimulationEngine::worker_loop(PartitionID partition_id) {
       // Phase 3: Publish local_next.
       Tick next = std::min(ctx.event_queue.next_event_time(), ctx.local_min_outgoing);
       ctx.local_next.store(next, std::memory_order_relaxed);
-      ctx.local_min_outgoing = TICK_MAX;
+      ctx.local_min_outgoing = kMaxTick;
 
       // Phase 4: Barrier (completion function computes new global_lbts).
       barrier_->arrive_and_wait();
@@ -457,7 +457,7 @@ void SimulationEngine::worker_loop(PartitionID partition_id) {
         // request_exit() can set done_ while peers released from the same phase
         // are already entering the next one. Contribute this worker's arrival
         // instead of abandoning that phase and stranding those peers.
-        ctx.local_next.store(TICK_MAX, std::memory_order_relaxed);
+        ctx.local_next.store(kMaxTick, std::memory_order_relaxed);
         barrier_->arrive_and_drop();
         return;
       }
@@ -468,16 +468,16 @@ void SimulationEngine::worker_loop(PartitionID partition_id) {
 void SimulationEngine::barrier_completion() {
   // Workers have published their local and outgoing bounds. Include buffered
   // callbacks before advancing the bound, which would floor their timestamps.
-  Tick new_lbts = TICK_MAX;
+  Tick new_lbts = kMaxTick;
   for (auto &ctx : contexts_) {
     drain_async_for_partition(*ctx);
     new_lbts = std::min({new_lbts, ctx->local_next.load(std::memory_order_relaxed),
                          ctx->event_queue.next_event_time()});
   }
 
-  // A nonempty partition can have its next event at TICK_MAX itself.
+  // A nonempty partition can have its next event at kMaxTick itself.
   if (config_.max_ticks > 0 && new_lbts >= config_.max_ticks &&
-      (new_lbts != TICK_MAX || !is_fully_quiescent())) {
+      (new_lbts != kMaxTick || !is_fully_quiescent())) {
     // A producer can still post work after its partition's drain.
     if (any_async_pending()) {
       return;
@@ -490,7 +490,7 @@ void SimulationEngine::barrier_completion() {
 
   // Update global LBTS and current time.
   global_lbts_.store(new_lbts, std::memory_order_release);
-  if (new_lbts != TICK_MAX) {
+  if (new_lbts != kMaxTick) {
     current_time_.store(new_lbts, std::memory_order_release);
   }
 
@@ -498,13 +498,13 @@ void SimulationEngine::barrier_completion() {
     return;
   }
 
-  if (new_lbts == TICK_MAX) {
+  if (new_lbts == kMaxTick) {
     idle_wait_quiescent();
   }
 }
 
 void SimulationEngine::idle_wait_quiescent() {
-  // Every partition published TICK_MAX, so nothing in the simulation can advance
+  // Every partition published kMaxTick, so nothing in the simulation can advance
   // until a foreign thread posts an async event -- a doorbell, a primary
   // releasing, or request_exit(). Without a wait here the epoch loop runs flat
   // out, and an idle engine pins one host core per partition. That is not just
@@ -630,20 +630,20 @@ bool SimulationEngine::check_termination(Tick lbts) {
       return false;
     }
     const Tick completion_tick =
-        lbts == TICK_MAX ? current_time_.load(std::memory_order_acquire) : lbts;
+        lbts == kMaxTick ? current_time_.load(std::memory_order_acquire) : lbts;
     set_exit(ExitCause::ALL_PRIMARIES_COMPLETED, completion_tick, "all primaries completed");
     done_.store(true, std::memory_order_release);
     return true;
   }
-  // A TICK_MAX horizon means every partition is quiescent. Report an active
+  // A kMaxTick horizon means every partition is quiescent. Report an active
   // primary stall separately from simulated budget exhaustion.
-  if (config_.max_ticks > 0 && lbts == TICK_MAX && active_primaries > 0) {
+  if (config_.max_ticks > 0 && lbts == kMaxTick && active_primaries > 0) {
     set_exit(ExitCause::ACTIVE_PRIMARY_STALL, current_time_.load(std::memory_order_acquire),
              "active primaries quiescent");
     done_.store(true, std::memory_order_release);
     return true;
   }
-  if (lbts == TICK_MAX) {
+  if (lbts == kMaxTick) {
     // If primaries are still active, they are promising future work
     // (via async events). Don't terminate.
     if (active_primaries > 0) {
@@ -739,7 +739,7 @@ void SimulationEngine::schedule_event_now(Event *event, std::unique_ptr<Message>
 void SimulationEngine::schedule_event_next_tick(Event *event, std::unique_ptr<Message> message) {
   Tick timestamp =
       pacer_.enabled() ? pacer_.sim_tick_now() : current_time_.load(std::memory_order_acquire);
-  if (timestamp != TICK_MAX) {
+  if (timestamp != kMaxTick) {
     ++timestamp;
   }
   schedule_event_async(event, timestamp, std::move(message));
@@ -835,7 +835,7 @@ Tick SimulationEngine::compute_async_floor(const PartitionContext &ctx) const {
     return 0;
   }
   // Keep the last committed simulation tick as the floor even when the
-  // global LBTS is TICK_MAX because the partitions have gone idle.
+  // global LBTS is kMaxTick because the partitions have gone idle.
   return std::max(ctx.event_queue.current_tick(), current_time_.load(std::memory_order_acquire));
 }
 
