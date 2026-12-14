@@ -408,7 +408,7 @@ def test_tensile_revision_shell_consumes_declared_pin(tmp_path, matches):
 
 def test_benchmark_pin_and_unfiltered_execution():
     workflow = yaml.safe_load((WORKFLOWS / 'rocjitsu-benchmarks.yml').read_text())
-    assert workflow['env']['CORPUS_SHA'] == 'e5105d356db58102a25c62df907859e5c39b58e6'
+    assert workflow['env']['CORPUS_SHA'] == 'b7fd094ada7cfc6b0f070943353ad3ac9164199d'
     benchmark = workflow['jobs']['benchmark']
     build = next(s['run'] for s in benchmark['steps'] if s['name'] == 'Build rocjitsu')
     assert 'prepare-benchmarks.py" rocjitsu --manifest "${BENCHMARK_MANIFEST}"' in build
