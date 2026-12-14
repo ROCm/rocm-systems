@@ -130,7 +130,7 @@ struct odl_tb5_stream_wait {
 
 /* STREAM_BIND: take frames only from peer stream peer_id (1..255). Until a
  * stream is bound it takes frames from any peer stream, as a listen stream
- * must. */
+ * must; binding drops the messages it queued from other peer streams. */
 struct odl_tb5_stream_bind {
 	__u8  stream_id;
 	__u8  peer_id;

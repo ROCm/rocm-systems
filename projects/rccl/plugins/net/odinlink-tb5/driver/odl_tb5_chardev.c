@@ -251,7 +251,7 @@ static long odl_tb5_ioctl(struct file *filp, unsigned int cmd,
 		if (IS_ERR(stream))
 			return PTR_ERR(stream);
 
-		WRITE_ONCE(stream->peer_id, req.peer_id);
+		odl_tb5_stream_bind(stream, req.peer_id);
 		odl_tb5_stream_put(stream);
 		return 0;
 	}

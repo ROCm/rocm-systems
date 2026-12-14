@@ -554,17 +554,28 @@ void odl_tb5_rx_callback(struct tb_ring *ring,
 								spin_lock_irqsave(
 									&stream->rx_lock,
 									rxflags);
-								if (stream->rx_queue_len <
-								    stream->rx_queue_max) {
+								if (stream->peer_id >= 0 &&
+								    rxm->src_id !=
+								    stream->peer_id) {
+									/* Bound after its frames were let in */
+									spin_unlock_irqrestore(
+										&stream->rx_lock,
+										rxflags);
+									odl_tb5_rx_msg_put(
+										dev,
+										rxm);
+								} else if (stream->rx_queue_len <
+									   stream->rx_queue_max) {
 									list_add_tail(
 										&rxm->list,
 										&stream->rx_queue);
 									stream->rx_queue_len++;
+									/* Under rx_lock, as odl_tb5_stream_bind() counts */
+									atomic_inc(
+										&stream->rx_complete);
 									spin_unlock_irqrestore(
 										&stream->rx_lock,
 										rxflags);
-									atomic_inc(
-										&stream->rx_complete);
 									wake_up_interruptible(
 										&stream->rx_waitq);
 								} else {
@@ -1502,6 +1513,32 @@ bool odl_tb5_stream_destroy(struct odl_tb5_stream *stream)
 	ida_free(&dev->stream_ida, stream->id);
 	kref_put(&stream->refcount, odl_tb5_stream_free);
 	return true;
+}
+
+/* Take frames only from peer stream peer_id from now on.  Messages queued
+ * while the stream was unbound may come from any process on the peer; drop
+ * those from other streams so a receive cannot return them. */
+void odl_tb5_stream_bind(struct odl_tb5_stream *stream, u8 peer_id)
+{
+	struct odl_tb5_rx_msg *rx, *rx_tmp;
+	unsigned long flags;
+	LIST_HEAD(drop);
+
+	spin_lock_irqsave(&stream->rx_lock, flags);
+	WRITE_ONCE(stream->peer_id, peer_id);
+	list_for_each_entry_safe(rx, rx_tmp, &stream->rx_queue, list) {
+		if (rx->src_id == peer_id)
+			continue;
+		list_move_tail(&rx->list, &drop);
+		stream->rx_queue_len--;
+		atomic_dec(&stream->rx_complete);
+	}
+	spin_unlock_irqrestore(&stream->rx_lock, flags);
+
+	list_for_each_entry_safe(rx, rx_tmp, &drop, list) {
+		list_del(&rx->list);
+		odl_tb5_rx_msg_put(stream->dev, rx);
+	}
 }
 
 void odl_tb5_stream_put(struct odl_tb5_stream *stream)
