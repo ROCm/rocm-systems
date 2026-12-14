@@ -39,6 +39,10 @@ subtrees:
     - file: how-to/using-thread-trace
     - file: how-to/using-rocprofv3-on-wsl
     - file: how-to/using-spm
+    - file: how-to/kernel-replay-overview
+      title: Kernel replay and range replay
+    - file: how-to/replay-example-stream
+      title: "Example: Replay a time-step loop"
     - file: how-to/using-application-replay
       title: Using application replay
     - file: how-to/using-kernel-replay-rocprofv3
