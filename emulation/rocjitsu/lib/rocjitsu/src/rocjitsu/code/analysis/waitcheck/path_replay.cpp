@@ -1501,9 +1501,18 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
   };
 
   constexpr uint32_t kMaxTrackedAge = 255;
-  constexpr size_t kMaxPathSearchStates = 200000;
+  constexpr size_t kMinPathSearchStates = 200000;
+  // A disproof walks every reachable state, so a fixed budget becomes a
+  // false positive in large kernels. Scale it with the CFG being searched.
+  constexpr size_t kPathSearchStatesPerInstruction = 12;
   constexpr size_t kMaxSourceWindowStates = 256;
-  const size_t max_path_states = producer_root ? kMaxSourceWindowStates : kMaxPathSearchStates;
+  size_t cfg_instructions = 0;
+  for (const CfgBlockView &view : cfg_views_) {
+    cfg_instructions += view.instructions.size();
+  }
+  const size_t search_states =
+      std::max(kMinPathSearchStates, kPathSearchStatesPerInstruction * cfg_instructions);
+  const size_t max_path_states = producer_root ? kMaxSourceWindowStates : search_states;
   const bool cdna3_vmem_pending =
       arch == rocjitsu::IsaFamily::Cdna3 && event.counter == WaitCounterKind::Load;
   const uint32_t cdna3_vmem_capacity =
