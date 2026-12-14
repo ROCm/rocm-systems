@@ -170,24 +170,6 @@
       ]
     },
     {
-      "name": "gda",
-      "displayName": "gda (Release)",
-      "description": "GDA backend (no NIC provider selected)",
-      "inherits": [
-        "backend-gda",
-        "release"
-      ]
-    },
-    {
-      "name": "gda_debug",
-      "displayName": "gda (Debug)",
-      "description": "GDA backend (no NIC provider selected)",
-      "inherits": [
-        "backend-gda",
-        "debug"
-      ]
-    },
-    {
       "name": "gda_bnxt",
       "displayName": "gda_bnxt (Release)",
       "description": "GDA backend, Broadcom BNXT provider",
@@ -324,14 +306,6 @@
       "configurePreset": "all_backends_debug"
     },
     {
-      "name": "gda",
-      "configurePreset": "gda"
-    },
-    {
-      "name": "gda_debug",
-      "configurePreset": "gda_debug"
-    },
-    {
       "name": "gda_bnxt",
       "configurePreset": "gda_bnxt"
     },
@@ -412,32 +386,6 @@
         {
           "type": "build",
           "name": "all_backends_debug"
-        }
-      ]
-    },
-    {
-      "name": "gda",
-      "steps": [
-        {
-          "type": "configure",
-          "name": "gda"
-        },
-        {
-          "type": "build",
-          "name": "gda"
-        }
-      ]
-    },
-    {
-      "name": "gda_debug",
-      "steps": [
-        {
-          "type": "configure",
-          "name": "gda_debug"
-        },
-        {
-          "type": "build",
-          "name": "gda_debug"
         }
       ]
     },

@@ -161,7 +161,9 @@ To configure and build in one step, run a workflow preset:
 
   cmake --workflow --preset all_backends
 
-Or run the configure and build steps separately. Extra options passed on the command
+Or run the configure and build steps separately. 
+
+When not in workflow mode, extra options passed on the command
 line override the preset's values:
 
 .. code-block:: bash
