@@ -58,6 +58,27 @@ const char *memory_helper_path() {
   return override_path && override_path[0] ? override_path : RJ_VM_API_MEMORY_HELPER;
 }
 
+struct ExitVmState {
+  void *library = nullptr;
+  rj_vm_t *vm = nullptr;
+  decltype(&rj_vm_destroy_checked) destroy = nullptr;
+};
+
+ExitVmState exit_vm_state;
+
+void destroy_vm_from_exit_handler() {
+  if (!exit_vm_state.destroy || !exit_vm_state.vm || !exit_vm_state.library) {
+    _exit(10);
+  }
+  if (exit_vm_state.destroy(exit_vm_state.vm) != ROCJITSU_STATUS_SUCCESS) {
+    _exit(11);
+  }
+  if (dlclose(exit_vm_state.library) != 0) {
+    _exit(12);
+  }
+  _exit(0);
+}
+
 template <typename Function> Function load_function(void *library, const char *name) {
   auto function = reinterpret_cast<Function>(dlsym(library, name));
   EXPECT_NE(function, nullptr) << name << ": " << dlerror();
@@ -736,6 +757,44 @@ TEST(VmEmbeddingApi, NativeReplacementDuringBackingReceipt) {
 #else
   GTEST_SKIP() << "seccomp notifications unavailable";
 #endif
+}
+
+TEST(VmEmbeddingApiDeathTest, RetainsPluginThroughEarlierExitHandler) {
+  ASSERT_EXIT(
+      {
+        if (std::atexit(destroy_vm_from_exit_handler) != 0) {
+          _exit(1);
+        }
+        void *library = dlopen(vm_api_library_path(), RTLD_NOW | RTLD_LOCAL);
+        if (!library) {
+          _exit(2);
+        }
+        auto create = reinterpret_cast<decltype(&rj_vm_create_from_string)>(
+            dlsym(library, "rj_vm_create_from_string"));
+        auto load_plugins =
+            reinterpret_cast<decltype(&rj_vm_load_plugins)>(dlsym(library, "rj_vm_load_plugins"));
+        auto destroy = reinterpret_cast<decltype(&rj_vm_destroy_checked)>(
+            dlsym(library, "rj_vm_destroy_checked"));
+        if (!create || !load_plugins || !destroy) {
+          _exit(3);
+        }
+        rj_vm_t *vm = nullptr;
+        if (create(kConfig, RJ_VM_MODE_LOCAL, &vm) != ROCJITSU_STATUS_SUCCESS) {
+          _exit(4);
+        }
+        constexpr const char *plugin_config =
+            R"({"require_all_plugins":true,"plugins":{"instruction-mix":{}}})";
+        const std::string plugin_directory =
+            std::filesystem::path(RJ_VM_API_PLUGIN_LIBRARY).parent_path().string();
+        if (load_plugins(vm, plugin_config, plugin_directory.c_str()) != ROCJITSU_STATUS_SUCCESS) {
+          _exit(5);
+        }
+        exit_vm_state.library = library;
+        exit_vm_state.vm = vm;
+        exit_vm_state.destroy = destroy;
+        std::exit(6);
+      },
+      ::testing::ExitedWithCode(0), "");
 }
 
 TEST(VmEmbeddingApi, ConcurrentLocalCreationAndSharedMappingInitializeLibc) {
