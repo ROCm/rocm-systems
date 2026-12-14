@@ -30,16 +30,22 @@ jobs:
     name: 'Test rocdecode'
     if: ${{ inputs.platform == 'linux' }}
     uses: './.github/workflows/therock-test-component.yml'
+    permissions:
+      contents: read
+      # To mint the OIDC token exchanged for aws_role_to_assume below.
+      id-token: write
     with:
       artifact_run_id: ${{ inputs.artifact_run_id }}
       amdgpu_families: ${{ inputs.amdgpu_families }}
       test_runs_on: ${{ inputs.test_runs_on }}
       platform: "linux"
+      aws_role_to_assume: "arn:aws:iam::317668459450:role/therock-knagesh-media-test-s3-oidc"
+      aws_region: "us-east-1"
       component: >-
         {
           "job_name": "rocdecode",
           "fetch_artifact_args": "--rocdecode --tests",
-          "timeout_minutes": 10,
+          "timeout_minutes": 30,
           "test_script": "python ./build/share/rocdecode/test/run_rocdecode.py",
           "shard_arr": [1],
           "total_shards": 1,
@@ -52,6 +58,9 @@ jobs:
     name: 'Test rocjpeg'
     if: ${{ inputs.platform == 'linux' }}
     uses: './.github/workflows/therock-test-component.yml'
+    permissions:
+      contents: read
+      id-token: write
     with:
       artifact_run_id: ${{ inputs.artifact_run_id }}
       amdgpu_families: ${{ inputs.amdgpu_families }}

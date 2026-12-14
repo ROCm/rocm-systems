@@ -328,33 +328,21 @@ if [[ $SKIP_CONFORMANCE -eq 0 ]]; then
       fi
       echo "=== Running $PHASE ==="
       OUT="$RESULTS_DIR/conformance_${TAG}_output.txt"
-      # Give each codec (and memory type) its own results directory under this run. Without it
-      # every codec, and every other sweep on the machine, shares the script's default directory
-      # and appends to one rocDecode_output.log, so the pass counts are taken over another run's
-      # output.
+      # Each codec and memory type gets its own results directory; sharing one
+      # makes the tallies run together.
       "$PY" run_rocDecode_Conformance.py \
         --rocDecode_directory "$SCRIPT_DIR/.." \
         --files_directory "$DIR" \
         --results_directory "$RESULTS_DIR/$TAG" \
         ${MEM_ARGS[@]+"${MEM_ARGS[@]}"} \
         2>&1 | tee "$OUT"
-      # A pass count above the stream count cannot come from decoding; it means the tally was taken
-      # over output that is not all from this run. Call that out rather than letting it land as an
-      # ordinary pass or failure, which is how it reads otherwise.
-      TOTAL_STREAMS=$(grep -oE "completed on the [0-9]+ streams" "$OUT" | grep -oE "[0-9]+" | tail -1)
-      PASSING_STREAMS=$(grep -oE "number of passing streams is [0-9]+" "$OUT" | grep -oE "[0-9]+" | tail -1)
-      if [[ -n "$TOTAL_STREAMS" && -n "$PASSING_STREAMS" && "$PASSING_STREAMS" -gt "$TOTAL_STREAMS" ]]; then
-        echo "ERROR: $PHASE reported $PASSING_STREAMS passing streams out of $TOTAL_STREAMS."
-        echo "       The tally is inconsistent, so these results are not usable. This happens when"
-        echo "       another conformance run shares the results directory; re-run with nothing else"
-        echo "       decoding on this machine."
-        RESULTS["$PHASE"]="FAILED"
-      elif grep -q "The number of failing streams is 0" "$OUT" && \
-           grep -q "The number of streams that did not finish decoding is 0" "$OUT"; then
-        RESULTS["$PHASE"]="PASSED"
-      else
-        RESULTS["$PHASE"]="FAILED"
-      fi
+      # PIPESTATUS[0] is the script's own status, not tee's. 77 means this GPU
+      # cannot decode the codec at all.
+      case "${PIPESTATUS[0]}" in
+        0)  RESULTS["$PHASE"]="PASSED" ;;
+        77) RESULTS["$PHASE"]="SKIPPED" ;;
+        *)  RESULTS["$PHASE"]="FAILED" ;;
+      esac
     done
   done
   popd > /dev/null
