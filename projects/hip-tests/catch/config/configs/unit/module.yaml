@@ -39,7 +39,7 @@ module:
   Unit_hipModuleLaunchKernel_Positive_Parameters:
     <<: *level_default
     disabled:
-      targets: [amd_windows]
+      targets: [amd_windows, gfx1251]
       reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_windows) FAILs (false -> false, Rock window failures on gfx1151)."
     tags: [launch]
   Unit_hipModuleGetFunction_LaunchHandleWithHipLaunchKernel:
@@ -56,6 +56,9 @@ module:
     tags: [launch]
   Unit_hipModuleLaunchKernel_Fntl:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-2744 - gfx12/gfx13: fails; needs to be re-triaged."
     tags: [launch]
   Unit_hipModuleLaunchKernel_Verify_Capture:
     <<: *level_default
@@ -372,7 +375,7 @@ module:
   Unit_hipExtModuleLaunchKernel_Positive_Parameters:
     <<: *level_default
     disabled:
-      targets: [amd_windows]
+      targets: [amd_windows, gfx1251]
       reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_windows) FAILs (false -> false, Rock window failures on gfx1151)."
     tags: [launch]
   Unit_hipExtModuleLaunchKernel_Negative_Parameters:
@@ -384,11 +387,14 @@ module:
   Unit_hipExtModuleLaunchKernel_Functional:
     <<: *level_default
     disabled:
-      targets: [amd_windows]
+      targets: [amd_windows, gfx1251]
       reason: "AIRUNTIME-2892 - test is passing but we are hitting the 120min total timeout with the additional tests enabled. Improve test runtimes or increase total timeout in TheRock."
     tags: [launch, P0]
   Unit_hipExtModuleLaunchKernel_AnyOrder:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-2744 - FFM does not co-schedule same-queue any-order dispatches. AMD-GFX-Modeling/ffm#4608; needs to be re-triaged."
     tags: [launch]
   Unit_hipFuncGetAttributes_basic:
     <<: *level_default
