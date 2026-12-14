@@ -416,33 +416,33 @@ To print the two counters every pass collected, use:
 
    python3 show_passes.py replay_out/demo_results.json SQ_WAVES SQ_INSTS_VALU
 
-Here is the sample output:
+Here is the layout of the output:
 
 .. code-block:: text
 
    dispatch  kernel    pass        SQ_WAVES   SQ_INSTS_VALU
-          1  vecAdd       0           16386          606208
-          1  vecAdd       1           16388          606208
-          1  vecAdd       2           16387          606208
-          2  saxpy        0            4097          114690
-          2  saxpy        1            4100          114690
-          2  saxpy        2            4102          114690
+        ...  vecAdd       0             ...             ...
+        ...  vecAdd       1             ...             ...
+        ...  vecAdd       2             ...             ...
+        ...  saxpy        0             ...             ...
+        ...  saxpy        1             ...             ...
+        ...  saxpy        2             ...             ...
 
 .. note::
 
-   The preceding output is illustrative. The counter values are ones the SDK's own test program, whose
-   kernels these two are modeled on, reported on an AMD Instinct MI325X. Your values depend on the GPU and the
-   compiler, and the dispatch IDs depend on what else the application launches.
+   The preceding output shows the layout only. This example has not been run on a GPU, so the page
+   gives no counter values for it. Your values depend on the GPU and the compiler, and the dispatch
+   IDs depend on what else the application launches.
 
 In the preceding output:
 
 * **One dispatch ID, several passes.** The three lines for ``vecAdd`` are one launch from the
   application. ``replay_pass`` tells the passes apart.
-* **The repeated counters agree.** ``SQ_INSTS_VALU``, the vector instructions executed, is the
-  same in every pass, because every pass started from the same inputs.
-* **A few counters move slightly.** ``SQ_WAVES`` counts wavefronts. ``vecAdd`` launches 1,048,576
-  threads in waves of 64, which is 16,384 waves, and the counter reads a few more and differs by a
-  few between passes. That is how the counter behaves, not a sign that replay changed the work.
+* **The repeated counters should agree.** Every pass starts from the same inputs, so a counter
+  that depends only on the work done should be the same in every pass. The SDK's own test of
+  kernel replay requires ``SQ_INSTS_VALU``, the vector instructions executed, to be equal in every
+  pass of a launch, and allows ``SQ_WAVES``, the wavefronts launched, to differ by up to 8. A
+  larger difference means the passes didn't do the same work.
 * **The third counter of each group** is in the pass that collected it: ``GRBM_COUNT`` in pass 0,
   ``GRBM_GUI_ACTIVE`` in pass 1, and ``SQ_INSTS_SALU`` in pass 2. Add those names to the command
   to print them.
