@@ -2638,10 +2638,31 @@ ncclResult_t rcclSelectAllGather(struct ncclComm* comm, const void* sendbuff, vo
       agSymkRequested && !agTdmWindowAdmitsSymk && agSymMinR2 > 0 && totalBytes < agSymMinR2;
     const bool agSymSuppressedBySize = agSymkRequested && !agTdmWindowAdmitsSymk && totalBytes > agSymMaxR2;
     const bool agSymSuppressedAcrossTrays = agSymkRequested && !agTdmWindowAdmitsSymk && comm->spansTrays;
-    const bool symEligible =
-      agSymkRequested && !agSymSuppressedByMin && !agSymSuppressedBySize && !agSymSuppressedAcrossTrays;
+    // Withdraw symk below agSymMinR2WhenDda only where a DDA tier runs; explicit RCCL_SYM_K_* params win.
+    const size_t agSymMinR2WhenDda = archTable != nullptr ? archTable->agSymMinR2WhenDda : 0;
+    bool agDdaTierRuns = false;
+    if (agSymkRequested && !agTdmWindowAdmitsSymk && !agSymSuppressedByMin && !agSymSuppressedBySize &&
+        agSymMinR2WhenDda > 0 && totalBytes < agSymMinR2WhenDda && rcclParamSymKMinBytes() < 0 &&
+        rcclParamSymKMaxBytes() < 0 && IsArchMatch(comm->archName, "gfx1250") &&
+        rcclDdaEnabled(comm, totalBytes, rcclDdaEntryThresholdTab(archTable, ncclFuncAllGather, comm->nRanks),
+                       /*query=*/true, /*prefix=*/nullptr)) {
+      const size_t ddaLLMax    = rcclDdaLLThresholdTab(archTable, ncclFuncAllGather, comm->nRanks);
+      const size_t ddaLL128Max = rcclDdaLL128ThresholdTab(archTable, ncclFuncAllGather, comm->nRanks);
+      agDdaTierRuns =
+        (ddaLLMax > 0 && msgSize <= ddaLLMax &&
+         ncclAllGatherDdaFabricLLEligible(comm, sendbuff, recvbuff, sendcount, datatype)) ||
+        (ddaLL128Max > 0 && msgSize <= ddaLL128Max &&
+         ncclAllGatherDdaFabricLL128Eligible(comm, sendbuff, recvbuff, sendcount, datatype));
+    }
+    const bool agSymSuppressedByDda = agDdaTierRuns;
+    const bool symEligible = agSymkRequested && !agSymSuppressedByMin && !agSymSuppressedBySize &&
+                             !agSymSuppressedAcrossTrays && !agSymSuppressedByDda;
     if (!query && agTdmWindowAdmitsSymk) {
       INFO(NCCL_TUNING, "AG symk admitted by the TDM window: totalBytes=%zu", totalBytes);
+    }
+    if (!query && agSymSuppressedByDda) {
+      INFO(NCCL_TUNING, "AG symk disqualified: a DDA tier runs below agSymMinR2WhenDda=%zu, totalBytes=%zu",
+           agSymMinR2WhenDda, totalBytes);
     }
     if (!query && agSymSuppressedByMin) {
       INFO(NCCL_TUNING, "AG symk disqualified: totalBytes=%zu < agSymMinR2=%zu", totalBytes, agSymMinR2);
