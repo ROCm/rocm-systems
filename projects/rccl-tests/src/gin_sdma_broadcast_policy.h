@@ -187,7 +187,42 @@ GIN_SDMA_HD inline bool bcastUseRing(size_t msgBytes, size_t count,
          msgBytes >= ringMin && count >= (size_t)nRanks;
 }
 
-enum class BcastLargeTier { None, Ring, ScatterAG };
+// Flow-ring large tier: a multi-channel ring built on the device Flow API (LSA
+// only), one channel per CTA. Each hop writes into the next rank's per-channel
+// FIFO and signals it point to point, so unlike the SM ring no step waits on a
+// team-wide barrier. Off unless NCCL_GIN_ANVIL_BCAST_FLOW_MIN_BYTES is set, since
+// it provisions ctas * kBroadcastFlowFifoSlots * chunk bytes of FIFO per rank.
+// The FIFO is reached with peer pointers from the world ring order, so the LSA
+// team must cover the world (see bcastUseRing).
+static constexpr int    kBroadcastFlowFifoSlots         = 8;  // == ncclFlowFifoSlots
+static constexpr int    kBroadcastFlowCtasDefault       = 64;
+static constexpr int    kBroadcastFlowCtasMax           = 128;
+static constexpr size_t kBroadcastFlowChunkBytesDefault = 128 * 1024;
+static constexpr size_t kBroadcastFlowChunkBytesMin     = 4 * 1024;
+static constexpr size_t kBroadcastFlowChunkBytesMax     = 1024 * 1024;
+
+GIN_SDMA_HD inline bool bcastUseFlow(size_t msgBytes, int nRanks, int lsaSize, size_t flowMin) {
+  return flowMin != 0 && flowMin != kThresholdUnset && nRanks >= 2 && lsaSize == nRanks &&
+         msgBytes >= flowMin;
+}
+
+// Channel (CTA) count; NCCL_GIN_ANVIL_BCAST_FLOW_CTAS, unset or 0 for the default.
+inline int bcastFlowCtas(size_t envCtas) {
+  if (envCtas == kThresholdUnset || envCtas == 0) return kBroadcastFlowCtasDefault;
+  return envCtas > (size_t)kBroadcastFlowCtasMax ? kBroadcastFlowCtasMax : (int)envCtas;
+}
+
+// Bytes one channel moves per Flow step, which is also one FIFO slot.
+// NCCL_GIN_ANVIL_BCAST_FLOW_CHUNK_BYTES, unset or 0 for the default; clamped and
+// rounded down to 16 bytes so every chunk starts b128-aligned.
+inline size_t bcastFlowChunkBytes(size_t envBytes) {
+  size_t b = (envBytes == kThresholdUnset || envBytes == 0) ? kBroadcastFlowChunkBytesDefault : envBytes;
+  if (b < kBroadcastFlowChunkBytesMin) b = kBroadcastFlowChunkBytesMin;
+  if (b > kBroadcastFlowChunkBytesMax) b = kBroadcastFlowChunkBytesMax;
+  return b & ~(size_t)15;
+}
+
+enum class BcastLargeTier { None, Ring, ScatterAG, FlowRing };
 
 // Which large tier the host dispatch selects, as one decision rather than two
 // independent predicates. Under the shipped defaults (ring 32 MiB, SAG 2 MiB)
@@ -202,9 +237,14 @@ enum class BcastLargeTier { None, Ring, ScatterAG };
 // every message at or above the ring cutover to a tier that cannot reach an
 // off-team peer, even though SAG sitting right behind it is network-capable.
 // Refusing the ring on that topology is what lets the fall-through pick SAG.
+//
+// FlowRing is opt-in and, when enabled, outranks both: it exists to be compared
+// against them. flowMin defaults to off so callers that predate it are unchanged.
 GIN_SDMA_HD inline BcastLargeTier bcastLargeTier(size_t msgBytes, size_t count,
                                                  int nRanks, int lsaSize,
-                                                 size_t ringMin, size_t sagMin) {
+                                                 size_t ringMin, size_t sagMin,
+                                                 size_t flowMin = kThresholdUnset) {
+  if (bcastUseFlow(msgBytes, nRanks, lsaSize, flowMin)) return BcastLargeTier::FlowRing;
   if (bcastUseRing(msgBytes, count, nRanks, lsaSize, ringMin)) return BcastLargeTier::Ring;
   if (bcastUseScatterAllgather(msgBytes, count, nRanks, sagMin)) return BcastLargeTier::ScatterAG;
   return BcastLargeTier::None;

@@ -7,6 +7,13 @@
 
 #include <atomic>
 
+// The device Flow API (flow-ring tier) is compiled only under this macro, which
+// nvcc sets for --extended-lambda. HIP always supports __device__ lambdas; without
+// it the nccl_device reduce/copy entry points are static_assert stubs.
+#ifndef __CUDACC_EXTENDED_LAMBDA__
+#define __CUDACC_EXTENDED_LAMBDA__ 1
+#endif
+
 #include "cuda_runtime.h"
 #include "common.h"
 #include "gin_sdma_broadcast_policy.h"  // pure host/device Broadcast tier policy (gin_sdma::)
@@ -19,6 +26,10 @@
 #include "nccl_device/rccl_ptr.h"
 #include "rccl_vector_types.h"
 #include "gin_resource_sharing.h"  // --gin_resource_sharing mode selection
+// nccl_device.h already pulls in the Flow API when the install ships it.
+#if NCCL_VERSION_CODE >= NCCL_VERSION(2,29,0) && __has_include("nccl_device/flow.h")
+#define BC_HAVE_FLOW 1
+#endif
 #endif
 
 // LL (low-latency, packed data+flag) small-message Broadcast path. Broadcast is
@@ -57,6 +68,20 @@
 thread_local size_t g_bcastLLMaxBytes = 0;  // resolved from env at requirements time
 thread_local ncclLLA2AHandle g_bcastLLHandle = {};
 thread_local ncclDevResourceRequirements g_bcastLLReq = {};
+#endif
+
+#ifdef BC_HAVE_FLOW
+// Flow-ring tier resources, thread_local for the same reason as the LL ones.
+// g_bcastFlowCtas stays 0 unless the requirements provisioned the FIFO, which is
+// what keeps the tier unselectable otherwise. Channel count and chunk size are
+// fixed at requirements time: the persistent connection state is per channel and
+// the FIFO slot is one chunk.
+thread_local int g_bcastFlowCtas = 0;
+thread_local size_t g_bcastFlowChunkBytes = 0;
+thread_local ncclDevResourceHandle g_bcastFlowFifo = {};
+thread_local ncclDevResourceHandle g_bcastFlowState = {};
+thread_local ncclDevResourceRequirements g_bcastFlowFifoReq = {};
+thread_local ncclDevResourceRequirements g_bcastFlowStateReq = {};
 #endif
 
 // ---------------------------------------------------------------------------
@@ -316,6 +341,27 @@ static inline size_t BroadcastParseCtasEnv() {
   return (size_t)v;
 }
 
+#ifdef BC_HAVE_FLOW
+static_assert(gin_sdma::kBroadcastFlowFifoSlots == ncclFlowFifoSlots, "Flow FIFO slot count drifted");
+#endif
+
+// Flow-ring cutover, NCCL_GIN_ANVIL_BCAST_FLOW_MIN_BYTES; unset or 0 keeps the
+// tier off and its FIFO unprovisioned. Read by the requirements and the dispatch.
+static inline size_t BroadcastResolveFlowMin() {
+  static const size_t v = testParseSdmaThresholdEnv("NCCL_GIN_ANVIL_BCAST_FLOW_MIN_BYTES");
+  return v;
+}
+
+// The cutover as the dispatch sees it: off unless this thread's requirements
+// provisioned the FIFO, which the older requirements ABI and installs without the
+// Flow API never do.
+static inline size_t BroadcastResolveFlowMinProvisioned() {
+#ifdef BC_HAVE_FLOW
+  if (g_bcastFlowCtas > 0) return BroadcastResolveFlowMin();
+#endif
+  return gin_sdma::kThresholdUnset;
+}
+
 #if NCCL_VERSION_CODE >= NCCL_VERSION(2,29,0)
 testResult_t BroadcastGetDevCommRequirements(int deviceImpl, ncclDevCommRequirements* reqs, ncclComm_t comm) {
   if (!reqs || !comm) return testInternalError;
@@ -361,6 +407,26 @@ testResult_t BroadcastGetDevCommRequirements(int deviceImpl, ncclDevCommRequirem
           reqs->resourceRequirementsList = &g_bcastLLReq;
         }
       }
+#ifdef BC_HAVE_FLOW
+      g_bcastFlowCtas = 0;
+      if (BroadcastResolveFlowMin() != 0 && BroadcastResolveFlowMin() != gin_sdma::kThresholdUnset) {
+        g_bcastFlowCtas = gin_sdma::bcastFlowCtas(testParseSdmaThresholdEnv("NCCL_GIN_ANVIL_BCAST_FLOW_CTAS"));
+        g_bcastFlowChunkBytes =
+            gin_sdma::bcastFlowChunkBytes(testParseSdmaThresholdEnv("NCCL_GIN_ANVIL_BCAST_FLOW_CHUNK_BYTES"));
+        g_bcastFlowFifoReq = {};
+        g_bcastFlowFifoReq.bufferSize = (size_t)g_bcastFlowCtas * ncclFlowFifoSlots * g_bcastFlowChunkBytes;
+        g_bcastFlowFifoReq.bufferAlign = 128;
+        g_bcastFlowFifoReq.outBufferHandle = &g_bcastFlowFifo;
+        g_bcastFlowFifoReq.next = reqs->resourceRequirementsList;
+        reqs->resourceRequirementsList = &g_bcastFlowFifoReq;
+        g_bcastFlowStateReq = {};
+        g_bcastFlowStateReq.bufferSize = (size_t)g_bcastFlowCtas * sizeof(ncclFlowConnState);
+        g_bcastFlowStateReq.bufferAlign = alignof(ncclFlowConnState);
+        g_bcastFlowStateReq.outBufferHandle = &g_bcastFlowState;
+        g_bcastFlowStateReq.next = reqs->resourceRequirementsList;
+        reqs->resourceRequirementsList = &g_bcastFlowStateReq;
+      }
+#endif
 #if NCCL_VERSION_CODE >= NCCL_VERSION(2,29,7)
       reqs->ginConnectionType = NCCL_GIN_CONNECTION_FULL;
 #else
@@ -857,6 +923,116 @@ __global__ void GinPipelinedSagBroadcastKernel(ncclWindow_t sendwin, size_t send
   gin.flush(ncclCoopCta());
 }
 
+#ifdef BC_HAVE_FLOW
+// Copy-only ops for the flow-ring tier. Each hop has one source (the user input
+// on the root, else this rank's receive FIFO) and up to MaxDsts destinations (the
+// local output and/or the next rank's FIFO).
+struct BcastFlowCopyOps {
+  template <typename T, typename RedOp, int MaxSrcs, int MaxDsts, typename SrcFn, typename DstFn>
+  __device__ __forceinline__ void reduceCopy(int thread, int nThreads, int nSrcs, SrcFn const& srcFn, int nDsts,
+                                             DstFn const& dstFn, RedOp const&, int nElts) const {
+    if (nSrcs == 0 || nDsts == 0) return;
+    constexpr int kMaxDsts = MaxDsts > 0 ? MaxDsts : 1;
+    const char* src = (const char*)srcFn(0);
+    char* dst[kMaxDsts];
+    uintptr_t addrBits = (uintptr_t)src;
+#pragma unroll
+    for (int d = 0; d < kMaxDsts; d++) {
+      dst[d] = d < nDsts ? (char*)dstFn(d) : nullptr;
+      addrBits |= (uintptr_t)dst[d];
+    }
+    const size_t bytes = (size_t)nElts * sizeof(T);
+    size_t done = 0;
+    if ((addrBits % sizeof(uint4)) == 0) {
+      constexpr int kUnroll = 4;
+      const uint4* s4 = (const uint4*)src;
+      const size_t n4 = bytes / sizeof(uint4);
+      size_t i = thread;
+      for (; i + (size_t)(kUnroll - 1) * nThreads < n4; i += (size_t)kUnroll * nThreads) {
+        uint4 v[kUnroll];
+#pragma unroll
+        for (int u = 0; u < kUnroll; u++) v[u] = s4[i + (size_t)u * nThreads];
+#pragma unroll
+        for (int d = 0; d < kMaxDsts; d++) {
+          if (d >= nDsts) break;
+#pragma unroll
+          for (int u = 0; u < kUnroll; u++) ((uint4*)dst[d])[i + (size_t)u * nThreads] = v[u];
+        }
+      }
+      for (; i < n4; i += nThreads) {
+        const uint4 v = s4[i];
+        for (int d = 0; d < nDsts; d++) ((uint4*)dst[d])[i] = v;
+      }
+      done = n4 * sizeof(uint4);
+    }
+    for (size_t i = done + thread; i < bytes; i += nThreads) {
+      const char c = src[i];
+      for (int d = 0; d < nDsts; d++) dst[d][i] = c;
+    }
+  }
+
+  template <typename RedOp>
+  __device__ __forceinline__ uint64_t reducePacked(RedOp const&, uint64_t a, uint64_t) const {
+    return a;
+  }
+};
+
+struct BcastFlowNoRedOp {};
+
+// Large-message Broadcast as a multi-channel ring on the device Flow API, the
+// protocol RCCL's host path runs (Simple, FIFO staging, per-connection credits).
+// CTA b is channel b and carries chunks b, b+grid, ... of the message around the
+// world ring: the root injects, its ring predecessor only receives, every other
+// rank receives and forwards. Flow publishes each chunk to the next rank with a
+// point-to-point signal and takes a credit back when that rank has drained its
+// FIFO slot, so a hop waits only on its two neighbours and the kernel needs no
+// team barrier. Each rank writes only its own output; the remote writes land in
+// FIFOs, which close() leaves consistent for the next launch whatever its root.
+// The chunk split depends only on the message size and grid, so every rank
+// drives each connection through the same number of steps.
+__global__ void __launch_bounds__(512) GinFlowRingBroadcastKernel(ncclWindow_t sendwin, size_t sendoffset, ncclWindow_t recvwin, size_t recvoffset, size_t nBytes, int root, struct ncclDevComm devComm, ncclDevResourceHandle fifo, ncclDevResourceHandle state, size_t chunkBytes) {
+  const ncclTeam world = ncclTeamWorld(devComm);
+  const int nRanks = world.nRanks;
+  const int rank = world.rank;
+  const int sendPeers[1] = {(rank + 1) % nRanks};
+  const int recvPeers[1] = {(rank + nRanks - 1) % nRanks};
+  const int next = sendPeers[0];
+  constexpr int kSignalWarps = ncclFlowGetSignalWarpsPerPart(ncclFlowProtocolSimple);
+  const int nWorkerWarps = (int)blockDim.x / WARP_SIZE - kSignalWarps;
+  __shared__ ncclFlowShmem flowShmem;
+  const ncclFlowConfig<0> cfg{ncclGetResourceBuffer(devComm, fifo), ncclGetResourceBuffer(devComm, state),
+                              (size_t)ncclFlowFifoSlots * chunkBytes, ncclFlowFifoSlots,
+                              /*connStatesPerChannel=*/1};
+  ncclFlowProcessor<0, /*SlicesPerChunk=*/1, /*MaxPeers=*/1, ncclFlowProtocolSimple, BcastFlowCopyOps> flow(
+      BcastFlowCopyOps{}, devComm, cfg, sendPeers, 1, recvPeers, 1, blockIdx.x, nWorkerWarps, flowShmem);
+
+  const ncclSymPtr<uint8_t> input(sendwin, sendoffset);
+  const ncclSymPtr<uint8_t> output(recvwin, recvoffset);
+  const size_t nChunks = (nBytes + chunkBytes - 1) / chunkBytes;
+  ncclFlowNullPtrFn<uint8_t> nullPtr;
+  BcastFlowNoRedOp op;
+  for (size_t c = blockIdx.x; c < nChunks; c += gridDim.x) {
+    const size_t off = c * chunkBytes;
+    const int n = (int)(nBytes - off < chunkBytes ? nBytes - off : chunkBytes);
+    uint8_t* const dst = (output + off).localPtr();
+    if (rank == root) {
+      uint8_t* const src = (input + off).localPtr();
+      const int nLocal = src != dst;
+      flow.process(ncclFlowSend{}, ncclFlowNoRecv{}, input + off, output + off,
+                   [=] __device__(int) -> uint8_t* { return src; }, 1,
+                   [=] __device__(int) -> uint8_t* { return dst; }, nLocal, op, n);
+    } else if (next == root) {
+      flow.process(ncclFlowNoSend{}, ncclFlowRecv{}, input + off, output + off, nullPtr, 0,
+                   [=] __device__(int) -> uint8_t* { return dst; }, 1, op, n);
+    } else {
+      flow.process(ncclFlowSend{}, ncclFlowRecv{}, input + off, output + off, nullPtr, 0,
+                   [=] __device__(int) -> uint8_t* { return dst; }, 1, op, n);
+    }
+  }
+  flow.close();
+}
+#endif
+
 // Large-message Broadcast via a device-side PIPELINED RING (the van de Geijn ring
 // shape RCCL's host path uses). Motivation: the SAG tier above still carries a
 // serial, root-only scatter phase -- ~M bytes leaving one GPU on one SDMA channel
@@ -1186,11 +1362,12 @@ static int buildBcastRingDecomp(int N, int* succ, int* pos) {
 // for the perf harness. Reported once per distinct tier: RunColl is called for
 // warmup, every iteration and every root, and one line per launch would flood
 // the results table it shares stdout with.
-enum class BcastLaunchTier { RingTable, RingMulti, ScatterAllgather, Flat, LsaDirect, LL, ScatterAllgatherPipelined };
+enum class BcastLaunchTier { RingTable, RingMulti, ScatterAllgather, Flat, LsaDirect, LL, ScatterAllgatherPipelined, FlowRing };
 
 static void bcastReportTier(BcastLaunchTier tier) {
   static const char* const kTierNames[] = {
-    "ring-table", "ring-multi", "scatter-allgather", "flat-gin", "lsa-direct", "ll", "scatter-allgather-pipelined"
+    "ring-table", "ring-multi", "scatter-allgather", "flat-gin", "lsa-direct", "ll", "scatter-allgather-pipelined",
+    "flow-ring"
   };
   // Env read once, like the threshold lookups above: RunColl is on the timed
   // path and is called for every iteration and every root.
@@ -1326,7 +1503,18 @@ testResult_t BroadcastRunColl(void* sendbuff, size_t sendoffset, void* recvbuff,
         // every large message, so what runs is set by the precedence inside
         // bcastLargeTier, where the host tests can assert it.
         const gin_sdma::BcastLargeTier largeTier =
-            gin_sdma::bcastLargeTier(msgBytes, count, sagRanks, lsaSize, bcastRingMin, bcastSagMin);
+            gin_sdma::bcastLargeTier(msgBytes, count, sagRanks, lsaSize, bcastRingMin, bcastSagMin,
+                                     BroadcastResolveFlowMinProvisioned());
+#ifdef BC_HAVE_FLOW
+        if (largeTier == gin_sdma::BcastLargeTier::FlowRing) {
+          bcastReportTier(BcastLaunchTier::FlowRing);
+          struct ncclDevComm* devComm = (struct ncclDevComm*)comm;
+          GinFlowRingBroadcastKernel<<<g_bcastFlowCtas, 512, 0, stream>>>(
+              (ncclWindow_t)sendbuff, sendoffset, (ncclWindow_t)recvbuff, recvoffset, msgBytes, root, *devComm,
+              g_bcastFlowFifo, g_bcastFlowState, g_bcastFlowChunkBytes);
+          return testSuccess;
+        }
+#endif
         if (largeTier == gin_sdma::BcastLargeTier::Ring) {
           const int ringCtas = bcastRingCtas();
           const size_t nChunks = (size_t)gin_sdma::bcastRingChunks(msgBytes, ringCtas, bcastRingChunksEnv);
@@ -1457,6 +1645,7 @@ testResult_t BroadcastDeviceTime(struct threadArgs* args, ncclDataType_t type, n
   // BroadcastRunColl launches the table kernel, so the timed kernel below always
   // matches the kernel that actually ran (N=4/6 fall back to the coprime-stride
   // kernel, which has no timed variant, and are skipped here).
+  if (gin_sdma::bcastUseFlow(msgBytes, nRanks, lsaSize, BroadcastResolveFlowMinProvisioned())) return testSuccess;
   if (!gin_sdma::bcastUseRing(msgBytes, count, nRanks, lsaSize, bcastRingMin)) return testSuccess;
   if (bcastRingState().builtNRings <= 0) return testSuccess;
 
@@ -1512,8 +1701,12 @@ testResult_t BroadcastGetDeviceImplInfo(int /*deviceImpl*/, size_t count, ncclDa
   const size_t bcastRingMin = BroadcastResolveRingMin();
   const size_t msgBytes = count * wordSize(type);
   const gin_sdma::BcastLargeTier largeTier =
-      gin_sdma::bcastLargeTier(msgBytes, count, nRanks, lsaSize, bcastRingMin, bcastSagMin);
-  if (largeTier == gin_sdma::BcastLargeTier::Ring) {
+      gin_sdma::bcastLargeTier(msgBytes, count, nRanks, lsaSize, bcastRingMin, bcastSagMin,
+                               BroadcastResolveFlowMinProvisioned());
+  if (largeTier == gin_sdma::BcastLargeTier::FlowRing) {
+    snprintf(algoOut, 16, "%s", "T-FRING");
+    snprintf(protoOut, 16, "%s", "LSA");
+  } else if (largeTier == gin_sdma::BcastLargeTier::Ring) {
     snprintf(algoOut, 16, "%s", "T-RING");
     snprintf(protoOut, 16, "%s", "LSA");
   } else if (largeTier == gin_sdma::BcastLargeTier::ScatterAG) {
