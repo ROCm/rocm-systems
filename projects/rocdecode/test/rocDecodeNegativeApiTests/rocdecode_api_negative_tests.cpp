@@ -602,21 +602,28 @@ int RocDecodeApiNegativeTests::TestMalformedBitstreamFiles() {
     short_ivf.resize(40);  // shorter than the IVF file and frame headers
     const std::vector<uint8_t> vp9_key_frame = {0x82, 0x49, 0x83, 0x42, 0x00, 0xAA, 0xAA, 0xAA};
 
+    // A frame size that cannot fit in the reader's bitstream buffer must fail the first rocDecGetBitstreamPicData()
+    // call rather than allocate that much or end the stream silently.
     struct MalformedFile {
         const char *name;
         std::vector<uint8_t> bytes;
         rocDecVideoCodec expected_codec;
+        rocDecStatus expected_first_read;  // checked only when a codec is detected
     };
     const MalformedFile files[] = {
-        {"av1_ivf_frame_size_ffffffff", Ivf("AV01", 0xFFFFFFFF, av1_long_skips), rocDecVideoCodec_NumCodecs},
-        {"av1_ivf_frame_size_80000000", Ivf("AV01", 0x80000000, av1_long_skips), rocDecVideoCodec_NumCodecs},
-        {"av1_ivf_shorter_than_headers", short_ivf, rocDecVideoCodec_NumCodecs},
-        {"av1_ivf_frame_size_ffffffff_valid_frame", Ivf("AV01", 0xFFFFFFFF, av1_temporal_unit), rocDecVideoCodec_AV1},
-        {"vp9_ivf_frame_size_ffffffff", Ivf("VP90", 0xFFFFFFFF, vp9_key_frame), rocDecVideoCodec_VP9},
-        {"av1_seq_header_uvlc_complete", seq_header_decides(kUvlcComplete), rocDecVideoCodec_AV1},
-        {"av1_seq_header_uvlc_32_leading_zeros", seq_header_decides(kUvlc32LeadingZeros), rocDecVideoCodec_AV1},
-        {"av1_seq_header_uvlc_truncated", seq_header_decides(kUvlcNoTerminator), rocDecVideoCodec_NumCodecs},
+        {"av1_ivf_frame_size_ffffffff", Ivf("AV01", 0xFFFFFFFF, av1_long_skips), rocDecVideoCodec_NumCodecs, ROCDEC_SUCCESS},
+        {"av1_ivf_frame_size_80000000", Ivf("AV01", 0x80000000, av1_long_skips), rocDecVideoCodec_NumCodecs, ROCDEC_SUCCESS},
+        {"av1_ivf_shorter_than_headers", short_ivf, rocDecVideoCodec_NumCodecs, ROCDEC_SUCCESS},
+        {"av1_ivf_frame_size_ffffffff_valid_frame", Ivf("AV01", 0xFFFFFFFF, av1_temporal_unit), rocDecVideoCodec_AV1, ROCDEC_RUNTIME_ERROR},
+        {"av1_ivf_frame_size_7fffffff_valid_frame", Ivf("AV01", 0x7FFFFFFF, av1_temporal_unit), rocDecVideoCodec_AV1, ROCDEC_RUNTIME_ERROR},
+        {"av1_ivf_frame_size_16mb_valid_frame", Ivf("AV01", 16 * 1024 * 1024, av1_temporal_unit), rocDecVideoCodec_AV1, ROCDEC_RUNTIME_ERROR},
+        {"vp9_ivf_frame_size_ffffffff", Ivf("VP90", 0xFFFFFFFF, vp9_key_frame), rocDecVideoCodec_VP9, ROCDEC_RUNTIME_ERROR},
+        {"av1_seq_header_uvlc_complete", seq_header_decides(kUvlcComplete), rocDecVideoCodec_AV1, ROCDEC_SUCCESS},
+        {"av1_seq_header_uvlc_32_leading_zeros", seq_header_decides(kUvlc32LeadingZeros), rocDecVideoCodec_AV1, ROCDEC_SUCCESS},
+        {"av1_seq_header_uvlc_truncated", seq_header_decides(kUvlcNoTerminator), rocDecVideoCodec_NumCodecs, ROCDEC_SUCCESS},
     };
+    // rocDecGetErrorName() names only errors.
+    auto status_name = [](rocDecStatus status) { return status == ROCDEC_SUCCESS ? "ROCDEC_SUCCESS" : rocDecGetErrorName(status); };
 
     int result = EXIT_SUCCESS;
     for (const auto &file : files) {
@@ -635,17 +642,28 @@ int RocDecodeApiNegativeTests::TestMalformedBitstreamFiles() {
         }
         RocdecBitstreamReader bs_reader_handle = nullptr;
         rocDecVideoCodec codec = rocDecVideoCodec_NumCodecs;
+        rocDecStatus first_read = ROCDEC_SUCCESS;
         rocDecStatus rocdecode_status = rocDecCreateBitstreamReader(&bs_reader_handle, path.c_str());
         if (rocdecode_status == ROCDEC_SUCCESS) {
             rocdecode_status = rocDecGetBitstreamCodecType(bs_reader_handle, &codec);
+            if (rocdecode_status == ROCDEC_SUCCESS && codec != rocDecVideoCodec_NumCodecs) {
+                uint8_t *pic_data = nullptr;
+                int pic_size = 0;
+                int64_t pts = 0;
+                first_read = rocDecGetBitstreamPicData(bs_reader_handle, &pic_data, &pic_size, &pts);
+            }
             rocDecDestroyBitstreamReader(bs_reader_handle);
         }
         std::remove(path.c_str());
         if (rocdecode_status != ROCDEC_SUCCESS) {
-            std::cerr << file.name << ": expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+            std::cerr << file.name << ": expected ROCDEC_SUCCESS but got " << status_name(rocdecode_status) << std::endl;
             result = EXIT_FAILURE;
         } else if (codec != file.expected_codec) {
             std::cerr << file.name << ": expected codec " << file.expected_codec << " but got " << codec << std::endl;
+            result = EXIT_FAILURE;
+        } else if (first_read != file.expected_first_read) {
+            std::cerr << file.name << ": expected the first rocDecGetBitstreamPicData() to return " << status_name(file.expected_first_read)
+                      << " but got " << status_name(first_read) << std::endl;
             result = EXIT_FAILURE;
         }
     }

@@ -440,7 +440,16 @@ int RocVideoESParser::GetPicDataIvf(uint8_t **p_pic_data, int *pic_size) {
     if (ReadBytes(curr_byte_offset_, 12, frame_header)) {
         curr_byte_offset_ = (curr_byte_offset_ + 12) % BS_RING_SIZE;
         SetReadPointer(curr_byte_offset_);
-        int frame_size = frame_header[0] | (frame_header[1] << 8) | (frame_header[2] << 16) | (frame_header[3] << 24);
+        uint32_t frame_size = frame_header[0] | (frame_header[1] << 8) | (frame_header[2] << 16) | (static_cast<uint32_t>(frame_header[3]) << 24);
+        // A frame is read through the bitstream ring buffer, which holds at most BS_RING_SIZE - 1 bytes, so a frame of
+        // BS_RING_SIZE bytes or more can never be delivered.
+        if (frame_size >= BS_RING_SIZE) {
+            CriticalLog(g_rocdec_logger, "IVF frame size " + ROCDEC_TOSTR(frame_size) + " does not fit in the " + ROCDEC_TOSTR(BS_RING_SIZE) + "-byte bitstream buffer.");
+            *p_pic_data = pic_data_.data();
+            *pic_size = 0;
+            FunctionExitLog(g_rocdec_logger);
+            return ROCDEC_RUNTIME_ERROR;
+        }
         if (frame_size > pic_data_.size()) {
             pic_data_.resize(frame_size);
         }
