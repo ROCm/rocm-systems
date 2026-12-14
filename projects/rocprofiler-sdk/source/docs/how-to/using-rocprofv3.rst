@@ -348,8 +348,8 @@ files in every format, with the same columns and argument text:
   LTTng keeps in ``/dev/shm``, one per *possible* CPU, sized automatically to at most 256 MiB
   per traced process and a quarter of the free space. On a node with 256 CPUs, a traced
   process needs at least about 84 MiB. Container runtimes (Docker, Podman, Kubernetes) give
-  ``/dev/shm`` only 64 MiB by default: when the buffers do not fit there, they are created in
-  the temporary directory instead (``TMPDIR``, else ``/tmp``), with a warning, and removed at
+  ``/dev/shm`` only 64 MiB by default: when the buffers would take more than a quarter of it
+  (leaving too little for child processes), they are created in the temporary directory instead (``TMPDIR``, else ``/tmp``), with a warning, and removed at
   the end. This measured the same as ``/dev/shm``. To keep them in shared memory, give the
   container more, for example ``docker run --shm-size=8g`` or a memory-backed volume at
   ``/dev/shm`` in Kubernetes: about 160 MiB per traced process on large nodes, 64 MiB or less
