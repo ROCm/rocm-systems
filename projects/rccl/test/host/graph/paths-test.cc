@@ -1323,7 +1323,7 @@ TEST_F(PathsP2pChannelsMicrotest, P2pChannels_GrowCommAgreesOnTheSmallestCount) 
   EXPECT_EQ(ncclSystemError, ncclTopoComputeP2pChannels(comm_.get()));
 }
 
-// Gather and send/recv place Base parts, so the grow reconcile has to bring Base under the
+// Gather places Base parts, so the grow reconcile has to bring Base under the
 // reconciled pool the way it does the stride, or the parts past the pool alias.
 TEST_F(PathsP2pChannelsMicrotest, P2pChannels_GrowCommClampsTheUnhalvedCountToTheReconciledPool) {
   Setup(BuildWithPaths(System(Cpu(0, PartitionedSwitch("mlopart=\"0\"", "mlopart=\"1\"")))), 2, 1, 64);

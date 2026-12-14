@@ -1576,6 +1576,49 @@ TEST_F(TaskPostTuningMicrotest, P2pRecordPreconnect_ScatterWithFewerParts_Claims
   }
 }
 
+// Halved single-node comm (Base 16, stride 4): alltoall takes the stride (4 parts, base = round) and gather
+// takes Base (16 parts, base = round * 4), so the same peer needs both blocks. A halved comm must not mark
+// the side seen after the alltoall, or the gather would skip its blocks.
+TEST_F(TaskPostTuningMicrotest, P2pRecordPreconnect_HalvedMloPart_AlltoAllThenGatherToOnePeer_ConnectsBothBlocks) {
+  constexpr int kHalvedStride = 4;
+  constexpr int kHalvedBase = 16;
+  constexpr int kHalvedChannels = 64;
+  for (bool isSendNotRecv : {kIsSend, kIsRecv}) {
+    TaskPostTuning_P2pScene p2p(kHalvedChannels, kHalvedStride);
+    struct ncclComm* comm = p2p.comm();
+    comm->nNodes = 1;
+    comm->hasMloPart = true;
+    comm->p2pnChannelsPerPeerBase = kHalvedBase;
+    const int round = isSendNotRecv ? kP2pSendRound : kP2pRecvRound;
+    std::vector<int> alltoallChannels;
+    std::vector<int> gatherChannels;
+    for (int part = 0; part < kHalvedStride; part++) alltoallChannels.push_back(round * kHalvedStride + part);
+    for (int part = 0; part < kHalvedBase; part++) gatherChannels.push_back(round * kHalvedBase + part);
+    std::vector<int> bothBlocks = alltoallChannels;
+    bothBlocks.insert(bothBlocks.end(), gatherChannels.begin(), gatherChannels.end());
+    bool needPreconnect = false;
+
+    ASSERT_EQ(ncclSuccess,
+              postTuneP2pRecordPreconnect(comm, kP2pPeer, isSendNotRecv, ncclFuncAlltoAll, &needPreconnect));
+    EXPECT_TRUE(needPreconnect) << "side " << isSendNotRecv;
+    EXPECT_FALSE(p2p.Seen(isSendNotRecv, kP2pPeer)) << "side " << isSendNotRecv;
+    EXPECT_TRUE(TaskPostTuning_MaskHasExactly(p2p.connect(isSendNotRecv, kP2pPeer), alltoallChannels))
+      << "side " << isSendNotRecv;
+
+    needPreconnect = false;
+    ASSERT_EQ(ncclSuccess,
+              postTuneP2pRecordPreconnect(comm, kP2pPeer, isSendNotRecv, ncclFuncGather, &needPreconnect));
+    EXPECT_TRUE(needPreconnect) << "side " << isSendNotRecv;
+    EXPECT_FALSE(p2p.Seen(isSendNotRecv, kP2pPeer)) << "side " << isSendNotRecv;
+    EXPECT_TRUE(TaskPostTuning_MaskHasExactly(p2p.connect(isSendNotRecv, kP2pPeer), bothBlocks))
+      << "side " << isSendNotRecv;
+    for (int channelId : bothBlocks) {
+      EXPECT_EQ(kConnected, p2p.Conn(isSendNotRecv, channelId, kP2pPeer)->hasSeen)
+        << "side " << isSendNotRecv << " channel " << channelId;
+    }
+  }
+}
+
 // Production duplicates the loop body per side, so each of these runs on the recv copy as well as the send one.
 TEST_F(TaskPostTuningMicrotest, P2pRecordPreconnect_PeerAlreadyRecordedOnThatSide_ClaimsNoChannel) {
   for (bool isSendNotRecv : {kIsSend, kIsRecv}) {

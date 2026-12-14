@@ -1558,9 +1558,9 @@ ncclResult_t ncclTopoComputeP2pChannels(struct ncclComm* comm) {
     // >=, as the branch above, so a plan that exactly fills the pool is halved once more. Exactly
     // full still contends: 16 partitions (a DPX node) land on 8 channels per peer over 8 rounds,
     // exactly 64, and 1 GiB alltoall runs 201 GB/s with 4 channels per peer and 113 with 8. A
-    // collective with one peer at a time pays for halving instead (8 partitions run 1 GiB
-    // sendrecv at 120.9 GB/s with 16 channels per peer and 88.5 with 8), so gather and send/recv
-    // keep the unhalved count as their part count; see rcclP2pKeepsUnhalvedParts.
+    // collective with one receiver at a time (gather) keeps the unhalved count as its part count;
+    // see rcclP2pKeepsUnhalvedParts. Send/recv are not exempt, since grouped send/recv to many
+    // peers behaves like alltoall and has not been measured separately.
     //
     // Gated on MLOPart because that is the configuration the contention was measured in: a
     // whole-device (SPX) comm has its own per-peer counts and channel pool and is left as it was.
@@ -1580,7 +1580,7 @@ ncclResult_t ncclTopoComputeP2pChannels(struct ncclComm* comm) {
     // declines to run, and ncclTopoGetNchannels() hands it straight back as the count for every
     // remote peer, so halving it here would undo it. Multi-node is the network's bottleneck to
     // size against, not the on-package fabric's.
-    // Gather and send/recv keep this unhalved count as their part count (rcclP2pPartCount). The
+    // Gather keeps this unhalved count as its part count (rcclP2pPartCount). The
     // halving below sets the channel stride the device inverts with, which alltoall, alltoallv
     // and scatter keep.
     comm->p2pnChannelsPerPeerBase = comm->p2pnChannelsPerPeer;
@@ -1600,7 +1600,7 @@ ncclResult_t ncclTopoComputeP2pChannels(struct ncclComm* comm) {
   // rcclCommSetP2pShiftSize (rccl_wrap.cc), run after this, falls back to bit reversal
   // when that would be smaller than p2pnChannelsPerPeer.
   comm->p2pnChannelsPerPeer = std::min(comm->p2pnChannelsPerPeer, comm->p2pnChannels);
-  // Gather and send/recv place Base parts, and a part at or past the pool aliases another one.
+  // Gather places Base parts, and a part at or past the pool aliases another one.
   comm->p2pnChannelsPerPeerBase = std::min(comm->p2pnChannelsPerPeerBase, comm->p2pnChannels);
 
   // Same grow reconciliation as ncclTopoPostset, for p2p channels (the grow path

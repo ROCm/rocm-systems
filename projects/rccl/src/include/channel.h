@@ -68,14 +68,14 @@ inline bool rcclP2pHalvedSingleNode(struct ncclComm* comm) {
   return comm->nNodes == 1 && comm->hasMloPart && comm->p2pnChannelsPerPeerBase > comm->p2pnChannelsPerPeer;
 }
 
-// Single-node MLOPart gather and send/recv keep the unhalved per-peer count. The halving loop
-// in paths.cc sizes the many-peers-at-once collectives (alltoall, alltoallv, scatter); gather
-// has one receiver at a time and send/recv one peer, so cutting them only costs bandwidth
-// (gather fell to 1 part per peer at 64 partitions; 1 GiB sendrecv lost about a quarter).
+// Single-node MLOPart gather keeps the unhalved per-peer count. The halving loop in paths.cc sizes
+// the many-peers-at-once collectives (alltoall, alltoallv, scatter); gather has one receiver at a
+// time, and cutting it to the stride made 64-partition gather fall to 1 part per peer.
+// Send/recv are not exempt: a grouped send/recv that does many peers at once (a framework
+// all-to-all) takes the same halved count as alltoall, because the number of peers in a group is
+// local to each rank and cannot be used to pick the count.
 inline bool rcclP2pKeepsUnhalvedParts(struct ncclComm* comm, ncclFunc_t collAPI) {
-  return rcclP2pHalvedSingleNode(comm) &&
-         (collAPI == ncclFuncGather || collAPI == ncclFuncSend || collAPI == ncclFuncRecv ||
-          collAPI == ncclFuncSendRecv);
+  return rcclP2pHalvedSingleNode(comm) && collAPI == ncclFuncGather;
 }
 
 // Parts (channels per peer) one collective places. The device recovers a part with

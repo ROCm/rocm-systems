@@ -1507,8 +1507,8 @@ static inline int p2pPayloadPerChunk(int chunkSize, int protocol) {
   return protocol == NCCL_PROTO_LL ? chunkSize / 2 : chunkSize;
 }
 
-// Channel base of one direction (dir 0 recv, 1 send) of a round's work. Gather and send/recv
-// scale the round so each round gets its own block of parts. The scale comes from the direction's
+// Channel base of one direction (dir 0 recv, 1 send) of a round's work. Gather scales the round
+// so each round gets its own block of parts; the other collectives, send/recv included, do not. The scale comes from the direction's
 // own collective, which both ends of a message share, so the two ends agree on a base even when
 // the other direction of the pair belongs to a collective with a different scale. A direction
 // with no task moves no data, so it takes the other direction's scale.
@@ -1558,6 +1558,9 @@ static ncclResult_t addP2pToPlan(struct ncclComm* comm, struct ncclKernelPlan* p
   // also match task_posttuning / init, which have no per-op size.
   // Per-direction base (recv=0, send=1); equal unless the two tasks differ in scale.
   uint8_t base[2] = {rcclP2pWorkBase(comm, p2pRound, p2pTasks, 0), rcclP2pWorkBase(comm, p2pRound, p2pTasks, 1)};
+  // A self pair has no peer to agree with, so it uses one base: part p of both directions lands on the
+  // same channel for the self copy (see the part clamp above).
+  if (selfSend && p2pTasks[0] && p2pTasks[1]) base[0] = base[1];
   struct ncclProxyOp proxyOps[2] = {};
   int nProxyOps = selfSend ? 0 : 2;
   // Latency-bound send/recv uses one of two separately-generated kernel variants:
@@ -1630,6 +1633,14 @@ static ncclResult_t addP2pToPlan(struct ncclComm* comm, struct ncclKernelPlan* p
       p2pChMax[dir] = std::min(p2pChMax[dir], taskParts[dir]);
       p2pChMin[dir] = std::min(p2pChMin[dir], p2pChMax[dir]);
     }
+  }
+  // A self pair copies each send part into the recv part on the same channel (sendrecv.h isCopy), so
+  // both directions must split the bytes into the same parts. Their clamps can differ (16 parts for a
+  // gather, 4 for the alltoallv on the same halved comm), so both take the smaller bound.
+  if (selfSend && p2pTasks[0] && p2pTasks[1]) {
+    int maxParts = std::min(p2pChMax[0], p2pChMax[1]);
+    p2pChMax[0] = p2pChMax[1] = maxParts;
+    p2pChMin[0] = p2pChMin[1] = std::min(std::min(p2pChMin[0], p2pChMin[1]), maxParts);
   }
   int a2aMinPeers = NCCL_NET_ATTR_UNDEF, a2aMaxPeers = NCCL_NET_ATTR_UNDEF;
   int connStepSize[2] = {0, 0};
@@ -2084,7 +2095,7 @@ static ncclResult_t scheduleP2pTasksToPlan(struct ncclComm* comm, int* p2pEpoch,
       } else {
         // Isolated collective tasks have the same bounds in both directions.
         // The stride bounds a pair's parts, as it always did. Only a halved single-node comm places
-        // more parts than the stride (gather and send/recv use the unhalved count), so only there
+        // more parts than the stride (gather uses the unhalved count), so only there
         // does the bound follow the task's part count.
         int pairMaxCTAs = std::max(send ? send->maxCTAs : 0, recv ? recv->maxCTAs : 0);
         int taskChannels = rcclP2pReservationChannels(comm, recv, send);

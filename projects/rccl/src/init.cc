@@ -3209,8 +3209,8 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
         while (comm->p2pSchedule[sendRound].sendRank != peer) sendRound++;
         while (comm->p2pSchedule[recvRound].recvRank != peer) recvRound++;
         int p2pBatchEnable = rcclEffectiveP2pBatchEnable(comm);
-        // gather and send/recv use a scaled base and the unhalved part count on a halved single-node
-        // comm, alltoall and scatter an unscaled base and the stride (see rcclP2pWorkBase). Init does
+        // gather uses a scaled base and the unhalved part count on a halved single-node comm; alltoall,
+        // scatter and send/recv an unscaled base and the stride (see rcclP2pWorkBase). Init does
         // not know which one will run, so connect both blocks.
         int gatherScale = rcclP2pBaseScale(comm, ncclFuncGather);
         for (int s = 0; s < (gatherScale > 1 ? 2 : 1); s++) {

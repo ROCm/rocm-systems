@@ -876,11 +876,11 @@ struct ncclComm {
   // Channels (per peer) for p2p
   int p2pnChannels;
   int p2pnChannelsPerPeer;
-  // Per-peer count before the single-node MLOPart halving loop. Gather and send/recv
-  // use it as their part count; p2pnChannelsPerPeer stays the device channel stride.
+  // Per-peer count before the single-node MLOPart halving loop. Gather uses it as its
+  // part count; p2pnChannelsPerPeer stays the device channel stride.
   int p2pnChannelsPerPeerBase;
-  // Set while AlltoAllv is lowered to grouped Send/Recv. Those tasks would otherwise
-  // be counted as one-peer send/recv and keep the unhalved part count.
+  // Set while AlltoAllv is lowered to grouped Send/Recv. Those tasks take the AlltoAllv
+  // collective (enqueue.cc sendRecv.collAPI), so they keep the alltoall part count and base.
   bool p2pFromAlltoAllv;
   int p2pChannelShiftSize;
   int p2pSchedGroupSize;
