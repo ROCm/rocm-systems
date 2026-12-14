@@ -27,5 +27,8 @@ def rocjitsu_include_roots(rocjitsu_source_root: Path) -> tuple[Path, ...]:
         lib / 'rocjitsu/src',
         lib / 'rocjitsu/include',
         runtime.resolve() / 'include',
-        *(lib / name / 'include' for name in ('arith', 'cpu', 'util', 'simdojo')),
+        *(
+            lib / name / 'include'
+            for name in ('arith', 'array', 'cpu', 'util', 'simdojo')
+        ),
     )

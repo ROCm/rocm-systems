@@ -183,6 +183,42 @@ TEST(GinAnvilSplitPut, PiecesPerPutTable) {
   }
 }
 
+// A pod whose queue count divides its ranks still leaves the remote sets carrying more ranks than the
+// local queues, so puts split in two and the pool spreads them over every queue.
+TEST(GinAnvilSplitPut, UnevenQueuesThatDivideTheRanksSplitInTwo) {
+  const struct {
+    int hosts;
+    int expect;
+  } cases[] = {
+    {6, 2},  // 6P24G: 4 local queues of 1, 20 remote GPUs on 8 sets
+    {8, 3},  // 8P32G: 32 ranks on 12 queues, Q / gcd as before
+    {9, 2},  // 9P36G: 4 local queues of 1, 32 remote GPUs on 8 sets of 4
+    {18, 2},  // 18P72G: 4 local queues of 1, 68 remote GPUs on 8 sets of 8 or 9
+  };
+  for (const auto& c : cases) {
+    const int nRanks = 4 * c.hosts;
+    std::vector<int> owner;
+    for (int r = 0; r < 4; ++r) owner.push_back(r);
+    for (int r = 0; r < nRanks - 4; ++r) owner.push_back(4 + r % 8);
+    std::vector<int> slots;
+    EXPECT_EQ(ginAnvilPlanSplitPut(queueTable(owner), nRanks, 1, 64, slots), c.expect) << nRanks << " ranks";
+    EXPECT_EQ(slots, (std::vector<int>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11})) << nRanks << " ranks";
+  }
+}
+
+// A queue first used past rank 63 has its dirty bit in the second word of a two-word mask, so the plan
+// keeps it at 128 bits and drops the split at 64.
+TEST(GinAnvilSplitPut, SlotPastTheFirstMaskWord) {
+  std::vector<int> owner;
+  for (int r = 0; r < 71; ++r) owner.push_back(r % 2);
+  owner.push_back(2);
+  std::vector<int> slots;
+  EXPECT_EQ(ginAnvilPlanSplitPut(queueTable(owner), 72, 1, 128, slots), 2);
+  EXPECT_EQ(slots, (std::vector<int>{0, 1, 71}));
+  EXPECT_EQ(ginAnvilPlanSplitPut(queueTable(owner), 72, 1, 64, slots), 1);
+  EXPECT_TRUE(slots.empty());
+}
+
 // Ranks without a queue (IPC only) are not pooled, but still count as ranks.
 TEST(GinAnvilSplitPut, RanksWithoutAQueueAreNotPooled) {
   std::vector<int> owner = {0, -1, 1, 2, 0};

@@ -296,6 +296,8 @@ apis:
     out: [isEnabled]
   hipGraphNodeGetLocalId:
     out: [nodeId]
+  hipGraphNodeGetParams:
+    out: [nodeParams]
   hipGraphNodeGetToolsId:
     out: [toolsId]
   hipGraphNodeGetType:

@@ -12,14 +12,12 @@
 #include <type_traits>
 
 namespace {
-
 // Exercise every backend with the same guest controls, aliases and sparse EXEC.
 // Golden witnesses distinguish post-round flushing and host-style NaN quieting.
 template <int Lanes, bool Older, typename Call> void check(Call call) {
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
   const auto cpus = rocjitsu::arith::test::supported_cpu_levels();
-  const uint64_t semantics[] = {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                                RJ_ARITH_SEMANTICS_COMPATIBILITY};
+  const uint64_t semantics[] = {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT};
   std::minstd_rand random;
   uint32_t a[Lanes], b[Lanes], expected[Lanes], actual[Lanes];
   const uint32_t *ap = a, *bp = b;
@@ -58,7 +56,8 @@ template <int Lanes, bool Older, typename Call> void check(Call call) {
           if (!Older && (mode & RJ_ARITH_ALU_SDWA)) {
             continue;
           }
-          const uint64_t flags = RJ_ARITH_SEMANTICS_COMPATIBILITY | fp | (uint64_t(rounding) << 24);
+          const uint64_t flags =
+              RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | fp | (uint64_t(rounding) << 24);
           uint32_t *out = expected;
           ASSERT_EQ(call(flags, Mask(-1), mode, &out, &ap, &bp, nullptr), RJ_ARITH_SUCCESS);
           if (!rounding && !fp && !mode) {
@@ -93,7 +92,8 @@ template <int Lanes, bool Older, typename Call> void check(Call call) {
               out = actual;
               const uint32_t *alias = actual;
               uint32_t status = 0x12345678U;
-              ASSERT_EQ(call((flags & ~RJ_ARITH_SEMANTICS_MASK) | cpu | semantics[batch % 3],
+              ASSERT_EQ(call((flags & ~RJ_ARITH_SEMANTICS_MASK) | cpu |
+                                 semantics[batch % std::size(semantics)],
                              exec_mask, mode, &out, &alias, &bp, &status),
                         RJ_ARITH_SUCCESS);
               EXPECT_EQ(status, 0x12345678U);
@@ -113,7 +113,6 @@ template <int Lanes, bool Older, typename Call> void check(Call call) {
               RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
   }
 }
-
 } // namespace
 
 // Cover both wave sizes of the shared gfx942/gfx950 policy.

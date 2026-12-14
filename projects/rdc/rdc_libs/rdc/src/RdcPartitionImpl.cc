@@ -51,11 +51,9 @@ rdc_status_t RdcPartitionImpl::rdc_instance_profile_get_impl(
   // Pass the full entity index (not info.device_index) to keep the flat/socket dispatch
   // correct for partition instances in CPX.
   amdsmi_status_t ret = get_processor_handle_from_id(entity_index, &proc_handle);
-  if (ret == AMDSMI_STATUS_NOT_FOUND) {
-    return RDC_ST_NOT_FOUND;  // a GPU that AMD SMI cannot identify, or a partition instance of one
-  }
   if (ret != AMDSMI_STATUS_SUCCESS) {
-    return RDC_ST_UNKNOWN_ERROR;
+    // RDC_ST_NOT_FOUND for a GPU that AMD SMI cannot identify, or a partition instance of one
+    return Smi2RdcError(ret);
   }
 
   amdsmi_accelerator_partition_profile_config_t config;
@@ -64,7 +62,7 @@ rdc_status_t RdcPartitionImpl::rdc_instance_profile_get_impl(
   if (ret == AMDSMI_STATUS_NOT_SUPPORTED) {
     return RDC_ST_OK;
   } else if (ret != AMDSMI_STATUS_SUCCESS) {
-    return RDC_ST_UNKNOWN_ERROR;
+    return Smi2RdcError(ret);  // RDC_ST_PERM_ERROR when the caller may not read the profiles
   }
 
   amdsmi_accelerator_partition_profile_t active_profile;
@@ -72,7 +70,7 @@ rdc_status_t RdcPartitionImpl::rdc_instance_profile_get_impl(
   uint32_t num = 0;
   ret = amdsmi_get_gpu_accelerator_partition_profile(proc_handle, &active_profile, &num);
   if (ret != AMDSMI_STATUS_SUCCESS) {
-    return RDC_ST_UNKNOWN_ERROR;
+    return Smi2RdcError(ret);
   }
 
   // If physical device, use profile 0 to get all XCC's/Decoders
@@ -115,11 +113,8 @@ rdc_status_t RdcPartitionImpl::rdc_instance_profile_get_impl(
 
 rdc_status_t RdcPartitionImpl::rdc_get_num_partition_impl(uint32_t index, uint16_t* num_partition) {
   amdsmi_status_t ret = get_num_partition(index, num_partition);
-  if (ret == AMDSMI_STATUS_NOT_FOUND) {
-    return RDC_ST_NOT_FOUND;  // a GPU AMD SMI cannot identify
-  }
   if (ret != AMDSMI_STATUS_SUCCESS) {
-    return RDC_ST_UNKNOWN_ERROR;
+    return Smi2RdcError(ret);  // RDC_ST_NOT_FOUND for a GPU AMD SMI cannot identify
   }
   // rdc_device_get_all() lists each partition of a partitioned GPU as a GPU of its own: a GPU
   // index whose socket has more than one slot names one partition, so its count is 1. A

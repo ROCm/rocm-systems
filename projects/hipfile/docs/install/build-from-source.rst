@@ -21,14 +21,16 @@ see :ref:`ROCm Core SDK components <rocm:release-components>`.
 - CMake 3.25.2 or later (3.30 or later with ``HIPFILE_CXX_STANDARD=26``)
 - A C++ compiler that matches the ``HIPFILE_CXX_STANDARD`` value you select. The
   default is C++20.
-- HIP and HSA packages from ROCm so CMake can locate ``hip`` and ``hsa-runtime64``
+- A C++ standard library that provides ``<format>``, such as libstdc++ 13
+  (GCC 13) or later
+- HIP and HSA packages from ROCm so CMake can locate ``hip`` and
+  ``hsa-runtime64``
 - ``libmount`` from ``util-linux`` for mount metadata parsing
 - A Linux kernel built with ``CONFIG_PCI_P2PDMA=y`` for the peer-to-peer DMA
-  fastpath. hipFile builds and runs without
-  it, but all I/O uses the fallback path. See :ref:`hipfile-check-p2pdma` for how
-  to check the running kernel, and
-  :doc:`/reference/hipFile-kernel-p2pdma-support` for which distribution kernels
-  enable the option.
+  fastpath. hipFile builds and runs without it, but all I/O uses the fallback
+  path. See :ref:`hipfile-check-p2pdma` for how to check the running kernel,
+  and :doc:`/reference/hipFile-kernel-p2pdma-support` for which distribution
+  kernels enable the option.
 
 
 Build and install
@@ -50,8 +52,9 @@ Build and install
       git checkout develop
       cd projects/hipfile
 
-3. Configure, compile, and install with CMake. The defaults wire ``CMAKE_INSTALL_PREFIX``
-   to ``ROCM_PATH`` so libraries and headers land next to your ROCm install.
+3. Configure, compile, and install with CMake. The defaults wire
+   ``CMAKE_INSTALL_PREFIX`` to ``ROCM_PATH`` so libraries and headers land next
+   to your ROCm install.
 
    .. code:: shell
 
@@ -125,6 +128,14 @@ exist for sanitizers, clang-tidy, and documentation generation. Inspect
      - ``OFF``
      - Adds LLVM coverage instrumentation. Requires Clang as the C++
        compiler; configuring with any other compiler fails.
+   * - ``HIPFILE_WERROR``
+     - ``OFF``
+     - Treats compiler warnings as errors in hipFile's own targets (the
+       library, tests, examples, and tools), but not in third-party code. It
+       sets CMake's ``COMPILE_WARNING_AS_ERROR`` target property, so
+       ``cmake --compile-no-warning-as-error`` turns it off again. It's off
+       by default so that a compiler that hipFile hasn't been tested with
+       can't break the build with a new warning. CI turns it on.
    * - ``BUILD_TESTING``
      - ``ON`` unless you pass ``-DBUILD_TESTING=OFF``
      - Controls whether the hipFile test binaries are built.

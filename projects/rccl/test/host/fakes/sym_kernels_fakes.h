@@ -34,8 +34,11 @@ extern std::function<ncclResult_t(struct ncclComm*)> g_symkFinalize;
 extern std::function<bool(struct ncclComm*)> g_symkHierAvailable;
 // Packages of the hierarchical kernels; defaults to 0, so the hierarchical symk window is off.
 extern std::function<int(struct ncclComm*)> g_symkHierGroups;
-extern std::function<uint32_t(struct ncclComm*, size_t)> g_symkRsHierLaunchChunkSize;
+extern std::function<bool(struct ncclComm*, enum ncclSymkKernelId, size_t, int, struct ncclSymkHierTuning*)>
+    g_symkHierLaunchTuning;
 extern std::function<bool(struct ncclComm*)> g_symkAlltoAllLLForced;
+// NCCL_SYM_HIER_CTAS as ncclSymkHierCtas() reads it; defaults to 0 (unset).
+extern int g_symkHierCtas;
 
 // The ncclSymk* index seams (kernel masks, ncclSymkGetKernelIndex, ncclSymkKernelIdToString,
 // ncclSymkMakeDevWork) live in sym_kernels_index_fakes.h, not here. rccl-UnitTestsMicroSymKernelsIndex cannot link

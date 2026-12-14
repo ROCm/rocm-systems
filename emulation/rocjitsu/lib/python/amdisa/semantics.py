@@ -2029,7 +2029,7 @@ _FLAT_DATA_MAP: dict[str, tuple[int, int, bool]] = {
 
 
 class TransposeKind(IntEnum):
-    """Cross-lane layouts shared with amdgpu::TransposeKind in vm/amdgpu/mem_state.h."""
+    """Cross-lane layouts shared with amdgpu::TransposeKind in vm/amdgpu/cu/mem_state.h."""
 
     TR_B4 = 1
     TR_B6 = 2

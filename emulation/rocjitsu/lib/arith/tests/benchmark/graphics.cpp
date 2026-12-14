@@ -34,25 +34,29 @@ void add_graphics(std::vector<Benchmark> &cases) {
   add(
       cases, "graphics", "v_interp_p1_f32_w32_gfx1030",
       [](Operands &r, uint64_t flags) {
-        return rj_arith_v_interp_p1_f32_w32_gfx1030(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c);
+        return rj_arith_v_interp_p1_f32_w32_gfx1030(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c,
+                                                    &r.status);
       },
       OperandLayout::Float32Inputs);
   add(
       cases, "graphics", "v_interp_p1_f32_w64_gfx1030",
       [](Operands &r, uint64_t flags) {
-        return rj_arith_v_interp_p1_f32_w64_gfx1030(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c);
+        return rj_arith_v_interp_p1_f32_w64_gfx1030(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c,
+                                                    &r.status);
       },
       OperandLayout::Float32Inputs);
   add(
       cases, "graphics", "v_interp_p2_f32_w32_gfx1030",
       [](Operands &r, uint64_t flags) {
-        return rj_arith_v_interp_p2_f32_w32_gfx1030(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c);
+        return rj_arith_v_interp_p2_f32_w32_gfx1030(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c,
+                                                    &r.status);
       },
       OperandLayout::Float32Inputs);
   add(
       cases, "graphics", "v_interp_p2_f32_w64_gfx1030",
       [](Operands &r, uint64_t flags) {
-        return rj_arith_v_interp_p2_f32_w64_gfx1030(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c);
+        return rj_arith_v_interp_p2_f32_w64_gfx1030(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c,
+                                                    &r.status);
       },
       OperandLayout::Float32Inputs);
 }
