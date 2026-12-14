@@ -115,6 +115,13 @@ public:
   /// source read consumes this hook; other packets keep caller maintenance.
   std::function<VmPrivateUcGttCopySourceAdmission(const GpuVmAccess &, uint64_t, std::size_t)>
       admit_private_uc_gtt_copy_source;
+  /// Optional notification that a packet decremented a completion signal: the
+  /// signal of a copy or swap, or a negative atomic add, which counts as a
+  /// completion signal only when deliver_interrupt is set. Runs once per
+  /// decrement, after the value and any event interrupt are published,
+  /// including for signals without an event id, which raise no interrupt. It
+  /// must not fail or re-enter the processor.
+  std::function<void()> signal_completed;
   /// A retiring frontend can stop new packets and autonomous retries
   /// before it is safe to wait for the worker to detach.
   std::stop_token ring_stop{};

@@ -168,10 +168,11 @@ pending CDNA5 qualification. Their VOPD ADD-family and FMA slots keep the gfx12 
 The status-preserving RDNA entries above are not shared with CDNA. gfx1250
 mixed FMA uses `_gfx1250` entries with the RDNA4 values: explicit mode 3 returns
 `UNSUPPORTED_FP_STATUS` without a status write. The CDNA and gfx1250 CLASS, MULLIT,
-TRIG_PREOP (except gfx950), packed-RTZ (except non-DPP gfx950), integer-to-FP64, floor/nearest
-conversion and FP16 DOT2 (except gfx950) entries still reject mode 3. `v_trig_preop_f64_*_gfx950`,
-non-DPP `v_cvt_pk_rtz_f16_f32_*_gfx950`, and `v_dot2_f32_f16_*_gfx950`/`v_dot2c_f32_f16_*_gfx950`
-accept mode 3 and leave `TRAPSTS` unchanged.
+TRIG_PREOP (except gfx950), packed-RTZ (except non-DPP gfx942/gfx950), integer-to-FP64,
+floor/nearest conversion and FP16 DOT2 (except gfx950) entries still reject mode 3.
+`v_trig_preop_f64_*_gfx950`, non-DPP `v_cvt_pk_rtz_f16_f32_*_{gfx942,gfx950}` (with `OMOD` clear or
+`mul:2` on `gfx942`), and `v_dot2_f32_f16_*_gfx950`/`v_dot2c_f32_f16_*_gfx950` accept mode 3 and
+leave `TRAPSTS` unchanged.
 
 gfx1250 SFU entries do not inherit the RDNA4 status reporting above. This covers
 F16/F32 RCP, RSQ, SQRT, EXP, LOG, SIN and COS, plus RCP_IFLAG, the BF16 forms,
@@ -229,9 +230,14 @@ preserved input/output denormals and `CLAMP`/`OMOD` clear), and
 while `0x1f0` with `IEEE = 0` follows the same `DX10_CLAMP` gate pending a
 dedicated `0x1f0` capture), while
 unmeasured `bit_exact_strict_with_fp_status` controls return
-`UNSUPPORTED_FP_STATUS` and legacy `V_{EXP,LOG}_LEGACY_F32`, `row_newbcast`
-`DPP16`, and uncaptured effective `OMOD` paths remain rejected in strict exact
-modes.
+`UNSUPPORTED_FP_STATUS`, while `row_newbcast` `DPP16` and uncaptured effective
+`OMOD` paths remain rejected in strict exact modes. CDNA3 and CDNA4
+`V_{EXP,LOG}_LEGACY_F32` (`_gfx942`/`_gfx950`, while CDNA1/2 `_gfx908` retains
+the loose-only base-2 approximation) implement the MI300X/MI350X-captured
+retired signed-zero and `IEEE`/`DX10_CLAMP` `NaN` contract across modes 0–3 on
+register, VOP3, and SDWA forms; DPP16 is qualified through `bit_exact_strict`
+(excluding uncaptured `gfx950` `row_newbcast` `0x150..0x15f`) and rejected in
+`bit_exact_strict_with_fp_status`.
 RDNA1 and RDNA2 DIV_SCALE_F32/F64 use the pre-GFX12 RDNA value and condition
 model for both wave widths. The condition output clears inactive bits. These
 operations preserve guest FP causes. FMAS, FIXUP and LDEXP qualify separately.
