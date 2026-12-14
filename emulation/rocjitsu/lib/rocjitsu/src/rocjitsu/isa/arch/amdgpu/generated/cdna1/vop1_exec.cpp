@@ -3490,7 +3490,7 @@ void VExpLegacyF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   amdgpu::arith::execute_cdna_float_unary(
-      *this, wf, rj_arith_v_exp_legacy_f32_w32_gfx942, rj_arith_v_exp_legacy_f32_w64_gfx942,
+      *this, wf, rj_arith_v_exp_legacy_f32_w32_gfx908, rj_arith_v_exp_legacy_f32_w64_gfx908,
       wf.cu().arithmetic_flags(), 0, vdst, src0, true, /*guest_rounding=*/false);
 }
 
@@ -3517,7 +3517,7 @@ RJ_NOINLINE void VExpLegacyF32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf)
                                wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
   }
   amdgpu::arith::execute_cdna_float_unary(
-      *this, wf, rj_arith_v_exp_legacy_f32_w32_gfx942, rj_arith_v_exp_legacy_f32_w64_gfx942,
+      *this, wf, rj_arith_v_exp_legacy_f32_w32_gfx908, rj_arith_v_exp_legacy_f32_w64_gfx908,
       wf.cu().arithmetic_flags(), 0, vdst, src0, true, /*guest_rounding=*/false);
   dpp_write_mask_scope_.restore();
 }
@@ -3528,7 +3528,7 @@ void VLogLegacyF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   amdgpu::arith::execute_cdna_float_unary(
-      *this, wf, rj_arith_v_log_legacy_f32_w32_gfx942, rj_arith_v_log_legacy_f32_w64_gfx942,
+      *this, wf, rj_arith_v_log_legacy_f32_w32_gfx908, rj_arith_v_log_legacy_f32_w64_gfx908,
       wf.cu().arithmetic_flags(), 0, vdst, src0, true, /*guest_rounding=*/false);
 }
 
@@ -3555,7 +3555,7 @@ RJ_NOINLINE void VLogLegacyF32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf)
                                wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
   }
   amdgpu::arith::execute_cdna_float_unary(
-      *this, wf, rj_arith_v_log_legacy_f32_w32_gfx942, rj_arith_v_log_legacy_f32_w64_gfx942,
+      *this, wf, rj_arith_v_log_legacy_f32_w32_gfx908, rj_arith_v_log_legacy_f32_w64_gfx908,
       wf.cu().arithmetic_flags(), 0, vdst, src0, true, /*guest_rounding=*/false);
   dpp_write_mask_scope_.restore();
 }

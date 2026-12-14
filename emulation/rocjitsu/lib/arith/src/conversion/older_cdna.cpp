@@ -619,6 +619,9 @@ int rj_arith_v_pack_b32_f16_w32_gfx9(uint64_t flags, uint32_t exec_mask, uint64_
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
+  if (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   if (rocjitsu::arith::reports_fp_status(flags)) {
     const int error = rj_arith_v_pack_b32_f16_w32_gfx942(flags, 0, instruction_flags, nullptr,
                                                          nullptr, nullptr, nullptr);
@@ -632,6 +635,9 @@ int rj_arith_v_pack_b32_f16_w64_gfx9(uint64_t flags, uint64_t exec_mask, uint64_
                                      const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
+  }
+  if (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
   if (rocjitsu::arith::reports_fp_status(flags)) {
     const int error = rj_arith_v_pack_b32_f16_w64_gfx942(flags, 0, instruction_flags, nullptr,

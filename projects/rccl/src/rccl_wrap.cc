@@ -312,6 +312,16 @@ static size_t rcclRsRingLL128MaxPerRank(const rcclArchThresholds* t, int nRanks)
 // Arch-table replacements for the tuning model's LL / LL128 ranges (rank-scaled entries).
 static void rcclArchProtoRanges(const struct ncclComm* comm, const struct ncclTaskColl* info, uint64_t& llMax,
                                 uint64_t& ll128Min, uint64_t& ll128Max) {
+  if (comm->nNodes > 1) {
+    const rcclArchThresholds* mn = extAlgoArchTable(comm);
+    if (mn == nullptr) return;
+    if (info->func == ncclFuncAllGather) {
+      ll128Max = std::max<uint64_t>(ll128Max, mn->agRingLL128MaxPerRankMultiNode);
+    } else if (info->func == ncclFuncReduceScatter) {
+      ll128Max = std::max<uint64_t>(ll128Max, mn->rsRingLL128MaxPerRankMultiNode);
+    }
+    return;
+  }
   const rcclArchThresholds* t = rcclRingTreeTable(comm, /*rankScaled=*/true);
   if (t == nullptr) return;
   const uint64_t nRanks = (uint64_t)comm->nRanks;
@@ -402,12 +412,12 @@ void rcclUpdateCollectiveProtocol(struct ncclComm* comm, size_t const& nBytes, s
       info->protocol = rcclGetProtoForGfx120x(info->func, sizePerRank);
     }
     /**
-     * We prefer simple protocol when p2p_disabled = 1,
-     * This is due to a fix in LL protocol implementation
-     * for gfx120x with __MEMORY_SCOPE_SYSTEM in prims_ll.h
-     * causing poor performance but keeps the LL protocol functional
+     * Prefer Simple when P2P is off for any pair (NCCL_P2P_DISABLE, or a pair blocked by IPC export or peer access).
+     * LL over SHM is correct (prims_ll.h polls the host-memory send head with system scope); Simple was chosen because
+     * system-scope LL performs poorly on gfx120x. This is a performance choice, not needed for correctness, and keeps
+     * a blocked pair on the protocol that NCCL_P2P_DISABLE=1 already selects.
      */
-    bool p2p_disabled = ncclParamP2pDisable();
+    bool p2p_disabled = rcclP2pOffSomewhere(comm);
     if (p2p_disabled) {
       info->protocol = NCCL_PROTO_SIMPLE;
     }
