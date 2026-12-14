@@ -351,6 +351,64 @@ int rj_arith_s_cmp_lg_u64(uint64_t flags, uint64_t instruction_flags, uint32_t *
 // unused. SCC is a required result in every mode.
 
 // SCC is a < b.
+// Gfx115x scalar predicates use SCC and the dedicated DX10_CLAMP exception gate.
+int rj_arith_s_cmp_lt_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                  uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_lt_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                  uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_eq_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                  uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_eq_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                  uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_le_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                  uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_le_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                  uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_gt_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                  uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_gt_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                  uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_lg_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                  uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_lg_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                  uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_ge_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                  uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_ge_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                  uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_o_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                 uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_o_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                 uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_u_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                 uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_u_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                 uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_nge_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_nge_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_nlg_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_nlg_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_ngt_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_ngt_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_nle_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_nle_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_neq_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_neq_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_nlt_f32_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+int rj_arith_s_cmp_nlt_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
+                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user);
+
 int rj_arith_s_cmp_lt_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc, uint32_t a,
                           uint32_t b, uint32_t *excp_flag_user);
 
@@ -464,15 +522,17 @@ int rj_arith_s_cmp_nlt_f16(uint64_t flags, uint64_t instruction_flags, uint32_t 
 
 // Scalar conversions execute once per wave and ignore EXEC, including zero; d is required and SCC
 // is unchanged. Operands are raw register bits. Sources may originate from d storage.
-// instruction_flags must be zero. Loose and exact semantics are supported; explicit
-// bit_exact_strict_with_fp_status reporting is unsupported. Integer-to-FP32 and FP32-to-FP16
-// accept RJ_ARITH_FP_ROUND_MASK (the destination format's MODE field). Errors leave d unchanged.
-// Requires host nearest-even rounding and enabled denormals; preserves host rounding but may
-// change exception flags. Guest input flushing applies to floating inputs. Output flushing applies
-// to FP16 outputs, with tininess detected before destination subnormal rounding. FP16_OVFL
-// saturates finite narrowing overflow; it does not affect RTZ packing. All other guest FP-state
-// flags accepted here have no effect on integer results or integer inputs. Floating conversions
-// quiet signaling NaNs.
+// instruction_flags must be zero. Loose and exact semantics are supported. The packed RTZ
+// conversion preserves sticky flags. bit_exact_strict_with_fp_status requires valid storage and
+// accumulates other gfx12 scalar conversion causes matching gfx1201 captures, with OVERFLOW and
+// UNDERFLOW judged after rounding with an unbounded exponent. RTZ packing leaves the status pointer
+// unused. Integer-to-FP32 and FP32-to-FP16 accept RJ_ARITH_FP_ROUND_MASK (the destination format's
+// MODE field). Errors leave d unchanged. Requires host nearest-even rounding and enabled
+// denormals; preserves host rounding but may change exception flags. Guest input flushing applies
+// to floating inputs. Output flushing applies to FP16 outputs, with tininess detected before
+// destination subnormal rounding. FP16_OVFL saturates finite narrowing overflow; it does not
+// affect RTZ packing. All other guest FP-state flags accepted here have no effect on integer
+// results or integer inputs. Floating conversions quiet signaling NaNs.
 
 // Signed 32-bit integer to FP32 with guest rounding.
 int rj_arith_s_cvt_f32_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
@@ -553,12 +613,16 @@ int rj_arith_s_rndne_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *d
 // literals are raw IEEE bits. FP16 reads low halves and writes a zero upper half. Exact arithmetic
 // rounds once to the destination format; Loose may use an FP32 intermediate for FP16. SCC is
 // unchanged. instruction_flags must be zero. FP32 and FP16 support loose and exact semantics;
-// explicit bit_exact_strict_with_fp_status reporting is unsupported. Loose NaN signs/payloads are
-// unspecified. Exact results follow the borrowed FMA NaN ordering. Guest input/output flushing,
-// FP16_OVFL and RJ_ARITH_FP_ROUND_MASK (the destination format's MODE field) are supported, with
-// tininess detected before destination subnormal rounding. Exact results use integer arithmetic;
-// loose nearest-even arithmetic uses host FP32 FMA. Requires default host FP controls. Errors
-// leave d unchanged. Inputs may come from d storage.
+// bit_exact_strict_with_fp_status requires storage and accumulates gfx12 scalar FMA causes. These
+// instructions judge overflow and tininess after rounding the significand with the guest rounding
+// mode and an unbounded exponent, as ADD and MUL do (fp/rounding_status.h). A result stored as the
+// minimum normal therefore still reports UNDERFLOW when that rounding stays below it: at MODE 0xfa
+// s_fmac_f32 stores 0x80800000 and reports UNDERFLOW. Loose NaN signs/payloads are unspecified.
+// Exact results follow the borrowed FMA NaN ordering. Guest input/output flushing, FP16_OVFL and
+// RJ_ARITH_FP_ROUND_MASK (the destination format's MODE field) are supported, with tininess
+// detected before destination subnormal rounding. Exact results use integer arithmetic; loose
+// nearest-even arithmetic uses host FP32 FMA. Requires default host FP controls. Errors leave d
+// unchanged. Inputs may come from d storage.
 
 // Fused a * b + old *d.
 int rj_arith_s_fmac_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
@@ -583,12 +647,14 @@ int rj_arith_s_fmamk_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *d
 // unchanged. Guest input flushing applies to every operation. Guest output flushing applies to
 // add/subtract/multiply; min/max ignore it. FP16_OVFL saturates finite FP16 overflow.
 // Multiplication flushes tiny results before destination subnormal rounding, so a value that would
-// round up to the smallest normal may flush. Loose and exact semantics are supported; explicit
-// bit_exact_strict_with_fp_status reporting is unsupported. Modes 0–2 leave status unused.
-// Add/subtract/multiply accept RJ_ARITH_FP_ROUND_MASK (the destination format's MODE field). Exact
-// results equal FMA(a, 1, b), FMA(a, 1, -b) and FMA(a, b, signed zero), so subtraction negates a
-// NaN b. A NaN selection result is the first NaN operand, quieted. Loose NaN signs/payloads are
-// unspecified.
+// round up to the smallest normal may flush. bit_exact_strict_with_fp_status requires valid
+// storage and accumulates gfx12 scalar arithmetic/selection causes matching gfx1201 captures in
+// every MODE: OVERFLOW and UNDERFLOW are judged after rounding with the guest rounding mode and an
+// unbounded exponent, so a result stored as the minimum normal still underflows when that rounding
+// stays below it. Modes 0–2 leave status unused. Add/subtract/multiply accept
+// RJ_ARITH_FP_ROUND_MASK (the destination format's MODE field). Exact results equal FMA(a, 1, b),
+// FMA(a, 1, -b) and FMA(a, b, signed zero), so subtraction negates a NaN b. A NaN selection result
+// is the first NaN operand, quieted. Loose NaN signs/payloads are unspecified.
 
 // Sum of a and b.
 int rj_arith_s_add_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
@@ -1014,13 +1080,16 @@ int rj_arith_s_ff0_i32_b64(uint64_t flags, uint64_t instruction_flags, uint32_t 
 // zeros d's upper half. Supports ABS_A, NEG_A, OMOD and CLAMP, with ABS before NEG. No half
 // selectors. FP16 EXP/LOG use the VALU EXP/LOG F16 model, which matches the gfx1201
 // V_S_EXP_F16/V_S_LOG_F16 captures (FP16_OVFL saturation, OMOD and CLAMP included).
-// bit_exact_strict_with_fp_status FP status reporting is unsupported. Loose leaves FP status unused
+// bit_exact_strict_with_fp_status requires a writable excp_flag_user and ORs the operation's
+// causes into it. Modes 0 through 2 ignore this pointer. CLAMP suppresses all causes. OMOD
+// suppresses underflow and inexact. Loose leaves FP status unused
 // and may keep native FP32 intermediates through output scaling before narrowing to FP16. FP32
 // always flushes input/output denormals. FP16 follows the guest input/output flush flags and
-// FP16_OVFL. In those modes, a zero created by negative underflow retains its sign; pre-existing
+// FP16_OVFL. In exact modes, a zero created by negative underflow retains its sign; pre-existing
 // zero becomes positive with OMOD. CLAMP maps NaN and negative results to zero. Loose semantics
-// require host nearest-even rounding and enabled denormals; exact paths use integer arithmetic.
-// Host rounding is preserved; ordinary arithmetic exception flags may change.
+// require host nearest-even rounding and enabled denormals. The exact FP16 EXP/LOG models use
+// double intermediates and integer narrowing. Host rounding is preserved; ordinary arithmetic
+// exception flags may change.
 int rj_arith_v_s_exp_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                          uint32_t *excp_flag_user);
 int rj_arith_v_s_exp_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
@@ -1212,11 +1281,12 @@ int rj_arith_v_s_sqrt_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, ui
 int rj_arith_v_s_sqrt_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                   uint32_t a, uint32_t *excp_flag_user);
 
-// gfx1150 scalar FP inherits the existing Rocjitsu software model. Guest IEEE controls NaN
-// quieting where applicable; narrowing always quiets. MIN/MAX use legacy selection. Bit-exact
-// numeric mode 2 is supported; strict FP-status mode 3 is refused. Arithmetic/conversions accept
-// guest rounding where their destination rounds; all forms accept guest denormal controls. FP16
-// overflow saturation follows MODE.
+// gfx1150 retains guest IEEE NaN quieting and legacy MIN/MAX selection. Narrowing
+// always quiets NaNs. Rounded results honor destination rounding and FP16 overflow
+// saturation. Floating operands use their corresponding denormal controls.
+// Its scalar exception model uses gfx1201 causes when RJ_ARITH_FP_DX10_CLAMP_OFF is set.
+// Clearing this flag suppresses every cause. Mode 3 requires storage and ORs new causes into it.
+// Scalar predicates above follow the same rule.
 int rj_arith_s_add_f16_gfx1150(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                                uint32_t b, uint32_t *fp_status);
 

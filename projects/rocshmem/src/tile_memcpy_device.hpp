@@ -51,15 +51,16 @@ __device__ __forceinline__ void tile_scope_workers(int* worker_id,
 // workgroup copies are frequently only a few KiB, so keeping the short vector
 // loop in the caller avoids the call frame and distributes the vectors over
 // the whole workgroup.
-template <MemcpyKind Kind, int W>
+template <MemcpyKind Kind, typename ChunkT>
 __device__ __forceinline__ void tile_copy_contig_wg_vectors(
     char* dst, char* src, uint32_t bytes, int worker_id, int worker_count) {
   constexpr CachePolicy LP =
       is_put(Kind) ? CachePolicy::Standard : CachePolicy::SystemScope;
   constexpr CachePolicy SP =
       is_put(Kind) ? CachePolicy::SystemScope : CachePolicy::Standard;
-  using Acc = AsmAccess<W, LP, SP>;
+  using Acc = AsmAccess<ChunkT, LP, SP>;
   using T = typename Acc::type;
+  constexpr int W = sizeof(ChunkT);
   constexpr int Unroll = 4;
 
   const uint32_t total = bytes / W;
@@ -112,19 +113,19 @@ __device__ __forceinline__ void tile_memcpy_contig_wg(char* dst, char* src,
                          reinterpret_cast<uintptr_t>(src);
   const uint32_t size = static_cast<uint32_t>(bytes);
   if ((bits & 15) == 0) {
-    tile_copy_contig_wg_vectors<Kind, 16>(dst, src, size, worker_id,
+    tile_copy_contig_wg_vectors<Kind, __uint128_t>(dst, src, size, worker_id,
                                           worker_count);
   } else if ((bits & 7) == 0) {
-    tile_copy_contig_wg_vectors<Kind, 8>(dst, src, size, worker_id,
+    tile_copy_contig_wg_vectors<Kind, uint64_t>(dst, src, size, worker_id,
                                          worker_count);
   } else if ((bits & 3) == 0) {
-    tile_copy_contig_wg_vectors<Kind, 4>(dst, src, size, worker_id,
+    tile_copy_contig_wg_vectors<Kind, uint32_t>(dst, src, size, worker_id,
                                          worker_count);
   } else if ((bits & 1) == 0) {
-    tile_copy_contig_wg_vectors<Kind, 2>(dst, src, size, worker_id,
+    tile_copy_contig_wg_vectors<Kind, uint16_t>(dst, src, size, worker_id,
                                          worker_count);
   } else {
-    tile_copy_contig_wg_vectors<Kind, 1>(dst, src, size, worker_id,
+    tile_copy_contig_wg_vectors<Kind, uint8_t>(dst, src, size, worker_id,
                                          worker_count);
   }
 }
@@ -268,15 +269,16 @@ __device__ __forceinline__ int tile_runs_vec_width(const TileRuns& r,
 // touch adjacent addresses within a run. The remote side goes through buffer
 // instructions, which the compiler can keep in flight without a wait per
 // access; the local side uses plain accesses so it may live in any segment.
-template <MemcpyKind Kind, int W>
+template <MemcpyKind Kind, typename ChunkT>
 __device__ inline void tile_copy_runs(char* dst, char* src, const TileRuns& r,
                                       int worker_id, int worker_count) {
   constexpr CachePolicy LP =
       is_put(Kind) ? CachePolicy::Standard : CachePolicy::SystemScope;
   constexpr CachePolicy SP =
       is_put(Kind) ? CachePolicy::SystemScope : CachePolicy::Standard;
-  using Acc = AsmAccess<W, LP, SP>;
+  using Acc = AsmAccess<ChunkT, LP, SP>;
   using T = typename Acc::type;
+  constexpr int W = sizeof(ChunkT);
   constexpr int Unroll = 4;
 
   const uint32_t vecs_per_run = r.run_bytes / W;
@@ -345,11 +347,11 @@ __device__ inline bool tile_memcpy_runs(const TileView& view, int worker_id,
   char* dst = view.dst_base;
   char* src = view.src_base;
   switch (tile_runs_vec_width(r, dst, src)) {
-    case 16: tile_copy_runs<Kind, 16>(dst, src, r, worker_id, worker_count); break;
-    case 8:  tile_copy_runs<Kind, 8>(dst, src, r, worker_id, worker_count);  break;
-    case 4:  tile_copy_runs<Kind, 4>(dst, src, r, worker_id, worker_count);  break;
-    case 2:  tile_copy_runs<Kind, 2>(dst, src, r, worker_id, worker_count);  break;
-    default: tile_copy_runs<Kind, 1>(dst, src, r, worker_id, worker_count);  break;
+    case 16: tile_copy_runs<Kind, __uint128_t>(dst, src, r, worker_id, worker_count); break;
+    case 8:  tile_copy_runs<Kind, uint64_t>(dst, src, r, worker_id, worker_count);    break;
+    case 4:  tile_copy_runs<Kind, uint32_t>(dst, src, r, worker_id, worker_count);    break;
+    case 2:  tile_copy_runs<Kind, uint16_t>(dst, src, r, worker_id, worker_count);    break;
+    default: tile_copy_runs<Kind, uint8_t>(dst, src, r, worker_id, worker_count);     break;
   }
   return true;
 }

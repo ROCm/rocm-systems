@@ -57,9 +57,9 @@ struct rcclArchThresholds {
   // CE-Scratch fires when ceNonRegMin[func] <= totalBytes <= ceNonRegMax[func].
   // ceNonRegMin[func] = 0 means no lower bound (fires immediately above DDA exit).
   // ceNonRegMax[func] = 0 means CE-Scratch / CE 2-shot disabled for that collective.
-  // AllReduce 2-shot: this is a selector cap only. ceARTmpBuf is allocated at
-  // NCCL_CE_AR_TMPBUF_DEFAULT_BYTES and grown only when this entry (or
-  // RCCL_CE_AR_2SHOT_MAX_BYTES) is larger.
+  // AllReduce 2-shot: this is a selector cap only. ceARTmpBuf is sized from the
+  // staging bytes (RCCL_CE_AR_STAGING_BYTES), not from this entry; messages
+  // larger than a staging slot are pipelined.
   size_t ceNonRegMin[RCCL_DDA_FUNC_COUNT];
   size_t ceNonRegMax[RCCL_DDA_FUNC_COUNT];
 
@@ -233,6 +233,11 @@ struct rcclArchThresholds {
   // Past that window the same kernel packs more slices per block, up to a 512-thread block's worth, while that adds
   // no pass through the slice loop. false = a slice a warp.
   bool rsDdaLL128PackSlices;
+
+  // Multi-node (nNodes > 1) Ring LL128 ceilings, used when above the tuning model's. 0 = the model's range.
+  // Single-node comms never read them.
+  size_t agRingLL128MaxPerRankMultiNode;  // AllGather Ring LL128 up to this per rank
+  size_t rsRingLL128MaxPerRankMultiNode;  // ReduceScatter Ring LL128 up to this per rank (all types)
 
   // Multi-node (nNodes > 1) AllReduce with 8 ranks per node runs Tree instead of Ring up to nRanks x this;
   // rcclUpdateCollectiveProtocol then picks the Tree protocol. 0 = keep the cost model's choice.

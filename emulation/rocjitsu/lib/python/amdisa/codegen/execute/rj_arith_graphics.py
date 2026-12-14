@@ -111,11 +111,28 @@ def gen_cube(ctx: ExecuteContext) -> str | None:
         '      ((inst_.neg & 4) ? RJ_ARITH_ALU_NEG_C : 0u) |',
         '      (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) |',
         '      (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);',
-        f'  amdgpu::arith::execute_ternary32(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
-        f'      {dst[0]}, {src[0]}, {src[1]}, {src[2]}, 0xF, 0xF,',
-        '      wf.exec() & wf.vgpr_write_mask());',
     ]
-    return '\n'.join(lines)
+    from .rj_arith_float import RjArithBody
+
+    def emit(routed: bool) -> str:
+        helper = 'execute_dpp_ternary32' if routed else 'execute_ternary32'
+        tail = (
+            'amdgpu::arith::decode_native_dpp(*this, wf)'
+            if routed
+            else ('0xF, 0xF, wf.exec() & wf.vgpr_write_mask()')
+        )
+        return '\n'.join(
+            [
+                *lines,
+                f'  amdgpu::arith::{helper}(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
+                f'      {dst[0]}, {", ".join(src)}, {tail});',
+            ]
+        )
+
+    body = RjArithBody(emit(False))
+    if arch in ('rdna3', 'rdna3_5', 'rdna4'):
+        body.native_dpp = emit(True) + '\n'
+    return body
 
 
 def gen_mullit(ctx: ExecuteContext) -> str | None:
@@ -143,11 +160,27 @@ def gen_mullit(ctx: ExecuteContext) -> str | None:
         '(uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2)',
         '(inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u)',
     ]
-    return '\n'.join(
-        [
-            '  const uint64_t modifiers = ' + ' | '.join(terms) + ';',
-            f'  amdgpu::arith::execute_float_ternary32(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
-            '      wf.cu().arithmetic_flags(), modifiers,',
-            f'      {dst[0]}, {", ".join(src)}, {str(arch not in ("rdna4", "cdna5")).lower()});',
-        ]
-    )
+    from .rj_arith_float import RjArithBody
+
+    pre12 = str(arch not in ('rdna4', 'cdna5')).lower()
+
+    def emit(native: bool) -> str:
+        setup = (
+            ['  const auto route = amdgpu::arith::decode_native_dpp(*this, wf);']
+            if native
+            else []
+        )
+        return '\n'.join(
+            setup
+            + [
+                '  const uint64_t modifiers = ' + ' | '.join(terms) + ';',
+                f'  amdgpu::arith::execute_float_ternary32(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
+                '      wf.cu().arithmetic_flags(), modifiers,',
+                f'      {dst[0]}, {", ".join(src)}, {pre12}{", &route" if native else ""});',
+            ]
+        )
+
+    body = RjArithBody(emit(False))
+    if arch in ('rdna3', 'rdna3_5', 'rdna4'):
+        body.native_dpp = emit(True) + '\n'
+    return body

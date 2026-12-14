@@ -35,11 +35,9 @@ struct Isa : amdgpu::CdnaIsaBase {
   using OperandType = cdna2::OperandType;
   using StatusReg = amdgpu::CdnaStatusReg;
 
-  // SIMD fast-path traits — consumed by AmdgpuIsaOperand<Isa> in
-  // rocjitsu/isa/isa_operand_simd_inl.h. Definitions live in this arch's
-  // operand.cpp; bodies forward to the anonymous-namespace helpers.
+  // Classify decoded operands for direct VGPR and bulk lane access.
   static std::optional<uint32_t> resolved_vgpr_offset(OperandType opr_type, int ev);
-  static bool simd_capable_value(OperandType opr_type, int ev);
+  static bool supports_bulk_access_value(OperandType opr_type, int ev);
 };
 
 } // namespace cdna2

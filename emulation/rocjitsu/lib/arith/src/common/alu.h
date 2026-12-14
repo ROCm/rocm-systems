@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // FP32 operand modifiers, output scaling/clamping, and guest denormal rules.
-// Also owns the precision-independent gfx11 OMOD gate.
+// Also owns the precision-independent pre-GFX12 OMOD gate.
 // Internal helpers shared by instruction implementations; not part of the public C API.
 
 #pragma once
@@ -13,13 +13,22 @@
 
 #include <stdint.h>
 
+namespace rocjitsu::arith {
+enum class FpArch : uint8_t { PreGfx12, Gfx12 };
+} // namespace rocjitsu::arith
+
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 
-// gfx11 disables OMOD under IEEE mode or when output denormals are preserved.
-inline uint64_t rdna3_output_modifiers(uint64_t flags, uint64_t instruction_flags) {
+// This pre-GFX12 rule disables OMOD under IEEE mode or when output denormals are preserved.
+inline uint64_t effective_output_modifiers(uint64_t flags, uint64_t encoded_modifiers) {
   return !(flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) || (flags & RJ_ARITH_FP_IEEE_MODE)
-             ? instruction_flags & ~uint64_t(RJ_ARITH_ALU_OMOD_MASK)
-             : instruction_flags;
+             ? encoded_modifiers & ~uint64_t(RJ_ARITH_ALU_OMOD_MASK)
+             : encoded_modifiers;
+}
+
+// Existing callers migrate as their instruction family adopts the encoded/effective split.
+inline uint64_t rdna3_output_modifiers(uint64_t flags, uint64_t instruction_flags) {
+  return effective_output_modifiers(flags, instruction_flags);
 }
 
 // Apply ABS then NEG and guest input flushing to FP32 bits. Modifiers are
