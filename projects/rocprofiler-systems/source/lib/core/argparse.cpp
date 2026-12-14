@@ -96,6 +96,15 @@ add_ld_library_path(parser_data& _data)
     if(path::is_directory(libdir))
     {
         update_env(_data, "LD_LIBRARY_PATH", libdir, update_mode::append);
+
+        // Binaries rewritten by rocprof-sys-instrument load libdyninstAPI_RT by its bare
+        // name. It is only installed in <libdir>/rocprofiler-systems, so add that folder
+        // for them when it has the runtime library.
+        auto const rtdir = libdir + "/rocprofiler-systems";
+        if(path::is_regular_file(rtdir + "/libdyninstAPI_RT.so"))
+        {
+            update_env(_data, "LD_LIBRARY_PATH", rtdir, update_mode::append);
+        }
     }
     return _data;
 }
