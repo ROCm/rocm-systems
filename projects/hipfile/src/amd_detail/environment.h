@@ -13,8 +13,8 @@
 #include <cstdlib>
 #include <limits>
 #include <optional>
-#include <strings.h>
 #include <string_view>
+#include <system_error>
 
 namespace hipFile {
 
