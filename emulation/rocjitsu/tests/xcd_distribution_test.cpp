@@ -9,11 +9,13 @@
 #include "decode_test_util.h"
 #include "gws_test_encoding.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "scoped_temp.h"
 #include "test_paths.h"
 
 #include "rocjitsu/code/builders/instruction_builder.h"
 #include "rocjitsu/code/kernel_descriptor_abi.h"
 #include "rocjitsu/code/kernel_descriptor_scan.h"
+#include "rocjitsu/config/checkpoint.h"
 #include "rocjitsu/config/config_loader.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/opcodes.h"
@@ -155,8 +157,13 @@ struct Cdna5ScratchTopologyFixture {
   amdgpu::GpuMemory *memory = nullptr;
 
   void initialize() {
-    util::StringDiagnostic admission_diagnostic;
     ASSERT_TRUE(test::load_valid_config(CDNA5_CONFIG_PATH, loaded));
+    initialize_loaded();
+  }
+
+  /// Run @p loaded, a gfx1250 SoC, on one engine thread and write its kernels.
+  void initialize_loaded() {
+    util::StringDiagnostic admission_diagnostic;
     soc = loaded.soc();
     memory = loaded.memory();
     loaded.engine_config.num_threads = 1;
@@ -1395,6 +1402,64 @@ TEST(XcdDistributionTest, ClustersWrapWithinTheirShaderEngine) {
   for (uint32_t se = 0; se < shader_engines; ++se) {
     EXPECT_EQ(cus_by_engine[se], expected) << "se" << se;
   }
+}
+
+/// Shader engine and CU index within it of each workgroup @p placement saw
+/// on @p xcd, in placement order.
+std::vector<std::pair<uint32_t, uint32_t>> engine_cus(const amdgpu::Xcd &xcd,
+                                                      const WorkgroupPlacementPlugin &placement) {
+  std::vector<std::pair<uint32_t, uint32_t>> out;
+  for (const auto &cu : placement.placements()) {
+    const auto *shader_engine = xcd.shader_engine(cu.shader_engine);
+    uint32_t index = 0;
+    while (index < shader_engine->num_compute_units() &&
+           shader_engine->compute_unit(index)->id() != cu.cu_id) {
+      ++index;
+    }
+    out.emplace_back(cu.shader_engine, index);
+  }
+  return out;
+}
+
+// Two three-workgroup clusters on XCD 1 take CUs 0 to 2 of each of its two
+// shader engines, so its next cluster goes to shader engine 0 from CU 3. A VM
+// restored from a checkpoint saved then must place that cluster there too.
+TEST(XcdDistributionTest, RestoredVmResumesEachShaderEnginesClusterCursor) {
+  constexpr uint8_t kClusterSize = 3;
+  Cdna5ScratchTopologyFixture source;
+  ASSERT_NO_FATAL_FAILURE(source.initialize());
+  ASSERT_EQ(source.soc->xcd(1)->num_shader_engines(), 2u);
+  {
+    test::AqlQueue queue(source.memory, source.soc->xcd(1)->command_processor());
+    queue.dispatch_clustered(kCdna5PlainKdAddr, 2, kClusterSize, kCdna5WavefrontSize);
+    source.engine->run();
+  }
+  ASSERT_EQ(source.soc->dispatched_workgroups_per_xcd()[1], 2u * kClusterSize);
+
+  util::StringDiagnostic diagnostic;
+  test::ScopedTempFile file;
+  ASSERT_TRUE(file.initialize("rocjitsu-cluster-cursor-"));
+  ASSERT_TRUE(config::save_checkpoint(file.path(), *source.soc, 0, source.loaded.engine_config, 1,
+                                      diagnostic.emitter())
+                  .succeeded())
+      << diagnostic.message();
+  Cdna5ScratchTopologyFixture restored;
+  ASSERT_TRUE(test::restore_valid_checkpoint(file.path(), restored.loaded));
+  ASSERT_NO_FATAL_FAILURE(restored.initialize_loaded());
+
+  auto plugin = std::make_unique<WorkgroupPlacementPlugin>();
+  auto *placement = plugin.get();
+  auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  ASSERT_TRUE(group->add(std::move(plugin)));
+  restored.soc->set_plugin_group(group);
+  constexpr uint64_t kRing = 0xF0200000;
+  test::AqlQueue queue(restored.memory, restored.soc->xcd(1)->command_processor(), kRing,
+                       test::AqlQueue::DEFAULT_RING_SIZE, kRing + 0x10000, kRing + 0x10008,
+                       kRing + 0x10010, /*xcd_fanout=*/false, /*queue_id=*/2);
+  queue.dispatch_clustered(kCdna5PlainKdAddr, 1, kClusterSize, kCdna5WavefrontSize);
+  restored.engine->run();
+  const std::vector<std::pair<uint32_t, uint32_t>> expected{{0, 3}, {0, 4}, {0, 5}};
+  EXPECT_EQ(engine_cus(*restored.soc->xcd(1), *placement), expected);
 }
 
 // A queue's CU mask can enable CUs on an XCD that cannot hold a whole cluster.
