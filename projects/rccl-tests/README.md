@@ -192,10 +192,11 @@ All tests support the same set of arguments :
     Raw per-iteration JSON data remains complete. Default : 0.
   * `--timer <0/1/2/3>` how the reported time is measured. `0` host timer. `1` GPU events around the measured batch.
     `2` GPU events after an untimed small all-reduce lead-in on the same stream, so ranks leaving the pre-timing
-    barrier at different times do not count in the measured interval. `3` host timer, started once that lead-in
-    has completed: it keeps the host-timer definition of `0` but excludes barrier exit skew, and is the recommended
-    mode. With `-z 1`, modes 1 and 2 include the per-iteration barrier wait. Ignored with `-G`, `-z 3`, `-I` or
-    `-D`. Default : 0.
+    barrier at different times do not count in the measured interval. `3` host timer, started once the lead-in has
+    completed on each rank: it keeps the host-timer definition of `0` and is the recommended mode. Modes 2 and 3
+    remove MPI barrier exit skew, but ranks still start at slightly different times, by the lead-in all-reduce's
+    completion skew, and that residual stays in the reported time. With `-z 1`, modes 1 and 2 include the
+    per-iteration barrier wait. Ignored with `-G`, `-z 3`, `-I` or `-D`. Default : 0.
 * Test operation
   * `-p,--parallel_init <0/1>` use threads to initialize NCCL in parallel. Default : 0.
   * `-c,--check <check iteration count>` perform count iterations, checking correctness of results on each iteration. This can be quite slow on large numbers of GPUs. Default : 1.
