@@ -1,10 +1,16 @@
 #!/bin/bash
 # Edit these profiling options in this file. They are not command-line options.
-# launch_stats collects one counter pass: grid size, workgroup size, registers, and LDS.
-COMPUTE_ARGS=(--set launch_stats)
+# Empty COMPUTE_ARGS is full rocprof-compute: every metric block, multiple replay passes.
+COMPUTE_ARGS=()
 
 # rocprofv3 has no --set. Edit this array for that profiler.
-ROCPROFV3_ARGS=(--kernel-trace --output-format rocpd)
+# --pmc is one pass. Extra --pmc groups replay the whole application.
+ROCPROFV3_ARGS=(
+    --kernel-trace
+    --pmc SQ_WAVES GRBM_COUNT GRBM_GUI_ACTIVE
+    --output-format csv
+    --marker-trace
+)
 
 set -euo pipefail
 
@@ -100,7 +106,11 @@ if [[ -n "$MODEL_WEIGHTS" ]]; then
 fi
 
 if [[ "$PROFILER" == rocprof-compute ]]; then
-    PROFILING_ARGS="${COMPUTE_ARGS[*]}"
+    if [[ ${#COMPUTE_ARGS[@]} -eq 0 ]]; then
+        PROFILING_ARGS="complete (all metric passes)"
+    else
+        PROFILING_ARGS="${COMPUTE_ARGS[*]}"
+    fi
 else
     PROFILING_ARGS="${ROCPROFV3_ARGS[*]}"
 fi
