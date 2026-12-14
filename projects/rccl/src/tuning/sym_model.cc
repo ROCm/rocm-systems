@@ -126,9 +126,8 @@ static bool rcclSymkReduceScatterYieldsInPartitionMode(struct ncclTuningInput_t*
   return false;  // None of the three can run; leave the choice to the cost model.
 }
 
-// On gfx1250 AllReduce runs the hierarchical kernel wherever it can, unless the user forced the choice. The DPX table
-// opens its window for partitions and the SPX table for hosts in SPX; below the window's floor the flat kernels keep
-// their range.
+// On gfx1250 AllReduce runs the hierarchical kernel from its window's floor up, unless the user forced the choice.
+// Only the DPX table opens a window; without one, as on SPX, the cost model chooses.
 static bool rcclSymkAllReduceYieldsToHier(struct ncclTuningInput_t* const inputs, enum ncclSymkKernelId kernelId,
                                           ncclSymkKernelMask valid_kmask) {
   constexpr int hier = ncclSymkKernelId_AllReduce_HierLsaLDST;

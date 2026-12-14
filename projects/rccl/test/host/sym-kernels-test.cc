@@ -712,6 +712,7 @@ TEST_F(SymKernelMicrotest, HierScaleInSize_SpxAcrossHosts_EqualRunsOfConsecutive
       peers[r].busId = int64_t(r + 1) << 8;  // one device per rank
     }
     comm_->nRanks = int(peers.size());
+    comm_->clique.size = comm_->nRanks;
     comm_->peerInfo = peers.data();
     EXPECT_EQ(computeHierScaleInSize(comm_.get()), c.scaleIn) << c.layout;
   }
@@ -766,13 +767,14 @@ TEST_F(SymKernelMaskTest, HierKernels_OnlyOnGfx1250PartitionModeWithTwoOrMorePac
   }
 }
 
-// In SPX across hosts only the hierarchical AllReduce is offered, and only with two or more hosts.
+// In SPX across hosts only the hierarchical AllReduce is offered, and only with two or more hosts in one MNNVL clique.
 TEST_F(SymKernelMaskTest, HierKernels_SpxAcrossHosts_OnlyAllReduce) {
   SetTdmCapableArch(comm_.get());
   comm_->symkState.kcomm.hierScaleInSize = 2;  // the fixture's 4-rank LSA team on two hosts
   auto topo = std::make_unique<ncclTopoSystem>();
   topo->nHosts = 2;
   comm_->topo = topo.get();
+  comm_->clique.size = comm_->nRanks;
   ncclSymkKernelMask ag = ncclSymkMask(comm_.get(), ncclFuncAllGather, ncclDevSum, kTy, /*nElts=*/1024);
   EXPECT_FALSE(KernelBitSet(ag, ncclSymkKernelId_AllGather_HierLsaST));
   EXPECT_FALSE(KernelBitSet(ag, ncclSymkKernelId_AllGather_HierLsaTmaST));
@@ -785,6 +787,11 @@ TEST_F(SymKernelMaskTest, HierKernels_SpxAcrossHosts_OnlyAllReduce) {
   topo->nHosts = 1;
   ar = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, /*nElts=*/1024);
   EXPECT_FALSE(KernelBitSet(ar, ncclSymkKernelId_AllReduce_HierLsaLDST)) << "one host";
+
+  topo->nHosts = 2;
+  comm_->clique.size = comm_->nRanks / 2;
+  ar = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, /*nElts=*/1024);
+  EXPECT_FALSE(KernelBitSet(ar, ncclSymkKernelId_AllReduce_HierLsaLDST)) << "two MNNVL cliques";
   comm_->topo = nullptr;
 }
 
@@ -854,6 +861,7 @@ TEST_F(SymKernelMicrotest, HierLaunch_AllReduceSettings) {
   auto topo = std::make_unique<ncclTopoSystem>();
   topo->nHosts = 2;
   comm_->topo = topo.get();
+  comm_->clique.size = comm_->nRanks;
   EXPECT_TRUE(arTuning(1 << 20)) << "SPX across hosts";
   comm_->topo = nullptr;
 }

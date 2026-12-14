@@ -480,10 +480,12 @@ bool ncclSymkHierAvailable(struct ncclComm* comm) {
 #endif
 }
 
-// topo->nHosts, not nNodes: under MNNVL a multi-host comm has nNodes == 1.
+// topo->nHosts, not nNodes: under MNNVL a multi-host comm has nNodes == 1. One MNNVL clique must hold every rank:
+// the kernel needs an LSA team that spans the comm.
 bool ncclSymkHierByHost(struct ncclComm* comm) {
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
-  return ncclSymkIsGfx1250(comm) && !comm->hasMloPart && comm->topo != nullptr && comm->topo->nHosts > 1;
+  return ncclSymkIsGfx1250(comm) && !comm->hasMloPart && comm->topo != nullptr && comm->topo->nHosts > 1 &&
+         comm->clique.size == comm->nRanks;
 #else
   (void)comm;
   return false;

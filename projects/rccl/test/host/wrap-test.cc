@@ -512,6 +512,9 @@ TEST(WrapMicrotest, GetAlgoName_AddonValues_DistinctStrings) {
   ASSERT_EQ(ncclSuccess, rcclGetAlgoName(rcclAddonAlgos_t::RCCL_SYMMETRIC_TDM, &name));
   EXPECT_STREQ("SymTDM", name);
 
+  ASSERT_EQ(ncclSuccess, rcclGetAlgoName(rcclAddonAlgos_t::RCCL_SYMMETRIC_HIER, &name));
+  EXPECT_STREQ("SymHier", name);
+
   ASSERT_EQ(ncclSuccess, rcclGetAlgoName(rcclAddonAlgos_t::RCCL_HOST_HIER_ALLREDUCE, &name));
   EXPECT_STREQ("HierAR", name);
 
@@ -6838,7 +6841,7 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_ByHostHierWindow) {
         const int symk = (int)rcclAddonAlgos_t::RCCL_SYMMETRIC;
         RegisteredAr ar(8);
         ar.table_.arHierSymMinR2 = 8 * kMiB;
-        ar.table_.arHierSymMaxR2 = kThreshUnlimited;
+        ar.table_.arHierSymMaxR2 = 512 * kMiB;
         ar.table_.arHierHostSymMinR2 = 2 * kMiB;
         ar.table_.arHierHostSymMaxR2 = kThreshUnlimited;
         ar.comm_->topo->nHosts = 2;
@@ -6849,7 +6852,7 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_ByHostHierWindow) {
         ScopedHook byHost(g_symkHierByHost, [](struct ncclComm*) { return true; });
         EXPECT_FALSE(picksSymk(2 * kMiB - 64)) << "below the by-host floor";
         EXPECT_TRUE(picksSymk(2 * kMiB));
-        EXPECT_TRUE(picksSymk(1024 * kMiB));
+        EXPECT_TRUE(picksSymk(1024 * kMiB)) << "above the partition-mode max";
         EXPECT_TRUE(picksSymk(1024 * kMiB, /*capturing=*/true)) << "under capture";
 
         ar.table_.arHierHostSymMinR2 = 0;
@@ -13774,6 +13777,27 @@ TEST(WrapMicrotestIsolated, SymkQuery_TmaKernelReportsSymmetricTdm) {
         EXPECT_TRUE(
             rcclSymkQuery(comm, ncclFuncReduceScatter, 8, ncclFloat32, ncclSum, &algo, &protocol, &maxChannels));
         EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_SYMMETRIC_TDM, algo);
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, protocol);
+        EXPECT_EQ(64, maxChannels);
+        DeleteCommWithArch(comm);
+      });
+}
+
+// A hierarchical kernel pick reports RCCL_SYMMETRIC_HIER ("SymHier"), the same way.
+TEST(WrapMicrotestIsolated, SymkQuery_HierKernelReportsSymmetricHier) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SymkQuery_HierKernelReportsSymmetricHier",
+      []() {
+        ScopedHook symkAvailable(g_symkAvailable,
+                                 [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t, size_t) { return true; });
+        ScopedHook tuningCompute(g_tuningCompute,
+                                 SelectSymkTuning(ncclFuncAllReduce, ncclSymkKernelId_AllReduce_HierLsaLDST,
+                                                  /*maxChannels=*/64));
+        ncclComm* comm = MakeZeroedComm();
+        comm->symmetricSupport = 1;
+        int algo, protocol, maxChannels;
+        EXPECT_TRUE(rcclSymkQuery(comm, ncclFuncAllReduce, 8, ncclFloat32, ncclSum, &algo, &protocol, &maxChannels));
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_SYMMETRIC_HIER, algo);
         EXPECT_EQ(NCCL_PROTO_SIMPLE, protocol);
         EXPECT_EQ(64, maxChannels);
         DeleteCommWithArch(comm);

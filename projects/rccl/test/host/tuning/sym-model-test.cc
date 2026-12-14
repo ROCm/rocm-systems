@@ -615,6 +615,7 @@ TEST_F(SymModelTdmTest, Gfx1250SpxAcrossHosts_AllReducePicksHierFromTheByHostFlo
   auto topo = std::make_unique<ncclTopoSystem>();
   topo->nHosts = 2;
   comm_->topo = topo.get();
+  comm_->clique.size = comm_->nRanks;
   rcclArchThresholds table{};
   table.arHierSymMinR2 = size_t(8) << 20;
   table.arHierHostSymMinR2 = size_t(2) << 20;

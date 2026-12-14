@@ -637,8 +637,8 @@ ncclSymkKernelMask ncclSymkMask(struct ncclComm* comm, ncclFunc_t coll, int /*nc
                                 size_t nElts, bool symAligned16B = true, bool ginWindowsUnregistered = false);
 // Whether the hierarchical LSA kernels can run on this arch and partition mode, or across hosts in SPX.
 bool ncclSymkHierAvailable(struct ncclComm* comm);
-// Whether their packages are hosts rather than physical devices: gfx1250 SPX across hosts, where only the
-// hierarchical AllReduce runs.
+// Whether their packages are hosts rather than physical devices: gfx1250 SPX across hosts in one MNNVL clique, where
+// only the hierarchical AllReduce runs.
 bool ncclSymkHierByHost(struct ncclComm* comm);
 // Packages the hierarchical LSA kernels span on this comm, or 0 where they can't run.
 int ncclSymkHierGroups(struct ncclComm* comm);
