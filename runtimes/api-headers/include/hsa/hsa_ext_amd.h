@@ -1478,7 +1478,8 @@ typedef enum {
   /**
    * ::hsa_amd_signal_batch_create only: allocate the members from a device pool
    * as with ::HSA_AMD_MEMORY_POOL_UNCACHED_FLAG, so no GPU cache holds their
-   * lines. Ignored for system memory pools and by ::hsa_amd_signal_create.
+   * lines. Batches of up to 2 MiB are uncached either way. Ignored for system
+   * memory pools and by ::hsa_amd_signal_create.
    */
   HSA_AMD_SIGNAL_UNCACHED = 4,
 } hsa_amd_signal_attribute_t;
@@ -2237,12 +2238,17 @@ typedef struct hsa_amd_signal_batch_s {
 } hsa_amd_signal_batch_t;
 
 /**
- * @brief Create @p count signals in one contiguous allocation from @p pool.
+ * @brief Create @p count signals in one contiguous range of memory from @p pool.
  *
  * Members are ordinary signals and may be used with every hsa_signal_* API.
  * Each member must be destroyed with hsa_signal_destroy, and the batch with
- * ::hsa_amd_signal_batch_destroy, in any order. The batch memory is released
- * once all of them have been destroyed.
+ * ::hsa_amd_signal_batch_destroy, in any order. The batch's memory is given
+ * back to the runtime once all of them have been destroyed.
+ *
+ * Batches of up to 2 MiB are sub-allocated from internal uncached blocks of
+ * @p pool, which the runtime keeps for later batches, as it does for small
+ * ::hsa_amd_memory_pool_allocate buffers. A block is accessible to the
+ * consumers of every batch in it.
  *
  * Interrupt-capable members each consume a KFD event, of which a process has a
  * limited number (about 4096). Members created after that limit busy-wait.

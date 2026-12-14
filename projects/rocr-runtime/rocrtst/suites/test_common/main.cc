@@ -704,6 +704,13 @@ TEST(rocrtstFunc, Signal_Batch_Agent_Queries) {
     RunCustomTestEpilog(&batch_test);
 }
 
+TEST(rocrtstFunc, Signal_Batch_Arena_Sharing) {
+    SignalBatchTest batch_test;
+    if (!RunCustomTestProlog(&batch_test)) return;
+    batch_test.ArenasShareBlocks();
+    RunCustomTestEpilog(&batch_test);
+}
+
 TEST(rocrtstFunc, Signal_Handle_Hints) {
     SignalBatchTest batch_test;
     if (!RunCustomTestProlog(&batch_test)) return;

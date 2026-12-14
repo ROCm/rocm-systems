@@ -343,6 +343,14 @@ hsa_status_t KfdDriver::AllocateMemory(const core::MemoryRegion& mem_region,
              : kmt_alloc_flags.ui32.Contiguous);
   }
 
+  // Signal batch arenas are sub-allocated from the region's signal heap
+  if ((alloc_flags & core::MemoryRegion::AllocateSignalArena) && !kmt_alloc_flags.ui32.NoAddress &&
+      size <= m_region.fragment_block_size()) {
+    mem = m_region.signal_fragment_alloc(size);
+    populate_handle();
+    return HSA_STATUS_SUCCESS;
+  }
+
   if (!kmt_alloc_flags.ui32.NoAddress) {
     bool subAllocEnabled =
         !core::Runtime::runtime_singleton_->flag().disable_fragment_alloc();
