@@ -856,7 +856,7 @@ ErrorCode GpuMemory::CpuUnmapFromVa(void* target_va, size_t size) {
   return CpuUnmap();
 }
 #else
-ErrorCode GpuMemory::CpuMapToVa(void*, size_t) { return ErrorCode::UnSupported; }
+ErrorCode GpuMemory::CpuMapToVa(void*, size_t, uint32_t) { return ErrorCode::UnSupported; }
 ErrorCode GpuMemory::CpuUnmapFromVa(void*, size_t) { return ErrorCode::UnSupported; }
 #endif  // defined(__linux__)
 
