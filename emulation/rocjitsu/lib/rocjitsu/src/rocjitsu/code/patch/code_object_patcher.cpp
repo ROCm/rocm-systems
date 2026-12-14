@@ -1129,8 +1129,9 @@ build_text_placement_index(uint64_t old_text_size, uint64_t new_text_size,
 /// pre-growth vtable address. The loader applies a target-less record wherever its write address
 /// lies in a LOAD, so the addend is checked whether or not a section covers that address. Addends
 /// into `.text` name code, which relocate_relative_text_addends() moves through the block placement
-/// map instead. Runs before any byte moves and writes nothing unless the plan can carry every
-/// address.
+/// map instead. A record the loader ignores makes no write, so the plan moves its write address
+/// when it can and leaves it otherwise. Runs before any byte moves and writes nothing unless the
+/// plan can carry every other address.
 [[nodiscard]] bool relocate_addresses_past_text(std::vector<uint8_t> &image, const Elf64_Ehdr &ehdr,
                                                 std::span<const Elf64_Shdr> shdrs,
                                                 const TextGrowthPlan &plan) {
@@ -1153,6 +1154,7 @@ build_text_placement_index(uint64_t old_text_size, uint64_t new_text_size,
         ehdr.e_type == ET_DYN &&
         (relocs.sh_info == SHN_UNDEF ||
          (relocs.sh_info < shdrs.size() && (shdrs[relocs.sh_info].sh_flags & SHF_ALLOC) != 0));
+    const RocrRelocationSectionMode mode = classify_rocr_relocation_section(ehdr, shdrs, relocs);
     const size_t count = relocs.sh_size / relocs.sh_entsize;
     for (size_t i = 0; i < count; ++i) {
       const uint64_t file_offset = relocs.sh_offset + i * relocs.sh_entsize;
@@ -1173,6 +1175,10 @@ build_text_placement_index(uint64_t old_text_size, uint64_t new_text_size,
       if (places_are_addresses) {
         const FailureOr<uint64_t> place = plan.relocated_place(record.r_offset, reason);
         if (place.failed()) {
+          if (classify_rocr_none_relocation(mode, record.r_info) ==
+              RocrNoneRelocationAction::Ignored) {
+            continue;
+          }
           return false;
         }
         record.r_offset = place.value();

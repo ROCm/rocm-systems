@@ -529,7 +529,9 @@ sections and in sections that target loaded storage; offsets into
 non-allocated metadata are section-relative and stay. Wherever a write address
 is an address, a RELATIVE64 addend at or above the old `.text` end follows the
 same rule, whether or not a section covers the write address: the loader
-applies a target-less record anywhere inside a LOAD.
+applies a target-less record anywhere inside a LOAD. An `R_AMDGPU_NONE` record
+outside a target-less `RELA` section is never applied, so its write address
+moves when the plan can move it and otherwise stays; it never refuses growth.
 
 The checked anchor batch validates edits against the original image. Appending
 code can create new relocation-write or mapping overlaps, so `replace_text()`
