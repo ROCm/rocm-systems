@@ -97,6 +97,14 @@ int odl_tb5_stream_close(odl_tb5_t handle, uint8_t stream_id)
 	return 0;
 }
 
+int odl_tb5_stream_bind(odl_tb5_t handle, uint8_t stream_id, uint8_t peer_id)
+{
+	(void)handle;
+	(void)stream_id;
+	(void)peer_id;
+	return 0;
+}
+
 int odl_tb5_stream_send(odl_tb5_t handle, uint8_t stream_id, uint8_t dst_id, const void *data, uint32_t len)
 {
 	struct fake_msg *m = malloc(sizeof(*m) + len);

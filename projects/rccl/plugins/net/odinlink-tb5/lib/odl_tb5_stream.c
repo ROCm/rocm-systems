@@ -39,6 +39,22 @@ int odl_tb5_stream_close(odl_tb5_t handle, uint8_t stream_id)
 	return 0;
 }
 
+int odl_tb5_stream_bind(odl_tb5_t handle, uint8_t stream_id, uint8_t peer_id)
+{
+	struct odl_tb5_stream_bind req = {
+		.stream_id = stream_id,
+		.peer_id = peer_id,
+	};
+
+	if (!handle)
+		return -EINVAL;
+
+	if (ioctl(odl_tb5_get_fd(handle), ODL_TB5_IOCTL_STREAM_BIND, &req) < 0)
+		return -errno;
+
+	return 0;
+}
+
 int odl_tb5_stream_send(odl_tb5_t handle, uint8_t stream_id,
 			uint8_t dst_id, const void *data, uint32_t len)
 {

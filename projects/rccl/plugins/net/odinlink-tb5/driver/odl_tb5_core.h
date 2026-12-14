@@ -183,6 +183,7 @@ struct odl_tb5_stream {
 	struct odl_tb5_device	*dev;
 	struct odl_tb5_file_ctx	*owner;
 	struct list_head	owner_list;
+	int			peer_id;	/* bound peer stream, or -1 */
 
 	struct list_head	tx_queue;
 	spinlock_t		tx_lock;

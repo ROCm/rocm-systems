@@ -131,7 +131,7 @@ static int odl_tb5_probe(struct tb_service *svc,
 	}
 
 	mutex_lock(&odl_tb5_devices_lock);
-	list_add_tail(&dev->list, &odl_tb5_devices_list);
+	list_add_tail_rcu(&dev->list, &odl_tb5_devices_list);
 	mutex_unlock(&odl_tb5_devices_lock);
 
 	tb_service_set_drvdata(svc, dev);

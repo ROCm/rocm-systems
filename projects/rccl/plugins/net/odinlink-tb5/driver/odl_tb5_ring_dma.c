@@ -219,34 +219,70 @@ void odl_tb5_rx_start_poll(void *data)
 	queue_work(system_highpri_wq, &dev->rx_reap_work);
 }
 
-/* Find which odl_tb5_device owns a given tb_ring and return its ring_ctx. */
+/*
+ * Find which odl_tb5_device owns a given tb_ring and return its ring_ctx.
+ * The walk runs under RCU, so remove's synchronize_rcu() waits for it before
+ * another port's device can be freed. The device found owns the ring, so it
+ * outlives the ring's callbacks.
+ */
 static struct odl_tb5_ring_ctx *
 odl_tb5_ring_to_ctx(struct tb_ring *ring)
 {
+	struct odl_tb5_ring_ctx *ctx = NULL;
 	struct odl_tb5_device *dev;
 
+	rcu_read_lock();
 	list_for_each_entry_rcu(dev, &odl_tb5_devices_list, list) {
-		if (dev->tx.ring == ring)
-			return &dev->tx;
-		if (dev->rx.ring == ring)
-			return &dev->rx;
+		if (dev->tx.ring == ring) {
+			ctx = &dev->tx;
+			break;
+		}
+		if (dev->rx.ring == ring) {
+			ctx = &dev->rx;
+			break;
+		}
 	}
+	rcu_read_unlock();
 
-	return NULL;
+	return ctx;
 }
 
 /* Given an RX tb_ring pointer, return the owning odl_tb5_device. */
 struct odl_tb5_device *
 odl_tb5_rx_ring_to_dev(struct tb_ring *ring)
 {
-	struct odl_tb5_device *dev;
+	struct odl_tb5_device *dev, *found = NULL;
 
+	rcu_read_lock();
 	list_for_each_entry_rcu(dev, &odl_tb5_devices_list, list) {
-		if (dev->rx.ring == ring)
-			return dev;
+		if (dev->rx.ring == ring) {
+			found = dev;
+			break;
+		}
 	}
+	rcu_read_unlock();
 
-	return NULL;
+	return found;
+}
+
+/*
+ * Drop one reference to a TX message: one per frame on the ring, plus the
+ * sender's own until it stops adding frames. The last one, from a completion
+ * or from the sender, finishes the message; it completed only if every byte
+ * was queued.
+ */
+static void odl_tb5_tx_msg_put(struct odl_tb5_tx_msg *msg)
+{
+	struct odl_tb5_stream *s = msg->stream;
+
+	if (!atomic_dec_and_test(&msg->frames_pending))
+		return;
+	if (msg->sent == msg->len)
+		atomic_inc(&s->tx_completed);
+	atomic_dec(&s->tx_in_flight);
+	wake_up_interruptible(&s->tx_waitq);
+	kfree(msg);
+	odl_tb5_stream_put(s);
 }
 
 void odl_tb5_tx_callback(struct tb_ring *ring,
@@ -261,11 +297,11 @@ void odl_tb5_tx_callback(struct tb_ring *ring,
 	if (WARN_ON_ONCE(!ctx))
 		return;
 
-	/* Check if this is a frame pool slot (new stream path) */
+	/* Check if this is a frame pool slot (new stream path). Frames that
+	 * remove cancels come here too, and must release their message: the
+	 * device outlives them. */
 	dev = container_of(ctx, struct odl_tb5_device, tx);
 
-	if (atomic_read(&dev->removing))
-		return;
 	slot = container_of(frame, struct odl_tb5_frame_slot, frame);
 
 	if (slot >= dev->frame_pool.slots &&
@@ -273,18 +309,8 @@ void odl_tb5_tx_callback(struct tb_ring *ring,
 		msg = slot->tx_msg;
 		odl_tb5_frame_pool_put(&dev->frame_pool, slot);
 
-		if (msg) {
-			if (atomic_dec_and_test(&msg->frames_pending) &&
-			    msg->sent == msg->len) {
-				struct odl_tb5_stream *s = msg->stream;
-
-				atomic_inc(&s->tx_completed);
-				atomic_dec(&s->tx_in_flight);
-				wake_up_interruptible(&s->tx_waitq);
-				kfree(msg);
-				odl_tb5_stream_put(s);
-			}
-		}
+		if (msg)
+			odl_tb5_tx_msg_put(msg);
 
 		if (canceled)
 			return;
@@ -318,9 +344,6 @@ void odl_tb5_tx_batch_callback(struct tb_ring *ring,
 
 	dev = container_of(ctx, struct odl_tb5_device, tx);
 
-	if (atomic_read(&dev->removing))
-		return;
-
 	/* Identify which batch buffer owns this frame (8 entries max) */
 	for (b = 0; b < ODL_TB5_BATCH_BUF_COUNT; b++) {
 		struct odl_tb5_batch_buf *candidate = &dev->batch_pool.bufs[b];
@@ -341,17 +364,26 @@ void odl_tb5_tx_batch_callback(struct tb_ring *ring,
 	if (atomic_dec_and_test(&batch->frames_pending))
 		odl_tb5_batch_pool_put(&dev->batch_pool, batch);
 
-	/* Complete the message when all batches are done */
-	if (msg && atomic_dec_and_test(&msg->frames_pending) &&
-	    msg->sent == msg->len) {
-		struct odl_tb5_stream *s = msg->stream;
+	if (msg)
+		odl_tb5_tx_msg_put(msg);
+}
 
-		atomic_inc(&s->tx_completed);
-		atomic_dec(&s->tx_in_flight);
-		wake_up_interruptible(&s->tx_waitq);
-		kfree(msg);
-		odl_tb5_stream_put(s);
-	}
+/*
+ * Whether a frame may enter a stream: a bound stream takes frames from its
+ * peer stream only, and any stream keeps a message it is assembling to the
+ * source that started it.
+ */
+static bool odl_tb5_rx_src_ok(struct odl_tb5_stream *stream,
+			      const struct odl_tb5_stream_hdr *shdr)
+{
+	int peer = READ_ONCE(stream->peer_id);
+
+	if (peer >= 0 && shdr->src_id != peer)
+		return false;
+	if (!(shdr->flags & ODL_TB5_SHDR_F_MSG_START) && stream->rx_asm_msg &&
+	    shdr->src_id != stream->rx_asm_src_id)
+		return false;
+	return true;
 }
 
 void odl_tb5_rx_callback(struct tb_ring *ring,
@@ -450,6 +482,11 @@ void odl_tb5_rx_callback(struct tb_ring *ring,
 					u16 payload_len = le16_to_cpu(shdr->payload_len);
 
 					stream = odl_tb5_stream_lookup(dev, dst_id);
+					if (stream &&
+					    !odl_tb5_rx_src_ok(stream, shdr)) {
+						odl_tb5_stream_put(stream);
+						stream = NULL;
+					}
 					if (stream && payload_len > 0 &&
 					    payload_len <= frame_len -
 					    ODL_TB5_STREAM_HDR_SIZE) {
@@ -1393,6 +1430,7 @@ struct odl_tb5_stream *odl_tb5_stream_create(struct odl_tb5_device *dev,
 
 	stream->dev = dev;
 	stream->owner = owner;
+	stream->peer_id = -1;
 	INIT_LIST_HEAD(&stream->tx_queue);
 	spin_lock_init(&stream->tx_lock);
 	stream->tx_queue_len = 0;
@@ -1596,7 +1634,7 @@ static int odl_tb5_stream_send_latency(struct odl_tb5_stream *stream,
 	msg->dst_id = dst_id;
 	msg->len = len;
 	msg->sent = 0;
-	atomic_set(&msg->frames_pending, 0);
+	atomic_set(&msg->frames_pending, 1);	/* the sender's */
 	msg->done = false;
 	/* Completion runs after the send returns, possibly after a close */
 	kref_get(&stream->refcount);
@@ -1666,20 +1704,13 @@ static int odl_tb5_stream_send_latency(struct odl_tb5_stream *stream,
 		}
 	}
 
+	odl_tb5_tx_msg_put(msg);
 	return 0;
 
 wait_pending:
-	if (atomic_read(&msg->frames_pending) > 0) {
-		wait_event_interruptible_timeout(stream->tx_waitq,
-			atomic_read(&msg->frames_pending) == 0,
-			msecs_to_jiffies(1000));
-	}
-	if (atomic_read(&msg->frames_pending) == 0) {
-		atomic_dec(&stream->tx_in_flight);
-		wake_up_interruptible(&stream->tx_waitq);
-		kfree(msg);
-		odl_tb5_stream_put(stream);
-	}
+	/* Frames already queued still complete and drop their references;
+	 * whichever reference goes last frees the message. */
+	odl_tb5_tx_msg_put(msg);
 	return (int)ret;
 }
 
@@ -1710,7 +1741,7 @@ static int odl_tb5_stream_send_throughput(struct odl_tb5_stream *stream,
 	msg->dst_id = dst_id;
 	msg->len = len;
 	msg->sent = 0;
-	atomic_set(&msg->frames_pending, 0);
+	atomic_set(&msg->frames_pending, 1);	/* the sender's */
 	msg->done = false;
 	/* Completion runs after the send returns, possibly after a close */
 	kref_get(&stream->refcount);
@@ -1825,20 +1856,13 @@ static int odl_tb5_stream_send_throughput(struct odl_tb5_stream *stream,
 		total_sent += batch_payload;
 	}
 
+	odl_tb5_tx_msg_put(msg);
 	return 0;
 
 wait_pending:
-	if (atomic_read(&msg->frames_pending) > 0) {
-		wait_event_interruptible_timeout(stream->tx_waitq,
-			atomic_read(&msg->frames_pending) == 0,
-			msecs_to_jiffies(1000));
-	}
-	if (atomic_read(&msg->frames_pending) == 0) {
-		atomic_dec(&stream->tx_in_flight);
-		wake_up_interruptible(&stream->tx_waitq);
-		kfree(msg);
-		odl_tb5_stream_put(stream);
-	}
+	/* Frames already queued still complete and drop their references;
+	 * whichever reference goes last frees the message. */
+	odl_tb5_tx_msg_put(msg);
 	return (int)ret;
 }
 

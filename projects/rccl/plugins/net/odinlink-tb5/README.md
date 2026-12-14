@@ -23,6 +23,8 @@ Runtime I/O goes through `/dev/odl_tb5_N`, so the OdinLink kernel module
 GPU buffers are staged to host memory by RCCL (`ptrSupport = NCCL_PTR_HOST`).
 Each send/recv comm owns one TB5 stream; worker threads issue the blocking
 stream ioctls so RCCL's proxy thread does not deadlock on bidirectional traffic.
+Once connected, each stream is bound to its peer stream, and the driver drops
+frames other processes on the peer send to it.
 Small sends go out directly from the proxy thread when the comm's worker is idle.
 
 Each send is one stream message. Sends of 0 or 4 bytes, and sends larger than

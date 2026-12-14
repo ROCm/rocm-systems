@@ -128,6 +128,14 @@ struct odl_tb5_stream_wait {
 	__u32 timeout_ms;
 };
 
+/* STREAM_BIND: take frames only from peer stream peer_id (1..255). Until a
+ * stream is bound it takes frames from any peer stream, as a listen stream
+ * must. */
+struct odl_tb5_stream_bind {
+	__u8  stream_id;
+	__u8  peer_id;
+};
+
 struct odl_tb5_stream_dmabuf {
 	__u8  stream_id;
 	__u8  dst_id;
@@ -150,6 +158,7 @@ struct odl_tb5_stream_dmabuf {
 
 #define ODL_TB5_IOCTL_GET_PEER         _IOR (ODL_TB5_IOCTL_MAGIC, 0x07, struct odl_tb5_peer_info)
 #define ODL_TB5_IOCTL_GET_LINK_INFO    _IOR (ODL_TB5_IOCTL_MAGIC, 0x28, struct odl_tb5_link_info)
+#define ODL_TB5_IOCTL_STREAM_BIND      _IOW (ODL_TB5_IOCTL_MAGIC, 0x29, struct odl_tb5_stream_bind)
 
 /* ── Legacy ioctls (kept for backward compatibility) ────────────────── */
 

@@ -238,6 +238,24 @@ static long odl_tb5_ioctl(struct file *filp, unsigned int cmd,
 		return ret;
 	}
 
+	case ODL_TB5_IOCTL_STREAM_BIND: {
+		struct odl_tb5_stream_bind req;
+		struct odl_tb5_stream *stream;
+
+		if (copy_from_user(&req, uarg, sizeof(req)))
+			return -EFAULT;
+		if (req.peer_id == ODL_TB5_STREAM_ID_CTRL)
+			return -EINVAL;
+
+		stream = odl_tb5_ctx_stream(ctx, req.stream_id);
+		if (IS_ERR(stream))
+			return PTR_ERR(stream);
+
+		WRITE_ONCE(stream->peer_id, req.peer_id);
+		odl_tb5_stream_put(stream);
+		return 0;
+	}
+
 	/* ── Legacy ioctls ──────────────────────────────────────────── */
 
 	case ODL_TB5_IOCTL_POLL_COMPLETION: {

@@ -75,6 +75,10 @@ int odl_tb5_stream_open(odl_tb5_t handle, uint8_t filter_id,
 /* Close a stream */
 int odl_tb5_stream_close(odl_tb5_t handle, uint8_t stream_id);
 
+/* Take frames on a stream only from peer stream peer_id. -ENOTTY from a
+ * driver that predates the ioctl. */
+int odl_tb5_stream_bind(odl_tb5_t handle, uint8_t stream_id, uint8_t peer_id);
+
 /* Send data on a stream (blocking until TX complete, kernel-managed DMA) */
 int odl_tb5_stream_send(odl_tb5_t handle, uint8_t stream_id,
 			uint8_t dst_id, const void *data, uint32_t len);

@@ -66,6 +66,12 @@ struct odl_tb5_stream_wait {
 	uint32_t timeout_ms;
 };
 
+/* STREAM_BIND: take frames only from peer stream peer_id (1..255) */
+struct odl_tb5_stream_bind {
+	uint8_t  stream_id;
+	uint8_t  peer_id;
+};
+
 struct odl_tb5_stream_dmabuf {
 	uint8_t  stream_id;
 	uint8_t  dst_id;
@@ -85,6 +91,7 @@ struct odl_tb5_stream_dmabuf {
 #define ODL_TB5_IOCTL_STREAM_SEND_DMABUF _IOW(ODL_TB5_IOCTL_MAGIC, 0x26, struct odl_tb5_stream_dmabuf)
 #define ODL_TB5_IOCTL_STREAM_RECV_DMABUF _IOW(ODL_TB5_IOCTL_MAGIC, 0x27, struct odl_tb5_stream_dmabuf)
 #define ODL_TB5_IOCTL_GET_LINK_INFO    _IOR (ODL_TB5_IOCTL_MAGIC, 0x28, struct odl_tb5_link_info)
+#define ODL_TB5_IOCTL_STREAM_BIND      _IOW (ODL_TB5_IOCTL_MAGIC, 0x29, struct odl_tb5_stream_bind)
 
 /* Forward declarations - full definitions in odl_tb5_types.h */
 struct odl_tb5_completion;

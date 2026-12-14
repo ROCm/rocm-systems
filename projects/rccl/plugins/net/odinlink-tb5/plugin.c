@@ -928,6 +928,20 @@ static void *worker_fn(void *arg)
 
 /* ── Comm allocation / teardown ───────────────────────────────────────── */
 
+/* Bind a comm's stream to its peer stream, so the driver drops frames other
+ * processes on the peer send to it. A driver without STREAM_BIND leaves the
+ * stream open to any peer stream, as before. */
+static int bind_stream(odl_tb5_t handle, uint8_t stream_id, uint8_t peer_id)
+{
+	int rc = odl_tb5_stream_bind(handle, stream_id, peer_id);
+
+	if (rc == -ENOTTY) {
+		TRACE("stream %u: driver has no STREAM_BIND, left unbound", stream_id);
+		return 0;
+	}
+	return rc;
+}
+
 static struct odl_comm *comm_new(odl_tb5_t handle, int dev_id, uint8_t stream_id,
 				uint8_t dst_id, bool is_send, bool stream_owned)
 {
@@ -1329,6 +1343,10 @@ static ncclResult_t odl_accept(void *listenComm, void **recvComm)
 	 * by closeListen, recvComm's is dropped by closeRecv. */
 	if (device_acquire(l->ports[idx].dev_id, &handle) < 0)
 		return ncclSystemError;
+	if (bind_stream(handle, l->ports[idx].stream_id, l->accepted_src) < 0) {
+		device_release(l->ports[idx].dev_id);
+		return ncclSystemError;
+	}
 	c = comm_new(handle, l->ports[idx].dev_id, l->ports[idx].stream_id,
 		     l->accepted_src, false, true);
 	if (!c) {
@@ -1405,6 +1423,12 @@ route_search_done:
 	}
 	TRACE("connect ok dev=%d local=%u dst=%u", selected_dev,
 	local_stream, dst_stream);
+	/* This stream receives only the listener's ACKs */
+	if (bind_stream(handle, local_stream, dst_stream) < 0) {
+		odl_tb5_stream_close(handle, local_stream);
+		device_release(selected_dev);
+		return ncclSystemError;
+	}
 
 	/* accept() waits for this handshake, which tells recvComm the sender
 	 * stream for windowed ACKs. */
