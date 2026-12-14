@@ -112,6 +112,7 @@
 #include "suites/functional/queue_create.h"
 #include "suites/functional/cuid.h"
 #include "suites/functional/trap_handler_test.h"
+#include "suites/functional/queue_error_recovery.h"
 #include "common/os.h"
 #include "common/platform_filter.h"
 #include "common/base_rocr_utils.h"
@@ -926,6 +927,41 @@ TEST(rocrtstFunc, DISABLED_TrapHandler_ApertureViolation) {
     if (!RunCustomTestProlog(&th)) return;
     th.TestTrapApertureViolation();
     RunCustomTestEpilog(&th);
+}
+
+TEST(rocrtstFunc, Queue_Error_Recovery_TrapAbort) {
+    QueueErrorRecoveryTest qr;
+    if (!RunCustomTestProlog(&qr)) return;
+    qr.TestRecoveryTrapAbort();
+    RunCustomTestEpilog(&qr);
+}
+
+TEST(rocrtstFunc, Queue_Error_Recovery_MultiQueueParallel) {
+    QueueErrorRecoveryTest qr;
+    if (!RunCustomTestProlog(&qr)) return;
+    qr.TestMultiQueueParallelErrors();
+    RunCustomTestEpilog(&qr);
+}
+
+TEST(rocrtstFunc, Queue_Error_Recovery_InterleavedGoodBad) {
+    QueueErrorRecoveryTest qr;
+    if (!RunCustomTestProlog(&qr)) return;
+    qr.TestInterleavedGoodBadDispatches();
+    RunCustomTestEpilog(&qr);
+}
+
+TEST(rocrtstFunc, Queue_Error_Recovery_CrossAgent) {
+    QueueErrorRecoveryTest qr;
+    if (!RunCustomTestProlog(&qr)) return;
+    qr.TestCrossAgentRecovery();
+    RunCustomTestEpilog(&qr);
+}
+
+TEST(rocrtstFunc, Queue_Error_Recovery_ExtendedCycles) {
+    QueueErrorRecoveryTest qr;
+    if (!RunCustomTestProlog(&qr)) return;
+    qr.TestExtendedRecoveryCycles();
+    RunCustomTestEpilog(&qr);
 }
 
 TEST(rocrtstFunc, Memory_Alignment_Test) {

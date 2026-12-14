@@ -190,6 +190,63 @@ static void PrintDebugSubtestHeader(const char *header) {
   std::cout << "  *** QueueValidation Subtest: " << header << " ***" << std::endl;
 }
 
+// After verifying that an error callback fired correctly, verify that the
+// agent can still create a new queue and dispatch a valid kernel. This
+// catches KFD resource leaks and agent-state corruption from the error path.
+static void VerifyRecoveryDispatch(hsa_agent_t gpuAgent, uint32_t queue_max,
+                                   uint64_t kernel_obj) {
+  hsa_status_t err;
+  hsa_queue_t* rq = nullptr;
+  err = hsa_queue_create(gpuAgent, queue_max, HSA_QUEUE_TYPE_SINGLE,
+                         NULL, NULL, 0, 0, &rq);
+  ASSERT_EQ(err, HSA_STATUS_SUCCESS) << "Recovery queue creation failed — "
+      "possible KFD resource leak from faulted queues";
+
+  hsa_signal_t sig;
+  err = hsa_signal_create(1, 0, NULL, &sig);
+  if (err != HSA_STATUS_SUCCESS) {
+    hsa_queue_destroy(rq);
+    ADD_FAILURE() << "Cannot create signal for recovery dispatch";
+    return;
+  }
+
+  hsa_kernel_dispatch_packet_t aql;
+  memset(&aql, 0, sizeof(aql));
+  aql.setup = 1;
+  aql.workgroup_size_x = 1;
+  aql.workgroup_size_y = 1;
+  aql.workgroup_size_z = 1;
+  aql.grid_size_x = 1;
+  aql.grid_size_y = 1;
+  aql.grid_size_z = 1;
+  aql.kernel_object = kernel_obj;
+  aql.completion_signal = sig;
+
+  const uint32_t mask = rq->size - 1;
+  uint64_t index = hsa_queue_load_write_index_relaxed(rq);
+  hsa_queue_store_write_index_relaxed(rq, index + 1);
+  rocrtst::WriteAQLToQueueLoc(rq, index, &aql);
+
+  uint32_t header = HSA_PACKET_TYPE_KERNEL_DISPATCH;
+  header |= HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_ACQUIRE_FENCE_SCOPE;
+  header |= HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_RELEASE_FENCE_SCOPE;
+  rocrtst::AtomicSetPacketHeader(header, aql.setup,
+      &(reinterpret_cast<hsa_kernel_dispatch_packet_t*>(
+          rq->base_address))[index & mask]);
+  hsa_signal_store_relaxed(rq->doorbell_signal, index);
+
+  uint64_t freq;
+  hsa_system_get_info(HSA_SYSTEM_INFO_TIMESTAMP_FREQUENCY, &freq);
+  hsa_signal_value_t result = hsa_signal_wait_scacquire(
+      sig, HSA_SIGNAL_CONDITION_LT, 1, freq * 30, HSA_WAIT_STATE_ACTIVE);
+
+  hsa_queue_destroy(rq);
+  hsa_signal_destroy(sig);
+
+  EXPECT_EQ(result, 0) << "Recovery dispatch failed — agent state may be "
+      "corrupted by previous queue error";
+}
+
 void QueueValidation::QueueValidationForInvalidDimension(hsa_agent_t cpuAgent,
                                             hsa_agent_t gpuAgent) {
   hsa_status_t err;
@@ -267,6 +324,7 @@ void QueueValidation::QueueValidationForInvalidDimension(hsa_agent_t cpuAgent,
     if (queue[ii]) { hsa_queue_destroy(queue[ii]); }
   }
 
+  VerifyRecoveryDispatch(gpuAgent, queue_max, kernel_object());
   clear_code_object();
 }
 
@@ -354,6 +412,7 @@ void QueueValidation::QueueValidationInvalidGroupMemory(hsa_agent_t cpuAgent,
     if (queue[ii]) { hsa_queue_destroy(queue[ii]); }
   }
 
+  VerifyRecoveryDispatch(gpuAgent, queue_max, kernel_object());
   clear_code_object();
 }
 
@@ -439,6 +498,7 @@ void QueueValidation::QueueValidationForInvalidKernelObject(hsa_agent_t cpuAgent
     if (queue[ii]) { hsa_queue_destroy(queue[ii]); }
   }
 
+  VerifyRecoveryDispatch(gpuAgent, queue_max, kernel_object());
   clear_code_object();
 }
 
@@ -518,6 +578,7 @@ void QueueValidation::QueueValidationForInvalidPacket(hsa_agent_t cpuAgent,
     if (queue[ii]) { hsa_queue_destroy(queue[ii]); }
   }
 
+  VerifyRecoveryDispatch(gpuAgent, queue_max, kernel_object());
   clear_code_object();
 }
 
@@ -610,6 +671,7 @@ void QueueValidation::QueueValidationForInvalidWorkGroupSize(hsa_agent_t cpuAgen
     }
   }
 
+  VerifyRecoveryDispatch(gpuAgent, queue_max, kernel_object());
   clear_code_object();
 }
 

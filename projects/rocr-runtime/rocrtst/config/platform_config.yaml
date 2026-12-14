@@ -100,6 +100,15 @@ groups:
     - rocrtstNeg.Queue_Validation_InvalidGroupMemory
     - rocrtstNeg.Queue_Validation_InvalidKernelObject
     - rocrtstNeg.Queue_Validation_InvalidPacket
+    - rocrtstFunc.Queue_Error_Recovery_InvalidDimension
+    - rocrtstFunc.Queue_Error_Recovery_InvalidGroupMemory
+    - rocrtstFunc.Queue_Error_Recovery_InvalidKernelObject
+    - rocrtstFunc.Queue_Error_Recovery_InvalidPacketFormat
+    - rocrtstFunc.Queue_Error_Recovery_TrapAbort
+    - rocrtstFunc.Queue_Error_Recovery_MultiQueueParallel
+    - rocrtstFunc.Queue_Error_Recovery_InterleavedGoodBad
+    - rocrtstFunc.Queue_Error_Recovery_CrossAgent
+    - rocrtstFunc.Queue_Error_Recovery_ExtendedCycles
 
   Atomics:
     - rocrtstFunc.Memory_Atomic_Add_Test
@@ -235,6 +244,16 @@ platforms:
       # Exercises the WSL/DXG thunk's heap VA reservations; that backend does
       # not exist here, so the test would only ever report itself skipped.
       - rocrtstFunc.Heap_Reservation
+      # Queue error recovery tests require real device exception handling
+      - rocrtstFunc.Queue_Error_Recovery_InvalidDimension
+      - rocrtstFunc.Queue_Error_Recovery_InvalidGroupMemory
+      - rocrtstFunc.Queue_Error_Recovery_InvalidKernelObject
+      - rocrtstFunc.Queue_Error_Recovery_InvalidPacketFormat
+      - rocrtstFunc.Queue_Error_Recovery_TrapAbort
+      - rocrtstFunc.Queue_Error_Recovery_MultiQueueParallel
+      - rocrtstFunc.Queue_Error_Recovery_InterleavedGoodBad
+      - rocrtstFunc.Queue_Error_Recovery_CrossAgent
+      - rocrtstFunc.Queue_Error_Recovery_ExtendedCycles
 
   # FFM Simulator - only Core and Extended groups allowed
   FFM_SIMULATOR:
@@ -254,4 +273,6 @@ platforms:
       # there is nothing deprecated to skip. DoorbellTypeValidation.* (pure
       # logic) still runs on FFM.
       - rocrtstFunc.GpuDiscoveryDeprecatedDoorbellTest
+      # Queue error recovery tests require real device exception handling
+      - rocrtstFunc.Queue_Error_Recovery_*
 
