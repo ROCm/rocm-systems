@@ -54,9 +54,9 @@ jobs:
       # Centralized arch-specific configuration
       - name: Set arch-specific paths
         env:
-          INPUTS_AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
+          AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
         run: |
-          case "${INPUTS_AMDGPU_FAMILIES}" in
+          case "${AMDGPU_FAMILIES}" in
             gfx950-dcgpu)
               echo "OUTPUT_ARTIFACTS_DIR=/apps/cvs_tests/dist_new/dist/rocm" >> $GITHUB_ENV
               echo "AWS_SHARED_CREDENTIALS_FILE=/apps/cvs_tests/awsconfig/credentials.ini" >> $GITHUB_ENV
@@ -72,7 +72,7 @@ jobs:
               ;;
 
             *)
-              echo "Unsupported arch: ${INPUTS_AMDGPU_FAMILIES}"
+              echo "Unsupported arch: ${AMDGPU_FAMILIES}"
               exit 1
               ;;
           esac
