@@ -216,15 +216,16 @@ example follow.
       them manually.
 
     Visual Studio 2017 and later are detectable as COM object instances via WMI.
-    To setup a command line from any shell for the latest Visual Studio's
-    default Visual C++ toolset issue:
+    To set up a command line from any shell for the latest Visual Studio's
+    default Visual C++ toolset and add the ROCm ``bin`` and ``lib\llvm\bin``
+    directories to ``PATH``, run:
 
     .. code-block:: powershell
 
       $InstallationPath = Get-CimInstance MSFT_VSInstance | Sort-Object -Property Version -Descending | Select-Object -First 1 -ExpandProperty InstallLocation
       Import-Module $InstallationPath\Common7\Tools\Microsoft.VisualStudio.DevShell.dll
       Enter-VsDevShell -InstallPath $InstallationPath -SkipAutomaticLocation -Arch amd64 -HostArch amd64 -DevCmdArguments '-no_logo'
-      $env:PATH = "${env:HIP_PATH}bin;${env:PATH}"
+      $env:PATH = "$(Join-Path $env:HIP_PATH 'bin');$(Join-Path $env:HIP_PATH 'lib\llvm\bin');${env:PATH}"
 
     You should be able to call the compiler on the command line now:
 
@@ -250,17 +251,24 @@ To compile and link a single-file application, use the following commands:
 
     .. code-block:: powershell
 
-      clang++ .\HIP-Basic\saxpy\main.hip -o saxpy.exe -I .\Common -lamdhip64 -L ${env:HIP_PATH}lib -O2
+      clang++ .\HIP-Basic\saxpy\main.hip -o saxpy.exe -I .\Common -lamdhip64 -L (Join-Path $env:HIP_PATH 'lib') -O2
 
-Depending on your computer, the resulting binary might or might not run. If not,
-it typically complains about "Invalid device function". That error
-(corresponding to the ``hipErrorInvalidDeviceFunction`` entry of ``hipError_t``)
-means that the runtime could not find a device program binary of the
-appropriate flavor embedded into the executable.
+When you compile without specifying a GPU target, the compiler defaults to
+``gfx906`` (including on build machines without an AMD GPU). Depending on the
+GPU in your system, the resulting binary might or might not run. If your GPU
+does not match the embedded target, the executable fails with
+"Invalid device function" (corresponding to ``hipErrorInvalidDeviceFunction``
+in ``hipError_t``). This error means the runtime could not find a device
+program binary of the appropriate flavor embedded in the executable.
+
+To set GPU targets explicitly, pass ``--offload-arch=<gfx_target>`` to the
+compiler. You can repeat ``--offload-arch`` to embed device binaries for
+multiple GPU architectures in a single executable, as shown at the end of this
+section.
 
 So far, the discussion has covered how data makes it from the host to the
 device and back. It has also discussed the device code as source, with the HIP
-runtime arguing that the correct binary to dispatch for execution. How can you
+runtime selecting the correct binary to dispatch for execution. How can you
 find out what device binary flavors are embedded into the executable?
 
 .. tab-set::
@@ -287,12 +295,14 @@ find out what device binary flavors are embedded into the executable?
       Extracting offload bundle: ./saxpy.0.host-x86_64-unknown-linux-gnu-
       Extracting offload bundle: ./saxpy.0.hipv4-amdgcn-amd-amdhsa--gfx942
 
-    The compiler embeds a version 4 code object (more on `code
-    object versions <https://www.llvm.org/docs/AMDGPUUsage.html#code-object-metadata>`_)
-    and used the LLVM target triple ``amdgcn-amd-amdhsa--gfx942`` (more on `target triples
-    <https://www.llvm.org/docs/AMDGPUUsage.html#target-triples>`_). You can
-    extract that program object in a disassembled fashion for human consumption
-    via ``llvm-objdump``.
+    In this example (compiled for ``gfx942``), the compiler embeds a version 4
+    code object (more on `code object versions
+    <https://www.llvm.org/docs/AMDGPUUsage.html#code-object-metadata>`_) and
+    uses the LLVM target triple ``amdgcn-amd-amdhsa--gfx942`` (more on `target
+    triples <https://www.llvm.org/docs/AMDGPUUsage.html#target-triples>`_).
+    When you compile without ``--offload-arch``, the default target triple ends
+    in ``gfx906``. You can extract that program object in a disassembled
+    fashion for human consumption via ``llvm-objdump``.
 
     .. code-block:: bash
 
@@ -389,19 +399,19 @@ find out what device binary flavors are embedded into the executable?
       000000014004C0A0: 0000000000000000 0000000000000000   ................
       000000014004C0B0: 0000000000000000 0000000000000000   ................
 
-    We can see that the compiler embedded a version 4 code object (more on code
-    `object versions <https://www.llvm.org/docs/AMDGPUUsage.html#code-object-metadata>`_) and
-    used the LLVM target triple ``amdgcn-amd-amdhsa--gfx906`` (more on `target triples
-    <https://www.llvm.org/docs/AMDGPUUsage.html#target-triples>`_). Don't be
-    alarmed about linux showing up as a binary format, AMDGPU binaries uploaded to
-    the GPU for execution are proper linux ELF binaries in their format.
+    You can see that the compiler embedded a version 4 code object (more on
+    `code object versions <https://www.llvm.org/docs/AMDGPUUsage.html#code-object-metadata>`_)
+    and used the default LLVM target triple ``amdgcn-amd-amdhsa--gfx906`` (more
+    on `target triples <https://www.llvm.org/docs/AMDGPUUsage.html#target-triples>`_).
+    Don't be alarmed about Linux showing up as a binary format. AMDGPU binaries
+    uploaded to the GPU for execution use the Linux ELF binary format.
 
-    Alternatively we can call the compiler with ``--save-temps`` to dump all device
-    binary to disk in separate files.
+    Alternatively, call the compiler with ``--save-temps`` to dump all device
+    binaries to disk in separate files.
 
     .. code-block:: powershell
 
-      clang++ .\HIP-Basic\saxpy\main.hip -o saxpy.exe -I .\Common -lamdhip64 -L ${env:HIP_PATH}lib -O2 --save-temps
+      clang++ .\HIP-Basic\saxpy\main.hip -o saxpy.exe -I .\Common -lamdhip64 -L (Join-Path $env:HIP_PATH 'lib') -O2 --save-temps
 
     Now we can list all the temporaries created while compiling ``main.hip`` via
 
@@ -479,8 +489,8 @@ format our available devices use.
         Name:                    gfx906
             Name:                    amdgcn-amd-amdhsa--gfx906:sramecc+:xnack-
 
-    Now that you know which graphics IPs our devices use, recompile your program with
-    the appropriate parameters.
+    Now that you know which graphics IP your device uses, recompile your
+    program with ``--offload-arch`` set to that target.
 
     .. code-block:: bash
 
@@ -503,17 +513,17 @@ format our available devices use.
 
     .. code-block:: powershell
 
-      & ${env:HIP_PATH}bin\hipInfo.exe | Select-String gfx
+      & (Join-Path $env:HIP_PATH 'bin\hipInfo.exe') | Select-String gfx
 
       gcnArchName:                      gfx1032
       gcnArchName:                      gfx1035
 
-    Now that you know which graphics IPs our devices use, recompile your program with
-    the appropriate parameters.
+    Now that you know which graphics IPs your devices use, recompile your
+    program with ``--offload-arch`` set for each target.
 
     .. code-block:: powershell
 
-      clang++ .\HIP-Basic\saxpy\main.hip -o saxpy.exe -I .\Common -lamdhip64 -L ${env:HIP_PATH}lib -O2 --offload-arch=gfx1032 --offload-arch=gfx1035
+      clang++ .\HIP-Basic\saxpy\main.hip -o saxpy.exe -I .\Common -lamdhip64 -L (Join-Path $env:HIP_PATH 'lib') -O2 --offload-arch=gfx1032 --offload-arch=gfx1035
 
     Now the sample will run.
 
