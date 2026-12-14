@@ -1310,6 +1310,17 @@ These variables only take effect when the IB-CAST net plugin is loaded
           sharing (``RCCL_IB_QP_SHARING_ENABLE``) is active — load-balancer
           integration with those features is still pending.
 
+    * - | ``RCCL_IB_QP_SCHED_WRR_ENABLE``
+        | Controls weighted round-robin (WRR) selection when the bytes per QP
+          fall below ``RCCL_IB_QP_SCHED_SPLIT_DATA_MIN`` and split-data mode is enabled
+          by ``NCCL_IB_SPLIT_DATA_ON_QPS=1``.
+      - | ``1``: Enabled (default).
+        | ``0``: Disabled; small sends rotate across QPs by request ID
+          without consuming WRR tokens. Larger sends still split across QPs.
+        | Has no effect when the scheduler is disabled. Without split-data
+          mode, the scheduler continues to use WRR regardless of this value.
+        | Before WRR has RTT samples for every QP, sends rotate by request ID.
+
     * - | ``RCCL_IB_QP_SCHED_RESET_INTERVAL``
         | Interval at which accumulated RTT statistics are reset, to prevent
           stale samples from permanently biasing the scheduler. Value is in

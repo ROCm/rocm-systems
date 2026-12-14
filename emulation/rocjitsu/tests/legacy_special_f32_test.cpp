@@ -135,7 +135,12 @@ TEST(LegacySpecialF32, Arithmetic) {
       if (cdna && lanes == 32) {
         continue;
       }
-      for (auto semantics : {ArithmeticSemantics::Loose}) {
+      for (auto semantics :
+           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+        // Only the RDNA EXP, LOG, SIN and COS exports report status.
+        if (cdna && semantics != ArithmeticSemantics::Loose) {
+          continue;
+        }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
         config.arithmetic = {semantics};
@@ -205,16 +210,41 @@ TEST(LegacySpecialF32, Arithmetic) {
               std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
               ASSERT_NE(instruction, nullptr);
               ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
+              uint32_t causes = 0;
+              const bool qualified = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
+              const rocjitsu::test::Unary32 native[] = {
+                  rj_arith_v_exp_f32_w32_gfx10, rj_arith_v_log_f32_w32_gfx10,
+                  rj_arith_v_sin_f32_w32_gfx10, rj_arith_v_cos_f32_w32_gfx10};
+              const uint64_t flags =
+                  RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                  ((sample.mode & 0x10) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) |
+                  ((sample.mode & 0x20) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) |
+                  ((sample.mode & 0x100) ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF) |
+                  ((sample.mode & 0x200) ? RJ_ARITH_FP_IEEE_MODE : 0);
+              const uint64_t modifiers =
+                  (sample.absolute ? RJ_ARITH_ALU_ABS_A : 0) |
+                  (sample.negate ? RJ_ARITH_ALU_NEG_A : 0) |
+                  (sample.clamp ? RJ_ARITH_ALU_CLAMP : 0) |
+                  (sample.extension == 1 ? RJ_ARITH_ALU_SDWA | RJ_ARITH_ALU_OMOD_2
+                                         : sample.omod * RJ_ARITH_ALU_OMOD_2);
               for (int lane = 0; lane < lanes; ++lane) {
                 uint32_t expected = aliasing_offset == 0 ? input[lane] : 0xdeadbeef;
                 uint32_t raw = sample.scalar ? 0x40800000U : input[lane];
+                const uint32_t source_bits = raw;
                 if (sample.absolute) {
                   raw &= 0x7fffffffU;
                 }
                 if (sample.negate) {
                   raw ^= 0x80000000U;
                 }
-                if (write_mask >> lane & 1) {
+                if (qualified && (write_mask >> lane & 1)) {
+                  expected = uint32_t(rocjitsu::test::evaluate_unary32(
+                      native[operation], flags, modifiers, source_bits, &causes));
+                  if (sample.extension == 1) {
+                    const uint32_t old = aliasing_offset == 0 ? input[lane] : 0xdeadbeef;
+                    expected = (expected << 16) | (old & 0xffffU);
+                  }
+                } else if (write_mask >> lane & 1) {
                   float value = reference(std::bit_cast<float>(raw), operation, wave->ieee_mode(),
                                           wave->fp_denorm_mode_f32());
                   // Older targets disable OMOD under IEEE or preserved output denormals.
@@ -246,7 +276,7 @@ TEST(LegacySpecialF32, Arithmetic) {
                   EXPECT_EQ(actual, expected) << "lane=" << lane;
                 }
               }
-              EXPECT_EQ(wave->trapsts(), 0x100U);
+              EXPECT_EQ(wave->trapsts(), 0x100U | causes);
             }
           }
         }

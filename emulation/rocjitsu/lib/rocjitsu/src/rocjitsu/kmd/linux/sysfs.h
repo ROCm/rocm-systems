@@ -85,6 +85,7 @@ public:
     uint32_t max_engine_clk_fcompute = 2100; // MHz
 
     // Capability flags
+    bool backend_debugging = true;
     uint32_t capability = 0; // 0 = auto-compute from defaults
     uint32_t capability2 = 0;
     uint64_t debug_prop = 0;

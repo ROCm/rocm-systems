@@ -1,4 +1,5 @@
 {
+  "config_version": 1,
   "cpu_thread_budget": 3,
   "thread_allocations": [
     {

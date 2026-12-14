@@ -421,6 +421,9 @@ ncclResult_t ensureStagingBufferPool(ncclComm_t comm, uint64_t poolKey, cudaStre
                                      StagingBufferState** outState) {
   NCCL_M2N_CHECK_ARG(outState != nullptr, -1, "ensureStagingBufferPool called with null outState");
   *outState = nullptr;
+  NCCL_M2N_CHECK_ARG(activeChannels <= capacityChannels, -1,
+                     "Staging buffer pool capacity %d is smaller than active channel count %d", capacityChannels,
+                     activeChannels);
 
   StagingBufferPoolEntry* entry = findStagingPoolEntry(comm, poolKey);
   if (entry != nullptr) {

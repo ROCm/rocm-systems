@@ -4,6 +4,7 @@
 // Older FP64 native math and range-reduction table: guest controls, aliases and masks.
 #include "decode_test_util.h"
 #include "fp_reference.h"
+#include "rj_arith/rj_arith.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/execution_backend.h"
@@ -42,6 +43,26 @@ double reference(double value, int operation, bool ieee) {
     return std::numeric_limits<double>::quiet_NaN();
   }
   return operation == 0 ? 1.0 / value : operation == 1 ? 1.0 / std::sqrt(value) : std::sqrt(value);
+}
+
+// The bridge owns source selection, paired-register aliasing and conversion of MODE to ABI flags.
+// The direct native operations have separate silicon value/status vectors in the arithmetic tests.
+uint64_t gfx10_native_reference(uint64_t raw, int operation, uint32_t mode, uint64_t modifiers,
+                                uint32_t &causes) {
+  auto run = operation == 0   ? rj_arith_v_rcp_f64_w32
+             : operation == 1 ? rj_arith_v_rsq_f64_w32
+                              : rj_arith_v_sqrt_f64_w32;
+  const uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                         (uint64_t((mode >> 2) & 3) << 24) |
+                         ((mode & 0x40) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) |
+                         ((mode & 0x80) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) |
+                         ((mode & 0x100) ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF) |
+                         ((mode & 0x200) ? RJ_ARITH_FP_IEEE_MODE : 0);
+  uint32_t lo[32]{uint32_t(raw)}, hi[32]{uint32_t(raw >> 32)};
+  const uint32_t *src[] = {lo, hi};
+  uint32_t *dst[] = {lo, hi};
+  EXPECT_EQ(run(flags, 1, modifiers, dst, src, &causes), RJ_ARITH_SUCCESS);
+  return uint64_t(lo[0]) | (uint64_t(hi[0]) << 32);
 }
 
 // Check every newly routed native F64 form across CPU paths, masks, guest controls and aliases.
@@ -126,10 +147,14 @@ TEST(LegacyNativeF64, Arithmetic) {
       if (cdna && lanes == 32) {
         continue;
       }
-      {
+      for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+                             ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+        if (cdna && semantics == ArithmeticSemantics::BitExactStrictWithFpStatus) {
+          continue;
+        }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
-        config.arithmetic = {ArithmeticSemantics::Loose};
+        config.arithmetic = {semantics};
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 8;
@@ -145,8 +170,8 @@ TEST(LegacyNativeF64, Arithmetic) {
           for (const auto &sample : scenarios) {
             for (int aliasing_offset : {0, 1, 3}) {
               SCOPED_TRACE(::testing::Message()
-                           << family.arch << ':' << lanes << ':' << int(ArithmeticSemantics::Loose)
-                           << ':' << operation << ':' << sample.vop3 << ':' << sample.mode << ':'
+                           << family.arch << ':' << lanes << ':' << int(semantics) << ':'
+                           << operation << ':' << sample.vop3 << ':' << sample.mode << ':'
                            << sample.omod << ':' << aliasing_offset);
               const uint64_t exec_mask = lanes == 64 ? 0x800000038000ffffULL : 0x8000ffffULL;
               wave->set_exec(exec_mask);
@@ -179,7 +204,12 @@ TEST(LegacyNativeF64, Arithmetic) {
               std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
               ASSERT_NE(instruction, nullptr);
               ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
-              EXPECT_EQ(wave->trapsts(), 0x100U);
+              uint32_t expected_status = 0x100;
+              const bool native = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
+              const uint64_t modifiers = (sample.absolute ? RJ_ARITH_ALU_ABS_A : 0) |
+                                         (sample.negate ? RJ_ARITH_ALU_NEG_A : 0) |
+                                         (sample.clamp ? RJ_ARITH_ALU_CLAMP : 0) |
+                                         (sample.omod * RJ_ARITH_ALU_OMOD_2);
               for (int lane = 0; lane < lanes; ++lane) {
                 uint64_t expected = 0;
                 for (int word = 0; word < 2; ++word) {
@@ -187,8 +217,12 @@ TEST(LegacyNativeF64, Arithmetic) {
                   const uint32_t old = reg < 2 ? uint32_t(input[lane] >> (reg * 32)) : 0xdeadbeef;
                   expected |= uint64_t(old) << (word * 32);
                 }
-                if ((exec_mask >> lane & 1) && !sample.suppress) {
-                  uint64_t raw = sample.scalar ? 0x3ff8000000000000ULL : input[lane];
+                const bool active = (exec_mask >> lane & 1) && !sample.suppress;
+                uint64_t raw = sample.scalar ? 0x3ff8000000000000ULL : input[lane];
+                if (active && native) {
+                  expected = gfx10_native_reference(raw, operation, sample.mode, modifiers,
+                                                    expected_status);
+                } else if (active) {
                   if (sample.absolute) {
                     raw &= 0x7fffffffffffffffULL;
                   }
@@ -217,6 +251,7 @@ TEST(LegacyNativeF64, Arithmetic) {
                     (uint64_t(cu->read_vgpr(base + aliasing_offset + 1, lane)) << 32);
                 EXPECT_EQ(actual, expected) << "lane=" << lane;
               }
+              EXPECT_EQ(wave->trapsts(), expected_status);
             }
           }
         }
@@ -244,20 +279,20 @@ TEST(LegacyNativeF64, TrigPreop) {
   struct Sample {
     unsigned exponent, selector, mode, omod;
     bool clamp;
-    uint64_t output;
+    uint64_t output, rdna_output;
   };
   // Selected legacy outputs distinguish table tails and scale-before-flush from gfx11 policy.
   constexpr Sample samples[] = {
-      {1023, 0, 0, 0, false, 0x3fe45f306dc9c882ULL},
-      {1023, 0, 0, 1, false, 0x3ff45f306dc9c882ULL},
-      {1023, 0, 0x200, 1, false, 0x3fe45f306dc9c882ULL},
-      {1023, 0, 0x80, 1, false, 0x3fe45f306dc9c882ULL},
-      {1091, 19, 0, 1, false, 0x0019e839cfbc5294ULL},
-      {1091, 19, 4, 3, false, 0},
-      {1997, 4, 0, 0, false, 0x012aba10ac06608dULL},
-      {1023, 0, 0, 1, true, 0x3ff0000000000000ULL},
-      {2047, 31, 0, 0, false, 0},
-      {1091, 19, 0x200, 1, false, 0x000cf41ce7de294aULL},
+      {1023, 0, 0, 0, false, 0x3fe45f306dc9c882ULL, 0x3fe45f306dc9c882ULL},
+      {1023, 0, 0, 1, false, 0x3ff45f306dc9c882ULL, 0x3ff45f306dc9c882ULL},
+      {1023, 0, 0x200, 1, false, 0x3fe45f306dc9c882ULL, 0x3fe45f306dc9c882ULL},
+      {1023, 0, 0x80, 1, false, 0x3fe45f306dc9c882ULL, 0x3fe45f306dc9c882ULL},
+      {1091, 19, 0, 1, false, 0x0019e839cfbc5294ULL, 0x0000000000000000ULL},
+      {1091, 19, 4, 3, false, 0, 0x0000000000000000ULL},
+      {1997, 4, 0, 0, false, 0x012aba10ac06608dULL, 0x012aba10ac06608cULL},
+      {1023, 0, 0, 1, true, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL},
+      {2047, 31, 0, 0, false, 0, 0x0000000000000000ULL},
+      {1091, 19, 0x200, 1, false, 0x000cf41ce7de294aULL, 0x0000000000000000ULL},
   };
   for (const auto &family : families) {
     ScopedIsaExecutionBackend backend(family.backend);
@@ -267,10 +302,14 @@ TEST(LegacyNativeF64, TrigPreop) {
       if (cdna && lanes == 32) {
         continue;
       }
-      {
+      for (auto semantics :
+           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+        if (cdna && semantics != ArithmeticSemantics::Loose) {
+          continue;
+        }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
-        config.arithmetic = {ArithmeticSemantics::Loose};
+        config.arithmetic = {semantics};
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 8;
@@ -285,8 +324,8 @@ TEST(LegacyNativeF64, TrigPreop) {
         for (const auto &sample : samples) {
           for (int aliasing_offset : {0, 1, 2, 4}) {
             SCOPED_TRACE(::testing::Message()
-                         << family.arch << ':' << lanes << ':' << int(ArithmeticSemantics::Loose)
-                         << ':' << sample.exponent << ':' << sample.omod << ':' << aliasing_offset);
+                         << family.arch << ':' << lanes << ':' << int(semantics) << ':'
+                         << sample.exponent << ':' << sample.omod << ':' << aliasing_offset);
             const uint64_t exec_mask = lanes == 64 ? 0x8000000180000003ULL : 0x80000003ULL;
             wave->set_exec(exec_mask);
             wave->set_mode_raw(sample.mode);
@@ -316,7 +355,11 @@ TEST(LegacyNativeF64, TrigPreop) {
               const uint64_t actual =
                   uint64_t(cu->read_vgpr(base + aliasing_offset, lane)) |
                   (uint64_t(cu->read_vgpr(base + aliasing_offset + 1, lane)) << 32);
-              EXPECT_EQ(actual, (exec_mask & (1ULL << lane)) ? sample.output : before[lane])
+              EXPECT_EQ(actual, (exec_mask & (1ULL << lane))
+                                    ? (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus
+                                           ? sample.rdna_output
+                                           : sample.output)
+                                    : before[lane])
                   << "lane=" << lane;
             }
           }

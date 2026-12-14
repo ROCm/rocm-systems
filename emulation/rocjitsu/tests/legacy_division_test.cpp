@@ -3,6 +3,7 @@
 
 // Older division routing: guest rounding, conditions, exception causes and aliased half writes.
 #include "decode_test_util.h"
+#include "rj_arith/detail/rj_arith_common.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/opcodes.h"
@@ -46,7 +47,11 @@ void check_family(rocjitsu::IsaFamily arch, const IsaExecutionBackend &backend, 
     if (cdna && lanes == 32) {
       continue;
     }
-    for (auto semantics : {ArithmeticSemantics::Loose}) {
+    for (auto semantics :
+         {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+      if (cdna && semantics != ArithmeticSemantics::Loose) {
+        continue; // CDNA does not report these division causes.
+      }
       ComputeUnitCore::Config config{};
       config.arch = arch;
       config.arithmetic = {semantics};
@@ -138,7 +143,9 @@ void check_family(rocjitsu::IsaFamily arch, const IsaExecutionBackend &backend, 
                           (exec_mask & (1ULL << lane)) ? encoded(expected, wide) : before[lane]);
               }
               if (operation == 0) {
-                const uint64_t expected = (0x55 & ~exec_mask) | exec_mask;
+                // GFX10 writes the full condition mask, including zeros outside EXEC.
+                // The inherited CDNA contract merges the active condition bits.
+                const uint64_t expected = cdna ? (0x55 & ~exec_mask) | exec_mask : exec_mask;
                 const auto sb = wave->sgpr_alloc().base;
                 EXPECT_EQ(cu->read_sgpr(sb + 4), uint32_t(expected));
                 if (lanes == 64) {
@@ -146,6 +153,14 @@ void check_family(rocjitsu::IsaFamily arch, const IsaExecutionBackend &backend, 
                 }
               }
               EXPECT_EQ(wave->vcc(), operation == 1 ? 0U : 0x55U);
+              if (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus) {
+                // The FMAS midpoint is inexact under each nonempty GFX10 rounding
+                // case. FIXUP receives a zero denominator in the last active lane.
+                const uint32_t causes = operation == 1   ? RJ_ARITH_EXCEPTION_INEXACT
+                                        : operation == 2 ? RJ_ARITH_EXCEPTION_FLOAT_DIV0
+                                                         : 0;
+                EXPECT_EQ(wave->trapsts(), 0x100U | (exec_mask ? causes : 0));
+              }
             }
           }
         }
