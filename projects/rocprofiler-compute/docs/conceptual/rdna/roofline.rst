@@ -43,7 +43,7 @@ The VALU metrics work as follows:
 * One WMMA counter covers FP16, BF16, FP8, and BF8, and counts per vec32. The WMMA metric therefore assumes 16x16x16 FP16 inputs with FP32 accumulation, and is compared against the FP16 WMMA peak.
 
 GL0 bytes count 128 bytes per ``TCP_REQ`` cache-line request. This is an upper
-bound, because a request does not always use the full line, so ``AI L0`` reads
+bound, because a request does not always use the full line, so ``AI GL0`` reads
 low.
 
 Roofline performance rates

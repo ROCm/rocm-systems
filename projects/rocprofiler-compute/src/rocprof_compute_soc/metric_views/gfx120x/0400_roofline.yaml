@@ -28,7 +28,7 @@ tables:
     unit: Unit
   metrics:
   - metric: gl0.ai
-    label: AI L0
+    label: AI GL0
   - metric: lds.ai
     label: AI LDS
   - metric: gl2.memory_ai

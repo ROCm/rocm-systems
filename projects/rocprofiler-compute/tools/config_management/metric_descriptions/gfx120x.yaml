@@ -186,7 +186,7 @@ Roofline Performance Rates:
     rst: The read and write bandwidth from GL2 toward memory over the Efficiency Arbiter. Each counted request is 32 bytes. Requests served by Infinity Cache are included.
     unit: GB/s
 Roofline Plot Points:
-  AI L0:
+  AI GL0:
     plain: Floating-point operations per byte requested between the WGP and GL0.
     rst: Floating-point operations per byte requested between the WGP and GL0.
     unit: FLOPs/Byte

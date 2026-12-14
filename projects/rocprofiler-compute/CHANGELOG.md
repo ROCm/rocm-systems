@@ -40,6 +40,7 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * Some metrics have clearer names. Some metrics are replaced by similar metrics, and the sets that held them now hold the new metrics:
   * On gfx115x and gfx120x, LDS Bank Conflict Rate replaces LDS Bank Conflicts.
   * On gfx120x, VALU FLOPs and VALU FLOPs (F64) replace VALU Issue Rate and FP64 VALU Issue Rate.
+  * On gfx120x, the roofline metric AI GL0 replaces AI L0.
 
 * Analyze shows each bandwidth in the unit that fits its value, such as TB/s or MB/s. When you compare workloads with more than one `-p`, all bandwidths are in GB/s.
 
