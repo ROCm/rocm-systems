@@ -102,6 +102,22 @@ rocprofiler_add_integration_validate_test(
         "${rocprofiler-sdk_LIB_DIR}/python${Python3_VERSION_MAJOR}.${Python3_VERSION_MINOR}/site-packages"
     FIXTURES_REQUIRED rocprofv3-test-kernel-replay-data)
 
+# Print what each pass collected, from the rocpd database and the JSON file of the run
+# above, so that the test log shows the rows a user reads. The script only prints: the
+# checks are in validate.py.
+add_test(
+    NAME rocprofv3-test-kernel-replay-print-passes
+    COMMAND
+        ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/print_replay_passes.py --rocpd
+        ${CMAKE_CURRENT_BINARY_DIR}/kernel-replay/out_results.db --json
+        ${CMAKE_CURRENT_BINARY_DIR}/kernel-replay/out_results.json)
+
+set_tests_properties(
+    rocprofv3-test-kernel-replay-print-passes
+    PROPERTIES TIMEOUT 60 LABELS "integration-tests;kernel-replay" FIXTURES_REQUIRED
+               rocprofv3-test-kernel-replay-data FAIL_REGULAR_EXPRESSION
+               "${ROCPROFILER_DEFAULT_FAIL_REGEX}")
+
 # Regression test: replay must ignore ROCPROF_COUNTER_GROUPS_INTERVAL (which only paces
 # the non-replay round-robin). With it set to 2, a replay path that reused that rotation
 # would skip/duplicate groups. replay must still collect every group exactly once per
