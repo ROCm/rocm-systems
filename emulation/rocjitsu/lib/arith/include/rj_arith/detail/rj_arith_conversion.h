@@ -57,7 +57,12 @@ int rj_arith_v_pack_b32_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *excp_flag_user);
 
-// gfx942 and gfx950 share the RDNA3 packing model (empirically exact on MI300X and MI350X).
+// gfx942 and gfx950 share the RDNA3 numeric packing model and support MI300X/MI350X-calibrated
+// bit_exact_strict_with_fp_status on non-DPP calls (synthetic DPP returns UNSUPPORTED_FP_STATUS):
+// when RJ_ARITH_FP_DX10_CLAMP_OFF is set (MODE.DX10_CLAMP == 0), trapsts accumulates INVALID
+// (0x01) if either selected half is sNaN and INPUT_DENORM (0x02) if input denormals are preserved,
+// neither selected half has exponent 0x1f (NaN or +-Inf), and either selected half is subnormal;
+// when RJ_ARITH_FP_DX10_CLAMP_OFF is clear (MODE.DX10_CLAMP == 1), trapsts is left unchanged.
 int rj_arith_v_pack_b32_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
