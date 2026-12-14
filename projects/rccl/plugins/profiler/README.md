@@ -518,6 +518,12 @@ operation stops and its children have all stopped must take `nChannels` as the c
 for. Releasing earlier is a use-after-free: `stopEvent` for a collective only means it was enqueued,
 and the `ncclProfileKernelCh` events are delivered afterwards, from the profiler thread.
 
+This is a child count only for a plugin whose activation mask sets `ncclProfileKernelCh`. The field
+is filled whenever the collective or point-to-point event itself is enabled, while the channel
+events are delivered only to a plugin that asked for them, so a plugin that leaves that bit clear
+receives none and must not wait for any; waiting on the count there retains every record for the
+life of the process.
+
 Both fields are `uint8_t` in every descriptor version, while RCCL raises `MAXCHANNELS` to 256 (512
 in an `ENABLE_WARP_SPEED` build). A count that does not fit is reported as 255 and RCCL logs a
 notice once per process, visible from `NCCL_DEBUG=ATTN` upwards, so **255 means "255 or more", not
