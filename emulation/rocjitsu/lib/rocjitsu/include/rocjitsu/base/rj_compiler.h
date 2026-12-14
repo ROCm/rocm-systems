@@ -35,6 +35,16 @@
 #define RJ_NOINLINE
 #endif
 
+// Compiler hints use literal counts and never affect correctness.
+#define RJ_PRAGMA_IMPL(directive) _Pragma(#directive)
+#if defined(__clang__)
+#define RJ_UNROLL(count) RJ_PRAGMA_IMPL(unroll count)
+#elif defined(__GNUC__)
+#define RJ_UNROLL(count) RJ_PRAGMA_IMPL(GCC unroll count)
+#else
+#define RJ_UNROLL(count)
+#endif
+
 /// @brief Suppress specific compiler warnings around third-party headers.
 ///
 /// Usage:

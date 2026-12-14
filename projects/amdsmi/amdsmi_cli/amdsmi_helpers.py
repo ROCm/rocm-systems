@@ -16,6 +16,7 @@ import glob
 import errno
 import pwd
 import stat
+import warnings
 from typing import List, Optional, Set, Tuple, TYPE_CHECKING, Union
 
 from enum import Enum
@@ -40,6 +41,117 @@ DRIVER_DEVICES = {
     "bnxt_en": ("NIC", 0x14E4, (0x02,)),
 }
 HSMP_ACPI_DEVICES = Path("/sys/bus/acpi/devices")
+
+
+def gpu_board_temp_types():
+    """GPU board temperature sensors queried by get_gpu_board_temperatures().
+
+    A function rather than a module-level constant: amdsmi_interface.AmdSmiTemperatureType is
+    only guaranteed to have every GPUBOARD_* member by the time this is actually called, not
+    necessarily at module import (several tests load this file against a minimal fake
+    amdsmi_interface that does not define it, since they never touch board temps). Tests that
+    check this list against AmdSmiTemperatureType's GPUBOARD_NODE_FIRST..GPUBOARD_LAST range
+    call it directly instead of parsing source for an inline list.
+    """
+    return [
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_RETIMER_X,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_OAM_X_IBC,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_OAM_X_IBC_2,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_OAM_X_VDD18_VR,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_OAM_X_04_HBM_B_VR,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_OAM_X_04_HBM_D_VR,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_IBC_1,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_IBC_2,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_IBC_3,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_VDD_18_POL,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_VDD_18_HBM_B_POL,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_VDD_18_HBM_D_POL,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_54V_FUSE,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_PCB_TEMP_SENSOR_0,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_PCB_TEMP_SENSOR_1,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_PCB_TEMP_SENSOR_2,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_PCB_TEMP_SENSOR_3,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_PCB_TEMP_SENSOR_4,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_PCB_TEMP_SENSOR_5,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_PCB_TEMP_SENSOR_6,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_PCB_TEMP_SENSOR_7,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_PCB_TEMP_SENSOR_8,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_PCB_TEMP_SENSOR_9,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_GPU_THERMAL_SENSOR_0,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_GPU_THERMAL_SENSOR_1,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_GPU_THERMAL_SENSOR_2,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_GPU_THERMAL_SENSOR_3,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_FPGA,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_VDD0,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_VDD1,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_VDD2,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_VDD3,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_SOC_A,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_SOC_C,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_SOCIO_A,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_SOCIO_C,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDD_085_HBM,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_11_HBM_B,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_11_HBM_D,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDD_USR,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_11_E32,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_04_HBM_B,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_04_HBM_D,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_075_HBM_B,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_075_HBM_D,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_11_GTA_A,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_11_GTA_C,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDAN_075_GTA_A,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDAN_075_GTA_C,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_075_UCIE,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_065_UCIEAA,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_065_UCIEAM_A,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_065_UCIEAM_C,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDAN_075,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_X0,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_X1,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_HBM_B,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_HBM_D,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_HBM_B,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_HBM_D,
+    ]
+
+
+def base_board_temp_types():
+    """Baseboard temperature sensors queried by get_base_board_temperatures().
+
+    See gpu_board_temp_types() above for why this is a function rather than a constant.
+    """
+    return [
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_FPGA,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_FRONT,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_BACK,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_OAM7,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_IBC,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_UFPGA,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_OAM1,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_OAM_0_1_HSC,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_OAM_2_3_HSC,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_OAM_4_5_HSC,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_OAM_6_7_HSC,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_FPGA_0V72_VR,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_FPGA_3V3_VR,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_RETIMER_0_1_2_3_1V2_VR,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_RETIMER_4_5_6_7_1V2_VR,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_RETIMER_0_1_0V9_VR,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_RETIMER_4_5_0V9_VR,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_RETIMER_2_3_0V9_VR,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_RETIMER_6_7_0V9_VR,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_OAM_0_1_2_3_3V3_VR,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_OAM_4_5_6_7_3V3_VR,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_IBC_HSC,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_IBC,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_AMC_THERMAL_FPGA_DX,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_AMC_THERMAL_SENSOR_1,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_AMC_THERMAL_SENSOR_2,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_AMC_THERMAL_SENSOR_3,
+        amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_AMC_THERMAL_SENSOR_4,
+    ]
 
 
 class AMDSMIHelpers:
@@ -421,15 +533,44 @@ class AMDSMIHelpers:
         except amdsmi_exception.AmdSmiLibraryException:
             return "N/A"
 
-    def get_gpu_cuid_info(self, device_handle, include_primary=False):
+    def get_gpu_driver_info(self, device_handle) -> dict:
+        """Driver info with the full version and the driver package.
+
+        An older library or amdsmi package only has amdsmi_get_gpu_driver_info(); its module
+        version then stands in for the full version and no package is reported.
+        """
+        get_driver_info_v2 = getattr(amdsmi_interface, "amdsmi_get_gpu_driver_info_v2", None)
+        if get_driver_info_v2 is None:
+            logging.debug("The amdsmi package has no amdsmi_get_gpu_driver_info_v2()")
+        else:
+            try:
+                return get_driver_info_v2(device_handle)
+            except amdsmi_exception.AmdSmiLibraryException as error:
+                if (
+                    error.get_error_code()
+                    != amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NOT_SUPPORTED
+                ):
+                    raise
+                logging.debug("amdsmi_get_gpu_driver_info_v2() is not supported, trying v1")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            info = amdsmi_interface.amdsmi_get_gpu_driver_info(device_handle)
+        return {
+            **info,
+            "driver_kernel_version": "N/A",
+            "amdgpu_driver_version": "N/A",
+            "driver_build_version": "N/A",
+            "driver_full_version": info["driver_version"],
+            "driver_package": "N/A",
+        }
+
+    def get_gpu_cuid_info(self, device_handle):
         """CUID presentation metadata."""
         result = {
-            "derived_cuid": "N/A",
-            "primary_cuid": "N/A" if include_primary else "N/A (not requested)",
+            "cuid": "N/A",
             "component_type": "UNKNOWN",
-            "auxiliary": "unknown",
             "source": "UNKNOWN",
-            "identifier_kind": "unknown",
+            "temporary": "unknown",
             "cuid_metadata_status": "unknown",
         }
         try:
@@ -443,8 +584,8 @@ class AMDSMIHelpers:
             ):
                 result.update(
                     component_type="N/A",
-                    auxiliary="N/A",
                     source="N/A",
+                    temporary="N/A",
                     cuid_metadata_status="not_supported",
                 )
             else:
@@ -455,29 +596,25 @@ class AMDSMIHelpers:
             except (amdsmi_exception.AmdSmiLibraryException, AttributeError):
                 return result
             if cuid and cuid != "N/A":
-                result.update(derived_cuid=cuid, identifier_kind="cuid")
+                result["cuid"] = cuid
             return result
 
         cuid = info.get("derived")
         if not cuid or cuid == "N/A":
             result["cuid_metadata_status"] = "invalid_value"
             return result
-        result.update(derived_cuid=cuid, identifier_kind="cuid", cuid_metadata_status="available")
+        result.update(cuid=cuid, cuid_metadata_status="available")
         result["component_type"] = info.get("component_type", "UNKNOWN")
         source = info.get("source")
         if source in ("DRIVER", "LIBRARY", "UNKNOWN"):
             result["source"] = source
         else:
             result["cuid_metadata_status"] = "partial"
-        auxiliary = info.get("auxiliary")
-        if isinstance(auxiliary, bool):
-            result["auxiliary"] = auxiliary
+        temporary = info.get("auxiliary")
+        if isinstance(temporary, bool):
+            result["temporary"] = temporary
         else:
             result["cuid_metadata_status"] = "partial"
-        if include_primary:
-            result["primary_cuid"] = info.get("primary") or (
-                "N/A (requires root)" if os.geteuid() != 0 else "N/A"
-            )
         return result
 
     def get_gpu_choices(self):
@@ -982,6 +1119,60 @@ class AMDSMIHelpers:
         raise amdsmi_exception.AmdSmiLibraryException(
             amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NOT_FOUND
         )
+
+    # amdgpu pm_dev_attr capability bit (enum amdgpu_pm_dev_attr): this device
+    # is the baseboard/system metrics manager. Keep the bit numbering in sync
+    # with kPmDevAttrNodeManager in src/amd_smi/amd_smi.cc.
+    PM_DEV_ATTR_SYS_METRICS_MANAGER = 1 << 1
+
+    def get_pm_dev_attr(self, device_handle):
+        """Read a device's pm_dev_attr capability bitmask from sysfs.
+
+        Args:
+            device_handle: Device handle to query
+        Returns:
+            int: pm_dev_attr bitmask, or None when unavailable (older ASICs)
+        """
+        try:
+            enumeration_info = amdsmi_interface.amdsmi_get_gpu_enumeration_info(device_handle)
+            drm_card = enumeration_info.get("drm_card")
+            if not isinstance(drm_card, int):
+                return None
+            pm_dev_attr_path = f"/sys/class/drm/card{drm_card}/device/pm_dev_attr"
+            with open(pm_dev_attr_path, "r", encoding="utf-8") as attr_file:
+                return int(attr_file.read().strip(), 0)
+        except (amdsmi_exception.AmdSmiLibraryException, OSError, ValueError) as e:
+            logging.debug(f"Unable to read pm_dev_attr: {e}")
+            return None
+
+    def get_baseboard_device_handle(self):
+        """Get the device handle that owns baseboard telemetry.
+
+        Newer ASICs mark the owner via the pm_dev_attr SYS_METRICS_MANAGER bit;
+        older ASICs do not expose pm_dev_attr and fall back to the OAM ID 0 device.
+
+        Args:
+            None
+        Returns:
+            device_handle: The device handle that owns baseboard telemetry
+        Raises:
+            AmdSmiLibraryException: If the operation fails or no matching handle is found
+        """
+        saw_pm_dev_attr = False
+        for device_handle in amdsmi_interface.amdsmi_get_processor_handles():
+            pm_dev_attr = self.get_pm_dev_attr(device_handle)
+            if pm_dev_attr is None:
+                continue
+            saw_pm_dev_attr = True
+            if pm_dev_attr & self.PM_DEV_ATTR_SYS_METRICS_MANAGER:
+                return device_handle
+        if saw_pm_dev_attr:
+            # pm_dev_attr is supported but no device owns baseboard telemetry;
+            # NOT_SUPPORTED matches amdsmi_get_node_handle() for this case
+            raise amdsmi_exception.AmdSmiLibraryException(
+                amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NOT_SUPPORTED
+            )
+        return self.get_oam_0_device_handle()
 
     def run_device_subcommand(self, subcommand, args, **device_kwarg):
         """Run one device's subcommand as part of a multi-device loop.
@@ -3365,42 +3556,8 @@ class AMDSMIHelpers:
             dict: GPU board temperature data or empty dict if all values are N/A
         """
         gpu_board_temp_dict = {}
-        gpu_board_temp_types = [
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_RETIMER_X,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_OAM_X_IBC,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_OAM_X_IBC_2,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_OAM_X_VDD18_VR,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_OAM_X_04_HBM_B_VR,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_OAM_X_04_HBM_D_VR,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_VDD0,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_VDD1,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_VDD2,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_VDD3,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_SOC_A,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_SOC_C,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_SOCIO_A,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_SOCIO_C,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDD_085_HBM,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_11_HBM_B,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_11_HBM_D,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDD_USR,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_11_E32,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_04_HBM_B,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_04_HBM_D,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_075_HBM_B,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_075_HBM_D,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_11_GTA_A,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_11_GTA_C,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDAN_075_GTA_A,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDAN_075_GTA_C,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDCR_075_UCIE,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_065_UCIEAA,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_065_UCIEAM_A,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDIO_065_UCIEAM_C,
-            amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_VDDAN_075,
-        ]
 
-        for temp_type in gpu_board_temp_types:
+        for temp_type in gpu_board_temp_types():
             type_name = temp_type.name.replace("GPUBOARD_", "")
             try:
                 gpu_board_temp_holder = amdsmi_interface.amdsmi_get_temp_metric(
@@ -3435,33 +3592,17 @@ class AMDSMIHelpers:
             dict: Base board temperature data or empty dict if all values are N/A
         """
         base_board_temp_dict = {}
-        base_board_temp_types = [
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_FPGA,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_FRONT,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_BACK,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_OAM7,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_IBC,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_UFPGA,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_OAM1,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_OAM_0_1_HSC,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_OAM_2_3_HSC,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_OAM_4_5_HSC,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_OAM_6_7_HSC,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_FPGA_0V72_VR,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_UBB_FPGA_3V3_VR,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_RETIMER_0_1_2_3_1V2_VR,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_RETIMER_4_5_6_7_1V2_VR,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_RETIMER_0_1_0V9_VR,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_RETIMER_4_5_0V9_VR,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_RETIMER_2_3_0V9_VR,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_RETIMER_6_7_0V9_VR,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_OAM_0_1_2_3_3V3_VR,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_OAM_4_5_6_7_3V3_VR,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_IBC_HSC,
-            amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_IBC,
-        ]
 
-        for temp_type in base_board_temp_types:
+        # Newer ASICs mark the baseboard telemetry owner via pm_dev_attr; skip
+        # devices that don't own it. Older ASICs (no pm_dev_attr) probe as before.
+        pm_dev_attr = self.get_pm_dev_attr(device_handle)
+        if pm_dev_attr is not None and not pm_dev_attr & self.PM_DEV_ATTR_SYS_METRICS_MANAGER:
+            return {
+                temp_type.name.replace("BASEBOARD_", ""): "N/A"
+                for temp_type in base_board_temp_types()
+            }
+
+        for temp_type in base_board_temp_types():
             type_name = temp_type.name.replace("BASEBOARD_", "")
             try:
                 base_board_temp_holder = amdsmi_interface.amdsmi_get_temp_metric(

@@ -15,8 +15,11 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
+#include <format>
 #include <hip/hip_runtime_api.h>
 #include <iostream>
 #include <mutex>
@@ -274,20 +277,8 @@ thread_function(int id)
                     //       on the data
                 } break;
 
-                // Case 10: Get a random stream
+                // Case 10: Get a file and a buffer
                 case 10: {
-                    if (hip_streams.empty()) {
-                        break;
-                    }
-                    uniform_int_distribution<size_t> vec_dist{0, hip_streams.size() - 1};
-                    size_t                           idx = vec_dist(gen);
-
-                    auto stream = ds->getStream(hip_streams[idx]);
-
-                } break;
-
-                // Case 11: Get a file and a buffer
-                case 11: {
                     if (buffers.size() == 0 || files.size() == 0) {
                         break;
                     }
@@ -308,9 +299,9 @@ thread_function(int id)
                     //       on the data
                 } break;
 
-                // Case 12: Get a file, buffer, and a stream
+                // Case 11: Get a file, buffer, and a stream
                 //
-                case 12: {
+                case 11: {
                     if (buffers.empty() || files.empty() || hip_streams.empty()) {
                         break;
                     }
@@ -330,6 +321,34 @@ thread_function(int id)
                     auto hip_stream = hip_streams[idx];
 
                     auto [file, buffer, stream] = ds->getFileBufferAndStream(fh, buf, hip_stream);
+                } break;
+
+                // Case 12: Get a file, a buffer, and a new unregistered stream, which hipFile builds a
+                //          transient stream for instead of registering.
+                case 12: {
+                    if (buffers.empty() || files.empty()) {
+                        break;
+                    }
+
+                    hipStream_t hip_stream;
+                    hipError_t  err = hipStreamCreateWithFlags(&hip_stream, hipStreamNonBlocking);
+                    if (err != hipSuccess) {
+                        fail("hipStreamCreateWithFlags() failed!");
+                    }
+
+                    uniform_int_distribution<size_t> file_dist{0, files.size() - 1};
+                    auto                             fh = files[file_dist(gen)].second;
+
+                    uniform_int_distribution<size_t> buf_dist{0, buffers.size() - 1};
+                    auto                             buf = buffers[buf_dist(gen)];
+
+                    (void)ds->getFileBufferAndStream(fh, buf, hip_stream);
+
+                    // The stream isn't registered, so it isn't tracked for deregistration; destroy it here.
+                    err = hipStreamDestroy(hip_stream);
+                    if (err != hipSuccess) {
+                        fail("hipStreamDestroy() failed!");
+                    }
                 } break;
 
                 default:
@@ -367,17 +386,15 @@ thread_function(int id)
 
     {
         lock_guard<mutex> guard{io_mutex};
-        cout << "Thread " << id << ": DONE (final sizes: ";
-        cout << to_string(n_files) << " files, ";
-        cout << to_string(n_buffers) << " buffers, ";
-        cout << to_string(n_hip_streams) << " hip streams";
-        cout << ")" << endl;
+        cout << format("Thread {}: DONE (final sizes: {} files, {} buffers, {} hip streams)", id, n_files,
+                       n_buffers, n_hip_streams)
+             << endl;
     }
 }
 
 int
 main()
-{
+try {
     // Security analyzers will be sad if you don't set umask 0077
     // before creating temporary files
     //
@@ -389,7 +406,7 @@ main()
 
     struct rlimit nofile;
     if (-1 == getrlimit(RLIMIT_NOFILE, &nofile)) {
-        cerr << "getrlimit() failed! " << strerror(errno) << endl;
+        cerr << format("getrlimit() failed! {}", strerror(errno)) << endl;
         return EXIT_FAILURE;
     }
 
@@ -415,7 +432,7 @@ main()
         threads[i] = thread{thread_function, i};
     }
 
-    sleep(RUNTIME_S);
+    this_thread::sleep_for(chrono::seconds{RUNTIME_S});
     run_flag = false;
 
     for (size_t i{0}; i < N_THREADS; i++) {
@@ -424,4 +441,8 @@ main()
 
     cout << "DONE!" << endl;
     return 0;
+}
+catch (const exception &e) {
+    cerr << e.what() << '\n';
+    return EXIT_FAILURE;
 }

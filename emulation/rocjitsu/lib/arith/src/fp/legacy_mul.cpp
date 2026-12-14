@@ -6,11 +6,13 @@
 
 #include "fp/legacy_mul.h"
 #include "common/alu.h"
+#include "common/sdwa_dispatch.h"
 #include "common/validation.h"
 #include "fp/fma_scalar.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include "rj_cpu/rj_cpu.h"
 #include <stdint.h>
 
 // Preserve legacy zero-product priority, quieting and post-round output flushing.
@@ -38,12 +40,19 @@ uint32_t rocjitsu::arith::legacy_mul_value(uint64_t flags, uint32_t mode, uint32
 }
 
 namespace {
-
 // Validate one wave block before access, then execute the inherited arithmetic.
 template <bool Older>
 int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
         const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+  if constexpr (Older) {
+    if (mode & RJ_ARITH_ALU_SDWA) {
+      mode = rocjitsu::arith::rdna3_output_modifiers(flags, mode);
+      return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F32Mode>(
+          flags, exec_mask, mode, d,
+          [&](uint64_t core_mode) { return run<Older>(flags, exec_mask, core_mode, d, a, b); });
+    }
+  }
+
   const uint32_t known = RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_NEG_A |
                          RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP;
   if (int error = rocjitsu::arith::validate(flags, uint32_t(mode) & ~known,
@@ -51,7 +60,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
                                                 (Older ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0))) {
     return error;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) > RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) > RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if (mode >> 32) {
@@ -67,13 +76,13 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
     return RJ_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::legacy_mul_x86_64_v4(flags, exec_mask, uint32_t(mode), d[0], a[0], b[0]);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::legacy_mul_x86_64_v3(flags, exec_mask, uint32_t(mode), d[0], a[0], b[0]);
     return RJ_ARITH_SUCCESS;
   }
@@ -113,20 +122,61 @@ int wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d
   return RJ_ARITH_SUCCESS;
 }
 
+template <typename Mask, typename Entry>
+int run_gfx950(Entry entry, uint64_t flags, Mask exec_mask, uint64_t instruction_flags,
+               uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
+               uint32_t *trapsts) {
+  const bool requested_mode2 =
+      (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+
+  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+    return error;
+  }
+  const uint64_t check_flags =
+      (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+  if (int error = entry(check_flags, 0, instruction_flags, nullptr, nullptr, nullptr, nullptr)) {
+    return error;
+  }
+  if (rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  }
+  if (requested_mode2 && (instruction_flags >> 32)) {
+    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  }
+  return entry(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+}
 } // namespace
 
-// Multiply selected lanes with inherited gfx942/gfx950 policy; FP status remains unchanged.
+// Multiply selected lanes with inherited gfx942 policy; FP status remains unchanged.
 int rj_arith_v_mul_legacy_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
   return run<true>(flags, exec_mask, instruction_flags, d, a, b);
 }
 
-// Multiply selected lanes with inherited gfx942/gfx950 policy; FP status remains unchanged.
+// Multiply selected lanes with inherited gfx942 policy; FP status remains unchanged.
 int rj_arith_v_mul_legacy_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
   return wave64<true>(flags, exec_mask, instruction_flags, d, a, b);
+}
+
+// Multiply selected lanes with calibrated gfx950 DX9-zero rules; DPP and status remain unqualified.
+int rj_arith_v_mul_legacy_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         uint32_t *trapsts) {
+  return run_gfx950(rj_arith_v_mul_dx9_zero_f32_w32, flags, exec_mask, instruction_flags, d, a, b,
+                    trapsts);
+}
+
+// Multiply selected lanes with calibrated gfx950 DX9-zero rules; DPP and status remain unqualified.
+int rj_arith_v_mul_legacy_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         uint32_t *trapsts) {
+  return run_gfx950(rj_arith_v_mul_dx9_zero_f32_w64, flags, exec_mask, instruction_flags, d, a, b,
+                    trapsts);
 }
 
 // Multiply selected lanes with inherited gfx1250 policy; FP status remains unchanged.

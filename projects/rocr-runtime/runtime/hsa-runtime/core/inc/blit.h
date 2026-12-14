@@ -117,6 +117,9 @@ class Blit {
   /// must be exact.
   virtual uint64_t PendingBytes() = 0;
 
+  /// @brief True when no submitted command is outstanding, including zero-byte waits.
+  virtual bool Idle() { return PendingBytes() == 0; }
+
   virtual void GangLeader(bool gang_leader) = 0;
   virtual bool GangLeader() const { return false; };
 };

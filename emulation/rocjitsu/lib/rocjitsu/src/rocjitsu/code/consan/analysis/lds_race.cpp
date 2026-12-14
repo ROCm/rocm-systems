@@ -3,6 +3,8 @@
 
 #include "rocjitsu/code/consan/analysis/lds_race.h"
 #include "rocjitsu/code/consan/encoding.h"
+#include "rocjitsu/code/consan/target.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/shared/isa_properties.h"
 
 #include <algorithm>
 #include <array>
@@ -24,22 +26,30 @@ void issue(LdsRaceExecutionResult &result, uint32_t wave, uint32_t site, const c
            uint32_t workgroup = UINT32_MAX, bool integrity = true) {
   result.coverage_complete = false;
   result.ordering_uncertain = true;
-  if (integrity)
+  if (integrity) {
     ++result.integrity_events;
-  if (result.issues.size() < kMaxIntegrityIssueExamples)
+  }
+  if (result.issues.size() < kMaxIntegrityIssueExamples) {
     result.issues.push_back({wave, site, reason, workgroup});
+  }
 }
 
 struct Observation {
   LdsRaceParticipant participant;
   bool phase_valid = true;
-  uint32_t lanes() const { return std::popcount(participant.mask); }
+  bool uniform_store = false;
+  uint32_t lanes() const {
+    return is_tensor_transfer(participant.origin) ? 1 : std::popcount(participant.mask);
+  }
 };
 
 struct SiteGroup {
   std::vector<Observation> records;
   uint32_t sequence = 0;
+  uint64_t occupied_slots = 0;
   uint64_t mask = 0;
+  std::optional<uint64_t> transpose_exec;
+  std::optional<uint64_t> selected_requests;
   std::set<uint32_t> offsets;
   bool ambiguous = false;
 };
@@ -68,9 +78,55 @@ struct WaveEvidence {
   uint32_t final_phase = 0;
 };
 
+// Each retained group holds one pre-guest base shared by the lanes in its mask.
+void expand_dual_group(const SiteGroup &group, const SiteFacts &site, bool coalesce,
+                       CellSelection cells, uint32_t extent, uint32_t examples,
+                       LdsRaceExecutionResult &result, std::vector<Observation> &observations) {
+  const size_t first = observations.size();
+  const LdsRangeRecipe &recipe = site.lds_ranges;
+  const unsigned count = coalesce && recipe.offset0 == recipe.offset1 ? 1 : 2;
+  for (const Observation &raw : group.records) {
+    const LdsRaceParticipant &base = raw.participant;
+    bool out_of_bounds = false;
+    for (unsigned ordinal = 0; ordinal < count; ++ordinal) {
+      const uint64_t start = uint64_t{base.offset} + recipe.byte_offset(ordinal, site.width);
+      if (!cells.selects(start))
+        continue;
+      if (start > extent || site.width > extent - start) {
+        out_of_bounds = true;
+        continue;
+      }
+      Observation access = raw;
+      access.participant.offset = static_cast<uint32_t>(start);
+      access.participant.range_id = ordinal;
+      // Two different address groups in this occurrence can write the same
+      // bytes through different ordinals. Their validated lane masks are disjoint.
+      if (site.access == AccessKind::Write) {
+        for (const Observation &other : std::span(observations).subspan(first)) {
+          if (other.participant.offset != start || other.participant.mask == base.mask)
+            continue;
+          const uint64_t pairs = uint64_t{other.lanes()} * raw.lanes();
+          ++result.collision_groups;
+          result.collision_lane_pairs += pairs;
+          if (result.collision_examples.size() < examples)
+            result.collision_examples.push_back({LdsRaceFindingKind::InstructionCollision,
+                                                 other.participant, access.participant, pairs});
+        }
+      }
+      observations.push_back(access);
+    }
+    if (out_of_bounds) {
+      ++result.rejected_records;
+      issue(result, base.wave, base.site, "invalid_or_out_of_bounds_effective_range",
+            base.workgroup);
+    }
+  }
+}
+
 void read_wave(const Manifest &facts, const CapturedExecution &execution,
-               const LaunchLayout &layout, uint32_t row_index, LdsRaceExecutionResult &result,
-               std::vector<Observation> &observations, std::vector<WaveEvidence> &completions) {
+               const LaunchLayout &layout, uint32_t row_index, uint32_t examples,
+               LdsRaceExecutionResult &result, std::vector<Observation> &observations,
+               std::vector<WaveEvidence> &completions) {
   const uint32_t wave = row_index % layout.waves_per_workgroup;
   const uint32_t workgroup = row_index / layout.waves_per_workgroup;
   const std::span<const uint8_t> row =
@@ -84,13 +140,19 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
   const uint32_t status = *wire::read_u32(row, wire::kRowStatus);
   const uint32_t loss = *wire::read_u32(row, wire::kRowLoss);
   const uint32_t final = *wire::read_u32(row, wire::kRowFinalSequence);
+  const uint32_t tensor_status = *wire::read_u32(row, wire::kRowTensorStatus);
+  const bool tensor_entry = std::ranges::any_of(
+      facts.sites, [](const SiteFacts &site) { return is_tensor_transfer(site.origin); });
+  const uint32_t reserved = wire::kRowReservedBegin + (tensor_entry ? 4 : 0);
   constexpr uint32_t kCompletedRowStatus = wire::kRowEntered | wire::kRowExited;
   if (wire::read_u64(row, wire::kRowSerial) != execution.serial ||
       wire::read_u32(row, wire::kRowEntry) != facts.entry.id ||
       wire::read_u32(row, wire::kRowWave) != wave ||
       wire::read_u32(row, wire::kRowWorkgroupX) != workgroup ||
       (status != kCompletedRowStatus && status != (kCompletedRowStatus | wire::kRowExhausted)) ||
-      !all_zero(row.subspan(wire::kRowReservedBegin, kRowHeaderBytes - wire::kRowReservedBegin)) ||
+      (tensor_status &
+       ~(wire::kTensorSampled | wire::kTensorUnsupportedLayout | wire::kTensorOutOfBounds)) ||
+      !all_zero(row.subspan(reserved, kRowHeaderBytes - reserved)) ||
       (!repeated && (final > facts.sites.size() || loss > final || address_loss || exhausted)) ||
       exhausted > 1 || address_loss > loss ||
       (((status & wire::kRowExhausted) != 0) != (loss > 0 || sync_loss > 0 || exhausted > 0))) {
@@ -98,6 +160,22 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
     return;
   }
   const uint32_t final_phase = *wire::read_u32(row, wire::kRowFinalPhase);
+  if (!facts.workgroup_selection.selects(execution.serial, workgroup)) {
+    // Entry and exit still publish actual wave identities. No access or
+    // completion may advance counters or occupy a slot in this workgroup.
+    if (tensor_status || loss || final || final_phase || sync_loss || address_loss || exhausted ||
+        !all_zero(row.subspan(kRowHeaderBytes)))
+      issue(result, wave, UINT32_MAX, "unexpected_unselected_workgroup_evidence", workgroup);
+    return;
+  }
+  if (tensor_status & wire::kTensorSampled) {
+    result.tensor_element_sampling = true;
+    result.coverage_complete = false;
+  }
+  if (tensor_status & wire::kTensorUnsupportedLayout)
+    issue(result, wave, UINT32_MAX, "tensor_unsupported_descriptor_layout", workgroup, false);
+  if (tensor_status & wire::kTensorOutOfBounds)
+    issue(result, wave, UINT32_MAX, "tensor_lds_extent_out_of_bounds", workgroup, false);
   WaveEvidence &evidence = completions[row_index];
   evidence.final_phase = final_phase;
   // Without counter exhaustion a loop must finish a whole barrier cycle and
@@ -112,17 +190,21 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
   result.address_group_exhaustion += repeated ? address_loss : loss;
   result.dropped_representatives += repeated ? loss - address_loss : 0;
   result.counter_exhausted_waves += exhausted;
-  if (!valid_final || !valid_loss)
+  if (!valid_final || !valid_loss) {
     issue(result, wave, UINT32_MAX, "invalid_final_barrier_phase_or_loss", workgroup);
-  if (sync_loss)
+  }
+  if (sync_loss) {
     issue(result, wave, UINT32_MAX, "synchronization_journal_exhausted", workgroup, false);
-  if (exhausted)
+  }
+  if (exhausted) {
     issue(result, wave, UINT32_MAX, "counter_exhausted", workgroup, false);
+  }
   if (!facts.barriers.empty()) {
     uint32_t previous_sequence = 0;
     for (uint32_t slot = 0; slot < kSyncCapacity; ++slot) {
-      const std::span<const uint8_t> record =
-          row.subspan(sync_offset(facts.sites.size()) + slot * kSyncRecordBytes, kSyncRecordBytes);
+      const std::span<const uint8_t> record = row.subspan(
+          sync_offset(facts.sites.size(), facts.address_groups_per_site) + slot * kSyncRecordBytes,
+          kSyncRecordBytes);
       if (slot >= (repeated ? final_phase : facts.barriers.size())) {
         if (!all_zero(record)) {
           evidence.journal_complete = false;
@@ -152,13 +234,29 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
     }
   }
   result.lost_occurrences += loss;
-  if (loss != 0)
+  if (loss != 0) {
     issue(result, wave, UINT32_MAX, "range_reservation_exhausted", workgroup, false);
+  }
   using Operation = std::pair<uint32_t, uint32_t>;
   std::map<Operation, SiteGroup> groups;
+  std::set<uint32_t> sites_with_unattributed_records;
+  const uint32_t lanes =
+      std::min(facts.wave_size, execution.dimensions.workgroup[0] - wave * facts.wave_size);
+  const uint64_t active_mask = lanes == 64 ? UINT64_MAX : (uint64_t{1} << lanes) - 1;
+  // Transpose records identify physical LDS request lanes, including those
+  // beyond the logical workitems in a short CDNA5 wave.
+  const uint64_t physical_mask = facts.wave_size == 64 ? UINT64_MAX : UINT32_MAX;
   for (const SiteFacts &site : facts.sites) {
+    const bool transpose = is_transpose(site.lds_ranges.shape);
+    const bool tensor = is_tensor_transfer(site.origin);
+    const uint64_t request_mask = transpose || tensor ? physical_mask : active_mask;
+    const bool sampled_transpose = transpose && facts.cell_selection != CellSelection{};
+    const uint32_t reserved_begin = sampled_transpose ? wire::kRecordSelectedRequestMask + 8
+                                    : transpose       ? wire::kRecordAnchorExec + 8
+                                                      : wire::kRecordReservedBegin;
     bool vacant = false;
-    for (uint32_t address_group = 0; address_group < kAddressGroupsPerSite; ++address_group) {
+    for (uint32_t address_group = 0; address_group < facts.address_groups_per_site;
+         ++address_group) {
       const std::span<const uint8_t> record =
           row.subspan(kRowHeaderBytes + (site.first_slot + address_group) * kAccessRecordBytes,
                       kAccessRecordBytes);
@@ -171,43 +269,88 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
       const uint32_t offset = *wire::read_u32(record, wire::kRecordLdsOffset);
       const uint32_t width = *wire::read_u32(record, wire::kRecordWidth);
       const uint64_t mask = *wire::read_u64(record, wire::kRecordGuestMask);
-      const uint32_t lanes =
-          std::min(facts.wave_size, execution.dimensions.workgroup[0] - wave * facts.wave_size);
-      const uint64_t active_mask = lanes == 64 ? UINT64_MAX : (uint64_t{1} << lanes) - 1;
       const uint32_t flags = *wire::read_u32(record, wire::kRecordFlags);
-      if (commit != wire::kAccessCommitted ||
-          wire::read_u32(record, wire::kRecordAnalysis) != uint32_t(site.analysis) ||
-          wire::read_u32(record, wire::kRecordKind) != uint32_t(site.record) ||
-          wire::read_u32(record, wire::kRecordSite) != site.id ||
-          wire::read_u32(record, wire::kRecordRange) != site.range_id || sequence == 0 ||
-          sequence > final || width != site.width || mask == 0 || (mask & ~active_mask) != 0 ||
-          !all_zero(record.subspan(wire::kRecordReservedBegin))) {
+      const bool identified =
+          commit == wire::kAccessCommitted &&
+          wire::read_u32(record, wire::kRecordAnalysis) == uint32_t(site.analysis) &&
+          wire::read_u32(record, wire::kRecordKind) == uint32_t(site.record) &&
+          wire::read_u32(record, wire::kRecordSite) == site.id &&
+          wire::read_u32(record, wire::kRecordRange) == 0 && sequence != 0 && sequence <= final;
+      // A damaged occupied slot still precludes proving a single group. In a
+      // loop only a committed identity can assign the damage to one occurrence.
+      SiteGroup &group = groups[{site.id, repeated ? sequence : 0}];
+      group.occupied_slots |= uint64_t{1} << address_group;
+      if (repeated && !identified)
+        sites_with_unattributed_records.insert(site.id);
+      const bool valid_width = tensor ? (tensor_status & wire::kTensorSampled) &&
+                                            (width == 1 || width == 2 || width == 4 || width == 8)
+                                      : width == site.width;
+      if (!identified || !valid_width || mask == 0 || (mask & ~request_mask) != 0 ||
+          !all_zero(record.subspan(reserved_begin))) {
         ++result.rejected_records;
         issue(result, wave, site.id, "invalid_record_commit_identity_mask_or_sequence", workgroup);
         continue;
       }
-      if (flags != wire::kExactGuestMask || offset > execution.group_bytes ||
+      const uint32_t mask_kind = tensor      ? wire::kTensorSampleMask
+                                 : transpose ? wire::kExactTransposeRequestMask
+                                             : wire::kExactGuestMask;
+      if (flags != mask_kind || offset > execution.group_bytes ||
           width > execution.group_bytes - offset) {
         ++result.rejected_records;
         issue(result, wave, site.id, "invalid_or_out_of_bounds_effective_range", workgroup);
         continue;
       }
-      if ((offset % width) != 0) {
+      const uint64_t base = offset;
+      if (!facts.cell_selection.selects(base + site.lds_ranges.byte_offset(0, width)) &&
+          !facts.cell_selection.selects(base + site.lds_ranges.byte_offset(1, width))) {
+        ++result.rejected_records;
+        issue(result, wave, site.id, "record_for_unselected_cell", workgroup);
+        continue;
+      }
+      if (transpose) {
+        const uint64_t anchor_exec = *wire::read_u64(record, wire::kRecordAnchorExec);
+        if (group.transpose_exec && *group.transpose_exec != anchor_exec)
+          group.ambiguous = true;
+        group.transpose_exec = anchor_exec;
+        const uint64_t requests = sampled_transpose
+                                      ? *wire::read_u64(record, wire::kRecordSelectedRequestMask)
+                                      : physical_mask;
+        if ((requests & ~physical_mask) || (mask & ~requests) ||
+            (group.selected_requests && *group.selected_requests != requests)) {
+          group.ambiguous = true;
+        }
+        group.selected_requests = requests;
+        if (facts.wave_size == 64 && anchor_exec != physical_mask) {
+          ++result.rejected_records;
+          issue(result, wave, site.id, "partial_exec_lds_transpose", workgroup);
+          continue;
+        }
+        if (anchor_exec & ~physical_mask) {
+          ++result.rejected_records;
+          issue(result, wave, site.id, "invalid_transpose_anchor_exec", workgroup);
+          continue;
+        }
+      }
+      // The qualified three-dword profile conservatively requires 16-byte alignment.
+      // Without the launch alignment mode we can only trust mode-independent addresses.
+      const uint32_t alignment = width == 12 ? 16 : width;
+      if (!tensor && (offset % alignment) != 0) {
         ++result.rejected_records;
         issue(result, wave, site.id, "unaligned_lds_alignment_mode_unavailable", workgroup);
         continue;
       }
-      if (vacant && !repeated)
+      if (vacant && !repeated) {
         issue(result, wave, site.id, "record_after_vacant_reservation", workgroup);
-      SiteGroup &group = groups[{site.id, repeated ? sequence : 0}];
-      if (repeated && (std::countr_zero(mask) % kAddressGroupsPerSite) != address_group) {
+      }
+      if (repeated && (std::countr_zero(mask) % facts.address_groups_per_site) != address_group) {
         ++result.rejected_records;
         issue(result, wave, site.id, "invalid_first_publisher_lane_bank", workgroup);
         continue;
       }
       if ((group.sequence != 0 && group.sequence != sequence) || (group.mask & mask) != 0 ||
-          !group.offsets.insert(offset).second)
+          !group.offsets.insert(offset).second) {
         group.ambiguous = true;
+      }
       group.sequence = sequence;
       group.mask |= mask;
       const uint32_t phase = *wire::read_u32(record, wire::kRecordPhase);
@@ -232,31 +375,36 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
       const bool phase_consistent =
           phase <= final_phase && (static_phase_valid || (saturated_phase && exhausted));
       const bool phase_valid = phase_consistent && !saturated_phase;
-      if (!phase_consistent)
+      if (!phase_consistent) {
         issue(result, wave, site.id, "access_phase_contradicts_qualified_program", workgroup);
-      group.records.push_back({{wave, site.id, sequence, mask, offset, width, site.original_offset,
-                                site.access, phase, workgroup},
-                               phase_valid});
+      }
+      group.records.push_back(
+          {{wave, site.id, sequence, mask, offset, width, site.original_offset, site.access, phase,
+            workgroup, 0, group.transpose_exec, site.origin, site.assumption},
+           phase_valid});
     }
   }
   std::map<uint32_t, std::vector<Operation>> occurrences;
   for (const auto &[site, group] : groups) {
-    if (!group.records.empty())
+    if (!group.records.empty()) {
       occurrences[group.sequence].push_back(site);
+    }
   }
   for (const auto &[sequence, sites] : occurrences) {
     (void)sequence;
     if (sites.size() > 1) {
-      for (const Operation &site : sites)
+      for (const Operation &site : sites) {
         groups[site].ambiguous = true;
+      }
     }
   }
   // Acyclic profiles retain increasing original instruction order. Repeated
   // operations are instead grouped by (site, dynamic sequence).
   std::map<Operation, SiteGroup>::iterator previous = groups.end();
   for (std::map<Operation, SiteGroup>::iterator it = groups.begin(); it != groups.end(); ++it) {
-    if (it->second.records.empty())
+    if (it->second.records.empty()) {
       continue;
+    }
     if (!repeated && previous != groups.end() && previous->second.sequence >= it->second.sequence) {
       previous->second.ambiguous = true;
       it->second.ambiguous = true;
@@ -267,16 +415,45 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
   // Every wholly unrepresented instruction needs a loss event, but a partially
   // retained instruction can also lose a group: final=1, retained=1, loss=1.
   // Thus missing occurrences are bounded by loss, not necessarily equal to it.
-  if (occurrences.size() > final || final - occurrences.size() > (repeated ? loss : 0))
+  if (occurrences.size() > final || final - occurrences.size() > (repeated ? loss : 0)) {
     issue(result, wave, UINT32_MAX, "missing_observed_occurrence", workgroup);
+  }
   for (const auto &[site, group] : groups) {
-    if (group.ambiguous || std::ranges::any_of(group.records, [&](const Observation &record) {
-          return record.participant.phase != group.records.front().participant.phase;
-        })) {
+    if (!group.records.empty() && group.selected_requests &&
+        group.mask != *group.selected_requests &&
+        (loss == 0 || (!repeated && group.records.size() < facts.address_groups_per_site))) {
+      result.rejected_records += group.records.size();
+      issue(result, wave, site.first, "incomplete_transpose_request_mask", workgroup);
+    } else if (group.ambiguous ||
+               std::ranges::any_of(group.records, [&](const Observation &record) {
+                 return record.participant.phase != group.records.front().participant.phase ||
+                        record.participant.width != group.records.front().participant.width;
+               })) {
       result.rejected_records += group.records.size();
       issue(result, wave, site.first, "ambiguous_instruction_group_ownership", workgroup);
-    } else
+    } else if (is_dual(facts.sites[site.first].lds_ranges.shape)) {
+      const bool coalesce =
+          isa_properties(target_profile(facts.target)->arch).coincident_ds_ignores_data1;
+      expand_dual_group(group, facts.sites[site.first], coalesce, facts.cell_selection,
+                        execution.group_bytes, examples, result, observations);
+    } else {
+      if (facts.sites[site.first].uniform_store_proof == UniformStoreProof::BlockLocalBroadcast &&
+          !group.records.empty()) {
+        // Acyclic probes allocate sequential slots starting at zero. A loop
+        // occurrence can instead occupy any one lane-selected bank.
+        const bool one_slot =
+            repeated ? std::has_single_bit(group.occupied_slots) : group.occupied_slots == 1;
+        if (one_slot && !sites_with_unattributed_records.contains(site.first)) {
+          observations.push_back(group.records.front());
+          observations.back().uniform_store = true;
+          continue;
+        }
+        if (group.records.size() > 1)
+          issue(result, wave, site.first, "observed_addresses_contradict_uniform_store_proof",
+                workgroup);
+      }
       observations.insert(observations.end(), group.records.begin(), group.records.end());
+    }
   }
   // Validate every retained endpoint, including disjoint and Read/Read accesses.
   // A boundary contradiction is an integrity issue even without a candidate pair.
@@ -301,15 +478,15 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
       }
     }
   }
-  if (!facts.barriers.empty() && evidence.journal_complete && consistent)
+  if (!facts.barriers.empty() && evidence.journal_complete && consistent) {
     ++result.completed_barrier_waves;
+  }
 }
 
 struct Bucket {
-  // Reads and writes remain separate so counts and example generation never
-  // enumerate the potentially quadratic Read/Read non-candidates.
+  // Separate by role to skip whole groups of Read/Read and Atomic/Atomic pairs.
   struct Wave {
-    std::vector<const Observation *> reads, writes;
+    std::vector<const Observation *> reads, writes, atomics;
   };
   std::map<uint32_t, Wave> waves;
 };
@@ -340,8 +517,9 @@ Position position(const Observation &observation, ScopeKind scope,
                   std::span<const WaveEvidence> evidence, uint32_t complete_witnesses,
                   bool complete_exit) {
   Position result;
-  if (!observation.phase_valid)
+  if (!observation.phase_valid) {
     return result;
+  }
   // Qualification rules out synchronization throughout this scope. Once the
   // endpoint is valid, no other wave's exit or journal is needed to prove that
   // it is unordered with another valid endpoint in the same workgroup.
@@ -351,8 +529,9 @@ Position position(const Observation &observation, ScopeKind scope,
   }
   const LdsRaceParticipant &access = observation.participant;
   for (uint32_t slot = 0; slot < kSyncCapacity; ++slot) {
-    if ((complete_witnesses & (1u << slot)) == 0)
+    if ((complete_witnesses & (1u << slot)) == 0) {
       continue;
+    }
     const Completion &completion = *evidence[access.wave].journal[slot];
     // read_wave already validated this endpoint against every retained boundary.
     const bool before = access.phase < completion.phase;
@@ -374,8 +553,9 @@ Position position(const Observation &observation, ScopeKind scope,
   // Only closed intervals need distinct phase keys. Truncated observations can
   // have arbitrarily many phases; splitting their identical proof states would
   // turn aggregate counting back into quadratic candidate enumeration.
-  if (result.interval_complete)
+  if (result.interval_complete) {
     result.phase = access.phase;
+  }
   return result;
 }
 
@@ -384,8 +564,9 @@ LdsRaceOrdering ordering(const Position &first, const Position &second) {
   // A shared bit proves first -> barrier -> second; the other intersection
   // proves the reverse. With B0 in bit 0, first.before=0b1 and second.after=0b1
   // intersect at B0, establishing an ordering even if unrelated evidence is lost.
-  if ((first.before & second.after) || (second.before & first.after))
+  if ((first.before & second.after) || (second.before & first.after)) {
     return LdsRaceOrdering::Ordered;
+  }
   // With B0 as the only witness, two accesses before it both have before=0b1,
   // after=0b0, so neither intersection orders them. Unordered requires both
   // endpoints in the same closed interval (same phase); missing or contradictory
@@ -396,10 +577,12 @@ LdsRaceOrdering ordering(const Position &first, const Position &second) {
 }
 
 std::vector<LdsRaceFinding> &examples_for(LdsRaceExecutionResult &result, LdsRaceOrdering order) {
-  if (order == LdsRaceOrdering::Ordered)
+  if (order == LdsRaceOrdering::Ordered) {
     return result.ordered_examples;
-  if (order == LdsRaceOrdering::Unresolved)
+  }
+  if (order == LdsRaceOrdering::Unresolved) {
     return result.unresolved_examples;
+  }
   return result.cross_wave_examples;
 }
 
@@ -407,8 +590,9 @@ void compare(const std::vector<const Observation *> &first,
              const std::vector<const Observation *> &second, uint32_t examples, ScopeKind scope,
              std::span<const WaveEvidence> evidence, uint32_t complete_witnesses,
              bool complete_exit, LdsRaceExecutionResult &result) {
-  if (first.empty() || second.empty())
+  if (first.empty() || second.empty()) {
     return;
+  }
   // The caller has selected conflicting ranges and distinct waves. Equal
   // Positions then have identical ordering against another group, so products
   // of group sizes and lane totals count pairs exactly (e.g. 3 * 2 = 6 pairs).
@@ -431,7 +615,7 @@ void compare(const std::vector<const Observation *> &first,
     group.lanes += second[index]->lanes();
     group.indices.push_back(index);
   }
-  for (const auto &[left, left_group] : first_groups)
+  for (const auto &[left, left_group] : first_groups) {
     for (const auto &[right, right_group] : second_groups) {
       const uint64_t pairs = left_group.count * right_group.count;
       switch (ordering(left, right)) {
@@ -449,12 +633,14 @@ void compare(const std::vector<const Observation *> &first,
         break;
       }
     }
+  }
   // Merge group indices so bounded examples preserve the canonical pair order.
   for (const Observation *left : first) {
     if (result.ordered_examples.size() >= examples &&
         result.cross_wave_examples.size() >= examples &&
-        result.unresolved_examples.size() >= examples)
+        result.unresolved_examples.size() >= examples) {
       break;
+    }
     const Position left_position =
         position(*left, scope, evidence, complete_witnesses, complete_exit);
     std::map<Position, size_t> cursors;
@@ -469,8 +655,9 @@ void compare(const std::vector<const Observation *> &first,
           selected = right_position;
         }
       }
-      if (next == second.size())
+      if (next == second.size()) {
         break;
+      }
       const LdsRaceOrdering order = ordering(left_position, selected);
       examples_for(result, order)
           .push_back({LdsRaceFindingKind::CrossWave, left->participant, second[next]->participant,
@@ -484,15 +671,29 @@ void compare(const std::vector<const Observation *> &first,
 
 LdsRaceExecutionResult analyze_lds_race_execution(const Manifest &facts,
                                                   const CapturedExecution &execution,
-                                                  uint32_t examples) {
+                                                  uint32_t examples,
+                                                  bool suppress_uniform_store_collisions) {
   LdsRaceExecutionResult result = {.serial = execution.serial,
+                                   .workgroup_selection = facts.workgroup_selection,
                                    .issues = {},
                                    .cross_wave_examples = {},
                                    .collision_examples = {},
                                    .ordered_examples = {},
                                    .unresolved_examples = {}};
+  if (facts.scope == ScopeKind::ExecutionTrace) {
+    issue(result, UINT32_MAX, UINT32_MAX, "LDS analysis requires LDS scope");
+    return result;
+  }
   const FailureOr<LaunchLayout> layout =
       plan_launch(facts, execution.dimensions, execution.group_bytes, execution.private_bytes);
+  if (layout.succeeded()) {
+    result.lds_extent_bytes = layout.value().group_bytes;
+    result.addressable_cells = result.lds_extent_bytes / 4 + (result.lds_extent_bytes % 4 != 0);
+    if (facts.cell_selection.offset < result.addressable_cells)
+      result.selected_addressable_cells =
+          1 + (result.addressable_cells - 1 - facts.cell_selection.offset) /
+                  facts.cell_selection.stride;
+  }
   const std::span<const uint8_t> report = std::span(execution.report);
   if (layout.failed() || report.size() != layout.value().report_bytes ||
       wire::read_u64(report, wire::kReportSerial) != execution.serial ||
@@ -507,10 +708,16 @@ LdsRaceExecutionResult analyze_lds_race_execution(const Manifest &facts,
   }
   std::vector<Observation> observations;
   std::vector<WaveEvidence> completions(layout.value().wave_count);
+  for (uint32_t x = 0; x < layout.value().workgroup_count; ++x)
+    if (facts.workgroup_selection.selects(execution.serial, x))
+      result.selected_workgroups.push_back(x);
+  result.coverage_complete = result.selected_workgroups.size() == layout.value().workgroup_count;
   if (!facts.barriers.empty())
-    result.required_barrier_waves = layout.value().wave_count;
-  for (uint32_t wave = 0; wave < layout.value().wave_count; ++wave)
-    read_wave(facts, execution, layout.value(), wave, result, observations, completions);
+    result.required_barrier_waves =
+        result.selected_workgroups.size() * layout.value().waves_per_workgroup;
+  for (uint32_t wave = 0; wave < layout.value().wave_count; ++wave) {
+    read_wave(facts, execution, layout.value(), wave, examples, result, observations, completions);
+  }
   result.workgroup_count = layout.value().workgroup_count;
   result.waves_per_workgroup = layout.value().waves_per_workgroup;
   result.valid_observations = observations.size();
@@ -520,19 +727,38 @@ LdsRaceExecutionResult analyze_lds_race_execution(const Manifest &facts,
     const LdsRaceParticipant &participant = observation.participant;
     Bucket &bucket = domains[participant.workgroup][{participant.offset, participant.width}];
     Bucket::Wave &wave = bucket.waves[participant.wave];
-    (participant.access == AccessKind::Write ? wave.writes : wave.reads).push_back(&observation);
+    switch (participant.access) {
+    case AccessKind::Read:
+      wave.reads.push_back(&observation);
+      break;
+    case AccessKind::Write:
+      wave.writes.push_back(&observation);
+      break;
+    case AccessKind::Atomic:
+      wave.atomics.push_back(&observation);
+      break;
+    }
     if (participant.access == AccessKind::Write && observation.lanes() > 1) {
       const uint64_t pairs = uint64_t{observation.lanes()} * (observation.lanes() - 1) / 2;
+      if (suppress_uniform_store_collisions && observation.uniform_store &&
+          observation.phase_valid) {
+        ++result.suppressed_collision_groups;
+        result.suppressed_collision_lane_pairs += pairs;
+        continue;
+      }
       ++result.collision_groups;
       result.collision_lane_pairs += pairs;
-      if (result.collision_examples.size() < examples)
+      if (result.collision_examples.size() < examples) {
         result.collision_examples.push_back(
             {LdsRaceFindingKind::InstructionCollision, participant, {}, pairs});
+      }
     }
   }
   // LDS identities and certificates are local to each workgroup.
-  for (uint32_t workgroup = 0; workgroup < layout.value().workgroup_count; ++workgroup) {
+  for (uint32_t workgroup : result.selected_workgroups) {
     const RangeBuckets &ranges = domains[workgroup];
+    if (!ranges.empty())
+      result.observed_workgroups.push_back(workgroup);
     const std::span<const WaveEvidence> domain_completions =
         std::span(completions)
             .subspan(workgroup * layout.value().waves_per_workgroup,
@@ -545,18 +771,33 @@ LdsRaceExecutionResult analyze_lds_race_execution(const Manifest &facts,
         matching_phases && std::ranges::all_of(domain_completions, &WaveEvidence::journal_complete);
     // Qualified loops may have different wave-local trip counts. This opens
     // the final interval without contradicting otherwise valid row evidence.
-    if (!matching_phases)
+    if (!matching_phases) {
       issue(result, UINT32_MAX, UINT32_MAX, "mismatched_workgroup_final_phases", workgroup,
             facts.scope != ScopeKind::NativeLdsWorkgroupBarrierLoop);
+    }
     uint32_t complete_witnesses = 0;
     for (uint32_t slot = 0; slot < kSyncCapacity; ++slot) {
       const std::optional<Completion> &first = domain_completions.front().journal[slot];
       if (first && std::ranges::all_of(domain_completions, [&](const WaveEvidence &wave) {
             const std::optional<Completion> &other = wave.journal[slot];
             return other && other->group == first->group && other->occurrence == first->occurrence;
-          }))
+          })) {
         complete_witnesses |= 1u << slot;
+      }
     }
+    const auto compare_waves = [&](const Bucket::Wave &left, const Bucket::Wave &right) {
+      const auto pairs = [&](const auto &first, const auto &second) {
+        compare(first, second, examples, facts.scope, domain_completions, complete_witnesses,
+                complete_exit, result);
+      };
+      pairs(left.writes, right.writes);
+      pairs(left.writes, right.reads);
+      pairs(left.reads, right.writes);
+      pairs(left.atomics, right.writes);
+      pairs(left.atomics, right.reads);
+      pairs(left.writes, right.atomics);
+      pairs(left.reads, right.atomics);
+    };
     // Sweep checked half-open byte ranges. Grouping identical ranges retains
     // aggregate counting for dense no-barrier cases and never enumerates Read/Read
     // pairs. Natural alignment and the admitted widths bound active range shapes.
@@ -567,29 +808,24 @@ LdsRaceExecutionResult analyze_lds_race_execution(const Manifest &facts,
     std::vector<ActiveRange> active;
     for (const auto &[range, bucket] : ranges) {
       std::erase_if(active, [&](const ActiveRange &prior) { return prior.end <= range.first; });
-      for (const ActiveRange &prior : active)
-        for (const auto &[prior_wave, prior_accesses] : prior.bucket->waves)
+      for (const ActiveRange &prior : active) {
+        for (const auto &[prior_wave, prior_accesses] : prior.bucket->waves) {
           for (const auto &[wave, accesses] : bucket.waves) {
-            if (prior_wave == wave)
+            if (prior_wave == wave) {
               continue;
-            compare(prior_accesses.writes, accesses.writes, examples, facts.scope,
-                    domain_completions, complete_witnesses, complete_exit, result);
-            compare(prior_accesses.writes, accesses.reads, examples, facts.scope,
-                    domain_completions, complete_witnesses, complete_exit, result);
-            compare(prior_accesses.reads, accesses.writes, examples, facts.scope,
-                    domain_completions, complete_witnesses, complete_exit, result);
+            }
+            compare_waves(prior_accesses, accesses);
           }
-      std::vector<const Observation *> prior_reads, prior_writes;
+        }
+      }
+      Bucket::Wave earlier;
       for (const auto &[wave, accesses] : bucket.waves) {
         (void)wave;
-        compare(prior_writes, accesses.writes, examples, facts.scope, domain_completions,
-                complete_witnesses, complete_exit, result);
-        compare(prior_writes, accesses.reads, examples, facts.scope, domain_completions,
-                complete_witnesses, complete_exit, result);
-        compare(prior_reads, accesses.writes, examples, facts.scope, domain_completions,
-                complete_witnesses, complete_exit, result);
-        prior_writes.insert(prior_writes.end(), accesses.writes.begin(), accesses.writes.end());
-        prior_reads.insert(prior_reads.end(), accesses.reads.begin(), accesses.reads.end());
+        compare_waves(earlier, accesses);
+        earlier.writes.insert(earlier.writes.end(), accesses.writes.begin(), accesses.writes.end());
+        earlier.reads.insert(earlier.reads.end(), accesses.reads.begin(), accesses.reads.end());
+        earlier.atomics.insert(earlier.atomics.end(), accesses.atomics.begin(),
+                               accesses.atomics.end());
       }
       active.push_back({range.first + range.second, &bucket});
     }

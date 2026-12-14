@@ -21,6 +21,10 @@ if(BUILD_TESTS)
   if(ENABLE_MPI_TESTS)
     message("MPI-based tests are enabled")
   endif()
+  # The rccl_ep tests are MPI tests: without ENABLE_MPI_TESTS they would silently not be built.
+  if(ENABLE_RCCL_EP_TESTS AND NOT ENABLE_MPI_TESTS)
+    message(FATAL_ERROR "ENABLE_RCCL_EP_TESTS needs ENABLE_MPI_TESTS=ON: the rccl_ep tests are MPI tests")
+  endif()
 
   # CPU-only generator unit test: guards the -fgpu-rdc device-function dispatch
   # codegen in src/device/generate.py. Needs no GPU and no built library.
@@ -53,11 +57,10 @@ if(BUILD_TESTS)
             "${PROJECT_SOURCE_DIR}/test/test_makefile_depflags.py"
   )
 
-  # The kernel-count leak guards and the __hip_atomic_* poison probe
-  # (src/include/test_poison_hip_atomics.py) are intentionally NOT registered as
-  # ctest cases here: nothing in RCCL CI runs `ctest`, so an add_test() would
-  # never gate. They run in CI via the CPU-only host-test pipeline instead --
-  # see test/host/run_host_tests.sh (the `guards` phase, folded into `run`).
+  # The other CPU-only guards are intentionally NOT registered as ctest cases
+  # here: nothing in RCCL CI runs `ctest`, so an add_test() would never gate.
+  # They run in CI via the CPU-only host-test pipeline instead -- see the
+  # `guards` phase of test/host/run_host_tests.sh (folded into `run`).
 
   # CPU-only net_telemetry unit test: net_telemetry.cc depends only on libc and
   # pthread, so this compiles it directly with its own harness (no GPU, no gtest,
@@ -290,6 +293,7 @@ if(BUILD_TESTS)
     AllToAllVTests.cpp
     AsymmetricVisibilityTests.cpp
     BroadcastTests.cpp
+    CeBatchCaptureRmaTests.cpp
     CollImplInfoTests.cpp
     DeviceResourceRequirementTests.cpp
     DiagnosticsTests.cpp
@@ -298,15 +302,23 @@ if(BUILD_TESTS)
     GatherTests.cpp
     GraphCaptureStreamOrderingTests.cpp
     GroupCallTests.cpp
+    LaunchCompletionEventTests.cpp
     NonBlockingTests.cpp
+    NonuniformHostLayoutTests.cpp
+    RasClientHelpersTests.cpp
     RasDiagnosticsTests.cpp
     RasJsonTests.cpp
+    RasProgressCountersTests.cpp
+    RasProgressCountersSlotTests.cpp
+    RasProgressCountersInFlightTests.cpp
     ReduceScatterTests.cpp
     ReduceTests.cpp
     RegisterTests.cpp
     ScatterTests.cpp
     TeamTopologyTests.cpp
+    UniqueIdHexTests.cpp
     P2pChannelScalingTests.cpp
+    P2pMaxCtasTests.cpp
     PipeUtilsTests.cpp
     VersionGateTests.cpp
     HipProbeTests.cpp
@@ -319,17 +331,29 @@ if(BUILD_TESTS)
     device/DdaReduceScatterFabricLLTests.cpp
     device/DdaAllReduceFabricLLTests.cpp
     device/DdaAllReduceFabricLL128PeerParTests.cpp
+    # Also in rccl-UnitTestsFixtures; this copy runs the production b128 user-buffer loads and stores.
+    device/DdaAllGatherFabricLL128Tests.cpp
     NetPluginReloadTests.cpp
     GinPluginInitFailTests.cpp
+    GinRmaPluginVersionTests.cpp
     plugin/net_reload_plugin.cpp
+    ProfilerV8TimestampTests.cpp
     ProfilerPluginCloseTests.cpp
     InspectorRingDropTests.cpp
     ProfilerApiEventRankTests.cpp
     TunerPluginConstantsTests.cpp
     CpuAffinityTests.cpp
+    TransportEncryptionTests.cpp
+    ProxyProtocolTests.cpp
+    TopoCpuArchTests.cpp
+    ProfilerMultiPluginTests.cpp
+    InspectorUserTagTests.cpp
     TeardownStressTests.cpp
+    InspectorCollAlgoTests.cpp
     _RecorderTests.cpp
     IbvSymbolsEnvTests.cpp
+    DiagnosticsNetBwTests.cpp
+    IbTypedParamTests.cpp
     common/main.cpp
     common/CallCollectiveForked.cpp
     common/CollectiveArgs.cpp
@@ -385,6 +409,41 @@ if(BUILD_TESTS)
   target_compile_options(rccl-UnitTests PRIVATE
     -fvisibility=hidden -fvisibility-inlines-hidden)
 
+  # ProfilerV8TimestampTests: a working plugin that exports ncclProfiler_v8 only, so it has to be
+  # loaded by path like the stub rather than through STATIC_PLUGIN, where the v7 test plugins live.
+  add_library(rccl-test-profiler-v8 SHARED plugin/profiler_v8_stamp_plugin.cpp)
+  add_dependencies(rccl-UnitTests rccl-test-profiler-v8)
+  target_compile_definitions(rccl-UnitTests PRIVATE
+    RCCL_TEST_PROFILER_V8_NAME="$<TARGET_FILE_NAME:rccl-test-profiler-v8>")
+  install(TARGETS rccl-test-profiler-v8
+    LIBRARY DESTINATION ${CMAKE_INSTALL_BINDIR}
+    COMPONENT tests)
+
+  # External test profiler, built from standalone plugin headers and installed beside the test.
+  add_library(rccl-test-profiler-multi SHARED plugin/profiler_multi_plugin.cpp)
+  target_include_directories(rccl-test-profiler-multi PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../plugins/profiler/example/nccl)
+  add_dependencies(rccl-UnitTests rccl-test-profiler-multi)
+  set_source_files_properties(ProfilerMultiPluginTests.cpp PROPERTIES COMPILE_DEFINITIONS
+    "RCCL_TEST_PROFILER_MULTI_NAME=\"$<TARGET_FILE_NAME:rccl-test-profiler-multi>\"")
+  install(TARGETS rccl-test-profiler-multi
+    LIBRARY DESTINATION ${CMAKE_INSTALL_BINDIR}
+    COMPONENT tests)
+
+  # GinRmaPluginVersionTests' plugin: built beside rccl-UnitTests, installed to the library directory.
+  add_library(rccl-test-gin-rma-latest-plugin SHARED plugin/gin_rma_latest_plugin.cpp)
+  target_include_directories(rccl-test-gin-rma-latest-plugin PRIVATE ${RCCL_COMMON_INCLUDE_DIRS})
+  target_link_libraries(rccl-test-gin-rma-latest-plugin PRIVATE hip::host)
+  if(TARGET rccl)
+    add_dependencies(rccl-test-gin-rma-latest-plugin rccl)
+  endif()
+  add_dependencies(rccl-UnitTests rccl-test-gin-rma-latest-plugin)
+  set_source_files_properties(GinRmaPluginVersionTests.cpp PROPERTIES COMPILE_DEFINITIONS
+    "RCCL_TEST_GIN_RMA_LATEST_PLUGIN_NAME=\"$<TARGET_FILE_NAME:rccl-test-gin-rma-latest-plugin>\"")
+  install(TARGETS rccl-test-gin-rma-latest-plugin
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    COMPONENT tests)
+
   # A real shared library, unlike the net plugin above: ProfilerPluginCloseTests checks
   # that RCCL unloads an external profiler plugin, so it needs a separately loadable
   # object. It lands beside rccl-UnitTests in the build tree and is installed beside it
@@ -392,23 +451,32 @@ if(BUILD_TESTS)
   add_library(rccl-test-profiler-stub SHARED plugin/profiler_stub_plugin.cpp)
   add_dependencies(rccl-UnitTests rccl-test-profiler-stub)
   target_compile_definitions(rccl-UnitTests PRIVATE
-    RCCL_TEST_PROFILER_STUB_NAME="$<TARGET_FILE_NAME:rccl-test-profiler-stub>")
+    RCCL_TEST_PROFILER_STUB_NAME="$<TARGET_FILE_NAME:rccl-test-profiler-stub>"
+    RCCL_TEST_INSTALL_LIBDIR="${CMAKE_INSTALL_LIBDIR}")
 
   # The test suite also runs from an install: TheRock CI executes the packaged
   # rccl-UnitTests with no build tree present, so the stub has to ship with it.
-  # Deliberately not rocm_install(): that sends libraries to the library directory and
-  # adds them to the package export set, while this stub has to ship beside the test
-  # binaries that rocm_install() puts in CMAKE_INSTALL_BINDIR.
+  # It installs to the library directory like any other shared object. Deliberately
+  # not rocm_install(), which would additionally add it to the package export set.
   install(TARGETS rccl-test-profiler-stub
-    LIBRARY DESTINATION ${CMAKE_INSTALL_BINDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     COMPONENT tests)
 
-  # InspectorRingDropTests loads the in-tree Inspector plugin; it skips when there is none.
-  # Scoped to that file so the path does not rebuild the rest of rccl-UnitTests.
+  # The Inspector tests load the in-tree Inspector plugin; they skip when there is none. Scoped to
+  # those files so the path does not rebuild the rest of rccl-UnitTests. The plugin ships with the
+  # tests for the same reason the stub above does: the packaged rccl-UnitTests runs with no build
+  # tree, and the compiled-in build path is then gone, so the tests fall back to
+  # RCCL_INSPECTOR_PLUGIN_NAME in the library directory. Deliberately not rocm_install(), which
+  # would also add it to the package export set.
   if(TARGET rccl-profiler-inspector)
     add_dependencies(rccl-UnitTests rccl-profiler-inspector)
-    set_source_files_properties(InspectorRingDropTests.cpp PROPERTIES COMPILE_DEFINITIONS
-      "RCCL_INSPECTOR_PLUGIN_SO=\"$<TARGET_FILE:rccl-profiler-inspector>\"")
+    set_source_files_properties(InspectorRingDropTests.cpp InspectorUserTagTests.cpp
+      InspectorCollAlgoTests.cpp
+      PROPERTIES COMPILE_DEFINITIONS
+      "RCCL_INSPECTOR_PLUGIN_SO=\"$<TARGET_FILE:rccl-profiler-inspector>\";RCCL_INSPECTOR_PLUGIN_NAME=\"$<TARGET_FILE_NAME:rccl-profiler-inspector>\"")
+    install(TARGETS rccl-profiler-inspector
+      LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+      COMPONENT tests)
   endif()
 
   # rccl-UnitTestsFixtures: Tests that only use header-only internal dependencies
@@ -422,6 +490,7 @@ if(BUILD_TESTS)
       IommuPassthrough_test.cpp
       MatchSubnet_test.cpp
       MiscTests.cpp
+      NetIbMultiSegmentUnitTests.cpp
       RomeTopoConsensusTests.cpp
       EnqueueCountTests.cpp
       DdaCollCommonTests.cpp
@@ -442,6 +511,7 @@ if(BUILD_TESTS)
       device/DdaLL128PollWireTests.cpp
       device/DdaLL128ArchGeometryTests.cpp
       device/DdaReduceScatterFabricLL128PeerParTests.cpp
+      device/DdaAllGatherFabricLL128Tests.cpp
       device/TestTDM.cpp
       device/TestTdmCopy.cpp
       device/TestTdmReduceCopy.cpp
@@ -470,8 +540,6 @@ if(BUILD_TESTS)
       # foreign -I (e.g. an unrelated /opt/rocm rccl) satisfy the include and mask
       # a genuinely non-GIN build.
       list(APPEND TEST_FIXTURE_SOURCE_FILES
-        gin/GinAnvilIpcTableHost_test.cpp
-        ../src/gin/gin_anvil_ipc_table_host.cc
         device/sdma/anvil_stub_quiet_count.cpp
         device/GinAnvilIpcDevice_test.cpp
         device/GinRocshmemGdaTemplate_test.cpp
@@ -532,11 +600,18 @@ if(BUILD_TESTS)
   if(ENABLE_ROCSHMEM_GIN AND ROCM_VERSION VERSION_GREATER_EQUAL "60400")
     list(APPEND RCCL_TEST_EXECUTABLES rccl-UnitTestsGinAnvilPlugin rccl-UnitTestsGinRocshmemGdaPlugin)
 
+    # The plugin sources are written with CUDA names (CUdeviceptr, CUresult, ...)
+    # that only their hipified copies rename, and they call host-only helpers a
+    # device pass cannot see. Compile the hipified copies host-only, as librccl does.
+    set(_GIN_ANVIL_PLUGIN_SRCS
+      ${PROJECT_BINARY_DIR}/hipify/src/gin/gin_plugin_anvil_sdma.cc
+    )
+    set_source_files_properties(${_GIN_ANVIL_PLUGIN_SRCS} PROPERTIES GENERATED TRUE)
+
     add_executable(rccl-UnitTestsGinAnvilPlugin
       gin/GinAnvilPlugin_test.cpp
       gin/gin_anvil_plugin_test_stubs.cc
-      ../src/gin/gin_plugin_anvil_sdma.cc
-      ../src/gin/gin_anvil_ipc_table_host.cc
+      ${_GIN_ANVIL_PLUGIN_SRCS}
       common/main_fixtures.cpp
       common/EnvVars.cpp
       common/TestChecks.cpp
@@ -574,6 +649,15 @@ if(BUILD_TESTS)
       add_test(NAME ${_gin_plugin_test} COMMAND ${_gin_plugin_test})
       set_tests_properties(${_gin_plugin_test} PROPERTIES LABELS "unit;gpu")
     endforeach()
+
+    # Appended after the shared include dirs, so the hipified headers still win.
+    target_include_directories(rccl-UnitTestsGinAnvilPlugin PRIVATE
+      ${PROJECT_BINARY_DIR}/hipify/src
+      ${PROJECT_SOURCE_DIR}/src
+      ${PROJECT_SOURCE_DIR}/src/include
+    )
+    target_compile_options(rccl-UnitTestsGinAnvilPlugin PRIVATE --offload-host-only)
+    target_compile_definitions(rccl-UnitTestsGinAnvilPlugin PRIVATE GIN_ANVIL_PLUGIN_UNIT_TEST)
 
     # Exercise the production HIP launchers and kernels independently of the
     # host-plugin stubs above.
@@ -698,16 +782,18 @@ if(BUILD_TESTS)
       net_ib_header_symlinks rma_header_symlinks)
   endif()
 
-  # GIN Anvil-SDMA put-segmentation and AllReduce size-policy host unit tests (no
-  # GPU). Pure host C++: the segment-math header
-  # (nccl_device/gin/anvil_sdma/gin_anvil_sdma_put_policy.h) and
-  # algorithms/gin/gin_all_reduce_policy.h are compiled with GIN_SDMA_HOST_ONLY
-  # so they need neither a built librccl nor device codegen. Runs under
-  # `ctest -L unit`.
+  # GIN Anvil-SDMA put-segmentation, AllReduce size-policy and remote-queue
+  # placement host unit tests (no GPU). Pure host C++: the segment-math header
+  # (nccl_device/gin/anvil_sdma/gin_anvil_sdma_put_policy.h),
+  # algorithms/gin/gin_all_reduce_policy.h and gin/gin_anvil_queue_plan.h are
+  # compiled with GIN_SDMA_HOST_ONLY so they need neither a built librccl nor
+  # device codegen. Runs under `ctest -L unit`.
   add_executable(rccl-UnitTestsGinSdmaPolicy
     gin/gin_sdma_policy_test.cpp
-    gin/gin_all_reduce_policy_test.cpp)
-  set_source_files_properties(gin/gin_sdma_policy_test.cpp gin/gin_all_reduce_policy_test.cpp PROPERTIES LANGUAGE CXX)
+    gin/gin_all_reduce_policy_test.cpp
+    gin/gin_anvil_queue_plan_test.cpp)
+  set_source_files_properties(gin/gin_sdma_policy_test.cpp gin/gin_all_reduce_policy_test.cpp
+    gin/gin_anvil_queue_plan_test.cpp PROPERTIES LANGUAGE CXX)
   target_include_directories(rccl-UnitTestsGinSdmaPolicy PRIVATE
     ${PROJECT_SOURCE_DIR}/src/include
     ${PROJECT_SOURCE_DIR}/src)
@@ -850,6 +936,7 @@ if(BUILD_TESTS)
       GinAllGatherEligibilityTests.cpp
       GinAlltoAllEligibilityTests.cpp
       GinAllReduceEligibilityTests.cpp
+      HostHierAllReduceTests.cpp
       EnqueueTests.cpp
       LL128RegVariantKernel_test.cpp
       IpcsocketTests.cpp
@@ -881,6 +968,7 @@ if(BUILD_TESTS)
       transport/NetIbCast/NetIbCastMultiplaneTests.cpp
       transport/NetIbCast/NetIbCastUdmaTests.cpp
       transport/Gin/GinMtuNegotiationTests.cpp
+      transport/NetIb/NetIbSegmentedSendPrefixTests.cpp
       common/main_fixtures.cpp
       common/EnvVars.cpp
       common/GpuCountProbe.cpp
@@ -1123,6 +1211,7 @@ if(BUILD_TESTS)
       transport/NetIbMPI/GeneralTests.cpp
       transport/NetIbMPI/GdrFlushTests.cpp
       transport/NetIbMPI/GdrFlushFlagTests.cpp
+      transport/NetIbMPI/NetIbMultiSegmentMPITests.cpp
       transport/NetIbMPI/NicFusionTests.cpp
       transport/NetIbMPI/CastTests.cpp
       transport/NetIbMPI/OptRecvCompletionTests.cpp
@@ -1133,6 +1222,8 @@ if(BUILD_TESTS)
       transport/NetIbMPI/NetIbWqeLatMonUnitTests.cpp
       transport/NetIbMPI/NetIbWqeLatMonTests.cpp
       transport/RmaMPI/RmaMPITests.cpp
+      transport/RmaMPI/RmaMultiSegmentMPITests.cpp
+      transport/RmaMPI/RmaMultiSegmentElasticMPITests.cpp
       transport/NetIbMPI/StressTests.cpp
       transport/NetIbMPI/QpSharingTests.cpp
       transport/GinDeviceMPITests.cpp
@@ -1141,12 +1232,17 @@ if(BUILD_TESTS)
       ImplicitLaunchOrderMPITests.cpp
       CommMPITests.cpp
       PatForcedMPITests.cpp
+      DirectAllGatherProfilerMPITests.cpp
       BootstrapTlsMPITests.cpp
       BootstrapStrayPeerMPITests.cpp
       NChannelsPerNetPeerMPITests.cpp
+      A2aNetPeerEnvelopeMPITests.cpp
       MaxP2pPeersMPITests.cpp
       GdrFlushFlagProtoSwitchMPITests.cpp
       RegistrationMPITests.cpp
+      multisegment/MultiSegmentRegistrationMPITests.cpp
+      multisegment/MultiSegmentCollectiveMPITests.cpp
+      multisegment/MultiSegmentCeMPITests.cpp
       HostApiMPITests.cpp
       HostApiCustomGinPluginMPITests.cpp
       GinConnectLeakMPITests.cpp
@@ -1166,6 +1262,7 @@ if(BUILD_TESTS)
       DeviceApiMPITests.cpp
       CommNetMismatchMPITests.cpp
       test_sparse_send_recv.cpp
+      DdaAllGatherMPITests.cpp
       DdaAllReduceMPITests.cpp
       DdaReduceScatterMPITests.cpp
       DdaReduceScatterLL128MPITests.cpp
@@ -1173,9 +1270,11 @@ if(BUILD_TESTS)
       DdaCollOpCountMPI_test.cpp
       DdaFabricSimpleMPITests.cpp
       DdaIpcIndexDataMPITests.cpp
+      DdaIpcBankedScratchMPITests.cpp
       DdaFp8MPITests.cpp
       DdaAlltoAllInPlaceMPITests.cpp
       DdaAlltoAllLLBankMPITests.cpp
+      HostHierAllReduceMPITests.cpp
       SymmetricAbortCheckModeMPITests.cpp
     )
 
@@ -1198,6 +1297,11 @@ if(BUILD_TESTS)
     endif()
 
     add_executable(rccl-UnitTestsMPI ${MPI_TEST_SOURCE_FILES})
+
+    # No ${PROJECT_SOURCE_DIR}/src here: it would precede RCCL_COMMON_INCLUDE_DIRS
+    # below, which carries ${PROJECT_BINARY_DIR}/hipify/src, so every graph/,
+    # algorithms/ and gin/ header this suite reaches through comm.h would resolve
+    # to the untranslated source instead of the hipify-staged copy.
 
     # plugin/net_reload_plugin.cpp is compiled into rccl-UnitTestsMPI so
     # RmaExternalPluginPutSignalMPITests can load its ncclRmaPlugin_v13 in-process
@@ -1224,8 +1328,9 @@ if(BUILD_TESTS)
 
     list(APPEND RCCL_TEST_EXECUTABLES rccl-UnitTestsMPI)
 
-    # Recorder profiler plugin for ProfilerKernelChMPITests and PatForcedMPITests. Unlike
-    # rccl-test-profiler-stub it is a working profiler: it records what RCCL
+    # Recorder profiler plugin for ProfilerKernelChMPITests, PatForcedMPITests and
+    # DirectAllGatherProfilerMPITests. Unlike rccl-test-profiler-stub it is a
+    # working profiler: it records what RCCL
     # delivers so the test can check it. It builds against the standalone headers
     # an external plugin ships with rather than RCCL's own, and it lands and
     # installs beside the test binary, which is where the test looks for it.

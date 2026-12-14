@@ -97,7 +97,9 @@ get_env(std::string_view env_id, bool _default)
 
         if(env_var->find_first_not_of("0123456789") == std::string_view::npos)
         {
-            return static_cast<bool>(std::stoi(*env_var));
+            // a number is true when any digit is non-zero; no conversion, so values of any
+            // length are accepted instead of throwing std::out_of_range
+            return env_var->find_first_not_of('0') != std::string_view::npos;
         }
 
         // Convert to lowercase in-place (cast to unsigned char to avoid UB)

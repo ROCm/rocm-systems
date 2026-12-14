@@ -39,7 +39,9 @@ extern "C" {
   __device__ int rocshmem_n_pes();
   __device__ void rocshmem_barrier_all();
   __device__ void rocshmem_barrier_all_wave();
-  __device__ int rocshmem_int_sum_reduce_wg(int team, int *dest, const int *source, int nreduce);
+  __device__ int rocshmem_int_sum_reduce_wg(int *dest, const int *source, int nreduce);
+  __device__ void rocshmem_int_alltoall_wg(int *dest, const int *source, int nelems);
+  __device__ void rocshmem_int_broadcast_wg(int *dest, const int *source, int nelems, int pe_root);
   __device__ void rocshmem_quiet();
 
   __device__ void rocshmem_putmem(void*, const void*, size_t, int);
@@ -153,7 +155,7 @@ extern "C" __global__ void test_typed_atomic(
   }
 }
 
-extern "C" __global__ __attribute__((optnone)) void test_typed_put_signal(
+extern "C" __global__ void test_typed_put_signal(
     int *sym_src, int *sym_dst, uint64_t *sym_sig,
     int my_pe, int n_pes, int count)
 {
@@ -290,7 +292,18 @@ extern "C" __global__ void test_typed_wait_vector(
 // All threads in the workgroup participate in the wg collective.
 // Source is pre-filled by the host (1 per PE); expected dest = n_pes after sum.
 extern "C" __global__ void test_int_sum_reduce(
-    int *sym_dest, int *sym_src, int nreduce, int team)
+    int *sym_dest, int *sym_src, int nreduce)
 {
-  rocshmem_int_sum_reduce_wg(team, sym_dest, sym_src, nreduce);
+  rocshmem_int_sum_reduce_wg(sym_dest, sym_src, nreduce);
+}
+
+// Non-ctx wrappers default both ctx (ROCSHMEM_CTX_DEFAULT) and team (ROCSHMEM_TEAM_WORLD).
+extern "C" __global__ void test_int_alltoall(int *sym_dest, int *sym_src, int nelems)
+{
+  rocshmem_int_alltoall_wg(sym_dest, sym_src, nelems);
+}
+
+extern "C" __global__ void test_int_broadcast(int *sym_dest, int *sym_src, int nelems, int pe_root)
+{
+  rocshmem_int_broadcast_wg(sym_dest, sym_src, nelems, pe_root);
 }

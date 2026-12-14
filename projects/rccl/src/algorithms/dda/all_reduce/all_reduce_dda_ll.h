@@ -3,13 +3,13 @@
  *
  * LL-protocol all-reduce device kernel for the DDA path. Each 16-byte line
  * holds 8 bytes of payload and two 4-byte flags; the flags carry cross-rank
- * sync, so no GPU barrier is needed. Staging uses the DDA scratch
- * (comm->ddaScratch, reachable via comm->ddaPeerPtrsDev).
+ * sync, so no GPU barrier is needed. Staging uses the LL region
+ * (nccl_dda_detail::ddaLLRegion): the scratch on fabric; on IPC the top
+ * kDdaIpcLLRegionBytes of the scratch, peer-table entries [kDdaNranks, 2*kDdaNranks).
  *
  * This is the all-reduce analogue of all_gather_dda_fabric_ll.h. The kernel is
- * codepath-agnostic (it only needs the peer scratch table), so the same kernel
- * backs the fabric launcher (dda_all_reduce_fabric_ll.cu) and can equally back
- * an IPC launcher.
+ * codepath-agnostic (it only needs the peer LL region table), so the same kernel
+ * backs the fabric and the IPC launches in dda_all_reduce_fabric_ll.cu.
  *
  * See LICENSE.txt for license information.
  ************************************************************************/
@@ -92,18 +92,21 @@ __device__ __forceinline__ bool ddaLLFoldRanksInOrder(const LLPacket16* myBase, 
 // Scratch is double-buffered: bank = epoch & 1, selected via bankOffsetPkts.
 // Self does not round-trip through scratch; its contribution is read directly
 // from sendbuff in the reduce.
-template <typename T, int NRANKS_CT>
+//
+// kInPlace: sendbuff == recvbuff. The kernel then reads its input through recvbuff and never dereferences sendbuff, so
+// every access to the user buffer is based on recvbuff and __restrict__ on both pointers holds.
+template <typename T, int NRANKS_CT, bool kInPlace = false>
 #if defined(USE_ROCM)
 __launch_bounds__(512)
 #endif
-  __global__ void ddaAllReduceFlatLL(T* const* __restrict__ peerScratch,    // ddaPeerPtrsDev: nRanks scratch bases
+  __global__ void ddaAllReduceFlatLL(T* const* __restrict__ peerScratch,    // ddaLLRegion: nRanks LL region bases
                                      T* __restrict__ recvbuff,              // local user output
                                      const T* __restrict__ sendbuff,        // local user input
                                      size_t count,                          // full-message element count
                                      int selfRank, int nRanksRt,
-                                     uint32_t* __restrict__ epochDev,       // per-block LL epoch cells (shared AG+AR)
+                                     uint32_t* __restrict__ epochDev,       // per-block LL epoch cells (all LL tiers)
                                      int epochLen,                          // number of cells in epochDev
-                                     size_t bankSize,                     // scratch bank size (from host)
+                                     size_t bankSize,                       // LL bank size (ddaLLRegion)
                                      DdaKernelParams params) {
 
   const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;
@@ -111,8 +114,9 @@ __launch_bounds__(512)
   const size_t nPk = bytes >> 3;           // 8 payload bytes per packet
   const size_t slot = ddaLLArSlotPkts(bankSize, nRanks);
 
+  const T* const src = kInPlace ? recvbuff : sendbuff;
   // The grid strides over the whole message, so a thread's first passes are what it publishes right after the barrier.
-  ddaLLPrefetchSend(sendbuff, (size_t)blockIdx.x * blockDim.x + threadIdx.x, (size_t)gridDim.x * blockDim.x,
+  ddaLLPrefetchSend(src, (size_t)blockIdx.x * blockDim.x + threadIdx.x, (size_t)gridDim.x * blockDim.x,
                     kDdaLLArPrefetchPasses, nPk);
   const uint32_t flag = ddaGetLLEpochInc(epochDev, blockIdx.x, 1);
   const size_t bankOffsetPkts = (size_t)(flag & 1u) * (bankSize / sizeof(LLPacket16));
@@ -120,7 +124,7 @@ __launch_bounds__(512)
   const size_t gtid = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
   const size_t stride = (size_t)gridDim.x * blockDim.x;
 
-  const uint32_t* in = reinterpret_cast<const uint32_t*>(sendbuff);
+  const uint32_t* in = reinterpret_cast<const uint32_t*>(src);
   uint32_t* out = reinterpret_cast<uint32_t*>(recvbuff);
 
   // Phase 1: publish my payload into every peer's slot[selfRank].

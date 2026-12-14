@@ -443,7 +443,7 @@ class NCCLCommProperties:
     ``None`` when nccl4py was built against an older NCCL.
 
     See Also:
-        :c:type:`ncclCommProperties` for the description of each field.
+        :c:type:`ncclCommProperties_t` for the description of each field.
     """
 
     rank: int
@@ -769,7 +769,7 @@ def _materialize_coll_config(
 def _materialize_gin_custom_peers(
     peers: Sequence[int] | None,
 ) -> _np.ndarray | None:
-    """Build a contiguous ``int32`` peer-rank buffer for ``NCCL_GIN_CONNECTION_CUSTOM_ARRAY``.
+    """Build an aligned, contiguous ``int32`` buffer for ``NCCL_GIN_CONNECTION_CUSTOM_ARRAY``.
 
     Returns ``None`` when ``peers`` is unset or empty.
     """
@@ -780,7 +780,7 @@ def _materialize_gin_custom_peers(
         raise ValueError("gin_custom_peers must be a one-dimensional sequence of ranks")
     if arr.size == 0:
         return None
-    return arr
+    return _np.require(arr, requirements=("C", "A"))
 
 
 def _materialize_team_requirements(

@@ -18,15 +18,6 @@ target_include_directories(
     PRIVATE ${PROJECT_SOURCE_DIR}/source/lib ${CMAKE_BINARY_DIR}/source/lib/
 )
 
-add_library(track-registry-tests OBJECT test_track_registry.cpp)
-
-target_link_libraries(
-    track-registry-tests
-    PRIVATE rocprofiler-systems-googletest-library rocprofiler-systems-core-library
-)
-
-target_include_directories(track-registry-tests PRIVATE ${PROJECT_SOURCE_DIR}/source/lib)
-
 add_library(output-format-tests OBJECT test_output_format.cpp)
 
 target_link_libraries(
@@ -137,4 +128,19 @@ target_link_libraries(
 target_include_directories(
     wall-clock-report-tests
     PRIVATE ${PROJECT_SOURCE_DIR}/source/lib
+)
+
+add_library(perf-tests OBJECT test_perf.cpp)
+
+target_link_libraries(
+    perf-tests
+    PRIVATE
+        rocprofiler-systems-googletest-library
+        rocprofiler-systems-core-library
+        rocprofiler-systems-timemory
+)
+
+target_include_directories(
+    perf-tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/source/lib ${CMAKE_BINARY_DIR}/source/lib/
 )

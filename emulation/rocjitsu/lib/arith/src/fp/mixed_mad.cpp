@@ -9,6 +9,7 @@
 #include "fp/mixed_fma_scalar.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include "rj_cpu/rj_cpu.h"
 #include <stdint.h>
 
 // Preserve the inherited FP32 intermediate and apply CLAMP before half narrowing.
@@ -34,13 +35,12 @@ uint32_t rocjitsu::arith::mixed_mad_value(MixedFma destination, uint64_t flags, 
 }
 
 namespace {
-
 // Validate before any output write, then dispatch one or two Wave32 blocks.
 template <rocjitsu::arith::MixedFma Destination, typename Mask>
 int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const uint32_t *const *a,
         const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+
   const uint32_t known = RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_NEG_C |
                          RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_ABS_C |
                          RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B |
@@ -54,23 +54,25 @@ int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const
   if ((flags & RJ_ARITH_FP_INPUT_DENORMALS_F16_MASK) == RJ_ARITH_FP_INPUT_DENORMALS_F16_MASK) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
   }
+  // Validation uses the resolved mode.
+
   for (int offset = 0; offset < int(sizeof(Mask) * 8); offset += 32) {
     const uint32_t active = uint32_t(exec_mask >> offset);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+    if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       mixed_mad_x86_64_v4(Destination, flags, active, uint32_t(mode), d[0] + offset, a[0] + offset,
                           b[0] + offset, c[0] + offset);
       continue;
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+    if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
       mixed_mad_x86_64_v3(Destination, flags, active, uint32_t(mode), d[0] + offset, a[0] + offset,
                           b[0] + offset, c[0] + offset);
       continue;
@@ -95,7 +97,6 @@ int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const
   }
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace
 
 // Evaluate selected mixed MAD lanes; errors leave destination and FP status unchanged.
@@ -144,4 +145,77 @@ int rj_arith_v_mad_mixhi_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t in
                                  const uint32_t *const *b, const uint32_t *const *c,
                                  [[maybe_unused]] uint32_t *trapsts) {
   return run<rocjitsu::arith::MixedFma::High>(flags, exec_mask, instruction_flags, d, a, b, c);
+}
+
+namespace {
+template <typename MadCall, typename FmaCall, typename Mask>
+int run_gfx950(MadCall mad_call, FmaCall fma_call, uint64_t flags, Mask exec_mask,
+               uint64_t instruction_flags, uint32_t *const *d, const uint32_t *const *a,
+               const uint32_t *const *b, const uint32_t *const *c, uint32_t *trapsts) {
+  const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
+  if (semantics == RJ_ARITH_SEMANTICS_LOOSE) {
+    return mad_call(flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
+  }
+  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+    return error;
+  }
+  // MI350X V_MAD_MIX_{F32,MIXLO_F16,MIXHI_F16} never raises TRAPSTS across all guest MODE states.
+  const uint64_t exact_flags = rocjitsu::arith::without_fp_status(flags);
+  if (instruction_flags >> 32) {
+    if (int error = fma_call(exact_flags, 0, uint32_t(instruction_flags), nullptr, nullptr, nullptr,
+                             nullptr, nullptr)) {
+      return error;
+    }
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
+  return fma_call(exact_flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
+}
+} // namespace
+
+int rj_arith_v_mad_mix_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t *trapsts) {
+  return run_gfx950(rj_arith_v_mad_mix_f32_w32, rj_arith_v_fma_mix_f32_w32, flags, exec_mask,
+                    instruction_flags, d, a, b, c, trapsts);
+}
+
+int rj_arith_v_mad_mix_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t *trapsts) {
+  return run_gfx950(rj_arith_v_mad_mix_f32_w64, rj_arith_v_fma_mix_f32_w64, flags, exec_mask,
+                    instruction_flags, d, a, b, c, trapsts);
+}
+
+int rj_arith_v_mad_mixlo_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *trapsts) {
+  return run_gfx950(rj_arith_v_mad_mixlo_f16_w32, rj_arith_v_fma_mixlo_f16_w32, flags, exec_mask,
+                    instruction_flags, d, a, b, c, trapsts);
+}
+
+int rj_arith_v_mad_mixlo_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *trapsts) {
+  return run_gfx950(rj_arith_v_mad_mixlo_f16_w64, rj_arith_v_fma_mixlo_f16_w64, flags, exec_mask,
+                    instruction_flags, d, a, b, c, trapsts);
+}
+
+int rj_arith_v_mad_mixhi_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *trapsts) {
+  return run_gfx950(rj_arith_v_mad_mixhi_f16_w32, rj_arith_v_fma_mixhi_f16_w32, flags, exec_mask,
+                    instruction_flags, d, a, b, c, trapsts);
+}
+
+int rj_arith_v_mad_mixhi_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *trapsts) {
+  return run_gfx950(rj_arith_v_mad_mixhi_f16_w64, rj_arith_v_fma_mixhi_f16_w64, flags, exec_mask,
+                    instruction_flags, d, a, b, c, trapsts);
 }

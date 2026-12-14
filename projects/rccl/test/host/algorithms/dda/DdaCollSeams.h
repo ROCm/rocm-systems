@@ -82,6 +82,16 @@ State* SharedBarrierState(unsigned char fill) {
   return state;
 }
 
+// A never-destroyed banked IPC barrier state, filled like SharedBarrierState. The bank table pointer is only compared.
+template <typename State>
+State* BankedBarrierState(size_t stagingBankBytes, void* stagingBankPeerPtrsDev) {
+  static State* const state = new State();
+  std::memset(static_cast<void*>(&state->barrierHost), 0x5b, sizeof(state->barrierHost));
+  state->stagingBankBytes = stagingBankBytes;
+  state->stagingBankPeerPtrsDev = stagingBankPeerPtrsDev;
+  return state;
+}
+
 template <typename Barrier>
 bool SameBarrier(const Barrier& a, const Barrier& b) {
   return std::memcmp(&a, &b, sizeof(Barrier)) == 0;
@@ -91,16 +101,20 @@ bool SameBarrier(const Barrier& a, const Barrier& b) {
 extern std::function<size_t(const ncclComm*, ncclFunc_t)> g_rcclDdaLLThreshold;
 extern std::function<size_t(const ncclComm*, ncclFunc_t)> g_rcclDdaLL128Threshold;
 extern std::function<size_t(const ncclComm*)> g_rcclDdaLLTwoShotThreshold;
+extern std::function<size_t(const ncclComm*)> g_rcclDdaLLOneShotThreshold;
 extern std::function<size_t(const ncclComm*)> g_rcclDdaLL128TwoShotThreshold;
 extern std::function<size_t(const ncclComm*)> g_rcclDdaLL128OneShotThreshold;
 extern std::function<int(const ncclComm*)> g_rcclDdaFabricVmmBlocks;
 extern std::function<int(const ncclComm*, size_t)> g_rcclDdaFabricAgLL128Threads;
 extern std::function<int(const ncclComm*, size_t)> g_rcclDdaFabricAgLL128Blocks;
+extern std::function<int(const ncclComm*)> g_rcclDdaFabricNarrowThreads;
 extern std::function<int(const ncclComm*, size_t)> g_rcclDdaFabricA2aLL128Threads;
 extern std::function<int(const ncclComm*, size_t)> g_rcclDdaFabricA2aLL128Blocks;
 extern std::function<int(const ncclComm*)> g_rcclDdaFabricBcLL128Threads;
 extern std::function<int(const ncclComm*)> g_rcclDdaFabricRsLL128Threads;
 extern std::function<size_t(const ncclComm*)> g_rcclDdaFabricRsLL128PeerMaxBytes;
+extern std::function<const struct rcclArchThresholds*(const ncclComm*)> g_rcclDdaFabricRsLL128ShapeTable;
+extern std::function<size_t(const ncclComm*)> g_rcclDdaIpcArTreeKernelCopyMaxBytes;
 extern std::function<bool(const ncclComm*, ncclDataType_t)> g_rcclDdaDatatypeSupported;
 
 void ResetDdaCollSeams();

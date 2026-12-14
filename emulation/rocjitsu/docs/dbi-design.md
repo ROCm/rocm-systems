@@ -114,7 +114,7 @@ current limits.
 
 - Multiple queued `InstrumentationPoint`s per `patch()` call are supported; sites sharing the same `(probe_obj, probe_symbol)` reuse one copied probe body, and a site whose declared argument count, argument sources, or mask policy disagrees with the first declaration of that probe is rejected. All-or-nothing: any per-site failure fails the whole patch.
 - Single `.text` section (multi-text is fatal).
-- `ReplaceWithInst` omits one complete 4/8/12-byte source instruction and executes an independently sized replacement sequence in its trampoline, including empty deletion. `BeforeInst` relocates an ordinary anchor. Callable `AfterInst` relocates the same supported anchors and observes their resulting state; callable sites follow the [admission contract](#key-design-constraint). Callable `KernelEntry` runs once through the descriptor stub and composes before a before-site on the original entry. It leaves that entry instruction in place, so it does not impose the ordinary 4/8-byte relocation limit. Callable `KernelExit` runs before `s_endpgm` without a return branch. Other kinds are rejected.
+- `ReplaceWithInst` omits one complete 4/8/12-byte source instruction and executes an independently sized replacement sequence in its trampoline, including empty deletion. `BeforeInst` relocates an ordinary anchor. Callable `AfterInst` relocates the same supported anchors and observes their resulting state. Callable sites follow the [admission contract](#key-design-constraint). Callable `KernelEntry` runs once through the descriptor stub and composes before a before-site on the original entry. The stub returns to the original entry instruction in place, so `KernelEntry` supports decoded entry instructions wider than the ordinary 4/8-byte relocation limit. Callable `KernelExit` runs before `s_endpgm` without a return branch. CDNA5 also admits an exact terminal `MSG_DEALLOC_VGPRS`/`s_endpgm` bundle, replayed contiguously after the callback. Other kinds are rejected.
 - Replacement and observation requests share a batch. A replacement can carry its callable probe directly or coalesce one same-site callable BeforeInst. Probe analysis reflects all replacements in the batch; pristine CFG/liveness cannot be reused for the changed guest program.
 - For observational points, `probe_obj` + `probe_symbol` are **consumed**: set both to request a probe-call trampoline, or leave both empty for the inline nop. Setting only one is fatal.
 - `filter_flags` is still a reserved milestone guardrail; a non-default value is fatal until it gains a real consumer. `force_full_exec` is consumed by callable points (see [Mask policy](#mask-policy)); points without a probe reject it because they have no call envelope whose mask could be widened.
@@ -250,6 +250,36 @@ emitted bytes afresh; pristine facts cannot be attached to a different source.
 
 ### Key design constraint
 
+Explicit `InstrumentationOptions::entries` requests plan each selected descriptor's
+reachable code, register preservation, bootstrap and resource changes separately,
+then commit one combined original-text edit transaction. Every selected or native
+entry must have a closed, disjoint scope. Explicit-entry requests support
+observations; combining them with `ReplaceWithInst` is rejected because a
+replacement could invalidate ownership proved from the original CFG. Replacement
+requests without explicit entries retain their existing support.
+Kernarg-preloaded siblings are rejected:
+their additional firmware entry is outside this bounded ownership model. Validation
+records retain caller insertion order, including a `KernelEntry` callback and an
+ordinary point sharing the same source offset.
+
+Explicit-entry requests require `.text` to be the sole allocated executable
+section, including unmaterialized executable ranges. Otherwise native code
+outside the decoded CFG could enter a selected scope without its dispatch
+bootstrap or resource allocation.
+
+Descriptor ownership also requires a complete symbol inventory: weak `.kd`
+definitions and distinct names aliasing one descriptor are rejected before
+planning. Identical name/location records in `.symtab` and `.dynsym` remain
+valid. Program-path terminators, including ROCr's non-returning `s_trap 2`, end
+the ownership scope. Other unknown PC-writing branch targets are rejected for
+native siblings even when only a `KernelEntry` callback is requested.
+
+For explicit requests, look up `InstrumentedCodeObject::entries` by
+`InstrumentedEntry::original_descriptor_offset` and read that entry's `resources`,
+including `kernarg_bytes` for its wrapper size. Entries are sorted by original
+descriptor offset, independently of request order. The top-level `resources`
+field is zero on this path, including a single selected entry.
+
 Callable `AfterInst` requires an ordinary relocatable anchor and a supported
 post-anchor state. Pre-anchor liveness alone cannot justify a callback after
 the instruction; addressing and storage must be valid at the observation point.
@@ -258,15 +288,47 @@ the instruction; addressing and storage must be valid at the observation point.
 |---|---|
 | Register addressing | The anchor must preserve VGPR bank selection. GPR indexing and VSKIP must be proven disabled where the ISA supports them; unproven state is rejected. |
 | Register usage | Before preservation planning, `AfterInst` requires enumerable physical VGPR accesses and liveness propagated across resolved guest calls and returns, including recognized computed jumps to kernel entries. Relative or GPR-indexed usage is rejected. |
-| Allocated storage | Required VGPRs and scratch must remain available. Unproven `s_alloc_vgpr` or VGPR/scratch-deallocation effects, including those inherited from incoming paths, are rejected. No allocation-recovery proof is implemented yet. |
-| Register hazards | Callable `AfterInst` is conservatively rejected throughout code objects containing MFMA/SMFMAC, or CDNA5 matrix or transcendental producers, until the required register dependency spacing can be proven. |
+| Allocated storage | Every kernel that can reach the site must use static VGPR allocation. Admission also rejects `AfterInst` at or after an unproven `s_alloc_vgpr` or VGPR/scratch release. |
+| Register hazards | Default callable `AfterInst` rejects code objects containing MFMA/SMFMAC or CDNA5 matrix/TRANS producers. The explicit `Cdna5CallableSpacing::ConservativeKnownProducers` policy admits dense `v_wmma_f32_16x16x32_f16` and decoded TRANS producers by emitting eight full-mask `v_nop`s before every envelope VGPR access, including backups and argument copies. Other matrix families remain rejected; direct producer `AfterInst` anchors retain their stricter gate. |
 | Instruction order | Callable `AfterInst` rejects CDNA5 code objects containing packed permutes that require an immediate safe VALU follower. Moving either the permute or its follower can break that adjacency. |
 
 Inherited GPR indexing, VSKIP, and storage availability also constrain callable
 `BeforeInst` and `KernelExit` observations on targets that support those states.
-Descriptors describe the initial allocation, not storage after guest allocation
-changes. `KernelEntry` uses dispatch-entry state: guest backedges to the original
-entry do not execute its descriptor stub again.
+On RDNA4 and CDNA5, a dynamic wave can start with fewer VGPRs than its
+descriptor declares. Growing that count cannot guarantee registers for either
+the probe body or its save and restore instructions. Callable `BeforeInst`,
+`AfterInst`, and `KernelExit` sites must therefore be unreachable from dynamic
+dispatches. An unresolved successor in a dynamic kernel excludes those sites
+throughout the code object. `KernelEntry` checks its own dispatch descriptor
+for static allocation because guest backedges bypass the entry stub.
+
+For one direct call into a uniquely sized local function with a single returning
+block, callable-state analysis propagates the caller's MODE and storage state to
+the callee. The return must preserve the saved PC. On gfx1250 the helper must
+also preserve VGPR banks, and liveness must establish zero banks at every probe.
+
+The callable-state analysis follows resolved branches in a leaf helper when
+every path leaves the state under analysis unchanged and returns through the
+original ordinary SGPR pair. A numeric pair in the allocated special-register
+tail can alias VCC or FLAT_SCRATCH. For such a pair, only nops may precede
+the return or the recognized PC adjustment back to a kernel entry. A branch
+or dispatch that bypasses the call, a cycle, or a nested call prevents this
+leaf-helper proof. The separate closed-text MODE analysis can follow nested
+calls. For a helper that adjusts its caller's return PC, every caller must
+supply a continuation that the adjustment maps to a kernel entry.
+
+The CDNA5 spacing policy addresses guest producer dependencies on entry to
+an envelope. Copied probes remain free of matrix and TRANS producers, so they
+introduce no corresponding co-execution dependency on return. Ordinary register
+moves use hardware dependency resolution; scratch fills retain their explicit
+completion waits. ConSan resumes the original LDS or completing barrier anchor
+and preserves its later guest waits and arithmetic. It does not insert a callback
+at a WMMA instruction.
+
+The historical default `BeforeInst`/`KernelExit` path does not establish general
+CDNA5 matrix/TRANS spacing. Clients retaining that default must qualify their observation points
+independently. Both ConSan native-LDS and execution-trace lowering opt into the
+bounded policy on CDNA5; unknown matrix families remain compilation failures.
 
 Independent of placement, copied probes on CDNA1–4 must not enable VSKIP:
 the envelope uses vector instructions for restoration, even with `force_full_exec`.
@@ -306,10 +368,10 @@ spacing that the envelope's load drain does not establish. Live-after preservati
 alone does not establish readiness. The builder neither validates these
 obligations nor inserts anchor-specific hazard spacing.
 
-The emitted call-target displacement includes the relocated instruction's four
-or eight bytes only when `emit_original` is true. With the original omitted,
-both placements emit the envelope at the trampoline start and call the same
-probe body, with identical bytes and attribution offsets. `original_byte_offset`
+For callable `AfterInst`, the call-target displacement accounts for the full
+`original_size` of the instruction emitted before the call envelope. With the
+original omitted, both placements emit the envelope at the trampoline start and
+call the same probe body, with identical bytes and attribution offsets. `original_byte_offset`
 then names the replacement body when present, or the return branch/end of the
 trampoline for empty deletion.
 `TrampolineBytes` reports the call envelope's offset and size separately from the
@@ -343,7 +405,7 @@ Per-arch specifics (scratch encodings, waitcnt split) live in `code/builders/spi
 
 - Encoding the forward `s_branch` that goes into the anchor slot, pointing at the trampoline's first word.
 - Emitting the trampoline body in order: `before_items` (each an `InlineAsmItem` containing one or more pre-encoded words), then the original instruction words when `emit_original`, then `after_items`. A return `s_branch` to `return_target` follows only when `returns_to_kernel`; nonterminal replacement uses `anchor_offset + original_size`, while terminal bodies omit the return.
-- Plan well-formedness: `original_size` is nonzero and dword-aligned, and `original_words.size() * sizeof(uint32_t) == original_size`. Original replay accepts 4/8-byte extents; an anchor splice accepts 4/8/12 bytes, with 12 allowed only when the original is omitted. Emitted branches must fit SOPP `simm16`. Source splices fill any bytes after the forward branch with NOPs.
+- Plan well-formedness: `original_size` is nonzero and dword-aligned, and `original_words.size() * sizeof(uint32_t) == original_size`. Replay and anchor splices accept complete 4/8/12-byte instructions. Emitted branches must fit SOPP `simm16`. Source splices fill any bytes after the forward branch with NOPs.
 - Architecture awareness — SOPP encoding format is uniform across AMDGPU but opcodes differ (e.g. `s_branch` is opcode 2 on GFX9/CDNA, opcode 32 on GFX12/RDNA4). All opcode selection goes through `instruction_builder.h` helpers.
 
 ### What it does NOT handle
@@ -369,7 +431,7 @@ Pure predicate over the anchor instruction and its position. Permanent structura
 Rules enforced:
 
 - `anchor_offset` is dword aligned.
-- `anchor.size()` is 4 or 8 and fits inside `text_bytes` (subtraction-based bounds check; resists overflow when `anchor_offset` is huge).
+- `anchor.size()` is 4, 8 or 12 and fits inside `text_bytes` (subtraction-based bounds check; resists overflow when `anchor_offset` is huge).
 - `anchor.raw_encoding()` is non-null.
 - `anchor` is not a branch / cond branch / indirect branch / indirect call / program terminator, and `branch_offset_bytes()` is `nullopt`.
 - `anchor.reads_pc()` is false: decoded ISA metadata identifies PC readers independently of their target-specific spellings. Set-PC and return-from-exception operations are also excluded by their decoded operation.
@@ -418,12 +480,16 @@ The intermediate site/plan types are expected to thicken as the framework grows 
 Owns ELF-level mutations. All operations apply checked branch splices to private original text. The common path applies
 its validated original-text anchor edits to a local text buffer, then
 assembles the new `.text` (the already-edited original text,
-then the probe bodies, the `s_nop`-padded entry-prologue stub if there is one, and
+then the probe bodies, the `s_nop`-padded entry-prologue stub if there is one,
 every trampoline appended after the original bytes with `append_words()` /
-`append_nop_padding()`), and applies it with a single `replace_text()`. A patch
+`append_nop_padding()`, and the code-end padding from `append_code_end_padding()`),
+and applies it with a single `replace_text()`. A patch
 carrying an entry prologue first calls `redirect_kernel_entry()` to point the
 descriptor at the stub, at the descriptor's original file offset, before
-`replace_text()` shifts the entry field with everything else. After text
+`replace_text()` shifts the entry field with everything else. The redirect also
+takes the end of the code and lowers a moved entry's `INST_PREF_SIZE` (see
+[Launch prefetch](#launch-prefetch)); DBT's descriptor commit passes the end of
+its translated `.text` and gets the same rule. After text
 replacement, it adds the `.rocjitsu.kernarg` record when entry storage is used.
 
 Resource edits use the descriptor rediscovered in that rewritten image.
@@ -485,8 +551,7 @@ collector checks full-text boundary coverage, ELF/section aliases, relocation
 admission, symbol endpoints, raw relative destinations and descriptor entries.
 Observation can supply its already decoded pristine index, existing patcher and
 resolved descriptor entries. Replacement/query/fork share pristine facts for
-independent mutants; both operations use local transactions. Observation's replay
-admission remains 4/8 bytes; the shared splice supports complete 4/8/12-byte extents.
+independent mutants; both operations use local transactions. Both observation replay and the shared splice accept complete 4/8/12-byte extents.
 
 Replacement/query/fork are the consumers of reusable ownership. A private
 `SourceTextFacts` owns the full-text index and collected references behind
@@ -668,7 +733,7 @@ with this callable precondition, independently of its EXEC policy.
 and probe-body contracts. Patch preflight additionally checks physical register
 usage, allocation and spill requirements.
 
-Fail-closed, each with a distinct message: an unrecognized convention; gfx1250/CDNA5 without a proof that all `MODE.VGPR_MSB` roles are zero at each call site (the instrumentor derives this from the sole kernel entry and rejects guests with calls); relative (`v_movrel*`) or GPR-indexed (`MODE.GPR_IDX_EN`) VGPR access, which displaces an encoded index at runtime and so loses live-ins rather than inventing them; relative SGPR access (the `s_movrel*` family, which displaces its index through M0 the same way), rejected by a mnemonic scan rather than by liveness, which models no scalar equivalent; a probe object without exactly one `.text`, or a body outside it, since `BasicBlock::build()` decodes nothing else and restarts its offsets per section; a body ahead of its section; no decoder for the arch; an undecodable `.text`; and an entry offset that starts no decoded block.
+Fail-closed, each with a distinct message: an unrecognized convention; gfx1250/CDNA5 without a proof that all `MODE.VGPR_MSB` roles are zero at each call site (analysis starts at the sole kernel entry and can follow one validated direct call to a local helper that preserves the VGPR bank state); relative (`v_movrel*`) or GPR-indexed (`MODE.GPR_IDX_EN`) VGPR access, which displaces an encoded index at runtime and so loses live-ins rather than inventing them; relative SGPR access (the `s_movrel*` family, which displaces its index through M0 the same way), rejected by a mnemonic scan rather than by liveness, which models no scalar equivalent; a probe object without exactly one `.text`, or a body outside it, since `BasicBlock::build()` decodes nothing else and restarts its offsets per section; a body ahead of its section; no decoder for the arch; an undecodable `.text`; and an entry offset that starts no decoded block.
 
 ### SpillManager
 
@@ -715,7 +780,7 @@ public:
 
 ISA-independent register-file model. `RegisterRef` is `(RegClass, uint16_t index, uint8_t width)` measured in 32-bit lanes. `RegisterSet` is three disjoint bitsets (SGPR / VGPR / ACC_VGPR) sized to the union of CDNA and RDNA hardware bounds (`REGISTER_SET_MAX_*`). For scratch selection across both families, `REGISTER_SET_ALLOCATABLE_SGPRS` gives the conservative `min(CDNA, RDNA)` bound.
 
-`RegisterSet` aliases the header-only `RegisterSetT`, selecting `RegisterSetWordType::Avx2M256` on AVX2 targets and `RegisterSetWordType::StandardUint64` otherwise. The enum selects an internal storage type (`__m256i` or a scalar unsigned integer) without passing vector types as template arguments. The register-set unit tests instantiate both storage types in AVX2 builds so the scalar fallback remains compiled and tested.
+RegisterSet uses fixed `uint64_t` words on every host. Bulk operations dispatch through `lib/array`. Its [tests](../lib/array/tests/) exercise the scalar backend and each SIMD tier supported by the host.
 
 `RegisterSet` exposes `expand` / `erase` / `contains` / `none` / `size` / `intersects`, the standard set operators (`|=`, `&=`, `-=`), and a `for_each` visitor that yields tracked single-lane `RegisterRef`s in (SGPR, VGPR, AccVGPR) ascending-index order.
 
@@ -728,7 +793,7 @@ For a code object with one queued `BeforeInst` at `anchor_offset` and no callabl
 1. **Lazy block decode:** On the first stage that needs the CFG, check source-target admission and select the concrete-target decoder, or the caller architecture's decoder when no concrete target binding exists. `BasicBlock::build` populates `blocks_`, and decoded instructions populate the full-text `InstructionBoundaries` index. An unsupported architecture or recognized source mismatch surfaces as a fatal error here. The final checked batch uses this same selection.
 2. **Validate:** `validate_points()` walks `points_`; for each, `find_instruction_at_offset()` locates the decoded `Instruction`, then `validate_anchor()` runs milestone-scoped + structural checks and produces a `ResolvedInstrumentationSite` capturing the original bytes.
 3. **Plan + build (preflight):** For each site, `make_trampoline_plan(site, arch, trampoline_offset)` produces a canonical inline-nop plan (`before_items = {{ s_nop 0 }}`, `emit_original = true`); `validate_inline_nop_plan()` rechecks shape; `TrampolineBuilder::build(plan)` lowers it to `TrampolineBytes`. The trampoline cursor begins at `patcher.text_size()` (the first byte of the local cave) and advances by each built trampoline's size. Nothing is written to the patcher yet.
-4. **Assemble + replace:** Once every site preflighted, collect the original-text anchor edits and apply them as one local checked transaction to the private text buffer, borrowing the source, selected decoder, full-text index, patcher, and collected kernel entries. Append probe bodies, the entry stub, and trampolines in their planned order. A KernelEntry callback changes the appended stub branch and does not produce an original-text anchor edit. A single `patcher.replace_text()` grows `.text` in place and fixes up the surrounding ELF (section/segment sizes, moved symbols, descriptor entries); Instrumentor retains responsibility for resource metadata.
+4. **Assemble + replace:** Once every site preflighted, collect the original-text anchor edits and apply them as one local checked transaction to the private text buffer, borrowing the source, selected decoder, full-text index, patcher, and collected kernel entries. Append probe bodies, the entry stub, and trampolines in their planned order, then the code-end padding. A KernelEntry callback changes the appended stub branch and does not produce an original-text anchor edit. A single `patcher.replace_text()` grows `.text` in place and fixes up the surrounding ELF (section/segment sizes, moved symbols, descriptor entries); Instrumentor retains responsibility for resource metadata.
 5. **Emit:** `patcher.emit()` returns the patched ELF.
 
 The trampolines live inside `.text`, immediately after the original kernel bytes (like what DBT currently does). Keeping a single executable `.text` section avoids loaders that only treat `.text` as executable, and keeps cave offsets expressible as `.text`-relative bytes. Because the original bytes do not move, no branch offsets in the original code are relocated — only the in-place `s_branch` at each anchor is rewritten. One site lays out as:
@@ -743,9 +808,12 @@ The trampolines live inside `.text`, immediately after the original kernel bytes
   [local cave, after the original bytes]
   @ trampoline_offset:
     s_nop 0                     <-- inline-nop body (the probe-call variant is described below)
-    <relocated original word(s)> <-- 4 or 8 bytes, same encoding as the anchor
+    <relocated original word(s)> <-- 4, 8 or 12 bytes, same encoding as the anchor
     s_branch <return>           <-- back to anchor_offset + original_size
+  [code-end padding]
 ```
+
+The cave ends with the padding the compiler ends `.text` with (LLVM's `EmitCodeEnd`, built by `append_code_end_padding()`), because the instruction prefetcher runs ahead of the last instruction it executes. GFX10 and later pad with `s_code_end` to an instruction-cache line (64 bytes on GFX10, 128 from GFX11), then 3 more lines; gfx90a, gfx94x and gfx950 pad with `s_nop 0` to 64 bytes, then 16 more lines; gfx908 has none. A patched object grows by at most 508 bytes more on GFX11+, 252 on GFX10 and 1,084 on CDNA2-4.
 
 Branch offsets are computed in SOPP `simm16` units; the trampoline must lie within `±32768 * 4` bytes of the anchor. For unusually large kernels this would require trampoline islands, which remain future work (same constraint as DBT code caves).
 
@@ -753,7 +821,7 @@ Branch offsets are computed in SOPP `simm16` units; the trampoline must lie with
 
 ## Instrumentation Flow (probe-call)
 
-A probe-call point sets `probe_obj` + `probe_symbol`. Resolution copies the probe's self-contained body (`rj_nop_probe`: `s_waitcnt` then `s_setpc_b64 s[30:31]`) once into the cave; sites sharing a `(probe_obj, probe_symbol)` reuse that one copy. The cave is laid out as `[probe bodies][s_nop padding][entry stub][trampolines]` after the original kernel bytes; the padding and stub are present only when the kernel has an entry prologue. The forward `s_branch` at the anchor targets the trampoline (not the body); the trampoline *calls* the body via `s_swappc_b64`.
+A probe-call point sets `probe_obj` + `probe_symbol`. Resolution copies the probe's self-contained body (`rj_nop_probe`: `s_waitcnt` then `s_setpc_b64 s[30:31]`) once into the cave; sites sharing a `(probe_obj, probe_symbol)` reuse that one copy. The cave is laid out as `[probe bodies][s_nop padding][entry stub][trampolines][code-end padding]` after the original kernel bytes; the padding and stub are present only when the kernel has an entry prologue. The forward `s_branch` at the anchor targets the trampoline (not the body); the trampoline *calls* the body via `s_swappc_b64`.
 
 The relocated original precedes the call envelope for `AfterInst` and follows
 it for `BeforeInst`:
@@ -800,6 +868,7 @@ it for `BeforeInst`:
     s_wait_alu 0xf1fc                   <-- RDNA4: completed restores before guest resume
     <relocated original word(s)>        <-- BeforeInst only: after the envelope
     s_branch <return>                   <-- back to anchor_offset + original_size
+  [code-end padding]                    <-- after the last trampoline
 ```
 
 The diagram labels both placements. With `probe_after_original=true`, the
@@ -856,7 +925,7 @@ A point may carry `probe_args`, a list of 32-bit values handed to the probe, eac
 
 **The framework's entry storage can be passed as a value.** `ProbeArgSource::LogBufferPtrLo` / `LogBufferPtrHi` name argument slots filled from `TrampolinePlan::entry_storage_base`, the persistent SGPR pair the kernel-entry prologue loaded the DBI payload pointer into. Unlike the `EXEC` sources, these read a pair that is live across the whole kernel rather than one the envelope just saved, so `plan_probe_call` keeps every dead-register choice off it at every site of such a kernel, not only the ones passing the pointer on. Liveness cannot supply that exclusion: the prologue's write lives in the cave, so the pair reads dead at every anchor. Three things fail the site closed: a plan naming no pair, a pair outside the kernel's ordinary SGPRs, and a probe body that writes the pair (nothing saves and restores it, so the value would be gone for every later site). `s_movrel*` anywhere in the kernel fails the entry prologue closed, since the storage floor is an operand scan that an M0-displaced write can land above. The prologue is not idempotent, so it runs from a stub only dispatch reaches (see *Placement*). `Instrumentor::patch()` requires an explicit `CallerSuppliedWrapper` binding for entry-storage arguments; resource changes also require a supported AMDHSA metadata note. Both patch entry points enforce this binding. Tests may skip that gate through `InstrumentorTestAccess` to inspect a plan or construct the wrapper themselves; the prologue planner's validation still runs.
 
-`kMaxProbeArgVgprs` is 16, an arbitrary cap. The convention fills `v0` upward through `v30` (`v31` is the packed workitem id), so 31 dwords is the most that arrive in registers; the cap sits well inside that because the free-register search would refuse an argument block near 31 long before the convention did, and only single-dword integer arguments have been measured.
+`kMaxProbeArgVgprs` is 24 single-dword arguments, the largest measured tensor sampling callback. The calling convention fills `v0` upward through `v30` and reserves `v31` for the packed workitem ID. The destination kernel must own every argument VGPR.
 
 **Emission.** `emit_probe_call()` writes the values with `v_mov_b32 vN, <literal>` (or `v_mov_b32 vN, <sgpr>` for a register-sourced slot, anchor `EXEC` or entry storage, which costs one word rather than two) **inside the full-mask window**, after the spill prologue and last before the call is set up. Three things fix that position:
 
@@ -927,7 +996,13 @@ The kernarg pair is the loads' address operand while the storage pairs are their
 
 ### Placement
 
-`Instrumentor::plan_entry_prologue` places the prologue in a stub in the cave, ending in an `s_branch` to the kernel's original entry, and `CodeObjectPatcher::redirect_kernel_entry` points the descriptor's `kernel_code_entry_byte_offset` at the stub. The original entry keeps its bytes, so it is an ordinary anchor and a point on it runs after the prologue. The cave becomes `[probe bodies][s_nop padding][entry stub][trampolines]`. Hardware takes the entry address shifted right by 8, so the padding (`padding_for_residue` / `append_nop_padding`, shared with DBT's launch stubs) gives the stub the original entry's 256-byte residue; `.text` grows in place, so the stub is as aligned as the entry. The padding is unreachable, since the probe bodies ahead of it end in their return. DBT's `append_relocated_kernel_text` is not reusable here: it builds a fresh `.text` around a relocated body, and DBI patches in place.
+`Instrumentor::plan_entry_prologue` places the prologue in a stub in the cave, ending in an `s_branch` to the kernel's original entry, and `CodeObjectPatcher::redirect_kernel_entry` points the descriptor's `kernel_code_entry_byte_offset` at the stub. The original entry keeps its bytes, so it is an ordinary anchor and a point on it runs after the prologue. The cave becomes `[probe bodies][s_nop padding][entry stub][trampolines][code-end padding]`. Hardware takes the entry address shifted right by 8, so the padding (`padding_for_residue` / `append_nop_padding`, shared with DBT's launch stubs) gives the stub the original entry's 256-byte residue; `.text` grows in place, so the stub is as aligned as the entry. The padding is unreachable, since the probe bodies ahead of it end in their return. DBT's `append_relocated_kernel_text` is not reusable here: it builds a fresh `.text` around a relocated body, and DBI patches in place.
+
+### Launch prefetch
+
+On GFX11 and later a wave prefetches `INST_PREF_SIZE` 128-byte instruction-cache lines from its entry at launch. On gfx1201 hardware a prefetch past the loaded code object is a fatal page fault, although no instruction reaches those bytes. The compiler sizes the field for the original entry, so from the stub, near the end of the patched `.text`, it can reach past the object. `CodeObjectPatcher::redirect_kernel_entry` therefore lowers it to the lines from the stub's line to the end of the code, rounded up as LLVM rounds the function's own size, and never raises it. The Instrumentor passes the end of its appended code (with explicit-entry requests, the end of the last entry's cave, since later caves follow each stub), so the prefetch stops inside the code-end padding. An unmoved entry keeps the compiler's value.
+
+gfx1250 gets the same rule. `Gfx1250PreservesSourceInstPrefSize` guards kernels that fail when part of their body falls outside the prefetch; the clamp keeps all code after the entry inside it. The simulator does not prefetch, so the rule is checked on the descriptor: `CodeObjectPatcher.RedirectKeepsTheLaunchPrefetchInsideTheCode`, `InstrumentorKernelBoundary.TheEntryStubPrefetchesOnlyThePatchedCode`, `InstrumentorDisjointEntries.BothSelectedEntriesHaveIndependentBootstrapResourcesAndMaps` for explicit-entry requests and, for gfx1250 B0-to-A0, `BinaryTranslatorE2E.Gfx1250MovedLastKernelPrefetchesOnlyItsCode`.
 
 The prologue is **not idempotent**: a second run would load through the guest kernarg pointer the first run restored. Dispatch is the only way into the stub, so a loop, call, rewritten return, or indirect jump that reaches the original entry runs guest code only. The simulator does not check the entry's alignment, so the 256-byte residue is asserted statically.
 

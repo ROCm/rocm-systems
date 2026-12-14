@@ -5,24 +5,58 @@
 // FP32 words; both results are staged before publishing potentially aliased outputs.
 
 #include "common/packed_alu.h"
+#include "common/simd.h"
 #include "common/validation.h"
+#include "fp/binary.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
 namespace {
-
 enum class Operation { Add, Mul, Fma };
 
-// Evaluate both selected FP32 results without changing host FP controls. Compatibility
-// retains guest rounding and the inherited per-operation denormal/NaN policy.
-template <int Lanes, bool OldCdna, Operation Op = Operation::Fma>
+#if defined(RJ_ARITH_HAVE_X86_64_V3) || defined(RJ_ARITH_HAVE_X86_64_V4)
+// Execute a validated Loose result through the existing numeric kernel, avoiding nested
+// public validation and dispatch. Return false when no SIMD backend is available.
+template <Operation Op>
+bool try_loose_simd(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
+                    const uint32_t *a, const uint32_t *b, const uint32_t *c) {
+#if defined(RJ_ARITH_HAVE_X86_64_V4)
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+    if constexpr (Op == Operation::Fma) {
+      rocjitsu::arith::fma_x86_64_v4(flags, exec_mask, mode, d, a, b, c);
+    } else {
+      constexpr auto operation =
+          Op == Operation::Add ? rocjitsu::arith::Binary::Add : rocjitsu::arith::Binary::Mul;
+      rocjitsu::arith::binary_x86_64_v4(operation, flags, exec_mask, mode, d, a, b);
+    }
+    return true;
+  }
+#endif
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+    if constexpr (Op == Operation::Fma) {
+      rocjitsu::arith::fma_x86_64_v3(flags, exec_mask, mode, d, a, b, c);
+    } else {
+      constexpr auto operation =
+          Op == Operation::Add ? rocjitsu::arith::Binary::Add : rocjitsu::arith::Binary::Mul;
+      rocjitsu::arith::binary_x86_64_v3(operation, flags, exec_mask, mode, d, a, b);
+    }
+    return true;
+  }
+#endif
+  return false;
+}
+
+#endif
+
+// Evaluate both selected FP32 results without changing host FP controls.
+template <int Lanes, bool OldCdna, Operation Op = Operation::Fma, bool Gfx950 = false>
 int packed_arithmetic(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
                       const uint32_t *const *a, const uint32_t *const *b,
                       const uint32_t *const *c) {
-  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
   constexpr uint64_t guest =
       rocjitsu::arith::kFmaGuestFpFlags | (OldCdna ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
   constexpr uint32_t all_modifiers =
@@ -36,20 +70,28 @@ int packed_arithmetic(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_
   if (int error = rocjitsu::arith::validate(flags, mode & ~uint64_t(known), guest)) {
     return error;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if constexpr (Gfx950) {
+    if (rocjitsu::arith::reports_fp_status(flags)) {
+      return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    }
+  } else if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
   }
-  flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) |
-          (compatibility ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS
-                         : RJ_ARITH_SEMANTICS_LOOSE);
-  const bool flush_output = flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+  if constexpr (!Gfx950) {
+    flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | (RJ_ARITH_SEMANTICS_LOOSE);
+  }
+  // Packed ADD/MUL flush after FP32 rounding, unlike FMA's intermediate tininess test. Exact
+  // gfx950 MUL instead keeps V_MUL_F32's rule (MI350X): tininess after rounding to 24 bits with
+  // an unbounded exponent, so (1 - 2^-24) * 2^-126 flushes although it rounds to 2^-126.
+  const bool flush_output = (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
+                            !(Gfx950 && Op == Operation::Mul && rocjitsu::arith::is_exact(flags));
   if constexpr (Op != Operation::Fma) {
-    // Packed ADD/MUL flush after FP32 rounding, unlike FMA's intermediate
-    // tininess test. Native ADD/MUL also always quiet signaling NaNs.
-    flags = (flags & ~RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) | RJ_ARITH_FP_IEEE_MODE;
+    // gfx942/gfx1250 always quiet signaling NaNs; gfx950 honors MODE.IEEE.
+    flags = (flags & ~(flush_output ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0)) |
+            (Gfx950 ? 0 : RJ_ARITH_FP_IEEE_MODE);
   }
   uint32_t result[2][Lanes];
   for (int word = 0; word < 2; ++word) {
@@ -66,12 +108,18 @@ int packed_arithmetic(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_
       const uint32_t *x[] = {a[selected & 1] + first};
       const uint32_t *y[] = {b[(selected >> 1) & 1] + first};
       int error;
-      if constexpr (Op == Operation::Fma) {
-        const uint32_t *z[] = {c[(selected >> 2) & 1] + first};
-        error = OldCdna ? rj_arith_v_fma_f32_w32(flags, block_exec_mask, arithmetic, out, x, y, z,
+      const uint32_t *z = Op == Operation::Fma ? c[(selected >> 2) & 1] + first : nullptr;
+#if defined(RJ_ARITH_HAVE_X86_64_V3) || defined(RJ_ARITH_HAVE_X86_64_V4)
+      if (!rocjitsu::arith::is_exact(flags) &&
+          try_loose_simd<Op>(flags, block_exec_mask, arithmetic, *out, *x, *y, z)) {
+        error = RJ_ARITH_SUCCESS;
+      } else
+#endif
+          if constexpr (Op == Operation::Fma) {
+        error = OldCdna ? rj_arith_v_fma_f32_w32(flags, block_exec_mask, arithmetic, out, x, y, &z,
                                                  nullptr)
                         : rj_arith_v_fma_f32_w32_gfx12(flags, block_exec_mask, arithmetic, out, x,
-                                                       y, z, nullptr);
+                                                       y, &z, nullptr);
       } else if constexpr (Op == Operation::Add) {
         error = OldCdna
                     ? rj_arith_v_add_f32_w32(flags, block_exec_mask, arithmetic, out, x, y, nullptr)
@@ -104,7 +152,6 @@ int packed_arithmetic(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_
   }
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace
 
 // Evaluate selected packed FP32 results, preserving inactive lanes and input aliases.
@@ -180,4 +227,48 @@ int rj_arith_v_pk_mul_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                       [[maybe_unused]] uint32_t *excp_flag_user) {
   return packed_arithmetic<32, false, Operation::Mul>(flags, exec_mask, instruction_flags, d, a, b,
                                                       nullptr);
+}
+
+int rj_arith_v_pk_fma_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, const uint32_t *const *c,
+                                     [[maybe_unused]] uint32_t *trapsts) {
+  return packed_arithmetic<32, true, Operation::Fma, true>(flags, exec_mask, instruction_flags, d,
+                                                           a, b, c);
+}
+
+int rj_arith_v_pk_fma_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, const uint32_t *const *c,
+                                     [[maybe_unused]] uint32_t *trapsts) {
+  return packed_arithmetic<64, true, Operation::Fma, true>(flags, exec_mask, instruction_flags, d,
+                                                           a, b, c);
+}
+
+int rj_arith_v_pk_add_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+  return packed_arithmetic<32, true, Operation::Add, true>(flags, exec_mask, instruction_flags, d,
+                                                           a, b, nullptr);
+}
+
+int rj_arith_v_pk_add_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+  return packed_arithmetic<64, true, Operation::Add, true>(flags, exec_mask, instruction_flags, d,
+                                                           a, b, nullptr);
+}
+
+int rj_arith_v_pk_mul_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+  return packed_arithmetic<32, true, Operation::Mul, true>(flags, exec_mask, instruction_flags, d,
+                                                           a, b, nullptr);
+}
+
+int rj_arith_v_pk_mul_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
+  return packed_arithmetic<64, true, Operation::Mul, true>(flags, exec_mask, instruction_flags, d,
+                                                           a, b, nullptr);
 }

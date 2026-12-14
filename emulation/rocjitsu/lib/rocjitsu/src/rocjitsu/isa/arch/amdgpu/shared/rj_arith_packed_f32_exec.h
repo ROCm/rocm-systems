@@ -27,13 +27,18 @@ inline void execute_packed_fma32(Wavefront &wave, FloatTernaryWave32Function wav
   VectorInput64 b(registers, wave, rhs, wave.exec(), /*packed_words=*/true, scalar_mode);
   VectorInput64 c(registers, wave, third, wave.exec(), /*packed_words=*/true, scalar_mode);
   const uint64_t exec_mask = wave.exec() & wave.vgpr_write_mask();
-  write_vector64_result(
+  uint32_t causes = 0;
+  const bool success = write_vector64_result(
       wave, registers, destination, exec_mask, [&](uint32_t *const *d, uint64_t write_mask) {
         return wave.wf_size() == 32 ? wave32(flags, uint32_t(write_mask), modifiers, d,
-                                             a.data.data(), b.data.data(), c.data.data(), nullptr)
+                                             a.data.data(), b.data.data(), c.data.data(), &causes)
                                     : wave64(flags, write_mask, modifiers, d, a.data.data(),
-                                             b.data.data(), c.data.data(), nullptr);
+                                             b.data.data(), c.data.data(), &causes);
       });
+  if (success) {
+    wave.set_trapsts(wave.trapsts() | causes);
+    wave.raise_alu_causes(causes);
+  }
 }
 
 // Execute two independent FP32 binary operations with the same pair-source policy.
@@ -50,13 +55,18 @@ inline void execute_packed_binary32(Wavefront &wave, FloatBinary32Function wave3
   VectorInput64 a(registers, wave, lhs, wave.exec(), /*packed_words=*/true, scalar_mode);
   VectorInput64 b(registers, wave, rhs, wave.exec(), /*packed_words=*/true, scalar_mode);
   const uint64_t exec_mask = wave.exec() & wave.vgpr_write_mask();
-  write_vector64_result(
+  uint32_t causes = 0;
+  const bool success = write_vector64_result(
       wave, registers, destination, exec_mask, [&](uint32_t *const *d, uint64_t write_mask) {
         return wave.wf_size() == 32
                    ? wave32(flags, uint32_t(write_mask), modifiers, d, a.data.data(), b.data.data(),
-                            nullptr)
-                   : wave64(flags, write_mask, modifiers, d, a.data.data(), b.data.data(), nullptr);
+                            &causes)
+                   : wave64(flags, write_mask, modifiers, d, a.data.data(), b.data.data(), &causes);
       });
+  if (success) {
+    wave.set_trapsts(wave.trapsts() | causes);
+    wave.raise_alu_causes(causes);
+  }
 }
 
 } // namespace rocjitsu::amdgpu::arith
