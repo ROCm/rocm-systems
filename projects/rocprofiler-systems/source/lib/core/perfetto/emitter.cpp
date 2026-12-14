@@ -3,6 +3,7 @@
 
 #include "core/perfetto/emitter.hpp"
 
+#include "common/clocks.hpp"
 #include "core/node_info.hpp"
 
 #include <cstdint>
@@ -83,6 +84,8 @@ fill_clock_snapshot_packet(::perfetto::protos::pbzero::TracePacket& packet,
 {
     constexpr auto k_boottime_id =
         static_cast<std::uint32_t>(::perfetto::protos::pbzero::BUILTIN_CLOCK_BOOTTIME);
+    static_assert(clocks::timeline::k_timeline_clock_id == CLOCK_BOOTTIME,
+                  "Perfetto labels timeline timestamps as BUILTIN_CLOCK_BOOTTIME");
     constexpr auto k_realtime_id =
         static_cast<std::uint32_t>(::perfetto::protos::pbzero::BUILTIN_CLOCK_REALTIME);
 
