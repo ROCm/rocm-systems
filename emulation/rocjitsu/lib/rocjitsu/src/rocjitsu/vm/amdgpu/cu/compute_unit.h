@@ -182,9 +182,13 @@ public:
     bool xcnt_checks_enabled() const {
       return arch == rocjitsu::IsaFamily::Cdna5 && xcnt_diagnostics != MemoryWaitDiagnostics::Off;
     }
-    /// @brief Whether either core memory-result or replay-source checking is enabled.
+    bool gfx10_capture_enabled() const {
+      return arch == rocjitsu::IsaFamily::Rdna1 && instruction_hazard_diagnostics;
+    }
+    /// @brief Whether a checker needs memory issue and completion positions.
     bool memory_wait_checks_enabled() const {
-      return memory_wait_diagnostics != MemoryWaitDiagnostics::Off || xcnt_checks_enabled();
+      return memory_wait_diagnostics != MemoryWaitDiagnostics::Off || xcnt_checks_enabled() ||
+             gfx10_capture_enabled();
     }
   };
 

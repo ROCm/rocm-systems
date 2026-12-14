@@ -167,6 +167,8 @@ public:
   ~MemoryWaitScoreboard();
   /// Check an issued instruction before its architectural register effects.
   void check_issue(const Instruction &inst, Wavefront &wf, ComputeUnitCore &cu);
+  /// Tie a GFX10.1 EXEC source to the native memory position just issued.
+  void capture_exec_source(WaitCounterKind counter, uint64_t pc);
   class Event {
   public:
     uint64_t sequence;
@@ -371,12 +373,19 @@ private:
   std::vector<Order> orders_;
   std::array<uint16_t, kCounters> last_order_{};
   bool xcnt_scalar_ = false;
-  struct Translation {
+  struct Completion {
     uint64_t sequence;
-    uint64_t completion_sequence;
-    WaitCounterKind completion;
+    WaitCounterKind counter;
     uint16_t order;
     uint64_t order_sequence;
+  };
+  Completion last_issue(WaitCounterKind counter) const;
+  bool completed(const Completion &position) const {
+    return completed(position.counter, position.sequence, position.order, position.order_sequence);
+  }
+  struct Translation {
+    uint64_t sequence;
+    Completion primary;
   };
   std::vector<Translation> translations_;
   // Reuse classification storage for consecutive pending-result and counter-capacity checks.

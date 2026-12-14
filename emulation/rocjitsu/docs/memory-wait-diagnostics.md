@@ -59,10 +59,20 @@ physical register, the guard or additional spacing needed, and the wave's
 EXEC and M0 at the consumer. Each CU prints up to 16 distinct warnings.
 `ComputeUnitCore::instruction_hazard_count()` counts repeat occurrences too.
 Checks cover only the instructions that run. The checker assumes
-co-execution for the selected CDNA5 matrix operations. These per-wave
-checks exclude general expert-scheduling VA_VDST and VM_VSRC counters. They do not model stale values
-or change the result of functional execution. Checkpoints retain the
-setting. Pending instruction windows start empty after a restore.
+co-execution for the selected CDNA5 matrix operations. These checks
+exclude general expert-scheduling VA_VDST and VM_VSRC counters. They do
+not model stale values or change the result of functional execution.
+Checkpoints retain the setting. Pending instruction windows start empty
+after a restore.
+
+RDNA1 also has a VM_VSRC dependency in ordinary scheduling mode. The
+simulator checks explicit and implicit scalar writes to EXEC while an
+active VMEM or DS instruction can still be reading that mask. A VALU,
+a zero VM_VSRC wait or a packed `s_waitcnt 0` releases these sources.
+Native completion retires just the covered issues, using the executed
+route for FLAT accesses. This check uses memory counter positions even
+with memory-result diagnostics off. It does not track other RDNA1 scalar
+sources or assign an EXEC source to operand-free cache invalidations.
 
 [Static wait checking](waitcheck/README.md#instruction-hazards) lists the
 rules and explains how static and runtime findings can differ.

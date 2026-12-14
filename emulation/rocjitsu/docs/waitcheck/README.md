@@ -44,6 +44,11 @@ gap if EXEC suppressed the moves. The dynamic checker
 identifies the producer and consumer on the path taken. An unresolved indirect branch still makes the
 static result incomplete.
 
+The RDNA1 qualification entry point also checks scalar overwrites of
+VMEM and DS sources in ordinary scheduling mode. The per-wave checker
+covers EXEC, including the implicit definition in `s_and_saveexec_b32`.
+The qualification API does not add gfx101x to the CLI's target list.
+
 ## Check a kernel
 
 ```sh

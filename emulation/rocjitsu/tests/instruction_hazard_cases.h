@@ -209,4 +209,31 @@ inline std::vector<uint32_t> rdna4_carry_chain(bool guard) {
   return code;
 }
 
+// Ordinary scheduling on gfx101x. Issued memory operations read EXEC
+// even when the following scalar instruction writes the mask implicitly.
+template <typename Check> void check_rdna1_exec_capture(Check check) {
+  constexpr uint32_t load = 0xdc308000, address = 0x02180000; // global_load_dword v2, v0, s[24:25]
+  constexpr uint32_t save = 0xbe853c00;                       // s_and_saveexec_b32 s5, s0
+  constexpr uint32_t vm = 0xbf8c3f70, lgkm = 0xbf8cc07f, vs = 0xbbfd0000;
+  constexpr uint32_t dep = 0xbfa3ff03; // depctr_vm_vsrc(0)
+  auto probe = [&](std::vector<uint32_t> words, bool missing) {
+    words.insert(words.begin(), 0xbefe0381); // s_mov_b32 exec_lo, 1
+    check(words, missing);
+  };
+  probe({load, address, save}, true);
+  probe({load, address, 0xbefe0380}, true);       // Explicit EXEC_LO write.
+  probe({load, address, 0xbfa3ff07, save}, true); // Nonzero VM_VSRC.
+  probe({load, address, lgkm, save}, true);       // Wrong completion counter.
+  probe({load, address, dep, save}, false);
+  probe({load, address, vm, save}, false);
+  probe({load, address, 0x7e000000, save}, false); // v_nop
+  probe({load, address, 0xbf8c0000, save}, false); // Packed wait for zero.
+  probe({0xd8d80000, 0x03000001, vm, save}, true); // ds_read_b32 v3, v1
+  probe({0xd8d80000, 0x03000001, lgkm, save}, false);
+  probe({0xdc708000, 0x007d0300, vm, save}, true); // global_store_dword v[0:1], v3, off
+  probe({0xdc708000, 0x007d0300, vs, save}, false);
+  probe({0xe1c40000, 0, save}, false); // buffer_gl0_inv has no EXEC operand.
+  probe({load, address, 0xe1c40000, 0, save}, true);
+}
+
 } // namespace rocjitsu::test

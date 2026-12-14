@@ -2056,7 +2056,18 @@ struct MemoryWaitScoreboard::InstructionState {
     waitcheck_detail::TransResultHazard window;
   };
   std::vector<TransWord> trans;
+  struct ExecSource {
+    uint64_t pc;
+    Completion primary;
+  };
+  std::vector<ExecSource> exec_sources;
 };
+
+void MemoryWaitScoreboard::capture_exec_source(WaitCounterKind counter, uint64_t pc) {
+  if (!instruction_state_)
+    instruction_state_ = std::make_unique<InstructionState>();
+  instruction_state_->exec_sources.push_back({pc, last_issue(counter)});
+}
 
 MemoryWaitScoreboard::MemoryWaitScoreboard(MemoryWaitShadow &shadow, const Wavefront *wave)
     : pending_(shadow), wave_(wave) {
@@ -2076,6 +2087,7 @@ void MemoryWaitScoreboard::check_issue(const Instruction &inst, Wavefront &wf,
     if (instruction_state_) {
       instruction_state_->spacing.clear();
       instruction_state_->trans.clear();
+      instruction_state_->exec_sources.clear();
       Rules::clear_all_sgpr_hazards(instruction_state_->scalar);
       instruction_state_->scalar.consecutive_ds_nops = 0;
     }
@@ -2087,6 +2099,42 @@ void MemoryWaitScoreboard::check_issue(const Instruction &inst, Wavefront &wf,
     instruction_state_ = std::make_unique<InstructionState>();
   }
   auto &state = *instruction_state_;
+  if (arch == IsaFamily::Rdna1) {
+    auto &sources = state.exec_sources;
+    if (sources.empty())
+      return;
+    if (Rules::releases_gfx10_scalar_sources(inst, arch)) {
+      sources.clear();
+    } else if (op == Operation::S_WAITCNT_DEPCTR) {
+      const auto fields = Rules::explicit_wait_fields(inst, arch);
+      if (fields.succeeded() && fields.value() &&
+          (*fields.value())[static_cast<size_t>(WaitCounterKind::VmVsrc)] == 0)
+        sources.clear();
+    } else if (Rules::checks_scalar_source(waitcheck_detail::WaitEventKind::Gfx10ScalarSource,
+                                           inst)) {
+      bool writes = false;
+      visit_registers(inst, wf, true,
+                      [&](RegisterRef reg, uint64_t lanes, uint8_t bytes, bool write) {
+                        writes |= write && lanes && bytes && reg.cls == RegClass::EXEC &&
+                                  reg.index < wf.wf_size() / 32;
+                      });
+      if (writes) {
+        // Two FLAT completion positions can protect the same source.
+        std::optional<uint64_t> previous;
+        for (const auto &source : sources) {
+          if (previous == source.pc)
+            continue;
+          previous = source.pc;
+          cu.report_instruction_hazard(
+              wf, source.pc,
+              "missing " +
+                  waitcheck_detail::wait_expression(WaitCounterKind::VmVsrc, 0, arch).value() +
+                  " before def of exec");
+        }
+      }
+    }
+    return;
+  }
   if (rdna4) {
     (void)Rules::apply_sgpr_hazard_ds_nop_cull(state.scalar, inst.mnemonic());
     Rules::apply_sgpr_hazard_memory_cull(state.scalar, inst);
@@ -2282,6 +2330,12 @@ bool MemoryWaitScoreboard::cancel_issue_units(uint64_t pc,
       unordered_[i] = false;
       ordering_kinds_[i] = 0;
     }
+  }
+  if (instruction_state_) {
+    std::erase_if(instruction_state_->exec_sources, [&](const auto &source) {
+      const auto i = static_cast<size_t>(source.primary.counter);
+      return units[i] && source.pc == pc && source.primary.sequence == sequences[i];
+    });
   }
   std::erase_if(translations_, [&](const auto &entry) {
     const auto xcounter = static_cast<size_t>(WaitCounterKind::X);
@@ -2725,13 +2779,16 @@ void MemoryWaitScoreboard::retire_completed() {
   if (size != events_.size()) {
     rebuild_mask();
   }
+  if (instruction_state_) {
+    std::erase_if(instruction_state_->exec_sources,
+                  [&](const auto &source) { return completed(source.primary); });
+  }
   if (!xcnt_scalar_ && outstanding(WaitCounterKind::X)) {
     // Completion proves translation. Map the waited counter position back
     // into the ordered X queue; counts from mixed families are not X ages.
     uint64_t translated = 0;
     for (const auto &entry : translations_) {
-      if (completed(entry.completion, entry.completion_sequence, entry.order,
-                    entry.order_sequence)) {
+      if (completed(entry.primary)) {
         translated = std::max(translated, entry.sequence);
       }
     }
@@ -2749,13 +2806,16 @@ void MemoryWaitScoreboard::xcnt_group(bool scalar) {
   xcnt_scalar_ = scalar;
 }
 
+MemoryWaitScoreboard::Completion MemoryWaitScoreboard::last_issue(WaitCounterKind counter) const {
+  const auto i = static_cast<size_t>(counter);
+  const auto order = last_order_[i];
+  return {issued_[i], counter, order, order == kUnordered ? 0 : orders_[order].issued};
+}
+
 uint64_t MemoryWaitScoreboard::issue_xcnt(std::optional<WaitCounterKind> completion, bool scalar) {
   const auto sequence = issue(WaitCounterKind::X, scalar);
   if (!scalar && completion) {
-    const auto i = static_cast<size_t>(*completion);
-    const auto order = last_order_[i];
-    translations_.push_back({sequence, issued_[i], *completion, order,
-                             order == kUnordered ? 0 : orders_[order].issued});
+    translations_.push_back({sequence, last_issue(*completion)});
   }
   return sequence;
 }

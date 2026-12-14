@@ -2547,7 +2547,8 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
            (kind == WaitEventKind::VmemNoSamplerLoad && has_ordered_vmem_writeback(config_.arch));
   };
   const auto *info = inst.amdgpu_memory_issue_info();
-  if (!config_.xcnt_checks_enabled() && info && info->counter_obligations().size() == 1) {
+  if (!config_.xcnt_checks_enabled() && !config_.gfx10_capture_enabled() && info &&
+      info->counter_obligations().size() == 1) {
     const auto obligation = info->counter_obligations().front();
     const auto completion = obligation.completion_class();
     const bool lds = completion == MemoryCompletionClass::LDS;
@@ -2690,15 +2691,24 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
   }
   const auto memory_lanes = MemoryWaitScoreboard::memory_lanes(inst, wf);
   const uint64_t vector_lanes = memory_lanes.result;
+  bool captures_exec = false;
+  if (config_.gfx10_capture_enabled() && memory_lanes.issue && wf.exec()) {
+    auto source =
+        std::ranges::find(classified, WaitEventKind::Gfx10ScalarSource, &ClassifiedEvent::kind);
+    if (source != classified.end()) {
+      source->assume_gfx101x_scalar_invalidations(inst);
+      captures_exec = source->check_exec_defs;
+    }
+  }
 
   // Source checks precede this pure FLAT domain calculation. Resolve admission,
   // overwrite ordering and result readiness before execution.
   const bool flat = inst.amdgpu_memory_addressing() == MemoryAddressing::Flat;
   const bool issue_both = flat && flat_issues_both_counter_domains(config_.arch, wf.exec());
-  // A store occupying both counters needs the route only to track replay.
+  // A store occupying both counters needs the route to track source lifetimes.
   // It has no register result whose readiness depends on the destination.
-  const bool plan_routes =
-      flat && (!issue_both || track_xcnt || classified.front().kind != WaitEventKind::FlatStore);
+  const bool plan_routes = flat && (!issue_both || track_xcnt || captures_exec ||
+                                    classified.front().kind != WaitEventKind::FlatStore);
   const auto planned_flat =
       plan_routes
           ? MemoryWaitScoreboard::flat_lanes(
@@ -2958,6 +2968,11 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
     }
     const auto sequence =
         scoreboard.issue(event, config_.arch, scoreboard.issue_units(inst, event, config_.arch));
+    // An active FLAT lane captures its mask by completion on its actual
+    // route. An empty bookkeeping slot on the other FIFO cannot prove it.
+    if (captures_exec && (!flat || flat_counter_lanes(counter))) {
+      scoreboard.capture_exec_source(counter, wf.pc);
+    }
     if (counter == xcnt_completion_counter) {
       xcnt_completion = counter;
     }

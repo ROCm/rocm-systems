@@ -10609,6 +10609,29 @@ TEST(WaitcheckTest, ExecutableSectionOutsideTextReportsIncomplete) {
 
 } // namespace
 
+TEST(InstructionHazardTest, StaticRdna1ExecCapture) {
+  using namespace waitcheck_helpers;
+  rocjitsu::test::check_rdna1_exec_capture([](std::vector<uint32_t> words, bool missing) {
+    SCOPED_TRACE(testing::PrintToString(words));
+    words.push_back(0xbf810000); // s_endpgm
+    const auto bytes =
+        waitcheck_test::make_gfx_code_object(words, EF_AMDGPU_MACH_AMDGCN_GFX1010,
+                                             /*wave32=*/true, /*allocation_alias=*/false);
+    const AmdGpuCodeObject object(bytes.data(), bytes.size());
+    WaitcheckOptions options;
+    options.assume_gfx101x_scalar_invalidations = true;
+    const auto r = analyze_rdna1_waitcnts_for_qualification(object, options);
+    ASSERT_TRUE(r.complete && r.supported) << r.analysis_error;
+    EXPECT_EQ(std::ranges::count_if(r.diagnostics,
+                                    [](const auto &d) {
+                                      return d.counter == WaitCounterKind::VmVsrc &&
+                                             d.reg.cls == RegClass::EXEC;
+                                    }),
+              int(missing))
+        << diagnostic_summary(r);
+  });
+}
+
 TEST(InstructionHazardTest, StaticSpacing) {
   rocjitsu::test::check_instruction_spacing_examples([](auto arch, auto target, unsigned wave,
                                                         const auto &words, unsigned slots) {

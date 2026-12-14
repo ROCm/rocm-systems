@@ -11410,14 +11410,15 @@ TEST(XcntExecutionTest, WordwiseBufferDataRetainsItsBackedReplaySource) {
 }
 
 static void run_instruction_probe(rocjitsu::IsaFamily arch, unsigned wave,
-                                  const std::vector<uint32_t> &words, bool missing,
+                                  const std::vector<uint32_t> &words, unsigned warnings,
                                   rj_code_target_id_t target = ROCJITSU_CODE_TARGET_INVALID,
-                                  bool all = true) {
+                                  bool all = true,
+                                  MemoryWaitDiagnostics memory_mode = MemoryWaitDiagnostics::Warn) {
   GpuMemory memory("trans_use_memory");
   L2Cache l2("trans_use_cache");
   l2.set_backing_memory(&memory);
   ComputeUnitCore::Config config{};
-  config.memory_wait_diagnostics = MemoryWaitDiagnostics::Warn;
+  config.memory_wait_diagnostics = memory_mode;
   config.instruction_hazard_diagnostics = all;
   config.target = target;
   config.arch = arch;
@@ -11446,7 +11447,7 @@ static void run_instruction_probe(rocjitsu::IsaFamily arch, unsigned wave,
     cu->step();
   }
   ASSERT_EQ(wf->pc, end);
-  EXPECT_EQ(cu->instruction_hazard_count(), unsigned(missing));
+  EXPECT_EQ(cu->instruction_hazard_count(), warnings);
 }
 
 TEST(MemoryWaitExecutionTest, Gfx1250PartialTransDestinationNeedsFourValusOrVaVdstZero) {
@@ -11538,6 +11539,34 @@ TEST(MemoryWaitExecutionTest, Rdna3TransUseNeedsZeroVaVdstWithinBothIssueWindows
       }
     }
   }
+}
+
+TEST(InstructionHazardTest, DynamicRdna1ExecCapture) {
+  rocjitsu::test::check_rdna1_exec_capture([](const auto &words, bool missing) {
+    SCOPED_TRACE(testing::PrintToString(words));
+    run_instruction_probe(IsaFamily::Rdna1, 32, words, missing);
+    run_instruction_probe(IsaFamily::Rdna2, 32, words, false);
+  });
+}
+
+TEST(InstructionHazardTest, DynamicRdna1ExecCaptureFollowsNativeIssue) {
+  constexpr auto arch = IsaFamily::Rdna1;
+  constexpr uint32_t load = 0xdc308000, v2 = 0x02180000, v3 = 0x03180000;
+  constexpr uint32_t save = 0xbe853c00, hi = 0xbeff0381;
+  constexpr uint32_t vm = 0xbf8c3f70, lgkm = 0xbf8cc07f;
+  run_instruction_probe(arch, 32, {load, v2, save}, 0, ROCJITSU_CODE_TARGET_INVALID, false);
+  run_instruction_probe(arch, 32, {load, v2, save}, 1, ROCJITSU_CODE_TARGET_INVALID, true,
+                        MemoryWaitDiagnostics::Off);
+  run_instruction_probe(arch, 32, {0xbefe0380, load, v2, 0xbefe0381}, 0); // No issued lanes.
+  run_instruction_probe(arch, 32, {load, v2, hi}, 0); // EXEC_HI unused in wave32.
+  run_instruction_probe(arch, 64, {load, v2, hi}, 1);
+  run_instruction_probe(arch, 32, {load, v2, load, v3, save}, 2);
+  run_instruction_probe(arch, 32, {load, v2, load, v3, vm + 1, save}, 1);
+  run_instruction_probe(arch, 32, {load, v2, 0xbf820001, 0xbfa3ff03, save}, 1);
+  run_instruction_probe(arch, 32, {load, v2, 0xbfa20000, save}, 0); // s_wait_idle
+  // The address is global. LGKM does not drain the FLAT load's VMEM route.
+  run_instruction_probe(arch, 32, {0xdc300000, 0x037d0000, lgkm, save}, 1);
+  run_instruction_probe(arch, 32, {0xdc300000, 0x037d0000, vm, save}, 0);
 }
 
 TEST(InstructionHazardTest, DynamicSpacing) {
