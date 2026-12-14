@@ -72,26 +72,31 @@ HIP_TEST_CASE(Unit_hipIpcOpenMemHandle_Negative_Open_In_Two_Contexts_Same_Device
   auto pid = fork();
   REQUIRE(pid >= 0);
   if (pid == 0) {  // child
-    REQUIRE(close(fd[1]) == 0);
+    try {
+      REQUIRE(close(fd[1]) == 0);
 
-    hipIpcMemHandle_t handle;
-    REQUIRE(read(fd[0], &handle, sizeof(handle)) >= 0);
-    REQUIRE(close(fd[0]) == 0);
+      hipIpcMemHandle_t handle;
+      REQUIRE(read(fd[0], &handle, sizeof(handle)) >= 0);
+      REQUIRE(close(fd[0]) == 0);
 
-    hipDeviceptr_t ptr_child;
-    HIP_CHECK(hipIpcOpenMemHandle(reinterpret_cast<void**>(&ptr_child), handle,
-                                  hipIpcMemLazyEnablePeerAccess));
+      hipDeviceptr_t ptr_child;
+      HIP_CHECK(hipIpcOpenMemHandle(reinterpret_cast<void**>(&ptr_child), handle,
+                                    hipIpcMemLazyEnablePeerAccess));
 
-    HIP_CHECK(hipInit(0));
-    hipCtx_t ctx;
-    HIP_CHECK(hipCtxCreate(&ctx, 0, 0));
+      HIP_CHECK(hipInit(0));
+      hipCtx_t ctx;
+      HIP_CHECK(hipCtxCreate(&ctx, 0, 0));
 
-    hipDeviceptr_t ptr_child_ctx;
-    HIP_CHECK_ERROR(hipIpcOpenMemHandle(reinterpret_cast<void**>(&ptr_child_ctx), handle,
-                                        hipIpcMemLazyEnablePeerAccess),
-                    hipErrorInvalidResourceHandle);
+      hipDeviceptr_t ptr_child_ctx;
+      HIP_CHECK_ERROR(hipIpcOpenMemHandle(reinterpret_cast<void**>(&ptr_child_ctx), handle,
+                                          hipIpcMemLazyEnablePeerAccess),
+                      hipErrorInvalidResourceHandle);
+    } catch (const Catch::TestFailureException&) {
+      // The child must not continue running tests in the inherited Catch2 runner.
+      std::exit(EXIT_FAILURE);
+    }
 
-    exit(0);
+    std::exit(EXIT_SUCCESS);
   } else {  // parent
     REQUIRE(close(fd[0]) == 0);
 
@@ -103,7 +108,14 @@ HIP_TEST_CASE(Unit_hipIpcOpenMemHandle_Negative_Open_In_Two_Contexts_Same_Device
     REQUIRE(write(fd[1], &handle, sizeof(handle)) >= 0);
     REQUIRE(close(fd[1]) == 0);
 
-    REQUIRE(wait(NULL) >= 0);
+    int status{};
+    pid_t waited{};
+    do {
+      waited = waitpid(pid, &status, 0);
+    } while (waited == -1 && errno == EINTR);
+    REQUIRE(waited == pid);
+    REQUIRE(WIFEXITED(status));
+    REQUIRE(WEXITSTATUS(status) == EXIT_SUCCESS);
 
     HIP_CHECK(hipFree(reinterpret_cast<void*>(ptr)));
   }
