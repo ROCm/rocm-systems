@@ -1013,10 +1013,11 @@ The instrumentor writes a `.rocjitsu.kernarg` record for the kernel under varian
 `kDbiEntryPayloadName` (`"dbi-log-buffer"`). A `CallerSuppliedWrapper` runtime
 passes that record's `original_kernarg_size` and payload size and alignment to
 `make_kernarg_extension_layout`. The prologue uses the same original extent and
-payload layout for its load offsets. If the source descriptor enables a kernarg
-pointer and leaves `kernarg_size` at zero, the instrumentor resolves the
-original extent from the kernel's AMDHSA metadata before writing the record
-and building the prologue. For a metadata extent of 176 bytes, the saved
+payload layout for its load offsets. The instrumentor resolves the original
+extent from the kernel's named AMDHSA metadata before writing the record and
+building the prologue, whether the source descriptor's `kernarg_size` is zero
+or nonzero. A nonzero descriptor size must agree with the metadata; zero
+leaves the extent unspecified. For a metadata extent of 176 bytes, the saved
 original pointer is at byte 176 and the 8-byte DBI payload is at byte 184.
 The wrapper copies the original argument bytes at the start to preserve source
 kernarg offsets.
