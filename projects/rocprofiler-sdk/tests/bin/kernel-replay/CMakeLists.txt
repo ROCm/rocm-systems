@@ -48,3 +48,17 @@ find_package(rocprofiler-sdk-roctx REQUIRED)
 target_link_libraries(
     kernel-replay-regions PRIVATE rocprofiler-sdk::tests-build-flags
                                   rocprofiler-sdk-roctx::rocprofiler-sdk-roctx)
+
+# The application of the kernel replay worked example in the documentation. Its source is
+# the sample samples/kernel_replay/stream.cpp. It is built here as well, under another
+# target name, so that the rocprofv3 kernel replay tests can run it.
+get_filename_component(
+    KERNEL_REPLAY_STREAM_SOURCE
+    "${CMAKE_CURRENT_LIST_DIR}/../../../samples/kernel_replay/stream.cpp" ABSOLUTE)
+if(EXISTS "${KERNEL_REPLAY_STREAM_SOURCE}")
+    set_source_files_properties("${KERNEL_REPLAY_STREAM_SOURCE}" PROPERTIES LANGUAGE HIP)
+    add_executable(kernel-replay-stream-app)
+    target_sources(kernel-replay-stream-app PRIVATE "${KERNEL_REPLAY_STREAM_SOURCE}")
+    target_link_libraries(kernel-replay-stream-app
+                          PRIVATE rocprofiler-sdk::tests-build-flags)
+endif()
