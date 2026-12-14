@@ -144,7 +144,15 @@ target-less dynamic zero-addend `R_AMDGPU_ABS32_LO`, `R_AMDGPU_ABS32_HI`,
 `R_AMDGPU_ABS64`, and `R_AMDGPU_ABS32` relocations to ordinary text symbols, and
 `R_AMDGPU_RELATIVE64` addends into `.text`. The explicit-symbol forms store,
 respectively, the low 32 bits, high 32 bits, full 64 bits, or truncated 32 bits
-of the relocated symbol value.
+of the relocated symbol value. A target-less record that names code (an
+`R_AMDGPU_RELATIVE64` addend into `.text`, or a symbol defined there) counts
+only when an `SHF_ALLOC` section contains its write address (an
+explicit-target record follows its target section's flag). ROCr still writes a
+target-less slot that no section covers, so when growing `.text` moves such a
+slot, translation refuses instead of leaving an old code address there.
+Handling a slot no section covers is deferred: when growth leaves such a slot
+in place, translation accepts the object and the pointer can keep its old code
+address.
 
 ROCr derives dynamic `STT_OBJECT`, `STT_AMDGPU_HSA_KERNEL`, and `STT_FUNC`
 addresses from `st_value`; only `STT_FUNC` is treated here as a
