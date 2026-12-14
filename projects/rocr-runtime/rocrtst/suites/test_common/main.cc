@@ -205,6 +205,27 @@ TEST(rocrtstFunc, Metadata_Optional_Dispatch_Empty_EventId) {
     RunCustomTestEpilog(&tst);
 }
 
+TEST(rocrtstFunc, Metadata_Optional_Dispatch_Empty_KernelDescriptor) {
+    MetadataOptionalFields tst;
+    if (!RunCustomTestProlog(&tst)) return;
+    tst.DispatchWithEmptyField(MetadataOptionalFields::EmptyField::kKernelDescriptor);
+    RunCustomTestEpilog(&tst);
+}
+
+TEST(rocrtstFunc, Metadata_Optional_Dispatch_Empty_KernargPreload) {
+    MetadataOptionalFields tst;
+    if (!RunCustomTestProlog(&tst)) return;
+    tst.DispatchWithEmptyField(MetadataOptionalFields::EmptyField::kKernargPreload);
+    RunCustomTestEpilog(&tst);
+}
+
+TEST(rocrtstFunc, Metadata_Optional_Dispatch_Empty_All) {
+    MetadataOptionalFields tst;
+    if (!RunCustomTestProlog(&tst)) return;
+    tst.DispatchWithEmptyField(MetadataOptionalFields::EmptyField::kAll);
+    RunCustomTestEpilog(&tst);
+}
+
 TEST(rocrtstFunc, Metadata_Optional_Barrier_Baseline) {
     MetadataOptionalFields tst;
     if (!RunCustomTestProlog(&tst)) return;
