@@ -56,8 +56,9 @@ The documentation is structured as follows:
       * :ref:`using-thread-trace`
       * :ref:`using-rocprofv3-on-wsl`
       * :ref:`using-spm`
-      * :ref:`using-kernel-replay`
+      * :ref:`using-application-replay`
       * :ref:`using-kernel-replay-rocprofv3`
+      * :ref:`using-kernel-replay`
       * :doc:`Samples <how-to/samples>`
 
    .. grid-item-card:: API reference

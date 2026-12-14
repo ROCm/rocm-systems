@@ -88,7 +88,7 @@ CONFIG PHASE_ENTER
 
   take per-agent writer lock
   drain queue; agent-wide sibling drain
-  snapshot device memory (full in-memory copy; hashing is not used)
+  snapshot device memory (full copy, kept on the device or in pinned host memory)
 
   loop (i = 0..N, or indefinitely if N==0):
     PASS PHASE_ENTER  (current_pass=i, total_passes=N; local start/stop armed)
@@ -115,9 +115,10 @@ plus the snapshot and restore copies.
 
 ## Snapshot design choice
 
-This design copies every tracked region into host RAM and writes it all back. It does not hash dirty
-pages and does not spill snapshots to disk. Host-side and/or device-side hashing of dirty regions is
-expected in a future version so restore cost tracks bytes mutated rather than the whole footprint.
+This design captures every tracked region in full, into device memory first and pinned host memory
+for what does not fit, and keeps a digest per 16 KiB tile. Restores between passes copy back only
+the tiles whose digest changed, so restore cost tracks the bytes a kernel changed rather than the
+whole footprint; the capture still scales with the footprint. Snapshots are not spilled to disk.
 See [Memory snapshot](kernel_replay_memory_snapshot.md).
 
 ## Concurrency hardening (implemented)

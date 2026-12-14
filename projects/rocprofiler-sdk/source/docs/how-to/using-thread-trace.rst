@@ -382,6 +382,35 @@ The columns of the stats_*.csv file are described here:
   * Requires compiling with debug symbols.
 
 
+.. _thread-trace-kernel-replay:
+
+Using thread trace with kernel replay
+=====================================
+
+Thread trace and kernel replay (:ref:`using-kernel-replay-rocprofv3`) both target a few launches of
+a kernel, and both use the kernel filtering options ``--kernel-include-regex``,
+``--kernel-exclude-regex``, and ``--kernel-iteration-range`` to choose them. Kernel replay runs a
+selected launch once per ``--pmc`` group, so that several counter groups are collected on that
+launch in one run of the application.
+
+``rocprofv3`` doesn't combine the two in one run. ``--att`` is rejected with ``--replay-mode kernel``.
+To collect a thread trace and several counter groups for the same kernel launches, use the same
+filters in two runs:
+
+.. code-block:: bash
+
+  rocprofv3 --att --kernel-include-regex <kernel_name> --kernel-iteration-range <range> -d att_out -- <application_path>
+
+  rocprofv3 --pmc <group 1> --pmc <group 2> --replay-mode kernel --kernel-replay-beta-enabled \
+            --kernel-include-regex <kernel_name> --kernel-iteration-range <range> -d pmc_out -- <application_path>
+
+The preceding commands are two runs of the application. They measure the same launches only when
+the application launches its kernels in the same order in both runs.
+
+A tool built on ROCprofiler-SDK can collect both in one run, on separate passes of the same launch:
+counters on one pass and a thread trace on another. ``samples/kernel_replay/att_client.cpp`` does
+this. See :ref:`kernel-replay-per-pass-services`.
+
 Troubleshooting
 ================
 
