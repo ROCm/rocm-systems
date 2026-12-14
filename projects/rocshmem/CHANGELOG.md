@@ -38,7 +38,8 @@
 
 ### Resolved issues
 * Hardened the TCP bootstrap: a peer that sends a wrong socket type, closes or resets the connection
-  during the handshake, or stalls for more than one second is now dropped instead of aborting the job.
+  during the handshake, or stalls past `ROCSHMEM_BOOTSTRAP_HANDSHAKE_TIMEOUT` (new; milliseconds, default 1000)
+  is now dropped instead of aborting the job or blocking bootstrap shutdown.
 * Fixed the bootstrap connect retry path dropping the non-blocking and `TCP_NODELAY` socket options.
 * Fixed `rocshmem_fence` on the RO backend taking a host proxy round trip from every calling thread.
   A fence now skips the proxy when every non-blocking network operation queued on its context is already covered

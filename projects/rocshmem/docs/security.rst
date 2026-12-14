@@ -199,8 +199,9 @@ What a PSK does not cover
 * Network listeners opened by MPI or UCX in the same process. See
   `Listeners opened by other libraries`_.
 * Denial of service. An attacker who can reach the bootstrap port can still open
-  connections. Each connection that fails to authenticate is dropped within about
-  one second, but the connection attempts themselves are not prevented.
+  connections. Each connection that fails to authenticate is dropped within
+  ``ROCSHMEM_BOOTSTRAP_HANDSHAKE_TIMEOUT`` (one second by default), but the
+  connection attempts themselves are not prevented.
 
 Troubleshooting
 ---------------

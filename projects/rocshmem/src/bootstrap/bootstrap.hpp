@@ -28,7 +28,9 @@
 
 
 #include <array>
+#include <atomic>
 #include <bitset>
+#include <chrono>
 #include <future>
 #include <memory>
 #include <string>
@@ -51,6 +53,14 @@ class Socket;
 /// no longer in sync: the caller must drop the connection.
 void sendFrame(Socket* sock, const void* data, int size);
 bool recvFrame(Socket* sock, void* data, int size);
+
+/// Like recvFrame(), but never waits indefinitely: returns false if the whole
+/// frame has not arrived by `deadline`, as soon as `*stop` (if not null)
+/// becomes true, or if the peer closes or errors. Never aborts the process.
+/// `data` is written only on success; on false the caller must drop the
+/// connection.
+bool recvFrameUntil(Socket* sock, void* data, int size, std::chrono::steady_clock::time_point deadline,
+                    const std::atomic<bool>* stop);
 
 /// Base class for bootstraps.
 class Bootstrap {

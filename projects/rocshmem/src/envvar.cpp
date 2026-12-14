@@ -168,6 +168,9 @@ namespace envvar {
       types::socket_family::UNSPEC);
     const var<std::string> socket_ifname("SOCKET_IFNAME",
       "Chooses the interface to bootstrap rocSHMEM with. Only valid when not using MPI. The default value is an empty string and rocSHMEM auto-detects the most appropriate interface. Example value: eno8303");
+    const var<int64_t> handshake_timeout("HANDSHAKE_TIMEOUT",
+      "Milliseconds an accepted bootstrap connection has to complete its TLS handshake (when a pre-shared key is set), hello and peer header before it is dropped. Values <= 0 use the default.",
+      1000);
   }  // namespace bootstrap
 
   namespace ro {

@@ -216,6 +216,16 @@ control the behavior of rocSHMEM.
       - ``5``
       -
 
+    * - | ``ROCSHMEM_BOOTSTRAP_HANDSHAKE_TIMEOUT``
+        | Time in milliseconds that an accepted bootstrap connection has to complete its TLS handshake
+        | (when a pre-shared key is set), its hello, and its peer header. A connection that does not
+        | finish in time is dropped, so one stalled or hostile peer cannot hold up the bootstrap.
+        | Increase it on slow or heavily loaded networks where legitimate ranks are dropped. Larger
+        | values let a stalled connection occupy the bootstrap for longer, and the value should stay
+        | well below ``ROCSHMEM_BOOTSTRAP_TIMEOUT``. Values ``<= 0`` use the default.
+      - ``1000``
+      -
+
     * - | ``ROCSHMEM_BOOTSTRAP_HOSTID``
         | Override host identifier for bootstrap. Empty string uses hostname.
       - `` ``

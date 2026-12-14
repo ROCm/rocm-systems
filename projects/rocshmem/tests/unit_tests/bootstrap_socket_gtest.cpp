@@ -261,7 +261,7 @@ TEST_F(BootstrapSocketTest, StalledPeerIsDiscardedAfterTimeout) {
     rawSend(fd, h.data(), 5);  // partial hello, then hold the connection open
   }));
   auto waited = std::chrono::steady_clock::now() - start;
-  EXPECT_GE(waited, std::chrono::milliseconds(ROCSHMEM_SOCKET_HELLO_TIMEOUT_MS));
+  EXPECT_GE(waited, std::chrono::milliseconds(bootstrapHandshakeTimeoutMs()));
 }
 
 TEST_F(BootstrapSocketTest, SeveralBadPeersThenGoodPeer) {

@@ -47,10 +47,6 @@ namespace rocshmem {
 #define SLEEP_INT 1000  // connection retry sleep interval in usec
 #define SOCKET_NAME_MAXLEN (NI_MAXHOST + NI_MAXSERV)
 #define ROCSHMEM_SOCKET_MAGIC 0x564ab9f2fc4b9d6cULL
-// How long an accepted connection may take to complete its TLS handshake (when
-// a PSK is installed) and deliver its hello before it is discarded. Bounds how
-// long one stalled peer can hold a serial accept loop.
-#define ROCSHMEM_SOCKET_HELLO_TIMEOUT_MS 1000
 
 /* Common socket address storage structure for IPv4/IPv6 */
 union SocketAddress {
@@ -81,6 +77,13 @@ enum SocketType {
   SocketTypeNetSocket = 3,
   SocketTypeNetIb = 4
 };
+
+// How long an accepted bootstrap connection may take to complete its TLS
+// handshake (when a PSK is installed), hello and peer header before it is
+// dropped: ROCSHMEM_BOOTSTRAP_HANDSHAKE_TIMEOUT in milliseconds. The variable's
+// own default applies when it is unset or <= 0. Bounds how long one stalled
+// peer can hold an accept loop.
+int64_t bootstrapHandshakeTimeoutMs();
 
 const char* SocketToString(union SocketAddress* addr, char* buf, size_t bufLen, const int numericHostForm = 1);
 void SocketGetAddrFromString(union SocketAddress* ua, const char* ip_port_pair);
@@ -116,6 +119,12 @@ class Socket : private tls::Transport {
   void beginConnect();
   void beginAccept(const Socket* listenSocket);
   bool progress();
+
+  // One non-blocking receive step on a ready connection: moves whatever bytes
+  // are available (decrypting them with TLS) into ptr and advances *offset.
+  // Never blocks and never aborts: returns false on a socket or TLS error or
+  // when the abort flag is raised, and sets *closed if the peer closed.
+  bool tryRecv(void* ptr, int size, int* offset, bool* closed);
   void send(void* ptr, int size);
   void recv(void* ptr, int size);
   void close();

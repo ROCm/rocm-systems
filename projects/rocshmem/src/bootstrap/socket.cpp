@@ -84,6 +84,12 @@ static int getTcpFinTimeout() {
   return timeout;
 }
 
+int64_t bootstrapHandshakeTimeoutMs() {
+  const auto& timeout = envvar::bootstrap::handshake_timeout;
+  int64_t ms = timeout.get_value();
+  return ms > 0 ? ms : timeout.get_default();
+}
+
 static uint16_t socketToPort(union SocketAddress* addr) {
   struct sockaddr* saddr = &addr->sa;
   return ntohs(saddr->sa_family == AF_INET ? addr->sin.sin_port : addr->sin6.sin6_port);
@@ -597,6 +603,20 @@ bool Socket::progress() {
   return state_ == SocketStateReady;
 }
 
+bool Socket::tryRecv(void* ptr, int size, int* offset, bool* closed) {
+  *closed = false;
+  if (state_ != SocketStateReady) return false;
+  if (tls_) {
+    tls::Status st = tls_->recv(ptr, size, offset);
+    if (st == tls::Status::Closed) *closed = true;
+    return st == tls::Status::Ok || st == tls::Status::Closed;
+  }
+  int peerClosed = 0;
+  bool ok = progressRaw(ROCSHMEM_SOCKET_RECV, ptr, size, offset, 0, &peerClosed);
+  *closed = peerClosed != 0;
+  return ok;
+}
+
 void Socket::send(void* ptr, int size) {
   int offset = 0;
   if (state_ != SocketStateReady) {
@@ -697,7 +717,7 @@ void Socket::finalizeAccept() {
   int closed = 0;
   auto helloExpired = [this]() {
     return std::chrono::steady_clock::now() - helloStart_ >
-           std::chrono::milliseconds(ROCSHMEM_SOCKET_HELLO_TIMEOUT_MS);
+           std::chrono::milliseconds(bootstrapHandshakeTimeoutMs());
   };
 
   if (tls_) {
@@ -707,8 +727,9 @@ void Socket::finalizeAccept() {
     tls::Status st = tls_->handshake();
     if (st == tls::Status::InProgress) {
       if (helloExpired()) {
-        LOG_WARN("finalizeAccept: TLS handshake from %s not completed within %d ms, discarding connection",
-                 SocketToString(&addr_, line, sizeof(line)), ROCSHMEM_SOCKET_HELLO_TIMEOUT_MS);
+        LOG_WARN("finalizeAccept: TLS handshake from %s not completed within %lld ms "
+                 "(ROCSHMEM_BOOTSTRAP_HANDSHAKE_TIMEOUT), discarding connection",
+                 SocketToString(&addr_, line, sizeof(line)), static_cast<long long>(bootstrapHandshakeTimeoutMs()));
         discardAccept();
       }
       return;
@@ -740,9 +761,10 @@ void Socket::finalizeAccept() {
   }
   if (helloCount_ < kHelloBytes) {
     if (helloExpired()) {
-      LOG_WARN("finalizeAccept: no hello from %s within %d ms (%d/%d bytes), discarding connection",
-               SocketToString(&addr_, line, sizeof(line)), ROCSHMEM_SOCKET_HELLO_TIMEOUT_MS, helloCount_,
-               kHelloBytes);
+      LOG_WARN("finalizeAccept: no hello from %s within %lld ms (%d/%d bytes; ROCSHMEM_BOOTSTRAP_HANDSHAKE_TIMEOUT), "
+               "discarding connection",
+               SocketToString(&addr_, line, sizeof(line)), static_cast<long long>(bootstrapHandshakeTimeoutMs()),
+               helloCount_, kHelloBytes);
       discardAccept();
     }
     return;

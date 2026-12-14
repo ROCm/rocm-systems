@@ -673,9 +673,17 @@ void TcpBootstrap::Impl::peerAcceptLoop() {
     while (!peerAcceptStop_.load() && !(ready = sock->progress())) {
     }
     if (!ready) return;
+    // The sender writes the peer/tag header right after connecting, so it gets
+    // the same per-connection budget as the hello (ROCSHMEM_BOOTSTRAP_HANDSHAKE_TIMEOUT).
+    // Bounded and stop-aware, so a peer that stalls here cannot block
+    // stopPeerAcceptThread()'s join.
     int recvPeer, recvTag;
-    if (!netRecv(sock.get(), &recvPeer, sizeof(int)) || !netRecv(sock.get(), &recvTag, sizeof(int))) {
-      LOG_WARN("TcpBootstrap: malformed peer header, dropping connection");
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(bootstrapHandshakeTimeoutMs());
+    if (!recvFrameUntil(sock.get(), &recvPeer, sizeof(int), deadline, &peerAcceptStop_) ||
+        !recvFrameUntil(sock.get(), &recvTag, sizeof(int), deadline, &peerAcceptStop_)) {
+      if (!peerAcceptStop_.load()) {
+        LOG_WARN("TcpBootstrap: malformed or incomplete peer header, dropping connection");
+      }
       continue;
     }
     {
@@ -714,8 +722,10 @@ std::shared_ptr<Socket> TcpBootstrap::Impl::getPeerRecvSocket(int peer, int tag)
                                          abortFlag_);
     sock->accept(listenSock_.get());
     int recvPeer, recvTag;
-    if (!netRecv(sock.get(), &recvPeer, sizeof(int)) || !netRecv(sock.get(), &recvTag, sizeof(int))) {
-      LOG_WARN("TcpBootstrap: malformed peer header, dropping connection");
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(bootstrapHandshakeTimeoutMs());
+    if (!recvFrameUntil(sock.get(), &recvPeer, sizeof(int), deadline, nullptr) ||
+        !recvFrameUntil(sock.get(), &recvTag, sizeof(int), deadline, nullptr)) {
+      LOG_WARN("TcpBootstrap: malformed or incomplete peer header, dropping connection");
       continue;
     }
     peerRecvSockets_[std::make_pair(recvPeer, recvTag)] = sock;
@@ -742,6 +752,33 @@ bool recvFrame(Socket* sock, void* data, int size) {
     return false;
   }
   sock->recv(data, recvSize);
+  return true;
+}
+
+bool recvFrameUntil(Socket* sock, void* data, int size, std::chrono::steady_clock::time_point deadline,
+                    const std::atomic<bool>* stop) {
+  auto readExact = [&](void* buf, int n) {
+    int offset = 0;
+    while (offset < n) {
+      bool closed = false;
+      if (!sock->tryRecv(buf, n, &offset, &closed) || closed) return false;
+      if (offset == n) break;
+      if ((stop != nullptr && stop->load()) || std::chrono::steady_clock::now() >= deadline) return false;
+      std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+    return true;
+  };
+  int recvSize = 0;
+  if (!readExact(&recvSize, sizeof(recvSize))) return false;
+  if (recvSize != size) {
+    LOG_WARN("bootstrap: invalid message length %d (expected %d); dropping connection", recvSize, size);
+    return false;
+  }
+  if (size > 0) {
+    std::vector<char> buf(size);
+    if (!readExact(buf.data(), size)) return false;
+    std::memcpy(data, buf.data(), size);
+  }
   return true;
 }
 

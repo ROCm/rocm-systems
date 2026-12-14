@@ -550,6 +550,7 @@ namespace envvar {
     extern const var<std::string> hostid;
     extern const var<types::socket_family> socket_family;
     extern const var<std::string> socket_ifname;
+    extern const var<int64_t> handshake_timeout;
   }  // namespace bootstrap
 
   namespace ro {

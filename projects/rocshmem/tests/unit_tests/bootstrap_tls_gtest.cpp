@@ -428,7 +428,7 @@ TEST_F(BootstrapTlsTest, CloseBeforeHandshakeIsDiscarded) {
 TEST_F(BootstrapTlsTest, StalledHandshakeIsDiscardedAfterTimeout) {
   auto start = std::chrono::steady_clock::now();
   EXPECT_TRUE(badPeerThenGoodPeer([this] { connectRaw(); }));  // connect, then say nothing
-  EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(ROCSHMEM_SOCKET_HELLO_TIMEOUT_MS));
+  EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(bootstrapHandshakeTimeoutMs()));
 }
 
 // --- Conformance / mixed-key cases, using the independent SpecPeer --------
