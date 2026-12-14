@@ -101,10 +101,10 @@ hsa_status_t AieAgent::GetGeometry(uint32_t* num_cols, uint32_t* num_core_rows) 
       // not answer. Say so once; the caller gets the status every time.
       if (!geometry_failure_reported_) {
         geometry_failure_reported_ = true;
-        debug_print(
-            "AIE agent: the device did not answer its first query (0x%x). The agent is "
-            "listed but cannot be used until a query succeeds.\n",
-            status);
+        log_warning_n(1,
+                      "AIE agent: the device did not answer its first query (0x%x). The agent is "
+                      "listed but cannot be used until a query succeeds.\n",
+                      status);
       }
       return status;
     }
