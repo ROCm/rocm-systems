@@ -365,7 +365,7 @@ public:
         std::max(scratch_shader_engine_count_, cu->shader_engine_id() + 1);
     scratch_waves_per_se_ =
         std::max(scratch_waves_per_se_, cu->scratch_scoreboard_base() + cu->scratch_slots_per_cu());
-    cu->set_dispatch_driver(dispatch_threads_ > 1, capacity_event_);
+    set_cu_dispatch_driver(*cu);
     if (auto rank = xcc_id()) {
       cu->set_xcc_id(*rank);
     }
@@ -997,6 +997,22 @@ private:
   ///         packets may wait behind it (fetch_waits_on_blocking_packet).
   bool process_queues();
 
+  /// @brief Whether this CP runs the functional quanta of its CUs in batches.
+  /// @details A batch runs every CU due at a tick before any refill at that tick
+  /// places workgroups on them. Several host dispatch threads run the batch on
+  /// the dispatch pool. A CP with fan-out peers also batches at one dispatch
+  /// thread, on its own engine thread: a peer's grid retirement wakes it from
+  /// another partition, and serially driven CUs could see that wake between
+  /// their quanta. Timing mode never batches.
+  [[nodiscard]] bool batches_cu_quanta() const;
+  /// @brief Give @p cu the driver batches_cu_quanta() and dispatch_threads_ select.
+  /// @details Only several dispatch threads make the CU worker-owned. A CU batched
+  /// at one thread keeps its capacity event, which a driver that replaces its
+  /// pool-ready callback relies on.
+  void set_cu_dispatch_driver(ComputeUnitCore &cu);
+  /// @brief Move every CU to the driver batches_cu_quanta() now selects.
+  /// @param was_batched batches_cu_quanta() before the change.
+  void switch_cu_dispatch_drivers(bool was_batched);
   FunctionalQuantumResult run_active_cus_once(simdojo::Tick now);
   void prune_pooled_due_ticks();
   simdojo::Tick next_pooled_due_tick();
@@ -1008,12 +1024,12 @@ private:
   void on_cu_idle();
 
   /// @brief Test whether a serially driven CU still has a quantum due this tick.
-  /// @details A pooled batch runs every CU due at a tick before it refills any of
-  /// them. A capacity event under the serial driver defers its refill while this
+  /// @details A batch runs every CU due at a tick before it refills any of them.
+  /// A capacity event under the serial driver defers its refill while this
   /// holds, so that placement sees every workgroup that retires at the tick.
   [[nodiscard]] bool serial_quantum_due_this_tick() const;
 
-  /// @brief Wake the CP-owned functional driver after a pooled CU becomes runnable.
+  /// @brief Wake the CP-owned functional driver after a batched CU becomes runnable.
   void on_cu_pool_ready(ComputeUnitCore *cu);
 
   /// @brief Queue scheduling: select next queue with undispatched entries.
@@ -1130,7 +1146,7 @@ private:
   std::atomic<uint64_t> dispatched_workgroups_{0};
   simdojo::ExecMode exec_mode_ = simdojo::ExecMode::FUNCTIONAL;
   uint32_t dispatch_threads_ = 1;
-  /// Protected by hw_queue_mutex_; true only while the CU batch owns its workers.
+  /// Protected by hw_queue_mutex_; true only while a CU batch runs.
   bool dispatch_workers_active_ = false;
   /// Queue registration IDs whose waves are cancelled but whose cache maintenance
   /// and submission callbacks must wait for the CU worker join. Protected by

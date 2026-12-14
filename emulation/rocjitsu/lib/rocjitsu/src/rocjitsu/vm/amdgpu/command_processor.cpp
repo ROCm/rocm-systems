@@ -633,14 +633,29 @@ void CommandProcessor::set_dispatch_threads(uint32_t threads) {
     return;
   }
 
-  const bool was_pool_driven = dispatch_threads_ > 1;
-  const bool pool_driven = threads > 1;
+  const bool was_batched = batches_cu_quanta();
   dispatch_threads_ = threads;
   local_dispatch_pool_.reset();
+  switch_cu_dispatch_drivers(was_batched);
+}
 
-  if (was_pool_driven == pool_driven) {
+bool CommandProcessor::batches_cu_quanta() const {
+  return exec_mode_ == simdojo::ExecMode::FUNCTIONAL &&
+         (dispatch_threads_ > 1 || xcd_peers_.size() > 1);
+}
+
+void CommandProcessor::set_cu_dispatch_driver(ComputeUnitCore &cu) {
+  cu.set_dispatch_driver(dispatch_threads_ > 1, capacity_event_);
+  if (batches_cu_quanta()) {
+    cu.set_pool_driven(true);
+  }
+}
+
+void CommandProcessor::switch_cu_dispatch_drivers(bool was_batched) {
+  const bool batched = batches_cu_quanta();
+  if (was_batched == batched) {
     for (auto *cu : cus_) {
-      cu->set_dispatch_driver(pool_driven, capacity_event_);
+      set_cu_dispatch_driver(*cu);
     }
     return;
   }
@@ -650,11 +665,11 @@ void CommandProcessor::set_dispatch_threads(uint32_t threads) {
     now = engine()->context(partition_id()).current_tick();
   }
 
-  if (pool_driven) {
+  if (batched) {
     pooled_due_ticks_.clear();
     for (auto *cu : cus_) {
       const simdojo::Tick serial_due = cu->suspend_scheduled_work();
-      cu->set_dispatch_driver(true, capacity_event_);
+      set_cu_dispatch_driver(*cu);
       if (cu->has_runnable_wfs()) {
         simdojo::Tick tick = serial_due == simdojo::kMaxTick ? now + 1 : serial_due;
         if (tick < now) {
@@ -672,7 +687,7 @@ void CommandProcessor::set_dispatch_threads(uint32_t threads) {
 
   cancel_dispatch_continuation();
   for (auto *cu : cus_) {
-    cu->set_dispatch_driver(false, capacity_event_);
+    set_cu_dispatch_driver(*cu);
     if (!cu->has_active_wfs()) {
       continue;
     }
@@ -1167,11 +1182,12 @@ void CommandProcessor::startup() {
   });
   completion_->set_grid_retired_callback([this](const DispatchEntry &) { wake_all_xcds(); });
   completion_->set_timestamp_source([this] { return profiling_timestamp(); });
-  // Waves admitted before engine attachment could not notify the pool driver.
+  // Waves admitted before engine attachment could not notify the batch driver.
   // Seed those CUs once; admission and resume callbacks maintain the set later.
-  if (dispatch_threads_ > 1) {
+  // Waking each CU reaches whichever driver owns its pool-ready callback.
+  if (batches_cu_quanta()) {
     for (auto *cu : cus_) {
-      on_cu_pool_ready(cu);
+      cu->schedule_work();
     }
   }
 }
@@ -1237,7 +1253,11 @@ void CommandProcessor::set_xcd_topology(uint32_t rank, std::vector<CommandProces
   // zero, so corresponding wave slots on different XCDs alias one another.
   scratch_xcc_id_ = rank;
   scratch_xcc_count_ = static_cast<uint32_t>(peers.size());
+  const bool was_batched = batches_cu_quanta();
   xcd_peers_ = std::move(peers);
+  if (batches_cu_quanta() != was_batched) {
+    switch_cu_dispatch_drivers(was_batched);
+  }
   // Carve this XCD its own dispatch-id space; see allocate_dispatch_id().
   const auto count = static_cast<uint32_t>(xcd_peers_.size());
   next_dispatch_id_ = next_dispatch_id_for_topology(rank, count);
@@ -2781,10 +2801,10 @@ bool CommandProcessor::cluster_barrier_signal(Wavefront &wf, int32_t barrier_id)
     return is_first;
   }
 
-  // In serial mode this instruction already runs on the CP/engine thread, so
-  // preserve immediate barrier resolution. Pool workers leave the compact
-  // record queued until the fan-out rejoins below.
-  if (dispatch_threads_ <= 1) {
+  // Outside a CU batch this instruction already runs on the CP/engine thread,
+  // so preserve immediate barrier resolution. A batch, whether on pool workers
+  // or on this thread, leaves the compact record queued until it rejoins.
+  if (dispatch_threads_ <= 1 && !dispatch_workers_active_) {
     drain_pending_cluster_barrier_completions();
   }
   return is_first;
@@ -3319,11 +3339,12 @@ void CommandProcessor::notify_wg_complete(uint32_t dispatch_id, uint32_t wg_id,
       [&](auto &os) { os << std::format("WG_COMPLETE d={} wg={}", dispatch_id, wg_id); });
   std::lock_guard<std::recursive_mutex> lock(hw_queue_mutex_);
   pending_wg_completions_.push_back({issuer, dispatch_id, wg_id});
-  if (dispatch_threads_ <= 1) {
+  if (dispatch_threads_ <= 1 && !dispatch_workers_active_) {
     drain_pending_wg_completions();
-    // Without worker fan-out, completion arrives on the CP's engine thread, so
+    // Outside a CU batch, completion arrives on the CP's engine thread, so
     // retire promptly while another resident dispatch may wait on this signal.
-    // Parallel workers defer all stateful retirement until their batch rejoins.
+    // A batch defers all stateful retirement until it rejoins, so that its
+    // refill sees the same retirements however many threads ran it.
     (void)drain_completions();
   }
 }
@@ -3499,7 +3520,7 @@ void CommandProcessor::on_cu_idle() {
 }
 
 bool CommandProcessor::serial_quantum_due_this_tick() const {
-  if (dispatch_threads_ > 1 || !engine()) {
+  if (batches_cu_quanta() || !engine()) {
     return false;
   }
   const simdojo::Tick now = engine()->context(partition_id()).current_tick();
@@ -3509,7 +3530,7 @@ bool CommandProcessor::serial_quantum_due_this_tick() const {
 }
 
 void CommandProcessor::on_cu_pool_ready(ComputeUnitCore *cu) {
-  if (dispatch_threads_ <= 1 || !engine() || !cu->has_runnable_wfs()) {
+  if (!batches_cu_quanta() || !engine() || !cu->has_runnable_wfs()) {
     return;
   }
 
@@ -3647,8 +3668,11 @@ FunctionalQuantumResult CommandProcessor::run_active_cus_once(simdojo::Tick now)
     result =
         local_dispatch_pool_->run(active_cu_scratch_, effective_threads, quantum_result_scratch_);
   } else {
-    quantum_result_scratch_.front() = active_cu_scratch_.front()->run_quantum();
-    result = quantum_result_scratch_.front();
+    // One thread runs the whole batch in SPI order.
+    for (size_t i = 0; i < active_cu_scratch_.size(); ++i) {
+      quantum_result_scratch_[i] = active_cu_scratch_[i]->run_quantum();
+      result.merge(quantum_result_scratch_[i]);
+    }
   }
 
   for (size_t i = 0; i < active_cu_scratch_.size(); ++i) {
@@ -5719,8 +5743,7 @@ void CommandProcessor::handle_doorbell_sync(simdojo::Tick now) {
 
   bool completion_drain_failed = false;
   auto run_dispatch_workers = [&]() {
-    if (exec_mode_ != simdojo::ExecMode::FUNCTIONAL || dispatch_threads_ <= 1 ||
-        pooled_due_ticks_.empty()) {
+    if (!batches_cu_quanta() || pooled_due_ticks_.empty()) {
       return FunctionalQuantumResult{};
     }
 
@@ -5953,7 +5976,7 @@ void CommandProcessor::handle_doorbell_sync(simdojo::Tick now) {
     is_primary_ = true;
   }
 
-  if (dispatch_threads_ > 1) {
+  if (batches_cu_quanta()) {
     const simdojo::Tick next = next_pooled_due_tick();
     if (next != simdojo::kMaxTick) {
       arm_dispatch_continuation(next);

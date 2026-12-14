@@ -329,8 +329,9 @@ public:
   /// then replace that callback with set_on_pool_ready(). Do both after
   /// CommandProcessor::add_compute_unit(), which sets both itself. This holds
   /// only while the command processor keeps one dispatch thread: with more, its
-  /// dispatch pool can run run_quantum() on pool-driven CUs, and changing the
-  /// count with set_dispatch_threads() rewrites every CU's pool-driven mode.
+  /// dispatch pool can run run_quantum() on pool-driven CUs. Changing the count
+  /// with set_dispatch_threads(), or giving the command processor fan-out peers
+  /// with set_xcd_topology(), can rewrite every CU's pool-driven mode.
   /// Debug builds assert both conditions; the replaced callback and the
   /// deferred cycle below remain the driver's responsibility.
   ///

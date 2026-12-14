@@ -4883,8 +4883,9 @@ uint32_t ComputeUnitCore::instruction_fetch_bytes(rocjitsu::IsaFamily arch, uint
 uint64_t ComputeUnitCore::run_issue_cycle(uint64_t selected_slots) {
   assert(wfs_.size() <= 64 && "issue-cycle slot masks cover at most 64 wave slots");
   // The ownership a driver can lose without noticing: CommandProcessor's
-  // add_compute_unit() and set_dispatch_threads() rewrite pool-driven mode,
-  // after which the serial tick or the dispatch pool also issues for this CU.
+  // add_compute_unit(), set_dispatch_threads() and set_xcd_topology() rewrite
+  // pool-driven mode, after which the serial tick or the dispatch pool also
+  // issues for this CU.
   assert((!engine() || pool_driven()) &&
          "a clocked driver must own the CU's execution: set_pool_driven(true)");
   assert(!dispatch_worker_owned_ &&

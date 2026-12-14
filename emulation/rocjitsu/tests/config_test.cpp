@@ -62,6 +62,8 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <ostream>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -1651,7 +1653,16 @@ enum class TwoCuLayout {
   ShaderEngines, ///< One XCD whose two shader engines each hold one CU.
   Wgp,           ///< One shader engine whose two CUs form a WGP.
   Xcds,          ///< Two XCDs that each hold one CU, fed by a fan-out queue.
+  /// Two XCDs that each hold two shader engines of one CU, fed by a fan-out
+  /// queue. CU i is on XCD i / 2 and its shader engine i % 2, and takes the
+  /// register blocks of index i % 2.
+  XcdShaderEngines,
 };
+
+/// Whether the topology @p layout names spreads its CUs over two XCDs.
+bool spans_xcds(TwoCuLayout layout) {
+  return layout == TwoCuLayout::Xcds || layout == TwoCuLayout::XcdShaderEngines;
+}
 
 /// Register blocks of each CU, and the kernel to run, for run_two_spi_dispatch().
 struct TwoSpiDispatch {
@@ -1689,9 +1700,9 @@ struct TwoCuSoc {
   std::unique_ptr<simdojo::SimulationEngine> engine;
   SoC *soc = nullptr;
   rocjitsu::test::HaltSnapshotPlugin *halts = nullptr;
-  std::array<amdgpu::ComputeUnitCore *, 2> cus{};
+  std::vector<amdgpu::ComputeUnitCore *> cus;
 
-  /// Index of @p cu in topology order, or UINT32_MAX if it is neither CU.
+  /// Index of @p cu in topology order, or UINT32_MAX if it is none of the CUs.
   uint32_t cu_index(simdojo::ComponentID cu) const {
     for (uint32_t i = 0; i < cus.size(); ++i) {
       if (cus[i]->id() == cu) {
@@ -1714,9 +1725,9 @@ util::Result build_two_cu_soc(const TwoSpiDispatch &params, TwoCuSoc &out,
            R"(","type":"compute_unit","config":[
                 {"key":"num_wf_slots","value":"10"},
                 {"key":"sgprs_per_wf","value":")" +
-           std::to_string(params.sgprs_per_wf[cu]) + R"("},
+           std::to_string(params.sgprs_per_wf[cu % 2]) + R"("},
                 {"key":"vgprs_per_wf","value":")" +
-           std::to_string(params.vgprs_per_wf[cu]) + R"("},
+           std::to_string(params.vgprs_per_wf[cu % 2]) + R"("},
                 {"key":"lds_size_kb","value":"64"}
               ]})";
   };
@@ -1730,8 +1741,8 @@ util::Result build_two_cu_soc(const TwoSpiDispatch &params, TwoCuSoc &out,
            engines + "]}";
   };
   // XCD of each CU, and its path below the SoC.
-  std::array<uint32_t, 2> cu_xcds{0, 0};
-  std::array<std::string, 2> paths;
+  std::vector<uint32_t> cu_xcds{0, 0};
+  std::vector<std::string> paths;
   std::string xcds;
   switch (params.layout) {
   case TwoCuLayout::Wgp:
@@ -1747,11 +1758,21 @@ util::Result build_two_cu_soc(const TwoSpiDispatch &params, TwoCuSoc &out,
     paths = {"xcd0.se0.cu0", "xcd1.se0.cu0"};
     xcds = xcd(0, shader_engine(0, cu_config(0))) + "," + xcd(1, shader_engine(0, cu_config(1)));
     break;
+  case TwoCuLayout::XcdShaderEngines:
+    cu_xcds = {0, 0, 1, 1};
+    paths = {"xcd0.se0.cu0", "xcd0.se1.cu0", "xcd1.se0.cu0", "xcd1.se1.cu0"};
+    for (uint32_t index : {0u, 1u}) {
+      xcds += (index ? "," : "") +
+              xcd(index, shader_engine(0, cu_config(0)) + "," + shader_engine(1, cu_config(1)));
+    }
+    break;
   }
   std::string links;
   for (size_t cu = 0; cu < paths.size(); ++cu) {
     const std::string xcd_path = "xcd" + std::to_string(cu_xcds[cu]);
-    const std::string port = std::to_string(params.layout == TwoCuLayout::Xcds ? 0 : cu);
+    // The CP's dispatch ports, like the L2's, are numbered within the XCD.
+    const auto port =
+        std::to_string(std::count(cu_xcds.begin(), cu_xcds.begin() + cu, cu_xcds[cu]));
     links += (cu ? "," : "") + std::string(R"({"src":")") + xcd_path + ".cp.req_" + port +
              R"(","dst":")" + paths[cu] + R"(.cpl","latency":1,"weight":2},{"src":")" + paths[cu] +
              R"(.req","dst":")" + xcd_path + ".l2.cpl_" + port + R"(","latency":1,"weight":10})";
@@ -1796,6 +1817,13 @@ util::Result attach_two_cu_soc(const TwoSpiDispatch &params, config::LoadedConfi
   case TwoCuLayout::Xcds:
     out.cus = {xcd0->shader_engine(0)->compute_unit(0),
                out.soc->xcd(1)->shader_engine(0)->compute_unit(0)};
+    break;
+  case TwoCuLayout::XcdShaderEngines:
+    for (uint32_t index : {0u, 1u}) {
+      auto *xcd = out.soc->xcd(index);
+      out.cus.push_back(xcd->shader_engine(0)->compute_unit(0));
+      out.cus.push_back(xcd->shader_engine(1)->compute_unit(0));
+    }
     break;
   }
   return util::Result::success();
@@ -1892,7 +1920,7 @@ TwoSpiDispatchResult run_two_spi_dispatch(const TwoSpiDispatch &params,
     queue.emplace(two.soc->memory(), cp, test::AqlQueue::DEFAULT_RING_ADDR,
                   test::AqlQueue::DEFAULT_RING_SIZE, test::AqlQueue::DEFAULT_READ_PTR_ADDR,
                   test::AqlQueue::DEFAULT_WRITE_PTR_ADDR, test::AqlQueue::DEFAULT_DOORBELL_ADDR,
-                  /*xcd_fanout=*/params.layout == TwoCuLayout::Xcds);
+                  /*xcd_fanout=*/spans_xcds(params.layout));
     queue->dispatch(KD_ADDR, params.num_workgroups * params.wavefront_size, params.wavefront_size);
   }
 
@@ -5245,6 +5273,142 @@ TEST(ConfigLoaderTest, DispatchAfterBarrierDoesNotFollowHostThreadCount) {
       EXPECT_EQ(serial.value().size(), 2 * workgroups);
       EXPECT_EQ(threaded.value(), serial.value());
     }
+  }
+}
+
+/// One packet of the sequence run_packet_sequence() submits: a dispatch of
+/// @c workgroups workgroups of @c waves Wave64 waves each, or an empty
+/// BarrierAND when @c workgroups is 0.
+struct SequencePacket {
+  uint32_t workgroups = 0;
+  uint32_t waves = 1;
+};
+
+std::ostream &operator<<(std::ostream &os, const SequencePacket &packet) {
+  if (packet.workgroups == 0) {
+    return os << "barrier";
+  }
+  return os << packet.workgroups << "x" << packet.waves;
+}
+
+/// The CU, in topology order, and the HW_ID.SE_ID of each workgroup, by
+/// (kernel tag, workgroup id).
+using TaggedPlacements = std::map<std::pair<uint32_t, uint32_t>, std::pair<uint32_t, uint32_t>>;
+
+/// Submit @p packets, without barrier bits, to one queue of XCD 0 on the
+/// topology @p layout names, which fans out when the layout spans two XCDs,
+/// and run them to completion on one engine thread and @p dispatch_threads
+/// host dispatch threads. The n-th dispatch runs the kernel tagged n.
+util::FailureOr<TaggedPlacements> run_packet_sequence(TwoCuLayout layout,
+                                                      std::span<const SequencePacket> packets,
+                                                      uint32_t dispatch_threads,
+                                                      util::DiagnosticEmitter emit_error) {
+  TwoSpiDispatch params;
+  params.layout = layout;
+  params.dispatch_threads = dispatch_threads;
+  TwoCuSoc two;
+  if (build_two_cu_soc(params, two, emit_error).failed()) {
+    return util::Result::failure();
+  }
+  constexpr uint64_t KD_ADDR = 0x1000;
+  const auto dispatches = static_cast<uint32_t>(
+      std::ranges::count_if(packets, [](const SequencePacket &p) { return p.workgroups != 0; }));
+  write_tagged_shader_engine_kernels(params, two.soc->memory(), KD_ADDR, dispatches);
+
+  test::AqlQueue queue(two.soc->memory(), two.soc->xcd(0)->command_processor(),
+                       test::AqlQueue::DEFAULT_RING_ADDR, test::AqlQueue::DEFAULT_RING_SIZE,
+                       test::AqlQueue::DEFAULT_READ_PTR_ADDR,
+                       test::AqlQueue::DEFAULT_WRITE_PTR_ADDR,
+                       test::AqlQueue::DEFAULT_DOORBELL_ADDR, spans_xcds(layout));
+  uint32_t tag = 0;
+  for (const SequencePacket &packet : packets) {
+    if (packet.workgroups == 0) {
+      queue.barrier_and(std::span<const uint64_t>{});
+      continue;
+    }
+    const auto group_size = static_cast<uint16_t>(packet.waves * 64);
+    queue.dispatch(KD_ADDR + tag * 0x100, packet.workgroups * group_size, group_size);
+    ++tag;
+  }
+
+  two.engine->run();
+  TaggedPlacements placements;
+  for (const auto &snapshot : two.halts->snapshots()) {
+    placements[{snapshot.sgpr(6), snapshot.wg_id}] = {two.cu_index(snapshot.cu_id),
+                                                      snapshot.sgpr(5)};
+  }
+  return placements;
+}
+
+/// Run @p packets on @p layout with one and with two host dispatch threads,
+/// @p repeats times each, and expect every workgroup to run on the same CU and
+/// read the same HW_ID.SE_ID every time.
+void expect_sequence_placement_ignores_host_threads(TwoCuLayout layout,
+                                                    std::span<const SequencePacket> packets,
+                                                    uint32_t repeats = 1) {
+  uint32_t workgroups = 0;
+  for (const SequencePacket &packet : packets) {
+    workgroups += packet.workgroups;
+  }
+  util::StringDiagnostic diagnostic;
+  auto reference = run_packet_sequence(layout, packets, 1, diagnostic.emitter());
+  ASSERT_TRUE(reference.succeeded()) << diagnostic.message();
+  ASSERT_EQ(reference.value().size(), workgroups);
+  for (uint32_t repeat = 0; repeat < repeats; ++repeat) {
+    for (const uint32_t threads : {1u, 2u}) {
+      if (repeat == 0 && threads == 1) {
+        continue;
+      }
+      SCOPED_TRACE(testing::Message() << threads << " dispatch threads, run " << repeat);
+      auto placements = run_packet_sequence(layout, packets, threads, diagnostic.emitter());
+      ASSERT_TRUE(placements.succeeded()) << diagnostic.message();
+      ASSERT_EQ(placements.value().size(), workgroups);
+      for (const auto &[group, expected] : reference.value()) {
+        EXPECT_EQ(placements.value().at(group), expected)
+            << "dispatch " << group.first << " workgroup " << group.second
+            << " (CU, SE_ID) with one dispatch thread vs this run";
+      }
+    }
+  }
+}
+
+TEST(ConfigLoaderTest, FanoutRefillDoesNotFollowHostThreadCount) {
+  // Two XCDs of two ten-slot shader engines take a fan-out queue's grids.
+  // When one XCD retires the last workgroup of a grid it wakes the other,
+  // whose refill must see the same retirements at its current tick however
+  // many host threads run its CUs.
+  const std::vector<std::vector<SequencePacket>> sequences = {
+      // A one-workgroup grid, then 41 single-wave workgroups.
+      {{1, 1}, {41, 1}},
+      // Three-wave, four-wave and single-wave workgroups around empty
+      // barriers.
+      {{25, 3}, {}, {}, {7, 4}, {}, {12, 1}},
+  };
+  for (const std::vector<SequencePacket> &packets : sequences) {
+    SCOPED_TRACE(testing::Message() << testing::PrintToString(packets));
+    expect_sequence_placement_ignores_host_threads(TwoCuLayout::XcdShaderEngines, packets, 5);
+  }
+}
+
+TEST(ConfigLoaderTest, MixedPacketSequencesDoNotFollowHostThreadCount) {
+  // Mixed sequences of dispatches of 1 to 45 workgroups of one to four waves,
+  // and runs of one or two empty barriers, on a fan-out queue across two XCDs.
+  // The sequences come from a fixed seed, so every run checks the same ones.
+  std::mt19937 random(17751);
+  const auto below = [&](uint32_t bound) { return static_cast<uint32_t>(random() % bound); };
+  for (uint32_t sequence = 0; sequence < 32; ++sequence) {
+    std::vector<SequencePacket> packets;
+    const uint32_t length = 2 + below(4);
+    for (uint32_t i = 0; i < length; ++i) {
+      if (i != 0 && below(3) == 0) {
+        packets.resize(packets.size() + 1 + below(2));
+        continue;
+      }
+      packets.push_back({1 + below(45), 1 + below(4)});
+    }
+    SCOPED_TRACE(testing::Message()
+                 << "sequence " << sequence << ": " << testing::PrintToString(packets));
+    expect_sequence_placement_ignores_host_threads(TwoCuLayout::XcdShaderEngines, packets);
   }
 }
 
