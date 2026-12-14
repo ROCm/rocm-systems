@@ -72,6 +72,8 @@ void LibraryInfoTester::verifyResults([[maybe_unused]] size_t size) {
     abort();
   }
 
+  // A collective (rocshmem_barrier_all in Tester::execute) has run, so the
+  // library is guaranteed to be initialized.
   int status = rocshmem_init_status();
   if (status != ROCSHMEM_STATUS_IS_INITIALIZED) {
     std::cerr << "FAIL: rocshmem_init_status returned " << status

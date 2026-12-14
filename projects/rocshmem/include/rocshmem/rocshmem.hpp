@@ -197,13 +197,17 @@ __host__ int rocshmem_set_attr_uniqueid_args(int rank, int nranks, rocshmem_uniq
  * @return int  One of the rocshmem_init_status_t values:
  *              - ROCSHMEM_STATUS_NOT_INITIALIZED before initialization and
  *                after rocshmem_finalize() has completed.
- *              - ROCSHMEM_STATUS_IS_BOOTSTRAPPED while initialization or
- *                finalization is in progress: the bootstrap (MPI or unique
- *                ID) is up but the backend is not usable.
- *              - ROCSHMEM_STATUS_IS_INITIALIZED once initialization has
- *                completed and the library is ready for use.
+ *              - ROCSHMEM_STATUS_IS_BOOTSTRAPPED: the bootstrap (MPI or
+ *                unique ID) is up but the backend is not yet usable.
+ *              - ROCSHMEM_STATUS_IS_INITIALIZED: the library is ready for
+ *                use.
  *              rocSHMEM never returns ROCSHMEM_STATUS_LIMITED_MPG or
  *              ROCSHMEM_STATUS_FULL_MPG.
+ *
+ * Guarantees: after any rocshmem_init* routine returns, the status is at
+ * least ROCSHMEM_STATUS_IS_BOOTSTRAPPED. After a collective routine
+ * (e.g. rocshmem_malloc, rocshmem_barrier_all) returns, it is at least
+ * ROCSHMEM_STATUS_IS_INITIALIZED.
  */
 __host__ int rocshmem_init_status();
 

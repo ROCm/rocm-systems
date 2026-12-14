@@ -109,14 +109,17 @@ visible to the calling thread. It does not make ``rocshmem_init*`` or
 
 * ``ROCSHMEM_STATUS_NOT_INITIALIZED``: before initialization, and after
   ``rocshmem_finalize`` has completed.
-* ``ROCSHMEM_STATUS_IS_BOOTSTRAPPED``: while initialization or finalization is
-  in progress. The bootstrap (MPI or unique ID) is up, but the backend is not
-  usable.
-* ``ROCSHMEM_STATUS_IS_INITIALIZED``: initialization has completed and the
-  library is ready for use.
+* ``ROCSHMEM_STATUS_IS_BOOTSTRAPPED``: the bootstrap (MPI or unique ID) is up,
+  but the backend is not yet usable.
+* ``ROCSHMEM_STATUS_IS_INITIALIZED``: the library is ready for use.
 
 rocSHMEM never returns ``ROCSHMEM_STATUS_LIMITED_MPG`` or
 ``ROCSHMEM_STATUS_FULL_MPG``.
+
+After any ``rocshmem_init*`` routine returns, the status is at least
+``ROCSHMEM_STATUS_IS_BOOTSTRAPPED``. After a collective routine (for example
+``rocshmem_malloc`` or ``rocshmem_barrier_all``) returns, it is at least
+``ROCSHMEM_STATUS_IS_INITIALIZED``.
 
 ROCSHMEM_FINALIZE
 -----------------

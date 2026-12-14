@@ -51,11 +51,17 @@ TEST(InitStatus, lifecycle_mpi_comm) {
   attr.mpi_comm = &comm;
   ASSERT_EQ(rocshmem_init_attr(ROCSHMEM_INIT_WITH_MPI_COMM, &attr), 0);
 
-  EXPECT_EQ(rocshmem_init_status(), ROCSHMEM_STATUS_IS_INITIALIZED);
+  // After init the library is bootstrapped or initialized: device
+  // initialization may be deferred to the first collective.
+  int status = rocshmem_init_status();
+  EXPECT_TRUE(status == ROCSHMEM_STATUS_IS_BOOTSTRAPPED ||
+              status == ROCSHMEM_STATUS_IS_INITIALIZED)
+      << "status after init: " << status;
 
-  // The library is usable in this state.
+  // After a collective (rocshmem_malloc) it is initialized.
   void *buf = rocshmem_malloc(4096);
   EXPECT_NE(buf, nullptr);
+  EXPECT_EQ(rocshmem_init_status(), ROCSHMEM_STATUS_IS_INITIALIZED);
   rocshmem_free(buf);
 
   rocshmem_finalize();
