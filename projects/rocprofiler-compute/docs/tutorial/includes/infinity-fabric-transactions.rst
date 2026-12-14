@@ -4,7 +4,7 @@ Infinity Fabric transactions
 ============================
 
  For this example, consider the
- :dev-sample:`Infinity Fabric™ sample <fabric.hip>` distributed as a part of
+ :dev-sample:`Infinity Fabric sample <fabric.hip>` distributed as a part of
  ROCm Compute Profiler.
 
 This following code snippet launches a simple read-only kernel.
@@ -314,7 +314,7 @@ In addition, observe that:
   (**17.2.2**, **17.5.4**) are being routed to another
   accelerator, or the CPU (in this case HIP Device 1), and,
 
-- we see a significantly larger percentage of AMD Infinity Fabric Read Stalls
+- we see a significantly larger percentage of AMD Infinity Fabric™ Read Stalls
   (**17.4.1**) as compared to the HBM Read Stalls in the
   :ref:`previous example <infinity-fabric-ex2>`.
 
@@ -653,21 +653,3 @@ case of the MI250, to fine-grained memory.
 .. rubric:: Disclaimer
 
 PCIe® is a registered trademark of PCI-SIG Corporation.
-
-..
-   `Leave as possible future experiment to add
-
-
-   ### Experiment #2 - Non-temporal writes
-
-   If we take the same code (for convenience only) as previously described, we can demonstrate how to achieve 'streaming' writes, as described in the [L2 Cache Access metrics](L2_cache_metrics) section.
-   To see this, we use the Clang built-in [`__builtin_nontemporal_store`](https://clang.llvm.org/docs/LanguageExtensions.html#non-temporal-load-store-builtins), for example
-
-   ```
-   template<typename T>
-   __device__ void store (T* ptr, T val) {
-    __builtin_nontemporal_store(val, ptr);
-   }
-   ```
-
-   On an AMD MI2XX accelerator, for FP32 values this will generate a `global_store_dword` instruction, with the `glc` and `slc` bits set, described in [section 10.1](https://developer.amd.com/wp-content/resources/CDNA2_Shader_ISA_4February2022.pdf) of the CDNA2 ISA guide.`

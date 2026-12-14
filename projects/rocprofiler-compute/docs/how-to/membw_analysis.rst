@@ -177,7 +177,7 @@ The analysis checks three levels of the memory hierarchy:
 * **GL2 (L2 cache)**: HBM bandwidth pressure (read, write, or
   balanced), internal resource exhaustion (latency and source FIFOs),
   cache efficiency, and GMI remote access pressure.
-* **EA (Efficiency Arbiter)**: PCIe/IO path pressure, write
+* **EA (Efficiency Arbiter)**: PCIe®/IO path pressure, write
   backpressure, and HBM atomic contention.
 
 A bottleneck is reported when a stall metric exceeds its threshold

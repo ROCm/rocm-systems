@@ -6,7 +6,7 @@ ROCm Compute Profiler lives under `projects/rocprofiler-compute` in the [ROCm Sy
 
 ## Reporting Issues and Bugs
 
-- Search [existing issues](https://github.com/ROCm/rocm-systems/issues) before filing a new one — your bug may already be tracked.
+- Search [existing issues](https://github.com/ROCm/rocm-systems/issues) before filing a new one. Your bug may already be tracked.
 - If you don't find an existing issue, [open a new one](https://github.com/ROCm/rocm-systems/issues/new) with a clear description of the problem and steps to reproduce it.
 
 ## Submitting a Pull Request
@@ -162,7 +162,7 @@ rocprof-compute profile --experimental --help
 
 Follow these three steps to add a new experimental flag.
 
-**Step 1 — Register it in the `--experimental` help text**
+**Step 1: Register it in the `--experimental` help text**
 
 In `src/argparser.py`, update the `add_general_group()` function:
 
@@ -178,7 +178,7 @@ general_group.add_argument(
 )
 ```
 
-**Step 2 — Add the argument using `ExperimentalAction`**
+**Step 2: Add the argument using `ExperimentalAction`**
 
 Add your flag to the relevant parser group (profile, analyze, etc.):
 
@@ -192,7 +192,7 @@ profile_group.add_argument(
     action=ExperimentalAction,
     experimental_enabled=experimental_enabled,
     feature_label="Your feature name",
-    base_action="store",  # Required — see supported actions below
+    base_action="store",  # Required: see supported actions below
     type=str,
     nargs="*",
     metavar="values",
@@ -208,7 +208,7 @@ analyze_group.add_argument(
     action=ExperimentalAction,
     experimental_enabled=experimental_enabled,
     feature_label="Your feature description",
-    base_action="store_true",  # Required — see supported actions below
+    base_action="store_true",  # Required: see supported actions below
     help="Description of your feature",
 )
 ```
@@ -227,7 +227,7 @@ The `base_action` parameter is required. The option takes the same arguments as
 | `count` | Count occurrences (e.g. `-vvv`) |
 | `extend` | Extend a list with multiple values |
 
-**Step 3 — Verify behavior**
+**Step 3: Verify behavior**
 
 Confirm the flag is hidden without `--experimental` and visible with it:
 
@@ -258,7 +258,7 @@ them for users.
 
 #### Adding a New Debug Option
 
-**Step 1 — Add the argument using `DebugAction`**
+**Step 1: Add the argument using `DebugAction`**
 
 In `src/argparser.py`, name the option `--debug-<name>` and add it to the
 Debug Options group of its mode, such as `analyze_debug_group` for analyze.
@@ -268,12 +268,12 @@ analyze_debug_group.add_argument(
     "--debug-your-option",
     action=DebugAction,
     debug_enabled=debug_enabled,
-    base_action="store_true",  # Required — same values as ExperimentalAction
+    base_action="store_true",  # Required: same values as ExperimentalAction
     help="Description of your option.",
 )
 ```
 
-**Step 2 — Verify behavior**
+**Step 2: Verify behavior**
 
 ```bash
 # Should not appear
@@ -385,17 +385,6 @@ These rules cover how sentences read in documentation, code comments, docstrings
 - Keep the normal order of subject, verb, and object.
 - Put one point in each bullet, also inside note boxes in `.rst` files.
 - Join ideas with periods, commas, parentheses, or colons. Do not use em dashes or en dashes. Hyphens in compound words are fine.
-- Use `*` to represent multiplication, not `x` or the Unicode multiplication sign (`×`).
-- Replace the Unicode ellipsis character (`…`) with three periods (`...`).
-- Trademark and registered trademark symbols:
-  - Apply ™ or ® to the **first** reader-visible prose instance of a trademarked term in each file. Leave all later instances bare.
-  - Do not add symbols inside code blocks, profiler output, metric names, meta keyword tags, link/reference titles, or organization names.
-  - Trademark terms: AMD Instinct™, Infinity Fabric™, CDNA™, GCN™, Ryzen™, RDNA™, Radeon™.
-  - Registered trademark terms: PCIe®.
-  - When a file uses a registered-trademark term, add a disclaimer at the end of the file: `.. rubric:: Disclaimer` followed by the appropriate notice (for example, `PCIe® is a registered trademark of PCI-SIG Corporation.`).
-- Copyright symbols (©) are allowed in code blocks and profiler output.
-- Math symbols (such as `≈`) are allowed inside `.. math::` directives.
-- Markdown design documents in `docs/design/` are excluded from the symbol and dash rules above, because they commonly contain these characters.
 
 ### Examples
 
@@ -436,6 +425,19 @@ Customers read `docs/how-to/`, `CHANGELOG.md`, and the CLI help.
 - Write short, complete sentences in plain English. Say what the user sees and what to do.
 - Leave out internals such as marker formats, class names, and processing steps. Put those in `docs/design/`.
 - Add a changelog entry only for a change users can notice: a new or changed option, output, or requirement, or a fixed bug they could hit. Skip tests, samples, refactors, and dropped support for older workloads.
+
+### Symbols and Trademarks
+
+These rules apply to the `.rst` files under `docs/`, except those in `docs/design/` and `docs/archive/`.
+
+- Use `*` to represent multiplication, not `x` or the Unicode multiplication sign (`×`).
+- Replace the Unicode ellipsis character (`…`) with three periods (`...`).
+- Trademark and registered trademark symbols:
+  - Apply ™ or ® to the **first** reader-visible prose instance of a trademarked term in each file. Leave all later instances bare.
+  - Do not add symbols inside code blocks, profiler output, metric names, meta keyword tags, link/reference titles, or organization names.
+  - Trademark terms: AMD Instinct™, Infinity Fabric™, CDNA™, GCN™, Ryzen™, RDNA™, Radeon™.
+  - Registered trademark terms: PCIe®.
+  - When a file uses a registered-trademark term, add a disclaimer at the end of the file: `.. rubric:: Disclaimer` followed by the appropriate notice (for example, `PCIe® is a registered trademark of PCI-SIG Corporation.`).
 
 ## Metrics Management
 

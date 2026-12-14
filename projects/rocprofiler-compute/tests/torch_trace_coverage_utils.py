@@ -4107,16 +4107,19 @@ def compare_single_op(
                     coverage_log_pass(op.name, note="kernel-free aten op")
                     + verbose_tail,
                 )
-            pfx = sorted(profiler_kernel_set)[:_MAX_KERNEL_PREVIEW_ITEMS]
-            pfx_over = len(profiler_kernel_set) > _MAX_KERNEL_PREVIEW_ITEMS
-            pfx_ellip = "..." if pfx_over else ""
-            trx = sorted(tree_kernels)[:_MAX_KERNEL_PREVIEW_ITEMS]
-            trx_ellip = "..." if len(tree_kernels) > _MAX_KERNEL_PREVIEW_ITEMS else ""
+            profiler_preview = sorted(profiler_kernel_set)[:_MAX_KERNEL_PREVIEW_ITEMS]
+            profiler_ellipsis = (
+                "..." if len(profiler_kernel_set) > _MAX_KERNEL_PREVIEW_ITEMS else ""
+            )
+            tree_preview = sorted(tree_kernels)[:_MAX_KERNEL_PREVIEW_ITEMS]
+            tree_ellipsis = (
+                "..." if len(tree_kernels) > _MAX_KERNEL_PREVIEW_ITEMS else ""
+            )
             reason = (
                 "no inclusive kernel overlap with "
                 "torch.profiler cuda_kernels "
-                f"(profiler={pfx}{pfx_ellip}, "
-                f"tree={trx}{trx_ellip})"
+                f"(profiler={profiler_preview}{profiler_ellipsis}, "
+                f"tree={tree_preview}{tree_ellipsis})"
             )
             mismatch_lines = (
                 f"    profiler cuda_kernels ({len(profiler_kernel_set)}):",
