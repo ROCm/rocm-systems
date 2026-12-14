@@ -4,6 +4,15 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 ## HIP 7.19.0 for ROCm 10.4.0
 
+### Added
+* New HIP APIs
+  - Graph management:
+    * `hipGraphAddDependencies_v2`: allows to add dependencies between graph nodes specifying graph edge data
+    * `hipGraphRemoveDependencies_v2`: allows to remove dependencies between nodes, allowing to specify optional graph edge data, making sure it matches if passed
+    * `hipGraphGetEdges_v2`: allows to get the edges of a graph, now including graph edge data
+    * `hipGraphNodeGetDependencies_v2`: allows to get the dependencies between nodes, including graph edge data
+    * `hipGraphNodeGetDependentNodes_v2`:  allows to get the dependents of a node, including graph edge data
+
 ### Resolved issues
 
 * Fixed an issue where calling `hiprtcCompileProgram` more than once on the same `hiprtcProgram` failed with `HIPRTC_ERROR_COMPILATION` due to duplicate symbol linker errors. Repeated compilation of the same program is now supported as expected.
