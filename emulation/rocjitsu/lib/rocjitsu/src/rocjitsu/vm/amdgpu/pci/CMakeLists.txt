@@ -26,6 +26,7 @@ set(RJ_PCI_SOURCES
     nbif_hdp_block_model.cpp
     physical_memory_access.cpp
     sdma_block_model.cpp
+    smu_block_model.cpp
 )
 
 # The GPU model shares its video memory with a guest through a file descriptor,

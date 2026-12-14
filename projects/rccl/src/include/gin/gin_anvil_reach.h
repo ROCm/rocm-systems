@@ -12,6 +12,10 @@
 // gin_plugin_anvil_sdma.cc asserts it fits.
 constexpr int kGinAnvilMaxRanks = 72;
 
+// Rank cap outside a fabric pod: Anvil SDMA has not run wider than this on one host (for example
+// gfx942 or gfx950 in CPX mode), so a wider communicator fails registration.
+constexpr int kGinAnvilSingleHostMaxRanks = 16;
+
 // Which peers the Anvil SDMA GIN backend can serve: see src/gin/README.md.
 enum class GinAnvilSdmaReach : int {
   None = 0,       // some peer is beyond this GPU's SDMA engines

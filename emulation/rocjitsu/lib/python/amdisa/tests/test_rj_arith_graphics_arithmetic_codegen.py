@@ -39,6 +39,10 @@ def test_mullit_loose_policy_and_modifiers(arch):
     body = gen_mullit(
         context(arch, 'V_MULLIT_F32', ['d'], ['a', 'b', 'c'], is_vop3=True)
     )
+    assert bool(body.native_dpp) == (arch in ('rdna3', 'rdna3_5', 'rdna4'))
+    if body.native_dpp:
+        assert 'decode_native_dpp(*this, wf)' in body.native_dpp
+        assert 'd, a, b, c' in body.native_dpp and '&route);' in body.native_dpp
     assert 'execute_float_ternary32' in body
     assert 'arithmetic_flags()' in body
     assert 'arithmetic_reports_fp_status' not in body
@@ -137,6 +141,9 @@ def test_cube_reuses_ternary_adapter_and_guest_policies(arch):
         arch_suffix = '_gfx12' if arch == 'rdna4' else ''
         api = 'rj_arith_' + name.lower()
         assert_routes_symbol(body, api + '_w64' + arch_suffix)
+        assert 'execute_dpp_ternary32' in body.native_dpp
+        assert 'decode_native_dpp(*this, wf)' in body.native_dpp
+        assert_routes_symbol(body.native_dpp, api + '_w32' + arch_suffix)
         assert 'execute_ternary32' in body
         assert 'wf.exec() & wf.vgpr_write_mask()' in body
         assert 'arithmetic_flags()' in body

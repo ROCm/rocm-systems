@@ -47,6 +47,7 @@ enum class FuzzTarget : uint8_t {
   Gfx1201,
   Gfx1250,
   Gfx1251,
+  Gfx1151,
   Count,
 };
 
@@ -75,7 +76,6 @@ struct RunStats {
   uint64_t l2_backing_reads = 0;
   /// @brief Resolved arithmetic flags for a single input, including any host fallback.
   uint64_t arithmetic_flags = 0;
-  bool force_scalar = false;
 };
 
 std::optional<FuzzTarget> parse_target(std::string_view name);

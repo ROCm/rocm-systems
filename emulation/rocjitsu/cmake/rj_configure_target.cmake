@@ -96,13 +96,8 @@ function(rj_configure_target target)
                     PRIVATE -Wno-error=maybe-uninitialized
                 )
             endif()
-            # ppc64le only: GCC 14/15 array-bounds analysis trips a false
-            # positive in libstdc++ std::uninitialized_* inlining of rocjitsu's
-            # SIMD/vector code (util::native<T>), which x86_64 does not hit.
-            # Demote from error on ppc64 targets only; the warning stays
-            # visible. maybe-uninitialized is left at GCC >= 15: the top-level
-            # CMake already disables it on ppc64 for GCC >= 14, and it should
-            # stay a hard error on x86_64.
+            # GCC 14/15 on ppc64le can report spurious array bounds in
+            # inlined libstdc++ initialization. Keep the warning visible.
             if(
                 CMAKE_CXX_COMPILER_ID MATCHES "GNU"
                 AND CMAKE_SYSTEM_PROCESSOR MATCHES "ppc64"

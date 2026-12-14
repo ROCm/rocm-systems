@@ -759,13 +759,17 @@ void SvmMemoryTestBasic::TestSVMBatchDiscard(hsa_agent_t agent, hsa_amd_memory_p
   while (hsa_signal_wait_scacquire(completion, HSA_SIGNAL_CONDITION_LT, 1, (uint64_t)-1,
                                  HSA_WAIT_STATE_ACTIVE)) {}
 
-  for (int i = 0; i < kNumRegions; ++i) {    
-    // After discard, memory should have been prefetched to CPU agent
+  for (int i = 0; i < kNumRegions; ++i) {
+    // After discard, memory should have been prefetched to a CPU agent.
+    // The exact CPU agent handle is not guaranteed, only the device type.
     hsa_amd_svm_attribute_pair_t attr;
     attr.attribute = HSA_AMD_SVM_ATTRIB_PREFETCH_LOCATION;
     attr.value = 0;
     ASSERT_SUCCESS(hsa_amd_svm_attributes_get(regions[i].ptr, kRegionSize, &attr, 1));
-    ASSERT_EQ(attr.value, cpu_agent.handle);
+    hsa_agent_t prefetch_agent = {attr.value};
+    hsa_device_type_t prefetch_agent_type;
+    ASSERT_SUCCESS(hsa_agent_get_info(prefetch_agent, HSA_AGENT_INFO_DEVICE, &prefetch_agent_type));
+    ASSERT_EQ(prefetch_agent_type, HSA_DEVICE_TYPE_CPU) << "region " << i;
 
     // Verify pointer is valid after discard operation 
     hsa_amd_pointer_info_t ptrInfo = {};

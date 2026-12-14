@@ -22,6 +22,8 @@ come from one mutually compatible public release or nightly. Record their
 versions and SHA-256 digests when publishing a result.
 For the external QEMU, libvfio-user, driver, kernel, and ROCm inputs, use the
 [pod guest payload recipe](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/guest/README.md).
+The guest discovers IP blocks over PCI. If an older recipe passes
+`--ip-discovery` to `build_images.py`, omit that argument.
 The recipe records inputs used by the same-host peer/RCCL gates and
 distinguishes the zero-patch final driver module from earlier diagnostic patch
 runs.
@@ -33,6 +35,8 @@ runs.
 - Linux UAPI headers containing the VFIO migration and DMA logging interfaces
   used by libvfio-user (Linux 6.1 or newer is a practical baseline).
 - Ninja and a supported C++20 compiler.
+- To build the standalone system CTS, install `libgtest-dev` on Ubuntu or
+  add your GoogleTest installation prefix to `CMAKE_PREFIX_PATH`.
 - Python 3.10 or newer for the launcher.
 - QEMU with the `vfio-user-pci` device.
 - Internet access during the first CMake configure, unless the fetched
@@ -204,6 +208,13 @@ python3 scripts/run-vfio-guest.py \
   --reject-log 'guest: FATAL:'
 ```
 
+To run this example without a checkout, set `PREFIX` to the absolute path of
+your VFIO-enabled installation. With the default install layout, invoke
+`"$PREFIX/bin/run-vfio-guest.py"` with `--rocjitsu "$PREFIX/bin/rocjitsu"` and
+`--config "$PREFIX/share/rocjitsu/configs/gfx1250_mi455x.json"`. Keep the other
+arguments above. The launcher resolves relative paths from the working
+directory and does not search `PATH` for the server.
+
 The 1 GiB VRAM limit leaves enough guest VRAM for ROCr to provision queue
 scratch at the device's advertised occupancy. A smaller limit can be adequate
 for scratch-free kernels but may make a private-segment dispatch wait
@@ -338,9 +349,8 @@ when `NCCL_SHM_DISABLE=1`; creating it in the staging root before the
 `devtmpfs` mount is insufficient.
 
 The `hip_rccl_gfx1250_test` rank binary supports a two-guest TCP bootstrap.
-Build it with
-`cmake --build build-vfio --target hip_rccl_gfx1250_test_target`, then
-package it with matched `librccl`, its transitive ELF dependencies, and the
+Build it using the [standalone corpus RCCL recipe](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/README.md).
+Package the rank with matched `librccl`, its transitive ELF dependencies, and the
 gfx1250 RCCL code object. Rank 0 uses `--rank=0 --world-size=2` and
 `--bootstrap-listen=GUEST_IP:PORT`; rank 1 uses `--rank=1 --world-size=2` and
 `--bootstrap-connect=RANK0_GUEST_IP:PORT`. Generate a fresh 128-bit

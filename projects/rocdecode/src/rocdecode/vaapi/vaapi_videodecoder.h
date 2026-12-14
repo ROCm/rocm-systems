@@ -190,11 +190,15 @@ private:
     void SetNativeOutputFormat();
     void ValidateOutputFormat();
     void CheckOutputFormat();
-    bool IsCodecConfigSupported(int device_id, rocDecVideoCodec codec_type, rocDecVideoChromaFormat chroma_format, uint32_t bit_depth_minus8, rocDecVideoSurfaceFormat output_format);
+    // Also returns the caps it queried in decode_caps.
+    bool IsCodecConfigSupported(int device_id, rocDecVideoCodec codec_type, rocDecVideoChromaFormat chroma_format, uint32_t bit_depth_minus8, rocDecVideoSurfaceFormat output_format, RocdecDecodeCaps &decode_caps);
     rocDecStatus CreateDecoderConfig();
     rocDecStatus CreateSurfaces();
     rocDecStatus CreateContext();
+    rocDecStatus DestroySurfacesAndContext();
     rocDecStatus DestroyDataBuffers();
+    // A failed reconfiguration leaves the decoder without a VA context until a later reconfiguration succeeds
+    bool IsConfigured() const { return va_context_id_ != 0; }
 };
 
 // The VaContext singleton class providing access to the the GPU VA services

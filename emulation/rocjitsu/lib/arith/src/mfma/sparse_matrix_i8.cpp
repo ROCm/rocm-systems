@@ -12,7 +12,7 @@
 #include "rj_cpu/rj_cpu.h"
 namespace {
 // Validate metadata controls before reading operands; integer arithmetic is exact in every mode.
-template <int M, int K, bool Wmma, bool Gfx950 = false>
+template <int M, int K, bool Wmma>
 int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
              const uint32_t *const *b, const uint32_t *const *index) {
   using namespace rocjitsu::arith;
@@ -21,7 +21,8 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
                                           RJ_ARITH_WMMA_CLAMP | RJ_ARITH_SWMMAC_INDEX_KEY_1
                                     : 0x7fULL;
   const bool clamp = Wmma ? (controls & RJ_ARITH_WMMA_CLAMP) : (flags & RJ_ARITH_FP16_OVFL);
-  const bool clamp_per_pass = Gfx950 && clamp && K > 32;
+  // MI300A and MI350X saturate after every 16 stored products (32 logical K).
+  const bool clamp_per_pass = clamp && K > 32;
   if (int error = validate(flags, controls & ~allowed,
                            kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
@@ -76,7 +77,7 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
 int rj_arith_v_smfmac_i32_16x16x64_i8_w64(uint64_t flags, uint64_t controls, uint32_t *const *d,
                                           const uint32_t *const *a, const uint32_t *const *b,
                                           const uint32_t *const *index) {
-  return evaluate<16, 64, false, false>(flags, controls, d, a, b, index);
+  return evaluate<16, 64, false>(flags, controls, d, a, b, index);
 }
 
 // Update D from compressed A, selected dense B, and its original accumulator on gfx950.
@@ -84,14 +85,14 @@ int rj_arith_v_smfmac_i32_16x16x64_i8_w64_gfx950(uint64_t flags, uint64_t contro
                                                  uint32_t *const *d, const uint32_t *const *a,
                                                  const uint32_t *const *b,
                                                  const uint32_t *const *index) {
-  return evaluate<16, 64, false, true>(flags, controls, d, a, b, index);
+  return evaluate<16, 64, false>(flags, controls, d, a, b, index);
 }
 
 // Update D from compressed A, selected dense B, and its original accumulator.
 int rj_arith_v_smfmac_i32_32x32x32_i8_w64(uint64_t flags, uint64_t controls, uint32_t *const *d,
                                           const uint32_t *const *a, const uint32_t *const *b,
                                           const uint32_t *const *index) {
-  return evaluate<32, 32, false, false>(flags, controls, d, a, b, index);
+  return evaluate<32, 32, false>(flags, controls, d, a, b, index);
 }
 
 // Update D from compressed A, selected dense B, and its original accumulator on gfx950.
@@ -99,21 +100,21 @@ int rj_arith_v_smfmac_i32_32x32x32_i8_w64_gfx950(uint64_t flags, uint64_t contro
                                                  uint32_t *const *d, const uint32_t *const *a,
                                                  const uint32_t *const *b,
                                                  const uint32_t *const *index) {
-  return evaluate<32, 32, false, true>(flags, controls, d, a, b, index);
+  return evaluate<32, 32, false>(flags, controls, d, a, b, index);
 }
 
 // Update D from compressed A, selected dense B, and its original accumulator.
 int rj_arith_v_smfmac_i32_16x16x128_i8_w64(uint64_t flags, uint64_t controls, uint32_t *const *d,
                                            const uint32_t *const *a, const uint32_t *const *b,
                                            const uint32_t *const *index) {
-  return evaluate<16, 128, false, true>(flags, controls, d, a, b, index);
+  return evaluate<16, 128, false>(flags, controls, d, a, b, index);
 }
 
 // Update D from compressed A, selected dense B, and its original accumulator.
 int rj_arith_v_smfmac_i32_32x32x64_i8_w64(uint64_t flags, uint64_t controls, uint32_t *const *d,
                                           const uint32_t *const *a, const uint32_t *const *b,
                                           const uint32_t *const *index) {
-  return evaluate<32, 64, false, true>(flags, controls, d, a, b, index);
+  return evaluate<32, 64, false>(flags, controls, d, a, b, index);
 }
 
 // Update D from compressed A, selected dense B, and its original accumulator.

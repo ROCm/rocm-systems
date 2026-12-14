@@ -278,7 +278,8 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
   const TargetProfile *target = target_profile(manifest.target);
   const bool trace = manifest.scope == ScopeKind::ExecutionTrace;
   if (manifest.original.bytes == 0 || manifest.prepared.bytes == 0 || target == nullptr ||
-      !supports_wave(*target, manifest.wave_size) || manifest.code_object_abi != 5 ||
+      !supports_wave(*target, manifest.wave_size) ||
+      !supports_code_object_version(manifest.code_object_abi) ||
       (manifest.scope != ScopeKind::NativeLdsNoSynchronization &&
        manifest.scope != ScopeKind::NativeLdsWorkgroupBarrier &&
        manifest.scope != ScopeKind::NativeLdsWorkgroupBarrierLoop && !trace) ||
@@ -370,6 +371,10 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
     }
     previous_barrier_end = barrier.original_wait + 4;
     for (const SiteFacts &site : manifest.sites) {
+      // Only a legacy combined waitcnt can drain both a transfer and LDS.
+      if (split_barrier && adjacent && requires_transfer_wait(site.origin) &&
+          site.original_completion_wait == barrier.original_drain)
+        return diagnostic.emit() << "transfer and split barrier require distinct original drains";
       if (requires_transfer_wait(site.origin) && site.original_offset < barrier.original_signal &&
           site.original_completion_wait >= barrier.original_signal)
         return diagnostic.emit() << "LDS transfer completion crosses a workgroup barrier";
@@ -448,9 +453,13 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
          (site.origin == AccessOrigin::AsyncFromLds && site.access == AccessKind::Read)) &&
         target->arch == IsaFamily::Cdna5 && manifest.wave_size == 32 &&
         (site.width == 1 || site.width == 4 || site.width == 8 || site.width == 16);
+    const bool tensor =
+        ((site.origin == AccessOrigin::TensorToLds && site.access == AccessKind::Write) ||
+         (site.origin == AccessOrigin::TensorFromLds && site.access == AccessKind::Read)) &&
+        target->arch == IsaFamily::Cdna5 && manifest.wave_size == 32 && site.width == 0;
     const bool valid_origin =
         (site.origin == AccessOrigin::Native && !site.original_completion_wait) ||
-        ((direct_write || async_transfer) && ranges.shape == LdsRangeShape::Single &&
+        ((direct_write || async_transfer || tensor) && ranges.shape == LdsRangeShape::Single &&
          site.original_completion_wait % 4 == 0 &&
          site.original_completion_wait > site.original_offset &&
          site.original_completion_wait - site.original_offset >= site.original_size &&
@@ -474,7 +483,7 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
     }
     const bool wide_flat = site.origin == AccessOrigin::GroupFlat &&
                            (target->arch == IsaFamily::Rdna4 || target->arch == IsaFamily::Cdna5);
-    const uint32_t guest_size = wide_flat || async_transfer ? 12 : 8;
+    const uint32_t guest_size = wide_flat || async_transfer || tensor ? 12 : 8;
     if (site.id != index || site.owner_entry != entry.id ||
         site.analysis != AnalysisKind::LdsRaceDetection || site.record != RecordKind::Access ||
         !valid_ranges || !valid_access || !valid_origin ||
@@ -485,7 +494,7 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
             (site.assumption == FlatAssumption::HelperStoreAt && site.width == 4 &&
              site.access == AccessKind::Write)) &&
            site.origin == AccessOrigin::GroupFlat && policy == FlatPolicy::Likely)) ||
-        (site.width != 2 && site.width != 4 && site.width != 8 && site.width != 16 &&
+        (!tensor && site.width != 2 && site.width != 4 && site.width != 8 && site.width != 16 &&
          (!admits_b96 || site.width != 12) && (!admits_bytes || site.width != 1)) ||
         site.original_size != guest_size || site.prepared_guest_size != guest_size ||
         site.probe_size == 0 || (site.probe_size % 4) != 0 || (site.original_offset % 4) != 0 ||
