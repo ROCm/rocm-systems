@@ -796,10 +796,14 @@ static uint8_t ack_dst(struct odl_comm *c)
 	return c->dst_id;
 }
 
+/* The sender's worker waits for this ACK and sends nothing meanwhile, so an ACK that does not go out stalls the comm.
+ * It is one frame: a send that found no free frame (-ETIMEDOUT after the driver's 5 s) or was interrupted put nothing
+ * on the wire, and is sent again until it goes out or the comm shuts down. */
 static int stream_send_ack(struct odl_comm *c)
 {
 	uint32_t ack = ODL_ACK_HDR;
 	uint8_t dst = ack_dst(c);
+	int ret;
 
 	if (dst == 0) {
 		fprintf(stderr,
@@ -808,8 +812,16 @@ static int stream_send_ack(struct odl_comm *c)
 		return -EINVAL;
 	}
 	TRACE("TX ack sid=%u dst=%u", c->stream_id, dst);
-	return odl_tb5_stream_send(c->handle, c->stream_id, dst,
-				   &ack, sizeof(ack));
+	for (;;) {
+		ret = odl_tb5_stream_send(c->handle, c->stream_id, dst,
+					  &ack, sizeof(ack));
+		if (ret != -ETIMEDOUT && ret != -EINTR)
+			return ret;
+		if (__atomic_load_n(&c->shutdown, __ATOMIC_ACQUIRE))
+			return -ECANCELED;
+		if (ret == -ETIMEDOUT)
+			fprintf(stderr, "[odl_tb5] ACK send sid=%u timed out, retrying\n", c->stream_id);
+	}
 }
 
 static int stream_recv_ack(struct odl_comm *c)
@@ -834,22 +846,23 @@ static int stream_recv_ack(struct odl_comm *c)
 
 /* The receiver ACKs every ODL_ACK_WINDOW_BYTES of sends larger than ODL_ACK_MIN_MESSAGE and the sender waits for that
  * ACK, bounding what the receive side buffers per comm. Both ends count wire bytes whatever the local outcome. A
- * failed ACK is reported but does not fail the transfer it follows, whose data already went through. Called by the
- * worker only: inline sends stay at or below ODL_ACK_MIN_MESSAGE. */
-static void flow_control(struct odl_comm *c, uint32_t wire)
+ * failed ACK fails the transfer it follows, so RCCL reports the comm as broken instead of the peer waiting for an ACK
+ * that never comes. Called by the worker only: inline sends stay at or below ODL_ACK_MIN_MESSAGE. */
+static int flow_control(struct odl_comm *c, uint32_t wire)
 {
 	int ret;
 
 	if (wire <= ODL_ACK_MIN_MESSAGE)
-		return;
+		return 0;
 	c->ack_bytes += wire;
 	if (c->ack_bytes < ODL_ACK_WINDOW_BYTES)
-		return;
+		return 0;
 	c->ack_bytes = 0;
 	ret = c->is_send ? stream_recv_ack(c) : stream_send_ack(c);
 	if (ret != 0 && ret != -ECANCELED)
 		fprintf(stderr, "[odl_tb5] flow-control ACK %s failed sid=%u rc=%d\n",
 			c->is_send ? "wait" : "send", c->stream_id, ret);
+	return ret;
 }
 
 /* ── Worker thread ────────────────────────────────────────────────────── */
@@ -886,7 +899,8 @@ static void *worker_fn(void *arg)
 			if (ret == 0) {
 				xferred = j.size;
 				stats_tx(xferred);
-				flow_control(c, (uint32_t)j.size);
+				if (flow_control(c, (uint32_t)j.size) != 0)
+					xferred = -1;
 			}
 		} else {
 			uint64_t t0 = 0;
@@ -898,11 +912,13 @@ static void *worker_fn(void *arg)
 				prof_add_u64(&prof->pay_ops, 1);
 				prof_add_u64(&prof->pay_ns, mono_ns() - t0);
 			}
-			flow_control(c, wire);
+			int fc = flow_control(c, wire);
 			if (ret >= 0) {
 				xferred = ret;
 				stats_rx(xferred);
 			}
+			if (fc != 0)
+				xferred = -1;
 		}
 
 		if (g_profile) {

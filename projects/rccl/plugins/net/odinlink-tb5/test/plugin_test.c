@@ -107,11 +107,22 @@ int odl_tb5_stream_bind(odl_tb5_t handle, uint8_t stream_id, uint8_t peer_id)
 	return 0;
 }
 
+/* The next g_send_fails sends fail with g_send_fail_rc and queue nothing. */
+static int g_send_fails, g_send_fail_rc;
+
 int odl_tb5_stream_send(odl_tb5_t handle, uint8_t stream_id, uint8_t dst_id, const void *data, uint32_t len)
 {
-	struct fake_msg *m = malloc(sizeof(*m) + len);
+	struct fake_msg *m;
 
 	(void)handle;
+	pthread_mutex_lock(&g_fake_mu);
+	if (g_send_fails > 0) {
+		g_send_fails--;
+		pthread_mutex_unlock(&g_fake_mu);
+		return g_send_fail_rc;
+	}
+	pthread_mutex_unlock(&g_fake_mu);
+	m = malloc(sizeof(*m) + len);
 	if (!m || len == 0) {
 		free(m);
 		return -EINVAL;
@@ -320,6 +331,83 @@ static void test_flow_control_window(void)
 		CHECK(queued(s.stream_id) == 0);
 		CHECK(s.ack_bytes == 0);
 	}
+}
+
+static void fail_sends(int n, int rc)
+{
+	pthread_mutex_lock(&g_fake_mu);
+	g_send_fails = n;
+	g_send_fail_rc = rc;
+	pthread_mutex_unlock(&g_fake_mu);
+}
+
+/* An ACK send that finds no free frame is sent again rather than dropped, since the sender waits for it; any other
+ * error is returned, and so is shutdown while retrying. */
+static void test_ack_send_retries(void)
+{
+	const uint32_t size = 1024 * 1024;
+	const int per_window = ODL_ACK_WINDOW_BYTES / size;
+	struct odl_comm s, r;
+
+	make_pair(&s, &r);
+	for (int i = 0; i < per_window - 1; i++)
+		CHECK(flow_control(&r, size) == 0);
+	fail_sends(3, -ETIMEDOUT);
+	CHECK(flow_control(&r, size) == 0);
+	CHECK(queued(s.stream_id) == 1);
+	for (int i = 0; i < per_window; i++)
+		CHECK(flow_control(&s, size) == 0);
+	CHECK(queued(s.stream_id) == 0);
+
+	for (int i = 0; i < per_window - 1; i++)
+		flow_control(&r, size);
+	fail_sends(1, -EIO);
+	CHECK(flow_control(&r, size) == -EIO);
+	CHECK(queued(s.stream_id) == 0);
+
+	for (int i = 0; i < per_window - 1; i++)
+		flow_control(&r, size);
+	fail_sends(1000, -ETIMEDOUT);
+	r.shutdown = true;
+	CHECK(flow_control(&r, size) == -ECANCELED);
+	CHECK(queued(s.stream_id) == 0);
+	fail_sends(0, 0);
+}
+
+/* A receive whose ACK cannot be sent fails, so RCCL sees an error instead of both ends waiting. */
+static void test_failed_ack_fails_receive(void)
+{
+	const int size = 1024 * 1024, n = ODL_ACK_WINDOW_BYTES / size;
+	struct odl_comm *r;
+	uint8_t s_stream, *in = calloc(1, size), *out[ODL_ACK_WINDOW_BYTES / (1024 * 1024)];
+	void *req[ODL_ACK_WINDOW_BYTES / (1024 * 1024)];
+
+	odl_tb5_stream_open(&g_fake_handles[0], 0, &s_stream);
+	r = comm_new(&g_fake_handles[0], -1, 0, s_stream, false, false);
+	odl_tb5_stream_open(&g_fake_handles[0], 0, &r->stream_id);
+	for (int i = 0; i < n; i++)
+		CHECK(odl_tb5_stream_send(&g_fake_handles[0], s_stream, r->stream_id, in, size) == 0);
+	fail_sends(1, -EIO);
+	for (int i = 0; i < n; i++) {
+		out[i] = malloc(size);
+		CHECK(odl_irecv(r, 1, (void *[]){out[i]}, (int[]){size}, (int[]){0}, (void *[]){NULL}, &req[i]) ==
+		      ncclSuccess);
+	}
+	for (int i = 0; i < n; i++) {
+		int done = 0, got = -1;
+		ncclResult_t rc = ncclSuccess;
+
+		while (!done)
+			rc = odl_test(req[i], &done, &got);
+		/* The window's last receive is the one that ACKs */
+		CHECK(rc == (i == n - 1 ? ncclSystemError : ncclSuccess));
+		CHECK(got == (i == n - 1 ? 0 : size));
+		free(out[i]);
+	}
+	CHECK(queued(s_stream) == 0);
+	fail_sends(0, 0);
+	comm_free(r);
+	free(in);
 }
 
 /* An inline isend of ODL_ACK_MIN_MESSAGE bytes leaves the sender's window untouched, matching the receiver. */
@@ -652,6 +740,8 @@ int main(void)
 	test_framing_oversize();
 	test_flow_control_threshold();
 	test_flow_control_window();
+	test_ack_send_retries();
+	test_failed_ack_fails_receive();
 	test_inline_send_is_not_counted();
 	test_receive_outlasts_report_interval();
 	test_shutdown_fails_queued_jobs();
