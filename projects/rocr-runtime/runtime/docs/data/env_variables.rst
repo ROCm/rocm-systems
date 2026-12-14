@@ -15,12 +15,18 @@
         | Specifies which GPUs are exposed to applications, and in what order, as a list of device indices or UUIDs.
         | Devices are exposed in the order listed. When the variable is unset, all GPUs are exposed.
       - Unset (all GPUs are exposed)
-      - | Comma-separated list of tokens, parsed left to right. UUID matching is case-insensitive. Each token is one of:
+      - | Comma-separated list of tokens, parsed left to right. Tokens are whitespace-trimmed, and UUID matching is case-insensitive. Each token is one of:
 
         - **Device index:** the 0-based position of the GPU in ROCr enumeration order. Indices can be decimal (``3``), hexadecimal (``0x3``), or octal when written with a leading zero. ``010`` is index 8, so do not zero-pad indices.
         - **Device UUID or unique UUID prefix:** a string that begins with ``GPU-``, followed by up to 16 hexadecimal digits, for example ``GPU-DEADBEEF``. The whole token, including ``GPU-``, must be 5 to 20 characters and must match exactly one GPU. ``GPU-`` alone, a prefix that matches more than one GPU, and a prefix that matches no GPU are all rejected.
 
-        | Parsing stops at the first token that is an out-of-range or invalid index.
+        | Parsing stops at the first token it cannot add as a new device:
+
+        - an out-of-range or invalid index,
+        - a UUID that matches no GPU or more than one GPU, or
+        - an index or UUID that resolves to a device an earlier token already added.
+
+        | GPUs named by later tokens are not exposed.
         |
         | An empty value (``ROCR_VISIBLE_DEVICES=``) exposes no GPUs. CPU agents are still reported.
         |
