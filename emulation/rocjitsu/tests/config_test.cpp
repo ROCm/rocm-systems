@@ -7323,6 +7323,10 @@ TEST(CheckpointTest, RoundTripsUnboundGfx1151KfdIdentity) {
   ASSERT_EQ(source_cu->config().target, ROCJITSU_CODE_TARGET_INVALID);
   ASSERT_EQ(source_cu->config().gfx_target_version, 110501u);
 
+  auto *wave = source_cu->dispatch_wf(0, 0x4000, 32, 160, 64);
+  ASSERT_NE(wave, nullptr);
+  wave->set_shared_vgpr_count(96);
+
   test::ScopedTempFile checkpoint;
   ASSERT_TRUE(checkpoint.initialize("rocjitsu-checkpoint-gfx1151-identity-"));
   ASSERT_TRUE(config::save_checkpoint(checkpoint.path(), *source.soc(), 0, source.engine_config,
@@ -7332,6 +7336,9 @@ TEST(CheckpointTest, RoundTripsUnboundGfx1151KfdIdentity) {
   config::LoadedConfig restored;
   ASSERT_TRUE(test::restore_valid_checkpoint(checkpoint.path(), restored));
   auto *restored_cu = restored.soc()->xcd(0)->shader_engine(0)->compute_unit(0);
+  ASSERT_NE(restored_cu->wf(0), nullptr);
+  EXPECT_EQ(restored_cu->wf(0)->num_vgprs(), 160u);
+  EXPECT_EQ(restored_cu->wf(0)->shared_vgprs().count, 96u);
   EXPECT_EQ(restored_cu->config().target, ROCJITSU_CODE_TARGET_INVALID);
   EXPECT_EQ(restored_cu->config().gfx_target_version, 110501u);
   EXPECT_EQ(amdgpu::vgpr_pool_capacity_wave32(restored.soc()->arch(), restored_cu->config().target,

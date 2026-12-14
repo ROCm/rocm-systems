@@ -1161,8 +1161,9 @@ TEST(Pm4DispatchTest, ChecksIdleVgprPoolCapacityBeforeAdmission) {
             fixture.initialize(arch, 2, 32, 64, 128, 256, 1, 10000, true,
                                std::string_view(arch) == "rdna3" ? "gfx1100" : "gfx1150"));
         const uint32_t wave_size = wave32 ? 32 : 64;
-        const uint32_t max_waves =
-            std::string_view(arch) == "rdna3" ? (wave32 ? 12 : 6) : (wave32 ? 8 : 4);
+        // Wave64 requests 64 private and 96 shared VGPRs (224 Wave32 units).
+        const uint32_t private_vgprs = wave32 ? 240 : 64;
+        const uint32_t max_waves = std::string_view(arch) == "rdna3" ? 12 : 8;
         const uint32_t threads = (max_waves + !fits) * wave_size;
         constexpr uint32_t code = 0x8000, ib = 0x4000, queue_id = 71;
         fixture.mem()->write32(code, 0xbfb00000u); // s_endpgm
@@ -1178,10 +1179,13 @@ TEST(Pm4DispatchTest, ChecksIdleVgprPoolCapacityBeforeAdmission) {
         const uint32_t granule =
             descriptor_vgpr_granularity_for_wavefront(fixture.cu()->arch(), wave_size);
         RJ_AMDHSA_BITS_SET(rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WORKITEM_VGPR_COUNT,
-                           240 / granule - 1);
+                           private_vgprs / granule - 1);
         packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputeNumThreadX, threads, 1, 1});
         packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmLo, code >> 8, 0});
         packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmRsrc1, rsrc1});
+        if (!wave32) {
+          packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmRsrc3Gfx10, 96 / 8});
+        }
         packet(amdgpu::Pm4Opcode::DispatchDirect, {1, 1, 1, 1u | (wave32 ? 1u << 15 : 0u)});
         fixture.mem()->load_image(reinterpret_cast<const uint8_t *>(words.data()),
                                   words.size() * sizeof(uint32_t), ib);

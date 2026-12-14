@@ -148,6 +148,7 @@ TEST_F(DerivedComputeUnitTest, ValidatesTheConfigurationLikeCreate) {
 }
 
 struct RdnaVgprPoolCase {
+  const char *name;
   IsaFamily arch;
   rj_code_target_id_t target;
   uint32_t capacity;
@@ -162,10 +163,10 @@ TEST_P(RdnaVgprPoolTest, AdmissionAndDispatchRoundEachWaveInItsWidth) {
   const auto &test_case = GetParam();
   for (const uint32_t wave_size : {32u, 64u}) {
     SCOPED_TRACE(wave_size);
-    auto config = config_for(test_case.arch, 32);
+    ComputeUnitCore::Config config = config_for(test_case.arch, 32);
     config.target = test_case.target;
     config.gfx_target_version = test_case.gfx_target_version;
-    auto cu =
+    std::unique_ptr<ComputeUnitCore> cu =
         ComputeUnitCore::create("rdna_pool", config, &memory, &l2, simdojo::ExecMode::FUNCTIONAL);
     ASSERT_NE(cu, nullptr);
     constexpr uint32_t kRequested = 129;
@@ -200,11 +201,11 @@ TEST_P(RdnaVgprPoolTest, AdmissionAndDispatchRoundEachWaveInItsWidth) {
 
 TEST_P(RdnaVgprPoolTest, MixedWaveWidthsReleaseTheirRoundedAllocationOnRetirement) {
   const auto &test_case = GetParam();
-  auto config = config_for(test_case.arch, 32);
+  ComputeUnitCore::Config config = config_for(test_case.arch, 32);
   config.target = test_case.target;
   config.gfx_target_version = test_case.gfx_target_version;
-  auto cu = ComputeUnitCore::create("rdna_mixed_pool", config, &memory, &l2,
-                                    simdojo::ExecMode::FUNCTIONAL);
+  std::unique_ptr<ComputeUnitCore> cu = ComputeUnitCore::create("rdna_mixed_pool", config, &memory,
+                                                                &l2, simdojo::ExecMode::FUNCTIONAL);
   ASSERT_NE(cu, nullptr);
   std::array<Wavefront *, 2> wide_waves{};
   for (Wavefront *&wave : wide_waves) {
@@ -249,10 +250,12 @@ TEST_P(RdnaVgprPoolTest, MixedWaveWidthsReleaseTheirRoundedAllocationOnRetiremen
 INSTANTIATE_TEST_SUITE_P(
     RdnaTargets, RdnaVgprPoolTest,
     ::testing::Values(
-        RdnaVgprPoolCase{IsaFamily::Rdna3, ROCJITSU_CODE_TARGET_INVALID, 1024, 16, 110002},
-        RdnaVgprPoolCase{IsaFamily::Rdna3, ROCJITSU_CODE_TARGET_GFX1100, 1536, 24},
-        RdnaVgprPoolCase{IsaFamily::Rdna3_5, ROCJITSU_CODE_TARGET_GFX1150, 1024, 16},
-        RdnaVgprPoolCase{IsaFamily::Rdna3_5, ROCJITSU_CODE_TARGET_GFX1151, 1536, 24}));
+        RdnaVgprPoolCase{"gfx1102_kfd", IsaFamily::Rdna3, ROCJITSU_CODE_TARGET_INVALID, 1024, 16,
+                         110002},
+        RdnaVgprPoolCase{"gfx1100", IsaFamily::Rdna3, ROCJITSU_CODE_TARGET_GFX1100, 1536, 24},
+        RdnaVgprPoolCase{"gfx1150", IsaFamily::Rdna3_5, ROCJITSU_CODE_TARGET_GFX1150, 1024, 16},
+        RdnaVgprPoolCase{"gfx1151", IsaFamily::Rdna3_5, ROCJITSU_CODE_TARGET_GFX1151, 1536, 24}),
+    [](const ::testing::TestParamInfo<RdnaVgprPoolCase> &info) { return info.param.name; });
 
 /// A clocked CU model whose four SIMDs each own a VGPR file of 512.
 class SimdFileCu : public ExecComputeUnit<simdojo::ExecMode::CLOCKED> {

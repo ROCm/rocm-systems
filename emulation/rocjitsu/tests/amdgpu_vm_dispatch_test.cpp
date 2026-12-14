@@ -2065,11 +2065,16 @@ TEST(RdnaDispatchTest, ChecksIdleVgprPoolCapacityBeforeAqlAdmission) {
                                                      ? ROCJITSU_CODE_TARGET_GFX1100
                                                      : ROCJITSU_CODE_TARGET_GFX1150);
         const uint32_t wave_size = wave32 ? 32 : 64;
-        const uint32_t max_waves =
-            std::string_view(arch) == "rdna3" ? (wave32 ? 12 : 6) : (wave32 ? 8 : 4);
+        // Wave64 requests 64 private and 96 shared VGPRs (224 Wave32 units).
+        const uint32_t private_vgprs = wave32 ? 240 : 64;
+        const uint32_t max_waves = std::string_view(arch) == "rdna3" ? 12 : 8;
         const uint32_t threads = (max_waves + !fits) * wave_size;
-        const uint64_t kernel =
-            fixture.write_kernel(0x1000, code, sizeof(code), 104, 240, 2, 0, false, 0, 0, wave32);
+        const uint64_t kernel = fixture.write_kernel(0x1000, code, sizeof(code), 104, private_vgprs,
+                                                     2, 0, false, 0, 0, wave32);
+        if (!wave32) {
+          fixture.mem()->write32(
+              kernel + offsetof(rocjitsu::amdhsa::kernel_descriptor_t, compute_pgm_rsrc3), 96 / 8);
+        }
         test::AqlQueue queue(fixture.mem(), fixture.cp());
         queue.dispatch(kernel, threads, threads);
 

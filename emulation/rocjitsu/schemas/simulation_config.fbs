@@ -29,6 +29,7 @@ table ComputeUnitConfig {
   arithmetic: ArithmeticPolicyConfig;
   // Reserved field from the original per-CU declaration. Profile names belong to SimulationConfig.
   profile_aliases: [string] (deprecated);
+  gfx_target_version: uint32; // Physical VGPR pool selection in a CU checkpoint.
 }
 
 /// Configuration for a command processor.

@@ -346,7 +346,6 @@ serialize_config(flatbuffers::FlatBufferBuilder &builder, const SoC &soc,
   uint32_t num_cus = 0;
   uint32_t cus_per_shader_array = 0;
   flatbuffers::Offset<fb::ComputeUnitConfig> fb_cu;
-  flatbuffers::Offset<fb::KfdDeviceInfo> fb_device;
 
   if (num_xcds > 0) {
     auto *xcd = soc.xcd(0);
@@ -357,13 +356,9 @@ serialize_config(flatbuffers::FlatBufferBuilder &builder, const SoC &soc,
       if (num_cus > 0) {
         cus_per_shader_array = se->compute_unit(0)->cus_per_shader_array();
         const auto &cu_cfg = se->compute_unit(0)->config();
-        if (cu_cfg.arch == IsaFamily::Rdna3 || cu_cfg.arch == IsaFamily::Rdna3_5) {
-          const auto version =
-              amdgpu::vgpr_pool_target_version(cu_cfg.target, cu_cfg.gfx_target_version);
-          if (version) {
-            fb_device = fb::CreateKfdDeviceInfo(builder, /*gpu_id=*/0, version);
-          }
-        }
+        const bool gfx11 = cu_cfg.arch == IsaFamily::Rdna3 || cu_cfg.arch == IsaFamily::Rdna3_5;
+        const uint32_t pool_version =
+            gfx11 ? amdgpu::vgpr_pool_target_version(cu_cfg.target, cu_cfg.gfx_target_version) : 0;
         // Store an explicit zero even though it is the stable wire default. It
         // means unbounded for a new checkpoint, while field absence remains the
         // legacy signal that restore should use ComputeUnitCore's native default.
@@ -372,7 +367,7 @@ serialize_config(flatbuffers::FlatBufferBuilder &builder, const SoC &soc,
             builder, cu_cfg.num_wf_slots, cu_cfg.sgprs_per_wf, cu_cfg.vgprs_per_wf,
             cu_cfg.lds_size_kb, cu_cfg.functional_quantum,
             se->compute_unit(0)->scratch_slots_per_cu(), cu_cfg.gws_wait_limit,
-            arithmetic_to_fb(builder, cu_cfg.arithmetic));
+            arithmetic_to_fb(builder, cu_cfg.arithmetic), pool_version);
         builder.ForceDefaults(false);
       }
     }
@@ -380,7 +375,7 @@ serialize_config(flatbuffers::FlatBufferBuilder &builder, const SoC &soc,
 
   auto fb_se = fb::CreateShaderEngineConfig(builder, num_cus, fb_cu, cus_per_shader_array);
   auto fb_xcd = fb::CreateXcdConfig(builder, num_ses, fb_se);
-  auto fb_gpu = fb::CreateAmdgpuConfig(builder, num_xcds, num_iods, fb_xcd, 0, fb_device);
+  auto fb_gpu = fb::CreateAmdgpuConfig(builder, num_xcds, num_iods, fb_xcd);
   auto fb_vm = fb::CreateVirtualMachineConfig(builder, arch_str, fb_gpu);
 
   std::vector<flatbuffers::Offset<fb::ExecutionThreadChoice>> choices;
@@ -443,7 +438,8 @@ config_from_checkpoint(const fb::SimulationConfig *fb_config, util::DiagnosticEm
           cu_cfg.sgprs_per_wf = cu->sgprs_per_wf();
           cu_cfg.vgprs_per_wf = cu->vgprs_per_wf();
           cu_cfg.lds_size_kb = cu->lds_size_kb();
-          if (gpu->device()) {
+          cu_cfg.gfx_target_version = cu->gfx_target_version();
+          if (!cu_cfg.gfx_target_version && gpu->device()) {
             cu_cfg.gfx_target_version = gpu->device()->gfx_target_version();
           }
           // An absent field is a legacy checkpoint. Keep Config's native
@@ -797,6 +793,9 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
           }
           if (!gfx10) {
             record.add_num_vgprs(w->num_vgprs());
+            if (cu->arch() == IsaFamily::Rdna3 || cu->arch() == IsaFamily::Rdna3_5) {
+              record.add_gfx11_shared_vgprs(w->shared_vgprs().count);
+            }
           }
           if (cdna4 || cdna3_wave || cu->arch() == rocjitsu::IsaFamily::Cdna2) {
             record.add_accum_vgpr_base(w->accum_vgpr_base());
@@ -1294,6 +1293,12 @@ util::FailureOr<LoadedConfig> restore_checkpoint(const std::string &path,
 
           const uint32_t wave_size =
               wf_state->kernel_wave_size() == 0 ? cu->wf_size() : wf_state->kernel_wave_size();
+          const uint32_t shared = wf_state->gfx11_shared_vgprs();
+          if (shared && ((cu->arch() != IsaFamily::Rdna3 && cu->arch() != IsaFamily::Rdna3_5) ||
+                         wave_size != 64 || shared % 8 || shared > 120 || shared >= num_vgprs ||
+                         num_vgprs > 256)) {
+            return emit_error.emit() << "Invalid GFX11 checkpoint shared VGPR allocation";
+          }
           const flatbuffers::Optional<uint32_t> scratch_id = wf_state->shader_engine_scratch_id();
           // A CU that keeps fixed scratch IDs could hand the restored wave's
           // ID to another wave, which would then share its scratch.
@@ -1314,6 +1319,7 @@ util::FailureOr<LoadedConfig> restore_checkpoint(const std::string &path,
                            : "Failed to restore wavefront into its recorded slot");
           }
 
+          wf->set_shared_vgpr_count(shared);
           if (rdna2) {
             wf->set_process_id(*pid);
             if (wf_state->rdna2_internal_address_space()) {

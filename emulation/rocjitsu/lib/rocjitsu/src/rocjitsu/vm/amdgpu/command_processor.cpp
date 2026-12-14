@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/vm/amdgpu/command_processor.h"
+#include "rocjitsu/code/kernel_descriptor_rsrc3.h"
 #include "rocjitsu/code/kernel_descriptor_scan.h"
 #include "rocjitsu/code/kernel_symbol.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/isa_properties.h"
@@ -422,18 +423,13 @@ bool workgroup_fits_vgpr_pool(const DispatchEntry &entry,
   if (entry.total_wgs == 0 || entry.wgp_mode) {
     return true;
   }
-  bool has_eligible_cu = false;
-  for (const ComputeUnitCore *cu : cus) {
-    if (!entry.allows_cu(cu)) {
-      continue;
-    }
-    has_eligible_cu = true;
-    if (cu->workgroup_fits_vgpr_pool(entry.wfs_per_workgroup, entry.vgprs_per_wf,
-                                     entry.kernel_wave_size)) {
-      return true;
-    }
-  }
-  return !has_eligible_cu;
+  // The queue mask can name CUs on peer XCDs. Capacity on an idle CU is a
+  // configuration property and can be checked before sending a shard there.
+  const auto &eligible = entry.enabled_cus ? *entry.enabled_cus : cus;
+  return eligible.empty() || std::ranges::any_of(eligible, [&](const ComputeUnitCore *cu) {
+           return cu->workgroup_fits_vgpr_pool(entry.wfs_per_workgroup, entry.vgprs_per_wf,
+                                               entry.kernel_wave_size, entry.shared_vgpr_count);
+         });
 }
 
 bool any_active_wavefronts(const std::vector<ComputeUnitCore *> &cus) {
@@ -477,10 +473,11 @@ bool plan_cluster_workgroups(const DispatchEntry &entry, uint32_t cluster_base_l
       if (reserved_wfs > kU32Max || reserved_lds > kU32Max || engine_pending_wfs > kU32Max) {
         continue;
       }
-      if (!cu->can_accept_workgroup(
-              static_cast<uint32_t>(reserved_wfs), static_cast<uint32_t>(reserved_lds),
-              entry.scratch_wave_limit_per_se, entry.vgprs_per_wf,
-              static_cast<uint32_t>(engine_pending_wfs), entry.kernel_wave_size)) {
+      if (!cu->can_accept_workgroup(static_cast<uint32_t>(reserved_wfs),
+                                    static_cast<uint32_t>(reserved_lds),
+                                    entry.scratch_wave_limit_per_se, entry.vgprs_per_wf,
+                                    static_cast<uint32_t>(engine_pending_wfs),
+                                    entry.kernel_wave_size, false, entry.shared_vgpr_count)) {
         continue;
       }
 
@@ -2957,9 +2954,10 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
       large_wavefronts.resize(entry.wfs_per_workgroup);
       wg_wavefronts = large_wavefronts;
     }
-    const size_t reserved_wavefronts = cu->dispatch_wfs(
-        wg_wavefronts, global_wg_id, entry.kernel_entry_pc, entry.sgprs_per_wf, entry.vgprs_per_wf,
-        entry.kernel_wave_size, entry.scratch_wave_limit_per_se, entry.wgp_mode);
+    const size_t reserved_wavefronts =
+        cu->dispatch_wfs(wg_wavefronts, global_wg_id, entry.kernel_entry_pc, entry.sgprs_per_wf,
+                         entry.vgprs_per_wf, entry.kernel_wave_size,
+                         entry.scratch_wave_limit_per_se, entry.wgp_mode, entry.shared_vgpr_count);
     const auto free_reserved = [&]() {
       for (auto *claimed : wg_wavefronts.first(reserved_wavefronts)) {
         cu->free_wavefront_resources(*claimed);
@@ -2981,7 +2979,6 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     for (uint32_t w = 0; w < entry.wfs_per_workgroup; ++w) {
       Wavefront *wf = wg_wavefronts[w];
       wf->set_accum_vgpr_base(entry.accum_vgpr_base);
-      wf->set_shared_vgpr_count(entry.shared_vgpr_count);
       wf->set_lds_base(lds_base);
       wf->set_lds_size(lds_workgroup_window_bytes(cu->arch(), entry.group_segment_fixed_size));
       wf->set_lds(placement.lds);
@@ -3139,7 +3136,8 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
         }
         if (cus_[cu_idx]->can_accept_workgroup(
                 entry.wfs_per_workgroup, entry.group_segment_fixed_size,
-                entry.scratch_wave_limit_per_se, entry.vgprs_per_wf, 0, entry.kernel_wave_size)) {
+                entry.scratch_wave_limit_per_se, entry.vgprs_per_wf, 0, entry.kernel_wave_size,
+                false, entry.shared_vgpr_count)) {
           auto *cu = cus_[cu_idx];
           placement = ShaderProcessorInput::WorkgroupPlacement{
               cu, &cu->lds(), cu->allocate_lds(entry.group_segment_fixed_size)};
@@ -3887,12 +3885,12 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
       arch == rocjitsu::IsaFamily::Cdna4) {
     dp.accum_vgpr_base = gfx90a_accum_vgpr_base(regs[kPm4ComputePgmRsrc3Gfx9]);
   }
-  if (gfx10) {
+  if (rsrc3_layout_has_shared_vgpr_count(rsrc3_layout(arch))) {
     dp.shared_vgpr_count = 8 * RJ_AMDHSA_BITS_GET(regs[kPm4ComputePgmRsrc3Gfx10],
                                                   COMPUTE_PGM_RSRC3_GFX10_PLUS_SHARED_VGPR_COUNT);
     if (dp.shared_vgpr_count &&
         (dp.kernel_wave_size != 64 || dp.vgprs_per_wf + dp.shared_vgpr_count > 256)) {
-      return emit_error.emit() << "Invalid GFX10 PM4 shared VGPR allocation";
+      return emit_error.emit() << "Invalid PM4 shared VGPR allocation";
     }
     dp.vgprs_per_wf += dp.shared_vgpr_count;
   }
@@ -4639,7 +4637,7 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   }
   uint32_t vgprs = (vgpr_gran + 1) * *vgpr_granularity;
   uint32_t shared_vgprs = 0;
-  if (arch == IsaFamily::Rdna1 || arch == IsaFamily::Rdna2) {
+  if (rsrc3_layout_has_shared_vgpr_count(rsrc3_layout(arch))) {
     shared_vgprs = 8 * RJ_AMDHSA_BITS_GET(kd.compute_pgm_rsrc3,
                                           COMPUTE_PGM_RSRC3_GFX10_PLUS_SHARED_VGPR_COUNT);
     if (shared_vgprs && (wave_size != 64 || vgprs + shared_vgprs > 256 ||

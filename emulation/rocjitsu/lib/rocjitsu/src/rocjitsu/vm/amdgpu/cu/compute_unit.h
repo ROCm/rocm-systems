@@ -275,7 +275,8 @@ public:
   ///       free. Callers must hold no CU's wave-state lock.
   [[nodiscard]] size_t dispatch_wfs(std::span<Wavefront *> waves, uint32_t wg_id, uint64_t pc,
                                     uint32_t num_sgprs, uint32_t num_vgprs, uint32_t wave_size,
-                                    uint32_t scratch_wave_limit_per_se, bool wgp_mode = false);
+                                    uint32_t scratch_wave_limit_per_se, bool wgp_mode = false,
+                                    uint32_t shared_vgprs = 0);
 
   /// @brief Activate a specific idle wavefront slot.
   /// @details Used by checkpoint restoration when hardware slot identity is
@@ -509,10 +510,12 @@ public:
                             uint32_t scratch_wave_limit_per_se = UINT32_MAX,
                             uint32_t vgprs_per_wf = 0,
                             uint32_t pending_shader_engine_scratch_waves = 0,
-                            uint32_t wave_size = 0, bool wgp_mode = false) const;
+                            uint32_t wave_size = 0, bool wgp_mode = false,
+                            uint32_t shared_vgprs = 0) const;
 
   /// Whether an idle RDNA3/3.5 CU can host the waves in its two VGPR files.
-  bool workgroup_fits_vgpr_pool(uint32_t waves, uint32_t vgprs, uint32_t wave_size) const;
+  bool workgroup_fits_vgpr_pool(uint32_t waves, uint32_t vgprs, uint32_t wave_size,
+                                uint32_t shared_vgprs = 0) const;
 
   /// @brief Execute up to kFunctionalQuantum instructions, then yield.
   virtual bool execute_quantum() = 0;
@@ -1574,7 +1577,7 @@ private:
   /// file to @p used, indexed by simd_of().
   /// @param used One entry per SIMD; kMaxVgprFileSimds entries.
   void count_resident_simd_vgprs(std::span<uint64_t> used) const;
-  uint64_t simd_vgpr_charge(uint32_t vgprs, uint32_t wave_size) const;
+  uint64_t simd_vgpr_charge(uint32_t vgprs, uint32_t wave_size, uint32_t shared_vgprs) const;
 
   // WGP placement currently keeps a whole group on one CU. Applying the GFX11
   // CU limit there would exclude groups that fit across both hardware CUs.

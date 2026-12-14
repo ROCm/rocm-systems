@@ -288,7 +288,7 @@ public:
       }
       if (!cu->can_accept_workgroup(entry.wfs_per_workgroup, entry.group_segment_fixed_size,
                                     entry.scratch_wave_limit_per_se, entry.vgprs_per_wf, 0,
-                                    entry.kernel_wave_size)) {
+                                    entry.kernel_wave_size, false, entry.shared_vgpr_count)) {
         continue;
       }
       next_cu_ = (idx + 1) % cus_.size();
@@ -339,9 +339,9 @@ public:
       ComputeUnitCore *selected = nullptr;
       for (uint32_t half = 0; half < 2; ++half) {
         auto *candidate = ((next_wgp_half_ + half) & 1u) == 0 ? wgp.cu0 : wgp.cu1;
-        if (candidate->can_accept_workgroup(entry.wfs_per_workgroup, 0,
-                                            entry.scratch_wave_limit_per_se, entry.vgprs_per_wf, 0,
-                                            entry.kernel_wave_size, entry.wgp_mode)) {
+        if (candidate->can_accept_workgroup(
+                entry.wfs_per_workgroup, 0, entry.scratch_wave_limit_per_se, entry.vgprs_per_wf, 0,
+                entry.kernel_wave_size, entry.wgp_mode, entry.shared_vgpr_count)) {
           selected = candidate;
           next_wgp_half_ = (next_wgp_half_ + half + 1) & 1u;
           break;
