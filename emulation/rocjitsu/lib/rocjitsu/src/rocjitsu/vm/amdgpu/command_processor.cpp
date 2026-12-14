@@ -5090,9 +5090,20 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
       lds_capacity = std::max<uint64_t>(lds_capacity, spi->max_wgp_lds_bytes());
     }
   } else {
-    for (const auto *cu : cus_) {
-      lds_capacity =
-          std::max<uint64_t>(lds_capacity, static_cast<uint64_t>(cu->config().lds_size_kb) * 1024u);
+    // A CU-mode workgroup needs one CU with room for its LDS. As with the
+    // register blocks, a fanned-out dispatch may run on any XCD, and
+    // fan_out_dispatch() shares it only among XCDs with that room.
+    const auto widen = [&](const std::vector<ComputeUnitCore *> &cus) {
+      for (const auto *cu : cus) {
+        lds_capacity = std::max<uint64_t>(lds_capacity,
+                                          static_cast<uint64_t>(cu->config().lds_size_kb) * 1024u);
+      }
+    };
+    widen(cus_);
+    if (queue.xcd_fanout) {
+      for (const CommandProcessor *peer : xcd_peers_) {
+        widen(peer->cus_);
+      }
     }
   }
   const uint64_t aligned_lds = lds_allocation_bytes(arch, dp.group_segment_fixed_size);

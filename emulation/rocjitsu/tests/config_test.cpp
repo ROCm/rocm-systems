@@ -1670,10 +1670,12 @@ struct TwoSpiDispatch {
   TwoCuLayout layout = TwoCuLayout::ShaderEngines;
   std::array<uint32_t, 2> sgprs_per_wf{104, 104}; ///< SGPR block of each CU.
   std::array<uint32_t, 2> vgprs_per_wf{256, 256}; ///< VGPR block of each CU.
-  uint32_t kernel_sgprs = 104; ///< SGPRs the kernel descriptor requests; 0 leaves the field 0.
-  uint32_t kernel_vgprs = 256; ///< VGPRs the kernel descriptor requests.
-  uint32_t shared_vgprs = 0;   ///< Shared VGPRs it requests on RDNA1/RDNA2, a multiple of 8.
-  uint32_t vgpr_granule = 8;   ///< Descriptor VGPR count granule.
+  std::array<uint32_t, 2> lds_size_kb{64, 64};    ///< LDS of each CU, in KiB.
+  uint32_t kernel_sgprs = 104;      ///< SGPRs the kernel descriptor requests; 0 leaves the field 0.
+  uint32_t kernel_vgprs = 256;      ///< VGPRs the kernel descriptor requests.
+  uint32_t shared_vgprs = 0;        ///< Shared VGPRs it requests on RDNA1/RDNA2, a multiple of 8.
+  uint32_t vgpr_granule = 8;        ///< Descriptor VGPR count granule.
+  uint32_t group_segment_bytes = 0; ///< LDS each workgroup requests.
   uint16_t wavefront_size = 64;
   bool wgp_mode = false;
   uint32_t num_workgroups = 2; ///< Single-wave workgroups to dispatch.
@@ -1717,7 +1719,7 @@ util::Result attach_two_cu_soc(const TwoSpiDispatch &params, config::LoadedConfi
                                TwoCuSoc &out, util::DiagnosticEmitter emit_error);
 
 /// Load the topology @p params.layout names. Each CU has ten wave slots and the
-/// register blocks @p params gives it.
+/// register blocks and LDS @p params gives it.
 util::Result build_two_cu_soc(const TwoSpiDispatch &params, TwoCuSoc &out,
                               util::DiagnosticEmitter emit_error) {
   auto cu_config = [&](size_t cu) {
@@ -1728,7 +1730,8 @@ util::Result build_two_cu_soc(const TwoSpiDispatch &params, TwoCuSoc &out,
            std::to_string(params.sgprs_per_wf[cu % 2]) + R"("},
                 {"key":"vgprs_per_wf","value":")" +
            std::to_string(params.vgprs_per_wf[cu % 2]) + R"("},
-                {"key":"lds_size_kb","value":"64"}
+                {"key":"lds_size_kb","value":")" +
+           std::to_string(params.lds_size_kb[cu % 2]) + R"("}
               ]})";
   };
   auto shader_engine = [](uint32_t se, const std::string &cus) {
@@ -1849,6 +1852,7 @@ void write_two_cu_kernel(const TwoSpiDispatch &params, const std::vector<uint32_
   rocjitsu::amdhsa::kernel_descriptor_t kd{};
   kd.kernel_code_entry_byte_offset = sizeof(kd);
   kd.compute_pgm_rsrc1 = two_cu_rsrc1(params);
+  kd.group_segment_fixed_size = params.group_segment_bytes;
   RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc3,
                      rocjitsu::amdhsa::COMPUTE_PGM_RSRC3_GFX10_PLUS_SHARED_VGPR_COUNT,
                      params.shared_vgprs / 8);
@@ -5536,6 +5540,29 @@ TEST(ConfigLoaderTest, DispatchSkipsShaderEnginesWithNarrowSgprBlocks) {
     ASSERT_TRUE(result.succeeded()) << diagnostic.message();
     const uint32_t wide = sgprs[0] == 104 ? 0 : 1;
     EXPECT_EQ(result.value(), (std::vector<TwoSpiWorkgroup>{{wide, 1}, {wide, 1}}));
+  }
+}
+
+TEST(ConfigLoaderTest, FanoutDispatchUsesTheLdsOfEveryXcd) {
+  // Workgroups that each request 48 KiB of LDS fit only on XCD 1, whose CU
+  // has 64 KiB where XCD 0's has 32 KiB. A fanned-out dispatch may run on any
+  // XCD, so it runs there whichever XCD owns the queue.
+  for (const uint32_t owner : {0u, 1u}) {
+    SCOPED_TRACE(testing::Message() << "owner XCD " << owner);
+    TwoSpiDispatch params;
+    params.layout = TwoCuLayout::Xcds;
+    params.owner_xcd = owner;
+    params.lds_size_kb = {32, 64};
+    params.group_segment_bytes = 48 * 1024;
+    params.code = {0xBF810000}; // s_endpgm
+
+    util::StringDiagnostic diagnostic;
+    TwoSpiDispatchResult result = run_two_spi_dispatch(params, diagnostic.emitter());
+    ASSERT_TRUE(result.succeeded()) << diagnostic.message();
+    ASSERT_EQ(result.value().size(), 2u);
+    for (const TwoSpiWorkgroup &workgroup : result.value()) {
+      EXPECT_EQ(workgroup.cu, 1u);
+    }
   }
 }
 
