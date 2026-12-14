@@ -6666,7 +6666,7 @@ TEST_P(WorkgroupTraceTest, FollowsIssueOrderAndFiltersDispatchAndWorkgroup) {
     auto decoder = Decoder::create(cu.arch());
     ASSERT_NE(decoder, nullptr);
 
-    for (const auto [dispatch, workgroup] : {std::pair{1u, 0u}, {1u, 1u}, {2u, 1u}}) {
+    for (const auto &[dispatch, workgroup] : {std::pair{1u, 0u}, {1u, 1u}, {2u, 1u}}) {
       auto *first = cu.dispatch_wf(workgroup, 0x1000, 104, 256, wave_size);
       auto *second = cu.dispatch_wf(workgroup, 0x2000, 104, 256, wave_size);
       ASSERT_NE(first, nullptr);
