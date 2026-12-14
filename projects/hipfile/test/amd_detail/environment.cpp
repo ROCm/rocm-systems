@@ -115,6 +115,14 @@ TEST(HipFileEnvironment, GetIntReturnsResultOutOfRange)
     ASSERT_EQ(hipFile::Environment::get<unsigned int>(""), std::numeric_limits<unsigned int>::max());
 }
 
+TEST(HipFileEnvironment, GetIntReturnsNulloptIfOutOfRangeValueIsInvalid)
+{
+    StrictMock<MSys> msys;
+
+    EXPECT_CALL(msys, getenv).WillOnce(Return(const_cast<char *>("999999999999999999999999abc")));
+    ASSERT_EQ(hipFile::Environment::get<unsigned int>(""), nullopt);
+}
+
 TEST(HipFileEnvironment, GetIntReturnsNegative)
 {
     StrictMock<MSys> msys;
