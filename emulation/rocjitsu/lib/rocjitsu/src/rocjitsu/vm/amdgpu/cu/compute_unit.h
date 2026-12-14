@@ -335,10 +335,11 @@ public:
   /// Debug builds assert both conditions; the replaced callback and the
   /// deferred cycle below remain the driver's responsibility.
   ///
-  /// Dispatch invokes the pool-ready callback synchronously, before the command
-  /// processor has finished initializing the wave, so the callback must only
-  /// schedule a later cycle and return. Calling this from it can execute a wave
-  /// whose EXEC, identity and initial registers are not yet set.
+  /// Dispatch invokes the pool-ready callback synchronously, after releasing
+  /// this CU's wave-state lock but before the command processor has finished
+  /// initializing the wave, so the callback must only schedule a later cycle
+  /// and return. Calling this from it can execute a wave whose EXEC, identity
+  /// and initial registers are not yet set.
   /// @param selected_slots Bit i selects the wave in slot i.
   /// @returns The selected slots whose wave issued an instruction.
   uint64_t run_issue_cycle(uint64_t selected_slots);

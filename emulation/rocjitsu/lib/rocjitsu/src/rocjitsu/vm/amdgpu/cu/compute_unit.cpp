@@ -640,7 +640,7 @@ size_t ComputeUnitCore::dispatch_wfs(std::span<Wavefront *> waves, uint32_t wg_i
   if (engine_ids) {
     engine_scratch_ids = shader_engine_scratch_ids(scratch_wave_limit_per_se, waves.size()).lowest;
   }
-  std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
+  std::unique_lock<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
   assert(wfs_.size() == config_.num_wf_slots && "wavefront slots not properly initialized");
   // With per-SIMD VGPR files, the SIMDs' use grows with each wave placed here.
   const uint32_t simd_capacity = simd_vgpr_capacity();
@@ -702,6 +702,12 @@ size_t ComputeUnitCore::dispatch_wfs(std::span<Wavefront *> waves, uint32_t wg_i
     }
     wave = wf;
     ++reserved;
+  }
+  // Wake the CU only after dropping its wave-state lock: a pool-driven CU's
+  // wakeup takes the command processor's queue lock, which ranks above it.
+  wave_state_lock.unlock();
+  if (reserved != 0) {
+    schedule_work();
   }
   return reserved;
 }
@@ -832,9 +838,17 @@ Wavefront *ComputeUnitCore::dispatch_wf_at(uint32_t wf_id, uint32_t wg_id, uint6
       return nullptr;
     }
   }
-  std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
-  return dispatch_wf_at_locked(wf_id, wg_id, pc, num_sgprs, num_vgprs, wave_size, register_block,
+  Wavefront *wf = nullptr;
+  {
+    std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
+    wf = dispatch_wf_at_locked(wf_id, wg_id, pc, num_sgprs, num_vgprs, wave_size, register_block,
                                shader_engine_scratch_id);
+  }
+  // Wake the CU outside its wave-state lock, as dispatch_wfs() does.
+  if (wf) {
+    schedule_work();
+  }
+  return wf;
 }
 
 Wavefront *
@@ -935,7 +949,6 @@ ComputeUnitCore::dispatch_wf_at_locked(uint32_t wf_id, uint32_t wg_id, uint64_t 
   if (wave_reservation_handler_) {
     wave_reservation_handler_(*wf);
   }
-  schedule_work();
   return wf;
 }
 
