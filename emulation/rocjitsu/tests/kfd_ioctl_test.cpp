@@ -1873,15 +1873,17 @@ INSTANTIATE_TEST_SUITE_P(
 /// gfx1201 with two XCDs, each of one shader engine with one shader array.
 class KfdTwoXcdRdna4Test : public KfdIoctlTest {
 protected:
-  /// A compute unit, or a range of them, each with @p wave_slots wave slots
-  /// and VGPR blocks @p vgprs wide.
-  static std::string cu(const std::string &name, uint32_t wave_slots = 32, uint32_t vgprs = 256) {
+  /// A compute unit, or a range of them, each with @p wave_slots wave slots,
+  /// VGPR blocks @p vgprs wide and @p lds_kb KiB of LDS.
+  static std::string cu(const std::string &name, uint32_t wave_slots = 32, uint32_t vgprs = 256,
+                        uint32_t lds_kb = 64) {
     return R"({"name": ")" + name + R"(", "type": "compute_unit", "config": [
         {"key": "num_wf_slots", "value": ")" +
            std::to_string(wave_slots) + R"("},
         {"key": "sgprs_per_wf", "value": "128"}, {"key": "vgprs_per_wf", "value": ")" +
            std::to_string(vgprs) + R"("},
-        {"key": "lds_size_kb", "value": "64"}]})";
+        {"key": "lds_size_kb", "value": ")" +
+           std::to_string(lds_kb) + R"("}]})";
   }
 
   static std::string wgp(const std::string &name, const std::string &cus) {
@@ -2202,6 +2204,9 @@ TEST_P(KfdWgpFanOutTest, WgpModeWorkRunsOnlyOnXcdsWithAPair) {
     SCOPED_TRACE(owner);
     EXPECT_EQ(results[owner].read_id, 1u);
     EXPECT_FALSE(results[owner].faulted);
+    // The owner fires the signal once the grid completes, even when its own
+    // share is empty.
+    EXPECT_EQ(results[owner].signal, 0u);
     // An XCD without a pair takes no share of the grid, whichever XCD owns it.
     const std::vector<uint64_t> &shares = results[owner].workgroups_per_xcd;
     ASSERT_EQ(shares.size(), 2u);
@@ -2266,12 +2271,14 @@ TEST_P(KfdWgpSamePairTest, WgpModeWorkRunsOnlyOnXcdsWhosePairHoldsItsWaves) {
       // XCD 0 runs the grid, whichever XCD owns the queue.
       EXPECT_EQ(results[owner].read_id, 1u);
       EXPECT_FALSE(results[owner].faulted);
+      EXPECT_EQ(results[owner].signal, 0u);
       EXPECT_EQ(shares[0], 2u);
       EXPECT_EQ(shares[1], 0u);
     } else {
       // Admission rejects a dispatch that no XCD can place and faults the queue.
       EXPECT_EQ(results[owner].read_id, 0u);
       EXPECT_TRUE(results[owner].faulted);
+      EXPECT_EQ(results[owner].signal, 1u);
       EXPECT_EQ(shares[0], 0u);
       EXPECT_EQ(shares[1], 0u);
     }
@@ -2380,6 +2387,73 @@ INSTANTIATE_TEST_SUITE_P(
                       WgpRegisterCase{WgpRegisterCase::Layout::NarrowXcd, true},
                       WgpRegisterCase{WgpRegisterCase::Layout::OneWideHalf, false},
                       WgpRegisterCase{WgpRegisterCase::Layout::OneWideHalf, true}));
+
+struct WgpOnePairCase {
+  enum class Layout : uint8_t {
+    /// XCD 0 holds a pair whose first CU has 8 wave slots and whose second has
+    /// 32. XCD 1 holds two single-CU WGPs. Each workgroup has 16 waves.
+    MixedSlotPair,
+    /// Each XCD holds a pair. XCD 0's compute units have 64 KiB of LDS each and
+    /// XCD 1's have 16 KiB. Each workgroup requests 64 KiB.
+    SmallLdsXcd,
+  };
+  Layout layout;
+  bool masked; // Enable every compute unit through the queue's CU mask.
+};
+
+void PrintTo(const WgpOnePairCase &test, std::ostream *out) {
+  *out << (test.layout == WgpOnePairCase::Layout::MixedSlotPair ? "MixedSlotPair" : "SmallLdsXcd")
+       << (test.masked ? "_Masked" : "_Unmasked");
+}
+
+/// Two XCDs with two compute units each, where only XCD 0 has a pair that can
+/// hold a workgroup.
+class KfdWgpOnePairTest : public KfdTwoXcdRdna4Test,
+                          public ::testing::WithParamInterface<WgpOnePairCase> {
+protected:
+  void SetUp() override {
+    if (GetParam().layout == WgpOnePairCase::Layout::MixedSlotPair) {
+      SetUpXcds(wgp("wgp0", cu("cu0", 8) + ", " + cu("cu1")),
+                wgp("wgp0", cu("cu0")) + ", " + wgp("wgp1", cu("cu1")), 2);
+    } else {
+      SetUpXcds(cu("cu[0:2]"), cu("cu[0:2]", 32, 256, 16), 2);
+    }
+  }
+};
+
+TEST_P(KfdWgpOnePairTest, OwnerSignalsCompletionWhenAnotherXcdRunsTheGrid) {
+  WgpDispatch dispatch{.workgroups = 2, .cu_mask = GetParam().masked ? 0xfu : 0u};
+  if (GetParam().layout == WgpOnePairCase::Layout::MixedSlotPair) {
+    // Only the pair's second compute unit has slots for all 16 waves.
+    dispatch.workgroup_size = 512;
+  } else {
+    // Only XCD 0's pair has 64 KiB of LDS.
+    dispatch.lds_bytes = 64 * 1024;
+  }
+  std::vector<OwnerResult> results;
+  ASSERT_NO_FATAL_FAILURE(RunOnEachOwner(dispatch, results));
+  ASSERT_EQ(results.size(), 2u);
+  for (uint32_t owner = 0; owner < results.size(); ++owner) {
+    SCOPED_TRACE(owner);
+    EXPECT_EQ(results[owner].read_id, 1u);
+    EXPECT_FALSE(results[owner].faulted);
+    // XCD 0 runs the grid, whichever XCD owns the queue. When XCD 1 owns it,
+    // its own share is empty and it still fires the signal once XCD 0's
+    // share completes.
+    const std::vector<uint64_t> &shares = results[owner].workgroups_per_xcd;
+    ASSERT_EQ(shares.size(), 2u);
+    EXPECT_EQ(shares[0], 2u);
+    EXPECT_EQ(shares[1], 0u);
+    EXPECT_EQ(results[owner].signal, 0u);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    KfdMasks, KfdWgpOnePairTest,
+    ::testing::Values(WgpOnePairCase{WgpOnePairCase::Layout::MixedSlotPair, false},
+                      WgpOnePairCase{WgpOnePairCase::Layout::MixedSlotPair, true},
+                      WgpOnePairCase{WgpOnePairCase::Layout::SmallLdsXcd, false},
+                      WgpOnePairCase{WgpOnePairCase::Layout::SmallLdsXcd, true}));
 
 TEST_F(KfdIoctlTest, CreateQueueDoesNotReplicateSdmaQueue) {
   const uint32_t num_xcds = soc_->num_xcds();
