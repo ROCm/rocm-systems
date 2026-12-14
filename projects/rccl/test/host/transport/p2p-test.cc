@@ -4980,48 +4980,59 @@ TEST_F(P2pFreeMicrotest, RecvFree_CuMemResources_ReleasesEachRetainedHandle)
 
     ncclConnector recv{};
     auto* res = MakeResources();
-    res->sendMemIpc      = reinterpret_cast<void*>(0x3000);
-    res->recvMemIpc      = reinterpret_cast<void*>(0x4000);
-    res->sendMemSameProc = 1;  // same-proc => ncclCuMemFreeAddr
-    res->recvMemSameProc = 0;  // cross-proc => ncclCudaFree
+    res->sendMemIpc        = reinterpret_cast<void*>(0x3000);
+    res->recvMemIpc        = reinterpret_cast<void*>(0x4000);
+    res->simpleMemIpc      = reinterpret_cast<void*>(0x5000);
+    res->sendMemSameProc   = 1;  // same-proc => ncclCuMemFreeAddr
+    res->recvMemSameProc   = 0;  // cross-proc => ncclCudaFree
+    res->simpleMemSameProc = 1;  // same-proc => ncclCuMemFreeAddr
     recv.transportResources = res;
     g_freeCalls.clear();
     EXPECT_EQ(p2pTransport.recv.free(nullptr, &recv), ncclSuccess);
     EXPECT_EQ(g_freeCalls, (std::vector<FreeCall>{
         {FreeKind::CuMemFreeAddr, reinterpret_cast<void*>(0x3000)},
-        {FreeKind::CudaFree,      reinterpret_cast<void*>(0x4000)}}));
+        {FreeKind::CudaFree,      reinterpret_cast<void*>(0x4000)},
+        {FreeKind::CuMemFreeAddr, reinterpret_cast<void*>(0x5000)}}));
 
     ncclConnector recv2{};
     auto* res2 = MakeResources();
-    res2->sendMemIpc      = reinterpret_cast<void*>(0x3000);
-    res2->recvMemIpc      = reinterpret_cast<void*>(0x4000);
-    res2->sendMemSameProc = 0;  // cross-proc => ncclCudaFree
-    res2->recvMemSameProc = 1;  // same-proc => ncclCuMemFreeAddr
+    res2->sendMemIpc        = reinterpret_cast<void*>(0x3000);
+    res2->recvMemIpc        = reinterpret_cast<void*>(0x4000);
+    res2->simpleMemIpc      = reinterpret_cast<void*>(0x5000);
+    res2->sendMemSameProc   = 0;  // cross-proc => ncclCudaFree
+    res2->recvMemSameProc   = 1;  // same-proc => ncclCuMemFreeAddr
+    res2->simpleMemSameProc = 0;  // cross-proc => ncclCudaFree
     recv2.transportResources = res2;
     g_freeCalls.clear();
     EXPECT_EQ(p2pTransport.recv.free(nullptr, &recv2), ncclSuccess);
     EXPECT_EQ(g_freeCalls, (std::vector<FreeCall>{
         {FreeKind::CudaFree,      reinterpret_cast<void*>(0x3000)},
-        {FreeKind::CuMemFreeAddr, reinterpret_cast<void*>(0x4000)}}));
+        {FreeKind::CuMemFreeAddr, reinterpret_cast<void*>(0x4000)},
+        {FreeKind::CudaFree,      reinterpret_cast<void*>(0x5000)}}));
 }
 #endif  // ROCM_VERSION >= 70000
 
 TEST_F(P2pFreeMicrotest, RecvFree_LegacyIpcResources_ClosesEachRetainedHandle)
 {
-    int closes = 0;
+    std::vector<void*> closed;
     ScopedHook close(g_hipIpcCloseMemHandle,
-        [&closes](void*) -> hipError_t { ++closes; return hipSuccess; });
+        [&closed](void* p) -> hipError_t { closed.push_back(p); return hipSuccess; });
 
     ncclConnector recv{};
     auto* res = MakeResources();
-    res->sendMemIpc      = reinterpret_cast<void*>(0x3000);
-    res->recvMemIpc      = reinterpret_cast<void*>(0x4000);
-    res->sendMemSameProc = 0;
-    res->recvMemSameProc = 0;
+    res->sendMemIpc        = reinterpret_cast<void*>(0x3000);
+    res->recvMemIpc        = reinterpret_cast<void*>(0x4000);
+    res->simpleMemIpc      = reinterpret_cast<void*>(0x5000);
+    res->sendMemSameProc   = 0;
+    res->recvMemSameProc   = 0;
+    res->simpleMemSameProc = 0;
     recv.transportResources = res;
 
     EXPECT_EQ(p2pTransport.recv.free(nullptr, &recv), ncclSuccess);
-    EXPECT_EQ(closes, 2);
+    EXPECT_EQ(closed, (std::vector<void*>{
+        reinterpret_cast<void*>(0x3000),
+        reinterpret_cast<void*>(0x4000),
+        reinterpret_cast<void*>(0x5000)}));
 }
 
 // Legacy close failure propagates: when cudaIpcCloseMemHandle refuses on a
@@ -8417,6 +8428,62 @@ TEST_F(P2pSetupMicrotest, RecvSetupConnectAndFree_Gfx1201SplitSimpleFifo_WiresAn
     EXPECT_EQ(p2pTransport.send.free(&comm_, &send_), ncclSuccess);
     EXPECT_EQ(closedPtrs, (std::vector<void*>{backing_.data(), simpleBacking.data()}));
     EXPECT_EQ(p2pTransport.recv.free(&comm_, &recv), ncclSuccess);
+    comm_.topo = nullptr;
+}
+
+TEST_F(P2pSetupMicrotest, RecvSetup_Gfx1201SplitSimpleFifo_DisabledByXgmiCeOrRead)
+{
+    auto topo = std::make_unique<ncclTopoSystem>();
+    topo->nodes[GPU].count = 1;
+    std::snprintf(topo->nodes[GPU].nodes[0].gpu.gcn, sizeof(topo->nodes[GPU].nodes[0].gpu.gcn), "gfx1201");
+    comm_.topo = topo.get();
+    comm_.cheapPostSendFenceOff = 1;
+    comm_.buffSizes[NCCL_PROTO_SIMPLE] = 0x4000;
+    connect_.emplace(g_proxyConnect, MarkProxyConnInitialized());
+
+    auto runCase = [&](int read, bool isXgmi, bool useCe) {
+        InstallTopo(read);
+        link_.emplace(g_ncclTopoGetLinkType,
+            [isXgmi](int, int, bool* outXgmi, int) -> ncclResult_t {
+                if (outXgmi) *outXgmi = isXgmi;
+                return ncclSuccess;
+            });
+        size_t observedSimpleSize = 999;
+        int observedRespSize = -1;
+        proxy_.emplace(g_proxyCallBlocking,
+            [&](struct ncclComm*, struct ncclProxyConnector*, int,
+                void* req, int reqSize, void* resp, int respSize) -> ncclResult_t {
+                EXPECT_EQ(reqSize, int(sizeof(ncclP2pRequest)));
+                observedSimpleSize = static_cast<ncclP2pRequest*>(req)->simpleSize;
+                observedRespSize = respSize;
+                if (respSize == int(sizeof(ncclP2pBuff))) {
+                    auto* out = static_cast<ncclP2pBuff*>(resp);
+                    out->directPtr = backing_.data();
+                    out->size      = backing_.size();
+                } else {
+                    std::memset(resp, 0, respSize);
+                }
+                return ncclSuccess;
+            });
+
+        ScopedUseMemcpy ceMode(useCe ? 1 : 0);
+        ScopedHook shmClose(g_shmIpcClose, [](shmIpcDesc*) { return ncclSuccess; });
+        ncclConnector recv{};
+        int connIdx = useCe ? NCCL_CONN_IDX_P2P_CE : 0;
+        ASSERT_EQ(p2pTransport.recv.setup(&comm_, nullptr, &myInfo_, &peer_, &connect_info_, &recv, 0, connIdx),
+                  ncclSuccess);
+        auto* recvRes = static_cast<p2pResources*>(recv.transportResources);
+        ASSERT_NE(recvRes, nullptr);
+        EXPECT_EQ(recvRes->useCe, useCe);
+        EXPECT_EQ(observedSimpleSize, static_cast<size_t>(0));
+        EXPECT_EQ(observedRespSize, int(sizeof(ncclP2pBuff)));
+        EXPECT_EQ(recvRes->simpleDevBuff, nullptr);
+        EXPECT_EQ(p2pTransport.recv.free(&comm_, &recv), ncclSuccess);
+    };
+
+    runCase(/*read=*/0, /*isXgmi=*/true,  /*useCe=*/false);
+    runCase(/*read=*/0, /*isXgmi=*/false, /*useCe=*/true);
+    runCase(/*read=*/1, /*isXgmi=*/false, /*useCe=*/false);
     comm_.topo = nullptr;
 }
 
