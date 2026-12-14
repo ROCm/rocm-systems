@@ -1181,33 +1181,45 @@ extern "C"
     ompt_start_tool_result_t* ompt_start_tool(unsigned int omp_version,
                                               const char*  runtime_version)
     {
-        // ompt_start_tool() may be called before rocprofiler_configure() fires,
-        // e.g. when a GPU offload library's DT_INIT_ARRAY triggers OpenMP init
-        // early.  Force SDK configuration now so rocprofiler_ompt_start_tool()
-        // gets a fully configured SDK and can register OMPT callbacks.
+        // ompt_start_tool() fires from a GPU offload library's DT_INIT_ARRAY
+        // before any HSA API call triggers rocprofiler_configure(), so the SDK
+        // is unconfigured and rocprofiler_ompt_start_tool() would return NULL,
+        // permanently losing all omp_target_emi/omp_target_submit_emi callbacks.
+        //
+        // We only need force_configure() for GPU-offload binaries: the presence
+        // of libomptarget.so in the process is the reliable signal for this.
+        // For CPU-only OpenMP, force_configure() with an already-initialized SDK
+        // (init_status > 0) can abort in CI when the rocprofiler-register version
+        // does not support late-start propagation; and GPU OMPT callbacks are not
+        // needed for CPU-only workloads anyway.
         //
         // librocprofiler-sdk.so is a dep of librocprof-sys.so (opened RTLD_LOCAL),
         // so its symbols are not in RTLD_DEFAULT.  Use RTLD_NOLOAD to get the
         // already-loaded handle and reach rocprofiler_force_configure through it.
         {
-            const auto& omnilib = get_indirect().get_omni_library();
-            if(!omnilib.empty())
+            void* omptarget_h = dlopen("libomptarget.so", RTLD_NOLOAD | RTLD_LAZY);
+            if(omptarget_h)
             {
-                void* handle = dlopen(omnilib.c_str(), RTLD_NOLOAD | RTLD_LAZY);
-                if(handle)
+                dlclose(omptarget_h);
+                const auto& omnilib = get_indirect().get_omni_library();
+                if(!omnilib.empty())
                 {
-                    using configure_func_t =
-                        void* (*) (unsigned int, void*, unsigned int, void*, void*);
-                    using force_configure_t = int (*)(configure_func_t);
-                    auto* configure         = reinterpret_cast<configure_func_t>(
-                        dlsym(handle, "rocprofiler_configure"));
-                    auto* force_config = reinterpret_cast<force_configure_t>(
-                        dlsym(handle, "rocprofiler_force_configure"));
-                    if(force_config && configure)
+                    void* handle = dlopen(omnilib.c_str(), RTLD_NOLOAD | RTLD_LAZY);
+                    if(handle)
                     {
-                        force_config(configure);
+                        using configure_func_t =
+                            void* (*) (unsigned int, void*, unsigned int, void*, void*);
+                        using force_configure_t = int (*)(configure_func_t);
+                        auto* configure         = reinterpret_cast<configure_func_t>(
+                            dlsym(handle, "rocprofiler_configure"));
+                        auto* force_config = reinterpret_cast<force_configure_t>(
+                            dlsym(handle, "rocprofiler_force_configure"));
+                        if(force_config && configure)
+                        {
+                            force_config(configure);
+                        }
+                        dlclose(handle);
                     }
-                    dlclose(handle);
                 }
             }
         }

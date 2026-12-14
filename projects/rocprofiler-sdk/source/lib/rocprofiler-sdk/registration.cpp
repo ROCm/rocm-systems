@@ -1362,25 +1362,10 @@ rocprofiler_force_configure(rocprofiler_configure_func_t configure_func)
         auto status = rocprofiler::registration::late::invoke_register_propagation();
         if(status != ROCPROFILER_STATUS_SUCCESS)
         {
-            // INCOMPATIBLE_REGISTER_VERSION means the installed rocprofiler-register
-            // does not support late-start propagation.  Treat as a plain warning so
-            // force_configure() callers (e.g. the OMPT shim in rocprof-sys-dl) can
-            // proceed gracefully rather than aborting in CI.
-            if(status == ROCPROFILER_STATUS_ERROR_INCOMPATIBLE_REGISTER_VERSION)
-            {
-                ROCP_WARNING << fmt::format("Failed to invoke rocprofiler-register propagation "
-                                            "during anytime initialization :: {} :: {}",
-                                            rocprofiler_get_status_name(status),
-                                            rocprofiler_get_status_string(status));
-            }
-            else
-            {
-                ROCP_CI_LOG(WARNING) << fmt::format(
-                    "Failed to invoke rocprofiler-register propagation "
-                    "during anytime initialization :: {} :: {}",
-                    rocprofiler_get_status_name(status),
-                    rocprofiler_get_status_string(status));
-            }
+            ROCP_CI_LOG(WARNING) << fmt::format("Failed to invoke rocprofiler-register propagation "
+                                                "during anytime initialization :: {} :: {}",
+                                                rocprofiler_get_status_name(status),
+                                                rocprofiler_get_status_string(status));
         }
 
         return status;
