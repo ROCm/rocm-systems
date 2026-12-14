@@ -1183,40 +1183,31 @@ extern "C"
     {
         // ompt_start_tool() may be called before rocprofiler_configure() fires,
         // e.g. when a GPU offload library's DT_INIT_ARRAY triggers OpenMP init
-        // early.  If the SDK is not yet configured (ompt_start_tool_f not set),
-        // force configuration now so rocprofiler_ompt_start_tool() gets a
-        // configured SDK rather than returning NULL.
-        //
-        // If ompt_start_tool_f is already set, rocprofsys_preload() already ran
-        // and the SDK is configured — calling force_configure() again would take
-        // the anytime-init path and may abort.  Skip it in that case.
+        // early.  Force SDK configuration now so rocprofiler_ompt_start_tool()
+        // gets a fully configured SDK and can register OMPT callbacks.
         //
         // librocprofiler-sdk.so is a dep of librocprof-sys.so (opened RTLD_LOCAL),
         // so its symbols are not in RTLD_DEFAULT.  Use RTLD_NOLOAD to get the
         // already-loaded handle and reach rocprofiler_force_configure through it.
         {
-            const auto& indirect = get_indirect();
-            if(!indirect.ompt_start_tool_f)
+            const auto& omnilib = get_indirect().get_omni_library();
+            if(!omnilib.empty())
             {
-                const auto& omnilib = indirect.get_omni_library();
-                if(!omnilib.empty())
+                void* handle = dlopen(omnilib.c_str(), RTLD_NOLOAD | RTLD_LAZY);
+                if(handle)
                 {
-                    void* handle = dlopen(omnilib.c_str(), RTLD_NOLOAD | RTLD_LAZY);
-                    if(handle)
+                    using configure_func_t =
+                        void* (*) (unsigned int, void*, unsigned int, void*, void*);
+                    using force_configure_t = int (*)(configure_func_t);
+                    auto* configure         = reinterpret_cast<configure_func_t>(
+                        dlsym(handle, "rocprofiler_configure"));
+                    auto* force_config = reinterpret_cast<force_configure_t>(
+                        dlsym(handle, "rocprofiler_force_configure"));
+                    if(force_config && configure)
                     {
-                        using configure_func_t =
-                            void* (*) (unsigned int, void*, unsigned int, void*, void*);
-                        using force_configure_t = int (*)(configure_func_t);
-                        auto* configure         = reinterpret_cast<configure_func_t>(
-                            dlsym(handle, "rocprofiler_configure"));
-                        auto* force_config = reinterpret_cast<force_configure_t>(
-                            dlsym(handle, "rocprofiler_force_configure"));
-                        if(force_config && configure)
-                        {
-                            force_config(configure);
-                        }
-                        dlclose(handle);
+                        force_config(configure);
                     }
+                    dlclose(handle);
                 }
             }
         }
