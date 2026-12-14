@@ -70,18 +70,18 @@ public:
   bool operator==(const ImageFacts &) const = default;
 };
 
-/// @brief Hash the canonical selected-key sequence with the detector options.
+/// @brief Hash the canonical selected-key sequence with the detector options and quota.
 /// @details Input keys must be strictly ascending; validation enforces this.
 [[nodiscard]] Digest
 selection_profile_digest(std::span<const EntryKey> selected_keys,
                          ScopeKind scope = ScopeKind::NativeLdsNoSynchronization);
-[[nodiscard]] Digest selection_profile_digest(std::span<const EntryKey> selected_keys,
-                                              ScopeKind scope, const Digest &options,
-                                              SiteSelection sites = {},
-                                              WorkgroupSelection workgroups = {},
-                                              CellSelection cells = {});
+[[nodiscard]] Digest
+selection_profile_digest(std::span<const EntryKey> selected_keys, ScopeKind scope,
+                         const Digest &options, SiteSelection sites = {},
+                         WorkgroupSelection workgroups = {}, CellSelection cells = {},
+                         uint32_t address_groups_per_site = kAddressGroupsPerSite);
 
-/// @brief Hash selected keys and their actual scopes; homogeneous images retain their digest.
+/// @brief Hash selected keys, scopes, and quotas from the owning image facts.
 [[nodiscard]] Digest image_selection_profile_digest(const ImageFacts &image);
 
 /// @brief Return a unique selected scope, or nullopt for mixed/missing scopes.

@@ -108,8 +108,8 @@ void Link::send(std::unique_ptr<Message> msg) {
   // Stamp the message with the partition's local processing tick (not GVT).
   // Using GVT would be stale in multi-threaded mode, potentially causing
   // cross-partition messages to arrive before what neighbors have processed.
-  // TICK_MAX is the "not yet stamped" sentinel (default in MessageHeader).
-  if (msg->header().timestamp == TICK_MAX) {
+  // kMaxTick is the "not yet stamped" sentinel (default in MessageHeader).
+  if (msg->header().timestamp == kMaxTick) {
     PartitionID pid = src_->owner()->partition_id();
     msg->set_timestamp(engine->context(pid).current_tick());
   }

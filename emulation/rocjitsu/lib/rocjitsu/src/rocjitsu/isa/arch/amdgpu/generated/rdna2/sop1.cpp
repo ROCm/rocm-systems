@@ -965,9 +965,10 @@ DecodeResult decodeSRfeB64Sop1(const MachineInst *opcode, const DecodeErrorEmitt
 }
 } // namespace detail
 
-SAndSaveexecB64Sop1::SAndSaveexecB64Sop1(const MachineInst *inst)
-    : Sop1("s_and_saveexec_b64", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAndSaveexecB64Sop1)),
+Sop1SdstSsrc0SdstExecSccSdstExecInOperands::Sop1SdstSsrc0SdstExecSccSdstExecInOperands(
+    std::in_place_index_t<1>, std::string_view mnemonic, const MachineInst *inst,
+    InstructionExecutionId id)
+    : Sop1(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       sdst(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
       ssrc0(64, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
       sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
@@ -990,6 +991,11 @@ SAndSaveexecB64Sop1::SAndSaveexecB64Sop1(const MachineInst *inst)
   scc.apply_fieldless_caps(false, false, false);
   sdst_exec_in.apply_fieldless_caps(false, false, false);
   flags_ |= WRITES_EXEC;
+}
+
+SAndSaveexecB64Sop1::SAndSaveexecB64Sop1(const MachineInst *inst)
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<1>, "s_and_saveexec_b64", inst,
+                                                 InstructionExecutionId::SAndSaveexecB64Sop1) {
   set_amdgpu_operation(amdgpu::Operation::S_AND_SAVEEXEC_B64);
 }
 
@@ -1047,30 +1053,8 @@ DecodeResult decodeSOrSaveexecB64Sop1(const MachineInst *opcode,
 } // namespace detail
 
 SXorSaveexecB64Sop1::SXorSaveexecB64Sop1(const MachineInst *inst)
-    : Sop1("s_xor_saveexec_b64", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SXorSaveexecB64Sop1)),
-      sdst(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(64, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand::make_literal32(
-        64,
-        static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
-        Operand::Literal32Widening::ZeroExtend);
-  }
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<1>, "s_xor_saveexec_b64", inst,
+                                                 InstructionExecutionId::SXorSaveexecB64Sop1) {
   set_amdgpu_operation(amdgpu::Operation::S_XOR_SAVEEXEC_B64);
 }
 
@@ -1087,30 +1071,9 @@ DecodeResult decodeSXorSaveexecB64Sop1(const MachineInst *opcode,
 } // namespace detail
 
 SAndn2SaveexecB64Sop1::SAndn2SaveexecB64Sop1(const MachineInst *inst)
-    : Sop1("s_andn2_saveexec_b64", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAndn2SaveexecB64Sop1)),
-      sdst(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(64, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand::make_literal32(
-        64,
-        static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
-        Operand::Literal32Widening::ZeroExtend);
-  }
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<1>, "s_andn2_saveexec_b64",
+                                                 inst,
+                                                 InstructionExecutionId::SAndn2SaveexecB64Sop1) {
   set_amdgpu_operation(amdgpu::Operation::S_ANDN2_SAVEEXEC_B64);
 }
 
@@ -1127,30 +1090,9 @@ DecodeResult decodeSAndn2SaveexecB64Sop1(const MachineInst *opcode,
 } // namespace detail
 
 SOrn2SaveexecB64Sop1::SOrn2SaveexecB64Sop1(const MachineInst *inst)
-    : Sop1("s_orn2_saveexec_b64", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SOrn2SaveexecB64Sop1)),
-      sdst(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(64, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand::make_literal32(
-        64,
-        static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
-        Operand::Literal32Widening::ZeroExtend);
-  }
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<1>, "s_orn2_saveexec_b64",
+                                                 inst,
+                                                 InstructionExecutionId::SOrn2SaveexecB64Sop1) {
   set_amdgpu_operation(amdgpu::Operation::S_ORN2_SAVEEXEC_B64);
 }
 
@@ -1167,30 +1109,9 @@ DecodeResult decodeSOrn2SaveexecB64Sop1(const MachineInst *opcode,
 } // namespace detail
 
 SNandSaveexecB64Sop1::SNandSaveexecB64Sop1(const MachineInst *inst)
-    : Sop1("s_nand_saveexec_b64", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SNandSaveexecB64Sop1)),
-      sdst(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(64, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand::make_literal32(
-        64,
-        static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
-        Operand::Literal32Widening::ZeroExtend);
-  }
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<1>, "s_nand_saveexec_b64",
+                                                 inst,
+                                                 InstructionExecutionId::SNandSaveexecB64Sop1) {
   set_amdgpu_operation(amdgpu::Operation::S_NAND_SAVEEXEC_B64);
 }
 
@@ -1207,30 +1128,8 @@ DecodeResult decodeSNandSaveexecB64Sop1(const MachineInst *opcode,
 } // namespace detail
 
 SNorSaveexecB64Sop1::SNorSaveexecB64Sop1(const MachineInst *inst)
-    : Sop1("s_nor_saveexec_b64", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SNorSaveexecB64Sop1)),
-      sdst(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(64, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand::make_literal32(
-        64,
-        static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
-        Operand::Literal32Widening::ZeroExtend);
-  }
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<1>, "s_nor_saveexec_b64", inst,
+                                                 InstructionExecutionId::SNorSaveexecB64Sop1) {
   set_amdgpu_operation(amdgpu::Operation::S_NOR_SAVEEXEC_B64);
 }
 
@@ -1247,30 +1146,9 @@ DecodeResult decodeSNorSaveexecB64Sop1(const MachineInst *opcode,
 } // namespace detail
 
 SXnorSaveexecB64Sop1::SXnorSaveexecB64Sop1(const MachineInst *inst)
-    : Sop1("s_xnor_saveexec_b64", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SXnorSaveexecB64Sop1)),
-      sdst(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(64, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand::make_literal32(
-        64,
-        static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
-        Operand::Literal32Widening::ZeroExtend);
-  }
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<1>, "s_xnor_saveexec_b64",
+                                                 inst,
+                                                 InstructionExecutionId::SXnorSaveexecB64Sop1) {
   set_amdgpu_operation(amdgpu::Operation::S_XNOR_SAVEEXEC_B64);
 }
 
@@ -1506,30 +1384,9 @@ DecodeResult decodeSAbsI32Sop1(const MachineInst *opcode, const DecodeErrorEmitt
 } // namespace detail
 
 SAndn1SaveexecB64Sop1::SAndn1SaveexecB64Sop1(const MachineInst *inst)
-    : Sop1("s_andn1_saveexec_b64", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAndn1SaveexecB64Sop1)),
-      sdst(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(64, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand::make_literal32(
-        64,
-        static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
-        Operand::Literal32Widening::ZeroExtend);
-  }
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<1>, "s_andn1_saveexec_b64",
+                                                 inst,
+                                                 InstructionExecutionId::SAndn1SaveexecB64Sop1) {
   set_amdgpu_operation(amdgpu::Operation::S_ANDN1_SAVEEXEC_B64);
 }
 
@@ -1546,30 +1403,9 @@ DecodeResult decodeSAndn1SaveexecB64Sop1(const MachineInst *opcode,
 } // namespace detail
 
 SOrn1SaveexecB64Sop1::SOrn1SaveexecB64Sop1(const MachineInst *inst)
-    : Sop1("s_orn1_saveexec_b64", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SOrn1SaveexecB64Sop1)),
-      sdst(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(64, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand::make_literal32(
-        64,
-        static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
-        Operand::Literal32Widening::ZeroExtend);
-  }
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<1>, "s_orn1_saveexec_b64",
+                                                 inst,
+                                                 InstructionExecutionId::SOrn1SaveexecB64Sop1) {
   set_amdgpu_operation(amdgpu::Operation::S_ORN1_SAVEEXEC_B64);
 }
 
@@ -1586,30 +1422,8 @@ DecodeResult decodeSOrn1SaveexecB64Sop1(const MachineInst *opcode,
 } // namespace detail
 
 SAndn1WrexecB64Sop1::SAndn1WrexecB64Sop1(const MachineInst *inst)
-    : Sop1("s_andn1_wrexec_b64", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAndn1WrexecB64Sop1)),
-      sdst(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(64, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand::make_literal32(
-        64,
-        static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
-        Operand::Literal32Widening::ZeroExtend);
-  }
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<1>, "s_andn1_wrexec_b64", inst,
+                                                 InstructionExecutionId::SAndn1WrexecB64Sop1) {
   set_amdgpu_operation(amdgpu::Operation::S_ANDN1_WREXEC_B64);
 }
 
@@ -1626,30 +1440,8 @@ DecodeResult decodeSAndn1WrexecB64Sop1(const MachineInst *opcode,
 } // namespace detail
 
 SAndn2WrexecB64Sop1::SAndn2WrexecB64Sop1(const MachineInst *inst)
-    : Sop1("s_andn2_wrexec_b64", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAndn2WrexecB64Sop1)),
-      sdst(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(64, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand::make_literal32(
-        64,
-        static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
-        Operand::Literal32Widening::ZeroExtend);
-  }
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<1>, "s_andn2_wrexec_b64", inst,
+                                                 InstructionExecutionId::SAndn2WrexecB64Sop1) {
   set_amdgpu_operation(amdgpu::Operation::S_ANDN2_WREXEC_B64);
 }
 
@@ -1694,9 +1486,10 @@ DecodeResult decodeSBitreplicateB64B32Sop1(const MachineInst *opcode,
 }
 } // namespace detail
 
-SAndSaveexecB32Sop1::SAndSaveexecB32Sop1(const MachineInst *inst)
-    : Sop1("s_and_saveexec_b32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAndSaveexecB32Sop1)),
+Sop1SdstSsrc0SdstExecSccSdstExecInOperands::Sop1SdstSsrc0SdstExecSccSdstExecInOperands(
+    std::in_place_index_t<0>, std::string_view mnemonic, const MachineInst *inst,
+    InstructionExecutionId id)
+    : Sop1(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       sdst(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
       ssrc0(32, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
       sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
@@ -1718,6 +1511,11 @@ SAndSaveexecB32Sop1::SAndSaveexecB32Sop1(const MachineInst *inst)
   scc.apply_fieldless_caps(false, false, false);
   sdst_exec_in.apply_fieldless_caps(false, false, false);
   flags_ |= WRITES_EXEC;
+}
+
+SAndSaveexecB32Sop1::SAndSaveexecB32Sop1(const MachineInst *inst)
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<0>, "s_and_saveexec_b32", inst,
+                                                 InstructionExecutionId::SAndSaveexecB32Sop1) {
   set_amdgpu_operation(amdgpu::Operation::S_AND_SAVEEXEC_B32);
 }
 
@@ -1774,29 +1572,8 @@ DecodeResult decodeSOrSaveexecB32Sop1(const MachineInst *opcode,
 } // namespace detail
 
 SXorSaveexecB32Sop1::SXorSaveexecB32Sop1(const MachineInst *inst)
-    : Sop1("s_xor_saveexec_b32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SXorSaveexecB32Sop1)),
-      sdst(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(32, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
-  }
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<0>, "s_xor_saveexec_b32", inst,
+                                                 InstructionExecutionId::SXorSaveexecB32Sop1) {
   set_amdgpu_operation(amdgpu::Operation::S_XOR_SAVEEXEC_B32);
 }
 
@@ -1813,29 +1590,9 @@ DecodeResult decodeSXorSaveexecB32Sop1(const MachineInst *opcode,
 } // namespace detail
 
 SAndn2SaveexecB32Sop1::SAndn2SaveexecB32Sop1(const MachineInst *inst)
-    : Sop1("s_andn2_saveexec_b32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAndn2SaveexecB32Sop1)),
-      sdst(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(32, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
-  }
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<0>, "s_andn2_saveexec_b32",
+                                                 inst,
+                                                 InstructionExecutionId::SAndn2SaveexecB32Sop1) {
   set_amdgpu_operation(amdgpu::Operation::S_ANDN2_SAVEEXEC_B32);
 }
 
@@ -1852,29 +1609,9 @@ DecodeResult decodeSAndn2SaveexecB32Sop1(const MachineInst *opcode,
 } // namespace detail
 
 SOrn2SaveexecB32Sop1::SOrn2SaveexecB32Sop1(const MachineInst *inst)
-    : Sop1("s_orn2_saveexec_b32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SOrn2SaveexecB32Sop1)),
-      sdst(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(32, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
-  }
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<0>, "s_orn2_saveexec_b32",
+                                                 inst,
+                                                 InstructionExecutionId::SOrn2SaveexecB32Sop1) {
   set_amdgpu_operation(amdgpu::Operation::S_ORN2_SAVEEXEC_B32);
 }
 
@@ -1891,29 +1628,9 @@ DecodeResult decodeSOrn2SaveexecB32Sop1(const MachineInst *opcode,
 } // namespace detail
 
 SNandSaveexecB32Sop1::SNandSaveexecB32Sop1(const MachineInst *inst)
-    : Sop1("s_nand_saveexec_b32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SNandSaveexecB32Sop1)),
-      sdst(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(32, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
-  }
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<0>, "s_nand_saveexec_b32",
+                                                 inst,
+                                                 InstructionExecutionId::SNandSaveexecB32Sop1) {
   set_amdgpu_operation(amdgpu::Operation::S_NAND_SAVEEXEC_B32);
 }
 
@@ -1930,29 +1647,8 @@ DecodeResult decodeSNandSaveexecB32Sop1(const MachineInst *opcode,
 } // namespace detail
 
 SNorSaveexecB32Sop1::SNorSaveexecB32Sop1(const MachineInst *inst)
-    : Sop1("s_nor_saveexec_b32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SNorSaveexecB32Sop1)),
-      sdst(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(32, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
-  }
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<0>, "s_nor_saveexec_b32", inst,
+                                                 InstructionExecutionId::SNorSaveexecB32Sop1) {
   set_amdgpu_operation(amdgpu::Operation::S_NOR_SAVEEXEC_B32);
 }
 
@@ -1969,29 +1665,9 @@ DecodeResult decodeSNorSaveexecB32Sop1(const MachineInst *opcode,
 } // namespace detail
 
 SXnorSaveexecB32Sop1::SXnorSaveexecB32Sop1(const MachineInst *inst)
-    : Sop1("s_xnor_saveexec_b32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SXnorSaveexecB32Sop1)),
-      sdst(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(32, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
-  }
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<0>, "s_xnor_saveexec_b32",
+                                                 inst,
+                                                 InstructionExecutionId::SXnorSaveexecB32Sop1) {
   set_amdgpu_operation(amdgpu::Operation::S_XNOR_SAVEEXEC_B32);
 }
 
@@ -2008,29 +1684,9 @@ DecodeResult decodeSXnorSaveexecB32Sop1(const MachineInst *opcode,
 } // namespace detail
 
 SAndn1SaveexecB32Sop1::SAndn1SaveexecB32Sop1(const MachineInst *inst)
-    : Sop1("s_andn1_saveexec_b32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAndn1SaveexecB32Sop1)),
-      sdst(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(32, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
-  }
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<0>, "s_andn1_saveexec_b32",
+                                                 inst,
+                                                 InstructionExecutionId::SAndn1SaveexecB32Sop1) {
   set_amdgpu_operation(amdgpu::Operation::S_ANDN1_SAVEEXEC_B32);
 }
 
@@ -2047,29 +1703,9 @@ DecodeResult decodeSAndn1SaveexecB32Sop1(const MachineInst *opcode,
 } // namespace detail
 
 SOrn1SaveexecB32Sop1::SOrn1SaveexecB32Sop1(const MachineInst *inst)
-    : Sop1("s_orn1_saveexec_b32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SOrn1SaveexecB32Sop1)),
-      sdst(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(32, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
-  }
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<0>, "s_orn1_saveexec_b32",
+                                                 inst,
+                                                 InstructionExecutionId::SOrn1SaveexecB32Sop1) {
   set_amdgpu_operation(amdgpu::Operation::S_ORN1_SAVEEXEC_B32);
 }
 
@@ -2086,29 +1722,8 @@ DecodeResult decodeSOrn1SaveexecB32Sop1(const MachineInst *opcode,
 } // namespace detail
 
 SAndn1WrexecB32Sop1::SAndn1WrexecB32Sop1(const MachineInst *inst)
-    : Sop1("s_andn1_wrexec_b32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAndn1WrexecB32Sop1)),
-      sdst(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(32, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
-  }
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<0>, "s_andn1_wrexec_b32", inst,
+                                                 InstructionExecutionId::SAndn1WrexecB32Sop1) {
   set_amdgpu_operation(amdgpu::Operation::S_ANDN1_WREXEC_B32);
 }
 
@@ -2125,29 +1740,8 @@ DecodeResult decodeSAndn1WrexecB32Sop1(const MachineInst *opcode,
 } // namespace detail
 
 SAndn2WrexecB32Sop1::SAndn2WrexecB32Sop1(const MachineInst *inst)
-    : Sop1("s_andn2_wrexec_b32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAndn2WrexecB32Sop1)),
-      sdst(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(32, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
-  }
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<0>, "s_andn2_wrexec_b32", inst,
+                                                 InstructionExecutionId::SAndn2WrexecB32Sop1) {
   set_amdgpu_operation(amdgpu::Operation::S_ANDN2_WREXEC_B32);
 }
 

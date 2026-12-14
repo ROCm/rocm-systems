@@ -574,8 +574,11 @@ ncclResult_t ncclRmaProxyConnectOnce(struct ncclComm* comm) {
   NCCLCHECKGOTO(ncclBootstrapAllReduceMin(comm, &rmaCommCount), ret, fail);
 
   if (rmaCommCount == 0) {
-    WARN("Rma connect : min local net count is zero");
-    ret = ncclSystemError;
+    // [RCCL] All ranks see 0 after the count allgather when any rank's NIC is cross-domain on gfx1250;
+    // disable RMA proxy globally so internal init paths (e.g. ncclSymkInitOnce) can fall back cleanly.
+    WARN("RMA connect: a rank selected a NIC outside its GPU's PCI domain");
+    comm->globalRmaProxySupport = false;
+    ret = ncclInvalidUsage;
     goto fail;
   }
   rmaProxyState->rmaCommCount = rmaCommCount;

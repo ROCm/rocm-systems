@@ -71,8 +71,8 @@ template <int Lanes, class Call> void check_half_fract_rounding(Call call) {
       const uint32_t *a = input;
       uint32_t *d = output;
       uint32_t status = 0x1234;
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | rounding, WaveMask<Lanes>(1), 0, &d,
-                     &a, &status),
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | rounding, WaveMask<Lanes>(1),
+                     0, &d, &a, &status),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(output[0], rounding <= RJ_ARITH_FP_ROUND_UP ? 0x3a00U : 0x39ffU);
       EXPECT_EQ(status, 0x1234U);

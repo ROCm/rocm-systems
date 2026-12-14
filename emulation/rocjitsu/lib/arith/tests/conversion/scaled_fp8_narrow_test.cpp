@@ -114,7 +114,7 @@ template <int Lanes, int Src, bool Bf8, bool Stochastic, typename Call> void che
         return (old & ~selected) | (value << shift);
       },
       conversion_bits, Stochastic ? RJ_ARITH_CVT_BYTE_3 : RJ_ARITH_ALU_HIGH_D, true,
-      RJ_ARITH_FP_FLUSH_INPUT_DENORMALS);
+      RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, 0, Src == 2);
 }
 } // namespace
 
@@ -266,10 +266,15 @@ TEST(ScaledFp8NarrowCapturedCorners, Mi350xInfOvflAndZeroScaleExponent) {
           uint32_t *dp = d;
           const uint32_t *ap = a, *bp = b, *sp = s;
           uint64_t flags = cpu | sem | (ovfl ? RJ_ARITH_FP16_OVFL : 0);
-          ASSERT_EQ(
-              rj_arith_v_cvt_scalef32_sr_fp8_f32_w64_gfx950(flags, 1ULL, 0, &dp, &ap, &bp, &sp),
-              RJ_ARITH_SUCCESS);
-          EXPECT_EQ(d[0], ovfl ? row.expect_ovfl1 : row.expect_ovfl0);
+          const int err =
+              rj_arith_v_cvt_scalef32_sr_fp8_f32_w64_gfx950(flags, 1ULL, 0, &dp, &ap, &bp, &sp);
+          if (sem == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            ASSERT_EQ(err, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+            EXPECT_EQ(d[0], row.d_init);
+          } else {
+            ASSERT_EQ(err, RJ_ARITH_SUCCESS);
+            EXPECT_EQ(d[0], ovfl ? row.expect_ovfl1 : row.expect_ovfl0);
+          }
         }
       }
 
@@ -296,10 +301,15 @@ TEST(ScaledFp8NarrowCapturedCorners, Mi350xInfOvflAndZeroScaleExponent) {
           uint32_t *dp = d;
           const uint32_t *ap = a, *bp = b, *sp = s;
           uint64_t flags = cpu | sem | (flush_in ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0);
-          ASSERT_EQ(
-              rj_arith_v_cvt_scalef32_pk_fp8_f32_w64_gfx950(flags, 1ULL, 0, &dp, &ap, &bp, &sp),
-              RJ_ARITH_SUCCESS);
-          EXPECT_EQ(d[0], flush_in ? row.expect_flush : row.expect_keep);
+          const int err =
+              rj_arith_v_cvt_scalef32_pk_fp8_f32_w64_gfx950(flags, 1ULL, 0, &dp, &ap, &bp, &sp);
+          if (sem == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            ASSERT_EQ(err, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+            EXPECT_EQ(d[0], row.d_init);
+          } else {
+            ASSERT_EQ(err, RJ_ARITH_SUCCESS);
+            EXPECT_EQ(d[0], flush_in ? row.expect_flush : row.expect_keep);
+          }
         }
       }
     }

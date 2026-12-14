@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <memory>
 #include <new>
 #include <string>
@@ -62,6 +63,7 @@ struct GinBarrierSizeCall {
 };
 std::vector<GinBarrierSizeCall> g_ginBarrierSizeCalls;
 int g_ginSignalsPerBarrier = 0;
+ncclResult_t g_ginBarrierSizeResult = ncclSuccess;
 
 namespace {
 
@@ -115,6 +117,7 @@ ncclResult_t GinCommCountAllGather(void*, void* allData, int size) {
 void ResetGinHostGlobals() {
   g_ginBarrierSizeCalls.clear();
   g_ginSignalsPerBarrier = 0;
+  g_ginBarrierSizeResult = ncclSuccess;
   g_nLocalGinDevs = 1;
   g_peerGinCommCount = -1;
   g_peerGinCommCountRanks = 2;
@@ -142,7 +145,7 @@ void ResetGinHostGlobals() {
 
 }  // namespace
 
-// The one external with no owning fakes file: NCCL_PARAM(GinType) in
+// An external with no owning fakes file (rcclGinProxySetMultiSeg below is another): NCCL_PARAM(GinType) in
 // src/transport/net_ib/gin.cc, whose only fakes file today (transport_net_ib_fakes.cc)
 // is named for a different TU in that directory. The production declaration IS visible
 // -- gin/gin_host.h:63, included above -- so a signature change upstream makes this
@@ -167,11 +170,18 @@ bool ginAnvilUseFabricMem(struct ncclComm*) { return false; }
 
 #include GIN_HOST_CC_PATH
 
+// The rcclGinProxySetMultiSeg link seam (src/gin/gin_host_proxy.cc): the flag set on each coll comm.
+static std::map<void*, bool> g_rcclGinProxyMultiSeg;
+void rcclGinProxySetMultiSeg(void* collComm, bool multiSeg) { g_rcclGinProxyMultiSeg[collComm] = multiSeg; }
+
 // The ncclGinBarrierSizeRequirement link seam (defined below, after gin_host.cc).
 ncclResult_t ncclGinBarrierSizeRequirement(struct ncclComm*, struct ncclGinBackendState const* backend,
                                            struct ncclDevCommCompat const* devCompat,
                                            struct ncclGinBarrierReq const* barrierReq) {
   g_ginBarrierSizeCalls.push_back({backend, devCompat, barrierReq});
+  if (g_ginBarrierSizeResult != ncclSuccess) {
+    return g_ginBarrierSizeResult;
+  }
   barrierReq->req->ginSignalCount = barrierReq->nBarriers * g_ginSignalsPerBarrier;
   return ncclSuccess;
 }
@@ -267,6 +277,8 @@ struct FakeGin {
   std::vector<ncclGinConfig_t> createdConfigs;
   // Each config's peerArray, copied: production frees it once setup returns.
   std::vector<std::vector<int>> createdPeerArrays;
+  // The multi-segment RMA flag set on each createContext's coll comm.
+  std::vector<bool> createdMultiSeg;
   // The abortFlag of every connect, in call order.
   std::vector<volatile uint32_t*> connectAbortFlags;
   BadContext badContext = BadContext::None;
@@ -478,7 +490,10 @@ struct FakeGin {
   }
   static ncclResult_t CreateContext(void* collComm, ncclGinConfig_t* config, void** ginCtx,
                                     ncclNetDeviceHandle_t** devHandle) {
-    return fakeFrom(collComm, FakeHandle::Role::CollComm)->createContext(config, ginCtx, devHandle);
+    FakeGin* fake = fakeFrom(collComm, FakeHandle::Role::CollComm);
+    auto flag = g_rcclGinProxyMultiSeg.find(collComm);
+    fake->createdMultiSeg.push_back(flag != g_rcclGinProxyMultiSeg.end() && flag->second);
+    return fake->createContext(config, ginCtx, devHandle);
   }
   static ncclResult_t DestroyContext(void* ginCtx) {
     return fakeFrom(ginCtx, FakeHandle::Role::GinCtx)->destroyContext(ginCtx);
@@ -1426,6 +1441,30 @@ TEST_F(GinHostBackendSelectMicrotest, DevCommSetup_FirstBackendsSetupFails_Succe
   EXPECT_EQ(2, fake_.createContextCalls);
 }
 
+// The backend that takes over re-sizes NCCL's barriers for itself, not with the first backend's preference.
+TEST_F(GinHostBackendSelectMicrotest, DevCommSetup_FirstBackendsSetupFails_NextBackendSizesTheBarriers) {
+  auto* gs = gin();
+  gs->numActiveBackends = 2;
+  gs->backends[1] = gs->backends[0];
+  gs->backends[1].ginComms[0] = fake_.collCommHandle(1);
+  fake_.failCreateContext = {ncclSystemError, 1};  // only the first backend's attempt
+  g_ginSignalsPerBarrier = 2;
+
+  auto reqs = proxyReqs();
+  ncclGinSignal_t start = -1;
+  ncclDevResourceRequirements barrier{};
+  barrier.outGinSignalStart = &start;
+  ncclGinBarrierReq barrierReqs[1] = {{&barrier, ncclTeam_t{1, 0, 1}, /*nBarriers=*/3}};
+  ncclDevCommCompat devCompat{};
+  ASSERT_EQ(ncclSuccess, ncclGinDevCommSetup(comm(), &reqs, &barrier, barrierReqs, 1, &devComm_, NCCL_VERSION_CODE,
+                                             &devCompat));
+
+  ASSERT_EQ(2u, g_ginBarrierSizeCalls.size());
+  EXPECT_EQ(&gs->backends[0], g_ginBarrierSizeCalls[0].backend);
+  EXPECT_EQ(&gs->backends[1], g_ginBarrierSizeCalls[1].backend);
+  EXPECT_EQ(1, devComm_.backendIndex);
+}
+
 // ncclGinDevCommSetup honors reqs.ginType: an SDMA request binds backendIndex 1 when
 // PROXY is the default; NCCL_GIN_TYPE_NONE still takes backends[0].
 TEST_F(GinHostBackendSelectMicrotest, DevCommSetup_RequestedTypeIsNotTheDefault_BindsThatBackend) {
@@ -1668,6 +1707,35 @@ TEST_F(GinHostDevCommSetupMicrotest, DevCommSetup_ExclusiveContextsRequestedTwic
   EXPECT_EQ(ncclSuccess, ncclGinDevCommFree(comm(), &first));
 }
 
+// The GIN proxy keeps the RMA flag on each coll comm, so each setup sets its own comm's flag on every coll comm
+// before creating that coll comm's context.
+TEST_F(GinHostDevCommSetupMicrotest, DevCommSetup_SetsTheCommRmaFlagBeforeEachContext) {
+  gin()->backends[0].ginCommCount = 2;
+  gin()->backends[0].ginComms[1] = fake_.collCommHandle(1);
+  auto reqs = proxyReqs();
+  reqs.ginContextCount = 2;
+  for (bool multiSeg : {true, false, true}) {
+    SCOPED_TRACE(multiSeg);
+    fake_.createdMultiSeg.clear();
+    g_rcclGinProxyMultiSeg = {{fake_.collCommHandle(0), !multiSeg}, {fake_.collCommHandle(1), !multiSeg}};
+    comm_->rcclMultiSegRma = multiSeg;
+    ASSERT_EQ(ncclSuccess, setupAndFree(reqs, NCCL_VERSION_CODE));
+    EXPECT_EQ(std::vector<bool>(2, multiSeg), fake_.createdMultiSeg);
+  }
+  g_rcclGinProxyMultiSeg.clear();
+}
+
+// Only the proxy backend's coll comms carry the flag; another backend's coll comm is not one.
+TEST_F(GinHostDevCommSetupMicrotest, DevCommSetup_NonProxyBackend_DoesNotSetTheRmaFlag) {
+  gin()->backends[0].ginType = NCCL_GIN_TYPE_GDAKI;
+  auto reqs = proxyReqs();
+  reqs.ginType = NCCL_GIN_TYPE_GDAKI;
+  comm_->rcclMultiSegRma = true;
+  g_rcclGinProxyMultiSeg.clear();
+  ASSERT_EQ(ncclSuccess, setupAndFree(reqs, NCCL_VERSION_CODE));
+  EXPECT_TRUE(g_rcclGinProxyMultiSeg.empty());
+}
+
 // The traffic class in the requirements is what the plugin is configured with.
 TEST_F(GinHostDevCommSetupMicrotest, DevCommSetup_TrafficClassInTheRequirements_PassesItToThePlugin) {
   comm_->config.trafficClass = 7;
@@ -1738,6 +1806,54 @@ TEST_F(GinHostDevCommSetupMicrotest, DevCommSetup_ResourceAndBarrierRequirements
   EXPECT_EQ(17, plainStart);              // 5 + 12
   EXPECT_EQ(19, devComm_.ginSignalCount);  // 5 + 12 + 2
   EXPECT_EQ(19, lastConfig().nSignals);
+}
+
+// Every one of NCCL's barrier requirements is sized, and each later requirement starts after the resized ones.
+TEST_F(GinHostDevCommSetupMicrotest, DevCommSetup_TwoBarrierRequirements_SizesBothAndAssignsSignalsInListOrder) {
+  g_ginSignalsPerBarrier = 3;
+  auto reqs = proxyReqs();
+  reqs.ginSignalCount = 5;
+
+  ncclGinSignal_t firstStart = -1, secondStart = -1;
+  ncclDevResourceRequirements second{};
+  second.ginSignalCount = 1000;
+  second.outGinSignalStart = &secondStart;
+  ncclDevResourceRequirements first{};
+  first.next = &second;
+  first.ginSignalCount = 1000;
+  first.outGinSignalStart = &firstStart;
+  // The seam charges g_ginSignalsPerBarrier whatever the team, so the teams only tell the two requirements apart.
+  ncclGinBarrierReq barrierReqs[2] = {{&first, ncclTeam_t{1, 0, 1}, /*nBarriers=*/4},
+                                      {&second, ncclTeam_t{8, 3, 1}, /*nBarriers=*/2}};
+  ncclDevCommCompat devCompat{};
+
+  ASSERT_EQ(ncclSuccess, ncclGinDevCommSetup(comm(), &reqs, &first, barrierReqs, 2, &devComm_, NCCL_VERSION_CODE,
+                                             &devCompat));
+
+  ASSERT_EQ(2u, g_ginBarrierSizeCalls.size());
+  EXPECT_EQ(&barrierReqs[0], g_ginBarrierSizeCalls[0].barrierReq);
+  EXPECT_EQ(&barrierReqs[1], g_ginBarrierSizeCalls[1].barrierReq);
+  EXPECT_EQ(12, first.ginSignalCount);
+  EXPECT_EQ(6, second.ginSignalCount);
+  EXPECT_EQ(5, firstStart);
+  EXPECT_EQ(17, secondStart);
+  EXPECT_EQ(23, devComm_.ginSignalCount);
+  EXPECT_EQ(23, lastConfig().nSignals);
+}
+
+// A barrier requirement that cannot be sized for the backend fails that backend before it creates any context.
+TEST_F(GinHostDevCommSetupMicrotest, DevCommSetup_BarrierRequirementSizingFails_FailsWithoutCreatingContexts) {
+  g_ginBarrierSizeResult = ncclInternalError;
+  auto reqs = proxyReqs();
+  ncclDevResourceRequirements barrier{};
+  ncclGinBarrierReq barrierReqs[1] = {{&barrier, ncclTeam_t{1, 0, 1}, /*nBarriers=*/4}};
+  ncclDevCommCompat devCompat{};
+
+  EXPECT_NE(ncclSuccess, ncclGinDevCommSetup(comm(), &reqs, &barrier, barrierReqs, 1, &devComm_, NCCL_VERSION_CODE,
+                                             &devCompat));
+
+  EXPECT_EQ(1u, g_ginBarrierSizeCalls.size());
+  EXPECT_EQ(0, fake_.createContextCalls);
 }
 
 // A rail request takes its stride from the rail team.

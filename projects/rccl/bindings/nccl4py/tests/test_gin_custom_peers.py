@@ -8,17 +8,20 @@
 ``ginCustomArrayCount`` of ``ncclDevCommRequirements`` through
 ``Communicator.create_dev_comm``. Importing ``nccl.core`` needs the compiled
 bindings and hip-python, so these tests load the pieces they drive straight
-from the package sources and need only the standard library (a small numpy
-stand-in drives ``_materialize_gin_custom_peers``). Run with pytest or
+from the package sources and use real NumPy arrays with a fake resource
+allocator. No compiled bindings or HIP runtime are needed. Run with pytest or
 ``python3 tests/test_gin_custom_peers.py [TestCase]``.
 """
 
 import __future__
 import ast
+import ctypes
 import enum
 import os
 from types import SimpleNamespace
 import unittest
+
+import numpy as np
 
 _CORE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "nccl", "core")
 
@@ -47,24 +50,10 @@ def _fields(cls_name):
     return {n.target.id: n for n in reqs.body if isinstance(n, ast.AnnAssign)}
 
 
-class _Array(list):
-    """Just enough of ``numpy.ndarray`` for ``_materialize_gin_custom_peers``."""
-
-    def __init__(self, data, dtype):
-        super().__init__(data)
-        self.dtype = dtype
-        self.ndim = 2 if any(isinstance(x, (list, tuple)) for x in data) else 1
-        self.size = len(data)
-        self.ctypes = SimpleNamespace(data=0x12345678)
-
-
-class _Np:
-    int32 = "int32"
-    ndarray = _Array
-
-    @staticmethod
-    def asarray(data, dtype=None):
-        return _Array(data, dtype)
+def _materialize(peers):
+    materialize = _load(_node(_parse("communicator.py"), ast.FunctionDef,
+                              "_materialize_gin_custom_peers"), {"_np": np})
+    return materialize(peers)
 
 
 class GinCustomArrayTests(unittest.TestCase):
@@ -74,15 +63,45 @@ class GinCustomArrayTests(unittest.TestCase):
         self.assertEqual(int(cls.CUSTOM_ARRAY), 4)  # NCCL_GIN_CONNECTION_CUSTOM_ARRAY
 
     def test_materialize_gin_custom_peers(self):
-        fn = _load(_node(_parse("communicator.py"), ast.FunctionDef,
-                         "_materialize_gin_custom_peers"),
-                   {"_np": _Np, "Sequence": list})
-        self.assertIsNone(fn(None))
-        self.assertIsNone(fn([]))
-        arr = fn((5, 1, 3))
-        self.assertEqual((arr.dtype, list(arr)), ("int32", [5, 1, 3]))
-        with self.assertRaises(ValueError):
-            fn([[0, 1], [2, 3]])
+        self.assertIsNone(_materialize(None))
+        self.assertIsNone(_materialize([]))
+        self.assertIsNone(_materialize(np.array([], dtype=np.int32)))
+        for peers in ((5, 1, 3), np.array([5, 1, 3], dtype=">i4")):
+            with self.subTest(peers=peers):
+                array = _materialize(peers)
+                self.assertEqual(array.dtype, np.dtype(np.int32))
+                self.assertEqual(array.tolist(), [5, 1, 3])
+        for peers in (1, [[0, 1], [2, 3]], np.empty((0, 2), dtype=np.int32)):
+            with self.subTest(peers=peers):
+                with self.assertRaisesRegex(ValueError, "one-dimensional"):
+                    _materialize(peers)
+
+    def test_strided_peers_reach_allocator_in_logical_order(self):
+        forward = np.array([0, 3, 1, 3, 2], dtype=np.int32)[::2]
+        reverse = np.array([2, 1, 0], dtype=np.int32)[::-1]
+        for peers in (forward, reverse):
+            for writable in (True, False):
+                with self.subTest(stride=peers.strides, writable=writable):
+                    peers.flags.writeable = writable
+                    self.assertFalse(peers.flags.c_contiguous)
+                    array = _materialize(peers)
+                    self.assertTrue(array.flags.c_contiguous)
+                    self.assertTrue(array.flags.aligned)
+                    self.assertEqual(array.dtype, np.dtype(np.int32))
+                    self.assertEqual(array.tolist(), [0, 1, 2])
+                    self._check_create_dev_comm("CUSTOM_ARRAY", peers, [0, 1, 2])
+                    self.assertEqual(peers.tolist(), [0, 1, 2])
+
+    def test_unaligned_peers_reach_allocator_in_aligned_storage(self):
+        peers = np.ndarray((3,), dtype=np.int32, buffer=bytearray(13), offset=1)
+        peers[:] = [0, 1, 2]
+        self.assertTrue(peers.flags.c_contiguous)
+        self.assertFalse(peers.flags.aligned)
+        array = _materialize(peers)
+        self.assertTrue(array.flags.c_contiguous)
+        self.assertTrue(array.flags.aligned)
+        self.assertEqual(array.tolist(), [0, 1, 2])
+        self._check_create_dev_comm("CUSTOM_ARRAY", peers, [0, 1, 2])
 
     def test_requirements_expose_gin_custom_peers(self):
         default = _fields("NCCLDevCommRequirements").get("gin_custom_peers")
@@ -91,22 +110,20 @@ class GinCustomArrayTests(unittest.TestCase):
         self.assertIsNone(default.value.value)
 
     def test_create_dev_comm_sets_custom_array(self):
-        for peers, pointer, count in (((5, 1, 3), 0x12345678, 3), (None, 0, 0), ([], 0, 0)):
+        for peers, expected in (((5, 1, 3), [5, 1, 3]), (None, []), ([], [])):
             with self.subTest(peers=peers):
-                self._check_create_dev_comm("CUSTOM_ARRAY", peers, pointer, count)
+                self._check_create_dev_comm("CUSTOM_ARRAY", peers, expected)
 
     def test_create_dev_comm_other_connection_leaves_custom_array_unchanged(self):
-        self._check_create_dev_comm("CUSTOM_STRIDE", [[0, 1]], 71, 9)
+        self._check_create_dev_comm("CUSTOM_STRIDE", [[0, 1]])
 
     def test_create_dev_comm_rejects_multidimensional_custom_array(self):
         with self.assertRaisesRegex(ValueError, "one-dimensional"):
-            self._check_create_dev_comm("CUSTOM_ARRAY", [[0, 1]], 0, 0)
+            self._check_create_dev_comm("CUSTOM_ARRAY", [[0, 1]])
 
-    def _check_create_dev_comm(self, connection, peers, pointer, count):
+    def _check_create_dev_comm(self, connection, peers, expected=None):
         connection_type = _load(_node(_parse("typing.py"), ast.ClassDef, "NcclGinConnectionType"),
                                 {"IntEnum": enum.IntEnum})
-        materialize = _load(_node(_parse("communicator.py"), ast.FunctionDef,
-                                  "_materialize_gin_custom_peers"), {"_np": _Np})
         lowpp = SimpleNamespace(gin_custom_array=71, gin_custom_array_count=9)
         requirements = SimpleNamespace(
             gin_connection_type=connection_type[connection], gin_custom_peers=peers,
@@ -119,7 +136,16 @@ class GinCustomArrayTests(unittest.TestCase):
         def allocate(comm, reqs, multimem, handles):
             self.assertIs(comm, communicator._comm)
             self.assertIs(reqs, lowpp)
-            self.assertEqual((reqs.gin_custom_array, reqs.gin_custom_array_count), (pointer, count))
+            if connection != "CUSTOM_ARRAY":
+                self.assertEqual((reqs.gin_custom_array, reqs.gin_custom_array_count), (71, 9))
+            elif not expected:
+                self.assertEqual((reqs.gin_custom_array, reqs.gin_custom_array_count), (0, 0))
+            else:
+                self.assertEqual(reqs.gin_custom_array_count, len(expected))
+                self.assertNotEqual(reqs.gin_custom_array, 0)
+                self.assertEqual(reqs.gin_custom_array % ctypes.alignment(ctypes.c_int32), 0)
+                native_peers = (ctypes.c_int32 * len(expected)).from_address(reqs.gin_custom_array)
+                self.assertEqual(list(native_peers), expected)
             self.assertIsNone(multimem)
             self.assertIsNone(handles)
             calls.append(reqs)
@@ -127,7 +153,7 @@ class GinCustomArrayTests(unittest.TestCase):
 
         create = _load(_node(_parse("communicator.py"), ast.FunctionDef, "create_dev_comm"), {
             "NcclGinConnectionType": connection_type,
-            "_materialize_gin_custom_peers": materialize,
+            "_materialize_gin_custom_peers": _materialize,
             "DevCommResource": allocate,
         })
         self.assertIs(create(communicator, requirements), resource)

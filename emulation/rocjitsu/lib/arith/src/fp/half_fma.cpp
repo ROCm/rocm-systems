@@ -17,7 +17,6 @@
 #include <stdint.h>
 
 namespace {
-
 // Evaluate FP16 fused multiply-add for the selected lanes. Reject invalid controls before
 // changing outputs.
 template <rocjitsu::arith::FmaOperands Operands = rocjitsu::arith::FmaOperands::Registers,
@@ -26,6 +25,9 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
         const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
         uint32_t *excp_flag_user, uint16_t literal = 0) {
   bool report = rocjitsu::arith::reports_fp_status(flags);
+  if (!Rdna3 && rocjitsu::arith::missing_fp_status(flags, exec_mask, excp_flag_user)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   if (instruction_flags >> 32) {
     if constexpr (Operands == rocjitsu::arith::FmaOperands::Registers) {
       return rocjitsu::arith::execute_dpp(flags, exec_mask, instruction_flags, a,
@@ -55,7 +57,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
   if (exec_mask == 0) {
     return RJ_ARITH_SUCCESS;
   }
-  // Loose uses host nearest rounding; strict and Compatibility retain guest ROUND.
+  // Loose uses host nearest rounding.
   if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_LOOSE) {
     flags &= ~RJ_ARITH_FP_ROUND_MASK;
   }
@@ -177,6 +179,9 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, u
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
   }
+  if (!Rdna3 && rocjitsu::arith::missing_fp_status(flags, exec_mask, excp_flag_user)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   bool report = rocjitsu::arith::reports_fp_status(flags);
   uint32_t exceptions = 0;
   for (int half = 0; half < 2; ++half) {
@@ -199,17 +204,47 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, u
   return RJ_ARITH_SUCCESS;
 }
 
+// Literal forms encode two selected registers and an immediate FP16 constant.
+template <bool Multiply, auto Fma, typename Mask>
+int literal_fma(uint64_t flags, Mask exec, uint64_t modifiers, uint32_t *const *d,
+                const uint32_t *const *a, const uint32_t *const *b, uint16_t literal,
+                uint32_t *status) {
+  constexpr uint64_t known = RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B | RJ_ARITH_ALU_HIGH_D;
+  if (modifiers & ~known) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
+  if constexpr (Multiply) {
+    if (modifiers & RJ_ARITH_ALU_HIGH_B) {
+      modifiers = (modifiers & ~RJ_ARITH_ALU_HIGH_B) | RJ_ARITH_ALU_HIGH_C;
+    }
+  }
+  uint32_t words[sizeof(Mask) * 8];
+  for (auto &word : words) {
+    word = literal;
+  }
+  const uint32_t *constant = words;
+  return Fma(flags, exec, modifiers, d, a, Multiply ? &constant : b, Multiply ? b : &constant,
+             status);
+}
+
 } // namespace
 
 // Compute fused A*B+C for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
+int rocjitsu::arith::gfx12_fma_f16_w32_numeric(uint64_t flags, uint32_t exec_mask,
+                                               uint64_t instruction_flags, uint32_t *const *d,
+                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *const *c, uint32_t *excp_flag_user) {
+  return run(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user);
+}
+
 int rj_arith_v_fma_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, const uint32_t *const *c,
                                  uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
-  return run(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user);
+  return rj_arith_v_fma_f16_w32_gfx1201(flags, exec_mask, instruction_flags, d, a, b, c,
+                                        excp_flag_user);
 }
 
 // Accumulate fused A*B into D for selected lanes.
@@ -218,28 +253,16 @@ int rj_arith_v_fma_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t in
 int rj_arith_v_fmac_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
-  if (instruction_flags >> 32) {
-    return rocjitsu::arith::execute_dpp(flags, exec_mask, instruction_flags, a,
-                                        [&](uint32_t exec_mask, const uint32_t *const *source) {
-                                          return rj_arith_v_fmac_f16_w32_gfx12(
-                                              flags, exec_mask, uint32_t(instruction_flags), d,
-                                              source, b, excp_flag_user);
-                                        });
+  if (uint32_t(instruction_flags) &
+      (RJ_ARITH_ALU_HIGH_C | RJ_ARITH_ALU_ABS_C | RJ_ARITH_ALU_NEG_C)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  const uint32_t known = RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_ABS_A |
-                         RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP |
-                         RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B | RJ_ARITH_ALU_HIGH_D;
-  if (int error = rocjitsu::arith::validate(flags, instruction_flags & ~known,
-                                            rocjitsu::arith::kFmaGuestFpFlags)) {
-    return error;
-  }
-
-  // FMAC reads the same destination half that it overwrites.
+  // FMAC reads the same half of the accumulator that it writes.
   if (instruction_flags & RJ_ARITH_ALU_HIGH_D) {
     instruction_flags |= RJ_ARITH_ALU_HIGH_C;
   }
-  return run(flags, exec_mask, instruction_flags, d, a, b, d, excp_flag_user);
+  return rj_arith_v_fma_f16_w32_gfx1201(flags, exec_mask, instruction_flags, d, a, b, d,
+                                        excp_flag_user);
 }
 
 // Compute fused A*literal+B for selected lanes.
@@ -248,12 +271,8 @@ int rj_arith_v_fmac_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t i
 int rj_arith_v_fmamk_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a, uint16_t literal,
                                    const uint32_t *const *b, uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
-  if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return run<rocjitsu::arith::FmaOperands::MultiplyLiteral>(flags, exec_mask, instruction_flags, d,
-                                                            a, b, nullptr, excp_flag_user, literal);
+  return literal_fma<true, rj_arith_v_fma_f16_w32_gfx1201>(flags, exec_mask, instruction_flags, d,
+                                                           a, b, literal, excp_flag_user);
 }
 
 // Compute fused A*B+literal for selected lanes.
@@ -263,23 +282,26 @@ int rj_arith_v_fmaak_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t 
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint16_t literal,
                                    uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
-  if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return run<rocjitsu::arith::FmaOperands::AddLiteral>(flags, exec_mask, instruction_flags, d, a, b,
-                                                       nullptr, excp_flag_user, literal);
+  return literal_fma<false, rj_arith_v_fma_f16_w32_gfx1201>(flags, exec_mask, instruction_flags, d,
+                                                            a, b, literal, excp_flag_user);
 }
 
 // Compute fused A*B+C for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
+int rocjitsu::arith::gfx12_fma_f16_w64_numeric(uint64_t flags, uint64_t exec_mask,
+                                               uint64_t instruction_flags, uint32_t *const *d,
+                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *const *c, uint32_t *excp_flag_user) {
+  return run_wave64(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user);
+}
+
 int rj_arith_v_fma_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, const uint32_t *const *c,
                                  uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
-  return run_wave64(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user);
+  return rj_arith_v_fma_f16_w64_gfx1201(flags, exec_mask, instruction_flags, d, a, b, c,
+                                        excp_flag_user);
 }
 
 // Accumulate fused A*B into D for selected lanes.
@@ -288,23 +310,16 @@ int rj_arith_v_fma_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t in
 int rj_arith_v_fmac_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
-  if ((instruction_flags >> 32) && !rocjitsu::arith::valid_dpp(instruction_flags)) {
+  if (uint32_t(instruction_flags) &
+      (RJ_ARITH_ALU_HIGH_C | RJ_ARITH_ALU_ABS_C | RJ_ARITH_ALU_NEG_C)) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  const uint32_t known = RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_ABS_A |
-                         RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP |
-                         RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B | RJ_ARITH_ALU_HIGH_D;
-  if (int error = rocjitsu::arith::validate(flags, uint32_t(instruction_flags) & ~known,
-                                            rocjitsu::arith::kFmaGuestFpFlags)) {
-    return error;
-  }
-
-  // FMAC reads the same destination half that it overwrites.
+  // FMAC reads the same half of the accumulator that it writes.
   if (instruction_flags & RJ_ARITH_ALU_HIGH_D) {
     instruction_flags |= RJ_ARITH_ALU_HIGH_C;
   }
-  return run_wave64(flags, exec_mask, instruction_flags, d, a, b, d, excp_flag_user);
+  return rj_arith_v_fma_f16_w64_gfx1201(flags, exec_mask, instruction_flags, d, a, b, d,
+                                        excp_flag_user);
 }
 
 // Compute fused A*literal+B for selected lanes.
@@ -313,12 +328,8 @@ int rj_arith_v_fmac_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t i
 int rj_arith_v_fmamk_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a, uint16_t literal,
                                    const uint32_t *const *b, uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
-  if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return run_wave64<rocjitsu::arith::FmaOperands::MultiplyLiteral>(
-      flags, exec_mask, instruction_flags, d, a, b, nullptr, excp_flag_user, literal);
+  return literal_fma<true, rj_arith_v_fma_f16_w64_gfx1201>(flags, exec_mask, instruction_flags, d,
+                                                           a, b, literal, excp_flag_user);
 }
 
 // Compute fused A*B+literal for selected lanes.
@@ -328,12 +339,8 @@ int rj_arith_v_fmaak_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t 
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint16_t literal,
                                    uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
-  if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return run_wave64<rocjitsu::arith::FmaOperands::AddLiteral>(
-      flags, exec_mask, instruction_flags, d, a, b, nullptr, excp_flag_user, literal);
+  return literal_fma<false, rj_arith_v_fma_f16_w64_gfx1201>(flags, exec_mask, instruction_flags, d,
+                                                            a, b, literal, excp_flag_user);
 }
 
 // Compute fused A*B+C for selected lanes.
@@ -341,7 +348,6 @@ int rj_arith_v_fmaak_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t 
 int rj_arith_v_fma_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                            const uint32_t *const *c, uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   return run<rocjitsu::arith::FmaOperands::Registers, true>(flags, exec_mask, instruction_flags, d,
                                                             a, b, c, trapsts);
 }
@@ -351,7 +357,6 @@ int rj_arith_v_fma_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruct
 int rj_arith_v_fma_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                            const uint32_t *const *c, uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   return run_wave64<rocjitsu::arith::FmaOperands::Registers, true>(
       flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
 }
@@ -361,7 +366,6 @@ int rj_arith_v_fma_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruct
 int rj_arith_v_fmac_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                             uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                             uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (instruction_flags >> 32) {
     return rocjitsu::arith::execute_dpp(flags, exec_mask, instruction_flags, a,
                                         [&](uint32_t exec_mask, const uint32_t *const *source) {
@@ -392,7 +396,6 @@ int rj_arith_v_fmac_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruc
 int rj_arith_v_fmac_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                             uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                             uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if ((instruction_flags >> 32) && !rocjitsu::arith::valid_dpp(instruction_flags)) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -418,7 +421,6 @@ int rj_arith_v_fmac_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruc
 int rj_arith_v_fmamk_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a, uint16_t literal,
                              const uint32_t *const *b, uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (instruction_flags >> 32) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -431,7 +433,6 @@ int rj_arith_v_fmamk_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instru
 int rj_arith_v_fmamk_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a, uint16_t literal,
                              const uint32_t *const *b, uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (instruction_flags >> 32) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -444,7 +445,6 @@ int rj_arith_v_fmamk_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instru
 int rj_arith_v_fmaak_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                              uint16_t literal, uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (instruction_flags >> 32) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -457,7 +457,6 @@ int rj_arith_v_fmaak_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instru
 int rj_arith_v_fmaak_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                              uint16_t literal, uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (instruction_flags >> 32) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }

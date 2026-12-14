@@ -110,14 +110,14 @@ TEST(MathTrans, OutputOverflowIgnoresGuestRounding) {
       {rj_arith_v_rcp_f16_w32_gfx12, 0x0400U, 0x7c00U},
   };
   for (auto cpu : supported_cpu_levels()) {
-    for (auto semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+    {
       for (const auto &test : cases) {
         Registers<2, 32> r;
         r.v[0][0] = test.input;
         r.v[1][0] = 0; // FP16 writes preserve the other half.
         uint32_t status = 0;
-        ASSERT_EQ(test.call(cpu | semantics | RJ_ARITH_FP_ROUND_ZERO, 1, RJ_ARITH_ALU_OMOD_4,
-                            r.v + 1, r.v, &status),
+        ASSERT_EQ(test.call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_ARITH_FP_ROUND_ZERO, 1,
+                            RJ_ARITH_ALU_OMOD_4, r.v + 1, r.v, &status),
                   RJ_ARITH_SUCCESS);
         EXPECT_EQ(r.v[1][0], test.expected);
       }
