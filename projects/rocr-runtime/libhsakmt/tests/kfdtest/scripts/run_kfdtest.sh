@@ -361,4 +361,9 @@ fi
 
 # Set HSA_DEBUG env to run KFDMemoryTest.PtraceAccessInvisibleVram
 export HSA_DEBUG=1
+
+# The KFDReset* tests reset queues or the whole GPU and only run when asked for
+case "$PLATFORM" in
+    reset*) export KFDTEST_RESET_LANE=1 ;;
+esac
 runKfdTest
