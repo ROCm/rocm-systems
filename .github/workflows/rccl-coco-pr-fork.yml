@@ -22,7 +22,9 @@ name: RCCL coco PR (fork)
 # check, so the pull request shows a running gate. When the cluster jobs end,
 # the bot posts the coco report of each cluster (comment). Then the check gets
 # the result, and a new comment of the bot gives it (report). The gate ends
-# with the check. No secret goes to the cluster jobs.
+# with the check. If GitHub holds the fork's own run for "Approve workflows to
+# run", wake and rerun post a comment that asks for that click. No secret goes
+# to the cluster jobs.
 run-name: >-
   ${{ github.event_name == 'issue_comment'
   && (startsWith(github.event.comment.body, '/run-coco ')
@@ -184,6 +186,7 @@ jobs:
     permissions:
       contents: read
       actions: write
+      pull-requests: write
     steps:
       - name: Checkout the base branch scripts
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
@@ -195,6 +198,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ needs.authorize.outputs.number }}
           HEAD_SHA: ${{ needs.authorize.outputs.sha }}
         run: python3 .github/scripts/rccl_coco_fork_gate.py rerun
 
@@ -330,6 +334,7 @@ jobs:
     permissions:
       contents: read
       actions: write
+      pull-requests: write
     steps:
       - name: Checkout the base branch scripts
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
@@ -341,5 +346,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ needs.authorize.outputs.number }}
           HEAD_SHA: ${{ needs.authorize.outputs.sha }}
         run: python3 .github/scripts/rccl_coco_fork_gate.py rerun
