@@ -13,6 +13,7 @@
 #include "rocjitsu/config/pci_device_config.h"
 #include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
 
+#include "embedded_schema.h"
 #include "flatbuffers/idl.h"
 #include "simulation_config_generated.h"
 #include "util/diagnostic.h"
@@ -21,6 +22,7 @@
 #include <charconv>
 #include <cstdint>
 #include <fstream>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -150,84 +152,124 @@ inline constexpr std::string_view kConfigVersion = "1";
 inline constexpr std::string_view kConfigVersionGuide =
     "https://rocm.github.io/rocm-systems/rocjitsu/configuration/#config-version";
 
-/// @brief Parse simulation-config JSON and consume the FlatBuffer while parser storage is alive.
-///
-/// @details FlatBuffers returns pointers into `Parser::builder_`. Keeping the
-/// parser local to this helper makes the lifetime explicit: callers must copy
-/// any values they need inside @p callback rather than retaining raw pointers.
-/// The callback must return util::FailureOr<T> or util::Result so parsing failures
-/// can be returned through the same result type.
+/// Reuse the embedded schema across related synchronous configuration reads.
+/// Only the active scope on this thread owns a parser. Callers still read and
+/// validate each input independently, including strict projections and overrides.
+class ConfigParseScope {
+public:
+  ConfigParseScope() : previous_(std::exchange(current_, this)) {}
+  ~ConfigParseScope() { current_ = previous_; }
+  ConfigParseScope(const ConfigParseScope &) = delete;
+  ConfigParseScope &operator=(const ConfigParseScope &) = delete;
+
+  template <typename Parse>
+  static auto with_parser(const std::string &schema_text, util::DiagnosticEmitter emit_error,
+                          bool skip_unexpected_fields,
+                          Parse parse) -> std::invoke_result_t<Parse, flatbuffers::Parser &> {
+    ConfigParseScope *scope = current_ && schema_text == kEmbeddedSchema ? current_ : nullptr;
+    auto parser = scope ? std::move(scope->parser_) : nullptr;
+    if (!parser) {
+      flatbuffers::IDLOptions options;
+      // Explicit cpu_dispatch_threads=1 differs from an omitted automatic setting.
+      options.force_defaults = true;
+      parser = std::make_unique<flatbuffers::Parser>(options);
+      if (!parser->Parse(schema_text.c_str())) {
+        return emit_error.emit() << "Failed to parse schema: " << parser->error_;
+      }
+    }
+    parser->opts.skip_unexpected_fields_in_json = skip_unexpected_fields;
+    auto result = parse(*parser);
+    // A failed JSON parse can leave partially parsed fields on the parser's stack.
+    if (scope && result.succeeded())
+      scope->parser_ = std::move(parser);
+    return result;
+  }
+
+private:
+  inline static thread_local ConfigParseScope *current_ = nullptr;
+  ConfigParseScope *previous_;
+  std::unique_ptr<flatbuffers::Parser> parser_;
+};
+
+inline util::FailureOr<flatbuffers::DetachedBuffer>
+parse_simulation_config_json(const std::string &json, const std::string &schema_text,
+                             util::DiagnosticEmitter emit_error, bool skip_unexpected_fields) {
+  return ConfigParseScope::with_parser(
+      schema_text, emit_error, skip_unexpected_fields,
+      [&](flatbuffers::Parser &parser) -> util::FailureOr<flatbuffers::DetachedBuffer> {
+        // Check the original token before FlatBuffers can coerce a string or boolean to 1.
+        // The version applies to JSON inputs only, not to binary checkpoint restores.
+        const auto version = json_top_level_field(json, "config_version", emit_error);
+        if (version.failed())
+          return util::Result::failure();
+        if (!version.value().empty() && version.value() != kConfigVersion)
+          return emit_error.emit()
+                 << "unsupported config_version " << version.value() << " (only integer "
+                 << kConfigVersion << " is supported). See " << kConfigVersionGuide;
+        const bool parsed = parser.ParseJson(json.c_str());
+        if (version.value().empty()) {
+          auto diagnostic = emit_error.emit();
+          if (!parsed)
+            diagnostic << "Failed to parse JSON config: " << parser.error_ << ". ";
+          return diagnostic << "missing required config_version (only integer " << kConfigVersion
+                            << " is supported). See " << kConfigVersionGuide;
+        }
+        if (!parsed)
+          return emit_error.emit() << "Failed to parse JSON config: " << parser.error_;
+        // A callback may recursively parse another config with the same parser.
+        return parser.builder_.Release();
+      });
+}
+
+/// @brief Parse simulation-config JSON and consume the result inside @p callback.
+/// @details The FlatBuffer backing the callback's pointers is released on return.
+/// The callback must return util::FailureOr<T> or util::Result.
 /// @param emit_error Destination for failure diagnostics.
-/// @param skip_unexpected_fields Preserve the general simulation config's
-/// forward-compatible unknown-field behavior when true; use false for strict
-/// sub-configs whose misspelled keys could change execution behavior.
+/// @param skip_unexpected_fields Preserve forward-compatible unknown fields by
+/// default. Strict sub-configs override this to diagnose misspelled keys.
 template <typename Callback>
 auto with_parsed_simulation_config_json(const std::string &json, const std::string &schema_text,
                                         util::DiagnosticEmitter emit_error, Callback &&callback,
                                         bool skip_unexpected_fields = true)
     -> std::invoke_result_t<Callback, const fb::SimulationConfig *> {
-  flatbuffers::IDLOptions options;
-  // Preserve an explicit scalar default (notably cpu_dispatch_threads=1),
-  // whose meaning differs from an omitted automatic setting in JSON.
-  options.force_defaults = true;
-  flatbuffers::Parser parser(options);
-  parser.opts.skip_unexpected_fields_in_json = skip_unexpected_fields;
-  if (!parser.Parse(schema_text.c_str())) {
-    return emit_error.emit() << "Failed to parse schema: " << parser.error_;
-  }
-  // Check the original token before FlatBuffers can coerce a string or boolean to 1.
-  // The version applies to JSON inputs only, not to binary checkpoint restores.
-  const auto version = json_top_level_field(json, "config_version", emit_error);
-  if (version.failed())
+  auto buffer = parse_simulation_config_json(json, schema_text, emit_error, skip_unexpected_fields);
+  if (buffer.failed())
     return util::Result::failure();
-  if (!version.value().empty() && version.value() != kConfigVersion)
-    return emit_error.emit() << "unsupported config_version " << version.value()
-                             << " (only integer " << kConfigVersion << " is supported). See "
-                             << kConfigVersionGuide;
-  const bool parsed = parser.Parse(json.c_str());
-  if (version.value().empty()) {
-    auto diagnostic = emit_error.emit();
-    if (!parsed)
-      diagnostic << "Failed to parse JSON config: " << parser.error_ << ". ";
-    return diagnostic << "missing required config_version (only integer " << kConfigVersion
-                      << " is supported). See " << kConfigVersionGuide;
-  }
-  if (!parsed)
-    return emit_error.emit() << "Failed to parse JSON config: " << parser.error_;
-  const fb::SimulationConfig *config =
-      flatbuffers::GetRoot<fb::SimulationConfig>(parser.builder_.GetBufferPointer());
-  return std::forward<Callback>(callback)(config);
+  return std::forward<Callback>(callback)(
+      flatbuffers::GetRoot<fb::SimulationConfig>(buffer.value().data()));
 }
 
-/// @brief Reject unknown arithmetic fields without restricting unrelated config objects.
+/// @brief Strictly validate one section without restricting unrelated config fields.
+inline Result validate_config_section_json(const std::string &json, const std::string &schema_text,
+                                           util::DiagnosticEmitter emit_error,
+                                           std::string_view field, const char *root_type) {
+  auto section = json_top_level_field(json, field, emit_error);
+  if (section.failed())
+    return Result::failure();
+  return ConfigParseScope::with_parser(
+      schema_text, emit_error, false, [&](flatbuffers::Parser &parser) -> Result {
+        auto *root = parser.root_struct_def_;
+        const bool parsed =
+            parser.SetRootType(root_type) && parser.ParseJson(section.value().c_str());
+        parser.root_struct_def_ = root;
+        if (!parsed)
+          return emit_error.emit() << "Invalid " << field << " config: " << parser.error_;
+        return Result::success();
+      });
+}
+
 inline Result validate_arithmetic_config_json(const std::string &json,
                                               const std::string &schema_text,
                                               util::DiagnosticEmitter emit_error) {
-  auto policy = json_top_level_field(json, "arithmetic", emit_error);
-  if (policy.failed()) {
-    return Result::failure();
-  }
-  flatbuffers::Parser parser;
-  if (!parser.Parse(schema_text.c_str()) ||
-      !parser.SetRootType("rocjitsu.fb.ArithmeticPolicyConfig") ||
-      !parser.Parse(policy.value().c_str())) {
-    return emit_error.emit() << "Invalid arithmetic config: " << parser.error_;
-  }
-  return Result::success();
+  return validate_config_section_json(json, schema_text, emit_error, "arithmetic",
+                                      "rocjitsu.fb.ArithmeticPolicyConfig");
 }
 
-/// @brief Reject misspelled statistics fields without changing legacy config compatibility.
 inline Result validate_statistics_config_json(const std::string &json,
                                               const std::string &schema_text,
                                               util::DiagnosticEmitter emit_error) {
-  auto statistics = json_top_level_field(json, "statistics", emit_error);
-  if (statistics.failed())
-    return Result::failure();
-  flatbuffers::Parser parser;
-  if (!parser.Parse(schema_text.c_str()) || !parser.SetRootType("rocjitsu.fb.StatisticsConfig") ||
-      !parser.Parse(statistics.value().c_str()))
-    return emit_error.emit() << "Invalid statistics config: " << parser.error_;
-  return Result::success();
+  return validate_config_section_json(json, schema_text, emit_error, "statistics",
+                                      "rocjitsu.fb.StatisticsConfig");
 }
 
 /// @brief Convert a FlatBuffers PCI bus table into the runtime config form.

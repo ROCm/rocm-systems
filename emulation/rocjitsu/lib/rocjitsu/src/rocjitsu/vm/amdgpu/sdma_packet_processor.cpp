@@ -1019,6 +1019,9 @@ private:
       if (outcome != SdmaPacketExecutionOutcome::Complete) {
         return outcome;
       }
+      if (callbacks_.signal_completed) {
+        callbacks_.signal_completed();
+      }
     }
     return SdmaPacketExecutionOutcome::Complete;
   }
@@ -1197,10 +1200,15 @@ private:
     } else if (operation.phase == 3) {
       operation.phase = 4;
     }
-    if (operation.completes_signal && operation.phase == 4 && operation.event_id != 0) {
-      const VmAccessOutcome outcome = callbacks_.deliver_interrupt(operation.event_id);
-      if (outcome != VmAccessOutcome::Complete) {
-        return map_outcome(outcome);
+    if (operation.completes_signal && operation.phase == 4) {
+      if (operation.event_id != 0) {
+        const VmAccessOutcome outcome = callbacks_.deliver_interrupt(operation.event_id);
+        if (outcome != VmAccessOutcome::Complete) {
+          return map_outcome(outcome);
+        }
+      }
+      if (callbacks_.signal_completed) {
+        callbacks_.signal_completed();
       }
     }
     state_->completion_published = true;

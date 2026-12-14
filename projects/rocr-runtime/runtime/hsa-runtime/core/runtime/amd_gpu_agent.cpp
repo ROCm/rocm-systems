@@ -229,7 +229,11 @@ GpuAgent::GpuAgent(HSAuint32 node, const HsaNodeProperties& node_props, bool xna
                              node_props.EngineId.ui32.Stepping), sramecc, xnack);
   }
 
-  assert(isa != nullptr && "ISA registry inconsistency.");
+  if (isa == nullptr) {
+    assert(false && "ISA registry inconsistency.");
+    throw AMD::hsa_exception(HSA_STATUS_ERROR_INVALID_ISA,
+                              "ISA registry inconsistency: could not find ISA for GPU.");
+  }
 
   // A0 silicon requires the "strict" ISA variant. Re-point A0 devices to the
   // strict variant by name so the reported ISA and code-object
@@ -524,7 +528,11 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
                                 core::MemoryRegion::AllocateExecutable |
                                     core::MemoryRegion::AllocateExecutableBlitKernelObject |
                                     core::MemoryRegion::AllocateNonPaged);
-  assert(code_buf != NULL && "Code buffer allocation failed");
+  if (code_buf == nullptr) {
+    assert(false && "Code buffer allocation failed");
+    throw AMD::hsa_exception(HSA_STATUS_ERROR_OUT_OF_RESOURCES,
+                              "Failed to allocate code buffer for shader.");
+  }
 
   memset(code_buf, 0, code_buf_size);
 
@@ -1339,8 +1347,12 @@ hsa_status_t GpuAgent::DmaCopy(void* dst, core::Agent& dst_agent,
   // Calculate the number of gang items
   unsigned int gang_factor = 1;
   if (core::Runtime::runtime_singleton_->flag().enable_sdma_gang() != Flag::SDMA_DISABLE &&
-      size >= 4096 && dst_agent.device_type() == core::Agent::kAmdGpuDevice)
-    gang_factor = gang_peers_info_[dst_agent.public_handle().handle];
+      size >= 4096 && dst_agent.device_type() == core::Agent::kAmdGpuDevice) {
+    // Peers that were never registered (e.g. an agent disabled by
+    // ROCR_VISIBLE_DEVICES) have no entry. Look up without inserting one.
+    auto it = gang_peers_info_.find(dst_agent.public_handle().handle);
+    if (it != gang_peers_info_.end()) gang_factor = it->second;
+  }
   // Use non-D2D (auxillary) SDMA engines in the event of xGMI D2D support
   // when xGMI SDMA context is not available.
   // We only gang on platforms with XGMI engines. No need to gang on platforms that use
@@ -1357,7 +1369,7 @@ hsa_status_t GpuAgent::DmaCopy(void* dst, core::Agent& dst_agent,
   // For non-gang H2D/D2H copies, bypass the gang lock entirely.
   // H2D uses BlitHostToDev, D2H uses BlitDevToHost. Since they use separate engines
   // and separate blit objects, no serialization needed.
-  if (gang_factor == 1) {
+  if (gang_factor <= 1) {
     const bool is_h2d = (src_agent.device_type() == core::Agent::kAmdCpuDevice);
     lazy_ptr<core::Blit>& blit = GetBlitObject(is_h2d ? BlitHostToDev : BlitDevToHost);
     std::vector<core::Signal*> no_gang;
@@ -1368,7 +1380,9 @@ hsa_status_t GpuAgent::DmaCopy(void* dst, core::Agent& dst_agent,
   std::lock_guard<std::mutex> lock(sdma_gang_lock_);
   // Manage internal gang signals
   std::vector<core::Signal*> gang_signals;
-  for (int i = 0; i < gang_factor - 1; i++) {
+  // Bound written as i + 1 < gang_factor: gang_factor is unsigned, so
+  // gang_factor - 1 would wrap if it were ever below 1.
+  for (unsigned int i = 0; i + 1 < gang_factor; i++) {
     core::Signal *gang_signal;
 
     // Initial value is 2 where 1 is for gang-leader to ack and
@@ -1622,7 +1636,9 @@ hsa_status_t GpuAgent::DmaPreferredEngine(core::Agent& dst_agent, core::Agent& s
       }
     }
   } else {
-    *recommended_ids_mask = rec_sdma_eng_id_peers_info_[dst_agent.public_handle().handle];
+    // Unregistered peers have no entry. Look up without inserting one.
+    auto it = rec_sdma_eng_id_peers_info_.find(dst_agent.public_handle().handle);
+    *recommended_ids_mask = (it != rec_sdma_eng_id_peers_info_.end()) ? it->second : 0;
   }
   return HSA_STATUS_SUCCESS;
 }
@@ -2008,7 +2024,7 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
                "completion_signal=0x%zx, body_signal=%p",
                op_name, grp.first, idxs.size(),
                core::Signal::Convert(&out_signal).handle,
-               body_sig);
+               (void*)body_sig);
       stat = engines[idxs[0]].blit->SubmitBodies(
           op, dst_list, src_list, size_list, idxs,
           ind_src, ind_dst, body_deps, body_out, body_sig, dst_size_list);
@@ -3656,10 +3672,7 @@ void GpuAgent::TranslateTime(core::Signal* signal, hsa_amd_profiling_dispatch_ti
     return;
   }
 
-  // Order is important, we want to translate the end time first to ensure that packet duration is
-  // not impacted by clock measurement latency jitter.
-  time.end = TranslateTime(end);
-  time.start = TranslateTime(start);
+  TranslateTimePair(start, end, time.start, time.end);
 }
 
 void GpuAgent::TranslateTime(core::Signal* signal, hsa_amd_profiling_async_copy_time_t& time) {
@@ -3674,10 +3687,7 @@ void GpuAgent::TranslateTime(core::Signal* signal, hsa_amd_profiling_async_copy_
     return;
   }
 
-  // Order is important, we want to translate the end time first to ensure that packet duration is
-  // not impacted by clock measurement latency jitter.
-  time.end = TranslateTime(end);
-  time.start = TranslateTime(start);
+  TranslateTimePair(start, end, time.start, time.end);
 }
 
 /*
@@ -3688,34 +3698,104 @@ for early times.
 Intervals larger than t0_ will be frequency adjusted.  This admits a numerical error of not more
 than twice the frequency stability (~10^-5).
 */
-uint64_t GpuAgent::TranslateTime(uint64_t tick) {
+void GpuAgent::SyncClocksForTick(uint64_t tick) {
+  // Limit errors due to correlated pair certainty to ~0.5us.
+  // extrapolated time < (0.5us / half clock read certainty) * delay between clock measures
+  // clock read certainty is <4us.
+  // At most one re-synchronization is performed.  Either test leads to the same
+  // remedy, so the first to fire returns: a tick still out of bounds against a
+  // pair that was just measured disagrees with the CPU clock itself, and a
+  // second query cannot bring it back into range.
+  if (((t1_.GPUClockCounter - t0_.GPUClockCounter) >> 2) + t1_.GPUClockCounter < tick) {
+    SyncClocks();
+    return;
+  }
+
+  // A pair with no GPU span yields no ratio, so there is no extrapolation
+  // bound to test.  TranslateTimeLocked handles the same case on its side.
+  if (t1_.GPUClockCounter == t0_.GPUClockCounter) return;
+
   // Only allow short (error bounded) extrapolation for times during program execution.
   // Limit errors due to relative frequency drift to ~0.5us.  Sync clocks at 16Hz.
   const int64_t max_extrapolation = core::Runtime::runtime_singleton_->sys_clock_freq() >> 4;
 
-  std::lock_guard<std::mutex> lock(t1_lock_);
+  const double ratio = double(t1_.SystemClockCounter - t0_.SystemClockCounter) /
+      double(t1_.GPUClockCounter - t0_.GPUClockCounter);
 
-  // Packet timestamps may have a fixed epoch offset from GetClockCounters'
-  // GPUClockCounter (same clock domain, different base), e.g. on Windows and WSL
-  // (DXG).  Subtract the offset before interpolation (0 until first detection).
-  // gpu_clock_offset_ is read and written under t1_lock_ to avoid data races.
+  if (int64_t(ratio * double(int64_t(tick - t1_.GPUClockCounter))) >= max_extrapolation)
+    SyncClocks();
+}
+
+// @brief Remove any packet-clock epoch offset from @p tick.  Assumes t1_lock_ is held.
+//
+// Packet timestamps may have a fixed epoch offset from GetClockCounters'
+// GPUClockCounter (same clock domain, different base), e.g. on Windows and WSL
+// (DXG).  The offset is subtracted before interpolation (0 until first
+// detection).  gpu_clock_offset_ is read and written under t1_lock_ to avoid
+// data races.
+int64_t GpuAgent::EpochOffsetForTickLocked(uint64_t tick) {
 #ifdef _WIN32
-  tick -= gpu_clock_offset_;
+  return gpu_clock_offset_;
 #else
   // Detect the offset here as well as in RawTsValid, so scalar conversions through
   // hsa_amd_profiling_convert_tick_to_system_domain (e.g. CLR's batched
   // CacheTimingFromTicks, which reads raw start_ts/end_ts and converts them
   // directly) latch it without depending on an earlier signal-based profiling
   // query.  t1_lock_ is already held, so call the locked helper directly; it is a
-  // no-op once latched.  Detecting before the tick < t0_ branch below also keeps
-  // an epoch-offset tick from seeding historical_clock_ratio_.
-  tick -= ClockEpochOffsetLocked(tick);
+  // no-op once latched.  Detecting before the tick < t0_ branch in
+  // TranslateTimeLocked also keeps an epoch-offset tick from seeding
+  // historical_clock_ratio_.
+  return ClockEpochOffsetLocked(tick);
 #endif
-  // Limit errors due to correlated pair certainty to ~0.5us.
-  // extrapolated time < (0.5us / half clock read certainty) * delay between clock measures
-  // clock read certainty is <4us.
-  if (((t1_.GPUClockCounter - t0_.GPUClockCounter) >> 2) + t1_.GPUClockCounter < tick) SyncClocks();
+}
 
+void GpuAgent::TranslateTimePair(uint64_t start_tick, uint64_t end_tick, uint64_t& start_out,
+                                 uint64_t& end_out) {
+  std::lock_guard<std::mutex> lock(t1_lock_);
+
+  // Both endpoints are rebased against one epoch offset, resolved from the
+  // later tick to match the single-tick path.  Resolving it per tick would let
+  // the two endpoints sit on different bases and so change the interval.
+  //
+  // ClockEpochOffsetLocked only latches for a tick below t0_, so an interval
+  // whose end is above t0_ and whose start is below it no longer latches from
+  // the start.  RawTsValid rejects that pair before it reaches here.
+  const int64_t offset = EpochOffsetForTickLocked(end_tick);
+  start_tick -= offset;
+  end_tick -= offset;
+
+  // Re-synchronization is decided once, driven by the later of the two ticks,
+  // so that both translations below read the same correlated pair.  A tick out
+  // of range is extrapolated from that pair rather than triggering a second
+  // sync for its own benefit.
+  SyncClocksForTick(end_tick);
+
+  // Order is important, we want to translate the end time first to ensure that packet duration is
+  // not impacted by clock measurement latency jitter.
+  end_out = TranslateTimeLocked(end_tick);
+
+  // On Windows the epoch offset is detected inside TranslateTimeLocked, so the
+  // value resolved above was the pre-detection one and the call just made may
+  // have latched a real offset.  Re-read it and remove whatever was newly
+  // latched from start_tick: the offset applied to the two endpoints has to be
+  // the same one, or a corrected end is paired with an uncorrected start and
+  // the interval inverts.  Elsewhere the re-read is idempotent and subtracts
+  // zero.
+  start_tick -= EpochOffsetForTickLocked(end_tick) - offset;
+
+  start_out = TranslateTimeLocked(start_tick);
+}
+
+uint64_t GpuAgent::TranslateTime(uint64_t tick) {
+  std::lock_guard<std::mutex> lock(t1_lock_);
+
+  tick -= EpochOffsetForTickLocked(tick);
+
+  SyncClocksForTick(tick);
+  return TranslateTimeLocked(tick);
+}
+
+uint64_t GpuAgent::TranslateTimeLocked(uint64_t tick) {
   // Good for ~300 yrs
   // uint64_t sysdelta = t1_.SystemClockCounter - t0_.SystemClockCounter;
   // uint64_t gpudelta = t1_.GPUClockCounter - t0_.GPUClockCounter;
@@ -3730,16 +3810,17 @@ uint64_t GpuAgent::TranslateTime(uint64_t tick) {
   int64_t elapsed = 0;
   double ratio;
 
-  // Valid ticks only need at most one SyncClocks.
-  for (int i = 0; i < 2; i++) {
-    ratio = double(t1_.SystemClockCounter - t0_.SystemClockCounter) /
-        double(t1_.GPUClockCounter - t0_.GPUClockCounter);
-    elapsed = int64_t(ratio * double(int64_t(tick - t1_.GPUClockCounter)));
+  // A pair with no GPU span carries no rate, and the ratio below would be a
+  // division of zero by zero.  Returning the pair's system time keeps NaN out
+  // of system_tick and, more importantly, out of historical_clock_ratio_,
+  // which is latched once and would poison every later translation.
+  const uint64_t gpu_span = t1_.GPUClockCounter - t0_.GPUClockCounter;
+  if (gpu_span == 0) return t1_.SystemClockCounter;
 
-    // Skip clock sync if under the extrapolation limit.
-    if (elapsed < max_extrapolation) break;
-    SyncClocks();
-  }
+  // The correlated pair is fixed here: re-synchronization was already decided by
+  // SyncClocksForTick, so back-to-back translations share one calibration.
+  ratio = double(t1_.SystemClockCounter - t0_.SystemClockCounter) / double(gpu_span);
+  elapsed = int64_t(ratio * double(int64_t(tick - t1_.GPUClockCounter)));
 
   system_tick = uint64_t(elapsed) + t1_.SystemClockCounter;
 
@@ -4876,6 +4957,9 @@ hsa_status_t GpuAgent::PcSamplingStart(pcs::PcsRuntime::PcSamplingSession& sessi
             int written = snprintf(thread_name, sizeof(thread_name), "%s_XCC%u",
                                    thread_data->thread_name_base, xcc_id);
             assert(written > 0 && (size_t)written < sizeof(thread_name));
+            // The assert is compiled out under NDEBUG; on an encoding error the
+            // buffer is indeterminate, so fall back to a fixed diagnostic label.
+            if (written < 0) snprintf(thread_name, sizeof(thread_name), "pcs_xcc");
 
             agent->PcSamplingThreadPerXCC(*pcs_data, xcc_id, thread_name);
           } catch (...) {

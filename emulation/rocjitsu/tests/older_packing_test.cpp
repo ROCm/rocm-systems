@@ -10,6 +10,10 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna4/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/execution_backend.h"
@@ -333,6 +337,108 @@ TEST(OlderPacking, Arithmetic) {
               }
             }
           }
+        }
+        wave->halt();
+      }
+    }
+  }
+}
+
+TEST(OlderPackingTest, Cdna3AndCdna4PackB32F16Dx10ClampTrapstsAndMode3) {
+  for (auto arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+    for (auto semantics :
+         {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+          ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+      for (uint32_t mode_raw : {0x0f0U, 0x2f0U, 0x200U, 0x3f0U}) {
+        GpuMemory memory("cdna_pack");
+        L2Cache l2("cdna_pack");
+        ComputeUnitCore::Config config{};
+        config.arch = arch;
+        config.arithmetic.semantics = semantics;
+        config.num_wf_slots = 1;
+        config.sgprs_per_wf = 104;
+        config.vgprs_per_wf = 8;
+        auto cu = ComputeUnitCore::create("cdna_pack", config, &memory, &l2);
+        auto decoder = Decoder::create(arch);
+        ASSERT_NE(cu, nullptr);
+        ASSERT_NE(decoder, nullptr);
+        auto *wave = cu->dispatch_wf(0, 0, 104, 8, 64);
+        ASSERT_NE(wave, nullptr);
+        const auto base = wave->vgpr_alloc().base;
+
+        // Lane 0: sNaN (high A) + 1.0 (low B) -> INVALID (0x01)
+        // Lane 1: subnormal (high A) + 1.0 (low B) -> INPUT_DENORM (0x02) when !flush_in
+        // Lane 2: subnormal (high A) + +Inf (low B) -> nonfinite suppresses INPUT_DENORM
+        // Lane 3 (inactive): sNaN + subnormal -> ignored
+        cu->write_vgpr(base, 0, 0x7c013800U);
+        cu->write_vgpr(base + 1, 0, 0x00013c00U);
+        cu->write_vgpr(base, 1, 0x00013800U);
+        cu->write_vgpr(base + 1, 1, 0x7c013c00U);
+        cu->write_vgpr(base, 2, 0x00013800U);
+        cu->write_vgpr(base + 1, 2, 0x00007c00U);
+        cu->write_vgpr(base, 3, 0x7c017c01U);
+        cu->write_vgpr(base + 1, 3, 0x00010001U);
+        for (uint32_t lane = 0; lane < 4; ++lane) {
+          cu->write_vgpr(base + 2, lane, 0xdeadbeefU);
+        }
+
+        wave->set_mode_raw(mode_raw);
+        wave->set_exec(0x7ULL);
+        wave->set_trapsts(0x40U);
+
+        const auto words =
+            arch == rocjitsu::IsaFamily::Cdna3
+                ? cdna3::build_vop3(cdna3::kVPackB32F16Vop3,
+                                    {.vdst = 2, .op_sel = 1, .src0 = 256, .src1 = 257, .neg = 2})
+                : cdna4::build_vop3(cdna4::kVPackB32F16Vop3,
+                                    {.vdst = 2, .op_sel = 1, .src0 = 256, .src1 = 257, .neg = 2});
+        auto inst = decoder->decode_window(words);
+        ASSERT_TRUE(inst.succeeded());
+        ASSERT_TRUE(cu->execute_instruction(inst.value().get(), *wave).succeeded());
+
+        const bool ieee = (mode_raw & Wavefront::IEEE_BIT) != 0;
+        const bool dx10 = (mode_raw & Wavefront::DX10_CLAMP_BIT) != 0;
+        const bool keep_in = (mode_raw & 0x40U) != 0;
+        EXPECT_EQ(cu->read_vgpr(base + 2, 0), ieee ? 0xbc007e01U : 0xbc007c01U);
+        EXPECT_EQ(cu->read_vgpr(base + 2, 1), keep_in ? 0xbc000001U : 0xbc000000U);
+        EXPECT_EQ(cu->read_vgpr(base + 2, 2), keep_in ? 0xfc000001U : 0xfc000000U);
+        EXPECT_EQ(cu->read_vgpr(base + 2, 3), 0xdeadbeefU);
+
+        const uint32_t want_causes =
+            (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus && !dx10)
+                ? (0x01U | (keep_in ? 0x02U : 0U))
+                : 0U;
+        EXPECT_EQ(wave->trapsts(), 0x40U | want_causes);
+
+        // Instruction-level VOP3 clamp is uncaptured on CDNA3/CDNA4 and must fail in mode 3
+        // without touching vdst or TRAPSTS on active waves (while empty EXEC stays a no-op).
+        if (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus) {
+          cu->write_vgpr(base, 0, 0x0000b800U);
+          cu->write_vgpr(base + 1, 0, 0x00000001U);
+          cu->write_vgpr(base + 2, 0, 0xdeadbeefU);
+          wave->set_trapsts(0x40U);
+          const auto clamped_words =
+              arch == rocjitsu::IsaFamily::Cdna3
+                  ? cdna3::build_vop3(cdna3::kVPackB32F16Vop3,
+                                      {.vdst = 2, .clamp = true, .src0 = 256, .src1 = 257})
+                  : cdna4::build_vop3(cdna4::kVPackB32F16Vop3,
+                                      {.vdst = 2, .clamp = true, .src0 = 256, .src1 = 257});
+          auto clamped_inst = decoder->decode_window(clamped_words);
+          ASSERT_TRUE(clamped_inst.succeeded());
+
+          wave->set_exec(0ULL);
+          EXPECT_TRUE(cu->execute_instruction(clamped_inst.value().get(), *wave).succeeded());
+          EXPECT_EQ(cu->read_vgpr(base + 2, 0), 0xdeadbeefU);
+          EXPECT_EQ(wave->trapsts(), 0x40U);
+
+          wave->set_exec(0x1ULL);
+          wave->clear_instruction_execution_error();
+          const auto clamped_res = cu->execute_instruction(clamped_inst.value().get(), *wave);
+          EXPECT_FALSE(clamped_res.succeeded());
+          EXPECT_EQ(wave->instruction_execution_error(),
+                    InstructionExecutionError::UnsupportedOperandValue);
+          EXPECT_EQ(cu->read_vgpr(base + 2, 0), 0xdeadbeefU);
+          EXPECT_EQ(wave->trapsts(), 0x40U);
         }
         wave->halt();
       }
