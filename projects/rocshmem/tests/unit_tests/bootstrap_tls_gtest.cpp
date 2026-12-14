@@ -638,17 +638,21 @@ TEST_F(BootstrapTlsTest, ClientRejectsServerThatSkipsThePsk) {
 TEST_F(BootstrapTlsTest, TransportFailureMidHandshakeIsAnErrorNotACrash) {
   int fds[2];
   ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
-  auto server = std::async(std::launch::async, [fd = fds[1]]() {
-    SpecPeer peer(kSecret, /*isServer=*/true);
-    return peer.handshake(fd, true);
-  });
+  std::future<bool> server;
   std::atomic<bool> fail{false};
   FdTransport transport(fds[0], &fail);
   {
     auto session = tls::createSession(&transport, /*isServer=*/false);
     ASSERT_NE(session, nullptr);
-    EXPECT_EQ(session->handshake(), tls::Status::InProgress);  // ClientHello sent, awaiting ServerHello
-    fail = true;                                                // e.g. abort flag raised
+    // No server yet, so the first step deterministically sends the ClientHello
+    // and then finds nothing to read. Starting the server earlier would let a
+    // fast ServerHello complete the handshake inside this call.
+    EXPECT_EQ(session->handshake(), tls::Status::InProgress);
+    server = std::async(std::launch::async, [fd = fds[1]]() {
+      SpecPeer peer(kSecret, /*isServer=*/true);
+      return peer.handshake(fd, true);
+    });
+    fail = true;  // e.g. abort flag raised; the client is not driven in between
     EXPECT_EQ(driveHandshake(*session), tls::Status::Error);
   }
   ::close(fds[0]);
