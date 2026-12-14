@@ -13960,14 +13960,19 @@ TEST(RaceDetectorPluginOutputTest, KeepsDecodedSynchronizationInsideElidedSpan) 
     SCOPED_TRACE(arch);
     PluginFixture fixture;
     ASSERT_NO_FATAL_FAILURE(fixture.initialize(1, arch, wave_size, 104));
-    fixture.plugin_group_ = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+    PluginSinkConfig config;
+    auto &sink = config.emplace<StringSink>();
+    fixture.plugin_group_ = std::make_shared<ExecutionPluginGroup>(std::move(config));
     auto plugin = std::make_unique<RaceDetectorPlugin>();
+    ASSERT_TRUE(plugin->initialize(R"({"trace":{"dispatch":1,"workgroup":0,"events":["barrier"]}})")
+                    .succeeded());
     RaceDetectorPlugin *reporter = plugin.get();
     ASSERT_TRUE(fixture.plugin_group_->add(std::move(plugin)));
     fixture.soc->set_plugin_group(fixture.plugin_group_);
     fixture.plugin_group_->onInit();
     Wavefront *wave = fixture.cu()->dispatch_wf(0, 0x100, 104, 256, wave_size);
     ASSERT_NE(wave, nullptr);
+    wave->set_dispatch_id(1);
     std::array waves{wave};
     fixture.plugin_group_->onAmdgpuWorkgroupDispatched(1, 0, 256, 104, waves);
     auto *state = static_cast<RaceWavefrontState *>(wave->plugin_state(reporter->slot_index()));
@@ -14005,6 +14010,11 @@ TEST(RaceDetectorPluginOutputTest, KeepsDecodedSynchronizationInsideElidedSpan) 
       EXPECT_NE(report.find(disassemble(state->trace[67])), std::string::npos) << report;
     }
     EXPECT_TRUE(state->trace[67].preserve_in_trace());
+    const auto &trace = sink.str();
+    EXPECT_EQ(std::ranges::count(trace, '\n'), 1) << trace;
+    EXPECT_NE(trace.find(std::format("event=barrier inst={}", synchronization.value()->mnemonic())),
+              std::string::npos)
+        << trace;
   }
 }
 

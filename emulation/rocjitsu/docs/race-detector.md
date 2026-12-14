@@ -283,13 +283,13 @@ LDS ranges are half-open intervals in the CU's LDS backing. A pair of
 nonadjacent accesses can print `ranges=[0,4),[16,20)`. Routed ranges describe
 the requested LDS bytes at issue. Barrier signal and pass records show when
 those events occurred and identify the barrier round, including when a wave
-passes its wait later. The `barrier` filter also includes barrier-state reads
-and DS barrier-arrive instructions at issue. A `barrier_arrive` record shows
-an LDS barrier-cell update when it takes effect, with its source, cell byte
-range, and whether it completed the phase. This includes arrivals triggered
-by tensor DMA completion. Tensor DMA uses a descriptor to compute its LDS
-ranges at issue, independently of EXEC. A transfer can have empty ranges and
-still occupy a TENSORcnt slot.
+passes its wait later. The `barrier` filter records barrier-state reads, DS
+barrier-arrive instructions, and Global Wave Sync (GWS) operations at issue.
+A `barrier_arrive` record shows an LDS barrier-cell update when it takes
+effect, with its source, cell byte range, and whether it completed the phase.
+This includes arrivals triggered by tensor DMA completion. Tensor DMA uses a
+descriptor to compute its LDS ranges at issue, independently of EXEC. A
+transfer can have empty ranges and still occupy a TENSORcnt slot.
 
 The optional `events` array defaults to `["lds", "wait", "barrier"]`. Use
 `["wait", "barrier"]` for just synchronization, or add `"instruction"` to see
