@@ -2634,7 +2634,7 @@
 graphs [1]. Runs a conservative barrier-based Parallel Discrete Event
 Simulation (PDES) [2][3] with Lower Bound on Time Stamp (LBTS)
 synchronization. Untimed (functional) components participate in the same
-event loop via the <code>Functional&lt;Base&gt;</code> CRTP mixin.</p>
+event loop via the <code>Functional&lt;Base&gt;</code> mixin.</p>
 <h2 id="file-overview">File Overview<a class="headerlink" href="#file-overview" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -2682,7 +2682,7 @@ event loop via the <code>Functional&lt;Base&gt;</code> CRTP mixin.</p>
 </tr>
 <tr>
 <td><code>clocked.h</code></td>
-<td><code>Clocked&lt;Base&gt;</code> Curiously Recurring Template Pattern (CRTP) mixin for clock-driven components</td>
+<td><code>Clocked&lt;Base&gt;</code> mixin for clock-driven components</td>
 </tr>
 <tr>
 <td><code>topology.h</code></td>
@@ -2694,7 +2694,7 @@ event loop via the <code>Functional&lt;Base&gt;</code> CRTP mixin.</p>
 </tr>
 <tr>
 <td><code>functional.h</code></td>
-<td><code>Functional&lt;Base&gt;</code> CRTP mixin for untimed components</td>
+<td><code>Functional&lt;Base&gt;</code> mixin for untimed components</td>
 </tr>
 <tr>
 <td><code>exec_mode.h</code></td>
@@ -2719,6 +2719,10 @@ event loop via the <code>Functional&lt;Base&gt;</code> CRTP mixin.</p>
 <tr>
 <td><code>components/cache.h</code></td>
 <td><code>Cache&lt;NumSets, Assoc, LineSizeBits&gt;</code> - set-associative cache template</td>
+</tr>
+<tr>
+<td><code>components/bounded_pipe.h</code></td>
+<td><code>BoundedPipe&lt;T&gt;</code> admits queued requests to a fixed-latency pipeline</td>
 </tr>
 <tr>
 <td><code>components/sparse_memory.h</code></td>
@@ -2824,23 +2828,23 @@ its input queue each cycle.</p>
 phase offset. Derived domains can be created with a frequency divider,
 modeling clock hierarchies (e.g., a 1 GHz core clock deriving a 500 MHz
 memory clock).</p>
-<p>A frequency that does not divide <code>TICKS_PER_SECOND</code> has no whole-tick
-period: <code>period()</code> rounds it down (3 GHz gives 333 ticks for 333.33).
-Clock edges do not accumulate that rounding. Edge <code>n</code> is at
-<code>phase_offset + floor(n * TICKS_PER_SECOND / frequency)</code>
-(<code>ClockDomain::edge()</code>), so a 3 GHz clock's edges are 333 or 334 ticks
-apart and edge 3e9 is at exactly one second. <code>next_edge()</code> maps a tick
-to the first edge at or after it.</p>
-<p>The <code>Clocked&lt;Base&gt;</code> CRTP mixin adds clock-driven behavior to any component
-type. Subclasses override <code>advance(Tick now)</code>, which is called on each
-rising edge. Return true to continue clocking, false to halt. The mixin
-handles self-scheduling automatically, on the domain's edges.
-<code>clock_cycle()</code> is the index of the edge being processed, counted from the
-domain's phase offset, so it stays absolute across a halted clock that
-<code>resume_clock()</code> restarts. Outside <code>advance()</code> it can name an edge that was
-never processed: a shutdown discards the pending edge but <code>clock_cycle()</code>
-keeps its index, so a model that reports its last processed cycle records
-it in <code>advance()</code>.</p>
+<p><code>domain.edge(cycle)</code> rounds the elapsed time since the phase offset down to
+whole ticks. For example, at 3 GHz the first three edges after phase zero
+are at ticks 333, 666 and 1000. Adding the rounded <code>period()</code> repeatedly
+would lose one tick every three cycles. <code>cycle_at_or_after(tick)</code> gives
+the first cycle whose edge reaches that tick. <code>next_edge(tick)</code> returns
+the corresponding tick. Cycle zero is the phase offset. A component
+starts on cycle one. With one worker, an edge at <code>kMaxTick</code> runs once
+and the clock stops. With multiple workers, the scheduler treats
+<code>kMaxTick</code> as idle. The engine can report quiescence while that edge is
+still pending and <code>running()</code> is true. Schedule required work before
+<code>kMaxTick</code> in a partitioned simulation.</p>
+<p>The <code>Clocked&lt;Base&gt;</code> mixin adds clock-driven behavior to any component
+type. Subclasses override the virtual <code>advance(Tick now)</code> callback, which
+runs on each scheduled rising edge. Return true to schedule the next
+edge and false to halt. During <code>advance()</code>, <code>clock_cycle()</code> is the absolute
+cycle in the domain, including skipped cycles. A stopped clock resumes
+on that same grid with <code>resume_clock(earliest_tick)</code>.</p>
 <div class="highlight"><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">Pipeline</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="k">public</span><span class="w"> </span><span class="n">Clocked</span><span class="o">&lt;</span><span class="n">Component</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
 <span class="k">public</span><span class="o">:</span>
 <span class="w">  </span><span class="n">Pipeline</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="n">ClockDomain</span><span class="w"> </span><span class="o">&amp;</span><span class="n">clk</span><span class="p">)</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="n">Clocked</span><span class="p">(</span><span class="s">"pipeline"</span><span class="p">,</span><span class="w"> </span><span class="n">clk</span><span class="p">)</span><span class="w"> </span><span class="p">{}</span>
@@ -2851,8 +2855,16 @@ it in <code>advance()</code>.</p>
 and <code>CompositeComponent</code>:</p>
 <div class="highlight"><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">CPU</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="k">public</span><span class="w"> </span><span class="n">Clocked</span><span class="o">&lt;</span><span class="n">CompositeComponent</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="p">...</span><span class="w"> </span><span class="p">};</span>
 </code></pre></div>
+<p>For a pipeline with fixed latency and bounded input, <code>BoundedPipe&lt;T&gt;</code>
+counts reservations against the queue capacity. Each <code>tick(cycle)</code>
+completes at most one request and then admits at most one. A producer
+accepting a request after that tick waits for the next admission.
+<code>next_event_cycle(cycle)</code> gives the earliest useful cycle for the owner
+to tick again, assuming no further input. It returns <code>kMaxCycle</code> if the
+pipe is empty or the next event lies beyond the cycle range. A request
+due exactly at <code>kMaxCycle</code> can complete then. A later one stays in flight.</p>
 <h3 id="functional-components">Functional Components<a class="headerlink" href="#functional-components" title="Permanent link">&para;</a></h3>
-<p>The <code>Functional&lt;Base&gt;</code> CRTP mixin is the untimed counterpart to <code>Clocked</code>.
+<p>The <code>Functional&lt;Base&gt;</code> mixin is the untimed counterpart to <code>Clocked</code>.
 Subclasses override <code>advance(Tick now)</code>, which is called repeatedly with a
 monotonic tick counter (synthetic timestamp, not wall time). Return true to
 continue advancing, false to halt. Used for components that model behavior
@@ -3232,7 +3244,7 @@ and the resulting event queue heads. The function then updates
 <code>current_time_</code> and checks termination conditions.</p>
 <p>The barrier provides a consistent global snapshot without per-channel null
 messages or vector clocks.</p>
-<p><strong>Quiescence detection</strong>: if <code>global_lbts = TICK_MAX</code> after a barrier, all
+<p><strong>Quiescence detection</strong>: if <code>global_lbts = kMaxTick</code> after a barrier, all
 partitions are idle. The <a href="#primary-component-protocol">primary protocol</a>
 determines whether the engine waits or stops.</p>
 <p><strong>Termination after primaries</strong>: when all registered primaries have
