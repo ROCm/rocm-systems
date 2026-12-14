@@ -313,12 +313,11 @@ TEST_P(IsaDiagnosticsTest, Gfx950SingleBlockF16MfmaIgnoresBlgp) {
   }
   constexpr uint32_t half_pair_ones = 0x3c003c00;
   for (uint32_t lane = 0; lane < 64; ++lane) {
-    wf->debug_write_vgpr(0, lane, half_pair_ones);
-    wf->debug_write_vgpr(1, lane, half_pair_ones);
-    // Broadcasting the low B half would make every result zero.
-    const uint32_t b = lane < 32 ? 0 : half_pair_ones;
-    wf->debug_write_vgpr(2, lane, b);
-    wf->debug_write_vgpr(3, lane, b);
+    // With nonzero operands on matching K ranges, shifting B changes the dot product.
+    const uint32_t input = lane < 32 ? 0 : half_pair_ones;
+    for (uint32_t reg = 0; reg < 4; ++reg) {
+      wf->debug_write_vgpr(reg, lane, input);
+    }
   }
   const auto words =
       cdna4::build_vop3p_mfma(cdna4::kVMfmaF3216x16x16F16Vop3pMfma,

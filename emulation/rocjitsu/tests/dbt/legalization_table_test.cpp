@@ -99,7 +99,7 @@ CHECK_NO_ILLEGAL(rdna3_to_cdna4)
 CHECK_NO_ILLEGAL(rdna3_to_rdna4)
 CHECK_NO_ILLEGAL(rdna4_to_cdna4)
 
-TEST(LegalizationTable, Cdna4ToCdna3RejectsOnlyIncompatibleHalfWrites) {
+TEST(LegalizationTable, Cdna4ToCdna3RejectsKnownSemanticMismatches) {
   std::vector<uint16_t> rejected;
   for (const auto &entry : kLegalization_cdna4_to_cdna3) {
     if (entry.action == Action::Illegal) {
@@ -109,7 +109,7 @@ TEST(LegalizationTable, Cdna4ToCdna3RejectsOnlyIncompatibleHalfWrites) {
   std::ranges::sort(rejected);
   rejected.erase(std::unique(rejected.begin(), rejected.end()), rejected.end());
   // The end-to-end translator test checks each of the rejected mnemonics.
-  EXPECT_EQ(rejected.size(), 6u);
+  EXPECT_EQ(rejected.size(), 19u);
 }
 
 #undef CHECK_NO_ILLEGAL

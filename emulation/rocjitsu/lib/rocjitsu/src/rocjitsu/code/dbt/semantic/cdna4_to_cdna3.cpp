@@ -97,7 +97,6 @@ build_cdna3_vop3p_mfma(uint16_t op, const cdna4::Vop3pMfmaMachineInst &src, uint
 constexpr uint8_t kExecLo = cdna4::OPR_SRC_EXEC_LO;
 constexpr uint16_t kInlineConst0 = cdna4::OPR_SRC_POS_INT_MIN;
 constexpr uint16_t kInlineConstNeg1 = cdna4::OPR_SRC_NEG_INT_MIN;
-constexpr uint16_t kInlineConstFloatOne = cdna4::OPR_SRC_FLOAT_ONE;
 constexpr uint16_t kM0 = cdna4::OPR_SRC_M0;
 constexpr uint16_t kSrcDpp8Lo = amdgpu::SRC_DPP8_LO;
 constexpr uint16_t kSrcDpp8Hi = amdgpu::SRC_DPP8_HI;
@@ -243,15 +242,6 @@ void emit_cdna3_scratch_restore(std::vector<uint32_t> &words, const SemanticScra
   // literal suffix encodings. Those forms change how the source payload is read
   // or require extra instruction words, so semantic rules that only rewrite the
   // base instruction must reject them until they are decoded and tested.
-  return encoded_src == kSrcDpp8Lo || encoded_src == kSrcDpp8Hi || encoded_src == kSrcSdwa ||
-         encoded_src == kSrcDpp || encoded_src == kSrcLiteral64 || encoded_src == kSrcLiteral32;
-}
-
-[[nodiscard]] bool is_vop3p_modifier_or_literal_source(uint16_t encoded_src) {
-  // VOP3P uses the same source-selector reservations for DPP/SDWA/literal
-  // suffixes as the other VALU encodings. This rule only rewrites the two base
-  // dwords, so reject forms that need an extra payload or alternate source
-  // interpretation until they are decoded and tested explicitly.
   return encoded_src == kSrcDpp8Lo || encoded_src == kSrcDpp8Hi || encoded_src == kSrcSdwa ||
          encoded_src == kSrcDpp || encoded_src == kSrcLiteral64 || encoded_src == kSrcLiteral32;
 }
@@ -1137,128 +1127,6 @@ ExpandResult lower_cvt_f32_bf16_vop1_cdna4_to_cdna3(const Instruction &inst, uin
 // V_DOT2_F32_BF16 expansion.
 // -----------------------------------------------------------------------------
 
-void emit_cdna3_bf16_half_as_f32(std::vector<uint32_t> &words, uint8_t dst, uint16_t src,
-                                 bool high_half, bool negate) {
-  // BF16 and FP32 use the same sign/exponent field widths. Widening a BF16
-  // payload to FP32 is therefore an exact bit placement into FP32[31:16], with
-  // FP32[15:0] cleared. Low packed halves need one left shift; high packed
-  // halves first move down to bits 15:0 and then use the same placement.
-  if (high_half) {
-    emit_cdna3_vop3(words, cdna3::kVLshrrevB32Vop3, dst, scalar_positive_inline_u32(16), src);
-    emit_cdna3_vop3(words, cdna3::kVLshlrevB32Vop3, dst, scalar_positive_inline_u32(16),
-                    vgpr_src(dst));
-  } else {
-    emit_cdna3_vop3(words, cdna3::kVLshlrevB32Vop3, dst, scalar_positive_inline_u32(16), src);
-  }
-  if (negate) {
-    // V_DOT2 neg modifiers apply to the selected packed multiplicands, not the
-    // explicit S2 addend. After BF16 widening, negation is just an FP32 sign-bit
-    // flip; use a VOP2 literal because 0x80000000 is not an inline constant.
-    emit_cdna3_vop2_literal(words, cdna3::kVXorB32Vop2, dst, dst, 0x80000000u);
-  }
-}
-
-ExpandResult lower_dot2_f32_bf16_cdna4_to_cdna3(const Instruction &inst,
-                                                const LivenessAnalysis &liveness,
-                                                TranslationContext &context) {
-  const auto *raw = inst.raw_encoding();
-  if (!raw || static_cast<size_t>(inst.size()) < sizeof(cdna4::Vop3pMachineInst)) {
-    return failed_existing_expand_rule(inst, "No decodable VOP3P instruction encoding",
-                                       {"Decode the source VOP3P instruction before lowering."});
-  }
-
-  cdna4::Vop3pMachineInst dot{};
-  std::memcpy(&dot, raw, sizeof(dot));
-  if (is_vop3p_modifier_or_literal_source(static_cast<uint16_t>(dot.src0)) ||
-      is_vop3p_modifier_or_literal_source(static_cast<uint16_t>(dot.src1)) ||
-      is_vop3p_modifier_or_literal_source(static_cast<uint16_t>(dot.src2))) {
-    return failed_existing_expand_rule(
-        inst, "BF16 dot2 operands use unsupported source encodings",
-        {"Add operand-class-specific lowering for literal, DPP, or SDWA forms."});
-  }
-
-  const auto src0_vgpr = vgpr_operand_index(static_cast<uint16_t>(dot.src0));
-  const auto src1_vgpr = vgpr_operand_index(static_cast<uint16_t>(dot.src1));
-  if (!src0_vgpr || !src1_vgpr) {
-    return failed_existing_expand_rule(inst,
-                                       "BF16 dot2 packed multiplicands must be plain VGPR operands",
-                                       {"Add scalar-source handling after validating CDNA4 operand "
-                                        "constraints for this dot form."});
-  }
-
-  std::vector<VgprForbiddenRange> forbidden = {{static_cast<uint16_t>(dot.vdst), 1},
-                                               {static_cast<uint16_t>(*src0_vgpr), 1},
-                                               {static_cast<uint16_t>(*src1_vgpr), 1}};
-  if (const auto src2_vgpr = vgpr_operand_index(static_cast<uint16_t>(dot.src2))) {
-    forbidden.push_back({static_cast<uint16_t>(*src2_vgpr), 1});
-  }
-
-  constexpr uint16_t kScratchCount = 4;
-  auto maybe_scratch =
-      choose_vgpr_window_or_spill(inst, liveness, context, kScratchCount, 1,
-                                  {forbidden[0], forbidden[1], forbidden[2],
-                                   forbidden.size() > 3 ? forbidden[3] : VgprForbiddenRange{}});
-  if (maybe_scratch.failed()) {
-    return ExpandResult::liveness_unavailable();
-  }
-  const auto scratch = maybe_scratch.value();
-  if (!scratch) {
-    return failed_existing_expand_rule(
-        inst, "No VGPR scratch window for BF16 dot2 temporaries",
-        {"Provide four temporary VGPRs or spill-backed temporaries for the widened BF16 "
-         "multiplicands."});
-  }
-  const uint8_t a_lo = scratch->base;
-  const uint8_t b_lo = static_cast<uint8_t>(scratch->base + 1);
-  const uint8_t a_hi = static_cast<uint8_t>(scratch->base + 2);
-  const uint8_t b_hi = static_cast<uint8_t>(scratch->base + 3);
-
-  std::vector<uint32_t> words;
-  emit_cdna3_scratch_save(words, *scratch);
-
-  // CDNA4 V_DOT2_F32_BF16 is documented in this order:
-  //
-  //   tmp  = bf16_to_f32(S0[15:0])  * bf16_to_f32(S1[15:0])
-  //   tmp += bf16_to_f32(S0[31:16]) * bf16_to_f32(S1[31:16])
-  //   tmp += S2.f32
-  //   D.f32 = tmp
-  //
-  // CDNA3 has no BF16 dot2 instruction, so widen both packed BF16 operands into
-  // FP32 payloads and replay the documented product/product/addend order with
-  // scalar FP32 operations. OPSEL chooses the low-product halves for SRC0/SRC1.
-  // The high-product selectors are split in the VOP3P encoding table: bit 14
-  // (`op_sel_hi_2` in the generated struct) selects SRC0, while OPSEL_HI bit 1
-  // selects SRC1. OPSEL bit 2 and OPSEL_HI bit 0 are the corresponding SRC2
-  // selectors, but this instruction's S2 operand is a plain FP32 addend, not a
-  // packed 16-bit source, so those bits are ignored. NEG/NEG_HI flip only the
-  // selected multiplicand signs; the ISA note says NEG/ABS do not affect S2.
-  // The lowering materializes all four multiplicands before writing VDST so
-  // VDST may safely alias any source, including the addend source used by the
-  // final add. CLMP is a final-result modifier, so it runs only after S2 is
-  // added.
-  emit_cdna3_bf16_half_as_f32(words, a_lo, static_cast<uint16_t>(dot.src0),
-                              (dot.op_sel & 0x1u) != 0, (dot.neg & 0x1u) != 0);
-  emit_cdna3_bf16_half_as_f32(words, b_lo, static_cast<uint16_t>(dot.src1),
-                              (dot.op_sel & 0x2u) != 0, (dot.neg & 0x2u) != 0);
-  emit_cdna3_bf16_half_as_f32(words, a_hi, static_cast<uint16_t>(dot.src0), dot.op_sel_hi_2 != 0,
-                              (dot.neg_hi & 0x1u) != 0);
-  emit_cdna3_bf16_half_as_f32(words, b_hi, static_cast<uint16_t>(dot.src1),
-                              (dot.op_sel_hi & 0x2u) != 0, (dot.neg_hi & 0x2u) != 0);
-  emit_cdna3_vop3(words, cdna3::kVMulF32Vop3, a_lo, vgpr_src(a_lo), vgpr_src(b_lo));
-  emit_cdna3_vop3(words, cdna3::kVMulF32Vop3, a_hi, vgpr_src(a_hi), vgpr_src(b_hi));
-  emit_cdna3_vop3(words, cdna3::kVAddF32Vop3, a_lo, vgpr_src(a_lo), vgpr_src(a_hi));
-  emit_cdna3_vop3(words, cdna3::kVAddF32Vop3, static_cast<uint8_t>(dot.vdst), vgpr_src(a_lo),
-                  static_cast<uint16_t>(dot.src2));
-  if (dot.clamp) {
-    emit_cdna3_vop3(words, cdna3::kVMed3F32Vop3, static_cast<uint8_t>(dot.vdst),
-                    vgpr_src(static_cast<uint8_t>(dot.vdst)), kInlineConst0, kInlineConstFloatOne);
-  }
-
-  emit_cdna3_scratch_restore(words, *scratch);
-
-  return ExpandResult::success(std::move(words));
-}
-
 // -----------------------------------------------------------------------------
 // Wide-K MFMA expansions.
 // -----------------------------------------------------------------------------
@@ -2022,14 +1890,6 @@ ExpandResult expand_buffer_load_dwordx4_lds_cdna4_to_cdna3(const Instruction &in
   return expand_mubuf_load_to_lds_cdna4_to_cdna3(inst, liveness, context, 4);
 }
 
-ExpandResult expand_dot2_f32_bf16_cdna4_to_cdna3(const Instruction &inst, uint32_t, uint64_t,
-                                                 std::span<const uint8_t>,
-                                                 const LivenessAnalysis &liveness,
-                                                 TranslationContext &context, const LaneLayout *,
-                                                 const LaneLayout *) {
-  return lower_dot2_f32_bf16_cdna4_to_cdna3(inst, liveness, context);
-}
-
 ExpandResult expand_div_scale_cdna4_to_cdna3(const Instruction &inst, uint32_t, uint64_t,
                                              std::span<const uint8_t>,
                                              const LivenessAnalysis &liveness,
@@ -2140,8 +2000,6 @@ constexpr TranslationRule kExpandRules_cdna4_to_cdna3[] = {
      expand_cvt_pk_f16_f32_cdna4_to_cdna3, nullptr, nullptr},
     {cdna4::encoding::kVop3OpHi4, cdna4::kVCvtPkBf16F32Vop3, RuleAction::Expand, 0, 0, nullptr,
      expand_cvt_pk_bf16_f32_cdna4_to_cdna3, nullptr, nullptr},
-    {cdna4::encoding::kVop3p, cdna4::kVDot2F32Bf16Vop3p, RuleAction::Expand, 0, 0, nullptr,
-     expand_dot2_f32_bf16_cdna4_to_cdna3, nullptr, nullptr},
     {cdna4::encoding::kVop3pMfma, cdna4::kVMfmaF3216x16x32Bf16Vop3pMfma, RuleAction::Expand, 0, 0,
      nullptr, expand_mfma_f32_16x16x32_bf16_cdna4_to_cdna3, nullptr, nullptr},
     {cdna4::encoding::kVop3pMfma, cdna4::kVMfmaF3232x32x16Bf16Vop3pMfma, RuleAction::Expand, 0, 0,
@@ -2157,22 +2015,6 @@ constexpr TranslationRule kExpandRules_cdna4_to_cdna3[] = {
     {cdna4::encoding::kVop3pMfma, cdna4::kVMfmaF3232x32x8Bf16Vop3pMfma, RuleAction::Expand, 0, 0,
      nullptr, expand_mfma_preserving_b_lanes_cdna4_to_cdna3, nullptr, nullptr},
     {cdna4::encoding::kVop3pMfma, cdna4::kVMfmaF3216x16x16Bf16Vop3pMfma, RuleAction::Expand, 0, 0,
-     nullptr, expand_mfma_preserving_b_lanes_cdna4_to_cdna3, nullptr, nullptr},
-    {cdna4::encoding::kVop3pMfma, cdna4::kVMfmaF3216x16x32Bf8Bf8Vop3pMfma, RuleAction::Expand, 0, 0,
-     nullptr, expand_mfma_preserving_b_lanes_cdna4_to_cdna3, nullptr, nullptr},
-    {cdna4::encoding::kVop3pMfma, cdna4::kVMfmaF3216x16x32Bf8Fp8Vop3pMfma, RuleAction::Expand, 0, 0,
-     nullptr, expand_mfma_preserving_b_lanes_cdna4_to_cdna3, nullptr, nullptr},
-    {cdna4::encoding::kVop3pMfma, cdna4::kVMfmaF3216x16x32Fp8Bf8Vop3pMfma, RuleAction::Expand, 0, 0,
-     nullptr, expand_mfma_preserving_b_lanes_cdna4_to_cdna3, nullptr, nullptr},
-    {cdna4::encoding::kVop3pMfma, cdna4::kVMfmaF3216x16x32Fp8Fp8Vop3pMfma, RuleAction::Expand, 0, 0,
-     nullptr, expand_mfma_preserving_b_lanes_cdna4_to_cdna3, nullptr, nullptr},
-    {cdna4::encoding::kVop3pMfma, cdna4::kVMfmaF3232x32x16Bf8Bf8Vop3pMfma, RuleAction::Expand, 0, 0,
-     nullptr, expand_mfma_preserving_b_lanes_cdna4_to_cdna3, nullptr, nullptr},
-    {cdna4::encoding::kVop3pMfma, cdna4::kVMfmaF3232x32x16Bf8Fp8Vop3pMfma, RuleAction::Expand, 0, 0,
-     nullptr, expand_mfma_preserving_b_lanes_cdna4_to_cdna3, nullptr, nullptr},
-    {cdna4::encoding::kVop3pMfma, cdna4::kVMfmaF3232x32x16Fp8Bf8Vop3pMfma, RuleAction::Expand, 0, 0,
-     nullptr, expand_mfma_preserving_b_lanes_cdna4_to_cdna3, nullptr, nullptr},
-    {cdna4::encoding::kVop3pMfma, cdna4::kVMfmaF3232x32x16Fp8Fp8Vop3pMfma, RuleAction::Expand, 0, 0,
      nullptr, expand_mfma_preserving_b_lanes_cdna4_to_cdna3, nullptr, nullptr},
     {cdna4::encoding::kDsHi3, cdna4::kDsReadB64TrB16Ds, RuleAction::Expand, 0, 0, nullptr,
      expand_ds_read_b64_tr_b16_cdna4_to_cdna3, nullptr, nullptr},

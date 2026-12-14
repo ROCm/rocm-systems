@@ -446,45 +446,6 @@ std::vector<ExpectedCdna3Inst> expected_cdna3_cvt_f32_bf16_sdwa_word1_sequence()
   };
 }
 
-std::vector<ExpectedCdna3Inst>
-expected_cdna3_dot2_f32_bf16_sequence(uint8_t vdst, uint16_t src0, uint16_t src1, uint16_t src2,
-                                      uint8_t scratch_base, uint8_t op_sel = 0,
-                                      uint8_t op_sel_hi = 0, uint8_t neg = 0, uint8_t neg_hi = 0,
-                                      uint8_t op_sel_hi_2 = 0, bool clamp = false) {
-  const uint8_t a_lo = scratch_base;
-  const uint8_t b_lo = static_cast<uint8_t>(scratch_base + 1);
-  const uint8_t a_hi = static_cast<uint8_t>(scratch_base + 2);
-  const uint8_t b_hi = static_cast<uint8_t>(scratch_base + 3);
-  std::vector<ExpectedCdna3Inst> expected;
-  auto expect_widen = [&](uint8_t dst, uint16_t src, bool high_half, bool negate) {
-    if (high_half) {
-      expected.push_back(
-          expect_vop3(cdna3::kVLshrrevB32Vop3, dst, rocjitsu::scalar_positive_inline_u32(16), src));
-      expected.push_back(expect_vop3(cdna3::kVLshlrevB32Vop3, dst,
-                                     rocjitsu::scalar_positive_inline_u32(16), 256 + dst));
-    } else {
-      expected.push_back(
-          expect_vop3(cdna3::kVLshlrevB32Vop3, dst, rocjitsu::scalar_positive_inline_u32(16), src));
-    }
-    if (negate) {
-      expected.push_back(expect_vop2(cdna3::kVXorB32Vop2)); // v_xor_b32 literal flips FP32 sign.
-    }
-  };
-  expect_widen(a_lo, src0, (op_sel & 0x1u) != 0, (neg & 0x1u) != 0);
-  expect_widen(b_lo, src1, (op_sel & 0x2u) != 0, (neg & 0x2u) != 0);
-  expect_widen(a_hi, src0, op_sel_hi_2 != 0, (neg_hi & 0x1u) != 0);
-  expect_widen(b_hi, src1, (op_sel_hi & 0x2u) != 0, (neg_hi & 0x2u) != 0);
-  expected.push_back(expect_vop3(cdna3::kVMulF32Vop3, a_lo, 256 + a_lo, 256 + b_lo));
-  expected.push_back(expect_vop3(cdna3::kVMulF32Vop3, a_hi, 256 + a_hi, 256 + b_hi));
-  expected.push_back(expect_vop3(cdna3::kVAddF32Vop3, a_lo, 256 + a_lo, 256 + a_hi));
-  expected.push_back(expect_vop3(cdna3::kVAddF32Vop3, vdst, 256 + a_lo, src2));
-  if (clamp) {
-    expected.push_back(
-        expect_vop3(cdna3::kVMed3F32Vop3, vdst, 256 + vdst, 128, 242)); // v_med3_f32 clamps [0,1].
-  }
-  return expected;
-}
-
 std::vector<ExpectedCdna3Inst> expected_cdna3_ds_read_b64_tr_b16_sequence(bool acc_dst = false) {
   std::vector<ExpectedCdna3Inst> expected = {
       expect_sop1(cdna3::kSMovB64),            // s_mov_b64 save EXEC.
@@ -613,27 +574,6 @@ std::array<uint32_t, 2> make_cdna4_cvt_f32_bf16_words(uint16_t encoding_id) {
   inst.op = cdna4::kVCvtF32Bf16Vop1;
   inst.vdst = static_cast<uint8_t>((encoding_id - 0xFCu) << 6);
   inst.src0 = 256 + 1;
-  return encode_two_word_inst(inst);
-}
-
-std::array<uint32_t, 2> make_cdna4_dot2_f32_bf16_words(uint8_t vdst, uint16_t src0, uint16_t src1,
-                                                       uint16_t src2, uint8_t op_sel = 0,
-                                                       uint8_t op_sel_hi = 0, uint8_t neg = 0,
-                                                       uint8_t neg_hi = 0, uint8_t op_sel_hi_2 = 0,
-                                                       bool clamp = false) {
-  rocjitsu::cdna4::Vop3pMachineInst inst{};
-  inst.encoding = cdna4::encoding::kVop3p;
-  inst.op = cdna4::kVDot2F32Bf16Vop3p;
-  inst.vdst = vdst;
-  inst.op_sel = op_sel;
-  inst.op_sel_hi = op_sel_hi;
-  inst.op_sel_hi_2 = op_sel_hi_2;
-  inst.clamp = clamp ? 1 : 0;
-  inst.neg = neg;
-  inst.neg_hi = neg_hi;
-  inst.src0 = src0;
-  inst.src1 = src1;
-  inst.src2 = src2;
   return encode_two_word_inst(inst);
 }
 
@@ -1014,30 +954,6 @@ std::vector<Cdna4ToCdna3SemanticRuleCase> cdna4_to_cdna3_semantic_rule_cases() {
       {"VCvtF32Bf16SdwaWord1", cdna4::encoding::kVop1, cdna4::kVCvtF32Bf16Vop1,
        make_cdna4_cvt_f32_bf16_sdwa_word1_words(),
        expected_cdna3_cvt_f32_bf16_sdwa_word1_sequence(), 2},
-      {"VDot2F32Bf16AccumAlias", cdna4::encoding::kVop3p, cdna4::kVDot2F32Bf16Vop3p,
-       make_cdna4_dot2_f32_bf16_words(/*vdst=*/0, /*src0=*/256 + 1, /*src1=*/256 + 2,
-                                      /*src2=*/256),
-       expected_cdna3_dot2_f32_bf16_sequence(/*vdst=*/0, /*src0=*/256 + 1,
-                                             /*src1=*/256 + 2, /*src2=*/256,
-                                             /*scratch_base=*/3)},
-      {"VDot2F32Bf16OpSelNeg", cdna4::encoding::kVop3p, cdna4::kVDot2F32Bf16Vop3p,
-       make_cdna4_dot2_f32_bf16_words(/*vdst=*/0, /*src0=*/256 + 1, /*src1=*/256 + 2,
-                                      /*src2=*/256, /*op_sel=*/1, /*op_sel_hi=*/2,
-                                      /*neg=*/1, /*neg_hi=*/2),
-       expected_cdna3_dot2_f32_bf16_sequence(/*vdst=*/0, /*src0=*/256 + 1,
-                                             /*src1=*/256 + 2, /*src2=*/256,
-                                             /*scratch_base=*/3, /*op_sel=*/1,
-                                             /*op_sel_hi=*/2, /*neg=*/1, /*neg_hi=*/2)},
-      {"VDot2F32Bf16OpSelHi2Clamp", cdna4::encoding::kVop3p, cdna4::kVDot2F32Bf16Vop3p,
-       make_cdna4_dot2_f32_bf16_words(/*vdst=*/0, /*src0=*/256 + 1, /*src1=*/256 + 2,
-                                      /*src2=*/256, /*op_sel=*/0, /*op_sel_hi=*/0,
-                                      /*neg=*/0, /*neg_hi=*/0, /*op_sel_hi_2=*/1,
-                                      /*clamp=*/true),
-       expected_cdna3_dot2_f32_bf16_sequence(/*vdst=*/0, /*src0=*/256 + 1,
-                                             /*src1=*/256 + 2, /*src2=*/256,
-                                             /*scratch_base=*/3, /*op_sel=*/0,
-                                             /*op_sel_hi=*/0, /*neg=*/0, /*neg_hi=*/0,
-                                             /*op_sel_hi_2=*/1, /*clamp=*/true)},
       {"VPermlane16SwapB32E32", cdna4::encoding::kVop1, cdna4::kVPermlane16SwapB32Vop1,
        make_cdna4_permlane16_swap_b32_words(cdna4::encoding::kVop1),
        expected_cdna3_permlane_swap_sequence(16), 1},
@@ -1110,54 +1026,6 @@ std::vector<Cdna4ToCdna3SemanticRuleCase> cdna4_to_cdna3_semantic_rule_cases() {
        cdna4::build_vop3p_mfma(cdna4::kVMfmaF3216x16x16Bf16Vop3pMfma,
                                {.vdst = 16, .src0 = 256, .src1 = 258, .src2 = 128, .blgp = 1}),
        {expect_mfma(cdna3::kVMfmaF3216x16x16Bf16Vop3pMfma, 16, 0, 256, 258, 128)}},
-      {"SingleBlockMfmaF32_16x16x32Bf8Bf8",
-       cdna4::encoding::kVop3pMfma,
-       cdna4::kVMfmaF3216x16x32Bf8Bf8Vop3pMfma,
-       cdna4::build_vop3p_mfma(cdna4::kVMfmaF3216x16x32Bf8Bf8Vop3pMfma,
-                               {.vdst = 16, .src0 = 256, .src1 = 258, .src2 = 128, .blgp = 1}),
-       {expect_mfma(cdna3::kVMfmaF3216x16x32Bf8Bf8Vop3pMfma, 16, 0, 256, 258, 128)}},
-      {"SingleBlockMfmaF32_16x16x32Bf8Fp8",
-       cdna4::encoding::kVop3pMfma,
-       cdna4::kVMfmaF3216x16x32Bf8Fp8Vop3pMfma,
-       cdna4::build_vop3p_mfma(cdna4::kVMfmaF3216x16x32Bf8Fp8Vop3pMfma,
-                               {.vdst = 16, .src0 = 256, .src1 = 258, .src2 = 128, .blgp = 1}),
-       {expect_mfma(cdna3::kVMfmaF3216x16x32Bf8Fp8Vop3pMfma, 16, 0, 256, 258, 128)}},
-      {"SingleBlockMfmaF32_16x16x32Fp8Bf8",
-       cdna4::encoding::kVop3pMfma,
-       cdna4::kVMfmaF3216x16x32Fp8Bf8Vop3pMfma,
-       cdna4::build_vop3p_mfma(cdna4::kVMfmaF3216x16x32Fp8Bf8Vop3pMfma,
-                               {.vdst = 16, .src0 = 256, .src1 = 258, .src2 = 128, .blgp = 1}),
-       {expect_mfma(cdna3::kVMfmaF3216x16x32Fp8Bf8Vop3pMfma, 16, 0, 256, 258, 128)}},
-      {"SingleBlockMfmaF32_16x16x32Fp8Fp8",
-       cdna4::encoding::kVop3pMfma,
-       cdna4::kVMfmaF3216x16x32Fp8Fp8Vop3pMfma,
-       cdna4::build_vop3p_mfma(cdna4::kVMfmaF3216x16x32Fp8Fp8Vop3pMfma,
-                               {.vdst = 16, .src0 = 256, .src1 = 258, .src2 = 128, .blgp = 1}),
-       {expect_mfma(cdna3::kVMfmaF3216x16x32Fp8Fp8Vop3pMfma, 16, 0, 256, 258, 128)}},
-      {"SingleBlockMfmaF32_32x32x16Bf8Bf8",
-       cdna4::encoding::kVop3pMfma,
-       cdna4::kVMfmaF3232x32x16Bf8Bf8Vop3pMfma,
-       cdna4::build_vop3p_mfma(cdna4::kVMfmaF3232x32x16Bf8Bf8Vop3pMfma,
-                               {.vdst = 16, .src0 = 256, .src1 = 258, .src2 = 128, .blgp = 1}),
-       {expect_mfma(cdna3::kVMfmaF3232x32x16Bf8Bf8Vop3pMfma, 16, 0, 256, 258, 128)}},
-      {"SingleBlockMfmaF32_32x32x16Bf8Fp8",
-       cdna4::encoding::kVop3pMfma,
-       cdna4::kVMfmaF3232x32x16Bf8Fp8Vop3pMfma,
-       cdna4::build_vop3p_mfma(cdna4::kVMfmaF3232x32x16Bf8Fp8Vop3pMfma,
-                               {.vdst = 16, .src0 = 256, .src1 = 258, .src2 = 128, .blgp = 1}),
-       {expect_mfma(cdna3::kVMfmaF3232x32x16Bf8Fp8Vop3pMfma, 16, 0, 256, 258, 128)}},
-      {"SingleBlockMfmaF32_32x32x16Fp8Bf8",
-       cdna4::encoding::kVop3pMfma,
-       cdna4::kVMfmaF3232x32x16Fp8Bf8Vop3pMfma,
-       cdna4::build_vop3p_mfma(cdna4::kVMfmaF3232x32x16Fp8Bf8Vop3pMfma,
-                               {.vdst = 16, .src0 = 256, .src1 = 258, .src2 = 128, .blgp = 1}),
-       {expect_mfma(cdna3::kVMfmaF3232x32x16Fp8Bf8Vop3pMfma, 16, 0, 256, 258, 128)}},
-      {"SingleBlockMfmaF32_32x32x16Fp8Fp8",
-       cdna4::encoding::kVop3pMfma,
-       cdna4::kVMfmaF3232x32x16Fp8Fp8Vop3pMfma,
-       cdna4::build_vop3p_mfma(cdna4::kVMfmaF3232x32x16Fp8Fp8Vop3pMfma,
-                               {.vdst = 16, .src0 = 256, .src1 = 258, .src2 = 128, .blgp = 1}),
-       {expect_mfma(cdna3::kVMfmaF3232x32x16Fp8Fp8Vop3pMfma, 16, 0, 256, 258, 128)}},
       {"VDivScaleF32",
        cdna4::encoding::kVop3SdstEnc,
        cdna4::kVDivScaleF32Vop3SdstEnc,
@@ -7201,30 +7069,6 @@ TEST(BinaryTranslatorE2E, Cdna4ToCdna3MfmaPartialScratchGrowsDescriptor) {
   EXPECT_EQ(partial_mfma->vdst % 2u, 0u);
 }
 
-TEST(BinaryTranslatorE2E, Cdna4ToCdna3Dot2ScratchGrowsDescriptor) {
-  constexpr uint16_t kScratchFloor = 121;
-  const auto words = make_cdna4_dot2_f32_bf16_words(/*vdst=*/0, /*src0=*/256 + 1,
-                                                    /*src1=*/256 + 2, /*src2=*/256);
-  auto image = rocjitsu::test_support::make_minimal_amdgpu_elf_with_descriptor_after_text(
-      {words[0], words[1]});
-  rocjitsu::AmdGpuCodeObject source(image.data(), image.size());
-  ASSERT_TRUE(source.is_valid());
-
-  rocjitsu::BinaryTranslatorOptions options;
-  options.debug_min_free_vgpr = kScratchFloor;
-  rocjitsu::BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna3, 0,
-                                        options);
-  auto result = translator.translate(source);
-
-  ASSERT_TRUE(result.ok()) << result.diagnostics.front().message;
-  ASSERT_FALSE(result.elf_bytes.empty());
-  // The BF16 dot2 fallback widens four packed halves into ordinary VGPR
-  // temporaries before issuing scalar FP32 arithmetic. If liveness selects a
-  // scratch run above the guest allocation, the descriptor must grow to cover
-  // all four generated VGPRs.
-  expect_cdna3_translated_descriptor_vgprs_at_least(result.elf_bytes, kScratchFloor + 4);
-}
-
 TEST(BinaryTranslatorE2E, Rdna4ScratchAllocationDoesNotWrapPastV255) {
   const auto words = make_cdna4_mfma_words(cdna4::kVMfmaF3216x16x16F16Vop3pMfma, 0, 256, 260);
   auto image = rocjitsu::test_support::make_minimal_amdgpu_elf_with_descriptor_after_text(
@@ -7422,6 +7266,67 @@ TEST(BinaryTranslatorE2E, Cdna4ToCdna3RejectsIncompatibleHalfWrites) {
              diagnostic.message.find("illegal") != std::string::npos;
     }));
   }
+}
+
+TEST(BinaryTranslatorE2E, Cdna4ToCdna3RejectsIncompatibleDotAndMfma) {
+  const auto check_rejected = [](const std::array<uint32_t, 2> &words) {
+    auto image = rocjitsu::test_support::make_minimal_amdgpu_elf_with_descriptor_after_text(
+        {words[0], words[1]});
+    rocjitsu::AmdGpuCodeObject source(image.data(), image.size());
+    ASSERT_TRUE(source.is_valid());
+    rocjitsu::BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna3);
+    const auto result = translator.translate(source);
+    EXPECT_FALSE(result.ok());
+    EXPECT_EQ(result.elf_bytes, image);
+    EXPECT_TRUE(rocjitsu::test_support::has_error_containing(
+        result, rocjitsu::DiagnosticKind::Legalization, "illegal"));
+  };
+
+  // FP32 operations would give 0x4a000003 for the fixed-point arithmetic regression
+  // (packed A=0x3f003f80, B=0x39804a00, C=0x3f300000, expected 0x4a000002).
+  check_rejected(cdna4::build_vop3p(
+      cdna4::kVDot2F32Bf16Vop3p,
+      {.vdst = 8, .op_sel_hi_2 = 1, .src0 = 256, .src1 = 257, .src2 = 258, .op_sel_hi = 2}));
+
+  for (uint16_t opcode :
+       {cdna4::kVMfmaF3216x16x32Bf8Bf8Vop3pMfma, cdna4::kVMfmaF3216x16x32Bf8Fp8Vop3pMfma,
+        cdna4::kVMfmaF3216x16x32Fp8Bf8Vop3pMfma, cdna4::kVMfmaF3216x16x32Fp8Fp8Vop3pMfma,
+        cdna4::kVMfmaF3232x32x16Bf8Bf8Vop3pMfma, cdna4::kVMfmaF3232x32x16Bf8Fp8Vop3pMfma,
+        cdna4::kVMfmaF3232x32x16Fp8Bf8Vop3pMfma, cdna4::kVMfmaF3232x32x16Fp8Fp8Vop3pMfma}) {
+    for (uint8_t blgp : {0, 1}) {
+      SCOPED_TRACE(::testing::Message() << "op=" << opcode << " blgp=" << unsigned(blgp));
+      check_rejected(cdna4::build_vop3p_mfma(
+          opcode, {.vdst = 32, .src0 = 256, .src1 = 258, .src2 = 128, .blgp = blgp}));
+    }
+  }
+}
+
+TEST(BinaryTranslatorE2E, Cdna4ToCdna3RejectsWrapCapableUntypedFormatLoads) {
+  const auto check_translation = [](const std::array<uint32_t, 2> &words, bool supported) {
+    auto image = rocjitsu::test_support::make_minimal_amdgpu_elf_with_descriptor_after_text(
+        {words[0], words[1]});
+    rocjitsu::AmdGpuCodeObject source(image.data(), image.size());
+    ASSERT_TRUE(source.is_valid());
+    rocjitsu::BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna3);
+    const auto result = translator.translate(source);
+    EXPECT_EQ(result.ok(), supported);
+    if (!supported) {
+      EXPECT_EQ(result.elf_bytes, image);
+      EXPECT_TRUE(rocjitsu::test_support::has_error_containing(
+          result, rocjitsu::DiagnosticKind::Legalization, "illegal"));
+    }
+  };
+
+  constexpr cdna4::MubufBuilderFields fields{.vdata = 8, .soffset = 128};
+  for (uint16_t opcode : {cdna4::kBufferLoadFormatXMubuf, cdna4::kBufferLoadFormatXyMubuf,
+                          cdna4::kBufferLoadFormatXyzMubuf, cdna4::kBufferLoadFormatXyzwMubuf}) {
+    SCOPED_TRACE(opcode);
+    check_translation(cdna4::build_mubuf(opcode, fields), false);
+  }
+  check_translation(cdna4::build_mubuf(cdna4::kBufferLoadFormatD16XyzwMubuf, fields), true);
+  check_translation(cdna4::build_mtbuf(cdna4::kTbufferLoadFormatXyzwMtbuf,
+                                       {.dfmt = 14, .vdata = 8, .soffset = 128}),
+                    true);
 }
 
 TEST(BinaryTranslatorE2E, Cdna4ToCdna3DivScaleClearsInactiveConditionBits) {

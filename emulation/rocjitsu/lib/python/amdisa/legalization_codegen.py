@@ -75,6 +75,14 @@ def emit_all(
     generated.append(str(types_path))
 
     for src, dst, entries in pairs:
+        # An explicit rejection for a full-width decode must take precedence
+        # over an alias synthesized from a wider range. For example, VOP3
+        # aliases reach the VOP3P_MFMA decode slot with overlapping opcodes.
+        exact_rejections = {
+            (e.src_encoding_order, e.src_opcode)
+            for e in entries
+            if e.src_encoding_bits == 9 and e.action.kind == 'illegal'
+        }
         # Duplicate entries for encoding formats with narrow (<9-bit) encoding
         # fields. The 9-bit encoding_id (raw[0]>>23) has don't-care low bits
         # for these formats. We emit one entry per alias so that binary search
@@ -102,6 +110,8 @@ def emit_all(
                 enc_base = enc_id & ~((1 << dont_care) - 1)
                 for i in range(1 << dont_care):
                     alias_id = enc_base | i
+                    if (alias_id, e.src_opcode) in exact_rejections:
+                        continue
                     expanded.append(
                         LegalizationEntry(
                             src_mnemonic=e.src_mnemonic,
