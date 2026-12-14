@@ -938,7 +938,15 @@ TEST(Gfx1250ExecutionTest, TensorDmaPaddedDenseRowsZeroFillOnlyTheMaskedSuffix) 
   desc.pad_amount = 2;
   desc.lds_base = 256 - 52; // Nine dwords of payload and two gaps fit exactly.
   const uint32_t lds = wf->lds_base() + desc.lds_base;
-  const std::vector<amdgpu::TensorDmaLdsRange> ranges{{lds, 16}, {lds + 24, 16}, {lds + 48, 4}};
+  struct Case {
+    uint32_t rows;
+    std::vector<amdgpu::TensorDmaLdsRange> ranges;
+  };
+  const Case cases[] = {
+      {0, {{lds, 16, true}, {lds + 24, 16, true}, {lds + 48, 4, true}}},
+      {2, {{lds, 16}, {lds + 24, 8}, {lds + 32, 8, true}, {lds + 48, 4, true}}},
+      {3, {{lds, 16}, {lds + 24, 16}, {lds + 48, 4}}},
+  };
   for (uint32_t i = 0; i < 13; ++i) {
     write_global_u32(*sim.memory, desc.global_base + i * 4, i + 1);
   }
@@ -947,7 +955,7 @@ TEST(Gfx1250ExecutionTest, TensorDmaPaddedDenseRowsZeroFillOnlyTheMaskedSuffix) 
   for (uint32_t stride : {3u, 5u}) {
     SCOPED_TRACE(stride);
     desc.global_strides[0] = stride;
-    for (uint32_t rows : {0u, 2u, 3u}) {
+    for (const auto &[rows, ranges] : cases) {
       SCOPED_TRACE(rows);
       desc.tensor_dims = {3, rows};
       observer.accesses.clear();

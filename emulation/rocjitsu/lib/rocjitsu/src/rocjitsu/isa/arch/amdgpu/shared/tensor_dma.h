@@ -814,8 +814,16 @@ inline bool materialize_observed_addresses(const void *context, std::span<uint64
 inline std::vector<TensorDmaLdsRange> tensor_dma_lds_ranges(const TensorDmaState &state) {
   std::vector<TensorDmaLdsRange> ranges;
   if (state.dense_lds_base) {
-    for_each_dense_lds_range(state, [&](uint32_t address, uint32_t, uint32_t bytes) {
-      ranges.push_back({.address = address, .bytes = bytes});
+    const uint32_t copied_bytes =
+        static_cast<uint32_t>(state.dense_in_bounds_count() * state.desc.elem_size);
+    for_each_dense_lds_range(state, [&](uint32_t address, uint32_t offset, uint32_t bytes) {
+      const uint32_t copied = offset < copied_bytes ? std::min(bytes, copied_bytes - offset) : 0;
+      if (copied != 0) {
+        ranges.push_back({.address = address, .bytes = copied});
+      }
+      if (copied < bytes) {
+        ranges.push_back({.address = address + copied, .bytes = bytes - copied, .zero_fill = true});
+      }
     });
     return ranges;
   }
