@@ -12,6 +12,7 @@
 #include "hip_internal.hpp"
 #include "platform/program.hpp"
 
+#include <atomic>
 #include <optional>
 #include <vector>
 
@@ -85,10 +86,14 @@ class FatBinaryInfo {
   std::optional<KpackParams> kpack_params_;
 
   std::vector<amd::Program*> dev_programs_;  //!< Program info per Device
+  std::vector<std::optional<hipError_t>> dev_program_init_status_;  //!< Guarded by fb_lock_.
 
   std::recursive_mutex fb_lock_;                          //!< Lock for the fat binary access
   std::unordered_set<const void*> code_obj_allocations_;  //!< Track allocations for code objects
 };
+
+// Compiler registration cookies identify these slots, which can be read before taking sclock_.
+using FatBinarySlot = std::atomic<FatBinaryInfo*>;
 
 };  // namespace hip
 

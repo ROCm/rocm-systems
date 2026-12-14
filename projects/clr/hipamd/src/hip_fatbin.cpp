@@ -52,6 +52,7 @@ FatBinaryInfo::FatBinaryInfo(const char* fname, const void* image)
   }
 
   dev_programs_.resize(g_devices.size(), nullptr);
+  dev_program_init_status_.resize(dev_programs_.size());
 }
 
 FatBinaryInfo::FatBinaryInfo(KpackParams kpack_params)
@@ -922,7 +923,6 @@ hipError_t FatBinaryInfo::AddDevProgram(hip::Device* device, const void* binary_
   int devID = device->deviceId();
   amd::Context* ctx = device->asContext();
   amd::Program* program = new amd::Program(*ctx);
-  dev_programs_[devID] = program;
   if (program == nullptr) {
     return hipErrorOutOfMemory;
   }
@@ -948,32 +948,35 @@ hipError_t FatBinaryInfo::AddDevProgram(hip::Device* device, const void* binary_
       program->addDeviceProgram(*ctx->devices()[0], binary_image, binary_size, false, nullptr,
                                 nullptr, out_fdesc, out_foffset, uri_)) {
     if (out_fdesc != amd::Os::FDescInit()) amd::Os::CloseFileHandle(out_fdesc);
+    program->release();
     return hipErrorInvalidKernelFile;
   }
+  dev_programs_[devID] = program;
+  dev_program_init_status_[devID].reset();
   return hipSuccess;
 }
 
 hipError_t FatBinaryInfo::BuildProgram(const int device_id) {
-  // Check for Device Id bounds and empty program to return gracefully
   DeviceIdCheck(device_id);
+  std::scoped_lock lock(fb_lock_);
 
-  if (dev_programs_[device_id] == nullptr) {
+  auto* program = dev_programs_[device_id];
+  if (program == nullptr) {
     return hipErrorInvalidKernelFile;
   }
 
-  // If Program was already built skip this step and return success
-  if (dev_programs_[device_id]->IsProgramBuilt(*g_devices[device_id]->devices()[0]) == false) {
-    constexpr bool kOptionChangeable = true;
-    constexpr bool kNewDevProg = false;
-    if (CL_SUCCESS != dev_programs_[device_id]->build(g_devices[device_id]->devices(), nullptr,
-                                                      nullptr, nullptr, kOptionChangeable,
-                                                      kNewDevProg)) {
-      return hipErrorNoBinaryForGpu;
-    }
-    if (!dev_programs_[device_id]->load()) {
-      return hipErrorNoBinaryForGpu;
-    }
+  auto& status = dev_program_init_status_[device_id];
+  if (status.has_value()) {
+    return *status;
   }
-  return hipSuccess;
+
+  // Kernel handles are initialized by load(), after build() publishes the symbols.
+  constexpr bool kOptionChangeable = true;
+  constexpr bool kNewDevProg = false;
+  const bool built = program->build(g_devices[device_id]->devices(), nullptr, nullptr, nullptr,
+                                    kOptionChangeable, kNewDevProg) == CL_SUCCESS;
+  // Loading consumes resources such as the binary's file descriptor even on some failure paths.
+  status = built && program->load() ? hipSuccess : hipErrorNoBinaryForGpu;
+  return *status;
 }
 }  // namespace hip

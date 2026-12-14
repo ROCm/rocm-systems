@@ -15,30 +15,41 @@ constexpr int kPassed = 0;
 constexpr int kFailed = 1;
 
 __device__ int device_var = 1;
-__global__ void Kernel(int* out) { *out = device_var; }
+__global__ void Kernel() { device_var = 2; }
 
 int main() {
-  // The first query loads the fat binary: its error must be the load error, not a later
-  // lookup error
-  hipFuncAttributes attr{};
-  const hipError_t attr_status = hipFuncGetAttributes(&attr, reinterpret_cast<const void*>(Kernel));
-  std::cout << "hipFuncGetAttributes: " << hipGetErrorName(attr_status) << std::endl;
-  if (attr_status != hipErrorInvalidImage && attr_status != hipErrorNoBinaryForGpu) {
+  const auto* kernel = reinterpret_cast<const void*>(Kernel);
+  hipFuncAttributes first_attr{};
+  const hipError_t expected_status = hipFuncGetAttributes(&first_attr, kernel);
+  std::cout << "First lookup: " << hipGetErrorName(expected_status) << std::endl;
+  if (expected_status != hipErrorInvalidImage && expected_status != hipErrorNoBinaryForGpu) {
     return kFailed;
   }
+  (void)hipGetLastError();
 
-  void* ptr = nullptr;
-  const hipError_t symbol_status = hipGetSymbolAddress(&ptr, HIP_SYMBOL(device_var));
-  std::cout << "hipGetSymbolAddress: " << hipGetErrorName(symbol_status) << std::endl;
-  if (symbol_status == hipSuccess) {
-    return kFailed;
+  // Retry both lookups to catch a failed extraction leaving a partially initialized module.
+  constexpr int kLookupAttempts = 2;
+  for (int attempt = 0; attempt < kLookupAttempts; ++attempt) {
+    hipFuncAttributes attr{};
+    const hipError_t attr_status = hipFuncGetAttributes(&attr, kernel);
+    std::cout << "hipFuncGetAttributes: " << hipGetErrorName(attr_status) << std::endl;
+    if (attr_status != expected_status) {
+      return kFailed;
+    }
+    (void)hipGetLastError();
+
+    void* ptr = nullptr;
+    const hipError_t symbol_status = hipGetSymbolAddress(&ptr, HIP_SYMBOL(device_var));
+    std::cout << "hipGetSymbolAddress: " << hipGetErrorName(symbol_status) << std::endl;
+    if (symbol_status != expected_status) {
+      return kFailed;
+    }
+    (void)hipGetLastError();
   }
 
-  (void)hipGetLastError();  // consume the errors of the expected failures above
-  Kernel<<<1, 1>>>(nullptr);
-  const hipError_t launch_status = hipGetLastError();
-  std::cout << "launch: " << hipGetErrorName(launch_status) << std::endl;
-  if (launch_status == hipSuccess) {
+  const hipError_t launch_status = hipLaunchKernel(kernel, dim3(1), dim3(1), nullptr, 0, nullptr);
+  std::cout << "hipLaunchKernel: " << hipGetErrorName(launch_status) << std::endl;
+  if (launch_status != expected_status) {
     return kFailed;
   }
   return kPassed;

@@ -112,18 +112,19 @@ HIP_TEST_CASE(Unit_FatBin_NoCompatibleCodeObject_ReturnsInvalidImage) {
 }
 
 /*
- * A kernel and a device variable compiled into the application for other GPUs only: querying
- * them must report that the fat binary has no code object for the device
- * (hipErrorInvalidImage, as hipModuleLoad does above), not a later lookup error, and launching
- * must fail. Runs unit/module/hipFatBinMismatch_exe.cc, built for gfx900/gfx906 only.
+ * Failed extraction of a static fat binary must report the same error on every lookup
+ * and launch. The helper is built for gfx900/gfx906 only.
  */
 HIP_TEST_CASE(Unit_FatBin_NoCompatibleCodeObject_StaticKernel) {
-  hipDeviceProp_t prop;
-  HIP_CHECK(hipGetDeviceProperties(&prop, 0));
-  const std::string arch(prop.gcnArchName);
-  if (arch.rfind("gfx900", 0) == 0 || arch.rfind("gfx906", 0) == 0) {
-    HIP_SKIP_TEST("Helper is built for gfx900/gfx906; current device matches it");
-    return;
+  // Static extraction considers every visible device, not just the current device.
+  const int numDevices = HipTest::getDeviceCount();
+  for (int device = 0; device < numDevices; ++device) {
+    hipDeviceProp_t prop{};
+    HIP_CHECK(hipGetDeviceProperties(&prop, device));
+    const std::string arch(prop.gcnArchName);
+    if (arch.rfind("gfx900", 0) == 0 || arch.rfind("gfx906", 0) == 0) {
+      HIP_SKIP_TEST("Helper is built for gfx900/gfx906; a visible device matches it");
+    }
   }
   hip::SpawnProc proc("hipFatBinMismatch_exe", true);
   // Eager loading checks every kernel at registration and aborts on a missing code object

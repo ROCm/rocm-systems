@@ -13,6 +13,7 @@
 */
 
 #include <hip_test_common.hh>
+#include <hip_test_process.hh>
 
 constexpr size_t NUM = 1024;
 constexpr size_t SIZE = 1024 * 4;
@@ -263,4 +264,38 @@ HIP_TEST_CASE(Unit_MemcpyToSymbolInParallelWithStreamLaunch) {
 
   INFO("Checking if threads have errored.");
   REQUIRE(!thread_errored);
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Races a symbol copy with the first launch from the same fat binary. A launch
+ *    must wait for loading to finish even if the copy has already built the program.
+ * Test source
+ * ------------------------
+ *  - unit/deviceLib/hipTestDeviceSymbol.cc
+ * Test requirements
+ * ------------------------
+ *  - A fresh process for each first-use attempt.
+ */
+HIP_TEST_CASE(Unit_hipMemcpyToSymbol_ConcurrentFirstLaunch) {
+  hip::SpawnProc child("hipMemcpyToSymbolFirstLaunch_Exe", true, true);
+#if HT_AMD
+  child.setEnv("HIP_ENABLE_DEFERRED_LOADING", "1");
+  // An invalid dispatch can otherwise leave the child waiting on the faulted queue.
+  child.setEnv("HIP_SKIP_ABORT_ON_GPU_ERROR", "0");
+#endif
+
+  // Sweep sub-millisecond offsets because the window between build and load depends on CPU
+  // scheduling. Repeat each offset in a fresh process to exercise the cold path every time.
+  constexpr int kLaunchDelaysUs[] = {0, 100, 200, 300, 500, 700};
+  constexpr int kRepeats = 4;
+  for (int attempt = 0; attempt < kRepeats; ++attempt) {
+    for (int delayUs : kLaunchDelaysUs) {
+      CAPTURE(attempt, delayUs);
+      const int status = child.run(std::to_string(delayUs));
+      INFO(child.getOutput());
+      REQUIRE(status == 0);
+    }
+  }
 }

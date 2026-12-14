@@ -48,7 +48,7 @@ void __hipGetPCH(const char** pch, unsigned int* size) {
 namespace hip {
 
 // ================================================================================================
-Function::Function(const std::string& name, FatBinaryInfo** modules)
+Function::Function(const std::string& name, FatBinarySlot* modules)
     : name_(name), modules_(modules) {
   dFunc_.resize(g_devices.size());
 }
@@ -87,7 +87,7 @@ hipError_t Function::GetDynFunc(hipFunction_t* hfunc, hipModule_t hmod, int devi
 }
 
 // ================================================================================================
-hipError_t Function::GetStatFunc(hipFunction_t* hfunc, int deviceId) {
+hipError_t Function::GetStatFunc(hipFunction_t* hfunc, int deviceId, FatBinaryInfo& fat_binary) {
   if (deviceId >= static_cast<int>(dFunc_.size())) {
     return hipErrorNoBinaryForGpu;
   }
@@ -95,31 +95,28 @@ hipError_t Function::GetStatFunc(hipFunction_t* hfunc, int deviceId) {
     *hfunc = asHipFunction(dFunc_[deviceId]);
     return hipSuccess;
   }
-  std::scoped_lock lock((*modules_)->FatBinaryLock());
+  std::scoped_lock lock(fat_binary.FatBinaryLock());
   // Check again after acquiring lock — another thread may have built it
   if (dFunc_[deviceId] != nullptr) {
     *hfunc = asHipFunction(dFunc_[deviceId]);
     return hipSuccess;
   }
   hipModule_t hmod = nullptr;
-  IHIP_RETURN_ONFAIL((*modules_)->BuildProgram(deviceId));
-  IHIP_RETURN_ONFAIL((*modules_)->GetModule(deviceId, &hmod));
+  IHIP_RETURN_ONFAIL(fat_binary.BuildProgram(deviceId));
+  IHIP_RETURN_ONFAIL(fat_binary.GetModule(deviceId, &hmod));
   dFunc_[deviceId] = BuildKernel(hmod);
   *hfunc = asHipFunction(dFunc_[deviceId]);
   return hipSuccess;
 }
 
 // ================================================================================================
-hipError_t Function::GetStatFuncAttr(hipFuncAttributes* func_attr, int deviceId) {
-  if (modules_ == nullptr || *modules_ == nullptr) {
-    return hipErrorInvalidDeviceFunction;
-  }
-  // Ensure kernel is built for this device (reuses getStatFunc path)
+hipError_t Function::GetStatFuncAttr(hipFuncAttributes* func_attr, int deviceId,
+                                     FatBinaryInfo& fat_binary) {
   hipFunction_t hfunc = nullptr;
-  IHIP_RETURN_ONFAIL(GetStatFunc(&hfunc, deviceId));
+  IHIP_RETURN_ONFAIL(GetStatFunc(&hfunc, deviceId, fat_binary));
 
   const std::vector<amd::Device*>& devices = amd::Device::getDevices(CL_DEVICE_TYPE_GPU, false);
-  amd::Kernel* kernel = dFunc_[deviceId];
+  auto* kernel = asKernel(hfunc);
   auto* device_handle = devices[deviceId];
   auto* device_kernel = kernel->getDeviceKernel(*device_handle);
   if (device_kernel == nullptr) {
@@ -142,8 +139,7 @@ hipError_t Function::GetStatFuncAttr(hipFuncAttributes* func_attr, int deviceId)
 }
 
 // ================================================================================================
-Var::Var(const std::string& name, DeviceVarKind dVarKind, size_t size,
-         FatBinaryInfo** modules)
+Var::Var(const std::string& name, DeviceVarKind dVarKind, size_t size, FatBinarySlot* modules)
     : name_(name),
       dVarKind_(dVarKind),
       size_(size),
@@ -155,7 +151,7 @@ Var::Var(const std::string& name, DeviceVarKind dVarKind, size_t size,
 
 // ================================================================================================
 Var::Var(const std::string& name, DeviceVarKind dVarKind, void* pointer, size_t size,
-         unsigned align, FatBinaryInfo** modules)
+         unsigned align, FatBinarySlot* modules)
     : name_(name),
       dVarKind_(dVarKind),
       size_(size),
@@ -249,9 +245,10 @@ hipError_t Var::GetStatDeviceVar(amd::Memory** mem, int deviceId) {
   guarantee((static_cast<size_t>(deviceId) < g_devices.size()),
             "Invalid DeviceId, greater than no of code objects");
   if (dMem_[deviceId] == nullptr) {
+    auto* fat_binary = modules_->load(std::memory_order_acquire);
     hipModule_t hmod = nullptr;
-    IHIP_RETURN_ONFAIL((*modules_)->BuildProgram(deviceId));
-    IHIP_RETURN_ONFAIL((*modules_)->GetModule(deviceId, &hmod));
+    IHIP_RETURN_ONFAIL(fat_binary->BuildProgram(deviceId));
+    IHIP_RETURN_ONFAIL(fat_binary->GetModule(deviceId, &hmod));
     IHIP_RETURN_ONFAIL(createVarMem(&dMem_[deviceId], name_, hmod, deviceId));
   }
   *mem = dMem_[deviceId];
