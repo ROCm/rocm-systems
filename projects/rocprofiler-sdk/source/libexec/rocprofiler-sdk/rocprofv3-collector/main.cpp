@@ -514,9 +514,8 @@ main(int argc, char** argv)
         if(state.pids.empty())
             std::fprintf(stderr,
                          "%swarning: no HIP API calls were recorded. The HIP runtime needs its "
-                         "trace probes (built with HIP_ENABLE_ROCM_TRACE=ON), the application "
-                         "must use HIP, and each process's trace buffers must fit in /dev/shm "
-                         "(a process whose buffers do not fit is not traced)\n",
+                         "trace probes (built with HIP_ENABLE_ROCM_TRACE=ON), and the "
+                         "application must use HIP\n",
                          log_prefix);
 
         auto metadata = tool::metadata{tool::metadata::inprocess{}};
