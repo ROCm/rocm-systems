@@ -80,6 +80,13 @@ rocDecStatus HevcVideoParser::ParseVideoData(RocdecSourceDataPacket *p_data) {
         // Init Roc decoder for the first time or reconfigure the existing decoder
         if (new_seq_activated_) {
             if (FillSeqCallbackFn(&sps_list_[active_sps_id_]) != PARSER_OK) {
+                // The new SPS is activated at an IRAP picture, which has already emptied the DPB of
+                // decoded pictures, so what it holds now was never decoded. Drop it; otherwise each
+                // rejected picture keeps a decode buffer until the pool runs out and the next
+                // sequence cannot be parsed. new_seq_activated_ stays set to retry the callback.
+                EmptyDpb();
+                InitDecBufPool();
+                first_pic_after_eos_nal_unit_ = 1;
                 FunctionExitLog(g_rocdec_logger);
                 return ROCDEC_RUNTIME_ERROR;
             }
