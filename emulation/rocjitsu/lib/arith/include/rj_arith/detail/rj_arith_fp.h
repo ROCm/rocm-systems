@@ -2662,11 +2662,11 @@ int rj_arith_v_mad_mixhi_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         const uint32_t *const *c, uint32_t *trapsts);
 
-// Mixed MAD on gfx942 (gfx950 callers should use *_gfx950 below). Each operand occupies one VGPR,
-// selected per source as FP32 or FP16. Retains an FP32 fused intermediate before optional
-// guest-rounded half narrowing; CLAMP precedes narrowing. Denormal controls and FP32 guest rounding
-// are unused. Low/high outputs preserve the other half. Strict semantics are unsupported. FP status
-// is unused and left unchanged.
+// Legacy FP32-intermediate mixed MAD fallback (gfx942 and gfx950 callers should use *_gfx942 and
+// *_gfx950 below). Each operand occupies one VGPR, selected per source as FP32 or FP16. Retains an
+// FP32 fused intermediate before optional guest-rounded half narrowing; CLAMP precedes narrowing.
+// Denormal controls and FP32 guest rounding are unused. Low/high outputs preserve the other half.
+// Strict semantics are unsupported. FP status is unused and left unchanged.
 int rj_arith_v_mad_mix_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, const uint32_t *const *c,

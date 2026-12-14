@@ -496,65 +496,74 @@ TEST(Vop3pPkInlineConstantCorrectness, Cdna3MixedMadSupportsExactModes1To3AndZer
   wf->set_exec(1ULL);
   const uint32_t vb = wf->vgpr_alloc().base;
 
-  // 1) V_MAD_MIXLO_F16 single-round tie witness (0x4782 * 0xda00 + 0x03e1 -> 0xe5a1, not double-
-  //    rounded 0xe5a2), preserving high 16 bits and leaving TRAPSTS unchanged in mode 3.
-  wf->set_mode_raw(0x2f0u); // IEEE=1, DX10_CLAMP=0, all denorms preserved.
-  wf->set_trapsts(0x55u);
-  cu->write_vgpr(vb + 0, 0, 0x00004782u);
-  cu->write_vgpr(vb + 1, 0, 0x0000da00u);
-  cu->write_vgpr(vb + 2, 0, 0x000003e1u);
-  cu->write_vgpr(vb + 4, 0, 0xa5a55a5au);
   const auto mixlo_words = cdna3::build_vop3p(
       cdna3::kVMadMixloF16Vop3p,
       {.vdst = 4, .op_sel_hi_2 = 1, .src0 = 256, .src1 = 257, .src2 = 258, .op_sel_hi = 3});
-  {
-    DecodeResult dec = decoder->decode(mixlo_words.data());
-    ASSERT_TRUE(dec.succeeded());
-    auto inst = std::move(dec).value();
-    ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
-    EXPECT_EQ(cu->read_vgpr(vb + 4, 0), 0xa5a5e5a1u);
-    EXPECT_EQ(wf->trapsts(), 0x55u);
-  }
-
-  // 2) V_MAD_MIXHI_F16 writes the high half, preserves the low half, and quiets sNaN even when
-  //    MODE.IEEE == 0.
-  wf->set_mode_raw(0x0f0u); // IEEE=0, DX10_CLAMP=0, denorms preserved.
-  cu->write_vgpr(vb + 0, 0, 0x00007c05u);
-  cu->write_vgpr(vb + 1, 0, 0x00003c00u);
-  cu->write_vgpr(vb + 2, 0, 0u);
-  cu->write_vgpr(vb + 4, 0, 0x12345678u);
   const auto mixhi_words = cdna3::build_vop3p(
       cdna3::kVMadMixhiF16Vop3p,
       {.vdst = 4, .op_sel_hi_2 = 1, .src0 = 256, .src1 = 257, .src2 = 258, .op_sel_hi = 3});
-  {
-    DecodeResult dec = decoder->decode(mixhi_words.data());
-    ASSERT_TRUE(dec.succeeded());
-    auto inst = std::move(dec).value();
-    ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
-    EXPECT_EQ(cu->read_vgpr(vb + 4, 0), 0x7e055678u);
-    EXPECT_EQ(wf->trapsts(), 0x55u);
-  }
-
-  // 3) V_MAD_MIX_F32 preserves FP32 sNaN when MODE.IEEE == 0, quiets it when MODE.IEEE == 1,
-  //    and leaves TRAPSTS unchanged.
-  cu->write_vgpr(vb + 0, 0, 0x7f800005u);
-  cu->write_vgpr(vb + 1, 0, 0x3f800000u);
-  cu->write_vgpr(vb + 2, 0, 0u);
   const auto mixf32_words = cdna3::build_vop3p(cdna3::kVMadMixF32Vop3p,
                                                {.vdst = 4, .src0 = 256, .src1 = 257, .src2 = 258});
-  {
-    DecodeResult dec = decoder->decode(mixf32_words.data());
+  const auto mixf32_f16_words = cdna3::build_vop3p(
+      cdna3::kVMadMixF32Vop3p,
+      {.vdst = 4, .op_sel_hi_2 = 1, .src0 = 256, .src1 = 257, .src2 = 258, .op_sel_hi = 3});
+
+  auto run_decoded = [&](const std::array<uint32_t, 2> &words, uint32_t mode_raw, uint32_t a,
+                         uint32_t b, uint32_t c, uint32_t d_init, uint32_t init_trapsts,
+                         uint32_t want_d) {
+    DecodeResult dec = decoder->decode(words.data());
     ASSERT_TRUE(dec.succeeded());
     auto inst = std::move(dec).value();
-    wf->set_mode_raw(0x0f0u);
+    wf->set_mode_raw(mode_raw);
+    wf->set_trapsts(init_trapsts);
+    cu->write_vgpr(vb + 0, 0, a);
+    cu->write_vgpr(vb + 1, 0, b);
+    cu->write_vgpr(vb + 2, 0, c);
+    cu->write_vgpr(vb + 4, 0, d_init);
     ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
-    EXPECT_EQ(cu->read_vgpr(vb + 4, 0), 0x7f800005u);
-    EXPECT_EQ(wf->trapsts(), 0x55u);
+    EXPECT_EQ(cu->read_vgpr(vb + 4, 0), want_d);
+    EXPECT_EQ(wf->trapsts(), init_trapsts);
+  };
 
-    wf->set_mode_raw(0x2f0u);
-    ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
-    EXPECT_EQ(cu->read_vgpr(vb + 4, 0), 0x7fc00005u);
-    EXPECT_EQ(wf->trapsts(), 0x55u);
+  for (uint32_t init_trapsts : {0u, 0x55u}) {
+    SCOPED_TRACE(init_trapsts);
+    // 1) V_MAD_MIXLO_F16 single-round tie witness (0x4782 * 0xda00 + 0x03e1 -> 0xe5a1, not double-
+    //    rounded 0xe5a2), preserving high 16 bits and leaving TRAPSTS unchanged in mode 3.
+    run_decoded(mixlo_words, 0x2f0u, 0x00004782u, 0x0000da00u, 0x000003e1u, 0xa5a55a5au,
+                init_trapsts, 0xa5a5e5a1u);
+
+    // 2) V_MAD_MIXHI_F16 writes the high half, preserves the low half, and quiets sNaN even when
+    //    MODE.IEEE == 0 without raising TRAPSTS.
+    run_decoded(mixhi_words, 0x0f0u, 0x00007c05u, 0x00003c00u, 0u, 0x12345678u, init_trapsts,
+                0x7e055678u);
+
+    // 3) V_MAD_MIX_F32 (FP32 sources) preserves sNaN when MODE.IEEE == 0 (including 0 * sNaN in
+    //    either operand order), quiets it when MODE.IEEE == 1, and leaves TRAPSTS unchanged.
+    run_decoded(mixf32_words, 0x0f0u, 0x7f800005u, 0x3f800000u, 0u, 0xdeadbeefu, init_trapsts,
+                0x7f800005u);
+    run_decoded(mixf32_words, 0x0f0u, 0u, 0x7f800005u, 0u, 0xdeadbeefu, init_trapsts, 0x7f800005u);
+    run_decoded(mixf32_words, 0x0f0u, 0x7f800005u, 0u, 0u, 0xdeadbeefu, init_trapsts, 0x7f800005u);
+    run_decoded(mixf32_words, 0x2f0u, 0x7f800005u, 0x3f800000u, 0u, 0xdeadbeefu, init_trapsts,
+                0x7fc00005u);
+
+    // 4) MI300X asymmetric FP16 input/output denormals, FP16 directed rounding, and FP16_OVFL.
+    run_decoded(mixf32_f16_words, 0x000u, 0x0200u, 0x3c00u, 0u, 0xdeadbeefu, init_trapsts, 0u);
+    run_decoded(mixf32_f16_words, 0x030u, 0x0200u, 0x3c00u, 0u, 0xdeadbeefu, init_trapsts, 0u);
+    run_decoded(mixf32_f16_words, 0x070u, 0x0200u, 0x3c00u, 0u, 0xdeadbeefu, init_trapsts,
+                0x38000000u);
+
+    run_decoded(mixlo_words, 0x000u, 0x0400u, 0x3800u, 0u, 0xabcd0000u, init_trapsts, 0xabcd0000u);
+    run_decoded(mixlo_words, 0x030u, 0x0400u, 0x3800u, 0u, 0xabcd0000u, init_trapsts, 0xabcd0000u);
+    run_decoded(mixlo_words, 0x0b0u, 0x0400u, 0x3800u, 0u, 0xabcd0000u, init_trapsts, 0xabcd0200u);
+
+    run_decoded(mixlo_words, 0x2f1u, 0x0400u, 0x0400u, 0x3c00u, 0x12340000u, init_trapsts,
+                0x12343c00u);
+    run_decoded(mixlo_words, 0x2f4u, 0x0400u, 0x0400u, 0x3c00u, 0x12340000u, init_trapsts,
+                0x12343c01u);
+
+    run_decoded(mixlo_words, 0x2f0u, 0x7bffu, 0x4000u, 0u, 0x56780000u, init_trapsts, 0x56787c00u);
+    run_decoded(mixlo_words, 0x8002f0u, 0x7bffu, 0x4000u, 0u, 0x56780000u, init_trapsts,
+                0x56787bffu);
   }
 
   wf->halt();
