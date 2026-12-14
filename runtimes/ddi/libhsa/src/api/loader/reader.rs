@@ -21,8 +21,11 @@ pub unsafe extern "C" fn hsa_code_object_reader_create_from_file(
     reader: *mut HsaCodeObjectReader,
 ) -> Status {
     boundary(|| {
-        if crate::platform::invalid_file(file) || reader.is_null() {
+        if reader.is_null() {
             return INVALID_ARGUMENT;
+        }
+        if crate::platform::invalid_file(file) {
+            return INVALID_FILE;
         }
         let mut guard = match lock() {
             Ok(guard) => guard,

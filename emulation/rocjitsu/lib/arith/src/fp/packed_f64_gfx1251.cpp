@@ -50,8 +50,7 @@ int packed(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d
   constexpr uint64_t supported = RJ_ARITH_PK_NEG_LO_A | RJ_ARITH_PK_NEG_LO_B |
                                  RJ_ARITH_PK_NEG_HI_A | RJ_ARITH_PK_NEG_HI_B | RJ_ARITH_PK_CLAMP |
                                  (fma ? RJ_ARITH_PK_NEG_LO_C | RJ_ARITH_PK_NEG_HI_C : 0);
-  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+
   if (int error =
           validate(flags, mode & ~supported,
                    RJ_ARITH_FP_ROUND_MASK | RJ_ARITH_FP_IEEE_MODE |
@@ -69,9 +68,7 @@ int packed(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d
   }
   // The inherited model is not newly empirically qualified; mode1 uses its allowed Loose fallback.
   flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_LOOSE;
-  // Preserve the composed arithmetic's inherited NaN policy in Compatibility.
-  const uint64_t numeric_flags =
-      compatibility ? (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_COMPATIBILITY : flags;
+  const uint64_t numeric_flags = flags;
   uint32_t words[4][32];
   uint32_t *result[] = {words[0], words[1], words[2], words[3]};
   uint32_t ignored = 0;

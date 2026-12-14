@@ -17,11 +17,13 @@
 #include <functional>
 #include <memory>
 #include <numeric>
-#include <ostream>
+#include <string>
 #include <thread>
 #include <tuple>
 #include <type_traits>
 #include <utility>
+#include <sys/types.h>
+#include <sys/un.h>
 
 // The opaque stats context handle from include_internal/hipfile-stats.h
 struct hipFileStatsContext;
@@ -398,10 +400,10 @@ private:
 
 class IStatsClient {
 public:
-    virtual ~IStatsClient()                                 = default;
-    virtual bool pollProcess(int timeout) const             = 0;
-    virtual bool connectServer()                            = 0;
-    virtual bool generateReport(std::ostream &stream) const = 0;
+    virtual ~IStatsClient()                                = default;
+    virtual bool pollProcess(int timeout) const            = 0;
+    virtual bool connectServer()                           = 0;
+    virtual bool generateReport(std::string &report) const = 0;
 };
 
 // Convert between a stats client and the opaque handle the stats API hands
@@ -431,17 +433,21 @@ public:
     explicit StatsClient(pid_t p);
     bool pollProcess(int timeout) const override;
     bool connectServer() override;
-    bool generateReport(std::ostream &stream) const override;
+    bool generateReport(std::string &report) const override;
 
-    // Map the stats shared memory from statsFd and write a report from it to stream.
-    // Returns false if the stream fails, since the report may then be incomplete.
-    static bool generateReportFromFd(std::ostream &stream, int statsFd);
-    static void generateReportV1(std::ostream &stream, const StatsV1 *stats);
+    // Map the stats shared memory from statsFd and append a report from it to report.
+    // Returns false if nothing was mapped.
+    static bool generateReportFromFd(std::string &report, int statsFd);
+    static void generateReportV1(std::string &report, const StatsV1 *stats);
 
 private:
     FileDescriptor m_pfd, m_sfd;
     pid_t          m_pid{0};
 };
+
+// Fill in the address of the socket that the stats server for process pid
+// listens on. The address is in the abstract namespace.
+void populateSocketAddr(sockaddr_un &addr, pid_t pid);
 
 // Tracks a single IO for stats. Construction opens the IO's busy-time window;
 // complete() closes it at IO completion time and records the size, count, latency,

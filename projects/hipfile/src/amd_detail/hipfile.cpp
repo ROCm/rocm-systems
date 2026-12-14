@@ -19,16 +19,17 @@
 #include "state.h"
 #include "stats.h"
 #include "sys.h"
+#include "util.h"
 
-#include <bit>
+#include <algorithm>
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <hip/hip_runtime_api.h>
 #include <memory>
 #include <stdexcept>
 #include <string>
-#include <type_traits>
 #include <utility>
 #include <vector>
 #include <sys/types.h>
@@ -90,8 +91,8 @@ try {
 
     // A C caller may pass a type outside the enum's valid range, and an
     // lvalue-to-rvalue load of such a value as the enum type is undefined
-    // behavior. Reinterpret the bits as the underlying integer type instead.
-    auto type = std::bit_cast<std::underlying_type_t<hipFileFileHandleType_t>>(descr->type);
+    // behavior. Read the bits as the underlying integer type instead.
+    auto type = enumBits(descr->type);
     switch (type) {
         case hipFileHandleTypeOpaqueFD: {
             UnregisteredFile uf{descr->handle.fd};
@@ -110,6 +111,9 @@ catch (const FileAlreadyRegistered &) {
 }
 catch (const InvalidFileType &) {
     return {hipFileInvalidFileType, hipSuccess};
+}
+catch (const InvalidFileOpenFlag &) {
+    return {hipFileInvalidFileOpenFlag, hipSuccess};
 }
 catch (...) {
     return handle_exception();
@@ -192,6 +196,19 @@ getCachedBackends()
     return backends;
 }
 
+/// @brief Throw std::invalid_argument if an IO doesn't fit in its buffer
+///
+/// The size is capped at MAX_RW_COUNT first, as the backends cap it, so this
+/// rejects only IO that every backend would reject. Checking before
+/// selectBackend() means that no backend scores an invalid IO.
+static void
+checkIoParams(const shared_ptr<IBuffer> &buffer, size_t size, hoff_t file_offset, hoff_t buffer_offset)
+{
+    if (!paramsValid(buffer, std::min(size, getMaxRwCount()), file_offset, buffer_offset)) {
+        throw std::invalid_argument("The selected file or buffer region is invalid");
+    }
+}
+
 static shared_ptr<Backend>
 selectBackend(const vector<shared_ptr<Backend>> &backends, const shared_ptr<IFile> &file,
               const shared_ptr<IBuffer> &buffer, size_t size, hoff_t file_offset, hoff_t buffer_offset)
@@ -226,6 +243,8 @@ try {
     if (file_offset < 0 || buffer_offset < 0) {
         throw std::system_error(EINVAL, std::generic_category());
     }
+
+    checkIoParams(buffer, size, file_offset, buffer_offset);
 
     std::shared_ptr<Backend> backend{selectBackend(backends, file, buffer, size, file_offset, buffer_offset)};
 
@@ -550,6 +569,8 @@ try {
     auto [file, buffer, stream] =
         Context<DriverState>::get()->getFileBufferAndStream(fh, buffer_base, hipStream);
 
+    checkIoParams(buffer, *size_p, *file_offset_p, *buffer_offset_p);
+
     std::shared_ptr<Backend> backend{
         selectBackend(backends, file, buffer, *size_p, *file_offset_p, *buffer_offset_p)};
 
@@ -847,9 +868,9 @@ hipFileGetStatsL3(hipFileStatsLevel3_t *stats)
             }
             catch (const Hip::RuntimeError &e) {
                 // The UUID stays zero-filled, as hipfile.h documents
-                const std::string msg = "Unable to get the UUID of GPU " + std::to_string(gpuId) +
-                                        " for its stats (HIP error " +
-                                        std::to_string(static_cast<int>(e.error)) + ")";
+                const std::string msg =
+                    std::format("Unable to get the UUID of GPU {} for its stats (HIP error {})", gpuId,
+                                static_cast<int>(e.error));
                 Context<Sys>::get()->syslog(LOG_WARNING, msg.c_str());
             }
 

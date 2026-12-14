@@ -1,6 +1,16 @@
 # Rocprof Trace Decoder Changelog
 
-## Unreleased version 0.2.3
+## Unreleased version 0.3.0
+
+### Added
+
+- Applications can decode SQTT device markers with `ROCPROFILER_THREAD_TRACE_DECODER_RECORD_MARKER` and select record types with `rocprof_trace_decoder_set_record_enabled`.
+
+### Changed
+
+- The shared library's SONAME is now `librocprof-trace-decoder.so.0.3`. Binaries linked against `.so.0.2` need the 0.2 library installed until they are relinked.
+
+## Changelog for version 0.2.3
 
 ### Added
 

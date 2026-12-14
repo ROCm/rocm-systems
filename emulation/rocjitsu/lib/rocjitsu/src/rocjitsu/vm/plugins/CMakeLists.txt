@@ -122,6 +122,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 ${plugin_objects}
                 rocm_runtime::runtime_headers
                 rj_arith_headers
+                rocjitsu_host_arrays
         )
         add_dependencies(${target} flatbuffers_schemas)
         # Hide everything except the loader exports (which carry an explicit

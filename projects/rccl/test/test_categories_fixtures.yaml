@@ -87,6 +87,7 @@ test_categories:
       - "DdaReduceScatterFabricSpreadLL.*"
       - "DdaAllReduceFabricLL.*"
       - "DdaAllReduceFabricLL128PeerPar.*"
+      - "DdaAllGatherFabricLL128.*"
       - "DIVUP.*"
       - "ROUNDUP.*"
       - "ALIGN_POWER.*"
@@ -104,6 +105,9 @@ test_categories:
       - "DeviceApi.RejectedCreate*"
       - "GinDeviceTest.*"
       - "GinBackendMaskDispatchTest.*"
+      - "NetIbMultiSeg.*"
+      - "NetIbCtsLayout.*"
+      - "NetIbLayoutBlob.*"
     exclude_windows:
       - "*"
     labels:

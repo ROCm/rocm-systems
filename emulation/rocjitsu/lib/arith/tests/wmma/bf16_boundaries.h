@@ -16,14 +16,13 @@
 #include <stdint.h>
 
 namespace rocjitsu::arith::test {
-
 // gfx1201 cancellation witness supplied in the review of PR #13939:
 // 2^64 * 2^64 + (-2^127) * 1 = 2^127, despite the first product exceeding FP32.
 template <int Lanes, typename Call> void expect_bf16_overflow_cancellation(Call call) {
   constexpr int factors = 128 / Lanes, accumulators = 256 / Lanes;
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : semantics_modes()) {
-      if (semantics == RJ_ARITH_SEMANTICS_LOOSE || semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+      if (semantics == RJ_ARITH_SEMANTICS_LOOSE) {
         continue;
       }
       // The Wave64 gfx1201 witness puts products in K groups 4 and 8:
@@ -91,5 +90,4 @@ template <int Lanes, typename Call> void expect_bf16_exponent_gaps(Call call) {
     }
   }
 }
-
 } // namespace rocjitsu::arith::test

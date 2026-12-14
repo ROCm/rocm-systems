@@ -18,10 +18,10 @@ execution.
 | `amdgpu/hbm_controller.h` | HBM request adapter that routes VM-tagged traffic through GpuVm before accessing GpuMemory |
 | `rj_vm.cpp` | C API: create, step, run, checkpoint |
 | `amdgpu/command_processor.h/cpp` | CP: dispatch packets, doorbell loop |
-| `amdgpu/compute_unit.h/cpp` | CU: wavefront slots, register files, execution |
-| `amdgpu/shader_engine.h/cpp` | SE: container of compute units |
+| `amdgpu/cu/compute_unit.h/cpp` | CU: wavefront slots, register files, execution |
+| `amdgpu/cu/shader_engine.h/cpp` | SE: container of compute units |
 | `amdgpu/xcd.h/cpp` | XCD: CP + shader engines |
-| `amdgpu/wavefront.h/cpp` | Wavefront: ISA-specific thread state |
+| `amdgpu/cu/wavefront.h/cpp` | Wavefront: ISA-specific thread state |
 | `amdgpu/gpu_vm.h/cpp` | GpuVm: address-space identity, translation, permissions, lifetime, and physical-access routing |
 | `kmd/linux/legacy_gpu_vm.h/cpp` | LegacyGpuVmAdapter: KFD-owned compatibility bindings registered with GpuVm |
 | `amdgpu/legacy_address_space.h` | LegacyAddressSpace: interposer compatibility translation, passthrough, faults, and client-process access |
@@ -168,14 +168,18 @@ only after synchronous writeback and wait-counter release. Retry and deferred
 completion retain exclusive ownership in the pipeline. Tensor DMA continuations
 and debugger execution do not use decoded reuse.
 
-Retired scalar/vector memory state is hidden from observers and releases its VM
-snapshot and image-sampling state immediately. The next execution acquires that
-storage exclusively, resets all semantic fields from constructor defaults, then
-publishes the prepared state. Only cleared transfer/request buffers survive
-retirement, each capped at 4 KiB of capacity. The six retained vector buffers use
-at most 24 KiB per entry (6 MiB for all 256 slots in a CU), plus fixed state and
-decoded-object storage. Oversized buffers are released at retirement; this host
-allocation policy does not limit simulated transfer sizes.
+Each CU keeps one slot for retired scalar memory state and one for retired
+vector memory state. Synchronous memory instructions can reuse these slots
+across different decodes. Retirement hides the state from observers, releases
+the VM snapshot and image-sampling state, and clears the transfer and request
+buffers. The next instruction takes exclusive ownership and resets all semantic
+fields to their constructor defaults before publishing new state.
+
+Each buffer can retain up to 4 KiB of capacity. The two scalar buffers and six
+vector buffers in these slots can therefore retain up to 32 KiB per CU in
+total. This excludes fixed state, decoded instructions and in-flight requests.
+Larger transfers still execute normally and release oversized buffers at
+retirement.
 
 ### SDMA queue execution
 

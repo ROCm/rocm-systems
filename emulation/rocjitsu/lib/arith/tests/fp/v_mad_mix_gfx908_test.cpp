@@ -16,7 +16,6 @@
 #include <type_traits>
 
 namespace {
-
 // Compare selected SIMD results with the inherited scalar model; goldens pin
 // independent FP32 and FP16 rounding.
 template <int Lanes, int Kind, typename Call> void check(Call call) {
@@ -47,7 +46,7 @@ template <int Lanes, int Kind, typename Call> void check(Call call) {
         const uint32_t *a = expected.v[0], *b = expected.v[1], *c = expected.v[2];
         const Mask exec_mask = Mask(1) | (Mask(1) << (Lanes - 1)) | Mask(0xaaae);
         uint32_t status = 0x1234;
-        ASSERT_EQ(call(fp | RJ_ARITH_SEMANTICS_COMPATIBILITY, exec_mask, 0,
+        ASSERT_EQ(call(fp | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, exec_mask, 0,
                        expected.v + aliasing_offset, &a, &b, &c, &status),
                   RJ_ARITH_SUCCESS);
         ASSERT_EQ(status, 0x1234U);
@@ -109,7 +108,6 @@ template <int Lanes, int Kind, typename Call> void check(Call call) {
       },
       modes);
 }
-
 } // namespace
 
 TEST(MixedMadGfx908, F32Wave32) { check<32, 0>(rj_arith_v_mad_mix_f32_w32_gfx908); }

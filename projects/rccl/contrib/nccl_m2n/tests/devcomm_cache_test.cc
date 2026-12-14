@@ -17,6 +17,7 @@
 #include "nccl_device.h"
 #undef NCCL_HOSTLIB_ONLY
 #include "reshard_internal.h"
+#include "staging_buffer.h"
 #include "reshard_call_setup.h"
 #include "reshard_split.h"
 
@@ -194,6 +195,97 @@ TEST_F(DevCommCacheTest, MultiBucketFallbackReturnsBeforeSplitSetup) {
   EXPECT_EQ(nullptr, split.commB);
   gReshardCopyAlgorithm = copy;
   gReshardStagingBucketCount = buckets;
+}
+
+TEST_F(DevCommCacheTest, StagingPoolCapsEntriesPerGpu) {
+  StagingBufferState* state = nullptr;
+  for (int i = 0; i < MAX_STAGING_BUFFER_ENTRIES_PER_GPU; ++i) stagingBufferPoolAddPlaceholderForTest(0);
+  EXPECT_EQ(ncclSystemError, ensureStagingBufferPool(comm, 1, stream, 1, 1, 1, &state));
+  EXPECT_EQ(nullptr, state);
+
+  // The same number of entries on another GPU leaves room on this one.
+  cacheFinalize();
+  for (int i = 0; i < MAX_STAGING_BUFFER_ENTRIES_PER_GPU; ++i) stagingBufferPoolAddPlaceholderForTest(1);
+  ASSERT_EQ(ncclSuccess, ensureStagingBufferPool(comm, 1, stream, 1, 1, 1, &state));
+  EXPECT_NE(nullptr, state);
+  EXPECT_EQ(ncclSuccess, stagingBufferPoolRecordEvent(comm, 1, stream));
+  EXPECT_EQ(cudaSuccess, cudaStreamSynchronize(stream));
+}
+
+// An explicit channel size gives Host-RMA PIPE a non-adaptive pool, so its capacity must not come from the
+// first call: a plan with more edge colors than that capacity fails and a smaller one runs, in either order.
+TEST_F(DevCommCacheTest, HostRmaChannelSizePoolIgnoresCallOrder) {
+  if (getenv("NCCL_RESHARD_STAGING_NUM_CHANNELS") != nullptr) {
+    GTEST_SKIP() << "NCCL_RESHARD_STAGING_NUM_CHANNELS is set";
+  }
+  const ReshardCopyAlgorithm savedCopy = gReshardCopyAlgorithm;
+  const ReshardPipeNetMode savedNetMode = gReshardPipeNetMode;
+  const char* savedSize = getenv("NCCL_RESHARD_STAGING_CHANNEL_SIZE");
+  const std::string savedSizeValue = savedSize != nullptr ? savedSize : "";
+  gReshardCopyAlgorithm = RESHARD_COPY_ALGO_PIPE;
+  gReshardPipeNetMode = RESHARD_PIPE_NET_HOST_RMA;
+  setenv("NCCL_RESHARD_STAGING_CHANNEL_SIZE", std::to_string(64ULL << 20).c_str(), 1);
+  resolveReshardStagingRuntimeConfig();
+
+  const int few = 4;
+  const int many = 16;
+  const int capacity = stagingPoolCapacityChannels(true, true, few);
+  EXPECT_EQ(capacity, stagingPoolCapacityChannels(true, true, many));
+  EXPECT_LT(capacity, many);
+  for (bool manyFirst : {false, true}) {
+    SCOPED_TRACE(manyFirst ? "16 channels first" : "4 channels first");
+    cacheFinalize();
+    for (int active : {manyFirst ? many : few, manyFirst ? few : many}) {
+      StagingBufferState* state = nullptr;
+      const ncclResult_t r =
+        ensureStagingBufferPool(comm, 1, stream, active, stagingPoolCapacityChannels(true, true, active), 1, &state);
+      if (active == many) {
+        EXPECT_NE(ncclSuccess, r);
+        EXPECT_EQ(nullptr, state);
+        continue;
+      }
+      ASSERT_EQ(ncclSuccess, r);
+      ASSERT_NE(nullptr, state);
+      EXPECT_EQ(few, state->numChannels);
+      EXPECT_EQ(ncclSuccess, stagingBufferPoolRecordEvent(comm, 1, stream));
+    }
+    EXPECT_EQ(cudaSuccess, cudaStreamSynchronize(stream));
+  }
+
+  if (savedSize != nullptr) setenv("NCCL_RESHARD_STAGING_CHANNEL_SIZE", savedSizeValue.c_str(), 1);
+  else unsetenv("NCCL_RESHARD_STAGING_CHANNEL_SIZE");
+  gReshardCopyAlgorithm = savedCopy;
+  gReshardPipeNetMode = savedNetMode;
+  resolveReshardStagingRuntimeConfig();
+}
+
+// A zeroed pool slot already reads as GPU 0, so only a comm on another GPU shows that real entries count against
+// their own GPU.
+TEST_F(DevCommCacheTest, StagingPoolCountsRealEntriesOnTheirGpu) {
+  int deviceCount = 0;
+  ASSERT_EQ(cudaSuccess, cudaGetDeviceCount(&deviceCount));
+  if (deviceCount < 2) GTEST_SKIP() << "needs two GPUs";
+
+  ncclComm_t comm1 = nullptr;
+  cudaStream_t stream1 = nullptr;
+  int devices[] = {1};
+  ASSERT_EQ(ncclSuccess, ncclCommInitAll(&comm1, 1, devices));
+  ASSERT_EQ(cudaSuccess, cudaSetDevice(1));
+  ASSERT_EQ(cudaSuccess, cudaStreamCreateWithFlags(&stream1, cudaStreamNonBlocking));
+
+  StagingBufferState* state = nullptr;
+  EXPECT_EQ(ncclSuccess, ensureStagingBufferPool(comm1, 1, stream1, 1, 1, 1, &state));
+  EXPECT_EQ(ncclSuccess, stagingBufferPoolRecordEvent(comm1, 1, stream1));
+  for (int i = 1; i < MAX_STAGING_BUFFER_ENTRIES_PER_GPU; ++i) stagingBufferPoolAddPlaceholderForTest(1);
+  state = nullptr;
+  EXPECT_EQ(ncclSystemError, ensureStagingBufferPool(comm1, 2, stream1, 1, 1, 1, &state));
+  EXPECT_EQ(nullptr, state);
+
+  EXPECT_EQ(cudaSuccess, cudaStreamSynchronize(stream1));
+  cacheFinalize();
+  EXPECT_EQ(cudaSuccess, cudaStreamDestroy(stream1));
+  EXPECT_EQ(ncclSuccess, ncclCommDestroy(comm1));
+  EXPECT_EQ(cudaSuccess, cudaSetDevice(0));
 }
 
 } // namespace

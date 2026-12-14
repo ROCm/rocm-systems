@@ -1,13 +1,15 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "rocjitsu/vm/amdgpu/lds.h"
-#include "rocjitsu/vm/amdgpu/lds_allocation.h"
+#include "rj_cpu/rj_cpu.h"
+#include "rocjitsu/vm/amdgpu/cu/lds.h"
+#include "rocjitsu/vm/amdgpu/cu/lds_allocation.h"
 
 #include <gtest/gtest.h>
 
 #include <array>
 #include <cstdint>
+#include <utility>
 
 namespace {
 
@@ -44,6 +46,43 @@ TEST(LdsTest, ZeroRangeMaterializesOnlyAWorkingPrefix) {
   EXPECT_LT(lds.materialized_size_bytes(), lds.size_bytes());
 }
 
+TEST(LdsTest, GrowingReservationsPreserveOldBytesAndZeroEachNewGranule) {
+  Lds lds(21);
+  uint32_t previous = 0;
+  for (uint32_t end : {4096u, 8192u, 12288u, 16384u, 20480u, 21504u}) {
+    lds.materialize_range(previous, 1);
+    ASSERT_EQ(lds.materialized_size_bytes(), end);
+    if (previous != 0) {
+      EXPECT_EQ(lds.read32(previous - 4), previous);
+    }
+    EXPECT_EQ(lds.read32(previous), 0u);
+    EXPECT_EQ(lds.read32(end - 4), 0u);
+    lds.write32(end - 4, end);
+    previous = end;
+  }
+  lds.materialize_range(0, 8192);
+  EXPECT_EQ(lds.read32(4092), 4096u);
+  EXPECT_EQ(lds.read32(8188), 8192u);
+}
+
+TEST(LdsTest, StorageIsIndependentAfterCopyAndReusableAfterMove) {
+  Lds source(8);
+  source.write32(0, 42);
+  Lds copy(source);
+  source.clear();
+  ASSERT_EQ(copy.read32(0), 42u);
+  source = copy;
+  Lds moved(std::move(copy));
+  EXPECT_EQ(copy.materialized_size_bytes(), 0u);
+  copy.write32(0, 12);
+  EXPECT_EQ(moved.read32(0), 42u);
+  moved.clear();
+  EXPECT_EQ(source.read32(0), 42u);
+  source = std::move(copy);
+  EXPECT_EQ(source.read32(0), 12u);
+  EXPECT_EQ(copy.read32(0), 0u);
+}
+
 TEST(LdsTest, ReadsAcrossBackingBoundaryPreserveImplicitZeros) {
   Lds lds(64);
   lds.zero_range(0, 256);
@@ -74,13 +113,42 @@ TEST(LdsTest, DenseTransfersRejectAnyLaneOutsideTheWindowOrMaterializedPrefix) {
   }
   for (uint64_t invalid : {uint64_t{63}, boundary - 1, UINT64_MAX}) {
     addresses[17] = invalid;
-    EXPECT_FALSE(lds.try_dense_transfer(addresses, 2, 64, lds.size_bytes(), bytes.data(), nullptr));
+    EXPECT_FALSE(lds.try_dense_transfer(RJ_CPU_BASELINE, addresses, 2, 64, lds.size_bytes(),
+                                        bytes.data(), nullptr));
     EXPECT_EQ(bytes, original);
-    EXPECT_FALSE(lds.try_dense_transfer(addresses, 2, 64, lds.size_bytes(), nullptr, bytes.data()));
+    EXPECT_FALSE(lds.try_dense_transfer(RJ_CPU_BASELINE, addresses, 2, 64, lds.size_bytes(),
+                                        nullptr, bytes.data()));
     EXPECT_EQ(lds.materialized_size_bytes(), boundary);
     for (uint32_t address = 64; address < 128; address += 2) {
       EXPECT_EQ(lds.read16(address), 0u);
     }
+  }
+}
+
+TEST(LdsTest, DenseWave64StoresRespectAnInteriorByteOverlap) {
+  constexpr uint32_t base = 64;
+  std::array<uint64_t, 64> addresses;
+  std::array<uint8_t, 128> payload;
+  for (size_t lane = 0; lane < addresses.size(); ++lane) {
+    addresses[lane] = base + 2 * lane;
+    payload[2 * lane] = static_cast<uint8_t>(2 * lane + 1);
+    payload[2 * lane + 1] = static_cast<uint8_t>(2 * lane + 2);
+  }
+  // The endpoints still match a contiguous transfer. Lane 32 overwrites the
+  // last byte of lane 31 and leaves a hole immediately before lane 33.
+  --addresses[32];
+  auto expected = payload;
+  expected[63] = payload[64];
+  expected[64] = payload[65];
+  expected[65] = 0;
+  for (uint64_t cpu : {RJ_CPU_BASELINE, rj_cpu_init_flags(nullptr)}) {
+    Lds lds(64);
+    lds.materialize_range(base, payload.size());
+    ASSERT_TRUE(lds.try_dense_transfer(cpu, addresses, 2, base, base + payload.size(), nullptr,
+                                       payload.data()));
+    std::array<uint8_t, 128> actual;
+    static_cast<const Lds &>(lds).read(base, actual.data(), actual.size());
+    EXPECT_EQ(actual, expected);
   }
 }
 

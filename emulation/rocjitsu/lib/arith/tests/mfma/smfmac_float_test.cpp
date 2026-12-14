@@ -52,12 +52,12 @@ template <int M, int K, int Bits> void arithmetic(Entry entry, Entry gfx942 = nu
     return target(flags, controls, d, a, b, index);
   };
   const auto check_approximate = [&](const auto &actual, const auto &expected, int offset,
-                                     uint64_t semantics) {
+                                     uint64_t) {
     for (int reg = 0; reg < Count; ++reg) {
       for (int lane = 0; lane < 64; ++lane) {
         const uint32_t want = expected[reg][lane];
-        const bool native_nan = semantics != RJ_ARITH_SEMANTICS_COMPATIBILITY && reg >= offset &&
-                                reg < offset + D && (want & 0x7fffffffU) > 0x7f800000U;
+        const bool native_nan =
+            reg >= offset && reg < offset + D && (want & 0x7fffffffU) > 0x7f800000U;
         if (native_nan) {
           EXPECT_GT(actual[reg][lane] & 0x7fffffffU, 0x7f800000U);
         } else {
@@ -74,7 +74,7 @@ template <int M, int K, int Bits> void arithmetic(Entry entry, Entry gfx942 = nu
     for (int aliasing_offset : {0, A, Index, Dest}) {
       SCOPED_TRACE(testing::Message() << aliasing_offset << ":" << (target == gfx942));
       auto expected = input;
-      ASSERT_EQ(invoke(target, RJ_ARITH_SEMANTICS_COMPATIBILITY, expected, aliasing_offset),
+      ASSERT_EQ(invoke(target, RJ_ARITH_SEMANTICS_LOOSE, expected, aliasing_offset),
                 RJ_ARITH_SUCCESS);
       auto exact_expected = input;
       if (target == gfx942) {
@@ -95,8 +95,7 @@ template <int M, int K, int Bits> void arithmetic(Entry entry, Entry gfx942 = nu
           SCOPED_TRACE(testing::Message() << cpu << ":" << semantics);
           auto actual = input;
           int status = invoke(target, cpu | semantics, actual, aliasing_offset);
-          if (target == gfx942 && semantics != RJ_ARITH_SEMANTICS_LOOSE &&
-              semantics != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+          if (target == gfx942 && semantics != RJ_ARITH_SEMANTICS_LOOSE) {
             ASSERT_EQ(status, RJ_ARITH_SUCCESS);
             EXPECT_EQ(actual, exact_expected);
           } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
@@ -130,8 +129,7 @@ template <int M, int K, int Bits> void arithmetic(Entry entry, Entry gfx942 = nu
             int status =
                 invoke(target, cpu | semantics | RJ_ARITH_FP16_OVFL, actual, aliasing_offset);
             ASSERT_EQ(status, RJ_ARITH_SUCCESS);
-            if (semantics == RJ_ARITH_SEMANTICS_LOOSE ||
-                semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+            if (semantics == RJ_ARITH_SEMANTICS_LOOSE) {
               check_approximate(actual, expected, aliasing_offset, semantics);
             } else {
               EXPECT_EQ(actual, exact_ovfl);
@@ -147,9 +145,9 @@ template <int M, int K, int Bits> void arithmetic(Entry entry, Entry gfx942 = nu
       const int set = (controls & 3) ? 0 : (controls >> 3) % (32 / metadata_bits);
       const int shift = metadata_bits * set;
       for (uint64_t mode :
-           {uint64_t(RJ_ARITH_SEMANTICS_COMPATIBILITY),
+           {uint64_t(RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT),
             uint64_t(target == gfx942 ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                                      : RJ_ARITH_SEMANTICS_COMPATIBILITY)}) {
+                                      : RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT)}) {
         auto expected = input;
         for (auto &word : expected[Index]) {
           word >>= shift;
@@ -159,7 +157,14 @@ template <int M, int K, int Bits> void arithmetic(Entry entry, Entry gfx942 = nu
           auto actual = input;
           ASSERT_EQ(invoke(target, cpu | mode, actual, Dest, controls), RJ_ARITH_SUCCESS);
           for (int reg = 0; reg < D; ++reg) {
-            EXPECT_EQ(actual[Dest + reg], expected[Dest + reg]);
+            for (int lane = 0; lane < 64; ++lane) {
+              const uint32_t bits = expected[Dest + reg][lane];
+              if (target != gfx942 && (bits & 0x7fffffffU) > 0x7f800000U) {
+                EXPECT_GT(actual[Dest + reg][lane] & 0x7fffffffU, 0x7f800000U);
+              } else {
+                EXPECT_EQ(actual[Dest + reg][lane], bits);
+              }
+            }
           }
         }
       }
@@ -168,11 +173,11 @@ template <int M, int K, int Bits> void arithmetic(Entry entry, Entry gfx942 = nu
               RJ_ARITH_ERROR_INVALID_FLAGS);
   }
 }
-// Compatibility retains ordered factor payload priority; Loose permits native NaN selection.
+// Loose permits native NaN selection.
 TEST(SparseFloatMatrix, OrderedBf16NanPayloads) {
   using Wave = std::array<uint32_t, 64>;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_LOOSE}) {
+    {
       std::array<Wave, 2> left{};
       std::array<Wave, 4> right{}, accumulator{};
       Wave metadata;
@@ -197,18 +202,12 @@ TEST(SparseFloatMatrix, OrderedBf16NanPayloads) {
       const uint32_t *index[] = {metadata.data()};
       uint32_t *d[] = {accumulator[0].data(), accumulator[1].data(), accumulator[2].data(),
                        accumulator[3].data()};
-      ASSERT_EQ(rj_arith_v_smfmac_f32_16x16x32_bf16_w64(cpu | semantics, 0, d, a, b, index),
+      ASSERT_EQ(rj_arith_v_smfmac_f32_16x16x32_bf16_w64(cpu | RJ_ARITH_SEMANTICS_LOOSE, 0, d, a, b,
+                                                        index),
                 RJ_ARITH_SUCCESS);
-      if (semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY) {
-        EXPECT_EQ(accumulator[0][0], 0xffe20000u);
-        EXPECT_EQ(accumulator[0][1], 0xffe20000u);
-        EXPECT_EQ(accumulator[1][0], 0x7fe40000u);
-        EXPECT_EQ(accumulator[1][1], 0x7fe12345u);
-      } else {
-        for (const auto &reg : accumulator) {
-          for (uint32_t word : reg) {
-            EXPECT_GT(word & 0x7fffffffU, 0x7f800000U);
-          }
+      for (const auto &reg : accumulator) {
+        for (uint32_t word : reg) {
+          EXPECT_GT(word & 0x7fffffffU, 0x7f800000U);
         }
       }
     }

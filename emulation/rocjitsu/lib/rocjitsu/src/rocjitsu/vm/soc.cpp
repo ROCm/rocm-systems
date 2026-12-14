@@ -79,19 +79,28 @@ void SoC::set_statistics(StatisticsSessionHandle session, uint32_t gpu_index) {
   set_plugin_group(std::move(group));
 }
 
+bool SoC::has_pending_statistics_work(std::optional<uint32_t> process_id,
+                                      std::optional<uint32_t> queue_id) {
+  if (!statistics_) {
+    return false;
+  }
+  bool pending = sdma_queue_scheduler_.has_pending_statistics_work(process_id, queue_id);
+  for_each_cp([&](amdgpu::CommandProcessor *cp) {
+    pending |= cp->has_pending_statistics_work(process_id, queue_id);
+  });
+  for (const amdgpu::ComputeUnitCore *cu : all_cus()) {
+    if (process_id ? cu->has_active_wfs_for_process(*process_id, queue_id) : cu->has_active_wfs()) {
+      return true;
+    }
+  }
+  return pending;
+}
+
 void SoC::mark_statistics_incomplete_if_pending(std::optional<uint32_t> process_id,
                                                 std::optional<uint32_t> queue_id) {
-  if (!statistics_)
-    return;
-  if (sdma_queue_scheduler_.has_pending_statistics_work(process_id, queue_id))
+  if (has_pending_statistics_work(process_id, queue_id)) {
     statistics_->value.mark_incomplete();
-  for_each_cp([&](amdgpu::CommandProcessor *cp) {
-    if (cp->has_pending_statistics_work(process_id, queue_id))
-      statistics_->value.mark_incomplete();
-  });
-  for (const amdgpu::ComputeUnitCore *cu : all_cus())
-    if (process_id ? cu->has_active_wfs_for_process(*process_id, queue_id) : cu->has_active_wfs())
-      statistics_->value.mark_incomplete();
+  }
 }
 
 void SoC::release_vm_resources() {
