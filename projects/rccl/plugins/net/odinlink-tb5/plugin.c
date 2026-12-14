@@ -32,6 +32,7 @@
 #include <pthread.h>
 #include <sys/file.h>
 #include <sys/mman.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <limits.h>
@@ -42,7 +43,7 @@
 
 #define ODL_MAX_DEVICES        16
 #define ODL_HANDLE_MAGIC       0x4F444C00u  /* 'O','D','L',0 */
-#define ODL_HANDLE_VERSION     2
+#define ODL_HANDLE_VERSION     3
 #define ODL_WAIT_PEER_MS       10000
 /* Windowed ACK: the receiver sends a 4-byte ODL_ACK_HDR back to the sender
  * stream it learned from the connect handshake. */
@@ -155,14 +156,18 @@ struct odl_handle {
 	uint32_t version;
 	uint32_t nports;
 	uint64_t guid;
+	/* Random per listen, echoed by CONNECT. The handle travels over RCCL's
+	 * bootstrap, so a process that only shares the cable cannot know it. */
+	uint64_t nonce;
 	struct odl_handle_port ports[ODL_HANDLE_MAX_PORTS];
 };
 
+/* The sender's stream, the ACK reverse path, is the frame's src as the
+ * peer driver stamps it, not a field here. */
 struct odl_connect_msg {
 	uint32_t magic;
 	uint32_t version;
-	uint8_t  src_stream; /* sender local stream; ACK reverse path */
-	uint8_t  pad[3];
+	uint64_t nonce;
 };
 
 struct odl_comm;
@@ -238,6 +243,7 @@ struct odl_listen {
 	int      accepted_port;
 	uint8_t  accepted_src;
 	int      finished_probes;
+	uint64_t nonce;
 };
 
 /* ── Stats ────────────────────────────────────────────────────────────── */
@@ -1102,10 +1108,12 @@ static void *accept_probe_fn(void *arg)
 			TRACE("accept probe recv failed idx=%d rc=%d", idx, rc);
 			break;
 		}
+		/* Anyone on the peer can reach a listen stream; only the
+		 * connector that was handed this listen's handle knows its nonce. */
 		if (actual != sizeof(msg) || msg.magic != ODL_CONNECT_MAGIC ||
-		    msg.version != ODL_HANDLE_VERSION) {
-			TRACE("accept probe ignored idx=%d actual=%u magic=0x%x version=%u",
-			      idx, actual, msg.magic, msg.version);
+		    msg.version != ODL_HANDLE_VERSION || msg.nonce != l->nonce) {
+			TRACE("accept probe ignored idx=%d src=%u actual=%u magic=0x%x version=%u",
+			      idx, src, actual, msg.magic, msg.version);
 			continue;
 		}
 
@@ -1113,7 +1121,7 @@ static void *accept_probe_fn(void *arg)
 		if (!l->accepted) {
 			l->accepted = true;
 			l->accepted_port = idx;
-			l->accepted_src = msg.src_stream ? msg.src_stream : src;
+			l->accepted_src = src;
 		}
 		pthread_mutex_unlock(&l->mu);
 		break;
@@ -1206,6 +1214,11 @@ static ncclResult_t odl_listen(int dev, void *opaqueHandle, void **listenComm)
 		return ncclSystemError;
 	pthread_mutex_init(&l->mu, NULL);
 	l->accepted_port = -1;
+	if (getrandom(&l->nonce, sizeof(l->nonce), 0) != (ssize_t)sizeof(l->nonce)) {
+		pthread_mutex_destroy(&l->mu);
+		free(l);
+		return ncclSystemError;
+	}
 
 	/* Virtual mode listens on every READY port, up to ODL_HANDLE_MAX_PORTS. A port whose link is not READY now or that
 	 * cannot be opened (a link that went down after discovery keeps its table entry) is skipped, and listen fails only
@@ -1230,6 +1243,7 @@ static ncclResult_t odl_listen(int dev, void *opaqueHandle, void **listenComm)
 	wire->magic = ODL_HANDLE_MAGIC;
 	wire->version = ODL_HANDLE_VERSION;
 	wire->guid = g_virtual_single_dev ? virtual_guid() : g_ports[selected_dev].guid;
+	wire->nonce = l->nonce;
 
 	for (i = 0; i < ncand && l->nports < ODL_HANDLE_MAX_PORTS; i++) {
 		odl_tb5_t handle;
@@ -1436,7 +1450,7 @@ route_search_done:
 		struct odl_connect_msg msg = {
 			.magic = ODL_CONNECT_MAGIC,
 			.version = ODL_HANDLE_VERSION,
-			.src_stream = local_stream,
+			.nonce = wire->nonce,
 		};
 		int rc = odl_tb5_stream_send(handle, local_stream, dst_stream,
 					     &msg, sizeof(msg));

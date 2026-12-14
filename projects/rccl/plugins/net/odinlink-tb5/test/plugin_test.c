@@ -97,11 +97,13 @@ int odl_tb5_stream_close(odl_tb5_t handle, uint8_t stream_id)
 	return 0;
 }
 
+static int g_bound_stream = -1, g_bound_peer = -1;
+
 int odl_tb5_stream_bind(odl_tb5_t handle, uint8_t stream_id, uint8_t peer_id)
 {
 	(void)handle;
-	(void)stream_id;
-	(void)peer_id;
+	g_bound_stream = stream_id;
+	g_bound_peer = peer_id;
 	return 0;
 }
 
@@ -500,6 +502,48 @@ static void test_listen_skips_unusable_port(void)
 	set_ports(0);
 }
 
+/* accept takes only a CONNECT that echoes the listen handle's nonce, and binds the recvComm to the stream the frame
+ * came from, not to anything the message claims. */
+static void test_accept_checks_nonce(void)
+{
+	uint8_t handle_buf[NCCL_NET_HANDLE_MAXSIZE];
+	struct odl_handle *wire = (struct odl_handle *)handle_buf;
+	struct odl_connect_msg forged = { .magic = ODL_CONNECT_MAGIC, .version = ODL_HANDLE_VERSION };
+	struct odl_connect_msg real = forged;
+	uint8_t intruder, sender, listen_stream;
+	struct odl_comm *rc = NULL;
+	void *l = NULL;
+
+	unsetenv(ODL_FORCE_DEV_ENV);
+	g_virtual_single_dev = 1;
+	set_ports(1);
+	CHECK(odl_listen(0, handle_buf, &l) == ncclSuccess);
+	CHECK(wire->nports == 1);
+	listen_stream = wire->ports[0].stream_id;
+	odl_tb5_stream_open(&g_fake_handles[0], 0, &intruder);
+	odl_tb5_stream_open(&g_fake_handles[0], 0, &sender);
+
+	forged.nonce = wire->nonce + 1;
+	real.nonce = wire->nonce;
+	CHECK(odl_tb5_stream_send(&g_fake_handles[0], intruder, listen_stream, &forged, sizeof(forged)) == 0);
+	CHECK(odl_tb5_stream_send(&g_fake_handles[0], sender, listen_stream, &real, sizeof(real)) == 0);
+
+	g_bound_stream = g_bound_peer = -1;
+	for (int i = 0; i < 1000 && !rc; i++) {
+		CHECK(odl_accept(l, (void **)&rc) == ncclSuccess);
+		if (!rc)
+			usleep(1000);
+	}
+	CHECK(rc != NULL);
+	if (rc) {
+		CHECK(rc->dst_id == sender);
+		CHECK(g_bound_stream == listen_stream && g_bound_peer == sender);
+		odl_closeRecv(rc);
+	}
+	odl_closeListen(l);
+	set_ports(0);
+}
+
 /* ── Env flags ────────────────────────────────────────────────────────── */
 
 static void test_bool_env_vars(void)
@@ -612,6 +656,7 @@ int main(void)
 	test_receive_outlasts_report_interval();
 	test_shutdown_fails_queued_jobs();
 	test_listen_skips_unusable_port();
+	test_accept_checks_nonce();
 	test_bool_env_vars();
 	test_stats_shared_between_processes();
 	test_stats_survive_exit_handler();
