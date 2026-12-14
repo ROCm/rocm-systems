@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "atomic_fixture.h"
+#include "atomic_legacy_fixture.h"
 #include "cli_test_support.h"
 #include "rocjitsu/code/file_io.h"
 #include "rocjitsu/code/patch/fault_injection/atomic_weaken_order.h"
@@ -119,6 +120,18 @@ TEST_F(FaultAtomicOrderCliTest, HelpAndCapabilitiesExposeAtomicWeakenOrder) {
            "kind=AtomicWeakenOrder target=gfx1201 wave=64 family=global_atomic "
            "admission=proven-all-owners\n",
            "kind=AtomicWeakenOrder target=gfx1201 wave=64 family=buffer_atomic "
+           "admission=proven-all-owners\n",
+           "kind=AtomicWeakenOrder target=gfx1250 wave=32 family=global_atomic "
+           "admission=proven-all-owners\n",
+           "kind=AtomicWeakenOrder target=gfx1250 wave=32 family=buffer_atomic "
+           "admission=proven-all-owners\n",
+           "kind=AtomicWeakenOrder target=gfx950 wave=64 family=flat_atomic "
+           "admission=proven-all-owners\n",
+           "kind=AtomicWeakenOrder target=gfx942 wave=64 family=global_atomic "
+           "admission=proven-all-owners\n",
+           "kind=AtomicWeakenOrder target=gfx1100 wave=32 family=flat_atomic "
+           "admission=proven-all-owners\n",
+           "kind=AtomicWeakenOrder target=gfx1100 wave=64 family=global_atomic "
            "admission=proven-all-owners\n",
        }) {
     EXPECT_NE(stdout_.find(expected), std::string::npos) << expected;
@@ -269,6 +282,122 @@ TEST_F(FaultAtomicOrderCliTest, RejectsInvalidEdgeFlagsAndInvalidExact) {
   EXPECT_NE(
       run({"--input", input_.string(), "--kernel", "test_kernel", "--kind", "AtomicWeakenOrder",
            "--exact", "16", "--order-edge", "acquire", "--output", output_.string()}),
+      0);
+  EXPECT_FALSE(std::filesystem::exists(output_));
+}
+
+TEST_F(FaultAtomicOrderCliTest, CliMatchesLibraryAcrossCdna5Cdna4Cdna3AndRdna3Profiles) {
+  struct ProfileCliCase {
+    std::string target_name;
+    std::vector<uint8_t> image;
+    uint64_t exact_offset;
+    std::string edge_name;
+    AtomicOrderEdge edge;
+    uint64_t expected_physical_edits;
+  };
+  const std::array<uint32_t, 3> cdna5_atomic =
+      test::atomic_test_words(test::kAtomicTargetCases[0], test::AtomicTestForm::GlobalAdd, 4);
+  const std::array<uint32_t, 2> cdna4_atomic = test::legacy_atomic_words(
+      test::kLegacyAtomicTargetCases[0], test::LegacyAtomicForm::GlobalAdd, 4, true);
+  const std::array<uint32_t, 2> cdna3_atomic = test::legacy_atomic_words(
+      test::kLegacyAtomicTargetCases[1], test::LegacyAtomicForm::FlatAdd, 4, true);
+  const std::array<uint32_t, 2> rdna3_atomic = test::legacy_atomic_words(
+      test::kLegacyAtomicTargetCases[2], test::LegacyAtomicForm::GlobalAdd, 4, true);
+
+  std::vector<ProfileCliCase> cases;
+  cases.push_back({.target_name = "gfx1250",
+                   .image = test::make_atomic_sequence_elf(
+                       test::kAtomicTargetCases[0],
+                       {0xee0b007cu, 2u << 18, 0, 0xbfc10000u, 0xbfc70000u, cdna5_atomic[0],
+                        cdna5_atomic[1], cdna5_atomic[2], 0xbfc00000u, 0xee0ac07cu, 2u << 18, 0}),
+                   .exact_offset = 20,
+                   .edge_name = "release",
+                   .edge = AtomicOrderEdge::Release,
+                   .expected_physical_edits = 2});
+  cases.push_back(
+      {.target_name = "gfx950",
+       .image = test::make_legacy_atomic_sequence_elf(
+           test::kLegacyAtomicTargetCases[0], {0xe0a08000u, 0, 0xbf8c0070u, cdna4_atomic[0],
+                                               cdna4_atomic[1], 0xbf8c0f70u, 0xe0a48000u, 0}),
+       .exact_offset = 12,
+       .edge_name = "release",
+       .edge = AtomicOrderEdge::Release,
+       .expected_physical_edits = 2});
+  cases.push_back(
+      {.target_name = "gfx942",
+       .image = test::make_legacy_atomic_sequence_elf(
+           test::kLegacyAtomicTargetCases[1], {0xe0a08000u, 0, 0xbf8c0070u, cdna3_atomic[0],
+                                               cdna3_atomic[1], 0xbf8c0070u, 0xe0a48000u, 0}),
+       .exact_offset = 12,
+       .edge_name = "acquire",
+       .edge = AtomicOrderEdge::Acquire,
+       .expected_physical_edits = 1});
+  cases.push_back(
+      {.target_name = "gfx1100",
+       .image = test::make_legacy_atomic_sequence_elf(
+           test::kLegacyAtomicTargetCases[2], {0xbc7c0000u, rdna3_atomic[0], rdna3_atomic[1],
+                                               0xbf8903f7u, 0xe0b00000u, 0, 0xe0ac0000u, 0}),
+       .exact_offset = 4,
+       .edge_name = "acquire",
+       .edge = AtomicOrderEdge::Acquire,
+       .expected_physical_edits = 2});
+
+  for (const ProfileCliCase &item : cases) {
+    SCOPED_TRACE(item.target_name + "_" + item.edge_name);
+    write(input_, item.image);
+    std::error_code ignored;
+    std::filesystem::remove(output_, ignored);
+    ASSERT_EQ(run({"--input", input_.string(), "--kernel", "test_kernel", "--kind",
+                   "AtomicWeakenOrder", "--target", item.target_name, "--list"}),
+              0)
+        << stderr_;
+    EXPECT_NE(stdout_.find("ordinal=0 exact=" + std::to_string(item.exact_offset)),
+              std::string::npos)
+        << stdout_;
+    EXPECT_NE(stdout_.find("order_supported=1"), std::string::npos) << stdout_;
+
+    ASSERT_EQ(
+        run({"--input", input_.string(), "--kernel", "test_kernel", "--kind", "AtomicWeakenOrder",
+             "--target", item.target_name, "--exact", std::to_string(item.exact_offset),
+             "--order-edge", item.edge_name, "--output", output_.string()}),
+        0)
+        << stderr_;
+
+    const FaultMutationContext context(item.image);
+    FaultMutationError error;
+    const FailureOr<AtomicOrderInventory> inv =
+        discover_atomic_weaken_order(context, "test_kernel", error);
+    ASSERT_TRUE(inv.succeeded()) << error.message;
+    const FailureOr<AtomicOrderSelection> sel =
+        select_atomic_weaken_order(inv.value(), {.exact = std::nullopt, .ordinal = 0}, error);
+    ASSERT_TRUE(sel.succeeded()) << error.message;
+    const FailureOr<AtomicOrderResult> expected =
+        apply_atomic_weaken_order(context, sel.value(), item.edge, error);
+    ASSERT_TRUE(expected.succeeded()) << error.message;
+    EXPECT_EQ(read(output_), expected.value().image);
+    EXPECT_NE(stdout_.find("kind=AtomicWeakenOrder target=" + item.target_name), std::string::npos)
+        << stdout_;
+    EXPECT_NE(stdout_.find("physical_edits=" + std::to_string(item.expected_physical_edits)),
+              std::string::npos)
+        << stdout_;
+  }
+
+  // Model-only CLI path must also guard pending CDNA scalar loads (s_load_dword + lgkmcnt(0)).
+  const std::vector<uint8_t> pending_scalar_image = test::make_legacy_atomic_sequence_elf(
+      test::kLegacyAtomicTargetCases[0],
+      {0xc0020104u, 0x00000000u, 0xbf8cc07fu, cdna4_atomic[0], cdna4_atomic[1]});
+  write(input_, pending_scalar_image);
+  std::error_code ignored;
+  std::filesystem::remove(output_, ignored);
+  ASSERT_EQ(run({"--input", input_.string(), "--kernel", "test_kernel", "--kind",
+                 "AtomicWeakenOrder", "--target", "gfx950", "--list"}),
+            0)
+      << stderr_;
+  EXPECT_NE(stdout_.find("order_supported=0"), std::string::npos) << stdout_;
+  EXPECT_NE(stdout_.find("release_members=0"), std::string::npos) << stdout_;
+  EXPECT_NE(
+      run({"--input", input_.string(), "--kernel", "test_kernel", "--kind", "AtomicWeakenOrder",
+           "--target", "gfx950", "--order-edge", "release", "--output", output_.string()}),
       0);
   EXPECT_FALSE(std::filesystem::exists(output_));
 }

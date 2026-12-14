@@ -85,12 +85,19 @@ constexpr std::string_view kMutationHelp =
     "AtomicWeakenOrder lists all owned atomic sites in pristine source order and\n"
     "replaces only proven release or acquire ordering-boundary wait/cache member(s)\n"
     "with s_nop 0 via checked instruction replacement. Use --order-edge any|release|acquire\n"
-    "(default: any; selects release when present, else acquire). Currently admits\n"
-    "gfx1201 wave32/wave64 flat/global/buffer atomics; see --capabilities. DS atomics\n"
-    "remain listed at their source ordinal and fail closed on apply. The atomic data\n"
-    "instruction (including TH/return, scope, and offset), the opposite boundary, and\n"
-    "unrelated waits/cache ops remain unchanged; ReplaceWithInst trampolines may grow\n"
-    ".text, adjust ELF layout, and update descriptor relative entry offsets while\n"
+    "(default: any; selects release when present, else acquire). Admits gfx1201\n"
+    "wave32/wave64 and gfx1250 wave32 flat/global/buffer atomics, and gfx950/gfx942\n"
+    "wave64 and gfx1100 wave32/wave64 flat/global atomics; see --capabilities.\n"
+    "CDNA3/CDNA4 release boundaries remove buffer_wbl2 sc1 and any LDS-draining\n"
+    "s_waitcnt (including combined vmcnt(0) lgkmcnt(0)) as complete instructions\n"
+    "while preserving vmcnt(0)-only waits; acquire removes buffer_inv sc1.\n"
+    "RDNA3 release removes s_waitcnt_vscnt null, 0 (stepping over one leading\n"
+    "s_clause for the first covered atomic); acquire removes the complete ordered\n"
+    "buffer_gl1_inv + buffer_gl0_inv pair atomically. DS atomics remain listed at\n"
+    "their source ordinal and fail closed on apply. The atomic data instruction\n"
+    "(including TH/return, scope, and offset), the opposite boundary, and unrelated\n"
+    "waits/cache ops remain unchanged; ReplaceWithInst trampolines may grow .text,\n"
+    "adjust ELF layout, and update descriptor relative entry offsets while\n"
     "preserving resolved kernel entries and all other descriptor fields.\n"
     "OrdinaryWrongAddress lists only bounded acquire-qualified GLOBAL 32-bit loads,\n"
     "using global_load_b32 or global_load_dword with exact wait/cache members\n"
@@ -585,12 +592,14 @@ int run(int argc, char **argv) {
   if (kind == "AtomicWeakenOrder") {
     const FailureOr<AtomicOrderInventory> inventory =
         discover_atomic_weaken_order(context, kernel, error);
-    if (inventory.failed())
+    if (inventory.failed()) {
       return reject(error, "discovery");
+    }
     const IsaTargetBinding *target =
         default_isa_target_registry().find_target(context.source().target_id());
-    if (!target_assertion.empty() && target_assertion != target->id)
+    if (!target_assertion.empty() && target_assertion != target->id) {
       return reject("target assertion does not match source ELF identity");
+    }
     if (list) {
       size_t index = 0;
       for (const AtomicOrderSite &site : inventory.value().sites()) {
@@ -599,16 +608,19 @@ int run(int argc, char **argv) {
                   << " order_supported=" << site.order_supported << " target=" << target->id
                   << " form=" << site.form << " release_members=" << site.release_members.size()
                   << " acquire_members=" << site.acquire_members.size();
-        for (const AtomicOrderMember &member : site.release_members)
+        for (const AtomicOrderMember &member : site.release_members) {
           std::cout << " release=" << member.offset << ':' << member.instruction_size << ':'
                     << member.form;
-        for (const AtomicOrderMember &member : site.acquire_members)
+        }
+        for (const AtomicOrderMember &member : site.acquire_members) {
           std::cout << " acquire=" << member.offset << ':' << member.instruction_size << ':'
                     << member.form;
+        }
         std::cout << " affected_owners=" << site.affected_owners.size();
-        for (const FaultMutationOwner &owner : site.affected_owners)
+        for (const FaultMutationOwner &owner : site.affected_owners) {
           std::cout << " owner=" << owner.entry << ':' << owner.entry_offset << ':'
                     << owner.descriptor_file_offset;
+        }
         std::cout << '\n';
       }
       return finish_stdout();
@@ -618,21 +630,24 @@ int run(int argc, char **argv) {
       const std::span<const AtomicOrderSite> sites = inventory.value().sites();
       const std::span<const AtomicOrderSite>::iterator found =
           std::ranges::find(sites, *exact, &AtomicOrderSite::offset);
-      if (found == sites.end())
+      if (found == sites.end()) {
         return reject({.code = FaultMutationErrorCode::InvalidParameters,
                        .offset = *exact,
                        .message = "no atomic site at the requested offset"},
                       "selection", exact);
+      }
       selector.ordinal = static_cast<size_t>(found - sites.begin());
     }
     const FailureOr<AtomicOrderSelection> selection =
         select_atomic_weaken_order(inventory.value(), selector, error);
-    if (selection.failed())
+    if (selection.failed()) {
       return reject(error, "selection");
+    }
     const FailureOr<AtomicOrderResult> mutant =
         apply_atomic_weaken_order(context, selection.value(), order_edge, error);
-    if (mutant.failed())
+    if (mutant.failed()) {
       return reject(error, "mutation");
+    }
     if (!write_new_file(output.c_str(), mutant.value().image)) {
       std::cerr << "rj_code_mutate: cannot create/write/close new output file\n";
       return 3;
@@ -645,9 +660,10 @@ int run(int argc, char **argv) {
               << " physical_edits=" << mutant.value().physical_edit_count
               << " output_bytes=" << mutant.value().image.size()
               << " affected_owners=" << selection.value().site().affected_owners.size();
-    for (const FaultMutationOwner &owner : selection.value().site().affected_owners)
+    for (const FaultMutationOwner &owner : selection.value().site().affected_owners) {
       std::cout << " owner=" << owner.entry << ':' << owner.entry_offset << ':'
                 << owner.descriptor_file_offset;
+    }
     std::cout << '\n';
     return finish_stdout();
   }
