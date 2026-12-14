@@ -2042,7 +2042,7 @@ TEST(ConfigLoaderTest, Gfx1250WgpIdsAreLocalToShaderArray) {
                     amdgpu::HwregAccessResult::Success);
           EXPECT_EQ(value, cu_id % 8);
           EXPECT_EQ(cu->shader_engine_id(), se_id);
-          EXPECT_EQ(cu->scratch_scoreboard_base(), cu_id * cu->scratch_slots_per_cu());
+          EXPECT_EQ(cu->scratch_scoreboard_base(), cu_id * cu->scratch_ids_per_cu());
           wf->halt();
         }
       }
@@ -2306,7 +2306,7 @@ TEST(ConfigLoaderTest, ShaderEngineRootAssignsDistinctCuLocations) {
       auto *cu = cp->compute_units()[i];
       EXPECT_EQ(cu->shader_engine_id(), 0u);
       EXPECT_EQ(cu->shader_array_cu_id(), i);
-      EXPECT_EQ(cu->scratch_scoreboard_base(), i * cu->scratch_slots_per_cu());
+      EXPECT_EQ(cu->scratch_scoreboard_base(), i * cu->scratch_ids_per_cu());
     }
     dispatch.push_back(loaded.execution_threads.dispatch);
   }
@@ -5186,6 +5186,65 @@ TEST(CheckpointTest, RoundTripsCdna5ScratchAndDispatchCapacity) {
     EXPECT_EQ(cus[15]->scratch_scoreboard_base(), 480u);
     EXPECT_EQ(cus[16]->scratch_scoreboard_base(), 0u);
   }
+}
+
+TEST(CheckpointTest, RoundTripsScratchIdsOfCusWithFewerWaveSlots) {
+  // gfx1201 advertises 32 scratch slots per CU. With 16 wave slots, each CU
+  // hosts 16 scratch waves but still owns 32 scratch IDs, and a restored SoC
+  // lays its CUs out the same way.
+  std::ifstream base(CONFIG_DIR_PATH + "/gfx1201_r9700.json");
+  ASSERT_TRUE(base.is_open());
+  std::string json((std::istreambuf_iterator<char>(base)), std::istreambuf_iterator<char>());
+  const std::string slots = R"({ "key": "num_wf_slots", "value": "32" })";
+  const size_t at = json.find(slots);
+  ASSERT_NE(at, std::string::npos);
+  json.replace(at, slots.size(), R"({ "key": "num_wf_slots", "value": "16" })");
+  test::ScopedTempFile config_file;
+  ASSERT_TRUE(write_temp_config(config_file, json));
+  config::LoadedConfig source;
+  ASSERT_TRUE(test::load_valid_config(config_file.path(), source));
+  struct Layout {
+    std::vector<uint32_t> bases;
+    std::vector<uint32_t> scratch_slots;
+    uint32_t waves_per_se = 0;
+  };
+  const auto layout = [](const config::LoadedConfig &loaded) {
+    auto *cp = loaded.soc()->xcd(0)->command_processor();
+    Layout result{.waves_per_se = cp->scratch_waves_per_se()};
+    for (const auto *cu : cp->compute_units()) {
+      result.bases.push_back(cu->scratch_scoreboard_base());
+      result.scratch_slots.push_back(cu->scratch_slots_per_cu());
+    }
+    return result;
+  };
+  const Layout expected = layout(source);
+  ASSERT_GE(expected.bases.size(), 2u);
+  EXPECT_EQ(expected.bases[1], 32u);
+  EXPECT_EQ(expected.scratch_slots[1], 16u);
+
+  test::ScopedTempFile checkpoint_file;
+  ASSERT_TRUE(checkpoint_file.initialize("rocjitsu-scratch-ids-checkpoint-"));
+  ASSERT_TRUE(config::save_checkpoint(checkpoint_file.path(), *source.soc(), 0,
+                                      source.engine_config, source.cpu_dispatch_threads, {})
+                  .succeeded());
+  auto bytes = read_binary_file(checkpoint_file.path());
+  const auto *stored_cu = fb::GetSimulationCheckpoint(bytes.data())
+                              ->config()
+                              ->vm()
+                              ->gpu()
+                              ->xcd()
+                              ->shader_engine()
+                              ->compute_unit();
+  ASSERT_NE(stored_cu, nullptr);
+  EXPECT_EQ(stored_cu->num_wf_slots(), 16u);
+  EXPECT_EQ(stored_cu->scratch_slots_per_cu(), 32u);
+
+  config::LoadedConfig restored;
+  ASSERT_TRUE(test::restore_valid_checkpoint(checkpoint_file.path(), restored));
+  const Layout actual = layout(restored);
+  EXPECT_EQ(actual.bases, expected.bases);
+  EXPECT_EQ(actual.scratch_slots, expected.scratch_slots);
+  EXPECT_EQ(actual.waves_per_se, expected.waves_per_se);
 }
 
 TEST(CheckpointTest, RoundTripsCdna5WgpIds) {
@@ -10171,7 +10230,7 @@ TEST(ConfigLoaderTest, WgpsThatContradictHwId1LeaveShaderArrayWidthUnknown) {
       SCOPED_TRACE(index);
       amdgpu::ComputeUnitCore *cu = se->compute_unit(index);
       EXPECT_EQ(xcd->command_processor()->compute_units()[index], cu);
-      EXPECT_EQ(cu->scratch_scoreboard_base(), index * cu->scratch_slots_per_cu());
+      EXPECT_EQ(cu->scratch_scoreboard_base(), index * cu->scratch_ids_per_cu());
       EXPECT_EQ(cu->cus_per_shader_array(), test_case.consistent ? 4u : 0u);
       auto *wf = cu->dispatch_wf(0, 0, 32, 8);
       ASSERT_NE(wf, nullptr);

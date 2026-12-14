@@ -1236,9 +1236,21 @@ void CommandProcessor::set_xcd_topology(uint32_t rank, std::vector<CommandProces
 
 void CommandProcessor::set_scratch_slots_per_cu(uint32_t slots) {
   configured_scratch_slots_per_cu_ = std::max(slots, 1u);
+  layout_scratch_ids();
+}
+
+void CommandProcessor::layout_scratch_ids() {
+  uint32_t ids = configured_scratch_slots_per_cu_;
+  if (ids == 0) {
+    for (const ComputeUnitCore *cu : cus_) {
+      ids = std::max(ids, cu->num_wf_slots());
+    }
+  }
   scratch_waves_per_se_ = 1;
   for (ComputeUnitCore *cu : cus_) {
-    cu->set_scratch_slots_per_cu(configured_scratch_slots_per_cu_);
+    if (cu->scratch_ids_per_cu() != ids) {
+      cu->set_scratch_slots_per_cu(ids);
+    }
     scratch_waves_per_se_ =
         std::max(scratch_waves_per_se_, cu->scratch_scoreboard_base() + cu->scratch_slots_per_cu());
   }

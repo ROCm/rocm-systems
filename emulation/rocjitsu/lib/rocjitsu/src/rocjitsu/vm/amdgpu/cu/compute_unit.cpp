@@ -455,7 +455,7 @@ ComputeUnitCore::ComputeUnitCore(std::string name, const Config &config, GpuMemo
                   config.host_cpu_flags ? *config.host_cpu_flags : resolve_host_cpu_flags()),
       memory_(memory), wf_size_(wf_size), vgpr_storage_lane_count_(vgpr_storage_lane_count),
       vgpr_allocation_block_size_(vgpr_allocation_block_size),
-      scratch_slots_per_cu_(config.num_wf_slots),
+      scratch_slots_per_cu_(config.num_wf_slots), scratch_ids_per_cu_(config.num_wf_slots),
       setreg_vgpr_msb_fixup_(has_setreg_vgpr_msb_fixup(config)), decoder_(create_decoder(config)),
       l2_(l2), l1_scalar_(l2),
       l1_vector_(l2, memory ? memory->transaction_policy() : MemoryTransactionPolicy{},

@@ -214,6 +214,10 @@ public:
   }
 
   /// @brief Configure scratch-backed wave slots independently of CU execution slots.
+  /// @details Each CU owns @p slots scratch scoreboard IDs of its shader
+  /// engine and hosts at most min(@p slots, its wave slots) scratch-backed
+  /// wavefronts. Without this call each CU owns as many IDs as the CP's
+  /// largest CU has wave slots.
   void set_scratch_slots_per_cu(uint32_t slots);
 
   /// @brief Tell this CP where its XCD sits among the SoC's XCDs.
@@ -358,13 +362,9 @@ public:
                                                 simdojo::PortProtocol::DISPATCH);
     dispatch_ports_.push_back(add_port(std::move(port)));
     cus_.push_back(cu);
-    if (configured_scratch_slots_per_cu_ != 0) {
-      cu->set_scratch_slots_per_cu(configured_scratch_slots_per_cu_);
-    }
     scratch_shader_engine_count_ =
         std::max(scratch_shader_engine_count_, cu->shader_engine_id() + 1);
-    scratch_waves_per_se_ =
-        std::max(scratch_waves_per_se_, cu->scratch_scoreboard_base() + cu->scratch_slots_per_cu());
+    layout_scratch_ids();
     cu->set_dispatch_driver(dispatch_threads_ > 1, doorbell_event_);
     if (auto rank = xcc_id()) {
       cu->set_xcc_id(*rank);
@@ -707,6 +707,11 @@ private:
   private:
     CommandProcessor *owner_ = nullptr;
   };
+
+  /// Give every CU the same scratch ID stride, the configured one or the
+  /// largest CU's wave slots, so each shader engine's CUs own disjoint ID
+  /// ranges, and recompute scratch_waves_per_se_ from them.
+  void layout_scratch_ids();
 
   uint64_t register_queue(ComputeQueueConfig queue, bool fanout_replica);
   [[nodiscard]] QueuePrepareCloseStatus close_queue_registration(uint64_t registration_id,
@@ -1222,6 +1227,7 @@ private:
   uint32_t scratch_wave_divisor_ = 1;
   uint32_t scratch_shader_engine_count_ = 1;
   uint32_t scratch_waves_per_se_ = 1;
+  /// Scratch IDs per CU from set_scratch_slots_per_cu(); zero until called.
   uint32_t configured_scratch_slots_per_cu_ = 0;
   uint32_t scratch_xcc_id_ = 0;
   uint32_t scratch_xcc_count_ = 1;

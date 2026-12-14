@@ -363,7 +363,7 @@ serialize_config(flatbuffers::FlatBufferBuilder &builder, const SoC &soc,
         fb_cu = fb::CreateComputeUnitConfig(
             builder, cu_cfg.num_wf_slots, cu_cfg.sgprs_per_wf, cu_cfg.vgprs_per_wf,
             cu_cfg.lds_size_kb, cu_cfg.functional_quantum,
-            se->compute_unit(0)->scratch_slots_per_cu(), cu_cfg.gws_wait_limit,
+            se->compute_unit(0)->scratch_ids_per_cu(), cu_cfg.gws_wait_limit,
             arithmetic_to_fb(builder, cu_cfg.arithmetic));
         builder.ForceDefaults(false);
       }

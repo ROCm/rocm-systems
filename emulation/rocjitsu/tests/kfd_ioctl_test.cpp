@@ -1921,8 +1921,8 @@ protected:
     SetUpWithConfig(config_.path());
   }
 
-  /// A WGP-mode wave32 dispatch of a kernel that only ends, or of
-  /// register_overlap_kernel().
+  /// A WGP-mode wave32 dispatch of a kernel that only ends, of
+  /// register_overlap_kernel() or of scratch_round_trip_kernel().
   struct WgpDispatch {
     uint32_t workgroups = 2;
     uint32_t workgroup_size = 32;
@@ -1937,6 +1937,8 @@ protected:
     uint32_t vgprs = 0;
     /// Run register_overlap_kernel(), which needs 184 VGPRs.
     bool overlap_kernel = false;
+    /// Run scratch_round_trip_kernel(), which needs 4 private bytes per lane.
+    bool scratch_kernel = false;
   };
 
   struct OwnerResult {
@@ -1946,7 +1948,8 @@ protected:
     std::vector<uint64_t> workgroups_per_xcd;
     /// The completion signal's value, which starts at 1.
     uint64_t signal = 1;
-    /// What register_overlap_kernel() stored for each work-item.
+    /// What register_overlap_kernel() or scratch_round_trip_kernel() stored
+    /// for each work-item.
     std::vector<uint32_t> output;
   };
 
@@ -1994,6 +1997,76 @@ protected:
     return code;
   }
 
+  /// A kernel that keeps each work-item's flat ID plus 1 in its private
+  /// memory while every lane of the grid stores its own, then stores what it
+  /// reloads at that index of the array that its first kernel argument
+  /// points to.
+  /// @details Each lane stores the value to scratch, writes it back to the
+  /// device and adds 1 to the counter at kernel argument byte 16. It waits
+  /// until the counter reaches the second kernel argument, the grid's lane
+  /// count, then invalidates its caches and reloads the value. Two waves that
+  /// share a scratch slot overwrite each other's values before either
+  /// reloads. Workgroups have 128 lanes; waves use VGPRs 0 to 7.
+  static std::vector<uint32_t> scratch_round_trip_kernel() {
+    namespace rdna4 = rocjitsu::rdna4;
+    constexpr uint8_t kTtmp9 = 117;      // Workgroup ID X on RDNA4.
+    constexpr uint16_t kInlineInt = 128; // Source operand selector of the integer 0.
+    constexpr uint8_t kNull = rocjitsu::amdgpu::kModernNullSelector;
+    constexpr uint8_t kScopeDevice = 2;
+    constexpr uint32_t kCounterOffset = 16;
+    std::vector<uint32_t> code;
+    const auto append = [&](const auto &words) {
+      code.insert(code.end(), words.begin(), words.end());
+    };
+    // s[4:5] = output address. s6 = lanes in the grid.
+    append(rdna4::build_smem(rdna4::kSLoadB128Smem, {.sbase = 0, .sdata = 4, .soffset = kNull}));
+    append(rdna4::build_sopp(rdna4::kSWaitKmcntSopp, {.simm16 = 0}));
+    // v1 = flat ID = workgroup ID * 128 + v0. v2 = v1 + 1. v6 = 0. v7 = 1.
+    append(rdna4::build_sop2(rdna4::kSLshlB32Sop2,
+                             {.ssrc0 = kTtmp9, .ssrc1 = kInlineInt + 7, .sdst = 8}));
+    append(rdna4::build_vop2(rdna4::kVAddNcU32Vop2, {.src0 = 8, .vsrc1 = 0, .vdst = 1}));
+    append(
+        rdna4::build_vop2(rdna4::kVAddNcU32Vop2, {.src0 = kInlineInt + 1, .vsrc1 = 1, .vdst = 2}));
+    append(rdna4::build_vop1(rdna4::kVMovB32Vop1, {.src0 = kInlineInt, .vdst = 6}));
+    append(rdna4::build_vop1(rdna4::kVMovB32Vop1, {.src0 = kInlineInt + 1, .vdst = 7}));
+    // Store v2 to private memory and write it back to the device.
+    append(rdna4::build_vscratch(rdna4::kScratchStoreB32Vscratch, {.saddr = kNull, .vsrc = 2}));
+    append(rdna4::build_sopp(rdna4::kSWaitStorecntSopp, {.simm16 = 0}));
+    append(rdna4::build_vglobal(rdna4::kGlobalWbVglobal, {.scope = kScopeDevice}));
+    append(rdna4::build_sopp(rdna4::kSWaitStorecntSopp, {.simm16 = 0}));
+    // Count this lane, then poll the counter until it reaches s6.
+    append(rdna4::build_vglobal(
+        rdna4::kGlobalAtomicAddU32Vglobal,
+        {.saddr = 0, .scope = kScopeDevice, .vsrc = 7, .vaddr = 6, .ioffset = kCounterOffset}));
+    append(rdna4::build_sopp(rdna4::kSWaitStorecntSopp, {.simm16 = 0}));
+    const size_t poll = code.size();
+    append(rdna4::build_vglobal(rdna4::kGlobalAtomicAddU32Vglobal, {.saddr = 0,
+                                                                    .vdst = 5,
+                                                                    .scope = kScopeDevice,
+                                                                    .th = 1,
+                                                                    .vsrc = 6,
+                                                                    .vaddr = 6,
+                                                                    .ioffset = kCounterOffset}));
+    append(rdna4::build_sopp(rdna4::kSWaitLoadcntSopp, {.simm16 = 0}));
+    // VCC = lanes that read a count below s6.
+    append(rdna4::build_vopc(rdna4::kVCmpGtU32Vopc, {.src0 = 6, .vsrc1 = 5}));
+    const auto back =
+        static_cast<int16_t>(static_cast<int64_t>(poll) - static_cast<int64_t>(code.size() + 1));
+    append(rdna4::build_sopp(rdna4::kSCbranchVccnzSopp, {.simm16 = static_cast<uint16_t>(back)}));
+    // Drop cached copies of private memory, then reload v2 into v3.
+    append(rdna4::build_vglobal(rdna4::kGlobalInvVglobal, {.scope = kScopeDevice}));
+    append(rdna4::build_sopp(rdna4::kSWaitLoadcntSopp, {.simm16 = 0}));
+    append(rdna4::build_vscratch(rdna4::kScratchLoadB32Vscratch, {.saddr = kNull, .vdst = 3}));
+    append(rdna4::build_sopp(rdna4::kSWaitLoadcntSopp, {.simm16 = 0}));
+    // v4 = v1 * 4.
+    append(rdna4::build_vop2(rdna4::kVLshlrevB32Vop2,
+                             {.src0 = kInlineInt + 2, .vsrc1 = 1, .vdst = 4}));
+    append(
+        rdna4::build_vglobal(rdna4::kGlobalStoreB32Vglobal, {.saddr = 4, .vsrc = 3, .vaddr = 4}));
+    append(rdna4::build_sopp(rdna4::kSEndpgmSopp));
+    return code;
+  }
+
   /// Runs @p dispatch once on a queue owned by each XCD in turn.
   void RunOnEachOwner(const WgpDispatch &dispatch, std::vector<OwnerResult> &results) {
     using namespace rocjitsu::amdhsa;
@@ -2023,6 +2096,15 @@ protected:
       RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_USER_SGPR_COUNT, 2);
       RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X, 1);
       instructions = register_overlap_kernel();
+    } else if (dispatch.scratch_kernel) {
+      ASSERT_EQ(dispatch.workgroup_size, 128u);
+      ASSERT_EQ(dispatch.private_bytes, 4u);
+      RJ_AMDHSA_BITS_SET(kd.kernel_code_properties,
+                         KERNEL_CODE_PROPERTY_ENABLE_SGPR_KERNARG_SEGMENT_PTR, 1);
+      RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_ENABLE_PRIVATE_SEGMENT, 1);
+      RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_USER_SGPR_COUNT, 2);
+      RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X, 1);
+      instructions = scratch_round_trip_kernel();
     } else {
       util::FailureOr<uint32_t> maybe_s_endpgm = rocjitsu::build_s_endpgm(soc_->arch());
       ASSERT_TRUE(maybe_s_endpgm.succeeded());
@@ -2043,7 +2125,8 @@ protected:
     const auto output_address = reinterpret_cast<uint64_t>(output.data());
     const uint64_t signal_address = arguments_address + 64;
     const uint32_t lanes = dispatch.workgroups * dispatch.workgroup_size;
-    if (dispatch.overlap_kernel) {
+    const bool stores_output = dispatch.overlap_kernel || dispatch.scratch_kernel;
+    if (stores_output) {
       ASSERT_LE(lanes, output.size());
     }
     process->map_pages(arguments_address, arguments.data(), sizeof(arguments));
@@ -2095,6 +2178,8 @@ protected:
       output.fill(0);
       arguments.fill(0);
       arguments[0] = output_address;
+      // The lane count scratch_round_trip_kernel() waits for.
+      arguments[1] = lanes;
       arguments[(signal_address - arguments_address) / 8 + 1] = 1; // amd_signal_t::value
       auto &packet = ring[0];
       packet.setup = 1;
@@ -2138,7 +2223,7 @@ protected:
       result.read_id = std::atomic_ref<uint64_t>(read_id).load(std::memory_order_acquire);
       result.faulted = faulted();
       result.signal = signal();
-      if (dispatch.overlap_kernel) {
+      if (stores_output) {
         for (uint32_t lane = 0; lane < lanes; ++lane) {
           result.output.push_back(vm_read32(output_address + lane * sizeof(uint32_t), vmid));
         }
@@ -2454,6 +2539,76 @@ INSTANTIATE_TEST_SUITE_P(
                       WgpOnePairCase{WgpOnePairCase::Layout::MixedSlotPair, true},
                       WgpOnePairCase{WgpOnePairCase::Layout::SmallLdsXcd, false},
                       WgpOnePairCase{WgpOnePairCase::Layout::SmallLdsXcd, true}));
+
+/// XCD 0 holds two single-CU WGPs, then a pair whose compute units have 24
+/// and 16 wave slots. XCD 1 holds four single-CU WGPs.
+class KfdWgpMixedScratchPairTest : public KfdTwoXcdRdna4Test,
+                                   public ::testing::WithParamInterface<bool> {
+protected:
+  void SetUp() override {
+    SetUpXcds(wgp("wgp0", cu("cu0")) + ", " + wgp("wgp1", cu("cu1")) + ", " +
+                  wgp("wgp2", cu("cu2", 24) + ", " + cu("cu3", 16)),
+              wgp("wgp0", cu("cu0")) + ", " + wgp("wgp1", cu("cu1")) + ", " +
+                  wgp("wgp2", cu("cu2")) + ", " + wgp("wgp3", cu("cu3")),
+              4);
+  }
+};
+
+TEST_P(KfdWgpMixedScratchPairTest, PairHalvesWithDifferentSlotCountsKeepTheirOwnScratch) {
+  // Every compute unit of a shader engine owns its own range of scratch IDs,
+  // whatever its wave slot count.
+  soc_->for_each_cp([](rocjitsu::amdgpu::CommandProcessor *cp) {
+    const auto &cus = cp->compute_units();
+    for (size_t i = 0; i < cus.size(); ++i) {
+      for (size_t j = i + 1; j < cus.size(); ++j) {
+        if (cus[i]->shader_engine_id() != cus[j]->shader_engine_id()) {
+          continue;
+        }
+        const uint32_t i_end = cus[i]->scratch_scoreboard_base() + cus[i]->scratch_slots_per_cu();
+        const uint32_t j_end = cus[j]->scratch_scoreboard_base() + cus[j]->scratch_slots_per_cu();
+        EXPECT_TRUE(i_end <= cus[j]->scratch_scoreboard_base() ||
+                    j_end <= cus[i]->scratch_scoreboard_base())
+            << cus[i]->name() << " and " << cus[j]->name();
+      }
+    }
+  });
+  // Each 128-lane workgroup has four waves, which run on one compute unit of
+  // the pair, and a single-CU WGP holds none, so only XCD 0's pair runs the
+  // grid. Its two workgroups run on different halves at once, and each wave
+  // keeps its lanes' values in its own slice of the queue's scratch.
+  std::vector<OwnerResult> results;
+  ASSERT_NO_FATAL_FAILURE(RunOnEachOwner({.workgroups = 2,
+                                          .workgroup_size = 128,
+                                          .private_bytes = 4,
+                                          .tmpring_waves = 128,
+                                          .cu_mask = GetParam() ? 0xffu : 0u,
+                                          .vgprs = 8,
+                                          .scratch_kernel = true},
+                                         results));
+  ASSERT_EQ(results.size(), 2u);
+  for (uint32_t owner = 0; owner < results.size(); ++owner) {
+    SCOPED_TRACE(owner);
+    EXPECT_EQ(results[owner].read_id, 1u);
+    EXPECT_FALSE(results[owner].faulted);
+    EXPECT_EQ(results[owner].signal, 0u);
+    const std::vector<uint64_t> &shares = results[owner].workgroups_per_xcd;
+    ASSERT_EQ(shares.size(), 2u);
+    EXPECT_EQ(shares[0], 2u);
+    EXPECT_EQ(shares[1], 0u);
+    const std::vector<uint32_t> &output = results[owner].output;
+    ASSERT_EQ(output.size(), 256u);
+    uint32_t wrong = 0;
+    for (uint32_t lane = 0; lane < output.size(); ++lane) {
+      wrong += output[lane] != lane + 1;
+    }
+    EXPECT_EQ(wrong, 0u);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(KfdMasks, KfdWgpMixedScratchPairTest, ::testing::Bool(),
+                         [](const ::testing::TestParamInfo<bool> &info) {
+                           return info.param ? "Masked" : "Unmasked";
+                         });
 
 TEST_F(KfdIoctlTest, CreateQueueDoesNotReplicateSdmaQueue) {
   const uint32_t num_xcds = soc_->num_xcds();
