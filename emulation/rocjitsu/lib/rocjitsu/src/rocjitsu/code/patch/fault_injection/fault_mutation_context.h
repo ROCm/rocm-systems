@@ -81,6 +81,9 @@ class LdsSelection;
 namespace fault_mutation_detail {
 class AtomicSourceRecord;
 }
+class AtomicOrderInventory;
+class AtomicOrderSelection;
+enum class AtomicOrderEdge;
 class OrdinaryAcquireInventory;
 class OrdinaryAcquireSelection;
 
@@ -140,6 +143,13 @@ private:
                                                              std::optional<uint32_t>,
                                                              FaultMutationError &);
   friend class fault_mutation_detail::AtomicSourceRecord;
+  friend FailureOr<AtomicOrderInventory> discover_atomic_weaken_order(const FaultMutationContext &,
+                                                                      std::string_view,
+                                                                      FaultMutationError &);
+  friend FailureOr<struct AtomicOrderResult> apply_atomic_weaken_order(const FaultMutationContext &,
+                                                                       const AtomicOrderSelection &,
+                                                                       AtomicOrderEdge,
+                                                                       FaultMutationError &);
   friend FailureOr<OrdinaryAcquireInventory>
   discover_ordinary_acquires(const FaultMutationContext &, std::string_view, FaultMutationError &);
   friend FailureOr<struct OrdinaryWrongAddressResult>
