@@ -927,7 +927,34 @@ __global__ void GinPipelinedSagBroadcastKernel(ncclWindow_t sendwin, size_t send
 // Copy-only ops for the flow-ring tier. Each hop has one source (the user input
 // on the root, else this rank's receive FIFO) and up to MaxDsts destinations (the
 // local output and/or the next rank's FIFO).
+// The AMD LSA Flow port polls its ready signal with a relaxed load and then
+// syncs the workers at block scope only, so a reused FIFO slot can still be
+// served from lines cached at its previous use. The b128 path reads with
+// system-scope loads, which bypass those lines; anything read through the caches
+// needs a system acquire first, which on gfx1250 invalidates the whole L2.
+#ifndef BC_FLOW_COPY_UNROLL
+#define BC_FLOW_COPY_UNROLL 8
+#endif
 struct BcastFlowCopyOps {
+  __device__ __forceinline__ static uint4 load16(const uint4* p) {
+#if RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS
+    union { uint4 u; v4u v; } cv;
+    cv.v = __builtin_amdgcn_global_load_b128((v4u_gptr)p, RCCL_SYSTEM_SYNCSCOPE);
+    return cv.u;
+#else
+    return *p;
+#endif
+  }
+  __device__ __forceinline__ static void store16(uint4* p, uint4 v) {
+#if RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS
+    union { uint4 u; v4u v; } cv;
+    cv.u = v;
+    __builtin_amdgcn_global_store_b128((v4u_gptr)p, cv.v, RCCL_SYSTEM_SYNCSCOPE);
+#else
+    *p = v;
+#endif
+  }
+
   template <typename T, typename RedOp, int MaxSrcs, int MaxDsts, typename SrcFn, typename DstFn>
   __device__ __forceinline__ void reduceCopy(int thread, int nThreads, int nSrcs, SrcFn const& srcFn, int nDsts,
                                              DstFn const& dstFn, RedOp const&, int nElts) const {
@@ -942,26 +969,30 @@ struct BcastFlowCopyOps {
       addrBits |= (uintptr_t)dst[d];
     }
     const size_t bytes = (size_t)nElts * sizeof(T);
+    const bool vec = (addrBits % sizeof(uint4)) == 0;
+    if (!RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS || !vec || bytes % sizeof(uint4) != 0) {
+      cuda::atomic_thread_fence(cuda::memory_order_acquire, cuda::thread_scope_system);
+    }
     size_t done = 0;
-    if ((addrBits % sizeof(uint4)) == 0) {
-      constexpr int kUnroll = 4;
+    if (vec) {
+      constexpr int kUnroll = BC_FLOW_COPY_UNROLL;
       const uint4* s4 = (const uint4*)src;
       const size_t n4 = bytes / sizeof(uint4);
       size_t i = thread;
       for (; i + (size_t)(kUnroll - 1) * nThreads < n4; i += (size_t)kUnroll * nThreads) {
         uint4 v[kUnroll];
 #pragma unroll
-        for (int u = 0; u < kUnroll; u++) v[u] = s4[i + (size_t)u * nThreads];
+        for (int u = 0; u < kUnroll; u++) v[u] = load16(s4 + i + (size_t)u * nThreads);
 #pragma unroll
         for (int d = 0; d < kMaxDsts; d++) {
           if (d >= nDsts) break;
 #pragma unroll
-          for (int u = 0; u < kUnroll; u++) ((uint4*)dst[d])[i + (size_t)u * nThreads] = v[u];
+          for (int u = 0; u < kUnroll; u++) store16((uint4*)dst[d] + i + (size_t)u * nThreads, v[u]);
         }
       }
       for (; i < n4; i += nThreads) {
-        const uint4 v = s4[i];
-        for (int d = 0; d < nDsts; d++) ((uint4*)dst[d])[i] = v;
+        const uint4 v = load16(s4 + i);
+        for (int d = 0; d < nDsts; d++) store16((uint4*)dst[d] + i, v);
       }
       done = n4 * sizeof(uint4);
     }
@@ -999,6 +1030,9 @@ __global__ void __launch_bounds__(512) GinFlowRingBroadcastKernel(ncclWindow_t s
   const int next = sendPeers[0];
   constexpr int kSignalWarps = ncclFlowGetSignalWarpsPerPart(ncclFlowProtocolSimple);
   const int nWorkerWarps = (int)blockDim.x / WARP_SIZE - kSignalWarps;
+  // Flow syncs warp subsets; AMD emulates those named barriers in LDS, which
+  // starts uninitialized.
+  ncclCoopNamedBarrierInit();
   __shared__ ncclFlowShmem flowShmem;
   const ncclFlowConfig<0> cfg{ncclGetResourceBuffer(devComm, fifo), ncclGetResourceBuffer(devComm, state),
                               (size_t)ncclFlowFifoSlots * chunkBytes, ncclFlowFifoSlots,

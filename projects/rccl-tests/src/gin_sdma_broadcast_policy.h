@@ -195,8 +195,8 @@ GIN_SDMA_HD inline bool bcastUseRing(size_t msgBytes, size_t count,
 // The FIFO is reached with peer pointers from the world ring order, so the LSA
 // team must cover the world (see bcastUseRing).
 static constexpr int    kBroadcastFlowFifoSlots         = 8;  // == ncclFlowFifoSlots
-static constexpr int    kBroadcastFlowCtasDefault       = 64;
-static constexpr int    kBroadcastFlowCtasMax           = 128;
+static constexpr int    kBroadcastFlowCtasDefault       = 128;
+static constexpr int    kBroadcastFlowCtasMax           = 256;
 static constexpr size_t kBroadcastFlowChunkBytesDefault = 128 * 1024;
 static constexpr size_t kBroadcastFlowChunkBytesMin     = 4 * 1024;
 static constexpr size_t kBroadcastFlowChunkBytesMax     = 1024 * 1024;
