@@ -750,7 +750,11 @@ hsa_status_t KfdDriver::QueryFabricHandleInfo(const core::Agent& agent,
 
   HsaHandleImportFlags hflags = {};
   HsaHandleImportResult res = {};
+  // The thunk writes the dmabuf descriptor before a later step can fail and does not close it
+  // on that path. Start from -1 so the failure path closes only a descriptor the thunk produced.
+  res.dmabuf_fd = -1;
   if (HSAKMT_CALL(hsaKmtHandleImport(&desc, &res, &hflags)) != HSAKMT_STATUS_SUCCESS) {
+    rocr::os::DmaBufClose(&res.dmabuf_fd);
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
 
