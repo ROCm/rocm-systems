@@ -507,7 +507,8 @@ public:
       bool drains_kernarg = false;
       if (scalar_base) {
         drains_kernarg =
-            exact_encoding(inst, cdna4::build_sopp(cdna4::kSWaitcntSopp, {.simm16 = 0xc07f}));
+            inst.amdgpu_operation() == Op::S_WAITCNT &&
+            amdgpu::decode_legacy_waitcnt(inst.raw_encoding()[0] & 0xffff, arch).lgkmcnt == 0;
       } else if (arch == IsaFamily::Rdna4) {
         using amdgpu::WaitCounterPolicy;
         const size_t km_index = WaitCounterPolicy::counter_index(amdgpu::WaitCounterKind::Km);

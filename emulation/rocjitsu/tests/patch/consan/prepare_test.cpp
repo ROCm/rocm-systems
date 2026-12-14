@@ -225,7 +225,9 @@ TEST(ConSanPublication, RequiresMetadataToAdmitACompleteTwoWaveWorkgroup) {
   };
   for (const test::TargetMode mode :
        std::array{test::TargetMode{.target = "gfx1250", .wave_size = 32},
-                  test::TargetMode{.target = "gfx1201", .wave_size = 64}}) {
+                  test::TargetMode{.target = "gfx1201", .wave_size = 64},
+                  test::TargetMode{.target = "gfx942", .wave_size = 64},
+                  test::TargetMode{.target = "gfx950", .wave_size = 64}}) {
     SCOPED_TRACE(mode.target);
     const std::vector<uint8_t> original =
         test::read_fixture(test::target_fixture_path(mode, "publication"));
@@ -682,6 +684,77 @@ TEST(ConSanPublication, CdnaRequiresZeroOffsetReturnAndBothReleaseMembers) {
         build_input_program(negative, target, "lds_producer_consumer", error);
     ASSERT_TRUE(unbounded.succeeded()) << error.message;
     EXPECT_EQ(unbounded.value().publication->store_extent, 0u);
+  }
+}
+
+TEST(ConSanPublication, CdnaStoreBoundsRequireAZeroLgkmKernargWait) {
+  constexpr std::array<std::pair<uint32_t, uint32_t>, 4> waits = {{
+      {0xbf8cc07fu, 31}, // s_waitcnt lgkmcnt(0)
+      {0xbf8c0000u, 31}, // s_waitcnt 0
+      {0xbf8c0070u, 31}, // s_waitcnt vmcnt(0) lgkmcnt(0)
+      {0xbf8cc17fu, 0},  // s_waitcnt lgkmcnt(1)
+  }};
+  for (const char *name : {"gfx942", "gfx950"}) {
+    SCOPED_TRACE(name);
+    const TargetProfile &target = *target_profile(name);
+    // The full release drains LGKM again before the output stores.
+    const std::vector<uint8_t> bytes =
+        test::read_fixture(test::target_fixture_path({name, 64}, "publication_no_release"));
+    InputError error;
+    const FailureOr<InputProgram> original =
+        build_input_program(bytes, target, "lds_producer_consumer", error);
+    ASSERT_TRUE(original.succeeded()) << error.message;
+    const InputProgram &program = original.value();
+    const size_t wait = program.text_file_offset + program.kernel.entry_text_offset + 16;
+    ASSERT_EQ(wire::read_u32(bytes, wait), waits.front().first);
+    for (const auto &[encoding, extent] : waits) {
+      SCOPED_TRACE(encoding);
+      std::vector<uint8_t> changed = bytes;
+      wire::write_u32(changed, wait, encoding);
+      const FailureOr<InputProgram> result =
+          build_input_program(changed, target, "lds_producer_consumer", error);
+      ASSERT_TRUE(result.succeeded()) << error.message;
+      ASSERT_TRUE(result.value().publication);
+      EXPECT_EQ(result.value().publication->store_extent, extent);
+      EXPECT_EQ(result.value().publication->store_base_argument, extent ? 8u : 0u);
+    }
+  }
+}
+
+TEST(ConSanPublication, CdnaRejectsPendingLoadsIntoEitherAtomicBaseWord) {
+  for (const char *name : {"gfx942", "gfx950"}) {
+    SCOPED_TRACE(name);
+    const TargetProfile &target = *target_profile(name);
+    const std::vector<uint8_t> bytes =
+        test::read_fixture(test::target_fixture_path({name, 64}, "publication_no_release"));
+    InputError error;
+    const FailureOr<InputProgram> original =
+        build_input_program(bytes, target, "lds_producer_consumer", error);
+    ASSERT_TRUE(original.succeeded()) << error.message;
+    const InputProgram &program = original.value();
+    ASSERT_TRUE(program.publication);
+    EXPECT_EQ(program.publication->release, PublicationRelease::Absent);
+    const size_t store = program.text_file_offset + program.publication->atomic_offset - 32;
+    ASSERT_EQ(wire::read_u32(bytes, store), 0xd81a0000u); // ds_write_b32 v7, v8
+    ASSERT_EQ(wire::read_u32(bytes, store + 4), 0x00000807u);
+    for (const uint32_t destination : {28u, 30u, 31u}) {
+      SCOPED_TRACE(destination);
+      std::vector<uint8_t> changed = bytes;
+      // s_load_dword sN, s[0:1], 0. The VM-only waits leave LGKM outstanding.
+      wire::write_u32(changed, store, 0xc0020000u | (destination << 6));
+      wire::write_u32(changed, store + 4, 0u);
+      const FailureOr<InputProgram> result =
+          build_input_program(changed, target, "lds_producer_consumer", error);
+      if (destination == 28) {
+        ASSERT_TRUE(result.succeeded()) << error.message;
+        ASSERT_TRUE(result.value().publication);
+        EXPECT_TRUE(result.value().publication->outcomes_usable);
+      } else {
+        EXPECT_TRUE(result.failed());
+        EXPECT_EQ(error.code, InputErrorCode::UnsupportedSynchronization);
+        EXPECT_EQ(error.text_offset, program.publication->atomic_offset);
+      }
+    }
   }
 }
 
