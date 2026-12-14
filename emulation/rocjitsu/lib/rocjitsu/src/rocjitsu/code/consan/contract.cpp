@@ -341,6 +341,10 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
                entry.workgroup_id_scalar >= entry.prepared_sgprs)))) {
     return diagnostic.emit() << "invalid entry ABI or resources";
   }
+  if (manifest.publication &&
+      !admits_publication_workgroup(entry.maximum_workgroup_size, entry.required_workgroup_size))
+    return diagnostic.emit()
+           << "device publication requires metadata permitting a 64x1x1 workgroup";
 
   if (!util::is_range_in_bounds(entry.original_descriptor_offset, 64, manifest.original.bytes) ||
       !util::is_range_in_bounds(entry.prepared_descriptor_offset, 64, manifest.prepared.bytes) ||
@@ -450,6 +454,8 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
   uint64_t previous_original_end = 0;
   for (size_t index = 0; index < manifest.sites.size(); ++index) {
     const SiteFacts &site = manifest.sites[index];
+    if (manifest.publication && site.origin != AccessOrigin::Native)
+      return diagnostic.emit() << "device publication requires native LDS sites";
     const LdsRangeRecipe &ranges = site.lds_ranges;
     bool valid_ranges = ranges.offset0 == 0 && ranges.offset1 == 0;
     if (is_dual(ranges.shape)) {
@@ -898,7 +904,8 @@ FailureOr<LaunchLayout> plan_launch(const Manifest &manifest, const LaunchDimens
                      : "multi-workgroup profile requires at most 16 groups and original "
                        "workgroup-X input");
   }
-  if (manifest.publication && (workgroups != 1 || dimensions.workgroup[0] != 64))
+  if (manifest.publication &&
+      (workgroups != 1 || dimensions.workgroup != kPublicationWorkgroupShape))
     return diagnostic.emit() << "device publication requires one complete 64-thread workgroup";
   const uint64_t row_stride =
       report_row_bytes(manifest.sites.size(), !manifest.barriers.empty(),

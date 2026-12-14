@@ -614,14 +614,20 @@ and [runtime admission](../lib/rocjitsu/src/rocjitsu/hooks/consan/hsa_plugin.cpp
 On gfx1250 wave32, the device-publication profile admits one returning
 `global_atomic_add_u32` of one at device scope in the entry block, within
 the original release writeback, LDS drain, return-ready wait and acquire
-invalidate sequence. A single 64-thread workgroup runs in one dispatch. Each
-wave must execute the atomic with only lane 0 active (`EXEC_LO == 1`).
+invalidate sequence. A single `[64, 1, 1]` workgroup runs in one dispatch.
+Preparation requires a maximum workgroup size of at least 64 and accepts
+an absent required shape or `[64, 1, 1]`. This profile records native LDS
+accesses. Each wave must execute the atomic with only lane 0 active
+(`EXEC_LO == 1`).
 The probe records the runtime mask. A mask such as `3` can pass preparation.
 Replay marks the recorded outcome invalid when the mask differs from `1`.
 
 Each wave has one outcome slot independent of LDS sampling. Replay reports
 the lane-zero address, old and new value, wave-local sequence and possible
-global store sites. Use `--sampling-preset=max` to record the LDS accesses.
+global store sites. Replay checks that retained pre-atomic accesses have
+sequence numbers at or below the saved boundary and that post-atomic
+accesses have higher sequence numbers. A contradiction invalidates that
+wave's outcome. Use `--sampling-preset=max` to record the LDS accesses.
 The default preset skips workgroup 0 on dispatch serial 1, so a default
 capture of this profile can show both counter transitions and no LDS pair.
 A missing, malformed or repeated observation leaves a coverage gap. A

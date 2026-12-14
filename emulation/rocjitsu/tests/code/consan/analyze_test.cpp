@@ -86,15 +86,28 @@ protected:
     wire::write_u32(report, row(wave) + wire::kRowFinalSequence, std::max(final, sequence));
   }
 
-  void set_publication_sites() {
+  void set_publication_sites(WorkgroupSelection selection = {}) {
     auto &facts = test::manifest(capture_.header);
     facts.target = 1250;
     facts.scope = ScopeKind::DevicePublication;
     facts.entry.workgroup_id_scalar = kWorkgroupIdTtmp9Selector;
     facts.publication = PublicationFacts{.atomic_offset = 52};
     facts.sites[1].original_offset = 96;
+    facts.workgroup_selection = selection;
     capture_.executions.clear();
     append_execution();
+  }
+
+  void publication(uint32_t wave, uint32_t sequence) {
+    std::vector<uint8_t> &report = capture_.executions.front().report;
+    const size_t event = row(wave) + stride_ - kPublicationBytes;
+    wire::write_u32(report, event + wire::kPublicationCommit, wire::kPublicationRecorded);
+    wire::write_u32(report, event + wire::kPublicationMask, 1);
+    wire::write_u64(report, event + wire::kPublicationAddress, 0x1000);
+    wire::write_u32(report, event + wire::kPublicationOld, wave);
+    wire::write_u32(report, event + wire::kPublicationNew, wave + 1);
+    wire::write_u32(report, event + wire::kPublicationSequence, sequence);
+    wire::write_u32(report, event + wire::kPublicationOccurrence, 1);
   }
 
   void set_transpose_site(uint32_t target) {
@@ -323,17 +336,8 @@ TEST_F(ConSanAnalysis, PublicationUncertaintyRequiresAnOverlappingPairAcrossTheA
   access(0, 0, 1);
   access(1, 0, 1);
   access(1, 1, 2, 4);
-  auto &report = capture_.executions.front().report;
-  for (uint32_t wave = 0; wave < 2; ++wave) {
-    const size_t event = row(wave) + stride_ - kPublicationBytes;
-    wire::write_u32(report, event + wire::kPublicationCommit, wire::kPublicationRecorded);
-    wire::write_u32(report, event + wire::kPublicationMask, 1);
-    wire::write_u64(report, event + wire::kPublicationAddress, 0x1000);
-    wire::write_u32(report, event + wire::kPublicationOld, wave);
-    wire::write_u32(report, event + wire::kPublicationNew, wave + 1);
-    wire::write_u32(report, event + wire::kPublicationSequence, 1);
-    wire::write_u32(report, event + wire::kPublicationOccurrence, 1);
-  }
+  publication(0, 1);
+  publication(1, 1);
   const auto independent = analyze();
   ASSERT_TRUE(independent.succeeded()) << error_.message();
   const auto &execution = independent.value().executions.front();
@@ -355,6 +359,60 @@ TEST_F(ConSanAnalysis, PublicationUncertaintyRequiresAnOverlappingPairAcrossTheA
   EXPECT_EQ(dependent.issues.front().reason, "device_publication_ordering_unresolved");
   EXPECT_TRUE(dependent.ordering_uncertain);
   EXPECT_FALSE(dependent.coverage_complete);
+}
+
+TEST_F(ConSanAnalysis, PublicationBoundaryMustAgreeWithRetainedAccesses) {
+  set_publication_sites();
+  access(0, 0, 1);
+  access(1, 0, 1);
+  access(1, 1, 2, 4);
+  publication(0, 1);
+  publication(1, 1);
+
+  // The pre-atomic store is above boundary zero. The disjoint post-atomic
+  // load is at boundary two. Both must be checked independently of pair search.
+  for (const auto &[wave, boundary, site] :
+       std::array<std::array<uint32_t, 3>, 2>{{{0, 0, 0}, {1, 2, 1}}}) {
+    SCOPED_TRACE(wave);
+    publication(wave, boundary);
+    const FailureOr<LdsRaceResult> analyzed = analyze();
+    ASSERT_TRUE(analyzed.succeeded()) << error_.message();
+    const LdsRaceExecutionResult &execution = analyzed.value().executions.front();
+    EXPECT_EQ(execution.valid_observations, 3u);
+    EXPECT_EQ(execution.rejected_records, 0u);
+    EXPECT_EQ(execution.cross_wave_pairs, 1u);
+    EXPECT_EQ(execution.ordering_unresolved_pairs, 0u);
+    EXPECT_EQ(execution.integrity_events, 1u);
+    EXPECT_TRUE(execution.ordering_uncertain);
+    EXPECT_FALSE(execution.coverage_complete);
+    EXPECT_EQ(execution.publication_outcomes.size(), 1u);
+    if (execution.publication_outcomes.size() == 1) {
+      EXPECT_EQ(execution.publication_outcomes.front().wave, 1u - wave);
+    }
+    EXPECT_EQ(execution.issues.size(), 1u);
+    if (!execution.issues.empty()) {
+      EXPECT_EQ(execution.issues.front().wave, wave);
+      EXPECT_EQ(execution.issues.front().site, site);
+      EXPECT_EQ(execution.issues.front().reason, "publication_sequence_contradicts_access");
+    }
+    publication(wave, 1);
+  }
+}
+
+TEST_F(ConSanAnalysis, SampledOutPublicationAcceptsZeroBoundary) {
+  set_publication_sites({.stride = 2, .offset = 0});
+  publication(0, 0);
+  publication(1, 0);
+  const FailureOr<LdsRaceResult> analyzed = analyze();
+  ASSERT_TRUE(analyzed.succeeded()) << error_.message();
+  const LdsRaceExecutionResult &execution = analyzed.value().executions.front();
+  EXPECT_TRUE(execution.selected_workgroups.empty());
+  EXPECT_EQ(execution.valid_observations, 0u);
+  EXPECT_EQ(execution.integrity_events, 0u);
+  EXPECT_TRUE(execution.issues.empty());
+  ASSERT_EQ(execution.publication_outcomes.size(), 2u);
+  EXPECT_EQ(execution.publication_outcomes[0].preceding_sequence, 0u);
+  EXPECT_EQ(execution.publication_outcomes[1].preceding_sequence, 0u);
 }
 
 TEST_F(ConSanAnalysis, LostPublicationKeepsIndependentFindingsAndRejectsInvalidOutcomes) {

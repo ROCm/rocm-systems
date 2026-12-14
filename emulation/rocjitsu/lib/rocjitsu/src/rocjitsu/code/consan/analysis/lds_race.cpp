@@ -123,6 +123,51 @@ void expand_dual_group(const SiteGroup &group, const SiteFacts &site, bool coale
   }
 }
 
+void read_publication_outcome(const Manifest &facts, std::span<const uint8_t> row,
+                              uint32_t final_sequence, uint32_t wave, uint32_t workgroup,
+                              std::span<const Observation> observations,
+                              LdsRaceExecutionResult &result) {
+  if (!facts.publication)
+    return;
+  const std::span<const uint8_t> record = row.last(kPublicationBytes);
+  if (all_zero(record)) {
+    issue(result, wave, UINT32_MAX, "missing_publication_outcome", workgroup, false);
+    return;
+  }
+  const uint32_t commit = *wire::read_u32(record, wire::kPublicationCommit);
+  if (commit == wire::kPublicationOverflow) {
+    issue(result, wave, UINT32_MAX, "publication_occurrence_overflow", workgroup, false);
+    return;
+  }
+  const uint64_t address = *wire::read_u64(record, wire::kPublicationAddress);
+  const uint32_t old = *wire::read_u32(record, wire::kPublicationOld);
+  const uint32_t next = *wire::read_u32(record, wire::kPublicationNew);
+  const uint32_t sequence = *wire::read_u32(record, wire::kPublicationSequence);
+  if (commit != wire::kPublicationRecorded || wire::read_u32(record, wire::kPublicationMask) != 1 ||
+      !address || address % 4 || wire::read_u32(record, wire::kPublicationOccurrence) != 1 ||
+      next != old + 1 || sequence > final_sequence) {
+    issue(result, wave, UINT32_MAX, "invalid_publication_outcome", workgroup);
+    return;
+  }
+
+  const uint64_t atomic_offset = facts.publication->atomic_offset;
+  // The probe snapshots the wave's access counter after the atomic. A
+  // contradiction invalidates that snapshot and leaves the LDS records usable.
+  for (const Observation &observation : observations) {
+    const LdsRaceParticipant &access = observation.participant;
+    if ((access.original_offset < atomic_offset) != (access.sequence <= sequence)) {
+      issue(result, wave, access.site, "publication_sequence_contradicts_access", workgroup);
+      return;
+    }
+  }
+  result.publication_outcomes.push_back({.wave = wave,
+                                         .site = atomic_offset,
+                                         .address = address,
+                                         .old_value = old,
+                                         .new_value = next,
+                                         .preceding_sequence = sequence});
+}
+
 void read_wave(const Manifest &facts, const CapturedExecution &execution,
                const LaunchLayout &layout, uint32_t row_index, uint32_t examples,
                LdsRaceExecutionResult &result, std::vector<Observation> &observations,
@@ -160,26 +205,6 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
     return;
   }
   const uint32_t final_phase = *wire::read_u32(row, wire::kRowFinalPhase);
-  if (facts.publication) {
-    const auto record = row.last(kPublicationBytes);
-    const auto address = *wire::read_u64(record, wire::kPublicationAddress);
-    const auto old = *wire::read_u32(record, wire::kPublicationOld);
-    const auto next = *wire::read_u32(record, wire::kPublicationNew);
-    const auto sequence = *wire::read_u32(record, wire::kPublicationSequence);
-    if (all_zero(record)) {
-      issue(result, wave, UINT32_MAX, "missing_publication_outcome", workgroup, false);
-    } else if (wire::read_u32(record, wire::kPublicationCommit) == wire::kPublicationOverflow) {
-      issue(result, wave, UINT32_MAX, "publication_occurrence_overflow", workgroup, false);
-    } else if (wire::read_u32(record, wire::kPublicationCommit) != wire::kPublicationRecorded ||
-               wire::read_u32(record, wire::kPublicationMask) != 1 || !address || address % 4 ||
-               wire::read_u32(record, wire::kPublicationOccurrence) != 1 || next != old + 1 ||
-               sequence > final) {
-      issue(result, wave, UINT32_MAX, "invalid_publication_outcome", workgroup);
-    } else {
-      result.publication_outcomes.push_back(
-          {wave, facts.publication->atomic_offset, address, old, next, sequence});
-    }
-  }
   if (!facts.workgroup_selection.selects(execution.serial, workgroup)) {
     // Entry and exit still publish actual wave identities. No access or
     // completion may advance counters or occupy a slot in this workgroup.
@@ -187,6 +212,7 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
         !all_zero(row.subspan(kRowHeaderBytes, row.size() - kRowHeaderBytes -
                                                    (facts.publication ? kPublicationBytes : 0))))
       issue(result, wave, UINT32_MAX, "unexpected_unselected_workgroup_evidence", workgroup);
+    read_publication_outcome(facts, row, final, wave, workgroup, {}, result);
     return;
   }
   if (tensor_status & wire::kTensorSampled) {
@@ -478,8 +504,10 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
   }
   // Validate every retained endpoint, including disjoint and Read/Read accesses.
   // A boundary contradiction is an integrity issue even without a candidate pair.
+  const std::span<Observation> wave_observations =
+      std::span(observations).subspan(first_observation);
   bool consistent = true;
-  for (Observation &observation : std::span(observations).subspan(first_observation)) {
+  for (Observation &observation : wave_observations) {
     if (!observation.phase_valid) {
       consistent = false;
       continue;
@@ -502,6 +530,7 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
   if (!facts.barriers.empty() && evidence.journal_complete && consistent) {
     ++result.completed_barrier_waves;
   }
+  read_publication_outcome(facts, row, final, wave, workgroup, wave_observations, result);
 }
 
 struct Bucket {

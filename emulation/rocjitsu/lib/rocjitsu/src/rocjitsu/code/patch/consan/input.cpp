@@ -966,6 +966,11 @@ FailureOr<InputProgram> InputImage::analyze_entry(std::string_view entry, InputE
     }
   }
   if (program.publication) {
+    if (!admits_publication_workgroup(program.maximum_workgroup_size,
+                                      program.required_workgroup_size)) {
+      return reject(error, InputErrorCode::UnsupportedEntry,
+                    "device publication requires metadata permitting a 64x1x1 workgroup");
+    }
     if (kernels_.size() != 1 || program.has_local_helper || program.repeated ||
         !program.barriers.empty() || !program.flat_exclusions.empty() ||
         std::ranges::any_of(program.accesses,
