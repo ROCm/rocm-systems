@@ -8,7 +8,7 @@ COMPUTE_ARGS=()
 ROCPROFV3_ARGS=(
     --kernel-trace
     --pmc SQ_WAVES GRBM_COUNT GRBM_GUI_ACTIVE
-    --output-format csv
+    --output-format rocpd
     --marker-trace
 )
 
