@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import consan_runtime_e2e
 from consan_runtime_e2e import Driver, HardwareUnavailable, parse_target_arguments
 
 
@@ -96,12 +97,12 @@ class RuntimeIntegration(unittest.TestCase):
                     argparse.Namespace(root=Path(directory), case='disjoint')
                 )
                 command = ['prepare', 'original', 'target', 'entry', 'artifact']
-                result = argparse.Namespace(
-                    returncode=status, stdout='prepared', stderr='rejected'
-                )
-                with mock.patch(
-                    'consan_runtime_e2e.subprocess.run', return_value=result
-                ) as run:
+                with mock.patch('consan_runtime_e2e.subprocess.Popen') as popen:
+                    popen.return_value.communicate.return_value = (
+                        'prepared',
+                        'rejected',
+                    )
+                    popen.return_value.returncode = status
                     if status:
                         with self.assertRaisesRegex(
                             AssertionError, 'expected exit 0, got 2'
@@ -109,11 +110,42 @@ class RuntimeIntegration(unittest.TestCase):
                             driver.run('prepare', command)
                     else:
                         self.assertEqual(driver.run('prepare', command), 'prepared')
-                self.assertEqual(run.call_args.args[0], command)
+                self.assertEqual(popen.call_args.args[0], command)
                 self.assertEqual(driver.commands[-1]['exit_status'], status)
                 self.assertEqual(
                     (driver.directory / 'prepare.stderr').read_text(), 'rejected'
                 )
+
+    def test_hung_commands_are_described_and_their_process_group_killed(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+            consan_runtime_e2e, 'RUN_TIMEOUT_SECONDS', 0.5
+        ), mock.patch.object(consan_runtime_e2e.shutil, 'which', return_value=None):
+            driver = Driver(argparse.Namespace(root=Path(directory), case='disjoint'))
+            command = ['sh', '-c', 'echo started; sleep 30 & exec sleep 31']
+            with self.assertRaisesRegex(
+                AssertionError, 'prepare: no exit after 0.5 seconds'
+            ) as raised:
+                driver.run('prepare', command)
+            report = (driver.directory / 'prepare.hang').read_text()
+            self.assertIn('sleep 30', report)
+            self.assertIn('sleep 31', report)
+            self.assertIn('state S', report)
+            self.assertIn('gdb not found', report)
+            self.assertIn('--- stdout ---\nstarted\n', str(raised.exception))
+            self.assertEqual(
+                (driver.directory / 'prepare.stdout').read_text(), 'started\n'
+            )
+            record = driver.commands[-1]
+            self.assertEqual((record['exit_status'], record['timed_out']), (None, True))
+            pids = [
+                int(line.split()[1][:-1])
+                for line in report.splitlines()
+                if line.startswith('process ')
+            ]
+            self.assertEqual(len(pids), 2)
+            for pid in pids:
+                stat = Path('/proc') / str(pid) / 'stat'
+                self.assertFalse(stat.exists() and ' Z ' not in stat.read_text())
 
     def test_grouped_scenarios_keep_their_original_fixtures(self):
         with tempfile.TemporaryDirectory() as directory:
