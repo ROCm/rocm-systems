@@ -667,8 +667,8 @@ TEST(TransposeLoadTest, Cdna4ShortB64ResponsesZeroMissingElements) {
     // One full group followed by two byte rows (one halfword row) and a byte.
     state.response_data.assign(161, 0xaa);
     amdgpu::transpose_response(state);
-    std::vector<uint8_t> expected(128, 0xaa);
-    expected.resize(161, 0);
+    std::vector<uint8_t> expected(161, 0);
+    std::fill_n(expected.begin(), 128, 0xaa);
     for (unsigned lane = 0; lane < 4; ++lane) {
       expected[128 + 8 * lane] = 0xaa;
       expected[129 + 8 * lane] = 0xaa;
