@@ -335,6 +335,8 @@ public:
       size_t wgp_index = (next_wgp_ + attempt) % wgps_.size();
       auto &wgp = *wgps_[wgp_index];
 
+      // The queue's CU mask must enable both halves of the WGP. Register width is
+      // checked per half below, because the workgroup's waves run on one of them.
       if (!entry.allows_cu(wgp.cu0) || !entry.allows_cu(wgp.cu1)) {
         continue;
       }
@@ -356,7 +358,8 @@ public:
       ComputeUnitCore *selected = nullptr;
       for (uint32_t half = 0; half < 2; ++half) {
         auto *candidate = ((next_wgp_half_ + half) & 1u) == 0 ? wgp.cu0 : wgp.cu1;
-        if (candidate->can_accept_workgroup(entry.wfs_per_workgroup, 0,
+        if (candidate->fits_wave_registers(entry.sgprs_per_wf, entry.vgprs_per_wf) &&
+            candidate->can_accept_workgroup(entry.wfs_per_workgroup, 0,
                                             entry.scratch_wave_limit_per_se, entry.vgprs_per_wf)) {
           selected = candidate;
           next_wgp_half_ = (next_wgp_half_ + half + 1) & 1u;
@@ -421,7 +424,7 @@ public:
   /// @details The queue's mask must allow both halves of the WGP and the
   /// paired LDS must hold the workgroup. allocate_workgroup() runs all of a
   /// workgroup's waves on one half, so one half of the same WGP must also have
-  /// room for all of them, within the dispatch's scratch wave limit.
+  /// register blocks wide enough for them and room for all of them.
   bool can_place_wgp_workgroups(const DispatchEntry &entry) const {
     return std::ranges::any_of(wgps_, [&](const auto &wgp) {
       if (!entry.allows_cu(wgp->cu0) || !entry.allows_cu(wgp->cu1)) {
@@ -437,7 +440,8 @@ public:
         return true;
       }
       const auto holds_waves = [&](const ComputeUnitCore *half) {
-        return half->idle_workgroup_capacity(entry.wfs_per_workgroup, 0,
+        return half->fits_wave_registers(entry.sgprs_per_wf, entry.vgprs_per_wf) &&
+               half->idle_workgroup_capacity(entry.wfs_per_workgroup, 0,
                                              entry.scratch_wave_limit_per_se,
                                              entry.vgprs_per_wf) != 0;
       };

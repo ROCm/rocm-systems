@@ -9,6 +9,9 @@
 #include "rocjitsu/code/builders/instruction_builder.h"
 #include "rocjitsu/code/kernel_descriptor_abi.h"
 #include "rocjitsu/config/config_loader.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna4/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/kmd/linux/amdgpu_properties.h"
 #include "rocjitsu/kmd/linux/cwsr.h"
@@ -1870,12 +1873,14 @@ INSTANTIATE_TEST_SUITE_P(
 /// gfx1201 with two XCDs, each of one shader engine with one shader array.
 class KfdTwoXcdRdna4Test : public KfdIoctlTest {
 protected:
-  /// A compute unit, or a range of them, each with @p wave_slots wave slots.
-  static std::string cu(const std::string &name, uint32_t wave_slots = 32) {
+  /// A compute unit, or a range of them, each with @p wave_slots wave slots
+  /// and VGPR blocks @p vgprs wide.
+  static std::string cu(const std::string &name, uint32_t wave_slots = 32, uint32_t vgprs = 256) {
     return R"({"name": ")" + name + R"(", "type": "compute_unit", "config": [
         {"key": "num_wf_slots", "value": ")" +
            std::to_string(wave_slots) + R"("},
-        {"key": "sgprs_per_wf", "value": "128"}, {"key": "vgprs_per_wf", "value": "256"},
+        {"key": "sgprs_per_wf", "value": "128"}, {"key": "vgprs_per_wf", "value": ")" +
+           std::to_string(vgprs) + R"("},
         {"key": "lds_size_kb", "value": "64"}]})";
   }
 
@@ -1914,7 +1919,8 @@ protected:
     SetUpWithConfig(config_.path());
   }
 
-  /// A WGP-mode wave32 dispatch of a kernel that only ends.
+  /// A WGP-mode wave32 dispatch of a kernel that only ends, or of
+  /// register_overlap_kernel().
   struct WgpDispatch {
     uint32_t workgroups = 2;
     uint32_t workgroup_size = 32;
@@ -1925,6 +1931,10 @@ protected:
     uint32_t tmpring_waves = 0;
     /// Low word of the queue's CU mask, or 0 to leave the queue unmasked.
     uint32_t cu_mask = 0;
+    /// VGPRs each wave requests, a multiple of 8, or 0 for the fewest.
+    uint32_t vgprs = 0;
+    /// Run register_overlap_kernel(), which needs 184 VGPRs.
+    bool overlap_kernel = false;
   };
 
   struct OwnerResult {
@@ -1932,7 +1942,55 @@ protected:
     bool faulted = false;
     /// The workgroups each XCD dispatched.
     std::vector<uint64_t> workgroups_per_xcd;
+    /// The completion signal's value, which starts at 1.
+    uint64_t signal = 1;
+    /// What register_overlap_kernel() stored for each work-item.
+    std::vector<uint32_t> output;
   };
+
+  /// A kernel that stores, for each work-item of the grid, its flat ID plus 1
+  /// at that index of the array that its first kernel argument points to.
+  /// @details Each lane writes the value to v180 and v52, waits at a
+  /// workgroup barrier, and stores the value plus v180 minus v52. A wave whose
+  /// VGPR block is 128 wide addresses the next wave's v52 as its own v180, so
+  /// the result is wrong if a CU with narrower blocks runs the workgroup.
+  /// Workgroups have 128 lanes.
+  static std::vector<uint32_t> register_overlap_kernel() {
+    namespace rdna4 = rocjitsu::rdna4;
+    constexpr uint16_t kVgpr = 256;        // Source operand selector of v0.
+    constexpr uint8_t kTtmp9 = 117;        // Workgroup ID X on RDNA4.
+    constexpr uint16_t kInlineInt = 128;   // Source operand selector of the integer 0.
+    constexpr uint8_t kInlineMinus1 = 193; // Source operand selector of the integer -1.
+    std::vector<uint32_t> code;
+    const auto append = [&](const auto &words) {
+      code.insert(code.end(), words.begin(), words.end());
+    };
+    // s[4:5] = output address.
+    append(rdna4::build_smem(
+        rdna4::kSLoadB64Smem,
+        {.sbase = 0, .sdata = 4, .soffset = rocjitsu::amdgpu::kModernNullSelector}));
+    append(rdna4::build_sopp(rdna4::kSWaitKmcntSopp, {.simm16 = 0}));
+    // v1 = flat ID = workgroup ID * 128 + v0. v2 = v1 + 1.
+    append(rdna4::build_sop2(rdna4::kSLshlB32Sop2,
+                             {.ssrc0 = kTtmp9, .ssrc1 = kInlineInt + 7, .sdst = 6}));
+    append(rdna4::build_vop2(rdna4::kVAddNcU32Vop2, {.src0 = 6, .vsrc1 = 0, .vdst = 1}));
+    append(
+        rdna4::build_vop2(rdna4::kVAddNcU32Vop2, {.src0 = kInlineInt + 1, .vsrc1 = 1, .vdst = 2}));
+    append(rdna4::build_vop1(rdna4::kVMovB32Vop1, {.src0 = kVgpr + 2, .vdst = 180}));
+    append(rdna4::build_vop1(rdna4::kVMovB32Vop1, {.src0 = kVgpr + 2, .vdst = 52}));
+    // Every wave of the workgroup has written both registers past this point.
+    append(rdna4::build_sop1(rdna4::kSBarrierSignalSop1, {.ssrc0 = kInlineMinus1}));
+    append(rdna4::build_sopp(rdna4::kSBarrierWaitSopp, {.simm16 = 0xffff}));
+    // v3 = v180 - v52 + v2. v4 = v1 * 4.
+    append(rdna4::build_vop2(rdna4::kVSubNcU32Vop2, {.src0 = kVgpr + 180, .vsrc1 = 52, .vdst = 3}));
+    append(rdna4::build_vop2(rdna4::kVAddNcU32Vop2, {.src0 = kVgpr + 3, .vsrc1 = 2, .vdst = 3}));
+    append(rdna4::build_vop2(rdna4::kVLshlrevB32Vop2,
+                             {.src0 = kInlineInt + 2, .vsrc1 = 1, .vdst = 4}));
+    append(
+        rdna4::build_vglobal(rdna4::kGlobalStoreB32Vglobal, {.saddr = 4, .vsrc = 3, .vaddr = 4}));
+    append(rdna4::build_sopp(rdna4::kSEndpgmSopp));
+    return code;
+  }
 
   /// Runs @p dispatch once on a queue owned by each XCD in turn.
   void RunOnEachOwner(const WgpDispatch &dispatch, std::vector<OwnerResult> &results) {
@@ -1949,14 +2007,45 @@ protected:
     kd.private_segment_fixed_size = dispatch.private_bytes;
     RJ_AMDHSA_BITS_SET(kd.kernel_code_properties, KERNEL_CODE_PROPERTY_ENABLE_WAVEFRONT_SIZE32, 1);
     RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE, 1);
+    if (dispatch.vgprs != 0) {
+      ASSERT_EQ(dispatch.vgprs % 8, 0u);
+      RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WORKITEM_VGPR_COUNT,
+                         dispatch.vgprs / 8 - 1);
+    }
+    std::vector<uint32_t> instructions;
+    if (dispatch.overlap_kernel) {
+      ASSERT_EQ(dispatch.workgroup_size, 128u);
+      ASSERT_GE(dispatch.vgprs, 184u);
+      RJ_AMDHSA_BITS_SET(kd.kernel_code_properties,
+                         KERNEL_CODE_PROPERTY_ENABLE_SGPR_KERNARG_SEGMENT_PTR, 1);
+      RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_USER_SGPR_COUNT, 2);
+      RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X, 1);
+      instructions = register_overlap_kernel();
+    } else {
+      util::FailureOr<uint32_t> maybe_s_endpgm = rocjitsu::build_s_endpgm(soc_->arch());
+      ASSERT_TRUE(maybe_s_endpgm.succeeded());
+      instructions.push_back(maybe_s_endpgm.value());
+    }
+    ASSERT_LE(sizeof(kd) + instructions.size() * sizeof(uint32_t), code.size());
     std::memcpy(code.data(), &kd, sizeof(kd));
-    util::FailureOr<uint32_t> maybe_s_endpgm = rocjitsu::build_s_endpgm(soc_->arch());
-    ASSERT_TRUE(maybe_s_endpgm.succeeded());
-    const uint32_t endpgm = maybe_s_endpgm.value();
-    std::memcpy(code.data() + sizeof(kd), &endpgm, sizeof(endpgm));
+    std::memcpy(code.data() + sizeof(kd), instructions.data(),
+                instructions.size() * sizeof(uint32_t));
     auto *process = driver_->find_process(driver_->local_process_id()).get();
     ASSERT_NE(process, nullptr);
     process->map_pages(kKernelAddress, code.data(), code.size());
+    // The kernel arguments, then the completion signal, which a dispatch
+    // decrements from 1 to 0 once its whole grid has completed.
+    alignas(4096) std::array<uint64_t, 512> arguments{};
+    alignas(4096) std::array<uint32_t, 1024> output{};
+    const auto arguments_address = reinterpret_cast<uint64_t>(arguments.data());
+    const auto output_address = reinterpret_cast<uint64_t>(output.data());
+    const uint64_t signal_address = arguments_address + 64;
+    const uint32_t lanes = dispatch.workgroups * dispatch.workgroup_size;
+    if (dispatch.overlap_kernel) {
+      ASSERT_LE(lanes, output.size());
+    }
+    process->map_pages(arguments_address, arguments.data(), sizeof(arguments));
+    process->map_pages(output_address, output.data(), sizeof(output));
     ASSERT_EQ(soc_->num_xcds(), 2u);
     const auto scratch_address = reinterpret_cast<uint64_t>(scratch.data());
     if (dispatch.private_bytes != 0) {
@@ -2001,6 +2090,10 @@ protected:
       }
       const std::vector<uint64_t> before = soc_->dispatched_workgroups_per_xcd();
 
+      output.fill(0);
+      arguments.fill(0);
+      arguments[0] = output_address;
+      arguments[(signal_address - arguments_address) / 8 + 1] = 1; // amd_signal_t::value
       auto &packet = ring[0];
       packet.setup = 1;
       packet.workgroup_size_x = static_cast<uint16_t>(dispatch.workgroup_size);
@@ -2009,8 +2102,14 @@ protected:
       packet.grid_size_y = packet.grid_size_z = 1;
       packet.private_segment_size = dispatch.private_bytes;
       packet.kernel_object = kKernelAddress;
+      packet.kernarg_address = reinterpret_cast<void *>(arguments_address);
+      packet.completion_signal.handle = signal_address;
       std::atomic_ref<uint16_t>(packet.header)
-          .store(HSA_PACKET_TYPE_KERNEL_DISPATCH, std::memory_order_release);
+          .store(static_cast<uint16_t>(
+                     HSA_PACKET_TYPE_KERNEL_DISPATCH |
+                     (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
+                     (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE)),
+                 std::memory_order_release);
       std::atomic_ref<uint64_t>(write_id).store(1, std::memory_order_release);
       std::atomic_ref<uint64_t>(*static_cast<uint64_t *>(doorbell))
           .store(0, std::memory_order_release);
@@ -2021,8 +2120,12 @@ protected:
         });
         return found;
       };
+      const uint32_t vmid = driver_->local_process_id();
+      const auto signal = [&] { return vm_read64(signal_address + 8, vmid); };
       for (unsigned i = 0;
-           i < 2000 && std::atomic_ref<uint64_t>(read_id).load(std::memory_order_acquire) != 1 &&
+           i < 2000 &&
+           (std::atomic_ref<uint64_t>(read_id).load(std::memory_order_acquire) != 1 ||
+            signal() != 0) &&
            !faulted();
            ++i) {
         (void)engine_->step();
@@ -2032,6 +2135,12 @@ protected:
       OwnerResult &result = results.emplace_back();
       result.read_id = std::atomic_ref<uint64_t>(read_id).load(std::memory_order_acquire);
       result.faulted = faulted();
+      result.signal = signal();
+      if (dispatch.overlap_kernel) {
+        for (uint32_t lane = 0; lane < lanes; ++lane) {
+          result.output.push_back(vm_read32(output_address + lane * sizeof(uint32_t), vmid));
+        }
+      }
       const std::vector<uint64_t> after = soc_->dispatched_workgroups_per_xcd();
       for (size_t xcd = 0; xcd < after.size(); ++xcd) {
         result.workgroups_per_xcd.push_back(after[xcd] - before[xcd]);
@@ -2044,6 +2153,8 @@ protected:
     if (dispatch.private_bytes != 0) {
       process->unmap_pages(scratch_address, scratch.size());
     }
+    process->unmap_pages(output_address, sizeof(output));
+    process->unmap_pages(arguments_address, sizeof(arguments));
     process->unmap_pages(kKernelAddress, code.size());
   }
 
@@ -2174,6 +2285,101 @@ INSTANTIATE_TEST_SUITE_P(
                       WgpSamePairCase{WgpSamePairCase::Limit::ScratchIds, false},
                       WgpSamePairCase{WgpSamePairCase::Limit::ScratchIds, true},
                       WgpSamePairCase{WgpSamePairCase::Limit::WaveSlots, false, false}));
+
+struct WgpRegisterCase {
+  enum class Layout : uint8_t {
+    /// XCD 0 holds two pairs with 256-VGPR blocks. XCD 1 holds two single-CU
+    /// WGPs with 256-VGPR blocks, then a pair with 128-VGPR blocks.
+    NarrowPairAfterWideSingles,
+    /// XCD 0 holds a pair with 256-VGPR blocks. XCD 1 holds a pair with
+    /// 128-VGPR blocks, so a queue it owns sees no CU wider than that.
+    NarrowXcd,
+    /// XCD 0 holds a pair whose first CU has 128-VGPR blocks and whose second
+    /// has 256-VGPR blocks. XCD 1 holds a pair with 128-VGPR blocks.
+    OneWideHalf,
+  };
+  Layout layout;
+  bool masked; // Enable every compute unit through the queue's CU mask.
+};
+
+void PrintTo(const WgpRegisterCase &test, std::ostream *out) {
+  switch (test.layout) {
+  case WgpRegisterCase::Layout::NarrowPairAfterWideSingles:
+    *out << "NarrowPairAfterWideSingles";
+    break;
+  case WgpRegisterCase::Layout::NarrowXcd:
+    *out << "NarrowXcd";
+    break;
+  case WgpRegisterCase::Layout::OneWideHalf:
+    *out << "OneWideHalf";
+    break;
+  }
+  *out << (test.masked ? "_Masked" : "_Unmasked");
+}
+
+class KfdWgpRegisterTest : public KfdTwoXcdRdna4Test,
+                           public ::testing::WithParamInterface<WgpRegisterCase> {
+protected:
+  void SetUp() override {
+    switch (GetParam().layout) {
+    case WgpRegisterCase::Layout::NarrowPairAfterWideSingles:
+      SetUpXcds(cu("cu[0:4]"),
+                wgp("wgp0", cu("cu0")) + ", " + wgp("wgp1", cu("cu1")) + ", " +
+                    wgp("wgp2", cu("cu[2:4]", 32, 128)),
+                4);
+      break;
+    case WgpRegisterCase::Layout::NarrowXcd:
+      SetUpXcds(cu("cu[0:2]"), cu("cu[0:2]", 32, 128), 2);
+      break;
+    case WgpRegisterCase::Layout::OneWideHalf:
+      SetUpXcds(wgp("wgp0", cu("cu0", 32, 128) + ", " + cu("cu1")), cu("cu[0:2]", 32, 128), 2);
+      break;
+    }
+  }
+};
+
+TEST_P(KfdWgpRegisterTest, WgpModeWorkRunsOnlyOnCusWithWideEnoughRegisterBlocks) {
+  // Each 128-lane workgroup has four waves, which run on one compute unit and
+  // each address 184 VGPRs, more than a 128-VGPR block holds.
+  const uint32_t mask =
+      GetParam().layout == WgpRegisterCase::Layout::NarrowPairAfterWideSingles ? 0xffu : 0xfu;
+  std::vector<OwnerResult> results;
+  ASSERT_NO_FATAL_FAILURE(RunOnEachOwner({.workgroups = 2,
+                                          .workgroup_size = 128,
+                                          .cu_mask = GetParam().masked ? mask : 0u,
+                                          .vgprs = 184,
+                                          .overlap_kernel = true},
+                                         results));
+  ASSERT_EQ(results.size(), 2u);
+  for (uint32_t owner = 0; owner < results.size(); ++owner) {
+    SCOPED_TRACE(owner);
+    EXPECT_EQ(results[owner].read_id, 1u);
+    EXPECT_FALSE(results[owner].faulted);
+    EXPECT_EQ(results[owner].signal, 0u);
+    // Only XCD 0 has a CU whose blocks are wide enough, whichever XCD owns
+    // the queue, and with OneWideHalf its waves run only on the wide half.
+    const std::vector<uint64_t> &shares = results[owner].workgroups_per_xcd;
+    ASSERT_EQ(shares.size(), 2u);
+    EXPECT_EQ(shares[0], 2u);
+    EXPECT_EQ(shares[1], 0u);
+    const std::vector<uint32_t> &output = results[owner].output;
+    ASSERT_EQ(output.size(), 256u);
+    uint32_t wrong = 0;
+    for (uint32_t lane = 0; lane < output.size(); ++lane) {
+      wrong += output[lane] != lane + 1;
+    }
+    EXPECT_EQ(wrong, 0u);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    KfdMasks, KfdWgpRegisterTest,
+    ::testing::Values(WgpRegisterCase{WgpRegisterCase::Layout::NarrowPairAfterWideSingles, false},
+                      WgpRegisterCase{WgpRegisterCase::Layout::NarrowPairAfterWideSingles, true},
+                      WgpRegisterCase{WgpRegisterCase::Layout::NarrowXcd, false},
+                      WgpRegisterCase{WgpRegisterCase::Layout::NarrowXcd, true},
+                      WgpRegisterCase{WgpRegisterCase::Layout::OneWideHalf, false},
+                      WgpRegisterCase{WgpRegisterCase::Layout::OneWideHalf, true}));
 
 TEST_F(KfdIoctlTest, CreateQueueDoesNotReplicateSdmaQueue) {
   const uint32_t num_xcds = soc_->num_xcds();

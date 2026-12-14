@@ -35,10 +35,13 @@ RJ_DIAGNOSTIC_POP
 #include <format>
 #include <limits>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <sys/mman.h>
 #include <thread>
+#include <utility>
+#include <vector>
 
 namespace rocjitsu {
 namespace amdgpu {
@@ -482,11 +485,47 @@ bool plan_cluster_workgroups(const DispatchEntry &entry, uint32_t cluster_base_l
   return true;
 }
 
+/// Widest SGPR allocation block among @p cus, or @p fallback if there are none.
+uint32_t widest_sgpr_block(const std::vector<ComputeUnitCore *> &cus, uint32_t fallback) {
+  if (cus.empty()) {
+    return fallback;
+  }
+  return std::ranges::max(cus | std::views::transform([](const ComputeUnitCore *cu) {
+                            return cu->sgpr_allocation_block_size();
+                          }));
+}
+
+/// Widest VGPR allocation block among @p cus, or @p fallback if there are none.
+uint32_t widest_vgpr_block(const std::vector<ComputeUnitCore *> &cus, uint32_t fallback) {
+  if (cus.empty()) {
+    return fallback;
+  }
+  return std::ranges::max(cus | std::views::transform([](const ComputeUnitCore *cu) {
+                            return cu->vgpr_allocation_block_size();
+                          }));
+}
+
 bool sgpr_count_is_descriptor_encoded(rocjitsu::IsaFamily arch, uint32_t sgpr_gran) {
   if (sgpr_gran != 0) {
     return true;
   }
   return isa_properties(arch).descriptor_sgpr_count_encoded;
+}
+
+/// SGPRs each wave of a kernel needs, from its COMPUTE_PGM_RSRC1. Where the field
+/// does not encode a count, the hardware allocates a fixed 106 SGPRs (CDNA5 ISA,
+/// Table 4).
+uint32_t kernel_wave_sgprs(rocjitsu::IsaFamily arch, uint32_t rsrc1) {
+  using namespace rocjitsu::amdhsa;
+  const uint32_t gran =
+      RJ_AMDHSA_BITS_GET(rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WAVEFRONT_SGPR_COUNT);
+  uint32_t sgprs = sgpr_count_is_descriptor_encoded(arch, gran) ? (gran + 1) * 8 : 106;
+  // gfx942 places VCC and FLAT_SCRATCH relative to the descriptor allocation.
+  // A kernel using the stack ABI must itself request s32 and s33.
+  if (arch == rocjitsu::IsaFamily::Cdna4) {
+    sgprs = std::max(sgprs, 34u); // s32 stack pointer, s33 frame pointer
+  }
+  return sgprs;
 }
 
 bool compute_pgm_rsrc1_mode_preserves_dx10_ieee(rocjitsu::IsaFamily arch) {
@@ -3867,7 +3906,10 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
   dp.pm4_failure = queue.commands.submissions.front().failure;
   std::ranges::copy_n(regs.begin() + kPm4ComputeUserData0, dp.num_user_sgprs,
                       dp.user_sgprs.begin());
-  dp.sgprs_per_wf = cus_[0]->config().sgprs_per_wf;
+  // As for AQL, the request is capped at the widest block, and placement skips
+  // CUs whose blocks are narrower.
+  dp.sgprs_per_wf = std::min(kernel_wave_sgprs(arch, rsrc1),
+                             widest_sgpr_block(cus_, cus_[0]->config().sgprs_per_wf));
   const auto granule = descriptor_vgpr_count_granule_for_wavefront(arch, dp.kernel_wave_size);
   if (!granule) {
     return emit_error.emit() << "unsupported PM4 wave size";
@@ -3887,7 +3929,7 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
     }
     dp.vgprs_per_wf += dp.shared_vgpr_count;
   }
-  if (dp.vgprs_per_wf > cus_[0]->vgpr_allocation_block_size()) {
+  if (dp.vgprs_per_wf > widest_vgpr_block(cus_, cus_[0]->vgpr_allocation_block_size())) {
     return emit_error.emit() << "PM4 launch exceeds available VGPRs";
   }
   dp.initial_mode_raw = initial_mode_from_compute_pgm_rsrc1(rsrc1, arch);
@@ -4616,8 +4658,6 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   const kernel_descriptor_t &kd = descriptor.descriptor;
   uint32_t vgpr_gran =
       RJ_AMDHSA_BITS_GET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WORKITEM_VGPR_COUNT);
-  uint32_t sgpr_gran =
-      RJ_AMDHSA_BITS_GET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WAVEFRONT_SGPR_COUNT);
   rocjitsu::IsaFamily arch = cus_.empty() ? rocjitsu::IsaFamily::Cdna1 : cus_[0]->config().arch;
   const uint32_t wave_size = kernel_wavefront_size(arch, kd);
   const auto vgpr_granularity = descriptor_vgpr_count_granule_for_wavefront(arch, wave_size);
@@ -4625,19 +4665,32 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
     return {.status = AqlAdmissionStatus::Unsupported,
             .diagnostic = AqlPacketDiagnostic::UnsupportedKernelWaveSize};
   }
+  // Blocks may differ between CUs. A request is capped at the widest block, and
+  // placement skips CUs whose blocks are narrower than the capped request. A
+  // fanned-out dispatch may run on any XCD, so its cap, and the bound on its
+  // shared VGPRs, is the widest block on any of them, whichever XCD owns the
+  // queue.
+  uint32_t sgpr_limit = widest_sgpr_block(cus_, 112);
+  uint32_t vgpr_limit = widest_vgpr_block(cus_, 256);
+  if (queue.xcd_fanout) {
+    for (const CommandProcessor *peer : xcd_peers_) {
+      sgpr_limit = std::max(sgpr_limit, widest_sgpr_block(peer->cus_, 0));
+      vgpr_limit = std::max(vgpr_limit, widest_vgpr_block(peer->cus_, 0));
+    }
+  }
   uint32_t vgprs = (vgpr_gran + 1) * *vgpr_granularity;
   uint32_t shared_vgprs = 0;
   if (arch == IsaFamily::Rdna1 || arch == IsaFamily::Rdna2) {
     shared_vgprs = 8 * RJ_AMDHSA_BITS_GET(kd.compute_pgm_rsrc3,
                                           COMPUTE_PGM_RSRC3_GFX10_PLUS_SHARED_VGPR_COUNT);
-    if (shared_vgprs && (wave_size != 64 || vgprs + shared_vgprs > 256 ||
-                         vgprs + shared_vgprs > cus_[0]->vgpr_allocation_block_size())) {
+    if (shared_vgprs &&
+        (wave_size != 64 || vgprs + shared_vgprs > 256 || vgprs + shared_vgprs > vgpr_limit)) {
       return {.status = AqlAdmissionStatus::Malformed,
               .diagnostic = AqlPacketDiagnostic::InvalidSharedVgprAllocation};
     }
     vgprs += shared_vgprs;
   }
-  uint32_t sgprs = sgpr_count_is_descriptor_encoded(arch, sgpr_gran) ? (sgpr_gran + 1) * 8 : 0;
+  const uint32_t sgprs = kernel_wave_sgprs(arch, kd.compute_pgm_rsrc1);
   uint32_t user_sgprs = kernel_descriptor_user_sgpr_count(arch, kd);
   uint64_t entry_pc = pkt.kernel_object + static_cast<uint64_t>(kd.kernel_code_entry_byte_offset);
   // CDNA2 through CDNA4 preload kernargs through the firmware compatibility window:
@@ -4906,15 +4959,7 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   dp.dispatched_wgs = 0;
   dp.completed_wgs = 0;
   dp.wfs_per_workgroup = wfs_per_wg;
-  uint32_t sgpr_limit = cus_.empty() ? 112 : cus_[0]->config().sgprs_per_wf;
-  uint32_t vgpr_limit = cus_.empty() ? 256 : cus_[0]->vgpr_allocation_block_size();
-  uint32_t required_sgprs = sgprs > 0 ? sgprs : sgpr_limit;
-  // gfx942 places VCC and FLAT_SCRATCH relative to the descriptor allocation.
-  // A kernel using the stack ABI must itself request s32 and s33.
-  if (arch == rocjitsu::IsaFamily::Cdna4) {
-    required_sgprs = std::max(required_sgprs, 34u); // s32 stack pointer, s33 frame pointer
-  }
-  dp.sgprs_per_wf = std::min(required_sgprs, sgpr_limit);
+  dp.sgprs_per_wf = std::min(sgprs, sgpr_limit);
   dp.shared_vgpr_count = shared_vgprs;
   dp.vgprs_per_wf = std::min(vgprs > 0 ? vgprs : vgpr_limit, vgpr_limit);
   if (arch == rocjitsu::IsaFamily::Cdna2 || arch == rocjitsu::IsaFamily::Cdna3 ||
@@ -4997,7 +5042,8 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
             .diagnostic = AqlPacketDiagnostic::LdsCapacityExceeded};
   }
   // A workgroup needs an allowed pair with its LDS and, on one of the pair's
-  // compute units, room for all of its waves once idle.
+  // compute units, register blocks wide enough for its waves and room for all
+  // of them once idle.
   if (dp.wgp_mode && !wgp_placeable) {
     return {.status = AqlAdmissionStatus::Unsupported,
             .diagnostic = AqlPacketDiagnostic::WgpTopologyUnavailable};
