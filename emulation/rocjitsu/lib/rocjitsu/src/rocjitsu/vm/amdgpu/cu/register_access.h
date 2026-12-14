@@ -1851,15 +1851,20 @@ private:
   struct SourceWords {
     uint32_t lo, hi;
   };
+  // Both register reads and wait-hazard prechecks must honor this bank
+  // boundary. CDNA2 resolves its unified allocation in its operand backend.
+  static constexpr bool checks_valu_source_bank(rocjitsu::IsaFamily arch) {
+    return arch == rocjitsu::IsaFamily::Cdna1 || arch == rocjitsu::IsaFamily::Cdna3 ||
+           arch == rocjitsu::IsaFamily::Cdna4 || arch == rocjitsu::IsaFamily::Rdna3_5;
+  }
+
   // VALU register-role tags identify the operands whose allocation bounds select VGPR0.
   [[nodiscard]] std::optional<SourceWords> remapped_valu_source(const Operand &op, uint32_t reg,
                                                                 uint32_t words) const {
     const auto &wf = wavefront();
     const auto arch = cu_->arch();
-    // CDNA2 resolves its unified VGPR/AccVGPR allocation in its operand backend.
-    if ((arch != rocjitsu::IsaFamily::Cdna1 && arch != rocjitsu::IsaFamily::Cdna3 &&
-         arch != rocjitsu::IsaFamily::Cdna4 && arch != rocjitsu::IsaFamily::Rdna3_5) ||
-        op.vgpr_msb_role() == VgprMsbRole::None || !wf.num_vgprs()) {
+    if (!checks_valu_source_bank(arch) || op.vgpr_msb_role() == VgprMsbRole::None ||
+        !wf.num_vgprs()) {
       return std::nullopt;
     }
     const auto base = wf.vgpr_alloc().base;
