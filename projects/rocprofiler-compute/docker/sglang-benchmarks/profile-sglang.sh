@@ -29,7 +29,7 @@ MODEL=$DEFAULT_MODEL
 MODEL_WEIGHTS=$DEFAULT_MODEL_WEIGHTS
 
 usage() {
-    echo "Usage: $0 [--mode offline] [--profiler rocprof-compute|rocprofv3] [--gpus N] [--multiprocessing 0|1] [--model HF_ID] [--model-weights PATH]" >&2
+    echo "Usage: $0 [--mode offline|online] [--profiler rocprof-compute|rocprofv3] [--gpus N] [--multiprocessing 0|1] [--model HF_ID] [--model-weights PATH]" >&2
     exit 2
 }
 
@@ -66,13 +66,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$MODE" in
-    offline) ;;
-    online)
-        echo "mode online is not supported. Use --mode offline." >&2
-        exit 2
-        ;;
+    offline | online) ;;
     *)
-        echo "mode must be offline" >&2
+        echo "mode must be offline or online" >&2
         exit 2
         ;;
 esac
@@ -98,17 +94,20 @@ case "$MULTIPROCESSING" in
         ;;
 esac
 
-if [[ "$MULTIPROCESSING" == 0 && "$GPUS" -ne 1 ]]; then
+if [[ "$MODE" == offline && "$MULTIPROCESSING" == 0 && "$GPUS" -ne 1 ]]; then
     echo "gpus must be 1: sglang_offline.py is profiled on one GPU" >&2
     exit 2
 fi
 
 ROOT=$(cd "$(dirname "$0")" && pwd)
-if [[ "$MULTIPROCESSING" == 1 ]]; then
-    WORKLOAD=(python "$ROOT/sglang_engine_offline.py" --model "$MODEL" --gpus "$GPUS")
+if [[ "$MODE" == online ]]; then
+    WORKLOAD=(python "$ROOT/sglang_online.py")
+elif [[ "$MULTIPROCESSING" == 1 ]]; then
+    WORKLOAD=(python "$ROOT/sglang_engine_offline.py")
 else
-    WORKLOAD=(python "$ROOT/sglang_offline.py" --model "$MODEL" --gpus "$GPUS")
+    WORKLOAD=(python "$ROOT/sglang_offline.py")
 fi
+WORKLOAD+=(--model "$MODEL" --gpus "$GPUS")
 if [[ -n "$MODEL_WEIGHTS" ]]; then
     WORKLOAD+=(--model-weights "$MODEL_WEIGHTS")
 fi
@@ -151,7 +150,10 @@ field() {
     if [[ "$GPUS" -gt 1 ]]; then
         echo "note: tp_size > 1 starts one worker per GPU; counter files are expected to be empty"
     fi
-    if [[ "$MULTIPROCESSING" == 1 ]]; then
+    if [[ "$MODE" == online ]]; then
+        echo "note: online starts launch_server as a child; counter files are expected to be empty"
+    fi
+    if [[ "$MODE" == offline && "$MULTIPROCESSING" == 1 ]]; then
         echo "note: multiprocessing 1 runs sglang_engine_offline.py; counter files are expected to be empty"
     fi
 } | tee "$OUT/run.log"
