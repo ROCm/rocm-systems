@@ -652,22 +652,27 @@ Shell scripts are bash, not POSIX sh: start them with `#!/usr/bin/env bash`
 
   CI: [hipfile-shellcheck.yml](../../.github/workflows/hipfile-shellcheck.yml),
   when a `.sh` file or the workflow file changes.
-- **The shell embedded in the hipFile workflows must be shellcheck-clean
-  too.** Every `run:` block in `.github/workflows/hipfile-*.yml` is a bash
-  script, and the shellcheck workflow doesn't look at them. Check them with
-  [actionlint](https://github.com/rhysd/actionlint), which runs shellcheck on
-  each `run:` block, from the top of the monorepo:
+- **actionlint** on the hipFile workflows, with
+  [`.actionlint.yaml`](.actionlint.yaml).
+  [actionlint](https://github.com/rhysd/actionlint) finds mistakes that keep
+  GitHub from running a workflow, such as a duplicate step ID or a reference
+  to a job or step that doesn't exist. GitHub doesn't report these as
+  failures on a PR; the workflow's checks just never appear. actionlint also
+  runs shellcheck on every `run:` block in `.github/workflows/hipfile-*.yml`,
+  which the shellcheck workflow doesn't look at. Run it from the top of the
+  monorepo, with shellcheck on `PATH`:
 
   ```bash
-  actionlint .github/workflows/hipfile-*.yml
+  actionlint -config-file projects/hipfile/.actionlint.yaml \
+    .github/workflows/hipfile-*.yml
   ```
 
-  **Advisory** for existing workflows, which have many findings
-  (mostly unquoted variables); a `run:` block you add or change must be
-  clean. actionlint also flags the self-hosted `AIS` runner label, which is
-  spurious. Neither tool sees the scripts passed to `bash -c` inside
-  `docker exec`, so hold those to the same standard by hand. Nothing in CI
-  runs actionlint.
+  The configuration declares the self-hosted `AIS` runner label. Neither
+  tool sees the scripts passed to `bash -c` inside `docker exec`, so hold
+  those to the same standard by hand. CI:
+  [hipfile-actionlint.yml](../../.github/workflows/hipfile-actionlint.yml),
+  which sets the actionlint and ShellCheck versions it uses, when a hipFile
+  workflow or `.actionlint.yaml` changes.
 
 ### CMake
 
