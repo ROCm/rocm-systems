@@ -14,7 +14,7 @@
 // their own value, and the caller thread is unaffected.
 //
 // Engine-byte isolation (drain bytes don't cross pids) is covered by
-// perfetto_engine_cached.drain_two_sources_no_cross_mixing. End-to-end
+// perfetto_engine_cached.drain_two_sources_no_cross_bleed. End-to-end
 // integration is covered by tests/pytest/test_cached_perfetto_isolation.py.
 
 namespace

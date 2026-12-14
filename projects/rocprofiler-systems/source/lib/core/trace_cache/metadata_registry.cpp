@@ -74,16 +74,16 @@ to_json(const info::process& process)
 }
 
 info::process
-from_json_process(const nlohmann::json& _json)
+from_json_process(const nlohmann::json& json)
 {
-    info::process p;
-    p.pid               = _json["pid"].get<decltype(p.pid)>();
-    p.ppid              = _json["ppid"].get<decltype(p.ppid)>();
-    p.command           = _json["command"].get<std::string>();
-    p.start_timeline_ns = _json["start_timeline_ns"].get<std::uint64_t>();
-    p.start_realtime_ns = _json["start_realtime_ns"].get<std::uint64_t>();
-    p.end_timeline_ns   = _json["end_timeline_ns"].get<std::uint64_t>();
-    return p;
+    info::process process;
+    process.pid               = json["pid"].get<pid_t>();
+    process.ppid              = json["ppid"].get<pid_t>();
+    process.command           = json["command"].get<std::string>();
+    process.start_timeline_ns = json["start_timeline_ns"].get<std::uint64_t>();
+    process.start_realtime_ns = json["start_realtime_ns"].get<std::uint64_t>();
+    process.end_timeline_ns   = json["end_timeline_ns"].get<std::uint64_t>();
+    return process;
 }
 
 nlohmann::json

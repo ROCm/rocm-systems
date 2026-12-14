@@ -384,11 +384,11 @@ TEST(perfetto_engine_cached, drain_one_source_one_record)
     EXPECT_TRUE(sink->finalized());
 }
 
-TEST(perfetto_engine_cached, drain_two_sources_no_cross_mixing)
+TEST(perfetto_engine_cached, drain_two_sources_no_cross_bleed)
 {
     // Two sources with different pids; engine.stop() must produce two
     // records, each containing only its source's framed bytes (no
-    // cross-pid mixing in the engine's per-pid collector). Per-source
+    // cross-pid bleed in the engine's per-pid collector). Per-source
     // drain order is intentionally unspecified — the engine iterates an
     // unordered_map, so assertions accept either order.
     rocprofsys::core::cached_perfetto_engine engine{ make_test_config() };
@@ -626,7 +626,7 @@ TEST(perfetto_engine_cached, stop_rethrows_first_drain_exception_after_finalize)
         << target->first_thrown_pid() << "), got: " << caught_message;
 }
 
-TEST(perfetto_engine_cached, concurrent_append_packet_with_machine_id_no_loss_or_mixing)
+TEST(perfetto_engine_cached, concurrent_append_packet_with_machine_id_no_loss_or_bleed)
 {
     // The lock-free hot path: after preregister_pids freezes the per-pid
     // map, parser threads call append_packet_with_machine_id against their own pid
