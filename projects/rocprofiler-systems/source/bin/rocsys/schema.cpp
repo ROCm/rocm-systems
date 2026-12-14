@@ -28,14 +28,14 @@ namespace rocprofsys::rocsys
 {
 namespace
 {
-/// A short --traces name for a ROCPROFSYS_ROCM_DOMAINS value.
+/// A short --trace name for a ROCPROFSYS_ROCM_DOMAINS value.
 struct domain_alias
 {
     std::string_view name;
     std::string_view domain;
 };
 
-/// A --traces name that turns on a host runtime through its ROCPROFSYS_USE_* switch.
+/// A --trace name that turns on a host runtime through its ROCPROFSYS_USE_* switch.
 struct runtime_trace
 {
     std::string_view name;
@@ -57,7 +57,7 @@ constexpr auto k_runtime_traces = std::to_array<runtime_trace>({
     { .name = "openshmem", .use_switch = env_vars::USE_OPENSHMEM },
 });
 
-/// Switches that add a ROCm domain on their own. --traces turns them off, so only the
+/// Switches that add a ROCm domain on their own. --trace turns them off, so only the
 /// domains it lists are traced.
 constexpr auto k_domain_switches =
     std::to_array<std::string_view>({ env_vars::USE_RCCLP, env_vars::USE_OMPT });
@@ -100,10 +100,10 @@ private:
 };
 
 parser::schema_param
-traces(const std::vector<std::string>& default_domains)
+trace(const std::vector<std::string>& default_domains)
 {
     auto param        = parser::schema_param{};
-    param.id          = "traces";
+    param.id          = "trace";
     param.category    = "tracing";
     param.description = "APIs and runtimes to trace; names left out are not traced";
     auto defaults =
@@ -122,13 +122,17 @@ traces(const std::vector<std::string>& default_domains)
         choices.emplace_back(item.name);
     }
     param.details = {
-        fmt::format("default: {}", fmt::join(defaults, " ")),
         fmt::format("choices: {}", fmt::join(choices, ", ")),
         "Run 'rocsys avail -S -d -r ROCM_DOMAINS' to list every supported SDK trace "
         "domain name",
     };
-    param.type    = parser::param_type::enumeration_list;
-    param.arg     = "--traces";
+    param.type = parser::param_type::enumeration_list;
+    param.default_value =
+        fmt::format("{}", fmt::join(defaults, parser::k_list_separator));
+    param.arg         = "--trace";
+    param.arg_aliases = { "--traces" };
+    param.deprecated =
+        parser::deprecation{ .replacement = "--trace", .spellings = { "--traces" } };
     param.backend = std::string{ k_trace_backend };
     return param;
 }
@@ -136,26 +140,28 @@ traces(const std::vector<std::string>& default_domains)
 parser::schema_param
 output_path()
 {
-    auto param        = parser::schema_param{};
-    param.id          = "output_path";
-    param.category    = "output";
-    param.description = "Directory for output files";
-    param.type        = parser::param_type::path;
-    param.env         = env_vars::OUTPUT_PATH;
-    param.arg         = "--output-path";
+    auto param          = parser::schema_param{};
+    param.id            = "output_path";
+    param.category      = "output";
+    param.description   = "Directory for output files";
+    param.type          = parser::param_type::path;
+    param.default_value = "rocprofiler-systems-%tag%-output";
+    param.env           = env_vars::OUTPUT_PATH;
+    param.arg           = "--output-path";
     return param;
 }
 
 parser::schema_param
 log_level()
 {
-    auto param        = parser::schema_param{};
-    param.id          = "log_level";
-    param.category    = "logging";
-    param.description = "Log level";
-    param.type        = parser::param_type::enumeration;
-    param.env         = env_vars::LOG_LEVEL;
-    param.arg         = "--log-level";
+    auto param          = parser::schema_param{};
+    param.id            = "log_level";
+    param.category      = "logging";
+    param.description   = "Log level";
+    param.type          = parser::param_type::enumeration;
+    param.default_value = "info";
+    param.env           = env_vars::LOG_LEVEL;
+    param.arg           = "--log-level";
     // Every spelling the tool's logger reads: warning is warn, and err is error.
     param.choices = { "trace", "debug", "info",     "warn", "warning",
                       "error", "err",   "critical", "off" };
@@ -167,7 +173,7 @@ parser::schema
 make_schema(const std::vector<std::string>& default_domains)
 {
     auto catalog = parser::schema{};
-    for(auto& param : std::vector{ traces(default_domains), output_path(), log_level() })
+    for(auto& param : std::vector{ trace(default_domains), output_path(), log_level() })
     {
         const auto param_id = param.id;
         if(!catalog.add_param(std::move(param)))
@@ -195,7 +201,7 @@ make_catalog(const rocm_domains& domains)
 }
 
 parser::value_map_t
-traces_environment(const std::vector<std::string>& names)
+trace_environment(const std::vector<std::string>& names)
 {
     const auto listed = [&names](std::string_view name) {
         return std::ranges::find(names, name) != names.end();

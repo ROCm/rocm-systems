@@ -596,4 +596,14 @@ configuration_parser::config_schema() const
     return m_store->config_schema();
 }
 
+std::optional<config_source>
+configuration_parser::source_of(std::string_view param_id) const
+{
+    if(m_store == nullptr)
+    {
+        return std::nullopt;
+    }
+    return m_store->source_of(param_id);
+}
+
 }  // namespace rocprofsys::parser

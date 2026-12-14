@@ -97,7 +97,7 @@ details_hint(std::string_view program)
 {
     return fmt::format(
         "Use '{0} <option> --help' for one rocsys option in full, such as\n"
-        "'{0} traces --help', '{0} --help=<category>' for one category,\n"
+        "'{0} trace --help', '{0} --help=<category>' for one category,\n"
         "and '{0} --help=all' for every option.\n",
         program);
 }
@@ -135,6 +135,16 @@ asks_for_help(int argc, char** argv, int start)
 make_tool_result(const subcommand_spec* spec, bool strip_subcommand, int argc,
                  char** argv)
 {
+    const auto options =
+        before_separator(payload(argc, argv, payload_index(strip_subcommand)));
+    const auto topic = std::ranges::find_if(options, is_topic_help_flag, as_text);
+    if(spec->make_catalog != nullptr && topic != options.end())
+    {
+        return { .kind             = dispatch_kind::show_subcommand_help,
+                 .spec             = spec,
+                 .strip_subcommand = strip_subcommand,
+                 .topic            = help_topic(*topic) };
+    }
     const auto kind = asks_for_help(argc, argv, payload_index(strip_subcommand))
                           ? dispatch_kind::show_subcommand_help
                           : dispatch_kind::run_subcommand;
@@ -328,7 +338,7 @@ rocsys options:
 {options}Examples:
   {program} -- ./app
   {program} profile -- ./app
-  {program} --traces hip mpi -- ./app
+  {program} --trace hip mpi -- ./app
   {program} instrument -- ./app
   {program} rewrite -- ./app
 
