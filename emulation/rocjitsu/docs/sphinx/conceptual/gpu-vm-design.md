@@ -47,6 +47,17 @@ they share derives from `amdgpu::WorkgroupProcessor`, is built by the
 factory of its own component type, and builds the compute units the
 topology declares in it.
 
+On RDNA, a WGP-mode workgroup runs all its waves on one compute unit of
+a pair and uses the pair's combined LDS. A `wgp` of two compute units is
+a pair, and compute units directly in the shader engine pair in order.
+A `wgp` of one compute unit has no pair: it never pairs with a
+neighboring `wgp` or compute unit. A WGP-mode kernel needs at least one
+pair whose compute units the queue's CU mask enables, with LDS for the
+workgroup and one compute unit whose register blocks and wave slots can
+hold all its waves. This holds even when the kernel requests no LDS.
+Without such a pair, admission rejects the dispatch with
+`WgpTopologyUnavailable`.
+
 On gfx1250, one `compute_unit` models both physical CUs of a WGP and
 has its own WGP_ID. A `wgp` there holds one `compute_unit`, or the
 compute units sit directly in the shader engine. A `wgp` of two
