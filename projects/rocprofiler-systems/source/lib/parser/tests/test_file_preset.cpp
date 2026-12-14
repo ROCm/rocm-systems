@@ -3,6 +3,7 @@
 
 #include "parser/cli_parser.hpp"
 #include "parser/config_store.hpp"
+#include "parser/default_parser.hpp"
 #include "parser/env_parser.hpp"
 #include "parser/file_parser.hpp"
 #include "parser/parse_result.hpp"
@@ -16,6 +17,7 @@
 #include <nlohmann/json_fwd.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
@@ -80,6 +82,32 @@ make_schema()
     components.arg      = "--components";
     add_param(value, std::move(trace));
     add_param(value, std::move(freq));
+    add_param(value, std::move(components));
+    return value;
+}
+
+/// Defaults of each type, and "label", which has none.
+schema
+make_defaulted_schema()
+{
+    schema value{};
+    auto   freq              = make_param("freq", param_type::integer);
+    freq.category            = "sampling";
+    freq.description         = "Samples per second";
+    freq.default_value       = "2";
+    auto label               = make_param("label", param_type::string);
+    label.category           = "sampling";
+    auto trace               = make_param("trace", param_type::boolean);
+    trace.category           = "tracing";
+    trace.description        = "Trace the run";
+    trace.default_value      = "false";
+    auto components          = make_param("components", param_type::enumeration_list);
+    components.category      = "sampling";
+    components.choices       = { "wall_clock", "cpu_clock" };
+    components.default_value = "wall_clock,cpu_clock";
+    add_param(value, std::move(freq));
+    add_param(value, std::move(label));
+    add_param(value, std::move(trace));
     add_param(value, std::move(components));
     return value;
 }
@@ -395,6 +423,117 @@ TEST(parser_file, an_empty_category_key_does_not_name_uncategorized_parameters)
     EXPECT_TRUE(parsed.values.empty());
     ASSERT_EQ(parsed.errors.size(), 1U);
     expect_mentions(parsed.errors, "unknown category");
+}
+
+TEST(parser_file, config_template_sets_each_default_after_its_description)
+{
+    const auto document = config_template(make_defaulted_schema());
+    EXPECT_EQ(document.dump(), nlohmann::ordered_json::parse(R"({
+        "sampling": {
+            "_freq": "Samples per second", "freq": 2,
+            "components": [ "wall_clock", "cpu_clock" ]
+        },
+        "tracing": { "_trace": "Trace the run", "trace": false }
+    })")
+                                   .dump());
+}
+
+TEST(parser_file, config_template_reads_back_as_the_defaults)
+{
+    const auto config_schema = make_defaulted_schema();
+    const auto parsed        = file_parser{}.parse(
+        config_schema, nlohmann::json::parse(config_template(config_schema).dump()));
+    EXPECT_TRUE(parsed.errors.empty());
+    EXPECT_EQ(parsed.values, default_parser{}.parse(config_schema).values);
+}
+
+TEST(parser_file, config_template_leaves_out_omitted_and_uncategorized_parameters)
+{
+    auto config_schema   = schema{};
+    auto kept            = make_param("kept", param_type::integer);
+    kept.category        = "misc";
+    kept.default_value   = "1";
+    auto action          = make_param("action", param_type::boolean);
+    action.category      = "misc";
+    action.default_value = "false";
+    auto loose           = make_param("loose", param_type::integer);
+    loose.default_value  = "2";
+    add_param(config_schema, std::move(kept));
+    add_param(config_schema, std::move(action));
+    add_param(config_schema, std::move(loose));
+
+    constexpr auto k_omitted = std::to_array<std::string_view>({ "action" });
+    EXPECT_EQ(config_template(config_schema, k_omitted).dump(), R"({"misc":{"kept":1}})");
+}
+
+TEST(parser_file, config_template_writes_no_comment_over_a_parameter)
+{
+    auto config_schema   = schema{};
+    auto note            = make_param("note", param_type::integer);
+    note.category        = "misc";
+    note.description     = "A note";
+    note.default_value   = "1";
+    auto hidden          = make_param("_note", param_type::integer);
+    hidden.category      = "misc";
+    hidden.default_value = "2";
+    add_param(config_schema, std::move(note));
+    add_param(config_schema, std::move(hidden));
+
+    EXPECT_EQ(config_template(config_schema).dump(), R"({"misc":{"note":1,"_note":2}})");
+}
+
+TEST(parser_file, config_template_text_writes_sections_comments_and_settings)
+{
+    EXPECT_EQ(config_template_text(make_defaulted_schema(), "profile"),
+              "[profile.sampling]\n"
+              "# Samples per second\n"
+              "freq = 2\n"
+              "components = wall_clock,cpu_clock\n"
+              "\n"
+              "[profile.tracing]\n"
+              "# Trace the run\n"
+              "trace = false\n");
+}
+
+TEST(parser_file, config_template_text_without_a_prefix_or_a_value)
+{
+    auto config_schema   = schema{};
+    auto note            = make_param("note", param_type::string);
+    note.category        = "misc";
+    note.description     = "Line one\nLine two";
+    note.default_value   = "";
+    auto action          = make_param("action", param_type::boolean);
+    action.category      = "misc";
+    action.default_value = "false";
+    add_param(config_schema, std::move(note));
+    add_param(config_schema, std::move(action));
+
+    constexpr auto k_omitted = std::to_array<std::string_view>({ "action" });
+    EXPECT_EQ(config_template_text(config_schema, "", k_omitted),
+              "[misc]\n# Line one\n# Line two\nnote =\n");
+}
+
+TEST(parser_file, config_template_text_rejects_an_invalid_default)
+{
+    auto config_schema = schema{};
+    auto freq          = make_param("freq", param_type::integer);
+    freq.category      = "sampling";
+    freq.default_value = "often";
+    add_param(config_schema, std::move(freq));
+
+    EXPECT_THROW(static_cast<void>(config_template_text(config_schema, "profile")),
+                 std::logic_error);
+}
+
+TEST(parser_file, config_template_rejects_an_invalid_default)
+{
+    auto config_schema = schema{};
+    auto freq          = make_param("freq", param_type::integer);
+    freq.category      = "sampling";
+    freq.default_value = "often";
+    add_param(config_schema, std::move(freq));
+
+    EXPECT_THROW(static_cast<void>(config_template(config_schema)), std::logic_error);
 }
 
 TEST(parser_preset, maps_environment_settings_to_parameters)

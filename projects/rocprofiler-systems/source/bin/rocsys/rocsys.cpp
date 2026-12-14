@@ -8,6 +8,7 @@
 #include "common/path.hpp"
 #include "common/preset_registry.hpp"
 #include "common/tool_runner.hpp"
+#include "rocsys/option_export.hpp"
 #include "rocsys/options.hpp"
 #include "rocsys/profile/schema.hpp"
 #include "rocsys/verb/help.hpp"
@@ -19,6 +20,7 @@
 #include "core/sdk/tracing-config.hpp"
 #include "parser/schema.hpp"
 
+#include <nlohmann/json_fwd.hpp>
 #include <timemory/utility/argparse.hpp>
 
 #include <stdlib.h>  // POSIX ::setenv
@@ -28,10 +30,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -41,6 +45,7 @@
 namespace
 {
 constexpr int              k_exec_failure_status = 127;
+constexpr int              k_json_indent         = 2;
 constexpr std::string_view k_output_prefix       = "ROCPROFSYS: ";
 
 // enable_version exits on success. The exit below runs only if that action did not.
@@ -337,6 +342,60 @@ print_verb_help(const rocprofsys::cli::dispatch_result& parsed, std::string_view
     return EXIT_SUCCESS;
 }
 
+/// Write @p text, which the message calls @p what, to @p path, or to standard output for
+/// k_standard_output. @p text ends with its own newline.
+[[nodiscard]] int
+write_export(const std::string& text, std::string_view what, std::string_view path,
+             std::string_view program)
+{
+    if(path == rocprofsys::cli::k_standard_output)
+    {
+        std::cout << text;
+        return EXIT_SUCCESS;
+    }
+    auto file = std::ofstream{ std::string{ path } };
+    if(file)
+    {
+        file << text;
+        file.close();
+    }
+    if(!file)
+    {
+        const int write_error = errno;
+        std::cerr << program << ": failed to write '" << path
+                  << "': " << std::strerror(write_error) << '\n';
+        return EXIT_FAILURE;
+    }
+    std::cout << program << ": wrote the " << what << " to " << path << '\n';
+    return EXIT_SUCCESS;
+}
+
+/// Write the export @p parsed asks for to its output path.
+[[nodiscard]] int
+run_export(const rocprofsys::cli::dispatch_result& parsed, std::string_view program)
+{
+    switch(parsed.kind)
+    {
+        case rocprofsys::cli::dispatch_kind::export_config:
+            return write_export(
+                rocprofsys::rocsys::export_config(installed_rocm_domains())
+                        .dump(k_json_indent) +
+                    '\n',
+                "configuration file", parsed.output_path, program);
+        case rocprofsys::cli::dispatch_kind::export_config_text:
+            return write_export(
+                rocprofsys::rocsys::export_config_text(installed_rocm_domains()),
+                "configuration file", parsed.output_path, program);
+        case rocprofsys::cli::dispatch_kind::export_full_config:
+            return write_export(
+                rocprofsys::rocsys::export_full_config(installed_rocm_domains())
+                        .dump(k_json_indent) +
+                    '\n',
+                "full configuration", parsed.output_path, program);
+        default: throw std::logic_error("run_export: the dispatch is not an export");
+    }
+}
+
 /// One rocsys option in full, as "rocsys trace --help" asks for "--trace".
 [[nodiscard]] int
 print_option_help(const rocprofsys::cli::dispatch_result& parsed)
@@ -371,6 +430,13 @@ main(int argc, char** argv)
             return print_option_help(parsed);
         case rocprofsys::cli::dispatch_kind::show_version:
             return exit_with_version(program);
+        case rocprofsys::cli::dispatch_kind::show_export_help:
+            rocprofsys::cli::print_export_help(std::cout, program);
+            return EXIT_SUCCESS;
+        case rocprofsys::cli::dispatch_kind::export_config:
+        case rocprofsys::cli::dispatch_kind::export_config_text:
+        case rocprofsys::cli::dispatch_kind::export_full_config:
+            return run_export(parsed, program);
         case rocprofsys::cli::dispatch_kind::error:
             std::cerr << parsed.error_message << '\n';
             return EXIT_FAILURE;

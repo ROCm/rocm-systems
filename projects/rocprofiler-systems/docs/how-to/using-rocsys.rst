@@ -163,6 +163,37 @@ Subcommands
      - Profiles a Python application through ``rocprof-sys-python``. Its flags are the Python-script options, such as ``-b``, ``-I``, and ``-E``, not ``--preset``.
      - :doc:`profiling-python-scripts`
 
+``rocsys --help`` also lists ``export``, which runs no tool. See
+:ref:`rocsys-export-config`.
+
+.. _rocsys-export-config:
+
+Exporting the configuration
+===========================
+
+``rocsys export config`` writes the ``rocsys`` options in one of two forms:
+
+- ``rocsys export config`` writes a configuration file with every option that has a
+  default, set to that default, with its description. It writes ``rocsys-config.json``.
+- ``rocsys export config --full`` (or ``-f``) writes every option ``rocsys`` reads,
+  with its type, choices, default, command-line spelling etc. It writes
+  ``rocsys-config-full.json``.
+
+Each form is written in the current directory, replacing a file of that name.
+``--output <path>`` (or ``-o <path>``) names another file, and ``--output -`` writes to
+standard output:
+
+.. code-block:: shell
+
+   rocsys export config
+   rocsys export config --output /tmp/my-config.json
+   rocsys export config --format text
+   rocsys export config --full
+   rocsys export config --full --output - | jq '.schemas[].mode'
+
+In the configuration file, the options are grouped by mode, then by category. The key
+``_<option>`` before each value holds that option's description.
+
 Examples
 ========
 

@@ -9,7 +9,9 @@
 
 #include <nlohmann/json_fwd.hpp>
 
+#include <span>
 #include <string>
+#include <string_view>
 
 namespace rocprofsys::parser
 {
@@ -49,5 +51,33 @@ public:
 /// Category document for @p resolved. Defaults and uncategorized parameters are omitted.
 [[nodiscard]] nlohmann::json
 catalog_document(const schema& config_schema, const resolved_config& resolved);
+
+/**
+ * A configuration file to edit: every parameter that has a default_value, set to it,
+ * in the category document the file parser reads, with categories in the order of
+ * catalog_document(). Before each value, the key "_<id>" holds the parameter's
+ * description, which the file parser ignores; it is left out when the description is
+ * empty or another parameter has that id. Keys keep the order they are written in.
+ * Parameters whose id is in @p omitted_ids, and those whose category is empty, are left
+ * out.
+ * @throws std::logic_error if a default_value is not a value its parameter accepts,
+ * which is a bug in the schema.
+ */
+[[nodiscard]] nlohmann::ordered_json
+config_template(const schema&                     config_schema,
+                std::span<const std::string_view> omitted_ids = {});
+
+/**
+ * config_template() as text, for a person to edit. Each category starts with a
+ * "[<section_prefix>.<category>]" line, or "[<category>]" when @p section_prefix is
+ * empty, after a blank line except the first. Each parameter follows as its description,
+ * each line after "# ", then "<id> = <value>", with the value as format_value() writes
+ * it, so a list is joined with commas. An empty value is written as "<id> =".
+ * @throws std::logic_error if a default_value is not a value its parameter accepts,
+ * which is a bug in the schema.
+ */
+[[nodiscard]] std::string
+config_template_text(const schema& config_schema, std::string_view section_prefix,
+                     std::span<const std::string_view> omitted_ids = {});
 
 }  // namespace rocprofsys::parser

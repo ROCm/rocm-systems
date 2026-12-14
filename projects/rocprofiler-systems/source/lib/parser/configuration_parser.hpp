@@ -10,6 +10,8 @@
 #include "parser/preset_parser.hpp"
 #include "parser/schema.hpp"
 
+#include <nlohmann/json_fwd.hpp>
+
 #include <functional>
 #include <memory>
 #include <optional>
@@ -105,6 +107,10 @@ public:
     /// The category document catalog_document() writes, which the file parser reads
     /// back the same. Defaults are omitted.
     [[nodiscard]] std::string export_as_json() const;
+    /// schema_document() for the catalog and the registered backends, so a row's
+    /// choices include the names its backend lists. An empty object before
+    /// initialize().
+    [[nodiscard]] nlohmann::json export_schema() const;
 
     /// Copy export_as_environment() into the process environment.
     /// @throws std::runtime_error if a variable cannot be set.

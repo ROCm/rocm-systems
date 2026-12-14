@@ -183,22 +183,6 @@ append_usage(std::ostream& out, const schema_param& param)
     out << '\n';
 }
 
-/// The row's own choices, then the names its registered backend lists, the names
-/// backend_interface::accepts() checks a value against.
-std::vector<std::string>
-choice_names(const schema_param& param, const backend_registry* backends)
-{
-    auto        names = param.choices;
-    const auto* found =
-        backends == nullptr || !param.backend ? nullptr : backends->find(*param.backend);
-    if(found != nullptr)
-    {
-        const auto listed = found->choices(param);
-        names.insert(names.end(), listed.begin(), listed.end());
-    }
-    return names;
-}
-
 void
 append_choices(std::ostream& out, const schema_param& param,
                const backend_registry* backends)

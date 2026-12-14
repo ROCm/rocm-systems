@@ -14,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace rocprofsys::parser
 {
@@ -56,6 +57,20 @@ backend_registry::find(std::string_view name) const
     const std::shared_lock<std::shared_mutex> lock{ m_mutex };
     const auto                                found = m_backends.find(name);
     return found == m_backends.end() ? nullptr : found->second.get();
+}
+
+std::vector<std::string>
+choice_names(const schema_param& param, const backend_registry* backends)
+{
+    auto        names = param.choices;
+    const auto* found =
+        backends == nullptr || !param.backend ? nullptr : backends->find(*param.backend);
+    if(found != nullptr)
+    {
+        const auto listed = found->choices(param);
+        names.insert(names.end(), listed.begin(), listed.end());
+    }
+    return names;
 }
 
 }  // namespace rocprofsys::parser

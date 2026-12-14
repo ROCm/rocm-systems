@@ -91,4 +91,10 @@ private:
     std::map<std::string, std::unique_ptr<backend_interface>, std::less<>> m_backends;
 };
 
+/// @p param's own choices, then the names its backend lists when @p backends has it: the
+/// names backend_interface::accepts() checks a value against. A null @p backends skips
+/// that lookup.
+[[nodiscard]] std::vector<std::string>
+choice_names(const schema_param& param, const backend_registry* backends);
+
 }  // namespace rocprofsys::parser

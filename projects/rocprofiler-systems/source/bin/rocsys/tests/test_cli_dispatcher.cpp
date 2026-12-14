@@ -125,6 +125,28 @@ expect_subcommand_help(std::initializer_list<const char*> tokens, std::string_vi
     ASSERT_NE(result.spec, nullptr);
     EXPECT_EQ(result.spec->name, name);
 }
+
+void
+expect_export_error(std::initializer_list<const char*> tokens, std::string_view message)
+{
+    auto       args   = argv_builder(tokens);
+    const auto result = parse_dispatch(args.argc(), args.argv(), "rocsys");
+    EXPECT_EQ(result.kind, dispatch_kind::error) << message;
+    EXPECT_EQ(result.error_message,
+              std::string{ message } +
+                  "hint: run 'rocsys export --help' for what it exports.");
+}
+
+void
+expect_export_output(std::initializer_list<const char*> tokens, std::string_view path,
+                     dispatch_kind kind = dispatch_kind::export_config)
+{
+    auto       args   = argv_builder(tokens);
+    const auto result = parse_dispatch(args.argc(), args.argv(), "rocsys");
+    EXPECT_EQ(result.kind, kind) << args.storage.back();
+    EXPECT_EQ(result.output_path, path) << args.storage.back();
+    EXPECT_EQ(result.spec, nullptr);
+}
 }  // namespace
 
 TEST(cli_dispatcher_test, no_args_shows_help)
@@ -653,4 +675,140 @@ TEST(cli_dispatcher_test, print_help_lists_subcommands_and_example)
     EXPECT_LT(causal, instrument);
     EXPECT_LT(instrument, rewrite);
     EXPECT_LT(rewrite, python);
+    const auto export_row =
+        text.find("\n  export        Export the rocsys options as JSON or text\n");
+    ASSERT_NE(export_row, std::string::npos) << text;
+    EXPECT_LT(python, export_row);
+    EXPECT_NE(text.find("\n  rocsys export config\n  rocsys export config --format text\n"
+                        "  rocsys export config --full\n"),
+              std::string::npos)
+        << text;
+}
+
+TEST(cli_dispatcher_test, export_config_writes_the_default_file_and_runs_no_subcommand)
+{
+    expect_export_output({ "rocsys", "export", "config" }, "rocsys-config.json");
+}
+
+TEST(cli_dispatcher_test, export_config_full_writes_its_own_default_file)
+{
+    expect_export_output({ "rocsys", "export", "config", "--full" },
+                         "rocsys-config-full.json", dispatch_kind::export_full_config);
+    expect_export_output({ "rocsys", "export", "config", "-f" },
+                         "rocsys-config-full.json", dispatch_kind::export_full_config);
+}
+
+TEST(cli_dispatcher_test, export_config_output_names_the_file_in_each_spelling)
+{
+    expect_export_output({ "rocsys", "export", "config", "--output", "out/a.json" },
+                         "out/a.json");
+    expect_export_output({ "rocsys", "export", "config", "--output=out/a.json" },
+                         "out/a.json");
+    expect_export_output({ "rocsys", "export", "config", "-o", "out/a.json" },
+                         "out/a.json");
+    expect_export_output({ "rocsys", "export", "config", "-o=out/a.json" }, "out/a.json");
+    expect_export_output({ "rocsys", "export", "config", "--output", "-" }, "-");
+}
+
+TEST(cli_dispatcher_test, export_config_takes_full_and_output_in_either_order)
+{
+    expect_export_output({ "rocsys", "export", "config", "--full", "-o", "a.json" },
+                         "a.json", dispatch_kind::export_full_config);
+    expect_export_output({ "rocsys", "export", "config", "--output=a.json", "-f" },
+                         "a.json", dispatch_kind::export_full_config);
+}
+
+TEST(cli_dispatcher_test, export_config_options_need_a_path_and_come_once)
+{
+    expect_export_error({ "rocsys", "export", "config", "--output" },
+                        "error: option '--output' requires a path\n");
+    expect_export_error({ "rocsys", "export", "config", "-f", "-o=" },
+                        "error: option '-o' requires a path\n");
+    expect_export_error(
+        { "rocsys", "export", "config", "-o", "a.json", "b.json" },
+        "error: unexpected argument 'b.json' after 'rocsys export config'\n");
+    expect_export_error(
+        { "rocsys", "export", "config", "--output=a.json", "--output=b.json" },
+        "error: unexpected argument '--output=b.json' after 'rocsys export config'\n");
+    expect_export_error({ "rocsys", "export", "config", "--full", "-f" },
+                        "error: unexpected argument '-f' after 'rocsys export config'\n");
+    expect_export_error(
+        { "rocsys", "export", "config", "--full=yes" },
+        "error: unexpected argument '--full=yes' after 'rocsys export config'\n");
+}
+
+TEST(cli_dispatcher_test, export_config_format_chooses_json_or_text)
+{
+    expect_export_output({ "rocsys", "export", "config", "--format", "text" },
+                         "rocsys-config.txt", dispatch_kind::export_config_text);
+    expect_export_output(
+        { "rocsys", "export", "config", "--format=text", "-o", "my.txt" }, "my.txt",
+        dispatch_kind::export_config_text);
+    expect_export_output({ "rocsys", "export", "config", "--format", "json" },
+                         "rocsys-config.json");
+    expect_export_output({ "rocsys", "export", "config", "-f", "--format=json" },
+                         "rocsys-config-full.json", dispatch_kind::export_full_config);
+}
+
+TEST(cli_dispatcher_test, export_config_format_needs_a_known_format_once)
+{
+    expect_export_error({ "rocsys", "export", "config", "--format" },
+                        "error: option '--format' requires a format\n");
+    expect_export_error({ "rocsys", "export", "config", "--format", "yaml" },
+                        "error: unknown format 'yaml'; use json or text\n");
+    expect_export_error(
+        { "rocsys", "export", "config", "--format=text", "--format=json" },
+        "error: unexpected argument '--format=json' after 'rocsys export config'\n");
+    expect_export_error({ "rocsys", "export", "config", "--full", "--format", "text" },
+                        "error: '--full' writes json only\n");
+}
+
+TEST(cli_dispatcher_test, a_help_flag_after_export_shows_its_help)
+{
+    for(const char* flag : { "--help", "-h", "-?" })
+    {
+        auto bare        = argv_builder{ "rocsys", "export", flag };
+        auto with_config = argv_builder{ "rocsys", "export", "config", "--full", flag };
+        EXPECT_EQ(parse_dispatch(bare.argc(), bare.argv(), "rocsys").kind,
+                  dispatch_kind::show_export_help)
+            << flag;
+        EXPECT_EQ(parse_dispatch(with_config.argc(), with_config.argv(), "rocsys").kind,
+                  dispatch_kind::show_export_help)
+            << flag;
+    }
+}
+
+TEST(cli_dispatcher_test, export_needs_the_config_target)
+{
+    expect_export_error({ "rocsys", "export" },
+                        "error: name what to export: rocsys export config\n");
+    expect_export_error({ "rocsys", "export", "schema" },
+                        "error: unknown export 'schema'\n");
+    expect_export_error(
+        { "rocsys", "export", "config", "out.json" },
+        "error: unexpected argument 'out.json' after 'rocsys export config'\n");
+}
+
+TEST(cli_dispatcher_test, export_help_names_each_form_and_the_modes)
+{
+    std::ostringstream out;
+    rocprofsys::cli::print_export_help(out, "rocsys");
+    const auto text = out.str();
+    EXPECT_EQ(text.rfind("Usage:\n"
+                         "  rocsys export config [--format json|text] [-o, --output "
+                         "<path>]\n"
+                         "  rocsys export config -f, --full [-o, --output <path>]\n\n"
+                         "Export the rocsys options as JSON or text.\n",
+                         0),
+              0U)
+        << text;
+    EXPECT_NE(text.find("rocsys-config.json.\n"), std::string::npos) << text;
+    EXPECT_NE(text.find("\n  config --format text\n"), std::string::npos) << text;
+    EXPECT_NE(text.find("rocsys-config.txt.\n"), std::string::npos) << text;
+    EXPECT_NE(text.find("\n  config --full  Every option rocsys reads"),
+              std::string::npos)
+        << text;
+    EXPECT_NE(text.find("rocsys-config-full.json.\n"), std::string::npos) << text;
+    EXPECT_NE(text.find("'--output -' writes"), std::string::npos) << text;
+    EXPECT_NE(text.find("\nModes: common, profile\n"), std::string::npos) << text;
 }

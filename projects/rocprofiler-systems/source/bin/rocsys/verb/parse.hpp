@@ -10,14 +10,24 @@
 
 #include "common/preset_registry.hpp"
 
+#include <array>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace rocprofsys::rocsys::verb
 {
+/// The row that lists the presets.
+inline constexpr std::string_view k_list_presets_id = "list_presets";
+/// The row that describes one preset.
+inline constexpr std::string_view k_explain_id = "explain";
+/// The action rows, in the order parse() runs them. They hold no setting.
+inline constexpr auto k_action_ids =
+    std::to_array<std::string_view>({ k_list_presets_id, k_explain_id });
+
 /// A --help=<name> topic a verb lists in its help.
 struct help_topic
 {
@@ -39,8 +49,7 @@ struct catalog
     /// when none does. Each parser owns its backend, so each parser calls this once.
     std::function<std::unique_ptr<parser::backend_interface>()> make_backend;
     /// The presets --preset names; null when the layer has none. With presets, the rows
-    /// with id list_presets and explain are actions: parse() runs the first one given
-    /// and ends the run.
+    /// of k_action_ids are actions: parse() runs the first one given and ends the run.
     std::shared_ptr<preset_registry> presets;
     /// The tool the presets' usage lines name.
     std::string tool_name;

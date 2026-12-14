@@ -6,6 +6,13 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 
 ## ROCm Systems Profiler 1.12.0 for ROCm 10.4 (unreleased)
 
+### Added
+
+- `rocsys export config` writes a configuration file, `rocsys-config.json` by
+  default, with every option that has a default set to it.
+- `rocsys export config --full` (or `-f`) writes every option `rocsys` reads to
+  `rocsys-config-full.json`, grouped by mode.
+
 ### Changed
 
 - `rocsys <subcommand> --traces` now takes every ROCm domain the installed ROCprofiler-SDK
