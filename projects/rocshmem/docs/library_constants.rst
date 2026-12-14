@@ -109,7 +109,7 @@ Initialization constants
 
   * ``ROCSHMEM_STATUS_NOT_INITIALIZED`` (``0``): not initialized, or finalized.
   * ``ROCSHMEM_STATUS_IS_BOOTSTRAPPED`` (``1``): bootstrap is up, backend not
-    yet usable (initialization or finalization in progress).
+    yet usable.
   * ``ROCSHMEM_STATUS_IS_INITIALIZED`` (``2``): initialized and ready for use.
   * ``ROCSHMEM_STATUS_LIMITED_MPG`` (``3``) and ``ROCSHMEM_STATUS_FULL_MPG``
     (``4``): defined for source compatibility with NVSHMEM's multi-process-per-GPU
