@@ -161,6 +161,8 @@ util::FailureOr<std::vector<uint8_t>> cache_program(execution_fuzz::FuzzTarget t
     append_words(code, cdna4::build_sopp(cdna4::kSWaitcntSopp));
     break;
   case execution_fuzz::FuzzTarget::Gfx1010:
+  case execution_fuzz::FuzzTarget::Gfx1011:
+  case execution_fuzz::FuzzTarget::Gfx1012:
     append_words(code, rdna1::build_flat(rdna1::kFlatAtomicAddFlat,
                                          {.addr = 0, .data = 2, .saddr = rdna1::OPR_SREG_NULL}));
     append_words(code, rdna1::build_sopp(rdna1::kSWaitcntSopp));
@@ -225,6 +227,8 @@ util::FailureOr<uint32_t> representative_xcd_count(execution_fuzz::FuzzTarget ta
   case execution_fuzz::FuzzTarget::Gfx908:
   case execution_fuzz::FuzzTarget::Gfx90a:
   case execution_fuzz::FuzzTarget::Gfx1010:
+  case execution_fuzz::FuzzTarget::Gfx1011:
+  case execution_fuzz::FuzzTarget::Gfx1012:
   case execution_fuzz::FuzzTarget::Gfx1030:
   case execution_fuzz::FuzzTarget::Gfx1100:
   case execution_fuzz::FuzzTarget::Gfx1150:
