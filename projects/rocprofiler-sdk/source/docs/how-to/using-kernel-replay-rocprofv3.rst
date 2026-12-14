@@ -31,53 +31,15 @@ page, or the ROCprofiler-SDK library, as described in :ref:`using-kernel-replay`
    ``--replay-mode kernel``. The behavior, the SDK header under ``rocprofiler-sdk/experimental/``,
    and the output schema can change.
 
-Why replay is needed
-====================
+For what kernel replay is, why it is needed, and how a kernel launch is replayed, see
+:ref:`kernel-replay-overview`. For a complete run on one application, see
+:ref:`kernel-replay-example-stream`. This page covers the ``rocprofv3`` command line.
 
-A GPU can count only a limited number of hardware events during one execution of a kernel. A
-``--pmc`` flag names one group of counters that fit together. When you want more counters than fit,
-the kernel has to run more than once, and something has to make each run comparable to the others.
-``rocprofv3`` offers two ways to do that.
+Before a large run
+==================
 
-.. figure:: /data/replay_modes_overview.png
-   :alt: Timelines of one run with one counter group, application replay with three processes, and kernel replay with one process where kernel K runs three times
-   :width: 100%
-
-   One counter group needs one run. Application replay runs the whole application once per
-   group. Kernel replay runs the application once and repeats only the kernel you are measuring.
-
-* **Application replay** is the default. ``rocprofv3`` starts your application once per ``--pmc``
-  group, each time as a new process. Nothing is saved or restored, so it works with any
-  application, and you pay the full runtime once per group. See :ref:`using-application-replay`.
-* **Kernel replay** keeps one process. When a kernel is launched, the profiler saves the device
-  memory the kernel can change, runs the kernel once per group, and puts the memory back between
-  runs. Startup, I/O, and every kernel you are not measuring run once.
-
-How kernel replay works
-=======================
-
-.. figure:: /data/kernel_replay_one_launch.png
-   :alt: One kernel launch under kernel replay: save device memory, pass 0, restore, pass 1, restore, pass 2, then the application continues
-   :width: 100%
-
-   One kernel launch with three ``--pmc`` groups. Each run of the kernel is a *pass*, numbered
-   from 0.
-
-The profiler calls one kernel launch a *dispatch*. Output fields such as ``dispatch_id`` use that
-word, and so does the rest of this page.
-
-For each kernel launch you select:
-
-#. The profiler waits for work already queued on that GPU to finish, then saves a copy of the
-   GPU's device memory. This copy is the *snapshot*.
-#. The kernel runs once per counter group. Pass 0 collects the first ``--pmc`` group, pass 1 the
-   second, and so on.
-#. Before every pass after the first, the profiler restores the snapshot, so each pass starts from
-   the inputs the application supplied. This matters for a kernel that overwrites its own input.
-#. The application continues after the last pass. It sees one completed launch, and its memory
-   holds the results of that last pass, as if the kernel had run once.
-
-Three things to know before a large run:
+``rocprofv3`` replays each kernel launch that you select once per ``--pmc`` group. Pass 0 collects
+the first group, pass 1 the second, and so on. Three things to know before a large run:
 
 * **The snapshot needs memory.** It covers the tracked device memory of that GPU, which is more
   than the buffers one kernel touches. If it does not fit, the launch runs once without replay and
@@ -258,196 +220,12 @@ it starts the first run. You can also keep ``replay_mode`` out of the file and p
 ``--replay-mode kernel`` on the command line. Without ``replay_mode``, the same ``pmc_groups`` are
 rotated across dispatches instead (see *Iteration based counter multiplexing* in :ref:`using-rocprofv3`).
 
-Example: Vector addition and SAXPY using HIP
-============================================
+Example
+=======
 
-The following example demonstrates kernel replay on a HIP application, ``replay_demo.cpp``, that
-launches two kernels on one million elements.
-
-**Key steps:**
-
-1. Allocate three device buffers with ``hipMalloc`` and copy the inputs to the GPU.
-
-2. Launch ``vecAdd``, which writes a separate output buffer.
-
-3. Launch ``saxpy``, which overwrites its own input ``y``. Running it three times without a restore
-   would give the wrong answer.
-
-4. Copy ``y`` back to the host and print the first element.
-
-.. code-block:: cpp
-
-   #include <hip/hip_runtime.h>
-
-   #include <cstdio>
-   #include <cstdlib>
-   #include <vector>
-
-   // Stop with a message if a HIP call fails.
-   #define HIP_CHECK(call)                                                        \
-       do                                                                         \
-       {                                                                          \
-           hipError_t err = (call);                                               \
-           if(err != hipSuccess)                                                  \
-           {                                                                      \
-               fprintf(stderr, "%s failed: %s\n", #call, hipGetErrorString(err)); \
-               exit(1);                                                           \
-           }                                                                      \
-       } while(0)
-
-   // c = a + b
-   __global__ void
-   vecAdd(const float* a, const float* b, float* c, int n)
-   {
-       const int stride = blockDim.x * gridDim.x;
-       for(int i = blockDim.x * blockIdx.x + threadIdx.x; i < n; i += stride)
-           c[i] = a[i] + b[i];
-   }
-
-   // y = alpha * x + y, in place
-   __global__ void
-   saxpy(float alpha, const float* x, float* y, int n)
-   {
-       const int stride = blockDim.x * gridDim.x;
-       for(int i = blockDim.x * blockIdx.x + threadIdx.x; i < n; i += stride)
-           y[i] = alpha * x[i] + y[i];
-   }
-
-   int
-   main()
-   {
-       const int          n     = 1 << 20;
-       const size_t       bytes = n * sizeof(float);
-       std::vector<float> host_x(n, 1.0f), host_y(n, 2.0f);
-       float *            x = nullptr, *y = nullptr, *z = nullptr;
-
-       HIP_CHECK(hipMalloc(&x, bytes));
-       HIP_CHECK(hipMalloc(&y, bytes));
-       HIP_CHECK(hipMalloc(&z, bytes));
-       HIP_CHECK(hipMemcpy(x, host_x.data(), bytes, hipMemcpyHostToDevice));
-       HIP_CHECK(hipMemcpy(y, host_y.data(), bytes, hipMemcpyHostToDevice));
-
-       vecAdd<<<1024, 1024>>>(x, y, z, n);  // z = x + y
-       saxpy<<<512, 512>>>(2.0f, x, y, n);  // y = 2 * x + y
-       HIP_CHECK(hipDeviceSynchronize());
-
-       HIP_CHECK(hipMemcpy(host_y.data(), y, bytes, hipMemcpyDeviceToHost));
-       printf("y[0] = %.1f (expected 4.0)\n", host_y[0]);
-
-       HIP_CHECK(hipFree(x));
-       HIP_CHECK(hipFree(y));
-       HIP_CHECK(hipFree(z));
-       return 0;
-   }
-
-Building the HIP application
-----------------------------
-
-To compile the application, use:
-
-.. code-block:: bash
-
-   hipcc -O2 replay_demo.cpp -o replay_demo
-
-Profiling the application with rocprofv3
-----------------------------------------
-
-To collect three counter groups in one run, use the following command. ``SQ_WAVES`` and ``SQ_INSTS_VALU`` are repeated in
-every group on purpose: a counter that every pass collects lets you check that the passes did the
-same work.
-
-.. code-block:: bash
-
-   rocprofv3 --pmc SQ_WAVES SQ_INSTS_VALU GRBM_COUNT \
-             --pmc SQ_WAVES SQ_INSTS_VALU GRBM_GUI_ACTIVE \
-             --pmc SQ_WAVES SQ_INSTS_VALU SQ_INSTS_SALU \
-             --replay-mode kernel --kernel-replay-beta-enabled \
-             --output-format json csv -d replay_out -o demo -- ./replay_demo
-
-Upon execution, ``rocprofv3`` generates one set of files for all three groups under
-``replay_out/``, such as:
-
-- demo_results.json
-- demo_counter_collection.csv
-
-The application prints the same result it prints without the profiler. Each kernel ran three
-times, and ``y`` still holds one ``saxpy``:
-
-.. code-block:: text
-
-   y[0] = 4.0 (expected 4.0)
-
-Without the restore between passes, three runs of ``saxpy`` would have left ``8.0`` in ``y``.
-
-Reading the results
--------------------
-
-The JSON file has one counter record per pass. The following script, ``show_passes.py``, prints one
-line per pass:
-
-.. code-block:: python
-
-   #!/usr/bin/env python3
-   """Print one line per replay pass: show_passes.py <results.json> COUNTER [COUNTER ...]"""
-   import collections
-   import json
-   import sys
-
-   tool = json.load(open(sys.argv[1]))["rocprofiler-sdk-tool"]
-   tool = tool[0] if isinstance(tool, list) else tool
-   wanted = sys.argv[2:]
-
-   counter_name = {c["id"]["handle"]: c["name"] for c in tool["counters"]}
-   kernel_name = {k["kernel_id"]: k["formatted_kernel_name"] for k in tool["kernel_symbols"]}
-
-   print("dispatch  kernel    pass" + "".join(f"{name:>16}" for name in wanted))
-   for rec in tool["callback_records"]["counter_collection"]:
-       info = rec["dispatch_data"]["dispatch_info"]
-       total = collections.defaultdict(float)
-       for sample in rec["records"]:
-           total[counter_name[sample["counter_id"]["handle"]]] += sample["value"]
-       kernel = kernel_name[info["kernel_id"]].split("(")[0]
-       values = "".join(f"{total[name]:>16.0f}" for name in wanted)
-       print(f"{info['dispatch_id']:>8}  {kernel:<8}{rec['replay_pass']:>6}{values}")
-
-To print the two counters every pass collected, use:
-
-.. code-block:: bash
-
-   python3 show_passes.py replay_out/demo_results.json SQ_WAVES SQ_INSTS_VALU
-
-Here is the sample output:
-
-.. code-block:: text
-
-   dispatch  kernel    pass        SQ_WAVES   SQ_INSTS_VALU
-          1  vecAdd       0           16386          606208
-          1  vecAdd       1           16388          606208
-          1  vecAdd       2           16387          606208
-          2  saxpy        0            4097          114690
-          2  saxpy        1            4100          114690
-          2  saxpy        2            4102          114690
-
-.. note::
-
-   The preceding output is illustrative. The counter values are ones the SDK's own test program, whose
-   kernels these two are modeled on, reported on an AMD Instinct MI325X. Your values depend on the GPU and the
-   compiler, and the dispatch IDs depend on what else the application launches.
-
-In the preceding output:
-
-* **One dispatch ID, several passes.** The three lines for ``vecAdd`` are one launch from the
-  application. ``replay_pass`` tells the passes apart.
-* **The repeated counters agree.** ``SQ_INSTS_VALU``, the vector instructions executed, is the
-  same in every pass, because every pass started from the same inputs.
-* **A few counters move slightly.** ``SQ_WAVES`` counts wavefronts. ``vecAdd`` launches 1,048,576
-  threads in waves of 64, which is 16,384 waves, and the counter reads a few more and differs by a
-  few between passes. That is how the counter behaves, not a sign that replay changed the work.
-* **The third counter of each group** is in the pass that collected it: ``GRBM_COUNT`` in pass 0,
-  ``GRBM_GUI_ACTIVE`` in pass 1, and ``SQ_INSTS_SALU`` in pass 2. Add those names to the command
-  to print them.
-
-For the JSON, CSV, and rocpd formats, see `rocprofv3 output files`_.
+:ref:`kernel-replay-example-stream` runs a HIP application with six kernels under kernel replay
+with three counter groups. Its last section, :ref:`kernel-replay-example-rocprofv3`, uses the
+``rocprofv3`` options of this page on that application and reads the JSON, CSV, and rocpd output.
 
 Comparing the ways to collect several counter groups
 ====================================================
