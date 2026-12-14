@@ -20,8 +20,8 @@ ENV PATH="/root/.cargo/bin:${PATH}"
 # Same TheRock nightly as Dockerfile.therock.tarball.vllm (d20261202 / 10.3.0a20261202).
 ARG ROCM_VERSION=10.3.0a20261202
 ARG GFX_ARCH=gfx950
-# Pin a tag or SHA for a reproducible build. main is the latest git at image build.
-ARG SGLANG_GIT_REF=main
+# Pin a tag or SHA. Rebuilds stay on this revision; bump ARG to move.
+ARG SGLANG_GIT_REF=37b34bee50ed714fae7cd419b68051ba65c4c335
 # AITER pin from sgl-project/sglang docker/rocm.Dockerfile (gfx950 ROCm 10 flavor).
 ARG AITER_REPO=https://github.com/ROCm/aiter.git
 ARG AITER_COMMIT=581579ab51ca26ddd4a08a6aa6aa983a78aaf276
@@ -70,7 +70,9 @@ RUN git clone --filter=blob:none "${AITER_REPO}" /opt/aiter && \
     cd /opt/aiter && \
     GPU_ARCHS="${GFX_ARCH}" /rocm-venv/bin/pip install --config-settings editable_mode=compat -e .
 
-RUN git clone --depth 1 --branch ${SGLANG_GIT_REF} https://github.com/sgl-project/sglang.git /opt/sglang && \
+RUN git clone --filter=blob:none https://github.com/sgl-project/sglang.git /opt/sglang && \
+    git -C /opt/sglang fetch --depth 1 origin "${SGLANG_GIT_REF}" && \
+    git -C /opt/sglang checkout --force FETCH_HEAD && \
     /rocm-venv/bin/pip freeze | grep -E '^(torch|triton|rocm)==' > /tmp/keep.txt && \
     cd /opt/sglang && \
     cp python/pyproject_other.toml python/pyproject.toml && \
