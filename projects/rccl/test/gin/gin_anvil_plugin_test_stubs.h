@@ -42,6 +42,7 @@ void SetUseFabricMem(bool use);
 void SetFabricMemCapable(bool capable);
 void SetFabricAddSelfFail(bool fail);
 void SetFabricExchangeFail(bool fail);
+int GetFabricExchangeCalls();
 void SetFabricPeerBase(void* ptr);
 void SetFabricPeerStride(size_t stride);
 void SetFabricVmmQueryOk(bool ok);
@@ -78,6 +79,8 @@ int GetLastIntraNodeBarrierTag();
 // Reset() clears it, so allocations from earlier tests are not tracked.
 bool IsLiveHipAllocation(const void* ptr);
 int GetLiveHipAllocationCount();
+// Successful hipMalloc and hipExtMallocWithFlags calls since Reset(), freed or not.
+int GetHipAllocationCalls();
 // Fail the next hipExtMallocWithFlags call once with hipErrorOutOfMemory.
 void SetFailNextExtMalloc(bool fail);
 

@@ -310,6 +310,26 @@ TEST_F(TopoMicrotest, GetSystemFromXml_CpuNicGinRmaAndDisabledNets) {
   EXPECT_NE(system->nodes[NET].nodes[0].net.pciId, system->nodes[NET].nodes[1].net.pciId);
 }
 
+// NIC local ids carry the NUMA id in bits 55:48; busid-less <nic>s under a <cpu> are indexed 0, 1, ...
+TEST_F(TopoMicrotest, GetSystemFromXml_NicIdsKeepTheirNumaNode) {
+  std::string cpuNics = "<nic>" + Net("a", 0) + "</nic><nic>" + Net("b", 1) + "</nic>";
+  SystemPtr system = BuildSystem(System(Cpu(0, cpuNics) + Cpu(1, "<nic>" + Net("c", 2) + "</nic>") +
+                                        Cpu(2, NicPci(NicBus(0), Net("d", 3)))));
+
+  ASSERT_NE(nullptr, system);
+  ASSERT_EQ(4, system->nodes[NIC].count);
+  ASSERT_EQ(4, system->nodes[NET].count);
+  std::vector<int64_t> ids;
+  for (int index = 0; index < system->nodes[NIC].count; index++) {
+    int64_t id = system->nodes[NIC].nodes[index].id;
+    EXPECT_EQ(0, NCCL_TOPO_ID_SYSTEM_ID(id));
+    ids.push_back(NCCL_TOPO_ID_LOCAL_ID(id));
+  }
+  std::sort(ids.begin(), ids.end());
+  const int64_t numa1 = int64_t(1) << 48, numa2 = int64_t(2) << 48;
+  EXPECT_EQ((std::vector<int64_t>{0, 1, numa1, numa2 + BusId(NicBus(0))}), ids);
+}
+
 TEST_F(TopoMicrotest, GetSystemFromXml_GinAndRmaUnderAPciNicReadItsIds) {
   std::string nets = "<gin name=\"g\" dev=\"0\" speed=\"400000\" rail=\"1\" plane=\"2\"/>"
                      "<rma name=\"r\" dev=\"1\" speed=\"400000\" guid=\"0x55\" rail=\"1\" plane=\"2\"/>";

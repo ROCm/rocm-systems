@@ -81,6 +81,12 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
     return -1;
 
   const int numChannels = std::max(1, std::min(8, num_channels));
+  // markSdmaDirty drops a queue past the mask, and a flush would not wait for it.
+  if (nRanks > NCCL_GIN_ANVIL_SDMA_DIRTY_BITS / numChannels) {
+    WARN("GIN anvil-sdma: %d ranks x %d channels exceed the %d-bit dirty mask", nRanks, numChannels,
+         NCCL_GIN_ANVIL_SDMA_DIRTY_BITS);
+    return -1;
+  }
 
   std::vector<gin_anvil_sdma_peer_t> peers(static_cast<size_t>(nRanks), gin_anvil_sdma_peer_t{-1, 0, 0});
   peers[static_cast<size_t>(myRank)] = gin_anvil_sdma_peer_t{my_device_id, 0, my_host_id};
@@ -230,13 +236,14 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
     return abandon();
   }
 
+  constexpr size_t maskBytes = NCCL_GIN_ANVIL_SDMA_DIRTY_WORDS * sizeof(uint64_t);
   uint64_t* dirty = nullptr;
-  if (checkHip(hipExtMallocWithFlags((void**)&dirty, sizeof(uint64_t), hipDeviceMallocFinegrained),
+  if (checkHip(hipExtMallocWithFlags((void**)&dirty, maskBytes, hipDeviceMallocFinegrained),
                "hipExtMallocWithFlags sdmaDirty") != 0) {
     checkHip(hipFree(dev_row), "hipFree handles (cleanup)");
     return abandon();
   }
-  if (checkHip(hipMemset(dirty, 0, sizeof(uint64_t)), "hipMemset sdmaDirty") != 0) {
+  if (checkHip(hipMemset(dirty, 0, maskBytes), "hipMemset sdmaDirty") != 0) {
     checkHip(hipFree(dev_row), "hipFree handles (cleanup)");
     checkHip(hipFree(dirty), "hipFree dirty (cleanup)");
     return abandon();
@@ -252,9 +259,9 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
     if (checkHip(hipMalloc(&splitSlots_d, slotBytes), "hipMalloc split slots") != 0 ||
         checkHip(hipMemcpy(splitSlots_d, splitSlots.data(), slotBytes, hipMemcpyHostToDevice),
                  "hipMemcpy split slots") != 0 ||
-        checkHip(hipExtMallocWithFlags((void**)&splitPeers_d, sizeof(uint64_t), hipDeviceMallocFinegrained),
+        checkHip(hipExtMallocWithFlags((void**)&splitPeers_d, maskBytes, hipDeviceMallocFinegrained),
                  "hipExtMallocWithFlags split peers") != 0 ||
-        checkHip(hipMemset(splitPeers_d, 0, sizeof(uint64_t)), "hipMemset split peers") != 0) {
+        checkHip(hipMemset(splitPeers_d, 0, maskBytes), "hipMemset split peers") != 0) {
       if (splitPeers_d) checkHip(hipFree(splitPeers_d), "hipFree split peers (cleanup)");
       if (splitSlots_d) checkHip(hipFree(splitSlots_d), "hipFree split slots (cleanup)");
       checkHip(hipFree(dev_row), "hipFree handles (cleanup)");

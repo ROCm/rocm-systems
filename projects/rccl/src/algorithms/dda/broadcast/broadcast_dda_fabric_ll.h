@@ -70,7 +70,7 @@ __device__ __forceinline__ void ddaBcChunkRange(size_t nPk, int chunk, int nChun
 // kAligned: this rank's user buffers are 4B aligned (per rank, wire unaffected).
 template <bool kAligned>
 __launch_bounds__(512)
-  __global__ void ddaBroadcastFabricLL(char* const* __restrict__ peerScratch, // nRanks scratch bases
+  __global__ void ddaBroadcastFabricLL(char* const* __restrict__ peerScratch, // nRanks LL region bases
                                        char* __restrict__ recvbuff, const char* __restrict__ sendbuff,
                                        size_t bytes, // multiple of 16
                                        int selfRank, int nRanks, int root,

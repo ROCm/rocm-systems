@@ -15,7 +15,6 @@
 #include <stdint.h>
 
 namespace {
-
 // Compute lit-multiply results for active Wave32 lanes, preserving inactive destinations and
 // input/output aliases.
 template <bool Rdna3>
@@ -114,9 +113,9 @@ compute_flushed(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, 
   }
 }
 
-// The hardware model: MULLIT's special-value predicates substitute the factors, then the
-// exact MUL backend applies guest rounding, tininess, OMOD and CLAMP. Shared by strict exact
-// and Compatibility; the gfx1100 and gfx1201 captures match it on every variant.
+// The hardware model: MULLIT's special-value predicates substitute the factors, then the exact MUL
+// backend applies guest rounding, tininess, OMOD and CLAMP. The gfx1100 and gfx1201 captures match
+// it on every variant.
 template <bool Rdna3>
 int exact_mullit(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_t *const *d,
                  const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
@@ -157,7 +156,8 @@ template <bool Rdna3>
 int run(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
         const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
         [[maybe_unused]] uint32_t *excp_flag_user, bool exact) {
-  if (rocjitsu::arith::reports_fp_status(flags)) {
+  // Qualified MULLIT uses the value-only multiply and leaves the caller's status intact.
+  if (rocjitsu::arith::reports_fp_status(flags) && !exact) {
     return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   if (instruction_flags >> 32) {
@@ -225,7 +225,6 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, u
   }
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace
 
 // Multiply with lit special-value fixup for selected lanes.
@@ -235,7 +234,6 @@ int rj_arith_v_mullit_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instr
                               uint32_t *const *d, const uint32_t *const *a,
                               const uint32_t *const *b, const uint32_t *const *c,
                               uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -250,7 +248,6 @@ int rj_arith_v_mullit_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instr
                               uint32_t *const *d, const uint32_t *const *a,
                               const uint32_t *const *b, const uint32_t *const *c,
                               uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -265,7 +262,6 @@ int rj_arith_v_mullit_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, const uint32_t *const *c,
                                     [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -280,7 +276,6 @@ int rj_arith_v_mullit_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, const uint32_t *const *c,
                                     [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -289,82 +284,83 @@ int rj_arith_v_mullit_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t
 }
 
 // gfx1250 inherits the gfx12 MULLIT model; strict exact is unsupported pending gfx1250 captures.
-// Compatibility keeps the hardware model without claiming exactness.
 int rj_arith_v_mullit_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       const uint32_t *const *c, uint32_t *excp_flag_user) {
-  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
-  return run<false>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user, compatibility);
+  return run<false>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user, false);
 }
 
 // gfx1250 inherits the gfx12 MULLIT model; strict exact is unsupported pending gfx1250 captures.
-// Compatibility keeps the hardware model without claiming exactness.
 int rj_arith_v_mullit_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       const uint32_t *const *c, uint32_t *excp_flag_user) {
-  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
-  return run_wave64<false>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user,
-                           compatibility);
+  return run_wave64<false>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user, false);
 }
 
-// gfx10 inherits the gfx11 MULLIT model; strict exact is unsupported pending gfx10 captures.
-// Compatibility keeps the hardware model without claiming exactness.
+// Plain MULLIT uses the measured pre-GFX12 model. DPP-routed entries remain loose-only.
 int rj_arith_v_mullit_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, const uint32_t *const *c,
                                     uint32_t *excp_flag_user) {
-  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
+  if (!(instruction_flags >> 32)) {
+    return rj_arith_v_mullit_f32_w32(flags, exec_mask, instruction_flags, d, a, b, c,
+                                     excp_flag_user);
+  }
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
-  return run<true>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user, compatibility);
+  return run<true>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user, false);
 }
 
-// gfx10 inherits the gfx11 MULLIT model; strict exact is unsupported pending gfx10 captures.
-// Compatibility keeps the hardware model without claiming exactness.
+// Plain MULLIT uses the measured pre-GFX12 model. DPP-routed entries remain loose-only.
 int rj_arith_v_mullit_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, const uint32_t *const *c,
                                     uint32_t *excp_flag_user) {
-  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
+  if (!(instruction_flags >> 32)) {
+    return rj_arith_v_mullit_f32_w64(flags, exec_mask, instruction_flags, d, a, b, c,
+                                     excp_flag_user);
+  }
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
-  return run_wave64<true>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user,
-                          compatibility);
+  return run_wave64<true>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user, false);
 }
 
-// gfx1150 inherits the gfx11 MULLIT model; strict exact is unsupported pending gfx1150 captures.
-// Compatibility keeps the hardware model without claiming exactness.
+// Plain MULLIT uses the measured pre-GFX12 model. DPP-routed entries remain loose-only.
 int rj_arith_v_mullit_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       const uint32_t *const *c, uint32_t *excp_flag_user) {
-  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
+  if (!(instruction_flags >> 32)) {
+    return rj_arith_v_mullit_f32_w32(flags, exec_mask, instruction_flags, d, a, b, c,
+                                     excp_flag_user);
+  }
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
-  return run<true>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user, compatibility);
+  return run<true>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user, false);
 }
 
-// gfx1150 inherits the gfx11 MULLIT model; strict exact is unsupported pending gfx1150 captures.
-// Compatibility keeps the hardware model without claiming exactness.
+// Plain MULLIT uses the measured pre-GFX12 model. DPP-routed entries remain loose-only.
 int rj_arith_v_mullit_f32_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       const uint32_t *const *c, uint32_t *excp_flag_user) {
-  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
+  if (!(instruction_flags >> 32)) {
+    return rj_arith_v_mullit_f32_w64(flags, exec_mask, instruction_flags, d, a, b, c,
+                                     excp_flag_user);
+  }
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
-  return run_wave64<true>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user,
-                          compatibility);
+  return run_wave64<true>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user, false);
 }

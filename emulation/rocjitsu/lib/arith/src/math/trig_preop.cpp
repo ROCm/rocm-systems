@@ -4,8 +4,7 @@
 // Division of 2/pi into exponent-selected pieces for trigonometric range reduction.
 // Owns public entry points and their validation/dispatch policy.
 
-// Table extraction follows rocjitsu's execute_v_trig_preop_f64_vop3.
-// GFX1201 captures establish a 1184-bit table; gfx1201 and gfx1100 flush before OMOD.
+// RDNA1–4 captures select a 1184-bit table and flush its subnormal values before OMOD.
 
 #include "math/trig_preop.h"
 #include "common/validation.h"
@@ -15,7 +14,6 @@
 #include <stdint.h>
 
 namespace {
-
 template <unsigned ValidBits>
 constexpr rocjitsu::arith::TrigPreopTable<2 * (ValidBits + 1)> make_table() {
   constexpr uint32_t chunks[] = {
@@ -57,18 +55,14 @@ constexpr rocjitsu::arith::TrigPreopTable<2 * (ValidBits + 1)> make_table() {
   }
   return table;
 }
-
 } // namespace
 
 namespace rocjitsu::arith {
-
 constexpr TrigPreopTable<2370> trig_preop_table = make_table<1184>();
 constexpr TrigPreopTable<2370> trig_preop_table_rdna4 = make_table<1184>();
-
 } // namespace rocjitsu::arith
 
 namespace {
-
 // Select an exponent-dependent piece of 2/pi for the selected lanes. Reject invalid controls
 // before changing outputs.
 template <bool Rdna3>
@@ -175,67 +169,60 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *cons
   }
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace
 
 // Extract the selected 2/pi component for argument reduction for selected lanes.
-// Return errors before changing outputs. FP status is accumulated only when resolved semantics
-// require it.
+// RDNA table extraction preserves the incoming status word.
 int rj_arith_v_trig_preop_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return run<true>(flags, exec_mask, mode, d, a, b, trapsts);
+  return run<true>(rocjitsu::arith::without_fp_status(flags), exec_mask, mode, d, a, b, trapsts);
 }
 
 // Extract the selected 2/pi component for argument reduction for selected lanes.
-// Return errors before changing outputs. FP status is accumulated only when resolved semantics
-// require it.
+// RDNA table extraction preserves the incoming status word.
 int rj_arith_v_trig_preop_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return run_wave64<true>(flags, exec_mask, mode, d, a, b, trapsts);
+  return run_wave64<true>(rocjitsu::arith::without_fp_status(flags), exec_mask, mode, d, a, b,
+                          trapsts);
 }
 
 // Extract the selected 2/pi component for argument reduction for selected lanes.
-// Return errors before changing outputs. FP status is accumulated only when resolved semantics
-// require it.
+// RDNA table extraction preserves the incoming status word.
 int rj_arith_v_trig_preop_f64_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                         uint32_t *const *d, const uint32_t *const *a,
                                         const uint32_t *const *b,
                                         [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return run<false>(flags, exec_mask, mode, d, a, b, excp_flag_user);
+  return run<false>(rocjitsu::arith::without_fp_status(flags), exec_mask, mode, d, a, b,
+                    excp_flag_user);
 }
 
 // Extract the selected 2/pi component for argument reduction for selected lanes.
-// Return errors before changing outputs. FP status is accumulated only when resolved semantics
-// require it.
+// RDNA table extraction preserves the incoming status word.
 int rj_arith_v_trig_preop_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                         uint32_t *const *d, const uint32_t *const *a,
                                         const uint32_t *const *b,
                                         [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return run_wave64<false>(flags, exec_mask, mode, d, a, b, excp_flag_user);
+  return run_wave64<false>(rocjitsu::arith::without_fp_status(flags), exec_mask, mode, d, a, b,
+                           excp_flag_user);
 }
 
 int rj_arith_v_trig_preop_f64_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                          uint32_t *const *d, const uint32_t *const *a,
                                          const uint32_t *const *b, uint32_t *state) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -248,7 +235,6 @@ int rj_arith_v_trig_preop_f64_w32_gfx950(uint64_t flags, uint32_t exec_mask, uin
 int rj_arith_v_trig_preop_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                          uint32_t *const *d, const uint32_t *const *a,
                                          const uint32_t *const *b, uint32_t *state) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

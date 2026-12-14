@@ -1,15 +1,18 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Arithmetic flag validation, compiled backend limits, and test enumerations.
+// Arithmetic flag validation, compiled backend limits, test enumerations, and host NaN
+// normalization.
 
 #include "common/cpu.h"
 #include "common/semantics.h"
 #include "common/validation.h"
+#include "fp/fp64_impl.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_cpu/rj_cpu.h"
 
 #include <gtest/gtest.h>
+#include <limits>
 #include <stdint.h>
 #include <vector>
 
@@ -61,14 +64,23 @@ TEST(Cpu, SharedEnumerationHelpers) {
   std::vector<uint64_t> supported = rocjitsu::arith::test::supported_cpu_levels();
   ASSERT_FALSE(supported.empty());
   EXPECT_EQ(supported.front(), RJ_CPU_BASELINE);
-  uint64_t detected = rj_cpu_init_flags();
+  uint64_t detected = rj_cpu_init_flags(nullptr);
   EXPECT_EQ(supported.back() & RJ_CPU_LEVEL_MASK, detected & RJ_CPU_LEVEL_MASK);
   for (uint64_t level : supported) {
     EXPECT_EQ(level & ~RJ_CPU_LEVEL_MASK, 0U);
     EXPECT_TRUE(rocjitsu::arith::test::cpu_level_supported(level, detected | RJ_CPU_FEATURES_MASK));
   }
   const auto semantics = rocjitsu::arith::test::semantics_modes();
-  ASSERT_EQ(semantics.size(), 5U);
+  ASSERT_EQ(semantics.size(), 4U);
   EXPECT_EQ(semantics.front(), RJ_ARITH_SEMANTICS_LOOSE);
-  EXPECT_EQ(semantics.back(), RJ_ARITH_SEMANTICS_COMPATIBILITY);
+  EXPECT_EQ(semantics.back(), RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
+}
+
+// x86 already produces negative NaN for opposite infinities. Supply a positive host result
+// to exercise the same sign correction on every host.
+TEST(Cpu, CanonicalizePositiveHostNanForFp64Add) {
+  using namespace rocjitsu::arith;
+  constexpr double inf = std::numeric_limits<double>::infinity();
+  EXPECT_EQ(double_bits(fp64_nan_priority<false>(as_double(0x7ff8000000000000ULL), inf, -inf)),
+            0xfff8000000000000ULL);
 }

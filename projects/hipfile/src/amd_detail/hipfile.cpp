@@ -21,6 +21,7 @@
 #include "sys.h"
 #include "util.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
@@ -195,6 +196,19 @@ getCachedBackends()
     return backends;
 }
 
+/// @brief Throw std::invalid_argument if an IO doesn't fit in its buffer
+///
+/// The size is capped at MAX_RW_COUNT first, as the backends cap it, so this
+/// rejects only IO that every backend would reject. Checking before
+/// selectBackend() means that no backend scores an invalid IO.
+static void
+checkIoParams(const shared_ptr<IBuffer> &buffer, size_t size, hoff_t file_offset, hoff_t buffer_offset)
+{
+    if (!paramsValid(buffer, std::min(size, getMaxRwCount()), file_offset, buffer_offset)) {
+        throw std::invalid_argument("The selected file or buffer region is invalid");
+    }
+}
+
 static shared_ptr<Backend>
 selectBackend(const vector<shared_ptr<Backend>> &backends, const shared_ptr<IFile> &file,
               const shared_ptr<IBuffer> &buffer, size_t size, hoff_t file_offset, hoff_t buffer_offset)
@@ -229,6 +243,8 @@ try {
     if (file_offset < 0 || buffer_offset < 0) {
         throw std::system_error(EINVAL, std::generic_category());
     }
+
+    checkIoParams(buffer, size, file_offset, buffer_offset);
 
     std::shared_ptr<Backend> backend{selectBackend(backends, file, buffer, size, file_offset, buffer_offset)};
 
@@ -552,6 +568,8 @@ try {
 
     auto [file, buffer, stream] =
         Context<DriverState>::get()->getFileBufferAndStream(fh, buffer_base, hipStream);
+
+    checkIoParams(buffer, *size_p, *file_offset_p, *buffer_offset_p);
 
     std::shared_ptr<Backend> backend{
         selectBackend(backends, file, buffer, *size_p, *file_offset_p, *buffer_offset_p)};

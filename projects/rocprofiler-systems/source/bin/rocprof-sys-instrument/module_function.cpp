@@ -641,6 +641,14 @@ module_function::is_module_constrained() const
                                              "pthread|caliper|gotcha|papi|"
                                              "cupti|TAU|likwid|pfm|nvperf|unwind)",
                                              regex_opts };
+    static std::regex const sanitizer_regex{
+        "(^lib(clang_rt\\.|(a|l|t|ub)san\\.)|(^|/)compiler-rt/)", regex_opts
+    };
+    static std::regex const language_runtime_regex{
+        "(^(lib(omp|gomp|iomp5|omptarget)[.-]|libFortranRuntime|libflang_rt))|"
+        "((^|/)(openmp/runtime|flang-rt)/)",
+        regex_opts
+    };
     static std::regex const core_cmod_regex{
         "^(malloc|(f|)lock|sig|sem)[a-z_]+(|64|_r|_l)\\.c$"
     };
@@ -677,6 +685,19 @@ module_function::is_module_constrained() const
     if(std::regex_search(module_name, dependlib_regex))
     {
         return _report("Excluding", "dependency module", 3);
+    }
+
+    // sanitizer runtimes are not application code and instrumenting them is very slow
+    if(std::regex_search(_module_id, sanitizer_regex))
+    {
+        return _report("Excluding", "sanitizer runtime module", 3);
+    }
+
+    // OpenMP and Fortran runtimes are not application code; OpenMP regions are
+    // traced through OMPT instead
+    if(std::regex_search(_module_id, language_runtime_regex))
+    {
+        return _report("Excluding", "language runtime module", 3);
     }
 
     // known set of modules whose starting sequence of characters suggest it should not be

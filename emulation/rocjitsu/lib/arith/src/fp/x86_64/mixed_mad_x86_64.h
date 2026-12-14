@@ -10,7 +10,6 @@
 #include <stdint.h>
 
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
-
 // Decode selected source halves and ABS/NEG without denormal flushing.
 inline __m256 mixed_mad_input(const uint32_t *p, uint32_t mode) {
   auto words = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(p));
@@ -52,37 +51,15 @@ inline __m256i narrow_mixed_half(__m256 value, uint64_t flags) {
   return result;
 }
 
-// Apply CLAMP and optional directed FP16 narrowing to the FP32 intermediate.
-// Compatibility repairs nonfinite input lanes; Loose keeps native NaN handling.
-inline __m256i mixed_mad_finish(MixedFma destination, uint64_t flags, uint32_t mode, __m256 value,
-                                __m256 x, __m256 y, __m256 z, const uint32_t *a, const uint32_t *b,
-                                const uint32_t *c) {
+// Apply CLAMP and optional directed FP16 narrowing to the FP32 intermediate. Loose keeps native NaN
+// handling.
+inline __m256i mixed_mad_finish(MixedFma destination, uint64_t flags, uint32_t mode, __m256 value) {
   if (mode & RJ_ARITH_ALU_CLAMP) {
     value = clamp_f32(value, flags & RJ_ARITH_FP_DX10_CLAMP_OFF);
   }
   __m256i result = _mm256_castps_si256(value);
   if (destination != MixedFma::Float) {
     result = narrow_mixed_half(value, flags);
-  }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
-    return result;
-  }
-  const auto magnitude = _mm256_set1_epi32(INT32_MAX);
-  auto largest =
-      _mm256_max_epi32(_mm256_and_si256(_mm256_castps_si256(x), magnitude),
-                       _mm256_max_epi32(_mm256_and_si256(_mm256_castps_si256(y), magnitude),
-                                        _mm256_and_si256(_mm256_castps_si256(z), magnitude)));
-  unsigned repair = unsigned(_mm256_movemask_ps(
-      _mm256_castsi256_ps(_mm256_cmpgt_epi32(largest, _mm256_set1_epi32(0x7f7fffff)))));
-  if (repair) {
-    uint32_t lanes[8];
-    _mm256_storeu_si256(reinterpret_cast<__m256i *>(lanes), result);
-    for (int lane = 0; lane < 8; ++lane) {
-      if ((repair >> lane) & 1) {
-        lanes[lane] = mixed_mad_value(destination, flags, mode, a[lane], b[lane], c[lane]);
-      }
-    }
-    result = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(lanes));
   }
   return result;
 }
@@ -97,5 +74,4 @@ inline __m256i mixed_mad_merge(MixedFma destination, __m256i result, const uint3
   auto keep = _mm256_andnot_si256(_mm256_set1_epi32(int(0xffffU << shift)), old);
   return _mm256_or_si256(keep, _mm256_sll_epi32(result, _mm_cvtsi32_si128(shift)));
 }
-
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE

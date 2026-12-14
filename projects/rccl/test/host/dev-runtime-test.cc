@@ -482,7 +482,7 @@ TEST_F(DevrInitOnceTest, SymmetricDefaultStride_SizesFromLargestPeer) {
   EXPECT_EQ(comm->devrState.nLsaTeams, 1);
 }
 
-// Branch: WIN_STRIDE set positive, so -bigSize > 1 and the peer-scan is skipped
+// Branch: WIN_STRIDE set positive, so bigSize > 0 and the peer-scan is skipped
 // -- the configured stride is used instead of the largest peer's memory.
 TEST_F(DevrInitOnceTest, SymmetricExplicitStride_UsesConfiguredValue) {
   comm->symmetricSupport = 1;
@@ -492,6 +492,32 @@ TEST_F(DevrInitOnceTest, SymmetricExplicitStride_UsesConfiguredValue) {
 
   ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
   EXPECT_EQ(comm->devrState.bigSize, size_t(1) << 33);  // already 4GB-aligned
+}
+
+// Branch: WIN_STRIDE below -1 is non-positive too, so bigSize comes from the largest peer.
+TEST_F(DevrInitOnceTest, SymmetricNegativeStride_SizesFromLargestPeer) {
+  comm->symmetricSupport = 1;
+  ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deftVal) -> int64_t {
+    return std::string(env) == "WIN_STRIDE" ? -2 : deftVal;
+  });
+
+  peers[1].totalGlobalMem = size_t(5) << 30;
+
+  ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
+  EXPECT_EQ(comm->devrState.bigSize, size_t(1) << 33);  // 5GB aligned up to 8GB
+}
+
+// Branch: WIN_STRIDE of 0 is non-positive, so bigSize comes from the largest peer, not a 0-byte stride.
+TEST_F(DevrInitOnceTest, SymmetricZeroStride_SizesFromLargestPeer) {
+  comm->symmetricSupport = 1;
+  ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deftVal) -> int64_t {
+    return std::string(env) == "WIN_STRIDE" ? 0 : deftVal;
+  });
+
+  peers[1].totalGlobalMem = size_t(5) << 30;
+
+  ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
+  EXPECT_EQ(comm->devrState.bigSize, size_t(1) << 33);  // 5GB aligned up to 8GB
 }
 
 // Branch: the granularity query fails, so CUCHECKGOTO unwinds via
@@ -637,6 +663,32 @@ TEST_F(DevrInitOnceTest, LsaDomain_LocalRanksUsesCopyOfLocalRankToRank) {
   EXPECT_EQ(std::vector<int>(devr->lsaDomainRankList, devr->lsaDomainRankList + 2), (std::vector<int>{0, 1}));
   EXPECT_EQ(devr->lsaDomainSelf, 1);
   EXPECT_EQ(devr->lsaDomainSize, 2);
+}
+
+// Interleaved nodes (rank r on node r % 2): the gcd LSA team is 1 rank, but the domain still covers both local ranks.
+TEST_F(DevrInitOnceTest, LsaDomain_InterleavedNodesDomainIsLocalRanksNotLsaTeam) {
+  comm->symmetricSupport = 1;
+  comm->nRanks = 4;
+  comm->rank = 2;
+  comm->localRanks = 2;
+  comm->localRank = 1;
+  rankToNode.assign({0, 1, 0, 1});
+  comm->rankToNode = rankToNode.data();
+  localRankToRank.assign({0, 2});
+  comm->localRankToRank = localRankToRank.data();
+  peers.assign(comm->nRanks, ncclPeerInfo{});
+  for (auto& p : peers) p.totalGlobalMem = 1u << 20;
+  comm->peerInfo = peers.data();
+
+  ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
+  ncclDevrState* devr = &comm->devrState;
+  EXPECT_EQ(devr->lsaTeamSize, 1);
+  EXPECT_EQ(devr->lsaTeamSelf, 0);
+  ASSERT_EQ(devr->lsaDomainSize, 2);
+  EXPECT_EQ(devr->lsaDomainSelf, 1);
+  ASSERT_NE(devr->lsaDomainRankList, nullptr);
+  EXPECT_EQ(std::vector<int>(devr->lsaDomainRankList, devr->lsaDomainRankList + 2), (std::vector<int>{0, 2}));
+  EXPECT_EQ(devr->lsaTeamRankList, devr->lsaDomainRankList + 1);
 }
 
 // The cross-clique domain list's ncclCalloc fails: the error propagates and init is not marked done.
@@ -9796,4 +9848,33 @@ TEST(DevrWindowPredicates, HasSysmemSegment_HasSysmemSegment_ReturnsTrue) {
   memory.globalHasSysmemSegment = true;
   win.memory = &memory;
   EXPECT_TRUE(ncclDevrWindowHasSysmemSegment(&win));
+}
+
+TEST(DevrGinSignalsPerBarrier, SlotsByVersionBarrierOptionsAndRanks) {
+  struct Case {
+    const char* name;
+    bool v23204;
+    ncclGinBarrierOptions_t options;
+    int nRanks;
+    int goldenSlots;
+  };
+  const Case cases[] = {
+    {"v23204_default_one_rank", true, NCCL_GIN_BARRIER_DEFAULT, 1, 2},
+    {"v23204_default_two_ranks", true, NCCL_GIN_BARRIER_DEFAULT, 2, 2},
+    {"v23204_default_eight_ranks", true, NCCL_GIN_BARRIER_DEFAULT, 8, 8},
+    {"v23204_signal_efficient_one_rank", true, NCCL_GIN_BARRIER_SIGNAL_EFFICIENT, 1, 2},
+    {"v23204_signal_efficient_eight_ranks", true, NCCL_GIN_BARRIER_SIGNAL_EFFICIENT, 8, 2},
+    {"v22902_default_one_rank", false, NCCL_GIN_BARRIER_DEFAULT, 1, 1},
+    {"v22902_signal_efficient_eight_ranks", false, NCCL_GIN_BARRIER_SIGNAL_EFFICIENT, 8, 8},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.name);
+    struct ncclGinBackendState backend{};
+    backend.barrierOptions = c.options;
+    int slots = -1;
+    ncclResult_t res = c.v23204 ? ncclDevCommGinSignalsPerBarrier_v23204(/*comm=*/nullptr, &backend, c.nRanks, &slots)
+                                : ncclDevCommGinSignalsPerBarrier_v22902(/*comm=*/nullptr, &backend, c.nRanks, &slots);
+    ASSERT_EQ(res, ncclSuccess);
+    EXPECT_EQ(slots, c.goldenSlots);
+  }
 }
