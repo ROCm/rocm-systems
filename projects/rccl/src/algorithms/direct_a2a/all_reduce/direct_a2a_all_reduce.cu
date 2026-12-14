@@ -216,24 +216,29 @@ size_t rcclDirectA2aAllReduceScratchBytes(int nRanks) {
 }
 
 ncclResult_t rcclDirectA2aAllReduceCommInit(ncclComm* comm) {
-  if (comm == nullptr || !rcclParamDirectA2aEnable()) return ncclSuccess;
-  if (!IsArchMatch(comm->archName, "gfx1151") || comm->nRanks < RCCL_DIRECT_A2A_MIN_RANKS ||
-      comm->nRanks > RCCL_DIRECT_A2A_MAX_RANKS || comm->nNodes != comm->nRanks || comm->minLocalRanks != 1 ||
-      comm->maxLocalRanks != 1) {
+  // Only comm-wide fields may return before the gather below; a rank-local return would leave the peers blocked in it.
+  if (comm == nullptr || comm->nRanks < RCCL_DIRECT_A2A_MIN_RANKS || comm->nRanks > RCCL_DIRECT_A2A_MAX_RANKS ||
+      comm->nNodes != comm->nRanks || comm->minLocalRanks != 1 || comm->maxLocalRanks != 1) {
     return ncclSuccess;
   }
 
   const size_t scratchBytes = rcclDirectA2aAllReduceScratchBytes(comm->nRanks);
   // A rank without scratch takes the standard AllReduce and never matches the send/recv its peers post for
-  // DIRECT_A2A, so every rank has to agree before any of them enables it.
+  // DIRECT_A2A, so every rank has to agree before any of them enables it. The env and arch are rank-local, so they
+  // only set what this rank publishes.
   void* scratch = nullptr;
   std::vector<int> ready(comm->nRanks, 0);
-  ready[comm->rank] = ncclCudaMalloc(&scratch, scratchBytes, comm->memManager) == ncclSuccess ? 1 : 0;
+  if (rcclParamDirectA2aEnable() && IsArchMatch(comm->archName, "gfx1151")) {
+    ready[comm->rank] = ncclCudaMalloc(&scratch, scratchBytes, comm->memManager) == ncclSuccess ? 1 : 0;
+  }
+  const bool localReady = ready[comm->rank] != 0;
   ncclResult_t res = bootstrapAllGather(comm->bootstrap, ready.data(), sizeof(int));
   if (res != ncclSuccess || std::find(ready.begin(), ready.end(), 0) != ready.end()) {
     if (scratch != nullptr) (void)ncclCudaFree(scratch, comm->memManager);
     NCCLCHECK(res);
-    INFO(NCCL_INIT, "DIRECT_A2A standalone scratch allocation failed on a rank; falling back to standard AllReduce");
+    if (localReady) {
+      INFO(NCCL_INIT, "DIRECT_A2A not enabled or scratch allocation failed on a peer rank; using standard AllReduce");
+    }
     return ncclSuccess;
   }
   comm->directA2aScratch = scratch;
