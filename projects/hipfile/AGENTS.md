@@ -362,7 +362,15 @@ async-monitor locks. Batch operations run on an internal thread pool
 - **Advisory: don't do arithmetic on raw pointers.** Clang's
   `-Wunsafe-buffer-usage` flags pointer arithmetic, indexing through a raw
   pointer, the C library's memory and string functions, and building a
-  `std::span` from a pointer and a separate length. The
+  `std::span` from a pointer and a separate length. Use the bounded
+  equivalents: compare strings as `std::string_view`s, not with `strcmp()`;
+  use `std::ranges::copy()`, `fill()`, and `equal()`, not `memcpy()`,
+  `memset()`, and `memcmp()`; and index through a container, or a
+  `std::span` built from an array, which takes its size from the array's
+  type. A pointer and length that arrive from C (the public API, libmount,
+  `argv`) become a view once, where they enter, through the helpers in
+  [`shared/hipfile-span.h`](shared/hipfile-span.h), rather than suppressing
+  the warning where they're used. The
   `HIPFILE_WARN_UNSAFE_BUFFER_OPS` option turns it on; it's off by default
   until the existing warnings are fixed. Build with it on and keep the files
   you touch from adding to the count. HIP kernel code is exempt.
