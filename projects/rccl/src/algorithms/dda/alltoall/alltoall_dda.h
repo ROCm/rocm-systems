@@ -15,15 +15,16 @@
 
 namespace dda::common {
 
-// kBanked (kStagingCopyInKernel only): stage in this call's staging bank, no trailing barrier; ipcbuffs then holds
-// both banks' peer pointers.
-template <typename T, int NRANKS, bool hasAcc, bool kStagingCopyInKernel = false, bool kBanked = false>
+// kCopyInKernel is the host's only staging decision (ddaAlltoAllIpcStaging): false means the host already copied
+// sendbuff into scratch. kBanked (kCopyInKernel only): stage in this call's staging bank, no trailing barrier; ipcbuffs
+// then holds both banks' peer pointers.
+template <typename T, int NRANKS, bool hasAcc, bool kCopyInKernel, bool kBanked = false>
 #if defined(USE_ROCM)
 __launch_bounds__(512)
 #endif
   __global__ void ddaAllToAllIpc(T* const* __restrict__ ipcbuffs, T* __restrict__ recvbuff, size_t count,
                                  const T* __restrict__ sendbuff, int selfRank, const IpcGpuBarrier barrier) {
-  static_assert(kStagingCopyInKernel || !kBanked, "a copy before the launch cannot follow the device-side bank");
+  static_assert(kCopyInKernel || !kBanked, "a copy before the launch cannot follow the device-side bank");
   bool barrierAborted = false; // sticky abort state, see IpcGpuBarrier::syncOnSameBlockIdx
   T* const* bufs = barrier.stagingBuffers<kBanked>(ipcbuffs);
   // use uint4 to do 16-byte loads to maximize memory efficiency
@@ -38,27 +39,18 @@ __launch_bounds__(512)
   const auto idxEnd = countPerRank;
   const auto idxStride = gridDim.x * blockDim.x * countPerThread;
 
-  if constexpr (kStagingCopyInKernel) {
-    // Small messages: fuse sendbuff -> scratch copy into the kernel to avoid
-    // cudaMemcpyAsync launch overhead on ROCm.
-    const size_t copyCount = count * NRANKS;
-    copyFromSrcToDest<T>(sendbuff, bufs[selfRank], idxStart, copyCount, idxStride);
+  // kCopyInKernel is the host's only staging decision (ddaAlltoAllIpcStaging).
+  if constexpr (kCopyInKernel) {
+    // Block b stages the idx set that block b reads on every peer, so the per-block-index barrier publishes it.
+    allToAllStage<T, NRANKS>(sendbuff, bufs[selfRank], NRANKS, idxStart, idxEnd, idxStride);
     barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */, kBanked>(
       barrierAborted);
   } else {
-    // Large messages: host enqueues cudaMemcpyAsync into ddaScratch before launch.
+    // The host's stream-ordered cudaMemcpyAsync of the whole sendbuff into ddaScratch precedes this kernel.
     barrier.syncOnSameBlockIdx<false /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
   }
 
-  for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
-#pragma unroll NRANKS
-    for (int r = 0; r < NRANKS; ++r) {
-      int srcRank = r;
-      size_t srcIdx = idx + selfRank * idxEnd;
-      size_t destIdx = idx + r * idxEnd;
-      *reinterpret_cast<uint4*>(&recvbuff[destIdx]) = reinterpret_cast<const uint4*>(&bufs[srcRank][srcIdx])[0];
-    }
-  }
+  allToAllRead<T, NRANKS>(bufs, recvbuff, selfRank, NRANKS, idxStart, idxEnd, idxStride);
 
   // Peers finish reading this rank's staging buffer before its next call reuses it; a banked call skips it.
   barrier.syncAfterPeerReads<kBanked>(barrierAborted);
