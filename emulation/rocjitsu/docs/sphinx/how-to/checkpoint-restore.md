@@ -86,6 +86,11 @@ also requires the process-owned wave resources and custom frontend bindings to
 be released or absent. The save diagnostic identifies the state that prevented
 the checkpoint.
 
+A checkpoint stores one compute-unit configuration for the whole topology, so a
+save also fails when XCDs hold different numbers of shader engines, shader
+engines hold different numbers of CUs, or CUs have different SGPR or VGPR
+blocks. No later tick can save such a VM.
+
 RDNA2 checkpoints can preserve an ordinary workgroup barrier, the LDS owned by a
 CU, and per-wave apertures. Complete externally backed scratch allocations and
 shared WGP reservations before saving. Older active RDNA2 records need enough
