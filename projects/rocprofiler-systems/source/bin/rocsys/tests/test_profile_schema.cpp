@@ -53,7 +53,7 @@ value_of(const verb::result& parsed, std::string_view variable)
     return found == parsed.environment.end() ? "<unset>" : found->second;
 }
 
-/// Every variable a rocsys option writes: its rows' and what --traces writes.
+/// Every variable a rocsys option writes: its rows' and what --trace writes.
 std::set<std::string, std::less<>>
 rocsys_variables()
 {
@@ -65,7 +65,7 @@ rocsys_variables()
             variables.insert(*param.env);
         }
     }
-    for(const auto& item : traces_environment({ "mpi" }))
+    for(const auto& item : trace_environment({ "mpi" }))
     {
         variables.insert(item.first);
     }

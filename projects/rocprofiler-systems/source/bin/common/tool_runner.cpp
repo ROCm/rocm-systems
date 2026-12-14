@@ -9,6 +9,7 @@
 #include "common/env_vars.hpp"
 #include "common/environment.hpp"
 #include "common/path.hpp"
+#include "common/string_utility.hpp"
 #include "core/argparse.hpp"
 #include "core/mproc.hpp"
 #include "core/timemory.hpp"
@@ -339,6 +340,12 @@ tool_runner::get_initial_environment()
     if(!libexec_path.empty())
     {
         data.env.set(env_vars::SCRIPT_PATH, libexec_path);
+    }
+
+    if(const auto* monochrome = std::getenv(env_vars::MONOCHROME))
+    {
+        data.out.monochrome = rocprofsys::utility::string::to_bool(monochrome);
+        monochrome_flag().store(data.out.monochrome, std::memory_order_relaxed);
     }
 
     update_verbose_from_env();

@@ -21,6 +21,8 @@ struct options
     std::vector<std::string> tool_args;
     /// The application and its arguments, after "--".
     std::vector<std::string> command;
+    /// Deprecated spellings used, such as --traces.
+    std::vector<std::string> warnings;
     std::vector<std::string> errors;
 };
 
@@ -33,7 +35,7 @@ struct rocm_domains
     std::vector<std::string> defaults;
 };
 
-/// Read the rocsys options in @p args, the tokens after the subcommand. A --traces ROCm
+/// Read the rocsys options in @p args, the tokens after the subcommand. A --trace ROCm
 /// domain counts only when it is in @p domains.supported. Does not change the process
 /// environment.
 [[nodiscard]] options
@@ -44,7 +46,7 @@ parse_options(const std::vector<std::string>& args, const rocm_domains& domains)
 options_summary(const rocm_domains& domains);
 
 /// The rocsys options in full, from the catalog: one category, such as "tracing", one
-/// option, such as "--traces", or every option for "all". --traces lists its defaults,
+/// option, such as "--trace", or every option for "all". --trace lists its defaults,
 /// @p domains.defaults among them, the aliases, and the runtimes, not every supported
 /// domain. Nothing for any other topic.
 [[nodiscard]] std::optional<std::string>

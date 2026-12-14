@@ -16,14 +16,14 @@
 namespace rocprofsys::rocsys
 {
 /// Every rocsys option, in help order. An option that is not given writes nothing, so
-/// the tool keeps its own default. The --traces help lists @p default_domains, the
+/// the tool keeps its own default. The --trace help lists @p default_domains, the
 /// ROCPROFSYS_ROCM_DOMAINS values the tool traces when that variable is not set, among
 /// its defaults.
 /// @throws std::logic_error if two options share an id or a spelling.
 [[nodiscard]] parser::schema
 make_schema(const std::vector<std::string>& default_domains);
 
-/// The backend that holds every --traces name: the runtimes mpi, ucx, and openshmem;
+/// The backend that holds every --trace name: the runtimes mpi, ucx, and openshmem;
 /// the aliases hip, hsa, rccl, and openmp, each when its domain (hip_api, hsa_api,
 /// rccl_api, ompt) is in @p supported_domains; then @p supported_domains, the
 /// ROCPROFSYS_ROCM_DOMAINS values the installed rocprofiler-sdk takes, as the tool
@@ -31,15 +31,15 @@ make_schema(const std::vector<std::string>& default_domains);
 [[nodiscard]] std::unique_ptr<parser::backend_interface>
 make_trace_backend(std::vector<std::string> supported_domains);
 
-/// Variables that --traces writes for @p names, the --traces values as typed. Each
+/// Variables that --trace writes for @p names, the --trace values as typed. Each
 /// name that is not a runtime is a ROCPROFSYS_ROCM_DOMAINS value, once each in the
 /// order given, with an alias read as its domain. A listed runtime is on and every
 /// other runtime is off. ROCPROFSYS_USE_RCCLP and ROCPROFSYS_USE_OMPT are off, so they
 /// add no domain the names leave out.
 [[nodiscard]] parser::value_map_t
-traces_environment(const std::vector<std::string>& names);
+trace_environment(const std::vector<std::string>& names);
 
-/// The rocsys layer: make_schema() over @p domains.defaults, with the --traces backend
+/// The rocsys layer: make_schema() over @p domains.defaults, with the --trace backend
 /// over @p domains.supported.
 [[nodiscard]] verb::catalog
 make_catalog(const rocm_domains& domains);
