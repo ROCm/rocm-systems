@@ -5,6 +5,7 @@
 #include "rocjitsu/code/amdgpu_code_object.h"
 #include "rocjitsu/code/file_io.h"
 #include "rocjitsu/code/kernel_descriptor_scan.h"
+#include "rocjitsu/code/patch/fault_injection/atomic_weaken_order.h"
 #include "rocjitsu/code/patch/fault_injection/atomic_wrong_address.h"
 #include "rocjitsu/code/patch/fault_injection/drop_barrier.h"
 #include "rocjitsu/code/patch/fault_injection/lds_wrong_address.h"
@@ -81,6 +82,16 @@ constexpr std::string_view kMutationHelp =
     "gfx1100 wave32/wave64, as well as the modern targets above. DS mutation\n"
     "increments only raw offset0 and requires an aligned result without carry.\n"
     "For two-address exchange this retains the original element-offset policy.\n"
+    "AtomicWeakenOrder lists all owned atomic sites in pristine source order and\n"
+    "replaces only proven release or acquire ordering-boundary wait/cache member(s)\n"
+    "with s_nop 0 via checked instruction replacement. Use --order-edge any|release|acquire\n"
+    "(default: any; selects release when present, else acquire). Currently admits\n"
+    "gfx1201 wave32/wave64 flat/global/buffer atomics; see --capabilities. DS atomics\n"
+    "remain listed at their source ordinal and fail closed on apply. The atomic data\n"
+    "instruction (including TH/return, scope, and offset), the opposite boundary, and\n"
+    "unrelated waits/cache ops remain unchanged; ReplaceWithInst trampolines may grow\n"
+    ".text, adjust ELF layout, and update descriptor relative entry offsets while\n"
+    "preserving resolved kernel entries and all other descriptor fields.\n"
     "OrdinaryWrongAddress lists only bounded acquire-qualified GLOBAL 32-bit loads,\n"
     "using global_load_b32 or global_load_dword with exact wait/cache members\n"
     "and complete affected owners.\n"
@@ -339,6 +350,11 @@ int run(int argc, char **argv) {
                     .aliases = {},
                     .description = "Positive atomic or ordinary byte delta preserving alignment",
                     .value_placeholder = "N"});
+  auto order_edge_flag = std::make_shared<MutationFlag<std::string>>(
+      cli::FlagInfo{.name = "--order-edge",
+                    .aliases = {},
+                    .description = "Atomic ordering edge to weaken (any|release|acquire)",
+                    .value_placeholder = "EDGE"});
   auto list_flag = std::make_shared<MutationFlag<bool>>(
       cli::FlagInfo{.name = "--list",
                     .aliases = {},
@@ -359,7 +375,8 @@ int run(int argc, char **argv) {
   if (command
           .add_flags("Mutation",
                      {input_flag, kernel_flag, output_flag, kind_flag, target_flag, exact_flag,
-                      ordinal_flag, address_vgpr_flag, address_delta_flag, list_flag},
+                      ordinal_flag, address_vgpr_flag, address_delta_flag, order_edge_flag,
+                      list_flag},
                      diagnostic)
           .failed() ||
       command.add_flags("Information", {capabilities_flag, help_flag}, diagnostic).failed()) {
@@ -398,6 +415,12 @@ int run(int argc, char **argv) {
       const IsaTargetBinding *target = default_isa_target_registry().find_target(capability.target);
       std::cout << "kind=AtomicWrongAddress target=" << target->id
                 << " wave=" << capability.wave_size << " form=" << capability.form
+                << " admission=proven-all-owners\n";
+    }
+    for (const AtomicOrderCapability &capability : atomic_weaken_order_capabilities()) {
+      const IsaTargetBinding *target = default_isa_target_registry().find_target(capability.target);
+      std::cout << "kind=AtomicWeakenOrder target=" << target->id
+                << " wave=" << capability.wave_size << " family=" << capability.family
                 << " admission=proven-all-owners\n";
     }
     for (const OrdinaryWrongAddressCapability &capability : ordinary_wrong_address_capabilities()) {
@@ -452,7 +475,8 @@ int run(int argc, char **argv) {
     return reject("require input, exact kernel, and either --list or --output");
   }
   if (kind != "DropBarrier" && kind != "LdsWrongAddress" && kind != "AtomicWrongAddress" &&
-      kind != "OrdinaryWrongAddress" && kind != "OrdinaryWeakenOrder") {
+      kind != "AtomicWeakenOrder" && kind != "OrdinaryWrongAddress" &&
+      kind != "OrdinaryWeakenOrder") {
     return reject("unsupported mutation kind: " + kind);
   }
   if ((kind != "LdsWrongAddress" && address_vgpr) || (list && address_vgpr)) {
@@ -462,6 +486,23 @@ int run(int argc, char **argv) {
       (list && address_delta)) {
     return reject(
         "--address-delta applies only to AtomicWrongAddress or OrdinaryWrongAddress mutation");
+  }
+  if ((kind != "AtomicWeakenOrder" && order_edge_flag->value()) ||
+      (list && order_edge_flag->value())) {
+    return reject("--order-edge applies only to AtomicWeakenOrder mutation");
+  }
+  AtomicOrderEdge order_edge = AtomicOrderEdge::Any;
+  if (order_edge_flag->value()) {
+    const std::string &edge_text = *order_edge_flag->value();
+    if (edge_text == "any") {
+      order_edge = AtomicOrderEdge::Any;
+    } else if (edge_text == "release") {
+      order_edge = AtomicOrderEdge::Release;
+    } else if (edge_text == "acquire") {
+      order_edge = AtomicOrderEdge::Acquire;
+    } else {
+      return reject("invalid --order-edge value (expected any, release, or acquire): " + edge_text);
+    }
   }
   const util::FailureOr<std::vector<char>> bytes =
       detail::read_file_bytes(input.c_str(), kMaxImageBytes);
@@ -538,6 +579,75 @@ int run(int argc, char **argv) {
       std::cout << " owner=" << owner.entry << ':' << owner.entry_offset << ':'
                 << owner.descriptor_file_offset;
     }
+    std::cout << '\n';
+    return finish_stdout();
+  }
+  if (kind == "AtomicWeakenOrder") {
+    const FailureOr<AtomicOrderInventory> inventory =
+        discover_atomic_weaken_order(context, kernel, error);
+    if (inventory.failed())
+      return reject(error, "discovery");
+    const IsaTargetBinding *target =
+        default_isa_target_registry().find_target(context.source().target_id());
+    if (!target_assertion.empty() && target_assertion != target->id)
+      return reject("target assertion does not match source ELF identity");
+    if (list) {
+      size_t index = 0;
+      for (const AtomicOrderSite &site : inventory.value().sites()) {
+        std::cout << "ordinal=" << index++ << " exact=" << site.offset
+                  << " size=" << site.instruction_size
+                  << " order_supported=" << site.order_supported << " target=" << target->id
+                  << " form=" << site.form << " release_members=" << site.release_members.size()
+                  << " acquire_members=" << site.acquire_members.size();
+        for (const AtomicOrderMember &member : site.release_members)
+          std::cout << " release=" << member.offset << ':' << member.instruction_size << ':'
+                    << member.form;
+        for (const AtomicOrderMember &member : site.acquire_members)
+          std::cout << " acquire=" << member.offset << ':' << member.instruction_size << ':'
+                    << member.form;
+        std::cout << " affected_owners=" << site.affected_owners.size();
+        for (const FaultMutationOwner &owner : site.affected_owners)
+          std::cout << " owner=" << owner.entry << ':' << owner.entry_offset << ':'
+                    << owner.descriptor_file_offset;
+        std::cout << '\n';
+      }
+      return finish_stdout();
+    }
+    AtomicOrderSelector selector = {.exact = std::nullopt, .ordinal = ordinal};
+    if (exact) {
+      const std::span<const AtomicOrderSite> sites = inventory.value().sites();
+      const std::span<const AtomicOrderSite>::iterator found =
+          std::ranges::find(sites, *exact, &AtomicOrderSite::offset);
+      if (found == sites.end())
+        return reject({.code = FaultMutationErrorCode::InvalidParameters,
+                       .offset = *exact,
+                       .message = "no atomic site at the requested offset"},
+                      "selection", exact);
+      selector.ordinal = static_cast<size_t>(found - sites.begin());
+    }
+    const FailureOr<AtomicOrderSelection> selection =
+        select_atomic_weaken_order(inventory.value(), selector, error);
+    if (selection.failed())
+      return reject(error, "selection");
+    const FailureOr<AtomicOrderResult> mutant =
+        apply_atomic_weaken_order(context, selection.value(), order_edge, error);
+    if (mutant.failed())
+      return reject(error, "mutation");
+    if (!write_new_file(output.c_str(), mutant.value().image)) {
+      std::cerr << "rj_code_mutate: cannot create/write/close new output file\n";
+      return 3;
+    }
+    const std::string_view applied_edge_name =
+        mutant.value().applied_edge == AtomicOrderEdge::Release ? "release" : "acquire";
+    std::cout << "kind=AtomicWeakenOrder target=" << target->id
+              << " exact=" << selection.value().site().offset << " edge=" << applied_edge_name
+              << " logical_mutations=" << mutant.value().logical_mutation_count
+              << " physical_edits=" << mutant.value().physical_edit_count
+              << " output_bytes=" << mutant.value().image.size()
+              << " affected_owners=" << selection.value().site().affected_owners.size();
+    for (const FaultMutationOwner &owner : selection.value().site().affected_owners)
+      std::cout << " owner=" << owner.entry << ':' << owner.entry_offset << ':'
+                << owner.descriptor_file_offset;
     std::cout << '\n';
     return finish_stdout();
   }
