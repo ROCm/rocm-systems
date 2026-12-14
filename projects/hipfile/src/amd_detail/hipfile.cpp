@@ -28,6 +28,7 @@
 #include <format>
 #include <hip/hip_runtime_api.h>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -851,6 +852,10 @@ hipFileGetStatsL3(hipFileStatsLevel3_t *stats)
 
         uint64_t globalBufRegs{s->getBufferRegistrations().load()};
 
+        // The loop below indexes the public array by the internal GPU ID
+        static_assert(Stats::MaxGpus == HIPFILE_MAX_GPUS);
+        const std::span perGpuStats{stats->per_gpu_stats};
+
         uint32_t numGpus{};
         uint64_t gpuNowUs{StatsIoTracker::nowUs()};
         for (size_t gpuId{}; gpuId < Stats::MaxGpus; ++gpuId) {
@@ -859,7 +864,7 @@ hipFileGetStatsL3(hipFileStatsLevel3_t *stats)
             }
             ++numGpus;
 
-            hipFilePerGpuStats_t &g{stats->per_gpu_stats[gpuId]};
+            hipFilePerGpuStats_t &g{perGpuStats[gpuId]};
 
             try {
                 hipUUID uuid{Context<Hip>::get()->hipDeviceGetUuid(static_cast<int>(gpuId))};

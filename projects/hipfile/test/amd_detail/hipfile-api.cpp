@@ -1220,6 +1220,20 @@ TEST_F(HipFileGetStatsL3, PerGpuReadBytesAggregatesBothBackends)
     EXPECT_EQ(out.per_gpu_stats[0].read_bytes, 150u);
 }
 
+TEST_F(HipFileGetStatsL3, LastGpuFillsLastPerGpuEntry)
+{
+    constexpr size_t lastGpu{HIPFILE_MAX_GPUS - 1};
+    stats.getPerGpuStats(lastGpu, StatsBackend::Fastpath)
+        ->ioSizeBytes[static_cast<size_t>(IoType::Read)]
+        .buckets[0]                                              = 100;
+    stats.getPerGpuStats(lastGpu, StatsBackend::Fastpath)->inUse = 1;
+
+    hipFileStatsLevel3_t out{};
+    ASSERT_EQ(hipFileGetStatsL3(&out), HIPFILE_SUCCESS);
+    EXPECT_EQ(out.num_gpus, 1u);
+    EXPECT_EQ(out.per_gpu_stats[lastGpu].read_bytes, 100u);
+}
+
 TEST_F(HipFileGetStatsL3, FastpathMapsToNvfsAndFallbackMapsToPosix)
 {
     stats.getPerGpuStats(0, StatsBackend::Fastpath)->ioCount[static_cast<size_t>(IoType::Read)].buckets[0] =
