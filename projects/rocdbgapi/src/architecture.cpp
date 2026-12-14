@@ -7859,6 +7859,9 @@ protected:
   classify_instruction (agent_address_t address,
                         const instruction_t &instruction) const override;
 
+  std::pair<amd_dbgapi_wave_state_t, amd_dbgapi_wave_stop_reasons_t>
+  wave_get_state (wave_t &wave) const override;
+
 public:
   std::vector<agent_t::aperture_t>
   get_apertures (const os_agent_info_t &info) const override;
@@ -8453,6 +8456,16 @@ gfx12_5_architecture_t::simulate_instruction (
     simulate_instruction_fixup (wave);
 
   return next_pc;
+}
+
+std::pair<amd_dbgapi_wave_state_t, amd_dbgapi_wave_stop_reasons_t>
+gfx12_5_architecture_t::wave_get_state (wave_t &wave) const
+{
+  /* The hardware reports trap_after_inst in excp_flag_priv for every
+     instruction executed in single-step mode, irrespective of any other
+     exception, so the spurious single-step heuristics in
+     gfx9_architecture_t::wave_get_state are not needed.  */
+  return amdgcn_architecture_t::wave_get_state (wave);
 }
 
 std::tuple<amd_dbgapi_instruction_kind_t, amd_dbgapi_instruction_properties_t,
