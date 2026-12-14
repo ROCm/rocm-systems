@@ -300,6 +300,7 @@ class VerifyModeTests(unittest.TestCase):
         shebang="#!/usr/bin/env python3",
         exit_codes=None,
         which=None,
+        package_manager="apt",
     ):
         """Run install_package with the commands recorded, not run, and with the
         /opt/rocm and /usr paths pointed at a temp tree that holds a fake amd-smi and
@@ -323,8 +324,11 @@ class VerifyModeTests(unittest.TestCase):
             if interpreter.startswith("/") and not interpreter.endswith("/env"):
                 rooted(interpreter).parent.mkdir(parents=True, exist_ok=True)
                 rooted(interpreter).write_text("")
+            package_file = (
+                "amd-smi-lib_1.0_amd64.deb" if package_manager == "apt" else "amd-smi-lib-1.0.rpm"
+            )
             cfg = SimpleNamespace(
-                package_manager="apt",
+                package_manager=package_manager,
                 refresh_apt=False,
                 retries=1,
                 log_dir=root / "logs",
@@ -345,7 +349,7 @@ class VerifyModeTests(unittest.TestCase):
                 stack.enter_context(mock.patch.object(rab, "Path", rooted))
                 if which is not None:
                     stack.enter_context(mock.patch.object(rab.shutil, "which", which))
-                self.mode = rab.install_package(cfg, root / "amd-smi-lib_1.0_amd64.deb")
+                self.mode = rab.install_package(cfg, root / package_file)
             symlink = rooted("/usr/local/bin/amd-smi")
             linked = symlink.is_symlink() and symlink.resolve() == rocm_binary.resolve()
         return commands, str(rocm_binary), linked
@@ -404,6 +408,23 @@ class VerifyModeTests(unittest.TestCase):
         with self.assertRaises(rab.CommandError) as ctx:
             self._install("no-gpu", exit_codes={"verify-import": 206})
         self.assertEqual(ctx.exception.name, "verify-import")
+
+    def test_a_failing_ldd_fails_the_check(self):
+        # ldd exits 1 for a file that is not a dynamic executable.
+        with self.assertRaises(rab.CommandError) as ctx:
+            self._install("no-gpu", exit_codes={"verify-lib-deps": 1})
+        self.assertEqual(ctx.exception.name, "verify-lib-deps")
+
+    def test_the_rpm_installers_verify_the_lib64_library_too(self):
+        for manager, command in (("dnf", "dnf"), ("zypper", "zypper")):
+            with self.subTest(manager=manager):
+                commands, rocm_binary, linked = self._install(
+                    "no-gpu", lib_dir="lib64", package_manager=manager
+                )
+                self.assertTrue(any(cmd[0] == command and "install" in cmd for cmd in commands))
+                self.assertTrue(any(cmd[0] == "ldd" and "/lib64/" in cmd[1] for cmd in commands))
+                self.assertIn([rocm_binary, "--help"], commands)
+                self.assertTrue(linked)
 
     def test_the_env_shebang_is_resolved_through_which(self):
         def which(name):
@@ -593,6 +614,16 @@ class RunCommandTests(unittest.TestCase):
                 rab.run_command(["no-such-binary-xyz"], name="missing", log_dir=Path(td))
             self.assertEqual(ctx.exception.code, 127)
             self.assertIn("no-such-binary-xyz", ctx.exception.log_path.read_text())
+
+    def test_a_command_that_cannot_be_executed_is_a_command_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / "not-executable"
+            script.write_text("#!/bin/sh\n")
+            script.chmod(0o644)  # no execute bit: Popen raises PermissionError
+            with redirect_stdout(io.StringIO()), self.assertRaises(rab.CommandError) as ctx:
+                rab.run_command([str(script)], name="denied", log_dir=Path(td))
+            self.assertEqual(ctx.exception.code, rab.COMMAND_NOT_STARTED_EXIT)
+            self.assertIn("could not run", ctx.exception.log_path.read_text())
 
     def test_a_failed_check_adds_to_the_command_log_instead_of_replacing_it(self):
         with tempfile.TemporaryDirectory() as td, mock.patch.object(

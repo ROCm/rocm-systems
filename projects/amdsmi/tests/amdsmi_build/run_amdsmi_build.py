@@ -222,6 +222,10 @@ def _timestamp() -> str:
     return _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%d-%H%M%S")
 
 
+# Exit code reported when a command could not be started at all (the shell uses 127 for this).
+COMMAND_NOT_STARTED_EXIT = 127
+
+
 def run_command(
     cmd: Iterable[str],
     *,
@@ -267,13 +271,13 @@ def run_command(
                     bufsize=1,
                 )
             except OSError as exc:
-                # The command could not be started (for example, not installed): 127 is
-                # the shell's exit code for that, so it reads like any failed command.
+                # The command could not be started (for example, not installed): the shell's
+                # exit code for that, so it reads like any failed command.
                 message = f"could not run {cmd_list[0]}: {exc}\n"
                 sys.stdout.write(message)
                 for fh in handles:
                     fh.write(message)
-                raise CommandError(name, cmd_list, 127, log_path) from exc
+                raise CommandError(name, cmd_list, COMMAND_NOT_STARTED_EXIT, log_path) from exc
             # proc.stdout is guaranteed non-None because stdout=PIPE above.
             for line in proc.stdout:
                 sys.stdout.write(line)
@@ -832,6 +836,8 @@ def locate_package(build_dir: Path, package_format: str) -> Path:
 
 
 AMD_VENDOR_ID = 0x1002
+# sysfs "class" is the 24-bit code 0xBBSSPP (base class, subclass, interface).
+PCI_BASE_CLASS_SHIFT = 16
 # PCI base classes of a GPU: display controller and processing accelerator. The same rule
 # the CLI uses to find GPU hardware (DRIVER_DEVICES in amdsmi_cli/amdsmi_helpers.py).
 GPU_PCI_BASE_CLASSES = (0x03, 0x12)
@@ -852,8 +858,8 @@ def host_has_amd_gpu(pci_dir: Optional[Path] = None) -> bool:
     for dev in devices:
         try:
             vendor = int((dev / "vendor").read_text(encoding="ascii").strip(), 16)
-            # sysfs "class" is the 24-bit code 0xBBSSPP: base class, subclass, interface.
-            base_class = int((dev / "class").read_text(encoding="ascii").strip(), 16) >> 16
+            class_code = int((dev / "class").read_text(encoding="ascii").strip(), 16)
+            base_class = class_code >> PCI_BASE_CLASS_SHIFT
             driver = Path(os.readlink(dev / "driver")).name if (dev / "driver").is_symlink() else ""
         except (OSError, ValueError):
             continue
@@ -960,8 +966,8 @@ def verify_install(cfg: "RunnerConfig", rocm_binary: Path, mode: str) -> str:
             "print('init/shutdown ok')"
         )
         verify_commands += [
-            ("verify-1", [str(rocm_binary), "version"]),
-            ("verify-2", [verify_python, "-c", import_smoke]),
+            ("verify-cli-version", [str(rocm_binary), "version"]),
+            ("verify-init", [verify_python, "-c", import_smoke]),
         ]
     for name, verify_cmd in verify_commands:
         try:
