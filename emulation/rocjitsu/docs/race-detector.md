@@ -466,21 +466,31 @@ protocols, such as polling a publication flag or a necessary reduction of a
 named barrier's threshold by `s_barrier_leave`, can order LDS accesses but are
 not recognized as handoffs by this model.
 
-A wave can also observe signals without waiting. `s_get_barrier_state` returns
-the number of signals the round in progress has counted (CDNA5 ISA 5.6,
-Table 22). A wave that reads the count acquires what those signals released,
-as passing the wait acquires a completed round. This recognizes a consumer
-that polls for a producer's arrival before supplying its own:
+A wave can also observe signals without waiting. Bits 22:16 of the state
+returned by `s_get_barrier_state` give the number of signals the round in
+progress has counted (CDNA5 ISA 5.6, Table 22). A wave that reads the count
+acquires what those signals released, as passing the wait acquires a completed
+round. This recognizes a consumer that polls for a producer's arrival before
+supplying its own.
 
 ```asm
-; wave 0, producer                ; wave 1, consumer
-ds_store_b32 v0, v1               poll:
-s_wait_dscnt 0                      s_get_barrier_state s0, 1
-s_barrier_signal 1                  s_wait_kmcnt 0
-s_barrier_wait 1                    ; branch to poll until the count is 1
-                                  ds_load_b32 v2, v0  ; ordered
-                                  s_barrier_signal 1
-                                  s_barrier_wait 1
+; wave 0, producer
+    ds_store_b32 v0, v1
+    s_wait_dscnt 0
+    s_barrier_signal 1
+    s_barrier_wait 1
+
+; wave 1, consumer
+poll:
+    s_get_barrier_state s0, 1
+    s_wait_kmcnt 0
+    s_and_b32 s0, s0, 0x7f0000
+    s_cmp_lg_u32 s0, 0x10000
+    s_cbranch_scc1 poll
+
+    ds_load_b32 v2, v0  ; ordered
+    s_barrier_signal 1
+    s_barrier_wait 1
 ```
 
 Named barrier 1 has member count two, so the round cannot complete, and the
