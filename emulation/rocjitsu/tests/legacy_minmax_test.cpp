@@ -426,10 +426,7 @@ INSTANTIATE_TEST_SUITE_P(Legacy, LegacySelectionPolicy,
                                          rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2,
                                          rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5));
 
-// Finite literals cover all newly migrated selections, both waves, aliases and
-// guest output controls; existing policy tests above cover NaN/zero precedence.
-// Reusing another target's arithmetic does not qualify strict semantics here.
-TEST(OlderFloatingSelection, RejectsUnqualifiedStrictModelsBeforeWrites) {
+TEST(OlderFloatingSelection, OrdinaryRdnaQualificationAndCdnaRejectionBeforeWrites) {
   for (auto arch : {IsaFamily::Cdna1, IsaFamily::Cdna2, IsaFamily::Rdna1, IsaFamily::Rdna2,
                     IsaFamily::Rdna3_5}) {
     for (auto semantics : {amdgpu::ArithmeticSemantics::BitExactStrict,
@@ -461,8 +458,12 @@ TEST(OlderFloatingSelection, RejectsUnqualifiedStrictModelsBeforeWrites) {
         return rdna2::build_vop3(g10, {.vdst = 4, .src0 = 256, .src1 = 258, .src2 = 260});
       };
       const auto base = wave->vgpr_alloc().base;
-      const bool reject_active =
-          semantics == amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus || !gfx11;
+      // A and B are +0 in either width. V_MIN3_F32 uses D's old positive
+      // sentinel as C, so an executed minimum always publishes +0.
+      for (unsigned reg = 0; reg < 4; ++reg) {
+        cu->write_vgpr(base + reg, 0, 0u);
+      }
+      constexpr uint32_t sentinel = 0x4eadbeefu;
       for (auto words :
            {std::array<uint32_t, 2>{
                 (uint32_t(cdna ? 10 : 15) << 25) | (4u << 17) | (2u << 9) | 256u, 0},
@@ -473,14 +474,14 @@ TEST(OlderFloatingSelection, RejectsUnqualifiedStrictModelsBeforeWrites) {
         ASSERT_TRUE(instruction.succeeded());
         for (uint64_t exec_mask : {0ULL, 1ULL}) {
           wave->set_exec(exec_mask);
-          cu->write_vgpr(base + 4, 0, 0xdeadbeef);
-          cu->write_vgpr(base + 5, 0, 0xdeadbeef);
-          const bool rejected = exec_mask != 0 && reject_active;
+          cu->write_vgpr(base + 4, 0, sentinel);
+          cu->write_vgpr(base + 5, 0, sentinel);
+          const bool rejected = exec_mask != 0 && cdna;
           EXPECT_EQ(cu->execute_instruction(instruction.value().get(), *wave).failed(), rejected);
-          if (!exec_mask || rejected) {
-            EXPECT_EQ(cu->read_vgpr_storage(base + 4, 0), 0xdeadbeefU);
-            EXPECT_EQ(cu->read_vgpr_storage(base + 5, 0), 0xdeadbeefU);
-          }
+          const bool writes = exec_mask && !rejected;
+          EXPECT_EQ(cu->read_vgpr_storage(base + 4, 0), writes ? 0u : sentinel);
+          const bool wide = instruction.value()->dst_operand(0)->size_bits() == 64;
+          EXPECT_EQ(cu->read_vgpr_storage(base + 5, 0), writes && wide ? 0u : sentinel);
         }
       }
       wave->halt();

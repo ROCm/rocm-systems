@@ -37,7 +37,8 @@ template <int Lanes> constexpr int unary_golden_index(int scenario, int lane) {
 // point. extra_modifiers lists controls exercised by separate focused tests.
 template <int Lanes, bool Half, bool Gfx12, typename Call>
 void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers = 0,
-                 bool accepts_exact = true) {
+                 bool accepts_exact = true, bool integral_status = false,
+                 bool frexp_status = false) {
   if constexpr (Half) {
     if (op <= 6) {
       // Exhaust all half encodings against the inherited scalar implementation.
@@ -212,7 +213,8 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
   // FRACT accepts exact requests but has no goldens; its captured results are pinned by
   // literal cases, so every mode is checked against the loose reference here.
   const bool goldens = op != 9;
-  const bool reporting = (op >= 4 && op <= 8) || iflag || (Gfx12 && op == 9);
+  const bool math_status =
+      (op >= 4 && op <= 8) || iflag || (Gfx12 && op == 9) || (!Half && Gfx12 && op == 10);
   Registers<2, Lanes> random_input;
   std::minstd_rand random;
   for (int reg = 0; reg < 2; ++reg) {
@@ -269,6 +271,7 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
           auto actual = input;
           auto exec_mask = exec_mask_for_case<Lanes>(scenario);
           uint32_t status = 0x80000040U;
+          const bool reporting = math_status || frexp_status || integral_status;
           int wanted = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS && !reporting
                            ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                        : !accepts_exact && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT

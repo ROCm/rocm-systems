@@ -255,29 +255,24 @@ template <int Lanes, bool Legacy, typename Call> void check_gfx1010(Call call) {
           for (Mask exec_mask : masks) {
             auto r = input;
             const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
-            uint32_t state = 0x80000000U;
+            uint32_t state = 0x80000055U;
             const int status = call(cpu | semantics | ieee_flag, exec_mask, 0,
                                     r.v + aliasing_offset, &a, &b, &c, &state);
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-              EXPECT_EQ(status, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-              r.expect_preserved(input, 0, 0);
-            } else {
-              ASSERT_EQ(status, RJ_ARITH_SUCCESS);
-              r.expect_preserved(input, aliasing_offset, 1);
-              for (int lane = 0; lane < Lanes; ++lane) {
-                if (!((exec_mask >> lane) & 1)) {
-                  EXPECT_EQ(r.v[aliasing_offset][lane], input.v[aliasing_offset][lane]);
-                } else if (semantics == RJ_ARITH_SEMANTICS_LOOSE) {
-                  expect_f32(r.v[aliasing_offset][lane], std::bit_cast<float>(expected[lane]),
-                             semantics, /*atol=*/1e-6, /*rtol=*/1e-6);
-                } else {
-                  EXPECT_EQ(r.v[aliasing_offset][lane], expected[lane])
-                      << "cpu=" << cpu << " sem=" << semantics << " ieee=" << ieee
-                      << " alias=" << aliasing_offset << " lane=" << lane;
-                }
+            ASSERT_EQ(status, RJ_ARITH_SUCCESS);
+            r.expect_preserved(input, aliasing_offset, 1);
+            for (int lane = 0; lane < Lanes; ++lane) {
+              if (!((exec_mask >> lane) & 1)) {
+                EXPECT_EQ(r.v[aliasing_offset][lane], input.v[aliasing_offset][lane]);
+              } else if (semantics == RJ_ARITH_SEMANTICS_LOOSE) {
+                expect_f32(r.v[aliasing_offset][lane], std::bit_cast<float>(expected[lane]),
+                           semantics, /*atol=*/1e-6, /*rtol=*/1e-6);
+              } else {
+                EXPECT_EQ(r.v[aliasing_offset][lane], expected[lane])
+                    << "cpu=" << cpu << " sem=" << semantics << " ieee=" << ieee
+                    << " alias=" << aliasing_offset << " lane=" << lane;
               }
             }
-            EXPECT_EQ(state, 0x80000000U);
+            EXPECT_EQ(state, 0x80000055U);
           }
         }
       }

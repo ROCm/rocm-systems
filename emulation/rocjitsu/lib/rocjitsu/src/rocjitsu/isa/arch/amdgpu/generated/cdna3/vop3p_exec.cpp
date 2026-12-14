@@ -1134,8 +1134,9 @@ void VSmfmacI3216x16x64I8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
       wf, vb, amdgpu::src_base(vb, src2.encoding_value_), amdgpu::VgprMsbRole::Src2);
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << 3);
   amdgpu::arith::exec_sparse_matrix<2, 4, 4, 1, 64>(wf, rj_arith_v_smfmac_i32_16x16x64_i8_w64,
-                                                    cu.arithmetic_flags(), controls, dst, s0b, s1b,
-                                                    idx);
+                                                    cu.arithmetic_flags() |
+                                                        (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0),
+                                                    controls, dst, s0b, s1b, idx);
 }
 
 void VSmfmacI3232x32x32I8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
@@ -1151,8 +1152,9 @@ void VSmfmacI3232x32x32I8Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {
       wf, vb, amdgpu::src_base(vb, src2.encoding_value_), amdgpu::VgprMsbRole::Src2);
   uint64_t controls = inst_.cbsz | (uint64_t(inst_.abid) << 3);
   amdgpu::arith::exec_sparse_matrix<2, 4, 16, 1, 64>(wf, rj_arith_v_smfmac_i32_32x32x32_i8_w64,
-                                                     cu.arithmetic_flags(), controls, dst, s0b, s1b,
-                                                     idx);
+                                                     cu.arithmetic_flags() |
+                                                         (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0),
+                                                     controls, dst, s0b, s1b, idx);
 }
 
 void VMfmaF6416x16x4F64Vop3pMfma::execute_impl(amdgpu::Wavefront &wf) {

@@ -7,8 +7,10 @@
 #include "fp/half_exponent.h"
 #include "common/alu.h"
 #include "common/float_encoding.h"
+#include "common/input_status.h"
 #include "common/math.h"
 #include "common/validation.h"
+#include "fp/frexp_status.h"
 #include "fp/half_fma_scalar.h"
 #include "fp/ldexp_status.h"
 #include "register/dpp.h"
@@ -95,13 +97,13 @@ int ldexp_rounded(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags
 template <bool Ldexp, bool GuestDenormals = false>
 int half_exponent(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                   uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-                  bool rdna3 = false, bool force_quiet_snan = false) {
+                  bool rdna3 = false, bool force_quiet_snan = false, uint32_t *status = nullptr) {
   if (instruction_flags >> 32) {
     return rocjitsu::arith::execute_dpp(flags, exec_mask, instruction_flags, a,
                                         [&](uint32_t exec_mask, const uint32_t *const *source) {
                                           return half_exponent<Ldexp, GuestDenormals>(
                                               flags, exec_mask, uint32_t(instruction_flags), d,
-                                              source, b, rdna3, force_quiet_snan);
+                                              source, b, rdna3, force_quiet_snan, status);
                                         });
   }
   const uint32_t known = RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_OMOD_HALF |
@@ -152,7 +154,7 @@ int half_exponent(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if constexpr (!Ldexp) {
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+    if (!status && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       rocjitsu::arith::half_frexp_exp_x86_64_v4(flags, exec_mask, uint32_t(instruction_flags), d[0],
                                                 a[0]);
       return RJ_ARITH_SUCCESS;
@@ -160,7 +162,7 @@ int half_exponent(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+  if (!status && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     if constexpr (GuestDenormals) {
       rocjitsu::arith::half_ldexp_guest_x86_64_v3(flags, exec_mask, instruction_flags, d[0], a[0],
                                                   b[0]);
@@ -211,6 +213,11 @@ int half_exponent(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags
     } else {
       // Sign modifiers do not affect the exponent; OMOD is ignored for integer
       // results and all FP16 exponents fit int16_t, so CLAMP has no effect.
+      if (status) {
+        *status |= rocjitsu::arith::frexp_causes(rocjitsu::arith::classify_input<16>(bits),
+                                                 (exec_mask >> lane) & 1,
+                                                 flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS);
+      }
       int field = (bits >> 10) & 31, fraction = bits & 1023;
       int exponent = field - 14;
       if (field == 31 || (bits & 0x7fff) == 0 ||
@@ -248,7 +255,8 @@ int half_exponent(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags
 template <bool Ldexp>
 int half_exponent_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                          uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-                         bool rdna3 = false, bool force_quiet_snan = false) {
+                         bool rdna3 = false, bool force_quiet_snan = false,
+                         uint32_t *status = nullptr) {
   // Validate before either Wave64 half can modify outputs, even when EXEC is empty.
   if (int error = half_exponent<Ldexp>(flags, 0, instruction_flags, nullptr, nullptr, nullptr,
                                        rdna3, force_quiet_snan)) {
@@ -265,12 +273,27 @@ int half_exponent_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instructio
     const uint32_t *exponent = Ldexp ? b[0] + half * 32 : nullptr;
     if (int error =
             half_exponent<Ldexp>(flags, uint32_t(exec_mask >> (half * 32)), half_instruction_flags,
-                                 &dest, &source, &exponent, rdna3, force_quiet_snan)) {
+                                 &dest, &source, &exponent, rdna3, force_quiet_snan, status)) {
       return error;
     }
   }
   return RJ_ARITH_SUCCESS;
 }
+
+template <bool Legacy, bool Wave64, typename Mask>
+int rdna_half_frexp(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d,
+                    const uint32_t *const *a, uint32_t *status) {
+  if (int error = rocjitsu::arith::resolve_frexp_flags<Legacy>(flags, exec, mode, status)) {
+    return error;
+  }
+  uint32_t *state = rocjitsu::arith::reports_fp_status(flags) ? status : nullptr;
+  if constexpr (Wave64) {
+    return half_exponent_wave64<false>(flags, exec, mode, d, a, nullptr, Legacy, false, state);
+  } else {
+    return half_exponent<false>(flags, exec, mode, d, a, nullptr, Legacy, false, state);
+  }
+}
+
 } // namespace
 
 // Scale A by a power of two specified by B for selected lanes.
@@ -299,10 +322,10 @@ int rj_arith_v_ldexp_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t 
 // Extract the integer exponent for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_frexp_exp_i16_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a,
-                                           [[maybe_unused]] uint32_t *excp_flag_user) {
+int rj_arith_v_frexp_exp_i16_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                             uint64_t instruction_flags, uint32_t *const *d,
+                                             const uint32_t *const *a,
+                                             [[maybe_unused]] uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -338,10 +361,10 @@ int rj_arith_v_ldexp_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t 
 // Extract the integer exponent for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_frexp_exp_i16_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a,
-                                           [[maybe_unused]] uint32_t *excp_flag_user) {
+int rj_arith_v_frexp_exp_i16_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                             uint64_t instruction_flags, uint32_t *const *d,
+                                             const uint32_t *const *a,
+                                             [[maybe_unused]] uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -410,8 +433,8 @@ int rj_arith_v_frexp_exp_i16_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_
   }
 
   // Integer exponent output is independent of the RDNA3 NaN clamp policy.
-  return rj_arith_v_frexp_exp_i16_f16_w32_gfx12(flags & ~RJ_ARITH_FP_DX10_CLAMP_OFF, exec_mask,
-                                                instruction_flags, d, a, trapsts);
+  return rj_arith_v_frexp_exp_i16_f16_w32_gfx1250(flags & ~RJ_ARITH_FP_DX10_CLAMP_OFF, exec_mask,
+                                                  instruction_flags, d, a, trapsts);
 }
 
 // Extract the integer exponent for selected lanes.
@@ -423,8 +446,8 @@ int rj_arith_v_frexp_exp_i16_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return rj_arith_v_frexp_exp_i16_f16_w64_gfx12(flags & ~RJ_ARITH_FP_DX10_CLAMP_OFF, exec_mask,
-                                                instruction_flags, d, a, trapsts);
+  return rj_arith_v_frexp_exp_i16_f16_w64_gfx1250(flags & ~RJ_ARITH_FP_DX10_CLAMP_OFF, exec_mask,
+                                                  instruction_flags, d, a, trapsts);
 }
 
 // CDNA retains quieting of signaling NaNs independently of IEEE mode.
@@ -507,4 +530,28 @@ int rj_arith_v_ldexp_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   return half_exponent_wave64<true>(flags, exec_mask, instruction_flags, d, a, b, true);
+}
+
+int rj_arith_v_frexp_exp_i16_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                           uint32_t *const *d, const uint32_t *const *a,
+                                           uint32_t *status) {
+  return rdna_half_frexp<false, false>(flags, exec_mask, mode, d, a, status);
+}
+
+int rj_arith_v_frexp_exp_i16_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                           uint32_t *const *d, const uint32_t *const *a,
+                                           uint32_t *status) {
+  return rdna_half_frexp<true, false>(flags, exec_mask, mode, d, a, status);
+}
+
+int rj_arith_v_frexp_exp_i16_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                           uint32_t *const *d, const uint32_t *const *a,
+                                           uint32_t *status) {
+  return rdna_half_frexp<false, true>(flags, exec_mask, mode, d, a, status);
+}
+
+int rj_arith_v_frexp_exp_i16_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                           uint32_t *const *d, const uint32_t *const *a,
+                                           uint32_t *status) {
+  return rdna_half_frexp<true, true>(flags, exec_mask, mode, d, a, status);
 }

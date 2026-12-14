@@ -1812,6 +1812,8 @@ rcclArchThresholds MakeRankScaledTable() {
   t.rsSmallCommRingLL128MaxPerRank = 32 * kMiB;
   t.rsDdaLL128NarrowMaxPerRank = 1 * kMiB;
   t.rsDdaLL128PackSlices = true;
+  t.agRingLL128MaxPerRankMultiNode = 32 * kMiB;
+  t.rsRingLL128MaxPerRankMultiNode = 32 * kMiB;
   t.symTdmMinR2[ncclFuncAllGather] = 64 * kMiB;
   t.symTdmMaxR2[ncclFuncAllGather] = 128 * kMiB;
   t.symTdmMaxR2Graph[ncclFuncAllGather] = 4096 * kMiB;
@@ -1981,7 +1983,7 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx1250TreeAllReduceLL128Ab
 }
 
 // AllGather Ring keeps LL128 to 64 MiB per rank on 8+ rank single-node gfx1250 comms
-// (model: 16 MiB); two-node and 4-rank comms keep the model.
+// (model: 16 MiB); 4-rank comms keep the model, two-node comms take the multi-node ceiling.
 TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx1250AllGatherRingLL128To64MiBPerRank) {
   RUN_ISOLATED_TEST(
       "Wrap_UpdateCollectiveProtocol_Gfx1250AllGatherRingLL128To64MiBPerRank",
@@ -1991,7 +1993,7 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx1250AllGatherRingLL128To
         EXPECT_EQ(NCCL_PROTO_LL128, RingProtocol(comm, ncclFuncAllGather, 64 * kMiB));
         EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncAllGather, 64 * kMiB + 16));
         comm->nNodes = 2;
-        EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncAllGather, 16 * kMiB + 16)) << "two nodes";
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncAllGather, 32 * kMiB + 16)) << "two nodes";
         comm->nNodes = 1;
         comm->nRanks = 4;
         EXPECT_EQ(NCCL_PROTO_LL128, RingProtocol(comm, ncclFuncAllGather, 16 * kMiB));
@@ -2032,6 +2034,47 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx1250ReduceScatterRingRan
         EXPECT_EQ(NCCL_PROTO_LL, RingProtocol(comm, ncclFuncReduceScatter, 1 * kMiB));
         EXPECT_EQ(NCCL_PROTO_LL128, RingProtocol(comm, ncclFuncReduceScatter, 4 * kMiB));
         EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncReduceScatter, 4 * kMiB + 16));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// Multi-node gfx1250 AllGather / ReduceScatter: Ring LL128 to 32 MiB per rank (models: 16 / 4 MiB), Simple above.
+// A larger model ceiling still applies; a zero entry and single-node comms keep the model.
+TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx1250MultiNodeAgRsRingLL128To32MiBPerRank) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UpdateCollectiveProtocol_Gfx1250MultiNodeAgRsRingLL128To32MiBPerRank",
+      []() {
+        SetMicroEnvAbsent("NCCL_PROTO");
+        ncclComm* comm = MakeGfx1250ProtocolComm(8);
+        comm->nNodes = 2;
+        for (ncclFunc_t func : {ncclFuncAllGather, ncclFuncReduceScatter}) {
+          EXPECT_EQ(NCCL_PROTO_LL128, RingProtocol(comm, func, 32 * kMiB)) << func;
+          EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, func, 32 * kMiB + 16)) << func;
+        }
+        EXPECT_EQ(NCCL_PROTO_LL128, RingProtocol(comm, ncclFuncReduceScatter, 32 * kMiB, ncclFloat8e4m3));
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncReduceScatter, 32 * kMiB + 16, ncclFloat8e4m3));
+        EXPECT_EQ(NCCL_PROTO_LL, RingProtocol(comm, ncclFuncReduceScatter, 1 * kMiB)) << "model LL range";
+
+        constexpr uint64_t kModelCeiling = 64ULL << 20;
+        comm->minMaxLLRange[RCCL_AG_TUNABLE][NCCL_PROTO_LL128][RCCL_PROTOCOL_MAX_IDX] = kModelCeiling;
+        EXPECT_EQ(NCCL_PROTO_LL128, RingProtocol(comm, ncclFuncAllGather, kModelCeiling));
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncAllGather, kModelCeiling + 16));
+        comm->minMaxLLRange[RCCL_AG_TUNABLE][NCCL_PROTO_LL128][RCCL_PROTOCOL_MAX_IDX] = 16 * kMiB;
+
+        rcclArchThresholds zero = MakeRankScaledTable();
+        zero.agRingLL128MaxPerRankMultiNode = 0;
+        zero.rsRingLL128MaxPerRankMultiNode = 0;
+        comm->archThresholds = &zero;
+        EXPECT_EQ(NCCL_PROTO_LL128, RingProtocol(comm, ncclFuncAllGather, 16 * kMiB)) << "zero entry";
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncAllGather, 16 * kMiB + 16)) << "zero entry";
+        EXPECT_EQ(NCCL_PROTO_LL128, RingProtocol(comm, ncclFuncReduceScatter, 4 * kMiB)) << "zero entry";
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncReduceScatter, 4 * kMiB + 16)) << "zero entry";
+
+        comm->archThresholds = Gfx1250Table();
+        comm->nNodes = 1;
+        comm->nRanks = 4;
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncAllGather, 16 * kMiB + 16)) << "single node";
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncReduceScatter, 4 * kMiB + 16)) << "single node";
         DeleteCommWithArch(comm);
       });
 }
@@ -13312,6 +13355,43 @@ TEST(WrapMicrotestIsolated, GetCollImplInfo_ReduceScatterDelegatesToSelectReduce
         EXPECT_EQ(NCCL_PROTO_SIMPLE, protocol);
         EXPECT_EQ(23, maxChannels);
         DeleteCommWithArch(comm);
+      });
+}
+
+// A sysmem segment gates only the CE arms, so a symmetric AllReduce query reports the symk pick with or without one.
+TEST(WrapMicrotestIsolated, GetCollImplInfo_SymmetricWindowWithSysmemReportsSymmetric) {
+  RUN_ISOLATED_TEST(
+      "Wrap_GetCollImplInfo_SymmetricWindowWithSysmemReportsSymmetric",
+      []() {
+        ScopedHook symRequested(g_isSymmetricKernelRequested, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
+                                                                  size_t, const void*, void*, bool) { return true; });
+        ScopedHook symkAvailable(g_symkAvailable,
+                                 [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t, size_t) { return true; });
+        ScopedHook tuningCompute(g_tuningCompute,
+                                 SelectSymkTuning(ncclFuncAllReduce, ncclSymkKernelId_AllReduce_RSxLD_AGxST,
+                                                  /*maxChannels=*/6));
+        ScopedHook getAlgo(g_getAlgoInfo, [](struct ncclComm*, struct ncclTaskColl* task, int, int, int,
+                                              ncclSimInfo_t*) {
+          task->algorithm = NCCL_ALGO_TREE;
+          task->protocol = NCCL_PROTO_LL;
+          task->nMaxChannels = 7;
+          return ncclSuccess;
+        });
+        const void* send = reinterpret_cast<void*>(0x1000);
+        void* recv = reinterpret_cast<void*>(0x2000);
+        for (bool sendHasSysmem : {true, false}) {
+          ncclComm* comm = MakeSelectComm();
+          comm->symmetricSupport = 1;
+          TestDevrWindows windows(comm, send, sendHasSysmem, recv, /*recvHasSysmem=*/false);
+          int algo = -1, protocol = -1, maxChannels = -1;
+          EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllReduce, 8, ncclFloat32, ncclSum, send, recv,
+                                                     /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+          EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_SYMMETRIC, algo) << "sendHasSysmem=" << sendHasSysmem;
+          EXPECT_EQ(NCCL_PROTO_SIMPLE, protocol) << "sendHasSysmem=" << sendHasSysmem;
+          EXPECT_EQ(6, maxChannels) << "sendHasSysmem=" << sendHasSysmem;
+          DeleteCommWithArch(comm);
+        }
+        EXPECT_EQ(getAlgo.calls, 0);
       });
 }
 

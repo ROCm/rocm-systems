@@ -75,6 +75,9 @@ public:
   static constexpr std::size_t MAX_WAIT_COUNTER_TOKENS =
       MemoryIssueInfo::MAX_COUNTER_OBLIGATIONS * MemoryCounterObligation::MAX_COUNTER_INCREMENT;
 
+  static_assert(MAX_WAIT_COUNTER_TOKENS == kMaxIssueCharges,
+                "a wave's issue record and the tokens hold the same counters");
+
   struct WaitCounterTokens {
     std::array<WaitCounterType, MAX_WAIT_COUNTER_TOKENS> types{};
     uint8_t size = 0;
@@ -168,6 +171,8 @@ protected:
   [[nodiscard]] WaitCounterTokens issue_counters(const Instruction &inst) const;
   void acquire_wait_counters(Wavefront &wf, const WaitCounterTokens &counters);
   void release_wait_counters(Wavefront &wf, const WaitCounterTokens &counters);
+  /// @brief Record @p counters in @p wf's issue record, once the access keeps them.
+  static void record_issue_charges(Wavefront &wf, const WaitCounterTokens &counters);
   bool cancel_wait_check_issue(const PipelineEntry &entry);
   VmAccessOutcome complete_entry(const PipelineEntry &entry, std::unique_ptr<Instruction> &inst);
   void begin_statistics(Instruction *inst, const Wavefront &wf);

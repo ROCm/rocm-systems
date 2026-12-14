@@ -3,6 +3,7 @@
 #pragma once
 
 #include "common/isa.h"
+#include "fp/float_output.h"
 #include "rj_arith/detail/rj_arith_common.h"
 
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
@@ -45,8 +46,35 @@ inline uint32_t pair_causes(InputClasses a, InputClasses b, uint32_t active, boo
                       a.finite & b.finite & (a.denormal | b.denormal), active, flush);
 }
 
+// Scaling follows the unmodified numeric selection. A signaling source takes
+// precedence over output overflow even if a number-preferring operation returns a number.
+template <int Width>
+inline uint32_t selection_scale_causes(uint64_t selected, unsigned scale, uint32_t active) {
+  using F = IeeeFormat<Width>;
+  if (!scale || scale == 3) {
+    return 0;
+  }
+  const uint64_t mag = selected & uint64_t(F::sign - 1);
+  const uint64_t threshold = F::infinity - (typename F::Bits(scale) << F::fraction);
+  const bool overflow = mag > threshold - 1 && uint64_t(F::infinity) > mag;
+  return (overflow && (active & 1)) ? RJ_ARITH_EXCEPTION_OVERFLOW : 0;
+}
+
 inline uint32_t frexp_causes(InputClasses a, uint32_t active, bool flush) {
   return input_causes(a.snan | a.infinity, a.denormal, active, flush);
+}
+
+// At multiplication overflow thresholds an integral-rounding operand is already integral.
+template <int Bits>
+inline uint32_t integral_causes(uint64_t raw, uint32_t active, uint64_t flags, uint32_t mode) {
+  auto c = classify_input<Bits>(raw);
+  uint32_t causes =
+      input_causes(c.snan, c.denormal, active, flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS);
+  if constexpr (Bits != 16) {
+    unsigned scale = (mode & RJ_ARITH_ALU_OMOD_MASK) >> RJ_ARITH_ALU_OMOD_SHIFT;
+    causes |= selection_scale_causes<Bits>(raw, scale, active);
+  }
+  return causes;
 }
 
 inline uint32_t median_causes(InputClasses a, InputClasses b, InputClasses c, uint32_t active,

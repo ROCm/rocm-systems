@@ -182,6 +182,13 @@ void half_binary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruct
           value = scaled;
         } else {
           value = selection_omod_round<16>(value, scaled, flags);
+          if constexpr (Op == Binary::MinLegacy || Op == Binary::MaxLegacy) {
+            if (!(flags & RJ_ARITH_FP_IEEE_MODE)) {
+              auto both_nan = _mm256_and_ps(_mm256_cmp_ps(x, x, _CMP_UNORD_Q),
+                                            _mm256_cmp_ps(y, y, _CMP_UNORD_Q));
+              value = _mm256_blendv_ps(value, x, both_nan);
+            }
+          }
         }
       }
       if (m & RJ_ARITH_ALU_CLAMP) {

@@ -8,6 +8,7 @@
 #include "fp/ldexp_test.h"
 #include "fp/loose_unary_f64.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include "rj_arith/detail/rj_arith_math.h"
 #include <array>
 
 #include "common/cpu.h"
@@ -22,7 +23,7 @@
 
 // Check integer exponent results, operand selection, and inactive-lane preservation.
 TEST(FpFrexpExpI16F16W32Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_frexp_exp<16, 32>(rj_arith_v_frexp_exp_i16_f16_w32_gfx12);
+  rocjitsu::arith::test::check_frexp_exp<16, 32, true>(rj_arith_v_frexp_exp_i16_f16_w32_gfx12);
 }
 
 // Check integer exponent results, operand selection, and inactive-lane preservation.
@@ -32,7 +33,7 @@ TEST(FpFrexpExpI16F16W32Gfx11, Arithmetic) {
 
 // Check integer exponent results, operand selection, and inactive-lane preservation.
 TEST(FpFrexpExpI16F16W64Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_frexp_exp<16, 64>(rj_arith_v_frexp_exp_i16_f16_w64_gfx12);
+  rocjitsu::arith::test::check_frexp_exp<16, 64, true>(rj_arith_v_frexp_exp_i16_f16_w64_gfx12);
 }
 
 // Check integer exponent results, operand selection, and inactive-lane preservation.
@@ -42,7 +43,7 @@ TEST(FpFrexpExpI16F16W64Gfx11, Arithmetic) {
 
 // Check integer exponent results, operand selection, and inactive-lane preservation.
 TEST(FpFrexpExpI32F32W32Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_frexp_exp<32, 32>(rj_arith_v_frexp_exp_i32_f32_w32_gfx12);
+  rocjitsu::arith::test::check_frexp_exp<32, 32, true>(rj_arith_v_frexp_exp_i32_f32_w32_gfx12);
 }
 
 // Check integer exponent results, operand selection, and inactive-lane preservation.
@@ -52,7 +53,7 @@ TEST(FpFrexpExpI32F32W32Gfx11, Arithmetic) {
 
 // Check integer exponent results, operand selection, and inactive-lane preservation.
 TEST(FpFrexpExpI32F32W64Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_frexp_exp<32, 64>(rj_arith_v_frexp_exp_i32_f32_w64_gfx12);
+  rocjitsu::arith::test::check_frexp_exp<32, 64, true>(rj_arith_v_frexp_exp_i32_f32_w64_gfx12);
 }
 
 // Check integer exponent results, operand selection, and inactive-lane preservation.
@@ -62,7 +63,7 @@ TEST(FpFrexpExpI32F32W64Gfx11, Arithmetic) {
 
 // Check integer exponent results, operand selection, and inactive-lane preservation.
 TEST(FpFrexpExpI32F64W32Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_frexp_exp<64, 32>(rj_arith_v_frexp_exp_i32_f64_w32_gfx12);
+  rocjitsu::arith::test::check_frexp_exp<64, 32, true>(rj_arith_v_frexp_exp_i32_f64_w32_gfx12);
 }
 
 // Check integer exponent results, operand selection, and inactive-lane preservation.
@@ -72,7 +73,7 @@ TEST(FpFrexpExpI32F64W32Gfx11, Arithmetic) {
 
 // Check integer exponent results, operand selection, and inactive-lane preservation.
 TEST(FpFrexpExpI32F64W64Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_frexp_exp<64, 64>(rj_arith_v_frexp_exp_i32_f64_w64_gfx12);
+  rocjitsu::arith::test::check_frexp_exp<64, 64, true>(rj_arith_v_frexp_exp_i32_f64_w64_gfx12);
 }
 
 // Check integer exponent results, operand selection, and inactive-lane preservation.
@@ -92,7 +93,7 @@ TEST(FpFrexpMantF64W32Gfx12, Arithmetic) {
         }
         return value;
       },
-      true);
+      true, true, true, false, /*frexp=*/true);
 }
 
 // Check the floating-point mantissa and operand contract.
@@ -107,7 +108,7 @@ TEST(FpFrexpMantF64W32Gfx11, Arithmetic) {
         }
         return value;
       },
-      false);
+      false, true, true, false, /*frexp=*/true);
 }
 
 // Check the floating-point mantissa and operand contract.
@@ -122,7 +123,7 @@ TEST(FpFrexpMantF64W64Gfx12, Arithmetic) {
         }
         return value;
       },
-      true);
+      true, true, true, false, /*frexp=*/true);
 }
 
 // Check the floating-point mantissa and operand contract.
@@ -137,7 +138,7 @@ TEST(FpFrexpMantF64W64Gfx11, Arithmetic) {
         }
         return value;
       },
-      false);
+      false, true, true, false, /*frexp=*/true);
 }
 
 // Check power-of-two scaling, guest controls, and source/destination aliases.
@@ -684,6 +685,219 @@ TEST(FpLdexpF64, SimdMatchesInheritedScalar) {
             }
           }
         }
+      }
+    }
+  }
+}
+
+// Raw gfx1010/gfx1036/gfx1100 and gfx1201 FREXP rows: both infinities
+// signal INVALID. Quiet NaN remains silent and a preserved subnormal signals DEN.
+TEST(FrexpRdnaStatus, CapturedFp32Specials) {
+  uint32_t x[64]{}, d[64]{};
+  const uint32_t *a = x;
+  uint32_t *out = d;
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    const uint64_t semantics = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    for (auto fn :
+         {rj_arith_v_frexp_mant_f32_w64_gfx10, rj_arith_v_frexp_mant_f32_w64_gfx12,
+          rj_arith_v_frexp_exp_i32_f32_w64_gfx10, rj_arith_v_frexp_exp_i32_f32_w64_gfx12}) {
+      bool legacy =
+          fn == rj_arith_v_frexp_mant_f32_w64_gfx10 || fn == rj_arith_v_frexp_exp_i32_f32_w64_gfx10;
+      for (auto sample : std::array<std::array<uint32_t, 2>, 5>{
+               {{0x7f800000, 1}, {0xff800000, 1}, {0x7f800001, 1}, {0x7fc00001, 0}, {1, 2}}}) {
+        x[63] = sample[0];
+        uint32_t causes = 0x100;
+        ASSERT_EQ(fn(cpu | semantics | (legacy ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0), uint64_t(1) << 63,
+                     0, &out, &a, &causes),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(causes, 0x100u | sample[1]);
+      }
+    }
+  }
+}
+
+// With IEEE clear, only Loose takes the inherited gfx908 quieting model; bit-exact modes keep
+// the RDNA signaling-NaN result. Mode 3 additionally raises INVALID with DX10_CLAMP clear.
+TEST(FrexpRdnaStatus, Gfx10MantissaQuietsSignalingNaNOnlyInLoose) {
+  using Op32 =
+      int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *, uint32_t *);
+  using Op64 =
+      int (*)(uint64_t, uint64_t, uint64_t, uint32_t *const *, const uint32_t *const *, uint32_t *);
+  struct Case {
+    Op32 w32;
+    Op64 w64;
+    int words;
+    uint32_t input[2], loose[2], exact[2];
+  };
+  const Case cases[] = {
+      {rj_arith_v_frexp_mant_f16_w32_gfx10,
+       rj_arith_v_frexp_mant_f16_w64_gfx10,
+       1,
+       {0x5a5a7c01},
+       {0x5a5a7e01},
+       {0x5a5a7c01}},
+      {rj_arith_v_frexp_mant_f32_w32_gfx10,
+       rj_arith_v_frexp_mant_f32_w64_gfx10,
+       1,
+       {0x7f800001},
+       {0x7fc00001},
+       {0x7f800001}},
+      {rj_arith_v_frexp_mant_f64_w32_gfx10,
+       rj_arith_v_frexp_mant_f64_w64_gfx10,
+       2,
+       {0x00000001, 0x7ff00000},
+       {0x00000001, 0x7ff80000},
+       {0x00000001, 0x7ff00000}},
+  };
+  constexpr uint64_t modes[] = {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                                RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS};
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (const Case &c : cases) {
+      for (uint64_t semantics : modes) {
+        for (bool wave64 : {false, true}) {
+          uint32_t x[2][64]{}, out[2][64]{};
+          const int lane = wave64 ? 63 : 31;
+          for (int w = 0; w < c.words; ++w) {
+            x[w][lane] = c.input[w];
+            out[w][lane] = c.input[w] & 0xffff0000;
+          }
+          const uint32_t *a[] = {x[0], x[1]};
+          uint32_t *d[] = {out[0], out[1]};
+          uint32_t status = 0x100;
+          const uint64_t flags = cpu | semantics | RJ_ARITH_FP_DX10_CLAMP_OFF;
+          ASSERT_EQ(wave64 ? c.w64(flags, uint64_t(1) << 63, 0, d, a, &status)
+                           : c.w32(flags, uint32_t(1) << 31, 0, d, a, &status),
+                    RJ_ARITH_SUCCESS);
+          const uint32_t *expected = semantics == RJ_ARITH_SEMANTICS_LOOSE ? c.loose : c.exact;
+          for (int w = 0; w < c.words; ++w) {
+            EXPECT_EQ(out[w][lane], expected[w]) << semantics << ' ' << wave64 << ' ' << w;
+          }
+          const bool report = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+          EXPECT_EQ(status, report ? 0x101u : 0x100u) << semantics << ' ' << wave64;
+        }
+      }
+    }
+  }
+}
+
+// Encoded CLAMP and OMOD can gate an exception even on integer-result instructions.
+// The high source half carries a denormal, the low half and inactive lane carry sNaNs.
+TEST(FrexpRdnaStatus, HalfSelectionAndIntegerOutputControls) {
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    const uint64_t policy = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    for (bool legacy : {false, true}) {
+      for (bool dx : {false, true}) {
+        for (uint32_t control : {0U, RJ_ARITH_ALU_CLAMP, RJ_ARITH_ALU_OMOD_2}) {
+          uint32_t x[64]{}, result[64]{};
+          x[63] = 0x00017c01;
+          x[31] = 0x7c010000;
+          result[63] = 0x5a5aa5a5;
+          uint32_t *d = result;
+          const uint32_t *a = x;
+          uint32_t status = 0x80;
+          const uint64_t flags = cpu | policy | (legacy && !dx ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
+          const uint32_t mode = control | RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_D;
+          const auto op = legacy ? rj_arith_v_frexp_exp_i16_f16_w64_gfx10
+                                 : rj_arith_v_frexp_exp_i16_f16_w64_gfx12;
+          ASSERT_EQ(op(flags, UINT64_C(1) << 63, mode, &d, &a, &status), RJ_ARITH_SUCCESS);
+          EXPECT_EQ(result[63], 0xffe9a5a5u);
+          EXPECT_EQ(result[31], 0u);
+          const bool report = control != RJ_ARITH_ALU_CLAMP && !(legacy && (dx || control));
+          EXPECT_EQ(status, 0x80u | (report ? RJ_ARITH_EXCEPTION_INPUT_DENORM : 0u));
+        }
+      }
+    }
+  }
+}
+
+TEST(FrexpRdnaStatus, Cdna5KeepsNumericOnlyExponentEntries) {
+  rocjitsu::arith::test::check_frexp_exp<16, 32>(rj_arith_v_frexp_exp_i16_f16_w32_gfx1250);
+  rocjitsu::arith::test::check_frexp_exp<64, 64>(rj_arith_v_frexp_exp_i32_f64_w64_gfx1250);
+}
+
+TEST(FrexpRdnaStatus, ExplicitStatusRequiresStorageEvenForSilentControls) {
+  uint32_t inputs[2][64]{}, result[2][64] = {{0x5a5aa5a5}, {0xa5a55a5a}};
+  const uint32_t *a[] = {inputs[0], inputs[1]};
+  uint32_t *d[] = {result[0], result[1]};
+  {
+    using Op = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *,
+                       uint32_t *);
+    const Op entries[] = {
+        rj_arith_v_frexp_exp_i16_f16_w32_gfx10, rj_arith_v_frexp_exp_i16_f16_w32_gfx12,
+        rj_arith_v_frexp_exp_i32_f32_w32_gfx10, rj_arith_v_frexp_exp_i32_f32_w32_gfx12,
+        rj_arith_v_frexp_exp_i32_f64_w32_gfx10, rj_arith_v_frexp_exp_i32_f64_w32_gfx12,
+        rj_arith_v_frexp_mant_f16_w32_gfx10,    rj_arith_v_frexp_mant_f16_w32,
+        rj_arith_v_frexp_mant_f16_w32_gfx12,    rj_arith_v_frexp_mant_f32_w32_gfx10,
+        rj_arith_v_frexp_mant_f32_w32_gfx11,    rj_arith_v_frexp_mant_f32_w32_gfx12,
+        rj_arith_v_frexp_mant_f64_w32_gfx10,    rj_arith_v_frexp_mant_f64_w32,
+        rj_arith_v_frexp_mant_f64_w32_gfx12};
+    for (Op entry : entries) {
+      for (uint64_t control :
+           {uint64_t(0), uint64_t(RJ_ARITH_ALU_CLAMP), uint64_t(RJ_ARITH_ALU_OMOD_2)}) {
+        EXPECT_EQ(
+            entry(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1, control, d, a, nullptr),
+            RJ_ARITH_ERROR_INVALID_FLAGS);
+        EXPECT_EQ(result[0][0], 0x5a5aa5a5u);
+        EXPECT_EQ(result[1][0], 0xa5a55a5au);
+        EXPECT_EQ(entry(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1, control, d, a, nullptr),
+                  RJ_ARITH_SUCCESS);
+        result[0][0] = 0x5a5aa5a5;
+        result[1][0] = 0xa5a55a5a;
+      }
+    }
+  }
+  {
+    using Op = int (*)(uint64_t, uint64_t, uint64_t, uint32_t *const *, const uint32_t *const *,
+                       uint32_t *);
+    const Op entries[] = {
+        rj_arith_v_frexp_exp_i16_f16_w64_gfx10, rj_arith_v_frexp_exp_i16_f16_w64_gfx12,
+        rj_arith_v_frexp_exp_i32_f32_w64_gfx10, rj_arith_v_frexp_exp_i32_f32_w64_gfx12,
+        rj_arith_v_frexp_exp_i32_f64_w64_gfx10, rj_arith_v_frexp_exp_i32_f64_w64_gfx12,
+        rj_arith_v_frexp_mant_f16_w64_gfx10,    rj_arith_v_frexp_mant_f16_w64,
+        rj_arith_v_frexp_mant_f16_w64_gfx12,    rj_arith_v_frexp_mant_f32_w64_gfx10,
+        rj_arith_v_frexp_mant_f32_w64_gfx11,    rj_arith_v_frexp_mant_f32_w64_gfx12,
+        rj_arith_v_frexp_mant_f64_w64_gfx10,    rj_arith_v_frexp_mant_f64_w64,
+        rj_arith_v_frexp_mant_f64_w64_gfx12};
+    for (Op entry : entries) {
+      for (uint64_t control :
+           {uint64_t(0), uint64_t(RJ_ARITH_ALU_CLAMP), uint64_t(RJ_ARITH_ALU_OMOD_2)}) {
+        EXPECT_EQ(
+            entry(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1, control, d, a, nullptr),
+            RJ_ARITH_ERROR_INVALID_FLAGS);
+        EXPECT_EQ(result[0][0], 0x5a5aa5a5u);
+        EXPECT_EQ(result[1][0], 0xa5a55a5au);
+        EXPECT_EQ(entry(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1, control, d, a, nullptr),
+                  RJ_ARITH_SUCCESS);
+        result[0][0] = 0x5a5aa5a5;
+        result[1][0] = 0xa5a55a5a;
+      }
+    }
+  }
+}
+
+TEST(FrexpRdnaStatus, Gfx10DppSelectedSignalingNaNAndInactiveSource) {
+  constexpr uint64_t shr = RJ_ARITH_DPP16 | (uint64_t{0x111} << RJ_ARITH_DPP_CTRL_SHIFT) |
+                           RJ_ARITH_DPP_ROW_MASK | RJ_ARITH_DPP_BANK_MASK;
+  for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    const uint64_t semantics = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    for (auto ieee : {uint64_t{0}, uint64_t{RJ_ARITH_FP_IEEE_MODE}}) {
+      for (auto control : {uint64_t{0}, RJ_ARITH_DPP_FI, RJ_ARITH_DPP_BOUND_CTRL}) {
+        uint32_t words[64]{};
+        words[38] = 0x3e007d23;
+        words[39] = 0x3e001234;
+        const uint32_t *a = words;
+        uint32_t *d = words, causes = 0x40;
+        ASSERT_EQ(
+            rj_arith_v_frexp_mant_f16_w64_gfx10(cpu | semantics | RJ_ARITH_FP_DX10_CLAMP_OFF | ieee,
+                                                uint64_t{1} << 39, shr | control, &d, &a, &causes),
+            RJ_ARITH_SUCCESS);
+        const uint32_t expected = control == RJ_ARITH_DPP_FI ? (ieee ? 0x3e007f23 : 0x3e007d23)
+                                  : control == RJ_ARITH_DPP_BOUND_CTRL ? 0x3e000000
+                                                                       : 0x3e001234;
+        EXPECT_EQ(words[39], expected);
+        EXPECT_EQ(words[38], 0x3e007d23u);
+        EXPECT_EQ(causes, control == RJ_ARITH_DPP_FI ? 0x41u : 0x40u);
       }
     }
   }

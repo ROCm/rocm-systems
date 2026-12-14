@@ -59,9 +59,6 @@ template <int Lanes, bool Bf16, typename Call> void check_half_dot_simd(Call cal
         ++sample;
         Registers<4, Lanes> input = nonuniform_dot_inputs<16, Bf16, true, Lanes>(sample);
         uint64_t flags = cpu | semantics | (sample % 2 ? RJ_ARITH_FP16_OVFL : 0);
-        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-          continue; // Reports FP status, which these entry points do not offer.
-        }
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << instruction_flags);
         // Irregular masks: no 16-lane group and no wave64 half repeats another.
         const auto exec_mask = WaveMask<Lanes>(nonuniform_exec_mask<Lanes>(sample));

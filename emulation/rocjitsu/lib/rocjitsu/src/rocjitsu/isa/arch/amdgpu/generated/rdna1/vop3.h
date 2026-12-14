@@ -1914,6 +1914,9 @@ class VCmpFF32Vop3 : public Vop3VdstSrc0Src1Operands {
 public:
   VCmpFF32Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.constant_float_compare = true;
+  }
 };
 
 class VCmpLtF32Vop3 : public Vop3VdstSrc0Src1Operands {
@@ -2004,12 +2007,18 @@ class VCmpTruF32Vop3 : public Vop3VdstSrc0Src1Operands {
 public:
   VCmpTruF32Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.constant_float_compare = true;
+  }
 };
 
 class VCmpxFF32Vop3 : public Vop3VdstSrc0Src1SdstExecOperands {
 public:
   VCmpxFF32Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.constant_float_compare = true;
+  }
 };
 
 class VCmpxLtF32Vop3 : public Vop3VdstSrc0Src1SdstExecOperands {
@@ -2100,12 +2109,18 @@ class VCmpxTruF32Vop3 : public Vop3VdstSrc0Src1SdstExecOperands {
 public:
   VCmpxTruF32Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.constant_float_compare = true;
+  }
 };
 
 class VCmpFF64Vop3 : public Vop3VdstSrc0Src1Operands {
 public:
   VCmpFF64Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.constant_float_compare = true;
+  }
 };
 
 class VCmpLtF64Vop3 : public Vop3VdstSrc0Src1Operands {
@@ -2196,12 +2211,18 @@ class VCmpTruF64Vop3 : public Vop3VdstSrc0Src1Operands {
 public:
   VCmpTruF64Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.constant_float_compare = true;
+  }
 };
 
 class VCmpxFF64Vop3 : public Vop3VdstSrc0Src1SdstExecOperands {
 public:
   VCmpxFF64Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.constant_float_compare = true;
+  }
 };
 
 class VCmpxLtF64Vop3 : public Vop3VdstSrc0Src1SdstExecOperands {
@@ -2292,6 +2313,9 @@ class VCmpxTruF64Vop3 : public Vop3VdstSrc0Src1SdstExecOperands {
 public:
   VCmpxTruF64Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.constant_float_compare = true;
+  }
 };
 
 class VCmpFI32Vop3 : public Vop3VdstSrc0Src1Operands {
@@ -2735,6 +2759,9 @@ class VCmpFF16Vop3 : public Vop3VdstSrc0Src1Operands {
 public:
   VCmpFF16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.constant_float_compare = true;
+  }
 };
 
 class VCmpLtF16Vop3 : public Vop3VdstSrc0Src1Operands {
@@ -2831,6 +2858,9 @@ class VCmpxFF16Vop3 : public Vop3VdstSrc0Src1SdstExecOperands {
 public:
   VCmpxFF16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.constant_float_compare = true;
+  }
 };
 
 class VCmpxLtF16Vop3 : public Vop3VdstSrc0Src1SdstExecOperands {
@@ -2969,6 +2999,9 @@ class VCmpTruF16Vop3 : public Vop3VdstSrc0Src1Operands {
 public:
   VCmpTruF16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.constant_float_compare = true;
+  }
 };
 
 class VCmpxFU64Vop3 : public Vop3VdstSrc0Src1SdstExecOperands {
@@ -3065,6 +3098,9 @@ class VCmpxTruF16Vop3 : public Vop3VdstSrc0Src1SdstExecOperands {
 public:
   VCmpxTruF16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.constant_float_compare = true;
+  }
 };
 
 class VAddCoCiU32Vop3SdstEnc : public Vop3SdstEnc {

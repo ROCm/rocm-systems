@@ -43,7 +43,10 @@ inline __m256i dot2_gfx1030_8lanes_v4(__m256 a0f, __m256 b0f, __m256 a1f, __m256
   const __m256i res = _mm256_castps_si256(_mm512_cvtpd_ps(_mm512_castsi512_pd(rb)));
   const __mmask8 is_zero = _mm256_cmpeq_epi32_mask(
       _mm256_and_si256(res, _mm256_set1_epi32(0x7fffffff)), _mm256_setzero_si256());
-  return _mm256_mask_mov_epi32(res, is_zero, _mm256_setzero_si256());
+  // An exact zero implies hi == 0 with the IEEE sum sign; see gfx1030_dot2_f32.
+  const __m256i zero = _mm256_and_si256(_mm256_castps_si256(_mm512_cvtpd_ps(hi)),
+                                        _mm256_set1_epi32(int32_t(0x80000000U)));
+  return _mm256_mask_mov_epi32(res, is_zero, zero);
 }
 
 inline __m512 widen_f16_v4(__m512i halves) {
@@ -117,7 +120,9 @@ void dot2_gfx1030_exact_x86_64_v4(uint32_t exec_mask, uint32_t instruction_flags
     const __m512 b0f = widen_f16_v4(_mm512_maskz_mov_epi32(fin, b0));
     const __m512 a1f = widen_f16_v4(_mm512_maskz_mov_epi32(fin, a1));
     const __m512 b1f = widen_f16_v4(_mm512_maskz_mov_epi32(fin, b1));
-    const __m512 cf = _mm512_castsi512_ps(_mm512_maskz_mov_epi32(__mmask16(fin & c_normal), acc));
+    const __m512i acc_flushed =
+        _mm512_mask_and_epi32(acc, __mmask16(~c_normal), acc, _mm512_set1_epi32(INT32_MIN));
+    const __m512 cf = _mm512_castsi512_ps(_mm512_maskz_mov_epi32(fin, acc_flushed));
 
     const __m256i lo8 = dot2_gfx1030_8lanes_v4(
         _mm512_castps512_ps256(a0f), _mm512_castps512_ps256(b0f), _mm512_castps512_ps256(a1f),

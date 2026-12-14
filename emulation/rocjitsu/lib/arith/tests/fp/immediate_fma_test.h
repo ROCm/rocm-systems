@@ -296,6 +296,22 @@ void check_immediate_fma_f32(Call entry_point, bool gfx12) {
       EXPECT_EQ(r.v[6][0], 0x40000000U);
     }
   }
+  // With A = 0 and B = +inf, the literal's slot decides the IEEE cause: FMAAK computes
+  // 0 * inf + K (INVALID) and FMAMK computes 0 * K + inf (no cause).
+  if (gfx12) {
+    for (uint64_t cpu : supported_cpu_levels()) {
+      SCOPED_TRACE(::testing::Message() << cpu);
+      Registers r = input;
+      r.v[0][0] = 0;
+      r.v[2][0] = 0x7f800000U;
+      uint32_t status = 0x80000000U;
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, Mask(1), 0, r.v + 6,
+                     r.v, r.v + 2, 0x40490fdbU, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(r.v[6][0], MultiplyConstant ? 0x7f800000U : 0xffc00000U);
+      EXPECT_EQ(status, MultiplyConstant ? 0x80000000U : 0x80000001U);
+    }
+  }
   check_fma_simd<32, Lanes>(
       [&](uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *const *d,
           const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
