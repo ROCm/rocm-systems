@@ -35,6 +35,36 @@ void EraseCaptureTracking(Stream* stream) {
   }
   EraseIfPresent(tls.capture_streams_, stream);
 }
+
+// Destroying `graph` also destroys every graph nested in it through child graph nodes. Another
+// active capture may still be recording into one of them, e.g. its graph was moved into a node
+// of `graph`, or it captures into a graph embedded in `graph`. Each such graph is released from
+// its child graph node first, so it outlives `graph` as a standalone graph owned only by its
+// capture, which can then go on recording and end normally.
+void ReleaseNestedCaptureGraphs(Graph* graph) {
+  amd::ScopedLock lock(g_streamSetLock);
+  std::unordered_set<Graph*> captureGraphs;
+  for (auto* stream : g_allCapturingStreams) {
+    Graph* captureGraph = stream->GetCaptureGraph();
+    if (captureGraph != nullptr && captureGraph != graph) {
+      captureGraphs.insert(captureGraph);
+    }
+  }
+  for (Graph* captureGraph : captureGraphs) {
+    // Walk up to `graph`. A capture graph nested in another capture graph on the way stays in
+    // place: it survives with that one, so it needs no release of its own.
+    for (Graph* g = captureGraph; g->GetOwningNode() != nullptr;) {
+      g = g->GetOwningNode()->GetParentGraph();
+      if (g == graph) {
+        (void)captureGraph->GetOwningNode()->ReleaseChildGraph();
+        break;
+      }
+      if (g == nullptr || captureGraphs.count(g) != 0) {
+        break;
+      }
+    }
+  }
+}
 }  // namespace
 
 // ================================================================================================
@@ -143,13 +173,15 @@ hip::Graph* Stream::EndCapture(bool preserveInvalidated) {
   // Only the origin holds the graph, so only the origin disposes of it. An invalidated capture
   // can no longer produce a graph, so it is destroyed instead of handed back, unless a child
   // graph node owns it: one it was moved into, before or during the capture, or one whose
-  // embedded graph was captured into. That node destroys it, keeping the captured nodes.
+  // embedded graph was captured into. That node destroys it, keeping the captured nodes. A
+  // graph that another active capture records into is first released out of a destroyed one.
   hip::Graph* graph = nullptr;
   if (originStream_) {
     if (GetCaptureStatus() == hipStreamCaptureStatusInvalidated) {
       if (captureGraph_ != nullptr && captureGraph_->IsOwnedByNode()) {
         (void)captureGraph_.release();
-      } else {
+      } else if (captureGraph_ != nullptr) {
+        ReleaseNestedCaptureGraphs(captureGraph_.get());
         captureGraph_.reset();
       }
     } else {

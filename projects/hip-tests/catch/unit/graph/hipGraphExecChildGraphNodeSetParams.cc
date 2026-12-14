@@ -1418,3 +1418,121 @@ HIP_TEST_CASE(Unit_hipGraphExecChildGraphNodeSetParams_MovedChildGraphNested) {
   HIP_CHECK(hipFree(A_d));
 }
 #endif  // HT_AMD || (HT_NVIDIA && CUDA_VERSION >= 12090)
+
+#if HT_AMD || (HT_NVIDIA && CUDA_VERSION >= 12090)
+static __global__ void IncrementCounterKernel(int* counter) { atomicAdd(counter, 1); }
+
+// Launches graph once on stream and returns how many times the captured kernels ran.
+static int LaunchAndCountRuns(hipGraph_t graph, hipStream_t stream, int* counter) {
+  HIP_CHECK(hipMemset(counter, 0, sizeof(int)));
+  hipGraphExec_t graph_exec;
+  HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+  HIP_CHECK(hipGraphLaunch(graph_exec, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+  HIP_CHECK(hipGraphExecDestroy(graph_exec));
+  int runs = 0;
+  HIP_CHECK(hipMemcpy(&runs, counter, sizeof(int), hipMemcpyDeviceToHost));
+  return runs;
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *    - Two independent captures, A and B, run at once with B's graph nested in A's graph:
+ * either B's capture graph is moved into a child graph node of A's capture graph, or B
+ * captures into the embedded graph of a child graph node of A's capture graph. Ending B and
+ * then A returns a graph of A that runs B's captured work through its child graph node.
+ * On AMD, tearing A down first, by an invalidated capture or by destroying its stream, leaves
+ * B's graph alive: B keeps recording, ends normally and gets back a standalone graph that it
+ * can launch and destroy. CUDA frees B's graph along with A's and then crashes, so it runs
+ * only the case that ends B first.
+ * Test source
+ * ------------------------
+ *    - unit/graph/hipGraphExecChildGraphNodeSetParams.cc
+ * Test requirements
+ * ------------------------
+ *    - HIP_VERSION >= 7.2
+ */
+HIP_TEST_CASE(Unit_hipGraphExecChildGraphNodeSetParams_NestedCaptureGraphs) {
+  enum class Teardown { kEndBFirst, kInvalidateA, kDestroyStreamA };
+#if HT_AMD
+  const Teardown teardown =
+      GENERATE(Teardown::kEndBFirst, Teardown::kInvalidateA, Teardown::kDestroyStreamA);
+#else
+  const Teardown teardown = Teardown::kEndBFirst;
+#endif
+  hipStream_t stream_a, stream_b;
+  HIP_CHECK(hipStreamCreate(&stream_a));
+  HIP_CHECK(hipStreamCreate(&stream_b));
+  int* counter = nullptr;
+  HIP_CHECK(hipMalloc(&counter, sizeof(int)));
+
+  hipGraph_t graph_a = nullptr, graph_b = nullptr, source = nullptr;
+  HIP_CHECK(hipGraphCreate(&graph_a, 0));
+  HIP_CHECK(hipStreamBeginCaptureToGraph(stream_a, graph_a, nullptr, nullptr, 0,
+                                         hipStreamCaptureModeRelaxed));
+  hipGraphNode_t child_node;
+  SECTION("B's capture graph moved into A's capture graph") {
+    HIP_CHECK(hipGraphCreate(&graph_b, 0));
+    HIP_CHECK(hipStreamBeginCaptureToGraph(stream_b, graph_b, nullptr, nullptr, 0,
+                                           hipStreamCaptureModeRelaxed));
+    hipGraphNodeParams move_params{};
+    move_params.type = hipGraphNodeTypeGraph;
+    move_params.graph.graph = graph_b;
+    move_params.graph.ownership = hipGraphChildGraphOwnershipMove;
+    HIP_CHECK(hipGraphAddNode(&child_node, graph_a, nullptr, 0, &move_params));
+  }
+  SECTION("B captures into an embedded graph of A's capture graph") {
+    HIP_CHECK(hipGraphCreate(&source, 0));
+    HIP_CHECK(hipGraphAddChildGraphNode(&child_node, graph_a, nullptr, 0, source));
+    HIP_CHECK(hipGraphChildGraphNodeGetGraph(child_node, &graph_b));
+    HIP_CHECK(hipStreamBeginCaptureToGraph(stream_b, graph_b, nullptr, nullptr, 0,
+                                           hipStreamCaptureModeRelaxed));
+  }
+  IncrementCounterKernel<<<1, 1, 0, stream_b>>>(counter);
+  HIP_CHECK(hipGetLastError());
+
+  hipGraph_t captured_a = nullptr, captured_b = nullptr;
+  if (teardown == Teardown::kEndBFirst) {
+    HIP_CHECK(hipStreamEndCapture(stream_b, &captured_b));
+    REQUIRE(captured_b == graph_b);
+    HIP_CHECK(hipStreamEndCapture(stream_a, &captured_a));
+    REQUIRE(captured_a == graph_a);
+    // B's graph is still A's child graph, so launching A runs B's kernel.
+    REQUIRE(LaunchAndCountRuns(captured_a, stream_b, counter) == 1);
+    HIP_CHECK(hipGraphDestroy(captured_a));
+  } else {
+    if (teardown == Teardown::kInvalidateA) {
+      // Synchronizing a capturing stream is not allowed, and invalidates the capture.
+      REQUIRE(hipStreamSynchronize(stream_a) != hipSuccess);
+      REQUIRE(hipStreamEndCapture(stream_a, &captured_a) == hipErrorStreamCaptureInvalidated);
+      REQUIRE(captured_a == nullptr);
+    } else {
+      HIP_CHECK(hipStreamDestroy(stream_a));
+      stream_a = nullptr;
+    }
+    (void)hipGetLastError();
+
+    // A's graph is gone, but B's graph outlived it: B keeps recording and ends normally.
+    IncrementCounterKernel<<<1, 1, 0, stream_b>>>(counter);
+    HIP_CHECK(hipGetLastError());
+    HIP_CHECK(hipStreamEndCapture(stream_b, &captured_b));
+    REQUIRE(captured_b == graph_b);
+    size_t num_nodes = 0;
+    HIP_CHECK(hipGraphGetNodes(captured_b, nullptr, &num_nodes));
+    REQUIRE(num_nodes == 2);
+    REQUIRE(LaunchAndCountRuns(captured_b, stream_b, counter) == 2);
+    // No node owns it any more, so the caller destroys it.
+    HIP_CHECK(hipGraphDestroy(captured_b));
+  }
+
+  if (source != nullptr) {
+    HIP_CHECK(hipGraphDestroy(source));
+  }
+  HIP_CHECK(hipFree(counter));
+  if (stream_a != nullptr) {
+    HIP_CHECK(hipStreamDestroy(stream_a));
+  }
+  HIP_CHECK(hipStreamDestroy(stream_b));
+}
+#endif  // HT_AMD || (HT_NVIDIA && CUDA_VERSION >= 12090)
