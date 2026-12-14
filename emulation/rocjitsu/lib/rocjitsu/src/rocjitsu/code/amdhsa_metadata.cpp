@@ -194,6 +194,16 @@ const MetadataValue *find_kernel_metadata(const MetadataValue &root,
   return entry;
 }
 
+FailureOr<uint32_t> read_original_kernarg_size(const MetadataValue &entry, uint32_t declared_size,
+                                               std::string *error) {
+  const std::optional<uint32_t> bytes = entry.integer_field(".kernarg_segment_size");
+  if (!bytes)
+    return fail(error, "missing or invalid AMDHSA kernarg size");
+  if (declared_size != 0 && declared_size != *bytes)
+    return fail(error, "AMDHSA kernarg size disagrees with the descriptor");
+  return *bytes;
+}
+
 } // namespace
 
 std::optional<CodeObjectVersion> code_object_version(uint8_t elf_abi) {
@@ -283,12 +293,7 @@ FailureOr<uint32_t> resolve_kernel_kernarg_size(std::span<const uint8_t> image,
   const MetadataValue *entry = find_kernel_metadata(root, kernel, error);
   if (entry == nullptr)
     return Result::failure();
-  const std::optional<uint32_t> bytes = entry->integer_field(".kernarg_segment_size");
-  if (!bytes)
-    return fail(error, "missing or invalid AMDHSA kernarg size");
-  if (kernel.descriptor.kernarg_size != 0 && kernel.descriptor.kernarg_size != *bytes)
-    return fail(error, "AMDHSA kernarg size disagrees with the descriptor");
-  return *bytes;
+  return read_original_kernarg_size(*entry, kernel.descriptor.kernarg_size, error);
 }
 
 Result update_resource_metadata(std::span<uint8_t> image, const KernelDescriptorInfo &kernel,
@@ -317,17 +322,14 @@ Result update_resource_metadata(std::span<uint8_t> image, const KernelDescriptor
       kernel.descriptor_file_offset < payload_offset + payload.size()) {
     return fail(error, "AMDHSA metadata overlaps the kernel descriptor");
   }
-  const std::optional<uint32_t> original_kernarg_bytes =
-      entry->integer_field(".kernarg_segment_size");
-  if (!original_kernarg_bytes)
-    return fail(error, "missing or invalid AMDHSA kernarg size");
-  if (kernel.descriptor.kernarg_size != 0 &&
-      kernel.descriptor.kernarg_size != *original_kernarg_bytes)
-    return fail(error, "AMDHSA kernarg size disagrees with the descriptor");
+  const FailureOr<uint32_t> original_kernarg_bytes =
+      read_original_kernarg_size(*entry, kernel.descriptor.kernarg_size, error);
+  if (original_kernarg_bytes.failed())
+    return Result::failure();
   // Zero leaves the descriptor's extent unspecified; it does not request
   // dropping a known argument block while unrelated resources change.
-  const std::optional<uint32_t> kernarg_bytes =
-      descriptor.kernarg_size != 0 ? descriptor.kernarg_size : *original_kernarg_bytes;
+  const uint32_t kernarg_bytes =
+      descriptor.kernarg_size != 0 ? descriptor.kernarg_size : original_kernarg_bytes.value();
   const std::array<std::pair<std::string_view, std::optional<uint32_t>>, 4> updates = {{
       {".kernarg_segment_size", kernarg_bytes},
       {".private_segment_fixed_size", descriptor.private_segment_fixed_size},
