@@ -28,9 +28,15 @@ constexpr uint32_t kNumBufferElements = 256;
 #endif
 
 constexpr int kIterations = 5;
+#ifdef ROCRTST_EMULATOR_BUILD
+// Emulated CP packet processing and kernel execution are far slower than hardware
+constexpr uint64_t kInterruptTimeoutMs = 120000;
+constexpr uint64_t kCompletionTimeoutMs = 600000;
+#else
 // The completion interrupt is expected within this time of the packet being released
 constexpr uint64_t kInterruptTimeoutMs = 2000;
 constexpr uint64_t kCompletionTimeoutMs = 10000;
+#endif
 constexpr auto kInterruptWakeLimit = std::chrono::milliseconds(kInterruptTimeoutMs / 2);
 // A blocked InterruptSignal wait spins for 200 us before it sleeps on its event. Submit the packet
 // well after that, so the waiter can only be woken by the interrupt.
@@ -164,6 +170,10 @@ void MetadataOptionalFields::SetUp(void) {
   ASSERT_SUCCESS(
       rocrtst::InitializeMetadataPrefetchPacket(this, &local_args, &aql(), &metadata_prefetch()));
   full_metadata_ = metadata_prefetch();
+  // A signal without a KFD event reports event_id 0. Its blocked wait polls, so the subtests
+  // would pass without the completion interrupt they are meant to exercise.
+  ASSERT_NE(0u, full_metadata_.event_id)
+      << "The completion signal has no event; HSA_ENABLE_INTERRUPT is not in effect";
 }
 
 void MetadataOptionalFields::Run(void) {
@@ -180,8 +190,13 @@ void MetadataOptionalFields::DisplayResults(void) const {
 
 void MetadataOptionalFields::Close(void) {
   if (!Skip()) {
-    EXPECT_EQ(HSA_STATUS_SUCCESS, hsa_amd_memory_pool_free(src_buffer_));
-    EXPECT_EQ(HSA_STATUS_SUCCESS, hsa_amd_memory_pool_free(dst_buffer_));
+    // SetUp() may have stopped before allocating the buffers
+    if (src_buffer_ != nullptr) {
+      EXPECT_EQ(HSA_STATUS_SUCCESS, hsa_amd_memory_pool_free(src_buffer_));
+    }
+    if (dst_buffer_ != nullptr) {
+      EXPECT_EQ(HSA_STATUS_SUCCESS, hsa_amd_memory_pool_free(dst_buffer_));
+    }
   }
   TestBase::Close();
 }
@@ -247,7 +262,8 @@ bool MetadataOptionalFields::WaitForInterrupt(hsa_signal_t signal,
 }
 
 void MetadataOptionalFields::DispatchWithEmptyField(EmptyField field) {
-  if (Skip()) return;
+  // RunCustomTestProlog() does not check for a fatal failure in SetUp()
+  if (Skip() || ::testing::Test::HasFatalFailure()) return;
   std::cout << "  *** Kernel dispatch metadata packet, " << FieldName(field) << " ***" << std::endl;
 
   hsa_queue_t* queue = main_queue();
@@ -297,8 +313,7 @@ void MetadataOptionalFields::DispatchWithEmptyField(EmptyField field) {
 }
 
 void MetadataOptionalFields::BarrierWithEmptyField(EmptyField field) {
-  if (Skip()) return;
-  ASSERT_TRUE(field == EmptyField::kNone || field == EmptyField::kEventId);
+  if (Skip() || ::testing::Test::HasFatalFailure()) return;
   std::cout << "  *** Barrier-AND metadata packet, " << FieldName(field) << " ***" << std::endl;
 
   hsa_queue_t* queue = main_queue();
@@ -308,6 +323,8 @@ void MetadataOptionalFields::BarrierWithEmptyField(EmptyField field) {
   ASSERT_SUCCESS(hsa_signal_create(1, 0, nullptr, &signal));
   uint32_t event_id = 0;
   ASSERT_SUCCESS(hsa_amd_signal_get_event_id(signal, &event_id));
+  ASSERT_NE(0u, event_id)
+      << "The completion signal has no event; HSA_ENABLE_INTERRUPT is not in effect";
 
   uint32_t metadata_header = HSA_PACKET_TYPE_BARRIER_AND;
   metadata_header |= barrier_version_major_ << HSA_AMD_METADATA_PACKET_HEADER_VERSION_MAJOR;
