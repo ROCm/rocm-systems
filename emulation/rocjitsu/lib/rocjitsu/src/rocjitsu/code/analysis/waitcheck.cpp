@@ -8,7 +8,6 @@
 #include "rocjitsu/code/amdgpu_elf.h"
 #include "rocjitsu/code/amdhsa_metadata.h"
 #include "rocjitsu/code/analysis/control_flow.h"
-#include "rocjitsu/code/analysis/def_use_chain.h"
 #include "rocjitsu/code/analysis/indirect_branch_discovery.h"
 #include "rocjitsu/code/analysis/liveness.h"
 #include "rocjitsu/code/analysis/waitcheck/analyzer.h"
@@ -595,15 +594,15 @@ std::vector<size_t> cfg_reverse_postorder(const std::vector<std::vector<size_t>>
   return arch == IsaFamily::Cdna3 || arch == IsaFamily::Cdna4;
 }
 
-// Count retained vector capacity even after a wait clears its events.
-// TRANS can also retain distinct witnesses from many incoming paths.
-size_t cfg_event_bytes(const PendingState &state) {
-  size_t bytes = state.trans_result_hazards.size() *
-                 (sizeof(TransResultHazards::value_type) + 4 * sizeof(void *));
-  for (const auto &events : state.pending) {
-    bytes += events.capacity() * sizeof(PendingEvent);
-  }
-  return bytes;
+// Stored states are only read or copied. Release excess capacity left by
+// waits while keeping the charge for each queue and TRANS witness independent
+// of compaction and payload sharing.
+size_t freeze_cfg_state(PendingState &state) {
+  using OwnedEvent = BasicPendingEvent<EventOperands, std::string, std::string>;
+  using OwnedTransKey = std::pair<uint16_t, BasicSgprHazardProducer<std::string, std::string>>;
+  using OwnedTransValue = std::pair<const OwnedTransKey, TransResultHazard>;
+  size_t bytes = state.trans_result_hazards.size() * (sizeof(OwnedTransValue) + 4 * sizeof(void *));
+  return bytes + state.pending.freeze() * sizeof(OwnedEvent);
 }
 
 } // namespace
@@ -708,12 +707,16 @@ Analyzer::Analyzer(WaitcheckReport &report, WaitcheckOptions options, const Imag
 }
 
 void Analyzer::analyze_stream(std::span<const uint32_t> words, rocjitsu::IsaFamily arch,
-                              std::string section_name, uint64_t file_offset_base) {
+                              std::string_view section_name, uint64_t file_offset_base) {
   legacy_sgpr_aliases_ = arch_uses_legacy_flat_scratch_sgprs(arch);
   current_kernel_ = nullptr;
   source_allocation_may_change_ = false;
   wmma_arb_stall_may_be_disabled_ = false;
   stream_words_ = words;
+  if (options_.check_counter_parity) {
+    after_wait_section_ = section_name;
+    after_wait_section_ += " (after wait)";
+  }
   track_sgpr_offsets_ = true;
   track_gpr_index_ = isa_properties(arch).mode_has_gpr_idx_en;
   wavefront_size_ = options_.fallback_wavefront_size.value_or(64);
@@ -774,7 +777,7 @@ void Analyzer::analyze_stream(std::span<const uint32_t> words, rocjitsu::IsaFami
 }
 
 void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
-                           const std::string &section_name, uint64_t file_offset_base,
+                           std::string_view section_name, uint64_t file_offset_base,
                            rocjitsu::IsaFamily arch, uint32_t wavefront_size, uint64_t text_size,
                            bool executable_after_text, std::span<const uint64_t> entry_offsets,
                            bool non_entry_function,
@@ -783,6 +786,10 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
     return;
   }
   wavefront_size_ = wavefront_size;
+  if (options_.check_counter_parity) {
+    after_wait_section_ = section_name;
+    after_wait_section_ += " (after wait)";
+  }
   rdna1_saved_exec_enabled_ = false;
   path_wait_facts_.clear();
   private_flat_addresses_.clear();
@@ -872,27 +879,30 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
   const size_t max_analysis_nodes =
       std::max(blocks.size() * 32, blocks.size() + kCallContextNodeAllowance);
 
-  std::map<AnalysisNodeKey, size_t> analysis_node_index;
-  std::vector<AnalysisNodeKey> analysis_node_keys;
+  // Only contexts of the same physical block can match. Map insertions
+  // preserve references, so the traversal can borrow each stored stack.
+  std::vector<std::map<AnalysisNodeKey, size_t>> block_contexts(blocks.size());
+  std::vector<const AnalysisNodeKey *> analysis_node_keys;
   std::vector<BasicBlock *> analysis_blocks;
   std::vector<std::vector<size_t>> cfg_successors;
   std::vector<uint8_t> conservative_sgpr_entries;
-  std::vector<size_t> expansion_worklist;
 
   auto get_or_add_node = [&](AnalysisNodeKey key) -> std::optional<size_t> {
-    if (const auto it = analysis_node_index.find(key); it != analysis_node_index.end()) {
+    const size_t block = std::get<0>(key);
+    auto &contexts = block_contexts[block];
+    auto it = contexts.lower_bound(key);
+    if (it != contexts.end() && it->first == key) {
       return it->second;
     }
     if (analysis_node_keys.size() >= max_analysis_nodes) {
       return std::nullopt;
     }
     const size_t index = analysis_node_keys.size();
-    analysis_node_index.emplace(key, index);
-    analysis_blocks.push_back(blocks[std::get<0>(key)].get());
-    analysis_node_keys.push_back(std::move(key));
+    it = contexts.emplace_hint(it, std::move(key), index);
+    analysis_blocks.push_back(blocks[block].get());
+    analysis_node_keys.push_back(&it->first);
     cfg_successors.emplace_back();
     conservative_sgpr_entries.push_back(0);
-    expansion_worklist.push_back(index);
     return index;
   };
 
@@ -900,19 +910,17 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
     size_t deepest_stack = 0;
     size_t setpc_nodes = 0;
     size_t matching_return_nodes = 0;
-    for (const auto &key : analysis_node_keys) {
-      deepest_stack = std::max(deepest_stack, std::get<1>(key).size());
-    }
     for (size_t i = 0; i < analysis_node_keys.size(); ++i) {
+      const auto &stack = std::get<1>(*analysis_node_keys[i]);
+      deepest_stack = std::max(deepest_stack, stack.size());
       const Instruction *term = analysis_blocks[i]->terminator();
       if (term == nullptr ||
           (term->mnemonic() != "s_setpc_b64" && term->mnemonic() != "s_set_pc_i64")) {
         continue;
       }
       ++setpc_nodes;
-      if (!std::get<1>(analysis_node_keys[i]).empty() && term->raw_encoding() != nullptr &&
-          static_cast<uint16_t>(term->raw_encoding()[0] & 0xffu) ==
-              std::get<1>(std::get<1>(analysis_node_keys[i]).back())) {
+      if (!stack.empty() && term->raw_encoding() != nullptr &&
+          static_cast<uint16_t>(term->raw_encoding()[0] & 0xffu) == std::get<1>(stack.back())) {
         ++matching_return_nodes;
       }
     }
@@ -1002,9 +1010,9 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
   }
 
   std::optional<uint64_t> missing_successor;
-  for (size_t work_index = 0; work_index < expansion_worklist.size(); ++work_index) {
-    const size_t node_index = expansion_worklist[work_index];
-    const AnalysisNodeKey node_key = analysis_node_keys[node_index];
+  // Context edges append nodes in discovery order.
+  for (size_t node_index = 0; node_index < analysis_node_keys.size(); ++node_index) {
+    const AnalysisNodeKey &node_key = *analysis_node_keys[node_index];
     const BasicBlock &block = *blocks[std::get<0>(node_key)];
 
     std::vector<CallFrame> call_stack_after_block = std::get<1>(node_key);
@@ -1043,7 +1051,7 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
         }
       }
       for (const Instruction &inst : block.instructions()) {
-        const InstDefUse du =
+        const WaitDefUse du =
             inst_def_use_for_waitcheck(inst, link_banks.vgpr_msb, arch, wavefront_size);
         const auto name = inst.mnemonic();
         std::optional<std::pair<uint16_t, uint16_t>> sgpr_move;
@@ -1393,6 +1401,9 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
   std::vector<PendingState> in(analysis_blocks.size());
   std::vector<PendingState> out(analysis_blocks.size());
   std::vector<uint8_t> out_initialized(analysis_blocks.size());
+  // Only call continuations look up their producer by instruction offset.
+  const bool has_call_continuations = std::ranges::any_of(
+      analysis_node_keys, [](const auto *key) { return std::get<2>(*key).has_value(); });
   std::unordered_map<uint64_t, const Instruction *> instruction_by_offset;
   // Direct-to-LDS loads in a dispatch block can get their M0 address from an SGPR.
   const bool check_dispatch_dma =
@@ -1405,7 +1416,9 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
   track_sgpr_offsets_ = track_gpr_index_ || check_dispatch_dma;
   for (const auto &block : blocks) {
     for (const Instruction &inst : block->instructions()) {
-      instruction_by_offset.emplace(inst.src_loc(), &inst);
+      if (has_call_continuations) {
+        instruction_by_offset.emplace(inst.src_loc(), &inst);
+      }
       track_sgpr_offsets_ |= is_tensor_lds_store(inst) || relative_wait_operand(inst, arch) ||
                              inst.mnemonic().starts_with("s_movrel") ||
                              inst.mnemonic().starts_with("v_movrel") ||
@@ -1418,6 +1431,7 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
   std::deque<size_t> dataflow_worklist(reverse_postorder.begin(), reverse_postorder.end());
   std::vector<uint8_t> queued(analysis_blocks.size(), 1);
   size_t retained_event_bytes = 0;
+  std::vector<size_t> block_event_bytes(analysis_blocks.size());
   size_t node_visits = 0;
   size_t last_changed_node = 0;
   std::string last_changed_components;
@@ -1570,7 +1584,7 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
       // issued VALUs for live TRANS results unless a delayed scalar write
       // could still change the tested mask.
       const auto ds = counter_index(WaitCounterKind::Ds);
-      if (!merged.pending_smem[ds] && merged.pending[ds].empty()) {
+      if (!merged.pending_smem[ds] && std::as_const(merged).pending[ds].empty()) {
         for (auto &[key, hazard] : merged.trans_result_hazards) {
           hazard.implies_active_exec = true;
         }
@@ -1593,15 +1607,15 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
       merged.sgpr_hazards.tracked_pairs.set();
       merged.sgpr_hazards.tracked_vcc = true;
     }
-    if (const auto &continuation = std::get<2>(analysis_node_keys[i])) {
+    if (const auto &continuation = std::get<2>(*analysis_node_keys[i])) {
       const auto [return_sreg, source_call_offset] = *continuation;
       const auto source = instruction_by_offset.find(source_call_offset);
       const SgprHazardProducer producer{
           .section_name = section_name,
           .section_offset = source_call_offset,
           .file_offset = file_offset_base + source_call_offset,
-          .instruction =
-              source == instruction_by_offset.end() ? std::string{} : source->second->disassemble(),
+          .instruction = source == instruction_by_offset.end() ? ProducerText{}
+                                                               : producer_text(*source->second),
       };
       set_sgpr_hazard(merged.sgpr_hazards, RegisterRef{RegClass::SGPR, return_sreg, 1},
                       /*is_valu=*/false, producer);
@@ -1611,27 +1625,34 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
                         /*is_valu=*/false, producer);
       }
     }
-    PendingState next_out =
-        analyze_block(*analysis_blocks[i], merged, section_name, file_offset_base, arch, false, i);
-    const bool input_changed = !(merged == in[i]);
-    const bool output_changed = out_initialized[i] == 0 || !(next_out == out[i]);
-    if (!input_changed && !output_changed) {
+    // The transfer and its per-instruction wait facts are already recorded
+    // for this input. A predecessor change can disappear at the join.
+    if (out_initialized[i] && merged == in[i]) {
       continue;
     }
+    const size_t input_bytes = freeze_cfg_state(merged);
+    PendingState next_out =
+        analyze_block(*analysis_blocks[i], merged, section_name, file_offset_base, arch, false, i);
+    const bool output_changed = out_initialized[i] == 0 || !(next_out == out[i]);
 
-    last_changed_node = i;
-    last_changed_components.clear();
-    if (input_changed) {
-      last_changed_components = "in:" + differing_components(merged, in[i]);
-    }
-    if (output_changed) {
-      if (!last_changed_components.empty()) {
-        last_changed_components += ';';
+    // The worklist holds at most one copy of each node. If the remaining
+    // visits can drain it, a convergence failure must report a later change.
+    if (max_node_visits - node_visits < analysis_blocks.size()) {
+      last_changed_node = i;
+      last_changed_components.clear();
+      if (merged != in[i]) {
+        last_changed_components = "in:" + differing_components(merged, in[i]);
       }
-      last_changed_components += "out:" + differing_components(next_out, out[i]);
+      if (output_changed) {
+        if (!last_changed_components.empty()) {
+          last_changed_components += ';';
+        }
+        last_changed_components += "out:" + differing_components(next_out, out[i]);
+      }
     }
-    retained_event_bytes -= cfg_event_bytes(in[i]) + cfg_event_bytes(out[i]);
-    retained_event_bytes += cfg_event_bytes(merged) + cfg_event_bytes(next_out);
+    retained_event_bytes -= block_event_bytes[i];
+    block_event_bytes[i] = input_bytes + freeze_cfg_state(next_out);
+    retained_event_bytes += block_event_bytes[i];
     if (retained_event_bytes > options_.max_cfg_event_bytes) {
       report_.complete = false;
       std::ostringstream message;
@@ -1669,8 +1690,18 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
   }
 
   cfg_has_unknown_successor_ = missing_successor.has_value();
-  prepare_cfg_path_filter(analysis_blocks, cfg_predecessors, cfg_successors, is_root_node,
-                          reverse_postorder, in, arch, file_offset_base);
+  // Parity and partial forwarding inspect instructions independently of
+  // outstanding requests. Otherwise build the detailed path index only
+  // when a candidate dependency needs refinement or deduplication.
+  const auto prepare_paths = [&] {
+    prepare_cfg_path_filter(analysis_blocks, cfg_predecessors, cfg_successors, is_root_node,
+                            reverse_postorder, in, arch, file_offset_base);
+  };
+  if (options_.check_counter_parity || tracks_partial_forwarding(arch)) {
+    prepare_paths();
+  } else {
+    deferred_path_filter_ = std::ref(prepare_paths);
+  }
   cfg_inputs_ = in;
   cfg_outputs_ = out;
   relative_entry_proven_ = current_kernel_ && !missing_successor;
@@ -1682,7 +1713,7 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
       // including the firmware entry past a kernarg preload prologue.
       lds_dma_lane_.emplace().vgprs.emplace(0, 0);
     }
-    const auto &stack = std::get<1>(analysis_node_keys[i]);
+    const auto &stack = std::get<1>(*analysis_node_keys[i]);
     current_function_entry_.reset();
     current_call_return_sreg_.reset();
     if (!stack.empty()) {
@@ -1693,6 +1724,7 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
       current_call_return_sreg_ = kAmdhsaReturnSgpr;
     }
     (void)analyze_block(*analysis_blocks[i], in[i], section_name, file_offset_base, arch, true);
+    pending_ranges_.clear();
     if (should_stop_after_diagnostic()) {
       break;
     }
@@ -1752,9 +1784,9 @@ bool Analyzer::is_counter_token_only(const PendingEvent &event) {
   // older events on the same hardware counter. Once those ages have been
   // advanced, retaining one static PendingEvent per token adds no
   // information and makes large store-heavy CFGs quadratic in memory.
-  return event.regs.size() == 0 && !event.special_reg && !event.barrier_id && !event.check_uses &&
-         !event.check_defs && !event.check_exec_defs && !event.check_memory_order &&
-         !event.check_program_end && !event.check_counter_parity_order;
+  return event.regs.none() && !event.operands().special_reg && !event.operands().barrier_id &&
+         !event.check_uses && !event.check_defs && !event.check_exec_defs &&
+         !event.check_memory_order && !event.check_program_end && !event.check_counter_parity_order;
 }
 
 std::optional<Analyzer::KernargRead> Analyzer::kernarg_read(const Instruction &inst,
@@ -1819,7 +1851,7 @@ bool Analyzer::repeats_kernarg_read(uint64_t producer, const Instruction &consum
   while (pos != prefix.begin()) {
     --pos;
     const auto &inst = *pos->instruction;
-    const auto &defs = path_scalar_defs_.at(&inst);
+    const auto defs = path_scalar_defs(*pos);
     if (std::ranges::find(defs, base.index) == defs.end() &&
         std::ranges::find(defs, high.index) == defs.end()) {
       continue;
@@ -1937,7 +1969,7 @@ void Analyzer::index_repeated_exec_guards() {
     }
     const bool clobber = std::ranges::any_of(body.instructions, [&](const auto &view) {
       const auto &inst = *view.instruction;
-      const auto &defs = path_scalar_defs_.at(&inst);
+      const auto defs = path_scalar_defs(view);
       return view.invalidates_exec || inst.is_branch() || inst.flags() & INDIRECT_CALL ||
              inst.mnemonic().starts_with("s_movrel") || inst.mnemonic().starts_with("s_call") ||
              std::ranges::find(defs, saved->index) != defs.end() ||
@@ -2169,6 +2201,7 @@ void Analyzer::prepare_cfg_path_filter(const std::vector<BasicBlock *> &blocks,
                                        rocjitsu::IsaFamily arch, uint64_t text_offset) {
   cfg_views_.clear();
   feasible_path_cache_.clear();
+  replay_prefix_.reset();
   copy_lane_cache_.clear();
   flat_pending_cache_.clear();
   path_scalar_defs_.clear();
@@ -2221,11 +2254,18 @@ void Analyzer::prepare_cfg_path_filter(const std::vector<BasicBlock *> &blocks,
   bool may_defer_guard_mask_write = false;
   bool has_wave64_ones = false;
   bool may_defer_m0_write = false;
+  // Each instruction belongs to one block. Use its first context's scalar
+  // definitions across all visits, even if the input VGPR banks differ.
+  std::unordered_map<const BasicBlock *, size_t> first_context;
+  size_t next_position = 0;
   cfg_views_.reserve(blocks.size());
   for (size_t block_index = 0; block_index < blocks.size(); ++block_index) {
     BasicBlock *block = blocks[block_index];
+    const auto [context, first_visit] = first_context.try_emplace(block, block_index);
+    const CfgBlockView *prior = first_visit ? nullptr : &cfg_views_[context->second];
     CfgBlockView view;
     view.block = block;
+    view.instructions.reserve(block->num_instructions());
     view.is_entry = is_entry[block_index] != 0;
     view.predecessors = predecessors[block_index];
     view.successors = successors[block_index];
@@ -2241,7 +2281,7 @@ void Analyzer::prepare_cfg_path_filter(const std::vector<BasicBlock *> &blocks,
     if (track_pending_scalar) {
       for (const auto &event : inputs[block_index].pending[counter_index(scalar_counter)]) {
         if (event.kind == WaitEventKind::Smem || event.kind == WaitEventKind::SqMessage) {
-          event.regs.for_each([&](RegisterRef r) {
+          event.regs.get().for_each([&](RegisterRef r) {
             if (r.cls == RegClass::SGPR && r.index < pending_scalar_writes.size()) {
               pending_scalar_writes.set(r.index);
             }
@@ -2269,15 +2309,23 @@ void Analyzer::prepare_cfg_path_filter(const std::vector<BasicBlock *> &blocks,
         path_predicates_.emplace_back(block_index, section_offset, *predicate);
         cfg_has_constant_scc_ |= predicate->kind == SccPredicate::Kind::Constant;
       }
-      const InstDefUse du = inst_def_use_for_waitcheck(inst, banks.vgpr_msb, arch, wavefront_size_);
-      auto [defs, inserted] = path_scalar_defs_.try_emplace(&inst);
-      if (inserted) {
+      const auto du = inst_def_use_for_waitcheck(inst, banks.vgpr_msb, arch, wavefront_size_, {},
+                                                 {}, SourceAccess::Unused);
+      size_t defs_begin, defs_count;
+      if (prior) {
+        const auto &original = prior->instructions[view.instructions.size()];
+        defs_begin = original.scalar_defs_begin;
+        defs_count = original.scalar_defs_count;
+      } else {
+        defs_begin = path_scalar_defs_.size();
         du.defs.for_each([&](RegisterRef ref) {
           if (ref.cls == RegClass::SGPR) {
-            defs->second.push_back(ref.index);
+            path_scalar_defs_.push_back(ref.index);
           }
         });
+        defs_count = path_scalar_defs_.size() - defs_begin;
       }
+      const auto defs = std::span(path_scalar_defs_).subspan(defs_begin, defs_count);
       static_assert(kCounterCount <= 64);
       uint64_t issued_counters = 0;
       uint64_t issued_scalar_result_counters = 0;
@@ -2329,7 +2377,7 @@ void Analyzer::prepare_cfg_path_filter(const std::vector<BasicBlock *> &blocks,
             track_wave64_exec_scc && deferred &&
             (du.defs.contains({RegClass::EXEC, 0, 1}) || du.defs.contains({RegClass::SCC, 0, 1}));
         if (deferred || (tracks_gfx12_sgpr_hazards(arch) && (inst.flags() & VALU))) {
-          for (const auto reg : defs->second) {
+          for (const auto reg : defs) {
             if (reg < pending_scalar_writes.size()) {
               if (deferred) {
                 pending_scalar_writes.set(reg);
@@ -2468,11 +2516,17 @@ void Analyzer::prepare_cfg_path_filter(const std::vector<BasicBlock *> &blocks,
           (issued_counters & (uint64_t{1} << counter_index(WaitCounterKind::VaVdst))) &&
           (invalidates_vcc ||
            expert_valu_issues_without_active_lanes(inst, du.defs, arch, wavefront_size_));
-      const bool neutral =
-          !invalidates_exec && !invalidates_vcc && defs->second.empty() && !predicate &&
-          !inst.is_branch() && !inst.is_waitcnt() && !is_program_end(inst.mnemonic()) &&
-          !releases_gfx10_scalar_sources(inst, arch) && !vinterp_wait_exp(inst) &&
-          dsdir_wait_vm_vsrc(inst) != 0 && !invalidates_scc && issued_counters == 0;
+      const bool scalar_neutral = !invalidates_exec && !invalidates_vcc && !invalidates_scc &&
+                                  defs.empty() && !predicate && !inst.is_branch() &&
+                                  !is_program_end(inst.mnemonic()) &&
+                                  issued_scalar_result_counters == 0;
+      const bool neutral = scalar_neutral && issued_counters == 0 && !inst.is_waitcnt() &&
+                           !releases_gfx10_scalar_sources(inst, arch) && !vinterp_wait_exp(inst) &&
+                           dsdir_wait_vm_vsrc(inst) != 0;
+      // Scalar moves and transfers can change saved masks indirectly.
+      const bool preserves_scalar_facts = scalar_neutral &&
+                                          !(inst.flags() & (INDIRECT_CALL | INDIRECT_BRANCH)) &&
+                                          (!inst.mnemonic().starts_with("s_") || inst.is_waitcnt());
       const size_t index = view.instructions.size();
       const auto scratch_relative_sgpr =
           gfx11_wave32 && index
@@ -2494,13 +2548,16 @@ void Analyzer::prepare_cfg_path_filter(const std::vector<BasicBlock *> &blocks,
                                    invalidates_scc,
                                    invalidates_exec,
                                    invalidates_vcc_condition,
+                                   preserves_scalar_facts,
                                    banks.vgpr_msb,
                                    false,
                                    vector_skip,
                                    mode_write,
                                    valu_issues_with_empty_exec,
                                    scalar_destination_pending,
-                                   scratch_relative_sgpr});
+                                   scratch_relative_sgpr,
+                                   defs_begin,
+                                   defs_count});
       update_vector_skip(vector_skip, inst, arch);
       if ((inst.flags() & INDIRECT_CALL || inst.mnemonic().starts_with("s_call")) &&
           (arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5) &&
@@ -2641,6 +2698,10 @@ void Analyzer::prepare_cfg_path_filter(const std::vector<BasicBlock *> &blocks,
         entry->second.offset = inst.section_offset;
       }
     }
+    // Path search visits each instruction and the position just past the
+    // block. Give repeated call contexts distinct positions as well.
+    view.first_position = next_position;
+    next_position += view.instructions.size() + 1;
     cfg_views_.push_back(std::move(view));
   }
   std::ranges::sort(cfg_ds_wait_offsets_);
@@ -2760,9 +2821,12 @@ void Analyzer::prepare_cfg_path_filter(const std::vector<BasicBlock *> &blocks,
 }
 
 void Analyzer::clear_cfg_path_filter() {
+  staged_effects_.clear();
+  deferred_path_filter_ = {};
   cfg_has_repeated_exec_filter_ = false;
   cfg_views_.clear();
   feasible_path_cache_.clear();
+  replay_prefix_.reset();
   copy_lane_cache_.clear();
   flat_pending_cache_.clear();
   path_scalar_defs_.clear();
@@ -2797,8 +2861,8 @@ void Analyzer::record_diagnostic(WaitcheckDiagnostic diag) {
   // Within one entry and wave mode, section offsets identify the decoded
   // instructions. Only consumers with multiple CFG contexts can be visited
   // again after their current instruction has finished.
-  const auto location = path_query_starts_.find(diag.section_offset);
-  const bool shared = location != path_query_starts_.end() && location->second.contexts > 1;
+  ensure_cfg_path_filter();
+  const bool shared = has_shared_cfg_contexts(diag.section_offset);
   auto &keys = shared ? shared_diagnostic_keys_ : instruction_diagnostic_keys_;
   if (!shared && !keys.empty() && std::get<0>(*keys.begin()) != diag.section_offset) {
     keys.clear();
@@ -2840,6 +2904,9 @@ std::optional<WaitFields> Analyzer::cfg_explicit_wait_fields(size_t block_index,
 std::optional<uint32_t> Analyzer::cfg_counter_wait(size_t block_index, const Instruction &inst,
                                                    WaitCounterKind counter,
                                                    rocjitsu::IsaFamily arch) const {
+  if (!inst.is_waitcnt() && !may_apply_embedded_wait(inst, arch)) {
+    return std::nullopt;
+  }
   const size_t index = counter_index(counter);
   if (counter == WaitCounterKind::VmVsrc && releases_gfx10_scalar_sources(inst, arch)) {
     return 0;
@@ -2903,7 +2970,7 @@ bool Analyzer::has_loop_carried_events(WaitCounterKind counter, const PendingSta
 }
 
 PendingState Analyzer::analyze_block(BasicBlock &block, const PendingState &input,
-                                     const std::string &section_name, uint64_t file_offset_base,
+                                     std::string_view section_name, uint64_t file_offset_base,
                                      rocjitsu::IsaFamily arch, bool emit_diagnostics,
                                      size_t block_index) {
   PendingState state = input;
@@ -2944,7 +3011,7 @@ PendingState Analyzer::analyze_block(BasicBlock &block, const PendingState &inpu
         }
       }
       for (size_t i = 0; i < state.pending.size(); ++i) {
-        if (state.pending[i].empty()) {
+        if (std::as_const(state).pending[i].empty()) {
           continue;
         }
         auto mixed = counter_out_of_order(state, static_cast<WaitCounterKind>(i), arch);
@@ -2969,6 +3036,7 @@ PendingState Analyzer::analyze_block(BasicBlock &block, const PendingState &inpu
   }
   if (emit_diagnostics) {
     finish_counter_parity_block(pending_wait_group, arch);
+    strict_wait_tail_.reset();
   }
   return state;
 }
@@ -3376,15 +3444,7 @@ void Analyzer::add_source_use(RegisterSet &uses, RegisterRef ref, const Operand 
   }
 }
 
-void Analyzer::add_def(InstDefUse &du, RegisterRef ref, const Operand &op,
-                       const VgprMsbState &state, rocjitsu::IsaFamily arch) {
-  expand_vgpr_msb_ref(du.defs, ref, op, state, arch);
-  if (is_exec_masked_def(ref)) {
-    du.has_exec_masked_vector_def = true;
-  }
-}
-
-bool Analyzer::add_adjusted_source_use(InstDefUse &du, const Instruction &inst, const Operand &op,
+bool Analyzer::add_adjusted_source_use(WaitDefUse &du, const Instruction &inst, const Operand &op,
                                        int operand_index, uint32_t wavefront_size) const {
   const std::string_view mnemonic = inst.mnemonic();
   const bool is_vop3_mask =
@@ -3425,7 +3485,7 @@ bool Analyzer::is_cdna4_mubuf_lds_load(const Instruction &inst, rocjitsu::IsaFam
 }
 
 void Analyzer::update_scalar_offsets(PendingState &state, const Instruction &inst,
-                                     const InstDefUse &du, rocjitsu::IsaFamily arch) const {
+                                     const WaitDefUse &du, rocjitsu::IsaFamily arch) const {
   if (inst.flags() & INDIRECT_CALL) {
     state.m0 = {};
     state.sgpr_offsets.clear();
@@ -3515,7 +3575,7 @@ void Analyzer::update_scalar_offsets(PendingState &state, const Instruction &ins
     return;
   }
   // A prior asynchronous write may still replace this scalar move's result.
-  for (const auto &queue : state.pending) {
+  for (const auto &queue : state.pending.all()) {
     for (const auto &event : queue) {
       if (event.check_uses && event.regs.contains(*dst)) {
         return;
@@ -3595,55 +3655,52 @@ bool Analyzer::smem_writes_fixed_scratch(const Instruction &inst) const {
          uint32_t{dst->index} + dst->width > amdgpu::kFlatScratchSelectorFirst;
 }
 
-void Analyzer::expand_legacy_sgpr_aliases(const Instruction &inst, InstDefUse &du,
-                                          const ScalarOffsetValues &m0) const {
+void Analyzer::expand_legacy_sgpr_aliases(const Instruction &inst, WaitDefUse &du,
+                                          const ScalarOffsetValues &m0,
+                                          WaitcheckAccessKind access) const {
   const auto arch = report_.arch;
-  const auto expand = [&](RegisterSet &regs, WaitcheckAccessKind access) {
-    const uint8_t vcc =
-        mask_access_halves(RegClass::VCC, inst, du, access, arch, wavefront_size_, m0);
-    const bool read = access == WaitcheckAccessKind::Use;
-    const auto addressing = inst.amdgpu_memory_addressing();
-    // SCRATCH accesses and FLAT accesses that may select private memory
-    // consume both dwords of the base. GLOBAL does not.
-    uint8_t scratch = read && (addressing == amdgpu::MemoryAddressing::Scratch ||
-                               addressing == amdgpu::MemoryAddressing::Flat)
-                          ? 3u
-                          : 0u;
-    const auto name = inst.mnemonic();
-    const bool relative = read ? name.starts_with("s_movrels")
-                               : name.starts_with("s_movreld") || name.starts_with("s_movrelsd");
-    // The indexed side of MOVREL was resolved against M0 in relative_def_use.
-    if (!relative) {
-      const int count = read ? inst.num_src_operands() : inst.num_dst_operands();
-      for (int i = 0; i < count; ++i) {
-        if (!read || inst.tracks_explicit_source(i)) {
-          scratch |= WaitcheckTarget::legacy_scratch_halves(read ? inst.src_operand(i)
-                                                                 : inst.dst_operand(i));
-        }
+  const uint8_t vcc =
+      mask_access_halves(RegClass::VCC, inst, du, access, arch, wavefront_size_, m0);
+  const bool read = access == WaitcheckAccessKind::Use;
+  auto &regs = read ? du.uses : du.defs;
+  const auto addressing = inst.amdgpu_memory_addressing();
+  // SCRATCH accesses and FLAT accesses that may select private memory
+  // consume both dwords of the base. GLOBAL does not.
+  uint8_t scratch = read && (addressing == amdgpu::MemoryAddressing::Scratch ||
+                             addressing == amdgpu::MemoryAddressing::Flat)
+                        ? 3u
+                        : 0u;
+  const auto name = inst.mnemonic();
+  const bool relative = read ? name.starts_with("s_movrels")
+                             : name.starts_with("s_movreld") || name.starts_with("s_movrelsd");
+  // The indexed side of MOVREL was resolved against M0 in relative_def_use.
+  if (!relative) {
+    const int count = read ? inst.num_src_operands() : inst.num_dst_operands();
+    for (int i = 0; i < count; ++i) {
+      if (!read || inst.tracks_explicit_source(i)) {
+        scratch |= WaitcheckTarget::legacy_scratch_halves(read ? inst.src_operand(i)
+                                                               : inst.dst_operand(i));
       }
     }
-    if (!vcc && !scratch) {
-      return;
-    }
-    for (uint32_t end : legacy_alias_ends()) {
-      for (unsigned i = 0; i < 2; ++i) {
-        if ((vcc & (1u << i)) && cdna3::vcc_base(end) < amdgpu::kFlatScratchSelectorFirst) {
-          regs.expand({RegClass::SGPR, static_cast<uint16_t>(cdna3::vcc_base(end) + i), 1});
-        }
-        if (scratch & (1u << i)) {
-          regs.expand(
-              {RegClass::SGPR, static_cast<uint16_t>(cdna3::flat_scratch_base(end) + i), 1});
-        }
+  }
+  if (!vcc && !scratch) {
+    return;
+  }
+  for (uint32_t end : legacy_alias_ends()) {
+    for (unsigned i = 0; i < 2; ++i) {
+      if ((vcc & (1u << i)) && cdna3::vcc_base(end) < amdgpu::kFlatScratchSelectorFirst) {
+        regs.expand({RegClass::SGPR, static_cast<uint16_t>(cdna3::vcc_base(end) + i), 1});
+      }
+      if (scratch & (1u << i)) {
+        regs.expand({RegClass::SGPR, static_cast<uint16_t>(cdna3::flat_scratch_base(end) + i), 1});
       }
     }
-  };
-  expand(du.uses, WaitcheckAccessKind::Use);
-  expand(du.defs, WaitcheckAccessKind::Def);
+  }
 }
 
 // A MOVREL indexes a physical register after bank selection. Resolve every
 // possible M0 value, or all addressable targets if its value is unknown.
-void Analyzer::relative_def_use(InstDefUse &du, const Instruction &inst,
+void Analyzer::relative_def_use(WaitDefUse &du, const Instruction &inst,
                                 const ScalarOffsetValues &m0, const VgprMsbState &banks,
                                 rocjitsu::IsaFamily arch) const {
   const std::string_view name = inst.mnemonic();
@@ -3775,7 +3832,6 @@ void Analyzer::relative_def_use(InstDefUse &du, const Instruction &inst,
     du.defs |= reads;
     du.uses |= writes;
   }
-  du.has_exec_masked_vector_def = vector;
 }
 
 // GFX11/12 discard a direct VALU when any destination exceeds every
@@ -3873,7 +3929,7 @@ bool Analyzer::gfx11_flat_result_allocated(const Instruction &inst, rocjitsu::Is
       !source_allocation_may_change_) {
     const auto granule =
         descriptor_vgpr_count_granule_for_wavefront(arch, wavefront_size_).value_or(1);
-    live->regs.for_each_ordinary([&](RegisterRef reg) {
+    live->regs.get().for_each_ordinary([&](RegisterRef reg) {
       const uint32_t end = reg.index + reg.width;
       if (reg.cls == RegClass::VGPR && end > count) {
         count = ((end + granule - 1) / granule) * granule;
@@ -3893,8 +3949,9 @@ bool Analyzer::gfx11_flat_result_allocated(const Instruction &inst, rocjitsu::Is
 std::vector<ClassifiedEvent> Analyzer::effective_events(const Instruction &inst,
                                                         const VgprMsbState &banks,
                                                         rocjitsu::IsaFamily arch,
-                                                        const PendingEvent *live) const {
-  auto events = classify_events(inst, arch).value();
+                                                        const PendingEvent *live,
+                                                        bool include_expert) const {
+  auto events = classify_events(inst, arch, include_expert).value();
   // Scalar prefetch depends on MODE. Only the CFG checker filters disabled
   // instructions before issuing these address reads. They never increment KMCNT.
   if (arch == rocjitsu::IsaFamily::Cdna5 && is_scalar_prefetch(inst)) {
@@ -3940,16 +3997,13 @@ ScalarOffsetValues Analyzer::guaranteed_block_mask(const ScalarOffsetValues &m0)
   return {{mask}, 1};
 }
 
-InstDefUse Analyzer::inst_def_use_for_waitcheck(const Instruction &inst, const VgprMsbState &state,
+WaitDefUse Analyzer::inst_def_use_for_waitcheck(const Instruction &inst, const VgprMsbState &state,
                                                 rocjitsu::IsaFamily arch, uint32_t wavefront_size,
                                                 const ScalarOffsetValues &m0,
                                                 const GprIndexState &index,
-                                                bool guaranteed_vmem_sources) const {
-  InstDefUse du(inst, wavefront_size);
-  du.defs = {};
-  du.uses = {};
-  du.has_exec_masked_vector_def = false;
-  du.has_predicated_def = inst.flags() & PREDICATED_DEF;
+                                                SourceAccess sources) const {
+  const bool guaranteed_vmem_sources = sources == SourceAccess::GuaranteedVmem;
+  WaitDefUse du;
   if (rejects_memory_destination(inst, state, arch)) {
     return du;
   }
@@ -3981,7 +4035,7 @@ InstDefUse Analyzer::inst_def_use_for_waitcheck(const Instruction &inst, const V
     }
     const auto add = [&](RegisterRef part) {
       if (def) {
-        add_def(du, part, op, state, arch);
+        expand_vgpr_msb_ref(du.defs, part, op, state, arch);
       } else {
         add_source_use(du.uses, part, op, inst, state, arch, guaranteed_vmem_sources);
       }
@@ -4021,6 +4075,26 @@ InstDefUse Analyzer::inst_def_use_for_waitcheck(const Instruction &inst, const V
     }
   }
   inst.implicit_defs(du.defs);
+
+  // Unlike other memory results, a block load skips only the individual
+  // out-of-range words. Intersect the banked, M0-selected destinations
+  // with the largest allocation across descriptors at this entry.
+  if (inst.mnemonic().ends_with("_load_block") && current_kernel_ &&
+      current_kernel_->max_memory_vgprs && !source_allocation_may_change_) {
+    RegisterSet selected;
+    du.defs.for_each([&](RegisterRef word) {
+      if (word.cls != RegClass::VGPR || word.index < current_kernel_->max_memory_vgprs) {
+        selected.expand(word);
+      }
+    });
+    du.defs = selected;
+  }
+  if (legacy_sgpr_aliases_) {
+    expand_legacy_sgpr_aliases(inst, du, m0, WaitcheckAccessKind::Def);
+  }
+  if (sources == SourceAccess::Unused) {
+    return du;
+  }
 
   for (int i = 0; !relative && i < inst.num_src_operands(); ++i) {
     const Operand *op = inst.src_operand(i);
@@ -4064,20 +4138,6 @@ InstDefUse Analyzer::inst_def_use_for_waitcheck(const Instruction &inst, const V
       }
     }
   }
-  // Unlike other memory results, a block load skips only the individual
-  // out-of-range words. Intersect the banked, M0-selected destinations
-  // with the largest allocation across descriptors at this entry.
-  if (inst.mnemonic().ends_with("_load_block") && current_kernel_ &&
-      current_kernel_->max_memory_vgprs && !source_allocation_may_change_) {
-    RegisterSet selected;
-    du.defs.for_each([&](RegisterRef word) {
-      if (word.cls != RegClass::VGPR || word.index < current_kernel_->max_memory_vgprs) {
-        selected.expand(word);
-      }
-    });
-    du.defs = selected;
-    du.has_exec_masked_vector_def = selected.size() != 0;
-  }
   // D16 memory loads preserve the opposite half for liveness, but the two
   // asynchronous half writes do not consume one another at issue time.
   if (const auto partial = partial_load_destination(inst, state, arch)) {
@@ -4085,7 +4145,7 @@ InstDefUse Analyzer::inst_def_use_for_waitcheck(const Instruction &inst, const V
   }
   du.uses |= implicit_uses;
   if (legacy_sgpr_aliases_) {
-    expand_legacy_sgpr_aliases(inst, du, m0);
+    expand_legacy_sgpr_aliases(inst, du, m0, WaitcheckAccessKind::Use);
   }
   return du;
 }
@@ -4101,7 +4161,7 @@ void Analyzer::clear_matching_barrier_scc_write(PendingState &state, const Instr
 
   auto &events = state.pending[counter_index(WaitCounterKind::Km)];
   std::erase_if(events, [&](const PendingEvent &event) {
-    return event.kind == WaitEventKind::SccWrite && event.barrier_id == barrier_id;
+    return event.kind == WaitEventKind::SccWrite && event.operands().barrier_id == barrier_id;
   });
 }
 
@@ -4191,7 +4251,7 @@ bool Analyzer::is_trans_valu(const Instruction &inst) {
 bool Analyzer::is_short_cdna5_trans_event(const PendingEvent &event, rocjitsu::IsaFamily arch) {
   return arch == rocjitsu::IsaFamily::Cdna5 && event.counter == WaitCounterKind::VaVdst &&
          event.kind == WaitEventKind::ValuTrans &&
-         event.instruction.find("_f64") == std::string::npos;
+         event.instruction.str().find("_f64") == std::string::npos;
 }
 
 bool Analyzer::tensor_store_reads_lds_only(const PendingState &state, const Instruction &inst) {
@@ -4299,6 +4359,13 @@ std::string wait_instruction_text(const Instruction &inst, IsaFamily arch) {
 }
 
 } // namespace
+
+ProducerText Analyzer::producer_text(const Instruction &inst, bool lds_offsets) const {
+  const ProducerText::Formatter format =
+      lds_offsets ? +[](const Instruction &i) { return wait_instruction_text(i, IsaFamily::Cdna5); }
+                  : +[](const Instruction &i) { return i.disassemble(); };
+  return stream_words_.empty() ? ProducerText(inst, format) : ProducerText(format(inst));
+}
 
 bool Analyzer::disjoint_async_lds_accesses(const PendingEvent &event,
                                            const Instruction &consumer) const {
@@ -4505,7 +4572,7 @@ bool Analyzer::reads_exec_implicitly(const Instruction &inst) {
   return issue ? issue->exec_masked : (inst.flags() & (VALU | LDS));
 }
 
-uint8_t Analyzer::mask_access_halves(RegClass cls, const Instruction &inst, const InstDefUse &du,
+uint8_t Analyzer::mask_access_halves(RegClass cls, const Instruction &inst, const WaitDefUse &du,
                                      WaitcheckAccessKind access, rocjitsu::IsaFamily arch,
                                      uint32_t wave_size, const ScalarOffsetValues &m0) {
   const bool read = access == WaitcheckAccessKind::Use;
@@ -4581,7 +4648,7 @@ uint8_t Analyzer::mask_access_halves(RegClass cls, const Instruction &inst, cons
   return halves;
 }
 
-bool Analyzer::only_defines_vcc_hi(const Instruction &inst, const InstDefUse &du,
+bool Analyzer::only_defines_vcc_hi(const Instruction &inst, const WaitDefUse &du,
                                    rocjitsu::IsaFamily arch) {
   // Wave32 VCCZ depends on VCC_LO. Special, deferred, or indirect writes
   // may affect the condition even when their encoded destination is VCC_HI.
@@ -4608,27 +4675,32 @@ bool Analyzer::only_defines_vcc_hi(const Instruction &inst, const InstDefUse &du
 
 std::optional<RegisterRef>
 Analyzer::first_dependency_intersection(const PendingEvent &event, const Instruction &inst,
-                                        const InstDefUse &du, WaitcheckAccessKind access,
+                                        const WaitDefUse &du, WaitcheckAccessKind access,
                                         rocjitsu::IsaFamily arch, const ScalarOffsetValues &m0,
                                         const VgprMsbState &banks) const {
   const RegisterSet &current_regs = access == WaitcheckAccessKind::Use ? du.uses : du.defs;
+  if (!event.regs.may_overlap(current_regs)) {
+    return std::nullopt;
+  }
+  const auto &operands = event.operands();
   std::optional<RegisterRef> result;
-  event.regs.for_each([&](RegisterRef ref) {
-    if (!result && (ref.cls == RegClass::VCC || (ref.cls == RegClass::EXEC && event.exec_halves))) {
+  operands.regs.for_each([&](RegisterRef ref) {
+    if (!result &&
+        (ref.cls == RegClass::VCC || (ref.cls == RegClass::EXEC && operands.exec_halves))) {
       if (ref.cls == RegClass::EXEC && du.defs.none() && du.uses.none() &&
           (rejects_memory_destination(inst, banks, arch) ||
            discards_direct_valu(inst, banks, arch))) {
         return;
       }
-      const uint8_t pending = ref.cls == RegClass::VCC ? event.vcc_halves : event.exec_halves;
+      const uint8_t pending = ref.cls == RegClass::VCC ? operands.vcc_halves : operands.exec_halves;
       const auto overlap =
           pending & mask_access_halves(ref.cls, inst, du, access, arch, wavefront_size_, m0);
       if (overlap) {
         result = RegisterRef{ref.cls, static_cast<uint16_t>(overlap & 1 ? 0 : 1), 1};
       }
     } else if (!result && current_regs.contains(ref) &&
-               (!event.partial_reg || *event.partial_reg != ref ||
-                (event.partial_reg_mask &
+               (!operands.partial_reg || *operands.partial_reg != ref ||
+                (operands.partial_reg_mask &
                  instruction_register_mask(inst, ref, access, banks, arch)))) {
       if (legacy_sgpr_aliases_ && ref.cls == RegClass::SGPR &&
           (ref.index == amdgpu::kFlatScratchSelectorFirst ||
@@ -4644,7 +4716,7 @@ Analyzer::first_dependency_intersection(const PendingEvent &event, const Instruc
 
 // A smaller descriptor can nullify a tuple result. Block loads
 // independently skip invalid words, leaving in-range overlaps valid.
-bool Analyzer::allocation_dependent_result(const Instruction &inst, const InstDefUse &du,
+bool Analyzer::allocation_dependent_result(const Instruction &inst, const WaitDefUse &du,
                                            const VgprMsbState &banks) const {
   if ((banks.known && !has_multiple_vgpr_allocations()) ||
       inst.mnemonic().ends_with("_load_block")) {
@@ -4659,7 +4731,7 @@ bool Analyzer::allocation_dependent_result(const Instruction &inst, const InstDe
 }
 
 void Analyzer::apply_implicit_xcnt_ordering(PendingState &state, const Instruction &inst,
-                                            const InstDefUse &du,
+                                            const WaitDefUse &du,
                                             std::span<const ClassifiedEvent> current_events,
                                             rocjitsu::IsaFamily arch) {
   const bool current_vmem = std::ranges::any_of(current_events, [](const ClassifiedEvent &event) {
@@ -4673,7 +4745,7 @@ void Analyzer::apply_implicit_xcnt_ordering(PendingState &state, const Instructi
   }
 
   const size_t idx = counter_index(WaitCounterKind::X);
-  const auto &pending = state.pending[idx];
+  const auto &pending = std::as_const(state).pending[idx];
   const bool opposite_group = current_vmem ? std::ranges::any_of(pending, is_xcnt_smem_event)
                                            : std::ranges::any_of(pending, is_xcnt_vmem_event);
   if (opposite_group) {
@@ -4711,11 +4783,11 @@ void Analyzer::apply_implicit_xcnt_ordering(PendingState &state, const Instructi
                                        state.vgpr_msb)) {
       return false;
     }
-    if (masked_load || event.guaranteed_replay_sources) {
+    if (masked_load || event.operands().guaranteed_replay_sources) {
       const RegisterSet &sources =
-          event.guaranteed_replay_sources
-              ? guaranteed_replay_sources_[event.guaranteed_replay_sources - 1]
-              : event.regs;
+          event.operands().guaranteed_replay_sources
+              ? guaranteed_replay_sources_[event.operands().guaranteed_replay_sources - 1]
+              : event.regs.get();
       if (masked_load) {
         if (!state.m0.count) {
           return false;
@@ -4745,8 +4817,8 @@ void Analyzer::apply_implicit_xcnt_ordering(PendingState &state, const Instructi
     return false;
   };
   std::optional<uint32_t> required_count;
-  for (const PendingEvent &event : state.pending[idx]) {
-    if (!overwrites_source(event) || event.may_skip_replay_sources ||
+  for (const PendingEvent &event : std::as_const(state).pending[idx]) {
+    if (!overwrites_source(event) || event.operands().may_skip_replay_sources ||
         (single_access && !event.present_on_all_paths)) {
       continue;
     }
@@ -4943,6 +5015,7 @@ void Analyzer::emit_diagnostic(const Instruction &inst, const PendingEvent &even
                                WaitcheckAccessKind access, uint32_t required_count,
                                uint64_t section_offset, uint64_t file_offset,
                                rocjitsu::IsaFamily arch) {
+  ensure_cfg_path_filter();
   if (!should_emit_cfg_diagnostic(event, inst, reg, access, section_offset, arch)) {
     return;
   }
@@ -4978,7 +5051,7 @@ void Analyzer::emit_diagnostic(const Instruction &inst, const PendingEvent &even
   diag.instruction = wait_instruction_text(inst, arch);
   diag.producer_section_offset = event.section_offset;
   diag.producer_file_offset = event.file_offset;
-  diag.producer_instruction = event.instruction;
+  diag.producer_instruction = event.instruction.str();
   diag.required_count = required_count;
 
   std::ostringstream msg;
@@ -5011,7 +5084,7 @@ void Analyzer::emit_sgpr_hazard_diagnostic(const Instruction &inst,
     diag.section_name = producer->section_name;
     diag.producer_section_offset = producer->section_offset;
     diag.producer_file_offset = producer->file_offset;
-    diag.producer_instruction = producer->instruction;
+    diag.producer_instruction = producer->instruction.str();
   }
 
   std::ostringstream msg;
@@ -5041,7 +5114,7 @@ void Analyzer::emit_async_barrier_pipe_diagnostic(const Instruction &inst,
   diag.instruction = inst.disassemble();
   diag.producer_section_offset = barrier.section_offset;
   diag.producer_file_offset = barrier.file_offset;
-  diag.producer_instruction = barrier.instruction;
+  diag.producer_instruction = barrier.instruction.str();
   diag.required_count = 0;
   diag.message = std::string("missing s_wait_alu depctr_vm_vsrc(0) immediately ") +
                  (missing_after_barrier ? "after" : "before") +
@@ -5064,7 +5137,7 @@ void Analyzer::emit_va_vdst_hazard_diagnostic(const Instruction &inst, const VaV
   diag.instruction = inst.disassemble();
   diag.producer_section_offset = hazard.producer.section_offset;
   diag.producer_file_offset = hazard.producer.file_offset;
-  diag.producer_instruction = hazard.producer.instruction;
+  diag.producer_instruction = hazard.producer.instruction.str();
   diag.required_count = required_wait;
 
   std::ostringstream msg;
@@ -5075,7 +5148,7 @@ void Analyzer::emit_va_vdst_hazard_diagnostic(const Instruction &inst, const VaV
 }
 
 void Analyzer::check_va_vdst_hazard(const VaVdstHazardState &state, const Instruction &inst,
-                                    const InstDefUse &du, uint64_t section_offset,
+                                    const WaitDefUse &du, uint64_t section_offset,
                                     uint64_t file_offset) {
   const auto encoded_wait = dsdir_wait_va_vdst(inst);
   if (!encoded_wait) {
@@ -5136,7 +5209,7 @@ uint8_t Analyzer::trans_operand_bytes(const Instruction &inst, RegisterRef word,
 
 std::optional<CounterParityRequirement>
 Analyzer::trans_result_requirement(const PendingState &state, const Instruction &consumer,
-                                   const InstDefUse &du, rocjitsu::IsaFamily arch,
+                                   const WaitDefUse &du, rocjitsu::IsaFamily arch,
                                    uint64_t section_offset, uint64_t file_offset,
                                    const PendingWaitGroup *omitted) {
   if (state.trans_result_hazards.empty() || !is_vector_alu(consumer) ||
@@ -5165,6 +5238,7 @@ Analyzer::trans_result_requirement(const PendingState &state, const Instruction 
     event.section_offset = producer.section_offset;
     event.file_offset = producer.file_offset;
     event.instruction = producer.instruction;
+    ensure_cfg_path_filter();
     // An issued wave32 TRANS proves nonempty EXEC, even when the
     // dispatch prefix is too large to replay. Test the short window with
     // otherwise unconstrained inputs before searching from the entry.
@@ -5202,7 +5276,7 @@ bool Analyzer::export_issues_without_active_lanes(const Instruction &inst) {
 }
 
 void Analyzer::advance_trans_result_hazards(PendingState &state, const Instruction &inst,
-                                            const InstDefUse &du, rocjitsu::IsaFamily arch) const {
+                                            const WaitDefUse &du, rocjitsu::IsaFamily arch) const {
   auto &hazards = state.trans_result_hazards;
   if (hazards.empty()) {
     return;
@@ -5365,7 +5439,7 @@ void Analyzer::set_va_vdst_hazard_for_regs(VaVdstHazardState &state, const Regis
 }
 
 void Analyzer::update_va_vdst_hazards(VaVdstHazardState &state, const Instruction &inst,
-                                      const InstDefUse &du, const std::string &section_name,
+                                      const WaitDefUse &du, std::string_view section_name,
                                       uint64_t section_offset, uint64_t file_offset) {
   if (is_va_vdst_expiring_instruction(inst)) {
     clear_va_vdst_hazards(state);
@@ -5378,7 +5452,7 @@ void Analyzer::update_va_vdst_hazards(VaVdstHazardState &state, const Instructio
   const bool trans_seen = is_trans_valu(inst);
   age_va_vdst_hazards(state, trans_seen);
 
-  const SgprHazardProducer producer{section_name, section_offset, file_offset, inst.disassemble()};
+  const SgprHazardProducer producer{section_name, section_offset, file_offset, producer_text(inst)};
   set_va_vdst_hazard_for_regs(state, du.uses, trans_seen, producer);
   set_va_vdst_hazard_for_regs(state, du.defs, trans_seen, producer);
 }
@@ -5525,7 +5599,7 @@ std::optional<unsigned> Analyzer::lane_mask_register(const Operand &operand) con
   return ref->index;
 }
 
-void Analyzer::update_lane_facts(LaneFacts &state, const Instruction &inst, const InstDefUse &du) {
+void Analyzer::update_lane_facts(LaneFacts &state, const Instruction &inst, const WaitDefUse &du) {
   const auto input = [&](int n) -> std::optional<bool> {
     if (n >= inst.num_src_operands()) {
       return std::nullopt;
@@ -5790,7 +5864,7 @@ std::optional<Analyzer::FlatPendingRanges> Analyzer::gfx11_pending_flat(uint64_t
           it->vector_skip != false) {
         seed = {};
         seed.bits[exec] = true;
-      } else if (!path_scalar_defs_.at(&inst).empty()) {
+      } else if (!path_scalar_defs(*it).empty()) {
         update_lane_facts(seed, inst, inst_def_use_for_waitcheck(inst, {}, arch, wavefront_size_));
       }
     }
@@ -5845,7 +5919,7 @@ std::optional<Analyzer::FlatPendingRanges> Analyzer::gfx11_pending_flat(uint64_t
       if (nonempty && gfx11_flat_credit(inst) && facts.younger_flat < max_age) {
         ++facts.younger_flat;
       }
-      if (view.invalidates_exec || !path_scalar_defs_.at(&inst).empty()) {
+      if (view.invalidates_exec || !path_scalar_defs(view).empty()) {
         update_lane_facts(facts, inst, inst_def_use_for_waitcheck(inst, {}, arch, wavefront_size_));
         if (view.invalidates_exec) {
           // Keep the two possible values separate. Subsequent XOR and OR
@@ -6044,7 +6118,7 @@ bool Analyzer::scratch_access_excludes_flat_result(const PendingEvent &event,
 }
 
 void Analyzer::check_lds_dma(const PendingState &state, const Instruction &inst,
-                             const InstDefUse &du, uint64_t section_offset, uint64_t file_offset,
+                             const WaitDefUse &du, uint64_t section_offset, uint64_t file_offset,
                              rocjitsu::IsaFamily arch) {
   if (state.exec_empty || state.gpr_index.enabled != false || state.vector_skip != false ||
       writes_exec_mask(inst) || du.defs.contains({RegClass::EXEC, 0, 1}) ||
@@ -6106,7 +6180,7 @@ void Analyzer::check_lds_dma(const PendingState &state, const Instruction &inst,
 }
 
 void Analyzer::check_dependencies(const PendingState &state, const Instruction &inst,
-                                  const InstDefUse &du,
+                                  const WaitDefUse &du,
                                   std::span<const ClassifiedEvent> current_events,
                                   uint64_t section_offset, uint64_t file_offset,
                                   rocjitsu::IsaFamily arch) {
@@ -6127,7 +6201,7 @@ void Analyzer::check_dependencies(const PendingState &state, const Instruction &
                      });
 }
 
-RegisterSet Analyzer::registers_for_event(const Instruction &inst, const InstDefUse &du,
+RegisterSet Analyzer::registers_for_event(const Instruction &inst, const WaitDefUse &du,
                                           ClassifiedEvent classification, const VgprMsbState &state,
                                           rocjitsu::IsaFamily arch) {
   switch (classification.registers) {
@@ -6144,23 +6218,13 @@ RegisterSet Analyzer::registers_for_event(const Instruction &inst, const InstDef
     }
     return du.uses;
   case TrackedRegisterSource::VectorUses:
-    return vector_registers(du.uses);
+    return du.uses.vector_only();
   case TrackedRegisterSource::VectorDefs:
-    return vector_registers(du.defs);
+    return du.defs.vector_only();
   case TrackedRegisterSource::StoreDataUses:
     return store_data_registers(inst, state, arch);
   }
   return {};
-}
-
-RegisterSet Analyzer::vector_registers(const RegisterSet &all) {
-  RegisterSet regs;
-  all.for_each([&](RegisterRef ref) {
-    if (ref.cls == RegClass::VGPR || ref.cls == RegClass::ACC_VGPR) {
-      regs.expand(ref);
-    }
-  });
-  return regs;
 }
 
 RegisterSet Analyzer::store_data_registers(const Instruction &inst, const VgprMsbState &state,
@@ -6195,6 +6259,7 @@ RegisterSet Analyzer::store_data_registers(const Instruction &inst, const VgprMs
 }
 
 bool Analyzer::writes_exec_mask(const Instruction &inst) {
+  // CMPX, SAVEEXEC and WREXEC have a fieldless EXEC destination.
   for (int i = 0; i < inst.num_dst_operands(); ++i) {
     const Operand *op = inst.dst_operand(i);
     if (!op) {
@@ -6206,10 +6271,7 @@ bool Analyzer::writes_exec_mask(const Instruction &inst) {
       return true;
     }
   }
-
-  const std::string_view mnemonic = inst.mnemonic();
-  return mnemonic.starts_with("v_cmpx_") || mnemonic.find("_saveexec_") != std::string_view::npos ||
-         mnemonic.find("_wrexec_") != std::string_view::npos;
+  return false;
 }
 
 void Analyzer::track_sgpr_uses(SgprHazardState &state, const RegisterSet &uses) {
@@ -6249,13 +6311,7 @@ bool Analyzer::instruction_defines_vcc_explicit(const Instruction &inst) {
 }
 
 bool Analyzer::has_sgpr_def(const RegisterSet &defs) {
-  bool result = false;
-  defs.for_each([&](RegisterRef ref) {
-    if (ref.cls == RegClass::SGPR) {
-      result = true;
-    }
-  });
-  return result;
+  return defs.intersects({RegClass::SGPR, 0, REGISTER_SET_MAX_SGPRS});
 }
 
 bool Analyzer::instruction_uses_vcc_implicit(const Instruction &inst) {
@@ -6270,7 +6326,7 @@ bool Analyzer::instruction_uses_vcc_implicit(const Instruction &inst) {
          vopd_xy_uses_vcc;
 }
 
-bool Analyzer::instruction_defines_vcc_implicit(const Instruction &inst, const InstDefUse &du) {
+bool Analyzer::instruction_defines_vcc_implicit(const Instruction &inst, const WaitDefUse &du) {
   const std::string_view mnemonic = inst.mnemonic();
   if (mnemonic.starts_with("v_cmp_") && !has_sgpr_def(du.defs)) {
     return true;
@@ -6433,7 +6489,7 @@ void Analyzer::check_vcc_hazard_use(const SgprHazardState &state, const Instruct
 }
 
 void Analyzer::update_sgpr_hazards(SgprHazardState &state, const Instruction &inst,
-                                   const InstDefUse &du, const std::string &section_name,
+                                   const WaitDefUse &du, std::string_view section_name,
                                    uint64_t section_offset, uint64_t file_offset,
                                    bool emit_diagnostics) {
   if (is_sgpr_hazard_control_transfer(inst)) {
@@ -6467,7 +6523,6 @@ void Analyzer::update_sgpr_hazards(SgprHazardState &state, const Instruction &in
   }
 
   const bool uses_vcc = instruction_uses_vcc(inst);
-  const bool defines_vcc = instruction_defines_vcc(inst, du);
   if (is_salu && uses_vcc) {
     clear_valu_vcc_hazard(state);
   }
@@ -6485,7 +6540,11 @@ void Analyzer::update_sgpr_hazards(SgprHazardState &state, const Instruction &in
     }
   }
 
-  SgprHazardProducer producer{section_name, section_offset, file_offset, inst.disassemble()};
+  const bool defines_vcc = state.tracked_vcc && instruction_defines_vcc(inst, du);
+  if (!defines_vcc && (state.tracked_pairs.none() || !has_sgpr_def(du.defs))) {
+    return;
+  }
+  SgprHazardProducer producer{section_name, section_offset, file_offset, producer_text(inst)};
   du.defs.for_each([&](RegisterRef ref) { set_sgpr_hazard(state, ref, is_valu, producer); });
   if (defines_vcc) {
     set_vcc_hazard(state, is_valu, producer);
@@ -6836,7 +6895,7 @@ std::optional<WaitCounterKind> Analyzer::flat_result_counter(const Instruction &
 
 Analyzer::ScratchMaskFacts Analyzer::transfer_scratch_masks(const Instruction &inst,
                                                             ScratchMaskFacts facts,
-                                                            const InstDefUse &du) {
+                                                            const WaitDefUse &du) {
   const auto name = inst.mnemonic();
   const auto index = [](RegisterRef ref) -> std::optional<size_t> {
     if (ref.cls == RegClass::EXEC) {
@@ -7757,9 +7816,10 @@ bool Analyzer::cdna5_flat_uses_scratch(const Instruction &inst, const PendingSta
 }
 
 void Analyzer::add_event(PendingState &state, ClassifiedEvent classification,
-                         const Instruction &inst, const InstDefUse &du, std::string section_name,
-                         uint64_t section_offset, uint64_t file_offset, std::string instruction,
-                         rocjitsu::IsaFamily arch, bool record_stats) {
+                         const Instruction &inst, const WaitDefUse &du,
+                         std::string_view section_name, uint64_t section_offset,
+                         uint64_t file_offset, const ProducerText &text, rocjitsu::IsaFamily arch,
+                         bool record_stats) {
   // A scratch-routed FLAT translation completes on the ordinary VM queue.
   // Its DS issue credit remains independent of this translation obligation.
   if (arch == rocjitsu::IsaFamily::Cdna5 && classification.counter == WaitCounterKind::X &&
@@ -7801,19 +7861,22 @@ void Analyzer::add_event(PendingState &state, ClassifiedEvent classification,
           dense_wmma_operands(inst, state.vgpr_msb.mode, minimum_source_vgprs(arch));
     }
   }
-  event.regs = registers_for_event(inst, du, classification, state.vgpr_msb, arch);
+  EventOperands operands;
+  auto &regs = operands.regs;
+  regs = registers_for_event(inst, du, classification, state.vgpr_msb, arch);
   const bool masked_store = event.counter == WaitCounterKind::X && state.m0.count != 1 &&
                             inst.mnemonic().ends_with("_store_block");
-  event.may_skip_replay_sources =
+  operands.may_skip_replay_sources =
       is_xcnt_vmem_event(event) && allocation_dependent_result(inst, du, state.vgpr_msb);
   if (is_xcnt_vmem_event(event) && (masked_store || has_multiple_vgpr_allocations())) {
-    const auto guaranteed = inst_def_use_for_waitcheck(
-        inst, state.vgpr_msb, arch, wavefront_size_,
-        masked_store ? guaranteed_block_mask(state.m0) : state.m0, state.gpr_index, true);
+    const auto guaranteed =
+        inst_def_use_for_waitcheck(inst, state.vgpr_msb, arch, wavefront_size_,
+                                   masked_store ? guaranteed_block_mask(state.m0) : state.m0,
+                                   state.gpr_index, SourceAccess::GuaranteedVmem);
     auto sources = registers_for_event(inst, guaranteed, classification, state.vgpr_msb, arch);
-    if (sources != event.regs) {
+    if (sources != regs) {
       const auto it = std::ranges::find(guaranteed_replay_sources_, sources);
-      event.guaranteed_replay_sources =
+      operands.guaranteed_replay_sources =
           static_cast<uint32_t>(it - guaranteed_replay_sources_.begin()) + 1;
       if (it == guaranteed_replay_sources_.end()) {
         guaranteed_replay_sources_.push_back(std::move(sources));
@@ -7825,25 +7888,25 @@ void Analyzer::add_event(PendingState &state, ClassifiedEvent classification,
     const auto access = classification.registers == TrackedRegisterSource::Defs
                             ? WaitcheckAccessKind::Def
                             : WaitcheckAccessKind::Use;
-    event.vcc_halves =
+    operands.vcc_halves =
         mask_access_halves(RegClass::VCC, inst, du, access, arch, wavefront_size_, state.m0);
-    if (event.vcc_halves) {
-      event.regs.expand({RegClass::VCC, 0, 1});
+    if (operands.vcc_halves) {
+      regs.expand({RegClass::VCC, 0, 1});
     }
   }
   if (classification.registers == TrackedRegisterSource::Defs) {
-    if (event.regs.contains({RegClass::EXEC, 0, 1})) {
-      event.exec_halves = mask_access_halves(RegClass::EXEC, inst, du, WaitcheckAccessKind::Def,
-                                             arch, wavefront_size_);
+    if (regs.contains({RegClass::EXEC, 0, 1})) {
+      operands.exec_halves = mask_access_halves(RegClass::EXEC, inst, du, WaitcheckAccessKind::Def,
+                                                arch, wavefront_size_);
     }
     if (const auto partial = partial_load_destination(inst, state.vgpr_msb, arch);
-        partial && event.regs.contains(partial->reg)) {
-      event.partial_reg = partial->reg;
-      event.partial_reg_mask = partial->mask;
+        partial && regs.contains(partial->reg)) {
+      operands.partial_reg = partial->reg;
+      operands.partial_reg_mask = partial->mask;
     }
   }
-  event.special_reg = classification.special_reg;
-  event.barrier_id = classification.barrier_id;
+  operands.special_reg = classification.special_reg;
+  operands.barrier_id = classification.barrier_id;
   event.check_uses = classification.check_uses;
   event.check_defs = classification.check_defs;
   if ((arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5) &&
@@ -7855,9 +7918,9 @@ void Analyzer::add_event(PendingState &state, ClassifiedEvent classification,
   }
   if (event.counter == WaitCounterKind::VmVsrc && event.kind != WaitEventKind::Gfx10ScalarSource) {
     if (state.expert_exec_empty) {
-      event.regs = {};
+      regs = {};
     }
-    event.implies_active_exec = !event.regs.none();
+    event.implies_active_exec = !regs.none();
   } else if (event.kind == WaitEventKind::Gfx10ScalarSource) {
     // Empty EXEC can reach the scalar-source hazard without proving
     // that the primary counter has a request to drain.
@@ -7883,13 +7946,14 @@ void Analyzer::add_event(PendingState &state, ClassifiedEvent classification,
       }
     }
   }
+  event.regs = EventRegisters(operands);
   event.check_exec_defs = classification.check_exec_defs;
   event.vmem_atomic = is_vmem_atomic(inst);
   event.point_sample_accel = classification.point_sample_accel;
-  event.section_name = std::move(section_name);
+  event.section_name = section_name;
   event.section_offset = section_offset;
   event.file_offset = file_offset;
-  event.instruction = std::move(instruction);
+  event.instruction = text;
   event.check_memory_order = classification.check_memory_order;
   event.tensor_store_reads_lds_only =
       event.kind == WaitEventKind::TensorLdsStore && tensor_store_reads_lds_only(state, inst);
@@ -7917,21 +7981,26 @@ void Analyzer::add_event(PendingState &state, ClassifiedEvent classification,
   if (event.counter == WaitCounterKind::VaVdst && tracks_d16_halves_) {
     const bool read = classification.registers == TrackedRegisterSource::VectorUses;
     RegisterSet full;
-    event.regs.for_each([&](RegisterRef ref) {
+    event.regs.get().for_each([&](RegisterRef ref) {
       const uint8_t bytes = trans_operand_bytes(inst, ref, read, state.vgpr_msb, arch);
       if (bytes == 0xf) {
         full.expand(ref);
       } else if (bytes) {
         auto part = event;
-        part.regs = {};
-        part.regs.expand(ref);
-        part.partial_reg = ref;
-        part.partial_reg_mask =
+        auto partial = operands;
+        partial.regs = {};
+        partial.regs.expand(ref);
+        partial.partial_reg = ref;
+        partial.partial_reg_mask =
             ((bytes & 3) ? kVgprLow16Mask : 0) | ((bytes & 12) ? kVgprHigh16Mask : 0);
+        part.regs = EventRegisters(partial);
         materialize_event(state.pending[idx], std::move(part));
       }
     });
-    event.regs = std::move(full);
+    if (full != regs) {
+      regs = std::move(full);
+      event.regs = EventRegisters(operands);
+    }
   }
   if (is_counter_token_only(event)) {
     return;
@@ -7940,7 +8009,10 @@ void Analyzer::add_event(PendingState &state, ClassifiedEvent classification,
 }
 
 void Analyzer::materialize_event(std::vector<PendingEvent> &pending, PendingEvent event) {
-  auto position = std::ranges::lower_bound(pending, event, event_identity_less);
+  // Straight-line issue usually appends events in canonical order.
+  auto position = pending.empty() || event_identity_less(pending.back(), event)
+                      ? pending.end()
+                      : std::ranges::lower_bound(pending, event, event_identity_less);
   if (position != pending.end() && same_event_identity(*position, event)) {
     // A reissued store may use a different descriptor from its pending predecessor.
     event.tensor_store_reads_lds_only &= position->tensor_store_reads_lds_only;
@@ -7961,9 +8033,10 @@ void Analyzer::materialize_event(std::vector<PendingEvent> &pending, PendingEven
 }
 
 void Analyzer::analyze_instruction(PendingState &state, const Instruction &inst,
-                                   const std::string &section_name, uint64_t section_offset,
+                                   std::string_view section_name, uint64_t section_offset,
                                    uint64_t file_offset, rocjitsu::IsaFamily arch,
-                                   bool emit_diagnostics, const DependencyObserver *observe) {
+                                   bool emit_diagnostics, const DependencyObserver *observe,
+                                   const InstructionEffects *effects) {
   update_vector_skip(state.vector_skip, inst, arch);
   if (inst.is_vskip_affected() && state.vector_skip != false) {
     if (state.vector_skip == true) {
@@ -8058,28 +8131,41 @@ void Analyzer::analyze_instruction(PendingState &state, const Instruction &inst,
   if (tracks_gfx12_sgpr_hazards(arch)) {
     apply_sgpr_hazard_memory_cull(state.sgpr_hazards, inst);
   }
-  (void)apply_embedded_waitcnt(state, inst, arch);
+  if (may_apply_embedded_wait(inst, arch)) {
+    (void)apply_embedded_waitcnt(state, inst, arch);
+  }
 
-  InstDefUse du = inst_def_use_for_waitcheck(inst, state.vgpr_msb, arch, wavefront_size_, state.m0,
-                                             state.gpr_index);
+  const bool check_pending =
+      emit_report_diagnostics &&
+      (lds_dma_lane_ || !std::ranges::all_of(state.pending.all(), std::ranges::empty));
+  // Staged parity inspected this instruction before its waits and mode writes.
+  // M0 and GPR indexing change only after issue, but MODE can change here.
+  std::optional<InstructionEffects> local_effects;
+  if (empty_export || !effects || effects->banks != state.vgpr_msb ||
+      effects->expert != expert_waits_enabled(state)) {
+    // A transfer without an event, dependency check or scheduling hazard
+    // uses only register destinations.
+    const bool inspect_sources =
+        check_pending || (emit_report_diagnostics && !state.trans_result_hazards.empty()) ||
+        observe || expert_waits_enabled(state) || tracks_gfx12_sgpr_hazards(arch);
+    effects = &local_effects.emplace(*this, state, inst, arch, inspect_sources);
+  }
   if (empty_export) {
     // POS0 and DONE still reserve an export position and protect EXEC when
     // every lane is inactive, but read no enabled VGPR channel.
-    du.uses.clear_class(RegClass::VGPR);
-    du.uses.clear_class(RegClass::ACC_VGPR);
+    local_effects->registers.uses.clear_class(RegClass::VGPR);
+    local_effects->registers.uses.clear_class(RegClass::ACC_VGPR);
   }
-  auto events = effective_events(inst, state.vgpr_msb, arch);
+  const auto &du = effects->registers;
+  const auto &events = effects->events;
   apply_admission(state, inst, events, arch, false);
   const bool is_async_barrier =
       arch == rocjitsu::IsaFamily::Cdna5 && inst.mnemonic() == "ds_atomic_async_barrier_arrive_b64";
   if (is_async_barrier && !previous_vm_vsrc_zero_wait && emit_report_diagnostics) {
-    const SgprHazardProducer barrier{section_name, section_offset, file_offset, inst.disassemble()};
+    const SgprHazardProducer barrier{section_name, section_offset, file_offset,
+                                     producer_text(inst)};
     emit_async_barrier_pipe_diagnostic(inst, barrier, /*missing_after_barrier=*/false,
                                        section_offset, file_offset);
-  }
-  if (!expert_waits_enabled(state)) {
-    std::erase_if(events,
-                  [](const ClassifiedEvent &event) { return event.requires_expert_scheduling(); });
   }
   if (prefetch) {
     if (emit_report_diagnostics) {
@@ -8094,8 +8180,10 @@ void Analyzer::analyze_instruction(PendingState &state, const Instruction &inst,
   if (observe) {
     visit_dependencies(state, inst, du, events, arch, *observe);
   }
-  if (emit_report_diagnostics) {
+  if (check_pending) {
     check_dependencies(state, inst, du, events, section_offset, file_offset, arch);
+  }
+  if (emit_report_diagnostics) {
     if (current_cfg_view_index_) {
       if (auto hazard = partial_forwarding_requirement(
               inst, section_offset, file_offset, section_name, arch, *current_cfg_view_index_)) {
@@ -8123,7 +8211,7 @@ void Analyzer::analyze_instruction(PendingState &state, const Instruction &inst,
         partial_trans && inst.is_transcendental() ? cdna5::true16_destination_bytes(inst) : 0;
     if (!state.exec_empty && inst.is_transcendental() && (!partial_trans || partial_bytes)) {
       const SgprHazardProducer producer{section_name, section_offset, file_offset,
-                                        inst.disassemble()};
+                                        producer_text(inst)};
       du.defs.for_each([&](RegisterRef ref) {
         if (ref.cls != RegClass::VGPR) {
           return;
@@ -8156,9 +8244,12 @@ void Analyzer::analyze_instruction(PendingState &state, const Instruction &inst,
     return;
   }
 
-  for (const ClassifiedEvent &event : events) {
-    add_event(state, event, inst, du, section_name, section_offset, file_offset,
-              wait_instruction_text(inst, arch), arch, record_stats);
+  if (!events.empty()) {
+    const auto text = producer_text(inst, arch == IsaFamily::Cdna5);
+    for (const ClassifiedEvent &event : events) {
+      add_event(state, event, inst, du, section_name, section_offset, file_offset, text, arch,
+                record_stats);
+    }
   }
   update_scalar_offsets(state, inst, du, arch);
   if (track_gpr_index_) {
@@ -8177,7 +8268,7 @@ void Analyzer::analyze_instruction(PendingState &state, const Instruction &inst,
     const auto available = [&](RegisterRef reg) {
       return reg.index < allocated_sgprs && !state.sgpr_hazards.valu_hazards.test(reg.index) &&
              !state.sgpr_hazards.salu_hazards.test(reg.index) &&
-             std::ranges::none_of(state.pending, [&](const auto &queue) {
+             std::ranges::none_of(state.pending.all(), [&](const auto &queue) {
                return std::ranges::any_of(queue, [&](const PendingEvent &event) {
                  return event.check_uses &&
                         (event.regs.contains(reg) || event.regs.contains({RegClass::EXEC, 0, 1}));
@@ -8187,9 +8278,7 @@ void Analyzer::analyze_instruction(PendingState &state, const Instruction &inst,
     const auto partition = exec_partition_update(
         inst, state.expert_exec_nonzero, state.expert_saved_nonzero_exec, conditional, available);
     restores_partition = partition.restores_exec;
-    const bool unknown_transfer = name.starts_with("s_call") || name.starts_with("s_swappc") ||
-                                  name.starts_with("s_movrel") || name.starts_with("s_setpc") ||
-                                  name.starts_with("s_set_pc") || name.starts_with("s_rfe");
+    const bool unknown_transfer = is_unknown_mask_transfer(name);
     if (writes_exec || unknown_transfer) {
       conditional.reset();
     } else {
@@ -8248,7 +8337,7 @@ void Analyzer::analyze_instruction(PendingState &state, const Instruction &inst,
   }
   if (is_async_barrier) {
     state.async_barrier_post_wait =
-        SgprHazardProducer{section_name, section_offset, file_offset, inst.disassemble()};
+        SgprHazardProducer{section_name, section_offset, file_offset, producer_text(inst)};
   }
   finish_instruction();
 }

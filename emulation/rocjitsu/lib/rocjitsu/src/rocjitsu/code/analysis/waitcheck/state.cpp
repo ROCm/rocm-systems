@@ -343,7 +343,7 @@ void WaitcheckStateOps::update_expert_valu_mask(PendingState &state, const Instr
       const RegisterRef reg{
           vcc ? RegClass::VCC : RegClass::SGPR,
           static_cast<uint16_t>(vcc ? *selector - amdgpu::kVccSelectorFirst : *selector), 1};
-      const bool pending = std::ranges::any_of(state.pending, [&](const auto &queue) {
+      const bool pending = std::ranges::any_of(state.pending.all(), [&](const auto &queue) {
         return std::ranges::any_of(queue, [&](const PendingEvent &event) {
           return (event.check_uses || event.check_defs) && event.regs.contains(reg);
         });
@@ -468,10 +468,58 @@ bool WaitcheckStateOps::pending_source_forces_issue(WaitEventKind older, WaitEve
           older == WaitEventKind::Bvh);
 }
 
+namespace {
+void age_valu_events(PendingState &state, const PendingEvent &event, uint32_t maximum_wait,
+                     uint32_t units, bool ordered_xdl) {
+  const size_t idx = WaitcheckStateOps::counter_index(WaitCounterKind::VaVdst);
+  auto &ages = state.pending_event_ages[idx].values;
+  // Each pipe counts its own younger issues. Only the WMMA position
+  // of an ordered XDL advances every other pipe, even for a scaled issue.
+  if (ordered_xdl && units) {
+    for (auto &age : ages) {
+      if (age != kNoPendingEventAge) {
+        age = std::min<uint32_t>(age + 1u, maximum_wait);
+      }
+    }
+  }
+  ages[static_cast<size_t>(event.kind)] = 0;
+  // A read facet shares its VALU's position. Like an uncertain issue,
+  // it advances no older age or WMMA window.
+  if (!units) {
+    return;
+  }
+  for (auto &pending : state.pending[idx]) {
+    if (pending.min_younger != maximum_wait && (pending.kind == event.kind || ordered_xdl)) {
+      const auto credits = pending.kind == event.kind ? units : 1u;
+      pending.min_younger = std::min(pending.min_younger + credits, maximum_wait);
+    }
+    if (ordered_xdl && !pending.wmma_wait_states &&
+        WaitcheckTarget::inherits_wmma_window(pending.kind)) {
+      pending.wmma_wait_states = event.wmma_wait_states;
+    }
+    if (ordered_xdl && pending.min_younger_core < pending.wmma_wait_states &&
+        pending.wmma_operands.independent(event.wmma_operands)) {
+      // An independent WMMA fills a VALU slot only inside the window.
+      // Its ordered matrix position is counted separately.
+      ++pending.min_younger_core;
+    }
+    if (pending.wmma_wait_states && event.kind == WaitEventKind::ValuCore) {
+      // One core VALU is one instruction-position and one VA_VDST credit.
+      pending.min_younger_core = static_cast<uint8_t>(std::min<uint32_t>(
+          pending.min_younger_core + 1, pending.wmma_wait_states + maximum_wait));
+    }
+  }
+}
+} // namespace
+
 void WaitcheckStateOps::age_events(PendingState &state, const PendingEvent &event,
                                    rocjitsu::IsaFamily arch, uint32_t maximum_wait, uint32_t units,
                                    bool expanded_source_issues, bool results_allocated,
                                    bool ordered_xdl, bool ordered_vmcnt) {
+  if (event.counter == WaitCounterKind::VaVdst) {
+    age_valu_events(state, event, maximum_wait, units, ordered_xdl);
+    return;
+  }
   const size_t idx = counter_index(event.counter);
   const uint32_t max_age = event.counter == WaitCounterKind::VmVsrc ? 62 : maximum_wait;
   const bool completion = is_completion_counter(event.counter);
@@ -491,15 +539,6 @@ void WaitcheckStateOps::age_events(PendingState &state, const PendingEvent &even
     // position is unqualified, so neither side can use it to prove X ordering.
     if (event.counter == WaitCounterKind::X &&
         (is_async_transfer_kind(event.kind) || is_async_transfer_kind(older))) {
-      return;
-    }
-    if (event.counter == WaitCounterKind::VaVdst && older != event.kind) {
-      // While the older operation is outstanding, so are its younger
-      // same-pipe positions and each later ordered XDL. Only the WMMA
-      // half of a scaled instruction contributes across pipes.
-      if (ordered_xdl && units) {
-        value = std::min<uint32_t>(value + 1u, max_age);
-      }
       return;
     }
     if (expert_source) {
@@ -556,20 +595,6 @@ void WaitcheckStateOps::age_events(PendingState &state, const PendingEvent &even
   }
   ages[static_cast<size_t>(event.kind)] = 0;
   for (auto &pending : state.pending[idx]) {
-    if (ordered_xdl && units && !pending.wmma_wait_states && inherits_wmma_window(pending.kind)) {
-      pending.wmma_wait_states = event.wmma_wait_states;
-    }
-    if (ordered_xdl && units && pending.min_younger_core < pending.wmma_wait_states &&
-        pending.wmma_operands.independent(event.wmma_operands)) {
-      // An independent WMMA fills a VALU slot only inside the window.
-      // Its one ordered matrix position is counted separately below.
-      ++pending.min_younger_core;
-    }
-    if (pending.wmma_wait_states && event.kind == WaitEventKind::ValuCore && units) {
-      // One core VALU is one instruction-position and one VA_VDST credit.
-      pending.min_younger_core = static_cast<uint8_t>(std::min<uint32_t>(
-          pending.min_younger_core + 1, pending.wmma_wait_states + maximum_wait));
-    }
     if (!incoming && pending.implies_active_exec &&
         gfx11_flat_ds(event.counter, event.kind, arch) &&
         completion_order_kind(event.counter, pending.kind, arch) ==
@@ -625,60 +650,62 @@ uint32_t VgprMsbState::for_role(amdgpu::VgprMsbRole role) const {
   return 0;
 }
 
+namespace {
+
+// Keep equality and ordering on the same static fields. Compare the larger
+// register payload only when the instruction and counter facet match.
+auto facet_key(const PendingEvent &e) {
+  return std::tie(e.section_offset, e.file_offset, e.instruction, e.counter, e.kind);
+}
+
+auto hazard_flags(const PendingEvent &e) {
+  return std::array{e.check_uses,         e.check_defs,        e.check_exec_defs,
+                    e.check_memory_order, e.check_program_end, e.check_counter_parity_order};
+}
+
+auto register_key(const EventOperands &e) {
+  auto key = [](const std::optional<RegisterRef> &ref) {
+    const auto reg = ref.value_or(RegisterRef{});
+    return std::tuple(ref.has_value(), reg.cls, reg.index, reg.width);
+  };
+  return std::tuple(key(e.special_reg), key(e.partial_reg), e.partial_reg_mask, e.vcc_halves,
+                    e.exec_halves);
+}
+
+} // namespace
+
 bool WaitcheckStateOps::same_event_identity(const PendingEvent &lhs, const PendingEvent &rhs) {
-  return lhs.counter == rhs.counter && lhs.kind == rhs.kind && lhs.regs == rhs.regs &&
-         lhs.guaranteed_replay_sources == rhs.guaranteed_replay_sources &&
-         lhs.may_skip_replay_sources == rhs.may_skip_replay_sources &&
-         lhs.vcc_halves == rhs.vcc_halves && lhs.exec_halves == rhs.exec_halves &&
-         lhs.partial_reg == rhs.partial_reg && lhs.partial_reg_mask == rhs.partial_reg_mask &&
-         lhs.special_reg == rhs.special_reg && lhs.barrier_id == rhs.barrier_id &&
-         lhs.check_uses == rhs.check_uses && lhs.check_defs == rhs.check_defs &&
-         lhs.check_exec_defs == rhs.check_exec_defs && lhs.section_name == rhs.section_name &&
-         lhs.section_offset == rhs.section_offset && lhs.file_offset == rhs.file_offset &&
-         lhs.instruction == rhs.instruction && lhs.check_memory_order == rhs.check_memory_order &&
-         lhs.check_program_end == rhs.check_program_end &&
-         lhs.check_counter_parity_order == rhs.check_counter_parity_order;
-}
-
-auto WaitcheckStateOps::register_ref_key(const std::optional<RegisterRef> &ref) {
-  return std::make_tuple(ref.has_value(), ref ? static_cast<uint8_t>(ref->cls) : uint8_t{0},
-                         ref ? ref->index : uint16_t{0}, ref ? ref->width : uint8_t{0});
-}
-
-bool WaitcheckStateOps::register_set_less(const RegisterSet &lhs, const RegisterSet &rhs) {
-  return lhs.lexicographically_less(rhs);
+  // EventRegisters equality covers the entire shared operand record.
+  return facet_key(lhs) == facet_key(rhs) && lhs.section_name == rhs.section_name &&
+         hazard_flags(lhs) == hazard_flags(rhs) && lhs.regs == rhs.regs;
 }
 
 bool WaitcheckStateOps::event_identity_less(const PendingEvent &lhs, const PendingEvent &rhs) {
-  const auto lhs_key =
-      std::tie(lhs.section_name, lhs.section_offset, lhs.file_offset, lhs.instruction, lhs.counter,
-               lhs.kind, lhs.guaranteed_replay_sources, lhs.may_skip_replay_sources, lhs.barrier_id,
-               lhs.check_uses, lhs.check_defs, lhs.check_exec_defs, lhs.check_memory_order,
-               lhs.check_program_end, lhs.check_counter_parity_order);
-  const auto rhs_key =
-      std::tie(rhs.section_name, rhs.section_offset, rhs.file_offset, rhs.instruction, rhs.counter,
-               rhs.kind, rhs.guaranteed_replay_sources, rhs.may_skip_replay_sources, rhs.barrier_id,
-               rhs.check_uses, rhs.check_defs, rhs.check_exec_defs, rhs.check_memory_order,
-               rhs.check_program_end, rhs.check_counter_parity_order);
-  if (lhs_key != rhs_key) {
-    return lhs_key < rhs_key;
+  if (auto cmp = lhs.section_name <=> rhs.section_name; cmp != 0) {
+    return cmp < 0;
   }
-  if (register_ref_key(lhs.special_reg) != register_ref_key(rhs.special_reg)) {
-    return register_ref_key(lhs.special_reg) < register_ref_key(rhs.special_reg);
+  if (auto cmp = facet_key(lhs) <=> facet_key(rhs); cmp != 0) {
+    return cmp < 0;
   }
-  if (register_ref_key(lhs.partial_reg) != register_ref_key(rhs.partial_reg)) {
-    return register_ref_key(lhs.partial_reg) < register_ref_key(rhs.partial_reg);
+  // Canonical ordering places the replay and barrier attributes before the
+  // hazard flags and the remaining operand details after them.
+  const auto access_key = [](const PendingEvent &e) {
+    const auto &o = e.operands();
+    return std::tuple(o.guaranteed_replay_sources, o.may_skip_replay_sources, o.barrier_id,
+                      hazard_flags(e));
+  };
+  if (auto cmp = access_key(lhs) <=> access_key(rhs); cmp != 0) {
+    return cmp < 0;
   }
-  if (lhs.partial_reg_mask != rhs.partial_reg_mask) {
-    return lhs.partial_reg_mask < rhs.partial_reg_mask;
+  const auto &left = lhs.operands();
+  const auto &right = rhs.operands();
+  if (&left == &right) {
+    return false;
   }
-  if (lhs.vcc_halves != rhs.vcc_halves) {
-    return lhs.vcc_halves < rhs.vcc_halves;
+  if (auto cmp = register_key(left) <=> register_key(right); cmp != 0) {
+    return cmp < 0;
   }
-  if (lhs.exec_halves != rhs.exec_halves) {
-    return lhs.exec_halves < rhs.exec_halves;
-  }
-  return register_set_less(lhs.regs, rhs.regs);
+  return left.regs.lexicographically_less(right.regs);
 }
 
 void VaVdstHazardState::merge_hazard(Key key, const VaVdstHazard &hazard) {
@@ -790,34 +817,35 @@ void WaitcheckStateOps::merge_into(PendingState &dst, const PendingState &src) {
     dst.expert_scheduling = {.enabled = true, .known = false};
   }
   for (size_t i = 0; i < kCounterCount; ++i) {
-    // Path coverage does not change hardware issue order.
-    const bool same_order = std::ranges::equal(
-        dst.pending[i], src.pending[i], [](const PendingEvent &lhs, const PendingEvent &rhs) {
-          return same_event_identity(lhs, rhs) && lhs.min_younger == rhs.min_younger;
-        });
-    if (!dst.pending[i].empty() && !src.pending[i].empty() && !same_order) {
-      dst.uncertain_order[i] = true;
-    }
-    for (PendingEvent &event : dst.pending[i]) {
-      const auto position = std::ranges::lower_bound(src.pending[i], event, event_identity_less);
-      const bool found = position != src.pending[i].end() && same_event_identity(*position, event);
-      event.present_on_all_paths &= found && position->present_on_all_paths;
-    }
-    for (size_t kind = 0; kind < kWaitEventKindCount; ++kind) {
-      const uint8_t src_age = src.pending_event_ages[i].values[kind];
-      uint8_t &dst_age = dst.pending_event_ages[i].values[kind];
-      if (src_age != kNoPendingEventAge && (dst_age == kNoPendingEventAge || src_age < dst_age)) {
-        dst_age = src_age;
-      }
+    // Absence sorts after every pending age. Taking the incoming summary
+    // by value also makes the elementwise minimum independent of aliasing.
+    const auto ages = src.pending_event_ages[i].values;
+    for (size_t kind = 0; kind < ages.size(); ++kind) {
+      auto &age = dst.pending_event_ages[i].values[kind];
+      age = std::min(age, ages[kind]);
     }
     dst.pending_smem[i] = dst.pending_smem[i] || src.pending_smem[i];
     dst.uncertain_order[i] = dst.uncertain_order[i] || src.uncertain_order[i];
-    for (const auto &event : src.pending[i]) {
-      auto position = std::ranges::lower_bound(dst.pending[i], event, event_identity_less);
-      if (position == dst.pending[i].end() || !same_event_identity(*position, event)) {
-        position = dst.pending[i].insert(position, event);
-        position->present_on_all_paths = false;
-      } else {
+
+    // Walk the two sorted sequences once. If both paths have events,
+    // a missing identity or different age makes issue order uncertain.
+    const auto &incoming = src.pending[i];
+    const auto &current = std::as_const(dst).pending[i];
+    // An empty path can only remove guaranteed presence.
+    if (&current == &incoming ||
+        (incoming.empty() && std::ranges::none_of(current, &PendingEvent::present_on_all_paths))) {
+      continue;
+    }
+    auto &pending = dst.pending[i];
+    const bool both_pending = !pending.empty() && !incoming.empty();
+    auto position = pending.begin();
+    auto next = incoming.begin();
+    while (position != pending.end() || next != incoming.end()) {
+      if (position != pending.end() && next != incoming.end() &&
+          same_event_identity(*position, *next)) {
+        const auto &event = *next++;
+        dst.uncertain_order[i] |= position->min_younger != event.min_younger;
+        position->present_on_all_paths &= event.present_on_all_paths;
         position->implies_active_exec &= event.implies_active_exec;
         position->gfx10_flat_drained &= event.gfx10_flat_drained;
         position->crossed_exec_expansion |= event.crossed_exec_expansion;
@@ -834,7 +862,15 @@ void WaitcheckStateOps::merge_into(PendingState &dst, const PendingState &src) {
         position->min_younger_ds = std::min(position->min_younger_ds, event.min_younger_ds);
         position->min_younger_primary =
             std::min(position->min_younger_primary, event.min_younger_primary);
+      } else {
+        if (position == pending.end() ||
+            (next != incoming.end() && event_identity_less(*next, *position))) {
+          position = pending.insert(position, *next++);
+        }
+        position->present_on_all_paths = false;
+        dst.uncertain_order[i] |= both_pending;
       }
+      ++position;
     }
   }
   merge_sgpr_hazards(dst.sgpr_hazards, src.sgpr_hazards);
@@ -889,7 +925,7 @@ void WaitcheckStateOps::apply_wait_to_event_ages(PendingState &state, WaitCounte
                                                  uint32_t count) {
   auto &ages = state.pending_event_ages[counter_index(counter)].values;
   for (uint8_t &age : ages) {
-    if (age != kNoPendingEventAge && (count == 0 || age >= count)) {
+    if (age >= count) {
       age = kNoPendingEventAge;
     }
   }
@@ -929,19 +965,20 @@ template <typename Predicate>
 void WaitcheckStateOps::retire_event_kind_ages(PendingState &state, WaitCounterKind counter,
                                                Predicate belongs_to_group, uint32_t minimum_age) {
   const size_t idx = counter_index(counter);
+  if (!state.pending_smem[idx] && state.pending_event_ages[idx] == PendingEventAges{}) {
+    return;
+  }
   auto &ages = state.pending_event_ages[idx].values;
+  PendingEvent probe;
+  probe.counter = counter;
   for (size_t kind = 0; kind < ages.size(); ++kind) {
-    PendingEvent probe;
-    probe.counter = counter;
     probe.kind = static_cast<WaitEventKind>(kind);
-    if (belongs_to_group(probe) && ages[kind] != kNoPendingEventAge && ages[kind] >= minimum_age) {
+    if (ages[kind] != kNoPendingEventAge && ages[kind] >= minimum_age && belongs_to_group(probe)) {
       ages[kind] = kNoPendingEventAge;
     }
   }
-  PendingEvent smem;
-  smem.counter = counter;
-  smem.kind = WaitEventKind::Smem;
-  if (minimum_age == 0 && belongs_to_group(smem)) {
+  probe.kind = WaitEventKind::Smem;
+  if (minimum_age == 0 && state.pending_smem[idx] && belongs_to_group(probe)) {
     state.pending_smem[idx] = false;
   }
 }
@@ -1009,37 +1046,32 @@ bool WaitcheckStateOps::is_xcnt_vmem_event(const PendingEvent &event) {
   return event.counter == WaitCounterKind::X && is_xcnt_vmem_kind(event.kind);
 }
 
-template <typename Predicate>
-bool WaitcheckStateOps::has_xcnt_event(const PendingState &state, Predicate predicate) {
+bool WaitcheckStateOps::has_xcnt_smem(const PendingState &state) {
   const size_t idx = counter_index(WaitCounterKind::X);
-  if (std::ranges::any_of(state.pending[idx], predicate)) {
+  return state.pending_smem[idx] ||
+         counter_has_event_kind(state, WaitCounterKind::X, WaitEventKind::Smem) ||
+         std::ranges::any_of(state.pending[idx], is_xcnt_smem_event);
+}
+
+bool WaitcheckStateOps::has_xcnt_vmem(const PendingState &state) {
+  const size_t idx = counter_index(WaitCounterKind::X);
+  if (std::ranges::any_of(state.pending[idx], is_xcnt_vmem_event)) {
     return true;
   }
-  for (size_t kind = 0; kind < kWaitEventKindCount; ++kind) {
-    PendingEvent probe;
-    probe.counter = WaitCounterKind::X;
-    probe.kind = static_cast<WaitEventKind>(kind);
-    if (predicate(probe) && (state.pending_event_ages[idx].values[kind] != kNoPendingEventAge ||
-                             (probe.kind == WaitEventKind::Smem && state.pending_smem[idx]))) {
+  const auto &ages = state.pending_event_ages[idx].values;
+  for (size_t kind = 0; kind < ages.size(); ++kind) {
+    if (ages[kind] != kNoPendingEventAge && is_xcnt_vmem_kind(static_cast<WaitEventKind>(kind))) {
       return true;
     }
   }
   return false;
 }
 
-bool WaitcheckStateOps::has_xcnt_smem(const PendingState &state) {
-  return has_xcnt_event(state, is_xcnt_smem_event);
-}
-
-bool WaitcheckStateOps::has_xcnt_vmem(const PendingState &state) {
-  return has_xcnt_event(state, is_xcnt_vmem_event);
-}
-
 void WaitcheckStateOps::apply_xcnt_wait(PendingState &state, uint32_t count) {
   // SIInsertWaitcnts treats X_CNT as out of order while an SMEM
   // translation is pending. Only xcnt(0) proves that a particular scalar
   // source has been released.
-  if (count != 0 && has_xcnt_event(state, is_xcnt_smem_event)) {
+  if (count != 0 && has_xcnt_smem(state)) {
     return;
   }
   apply_wait(state, WaitCounterKind::X, count);
@@ -1080,7 +1112,7 @@ void WaitcheckStateOps::apply_xcnt_wait_implied_by_kmcnt(PendingState &state, ui
   if (count != 0) {
     return;
   }
-  if (!has_xcnt_event(state, is_xcnt_smem_event)) {
+  if (!has_xcnt_smem(state)) {
     return;
   }
   retire_xcnt_group(state, is_xcnt_smem_event);
@@ -1101,7 +1133,8 @@ void WaitcheckStateOps::retire_completed_xcnt(PendingState &state, Predicate com
     for (const auto &event : translations) {
       // An outstanding VMEM can force both FLAT counter positions even
       // with an invalid result. A joint completion still orders the prefix.
-      const bool counted = !event.may_skip_replay_sources || event.kind == WaitEventKind::FlatLoad;
+      const bool counted =
+          !event.operands().may_skip_replay_sources || event.kind == WaitEventKind::FlatLoad;
       if (is_xcnt_vmem_event(event) && counted && event.present_on_all_paths && completed(event) &&
           event.min_younger < maximum_x_age) {
         prefix_age = std::min(prefix_age.value_or(event.min_younger), event.min_younger);
@@ -1200,7 +1233,7 @@ util::FailureOr<bool> WaitcheckStateOps::counter_out_of_order(const PendingState
   // Match WaitcntBrackets::counterOutOfOrder. Scalar memory can always
   // complete out of order on its accounting counter (and on X_CNT).
   if (scalar_memory_makes_counter_out_of_order(state, counter, model.value()) ||
-      (counter == WaitCounterKind::X && has_xcnt_event(state, is_xcnt_smem_event)) ||
+      (counter == WaitCounterKind::X && has_xcnt_smem(state)) ||
       flat_memory_makes_counter_out_of_order(state, counter, arch)) {
     return true;
   }

@@ -342,10 +342,6 @@ bool WaitcheckTarget::is_async_transfer_kind(WaitEventKind kind) {
   return (inst.raw_encoding()[0] >> 8u) & 0x7u;
 }
 
-[[nodiscard]] bool WaitcheckTarget::is_dsdir(const Instruction &inst) {
-  return inst.amdgpu_memory_addressing() == MemoryAddressing::DirectLds;
-}
-
 [[nodiscard]] std::optional<uint32_t> WaitcheckTarget::dsdir_wait_va_vdst(const Instruction &inst) {
   if (!is_dsdir(inst) || inst.raw_encoding() == nullptr ||
       inst.size() < static_cast<int>(sizeof(uint32_t))) {
@@ -673,9 +669,10 @@ std::optional<WaitEventKind> WaitcheckTarget::expert_valu_kind(const Instruction
 }
 
 [[nodiscard]] util::FailureOr<std::vector<ClassifiedEvent>>
-WaitcheckTarget::classify_events(const Instruction &inst, rocjitsu::IsaFamily arch) {
+WaitcheckTarget::classify_events(const Instruction &inst, rocjitsu::IsaFamily arch,
+                                 bool include_expert) {
   std::vector<ClassifiedEvent> events;
-  if (classify_events_into(inst, arch, events).failed()) {
+  if (classify_events_into(inst, arch, events, include_expert).failed()) {
     return util::Result::failure();
   }
   return events;
@@ -712,12 +709,15 @@ std::optional<ClassifiedEvent> WaitcheckTarget::gfx10_scalar_source(const Instru
 
 [[nodiscard]] util::Result
 WaitcheckTarget::classify_events_into(const Instruction &inst, rocjitsu::IsaFamily arch,
-                                      std::vector<ClassifiedEvent> &events) {
-  if (classify_memory_events_into(inst, arch, events).failed()) {
+                                      std::vector<ClassifiedEvent> &events, bool include_expert) {
+  if (classify_memory_events_into(inst, arch, events, include_expert).failed()) {
     return util::Result::failure();
   }
   if (auto source = gfx10_scalar_source(inst, arch)) {
     events.push_back(*source);
+  }
+  if (!include_expert) {
+    return util::Result::success();
   }
   if (const auto kind = expert_valu_kind(inst, arch)) {
     // Separate operand lifetimes share one hardware issue position. The read
@@ -731,7 +731,8 @@ WaitcheckTarget::classify_events_into(const Instruction &inst, rocjitsu::IsaFami
 
 util::Result WaitcheckTarget::classify_memory_events_into(const Instruction &inst,
                                                           rocjitsu::IsaFamily arch,
-                                                          std::vector<ClassifiedEvent> &events) {
+                                                          std::vector<ClassifiedEvent> &events,
+                                                          bool include_expert) {
   events.clear();
   const auto model = amdgpu::waitcnt_model(arch);
   if (model.failed()) {
@@ -746,7 +747,7 @@ util::Result WaitcheckTarget::classify_memory_events_into(const Instruction &ins
     }
     return false;
   };
-  const bool expert = amdgpu::supports_expert_scheduling(arch);
+  const bool expert = include_expert && amdgpu::supports_expert_scheduling(arch);
   const Operation operation = inst.amdgpu_operation();
   const MemoryAddressing addressing = inst.amdgpu_memory_addressing();
   const MemoryKind memory_kind = inst.amdgpu_memory_kind();
