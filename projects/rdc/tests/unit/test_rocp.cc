@@ -34,6 +34,7 @@ THE SOFTWARE.
 
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -461,6 +462,41 @@ TEST(Rocp, HandlesThatRunAtTheSameTimeShareOneProfiler) {
     ASSERT_EQ(got.size(), 2u);
     EXPECT_EQ(got[0].field_value.status, RDC_ST_OK);
     EXPECT_EQ(got[1].field_value.status, RDC_ST_OK);
+  });
+}
+
+// An init that comes while the last destroy drops the profiler waits until it is dropped, so that
+// making one profiler and dropping another never overlap. The fake's hsa_shut_down() starts the
+// init and, once it runs, gives it time to finish if nothing holds it back.
+TEST(Rocp, AnInitDuringTheLastDestroyWaitsForIt) {
+  in_child(1, {}, [] {
+    rdc_gpu_field_t field[] = {{0, RDC_FI_PROF_ELAPSED_CYCLES}};
+    std::vector<rdc_gpu_field_value_t> got;
+    ASSERT_EQ(rdc_module_init(0), RDC_ST_OK);
+    // The read starts the profiler, so that dropping it calls hsa_shut_down().
+    ASSERT_EQ(rdc_telemetry_fields_value_get(field, 1, collect, &got), RDC_ST_OK);
+    std::atomic<bool> started{false};
+    std::atomic<bool> init_done{false};
+    bool done_during_drop = false;
+    std::thread init;
+    rdc_fake_rocp::on_hsa_shut_down([&] {
+      init = std::thread([&] {
+        started = true;
+        EXPECT_EQ(rdc_module_init(0), RDC_ST_OK);
+        init_done = true;
+      });
+      while (!started) std::this_thread::yield();
+      std::this_thread::sleep_for(std::chrono::milliseconds(200));
+      done_during_drop = init_done;
+    });
+    EXPECT_EQ(rdc_module_destroy(), RDC_ST_OK);
+    rdc_fake_rocp::on_hsa_shut_down({});
+    ASSERT_TRUE(init.joinable());
+    init.join();
+    EXPECT_FALSE(done_during_drop);
+    EXPECT_TRUE(init_done);
+    EXPECT_EQ(rdc_fake_rocp::hsa_shut_downs(), 1u);
+    EXPECT_EQ(rdc_module_destroy(), RDC_ST_OK);
   });
 }
 

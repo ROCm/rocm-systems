@@ -43,7 +43,8 @@ THE SOFTWARE.
 // The profiler of the process. Each RDC handle in the process, embedded or rdcd's, calls
 // rdc_module_init() when it starts and rdc_module_destroy() when it stops, from its own thread.
 // The handles share this profiler: the first init makes it and the last destroy drops it, so
-// that an init after that lists the GPUs of the AMD SMI session that is open then.
+// that an init after that lists the GPUs of the AMD SMI session that is open then. An init that
+// comes while the last destroy drops the profiler waits until it is dropped.
 std::shared_ptr<amd::rdc::RdcRocpBase> rocp_p;
 
 namespace {
@@ -51,12 +52,17 @@ namespace {
 std::mutex rocp_mutex;    // rocp_p and rocp_users
 uint32_t rocp_users = 0;  // inits that no destroy has given back yet
 
+// One init or destroy at a time, from its count to the profiler it makes or drops, so that making
+// one profiler and dropping another never overlap. Reads do not take it, so that a destroy that
+// leaves other handles running waits for no read.
+std::mutex rocp_life_mutex;
+
 // RdcRocpBase and its counter samplers have no lock of their own: one read of the profiler at a
 // time, and its destruction, which gives back its HSA reference, not during a read.
 std::mutex rocp_read_mutex;
 
-// The profiler, for a read under the read lock: the reference keeps it alive until the read is
-// done, and its release there can destroy it.
+// The profiler, for a read under the read lock: a destroy drops it under that lock too, so never
+// during the read.
 std::shared_ptr<amd::rdc::RdcRocpBase> current_rocp() {
   std::lock_guard<std::mutex> lock(rocp_mutex);
   return rocp_p;
@@ -93,6 +99,7 @@ bool is_rocprofiler_metrics_path_set() {
 }
 
 rdc_status_t rdc_module_init(uint64_t /*flags*/) {
+  std::lock_guard<std::mutex> life(rocp_life_mutex);
   // Before the getenv() below: the first handle's init adds variables with setenv(), which can
   // move the environment array that this getenv() would be reading on another thread.
   std::lock_guard<std::mutex> lock(rocp_mutex);
@@ -204,6 +211,7 @@ rdc_status_t rdc_module_init(uint64_t /*flags*/) {
   return RDC_ST_OK;
 }
 rdc_status_t rdc_module_destroy() {
+  std::lock_guard<std::mutex> life(rocp_life_mutex);
   std::shared_ptr<amd::rdc::RdcRocpBase> last;
   {
     std::lock_guard<std::mutex> lock(rocp_mutex);
