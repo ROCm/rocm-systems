@@ -1251,6 +1251,25 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx120xDelegatesThenP2pDisa
       });
 }
 
+TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx120xP2pBlockedForcesSimple) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UpdateCollectiveProtocol_Gfx120xP2pBlockedForcesSimple",
+      []() {
+        SetMicroEnvAbsent("NCCL_PROTO");
+        SetMicroEnvAbsent("NCCL_P2P_DISABLE");
+        ncclComm* comm = MakeCommWithArch("gfx1201");
+        comm->nNodes = 1;
+        comm->nRanks = 1;
+        comm->p2pBlocked = true;
+        ncclTaskColl info{};
+        info.func = ncclFuncAllGather;
+        info.protocol = NCCL_PROTO_LL;
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/1024, &info, nullptr);
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, info.protocol);
+        DeleteCommWithArch(comm);
+      });
+}
+
 TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx120xSingleNodeDelegatesToProtocolSelector) {
   RUN_ISOLATED_TEST(
       "Wrap_UpdateCollectiveProtocol_Gfx120xSingleNodeDelegatesToProtocolSelector",
@@ -1812,6 +1831,8 @@ rcclArchThresholds MakeRankScaledTable() {
   t.rsSmallCommRingLL128MaxPerRank = 32 * kMiB;
   t.rsDdaLL128NarrowMaxPerRank = 1 * kMiB;
   t.rsDdaLL128PackSlices = true;
+  t.agRingLL128MaxPerRankMultiNode = 32 * kMiB;
+  t.rsRingLL128MaxPerRankMultiNode = 32 * kMiB;
   t.symTdmMinR2[ncclFuncAllGather] = 64 * kMiB;
   t.symTdmMaxR2[ncclFuncAllGather] = 128 * kMiB;
   t.symTdmMaxR2Graph[ncclFuncAllGather] = 4096 * kMiB;
@@ -1981,7 +2002,7 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx1250TreeAllReduceLL128Ab
 }
 
 // AllGather Ring keeps LL128 to 64 MiB per rank on 8+ rank single-node gfx1250 comms
-// (model: 16 MiB); two-node and 4-rank comms keep the model.
+// (model: 16 MiB); 4-rank comms keep the model, two-node comms take the multi-node ceiling.
 TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx1250AllGatherRingLL128To64MiBPerRank) {
   RUN_ISOLATED_TEST(
       "Wrap_UpdateCollectiveProtocol_Gfx1250AllGatherRingLL128To64MiBPerRank",
@@ -1991,7 +2012,7 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx1250AllGatherRingLL128To
         EXPECT_EQ(NCCL_PROTO_LL128, RingProtocol(comm, ncclFuncAllGather, 64 * kMiB));
         EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncAllGather, 64 * kMiB + 16));
         comm->nNodes = 2;
-        EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncAllGather, 16 * kMiB + 16)) << "two nodes";
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncAllGather, 32 * kMiB + 16)) << "two nodes";
         comm->nNodes = 1;
         comm->nRanks = 4;
         EXPECT_EQ(NCCL_PROTO_LL128, RingProtocol(comm, ncclFuncAllGather, 16 * kMiB));
@@ -2032,6 +2053,47 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx1250ReduceScatterRingRan
         EXPECT_EQ(NCCL_PROTO_LL, RingProtocol(comm, ncclFuncReduceScatter, 1 * kMiB));
         EXPECT_EQ(NCCL_PROTO_LL128, RingProtocol(comm, ncclFuncReduceScatter, 4 * kMiB));
         EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncReduceScatter, 4 * kMiB + 16));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// Multi-node gfx1250 AllGather / ReduceScatter: Ring LL128 to 32 MiB per rank (models: 16 / 4 MiB), Simple above.
+// A larger model ceiling still applies; a zero entry and single-node comms keep the model.
+TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx1250MultiNodeAgRsRingLL128To32MiBPerRank) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UpdateCollectiveProtocol_Gfx1250MultiNodeAgRsRingLL128To32MiBPerRank",
+      []() {
+        SetMicroEnvAbsent("NCCL_PROTO");
+        ncclComm* comm = MakeGfx1250ProtocolComm(8);
+        comm->nNodes = 2;
+        for (ncclFunc_t func : {ncclFuncAllGather, ncclFuncReduceScatter}) {
+          EXPECT_EQ(NCCL_PROTO_LL128, RingProtocol(comm, func, 32 * kMiB)) << func;
+          EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, func, 32 * kMiB + 16)) << func;
+        }
+        EXPECT_EQ(NCCL_PROTO_LL128, RingProtocol(comm, ncclFuncReduceScatter, 32 * kMiB, ncclFloat8e4m3));
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncReduceScatter, 32 * kMiB + 16, ncclFloat8e4m3));
+        EXPECT_EQ(NCCL_PROTO_LL, RingProtocol(comm, ncclFuncReduceScatter, 1 * kMiB)) << "model LL range";
+
+        constexpr uint64_t kModelCeiling = 64ULL << 20;
+        comm->minMaxLLRange[RCCL_AG_TUNABLE][NCCL_PROTO_LL128][RCCL_PROTOCOL_MAX_IDX] = kModelCeiling;
+        EXPECT_EQ(NCCL_PROTO_LL128, RingProtocol(comm, ncclFuncAllGather, kModelCeiling));
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncAllGather, kModelCeiling + 16));
+        comm->minMaxLLRange[RCCL_AG_TUNABLE][NCCL_PROTO_LL128][RCCL_PROTOCOL_MAX_IDX] = 16 * kMiB;
+
+        rcclArchThresholds zero = MakeRankScaledTable();
+        zero.agRingLL128MaxPerRankMultiNode = 0;
+        zero.rsRingLL128MaxPerRankMultiNode = 0;
+        comm->archThresholds = &zero;
+        EXPECT_EQ(NCCL_PROTO_LL128, RingProtocol(comm, ncclFuncAllGather, 16 * kMiB)) << "zero entry";
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncAllGather, 16 * kMiB + 16)) << "zero entry";
+        EXPECT_EQ(NCCL_PROTO_LL128, RingProtocol(comm, ncclFuncReduceScatter, 4 * kMiB)) << "zero entry";
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncReduceScatter, 4 * kMiB + 16)) << "zero entry";
+
+        comm->archThresholds = Gfx1250Table();
+        comm->nNodes = 1;
+        comm->nRanks = 4;
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncAllGather, 16 * kMiB + 16)) << "single node";
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncReduceScatter, 4 * kMiB + 16)) << "single node";
         DeleteCommWithArch(comm);
       });
 }

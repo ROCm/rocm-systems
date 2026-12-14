@@ -50,8 +50,15 @@
 #include "common/platform_filter.h"
 #include "gtest/gtest.h"
 #include <assert.h>
+#include <dirent.h>
 #include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <memory>
@@ -138,6 +145,168 @@ bool SkipCurrentTest(const char* reason) {
   SkippedTestTracker::getInstance().recordSkip(test_name, reason);
   std::cout << "[ SKIPPED ] " << test_name << " : " << reason << "\n";
   return true;
+}
+
+namespace {
+
+// KFD publishes one node per process here, named by the init-namespace pid.
+const char kKfdProcRoot[] = "/sys/class/kfd/kfd/proc";
+
+// A multiple of, and above, ROCr's 2 MiB fragment block: one KFD allocation,
+// charged and refunded in full inside the alloc and free ioctls.
+const uint64_t kVramProbeSize = 3ULL * 2 * 1024 * 1024;
+
+bool ReadVramCounter(const std::string& node, uint32_t gpu_id, uint64_t* value) {
+  std::ifstream file(node + "/vram_" + std::to_string(gpu_id));
+  if (!file.is_open()) return false;
+
+  uint64_t v = 0;
+  if (!(file >> v)) return false;
+
+  *value = v;
+  return true;
+}
+
+// Every process node holding a counter for |gpu_id|, with its current reading.
+std::map<std::string, uint64_t> ReadAllVramCounters(uint32_t gpu_id) {
+  std::map<std::string, uint64_t> readings;
+  DIR* dir = opendir(kKfdProcRoot);
+  if (dir == nullptr) return readings;
+
+  while (struct dirent* entry = readdir(dir)) {
+    const char* name = entry->d_name;
+    if (name[0] == '\0' || strspn(name, "0123456789") != strlen(name)) continue;
+
+    const std::string node = std::string(kKfdProcRoot) + "/" + name;
+    uint64_t value = 0;
+    if (ReadVramCounter(node, gpu_id, &value)) readings[node] = value;
+  }
+  closedir(dir);
+  return readings;
+}
+
+// getpid() cannot name this process's node inside a PID namespace and may name
+// another process's, so identify the node from a probe allocation instead.
+// A probe charged to no node, or a refund that does not land, fails the test.
+bool FindOwnKfdProcNode(hsa_agent_t agent, uint32_t gpu_id, std::string* node) {
+  hsa_amd_memory_pool_t pool;
+  pool.handle = 0;
+  if (hsa_amd_agent_iterate_memory_pools(agent, GetGlobalMemoryPool, &pool) !=
+          HSA_STATUS_SUCCESS ||
+      pool.handle == 0) {
+    return false;
+  }
+
+  std::map<std::string, uint64_t> before;
+  std::string match;
+  bool ambiguous = false;
+  // Retried so an in-flight deferred release in this process cannot mask the charge.
+  for (int attempt = 0; attempt < 3 && match.empty(); ++attempt) {
+    before = ReadAllVramCounters(gpu_id);
+    if (before.empty()) return false;
+
+    void* probe = nullptr;
+    if (hsa_amd_memory_pool_allocate(pool, kVramProbeSize, 0, &probe) != HSA_STATUS_SUCCESS) {
+      return false;
+    }
+    const std::map<std::string, uint64_t> charged = ReadAllVramCounters(gpu_id);
+
+    ambiguous = false;
+    for (const auto& entry : before) {
+      const auto c = charged.find(entry.first);
+      if (c == charged.end() || c->second != entry.second + kVramProbeSize) continue;
+      // Two nodes tracking the probe means neither can be trusted.
+      if (!match.empty()) {
+        match.clear();
+        ambiguous = true;
+        break;
+      }
+      match = entry.first;
+    }
+
+    const hsa_status_t free_status = hsa_amd_memory_pool_free(probe);
+    EXPECT_EQ(free_status, HSA_STATUS_SUCCESS) << "failed to free the KFD VRAM probe allocation";
+    if (free_status != HSA_STATUS_SUCCESS) return false;
+  }
+
+  // Only an ambiguous match is an environmental skip. A probe charged to no
+  // node is the charge-accounting regression this counter exists to catch.
+  if (match.empty()) {
+    if (!ambiguous) {
+      ADD_FAILURE() << "a " << kVramProbeSize << "-byte VRAM probe allocation was not charged to "
+                    << "any KFD per-process counter under " << kKfdProcRoot << " for gpu_id "
+                    << gpu_id;
+    }
+    return false;
+  }
+
+  // The node is now identified without depending on the refund, so check the
+  // refund as a real assertion: a mismatch here is the regression this probe
+  // exists to catch, not a reason to treat the counter as unreadable. A few
+  // short retries tolerate an unrelated, already-in-flight kernel-side async
+  // release (e.g. a deferred SVM BO teardown from an earlier test) landing in
+  // this narrow window; a genuine regression still fails every retry.
+  uint64_t refunded = 0;
+  bool settled = false;
+  for (int attempt = 0; attempt < 5 && !settled; ++attempt) {
+    if (attempt > 0) usleep(2000);
+    settled = ReadVramCounter(match, gpu_id, &refunded) && refunded == before.at(match);
+  }
+  EXPECT_TRUE(settled) << "KFD per-process VRAM counter at " << match << "/vram_" << gpu_id
+                        << " did not return to its pre-probe value after the probe was freed "
+                        << "(before=" << before.at(match) << ", after=" << refunded << ")";
+
+  *node = match;
+  return true;
+}
+
+}  // namespace
+
+bool GetProcessVramUsage(hsa_agent_t agent, uint64_t* usage) {
+  if (usage == nullptr) return false;
+
+  // On an APU this diverts allocation to a dmabuf import, which KFD never
+  // charges to the counter, so report it unreadable rather than assert on it.
+  const char* udmabuf = getenv("HSA_USE_UDMABUF");
+  if (udmabuf != nullptr && atoi(udmabuf) != 0) return false;
+
+  // DRIVER_UID is the KFD gpu_id, which is what names the counter file.
+  uint32_t gpu_id = 0;
+  if (hsa_agent_get_info(agent, static_cast<hsa_agent_info_t>(HSA_AMD_AGENT_INFO_DRIVER_UID),
+                         &gpu_id) != HSA_STATUS_SUCCESS) {
+    return false;
+  }
+
+  // The node is located once per process; a forked child has its own node and
+  // re-probes. A hard failure to identify the node is remembered per gpu_id so
+  // a real regression is reported once, not once per call site that reads
+  // this agent's usage, since FindOwnKfdProcNode now fails instead of
+  // silently retrying forever on a non-ambiguous miss.
+  static std::mutex node_lock;
+  static pid_t node_pid = 0;
+  static std::string node_path;
+  static std::set<uint32_t> failed_gpu_ids;
+
+  std::string node;
+  {
+    std::lock_guard<std::mutex> lock(node_lock);
+    if (node_pid != getpid()) {
+      node_path.clear();
+      failed_gpu_ids.clear();
+      node_pid = getpid();
+    }
+    if (node_path.empty()) {
+      if (failed_gpu_ids.count(gpu_id) != 0) return false;
+      if (!FindOwnKfdProcNode(agent, gpu_id, &node_path)) {
+        failed_gpu_ids.insert(gpu_id);
+        return false;
+      }
+    }
+    node = node_path;
+  }
+
+  // An absent file means this agent is not one of the process's KFD devices.
+  return ReadVramCounter(node, gpu_id, usage);
 }
 
 bool SkipOnWsl(const char* reason) {

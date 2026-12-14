@@ -335,6 +335,7 @@ test_categories:
       - "LlStepBarrierMPITest.*"
     exclude:
       - "LlStepBarrierMPITest.RingSimpleOverShmMatchesPerIterationInput"
+      - "LlStepBarrierMPITest.RingLlOverShmMatchesPerIterationInput"
       - "LlStepBarrierMPITest.RingSimpleOverNetMatchesPerIterationInput"
     exclude_windows: *mpi_exclude_windows
     labels: *mpi_quick_labels
@@ -349,6 +350,19 @@ test_categories:
     description: "Ring Simple AllReduce, ReduceScatter, AllGather, Broadcast and Reduce over SHM, checked element by element as in quick_env_p2p_ll_step_barrier. Default SHM has no connFifo, so on gfx1250 Simple runs the LDS-only start-of-step barrier, checked here over host memory; NET and SHM with CUDA memcpy keep the full barrier. NCCL_P2P_DISABLE and the switches above Ring are cached for the process lifetime, so they are set before launch."
     test_patterns:
       - "LlStepBarrierMPITest.RingSimpleOverShmMatchesPerIterationInput"
+    exclude_windows: *mpi_exclude_windows
+    labels: *mpi_quick_labels
+    env_variables:
+      - "NCCL_P2P_DISABLE=1"
+      - "RCCL_DDA_ENABLE=0"
+      - "RCCL_DIRECT_ALLGATHER_DISABLE=1"
+      - "RCCL_DIRECT_REDUCE_SCATTER_DISABLE=1"
+      - "RCCL_SYM_K_MAX_BYTES=0"
+      - "RCCL_TDM_LL128_ENABLE=0"
+  quick_env_shm_ll_step_barrier:
+    description: "Ring LL AllReduce, ReduceScatter and AllGather over SHM, checked element by element as in quick_env_p2p_ll_step_barrier, a regression test for the LL send head poll: the head is in host memory, written by the receiving GPU, and a device-scope poll of it hung the ring on gfx1201 (the watchdog aborts a hang into a failure). Also checks that the SHM send connections leave NCCL_GPU_PRODUCER unset, which selects the system-scope poll. NCCL_P2P_DISABLE and the switches above Ring are cached for the process lifetime, so they are set before launch."
+    test_patterns:
+      - "LlStepBarrierMPITest.RingLlOverShmMatchesPerIterationInput"
     exclude_windows: *mpi_exclude_windows
     labels: *mpi_quick_labels
     env_variables:

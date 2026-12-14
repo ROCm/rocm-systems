@@ -20,6 +20,7 @@ if(PROJECT_IS_TOP_LEVEL)
             "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
             "-DFETCHCONTENT_SOURCE_DIR_GOOGLETEST=${googletest_SOURCE_DIR}"
             "-DFETCHCONTENT_SOURCE_DIR_FLATBUFFERS=${flatbuffers_SOURCE_DIR}"
+            "-DFETCHCONTENT_SOURCE_DIR_RJ_ZSTD=${rj_zstd_SOURCE_DIR}"
             "-DFETCHCONTENT_BASE_DIR=${rj_subproject_binary_dir}/third_party"
     )
     set_tests_properties(
@@ -112,7 +113,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
             "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
             "-DGOOGLETEST_SOURCE_DIR=${googletest_SOURCE_DIR}"
-            "-DFLATBUFFERS_SOURCE_DIR=${flatbuffers_SOURCE_DIR}" -P
+            "-DFLATBUFFERS_SOURCE_DIR=${flatbuffers_SOURCE_DIR}"
+            "-DRJ_ZSTD_SOURCE_DIR=${rj_zstd_SOURCE_DIR}" -P
             ${CMAKE_CURRENT_SOURCE_DIR}/check_hip_toolchain_failure.cmake
     )
 endif()
@@ -1924,6 +1926,10 @@ add_executable(
     rocjitsu_tests
     sanitizer_diagnostic_test.cpp
     rvsim_test.cpp
+    amdgpu_vm_dispatch_test.cpp
+    amdgpu_vm_isa_test.cpp
+    amdgpu_vm_memory_test.cpp
+    amdgpu_vm_queue_test.cpp
     amdgpu_vm_test.cpp
     gpu_queue_registry_test.cpp
     gpu_vm_pipeline_test.cpp
@@ -2020,6 +2026,7 @@ add_executable(
     partitioning_test.cpp
     simulated_kfd_test.cpp
     kfd_events_test.cpp
+    host_signal_wait_test.cpp
     decode_smoke_test.cpp
     rdna2_memory_test.cpp
     rdna4_dot_dpp_test.cpp
@@ -2102,7 +2109,15 @@ add_executable(
     dbt/translate_test.cpp
     mtype_flags_test.cpp
     sysfs_test.cpp
+    kfd_ioctl_debug_test.cpp
+    kfd_ioctl_memory_test.cpp
+    kfd_ioctl_peer_access_test.cpp
+    kfd_ioctl_peer_dispatch_test.cpp
+    kfd_ioctl_peer_test.cpp
+    kfd_ioctl_queue_test.cpp
+    kfd_ioctl_remote_test.cpp
     kfd_ioctl_test.cpp
+    kfd_ioctl_trap_test.cpp
     memory_backing_test.cpp
     waitcnt_counter_test.cpp
     wait_hazard_test.cpp
@@ -3033,6 +3048,122 @@ target_link_libraries(
 rj_configure_target(rj_log_test WARNINGS)
 rj_add_gtest_tests(rj_log_test)
 
+function(rj_add_waitcheck_c_test target library name)
+    add_executable(${target} analysis/waitcheck_c_header_test.c)
+    target_link_libraries(${target} PRIVATE ${library})
+    rj_configure_target(${target} PRIVATE_INCLUDES WARNINGS)
+    rj_add_test(NAME ${name} COMMAND ${target} LABELS waitcheck)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # The SDK compiler can force RUNPATH, which LD_LIBRARY_PATH overrides.
+        set_tests_properties(
+            ${name}
+            PROPERTIES
+                ENVIRONMENT_MODIFICATION
+                    "LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:${library}>"
+        )
+    endif()
+endfunction()
+
+rj_add_waitcheck_c_test(waitcheck_c_header_test rocjitsu_waitcheck RjWaitcheck.CHeader)
+rj_add_waitcheck_c_test(waitcheck_main_c_header_test rocjitsu_shared RjWaitcheck.MainCHeader)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(waitcheck_dlopen_test analysis/waitcheck_dlopen_test.cpp)
+    target_link_libraries(
+        waitcheck_dlopen_test
+        PRIVATE ${CMAKE_DL_LIBS} Threads::Threads GTest::gtest_main
+    )
+    rj_add_test_path(waitcheck_dlopen_test ROCJITSU_WAITCHECK_LIBRARY_PATH
+        "$<TARGET_FILE:rocjitsu_waitcheck>"
+    )
+    add_dependencies(waitcheck_dlopen_test rocjitsu_waitcheck)
+    rj_configure_target(waitcheck_dlopen_test PRIVATE_INCLUDES WARNINGS)
+    rj_add_test(
+        NAME RjWaitcheck.DlopenUnload
+        COMMAND waitcheck_dlopen_test
+        ENVIRONMENT
+            "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1"
+            "LSAN_OPTIONS=exitcode=23"
+        LABELS waitcheck
+    )
+endif()
+add_executable(waitcheck_c_api_test analysis/waitcheck_c_api_test.cpp)
+target_link_libraries(
+    waitcheck_c_api_test
+    PRIVATE rocjitsu_waitcheck util simdojo_headers GTest::gtest_main
+)
+rj_configure_target(waitcheck_c_api_test PRIVATE_INCLUDES WARNINGS)
+# The installed API tests share a prefix with the standalone checker.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    _rj_path_from_installed_test_bin(_waitcheck_lib "${CMAKE_INSTALL_LIBDIR}"
+        "$<TARGET_SONAME_FILE_NAME:rocjitsu_waitcheck>"
+    )
+    cmake_path(GET _waitcheck_lib PARENT_PATH _waitcheck_rpath)
+    if(NOT IS_ABSOLUTE "${_waitcheck_rpath}")
+        set(_waitcheck_rpath "$ORIGIN/${_waitcheck_rpath}")
+    endif()
+    set_target_properties(
+        waitcheck_c_api_test
+        PROPERTIES INSTALL_RPATH "${_waitcheck_rpath}"
+    )
+    target_link_options(
+        waitcheck_c_api_test
+        PRIVATE "LINKER:--disable-new-dtags"
+    )
+endif()
+rj_add_gtest_tests(waitcheck_c_api_test)
+
+add_executable(rj_waitcheck_smoke_test tools/rj_waitcheck_smoke_test.cpp)
+target_link_libraries(
+    rj_waitcheck_smoke_test
+    PRIVATE GTest::gtest ZLIB::ZLIB zstd::libzstd
+)
+rj_configure_target(rj_waitcheck_smoke_test PRIVATE_INCLUDES WARNINGS)
+add_dependencies(rj_waitcheck_smoke_test rj_waitcheck)
+if(RJ_INSTALL_TESTS)
+    rj_install_test_target(rj_waitcheck_smoke_test)
+endif()
+rj_add_test(
+    NAME "RjWaitcheck.Smoke"
+    COMMAND $<TARGET_FILE:rj_waitcheck_smoke_test> $<TARGET_FILE:rj_waitcheck>
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    INSTALL_COMMAND
+        "bin/rj_waitcheck_smoke_test"
+        "\${RJ_INSTALLED_BINDIR}/rj_waitcheck"
+)
+
+if(HAS_DEVICE_KERNELS)
+    rj_add_test_path(rj_waitcheck_smoke_test KERNEL_DIR "${KERNEL_OUTPUT_DIR}")
+    add_dependencies(
+        rj_waitcheck_smoke_test
+        kernel_vector_add_gfx942
+        kernel_vector_add_gfx1100
+        kernel_waitcheck_missing_wait_gfx942
+        kernel_waitcheck_missing_wait_gfx1100
+    )
+endif()
+
+add_executable(
+    waitcheck_object_test
+    analysis/waitcheck_test.cpp
+    analysis/waitcheck_gfx10_plus_test.cpp
+    analysis/waitcheck_cdna5_test.cpp
+)
+target_include_directories(
+    waitcheck_object_test
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
+)
+target_link_libraries(
+    waitcheck_object_test
+    PRIVATE
+        rocjitsu_waitcheck_internal
+        rocjitsu_dbt_internal
+        rocjitsu_amdgpu_isa_model_registry
+        GTest::gtest_main
+)
+rj_configure_target(waitcheck_object_test PRIVATE_INCLUDES WARNINGS)
+rj_add_gtest_tests(waitcheck_object_test)
+
 add_executable(waitcheck_stream_test analysis/waitcheck_stream_test.cpp)
 target_link_libraries(
     waitcheck_stream_test
@@ -3043,6 +3174,15 @@ target_link_libraries(
 )
 rj_configure_target(waitcheck_stream_test WARNINGS)
 rj_add_gtest_tests(waitcheck_stream_test)
+if(RJ_INSTALL_TESTS)
+    file(
+        APPEND "${RJ_INSTALL_CTEST_FILE}"
+        "include(\"waitcheck_c_api_test.cmake\")\n"
+        "include(\"waitcheck_target_test.cmake\")\n"
+        "include(\"waitcheck_object_test.cmake\")\n"
+        "include(\"waitcheck_stream_test.cmake\")\n"
+    )
+endif()
 if(CMAKE_NM AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(
         NAME WaitcheckStream.SymbolBoundary
@@ -4035,7 +4175,7 @@ if(RJ_ENABLE_ASAN AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     # this hook-linked test can reach GoogleTest discovery.
     target_compile_options(hsa_hooks_unit_test PRIVATE -mllvm -asan-globals=0)
 endif()
-gtest_discover_tests(hsa_hooks_unit_test)
+gtest_discover_tests(hsa_hooks_unit_test TEST_FILTER "*")
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_dependencies(hsa_hooks_unit_test rocjitsu_hooks)
@@ -4086,7 +4226,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_dependencies(hsa_hotswap_rocjitsu_unit_test rj_pretranslate)
     endif()
     rj_configure_target(hsa_hotswap_rocjitsu_unit_test TEST)
-    gtest_discover_tests(hsa_hotswap_rocjitsu_unit_test)
+    gtest_discover_tests(hsa_hotswap_rocjitsu_unit_test TEST_FILTER "*")
 
     # Compiles the translation store as a plain DBT component rather than
     # reaching it through a hook, which is how a second consumer would use it.
@@ -4113,7 +4253,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         PRIVATE util GTest::gtest_main ${CMAKE_DL_LIBS}
     )
     rj_configure_target(translation_store_test TEST)
-    gtest_discover_tests(translation_store_test)
+    gtest_discover_tests(translation_store_test TEST_FILTER "*")
 
     # One source, two modules differing only in build id -- which is what a
     # rebuilt translator is. Entries written against one must be invisible to the
@@ -4336,6 +4476,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_dependencies(vm_embedding_api_test rocjitsu_shared rocjitsu_memory)
         gtest_discover_tests(
             vm_embedding_api_test
+            TEST_FILTER "*"
             PROPERTIES ENVIRONMENT "LD_PRELOAD=" TIMEOUT 30
         )
     endif()
@@ -4371,6 +4512,47 @@ rj_add_test(
     INSTALL_COMMAND "bin/early_mmap_driver"
     INSTALL_ENVIRONMENT
         "LD_PRELOAD=${RJ_SANITIZER_PRELOAD_PREFIX}\${RJ_INSTALLED_LIBDIR}/${CMAKE_SHARED_LIBRARY_PREFIX}rocjitsu${CMAKE_SHARED_LIBRARY_SUFFIX}:bin/${CMAKE_SHARED_LIBRARY_PREFIX}early_mmap_preload${CMAKE_SHARED_LIBRARY_SUFFIX}"
+)
+
+# hsa_init() under the interposer must not call into the runtime before it
+# holds a reference. The fake runtime, preloaded after rocjitsu, frees the
+# runtime on another thread's last hsa_shut_down() inside that window.
+add_library(hsa_init_race_fake_runtime SHARED hsa_init_race_fake_runtime.cpp)
+target_link_libraries(
+    hsa_init_race_fake_runtime
+    PRIVATE rocm_runtime::runtime_headers
+)
+rj_configure_target(hsa_init_race_fake_runtime TEST)
+
+add_executable(hsa_init_race_test hsa_init_race_test.cpp)
+target_link_libraries(
+    hsa_init_race_test
+    PRIVATE rocm_runtime::runtime_headers ${CMAKE_DL_LIBS} GTest::gtest_main
+)
+rj_configure_target(hsa_init_race_test TEST)
+add_dependencies(hsa_init_race_test rocjitsu_shared hsa_init_race_fake_runtime)
+
+if(RJ_INSTALL_TESTS)
+    rj_install_test_target(hsa_init_race_test)
+    install(
+        TARGETS hsa_init_race_fake_runtime
+        LIBRARY DESTINATION ${RJ_INSTALL_TEST_BIN_DIR}
+    )
+endif()
+
+rj_add_test(
+    REQUIRES_INTERPOSER
+    NAME "HsaInitRaceTest.FinalShutdownDuringInit"
+    COMMAND
+        $<TARGET_FILE:hsa_init_race_test>
+        "--gtest_filter=HsaInitRaceTest.FinalShutdownDuringInit"
+    ENVIRONMENT
+        "LD_PRELOAD=${RJ_SANITIZER_PRELOAD_PREFIX}$<TARGET_FILE:rocjitsu_shared>:$<TARGET_FILE:hsa_init_race_fake_runtime>"
+    INSTALL_COMMAND
+        "bin/hsa_init_race_test"
+        "--gtest_filter=HsaInitRaceTest.FinalShutdownDuringInit"
+    INSTALL_ENVIRONMENT
+        "LD_PRELOAD=${RJ_SANITIZER_PRELOAD_PREFIX}\${RJ_INSTALLED_LIBDIR}/${CMAKE_SHARED_LIBRARY_PREFIX}rocjitsu${CMAKE_SHARED_LIBRARY_SUFFIX}:bin/${CMAKE_SHARED_LIBRARY_PREFIX}hsa_init_race_fake_runtime${CMAKE_SHARED_LIBRARY_SUFFIX}"
 )
 
 # --- interposer KFD/DRM integration tests (CLI launcher) ---
@@ -5145,6 +5327,57 @@ if(HSA_RUNTIME64)
         )
     endforeach()
     message(STATUS "HSA init test enabled (found ${HSA_RUNTIME64})")
+
+    add_executable(
+        hsa_signal_wait_watchdog_test
+        hsa_signal_wait_watchdog_test.cpp
+    )
+    target_link_libraries(
+        hsa_signal_wait_watchdog_test
+        PRIVATE
+            rocm_runtime::runtime_headers
+            ${HSA_RUNTIME64}
+            ${CMAKE_DL_LIBS}
+            GTest::gtest_main
+    )
+    target_link_options(
+        hsa_signal_wait_watchdog_test
+        PRIVATE -Wl,-rpath,${RJ_HSA_LIBRARY_DIR}
+    )
+    add_dependencies(hsa_signal_wait_watchdog_test rocjitsu_bin rocjitsu_shared)
+    if(RJ_INSTALL_TESTS)
+        rj_install_test_target(hsa_signal_wait_watchdog_test)
+    endif()
+    foreach(
+        _hsa_test
+        VariableSetOnlyAroundInitAborts
+        ReloadWithVariableAborts
+        HandleInitThenLinkedInitAborts
+        HandleReloadWithVariableAborts
+        WaitSleepsWithoutWatchdog
+        WaitSleepsAfterHandleLoad
+    )
+        rj_add_test(
+            REQUIRES_INTERPOSER
+            NAME "HsaSignalWaitWatchdogTest.${_hsa_test}"
+            COMMAND
+                ${RJ_CLI}
+                --config
+                ${RJ_CDNA4_KMD_CONFIG}
+                --
+                $<TARGET_FILE:hsa_signal_wait_watchdog_test>
+                "--gtest_filter=HsaSignalWaitWatchdogTest.${_hsa_test}"
+            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+            TIMEOUT 120
+            INSTALL_COMMAND
+                "\${RJ_INSTALLED_BINDIR}/rocjitsu"
+                "--config"
+                "\${RJ_INSTALLED_CONFIG_DIR}/${RJ_CDNA4_KMD_CONFIG_NAME}"
+                "--"
+                "bin/hsa_signal_wait_watchdog_test"
+                "--gtest_filter=HsaSignalWaitWatchdogTest.${_hsa_test}"
+        )
+    endforeach()
 
     # --- HSA translate test: CDNA4→RDNA4 on-device verification ---
     # Requires both compiled device kernels AND an RDNA4 GPU on the host.

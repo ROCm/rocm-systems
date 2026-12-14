@@ -8,6 +8,7 @@
 #include "rocjitsu/kmd/linux/cwsr.h"
 #include "rocjitsu/kmd/linux/host_access_guard.h"
 #include "rocjitsu/kmd/linux/host_mapping_lock.h"
+#include "rocjitsu/kmd/linux/host_signal_wait.h"
 #include "rocjitsu/kmd/linux/kfd_ioctl_utils.h"
 #include "rocjitsu/kmd/linux/kfd_topology.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
@@ -3630,6 +3631,9 @@ SimulatedKfd::make_default_sdma_factory(const GpuDevice &gpu) {
        resolve_writeback = cache_writeback_resolver()](const amdgpu::SdmaQueueContext &context) {
         amdgpu::SdmaPacketCallbacks callbacks;
         callbacks.timestamp = [arch] { return amdgpu::gpu_timestamp(arch); };
+        // SDMA interrupts only for signals with an event id, so GPU-only
+        // signals would otherwise reach sleeping host waits only on a poll.
+        callbacks.signal_completed = [] { HostSignalWaitNotifier::instance().notify(); };
         callbacks.acquire_cache_maintenance =
             [ingress_access, cache_coherence, gpu_id, context,
              resolve_writeback](amdgpu::SdmaCacheOperation operation)
@@ -3742,6 +3746,11 @@ void SimulatedKfd::init_command_processors_locked() {
     const auto subscribe_interrupts = [this](bool signal_mailbox_updated) {
       return amdgpu::InterruptSubscription(
           [this, signal_mailbox_updated](uint32_t process_id, uint32_t event_id) {
+            // The command processor interrupts after every signal-decrementing
+            // completion, GPU-only signals included (event id 0). The value is
+            // already stored, so host threads sleeping in the interposer HSA
+            // signal waits can re-check it.
+            HostSignalWaitNotifier::instance().notify();
             if (const auto override = interrupt_override_for_testing_.sink()) {
               override.deliver(process_id, event_id);
               return;
@@ -4030,8 +4039,8 @@ bool SimulatedKfd::register_process_address_spaces(const std::shared_ptr<KfdProc
              },
          .raw_write_gate = proc->raw_write_gate_,
          .data_route =
-             [proc, gpu_id = gpu.gpu_id, endpoint_access](uint64_t address, std::size_t size,
-                                                          amdgpu::VmAccessKind access) {
+             [proc, gpu_id = gpu.gpu_id, endpoint_access, daemon = daemon_mode_](
+                 uint64_t address, std::size_t size, amdgpu::VmAccessKind access) {
                const auto grant = proc->gpu_access_grant(gpu_id, address, size);
                amdgpu::LegacyDataRoute route{
                    // An allowed zero-extent grant found no overlapping allocation
@@ -4066,11 +4075,7 @@ bool SimulatedKfd::register_process_address_spaces(const std::shared_ptr<KfdProc
                  }
                } else if (grant.peer_candidate) {
                  route.route = amdgpu::VmDataRoute::Faulted;
-                 if (access != amdgpu::VmAccessKind::Read &&
-                     access != amdgpu::VmAccessKind::Write) {
-                   return route;
-                 }
-                 if (grant.mixed_peer_owners) {
+                 if (access == amdgpu::VmAccessKind::Execute || grant.mixed_peer_owners) {
                    return route;
                  }
                  const auto endpoint = endpoint_access.lock();
@@ -4078,6 +4083,18 @@ bool SimulatedKfd::register_process_address_spaces(const std::shared_ptr<KfdProc
                    return route;
                  }
                  std::lock_guard lock(endpoint->mutex);
+                 if (access == amdgpu::VmAccessKind::Atomic) {
+                   // The daemon maps the same backing at both UC aliases. Use
+                   // the strict VM atomic instead of a split fabric read/write.
+                   if (daemon && grant.peer_atomic_backing && endpoint->endpoint &&
+                       endpoint->endpoint->allows_functional_atomic(gpu_id,
+                                                                    grant.peer_owner_gpu_id)) {
+                     route.route = amdgpu::VmDataRoute::Local;
+                     route.candidate = amdgpu::LegacyDeferredCandidate::None;
+                     route.synchronous_peer_atomic = true;
+                   }
+                   return route;
+                 }
                  if (endpoint->endpoint &&
                      endpoint->endpoint->can_route(gpu_id, grant.peer_owner_gpu_id)) {
                    route.route = amdgpu::VmDataRoute::Deferred;
@@ -7263,7 +7280,9 @@ int SimulatedKfd::alloc_memory_ioctl(KfdProcess &proc, void *arg) {
     // maps only a short or protected view of the BO.
     const bool private_vram = (args->flags & KFD_IOC_ALLOC_MEM_FLAGS_VRAM) != 0 &&
                               (args->flags & KFD_IOC_ALLOC_MEM_FLAGS_PUBLIC) == 0;
-    if (!is_doorbell && (daemon_mode_ || private_vram)) {
+    // A daemon's mmap view can differ from the client's GPU VA. Back a
+    // GPUVM doorbell at that VA with an alias of the same polling slice.
+    if (daemon_mode_ || (!is_doorbell && private_vram)) {
       auto *mapped =
           safe_mmap(nullptr, alloc.size, PROT_READ | PROT_WRITE, MAP_SHARED, alloc.backing_fd, 0);
       if (mapped == MAP_FAILED) {
@@ -7839,6 +7858,28 @@ int SimulatedKfd::free_memory_ioctl(
   return 0;
 }
 
+namespace {
+constexpr uint32_t kMappableMemoryTypes =
+    KFD_IOC_ALLOC_MEM_FLAGS_VRAM | KFD_IOC_ALLOC_MEM_FLAGS_GTT | KFD_IOC_ALLOC_MEM_FLAGS_USERPTR |
+    KFD_IOC_ALLOC_MEM_FLAGS_DOORBELL;
+
+bool valid_mapping_target(const KfdProcess::GpuAllocation &alloc, bool known_gpu,
+                          bool system_node) {
+  switch (alloc.flags & kMappableMemoryTypes) {
+  case KFD_IOC_ALLOC_MEM_FLAGS_GTT:
+  case KFD_IOC_ALLOC_MEM_FLAGS_USERPTR:
+    return known_gpu || system_node;
+  case KFD_IOC_ALLOC_MEM_FLAGS_VRAM:
+    return known_gpu;
+  case KFD_IOC_ALLOC_MEM_FLAGS_DOORBELL:
+    return known_gpu &&
+           alloc.host_mapping_kind == KfdProcess::GpuAllocation::HostMappingKind::InternalBacking;
+  default:
+    return false;
+  }
+}
+} // namespace
+
 int SimulatedKfd::map_memory_ioctl(KfdProcess &proc, void *arg) {
   auto *args = static_cast<kfd_ioctl_map_memory_to_gpu_args *>(arg);
   if (args->n_success > args->n_devices) {
@@ -7862,9 +7903,7 @@ int SimulatedKfd::map_memory_ioctl(KfdProcess &proc, void *arg) {
                       alloc.handle, alloc.gpu_va, alloc.size, args->n_devices,
                       alloc.host_ptr != nullptr);
   });
-  constexpr uint32_t kMemoryTypes =
-      KFD_IOC_ALLOC_MEM_FLAGS_VRAM | KFD_IOC_ALLOC_MEM_FLAGS_GTT | KFD_IOC_ALLOC_MEM_FLAGS_USERPTR;
-  const uint32_t memory_type = alloc.flags & kMemoryTypes;
+  const uint32_t memory_type = alloc.flags & kMappableMemoryTypes;
   for (uint32_t i = args->n_success; i < args->n_devices; ++i) {
     uint32_t gpu_id = 0;
     const uint64_t offset = uint64_t{i} * sizeof(gpu_id);
@@ -7873,11 +7912,8 @@ int SimulatedKfd::map_memory_ioctl(KfdProcess &proc, void *arg) {
       return -EFAULT;
     }
 
-    const bool system_memory = memory_type == KFD_IOC_ALLOC_MEM_FLAGS_GTT ||
-                               memory_type == KFD_IOC_ALLOC_MEM_FLAGS_USERPTR;
     const GpuDevice *requester = find_gpu(gpu_id);
-    const bool known_gpu = requester || (system_memory && gpu_id == 0 && !gpus_.empty());
-    if (!known_gpu || (!system_memory && memory_type != KFD_IOC_ALLOC_MEM_FLAGS_VRAM)) {
+    if (!valid_mapping_target(alloc, requester != nullptr, gpu_id == 0 && !gpus_.empty())) {
       return -EINVAL;
     }
 
@@ -8021,8 +8057,6 @@ int SimulatedKfd::unmap_memory_ioctl(KfdProcess &proc, void *arg) {
 
   // UNMAP only changes a mapping grant and its shared page-table side effect.
   // FREE_MEMORY_OF_GPU owns the allocation and backing descriptors.
-  constexpr uint32_t kMemoryTypes =
-      KFD_IOC_ALLOC_MEM_FLAGS_VRAM | KFD_IOC_ALLOC_MEM_FLAGS_GTT | KFD_IOC_ALLOC_MEM_FLAGS_USERPTR;
   for (uint32_t i = args->n_success; i < args->n_devices; ++i) {
     uint32_t gpu_id = 0;
     const uint64_t offset = uint64_t{i} * sizeof(gpu_id);
@@ -8043,11 +8077,8 @@ int SimulatedKfd::unmap_memory_ioctl(KfdProcess &proc, void *arg) {
       if (alloc.retirement_in_progress) {
         return -EAGAIN;
       }
-      const uint32_t memory_type = alloc.flags & kMemoryTypes;
-      const bool system_memory = memory_type == KFD_IOC_ALLOC_MEM_FLAGS_GTT ||
-                                 memory_type == KFD_IOC_ALLOC_MEM_FLAGS_USERPTR;
-      const bool known_gpu = find_gpu(gpu_id) || (system_memory && gpu_id == 0 && !gpus_.empty());
-      if (!known_gpu || (!system_memory && memory_type != KFD_IOC_ALLOC_MEM_FLAGS_VRAM) ||
+      if (!valid_mapping_target(alloc, find_gpu(gpu_id) != nullptr,
+                                gpu_id == 0 && !gpus_.empty()) ||
           !alloc.mapped_device_ids.contains(gpu_id)) {
         return -EINVAL;
       }
