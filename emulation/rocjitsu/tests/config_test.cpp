@@ -5436,10 +5436,13 @@ TEST(ConfigLoaderTest, PoolReadyWakeupRunsOutsideTheWaveStateLock) {
   ASSERT_TRUE(cu->pool_driven());
   uint32_t wakeups = 0;
   uint32_t locked_wakeups = 0;
+  // A probe that finds the lock held finishes only once the dispatch releases
+  // it, so keep every probe here rather than wait for it in the callback.
+  std::vector<std::future<size_t>> probes;
   cu->set_on_pool_ready([&] {
     ++wakeups;
-    auto probe = std::async(std::launch::async, [cu] { return cu->num_wfs(); });
-    if (probe.wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
+    probes.push_back(std::async(std::launch::async, [cu] { return cu->num_wfs(); }));
+    if (probes.back().wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
       ++locked_wakeups;
     }
   });
