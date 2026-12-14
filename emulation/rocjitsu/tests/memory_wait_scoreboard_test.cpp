@@ -14,7 +14,10 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vbuffer.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vop1.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/builders.h"
@@ -2011,6 +2014,16 @@ TEST(MemoryWaitExecutionTest, SramEccD16ResultsCoverTheWholeDword) {
        {0xf, 0x3}},
       {rocjitsu::IsaFamily::Cdna5,
        true,
+       vector(cdna5::build_vbuffer(cdna5::kBufferLoadD16B16Vbuffer,
+                                   {.soffset = kModernNullSelector, .vdata = 8, .rsrc = 4})),
+       {0x3, 0}},
+      {rocjitsu::IsaFamily::Cdna5,
+       true,
+       vector(cdna5::build_vbuffer(cdna5::kBufferLoadD16HiB16Vbuffer,
+                                   {.soffset = kModernNullSelector, .vdata = 8, .rsrc = 4})),
+       {0xc, 0}},
+      {rocjitsu::IsaFamily::Cdna5,
+       true,
        vector(cdna5::build_vglobal(cdna5::kGlobalLoadD16B16Vglobal,
                                    {.saddr = 124, .vdst = 8, .vaddr = 0})),
        {0x3, 0}},
@@ -3623,7 +3636,11 @@ struct MemoryWaitOrderingTest : ::testing::Test {
 
   MemoryWaitOrderingTest() : memory("memory_wait_ordering_memory"), l2("memory_wait_ordering_l2") {}
 
-  void setup(rocjitsu::IsaFamily arch, bool replay = false, uint32_t allocated_vgprs = 32) {
+  void check_gfx12_scalar_registers();
+  void check_implicit_scalar_source(const Instruction &consumer);
+
+  void setup(rocjitsu::IsaFamily arch, bool replay = false, uint32_t allocated_vgprs = 32,
+             uint32_t allocated_sgprs = 128) {
     ComputeUnitCore::Config config{};
     config.arch = arch;
     config.memory_wait_diagnostics = MemoryWaitDiagnostics::Warn;
@@ -3634,7 +3651,7 @@ struct MemoryWaitOrderingTest : ::testing::Test {
     config.lds_size_kb = 64;
     ASSERT_NO_FATAL_FAILURE(rocjitsu::test::initialize_compute_unit(cu, "memory_wait_ordering_cu",
                                                                     config, &memory, &l2));
-    wf = cu->dispatch_wf(0, 0x100, 128, allocated_vgprs);
+    wf = cu->dispatch_wf(0, 0x100, allocated_sgprs, allocated_vgprs);
     ASSERT_NE(wf, nullptr);
     wf->set_exec(0b1111);
     wf->set_m0(0);
@@ -3643,7 +3660,9 @@ struct MemoryWaitOrderingTest : ::testing::Test {
     auto &state = wf->ensure_memory_wait_scoreboard();
     state.before(inst, cu->arch());
     state.check_instruction(inst, *wf);
-    cu->track_memory_wait(inst, *wf);
+    if (inst.is_memory_wait_producer()) {
+      cu->track_memory_wait(inst, *wf);
+    }
     wf->pc += 8;
   }
   template <size_t N> void track(const std::array<uint32_t, N> &words) {
@@ -3782,21 +3801,90 @@ struct MemoryWaitOrderingTest : ::testing::Test {
   }
 };
 
-TEST_F(MemoryWaitOrderingTest, Rdna4ScalarChecksIncludeWholeTuplesAndSpecialRegisters) {
-  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Rdna4));
-  auto decoder = Decoder::create(cu->arch());
+TEST_F(MemoryWaitOrderingTest, D16BufferDescriptorAndExecMaskControlResultAndCounter) {
+  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna5));
+  const auto words = cdna5::build_vbuffer(cdna5::kBufferLoadD16HiB16Vbuffer,
+                                          {.soffset = kModernNullSelector, .vdata = 8, .rsrc = 4});
+  auto decoded = Decoder::create(cu->arch())->decode_window(words);
+  ASSERT_TRUE(decoded.succeeded());
+  auto &load = *decoded.value();
+  ASSERT_TRUE(load.has_builtin_operands(cu->arch()));
+  ASSERT_TRUE(load.dst_operand(0)->decoded_whole_vgpr());
   auto &state = wf->ensure_memory_wait_scoreboard();
-  const auto check = [&](const auto &words, RegisterRef pending, bool hazard) {
+  wf->set_exec(0);
+  track(load);
+  EXPECT_EQ(state.outstanding(WaitCounterKind::Load), 0u);
+
+  wf->set_exec(0b0101);
+  cu->write_sgpr(wf->sgpr_alloc().base + 7, 0);
+  track(load);
+  ASSERT_EQ(state.events().size(), 1u);
+  EXPECT_EQ(state.events().front().lanes, 0b0101u);
+  EXPECT_EQ(state.events().front().bytes, 0xf);
+
+  // A non-buffer descriptor consumes a FIFO position without writing any lanes.
+  cu->write_sgpr(wf->sgpr_alloc().base + 7, 1u << 30);
+  track(load);
+  EXPECT_EQ(state.outstanding(WaitCounterKind::Load), 2u);
+  state.wait(WaitCounterKind::Load, 1);
+  EXPECT_TRUE(state.empty());
+}
+
+TEST_F(MemoryWaitOrderingTest, D16BufferLoadRespectsCustomCounterObligations) {
+  struct Load : cdna5::BufferLoadD16B16Vbuffer {
+    Load(const uint32_t *words, WaitCounterType type, bool count_empty)
+        : BufferLoadD16B16Vbuffer(words) {
+      set_memory_issue_info({{type, MemoryCompletionClass::VMEM, 2}}, true, count_empty);
+    }
+  };
+  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna5));
+  const auto words = cdna5::build_vbuffer(cdna5::kBufferLoadD16B16Vbuffer,
+                                          {.soffset = kModernNullSelector, .vdata = 8, .rsrc = 4});
+  auto &state = wf->ensure_memory_wait_scoreboard();
+  // A model-only binding cannot resolve the VGPR for a memory write.
+  IsaDecoder<cdna5::Isa, IsaFamily::Cdna5> model;
+  auto model_only = model.decode_window(words);
+  ASSERT_TRUE(model_only.succeeded());
+  ASSERT_FALSE(model_only.value()->has_builtin_operands(cu->arch()));
+  cu->write_sgpr(wf->sgpr_alloc().base + 7, 0);
+  track(*model_only.value());
+  EXPECT_EQ(state.outstanding(WaitCounterKind::Load), 1u);
+  EXPECT_TRUE(state.empty());
+
+  ScopedIsaExecutionBackend backend(&cdna5::execution_backend());
+  state.clear();
+  wf->set_exec(0);
+  Load counted(words.data(), WaitCounterType::LOADCNT, true);
+  ASSERT_TRUE(counted.dst_operand(0)->decoded_whole_vgpr());
+  ASSERT_FALSE(counted.has_builtin_operands(cu->arch()));
+  track(counted);
+  EXPECT_EQ(state.outstanding(WaitCounterKind::Load), 2u);
+  EXPECT_TRUE(state.empty());
+
+  // An increment on another counter does not widen the classified LOAD event.
+  state.clear();
+  wf->set_exec(1);
+  Load other_counter(words.data(), WaitCounterType::DSCNT, false);
+  track(other_counter);
+  EXPECT_EQ(state.outstanding(WaitCounterKind::Load), 1u);
+  EXPECT_EQ(state.outstanding(WaitCounterKind::Ds), 0u);
+}
+
+auto scalar_hazard_checker(Wavefront &wf, bool mixed = true) {
+  return [&wf, mixed, decoder = Decoder::create(wf.cu().arch())](
+             std::span<const uint32_t> words, RegisterRef pending, bool hazard,
+             WaitCounterKind counter = WaitCounterKind::Km) {
+    auto &state = wf.ensure_memory_wait_scoreboard();
     auto decoded = decoder->decode_window(words);
     ASSERT_TRUE(decoded.succeeded());
+    ASSERT_TRUE(decoded.value()->has_builtin_operands(wf.cu().arch()));
     SCOPED_TRACE(decoded.value()->mnemonic());
     SCOPED_TRACE(pending.index);
     state.clear();
     bool reported = false;
     state.bind(0x200, &reported, [](void *p, const auto &) { *static_cast<bool *>(p) = true; });
-    state.add(
-        {state.issue(WaitCounterKind::Km, true), 0x100, ~0ull, pending, WaitCounterKind::Km, 0xf});
-    if (pending.cls == RegClass::VGPR) {
+    state.add({state.issue(counter, true), 0x100, ~0ull, pending, counter, 0xf});
+    if (mixed && pending.cls == RegClass::VGPR) {
       state.add({state.issue(WaitCounterKind::Km, true),
                  0x104,
                  ~0ull,
@@ -3804,19 +3892,70 @@ TEST_F(MemoryWaitOrderingTest, Rdna4ScalarChecksIncludeWholeTuplesAndSpecialRegi
                  WaitCounterKind::Km,
                  0xf});
     }
-    state.check_instruction(*decoded.value(), *wf);
+    state.check_instruction(*decoded.value(), wf);
     EXPECT_EQ(reported, hazard);
   };
+}
 
+// RDNA4 and CDNA5 share these GFX12 instruction encodings.
+void MemoryWaitOrderingTest::check_gfx12_scalar_registers() {
+  const auto check = scalar_hazard_checker(*wf);
   const auto add = rdna4::build_sop2(rdna4::kSAddNcU64, {.ssrc0 = 0, .ssrc1 = 2, .sdst = 8});
   check(add, {RegClass::SGPR, 3, 1}, true);
   check(add, {RegClass::SGPR, 9, 1}, true);
   check(add, {RegClass::SGPR, 4, 1}, false);
+  for (const auto opcode : {rdna4::kSCmpEqU64, rdna4::kSCmpLgU64}) {
+    const auto cmp = rdna4::build_sopc(opcode, {.ssrc0 = 2, .ssrc1 = 6});
+    check(cmp, {RegClass::SGPR, 3, 1}, true);
+    check(cmp, {RegClass::SGPR, 7, 1}, true);
+    check(cmp, {RegClass::SGPR, 4, 1}, false);
+    check(cmp, {RegClass::SCC, 0, 1}, true);
+  }
+  // GFX12 SOP2 can preserve half a destination or mix dword and pair sources.
+  const auto half = rdna4::build_sop2(rdna4::kSAddF16, {.ssrc0 = 2, .ssrc1 = 6, .sdst = 8});
+  check(half, {RegClass::SGPR, 6, 1}, true);
+  check(half, {RegClass::SGPR, 8, 1}, true);
+  check(half, {RegClass::SGPR, 9, 1}, false);
+  const auto extract = rdna4::build_sop2(rdna4::kSBfeU64, {.ssrc0 = 2, .ssrc1 = 6, .sdst = 8});
+  check(extract, {RegClass::SGPR, 3, 1}, true);
+  check(extract, {RegClass::SGPR, 7, 1}, false);
+  check(extract, {RegClass::SGPR, 9, 1}, true, WaitCounterKind::X);
+  const auto ordered = rdna4::build_sopc(rdna4::kSCmpOF32, {.ssrc0 = 2, .ssrc1 = 6});
+  check(ordered, {RegClass::SGPR, 2, 1}, true);
+  check(ordered, {RegClass::SCC, 0, 1}, true);
+  check(ordered, {RegClass::SGPR, 8, 1}, false);
+  const auto shift = rdna4::build_sop2(rdna4::kSLshrB64, {.ssrc0 = 2, .ssrc1 = 4, .sdst = 8});
+  check(shift, {RegClass::SGPR, 3, 1}, true);
+  check(shift, {RegClass::SGPR, 4, 1}, true);
+  check(shift, {RegClass::SGPR, 5, 1}, false);
+  check(shift, {RegClass::SGPR, 9, 1}, true);
+  check(shift, {RegClass::SCC, 0, 1}, true);
+  check(rdna4::build_sopp(rdna4::kSCbranchScc1, {.simm16 = 3}), {RegClass::SCC, 0, 1}, true);
+  // The offset is an immediate. These branches also read a fieldless wave mask.
+  for (const auto op : {rdna4::kSCbranchVccz, rdna4::kSCbranchVccnz, rdna4::kSCbranchExecz,
+                        rdna4::kSCbranchExecnz}) {
+    const auto condition =
+        op == rdna4::kSCbranchVccz || op == rdna4::kSCbranchVccnz ? RegClass::VCC : RegClass::EXEC;
+    const auto branch = rdna4::build_sopp(op, {.simm16 = 3});
+    check(branch, {condition, 0, 1}, true);
+    check(branch, {RegClass::SGPR, 3, 1}, false);
+    check(branch, {RegClass::SGPR, 4, 1}, false);
+  }
+  check(rdna4::build_sopp(rdna4::kSBranch, {.simm16 = 3}), {RegClass::SGPR, 3, 1}, false);
+  if (cu->arch() == IsaFamily::Cdna5) {
+    check(cdna5::build_sopp(cdna5::kSSetVgprMsb, {.simm16 = 3}), {RegClass::SGPR, 3, 1}, false);
+  }
   const auto load = rdna4::build_smem(rdna4::kSLoadB96, {.sbase = 2, .sdata = 8, .soffset = 6});
   check(load, {RegClass::SGPR, 5, 1}, true);
   check(load, {RegClass::SGPR, 6, 1}, true);
   check(load, {RegClass::SGPR, 10, 1}, true);
   check(load, {RegClass::SGPR, 11, 1}, false);
+  const auto last_pair = rdna4::build_sop1(rdna4::kSMovB64, {.ssrc0 = 104, .sdst = 8});
+  check(last_pair, {RegClass::SGPR, 105, 1}, true);
+  check(last_pair, {RegClass::SGPR, 103, 1}, false);
+  // A held source permits a read, but still blocks a write to either dword.
+  check(last_pair, {RegClass::SGPR, 105, 1}, false, WaitCounterKind::X);
+  check(last_pair, {RegClass::SGPR, 9, 1}, true, WaitCounterKind::X);
   check(rdna4::build_sop2(rdna4::kSCselectB32), {RegClass::SCC, 0, 1}, true);
   check(rdna4::build_sop1(rdna4::kSMovB32, {.ssrc0 = 107}), {RegClass::VCC, 1, 1}, true);
   // A scalar miss must still check the vector operands and implicit EXEC read.
@@ -3826,6 +3965,180 @@ TEST_F(MemoryWaitOrderingTest, Rdna4ScalarChecksIncludeWholeTuplesAndSpecialRegi
   check(vadd, {RegClass::VGPR, 2, 1}, true);
   check(vadd, {RegClass::VGPR, 4, 1}, true);
   check(vadd, {RegClass::VGPR, 3, 1}, false);
+  const auto vadd_inline =
+      rdna4::build_vop2(rdna4::kVAddNcU32Vop2, {.src0 = 129, .vsrc1 = 2, .vdst = 4});
+  check(vadd_inline, {RegClass::SGPR, 1, 1}, false);
+  check(vadd_inline, {RegClass::VGPR, 2, 1}, true);
+  const auto cvt = rdna4::build_vop1(rdna4::kVCvtU32F64Vop1, {.src0 = 2, .vdst = 4});
+  check(cvt, {RegClass::SGPR, 3, 1}, true);
+  check(cvt, {RegClass::SGPR, 4, 1}, false);
+  const auto masks = rdna4::build_sop2(rdna4::kSAndB64, {.ssrc0 = 106, .ssrc1 = 126, .sdst = 8});
+  check(masks, {RegClass::VCC, 1, 1}, true);
+  check(masks, {RegClass::EXEC, 1, 1}, true);
+  check(masks, {RegClass::SGPR, 7, 1}, false);
+  check(rdna4::build_sop1(rdna4::kSMovB32, {.ssrc0 = 8, .sdst = 127}), {RegClass::EXEC, 1, 1}, true,
+        WaitCounterKind::X);
+  const auto carry =
+      rdna4::build_vop3_sdst_enc(rdna4::kVAddCoCiU32Vop3SdstEnc,
+                                 {.vdst = 4, .sdst = 106, .src0 = 258, .src1 = 128, .src2 = 106});
+  check(carry, {RegClass::VCC, 0, 1}, true);
+  check(carry, {RegClass::VCC, 1, 1}, wf->wf_size() == 64);
+  check(carry, {RegClass::VGPR, 2, 1}, true);
+  check(carry, {RegClass::VGPR, 3, 1}, false);
+  // The fieldless VCC can be either a condition input or a comparison result.
+  check(rdna4::build_vop2(rdna4::kVCndmaskB32Vop2), {RegClass::VCC, 0, 1}, true);
+  check(rdna4::build_vopc(rdna4::kVCmpLeU32Vopc), {RegClass::VCC, 0, 1}, true);
+  const auto first = rdna4::build_vop1(rdna4::kVReadfirstlaneB32Vop1, {.src0 = 258, .vdst = 5});
+  check(first, {RegClass::EXEC, 0, 1}, true);
+  check(first, {RegClass::SGPR, 5, 1}, true);
+  check(first, {RegClass::SGPR, 6, 1}, false);
+  check(first, {RegClass::VGPR, 2, 1}, true);
+  check(first, {RegClass::VGPR, 5, 1}, false);
+  if (cu->arch() == IsaFamily::Cdna5) {
+    // The result is v[0:3], but the tied accumulator reads v[0:7].
+    // All listed vector operands fit and none of them covers v6.
+    const auto sparse = cdna5::build_vop3p(cdna5::kVSwmmacBf16f3216x16x64Bf16Vop3p,
+                                           {.vdst = 0, .src0 = 264, .src1 = 272, .src2 = 271});
+    check(sparse, {RegClass::VGPR, 6, 1}, true, WaitCounterKind::Load);
+    check(sparse, {RegClass::SGPR, 7, 1}, false);
+  }
+}
+
+TEST_F(MemoryWaitOrderingTest, Rdna4ScalarChecksIncludeWholeTuplesAndSpecialRegisters) {
+  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Rdna4));
+  check_gfx12_scalar_registers();
+}
+
+TEST_F(MemoryWaitOrderingTest, Cdna5ScalarChecksIncludeWholeTuplesAndSpecialRegisters) {
+  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna5));
+  check_gfx12_scalar_registers();
+}
+
+TEST_F(MemoryWaitOrderingTest, Gfx11ScalarChecksCoverCarryAndMixedRegisterDependencies) {
+  for (const auto arch : {IsaFamily::Rdna3, IsaFamily::Rdna3_5}) {
+    SCOPED_TRACE(arch);
+    ASSERT_NO_FATAL_FAILURE(setup(arch));
+    const auto check = scalar_hazard_checker(*wf);
+    const auto carry = rdna3::build_sop2(rdna3::kSAddcU32, {.ssrc0 = 1, .ssrc1 = 2, .sdst = 4});
+    check(carry, {RegClass::SCC, 0, 1}, true);
+    check(carry, {RegClass::SGPR, 3, 1}, false);
+    check(carry, {RegClass::SGPR, 4, 1}, true);
+    check(rdna3::build_sopc(rdna3::kSCmpEqU64, {.ssrc0 = 2, .ssrc1 = 6}), {RegClass::SGPR, 7, 1},
+          true);
+    check(rdna3::build_sopp(rdna3::kSCbranchExecnz), {RegClass::EXEC, 0, 1}, true);
+    check(rdna3::build_sop1(rdna3::kSMovB32, {.ssrc0 = 107}), {RegClass::VCC, 1, 1}, true);
+    const auto add = rdna3::build_vop2(rdna3::kVAddNcU32Vop2, {.src0 = 1, .vsrc1 = 2, .vdst = 4});
+    check(add, {RegClass::SGPR, 1, 1}, true);
+    check(add, {RegClass::VGPR, 2, 1}, true);
+    check(add, {RegClass::VGPR, 3, 1}, false);
+    check(add, {RegClass::EXEC, 0, 1}, true);
+    check(rdna3::build_vop2(rdna3::kVCndmaskB32Vop2), {RegClass::VCC, 0, 1}, true);
+    if (arch == IsaFamily::Rdna3_5) {
+      // The unallocated vector source selects v0 on GFX11.5.
+      const auto outside =
+          rdna3_5::build_vop2(rdna3_5::kVAddNcU32Vop2, {.src0 = 1, .vsrc1 = 32, .vdst = 4});
+      check(outside, {RegClass::VGPR, 0, 1}, true);
+      const auto fmac =
+          rdna3_5::build_sop2(rdna3_5::kSFmacF16, {.ssrc0 = 2, .ssrc1 = 6, .sdst = 8});
+      check(fmac, {RegClass::SGPR, 8, 1}, true);
+      check(fmac, {RegClass::SGPR, 9, 1}, false);
+    }
+    const auto load =
+        rdna3::build_smem(rdna3::kSLoadB128, {.sbase = 2, .sdata = 8, .soffset = 125});
+    check(load, {RegClass::M0, 0, 1}, true);
+    check(load, {RegClass::SGPR, 11, 1}, true);
+    check(load, {RegClass::SGPR, 12, 1}, false);
+    wf->halt();
+  }
+}
+
+TEST_F(MemoryWaitOrderingTest, Cdna4ScalarChecksRespectRoundedAllocationAndScratchAliases) {
+  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna4, false, 32, 10));
+  const auto check = scalar_hazard_checker(*wf);
+  const auto move = [](uint8_t source) {
+    return cdna4::build_sop1(cdna4::kSMovB64, {.ssrc0 = source, .sdst = 8});
+  };
+  // The rounded block holds s[14:15]. The next pair reads s[0:1].
+  check(move(14), {RegClass::SGPR, 15, 1}, true);
+  check(move(14), {RegClass::SGPR, 1, 1}, false);
+  check(move(16), {RegClass::SGPR, 1, 1}, true);
+  check(move(102), {RegClass::FLAT_SCRATCH, 1, 1}, true);
+  check(move(126), {RegClass::EXEC, 1, 1}, true);
+  check(cdna4::build_sopp(cdna4::kSCbranchVccz), {RegClass::VCC, 1, 1}, true);
+  check(cdna4::build_sopc(cdna4::kSCmpLgU64, {.ssrc0 = 16, .ssrc1 = 2}), {RegClass::SGPR, 1, 1},
+        true);
+  const auto add = cdna4::build_vop2(cdna4::kVAddU32Vop2, {.src0 = 16, .vsrc1 = 2, .vdst = 4});
+  check(add, {RegClass::SGPR, 0, 1}, true);
+  check(add, {RegClass::SGPR, 1, 1}, false);
+  check(add, {RegClass::VGPR, 2, 1}, true);
+  // The allocation holds 32 registers but the ordinary bank ends at v23.
+  // An unrelated scalar producer must not change how the vector source is resolved.
+  wf->set_accum_offset(24);
+  const auto split = cdna4::build_vop2(cdna4::kVAddU32Vop2, {.src0 = 1, .vsrc1 = 24, .vdst = 4});
+  for (bool mixed : {false, true}) {
+    const auto check_split = scalar_hazard_checker(*wf, mixed);
+    check_split(split, {RegClass::VGPR, 0, 1}, true);
+    check_split(split, {RegClass::VGPR, 24, 1}, false);
+    const auto move_vgpr = cdna4::build_vop1(cdna4::kVMovB32Vop1, {.src0 = 256 + 24, .vdst = 4});
+    check_split(move_vgpr, {RegClass::VGPR, 0, 1}, true);
+    check_split(move_vgpr, {RegClass::VGPR, 24, 1}, false);
+  }
+  const auto load = cdna4::build_smem(cdna4::kSLoadDword, {.sbase = 2, .sdata = 8, .offset = 124});
+  check(load, {RegClass::M0, 0, 1}, true);
+  check(load, {RegClass::SGPR, 5, 1}, true);
+}
+
+TEST_F(MemoryWaitOrderingTest, SplitValuSourceReadsPendingVgprZeroAfterLdsLoad) {
+  // ACCUM_OFFSET leaves v0-v23 and a0-a7. A VALU source selecting v24
+  // reads v0, even when the only outstanding result is the LDS load.
+  const auto check = [&](IsaFamily arch, const auto &add) {
+    SCOPED_TRACE(static_cast<unsigned>(arch));
+    ASSERT_NO_FATAL_FAILURE(setup(arch));
+    wf->set_accum_offset(24);
+    lds_load(0);
+    EXPECT_EQ(cu->memory_wait_diagnostic_count(), 0u);
+    track(add);
+    EXPECT_EQ(cu->memory_wait_diagnostic_count(), 1u);
+  };
+  check(IsaFamily::Cdna2,
+        cdna2::build_vop2(cdna2::kVAddU32Vop2, {.src0 = 1, .vsrc1 = 24, .vdst = 4}));
+  check(IsaFamily::Cdna3,
+        cdna3::build_vop2(cdna3::kVAddU32Vop2, {.src0 = 1, .vsrc1 = 24, .vdst = 4}));
+  check(IsaFamily::Cdna4,
+        cdna4::build_vop2(cdna4::kVAddU32Vop2, {.src0 = 1, .vsrc1 = 24, .vdst = 4}));
+}
+
+TEST_F(MemoryWaitOrderingTest, Cdna4MatrixChecksBothBanksInASplitAllocation) {
+  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna4));
+  wf->set_accum_offset(24); // v0-v23 and a0-a7.
+  const auto matrix = [](uint16_t a) {
+    return cdna4::build_vop3p_mfma(
+        cdna4::kVMfmaF3216x16x16Bf16Vop3pMfma,
+        {.vdst = 4, .acc_cd = 1, .src0 = a, .src1 = 256 + 2, .src2 = 256});
+  };
+  for (bool mixed : {false, true}) {
+    const auto check = scalar_hazard_checker(*wf, mixed);
+    const auto words = matrix(256 + 22);
+    check(words, {RegClass::VGPR, 23, 1}, true);
+    check(words, {RegClass::VGPR, 256 + 3, 1}, true);
+    check(words, {RegClass::VGPR, 256 + 7, 1}, true);
+    check(words, {RegClass::VGPR, 7, 1}, false);
+    check(words, {RegClass::VGPR, 256 + 8, 1}, false);
+    // Missing ordinary inputs can fall back to v0 despite valid accumulators.
+    check(matrix(256 + 24), {RegClass::VGPR, 0, 1}, true);
+  }
+}
+
+TEST_F(MemoryWaitOrderingTest, Cdna4ScalarControlChecksDynamicBranchStackAndM0) {
+  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna4));
+  const auto check = scalar_hazard_checker(*wf);
+  // A divergent fork with immediate sources pushes to s[4:7] at CSP=1.
+  wf->set_cond_stack_ptr(1);
+  const auto fork = cdna4::build_sop2(cdna4::kSCbranchGFork, {.ssrc0 = 129, .ssrc1 = 128});
+  check(fork, {RegClass::SGPR, 7, 1}, true);
+  check(fork, {RegClass::SGPR, 8, 1}, false);
+  check(cdna4::build_sop2(cdna4::kSRfeRestoreB64), {RegClass::PC, 0, 1}, true);
+  check(cdna4::build_sopc(cdna4::kSSetGprIdxOn), {RegClass::M0, 0, 1}, true);
 }
 
 TEST_F(MemoryWaitOrderingTest, Gfx10FetchesShareVmcntButOrderWritesByType) {
@@ -3970,6 +4283,126 @@ TEST_F(MemoryWaitOrderingTest, Gfx10ValuWaitChecksFollowLogicalVgprAllocation) {
     ASSERT_NO_FATAL_FAILURE(consume(dropped, 1, false));
     wf->halt();
   }
+}
+
+void MemoryWaitOrderingTest::check_implicit_scalar_source(const Instruction &consumer) {
+  auto &state = wf->ensure_memory_wait_scoreboard();
+  state.clear();
+  unsigned reports = 0;
+  state.bind(0x200, &reports, [](void *p, const auto &) { ++*static_cast<unsigned *>(p); });
+  state.add({state.issue(WaitCounterKind::Km, true),
+             0x100,
+             ~0ull,
+             {RegClass::SGPR, 4, 1},
+             WaitCounterKind::Km,
+             0xf});
+  state.check_instruction(consumer, *wf);
+  EXPECT_EQ(reports, 1u);
+}
+
+TEST_F(MemoryWaitOrderingTest, EncodedCustomValuChecksImplicitScalarUse) {
+  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna5));
+  // A custom decoder can describe an encoded scalar source as an implicit
+  // register read. The inherited executor still consumes src0 and vdst.
+  class ImplicitSource final : public cdna5::VCvtF32I32Vop1 {
+  public:
+    explicit ImplicitSource(const uint32_t *words) : VCvtF32I32Vop1(words) { num_src_ = 0; }
+
+    void implicit_uses(RegisterSet &uses) const override {
+      uses.expand(RegisterRef{RegClass::SGPR, static_cast<uint16_t>(src0.encoding_value()), 1});
+    }
+  };
+  const auto words = cdna5::build_vop1(cdna5::kVCvtF32I32Vop1, {.src0 = 4, .vdst = 1});
+  auto decoded = Decoder::create(IsaFamily::Cdna5)->decode_window(words);
+  ASSERT_TRUE(decoded.succeeded());
+  EXPECT_TRUE(decoded.value()->has_builtin_operands(IsaFamily::Cdna5));
+  EXPECT_FALSE(decoded.value()->has_builtin_operands(IsaFamily::Rdna4));
+  // A built-in provider may also serve a model-only binding.
+  IsaDecoder<cdna5::Isa, IsaFamily::Cdna5> model;
+  auto model_only = model.decode_window(words);
+  ASSERT_TRUE(model_only.succeeded());
+  EXPECT_FALSE(model_only.value()->has_builtin_operands(IsaFamily::Cdna5));
+  const auto custom_backend = cdna5::execution_backend();
+  IsaDecoder<cdna5::Isa> custom(&custom_backend);
+  auto custom_decode = custom.decode_window(words);
+  ASSERT_TRUE(custom_decode.succeeded());
+  EXPECT_FALSE(custom_decode.value()->has_builtin_operands(IsaFamily::Cdna5));
+
+  ScopedIsaExecutionBackend backend(&cdna5::execution_backend());
+  const ImplicitSource consumer(words.data());
+  ASSERT_NE(consumer.execute, nullptr);
+  EXPECT_FALSE(consumer.has_builtin_operands(IsaFamily::Cdna5));
+  ASSERT_NE(consumer.raw_encoding(), nullptr);
+  ASSERT_EQ(consumer.amdgpu_operation(), Operation::V_CVT_F32_I32);
+  ASSERT_TRUE(consumer.flags() & DIRECT_REGISTER_ACCESSES);
+
+  check_implicit_scalar_source(consumer);
+}
+
+TEST_F(MemoryWaitOrderingTest, CustomValuChecksImplicitScalarUses) {
+  class CustomValu final : public Instruction {
+  public:
+    CustomValu(Operation op, const uint32_t *bytes) : Instruction("custom_valu", nullptr) {
+      flags_ = VALU | DIRECT_REGISTER_ACCESSES;
+      set_amdgpu_operation(op);
+      raw_encoding_ = bytes;
+      size_ = bytes ? 4 : 0;
+    }
+
+    void implicit_uses(RegisterSet &uses) const override {
+      uses.expand(RegisterRef{RegClass::SGPR, 4, 1});
+    }
+  };
+
+  // Neither an unknown encoding nor a synthetic operation without instruction
+  // bytes promises a complete list of scalar operands.
+  const uint32_t word = 0;
+  const CustomValu unknown(Operation::Unknown, &word);
+  const CustomValu synthetic(Operation::V_ADD_NC_U32, nullptr);
+  for (const auto arch : {IsaFamily::Cdna4, IsaFamily::Rdna3, IsaFamily::Rdna3_5, IsaFamily::Rdna4,
+                          IsaFamily::Cdna5}) {
+    SCOPED_TRACE(arch);
+    ASSERT_NO_FATAL_FAILURE(setup(arch));
+    check_implicit_scalar_source(unknown);
+    check_implicit_scalar_source(synthetic);
+    wf->halt();
+  }
+}
+
+TEST_F(MemoryWaitOrderingTest, Cdna5MixedWaitChecksUseDelegatedVectorSource) {
+  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna5));
+  auto decoder = Decoder::create(cu->arch());
+  const auto decode = [&](uint8_t vsrc1) {
+    return decoder->decode_window(
+        cdna5::build_vop2(cdna5::kVAddNcU32Vop2, {.src0 = 1, .vsrc1 = vsrc1, .vdst = 4}));
+  };
+  auto consumer = decode(2);
+  auto replacement = decode(5);
+  ASSERT_TRUE(consumer.succeeded());
+  ASSERT_TRUE(consumer.value()->has_builtin_operands(cu->arch()));
+  ASSERT_TRUE(replacement.succeeded());
+  auto &state = wf->ensure_memory_wait_scoreboard();
+  unsigned reports = 0;
+  state.bind(0x200, &reports, [](void *p, const auto &) { ++*static_cast<unsigned *>(p); });
+  state.add({state.issue(WaitCounterKind::Km, true),
+             0x100,
+             ~0ull,
+             {RegClass::SGPR, 7, 1},
+             WaitCounterKind::Km,
+             0xf});
+  state.add({state.issue(WaitCounterKind::Load),
+             0x108,
+             ~0ull,
+             {RegClass::VGPR, 5, 1},
+             WaitCounterKind::Load,
+             0xf});
+  state.check_instruction(*consumer.value(), *wf);
+  EXPECT_EQ(reports, 0u);
+
+  ScopedOperandDelegate binding(*const_cast<Operand *>(consumer.value()->src_operand(1)),
+                                const_cast<Operand *>(replacement.value()->src_operand(1)));
+  state.check_instruction(*consumer.value(), *wf);
+  EXPECT_EQ(reports, 1u);
 }
 
 TEST_F(MemoryWaitOrderingTest, Cdna2ValuReadsTheFallbackRegisterAndSkipsInvalidDestinations) {
@@ -4289,6 +4722,36 @@ TEST_F(MemoryWaitOrderingTest, Gfx10SubvectorChecksOnlyActualScratchWrites) {
       }
     }
   }
+}
+
+TEST_F(MemoryWaitOrderingTest, DirectSourcesCoverCompleteTuplesAtTheAllocationBoundary) {
+  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna5));
+  auto decoder = Decoder::create(cu->arch());
+  auto &state = wf->ensure_memory_wait_scoreboard();
+  auto check = [&](const auto &words, uint16_t first) {
+    auto decoded = decoder->decode_window(words);
+    ASSERT_TRUE(decoded.succeeded());
+    ASSERT_TRUE(decoded.value()->flags() & DIRECT_REGISTER_ACCESSES);
+    for (uint16_t reg = first - 1; reg < 32; ++reg) {
+      state.clear();
+      bool hazard = false;
+      state.bind(0x200, &hazard, [](void *p, const auto &) { *static_cast<bool *>(p) = true; });
+      state.add({state.issue(WaitCounterKind::Load),
+                 0x100,
+                 1,
+                 {RegClass::VGPR, reg, 1},
+                 WaitCounterKind::Load,
+                 0xf});
+      state.check_instruction(*decoded.value(), *wf);
+      EXPECT_EQ(hazard, reg >= first) << decoded.value()->mnemonic() << " v" << reg;
+    }
+  };
+  check(cdna5::build_vop1(cdna5::kVMovB32Vop1, {.src0 = 256 + 31, .vdst = 0}), 31);
+  check(cdna5::build_vop1(cdna5::kVCvtU32F64Vop1, {.src0 = 256 + 30, .vdst = 0}), 30);
+  check(cdna5::build_vds(cdna5::kDsStoreB128Vds, {.addr = 0, .data0 = 28}), 28);
+  check(cdna5::build_vop3p(cdna5::kVWmmaF3216x16x32Bf16Vop3p,
+                           {.vdst = 0, .src0 = 256 + 24, .src1 = 256 + 8, .src2 = 256}),
+        24);
 }
 
 TEST_F(MemoryWaitOrderingTest, PairedDsWriteIgnoresSecondSourceOnlyForEqualOffsets) {

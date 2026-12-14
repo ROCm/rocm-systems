@@ -782,6 +782,29 @@ test_categories:
     env_variables:
       - "RCCL_HOST_HIER_ALLREDUCE=1"
       - "RCCL_TEST_HOST_HIER_HOSTS=2"
+  standard_env_pat_rearch:
+    description: "PAT lazy connect on the rearch enqueue path. NCCL_ENQUEUE_REARCH_ENABLE is cached for the process lifetime, so it is set before launch; standard_env_pat_legacy runs the same tests on the legacy path. RCCL_TEST_PAT_HOST_PER_RANK gives each rank its own host id, so a single-host launch still has one rank per node."
+    test_patterns:
+      - "PatLazyInitMPITest.*"
+    exclude_windows: *mpi_exclude_windows
+    labels: *mpi_standard_labels
+    env_variables:
+      - "NCCL_DEBUG=INFO"
+      - "NCCL_LAUNCH_MODE=GROUP"
+      - "NCCL_ENQUEUE_REARCH_ENABLE=1"
+      - "RCCL_TEST_PAT_HOST_PER_RANK=1"
+  standard_env_pat_legacy:
+    description: "PAT lazy connect on the legacy enqueue path with one rank per node as RCCL sees it. RCCL_TEST_PAT_HOST_PER_RANK gives each rank its own host id, so a single-host launch still qualifies; standard runs these tests without it, and earlier tests there fix the host id for the whole process. NCCL_ENQUEUE_REARCH_ENABLE is left unset, so this is the legacy counterpart of standard_env_pat_rearch."
+    test_patterns:
+      - "PatLazyInitMPITest.*"
+    exclude_windows: *mpi_exclude_windows
+    labels: *mpi_standard_labels
+    env_variables:
+      - "NCCL_DEBUG=INFO"
+      - "NCCL_LAUNCH_MODE=GROUP"
+      - "RCCL_TEST_PAT_HOST_PER_RANK=1"
+      # Direct AllGather is cached per process and takes a small AllGather before PAT on the legacy path.
+      - "RCCL_DIRECT_ALLGATHER_DISABLE=1"
   standard_env_dda_ipc_ll:
     description: "DDA LL one-shots over the IPC LL region on gfx950 and gfx942. RCCL_PARAM caches RCCL_DDA_IPC_LL_THRESHOLD for the process lifetime, so it is set before launch. It covers AllReduce and ReduceScatter only, so Broadcast LL stays on at its 256 KiB table cap. Needs exactly 8 ranks on one node; skips otherwise and when the caps are lower."
     test_patterns:
@@ -1064,6 +1087,8 @@ execution_settings:
     quick_env_dda_allgather_threshold: 1200
     standard: 1200
     standard_env_gdr_flush_flag: 1200
+    standard_env_pat_rearch: 1200
+    standard_env_pat_legacy: 1200
     standard_env_gdr_flush_flag_4qps: 1200
     standard_env_gdr_flush_flag_4qps_split: 1200
     standard_env_netib_inline: 1200
