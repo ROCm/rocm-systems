@@ -215,15 +215,16 @@ example follow.
       command prompts. You can install these manually, but then you must manage
       them manually.
 
-    Visual Studio 2017 and later are detectable as COM object instances via WMI.
-    To set up a command line from any shell for the latest Visual Studio's
-    default Visual C++ toolset and add the ROCm ``bin`` and ``lib\llvm\bin``
-    directories to ``PATH``, run:
+    Visual Studio 2017 and later (including Build Tools for Visual Studio) ship
+    with ``vswhere.exe`` to locate installations. To set up a command line from
+    any shell for the latest Visual C++ toolset and add the ROCm ``bin`` and
+    ``lib\llvm\bin`` directories to ``PATH``, run:
 
     .. code-block:: powershell
 
-      $InstallationPath = Get-CimInstance MSFT_VSInstance | Sort-Object -Property Version -Descending | Select-Object -First 1 -ExpandProperty InstallLocation
-      Import-Module $InstallationPath\Common7\Tools\Microsoft.VisualStudio.DevShell.dll
+      $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+      $InstallationPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+      Import-Module "$InstallationPath\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
       Enter-VsDevShell -InstallPath $InstallationPath -SkipAutomaticLocation -Arch amd64 -HostArch amd64 -DevCmdArguments '-no_logo'
       $env:PATH = "$(Join-Path $env:HIP_PATH 'bin');$(Join-Path $env:HIP_PATH 'lib\llvm\bin');${env:PATH}"
 
@@ -256,10 +257,11 @@ To compile and link a single-file application, use the following commands:
 When you compile without specifying a GPU target, the compiler defaults to
 ``gfx906`` (including on build machines without an AMD GPU). Depending on the
 GPU in your system, the resulting binary might or might not run. If your GPU
-does not match the embedded target, the executable fails with
-"Invalid device function" (corresponding to ``hipErrorInvalidDeviceFunction``
-in ``hipError_t``). This error means the runtime could not find a device
-program binary of the appropriate flavor embedded in the executable.
+does not match the embedded target, the executable fails with an error such as
+"Invalid device function" (``hipErrorInvalidDeviceFunction``) or "device kernel
+image is invalid" (``hipErrorInvalidImage``). This error means the runtime
+could not find a device program binary of the appropriate flavor embedded in
+the executable.
 
 To set GPU targets explicitly, pass ``--offload-arch=<gfx_target>`` to the
 compiler. You can repeat ``--offload-arch`` to embed device binaries for
@@ -389,22 +391,20 @@ find out what device binary flavors are embedded into the executable?
       000000014004C000: 5F474E414C435F5F 5F44414F4C46464F   __CLANG_OFFLOAD_
       000000014004C010: 5F5F454C444E5542 0000000000000002   BUNDLE__........
       000000014004C020: 0000000000001000 0000000000000000   ................
-      000000014004C030: 0000000000000019 3638782D74736F68   ........host-x86
-      000000014004C040: 6E6B6E752D34365F 756E696C2D6E776F   _64-unknown-linu
-      000000014004C050: 0000000000100078 00000000000D9800   x...............
-      000000014004C060: 0000000000001F00 612D347670696800   .........hipv4-a
-      000000014004C070: 6D612D6E6367646D 617368646D612D64   mdgcn-amd-amdhsa
-      000000014004C080: 3630397866672D2D 0000000000000000   --gfx906........
+      000000014004C030: 000000000000001C 3638782D74736F68   ........host-x86
+      000000014004C040: 772D63702D34365F 6D2D73776F646E69   _64-pc-windows-m
+      000000014004C050: 000010002D637673 000012E000000000   svc-............
+      000000014004C060: 0000001D00000000 2D70696800000000   ............hip-
+      000000014004C070: 612D6E6367646D61 7368646D612D646D   amdgcn-amd-amdhs
+      000000014004C080: 30397866672D2D61 0000000000000036   a--gfx906.......
       000000014004C090: 0000000000000000 0000000000000000   ................
       000000014004C0A0: 0000000000000000 0000000000000000   ................
       000000014004C0B0: 0000000000000000 0000000000000000   ................
 
-    You can see that the compiler embedded a version 4 code object (more on
+    You can see that the compiler embedded a device code object (more on
     `code object versions <https://www.llvm.org/docs/AMDGPUUsage.html#code-object-metadata>`_)
-    and used the default LLVM target triple ``amdgcn-amd-amdhsa--gfx906`` (more
+    using the default LLVM target triple ``amdgcn-amd-amdhsa--gfx906`` (more
     on `target triples <https://www.llvm.org/docs/AMDGPUUsage.html#target-triples>`_).
-    Don't be alarmed about Linux showing up as a binary format. AMDGPU binaries
-    uploaded to the GPU for execution use the Linux ELF binary format.
 
     Alternatively, call the compiler with ``--save-temps`` to dump all device
     binaries to disk in separate files.
