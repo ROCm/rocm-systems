@@ -611,9 +611,11 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: consan-${{ matrix.name }}
+          # The runner maps only the first line of a multi-line host path into
+          # the container, so give workspace-relative paths.
           path: |
-            ${{ env.ROCJITSU_BUILD_DIR }}/Testing/ConSanRequired
-            ${{ env.ROCJITSU_BUILD_DIR }}/Testing/ConSan
+            build/Testing/ConSanRequired
+            build/Testing/ConSan
           if-no-files-found: error
           retention-days: 7
 
@@ -971,9 +973,10 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: gfx1250-semantic-qualification-${{ matrix.name }}
+          # Workspace-relative for the same container path mapping as above.
           path: |
-            ${{ env.ROCJITSU_CORPUS_DIR }}/.pytest-artifacts/gfx1250-semantic-qualification/**/logs
-            ${{ env.ROCJITSU_CORPUS_DIR }}/.pytest-artifacts/gfx1250-semantic-qualification/translation-diffs
+            rocjitsu-test-corpus/.pytest-artifacts/gfx1250-semantic-qualification/**/logs
+            rocjitsu-test-corpus/.pytest-artifacts/gfx1250-semantic-qualification/translation-diffs
           if-no-files-found: ignore
           retention-days: 7
 
