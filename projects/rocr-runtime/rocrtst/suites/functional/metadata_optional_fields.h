@@ -15,21 +15,30 @@
 #include "hsa/hsa_ext_amd.h"
 #include "suites/test_common/test_base.h"
 
-// The event_id of a metadata prefetch packet is a performance hint. The completion signal in the
-// AQL packet carries the same event_id, so the CP must still raise the completion interrupt when
-// the metadata packet's event_id is left empty.
+// The fields of a metadata prefetch packet are performance hints. Each of them is also in the AQL
+// packet it shadows, so the CP is expected to give the same result when a field is left empty.
 //
 // Each subtest submits packets with a metadata packet whose fields are filled except for one,
 // and then blocks on the packet's completion signal, which can only wake through the completion
 // interrupt. The subtest fails if the interrupt is missed, or if the kernel's output is wrong.
+//
+// Known CP FW failures:
+//  - kEventId: the completion interrupt is missed on CP FW 2650 (passes on 2640)
+//  - kKernelDescriptor, kAll: the queue hits HSA_STATUS_ERROR_ILLEGAL_INSTRUCTION
+//    (https://amd.atlassian.net/browse/ROCM-36302)
+//  - kKernargPreload: the kernel reads wrong kernel arguments
+//    (https://amd.atlassian.net/browse/ROCM-36304)
 //
 // Skipped on a queue without a metadata prefetch ring buffer.
 class MetadataOptionalFields : public TestBase {
  public:
   // Field of the metadata packet that is left empty (zero)
   enum class EmptyField {
-    kNone,     // Control: every field is filled
-    kEventId,  // event_id of the completion signal
+    kNone,              // Control: every field is filled
+    kEventId,           // event_id of the completion signal
+    kKernelDescriptor,  // kernel_descriptor, including the kernarg preload length and offset
+    kKernargPreload,    // kernarg_preload_* data and the preload length and offset
+    kAll,               // Everything but the headers
   };
 
   MetadataOptionalFields(void);
@@ -49,7 +58,8 @@ class MetadataOptionalFields : public TestBase {
   // Kernel dispatch packets with the metadata packet's |field| left empty
   void DispatchWithEmptyField(EmptyField field);
 
-  // Barrier-AND packets with the metadata packet's |field| left empty (kNone or kEventId)
+  // Barrier-AND packets with the metadata packet's |field| left empty; only kNone and kEventId
+  // apply, a barrier metadata packet has no other field
   void BarrierWithEmptyField(EmptyField field);
 
  private:
@@ -59,6 +69,9 @@ class MetadataOptionalFields : public TestBase {
 
   // Packet slots the CP has consumed are expected to have their metadata headers invalidated
   static bool MetadataConsumed(const hsa_amd_metadata_kernel_dispatch_packet_t* packet);
+
+  // Empties |field| of a kernel dispatch metadata packet
+  static void ClearField(EmptyField field, hsa_amd_metadata_kernel_dispatch_packet_t* metadata);
 
   uint64_t timeout_ticks_ = 0;
   uint8_t barrier_version_major_ = 0;

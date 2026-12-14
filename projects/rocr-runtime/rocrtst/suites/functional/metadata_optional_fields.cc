@@ -37,8 +37,19 @@ constexpr auto kInterruptWakeLimit = std::chrono::milliseconds(kInterruptTimeout
 constexpr auto kWaiterSleepDelay = std::chrono::milliseconds(20);
 
 const char* FieldName(MetadataOptionalFields::EmptyField field) {
-  return field == MetadataOptionalFields::EmptyField::kEventId ? "empty event_id"
-                                                               : "no empty field";
+  switch (field) {
+    case MetadataOptionalFields::EmptyField::kNone:
+      return "no empty field";
+    case MetadataOptionalFields::EmptyField::kEventId:
+      return "empty event_id";
+    case MetadataOptionalFields::EmptyField::kKernelDescriptor:
+      return "empty kernel_descriptor";
+    case MetadataOptionalFields::EmptyField::kKernargPreload:
+      return "empty kernarg preload";
+    case MetadataOptionalFields::EmptyField::kAll:
+      return "all fields empty";
+  }
+  return "";
 }
 
 // Writes the header of a metadata packet's four 64-byte lines. The header is the same dword in
@@ -175,6 +186,31 @@ void MetadataOptionalFields::Close(void) {
   TestBase::Close();
 }
 
+void MetadataOptionalFields::ClearField(EmptyField field,
+                                        hsa_amd_metadata_kernel_dispatch_packet_t* metadata) {
+  switch (field) {
+    case EmptyField::kNone:
+      break;
+    case EmptyField::kEventId:
+      metadata->event_id = 0;
+      break;
+    case EmptyField::kKernelDescriptor:
+      // Includes the descriptor's kernarg preload length and offset
+      std::memset(&metadata->kernel_descriptor, 0, sizeof(metadata->kernel_descriptor));
+      break;
+    case EmptyField::kKernargPreload:
+      metadata->kernel_descriptor.kernarg_preload.length = 0;
+      metadata->kernel_descriptor.kernarg_preload.offset = 0;
+      std::memset(metadata->kernarg_preload_0_14, 0, sizeof(metadata->kernarg_preload_0_14));
+      std::memset(metadata->kernarg_preload_15_29, 0, sizeof(metadata->kernarg_preload_15_29));
+      std::memset(metadata->kernarg_preload_30_31, 0, sizeof(metadata->kernarg_preload_30_31));
+      break;
+    case EmptyField::kAll:
+      std::memset(metadata, 0, sizeof(*metadata));
+      break;
+  }
+}
+
 bool MetadataOptionalFields::MetadataConsumed(
     const hsa_amd_metadata_kernel_dispatch_packet_t* packet) {
   return packet->header0 == HSA_PACKET_TYPE_INVALID && packet->header1 == HSA_PACKET_TYPE_INVALID &&
@@ -216,7 +252,7 @@ void MetadataOptionalFields::DispatchWithEmptyField(EmptyField field) {
 
   hsa_queue_t* queue = main_queue();
   hsa_amd_metadata_kernel_dispatch_packet_t metadata = full_metadata_;
-  if (field == EmptyField::kEventId) metadata.event_id = 0;
+  ClearField(field, &metadata);
 
   uint32_t aql_header = HSA_PACKET_TYPE_KERNEL_DISPATCH;
   aql_header |= HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_ACQUIRE_FENCE_SCOPE;
@@ -262,6 +298,7 @@ void MetadataOptionalFields::DispatchWithEmptyField(EmptyField field) {
 
 void MetadataOptionalFields::BarrierWithEmptyField(EmptyField field) {
   if (Skip()) return;
+  ASSERT_TRUE(field == EmptyField::kNone || field == EmptyField::kEventId);
   std::cout << "  *** Barrier-AND metadata packet, " << FieldName(field) << " ***" << std::endl;
 
   hsa_queue_t* queue = main_queue();
