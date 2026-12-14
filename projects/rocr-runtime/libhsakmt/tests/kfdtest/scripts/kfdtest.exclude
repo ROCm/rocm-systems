@@ -28,6 +28,29 @@ FILTER[core]=\
 "${FILTER[core_sws]}:"\
 "KFDCWSRTest.BasicTest"
 
+# Reset and recovery lane (see README.txt). These tests hang queues and reset
+# the GPU, need root, debugfs and an otherwise idle GPU, and are excluded from
+# every ASIC filter below. Run them through these profiles only:
+# reset        - HWS or MES (sched_policy=2 fails as misconfigured); per-queue
+#                resets and tests that do not reset
+# reset_hws    - HWS only; adds the *_HwsOnly per-queue and no-reset tests
+# reset_nocwsr - needs amdgpu.cwsr_enable=0 on the kernel command line (*_NoCwsr)
+# ras          - RAS error injection
+# Full-reset tests (amdgpu_gpu_recover, kfd/hang_hws) are named *FullReset* and
+# are left out of the multi-test profiles: the kfdtest process cannot survive
+# a second full reset, so run each one in its own invocation (see README.txt).
+FILTER[reset]=\
+"KFDReset*-*_HwsOnly*:*_NoCwsr*:*FullReset*"
+
+FILTER[reset_hws]=\
+"KFDReset*-*_NoCwsr*:*FullReset*"
+
+FILTER[reset_nocwsr]=\
+"KFDReset*_NoCwsr*-*_HwsOnly*:*FullReset*"
+
+FILTER[ras]=\
+"KFDRASTest.*"
+
 # Permanent exclusions
 # These tests are included for debugging, but are not executed in normal execution on any ASIC:
 # FILTER[pm] need human intervention, so put it here. Developers can run them
@@ -52,11 +75,17 @@ CU_MASKING_BLACKLIST=\
 #
 # KFDUALinkTest.WriteExporterReadImporterLoopback requires the GPU to be configured in
 # UALink loopback mode, so it is only run explicitly.
+#
+# KFDReset* and KFDRASTest.* reset or inject errors into the GPU; they only run
+# in the dedicated lane (FILTER[reset], FILTER[reset_hws], FILTER[reset_nocwsr],
+# FILTER[ras]).
 PERMANENT_BLACKLIST_ALL_ASICS=\
 "-${FILTER[pm]}:"\
 "RDMATest.GPUDirect:"\
 "KFDLocalMemoryTest.CheckZeroInitializationVram:"\
-"KFDUALinkTest.WriteExporterReadImporterLoopback/*"
+"KFDUALinkTest.WriteExporterReadImporterLoopback/*:"\
+"KFDReset*:"\
+"KFDRASTest.*"
 
 # This is the temporary blacklist for all ASICs. This is to be used when a test is failing consistently
 # on every ASIC (Kaveri, Carrizo, Hawaii, Tonga, Fiji, Polaris10, Polaris11 and Vega10 .
