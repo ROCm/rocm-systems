@@ -321,8 +321,8 @@ class TestCliBase(unittest.TestCase):
           depending on how busy it was when the command ran.
 
         ``amdsmi_get_clock_info`` returns ``clk_deep_sleep`` before the CLI recomputes
-        it, and it is True only when the table carries the ``S`` row, which is
-        what decides the settable level indices.
+        it, and it is True only while the ``S`` row is the current level. amdgpu
+        lists that row only then, which is what decides the settable level indices.
 
         Returns:
             list: one dict per GPU, keyed by the CLI's clock names; a value is None
