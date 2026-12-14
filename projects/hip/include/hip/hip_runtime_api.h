@@ -2279,10 +2279,10 @@ typedef struct hipGraphEdgeData {
                   ///< define non-zero ports. A kernel node can use the following output port types:
                   ///< hipGraphKernelNodePortDefault, hipGraphKernelNodePortProgrammatic, or
                   ///< hipGraphKernelNodePortLaunchCompletion.
-  unsigned char reserved[5];  ///< These bytes are unused and must be zeroed
   unsigned char
       to_port;  ///< Currently no node types define non-zero ports. This field must be set to zero.
   unsigned char type;  ///< This should be populated with a value from hipGraphDependencyType
+  unsigned char reserved[5];  ///< These bytes are unused and must be zeroed
 } hipGraphEdgeData;
 
 
