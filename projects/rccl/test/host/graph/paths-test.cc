@@ -1309,7 +1309,8 @@ TEST_F(PathsP2pChannelsMicrotest, P2pChannels_RdnaSingleNodeCapSkipsTwoGpusMulti
 }
 
 TEST_F(PathsP2pChannelsMicrotest, P2pChannels_RdnaSingleNodePcieCapHonorsMin) {
-  for (int64_t minP2p : {1, 4}) {
+  // 3 checks the round-up to a power of two: the cap must not fall below pow2Up(MIN).
+  for (int64_t minP2p : {1, 3, 4}) {
     Setup(BuildWithPaths(RdnaOneSocket(4, "gfx1201")), 4, 1, 64);
     g_params["MIN_P2P_NCHANNELS"] = minP2p;
     Compute();

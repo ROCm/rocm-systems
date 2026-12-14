@@ -1,1 +1,1 @@
-* Capped the P2P channel pool to 2 on single-node, PCIe-only gfx110x and gfx120x systems with more than 2 ranks. A larger pool made alltoall several times slower on these GPUs. Setting `NCCL_MAX_P2P_NCHANNELS` disables the cap.
+* Capped the P2P channel pool to 2 on single-node, PCIe-only gfx110x and gfx120x systems with AMD CPUs and more than 2 ranks. A larger pool made alltoall several times slower on these GPUs. Setting `NCCL_MAX_P2P_NCHANNELS` disables the cap.

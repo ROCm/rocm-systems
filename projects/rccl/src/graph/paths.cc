@@ -1517,7 +1517,8 @@ ncclResult_t ncclTopoComputeP2pChannels(struct ncclComm* comm) {
           }
         }
         // Cap p2pnChannels to 2 on single-node PCIe gfx110x/gfx120x: with 3 or more ranks, 4 or more P2P
-        // channels make alltoall several times slower, while allreduce does not use this pool.
+        // channels make alltoall several times slower, while allreduce does not use this pool. Intel hosts
+        // take the fixed 8-channel branch above and are not capped (not measured on these GPUs).
         bool capSingleNodePcieRdna = false;
         NCCLCHECK(isSingleNodePcieRdnaSystem(comm, &capSingleNodePcieRdna));
         if (capSingleNodePcieRdna) {
