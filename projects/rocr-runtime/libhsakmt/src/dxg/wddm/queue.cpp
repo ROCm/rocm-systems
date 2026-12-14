@@ -299,6 +299,10 @@ void ComputeQueue::AqlToPm4Thread(ComputeQueue* queue) {
   while (true) {
     if (queue->thread_stop_) break;
 
+    // Outside the valid-packet gate below, so an idle queue still drains the
+    // retire list once its fence completes.
+    queue->ReclaimRetiredScratch();
+
     if (!queue->IsInvalidPacket()) {
       hsa_status_t status = queue->Process();
       if (status != HSA_STATUS_SUCCESS) {
@@ -441,9 +445,11 @@ ComputeQueue::~ComputeQueue() {
     fault_monitor_thread_.join();
   }
 
-  ReclaimRetiredScratch(true);
-
   device->DestroyQueue(this);
+
+  // Only safe after DestroyQueue(): joining the threads above stops submission,
+  // not execution, and in-flight frames still carry these bases in their PM4.
+  ReclaimRetiredScratch(true);
 
   if (scratch_base_) {
     auto scratch_gpu_mem = GpuMemory::Convert(scratch_mem_);
@@ -596,14 +602,13 @@ void ComputeQueue::InitScratchSRD() {
   return;
 }
 
-// Free scratch buffers the GPU has finished with. force=true skips the fence
-// check, for teardown where the fence will never advance again.
+// Free scratch buffers the GPU has retired. force=true releases everything without
+// reading the fence, for teardown after DestroyQueue() has invalidated its mapping.
 void ComputeQueue::ReclaimRetiredScratch(bool force) {
   if (retired_scratch_.empty()) return;
 
-  // A poisoned fence reads as ~0 and so releases everything: the context has
-  // been reset, nothing can still be reading these buffers.
-  const uint64_t completed = sync_addr ? LoadSyncValue(sync_addr) : 0;
+  // A poisoned fence reads as ~0 and so releases everything: the context is reset.
+  const uint64_t completed = (!force && sync_addr) ? LoadSyncValue(sync_addr) : 0;
 
   size_t keep = 0;
   for (size_t i = 0; i < retired_scratch_.size(); ++i) {
@@ -647,11 +652,8 @@ bool ComputeQueue::UpdateScratch(uint32_t private_segment_size, bool wave32) {
     return false;
 
   if (scratch_base_) {
-    // Do not free here: this runs on the translation path, ahead of execution,
-    // and frames already submitted still carry this base in their PM4. Freeing
-    // it now unmaps that VA underneath them (aperture violation). Release it
-    // once *sync_addr reaches sync_point. Packets still being translated are
-    // safe - RelocateCmdbufScratchBase() gives them the new base at submit.
+    // Not freed here: frames already submitted still carry this base in their PM4,
+    // so unmapping it now faults. Released once the fence reaches sync_point.
     retired_scratch_.emplace_back(scratch_mem_, sync_point);
   }
 
@@ -1290,9 +1292,6 @@ hsa_status_t ComputeQueue::SwitchAql2PM4(void) {
 
 hsa_status_t ComputeQueue::Process(void) {
   const uint32_t frame_num = device->GetAqlFrameNum();
-
-  // Also here, so buffers are released even if scratch never grows again.
-  ReclaimRetiredScratch();
 
   while (cmdbuf_aql_frame_write_index < ring_wptr->load() && !IsInvalidPacket()) {
     pr_debug("process %p wptr=%" PRIx64 " rptr=%" PRIx64 "\n", ring, ring_wptr->load(),
