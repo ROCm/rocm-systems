@@ -43,6 +43,18 @@ amdsmi_status_t CallLinkWeight(const FakeKfdTopology& topology, uint32_t src_nod
   return status;
 }
 
+amdsmi_status_t CallLinkType(const FakeKfdTopology& topology, uint32_t src_node, uint32_t dst_node,
+                             uint64_t* hops, amdsmi_link_type_t* type) {
+  const bool verbose = GetTestVerbosity() >= TestBase::VERBOSE_STANDARD;
+  DISPLAY_AMDSMI_API(
+      "amdsmi_topo_get_link_type",
+      "src_node=" + std::to_string(src_node) + ", dst_node=" + std::to_string(dst_node), verbose);
+  amdsmi_status_t status =
+      amdsmi_topo_get_link_type(topology.handle(src_node), topology.handle(dst_node), hops, type);
+  DISPLAY_AMDSMI_STATUS(verbose, __FILE__, __LINE__, status, AMDSMI_STATUS_SUCCESS);
+  return status;
+}
+
 amdsmi_status_t CallKfdInfo(const FakeKfdTopology& topology, uint32_t node,
                             amdsmi_kfd_info_t* info) {
   const bool verbose = GetTestVerbosity() >= TestBase::VERBOSE_STANDARD;
@@ -118,6 +130,43 @@ TEST(SystemUnit, KFD_TOPOLOGY__KfdNodeInitializeFindsCpuIoLink) {
   EXPECT_EQ(CallLinkWeight(topology, kNodeA, kNodeB, &weight, AMDSMI_STATUS_SUCCESS),
             AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(weight, kPcieWeightA + kPcieWeightB);
+}
+
+// ROCM-35646: a GPU to itself is INTERNAL with no hops and no weight, not a PCIe peer.
+TEST(SystemUnit, KFD_TOPOLOGY__SelfPairIsInternalWithZeroHopsAndWeight) {
+  constexpr uint32_t kNodeA = 2;
+  constexpr uint32_t kNodeB = 3;
+  constexpr uint32_t kCardA = 0;
+  constexpr uint32_t kCardB = 1;
+  constexpr uint32_t kCpuNode = 4;
+  constexpr uint32_t kLinkIndex = 0;
+  constexpr uint64_t kGpuIdA = 23456;
+  constexpr uint64_t kGpuIdB = 34567;
+  constexpr uint64_t kPcieWeight = 20;
+
+  FakeSysfsTree tree;
+  WriteGpuNode(tree, kNodeA, kCardA, kGpuIdA);
+  WriteIoLink(tree, kNodeA, kLinkIndex, kCpuNode, amd::smi::IOLINK_TYPE_PCIEXPRESS, kPcieWeight);
+  WriteGpuNode(tree, kNodeB, kCardB, kGpuIdB);
+  WriteIoLink(tree, kNodeB, kLinkIndex, kCpuNode, amd::smi::IOLINK_TYPE_PCIEXPRESS, kPcieWeight);
+  WriteCpuNode(tree, kCpuNode);
+  FakeKfdTopology topology(tree);
+
+  uint64_t weight = UINT64_MAX;
+  EXPECT_EQ(CallLinkWeight(topology, kNodeA, kNodeA, &weight, AMDSMI_STATUS_SUCCESS),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(weight, 0u);
+
+  uint64_t hops = UINT64_MAX;
+  amdsmi_link_type_t type = AMDSMI_LINK_TYPE_UNKNOWN;
+  EXPECT_EQ(CallLinkType(topology, kNodeA, kNodeA, &hops, &type), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(hops, 0u);
+  EXPECT_EQ(type, AMDSMI_LINK_TYPE_INTERNAL);
+
+  // A different GPU is still a PCIe peer.
+  EXPECT_EQ(CallLinkType(topology, kNodeA, kNodeB, &hops, &type), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(type, AMDSMI_LINK_TYPE_PCIE);
+  EXPECT_GT(hops, 0u);
 }
 
 // The KFD gpu_id and node index come from the overridden topology root.
