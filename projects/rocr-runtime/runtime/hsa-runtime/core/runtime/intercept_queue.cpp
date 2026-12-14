@@ -242,9 +242,9 @@ uint64_t InterceptQueue::Submit(const AqlPacket* packets, uint64_t count) {
 
   while (true) {
     uint64_t write = wrapped->LoadWriteIndexRelaxed();
-    uint64_t read = wrapped->LoadReadIndexRelaxed();
     const uint64_t retired = retry_retired_upto_.load(std::memory_order_acquire);
-    if (retired > read && retired <= write) read = retired;
+    const uint64_t read = intercept_queue_logic::EffectiveRead(wrapped->LoadReadIndexRelaxed(),
+                                                               write, retired);
     bool pending_retry_point = IsPendingRetryPoint();
 
     // Pure slot-accounting decision (overflow/underflow hardening, unit tested). The

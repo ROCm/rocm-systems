@@ -21,6 +21,14 @@ struct SubmitPlan {
   bool insert_retry_barrier;
 };
 
+// The read index slot accounting should use. The hardware read index can lag behind a retry
+// barrier that already completed, so the index the runtime recorded when the barrier retired
+// (retired_upto) is used when it lies in (read, write]. A retired index at or below read adds
+// nothing, and one above write cannot be right for this snapshot, so both are ignored.
+inline uint64_t EffectiveRead(uint64_t read, uint64_t write, uint64_t retired_upto) {
+  return (retired_upto > read && retired_upto <= write) ? retired_upto : read;
+}
+
 // Decide how many packets fit now and whether a retry barrier is needed. write/read are read
 // non-atomically, so a transient read > write is clamped to "queue full" (no underflow/OOB).
 inline SubmitPlan PlanSubmit(uint64_t write, uint64_t read, uint64_t qsize, uint64_t count,
