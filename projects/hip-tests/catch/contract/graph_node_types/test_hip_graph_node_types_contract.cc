@@ -151,9 +151,26 @@ HIP_TEST_CASE(Contract_GraphNodeTypes_HipGraphAddDependenciesV2_DefaultEdgeData_
     REQUIRE(edge_count == 1);
   }
 
-  SECTION("negative") {
+  SECTION("negative - wrong type") {
     edge_data.type = hipGraphDependencyTypeProgrammatic;
     // this was not supported at the time of this writing
+    HIP_CHECK_ERROR(hipGraphAddDependencies_v2(graph, &from, &to, &edge_data, 1),
+                    hipErrorInvalidValue);
+    // consume sticky error
+    std::ignore = hipGetLastError();
+  }
+
+  SECTION("negative - unsupported from_port type") {
+    edge_data.from_port = hipGraphKernelNodePortProgrammatic;
+    HIP_CHECK_ERROR(hipGraphAddDependencies_v2(graph, &from, &to, &edge_data, 1),
+                    hipErrorInvalidValue);
+    // consume sticky error
+    std::ignore = hipGetLastError();
+  }
+
+  SECTION("negative - wrong to_port type") {
+    // to_port must always be zero i.e. hipGraphKernelNodePortDefault
+    edge_data.to_port = 1;
     HIP_CHECK_ERROR(hipGraphAddDependencies_v2(graph, &from, &to, &edge_data, 1),
                     hipErrorInvalidValue);
     // consume sticky error

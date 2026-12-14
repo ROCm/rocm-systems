@@ -2254,7 +2254,6 @@ hipError_t hipGraphAddDependencies_v2(hipGraph_t graph, const hipGraphNode_t* fr
   HIP_INIT_API(hipGraphAddDependencies_v2, graph, from, to, edgeData, numDependencies);
 
   if (edgeData) {
-    // TODO g-h-c check equivalent CUDA error codes
     size_t dependency = 0;
 
     while (dependency < numDependencies) {
@@ -2571,7 +2570,6 @@ hipError_t hipGraphRemoveDependencies_v2(hipGraph_t graph, const hipGraphNode_t*
 {
   HIP_INIT_API(hipGraphRemoveDependencies_v2, graph, from, to, edgeData, numDependencies);
   if (edgeData) {
-    // TODO g-h-c check equivalent CUDA error codes
     size_t dependency = 0;
 
     if (!to || !from) {
