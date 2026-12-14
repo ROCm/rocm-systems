@@ -14,8 +14,13 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <functional>
+#include <iterator>
+#include <latch>
+#include <map>
 #include <memory>
+#include <numeric>
 #include <span>
 #include <string>
 #include <thread>
@@ -177,15 +182,17 @@ TEST_F(perfetto_engine_backend_policy_test,
         EXPECT_CALL(*g_mock_perfetto_backend, flush_and_stop(&m_session));
     }
 
+    constexpr int k_pid = 42;
+
     engine.start(sink);
-    engine.preregister_pids({ 42 });
+    engine.preregister_pids({ k_pid });
     const std::vector<char> payload{ 'm', 'o', 'c', 'k' };
-    engine.append_packet_with_machine_id(42, payload.data(), payload.size());
+    engine.append_packet_with_machine_id(k_pid, payload.data(), payload.size());
 
     engine.stop();
 
     ASSERT_EQ(sink->records().size(), 1u);
-    EXPECT_EQ(sink->records()[0].first, 42);
+    EXPECT_EQ(sink->records()[0].first, k_pid);
     EXPECT_TRUE(sink->finalized());
 }
 
@@ -635,84 +642,61 @@ TEST(perfetto_engine_cached, concurrent_append_packet_with_machine_id_no_loss_or
     const auto sink = std::make_shared<rocprofsys::core::recording_sink>();
     engine.start(sink);
 
-    constexpr int pid_count       = 4;
-    constexpr int packets_per_pid = 64;
+    constexpr int k_pid_count       = 4;
+    constexpr int k_packets_per_pid = 64;
+    constexpr int k_first_pid       = 1000;
 
-    std::vector<int> pids;
-    pids.reserve(pid_count);
-    for(int i = 0; i < pid_count; ++i)
-    {
-        pids.push_back(1000 + i);
-    }
+    std::vector<int> pids(k_pid_count);
+    std::iota(pids.begin(), pids.end(), k_first_pid);
     engine.preregister_pids(pids);
 
-    // Per-pid payloads are tagged with (pid, index) so cross-pid mixing
-    // is detectable by inspecting any single byte of any record.
+    // Each payload is readable text "<pid>#<index>", so a failed comparison shows
+    // which packet went missing or which pid it came from.
     auto make_payload = [](int pid, int idx) {
-        std::vector<char> payload;
-        payload.reserve(8);
-        payload.push_back(static_cast<char>('P'));
-        payload.push_back(static_cast<char>((pid >> 8) & 0xff));
-        payload.push_back(static_cast<char>(pid & 0xff));
-        payload.push_back(static_cast<char>('#'));
-        payload.push_back(static_cast<char>((idx >> 8) & 0xff));
-        payload.push_back(static_cast<char>(idx & 0xff));
-        return payload;
+        const auto text = std::format("{}#{}", pid, idx);
+        return std::vector<char>(text.begin(), text.end());
     };
 
-    std::atomic<int>         ready{ 0 };
-    std::atomic<bool>        go{ false };
-    std::vector<std::thread> threads;
-    threads.reserve(pid_count);
+    // The latch holds every thread until all have started, so their append loops overlap.
+    std::latch start{ k_pid_count };
+    const auto produce = [&](int pid) {
+        start.arrive_and_wait();
+        for(int i = 0; i < k_packets_per_pid; ++i)
+        {
+            const auto payload = make_payload(pid, i);
+            engine.append_packet_with_machine_id(pid, payload.data(), payload.size());
+        }
+    };
+    std::vector<std::jthread> threads;
+    threads.reserve(k_pid_count);
     for(const int pid : pids)
     {
-        threads.emplace_back([&, pid]() {
-            ++ready;
-            while(!go.load(std::memory_order_acquire))
-            {
-            }
-            for(int i = 0; i < packets_per_pid; ++i)
-            {
-                const auto payload = make_payload(pid, i);
-                engine.append_packet_with_machine_id(pid, payload.data(), payload.size());
-            }
-        });
+        threads.emplace_back(produce, pid);
     }
-    while(ready.load() < pid_count)
-    {
-    }
-    go.store(true, std::memory_order_release);
-    for(auto& t : threads)
-    {
-        t.join();
-    }
+    threads.clear();  // std::jthread joins on destruction
 
     engine.stop();
 
-    ASSERT_EQ(sink->records().size(), static_cast<std::size_t>(pid_count));
-
-    // Build the expected per-pid concatenated framed bytes and check
-    // that every preregistered pid shows up exactly once with exactly
-    // its payloads, in submission order, with no other pid's bytes
-    // mixed in. Records come out in unordered_map iteration order, so
-    // we lookup-by-pid rather than asserting index order.
-    for(int pid : pids)
+    // Every preregistered pid is drained exactly once, with exactly its
+    // payloads in submission order. The bytes are compared as strings: gtest then
+    // prints a line diff, and every framed packet starts with 0x0a ('\n'), so each
+    // diff line is one packet.
+    EXPECT_EQ(sink->records().size(), pids.size());
+    std::map<int, std::string> drained_by_pid;
+    for(const auto& [pid, bytes] : sink->records())
     {
-        const auto itr =
-            std::find_if(sink->records().begin(), sink->records().end(),
-                         [pid](const auto& record) { return record.first == pid; });
-        ASSERT_NE(itr, sink->records().end())
-            << "no record drained for preregistered pid " << pid;
-
-        std::vector<char> expected;
-        for(int i = 0; i < packets_per_pid; ++i)
-        {
-            const auto framed = frame_packet(make_payload(pid, i));
-            expected.insert(expected.end(), framed.begin(), framed.end());
-        }
-        EXPECT_EQ(itr->second, expected) << "drained bytes for pid " << pid
-                                         << " do not match the concatenated submission";
+        drained_by_pid.emplace(pid, std::string(bytes.begin(), bytes.end()));
     }
-
+    for(const int pid : pids)
+    {
+        std::string expected;
+        for(int i = 0; i < k_packets_per_pid; ++i)
+        {
+            std::ranges::copy(frame_packet(make_payload(pid, i)),
+                              std::back_inserter(expected));
+        }
+        // A pid that was never drained gets an empty string from operator[].
+        EXPECT_EQ(drained_by_pid[pid], expected) << "drained bytes for pid " << pid;
+    }
     EXPECT_TRUE(sink->finalized());
 }

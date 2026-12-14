@@ -8,6 +8,7 @@
 #include "packet_framing.hpp"
 #include "sinks/trace_sink.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <memory>
