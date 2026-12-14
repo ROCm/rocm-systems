@@ -34,7 +34,7 @@
 // Same order as genk.cuh: the device API before the legacy kernel headers.
 #include "sym_kernels.h"
 #include "common_kernel.h"
-#include "general/flow_reduce.cuh"
+#include "general/flow_reduce.h" // hipified from flow_reduce.cuh
 
 namespace RcclUnitTesting
 {
