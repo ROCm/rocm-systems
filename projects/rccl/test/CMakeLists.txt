@@ -543,6 +543,7 @@ if(BUILD_TESTS)
       device/FlowCreditTests.cpp
       device/FlowReducePolicyTests.cpp
       device/FlowCreditSweepTests.cpp
+      device/FlowSlotIndexTests.cpp
       device/ChannelMaskMapTests.cpp
       device/CoopApplicationBuildTests.cpp
       DeviceApiTests.cpp
