@@ -5,11 +5,6 @@
 #  ************************************************************************
 """IR_ARCH alias handling in bindings/ir/CMakeLists.txt.
 
-NCCL 2.32.6 names the IR architecture option IR_ARCH. RCCL keeps
-BITCODE_LIB_ARCH and accepts IR_ARCH as an alias: a non-empty -DIR_ARCH
-applies on every configure, also in a build directory that already caches
-BITCODE_LIB_ARCH, and an empty IR_ARCH is ignored.
-
 Each case configures bindings/ir on its own (no RCCL build, no ROCm, no GPU;
 `true` stands in for the LLVM tools) and runs a sequence of configures of one
 build directory, checking the --offload-arch= of the generated bitcode and
@@ -69,6 +64,9 @@ _CASES = {
     "empty_ir_arch_is_ignored": [
         ((_IR,), "gfx950"), ((_IR + "gfx942",), "gfx942"), ((_IR,), "gfx942"),
         ((), "gfx942")],
+    "bitcode_lib_arch_then_same_ir_arch": [
+        ((_IR + "gfx942",), "gfx942"), (("BITCODE_LIB_ARCH=gfx90a",), "gfx90a"),
+        ((), "gfx90a"), ((_IR + "gfx942",), "gfx942")],
 }
 
 

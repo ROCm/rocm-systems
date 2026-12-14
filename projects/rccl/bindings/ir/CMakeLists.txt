@@ -61,9 +61,8 @@ set(WRAPPER_HEADER ${INCLUDEDIR}/nccl_device_wrapper.h)
 ##### Build configuration #####
 # Default GPU architecture for the bitcode artifact. Override via:
 #     cmake -DNCCL_EMIT_LLVM_IR=ON -DBITCODE_LIB_ARCH=gfx942 ...
-# IR_ARCH (NCCL's unified IR architecture option) is accepted as an alias, as in the Makefile.
-# It is consumed on every configure and dropped from the cache, so a -DIR_ARCH also applies in a
-# build directory that already caches BITCODE_LIB_ARCH. An empty IR_ARCH is ignored.
+# IR_ARCH (NCCL's unified IR architecture option) is accepted as an alias.
+# Unset after use so a later -DIR_ARCH applies even when BITCODE_LIB_ARCH is cached.
 if(DEFINED IR_ARCH)
   if(NOT IR_ARCH STREQUAL "")
     set(BITCODE_LIB_ARCH "${IR_ARCH}" CACHE STRING
