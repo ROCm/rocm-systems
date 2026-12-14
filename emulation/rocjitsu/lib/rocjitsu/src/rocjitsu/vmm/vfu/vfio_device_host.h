@@ -295,6 +295,7 @@ private:
   [[nodiscard]] bool
   finish_session_reset(simdojo::ResetKind kind,
                        std::shared_ptr<simdojo::PciTransportSession> closing_session);
+  [[nodiscard]] std::string report_prefix() const;
   [[nodiscard]] bool target_quiesce_drained() const noexcept;
   void end_target_quiesce() noexcept;
 

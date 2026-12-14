@@ -1096,15 +1096,15 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
 
     if (disconnected) {
       if (declined_regions != 0) {
-        util::Logger::warn(std::format(
-            "vfu: declined {} guest window(s) totalling {} bytes during that connection "
-            "because they could not be admitted",
-            declined_regions, declined_bytes));
+        util::Logger::warn(
+            std::format("{}declined {} guest window(s) totalling {} bytes during that connection "
+                        "because they could not be admitted",
+                        report_prefix(), declined_regions, declined_bytes));
       }
       if (faulted_accesses != 0) {
         util::Logger::warn(
-            std::format("vfu: {} device access(es) to guest memory faulted during that connection",
-                        faulted_accesses));
+            std::format("{}{} device access(es) to guest memory faulted during that connection",
+                        report_prefix(), faulted_accesses));
       }
       if (stop_after_disconnect) {
         util::Logger::warn("vfu: client disconnected; this device shares memory by descriptor, "
@@ -1134,9 +1134,9 @@ void VfioDeviceHost::note_unreachable_region(const simdojo::DmaRegion &region) {
   }
   warned_unreachable_region_ = true;
   util::Logger::warn(
-      std::format("vfu: ignoring the guest window at {:#x}+{} and any others like it: no usable "
+      std::format("{}ignoring the guest window at {:#x}+{} and any others like it: no usable "
                   "shared mapping or peer route, and a count follows when the client disconnects",
-                  region.guest_phys, region.length));
+                  report_prefix(), region.guest_phys, region.length));
 }
 
 void VfioDeviceHost::note_faulted_access(uint64_t guest_phys, std::size_t length,
@@ -1148,10 +1148,14 @@ void VfioDeviceHost::note_faulted_access(uint64_t guest_phys, std::size_t length
   }
   warned_faulted_access_ = true;
   util::Logger::warn(
-      std::format("vfu: a device {} of guest memory at {:#x}+{} faulted because "
+      std::format("{}a device {} of guest memory at {:#x}+{} faulted because "
                   "no admitted window or peer route served it; further faults are counted, and "
                   "the count follows when the client disconnects",
-                  kind, guest_phys, length));
+                  report_prefix(), kind, guest_phys, length));
+}
+
+std::string VfioDeviceHost::report_prefix() const {
+  return target_grants_ == nullptr ? "vfu: " : std::format("vfu: GPU {}: ", target_ordinal_);
 }
 
 bool VfioDeviceHost::record_guest_region(const simdojo::DmaRegion &region, std::byte *host_address,

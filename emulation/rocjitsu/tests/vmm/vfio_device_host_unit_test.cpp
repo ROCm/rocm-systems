@@ -1802,6 +1802,58 @@ TEST(VfioTargetGrants, ReportsAPeerTransferThatFaultsBeforeItIsPrepared) {
       << warnings;
 }
 
+TEST(VfioTargetGrants, ReportsNameTheGpuWhenSeveralAreServed) {
+  MappedGrantPair pair;
+  ASSERT_TRUE(pair.built());
+  constexpr uint64_t kUnroutedIova = 0x200000;
+  const std::array<std::byte, 4> doorbell{};
+  using simdojo::DmaAccessOutcome;
+
+  testing::internal::CaptureStderr();
+  {
+    rocjitsu::test::VfioUserClient requester;
+    rocjitsu::test::VfioUserClient owner;
+    ASSERT_TRUE(pair.attach(requester, owner));
+    ASSERT_TRUE(finish_protocol_request(requester));
+    for (int attempt = 0; attempt < 3; ++attempt) {
+      EXPECT_EQ(pair.requester_host().write_outcome(0xfe001008, doorbell),
+                DmaAccessOutcome::Faulted);
+    }
+    EXPECT_EQ(pair.owner_host().write_outcome(0xfe001008, doorbell), DmaAccessOutcome::Faulted);
+    ASSERT_TRUE(requester.dma_map(kUnroutedIova, 0x1000, -1, 0));
+    ASSERT_TRUE(owner.dma_map(kUnroutedIova, 0x2000, -1, 0));
+    ASSERT_TRUE(owner.dma_map(kUnroutedIova + 0x2000, 0x2000, -1, 0));
+  }
+  EXPECT_TRUE(wait_for_disconnects(pair.requester_host(), 1));
+  EXPECT_TRUE(wait_for_disconnects(pair.owner_host(), 1));
+  pair.stop_serving();
+  const std::string warnings = testing::internal::GetCapturedStderr();
+
+  const std::string first_fault = "a device write of guest memory at 0xfe001008+4 faulted";
+  EXPECT_EQ(count_occurrences(warnings, "vfu: GPU 0: " + first_fault), 1u) << warnings;
+  EXPECT_EQ(count_occurrences(warnings, "vfu: GPU 1: " + first_fault), 1u) << warnings;
+  EXPECT_EQ(count_occurrences(warnings, "vfu: GPU 0: 3 device access(es) to guest memory faulted"),
+            1u)
+      << warnings;
+  EXPECT_EQ(count_occurrences(warnings, "vfu: GPU 1: 1 device access(es) to guest memory faulted"),
+            1u)
+      << warnings;
+  EXPECT_EQ(count_occurrences(warnings, "vfu: GPU 0: ignoring the guest window at 0x200000+4096"),
+            1u)
+      << warnings;
+  EXPECT_EQ(count_occurrences(warnings, "vfu: GPU 1: ignoring the guest window at 0x200000+8192"),
+            1u)
+      << warnings;
+  EXPECT_EQ(
+      count_occurrences(warnings, "vfu: GPU 0: declined 1 guest window(s) totalling 4096 bytes"),
+      1u)
+      << warnings;
+  EXPECT_EQ(
+      count_occurrences(warnings, "vfu: GPU 1: declined 2 guest window(s) totalling 16384 bytes"),
+      1u)
+      << warnings;
+}
+
 TEST(VfioTargetGrants, RejectsUnsealedBackingWithoutLeavingAGrant) {
   MappedGrantPair pair({.seal_owner = false});
   ASSERT_TRUE(pair.built());
