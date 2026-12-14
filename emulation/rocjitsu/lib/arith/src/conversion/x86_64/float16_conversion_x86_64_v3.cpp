@@ -123,7 +123,7 @@ namespace rocjitsu::arith {
 // Convert a Wave32 with validated controls; reads precede masked stores, including aliases.
 void float16_conversion_x86_64_v3(Float16Format format, Float16Conversion op, uint64_t flags,
                                   uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a,
-                                  const uint32_t *b, const uint32_t *c, bool gfx950) {
+                                  const uint32_t *b, const uint32_t *c, bool gfx950, bool gfx1250) {
   bool saturate = flags & RJ_ARITH_FP16_OVFL;
   bool flush_in = flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   const uint32_t effective_mode = uint32_t(rdna3_output_modifiers(flags, mode));
@@ -168,9 +168,15 @@ void float16_conversion_x86_64_v3(Float16Format format, Float16Conversion op, ui
           auto seed = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(c + lane));
           auto low_seed = _mm256_slli_epi32(seed, 16);
           auto high_seed = _mm256_and_si256(seed, _mm256_set1_epi32(int(0xffff0000U)));
-          value =
-              _mm256_or_si256(narrow(format, av, low_seed, true, saturate),
-                              _mm256_slli_epi32(narrow(format, bv, high_seed, true, saturate), 16));
+          if (gfx1250) {
+            const V low = narrow_bf16_sr_pk_gfx1250(V(av), V(low_seed), saturate, flush_in);
+            const V high = narrow_bf16_sr_pk_gfx1250(V(bv), V(high_seed), saturate, flush_in);
+            value = (low | (high << V(uint32_t{16}))).bits;
+          } else {
+            value = _mm256_or_si256(
+                narrow(format, av, low_seed, true, saturate),
+                _mm256_slli_epi32(narrow(format, bv, high_seed, true, saturate), 16));
+          }
         } else if (gfx950) {
           const V src_a(source_sign(av, mode, 0));
           const V src_b(source_sign(bv, mode, 1));

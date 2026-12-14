@@ -17,23 +17,15 @@ using Unary = int (*)(uint64_t, uint64_t, uint32_t *, uint32_t, uint32_t *);
 using Ternary = int (*)(uint64_t, uint64_t, uint32_t *, uint32_t, uint32_t, uint32_t, uint32_t *);
 constexpr uint32_t kInitialFpStatus = 0x100;
 
-// Strict FP-status reporting (mode 3) is rejected before touching outputs;
-// mode 2 (bit-exact without FP status) succeeds without altering status across CPU levels.
+// The legacy DX10 clamp gate silences status in either strict numerical policy.
 template <typename Call>
-void check_rejections(Call call, uint32_t expected_result, uint32_t initial_result = 0xdeadbeef) {
+void check_dx10_numeric(Call call, uint32_t expected_result, uint32_t initial_result = 0xdeadbeef) {
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    {
+    for (auto semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                           RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       uint32_t result = initial_result, status = kInitialFpStatus;
-      EXPECT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, &result, &status),
-                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(call(cpu | semantics, &result, &status), RJ_ARITH_SUCCESS);
       EXPECT_EQ(result, expected_result);
-      EXPECT_EQ(status, kInitialFpStatus);
-    }
-    {
-      uint32_t result = initial_result, status = kInitialFpStatus;
-      EXPECT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, &result, &status),
-                RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-      EXPECT_EQ(result, initial_result);
       EXPECT_EQ(status, kInitialFpStatus);
     }
   }
@@ -72,11 +64,12 @@ TEST(Gfx1150ScalarFp, Binary) {
       }
       for (uint64_t ieee : {uint64_t(0), RJ_ARITH_FP_IEEE_MODE}) {
         uint32_t result = 0, status = kInitialFpStatus;
-        ASSERT_EQ(test.call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | ieee, 0, &result, snan,
-                            one, &status),
+        ASSERT_EQ(test.call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                                RJ_ARITH_FP_DX10_CLAMP_OFF | ieee,
+                            0, &result, snan, one, &status),
                   RJ_ARITH_SUCCESS);
         EXPECT_EQ(result, test.selection && !ieee ? one : snan | (ieee ? quiet : 0));
-        EXPECT_EQ(status, kInitialFpStatus);
+        EXPECT_EQ(status, kInitialFpStatus | RJ_ARITH_EXCEPTION_INVALID);
       }
     }
     // Finite, nearest-even arithmetic has the inherited ordinary IEEE result.
@@ -110,9 +103,9 @@ TEST(Gfx1150ScalarFp, Binary) {
                                       : test.result == 2 ? two
                                       : test.half        ? 0x4200
                                                          : 0x40400000;
-    check_rejections([&](auto flags, auto result,
-                         auto status) { return test.call(flags, 0, result, two, one, status); },
-                     expected_two_one);
+    check_dx10_numeric([&](auto flags, auto result,
+                           auto status) { return test.call(flags, 0, result, two, one, status); },
+                       expected_two_one);
   }
 }
 
@@ -136,20 +129,22 @@ TEST(Gfx1150ScalarFp, Round) {
     const uint32_t snan = test.half ? 0x7c11 : 0x7f800123;
     for (uint64_t ieee : {uint64_t(0), RJ_ARITH_FP_IEEE_MODE}) {
       uint32_t result = 0, status = kInitialFpStatus;
-      ASSERT_EQ(
-          test.call(RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | ieee, 0, &result, input, &status),
-          RJ_ARITH_SUCCESS);
+      ASSERT_EQ(test.call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                              RJ_ARITH_FP_DX10_CLAMP_OFF | ieee,
+                          0, &result, input, &status),
+                RJ_ARITH_SUCCESS);
       EXPECT_EQ(result, test.result == 1 ? one : two);
       EXPECT_EQ(status, kInitialFpStatus);
-      ASSERT_EQ(
-          test.call(RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | ieee, 0, &result, snan, &status),
-          RJ_ARITH_SUCCESS);
+      ASSERT_EQ(test.call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                              RJ_ARITH_FP_DX10_CLAMP_OFF | ieee,
+                          0, &result, snan, &status),
+                RJ_ARITH_SUCCESS);
       EXPECT_EQ(result, snan | (ieee ? (test.half ? 0x200U : 0x400000U) : 0));
-      EXPECT_EQ(status, kInitialFpStatus);
+      EXPECT_EQ(status, kInitialFpStatus | RJ_ARITH_EXCEPTION_INVALID);
     }
-    check_rejections([&](auto flags, auto result,
-                         auto status) { return test.call(flags, 0, result, input, status); },
-                     test.result == 1 ? one : two);
+    check_dx10_numeric([&](auto flags, auto result,
+                           auto status) { return test.call(flags, 0, result, input, status); },
+                       test.result == 1 ? one : two);
   }
 }
 
@@ -178,20 +173,22 @@ TEST(Gfx1150ScalarFp, Fma) {
     const uint32_t snan = test.half ? 0x7c11 : 0x7f800123;
     for (uint64_t ieee : {uint64_t(0), RJ_ARITH_FP_IEEE_MODE}) {
       uint32_t result = one, status = kInitialFpStatus;
-      ASSERT_EQ(test.call(RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | ieee, 0, &result, one, one,
-                          one, &status),
+      ASSERT_EQ(test.call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                              RJ_ARITH_FP_DX10_CLAMP_OFF | ieee,
+                          0, &result, one, one, one, &status),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(result, two);
       result = snan;
-      ASSERT_EQ(test.call(RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | ieee, 0, &result, one, one,
-                          snan, &status),
+      ASSERT_EQ(test.call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                              RJ_ARITH_FP_DX10_CLAMP_OFF | ieee,
+                          0, &result, one, one, snan, &status),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(result, snan | (ieee ? (test.half ? 0x200U : 0x400000U) : 0));
-      EXPECT_EQ(status, kInitialFpStatus);
+      EXPECT_EQ(status, kInitialFpStatus | RJ_ARITH_EXCEPTION_INVALID);
     }
     if (test.half) {
-      for (uint64_t semantics :
-           {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
+      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                                 RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
         for (uint64_t ieee : {uint64_t(0), RJ_ARITH_FP_IEEE_MODE}) {
           uint32_t result = snan, status = kInitialFpStatus;
           ASSERT_EQ(test.call(semantics | ieee, 0, &result, one, one, snan, &status),
@@ -203,17 +200,20 @@ TEST(Gfx1150ScalarFp, Fma) {
             for (bool swap : {false, true}) {
               result = snan;
               status = kInitialFpStatus;
-              ASSERT_EQ(test.call(semantics | ieee | flush, 0, &result, swap ? 0x7c00U : zero,
-                                  swap ? zero : 0x7c00U, snan, &status),
+              ASSERT_EQ(test.call(semantics | RJ_ARITH_FP_DX10_CLAMP_OFF | ieee | flush, 0, &result,
+                                  swap ? 0x7c00U : zero, swap ? zero : 0x7c00U, snan, &status),
                         RJ_ARITH_SUCCESS);
               EXPECT_EQ(result, 0xfe00U);
-              EXPECT_EQ(status, kInitialFpStatus);
+              EXPECT_EQ(status, kInitialFpStatus |
+                                    (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                                         ? RJ_ARITH_EXCEPTION_INVALID
+                                         : 0));
             }
           }
         }
       }
     }
-    check_rejections(
+    check_dx10_numeric(
         [&](auto flags, auto result, auto status) {
           return test.call(flags, 0, result, one, one, one, status);
         },
@@ -236,17 +236,18 @@ TEST(Gfx1150ScalarFp, Conversion) {
       {rj_arith_s_cvt_f32_f16_gfx1150, 0x4200, 0x40400000},
       {rj_arith_s_cvt_hi_f32_f16_gfx1150, 0x4200a55a, 0x40400000},
   };
-  // gfx1150 reports fractional INEXACT; gfx12 deliberately suppresses it.
+  // The gfx1201 SALU cause proxy suppresses finite fractional INEXACT.
   for (auto call : {rj_arith_s_cvt_i32_f32, rj_arith_s_cvt_i32_f32_gfx1150}) {
+    const uint64_t flags =
+        RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+        (call == rj_arith_s_cvt_i32_f32_gfx1150 ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
     uint32_t result = 0, status = kInitialFpStatus;
-    ASSERT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0, &result, 0x3fc00000, &status),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(call(flags, 0, &result, 0x3fc00000, &status), RJ_ARITH_SUCCESS);
     EXPECT_EQ(result, 1U);
     EXPECT_EQ(status, kInitialFpStatus);
     status = kInitialFpStatus;
-    ASSERT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0, &result, 0x7f800000, &status),
-              RJ_ARITH_SUCCESS);
-    EXPECT_EQ(status, kInitialFpStatus);
+    ASSERT_EQ(call(flags, 0, &result, 0x7f800000, &status), RJ_ARITH_SUCCESS);
+    EXPECT_EQ(status, kInitialFpStatus | RJ_ARITH_EXCEPTION_INVALID);
   }
   for (const auto &test : cases) {
     uint32_t result = 0, status = kInitialFpStatus;
@@ -254,17 +255,18 @@ TEST(Gfx1150ScalarFp, Conversion) {
               RJ_ARITH_SUCCESS);
     EXPECT_EQ(result, test.result);
     EXPECT_EQ(status, kInitialFpStatus);
-    check_rejections([&](auto flags, auto output,
-                         auto causes) { return test.call(flags, 0, output, test.input, causes); },
-                     test.result);
+    check_dx10_numeric([&](auto flags, auto output,
+                           auto causes) { return test.call(flags, 0, output, test.input, causes); },
+                       test.result);
   }
   uint32_t result = 0, status = kInitialFpStatus;
-  ASSERT_EQ(rj_arith_s_cvt_pk_rtz_f16_f32_gfx1150(RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0,
-                                                  &result, 0x3f800001, 0x40000000, &status),
+  ASSERT_EQ(rj_arith_s_cvt_pk_rtz_f16_f32_gfx1150(
+                RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP_DX10_CLAMP_OFF, 0,
+                &result, 0x3f800001, 0x40000000, &status),
             RJ_ARITH_SUCCESS);
   EXPECT_EQ(result, 0x40003c00U);
   EXPECT_EQ(status, kInitialFpStatus);
-  check_rejections(
+  check_dx10_numeric(
       [&](auto flags, auto output, auto causes) {
         return rj_arith_s_cvt_pk_rtz_f16_f32_gfx1150(flags, 0, output, 0x3f800001, 0x40000000,
                                                      causes);
@@ -272,8 +274,32 @@ TEST(Gfx1150ScalarFp, Conversion) {
       0x40003c00U);
 }
 
-// Directed rounding under mode 2 produces exact rounded results without updating FP status,
-// while mode 3 rejects with RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS before touching outputs.
+TEST(Gfx1150ScalarFp, CompareGateAndAbi) {
+  for (const auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (auto gate : {uint64_t(0), RJ_ARITH_FP_DX10_CLAMP_OFF}) {
+      uint32_t result = 8, status = kInitialFpStatus;
+      ASSERT_EQ(rj_arith_s_cmp_u_f32_gfx1150(
+                    cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | gate, 0, &result,
+                    0x7f800111, 0x3f800000, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(result, 1U);
+      EXPECT_EQ(status, kInitialFpStatus | (gate ? RJ_ARITH_EXCEPTION_INVALID : 0));
+    }
+    uint32_t result = 8, status = kInitialFpStatus;
+    ASSERT_EQ(rj_arith_s_cmp_eq_f16_gfx1150(cpu |
+                                                RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                                                RJ_ARITH_FP_DX10_CLAMP_OFF,
+                                            0, &result, 1, 1, nullptr),
+              RJ_ARITH_ERROR_INVALID_FLAGS);
+    EXPECT_EQ(result, 8U);
+    EXPECT_EQ(rj_arith_s_cmp_eq_f16_gfx1150(cpu, 1, &result, 1, 1, &status),
+              RJ_ARITH_ERROR_INVALID_FLAGS);
+    EXPECT_EQ(result, 8U);
+    EXPECT_EQ(status, kInitialFpStatus);
+  }
+}
+
+// All four directed modes retain the inherited numerical result with the DX10 gate closed.
 TEST(Gfx1150ScalarFp, DirectedRoundingMode2AndMode3) {
   struct RoundingCase {
     uint64_t mode;
@@ -290,30 +316,30 @@ TEST(Gfx1150ScalarFp, DirectedRoundingMode2AndMode3) {
   };
   for (const auto &rc : cases) {
     // 1.0f + 2^-25, -1.0f + (-2^-25), and 1.0h + 2^-12.
-    check_rejections(
+    check_dx10_numeric(
         [&](auto flags, auto out, auto status) {
           return rj_arith_s_add_f32_gfx1150(flags | rc.mode, 0, out, 0x3f800000U, 0x33000000U,
                                             status);
         },
         rc.add_f32);
-    check_rejections(
+    check_dx10_numeric(
         [&](auto flags, auto out, auto status) {
           return rj_arith_s_add_f32_gfx1150(flags | rc.mode, 0, out, 0xbf800000U, 0xb3000000U,
                                             status);
         },
         rc.neg_add_f32);
-    check_rejections(
+    check_dx10_numeric(
         [&](auto flags, auto out, auto status) {
           return rj_arith_s_add_f16_gfx1150(flags | rc.mode, 0, out, 0x3c00U, 0x0c00U, status);
         },
         rc.add_f16);
-    check_rejections(
+    check_dx10_numeric(
         [&](auto flags, auto out, auto status) {
           return rj_arith_s_fmaak_f32_gfx1150(flags | rc.mode, 0, out, 0x3f800000U, 0x3f800000U,
                                               0x33000000U, status);
         },
         rc.fma_f32);
-    check_rejections(
+    check_dx10_numeric(
         [&](auto flags, auto out, auto status) {
           return rj_arith_s_cvt_f16_f32_gfx1150(flags | rc.mode, 0, out, 0x3f800001U, status);
         },

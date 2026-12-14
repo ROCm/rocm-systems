@@ -189,11 +189,11 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250 = {
     kThreshUnlimited,     // [8] AlltoAll        -- not used on gfx1250
   },
   // symTdm*: [2] AllGather -- TDM beats DDA LL128 from 64M; eagerly DDA LL128 or Ring takes over past 128M.
-  // Under graph capture TDM beats Ring to 4G in one tray and to 512M across trays.
+  // Under graph capture TDM beats Ring to 4G in one tray and to 1G across trays (Ring wins from 2G).
   .symTdmMinR2 = {0, 0, 64ULL*1024*1024, 0, 0, 0, 0, 0, 0},
   .symTdmMaxR2 = {0, 0, 128ULL*1024*1024, 0, 0, 0, 0, 0, 0},
   .symTdmMaxR2Graph = {0, 0, 4096ULL*1024*1024, 0, 0, 0, 0, 0, 0},
-  .symTdmCrossTrayMaxR2 = {0, 0, 512ULL*1024*1024, 0, 0, 0, 0, 0, 0},
+  .symTdmCrossTrayMaxR2 = {0, 0, 1024ULL*1024*1024, 0, 0, 0, 0, 0, 0},
   // symk beats Ring from symMinR2 to 256K elements per rank from 16 ranks: fp32 to 16M on 16 and 32M on 32,
   // bf16 to 8M on 16 and 16M on 32. On 8 ranks Ring beats it 1.1x at 8M (SPX). Capped at 32M, the largest size
   // measured, on 64+ ranks.
@@ -298,6 +298,10 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250 = {
   .rsSmallCommRingLL128MaxPerRank = 32ULL*1024*1024,
   .rsDdaLL128NarrowMaxPerRank = 1ULL*1024*1024,   // batched shards to 1M start at 128 threads: 512K-1M at 8 and 64
   .rsDdaLL128PackSlices = true,                    // larger batched shards pack slices while that adds no pass
+  // Two soft MNNVL cliques of 16 ranks (fp8 and bf16): Ring LL128 beats Simple 1.2-2.3x to 32M per rank,
+  // Simple wins from 48M.
+  .agRingLL128MaxPerRankMultiNode = 32ULL*1024*1024,
+  .rsRingLL128MaxPerRankMultiNode = 32ULL*1024*1024,
   // CE-Scratch trails the DDA / Ring / Direct kernels it displaces between the DDA
   // ceiling and the scratch size (nRanks x 64 MiB) (AICOMRCCL-2876).
   .forceCeScratch = false,

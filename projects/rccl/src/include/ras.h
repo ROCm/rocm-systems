@@ -24,5 +24,7 @@ ncclResult_t ncclRasCommInit(struct ncclComm* comm, struct rasRankInit* myRank);
 ncclResult_t ncclRasCommFini(const struct ncclComm* comm);
 ncclResult_t ncclRasAddRanks(struct rasRankInit* ranks, int nranks);
 ncclResult_t ncclRunRasDiagnostics(struct ncclComm* comm);
+void ncclRasCommExpectDiagnostics(struct ncclComm* comm); // [RCCL]
+void ncclRasCommWaitDiagnostics(const struct ncclComm* comm);   // [RCCL]
 
 #endif // !NCCL_RAS_H_

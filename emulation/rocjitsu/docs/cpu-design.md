@@ -11,9 +11,12 @@ the same operation.
 
 ## From the host to a call
 
-1. At initialization, call `rj_cpu_init_flags()` and cache its result.
+1. At initialization, call `rj_cpu_init_flags(nullptr)` and cache its result.
    It combines CPU capabilities with the OS policy on which registers userspace
    may use, since the OS must preserve their contents across context switches.
+   A caller can pass a CPU-level name to bypass detection. Rocjitsu takes this
+   trusted override from the simulation's [configuration](configuration.md#host-cpu-level)
+   and shares the resulting flags between arithmetic and array dispatch.
 2. Pass the cached flags, or a supported lower level, to each operation. The
    [public header](../lib/cpu/include/rj_cpu/rj_cpu.h) owns bits 0–15. Bits 0–3
    hold **one** level. Bits 4–15 are reserved for independent CPU features and

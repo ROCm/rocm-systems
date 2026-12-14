@@ -49,4 +49,16 @@ inline uint32_t exceptions(uint32_t input, uint32_t result, bool cosine, uint32_
   return flags;
 }
 
+// Flushed subnormal angles follow the status of zero. An unmodified result
+// and the published result classify identically when OMOD or CLAMP is encoded.
+template <int Width, bool Cosine>
+inline uint32_t input_causes(uint64_t flags, uint32_t mode, uint32_t input, uint32_t result) {
+  constexpr uint32_t magnitude_mask = Width == 16 ? 0x7fffU : 0x7fffffffU;
+  constexpr uint32_t min_normal = Width == 16 ? 0x400U : 0x800000U;
+  if ((flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) && (input & magnitude_mask) < min_normal) {
+    return 0;
+  }
+  return exceptions<Width>(input, result, Cosine, mode);
+}
+
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE::trig

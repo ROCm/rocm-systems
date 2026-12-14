@@ -13,6 +13,7 @@
 #include "rocjitsu/code/patch/instrumentor.h"
 #include "rocjitsu/code/patch/trampoline_builder.h"
 #include "rocjitsu/code/scoped_cfg_edges.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/target_registry.h"
@@ -114,7 +115,7 @@ Result finish_manifest(const InputProgram &program, std::span<const uint8_t> ima
   manifest.flat_exclusions = program.flat_exclusions;
   manifest.target = program.target->id;
   manifest.wave_size = program.wave_size;
-  manifest.code_object_abi = 5;
+  manifest.code_object_abi = program.code_object_abi;
   manifest.original_text_bytes = program.text_bytes;
   manifest.prepared_text_bytes = section.size();
   manifest.entry = {.name = program.kernel.kernel_name,
@@ -174,6 +175,31 @@ void add_program_points(Instrumentor &instrumentor, const InputProgram &program,
   for (const NativeLdsAccess &access : program.accesses) {
     std::vector<ProbeArgValue> args = context_args;
     args.push_back(probe_arg_imm(access.site));
+    if (is_tensor_transfer(access.origin)) {
+      args.push_back(probe_arg_sgpr(access.tensor_d0));
+      args.push_back(probe_arg_sgpr(access.tensor_d0 + 1));
+      for (uint16_t word = 0; word < 5; ++word)
+        args.push_back(probe_arg_sgpr(access.tensor_d1 + word));
+      const bool store = access.origin == AccessOrigin::TensorFromLds;
+      const bool extended = access.tensor_d2 != amdgpu::kModernNullSelector;
+      uint32_t flags = access_probe_flags(program.address_groups_per_site, program.repeated);
+      if (store)
+        flags |= kTensorStoreBit;
+      if (extended && access.tensor_d2 == access.tensor_d3)
+        flags |= kTensorAliasBit;
+      args.push_back(probe_arg_imm(flags));
+      args.push_back(probe_arg_imm(program.cell_selection.stride - 1));
+      args.push_back(probe_arg_imm(program.cell_selection.offset));
+      if (extended) {
+        for (uint16_t group : {access.tensor_d2, access.tensor_d3}) {
+          for (uint16_t word = 0; word < 4; ++word)
+            args.push_back(probe_arg_sgpr(group + word));
+        }
+      }
+      add(access.original_offset, InstrumentationKind::BeforeInst,
+          extended ? "rj_consan_tensor_extended" : "rj_consan_tensor", std::move(args));
+      continue;
+    }
     const bool direct = access.origin == AccessOrigin::DirectToLds;
     // Direct transfers share the ordinary callback signature. The device side
     // replaces the MUBUF vector offset with the physical-lane displacement.
@@ -589,7 +615,7 @@ lower_image(std::span<const uint8_t> original, const TargetProfile &target,
   facts.prepared = {.sha256 = digest(artifact.image), .bytes = artifact.image.size()};
   facts.target = first.target->id;
   facts.wave_size = first.wave_size;
-  facts.code_object_abi = 5;
+  facts.code_object_abi = first.code_object_abi;
   facts.original_text_bytes = original_text.size();
   facts.prepared_text_bytes = prepared_text.size();
   for (const KernelDescriptorInfo &kernel : original_kernels) {
