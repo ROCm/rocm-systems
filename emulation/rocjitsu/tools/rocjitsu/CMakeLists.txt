@@ -101,6 +101,16 @@ endfunction()
 
 rj_configure_cli(rocjitsu_bin)
 set_target_properties(rocjitsu_bin PROPERTIES OUTPUT_NAME rocjitsu)
+rj_add_build_path(
+    rocjitsu_plugin_loader_host
+    RJ_PLUGIN_LOADER_BUILD_CLI_DIR
+    "$<TARGET_FILE_DIR:rocjitsu_bin>"
+)
+rj_add_build_path(
+    rocjitsu_plugin_loader_host
+    RJ_PLUGIN_LOADER_BUILD_PLUGIN_DIR
+    "$<TARGET_FILE_DIR:rocjitsu_plugin_instruction-mix_so>"
+)
 
 if(BUILD_TESTING)
     rj_configure_cli(rocjitsu_test_bin)

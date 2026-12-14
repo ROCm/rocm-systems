@@ -32,6 +32,7 @@
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/plugins/plugin_config_resolver.h"
 #include "rocjitsu/vm/plugins/plugin_library_name.h"
+#include "rocjitsu/vm/plugins/plugin_loader.h"
 #include "util/diagnostic.h"
 
 #include "embedded_schema.h"
@@ -1430,6 +1431,7 @@ void print_usage() {
 
 int main(int argc, char *argv[]) {
   std::signal(SIGPIPE, SIG_IGN);
+  rocjitsu::PluginLoader::prepare_load_origin();
 
   if (argc > 1 && std::string_view(argv[1]) == "paths") {
     bool json = false;

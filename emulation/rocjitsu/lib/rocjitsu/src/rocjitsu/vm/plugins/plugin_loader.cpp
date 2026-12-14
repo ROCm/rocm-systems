@@ -16,7 +16,6 @@
 #include "flatbuffers/idl.h"
 
 #include <algorithm>
-#include <array>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -36,29 +35,48 @@ using plugin_detail::is_valid_plugin_name;
 using plugin_detail::resolve_config;
 
 #if defined(__linux__)
-std::filesystem::path capture_module_path() {
+struct ModuleOrigin {
+  std::filesystem::path directory;
+  bool is_executable = false;
+};
+
+ModuleOrigin capture_module_origin() {
   Dl_info info{};
-  if (dladdr(reinterpret_cast<const void *>(&capture_module_path), &info) != 0 && info.dli_fname) {
-    std::error_code error;
-    const std::filesystem::path module = std::filesystem::absolute(info.dli_fname, error);
-    if (!error) {
-      return module.lexically_normal();
-    }
-  }
-  return {};
-}
-
-// Default plugin lookup is relative to the module that owns the loader. Resolve
-// its spelling against the load-time working directory, then defer filesystem
-// canonicalization until after a preloaded interposer has resolved libc.
-const std::filesystem::path kModulePath = capture_module_path();
-
-std::filesystem::path resolve_module_directory() {
-  if (kModulePath.empty()) {
+  if (dladdr(reinterpret_cast<const void *>(&capture_module_origin), &info) == 0 ||
+      !info.dli_fname) {
     return {};
   }
-  const std::filesystem::path module = util::canonical_host_path(kModulePath.c_str());
-  return module.empty() ? std::filesystem::path{} : module.parent_path();
+  const std::filesystem::path module = util::canonical_host_path(info.dli_fname);
+  if (module.empty()) {
+    return {};
+  }
+  const std::filesystem::path executable = util::canonical_host_path("/proc/self/exe");
+  return {module.parent_path(), !executable.empty() && module == executable};
+}
+
+// Explicit hosts own libc entry points and can resolve the exact loader path
+// during DSO initialization. The interposer prepares its origin immediately
+// after resolving libc, before application code can change loader symlinks.
+#if defined(RJ_DISABLE_INTERPOSER)
+const ModuleOrigin kModuleOrigin = capture_module_origin();
+#endif
+
+const ModuleOrigin &resolve_module_origin() {
+#if defined(RJ_DISABLE_INTERPOSER)
+  return kModuleOrigin;
+#else
+  static const ModuleOrigin origin = capture_module_origin();
+  return origin;
+#endif
+}
+
+std::string existing_plugin_path(const std::filesystem::path &candidate) {
+  std::error_code error;
+  if (!std::filesystem::is_regular_file(candidate, error) || error) {
+    return {};
+  }
+  const std::filesystem::path resolved = util::canonical_host_path(candidate.c_str());
+  return resolved.empty() ? std::string{} : resolved.string();
 }
 #endif
 
@@ -183,23 +201,33 @@ std::string resolve_plugin_path(const std::string &soname, const std::string &pl
   }
 
 #if defined(__linux__)
-  const std::filesystem::path module_directory = resolve_module_directory();
-  if (!module_directory.empty()) {
-    // Shared-library hosts keep plugins beside librocjitsu. The statically
-    // linked CLI uses <build>/tools/rocjitsu/rocjitsu in a build tree and
-    // <prefix>/bin/rocjitsu when installed, so probe those layouts too.
-    const std::array candidates{
-        module_directory / soname,
-        module_directory / ".." / "lib" / soname,
-        module_directory / ".." / "lib64" / soname,
-        module_directory / ".." / ".." / soname,
-    };
-    std::error_code error;
-    for (const auto &candidate : candidates) {
-      if (std::filesystem::is_regular_file(candidate, error) && !error) {
-        return candidate.lexically_normal().string();
+  const ModuleOrigin &origin = resolve_module_origin();
+  if (!origin.directory.empty()) {
+    // Shared-library hosts trust only plugins installed beside that library.
+    if (std::string path = existing_plugin_path(origin.directory / soname); !path.empty()) {
+      return path;
+    }
+    if (origin.is_executable) {
+#if defined(RJ_PLUGIN_LOADER_BUILD_CLI_DIR) && defined(RJ_PLUGIN_LOADER_BUILD_PLUGIN_DIR)
+      const std::filesystem::path build_cli_directory =
+          util::canonical_host_path(RJ_PLUGIN_LOADER_BUILD_CLI_DIR);
+      if (!build_cli_directory.empty() && origin.directory == build_cli_directory) {
+        if (std::string path = existing_plugin_path(
+                std::filesystem::path(RJ_PLUGIN_LOADER_BUILD_PLUGIN_DIR) / soname);
+            !path.empty()) {
+          return path;
+        }
       }
-      error.clear();
+#endif
+      // An installed CLI searches only the library directories inside its own
+      // prefix. The build CLI uses the exact configured directory above.
+      for (const char *library_directory : {"lib", "lib64"}) {
+        if (std::string path =
+                existing_plugin_path(origin.directory / ".." / library_directory / soname);
+            !path.empty()) {
+          return path;
+        }
+      }
     }
   }
 #endif
@@ -389,6 +417,12 @@ report_missing_required_plugins(const std::vector<std::string> &missing,
 }
 
 } // namespace
+
+void PluginLoader::prepare_load_origin() {
+#if defined(__linux__)
+  static_cast<void>(resolve_module_origin());
+#endif
+}
 
 int PluginLoader::load_from_config(const std::string &config_json, ExecutionPluginGroup &group,
                                    const std::string &plugin_dir) {

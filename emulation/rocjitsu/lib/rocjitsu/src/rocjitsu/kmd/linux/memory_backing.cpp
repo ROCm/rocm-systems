@@ -298,23 +298,20 @@ struct AllocationFlagsXattr {
   uint32_t flags = 0;
 };
 
-std::filesystem::path capture_module_path() {
+std::filesystem::path capture_module_directory() {
   Dl_info info{};
-  if (dladdr(reinterpret_cast<void *>(&capture_module_path), &info) && info.dli_fname) {
-    std::error_code error;
-    const std::filesystem::path module = std::filesystem::absolute(info.dli_fname, error);
-    if (!error) {
-      return module.lexically_normal();
-    }
+  if (!dladdr(reinterpret_cast<void *>(&capture_module_directory), &info) || !info.dli_fname) {
+    return {};
   }
-  return {};
+  const std::filesystem::path module = util::canonical_host_path(info.dli_fname);
+  return module.empty() ? std::filesystem::path{} : module.parent_path();
 }
 
-// Explicit hosts can change directories after dlopen returns. Preserve the
-// load-time spelling for them, but defer filesystem canonicalization until a
-// VM actually needs its helper.
+// Explicit hosts own libc entry points, so resolve the loader's exact path
+// while the DSO is initialized. This follows symlinked path components in
+// loader order instead of normalizing them lexically before filesystem lookup.
 #if defined(RJ_DISABLE_INTERPOSER)
-const std::filesystem::path kModulePath = capture_module_path();
+const std::filesystem::path kModuleDirectory = capture_module_directory();
 #endif
 
 std::filesystem::path resolve_module_directory() {
@@ -323,15 +320,10 @@ std::filesystem::path resolve_module_directory() {
   // application code and any working-directory change. Resolve its spelling
   // directly after InterposerContext has initialized the libc pass-throughs.
 #if defined(RJ_DISABLE_INTERPOSER)
-  const std::filesystem::path module_path = kModulePath;
+  return kModuleDirectory;
 #else
-  const std::filesystem::path module_path = capture_module_path();
+  return capture_module_directory();
 #endif
-  if (module_path.empty()) {
-    return {};
-  }
-  const std::filesystem::path module = util::canonical_host_path(module_path.c_str());
-  return module.empty() ? std::filesystem::path{} : module.parent_path();
 }
 
 std::string keeper_path() {

@@ -23,6 +23,7 @@ RJ_DIAGNOSTIC_POP
 #include <atomic>
 #include <barrier>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <csignal>
 #include <cstddef>
@@ -33,6 +34,7 @@ RJ_DIAGNOSTIC_POP
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <poll.h>
 #include <string>
@@ -163,12 +165,21 @@ private:
   std::filesystem::path original_;
 };
 
-void expect_memory_keeper_executable(const std::filesystem::path &expected) {
-  std::vector<std::filesystem::path> keepers;
+using KeeperProcesses = std::map<pid_t, std::filesystem::path>;
+
+KeeperProcesses memory_keeper_processes() {
+  KeeperProcesses keepers;
   const std::string owner = std::to_string(getpid());
   std::error_code iteration_error;
   for (const auto &entry : std::filesystem::directory_iterator(
            "/proc", std::filesystem::directory_options::skip_permission_denied, iteration_error)) {
+    const std::string process_name = entry.path().filename().string();
+    pid_t process_id = 0;
+    const auto [end, parse_error] =
+        std::from_chars(process_name.data(), process_name.data() + process_name.size(), process_id);
+    if (parse_error != std::errc{} || end != process_name.data() + process_name.size()) {
+      continue;
+    }
     std::ifstream command_line(entry.path() / "cmdline", std::ios::binary);
     std::string argument;
     std::string candidate_owner;
@@ -180,14 +191,26 @@ void expect_memory_keeper_executable(const std::filesystem::path &expected) {
     const std::filesystem::path executable =
         std::filesystem::read_symlink(entry.path() / "exe", error);
     if (!error && executable.filename() == "rocjitsu-memory") {
-      keepers.push_back(executable);
+      keepers.emplace(process_id, executable);
     }
   }
-  ASSERT_FALSE(iteration_error) << iteration_error.message();
-  ASSERT_EQ(keepers.size(), 1u);
+  EXPECT_FALSE(iteration_error) << iteration_error.message();
+  return keepers;
+}
+
+void expect_new_memory_keeper_executable(const std::filesystem::path &expected,
+                                         const KeeperProcesses &previous) {
+  const KeeperProcesses current = memory_keeper_processes();
+  std::vector<std::filesystem::path> started;
+  for (const auto &[process_id, executable] : current) {
+    if (!previous.contains(process_id)) {
+      started.push_back(executable);
+    }
+  }
+  ASSERT_EQ(started.size(), 1u);
   std::error_code error;
-  EXPECT_TRUE(std::filesystem::equivalent(keepers.front(), expected, error))
-      << "expected " << expected << ", got " << keepers.front() << ": " << error.message();
+  EXPECT_TRUE(std::filesystem::equivalent(started.front(), expected, error))
+      << "expected " << expected << ", got " << started.front() << ": " << error.message();
 }
 
 void exercise_lifecycle(Lifecycle lifecycle, Teardown teardown = Teardown::Commands,
@@ -209,6 +232,8 @@ void exercise_lifecycle(Lifecycle lifecycle, Teardown teardown = Teardown::Comma
   ASSERT_EQ(dlsym(RTLD_DEFAULT, "rj_vm_create_from_string"), nullptr);
   for (unsigned cycle = 0; cycle < 2; ++cycle) {
     SCOPED_TRACE(cycle);
+    const KeeperProcesses previous_keepers =
+        environment.expected_memory_keeper.empty() ? KeeperProcesses{} : memory_keeper_processes();
     if (!environment.load_working_directory.empty()) {
       ASSERT_TRUE(working_directory.change(environment.load_working_directory));
     }
@@ -304,7 +329,8 @@ void exercise_lifecycle(Lifecycle lifecycle, Teardown teardown = Teardown::Comma
     ASSERT_EQ(open_device(vm.get(), 0, &process_id), ROCJITSU_STATUS_SUCCESS);
     ASSERT_NO_FATAL_FAILURE(check_actions());
     if (!environment.expected_memory_keeper.empty()) {
-      ASSERT_NO_FATAL_FAILURE(expect_memory_keeper_executable(environment.expected_memory_keeper));
+      ASSERT_NO_FATAL_FAILURE(expect_new_memory_keeper_executable(
+          environment.expected_memory_keeper, previous_keepers));
     }
     const auto command = [&](uint32_t opcode, auto &arguments) {
       rj_vm_cmd_t command{};
@@ -813,36 +839,90 @@ TEST(VmEmbeddingApi, ResolvesMemoryHelperFromLoadTimeOrigin) {
   ASSERT_TRUE(load_directory.initialize("rj-embed-load-origin-"));
   ASSERT_TRUE(changed_directory.initialize("rj-embed-changed-origin-"));
 
-  const std::filesystem::path relative_library = "module/librocjitsu_embed.so";
-  const std::filesystem::path load_library =
-      std::filesystem::path(load_directory.path()) / relative_library;
-  const std::filesystem::path changed_library =
-      std::filesystem::path(changed_directory.path()) / relative_library;
+  const std::filesystem::path relative_library = "app/bin/../lib/librocjitsu_embed.so";
+  const std::filesystem::path load_root = load_directory.path();
+  const std::filesystem::path actual_library = load_root / "sdk/lib/librocjitsu_embed.so";
   std::error_code error;
-  std::filesystem::create_directories(load_library.parent_path(), error);
+  std::filesystem::create_directories(load_root / "sdk/bin", error);
   ASSERT_FALSE(error) << error.message();
-  std::filesystem::create_symlink(std::filesystem::canonical(vm_api_library_path()), load_library,
+  std::filesystem::create_directories(actual_library.parent_path(), error);
+  ASSERT_FALSE(error) << error.message();
+  std::filesystem::create_directories(load_root / "app", error);
+  ASSERT_FALSE(error) << error.message();
+  std::filesystem::create_directory_symlink("../sdk/bin", load_root / "app/bin", error);
+  ASSERT_FALSE(error) << error.message();
+  std::filesystem::create_symlink(std::filesystem::canonical(vm_api_library_path()), actual_library,
                                   error);
   ASSERT_FALSE(error) << error.message();
 
-  std::filesystem::create_directories(changed_library.parent_path(), error);
-  ASSERT_FALSE(error) << error.message();
-  std::ofstream(changed_library).put('\0');
-  ASSERT_TRUE(std::filesystem::is_regular_file(changed_library));
-  const std::filesystem::path decoy_keeper =
-      (changed_library.parent_path() / RJ_VM_API_KEEPER_INSTALL_PATH).lexically_normal();
-  std::filesystem::create_directories(decoy_keeper.parent_path(), error);
-  ASSERT_FALSE(error) << error.message();
-  ASSERT_TRUE(std::filesystem::copy_file(memory_helper_path(), decoy_keeper,
-                                         std::filesystem::copy_options::overwrite_existing, error))
-      << error.message();
-  ASSERT_EQ(access(decoy_keeper.c_str(), X_OK), 0);
+  const auto add_decoy = [&](const std::filesystem::path &root) {
+    const std::filesystem::path library = (root / relative_library).lexically_normal();
+    std::filesystem::create_directories(library.parent_path(), error);
+    ASSERT_FALSE(error) << error.message();
+    std::ofstream(library).put('\0');
+    ASSERT_TRUE(std::filesystem::is_regular_file(library));
+    const std::filesystem::path keeper =
+        (library.parent_path() / RJ_VM_API_KEEPER_INSTALL_PATH).lexically_normal();
+    std::filesystem::create_directories(keeper.parent_path(), error);
+    ASSERT_FALSE(error) << error.message();
+    ASSERT_TRUE(std::filesystem::copy_file(
+        memory_helper_path(), keeper, std::filesystem::copy_options::overwrite_existing, error))
+        << error.message();
+    ASSERT_EQ(access(keeper.c_str(), X_OK), 0);
+  };
+  ASSERT_NO_FATAL_FAILURE(add_decoy(load_root));
+  ASSERT_NO_FATAL_FAILURE(add_decoy(changed_directory.path()));
 
   exercise_lifecycle(Lifecycle::CreateDestroy, Teardown::Commands,
                      {.library_path = relative_library,
                       .load_working_directory = load_directory.path(),
                       .working_directory_after_load = changed_directory.path(),
                       .expected_memory_keeper = memory_helper_path()});
+}
+
+TEST(VmEmbeddingApi, IgnoresPluginInLibraryAncestor) {
+  rocjitsu::test::ScopedTempDirectory directory;
+  ASSERT_TRUE(directory.initialize("rj-plugin-ancestor-"));
+  const std::filesystem::path root = directory.path();
+  const std::filesystem::path library = root / "private-sdk/lib/librocjitsu_embed.so";
+  std::error_code error;
+  std::filesystem::create_directories(library.parent_path(), error);
+  ASSERT_FALSE(error) << error.message();
+  ASSERT_TRUE(std::filesystem::copy_file(vm_api_library_path(), library,
+                                         std::filesystem::copy_options::overwrite_existing, error))
+      << error.message();
+  const std::filesystem::path helper =
+      (library.parent_path() / RJ_VM_API_KEEPER_INSTALL_PATH).lexically_normal();
+  std::filesystem::create_directories(helper.parent_path(), error);
+  ASSERT_FALSE(error) << error.message();
+  ASSERT_TRUE(std::filesystem::copy_file(memory_helper_path(), helper,
+                                         std::filesystem::copy_options::overwrite_existing, error))
+      << error.message();
+  ASSERT_EQ(access(helper.c_str(), X_OK), 0);
+  const std::filesystem::path decoy =
+      root / std::filesystem::path(RJ_VM_API_PLUGIN_LIBRARY).filename();
+  ASSERT_TRUE(std::filesystem::copy_file(RJ_VM_API_DECOY_PLUGIN_LIBRARY, decoy,
+                                         std::filesystem::copy_options::overwrite_existing, error))
+      << error.message();
+
+  std::unique_ptr<void, int (*)(void *)> loaded(dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL),
+                                                dlclose);
+  ASSERT_NE(loaded, nullptr) << dlerror();
+  const auto create =
+      load_function<decltype(&rj_vm_create_from_string)>(loaded.get(), "rj_vm_create_from_string");
+  const auto load_plugins =
+      load_function<decltype(&rj_vm_load_plugins)>(loaded.get(), "rj_vm_load_plugins");
+  const auto destroy =
+      load_function<decltype(&rj_vm_destroy_checked)>(loaded.get(), "rj_vm_destroy_checked");
+  ASSERT_FALSE(::testing::Test::HasFailure());
+  rj_vm_t *raw = nullptr;
+  ASSERT_EQ(create(kConfig, RJ_VM_MODE_LOCAL, &raw), ROCJITSU_STATUS_SUCCESS);
+  std::unique_ptr<rj_vm_t, decltype(destroy)> vm(raw, destroy);
+  constexpr const char *plugin_config =
+      R"({"require_all_plugins":true,"plugins":{"instruction-mix":{}}})";
+  ASSERT_EQ(load_plugins(vm.get(), plugin_config, nullptr), ROCJITSU_STATUS_SUCCESS);
+  ASSERT_EQ(destroy(vm.get()), ROCJITSU_STATUS_SUCCESS);
+  (void)vm.release();
 }
 
 TEST(VmEmbeddingApi, ConcurrentPluginLoadsReleaseWithEmbeddingLibrary) {

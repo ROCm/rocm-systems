@@ -681,6 +681,7 @@ public:
     // Keep generated topology and proc snapshots independent of limits lowered
     // by application code before its first GPU call. Inherited hard limits on
     // GPU backing are handled by the keeper's shared-RAM fallback.
+    rocjitsu::PluginLoader::prepare_load_origin();
     rocjitsu::prepare_memory_keeper();
   }
 

@@ -4587,16 +4587,26 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             RJ_VM_API_PLUGIN_LIBRARY
             "$<TARGET_FILE:rocjitsu_plugin_instruction-mix_so>"
         )
+        rj_add_test_path(
+            vm_embedding_api_test
+            RJ_VM_API_DECOY_PLUGIN_LIBRARY
+            "$<TARGET_FILE:plugin_loader_fixture_missing>"
+        )
         add_dependencies(
             vm_embedding_api_test
             ${_embedding_library}
+            plugin_loader_fixture_missing
             rocjitsu_memory
             rocjitsu_plugin_instruction-mix_so
         )
         gtest_discover_tests(
             vm_embedding_api_test
             TEST_FILTER "*"
-            PROPERTIES ENVIRONMENT "LD_PRELOAD=" TIMEOUT 30
+            PROPERTIES
+                ENVIRONMENT "LD_PRELOAD="
+                ENVIRONMENT_MODIFICATION
+                    "LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:rocjitsu_plugin_instruction-mix_so>"
+                TIMEOUT 30
         )
         if(TARGET rocjitsu_embed)
             add_test(
@@ -7100,6 +7110,7 @@ if(RJ_ENABLE_HIP_TESTS)
         add_dependencies(
             daemon_test
             rocjitsu_bin
+            rocjitsu_plugin_logging_so
             rocjitsu_test_interposer
             hip_vector_add_test_target
             hip_memcpy_test_target
