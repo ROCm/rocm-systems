@@ -541,6 +541,7 @@ if(BUILD_TESTS)
       device/NcclUtilityDeviceTests.cpp
       device/SymkWorldPointerGetterTests.cpp
       device/FlowCreditTests.cpp
+      device/FlowReducePolicyTests.cpp
       device/ChannelMaskMapTests.cpp
       device/CoopApplicationBuildTests.cpp
       DeviceApiTests.cpp
@@ -604,10 +605,11 @@ if(BUILD_TESTS)
     set_source_files_properties(device/RcclEpTests.cpp PROPERTIES
       INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/../src/algorithms/rccl_ep)
 
-    # device/TestTdmReduceCopy.cpp and device/SymkWorldPointerGetterTests.cpp drive
-    # common_kernel.h (directly or via symk.cuh), whose common.h includes the generated
-    # device_table.h.
-    set_source_files_properties(device/TestTdmReduceCopy.cpp device/SymkWorldPointerGetterTests.cpp PROPERTIES
+    # device/TestTdmReduceCopy.cpp, device/SymkWorldPointerGetterTests.cpp and
+    # device/FlowReducePolicyTests.cpp drive common_kernel.h (directly or via symk.cuh),
+    # whose common.h includes the generated device_table.h.
+    set_source_files_properties(device/TestTdmReduceCopy.cpp device/SymkWorldPointerGetterTests.cpp
+      device/FlowReducePolicyTests.cpp PROPERTIES
       INCLUDE_DIRECTORIES ${PROJECT_BINARY_DIR}/hipify/gensrc)
 
   if(ENABLE_ROCSHMEM_GIN)
