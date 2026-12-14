@@ -3,6 +3,7 @@
 """Workflow wiring and shell syntax; publication behavior runs in local Git tests."""
 
 from pathlib import Path
+import re
 import subprocess
 
 import pytest
@@ -443,6 +444,18 @@ def test_benchmark_pin_and_unfiltered_execution():
         '--samples',
     ):
         assert selector not in command
+
+
+def test_benchmark_recipe_links_use_pinned_corpus():
+    workflow = yaml.safe_load((WORKFLOWS / 'rocjitsu-benchmarks.yml').read_text())
+    recipes = (
+        WORKFLOWS.parents[1]
+        / 'emulation/rocjitsu/website/dashboard/docs/benchmark-recipes.md'
+    ).read_text()
+    revisions = re.findall(r'rocjitsu-test-corpus/(?:tree|blob)/([0-9a-f]+)/', recipes)
+    # The pinned runner requires plugin_profile, which older manifests lack.
+    assert revisions
+    assert set(revisions) == {workflow['env']['CORPUS_SHA']}
 
 
 def test_publication_metadata_uses_existing_checked_outputs():
