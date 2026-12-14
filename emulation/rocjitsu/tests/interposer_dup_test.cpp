@@ -1645,6 +1645,22 @@ TEST(InterposerDupTest, KfdOverwriteRaceKeepsRoutingConsistent) {
     check(copy);
     EXPECT_EQ(close(copy), 0);
   }
+  // Independent daemon opens have distinct eventfds. A GET_VERSION
+  // overlapping replacement must always capture one of the two routes.
+  const int other = open_kfd();
+  ASSERT_GE(other, 0);
+  ASSERT_EQ(dup2(other, slot), slot);
+  std::barrier start(2);
+  std::jthread writer([&] {
+    start.arrive_and_wait();
+    for (int i = 0; i < 512; ++i)
+      EXPECT_EQ(dup2(i % 2 ? other : kfd, slot), slot);
+  });
+  start.arrive_and_wait();
+  for (int i = 0; i < 128; ++i)
+    EXPECT_TRUE(kfd_version_ok(slot));
+  writer.join();
+  EXPECT_EQ(close(other), 0);
   EXPECT_EQ(close(slot), 0);
   EXPECT_EQ(close(kfd), 0);
   EXPECT_EQ(close(ordinary), 0);
@@ -1706,6 +1722,32 @@ TEST(InterposerDupTest, KfdOpenAndDupPreserveRoutingOnExhaustion) {
     EXPECT_TRUE(kfd_version_ok(fd));
     EXPECT_EQ(close(fd), 0);
   }
+}
+
+TEST(InterposerDupTest, KfdDuplicatesDoNotNeedNewIdentityRegistrations) {
+  const int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  const int target = open("/dev/null", O_RDONLY | O_CLOEXEC);
+  ASSERT_GE(target, 0);
+  std::jthread worker([&] {
+    rocjitsu::test::set_syscall_error(SYS_epoll_ctl, ENOSPC);
+    const int alias = dup(kfd);
+    ASSERT_GE(alias, 0);
+    EXPECT_TRUE(kfd_version_ok(alias));
+    ASSERT_EQ(dup2(alias, target), target);
+    EXPECT_TRUE(kfd_version_ok(target));
+    EXPECT_EQ(close(alias), 0);
+  });
+  worker.join();
+  // Exercise the fdinfo fallback on hosts with F_DUPFD_QUERY.
+  std::jthread legacy([&] {
+    rocjitsu::test::set_syscall_error(SYS_fcntl, EINVAL);
+    EXPECT_TRUE(kfd_version_ok(target));
+  });
+  legacy.join();
+  EXPECT_TRUE(kfd_version_ok(target));
+  EXPECT_EQ(close(target), 0);
+  EXPECT_EQ(close(kfd), 0);
 }
 
 TEST(InterposerDupTest, OneVacantSlotPreservesKfdIdentity) {
@@ -1983,9 +2025,9 @@ TEST(InterposerDupTest, CancelledDaemonWaitDisconnectsAndAllowsReopen) {
     EXPECT_EQ(close(peer), 0);
   }
 
-  enum class Wait { Handshake, ReplacedHandshake, Close, Reuse, ReplacedReuse };
-  for (Wait wait :
-       {Wait::Handshake, Wait::ReplacedHandshake, Wait::Close, Wait::Reuse, Wait::ReplacedReuse}) {
+  enum class Wait { Handshake, ReplacedHandshake, Close, Reuse, ReplacedReuse, ClosedReuse };
+  for (Wait wait : {Wait::Handshake, Wait::ReplacedHandshake, Wait::Close, Wait::Reuse,
+                    Wait::ReplacedReuse, Wait::ClosedReuse}) {
     SCOPED_TRACE(static_cast<int>(wait));
     std::atomic<int> stale{-1};
     auto reuse = +[](void *arg) -> void * {
@@ -2002,7 +2044,8 @@ TEST(InterposerDupTest, CancelledDaemonWaitDisconnectsAndAllowsReopen) {
         close(fd);
       return nullptr;
     };
-    const bool recycle = wait == Wait::Reuse || wait == Wait::ReplacedReuse;
+    const bool recycle =
+        wait == Wait::Reuse || wait == Wait::ReplacedReuse || wait == Wait::ClosedReuse;
     WorkerSyscall state;
     void *arg = recycle ? static_cast<void *>(&stale) : &state;
     pthread_t worker;
@@ -2028,6 +2071,13 @@ TEST(InterposerDupTest, CancelledDaemonWaitDisconnectsAndAllowsReopen) {
       ASSERT_EQ(request.opcode, rocjitsu::RPC_CLOSE);
     }
     const bool replaced = wait == Wait::ReplacedHandshake || wait == Wait::ReplacedReuse;
+    if (wait == Wait::ClosedReuse) {
+      EXPECT_EQ(close(stale.load()), 0);
+      EXPECT_EQ(fcntl(stale.load(), F_GETFD), -1);
+      EXPECT_EQ(errno, EBADF);
+      // A native allocation won't disarm the old cleanup. Close must do it.
+      EXPECT_EQ(eventfd(0, 0), stale.load());
+    }
     if (replaced) {
       EXPECT_GE(stale.load(), 0);
       EXPECT_EQ(dup2(listener, stale.load()), stale.load());
@@ -2040,7 +2090,7 @@ TEST(InterposerDupTest, CancelledDaemonWaitDisconnectsAndAllowsReopen) {
       EXPECT_GE(stale.load(), 0);
       EXPECT_EQ(fcntl(stale.load(), F_GETFD), -1);
       EXPECT_EQ(errno, EBADF);
-    } else if (replaced) {
+    } else if (replaced || wait == Wait::ClosedReuse) {
       EXPECT_EQ(fcntl(stale.load(), F_GETFD), 0);
       EXPECT_EQ(close(stale.load()), 0);
     }
@@ -2071,7 +2121,7 @@ struct LingeringSocket {
     }
   }
 
-  void connect_and_fill() {
+  void connect_and_fill(int stale_kfd = -1) {
     const int listener = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     ASSERT_GE(listener, 0);
     const int size = 4096;
@@ -2083,7 +2133,18 @@ struct LingeringSocket {
     ASSERT_EQ(bind(listener, reinterpret_cast<sockaddr *>(&addr), length), 0);
     ASSERT_EQ(listen(listener, 1), 0);
     ASSERT_EQ(getsockname(listener, reinterpret_cast<sockaddr *>(&addr), &length), 0);
+    int alias = -1;
+    if (stale_kfd >= 0) {
+      alias = dup(stale_kfd);
+      ASSERT_GE(alias, 0);
+      FILE *stream = fdopen(alias, "r");
+      ASSERT_NE(stream, nullptr);
+      ASSERT_EQ(fclose(stream), 0);
+    }
     sender = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (alias >= 0) {
+      ASSERT_EQ(sender, alias);
+    }
     ASSERT_GE(sender, 0);
     ASSERT_EQ(setsockopt(sender, SOL_SOCKET, SO_SNDBUF, &size, sizeof(size)), 0);
     ASSERT_EQ(connect(sender, reinterpret_cast<sockaddr *>(&addr), length), 0);
@@ -2176,6 +2237,27 @@ TEST(InterposerDupTest, BlockingNativeReplacementAllowsIndependentKfdOpen) {
   EXPECT_EQ(close(kfd), 0);
 }
 
+TEST(InterposerDupTest, StaleKfdEntryDoesNotSerializeSocketLinger) {
+  const int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  LingeringSocket sock;
+  ASSERT_NO_FATAL_FAILURE(sock.connect_and_fill(kfd));
+  std::atomic<bool> done{false};
+  std::jthread closer([&] {
+    EXPECT_EQ(close(sock.sender), 0);
+    done.store(true);
+  });
+  EXPECT_TRUE(sock.detached());
+  const int other = open_kfd();
+  EXPECT_GE(other, 0);
+  EXPECT_TRUE(kfd_version_ok(other));
+  EXPECT_FALSE(done.load());
+  EXPECT_EQ(close(sock.peer), 0);
+  closer.join();
+  EXPECT_EQ(close(other), 0);
+  EXPECT_EQ(close(kfd), 0);
+}
+
 TEST(InterposerDupTest, OrdinaryOpenCanReuseLingeringSlot) {
   const int kfd = open_kfd();
   ASSERT_GE(kfd, 0);
@@ -2250,6 +2332,102 @@ TEST(InterposerDupTest, CancelledLingeringCloseReleasesItsSlot) {
 }
 
 using FdHook = void (*)(void (*)(int, void *), void *);
+
+// Model the interval after Linux detaches a file and before a FUSE
+// flush lets close retire its marker. No FUSE mount or extra pin is needed.
+TEST(InterposerDupTest, FopenOfSameInodeRetiresPendingClose) {
+  const auto on_fd = reinterpret_cast<FdHook>(dlsym(RTLD_DEFAULT, "rj_interposer_test_next_fd"));
+  ASSERT_NE(on_fd, nullptr);
+  const int target = open("/dev/null", O_RDONLY);
+  const int old = open("/dev/zero", O_RDONLY);
+  ASSERT_GE(target, 0);
+  ASSERT_GE(old, 0);
+  struct Pause {
+    FdHook on_fd;
+    std::barrier<> gate{2};
+  } pause{on_fd};
+  std::jthread closer([&] {
+    on_fd(
+        [](int, void *arg) {
+          // Re-arm the hook for the return from native close.
+          static_cast<Pause *>(arg)->on_fd(
+              [](int, void *ptr) {
+                auto &gate = static_cast<Pause *>(ptr)->gate;
+                gate.arrive_and_wait();
+                gate.arrive_and_wait();
+              },
+              arg);
+        },
+        &pause);
+    EXPECT_EQ(close(old), 0);
+  });
+  pause.gate.arrive_and_wait();
+  FILE *stream = fopen("/dev/zero", "re");
+  EXPECT_NE(stream, nullptr);
+  if (stream) {
+    EXPECT_EQ(fileno(stream), old);
+    EXPECT_EQ(dup2(fileno(stream), target), target);
+    EXPECT_EQ(fclose(stream), 0);
+  }
+  pause.gate.arrive_and_wait();
+  closer.join();
+  char byte = 1;
+  EXPECT_EQ(read(target, &byte, 1), 1);
+  EXPECT_EQ(byte, 0);
+  EXPECT_EQ(close(target), 0);
+}
+
+TEST(InterposerDupTest, RouteWaitAllowsThreadExitFromSignal) {
+  const auto on_fd = reinterpret_cast<FdHook>(dlsym(RTLD_DEFAULT, "rj_interposer_test_next_fd"));
+  const auto call =
+      reinterpret_cast<int (*)(int, unsigned long, ...)>(dlsym(RTLD_DEFAULT, "ioctl"));
+  ASSERT_NE(on_fd, nullptr);
+  ASSERT_NE(call, nullptr);
+  const int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  const int target = dup(kfd);
+  ASSERT_GE(target, 0);
+  struct sigaction action {
+  }, old_action{};
+  action.sa_handler = +[](int) { pthread_exit(nullptr); };
+  sigemptyset(&action.sa_mask);
+  ASSERT_EQ(sigaction(SIGSYS, &action, &old_action), 0);
+  std::barrier pause(2);
+  std::jthread writer([&] {
+    on_fd(
+        [](int, void *arg) {
+          auto &gate = *static_cast<std::barrier<> *>(arg);
+          gate.arrive_and_wait();
+          gate.arrive_and_wait();
+        },
+        &pause);
+    EXPECT_EQ(dup2(kfd, target), target);
+  });
+  pause.arrive_and_wait();
+  WorkerSyscall state;
+  bool returned = false;
+  std::jthread waiter([&] {
+    state.attach();
+    kfd_ioctl_get_version_args version{};
+    (void)call(target, AMDKFD_IOC_GET_VERSION, &version);
+    returned = true;
+  });
+  const bool blocked = state.wait_for(SYS_futex) >= 0;
+  EXPECT_TRUE(blocked);
+  if (blocked) {
+    EXPECT_EQ(pthread_kill(waiter.native_handle(), SIGSYS), 0);
+    waiter.join();
+  }
+  pause.arrive_and_wait();
+  writer.join();
+  if (waiter.joinable())
+    waiter.join();
+  EXPECT_FALSE(returned);
+  EXPECT_EQ(sigaction(SIGSYS, &old_action, nullptr), 0);
+  EXPECT_TRUE(kfd_version_ok(target));
+  EXPECT_EQ(close(target), 0);
+  EXPECT_EQ(close(kfd), 0);
+}
 
 TEST(InterposerDupTest, Dup2WaitingForCloseDefersCancellation) {
   const auto on_fd = reinterpret_cast<FdHook>(dlsym(RTLD_DEFAULT, "rj_interposer_test_next_fd"));

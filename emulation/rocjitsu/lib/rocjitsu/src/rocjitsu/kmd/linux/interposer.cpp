@@ -89,7 +89,6 @@ RJ_DIAGNOSTIC_POP
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -733,9 +732,7 @@ public:
     }
     if (displaced) {
       auto lifecycle = lock_fd_lifecycle();
-      std::lock_guard lock(fd_mutex_);
-      if (kfd_fds_.empty())
-        kfd_events_.reset();
+      local_event_.reset();
     }
   }
   /// @brief Publish (or clear) the active remote driver.
@@ -863,10 +860,16 @@ public:
         auto lifecycle = lock_fd_lifecycle();
         const int backing = drv->ensure_app_backing();
         fd = backing >= 0 ? real().fcntl(backing, F_DUPFD_CLOEXEC, 0) : -1;
-        if (fd >= 0 && dynamic_cast<SimulatedKfd *>(drv.get()))
-          fd = prepare_eventfd(fd);
         if (fd >= 0) {
-          displaced = publish_fd(fd, KfdBackend::Local);
+          if (auto file =
+                  prepare_kfd(fd, KfdBackend::Local, dynamic_cast<SimulatedKfd *>(drv.get()))) {
+            displaced = publish_fd(fd, file);
+          } else {
+            const int error = errno;
+            real().close(fd);
+            fd = -1;
+            errno = error;
+          }
         }
       }
       if (fd < 0) {
@@ -1064,16 +1067,21 @@ public:
       // Never wait for the daemon while blocking descriptor operations.
       auto lifecycle = lock_fd_lifecycle();
       fd = active_remote->reissue_synthetic_kfd_fd();
-      if (fd >= 0)
-        fd = prepare_eventfd(fd, first ? active_remote.get() : nullptr);
-      if (fd < 0) {
+      if (fd < 0)
+        return -1;
+      auto file = prepare_kfd(fd, KfdBackend::Remote, false);
+      if (!file || (first && active_remote->start_disconnect_monitor() != 0)) {
+        const int error = errno;
+        file.reset();
+        real().close(fd);
+        errno = error;
         return -1;
       }
       remote_open_refs_.fetch_add(1, std::memory_order_acq_rel);
       if (first) {
         publish_remote(active_remote);
       }
-      displaced = publish_fd(fd, KfdBackend::Remote);
+      displaced = publish_fd(fd, file);
     }
     reconcile_dup_target(std::move(displaced));
     return fd;
@@ -1117,15 +1125,36 @@ public:
     return redirect(path);
   }
 
+  struct FileIdentity {
+    dev_t device;
+    uint64_t inode;
+    bool operator==(const FileIdentity &) const = default;
+  };
+
+  class PrivateDrmFd;
+  struct KfdFd {
+    KfdBackend backend;
+    std::shared_ptr<PrivateDrmFd> event;
+    std::optional<FileIdentity> guest;
+  };
+
   /// @brief Look up an application descriptor, including the original open.
   std::optional<KfdBackend> kfd_backend_of(int fd) {
     std::lock_guard lock(fd_mutex_);
-    return kfd_backend_locked(fd);
+    const auto *file = kfd_file_locked(fd);
+    return file ? std::optional(file->backend) : std::nullopt;
+  }
+
+  std::optional<KfdFd> dup_source(int fd, int &error) {
+    std::lock_guard lock(fd_mutex_);
+    const auto *file = kfd_file_locked(fd, &error);
+    return file ? std::optional(*file) : std::nullopt;
   }
 
   struct KfdRoute {
     std::shared_ptr<LinuxKfd> local;
     std::shared_ptr<RemoteDriver> remote;
+    int error = 0;
   };
 
   /// Snapshot the backend while the fd entry still pins its generation.
@@ -1135,11 +1164,11 @@ public:
       return {};
     }
     std::lock_guard lock(fd_mutex_);
-    const auto backend = kfd_backend_locked(fd);
-    if (!backend) {
-      return {};
-    }
-    if (*backend == KfdBackend::Remote) {
+    int error = 0;
+    const auto *file = kfd_file_locked(fd, &error);
+    if (!file)
+      return {nullptr, nullptr, error};
+    if (file->backend == KfdBackend::Remote) {
       return {nullptr, remote()};
     }
     return {driver(), nullptr};
@@ -1149,28 +1178,16 @@ public:
   /// entry on close or replacement with an ordinary descriptor.
   /// @details Caller holds the fd lifecycle lock through the kernel operation
   /// and this update. Release the displaced reference only after unlocking.
-  [[nodiscard]] std::optional<KfdBackend> replace_kfd_fd(int fd, std::optional<KfdBackend> backend,
-                                                         bool duplicate = false) {
+  [[nodiscard]] std::optional<KfdBackend> replace_kfd_fd(int fd, const std::optional<KfdFd> &file) {
     std::lock_guard lock(fd_mutex_);
     auto it = kfd_fds_.find(fd);
     std::optional<KfdBackend> displaced;
     if (it != kfd_fds_.end())
-      displaced = it->second.file;
-    if (backend) {
-      const bool event = *backend == KfdBackend::Remote || driver_is_simulated();
-      if (event && duplicate)
-        watch_eventfd(fd);
-      kfd_fds_.insert_or_assign(fd,
-                                KfdFd{*backend, event ? std::nullopt : file_identity(fd), event});
-    } else if (displaced) {
-      if (it->second.watched)
-        kfd_events_->use([&](int ep) { return epoll_ctl(ep, EPOLL_CTL_DEL, fd, nullptr); });
+      displaced = it->second.backend;
+    if (file)
+      kfd_fds_.insert_or_assign(fd, *file);
+    else if (displaced)
       kfd_fds_.erase(it);
-      // Keep the registry with a live simulator so a reopen needs only
-      // one vacant slot, even after the last application fd was closed.
-      if (kfd_fds_.empty() && !driver_is_simulated())
-        kfd_events_.reset();
-    }
     return displaced;
   }
 
@@ -1320,17 +1337,6 @@ public:
     PrivateDrmFd &operator=(const PrivateDrmFd &) = delete;
 
     static void reset_lock_after_fork() { new (&mutex_) std::mutex(); }
-
-    static std::shared_ptr<PrivateDrmFd> create_epoll() {
-      auto result = std::make_shared<PrivateDrmFd>();
-      std::lock_guard lock(mutex_);
-      const int fd = rocjitsu::PrivateKfdFd::allocate([] { return epoll_create1(EPOLL_CLOEXEC); });
-      if (fd < 0)
-        return {};
-      result->fd_ = fd;
-      ctx.private_drm_fds_.emplace(fd, result.get());
-      return result;
-    }
 
     static std::shared_ptr<PrivateDrmFd> duplicate(int source, bool require_readwrite = false) {
       auto result = std::make_shared<PrivateDrmFd>();
@@ -1587,68 +1593,113 @@ public:
   /// dup paths reserve their backend, which takes init_mutex_, BEFORE this scope.
   std::unique_lock<std::mutex> lock_fd_lifecycle() { return std::unique_lock(fd_lifecycle_mutex_); }
 
-  struct FileIdentity {
-    dev_t device;
-    uint64_t inode;
-    bool operator==(const FileIdentity &) const = default;
-  };
-
   // Ask only for cached attributes. A close must not need a round trip to
   // a userspace filesystem while holding the descriptor lock.
   static std::optional<FileIdentity> file_identity(int fd) {
     struct statx info {};
-    if (statx(fd, "", AT_EMPTY_PATH | AT_STATX_DONT_SYNC, STATX_INO, &info) == 0)
-      return FileIdentity{makedev(info.stx_dev_major, info.stx_dev_minor), info.stx_ino};
+    if (statx(fd, "", AT_EMPTY_PATH | AT_STATX_DONT_SYNC, STATX_INO, &info) == 0) {
+      if (info.stx_mask & STATX_INO)
+        return FileIdentity{makedev(info.stx_dev_major, info.stx_dev_minor), info.stx_ino};
+      errno = EOPNOTSUPP;
+    }
     return std::nullopt;
   }
 
-  struct KfdFd {
-    KfdBackend file;
-    std::optional<FileIdentity> identity;
-    bool watched;
-  };
-
-  // Eventfds share an anonymous inode. An epoll registration keys on both
-  // the fd number and the open file description, without pinning the file
-  // across its last close. No readiness events need to be requested or read.
-  bool watch_eventfd(int fd) {
-    epoll_event event{};
-    return kfd_events_->use(
-        [&](int ep) { return epoll_ctl(ep, EPOLL_CTL_ADD, fd, &event) == 0 || errno == EEXIST; });
+  // Older kernels don't implement F_DUPFD_QUERY. The private reference
+  // keeps the eventfd-id unique even after libc closes the last public alias.
+  static int eventfd_id(int fd) {
+    DeferCancellation guard;
+    const auto path = "/proc/self/fdinfo/" + std::to_string(fd);
+    FILE *info = real().fopen(path.c_str(), "re");
+    if (!info)
+      return -1;
+    char line[128];
+    int id = -1;
+    while (std::fgets(line, sizeof(line), info)) {
+      if (std::sscanf(line, "eventfd-id: %d", &id) == 1)
+        break;
+    }
+    const int error = std::ferror(info) ? errno : ENOTTY;
+    std::fclose(info);
+    if (id < 0)
+      errno = error;
+    return id;
   }
 
-  // Establish identity before publishing an open or arming a fatal callback.
-  // An inode-only fallback would route unrelated eventfds under exhaustion.
-  int prepare_eventfd(int fd, RemoteDriver *first = nullptr) {
-    std::lock_guard lock(fd_mutex_);
-    if (!kfd_events_)
-      kfd_events_ = PrivateDrmFd::create_epoll();
-    if (kfd_events_ && watch_eventfd(fd) && (!first || first->start_disconnect_monitor() == 0))
-      return fd;
-    const int error = errno;
-    real().close(fd);
-    if (kfd_fds_.empty())
-      kfd_events_.reset();
-    errno = error;
-    return -1;
+  // Eventfds share an anonymous inode. Compare the open file descriptions
+  // against a private reference shared by every duplicate of this file.
+  static int same_eventfd(const PrivateDrmFd &event, int fd) {
+    return event.use([&](int ref) {
+#ifdef F_DUPFD_QUERY
+      constexpr int query = F_DUPFD_QUERY;
+#else
+      constexpr int query = 1027; // Linux UAPI value for older libc headers.
+#endif
+      const int result = real().fcntl(ref, query, fd);
+      if (result >= 0 || errno != EINVAL)
+        return result;
+      const int expected = eventfd_id(ref);
+      if (expected < 0)
+        return -1;
+      const int current = eventfd_id(fd);
+      if (current < 0)
+        return errno == ENOTTY ? 0 : -1;
+      return current == expected ? 1 : 0;
+    });
   }
 
-  std::optional<KfdBackend> kfd_backend_locked(int fd) {
+  // All fallible identity setup precedes publication. Fixed duplicates can
+  // then inherit it without allocating watches or inspecting the new target.
+  std::optional<KfdFd> prepare_kfd(int fd, KfdBackend backend, bool simulated) {
+    if (!simulated && backend == KfdBackend::Local) {
+      if (auto id = file_identity(fd))
+        return KfdFd{backend, {}, id};
+      return std::nullopt;
+    }
+    auto event = simulated ? local_event_ : nullptr;
+    if (event) {
+      const int same = same_eventfd(*event, fd);
+      if (same < 0)
+        return std::nullopt;
+      if (same == 0)
+        event.reset(); // The simulator had to recreate its private backing.
+    }
+    if (!event) {
+      event = PrivateDrmFd::duplicate(fd);
+      if (!event)
+        return std::nullopt;
+      const int same = same_eventfd(*event, fd);
+      if (same <= 0) {
+        const int error = same < 0 ? errno : EBADF;
+        event.reset();
+        errno = error;
+        return std::nullopt;
+      }
+      if (simulated)
+        local_event_ = event;
+    }
+    return KfdFd{backend, std::move(event), {}};
+  }
+
+  // A failed identity probe does not establish that an fd is ordinary.
+  // Refuse dispatch and duplication until the kernel can identify it.
+  const KfdFd *kfd_file_locked(int fd, int *error = nullptr) {
     const auto it = kfd_fds_.find(fd);
     if (it == kfd_fds_.end())
-      return std::nullopt;
+      return nullptr;
     const auto &entry = it->second;
     const int saved = errno;
-    bool same;
-    if (entry.watched) {
-      epoll_event event{};
-      same =
-          kfd_events_->use([&](int ep) { return epoll_ctl(ep, EPOLL_CTL_MOD, fd, &event) == 0; });
+    int same;
+    if (entry.event) {
+      same = same_eventfd(*entry.event, fd);
     } else {
-      same = entry.identity && file_identity(fd) == entry.identity;
+      const auto current = file_identity(fd);
+      same = current ? current == entry.guest : -1;
     }
+    if (same < 0 && error)
+      *error = errno;
     errno = saved;
-    return same ? std::optional(entry.file) : std::nullopt;
+    return same > 0 ? &entry : nullptr;
   }
 
   struct PendingClose {
@@ -1656,6 +1707,7 @@ public:
     int fd;
     std::optional<FileIdentity> identity;
     uint64_t serial;
+    std::optional<KfdBackend> stale;
   };
 
   bool closing(int fd) {
@@ -1690,7 +1742,12 @@ public:
       if (guard) {
         guard->allow(wait, [&] { lock.unlock(); });
       } else {
+        // A signal handler can call pthread_exit even with cancellation
+        // masked. The condition wait reacquires the mutex on its way out.
+        pthread_cleanup_push(
+            +[](void *arg) { static_cast<std::unique_lock<std::mutex> *>(arg)->unlock(); }, &lock);
         wait();
+        pthread_cleanup_pop(0);
       }
     }
   }
@@ -1747,9 +1804,10 @@ public:
   /// Native close is cancellable for close(), never for a dup's private pin.
   int close_unlocked(int fd, std::unique_lock<std::mutex> &lock,
                      const DeferCancellation *guard = nullptr,
-                     std::shared_ptr<LinuxKfd> driver = {}) {
+                     std::shared_ptr<LinuxKfd> driver = {},
+                     std::optional<KfdBackend> stale = std::nullopt) {
     const int saved = errno;
-    PendingClose pending{*this, fd, file_identity(fd), ++fd_serial_};
+    PendingClose pending{*this, fd, file_identity(fd), ++fd_serial_, stale};
     errno = saved;
     closing_fds_[fd] = &pending;
     lock.unlock();
@@ -1760,8 +1818,13 @@ public:
     const auto finish = +[](void *arg) {
       const int error = errno;
       auto &p = *static_cast<PendingClose *>(arg);
-      auto lifecycle = p.ctx.lock_fd_lifecycle();
-      p.ctx.retire_close(p.fd, &p);
+      DeferCancellation release;
+      {
+        auto lifecycle = p.ctx.lock_fd_lifecycle();
+        p.ctx.retire_close(p.fd, &p);
+      }
+      if (p.stale)
+        p.ctx.release_backend(*p.stale, &release);
       errno = error;
     };
     int result;
@@ -1770,6 +1833,9 @@ public:
       guard->restore();
     }
     result = real().close(fd);
+#ifdef RJ_INTERPOSER_TEST_HOOKS
+    test_fd_operation(fd);
+#endif
     pthread_cleanup_pop(1);
     return result;
   }
@@ -1813,16 +1879,16 @@ public:
 
   /// Publish under the lifecycle lock. Even a newly allocated number can
   /// carry stale tracking if the previous owner bypassed interposed close.
-  [[nodiscard]] DisplacedFd publish_fd(int fd, std::optional<KfdBackend> backend, int source = -1,
+  [[nodiscard]] DisplacedFd publish_fd(int fd, const std::optional<KfdFd> &file, int source = -1,
                                        const DrmFileToken &drm = {}) {
     retire_close(fd);
-    begin_publication(fd, backend.has_value() || source >= 0);
+    begin_publication(fd, file.has_value() || source >= 0);
     duplicate_sync_file(source, fd);
     drop_gem_export(fd);
     if (source >= 0) {
       duplicate_gem_export(source, fd);
     }
-    return {commit_drm_dup(fd, drm), replace_kfd_fd(fd, backend, source >= 0)};
+    return {commit_drm_dup(fd, drm), replace_kfd_fd(fd, file)};
   }
 
   /// Finish teardown outside all locks, using only detached references.
@@ -1831,6 +1897,32 @@ public:
     if (displaced.kfd) {
       release_backend(*displaced.kfd, guard);
     }
+  }
+
+  bool forget_publication(int fd, uint64_t serial) {
+    std::lock_guard lock(fd_mutex_);
+    auto it = publications_.find(fd);
+    if (it == publications_.end() || it->second != serial)
+      return false;
+    sysfs_fds_.erase(fd);
+    publications_.erase(it);
+    return true;
+  }
+
+  // libc allocates a new open file description even when reopening the
+  // same inode. Retire only a close that predates the allocation. Pinning
+  // the old file to compare it would change last-close and flush semantics.
+  FILE *open_stream(const char *path, const char *mode) {
+    const uint64_t before = fd_serial_.load();
+    FILE *stream = real().fopen(path, mode);
+    if (stream) {
+      auto lock = lock_fd_lifecycle();
+      const int fd = fileno(stream);
+      auto it = closing_fds_.find(fd);
+      if (it != closing_fds_.end() && it->second->serial <= before)
+        retire_close(fd);
+    }
+    return stream;
   }
 
   // Native open can block. Stamp its start so that a later close or dup2
@@ -1872,23 +1964,31 @@ public:
       track_sysfs(fd, *sysfs);
     if (!displaced.kfd && !displaced.drm.file_id)
       return fd;
-    // A last remote release can block. Until this open returns, cancellation
-    // owns the new file, but a fixed dup is free to disarm that ownership.
-    rocjitsu::PrivateKfdFd unreturned(fd);
+    // The file is already public. A close or replacement changes its
+    // publication stamp and disarms cancellation of this open.
+    struct Unreturned {
+      int fd;
+      uint64_t serial;
+    } unreturned{fd, ++fd_serial_};
+    {
+      std::lock_guard lock(fd_mutex_);
+      publications_[fd] = unreturned.serial;
+    }
     lifecycle.unlock();
     pthread_cleanup_push(
         +[](void *arg) {
+          const auto &file = *static_cast<Unreturned *>(arg);
           auto lock = ctx.lock_fd_lifecycle();
-          const int abandoned = static_cast<rocjitsu::PrivateKfdFd *>(arg)->release();
-          if (abandoned >= 0) {
-            ctx.begin_publication(abandoned);
-            ctx.close_unlocked(abandoned, lock);
+          ctx.wait_for_route(lock, file.fd);
+          if (ctx.forget_publication(file.fd, file.serial)) {
+            ctx.close_unlocked(file.fd, lock);
           }
         },
         &unreturned);
     reconcile_dup_target(std::move(displaced), &guard);
     pthread_cleanup_pop(0);
-    unreturned.release();
+    if (!sysfs)
+      forget_publication(fd, unreturned.serial);
     return fd;
   }
 
@@ -3613,7 +3713,7 @@ public:
     }
     std::lock_guard lock(fd_mutex_);
     return drm_fds_.count(fd) != 0 || sync_file_fds_.count(fd) != 0 ||
-           kfd_backend_locked(fd).has_value();
+           kfd_file_locked(fd) != nullptr;
   }
 
   /// @brief Keep the BO state a PRIME export retained for @p source on its duplicate @p target.
@@ -4506,7 +4606,9 @@ private:
   /// Each application open and dup owns one backend reference. A reservation
   /// or a displaced entry continues to own its reference outside this map.
   std::unordered_map<int, KfdFd> kfd_fds_;
-  std::shared_ptr<PrivateDrmFd> kfd_events_;
+  // Keep the simulator's shared identity through its last application close
+  // so a reopen needs only one vacant slot. Protected by fd_lifecycle_mutex_.
+  std::shared_ptr<PrivateDrmFd> local_event_;
   // ROCR can enter close from a DSO finalizer after static destructors.
   // Keep the registry alive for exactly as long as the interposer tables.
   std::unordered_map<int, PrivateDrmFd *> private_drm_fds_;
@@ -5564,21 +5666,22 @@ static int close_owned_fd(int fd, const DeferCancellation &guard) {
     const bool exported = ctx.drop_gem_export(fd);
     const bool sync = ctx.untrack_sync_file(fd);
     drm_close = ctx.untrack_drm(fd);
+    const bool live_kfd = !absent && !owned && ctx.kfd_backend_of(fd).has_value();
     kfd_close = ctx.replace_kfd_fd(fd, std::nullopt);
     if (absent) {
       result = -1;
       host_error = EBADF;
     } else if (!owned) {
-      if (!drm_close.tracked && !kfd_close && !sync) {
+      const bool ordinary = !drm_close.tracked && !live_kfd && !sync;
+      if (ordinary)
         driver = ctx.driver();
-        if (driver && (fd == driver->fd() || driver->owns_fd(fd)))
-          return 0;
+      if (!driver || (fd != driver->fd() && !driver->owns_fd(fd))) {
         // Pair a PRIME keeper's kernel close with dropping its metadata.
-        if (!exported)
-          return ctx.close_unlocked(fd, lifecycle, &guard, std::move(driver));
+        if (ordinary && !exported)
+          return ctx.close_unlocked(fd, lifecycle, &guard, std::move(driver), kfd_close);
+        result = ctx.real().close(fd);
+        host_error = errno;
       }
-      result = ctx.real().close(fd);
-      host_error = errno;
     }
   }
   // NOTE: a GEM/dmabuf mapping is NOT torn down when a transient dmabuf EXPORT fd
@@ -5661,12 +5764,16 @@ RJ_INTERPOSER_EXPORT int rj_ioctl(int fd, unsigned long request, ...) {
   constexpr unsigned kDrmIoctlNrSyncobjDestroy = _IOC_NR(DRM_IOCTL_SYNCOBJ_DESTROY);
   constexpr unsigned kDrmIoctlNrSyncobjTimelineWait = _IOC_NR(DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT);
 
-  {
-    auto lifecycle = InterposerContext::ctx.lock_fd_lifecycle();
-    InterposerContext::ctx.wait_for_route(lifecycle, fd);
-  }
+  auto route_lock = InterposerContext::ctx.lock_fd_lifecycle();
+  InterposerContext::ctx.wait_for_route(route_lock, fd);
   auto drm_file_reservation = InterposerContext::ctx.reserve_drm_file_for_ioctl(fd);
   const auto &drm_file = drm_file_reservation.file();
+  auto route = drm_file ? InterposerContext::KfdRoute{} : InterposerContext::ctx.lookup_kfd(fd);
+  route_lock.unlock();
+  if (route.error) {
+    errno = route.error;
+    return -1;
+  }
   if (drm_file) {
     unsigned nr = _IOC_NR(request);
     unsigned type = _IOC_TYPE(request);
@@ -6165,7 +6272,6 @@ RJ_INTERPOSER_EXPORT int rj_ioctl(int fd, unsigned long request, ...) {
   // Dispatch only on the backend that owns this descriptor. A blocked
   // daemon ioctl must never hold a snapshot of the local VM.
   {
-    auto route = InterposerContext::ctx.lookup_kfd(fd);
     if (route.remote) {
       return dispatch_remote_ioctl(route.remote);
     }
@@ -6234,10 +6340,16 @@ template <typename Duplicate> int duplicate_fd(int source, int target, Duplicate
       ctx.wait_for_fds(lifecycle, target, source);
       // A close or replacement may have changed even an ordinary source into
       // KFD. Retry before touching the kernel or the target in either direction.
-      if (ctx.kfd_backend_of(source) != reserved) {
+      int identity_error = 0;
+      const auto file = ctx.dup_source(source, identity_error);
+      if (identity_error || (file ? std::optional(file->backend) : std::nullopt) != reserved) {
         lifecycle.unlock();
         if (reserved) {
           ctx.release_backend(*reserved);
+        }
+        if (identity_error) {
+          errno = identity_error;
+          return -1;
         }
         continue;
       }
@@ -6248,7 +6360,7 @@ template <typename Duplicate> int duplicate_fd(int source, int target, Duplicate
                         : invoke();
       error = errno;
       if (rc >= 0) {
-        displaced = ctx.publish_fd(rc, reserved, source, drm_file);
+        displaced = ctx.publish_fd(rc, file, source, drm_file);
       }
       ctx.finish_replacement(pending, rc >= 0);
       if (socket_pin >= 0) {
@@ -6507,6 +6619,10 @@ static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, o
   assert(InterposerContext::real().ready());
   {
     auto route = InterposerContext::ctx.lookup_kfd(fd);
+    if (route.error) {
+      errno = route.error;
+      return MAP_FAILED;
+    }
     if (route.local) {
       return mmap_local_driver(route.local, addr, length, prot, flags, offset);
     }
@@ -7032,7 +7148,8 @@ RJ_INTERPOSER_EXPORT FILE *fopen(const char *path, const char *mode) {
   }
 
   // Preserve libc's creation permissions and mode extensions (x/e) after redirection.
-  return InterposerContext::real().fopen(actual, mode);
+  return InterposerContext::in_construction ? InterposerContext::real().fopen(actual, mode)
+                                            : InterposerContext::ctx.open_stream(actual, mode);
 }
 
 RJ_INTERPOSER_EXPORT FILE *fopen64(const char *path, const char *mode) { return fopen(path, mode); }

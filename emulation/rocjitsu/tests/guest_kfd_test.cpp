@@ -5,6 +5,7 @@
 
 #include "long_path_handoff.h"
 #include "scoped_temp.h"
+#include "syscall_error_filter.h"
 
 #include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/kmd/linux/rpc.h"
@@ -30,6 +31,7 @@ RJ_DIAGNOSTIC_POP
 #include <string_view>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <system_error>
 #include <thread>
@@ -423,6 +425,28 @@ TEST(GuestKfdLifecycleTest, ReopensAfterLastClose) {
     int fd = open(kKfdPath, O_RDWR | O_CLOEXEC);
     ASSERT_GE(fd, 0) << "open attempt " << attempt << " failed: " << std::strerror(errno);
 
+    if (attempt == 0) {
+      // Failure to identify a live guest fd must leave a fixed target
+      // untouched and must not publish a new, unroutable open.
+      const int target = open("/dev/zero", O_RDONLY | O_CLOEXEC);
+      ASSERT_GE(target, 0);
+      std::jthread worker([&] {
+        rocjitsu::test::set_syscall_error(SYS_statx, EIO);
+        kfd_ioctl_get_version_args version{};
+        EXPECT_EQ(ioctl(fd, AMDKFD_IOC_GET_VERSION, &version), -1);
+        EXPECT_EQ(errno, EIO);
+        EXPECT_EQ(dup2(fd, target), -1);
+        EXPECT_EQ(errno, EIO);
+        EXPECT_EQ(open(kKfdPath, O_RDWR), -1);
+        EXPECT_EQ(errno, EIO);
+      });
+      worker.join();
+      EXPECT_EQ(fcntl(target, F_GETFD), FD_CLOEXEC);
+      char byte = 1;
+      EXPECT_EQ(read(target, &byte, 1), 1);
+      EXPECT_EQ(byte, 0);
+      EXPECT_EQ(close(target), 0);
+    }
     kfd_ioctl_get_version_args version{};
     EXPECT_EQ(ioctl(fd, AMDKFD_IOC_GET_VERSION, &version), 0);
     EXPECT_TRUE(guest_gpu_is_visible());
