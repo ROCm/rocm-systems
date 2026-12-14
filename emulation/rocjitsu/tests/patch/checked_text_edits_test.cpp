@@ -3413,5 +3413,43 @@ TEST(CheckedTextEdits, ChecksDecodedSubvectorLoopDestinations) {
   }
 }
 
+TEST(CheckedTextEdits, ReplaceWithInstRejectsIncongruentPtLoadAlignment) {
+  std::vector<uint8_t> incongruent = make_mixed_width_kernel_elf();
+  Elf64_Ehdr ehdr = {};
+  std::memcpy(&ehdr, incongruent.data(), sizeof(ehdr));
+  bool perturbed = false;
+  for (uint16_t index = 0; index < ehdr.e_phnum; ++index) {
+    const size_t phdr_off = ehdr.e_phoff + static_cast<size_t>(index) * ehdr.e_phentsize;
+    Elf64_Phdr phdr = {};
+    std::memcpy(&phdr, incongruent.data() + phdr_off, sizeof(phdr));
+    if (phdr.p_type == PT_LOAD && phdr.p_align > 4) {
+      phdr.p_vaddr += 4;
+      std::memcpy(incongruent.data() + phdr_off, &phdr, sizeof(phdr));
+      perturbed = true;
+      break;
+    }
+  }
+  ASSERT_TRUE(perturbed);
+  const AmdGpuCodeObject bad_source(incongruent.data(), incongruent.size());
+  ASSERT_TRUE(bad_source.is_valid());
+
+  Instrumentor instrumentor(bad_source, kArch);
+  for (const ReplacementEdit &edit : make_mixed_width_nop_edits()) {
+    instrumentor.add_point(
+        {.anchor_offset = edit.offset,
+         .kind = InstrumentationKind::ReplaceWithInst,
+         .probe_symbol = {},
+         .probe_args = {},
+         .replacement = InstructionReplacement{.expected_bytes = edit.expected,
+                                               .replacement_bytes = edit.replacement}});
+  }
+  const InstrumentedCodeObject result = instrumentor.patch();
+  EXPECT_TRUE(result.elf_bytes.empty());
+  EXPECT_TRUE(result.sites.empty());
+  EXPECT_FALSE(result.errors.empty());
+  ASSERT_TRUE(result.edit_error.has_value());
+  EXPECT_EQ(result.edit_error->code, TextEditErrorCode::InvalidImage);
+}
+
 } // namespace
 } // namespace rocjitsu
