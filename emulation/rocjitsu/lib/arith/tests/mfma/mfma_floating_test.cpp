@@ -1125,8 +1125,8 @@ TEST(MfmaFloating, Gfx950SingleBlockEncodedBlgpMatchesPublicApi) {
     const uint32_t *a[4], *b[4], *permuted[4], *c[16];
     uint32_t *d[16], *reference[16];
     for (int reg = 0; reg < inputs; ++reg) {
-      left[reg].fill(test.a_ones);
       for (int lane = 0; lane < 64; ++lane) {
+        left[reg][lane] = lane < 32 ? 0 : test.a_ones;
         right[reg][lane] = lane < 32 ? 0 : test.b_ones;
         rotated[reg][lane] = (lane + 16) % 64 < 32 ? 0 : test.b_ones;
       }

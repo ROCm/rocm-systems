@@ -109,9 +109,9 @@ void check_loose_unary_f64(Call call, Reference reference, bool gfx12, bool chec
               double x = modified_fp(input_value, mode, 0);
               double value = reference(x);
               const bool modifiers_are_noops =
-                  mode == 0 || (mode == RJ_ARITH_ALU_CLAMP && value > 0 && value <= 1);
+                  !(mode & RJ_ARITH_ALU_CLAMP) || (value > 0 && value <= 1);
               if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT && modifiers_are_noops &&
-                  input_value > 0 && std::isnormal(input_value)) {
+                  x > 0 && std::isnormal(x)) {
                 relaxed_lanes |= uint64_t{1} << lane;
               }
               if (mode & RJ_ARITH_ALU_CLAMP) {

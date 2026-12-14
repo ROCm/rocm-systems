@@ -85,9 +85,8 @@ class LegalizationAction:
 
     @staticmethod
     def illegal() -> LegalizationAction:
-        # Retained for API compatibility but should never appear in
-        # generated tables.  All unmatched instructions route through
-        # _no_match_action() which returns LOWER or EXPAND.
+        # Explicitly reject an instruction with a known semantic mismatch.
+        # Unmatched instructions still route through _no_match_action().
         return LegalizationAction('illegal')
 
 
@@ -756,6 +755,19 @@ def _apply_domain_rules(
         # downstream encoding/semantic translators have the right dst_op even
         # when the action is overridden to flag a domain-specific lowering.
         prev_op = entry.action.target_opcode
+
+        # CDNA3 zeroes the untouched half of these integer ternaries.
+        # Reject them until there is a preserving lowering.
+        if (src_isa, dst_isa) == ('cdna4', 'cdna3') and name in (
+            'V_MIN3_I16',
+            'V_MIN3_U16',
+            'V_MAX3_I16',
+            'V_MAX3_U16',
+            'V_MED3_I16',
+            'V_MED3_U16',
+        ):
+            entry.action = LegalizationAction.illegal()
+            continue
 
         # Formatted accesses need compatible descriptor/format encoding; stores
         # also need the same missing-channel policy. Raw re-encoding is insufficient.

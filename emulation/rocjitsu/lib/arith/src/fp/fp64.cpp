@@ -178,17 +178,26 @@ int fp64(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
       return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
     }
   }
+  if constexpr (Rdna3) {
+    instruction_flags = uint32_t(rocjitsu::arith::rdna3_output_modifiers(flags, instruction_flags));
+  }
   if constexpr (NativeMath && Rdna3 && !LegacyNative) {
-    constexpr uint32_t allowed = RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_CLAMP;
     if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT &&
-        !(instruction_flags & ~allowed)) {
-      // Use the TRANS model for positive normal operands when ABS and CLAMP leave
-      // the input and result unchanged.
+        !(instruction_flags & RJ_ARITH_ALU_OMOD_MASK)) {
+      // TRANS is qualified for effective positive normal inputs. Leave an active
+      // output scale or an effective clamp to the inherited CDNA arithmetic.
       constexpr uint64_t one = 0x3ff0000000000000ULL;
+      constexpr uint32_t sign = 0x80000000U;
       uint32_t trans_mask = 0;
       for (uint32_t active = exec_mask; active; active &= active - 1) {
         const unsigned lane = unsigned(__builtin_ctz(active));
-        const uint32_t high = a[1][lane];
+        uint32_t high = a[1][lane];
+        if (instruction_flags & RJ_ARITH_ALU_ABS_A) {
+          high &= ~sign;
+        }
+        if (instruction_flags & RJ_ARITH_ALU_NEG_A) {
+          high ^= sign;
+        }
         const uint64_t input = (uint64_t(high) << 32) | a[0][lane];
         const bool clamp_noop = Op == rocjitsu::arith::Fp64::Sqrt ? input <= one : input >= one;
         if (high >= 0x00100000U && high < 0x7ff00000U &&
@@ -197,15 +206,14 @@ int fp64(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
         }
       }
       if (trans_mask) {
-        if (int error = fp64_exact<Op>(flags, trans_mask, 0, d, a, true, status)) {
+        const uint32_t source_modifiers =
+            instruction_flags & (RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A);
+        if (int error = fp64_exact<Op>(flags, trans_mask, source_modifiers, d, a, true, status)) {
           return error;
         }
         exec_mask &= ~trans_mask;
       }
     }
-  }
-  if constexpr (Rdna3) {
-    instruction_flags = uint32_t(rocjitsu::arith::rdna3_output_modifiers(flags, instruction_flags));
   }
   // Signaling NaNs pass through with IEEE mode clear and are quieted with it set, as on gfx11,
   // in the _gfx942 and _gfx950 ADD, MUL, FMA, FMAC and rounding entries (MI300X, MI350X) and in

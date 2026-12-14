@@ -398,15 +398,27 @@ TEST(FpNativeMathCdna, Gfx942BestEffortUsesTransResult) {
     unsigned operation = 0;
     for (auto call : operations) {
       Registers<4, 64> registers;
-      write_fp(registers.v, lane, 64, fp_bits(3.0, 64));
-      for (uint32_t mode :
-           {0U, RJ_ARITH_ALU_ABS_A, RJ_ARITH_ALU_CLAMP, RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_CLAMP}) {
-        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, uint64_t{1} << lane, mode,
-                       registers.v + 2, registers.v, nullptr),
+      constexpr struct {
+        double input;
+        uint32_t mode;
+        uint64_t guest_flags;
+      } cases[] = {
+          {3.0, 0, 0},
+          {3.0, RJ_ARITH_ALU_ABS_A, 0},
+          {-3.0, RJ_ARITH_ALU_ABS_A, 0},
+          {-3.0, RJ_ARITH_ALU_NEG_A, 0},
+          {3.0, RJ_ARITH_ALU_OMOD_2, RJ_ARITH_FP_IEEE_MODE},
+          {3.0, RJ_ARITH_ALU_CLAMP, 0},
+          {-3.0, RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_CLAMP, 0},
+      };
+      for (const auto [input, mode, guest_flags] : cases) {
+        write_fp(registers.v, lane, 64, fp_bits(input, 64));
+        ASSERT_EQ(call(cpu | guest_flags | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                       uint64_t{1} << lane, mode, registers.v + 2, registers.v, nullptr),
                   RJ_ARITH_SUCCESS);
         const uint64_t result =
             operation == 2 && (mode & RJ_ARITH_ALU_CLAMP) ? fp_bits(1.0, 64) : expected[operation];
-        EXPECT_EQ(read_fp(registers.v + 2, lane, 64), result) << mode;
+        EXPECT_EQ(read_fp(registers.v + 2, lane, 64), result) << input << ':' << mode;
       }
       ++operation;
     }
