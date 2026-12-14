@@ -838,11 +838,15 @@ struct RelocationLayout {
   // SHT_REL sections hold Elf64_Rel records. A nonzero target makes the section explicit-target.
   uint32_t relocations_type = SHT_RELA;
   uint32_t relocations_target = 0;
+  // Start of the .text LOAD; below kTextVaddr it also loads bytes no section covers.
+  uint64_t text_load_vaddr = kTextVaddr;
 };
 
 std::vector<uint8_t> make_relocation_elf(std::span<const uint8_t> bytes,
                                          const RelocationLayout &layout) {
   std::vector<SectionSpec> sections = storage_sections(layout.dynamic_vaddr);
+  // make_layout_elf() puts the symbol table right after the payload sections.
+  const uint32_t symtab_index = static_cast<uint32_t>(sections.size() + 2);
   sections.push_back(
       {.name = layout.relocations_type == SHT_RELA ? ".rela.dyn" : ".rel.dyn",
        .type = layout.relocations_type,
@@ -851,10 +855,16 @@ std::vector<uint8_t> make_relocation_elf(std::span<const uint8_t> bytes,
        .offset = kRelocationsVaddr,
        .size = bytes.size(),
        .align = 8,
+       .link = symtab_index,
        .info = layout.relocations_target,
        .entsize = layout.relocations_type == SHT_RELA ? sizeof(Elf64_Rela) : sizeof(Elf64_Rel),
        .contents = bytes});
   std::vector<SegmentSpec> segments = storage_segments(layout.dynamic_vaddr);
+  const uint64_t below_text = kTextVaddr - layout.text_load_vaddr;
+  segments[0].vaddr -= below_text;
+  segments[0].offset -= below_text;
+  segments[0].filesz += below_text;
+  segments[0].memsz += below_text;
   segments[1].filesz = layout.dynamic_load_size;
   segments[1].memsz = layout.dynamic_load_size;
   if (layout.load_left_in_place) {
@@ -879,14 +889,17 @@ Elf64_Rela relative64(uint64_t place, uint64_t addend) {
       .r_offset = place, .r_info = R_AMDGPU_RELATIVE64, .r_addend = static_cast<int64_t>(addend)};
 }
 
-// Replaces .text with kGrowth more bytes. Returns the relocation record afterwards, or nullopt
-// when replace_text refuses, in which case the image must be unchanged.
-std::optional<Elf64_Rela> relocation_after_growth(const std::vector<uint8_t> &image) {
+// Replaces .text with kGrowth more bytes, passing @p code_map as the code offset map. Returns the
+// relocation record afterwards, or nullopt when replace_text refuses, in which case the image must
+// be unchanged.
+std::optional<Elf64_Rela>
+relocation_after_growth(const std::vector<uint8_t> &image,
+                        std::span<const TextOffsetRelocation> code_map = {}) {
   const AmdGpuCodeObject object(image.data(), image.size());
   EXPECT_TRUE(object.is_valid());
   CodeObjectPatcher patcher(object);
   const std::vector<uint8_t> text(kTextSize + kGrowth, 0);
-  if (!patcher.replace_text(text)) {
+  if (!patcher.replace_text(text, code_map)) {
     EXPECT_EQ(std::move(patcher).emit(), image);
     return std::nullopt;
   }
@@ -1050,6 +1063,110 @@ TEST(TextGrowthPlan, ReplaceTextKeepsOffsetsOfIgnoredRecordsItCannotMove) {
                                                                relocations.sh_offset),
               test_case.expected);
   }
+}
+
+// With a code map, replace_text moves code references (RELATIVE64 addends in .text, and symbols
+// defined in .text) but finds them through sections, so a record naming code whose write address
+// moves while no section covers it is refused. Without a map code does not move, and other records
+// follow the address rule.
+TEST(TextGrowthPlan, ReplaceTextRefusesAMovedCodePointerNoSectionCovers) {
+  constexpr uint64_t kCovered = kDynamicVaddr + 0x8;
+  constexpr uint64_t kUncovered = kDynamicVaddr + 0x28;
+  constexpr uint64_t kCode = kTextVaddr + 0x10;
+  // Symbol-table indices of storage_symbols(): one defined in .text, one in .data.
+  constexpr uint64_t kTextSymbol = 2;
+  constexpr uint64_t kDataSymbol = 3;
+  const TextOffsetRelocation code_map = {.source_offset = 0x10, .target_offset = 0x10 + kGrowth};
+  struct Case {
+    std::string_view name;
+    uint64_t place;
+    uint64_t addend;
+    uint64_t type = R_AMDGPU_RELATIVE64;
+    uint64_t symbol = 0;
+    bool with_code_map;
+    std::optional<Elf64_Rela> expected;
+  };
+  const std::array<Case, 8> cases = {{
+      {.name = "uncovered code pointer",
+       .place = kUncovered,
+       .addend = kCode,
+       .with_code_map = true,
+       .expected = std::nullopt},
+      {.name = "covered code pointer",
+       .place = kCovered,
+       .addend = kCode,
+       .with_code_map = true,
+       .expected = relative64(kCovered + kDelta, kCode + kGrowth)},
+      {.name = "uncovered code pointer without a code map",
+       .place = kUncovered,
+       .addend = kCode,
+       .with_code_map = false,
+       .expected = relative64(kUncovered + kDelta, kCode)},
+      {.name = "uncovered data pointer",
+       .place = kUncovered,
+       .addend = kDataVaddr,
+       .with_code_map = true,
+       .expected = relative64(kUncovered + kDelta, kDataVaddr + kDelta)},
+      {.name = "uncovered pointer below .text",
+       .place = kUncovered,
+       .addend = kTextVaddr - 0x100,
+       .with_code_map = true,
+       .expected = relative64(kUncovered + kDelta, kTextVaddr - 0x100)},
+      {.name = "uncovered ABS64 record",
+       .place = kUncovered,
+       .addend = kCode,
+       .type = R_AMDGPU_ABS64,
+       .with_code_map = true,
+       .expected = Elf64_Rela{.r_offset = kUncovered + kDelta,
+                              .r_info = R_AMDGPU_ABS64,
+                              .r_addend = static_cast<int64_t>(kCode)}},
+      {.name = "uncovered ABS64 naming a .text symbol",
+       .place = kUncovered,
+       .addend = 4,
+       .type = R_AMDGPU_ABS64,
+       .symbol = kTextSymbol,
+       .with_code_map = true,
+       .expected = std::nullopt},
+      {.name = "uncovered ABS64 naming a data symbol",
+       .place = kUncovered,
+       .addend = 0,
+       .type = R_AMDGPU_ABS64,
+       .symbol = kDataSymbol,
+       .with_code_map = true,
+       .expected = Elf64_Rela{.r_offset = kUncovered + kDelta,
+                              .r_info = kDataSymbol << 32 | R_AMDGPU_ABS64,
+                              .r_addend = 0}},
+  }};
+  for (const Case &test_case : cases) {
+    SCOPED_TRACE(test_case.name);
+    const Elf64_Rela record = {.r_offset = test_case.place,
+                               .r_info = test_case.symbol << 32 | test_case.type,
+                               .r_addend = static_cast<int64_t>(test_case.addend)};
+    const std::optional<Elf64_Rela> after = relocation_after_growth(
+        make_relocation_elf(std::span(&record, 1), {.dynamic_load_size = 0x40}),
+        test_case.with_code_map ? std::span(&code_map, 1)
+                                : std::span<const TextOffsetRelocation>());
+    ASSERT_EQ(after.has_value(), test_case.expected.has_value());
+    if (after) {
+      EXPECT_EQ(after->r_offset, test_case.expected->r_offset);
+      EXPECT_EQ(after->r_addend, test_case.expected->r_addend);
+    }
+  }
+}
+
+// Growth leaves a write address below the old .text end in place, so the refusal above does not
+// apply to it. relocate_relative_text_addends() still skips the slot because no section covers it:
+// the addend keeps its old code address, 0x1210, although the map moves that code to 0x1250.
+// Remapping a slot no section covers is deferred.
+TEST(TextGrowthPlan, ReplaceTextAcceptsAnUncoveredCodePointerGrowthDoesNotMove) {
+  constexpr uint64_t kBelowText = kTextVaddr - 0x20;
+  const Elf64_Rela record = relative64(kBelowText, kTextVaddr + 0x10);
+  const TextOffsetRelocation code_map = {.source_offset = 0x10, .target_offset = 0x10 + kGrowth};
+  const std::optional<Elf64_Rela> after = relocation_after_growth(
+      make_relocation_elf(std::span(&record, 1), {.text_load_vaddr = kTextVaddr - 0x40}),
+      std::span(&code_map, 1));
+  ASSERT_TRUE(after);
+  EXPECT_EQ(after->r_offset, kBelowText);
 }
 
 // A relocation section that targets nonallocated metadata holds section-relative offsets, not

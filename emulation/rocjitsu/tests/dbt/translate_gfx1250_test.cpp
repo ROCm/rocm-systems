@@ -2600,6 +2600,121 @@ TEST(BinaryTranslatorE2E, Gfx1250KeepsDirectlyCalledHelperThatIsAlsoAddressTaken
   EXPECT_EQ(second.elf_bytes, result.elf_bytes);
 }
 
+// ROCr writes a target-less slot wherever it lies in the load span, but the passes that move code
+// references (relocate_relative_text_addends() for RELATIVE64 addends, relocate_text_symbols() for
+// symbols) find them through sections. Two slots name one helper that B0-to-A0 moves; the second
+// names it by addend (RELATIVE64) or by symbol (ABS64). With the section covering only the first
+// slot, growth would move the second slot and leave it holding an old code address, so the
+// translation is refused. The RELATIVE64 pair with a section covering both slots is the control:
+// both pointers follow the helper.
+TEST(BinaryTranslatorE2E, Gfx1250RefusesAMovedCodePointerNoSectionCovers) {
+  constexpr uint32_t kGfx1250SEndpgm = 0xBFB00000u;
+  constexpr uint32_t kGfx1250SNop = 0xBF800000u;
+  // The fixture's symbol table holds the two kernel descriptors, then one helper symbol per slot.
+  constexpr uint64_t kSecondHelperSymbol = 4;
+  constexpr auto compound = cdna5::build_vop3p(cdna5::kVWmmaF3216x16x128F8f6f4Vop3p,
+                                               {.vdst = 8, .src0 = 256, .src1 = 264, .src2 = 272});
+  static_assert(compound.size() == 2);
+  const util::FailureOr<uint32_t> setpc =
+      rocjitsu::build_s_setpc_b64(30, rocjitsu::IsaFamily::Cdna5);
+  ASSERT_TRUE(setpc.succeeded());
+  const std::vector<uint32_t> words = {
+      compound[0],     // word 0: kernel 0 entry; B0-to-A0 inserts code around the WMMA
+      compound[1],     // word 1
+      kGfx1250SEndpgm, // word 2
+      kGfx1250SEndpgm, // word 3: kernel 1 entry
+      kGfx1250SNop,    // word 4: helper, named by both slots
+      setpc.value(),   // word 5: return
+  };
+  struct Case {
+    bool second_slot_names_symbol;
+    bool section_covers_both_slots;
+  };
+  for (const auto [second_slot_names_symbol, section_covers_both_slots] :
+       {Case{false, true}, Case{false, false}, Case{true, false}}) {
+    SCOPED_TRACE(second_slot_names_symbol ? "second slot: ABS64 naming the helper symbol"
+                                          : "second slot: RELATIVE64 into the helper");
+    SCOPED_TRACE(section_covers_both_slots ? "section covers both slots"
+                                           : "section covers the first slot");
+    auto image =
+        rocjitsu::test_support::make_minimal_amdgpu_elf_with_two_kernels_and_function_pointers(
+            words, /*kernel1_entry_word=*/3,
+            {{.offset_word = 4, .words = 2}, {.offset_word = 4, .words = 2}});
+    rocjitsu::test_support::write_value_for_test<uint32_t>(
+        image, offsetof(rocjitsu::Elf64_Ehdr, e_flags), rocjitsu::EF_AMDGPU_MACH_AMDGCN_GFX1250);
+    const auto ehdr =
+        rocjitsu::test_support::read_elf_struct_for_test<rocjitsu::Elf64_Ehdr>(image, 0);
+    auto shdrs = rocjitsu::test_support::read_elf_array_for_test<rocjitsu::Elf64_Shdr>(
+        image, ehdr.e_shoff, ehdr.e_shnum);
+    const auto table_it = std::ranges::find_if(shdrs, [](const rocjitsu::Elf64_Shdr &section) {
+      return (section.sh_flags & rocjitsu::SHF_WRITE) != 0;
+    });
+    const auto rela_it = std::ranges::find_if(shdrs, [](const rocjitsu::Elf64_Shdr &section) {
+      return section.sh_type == rocjitsu::SHT_RELA;
+    });
+    ASSERT_NE(table_it, shdrs.end());
+    ASSERT_NE(rela_it, shdrs.end());
+    ASSERT_EQ(table_it->sh_size, 2 * sizeof(uint64_t));
+    // Target-less, so ROCr applies the records by address.
+    rela_it->sh_info = 0;
+    if (!section_covers_both_slots) {
+      table_it->sh_size = sizeof(uint64_t);
+    }
+    const size_t table_index = static_cast<size_t>(table_it - shdrs.begin());
+    const size_t rela_index = static_cast<size_t>(rela_it - shdrs.begin());
+    for (const size_t index : {table_index, rela_index}) {
+      rocjitsu::test_support::write_elf_struct_for_test(
+          image, ehdr.e_shoff + index * sizeof(rocjitsu::Elf64_Shdr), shdrs[index]);
+    }
+    if (second_slot_names_symbol) {
+      const uint64_t second_record = rela_it->sh_offset + sizeof(rocjitsu::Elf64_Rela);
+      auto record = rocjitsu::test_support::read_elf_struct_for_test<rocjitsu::Elf64_Rela>(
+          image, second_record);
+      record.r_info = kSecondHelperSymbol << 32 | rocjitsu::R_AMDGPU_ABS64;
+      record.r_addend = 0;
+      rocjitsu::test_support::write_elf_struct_for_test(image, second_record, record);
+    }
+
+    rocjitsu::AmdGpuCodeObject source(image.data(), image.size());
+    ASSERT_TRUE(source.is_valid());
+    rocjitsu::BinaryTranslator translator(
+        rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0,
+        gfx1250_revision_options(rocjitsu::ProcessorRevision::Gfx1250B0,
+                                 rocjitsu::ProcessorRevision::Gfx1250A0));
+    const auto result = translator.translate(source);
+    if (!section_covers_both_slots) {
+      EXPECT_FALSE(result.ok());
+      EXPECT_EQ(result.elf_bytes, image);
+      continue;
+    }
+    ASSERT_TRUE(result.ok()) << (result.diagnostics.empty() ? ""
+                                                            : result.diagnostics.front().message);
+
+    rocjitsu::AmdGpuCodeObject translated(result.elf_bytes.data(), result.elf_bytes.size());
+    ASSERT_TRUE(translated.is_valid());
+    ASSERT_EQ(translated.text_sections().size(), 1u);
+    const rocjitsu::Section *text = translated.text_sections().front();
+    const auto output_header =
+        rocjitsu::test_support::read_elf_struct_for_test<rocjitsu::Elf64_Ehdr>(result.elf_bytes, 0);
+    const auto output_sections =
+        rocjitsu::test_support::read_elf_array_for_test<rocjitsu::Elf64_Shdr>(
+            result.elf_bytes, output_header.e_shoff, output_header.e_shnum);
+    ASSERT_LT(rela_index, output_sections.size());
+    const auto records = rocjitsu::test_support::read_elf_array_for_test<rocjitsu::Elf64_Rela>(
+        result.elf_bytes, output_sections[rela_index].sh_offset, 2);
+    for (const rocjitsu::Elf64_Rela &record : records) {
+      const uint64_t addend = static_cast<uint64_t>(record.r_addend);
+      ASSERT_GE(addend, text->vaddr());
+      const uint64_t offset = addend - text->vaddr();
+      ASSERT_LE(offset + 2 * sizeof(uint32_t), text->size());
+      uint32_t helper_entry = 0;
+      std::memcpy(&helper_entry, text->data() + offset, sizeof(helper_entry));
+      EXPECT_EQ(helper_entry, kGfx1250SNop);
+    }
+    EXPECT_EQ(records[0].r_addend, records[1].r_addend);
+  }
+}
+
 // block_for_offset() answers with the block CONTAINING an offset, so a pointer naming the literal
 // word of a two-word instruction would otherwise be adopted as a function entry and seeded with the
 // ABI's entry VGPR_MSB state. Refusing is the only safe answer: there is no instruction boundary
