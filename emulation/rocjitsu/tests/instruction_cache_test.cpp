@@ -305,6 +305,23 @@ TEST(InstructionCacheTest, CachedLineSurvivesABackingWriteUntilInvalidated) {
   EXPECT_TRUE(std::ranges::equal(after, std::span(second).first(after.size())));
 }
 
+TEST(InstructionCacheTest, InitialL2BindingMatchesRebinding) {
+  amdgpu::L2Cache l2("l2");
+  InstructionCache bound(&l2);
+  InstructionCache standalone(nullptr);
+  InstructionCache rebound;
+  rebound.set_l2(&l2);
+  EXPECT_EQ(bound.coherence_domain(), l2.coherence_domain());
+  EXPECT_EQ(bound.epoch(), rebound.epoch());
+  EXPECT_EQ(standalone.epoch(), rebound.epoch());
+  ASSERT_NE(standalone.coherence_domain(), nullptr);
+  EXPECT_NE(standalone.coherence_domain(), bound.coherence_domain());
+
+  bound.set_l2(nullptr);
+  EXPECT_NE(bound.coherence_domain(), l2.coherence_domain());
+  EXPECT_NE(bound.coherence_domain(), standalone.coherence_domain());
+}
+
 TEST(InstructionCacheTest, DeviceMaintenanceInvalidatesLazilyOnOwningThread) {
   GpuMemory memory("memory");
   InstructionCache instruction_cache;
