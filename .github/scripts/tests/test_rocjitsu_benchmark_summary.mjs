@@ -452,6 +452,30 @@ test('separates plugin benchmark profiles into dedicated overview tables without
   assert.match(summary.markdown, /\\\(race detector\\\).*\| 200 s \| 100 s \| -50\.0% \|/);
 });
 
+test('plugin tables compare against a 1W reference that measured the plugin', async () => {
+  const withRace = (entry, commitTimestamp, seconds) => {
+    entry.provenance.rocjitsu.rocjitsu_commit_timestamp = commitTimestamp;
+    entry.execution_summary.benchmark_suite = 'performance-v3';
+    entry.benchmark_results.push({
+      ...structuredClone(entry.benchmark_results[0]),
+      id: `${entry.benchmark_results[0].id}.race`,
+      suite: 'Race Detector',
+      plugin_profile: 'race',
+      timing_results_s: [seconds],
+    });
+    return entry;
+  };
+  const weekly = withRace(run('weekly-v3', 'a'.repeat(40), '2026-10-30T00:00:00Z'), '2026-10-30T00:00:00Z', 10);
+  const latest = withRace(run('latest-v3', baselineSha, '2026-11-01T00:00:00Z'), '2026-11-01T00:00:00Z', 7.5);
+  const candidate = withRace(run('candidate', candidateSha, '2026-11-02T00:00:00Z'), '2026-11-02T00:00:00Z', 5);
+  candidate.publication.source = { branch: 'feature', base: { branch: 'develop', commit: baselineSha } };
+
+  const summary = await summarize([weekly, latest, candidate]);
+  assert.equal(summary.overview.weeklyRunId, 'weekly-v3');
+  assert.equal(summary.overview.latestDevelopRunId, 'latest-v3');
+  assert.match(summary.markdown, /#### Plugin benchmarks \(`race`\)\n\n.*\n.*\n\| gfx950 \| default \| 1\/1 \| 5 s \| 7\.5 s \/ 1\.500× \| 10 s \/ 2\.000× \|/);
+});
+
 test('failed plugin benchmark in a plain suite does not disqualify the plain 1W reference', async () => {
   const runs = publication();
   for (const entry of runs) {
