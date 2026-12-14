@@ -199,6 +199,9 @@ HIP_TEST_CASE(Contract_GraphNodeTypes_HipGraphRemoveDependenciesV2_DefaultEdgeDa
 
   HIP_CHECK(hipGraphRemoveDependencies_v2(graph, &from, &to, &edge_data, 1));
 
+  // this must be a no-op
+  HIP_CHECK(hipGraphRemoveDependencies_v2(graph, &from, &to, &edge_data, 0));
+
   HIP_CHECK(hipGraphGetEdges(graph, nullptr, nullptr, &edge_count));
   REQUIRE(edge_count == 0);
 }

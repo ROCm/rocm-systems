@@ -2572,10 +2572,6 @@ hipError_t hipGraphRemoveDependencies_v2(hipGraph_t graph, const hipGraphNode_t*
   if (edgeData) {
     size_t dependency = 0;
 
-    if (!to || !from) {
-      HIP_RETURN(hipErrorInvalidValue);
-    }
-
     while (dependency < numDependencies) {
       const hipGraphEdgeData& data = edgeData[dependency];
       hipGraphEdgeData zeroedData = {};
