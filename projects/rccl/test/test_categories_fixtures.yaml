@@ -86,6 +86,7 @@ test_categories:
       - "DdaReduceScatterFabricLL.*"
       - "DdaReduceScatterFabricSpreadLL.*"
       - "DdaAllReduceFabricLL.*"
+      - "DdaAllToAllFabricAbort.*"
       - "DdaAllReduceFabricLL128PeerPar.*"
       - "DdaAllGatherFabricLL128.*"
       - "DIVUP.*"

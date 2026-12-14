@@ -1,0 +1,165 @@
+{
+  "system_configurations": {
+    "name": "RCCL-MI455X-Fabric-AllToAll-Coverage",
+    "description": "Strict gfx1250 fabric AllToAll checks for LL bank reuse, LL/LL128 offsets, vector pull/push, and TDM push at two and four ranks."
+  },
+  "paths": {
+    "workdir": "${WORKDIR:-$PWD}",
+    "rocm_path": "${ROCM_PATH:-/opt/rocm}",
+    "mpi_path": "${MPI_PATH:-$HOME/ompi}"
+  },
+  "env_variables": {
+    "NCCL_DEBUG": "INFO",
+    "NCCL_MNNVL_ENABLE": "1",
+    "NCCL_CUMEM_ENABLE": "1",
+    "RCCL_USE_AMD_SMI_LIB": "0",
+    "HSA_NO_SCRATCH_RECLAIM": "1",
+    "UT_DDA_FABRIC_REQUIRE_INIT": "1",
+    "RCCL_DDA_ENABLE": "1",
+    "RCCL_DDA_LL": "1",
+    "RCCL_DDA_LL128": "1",
+    "RCCL_DDA_LL_THRESHOLD": "262144",
+    "RCCL_DDA_LL128_THRESHOLD": "4194304",
+    "RCCL_DDA_THRESHOLD": "67108864",
+    "RCCL_DDA_A2A_PUSH": "1",
+    "RCCL_DDA_A2A_TDM": "1"
+  },
+  "mpi_args": [
+    "--mca pml ob1",
+    "--mca btl ^openib",
+    "--bind-to none"
+  ],
+  "build_configuration": {
+    "install_flags": [
+      "-l",
+      "--debug",
+      "-t",
+      "--enable-mpi-tests",
+      "--enable-code-coverage"
+    ],
+    "parallel_jobs": 16
+  },
+  "test_configurations": {
+    "default": {
+      "env_variables": {},
+      "rerun_env_variables": {
+        "NCCL_DEBUG": "INFO"
+      }
+    },
+    "fabric_2rank": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 1,
+      "num_gpus": 2,
+      "timeout": 300,
+      "tests": [
+        {
+          "name": "LLBankAfterReduce",
+          "test_filter": "DdaAlltoAllLLBankMPI.AlltoAllLLAfterAllReduceLL128KeepsData",
+          "env_variables": {}
+        },
+        {
+          "name": "LLBankInterleaved",
+          "test_filter": "DdaAlltoAllLLBankMPI.InterleavedWithAllGatherLL128AndAllReduceLLKeepsData",
+          "env_variables": {}
+        },
+        {
+          "name": "LLAndLL128Offsets",
+          "test_filter": "DdaAlltoAllInPlaceMPI.OffsetsStayOnDda",
+          "env_variables": {}
+        },
+        {
+          "name": "VectorPull",
+          "test_filter": "DdaFabricSimple.AllToAllPull",
+          "env_variables": {
+            "RCCL_DDA_A2A_PUSH": "0",
+            "RCCL_DDA_LL128": "0",
+            "RCCL_DDA_LL128_THRESHOLD": "0"
+          }
+        },
+        {
+          "name": "PeerVectorPush",
+          "test_filter": "DdaFabricSimple.AllToAllPeerVectorPush",
+          "env_variables": {
+            "RCCL_DDA_A2A_TDM": "0",
+            "RCCL_DDA_LL128": "0",
+            "RCCL_DDA_LL128_THRESHOLD": "0"
+          }
+        },
+        {
+          "name": "AllPeerVectorBlockCap",
+          "test_filter": "DdaFabricAllPeerBlockCap.AllToAllVectorPush",
+          "env_variables": {
+            "RCCL_DDA_A2A_TDM": "0",
+            "RCCL_DDA_LL128": "0",
+            "RCCL_DDA_LL128_THRESHOLD": "0"
+          }
+        },
+        {
+          "name": "PeerTdmInterleaved",
+          "test_filter": "DdaFabricSimple.AllToAllPeerTdmPushAlternatingWithLL",
+          "env_variables": {
+            "RCCL_DDA_LL128": "0",
+            "RCCL_DDA_LL128_THRESHOLD": "0"
+          }
+        },
+        {
+          "name": "PeerTdmUnaligned",
+          "test_filter": "DdaFabricSimple.AllToAllTdmPushUnalignedChunks",
+          "env_variables": {
+            "RCCL_DDA_LL128": "0",
+            "RCCL_DDA_LL128_THRESHOLD": "0"
+          }
+        },
+        {
+          "name": "AllPeerTdmBlockCap",
+          "test_filter": "DdaFabricAllPeerBlockCap.AllToAllTdmPush",
+          "env_variables": {
+            "RCCL_DDA_LL128": "0",
+            "RCCL_DDA_LL128_THRESHOLD": "0"
+          }
+        }
+      ]
+    },
+    "fabric_4rank": {
+      "extends": "fabric_2rank",
+      "num_ranks": 4,
+      "num_gpus": 4
+    },
+    "device_abort": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsFixtures",
+      "num_ranks": 1,
+      "num_nodes": 1,
+      "num_gpus": 2,
+      "timeout": 300,
+      "tests": [
+        {
+          "name": "AllToAllAbort",
+          "test_filter": "DdaAllToAllFabricAbort.*",
+          "env_variables": {}
+        }
+      ]
+    }
+  },
+  "test_suites": [
+    {
+      "name": "Fabric AllToAll Coverage (2 ranks)",
+      "config": "fabric_2rank",
+      "enabled": true
+    },
+    {
+      "name": "Fabric AllToAll Coverage (4 ranks)",
+      "config": "fabric_4rank",
+      "enabled": true
+    },
+    {
+      "name": "AllToAll abort fixture (simulated peers, not MPI collectives)",
+      "config": "device_abort",
+      "enabled": true
+    }
+  ]
+}

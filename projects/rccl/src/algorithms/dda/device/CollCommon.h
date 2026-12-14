@@ -10,6 +10,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cassert>
 #include <cstdint>
 #include <utility>
 #include <cstddef>
@@ -115,8 +116,9 @@ static inline __device__ uint32_t vecElementAdd(const uint32_t& a, const uint32_
     bf162 z = __hadd2(p, q);
     return (reinterpret_cast<uint32_t*>(&z))[0];
 #endif
+  } else {
+    static_assert(sizeof(T) == 0, "dda: unsupported element type for a 32-bit packed add");
   }
-  return 0;
 }
 
 template <typename T>
@@ -534,9 +536,7 @@ __device__ __forceinline__ bool ddaLLSpinOneStale(const uint32_t* const (&line)[
     wait = stale[i] && !found ? line[i] : wait;
     found |= stale[i];
   }
-  if (!found) {
-    return true;
-  }
+  assert(found);
   while (true) {
     uint32_t d0, f0, d1, f1;
     ddaLLLoadLineB128(wait, d0, f0, d1, f1);
