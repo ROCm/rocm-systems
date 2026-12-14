@@ -177,6 +177,8 @@ struct WaitcheckTarget : WaitCounterPolicy {
                                                                    rocjitsu::IsaFamily arch);
   [[nodiscard]] static std::optional<RegisterRef>
   source_register(const Instruction &inst, int index, rocjitsu::IsaFamily arch);
+  static void add_cross_bank_use(RegisterSet &uses, RegisterRef ref, const Instruction &inst,
+                                 rocjitsu::IsaFamily arch);
 
   [[nodiscard]] static util::FailureOr<std::optional<WaitFields>>
   embedded_wait_fields(const Instruction &inst, rocjitsu::IsaFamily arch);

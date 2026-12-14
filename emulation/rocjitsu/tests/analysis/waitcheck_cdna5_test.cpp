@@ -2853,6 +2853,20 @@ TEST(WaitcheckTest, Cdna5AsyncLdsUsesUniformByteRanges) {
   check(words, false);
 
   words = program;
+  // Aligned DS accesses round a misaligned address down. A wide store
+  // can therefore overlap the async write even at an offset of four.
+  for (auto opcode : {cdna5::kDsStoreB64Vds, cdna5::kDsStoreB96Vds, cdna5::kDsStoreB128Vds}) {
+    const auto store = cdna5::build_vds(opcode, {.addr = 0, .data0 = 2});
+    words[8] = store[1];
+    words[7] = store[0] | 4;
+    check(words, true, "offset:4");
+    words[7] = store[0] | 8;
+    check(words, opcode != cdna5::kDsStoreB64Vds);
+    words[7] = store[0] | 16;
+    check(words, false);
+  }
+
+  words = program;
   words[6] |= 256u << 8;
   words[7] |= 256; // Check the high byte of the DS offset.
   check(words, true, "offset:256");
