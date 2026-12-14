@@ -591,7 +591,8 @@ class VirtualGPU : public device::VirtualDevice {
     //! Puts an armed spare into the slot and parks the shared signal
     bool ReplaceWithSpare(size_t slot);
 
-    //! Returns an armed signal from the spare pool, refilled with one batched allocation
+    //! Returns an armed plain signal: a spare, else one that ActiveSignal swapped out for an
+    //! interrupt signal, else one of a new batch
     ProfilingSignal* TakeSpare();
 
     //! Returns an armed host-memory signal, refilled with one batched allocation
