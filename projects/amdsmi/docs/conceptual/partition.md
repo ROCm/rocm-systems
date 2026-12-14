@@ -358,6 +358,10 @@ Changing partition settings has strict requirements:
 The memory partition set call alone does not apply the change. Until the driver reloads, the system
 keeps using the old configuration.
 
+Setting the current memory partition again cancels a pending change. Older amdgpu drivers ignore
+that request because of a driver bug, so the next reload still applies the change; update to an
+amdgpu driver that has the fix. amd-smi cannot show whether a change is pending.
+
 Before [ROCm 7.0](https://github.com/ROCm/rocm-systems/blob/develop/projects/amdsmi/CHANGELOG.md#amd_smi_lib-for-rocm-700),
 the set API reloaded the driver itself. Since
 [ROCm 7.13.0](https://github.com/ROCm/rocm-systems/blob/develop/projects/amdsmi/CHANGELOG.md#amd_smi_lib-for-rocm-7130),
@@ -707,7 +711,7 @@ amd-smi list
 ## Further reading
 
 - [Deep dive into the MI300 compute and memory partition modes (ROCm blog)](https://rocm.blogs.amd.com/software-tools-optimization/compute-memory-modes/README.html)
-- [AMD Instinct MI300 Series microarchitecture (ROCm documentation)](https://rocm.docs.amd.com/en/latest/conceptual/gpu-arch/mi300.html)
-- [GPU isolation techniques (ROCm documentation)](https://rocm.docs.amd.com/en/latest/conceptual/gpu-isolation.html)
+- {doc}`AMD Instinct MI300 Series microarchitecture (ROCm documentation) <rocm:reference/gpu-arch/mi300>`
+- {doc}`GPU isolation techniques (ROCm documentation) <rocm:reference/system-optimization/gpu-isolation>`
 - [AMD CDNA 3 Architecture White Paper](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/white-papers/amd-cdna-3-white-paper.pdf)
 - [AMDGPU Documentation](https://docs.kernel.org/gpu/amdgpu/index.html)

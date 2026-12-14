@@ -100,26 +100,58 @@ accesses, and private address uses of FLAT_SCRATCH are checked too. Preserved sc
 halves and inactive vector lanes are not treated as consumed inputs. EXEC is consumed
 even when its eagerly computed value disables all vector lanes.
 
+MFMA wait checks use the lanes that the emulator reads from each source register.
+For example, `blgp:4` broadcasts B from lanes 0–15 on a batched FP32 MFMA.
+A pending load into B in lane 8 requires a wait. A load in lane 40 can still be
+outstanding when the MFMA issues.
+
+On gfx908, the emulator splits the wave into 2^CBSZ equal lane ranges and
+broadcasts A from range ABID. AMD's matrix calculator instead groups adjacent
+blocks of the instruction's M lanes. The two mappings differ for batched 4×4
+and 16×16 forms when the group contains more than one block but fewer than the
+instruction's block count. The checker follows the emulator, so a pending A
+load in a lane that only the calculator selects passes without a warning. The
+A grouping still needs verification on MI100 hardware.
+
+For example, `v_mfma_f32_16x16x1f32` with `cbsz:1 abid:0` reads A lanes 0–31
+in the emulator, while the calculator selects lanes 0–15 and 32–47. A pending
+load in lane 40 therefore gets no warning. With `cbsz:2 abid:1`,
+`v_mfma_f32_4x4x1f32` and packed `v_mfma_f32_4x4x4f16` read lanes 16–31 of
+every A register. A pending load in lane 20 warns, while loads in lanes 4, 36
+and 52, which the calculator also selects, do not.
+[AMD matrix calculator, CBSZ and ABID](https://github.com/ROCm/amd_matrix_instruction_calculator/blob/2ef91896bcdc4d26624f952e5c905c787cd9bc9e/README.md#L653-L656)
+
 The shared target model handles CDNA1 through CDNA5 and RDNA1 through RDNA4, including
 RDNA3.5. Each ordered completion class retains the suffix requested by a wait.
 Scalar memory results require a zero wait. A mixed counter can prove an ordered
-result ready only using younger operations in that same completion class. The
+result ready only using younger operations in that same completion class. On gfx1250,
+`global_inv` shares the ordinary load completion order, including with EXEC zero. The
 [counter coverage document](memory-wait-counter-coverage.md) details producer families, multi-counter operations,
 instruction units, and exceptions.
 
 Finite counter capacity also proves completion. For example, admitting a 64th
 operation to a six-bit counter forces the oldest of 63 outstanding operations in
-one ordered class to complete. Admission is checked before the new instruction
-reads its registers. Counter-only operations count, but unordered younger operations
-cannot establish FIFO completion of an older result. This does not infer readiness
-of scalar-memory, GDS, or legacy CDNA FLAT results from backpressure.
+one ordered class to complete. The checker applies capacity constraints before
+reading source operands, including both counter domains for generic FLAT. On
+CDNA1–4 the generic FLAT constraints apply only when EXEC is nonzero.
+Counter-only operations count, but unordered younger operations
+cannot establish FIFO completion of an older result. RDNA1 and RDNA2 GDS returns form
+their own ordered LGKM class. Scalar-memory results, GDS results on other
+targets, and legacy CDNA FLAT results require a zero wait.
+
+A gfx1250 buffer load with a mismatched resource TYPE returns no data, but
+retains its ordered LOADcnt position for admission and partial waits. Its
+destination remains unchanged and acquires no new register dependency.
+EXEC-zero vector issues retain the counter positions guaranteed on gfx1250 and
+RDNA. CDNA1–4 also retain ordinary VMEM and LDS positions behind pending
+operations; an empty EXEC mask alone does not remove those positions.
 
 Completion dependencies survive ordinary branches and CU scheduling; branches
 implicitly drain XCNT. State is reset when a wave slot is freed and is not serialized
 in checkpoints. The checker does not compare memory addresses or check overlapping
 LDS accesses, including accesses from lanes of the same wave. It does not validate
-store visibility, source lifetime beyond the qualified XCNT checks above, or
-communication between waves.
+store visibility or communication between waves. Source-lifetime checks cover
+the qualified XCNT cases above and the RDNA1 and RDNA2 GDS source VGPRs and EXEC.
 A warning describes a possible missing wait under
 delayed completion or replay even though eager execution already has a value. The
 feature does not model GPU latency.
@@ -161,8 +193,8 @@ VCC is wave state with separate low/high word identities. Unordered scalar memor
 results require a zero wait; they cannot be made ready by an unrelated partial wait.
 
 Exceptional instructions use shared addressing and lane-selection helpers before
-execution. Relative registers and permutations can require M0 or selector values;
-FLAT domain selection requires address values. Those control inputs are checked
+execution. Relative registers and permutations can require M0 or selector values.
+Resolving each FLAT lane's data route requires its address. Those control inputs are checked
 before being read for planning. Planning does not fire execution-plugin callbacks.
 The checks and producer registration precede execution lane loops and async MMA
 publication. Only the issuing thread accesses the scoreboard: register accessors,

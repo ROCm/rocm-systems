@@ -58,6 +58,9 @@
 #include "core/inc/queue.h"
 #include "core/inc/signal.h"
 #include "core/inc/cache.h"
+#include <cinttypes>
+
+#include "core/util/logging.h"
 #include "core/inc/amd_elf_image.hpp"
 #include "core/inc/amd_hsa_loader.hpp"
 #include "core/inc/amd_loader_context.hpp"
@@ -433,6 +436,7 @@ hsa_status_t hsa_system_get_major_extension_table(uint16_t extension, uint16_t v
     ext_table.hsa_ext_image_data_get_info_with_layout = hsa_ext_image_data_get_info_with_layout;
     ext_table.hsa_ext_image_create_with_layout = hsa_ext_image_create_with_layout;
     ext_table.hsa_ext_sampler_create_v2 = hsa_ext_sampler_create_v2;
+    ext_table.hsa_ext_sampler_create_v3 = hsa_ext_sampler_create_v3;
 
     memcpy(table, &ext_table, Min(sizeof(ext_table), table_length));
 
@@ -723,6 +727,9 @@ hsa_status_t hsa_queue_create(hsa_agent_t agent_handle, uint32_t size, hsa_queue
                               void* data, uint32_t private_segment_size,
                               uint32_t group_segment_size, hsa_queue_t** queue) {
   TRY;
+  ROCR_TRACE_ENTER(rocr::LOG_QUEUE | rocr::LOG_INFO_CAT,
+                   "agent=0x%" PRIx64 " size=%u type=%u private_seg=%u group_seg=%u",
+                   agent_handle.handle, size, type, private_segment_size, group_segment_size);
   IS_OPEN();
 
   if ((queue == nullptr) || (size == 0) || (!IsPowerOfTwo(size)) ||
@@ -753,8 +760,17 @@ hsa_status_t hsa_queue_create(hsa_agent_t agent_handle, uint32_t size, hsa_queue
                               group_segment_size, true, &cmd_queue);
   if (status != HSA_STATUS_SUCCESS) return status;
 
-  assert(cmd_queue != nullptr && "Queue not returned but status was success.\n");
+  if (cmd_queue == nullptr) {
+    assert(false && "Queue not returned but status was success.");
+    return HSA_STATUS_ERROR;
+  }
   *queue = core::Queue::Convert(cmd_queue);
+
+  LogDebug(rocr::LOG_QUEUE,
+           "hsa_queue_create: agent=0x%" PRIx64 " size=%u type=%u queue=%p ring_base=%p",
+           agent_handle.handle, size, type, (void*)*queue, (*queue)->base_address);
+
+  ROCR_TRACE_EXIT_STATUS(rocr::LOG_QUEUE | rocr::LOG_INFO_CAT, status);
   return status;
 
   CATCH;
@@ -781,7 +797,10 @@ hsa_status_t hsa_soft_queue_create(hsa_region_t region, uint32_t size, hsa_queue
   void* shared_queue = nullptr;
   hsa_status_t err = HSA::hsa_memory_allocate(region, sizeof(core::SharedQueue), &shared_queue);
   if (err != HSA_STATUS_SUCCESS) return err;
-  assert(shared_queue && "Queue struct is NULL when creating host queue.");
+  if (shared_queue == nullptr) {
+    assert(false && "Queue struct is NULL when creating host queue.");
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
 
   core::HostQueue* host_queue = new core::HostQueue(static_cast<core::SharedQueue*>(shared_queue),
                                                     region, size, type, features, doorbell_signal);
@@ -803,6 +822,9 @@ hsa_status_t hsa_queue_destroy(hsa_queue_t* queue) {
   IS_BAD_PTR(queue);
   core::Queue* cmd_queue = core::Queue::Convert(queue);
   IS_VALID(cmd_queue);
+
+  LogDebug(rocr::LOG_QUEUE, "hsa_queue_destroy: queue=%p", (void*)queue);
+
   cmd_queue->Destroy();
   return HSA_STATUS_SUCCESS;
   CATCH;
@@ -1114,6 +1136,8 @@ hsa_status_t hsa_memory_deregister(void* address, size_t size) {
 
 hsa_status_t hsa_memory_allocate(hsa_region_t region, size_t size, void** ptr) {
   TRY;
+  ROCR_TRACE_ENTER(rocr::LOG_MEM | rocr::LOG_INFO_CAT, "region=0x%" PRIx64 " size=%zu",
+                   region.handle, size);
   IS_OPEN();
 
   core::MemoryRegion::AllocateFlags alloc_flag = core::MemoryRegion::AllocateNoFlags;
@@ -1125,19 +1149,33 @@ hsa_status_t hsa_memory_allocate(hsa_region_t region, size_t size, void** ptr) {
   const core::MemoryRegion* mem_region = core::MemoryRegion::Convert(region);
   IS_VALID(mem_region);
 
-  return core::Runtime::runtime_singleton_->AllocateMemory(mem_region, size, alloc_flag, ptr);
+  hsa_status_t status =
+      core::Runtime::runtime_singleton_->AllocateMemory(mem_region, size, alloc_flag, ptr);
+
+  // *ptr is only defined when the allocation succeeded.
+  LogDebug(rocr::LOG_MEM, "hsa_memory_allocate: region=0x%" PRIx64 " size=%zu ptr=%p status=0x%x",
+           region.handle, size, (status == HSA_STATUS_SUCCESS) ? *ptr : nullptr, status);
+
+  ROCR_TRACE_EXIT_STATUS(rocr::LOG_MEM | rocr::LOG_INFO_CAT, status);
+  return status;
   CATCH;
 }
 
 hsa_status_t hsa_memory_free(void* ptr) {
   TRY;
+  ROCR_TRACE_ENTER(rocr::LOG_MEM | rocr::LOG_INFO_CAT, "ptr=%p", ptr);
   IS_OPEN();
 
   if (ptr == NULL) {
+    ROCR_TRACE_EXIT(rocr::LOG_MEM | rocr::LOG_INFO_CAT, " -> HSA_STATUS_SUCCESS (null)");
     return HSA_STATUS_SUCCESS;
   }
 
-  return core::Runtime::runtime_singleton_->FreeMemory(ptr);
+  LogDebug(rocr::LOG_MEM, "hsa_memory_free: ptr=%p", ptr);
+
+  hsa_status_t status = core::Runtime::runtime_singleton_->FreeMemory(ptr);
+  ROCR_TRACE_EXIT_STATUS(rocr::LOG_MEM | rocr::LOG_INFO_CAT, status);
+  return status;
   CATCH;
 }
 
@@ -1179,14 +1217,32 @@ hsa_status_t hsa_memory_copy(void* dst, const void* src, size_t size) {
 
 hsa_status_t hsa_signal_create(hsa_signal_value_t initial_value, uint32_t num_consumers,
                                const hsa_agent_t* consumers, hsa_signal_t* hsa_signal) {
-  return AMD::hsa_amd_signal_create(initial_value, num_consumers, consumers, 0, hsa_signal);
+  ROCR_TRACE_ENTER(rocr::LOG_SIGNAL | rocr::LOG_INFO_CAT, "initial=%lld num_consumers=%u",
+                   (long long)initial_value, num_consumers);
+
+  hsa_status_t status =
+      AMD::hsa_amd_signal_create(initial_value, num_consumers, consumers, 0, hsa_signal);
+
+  LogDebug(rocr::LOG_SIGNAL,
+           "hsa_signal_create: initial=%lld num_consumers=%u signal=0x%" PRIx64 " status=0x%x",
+           (long long)initial_value, num_consumers,
+           (status == HSA_STATUS_SUCCESS && hsa_signal) ? hsa_signal->handle : uint64_t(0), status);
+
+  ROCR_TRACE_EXIT_STATUS(rocr::LOG_SIGNAL | rocr::LOG_INFO_CAT, status);
+  return status;
 }
 
 hsa_status_t hsa_signal_destroy(hsa_signal_t hsa_signal) {
   TRY;
+  ROCR_TRACE_ENTER(rocr::LOG_SIGNAL | rocr::LOG_INFO_CAT, "signal=0x%" PRIx64,
+                   hsa_signal.handle);
   IS_OPEN();
+
+  LogDebug(rocr::LOG_SIGNAL, "hsa_signal_destroy: signal=0x%" PRIx64, hsa_signal.handle);
+
   core::Signal* signal = core::Signal::Convert(hsa_signal);
   signal->DestroySignal();
+  ROCR_TRACE_EXIT(rocr::LOG_SIGNAL | rocr::LOG_INFO_CAT, " -> HSA_STATUS_SUCCESS");
   return HSA_STATUS_SUCCESS;
   CATCH;
 }
@@ -1242,6 +1298,7 @@ hsa_signal_value_t hsa_signal_wait_scacquire(hsa_signal_t hsa_signal,
   TRY;
   core::Signal* signal = core::Signal::Convert(hsa_signal);
   assert(IsValid(signal));
+
   return signal->WaitAcquire(condition, compare_value, timeout_hint, wait_state_hint);
   CATCHRET(hsa_signal_value_t);
 }
@@ -1828,39 +1885,8 @@ static std::string ConvertOldTargetNameToNew(const std::string& OldName, bool Is
   std::string NewName = "";
   bool xnack_supported = false;
 
-  // FIXME #1: Should 9:0:3 be completely (loader, sc, etc.) removed?
-  // FIXME #2: What does PAL do with respect to boltzmann/usual fiji/tonga?
-  if (OldName == "AMD:AMDGPU:6:0:0")
-    NewName = "amdgcn-amd-amdhsa--gfx600";
-  else if (OldName == "AMD:AMDGPU:6:0:1")
-    NewName = "amdgcn-amd-amdhsa--gfx601";
-  else if (OldName == "AMD:AMDGPU:6:0:2")
-    NewName = "amdgcn-amd-amdhsa--gfx602";
-  else if (OldName == "AMD:AMDGPU:7:0:0")
-    NewName = "amdgcn-amd-amdhsa--gfx700";
-  else if (OldName == "AMD:AMDGPU:7:0:1")
-    NewName = "amdgcn-amd-amdhsa--gfx701";
-  else if (OldName == "AMD:AMDGPU:7:0:2")
-    NewName = "amdgcn-amd-amdhsa--gfx702";
-  else if (OldName == "AMD:AMDGPU:7:0:3")
-    NewName = "amdgcn-amd-amdhsa--gfx703";
-  else if (OldName == "AMD:AMDGPU:7:0:4")
-    NewName = "amdgcn-amd-amdhsa--gfx704";
-  else if (OldName == "AMD:AMDGPU:7:0:5")
-    NewName = "amdgcn-amd-amdhsa--gfx705";
-  else if (OldName == "AMD:AMDGPU:8:0:1") {
-    NewName = "amdgcn-amd-amdhsa--gfx801";
-    xnack_supported = true;
-  } else if (OldName == "AMD:AMDGPU:8:0:0" || OldName == "AMD:AMDGPU:8:0:2")
-    NewName = "amdgcn-amd-amdhsa--gfx802";
-  else if (OldName == "AMD:AMDGPU:8:0:3" || OldName == "AMD:AMDGPU:8:0:4")
-    NewName = "amdgcn-amd-amdhsa--gfx803";
-  else if (OldName == "AMD:AMDGPU:8:0:5")
-    NewName = "amdgcn-amd-amdhsa--gfx805";
-  else if (OldName == "AMD:AMDGPU:8:1:0") {
-    NewName = "amdgcn-amd-amdhsa--gfx810";
-    xnack_supported = true;
-  } else if (OldName == "AMD:AMDGPU:9:0:0" || OldName == "AMD:AMDGPU:9:0:1") {
+  // FIXME: Should 9:0:3 be completely (loader, sc, etc.) removed?
+  if (OldName == "AMD:AMDGPU:9:0:0" || OldName == "AMD:AMDGPU:9:0:1") {
     NewName = "amdgcn-amd-amdhsa--gfx900";
     xnack_supported = true;
   } else if (OldName == "AMD:AMDGPU:9:0:2" || OldName == "AMD:AMDGPU:9:0:3") {
@@ -1887,11 +1913,7 @@ static std::string ConvertOldTargetNameToNew(const std::string& OldName, bool Is
     else if (xnack_supported)
       NewName = NewName + ":xnack-";
   } else {
-    if (OldName == "AMD:AMDGPU:8:0:1")
-      NewName = NewName + ":xnack+";
-    else if (OldName == "AMD:AMDGPU:8:1:0")
-      NewName = NewName + ":xnack+";
-    else if (OldName == "AMD:AMDGPU:9:0:1")
+    if (OldName == "AMD:AMDGPU:9:0:1")
       NewName = NewName + ":xnack+";
     else if (OldName == "AMD:AMDGPU:9:0:3")
       NewName = NewName + ":xnack+";

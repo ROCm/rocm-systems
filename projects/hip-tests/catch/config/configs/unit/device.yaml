@@ -147,6 +147,9 @@ device:
   Unit_hipGetDeviceCount_HideDevices:
     <<: *level_default
     tags: [multigpu, query, P0]
+  Unit_hipGetDeviceCount_KeepsCpuAffinity:
+    <<: *level_default
+    tags: [query]
   Unit_hipGetDeviceProperties_ArchPropertiesTst:
     <<: *level_default
     tags: [query, smoke, P0]
@@ -225,6 +228,12 @@ device:
   Unit_hipDeviceGetLuid_VerifyLuidFrm_hipGetDeviceProperties:
     <<: *level_default
     tags: [query]
+  Unit_hipDeviceGetExecAffinitySupport_Positive:
+    <<: *level_2
+    tags: [query]
+  Unit_hipDeviceGetExecAffinitySupport_Negative:
+    <<: *level_2
+    tags: [query]
   Unit_Uuid_FntlTstsFor_SetEnv_HIP_VISIBLE_DEVICES:
     <<: *level_default
     disabled:
@@ -270,6 +279,12 @@ device:
   Unit_hipDeviceSetLimit_Positive_StackSize:
     <<: *level_default
     tags: [config, P0]
+  Unit_hipDeviceSetLimit_Positive_LargeDynamicStack:
+    <<: *level_default
+    disabled:
+      targets: [amd_windows]
+      reason: "AIRUNTIME-2744 - on Windows ROCr (gfx1101) the large stack kernel fails with scratch_size overflow, too many resources requested for launch."
+    tags: [config]
   Unit_hipDeviceSetLimit_Positive_PrintfFifoSize:
     <<: *level_default
     tags: [config]
@@ -391,6 +406,12 @@ device:
   Unit_hipInit_Positive:
     <<: *level_default
     tags: [init, smoke, P0]
+  Unit_hipInit_Positive_NoQueuesAtInit:
+    <<: *level_default
+    unsupported:
+      targets: [amd_windows, amd_wsl, nvidia_linux, nvidia_windows]
+      reason: "ROCM-34268 - counts the process's KFD create-queue ioctls: unit/device/CMakeLists.txt builds it only for AMD on UNIX, and WSL has no KFD."
+    tags: [init, P0]
   Unit_hipInit_Negative:
     <<: *level_default
     disabled:
@@ -454,7 +475,8 @@ device:
   Unit_hipGetProcAddress_SetGetMemPoolAPIs:
     <<: *level_default
     tags: [multigpu, P0]
-  Unit_hipGetDriverEntryPoint_Positive: *level_default
+  Unit_hipGetDriverEntryPoint_Positive:
+    <<: *level_default
   Unit_hipGetDriverEntryPoint_Negative: *level_default
   Unit_hipGetDriverEntryPoint_spt_Positive: *level_default
   Unit_hipGetDriverEntryPoint_spt_Negative: *level_default

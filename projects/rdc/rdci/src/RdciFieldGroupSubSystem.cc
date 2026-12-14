@@ -187,8 +187,9 @@ void RdciFieldGroupSubSystem::process() {
             throw RdcException(RDC_ST_BAD_PARAMETER,
                                "The field name " + fields[i] + " is not valid");
           }
-        } else {
-          field_id = static_cast<rdc_field_t>(std::stoi(fields[i]));
+        } else if (!get_field_id_from_number(fields[i], &field_id)) {
+          // Checked as a number: an ID that RDC does not know is not a value of rdc_field_t.
+          throw RdcException(RDC_ST_BAD_PARAMETER, "Field " + fields[i] + " is not supported");
         }
 
         // Validate field compatibility with available devices
@@ -229,8 +230,9 @@ void RdciFieldGroupSubSystem::process() {
             throw RdcException(RDC_ST_BAD_PARAMETER,
                                "The field name " + fields[i] + " is not valid");
           }
-        } else {
-          field_ids[i] = static_cast<rdc_field_t>(std::stoi(fields[i]));
+        } else if (!get_field_id_from_number(fields[i], &field_ids[i])) {
+          // Checked as a number: an ID that RDC does not know is not a value of rdc_field_t.
+          throw RdcException(RDC_ST_BAD_PARAMETER, "Field " + fields[i] + " is not supported");
         }
 
         // Validate field compatibility with available devices
@@ -288,12 +290,13 @@ void RdciFieldGroupSubSystem::process() {
         }
 
         if (!is_json_output()) {
-          std::cout << group_id_list[i] << "\t" << group_info.group_name << "\t\t";
+          std::cout << group_id_list[i] << "\t" << rdc_escape_text(group_info.group_name, false)
+                    << "\t\t";
         } else {
           json_group_ids += "{\"group_id\": \"";
           json_group_ids += std::to_string(group_id_list[i]);
           json_group_ids += "\", \"group_name\": \"";
-          json_group_ids += group_info.group_name;
+          json_group_ids += rdc_escape_text(group_info.group_name, true);
           json_group_ids += "\", \"field_ids\": [";
         }
 
@@ -334,9 +337,10 @@ void RdciFieldGroupSubSystem::process() {
       result = rdc_group_field_get_info(rdc_handle_, group_id_, &group_info);
       if (result == RDC_ST_OK) {
         if (is_json_output()) {
-          std::cout << "\"group_name\": \"" << group_info.group_name << "\", \"field_ids\": [";
+          std::cout << "\"group_name\": \"" << rdc_escape_text(group_info.group_name, true)
+                    << "\", \"field_ids\": [";
         } else {
-          std::cout << "Group name: " << group_info.group_name << std::endl;
+          std::cout << "Group name: " << rdc_escape_text(group_info.group_name, false) << std::endl;
           std::cout << "Field Ids: ";
         }
         for (uint32_t i = 0; i < group_info.count; i++) {

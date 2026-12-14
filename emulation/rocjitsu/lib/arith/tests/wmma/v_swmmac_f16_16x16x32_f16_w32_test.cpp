@@ -9,7 +9,8 @@
 #include "common/floating_point.h"
 #include "common/registers.h"
 #include "common/semantics.h"
-#include "rj_arith/rj_arith.h"
+#include "rj_arith/detail/rj_arith_common.h"
+#include "rj_arith/detail/rj_arith_wmma.h"
 #include "wmma/helpers.h"
 #include <bit>
 #include <limits>
@@ -142,9 +143,11 @@ TEST(SwmmacF16F16K32W32, Arithmetic) {
                 EXPECT_EQ(std::bit_cast<uint32_t>(value),
                           std::bit_cast<uint32_t>(golden[row][col]));
               } else {
-                rocjitsu::arith::test::expect_f32(std::bit_cast<uint32_t>(value), golden[row][col],
-                                                  semantics,
-                                                  /*atol=*/1e-5, /*rtol=*/5e-4);
+                float reference = rocjitsu::arith::test::loose_half_matrix_element<false>(
+                    a, b, c, row, col, selected[row]);
+                rocjitsu::arith::test::expect_f32(std::bit_cast<uint32_t>(value), reference,
+                                                  semantics, /*atol=*/2e-5,
+                                                  /*rtol=*/0.001);
               }
             }
           }

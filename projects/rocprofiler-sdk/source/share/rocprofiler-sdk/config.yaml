@@ -25,6 +25,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: 
@@ -49,6 +50,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: CHA
           event: 0
     - name: CHA_CYCLE
@@ -57,6 +59,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: CHA
           event: 15
     - name: CHC_REQ_READ
@@ -65,6 +68,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: CHC
           event: 11
     - name: CHC_REQ_READ_32B
@@ -73,6 +77,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: CHC
           event: 12
     - name: CHC_REQ_READ_64B
@@ -81,6 +86,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: CHC
           event: 13
     - name: CHC_REQ_READ_128B
@@ -89,6 +95,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: CHC
           event: 14
     - name: CHC_REQ_READ_256B
@@ -97,6 +104,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: CHC
           event: 15
     - name: CPC_CPC_STAT_BUSY
@@ -111,9 +119,11 @@ rocprofiler-sdk:
             - gfx942
             - gfx950
             - gfx1250
+            - gfx1251
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: CPC
@@ -130,9 +140,11 @@ rocprofiler-sdk:
             - gfx942
             - gfx950
             - gfx1250
+            - gfx1251
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: CPC
@@ -149,9 +161,11 @@ rocprofiler-sdk:
             - gfx942
             - gfx950
             - gfx1250
+            - gfx1251
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: CPC
@@ -168,9 +182,11 @@ rocprofiler-sdk:
             - gfx942
             - gfx950
             - gfx1250
+            - gfx1251
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: CPC
@@ -187,6 +203,7 @@ rocprofiler-sdk:
             - gfx942
             - gfx950
             - gfx1250
+            - gfx1251
             - gfx1150
             - gfx1151
             - gfx1152
@@ -206,9 +223,11 @@ rocprofiler-sdk:
             - gfx942
             - gfx950
             - gfx1250
+            - gfx1251
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: CPC
@@ -225,6 +244,7 @@ rocprofiler-sdk:
             - gfx942
             - gfx950
             - gfx1250
+            - gfx1251
             - gfx1150
             - gfx1151
             - gfx1152
@@ -262,6 +282,7 @@ rocprofiler-sdk:
             - gfx942
             - gfx950
             - gfx1250
+            - gfx1251
             - gfx1150
             - gfx1151
             - gfx1152
@@ -281,6 +302,7 @@ rocprofiler-sdk:
             - gfx942
             - gfx950
             - gfx1250
+            - gfx1251
             - gfx1150
             - gfx1151
             - gfx1152
@@ -302,6 +324,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1251
             - gfx1170
             - gfx1171
           block: CPC
@@ -315,6 +338,8 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
+            - gfx1251
             - gfx1170
             - gfx1171
             - gfx1250
@@ -478,6 +503,7 @@ rocprofiler-sdk:
           event: 23
         - architectures:
             - gfx1250
+            - gfx1251
             - gfx1150
             - gfx1151
             - gfx1152
@@ -588,6 +614,7 @@ rocprofiler-sdk:
             - gfx1200
             - gfx1201
             - gfx1250
+            - gfx1251
             - gfx9
             - gfx900
             - gfx906
@@ -831,6 +858,7 @@ rocprofiler-sdk:
             - gfx1200
             - gfx1201
             - gfx1250
+            - gfx1251
           expression: 
             (GL2C_EA_RDREQ_32B_sum*32+GL2C_EA_RDREQ_64B_sum*64+GL2C_EA_RDREQ_128B_sum*128+GL2C_EA_RDREQ_256B_sum*256)/1024
     - name: BANDWIDTH_EA
@@ -871,6 +899,7 @@ rocprofiler-sdk:
             - gfx1200
             - gfx1201
             - gfx1250
+            - gfx1251
           expression: FETCH_SIZE
     - name: FlatLDSInsts
       description: The average number of FLAT instructions that read or write to LDS executed per 
@@ -921,6 +950,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQ_INSTS_GDS,sum)/reduce(SQ_WAVES,sum)
@@ -941,6 +971,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GLARBC
           event: 0
     - name: GLARBC_BUSY
@@ -949,6 +980,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GLARBC
           event: 1
     - name: GL1A_BUSY
@@ -957,6 +989,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
             - gfx1150
             - gfx1151
             - gfx1152
@@ -971,6 +1004,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL1A
           event: 77
         - architectures:
@@ -989,6 +1023,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL1C
           event: 10
     - name: GL1C_GL2_REQ_WRITE_LEVEL
@@ -998,6 +1033,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL1C
           event: 19
     - name: GL2A_BUSY
@@ -1006,6 +1042,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2A
           event: 2
     - name: GL2A_CYCLE
@@ -1014,6 +1051,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2A
           event: 1
     - name: GL2C_EA_ATOMIC_DRAM
@@ -1023,6 +1061,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 132
     - name: GL2C_EA_RDREQ
@@ -1038,6 +1077,7 @@ rocprofiler-sdk:
           event: 140
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 117
     - name: GL2C_EA_RDREQ_sum
@@ -1082,6 +1122,7 @@ rocprofiler-sdk:
           event: 148
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 121
     - name: GL2C_EA_RDREQ_128B_sum
@@ -1109,6 +1150,7 @@ rocprofiler-sdk:
             - gfx1200
             - gfx1201
             - gfx1250
+            - gfx1251
           expression: reduce(GL2C_EA_RDREQ_128B,sum)
     - name: GL2C_EA_RDREQ_256B
       description: Number of 256-byte GL2C/EA read requests
@@ -1122,6 +1164,7 @@ rocprofiler-sdk:
           event: 149
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 122
     - name: GL2C_EA_RDREQ_256B_sum
@@ -1133,6 +1176,7 @@ rocprofiler-sdk:
             - gfx1200
             - gfx1201
             - gfx1250
+            - gfx1251
           expression: reduce(GL2C_EA_RDREQ_256B,sum)
     - name: GL2C_EA_RDREQ_32B
       description: Number of 32-byte GL2C/EA read requests
@@ -1165,6 +1209,7 @@ rocprofiler-sdk:
           event: 146
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 119
     - name: GL2C_EA_RDREQ_32B_sum
@@ -1192,6 +1237,7 @@ rocprofiler-sdk:
             - gfx1200
             - gfx1201
             - gfx1250
+            - gfx1251
           expression: reduce(GL2C_EA_RDREQ_32B,sum)
     - name: GL2C_EA_RDREQ_64B
       description: Number of 64-byte GL2C/EA read requests
@@ -1224,6 +1270,7 @@ rocprofiler-sdk:
           event: 147
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 120
     - name: GL2C_EA_RDREQ_64B_sum
@@ -1251,6 +1298,7 @@ rocprofiler-sdk:
             - gfx1200
             - gfx1201
             - gfx1250
+            - gfx1251
           expression: reduce(GL2C_EA_RDREQ_64B,sum)
     - name: GL2C_EA_RDREQ_96B
       description: Number of 96-byte GL2C/EA read requests
@@ -1310,6 +1358,7 @@ rocprofiler-sdk:
           event: 108
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 105
     - name: GL2C_EA_WRREQ_sum
@@ -1335,6 +1384,7 @@ rocprofiler-sdk:
           event: 122
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 107
     - name: GL2C_EA_WRREQ_STALL_max
@@ -1354,6 +1404,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 114
     - name: GL2C_EA_WR_UNCACHED_32B
@@ -1364,6 +1415,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 192
     - name: GL2C_EA_WRREQ_64B
@@ -1453,6 +1505,7 @@ rocprofiler-sdk:
           event: 41
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 84
     - name: GL2C_HIT_sum
@@ -1634,6 +1687,7 @@ rocprofiler-sdk:
           event: 42
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 85
     - name: GL2C_MISS_sum
@@ -1741,6 +1795,7 @@ rocprofiler-sdk:
             - gfx1200
             - gfx1201
             - gfx1250
+            - gfx1251
             - gfx9
             - gfx900
             - gfx906
@@ -1776,6 +1831,7 @@ rocprofiler-sdk:
             - gfx1200
             - gfx1201
             - gfx1250
+            - gfx1251
             - gfx9
             - gfx900
             - gfx906
@@ -1799,6 +1855,7 @@ rocprofiler-sdk:
             - gfx942
             - gfx950
             - gfx1250
+            - gfx1251
             - gfx1150
             - gfx1151
             - gfx1152
@@ -1820,6 +1877,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1251
             - gfx1170
             - gfx1171
           block: GRBM
@@ -1843,6 +1901,8 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
+            - gfx1251
             - gfx1170
             - gfx1171
             - gfx1250
@@ -1869,6 +1929,7 @@ rocprofiler-sdk:
             - gfx1152
             - gfx1170
             - gfx1171
+            - gfx1251
           block: GRBM
           event: 35
     - name: GRBM_GDS_BUSY
@@ -1925,6 +1986,7 @@ rocprofiler-sdk:
             - gfx1200
             - gfx1201
             - gfx1250
+            - gfx1251
             - gfx9
             - gfx900
             - gfx906
@@ -1955,6 +2017,8 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
+            - gfx1251
             - gfx1170
             - gfx1171
             - gfx1250
@@ -1979,8 +2043,10 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
+            - gfx1251
           block: GRBM
           event: 13
     - name: GRBM_TC_BUSY
@@ -2010,6 +2076,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1251
             - gfx1170
             - gfx1171
             - gfx1250
@@ -2021,6 +2088,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GRBMA
           event: 0
     - name: GRBMA_SPI_BUSY
@@ -2029,6 +2097,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GRBMA
           event: 9
     - name: GRBMH_COUNT
@@ -2037,6 +2106,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GRBMH
           event: 0
     - name: GRBMH_SPI_BUSY
@@ -2045,6 +2115,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GRBMH
           event: 9
     - name: GpuUtil
@@ -2609,6 +2680,8 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
+            - gfx1251
             - gfx1170
             - gfx1171
             - gfx1250
@@ -2633,6 +2706,8 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
+            - gfx1251
             - gfx1170
             - gfx1171
             - gfx1250
@@ -2657,6 +2732,8 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
+            - gfx1251
             - gfx1170
             - gfx1171
             - gfx1250
@@ -2682,6 +2759,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1251
             - gfx1170
             - gfx1171
             - gfx1250
@@ -2746,6 +2824,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1251
             - gfx1170
             - gfx1171
             - gfx1250
@@ -2766,6 +2845,7 @@ rocprofiler-sdk:
           event: 79
         - architectures:
             - gfx1250
+            - gfx1251
             - gfx1150
             - gfx1151
             - gfx1152
@@ -2796,6 +2876,7 @@ rocprofiler-sdk:
           event: 149
         - architectures:
             - gfx1250
+            - gfx1251
           block: SPI
           event: 148
     - name: SPI_RA_RES_STALL_CSN
@@ -2964,6 +3045,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: SPI
           event: 272
     - name: SPI_VWC_CSN_WR
@@ -2976,6 +3058,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: SPI
           event: 279
     - name: SPI_UTIL
@@ -3530,6 +3613,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 649
     - name: SQC_DCACHE_BUSY_CYCLES
@@ -3548,12 +3632,14 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
           event: 292
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 661
     - name: SQC_DCACHE_HITS
@@ -3573,12 +3659,14 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
           event: 294
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 663
     - name: SQC_DCACHE_INPUT_VALID_READYB
@@ -3598,12 +3686,14 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
           event: 281
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 651
     - name: SQC_DCACHE_MISSES
@@ -3624,12 +3714,14 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
           event: 295
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 664
     - name: SQC_DCACHE_MISSES_DUPLICATE
@@ -3656,6 +3748,7 @@ rocprofiler-sdk:
           event: 296
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 665
     - name: SQC_DCACHE_REQ
@@ -3675,12 +3768,14 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
           event: 293
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 662
     - name: SQC_DCACHE_REQ_READ_1
@@ -3706,6 +3801,7 @@ rocprofiler-sdk:
           event: 306
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 672
     - name: SQC_DCACHE_REQ_READ_16
@@ -3731,6 +3827,7 @@ rocprofiler-sdk:
           event: 310
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 676
     - name: SQC_DCACHE_REQ_READ_2
@@ -3756,6 +3853,7 @@ rocprofiler-sdk:
           event: 307
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 673
     - name: SQC_DCACHE_REQ_READ_4
@@ -3781,6 +3879,7 @@ rocprofiler-sdk:
           event: 308
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 674
     - name: SQC_DCACHE_REQ_READ_8
@@ -3806,6 +3905,7 @@ rocprofiler-sdk:
           event: 309
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 675
     - name: SQC_ICACHE_BUSY_CYCLES
@@ -3824,12 +3924,14 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
           event: 268
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 640
     - name: SQC_ICACHE_HITS
@@ -3853,12 +3955,14 @@ rocprofiler-sdk:
           event: 302
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 642
         - architectures:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -3878,12 +3982,14 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
           event: 280
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 650
     - name: SQC_ICACHE_MISSES
@@ -3908,12 +4014,14 @@ rocprofiler-sdk:
           event: 303
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 643
         - architectures:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -3934,6 +4042,7 @@ rocprofiler-sdk:
           event: 273
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 644
         - architectures:
@@ -3965,12 +4074,14 @@ rocprofiler-sdk:
           event: 301
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 641
         - architectures:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -4065,12 +4176,14 @@ rocprofiler-sdk:
             - gfx942
             - gfx950
             - gfx1250
+            - gfx1251
           block: SQ
           event: 264
         - architectures:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -4100,12 +4213,14 @@ rocprofiler-sdk:
             - gfx942
             - gfx950
             - gfx1250
+            - gfx1251
           block: SQ
           event: 263
         - architectures:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -4123,12 +4238,14 @@ rocprofiler-sdk:
             - gfx942
             - gfx950
             - gfx1250
+            - gfx1251
           block: SQ
           event: 262
         - architectures:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -4157,6 +4274,7 @@ rocprofiler-sdk:
           event: 285
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 655
     - name: SQG_BUSY_CYCLES
@@ -4175,6 +4293,7 @@ rocprofiler-sdk:
           event: 16
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQG
           event: 15
     - name: SQG_CYCLES
@@ -4192,6 +4311,7 @@ rocprofiler-sdk:
           event: 15
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQG
           event: 14
     - name: SQG_ITEMS
@@ -4210,6 +4330,7 @@ rocprofiler-sdk:
           event: 24
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQG
           event: 22
     - name: SQG_MSG
@@ -4228,6 +4349,7 @@ rocprofiler-sdk:
           event: 18
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQG
           event: 17
     - name: SQG_REFCLKS
@@ -4245,6 +4367,7 @@ rocprofiler-sdk:
           event: 33
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQG
           event: 32
     - name: SQG_WAVES
@@ -4277,6 +4400,7 @@ rocprofiler-sdk:
           event: 10
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQG
           event: 9
     - name: SQG_WAVES_RESTORED
@@ -4295,6 +4419,7 @@ rocprofiler-sdk:
           event: 12
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQG
           event: 11
     - name: SQG_WAVES_SAVED
@@ -4313,6 +4438,7 @@ rocprofiler-sdk:
           event: 13
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQG
           event: 12
     - name: SQ_ACCUM_PREV
@@ -4634,6 +4760,7 @@ rocprofiler-sdk:
             - gfx1200
             - gfx1201
             - gfx1250
+            - gfx1251
             - gfx90a
             - gfx908
             - gfx940
@@ -4654,9 +4781,11 @@ rocprofiler-sdk:
             - gfx942
             - gfx950
             - gfx1250
+            - gfx1251
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -4710,6 +4839,7 @@ rocprofiler-sdk:
           event: 137
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 389
     - name: SQ_IFETCH_REQS
@@ -4718,6 +4848,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 388
     - name: SQ_INSTS
@@ -4765,6 +4896,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -4775,6 +4907,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 88
     - name: SQ_INSTS_DUAL_VALU_WAVE32
@@ -4820,6 +4953,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -4885,6 +5019,7 @@ rocprofiler-sdk:
           event: 64
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 161
     - name: SQ_INSTS_FLAT_LDS_ONLY
@@ -4950,6 +5085,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -5018,6 +5154,7 @@ rocprofiler-sdk:
           event: 67
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 162
     - name: SQ_INSTS_MFMA
@@ -5101,6 +5238,7 @@ rocprofiler-sdk:
           event: 62
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 67
     - name: SQ_INSTS_SENDMSG
@@ -5122,6 +5260,7 @@ rocprofiler-sdk:
             - gfx941
             - gfx942
             - gfx1250
+            - gfx1251
           block: SQ
           event: 70
         - architectures:
@@ -5132,6 +5271,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -5193,6 +5333,7 @@ rocprofiler-sdk:
           event: 63
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 68
     - name: SQ_INSTS_SMEM_NORM
@@ -5232,6 +5373,7 @@ rocprofiler-sdk:
           event: 60
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 69
     - name: SQ_INSTS_TEX_LOAD
@@ -5334,6 +5476,7 @@ rocprofiler-sdk:
           event: 50
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 128
     - name: SQ_INSTS_VALU_ADD_F16
@@ -5402,6 +5545,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 134
     - name: SQ_INSTS_VALU_FMA_F16
@@ -5780,6 +5924,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 129
     - name: SQ_INSTS_VALU_TRANS_F16
@@ -6119,6 +6264,7 @@ rocprofiler-sdk:
           event: 102
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 333
     - name: SQ_INST_CYCLES_VMEM_LOAD
@@ -6128,6 +6274,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 334
     - name: SQ_INST_CYCLES_VMEM_RD
@@ -6161,6 +6308,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 335
     - name: SQ_INST_CYCLES_VMEM_WR
@@ -6265,6 +6413,7 @@ rocprofiler-sdk:
           event: 90
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 392
     - name: SQ_INST_LEVEL_SMEM
@@ -6301,6 +6450,7 @@ rocprofiler-sdk:
           event: 89
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 385
     - name: SQ_INST_LEVEL_VMEM
@@ -6343,12 +6493,14 @@ rocprofiler-sdk:
           event: 14
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 7
         - architectures:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -6359,6 +6511,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 228
     - name: SQ_ITEM_CYCLES_VALU
@@ -6368,6 +6521,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 132
     - name: SQ_LDS_ADDR_CONFLICT
@@ -6420,6 +6574,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -6504,6 +6659,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -6560,6 +6716,7 @@ rocprofiler-sdk:
           event: 7
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 6
         - architectures:
@@ -6695,6 +6852,8 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
+            - gfx1251
             - gfx1170
             - gfx1171
             - gfx1250
@@ -6791,6 +6950,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -6801,6 +6961,7 @@ rocprofiler-sdk:
           event: 109
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 34
     - name: SQ_WAIT_INST_LDS
@@ -6845,6 +7006,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -6966,6 +7128,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 5
     - name: SQ_WAVES
@@ -6998,6 +7161,7 @@ rocprofiler-sdk:
             - gfx1200
             - gfx1201
             - gfx1250
+            - gfx1251
             - gfx9
             - gfx900
             - gfx906
@@ -7032,6 +7196,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -7060,6 +7225,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -7087,6 +7253,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -7114,6 +7281,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -7141,6 +7309,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -7245,6 +7414,7 @@ rocprofiler-sdk:
             - gfx1200
             - gfx1201
             - gfx1250
+            - gfx1251
             - gfx9
             - gfx900
             - gfx906
@@ -7308,6 +7478,7 @@ rocprofiler-sdk:
           event: 95
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 32
     - name: SQ_INSTS_VALU_FLOPS_FP16
@@ -7390,6 +7561,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 359
     - name: SQ_INSTS_VEC32_VALU_WMMA
@@ -7398,6 +7570,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 237
     - name: SQ_VALU_WMMA_FLOP_FP32
@@ -7407,6 +7580,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 288
     - name: SQ_VALU_WMMA_FLOP_FP16
@@ -7416,6 +7590,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 290
     - name: SQ_VALU_WMMA_FLOP_FP8
@@ -7426,6 +7601,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 292
     - name: SQ_VALU_WMMA_FLOP_FP6
@@ -7436,6 +7612,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 293
     - name: SQ_VALU_WMMA_FLOP_FP4
@@ -7446,6 +7623,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 294
     - name: SQ_VALU_WMMA_FLOP_F6F4
@@ -7457,6 +7635,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 297
     - name: SQ_VALU_WMMA_FLOP_BF16
@@ -7466,6 +7645,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 291
     - name: SQ_VALU_WMMA_FLOP_I8
@@ -7475,6 +7655,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 295
     - name: SQ_INSTS_LDS_LOAD
@@ -7608,6 +7789,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -7624,6 +7806,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -7647,6 +7830,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -7658,6 +7842,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 239
     - name: SQ_INSTS_VEC32_LEVEL_LDS
@@ -8131,6 +8316,7 @@ rocprofiler-sdk:
           expression: reduce(TA_TA_BUSY,avr)
         - architectures:
             - gfx1250
+            - gfx1251
           expression: reduce(TX_VCA_VCA_BUSY,avr)
     - name: TA_BUSY_max
       description: TA block is busy. Max over TA instances.
@@ -8494,6 +8680,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(TA_TA_BUSY,sum)
@@ -8645,6 +8832,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 201
     - name: TX_VCA_BUFFER_ATOMIC_WAVEFRONTS
@@ -8653,6 +8841,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 195
     - name: TX_VCA_BUFFER_LOAD_WAVEFRONTS
@@ -8661,6 +8850,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 193
     - name: TX_VCA_BUFFER_STORE_WAVEFRONTS
@@ -8669,6 +8859,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 194
     - name: TX_VCA_BUFFER_TOTAL_CYCLES
@@ -8677,6 +8868,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 196
     - name: TX_VCA_BUFFER_WAVEFRONTS
@@ -8685,6 +8877,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 190
     - name: TX_VCA_FLAT_ATOMIC_WAVEFRONTS
@@ -8693,6 +8886,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 215
     - name: TX_VCA_FLAT_LOAD_WAVEFRONTS
@@ -8701,6 +8895,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 213
     - name: TX_VCA_FLAT_STORE_WAVEFRONTS
@@ -8709,6 +8904,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 214
     - name: TX_VCA_FLAT_WAVEFRONTS
@@ -8717,6 +8913,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 210
     - name: TX_VCA_TOTAL_WAVEFRONTS
@@ -8725,6 +8922,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 185
     - name: TX_VCD_TD_BUSY
@@ -8734,6 +8932,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 314
     - name: TX_VCD_VMW_DATA_STALL
@@ -8742,6 +8941,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 316
     - name: TX_VMW_ATOMIC_SETCONFLICT_STALL
@@ -8750,6 +8950,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 48
     - name: TX_VMW_DATA_FIFO_STALL
@@ -8758,6 +8959,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 43
     - name: TX_VMW_GATE_EN1
@@ -8766,6 +8968,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 0
     - name: TX_VMW_GATE_EN2
@@ -8774,6 +8977,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 1
     - name: TX_VMW_GL1_PENDING_STALL
@@ -8783,6 +8987,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 54
     - name: TX_VMW_GL1_REQ_ATOMIC_WITHOUT_RET
@@ -8791,6 +8996,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 37
     - name: TX_VMW_GL1_REQ_ATOMIC_WITH_RET
@@ -8799,6 +9005,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 36
     - name: TX_VMW_GL1_REQ_READ
@@ -8807,6 +9014,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 32
     - name: TX_VMW_GL1_REQ_READ_128B
@@ -8815,6 +9023,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 33
     - name: TX_VMW_GL1_REQ_READ_64B
@@ -8823,6 +9032,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 34
     - name: TX_VMW_GL1_REQ_WRITE
@@ -8831,6 +9041,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 35
     - name: TX_VMW_GL1_VMW_BACK_PRESSURE
@@ -8839,6 +9050,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 51
     - name: TX_VMW_GL1_VMW_RDRET_STALL
@@ -8847,6 +9059,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 52
     - name: TX_VMW_GL1_VMW_RDRET_STALL_ROW1
@@ -8855,6 +9068,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 343
     - name: TX_VMW_LFIFO_STALL
@@ -8863,6 +9077,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 49
     - name: TX_VMW_LFIFO_STALL_ROW1
@@ -8871,6 +9086,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 342
     - name: TX_VMW_MEM_REQ_FIFO_STALL
@@ -8879,6 +9095,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 50
     - name: TX_VMW_READ_SETCONFLICT_STALL
@@ -8887,6 +9104,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 46
     - name: TX_VMW_REQ
@@ -8895,6 +9113,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 11
     - name: TX_VMW_REQ_MISS
@@ -8903,6 +9122,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 21
     - name: TX_VMW_REQ_READ
@@ -8911,6 +9131,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 14
     - name: TX_VMW_REQ_WRITE
@@ -8919,6 +9140,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 18
     - name: TX_VMW_UTCL0_LFIFO_FULL
@@ -8927,6 +9149,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 111
     - name: TX_VMW_UTCL0_MISS_UNDER_MISS
@@ -8935,6 +9158,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 110
     - name: TX_VMW_UTCL0_PERMISSION_MISS
@@ -8943,6 +9167,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 109
     - name: TX_VMW_UTCL0_REQUEST
@@ -8951,6 +9176,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 106
     - name: TX_VMW_UTCL0_STALL_INFLIGHT_MAX
@@ -8959,6 +9185,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 112
     - name: TX_VMW_UTCL0_STALL_LFIFO_NOT_RES
@@ -8967,6 +9194,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 113
     - name: TX_VMW_UTCL0_STALL_MULTI_MISS
@@ -8975,6 +9203,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 117
     - name: TX_VMW_UTCL0_STALL_THRASHING_STALL
@@ -8983,6 +9212,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 129
     - name: TX_VMW_UTCL0_STALL_UTCL1_REQ_OUT_OF_CREDITS
@@ -8991,6 +9221,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 116
     - name: TX_VMW_UTCL0_TRANSLATION_HIT
@@ -8999,6 +9230,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 107
     - name: TX_VMW_UTCL0_TRANSLATION_MISS
@@ -9007,6 +9239,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 108
     - name: TX_VMW_UTCL0_UTCL1_INFLIGHT
@@ -9015,6 +9248,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 130
     - name: TX_VMW_VCA_REQ_STATE_READ
@@ -9023,6 +9257,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 5
     - name: TX_VMW_VCD_DATA_CYCLE_STALL
@@ -9031,6 +9266,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 55
     - name: TX_VMW_VMW_VCA_REQ_STALL
@@ -9039,6 +9275,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 41
     - name: TX_VMW_VMW_LATENCY
@@ -9049,6 +9286,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 40
     - name: TX_VMW_WRITE_SETCONFLICT_STALL
@@ -9057,6 +9295,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 47
     - name: TCA_BUSY
@@ -11338,6 +11577,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: TCP
@@ -11356,6 +11596,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(TCP_GATE_EN2,sum)
@@ -12875,6 +13116,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: TCP
@@ -12890,6 +13132,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: TCP
@@ -13369,6 +13612,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: TCP
           event: 184
     - name: TOTAL_16_OPS
@@ -13753,6 +13997,7 @@ rocprofiler-sdk:
           expression: ((TCC_EA0_WRREQ_sum-TCC_EA0_WRREQ_64B_sum)*32+TCC_EA0_WRREQ_64B_sum*64)/1024
         - architectures:
             - gfx1250
+            - gfx1251
           expression: GL2C_WRITE_SECTORS_sum*32/1024
     - name: WaveDepWait
       description: 'Unit: percent'
@@ -13827,6 +14072,7 @@ rocprofiler-sdk:
             - gfx942
             - gfx950
             - gfx1250
+            - gfx1251
           expression: WRITE_SIZE
     - name: WriteUnitStalled
       description: 'The percentage of GPUTime the Write unit is stalled. Value range: 0% to 100% (bad).'
@@ -13985,6 +14231,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: CPC
@@ -13997,6 +14244,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: CPC
@@ -14010,6 +14258,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(CPC_GUS_READ_REQUEST_SENT,sum)
@@ -14021,6 +14270,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: CPC
@@ -14034,6 +14284,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(CPC_GUS_WRITE_REQUEST_SENT,sum)
@@ -14046,6 +14297,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: CPC
@@ -14058,6 +14310,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: CPC
@@ -14070,6 +14323,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: CPC
@@ -14083,6 +14337,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: CPC
@@ -14095,6 +14350,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: CPC
@@ -14108,6 +14364,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(CPC_MEC_INSTR_CACHE_HIT,sum)
@@ -14119,6 +14376,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: CPC
@@ -14132,6 +14390,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(CPC_MEC_INSTR_CACHE_MISS,sum)
@@ -14143,6 +14402,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: CPC
@@ -14156,6 +14416,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(CPC_TCIU_READ_REQUEST_SENT,sum)
@@ -14167,6 +14428,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: CPC
@@ -14180,6 +14442,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(CPC_TCIU_WRITE_REQUEST_SENT,sum)
@@ -14192,6 +14455,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GCEA
@@ -14207,6 +14471,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GCEA_ALWAYS_COUNT,sum)
@@ -14218,6 +14483,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GCEA
@@ -14231,6 +14497,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GCEA_PRB_REQ,sum)
@@ -14242,6 +14509,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GCEA
@@ -14255,6 +14523,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GCEA_RDRAM_CHAINED_REQ_PER_CLIGRP,sum)
@@ -14267,6 +14536,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GCEA
@@ -14281,6 +14551,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GCEA_RDRAM_NUM_BANKS_VLD,sum)
@@ -14292,6 +14563,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GCEA
@@ -14305,6 +14577,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GCEA_RDRAM_REQ_PER_CLIGRP,sum)
@@ -14316,6 +14589,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GCEA
@@ -14329,6 +14603,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GCEA_RDRAM_SIZE_REQ,sum)
@@ -14340,6 +14615,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GCEA
@@ -14353,6 +14629,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GCEA_RRET_VLD,sum)
@@ -14364,6 +14641,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GCEA
@@ -14377,6 +14655,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GCEA_SARB_BUSY,sum)
@@ -14388,6 +14667,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GCEA
@@ -14401,6 +14681,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GCEA_SARB_DRAM_REQ_PER_VC,sum)
@@ -14412,6 +14693,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GCEA
@@ -14425,6 +14707,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GCEA_SARB_REQ_PER_VC,sum)
@@ -14436,6 +14719,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GCEA
@@ -14449,6 +14733,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GCEA_SARB_STALLED,sum)
@@ -14460,6 +14745,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GCEA
@@ -14472,6 +14758,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GCEA
@@ -14485,6 +14772,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GCEA_WDRAM_CHAINED_REQ_PER_CLIGRP,sum)
@@ -14497,6 +14785,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GCEA
@@ -14511,6 +14800,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GCEA_WDRAM_NUM_BANKS_VLD,sum)
@@ -14522,6 +14812,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GCEA
@@ -14535,6 +14826,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GCEA_WDRAM_REQ_PER_CLIGRP,sum)
@@ -14546,6 +14838,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GCEA
@@ -14559,6 +14852,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GCEA_WDRAM_SIZE_REQ,sum)
@@ -14570,6 +14864,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GCEA
@@ -14583,6 +14878,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GCEA_WRET_VLD,sum)
@@ -14595,6 +14891,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL1C
@@ -14609,6 +14906,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL1C_BUSY,sum)
@@ -14621,6 +14919,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL1C
@@ -14634,6 +14933,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL1C_CYCLE,sum)
@@ -14645,6 +14945,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL1C
@@ -14657,6 +14958,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL1C
@@ -14670,6 +14972,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL1C_GL2_REQ_READ_128B,sum)
@@ -14681,6 +14984,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL1C
@@ -14694,6 +14998,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL1C_GL2_REQ_READ_32B,sum)
@@ -14705,6 +15010,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL1C
@@ -14718,6 +15024,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL1C_GL2_REQ_READ_64B,sum)
@@ -14729,6 +15036,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL1C
@@ -14742,6 +15050,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL1C_GL2_REQ_READ_LATENCY,sum)
@@ -14754,6 +15063,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL1C_GL2_REQ_READ,sum)
@@ -14765,6 +15075,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL1C
@@ -14777,6 +15088,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL1C
@@ -14790,6 +15102,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL1C_GL2_REQ_WRITE_32B,sum)
@@ -14801,6 +15114,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL1C
@@ -14814,6 +15128,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL1C_GL2_REQ_WRITE_64B,sum)
@@ -14825,6 +15140,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL1C
@@ -14838,6 +15154,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL1C_GL2_REQ_WRITE_LATENCY,sum)
@@ -14850,6 +15167,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL1C_GL2_REQ_WRITE,sum)
@@ -14861,6 +15179,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL1C
@@ -14875,6 +15194,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL1C
@@ -14889,6 +15209,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL1C_REQ_MISS,sum)
@@ -14900,6 +15221,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL1C
@@ -14913,6 +15235,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL1C_REQ_READ,sum)
@@ -14924,6 +15247,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL1C
@@ -14937,6 +15261,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL1C_REQ_WRITE,sum)
@@ -14949,6 +15274,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL1C_REQ,sum)
@@ -14960,6 +15286,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL1C
@@ -14974,6 +15301,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL1C_STALL_GL2_GL1,sum)
@@ -14985,6 +15313,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL1C
@@ -14998,6 +15327,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL1C_STALL_LFIFO_FULL,sum)
@@ -15010,6 +15340,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL1C
@@ -15024,6 +15355,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL1C_STARVE,sum)
@@ -15033,6 +15365,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 161
     - name: GL2C_ALL_GCR_WB_WRITEBACK
@@ -15041,6 +15374,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 165
     - name: GL2C_ATOMIC_SECTORS
@@ -15049,6 +15383,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 180
     - name: GL2C_BYPASS_REQ
@@ -15057,6 +15392,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 177
     - name: GL2C_EA_ATOMIC
@@ -15066,6 +15402,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 115
     - name: GL2C_EA_ATOMIC_LEVEL
@@ -15076,6 +15413,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 116
     - name: GL2C_EA_RDREQ_LEVEL
@@ -15086,6 +15424,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 129
     - name: GL2C_EA_RD_UNCACHED_32B
@@ -15094,6 +15433,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 123
     - name: GL2C_IB_REQ
@@ -15103,6 +15443,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 152
     - name: GL2C_IB_STALL
@@ -15111,6 +15452,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 153
     - name: GL2C_LATENCY_FIFO_FULL
@@ -15119,6 +15461,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 149
     - name: GL2C_NC_REQ
@@ -15127,6 +15470,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 77
     - name: GL2C_NORMAL_EVICT
@@ -15135,6 +15479,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 92
     - name: GL2C_NORMAL_WRITEBACK
@@ -15143,6 +15488,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 90
     - name: GL2C_READ_SECTORS
@@ -15151,6 +15497,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 187
     - name: GL2C_RW_REQ
@@ -15159,6 +15506,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 76
     - name: GL2C_SRC_FIFO_FULL
@@ -15168,6 +15516,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 150
     - name: GL2C_TAG_STALL
@@ -15180,6 +15529,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 151
     - name: GL2C_TOO_MANY_EA_WRREQS_STALL
@@ -15189,6 +15539,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 113
     - name: GL2C_WRITEBACK
@@ -15197,6 +15548,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 89
     - name: GL2C_WRITE_32_REQ
@@ -15206,6 +15558,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 98
     - name: GL2C_WRITE_SECTORS
@@ -15214,6 +15567,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 191
     - name: GL2C_WRITE_SECTORS_sum
@@ -15222,6 +15576,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           expression: reduce(GL2C_WRITE_SECTORS,sum)
     - name: GL2C_ATOMIC
       description: Number of atomic requests of all types. This is measured at output_fifos block.
@@ -15231,12 +15586,14 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL2C
           event: 8
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 75
     - name: GL2C_ATOMIC_sum
@@ -15249,6 +15606,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL2C_ATOMIC,sum)
@@ -15260,12 +15618,14 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL2C
           event: 2
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 69
     - name: GL2C_BUSY_sum
@@ -15277,6 +15637,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL2C_BUSY,sum)
@@ -15290,6 +15651,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL2C
@@ -15305,6 +15667,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL2C_COMPRESSED_READ_96_REQ,sum)
@@ -15316,12 +15679,14 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL2C
           event: 1
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 68
     - name: GL2C_CYCLE_sum
@@ -15333,6 +15698,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL2C_CYCLE,sum)
@@ -15347,12 +15713,14 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL2C
           event: 110
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 130
     - name: GL2C_EA_RDREQ_DRAM_sum
@@ -15367,6 +15735,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
             - gfx1250
@@ -15382,12 +15751,14 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL2C
           event: 111
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 131
     - name: GL2C_EA_WRREQ_DRAM_sum
@@ -15402,6 +15773,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
             - gfx1250
@@ -15433,12 +15805,14 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL2C
           event: 6
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 73
     - name: GL2C_READ_128_REQ
@@ -15450,6 +15824,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL2C
@@ -15464,6 +15839,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL2C_READ_128_REQ,sum)
@@ -15476,12 +15852,14 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL2C
           event: 73
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 94
     - name: GL2C_READ_32_REQ_sum
@@ -15494,6 +15872,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL2C_READ_32_REQ,sum)
@@ -15506,6 +15885,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL2C
@@ -15520,6 +15900,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL2C_READ_64_REQ,sum)
@@ -15533,6 +15914,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL2C_READ,sum)
@@ -15547,12 +15929,14 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL2C
           event: 3
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 70
     - name: GL2C_REQ_sum
@@ -15566,6 +15950,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL2C_REQ,sum)
@@ -15575,6 +15960,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 80
     - name: GL2C_WRITE
@@ -15585,12 +15971,14 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GL2C
           event: 7
         - architectures:
             - gfx1250
+            - gfx1251
           block: GL2C
           event: 74
     - name: GL2C_WRITE_sum
@@ -15603,6 +15991,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GL2C_WRITE,sum)
@@ -15614,6 +16003,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: GRBM
@@ -15627,6 +16017,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(GRBM_GUI_ACTIVE,sum)
@@ -15652,6 +16043,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SPI_CSN_WAVE,sum)
@@ -15664,6 +16056,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQC_DCACHE_BUSY_CYCLES,sum)
@@ -15676,6 +16069,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQC_DCACHE_HITS,sum)
@@ -15701,6 +16095,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQC_DCACHE_INPUT_VALID_READYB,sum)
@@ -15713,6 +16108,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQC_DCACHE_MISSES,sum)
@@ -15725,6 +16121,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQC_DCACHE_REQ,sum)
@@ -15737,6 +16134,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQC_ICACHE_BUSY_CYCLES,sum)
@@ -15749,6 +16147,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQC_ICACHE_HITS,sum)
@@ -15767,6 +16166,7 @@ rocprofiler-sdk:
           event: 275
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 645
     - name: SQC_ICACHE_INPUT_VALID_READYB_sum
@@ -15778,6 +16178,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQC_ICACHE_INPUT_VALID_READYB,sum)
@@ -15790,6 +16191,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQC_ICACHE_MISSES,sum)
@@ -15802,6 +16204,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQC_ICACHE_REQ,sum)
@@ -15814,6 +16217,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQC_LDS_BANK_CONFLICT,sum)
@@ -15827,6 +16231,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQC_LDS_IDX_ACTIVE,sum)
@@ -15839,6 +16244,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQC_TC_DATA_READ_REQ,sum)
@@ -15851,6 +16257,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQC_TC_INST_REQ,sum)
@@ -15864,6 +16271,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQ_BUSY_CYCLES,avr)
@@ -15876,6 +16284,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQ_BUSY_CYCLES,sum)
@@ -15887,12 +16296,14 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
           event: 48
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 64
     - name: SQ_INSTS_ALL_sum
@@ -15904,6 +16315,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQ_INSTS_ALL,sum)
@@ -15916,6 +16328,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQ_INSTS_DUAL_VALU_WAVE32,sum)
@@ -15927,6 +16340,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -15940,6 +16354,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQ_INSTS_FLAT_LOAD,sum)
@@ -15951,6 +16366,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -15964,6 +16380,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQ_INSTS_FLAT_STORE,sum)
@@ -15976,6 +16393,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQ_INSTS_FLAT,sum)
@@ -15987,6 +16405,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -16000,6 +16419,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQ_INSTS_INTERNAL,sum)
@@ -16011,6 +16431,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -16024,6 +16445,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQ_INSTS_LDS_DIRECT_LOAD,sum)
@@ -16035,6 +16457,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -16048,6 +16471,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQ_INSTS_LDS_PARAM_LOAD,sum)
@@ -16060,6 +16484,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQ_INSTS_LDS,sum)
@@ -16072,6 +16497,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQ_INSTS_SALU,sum)
@@ -16084,6 +16510,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQ_INSTS_SMEM,sum)
@@ -16095,12 +16522,14 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
           event: 65
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 163
     - name: SQ_INSTS_TEX_LOAD_sum
@@ -16113,6 +16542,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQ_INSTS_TEX_LOAD,sum)
@@ -16126,6 +16556,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQ_INSTS_TEX_STORE,sum)
@@ -16138,6 +16569,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQ_INSTS_TEX,sum)
@@ -16149,6 +16581,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -16162,6 +16595,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQ_INSTS_VALU_DP,sum)
@@ -16173,12 +16607,14 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
           event: 170
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 135
     - name: SQ_INSTS_VALU_TRANS_sum
@@ -16190,6 +16626,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQ_INSTS_VALU_TRANS,sum)
@@ -16202,6 +16639,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQ_INSTS_VALU,sum)
@@ -16215,6 +16653,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -16229,6 +16668,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQ_INSTS_WAVE32_LDS_PARAM_LOAD,sum)
@@ -16240,12 +16680,14 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
           event: 109
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 336
     - name: SQ_INST_CYCLES_TEX
@@ -16255,6 +16697,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 337
     - name: SQ_INST_CYCLES_FLAT
@@ -16264,6 +16707,7 @@ rocprofiler-sdk:
       definitions:
         - architectures:
             - gfx1250
+            - gfx1251
           block: SQ
           event: 338
     - name: SQ_INST_CYCLES_LDS_sum
@@ -16275,6 +16719,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQ_INST_CYCLES_LDS,sum)
@@ -16287,6 +16732,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQ_ITEMS,sum)
@@ -16299,6 +16745,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQ_LDS_ATOMIC_RETURN,sum)
@@ -16310,6 +16757,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -16322,6 +16770,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -16334,6 +16783,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: SQ
@@ -16348,6 +16798,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQ_WAIT_INST_LDS,sum)
@@ -16361,6 +16812,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(SQ_WAVE_CYCLES,sum)
@@ -16372,6 +16824,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: TCP
@@ -16387,6 +16840,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(TCP_DATA_FIFO_STALL,sum)
@@ -16398,6 +16852,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: TCP
@@ -16410,6 +16865,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: TCP
@@ -16423,6 +16879,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(TCP_GL1_REQ_READ_128B,sum)
@@ -16435,6 +16892,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(TCP_GL1_REQ_READ,sum)
@@ -16446,6 +16904,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: TCP
@@ -16459,6 +16918,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(TCP_GL1_REQ_WRITE,sum)
@@ -16470,6 +16930,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: TCP
@@ -16483,6 +16944,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(TCP_GL1_TCP_BACK_PRESSURE,sum)
@@ -16495,6 +16957,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(TCP_REQ_MISS,sum)
@@ -16506,6 +16969,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: TCP
@@ -16519,6 +16983,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(TCP_REQ_READ,sum)
@@ -16530,6 +16995,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: TCP
@@ -16543,6 +17009,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(TCP_REQ_WRITE,sum)
@@ -16555,6 +17022,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(TCP_REQ,sum)
@@ -16566,6 +17034,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           block: TCP
@@ -16579,6 +17048,7 @@ rocprofiler-sdk:
             - gfx1150
             - gfx1151
             - gfx1152
+            - gfx1153
             - gfx1170
             - gfx1171
           expression: reduce(TCP_TCP_TA_REQ_STALL,sum)

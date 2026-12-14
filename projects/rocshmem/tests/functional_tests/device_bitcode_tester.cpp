@@ -459,8 +459,7 @@ void DeviceBitcodeTester::execute() {
     rocshmem_barrier_all();
 
     int nreduce = COUNT;
-    int team = 0;
-    void* kargs[] = {&sym_dst, &sym_src, &nreduce, &team};
+    void* kargs[] = {&sym_dst, &sym_src, &nreduce};
     launch("test_int_sum_reduce", kargs);
     rocshmem_barrier_all();
 
@@ -474,6 +473,80 @@ void DeviceBitcodeTester::execute() {
     }
     if (pass)
       printf("[PE %d] test_int_sum_reduce: %d elements OK PASS\n", my_pe, COUNT);
+    if (!pass) all_pass = false;
+
+    rocshmem_free(sym_src);
+    rocshmem_free(sym_dst);
+  }
+
+  rocshmem_barrier_all();
+
+  { // test_int_alltoall_default_team: PE i sends value (i*100 + j) to PE j
+    constexpr int NELEMS = 2;
+    size_t total = static_cast<size_t>(NELEMS) * n_pes;
+    int* sym_src = static_cast<int*>(rocshmem_malloc(total * sizeof(int)));
+    int* sym_dst = static_cast<int*>(rocshmem_malloc(total * sizeof(int)));
+    for (int j = 0; j < n_pes; j++)
+      for (int k = 0; k < NELEMS; k++) {
+        sym_src[j * NELEMS + k] = my_pe * 100 + j;
+        sym_dst[j * NELEMS + k] = -1;
+      }
+    rocshmem_barrier_all();
+
+    int nelems = NELEMS;
+    void* kargs[] = {&sym_dst, &sym_src, &nelems};
+    launch("test_int_alltoall", kargs);
+    rocshmem_barrier_all();
+
+    bool pass = true;
+    for (int j = 0; j < n_pes; j++)
+      for (int k = 0; k < NELEMS; k++) {
+        int expect = j * 100 + my_pe;
+        if (sym_dst[j * NELEMS + k] != expect) {
+          printf("[PE %d] test_int_alltoall_default_team: [%d] got=%d expect=%d FAIL\n",
+                 my_pe, j * NELEMS + k, sym_dst[j * NELEMS + k], expect);
+          pass = false;
+        }
+      }
+    if (pass)
+      printf("[PE %d] test_int_alltoall_default_team: OK PASS\n", my_pe);
+    if (!pass) all_pass = false;
+
+    rocshmem_free(sym_src);
+    rocshmem_free(sym_dst);
+  }
+
+  rocshmem_barrier_all();
+
+  { // test_int_broadcast_default_team: root PE 0 value broadcast to everyone
+    constexpr int NELEMS = 4;
+    int* sym_src = static_cast<int*>(rocshmem_malloc(NELEMS * sizeof(int)));
+    int* sym_dst = static_cast<int*>(rocshmem_malloc(NELEMS * sizeof(int)));
+    for (int i = 0; i < NELEMS; i++) {
+      // Distinct per-PE source so only PE 0's data satisfies the check below.
+      sym_src[i] = (my_pe + 1) * 1000 + i;
+      sym_dst[i] = -1;
+    }
+    rocshmem_barrier_all();
+
+    int nelems = NELEMS;
+    int root = 0;
+    void* kargs[] = {&sym_dst, &sym_src, &nelems, &root};
+    launch("test_int_broadcast", kargs);
+    rocshmem_barrier_all();
+
+    bool pass = true;
+    // Team broadcast updates dest on all PEs, including the root.
+    for (int i = 0; i < NELEMS; i++) {
+      int expect = (root + 1) * 1000 + i;
+      if (sym_dst[i] != expect) {
+        printf("[PE %d] test_int_broadcast_default_team: [%d] got=%d expect=%d FAIL\n",
+               my_pe, i, sym_dst[i], expect);
+        pass = false;
+      }
+    }
+    if (pass)
+      printf("[PE %d] test_int_broadcast_default_team: OK PASS\n", my_pe);
     if (!pass) all_pass = false;
 
     rocshmem_free(sym_src);

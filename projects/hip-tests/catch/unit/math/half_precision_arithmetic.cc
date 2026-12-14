@@ -349,6 +349,13 @@ MATH_BINARY_HP_KERNEL_DEF(__h2div);
 MATH_BINARY_HP_TEST_DEF_IMPL(__h2div, __hdiv_ref, EqValidatorBuilderFactory<float>());
 
 
+// A float fma rounds twice (float, then half) and can land on a half tie the exact result is
+// not on. A double fma of half inputs rounded straight to half is correctly rounded.
+static float __hfma_ref(float x1, float x2, float x3) {
+  return static_cast<_Float16>(
+      std::fma(static_cast<double>(x1), static_cast<double>(x2), static_cast<double>(x3)));
+}
+
 MATH_TERNARY_HP_KERNEL_DEF(__hfma);
 
 /**
@@ -364,8 +371,7 @@ MATH_TERNARY_HP_KERNEL_DEF(__hfma);
  * ------------------------
  *    - HIP_VERSION >= 5.2
  */
-MATH_TERNARY_HP_TEST_DEF_IMPL(__hfma, static_cast<float (*)(float, float, float)>(std::fma),
-                              EqValidatorBuilderFactory<float>());
+MATH_TERNARY_HP_TEST_DEF_IMPL(__hfma, __hfma_ref, EqValidatorBuilderFactory<float>());
 
 MATH_TERNARY_HP_KERNEL_DEF(__hfma2);
 
@@ -382,12 +388,11 @@ MATH_TERNARY_HP_KERNEL_DEF(__hfma2);
  * ------------------------
  *    - HIP_VERSION >= 5.2
  */
-MATH_TERNARY_HP_TEST_DEF_IMPL(__hfma2, static_cast<float (*)(float, float, float)>(std::fma),
-                              EqValidatorBuilderFactory<float>());
+MATH_TERNARY_HP_TEST_DEF_IMPL(__hfma2, __hfma_ref, EqValidatorBuilderFactory<float>());
 
 
 static float __hfma_sat_ref(float x1, float x2, float x3) {
-  return std::clamp(std::fma(x1, x2, x3), 0.0f, 1.0f);
+  return std::clamp(__hfma_ref(x1, x2, x3), 0.0f, 1.0f);
 }
 
 MATH_TERNARY_HP_KERNEL_DEF(__hfma_sat);

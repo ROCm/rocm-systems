@@ -35,8 +35,9 @@ TEST(IssueQueueTest, FixedLatencySustainsOneEntryPerCycle) {
   IssueQueue<int> queue;
   std::vector<std::pair<uint64_t, int>> left;
   for (uint64_t cycle = 0; cycle < 8; ++cycle) {
-    if (queue.ready(cycle))
+    if (queue.ready(cycle)) {
       left.emplace_back(cycle, queue.pop());
+    }
     queue.push(static_cast<int>(cycle), cycle + kLatency);
   }
   const std::vector<std::pair<uint64_t, int>> expected{{3, 0}, {4, 1}, {5, 2}, {6, 3}, {7, 4}};
@@ -52,6 +53,19 @@ TEST(IssueQueueTest, YoungerEntryWaitsBehindAnOlderOne) {
   EXPECT_EQ(queue.pop(), 1);
   ASSERT_TRUE(queue.ready(10));
   EXPECT_EQ(queue.pop(), 2);
+}
+
+TEST(IssueQueueTest, NextReadyCycleIsTheOldestEntrys) {
+  IssueQueue<int> queue;
+  EXPECT_EQ(queue.next_ready_cycle(), UINT64_MAX);
+  queue.push(1, 10);
+  queue.push(2, 5);
+  // The younger entry is ready earlier but leaves behind the older one.
+  EXPECT_EQ(queue.next_ready_cycle(), 10u);
+  (void)queue.pop();
+  EXPECT_EQ(queue.next_ready_cycle(), 5u);
+  (void)queue.pop();
+  EXPECT_EQ(queue.next_ready_cycle(), UINT64_MAX);
 }
 
 TEST(IssueQueueTest, CarriesMoveOnlyEntries) {

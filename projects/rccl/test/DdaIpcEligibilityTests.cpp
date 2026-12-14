@@ -4,14 +4,15 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-#include "common/DdaAlltoAllTestHelpers.hpp"
-#include "common/DdaIpcTestHelpers.hpp"
+#include "gtest/gtest.h"
 
 #include "algorithms/dda/all_gather/dda_all_gather.h"
 #include "algorithms/dda/alltoall/dda_alltoall.h"
-#include "algorithms/dda/reduce_scatter/dda_reduce_scatter.h"
-#include "gtest/gtest.h"
 #include "algorithms/dda/dda_init_detail.h"
+#include "algorithms/dda/device/CollCommon.h"
+#include "algorithms/dda/reduce_scatter/dda_reduce_scatter.h"
+#include "common/DdaAlltoAllTestHelpers.hpp"
+#include "common/DdaIpcTestHelpers.hpp"
 
 namespace RcclUnitTesting
 {
@@ -75,6 +76,25 @@ TEST_F(DdaIpcEligibilityTest, AllGather_ScratchTooSmall)
     mockComm_.comm.ddaScratchBytes = 8;
     EXPECT_FALSE(ncclAllGatherDdaIpcEligible(
         mockComm_.get(), sendbuff_, recvbuff_, 4, ncclFloat32));
+}
+
+// The launcher checks nRanks * sendcount against scratch, so gate on the total.
+TEST_F(DdaIpcEligibilityTest, AllGather_PerRankFitsButTotalExceedsScratch)
+{
+    const size_t nRanks       = static_cast<size_t>(mockComm_.comm.nRanks);
+    const size_t maxSendCount = DDA_IPC_BUFFER_SIZE / (nRanks * sizeof(float));
+    ASSERT_LE((maxSendCount + 4) * sizeof(float), mockComm_.comm.ddaScratchBytes);
+    EXPECT_FALSE(ncclAllGatherDdaIpcEligible(
+        mockComm_.get(), sendbuff_, recvbuff_, maxSendCount + 4, ncclFloat32));
+}
+
+TEST_F(DdaIpcEligibilityTest, AllGather_TotalAtScratchEligible)
+{
+    const size_t nRanks       = static_cast<size_t>(mockComm_.comm.nRanks);
+    const size_t maxSendCount = DDA_IPC_BUFFER_SIZE / (nRanks * sizeof(float));
+    ASSERT_EQ(maxSendCount * nRanks * sizeof(float), mockComm_.comm.ddaScratchBytes);
+    EXPECT_TRUE(ncclAllGatherDdaIpcEligible(
+        mockComm_.get(), sendbuff_, recvbuff_, maxSendCount, ncclFloat32));
 }
 
 TEST_F(DdaIpcEligibilityTest, AllGather_UnalignedCount)
@@ -203,11 +223,9 @@ TEST_F(DdaIpcEligibilityTest, ReduceScatter_MisalignedSendbuff)
         mockComm_.get(), misaligned, recvbuff_, 4, ncclFloat32, ncclSum));
 }
 
-// Boundaries of ddaReduceScatterIpcStaging. The host flag is the only copy
-// decision: at or below 1 MiB per shard the kernel copies each shard, including
-// a message that fits in one block. Above that the host pre-copies. A 1 MiB
-// shard stays in-kernel even when 8 ranks make the total 8 MiB, which is the
-// case that used to memcpy on the host and copy again in the kernel.
+// Shards below 1 MiB are copied in the kernel; at 1 MiB and above the host
+// pre-copies. At the cutoff, 8 ranks make the total 8 MiB, avoiding a host
+// memcpy followed by another copy in the kernel.
 TEST_F(DdaIpcEligibilityTest, ReduceScatter_StagingBoundaries)
 {
     using dda::common::DdaRsIpcStaging;
@@ -217,12 +235,26 @@ TEST_F(DdaIpcEligibilityTest, ReduceScatter_StagingBoundaries)
     EXPECT_EQ(ddaReduceScatterIpcStaging(4, sizeof(float)), DdaRsIpcStaging::InKernel);
 
     const size_t atKernelCap = kDdaRsIpcKernelCopyMaxBytes / sizeof(float);
-    EXPECT_EQ(ddaReduceScatterIpcStaging(atKernelCap, sizeof(float)), DdaRsIpcStaging::InKernel);
+    EXPECT_EQ(ddaReduceScatterIpcStaging(atKernelCap - 4, sizeof(float)), DdaRsIpcStaging::InKernel);
+    EXPECT_EQ(ddaReduceScatterIpcStaging(atKernelCap, sizeof(float)), DdaRsIpcStaging::HostPreCopy);
 
     const size_t pastKernelCap = atKernelCap + 4;
     EXPECT_EQ(ddaReduceScatterIpcStaging(pastKernelCap, sizeof(float)), DdaRsIpcStaging::HostPreCopy);
     EXPECT_GT(pastKernelCap * sizeof(float), kDdaRsIpcKernelCopyMaxBytes);
     EXPECT_GT(atKernelCap * sizeof(float) * 8, 4u * 1024u * 1024u);
+}
+
+// The AllReduce tree stages in the kernel up to and including the cap; 0 keeps every tree on the host copy.
+TEST_F(DdaIpcEligibilityTest, AllReduce_TreeStagingCap)
+{
+    using dda::common::ddaAllReduceTreeIpcStagesInKernel;
+
+    constexpr size_t kTwoMiB = 2u << 20;
+    constexpr size_t kSmallestTree = (256u << 10) + 128;
+    EXPECT_FALSE(ddaAllReduceTreeIpcStagesInKernel(kSmallestTree, 0));
+    EXPECT_TRUE(ddaAllReduceTreeIpcStagesInKernel(kSmallestTree, kTwoMiB));
+    EXPECT_TRUE(ddaAllReduceTreeIpcStagesInKernel(kTwoMiB, kTwoMiB));
+    EXPECT_FALSE(ddaAllReduceTreeIpcStagesInKernel(kTwoMiB + 128, kTwoMiB));
 }
 
 TEST_F(DdaIpcEligibilityTest, ReduceScatter_InvalidDatatypeDispatch)

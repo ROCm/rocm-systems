@@ -10,6 +10,7 @@
 
 #include "allocator_fakes.h"     // src/allocator.cc
 #include "ce_fakes.h"            // src/ce_coll.cc
+#include "collconfig_fakes.h"    // src/config/collconfig.cc
 #include "comm_fakes.h"          // src/init.cc comm lifecycle
 #include "dev_runtime_fakes.h"   // src/dev_runtime.cc
 #include "env_fakes.h"           // src/misc/param.cc + getenv interposition
@@ -18,6 +19,7 @@
 #include "mgmt_task_enq_fakes.h"  // src/enqueue/mgmt_task_enq.cc
 #include "nccl_fakes.h"          // reusable nccl* seams
 #include "nccl_stubs.h"          // core/lifecycle functors; nccl_stubs.cc is linked into this binary too
+#include "profiler_fakes.h"      // src/plugin/profiler.cc
 #include "proxy_fakes.h"         // src/proxy.cc
 #include "rccl_wrap_fakes.h"     // src/rccl_wrap.cc
 #include "recorder_fakes.h"      // src/recorder.cc

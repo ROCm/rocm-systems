@@ -38,10 +38,12 @@ public:
   friend constexpr bool operator<(fallback_int128_t lhs, fallback_int128_t rhs) {
     const bool lhs_negative = (lhs.high_ >> 63) != 0;
     const bool rhs_negative = (rhs.high_ >> 63) != 0;
-    if (lhs_negative != rhs_negative)
+    if (lhs_negative != rhs_negative) {
       return lhs_negative;
-    if (lhs.high_ != rhs.high_)
+    }
+    if (lhs.high_ != rhs.high_) {
       return lhs.high_ < rhs.high_;
+    }
     return lhs.low_ < rhs.low_;
   }
 
@@ -90,6 +92,23 @@ public:
     return {(middle << 32) | static_cast<uint32_t>(low), high};
   }
 
+  friend constexpr fallback_uint128_t operator/(fallback_uint128_t dividend,
+                                                fallback_uint128_t divisor) {
+    // Restoring long division, one quotient bit per step from the top. The
+    // remainder never exceeds the dividend bits shifted in so far, so the
+    // shift cannot overflow.
+    fallback_uint128_t quotient;
+    fallback_uint128_t remainder;
+    for (int bit = 127; bit >= 0; --bit) {
+      remainder = (remainder << 1) | ((dividend >> bit) & fallback_uint128_t{1});
+      if (remainder >= divisor) {
+        remainder = remainder - divisor;
+        quotient = quotient | (fallback_uint128_t{1} << bit);
+      }
+    }
+    return quotient;
+  }
+
   friend constexpr fallback_uint128_t operator&(fallback_uint128_t lhs, fallback_uint128_t rhs) {
     return {lhs.low_ & rhs.low_, lhs.high_ & rhs.high_};
   }
@@ -99,18 +118,22 @@ public:
   }
 
   friend constexpr fallback_uint128_t operator<<(fallback_uint128_t value, int distance) {
-    if (distance == 0)
+    if (distance == 0) {
       return value;
-    if (distance >= 64)
+    }
+    if (distance >= 64) {
       return {0, value.low_ << (distance - 64)};
+    }
     return {value.low_ << distance, (value.high_ << distance) | (value.low_ >> (64 - distance))};
   }
 
   friend constexpr fallback_uint128_t operator>>(fallback_uint128_t value, int distance) {
-    if (distance == 0)
+    if (distance == 0) {
       return value;
-    if (distance >= 64)
+    }
+    if (distance >= 64) {
       return {value.high_ >> (distance - 64), 0};
+    }
     return {(value.low_ >> distance) | (value.high_ << (64 - distance)), value.high_ >> distance};
   }
 
@@ -140,8 +163,9 @@ using int128_t = detail::fallback_int128_t;
 /// Unsigned 128-bit integer for exact significands and bitwise arithmetic.
 ///
 /// Supports construction from uint64_t, explicit conversion to uint32_t,
-/// uint64_t or bool, comparisons, modular +, - and *, bitwise & and |, shifts,
-/// prefix increment and right-shift assignment. Shift counts must be in [0, 127].
+/// uint64_t or bool, comparisons, modular +, - and *, truncating / by a
+/// nonzero divisor, bitwise & and |, shifts, prefix increment and right-shift
+/// assignment. Shift counts must be in [0, 127].
 #if defined(__SIZEOF_INT128__)
 using uint128_t = __uint128_t;
 #else

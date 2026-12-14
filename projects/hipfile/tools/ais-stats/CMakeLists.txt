@@ -8,5 +8,5 @@ hipfile_add_executable(
     NAME ais-stats
     DEPS hipfile
     SRCS "ais-stats.cpp"
-    SYSINCLS ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_INCLUDE_PATH}
+    INCLS    ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_INCLUDE_PATH}
 )

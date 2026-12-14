@@ -7,7 +7,7 @@
 #pragma once
 
 #include "common/isa.h"
-#include "rj_arith/rj_arith.h"
+#include "rj_arith/detail/rj_arith_common.h"
 
 #include <immintrin.h>
 #include <stdint.h>
@@ -26,12 +26,16 @@ inline __m256 flush_denorm_f16(__m256 input) {
 
 // Applies FP16 OMOD tiny-result handling before output scaling. OMOD must be
 // enabled; values are FP16 arithmetic results represented as FP32.
+// AfterRounding treats exact wider values as alu_output_f16 does.
+template <bool AfterRounding = false>
 inline __m256 prepare_omod_f16(__m256 value, uint32_t instruction_flags) {
+  constexpr int smallest_normal = AfterRounding ? 0x387ff000 : 0x38800000;
+  constexpr int twice_smallest_normal = AfterRounding ? 0x38fff000 : 0x39000000;
   auto bits = _mm256_castps_si256(value);
   auto magnitude = _mm256_and_si256(bits, _mm256_set1_epi32(0x7fffffff));
-  auto tiny = _mm256_cmpgt_epi32(_mm256_set1_epi32(0x38800000), magnitude);
+  auto tiny = _mm256_cmpgt_epi32(_mm256_set1_epi32(smallest_normal), magnitude);
   if ((instruction_flags & RJ_ARITH_ALU_OMOD_HALF) == RJ_ARITH_ALU_OMOD_HALF) {
-    auto underflow = _mm256_cmpgt_epi32(_mm256_set1_epi32(0x39000000), magnitude);
+    auto underflow = _mm256_cmpgt_epi32(_mm256_set1_epi32(twice_smallest_normal), magnitude);
     auto sign = _mm256_and_si256(bits, _mm256_set1_epi32(int(0x80000000u)));
     bits = _mm256_blendv_epi8(bits, sign, underflow);
   }
@@ -64,12 +68,27 @@ __m256 half_input(__m256i words, int shift, uint32_t instruction_flags) {
 
 // Narrow to FP16 with optional finite-overflow saturation. PreserveNan leaves
 // the selection operation in control of NaN quieting.
-template <bool PreserveNan = false> __m256i half_narrow(__m256 value, bool saturate) {
+template <bool PreserveNan = false>
+__m256i half_narrow(__m256 value, bool saturate, unsigned rounding = 0) {
   auto bits = _mm256_castps_si256(value);
   auto magnitude = _mm256_and_si256(bits, _mm256_set1_epi32(INT32_MAX));
 
-  auto result =
-      _mm256_cvtepu16_epi32(_mm256_cvtps_ph(value, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC));
+  __m128i half;
+  switch (rounding) {
+  case 1:
+    half = _mm256_cvtps_ph(value, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC);
+    break;
+  case 2:
+    half = _mm256_cvtps_ph(value, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC);
+    break;
+  case 3:
+    half = _mm256_cvtps_ph(value, _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);
+    break;
+  default:
+    half = _mm256_cvtps_ph(value, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    break;
+  }
+  auto result = _mm256_cvtepu16_epi32(half);
   if (saturate) {
     auto finite = _mm256_cmpgt_epi32(_mm256_set1_epi32(0x7f800000), magnitude);
     auto infinity = _mm256_cmpeq_epi32(_mm256_and_si256(result, _mm256_set1_epi32(0x7fff)),
@@ -84,6 +103,20 @@ template <bool PreserveNan = false> __m256i half_narrow(__m256 value, bool satur
     result = _mm256_andnot_si256(clear_quiet, result);
   }
   return result;
+}
+
+// Keep finite FP32 FMA overflow distinguishable from an infinite input when
+// narrowing with FP16 saturation or toward-zero rounding.
+inline __m256 half_finite_fma_overflow(__m256 value, __m256 a, __m256 b, __m256 c) {
+  const auto magnitude = _mm256_set1_epi32(INT32_MAX);
+  const auto abs = [&](auto x) { return _mm256_and_si256(_mm256_castps_si256(x), magnitude); };
+  const auto inf = _mm256_set1_epi32(0x7f800000);
+  const auto largest = _mm256_max_epi32(abs(a), _mm256_max_epi32(abs(b), abs(c)));
+  const auto overflow =
+      _mm256_and_si256(_mm256_cmpeq_epi32(abs(value), inf), _mm256_cmpgt_epi32(inf, largest));
+  const auto limited = _mm256_or_si256(_mm256_set1_epi32(0x7f7fffff),
+                                       _mm256_andnot_si256(magnitude, _mm256_castps_si256(value)));
+  return _mm256_blendv_ps(value, _mm256_castsi256_ps(limited), _mm256_castsi256_ps(overflow));
 }
 
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE

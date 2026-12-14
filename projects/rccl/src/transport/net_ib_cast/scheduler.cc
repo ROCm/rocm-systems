@@ -1,4 +1,5 @@
 #include "common_cast.h"
+#include "net_ib_cast_inspect.h"
 #include <algorithm>
 extern int64_t ncclParamIbCastQpsPerConn();
 
@@ -73,7 +74,7 @@ ncclResult_t IbCastQpSchedInitParms(struct ncclIbQpSchedParms* parms) {
   ncclResult_t ret = ncclSuccess;
 
   parms->enable = QP_SCHED_ENABLE_DEF;
-  parms->wrrEnable = QP_SCHED_WRR_ENABLE_DEF;
+  parms->wrrEnable = rcclParamIbQpSchedWrrEnable() != 0;
   parms->resetInterval = QP_SCHED_RESET_DEF;
   parms->updateInterval = QP_SCHED_UPDATE_DEF;
   parms->weightNew = QP_SCHED_WEIGHT_DEF;
@@ -81,10 +82,7 @@ ncclResult_t IbCastQpSchedInitParms(struct ncclIbQpSchedParms* parms) {
   parms->splitDataMin = QP_SCHED_SPLIT_DATA_MIN_DEF;
   parms->logInterval = QP_SCHED_LOG_DEF;
   parms->logEnable = false;
-  if (!parms->enable) parms->doWrr = false;
-  else if (!parms->splitData) parms->doWrr = true;
-  else if (parms->wrrEnable) parms->doWrr = true;
-  else parms->doWrr = false;
+  parms->doWrr = !parms->splitData || parms->wrrEnable;
 
   if (rcclUseIbCastQpSched()) {
     parms->enable = true;
@@ -96,11 +94,9 @@ ncclResult_t IbCastQpSchedInitParms(struct ncclIbQpSchedParms* parms) {
   }
 
   if (parms->splitData) {
-    if (rcclParamIbQpSchedWrrEnable()) {
-      parms->doWrr = true;
-      INFO(NCCL_NET | NCCL_ENV, "(IB-CAST) RCCL_IB_QP_SCHED_WRR_ENABLE set to enabled");
-    }
-  } else parms->doWrr = true;
+    INFO(NCCL_NET | NCCL_ENV, "(IB-CAST) RCCL_IB_QP_SCHED_WRR_ENABLE set to %s",
+         parms->wrrEnable ? "enabled" : "disabled");
+  }
 
   val = (int)rcclParamIbQpSchedResetInterval();
   if (val >= 0) {
@@ -376,6 +372,8 @@ int IbCastQpSchedGetEffectiveTxNqps(struct ncclIbRequest* req, int* startQpIndex
   *wrrSched = false;
 
   if (!parms->enable) {
+    // Scheduler off: use the static QP selection, bypassing WRR.
+    nqps = IbCastCommBaseGetDefaultNqpsPerRequest(req->base);
     qpIndex = req->id % req->base->nqps;
     goto exit;
   }
@@ -391,7 +389,9 @@ int IbCastQpSchedGetEffectiveTxNqps(struct ncclIbRequest* req, int* startQpIndex
 
 oneQp:
   nqps = 1;
-  if (parms->doWrr && req->base->qpTxSchedInit) {
+  if (!parms->doWrr || !req->base->qpTxSchedInit) {
+    qpIndex = req->id % req->base->nqps;
+  } else {
     if (req->base->rrQpTxSched.activeTokens.totTokens == 0)
       req->base->rrQpTxSched.activeTokens = req->base->rrQpTxSched.initTokens;
     qpIndex = req->base->rrQpTxSched.qpIndex;
@@ -474,6 +474,17 @@ extern "C" ncclResult_t ncclIbCastGetSchedState(void* sendComm, struct ncclIbCas
   out->splitData = base->schedParms.splitData;
   out->splitDataMin = base->schedParms.splitDataMin;
 
+  return ncclSuccess;
+}
+
+extern "C" ncclResult_t ncclIbCastGdrFlushGetScratch(void* recvComm, int dev, int** hostMem, int** gpuMem) {
+  static_assert(offsetof(struct ncclIbRecvComm, base) == 0,
+                "base must be the first member of ncclIbRecvComm");
+  if (recvComm == NULL || hostMem == NULL || gpuMem == NULL) return ncclInvalidArgument;
+  struct ncclIbRecvComm* comm = (struct ncclIbRecvComm*)recvComm;
+  if (dev < 0 || dev >= comm->base.vProps.ndevs) return ncclInvalidArgument;
+  *hostMem = &comm->gpuFlushHostMem;
+  *gpuMem = comm->devs[dev].gpuFlush.gpuFlushGpuMem;
   return ncclSuccess;
 }
 

@@ -2,24 +2,33 @@
 // SPDX-License-Identifier: MIT
 
 // FP32 operand modifiers, output scaling/clamping, and guest denormal rules.
-// Also owns the precision-independent gfx11 OMOD gate.
+// Also owns the precision-independent pre-GFX12 OMOD gate.
 // Internal helpers shared by instruction implementations; not part of the public C API.
 
 #pragma once
 
 #include "common/bits.h"
-#include "common/internal.h"
-#include "rj_arith/rj_arith.h"
+#include "common/validation.h"
+#include "rj_arith/detail/rj_arith_common.h"
 
 #include <stdint.h>
 
+namespace rocjitsu::arith {
+enum class FpArch : uint8_t { PreGfx12, Gfx12 };
+} // namespace rocjitsu::arith
+
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 
-// gfx11 disables OMOD under IEEE mode or when output denormals are preserved.
-inline uint64_t rdna3_output_modifiers(uint64_t flags, uint64_t instruction_flags) {
+// This pre-GFX12 rule disables OMOD under IEEE mode or when output denormals are preserved.
+inline uint64_t effective_output_modifiers(uint64_t flags, uint64_t encoded_modifiers) {
   return !(flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) || (flags & RJ_ARITH_FP_IEEE_MODE)
-             ? instruction_flags & ~uint64_t(RJ_ARITH_ALU_OMOD_MASK)
-             : instruction_flags;
+             ? encoded_modifiers & ~uint64_t(RJ_ARITH_ALU_OMOD_MASK)
+             : encoded_modifiers;
+}
+
+// Existing callers migrate as their instruction family adopts the encoded/effective split.
+inline uint64_t rdna3_output_modifiers(uint64_t flags, uint64_t instruction_flags) {
+  return effective_output_modifiers(flags, instruction_flags);
 }
 
 // Apply ABS then NEG and guest input flushing to FP32 bits. Modifiers are
@@ -83,13 +92,19 @@ inline float alu_output(float value, uint32_t modifiers) {
 // Scales an FP16 arithmetic result and applies CLAMP. OMOD flushes an
 // unscaled tiny result to positive zero; halving a normal into the subnormal
 // range produces signed zero instead. The input is represented in FP32.
-inline float alu_output_f16(float value, uint32_t modifiers) {
+// AfterRounding compares an exact wider value as if first rounded to nearest
+// even at FP16 precision, matching OMOD's scaling of the rounded result: values
+// within half a unit below 2^-14 or 2^-13 round up to it. For values already on
+// the FP16 grid both forms agree.
+template <bool AfterRounding = false> inline float alu_output_f16(float value, uint32_t modifiers) {
   if (modifiers & RJ_ARITH_ALU_OMOD_HALF) {
+    constexpr uint32_t smallest_normal = AfterRounding ? 0x387ff000u : 0x38800000u;
+    constexpr uint32_t twice_smallest_normal = AfterRounding ? 0x38fff000u : 0x39000000u;
     uint32_t bits = as_bits(value), magnitude = bits & 0x7fffffffu;
-    if (magnitude < 0x38800000u) {
+    if (magnitude < smallest_normal) {
       value = 0;
     } else if ((modifiers & RJ_ARITH_ALU_OMOD_HALF) == RJ_ARITH_ALU_OMOD_HALF &&
-               magnitude < 0x39000000u) {
+               magnitude < twice_smallest_normal) {
       value = as_float(bits & 0x80000000u);
     }
   }
@@ -117,7 +132,7 @@ inline uint32_t scale_omod_f32_bits(uint32_t bits, unsigned omod, unsigned round
   return bits + (omod << 23);
 }
 
-// FP32 scaling follows rocjitsu's fp_mode::apply_omod_f32. Tiny unscaled
+// Scale an already rounded FP32 result. Tiny unscaled
 // results become +0; halving a normal result below twice minimum normal gives
 // signed zero, independently of guest denormal mode.
 inline float scale_omod_f32(float value, uint32_t modifiers) {
