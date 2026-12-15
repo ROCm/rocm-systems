@@ -14,6 +14,8 @@ import importlib.util
 import itertools
 import os
 import sys
+import tempfile
+from types import SimpleNamespace
 
 import pytest
 
@@ -409,6 +411,50 @@ def test_nan_in_a_later_pass_fails():
         waves[1][2] = float("nan")
         data = make_json(archs, grid(NONZERO), waves=waves)
         assert constant(data, "SQ_WAVES") == "fail", archs
+
+
+def test_stream_validation():
+    v = validate()
+    data = make_json(("gfx942",), grid(NONZERO, dispatches=13, passes=3))
+    tool = data["rocprofiler-sdk-tool"][0]
+    ids = {counter["name"]: counter["id"]["handle"] for counter in tool["counters"]}
+    records = tool["callback_records"]["counter_collection"]
+    for rec in records:
+        if rec["replay_pass"] == 2:
+            for sample in rec["records"]:
+                if sample["counter_id"]["handle"] == ids["SQ_INSTS_SALU"]:
+                    sample["counter_id"]["handle"] = ids["SQ_INSTS_SMEM"]
+
+    request = SimpleNamespace(config=SimpleNamespace(getoption=lambda _: "stream.csv"))
+    assert outcome(v.test_expected_logical_dispatch_count, data, 13) == "pass"
+    assert outcome(v.test_dispatch_id_constant_across_replay_passes, data, 3) == "pass"
+    assert outcome(v.test_stream_counter_groups, data, request) == "pass"
+
+    records.append(records[0])
+    assert outcome(v.test_dispatch_id_constant_across_replay_passes, data, 3) == "fail"
+    records.pop()
+    missing = records.pop()
+    assert outcome(v.test_dispatch_id_constant_across_replay_passes, data, 3) == "fail"
+    records.append(missing)
+    sample = records[2]["records"][-1]
+    sample["counter_id"]["handle"] = ids["SQ_INSTS_SALU"]
+    assert outcome(v.test_stream_counter_groups, data, request) == "fail"
+    del records[-3:]
+    assert outcome(v.test_expected_logical_dispatch_count, data, 13) == "fail"
+
+
+def test_stream_csv_required():
+    v = validate()
+    with tempfile.TemporaryDirectory() as directory:
+        path = os.path.join(directory, "out.csv")
+        request = SimpleNamespace(config=SimpleNamespace(getoption=lambda _: path))
+        assert outcome(v.test_stream_csv_output, request) == "fail"
+        with open(path, "w", encoding="utf-8"):
+            pass
+        assert outcome(v.test_stream_csv_output, request) == "fail"
+        with open(path, "w", encoding="utf-8") as output:
+            output.write("header\n")
+        assert outcome(v.test_stream_csv_output, request) == "pass"
 
 
 def main():

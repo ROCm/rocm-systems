@@ -108,8 +108,8 @@ rocprofiler_add_integration_validate_test(
 # of the application's own kernels. The application checks its results, so a broken
 # restore fails the generate step. The second test prints the rocpd rows (read with
 # sqlite3 and, where it runs, with "rocpd query"), the JSON records and the first CSV
-# lines of that run, which are the output that the documentation shows. The script only
-# prints: the checks of replay output are in validate.py.
+# lines of that run, which are the output that the documentation shows. A separate
+# validator checks the generated files, dispatches, passes and counter groups.
 if(TARGET kernel-replay-stream-app)
     rocprofiler_add_integration_execute_test(
         rocprofv3-test-kernel-replay-stream-generate
@@ -125,6 +125,29 @@ if(TARGET kernel-replay-stream-app)
         LABELS "kernel-replay"
         ENVIRONMENT "${rocprofv3-generate-env}"
         FIXTURES_SETUP rocprofv3-test-kernel-replay-stream-data)
+
+    rocprofiler_add_integration_validate_test(
+        rocprofv3-test-kernel-replay-stream-validate BUNDLE_TESTS
+        TEST_PATHS validate.py
+        COPY conftest.py
+        ARGS --json-input
+             ${CMAKE_CURRENT_BINARY_DIR}/kernel-replay-stream/out_results.json
+             --passes
+             3
+             --expected-dispatch-count
+             13
+             --rocpd-input
+             ${CMAKE_CURRENT_BINARY_DIR}/kernel-replay-stream/out_results.db
+             --csv-input
+             ${CMAKE_CURRENT_BINARY_DIR}/kernel-replay-stream/out_counter_collection.csv
+             -x
+             -k
+             "dispatch_id_constant_across_replay_passes or expected_logical_dispatch_count or stream_counter_groups or stream_csv_output or rocpd_counters_collection_averages_passes or rocpd_rows_carry_replay_pass"
+        TIMEOUT 120
+        LABELS "kernel-replay"
+        PYTHON_PATH
+            "${rocprofiler-sdk_LIB_DIR}/python${Python3_VERSION_MAJOR}.${Python3_VERSION_MINOR}/site-packages"
+        FIXTURES_REQUIRED rocprofv3-test-kernel-replay-stream-data)
 
     add_test(
         NAME rocprofv3-test-kernel-replay-stream-print-passes
