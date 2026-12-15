@@ -13,6 +13,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed processor and socket handles from before `amdsmi_shut_down()` being accepted after the next `amdsmi_init()`**.
+  - Such a handle could return `AMDSMI_STATUS_SUCCESS` with data from whichever GPU now occupied its old address, which can be a different GPU. APIs that use such a handle now return `AMDSMI_STATUS_NOT_FOUND` for a processor handle and `AMDSMI_STATUS_INVAL` for a socket handle. Handle values are now opaque IDs rather than object addresses, so code must not dereference them.
+
 - **Fixed `amdsmi_get_utilization_count()` returning SUCCESS with `4294967295` for the coarse grain GFX and MEM activity counters**.  
   - When the firmware does not provide an activity accumulator, it leaves the 32-bit value at all ones. The function now returns `AMDSMI_STATUS_NOT_SUPPORTED` for the coarse grain counter, and reports no values (`fine_value_count` 0) for the fine grain counter, instead of passing the marker on as a value.
 
