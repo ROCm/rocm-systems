@@ -120,6 +120,7 @@ struct ncclMemUntrackInfo;
 extern std::function<ncclResult_t(struct ncclMemManager*, void*, size_t, hipMemGenericAllocationHandle_t,
                                   hipMemAllocationHandleType, ncclMemType_t)>
     g_memTrack;
+extern std::function<void(struct ncclMemManager*, void*)> g_memMarkCached;
 extern std::function<ncclResult_t(struct ncclMemManager*, void*, struct ncclMemUntrackInfo*)> g_memUntrackDynamic;
 // Defaults to success without untracking.
 extern std::function<ncclResult_t(struct ncclMemManager*, void*, size_t)> g_memUntrackPersist;

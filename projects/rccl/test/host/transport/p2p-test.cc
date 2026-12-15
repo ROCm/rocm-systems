@@ -8401,9 +8401,9 @@ TEST_F(P2pSetupMicrotest, RecvSetupConnectAndFree_Gfx1201SplitSimpleFifo_WiresAn
     // Cross-process non-XGMI gfx1201 topology so both recv and send map and close
     // the split Simple FIFO independently from ncclRecvMem.
     auto topo = std::make_unique<ncclTopoSystem>();
-    topo->nodes[GPU].count = 1;
-    std::snprintf(topo->nodes[GPU].nodes[0].gpu.gcn, sizeof(topo->nodes[GPU].nodes[0].gpu.gcn), "gfx1201");
     comm_.topo = topo.get();
+    char arch[] = "gfx1201";
+    comm_.archName = arch;
     comm_.cheapPostSendFenceOff = 1;
     comm_.buffSizes[NCCL_PROTO_SIMPLE] = 0x4000;
     peer_.pidHash = kPid + 1;
@@ -8476,15 +8476,21 @@ TEST_F(P2pSetupMicrotest, RecvSetupConnectAndFree_Gfx1201SplitSimpleFifo_WiresAn
     EXPECT_EQ(p2pTransport.send.free(&comm_, &send_), ncclSuccess);
     EXPECT_EQ(closedPtrs, (std::vector<void*>{backing_.data(), simpleBacking.data()}));
     EXPECT_EQ(p2pTransport.recv.free(&comm_, &recv), ncclSuccess);
+    comm_.archName = nullptr;
     comm_.topo = nullptr;
 }
 
 TEST_F(P2pSetupMicrotest, RecvSetup_Gfx1201SplitSimpleFifo_DisabledByXgmiCeOrRead)
 {
     auto topo = std::make_unique<ncclTopoSystem>();
+    // Even if another rank's GPU appears first in the fused topology, this rank's own
+    // comm_.archName governs whether the cached Simple FIFO is enabled.
     topo->nodes[GPU].count = 1;
     std::snprintf(topo->nodes[GPU].nodes[0].gpu.gcn, sizeof(topo->nodes[GPU].nodes[0].gpu.gcn), "gfx1201");
     comm_.topo = topo.get();
+    char gfx1201[] = "gfx1201";
+    char gfx1100[] = "gfx1100";
+    comm_.archName = gfx1201;
     comm_.cheapPostSendFenceOff = 1;
     comm_.buffSizes[NCCL_PROTO_SIMPLE] = 0x4000;
     connect_.emplace(g_proxyConnect, MarkProxyConnInitialized());
@@ -8532,6 +8538,10 @@ TEST_F(P2pSetupMicrotest, RecvSetup_Gfx1201SplitSimpleFifo_DisabledByXgmiCeOrRea
     runCase(/*read=*/0, /*isXgmi=*/true,  /*useCe=*/false);
     runCase(/*read=*/0, /*isXgmi=*/false, /*useCe=*/true);
     runCase(/*read=*/1, /*isXgmi=*/false, /*useCe=*/false);
+    // Mixed-arch node: nodes[0] is gfx1201, but this receiver rank is gfx1100 -> must stay uncached.
+    comm_.archName = gfx1100;
+    runCase(/*read=*/0, /*isXgmi=*/false, /*useCe=*/false);
+    comm_.archName = nullptr;
     comm_.topo = nullptr;
 }
 

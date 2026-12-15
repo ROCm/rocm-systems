@@ -295,11 +295,11 @@ RCCL_PARAM(P2pCachedSimpleFifo, "P2P_CACHED_SIMPLE_FIFO", -1);
 
 static bool p2pCachedSimpleFifoEnabled(struct ncclComm* comm, struct ncclPeerInfo* myInfo,
                                        struct ncclPeerInfo* peerInfo) {
-  if (comm->topo == nullptr || comm->topo->nodes[GPU].count <= 0) return false;
-  const char* gcn = comm->topo->nodes[GPU].nodes[0].gpu.gcn;
+  if (comm->topo == nullptr || comm->archName == nullptr) return false;
   bool isXGMI = false;
   if (ncclTopoGetLinkType(comm->topo, myInfo->nvmlDev, peerInfo->nvmlDev, &isXGMI) != ncclSuccess) return false;
-  return rcclUseCachedP2pSimpleFifo(gcn, isXGMI, comm->cheapPostSendFenceOff, rcclParamP2pCachedSimpleFifo());
+  return rcclUseCachedP2pSimpleFifo(comm->archName, isXGMI, comm->cheapPostSendFenceOff,
+                                    rcclParamP2pCachedSimpleFifo());
 }
 
 // cuMem API support
