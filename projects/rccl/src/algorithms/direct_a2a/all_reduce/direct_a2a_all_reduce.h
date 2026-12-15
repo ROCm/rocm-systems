@@ -55,7 +55,8 @@ ncclResult_t rcclDirectA2aAllReduceCommInit(struct ncclComm* comm);
 ncclResult_t rcclDirectA2aAllReduceCommFini(struct ncclComm* comm);
 
 // Checks hardware/topology, operation and resource requirements. Callers must
-// separately reject grouped, implicit-order and graph-captured launches.
+// separately reject grouped and graph-captured launches; the implicit launch
+// order is rank-local and so already decided in CommInit.
 bool rcclDirectA2aAllReduceEligible(struct ncclComm* comm, size_t count, ncclDataType_t datatype, ncclRedOp_t op);
 
 // Two-rank AllReduce uses one-shot through its maximum (64 KiB by default).

@@ -2289,9 +2289,10 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
       INFO(NCCL_TUNING, "AR symk disqualified: msgBytes=%zu > symMaxR2=%zu", msgBytes, symMaxR2);
 
     // gfx1151 one-GPU-per-node NET path. Its topology gate is disjoint from CE (nNodes == 1) and DDA, so it
-    // returns directly instead of joining the candidate search below.
-    if (!symEligible && (!ceCapturing || comm->directA2aGraph) && comm->config.launchOrderImplicit != 1 &&
-        ncclGroupDepth == 0 && rcclDirectA2aAllReduceEligible(comm, count, datatype, op)) {
+    // returns directly instead of joining the candidate search below. The implicit launch order, which this path
+    // cannot take, is rank-local and so decided in CommInit: a rank under it leaves the whole comm without scratch.
+    if (!symEligible && (!ceCapturing || comm->directA2aGraph) && ncclGroupDepth == 0 &&
+        rcclDirectA2aAllReduceEligible(comm, count, datatype, op)) {
       decision->algo = RCCL_DIRECT_A2A;
       return rcclSelectDone("AR", query, decision);
     }

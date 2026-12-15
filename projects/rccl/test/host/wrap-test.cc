@@ -6368,17 +6368,6 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_DirectA2aGraphAllowsCapture) {
       });
 }
 
-TEST(WrapMicrotestIsolated, SelectAllReduce_DirectA2aSkippedWithImplicitLaunchOrder) {
-  RUN_ISOLATED_TEST(
-      "Wrap_SelectAllReduce_DirectA2aSkippedWithImplicitLaunchOrder",
-      []() {
-        ncclComm* comm = MakeSelectComm();
-        comm->config.launchOrderImplicit = 1;
-        EXPECT_NE((int)rcclAddonAlgos_t::RCCL_DIRECT_A2A, SelectWithDirectA2aEligible(comm, /*capturing=*/false));
-        DeleteCommWithArch(comm);
-      });
-}
-
 TEST(WrapMicrotestIsolated, SelectAllReduce_DirectA2aSkippedInsideGroup) {
   RUN_ISOLATED_TEST(
       "Wrap_SelectAllReduce_DirectA2aSkippedInsideGroup",

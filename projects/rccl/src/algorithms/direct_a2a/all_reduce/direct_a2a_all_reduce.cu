@@ -253,13 +253,16 @@ ncclResult_t rcclDirectA2aAllReduceCommInit(ncclComm* comm) {
   const size_t scratchBytes = rcclDirectA2aAllReduceScratchBytes(comm->nRanks);
   // A rank without scratch takes the standard AllReduce and never matches the send/recv its peers post for
   // DIRECT_A2A, and ranks with different limits pick different paths or splits for the same call, so every rank
-  // has to agree before any of them enables it. The env and arch are rank-local, so they only set what this rank
-  // proposes. The agreed limits are at most this rank's, so the scratch sized from its own still fits them.
+  // has to agree before any of them enables it. The env, arch and implicit launch order are rank-local, so they
+  // only set what this rank proposes; the implicit order is final here (ncclParseCommConfig runs before this job)
+  // and this path cannot take it, so a rank under it proposes not ready instead of leaving its peers mismatched.
+  // The agreed limits are at most this rank's, so the scratch sized from its own still fits them.
   void* scratch = nullptr;
   std::vector<rcclDirectA2aLimits> proposals(comm->nRanks);
   rcclDirectA2aLimits& mine = proposals[comm->rank];
   mine = rcclDirectA2aLocalLimits(comm->nRanks);
-  if (rcclParamDirectA2aEnable() && IsArchMatch(comm->archName, "gfx1151")) {
+  if (rcclParamDirectA2aEnable() && IsArchMatch(comm->archName, "gfx1151") &&
+      comm->config.launchOrderImplicit != 1) {
     mine.ready = ncclCudaMalloc(&scratch, scratchBytes, comm->memManager) == ncclSuccess ? 1 : 0;
   }
   const bool localReady = mine.ready != 0;
