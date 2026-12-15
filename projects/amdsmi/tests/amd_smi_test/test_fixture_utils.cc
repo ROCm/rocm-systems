@@ -126,7 +126,7 @@ ScopedProcessorRegistration::~ScopedProcessorRegistration() {
 }
 
 amdsmi_processor_handle ScopedProcessorRegistration::handle() const {
-  return reinterpret_cast<amdsmi_processor_handle>(processor_);
+  return amd::smi::AMDSmiSystem::getInstance().processor_to_handle(processor_);
 }
 
 ScopedFileWatch::ScopedFileWatch(const std::string& path, uint32_t event_mask) {
