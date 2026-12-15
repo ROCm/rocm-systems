@@ -187,16 +187,10 @@ template <int Lanes, bool Gfx12, typename Call> void check_trans_f64(Call call, 
           auto actual = input;
           auto exec_mask = exec_mask_for_case<Lanes>(scenario);
           uint32_t status = 0x80000040U;
-          int wanted = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                           ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                           : RJ_ARITH_SUCCESS;
           ASSERT_EQ(call(cpu | semantics, exec_mask, mode, actual.v + d, actual.v, &status),
-                    wanted);
-          // No semantics reports FP status; none may access the supplied storage.
-          EXPECT_EQ(status, 0x80000040U);
-          if (wanted) {
-            actual.expect_preserved(input, 0, 0);
-            continue;
+                    RJ_ARITH_SUCCESS);
+          if (semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            EXPECT_EQ(status, 0x80000040U);
           }
           // gfx11 disables OMOD when output denormals are preserved, as here.
           uint32_t effective = uint32_t(mode);

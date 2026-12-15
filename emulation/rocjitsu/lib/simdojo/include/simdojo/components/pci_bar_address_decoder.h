@@ -7,11 +7,12 @@
 #pragma once
 
 #include "simdojo/components/pci_device.h"
+#include "util/hash.h"
 
 #include <cstdint>
 #include <limits>
-#include <map>
 #include <optional>
+#include <unordered_map>
 #include <utility>
 
 namespace simdojo {
@@ -94,7 +95,7 @@ public:
   }
 
 private:
-  std::map<std::pair<uint32_t, uint32_t>, Window> windows_;
+  std::unordered_map<std::pair<uint32_t, uint32_t>, Window, util::PairHash> windows_;
 };
 
 } // namespace simdojo

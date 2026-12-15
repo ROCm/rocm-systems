@@ -12,7 +12,6 @@
 #include "gin_anvil_sdma_device_host_common.h"
 #include "gin_anvil_sdma_put_policy.h"
 #include "gin_anvil_ipc_copy.h"
-#include "gin_anvil_ipc_table_device.h"
 #include "sdma/anvil_device.hpp"
 #include "sdma/sdma_opcodes.h"
 
@@ -90,20 +89,10 @@ NCCL_DEVICE_INLINE void* resolveRemotePeerVa(ncclGinAnvilSdmaGPUContext* rsCtx, 
     uintptr_t remote = loadConst(&remoteVas[peer]);
     if (remote != 0) return reinterpret_cast<void*>(remote + off);
   }
-  void* sym = reinterpret_cast<void*>(loadConst(&mh->baseAddr) + off);
-  const ncclGinAnvilIpcBufEntry* table = loadConst(&rsCtx->ipcTable);
-  int count = loadConst(&rsCtx->ipcTableCount);
-  return ginAnvilResolvePeerVa(sym, peer, table, count);
+  return nullptr;
 }
 
 NCCL_DEVICE_INLINE uint64_t* remoteSignalAddr(ncclGinAnvilSdmaGPUContext* rsCtx, int peer, ncclGinSignal_t signalId) {
-  uint64_t* signals = loadConst(&rsCtx->signals);
-  if (signals != nullptr) {
-    const ncclGinAnvilIpcBufEntry* table = loadConst(&rsCtx->ipcTable);
-    int count = loadConst(&rsCtx->ipcTableCount);
-    void* resolved = ginAnvilResolvePeerVa(reinterpret_cast<void*>(signals + signalId), peer, table, count);
-    if (resolved != nullptr) return reinterpret_cast<uint64_t*>(resolved);
-  }
   uintptr_t* signalRemoteAddrs = loadConst(&rsCtx->signal_remote_addrs);
   if (signalRemoteAddrs != nullptr) {
     uintptr_t base = loadConst(&signalRemoteAddrs[peer]);
@@ -445,7 +434,7 @@ NCCL_DEVICE_INLINE void quietOwnedSdmaDirtyBits(ncclGinAnvilSdmaGPUContext* rsCt
     const uint64_t owned = ownedSdmaDirtyMask(nRanks, numCh, threadRank, stride, w);
     if (owned == 0) continue;
     // Plain load, not an RMW: a small-message A2A never marks, so the mask stays
-    // zero and Flush touches no atomic at all on the path this PR is about.
+    // zero and Flush touches no atomic at all on that path.
     const uint64_t dirty = __scoped_atomic_load_n(sdmaDirty + w, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE) & owned;
     if (dirty == 0) continue;
     // Without a queue table there is nothing to drain, so drop every owned bit
@@ -637,7 +626,6 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
     if (hasWins) {
       ncclGinAnvilSdmaMemHandle* dstMh = (ncclGinAnvilSdmaMemHandle*)dstWin;
       ncclGinAnvilSdmaMemHandle* srcMh = (ncclGinAnvilSdmaMemHandle*)srcWin;
-      void* dstSym = reinterpret_cast<void*>(loadConst(&dstMh->baseAddr) + dstOff);
       void* srcAddr = reinterpret_cast<void*>(loadConst(&srcMh->baseAddr) + srcOff);
 
       if (useIpcPut) {
@@ -647,14 +635,7 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
         }
       } else if (handle != nullptr) {
         void* dstAddr = resolveRemotePeerVa(rsCtx, dstMh, peer, dstOff);
-        if (dstAddr == nullptr) {
-          const ncclGinAnvilIpcBufEntry* table = loadConst(&rsCtx->ipcTable);
-          int ipcCount = loadConst(&rsCtx->ipcTableCount);
-          void* fallbackDst = nccl::gin::anvil::detail::ginAnvilResolvePeerVa(dstSym, peer, table, ipcCount);
-          if (fallbackDst != nullptr && srcAddr != nullptr) {
-            ipcPut(fallbackDst, srcAddr, bytes);
-          }
-        } else if (srcAddr != nullptr) {
+        if (dstAddr != nullptr && srcAddr != nullptr) {
           uint64_t* remoteSig = nullptr;
           if (useSdmaFusedSignal(rsCtx, /*sdmaDataPath=*/true, hasSignal, hasCounter, signalOp)) {
             remoteSig = remoteSdmaFusedSignalAddr(rsCtx, peer, signal);
@@ -754,15 +735,7 @@ struct ncclGinApi_PutValue<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
       }
     } else if (handle != nullptr) {
       void* dstAddr = resolveRemotePeerVa(rsCtx, dstMh, peer, dstOff);
-      if (dstAddr == nullptr) {
-        void* dstSym = reinterpret_cast<void*>(loadConst(&dstMh->baseAddr) + dstOff);
-        const ncclGinAnvilIpcBufEntry* table = loadConst(&rsCtx->ipcTable);
-        int ipcCount = loadConst(&rsCtx->ipcTableCount);
-        void* fallbackDst = nccl::gin::anvil::detail::ginAnvilResolvePeerVa(dstSym, peer, table, ipcCount);
-        if (fallbackDst != nullptr) {
-          ipcPutScalar(fallbackDst, &srcVal, bytes);
-        }
-      } else {
+      if (dstAddr != nullptr) {
         uint64_t* remoteSig = nullptr;
         if (useSdmaFusedSignal(rsCtx, /*sdmaDataPath=*/true, hasSignal, /*hasCounter=*/false, signalOp)) {
           remoteSig = remoteSdmaFusedSignalAddr(rsCtx, peer, signal);
@@ -977,8 +950,7 @@ struct ncclGinApi_FlushAsync<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
     if (nccl::gin::anvil::detail::anvilCtxValid(rsCtx)) {
       const int numCh = loadConst(&rsCtx->numChannels);
       uint64_t dirty[nccl::gin::anvil::detail::kSdmaDirtyWords];
-      nccl::gin::anvil::detail::loadSdmaDirty(loadConst(&rsCtx->sdmaDirty), ctx.nRanks > peer ? ctx.nRanks : peer + 1,
-                                              numCh, dirty);
+      nccl::gin::anvil::detail::loadSdmaDirty(loadConst(&rsCtx->sdmaDirty), ctx.nRanks, numCh, dirty);
       // A split put to this peer marked the pooled queues it used, not the peer's bit.
       if (nccl::gin::anvil::detail::splitPoolActive(rsCtx) && nccl::gin::anvil::detail::splitPeerMarked(rsCtx, peer)) {
         if (nccl::gin::anvil::detail::anySdmaDirty(dirty))

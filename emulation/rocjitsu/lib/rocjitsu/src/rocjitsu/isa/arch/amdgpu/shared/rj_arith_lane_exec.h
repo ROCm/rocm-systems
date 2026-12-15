@@ -10,7 +10,6 @@
 #include "rocjitsu/isa/operand.h"
 #include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
-#include "util/simd_control.h"
 
 #include <algorithm>
 #include <array>

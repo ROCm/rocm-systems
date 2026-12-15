@@ -8,6 +8,14 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 
 ### Resolved issues
 
+- Fixed `rocprof-sys-python` always exiting with code 0 regardless of the profiled
+  script's result. The script's exit status, including the value passed to `sys.exit()`,
+  is now propagated to the caller. An uncaught exception exits with code 1 and a
+  `KeyboardInterrupt` exits with code 130.
+- Fixed `rocprof-sys-run` and `rocprof-sys-sample` printing a warning and profiling with
+  default settings, with exit code 0, when `--preset` named a preset that does not exist
+  or a file that cannot be loaded. The tools now print the error and exit with code 1
+  before the application starts.
 - Fixed wrong values of derived GPU counters that are ratios, such as `MfmaUtil` and
   `GPU_UTIL`, in `ROCPROFSYS_GPU_PERF_COUNTERS`. Each sample is now computed from the
   counter's inputs over that sample interval, and constant counters such as `SIMD_NUM`

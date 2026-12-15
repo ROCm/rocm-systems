@@ -58,7 +58,8 @@ template <int Width, int Lanes, typename Call> static void check_rdna3_nan(Call 
   constexpr uint64_t one = Width == 32 ? 0x3f800000ULL : 0x3ff0000000000000ULL;
   constexpr uint64_t snan = Width == 32 ? 0x7f800001ULL : 0x7ff0000000000001ULL;
   for (uint64_t cpu : supported_cpu_levels()) {
-    {
+    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                               RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       for (uint64_t ieee : {uint64_t(0), RJ_ARITH_FP_IEEE_MODE}) {
         for (int operand : {1, 2}) {
           Registers<8, Lanes> r;
@@ -66,8 +67,8 @@ template <int Width, int Lanes, typename Call> static void check_rdna3_nan(Call 
             write_fp(r.v + 2 * i, Lanes - 1, Width, i == 0 || i == operand ? snan : one);
           }
           Mask condition = ~Mask(0);
-          ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | ieee, Mask(1) << (Lanes - 1),
-                         0, r.v + 6, &condition, r.v, r.v + 2, r.v + 4),
+          ASSERT_EQ(call(cpu | semantics | ieee, Mask(1) << (Lanes - 1), 0, r.v + 6, &condition,
+                         r.v, r.v + 2, r.v + 4),
                     RJ_ARITH_SUCCESS);
           EXPECT_EQ(condition & ~(Mask(1) << (Lanes - 1)), Mask(0));
           EXPECT_EQ(read_fp(r.v + 6, Lanes - 1, Width), snan);

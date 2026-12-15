@@ -15,7 +15,7 @@ extern "C" {
 // Levels are architecture-specific; other host architectures may reuse the
 // numeric values. Prefix their constants with the host architecture name.
 // Baseline is always zero and shared by all architectures.
-// Callers must select the level returned by rj_cpu_init_flags() or a lower
+// Callers must select the level returned by rj_cpu_init_flags(nullptr) or a lower
 // supported level. Instruction calls do not detect host features; accepting a
 // defined level does not establish that the host supports it.
 constexpr uint64_t RJ_CPU_LEVEL_MASK = 0xfULL;
@@ -29,10 +29,10 @@ constexpr uint64_t RJ_CPU_X86_64_ZEN4 = 3ULL;
 // No features are defined yet: callers and detection must leave these bits zero.
 constexpr uint64_t RJ_CPU_FEATURES_MASK = 0xfff0ULL;
 
-// Query CPU and OS vector-state support. Call during initialization and cache
-// the result; algorithm entry points never perform feature detection.
-// The result is independent of which library backends are linked.
-uint64_t rj_cpu_init_flags(void);
+// Null detects the levels supported by the CPU and OS. A name selects its level
+// without probing the host. The caller guarantees the host supports that level.
+// Unknown names return baseline. Cache the result during initialization.
+uint64_t rj_cpu_init_flags(const char *cpu_level);
 
 // Return a static CPU-level name, ignoring bits outside RJ_CPU_LEVEL_MASK.
 // Unknown level values produce "unknown".

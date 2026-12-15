@@ -485,6 +485,7 @@ TEST(ScratchDispatchAbiTest, KfdQueueFillsLegacyRdnaDescriptorForBothWaveSizes) 
       uint64_t doorbell = 1;
       XcdDistributionFixture fx;
       const std::string json = std::string(R"({
+        "config_version": 1,
         "num_threads": 1,
         "vm": {"arch": ")") + config +
                                R"(", "gpu": {"device": {"num_sdma_engines": 0}}},
@@ -2679,7 +2680,8 @@ struct RecordingSocFixture {
               R"({"name":"cp","type":"command_processor"}]})";
     }
     const std::string json =
-        R"({"max_ticks":10000000,"num_threads":1,"vm":{"arch":"cdna5","target":"gfx1250"},)"
+        R"({"config_version":1,"max_ticks":10000000,"num_threads":1,)"
+        R"("vm":{"arch":"cdna5","target":"gfx1250"},)"
         R"("topology":{"root":{"name":"soc","type":"soc","children":[)"
         R"({"name":"vram","type":"gpu_memory"},)" +
         xcds + R"(]},"links":[]}})";
@@ -3067,7 +3069,7 @@ TEST(HeldWaveLaunchTest, LaunchWakesClockedDriver) {
 
   const NoticeLog &log = fx.log;
   ASSERT_EQ(log.placements.size(), kWorkgroups);
-  simdojo::Tick first_launch = simdojo::TICK_MAX;
+  simdojo::Tick first_launch = std::numeric_limits<simdojo::Tick>::max();
   for (const auto &placement : log.placements) {
     EXPECT_FALSE(placement.runnable) << "a held wave counts as runnable";
     first_launch = std::min(first_launch, placement.tick + RecordingComputeUnit::kHold);

@@ -7,6 +7,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Changed
+- Simulator and DBT guest configs now require a top-level `"config_version": 1`.
+  Unversioned files are rejected, including separate simulator files referenced
+  by `dbt_guest.simulator_config`. See the [migration guide](docs/configuration.md#config-version).
 - Restoring an active CDNA1–5, RDNA3, RDNA3.5 or RDNA4 wave now requires its
   saved LDS window and the compute unit's LDS contents. Older checkpoints
   missing these records return `ROCJITSU_STATUS_INVALID_FILE`. Idle checkpoints

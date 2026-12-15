@@ -22,7 +22,6 @@
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "scoped_fp_environment.h"
 #include "util/host_target.h"
 
 #include <array>
@@ -62,8 +61,6 @@ struct ArithmeticCase {
 
   // SGPR index and value pairs, written before execution.
   std::vector<std::pair<uint32_t, uint32_t>> scalar_sources;
-  // The handler for this case is migrated to rj-arith, outside the legacy SIMD tracker.
-  bool arith_dispatch = false;
   test::ResultFormat result_format = test::ResultFormat::Raw;
   std::optional<uint32_t> alternate_result;
 };
@@ -779,7 +776,9 @@ std::vector<ArithmeticCase> adjacent_fp_cases() {
           {{6, exponent ? 0u : 0x80000000u}}, 0u);
       add(name + "SignalingNaN", instruction, {{0, 0xff80002au}},
           {{6, exponent ? 0u
-               : encoding.arch == rocjitsu::IsaFamily::Rdna3 ||
+               : encoding.arch == rocjitsu::IsaFamily::Rdna1 ||
+                       encoding.arch == rocjitsu::IsaFamily::Rdna2 ||
+                       encoding.arch == rocjitsu::IsaFamily::Rdna3 ||
                        encoding.arch == rocjitsu::IsaFamily::Rdna3_5 ||
                        encoding.arch == rocjitsu::IsaFamily::Cdna4
                    ? 0xff80002au
@@ -799,9 +798,12 @@ std::vector<ArithmeticCase> adjacent_fp_cases() {
         0xf0u);
     add("FixupF16ProvisionalNaN", 6, {{0, 0x7e2au}, {1, 0xbc00u}, {2, 0x3c00u}}, {{6, 0xfc00u}},
         0xf0u);
-    // gfx1100, gfx1150, and gfx950 preserve the selected signaling NaN with IEEE mode clear.
+    // gfx1010, gfx1030, gfx1100, gfx1150, and gfx950 preserve the selected signaling NaN with
+    // IEEE mode clear outside Loose.
     add("FixupF16NaNPayload", 6, {{0, 0u}, {1, 0x3c00u}, {2, 0xfc2au}},
-        {{6, encoding.arch == rocjitsu::IsaFamily::Rdna3 ||
+        {{6, encoding.arch == rocjitsu::IsaFamily::Rdna1 ||
+                     encoding.arch == rocjitsu::IsaFamily::Rdna2 ||
+                     encoding.arch == rocjitsu::IsaFamily::Rdna3 ||
                      encoding.arch == rocjitsu::IsaFamily::Rdna3_5 ||
                      encoding.arch == rocjitsu::IsaFamily::Cdna4
                  ? 0xfc2au
@@ -1084,7 +1086,6 @@ std::vector<ArithmeticCase> f16_fma_nan_cases() {
                                {{0, pair(a)}, {1, pair(b)}, {2, pair(c)}, {6, 0u}},
                                {{6, pair(expected)}},
                                (uint32_t(ieee) << 9) | (denorm << 6)});
-              cases.back().arith_dispatch = packed && arch == rocjitsu::IsaFamily::Rdna3_5;
             };
             // Raw witnesses captured on gfx1100/gfx1201, including the GCC
             // optimization-dependent payload selection seen in packed FMA.
@@ -1178,8 +1179,7 @@ std::vector<ArithmeticCase> f16_fma_omod_cases() {
 // V_DUAL_MUL_DX9_ZERO_F32 in both VOPD slots, writing v6 and v7. The DX9 slot
 // multiplies on host floats and forces a zero operand to a zero result, so a
 // slot that treated the subnormal product as zero would still pass the flush
-// cases. Guest denormal preservation takes the VOPD SIMD path on the targets
-// that still run it, and keeps the subnormal product there and in scalar.
+// cases. With guest denormals enabled the nonzero product must survive.
 std::vector<ArithmeticCase> vopd_mul_dx9_cases() {
   std::vector<ArithmeticCase> cases;
   for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
@@ -1300,7 +1300,6 @@ std::vector<ArithmeticCase> fma_mix_f32_cases() {
       {"SignalingNan", 0x7f800012, 0x3f800000, 0x3f800000, 0, 0x7f800012},
       {"IeeeNan", 0x7f800012, 0x3f800000, 0x3f800000, 0x200, 0x7fc00012},
   };
-  // Mixed FMA is migrated to rj-arith on every target.
   std::vector<ArithmeticCase> cases;
   for (auto arch :
        {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna3,
@@ -1317,7 +1316,6 @@ std::vector<ArithmeticCase> fma_mix_f32_cases() {
                        {{0, sample.a}, {1, sample.b}, {2, sample.c}},
                        {{6, expected}},
                        sample.mode});
-      cases.back().arith_dispatch = true;
     }
   }
   return cases;
@@ -1732,7 +1730,6 @@ std::vector<ArithmeticCase> half_log_exp_arithmetic_cases() {
 }
 
 std::vector<ArithmeticCase> fma_mix_half_cases() {
-  // Mixed FMA is migrated to rj-arith on every target.
   std::vector<ArithmeticCase> cases;
   for (auto arch :
        {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna3,
@@ -1773,9 +1770,6 @@ std::vector<ArithmeticCase> fma_mix_half_cases() {
         }
       }
     }
-  }
-  for (auto &test : cases) {
-    test.arith_dispatch = true;
   }
   return cases;
 }
@@ -2030,7 +2024,6 @@ std::vector<ArithmeticCase> minmax_input_flush_cases() {
       {"MaximumF32", vop3(rdna4::kVMaximumF32Vop3, 32), 32, false},
       {"MinimumF64", vop3(rdna4::kVMinimumF64Vop3, 64), 64, true},
       {"MaximumF64", vop3(rdna4::kVMaximumF64Vop3, 64), 64, false},
-      // Ternary forms use separate SIMD helpers from the binary forms.
       {"Min3NumF16", vop3(rdna4::kVMin3NumF16Vop3, 16), 16, true},
       {"Max3NumF16", vop3(rdna4::kVMax3NumF16Vop3, 16), 16, false},
       {"Min3NumF32", vop3(rdna4::kVMin3NumF32Vop3, 32), 32, true},
@@ -2928,7 +2921,6 @@ std::vector<ArithmeticCase> conversion_source_modifier_cases() {
                      {{6, result}},
                      0xf0u});
   };
-  // Every case here sets ABS or NEG, which gates the SIMD glue off.
 
   const auto f64 = [](uint64_t bits) {
     return std::vector<std::pair<uint32_t, uint32_t>>{{0, uint32_t(bits)},
@@ -3084,8 +3076,7 @@ std::vector<ArithmeticCase> integer_to_float_cases() {
   add("F32I32LargestTowardNegative", f32_i32, 0x7fffffffu, 0x4effffffu, 0xf6u, false);
   add("F32U32TowardZero", f32_u32, 0xffffffffu, 0x4f7fffffu, 0xf3u, false);
   add("F32U32NearestEven", f32_u32, 0xffffffffu, 0x4f800000u, 0xfcu, false);
-  // OMOD scales the result already rounded toward zero. Modified VOP3 forms
-  // take the same SIMD paths, with the modifiers in the shared stage object.
+  // OMOD scales the result already rounded toward zero.
   add("F32U32TowardZeroMul2", vop3(rdna4::kVCvtF32U32Vop3, {.omod = 1}), 0xffffffffu, 0x4fffffffu,
       0xffu, false);
   add("F16U16OverflowTowardPositive", f16_u16, 0xfcafffffu, kHigh | 0x7c00u, 0xf6u, true);
@@ -3123,7 +3114,7 @@ std::vector<ArithmeticCase> integer_to_float_cases() {
   // U16 0xffff: converts to F16 infinity, but MODE 0xf6 (F16 rounds toward +inf)
   // rounds 65535 to +infinity (0x7c00), not the value before rounding (0x7bff).
   add_guest_rounding("F16U16GuestRoundUp", f16_u16, 0x0000ffffu, kHigh | 0x7c00u, 0xf6u, true);
-  // Explicit sources and SIMD expectation, for the packed three-source form.
+  // Explicit sources for the packed three-source form.
   const auto add_packed = [&](const char *name, std::array<uint32_t, 2> words,
                               std::vector<std::pair<uint32_t, uint32_t>> sources, uint32_t result,
                               uint32_t mode) {
@@ -3439,16 +3430,16 @@ std::vector<ArithmeticCase> fp8_cases() {
   cdna4_pk("Gfx950SrFp8NegInfinityFp16Ovfl", cdna4::kVCvtSrFp8F32Vop3, 0xff800000u, 0xffu);
   cdna4_pk("Gfx950SrBf8InfinityFp16Ovfl", cdna4::kVCvtSrBf8F32Vop3, 0x7f800000u, 0x7cu);
   cdna4_pk("Gfx950SrBf8NegInfinityFp16Ovfl", cdna4::kVCvtSrBf8F32Vop3, 0xff800000u, 0xfcu);
-  // CDNA5 Table 7 (p. 22) preserves true infinity outside WMMA. Section 7.6.2
-  // (p. 81) instead specifies max finite with FP16_OVFL set for these converts.
-  // These encodings use physical gfx1201 results as a proxy pending gfx1250 data.
+  // MI455X (gfx1250) instead saturates infinities to max finite with FP16_OVFL
+  // set, as CDNA5 ISA section 7.6.2 (p. 81) says (gpu0_valu and corpus_8192
+  // d33_ovfl1/d00_ovfl1 captures).
   const auto cdna5_pk = [&](const char *name, uint16_t op, uint32_t low, uint32_t result) {
     manual_pk(name, rocjitsu::IsaFamily::Cdna5,
               cdna5::build_vop3(op, {.vdst = 6, .src0 = 256, .src1 = 257}), low, result);
   };
-  cdna5_pk("Gfx1250PkFp8InfinityFp16Ovfl", cdna5::kVCvtPkFp8F32Vop3, 0x7f800000u, 0x7fu);
-  cdna5_pk("Gfx1250PkFp8NegInfinityFp16Ovfl", cdna5::kVCvtPkFp8F32Vop3, 0xff800000u, 0xffu);
-  cdna5_pk("Gfx1250PkBf8InfinityFp16Ovfl", cdna5::kVCvtPkBf8F32Vop3, 0x7f800000u, 0x7cu);
+  cdna5_pk("Gfx1250PkFp8InfinityFp16Ovfl", cdna5::kVCvtPkFp8F32Vop3, 0x7f800000u, 0x7eu);
+  cdna5_pk("Gfx1250PkFp8NegInfinityFp16Ovfl", cdna5::kVCvtPkFp8F32Vop3, 0xff800000u, 0xfeu);
+  cdna5_pk("Gfx1250PkBf8InfinityFp16Ovfl", cdna5::kVCvtPkBf8F32Vop3, 0x7f800000u, 0x7bu);
   return cases;
 }
 
@@ -3645,7 +3636,6 @@ std::vector<ArithmeticCase> subtraction_nan_cases() {
     std::array<uint32_t, 2> words;
     std::array<uint32_t, 2> modes;
     std::vector<Lane> lanes;
-    // VOP3 F16 SUB/SUBREV share ADD's MODE-aware SIMD route, including NEG.
   };
   const auto vop2 = [](uint16_t op) {
     return std::array<uint32_t, 2>{rdna4::build_vop2(op, {.src0 = 256, .vsrc1 = 1, .vdst = 6})[0],
@@ -3752,7 +3742,7 @@ std::vector<ArithmeticCase> subtraction_nan_cases() {
 // (llvm-mc encodes both targets identically); in those captures VOPD matched VOP2
 // bit for bit under 15 MODE settings. gfx1100 with IEEE=0 leaves signaling NaNs
 // unquieted. Round-down cancellation gives -0 for SUB and SUBREV alike, which a
-// negated result would not. MODE 0xf0 matches the host and takes the VOPD SIMD path.
+// negated result would not.
 std::vector<ArithmeticCase> vopd_subtraction_cases() {
   struct Lane {
     const char *name;
@@ -3823,10 +3813,10 @@ std::vector<ArithmeticCase> vopd_subtraction_cases() {
   return cases;
 }
 
-// High source/destination halves and ABS then NEG stay on the F16 SIMD route.
+// Select the high halves and apply ABS before NEG.
 // The arithmetic result is +/-32768; mul:2 overflows and FP16_OVFL saturates
 // it to +/-MAX_F16. The low destination half must retain its prior value.
-std::vector<ArithmeticCase> subtraction_simd_boundary_cases() {
+std::vector<ArithmeticCase> subtraction_half_boundary_cases() {
   struct Form {
     const char *name;
     uint16_t op;
@@ -3854,8 +3844,7 @@ std::vector<ArithmeticCase> subtraction_simd_boundary_cases() {
 // gfx1201 captures for MODE fields that the NaN cases change together. 0x50 keeps
 // F16 inputs and flushes outputs and 0xa0 does the reverse (VOP3); 0x40/0x80
 // split the same bits for VOP2. 0xff rounds toward zero, and 0xca rounds an
-// exact cancellation down to -0. VOP3 nearest-even cases take the MODE-aware
-// F16 SIMD route; directed rounding falls back to scalar execution.
+// exact cancellation down to -0.
 std::vector<ArithmeticCase> subtraction_mode_cases() {
   struct Encoding {
     std::array<uint32_t, 2> words;
@@ -3933,9 +3922,6 @@ std::vector<ArithmeticCase> subtraction_mode_cases() {
   std::vector<ArithmeticCase> cases;
   for (const Lane &lane : lanes) {
     for (const auto &[mode, result] : lane.mode_results) {
-      // Both encodings share one MODE-aware helper, so both take SIMD under
-      // guest nearest-even in every denormal mode and fall back for directed
-      // rounding, which the helper cannot honor.
 
       cases.push_back({std::format("{}Mode{:02X}", lane.name, mode),
                        rocjitsu::IsaFamily::Rdna4,
@@ -5066,6 +5052,24 @@ TEST(ValuFpModeHelpers, Gfx1150InterpolationEvaluatesAllSixStages) {
   }
 }
 
+// Only Loose keeps the inherited gfx942 FIXUP model, which quiets the sNaN with IEEE clear.
+TEST(ValuFpModeHelpers, Gfx10FixupF16QuietsSignalingNaNOnlyInLoose) {
+  int checked = 0;
+  for (ArithmeticCase test : adjacent_fp_cases()) {
+    if (test.name != "gfx1010FixupF16NaNPayload" && test.name != "gfx1030FixupF16NaNPayload") {
+      continue;
+    }
+    SCOPED_TRACE(test.name);
+    ASSERT_EQ(test.expected.size(), 1u);
+    expect_arithmetic_case(test,
+                           {.semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus});
+    test.expected[0].second = (test.expected[0].second & 0xffff0000u) | 0xfe2au;
+    expect_arithmetic_case(test, {.semantics = amdgpu::ArithmeticSemantics::Loose});
+    ++checked;
+  }
+  EXPECT_EQ(checked, 2);
+}
+
 TEST(ValuFpModeHelpers, Gfx1150InterpolationUsesGuestIeeeModeForSignalingNaNs) {
   for (bool ieee : {false, true}) {
     const ArithmeticCase test{"gfx1150InterpNan",
@@ -5079,8 +5083,8 @@ TEST(ValuFpModeHelpers, Gfx1150InterpolationUsesGuestIeeeModeForSignalingNaNs) {
 }
 
 TEST(ValuFpModeHelpers, Gfx1150MultiplyStatusPolicy) {
-  // gfx1150 has an exact MUL result but no qualified FP-status implementation.
-  // Overflow in an active lane distinguishes a numerical call from a reporting call.
+  // gfx1150 reports MUL causes through the gfx1100 VALU proxy. Overflow in an active
+  // lane distinguishes a numerical call from a reporting call.
   amdgpu::GpuMemory memory("gfx1150_memory");
   amdgpu::L2Cache cache("gfx1150_cache");
   cache.set_backing_memory(&memory);
@@ -5111,12 +5115,13 @@ TEST(ValuFpModeHelpers, Gfx1150MultiplyStatusPolicy) {
     cu->write_vgpr(base, 1, 0xdeadbeef);
     cu->write_vgpr(base + 1, 0, 0x7f7fffff);
     cu->write_vgpr(base + 2, 0, 0x40000000);
-    const bool numeric = semantics == ArithmeticSemantics::BitExactBestEffort;
-    EXPECT_EQ(cu->execute_instruction(inst.value().get(), *wave).succeeded(), numeric);
-    EXPECT_EQ(cu->read_vgpr(base, 0), numeric ? 0x7f800000u : 0xdeadbeefu);
+    const uint32_t causes =
+        semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ? 0x28u : 0u;
+    EXPECT_TRUE(cu->execute_instruction(inst.value().get(), *wave).succeeded());
+    EXPECT_EQ(cu->read_vgpr(base, 0), 0x7f800000u);
     EXPECT_EQ(cu->read_vgpr(base, 1), 0xdeadbeefu);
-    EXPECT_EQ(wave->trapsts(), 0x40u);
-    EXPECT_EQ(wave->pending_alu_causes(), 0u);
+    EXPECT_EQ(wave->trapsts(), 0x40u | causes);
+    EXPECT_EQ(wave->pending_alu_causes(), causes);
     wave->halt();
   }
 }
@@ -5198,8 +5203,6 @@ INSTANTIATE_TEST_SUITE_P(Captured, ValuDotFamilyTest, testing::ValuesIn(dot_fami
 // "Legacy" here denotes the pre-RDNA4 architecture/MODE gate for OMOD.
 class ValuLegacyRoundedResultModifierTest : public testing::TestWithParam<ArithmeticCase> {};
 
-// The MODE-aware F16 ADD/MUL SIMD path supports these output modifiers and
-// denormal settings under the default host floating-point environment.
 TEST_P(ValuLegacyRoundedResultModifierTest, AppliesOutputModifiers) {
   expect_arithmetic_case(GetParam());
 }
@@ -5230,19 +5233,18 @@ INSTANTIATE_TEST_SUITE_P(Captures, ValuSubtractionNanTest,
                            return info.param.name;
                          });
 
-class ValuSubtractionSimdBoundaryTest : public testing::TestWithParam<ArithmeticCase> {};
+class ValuSubtractionHalfBoundaryTest : public testing::TestWithParam<ArithmeticCase> {};
 
-TEST_P(ValuSubtractionSimdBoundaryTest, MatchesBoundary) { expect_arithmetic_case(GetParam()); }
+TEST_P(ValuSubtractionHalfBoundaryTest, MatchesBoundary) { expect_arithmetic_case(GetParam()); }
 
-INSTANTIATE_TEST_SUITE_P(Gfx1201, ValuSubtractionSimdBoundaryTest,
-                         testing::ValuesIn(subtraction_simd_boundary_cases()),
+INSTANTIATE_TEST_SUITE_P(Gfx1201, ValuSubtractionHalfBoundaryTest,
+                         testing::ValuesIn(subtraction_half_boundary_cases()),
                          [](const testing::TestParamInfo<ArithmeticCase> &info) {
                            return info.param.name;
                          });
 
 class ValuVopdSubtractionTest : public testing::TestWithParam<ArithmeticCase> {};
 
-// VOPD SIMD runs when the host already matches MODE; other settings use scalar.
 TEST_P(ValuVopdSubtractionTest, MatchesCaptures) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(Captures, ValuVopdSubtractionTest,
@@ -5486,7 +5488,6 @@ INSTANTIATE_TEST_SUITE_P(MinmaxOutputModifiers, ValuMinmaxFpModeTest,
 
 class ValuConversionTest : public testing::TestWithParam<ArithmeticCase> {};
 
-// Check both dispatch settings; legacy handlers also expose their tracked SIMD path.
 TEST_P(ValuConversionTest, MatchesCaptures) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(SourceModifiers, ValuConversionTest,
@@ -5683,8 +5684,7 @@ TEST_P(ValuCompareInputFlushTest, HonorsMode) {
       result = cu->read_sgpr(sgpr + 6) |
                (wave64 ? uint64_t{cu->read_sgpr(sgpr + 7)} << 32 : uint64_t{0});
     }
-    EXPECT_EQ(result & full_exec, expected_lanes & exec)
-        << ("SIMD") << " exec 0x" << std::hex << exec;
+    EXPECT_EQ(result & full_exec, expected_lanes & exec) << "exec 0x" << std::hex << exec;
   }
   wave->halt();
 }
