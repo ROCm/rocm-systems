@@ -4901,9 +4901,11 @@ static ncclResult_t commDestroySync(struct ncclAsyncJob* job_) {
     }
     // [RCCL] The fp8 ReduceScatter summed in float reads its scratch on the user's stream, which the syncs above do
     // not cover. Its launches always record doneEvent last (ForceDoneEventOrdering), so wait for it before commFree
-    // releases the scratch. Not on abort: doneEvent also follows whatever the user queued before, which may never
-    // finish, and an abort must not wait on the user's stream.
-    if (comm->fp8RsWidenScratch != nullptr && comm->doneEvent != nullptr &&
+    // releases the scratch. DIRECT_A2A's sum kernel and two-shot copies read directA2aScratch on the user's stream
+    // the same way, and record (or fuse) doneEvent last whenever addon ordering is on; with ordering off the device
+    // sync just above covers them. Not on abort: doneEvent also follows whatever the user queued before, which may
+    // never finish, and an abort must not wait on the user's stream.
+    if ((comm->fp8RsWidenScratch != nullptr || comm->directA2aScratch != nullptr) && comm->doneEvent != nullptr &&
         !COMPILER_ATOMIC_LOAD(comm->abortFlag, std::memory_order_acquire)) {
       cudaError_t syncErr = cudaEventSynchronize(comm->doneEvent);
       if (syncErr != cudaSuccess) {
