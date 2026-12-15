@@ -64,6 +64,9 @@ public:
   /// updates the cell atomically, so it conflicts only with non-atomic writes
   /// of the cell, never with reads of it.
   bool barrier_arrive = false;
+  // An attached source read or a value-preserving atomic still participates
+  // in LDS ordering even if the event has no ordinary conflict intervals.
+  bool has_access_outside_intervals = false;
 
   MemoryOrderClass order(MemoryOrderClass wholeEventOrder) const {
     return uses_flat_lds ? MemoryOrderClass::LDS : wholeEventOrder;

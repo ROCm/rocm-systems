@@ -419,8 +419,7 @@ void WaveRaceState::handOffPending(BarrierCellArrival kind, uint32_t epoch) {
   for (const EventId eventId : waveMemoryEvents) {
     // An access that has completed is released on the wave's epoch instead. A
     // transfer that touches no LDS bytes still carries its arrival's cell.
-    if (events.handoffKind(eventId) ||
-        (!events.hasLiveLdsIntervals(eventId) && !events.hasLdsSourceReads(eventId)) ||
+    if (events.handoffKind(eventId) || !events.hasLdsAccess(eventId) ||
         events.ldsAccessComplete(eventId)) {
       continue;
     }
