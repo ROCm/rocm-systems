@@ -234,7 +234,7 @@ HIP_TEST_CASE(Unit_MemcpyToSymbolInParallelWithStreamLaunch) {
 
   constexpr int N = 256;
   constexpr int kNumWorkers = 4;
-  constexpr int kIterations = 50000;
+  const int kIterations = isQuickLevel() ? 500 : 5000;
 
   float* d_data{nullptr};
   HIP_CHECK(hipMalloc(&d_data, N * sizeof(float)));
