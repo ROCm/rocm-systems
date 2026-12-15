@@ -804,10 +804,33 @@ void RaceDetectorPlugin::onAmdgpuRegisterHazard(const amdgpu::RegisterHazardObse
 namespace {
 
 std::string register_name(const RegisterRef &reg) {
-  const std::string_view prefix = reg.cls == RegClass::VGPR   ? "v"
-                                  : reg.cls == RegClass::SGPR ? "s"
-                                  : reg.cls == RegClass::TTMP ? "ttmp"
-                                                              : "acc";
+  std::string_view prefix;
+  switch (reg.cls) {
+  case RegClass::VGPR:
+    prefix = "v";
+    break;
+  case RegClass::SGPR:
+    prefix = "s";
+    break;
+  case RegClass::TTMP:
+    prefix = "ttmp";
+    break;
+  case RegClass::ACC_VGPR:
+    prefix = "acc";
+    break;
+  case RegClass::EXEC:
+    return "exec";
+  case RegClass::VCC:
+    return "vcc";
+  case RegClass::SCC:
+    return "scc";
+  case RegClass::M0:
+    return "m0";
+  case RegClass::FLAT_SCRATCH:
+    return "flat_scratch";
+  case RegClass::PC:
+    return "pc";
+  }
   if (reg.width <= 1) {
     return std::format("{}{}", prefix, reg.index);
   }

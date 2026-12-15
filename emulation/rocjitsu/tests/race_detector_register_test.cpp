@@ -889,6 +889,30 @@ TEST(RegisterHazardPluginTest, OneInstructionsHazardsFormOneReportNamedByTheStri
       << output[0].trace;
 }
 
+TEST(RegisterHazardPluginTest, GroupedReportsNameSpecialRegisters) {
+  DiagnosticHarness h;
+  ASSERT_NO_FATAL_FAILURE(h.initialize());
+  auto *wave = h.fixture.cu()->dispatch_wf(0, 0x200, 104, 256);
+  ASSERT_NE(wave, nullptr);
+  std::array<Wavefront *, 1> waves{wave};
+  h.fixture.plugin_group_->onAmdgpuWorkgroupDispatched(0, 0, 256, 104, waves);
+  const auto hazard = [&](RegisterRef reg, uint32_t required) {
+    h.fixture.plugin_group_->onAmdgpuRegisterHazard(
+        {RegisterHazardObservation::Dependency::MemoryResult, 0x100, 0x200, reg, 1, 0xf, false,
+         WaitCounterKind::Load, required, std::nullopt, std::nullopt},
+        *wave);
+  };
+  hazard(RegisterRef{RegClass::VGPR, 4, 2}, 0);
+  hazard(RegisterRef{RegClass::EXEC, 0, 2}, 1);
+  hazard(RegisterRef{RegClass::M0, 0, 1}, 1);
+  h.fixture.plugin_group_->onAmdgpuWavefrontHalted(*wave);
+  const auto output = reports(h.sink->str());
+  ASSERT_EQ(output.size(), 1u) << h.sink->str();
+  EXPECT_EQ(output[0].fields.at("registers"), "v[4:5],exec,m0");
+  EXPECT_NE(output[0].trace.find("    exec: result at PC 0x100, vmcnt <= 1\n"), std::string::npos)
+      << output[0].trace;
+}
+
 TEST(RegisterHazardPluginTest, FailedDisassemblyDoesNotSuppressAnotherObservation) {
   DiagnosticHarness harness;
   ASSERT_NO_FATAL_FAILURE(harness.initialize("cdna5"));
