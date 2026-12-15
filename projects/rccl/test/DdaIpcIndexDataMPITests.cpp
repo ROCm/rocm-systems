@@ -11,24 +11,30 @@
  * DdaIpcMPI_IndexData: every rank sends rank- and index-dependent data, so each element and each slice of the result
  * is distinct. A per-rank constant fill sums to the same value everywhere and hides a kernel that reads or writes the
  * wrong offset. Data changes per call, so stale peer scratch never holds the next call's bytes. AllReduceTreeStaging
- * runs back to back across the tree's kernel copy cap. On gfx950 and gfx942 it also checks DDA Broadcast LL over IPC.
+ * runs back to back across the tree's kernel copy cap. On gfx950 and gfx942 it also checks DDA Broadcast over IPC.
  *
- * DdaIpcMPI_LL: IPC LL one-shots at 1 to 24 blocks, mixed calls, graph replays; needs RCCL_DDA_IPC_LL_THRESHOLD raised.
+ * DdaIpcMPI_Simple: IPC Simple one-shots at the tuned grids, mixed calls with no sync, graph replays (the barrier's
+ * per-block epochs across grids of 1 to 24 blocks).
+ *
+ * DdaIpcMPI_Numerics: bf16 AllReduce and ReduceScatter sum in fp32 and round once, bit-identical on every rank;
+ * fp32 and fp16 sums keep their rank-order rounding.
  *
  * DdaIpcMPI_CommLifecycle: DDA IPC must come up on a communicator created after another one is destroyed. It needs
  * cuMem, and NCCL_CUMEM_ENABLE is cached at the first read, so run this suite in its own process.
  *
  * Run (example):
  *   mpirun -np 8 ./rccl-UnitTestsMPI --gtest_filter=DdaIpcMPI_IndexData.*
- *   RCCL_DDA_IPC_LL_THRESHOLD=2097152 mpirun -np 8 ./rccl-UnitTestsMPI --gtest_filter=DdaIpcMPI_LL.*
+ *   mpirun -np 8 ./rccl-UnitTestsMPI --gtest_filter=DdaIpcMPI_Simple.*:DdaIpcMPI_Numerics.*
  *   mpirun -np 8 ./rccl-UnitTestsMPI --gtest_filter=DdaIpcMPI_CommLifecycle.*
  */
 
 #ifdef MPI_TESTS_ENABLED
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <initializer_list>
 #include <string>
 #include <vector>
@@ -42,9 +48,7 @@
 #include "MPITestBase.hpp"
 #include "ResourceGuards.hpp"
 #include "TestChecks.hpp"
-#include "algorithms/dda/all_reduce/dda_all_reduce.h"
 #include "algorithms/dda/dda_init_detail.h"
-#include "algorithms/dda/reduce_scatter/dda_reduce_scatter.h"
 #include "comm.h"
 #include "rccl_arch_thresholds.h"
 #include "rccl_common.h"
@@ -66,8 +70,8 @@ constexpr size_t kArStagingCapBytes = 2ULL << 20;
 // The fixture's communicator stays alive throughout; cycle 1 is the first one created after a destroy.
 constexpr int kLifecycleCycles = 2;
 
-// AllReduce fp32 count of the LL one-shot case: 2 KiB, under the AllReduce IPC LL table cap.
-constexpr size_t kLifecycleLLCount = 512;
+// AllReduce fp32 counts of the lifecycle cases: the 1 KiB and 16 KiB Simple one-shots.
+constexpr size_t kLifecycleCounts[] = {256, 4096};
 
 struct IndexCase {
   ncclDataType_t dtype;
@@ -130,27 +134,16 @@ bool ddaIpcReady(const ncclComm* comm) {
   return comm->ddaIpcMemHandler != nullptr && comm->ddaIpcBarrierState != nullptr;
 }
 
-// The flag the next DDA LL call takes from epoch cell 0, as ddaNextLLEpoch does: +1, skipping the 0 sentinel.
-uint32_t nextLLFlag(uint32_t epoch) {
-  return epoch + 1 == 0 ? 2 : epoch + 1;
-}
-
-// gfx950 or gfx942, the arches whose tables give Broadcast an IPC LL tier.
+// gfx950 or gfx942, the arches whose tables give Broadcast an IPC Simple tier.
 bool isBcDdaIpcArch(const ncclComm* comm) {
   const std::string arch = comm->archName != nullptr ? comm->archName : "";
   return arch.rfind("gfx950", 0) == 0 || arch.rfind("gfx942", 0) == 0;
 }
 
-// gfx950 or gfx942 with no env var that moves Broadcast off its table tier, so init allocates the LL epoch cells.
-bool bcDdaIpcLLWanted(const ncclComm* comm) {
-  const char* bc = std::getenv("RCCL_DDA_BC");
-  return !ddaRoutingOverridden(comm) && isBcDdaIpcArch(comm) && (bc == nullptr || std::string(bc) != "0") &&
-         std::getenv("RCCL_DDA_LL") == nullptr && std::getenv("RCCL_DDA_LL_THRESHOLD") == nullptr;
-}
-
-// bcDdaIpcLLWanted, and init did allocate the LL epoch cells.
+// gfx950 or gfx942 with no env var that moves Broadcast off its table tier.
 bool bcDdaIpcExpected(const ncclComm* comm) {
-  return bcDdaIpcLLWanted(comm) && comm->ddaLLEpochDev != nullptr;
+  const char* bc = std::getenv("RCCL_DDA_BC");
+  return !ddaRoutingOverridden(comm) && isBcDdaIpcArch(comm) && (bc == nullptr || std::string(bc) != "0");
 }
 
 // Fail on every rank: rank 0's slice survives some offset bugs, and only rank 0's summary is shown by default.
@@ -220,7 +213,8 @@ protected:
     }
   }
 
-  // rank0Last: require LL and enqueue rank 0 after the other ranks, after an MPI barrier and a drained stream.
+  // rank0Last: enqueue rank 0 after the other ranks, after an MPI barrier and a drained stream, so peers wait in the
+  // barrier first.
   void runOnce(ncclFunc_t func, const IndexCase& c, bool inPlace, bool rank0Last = false) {
     const bool rs = func == ncclFuncReduceScatter;
     const size_t elem = elemBytes(c.dtype);
@@ -248,12 +242,8 @@ protected:
 
     const std::string tag = std::string(rs ? "ReduceScatter" : "AllReduce") + " count=" + std::to_string(c.count) +
                             (fp32 ? " fp32" : " bf16") + (inPlace ? " in-place" : " out-of-place");
-    // The LL one-shot runs up to the comm's IPC LL cap where production eligibility (LL slot, 16 B rule) holds.
     ncclComm* comm = getActiveCommunicator();
-    const bool ll = sendCount * elem <= rcclDdaLLThreshold(comm, func) &&
-                    (rs ? ncclReduceScatterDdaFabricLLEligible : ncclAllReduceDdaFabricLLEligible)(
-                      comm, sendBuf, recvBuf, c.count, c.dtype, ncclSum);
-    expectAlgo(func, c.count, c.dtype, sendBuf, recvBuf, rank0Last || ll ? RCCL_DDA_FABRIC_LL : RCCL_DDA_IPC, tag);
+    expectAlgo(func, c.count, c.dtype, sendBuf, recvBuf, RCCL_DDA_IPC, tag);
     if (HasFailure() || IsSkipped()) {
       return;
     }
@@ -312,14 +302,14 @@ protected:
     }
   }
 
-  // The Broadcast DDA LL cap on this comm (the arch table's, as bcDdaIpcExpected leaves the env alone).
-  size_t bcDdaLLMaxBytes() {
-    return rcclDdaLLThreshold(getActiveCommunicator(), ncclFuncBroadcast);
+  // The Broadcast DDA IPC cap on this comm (the arch table's, as bcDdaIpcExpected leaves the env alone).
+  size_t bcDdaMaxBytes() {
+    return rcclDdaVmmThreshold(getActiveCommunicator(), ncclFuncBroadcast);
   }
 
   // Broadcasts count fp32 from root, out of place: the root sends inputValue(root, j), every rank checks it all.
-  // Epoch cell 0 must take the next LL flag exactly when DDA LL runs. rootLast: the non-roots launch first and the
-  // root only after an MPI barrier and its stream drains, so the non-roots poll before any root packet lands.
+  // rootLast: the non-roots launch first and the root only after an MPI barrier and its stream drains, so the
+  // non-roots wait in the barrier before the root stages anything.
   void runBroadcast(size_t count, int root, bool rootLast = false) {
     const size_t bytes = count * sizeof(float);
     void* sendBuf = nullptr;
@@ -333,15 +323,12 @@ protected:
     ASSERT_MPI_EQ(hipSuccess, fillInput<float>(sendBuf, count, ncclFloat32, root, call));
 
     const std::string tag = "Broadcast count=" + std::to_string(count) + " root=" + std::to_string(root);
-    const bool dda = bytes <= bcDdaLLMaxBytes();
-    expectAlgo(ncclFuncBroadcast, count, ncclFloat32, sendBuf, recvBuf, dda ? static_cast<int>(RCCL_DDA_FABRIC_LL) : -1,
+    const bool dda = bytes <= bcDdaMaxBytes() && bytes % 16 == 0;
+    expectAlgo(ncclFuncBroadcast, count, ncclFloat32, sendBuf, recvBuf, dda ? static_cast<int>(RCCL_DDA_IPC) : -1,
                tag);
     if (HasFailure() || IsSkipped()) {
       return;
     }
-    const ncclComm* comm = getActiveCommunicator();
-    uint32_t epoch = 0;
-    ASSERT_MPI_EQ(hipSuccess, hipMemcpy(&epoch, comm->ddaLLEpochDev, sizeof(epoch), hipMemcpyDeviceToHost));
 
     auto enqueue = [&] {
       return ncclBroadcast(sendBuf, recvBuf, count, ncclFloat32, root, getActiveCommunicator(), getActiveStream());
@@ -357,11 +344,6 @@ protected:
     ASSERT_MPI_EQ(ncclSuccess, res);
     ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
 
-    uint32_t after = 0;
-    ASSERT_MPI_EQ(hipSuccess, hipMemcpy(&after, comm->ddaLLEpochDev, sizeof(after), hipMemcpyDeviceToHost));
-    const uint32_t wantEpoch = dda ? nextLLFlag(epoch) : epoch;
-    EXPECT_EQ(wantEpoch, after) << "Rank " << rank_ << ": " << tag << ": epoch cell 0";
-
     size_t badIdx = 0;
     float expected = 0.0f;
     float got = 0.0f;
@@ -370,13 +352,13 @@ protected:
       &expected, &got);
     EXPECT_TRUE(ok) << "Rank " << rank_ << ": " << tag << ": recv[" << badIdx << "] = " << got << ", expected "
                     << expected;
-    expectAllRanksOk(ok && after == wantEpoch, tag);
+    expectAllRanksOk(ok, tag);
   }
 
   void skipUnlessBcDdaIpc() {
     const ncclComm* comm = getActiveCommunicator();
     const std::string skip =
-      mpiCoordinatedSkipReason(!bcDdaIpcExpected(comm), "DDA Broadcast LL over IPC needs gfx950/gfx942, no reroute");
+      mpiCoordinatedSkipReason(!bcDdaIpcExpected(comm), "DDA Broadcast over IPC needs gfx950/gfx942, no reroute");
     if (!skip.empty()) {
       GTEST_SKIP() << skip;
     }
@@ -461,17 +443,10 @@ protected:
   }
 };
 
-// ncclDdaIpcCommInit allocates the LL epoch cells DDA Broadcast LL runs on, and only when that tier can run.
-TEST_F(DdaIpcMPI_IndexData, InitSetsLLEpochCells) {
+// The IPC path runs no LL tier, so init allocates no LL epoch cells.
+TEST_F(DdaIpcMPI_IndexData, InitAllocatesNoLLEpochCells) {
   const ncclComm* comm = getActiveCommunicator();
-  ASSERT_MPI_TRUE(rcclDdaIpcLLWanted(comm) || (comm->ddaLLEpochDev == nullptr && comm->ddaLLEpochLen == 0));
-  const std::string skip = mpiCoordinatedSkipReason(!isBcDdaIpcArch(comm) || !rcclDdaIpcLLWanted(comm),
-                                                    "IPC Broadcast LL needs gfx950/gfx942 with its LL tier on");
-  if (!skip.empty()) {
-    GTEST_SKIP() << skip;
-  }
-  ASSERT_MPI_TRUE(comm->ddaLLEpochDev != nullptr);
-  ASSERT_MPI_TRUE(comm->ddaLLEpochLen > 0);
+  ASSERT_MPI_TRUE(comm->ddaLLEpochDev == nullptr && comm->ddaLLEpochLen == 0);
 }
 
 // One-shot flat kernel: every rank reduces the whole buffer, so a wrong source offset hides behind constant data.
@@ -496,15 +471,16 @@ TEST_F(DdaIpcMPI_IndexData, ReduceScatter) {
   runReduceScatter({{ncclFloat32, 1024}, {ncclFloat32, 1028}, {ncclFloat32, 65536}, {ncclBfloat16, 8192}});
 }
 
-// DDA Broadcast LL one-shot: a root column per peer with 1, 2, 4 and 8 chunk rows (16 B to 16 KiB), uneven chunks, the
-// table's cap; two roots. Just above the cap the ring runs.
-TEST_F(DdaIpcMPI_IndexData, BroadcastLL) {
+// DDA Broadcast Simple one-shot over IPC: one block of 64 to 512 threads, then 2 to 8 blocks up to the cap, two roots.
+// Just above the cap, and at a size that is not whole 16 B lines, the ring runs.
+TEST_F(DdaIpcMPI_IndexData, Broadcast) {
   skipUnlessBcDdaIpc();
   if (IsSkipped()) {
     return;
   }
-  const size_t capCount = bcDdaLLMaxBytes() / sizeof(float);
-  for (size_t count : {size_t{4}, size_t{1024}, size_t{2048}, size_t{4096}, size_t{4100}, capCount, capCount + 4}) {
+  const size_t capCount = bcDdaMaxBytes() / sizeof(float);
+  for (size_t count : {size_t{4}, size_t{256}, size_t{2048}, size_t{4096}, size_t{16384}, size_t{32768}, capCount,
+                       size_t{1027}, capCount + 4}) {
     for (int root : {0, 5}) {
       runBroadcast(count, root);
       if (HasFailure() || IsSkipped()) {
@@ -514,98 +490,27 @@ TEST_F(DdaIpcMPI_IndexData, BroadcastLL) {
   }
 }
 
-// Simple DDA calls stage words equal to the next LL flag in the scratch; LL tiers bank in the region past it, so must
-// not take them for packets.
-TEST_F(DdaIpcMPI_IndexData, LLIgnoresStaleSimpleScratch) {
-  skipUnlessBcDdaIpc();
-  if (IsSkipped()) {
-    return;
+// Rank 0 (or the root) enqueues last, after its peers already wait in the first IPC barrier of the call.
+TEST_F(DdaIpcMPI_IndexData, LateRankSimple) {
+  const bool ceAllReduce = rcclCeAllReduceEnabled(getActiveCommunicator());
+  const std::string skip = mpiCoordinatedSkipReason(ceAllReduce, "CE AllReduce routes away from DDA IPC");
+  if (!skip.empty()) {
+    GTEST_SKIP() << skip;
   }
-  // RCCL_CE_ALLREDUCE=1 lets CE take the staging AllReduce ahead of DDA.
-  // An AllReduce LL cap at its size (RCCL_DDA_IPC_LL_THRESHOLD) runs it as LL.
-  const bool llStaging =
-    rcclDdaLLThreshold(getActiveCommunicator(), ncclFuncAllReduce) >= kFlatTreeThresholdBytes * 3 / 4;
-  const std::string ceSkip = mpiCoordinatedSkipReason(rcclCeAllReduceEnabled(getActiveCommunicator()) || llStaging,
-                                                      "CE AllReduce or the LL cap takes the staging call off DDA IPC");
-  if (!ceSkip.empty()) {
-    GTEST_SKIP() << ceSkip;
-  }
-  // The flat AllReduce stages its whole send buffer in scratch. Sized off the flat/tree cutoff so a retune
-  // of it keeps the flat kernel; it must cover bank 0 of the Broadcast: one 16 B token line per rank, then one 16 B
-  // line per 8 B of data.
-  constexpr size_t kArCount = kFlatTreeThresholdBytes * 3 / 4 / sizeof(float);
-  constexpr size_t kBcCount = 16384;
-  constexpr size_t kBank0Bytes = (kDdaIpcRanks + kBcCount * sizeof(float) / 8) * 16;
-  static_assert(kArCount * sizeof(float) < kFlatTreeThresholdBytes, "staging AllReduce must run the flat kernel");
-  static_assert(kBank0Bytes <= kArCount * sizeof(float), "staged words must cover the Broadcast's bank 0");
-  constexpr int kRounds = 6;
-  void* arSend = nullptr;
-  void* arRecv = nullptr;
-  ASSERT_MPI_EQ(hipSuccess, hipMalloc(&arSend, kArCount * sizeof(float)));
-  DeviceBufferAutoGuard sendGuard(arSend);
-  ASSERT_MPI_EQ(hipSuccess, hipMalloc(&arRecv, kArCount * sizeof(float)));
-  DeviceBufferAutoGuard recvGuard(arRecv);
-  const ncclComm* comm = getActiveCommunicator();
-  for (int round = 0; round < kRounds; ++round) {
-    // The flag is the same on every rank; runBroadcast checks the kernel took it. An even flag selects bank 0.
-    uint32_t epoch = 0;
-    ASSERT_MPI_EQ(hipSuccess, hipMemcpy(&epoch, comm->ddaLLEpochDev, sizeof(epoch), hipMemcpyDeviceToHost));
-    // Every rank must take the same branch below, or the ranks issue different collectives and hang.
-    uint32_t lo = epoch;
-    uint32_t hi = epoch;
-    MPI_Allreduce(MPI_IN_PLACE, &lo, 1, MPI_UINT32_T, MPI_MIN, MPI_COMM_WORLD);
-    MPI_Allreduce(MPI_IN_PLACE, &hi, 1, MPI_UINT32_T, MPI_MAX, MPI_COMM_WORLD);
-    ASSERT_MPI_EQ(lo, hi);
-    uint32_t flag = nextLLFlag(epoch);
-    if ((flag & 1) != 0) {
-      runBroadcast(4, 0);
+  for (int round = 0; round < 3; ++round) {
+    runOnce(ncclFuncAllReduce, {ncclFloat32, 256}, /*inPlace=*/round == 1, /*rank0Last=*/true);
+    if (HasFailure() || IsSkipped()) {
+      return;
+    }
+    runOnce(ncclFuncReduceScatter, {ncclBfloat16, size_t{1024} << round}, /*inPlace=*/round == 2, /*rank0Last=*/true);
+    if (HasFailure() || IsSkipped()) {
+      return;
+    }
+    if (bcDdaIpcExpected(getActiveCommunicator())) {
+      runBroadcast(16384 << round, round % nRanks_, /*rootLast=*/true);
       if (HasFailure() || IsSkipped()) {
         return;
       }
-      flag = nextLLFlag(flag);
-    }
-    const std::vector<uint32_t> stale(kArCount, flag);
-    ASSERT_MPI_EQ(hipSuccess, hipMemcpy(arSend, stale.data(), stale.size() * sizeof(stale[0]), hipMemcpyHostToDevice));
-    const std::string tag = "AllReduce staging round " + std::to_string(round);
-    expectAlgo(ncclFuncAllReduce, kArCount, ncclFloat32, arSend, arRecv, static_cast<int>(RCCL_DDA_IPC), tag);
-    if (HasFailure() || IsSkipped()) {
-      return;
-    }
-    ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(arSend, arRecv, kArCount, ncclFloat32, ncclSum, getActiveCommunicator(),
-                                             getActiveStream()));
-    ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
-    // The poison must sit where the call staged it, or this test checks nothing: the scratch base or a staging bank.
-    const char* const base = static_cast<const char*>(comm->ddaScratch);
-    const nccl_dda_detail::DdaIpcBarrierState* state = comm->ddaIpcBarrierState;
-    std::vector<const char*> stagingBases{base};
-    if (state->stagingBankPeerPtrsDev != nullptr) {
-      stagingBases = {base + comm->ddaScratchBytes,
-                      base + comm->ddaScratchBytes + state->stagingBankBytes};
-    }
-    std::vector<uint32_t> staged(kArCount);  // every word the call staged
-    size_t firstOff = 0;
-    for (const char* stagingBase : stagingBases) {
-      ASSERT_MPI_EQ(hipSuccess, hipMemcpy(staged.data(), stagingBase, kArCount * sizeof(float), hipMemcpyDeviceToHost));
-      firstOff = std::max<size_t>(
-        firstOff, std::find_if(staged.begin(), staged.end(), [=](uint32_t w) { return w != flag; }) - staged.begin());
-    }
-    const bool poisoned = firstOff == staged.size();
-    EXPECT_TRUE(poisoned) << "Rank " << rank_ << ": " << tag << ": scratch word " << firstOff << " is not the flag";
-    expectAllRanksOk(poisoned, tag + " poison");
-    if (HasFailure()) {
-      return;
-    }
-    // Rounds 0-3 broadcast from roots 0-3, root last, so a shared bank is polled stale; then AR and RS LL one-shots,
-    // rank 0 last, as slot 0 holds its packets.
-    if (round == 4) {
-      runOnce(ncclFuncAllReduce, {ncclFloat32, 1024}, /*inPlace=*/false, /*rank0Last=*/true);
-    } else if (round == 5) {
-      runOnce(ncclFuncReduceScatter, {ncclFloat32, 1024}, /*inPlace=*/false, /*rank0Last=*/true);
-    } else {
-      runBroadcast(kBcCount, round % nRanks_, /*rootLast=*/true);
-    }
-    if (HasFailure() || IsSkipped()) {
-      return;
     }
   }
 }
@@ -641,17 +546,18 @@ TEST_F(DdaIpcMPI_IndexData, AllReduceTreeStaging) {
   }
 }
 
-// One DDA IPC LL call with its own buffers. count is the API count: AllReduce and Broadcast elements, ReduceScatter
-// recvcount.
-struct LLOp {
-  LLOp(ncclFunc_t f, ncclDataType_t d, size_t n, bool ip = false, int r = 0, size_t off = 0)
+// One DDA IPC Simple call with its own buffers. count is the API count: AllReduce and Broadcast elements,
+// ReduceScatter recvcount, AllGather sendcount, AlltoAll count per peer.
+struct SimpleOp {
+  SimpleOp(ncclFunc_t f, ncclDataType_t d, size_t n, bool ip = false, int r = 0, size_t off = 0)
     : func(f), dtype(d), count(n), inPlace(ip), root(r), offsetBytes(off) {}
   ncclFunc_t func;
   ncclDataType_t dtype;
   size_t count;
   bool inPlace;
-  int root;               // Broadcast only
-  size_t offsetBytes;     // of every user buffer from its 256 B-aligned allocation
+  int root;            // Broadcast only
+  size_t offsetBytes;  // of every user buffer from its 256 B-aligned allocation
+  int offsetRank = -1; // the one rank whose buffers take offsetBytes; -1 for every rank
   // Filled by prepare().
   void* sendBuf = nullptr;
   void* recvBuf = nullptr;
@@ -660,78 +566,98 @@ struct LLOp {
   int generation = 0;
 };
 
-class DdaIpcMPI_LL : public DdaIpcMPI_IndexData {
+class DdaIpcMPI_Simple : public DdaIpcMPI_IndexData {
 protected:
   int generation_ = 0;
 
-  // DdaIpcMPI_IndexData's skips (no DDA IPC), then the env's; past both every op asserts the LL one-shot.
+  // DdaIpcMPI_IndexData's skips (no DDA IPC), then CE AllReduce, which takes AllReduce ahead of DDA.
   void SetUp() override {
     DdaIpcMPI_IndexData::SetUp();
     if (IsSkipped() || HasFatalFailure()) {
       return;
     }
-    ncclComm* comm = getActiveCommunicator();
-    const bool on = !rcclCeAllReduceEnabled(comm) && rcclDdaLLThreshold(comm, ncclFuncAllReduce) >= (256u << 10) &&
-                    rcclDdaLLThreshold(comm, ncclFuncReduceScatter) >= (2u << 20);
-    const std::string skip = mpiCoordinatedSkipReason(
-      !on, "CE AllReduce on, or DDA IPC LL caps below the cases (set RCCL_DDA_IPC_LL_THRESHOLD=2097152)");
+    const std::string skip =
+      mpiCoordinatedSkipReason(rcclCeAllReduceEnabled(getActiveCommunicator()), "CE AllReduce routes away from DDA");
     if (!skip.empty()) {
       GTEST_SKIP() << skip;
     }
   }
 
-  size_t sendCount(const LLOp& op) const {
-    return op.func == ncclFuncReduceScatter ? op.count * static_cast<size_t>(nRanks_) : op.count;
+  size_t sendCount(const SimpleOp& op) const {
+    const bool perRank = op.func == ncclFuncReduceScatter || op.func == ncclFuncAlltoAll;
+    return perRank ? op.count * static_cast<size_t>(nRanks_) : op.count;
   }
 
-  // Element offset of this rank's ReduceScatter shard: in place, recvbuff = sendbuff + rank * recvcount.
-  size_t inPlaceShardOffset(const LLOp& op) const {
-    return op.func == ncclFuncReduceScatter ? static_cast<size_t>(rank_) * op.count : 0;
+  size_t recvCount(const SimpleOp& op) const {
+    const bool all = op.func == ncclFuncAllGather || op.func == ncclFuncAlltoAll;
+    return all ? op.count * static_cast<size_t>(nRanks_) : op.count;
+  }
+
+  // In place: ReduceScatter recvbuff = sendbuff + rank * recvcount, AllGather sendbuff = recvbuff + rank * sendcount.
+  size_t inPlaceShardOffset(const SimpleOp& op) const {
+    const bool shard = op.func == ncclFuncReduceScatter || op.func == ncclFuncAllGather;
+    return shard ? static_cast<size_t>(rank_) * op.count : 0;
   }
 
   // All ranks go on only when none failed; a coordinated ASSERT_MPI skips the passing ranks, which must not run on.
-  bool allRanksGoOn(const LLOp& op) {
+  bool allRanksGoOn(const SimpleOp& op) {
     return expectAllRanksOk(!HasFailure() && !IsSkipped(), tag(op));
   }
 
-  // Value recv element i must hold on this rank: the root's input, or the sum at this rank's shard.
-  float wantValue(const LLOp& op, size_t i) const {
-    if (op.func == ncclFuncBroadcast) {
+  // Value recv element i must hold on this rank.
+  float wantValue(const SimpleOp& op, size_t i) const {
+    switch (op.func) {
+    case ncclFuncBroadcast:
       return inputValue(op.dtype, op.root, i, op.generation);
+    case ncclFuncAllGather:
+      return inputValue(op.dtype, static_cast<int>(i / op.count), i % op.count, op.generation);
+    case ncclFuncAlltoAll:
+      return inputValue(op.dtype, static_cast<int>(i / op.count), static_cast<size_t>(rank_) * op.count + i % op.count,
+                        op.generation);
+    default:
+      return expectedSum(op.dtype, nRanks_, (op.func == ncclFuncReduceScatter ? rank_ * op.count : 0) + i,
+                         op.generation);
     }
-    return expectedSum(op.dtype, nRanks_, inPlaceShardOffset(op) + i, op.generation);
   }
 
-  // Allocates and fills op's buffers; in place they share one allocation, a Broadcast non-root sends its recv buffer.
-  void prepare(LLOp& op) {
+  // Allocates and fills op's buffers; in place they share one allocation.
+  void prepare(SimpleOp& op) {
     op.generation = ++generation_;
     const size_t elem = elemBytes(op.dtype);
-    const size_t recvBytes = op.count * elem;
+    const size_t recvBytes = recvCount(op) * elem;
     const size_t sendBytes = sendCount(op) * elem;
     const size_t bufBytes = op.inPlace ? std::max(recvBytes, sendBytes) : recvBytes;
+    const size_t offset = op.offsetRank < 0 || op.offsetRank == rank_ ? op.offsetBytes : 0;
     void* alloc = nullptr;
     ASSERT_MPI_EQ(hipSuccess, hipMalloc(&alloc, bufBytes + 256));
     op.recvGuard.set(alloc);
-    char* base = static_cast<char*>(alloc) + op.offsetBytes;
-    op.recvBuf = base;
+    char* base = static_cast<char*>(alloc) + offset;
     // 0xFF is NaN in both types, so an element the kernel never writes cannot match.
     ASSERT_MPI_EQ(hipSuccess, hipMemset(alloc, 0xFF, bufBytes + 256));
+    op.recvBuf = base;
     if (op.inPlace) {
       op.sendBuf = base;
-      op.recvBuf = base + inPlaceShardOffset(op) * elem;
+      if (op.func == ncclFuncReduceScatter) {
+        op.recvBuf = base + inPlaceShardOffset(op) * elem;
+      } else if (op.func == ncclFuncAllGather) {
+        op.sendBuf = base + inPlaceShardOffset(op) * elem;
+      }
     } else {
       ASSERT_MPI_EQ(hipSuccess, hipMalloc(&alloc, sendBytes + 256));
       op.sendGuard.set(alloc);
-      op.sendBuf = static_cast<char*>(alloc) + op.offsetBytes;
+      op.sendBuf = static_cast<char*>(alloc) + offset;
     }
     fillSend(op);
   }
 
-  void fillSend(const LLOp& op) {
-    const bool rootOrNotBc = op.func != ncclFuncBroadcast || op.root == rank_ || !op.inPlace;
+  void fillSend(const SimpleOp& op) {
+    const bool bc = op.func == ncclFuncBroadcast;
+    // A Broadcast non-root in place must not see the root's data before the call; it still joins the collective check.
+    const bool skip = bc && op.root != rank_ && op.inPlace;
+    // AllGather sends values at its shard's own indices, so verify can name element j of rank r's shard.
+    const int sourceRank = bc ? op.root : rank_;
     hipError_t filled = hipSuccess;
-    if (rootOrNotBc) {
-      const int sourceRank = op.func == ncclFuncBroadcast ? op.root : rank_;
+    if (!skip) {
       filled = op.dtype == ncclFloat32 ?
                  fillInput<float>(op.sendBuf, sendCount(op), op.dtype, sourceRank, op.generation) :
                  fillInput<hip_bfloat16>(op.sendBuf, sendCount(op), op.dtype, sourceRank, op.generation);
@@ -739,16 +665,20 @@ protected:
     ASSERT_MPI_EQ(hipSuccess, filled);
   }
 
-  std::string tag(const LLOp& op) const {
-    const char* name = op.func == ncclFuncAllReduce ? "AllReduce" :
-                       op.func == ncclFuncReduceScatter ? "ReduceScatter" : "Broadcast";
+  std::string tag(const SimpleOp& op) const {
+    const char* name = op.func == ncclFuncAllReduce      ? "AllReduce" :
+                       op.func == ncclFuncReduceScatter ? "ReduceScatter" :
+                       op.func == ncclFuncAllGather     ? "AllGather" :
+                       op.func == ncclFuncAlltoAll      ? "AlltoAll" :
+                                                          "Broadcast";
     return std::string(name) + " count=" + std::to_string(op.count) + (op.dtype == ncclFloat32 ? " fp32" : " bf16") +
            (op.inPlace ? " in-place" : " out-of-place") + " generation=" + std::to_string(op.generation) +
            " offset=" + std::to_string(op.offsetBytes) +
+           (op.offsetRank >= 0 ? " on rank " + std::to_string(op.offsetRank) : "") +
            (op.func == ncclFuncBroadcast ? " root=" + std::to_string(op.root) : "");
   }
 
-  ncclResult_t launch(const LLOp& op) {
+  ncclResult_t launch(const SimpleOp& op) {
     ncclComm_t comm = getActiveCommunicator();
     hipStream_t stream = getActiveStream();
     switch (op.func) {
@@ -756,25 +686,29 @@ protected:
       return ncclAllReduce(op.sendBuf, op.recvBuf, op.count, op.dtype, ncclSum, comm, stream);
     case ncclFuncReduceScatter:
       return ncclReduceScatter(op.sendBuf, op.recvBuf, op.count, op.dtype, ncclSum, comm, stream);
+    case ncclFuncAllGather:
+      return ncclAllGather(op.sendBuf, op.recvBuf, op.count, op.dtype, comm, stream);
+    case ncclFuncAlltoAll:
+      return ncclAlltoAll(op.sendBuf, op.recvBuf, op.count, op.dtype, comm, stream);
     default:
       return ncclBroadcast(op.sendBuf, op.recvBuf, op.count, op.dtype, op.root, comm, stream);
     }
   }
 
   // Checks every recv element on every rank; fails on all ranks together.
-  void verify(const LLOp& op) {
+  void verify(const SimpleOp& op) {
     size_t badIdx = 0;
     std::string detail;
     bool ok = false;
     const auto want = [&](size_t i) { return wantValue(op, i); };
     if (op.dtype == ncclFloat32) {
       float w = 0, g = 0;
-      ok = verifyBufferData<float>(op.recvBuf, op.count, [&](size_t i) { return float(want(i)); }, 0, 0.0,
+      ok = verifyBufferData<float>(op.recvBuf, recvCount(op), [&](size_t i) { return float(want(i)); }, 0, 0.0,
                                    &badIdx, &w, &g);
       detail = std::to_string(g) + ", expected " + std::to_string(w);
     } else {
       hip_bfloat16 w{}, g{};
-      ok = verifyBufferData<hip_bfloat16>(op.recvBuf, op.count, [&](size_t i) { return hip_bfloat16(want(i)); },
+      ok = verifyBufferData<hip_bfloat16>(op.recvBuf, recvCount(op), [&](size_t i) { return hip_bfloat16(want(i)); },
                                           0, 0.0, &badIdx, &w, &g);
       detail = std::to_string(static_cast<float>(g)) + ", expected " + std::to_string(static_cast<float>(w));
     }
@@ -782,14 +716,14 @@ protected:
     expectAllRanksOk(ok, tag(op) + " received wrong values");
   }
 
-  // Prepares each op and checks it takes the LL one-shot, eager or (capturing) in a graph. Same on every rank.
-  bool prepareAll(std::vector<LLOp>& ops, int capturing = 0) {
-    for (LLOp& op : ops) {
+  // Prepares each op and checks it takes the IPC Simple one-shot, eager or (capturing) in a graph. Same on every rank.
+  bool prepareAll(std::vector<SimpleOp>& ops, int capturing = 0) {
+    for (SimpleOp& op : ops) {
       prepare(op);
       if (!allRanksGoOn(op)) {
         return false;
       }
-      expectAlgo(op.func, op.count, op.dtype, op.sendBuf, op.recvBuf, static_cast<int>(RCCL_DDA_FABRIC_LL), tag(op),
+      expectAlgo(op.func, op.count, op.dtype, op.sendBuf, op.recvBuf, static_cast<int>(RCCL_DDA_IPC), tag(op),
                  capturing);
       if (!allRanksGoOn(op)) {
         return false;
@@ -799,7 +733,7 @@ protected:
   }
 
   // prepareAll, then launches all back to back with no sync and checks them. Same on every rank.
-  bool runLL(std::vector<LLOp>& ops) {
+  bool runSimple(std::vector<SimpleOp>& ops) {
     if (!prepareAll(ops)) {
       return false;
     }
@@ -808,12 +742,12 @@ protected:
   }
 
   // Launches ops back to back with no sync, then checks each; stops on every rank at the first failure.
-  void launchAll(const std::vector<LLOp>& ops) {
-    for (const LLOp& op : ops) {
+  void launchAll(const std::vector<SimpleOp>& ops) {
+    for (const SimpleOp& op : ops) {
       ASSERT_MPI_EQ(ncclSuccess, launch(op));
     }
     ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
-    for (const LLOp& op : ops) {
+    for (const SimpleOp& op : ops) {
       verify(op);
       if (!allRanksGoOn(op)) {
         return;
@@ -822,66 +756,136 @@ protected:
   }
 
   // Each op alone, out of place and in place. Returns true on every rank or on none.
-  bool runEach(ncclFunc_t func, ncclDataType_t dtype, std::initializer_list<size_t> counts) {
+  bool runEach(ncclFunc_t func, ncclDataType_t dtype, std::initializer_list<size_t> counts, bool inPlaceToo = true) {
     for (size_t count : counts) {
       for (bool inPlace : {false, true}) {
-        std::vector<LLOp> ops;
+        if (inPlace && !inPlaceToo) {
+          continue;
+        }
+        std::vector<SimpleOp> ops;
         ops.emplace_back(func, dtype, count, inPlace);
-        if (!runLL(ops)) {
+        if (!runSimple(ops)) {
           return false;
         }
       }
     }
     return true;
   }
-
-  // A small LL AllReduce, run and checked, to move the epoch on by one. Returns true on every rank or on none.
-  bool stepEpoch() {
-    std::vector<LLOp> ops;
-    ops.emplace_back(ncclFuncAllReduce, ncclFloat32, 4);
-    return runLL(ops);
-  }
 };
 
-// One-shot grids of 1, 2, 4, 8 and 24 blocks (2 KiB to 256 KiB, the LL slot), both banks through the case order.
-TEST_F(DdaIpcMPI_LL, AllReduce) {
-  if (!runEach(ncclFuncAllReduce, ncclFloat32, {4, 512, 4096, 8192, 16384, 65536})) {
+// The former LL window (1 KiB to 4 KiB) and the flat one-shot up to 256 KiB, one block to 24.
+TEST_F(DdaIpcMPI_Simple, AllReduce) {
+  if (!runEach(ncclFuncAllReduce, ncclFloat32, {4, 256, 512, 1024, 4096, 16384, 65536})) {
     return;
   }
-  runEach(ncclFuncAllReduce, ncclBfloat16, {8, 1032, 131072});
+  runEach(ncclFuncAllReduce, ncclBfloat16, {8, 512, 1032, 2048, 131072});
 }
 
-// Shards of 16 B to 256 KiB (the LL slot): one block, then 2, 4 and 24.
-TEST_F(DdaIpcMPI_LL, ReduceScatter) {
-  if (!runEach(ncclFuncReduceScatter, ncclFloat32, {4, 2048, 4096, 8192, 65536})) {
+// Totals of 128 B to 1 MiB: the tuned grids from 64 KiB (2, 4, 8 and 16 blocks) and one size each side.
+TEST_F(DdaIpcMPI_Simple, ReduceScatter) {
+  if (!runEach(ncclFuncReduceScatter, ncclFloat32, {4, 32, 128, 1024, 2048, 4096, 8192, 16384, 32768})) {
     return;
   }
-  runEach(ncclFuncReduceScatter, ncclBfloat16, {8, 16384});
+  runEach(ncclFuncReduceScatter, ncclBfloat16, {8, 64, 2048, 8192, 16384, 32768});
 }
 
-// Back-to-back LL calls with no sync, alternating collectives, sizes, places, roots and 2-byte aligned bf16 buffers.
-TEST_F(DdaIpcMPI_LL, InterleavedCalls) {
+// Totals of 32 KiB to 256 KiB: the tuned 64 KiB and 128 KiB grids and one size each side.
+TEST_F(DdaIpcMPI_Simple, AllGather) {
+  if (!runEach(ncclFuncAllGather, ncclFloat32, {1024, 2048, 3072, 4096, 8192})) {
+    return;
+  }
+  runEach(ncclFuncAllGather, ncclBfloat16, {4096, 8192});
+}
+
+// Totals of 1 KiB to 32 KiB, all staged in the kernel.
+TEST_F(DdaIpcMPI_Simple, AlltoAll) {
+  if (!runEach(ncclFuncAlltoAll, ncclFloat32, {32, 64, 128, 256, 512, 1024}, /*inPlaceToo=*/false)) {
+    return;
+  }
+  runEach(ncclFuncAlltoAll, ncclBfloat16, {64, 512, 2048}, /*inPlaceToo=*/false);
+}
+
+// Back-to-back calls with no sync: grids of 1, 2, 4, 8, 16 and 24 blocks in a row, every collective, both places.
+TEST_F(DdaIpcMPI_Simple, InterleavedCalls) {
   const bool bc = bcDdaIpcExpected(getActiveCommunicator());
-  std::vector<LLOp> ops;
+  std::vector<SimpleOp> ops;
   for (int round = 0; round < 3; ++round) {
-    ops.emplace_back(ncclFuncAllReduce, ncclFloat32, 4096 << round, round == 1);
-    ops.emplace_back(ncclFuncReduceScatter, ncclFloat32, 1024 >> round, round != 1);
+    ops.emplace_back(ncclFuncReduceScatter, ncclFloat32, 1024, round != 1);     // 32 KiB: 1 block
+    ops.emplace_back(ncclFuncReduceScatter, ncclFloat32, 16384, round == 1);    // 512 KiB: 16 blocks
+    ops.emplace_back(ncclFuncAllReduce, ncclFloat32, 256 << round, round == 1);
+    ops.emplace_back(ncclFuncAllGather, ncclFloat32, 2048 << (round % 2), round == 2);
     if (bc) {
-      ops.emplace_back(ncclFuncBroadcast, ncclFloat32, 2048 << round, false, (3 * round + 1) % nRanks_);
+      ops.emplace_back(ncclFuncBroadcast, ncclFloat32, 32768 << (round % 2), false, (3 * round + 1) % nRanks_);
+      ops.emplace_back(ncclFuncBroadcast, ncclFloat32, 64, round == 0, round, /*offsetBytes=*/4);
     }
-    ops.emplace_back(ncclFuncAllReduce, ncclBfloat16, 8, round == 2, 0, /*offsetBytes=*/2);
-    ops.emplace_back(ncclFuncReduceScatter, ncclBfloat16, 16384 >> (2 * round), false, 0, /*offsetBytes=*/2);
-    ops.emplace_back(ncclFuncAllReduce, ncclFloat32, 65536 >> round, false);
+    ops.emplace_back(ncclFuncAlltoAll, ncclBfloat16, 512);
+    ops.emplace_back(ncclFuncAllReduce, ncclFloat32, 65536 >> round, false);    // 24, 16, 8 blocks
+    ops.emplace_back(ncclFuncReduceScatter, ncclBfloat16, 8, round == 2);
   }
-  runLL(ops);
+  runSimple(ops);
 }
 
-// Captured LL calls take their flags from the epoch cells at replay, with eager LL calls flipping the bank between.
-TEST_F(DdaIpcMPI_LL, GraphReplays) {
-  std::vector<LLOp> ops;
-  ops.emplace_back(ncclFuncAllReduce, ncclFloat32, 4096);
+// One rank's buffers sit one element off 16 B alignment. Eligibility reads no pointer, so every rank still takes DDA IPC
+// (checked before the launch, so a split fails instead of hanging) and that rank runs the unaligned instance. Each
+// collective's kernels and staging paths, both places, the odd rank moving; every rank's data is checked.
+TEST_F(DdaIpcMPI_Simple, OneRankMisaligned) {
+  struct Case {
+    ncclFunc_t func;
+    ncclDataType_t dtype;
+    size_t count;
+  };
+  const Case cases[] = {
+    {ncclFuncAllReduce, ncclFloat32, 4},             // one block, the former LL window
+    {ncclFuncAllReduce, ncclBfloat16, 1024},         // one block
+    {ncclFuncAllReduce, ncclFloat32, 65536},         // flat, 24 blocks
+    {ncclFuncAllReduce, ncclFloat32, 65568},         // tree, staged in the kernel
+    {ncclFuncAllReduce, ncclFloat32, 3u << 19},      // tree, copied by the host
+    {ncclFuncReduceScatter, ncclFloat32, 4},         // staged in the kernel
+    {ncclFuncReduceScatter, ncclBfloat16, 8192},     // staged in the kernel, 8 blocks
+    {ncclFuncReduceScatter, ncclFloat32, 1u << 18},  // 1 MiB shards, copied by the host
+    {ncclFuncAllGather, ncclFloat32, 1024},
+    {ncclFuncAllGather, ncclBfloat16, 8192},
+    {ncclFuncAlltoAll, ncclFloat32, 32},             // staged in the kernel
+    {ncclFuncAlltoAll, ncclBfloat16, 4096},          // 8 KiB per peer, copied by the host
+    {ncclFuncBroadcast, ncclFloat32, 4096},
+  };
+  const bool bc = bcDdaIpcExpected(getActiveCommunicator());
+  int k = 0;
+  for (const Case& c : cases) {
+    if (c.func == ncclFuncBroadcast && !bc) {
+      continue;
+    }
+    for (bool inPlace : {false, true}) {
+      if (inPlace && c.func == ncclFuncAlltoAll) {
+        continue;
+      }
+      std::vector<SimpleOp> ops;
+      ops.emplace_back(c.func, c.dtype, c.count, inPlace, k % nRanks_, elemBytes(c.dtype));
+      ops.back().offsetRank = (3 * k + 1) % nRanks_;
+      ++k;
+      if (!runSimple(ops)) {
+        return;
+      }
+    }
+  }
+}
+
+// Captured Simple calls replayed 50 times with fresh data, eager calls with other grids between replays.
+TEST_F(DdaIpcMPI_Simple, GraphReplays) {
+  const bool bc = bcDdaIpcExpected(getActiveCommunicator());
+  std::vector<SimpleOp> ops;
+  ops.emplace_back(ncclFuncAllReduce, ncclFloat32, 1024);
   ops.emplace_back(ncclFuncReduceScatter, ncclFloat32, 1024, true);
-  ops.emplace_back(ncclFuncAllReduce, ncclFloat32, 8, true);
+  ops.emplace_back(ncclFuncReduceScatter, ncclFloat32, 16384);
+  ops.emplace_back(ncclFuncAllGather, ncclFloat32, 2048, true);
+  ops.emplace_back(ncclFuncAllReduce, ncclBfloat16, 8, true);
+  ops.emplace_back(ncclFuncAlltoAll, ncclFloat32, 256);
+  ops.emplace_back(ncclFuncAllGather, ncclBfloat16, 8192);
+  ops.emplace_back(ncclFuncReduceScatter, ncclBfloat16, 64);
+  if (bc) {
+    ops.emplace_back(ncclFuncBroadcast, ncclFloat32, 65536, false, 3);
+    ops.emplace_back(ncclFuncBroadcast, ncclBfloat16, 512, true, 0);
+  }
   if (!prepareAll(ops, /*capturing=*/1)) {
     return;
   }
@@ -906,7 +910,7 @@ TEST_F(DdaIpcMPI_LL, GraphReplays) {
   });
   ASSERT_MPI_EQ(hipSuccess, beginCapture);
   ncclResult_t launchStatus = ncclSuccess;
-  for (const LLOp& op : ops) {
+  for (const SimpleOp& op : ops) {
     const ncclResult_t status = launch(op);
     if (launchStatus == ncclSuccess) {
       launchStatus = status;
@@ -917,10 +921,10 @@ TEST_F(DdaIpcMPI_LL, GraphReplays) {
   ASSERT_MPI_EQ(ncclSuccess, launchStatus);
   ASSERT_MPI_EQ(hipSuccess, endCapture);
   ASSERT_MPI_EQ(hipSuccess, hipGraphInstantiate(&graphExec, graph, nullptr, nullptr, 0));
-  for (int replay = 0; replay < 5; ++replay) {
-    for (LLOp& op : ops) {
+  for (int replay = 0; replay < 50; ++replay) {
+    for (SimpleOp& op : ops) {
       op.generation = ++generation_;
-      ASSERT_MPI_EQ(hipSuccess, hipMemset(op.recvBuf, 0xFF, op.count * elemBytes(op.dtype)));
+      ASSERT_MPI_EQ(hipSuccess, hipMemset(op.recvBuf, 0xFF, recvCount(op) * elemBytes(op.dtype)));
       fillSend(op);
       if (!allRanksGoOn(op)) {
         return;
@@ -928,14 +932,235 @@ TEST_F(DdaIpcMPI_LL, GraphReplays) {
     }
     ASSERT_MPI_EQ(hipSuccess, hipGraphLaunch(graphExec, getActiveStream()));
     ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
-    for (LLOp& op : ops) {
+    for (SimpleOp& op : ops) {
       verify(op);
     }
     if (!allRanksGoOn(ops.back())) {
       break;
     }
-    if (replay % 2 == 0 && !stepEpoch()) {
-      break;
+    // Eager calls on other grids between replays move each block's epoch by a different amount.
+    if (replay % 5 == 0) {
+      std::vector<SimpleOp> eager;
+      eager.emplace_back(ncclFuncAllReduce, ncclFloat32, 65536);
+      eager.emplace_back(ncclFuncReduceScatter, ncclFloat32, 4096);
+      if (!runSimple(eager)) {
+        break;
+      }
+    }
+  }
+}
+
+// bf16 bits of an fp32 value, rounded to nearest even; NaN stays a quiet NaN.
+static uint16_t bf16Rne(float v) {
+  uint32_t x = 0;
+  std::memcpy(&x, &v, sizeof(x));
+  if ((x & 0x7fffffffu) > 0x7f800000u) {
+    return static_cast<uint16_t>((x >> 16) | 0x40u);
+  }
+  return static_cast<uint16_t>((x + 0x7fffu + ((x >> 16) & 1u)) >> 16);
+}
+
+static float bf16ToFloat(uint16_t b) {
+  const uint32_t x = static_cast<uint32_t>(b) << 16;
+  float v = 0.0f;
+  std::memcpy(&v, &x, sizeof(v));
+  return v;
+}
+
+// Exact host references for the IPC Simple reductions: rank order 0..7 from zero, as the kernels sum.
+class DdaIpcMPI_Numerics : public DdaIpcMPI_Simple {
+protected:
+  // bf16 input of rank r at index j: rank 0 a value of 1 to 4, the others small terms a per-add bf16 round drops.
+  static uint16_t bf16Input(int r, size_t j) {
+    if (r == 0) {
+      return bf16Rne(static_cast<float>(1 + j % 4) * (1.0f + static_cast<float>(j % 7) / 128.0f));
+    }
+    const float small = std::ldexp(1.0f + static_cast<float>((j + r) % 4) / 4.0f, -9 + static_cast<int>(j % 3));
+    return bf16Rne((j + r) % 5 == 0 ? -small : small);
+  }
+
+  // fp32 input: a large term and small terms so the rank-order fp32 sum rounds at most adds.
+  static float floatInput(int r, size_t j) {
+    if (r == 0) {
+      return static_cast<float>(1u << 24) + static_cast<float>(j % 1000);
+    }
+    return 0.75f + static_cast<float>((j * 7 + r) % 9) * 0.125f;
+  }
+
+  // fp16 input in [1, 3), rounded to half as the device buffer holds it; a sum of two halves is exact in fp32.
+  static float halfInput(int r, size_t j) {
+    return static_cast<float>(__half(1.0f + static_cast<float>((j * 5 + r * 3) % 2048) / 1024.0f));
+  }
+
+  // Expected bits of element j (the reduced index, a global index for ReduceScatter).
+  static uint16_t bf16Want(size_t j, bool perAdd) {
+    float sum = 0.0f;
+    for (int r = 0; r < kDdaIpcRanks; ++r) {
+      sum += bf16ToFloat(bf16Input(r, j));
+      if (perAdd) {
+        sum = bf16ToFloat(bf16Rne(sum));
+      }
+    }
+    return bf16Rne(sum);
+  }
+
+  static float floatWant(size_t j) {
+    volatile float sum = 0.0f;
+    for (int r = 0; r < kDdaIpcRanks; ++r) {
+      sum = sum + floatInput(r, j);
+    }
+    return sum;
+  }
+
+  static uint16_t halfBits(float v) {
+    const __half_raw raw = __half(v);
+    return raw.x;
+  }
+
+  static uint16_t halfWant(size_t j) {
+    float sum = 0.0f;
+    for (int r = 0; r < kDdaIpcRanks; ++r) {
+      sum = static_cast<float>(__half(sum + halfInput(r, j)));
+    }
+    return halfBits(sum);
+  }
+
+  // Runs AllReduce (recvcount = count) or ReduceScatter (recvcount = count) of dtype on IPC Simple and returns the
+  // received words; fills and checks the selection. Same on every rank.
+  bool runReduce(ncclFunc_t func, ncclDataType_t dtype, size_t count, bool inPlace, std::vector<uint32_t>* words) {
+    const bool rs = func == ncclFuncReduceScatter;
+    const size_t elem = elemBytes(dtype);
+    const size_t sendCount = rs ? count * kDdaIpcRanks : count;
+    std::vector<uint8_t> host(sendCount * elem);
+    for (size_t j = 0; j < sendCount; ++j) {
+      if (dtype == ncclBfloat16) {
+        const uint16_t b = bf16Input(rank_, j);
+        std::memcpy(&host[j * 2], &b, 2);
+      } else if (dtype == ncclFloat16) {
+        const uint16_t h = halfBits(halfInput(rank_, j));
+        std::memcpy(&host[j * 2], &h, 2);
+      } else {
+        const float f = floatInput(rank_, j);
+        std::memcpy(&host[j * 4], &f, 4);
+      }
+    }
+    void* sendBuf = nullptr;
+    EXPECT_EQ(hipSuccess, hipMalloc(&sendBuf, host.size()));
+    DeviceBufferAutoGuard sendGuard(sendBuf);
+    void* recvBuf = rs ? static_cast<char*>(sendBuf) + rank_ * count * elem : sendBuf;
+    DeviceBufferAutoGuard recvGuard;
+    if (!inPlace) {
+      EXPECT_EQ(hipSuccess, hipMalloc(&recvBuf, count * elem));
+      recvGuard.set(recvBuf);
+    }
+    EXPECT_EQ(hipSuccess, hipMemcpy(sendBuf, host.data(), host.size(), hipMemcpyHostToDevice));
+    const std::string tag = std::string(rs ? "ReduceScatter" : "AllReduce") + " dtype=" + std::to_string(dtype) +
+                            " count=" + std::to_string(count) + (inPlace ? " in-place" : "");
+    if (!expectAllRanksOk(!HasFailure(), tag + " setup")) {
+      return false;
+    }
+    expectAlgo(func, count, dtype, sendBuf, recvBuf, static_cast<int>(RCCL_DDA_IPC), tag);
+    if (!expectAllRanksOk(!HasFailure() && !IsSkipped(), tag)) {
+      return false;
+    }
+    const ncclResult_t res =
+      rs ? ncclReduceScatter(sendBuf, recvBuf, count, dtype, ncclSum, getActiveCommunicator(), getActiveStream()) :
+           ncclAllReduce(sendBuf, recvBuf, count, dtype, ncclSum, getActiveCommunicator(), getActiveStream());
+    EXPECT_EQ(ncclSuccess, res);
+    EXPECT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+    std::vector<uint8_t> out(count * elem);
+    EXPECT_EQ(hipSuccess, hipMemcpy(out.data(), recvBuf, out.size(), hipMemcpyDeviceToHost));
+    words->assign(count, 0);
+    for (size_t i = 0; i < count; ++i) {
+      std::memcpy(&(*words)[i], &out[i * elem], elem);
+    }
+    return expectAllRanksOk(!HasFailure(), tag + " run");
+  }
+
+  // Checks every element against the reference and that every rank holds the same bits (AllReduce).
+  void checkReduce(ncclFunc_t func, ncclDataType_t dtype, size_t count, bool inPlace) {
+    std::vector<uint32_t> got;
+    if (!runReduce(func, dtype, count, inPlace, &got)) {
+      return;
+    }
+    const size_t base = func == ncclFuncReduceScatter ? rank_ * count : 0;
+    size_t bad = count;
+    size_t differs = 0;  // elements where a per-add bf16 round gives other bits
+    uint32_t want = 0;
+    for (size_t i = 0; i < count && bad == count; ++i) {
+      const size_t j = base + i;
+      if (dtype == ncclBfloat16) {
+        want = bf16Want(j, /*perAdd=*/false);
+        differs += bf16Want(j, /*perAdd=*/true) != want;
+      } else if (dtype == ncclFloat16) {
+        want = halfWant(j);
+      } else {
+        const float f = floatWant(j);
+        std::memcpy(&want, &f, sizeof(f));
+      }
+      if (got[i] != want) {
+        bad = i;
+      }
+    }
+    const std::string tag = std::string(func == ncclFuncReduceScatter ? "ReduceScatter" : "AllReduce") +
+                            " dtype=" + std::to_string(dtype) + " count=" + std::to_string(count);
+    EXPECT_EQ(count, bad) << "Rank " << rank_ << ": " << tag << ": element " << bad << " = 0x" << std::hex
+                          << (bad < count ? got[bad] : 0) << ", expected 0x" << want;
+    // The inputs must make fp32 accumulation observable, or the bf16 case checks nothing new.
+    if (dtype == ncclBfloat16) {
+      EXPECT_GT(differs, count / 4) << tag << ": too few elements where the rounding differs";
+    }
+    if (func == ncclFuncAllReduce) {
+      uint64_t hash = 1469598103934665603ull;
+      for (uint32_t w : got) {
+        hash = (hash ^ w) * 1099511628211ull;
+      }
+      uint64_t lo = hash;
+      uint64_t hi = hash;
+      MPI_Allreduce(MPI_IN_PLACE, &lo, 1, MPI_UINT64_T, MPI_MIN, MPI_COMM_WORLD);
+      MPI_Allreduce(MPI_IN_PLACE, &hi, 1, MPI_UINT64_T, MPI_MAX, MPI_COMM_WORLD);
+      EXPECT_EQ(lo, hi) << tag << ": ranks hold different bits";
+    }
+    expectAllRanksOk(!HasFailure(), tag);
+  }
+};
+
+// bf16 flat one-shot AllReduce at 1 KiB to 256 KiB: fp32 accumulation, one round, bit-identical on every rank.
+TEST_F(DdaIpcMPI_Numerics, AllReduceBf16) {
+  for (size_t count : {size_t{512}, size_t{2048}, size_t{16384}, size_t{131072}}) {
+    for (bool inPlace : {false, true}) {
+      checkReduce(ncclFuncAllReduce, ncclBfloat16, count, inPlace);
+      if (HasFailure() || IsSkipped()) {
+        return;
+      }
+    }
+  }
+}
+
+// bf16 ReduceScatter totals of 1 KiB to 512 KiB.
+TEST_F(DdaIpcMPI_Numerics, ReduceScatterBf16) {
+  for (size_t count : {size_t{64}, size_t{256}, size_t{2048}, size_t{4096}, size_t{16384}, size_t{32768}}) {
+    for (bool inPlace : {false, true}) {
+      checkReduce(ncclFuncReduceScatter, ncclBfloat16, count, inPlace);
+      if (HasFailure() || IsSkipped()) {
+        return;
+      }
+    }
+  }
+}
+
+// fp32 and fp16 keep their rank-order rounding: fp32 adds and a half round after every fp16 add.
+TEST_F(DdaIpcMPI_Numerics, AllReduceAndReduceScatterFp32Fp16) {
+  for (ncclDataType_t dtype : {ncclFloat32, ncclFloat16}) {
+    for (size_t count : {size_t{256}, size_t{4096}, size_t{32768}}) {
+      checkReduce(ncclFuncAllReduce, dtype, count, count == 4096);
+      if (HasFailure() || IsSkipped()) {
+        return;
+      }
+      checkReduce(ncclFuncReduceScatter, dtype, count / 4, count == 256);
+      if (HasFailure() || IsSkipped()) {
+        return;
+      }
     }
   }
 }
@@ -978,7 +1203,7 @@ protected:
     return ncclCommInitRank(comm, nRanks_, id, rank_);
   }
 
-  // Rank r sends r + 1 + salt, summing to nRanks(nRanks + 1)/2 + nRanks * salt; per-cycle salts fail stale LL lines.
+  // Rank r sends r + 1 + salt, summing to nRanks(nRanks + 1)/2 + nRanks * salt; per-cycle salts fail stale staging.
   bool prepareAllReduce(ncclComm_t comm, void* buf, size_t count, int wantAlgo, int salt, std::string* detail) {
     int algo = -1;
     int protocol = -1;
@@ -1019,12 +1244,9 @@ protected:
 };
 
 // Each comm, also one created after a destroy, brings up DDA IPC with no HIP error pending,
-// then runs an IPC Simple and an LL one-shot AllReduce.
+// then runs a one-block and a multi-block IPC Simple AllReduce on the new barrier.
 TEST_F(DdaIpcMPI_CommLifecycle, RecreateAfterDestroy) {
-  // Sizes from the comm's AllReduce IPC LL cap: the Simple kernel one line above it, the LL one-shot below it.
-  const size_t llCap = rcclDdaLLThreshold(getActiveCommunicator(), ncclFuncAllReduce);
-  const size_t simpleCount = llCap / sizeof(float) / 4 * 4 + 4;
-  const bool runLL = llCap >= kLifecycleLLCount * sizeof(float);
+  constexpr size_t kMaxCount = kLifecycleCounts[1];
   for (int cycle = 0; cycle < kLifecycleCycles; ++cycle) {
     (void)hipGetLastError();
     ncclComm_t comm = nullptr;
@@ -1039,20 +1261,19 @@ TEST_F(DdaIpcMPI_CommLifecycle, RecreateAfterDestroy) {
       detail = "DDA IPC init failed";
     } else if (pending != hipSuccess) {
       detail = std::string("HIP error pending after init: ") + hipGetErrorName(pending);
-    } else if (hipMalloc(&buf, std::max(simpleCount, kLifecycleLLCount) * sizeof(float)) != hipSuccess) {
+    } else if (hipMalloc(&buf, kMaxCount * sizeof(float)) != hipSuccess) {
       detail = "hipMalloc failed";
     } else {
       guard.set(buf);
-      ok = prepareAllReduce(comm, buf, simpleCount, static_cast<int>(RCCL_DDA_IPC), cycle, &detail);
+      ok = true;
     }
     // A rank that does not launch leaves its peers blocked in the collective, so all ranks launch or none does.
-    if (MPIHelpers::allRanksTrue(ok)) {
-      ok = allReduceOk(comm, buf, simpleCount, getActiveStream(), cycle, &detail);
-    }
-    if (runLL && MPIHelpers::allRanksTrue(ok)) {
-      ok = prepareAllReduce(comm, buf, kLifecycleLLCount, static_cast<int>(RCCL_DDA_FABRIC_LL), cycle, &detail);
+    for (size_t count : kLifecycleCounts) {
       if (MPIHelpers::allRanksTrue(ok)) {
-        ok = allReduceOk(comm, buf, kLifecycleLLCount, getActiveStream(), cycle, &detail);
+        ok = prepareAllReduce(comm, buf, count, static_cast<int>(RCCL_DDA_IPC), cycle, &detail);
+      }
+      if (MPIHelpers::allRanksTrue(ok)) {
+        ok = allReduceOk(comm, buf, count, getActiveStream(), cycle, &detail);
       }
     }
     EXPECT_TRUE(ok) << "Rank " << rank_ << ", cycle " << cycle << ": " << detail;

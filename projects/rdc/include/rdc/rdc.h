@@ -1152,7 +1152,9 @@ rdc_status_t rdc_disconnect(rdc_handle_t p_rdc_handle);
  *
  *  @param[in] group_id The group of GPUs to be watched.
  *
- *  @param[in] job_id The name of the job.
+ *  @param[in] job_id The name of the job. A job ID must be valid UTF-8 (RFC 3629)
+ *  and hold no control character: no C0 control (0x00-0x1F), DEL (0x7F) or C1
+ *  control (U+0080-U+009F).
  *
  *  @param[in] update_freq  How often to update this field in usec.
  *
@@ -1166,7 +1168,7 @@ rdc_status_t rdc_disconnect(rdc_handle_t p_rdc_handle);
  *  ::RDC_MAX_NUM_GPUS_PER_JOB GPUs, or if 256 jobs run, none of them on a
  *  destroyed group or on a group that runs a later job.
  *  @retval ::RDC_ST_BAD_PARAMETER is returned if job_id is NULL, has no NUL in
- *  its first 64 bytes, or has a control character.
+ *  its first 64 bytes, or is not such a job ID.
  */
 rdc_status_t rdc_job_start_stats(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                                  const char job_id[64], uint64_t update_freq);
@@ -1192,7 +1194,8 @@ rdc_status_t rdc_job_start_stats(rdc_handle_t p_rdc_handle, rdc_gpu_group_t grou
  *  @retval ::RDC_ST_MAX_LIMIT is returned if the job has more than
  *  ::RDC_MAX_NUM_GPUS_PER_JOB GPUs.
  *  @retval ::RDC_ST_BAD_PARAMETER is returned if job_id is NULL, has no NUL in
- *  its first 64 bytes, or has a control character, or if p_job_info is NULL.
+ *  its first 64 bytes, or is not a job ID as rdc_job_start_stats() describes it,
+ *  or if p_job_info is NULL.
  */
 rdc_status_t rdc_job_get_stats(rdc_handle_t p_rdc_handle, const char job_id[64],
                                rdc_job_info_t* p_job_info);
@@ -1212,7 +1215,7 @@ rdc_status_t rdc_job_get_stats(rdc_handle_t p_rdc_handle, const char job_id[64],
  *  @retval ::RDC_ST_NOT_FOUND is returned if the job is not running, or if
  *  its job fields are no longer watched; rdc_job_remove() removes such a job.
  *  @retval ::RDC_ST_BAD_PARAMETER is returned if job_id is NULL, has no NUL in
- *  its first 64 bytes, or has a control character.
+ *  its first 64 bytes, or is not a job ID as rdc_job_start_stats() describes it.
  */
 rdc_status_t rdc_job_stop_stats(rdc_handle_t p_rdc_handle, const char job_id[64]);
 
@@ -1230,7 +1233,7 @@ rdc_status_t rdc_job_stop_stats(rdc_handle_t p_rdc_handle, const char job_id[64]
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_BAD_PARAMETER is returned if job_id is NULL, has no NUL in
- *  its first 64 bytes, or has a control character.
+ *  its first 64 bytes, or is not a job ID as rdc_job_start_stats() describes it.
  */
 rdc_status_t rdc_job_remove(rdc_handle_t p_rdc_handle, const char job_id[64]);
 
@@ -1574,18 +1577,18 @@ rdc_status_t rdc_group_field_destroy(rdc_handle_t p_rdc_handle, rdc_field_grp_t 
  *
  *  @param[in] update_freq  How often to update fields in usec.
  *
- *  @param[in] max_keep_age How long to keep data for fields in seconds. 0 keeps
- *  no samples: each is dropped soon after it arrives. See max_keep_samples for
- *  how the limits of several watches of one field combine. It must be a finite
- *  number, 0 or more.
+ *  @param[in] max_keep_age How long to keep data for fields in seconds: RDC
+ *  returns no sample older than this, also before it drops the sample. 0 keeps
+ *  no samples. See max_keep_samples for how the limits of several watches of one
+ *  field combine. It must be a finite number, 0 or more.
  *
- *  @param[in] max_keep_samples Maximum number of samples to keep. 0 keeps no
- *  samples: each is dropped soon after it arrives. To keep every sample, pass a
- *  large value, such as UINT32_MAX. When several watches cover a field, each
- *  limit is the largest that any of them sets, also after a watch ends: a new
- *  watch can raise a limit but not lower it until RDC stops tracking the field,
- *  which it does only when no watch covers the field and its last update is
- *  older than the largest max_keep_age set for it.
+ *  @param[in] max_keep_samples Maximum number of samples to keep: a new sample
+ *  drops the oldest one beyond the limit. 0 keeps no samples. To keep every
+ *  sample, pass a large value, such as UINT32_MAX. When several watches cover a
+ *  field, each limit is the largest that any of them sets, also after a watch
+ *  ends: a new watch can raise a limit but not lower it until RDC stops tracking
+ *  the field, which it does only when no watch covers the field and its last
+ *  update is older than the largest max_keep_age set for it.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_BAD_PARAMETER is returned if max_keep_age is negative, infinite
@@ -1612,6 +1615,9 @@ rdc_status_t rdc_field_watch(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id
  *  @param[out] value  The field value got from cache.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_NOT_FOUND is returned if the field has no cached sample
+ *  that its max_keep_age allows: none was cached, or the newest is older than
+ *  max_keep_age, as when the field has not been updated for that long.
  *  @retval ::RDC_ST_CLIENT_ERROR On a handle from rdc_connect(): rdcd cannot
  *  be reached, does not answer in time, or sent a value of another field or
  *  of a type that rdc_field_type_t does not have.
@@ -1642,6 +1648,9 @@ rdc_status_t rdc_field_get_latest_value(rdc_handle_t p_rdc_handle, uint32_t gpu_
  *  @param[out] value  The field value got from cache.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_NOT_FOUND is returned if the field has no cached sample at
+ *  or after since_time_stamp that its max_keep_age allows, as when a loop has
+ *  returned every sample.
  *  @retval ::RDC_ST_CLIENT_ERROR On a handle from rdc_connect(): rdcd cannot
  *  be reached, does not answer in time, or sent a value of another field or
  *  of a type that rdc_field_type_t does not have.

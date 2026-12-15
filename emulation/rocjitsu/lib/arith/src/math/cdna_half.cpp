@@ -6,6 +6,8 @@
 
 #include "common/sdwa_dispatch.h"
 #include "common/validation.h"
+#include "math/cdna_sfu.h"
+#include "math/half_unary.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_math.h"
 
@@ -62,242 +64,242 @@ int gfx950_half_math(Call call, uint64_t flags, Mask exec_mask, uint64_t mode, u
 // Evaluate the inherited FP16 rcp model for active lanes and preserve other output bits.
 int rj_arith_v_rcp_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
-  return inherited_half_math<true>(rj_arith_v_rcp_f16_w32, flags, exec_mask, instruction_flags, d,
-                                   a, trapsts);
+  return inherited_half_math<true>(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_rcp_f16_w32>, flags,
+                                   exec_mask, instruction_flags, d, a, trapsts);
 }
 
 // Evaluate the inherited FP16 rcp model for active lanes and preserve other output bits.
 int rj_arith_v_rcp_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
-  return inherited_half_math<true>(rj_arith_v_rcp_f16_w64, flags, exec_mask, instruction_flags, d,
-                                   a, trapsts);
+  return inherited_half_math<true>(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_rcp_f16_w64>, flags,
+                                   exec_mask, instruction_flags, d, a, trapsts);
 }
 
 // Evaluate the inherited FP16 rcp model for active lanes and preserve other output bits.
 int rj_arith_v_rcp_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *excp_flag_user) {
-  return inherited_half_math(rj_arith_v_rcp_f16_w32_gfx12, flags, exec_mask, instruction_flags, d,
-                             a, excp_flag_user);
+  return inherited_half_math(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_rcp_f16_w32_gfx12>, flags,
+                             exec_mask, instruction_flags, d, a, excp_flag_user);
 }
 
 // Evaluate the inherited FP16 rsq model for active lanes and preserve other output bits.
 int rj_arith_v_rsq_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
-  return inherited_half_math<true>(rj_arith_v_rsq_f16_w32, flags, exec_mask, instruction_flags, d,
-                                   a, trapsts);
+  return inherited_half_math<true>(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_rsq_f16_w32>, flags,
+                                   exec_mask, instruction_flags, d, a, trapsts);
 }
 
 // Evaluate the inherited FP16 rsq model for active lanes and preserve other output bits.
 int rj_arith_v_rsq_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
-  return inherited_half_math<true>(rj_arith_v_rsq_f16_w64, flags, exec_mask, instruction_flags, d,
-                                   a, trapsts);
+  return inherited_half_math<true>(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_rsq_f16_w64>, flags,
+                                   exec_mask, instruction_flags, d, a, trapsts);
 }
 
 // Evaluate the inherited FP16 rsq model for active lanes and preserve other output bits.
 int rj_arith_v_rsq_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *excp_flag_user) {
-  return inherited_half_math(rj_arith_v_rsq_f16_w32_gfx12, flags, exec_mask, instruction_flags, d,
-                             a, excp_flag_user);
+  return inherited_half_math(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_rsq_f16_w32_gfx12>, flags,
+                             exec_mask, instruction_flags, d, a, excp_flag_user);
 }
 
 // Evaluate the inherited FP16 sqrt model for active lanes and preserve other output bits.
 int rj_arith_v_sqrt_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *trapsts) {
-  return inherited_half_math<true>(rj_arith_v_sqrt_f16_w32, flags, exec_mask, instruction_flags, d,
-                                   a, trapsts);
+  return inherited_half_math<true>(rocjitsu::arith::cdna_sqrt_f16_w32, flags, exec_mask,
+                                   instruction_flags, d, a, trapsts);
 }
 
 // Evaluate the inherited FP16 sqrt model for active lanes and preserve other output bits.
 int rj_arith_v_sqrt_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *trapsts) {
-  return inherited_half_math<true>(rj_arith_v_sqrt_f16_w64, flags, exec_mask, instruction_flags, d,
-                                   a, trapsts);
+  return inherited_half_math<true>(rocjitsu::arith::cdna_sqrt_f16_w64, flags, exec_mask,
+                                   instruction_flags, d, a, trapsts);
 }
 
 // Evaluate the inherited FP16 sqrt model for active lanes and preserve other output bits.
 int rj_arith_v_sqrt_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a,
-                                    uint32_t *excp_flag_user) {
+                                    [[maybe_unused]] uint32_t *excp_flag_user) {
   return inherited_half_math(rj_arith_v_sqrt_f16_w32_gfx12, flags, exec_mask, instruction_flags, d,
-                             a, excp_flag_user);
+                             a, nullptr);
 }
 
 // Evaluate the inherited FP16 exp model for active lanes and preserve other output bits.
 int rj_arith_v_exp_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
-  return inherited_half_math<true>(rj_arith_v_exp_f16_w32, flags, exec_mask, instruction_flags, d,
-                                   a, trapsts);
+  return inherited_half_math<true>(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_exp_f16_w32>, flags,
+                                   exec_mask, instruction_flags, d, a, trapsts);
 }
 
 // Evaluate the inherited FP16 exp model for active lanes and preserve other output bits.
 int rj_arith_v_exp_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
-  return inherited_half_math<true>(rj_arith_v_exp_f16_w64, flags, exec_mask, instruction_flags, d,
-                                   a, trapsts);
+  return inherited_half_math<true>(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_exp_f16_w64>, flags,
+                                   exec_mask, instruction_flags, d, a, trapsts);
 }
 
 // Evaluate the inherited FP16 exp model for active lanes and preserve other output bits.
 int rj_arith_v_exp_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *excp_flag_user) {
-  return inherited_half_math(rj_arith_v_exp_f16_w32_gfx12, flags, exec_mask, instruction_flags, d,
-                             a, excp_flag_user);
+  return inherited_half_math(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_exp_f16_w32_gfx12>, flags,
+                             exec_mask, instruction_flags, d, a, excp_flag_user);
 }
 
 // Evaluate the inherited FP16 log model for active lanes and preserve other output bits.
 int rj_arith_v_log_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
-  return inherited_half_math<true>(rj_arith_v_log_f16_w32, flags, exec_mask, instruction_flags, d,
-                                   a, trapsts);
+  return inherited_half_math<true>(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_log_f16_w32>, flags,
+                                   exec_mask, instruction_flags, d, a, trapsts);
 }
 
 // Evaluate the inherited FP16 log model for active lanes and preserve other output bits.
 int rj_arith_v_log_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
-  return inherited_half_math<true>(rj_arith_v_log_f16_w64, flags, exec_mask, instruction_flags, d,
-                                   a, trapsts);
+  return inherited_half_math<true>(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_log_f16_w64>, flags,
+                                   exec_mask, instruction_flags, d, a, trapsts);
 }
 
 // Evaluate the inherited FP16 log model for active lanes and preserve other output bits.
 int rj_arith_v_log_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *excp_flag_user) {
-  return inherited_half_math(rj_arith_v_log_f16_w32_gfx12, flags, exec_mask, instruction_flags, d,
-                             a, excp_flag_user);
+  return inherited_half_math(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_log_f16_w32_gfx12>, flags,
+                             exec_mask, instruction_flags, d, a, excp_flag_user);
 }
 
 // Evaluate the inherited FP16 sin model for active lanes and preserve other output bits.
 int rj_arith_v_sin_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
-  return inherited_half_math<true>(rj_arith_v_sin_f16_w32, flags, exec_mask, instruction_flags, d,
-                                   a, trapsts);
+  return inherited_half_math<true>(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_sin_f16_w32>, flags,
+                                   exec_mask, instruction_flags, d, a, trapsts);
 }
 
 // Evaluate the inherited FP16 sin model for active lanes and preserve other output bits.
 int rj_arith_v_sin_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
-  return inherited_half_math<true>(rj_arith_v_sin_f16_w64, flags, exec_mask, instruction_flags, d,
-                                   a, trapsts);
+  return inherited_half_math<true>(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_sin_f16_w64>, flags,
+                                   exec_mask, instruction_flags, d, a, trapsts);
 }
 
 // Evaluate the inherited FP16 sin model for active lanes and preserve other output bits.
 int rj_arith_v_sin_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *excp_flag_user) {
-  return inherited_half_math(rj_arith_v_sin_f16_w32_gfx12, flags, exec_mask, instruction_flags, d,
-                             a, excp_flag_user);
+  return inherited_half_math(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_sin_f16_w32_gfx12>, flags,
+                             exec_mask, instruction_flags, d, a, excp_flag_user);
 }
 
 // Evaluate the inherited FP16 cos model for active lanes and preserve other output bits.
 int rj_arith_v_cos_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
-  return inherited_half_math<true>(rj_arith_v_cos_f16_w32, flags, exec_mask, instruction_flags, d,
-                                   a, trapsts);
+  return inherited_half_math<true>(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_cos_f16_w32>, flags,
+                                   exec_mask, instruction_flags, d, a, trapsts);
 }
 
 // Evaluate the inherited FP16 cos model for active lanes and preserve other output bits.
 int rj_arith_v_cos_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
-  return inherited_half_math<true>(rj_arith_v_cos_f16_w64, flags, exec_mask, instruction_flags, d,
-                                   a, trapsts);
+  return inherited_half_math<true>(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_cos_f16_w64>, flags,
+                                   exec_mask, instruction_flags, d, a, trapsts);
 }
 
 // Evaluate the inherited FP16 cos model for active lanes and preserve other output bits.
 int rj_arith_v_cos_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *excp_flag_user) {
-  return inherited_half_math(rj_arith_v_cos_f16_w32_gfx12, flags, exec_mask, instruction_flags, d,
-                             a, excp_flag_user);
+  return inherited_half_math(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_cos_f16_w32_gfx12>, flags,
+                             exec_mask, instruction_flags, d, a, excp_flag_user);
 }
 
 // MI350X (gfx950) exhaustively validated FP16 SFU entry points.
 int rj_arith_v_rcp_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
-  return gfx950_half_math(rj_arith_v_rcp_f16_w32, flags, exec_mask, instruction_flags, d, a,
-                          trapsts);
+  return gfx950_half_math(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_rcp_f16_w32>, flags,
+                          exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_arith_v_rcp_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
-  return gfx950_half_math(rj_arith_v_rcp_f16_w64, flags, exec_mask, instruction_flags, d, a,
-                          trapsts);
+  return gfx950_half_math(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_rcp_f16_w64>, flags,
+                          exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_arith_v_rsq_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
-  return gfx950_half_math(rj_arith_v_rsq_f16_w32, flags, exec_mask, instruction_flags, d, a,
-                          trapsts);
+  return gfx950_half_math(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_rsq_f16_w32>, flags,
+                          exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_arith_v_rsq_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
-  return gfx950_half_math(rj_arith_v_rsq_f16_w64, flags, exec_mask, instruction_flags, d, a,
-                          trapsts);
+  return gfx950_half_math(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_rsq_f16_w64>, flags,
+                          exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_arith_v_sqrt_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *trapsts) {
-  return gfx950_half_math(rj_arith_v_sqrt_f16_w32, flags, exec_mask, instruction_flags, d, a,
-                          trapsts);
+  return gfx950_half_math(rocjitsu::arith::cdna_sqrt_f16_w32, flags, exec_mask, instruction_flags,
+                          d, a, trapsts);
 }
 
 int rj_arith_v_sqrt_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *trapsts) {
-  return gfx950_half_math(rj_arith_v_sqrt_f16_w64, flags, exec_mask, instruction_flags, d, a,
-                          trapsts);
+  return gfx950_half_math(rocjitsu::arith::cdna_sqrt_f16_w64, flags, exec_mask, instruction_flags,
+                          d, a, trapsts);
 }
 
 int rj_arith_v_exp_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
-  return gfx950_half_math(rj_arith_v_exp_f16_w32, flags, exec_mask, instruction_flags, d, a,
-                          trapsts);
+  return gfx950_half_math(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_exp_f16_w32>, flags,
+                          exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_arith_v_exp_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
-  return gfx950_half_math(rj_arith_v_exp_f16_w64, flags, exec_mask, instruction_flags, d, a,
-                          trapsts);
+  return gfx950_half_math(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_exp_f16_w64>, flags,
+                          exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_arith_v_log_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
-  return gfx950_half_math(rj_arith_v_log_f16_w32, flags, exec_mask, instruction_flags, d, a,
-                          trapsts);
+  return gfx950_half_math(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_log_f16_w32>, flags,
+                          exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_arith_v_log_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
-  return gfx950_half_math(rj_arith_v_log_f16_w64, flags, exec_mask, instruction_flags, d, a,
-                          trapsts);
+  return gfx950_half_math(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_log_f16_w64>, flags,
+                          exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_arith_v_sin_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
-  return gfx950_half_math(rj_arith_v_sin_f16_w32, flags, exec_mask, instruction_flags, d, a,
-                          trapsts);
+  return gfx950_half_math(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_sin_f16_w32>, flags,
+                          exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_arith_v_sin_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
-  return gfx950_half_math(rj_arith_v_sin_f16_w64, flags, exec_mask, instruction_flags, d, a,
-                          trapsts);
+  return gfx950_half_math(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_sin_f16_w64>, flags,
+                          exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_arith_v_cos_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
-  return gfx950_half_math(rj_arith_v_cos_f16_w32, flags, exec_mask, instruction_flags, d, a,
-                          trapsts);
+  return gfx950_half_math(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_cos_f16_w32>, flags,
+                          exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_arith_v_cos_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
-  return gfx950_half_math(rj_arith_v_cos_f16_w64, flags, exec_mask, instruction_flags, d, a,
-                          trapsts);
+  return gfx950_half_math(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_cos_f16_w64>, flags,
+                          exec_mask, instruction_flags, d, a, trapsts);
 }

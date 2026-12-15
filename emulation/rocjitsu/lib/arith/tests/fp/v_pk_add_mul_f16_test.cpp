@@ -16,7 +16,8 @@
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
 TEST(FpPkAddF16W32Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<16, 32, /*Packed=*/true>(
-      rj_arith_v_pk_add_f16_w32_gfx12, [](double x, double y) { return x + y; }, /*gfx12=*/true);
+      rj_arith_v_pk_add_f16_w32_gfx12, [](double x, double y) { return x + y; }, /*gfx12=*/true,
+      /*fp_status_supported=*/true, {.full_status_domain = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
@@ -28,7 +29,8 @@ TEST(FpPkAddF16W32Gfx11, Arithmetic) {
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
 TEST(FpPkAddF16W64Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<16, 64, /*Packed=*/true>(
-      rj_arith_v_pk_add_f16_w64_gfx12, [](double x, double y) { return x + y; }, /*gfx12=*/true);
+      rj_arith_v_pk_add_f16_w64_gfx12, [](double x, double y) { return x + y; }, /*gfx12=*/true,
+      /*fp_status_supported=*/true, {.full_status_domain = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
@@ -40,7 +42,8 @@ TEST(FpPkAddF16W64Gfx11, Arithmetic) {
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
 TEST(FpPkMulF16W32Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<16, 32, /*Packed=*/true>(
-      rj_arith_v_pk_mul_f16_w32_gfx12, [](double x, double y) { return x * y; }, /*gfx12=*/true);
+      rj_arith_v_pk_mul_f16_w32_gfx12, [](double x, double y) { return x * y; }, /*gfx12=*/true,
+      /*fp_status_supported=*/true, {.full_status_domain = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
@@ -52,7 +55,8 @@ TEST(FpPkMulF16W32Gfx11, Arithmetic) {
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
 TEST(FpPkMulF16W64Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<16, 64, /*Packed=*/true>(
-      rj_arith_v_pk_mul_f16_w64_gfx12, [](double x, double y) { return x * y; }, /*gfx12=*/true);
+      rj_arith_v_pk_mul_f16_w64_gfx12, [](double x, double y) { return x * y; }, /*gfx12=*/true,
+      /*fp_status_supported=*/true, {.full_status_domain = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
@@ -431,16 +435,19 @@ TEST(HalfArithmetic, SimdGuestModes) {
                                (control & 2 ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0) |
                                (control & 4 ? RJ_ARITH_FP16_OVFL : 0) |
                                (control & 8 && test.legacy ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
-        for (unsigned variant = 0; variant < 8; ++variant) {
+        for (unsigned variant = 0; variant < (test.packed ? 10u : 8u); ++variant) {
           const uint32_t modifiers =
-              test.packed ? (variant & 1 ? RJ_ARITH_PK_NEG_LO_A | RJ_ARITH_PK_NEG_HI_B : 0) |
-                                (variant & 2 ? RJ_ARITH_PK_CLAMP : 0) |
-                                (variant & 4 ? RJ_ARITH_PK_LO_A_HIGH | RJ_ARITH_PK_HI_B_LOW : 0)
-                          : (variant % 4) * RJ_ARITH_ALU_OMOD_2 |
-                                (variant & 4 ? RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B |
-                                                   RJ_ARITH_ALU_HIGH_D | RJ_ARITH_ALU_NEG_A |
-                                                   RJ_ARITH_ALU_CLAMP
-                                             : 0);
+              variant == 8 ? RJ_ARITH_PK_LO_A_HIGH | RJ_ARITH_PK_HI_A_LOW | RJ_ARITH_PK_NEG_HI_A |
+                                 RJ_ARITH_PK_NEG_LO_B
+              : variant == 9 ? RJ_ARITH_PK_LO_B_HIGH | RJ_ARITH_PK_HI_B_LOW
+              : test.packed  ? (variant & 1 ? RJ_ARITH_PK_NEG_LO_A | RJ_ARITH_PK_NEG_HI_B : 0) |
+                                  (variant & 2 ? RJ_ARITH_PK_CLAMP : 0) |
+                                  (variant & 4 ? RJ_ARITH_PK_LO_A_HIGH | RJ_ARITH_PK_HI_B_LOW : 0)
+                            : (variant % 4) * RJ_ARITH_ALU_OMOD_2 |
+                                  (variant & 4 ? RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B |
+                                                     RJ_ARITH_ALU_HIGH_D | RJ_ARITH_ALU_NEG_A |
+                                                     RJ_ARITH_ALU_CLAMP
+                                               : 0);
           for (int batch = 0; batch < 4; ++batch) {
             uint32_t a[32], b[32], reference[32], actual[32];
             for (int lane = 0; lane < 32; ++lane) {
@@ -454,7 +461,9 @@ TEST(HalfArithmetic, SimdGuestModes) {
             const uint32_t exec_mask = batch & 1 ? 0xa5555555U : 0xffffffffU;
             ASSERT_EQ(test.call(flags, exec_mask, modifiers, &d, &x, &y, &status),
                       RJ_ARITH_SUCCESS);
+            const uint32_t expected_status = status;
             for (uint64_t cpu : levels) {
+              status = 0x80;
               std::copy(a, a + 32, actual);
               d = actual;
               x = actual;
@@ -465,11 +474,31 @@ TEST(HalfArithmetic, SimdGuestModes) {
                     << int(&test - cases) << '/' << cpu << '/' << rounding << '/' << control << '/'
                     << variant << '/' << batch << '/' << lane;
               }
-              EXPECT_EQ(status, 0x80U);
+              EXPECT_EQ(status, expected_status);
             }
           }
         }
       }
     }
+  }
+}
+
+TEST(HalfArithmetic, Gfx12StatusMayShareAnUpperSource) {
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    uint32_t a[64]{}, b[64]{}, d[64]{};
+    a[0] = 0x7c01;
+    a[63] = 0x3c00;
+    const uint32_t *x = a, *y = b;
+    uint32_t *z = d;
+    ASSERT_EQ(rj_arith_v_add_f16_w64_gfx12(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                                           (uint64_t{1} << 63) | 1, 0, &z, &x, &y, a + 63),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[63], 0x3c00u);
+    EXPECT_EQ(a[63], 0x3c00u | RJ_ARITH_EXCEPTION_INVALID);
+    d[63] = 0xdeadbeef;
+    EXPECT_EQ(rj_arith_v_add_f16_w64_gfx12(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                                           uint64_t{1} << 63, 0, &z, &x, &y, nullptr),
+              RJ_ARITH_ERROR_INVALID_FLAGS);
+    EXPECT_EQ(d[63], 0xdeadbeefu);
   }
 }
