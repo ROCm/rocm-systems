@@ -323,6 +323,7 @@ private:
   bool is_phymem_created = false; // status of physical memory allocation
   bool is_sysmem_locked_ = false; // kSystem allocation pinned via D3DKMTLock2
   bool is_vram_locked_ = false;    // vram locked for cpu access
+  bool fixed_gpu_va_ = false;      // Windows: GPU VA reserved at the Lock2 view, not from the local heap
 
   // Number of outstanding GPU mappings of a user pointer.
   uint32_t mapping_count_ = 1;

@@ -591,6 +591,12 @@ ErrorCode GpuMemory::UnlockSystemMemory() {
 }
 
 ErrorCode GpuMemory::LockVramAtGpuAddress() {
+  // One Lock2 view covers one allocation handle. A multi-chunk allocation would
+  // need one view per chunk, and nothing makes those views contiguous.
+  if (NumChunks() != 1) {
+    return ErrorCode::UnSupported;
+  }
+
   D3DKMT_LOCK2 args = {};
   args.hDevice = device_->DeviceHandle();
   args.hAllocation = GetAllocationHandle(0);
@@ -614,6 +620,32 @@ ErrorCode GpuMemory::LockVramAtGpuAddress() {
        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
 
   desc_.cpu_addr = target;
+#else
+  // Windows can't move a Lock2 view: there is no mremap, and D3DKMTLock2 takes
+  // no target address. So do it the other way round and make the GPU VA follow
+  // the CPU view. CPU and GPU must see the allocation at one address because
+  // CLR writes kernel args through the pointer it also puts in the packet.
+  //
+  // The view lands outside the thunk's SVM heaps (those CPU ranges are held
+  // reserved), so the same GPU VA is normally free. If WDDM has it, or rejects
+  // the base, the allocation fails and CLR falls back to host kernel args.
+  const gpusize view_va = reinterpret_cast<gpusize>(args.pData);
+  gpusize fixed_va = 0;
+  code = d3dthunk::ReserveGpuVirtualAddress(device_->GetAdapter(), desc_.size, view_va,
+                                            &fixed_va);
+  if (code != ErrorCode::Success) {
+    return code;
+  }
+  if (fixed_va != view_va) {
+    d3dthunk::FreeGpuVirtualAddress(device_->GetAdapter(), fixed_va, desc_.size);
+    return ErrorCode::UnSupported;
+  }
+
+  // Hand the heap VA that Init() reserved back to the local heap.
+  dxg_runtime->FreeGpuVirtualAddress(desc_.domain, desc_.gpu_addr, desc_.size);
+  desc_.gpu_addr = view_va;
+  desc_.cpu_addr = args.pData;
+  fixed_gpu_va_ = true;
 #endif
 
   return ErrorCode::Success;
@@ -628,6 +660,17 @@ ErrorCode GpuMemory::UnlockVramAtGpuAddress() {
   // put the reservation back at the gpu address
   mmap(reinterpret_cast<void*>(desc_.gpu_addr), desc_.size, PROT_NONE,
        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+#else
+  // Release the fixed GPU VA before the view goes away: once Unlock2 frees the
+  // CPU range, a later Lock2 may be handed the same address and would collide
+  // with a VA still reserved here. Zeroing gpu_addr turns the caller's later
+  // FreeGpuVirtualAddress(GpuAddress()) into a no-op, since this VA never came
+  // from the local heap.
+  if (fixed_gpu_va_) {
+    d3dthunk::FreeGpuVirtualAddress(device_->GetAdapter(), desc_.gpu_addr, desc_.size);
+    desc_.gpu_addr = 0;
+    fixed_gpu_va_ = false;
+  }
 #endif
 
   D3DKMT_UNLOCK2 args = {};
