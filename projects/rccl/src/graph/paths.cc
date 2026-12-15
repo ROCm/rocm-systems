@@ -1370,6 +1370,9 @@ NCCL_PARAM(P2pCuReduceScaleEnable, "P2P_CU_REDUCE_SCALE_ENABLE", 0);
 // uses deliberately oversubscribes channels across rounds.
 // Unset defaults to on for gfx1250, off elsewhere.
 RCCL_PARAM(SaturateP2pNChannels, "SATURATE_P2P_NCHANNELS", RCCL_VALUE_UNSET);
+// The single-node MLOPart halving loop also halves a count that exactly fills the channel pool. 0 keeps
+// the older rule, which halves only a count that overfills it.
+RCCL_PARAM(P2pHalveExactFit, "P2P_HALVE_EXACT_FIT", 1);
 // The gfx1250 CE P2P path allocates one staging buffer and event ring per channel;
 // its connections share one stream per proxy thread. Capping channels limits VMM
 // resources and avoids over-subscribing SDMA queues.
@@ -1578,7 +1581,10 @@ ncclResult_t ncclTopoComputeP2pChannels(struct ncclComm* comm) {
     // exactly 64, and 1 GiB alltoall runs 201 GB/s with 4 channels per peer and 113 with 8. A
     // collective with one receiver at a time (gather) keeps the unhalved count as its part count;
     // see rcclP2pKeepsUnhalvedParts. Send/recv are not exempt, since grouped send/recv to many
-    // peers behaves like alltoall and has not been measured separately.
+    // peers behaves like alltoall. Where it costs is the exact fit of 8 partitions on one
+    // device: 1 GiB send/recv ran 120.9 GB/s at 16 channels per peer and 88.5 at 8, an older
+    // measurement that was not repeated for this rule. RCCL_P2P_HALVE_EXACT_FIT=0 restores the
+    // older rule, which halves only a count that overfills the pool.
     //
     // Gated on MLOPart because that is the configuration the contention was measured in: a
     // whole-device (SPX) comm has its own per-peer counts and channel pool and is left as it was.
@@ -1603,8 +1609,9 @@ ncclResult_t ncclTopoComputeP2pChannels(struct ncclComm* comm) {
     // and scatter keep.
     comm->p2pnChannelsPerPeerBase = comm->p2pnChannelsPerPeer;
     if (comm->nNodes == 1 && comm->hasMloPart) {
-      // >= : see the comment above.
-      while (comm->p2pnChannelsPerPeer * divUp(maxP2pPeers, NCCL_MAX_DEV_WORK_P2P_PER_BATCH) >=
+      // An exact fit counts as full unless RCCL_P2P_HALVE_EXACT_FIT=0: see the comment above.
+      const int exactFit = rcclParamP2pHalveExactFit() != 0 ? 1 : 0;
+      while (comm->p2pnChannelsPerPeer * divUp(maxP2pPeers, NCCL_MAX_DEV_WORK_P2P_PER_BATCH) + exactFit >
                comm->p2pnChannels &&
              comm->p2pnChannelsPerPeer > 1)
         comm->p2pnChannelsPerPeer /= 2;

@@ -1446,6 +1446,30 @@ TEST_F(PathsP2pChannelsMicrotest, P2pChannels_MloPartSingleNodeFitsThePeersInOne
   }
 }
 
+// The exact-fit rule can be turned off: RCCL_P2P_HALVE_EXACT_FIT=0 halves only a count that overfills the
+// pool, so the 2 rounds of 32 that exactly fill 64 channels keep 32 per peer. Gather's count is the same either way.
+TEST_F(PathsP2pChannelsMicrotest, P2pChannels_MloPartExactFitHalvingHonorsTheOptOut) {
+  struct Case {
+    int64_t exactFit;
+    int expectedPerPeer;
+  } cases[] = {{1, 16}, {0, 32}};
+  for (const Case& cs : cases) {
+    g_params.clear();
+    g_params["RCCL_P2P_HALVE_EXACT_FIT"] = cs.exactFit;
+    Setup(BuildWithPaths(System(Cpu(0, PartitionedSwitch("mlopart=\"0\"", "mlopart=\"1\"")))), 2, 1, 64);
+    ASSERT_EQ(ncclSuccess, ncclTopoComputePaths(system_.get(), comm_.get()));
+    comm_->config.maxP2pPeers = 2 * NCCL_MAX_DEV_WORK_P2P_PER_BATCH;
+    comm_->hasMloPart = true;
+
+    Compute();
+
+    EXPECT_EQ(64, comm_->p2pnChannels) << cs.exactFit;
+    EXPECT_EQ(cs.expectedPerPeer, comm_->p2pnChannelsPerPeer) << cs.exactFit;
+    EXPECT_EQ(64, comm_->p2pnChannelsPerPeerBase) << cs.exactFit;
+  }
+  g_params.clear();
+}
+
 // --- Trim
 
 class PathsTrimMicrotest : public PathsCommMicrotest {
