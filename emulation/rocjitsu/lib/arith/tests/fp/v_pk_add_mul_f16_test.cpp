@@ -435,16 +435,19 @@ TEST(HalfArithmetic, SimdGuestModes) {
                                (control & 2 ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0) |
                                (control & 4 ? RJ_ARITH_FP16_OVFL : 0) |
                                (control & 8 && test.legacy ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
-        for (unsigned variant = 0; variant < 8; ++variant) {
+        for (unsigned variant = 0; variant < (test.packed ? 10u : 8u); ++variant) {
           const uint32_t modifiers =
-              test.packed ? (variant & 1 ? RJ_ARITH_PK_NEG_LO_A | RJ_ARITH_PK_NEG_HI_B : 0) |
-                                (variant & 2 ? RJ_ARITH_PK_CLAMP : 0) |
-                                (variant & 4 ? RJ_ARITH_PK_LO_A_HIGH | RJ_ARITH_PK_HI_B_LOW : 0)
-                          : (variant % 4) * RJ_ARITH_ALU_OMOD_2 |
-                                (variant & 4 ? RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B |
-                                                   RJ_ARITH_ALU_HIGH_D | RJ_ARITH_ALU_NEG_A |
-                                                   RJ_ARITH_ALU_CLAMP
-                                             : 0);
+              variant == 8 ? RJ_ARITH_PK_LO_A_HIGH | RJ_ARITH_PK_HI_A_LOW | RJ_ARITH_PK_NEG_HI_A |
+                                 RJ_ARITH_PK_NEG_LO_B
+              : variant == 9 ? RJ_ARITH_PK_LO_B_HIGH | RJ_ARITH_PK_HI_B_LOW
+              : test.packed  ? (variant & 1 ? RJ_ARITH_PK_NEG_LO_A | RJ_ARITH_PK_NEG_HI_B : 0) |
+                                  (variant & 2 ? RJ_ARITH_PK_CLAMP : 0) |
+                                  (variant & 4 ? RJ_ARITH_PK_LO_A_HIGH | RJ_ARITH_PK_HI_B_LOW : 0)
+                            : (variant % 4) * RJ_ARITH_ALU_OMOD_2 |
+                                  (variant & 4 ? RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B |
+                                                     RJ_ARITH_ALU_HIGH_D | RJ_ARITH_ALU_NEG_A |
+                                                     RJ_ARITH_ALU_CLAMP
+                                               : 0);
           for (int batch = 0; batch < 4; ++batch) {
             uint32_t a[32], b[32], reference[32], actual[32];
             for (int lane = 0; lane < 32; ++lane) {
