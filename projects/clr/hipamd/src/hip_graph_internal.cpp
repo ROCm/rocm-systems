@@ -2485,16 +2485,20 @@ hipError_t GraphExecSegmented::CaptureAndFormPacketsForGraph(bool reuseKernargSl
       currentSegBatch.packet_batches.emplace_back();
     }
 
+    // Mark this graph as needing the hidden heap. The device heap itself is allocated and
+    // initialized once per device, but each graph must know to request that initialization.
+    // Check every node: the loop below captures consecutive nodes as one batch.
+    for (const auto& segmentNode : segment.nodes) {
+      if (segmentNode->GetType() == hipGraphNodeTypeKernel &&
+          reinterpret_cast<hip::GraphKernelNode*>(segmentNode)->HasHiddenHeap()) {
+        SetHiddenHeap();
+        break;
+      }
+    }
+
     size_t i = 0;
     while (i < segment.nodes.size()) {
       auto& node = segment.nodes[i];
-
-      // Mark this graph as needing the hidden heap. The device heap itself is allocated and
-      // initialized once per device, but each graph must know to request that initialization.
-      if (node->GetType() == hipGraphNodeTypeKernel &&
-          reinterpret_cast<hip::GraphKernelNode*>(node)->HasHiddenHeap()) {
-        SetHiddenHeap();
-      }
 
       if (node->GraphCaptureEnabled()) {
         // Start of a new batch
