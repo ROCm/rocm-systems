@@ -48,6 +48,12 @@
 
 #include "simdojo/sim/simulation.h"
 
+#include "rocjitsu/base/rj_compiler.h"
+RJ_DIAGNOSTIC_PUSH
+RJ_DIAGNOSTIC_IGNORE_PEDANTIC
+#include "hsa/amd_hsa_queue.h"
+RJ_DIAGNOSTIC_POP
+
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -5841,6 +5847,85 @@ TEST(ConfigLoaderTest, FanoutDispatchUsesTheLdsOfEveryXcd) {
     ASSERT_EQ(result.value().size(), 2u);
     for (const TwoSpiWorkgroup &workgroup : result.value()) {
       EXPECT_EQ(workgroup.cu, 1u);
+    }
+  }
+}
+
+TEST(ConfigLoaderTest, Gfx1250FanoutScratchAdmissionUsesTheWidestXcd) {
+  // A gfx1250 KFD queue provisions ten scratch waves per shader engine. XCD
+  // 0's CUs have one wave slot each, so each of its engines has one scratch
+  // ID; XCD 1's have ten. A cluster of two single-wave workgroups with private
+  // memory fits only on an engine of XCD 1, and a fanned-out dispatch runs
+  // there whichever XCD owns the queue.
+  for (const uint32_t owner : {0u, 1u}) {
+    SCOPED_TRACE(testing::Message() << "owner XCD " << owner);
+    TwoSpiDispatch params;
+    params.arch = "cdna5";
+    params.layout = TwoCuLayout::XcdShaderEngines;
+    params.sgprs_per_wf = {128, 128};
+    params.vgprs_per_wf = {512, 512};
+    params.num_wf_slots = {1, 10};
+    params.kernel_vgprs = 512;
+    params.vgpr_granule = 16;
+    params.wavefront_size = 32;
+    util::StringDiagnostic diagnostic;
+    TwoCuSoc two;
+    ASSERT_TRUE(build_two_cu_soc(params, two, diagnostic.emitter()).succeeded())
+        << diagnostic.message();
+    auto *memory = two.soc->memory();
+    constexpr uint64_t kKernel = 0x1000, kScratch = 0x200000, kQueue = 0xF0010000;
+    constexpr uint64_t kDoorbell = 0xF0020000;
+    constexpr uint32_t kPrivateBytes = 64;
+    write_two_cu_kernel(params, {0xBFB00000}, memory, kKernel); // s_endpgm
+    memory->write32(kKernel +
+                        offsetof(rocjitsu::amdhsa::kernel_descriptor_t, private_segment_fixed_size),
+                    kPrivateBytes);
+
+    amd_queue_v2_t queue_desc{};
+    queue_desc.scratch_backing_memory_location = kScratch;
+    // Ten waves per shader engine of 64 bytes per lane, in 256-byte units.
+    queue_desc.compute_tmpring_size = 10u | ((kPrivateBytes * 32 / 256) << 12);
+    queue_desc.write_dispatch_id = 1;
+    memory->load_image(reinterpret_cast<const uint8_t *>(&queue_desc), sizeof(queue_desc), kQueue);
+    memory->write64(kDoorbell, 1);
+    amdgpu::AmdExtKernelDispatchPacket packet{};
+    packet.header = HSA_PACKET_TYPE_VENDOR_SPECIFIC;
+    packet.amd_format = amdgpu::kHsaAmdPacketTypeExtKernelDispatch;
+    packet.setup = 1;
+    packet.workgroup_size_x = params.wavefront_size;
+    packet.workgroup_size_y = packet.workgroup_size_z = 1;
+    packet.cluster_count_x = packet.cluster_count_y = packet.cluster_count_z = 1;
+    packet.cluster_size_x = 2;
+    packet.cluster_size_y = packet.cluster_size_z = 1;
+    packet.kernel_object = kKernel;
+    memory->load_image(reinterpret_cast<const uint8_t *>(&packet), sizeof(packet),
+                       test::AqlQueue::DEFAULT_RING_ADDR);
+
+    amdgpu::ComputeQueueConfig queue{};
+    queue.queue_id = 1;
+    queue.ring_base_va = test::AqlQueue::DEFAULT_RING_ADDR;
+    queue.ring_size = test::AqlQueue::DEFAULT_RING_SIZE;
+    queue.read_ptr_va = kQueue + offsetof(amd_queue_t, read_dispatch_id);
+    queue.write_ptr_va = kQueue + offsetof(amd_queue_t, write_dispatch_id);
+    queue.doorbell_va = kDoorbell;
+    queue.doorbell_mode = amdgpu::QueueDoorbellMode::VmPolled;
+    queue.uses_kfd_queue_abi = true;
+    queue.xcd_fanout = true;
+    auto *cp = two.soc->xcd(owner)->command_processor();
+    ASSERT_NE(cp->register_queue(std::move(queue)), 0u);
+    two.engine->schedule_event_now(cp->doorbell_event());
+    two.engine->run();
+
+    ASSERT_EQ(two.halts->snapshots().size(), 2u);
+    const uint32_t first_cu = two.cu_index(two.halts->snapshots().front().cu_id);
+    EXPECT_GE(first_cu, 2u) << "the cluster ran on XCD 0";
+    for (const auto &snapshot : two.halts->snapshots()) {
+      EXPECT_EQ(two.cu_index(snapshot.cu_id), first_cu) << "workgroup " << snapshot.wg_id;
+    }
+    EXPECT_EQ(memory->read64(kQueue + offsetof(amd_queue_t, read_dispatch_id)), 1u);
+    for (uint32_t xcd = 0; xcd < 2; ++xcd) {
+      EXPECT_FALSE(two.soc->xcd(xcd)->command_processor()->queue_faulted_for_test(1, 0))
+          << "xcd" << xcd;
     }
   }
 }

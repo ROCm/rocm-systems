@@ -5008,7 +5008,16 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   }
 
   if (private_segment_fixed_size > 0 && arch == rocjitsu::IsaFamily::Cdna5) {
-    scratch_wave_limit_per_se = std::min(scratch_wave_limit_per_se, scratch_waves_per_se_);
+    // A fanned-out dispatch may run on any XCD, so its cap is the most scratch
+    // IDs any of them has per engine. Placement on each XCD still holds a
+    // workgroup to the IDs its own engines have.
+    uint32_t engine_scratch_waves = scratch_waves_per_se_;
+    if (queue.xcd_fanout) {
+      for (const CommandProcessor *peer : xcd_peers_) {
+        engine_scratch_waves = std::max(engine_scratch_waves, peer->scratch_waves_per_se_);
+      }
+    }
+    scratch_wave_limit_per_se = std::min(scratch_wave_limit_per_se, engine_scratch_waves);
   }
 
   DispatchEntry dp{};
