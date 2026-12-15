@@ -155,7 +155,8 @@ config_for_pass(rocprofiler_agent_id_t agent, uint64_t pass)
 
 // The number of passes for a launch of the application's kernels.
 uint64_t
-replay_pass_count(rocprofiler_kernel_dispatch_info_t, rocprofiler_user_data_t)
+replay_pass_count([[maybe_unused]] rocprofiler_kernel_dispatch_info_t dispatch,
+                  [[maybe_unused]] rocprofiler_user_data_t            data)
 {
     return kPasses;
 }
