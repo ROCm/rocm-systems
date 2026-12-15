@@ -1657,8 +1657,12 @@ enum class TwoCuLayout {
   Xcds,          ///< Two XCDs that each hold one CU, fed by a fan-out queue.
   /// Two XCDs that each hold two shader engines of one CU, fed by a fan-out
   /// queue. CU i is on XCD i / 2 and its shader engine i % 2, and takes the
-  /// register blocks of index i % 2.
+  /// register blocks, LDS and wave slots of index i / 2.
   XcdShaderEngines,
+  /// One XCD whose two shader engines each hold two CUs. CU i is CU i % 2 of
+  /// shader engine i / 2, and takes the register blocks, LDS and wave slots of
+  /// index i / 2.
+  ShaderEnginePairs,
 };
 
 /// Whether the topology @p layout names spreads its CUs over two XCDs.
@@ -1673,6 +1677,7 @@ struct TwoSpiDispatch {
   std::array<uint32_t, 2> sgprs_per_wf{104, 104}; ///< SGPR block of each CU.
   std::array<uint32_t, 2> vgprs_per_wf{256, 256}; ///< VGPR block of each CU.
   std::array<uint32_t, 2> lds_size_kb{64, 64};    ///< LDS of each CU, in KiB.
+  std::array<uint32_t, 2> num_wf_slots{10, 10};   ///< Wave slots of each CU.
   uint32_t kernel_sgprs = 104;      ///< SGPRs the kernel descriptor requests; 0 leaves the field 0.
   uint32_t kernel_vgprs = 256;      ///< VGPRs the kernel descriptor requests.
   uint32_t shared_vgprs = 0;        ///< Shared VGPRs it requests on RDNA1/RDNA2, a multiple of 8.
@@ -1720,21 +1725,25 @@ struct TwoCuSoc {
 util::Result attach_two_cu_soc(const TwoSpiDispatch &params, config::LoadedConfig loaded,
                                TwoCuSoc &out, util::DiagnosticEmitter emit_error);
 
-/// Load the topology @p params.layout names. Each CU has ten wave slots and the
+/// Load the topology @p params.layout names. Each CU has the wave slots,
 /// register blocks and LDS @p params gives it.
 util::Result build_two_cu_soc(const TwoSpiDispatch &params, TwoCuSoc &out,
                               util::DiagnosticEmitter emit_error) {
-  auto cu_config = [&](size_t cu) {
-    return R"({"name":"cu)" + std::to_string(params.layout == TwoCuLayout::Wgp ? cu : 0) +
-           R"(","type":"compute_unit","config":[
-                {"key":"num_wf_slots","value":"10"},
+  // CU @p name of its shader engine, with the resources of index @p blocks.
+  auto named_cu_config = [&](size_t name, size_t blocks) {
+    return R"({"name":"cu)" + std::to_string(name) + R"(","type":"compute_unit","config":[
+                {"key":"num_wf_slots","value":")" +
+           std::to_string(params.num_wf_slots[blocks]) + R"("},
                 {"key":"sgprs_per_wf","value":")" +
-           std::to_string(params.sgprs_per_wf[cu % 2]) + R"("},
+           std::to_string(params.sgprs_per_wf[blocks]) + R"("},
                 {"key":"vgprs_per_wf","value":")" +
-           std::to_string(params.vgprs_per_wf[cu % 2]) + R"("},
+           std::to_string(params.vgprs_per_wf[blocks]) + R"("},
                 {"key":"lds_size_kb","value":")" +
-           std::to_string(params.lds_size_kb[cu % 2]) + R"("}
+           std::to_string(params.lds_size_kb[blocks]) + R"("}
               ]})";
+  };
+  auto cu_config = [&](size_t cu) {
+    return named_cu_config(params.layout == TwoCuLayout::Wgp ? cu : 0, cu % 2);
   };
   auto shader_engine = [](uint32_t se, const std::string &cus) {
     return R"({"name":"se)" + std::to_string(se) + R"(","type":"shader_engine","children":[)" +
@@ -1767,9 +1776,15 @@ util::Result build_two_cu_soc(const TwoSpiDispatch &params, TwoCuSoc &out,
     cu_xcds = {0, 0, 1, 1};
     paths = {"xcd0.se0.cu0", "xcd0.se1.cu0", "xcd1.se0.cu0", "xcd1.se1.cu0"};
     for (uint32_t index : {0u, 1u}) {
-      xcds += (index ? "," : "") +
-              xcd(index, shader_engine(0, cu_config(0)) + "," + shader_engine(1, cu_config(1)));
+      xcds += (index ? "," : "") + xcd(index, shader_engine(0, named_cu_config(0, index)) + "," +
+                                                  shader_engine(1, named_cu_config(0, index)));
     }
+    break;
+  case TwoCuLayout::ShaderEnginePairs:
+    cu_xcds = {0, 0, 0, 0};
+    paths = {"xcd0.se0.cu0", "xcd0.se0.cu1", "xcd0.se1.cu0", "xcd0.se1.cu1"};
+    xcds = xcd(0, shader_engine(0, named_cu_config(0, 0) + "," + named_cu_config(1, 0)) + "," +
+                      shader_engine(1, named_cu_config(0, 1) + "," + named_cu_config(1, 1)));
     break;
   }
   std::string links;
@@ -1828,6 +1843,12 @@ util::Result attach_two_cu_soc(const TwoSpiDispatch &params, config::LoadedConfi
       auto *xcd = out.soc->xcd(index);
       out.cus.push_back(xcd->shader_engine(0)->compute_unit(0));
       out.cus.push_back(xcd->shader_engine(1)->compute_unit(0));
+    }
+    break;
+  case TwoCuLayout::ShaderEnginePairs:
+    for (uint32_t se : {0u, 1u}) {
+      out.cus.push_back(xcd0->shader_engine(se)->compute_unit(0));
+      out.cus.push_back(xcd0->shader_engine(se)->compute_unit(1));
     }
     break;
   }
@@ -5566,6 +5587,62 @@ TEST(CheckpointTest, SaveRejectsComputeUnitsWithDifferentRegisterBlocks) {
     for (const amdgpu::ComputeUnitCore *cu : restored.cus) {
       EXPECT_EQ(cu->config().sgprs_per_wf, blocks.sgprs[0]);
       EXPECT_EQ(cu->config().vgprs_per_wf, blocks.vgprs[0]);
+    }
+  }
+}
+
+TEST(CheckpointTest, SaveRejectsComputeUnitsWithDifferentLdsOrWaveSlots) {
+  // Restore gives every CU the stored CU's LDS and wave slots too, so CUs whose
+  // LDS or wave slots differ cannot be saved, whether they sit on different
+  // XCDs or on different shader engines of one. Matching CUs save and restore.
+  struct Case {
+    TwoCuLayout layout;
+    std::array<uint32_t, 2> lds_size_kb;
+    std::array<uint32_t, 2> num_wf_slots;
+    const char *rejection; ///< Start of the save error, or null if it saves.
+  };
+  constexpr const char *kLds = "Cannot checkpoint compute units with different LDS sizes: ";
+  constexpr const char *kSlots =
+      "Cannot checkpoint compute units with different wave slot counts: ";
+  for (const Case &c : {Case{TwoCuLayout::Xcds, {32, 64}, {10, 10}, kLds},
+                        Case{TwoCuLayout::ShaderEngines, {64, 32}, {10, 10}, kLds},
+                        Case{TwoCuLayout::ShaderEngines, {64, 64}, {10, 1}, kSlots},
+                        Case{TwoCuLayout::Xcds, {32, 32}, {10, 10}, nullptr},
+                        Case{TwoCuLayout::ShaderEngines, {32, 32}, {1, 1}, nullptr}}) {
+    SCOPED_TRACE(testing::Message()
+                 << (c.layout == TwoCuLayout::Xcds ? "two XCDs" : "two shader engines") << ", LDS "
+                 << c.lds_size_kb[0] << "," << c.lds_size_kb[1] << " KiB, wave slots "
+                 << c.num_wf_slots[0] << "," << c.num_wf_slots[1]);
+    TwoSpiDispatch params;
+    params.layout = c.layout;
+    params.lds_size_kb = c.lds_size_kb;
+    params.num_wf_slots = c.num_wf_slots;
+    util::StringDiagnostic diagnostic;
+    TwoCuSoc source;
+    ASSERT_TRUE(build_two_cu_soc(params, source, diagnostic.emitter()).succeeded())
+        << diagnostic.message();
+
+    test::ScopedTempFile file;
+    ASSERT_TRUE(file.initialize("rocjitsu-cu-resources-"));
+    const util::Result saved = config::save_checkpoint(
+        file.path(), *source.soc, 0, source.loaded.engine_config, 1, diagnostic.emitter());
+    if (c.rejection) {
+      EXPECT_TRUE(saved.failed());
+      EXPECT_THAT(diagnostic.message(),
+                  testing::HasSubstr(c.rejection + source.cus[1]->full_path() + " has "));
+      continue;
+    }
+    ASSERT_TRUE(saved.succeeded()) << diagnostic.message();
+    config::LoadedConfig restored_config;
+    ASSERT_TRUE(test::restore_valid_checkpoint(file.path(), restored_config));
+    TwoCuSoc restored;
+    ASSERT_TRUE(
+        attach_two_cu_soc(params, std::move(restored_config), restored, diagnostic.emitter())
+            .succeeded())
+        << diagnostic.message();
+    for (const amdgpu::ComputeUnitCore *cu : restored.cus) {
+      EXPECT_EQ(cu->config().lds_size_kb, c.lds_size_kb[0]);
+      EXPECT_EQ(cu->num_wf_slots(), c.num_wf_slots[0]);
     }
   }
 }

@@ -485,8 +485,9 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
         }
       }
     }
-    // Restore gives every CU the first CU's configuration, and the register
-    // blocks decide which kernels a CU can run.
+    // Restore gives every CU the first CU's configuration. The register blocks
+    // and LDS decide which kernels a CU can run, and the wave slots how many
+    // waves it holds.
     if (num_cus != 0) {
       const auto *first_cu = first_xcd->shader_engine(0)->compute_unit(0);
       const auto &first = first_cu->config();
@@ -502,6 +503,18 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
                      << cu->full_path() << " has " << config.sgprs_per_wf << " SGPRs and "
                      << config.vgprs_per_wf << " VGPRs per wave, " << first_cu->full_path()
                      << " has " << first.sgprs_per_wf << " and " << first.vgprs_per_wf;
+            }
+            if (config.lds_size_kb != first.lds_size_kb) {
+              return emit_error.emit()
+                     << "Cannot checkpoint compute units with different LDS sizes: "
+                     << cu->full_path() << " has " << config.lds_size_kb << " KiB, "
+                     << first_cu->full_path() << " has " << first.lds_size_kb << " KiB";
+            }
+            if (config.num_wf_slots != first.num_wf_slots) {
+              return emit_error.emit()
+                     << "Cannot checkpoint compute units with different wave slot counts: "
+                     << cu->full_path() << " has " << config.num_wf_slots << " slots, "
+                     << first_cu->full_path() << " has " << first.num_wf_slots;
             }
           }
         }
