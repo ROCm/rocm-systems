@@ -1107,10 +1107,12 @@ To supply the counters in the command line, use:
    - When specifying more than one counter, separate them using space or a comma.
    - Job fails if the entire set of counters can't be collected in a single pass.
 
+.. _application-replay:
+
 Multi-pass counter collection
 ++++++++++++++++++++++++++++++
 
-When counters can't be collected simultaneously due to hardware limitations, you can use multi-pass counter collection. This helps you collect different sets of counters across multiple profiling passes of the same application.
+When counters can't be collected simultaneously due to hardware limitations, you can use multi-pass counter collection. This helps you collect different sets of counters across multiple profiling passes of the same application. This default is application replay: one new process per counter group. :ref:`using-application-replay` is the full description, including when to switch to kernel replay.
 
 **Using multiple** ``--pmc`` **flags:**
 
@@ -1178,7 +1180,7 @@ In multi-pass counter collection, each pass generates its output in a separate `
 Kernel replay (beta)
 ++++++++++++++++++++
 
-By default, multiple ``--pmc`` groups are collected using *application replay*: the application is re-run from start to finish once per counter group (as described in the preceding section). ``--replay-mode kernel --kernel-replay-beta-enabled`` switches to *kernel replay* instead, collecting all ``--pmc`` groups within a **single** application run. Each kernel dispatch is replayed once per counter group in-process. Before replay, rocprofv3 snapshots every tracked coarse-grained device allocation owned by that agent, plus discovered module-scope device variables, and restores that snapshot between passes so every group observes identical captured inputs.
+By default, multiple ``--pmc`` groups are collected using :ref:`application replay <using-application-replay>`: the application is re-run from start to finish once per counter group (as described in the preceding section). ``--replay-mode kernel --kernel-replay-beta-enabled`` switches to *kernel replay* instead, collecting all ``--pmc`` groups within a **single** application run. Each kernel dispatch is replayed once per counter group in-process. Before replay, rocprofv3 snapshots every tracked coarse-grained device allocation owned by that agent, plus discovered module-scope device variables, and restores that snapshot between passes so every group observes identical captured inputs.
 
 This is useful when re-running the whole application per group is expensive or non-deterministic. Without ``--replay-mode kernel``, multiple ``--pmc`` groups use application replay as usual.
 
@@ -1202,13 +1204,15 @@ The preceding command collects both counter groups in a single run of ``<applica
 
    - JSON counter records include a ``replay_pass`` field. CSV ``counter_collection.csv`` does **not** add a ``Replay_Pass`` column; passes of a dispatch share ``Dispatch_Id`` and are distinguished by ``Counter_Name``.
 
-   - Only tracked coarse-grained device allocations and HSA-visible module-scope ``__device__`` / ``__constant__`` variables are restored; internal or static state not exposed as symbols is not restored. Argument-memory checks are best effort. Detected unsupported memory or failed required replay checks cause the dispatch to run once without replay. Snapshot is a full in-memory copy; dirty-page hashing is not implemented. See :ref:`using-kernel-replay` for limitations.
+   - Only tracked coarse-grained device allocations and HSA-visible module-scope ``__device__`` / ``__constant__`` variables are restored; internal or static state not exposed as symbols is not restored. Argument-memory checks are best effort. Detected unsupported memory or failed required replay checks cause the dispatch to run once without replay. The snapshot is a full copy kept in device memory, with pinned host memory for what does not fit, and restores between passes copy back what the kernel changed. See :ref:`using-kernel-replay-rocprofv3` and :ref:`using-kernel-replay` for limitations.
+
+   - ``--kernel-include-regex``, ``--kernel-exclude-regex``, and ``--kernel-iteration-range`` choose which dispatches are replayed. The others run once, without counters.
 
    - HIP graph launches are not replayed (warn once, run once).
 
    - Only single-packet, single-dispatch submissions are replayed. A multi-packet submission runs once without replay and warns once.
 
-For usage, limitations, and when to prefer application replay, see :ref:`using-kernel-replay-rocprofv3`. Tool authors should see :ref:`using-kernel-replay` and :ref:`kernel-replay-sdk-api`.
+For usage, limitations, and when to prefer application replay, see :ref:`using-application-replay` and :ref:`using-kernel-replay-rocprofv3`. Tool authors should see :ref:`using-kernel-replay` and :ref:`kernel-replay-sdk-api`.
 
 .. _extra-counters:
 
