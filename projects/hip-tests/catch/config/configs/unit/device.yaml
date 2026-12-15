@@ -189,6 +189,9 @@ device:
   Unit_hipGetSetDeviceFlags_InvalidFlag:
     <<: *level_default
     tags: [config, P0]
+  Unit_hipSetDeviceFlags_ChangeScheduleAfterStreamUse:
+    <<: *level_default
+    tags: [config, synchronization, P0]
   Unit_hipSetDevice_BasicSetGet:
     <<: *level_default
     tags: [query, smoke, P0]
