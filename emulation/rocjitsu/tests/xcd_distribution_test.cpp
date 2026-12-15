@@ -17,6 +17,9 @@
 #include "rocjitsu/config/config_loader.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/kmd/linux/kfd_process.h"
@@ -50,6 +53,7 @@ RJ_DIAGNOSTIC_POP
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <functional>
 #include <iterator>
 #include <limits>
@@ -2110,6 +2114,230 @@ TEST(XcdDistributionTest, Cdna5QueueAdmissionCapsScratchButKeepsGeneralWaveSlots
   EXPECT_EQ(general.completed, kGeneralWorkgroups);
   EXPECT_GE(general.max_slot, 32u)
       << "the scratch limit reduced residency for a kernel without private memory";
+}
+
+/// A gfx1250 SoC with one XCD per entry of @p wave_slots, each with one shader
+/// engine of two compute units that have those wave slots, and 32 scratch IDs
+/// per compute unit. With @p wgps, each compute unit is a single-CU WGP.
+std::string cdna5_one_engine_xcds(const std::vector<std::array<uint32_t, 2>> &wave_slots,
+                                  bool wgps) {
+  std::string xcds;
+  for (size_t xcd = 0; xcd < wave_slots.size(); ++xcd) {
+    std::string cus;
+    for (uint32_t cu = 0; cu < 2; ++cu) {
+      const std::string entry = std::format(R"({{"name": "cu{}", "type": "compute_unit",
+          "config": [{{"key": "num_wf_slots", "value": "{}"}}]}})",
+                                            cu, wave_slots[xcd][cu]);
+      cus +=
+          (cu == 0 ? "" : ", ") +
+          (wgps ? std::format(R"({{"name": "wgp{}", "type": "wgp", "children": [{}]}})", cu, entry)
+                : entry);
+    }
+    xcds += std::format(R"(, {{"name": "xcd{}", "type": "xcd", "children": [
+        {{"name": "l2", "type": "l2_cache"}}, {{"name": "cp", "type": "command_processor"}},
+        {{"name": "se0", "type": "shader_engine", "children": [{}]}}]}})",
+                        xcd, cus);
+  }
+  return R"({"config_version": 1, "num_threads": 1, "vm": {"arch": "cdna5", "gpu": {"device":
+      {"num_sdma_engines": 0, "max_slots_scratch_cu": 32}}},
+      "topology": {"root": {"name": "soc", "type": "soc", "children": [
+        {"name": "vram", "type": "gpu_memory"})" +
+         xcds + R"(]}, "links": []}})";
+}
+
+/// A gfx1250 kernel that keeps each work-item's flat ID plus 1 in its private
+/// memory while every lane of the grid stores its own, then stores what it
+/// reloads at that index of the array that its first kernel argument points
+/// to.
+/// @details Each lane stores the value to scratch, writes it back to the
+/// device and adds 1 to the counter at kernel argument byte 16. It waits until
+/// the counter reaches the second kernel argument, the grid's lane count, then
+/// invalidates its caches and reloads the value. Two waves that share a
+/// scratch slot overwrite each other's values before either reloads.
+/// Workgroups have one 32-lane wave.
+std::vector<uint32_t> cdna5_scratch_round_trip_kernel() {
+  constexpr uint8_t kTtmp9 = 117;      // Workgroup ID X.
+  constexpr uint16_t kInlineInt = 128; // Source operand selector of the integer 0.
+  constexpr uint8_t kNull = amdgpu::kModernNullSelector;
+  constexpr uint8_t kScopeDevice = 2;
+  constexpr uint32_t kCounterOffset = 16;
+  std::vector<uint32_t> code;
+  const auto append = [&](const auto &words) {
+    code.insert(code.end(), words.begin(), words.end());
+  };
+  // s[4:5] = output address. s6 = lanes in the grid.
+  append(cdna5::build_smem(cdna5::kSLoadB128Smem, {.sbase = 0, .sdata = 4, .soffset = kNull}));
+  append(cdna5::build_sopp(cdna5::kSWaitKmcntSopp, {.simm16 = 0}));
+  // v1 = flat ID = workgroup ID * 32 + v0. v2 = v1 + 1. v6 = 0. v7 = 1.
+  append(cdna5::build_sop2(cdna5::kSLshlB32Sop2,
+                           {.ssrc0 = kTtmp9, .ssrc1 = kInlineInt + 5, .sdst = 8}));
+  append(cdna5::build_vop2(cdna5::kVAddNcU32Vop2, {.src0 = 8, .vsrc1 = 0, .vdst = 1}));
+  append(cdna5::build_vop2(cdna5::kVAddNcU32Vop2, {.src0 = kInlineInt + 1, .vsrc1 = 1, .vdst = 2}));
+  append(cdna5::build_vop1(cdna5::kVMovB32Vop1, {.src0 = kInlineInt, .vdst = 6}));
+  append(cdna5::build_vop1(cdna5::kVMovB32Vop1, {.src0 = kInlineInt + 1, .vdst = 7}));
+  // Store v2 to private memory and write it back to the device.
+  append(cdna5::build_vscratch(cdna5::kScratchStoreB32Vscratch, {.saddr = kNull, .vsrc = 2}));
+  append(cdna5::build_sopp(cdna5::kSWaitStorecntSopp, {.simm16 = 0}));
+  append(cdna5::build_vglobal(cdna5::kGlobalWbVglobal, {.scope = kScopeDevice}));
+  append(cdna5::build_sopp(cdna5::kSWaitStorecntSopp, {.simm16 = 0}));
+  // Count this lane, then poll the counter until it reaches s6.
+  append(cdna5::build_vglobal(
+      cdna5::kGlobalAtomicAddU32Vglobal,
+      {.saddr = 0, .scope = kScopeDevice, .vsrc = 7, .vaddr = 6, .ioffset = kCounterOffset}));
+  append(cdna5::build_sopp(cdna5::kSWaitStorecntSopp, {.simm16 = 0}));
+  const size_t poll = code.size();
+  append(cdna5::build_vglobal(cdna5::kGlobalAtomicAddU32Vglobal, {.saddr = 0,
+                                                                  .vdst = 5,
+                                                                  .scope = kScopeDevice,
+                                                                  .th = 1,
+                                                                  .vsrc = 6,
+                                                                  .vaddr = 6,
+                                                                  .ioffset = kCounterOffset}));
+  append(cdna5::build_sopp(cdna5::kSWaitLoadcntSopp, {.simm16 = 0}));
+  // VCC = lanes that read a count below s6.
+  append(cdna5::build_vopc(cdna5::kVCmpGtU32Vopc, {.src0 = 6, .vsrc1 = 5}));
+  const auto back =
+      static_cast<int16_t>(static_cast<int64_t>(poll) - static_cast<int64_t>(code.size() + 1));
+  append(cdna5::build_sopp(cdna5::kSCbranchVccnzSopp, {.simm16 = static_cast<uint16_t>(back)}));
+  // Drop cached copies of private memory, then reload v2 into v3.
+  append(cdna5::build_vglobal(cdna5::kGlobalInvVglobal, {.scope = kScopeDevice}));
+  append(cdna5::build_sopp(cdna5::kSWaitLoadcntSopp, {.simm16 = 0}));
+  append(cdna5::build_vscratch(cdna5::kScratchLoadB32Vscratch, {.saddr = kNull, .vdst = 3}));
+  append(cdna5::build_sopp(cdna5::kSWaitLoadcntSopp, {.simm16 = 0}));
+  // v4 = v1 * 4.
+  append(
+      cdna5::build_vop2(cdna5::kVLshlrevB32Vop2, {.src0 = kInlineInt + 2, .vsrc1 = 1, .vdst = 4}));
+  append(cdna5::build_vglobal(cdna5::kGlobalStoreB32Vglobal, {.saddr = 4, .vsrc = 3, .vaddr = 4}));
+  append(cdna5::build_sopp(cdna5::kSEndpgmSopp));
+  return code;
+}
+
+// Without a queue-provided stride, every XCD's scratch slots start at its
+// index times the device's largest per-engine bound. With each XCD's own
+// bound, XCD 2's slots (2 x 60) and XCD 3's (3 x 40) would both start at 120.
+TEST(XcdDistributionTest, Cdna5FanoutScratchStrideIsTheLargestXcdBound) {
+  for (const bool wgps : {false, true}) {
+    SCOPED_TRACE(wgps ? "single-CU WGPs" : "compute units");
+    XcdDistributionFixture fx;
+    ASSERT_TRUE(test::load_valid_config_from_string(
+        cdna5_one_engine_xcds({{{32, 32}}, {{32, 32}}, {{28, 28}}, {{8, 8}}}, wgps), fx.loaded, 1));
+    ASSERT_NO_FATAL_FAILURE(fx.initialize_loaded());
+    ASSERT_EQ(fx.soc->num_xcds(), 4u);
+    const std::array<uint32_t, 4> bounds = {64, 64, 60, 40};
+    for (uint32_t xcd = 0; xcd < bounds.size(); ++xcd) {
+      ASSERT_EQ(fx.soc->xcd(xcd)->command_processor()->scratch_waves_per_se(), bounds[xcd]);
+    }
+
+    using namespace rocjitsu::amdhsa;
+    constexpr uint64_t kKernelAddress = 0x50000;
+    constexpr uint64_t kArgumentsAddress = 0x60000;
+    constexpr uint64_t kOutputAddress = 0x61000;
+    constexpr uint32_t kLanes = 4 * kCdna5WavefrontSize;
+    kernel_descriptor_t kd{};
+    kd.kernel_code_entry_byte_offset = sizeof(kd);
+    kd.private_segment_fixed_size = 4;
+    RJ_AMDHSA_BITS_SET(kd.kernel_code_properties, KERNEL_CODE_PROPERTY_ENABLE_WAVEFRONT_SIZE32, 1);
+    RJ_AMDHSA_BITS_SET(kd.kernel_code_properties,
+                       KERNEL_CODE_PROPERTY_ENABLE_SGPR_KERNARG_SEGMENT_PTR, 1);
+    RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_ENABLE_PRIVATE_SEGMENT, 1);
+    RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_USER_SGPR_COUNT, 2);
+    RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X, 1);
+    const std::vector<uint32_t> code = cdna5_scratch_round_trip_kernel();
+    fx.memory->load_image(reinterpret_cast<const uint8_t *>(&kd), sizeof(kd), kKernelAddress);
+    fx.memory->load_image(reinterpret_cast<const uint8_t *>(code.data()),
+                          code.size() * sizeof(uint32_t), kKernelAddress + sizeof(kd));
+    const std::array<uint64_t, 3> arguments = {kOutputAddress, kLanes, 0};
+    fx.memory->load_image(reinterpret_cast<const uint8_t *>(arguments.data()), sizeof(arguments),
+                          kArgumentsAddress);
+
+    auto *cp = fx.soc->xcd(0)->command_processor();
+    auto queue = test::make_fanout_queue(fx.memory, cp);
+    queue->dispatch(kKernelAddress, kLanes, kCdna5WavefrontSize, kArgumentsAddress);
+    fx.engine->run();
+
+    EXPECT_EQ(fx.soc->dispatched_workgroups_per_xcd(), std::vector<uint64_t>(4, 1));
+    EXPECT_FALSE(cp->queue_faulted_for_test(1, 0));
+    for (uint32_t workgroup = 0; workgroup < 4; ++workgroup) {
+      uint32_t wrong = 0;
+      for (uint32_t lane = 0; lane < kCdna5WavefrontSize; ++lane) {
+        const uint32_t id = workgroup * kCdna5WavefrontSize + lane;
+        wrong += fx.memory->read32(kOutputAddress + id * sizeof(uint32_t)) != id + 1;
+      }
+      EXPECT_EQ(wrong, 0u) << "workgroup " << workgroup << " read another's private memory";
+    }
+  }
+}
+
+// A KFD queue's scratch ring sets the stride, and admission caps the scratch
+// IDs a fanned-out workgroup may use at the smaller of the ring's waves and
+// the device's largest per-engine bound, not the owner's. Each XCD here runs
+// one 16-wave workgroup: XCD 0 on its first CU, with IDs 0 to 15, and XCD 1
+// on its second, with IDs 32 to 47, past XCD 0's bound of 40.
+TEST(XcdDistributionTest, Cdna5KfdScratchCapIsIndependentOfTheOwningXcd) {
+  for (uint32_t owner = 0; owner < 2; ++owner) {
+    SCOPED_TRACE(owner);
+    // The fixture's doorbell poller must stop before its backing leaves scope.
+    uint64_t doorbell = 1;
+    XcdDistributionFixture fx;
+    ASSERT_TRUE(test::load_valid_config_from_string(
+        cdna5_one_engine_xcds({{{32, 8}}, {{8, 16}}}, /*wgps=*/false), fx.loaded, 1));
+    ASSERT_NO_FATAL_FAILURE(fx.initialize_loaded());
+    ASSERT_EQ(fx.soc->num_xcds(), 2u);
+    ASSERT_EQ(fx.soc->xcd(0)->command_processor()->scratch_waves_per_se(), 40u);
+    ASSERT_EQ(fx.soc->xcd(1)->command_processor()->scratch_waves_per_se(), 48u);
+
+    using namespace rocjitsu::amdhsa;
+    constexpr uint64_t kKernelAddress = 0x50000;
+    constexpr uint64_t kQueueAddress = 0x60000;
+    constexpr uint32_t kWorkgroupSize = 16 * kCdna5WavefrontSize;
+    kernel_descriptor_t kd{};
+    kd.kernel_code_entry_byte_offset = sizeof(kd);
+    kd.private_segment_fixed_size = 4;
+    RJ_AMDHSA_BITS_SET(kd.kernel_code_properties, KERNEL_CODE_PROPERTY_ENABLE_WAVEFRONT_SIZE32, 1);
+    fx.memory->load_image(reinterpret_cast<const uint8_t *>(&kd), sizeof(kd), kKernelAddress);
+    const util::FailureOr<uint32_t> endpgm = build_s_endpgm(rocjitsu::IsaFamily::Cdna5);
+    ASSERT_TRUE(endpgm.succeeded());
+    fx.memory->write32(kKernelAddress + sizeof(kd), endpgm.value());
+
+    // A 64-wave ring per engine, each wave's slice one 256-byte unit.
+    amd_queue_v2_t descriptor{};
+    descriptor.scratch_backing_memory_location = kDefaultScratchPool;
+    descriptor.compute_tmpring_size = 64 | (1u << 12);
+    descriptor.write_dispatch_id = 1;
+    fx.memory->load_image(reinterpret_cast<const uint8_t *>(&descriptor), sizeof(descriptor),
+                          kQueueAddress);
+    hsa_kernel_dispatch_packet_t packet{};
+    packet.header = HSA_PACKET_TYPE_KERNEL_DISPATCH;
+    packet.setup = 1;
+    packet.workgroup_size_x = kWorkgroupSize;
+    packet.workgroup_size_y = packet.workgroup_size_z = 1;
+    packet.grid_size_x = 2 * kWorkgroupSize;
+    packet.grid_size_y = packet.grid_size_z = 1;
+    packet.kernel_object = kKernelAddress;
+    fx.memory->load_image(reinterpret_cast<const uint8_t *>(&packet), sizeof(packet),
+                          test::AqlQueue::DEFAULT_RING_ADDR);
+    amdgpu::ComputeQueueConfig hardware{};
+    hardware.queue_id = 1;
+    hardware.ring_base_va = test::AqlQueue::DEFAULT_RING_ADDR;
+    hardware.ring_size = test::AqlQueue::DEFAULT_RING_SIZE;
+    hardware.read_ptr_va = kQueueAddress + offsetof(amd_queue_t, read_dispatch_id);
+    hardware.write_ptr_va = kQueueAddress + offsetof(amd_queue_t, write_dispatch_id);
+    hardware.doorbell_base = &doorbell;
+    hardware.doorbell_mode = amdgpu::QueueDoorbellMode::HostPolled;
+    hardware.uses_kfd_queue_abi = true;
+    hardware.xcd_fanout = true;
+    auto *cp = fx.soc->xcd(owner)->command_processor();
+    cp->register_queue(std::move(hardware));
+    fx.engine->schedule_event_now(cp->doorbell_event());
+    fx.engine->run();
+
+    EXPECT_EQ(fx.memory->read64(kQueueAddress + offsetof(amd_queue_t, read_dispatch_id)), 1u);
+    EXPECT_EQ(fx.soc->dispatched_workgroups_per_xcd(), (std::vector<uint64_t>{1, 1}));
+    bool faulted = false;
+    fx.soc->for_each_cp(
+        [&](amdgpu::CommandProcessor *xcd_cp) { faulted |= xcd_cp->queue_faulted_for_test(1, 0); });
+    EXPECT_FALSE(faulted);
+  }
 }
 
 // Model a spill as soon as each wave is admitted, without relying on host

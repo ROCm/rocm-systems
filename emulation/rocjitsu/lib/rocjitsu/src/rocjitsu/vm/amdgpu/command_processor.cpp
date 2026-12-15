@@ -989,7 +989,7 @@ VmAccessOutcome CommandProcessor::init_wavefront_regs(ComputeUnitCore *cu, Wavef
         return VmAccessOutcome::Malformed;
       }
       const uint32_t scratch_wave_stride_per_se = pkt.scratch_wave_stride_per_se == 0
-                                                      ? scratch_waves_per_se_
+                                                      ? device_scratch_waves_per_se()
                                                       : pkt.scratch_wave_stride_per_se;
       if (scoreboard_id >= scratch_wave_stride_per_se) {
         return VmAccessOutcome::Malformed;
@@ -1036,8 +1036,8 @@ VmAccessOutcome CommandProcessor::init_wavefront_regs(ComputeUnitCore *cu, Wavef
       if (cu->arch() == rocjitsu::IsaFamily::Cdna5) {
         const uint32_t shader_engine_count =
             std::max(scratch_wave_divisor_, scratch_shader_engine_count_);
-        scratch_slots =
-            static_cast<uint64_t>(scratch_xcc_count_) * shader_engine_count * scratch_waves_per_se_;
+        scratch_slots = static_cast<uint64_t>(scratch_xcc_count_) * shader_engine_count *
+                        device_scratch_waves_per_se();
       }
       if (scratch_slots == 0 ||
           per_wave_size > std::numeric_limits<size_t>::max() / scratch_slots) {
@@ -1254,6 +1254,14 @@ void CommandProcessor::layout_scratch_ids() {
     scratch_waves_per_se_ =
         std::max(scratch_waves_per_se_, cu->scratch_scoreboard_base() + cu->scratch_slots_per_cu());
   }
+}
+
+uint32_t CommandProcessor::device_scratch_waves_per_se() const {
+  uint32_t waves = scratch_waves_per_se_;
+  for (const CommandProcessor *peer : xcd_peers_) {
+    waves = std::max(waves, peer->scratch_waves_per_se_);
+  }
+  return waves;
 }
 
 void CommandProcessor::set_scratch_xcc_layout_for_test(uint32_t xcc_id, uint32_t xcc_count) {
@@ -4949,8 +4957,10 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
     }
   }
 
+  // A fanned-out dispatch may run on any XCD, so the cap is the widest XCD's
+  // bound. Each CU still admits only the IDs it owns.
   if (private_segment_fixed_size > 0 && arch == rocjitsu::IsaFamily::Cdna5) {
-    scratch_wave_limit_per_se = std::min(scratch_wave_limit_per_se, scratch_waves_per_se_);
+    scratch_wave_limit_per_se = std::min(scratch_wave_limit_per_se, device_scratch_waves_per_se());
   }
 
   DispatchEntry dp{};

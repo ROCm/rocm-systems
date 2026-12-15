@@ -589,6 +589,11 @@ public:
   /// extent of the CUs' fixed ID ranges (set_scratch_slots_per_cu()).
   uint32_t scratch_waves_per_se() const { return scratch_waves_per_se_; }
 
+  /// @brief The largest scratch_waves_per_se() of any XCD, this one if it has
+  /// no peers. CDNA5 scratch addresses use it as the shader-engine stride, so
+  /// the XCDs of a device lay out disjoint slot ranges in one pool.
+  uint32_t device_scratch_waves_per_se() const;
+
   /// @brief Return LDS targets selected by a cluster multicast mask.
   /// @details Resolve targets only after all cluster peers have been admitted.
   /// Dispatch plugin callbacks may run before cluster admission is complete.
