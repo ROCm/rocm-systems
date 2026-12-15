@@ -858,6 +858,9 @@ graph:
   Unit_hipStreamBeginCapture_Negative_SameGraphFromTwoStreams:
     <<: *level_default
     tags: [capture]
+  Unit_hipStreamBeginCapture_DestroyCapturingStreamsConcurrently:
+    <<: *level_default
+    tags: [capture]
   Unit_hipGraphAddMemcpyNode1D_Functional:
     <<: *level_default
     tags: [node]

@@ -3067,6 +3067,50 @@ HIP_TEST_CASE(Unit_hipStreamBeginCapture_Negative_SameGraphFromTwoStreams) {
 #endif
 
 /**
+ * Test Description
+ * ------------------------
+ *    - Streams that are capturing are destroyed mid-capture from several threads at once.
+ * Destroying a capturing stream invalidates and ends its capture and destroys its graph,
+ * while the other threads' teardowns scan the captures still in progress. No teardown may
+ * reach a graph that another thread is destroying, and every stream ends up destroyed.
+ * Test source
+ * ------------------------
+ *    - catch\unit\graph\hipStreamBeginCapture.cc
+ * Test requirements
+ * ------------------------
+ *    - HIP_VERSION >= 7.2
+ */
+HIP_TEST_CASE(Unit_hipStreamBeginCapture_DestroyCapturingStreamsConcurrently) {
+  constexpr int kThreads = 4;
+  constexpr int kIterations = 100;
+  for (int iteration = 0; iteration < kIterations; ++iteration) {
+    std::vector<hipStream_t> streams(kThreads);
+    for (auto& stream : streams) {
+      HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
+      HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeRelaxed));
+      dummyKernel<<<1, 1, 0, stream>>>();
+      HIP_CHECK(hipGetLastError());
+    }
+    std::atomic<int> ready{0};
+    std::vector<std::thread> threads;
+    for (auto stream : streams) {
+      threads.emplace_back([stream, &ready] {
+        // Start all destroys together so their teardowns overlap.
+        ready.fetch_add(1);
+        while (ready.load() < kThreads) {
+          std::this_thread::yield();
+        }
+        HIP_CHECK_THREAD(hipStreamDestroy(stream));
+      });
+    }
+    for (auto& thread : threads) {
+      thread.join();
+    }
+    HIP_CHECK_THREAD_FINALIZE();
+  }
+}
+
+/**
  * End doxygen group GraphTest.
  * @}
  */
