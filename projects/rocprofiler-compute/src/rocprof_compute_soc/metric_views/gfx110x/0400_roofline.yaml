@@ -12,6 +12,9 @@ tables:
     peak: empirical
   - metric: compute.valu_flops_f64
     peak: empirical
+  - metric: gcea.dram_rd_bw
+    label: VRAM Bandwidth
+    peak: empirical
   - metric: gl1.gl2_bw
     label: GL2 Cache Bandwidth
     peak: empirical

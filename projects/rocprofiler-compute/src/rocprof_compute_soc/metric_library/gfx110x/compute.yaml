@@ -129,6 +129,7 @@ compute.valu_flops:
     single-issue (128 FLOPs/CU/cycle). VOPD dual-issue doubles throughput (FP32 to 256,
     FP16 packed to 512 FLOPs/CU/cycle). Uses aggregate instruction counter.
   peak: $max_sclk * $cu_per_gpu * 128 / 1000
+  peak_empirical: $FP32Flops_empirical_peak
 compute.valu_flops_f64:
   name: VALU FLOPs (F64)
   formula: SUM(SQ_INSTS_VALU_DP_sum * $wave_size) / SUM(End_Timestamp - Start_Timestamp)
@@ -138,6 +139,7 @@ compute.valu_flops_f64:
     (FP32 FMA rate / 32). Uses dedicated FP64 instruction counter
     (SQ_INSTS_VALU_DP_sum). FP64 is 1/32 rate of FP32 on RDNA3 (GFX11).
   peak: $max_sclk * $cu_per_gpu * 4 / 1000
+  peak_empirical: $FP64Flops_empirical_peak
 compute.wave32_lds_parameter_load_insts:
   name: WAVE32 LDS Parameter Load Instructions
   formula: AVG(SQ_INSTS_WAVE32_LDS_PARAM_LOAD_sum)
