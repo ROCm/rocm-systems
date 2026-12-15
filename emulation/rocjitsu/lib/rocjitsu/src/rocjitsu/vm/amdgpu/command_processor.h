@@ -1021,7 +1021,10 @@ private:
   /// the dispatch pool. A CP with fan-out peers also batches at one dispatch
   /// thread, on its own engine thread: a peer's grid retirement wakes it from
   /// another partition, and serially driven CUs could see that wake between
-  /// their quanta. Timing mode never batches.
+  /// their quanta. So does a CP whose ISA has cluster barriers: a batch defers
+  /// a cluster barrier's completion until it rejoins, so resolving it at once
+  /// at one thread would let the barrier's waves resume, and free their slots,
+  /// earlier than at two. Timing mode never batches.
   [[nodiscard]] bool batches_cu_quanta() const;
   /// @brief Give @p cu the driver batches_cu_quanta() and dispatch_threads_ select.
   /// @details Only several dispatch threads make the CU worker-owned. A CU batched
@@ -1154,6 +1157,9 @@ private:
   std::atomic<bool> is_primary_ = false;
   uint32_t workgroup_id_offset_ = 0;
   bool packed_tid_ = false;
+  // Whether the ISA has cluster barriers (gfx1250), which batches_cu_quanta()
+  // must then resolve at the same point however many host threads run a CU.
+  bool cluster_barriers_ = false;
   uint32_t next_dispatch_id_ = 1;
   // Step between successive dispatch ids from this CP. Set to the XCD count when
   // the SoC wires the topology so no two XCDs ever mint the same id.

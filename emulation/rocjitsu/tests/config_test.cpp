@@ -5439,6 +5439,71 @@ TEST(ConfigLoaderTest, MixedPacketSequencesDoNotFollowHostThreadCount) {
   }
 }
 
+/// The CU, in topology order, and the WAVE_HW_ID1.WGP_ID of each workgroup,
+/// by workgroup id.
+using WgpPlacements = std::map<uint32_t, std::pair<uint32_t, uint32_t>>;
+
+/// On one gfx1250 XCD of two shader engines with two two-slot CUs each, one
+/// queue dispatches a cluster of four single-wave workgroups that wait on
+/// their cluster barrier, then @p workgroups single-wave workgroups. Runs on
+/// @p dispatch_threads host dispatch threads and returns where each of the
+/// later workgroups ran.
+util::FailureOr<WgpPlacements> run_after_cluster_barrier(uint32_t workgroups,
+                                                         uint32_t dispatch_threads,
+                                                         util::DiagnosticEmitter emit_error) {
+  TwoSpiDispatch params;
+  params.arch = "cdna5";
+  params.layout = TwoCuLayout::ShaderEnginePairs;
+  params.sgprs_per_wf = {128, 128};
+  params.vgprs_per_wf = {512, 512};
+  params.num_wf_slots = {2, 2};
+  params.kernel_vgprs = 512;
+  params.vgpr_granule = 16;
+  params.wavefront_size = 32;
+  params.dispatch_threads = dispatch_threads;
+  TwoCuSoc two;
+  if (build_two_cu_soc(params, two, emit_error).failed()) {
+    return util::Result::failure();
+  }
+  auto *memory = two.soc->memory();
+  constexpr uint64_t kCluster = 0x1000, kGroups = 0x1100;
+  // s_mov_b32 s6, 0; s_barrier_signal -3; s_barrier_wait -3; s_endpgm
+  write_two_cu_kernel(params, {0xBE860080, 0xBE804EC3, 0xBF94FFFD, 0xBFB00000}, memory, kCluster);
+  // s_getreg_b32 s5, hwreg(WAVE_HW_ID1, 10, 4); s_mov_b32 s6, 1; s_endpgm
+  write_two_cu_kernel(params, {0xB8851A97, 0xBE860081, 0xBFB00000}, memory, kGroups);
+
+  test::AqlQueue queue(memory, two.soc->xcd(0)->command_processor());
+  queue.dispatch_clustered(kCluster, /*cluster_count_x=*/1, /*cluster_size_x=*/4,
+                           params.wavefront_size);
+  queue.dispatch(kGroups, workgroups * params.wavefront_size, params.wavefront_size);
+  two.engine->run();
+
+  WgpPlacements placements;
+  for (const auto &snapshot : two.halts->snapshots()) {
+    if (snapshot.sgpr(6) == 1) {
+      placements[snapshot.wg_id] = {two.cu_index(snapshot.cu_id), snapshot.sgpr(5)};
+    }
+  }
+  return placements;
+}
+
+TEST(ConfigLoaderTest, DispatchAfterClusterBarrierDoesNotFollowHostThreadCount) {
+  // The cluster fills one shader engine and the next four workgroups the
+  // other, so the fifth is placed only once a workgroup retires. The cluster
+  // retires when its barrier releases, which must take as long on one host
+  // dispatch thread as on two, so the fifth workgroup lands on the same WGP.
+  util::StringDiagnostic diagnostic;
+  auto serial = run_after_cluster_barrier(5, 1, diagnostic.emitter());
+  ASSERT_TRUE(serial.succeeded()) << diagnostic.message();
+  auto threaded = run_after_cluster_barrier(5, 2, diagnostic.emitter());
+  ASSERT_TRUE(threaded.succeeded()) << diagnostic.message();
+  ASSERT_EQ(serial.value().size(), 5u);
+  for (const auto &[group, expected] : serial.value()) {
+    EXPECT_EQ(threaded.value().at(group), expected)
+        << "workgroup " << group << " (CU, WGP_ID) with one dispatch thread vs two";
+  }
+}
+
 TEST(ConfigLoaderTest, PoolReadyWakeupRunsOutsideTheWaveStateLock) {
   // A fan-out XCD's CUs wake its command processor through their pool-ready
   // callback, which takes the command processor's queue lock. Queue teardown
