@@ -19,7 +19,6 @@ __global__ void ginPutBwKernel(ncclDevComm comm, ncclWindow_t dWindow, ncclWindo
 
   ncclSymPtr<int> dbuf = ncclSymPtr<int>(dWindow, offset * sizeof(int));
   ncclSymPtr<int> sbuf = ncclSymPtr<int>(sWindow, offset * sizeof(int));
-  const GinPutFn ginPutFn = ginPutFns[isSourceBufDev][isDestBufDev];
 
   const int lastActive = (int)(blockDim.x - 1);
 
@@ -33,19 +32,20 @@ __global__ void ginPutBwKernel(ncclDevComm comm, ncclWindow_t dWindow, ncclWindo
   for (int i = 0; i < iters; i++) {
     if constexpr (aggregateRequests) {
       if (threadIdx.x != lastActive) {
-        ginPutFn(gin, team, peer, dbuf, sbuf, numElems, ncclGin_None{}, ncclGin_None{}, ncclCoopThread{},
-                 ncclGin_None{}, cuda::thread_scope_thread, cuda::thread_scope_thread, optFlags | ncclGinOptFlagsAggregateRequests);
+        ginPutSegment(isSourceBufDev, isDestBufDev, gin, team, peer, dbuf, sbuf, numElems, ncclGin_None{},
+                      ncclGin_None{}, ncclCoopThread{}, ncclGin_None{}, cuda::thread_scope_thread,
+                      cuda::thread_scope_thread, optFlags | ncclGinOptFlagsAggregateRequests);
       }
       __syncthreads();
       if (threadIdx.x == lastActive) {
-        ginPutFn(gin, team, peer, dbuf, sbuf, numElems, ncclGin_None{},
-                 ncclGin_None{}, ncclCoopThread{}, ncclGin_None{}, cuda::thread_scope_thread,
-                 cuda::thread_scope_thread, optFlags);
+        ginPutSegment(isSourceBufDev, isDestBufDev, gin, team, peer, dbuf, sbuf, numElems, ncclGin_None{},
+                      ncclGin_None{}, ncclCoopThread{}, ncclGin_None{}, cuda::thread_scope_thread,
+                      cuda::thread_scope_thread, optFlags);
       }
     } else {
-      ginPutFn(gin, team, peer, dbuf, sbuf, numElems, ncclGin_None{},
-               ncclGin_None{}, ncclCoopThread{}, ncclGin_None{}, cuda::thread_scope_thread, cuda::thread_scope_thread,
-               optFlags);
+      ginPutSegment(isSourceBufDev, isDestBufDev, gin, team, peer, dbuf, sbuf, numElems, ncclGin_None{},
+                    ncclGin_None{}, ncclCoopThread{}, ncclGin_None{}, cuda::thread_scope_thread,
+                    cuda::thread_scope_thread, optFlags);
     }
     if constexpr (skipCreditCheck) {
       if (i % flushEvery == 0) gin.flush(ncclCoopCta{});

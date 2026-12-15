@@ -20,7 +20,6 @@ __global__ void ginGetBwKernel(ncclDevComm comm, ncclWindow_t rWindow, ncclWindo
 
   ncclSymPtr<int> rbuf = ncclSymPtr<int>(rWindow, offset * sizeof(int));
   ncclSymPtr<int> lbuf = ncclSymPtr<int>(lWindow, offset * sizeof(int));
-  const GinGetFn ginGetFn = ginGetFns[isLocalBufDev][isRemoteBufDev];
 
   constexpr uint32_t optFlags =
     skipCreditCheck ? ncclGinOptFlagsMaySkipCreditCheck : ncclGinOptFlagsDefault;
@@ -32,17 +31,18 @@ __global__ void ginGetBwKernel(ncclDevComm comm, ncclWindow_t rWindow, ncclWindo
   for (int i = 0; i < iters; i++) {
     if constexpr (aggregateRequests) {
       if (threadIdx.x != lastActive) {
-        ginGetFn(gin, team, peer, rbuf.window, rbuf.offset, lbuf.window, lbuf.offset, myBytes, ncclCoopThread{},
-                 ncclGin_None{}, optFlags | ncclGinOptFlagsAggregateRequests);
+        ginGetSegment(isLocalBufDev, isRemoteBufDev, gin, team, peer, rbuf.window, rbuf.offset, lbuf.window,
+                      lbuf.offset, myBytes, ncclCoopThread{}, ncclGin_None{},
+                      optFlags | ncclGinOptFlagsAggregateRequests);
       }
       __syncthreads();
       if (threadIdx.x == lastActive) {
-        ginGetFn(gin, team, peer, rbuf.window, rbuf.offset, lbuf.window, lbuf.offset, myBytes, ncclCoopThread{},
-                 ncclGin_None{}, optFlags);
+        ginGetSegment(isLocalBufDev, isRemoteBufDev, gin, team, peer, rbuf.window, rbuf.offset, lbuf.window,
+                      lbuf.offset, myBytes, ncclCoopThread{}, ncclGin_None{}, optFlags);
       }
     } else {
-      ginGetFn(gin, team, peer, rbuf.window, rbuf.offset, lbuf.window, lbuf.offset, myBytes, ncclCoopThread{},
-               ncclGin_None{}, optFlags);
+      ginGetSegment(isLocalBufDev, isRemoteBufDev, gin, team, peer, rbuf.window, rbuf.offset, lbuf.window,
+                    lbuf.offset, myBytes, ncclCoopThread{}, ncclGin_None{}, optFlags);
     }
     if constexpr (skipCreditCheck) {
       if (i % flushEvery == 0) gin.flush(ncclCoopCta{});

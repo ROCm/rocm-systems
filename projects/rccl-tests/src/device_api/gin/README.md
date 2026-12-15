@@ -149,12 +149,21 @@ $ mpirun -np 2 ./build/device_api/gin/throughput/ginPutBW_perf \
 * HIP does not accept `HOST_NUMA` allocations, so `host` memory is allocated
   as plain host memory rather than on the NUMA node closest to the GPU. Bind
   each rank (for example `mpirun --bind-to numa`) to control where it lands.
-* The throughput tests pick the put/get segment type through a table of device
-  function pointers, as upstream does. AMDGPU compiles those as real indirect
-  calls, which raises the register use of the `--gin_skip_credit_check` kernels
-  to 156 (120 VGPRs + 36 AGPRs) on gfx942/gfx950. A 1024-thread CTA needs at
-  most 128, so `-t` above 768 cannot launch with that flag (the occupancy API
-  reports 0 resident blocks). Without it 1024 threads fit.
+* Upstream picks the put/get segment type (device, mixed or host memory)
+  through a table of device function pointers. AMDGPU compiles that as a real
+  indirect call and sizes the kernel for the largest function in the module,
+  which takes the `--gin_skip_credit_check` throughput kernels to 156
+  registers (120 VGPRs + 36 AGPRs) on gfx942/gfx950. A 1024-thread CTA can use
+  at most 128, so with `-t` above 768 such a kernel does not launch: the
+  occupancy API reports 0 resident blocks, and the launch itself looks
+  successful but the queue then aborts with `HSA_STATUS_ERROR_INVALID_ISA`.
+  hipcc has no equivalent of nvcc's `-maxrregcount` to cap the callees.
+  The throughput tests (`ginPutBW`, `ginGetBW`) therefore branch on the buffer
+  placement instead (`ginPutSegment`/`ginGetSegment` in `utils/common.h`), which
+  inlines and needs at most 75 registers, so 1024 threads work. On CUDA those
+  wrappers still go through the upstream tables. The latency tests keep the
+  tables: they only run with `-t 1`, and the put and get ping kernels use
+  exactly 128 registers, so lifting that restriction would need the same change.
 * The put ping-pong latency test releases each flag store to system scope
   before the put, because the NIC reads the flag straight from memory and the
   store can otherwise still be in the GPU L2.

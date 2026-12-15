@@ -76,6 +76,69 @@ __device__ static const GinPutFn ginPutFns[2][2] = {
   {ginPutMixed, ginPutDevice},
 };
 
+#if defined(__HIP_DEVICE_COMPILE__)
+/*
+ * Same selection as ginGetFns/ginPutFns, as a branch on the (grid-uniform)
+ * buffer placement instead of a call through the table.
+ *
+ * AMDGPU cannot inline an indirect call, and it sizes a kernel that makes one
+ * for the worst callee in the module: the throughput kernels end up needing
+ * 156 registers with --gin_skip_credit_check (120 VGPRs + 36 AGPRs). A
+ * 1024-thread CTA can use at most 128, so such a CTA fails to launch and the
+ * queue aborts with HSA_STATUS_ERROR_INVALID_ISA; anything above 768 threads is
+ * affected. Calling the functions directly lets them inline (at most 75
+ * registers). There is no hipcc equivalent of nvcc's -maxrregcount that would
+ * cap the callees instead, and the latency kernels, which stay on the tables,
+ * only run with a single thread.
+ */
+NCCL_DEVICE_INLINE void ginGetSegment(bool isLocalBufDev, bool isRemoteBufDev, ncclGin& gin, ncclTeam team, int peer,
+                                      ncclWindow_t remoteWnd, size_t remoteOffset, ncclWindow_t localWnd,
+                                      size_t localOffset, size_t bytes, ncclCoopThread coop, ncclGin_None descriptor,
+                                      uint32_t optFlags) {
+  if (isLocalBufDev && isRemoteBufDev) {
+    ginGetDevice(gin, team, peer, remoteWnd, remoteOffset, localWnd, localOffset, bytes, coop, descriptor, optFlags);
+  } else if (isLocalBufDev || isRemoteBufDev) {
+    ginGetMixed(gin, team, peer, remoteWnd, remoteOffset, localWnd, localOffset, bytes, coop, descriptor, optFlags);
+  } else {
+    ginGetHostNuma(gin, team, peer, remoteWnd, remoteOffset, localWnd, localOffset, bytes, coop, descriptor, optFlags);
+  }
+}
+
+NCCL_DEVICE_INLINE void ginPutSegment(bool isSourceBufDev, bool isDestBufDev, ncclGin& gin, ncclTeam team, int peer,
+                                      ncclSymPtr<int> dstElts, ncclSymPtr<int> srcElts, size_t nElts,
+                                      ncclGin_None remoteAction, ncclGin_None localAction, ncclCoopThread coop,
+                                      ncclGin_None descriptor, cuda::thread_scope givenRelease,
+                                      cuda::thread_scope requiredRelease, uint32_t optFlags) {
+  if (isSourceBufDev && isDestBufDev) {
+    ginPutDevice(gin, team, peer, dstElts, srcElts, nElts, remoteAction, localAction, coop, descriptor, givenRelease,
+                 requiredRelease, optFlags);
+  } else if (isSourceBufDev || isDestBufDev) {
+    ginPutMixed(gin, team, peer, dstElts, srcElts, nElts, remoteAction, localAction, coop, descriptor, givenRelease,
+                requiredRelease, optFlags);
+  } else {
+    ginPutHostNuma(gin, team, peer, dstElts, srcElts, nElts, remoteAction, localAction, coop, descriptor,
+                   givenRelease, requiredRelease, optFlags);
+  }
+}
+#else
+NCCL_DEVICE_INLINE void ginGetSegment(bool isLocalBufDev, bool isRemoteBufDev, ncclGin& gin, ncclTeam team, int peer,
+                                      ncclWindow_t remoteWnd, size_t remoteOffset, ncclWindow_t localWnd,
+                                      size_t localOffset, size_t bytes, ncclCoopThread coop, ncclGin_None descriptor,
+                                      uint32_t optFlags) {
+  ginGetFns[isLocalBufDev][isRemoteBufDev](gin, team, peer, remoteWnd, remoteOffset, localWnd, localOffset, bytes,
+                                           coop, descriptor, optFlags);
+}
+
+NCCL_DEVICE_INLINE void ginPutSegment(bool isSourceBufDev, bool isDestBufDev, ncclGin& gin, ncclTeam team, int peer,
+                                      ncclSymPtr<int> dstElts, ncclSymPtr<int> srcElts, size_t nElts,
+                                      ncclGin_None remoteAction, ncclGin_None localAction, ncclCoopThread coop,
+                                      ncclGin_None descriptor, cuda::thread_scope givenRelease,
+                                      cuda::thread_scope requiredRelease, uint32_t optFlags) {
+  ginPutFns[isSourceBufDev][isDestBufDev](gin, team, peer, dstElts, srcElts, nElts, remoteAction, localAction, coop,
+                                          descriptor, givenRelease, requiredRelease, optFlags);
+}
+#endif // __HIP_DEVICE_COMPILE__
+
 #else // __CUDA_ARCH__ >= 700
 
 __device__ static const GinGetFn ginGetFns[2][2] = {};
