@@ -2116,33 +2116,50 @@ TEST(XcdDistributionTest, Cdna5QueueAdmissionCapsScratchButKeepsGeneralWaveSlots
       << "the scratch limit reduced residency for a kernel without private memory";
 }
 
-/// A gfx1250 SoC with one XCD per entry of @p wave_slots, each with one shader
-/// engine of two compute units that have those wave slots, and 32 scratch IDs
-/// per compute unit. With @p wgps, each compute unit is a single-CU WGP.
-std::string cdna5_one_engine_xcds(const std::vector<std::array<uint32_t, 2>> &wave_slots,
-                                  bool wgps) {
-  std::string xcds;
-  for (size_t xcd = 0; xcd < wave_slots.size(); ++xcd) {
-    std::string cus;
-    for (uint32_t cu = 0; cu < 2; ++cu) {
-      const std::string entry = std::format(R"({{"name": "cu{}", "type": "compute_unit",
-          "config": [{{"key": "num_wf_slots", "value": "{}"}}]}})",
-                                            cu, wave_slots[xcd][cu]);
-      cus +=
-          (cu == 0 ? "" : ", ") +
-          (wgps ? std::format(R"({{"name": "wgp{}", "type": "wgp", "children": [{}]}})", cu, entry)
-                : entry);
+/// The wave slots of the two compute units of a shader engine.
+using EngineWaveSlots = std::array<uint32_t, 2>;
+
+/// A gfx1250 SoC with one XCD per entry of @p xcds, each with one shader engine
+/// per entry of its list, of two compute units that have those wave slots, and
+/// 32 scratch IDs per compute unit. With @p wgps, each compute unit is a
+/// single-CU WGP.
+std::string cdna5_xcds(const std::vector<std::vector<EngineWaveSlots>> &xcds, bool wgps) {
+  std::string children;
+  for (size_t xcd = 0; xcd < xcds.size(); ++xcd) {
+    std::string engines;
+    for (size_t se = 0; se < xcds[xcd].size(); ++se) {
+      std::string cus;
+      for (uint32_t cu = 0; cu < 2; ++cu) {
+        const std::string entry = std::format(R"({{"name": "cu{}", "type": "compute_unit",
+            "config": [{{"key": "num_wf_slots", "value": "{}"}}]}})",
+                                              cu, xcds[xcd][se][cu]);
+        cus += (cu == 0 ? "" : ", ") +
+               (wgps ? std::format(R"({{"name": "wgp{}", "type": "wgp", "children": [{}]}})", cu,
+                                   entry)
+                     : entry);
+      }
+      engines += std::format(R"(, {{"name": "se{}", "type": "shader_engine", "children": [{}]}})",
+                             se, cus);
     }
-    xcds += std::format(R"(, {{"name": "xcd{}", "type": "xcd", "children": [
-        {{"name": "l2", "type": "l2_cache"}}, {{"name": "cp", "type": "command_processor"}},
-        {{"name": "se0", "type": "shader_engine", "children": [{}]}}]}})",
-                        xcd, cus);
+    children += std::format(R"(, {{"name": "xcd{}", "type": "xcd", "children": [
+        {{"name": "l2", "type": "l2_cache"}}, {{"name": "cp", "type": "command_processor"}}{}]}})",
+                            xcd, engines);
   }
   return R"({"config_version": 1, "num_threads": 1, "vm": {"arch": "cdna5", "gpu": {"device":
       {"num_sdma_engines": 0, "max_slots_scratch_cu": 32}}},
       "topology": {"root": {"name": "soc", "type": "soc", "children": [
         {"name": "vram", "type": "gpu_memory"})" +
-         xcds + R"(]}, "links": []}})";
+         children + R"(]}, "links": []}})";
+}
+
+/// cdna5_xcds() with one shader engine per XCD, whose compute units have the
+/// wave slots of that XCD's entry of @p wave_slots.
+std::string cdna5_one_engine_xcds(const std::vector<EngineWaveSlots> &wave_slots, bool wgps) {
+  std::vector<std::vector<EngineWaveSlots>> xcds;
+  for (const EngineWaveSlots &slots : wave_slots) {
+    xcds.push_back({slots});
+  }
+  return cdna5_xcds(xcds, wgps);
 }
 
 /// A gfx1250 kernel that keeps each work-item's flat ID plus 1 in its private
@@ -2212,59 +2229,84 @@ std::vector<uint32_t> cdna5_scratch_round_trip_kernel() {
   return code;
 }
 
+/// Run one 32-lane workgroup per XCD of the gfx1250 SoC @p config on a fan-out
+/// queue without a queue-provided scratch stride. Each workgroup stores its
+/// lanes' values to scratch and reloads them once every lane of the grid has
+/// stored. Expect XCD i to have @p engines[i] shader engines with a per-engine
+/// scratch bound of @p bounds[i], and every lane to reload its own value.
+void expect_cdna5_fanout_scratch_round_trip(const std::string &config,
+                                            std::span<const uint32_t> engines,
+                                            std::span<const uint32_t> bounds) {
+  XcdDistributionFixture fx;
+  ASSERT_TRUE(test::load_valid_config_from_string(config, fx.loaded, 1));
+  ASSERT_NO_FATAL_FAILURE(fx.initialize_loaded());
+  const auto num_xcds = static_cast<uint32_t>(bounds.size());
+  ASSERT_EQ(fx.soc->num_xcds(), num_xcds);
+  for (uint32_t xcd = 0; xcd < num_xcds; ++xcd) {
+    ASSERT_EQ(fx.soc->xcd(xcd)->num_shader_engines(), engines[xcd]);
+    ASSERT_EQ(fx.soc->xcd(xcd)->command_processor()->scratch_waves_per_se(), bounds[xcd]);
+  }
+
+  using namespace rocjitsu::amdhsa;
+  constexpr uint64_t kKernelAddress = 0x50000;
+  constexpr uint64_t kArgumentsAddress = 0x60000;
+  constexpr uint64_t kOutputAddress = 0x61000;
+  const uint32_t lanes = num_xcds * kCdna5WavefrontSize;
+  kernel_descriptor_t kd{};
+  kd.kernel_code_entry_byte_offset = sizeof(kd);
+  kd.private_segment_fixed_size = 4;
+  RJ_AMDHSA_BITS_SET(kd.kernel_code_properties, KERNEL_CODE_PROPERTY_ENABLE_WAVEFRONT_SIZE32, 1);
+  RJ_AMDHSA_BITS_SET(kd.kernel_code_properties,
+                     KERNEL_CODE_PROPERTY_ENABLE_SGPR_KERNARG_SEGMENT_PTR, 1);
+  RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_ENABLE_PRIVATE_SEGMENT, 1);
+  RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_USER_SGPR_COUNT, 2);
+  RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X, 1);
+  const std::vector<uint32_t> code = cdna5_scratch_round_trip_kernel();
+  fx.memory->load_image(reinterpret_cast<const uint8_t *>(&kd), sizeof(kd), kKernelAddress);
+  fx.memory->load_image(reinterpret_cast<const uint8_t *>(code.data()),
+                        code.size() * sizeof(uint32_t), kKernelAddress + sizeof(kd));
+  const std::array<uint64_t, 3> arguments = {kOutputAddress, lanes, 0};
+  fx.memory->load_image(reinterpret_cast<const uint8_t *>(arguments.data()), sizeof(arguments),
+                        kArgumentsAddress);
+
+  auto *cp = fx.soc->xcd(0)->command_processor();
+  auto queue = test::make_fanout_queue(fx.memory, cp);
+  queue->dispatch(kKernelAddress, lanes, kCdna5WavefrontSize, kArgumentsAddress);
+  fx.engine->run();
+
+  EXPECT_EQ(fx.soc->dispatched_workgroups_per_xcd(), std::vector<uint64_t>(num_xcds, 1));
+  EXPECT_FALSE(cp->queue_faulted_for_test(1, 0));
+  for (uint32_t workgroup = 0; workgroup < num_xcds; ++workgroup) {
+    uint32_t wrong = 0;
+    for (uint32_t lane = 0; lane < kCdna5WavefrontSize; ++lane) {
+      const uint32_t id = workgroup * kCdna5WavefrontSize + lane;
+      wrong += fx.memory->read32(kOutputAddress + id * sizeof(uint32_t)) != id + 1;
+    }
+    EXPECT_EQ(wrong, 0u) << "workgroup " << workgroup << " read another's private memory";
+  }
+}
+
 // Without a queue-provided stride, every XCD's scratch slots start at its
 // index times the device's largest per-engine bound. With each XCD's own
 // bound, XCD 2's slots (2 x 60) and XCD 3's (3 x 40) would both start at 120.
 TEST(XcdDistributionTest, Cdna5FanoutScratchStrideIsTheLargestXcdBound) {
   for (const bool wgps : {false, true}) {
     SCOPED_TRACE(wgps ? "single-CU WGPs" : "compute units");
-    XcdDistributionFixture fx;
-    ASSERT_TRUE(test::load_valid_config_from_string(
-        cdna5_one_engine_xcds({{{32, 32}}, {{32, 32}}, {{28, 28}}, {{8, 8}}}, wgps), fx.loaded, 1));
-    ASSERT_NO_FATAL_FAILURE(fx.initialize_loaded());
-    ASSERT_EQ(fx.soc->num_xcds(), 4u);
-    const std::array<uint32_t, 4> bounds = {64, 64, 60, 40};
-    for (uint32_t xcd = 0; xcd < bounds.size(); ++xcd) {
-      ASSERT_EQ(fx.soc->xcd(xcd)->command_processor()->scratch_waves_per_se(), bounds[xcd]);
-    }
+    expect_cdna5_fanout_scratch_round_trip(
+        cdna5_one_engine_xcds({{{32, 32}}, {{32, 32}}, {{28, 28}}, {{8, 8}}}, wgps),
+        std::array<uint32_t, 4>{1, 1, 1, 1}, std::array<uint32_t, 4>{64, 64, 60, 40});
+  }
+}
 
-    using namespace rocjitsu::amdhsa;
-    constexpr uint64_t kKernelAddress = 0x50000;
-    constexpr uint64_t kArgumentsAddress = 0x60000;
-    constexpr uint64_t kOutputAddress = 0x61000;
-    constexpr uint32_t kLanes = 4 * kCdna5WavefrontSize;
-    kernel_descriptor_t kd{};
-    kd.kernel_code_entry_byte_offset = sizeof(kd);
-    kd.private_segment_fixed_size = 4;
-    RJ_AMDHSA_BITS_SET(kd.kernel_code_properties, KERNEL_CODE_PROPERTY_ENABLE_WAVEFRONT_SIZE32, 1);
-    RJ_AMDHSA_BITS_SET(kd.kernel_code_properties,
-                       KERNEL_CODE_PROPERTY_ENABLE_SGPR_KERNARG_SEGMENT_PTR, 1);
-    RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_ENABLE_PRIVATE_SEGMENT, 1);
-    RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_USER_SGPR_COUNT, 2);
-    RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X, 1);
-    const std::vector<uint32_t> code = cdna5_scratch_round_trip_kernel();
-    fx.memory->load_image(reinterpret_cast<const uint8_t *>(&kd), sizeof(kd), kKernelAddress);
-    fx.memory->load_image(reinterpret_cast<const uint8_t *>(code.data()),
-                          code.size() * sizeof(uint32_t), kKernelAddress + sizeof(kd));
-    const std::array<uint64_t, 3> arguments = {kOutputAddress, kLanes, 0};
-    fx.memory->load_image(reinterpret_cast<const uint8_t *>(arguments.data()), sizeof(arguments),
-                          kArgumentsAddress);
-
-    auto *cp = fx.soc->xcd(0)->command_processor();
-    auto queue = test::make_fanout_queue(fx.memory, cp);
-    queue->dispatch(kKernelAddress, kLanes, kCdna5WavefrontSize, kArgumentsAddress);
-    fx.engine->run();
-
-    EXPECT_EQ(fx.soc->dispatched_workgroups_per_xcd(), std::vector<uint64_t>(4, 1));
-    EXPECT_FALSE(cp->queue_faulted_for_test(1, 0));
-    for (uint32_t workgroup = 0; workgroup < 4; ++workgroup) {
-      uint32_t wrong = 0;
-      for (uint32_t lane = 0; lane < kCdna5WavefrontSize; ++lane) {
-        const uint32_t id = workgroup * kCdna5WavefrontSize + lane;
-        wrong += fx.memory->read32(kOutputAddress + id * sizeof(uint32_t)) != id + 1;
-      }
-      EXPECT_EQ(wrong, 0u) << "workgroup " << workgroup << " read another's private memory";
-    }
+// Every XCD's scratch slots also start at its index times the device's
+// largest shader-engine count. With each XCD's own count, XCD 1's first
+// engine (1 x 2 x 64) and XCD 2 (2 x 1 x 64) would both start at slot 128.
+TEST(XcdDistributionTest, Cdna5FanoutScratchUsesTheLargestXcdEngineCount) {
+  for (const bool wgps : {false, true}) {
+    SCOPED_TRACE(wgps ? "single-CU WGPs" : "compute units");
+    expect_cdna5_fanout_scratch_round_trip(
+        cdna5_xcds({{{32, 32}}, {{32, 32}, {32, 32}}, {{28, 28}}, {{16, 16}}}, wgps),
+        std::array<uint32_t, 4>{1, 2, 1, 1}, std::array<uint32_t, 4>{64, 64, 60, 48});
   }
 }
 

@@ -979,8 +979,9 @@ VmAccessOutcome CommandProcessor::init_wavefront_regs(ComputeUnitCore *cu, Wavef
         return VmAccessOutcome::Complete;
       }
     } else if (cu->arch() == rocjitsu::IsaFamily::Cdna5 || pkt.queue_ptr != 0) {
-      const uint32_t shader_engine_count =
-          std::max(scratch_wave_divisor_, scratch_shader_engine_count_);
+      // Every XCD lays out its slots with the device's engine count, so the
+      // XCDs' slot ranges are disjoint even if their engine counts differ.
+      const uint32_t shader_engine_count = device_scratch_shader_engine_count();
       const uint32_t shader_engine_id = wf->shader_engine_id();
       const uint32_t scoreboard_id = wf->scratch_scoreboard_id();
       assert(shader_engine_id < shader_engine_count);
@@ -1034,10 +1035,8 @@ VmAccessOutcome CommandProcessor::init_wavefront_regs(ComputeUnitCore *cu, Wavef
       // physical XCC/SE/scoreboard address space instead of logical grid slots.
       uint64_t scratch_slots = static_cast<uint64_t>(pkt.grid_total_wgs()) * waves_per_wg;
       if (cu->arch() == rocjitsu::IsaFamily::Cdna5) {
-        const uint32_t shader_engine_count =
-            std::max(scratch_wave_divisor_, scratch_shader_engine_count_);
-        scratch_slots = static_cast<uint64_t>(scratch_xcc_count_) * shader_engine_count *
-                        device_scratch_waves_per_se();
+        scratch_slots = static_cast<uint64_t>(scratch_xcc_count_) *
+                        device_scratch_shader_engine_count() * device_scratch_waves_per_se();
       }
       if (scratch_slots == 0 ||
           per_wave_size > std::numeric_limits<size_t>::max() / scratch_slots) {
@@ -1262,6 +1261,14 @@ uint32_t CommandProcessor::device_scratch_waves_per_se() const {
     waves = std::max(waves, peer->scratch_waves_per_se_);
   }
   return waves;
+}
+
+uint32_t CommandProcessor::device_scratch_shader_engine_count() const {
+  uint32_t engines = std::max(scratch_wave_divisor_, scratch_shader_engine_count_);
+  for (const CommandProcessor *peer : xcd_peers_) {
+    engines = std::max({engines, peer->scratch_wave_divisor_, peer->scratch_shader_engine_count_});
+  }
+  return engines;
 }
 
 void CommandProcessor::set_scratch_xcc_layout_for_test(uint32_t xcc_id, uint32_t xcc_count) {

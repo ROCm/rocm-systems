@@ -594,6 +594,11 @@ public:
   /// the XCDs of a device lay out disjoint slot ranges in one pool.
   uint32_t device_scratch_waves_per_se() const;
 
+  /// @brief The largest shader-engine count of any XCD, this one's if it has
+  /// no peers. Scratch addresses use it as the XCC stride in engines, so the
+  /// XCDs of a device lay out disjoint slot ranges in one pool.
+  uint32_t device_scratch_shader_engine_count() const;
+
   /// @brief Return LDS targets selected by a cluster multicast mask.
   /// @details Resolve targets only after all cluster peers have been admitted.
   /// Dispatch plugin callbacks may run before cluster admission is complete.
