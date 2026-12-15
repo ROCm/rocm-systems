@@ -135,3 +135,26 @@ want a more aggressive configuration, for example:
 $ mpirun -np 2 ./build/device_api/gin/throughput/ginPutBW_perf \
     --gin_op put_signal -c 16 -t 32 --gin_rsm cta --gin_ag --gin_skip_credit_check
 ```
+
+## RCCL on AMD GPUs
+
+* The GIN backend is selected with `NCCL_GIN_TYPE`. The kernels contain only
+  the backends compiled into RCCL's device headers, and the binaries exit with
+  an error if the communicator uses any other one. rocSHMEM GDA and Anvil SDMA
+  need an RCCL built with rocSHMEM GIN support.
+* RCCL's AMD GIN backends (PROXY, rocSHMEM GDA, Anvil SDMA) do not act on
+  `ncclGinOptFlagsAggregateRequests` or `ncclGinOptFlagsMaySkipCreditCheck`.
+  `--gin_ag` and `--gin_skip_credit_check` therefore only change the
+  benchmark's own synchronization and flush pattern.
+* HIP does not accept `HOST_NUMA` allocations, so `host` memory is allocated
+  as plain host memory rather than on the NUMA node closest to the GPU. Bind
+  each rank (for example `mpirun --bind-to numa`) to control where it lands.
+* The throughput tests pick the put/get segment type through a table of device
+  function pointers, as upstream does. AMDGPU compiles those as real indirect
+  calls, which raises the register use of the `--gin_skip_credit_check` kernels
+  to 156 (120 VGPRs + 36 AGPRs) on gfx942/gfx950. A 1024-thread CTA needs at
+  most 128, so `-t` above 768 cannot launch with that flag (the occupancy API
+  reports 0 resident blocks). Without it 1024 threads fit.
+* The put ping-pong latency test releases each flag store to system scope
+  before the put, because the NIC reads the flag straight from memory and the
+  store can otherwise still be in the GPU L2.

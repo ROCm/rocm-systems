@@ -9,7 +9,7 @@ template <bool skipCreditCheck, bool aggregateRequests, bool strongSignal,
           ncclGinResourceSharingMode rsm>
 __global__ void ginPutSignalBwKernel(ncclDevComm comm, ncclWindow_t devWindow, int iters, size_t numElems,
                                        int queueDepth, size_t maxElems) {
-#if __CUDA_ARCH__ >= 700
+#if defined(__HIP_DEVICE_COMPILE__) || __CUDA_ARCH__ >= 700
   const int tag = blockIdx.x;
   ncclTeam team = ncclTeamWorld(comm);
   const int peer = team.rank ^ 1;

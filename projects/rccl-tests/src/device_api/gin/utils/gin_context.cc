@@ -4,20 +4,27 @@
 #include <cuda.h>
 
 static ncclResult_t ncclTestGinHostAlloc(void** ptr, size_t size) {
-#if CUDART_VERSION >= 12020
+#if defined(__HIP_PLATFORM_AMD__) || CUDART_VERSION >= 12020
   size_t granularity = 0;
-  CUdevice currentDev;
   CUmemAllocationProp prop = {};
   CUmemAccessDesc accessDesc = {};
   CUmemGenericAllocationHandle handle;
   int cudaDev, cpuNumaNodeId = -1;
 
   CUDACHECK(cudaGetDevice(&cudaDev));
+#if defined(__HIP_PLATFORM_AMD__)
+  // CLR rejects HostNuma locations and accepts only host id 0, as in RCCL's ncclCuMemHostAlloc.
+  const CUmemLocationType hostLocationType = hipMemLocationTypeHost;
+  cpuNumaNodeId = 0;
+#else
+  const CUmemLocationType hostLocationType = CU_MEM_LOCATION_TYPE_HOST_NUMA;
+  CUdevice currentDev;
   CUCHECK(cuDeviceGet(&currentDev, cudaDev));
   CUCHECK(cuDeviceGetAttribute(&cpuNumaNodeId, CU_DEVICE_ATTRIBUTE_HOST_NUMA_ID, currentDev));
-
   if (cpuNumaNodeId < 0) cpuNumaNodeId = 0;
-  prop.location.type = CU_MEM_LOCATION_TYPE_HOST_NUMA;
+#endif
+
+  prop.location.type = hostLocationType;
   prop.location.id = cpuNumaNodeId;
   prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
   prop.requestedHandleTypes = CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR;
@@ -33,7 +40,7 @@ static ncclResult_t ncclTestGinHostAlloc(void** ptr, size_t size) {
   accessDesc.flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
   CUCHECK(cuMemSetAccess((CUdeviceptr)*ptr, size, &accessDesc, 1));
 
-  accessDesc.location.type = CU_MEM_LOCATION_TYPE_HOST_NUMA;
+  accessDesc.location.type = hostLocationType;
   accessDesc.location.id = cpuNumaNodeId;
   CUCHECK(cuMemSetAccess((CUdeviceptr)*ptr, size, &accessDesc, 1));
 
@@ -46,15 +53,17 @@ static ncclResult_t ncclTestGinHostAlloc(void** ptr, size_t size) {
 }
 
 static ncclResult_t ncclTestGinHostFree(void* ptr) {
-#if CUDART_VERSION >= 12020
+#if defined(__HIP_PLATFORM_AMD__) || CUDART_VERSION >= 12020
   if (ptr == nullptr) return ncclSuccess;
 
   CUmemGenericAllocationHandle handle;
+  CUdeviceptr base;
   size_t size = 0;
 
   CUCHECK(cuMemRetainAllocationHandle(&handle, ptr));
   CUCHECK(cuMemRelease(handle));
-  CUCHECK(cuMemGetAddressRange(nullptr, &size, (CUdeviceptr)ptr));
+  // HIP dereferences the base pointer without a null check (ROCM-2696).
+  CUCHECK(cuMemGetAddressRange(&base, &size, (CUdeviceptr)ptr));
   CUCHECK(cuMemUnmap((CUdeviceptr)ptr, size));
   CUCHECK(cuMemRelease(handle));
   CUCHECK(cuMemAddressFree((CUdeviceptr)ptr, size));
@@ -84,12 +93,38 @@ static int checkNcclVersion(void) {
   return runtimeVersion;
 }
 
+#ifdef NCCL_GIN_BACKEND_MASK_ALL
+/*
+ * RCCL compiles only the GIN backends in NCCL_GIN_BACKEND_MASK_ALL into the
+ * benchmark kernels, and a context of any other backend is dispatched as one
+ * of those and faults on the device, so reject it here instead.
+ */
+static void checkGinBackendCompiled(ncclComm_t comm) {
+  ncclCommProperties_t props = NCCL_COMM_PROPERTIES_INITIALIZER;
+  NCCLCHECK_FATAL(ncclCommQueryProperties(comm, &props));
+  if (props.ginType == NCCL_GIN_TYPE_NONE) {
+    fprintf(stderr, "Error: GIN is not enabled on this communicator.\n");
+    MPI_Abort(MPI_COMM_WORLD, 1);
+  }
+  if (!((NCCL_GIN_BACKEND_MASK_ALL >> (unsigned)props.ginType) & 1u)) {
+    fprintf(stderr,
+            "Error: the communicator uses GIN type %d (NCCL_GIN_TYPE), but these benchmarks were built "
+            "without that backend (compiled-in backend mask 0x%x).\n",
+            (int)props.ginType, (unsigned)(NCCL_GIN_BACKEND_MASK_ALL));
+    MPI_Abort(MPI_COMM_WORLD, 1);
+  }
+}
+#endif
+
 size_t ncclTestGinMaxBufferBytes(void) {
   return 20ULL * (1ULL << 31);
 }
 
 void ncclTestGinDevCommCreate(ncclComm_t comm, const ginArgs_t* args, ginContext_t* ctx) {
   const int runtimeVersion = checkNcclVersion();
+#ifdef NCCL_GIN_BACKEND_MASK_ALL
+  checkGinBackendCompiled(comm);
+#endif
   int windowFlags = NCCL_WIN_DEFAULT;
 #if NCCL_VERSION_CODE >= NCCL_VERSION(2, 32, 3)
   if (runtimeVersion >= NCCL_VERSION(2, 32, 3)) windowFlags = NCCL_WIN_GIN_ONLY;

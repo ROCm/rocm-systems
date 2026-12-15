@@ -8,7 +8,7 @@
 template <bool skipCreditCheck, ncclGinResourceSharingMode rsm>
 __global__ void ginPutPingPongKernel(ncclDevComm comm, ncclWindow_t devWindow, size_t numElems, int iters,
                                 int queueDepth) {
-#if __CUDA_ARCH__ >= 700
+#if defined(__HIP_DEVICE_COMPILE__) || __CUDA_ARCH__ >= 700
   ncclTeam team = ncclTeamWorld(comm);
   ncclGin gin(comm, 0, rsm);
 
@@ -22,6 +22,15 @@ __global__ void ginPutPingPongKernel(ncclDevComm comm, ncclWindow_t devWindow, s
 
   int* lastElem = (int*)ncclGetLocalPointer(devWindow, 0) + (numElems - 1);
 
+#if defined(__HIP_PLATFORM_AMD__)
+  // The NIC reads lastElem from memory right after the store below, and on AMD
+  // that store can still be sitting in the GPU L2 unless it is released to
+  // system scope first.
+  constexpr cuda::thread_scope requiredRelease = cuda::thread_scope_system;
+#else
+  constexpr cuda::thread_scope requiredRelease = cuda::thread_scope_thread;
+#endif
+
   int serverSign = 1;
   int clientSign = -1;
   for (int i = 0; i < iters; i++) {
@@ -30,14 +39,14 @@ __global__ void ginPutPingPongKernel(ncclDevComm comm, ncclWindow_t devWindow, s
       cuda::atomic_thread_fence(cuda::memory_order_acquire, cuda::thread_scope_system);
       *lastElem = clientSign;
       gin.put(team, 1, dbuf, sbuf, numElems, ncclGin_None{}, ncclGin_None{}, ncclCoopThread{},
-              ncclGin_None{}, cuda::thread_scope_thread, cuda::thread_scope_thread, optFlags);
+              ncclGin_None{}, cuda::thread_scope_thread, requiredRelease, optFlags);
       if constexpr (skipCreditCheck) {
         if (i % flushEvery == 0) gin.flush(ncclCoopThread{});
       }
     } else {
       *lastElem = serverSign;
       gin.put(team, 0, dbuf, sbuf, numElems, ncclGin_None{}, ncclGin_None{}, ncclCoopThread{},
-              ncclGin_None{}, cuda::thread_scope_thread, cuda::thread_scope_thread, optFlags);
+              ncclGin_None{}, cuda::thread_scope_thread, requiredRelease, optFlags);
       if constexpr (skipCreditCheck) {
         if (i % flushEvery == 0) gin.flush(ncclCoopThread{});
       }

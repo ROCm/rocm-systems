@@ -23,7 +23,7 @@ using GinGetFn = void (*)(ncclGin&, ncclTeam, int, ncclWindow_t, size_t, ncclWin
 using GinPutFn = void (*)(ncclGin&, ncclTeam, int, ncclSymPtr<int>, ncclSymPtr<int>, size_t, ncclGin_None,
                           ncclGin_None, ncclCoopThread, ncclGin_None, cuda::thread_scope, cuda::thread_scope, uint32_t);
 
-#if __CUDA_ARCH__ >= 700
+#if defined(__HIP_DEVICE_COMPILE__) || __CUDA_ARCH__ >= 700
 
 NCCL_DEVICE_INLINE void ginGetDevice(ncclGin& gin, ncclTeam team, int peer, ncclWindow_t remoteWnd,
                                      size_t remoteOffset, ncclWindow_t localWnd, size_t localOffset, size_t bytes,
@@ -107,7 +107,7 @@ __device__ static const GinPutFn ginPutFns[2][2] = {};
   CUresult _e = (cmd); \
   if (_e != CUDA_SUCCESS) { \
     const char* _s = nullptr; \
-    cuGetErrorString(_e, &_s); \
+    (void)cuGetErrorString(_e, &_s); \
     fprintf(stderr, "Failed: CUDA driver error %s:%d '%s'\n", __FILE__, __LINE__, _s); \
     return ncclUnhandledCudaError; \
   } \

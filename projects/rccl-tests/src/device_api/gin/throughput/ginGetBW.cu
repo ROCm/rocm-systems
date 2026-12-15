@@ -8,7 +8,7 @@
 template <bool skipCreditCheck, bool aggregateRequests, ncclGinResourceSharingMode rsm>
 __global__ void ginGetBwKernel(ncclDevComm comm, ncclWindow_t rWindow, ncclWindow_t lWindow, size_t numElems,
                                int iters, int queueDepth, size_t maxElems, bool isRemoteBufDev, bool isLocalBufDev) {
-#if __CUDA_ARCH__ >= 700
+#if defined(__HIP_DEVICE_COMPILE__) || __CUDA_ARCH__ >= 700
   const int tag = blockIdx.x;
   ncclTeam team = ncclTeamWorld(comm);
   const int peer = team.rank ^ 1;

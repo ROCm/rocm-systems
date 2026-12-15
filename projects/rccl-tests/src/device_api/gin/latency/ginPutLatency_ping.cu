@@ -7,7 +7,7 @@
 
 template <bool skipCreditCheck, ncclGinResourceSharingMode rsm>
 __global__ void ginPutPingKernel(ncclDevComm comm, ncclWindow_t dWindow, ncclWindow_t sWindow, size_t numElems, int iters, bool isDestBufDev, bool isSourceBufDev) {
-#if __CUDA_ARCH__ >= 700
+#if defined(__HIP_DEVICE_COMPILE__) || __CUDA_ARCH__ >= 700
   ncclTeam team = ncclTeamWorld(comm);
   ncclGin gin(comm, 0, rsm);
 
