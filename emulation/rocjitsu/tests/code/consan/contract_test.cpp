@@ -146,6 +146,19 @@ Manifest barrier_example(const TargetProfile &target, uint32_t wave_size, ScopeK
   return manifest;
 }
 
+Manifest publication_example() {
+  Manifest manifest = example();
+  manifest.target = 1250;
+  manifest.scope = ScopeKind::DevicePublication;
+  manifest.original_text_bytes = 160;
+  manifest.entry.original_descriptor_offset = 192;
+  manifest.entry.workgroup_id_scalar = kWorkgroupIdTtmp9Selector;
+  manifest.sites.resize(1);
+  manifest.sites.front().original_offset = 32;
+  manifest.publication = PublicationFacts{.atomic_offset = 100};
+  return manifest;
+}
+
 TEST(ConSanBoundedLaunch, FourCompleteGroupsKeepAllPartialWaves) {
   Manifest manifest = example();
   manifest.target = 1250;
@@ -587,6 +600,122 @@ TEST_F(ConSanContract, RequiredWorkgroupShapeSurvivesEncodingAndConstrainsLaunch
     EXPECT_TRUE(validate_manifest(manifest, error_.emitter()).failed());
     EXPECT_TRUE(encode_manifest(manifest, error_.emitter()).failed());
   }
+}
+
+TEST_F(ConSanContract, PublicationWorkgroupMetadataMustPermitOneComplete64ThreadGroup) {
+  Manifest manifest = publication_example();
+  manifest.entry.maximum_workgroup_size = 64;
+  for (const std::array<uint32_t, 3> &shape : {std::array<uint32_t, 3>{}, {64, 1, 1}}) {
+    manifest.entry.required_workgroup_size = shape;
+    const FailureOr<std::vector<uint8_t>> encoded = encode_manifest(manifest, error_.emitter());
+    ASSERT_TRUE(encoded.succeeded()) << error_.message();
+    const FailureOr<Manifest> decoded = decode_manifest(encoded.value(), error_.emitter());
+    ASSERT_TRUE(decoded.succeeded()) << error_.message();
+    EXPECT_EQ(decoded.value(), manifest);
+    EXPECT_TRUE(plan_launch(decoded.value(), {{64, 1, 1}, {64, 1, 1}}, 8, 0).succeeded());
+  }
+  manifest.entry.required_workgroup_size = {};
+  const FailureOr<std::vector<uint8_t>> encoded = encode_manifest(manifest, error_.emitter());
+  ASSERT_TRUE(encoded.succeeded()) << error_.message();
+
+  struct Case {
+    uint32_t maximum;
+    std::array<uint32_t, 3> required;
+  };
+  for (const Case &test : {Case{32, {}}, Case{128, {128, 1, 1}}, Case{64, {32, 2, 1}}}) {
+    SCOPED_TRACE(test.maximum);
+    manifest.entry.maximum_workgroup_size = test.maximum;
+    manifest.entry.required_workgroup_size = test.required;
+    EXPECT_TRUE(validate_manifest(manifest, error_.emitter()).failed());
+    EXPECT_EQ(error_.message(),
+              "device publication requires metadata permitting a 64x1x1 workgroup");
+    EXPECT_TRUE(encode_manifest(manifest, error_.emitter()).failed());
+    bytes_ = encoded.value();
+    put32(quota_offset() - 5 * sizeof(uint32_t), test.maximum);
+    for (size_t axis = 0; axis < test.required.size(); ++axis)
+      put32(quota_offset() - (3 - axis) * sizeof(uint32_t), test.required[axis]);
+    rehash();
+    EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
+    EXPECT_EQ(error_.message(),
+              "device publication requires metadata permitting a 64x1x1 workgroup");
+  }
+}
+
+TEST_F(ConSanContract, PublicationRejectsTransferIssuedBeforeTheAtomicAndCompletedAfterIt) {
+  Manifest manifest = publication_example();
+  const FailureOr<std::vector<uint8_t>> native = encode_manifest(manifest, error_.emitter());
+  ASSERT_TRUE(native.succeeded()) << error_.message();
+  ASSERT_TRUE(decode_manifest(native.value(), error_.emitter()).succeeded()) << error_.message();
+
+  SiteFacts &site = manifest.sites.front();
+  site.origin = AccessOrigin::AsyncToLds;
+  site.original_size = site.prepared_guest_size = 12;
+  site.original_completion_wait = 140;
+  EXPECT_TRUE(validate_manifest(manifest, error_.emitter()).failed());
+  EXPECT_EQ(error_.message(), "device publication requires native LDS sites");
+  EXPECT_TRUE(encode_manifest(manifest, error_.emitter()).failed());
+
+  const uint64_t atomic_offset = manifest.publication->atomic_offset;
+  manifest.scope = ScopeKind::NativeLdsNoSynchronization;
+  manifest.publication.reset();
+  const FailureOr<std::vector<uint8_t>> ordinary = encode_manifest(manifest, error_.emitter());
+  ASSERT_TRUE(ordinary.succeeded()) << error_.message();
+  bytes_ = ordinary.value();
+  put32(kHeader + 124, static_cast<uint32_t>(ScopeKind::DevicePublication));
+  const size_t table = bytes_.size();
+  bytes_.resize(table + 12);
+  ASSERT_TRUE(wire::write_u64(bytes_, table, atomic_offset));
+  reframe();
+  EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
+  EXPECT_EQ(error_.message(), "device publication requires native LDS sites");
+}
+
+TEST_F(ConSanContract, CheckedPublicationStoreRangeMustCoverAB32) {
+  Manifest manifest = publication_example();
+  PublicationFacts &publication = *manifest.publication;
+  publication.possible_stores = {140};
+  for (uint32_t version : {kPublicationProofVersion, kPublicationOutcomeProofVersion}) {
+    SCOPED_TRACE(version);
+    publication.version = version;
+    publication.store_base_argument = 8;
+    publication.store_extent = 4;
+    const FailureOr<std::vector<uint8_t>> encoded = encode_manifest(manifest, error_.emitter());
+    ASSERT_TRUE(encoded.succeeded()) << error_.message();
+    const FailureOr<Manifest> decoded = decode_manifest(encoded.value(), error_.emitter());
+    ASSERT_TRUE(decoded.succeeded()) << error_.message();
+    EXPECT_EQ(decoded.value(), manifest);
+
+    // The extent is followed by the single store PC.
+    const size_t extent_offset = encoded.value().size() - sizeof(uint64_t) - sizeof(uint32_t);
+    ASSERT_EQ(wire::read_u32(encoded.value(), extent_offset), 4u);
+    for (uint32_t extent : {1u, 2u, 3u}) {
+      SCOPED_TRACE(extent);
+      publication.store_extent = extent;
+      EXPECT_TRUE(validate_manifest(manifest, error_.emitter()).failed());
+      EXPECT_EQ(error_.message(), "invalid publication store bounds");
+      EXPECT_TRUE(encode_manifest(manifest, error_.emitter()).failed());
+
+      bytes_ = encoded.value();
+      put32(extent_offset, extent);
+      rehash();
+      EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
+      EXPECT_EQ(error_.message(), "invalid publication store bounds");
+    }
+
+    publication.store_extent = 0;
+    publication.store_base_argument = 0;
+    EXPECT_TRUE(encode_manifest(manifest, error_.emitter()).succeeded()) << error_.message();
+  }
+
+  // Version 1 bounds are never trusted by replay. Keep their existing decoding.
+  publication.version = 1;
+  publication.store_extent = 1;
+  publication.store_base_argument = 8;
+  const FailureOr<std::vector<uint8_t>> legacy = encode_manifest(manifest, error_.emitter());
+  ASSERT_TRUE(legacy.succeeded()) << error_.message();
+  const FailureOr<Manifest> legacy_decoded = decode_manifest(legacy.value(), error_.emitter());
+  ASSERT_TRUE(legacy_decoded.succeeded()) << error_.message();
+  EXPECT_EQ(legacy_decoded.value(), manifest);
 }
 
 TEST_F(ConSanContract, EveryTruncatedPrefixAndTrailingBytesAreRejected) {

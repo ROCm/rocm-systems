@@ -22,6 +22,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_resolve.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_static_resolve.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/valu_operand_bytes.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
@@ -844,6 +845,14 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
   auto access = [&](RegisterRef reg, uint64_t lanes, uint8_t bytes, bool write) {
     if (write && reg.cls == RegClass::EXEC && checks_gds_source_lifetime(wf.cu().arch())) {
       return;
+    }
+    // A load into the preserved bytes can also race the conversion. Only a producer
+    // confined to those bytes adds a dependency beyond the ordinary write check.
+    if (write && reg.cls == RegClass::VGPR && bytes != 0xf && lanes &&
+        wf.cu().arch() == IsaFamily::Rdna4 && fp8_partial_destination(inst.amdgpu_operation()) &&
+        pending_.pending(reg, false)) {
+      check_pending(pending_.canonical(reg), lanes, uint8_t(0xf & ~bytes), false, kUnordered,
+                    nullptr, bytes);
     }
     this->access(reg, lanes, bytes, write);
   };
@@ -2719,7 +2728,7 @@ void MemoryWaitScoreboard::access_pending(RegisterRef reg, uint64_t lanes, uint8
 
 void MemoryWaitScoreboard::check_pending(RegisterRef reg, uint64_t lanes, uint8_t bytes, bool write,
                                          WriteOrder ordered_write_order,
-                                         const DeferredWrite *deferred) {
+                                         const DeferredWrite *deferred, uint8_t excluded_bytes) {
   const bool ordered_write = write && ordered_write_order.fifo != kUnordered;
   bool retire_reported = false;
   for (auto &event : events_) {
@@ -2731,7 +2740,7 @@ void MemoryWaitScoreboard::check_pending(RegisterRef reg, uint64_t lanes, uint8_
       retire_reported = true;
       continue;
     }
-    if ((!write && event.holds_source()) ||
+    if ((event.bytes & excluded_bytes) || (!write && event.holds_source()) ||
         (ordered_write && event.order == ordered_write_order.fifo &&
          ordered_vmem_writebacks(event.writeback, ordered_write_order.writeback) &&
          event.ordered_overwrite) ||

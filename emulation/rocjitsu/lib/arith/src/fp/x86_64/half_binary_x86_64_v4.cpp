@@ -68,6 +68,52 @@ __m512i narrow(__m512 value, unsigned rounding, bool saturate) {
   return result;
 }
 
+// Narrow 16 FP32 values directly to 16 packed FP16 encodings with guest rounding and saturation.
+__m256i narrow_packed(__m512 value, unsigned rounding, bool saturate) {
+  __m256i half;
+  switch (rounding) {
+  case 1:
+    half = _mm512_cvtps_ph(value, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC);
+    break;
+  case 2:
+    half = _mm512_cvtps_ph(value, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC);
+    break;
+  case 3:
+    half = _mm512_cvtps_ph(value, _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);
+    break;
+  default:
+    half = _mm512_cvtps_ph(value, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    break;
+  }
+  if (saturate) {
+    auto magnitude = _mm512_and_si512(_mm512_castps_si512(value), _mm512_set1_epi32(0x7fffffff));
+    auto finite = _mm512_cmplt_epi32_mask(magnitude, _mm512_set1_epi32(0x7f800000));
+    auto infinity = _mm256_cmpeq_epi16_mask(_mm256_and_si256(half, _mm256_set1_epi16(0x7fff)),
+                                            _mm256_set1_epi16(0x7c00));
+    half = _mm256_mask_sub_epi16(half, __mmask16(finite & infinity), half, _mm256_set1_epi16(1));
+  }
+  return half;
+}
+
+// Reorder 16 packed FP16 halves within each 32-bit lane according to op_sel flags.
+// Each 32-bit lane holds the low half in the even word and the high half in the odd word,
+// so exchanging a lane's halves swaps each word pair and selecting one half broadcasts it.
+__m256i select_packed_halves(__m256i value, bool lo_high, bool hi_low) {
+  constexpr int kSwapHalves = _MM_SHUFFLE(2, 3, 0, 1);
+  constexpr int kBothFromHigh = _MM_SHUFFLE(3, 3, 1, 1);
+  constexpr int kBothFromLow = _MM_SHUFFLE(2, 2, 0, 0);
+  if (!lo_high && !hi_low) {
+    return value;
+  }
+  if (lo_high && hi_low) {
+    return _mm256_shufflelo_epi16(_mm256_shufflehi_epi16(value, kSwapHalves), kSwapHalves);
+  }
+  if (lo_high) {
+    return _mm256_shufflelo_epi16(_mm256_shufflehi_epi16(value, kBothFromHigh), kBothFromHigh);
+  }
+  return _mm256_shufflelo_epi16(_mm256_shufflehi_epi16(value, kBothFromLow), kBothFromLow);
+}
+
 // Flush promoted FP16 subnormal inputs while retaining zero signs.
 __m512 flush(__m512 value) {
   auto bits = _mm512_castps_si512(value);
@@ -75,6 +121,95 @@ __m512 flush(__m512 value) {
                                       _mm512_set1_epi32(0x38800000));
   return _mm512_castsi512_ps(
       _mm512_mask_and_epi32(bits, tiny, bits, _mm512_set1_epi32(0x80000000U)));
+}
+
+// General packed FP16 arithmetic for nonzero modifiers, directed rounding, FTZ, saturation, or
+// preserved signaling NaNs. Kept out of line so the common unmodified entry stays frameless.
+template <rocjitsu::arith::Binary Op>
+[[gnu::noinline]] void half_binary_packed_general_v4(uint64_t flags, uint32_t exec_mask,
+                                                     uint32_t instruction_flags, uint32_t *d,
+                                                     const uint32_t *a, const uint32_t *b,
+                                                     bool exact, bool preserve_input_snan) {
+  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  const bool saturate = flags & RJ_ARITH_FP16_OVFL;
+  const bool ftz_in = flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+  const bool ftz_out = flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+  const bool clamp = instruction_flags & RJ_ARITH_PK_CLAMP;
+  // Source negation is an XOR of the two FP16 sign bits held in one 32-bit lane.
+  const uint32_t neg_a = ((instruction_flags & RJ_ARITH_PK_NEG_LO_A) ? 0x00008000U : 0U) |
+                         ((instruction_flags & RJ_ARITH_PK_NEG_HI_A) ? 0x80000000U : 0U);
+  const uint32_t neg_b = ((instruction_flags & RJ_ARITH_PK_NEG_LO_B) ? 0x00008000U : 0U) |
+                         ((instruction_flags & RJ_ARITH_PK_NEG_HI_B) ? 0x80000000U : 0U);
+  const auto neg_a_vector = _mm256_set1_epi32(int(neg_a));
+  const auto neg_b_vector = _mm256_set1_epi32(int(neg_b));
+  const bool lo_a_high = instruction_flags & RJ_ARITH_PK_LO_A_HIGH;
+  const bool hi_a_low = instruction_flags & RJ_ARITH_PK_HI_A_LOW;
+  const bool lo_b_high = instruction_flags & RJ_ARITH_PK_LO_B_HIGH;
+  const bool hi_b_low = instruction_flags & RJ_ARITH_PK_HI_B_LOW;
+  const bool has_opsel = lo_a_high || hi_a_low || lo_b_high || hi_b_low;
+
+  __m256i out[4];
+  for (int chunk = 0; chunk < 4; ++chunk) {
+    auto raw_a = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + 8 * chunk));
+    auto raw_b = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + 8 * chunk));
+    if (has_opsel) {
+      raw_a = select_packed_halves(raw_a, lo_a_high, hi_a_low);
+      raw_b = select_packed_halves(raw_b, lo_b_high, hi_b_low);
+    }
+    if (neg_a) {
+      raw_a = _mm256_xor_si256(raw_a, neg_a_vector);
+    }
+    if (neg_b) {
+      raw_b = _mm256_xor_si256(raw_b, neg_b_vector);
+    }
+    auto x = _mm512_cvt_roundph_ps(raw_a, _MM_FROUND_NO_EXC);
+    auto y = _mm512_cvt_roundph_ps(raw_b, _MM_FROUND_NO_EXC);
+    if (ftz_in) {
+      x = flush(x);
+      y = flush(y);
+    }
+    __m512 value;
+    if constexpr (Op == rocjitsu::arith::Binary::Mul) {
+      value = _mm512_mul_round_ps(x, y, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    } else {
+      value = add(x, y, rounding);
+    }
+    __mmask16 any_nan = 0;
+    if (exact) {
+      any_nan = _mm512_cmp_ps_mask(value, value, _CMP_UNORD_Q);
+      if (any_nan) {
+        value = _mm512_mask_mov_ps(value, _mm512_cmp_ps_mask(y, y, _CMP_UNORD_Q), y);
+        value = _mm512_mask_mov_ps(value, _mm512_cmp_ps_mask(x, x, _CMP_UNORD_Q), x);
+      }
+    }
+    auto tiny = ftz_out ? rounds_below(value, 0x38800000, rounding) : __mmask16(0);
+    if (clamp) {
+      auto clamped = _mm512_min_ps(_mm512_max_ps(value, _mm512_setzero_ps()), _mm512_set1_ps(1.0f));
+      if (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) {
+        auto result_nan = exact ? any_nan : _mm512_cmp_ps_mask(value, value, _CMP_UNORD_Q);
+        value = _mm512_mask_mov_ps(clamped, result_nan, value);
+      } else {
+        value = clamped;
+      }
+    }
+    auto encoded = narrow_packed(value, rounding, saturate);
+    if (preserve_input_snan && any_nan && (!clamp || (flags & RJ_ARITH_FP_DX10_CLAMP_OFF))) {
+      auto nan_x = _mm256_cmpgt_epu16_mask(_mm256_and_si256(raw_a, _mm256_set1_epi16(0x7fff)),
+                                           _mm256_set1_epi16(0x7c00));
+      auto nan_y = _mm256_cmpgt_epu16_mask(_mm256_and_si256(raw_b, _mm256_set1_epi16(0x7fff)),
+                                           _mm256_set1_epi16(0x7c00));
+      encoded = _mm256_mask_mov_epi16(encoded, nan_y, raw_b);
+      encoded = _mm256_mask_mov_epi16(encoded, nan_x, raw_a);
+    }
+    if (ftz_out) {
+      encoded = _mm256_mask_mov_epi16(encoded, tiny,
+                                      _mm256_and_si256(encoded, _mm256_set1_epi16(short(0x8000))));
+    }
+    out[chunk] = encoded;
+  }
+  for (int chunk = 0; chunk < 4; ++chunk) {
+    _mm256_mask_storeu_epi32(d + 8 * chunk, __mmask8(exec_mask >> (8 * chunk)), out[chunk]);
+  }
 }
 } // namespace
 
@@ -85,6 +220,61 @@ template <Binary Op, bool Packed>
 void half_binary_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
                            uint32_t *d, const uint32_t *a, const uint32_t *b, bool exact,
                            bool preserve_input_snan) {
+  if constexpr (Packed) {
+    constexpr uint64_t kGeneralFlags = RJ_ARITH_FP_ROUND_MASK | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                                       RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP16_OVFL;
+    if (instruction_flags || (flags & kGeneralFlags)) {
+      half_binary_packed_general_v4<Op>(flags, exec_mask, instruction_flags, d, a, b, exact,
+                                        preserve_input_snan);
+      return;
+    }
+    // Common unmodified RNE path: process 16 contiguous FP16 values per ZMM without setup overhead.
+    __m256i out[4];
+    for (int chunk = 0; chunk < 4; ++chunk) {
+      auto raw_a = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + 8 * chunk));
+      auto raw_b = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + 8 * chunk));
+      auto x = _mm512_cvt_roundph_ps(raw_a, _MM_FROUND_NO_EXC);
+      auto y = _mm512_cvt_roundph_ps(raw_b, _MM_FROUND_NO_EXC);
+      __m512 value;
+      if constexpr (Op == Binary::Mul) {
+        value = _mm512_mul_round_ps(x, y, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+      } else {
+        value = _mm512_add_round_ps(x, y, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+      }
+      __mmask16 any_nan = 0;
+      if (exact) {
+        any_nan = _mm512_cmp_ps_mask(value, value, _CMP_UNORD_Q);
+        if (__builtin_expect(any_nan != 0, 0)) {
+          value = _mm512_mask_mov_ps(value, _mm512_cmp_ps_mask(y, y, _CMP_UNORD_Q), y);
+          value = _mm512_mask_mov_ps(value, _mm512_cmp_ps_mask(x, x, _CMP_UNORD_Q), x);
+        }
+      }
+      auto encoded = _mm512_cvtps_ph(value, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+      if (__builtin_expect(preserve_input_snan && any_nan != 0, 0)) {
+        auto nan_x = _mm256_cmpgt_epu16_mask(_mm256_and_si256(raw_a, _mm256_set1_epi16(0x7fff)),
+                                             _mm256_set1_epi16(0x7c00));
+        auto nan_y = _mm256_cmpgt_epu16_mask(_mm256_and_si256(raw_b, _mm256_set1_epi16(0x7fff)),
+                                             _mm256_set1_epi16(0x7c00));
+        encoded = _mm256_mask_mov_epi16(encoded, nan_y, raw_b);
+        encoded = _mm256_mask_mov_epi16(encoded, nan_x, raw_a);
+      }
+      out[chunk] = encoded;
+    }
+    if (exec_mask == UINT32_MAX) {
+      for (int chunk = 0; chunk < 4; ++chunk) {
+        _mm256_storeu_si256(reinterpret_cast<__m256i *>(d + 8 * chunk), out[chunk]);
+      }
+    } else {
+      for (int chunk = 0; chunk < 4; ++chunk) {
+        _mm256_mask_storeu_epi32(d + 8 * chunk, __mmask8(exec_mask >> (8 * chunk)), out[chunk]);
+      }
+    }
+    return;
+  }
+  // Every packed instantiation returned above: v4 instantiates Packed only for
+  // Add and Mul, whose one caller sits behind `if constexpr (arithmetic)`, and
+  // packed selection leaves through selection_f16_x86_64_v4 before reaching it.
+  // The remaining body therefore serves the unpacked halves alone.
   const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
   const bool saturate = flags & RJ_ARITH_FP16_OVFL;
   const int d_shift = instruction_flags & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
