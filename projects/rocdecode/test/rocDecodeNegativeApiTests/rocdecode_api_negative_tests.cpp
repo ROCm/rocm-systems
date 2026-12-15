@@ -22,12 +22,10 @@ THE SOFTWARE.
 */
 
 #include "rocdecode_api_negative_tests.h"
+
 #include <cstdint>
 #include <cstdio>
 #include <iterator>
-#include <string>
-#include <vector>
-
 #include <string>
 #include <vector>
 
@@ -59,12 +57,28 @@ int RocDecodeApiNegativeTests::TestInvalidCreateDecoder() {
         return EXIT_FAILURE;
     }
 
-    // Scenario 3: Pass invalid device_id in decoder_create_info
+    // Scenario 3: Pass invalid device_id in decoder_create_info. The decode capabilities of a device that doesn't exist can't be
+    // queried, so rocDecCreateDecoder must return the error that rocDecGetDecoderCaps returns for it, ROCDEC_DEVICE_INVALID,
+    // rather than report the codec as unsupported with ROCDEC_NOT_SUPPORTED. The codec config (HEVC 8-bit 4:2:0, 1920x1080) is
+    // valid, so the device_id is the only thing wrong.
     decoder_create_info_.device_id = 255; // Assuming 255 is an invalid device ID
     decoder_create_info_.num_decode_surfaces = 1;
-    rocdecode_status = rocDecCreateDecoder(&decoder_handle_, &decoder_create_info_);
-    if (rocdecode_status != ROCDEC_NOT_SUPPORTED) {
-        std::cerr << "Expected ROCDEC_NOT_SUPPORTED but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+    RocDecoderCreateInfo invalid_device_create_info = decoder_create_info_;
+    invalid_device_create_info.codec_type = rocDecVideoCodec_HEVC;
+    invalid_device_create_info.chroma_format = rocDecVideoChromaFormat_420;
+    invalid_device_create_info.width = 1920;
+    invalid_device_create_info.height = 1080;
+    RocdecDecodeCaps invalid_device_caps = {};
+    invalid_device_caps.device_id = invalid_device_create_info.device_id;
+    invalid_device_caps.codec_type = invalid_device_create_info.codec_type;
+    invalid_device_caps.chroma_format = invalid_device_create_info.chroma_format;
+    invalid_device_caps.bit_depth_minus_8 = invalid_device_create_info.bit_depth_minus_8;
+    rocDecStatus caps_status = rocDecGetDecoderCaps(&invalid_device_caps);
+    rocdecode_status = rocDecCreateDecoder(&decoder_handle_, &invalid_device_create_info);
+    if (caps_status != ROCDEC_DEVICE_INVALID || rocdecode_status != ROCDEC_DEVICE_INVALID) {
+        std::cerr << "Expected ROCDEC_DEVICE_INVALID for device_id 255 but rocDecGetDecoderCaps returned "
+                  << rocDecGetErrorName(caps_status) << " (" << caps_status << ") and rocDecCreateDecoder returned "
+                  << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
         return EXIT_FAILURE;
     }
     rocdecode_status = rocDecDestroyDecoder(decoder_handle_);
@@ -1024,6 +1038,72 @@ int RocDecodeApiNegativeTests::TestinvalidGetBitstreamPicData() {
     return EXIT_SUCCESS;
 }
 
+int RocDecodeApiNegativeTests::TestBitstreamReaderIvfPts() {
+    std::cout << "info: Executing IVF time stamp test cases for the rocDecGetBitstreamPicData API" << std::endl;
+    // Each frame must be returned with the pts from its IVF frame header. The values use all 8 bytes, the sign bit and
+    // a pts that goes backwards.
+    const int64_t frame_pts[] = {0, 1001, 0x0123456789ABCDEF, -1, 5};
+    const std::vector<uint8_t> vp9_key_frame = {0x82, 0x49, 0x83, 0x42, 0x00, 0xAA, 0xAA, 0xAA};
+    std::vector<uint8_t> ivf = {'D', 'K', 'I', 'F', 0, 0, 32, 0, 'V', 'P', '9', '0', 0x60, 0x01, 0x20, 0x01,
+                                30, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0};
+    auto add_frame = [&](int64_t pts, size_t payload_size) {
+        for (int i = 0; i < 4; i++) {
+            ivf.push_back((vp9_key_frame.size() >> (8 * i)) & 0xFF);
+        }
+        for (int i = 0; i < 8; i++) {
+            ivf.push_back((static_cast<uint64_t>(pts) >> (8 * i)) & 0xFF);
+        }
+        ivf.insert(ivf.end(), vp9_key_frame.begin(), vp9_key_frame.begin() + payload_size);
+    };
+    for (int64_t pts : frame_pts) {
+        add_frame(pts, vp9_key_frame.size());
+    }
+    // A last frame cut short by the end of the file ends the stream, so its pts must not be returned.
+    add_frame(7777, 3);
+    // Written to the working directory with C stdio. The MinGW-built test on the Windows CI fails with C++ library
+    // file I/O.
+    const char *path = "rocdecode_negative_test_vp9_ivf_pts.ivf";
+    FILE *out = fopen(path, "wb");
+    bool written = out && fwrite(ivf.data(), 1, ivf.size(), out) == ivf.size();
+    if (out && fclose(out) != 0) {
+        written = false;
+    }
+    if (!written) {
+        std::cerr << "Failed to write " << path << std::endl;
+        return EXIT_FAILURE;
+    }
+
+    int result = EXIT_SUCCESS;
+    RocdecBitstreamReader bs_reader_handle = nullptr;
+    rocDecStatus rocdecode_status = rocDecCreateBitstreamReader(&bs_reader_handle, path);
+    if (rocdecode_status != ROCDEC_SUCCESS) {
+        std::cerr << "Expected ROCDEC_SUCCESS from rocDecCreateBitstreamReader but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+        result = EXIT_FAILURE;
+    } else {
+        // The last read, of the truncated frame, is the end of the stream: no data and pts 0.
+        for (size_t i = 0; i <= std::size(frame_pts) && result == EXIT_SUCCESS; i++) {
+            bool end_of_stream = i == std::size(frame_pts);
+            int expected_size = end_of_stream ? 0 : static_cast<int>(vp9_key_frame.size());
+            int64_t expected_pts = end_of_stream ? 0 : frame_pts[i];
+            uint8_t *pic_data = nullptr;
+            int pic_size = -1;
+            int64_t pts = -2;
+            rocdecode_status = rocDecGetBitstreamPicData(bs_reader_handle, &pic_data, &pic_size, &pts);
+            if (rocdecode_status != ROCDEC_SUCCESS) {
+                std::cerr << "Read " << i << ": expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+                result = EXIT_FAILURE;
+            } else if (pic_size != expected_size || pts != expected_pts) {
+                std::cerr << "Read " << i << ": expected size " << expected_size << " and pts " << expected_pts << " but got size "
+                          << pic_size << " and pts " << pts << std::endl;
+                result = EXIT_FAILURE;
+            }
+        }
+        rocDecDestroyBitstreamReader(bs_reader_handle);
+    }
+    std::remove(path);
+    return result;
+}
+
 int RocDecodeApiNegativeTests::TestinvalidDestroyBitstreamReader() {
     std::cout << "info: Executing negative test cases for the rocDecDestroyBitstreamReader API" << std::endl;
     // Scenario 1: Pass nullptr for bs_reader_handle
@@ -1229,7 +1309,7 @@ int RocDecodeApiNegativeTests::RunTests() {
         TestinvalidGetVideoFrame() || TestinvalidGetErrorName() ||
         TestinvalidCreateVideoParser() || TestinvalidParseVideoData() || TestParseVideoDataNotifyEos() || TestinvalidDestroyVideoParser() ||
         TestinvalidCreateBitstreamReader() || TestinvalidGetBitstreamCodecType() || TestinvalidGetBitstreamBitDepth() ||
-        TestinvalidGetBitstreamPicData() || TestinvalidDestroyBitstreamReader() || TestMalformedBitstreamFiles()) {
+        TestinvalidGetBitstreamPicData() || TestBitstreamReaderIvfPts() || TestinvalidDestroyBitstreamReader() || TestMalformedBitstreamFiles()) {
             std::cerr << "One or more negative tests failed." << std::endl;
             return EXIT_FAILURE;
         } else {
