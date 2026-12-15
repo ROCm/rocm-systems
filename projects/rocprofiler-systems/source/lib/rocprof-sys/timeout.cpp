@@ -138,7 +138,8 @@ emit_backtrace_for_all_threads(double ci_timeout_seconds, double factor)
 }
 
 void
-ensure_ci_timeout_backtrace(double             ci_timeout_seconds,
+ensure_ci_timeout_backtrace(double        ci_timeout_seconds,
+                            std::uint64_t ci_timeout_total_count, pid_t root_pid,
                             std::promise<void> ci_timeout_ready)
 {
     ci_timeout_ready.set_value();
@@ -157,9 +158,6 @@ ensure_ci_timeout_backtrace(double             ci_timeout_seconds,
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::duration<double>{ ci_timeout_seconds - factor })
             .count();
-    const auto ci_timeout_total_count =
-        get_env<std::uint64_t>(env_vars::CI_TIMEOUT_COUNT, 1);
-    const auto root_pid = get_env<pid_t>(env_vars::ROOT_PROCESS, process::get_id());
 
     while(state::process::get() < state::process::Finalized &&
           ci_timeout_nitr < ci_timeout_total_count)
@@ -232,11 +230,18 @@ setup()
             action.sa_handler = ci_timeout_backtrace;
             sigaction(k_timeout_signal_v, &action, nullptr);
 
+            // read here: the watchdog must not walk environ while the main thread
+            // adds variables
+            const auto ci_timeout_total_count =
+                get_env<std::uint64_t>(env_vars::CI_TIMEOUT_COUNT, 1);
+            const auto root_pid =
+                get_env<pid_t>(env_vars::ROOT_PROCESS, process::get_id());
+
             // start a background thread that handles waiting for the timeout
             auto       ci_timeout_ready = std::promise<void>{};
             const auto ci_timeout_wait  = ci_timeout_ready.get_future();
             std::thread{ ensure_ci_timeout_backtrace, ci_timeout_seconds,
-                         std::move(ci_timeout_ready) }
+                         ci_timeout_total_count, root_pid, std::move(ci_timeout_ready) }
                 .detach();
             ci_timeout_wait.wait_for(std::chrono::seconds{ 1 });
         }
