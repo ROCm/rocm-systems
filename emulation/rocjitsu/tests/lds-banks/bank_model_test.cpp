@@ -32,6 +32,7 @@ public:
     for (uint32_t lane = 0; lane < ds.wave_size; ++lane)
       secondary.push_back(address(lane));
     ds.secondary_addresses = secondary;
+    ds.secondary_lane_mask = ds.lane_mask;
   }
 
   std::vector<uint64_t> addresses;
@@ -51,9 +52,11 @@ IssueCost cost1250(std::string_view mnemonic, bool is_load, uint32_t bytes,
   return issue_cost(Target::Gfx1250, issue.ds);
 }
 
-IssueCost atomic1250(std::string_view mnemonic, uint32_t bytes, const AddressFn &address) {
+IssueCost atomic1250(std::string_view mnemonic, AtomicKind kind, uint32_t bytes,
+                     const AddressFn &address, uint64_t lane_mask = 0xffffffff) {
   Issue issue(mnemonic, false, 32, bytes, address);
-  issue.ds.is_atomic = true;
+  issue.ds.atomic = kind;
+  issue.ds.lane_mask = lane_mask;
   return issue_cost(Target::Gfx1250, issue.ds);
 }
 
@@ -240,18 +243,130 @@ TEST(LdsBankModel, Gfx1250TwoAddressSetsAreSeparatePasses) {
 
 TEST(LdsBankModel, Gfx1250Atomics) {
   const auto linear = [](uint32_t lane) -> uint64_t { return 4 * lane; };
-  const auto add_u32 = atomic1250("ds_add_u32", 4, linear);
+  const auto add_u32 = atomic1250("ds_add_u32", AtomicKind::Integer, 4, linear);
   EXPECT_EQ(add_u32.phases, 1u);
   EXPECT_FALSE(add_u32.inferred);
-  const auto add_f32 = atomic1250("ds_add_f32", 4, linear);
+  const auto add_f32 = atomic1250("ds_add_f32", AtomicKind::Float, 4, linear);
   EXPECT_EQ(add_f32.phases, 2u);
   EXPECT_FALSE(add_f32.inferred);
-  const auto add_u64 = atomic1250("ds_add_u64", 8, [](uint32_t lane) { return 8 * lane; });
+  const auto add_u64 =
+      atomic1250("ds_add_u64", AtomicKind::Integer, 8, [](uint32_t lane) { return 8 * lane; });
   EXPECT_EQ(add_u64.phases, 2u);
   EXPECT_FALSE(add_u64.inferred);
-  const auto min_u32 = atomic1250("ds_min_u32", 4, linear);
+  const auto min_u32 = atomic1250("ds_min_u32", AtomicKind::Integer, 4, linear);
   EXPECT_EQ(min_u32.phases, 1u);
   EXPECT_TRUE(min_u32.inferred);
+  const auto cmpstore = atomic1250("ds_cmpstore_b32", AtomicKind::CompareSwap, 4, linear);
+  EXPECT_EQ(cmpstore.phases, 2u);
+  EXPECT_FALSE(cmpstore.inferred);
+}
+
+// Phases depend on the decoded operation, whatever the mnemonic's spelling.
+TEST(LdsBankModel, Gfx1250AtomicKindFromOperation) {
+  const auto pair_0_16 = [](uint32_t lane) -> uint64_t { return lane == 16 ? 256 : 0; };
+  const uint64_t lanes = (1ull << 0) | (1ull << 16);
+  EXPECT_EQ(atomic1250("ds_max_f32", AtomicKind::Float, 4, pair_0_16, lanes).extra_cycles(), 0u);
+  EXPECT_EQ(atomic1250("ds_max_u32", AtomicKind::Integer, 4, pair_0_16, lanes).extra_cycles(), 1u);
+}
+
+// Measured on gfx1250 by timing 256 copies of the instruction in each of 16
+// wave32s: with M the larger of the lane counts at even and at odd dwords,
+// cycles are M from 10 lanes up; bank collisions within one parity add nothing.
+TEST(LdsBankModel, Gfx1250PackedHalfAtomics) {
+  for (std::string_view mnemonic : {"ds_pk_add_bf16", "ds_pk_add_f16"}) {
+    const auto linear =
+        atomic1250(mnemonic, AtomicKind::PackedHalf, 4, [](uint32_t lane) { return 4 * lane; });
+    EXPECT_EQ(linear.cycles, 16u) << mnemonic;
+    EXPECT_EQ(linear.extra_cycles(), 0u) << mnemonic;
+    EXPECT_FALSE(linear.inferred) << mnemonic;
+    // Lanes 0 to 7 in bank 0: 20 cycles.
+    const auto hot8 = atomic1250(mnemonic, AtomicKind::PackedHalf, 4,
+                                 [](uint32_t lane) { return lane < 8 ? 256 * lane : 4 * lane; });
+    EXPECT_EQ(hot8.cycles, 20u) << mnemonic;
+    EXPECT_EQ(hot8.extra_cycles(), 4u) << mnemonic;
+    // Every lane at an even dword, each in its own bank: 32 cycles.
+    EXPECT_EQ(
+        atomic1250(mnemonic, AtomicKind::PackedHalf, 4, [](uint32_t lane) { return 8 * lane; })
+            .cycles,
+        32u)
+        << mnemonic;
+    // Lane 1 moved into lane 0's bank adds one cycle; lane 2 moved there adds none.
+    EXPECT_EQ(atomic1250(mnemonic, AtomicKind::PackedHalf, 4,
+                         [](uint32_t lane) { return lane == 1 ? 256 : 4 * lane; })
+                  .extra_cycles(),
+              1u)
+        << mnemonic;
+    EXPECT_EQ(atomic1250(mnemonic, AtomicKind::PackedHalf, 4,
+                         [](uint32_t lane) { return lane == 2 ? 256 : 4 * lane; })
+                  .extra_cycles(),
+              0u)
+        << mnemonic;
+  }
+  // Lanes 0 and 16 alone, both at even dwords of bank 0.
+  const auto pair_0_16 = [](uint32_t lane) -> uint64_t { return lane == 16 ? 256 : 0; };
+  EXPECT_EQ(
+      atomic1250("ds_pk_add_bf16", AtomicKind::PackedHalf, 4, pair_0_16, (1ull << 0) | (1ull << 16))
+          .extra_cycles(),
+      0u);
+  EXPECT_TRUE(atomic1250("ds_pk_add_rtn_bf16", AtomicKind::PackedHalf, 4, [](uint32_t lane) {
+                return 4 * lane;
+              }).inferred);
+}
+
+TEST(LdsBankModel, AtomicLanesOnOneDwordAreUnmodelled) {
+  EXPECT_TRUE(atomic1250("ds_add_u32", AtomicKind::Integer, 4, [](uint32_t lane) {
+                return lane < 2 ? 0 : 4 * lane;
+              }).unmodelled);
+  EXPECT_FALSE(atomic1250("ds_add_u32", AtomicKind::Integer, 4, [](uint32_t lane) {
+                 return 4 * lane;
+               }).unmodelled);
+  EXPECT_FALSE(cost1250("ds_load_b32", true, 4, [](uint32_t) { return 0; }).unmodelled);
+}
+
+TEST(LdsBankModel, Gfx1250StoreB96At8Bytes) {
+  const auto cost = cost1250("ds_store_b96", false, 12, pair(0, 8, 64, 8));
+  EXPECT_EQ(cost.extra_cycles(), 0u);
+  EXPECT_FALSE(cost.inferred);
+  EXPECT_EQ(cost1250("ds_store_b96", false, 12, pair(0, 7, 64, 8)).extra_cycles(), 1u);
+}
+
+// Measured: a transposing load below its natural alignment takes the phases of
+// the plain load of its size and alignment.
+TEST(LdsBankModel, Gfx1250TransposeBelowNaturalAlignment) {
+  const auto tr16_4 =
+      cost1250("ds_load_tr16_b128", true, 16, [](uint32_t lane) { return 16 * lane + 4; });
+  EXPECT_EQ(tr16_4.phases, 4u);
+  EXPECT_FALSE(tr16_4.inferred);
+  const auto tr8_4 =
+      cost1250("ds_load_tr8_b64", true, 8, [](uint32_t lane) { return 8 * lane + 4; });
+  EXPECT_EQ(tr8_4.phases, 2u);
+  EXPECT_FALSE(tr8_4.inferred);
+  EXPECT_TRUE(cost1250("ds_load_tr16_b128", true, 16, [](uint32_t lane) {
+                return 16 * lane + 2;
+              }).inferred);
+}
+
+TEST(LdsBankModel, SuppressedLanesAreNotCosted) {
+  Issue issue("ds_read_b32", true, 64, 4, pair(0, 1, 32));
+  EXPECT_EQ(issue_cost(Target::Gfx950, issue.ds).extra_cycles(), 1u);
+  issue.ds.lane_mask &= ~2ull;
+  EXPECT_EQ(issue_cost(Target::Gfx950, issue.ds).extra_cycles(), 0u);
+  // Each address set has its own lanes.
+  Issue dual("ds_read2_b32", true, 64, 4, [](uint32_t lane) { return 4 * lane; });
+  dual.set_secondary([](uint32_t lane) { return lane == 1 ? 4 * 32 * 4 : 4 * lane + 4 * 32 * 3; });
+  EXPECT_EQ(issue_cost(Target::Gfx950, dual.ds).extra_cycles(), 1u);
+  dual.ds.secondary_lane_mask &= ~2ull;
+  EXPECT_EQ(issue_cost(Target::Gfx950, dual.ds).extra_cycles(), 0u);
+}
+
+TEST(LdsBankModel, ClippedRequestIsInferred) {
+  Issue issue("ds_load_b64", true, 32, 8, [](uint32_t lane) { return 8 * lane; });
+  std::vector<uint32_t> retained(32, 8);
+  retained[31] = 4;
+  issue.ds.retained_bytes = retained;
+  const auto cost = issue_cost(Target::Gfx1250, issue.ds);
+  EXPECT_TRUE(cost.inferred);
+  EXPECT_EQ(cost.extra_cycles(), 0u);
 }
 
 } // namespace

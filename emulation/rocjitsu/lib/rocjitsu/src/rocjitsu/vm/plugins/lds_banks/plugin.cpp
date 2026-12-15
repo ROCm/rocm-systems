@@ -9,9 +9,11 @@
 #include "rocjitsu/vm/plugins/memory_access_observation.h"
 
 #include <algorithm>
+#include <array>
 #include <format>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace rocjitsu::plugins::lds_banks {
@@ -33,14 +35,28 @@ std::string json_escape(std::string_view value) {
   return out;
 }
 
-std::optional<Target> target_of(const amdgpu::Wavefront &wf) {
-  switch (wf.cu().arch()) {
-  case rocjitsu::IsaFamily::Cdna4:
+std::optional<Target> target_of(rj_code_target_id_t code_target) {
+  switch (code_target) {
+  case ROCJITSU_CODE_TARGET_GFX950:
     return Target::Gfx950;
-  case rocjitsu::IsaFamily::Cdna5:
+  case ROCJITSU_CODE_TARGET_GFX1250:
     return Target::Gfx1250;
   default:
     return std::nullopt;
+  }
+}
+
+AtomicKind atomic_kind(amdgpu::AtomicOp op) {
+  switch (op) {
+  case amdgpu::AtomicOp::NONE:
+    return AtomicKind::None;
+  case amdgpu::AtomicOp::PK_ADD_F16:
+  case amdgpu::AtomicOp::PK_ADD_BF16:
+    return AtomicKind::PackedHalf;
+  case amdgpu::AtomicOp::CMPSWAP:
+    return AtomicKind::CompareSwap;
+  default:
+    return amdgpu::atomic_is_floating_point(op) ? AtomicKind::Float : AtomicKind::Integer;
   }
 }
 
@@ -48,8 +64,27 @@ std::optional<Target> target_of(const amdgpu::Wavefront &wf) {
 bool addresses_no_lds(std::string_view mnemonic) {
   return mnemonic.find("permute") != std::string_view::npos ||
          mnemonic.find("swizzle") != std::string_view::npos ||
-         mnemonic.find("gws") != std::string_view::npos || mnemonic.starts_with("ds_append") ||
-         mnemonic.starts_with("ds_consume");
+         mnemonic.find("gws") != std::string_view::npos;
+}
+
+/// @brief Bytes of each lane's request inside the workgroup's LDS allocation;
+///        empty when every active request falls inside it.
+std::span<const uint32_t> retained(const amdgpu::MemoryAccessObservation &access,
+                                   std::span<const uint64_t> addresses, uint64_t mask,
+                                   std::array<uint32_t, 64> &storage) {
+  if (!access.lds_allocation)
+    return {};
+  const uint64_t bytes = access.bytes_per_lane();
+  bool clipped = false;
+  for (uint32_t lane = 0; lane < access.wavefront_size; ++lane) {
+    storage[lane] = static_cast<uint32_t>(
+        (mask >> lane) & 1 ? access.lds_allocation->retained_bytes(addresses[lane], bytes, 1)
+                           : bytes);
+    clipped |= storage[lane] < bytes;
+  }
+  if (!clipped)
+    return {};
+  return std::span<const uint32_t>(storage.data(), access.wavefront_size);
 }
 
 } // namespace
@@ -57,6 +92,7 @@ bool addresses_no_lds(std::string_view mnemonic) {
 void PcStats::merge(const PcStats &other) {
   if (mnemonic.empty())
     mnemonic = other.mnemonic;
+  ds |= other.ds;
   issues += other.issues;
   cycles += other.cycles;
   ideal_cycles += other.ideal_cycles;
@@ -75,60 +111,92 @@ LdsBanksPlugin::LdsBanksPlugin(const char * /*config_json*/) : ExecutionPlugin("
 LdsBanksPlugin::~LdsBanksPlugin() { onShutdown(); }
 
 void LdsBanksPlugin::onAmdgpuDispatchPacketProcessed(const KernelDispatchInfo &info) {
+  const auto target = target_of(info.code_target);
+  if (!target && info.code_target != ROCJITSU_CODE_TARGET_INVALID)
+    return;
   std::lock_guard lock(mutex_);
-  dispatches_[info.dispatch_id].info = info;
+  DispatchState &state = dispatches_[info.dispatch_id];
+  state.info = info;
+  state.target = target;
 }
 
 void LdsBanksPlugin::onAmdgpuWavefrontDispatched(amdgpu::Wavefront &wf) {
-  wf.set_plugin_state(slot_index(), std::make_unique<LdsBanksWavefrontState>());
+  std::lock_guard lock(mutex_);
+  const auto dispatch = dispatches_.find(wf.dispatch_id());
+  if (dispatch == dispatches_.end())
+    return;
+  auto &target = dispatch->second.target;
+  // code_target is invalid when the configuration's vm section has no target.
+  // gfx950 is the only CDNA 4 target; CDNA 5 may be gfx1250 or gfx1251.
+  if (!target && wf.cu().arch() == rocjitsu::IsaFamily::Cdna4)
+    target = Target::Gfx950;
+  if (target)
+    wf.set_plugin_state(slot_index(), std::make_unique<LdsBanksWavefrontState>(*target));
 }
 
 void LdsBanksPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessObservation &access,
                                                 const Instruction & /*inst*/,
                                                 amdgpu::Wavefront &wf) {
+  if (!wf.has_plugin_state(slot_index()))
+    return;
   auto *state = static_cast<LdsBanksWavefrontState *>(wf.plugin_state(slot_index()));
-  if (!state)
-    return;
-  const auto target = target_of(wf);
-  if (!target)
-    return;
-  if (access.route == amdgpu::MemoryRoute::GLOBAL && access.lds_destination) {
+  const auto pc_stats = [&]() -> PcStats & {
     PcStats &stats = state->pcs[access.pc];
     if (stats.mnemonic.empty())
       stats.mnemonic = access.mnemonic;
+    return stats;
+  };
+  if (access.route == amdgpu::MemoryRoute::GLOBAL && access.lds_destination) {
+    PcStats &stats = pc_stats();
     stats.unmodelled = true;
     ++stats.issues;
     return;
   }
-  if (access.route != amdgpu::MemoryRoute::LOCAL || addresses_no_lds(access.mnemonic))
+  if (access.route != amdgpu::MemoryRoute::LOCAL ||
+      access.decoded_space != amdgpu::DecodedMemorySpace::LOCAL ||
+      addresses_no_lds(access.mnemonic))
     return;
-  const uint64_t mask =
-      access.request_lane_mask & ~(access.flat_dds_lane_mask | access.flat_local_oob_lane_mask);
-  if (mask == 0 || access.addresses.size() < access.wavefront_size ||
-      (!access.secondary_addresses.empty() &&
-       access.secondary_addresses.size() < access.wavefront_size))
+  // ds_append and ds_consume update one counter for the whole wave, so they
+  // have no per-lane bank cost to model.
+  if (access.atomic_op == amdgpu::AtomicOp::APPEND ||
+      access.atomic_op == amdgpu::AtomicOp::CONSUME) {
+    PcStats &stats = pc_stats();
+    stats.ds = true;
+    stats.unmodelled = true;
+    ++stats.issues;
+    return;
+  }
+  const bool dual = !access.secondary_addresses.empty();
+  if (access.addresses.size() < access.wavefront_size ||
+      (dual && access.secondary_addresses.size() < access.wavefront_size))
     return;
 
   DsIssue issue;
   issue.mnemonic = access.mnemonic;
   issue.is_load = access.is_load;
-  issue.is_atomic = access.atomic_op != amdgpu::AtomicOp::NONE;
+  issue.atomic = atomic_kind(access.atomic_op);
   issue.wave_size = access.wavefront_size;
-  issue.lane_mask = mask;
+  issue.lane_mask = access.request_lane_mask & ~access.ds_suppressed_lanes;
+  issue.secondary_lane_mask = dual ? access.request_lane_mask & ~access.ds2_suppressed_lanes : 0;
   issue.bytes_per_lane = static_cast<uint32_t>(access.bytes_per_lane());
   issue.addresses = access.addresses;
   issue.secondary_addresses = access.secondary_addresses;
-  const IssueCost cost = issue_cost(*target, issue);
+  std::array<uint32_t, 64> retained_storage, secondary_retained_storage;
+  issue.retained_bytes = retained(access, access.addresses, issue.lane_mask, retained_storage);
+  if (dual)
+    issue.secondary_retained_bytes = retained(
+        access, access.secondary_addresses, issue.secondary_lane_mask, secondary_retained_storage);
+  const IssueCost cost = issue_cost(state->target, issue);
 
-  PcStats &stats = state->pcs[access.pc];
-  if (stats.mnemonic.empty())
-    stats.mnemonic = access.mnemonic;
+  PcStats &stats = pc_stats();
+  stats.ds = true;
   ++stats.issues;
   stats.cycles += cost.cycles;
   stats.ideal_cycles += cost.ideal_cycles;
   stats.conflicted_issues += cost.extra_cycles() > 0;
   stats.inferred |= cost.inferred;
   stats.misaligned |= cost.misaligned;
+  stats.unmodelled |= cost.unmodelled;
   if (cost.example.extra_cycles > stats.worst.extra_cycles) {
     stats.worst = cost.example;
     stats.worst_lds_base = wf.lds_base();
@@ -136,9 +204,9 @@ void LdsBanksPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessObserv
 }
 
 void LdsBanksPlugin::onAmdgpuWavefrontHalted(amdgpu::Wavefront &wf) {
-  auto *state = static_cast<LdsBanksWavefrontState *>(wf.plugin_state(slot_index()));
-  if (!state)
+  if (!wf.has_plugin_state(slot_index()))
     return;
+  auto *state = static_cast<LdsBanksWavefrontState *>(wf.plugin_state(slot_index()));
   {
     std::lock_guard lock(mutex_);
     // A wave that ends after its dispatch was emitted has no entry to merge into.
@@ -151,8 +219,7 @@ void LdsBanksPlugin::onAmdgpuWavefrontHalted(amdgpu::Wavefront &wf) {
 }
 
 void LdsBanksPlugin::onAmdgpuWavefrontCancelled(amdgpu::Wavefront &wf) {
-  if (wf.has_plugin_state(slot_index()))
-    onAmdgpuWavefrontHalted(wf);
+  onAmdgpuWavefrontHalted(wf);
 }
 
 void LdsBanksPlugin::onAmdgpuDispatchExecutionEnd(uint32_t dispatch_id) {
@@ -161,24 +228,26 @@ void LdsBanksPlugin::onAmdgpuDispatchExecutionEnd(uint32_t dispatch_id) {
   if (dispatch == dispatches_.end())
     return;
   dispatch->second.info.dispatch_id = dispatch_id;
-  emit(dispatch->second);
+  if (dispatch->second.target)
+    emit(dispatch->second, true);
   dispatches_.erase(dispatch);
 }
 
 void LdsBanksPlugin::onShutdown() {
   std::lock_guard lock(mutex_);
   for (const auto &[id, state] : dispatches_)
-    emit(state);
+    if (state.target)
+      emit(state, false);
   dispatches_.clear();
 }
 
-void LdsBanksPlugin::emit(const DispatchState &state) {
+void LdsBanksPlugin::emit(const DispatchState &state, bool complete) {
   const KernelDispatchInfo &info = state.info;
   std::vector<const PcMap::value_type *> sorted;
   uint64_t issues = 0, cycles = 0, ideal = 0, conflicted = 0;
   for (const auto &item : state.pcs) {
     sorted.push_back(&item);
-    if (!item.second.unmodelled)
+    if (item.second.ds)
       issues += item.second.issues;
     cycles += item.second.cycles;
     ideal += item.second.ideal_cycles;
@@ -194,11 +263,11 @@ void LdsBanksPlugin::emit(const DispatchState &state) {
       "\"kernel_symbol\":\"{}\"",
       info.dispatch_id, json_escape(info.kernelNameOrUnknown()),
       json_escape(info.kernelSymbolOrUnknown()));
-  sink().write(std::format("{},\"record\":\"dispatch\",\"workgroups\":{},\"issues\":{},"
-                           "\"cycles\":{},\"ideal_cycles\":{},\"extra_cycles\":{},"
-                           "\"conflicted_issues\":{}}}\n",
-                           head, info.workgroup_count, issues, cycles, ideal, cycles - ideal,
-                           conflicted));
+  sink().write(std::format("{},\"record\":\"dispatch\",\"complete\":{},\"workgroups\":{},"
+                           "\"issues\":{},\"cycles\":{},\"ideal_cycles\":{},"
+                           "\"extra_cycles\":{},\"conflicted_issues\":{}}}\n",
+                           head, complete, info.workgroup_count, issues, cycles, ideal,
+                           cycles - ideal, conflicted));
   for (const auto *item : sorted) {
     const PcStats &stats = item->second;
     std::string lanes, offsets;

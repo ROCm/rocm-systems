@@ -129,6 +129,12 @@ target_include_directories(lds_banks_model_test PRIVATE ../lib/rocjitsu/src)
 target_link_libraries(lds_banks_model_test PRIVATE GTest::gtest_main)
 rj_configure_target(lds_banks_model_test WARNINGS)
 rj_add_gtest_tests(lds_banks_model_test)
+if(RJ_INSTALL_TESTS)
+    file(
+        APPEND "${RJ_INSTALL_CTEST_FILE}"
+        "include(\"lds_banks_model_test.cmake\")\n"
+    )
+endif()
 
 # Device kernels (compiled from HIP sources for simulator testing).
 add_subdirectory(kernels)
@@ -150,6 +156,7 @@ set(RJ_OBJECT_LIBS
     rocjitsu_plugin_race_detector
     rocjitsu_plugin_throughput
     rocjitsu_plugin_instruction_mix
+    rocjitsu_plugin_lds_banks
     rocjitsu_plugin_loader
     rocjitsu_vm_risc_v
     rocjitsu_config
@@ -2235,6 +2242,7 @@ add_executable(
     execution_plugin_register_test.cpp
     execution_plugin_memory_test.cpp
     execution_plugin_race_test.cpp
+    lds-banks/plugin_test.cpp
     race_report_test.cpp
     plugin_config_resolver_test.cpp
     plugin_loader_test.cpp

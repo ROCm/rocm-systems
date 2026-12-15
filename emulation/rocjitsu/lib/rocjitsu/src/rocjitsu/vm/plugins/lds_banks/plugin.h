@@ -4,10 +4,10 @@
 /// @file plugin.h
 /// @brief Reports the LDS bank-conflict cycles of each DS instruction, by kernel and PC.
 ///
-/// @details Costs come from bank_model.h for gfx950 (CDNA4) and gfx1250
-/// (CDNA5); other targets are not observed. Global and buffer loads to LDS
-/// have no bank model: the plugin counts them per PC as unmodelled. It does
-/// not observe tensor DMA.
+/// @details Costs come from bank_model.h for dispatches of gfx950 and gfx1250
+/// code objects; other dispatches are not observed. Global and buffer loads to
+/// LDS have no bank model: the plugin counts them per PC as unmodelled. It
+/// observes neither FLAT accesses to LDS nor tensor DMA.
 
 #pragma once
 
@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 
@@ -32,9 +33,12 @@ public:
   uint64_t cycles = 0;
   uint64_t ideal_cycles = 0;
   uint64_t conflicted_issues = 0;
+  /// The instruction is a DS instruction; its issues count in the dispatch totals.
+  bool ds = false;
   bool inferred = false;
   bool misaligned = false;
-  /// Loads from global memory to LDS, which have no bank model.
+  /// Some issue has no cost or an incomplete one: a load from global memory
+  /// to LDS, ds_append, ds_consume, or an atomic with lanes on one dword.
   bool unmodelled = false;
   ConflictExample worst;
   /// LDS allocation base of the wave that produced @ref worst.
@@ -44,6 +48,9 @@ public:
 using PcMap = std::unordered_map<uint64_t, PcStats>;
 
 struct LdsBanksWavefrontState final : WavefrontState {
+  explicit LdsBanksWavefrontState(Target target) : target(target) {}
+
+  Target target;
   PcMap pcs;
 };
 
@@ -75,10 +82,15 @@ public:
 private:
   struct DispatchState {
     KernelDispatchInfo info;
+    /// Empty until the dispatch's first wave resolves an invalid code_target;
+    /// a dispatch whose target stays empty is not reported.
+    std::optional<Target> target;
     PcMap pcs;
   };
 
-  void emit(const DispatchState &state);
+  /// @brief complete is false for a dispatch still running at shutdown; its
+  ///        totals omit the waves still running.
+  void emit(const DispatchState &state, bool complete);
 
   std::mutex mutex_;
   std::map<uint32_t, DispatchState> dispatches_;

@@ -183,10 +183,18 @@ for the other borrowed parts of an `Instruction`.
 
 ### LDS Banks Plugin
 
-The LDS banks plugin applies a bank model of the target to every DS instruction
-that addresses LDS on gfx950 and gfx1250, and reports the cycles each
-instruction spends at the LDS beyond a conflict-free access. Other targets are
-not observed.
+The LDS banks plugin applies the bank model of the dispatch's code target to
+every DS instruction that addresses LDS in dispatches of gfx950 and gfx1250
+code objects, and reports the cycles each instruction spends at the LDS beyond
+a conflict-free access. Dispatches of other code objects, gfx1251 included, are
+not observed; neither are FLAT instructions that access LDS. Lanes whose access
+falls outside the workgroup's LDS allocation are not costed.
+
+A dispatch's code target comes from the `target` entry of the configuration's
+`vm` section. A configuration without that entry, such as `gfx950_mi350x.json`,
+leaves the code target invalid. The plugin then treats a dispatch on a CDNA 4
+compute unit as gfx950, the only CDNA 4 target, and does not observe a dispatch
+on a CDNA 5 compute unit.
 
 Both targets have 64 banks of 4 bytes. An opcode's conflict period P, in
 dwords, determines its banks: dword d falls in bank d mod P. An instruction issues its lanes in phases. A
@@ -245,6 +253,7 @@ address of every active lane:
 | 96 | load | 16 | 16 |
 | | store | 16 | 16 |
 | | load | 8 | 32 |
+| | store | 8 | 8 |
 | | load | 4 | 32 |
 | | store | 4 | 8 |
 | | load | 1 | 2 |
@@ -273,7 +282,10 @@ phases:
 | Opcode | Alignment (bytes) | Lanes per phase |
 |---|---:|---:|
 | `ds_load_tr16_b128` | 16 | 16 |
+| `ds_load_tr16_b128` | 8 | 16 |
+| `ds_load_tr16_b128` | 4 | 8 |
 | `ds_load_tr8_b64` | 8 | 32 |
+| `ds_load_tr8_b64` | 4 | 16 |
 | `ds_load_2addr_b32` | 4 | 32 per address set |
 | `ds_load_2addr_b64` | 8 | 32 per address set |
 | `ds_load_2addr_stride64_b32` | 4 | 32 per address set |
@@ -289,6 +301,12 @@ phases:
 | `ds_cmpstore_b32` | 4 | 16 |
 | `ds_add_u64` | 8 | 16 |
 | `ds_add_rtn_u64` | 8 | 16 |
+
+The packed 16-bit atomics `ds_pk_add_f16` and `ds_pk_add_bf16` have no phases.
+They process one lane at an even dword and one at an odd dword per cycle,
+whichever banks the dwords fall in. With M the larger of the number of active
+lanes at even dwords and the number at odd dwords, an instruction takes M
+cycles for M of 10 or more, and max(6, M + 1) cycles below that.
 
 #### Measurements
 
@@ -310,6 +328,15 @@ conflict-free banks. The cost is then H plus one cycle for each phase that
 holds none of lanes 0 to H - 1, which gives the phase size. Opcodes with phases
 of 32, 16 and 8 lanes in the lane-pair layout calibrate this layout.
 
+The packed 16-bit atomics take 16 cycles per instruction when every lane
+accesses its own bank. Their cost was timed over 96 layouts that vary the
+number of lanes at even and odd dwords, the banks within each parity, the
+active lanes and the bank count. In every layout whose lanes access distinct
+dwords, the rule for packed 16-bit atomics gives the measured cycles to within
+0.5 cycle. Lanes of `ds_add_u32` or `ds_add_f32` that access one dword
+serialize: m such lanes take 6m cycles. The model omits this cost and marks
+every atomic with several lanes on one dword `unmodelled`.
+
 A request that no row covers takes the phases of a measured request and is
 marked `inferred`:
 
@@ -319,19 +346,29 @@ marked `inferred`:
   the load's phases;
 - on gfx1250, a dual-address opcode below its natural alignment takes the
   phases of a load or store of its size at that alignment;
-- on gfx1250, an atomic missing from the table takes 32 lanes per phase if it is
-  a 32-bit integer operation, and 16 otherwise.
+- on gfx1250, a transposing load below 4-byte alignment takes the phases of a
+  load of its size at that alignment;
+- on gfx1250, an atomic missing from the table takes 32 lanes per phase if its
+  decoded operation is a 32-bit integer operation other than compare-swap, and
+  16 otherwise; a packed 16-bit atomic other than `ds_pk_add_f16` and
+  `ds_pk_add_bf16` follows their rule;
+- a request that extends past the workgroup's LDS allocation is costed on its
+  bytes inside the allocation.
 
 #### Output
 
 Global and buffer loads that write LDS have no bank model; the plugin counts
-their issues per PC and marks them `unmodelled`. It does not observe tensor
-DMA. It emits one JSON object per line using the `rocjitsu.lds_banks.v1`
-schema: one `"record":"dispatch"` object per completed dispatch, followed by one
-`"record":"pc"` object per DS instruction of the dispatched kernel, sorted by
-extra cycles.
+their issues per PC and marks them `unmodelled`. `ds_append` and `ds_consume`,
+which perform one read-modify-write of a counter for the whole wave, count as
+DS issues without a cost and are marked `unmodelled` as well. The plugin does
+not observe tensor DMA. It emits one JSON object per line using the
+`rocjitsu.lds_banks.v1` schema: one `"record":"dispatch"` object per dispatch,
+followed by one `"record":"pc"` object per instruction of the dispatched kernel
+that accesses LDS, sorted by extra cycles.
 
-A `"record":"dispatch"` object carries the dispatch's DS `issues`, `cycles`
+A `"record":"dispatch"` object carries `complete`, which is false for a
+dispatch still running at shutdown, whose totals omit the waves still running.
+It also carries the dispatch's DS `issues`, `cycles`
 (the modelled cost), `ideal_cycles` (the cost of the same dwords without
 conflicts), `extra_cycles` (their difference) and `conflicted_issues`. A
 `"record":"pc"` object carries the instruction's `pc`, its `offset` from the

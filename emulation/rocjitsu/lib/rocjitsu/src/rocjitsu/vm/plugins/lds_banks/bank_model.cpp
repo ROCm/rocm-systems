@@ -108,6 +108,8 @@ public:
   /// @brief lane_address is the lane's request address, which the conflict
   ///        example reports.
   void add_bytes(uint32_t lane, uint64_t address, uint32_t bytes, uint64_t lane_address) {
+    if (bytes == 0)
+      return;
     for (uint64_t dword = address / 4; dword <= (address + bytes - 1) / 4 && count_ < kCapacity;
          ++dword)
       entries_[count_++] = {dword, lane_address, static_cast<uint8_t>(lane)};
@@ -165,6 +167,50 @@ private:
 
 bool lane_active(uint64_t mask, uint32_t lane) { return (mask >> lane) & 1; }
 
+/// @brief One address set of an issue: its addresses, the lanes whose access
+///        reaches LDS, and the bytes of each request inside the workgroup's
+///        LDS allocation.
+class AddressSet {
+public:
+  AddressSet(std::span<const uint64_t> addresses, uint64_t mask, std::span<const uint32_t> retained)
+      : addresses(addresses), mask(mask), retained_(retained) {}
+
+  uint32_t bytes(uint32_t lane, uint32_t requested) const {
+    return retained_.empty() ? requested : std::min(retained_[lane], requested);
+  }
+
+  /// @brief Whether some active lane's request extends past the allocation.
+  bool clipped(uint32_t wave_size, uint32_t requested) const {
+    for (uint32_t lane = 0; lane < wave_size; ++lane)
+      if (lane_active(mask, lane) && bytes(lane, requested) < requested)
+        return true;
+    return false;
+  }
+
+  std::span<const uint64_t> addresses;
+  uint64_t mask;
+
+private:
+  std::span<const uint32_t> retained_;
+};
+
+int address_sets(const DsIssue &issue, AddressSet (&sets)[2]) {
+  sets[0] = {issue.addresses, issue.lane_mask, issue.retained_bytes};
+  sets[1] = {issue.secondary_addresses, issue.secondary_lane_mask, issue.secondary_retained_bytes};
+  return issue.secondary_addresses.empty() ? 1 : 2;
+}
+
+/// @brief Whether two active lanes of an atomic access one dword.
+bool shares_dword(const DsIssue &issue) {
+  std::array<uint64_t, 64> dwords;
+  uint32_t count = 0;
+  for (uint32_t lane = 0; lane < issue.wave_size; ++lane)
+    if (lane_active(issue.lane_mask, lane))
+      dwords[count++] = issue.addresses[lane] / 4;
+  std::sort(dwords.begin(), dwords.begin() + count);
+  return std::adjacent_find(dwords.begin(), dwords.begin() + count) != dwords.begin() + count;
+}
+
 IssueCost gfx950_cost(const DsIssue &issue) {
   IssueCost out;
   Gfx950Row row{};
@@ -181,16 +227,18 @@ IssueCost gfx950_cost(const DsIssue &issue) {
   const uint32_t align = std::has_single_bit(issue.bytes_per_lane) ? issue.bytes_per_lane : 4;
   // The SQ_LDS_BANK_CONFLICT counter is zero for a ds_read2_b32 whose lanes
   // collide only across the two address sets.
-  const std::span<const uint64_t> sets[2] = {issue.addresses, issue.secondary_addresses};
-  const int set_count = issue.secondary_addresses.empty() ? 1 : 2;
+  AddressSet sets[2] = {{{}, 0, {}}, {{}, 0, {}}};
+  const int set_count = address_sets(issue, sets);
   for (int set = 0; set < set_count; ++set) {
+    const AddressSet &lanes = sets[set];
+    out.inferred |= lanes.clipped(issue.wave_size, issue.bytes_per_lane);
     for (uint32_t phase_id = 0; phase_id < phase_count(row.phase); ++phase_id) {
       Phase phase;
       for (uint32_t lane = 0; lane < issue.wave_size; ++lane) {
-        if (!lane_active(issue.lane_mask, lane) || gfx950_phase(row.phase, lane) != phase_id)
+        if (!lane_active(lanes.mask, lane) || gfx950_phase(row.phase, lane) != phase_id)
           continue;
-        phase.add_bytes(lane, sets[set][lane], issue.bytes_per_lane);
-        out.misaligned |= sets[set][lane] % align != 0;
+        phase.add_bytes(lane, lanes.addresses[lane], lanes.bytes(lane, issue.bytes_per_lane));
+        out.misaligned |= lanes.addresses[lane] % align != 0;
       }
       if (!phase.empty())
         phase.cost(row.period, set * phase_count(row.phase) + phase_id, out);
@@ -200,11 +248,11 @@ IssueCost gfx950_cost(const DsIssue &issue) {
 }
 
 /// @brief Largest power of two, up to 16, dividing every active lane's address.
-uint32_t common_alignment(const DsIssue &issue, std::span<const uint64_t> addresses) {
+uint32_t common_alignment(uint32_t wave_size, const AddressSet &lanes) {
   uint64_t bits = 16;
-  for (uint32_t lane = 0; lane < issue.wave_size; ++lane)
-    if (lane_active(issue.lane_mask, lane))
-      bits |= addresses[lane];
+  for (uint32_t lane = 0; lane < wave_size; ++lane)
+    if (lane_active(lanes.mask, lane))
+      bits |= lanes.addresses[lane];
   return static_cast<uint32_t>(bits & ~(bits - 1));
 }
 
@@ -215,23 +263,52 @@ struct Gfx1250Phases {
   bool measured;
 };
 
-constexpr std::string_view kGfx1250Atomics32[] = {"ds_add_u32", "ds_add_rtn_u32", "ds_max_u32"};
-constexpr std::string_view kGfx1250Atomics16[] = {"ds_add_f32", "ds_cmpstore_b32", "ds_add_u64",
-                                                  "ds_add_rtn_u64"};
+constexpr std::string_view kGfx1250MeasuredAtomics[] = {
+    "ds_add_u32", "ds_add_rtn_u32", "ds_max_u32",     "ds_add_f32",   "ds_cmpstore_b32",
+    "ds_add_u64", "ds_add_rtn_u64", "ds_pk_add_bf16", "ds_pk_add_f16"};
 
 bool listed(std::span<const std::string_view> list, std::string_view mnemonic) {
   return std::find(list.begin(), list.end(), mnemonic) != list.end();
 }
 
+/// @brief Lanes per phase: 32 for a 32-bit integer operation other than
+///        compare-swap, 16 otherwise; this rule reproduces every measured atomic.
 Gfx1250Phases gfx1250_atomic_phases(const DsIssue &issue) {
-  if (listed(kGfx1250Atomics32, issue.mnemonic))
-    return {32, true};
-  if (listed(kGfx1250Atomics16, issue.mnemonic))
-    return {16, true};
-  const bool narrow_integer = issue.bytes_per_lane <= 4 &&
-                              issue.mnemonic.find("_f") == std::string_view::npos &&
-                              issue.mnemonic.find("cmp") == std::string_view::npos;
-  return {narrow_integer ? 32u : 16u, false};
+  const bool narrow_integer = issue.atomic == AtomicKind::Integer && issue.bytes_per_lane <= 4;
+  return {narrow_integer ? 32u : 16u, listed(kGfx1250MeasuredAtomics, issue.mnemonic)};
+}
+
+/// @brief Cycles of a packed 16-bit atomic with `lanes` active lanes at even
+///        dwords or at odd dwords, whichever are more.
+///
+/// @details Gives 6 at 5 lanes, where 6.5 was measured.
+uint32_t packed_half_cycles(uint32_t lanes) {
+  return lanes >= 10 ? lanes : std::max(6u, lanes + 1);
+}
+
+/// @brief ds_pk_add_f16 and ds_pk_add_bf16 process one lane at an even dword
+///        and one at an odd dword per cycle, whatever their banks.
+void packed_half_cost(const DsIssue &issue, IssueCost &out) {
+  std::array<uint32_t, 2> count{};
+  for (uint32_t lane = 0; lane < issue.wave_size; ++lane)
+    if (lane_active(issue.lane_mask, lane))
+      ++count[(issue.addresses[lane] / 4) % 2];
+  const uint32_t heavier = count[1] > count[0] ? 1 : 0;
+  out.cycles = packed_half_cycles(count[heavier]);
+  out.ideal_cycles = packed_half_cycles((count[0] + count[1] + 1) / 2);
+  out.phases = 1;
+  if (out.cycles == out.ideal_cycles)
+    return;
+  out.example.extra_cycles = out.cycles - out.ideal_cycles;
+  out.example.residue = heavier;
+  for (uint32_t lane = 0;
+       lane < issue.wave_size && out.example.lane_count < ConflictExample::kMaxLanes; ++lane) {
+    if (!lane_active(issue.lane_mask, lane) || (issue.addresses[lane] / 4) % 2 != heavier)
+      continue;
+    out.example.lanes[out.example.lane_count] = static_cast<uint8_t>(lane);
+    out.example.addresses[out.example.lane_count] = issue.addresses[lane];
+    ++out.example.lane_count;
+  }
 }
 
 /// @brief Non-atomic loads and stores, by request size and the common
@@ -250,7 +327,7 @@ Gfx1250Phases gfx1250_access_phases(uint32_t bytes, uint32_t align, bool is_load
     if (align >= 4) {
       if (is_load)
         return {0, true};
-      return {8, align != 8};
+      return {8, true};
     }
     return {2, is_load && align == 1};
   case 8:
@@ -285,28 +362,36 @@ bool gfx1250_plain(std::string_view mnemonic) {
 
 IssueCost gfx1250_cost(const DsIssue &issue) {
   IssueCost out;
-  const bool plain = !issue.is_atomic && gfx1250_plain(issue.mnemonic);
-  if (!issue.is_atomic && !plain)
+  const bool atomic = issue.atomic != AtomicKind::None;
+  if (issue.atomic == AtomicKind::PackedHalf) {
+    out.inferred = !listed(kGfx1250MeasuredAtomics, issue.mnemonic) || issue.wave_size != 32;
+    packed_half_cost(issue, out);
+    return out;
+  }
+  const bool plain = !atomic && gfx1250_plain(issue.mnemonic);
+  if (!atomic && !plain)
     out.inferred = true;
   // Each address set of a dual-address opcode is a separate pass.
-  const std::span<const uint64_t> sets[2] = {issue.addresses, issue.secondary_addresses};
-  const int set_count = issue.secondary_addresses.empty() ? 1 : 2;
+  AddressSet sets[2] = {{{}, 0, {}}, {{}, 0, {}}};
+  const int set_count = address_sets(issue, sets);
   uint32_t phase_id = 0;
   for (int set = 0; set < set_count; ++set) {
-    const auto addresses = sets[set];
+    const AddressSet &lanes = sets[set];
     const uint32_t bytes = issue.bytes_per_lane;
-    const uint32_t align = common_alignment(issue, addresses);
-    const Gfx1250Phases phases = issue.is_atomic
-                                     ? gfx1250_atomic_phases(issue)
-                                     : gfx1250_access_phases(bytes, align, issue.is_load);
-    // Dual-address opcodes were measured at natural alignment only.
-    out.inferred |= !phases.measured || (set_count == 2 && align < std::min(bytes, 8u));
+    const uint32_t align = common_alignment(issue.wave_size, lanes);
+    const Gfx1250Phases phases =
+        atomic ? gfx1250_atomic_phases(issue) : gfx1250_access_phases(bytes, align, issue.is_load);
+    // Dual-address opcodes were measured at natural alignment only, and the
+    // transposing loads at 4-byte alignment and above.
+    out.inferred |= !phases.measured || (set_count == 2 && align < std::min(bytes, 8u)) ||
+                    (issue.mnemonic.starts_with("ds_load_tr") && align < 4) ||
+                    lanes.clipped(issue.wave_size, bytes);
     if (phases.lanes == 0) {
       for (uint32_t dword = 0; dword < 3; ++dword, ++phase_id) {
         Phase phase;
         for (uint32_t lane = 0; lane < issue.wave_size; ++lane)
-          if (lane_active(issue.lane_mask, lane))
-            phase.add_bytes(lane, addresses[lane] + 4 * dword, 4, addresses[lane]);
+          if (lane_active(lanes.mask, lane) && lanes.bytes(lane, bytes) > 4 * dword)
+            phase.add_bytes(lane, lanes.addresses[lane] + 4 * dword, 4, lanes.addresses[lane]);
         if (!phase.empty())
           phase.cost(kBanks, phase_id, out);
       }
@@ -315,8 +400,8 @@ IssueCost gfx1250_cost(const DsIssue &issue) {
     for (uint32_t first = 0; first < issue.wave_size; first += phases.lanes, ++phase_id) {
       Phase phase;
       for (uint32_t lane = first; lane < first + phases.lanes && lane < issue.wave_size; ++lane)
-        if (lane_active(issue.lane_mask, lane))
-          phase.add_bytes(lane, addresses[lane], bytes);
+        if (lane_active(lanes.mask, lane) && lanes.bytes(lane, bytes) > 0)
+          phase.add_bytes(lane, lanes.addresses[lane], lanes.bytes(lane, bytes));
       if (!phase.empty())
         phase.cost(kBanks, phase_id, out);
     }
@@ -327,9 +412,11 @@ IssueCost gfx1250_cost(const DsIssue &issue) {
 } // namespace
 
 IssueCost issue_cost(Target target, const DsIssue &issue) {
-  if (issue.lane_mask == 0 || issue.bytes_per_lane == 0)
+  if ((issue.lane_mask | issue.secondary_lane_mask) == 0 || issue.bytes_per_lane == 0)
     return {};
-  return target == Target::Gfx950 ? gfx950_cost(issue) : gfx1250_cost(issue);
+  IssueCost out = target == Target::Gfx950 ? gfx950_cost(issue) : gfx1250_cost(issue);
+  out.unmodelled = issue.atomic != AtomicKind::None && shares_dword(issue);
+  return out;
 }
 
 } // namespace rocjitsu::plugins::lds_banks

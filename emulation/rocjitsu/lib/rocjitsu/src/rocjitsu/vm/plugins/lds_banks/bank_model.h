@@ -17,17 +17,27 @@ namespace rocjitsu::plugins::lds_banks {
 
 enum class Target : uint8_t { Gfx950, Gfx1250 };
 
+/// @brief Class of a DS atomic's decoded operation; its phases depend on the class.
+enum class AtomicKind : uint8_t { None, Integer, CompareSwap, Float, PackedHalf };
+
 struct DsIssue {
   std::string_view mnemonic;
   bool is_load = true;
-  bool is_atomic = false;
+  AtomicKind atomic = AtomicKind::None;
   uint32_t wave_size = 64;
+  /// Lanes whose access to the first address set reaches LDS.
   uint64_t lane_mask = 0;
-  /// Bytes each lane moves through one address set.
+  /// Lanes whose access to the second address set reaches LDS.
+  uint64_t secondary_lane_mask = 0;
+  /// Bytes each lane requests through one address set.
   uint32_t bytes_per_lane = 0;
   std::span<const uint64_t> addresses;
   /// Second address set of a dual-address instruction; empty otherwise.
   std::span<const uint64_t> secondary_addresses;
+  /// Bytes of each lane's request that fall inside the workgroup's LDS
+  /// allocation, per address set; empty when every request falls inside it.
+  std::span<const uint32_t> retained_bytes;
+  std::span<const uint32_t> secondary_retained_bytes;
 };
 
 /// @brief Lanes that collide in one bank, in the phase with the most extra cycles.
@@ -55,6 +65,9 @@ public:
   ///        size, or of 4 for a 96-bit request. The gfx950 table was measured on
   ///        aligned requests.
   bool misaligned = false;
+  /// @brief Atomic with several lanes on one dword. They serialize, a cost
+  ///        the model omits.
+  bool unmodelled = false;
   ConflictExample example;
 };
 
