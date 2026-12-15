@@ -55,6 +55,21 @@ EXAMPLES = {
             "projects/rccl/tools/test_runner/a.py",
         ],
     ),
+    "CI scripts": (
+        [
+            "projects/rccl/ci/scripts/plan_rccl_ci.py",
+            "projects/rccl/ci/scripts/known_failures.json",
+            "projects/rccl/ci/scripts/make_rccl_home.sh",
+            "projects/rccl/ci/scripts/tests/test_fetch_rccl_build.py",
+        ],
+        [
+            "projects/rccl/ci/scripts",
+            "projects/rccl/ci/scripts_x/a.py",
+            "projects/rccl/ci/other/a.py",
+            "projects/rccl/tools/ci/scripts/a.py",
+            "projects/rccl-tests/ci/scripts/a.py",
+        ],
+    ),
 }
 
 
