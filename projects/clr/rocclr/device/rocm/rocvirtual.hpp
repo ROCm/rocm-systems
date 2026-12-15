@@ -1132,6 +1132,11 @@ class VirtualGPU : public device::VirtualDevice {
   void writePacketToRingBuffer(AqlPacket* aql_loc, AqlPacket* packet,
                                uint16_t header, uint16_t rest, uint64_t slot_index);
 
+  //! Debug option: blocks until every earlier reservation has rung its doorbell.
+  void SerializeAqlDoorbellBegin(const AqlSlotReservation& reservation);
+  //! Debug option: releases the next reservation's doorbell.
+  void SerializeAqlDoorbellEnd(const AqlSlotReservation& reservation);
+
   //! Ring the queue doorbell via direct UC store or ROCr signal.
   void ringQueueDoorbell(uint64_t index);
 
@@ -1286,6 +1291,7 @@ class VirtualGPU : public device::VirtualDevice {
   volatile uint64_t* doorbell_ptr_ = nullptr;
   //! Largest barrier-bit slot shared by every VirtualGPU using the physical HW queue.
   std::shared_ptr<std::atomic<uint64_t>> largest_aql_barrier_bit_slot_;
+  std::shared_ptr<std::atomic<uint64_t>> serialize_aql_doorbell_;
   //! Final AQL slot submitted by this stream, or kInvalidAqlSlot before its first packet.
   uint64_t last_aql_packet_slot_ = kInvalidAqlSlot;
   alignas(64) hsa_barrier_and_packet_t barrier_packet_ {};
