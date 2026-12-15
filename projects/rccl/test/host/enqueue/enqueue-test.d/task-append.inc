@@ -754,3 +754,91 @@ TEST_F(EnqueueMicrotest, PlannerSetCapturingGraph_StreamsFromDifferentGraphs_Are
   EXPECT_EQ(2, sc.cc.get()->planner.numStreams);
   EXPECT_FALSE(ncclCudaGraphValid(sc.cc.get()->planner.capturingGraph));
 }
+
+// ===========================================================================
+// graphUsageMode warning -- collTaskAppend and p2pTaskAppend log it, profiler.cc does not
+// ===========================================================================
+
+namespace {
+const hipStream_t kGraphUsageCapturedStream = reinterpret_cast<hipStream_t>(0xC1);
+const hipStream_t kGraphUsagePlainStream = reinterpret_cast<hipStream_t>(0xC2);
+
+// INFO is gated off in the host fakes (ncclDebugLevelMask = 0), so a "not logged" check is only meaningful with it on.
+struct InfoLogScope {
+  uint32_t savedLevel = ncclDebugLevelMask;
+  uint64_t savedMask = ncclDebugMask;
+  InfoLogScope() {
+    ncclDebugLevelMask = RcclUnitTesting::DebugLevelToMask(NCCL_LOG_INFO);
+    ncclDebugMask = ~0ULL;
+  }
+  ~InfoLogScope() {
+    ncclDebugLevelMask = savedLevel;
+    ncclDebugMask = savedMask;
+  }
+};
+
+size_t CountOccurrences(const std::string& log, const std::string& needle) {
+  size_t n = 0;
+  for (size_t pos = log.find(needle); pos != std::string::npos; pos = log.find(needle, pos + needle.size())) ++n;
+  return n;
+}
+
+enum class GraphUsageApi { Coll, P2p };
+
+// Runs one API-level append on a comm configured with `mode` and returns what it logged.
+std::string AppendUnderGraphUsageMode(GraphUsageApi api, int mode, bool captured) {
+  ScopedHook graphs(g_cudaGetCapturingGraph, [](ncclCudaGraph* graph, hipStream_t stream, int graphMode) {
+    *graph = ncclCudaGraphNone(graphMode);
+    if (stream == kGraphUsageCapturedStream) {
+      graph->graph = reinterpret_cast<hipGraph_t>(0xB0);
+      graph->graphId = 7;
+    }
+    return ncclSuccess;
+  });
+  CollTaskComm cc;
+  ncclComm* comm = cc.get();
+  comm->config.graphUsageMode = mode;
+  std::vector<ncclKernelPlanner::Peer> peers(comm->nRanks);
+  comm->planner.peers = peers.data();  // rank == peer below, so only the send queue is touched
+  ncclInfo info = MakeCollInfo(comm, /*decisionValid=*/false, NCCL_ALGO_RING);
+  info.stream = captured ? kGraphUsageCapturedStream : kGraphUsagePlainStream;
+  const InfoLogScope infoOn;
+  ncclResult_t rc = ncclInternalError;
+  const std::string log = RcclUnitTesting::CaptureLog([&] {
+    if (api == GraphUsageApi::Coll) {
+      rc = collTaskAppend(comm, &info, ncclDevRedOpFull{});
+    } else {
+      float buf = 0;
+      rc = p2pTaskAppend(comm, &info, ncclFuncSend, ncclFuncSend, &buf, 1, ncclFloat32, /*peer=*/comm->rank,
+                         /*allowUB=*/false);
+    }
+  });
+  EXPECT_EQ(ncclSuccess, rc);
+  EXPECT_EQ(1, api == GraphUsageApi::Coll ? comm->planner.nTasksColl : comm->planner.nTasksP2p);  // the append ran
+  EXPECT_EQ(captured, ncclCudaGraphValid(comm->planner.capturingGraph));
+  return log;
+}
+}  // namespace
+
+TEST_F(EnqueueMicrotest, TaskAppend_CapturedGraphWithGraphUsageModeZero_LogsTheViolationOnce) {
+  for (GraphUsageApi api : {GraphUsageApi::Coll, GraphUsageApi::P2p}) {
+    SCOPED_TRACE(api == GraphUsageApi::Coll ? "collTaskAppend" : "p2pTaskAppend");
+    const std::string log = AppendUnderGraphUsageMode(api, /*mode=*/0, /*captured=*/true);
+    EXPECT_EQ(1u, CountOccurrences(log, "graphUsageMode is set to 0 but the user is capturing graphs")) << log;
+  }
+}
+
+TEST_F(EnqueueMicrotest, TaskAppend_GraphUsageModeNonZeroOrNoCapture_LogsNoViolation) {
+  struct Case {
+    int mode;
+    bool captured;
+  };
+  for (GraphUsageApi api : {GraphUsageApi::Coll, GraphUsageApi::P2p}) {
+    for (Case c : {Case{1, true}, Case{2, true}, Case{0, false}}) {
+      SCOPED_TRACE(::testing::Message() << (api == GraphUsageApi::Coll ? "collTaskAppend" : "p2pTaskAppend")
+                                        << " mode=" << c.mode << " captured=" << c.captured);
+      const std::string log = AppendUnderGraphUsageMode(api, c.mode, c.captured);
+      EXPECT_FALSE(RcclUnitTesting::LogHas(log, "graphUsageMode")) << log;
+    }
+  }
+}
