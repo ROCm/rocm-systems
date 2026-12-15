@@ -129,10 +129,22 @@ TEST_F(DirectA2aInitMicrotest, CommInit_PublishesThisRanksLimitsAndKeepsTheScrat
   EXPECT_EQ(LocalLimits().maxBytes, published_.maxBytes);
   EXPECT_EQ(LocalLimits().oneShotBytes, published_.oneShotBytes);
   EXPECT_EQ(1, published_.ready);
+  EXPECT_EQ(0, published_.graph) << "RCCL_DIRECT_A2A_GRAPH is unset here";
   EXPECT_NE(nullptr, comm_->directA2aScratch);
   EXPECT_EQ(rcclDirectA2aAllReduceScratchBytes(kNRanks), comm_->directA2aScratchBytes);
   EXPECT_EQ(LocalLimits().maxBytes, comm_->directA2aMaxBytes);
   EXPECT_EQ(LocalLimits().oneShotBytes, comm_->directA2aOneShotBytes);
+  EXPECT_FALSE(comm_->directA2aGraph);
+}
+
+// The graph path is the one setting every rank has to allow, so it is on only when they all propose it.
+TEST_F(DirectA2aInitMicrotest, CommInit_EveryRankAllowsGraph_TakesTheGraphPath) {
+  g_loadParam = ParamOverride({{"RCCL_DIRECT_A2A_ENABLE", 1}, {"RCCL_DIRECT_A2A_GRAPH", 1}});
+
+  ASSERT_EQ(ncclSuccess, rcclDirectA2aAllReduceCommInit(comm_.get()));
+
+  EXPECT_EQ(1, published_.graph);
+  EXPECT_TRUE(comm_->directA2aGraph);
 }
 
 // The agreed limits, not this rank's proposal, are what the comm runs with.
