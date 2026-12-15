@@ -20,15 +20,10 @@ using trans_simd::U4;
 #if defined(__AVX512F__)
 using trans_simd::U8;
 #endif
-using trans_simd::choose;
-using trans_simd::load;
-using trans_simd::output;
-using trans_simd::store;
-
-// Select the requested polynomial coefficient field for each reduced input.
-template <typename V> V coefficient(V mantissa, int field) {
-  return trans_simd::lookup32(mantissa >> 18, detail::rcp_coefficients[field]);
-}
+using trans_simd::kWordLanes;
+using trans_simd::SWords;
+using trans_simd::Vec64;
+using trans_simd::Words;
 
 // Every inherited bucket fits in one AVX512 load or two AVX2 loads.
 static_assert([] {
@@ -42,59 +37,93 @@ static_assert([] {
   return true;
 }());
 
-// Reassemble the inherited reciprocal result and apply unary output modifiers.
-// Reciprocal flushes input and output subnormals regardless of guest MODE.
-template <typename V>
-V finish(V input, V normalized, uint64_t flags, uint32_t mode, bool quiet_snan) {
-  V sign = input & 0x80000000ULL, magnitude = input & 0x7fffffffULL;
-  V exponent = (normalized >> 23) + 127ULL - (magnitude >> 23);
-  V value = sign | (exponent << 23) | (normalized & 0x7fffffULL);
-
-  // Exponent subtraction wraps in unsigned lanes; its high bit marks underflow.
-  V negative_exponent = (V)(exponent > 0x7fffffffffffffffULL);
-  value = choose((V)(exponent >= 255ULL), sign | 0x7f800000ULL, value);
-  value = choose(negative_exponent | (V)(exponent == 0ULL), sign, value);
-  value = choose((V)(magnitude < 0x800000ULL), sign | 0x7f800000ULL, value);
-  value = choose((V)(magnitude == 0x7f800000ULL), sign, value);
-  value =
-      choose((V)(magnitude > 0x7f800000ULL), input | uint64_t(quiet_snan ? 0x400000U : 0U), value);
-
-  return output(value, flags, mode);
-}
-
-// Evaluate the reciprocal polynomial for normalized mantissas.
-template <typename V> V polynomial(V mantissa) {
-  return trans_simd::reciprocal_polynomial<false>(
-      mantissa, coefficient(mantissa, 0), coefficient(mantissa, 1), coefficient(mantissa, 2));
-}
-
 // Compute bit-exact reciprocals with modifiers and guest denormal rules; preserve
-// inactive D lanes.
+// inactive D lanes. Whole-wave D==A aliasing is safe per chunk because all lanes
+// in a chunk are loaded before storing.
 template <typename V>
 void run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a,
          bool quiet_snan) {
-  constexpr int Lanes = sizeof(V) / sizeof(uint64_t);
-  uint32_t result[32];
-  for (int base = 0; base < 32; base += Lanes) {
-    V input = load(a + base, V{});
-    if (mode & RJ_ARITH_ALU_ABS_A) {
-      input &= 0x7fffffffULL;
+  static_assert(sizeof(V) == sizeof(Vec64));
+  for (int base = 0; base < 32; base += kWordLanes) {
+    Words input = trans_simd::w_load(a + base);
+    if (mode & (RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A)) [[unlikely]] {
+      if (mode & RJ_ARITH_ALU_ABS_A) {
+        input &= 0x7fffffffU;
+      }
+      if (mode & RJ_ARITH_ALU_NEG_A) {
+        input ^= 0x80000000U;
+      }
     }
-    if (mode & RJ_ARITH_ALU_NEG_A) {
-      input ^= 0x80000000ULL;
+    Words mantissas = input & 0x7fffffU;
+    Words seg = mantissas >> 18;
+    Words c0 = trans_simd::w_lookup32(seg, detail::rcp_coefficients[0]);
+    Words c1 = trans_simd::w_lookup32(seg, detail::rcp_coefficients[1]);
+    Words c2 = trans_simd::w_lookup32(seg, detail::rcp_coefficients[2]);
+
+    Vec64 even_sum = trans_simd::reciprocal_poly_sum<false>(
+        (Vec64)mantissas & 0x7fffffULL, (Vec64)c0 & 0xffffffffULL, (Vec64)c1 & 0xffffffffULL,
+        (Vec64)c2 & 0xffffffffULL);
+    Vec64 odd_sum = trans_simd::reciprocal_poly_sum<false>((Vec64)mantissas >> 32, (Vec64)c0 >> 32,
+                                                           (Vec64)c1 >> 32, (Vec64)c2 >> 32);
+
+    Words values =
+        0x3e800000U + trans_simd::w_merge((even_sum + 32ULL) >> 6, (odd_sum + 32ULL) >> 6);
+    Words rem = trans_simd::w_merge(even_sum & 63ULL, odd_sum & 63ULL);
+
+    // Exhaustive checks across all 2^23 normalized mantissas prove every
+    // correction (and every single-multiply boundary delta) lies in rem in [30, 33].
+#if defined(__AVX512F__)
+    uint32_t near_mask = _mm512_cmple_epu32_mask(
+        _mm512_and_si512(_mm512_sub_epi32((__m512i)rem, _mm512_set1_epi32(30)),
+                         _mm512_set1_epi32(63)),
+        _mm512_set1_epi32(3));
+#else
+    uint32_t near_mask = trans_simd::w_movemask((Words)(((rem - 30U) & 63U) <= 3U));
+#endif
+    if (near_mask) [[unlikely]] {
+      values = trans_simd::repair_rcp_rsq_cold<false>(mantissas, values, near_mask,
+                                                      detail::kAmdgpuRcpCorrectionOffsets,
+                                                      detail::kAmdgpuRcpCorrections);
     }
-    V mantissas = input & 0x7fffffULL;
-    V values =
-        trans_simd::correct(mantissas, polynomial(mantissas), detail::kAmdgpuRcpCorrectionOffsets,
-                            detail::kAmdgpuRcpCorrections);
-    store(result + base, finish(input, values, flags, mode, quiet_snan));
+
+#if defined(__AVX512F__)
+    __m512i in_v = (__m512i)input;
+    __m512i sign = _mm512_and_si512(in_v, _mm512_set1_epi32(INT32_MIN));
+    __m512i mag = _mm512_and_si512(in_v, _mm512_set1_epi32(0x7fffffff));
+    __m512i exp = _mm512_sub_epi32(
+        _mm512_add_epi32(_mm512_srli_epi32((__m512i)values, 23), _mm512_set1_epi32(127)),
+        _mm512_srli_epi32(mag, 23));
+    __m512i val = _mm512_or_si512(
+        sign, _mm512_or_si512(_mm512_slli_epi32(exp, 23),
+                              _mm512_and_si512((__m512i)values, _mm512_set1_epi32(0x7fffff))));
+    __m512i inf = _mm512_or_si512(sign, _mm512_set1_epi32(0x7f800000));
+    val = _mm512_mask_mov_epi32(val, _mm512_cmpge_epi32_mask(exp, _mm512_set1_epi32(255)), inf);
+    val = _mm512_mask_mov_epi32(val, _mm512_cmple_epi32_mask(exp, _mm512_setzero_si512()), sign);
+    val =
+        _mm512_mask_mov_epi32(val, _mm512_cmplt_epu32_mask(mag, _mm512_set1_epi32(0x800000)), inf);
+    val = _mm512_mask_mov_epi32(val, _mm512_cmpeq_epi32_mask(mag, _mm512_set1_epi32(0x7f800000)),
+                                sign);
+    __mmask16 is_nan = _mm512_cmpgt_epu32_mask(mag, _mm512_set1_epi32(0x7f800000));
+    if (is_nan) [[unlikely]] {
+      val = _mm512_mask_mov_epi32(
+          val, is_nan, _mm512_or_si512(in_v, _mm512_set1_epi32(quiet_snan ? 0x400000 : 0)));
+    }
+    Words value = (Words)val;
+#else
+    Words sign = input & 0x80000000U;
+    Words magnitude = input & 0x7fffffffU;
+    Words exp = (values >> 23) + 127U - (magnitude >> 23);
+    Words value = sign | (exp << 23) | (values & 0x7fffffU);
+    value = trans_simd::w_choose((Words)((SWords)exp >= 255), sign | 0x7f800000U, value);
+    value = trans_simd::w_choose((Words)((SWords)exp <= 0), sign, value);
+    value = trans_simd::w_choose((Words)(magnitude < 0x800000U), sign | 0x7f800000U, value);
+    value = trans_simd::w_choose((Words)(magnitude == 0x7f800000U), sign, value);
+    value = trans_simd::w_choose((Words)(magnitude > 0x7f800000U),
+                                 input | uint32_t(quiet_snan ? 0x400000U : 0U), value);
+#endif
+    trans_simd::w_masked_store(d + base, value, exec_mask >> base);
   }
-  for (int lane = 0; lane < 32; lane += 8) {
-    auto mask = _mm256_sllv_epi32(_mm256_set1_epi32(int(exec_mask >> lane)),
-                                  _mm256_setr_epi32(31, 30, 29, 28, 27, 26, 25, 24));
-    _mm256_maskstore_epi32(reinterpret_cast<int *>(d + lane), mask,
-                           _mm256_loadu_si256(reinterpret_cast<const __m256i *>(result + lane)));
-  }
+  trans_simd::finish_wave_output(d, exec_mask, flags, mode);
 }
 
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE::rcp_simd
