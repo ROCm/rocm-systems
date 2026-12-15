@@ -266,6 +266,9 @@ bool RdcStandaloneHandler::copy_gpu_usage_info(const ::rdc::GpuUsageInfo& src,
   target->max_gpu_memory_used = src.max_gpu_memory_used();
   target->ecc_correct = src.ecc_correct();
   target->ecc_uncorrect = src.ecc_uncorrect();
+  target->pcie_lc_perf_other_end_recovery_count = src.pcie_lc_perf_other_end_recovery_count();
+  target->pcie_nak_sent_count_acc = src.pcie_nak_sent_count_acc();
+  target->pcie_nak_rcvd_count_acc = src.pcie_nak_rcvd_count_acc();
 
   const ::rdc::JobStatsSummary& pstats = src.power_usage();
   target->power_usage.max_value = pstats.max_value();
@@ -361,7 +364,7 @@ rdc_status_t RdcStandaloneHandler::rdc_job_get_stats(const char job_id[64],
     p_job_info->processes[i].pid = proc_msg.pid();
 
     strncpy_with_null(p_job_info->processes[i].process_name, proc_msg.process_name().c_str(),
-                      MAX_PROCESS_NAME - 1);
+                      MAX_PROCESS_NAME);
 
     p_job_info->processes[i].start_time = proc_msg.start_time();
     p_job_info->processes[i].stop_time = proc_msg.stop_time();
