@@ -6,7 +6,7 @@
 Dynamic process attachment in ROCm Compute Profiler
 ***********************************************************
 
-Dynamic process attachment in ROCm Compute Profiler allows coupling with a workload process, without controlling its start or end. The application can already be running before the profiler application is invoked. The profiler simply attaches to the process, collects the required counters, and then detaches—without altering the lifecycle of the workload.
+Dynamic process attachment in ROCm Compute Profiler allows coupling with a workload process, without controlling its start or end. The application can already be running before the profiler application is invoked. The profiler simply attaches to the process, collects the required counters, and then detaches without altering the lifecycle of the workload.
 
 You can also attach from the host to a process that runs in a container.
 

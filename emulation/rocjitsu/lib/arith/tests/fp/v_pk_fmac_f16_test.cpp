@@ -15,6 +15,46 @@
 
 namespace {
 
+TEST(RdnaPackedFmac, SourceRouteDependsOnGenerationAndAbsBitsNegateHighComponents) {
+  constexpr uint64_t descriptor = RJ_ARITH_DPP16 | RJ_ARITH_DPP_FI |
+                                  (uint64_t{0x111} << RJ_ARITH_DPP_CTRL_SHIFT) |
+                                  RJ_ARITH_DPP_ROW_MASK | RJ_ARITH_DPP_BANK_MASK;
+  constexpr uint64_t exec = uint64_t{1} << 63;
+  uint32_t a[64]{}, b[64]{}, dest[64]{};
+  a[62] = 0x44004000; // 4, 2
+  a[63] = 0x48804200; // 9, 3
+  b[63] = 0x40003c00; // 2, 1
+  const uint32_t *ap = a, *bp = b;
+  uint32_t *dp = dest;
+  for (auto api : {rj_arith_v_pk_fmac_f16_w64_gfx11, rj_arith_v_pk_fmac_f16_w64_gfx12,
+                   rj_arith_v_pk_fmac_f16_w64_gfx1201}) {
+    for (auto [signs, expected] :
+         {std::pair{0u, 0x4e004400u}, std::pair{RJ_ARITH_ALU_NEG_A, 0x4e00c000u},
+          std::pair{RJ_ARITH_ALU_ABS_A, 0x48004400u}}) {
+      dest[62] = 0xdeadbeef;
+      dest[63] = 0x4c003c00; // 16, 1
+      uint32_t status = 0x40;
+      EXPECT_EQ(api(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec, descriptor | signs,
+                    &dp, &ap, &bp, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(dest[62], 0xdeadbeef);
+      EXPECT_EQ(dest[63], expected);
+      EXPECT_EQ(status, 0x40u);
+    }
+  }
+  for (auto [signs, expected] :
+       {std::pair{0u, 0x4e004200u}, std::pair{RJ_ARITH_ALU_NEG_A, 0x4e00bc00u},
+        std::pair{RJ_ARITH_ALU_ABS_A, 0x48004200u}}) {
+    dest[63] = 0x4c003c00;
+    uint32_t status = 0x40;
+    ASSERT_EQ(rj_arith_v_pk_fmac_f16_w64_gfx10(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                                               exec, descriptor | signs, &dp, &ap, &bp, &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(dest[63], expected);
+    EXPECT_EQ(status, 0x40u);
+  }
+}
+
 // FP exception contributions from the inherited rocjitsu model and the
 // old suite's gfx1201-validated cases. Test each cause alone, then accumulated;
 // an inactive exceptional lane must not contribute. No host flags are read.
@@ -28,7 +68,6 @@ const StatusCase status_cases[] = {
     {0x1U, 0x3800U, 0x0U,
      RJ_ARITH_EXCEPTION_INPUT_DENORM | RJ_ARITH_EXCEPTION_UNDERFLOW | RJ_ARITH_EXCEPTION_INEXACT},
 };
-
 } // namespace
 
 // Check FP16 fused arithmetic, halfword selection, aliases, and FP-status cases.
@@ -60,7 +99,6 @@ TEST(FpPkFmacF16W64Gfx11, Arithmetic) {
 }
 
 namespace {
-
 // CDNA packed accumulation reuses the inherited half model, with MODE gating OMOD.
 template <int Lanes, typename Call> void check_cdna_fmac(Call entry) {
   using namespace rocjitsu::arith::test;
@@ -72,8 +110,7 @@ template <int Lanes, typename Call> void check_cdna_fmac(Call entry) {
                                   {0, RJ_ARITH_ALU_OMOD_2, RJ_ARITH_ALU_OMOD_4,
                                    RJ_ARITH_ALU_OMOD_HALF,
                                    RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_CLAMP},
-                                  /*check_register_input_flush=*/true,
-                                  {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY});
+                                  /*check_register_input_flush=*/true, {RJ_ARITH_SEMANTICS_LOOSE});
   const auto cpus = supported_cpu_levels();
   for (auto cpu : cpus) {
     for (auto semantics : semantics_modes()) {
@@ -103,7 +140,6 @@ template <int Lanes, typename Call> void check_cdna_fmac(Call entry) {
     }
   }
 }
-
 } // namespace
 
 TEST(FpPkFmacF16W32Gfx942, Arithmetic) { check_cdna_fmac<32>(rj_arith_v_pk_fmac_f16_w32_gfx942); }

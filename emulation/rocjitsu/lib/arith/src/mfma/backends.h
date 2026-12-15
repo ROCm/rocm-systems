@@ -86,8 +86,7 @@ void mfma_fp8_x86_64_v4(uint64_t controls, uint32_t *const *d, const uint32_t *c
                         const uint32_t *const *b, const uint32_t *const *c);
 template <int M, int K, bool Bf8A, bool Bf8B, bool Fnuz>
 bool mfma_fp8_x86_64_v4_bf16(uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
-                             const uint32_t *const *b, const uint32_t *const *c,
-                             bool preserve_compatibility);
+                             const uint32_t *const *b, const uint32_t *const *c);
 template <int M, int K>
 void mfma_mixed_x86_64_v3(uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
                           const uint32_t *const *b, const uint32_t *const *c);
@@ -96,8 +95,7 @@ void mfma_mixed_x86_64_v4(uint64_t controls, uint32_t *const *d, const uint32_t 
                           const uint32_t *const *b, const uint32_t *const *c);
 template <int M, int K>
 bool mfma_mixed_x86_64_v4_bf16(uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
-                               const uint32_t *const *b, const uint32_t *const *c,
-                               bool preserve_compatibility);
+                               const uint32_t *const *b, const uint32_t *const *c);
 template <int M, int K>
 bool mfma_mixed_avx512vnni(uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
                            const uint32_t *const *b, const uint32_t *const *c);
@@ -120,8 +118,7 @@ bool mfma_scaled_avx512vnni(uint64_t controls, uint32_t *const *d, const uint32_
                             const uint32_t *scale_a, const uint32_t *scale_b, bool clamp_overflow);
 template <int M, int K, int Bits, bool BfA, bool BfB, bool Fnuz>
 void smfmac_float_x86_64_v3(uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-                            const uint32_t *const *index, bool clamp_overflow,
-                            bool preserve_compatibility);
+                            const uint32_t *const *index, bool clamp_overflow);
 template <int M, int K, int Bits, bool BfA, bool BfB, bool Fnuz>
 void smfmac_float_x86_64_v4(uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                             const uint32_t *const *index, bool clamp_overflow);

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import argparse
 import difflib
 import json
 import os
@@ -29,8 +30,33 @@ STRING = re.compile(rf"string ({IDENT}) .*")
 RUST_KEYWORDS = {
     "type", "self", "Self", "super", "crate", "async", "await", "move", "ref"
 }
-EXPECTED_RECORDS = 973  # Pinned C snapshot; update only with the headers.
+EXPECTED_RECORDS = 1363  # Pinned C snapshot; update only with the headers.
 
+HRX_NOTICE = b"""// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+"""
+AMD_NOTICE = b"""// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+"""
+
+
+def check_mirror(source: Path) -> None:
+    """Require the complete HRX header set and byte-identical header bodies."""
+    mirror = HEADERS / "amdf"
+    upstream = {p.relative_to(source) for p in source.rglob("*.h")}
+    local = {p.relative_to(mirror) for p in mirror.rglob("*.h")}
+    if not upstream or upstream != local:
+        raise ValueError(f"AMDF header inventory differs at {source}: {sorted(upstream ^ local)}")
+    for name in sorted(upstream):
+        original = (source / name).read_bytes()
+        if not original.startswith(HRX_NOTICE):
+            raise ValueError(f"unrecognized HRX notice in {name}")
+        if (mirror / name).read_bytes() != AMD_NOTICE + original[len(HRX_NOTICE):]:
+            raise ValueError(f"{name} differs from HRX beyond the notice replacement")
+    print(f"{len(upstream)} AMDF header bodies match HRX byte for byte")
 
 
 def rust_probe(c_lines: list[str]) -> str:
@@ -83,12 +109,24 @@ def rust_probe(c_lines: list[str]) -> str:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--hrx-system", type=Path, help="verify against this HRX System checkout")
+    source.add_argument("--c-probe", type=Path, help="use the C layout probe built by CMake")
+    args = parser.parse_args()
+    headers = HEADERS
+    if args.hrx_system:
+        headers = args.hrx_system.resolve() / "libamdf/include"
+        check_mirror(headers / "amdf")
     with tempfile.TemporaryDirectory(prefix="rocddi-amdf-layout-") as temporary:
         output = Path(temporary)
         c_binary = output / ("c_layout.exe" if os.name == "nt" else "c_layout")
         rust_binary = output / ("rust_layout.exe" if os.name == "nt" else "rust_layout")
         rust_source = output / "rust_layout.rs"
-        compile_c(HERE / "amdf_layout.c", c_binary, HEADERS)
+        if args.c_probe:
+            c_binary = args.c_probe.resolve()
+        else:
+            compile_c(HERE / "amdf_layout.c", c_binary, headers)
         c_lines = run([str(c_binary)]).splitlines()
         if len(c_lines) != EXPECTED_RECORDS:
             raise ValueError(

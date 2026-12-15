@@ -6,6 +6,8 @@
 import html
 from typing import NamedTuple, Optional
 
+from utils.metrics.common import safe_float
+
 KERNEL_NAME_FONT_FAMILY = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
 
 _HOVER_WRAP_WIDTH = 44
@@ -113,25 +115,15 @@ def build_compute_peak_hover(
     )
 
 
-def _safe_float(value: object) -> Optional[float]:
-    """Convert to float, or None if missing/not numeric."""
-    if value is None:
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
-
-
 def format_hover_number(value: object, spec: str) -> str:
     """Format a numeric tooltip value with the given format spec, or N/A."""
-    parsed = _safe_float(value)
+    parsed = safe_float(value)
     return format(parsed, spec) if parsed is not None else "N/A"
 
 
 def _format_integer(value: object) -> str:
     """Thousands-separated integer for the tooltip, or N/A when missing."""
-    parsed = _safe_float(value)
+    parsed = safe_float(value)
     return f"{int(round(parsed)):,}" if parsed is not None else "N/A"
 
 
@@ -157,7 +149,7 @@ def _bandwidth_unit(value: float) -> tuple[float, str]:
 
 def format_bandwidth(gb_per_s: object) -> str:
     """Bandwidth as GB/s, switching to TB/s at >= 1000 GB/s."""
-    value = _safe_float(gb_per_s)
+    value = safe_float(gb_per_s)
     if value is None:
         return "N/A"
     scale, unit = _bandwidth_unit(value)
@@ -168,8 +160,8 @@ def format_bandwidth_pair(achieved_gb_per_s: object, peak_gb_per_s: object) -> s
     """Achieved/peak bandwidth sharing a single unit suffix (GB/s or TB/s),
     picked from the peak's magnitude, matching the single-suffix style of
     the Performance field instead of scaling each side independently."""
-    achieved = _safe_float(achieved_gb_per_s)
-    peak = _safe_float(peak_gb_per_s)
+    achieved = safe_float(achieved_gb_per_s)
+    peak = safe_float(peak_gb_per_s)
     reference = peak if peak else achieved
     scale, unit = _bandwidth_unit(reference) if reference is not None else (1.0, "GB/s")
     achieved_txt = format_hover_number(

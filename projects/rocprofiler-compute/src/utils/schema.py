@@ -58,3 +58,5 @@ class Workload:
     # Kernel name to the id shown in the top-kernel table, for operator reports.
     operator_kernel_ids: Dict[str, int] = field(default_factory=dict)
     membw_result: Optional[MemBwAnalysisResult] = None
+    # The PC sampling table of a workload profiled with --pc-sampling.
+    pc_sampling: pd.DataFrame = field(default_factory=pd.DataFrame)

@@ -27,11 +27,14 @@ from utils.logger import (
     console_warning,
     demarcate,
 )
+from utils.mi_gpu_spec import mi_gpu_specs
 from utils.utils_common import (
     NATIVE_AGENTS_PREFIX,
     NATIVE_COUNTERS_PREFIX,
     NATIVE_DISPATCH_PREFIX,
     NATIVE_KERNEL_SYMBOLS_PREFIX,
+    NATIVE_MARKERS_PREFIX,
+    NATIVE_PC_SAMPLES_PREFIX,
     capture_subprocess_output,
     create_temp_rocprofiler_metrics_path,
     get_rocprof_cmd,
@@ -211,16 +214,18 @@ def _duplicate_rocm_install_message(output: str) -> Optional[str]:
 
 
 def keep_native_artifacts(source_dir: Path, workload_dir: Path, fbase: str) -> None:
-    """Move the native tool's per-pid CSVs out of source_dir, which is deleted.
+    """Move the native tool's per-pid CSVs from source_dir into workload_dir.
 
-    The counter set is in the name because each set is its own run, with its
-    own processes and dispatch ids.
+    The pass name goes in each file name, because every pass is its own run
+    with its own processes and dispatch ids.
     """
     for prefix, suffix in (
         (NATIVE_COUNTERS_PREFIX, "_native_counter_collection.csv"),
         (NATIVE_DISPATCH_PREFIX, "_dispatch.csv"),
         (NATIVE_KERNEL_SYMBOLS_PREFIX, "_kernel_symbols.csv"),
         (NATIVE_AGENTS_PREFIX, "_agents.csv"),
+        (NATIVE_MARKERS_PREFIX, "_markers.csv"),
+        (NATIVE_PC_SAMPLES_PREFIX, "_pc_samples.csv"),
     ):
         pattern = f"*{suffix}{csv_compression.GZIP_SUFFIX}"
         for source in sorted(source_dir.glob(pattern)):
@@ -286,43 +291,16 @@ def run_prof(
 
     new_env = os.environ.copy()
 
-    # Counter definitions
-    with open(
-        config.rocprof_compute_home
-        / "rocprof_compute_soc"
-        / "profile_configs"
-        / "sdk_config.yaml",
-        encoding="utf-8",
-    ) as filename:
-        sdk_config = yaml.safe_load(filename)
-    # Extra counter definitions
-    for fname in fnames if multiple_files else [fnames]:
-        fname_path = Path(fname)
-        counter_def_fname = fname_path.parent / (
-            "counter_def_" + fname_path.name[len("pmc_perf_") :]
+    metrics_path: Optional[Path] = None
+    if not mi_gpu_specs.uses_sdk_counter_definitions(arch):
+        metrics_path = _write_counter_definitions(
+            fnames if multiple_files else [fnames], profiler_options, arch
         )
-        if counter_def_fname.exists():
-            with open(Path(counter_def_fname), encoding="utf-8") as file:
-                sdk_config["rocprofiler-sdk"]["counters"].extend(
-                    yaml.safe_load(file)["rocprofiler-sdk"]["counters"]
-                )
-    # Set counter definitions. An attach target reads them from its own /tmp.
-    attach_pid = (
-        profiler_options.get("ROCPROF_ATTACH_PID")
-        if isinstance(profiler_options, dict)
-        else None
-    )
-    metrics_parent = (
-        PROCFS_ROOT / str(attach_pid) / "root" / "tmp" if attach_pid else Path("/tmp")
-    )
-    metrics_path = Path(
-        create_temp_rocprofiler_metrics_path(sdk_config, arch, metrics_parent)
-    )
-    new_env["ROCPROFILER_METRICS_PATH"] = f"/tmp/{metrics_path.name}"
-    console_debug(
-        "Adding env var for counter definitions: "
-        f"ROCPROFILER_METRICS_PATH={new_env['ROCPROFILER_METRICS_PATH']}"
-    )
+        new_env["ROCPROFILER_METRICS_PATH"] = f"/tmp/{metrics_path.name}"
+        console_debug(
+            "Adding env var for counter definitions: "
+            f"ROCPROFILER_METRICS_PATH={new_env['ROCPROFILER_METRICS_PATH']}"
+        )
 
     time_1 = time.time()
 
@@ -361,7 +339,8 @@ def run_prof(
                 [get_rocprof_cmd()] + options, new_env=new_env, profileMode=True
             )
     finally:
-        shutil.rmtree(metrics_path, ignore_errors=True)
+        if metrics_path is not None:
+            shutil.rmtree(metrics_path, ignore_errors=True)
 
     time_2 = time.time()
     console_debug(
@@ -397,11 +376,11 @@ def run_prof(
     out_pmc_1 = out_dir / "pmc_1"
     db_paths = sorted(out_pmc_1.glob("*/*.db"))
 
-    # If using native tool for counter collection
-    if (
+    native_tool_used = (
         get_rocprof_cmd() == "rocprofiler-sdk"
         and options["ROCPROF_COUNTER_COLLECTION"] == "0"
-    ):
+    )
+    if native_tool_used:
         for db_name in db_paths:
             pid = db_name.stem.split("_")[0]
             native_counter_csv = csv_compression.compressed_name(
@@ -486,7 +465,8 @@ def run_prof(
         )
         shutil.rmtree(str(out_dir), ignore_errors=True)
         return
-    if ml_api_trace_enabled:
+    # The native tool traced the ROCTX ranges, so the rocpd conversion has none to copy.
+    if ml_api_trace_enabled and not native_tool_used:
         # results_*.csv already holds the relabeled counters the ML API trace
         # path needs; copy it and the marker trace to the workload dir.
         save_ml_api_trace_inputs(
@@ -542,6 +522,41 @@ def get_submodules(package_name: str) -> List[str]:
             submodules.append(pretty_name)
 
     return submodules
+
+
+def _write_counter_definitions(
+    pmc_files: List[str], profiler_options: ProfilerOptions, arch: str
+) -> Path:
+    """Write the counter definitions for rocprofiler-sdk to a new temporary directory
+    and return it. They come from sdk_config.yaml and the counter_def file next to
+    each pmc file. An attach target reads them from its own /tmp."""
+    with open(
+        config.rocprof_compute_home
+        / "rocprof_compute_soc"
+        / "profile_configs"
+        / "sdk_config.yaml",
+        encoding="utf-8",
+    ) as filename:
+        sdk_config = yaml.safe_load(filename)
+    for fname in pmc_files:
+        fname_path = Path(fname)
+        counter_def_fname = fname_path.parent / (
+            "counter_def_" + fname_path.name[len("pmc_perf_") :]
+        )
+        if counter_def_fname.exists():
+            with open(Path(counter_def_fname), encoding="utf-8") as file:
+                sdk_config["rocprofiler-sdk"]["counters"].extend(
+                    yaml.safe_load(file)["rocprofiler-sdk"]["counters"]
+                )
+    attach_pid = (
+        profiler_options.get("ROCPROF_ATTACH_PID")
+        if isinstance(profiler_options, dict)
+        else None
+    )
+    metrics_parent = (
+        PROCFS_ROOT / str(attach_pid) / "root" / "tmp" if attach_pid else Path("/tmp")
+    )
+    return Path(create_temp_rocprofiler_metrics_path(sdk_config, arch, metrics_parent))
 
 
 @contextmanager

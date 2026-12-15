@@ -57,6 +57,8 @@ struct p2pIpcExpInfo {
   ncclIpcFd impFd;
   size_t size;
   uintptr_t offset;
+  // RCCL: per segment, set by the requester for a cuMem export; selects impFd or ipcDesc.cuDesc on import.
+  CUmemAllocationHandleType handleType;
 };
 
 struct p2pShm {
@@ -79,7 +81,6 @@ struct p2pShmProxyInfo {
   // Used by CE memcpy progress only
   uint64_t step;
   cudaStream_t stream;
-  bool ownsStream;
   cudaEvent_t events[NCCL_STEPS];
 };
 static_assert(sizeof(p2pConnectInfo) <= CONNECT_SIZE, "P2P Connect info is too large");
@@ -1005,16 +1006,14 @@ static ncclResult_t p2pSendProxyConnect(struct ncclProxyConnection* connection, 
   if (reqSize != sizeof(void*)) return ncclInternalError;
   proxyInfo->recvFifo = *((char**)reqBuff);
 
-  if (rcclP2pCeSharesProxyStream(proxyState->cudaArch)) {
-    if (proxyState->p2pCeStreamRefs == 0) {
-      CUDACHECK(cudaStreamCreateWithFlags(&proxyState->p2pCeStream, cudaStreamNonBlocking));
-    }
-    proxyState->p2pCeStreamRefs++;
-    proxyInfo->stream = proxyState->p2pCeStream;
-  } else {
-    CUDACHECK(cudaStreamCreateWithFlags(&proxyInfo->stream, cudaStreamNonBlocking));
-    proxyInfo->ownsStream = true;
+  // Per-connection CE proxy streams stall SDMA completions cross-process (AICOMRCCL-4050),
+  // so every CE connection of this proxy thread runs its copies on one shared non-blocking
+  // stream, created lazily and torn down when the last connection goes away.
+  if (proxyState->p2pCeStreamRefs == 0) {
+    CUDACHECK(cudaStreamCreateWithFlags(&proxyState->p2pCeStream, cudaStreamNonBlocking));
   }
+  proxyState->p2pCeStreamRefs++;
+  proxyInfo->stream = proxyState->p2pCeStream;
   for (int i = 0; i < NCCL_STEPS; i++) {
     CUDACHECK(cudaEventCreate(proxyInfo->events + i));
   }
@@ -1053,9 +1052,7 @@ static ncclResult_t p2pSendProxyFree(struct ncclProxyConnection* connection, str
       NCCLCHECK(ncclShmIpcClose(&proxyInfo->desc));
       NCCLCHECK(ncclCudaHostFree(proxyInfo->ceRecvMem));
       NCCLCHECK(ncclCudaFree(proxyInfo->ceDevBuff, proxyState->memManager));
-      if (proxyInfo->ownsStream) {
-        CUDACHECK(cudaStreamDestroy(proxyInfo->stream));
-      } else if (proxyInfo->stream != nullptr) {
+      if (proxyInfo->stream != nullptr) {
         if (proxyState->p2pCeStreamRefs <= 0 || proxyInfo->stream != proxyState->p2pCeStream) {
           WARN("P2P CE shared stream state mismatch: refs=%d proxy stream=%p connection stream=%p",
                proxyState->p2pCeStreamRefs, proxyState->p2pCeStream, proxyInfo->stream);
@@ -1173,6 +1170,38 @@ static ncclResult_t p2pSendProxyProgress(struct ncclProxyState* proxyState, stru
   return ncclSuccess;
 }
 
+// RCCL: false when the properties query fails; callers then leave the buffer unregistered for this peer.
+static bool p2pShareableHandleType(CUmemGenericAllocationHandle handle, CUmemAllocationHandleType* type) {
+  CUmemAllocationProp prop = {};
+  if (CUPFN(cuMemGetAllocationPropertiesFromHandle(&prop, handle)) != CUDA_SUCCESS) {
+    // RCCL: HIP keeps the failed query as the thread's last error
+    (void)cudaGetLastError();
+    return false;
+  }
+  *type = rcclShareableHandleType(prop);
+  return true;
+}
+
+// RCCL: exports a POSIX fd for the proxy and closes it again on every path; the caller keeps the handle.
+static ncclResult_t p2pQueryPosixFd(ncclComm* comm, ncclProxyConnector* proxyConn, CUmemGenericAllocationHandle handle,
+                                    ncclIpcFd* impFd) {
+  ncclResult_t ret = ncclSuccess;
+  ncclIpcFd expFd = NCCL_INVALID_IPC_FD;
+  CUCHECKGOTO(cuMemExportToShareableHandle(&expFd, handle, CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR, 0), ret, exit);
+  NCCLCHECKGOTO(ncclProxyClientQueryFdBlocking(comm, proxyConn, expFd, impFd), ret, exit);
+exit:
+  if (expFd != NCCL_INVALID_IPC_FD && ncclIpcFdClose(expFd) != 0 && ret == ncclSuccess) {
+    WARN("Call to close failed: %s", strerror(errno));
+    ret = ncclSystemError;
+  }
+  return ret;
+}
+
+// RCCL: a POSIX fd only travels over the proxy's local socket.
+static bool p2pPeerSharesHost(struct ncclComm* comm, int peerRank) {
+  return comm->peerInfo[peerRank].hostHash == comm->peerInfo[comm->rank].hostHash;
+}
+
 ncclResult_t ipcHandleMultiSegmentRegistration(CUdeviceptr userBuff, size_t userBuffSize, ncclComm* comm,
                                                struct ncclProxyConnector* proxyConn, size_t* totalMappedBufferSize,
                                                int* numSegments, struct p2pIpcExpInfo** ipcInfos) {
@@ -1187,15 +1216,17 @@ ncclResult_t ipcHandleMultiSegmentRegistration(CUdeviceptr userBuff, size_t user
   CUmemGenericAllocationHandle* segmentHandles = nullptr;
   ncclIpcFd* expFds = nullptr;
   ncclIpcFd* impFds = nullptr;
+  ncclIpcFd* posixExpFds = nullptr;
+  ncclIpcFd* posixImpFds = nullptr;
   int capacity = 2;
+  const bool peerSharesHost = p2pPeerSharesHost(comm, proxyConn->rank);
   *ipcInfos = nullptr;
   // Minimum of two segments in this codepath
   NCCLCHECK(ncclCalloc(ipcInfos, capacity));
-  if (ncclCuMemHandleType == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) {
-    NCCLCHECKGOTO(ncclCalloc(&expFds, capacity), ret, fail);
-    for (int idx = 0; idx < capacity; idx++) {
-      expFds[idx] = NCCL_INVALID_IPC_FD;
-    }
+  // RCCL: segments pick their own handle type, so any of them may need an fd.
+  NCCLCHECKGOTO(ncclCalloc(&expFds, capacity), ret, fail);
+  for (int idx = 0; idx < capacity; idx++) {
+    expFds[idx] = NCCL_INVALID_IPC_FD;
   }
   NCCLCHECKGOTO(ncclCalloc(&segmentHandles, capacity), ret, fail);
 
@@ -1204,11 +1235,9 @@ ncclResult_t ipcHandleMultiSegmentRegistration(CUdeviceptr userBuff, size_t user
     if (segment == capacity) {
       capacity = capacity * 2;
       NCCLCHECKGOTO(ncclRealloc(ipcInfos, segment, capacity), ret, fail);
-      if (ncclCuMemHandleType == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) {
-        NCCLCHECKGOTO(ncclRealloc(&expFds, segment, capacity), ret, fail);
-        for (int idx = segment; idx < capacity; idx++) {
-          expFds[idx] = NCCL_INVALID_IPC_FD;
-        }
+      NCCLCHECKGOTO(ncclRealloc(&expFds, segment, capacity), ret, fail);
+      for (int idx = segment; idx < capacity; idx++) {
+        expFds[idx] = NCCL_INVALID_IPC_FD;
       }
       NCCLCHECKGOTO(ncclRealloc(&segmentHandles, segment, capacity), ret, fail);
     }
@@ -1229,12 +1258,24 @@ ncclResult_t ipcHandleMultiSegmentRegistration(CUdeviceptr userBuff, size_t user
     if (proxyConn->sameProcess) {
       memcpy(&ipcInfo->ipcDesc.memHandle, &segmentHandles[segment], sizeof(CUmemGenericAllocationHandle));
     } else {
-      if (ncclCuMemHandleType == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) {
-        CUCHECKGOTO(cuMemExportToShareableHandle(&expFds[segment], segmentHandles[segment], ncclCuMemHandleType, 0),
+      if (!p2pShareableHandleType(segmentHandles[segment], &ipcInfo->handleType)) {
+        INFO(NCCL_REG, "Multi-segment IPC: cannot query the handle types of segment %d; skipping registration",
+             segment);
+        goto fail;
+      }
+      if (ipcInfo->handleType == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) {
+        if (!peerSharesHost) {
+          // Same as a failed single-segment export: leave the buffer unregistered for this peer.
+          INFO(NCCL_REG, "Multi-segment IPC: segment %d is POSIX fd only and peer rank %d is on another host; "
+                         "skipping registration", segment, proxyConn->rank);
+          goto fail;
+        }
+        CUCHECKGOTO(cuMemExportToShareableHandle(&expFds[segment], segmentHandles[segment],
+                                                 CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR, 0),
                     ret, fail);
       } else {
         CUCHECKGOTO(cuMemExportToShareableHandle(&ipcInfo->ipcDesc.cuDesc.handle, segmentHandles[segment],
-                                                 ncclCuMemHandleType, 0),
+                                                 ipcInfo->handleType, 0),
                     ret, fail);
       }
     }
@@ -1243,18 +1284,34 @@ ncclResult_t ipcHandleMultiSegmentRegistration(CUdeviceptr userBuff, size_t user
     mappedPtrEnd = (CUdeviceptr)((char*)tmpBase + tmpBaseSize);
   }
 
-  if (ncclCuMemHandleType == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) {
-    NCCLCHECKGOTO(ncclCalloc(&impFds, *numSegments), ret, fail);
-    NCCLCHECKGOTO(ncclProxyClientBatchQueryFdBlocking(comm, proxyConn, expFds, impFds, *numSegments), ret, fail);
+  NCCLCHECKGOTO(ncclCalloc(&impFds, *numSegments), ret, fail);
+  if (!proxyConn->sameProcess) {
+    // RCCL: query only the POSIX segments' fds, in one batch, then scatter the imported fds back by segment.
+    int numPosix = 0;
+    NCCLCHECKGOTO(ncclCalloc(&posixExpFds, *numSegments), ret, fail);
+    NCCLCHECKGOTO(ncclCalloc(&posixImpFds, *numSegments), ret, fail);
+    for (int segment = 0; segment < *numSegments; segment++) {
+      if ((*ipcInfos)[segment].handleType == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) {
+        posixExpFds[numPosix++] = expFds[segment];
+      }
+    }
+    // RCCL: on failure the fds already returned live in the proxy process and cannot be closed from here.
+    if (numPosix > 0) {
+      NCCLCHECKGOTO(ncclProxyClientBatchQueryFdBlocking(comm, proxyConn, posixExpFds, posixImpFds, numPosix), ret,
+                    fail);
+    }
+    for (int segment = 0, idx = 0; segment < *numSegments; segment++) {
+      if ((*ipcInfos)[segment].handleType == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) {
+        impFds[segment] = posixImpFds[idx++];
+      }
+    }
   }
   for (int segment = 0; segment < *numSegments; segment++) {
     struct p2pIpcExpInfo* ipcInfo = *ipcInfos + segment;
-    if (!proxyConn->sameProcess) {
-      if (ncclCuMemHandleType == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) {
-        ipcInfo->impFd = impFds[segment];
-        ncclIpcFdClose(expFds[segment]);
-        expFds[segment] = NCCL_INVALID_IPC_FD;
-      }
+    if (!proxyConn->sameProcess && ipcInfo->handleType == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) {
+      ipcInfo->impFd = impFds[segment];
+      ncclIpcFdClose(expFds[segment]);
+      expFds[segment] = NCCL_INVALID_IPC_FD;
     }
     CUCHECKGOTO(cuMemRelease(segmentHandles[segment]), ret, fail);
   }
@@ -1265,6 +1322,8 @@ ncclResult_t ipcHandleMultiSegmentRegistration(CUdeviceptr userBuff, size_t user
 exit:
   free(expFds);
   free(impFds);
+  free(posixExpFds);
+  free(posixImpFds);
   free(segmentHandles);
   return ret;
 fail:
@@ -1273,11 +1332,9 @@ fail:
     *ipcInfos = nullptr;
   }
   for (int segment = 0; segment < *numSegments; segment++) {
-    if (ncclCuMemHandleType == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) {
-      if (expFds[segment] != NCCL_INVALID_IPC_FD) {
-        ncclIpcFdClose(expFds[segment]);
-        expFds[segment] = NCCL_INVALID_IPC_FD;
-      }
+    if (expFds != nullptr && expFds[segment] != NCCL_INVALID_IPC_FD) {
+      ncclIpcFdClose(expFds[segment]);
+      expFds[segment] = NCCL_INVALID_IPC_FD;
     }
     CUCHECKIGNORE(cuMemRelease(segmentHandles[segment]));
   }
@@ -1356,7 +1413,7 @@ static ncclResult_t ipcRegisterBuffer(ncclComm* comm, const void* userbuff, size
 
         if (baseAddr == NULL) {
           CUCHECKGOTO(cuMemGetAddressRange((CUdeviceptr*)&baseAddr, &baseSize, (CUdeviceptr)regBeg), ret, fail);
-#if HIP_VERSION >= 71260540
+#if NCCL_CUMEM_VERSION_SUPPORTED(HIP_VERSION)
           CUCHECKGOTO(cuPointerGetAttribute((void*)&legacyIpcCap, CU_POINTER_ATTRIBUTE_IS_LEGACY_CUDA_IPC_CAPABLE,
                                             (CUdeviceptr)baseAddr),
                       ret, fail);
@@ -1389,6 +1446,8 @@ static ncclResult_t ipcRegisterBuffer(ncclComm* comm, const void* userbuff, size
             NCCLCHECKGOTO(ipcHandleMultiSegmentRegistration((CUdeviceptr)regBeg, regSize, comm, proxyConn,
                                                             &totalMappedSize, &numSegments, &ipcInfo),
                           ret, fail);
+            // RCCL: no infos without an error means this peer cannot import a segment; stay unregistered.
+            if (ipcInfo == nullptr) goto fail;
           } else {
             CUmemGenericAllocationHandle handle;
             if (CUPROBE(cuMemRetainAllocationHandle(&handle, baseAddr)) != CUDA_SUCCESS) {
@@ -1406,15 +1465,28 @@ static ncclResult_t ipcRegisterBuffer(ncclComm* comm, const void* userbuff, size
               if (proxyConn->sameProcess) {
                 memcpy(&ipcInfo->ipcDesc.memHandle, &handle, sizeof(CUmemGenericAllocationHandle));
               } else {
-                if (ncclCuMemHandleType == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) {
-                  ncclIpcFd expFd = NCCL_INVALID_IPC_FD;
-                  CUCHECKGOTO(cuMemExportToShareableHandle(&expFd, handle, ncclCuMemHandleType, 0), ret, fail);
-                  NCCLCHECKGOTO(ncclProxyClientQueryFdBlocking(comm, proxyConn, expFd, &ipcInfo->impFd), ret, fail);
-                  SYSCHECKGOTO(ncclIpcFdClose(expFd), "close", ret, fail);
+                if (!p2pShareableHandleType(handle, &ipcInfo->handleType)) {
+                  INFO(NCCL_REG, "IPC: cannot query the handle types of buffer %p; skipping", userbuff);
+                  CUCHECKGOTO(cuMemRelease(handle), ret, fail);
+                  goto fail;
+                }
+                if (ipcInfo->handleType == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) {
+                  if (!p2pPeerSharesHost(comm, peerRank)) {
+                    // RCCL: same as a failed export below: leave the buffer unregistered for this peer.
+                    INFO(NCCL_REG, "IPC: buffer %p is POSIX fd only and peer rank %d is on another host; skipping",
+                         userbuff, peerRank);
+                    CUCHECKGOTO(cuMemRelease(handle), ret, fail);
+                    goto fail;
+                  }
+                  ret = p2pQueryPosixFd(comm, proxyConn, handle, &ipcInfo->impFd);
+                  if (ret != ncclSuccess) {
+                    CUCHECKIGNORE(cuMemRelease(handle));
+                    goto fail;
+                  }
                 } else {
                   // Allow this to silently fail for cases where the user buff cannot be registered
-                  if (CUPFN(cuMemExportToShareableHandle(&ipcInfo->ipcDesc.cuDesc.handle, handle, ncclCuMemHandleType,
-                                                         0)) != CUDA_SUCCESS) {
+                  if (CUPFN(cuMemExportToShareableHandle(&ipcInfo->ipcDesc.cuDesc.handle, handle,
+                                                         ipcInfo->handleType, 0)) != CUDA_SUCCESS) {
                     // RCCL: HIP keeps the failed export as the thread's last error
                     (void)cudaGetLastError();
                     CUCHECKGOTO(cuMemRelease(handle), ret, fail);
@@ -1536,9 +1608,8 @@ fail:
   *offsetOut = 0;
   *peerRmtAddrsOut = NULL;
   free(newInfo);
-  INFO(NCCL_REG, "rank %d failed to IPC register userbuff %p buffSize %ld nPeers %d isLegacyIpc %d type %s", comm->rank,
-       userbuff, buffSize, nPeers, isLegacyIpc ? *isLegacyIpc : -1,
-       ncclCuMemHandleType == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR ? "POSIX_FD" : "FABRIC");
+  INFO(NCCL_REG, "rank %d failed to IPC register userbuff %p buffSize %ld nPeers %d isLegacyIpc %d", comm->rank,
+       userbuff, buffSize, nPeers, isLegacyIpc ? *isLegacyIpc : -1);
   goto exit;
 }
 
@@ -1697,16 +1768,18 @@ static ncclResult_t p2pProxyRegister(struct ncclProxyConnection* connection, str
         // if proxy is same process as request peer, we just need to map the handle.
         memcpy(&segmentHandles[segment], &ipcExpInfo[segment].ipcDesc.memHandle, sizeof(CUmemGenericAllocationHandle));
       } else {
-        if (ncclCuMemHandleType == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) {
+        // RCCL: the requester records each segment's handle type.
+        const CUmemAllocationHandleType type = ipcExpInfo[segment].handleType;
+        if (type == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) {
           CUCHECKGOTO(cuMemImportFromShareableHandle(&segmentHandles[segment],
-                                                     (void*)(uintptr_t)ipcExpInfo[segment].impFd, ncclCuMemHandleType),
+                                                     (void*)(uintptr_t)ipcExpInfo[segment].impFd, type),
                       ret, fail);
           // Must be set before the fd close below can jump to fail:, which releases only imported handles.
           imported[segment] = true;
           SYSCHECKGOTO(ncclIpcFdClose(ipcExpInfo[segment].impFd), "close", ret, fail);
         } else {
           CUCHECKGOTO(cuMemImportFromShareableHandle(&segmentHandles[segment],
-                                                     (void*)&ipcExpInfo[segment].ipcDesc.cuDesc, ncclCuMemHandleType),
+                                                     (void*)&ipcExpInfo[segment].ipcDesc.cuDesc, type),
                       ret, fail);
           imported[segment] = true;
         }
@@ -1771,6 +1844,10 @@ fail:
       }
       if (imported && imported[segment]) {
         CUCHECKIGNORE(cuMemRelease(segmentHandles[segment]));
+      } else if (!connection->sameProcess &&
+                 ipcExpInfo[segment].handleType == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) {
+        // RCCL: the requester cannot close this process's fds, so close those this call did not import.
+        (void)ncclIpcFdClose(ipcExpInfo[segment].impFd);
       }
       offset += ipcExpInfo[segment].size;
     }

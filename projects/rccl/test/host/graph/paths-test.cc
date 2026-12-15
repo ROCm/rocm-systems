@@ -1150,6 +1150,106 @@ TEST_F(PathsP2pChannelsMicrotest, P2pChannels_Gfx950MultiNodeCaps) {
   }
 }
 
+// One gfx950 PCIe GPU on socket 0 and three on socket 1, so the comm has more than 2 GPUs.
+static std::string Pcie1Plus3(const char* gcn = "gfx950", const char* cpu = kAmdCpu) {
+  std::string far;
+  for (int g = 1; g < 4; g++) far += GpuPci(GpuBus(g), g, g, "", "", gcn);
+  return System(Cpu(0, GpuPci(GpuBus(0), 0, 0, "", "", gcn), "", cpu) + Cpu(1, far, "", cpu));
+}
+
+TEST_F(PathsP2pChannelsMicrotest, P2pChannels_Gfx950SingleNodePcieCapHonorsMin) {
+  struct Case {
+    int64_t minP2p;
+    int expected;
+  };
+  for (const Case& c : {Case{1, 4}, Case{5, 8}, Case{16, 16}}) {
+    Setup(BuildWithPaths(Pcie1Plus3()), 4, 1, 64);
+    g_params["MIN_P2P_NCHANNELS"] = c.minP2p;
+
+    Compute();
+
+    EXPECT_EQ(c.expected, comm_->p2pnChannels) << "MIN_P2P_NCHANNELS=" << c.minP2p;
+  }
+  EXPECT_TRUE(Logged("Capping P2P channels from"));
+}
+
+TEST_F(PathsP2pChannelsMicrotest, P2pChannels_Gfx950SingleNodeCapSkipsZen12OneCpuNodeAndAnyXgmi) {
+  Setup(BuildWithPaths(Pcie1Plus3()), 4, 1, 64);
+  Compute();
+  const int capped = comm_->p2pnChannels;
+  ASSERT_EQ(4, capped);
+
+  Setup(BuildWithPaths(Pcie1Plus3("gfx950", kRomeCpu)), 4, 1, 64);
+  Compute();
+  EXPECT_GT(comm_->p2pnChannels, capped);  // Zen 1/2
+
+  std::string oneCpu;
+  for (int g = 0; g < 4; g++) oneCpu += GpuPci(GpuBus(g), g, g, "", "", "gfx950");
+  Setup(BuildWithPaths(System(Cpu(0, oneCpu))), 4, 1, 64);
+  Compute();
+  EXPECT_GT(comm_->p2pnChannels, capped);  // one CPU node, no SYS link
+
+  Setup(BuildWithPaths(System(Cpu(0, GpuPci(GpuBus(0), 0, 0, "", "", "gfx950")) +
+                              Cpu(1, GpuPci(GpuBus(1), 1, 1, Xgmi(GpuBus(2)), "", "gfx950") +
+                                         GpuPci(GpuBus(2), 2, 2, Xgmi(GpuBus(1)), "", "gfx950") +
+                                         GpuPci(GpuBus(3), 3, 3, "", "", "gfx950")))),
+        4, 1, 64);
+  Compute();
+  EXPECT_GT(comm_->p2pnChannels, capped);  // partially XGMI
+}
+
+// nNodes == 1, an unset NCCL_MAX_P2P_NCHANNELS, and gfx950 each have to stay in the gate:
+// dropping any one of them on this two-socket PCIe box still has to fail.
+TEST_F(PathsP2pChannelsMicrotest, P2pChannels_Gfx950SingleNodeCapRequiresOneNodeUnsetMaxAndGfx950) {
+  bool match = true;
+
+  Setup(BuildWithPaths(Pcie1Plus3()), 4, 1, 64);
+  ASSERT_EQ(ncclSuccess, isSingleNodeAMDCPUMultisocketGFX950System(comm_.get(), &match));
+  EXPECT_TRUE(match);
+  Compute();
+  EXPECT_EQ(4, comm_->p2pnChannels);
+
+  Setup(BuildWithPaths(Pcie1Plus3()), 4, 2, 64);
+  ASSERT_EQ(ncclSuccess, isSingleNodeAMDCPUMultisocketGFX950System(comm_.get(), &match));
+  EXPECT_FALSE(match);  // nNodes == 1
+  Compute();
+  EXPECT_GT(comm_->p2pnChannels, 4);
+
+  Setup(BuildWithPaths(Pcie1Plus3()), 4, 1, 64);
+  g_params["MAX_P2P_NCHANNELS"] = 32;
+  ASSERT_EQ(ncclSuccess, isSingleNodeAMDCPUMultisocketGFX950System(comm_.get(), &match));
+  EXPECT_FALSE(match);  // NCCL_MAX_P2P_NCHANNELS left unset
+  Compute();
+  EXPECT_EQ(32, comm_->p2pnChannels);
+  g_params.clear();
+
+  Setup(BuildWithPaths(Pcie1Plus3("gfx942")), 4, 1, 64);
+  ASSERT_EQ(ncclSuccess, isSingleNodeAMDCPUMultisocketGFX950System(comm_.get(), &match));
+  EXPECT_FALSE(match);  // gfx950
+  Compute();
+  EXPECT_GT(comm_->p2pnChannels, 4);
+}
+
+TEST_F(PathsP2pChannelsMicrotest, P2pChannels_Gfx950SingleNodeCapSkipsTwoGpus) {
+  bool match = true;
+  Setup(BuildWithPaths(System(Cpu(0, GpuPci(GpuBus(0), 0, 0, "", "", "gfx950")) +
+                              Cpu(1, GpuPci(GpuBus(1), 1, 1, "", "", "gfx950")))),
+        2, 1, 64);
+  ASSERT_EQ(ncclSuccess, isSingleNodeAMDCPUMultisocketGFX950System(comm_.get(), &match));
+  EXPECT_FALSE(match);  // 1 + 1
+  Compute();
+  EXPECT_GT(comm_->p2pnChannels, 4);
+  EXPECT_FALSE(Logged("Capping P2P channels from"));
+
+  Setup(BuildWithPaths(System(Cpu(0, GpuPci(GpuBus(0), 0, 0, "", "", "gfx950") +
+                                         GpuPci(GpuBus(1), 1, 1, "", "", "gfx950")) +
+                              Cpu(1, GpuPci(GpuBus(2), 2, 2, "", "", "gfx950") +
+                                         GpuPci(GpuBus(3), 3, 3, "", "", "gfx950")))),
+        4, 1, 64);
+  Compute();
+  EXPECT_EQ(4, comm_->p2pnChannels);  // 2 + 2 is still capped
+}
+
 TEST_F(PathsP2pChannelsMicrotest, P2pChannels_SaturationTilesThePoolOverThePeers) {
   Setup(BuildWithPaths(XgmiSystem(4, 1, false, "gfx1250")), 4, 1, MAXCHANNELS);
 

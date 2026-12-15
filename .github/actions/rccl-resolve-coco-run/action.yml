@@ -9,7 +9,7 @@ inputs:
   coco_ref:
     description: 'ROCm/tRCCL ref for the coco harness.'
     required: false
-    default: '1.5.x'
+    default: '1.6.x'
   dry_run:
     description: 'Resolve stacks and submissions without building or running anything.'
     required: false

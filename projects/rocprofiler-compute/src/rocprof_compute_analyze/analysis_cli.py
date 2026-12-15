@@ -14,13 +14,14 @@ from ml_api_tracing.analyze.orchestrator import (
 )
 from ml_api_tracing.analyze.output import list_operators, show_matched_operator_report
 from rocprof_compute_analyze.analysis_base import OmniAnalyze_Base
+from rocprof_compute_soc.metric_views.loader import selects_roofline
 from roofline.roofline_main import ROOFLINE_SUPPORTED, Roofline
 from utils import file_io, parser, tty
 from utils.logger import console_log, console_warning, demarcate
 from utils.mi_gpu_spec import mi_gpu_specs
 from utils.roofline_calc import calc_ai_analyze
 from utils.utils_analysis import impute_counters_iteration_multiplex
-from utils.utils_common import selects_roofline, validate_roofline_csv
+from utils.utils_common import validate_roofline_csv
 
 
 class cli_analysis(OmniAnalyze_Base):
@@ -39,8 +40,13 @@ class cli_analysis(OmniAnalyze_Base):
 
         for path_info in args.path:
             workload = self._runs[path_info[0]]
-
-            pc_sampling_data = self.load_pc_sampling_tool_data(path_info[0])
+            profiling_config = (
+                self.get_profiling_config()
+                if path_info[0] == args.path[0][0]
+                else file_io.load_profiling_config(path_info[0])
+            )
+            pc_samples = self.load_collected_pc_samples(path_info[0])
+            pc_sampling_method = profiling_config.get("pc_sampling_method")
 
             # No counters collected -- derive scaffolding from the PC sampling
             # kernel trace and skip metrics calculation.
@@ -52,16 +58,11 @@ class cli_analysis(OmniAnalyze_Base):
                     " skipped",
                 )
                 self.build_pc_sampling_only_workload(
-                    workload, path_info[0], args, pc_sampling_data
+                    workload, path_info[0], args, pc_samples, pc_sampling_method
                 )
                 continue
 
             if listing_requested or filter_requested:
-                profiling_config = (
-                    self.get_profiling_config()
-                    if path_info[0] == args.path[0][0]
-                    else file_io.load_profiling_config(path_info[0])
-                )
                 bound_patterns = validate_operator_trace_options(
                     path_info[0], args.list_operators, args.operator, profiling_config
                 )
@@ -121,7 +122,12 @@ class cli_analysis(OmniAnalyze_Base):
                 dir_path=path_info[0],
                 args=args,
                 dfs_expressions=self._arch_configs[gpu_arch].dfs_expressions,
-                pc_sampling_tool_data=pc_sampling_data,
+            )
+            workload.pc_sampling = parser.load_pc_sampling_data(
+                workload,
+                pc_samples,
+                pc_sampling_method,
+                num_rows=args.pc_sampling_rows,
             )
 
             if self.membw_analysis_collected():
@@ -212,7 +218,7 @@ class cli_analysis(OmniAnalyze_Base):
                             "Skipping roofline charting: "
                             f"Invalid roofline.csv: {roofline_error_msg}",
                         )
-                elif selects_roofline(args.filter_metrics):
+                elif selects_roofline(args.filter_metrics, gpu_arch):
                     console_warning(
                         "roofline",
                         f"{gpu_arch} does not support the roofline benchmark, so "

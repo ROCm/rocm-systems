@@ -4,7 +4,8 @@
 
 """Check memory chart layouts and rewrite them in the canonical style.
 
-The loader checks each file first. The file is then written with keys in the
+The loader checks each file first, and the memory chart metric view of each arch
+of the file must show the same metrics. The file is then written with keys in the
 loader's order, blocks column by column (each block followed by its nested
 blocks, then the column's blocks above and below the grid), one block, metric, or
 arrow per line, and a blank line between columns and between arrows of different
@@ -19,8 +20,9 @@ Usage:
 import argparse
 import json
 import sys
+from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import Any, List
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
@@ -31,11 +33,14 @@ from memory_chart.loader import (
     LAYOUT_KEYS,
     SCOPE_KEYS,
     Keys,
+    Layout,
     LayoutError,
     layout_files,
     layout_from_json,
     load_layout,
 )
+from rocprof_compute_soc.metric_views.loader import iter_view_metrics, load_views
+from utils.utils_common import MEMORY_CHART_PANEL_ID
 
 
 def _inline(obj: dict[str, Any], keys: Keys) -> str:
@@ -86,6 +91,42 @@ def _arrows(arrows: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
+def layout_view_errors(layout: Layout, arch: str) -> List[str]:
+    """Return how the memory chart metric view of arch and the layout disagree: a
+    metric that only one of them shows, or a metric that the metric view shows
+    twice."""
+    memory_chart_view = {MEMORY_CHART_PANEL_ID: load_views(arch)[MEMORY_CHART_PANEL_ID]}
+    view_metrics = Counter(
+        entry["metric"] for _, entry in iter_view_metrics(memory_chart_view)
+    )
+    errors = [
+        f"the {arch} memory chart metric view shows {metric_id} twice"
+        for metric_id, count in view_metrics.items()
+        if count > 1
+    ]
+    unshown = sorted(layout.metrics() - set(view_metrics))
+    if unshown:
+        errors.append(f"the {arch} memory chart metric view does not show {unshown}")
+    missing = sorted(set(view_metrics) - layout.metrics())
+    if missing:
+        errors.append(f"the layout does not show these {arch} metrics: {missing}")
+    return errors
+
+
+def layout_errors(path: Path) -> List[str]:
+    """Return the errors of a layout file: why the loader rejects it, or how the
+    memory chart metric view of one of its archs disagrees with it."""
+    try:
+        layout = load_layout(path)
+    except LayoutError as error:
+        return [str(error)]
+    return [
+        f"{path.name}: {error}"
+        for arch in layout.archs
+        for error in layout_view_errors(layout, arch)
+    ]
+
+
 def format_layout(data: dict[str, Any]) -> str:
     """The canonical text of a layout."""
     lines = ["{"]
@@ -112,10 +153,10 @@ def main() -> int:
     args = parser.parse_args()
     stale = []
     for path in layout_files():
-        try:
-            load_layout(path)
-        except LayoutError as error:
+        errors = layout_errors(path)
+        for error in errors:
             print(f"error: {error}", file=sys.stderr)
+        if errors:
             return 1
         text = path.read_text(encoding="utf-8")
         canonical = format_layout(json.loads(text))

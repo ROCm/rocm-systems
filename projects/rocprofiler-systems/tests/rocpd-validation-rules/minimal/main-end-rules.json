@@ -1,0 +1,22 @@
+{
+    "required_tables": [
+        {
+            "name": "regions",
+            "required_columns": [
+                "category",
+                "name",
+                "start",
+                "end"
+            ],
+            "validation_queries": [
+                {
+                    "comparison": "equals",
+                    "description": "The instrumented process region has a positive duration",
+                    "error_message": "Expected one completed host region for the instrumented minimal executable.",
+                    "expected_result": 1,
+                    "query": "SELECT COUNT(*) FROM regions WHERE category = 'host' AND name LIKE 'minimal-%' AND start < end"
+                }
+            ]
+        }
+    ]
+}

@@ -2,61 +2,60 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
+"""Pre-commit hook: check that the metric descriptions were synced after the last edit.
+
+.config_hashes.json holds the MD5 hash of each metric library, metric view and metric
+description file, and sync_metric_config.py writes it. A changed, new or removed file
+means that someone edited it without running the sync.
 """
-Hash consistency guard for rocprofiler-compute.
 
-Errors when an arch's panel YAML files diverge from the hashes recorded in
-.config_hashes.json without the DB being refreshed.
-"""
-
-from __future__ import annotations
-
+import hashlib
+import json
 import sys
 from pathlib import Path
+from typing import Dict
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]  # rocprofiler-compute/
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+HASH_FILE = Path(__file__).resolve().parent / ".config_hashes.json"
+# The files that the sync reads or writes.
+HASHED_FILES = (
+    "src/rocprof_compute_soc/metric_library/*/*.yaml",
+    "src/rocprof_compute_soc/metric_views/*/*.yaml",
+    "tools/config_management/metric_descriptions/*.yaml",
+    "docs/data/metrics/*.yaml",
+)
 
-from tools.config_management import hash_manager
+
+def file_hashes(project_root: Path) -> Dict[str, str]:
+    """Return the MD5 hash of each hashed file, by its path in the project."""
+    return {
+        path.relative_to(project_root).as_posix(): hashlib.md5(
+            path.read_bytes()
+        ).hexdigest()
+        for pattern in HASHED_FILES
+        for path in sorted(project_root.glob(pattern))
+    }
 
 
 def main() -> int:
-    configs_root = hash_manager.ANALYSIS_CONFIGS_PATH
-    if not configs_root.is_dir():
-        print(f"ERROR: analysis_configs directory not found at: {configs_root}")
-        return 2
-
-    changes: dict = hash_manager.detect_changes(configs_root, hash_manager.HASH_DB_PATH)
-
-    errors: list[str] = [
-        f"Arch '{arch}' removed from disk but still in .config_hashes.json.\n"
-        "Run hash_manager.py --compute-all to refresh the DB."
-        for arch in (changes.get("deleted_archs") or [])
-    ]
-
-    for arch in changes.get("new_archs") or []:
-        errors.append(
-            f"New arch '{arch}' has no entry in .config_hashes.json.\n"
-            "Run hash_manager.py --compute-all to refresh the DB."
-        )
-
-    for arch, changed_files in (changes.get("modified_archs") or {}).items():
-        snippet = ", ".join(changed_files[:5])
-        errors.append(
-            f"Panels changed in arch '{arch}' but hash DB was not refreshed.\n"
-            f"Changed panels (sample): {snippet}\n"
-            "Run hash_manager.py --compute-all to refresh the DB."
-        )
-
-    if errors:
-        print("\nHASH CONSISTENCY ERRORS:")
-        for e in errors:
-            print("  - " + e)
-        return 1
-
-    print("Hash consistency check passed.")
-    return 0
+    """Return 1 and list the files whose hash differs from .config_hashes.json."""
+    expected = json.loads(HASH_FILE.read_text(encoding="utf-8"))
+    actual = file_hashes(PROJECT_ROOT)
+    changed = sorted(
+        path
+        for path in expected.keys() | actual.keys()
+        if expected.get(path) != actual.get(path)
+    )
+    if not changed:
+        return 0
+    print("These metric files changed without a sync:")
+    for path in changed:
+        print(f"  {path}")
+    print(
+        "Run python3 tools/config_management/sync_metric_config.py and stage the "
+        "files it changes."
+    )
+    return 1
 
 
 if __name__ == "__main__":

@@ -13,8 +13,8 @@ using namespace rocprofiler_compute_tool;
 
 namespace
 {
-constexpr const char* kHeader =
-    "kernel_id,kernel_name,kernel_short_name,arch_vgpr,accum_vgpr,sgpr\n";
+constexpr const char* kHeader = "kernel_id,kernel_name,kernel_short_name,arch_vgpr,accum_vgpr,sgpr,"
+                                "code_object_id,mangled_name\n";
 
 std::filesystem::path test_directory()
 {
@@ -45,6 +45,8 @@ void TestKernelSymbolsWriter::add_symbol(uint64_t kernel_id, const std::string& 
     symbol.arch_vgpr_count                = 8;
     symbol.accum_vgpr_count               = 0;
     symbol.sgpr_count                     = 16;
+    symbol.code_object_id                 = 2;
+    symbol.mangled_name                   = "_Z7vecCopyPdS_S_i";
     m_tool_data.kernel_symbols[kernel_id] = std::move(symbol);
 }
 
@@ -60,8 +62,9 @@ TEST_F(TestKernelSymbolsWriter, Symbols_AreWrittenInKernelIdOrder)
     add_symbol(3, "vecCopy(double*, double*, double*, int)");
 
     EXPECT_EQ(format(),
-              std::string{kHeader} + "3,\"vecCopy(double*, double*, double*, int)\",\"vecCopy\",8,0,16\n" +
-                  "9,\"vecCopy(double*, double*, double*, int)\",\"vecCopy\",8,0,16\n");
+              std::string{kHeader} + "3,\"vecCopy(double*, double*, double*, int)\",\"vecCopy\",8,0,16,2,\"_Z7vecCopyPdS_S_i\"\n" +
+                  "9,\"vecCopy(double*, double*, double*, "
+                  "int)\",\"vecCopy\",8,0,16,2,\"_Z7vecCopyPdS_S_i\"\n");
 }
 
 TEST_F(TestKernelSymbolsWriter, SinkFailure_IsReported)

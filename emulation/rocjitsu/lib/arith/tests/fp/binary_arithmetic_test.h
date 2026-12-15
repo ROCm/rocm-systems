@@ -21,7 +21,6 @@
 #include <vector>
 
 namespace rocjitsu::arith::test {
-
 // Check explicit expectations for all guest rounding modes on the last lane,
 // including the upper Wave64 half. Expectations do not use host FP arithmetic.
 // RDNA4 entry points are also checked in strict exact mode.
@@ -32,7 +31,7 @@ void check_binary64_rounding(Call call, uint64_t a, uint64_t b, const uint64_t (
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : hardware_semantics()) {
-      if (!gfx12 && semantics != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+      if (!gfx12) {
         continue;
       }
       for (unsigned rounding = 0; rounding < 4; ++rounding) {
@@ -52,16 +51,14 @@ void check_binary64_rounding(Call call, uint64_t a, uint64_t b, const uint64_t (
 // Controls that differ between instruction families without changing the numeric runner.
 struct BinaryArithmeticOptions {
   bool half_selectors = true;
-  bool compatibility_reports_status = false;
   bool half_exact = true;
+  bool full_status_domain = false;
 };
 
-// Test ADD/SUB/SUBREV/MUL, using the independent scalar reference at the call site.
-// FP32, packed FP16 and FP64 have exact numeric support on these inputs; scalar FP16
-// supports Loose/Compatibility but rejects bit_exact_strict and bit_exact_strict_with_fp_status.
-// Reporting is supported only by FP32 MUL, whose named tests also exercise its literal exception
-// cases separately. Compatibility classifiers likewise get instruction-specific cause witnesses at
-// the call site.
+// Test ADD/SUB/SUBREV/MUL, using the independent scalar reference at the call site. FP32, packed
+// FP16 and FP64 have exact numeric support on these inputs; scalar FP16 supports Loose but rejects
+// bit_exact_strict and bit_exact_strict_with_fp_status. Reporting is supported only by FP32 MUL,
+// whose named tests also exercise its literal exception cases separately.
 template <int Width, int Lanes, bool Packed = false, typename Call, typename Reference>
 void check_binary_arithmetic(Call call, Reference reference, bool gfx12,
                              bool fp_status_supported = false,
@@ -92,8 +89,8 @@ void check_binary_arithmetic(Call call, Reference reference, bool gfx12,
       instruction_flag_cases.push_back(RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_D);
     } else {
       for (uint64_t high : {RJ_ARITH_ALU_HIGH_A, RJ_ARITH_ALU_HIGH_B, RJ_ARITH_ALU_HIGH_D}) {
-        EXPECT_EQ(call(RJ_CPU_BASELINE | RJ_ARITH_SEMANTICS_LOOSE, ~Mask(0), high, nullptr, nullptr,
-                       nullptr, nullptr),
+        EXPECT_EQ(call(RJ_CPU_BASELINE | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, ~Mask(0), high,
+                       nullptr, nullptr, nullptr, nullptr),
                   RJ_ARITH_ERROR_INVALID_FLAGS);
       }
     }
@@ -127,7 +124,8 @@ void check_binary_arithmetic(Call call, Reference reference, bool gfx12,
                              result.v + aliasing_offset, result.v, result.v + 2, &fp_status);
             if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
                 (!fp_status_supported ||
-                 (instruction_flags & (RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_MASK)))) {
+                 (Width != 64 && !options.full_status_domain &&
+                  (instruction_flags & (RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_MASK))))) {
               EXPECT_EQ(error, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               result.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);
@@ -142,9 +140,7 @@ void check_binary_arithmetic(Call call, Reference reference, bool gfx12,
             }
             ASSERT_EQ(error, RJ_ARITH_SUCCESS);
             bool reporting = (fp_status_supported &&
-                              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) ||
-                             (options.compatibility_reports_status &&
-                              semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY);
+                              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
             if (!reporting || !exec_mask) {
               EXPECT_EQ(fp_status, 0x80000000U);
             } else {
@@ -199,5 +195,4 @@ void check_binary_arithmetic(Call call, Reference reference, bool gfx12,
     }
   }
 }
-
 } // namespace rocjitsu::arith::test

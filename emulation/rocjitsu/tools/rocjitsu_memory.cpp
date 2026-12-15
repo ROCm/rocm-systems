@@ -4,7 +4,6 @@
 /// @file rocjitsu_memory.cpp
 /// @brief Start the keeper with its owner PID, listener name and inherited control descriptors.
 
-#include "rocjitsu/kmd/linux/libc_passthrough.h"
 #include "rocjitsu/kmd/linux/memory_keeper.h"
 
 #include <charconv>
@@ -20,7 +19,7 @@ int main(int argc, char **argv) {
   if (parsed.ec != std::errc{} || parsed.ptr != end || owner <= 0) {
     return 1;
   }
-  using namespace rocjitsu;
-  libc_passthrough().resolve();
-  kmd::run_memory_keeper(owner, argv[2]);
+  // The keeper runs without the interposer. Leave the table unresolved so
+  // host calls use libc directly and retain their syscall fallbacks.
+  rocjitsu::kmd::run_memory_keeper(owner, argv[2]);
 }

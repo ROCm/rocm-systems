@@ -16,13 +16,18 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <fcntl.h>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <sys/types.h>
+#include <system_error>
+#include <unistd.h>
 #include <vector>
 
 // ***********************************************************************
@@ -142,8 +147,60 @@ void expect_file_registration(hipFile::MSys &msys, hipFile::MLibMountHelper &mli
                               struct statx stxbuf, int fcntl_flags, hipFile::MountInfo mountinfo);
 
 // ***********************************************************************
-//  I/O DATA CHECKS
+//  I/O DATA
 // ***********************************************************************
+
+// Fills v with random bytes. Reading from /dev/urandom is faster than C++'s
+// PRNGs and C's rand(). Throws std::system_error on failure.
+inline void
+rand_fill(std::vector<uint8_t> &v)
+{
+    // Closes the descriptor with ::close(), not through Context<Sys>, so a
+    // test that mocks Sys doesn't see the call
+    class Fd {
+    public:
+        explicit Fd(int fd) : m_fd{fd}
+        {
+        }
+        ~Fd()
+        {
+            ::close(m_fd);
+        }
+        Fd(const Fd &)            = delete;
+        Fd &operator=(const Fd &) = delete;
+        Fd(Fd &&)                 = delete;
+        Fd &operator=(Fd &&)      = delete;
+
+        int get() const noexcept
+        {
+            return m_fd;
+        }
+
+    private:
+        int m_fd;
+    };
+
+    const int raw_fd{::open("/dev/urandom", O_RDONLY | O_CLOEXEC)};
+    if (raw_fd == -1) {
+        throw std::system_error(errno, std::generic_category(), "Can't open /dev/urandom");
+    }
+    const Fd fd{raw_fd};
+
+    std::span<uint8_t> remaining{v};
+    while (!remaining.empty()) {
+        const ssize_t bytes_read{::read(fd.get(), remaining.data(), remaining.size())};
+        if (bytes_read == -1) {
+            if (errno == EINTR) {
+                continue;
+            }
+            throw std::system_error(errno, std::generic_category(), "Can't read from /dev/urandom");
+        }
+        if (bytes_read == 0) {
+            throw std::runtime_error("Unexpected end of file reading /dev/urandom");
+        }
+        remaining = remaining.subspan(static_cast<size_t>(bytes_read));
+    }
+}
 
 // Checks that count bytes in buffer starting at buffer_offset match count
 // bytes in expected starting at expected_offset, and that all other bytes in

@@ -69,10 +69,11 @@ static constexpr size_t kGinPutSegBytes =
 //
 // Pure arithmetic for splitting one peer transfer into <=kGinPutSegBytes copies.
 // The Anvil-SDMA backend Put drives its ::sdma_anvil::put() loop entirely from
-// these two functions, so the same code that runs on device is what the host
-// unit test exercises. Every SDMA copy must satisfy: no segment exceeds the cap,
-// the segments tile [0,bytes) contiguously and sum back to bytes, and exactly
-// one segment is flagged final (it alone carries the caller's SignalInc).
+// ginPutLeadSegmentCount / ginPutLeadSegmentAt (below, built on these two), so
+// the same code that runs on device is what the host unit test exercises. Every
+// SDMA copy must satisfy: no segment exceeds the cap, the segments tile
+// [0,bytes) contiguously and sum back to bytes, and exactly one segment is
+// flagged final (it alone carries the caller's SignalInc).
 
 // One SDMA-copy segment of a chunked transfer.
 struct PutSegment {
@@ -101,6 +102,92 @@ GIN_SDMA_HD inline PutSegment ginPutSegmentAt(size_t bytes, size_t maxSeg, size_
   s.bytes = rem > maxSeg ? maxSeg : rem;
   s.isFinal = (s.offset + s.bytes >= bytes);
   return s;
+}
+
+// Alignment of the bytes a put's first segment gives up (ginPutLeadBytes). Any multiple of the copy
+// descriptor's 32 B length alignment would do; 4 KiB also keeps every later copy at the page alignment
+// the put starts with.
+static constexpr size_t kGinPutLeadAlignBytes = 4096;
+
+// Bytes a multi-segment put's first segment gives up: rel / nRanks of a segment, rounded down to
+// kGinPutLeadAlignBytes, so one sender's queues cross boundaries at different times. 0 for one segment.
+GIN_SDMA_HD inline size_t ginPutLeadBytes(size_t bytes, size_t maxSeg, int peer, int rank, int nRanks) {
+  if (nRanks <= 0 || bytes <= maxSeg) return 0;
+  const int rel = ((peer - rank) % nRanks + nRanks) % nRanks;
+  return maxSeg / static_cast<size_t>(nRanks) * static_cast<size_t>(rel) / kGinPutLeadAlignBytes *
+         kGinPutLeadAlignBytes;
+}
+
+// ginPutSegmentCount / ginPutSegmentAt for a transfer whose first segment is `lead` bytes shorter
+// than maxSeg (lead < maxSeg; ginPutLeadBytes). lead == 0 gives the same segments as those two.
+GIN_SDMA_HD inline size_t ginPutLeadSegmentCount(size_t bytes, size_t maxSeg, size_t lead) {
+  if (lead == 0 || bytes <= maxSeg - lead) return ginPutSegmentCount(bytes, maxSeg);
+  return 1 + ginPutSegmentCount(bytes - (maxSeg - lead), maxSeg);
+}
+
+GIN_SDMA_HD inline PutSegment ginPutLeadSegmentAt(size_t bytes, size_t maxSeg, size_t lead, size_t i) {
+  const size_t first = maxSeg - lead;
+  if (lead == 0 || bytes <= first) return ginPutSegmentAt(bytes, maxSeg, i);
+  if (i == 0) return PutSegment{0, first, false};
+  PutSegment s = ginPutSegmentAt(bytes - first, maxSeg, i - 1);
+  s.offset += first;
+  return s;
+}
+
+// ---------------------- splitting across shared queues ----------------------
+//
+// Once ranks share SDMA queues (more peers than engines), a put at or above the
+// split threshold is cut into `parts` pieces, each posted to its own queue, so an
+// all-to-all loads every queue with the same bytes (see ginAnvilPlanSplitPut).
+// Each piece is then segmented to kGinPutSegBytes like any other copy.
+
+// Piece boundaries are rounded to this so no piece starts mid-page.
+static constexpr size_t kGinSplitAlignBytes = 4096;
+
+// The i-th (0-based, i < parts) of `parts` pieces tiling [0,bytes). Pieces are
+// ceil(bytes/parts) rounded up to kGinSplitAlignBytes, so trailing pieces of a
+// small put can be empty; callers skip those.
+GIN_SDMA_HD inline PutSegment ginSplitPartAt(size_t bytes, size_t parts, size_t i) {
+  PutSegment s{0, 0, false};
+  if (parts == 0) return s;
+  size_t chunk = (bytes + parts - 1) / parts;
+  chunk = (chunk + kGinSplitAlignBytes - 1) / kGinSplitAlignBytes * kGinSplitAlignBytes;
+  s.offset = i * chunk < bytes ? i * chunk : bytes;
+  const size_t rem = bytes - s.offset;
+  s.bytes = rem > chunk ? chunk : rem;
+  s.isFinal = (s.offset + s.bytes >= bytes);
+  return s;
+}
+
+// How many ranks `peer` is ahead of `rank`, in [0, nRanks).
+GIN_SDMA_HD inline int ginSplitRel(int peer, int rank, int nRanks) {
+  return ((peer - rank) % nRanks + nRanks) % nRanks;
+}
+
+// Pool index of piece `part` of a put from `rank` to `peer`. Counting peers from the sender, not by
+// absolute peer, keeps the queues of one round on distinct receivers.
+GIN_SDMA_HD inline int ginSplitQueueIndex(int peer, int rank, int nRanks, int queues, int part) {
+  const int rel = ginSplitRel(peer, rank, nRanks);
+  return static_cast<int>((static_cast<long long>(part) * nRanks + rel) % queues);
+}
+
+// Each piece posts in ceil(nRanks / queues) sub-rounds, the put rel ranks ahead in sub-round rel / queues,
+// so the lanes of one wave fill each queue in the same rel order on every sender.
+GIN_SDMA_HD inline int ginSplitPostRounds(int nRanks, int queues) {
+  return (nRanks + queues - 1) / queues;
+}
+
+GIN_SDMA_HD inline int ginSplitPostRound(int peer, int rank, int nRanks, int queues) {
+  return ginSplitRel(peer, rank, nRanks) / queues;
+}
+
+// Tail of piece 0 that the put rel < queues ranks ahead posts last on the same queue (rel / queues of the
+// piece, page-aligned), so a sender's queues don't cross piece boundaries together. 0 for rel >= queues.
+GIN_SDMA_HD inline size_t ginSplitStaggerBytes(int peer, int rank, int nRanks, int queues, size_t pieceBytes) {
+  const int rel = ginSplitRel(peer, rank, nRanks);
+  if (queues <= 0 || rel >= queues) return 0;
+  return pieceBytes / static_cast<size_t>(queues) * static_cast<size_t>(rel) / kGinSplitAlignBytes *
+         kGinSplitAlignBytes;
 }
 
 }  // namespace gin_sdma

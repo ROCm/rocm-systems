@@ -72,61 +72,6 @@ def test_list_kernels(binary_handler_analyze_rocprof_compute):
         common.clean_output_dir(config["cleanup"], workload_dir)
 
 
-@pytest.mark.list_metrics
-def test_list_available_metrics(binary_handler_analyze_rocprof_compute, capsys):
-    code = binary_handler_analyze_rocprof_compute([
-        "analyze",
-        "--list-available-metrics",
-    ])
-    assert code == 1
-
-    for dir in indirs:
-        workload_dir = integration_common.setup_workload_dir(dir)
-        try:
-            code = binary_handler_analyze_rocprof_compute([
-                "analyze",
-                "--path",
-                workload_dir,
-                "--list-available-metrics",
-            ])
-            assert code == 0
-
-            # Test output
-            output = capsys.readouterr().out
-            assert "--list-available-metrics is deprecated" in output
-            assert "0 -> Top Stats" in output
-            assert "1 -> System Info" in output
-        finally:
-            common.clean_output_dir(config["cleanup"], workload_dir)
-
-
-@pytest.mark.list_metrics
-def test_list_available_metrics_with_block(
-    binary_handler_analyze_rocprof_compute, capsys
-):
-    code = binary_handler_analyze_rocprof_compute([
-        "analyze",
-        "--list-available-metrics",
-        "--block",
-        "1",
-    ])
-    assert code == 1
-
-    for dir in indirs:
-        workload_dir = integration_common.setup_workload_dir(dir)
-        code = binary_handler_analyze_rocprof_compute([
-            "analyze",
-            "--path",
-            workload_dir,
-            "--list-available-metrics",
-            "--block",
-            "1",
-        ])
-        assert code == 1
-
-        common.clean_output_dir(config["cleanup"], workload_dir)
-
-
 @pytest.mark.filter_block
 def test_filter_block_1(binary_handler_analyze_rocprof_compute):
     for dir in indirs:
@@ -368,70 +313,6 @@ def test_gpu_ids(binary_handler_analyze_rocprof_compute):
             workload_dir,
             "--gpu-id",
             gpu_id,
-        ])
-        assert code == 0
-
-        common.clean_output_dir(config["cleanup"], workload_dir)
-
-
-@pytest.mark.normal_unit
-def test_normal_unit_per_wave(binary_handler_analyze_rocprof_compute):
-    for dir in indirs:
-        workload_dir = integration_common.setup_workload_dir(dir)
-        code = binary_handler_analyze_rocprof_compute([
-            "analyze",
-            "--path",
-            workload_dir,
-            "--normal-unit",
-            "per_wave",
-        ])
-        assert code == 0
-
-        common.clean_output_dir(config["cleanup"], workload_dir)
-
-
-@pytest.mark.normal_unit
-def test_normal_unit_per_cycle(binary_handler_analyze_rocprof_compute):
-    for dir in indirs:
-        workload_dir = integration_common.setup_workload_dir(dir)
-        code = binary_handler_analyze_rocprof_compute([
-            "analyze",
-            "--path",
-            workload_dir,
-            "--normal-unit",
-            "per_cycle",
-        ])
-        assert code == 0
-
-        common.clean_output_dir(config["cleanup"], workload_dir)
-
-
-@pytest.mark.normal_unit
-def test_normal_unit_per_second(binary_handler_analyze_rocprof_compute):
-    for dir in indirs:
-        workload_dir = integration_common.setup_workload_dir(dir)
-        code = binary_handler_analyze_rocprof_compute([
-            "analyze",
-            "--path",
-            workload_dir,
-            "--normal-unit",
-            "per_second",
-        ])
-        assert code == 0
-
-        common.clean_output_dir(config["cleanup"], workload_dir)
-
-
-@pytest.mark.normal_unit
-def test_normal_unit_per_kernel(binary_handler_analyze_rocprof_compute):
-    for dir in indirs:
-        workload_dir = integration_common.setup_workload_dir(dir)
-        code = binary_handler_analyze_rocprof_compute([
-            "analyze",
-            "--path",
-            workload_dir,
-            "--normal-unit",
-            "per_kernel",
         ])
         assert code == 0
 
@@ -806,8 +687,6 @@ def test_analyze_per_kernel_export_output_format(
         "analyze",
         "--path",
         str(workload_path),
-        "--block",
-        "21",
         "--output-format",
         output_format,
         "--output-name",

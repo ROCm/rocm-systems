@@ -9,12 +9,13 @@
 
 using namespace rocprofiler_compute_tool;
 
-void code_object_writer_json_t::start_code_obj(size_t obj_id)
+void code_object_writer_json_t::start_code_obj(size_t obj_id, uint64_t load_base)
 {
     Expects(m_code_object_closure_count == 0);
     ++m_code_object_closure_count;
 
-    m_current_obj_id = obj_id;
+    m_current_obj_id    = obj_id;
+    m_current_load_base = load_base;
 }
 
 void code_object_writer_json_t::end_code_obj()
@@ -25,6 +26,7 @@ void code_object_writer_json_t::end_code_obj()
 
     m_code_objects.push_back(nlohmann::json::object({
         {"id", m_current_obj_id},
+        {"load_base", m_current_load_base},
         {"symbols", std::move(m_symbols)},
     }));
 }

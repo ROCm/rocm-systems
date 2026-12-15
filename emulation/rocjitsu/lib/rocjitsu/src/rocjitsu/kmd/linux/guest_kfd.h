@@ -80,8 +80,8 @@ public:
   [[nodiscard]] bool is_doorbell_range(const void *addr, size_t length) const override;
 
   /// @brief Forward fixed-map replacement to the simulated execution driver when present.
-  void *mmap_replacing_client_doorbell_views(void *addr, size_t length, int prot, int flags, int fd,
-                                             off_t offset) override;
+  void *replace_client_views(void *addr, const FixedMappingExtent &extent,
+                             const std::function<void *()> &map) override;
 
   /// @brief Forward host VMA cleanup to the simulated execution KFD, if any.
   void run_host_vma_replacement(std::span<const std::pair<uint64_t, uint64_t>> ranges,

@@ -70,6 +70,10 @@ version matches these skills. Activate that environment with
 script, note the full path of its Python before you activate, and run the
 script with that path.
 
+Profile and analyze with the same rocprof-compute version. If the user has a
+workload from another version, profile the application again with this
+version.
+
 ## 1. Check the environment
 
 ```bash
@@ -131,7 +135,8 @@ also runs the roofline benchmarks.
   block's metrics with `rocprof-compute --list-metrics <alias>`. On ROCm 10.2
   and earlier, use `--list-blocks <gfx_arch>` and `--list-metrics <gfx_arch>`.
   Pass `-b` only the block aliases, block ids, or metric ids (for example
-  `2.1.0`) the question needs. Aliases differ by architecture.
+  `lds.util`) the question needs. Aliases differ by architecture. On ROCm 10.3
+  and earlier, metric ids are numeric, such as `2.1.0`.
 - `--set <set_name>` collects a predefined topic in one pass.
   `rocprof-compute profile --list-sets` lists the sets.
 - Add `-k <kernel_name>` when the user names the kernels that matter.
@@ -229,14 +234,7 @@ read what each counter means in the
 [performance model](../../docs/conceptual/performance-model.rst). Ground every
 recommendation in a number you read from the report.
 
-## 6. Normalization
-
-`-n` / `--normal-unit` applies to every metric in the report at once:
-`per_kernel` (default), `per_wave`, `per_cycle`, `per_second`. Keep the default
-for a mixed report. Change it only when the user asks about one metric family
-and the unit still makes sense for it. Bandwidth per cycle does not.
-
-## 7. Compare two runs
+## 6. Compare two runs
 
 Pass `--path` twice to put two workloads side by side. Use this for:
 
@@ -258,14 +256,14 @@ different hardware, so compare percent of peak rather than absolute values.
 Never present a comparison across different GPUs, partition modes, or clock
 settings without stating that those differ.
 
-## 8. Save a report
+## 7. Save a report
 
 Terminal output is the default. Only choose a format when the user asks to save
 or export. `--output-format` takes `txt`, `csv`, or `db`, each of which
 disables terminal output, and `--output-name` sets the file name. See
 [analysis output format](../../docs/how-to/analyze/cli.rst).
 
-## 9. When something looks wrong
+## 8. When something looks wrong
 
 | Symptom | Likely cause |
 |---|---|

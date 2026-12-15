@@ -16,6 +16,12 @@ from typing import FrozenSet, Optional, Tuple
 from utils.logger import console_log, console_warning
 from utils.native_tool_finder import find_prebuilt_artifacts
 
+try:
+    import torch
+    from torch.torch_version import Version
+except ImportError:
+    torch = Version = None
+
 _THIS_DIR = Path(__file__).resolve().parent
 _PACKAGE_ROOT = _THIS_DIR.parents[2]
 
@@ -127,9 +133,6 @@ def _bind_collector_interface(collector: ctypes.CDLL) -> None:
 def _workload_torch_version() -> str:
     """Return the workload PyTorch version as major.minor."""
     try:
-        import torch
-        from torch.torch_version import Version
-
         release: Tuple[int, ...] = Version(torch.__version__).release
         return f"{release[0]}.{release[1]}"
     except Exception as error:
@@ -149,8 +152,6 @@ def _find_collector() -> Optional[Path]:
 
 def _promote_torch_cpu() -> ctypes.CDLL:
     """Expose the workload's libtorch_cpu symbols to the native collector."""
-    import torch
-
     torch_library = (
         Path(torch.__file__).resolve().parent / "lib" / _TORCH_CPU_LIBRARY_NAME
     )

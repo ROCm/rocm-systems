@@ -297,8 +297,10 @@ The diagnostic feature when run on a GPU group provides the following details:
     No compute process:       No processes running on any devices.
     Node topology check:      No pair of available GPUs to check.
     GPU parameters check:     GPU 0: 6 limits in range.
-    Compute Queue ready:      Run binary search task on GPU 0 Pass.
-    System memory check:      Max Single Allocation Memory Test for GPU 0 Pass. CPUAccessToGPUMemoryTest for GPU 0 Pass. GPUAccessToCPUMemoryTest for GPU 0 Pass.
+    Compute Queue ready:      GPU 0: a kernel ran on a compute queue.
+     Device 0 A kernel ran on a compute queue.
+    System memory check:      GPU 0: its memory pools and the CPU's and the GPU's access to memory were checked.
+     Device 0 Memory pool 1: allocated and freed 64 MiB. Memory pool 2: allocated and freed 64 MiB. The CPU wrote and read back 8 KiB of GPU memory. The GPU read and wrote 4 KiB of the CPU's memory.
 
 Policy
 =======
@@ -310,11 +312,12 @@ retired-page, temperature, or power condition, and can optionally reset the GPU 
 
   .. code-block:: shell
 
-    $ rdci policy -g <gpu_group> -T <max_temp_millidegrees> -A <action>
+    $ rdci policy -g <gpu_group> -T <max_temp_celsius> -A <action>
 
-  Where ``-M``, ``-T``, and ``-P`` set the retired-page, temperature, and power thresholds
-  respectively, and ``-A`` is the action to take when the condition triggers: ``0`` to print a
-  message, or ``1`` to reset the GPU.
+  Where ``-M``, ``-T``, and ``-P`` set the retired-page, temperature (degrees Celsius), and
+  power (watts) thresholds respectively, and ``-A`` is the action to take when the condition
+  triggers: ``0`` to print a message, or ``1`` to reset the GPU. A command sets one condition,
+  so give exactly one of ``-M``, ``-T`` and ``-P``.
 
 - To list the policies defined on a group, use:
 
@@ -322,11 +325,17 @@ retired-page, temperature, or power condition, and can optionally reset the GPU 
 
     $ rdci policy -g <gpu_group> --get
 
+  For a group without a policy, it prints ``No policy is set on GPU group <gpu_group>`` and
+  exits with an error.
+
 - To clear the policies defined on a group, use:
 
   .. code-block:: shell
 
     $ rdci policy -g <gpu_group> --clear
+
+  It prints ``Policy is cleared on GPU group <gpu_group>``, or
+  ``No policy is set on GPU group <gpu_group>`` when the group has none.
 
 - To register ``rdci`` to listen for policy events and print them as they occur, use:
 

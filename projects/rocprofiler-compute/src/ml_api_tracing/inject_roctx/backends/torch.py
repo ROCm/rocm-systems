@@ -8,17 +8,15 @@ TorchDispatchMode. An unavailable or incompatible collector falls back to the
 Python tier without terminating the workload.
 """
 
-import importlib.util
+import importlib
 import inspect
 import os
-import sys
 import threading
 from functools import wraps
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from ml_api_tracing.inject_roctx import marker_ranges
-from ml_api_tracing.inject_roctx.backend_contract import register
 from ml_api_tracing.inject_roctx.backends import torch_trace_collector
 from ml_api_tracing.inject_roctx.backends.torch_wraps import (
     DEEP_TENSOR_METHOD_WRAPS,
@@ -28,18 +26,30 @@ from ml_api_tracing.inject_roctx.backends.torch_wraps import (
 from ml_api_tracing.marker_format import format_args_blob, render_dtype_shape
 from utils.logger import console_log, console_warning
 
+try:
+    import torch
+    from torch import nn
+    from torch.autograd import Function
+    from torch.optim import Optimizer
+except ImportError:
+    torch = nn = Function = Optimizer = None
+
+try:
+    import torch.distributed as dist
+    import torch.distributed._functional_collectives as functional_collectives
+    from torch.distributed.distributed_c10d import ProcessGroup
+except Exception:
+    dist = functional_collectives = ProcessGroup = None
+
+try:
+    from torch.utils._python_dispatch import TorchDispatchMode
+except Exception:
+    TorchDispatchMode = None
+
 _BACKEND_NAME = "torch"
 
 
 _thread_local = threading.local()
-
-rangePush: Optional[Callable[[str], None]] = None
-
-# Wire the Python tier via marker_ranges and reuse its roctx handles below.
-_ROCTX_AVAILABLE = marker_ranges.ensure_python_tier()
-if _ROCTX_AVAILABLE:
-    rangePush = marker_ranges.get_python_tier_io()[0]
-
 
 # torch.distributed.* collectives; entries not listed here are not wrapped.
 DISTRIBUTED_COLLECTIVE_NAMES = (
@@ -98,10 +108,40 @@ _TENSOR_METHODS_ALLOWING_UNINITIALIZED = frozenset(("to", "cpu", "cuda"))
 DEEP_TENSOR_METHOD_WRAPS_ENV = "ROCPROFCOMPUTE_ROCTX_DEEP_TENSOR_WRAPS"
 
 
-def format_wrap_args(args: Tuple[object, ...], kwargs: Dict[str, object]) -> str:
-    """Render wrap args with readable shape and dtype as a marker blob.
+def install() -> None:
+    """Wrap the PyTorch entry points with ROCTX markers."""
+    if torch is None:
+        console_warning(
+            "ml api trace",
+            "PyTorch is not installed or not properly configured; "
+            "skipping torch instrumentation.",
+        )
+        return
+    console_log("ml api trace", f"PyTorch version: {torch.__version__}")
+    marker_ranges.add_framework_root(
+        str(Path(torch.__file__).resolve().parent) + os.sep
+    )
 
-    Skip other objects. Return n/a when none remain.
+    if not torch_trace_collector.install():
+        _emit_python_tier_fallback_warning()
+        install_dispatcher_hook()
+    patch_distributed_collectives()
+    patch_process_group_methods()
+    patch_cuda_graph()
+    patch_compile_callable()
+    install_tensor_backward_wrapper()
+    inject_roctx_into_optimizer()
+    install_function_apply_wrappers()
+    install_tensor_method_wrappers()
+    install_extra_structural_wrappers()
+    inject_roctx_into_model()
+    inject_roctx_into_module_methods()
+
+
+def format_wrap_args(args: Tuple[object, ...], kwargs: Dict[str, object]) -> str:
+    """Render readable tensor arguments and omit those with unreadable metadata.
+
+    Return 'n/a' when no tensor arguments can be rendered.
     """
     items: List[str] = []
     for value in args:
@@ -164,7 +204,6 @@ def roctx_wrapper(
 
 def patch_distributed_collectives() -> None:
     """Wrap DISTRIBUTED_COLLECTIVE_NAMES + every entry in _functional_collectives."""
-    dist = _CoreState.dist
     if dist is None:
         console_warning(
             "ml api trace",
@@ -196,22 +235,21 @@ def patch_distributed_collectives() -> None:
                 f"Could not patch torch.distributed.{fn_name}: {exc}",
             )
 
-    fc = _CoreState.fc
-    if fc is not None:
-        for fn_name in dir(fc):
+    if functional_collectives is not None:
+        for fn_name in dir(functional_collectives):
             if fn_name.startswith("_"):
                 continue
-            fn = getattr(fc, fn_name, None)
+            fn = getattr(functional_collectives, fn_name, None)
             if not callable(fn):
                 continue
             if isinstance(fn, type):
                 continue
             # Skip symbols re-exported from other modules (e.g. ReduceOp).
-            if getattr(fn, "__module__", "") != fc.__name__:
+            if getattr(fn, "__module__", "") != functional_collectives.__name__:
                 continue
             try:
                 setattr(
-                    fc,
+                    functional_collectives,
                     fn_name,
                     roctx_wrapper(
                         fn,
@@ -238,8 +276,7 @@ def patch_process_group_methods() -> None:
 
     An __init_subclass__ hook covers subclasses registered later.
     """
-    process_group = _CoreState.process_group
-    if process_group is None:
+    if ProcessGroup is None:
         return
 
     wrapped_classes: Set[type] = set()
@@ -270,10 +307,10 @@ def patch_process_group_methods() -> None:
                     f"Could not patch ProcessGroup.{cls.__name__}.{method_name}: {exc}",
                 )
 
-    _wrap_one(process_group)
-    _walk_subclasses(process_group, _wrap_one)
+    _wrap_one(ProcessGroup)
+    _walk_subclasses(ProcessGroup, _wrap_one)
 
-    existing_isc = process_group.__init_subclass__
+    existing_isc = ProcessGroup.__init_subclass__
     existing_isc_fn = getattr(existing_isc, "__func__", existing_isc)
     if not getattr(existing_isc_fn, "_roctx_pg_subclass_hook", False):
         original_init_subclass = existing_isc
@@ -299,7 +336,7 @@ def patch_process_group_methods() -> None:
 
         init_subclass_hook._roctx_pg_subclass_hook = True
         try:
-            process_group.__init_subclass__ = classmethod(init_subclass_hook)
+            ProcessGroup.__init_subclass__ = classmethod(init_subclass_hook)
         except Exception:
             # C-defined on some builds; per-subclass walk above covers existing.
             pass
@@ -317,11 +354,7 @@ def patch_cuda_graph() -> None:
 
     A replay runs as a single hipGraphLaunch with no per-op records.
     """
-    cuda_mod = _CoreState.cuda_mod
-    if cuda_mod is None:
-        return
-
-    cls = getattr(cuda_mod, "CUDAGraph", None)
+    cls = getattr(torch.cuda, "CUDAGraph", None)
     if cls is None:
         return
 
@@ -357,7 +390,6 @@ def patch_cuda_graph() -> None:
 
 def patch_compile_callable() -> None:
     """Wrap torch.compile and the returned callable so each invocation is bracketed."""
-    torch = _CoreState.torch
     original_compile = getattr(torch, "compile", None)
     if original_compile is None:
         return
@@ -466,8 +498,7 @@ def dispatcher_marker_name_for(func: Callable[..., Any]) -> str:
 
 def install_dispatcher_hook() -> str:
     """Enter TorchDispatchMode on this thread."""
-    torch_dispatch_mode = _CoreState.torch_dispatch_mode
-    if torch_dispatch_mode is None:
+    if TorchDispatchMode is None:
         console_warning(
             "ml api trace",
             "TorchDispatchMode is not importable on this PyTorch build; "
@@ -491,7 +522,7 @@ def install_dispatcher_hook() -> str:
     def end_disp() -> None:
         marker_ranges.pop_scope()
 
-    class RoctxDispatchMode(torch_dispatch_mode):
+    class RoctxDispatchMode(TorchDispatchMode):
         def __torch_dispatch__(
             self,
             func: Callable[..., Any],
@@ -523,7 +554,7 @@ def install_dispatcher_hook() -> str:
         console_warning("ml api trace", f"TorchDispatchMode activation failed: {exc}")
         return "none"
 
-    _CoreState.active_dispatch_mode = mode
+    _DispatchModeState.active = mode
     console_log(
         "ml api trace",
         "Operator coverage: TorchDispatchMode (Python tier).",
@@ -533,7 +564,6 @@ def install_dispatcher_hook() -> str:
 
 def install_tensor_backward_wrapper() -> None:
     """Wrap torch.Tensor.backward; per-op backward dispatches go to the tier."""
-    torch = _CoreState.torch
     if getattr(torch.Tensor.backward, "_roctx_wrapped", False):
         return
     torch.Tensor.backward = roctx_wrapper(
@@ -600,9 +630,6 @@ def wrap_method_on_subclasses(
 
 def inject_roctx_into_optimizer() -> None:
     """Wrap step() on every torch.optim optimizer."""
-    optimizer = _CoreState.optimizer
-    if optimizer is None:
-        return
 
     def make_step_wrapper(original_step: Callable[..., Any]) -> Callable[..., Any]:
         def step_with_roctx(
@@ -623,7 +650,7 @@ def inject_roctx_into_optimizer() -> None:
 
         return step_with_roctx
 
-    wrapped_count = wrap_method_on_subclasses(optimizer, "step", make_step_wrapper)
+    wrapped_count = wrap_method_on_subclasses(Optimizer, "step", make_step_wrapper)
     if wrapped_count > 0:
         console_log(
             "ml api trace",
@@ -671,9 +698,6 @@ def install_function_apply_wrappers() -> bool:
 
     An __init_subclass__ hook wraps subclasses registered later.
     """
-    function = _CoreState.function
-    if function is None:
-        return False
 
     def stamp_apply(cls: type) -> None:
         try:
@@ -717,9 +741,9 @@ def install_function_apply_wrappers() -> bool:
         except Exception:
             return
 
-    _walk_subclasses(function, stamp_apply)
+    _walk_subclasses(Function, stamp_apply)
 
-    existing_isc = function.__init_subclass__
+    existing_isc = Function.__init_subclass__
     existing_isc_fn = getattr(existing_isc, "__func__", existing_isc)
     if getattr(existing_isc_fn, "_roctx_function_subclass_hook", False):
         return True
@@ -745,7 +769,7 @@ def install_function_apply_wrappers() -> bool:
             )
 
     init_subclass_hook._roctx_function_subclass_hook = True
-    function.__init_subclass__ = classmethod(init_subclass_hook)
+    Function.__init_subclass__ = classmethod(init_subclass_hook)
     return True
 
 
@@ -755,7 +779,6 @@ def install_tensor_method_wrappers() -> None:
     DEEP_TENSOR_METHOD_WRAPS are enabled by default; set
     ROCPROFCOMPUTE_ROCTX_DEEP_TENSOR_WRAPS=0 to disable them.
     """
-    torch = _CoreState.torch
     wrapped = []
     selected_methods = _selected_tensor_method_wraps()
     if not _deep_tensor_method_wraps_enabled():
@@ -819,7 +842,7 @@ def install_extra_structural_wrappers() -> None:
     # Structural imports may load subclasses after the initial installation.
     # Repeat discovery; wrapper guards prevent wrapping a callable twice.
     install_tensor_method_wrappers()
-    wrapped.extend(_wrap_cuda_event_stream_inits(_CoreState.cuda_mod))
+    wrapped.extend(_wrap_cuda_event_stream_inits(torch.cuda))
 
     try:
         if install_function_apply_wrappers():
@@ -853,9 +876,6 @@ def inject_roctx_into_module_methods() -> None:
 
 def inject_roctx_into_model() -> None:
     """Wrap nn.Module.__call__ (not forward(), so hooks are covered)."""
-    nn = _CoreState.nn
-    if nn is None:
-        return
     if getattr(nn.Module.__call__, "_roctx_wrapped", False):
         return
 
@@ -914,10 +934,7 @@ def _selected_tensor_method_wraps() -> Tuple[str, ...]:
 
 
 def _uninitialized_tensor_mixin_cls() -> Optional[type]:
-    """Return UninitializedTensorMixin, or None if torch.nn is unavailable."""
-    nn = _CoreState.nn
-    if nn is None:
-        return None
+    """Return UninitializedTensorMixin, or None if this PyTorch build lacks it."""
     parameter = getattr(nn, "parameter", None)
     return getattr(parameter, "UninitializedTensorMixin", None)
 
@@ -951,7 +968,7 @@ def _call_tensor_method_allowing_uninitialized(
     """
     uninitialized_tensor_cls = _uninitialized_tensor_mixin_cls()
     disable_torch_function_subclass = getattr(
-        getattr(_CoreState.torch, "_C", None), "DisableTorchFunctionSubclass", None
+        getattr(torch, "_C", None), "DisableTorchFunctionSubclass", None
     )
     if (
         uninitialized_tensor_cls is None
@@ -1004,9 +1021,7 @@ def _wrap_one_cuda_class_init(cuda_mod: object, cls_name: str) -> Optional[str]:
     return marker_name
 
 
-def _wrap_cuda_event_stream_inits(cuda_mod: Optional[object]) -> list:
-    if cuda_mod is None:
-        return []
+def _wrap_cuda_event_stream_inits(cuda_mod: object) -> list:
     wrapped_names = []
     for cls_name in ("Event", "Stream"):
         marker_name = _wrap_one_cuda_class_init(cuda_mod, cls_name)
@@ -1016,9 +1031,6 @@ def _wrap_cuda_event_stream_inits(cuda_mod: Optional[object]) -> list:
 
 
 def _wrap_nn_module_method(method_name: str) -> bool:
-    nn = _CoreState.nn
-    if nn is None:
-        return False
     original = getattr(nn.Module, method_name, None)
     if original is None or not callable(original):
         return False
@@ -1060,143 +1072,7 @@ def _make_nn_module_entry_wrapper(
     return wrapped
 
 
-def _resolve_torch() -> bool:
-    """Bind the torch handles on _CoreState. Returns True if torch is importable."""
-    if importlib.util.find_spec("torch._C") is None:
-        console_warning(
-            "ml api trace",
-            "PyTorch is not installed or not properly configured; "
-            "skipping torch instrumentation.",
-        )
-        return False
-    try:
-        import torch as _torch_mod
-    except ImportError:
-        console_warning(
-            "ml api trace",
-            "PyTorch is not installed or not properly configured; "
-            "skipping torch instrumentation.",
-        )
-        return False
+class _DispatchModeState:
+    """Keeps the entered dispatch mode alive."""
 
-    _CoreState.torch = _torch_mod
-    console_log("ml api trace", f"PyTorch version: {_torch_mod.__version__}")
-    try:
-        _CoreState.torch_root = str(Path(_torch_mod.__file__).resolve().parent) + os.sep
-    except Exception:
-        _CoreState.torch_root = ""
-    marker_ranges.add_framework_root(_CoreState.torch_root)
-
-    try:
-        import torch.distributed as _dist_mod
-
-        _CoreState.dist = _dist_mod
-    except Exception:
-        _CoreState.dist = None
-    try:
-        import torch.distributed._functional_collectives as _fc_mod
-
-        _CoreState.fc = _fc_mod
-    except Exception:
-        _CoreState.fc = None
-    try:
-        from torch.distributed.distributed_c10d import ProcessGroup as _PG
-
-        _CoreState.process_group = _PG
-    except Exception:
-        _CoreState.process_group = None
-    try:
-        import torch.cuda as _cuda_mod
-
-        _CoreState.cuda_mod = _cuda_mod
-    except Exception:
-        _CoreState.cuda_mod = None
-    try:
-        from torch.utils._python_dispatch import TorchDispatchMode as _TDM
-
-        _CoreState.torch_dispatch_mode = _TDM
-    except Exception:
-        _CoreState.torch_dispatch_mode = None
-    try:
-        from torch.optim import Optimizer as _Opt
-
-        _CoreState.optimizer = _Opt
-    except Exception:
-        _CoreState.optimizer = None
-    try:
-        from torch.autograd import Function as _Fn
-
-        _CoreState.function = _Fn
-    except Exception:
-        _CoreState.function = None
-    try:
-        from torch import nn as _nn_mod
-
-        _CoreState.nn = _nn_mod
-    except Exception:
-        _CoreState.nn = None
-    return True
-
-
-class _TorchState:
-    """Resolved torch modules."""
-
-    def __init__(self) -> None:
-        self.torch: Any = None
-        self.dist: Any = None
-        self.fc: Any = None
-        self.process_group: Any = None
-        self.cuda_mod: Any = None
-        self.torch_dispatch_mode: Any = None
-        self.optimizer: Any = None
-        self.function: Any = None
-        self.nn: Any = None
-        self.torch_root: str = ""
-
-        self.active_dispatch_mode: Any = None
-
-
-_CoreState = _TorchState()
-
-
-class TorchBackend:
-    name = "torch"
-
-    def install(self) -> None:
-        py = f"python{sys.version_info.major}.{sys.version_info.minor}"
-        console_log("ml api trace", f"Workload Python Version: {py}")
-
-        if not _ROCTX_AVAILABLE:
-            console_warning(
-                "ml api trace",
-                f"ROCTX bindings not found in {marker_ranges.roctx_candidate_paths()}; "
-                "skipping torch instrumentation.",
-            )
-            return
-
-        if rangePush is not None and hasattr(rangePush, "__code__"):
-            roctx_path = Path(rangePush.__code__.co_filename).parent
-        else:
-            roctx_path = "<unknown>"
-        console_log("ml api trace", f"ROCTX module loaded from: {roctx_path}")
-
-        if not _resolve_torch():
-            return
-
-        if not torch_trace_collector.install():
-            _emit_python_tier_fallback_warning()
-            install_dispatcher_hook()
-        patch_distributed_collectives()
-        patch_process_group_methods()
-        patch_cuda_graph()
-        patch_compile_callable()
-        install_tensor_backward_wrapper()
-        inject_roctx_into_optimizer()
-        install_function_apply_wrappers()
-        install_tensor_method_wrappers()
-        install_extra_structural_wrappers()
-        inject_roctx_into_model()
-        inject_roctx_into_module_methods()
-
-
-register(TorchBackend())
+    active: Any = None

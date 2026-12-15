@@ -5,7 +5,8 @@ from pathlib import Path
 
 # NB: Creating a new module to share global vars across modules
 rocprof_compute_home = Path(__file__).resolve().parent
-analysis_configs_dir = rocprof_compute_home / "rocprof_compute_soc" / "analysis_configs"
+# One folder of metric view files for each metric library arch.
+metric_views_dir = rocprof_compute_home / "rocprof_compute_soc" / "metric_views"
 # Built by tools/instruction_pipeline_generator.py, read by PC sampling analysis.
 instruction_pipelines_path = (
     rocprof_compute_home / "pc_sampling" / "instruction_pipelines.yaml"

@@ -71,7 +71,7 @@ Next, let’s analyze the first of our bandwidth kernel dispatches:
 
 .. code-block:: shell
 
-   $ rocprof-compute analyze -p workloads/lds/mi200/ -b 12.2.1 --dispatch 1 -n per_kernel
+   $ rocprof-compute analyze -p workloads/lds/mi200/ -b 12.2.1 --dispatch 1
    <...>
    12. Local Data Share (LDS)
    12.2 LDS Stats
@@ -88,8 +88,7 @@ workgroup, and thus only loaded a single integer from LDS. Why is this?
 Recall our definition of this metric:
 
    Indicates the maximum amount of bytes that could have been loaded
-   from/stored to/atomically updated in the LDS per
-   :ref:`normalization unit <normalization-units>`.
+   from/stored to/atomically updated in the LDS.
 
 Here we see that this instruction *could* have loaded up to 256 bytes of
 data (4 bytes for each work-item in the wavefront), and therefore this
@@ -172,7 +171,7 @@ see:
 
 .. code-block:: shell
 
-   $ rocprof-compute analyze -p workloads/lds/mi200/ -b 12.2.4 12.2.6 --dispatch 257 -n per_kernel
+   $ rocprof-compute analyze -p workloads/lds/mi200/ -b 12.2.4 12.2.6 --dispatch 257
    <...>
    --------------------------------------------------------------------------------
    12. Local Data Share (LDS)
@@ -196,7 +195,7 @@ Looking at the next ``conflicts`` dispatch (i.e., two work-items) yields:
 
 .. code-block:: shell
 
-   $ rocprof-compute analyze -p workloads/lds/mi200/ -b 12.2.4 12.2.6 --dispatch 258 -n per_kernel
+   $ rocprof-compute analyze -p workloads/lds/mi200/ -b 12.2.4 12.2.6 --dispatch 258
    <...>
    --------------------------------------------------------------------------------
    12. Local Data Share (LDS)

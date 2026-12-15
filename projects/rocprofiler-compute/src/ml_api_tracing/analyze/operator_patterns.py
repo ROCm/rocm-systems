@@ -7,16 +7,12 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ml_api_tracing.constants import (
     KNOWN_ML_API_BACKENDS,
+    ML_API_BACKEND_LABELS,
     OPERATOR_BACKENDS,
     USER_REGION_BACKEND,
 )
 
-OPERATOR_LABELS = {
-    "torch": "PyTorch",
-    "triton": "Triton",
-    "jax": "JAX",
-    USER_REGION_BACKEND: "User",
-}
+OPERATOR_LABELS = {**ML_API_BACKEND_LABELS, USER_REGION_BACKEND: "User"}
 
 
 def operator_backend_labels(backends: List[str]) -> str:

@@ -4,9 +4,8 @@ Each directory here defines one GPU architecture's metrics, once each, keyed by 
 id such as `compute.salu_util`. The files hold what a metric is (its formula, unit and
 peaks), not how a panel shows it. `loader.py` loads them.
 
-Production does not read these files yet: `analyze` and `profile` still use
-[`analysis_configs/`](../analysis_configs/). Until production reads the library, a metric
-change goes into both trees.
+`analyze` and `profile` read the metrics from here. The metric views in
+[`metric_views/`](../metric_views/) say which metrics each panel shows.
 
 ## Layout
 
@@ -35,6 +34,14 @@ metric_library/
 - A formula has one id on every arch. A later arch reuses the id from the first arch
   with that quantity.
 
+## Removing a metric
+
+Every library metric must be shown in a metric view, and every set metric must be a
+library metric. The `metric-library-check` pre-commit hook checks both
+(`tools/validate_metric_library.py`). When no metric view shows a metric any more,
+remove it from the library and from every set in the same change. A workload saved with
+the removed id still analyzes, and analyze skips the id.
+
 ## A metric
 
 ```yaml
@@ -55,6 +62,21 @@ compute.salu_util:
 | `description` | What the metric counts, following [Descriptions](#descriptions). May be empty. |
 | `peak` | Optional. The theoretical peak. |
 | `peak_empirical` | Optional. The roofline benchmark's ceiling, as `$<ceiling>_empirical_peak`. |
+
+## Formulas
+
+Formulas and peaks are written in one form:
+
+- One space on each side of `+`, `-`, `*` and `/`, as in `SUM(x) / SUM(y)`.
+- A constant factor of `SUM`, `AVG`, `MIN` or `MAX` goes in front of the call, so
+  `SUM(x * 128)` is written `128 * SUM(x)`.
+- Only the parentheses that the order of evaluation needs: `(a + b) + c` is written
+  `a + b + c`, while `a - (b - c)`, `a + (b + c)`, `(a + b) * c` and `-(a + b)` keep
+  theirs.
+- A per-channel template such as `TCC_HIT[::_1]` stays as written.
+
+The `yaml-format-fix` pre-commit hook runs `tools/format_yaml.py --fix`, which rewrites
+a formula into this form.
 
 ## Descriptions
 
@@ -100,8 +122,7 @@ compute_thruput_util:
 
 ## Collectables
 
-`collectables.yaml` names formulas that metric formulas use as `$name`. Production reads
-the same collectables from `analysis_configs/collectables/<arch>_collectables.yaml`.
+`collectables.yaml` names formulas that metric formulas use as `$name`.
 Analyze computes a collectable on the first pass that holds all of its counters, so a
 metric whose counters do not fit one pass is written with collectables:
 
@@ -112,7 +133,9 @@ metric whose counters do not fit one pass is written with collectables:
 - Keep a ratio's numerator and denominator in one collectable with SUM, such as
   `100 * SUM(A) / SUM(B)`, so both come from one pass. For a min or max, add the same
   ratio without SUM as `<name>_per_dispatch`.
-- A collectable may use other collectables, but not `$denom`.
+- Make a single counter a collectable only when it is one part of a split metric,
+  such as `td_load_wavefronts`. Do not add a collectable that only renames a counter.
+- A collectable may use other collectables.
 
 `tools/counter_grouping_inspector.py --arch <arch>` lists the metrics that no pass holds.
 `test_every_metric_reads_one_pass` in `tests/unit/rocprof_compute_soc/test_soc_base.py`
@@ -140,14 +163,21 @@ A file missing from the child comes from its nearest ancestor.
 
 ## Checks
 
-`tools/validate_metric_library.py` runs as a pre-commit hook on changes here. It checks
-the fields, the ids and their files, names, units, sorted keys, that every formula
-parses, that a formula has one id on every arch, the roofline ceilings, and that each set
-fits in one pass. Its module docstring lists every check. The `check-yaml` hook rejects
-duplicate keys.
+The `metric-library-check` pre-commit hook runs `tools/validate_metric_library.py` on
+changes here. It checks:
 
-While production reads `analysis_configs/`,
-`tools/test_metric_library_sync.py` checks that
-the library matches `analysis_configs/` and `profile_configs/sets/`: every equation of a
-panel row is a library formula, and the units, peaks, counters, collectables and
-sets match. CI runs it.
+- The fields, the ids and their files, the names, the units and the key order.
+- That every formula parses, and that a formula has one id on every arch.
+- The roofline ceilings.
+- That each set fits in one profiling pass.
+- That a metric view of the arch shows each metric.
+
+Its module docstring lists every check. The `check-yaml` hook rejects duplicate keys.
+
+After a change here, run `tools/config_management/sync_metric_config.py`. It updates the
+metric descriptions that the docs show, as the
+[metric config management README](../../../tools/config_management/README.md) explains.
+
+Only metric values show that a formula is correct. For a new or changed formula, add a
+value case to `tests/integration/test_metric_validation.py`. Don't add checks that read
+the formula text to judge whether it is correct.

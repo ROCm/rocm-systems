@@ -110,3 +110,51 @@ void SdkWrapperImpl::query_available_agents(rocprofiler_query_available_agents_c
                                                         user_data),
                      "query available agents");
 }
+
+rocprofiler_timestamp_t SdkWrapperImpl::get_timestamp()
+{
+    rocprofiler_timestamp_t timestamp = 0;
+    ROCPROFILER_CALL(rocprofiler_get_timestamp(&timestamp), "get timestamp");
+    return timestamp;
+}
+
+void SdkWrapperImpl::create_buffer(rocprofiler_context_id_t        context_id,
+                                   size_t                          size,
+                                   size_t                          watermark,
+                                   rocprofiler_buffer_policy_t     policy,
+                                   rocprofiler_buffer_tracing_cb_t callback,
+                                   void*                           callback_args,
+                                   rocprofiler_buffer_id_t*        buffer_id)
+{
+    ROCPROFILER_CALL(
+        rocprofiler_create_buffer(context_id, size, watermark, policy, callback, callback_args, buffer_id),
+        "create buffer");
+}
+
+void SdkWrapperImpl::flush_buffer(rocprofiler_buffer_id_t buffer_id)
+{
+    ROCPROFILER_CALL(rocprofiler_flush_buffer(buffer_id), "flush buffer");
+}
+
+rocprofiler_status_t SdkWrapperImpl::configure_pc_sampling_service(rocprofiler_context_id_t context_id,
+                                                                   rocprofiler_agent_id_t agent_id,
+                                                                   rocprofiler_pc_sampling_method_t method,
+                                                                   rocprofiler_pc_sampling_unit_t unit,
+                                                                   uint64_t interval,
+                                                                   rocprofiler_buffer_id_t buffer_id)
+{
+    return rocprofiler_configure_pc_sampling_service(context_id, agent_id, method, unit, interval, buffer_id, 0);
+}
+
+std::string_view SdkWrapperImpl::pc_sampling_instruction_type_name(rocprofiler_pc_sampling_instruction_type_t type)
+{
+    const char* name = rocprofiler_get_pc_sampling_instruction_type_name(type);
+    return name ? std::string_view{name} : std::string_view{};
+}
+
+std::string_view SdkWrapperImpl::pc_sampling_not_issued_reason_name(
+    rocprofiler_pc_sampling_instruction_not_issued_reason_t reason)
+{
+    const char* name = rocprofiler_get_pc_sampling_instruction_not_issued_reason_name(reason);
+    return name ? std::string_view{name} : std::string_view{};
+}
