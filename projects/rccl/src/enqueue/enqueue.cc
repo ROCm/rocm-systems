@@ -1693,6 +1693,13 @@ static ncclResult_t addP2pToPlan(struct ncclComm* comm, struct ncclKernelPlan* p
           !userSetP2pLLThreshold) {
         llEligibleMax = std::max<ssize_t>(llEligibleMax, std::min<ssize_t>(comm->p2pChunkSize / 8, 65536));
       }
+      // Single-node gfx1250 keeps the pre-v2.32.6-1 choice: no extended LL, so LL only up to
+      // nChannels * P2P_LL_THRESHOLD. With the Simple tail handling in reduceCopy, Simple matches or
+      // beats LL from 8 KiB/peer on DPX, where extended LL ran up to 2.9x slower than BKC
+      // (SendRecv 32-128 KiB/peer), and on SPX it fixes SendRecv 256 KiB (AICOMRCCL-4035).
+      if (comm->nNodes <= 1 && comm->cudaArch == 1250 && !userSetP2pLLThreshold) {
+        llEligibleMax = 0;
+      }
       protocol[dir] = hasLL[dir] && bytes[dir] <= (ssize_t)nChannels[dir] * p2pLlThreshold ? NCCL_PROTO_LL
                                                                                            : NCCL_PROTO_SIMPLE;
       if (hasLL[dir] && protocol[dir] == NCCL_PROTO_SIMPLE && bytes[dir] <= llEligibleMax) {

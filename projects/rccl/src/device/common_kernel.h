@@ -643,6 +643,12 @@ __device__ __forceinline__ void reduceCopy(int thread, int nThreads, uint64_t re
   static_assert(CopyUnroll * (16 / sizeof(T)) / 2 == ScalarUnroll,
                 "CopyUnroll must reproduce ScalarUnroll.");
 
+#if defined(__gfx1250__) || defined(__gfx1250_strict__)
+  // gfx1250 plain copy/reduce path: size-adaptive hunks (see the tail passes below).
+  constexpr bool kTailLadder = !useAcc && !Pipeline;
+#else
+  constexpr bool kTailLadder = false;
+#endif
   if NCCL_IF_CONSTEXPR (BigPackSize > sizeof(T)) {
     // Check that all pointers are AlignedPathPackSize aligned.
     // nSrcs/nDsts never exceed WARP_SIZE, so one check per lane covers all pointers.
@@ -688,13 +694,45 @@ __device__ __forceinline__ void reduceCopy(int thread, int nThreads, uint64_t re
                                  MultimemSrcs, MinSrcs, MaxSrcs, MultimemDsts, MinDsts, MaxDsts, PreOpSrcs>(
           nThreads, /*&*/ thread, redArg, postOp, nSrcs, srcPtrFn, nDsts, dstPtrFn, /*&*/ nBytesBehind,
           /*&*/ nBytesAhead);
-      else
+      else if constexpr (!kTailLadder) {
         reduceCopyPacks<RedFn, T, CopyUnroll*((MinSrcs == 1 && MinDsts == 1) ? 2 : 1), BigPackSize, MultimemSrcs,
                         MinSrcs, MaxSrcs, MultimemDsts, MinDsts, MaxDsts, PreOpSrcs>(
           nThreads, /*&*/ thread, redArg, postOp, nSrcs, srcPtrFn, nDsts, dstPtrFn, /*&*/ nBytesBehind,
           /*&*/ nBytesAhead);
+      } else {
+        // Main pass, gated like the tail passes below (see kTailLadder).
+        constexpr int MainUnroll = CopyUnroll * ((MinSrcs == 1 && MinDsts == 1) ? 2 : 1);
+        if (nBytesAhead >= (IntBytes)(nThreads / WARP_SIZE) * (MainUnroll * WARP_SIZE * BigPackSize)) {
+          reduceCopyPacks<RedFn, T, MainUnroll, BigPackSize, MultimemSrcs, MinSrcs, MaxSrcs, MultimemDsts, MinDsts,
+                          MaxDsts, PreOpSrcs>(nThreads, /*&*/ thread, redArg, postOp, nSrcs, srcPtrFn, nDsts,
+                                              dstPtrFn, /*&*/ nBytesBehind, /*&*/ nBytesAhead);
+        }
+      }
 #endif
       if (nBytesAhead == 0) return;
+
+#if defined(__gfx1250__) || defined(__gfx1250_strict__)
+      if constexpr (kTailLadder) {
+        // Descending hunk sizes below the main pass. A pass runs only if every worker warp gets at
+        // least one hunk, so small copies are spread over all warps (one round) instead of one warp
+        // doing a whole 32 KiB hunk, and the remainder shrinks to a few latency-bound rounds instead
+        // of one 512 B round per warp.
+        int const nWarps = nThreads / WARP_SIZE;
+        auto tailPass = [&](auto unrollC) {
+          constexpr int U = decltype(unrollC)::value;
+          if (nBytesAhead >= (IntBytes)nWarps * (U * WARP_SIZE * BigPackSize)) {
+            reduceCopyPacks<RedFn, T, U, BigPackSize, MultimemSrcs, MinSrcs, MaxSrcs, MultimemDsts, MinDsts, MaxDsts,
+                            PreOpSrcs>(nThreads, /*&*/ thread, redArg, postOp, nSrcs, srcPtrFn, nDsts, dstPtrFn,
+                                       /*&*/ nBytesBehind, /*&*/ nBytesAhead);
+          }
+        };
+        tailPass(std::integral_constant<int, 16>{});
+        tailPass(std::integral_constant<int, 8>{});
+        tailPass(std::integral_constant<int, 4>{});
+        tailPass(std::integral_constant<int, 2>{});
+        if (nBytesAhead == 0) return;
+      }
+#endif
 
       if constexpr (useAcc)
         reduceCopyPacksWithBias<RedFn, T, /*Unroll=*/1, BigPackSize, MultimemSrcs, MinSrcs, MaxSrcs, MultimemDsts,
