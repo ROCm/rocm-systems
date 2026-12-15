@@ -294,15 +294,16 @@ HIP_TEST_CASE(Unit_hipGraphAddNodeTypeChildGraph_Positive_CloneIntoSelf) {
   hipHostNodeParams host_params{CountHostNodeRuns, &runs};
   hipGraphNode_t host_node, child_node;
   HIP_CHECK(hipGraphAddHostNode(&host_node, graph, nullptr, 0, &host_params));
-
+  // The child graph node depends on host_node: the host node and its clone in the child graph
+  // both increment `runs`, so they must not run concurrently.
   if (use_add_node) {
     hipGraphNodeParams node_params{};
     node_params.type = hipGraphNodeTypeGraph;
     node_params.graph.graph = graph;
     node_params.graph.ownership = hipGraphChildGraphOwnershipClone;
-    HIP_CHECK(hipGraphAddNode(&child_node, graph, nullptr, 0, &node_params));
+    HIP_CHECK(hipGraphAddNode(&child_node, graph, &host_node, 1, &node_params));
   } else {
-    HIP_CHECK(hipGraphAddChildGraphNode(&child_node, graph, nullptr, 0, graph));
+    HIP_CHECK(hipGraphAddChildGraphNode(&child_node, graph, &host_node, 1, graph));
   }
 
   size_t num_nodes = 0;
