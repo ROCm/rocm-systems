@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from rj_arith_headers import public_headers
+from rj_arith_headers import assert_routes_to, public_headers
 from amdisa.isa_profile import MatrixLayout, SwmmacLayout
 
 from amdisa.codegen.execute.rj_arith_sparse_matrix import gen_swmmac
@@ -57,6 +57,7 @@ def test_sparse_forms_bind_both_wave_widths_and_preserve_operands(
     body = gen_swmmac(ctx)
     api = 'rj_arith_' + ctx.inst.name.lower()
     assert f'lanes == 32 ? {api}_w32 : {api}_w64' in body
+    assert_routes_to(body, api)
     header = public_headers()
     for function in (api + '_w32', api + '_w64'):
         assert re.search(r'\bint ' + function + r'\(', header)

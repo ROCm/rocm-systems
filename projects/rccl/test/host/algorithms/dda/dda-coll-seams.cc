@@ -9,6 +9,7 @@
 #include "algorithms/dda/DdaCollSeams.h"
 
 #include "fakes/param_redirect.h"
+#include "fakes/signature-drift.h"
 #include "rccl_arch_thresholds.h"
 #include "rccl_common.h"
 
@@ -41,10 +42,20 @@ static int DefaultDdaFabricBcLL128Threads(const ncclComm*) { return 0; }  // no 
 static int DefaultDdaFabricRsLL128Threads(const ncclComm*) { return 0; }  // no table: 512 threads
 static size_t DefaultDdaFabricRsLL128PeerMaxBytes(const ncclComm*) { return 0; }  // no table: batched at every size
 static size_t DefaultDdaBcIpcPipeMinBytes(const ncclComm*) { return 0; }  // no table: pipelined Broadcast off
+// The comm's own table from rankScaledMinRanks ranks, as rccl_wrap.cc resolves it when the arch table is in use.
+static const rcclArchThresholds* DefaultDdaFabricRsLL128ShapeTable(const ncclComm* comm) {
+  const rcclArchThresholds* t = comm != nullptr ? comm->archThresholds : nullptr;
+  if (t == nullptr || t->rankScaledMinRanks <= 0 || comm->nRanks < t->rankScaledMinRanks) {
+    return nullptr;
+  }
+  return t;
+}
 // The attached table's cap, as rccl_wrap.cc reads it; no table: the host copy at every size.
 static size_t DefaultDdaIpcArTreeKernelCopyMaxBytes(const ncclComm* comm) {
   return comm != nullptr && comm->archThresholds != nullptr ? comm->archThresholds->ddaArTreeKernelCopyMaxBytes : 0;
 }
+// No table: every IPC Simple kernel keeps its default grid.
+static const rcclArchThresholds* DefaultDdaIpcGeomTable(const ncclComm*) { return nullptr; }
 static bool DefaultDdaDatatypeSupported(const ncclComm* comm, ncclDataType_t datatype) {
   switch (datatype) {
   case ncclFloat32:
@@ -75,7 +86,10 @@ std::function<int(const ncclComm*)> g_rcclDdaFabricBcLL128Threads = DefaultDdaFa
 std::function<int(const ncclComm*)> g_rcclDdaFabricRsLL128Threads = DefaultDdaFabricRsLL128Threads;
 std::function<size_t(const ncclComm*)> g_rcclDdaFabricRsLL128PeerMaxBytes = DefaultDdaFabricRsLL128PeerMaxBytes;
 std::function<size_t(const ncclComm*)> g_rcclDdaBcIpcPipeMinBytes = DefaultDdaBcIpcPipeMinBytes;
+std::function<const rcclArchThresholds*(const ncclComm*)> g_rcclDdaFabricRsLL128ShapeTable =
+  DefaultDdaFabricRsLL128ShapeTable;
 std::function<size_t(const ncclComm*)> g_rcclDdaIpcArTreeKernelCopyMaxBytes = DefaultDdaIpcArTreeKernelCopyMaxBytes;
+std::function<const rcclArchThresholds*(const ncclComm*)> g_rcclDdaIpcGeomTable = DefaultDdaIpcGeomTable;
 std::function<bool(const ncclComm*, ncclDataType_t)> g_rcclDdaDatatypeSupported = DefaultDdaDatatypeSupported;
 
 size_t rcclDdaLLThreshold(const ncclComm* comm, ncclFunc_t func) { return g_rcclDdaLLThreshold(comm, func); }
@@ -102,7 +116,12 @@ int rcclDdaFabricBcLL128Threads(const ncclComm* comm) { return g_rcclDdaFabricBc
 int rcclDdaFabricRsLL128Threads(const ncclComm* comm) { return g_rcclDdaFabricRsLL128Threads(comm); }
 size_t rcclDdaFabricRsLL128PeerMaxBytes(const ncclComm* comm) { return g_rcclDdaFabricRsLL128PeerMaxBytes(comm); }
 size_t rcclDdaBcIpcPipeMinBytes(const ncclComm* comm) { return g_rcclDdaBcIpcPipeMinBytes(comm); }
+const rcclArchThresholds* rcclDdaFabricRsLL128ShapeTable(const ncclComm* comm) {
+  return g_rcclDdaFabricRsLL128ShapeTable(comm);
+}
 size_t rcclDdaIpcArTreeKernelCopyMaxBytes(const ncclComm* comm) { return g_rcclDdaIpcArTreeKernelCopyMaxBytes(comm); }
+const rcclArchThresholds* rcclDdaIpcGeomTable(const ncclComm* comm) { return g_rcclDdaIpcGeomTable(comm); }
+ASSERT_HOOK_MATCHES_PROD(g_rcclDdaIpcGeomTable, rcclDdaIpcGeomTable);
 bool rcclDdaDatatypeSupported(const ncclComm* comm, ncclDataType_t datatype) {
   return g_rcclDdaDatatypeSupported(comm, datatype);
 }
@@ -125,7 +144,9 @@ void ResetDdaCollSeams() {
   g_rcclDdaFabricRsLL128Threads = DefaultDdaFabricRsLL128Threads;
   g_rcclDdaFabricRsLL128PeerMaxBytes = DefaultDdaFabricRsLL128PeerMaxBytes;
   g_rcclDdaBcIpcPipeMinBytes = DefaultDdaBcIpcPipeMinBytes;
+  g_rcclDdaFabricRsLL128ShapeTable = DefaultDdaFabricRsLL128ShapeTable;
   g_rcclDdaIpcArTreeKernelCopyMaxBytes = DefaultDdaIpcArTreeKernelCopyMaxBytes;
+  g_rcclDdaIpcGeomTable = DefaultDdaIpcGeomTable;
   g_rcclDdaDatatypeSupported = DefaultDdaDatatypeSupported;
 }
 

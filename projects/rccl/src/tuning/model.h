@@ -16,9 +16,19 @@
 #include <float.h>
 #include <cmath>
 
+// [RCCL] ncclSoftMin's x-independent term, so a caller evaluating many x for one ceiling and softness computes it
+// once and passes it to ncclSoftMinWithExpM1.
+inline double ncclSoftMinExpM1(double ceiling, double softness) {
+  return std::exp(ceiling / softness) - 1;
+}
+
+inline double ncclSoftMinWithExpM1(double x, double ceiling, double softness, double expM1) {
+  return ceiling - softness * std::log1p(expM1 * std::exp(-x / softness));
+}
+
 inline double ncclSoftMin(double x, double ceiling, double softness) {
   // looks like a smooth version of: min(x, ceiling)
-  return ceiling - softness * std::log1p((std::exp(ceiling / softness) - 1) * std::exp(-x / softness));
+  return ncclSoftMinWithExpM1(x, ceiling, softness, ncclSoftMinExpM1(ceiling, softness));
 }
 
 inline double ncclSoftPlus(double x, double softness) {

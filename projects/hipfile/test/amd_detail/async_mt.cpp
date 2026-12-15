@@ -8,7 +8,8 @@
 // Just run the program. It takes no special arguments. Many threads hammer the
 // public async API on a small pool of shared streams, buffers, and files:
 // concurrent read/write submissions, register/deregister churn that drains
-// in-flight work, and submissions on unregistered streams that run transiently.
+// in-flight work, submissions on unregistered streams that run transiently, and
+// submissions on the default streams, hipStreamLegacy included, that run synchronously.
 // It checks for crashes, deadlocks, and lock errors; it does not verify data.
 
 #include "hipfile.h"
@@ -21,6 +22,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <exception>
+#include <format>
 #include <functional>
 #include <hip/hip_runtime_api.h>
 #include <iostream>
@@ -114,7 +117,7 @@ static void
 hip_check(hipError_t err, const char *what)
 {
     if (err != hipSuccess) {
-        fatal(string{what} + " failed: " + hipGetErrorString(err));
+        fatal(format("{} failed: {}", what, hipGetErrorString(err)));
     }
 }
 
@@ -161,7 +164,7 @@ thread_function(int id, const SharedPools &pools)
     random_device rd;
     mt19937       gen{rd()};
 
-    uniform_int_distribution<int>      op_dist{1, 6};
+    uniform_int_distribution<int>      op_dist{1, 8};
     uniform_int_distribution<size_t>   file_dist{0, pools.files.size() - 1};
     uniform_int_distribution<size_t>   buf_dist{0, pools.buffers.size() - 1};
     uniform_int_distribution<size_t>   reg_dist{0, pools.reg_streams.size() - 1};
@@ -203,6 +206,11 @@ thread_function(int id, const SharedPools &pools)
             stats.submit_ok++;
         }
     };
+
+    // The default streams: handle values that hipFile never registers, and that run async IO
+    // synchronously. hipStreamLegacy isn't a pointer to a stream object.
+    const array<hipStream_t, 3>      default_streams{nullptr, hipStreamPerThread, hipStreamLegacy};
+    uniform_int_distribution<size_t> default_dist{0, default_streams.size() - 1};
 
     auto pick_any_stream = [&]() {
         size_t idx = all_stream_dist(gen);
@@ -250,6 +258,23 @@ thread_function(int id, const SharedPools &pools)
                     stats.syncs++;
                     break;
 
+                // Case 7: Async read/write on a default stream, which runs synchronously
+                case 7:
+                    submit(default_streams[default_dist(gen)], (gen() & 1u) != 0);
+                    break;
+
+                // Case 8: Register and deregister a default stream; both are no-ops that succeed
+                case 8: {
+                    hipStream_t stream = default_streams[default_dist(gen)];
+                    if (!ok(hipFileStreamRegister(stream, flag_dist(gen))) ||
+                        !ok(hipFileStreamDeregister(stream))) {
+                        fatal("Registering or deregistering a default stream failed");
+                    }
+                    stats.registers++;
+                    stats.deregisters++;
+                    break;
+                }
+
                 default:
                     fatal("ERROR: Tried to pick a non-existent case");
             }
@@ -269,15 +294,17 @@ thread_function(int id, const SharedPools &pools)
 
     {
         lock_guard<mutex> guard{io_mutex};
-        cout << "Thread " << id << ": DONE (" << stats.submits << " submits, " << stats.submit_ok << " ok, "
-             << stats.completed << " completed, " << stats.bytes << " bytes; " << stats.registers << " reg, "
-             << stats.deregisters << " dereg, " << stats.syncs << " sync)" << endl;
+        cout << format(
+                    "Thread {}: DONE ({} submits, {} ok, {} completed, {} bytes; {} reg, {} dereg, {} sync)",
+                    id, stats.submits, stats.submit_ok, stats.completed, stats.bytes, stats.registers,
+                    stats.deregisters, stats.syncs)
+             << endl;
     }
 }
 
 int
 main()
-{
+try {
     // Security analyzers will be sad if you don't set umask 0077 before
     // creating temporary files.
     (void)umask(S_IRWXG | S_IRWXO);
@@ -357,14 +384,15 @@ main()
         hipFileHandleDeregister(fh);
         if (-1 == close(fd)) {
             lock_guard<mutex> guard{io_mutex};
-            cerr << "close() failed: " << strerror(errno) << endl;
+            cerr << format("close() failed: {}", strerror(errno)) << endl;
         }
     }
     (void)hipFileDriverClose();
 
-    cout << "TOTAL: " << g_submits.load() << " submits, " << g_submit_ok.load() << " ok, "
-         << g_completed.load() << " completed, " << g_bytes.load() << " bytes; " << g_registers.load()
-         << " reg, " << g_deregisters.load() << " dereg, " << g_syncs.load() << " sync" << endl;
+    cout << format("TOTAL: {} submits, {} ok, {} completed, {} bytes; {} reg, {} dereg, {} sync",
+                   g_submits.load(), g_submit_ok.load(), g_completed.load(), g_bytes.load(),
+                   g_registers.load(), g_deregisters.load(), g_syncs.load())
+         << endl;
 
     // Guard against a silent no-op pass: if not a single async op ever completed, the offload path
     // did no work and the run proves nothing.
@@ -375,4 +403,8 @@ main()
 
     cout << "DONE!" << endl;
     return 0;
+}
+catch (const exception &e) {
+    cerr << e.what() << '\n';
+    return EXIT_FAILURE;
 }

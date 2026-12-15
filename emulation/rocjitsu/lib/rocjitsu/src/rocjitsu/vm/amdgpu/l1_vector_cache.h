@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "rocjitsu/base/host_cpu.h"
 #include "rocjitsu/stats/cache_statistics.h"
 
 #include "rocjitsu/vm/amdgpu/gpu_vm_access.h"
@@ -43,7 +44,8 @@ public:
                      simdojo::LRUPolicy<NUM_SETS, ASSOCIATIVITY>, /*LazyStorage=*/true>;
   static constexpr uint32_t LINE_SIZE = CacheStore::LINE_SIZE;
 
-  explicit L1VectorCache(L2Cache *l2 = nullptr, MemoryTransactionPolicy transactions = {});
+  explicit L1VectorCache(L2Cache *l2 = nullptr, MemoryTransactionPolicy transactions = {},
+                         uint64_t cpu_flags = resolve_host_cpu_flags());
 
   MemoryTransactionPolicy transaction_policy() const { return transactions_; }
   ~L1VectorCache();
@@ -173,13 +175,15 @@ private:
   /// next allocation or invalidation. A store leaves untouched bytes absent.
   VmAccessOutcome ensure_line(uint64_t addr, uint32_t vmid, uint64_t admission_generation,
                               bool fetch_on_miss = true, const VmLocalGrantView *local = nullptr,
-                              CacheStore::Allocation *ensured = nullptr);
+                              CacheStore::Allocation *ensured = nullptr,
+                              const GpuVmAccess *borrowed = nullptr);
 
   CacheStore cache_;
   // Acquired before any L2 maintenance lock on ordinary accesses and scoped maintenance.
   mutable std::mutex maintenance_mutex_;
   L2Cache *l2_;
   const MemoryTransactionPolicy transactions_;
+  const uint64_t cpu_flags_;
   std::shared_ptr<DeviceCacheCoherence> registered_domain_;
   GpuVm *gpu_vm_ = nullptr;
   VmMtypeCache mtype_cache_;

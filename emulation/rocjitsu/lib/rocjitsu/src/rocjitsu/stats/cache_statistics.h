@@ -42,6 +42,8 @@ public:
     observe_requests_ = requests_ || bytes_ || sizes_;
   }
 
+  bool observes_uncached_reads() const noexcept { return observe_requests_ || bypasses_; }
+
   void request(uint64_t bytes) const noexcept {
     if (!observe_requests_ || bytes == 0)
       return;

@@ -33,16 +33,23 @@ TEST(RegisterScreenPartition, Arithmetic) {
   Registers<3, 64> input;
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : semantics_modes()) {
-      for (int batch = 0; batch < 4; ++batch) {
+      // Scramble the selector instead of running it up with the lane index.
+      // Consecutive selectors share their high bits, so the AVX2 table index
+      // (selector >> 3) and the rectangle origin (bits 4..7) would be constant
+      // inside every eight-lane vector and a broadcast lookup would pass.
+      // An odd multiplier modulo 256 is a bijection, so each group of four
+      // batches still visits all 256 selectors exactly once.
+      for (int batch = 0; batch < 8; ++batch) {
+        const uint32_t spread = batch < 4 ? 97U : 173U;
         for (int lane = 0; lane < 64; ++lane) {
-          input.v[0][lane] = 0xabcd0000U | uint32_t(batch * 64 + lane);
+          input.v[0][lane] = 0xabcd0000U | ((uint32_t((batch % 4) * 64 + lane) * spread) & 255);
           input.v[1][lane] = input.v[2][lane] = 0xdeadbeefU;
         }
         for (uint64_t exec_mask : {0ULL, 0x80000000800000a5ULL, ~0ULL}) {
           for (int aliasing_offset : {0, 2}) {
             auto actual = input, expected = input;
-            bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                          semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+            bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                          semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
             ASSERT_EQ(rj_arith_v_screen_partition_4se_b32_w64(cpu | semantics, exec_mask, 0,
                                                               actual.v + aliasing_offset, actual.v),
                       strict ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);

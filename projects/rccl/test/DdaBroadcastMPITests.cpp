@@ -6,9 +6,9 @@
 
 /**
  * @file DdaBroadcastMPITests.cpp
- * @brief MPI end-to-end data tests for the DDA fabric Broadcast one-shot kernels (LL, LL128). The LL cases also run
- *        over the IPC scratch of a single-node 8-rank comm on gfx942 and gfx950, as do the two-phase and pipelined
- *        IPC kernels.
+ * @brief MPI end-to-end data tests for the DDA fabric Broadcast one-shot kernels (LL, LL128) and the DDA Simple
+ *        Broadcast over IPC on a single-node 8-rank comm on gfx942 and gfx950 (DdaMPI_BroadcastIpc), as well as
+ *        the two-phase and pipelined IPC kernels (DdaMPI_BroadcastIpc2Phase, DdaMPI_BroadcastIpcPipe).
  *
  * Every call carries a payload derived from (root, call sequence, element), so a
  * stale bank or a missed handshake cannot pass. Every rank checks its whole
@@ -19,11 +19,14 @@
  * first read, so the settings below must be in the environment before the first
  * communicator. The standard_env_dda_bc category in test_categories_mpi.yaml does
  * that; a process whose cached settings differ skips on every rank.
+ * standard_env_dda_ipc_unbanked repeats DdaMPI_BroadcastIpc with banked scratch off,
+ * so the unbanked kernel and its trailing barrier run too.
  *
  * Run (example):
  *   RCCL_DDA_BC=1 RCCL_DDA_LL_THRESHOLD=262144 RCCL_DDA_LL128_THRESHOLD=4194304 \
  *   RCCL_DDA_BC_IPC_MIN_BYTES=262272 RCCL_DDA_BC_IPC_MAX_BYTES=8388608 RCCL_DDA_BC_IPC_PIPE_MIN_BYTES=0 \
  *     mpirun -np 8 ./rccl-UnitTestsMPI --gtest_filter='DdaMPI_Broadcast*:-DdaMPI_BroadcastIpcPipe.*'
+ *   mpirun -np 8 ./rccl-UnitTestsMPI --gtest_filter='DdaMPI_BroadcastIpc.*'
  * The pipelined suite runs in its own process with RCCL_DDA_BC_IPC_MAX_BYTES=67108864 and
  * RCCL_DDA_BC_IPC_PIPE_MIN_BYTES=2097152 (standard_env_dda_bc_pipe).
  */
@@ -31,6 +34,8 @@
 #ifdef MPI_TESTS_ENABLED
 
 #include "DdaFabricMPITestFixture.hpp"
+#include "DeviceBufferHelpers.hpp"
+#include "ResourceGuards.hpp"
 #include "algorithms/dda/broadcast/dda_broadcast.h"
 #include "param.h"
 #include "rccl_common.h"
@@ -38,6 +43,7 @@
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -54,10 +60,17 @@
 RCCL_PARAM_DECLARE(DdaBc);
 
 using namespace MPITestConstants;
+using RCCLTestGuards::makeScopeGuard;
+using RCCLTestHelpers::initializeBufferWithPattern;
+using RCCLTestHelpers::verifyBufferData;
 
 namespace {
 
 constexpr size_t kLLCap = 256 * 1024;
+// The gfx942 / gfx950 table cap of the DDA Simple Broadcast over IPC.
+constexpr size_t kIpcCap = 256 * 1024;
+// expectAlgo: any native algorithm.
+constexpr int kNativeAlgo = -1;
 constexpr size_t kLL128Cap = 4 * 1024 * 1024;
 // Two-phase IPC window: it runs ahead of LL, so it starts one granule above the LL cap to keep the LL cases on LL.
 constexpr size_t kBcIpcMin = kLLCap + kDdaBcIpcGranuleBytes;
@@ -109,7 +122,7 @@ float payload(int root, uint32_t seq, size_t i) {
 }
 
 // Host image of one allocation: guard bytes, then the payload at kGuard + offset.
-// A non-zero fill sets every 32-bit payload word to it instead.
+// A non-zero fill sets every 32-bit payload word to it instead. Bytes past the last whole word get hashed bytes.
 std::vector<uint8_t> makeImage(size_t bytes, size_t offset, int src, uint32_t seq, uint32_t fill = 0) {
   std::vector<uint8_t> image(kGuard + offset + bytes + kGuard, kGuardByte);
   for (size_t i = 0; i < bytes / sizeof(float); ++i) {
@@ -120,6 +133,9 @@ std::vector<uint8_t> makeImage(size_t bytes, size_t offset, int src, uint32_t se
     } else {
       std::memcpy(dst, &v, sizeof(v));
     }
+  }
+  for (size_t b = bytes / sizeof(float) * sizeof(float); b < bytes; ++b) {
+    image[kGuard + offset + b] = static_cast<uint8_t>(static_cast<uint32_t>(payload(src, seq, b)) >> 3);
   }
   return image;
 }
@@ -185,7 +201,7 @@ protected:
     return {};
   }
 
-  // True where the suite's cases also run over the IPC scratch on gfx942/gfx950; the default is gfx1250 fabric only.
+  // True for the DDA Simple Broadcast over IPC suite on gfx942/gfx950; the default is gfx1250 fabric only.
   virtual bool runsOverIpc() const {
     return false;
   }
@@ -193,11 +209,6 @@ protected:
   // True where the suite runs over the IPC scratch only, so it skips on gfx1250 fabric.
   virtual bool requiresIpc() const {
     return false;
-  }
-
-  // True where every case over IPC runs DDA LL, so the suite skips without the LL epoch cells.
-  virtual bool needsLLEpochCells() const {
-    return true;
   }
 
   void SetUp() override {
@@ -223,10 +234,9 @@ protected:
     const ncclComm* comm = getActiveCommunicator();
     if (ipc) {
       // DDA IPC comes up only on exactly 8 ranks on one node with P2P between every pair.
-      const bool ipcDown =
-        comm->ddaIpcMemHandler == nullptr || (needsLLEpochCells() && comm->ddaLLEpochDev == nullptr);
-      DDA_FABRIC_SKIP_OR_FAIL(mpiCoordinatedSkipReason(ipcDown, "DDA IPC or the LL epoch cells its LL cases need did "
-                                                                "not initialize (needs 8 ranks on one node)"));
+      DDA_FABRIC_SKIP_OR_FAIL(mpiCoordinatedSkipReason(comm->ddaIpcMemHandler == nullptr,
+                                                       "DDA IPC did not initialize (needs 8 ranks on one node), so "
+                                                       "Broadcast cannot take DDA"));
     } else {
       DDA_FABRIC_SKIP_OR_FAIL(mpiCoordinatedSkipReason(comm->ddaFabricBarrierState == nullptr,
                                                        "DDA fabric did not initialize (MNNVL off or ranks span "
@@ -248,18 +258,20 @@ protected:
     return -1;
   }
 
-  void expectAlgo(size_t bytes, const void* sendBuf, void* recvBuf, int expectedAlgo) {
+  // kNativeAlgo accepts any native algorithm.
+  void expectAlgo(size_t bytes, const void* sendBuf, void* recvBuf, int expectedAlgo,
+                  ncclDataType_t dtype = ncclFloat32, int capturing = 0) {
     int algo = -1, protocol = -1, maxChannels = -1;
     EXPECT_EQ(ncclSuccess,
-              rcclGetCollImplInfo(getActiveCommunicator(), ncclFuncBroadcast, bytes / sizeof(float), ncclFloat32,
-                                  ncclSum, sendBuf, recvBuf, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+              rcclGetCollImplInfo(getActiveCommunicator(), ncclFuncBroadcast, bytes / ncclTypeSize(dtype), dtype,
+                                  ncclSum, sendBuf, recvBuf, capturing, &algo, &protocol, &maxChannels));
     const char* algoName = nullptr;
     const char* expectedName = nullptr;
     rcclGetAlgoName(algo, &algoName);
     rcclGetAlgoName(expectedAlgo, &expectedName);
-    EXPECT_EQ(algo, expectedAlgo) << "Rank " << rank_ << ": bytes=" << bytes << " selected "
-                                  << (algoName ? algoName : "?") << ", expected "
-                                  << (expectedName ? expectedName : "?");
+    const bool ok = expectedAlgo == kNativeAlgo ? algo >= 0 && algo < NCCL_NUM_ALGORITHMS : algo == expectedAlgo;
+    EXPECT_TRUE(ok) << "Rank " << rank_ << ": bytes=" << bytes << " selected " << (algoName ? algoName : "?")
+                    << ", expected " << (expectedAlgo == kNativeAlgo ? "native" : expectedName ? expectedName : "?");
     const int channels = expectedAlgo == RCCL_DDA_IPC ? expectedIpcChannels(bytes) : -1;
     if (channels >= 0) {
       EXPECT_EQ(maxChannels, channels) << "Rank " << rank_ << ": bytes=" << bytes << " IPC grid";
@@ -288,6 +300,8 @@ protected:
     size_t recvOff;
     // Root payload word, or 0 for the hashed pattern.
     uint32_t fill = 0;
+    // The API type; bytes is a whole number of elements.
+    ncclDataType_t dtype = ncclFloat32;
   };
 
   // This rank's buffers and expected images for one call; frees on destruction.
@@ -339,8 +353,23 @@ protected:
   }
 
   ncclResult_t enqueue(const Launch& l) {
-    return ncclBroadcast(l.buf.send(), l.buf.recv(), l.c.bytes / sizeof(float), ncclFloat32, l.c.root,
+    return ncclBroadcast(l.buf.send(), l.buf.recv(), l.c.bytes / ncclTypeSize(l.c.dtype), l.c.dtype, l.c.root,
                          getActiveCommunicator(), getActiveStream());
+  }
+
+  // New payloads in l's existing buffers, as a graph replay of the same call would see them.
+  void refill(Launch& l) {
+    l.seq = ++seq_;
+    const Call& c = l.c;
+    const int initSrc = rank_ == c.root ? c.root : nRanks_ + rank_;
+    const int recvSrc = c.inPlace ? initSrc : nRanks_ + rank_;
+    l.want = makeImage(c.bytes, c.recvOff, c.root, l.seq);
+    const std::vector<uint8_t> recvInit = makeImage(c.bytes, c.recvOff, recvSrc, l.seq);
+    ASSERT_MPI_EQ(hipSuccess, hipMemcpy(l.buf.recvBase, recvInit.data(), recvInit.size(), hipMemcpyHostToDevice));
+    if (!c.inPlace) {
+      l.sendInit = makeImage(c.bytes, l.buf.sendOff, initSrc, l.seq);
+      ASSERT_MPI_EQ(hipSuccess, hipMemcpy(l.buf.sendBase, l.sendInit.data(), l.sendInit.size(), hipMemcpyHostToDevice));
+    }
   }
 
   void drain() {
@@ -366,7 +395,7 @@ protected:
     Launch l;
     prepare(l, c, expectedAlgo);
     if (HasFatalFailure() || IsSkipped()) return;
-    expectAlgo(c.bytes, l.buf.send(), l.buf.recv(), expectedAlgo);
+    expectAlgo(c.bytes, l.buf.send(), l.buf.recv(), expectedAlgo, c.dtype);
     ASSERT_MPI_EQ(ncclSuccess, enqueue(l));
     drain();
     const std::string err = verify(l);
@@ -384,7 +413,9 @@ protected:
       prepare(*ls.back(), c, algo);
       if (HasFatalFailure() || IsSkipped()) return;
     }
-    for (const auto& l : ls) expectAlgo(l->c.bytes, l->buf.send(), l->buf.recv(), l->expectedAlgo);
+    for (const auto& l : ls) {
+      expectAlgo(l->c.bytes, l->buf.send(), l->buf.recv(), l->expectedAlgo, l->c.dtype);
+    }
     // Only the fills are fenced; the launches below run unsynchronised.
     MPI_Barrier(MPI_COMM_WORLD);
     ncclResult_t res = ncclSuccess;
@@ -472,12 +503,7 @@ protected:
   }
 };
 
-class DdaMPI_BroadcastLL : public DdaBroadcastMPITest {
- protected:
-  bool runsOverIpc() const override {
-    return true;
-  }
-};
+class DdaMPI_BroadcastLL : public DdaBroadcastMPITest {};
 
 // Every root, every LL size up to the cap, separate buffers.
 TEST_F(DdaMPI_BroadcastLL, AllRootsOutOfPlace) {
@@ -527,11 +553,11 @@ class DdaMPI_BroadcastIpc2Phase : public DdaMPI_BroadcastLL {
   virtual Sizes sizes() const {
     return {kBcIpcMin, kBcIpcOdd, kBcIpcMid, kBcIpcMax};
   }
-  bool requiresIpc() const override {
+  bool runsOverIpc() const override {
     return true;
   }
-  bool needsLLEpochCells() const override {
-    return false;
+  bool requiresIpc() const override {
+    return true;
   }
 
   void allRootsCase(bool inPlace) {
@@ -573,14 +599,13 @@ TEST_F(DdaMPI_BroadcastIpc2Phase, BackToBackNoSync) {
   backToBackCase();
 }
 
-// Two-phase and LL interleaved with no sync between launches, with the hand-off from the LL cap to the window.
-TEST_F(DdaMPI_BroadcastIpc2Phase, BackToBackNoSyncWithLL) {
-  DDA_FABRIC_SKIP_OR_FAIL(mpiCoordinatedSkipReason(getActiveCommunicator()->ddaLLEpochDev == nullptr,
-                                                   "the LL epoch cells did not initialize, so LL cannot run"));
-  const std::pair<size_t, int> steps[7] = {{16, RCCL_DDA_FABRIC_LL},        {kBcIpcOdd, RCCL_DDA_IPC},
-                                           {64 * 1024, RCCL_DDA_FABRIC_LL}, {kBcIpcMax, RCCL_DDA_IPC},
-                                           {kLLCap, RCCL_DDA_FABRIC_LL},    {kBcIpcMin, RCCL_DDA_IPC},
-                                           {16, RCCL_DDA_FABRIC_LL}};
+// Two-phase and the Simple one-shot (up to 256 KiB) interleaved with no sync between launches, with the hand-off
+// from the one-shot cap to the window.
+TEST_F(DdaMPI_BroadcastIpc2Phase, BackToBackNoSyncWithOneShot) {
+  const std::pair<size_t, int> steps[7] = {{16, RCCL_DDA_IPC},        {kBcIpcOdd, RCCL_DDA_IPC},
+                                           {64 * 1024, RCCL_DDA_IPC}, {kBcIpcMax, RCCL_DDA_IPC},
+                                           {kLLCap, RCCL_DDA_IPC},    {kBcIpcMin, RCCL_DDA_IPC},
+                                           {16, RCCL_DDA_IPC}};
   backToBackRounds(steps);
 }
 
@@ -649,16 +674,15 @@ TEST_F(DdaMPI_BroadcastIpcPipe, BackToBackNoSync) {
   backToBackCase();
 }
 
-// Pipelined, two-phase and LL interleaved with no sync: the IPC kernels share the scratch and the barrier mailboxes.
-TEST_F(DdaMPI_BroadcastIpcPipe, BackToBackNoSyncWithTwoPhaseAndLL) {
-  DDA_FABRIC_SKIP_OR_FAIL(mpiCoordinatedSkipReason(getActiveCommunicator()->ddaLLEpochDev == nullptr,
-                                                   "the LL epoch cells did not initialize, so LL cannot run"));
-  const std::pair<size_t, int> steps[7] = {{16, RCCL_DDA_FABRIC_LL},
+// Pipelined, two-phase and the Simple one-shot interleaved with no sync: the IPC kernels share the scratch and the
+// barrier epochs.
+TEST_F(DdaMPI_BroadcastIpcPipe, BackToBackNoSyncWithTwoPhaseAndOneShot) {
+  const std::pair<size_t, int> steps[7] = {{16, RCCL_DDA_IPC},
                                            {kBcPipeOdd, RCCL_DDA_IPC},
                                            {kBcIpcOdd, RCCL_DDA_IPC},
                                            {kBcPipeMin, RCCL_DDA_IPC},
                                            {kBcPipeMin - kDdaBcIpcGranuleBytes, RCCL_DDA_IPC},
-                                           {kLLCap, RCCL_DDA_FABRIC_LL},
+                                           {kLLCap, RCCL_DDA_IPC},
                                            {kBcPipeMax, RCCL_DDA_IPC}};
   backToBackRounds(steps);
 }
@@ -861,6 +885,170 @@ TEST_F(DdaMPI_BroadcastTransition, LL128LeftoversDoNotPassLLPoll) {
     backToBack({{{kLLCap, root, false, 0, 0}, RCCL_DDA_FABRIC_LL}}, [root](size_t) { return root; }, kLateRootDelay);
     if (HasFatalFailure() || IsSkipped()) return;
     ASSERT_MPI_EQ(currentEpoch(), epoch + 3);
+  }
+}
+
+// ---- DDA Simple Broadcast over IPC (gfx942 / gfx950, 8 ranks on one node) ----
+
+class DdaMPI_BroadcastIpc : public DdaBroadcastMPITest {
+ protected:
+  // The table defaults: no env.
+  std::vector<std::pair<const char*, std::string>> ddaEnv() const override {
+    return {};
+  }
+
+  std::string configMismatch() override {
+    if (rcclParamDdaBc() == 0) {
+      return "RCCL_DDA_BC=0 in this process";
+    }
+    if (rcclDdaVmmThreshold(getActiveCommunicator(), ncclFuncBroadcast) != kIpcCap) {
+      return "Broadcast IPC cap is not the table's 256 KiB";
+    }
+    return {};
+  }
+
+  bool runsOverIpc() const override {
+    return true;
+  }
+};
+
+// One block of 64 to 512 threads (16 B to 8 KiB), 2 to 8 blocks (16 KiB to 256 KiB), every root, separate buffers.
+TEST_F(DdaMPI_BroadcastIpc, AllRootsOutOfPlace) {
+  allRoots({16, 1024, 4096, 16384, 64 * 1024, 128 * 1024, 192 * 1024, kIpcCap}, false, RCCL_DDA_IPC);
+}
+
+TEST_F(DdaMPI_BroadcastIpc, AllRootsInPlace) {
+  allRoots({16, 1024, 4096, 16384, 64 * 1024, 128 * 1024, 192 * 1024, kIpcCap}, true, RCCL_DDA_IPC);
+}
+
+// Every API type takes the same byte path: whole 16 B lines run DDA, roots 0 and 3, both places.
+TEST_F(DdaMPI_BroadcastIpc, Datatypes) {
+  for (ncclDataType_t dtype : {ncclInt8, ncclFloat16, ncclBfloat16, ncclFloat32}) {
+    for (size_t bytes : {size_t{1024}, size_t{64 * 1024}, kIpcCap}) {
+      for (int root : {0, 3 % nRanks_}) {
+        for (bool inPlace : {false, true}) {
+          broadcastAndCheck({bytes, root, inPlace, 0, 0, 0, dtype}, RCCL_DDA_IPC);
+          if (HasFatalFailure() || IsSkipped()) {
+            return;
+          }
+        }
+      }
+    }
+  }
+}
+
+// Messages that are not whole 16 B lines, and one line past the cap, take the ring; the guard bytes past recvbuff
+// stay untouched on every rank.
+TEST_F(DdaMPI_BroadcastIpc, PartialLinesTakeRing) {
+  const std::pair<size_t, ncclDataType_t> cases[] = {{7, ncclInt8},         {1000, ncclInt8},
+                                                     {4097, ncclInt8},      {2002, ncclFloat16},
+                                                     {4100, ncclFloat32},   {kIpcCap + 16, ncclInt8}};
+  int k = 0;
+  for (const auto& [bytes, dtype] : cases) {
+    for (bool inPlace : {false, true}) {
+      broadcastAndCheck({bytes, k++ % nRanks_, inPlace, 0, 0, 0, dtype}, kNativeAlgo);
+      if (HasFatalFailure() || IsSkipped()) {
+        return;
+      }
+    }
+  }
+}
+
+// Whole lines on buffers off 16-byte alignment run the bytewise DDA instance; payload and guards stay exact.
+TEST_F(DdaMPI_BroadcastIpc, UnalignedBuffers) {
+  unaligned({16, 4112, 64 * 1024, kIpcCap}, kLLOffsets, std::size(kLLOffsets), RCCL_DDA_IPC);
+}
+
+// Alternating staging banks, a fresh payload every call.
+TEST_F(DdaMPI_BroadcastIpc, RepeatedLaunches) {
+  for (size_t bytes : {size_t{16}, size_t{16384}, kIpcCap}) {
+    repeated(bytes, 5, RCCL_DDA_IPC);
+    if (HasFatalFailure() || IsSkipped()) {
+      return;
+    }
+    repeated(bytes, 4, RCCL_DDA_IPC);
+    if (HasFatalFailure() || IsSkipped()) {
+      return;
+    }
+  }
+}
+
+// Seven launches with no sync between them, grids of 1 to 8 blocks: a slow rank holds the others in the barrier.
+TEST_F(DdaMPI_BroadcastIpc, BackToBackNoSync) {
+  const size_t sizes[7] = {16, 128 * 1024, 4112, kIpcCap, 1024, 64 * 1024, 16};
+  backToBackRounds(sizes, RCCL_DDA_IPC);
+}
+
+// Broadcasts of other sizes and roots and an AllReduce captured in one graph, replayed with new data each time.
+TEST_F(DdaMPI_BroadcastIpc, GraphReplays) {
+  const Call calls[] = {{16384, 0, false, 0, 0}, {kIpcCap, 3 % nRanks_, true, 0, 0}, {1024, nRanks_ - 1, false, 4, 8},
+                        {128 * 1024, 1 % nRanks_, false, 0, 0}};
+  std::vector<std::unique_ptr<Launch>> ls;
+  for (const Call& c : calls) {
+    ls.push_back(std::make_unique<Launch>());
+    prepare(*ls.back(), c, RCCL_DDA_IPC);
+    if (HasFatalFailure() || IsSkipped()) {
+      return;
+    }
+    expectAlgo(c.bytes, ls.back()->buf.send(), ls.back()->buf.recv(), RCCL_DDA_IPC, c.dtype, /*capturing=*/1);
+  }
+  constexpr size_t kArCount = 4096;
+  void* arBuf = nullptr;
+  ASSERT_MPI_EQ(hipSuccess, hipMalloc(&arBuf, kArCount * sizeof(float)));
+  auto arGuard = makeScopeGuard([&]() { (void)hipFree(arBuf); });
+  ASSERT_MPI_TRUE(!HasFailure());
+
+  hipGraph_t graph = nullptr;
+  hipGraphExec_t exec = nullptr;
+  auto graphGuard = makeScopeGuard([&]() {
+    if (exec != nullptr) {
+      (void)hipGraphExecDestroy(exec);
+    }
+    if (graph != nullptr) {
+      (void)hipGraphDestroy(graph);
+    }
+  });
+  ASSERT_MPI_EQ(hipSuccess, hipStreamBeginCapture(getActiveStream(), hipStreamCaptureModeThreadLocal));
+  ncclResult_t res = ncclSuccess;
+  for (size_t j = 0; j < ls.size(); ++j) {
+    res = res == ncclSuccess ? enqueue(*ls[j]) : res;
+    if (j == 1) {
+      res = res == ncclSuccess ? ncclAllReduce(arBuf, arBuf, kArCount, ncclFloat32, ncclSum, getActiveCommunicator(),
+                                               getActiveStream()) :
+                                 res;
+    }
+  }
+  const hipError_t ended = hipStreamEndCapture(getActiveStream(), &graph);
+  ASSERT_MPI_EQ(ncclSuccess, res);
+  ASSERT_MPI_EQ(hipSuccess, ended);
+  ASSERT_MPI_EQ(hipSuccess, hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
+
+  for (int replay = 0; replay < 24; ++replay) {
+    for (auto& l : ls) {
+      refill(*l);
+      if (HasFatalFailure()) {
+        return;
+      }
+    }
+    const float mine = static_cast<float>((rank_ + 1) * (replay + 1));
+    ASSERT_MPI_EQ(hipSuccess, initializeBufferWithPattern<float>(arBuf, kArCount, [=](size_t) { return mine; }));
+    ASSERT_MPI_EQ(hipSuccess, hipGraphLaunch(exec, getActiveStream()));
+    drain();
+    bool ok = true;
+    for (const auto& l : ls) {
+      const std::string err = verify(*l);
+      if (!err.empty()) {
+        ADD_FAILURE() << "replay " << replay << ": " << err;
+      }
+      ok = ok && err.empty();
+    }
+    const float want = static_cast<float>(nRanks_ * (nRanks_ + 1) / 2 * (replay + 1));
+    size_t bad = 0;
+    float w = 0, g = 0;
+    const bool arOk = verifyBufferData<float>(arBuf, kArCount, [=](size_t) { return want; }, 0, 0.0, &bad, &w, &g);
+    EXPECT_TRUE(arOk) << "Rank " << rank_ << " replay " << replay << ": AllReduce[" << bad << "] = " << g
+                      << ", expected " << w;
+    ASSERT_MPI_TRUE(ok && arOk);
   }
 }
 

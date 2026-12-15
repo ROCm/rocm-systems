@@ -320,7 +320,13 @@ util::FailureOr<SpillBracket> build_spill_bracket(const std::vector<SpillSlot> &
 } // namespace
 
 std::optional<TrampolineBytes> TrampolineBuilder::build(const TrampolinePlan &plan,
-                                                        std::string *error_out) {
+                                                        std::string *error_out,
+                                                        TrampolineBuildErrorCode *error_code) {
+  if (error_code)
+    *error_code = TrampolineBuildErrorCode::InvalidPlan;
+  const auto valid_pc = [](uint64_t pc) {
+    return pc % sizeof(uint32_t) == 0 && pc <= uint64_t{INT64_MAX} - sizeof(uint32_t);
+  };
   OptionalStringDiagnosticSink record_error(error_out);
   const util::DiagnosticEmitter error(record_error);
 
@@ -333,6 +339,8 @@ std::optional<TrampolineBytes> TrampolineBuilder::build(const TrampolinePlan &pl
                        ? compute_sopp_branch_simm16(plan.anchor_offset, plan.trampoline_offset)
                        : std::optional<int16_t>{};
   if (plan.patch_anchor && !fwd) {
+    if (error_code && valid_pc(plan.anchor_offset) && valid_pc(plan.trampoline_offset))
+      *error_code = TrampolineBuildErrorCode::UnsupportedControlTransferRange;
     report(error_out, "relocation trampoline forward branch exceeds s_branch simm16");
     return std::nullopt;
   }
@@ -354,9 +362,17 @@ std::optional<TrampolineBytes> TrampolineBuilder::build(const TrampolinePlan &pl
     body.insert(body.end(), item.words.begin(), item.words.end());
   }
 
+  if (!valid_pc(plan.trampoline_offset) ||
+      body.size() >
+          (uint64_t{INT64_MAX} - sizeof(uint32_t) - plan.trampoline_offset) / sizeof(uint32_t)) {
+    report(error_out, "relocation trampoline return coordinate is not representable");
+    return std::nullopt;
+  }
   const uint64_t return_branch_pc = plan.trampoline_offset + body.size() * sizeof(uint32_t);
   const auto ret = compute_sopp_branch_simm16(return_branch_pc, plan.return_target);
   if (plan.returns_to_kernel && !ret) {
+    if (error_code && valid_pc(plan.return_target))
+      *error_code = TrampolineBuildErrorCode::UnsupportedControlTransferRange;
     report(error_out, "relocation trampoline return branch exceeds s_branch simm16");
     return std::nullopt;
   }
@@ -394,6 +410,8 @@ std::optional<TrampolineBytes> TrampolineBuilder::build(const TrampolinePlan &pl
     }
     out.trampoline_words.push_back(backward.value());
   }
+  if (error_code)
+    *error_code = TrampolineBuildErrorCode::None;
   return out;
 }
 
@@ -638,7 +656,8 @@ bool TrampolineBuilder::plan_probe_call(TrampolinePlan &plan, const ProbeAbi &ab
   // A full-exec site opens the window for its own sake: the probe runs inside it
   // rather than under the anchor mask.
   const bool needs_full_mask = will_spill || !plan.register_saves.empty() ||
-                               !plan.probe_args.empty() || plan.force_full_exec;
+                               !plan.probe_args.empty() || plan.force_full_exec ||
+                               plan.cdna5_valu_spacing;
 
   // EXEC/VCC/M0 operand codes are resolved per-arch, but only when actually
   // reserving that register -- so a plan with no special-state saves (and no
@@ -664,7 +683,11 @@ bool TrampolineBuilder::plan_probe_call(TrampolinePlan &plan, const ProbeAbi &ab
   // Word count is derived from the resource decisions, not a fixed envelope size.
   // Each add/addc uses the 32-bit literal form (instruction + literal word) so the
   // count is independent of the (layout-dependent) addend values.
-  uint32_t envelope_words = 0;
+  if (plan.cdna5_valu_spacing && plan.arch != rocjitsu::IsaFamily::Cdna5) {
+    report(error_out, "CDNA5 VALU spacing requires a CDNA5 target");
+    return false;
+  }
+  uint32_t envelope_words = plan.cdna5_valu_spacing ? 8 : 0;
   envelope_words += 1;     // s_getpc_b64
   envelope_words += 2 + 2; // s_add_u32 + literal, s_addc_u32 + literal
   envelope_words += 1;     // s_swappc_b64
@@ -746,8 +769,11 @@ bool TrampolineBuilder::plan_probe_call(TrampolinePlan &plan, const ProbeAbi &ab
   return true;
 }
 
-std::optional<TrampolineBytes> TrampolineBuilder::emit_probe_call(const TrampolinePlan &plan,
-                                                                  std::string *error_out) {
+std::optional<TrampolineBytes>
+TrampolineBuilder::emit_probe_call(const TrampolinePlan &plan, std::string *error_out,
+                                   TrampolineBuildErrorCode *error_code) {
+  if (error_code)
+    *error_code = TrampolineBuildErrorCode::InvalidPlan;
   OptionalStringDiagnosticSink record_error(error_out, "probe-call emission: ");
   const util::DiagnosticEmitter error(record_error);
 
@@ -832,7 +858,8 @@ std::optional<TrampolineBytes> TrampolineBuilder::emit_probe_call(const Trampoli
   // special_state_saves membership.
   const bool full_mask_exec = !plan.vgpr_spills.empty() || !plan.sgpr_spills.empty() ||
                               !plan.acc_spills.empty() || !plan.probe_args.empty() ||
-                              !plan.register_saves.empty() || plan.force_full_exec;
+                              !plan.register_saves.empty() || plan.force_full_exec ||
+                              plan.cdna5_valu_spacing;
 
   // SGPR pair holding the saved anchor EXEC (populated by the save loop below).
   // Reused to restore the anchor mask before the call; always present when the
@@ -879,6 +906,17 @@ std::optional<TrampolineBytes> TrampolineBuilder::emit_probe_call(const Trampoli
   if (full_mask_exec &&
       !append_scalar(build_s_mov_b64(exec_operand, minus_one, plan.arch, &error))) {
     return std::nullopt;
+  }
+
+  // CDNA5 ISA 5.7.2/7.12.1: scalar waits do not discharge WMMA/TRANS
+  // register hazards. These independent VALUs precede even spill source reads
+  // and temporary writes, with EXEC widened so masked guests receive spacing.
+  if (plan.cdna5_valu_spacing) {
+    if (plan.arch != rocjitsu::IsaFamily::Cdna5) {
+      report(error_out, "CDNA5 VALU spacing requires a CDNA5 target");
+      return std::nullopt;
+    }
+    env.insert(env.end(), 8, cdna5::build_vop1(cdna5::kVNopVop1)[0]);
   }
 
   // Spill saves: store each live+clobbered register before the call.
@@ -1281,7 +1319,7 @@ std::optional<TrampolineBytes> TrampolineBuilder::emit_probe_call(const Trampoli
   std::vector<InlineAsmItem> &items =
       after_original ? emit_plan.after_items : emit_plan.before_items;
   items.push_back(InlineAsmItem{.words = std::move(env)});
-  return build(emit_plan, error_out);
+  return build(emit_plan, error_out, error_code);
 }
 
 } // namespace rocjitsu

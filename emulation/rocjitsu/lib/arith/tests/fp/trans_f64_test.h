@@ -97,7 +97,7 @@ template <int Lanes, bool Gfx12, typename Call> void check_trans_f64(Call call, 
                  : scenario % 3 == 1 ? 0x7ff0000000000000ULL
                                      : 1ULL);
       }
-      uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS |
+      uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT |
                        (scenario & 1 ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0) |
                        (scenario & 4 ? RJ_ARITH_FP_IEEE_MODE : 0) |
                        (scenario & 2 ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0) |
@@ -142,7 +142,7 @@ template <int Lanes, bool Gfx12, typename Call> void check_trans_f64(Call call, 
         write_fp(input.v, lane, 64,
                  0x3ff0000000000000ULL | (((window << 24) + base + uint64_t(lane)) << (52 - bits)));
       }
-      const uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+      const uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
       auto expected = input;
       ASSERT_EQ(call(flags, ~WaveMask<Lanes>(0), 0, expected.v + 2, expected.v, nullptr),
                 RJ_ARITH_SUCCESS);
@@ -187,16 +187,10 @@ template <int Lanes, bool Gfx12, typename Call> void check_trans_f64(Call call, 
           auto actual = input;
           auto exec_mask = exec_mask_for_case<Lanes>(scenario);
           uint32_t status = 0x80000040U;
-          int wanted = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
-                           ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                           : RJ_ARITH_SUCCESS;
           ASSERT_EQ(call(cpu | semantics, exec_mask, mode, actual.v + d, actual.v, &status),
-                    wanted);
-          // No semantics reports FP status; none may access the supplied storage.
-          EXPECT_EQ(status, 0x80000040U);
-          if (wanted) {
-            actual.expect_preserved(input, 0, 0);
-            continue;
+                    RJ_ARITH_SUCCESS);
+          if (semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            EXPECT_EQ(status, 0x80000040U);
           }
           // gfx11 disables OMOD when output denormals are preserved, as here.
           uint32_t effective = uint32_t(mode);
@@ -220,8 +214,7 @@ template <int Lanes, bool Gfx12, typename Call> void check_trans_f64(Call call, 
               expected = !(expected > 0) ? 0 : std::min(expected, 1.0);
             }
             expect_fp(read_fp(actual.v + d, lane, 64), fp_bits(expected, 64), 64,
-                      precise ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS
-                              : RJ_ARITH_SEMANTICS_LOOSE,
+                      precise ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT : RJ_ARITH_SEMANTICS_LOOSE,
                       /*atol=*/0, /*rtol=*/1e-15);
           }
           actual.expect_preserved(input, d, 2);

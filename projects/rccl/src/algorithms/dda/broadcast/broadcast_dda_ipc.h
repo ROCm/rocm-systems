@@ -44,7 +44,7 @@ __launch_bounds__(512)
 #pragma unroll
     for (int k = 0; k < NRANKS; ++k) {
       const size_t off = static_cast<size_t>(k) * sliceCount;
-      copyFromSrcToDest<T, kSendAligned, true>(sendbuff + off, ipcbuffs[selfRank] + off, idxStart, idxEnd, idxStride);
+      copyFromSrcToDest<T, kSendAligned>(sendbuff + off, ipcbuffs[selfRank] + off, idxStart, idxEnd, idxStride);
     }
   }
 
@@ -56,13 +56,16 @@ __launch_bounds__(512)
   } else if (sendbuff != recvbuff) {
     // The root's own copy waits for phase 2, where it is otherwise idle, so it stays off the scatter's critical path.
     const size_t total = static_cast<size_t>(NRANKS) * sliceCount;
-    copyFromSrcToDest<T, kSendAligned, kRecvAligned>(sendbuff, recvbuff, idxStart, total, idxStride);
+    for (size_t idx = idxStart; idx < total; idx += idxStride) {
+      ddaUserStoreLine<kRecvAligned>(&recvbuff[idx], ddaUserLoadLine<kSendAligned>(&sendbuff[idx]));
+    }
   }
 
   barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
 
   if (!isRoot) {
-    allGather<T, NRANKS, kRecvAligned>(ipcbuffs, recvbuff, selfRank, NRANKS, idxStart, idxEnd, idxStride, true);
+    allGather<T, NRANKS, /*kBatchPeers=*/false, kRecvAligned>(ipcbuffs, recvbuff, selfRank, NRANKS, idxStart, idxEnd,
+                                                              idxStride, true);
   }
 
   // Peers may still read this rank's scratch until they pass this barrier.
@@ -97,14 +100,8 @@ __launch_bounds__(kDdaBcIpcPipeThreads)
     }
     return bytes - start < subBytes ? bytes - start : subBytes;
   };
-  // Two mailbox slots per block, so step t + 1 can signal before every peer has consumed step t's signal.
-  auto slot = [&](int t) { return static_cast<int>(blockIdx.x) + (t & 1) * static_cast<int>(gridDim.x); };
 
   for (int t = 0; t < nSteps; ++t) {
-    // Block b moves the same offsets on every rank, so it reads only what block b wrote one step earlier.
-    if (t > 0) {
-      barrier.waitOnSlot(slot(t - 1), barrierAborted);
-    }
     if (isRoot) {
       if (t < nChunks) {
         const size_t chunkBase = static_cast<size_t>(t) * chunkBytes;
@@ -114,16 +111,16 @@ __launch_bounds__(kDdaBcIpcPipeThreads)
           for (int q = 0; q < kOwners; ++q) {
             const size_t start = chunkBase + q * subBytes;
             if (idx < subLen(start)) {
-              v[q] = ddaLoad16B<kSendAligned>(sendbuff + start + idx);
+              v[q] = ddaUserLoadLine<kSendAligned>(sendbuff + start + idx);
             }
           }
 #pragma unroll
           for (int q = 0; q < kOwners; ++q) {
             const size_t start = chunkBase + q * subBytes;
             if (idx < subLen(start)) {
-              ddaStore16B<true>(selfScratch + start + idx, v[q]);
+              ddaUserStoreLine<true>(selfScratch + start + idx, v[q]);
               if (!inPlace) {
-                ddaStore16B<kRecvAligned>(recvbuff + start + idx, v[q]);
+                ddaUserStoreLine<kRecvAligned>(recvbuff + start + idx, v[q]);
               }
             }
           }
@@ -142,37 +139,37 @@ __launch_bounds__(kDdaBcIpcPipeThreads)
         uint4 own{};
         uint4 v[kOwners]{};
         if (idx < ownLen) {
-          own = ddaLoad16B<true>(ipcbuffs[root] + ownStart + idx);
+          own = ddaUserLoadLine<true>(ipcbuffs[root] + ownStart + idx);
         }
         if (gather) {
 #pragma unroll
           for (int q = 0; q < kOwners; ++q) {
             const size_t start = gatherBase + q * subBytes;
             if (q != selfOwner && idx < subLen(start)) {
-              v[q] = ddaLoad16B<true>(ipcbuffs[(root + 1 + q) % NRANKS] + start + idx);
+              v[q] = ddaUserLoadLine<true>(ipcbuffs[(root + 1 + q) % NRANKS] + start + idx);
             }
           }
         }
         if (idx < ownLen) {
-          ddaStore16B<true>(selfScratch + ownStart + idx, own);
-          ddaStore16B<kRecvAligned>(recvbuff + ownStart + idx, own);
+          ddaUserStoreLine<true>(selfScratch + ownStart + idx, own);
+          ddaUserStoreLine<kRecvAligned>(recvbuff + ownStart + idx, own);
         }
         if (gather) {
 #pragma unroll
           for (int q = 0; q < kOwners; ++q) {
             const size_t start = gatherBase + q * subBytes;
             if (q != selfOwner && idx < subLen(start)) {
-              ddaStore16B<kRecvAligned>(recvbuff + start + idx, v[q]);
+              ddaUserStoreLine<kRecvAligned>(recvbuff + start + idx, v[q]);
             }
           }
         }
       }
     }
-    barrier.signalOnSlot(slot(t), barrierAborted);
+    // Block b moves the same offsets on every rank, so the next step reads only what block b wrote in this one. The
+    // epochs only grow, so a rank one step ahead never overwrites a signal a peer has yet to see. After the last step
+    // every peer has finished its reads, so the next launch may reuse the scratch.
+    barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
   }
-
-  // Peers signal after their last reads: once all blocks pass this wait, the next launch may reuse scratch and slots.
-  barrier.waitOnSlot(slot(nSteps - 1), barrierAborted);
 }
 
 }  // namespace dda::common

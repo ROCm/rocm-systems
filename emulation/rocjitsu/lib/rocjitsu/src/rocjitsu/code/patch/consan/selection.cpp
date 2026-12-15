@@ -46,6 +46,8 @@ std::string_view reason_name(InputErrorCode code) {
     return "unsupported_instruction";
   case InputErrorCode::UnsupportedFlow:
     return "unsupported_flow";
+  case InputErrorCode::UnsupportedControlTransferRange:
+    return "unsupported_control_transfer_range";
   case InputErrorCode::DecodeFailure:
     return "decode_failure";
   case InputErrorCode::ResourceLimit:
@@ -94,11 +96,10 @@ FailureOr<PreparationResult>
 prepare_image_best_effort(std::span<const uint8_t> original, const TargetProfile &target,
                           std::span<const std::string_view> entries, InputError &error,
                           FlatPolicy flat_policy, ScopeKind scope, SiteSelection site_selection,
-                          WorkgroupSelection workgroups, CellSelection cells) {
+                          WorkgroupSelection workgroups, CellSelection cells, uint32_t quota) {
   error = {};
   const InputLimits limits;
-  if (entries.empty() || entries.size() > kImageEntryLimit ||
-      original.size() > limits.image_bytes / entries.size()) {
+  if (entries.size() > kImageEntryLimit || original.size() > limits.image_bytes) {
     error = {.code = InputErrorCode::ResourceLimit,
              .text_offset = {},
              .message = "selected input copies exceed bounded image analysis budget"};
@@ -129,6 +130,12 @@ prepare_image_best_effort(std::span<const uint8_t> original, const TargetProfile
     error = {.code = InputErrorCode::ResourceLimit,
              .text_offset = {},
              .message = "site, workgroup, and cell sampling apply only to the LDS profile"};
+    return Result::failure();
+  }
+  if (scope == ScopeKind::ExecutionTrace && quota != kAddressGroupsPerSite) {
+    error = {.code = InputErrorCode::ResourceLimit,
+             .text_offset = {},
+             .message = "address groups per site apply only to the LDS profile"};
     return Result::failure();
   }
   if (site_selection.stride == 0 || site_selection.offset >= site_selection.stride ||
@@ -163,6 +170,19 @@ prepare_image_best_effort(std::span<const uint8_t> original, const TargetProfile
         .code = InputErrorCode::InvalidImage, .text_offset = {}, .message = diagnostic.message()};
     return Result::failure();
   }
+  if (!supported_address_quota(quota, inventory.value().wave_size)) {
+    error = {.code = InputErrorCode::ResourceLimit,
+             .text_offset = {},
+             .message = "address groups per site must be a power of two up to the wave size"};
+    return Result::failure();
+  }
+  std::vector<std::string_view> automatic_entries;
+  if (entries.empty()) {
+    automatic_entries.reserve(inventory.value().entries.size());
+    for (const ImageEntryFacts &entry : inventory.value().entries)
+      automatic_entries.push_back(entry.binding.name);
+    entries = automatic_entries;
+  }
   for (const std::string_view entry : entries) {
     if (std::ranges::find(inventory.value().entries, entry, [](const ImageEntryFacts &facts) {
           return facts.binding.name;
@@ -181,50 +201,88 @@ prepare_image_best_effort(std::span<const uint8_t> original, const TargetProfile
                               .entries = {},
                               .artifact = std::nullopt};
   std::vector<std::string_view> selected;
-  for (const std::string_view name : entries) {
-    const std::vector<ImageEntryFacts>::const_iterator binding =
-        std::ranges::find(inventory.value().entries, name,
-                          [](const ImageEntryFacts &facts) { return facts.binding.name; });
-    EntryPreparation entry = {
-        .entry = std::string(name), .key = binding->key, .instrumented = false, .reason = {}};
-    if (scope != ScopeKind::ExecutionTrace) {
-      const FailureOr<std::optional<NoProbesNeededProof>> applicability =
-          inspect_no_lds_memory(original, target, binding->key, error);
-      if (applicability.failed())
-        return Result::failure();
-      if (applicability.value()) {
-        entry.no_probes_needed = applicability.value();
-        entry.stage = PreparationStage::Applicability;
-        entry.reason.message = "closed reachable code has no LDS memory accesses";
-        util::Logger::consan("no LDS probes needed for entry ", name);
-        result.entries.push_back(std::move(entry));
-        continue;
-      }
+  {
+    const FailureOr<InputImage> input = InputImage::parse(original, target, error, limits);
+    if (input.failed()) {
+      return Result::failure();
     }
-    InputError reason;
-    const FailureOr<InputProgram> program =
-        build_image_entry_program(original, target, name, reason, {}, flat_policy, scope);
-    if (program.failed()) {
-      if (!unsupported_entry(reason.code)) {
-        error = std::move(reason);
-        return Result::failure();
+    for (const std::string_view name : entries) {
+      const std::vector<ImageEntryFacts>::const_iterator binding =
+          std::ranges::find(inventory.value().entries, name,
+                            [](const ImageEntryFacts &facts) { return facts.binding.name; });
+      EntryPreparation entry = {
+          .entry = std::string(name), .key = binding->key, .instrumented = false, .reason = {}};
+      if (scope != ScopeKind::ExecutionTrace) {
+        const FailureOr<std::optional<NoProbesNeededProof>> applicability =
+            input.value().inspect_no_lds_memory(binding->key, error);
+        if (applicability.failed())
+          return Result::failure();
+        if (applicability.value()) {
+          entry.no_probes_needed = applicability.value();
+          entry.stage = PreparationStage::Applicability;
+          entry.reason.message = "closed reachable code has no LDS memory accesses";
+          util::Logger::consan("no LDS probes needed for entry ", name);
+          result.entries.push_back(std::move(entry));
+          continue;
+        }
       }
-      entry.reason = std::move(reason);
-      util::Logger::consan("retaining native entry ", name, ": ", entry.reason.message);
-    } else {
-      entry.instrumented = true;
-      entry.stage = PreparationStage::Lowering;
-      selected.push_back(name);
-      util::Logger::consan("qualified entry ", name);
+      InputError reason;
+      if (input.value().qualify_entry(name, reason, flat_policy, scope).failed()) {
+        if (!unsupported_entry(reason.code)) {
+          error = std::move(reason);
+          return Result::failure();
+        }
+        entry.reason = std::move(reason);
+        util::Logger::consan("retaining native entry ", name, ": ", entry.reason.message);
+      } else {
+        entry.instrumented = true;
+        entry.stage = PreparationStage::Lowering;
+        selected.push_back(name);
+        util::Logger::consan("qualified entry ", name);
+      }
+      result.entries.push_back(std::move(entry));
     }
-    result.entries.push_back(std::move(entry));
   }
   if (!selected.empty()) {
-    FailureOr<PreparedImageArtifact> artifact = prepare_image(
-        original, target, selected, error, flat_policy, scope, site_selection, workgroups, cells);
-    if (artifact.failed())
-      return Result::failure();
-    result.artifact = std::move(artifact.value());
+    FailureOr<PreparedImageArtifact> artifact =
+        prepare_image(original, target, selected, error, flat_policy, scope, site_selection,
+                      workgroups, cells, quota);
+    if (artifact.succeeded()) {
+      result.artifact = std::move(artifact.value());
+    } else {
+      // Individual ISA qualification already succeeded. Only recovery-marked
+      // callable capability failures may retry a late UnsupportedInstruction;
+      // native preservation uses the same code and must remain a hard failure.
+      if (error.code != InputErrorCode::UnsupportedControlTransferRange &&
+          !(error.code == InputErrorCode::UnsupportedInstruction &&
+            error.recovery == InputErrorRecovery::NativeCallableCapability))
+        return Result::failure();
+      std::vector<std::string_view> accepted;
+      for (EntryPreparation &entry : result.entries) {
+        if (!entry.instrumented)
+          continue;
+        accepted.push_back(entry.entry);
+        InputError candidate_error;
+        FailureOr<PreparedImageArtifact> candidate =
+            prepare_image(original, target, accepted, candidate_error, flat_policy, scope,
+                          site_selection, workgroups, cells, quota);
+        if (candidate.succeeded()) {
+          result.artifact = std::move(candidate.value());
+          continue;
+        }
+        if (candidate_error.code != InputErrorCode::UnsupportedControlTransferRange &&
+            !(candidate_error.code == InputErrorCode::UnsupportedInstruction &&
+              candidate_error.recovery == InputErrorRecovery::NativeCallableCapability)) {
+          error = std::move(candidate_error);
+          return Result::failure();
+        }
+        accepted.pop_back();
+        entry.instrumented = false;
+        entry.reason = std::move(candidate_error);
+        util::Logger::consan("retaining native entry ", entry.entry, ": ", entry.reason.message);
+      }
+      error = {};
+    }
   }
   if (result.artifact) {
     for (const EntryPreparation &entry : result.entries) {

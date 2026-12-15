@@ -3,10 +3,12 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include "backend.h"
 #include "context.h"
 #include "hipfile.h"
 #include "hipfile-test.h"
 #include "hipfile-warnings.h"
+#include "mbackend.h"
 #include "mhip.h"
 #include "mmountinfo.h"
 #include "mstate.h"
@@ -19,7 +21,10 @@
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
 #include <memory>
+#include <stdexcept>
+#include <syslog.h>
 #include <system_error>
+#include <vector>
 
 using namespace hipFile;
 using namespace testing;
@@ -271,6 +276,39 @@ TEST_F(HipFileDriverAdmin, ReadDoesNotInitsDriver)
 TEST_F(HipFileDriverAdmin, WriteDoesNotInitDriver)
 {
     ASSERT_EQ(hipFileWrite(nullptr, nullptr, 0, 0, 0), -1);
+    ASSERT_EQ(hipFileUseCount(), 0);
+}
+
+namespace {
+
+// A DriverState whose backends are mocks
+struct DriverStateWithMockBackends : public DriverState {
+    MOCK_METHOD(std::vector<std::shared_ptr<Backend>>, getBackends, (), (const, override));
+};
+
+}
+
+// Ensure that when a backend's teardown throws, hipFileDriverClose():
+// * Logs the error
+// * Still tears down the other backends
+// * Succeeds and leaves a reference count of 0
+TEST_F(HipFileDriverAdmin, CloseContinuesAfterBackendTeardownError)
+{
+    const StrictMock<MSys>                  msys{};
+    const auto                              failing_backend{std::make_shared<StrictMock<MBackend>>()};
+    const auto                              backend{std::make_shared<StrictMock<MBackend>>()};
+    StrictMock<DriverStateWithMockBackends> state{};
+    const ContextOverride<DriverState>      co{&state};
+
+    EXPECT_CALL(state, getBackends)
+        .WillOnce(Return(std::vector<std::shared_ptr<Backend>>{failing_backend, backend}));
+    EXPECT_CALL(*failing_backend, driver_state_teardown)
+        .WillOnce(Throw(std::runtime_error{"teardown failed"}));
+    EXPECT_CALL(msys, syslog(LOG_ERR, _));
+    EXPECT_CALL(*backend, driver_state_teardown);
+
+    ASSERT_EQ(hipFileDriverOpen(), HIPFILE_SUCCESS);
+    ASSERT_EQ(hipFileDriverClose(), HIPFILE_SUCCESS);
     ASSERT_EQ(hipFileUseCount(), 0);
 }
 

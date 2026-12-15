@@ -803,6 +803,109 @@ mod tests {
     }
 
     #[test]
+    fn host_projection_preserves_cache_scope_and_rejects_duplicate_domains() {
+        use crate::topology::host::{CpuCache, CpuId};
+
+        let mut facts = host();
+        let record = |level| CpuCache {
+            cpu: CpuId::linux(0),
+            shared_cpus: None,
+            info: cache(level),
+        };
+        facts.caches.records.push(record(3));
+        facts.domains[0].caches.records.push(record(2));
+        let graph = TopologyGraphSnapshot::new(facts.clone()).unwrap();
+        assert_eq!(graph.caches.len(), 2);
+        for (entry, node, level) in [
+            (&graph.caches[0], NativeNodeId::HostSystem, 3),
+            (&graph.caches[1], NativeNodeId::HostNuma(7), 2),
+        ] {
+            assert_eq!(graph.nodes[entry.node.0].native_id, node);
+            assert_eq!(entry.info, cache(level));
+        }
+        facts.domains.push(facts.domains[0].clone());
+        assert_eq!(
+            TopologyGraphSnapshot::new(facts).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn invalid_contributions_leave_existing_topology_unchanged() {
+        let mut graph = TopologyGraphSnapshot::new(host()).unwrap();
+        let endpoint = endpoint(1);
+        let owner = endpoint.driver_instance;
+        let source = graph
+            .add_source(SourceKind::Driver, None, true, Some(owner))
+            .unwrap();
+        let gpu = graph
+            .add_node(source, NativeNodeId::Driver(1), NodeKind::Gpu)
+            .unwrap();
+        graph.add_endpoint(endpoint.clone(), gpu).unwrap();
+        graph.attach_host_locality(endpoint.id, owner, 7).unwrap();
+        let cpu = CpuNodeInfo {
+            core_count: 4,
+            core_id_base: None,
+            maximum_clock_mhz: None,
+        };
+        graph.set_cpu_node(gpu, cpu).unwrap();
+        let bank = MemoryBank {
+            node: gpu,
+            native_ordinal: 0,
+            kind: MemoryBankKind::FrameBufferPublic,
+            capacity_bytes: 4096,
+            native_flags: 0,
+            width_bits: None,
+            maximum_clock_mhz: None,
+        };
+        graph.add_memory_bank(bank).unwrap();
+        let saved = graph.clone();
+        let missing = NodeId(graph.nodes.len());
+        for failure in [
+            graph
+                .add_source(SourceKind::Driver, None, true, None)
+                .unwrap_err(),
+            graph
+                .add_source(SourceKind::HostOs, None, true, Some(owner))
+                .unwrap_err(),
+            graph
+                .add_node(source, NativeNodeId::LinuxKfd(1), NodeKind::Gpu)
+                .unwrap_err(),
+            graph
+                .add_node(source, NativeNodeId::Driver(1), NodeKind::Host)
+                .unwrap_err(),
+            graph
+                .attach_host_locality(endpoint.id, owner, 7)
+                .unwrap_err(),
+            graph
+                .attach_host_locality(endpoint.id, new_driver_instance(), 7)
+                .unwrap_err(),
+            graph.set_cpu_node(missing, cpu).unwrap_err(),
+            graph.set_cpu_node(gpu, cpu).unwrap_err(),
+            graph.add_memory_bank(bank).unwrap_err(),
+            graph
+                .add_memory_bank(MemoryBank {
+                    node: missing,
+                    ..bank
+                })
+                .unwrap_err(),
+            graph
+                .add_memory_location(MemoryLocation {
+                    node: gpu,
+                    kind: MemoryLocationKind::DeviceLocal,
+                    capacity_bytes: Some(4096),
+                    host_visible_bytes: Some(4097),
+                })
+                .unwrap_err(),
+        ] {
+            assert_eq!(failure.kind(), ErrorKind::InvalidData);
+        }
+        // An absent NUMA observation adds no speculative attachment.
+        graph.attach_host_locality(endpoint.id, owner, 8).unwrap();
+        assert_eq!(graph, saved);
+    }
+
+    #[test]
     fn routes_are_directed_reports_with_no_cross_source_inference() {
         let mut snapshot = TopologyGraphSnapshot::new(host()).unwrap();
         let first = endpoint(1);

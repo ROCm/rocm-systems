@@ -128,8 +128,7 @@ template <int Width, int Lanes, typename Call> void check_div_scale(Call call) {
         source.v[reg][lane] = source.v[2 + 2 * (lane % 2) + reg][lane];
       }
     }
-    uint64_t flags =
-        RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS | (uint64_t(sample % 4) << 24);
+    uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | (uint64_t(sample % 4) << 24);
     uint32_t mode = ((sample >> 2) & 3) << 6;
     if (sample & 16) {
       flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
