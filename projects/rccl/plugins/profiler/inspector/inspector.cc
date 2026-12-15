@@ -463,7 +463,9 @@ static bool ensureDir(char* workdir) {
     }
   } else {
     // Directory doesn't exist, try to create it
-    const mode_t mode = 0777;
+    // Never wider than 0755 (the umask can only narrow it), matching the 0644
+    // output files.
+    const mode_t mode = 0755;
     if (mkdir(workdir, mode) == 0) {
       return true; // Directory created successfully
     } else {
