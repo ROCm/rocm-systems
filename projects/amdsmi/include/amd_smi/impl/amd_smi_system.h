@@ -11,7 +11,9 @@
 #include <amd_smi/impl/nic/amd_smi_ainic_device.h>
 #include <amd_smi/impl/nic/amdsmi_unified/interface/smi_nic_interface.h>
 
+#include <cstdint>
 #include <set>
+#include <unordered_map>
 #include <vector>
 
 namespace amd::smi {
@@ -39,6 +41,11 @@ class AMDSmiSystem {
 
   amdsmi_status_t handle_to_processor(amdsmi_processor_handle processor_handle,
                                       AMDSmiProcessor** device);
+
+  // Handles are IDs, never object addresses: a later session can reuse a freed address, and a
+  // handle from an earlier session must not reach the object living there now.
+  amdsmi_socket_handle socket_to_handle(const AMDSmiSocket* socket) const;
+  amdsmi_processor_handle processor_to_handle(const AMDSmiProcessor* processor) const;
 
   amdsmi_status_t gpu_index_to_handle(uint32_t gpu_index,
                                       amdsmi_processor_handle* processor_handle);
@@ -79,12 +86,23 @@ class AMDSmiSystem {
   amdsmi_status_t populate_amd_ainic_devices();
   // Backing storage lookup for register/unregister_processor_for_testing().
   std::set<AMDSmiProcessor*>& set_for_type_for_testing(amdsmi_processor_type_t type);
+  // Bits 63 and 55 set: no user-space pointer on x86-64 or AArch64 has both, and no index
+  // reaches it. The counter never resets, so no session reuses an ID.
+  static_assert(sizeof(uintptr_t) == 8, "handle IDs need 64-bit pointers");
+  static constexpr uintptr_t kFirstHandle = 0xFF80000000000000;
+  uintptr_t issue_handle(const void* object);
+  void release_handle(const void* object);
+  void issue_session_handles();
   uint64_t init_flag_;
   AMDSmiDrm drm_;
   smi_nic_ctx_t ainic_ctx_;
   std::vector<AMDSmiSocket*> sockets_;
   std::set<AMDSmiProcessor*> processors_;  // Track valid processors
   std::set<AMDSmiProcessor*> ainic_processors_;
+  uintptr_t next_handle_ = kFirstHandle;
+  std::unordered_map<const void*, uintptr_t> handle_by_object_;
+  std::unordered_map<uintptr_t, AMDSmiSocket*> socket_by_handle_;
+  std::unordered_map<uintptr_t, AMDSmiProcessor*> processor_by_handle_;
 };
 }  // namespace amd::smi
 
