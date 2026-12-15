@@ -609,6 +609,7 @@ hipError_t FatBinaryInfo::ExtractFatBinaryUsingCOMGR(const std::vector<hip::Devi
 
   LogPrintfInfo("Forcing SPIRV: %s", (HIP_FORCE_SPIRV_CODEOBJECT != 0 ? "true" : "false"));
   hipError_t hip_status = hipErrorInvalidImage;
+  bool compatible_image_found = false;
   do {
     bool spirv_isa_found = code_obj_map.find(spirv_isa_name) != code_obj_map.end() ||
                            code_obj_map.find(spirv_isa_name_empty) != code_obj_map.end();
@@ -620,18 +621,21 @@ hipError_t FatBinaryInfo::ExtractFatBinaryUsingCOMGR(const std::vector<hip::Devi
 
       // If the size is not 0, that means we found the native isa code object
       if (native_co != code_obj_map.end() && !HIP_FORCE_SPIRV_CODEOBJECT) {
+        compatible_image_found = true;
         hip_status =
             AddDevProgram(device, native_co->second.first, native_co->second.second, fdesc);
         if (hip_status != hipSuccess) {
           break;
         }
       } else if (generic_co != code_obj_map.end() && !HIP_FORCE_SPIRV_CODEOBJECT) {
+        compatible_image_found = true;
         hip_status =
             AddDevProgram(device, generic_co->second.first, generic_co->second.second, fdesc);
         if (hip_status != hipSuccess) {
           break;
         }
       } else if (spirv_isa_found) {
+        compatible_image_found = true;
         std::string target_id = device->devices()[0]->isa().targetId();
         std::string isa = "amdgcn-amd-amdhsa--" + target_id;
 
@@ -782,7 +786,7 @@ hipError_t FatBinaryInfo::ExtractFatBinaryUsingCOMGR(const std::vector<hip::Devi
     }
   } while (0);
 
-  return hip_status;
+  return compatible_image_found ? hip_status : hipErrorNoBinaryForGpu;
 }
 
 // This function is always defined but errors if ROCM_KPACK_ENABLED=OFF

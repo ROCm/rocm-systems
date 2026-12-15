@@ -513,9 +513,7 @@ hipError_t hipOccupancyAvailableDynamicSMemPerBlock(size_t* dynamicSmemSize, con
 
   hipFunction_t func = nullptr;
   const int dev_id = ihipGetDevice();
-  const hipError_t hip_error = PlatformState::Instance().StatCO().GetFunc(&func, f, dev_id);
-
-  if (hip_error != hipSuccess || !func) {
+  if (GetFunctionFromHandle(&func, f, dev_id) != hipSuccess) {
     HIP_RETURN(hipErrorInvalidDeviceFunction);
   }
 
@@ -695,6 +693,27 @@ extern "C"
 }  // namespace hip_impl
 
 namespace hip {
+hipError_t GetFunctionFromHandle(hipFunction_t* function, const void* handle, int device) {
+  auto& platform = PlatformState::Instance();
+  // Static kernels are host symbols, not registered function handles, so IsValidFuncHandle cannot
+  // run first. GetFunc only uses handle as a map key, making an invalid function handle safe here.
+  const hipError_t status = platform.StatCO().GetFunc(function, handle, device);
+  if (status == hipSuccess) {
+    return hipSuccess;
+  }
+  // Only a handle absent from StatCO may be dynamic. Other static lookup failures must propagate.
+  if (status != hipErrorInvalidSymbol) {
+    return status;
+  }
+  if (!platform.IsValidFuncHandle(handle)) {
+    return hipErrorInvalidDeviceFunction;
+  }
+  // handle may be a hipFunction_t or a library hipKernel_t cast to void*. The library registry
+  // identifies hipKernel_t and replaces it with the hipFunction_t loaded for device.
+  *function = reinterpret_cast<hipFunction_t>(const_cast<void*>(handle));
+  return ResolveLibraryKernelIfCast(*function, device);
+}
+
 // ================================================================================================
 hipError_t ihipLaunchKernel(const void* hostFunction, dim3 gridDim, dim3 blockDim, void** args,
                             size_t sharedMemBytes, hipStream_t stream, hipEvent_t startEvent,
@@ -707,31 +726,8 @@ hipError_t ihipLaunchKernel(const void* hostFunction, dim3 gridDim, dim3 blockDi
 
   const int deviceId = hip::Stream::DeviceId(stream);
 
-  const auto [hip_error, func] = [&]() -> std::pair<hipError_t, hipFunction_t> {
-    hipFunction_t f = nullptr;
-    const hipError_t err = PlatformState::Instance().StatCO().GetFunc(&f, hostFunction, deviceId);
-
-    // If successful lookup with valid function, use it
-    if (err == hipSuccess && f) {
-      return {hipSuccess, f};
-    }
-
-    // Not in the registered table: only a hipFunction_t from a dynamically loaded
-    // module can be cast, any other pointer would fault on dereference.
-    if (err == hipErrorInvalidSymbol) {
-      if (PlatformState::Instance().IsValidFuncHandle(hostFunction)) {
-        return {hipSuccess, reinterpret_cast<hipFunction_t>(const_cast<void*>(hostFunction))};
-      }
-      return {hipErrorInvalidDeviceFunction, nullptr};
-    }
-
-    // Propagate all other errors
-    return {err, nullptr};
-  }();
-
-  if (hip_error != hipSuccess) {
-    return hip_error;
-  }
+  hipFunction_t func = nullptr;
+  IHIP_RETURN_ONFAIL(GetFunctionFromHandle(&func, hostFunction, deviceId));
 
   constexpr auto gridDimYZmax = static_cast<uint64_t>(std::numeric_limits<uint16_t>::max()) + 1;
   const amd::Device* device = g_devices[deviceId]->devices()[0];
@@ -760,6 +756,7 @@ hipError_t hipModuleOccupancyMaxActiveBlocksPerMultiprocessor(int* numBlocks, hi
   if (numBlocks == nullptr || (f == nullptr)) {
     HIP_RETURN(hipErrorInvalidValue);
   }
+  HIP_RETURN_ONFAIL(ResolveLibraryKernelIfCast(f, ihipGetDevice()));
   const amd::Device& device = *hip::getCurrentDevice()->devices()[0];
   int max_blocks_per_grid = 0;
   int best_block_size = 0;
@@ -780,6 +777,7 @@ hipError_t hipModuleOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(
   if (flags != hipOccupancyDefault && flags != hipOccupancyDisableCachingOverride) {
     HIP_RETURN(hipErrorInvalidValue);
   }
+  HIP_RETURN_ONFAIL(ResolveLibraryKernelIfCast(f, ihipGetDevice()));
   const amd::Device& device = *hip::getCurrentDevice()->devices()[0];
   int max_blocks_per_grid = 0;
   int best_block_size = 0;
@@ -797,9 +795,7 @@ hipError_t hipOccupancyMaxPotentialBlockSize(int* gridSize, int* blockSize, cons
     HIP_RETURN(hipErrorInvalidValue);
   }
   hipFunction_t func = nullptr;
-  const hipError_t hip_error =
-      PlatformState::Instance().StatCO().GetFunc(&func, f, ihipGetDevice());
-  if (hip_error != hipSuccess || !func) {
+  if (GetFunctionFromHandle(&func, f, ihipGetDevice()) != hipSuccess) {
     HIP_RETURN(hipErrorInvalidDeviceFunction);
   }
   const amd::Device& device = *hip::getCurrentDevice()->devices()[0];
@@ -823,6 +819,7 @@ hipError_t hipModuleOccupancyMaxPotentialBlockSize(int* gridSize, int* blockSize
   if ((gridSize == nullptr) || (blockSize == nullptr) || (f == nullptr)) {
     HIP_RETURN(hipErrorInvalidValue);
   }
+  HIP_RETURN_ONFAIL(ResolveLibraryKernelIfCast(f, ihipGetDevice()));
   const amd::Device& device = *hip::getCurrentDevice()->devices()[0];
   int max_blocks_per_grid = 0;
   int num_blocks = 0;
@@ -851,6 +848,7 @@ hipError_t hipModuleOccupancyMaxPotentialBlockSizeWithFlags(int* gridSize, int* 
   if (flags != hipOccupancyDefault && flags != hipOccupancyDisableCachingOverride) {
     HIP_RETURN(hipErrorInvalidValue);
   }
+  HIP_RETURN_ONFAIL(ResolveLibraryKernelIfCast(f, ihipGetDevice()));
   const amd::Device& device = *hip::getCurrentDevice()->devices()[0];
   int max_blocks_per_grid = 0;
   int num_blocks = 0;
@@ -871,8 +869,8 @@ hipError_t hipOccupancyMaxPotentialClusterSize(int* clusterSize, const void* f,
   HIP_INIT_API(hipOccupancyMaxPotentialClusterSize, clusterSize, f, config);
 
   const amd::Device& device = *hip::getCurrentDevice()->devices()[0];
-  hipFunction_t func;
-  hipError_t hip_error = PlatformState::Instance().StatCO().GetFunc(&func, f, ihipGetDevice());
+  hipFunction_t func = nullptr;
+  hipError_t hip_error = GetFunctionFromHandle(&func, f, ihipGetDevice());
   const amd::device::Info& deviceInfo = device.info();
 
   *clusterSize = 0;
@@ -923,15 +921,14 @@ hipError_t hipOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(int* numBlocks,
     HIP_RETURN(hipErrorInvalidValue);
   }
   hipFunction_t func = nullptr;
-  hipError_t ret = PlatformState::Instance().StatCO().GetFunc(&func, f, ihipGetDevice());
-  if (ret != hipSuccess || !func) {
+  if (GetFunctionFromHandle(&func, f, ihipGetDevice()) != hipSuccess) {
     HIP_RETURN(hipErrorInvalidDeviceFunction);
   }
 
   const amd::Device& device = *hip::getCurrentDevice()->devices()[0];
   int max_blocks_per_grid = 0;
   int best_block_size = 0;
-  ret = hip_impl::ihipOccupancyMaxActiveBlocksPerMultiprocessor(
+  hipError_t ret = hip_impl::ihipOccupancyMaxActiveBlocksPerMultiprocessor(
       numBlocks, &max_blocks_per_grid, &best_block_size, device, func, blockSize, dynamicSMemSize,
       false);
   HIP_RETURN(ret);
@@ -946,15 +943,14 @@ hipError_t hipOccupancyMaxActiveBlocksPerMultiprocessor(int* numBlocks, const vo
   }
 
   hipFunction_t func = nullptr;
-  hipError_t ret = PlatformState::Instance().StatCO().GetFunc(&func, f, ihipGetDevice());
-  if (ret != hipSuccess || !func) {
+  if (GetFunctionFromHandle(&func, f, ihipGetDevice()) != hipSuccess) {
     HIP_RETURN(hipErrorInvalidDeviceFunction);
   }
 
   const amd::Device& device = *hip::getCurrentDevice()->devices()[0];
   int max_blocks_per_grid = 0;
   int best_block_size = 0;
-  ret = hip_impl::ihipOccupancyMaxActiveBlocksPerMultiprocessor(
+  hipError_t ret = hip_impl::ihipOccupancyMaxActiveBlocksPerMultiprocessor(
       numBlocks, &max_blocks_per_grid, &best_block_size, device, func, blockSize, dynamicSMemSize,
       false);
   HIP_RETURN(ret);
@@ -967,8 +963,8 @@ hipError_t hipOccupancyMaxActiveClusters(int* numClusters, const void* f,
   dim3 clusterDim;
   int totalClusterSize;
   const amd::Device& device = *hip::getCurrentDevice()->devices()[0];
-  hipFunction_t func;
-  hipError_t hip_error = PlatformState::Instance().StatCO().GetFunc(&func, f, ihipGetDevice());
+  hipFunction_t func = nullptr;
+  hipError_t hip_error = GetFunctionFromHandle(&func, f, ihipGetDevice());
   const amd::device::Info& deviceInfo = device.info();
   if ((hip_error != hipSuccess) || (func == nullptr)) {
     HIP_RETURN(hipErrorInvalidDeviceFunction);
@@ -1052,17 +1048,19 @@ hipError_t PlatformState::LoadModule(hipModule_t* module, const char* fname, con
     return hipErrorInvalidValue;
   }
 
+  const int device = ihipGetDevice();
   auto dynCo = std::make_unique<hip::DynCO>();
-  const hipError_t hip_error = dynCo->loadCodeObject(fname, image);
+  const hipError_t hip_error = dynCo->loadCodeObject(device, fname, image);
   if (hip_error != hipSuccess) {
     return hip_error;
   }
 
-  *module = dynCo->getModule();
+  *module = dynCo->getModule(device);
   assert(*module != nullptr);
 
   std::scoped_lock lock(lock_);
-  const auto [it, inserted] = dynCO_map_.try_emplace(*module, dynCo.get());
+  const auto [it, inserted] = module_registry_.try_emplace(
+      *module, ModuleEntry{dynCo.get(), device, ModuleOwner::Standalone});
   if (!inserted) {
     return hipErrorAlreadyMapped;
   }
@@ -1072,18 +1070,18 @@ hipError_t PlatformState::LoadModule(hipModule_t* module, const char* fname, con
 }
 
 // ================================================================================================
-hipError_t PlatformState::RegisterLibraryModule(hipModule_t hmod, hip::DynCO* dynCO) {
+hipError_t PlatformState::RegisterLibraryModule(hipModule_t hmod, hip::DynCO* dynCO,
+                                                int device_id) {
   if (hmod == nullptr || dynCO == nullptr) {
     return hipErrorInvalidValue;
   }
 
   std::scoped_lock lock(lock_);
 
-  const auto [it, inserted] = dynCO_map_.try_emplace(hmod, dynCO);
-  if (!inserted) {
-    return (it->second == dynCO) ? hipSuccess : hipErrorAlreadyMapped;
-  }
-  library_modules_.insert(hmod);
+  [[maybe_unused]] const bool inserted =
+      module_registry_.try_emplace(hmod, ModuleEntry{dynCO, device_id, ModuleOwner::Library})
+          .second;
+  assert(inserted && "Library module is already registered");
 
   return hipSuccess;
 }
@@ -1092,11 +1090,10 @@ hipError_t PlatformState::RegisterLibraryModule(hipModule_t hmod, hip::DynCO* dy
 void PlatformState::UnregisterLibraryModule(hipModule_t hmod) {
   std::scoped_lock lock(lock_);
 
-  if (library_modules_.erase(hmod) == 0) {
-    return;
-  }
-
-  dynCO_map_.erase(hmod);
+  const auto it = module_registry_.find(hmod);
+  assert(it != module_registry_.end() && "Library module is not registered");
+  assert(it->second.owner == ModuleOwner::Library && "Module is not owned by a library");
+  module_registry_.erase(it);
   RemoveTexRefs(hmod);
 }
 
@@ -1104,18 +1101,16 @@ void PlatformState::UnregisterLibraryModule(hipModule_t hmod) {
 hipError_t PlatformState::UnloadModule(hipModule_t hmod) {
   std::scoped_lock lock(lock_);
 
-  // Modules returned by hipLibraryGetModule() are owned by their library.
-  // Unloading them should be done via hipLibraryUnload(), which also tears down the library's DynCO.
-  if (library_modules_.find(hmod) != library_modules_.end()) {
-    LogPrintfError("Module %p is owned by a library, unload it with hipLibraryUnload", hmod);
-    return hipErrorNotPermitted;
-  }
-
-  if (auto it = dynCO_map_.find(hmod); it == dynCO_map_.end()) {
+  if (auto it = module_registry_.find(hmod); it == module_registry_.end()) {
     return hipErrorNotFound;
   } else {
-    delete it->second;
-    dynCO_map_.erase(it);  // Iterator-based erase avoids second lookup
+    // Modules returned by hipLibraryGetModule() are released by hipLibraryUnload().
+    if (it->second.owner == ModuleOwner::Library) {
+      LogPrintfError("Module %p is owned by a library, unload it with hipLibraryUnload", hmod);
+      return hipErrorNotPermitted;
+    }
+    delete it->second.code_object;
+    module_registry_.erase(it);  // Iterator-based erase avoids second lookup
   }
 
   RemoveTexRefs(hmod);
@@ -1143,40 +1138,42 @@ hipError_t PlatformState::GetDynFunc(hipFunction_t* hfunc, hipModule_t hmod,
 
   std::scoped_lock lock(lock_);
 
-  const auto it = dynCO_map_.find(hmod);
-  if (it == dynCO_map_.end()) {
+  const auto it = module_registry_.find(hmod);
+  if (it == module_registry_.end()) {
     LogPrintfError("Cannot find the module: 0x%x", hmod);
     return hipErrorNotFound;
   }
 
-  return it->second->getDynFunc(hfunc, func_name);
+  const auto& entry = it->second;
+  return entry.code_object->GetFunctionByName(hfunc, func_name, entry.device_id);
 }
 
 // ================================================================================================
 hipError_t PlatformState::GetFuncCount(unsigned int* count, hipModule_t hmod) {
   std::scoped_lock lock(lock_);
 
-  const auto it = dynCO_map_.find(hmod);
-  if (it == dynCO_map_.end()) {
+  const auto it = module_registry_.find(hmod);
+  if (it == module_registry_.end()) {
     LogPrintfError("Cannot find the module: 0x%x", hmod);
     return hipErrorNotFound;
   }
-  return it->second->getFuncCount(count);
+  const auto& entry = it->second;
+  return entry.code_object->getFuncCount(count, entry.device_id);
 }
 
 // ================================================================================================
 hipError_t PlatformState::EnumerateFunctions(hipFunction_t* functions, unsigned int numFunctions,
                                              hipModule_t hmod) {
-  std::unordered_map<hipModule_t, hip::DynCO*>::iterator it;
-  {
-    std::scoped_lock lock(lock_);
-    it = dynCO_map_.find(hmod);
-    if (it == dynCO_map_.end()) {
-      LogPrintfError("Cannot find the module: %p", hmod);
-      return hipErrorNotFound;
-    }
+  std::scoped_lock lock(lock_);
+
+  const auto it = module_registry_.find(hmod);
+  if (it == module_registry_.end()) {
+    LogPrintfError("Cannot find the module: %p", hmod);
+    return hipErrorNotFound;
   }
-  return it->second->enumerateFunctions(functions, numFunctions);
+
+  const auto& entry = it->second;
+  return entry.code_object->enumerateFunctions(functions, numFunctions, entry.device_id);
 }
 
 // ================================================================================================
@@ -1188,12 +1185,14 @@ hipError_t PlatformState::GetDynGlobalVar(const char* hostVar, hipModule_t hmod,
     return hipErrorInvalidValue;
   }
 
-  const auto it = dynCO_map_.find(hmod);
-  if (it == dynCO_map_.end()) {
+  const auto it = module_registry_.find(hmod);
+  if (it == module_registry_.end()) {
     LogPrintfError("Cannot find the module: 0x%x", hmod);
     return hipErrorNotFound;
   }
-  return it->second->GetGlobal(hostVar, reinterpret_cast<void**>(dev_ptr), size_ptr);
+  const auto& entry = it->second;
+  return entry.code_object->GetGlobal(hostVar, entry.device_id, reinterpret_cast<void**>(dev_ptr),
+                                      size_ptr);
 }
 
 // ================================================================================================
@@ -1216,14 +1215,15 @@ hipError_t PlatformState::GetDynTexGlobalVar(textureReference* texRef, hipDevice
   }
 
   const auto& tex_ref_entry = tex_it->second;
-  const auto it = dynCO_map_.find(tex_ref_entry.first);
-  if (it == dynCO_map_.end()) {
+  const auto it = module_registry_.find(tex_ref_entry.first);
+  if (it == module_registry_.end()) {
     LogPrintfError("Cannot find the module: 0x%x", tex_ref_entry.first);
     return hipErrorNotFound;
   }
 
+  const auto& entry = it->second;
   amd::Memory* mem = nullptr;
-  IHIP_RETURN_ONFAIL(it->second->GetDeviceVar(&mem, tex_ref_entry.second));
+  IHIP_RETURN_ONFAIL(entry.code_object->GetDeviceVar(&mem, tex_ref_entry.second, entry.device_id));
   *dev_ptr = memDevPtr(mem);
   *size_ptr = mem->getSize();
 
@@ -1235,20 +1235,25 @@ hipError_t PlatformState::GetDynTexRef(const char* hostVar, hipModule_t hmod,
                                        textureReference** texRef) {
   std::scoped_lock lock(lock_);
 
-  const auto it = dynCO_map_.find(hmod);
-  if (it == dynCO_map_.end()) {
+  const auto it = module_registry_.find(hmod);
+  if (it == module_registry_.end()) {
     LogPrintfError("Cannot find the module: 0x%x", hmod);
     return hipErrorNotFound;
   }
 
-  amd::Memory* mem = nullptr;
-  IHIP_RETURN_ONFAIL(it->second->GetDeviceVar(&mem, hostVar));
+  const auto& entry = it->second;
+  if (entry.owner == ModuleOwner::Library) {
+    return hipErrorNotSupported;
+  }
 
-  if (mem->getSize() != sizeof(textureReference)) {
+  amd::Memory* mem = nullptr;
+  IHIP_RETURN_ONFAIL(entry.code_object->GetDeviceVar(&mem, hostVar, entry.device_id));
+
+  if (mem == nullptr || mem->getSize() != sizeof(textureReference)) {
     return hipErrorNotFound;
   }
 
-  hip::Var* var = it->second->getVar(hostVar);
+  hip::Var* var = entry.code_object->getVar(hostVar);
   if (var->shadowVptr == nullptr) {
     var->shadowVptr = new texture<char>();
   }

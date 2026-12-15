@@ -19,13 +19,11 @@ skipped instead of poisoning registration for the others.
 
 Two things are verified:
 
-  1. Unit_FatBin_NoCompatibleCodeObject_ReturnsInvalidImage
+  1. Unit_FatBin_NoCompatibleCodeObject_ReturnsNoBinaryForGpu
        Contract guard (deterministic, single GPU): loading a fat binary that
        contains no code object matching the current device must still fail with
-       hipErrorInvalidImage. This exercises the modified else-branch and proves
-       `continue` preserves the "no compatible code object" failure (hip_status
-       is initialized to hipErrorInvalidImage and is left untouched when every
-       device is skipped).
+       hipErrorNoBinaryForGpu. This exercises the modified else-branch and
+       distinguishes an absent compatible image from a malformed image.
 
   2. Unit_FatBin_MixedArch_IncompatibleDeviceDoesNotPoisonOthers
        End-to-end regression (multi-GPU): with an incompatible device present
@@ -90,12 +88,12 @@ static bool LaunchKernelOnDevice(int dev, int expected) {
 
 /*
  * Deterministic contract guard: a fat binary with no code object for the current
- * device's arch must fail with hipErrorInvalidImage. fatbin_mismatch_module.code
+ * device's arch must fail with hipErrorNoBinaryForGpu. fatbin_mismatch_module.code
  * is built for gfx900 + gfx906 only (see CMakeLists.txt); on any non-Vega device
  * neither arch matches, driving ExtractFatBinaryUsingCOMGR into the modified
  * else-branch. Skips on gfx900/gfx906 so the fixture is guaranteed incompatible.
  */
-HIP_TEST_CASE(Unit_FatBin_NoCompatibleCodeObject_ReturnsInvalidImage) {
+HIP_TEST_CASE(Unit_FatBin_NoCompatibleCodeObject_ReturnsNoBinaryForGpu) {
   hipDeviceProp_t prop;
   HIP_CHECK(hipGetDeviceProperties(&prop, 0));
   const std::string arch(prop.gcnArchName);
@@ -105,16 +103,13 @@ HIP_TEST_CASE(Unit_FatBin_NoCompatibleCodeObject_ReturnsInvalidImage) {
   }
 
   hipModule_t module = nullptr;
-  // Observed as hipErrorInvalidImage; accept hipErrorNoBinaryForGpu too since some
-  // stacks surface the "no code object for this device" case with that code.
-  HIP_CHECK_ERRORS(hipModuleLoad(&module, "fatbin_mismatch_module.code"),
-                   hipErrorInvalidImage, hipErrorNoBinaryForGpu);
+  HIP_CHECK_ERROR(hipModuleLoad(&module, "fatbin_mismatch_module.code"), hipErrorNoBinaryForGpu);
 }
 
 /*
  * A kernel and a device variable compiled into the application for other GPUs only: querying
  * them must report that the fat binary has no code object for the device
- * (hipErrorInvalidImage, as hipModuleLoad does above), not a later lookup error, and launching
+ * (hipErrorNoBinaryForGpu, as hipModuleLoad does above), not a later lookup error, and launching
  * must fail. Runs unit/module/hipFatBinMismatch_exe.cc, built for gfx900/gfx906 only.
  */
 HIP_TEST_CASE(Unit_FatBin_NoCompatibleCodeObject_StaticKernel) {

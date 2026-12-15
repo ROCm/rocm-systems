@@ -74,13 +74,7 @@ HIP_TEST_CASE(Contract_OccupancyExt_HipOccupancyMaxActiveBlocksPerMultiprocessor
                   hipErrorInvalidValue);
 }
 
-// BACKEND-DIFF: The cluster-occupancy queries (hipOccupancyMaxPotentialClusterSize,
-// hipOccupancyMaxActiveClusters) and the hipLaunchAttributeClusterDimension
-// attribute are AMD-only in this HIP release; the NVIDIA backend headers do not
-// define them, so this contract builds only on AMD. The per-multiprocessor
-// occupancy contracts above are portable. Parity would require NVIDIA to expose
-// the cluster-occupancy query wrappers (CUDA has the underlying cluster APIs).
-#if HT_AMD
+#if !HT_NVIDIA || CUDA_VERSION >= CUDA_12000
 // @asserts: hipOccupancyMaxPotentialClusterSize - on cluster-capable devices the cluster-occupancy queries report a usable range (size >= 1, active clusters >= 0)
 HIP_TEST_CASE(Contract_OccupancyExt_HipOccupancyMaxPotentialClusterSize_ClusterQueries_CapabilityGatedRange) {
   int current_device = 0;
@@ -121,4 +115,4 @@ HIP_TEST_CASE(Contract_OccupancyExt_HipOccupancyMaxPotentialClusterSize_ClusterQ
   HIP_CHECK(hipOccupancyMaxActiveClusters(&num_clusters, kernel, &config));
   REQUIRE(num_clusters >= 0);
 }
-#endif  // HT_AMD
+#endif

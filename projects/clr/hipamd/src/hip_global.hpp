@@ -40,7 +40,6 @@ class Function {
 
   hipError_t GetDynFunc(hipFunction_t* hfunc, hipModule_t hmod, int deviceId);
   hipError_t GetStatFunc(hipFunction_t* hfunc, int deviceId);
-  hipError_t GetStatFuncAttr(hipFuncAttributes* func_attr, int deviceId);
   void ResizeDFunc(size_t size) { dFunc_.resize(size); }
   FatBinaryInfo** ModuleInfo() { return modules_; }
   const std::string& GetName() const { return name_; }
@@ -69,6 +68,7 @@ class Var {
   hipError_t GetDeviceVar(amd::Memory** mem, int deviceId, hipModule_t hmod);
   hipError_t GetStatDeviceVar(amd::Memory** mem, int deviceId);
   hipError_t GetDeviceVarPtr(amd::Memory** mem, int deviceId);
+  void releaseDeviceVar(int deviceId);
 
   hipError_t EnsureManagedVarIsMapped();
 

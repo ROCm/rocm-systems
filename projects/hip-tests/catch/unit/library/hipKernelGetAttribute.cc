@@ -114,4 +114,5 @@ HIP_TEST_CASE(Unit_hipKernelGetAttribute_Negative_Parameters) {
 
   HIP_CHECK(hipLibraryUnload(library));
   HIP_CHECK(hipStreamDestroy(stream));
+  (void)hipGetLastError();
 }
