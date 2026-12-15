@@ -2940,23 +2940,27 @@ This observation contributes no ordering edge. Other atomic and barrier forms
 require their own qualification. Exact
 conditions are defined by <a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/code/patch/consan/lds_race.cpp">compiler qualification</a>
 and <a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/hooks/consan/hsa_plugin.cpp">runtime admission</a>.</p>
-<p>On gfx1250 wave32, the device-publication profile admits one returning
-<code>global_atomic_add_u32</code> of one at device scope in the entry block, within
-the original release writeback, LDS drain, return-ready wait and acquire
-invalidate sequence. A single <code>[64, 1, 1]</code> workgroup runs in one dispatch.
-Preparation requires a maximum workgroup size of at least 64 and accepts
-an absent required shape or <code>[64, 1, 1]</code>. This profile records native LDS
-accesses. Each wave must execute the atomic with only lane 0 active
-(<code>EXEC_LO == 1</code>).
-The probe records the runtime mask. A mask such as <code>3</code> can pass preparation.
-Replay marks the recorded outcome invalid when the mask differs from <code>1</code>.</p>
+<p>The device-publication profile supports gfx1250 wave32 and gfx1201 wave32 and
+wave64. It admits one returning <code>global_atomic_add_u32</code> of one at device scope
+in the entry block, within the original release, return-ready wait and
+acquire invalidate sequence. The gfx1250 release uses device writeback and
+an LDS drain. The gfx1201 release uses a store wait and a combined load/LDS
+drain. A single workgroup of two full waves runs in one dispatch. Preparation
+requires the metadata's maximum workgroup size to permit that group, with the
+required shape either absent or <code>[64, 1, 1]</code> on wave32 and <code>[128, 1, 1]</code> on
+wave64. This profile records native LDS accesses. Each wave must execute the
+atomic with only lane 0 active (<code>EXEC_LO == 1</code> and, on wave64, <code>EXEC_HI == 0</code>).
+Preparation can admit other masks. Replay uses the mask recorded by the probe
+to reject outcomes with other active lanes.</p>
 <p>Each wave has one outcome slot independent of LDS sampling. Replay reports
 the lane-zero address and old value copied by the probe, the wave-local
-sequence, and possible global store sites. If an earlier memory result can
-write either address word or the return VGPR after the atomic issues, the
-report marks the saved values unusable for ordering. Only original waits
-before issue can establish readiness. Replay reports <code>new: null</code> when the
-saved values are unusable or the addend is unproven. It also checks that
+sequence, and possible global store sites. Preparation rejects a gfx1201
+entry if an earlier memory result can still write either address word or the
+return VGPR when the atomic issues. An original wait before issue can
+establish readiness, including a wait after the addend move. On gfx1250,
+the report marks the saved values unusable for ordering when that check
+fails. Replay reports <code>new: null</code> when the saved values are unusable or the
+addend is unproven. It also checks that
 retained pre-atomic accesses have sequence numbers at or below the saved
 boundary and that post-atomic accesses have higher sequence numbers. A
 contradiction invalidates that wave's outcome. Use <code>--sampling-preset=max</code>
@@ -2968,13 +2972,17 @@ original program order and observed sequences against the two returning
 operations. An aligned four-byte token with unique transitions 0→1 and 1→2
 can order the pair when every possible modifier is accounted for and the
 original addend move is safe from outstanding memory results and overlapping
-WMMA operands. An earlier load that could overwrite the addend needs an
-original completion wait before the move. For the admitted gfx1250 F16 WMMA,
+gfx1250 WMMA operands. An earlier load that could overwrite the addend needs
+a completion wait in the original code before the move. Preparation rejects a
+gfx1201 entry if it cannot prove the addend. For the admitted gfx1250 F16 WMMA,
 preparation credits four adjacent canonical <code>v_nop</code> instructions after the
-WMMA as proof of spacing for an overlapping move. If either check fails, replay retains
-the capture and leaves the dependent pair unresolved. An
-acquire-only control replaces the three-dword device writeback and one-dword
-LDS drain with four NOPs. Its load, store and XNACK waits remain in place.
+WMMA as proof of spacing for an overlapping move. On gfx1250, preparation
+allows capture with an unproven addend and replay leaves the dependent pair
+unresolved.</p>
+<p>An acquire-only gfx1250 control replaces the three-dword device writeback
+and one-dword LDS drain with four NOPs. Its load, store and XNACK waits remain
+in place. On gfx1201 the acquire-only control replaces the combined load/LDS
+drain with a NOP.
 With complete evidence the overlapping pair remains a confirmed conflict
 when no earlier guest wait could have drained the LDS write. An earlier
 standalone or combined DS wait can participate in a workgroup release with
@@ -2985,8 +2993,11 @@ A second control uses two distinct four-byte tokens initialized to 0 and 1.
 It reaches the same consumer branch and retains the peer conflict.</p>
 <p>For this profile, preparation can bound B32 global stores whose scalar base
 is an ordinary SGPR pair from a completed B64 load of a naturally aligned kernarg
-pointer slot. The vector byte offset is either
-zero or the initial workitem X shifted right by three under lane-zero EXEC.
+pointer slot. On gfx1201, any wait with a decoded KM threshold of zero proves
+completion of these loads, including the compatibility <code>s_waitcnt 0</code>.
+The vector byte offset is either zero or the initial workitem X shifted right
+by three (wave32) or four (wave64) under lane-zero EXEC. Both halves of wave64
+EXEC must identify lane zero alone.
 Replay checks the aggregate byte range against both observed token addresses
 using the saved pointer argument. An unknown or overlapping range leaves
 the affected cross-phase pair unresolved. Checked nonzero bounds cover at
