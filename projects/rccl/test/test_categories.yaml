@@ -128,6 +128,8 @@ test_categories:
       - "DdaAllReduceFabricLL.*"
       - "DdaAllReduceFabricLL128PeerPar.*"
       - "DdaAllGatherFabricLL128.*"
+      - "DdaAllGatherFabricLL.*"
+      - "DdaAllToAllFabricLL.*"
       - "RasDiagnostics.*"
       - "RasProgressCounters.CountSelfSendRecv"
       - "RasProgressCounters.DisabledByDefault"
