@@ -12,7 +12,10 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 import config
-from rocprof_compute_soc.metric_library.loader import METRIC_LIBRARY_PARENT_ARCH
+from rocprof_compute_soc.metric_library.loader import (
+    METRIC_LIBRARY_PARENT_ARCH,
+    arch_chain,
+)
 from utils.logger import console_error, console_warning
 from utils.utils_common import (
     INVALID_BLOCK_HINT,
@@ -69,15 +72,16 @@ BUILT_IN_VIEWS: Dict[int, Dict[str, Any]] = {
 def load_views(arch: str) -> "OrderedDict[int, Dict[str, Any]]":
     """Return the views of arch, built-in ones included, sorted by panel id."""
     views = copy.deepcopy(BUILT_IN_VIEWS)
-    arch_dir = config.metric_views_dir / canonical_config_arch(arch)
-    for path in sorted(arch_dir.glob("*.yaml")):
-        match = VIEW_FILE_RE.match(path.name)
-        if match is None:
-            raise ValueError(
-                f"{path}: a view file is named after its panel id, "
-                "e.g. 0300_memory_chart.yaml"
-            )
-        views[int(match.group(1))] = load_yaml(path)
+    for chain_arch in arch_chain(arch):
+        arch_dir = config.metric_views_dir / chain_arch
+        for path in sorted(arch_dir.glob("*.yaml")):
+            match = VIEW_FILE_RE.match(path.name)
+            if match is None:
+                raise ValueError(
+                    f"{path}: a view file is named after its panel id, "
+                    "e.g. 0300_memory_chart.yaml"
+                )
+            views[int(match.group(1))] = load_yaml(path)
     return OrderedDict(sorted(views.items()))
 
 

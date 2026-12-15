@@ -182,6 +182,7 @@ def _directory_errors(metric_dir: Path) -> List[str]:
     """Report mapped archs without a directory, and arch directories without a map
     entry."""
     mapped_archs = loader.METRIC_LIBRARY_PARENT_ARCH
+    known_archs = set(mapped_archs) | loader.METRIC_LIBRARY_OVERLAY_ARCHS
     errors = [
         f"[{arch}] is in METRIC_LIBRARY_PARENT_ARCH but has no directory"
         for arch in mapped_archs
@@ -190,7 +191,7 @@ def _directory_errors(metric_dir: Path) -> List[str]:
     errors.extend(
         f"[{path.name}] is not a known metric library arch"
         for path in sorted(metric_dir.glob("gfx*"))
-        if path.is_dir() and path.name not in mapped_archs
+        if path.is_dir() and path.name not in known_archs
     )
     return errors
 

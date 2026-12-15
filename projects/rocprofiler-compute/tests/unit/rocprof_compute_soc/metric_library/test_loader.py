@@ -105,7 +105,13 @@ def test_arch_chain_of_real_archs():
     assert loader.arch_chain("gfx1100") == ["gfx110x"]
     assert loader.arch_chain("gfx1101") == ["gfx110x"]
     assert loader.arch_chain("gfx1102") == ["gfx110x"]
-    assert loader.arch_chain("gfx1103") == ["gfx110x"]
+    assert loader.arch_chain("gfx1103") == ["gfx110x", "gfx1103"]
+
+
+def test_gfx1103_gcea_descriptions_use_system_memory():
+    library = loader.MetricLibrary.load(loader.default_metric_library_dir(), "gfx1103")
+    assert "VRAM" not in library.metrics["gcea.dram_rd_bw"]["description"]
+    assert "system memory" in library.metrics["gcea.dram_rd_bw"]["description"]
     assert loader.arch_chain("gfx1151") == ["gfx115x"]
     assert loader.arch_chain("gfx1200") == ["gfx120x"]
     assert loader.arch_chain("gfx1201") == ["gfx120x"]

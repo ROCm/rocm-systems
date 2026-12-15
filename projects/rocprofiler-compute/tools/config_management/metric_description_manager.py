@@ -262,6 +262,7 @@ SECTIONS: Dict[str, Dict[str, str]] = {
     "gfx942": CDNA_SECTIONS,
     "gfx950": CDNA_SECTIONS,
     "gfx110x": GFX110X_SECTIONS,
+    "gfx1103": GFX115X_SECTIONS,
     "gfx115x": GFX115X_SECTIONS,
     "gfx120x": GFX120X_SECTIONS,
     "gfx1250": GFX1250_SECTIONS,

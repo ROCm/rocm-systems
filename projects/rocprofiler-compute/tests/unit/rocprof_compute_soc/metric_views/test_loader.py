@@ -100,6 +100,14 @@ def test_load_views_rejects_a_file_name_without_a_panel_id(tmp_path, monkeypatch
         loader.load_views("gfx942")
 
 
+def test_load_views_overlays_an_arch_specific_memory_chart_title(monkeypatch):
+    views = loader.load_views("gfx1103")
+    gcea_table = views[300]["tables"][8]
+    assert gcea_table["title"] == (
+        "Graphics Core Efficiency Arbiter (GCEA) to System Memory"
+    )
+
+
 def test_get_arch_alias_to_panel_id_maps_view_aliases_to_block_ids(monkeypatch):
     """A view without an alias has none, and an arch without a metric library has
     no aliases."""

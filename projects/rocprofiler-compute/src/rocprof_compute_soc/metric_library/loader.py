@@ -16,6 +16,9 @@ from utils.utils_counter_defs import extract_counters_and_variables, parse_count
 from vendored import yaml
 
 # Each arch inherits from its immediate predecessor; None marks a family base.
+# SKU dirs that override a family library without their own collectables or sets.
+METRIC_LIBRARY_OVERLAY_ARCHS: frozenset[str] = frozenset({"gfx1103"})
+
 METRIC_LIBRARY_PARENT_ARCH: Dict[str, Optional[str]] = {
     "gfx908": None,
     "gfx90a": "gfx908",
@@ -54,7 +57,10 @@ def arch_chain(arch: str) -> List[str]:
         if parent in chain:
             raise ValueError(f"METRIC_LIBRARY_PARENT_ARCH has a cycle at {parent}")
         chain.append(parent)
-    return chain[::-1]
+    chain = chain[::-1]
+    if arch != config_arch and (default_metric_library_dir() / arch).is_dir():
+        chain.append(arch)
+    return chain
 
 
 def arch_files(metric_dir: Path, arch: str) -> Dict[str, List[Path]]:
