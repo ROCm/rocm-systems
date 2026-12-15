@@ -3218,8 +3218,15 @@ static int __fmm_release_locked(HsaKFDContext *ctx,
 			ret = -errno;
 	}
 
-	if (ret)
+	if (ret) {
+		/* The object stays registered, so keep its last reference: a
+		 * retry must reach the free again instead of underflowing the
+		 * unsigned count and reporting success.
+		 */
+		if (object->userptr)
+			object->registration_count++;
 		return ret;
+	}
 
 	if (object->is_svm_paged) {
 		/* Paged host memory backed by SVM is registered through
