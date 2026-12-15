@@ -35,6 +35,3 @@ _toc.yml
 
 # Backup directories
 .backups/
-
-/docker/vllm/.env
-/docker/sglang/.env
