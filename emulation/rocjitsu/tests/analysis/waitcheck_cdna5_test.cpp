@@ -3288,6 +3288,100 @@ TEST(WaitcheckTest, Gfx1250ReportsTensorcntBeforeLdsUse) {
   EXPECT_EQ(report.diagnostics[0].access, WaitcheckAccessKind::MemoryOrder);
 }
 
+TEST(WaitcheckTest, Gfx1250SavedMaskCanGuardTensorDrainBeforeBarrier) {
+  enum class Variant {
+    Intact,
+    MaskWrite,
+    SavedWrite,
+    WeakWait,
+    LateWrite,
+    DrainedWrite,
+    NarrowAgain
+  };
+  for (auto variant : {Variant::Intact, Variant::MaskWrite, Variant::SavedWrite, Variant::WeakWait,
+                       Variant::LateWrite, Variant::DrainedWrite, Variant::NarrowAgain}) {
+    SCOPED_TRACE(static_cast<int>(variant));
+    std::vector<uint32_t> code = {
+        0x8b1e7e14u, // s_and_b32 s30, s20, exec_lo
+        0xbfa1000au, // s_cbranch_scc0 end
+    };
+    if (variant == Variant::LateWrite || variant == Variant::DrainedWrite) {
+      // A scalar load can change s20 between tests even after an overwrite.
+      code.insert(code.begin(),
+                  {
+                      0xf4000500u,
+                      0xf8000000u, // s_load_b32 s20, s[0:1], 0
+                      variant == Variant::DrainedWrite ? 0xbfc70000u : 0xbfc70001u, // s_wait_kmcnt
+                      0xbe940016u, // s_mov_b32 s20, s22
+                  });
+    }
+    append_tensor_load_to_lds(code);
+    code.push_back(0xbe982015u); // s_and_saveexec_b32 s24, s21
+    if (variant == Variant::MaskWrite) {
+      code.push_back(0xbe940016u); // s_mov_b32 s20, s22
+    } else if (variant == Variant::SavedWrite) {
+      code.push_back(0xbe980016u); // s_mov_b32 s24, s22
+    } else {
+      append_inst(code, sopp(0, 0)); // s_nop 0
+    }
+    if (variant == Variant::NarrowAgain) {
+      code.push_back(0x8b7e197eu); // s_and_b32 exec_lo, exec_lo, s25
+    } else {
+      code.push_back(0x8c7e187eu); // s_or_b32 exec_lo, exec_lo, s24
+    }
+    code.push_back(0x8b6a147eu); // s_and_b32 vcc_lo, exec_lo, s20
+    code.push_back(0xbfa30001u); // s_cbranch_vccz barrier
+    append_inst(code, s_wait_tensorcnt(variant == Variant::WeakWait ? 1 : 0));
+    append_inst(code, sopp(20, 0xffff)); // s_barrier_wait
+    append_inst(code, s_endpgm());
+    const auto report = analyze_gfx12_with_vgpr_allocation(code, EF_AMDGPU_MACH_AMDGCN_GFX1250,
+                                                           rocjitsu::IsaFamily::Cdna5, true, 32);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    const bool warned = std::ranges::any_of(report.diagnostics, [](const auto &diagnostic) {
+      return diagnostic.counter == WaitCounterKind::Tensor;
+    });
+    EXPECT_EQ(warned, variant != Variant::Intact && variant != Variant::DrainedWrite)
+        << diagnostic_summary(report);
+  }
+}
+
+TEST(WaitcheckTest, Gfx1250GuardedTensorDrainCanBeProducerSpecific) {
+  for (bool other_store : {false, true}) {
+    SCOPED_TRACE(other_store);
+    std::vector<uint32_t> code = {
+        0x8b1e7e14u, // s_and_b32 s30, s20, exec_lo
+        0xbfa10000u, // s_cbranch_scc0 other
+    };
+    append_tensor_load_to_lds(code);
+    code.push_back(0x8b6a147eu); // s_and_b32 vcc_lo, exec_lo, s20
+    code.push_back(0xbfa30001u); // s_cbranch_vccz read
+    append_inst(code, s_wait_tensorcnt(0));
+    const auto read = code.size();
+    append_inst(code, ds_load_b32(4, 12));
+    append_inst(code, s_endpgm());
+    code[1] |= static_cast<uint32_t>(code.size() - 2);
+    append_inst(code, s_mov_b32(12, 128)); // Descriptor bit 18 clear.
+    const auto other = code.size();
+    if (other_store) {
+      append_tensor_store_from_lds(code); // Two LDS reads can overlap.
+    } else {
+      append_tensor_load_to_lds(code);
+    }
+    code.push_back(0xbfa00000u | static_cast<uint16_t>(read - code.size() - 1)); // s_branch read
+    const auto report = analyze_gfx12_with_vgpr_allocation(code, EF_AMDGPU_MACH_AMDGCN_GFX1250,
+                                                           rocjitsu::IsaFamily::Cdna5, true, 32);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    bool warned = false;
+    for (const auto &d : report.diagnostics) {
+      if (d.counter == WaitCounterKind::Tensor && d.section_offset == read * sizeof(uint32_t)) {
+        EXPECT_EQ(d.producer_section_offset, other * sizeof(uint32_t));
+        warned = true;
+      }
+    }
+    EXPECT_EQ(warned, !other_store) << diagnostic_summary(report);
+  }
+}
+
 TEST(WaitcheckTest, Gfx1250AcceptsTensorcntBeforeLdsUse) {
   std::vector<uint32_t> program;
   append_tensor_load_to_lds(program);

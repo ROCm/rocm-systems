@@ -198,6 +198,8 @@ struct WaitcheckKernelInfo {
   bool ordered_vmcnt = false;
   /// Minimum fixed group segment size across descriptors sharing this entry and wave size.
   uint32_t min_lds_bytes = 0;
+  /// Minimum per-item private allocation over descriptors for this entry.
+  uint32_t min_private_bytes = 0;
 };
 
 /// @brief Result of one waitcheck analysis run.
