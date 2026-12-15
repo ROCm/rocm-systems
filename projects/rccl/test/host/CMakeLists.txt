@@ -837,8 +837,9 @@ function(rccl_standalone_setup)
     ${INSPECTOR_PLUGIN_DIR}
     ${INSPECTOR_PLUGIN_DIR}/nccl
   )
-  # HIP headers only -- rccl-HostUnitTests links no HIP runtime, and the stubs
-  # in fakes/inspector_plugin_stubs.cc satisfy the few hip* symbols reached.
+  # HIP headers only -- rccl-HostUnitTests links no HIP runtime. The few hip*
+  # symbols reached are stubbed in wrapper_link_stubs.cpp (rccl-source-wrappers)
+  # and the plugin's own externals in inspector_wrapper.cc.
   foreach(_hip_tgt hip::host hip::device)
     if(TARGET ${_hip_tgt})
       target_include_directories(rccl-inspector-under-test PRIVATE
