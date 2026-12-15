@@ -490,6 +490,9 @@ typedef struct
  * @param[in] alloc_cb Memory allocation, which may request cpu or gpu memory for internal use
  * @param[in] dealloc_cb Function to free memory allocated by alloc_cb
  * @param[in] userdata Data passed back to user via memory alloc callback
+ * @note On gfx11 (TCP, TD) and gfx1200/gfx1201 (TA, TCP, TD), each counter's event is set for
+ *       all instances of the block at once. Request the same events, in the same order, on
+ *       every instance of these blocks, or the results will be silently wrong.
  */
 hsa_status_t
 aqlprofile_pmc_create_packets(aqlprofile_handle_t*                 handle,
