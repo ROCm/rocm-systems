@@ -27,7 +27,14 @@
 // EXPECT_CALL(mhip, <func>).WillOnce(...).WillRepeatedly(DoDefault());
 // ```
 // See "Understanding Uninteresting vs Unexpected Calls" in the gMock cookbook.
+//
+// cppcoreguidelines-missing-std-forward doesn't see std::forward() calls in a
+// lambda's body, so it reports every forwarding reference parameter of a
+// lambda (llvm/llvm-project#228393). Remove the NOLINT once the clang-tidy
+// that CI uses has the fix.
+// NOLINTBEGIN(cppcoreguidelines-missing-std-forward)
 #define MOCK_PASSTHROUGH(base_class, func)                                                                   \
     ON_CALL(*this, func).WillByDefault([this](auto &&...args) {                                              \
         return this->base_class::func(std::forward<decltype(args)>(args)...);                                \
     })
+// NOLINTEND(cppcoreguidelines-missing-std-forward)

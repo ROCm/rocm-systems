@@ -42,12 +42,12 @@
 #include "rocjitsu/isa/isa_traits.h"
 #include "rocjitsu/vm/amdgpu/aql/aql_packet_types.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory_access.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
@@ -182,6 +182,7 @@ util::FailureOr<std::vector<uint8_t>> cache_program(execution_fuzz::FuzzTarget t
                  rdna3::build_sopk(rdna3::kSWaitcntVscntSopk, {.sdst = rdna3::OPR_SREG_NULL}));
     break;
   case execution_fuzz::FuzzTarget::Gfx1150:
+  case execution_fuzz::FuzzTarget::Gfx1151:
     append_words(code,
                  rdna3_5::build_flat(rdna3_5::kFlatAtomicAddU32Flat,
                                      {.addr = 0, .data = 2, .saddr = rdna3_5::OPR_SREG_NULL}));
@@ -227,6 +228,7 @@ util::FailureOr<uint32_t> representative_xcd_count(execution_fuzz::FuzzTarget ta
   case execution_fuzz::FuzzTarget::Gfx1030:
   case execution_fuzz::FuzzTarget::Gfx1100:
   case execution_fuzz::FuzzTarget::Gfx1150:
+  case execution_fuzz::FuzzTarget::Gfx1151:
   case execution_fuzz::FuzzTarget::Gfx1200:
   case execution_fuzz::FuzzTarget::Gfx1201:
     return 1;
@@ -239,7 +241,7 @@ util::FailureOr<uint32_t> representative_xcd_count(execution_fuzz::FuzzTarget ta
 std::string fuzz_config(execution_fuzz::FuzzTarget target, uint32_t xcd_count) {
   const rocjitsu::IsaFamily arch = execution_fuzz::target_arch(target);
   std::string json =
-      R"({"max_ticks":100000,"num_threads":1,"async_helper_threads":0,"exec_mode":"functional","vm":{"arch":")";
+      R"({"config_version":1,"max_ticks":100000,"num_threads":1,"async_helper_threads":0,"exec_mode":"functional","vm":{"arch":")";
   json += config::arch_to_string(arch);
   json += R"(","target":")";
   json += execution_fuzz::target_name(target);

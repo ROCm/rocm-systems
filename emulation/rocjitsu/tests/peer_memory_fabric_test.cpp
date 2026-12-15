@@ -64,7 +64,8 @@ PeerMemoryFabric::EffectAdmission admit_local_test_effect() {
 }
 
 std::string assembly_config(std::string_view manifest = {}) {
-  std::string json = R"({"num_threads":1,"cpu_dispatch_threads":1,"async_helper_threads":0,
+  std::string json =
+      R"({"config_version":1,"num_threads":1,"cpu_dispatch_threads":1,"async_helper_threads":0,
     "vm":{"arch":"cdna5","gpu":{"device":{
       "gpu_id":101,"unique_id":1001,"num_sdma_engines":0}}},
     "topology":{"root":{"name":"soc","type":"soc","children":[
@@ -94,7 +95,8 @@ constexpr std::string_view kLocalSwitchManifest = R"({
 })";
 
 std::string assembly_coherence_config() {
-  std::string json = R"({"num_threads":1,"cpu_dispatch_threads":1,"async_helper_threads":0,
+  std::string json =
+      R"({"config_version":1,"num_threads":1,"cpu_dispatch_threads":1,"async_helper_threads":0,
     "exec_mode":"clocked",
     "vm":{"arch":"cdna5","gpu":{"device":{
       "gpu_id":101,"unique_id":1001,"num_sdma_engines":0}}},
@@ -364,6 +366,29 @@ TEST(PeerMemoryFabricConfigTest, RejectsNullAndRepeatedCoherenceDomains) {
   EXPECT_EQ(PeerMemoryFabric::create({}, {domain, domain}, diagnostic.emitter()), nullptr);
   EXPECT_EQ(diagnostic.message(), "fabric coherence domains must be non-null and distinct");
   EXPECT_NE(PeerMemoryFabric::create({}, {domain}), nullptr);
+}
+
+TEST(PeerMemoryFabricConfigTest, SynchronousAtomicsRequireLiveFunctionalInfinityFabricHops) {
+  using config::SystemLinkClass;
+  constexpr auto fabric = SystemLinkClass::InfinityFabric;
+  for (auto mode : {simdojo::ExecMode::FUNCTIONAL, simdojo::ExecMode::CLOCKED}) {
+    simdojo::SimulationEngine engine{{.num_threads = 1}};
+    auto endpoint = PeerMemoryFabric::create({
+        {"g0", "g1", kRequester, kOwner, {"e0", "sw", "e1"}, {fabric, fabric}},
+        {"g0", "g2", kRequester, kThird, {"e0", "sw", "e2"}, {fabric, SystemLinkClass::ScaleUp}},
+    });
+    ASSERT_NE(endpoint, nullptr);
+    auto *peer = endpoint.get();
+    engine.topology().set_root(std::move(endpoint));
+    peer->wire(engine.topology(), mode);
+    EXPECT_FALSE(peer->allows_functional_atomic(kRequester, kOwner));
+    ASSERT_TRUE(engine.create().succeeded());
+    EXPECT_EQ(peer->allows_functional_atomic(kOwner, kRequester),
+              mode == simdojo::ExecMode::FUNCTIONAL);
+    EXPECT_TRUE(peer->can_route(kRequester, kThird));
+    EXPECT_FALSE(peer->allows_functional_atomic(kRequester, kThird));
+    engine.shutdown();
+  }
 }
 
 class PeerMemoryFabricTest : public ::testing::Test {

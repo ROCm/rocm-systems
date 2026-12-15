@@ -26,8 +26,6 @@ GPU_ID_INVALID = 0xFFFFFFFF  # include/rdc/rdc.h's (-1) in a uint32_t gpu_id
 
 # rdc_job_get_stats() through the installed Python binding, in a child process with
 # rdci's environment: prints num_gpus and the summary's gpu_id, which rdci does not show.
-# rdc_bootstrap.py's rdc_job_info_t is shorter than the C structure, so RDC writes into a
-# larger buffer; the two fields read come first in both.
 _JOB_INFO = """
 import ctypes, sys
 sys.path.insert(0, sys.argv[1])

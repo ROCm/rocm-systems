@@ -459,9 +459,9 @@ query_amdgpu_info(int drm_fd, uint32_t query, void* data, size_t size)
 uint32_t
 get_cu_bits_per_wgp(uint32_t gfx_target_version)
 {
-    // GFX9 has no WGPs (each CU is its own unit) and gfx1250 defines 1 WGP = 1 CU;
+    // GFX9 has no WGPs (each CU is its own unit) and gfx125x defines 1 WGP = 1 CU;
     // everything else has 2 CUs per WGP
-    return (gfx_target_version < 100000 || gfx_target_version == 120500) ? 1 : 2;
+    return (gfx_target_version < 100000 || gfx_target_version / 100 == 1205) ? 1 : 2;
 }
 
 std::optional<cu_bitmap>

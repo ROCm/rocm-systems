@@ -45,6 +45,7 @@ THE SOFTWARE.
 #include "rdc_lib/RdcNotification.h"
 #include "rdc_lib/RdcPartition.h"
 #include "rdc_lib/RdcTelemetry.h"
+#include "rdc_lib/impl/RdcCacheManagerImpl.h"
 #include "rdc_lib/impl/RdcGroupSettingsImpl.h"
 #include "rdc_lib/impl/RdcNotificationImpl.h"
 #include "rdc_lib/impl/RdcWatchTableImpl.h"
@@ -774,8 +775,10 @@ TEST(WatchTable, AWatchOfEventFieldsOnlyListensWithoutTelemetryCalls) {
   reset_fake();
   auto groups = std::make_shared<amd::rdc::RdcGroupSettingsImpl>(std::make_shared<OnePartition>());
   auto modules = std::make_shared<TelemetryOnly>();
-  // The watch and the unwatch use neither the cache nor the metric fetcher.
-  amd::rdc::RdcWatchTableImpl watch_table{groups, nullptr, nullptr, modules,
+  // The watch gives its limits to the cache; neither the watch nor the unwatch uses the metric
+  // fetcher.
+  amd::rdc::RdcWatchTableImpl watch_table{groups, std::make_shared<amd::rdc::RdcCacheManagerImpl>(),
+                                          nullptr, modules,
                                           std::make_shared<RdcNotificationImpl>()};
   rdc_gpu_group_t group_id = 0;
   ASSERT_EQ(groups->rdc_group_gpu_create("events", &group_id), RDC_ST_OK);

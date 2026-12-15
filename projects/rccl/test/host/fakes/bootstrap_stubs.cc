@@ -54,9 +54,13 @@ ncclResult_t bootstrapSend(void* commState, int peer, int tag, void* data, int s
 ncclResult_t bootstrapRecv(void* commState, int peer, int tag, void* data, int size) {
   return g_bootstrapRecv(commState, peer, tag, data, size);
 }
-// Only init.cc:2958 reaches this, to hand the rocSHMEM unique id to the other
-// ranks. Succeeds without touching bcastData; no test reaches it yet.
-ncclResult_t bootstrapBroadcast(void*, int, int, int, void*, int) { return ncclSuccess; }
+std::function<ncclResult_t(void*, int, int, int, void*, int)> g_bootstrapBroadcast =
+    [](void*, int, int, int, void*, int) { return ncclSuccess; };
+ncclResult_t bootstrapBroadcast(void* state, int rank, int nranks, int root, void* data, int size) {
+  return g_bootstrapBroadcast(state, rank, nranks, root, data, size);
+}
+ASSERT_HOOK_MATCHES_PROD(g_bootstrapBroadcast, bootstrapBroadcast);
+
 
 ncclResult_t bootstrapClose(void* commState) { ::abort(); }
 static ncclResult_t DefaultBootstrapCreateRoot(struct ncclBootstrapHandle*, bool) { ::abort(); }
@@ -123,6 +127,7 @@ void ResetBootstrapStubs() {
   g_bootstrapCreateRoot = DefaultBootstrapCreateRoot;
   g_bootstrapNetInitFail = false;
   g_bootstrapAllGather = [](void*, void*, int) { return ncclInternalError; };
+  g_bootstrapBroadcast = [](void*, int, int, int, void*, int) { return ncclSuccess; };
   g_bootstrapBarrier = DefaultBootstrapBarrier;
   g_bootstrapSend = DefaultBootstrapSend;
   g_bootstrapRecv = DefaultBootstrapRecv;
