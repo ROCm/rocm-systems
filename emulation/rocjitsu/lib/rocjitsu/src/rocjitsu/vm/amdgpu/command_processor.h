@@ -713,6 +713,7 @@ private:
                                                                  QueueCloseMode mode) noexcept;
 
   struct DispatchLaunchMetadata {
+    uint32_t kernarg_extent = 0;
     std::array<uint32_t, 4> scratch_resource_descriptor{};
     uint64_t write_dispatch_id = 0;
   };

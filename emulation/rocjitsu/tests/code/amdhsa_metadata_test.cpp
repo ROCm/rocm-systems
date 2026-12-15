@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -28,6 +29,47 @@ std::vector<KernelDescriptorInfo> descriptors(const std::vector<uint8_t> &image)
 std::vector<uint8_t> plain_kernel() {
   return test::make_kernarg_kernel_elf({0xbf800000u, 0xbf810000u}, 4096,
                                        EF_AMDGPU_MACH_AMDGCN_GFX950, 20);
+}
+
+TEST(AmdhsaMetadata, LoadedArgumentExtentNeedsOneReadableAndMatchingNote) {
+  auto image = test::with_resource_metadata(plain_kernel(), {{"test_kernel", 20, 16, 4}});
+  Elf64_Ehdr header{};
+  ASSERT_GE(image.size(), sizeof(header));
+  std::memcpy(&header, image.data(), sizeof(header));
+  auto sections =
+      read_elf_table<Elf64_Shdr>(image, header.e_shoff, header.e_shnum, header.e_shentsize);
+  ASSERT_TRUE(sections && !sections->empty());
+  const auto &note = sections->back();
+  ASSERT_EQ(note.sh_type, SHT_NOTE);
+  // A loaded ELF retains the note at p_vaddr and may have no section table.
+  header.e_shnum = 0;
+  header.e_shoff = 0;
+  header.e_ident[EI_DATA] = ELFDATA2LSB;
+  header.e_phoff = image.size();
+  header.e_phnum = 2;
+  header.e_phentsize = sizeof(Elf64_Phdr);
+  std::array<Elf64_Phdr, 2> ph{};
+  ph[0].p_type = PT_LOAD;
+  ph[0].p_flags = PF_R;
+  ph[0].p_filesz = ph[0].p_memsz = image.size();
+  ph[1].p_type = PT_NOTE;
+  ph[1].p_vaddr = note.sh_offset;
+  ph[1].p_filesz = note.sh_size;
+  image.resize(image.size() + sizeof(ph));
+  std::memcpy(image.data(), &header, sizeof(header));
+  auto extent = [&] {
+    std::memcpy(image.data() + header.e_phoff, ph.data(), sizeof(ph));
+    return amdhsa::loaded_kernarg_extent(image, "test_kernel");
+  };
+  EXPECT_EQ(extent(), 20u);
+  EXPECT_EQ(amdhsa::loaded_kernarg_extent(image, "wrong_symbol"), 0u);
+  ph[0].p_flags = PF_X;
+  EXPECT_EQ(extent(), 0u);
+  ph[0].p_flags = PF_R;
+  ph[1].p_filesz -= 1;
+  EXPECT_EQ(extent(), 0u);
+  ph[1].p_vaddr = UINT64_MAX;
+  EXPECT_EQ(extent(), 0u);
 }
 
 TEST(AmdhsaMetadata, UpdatesSelectedKernelDescriptorAndNoteTogether) {

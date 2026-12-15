@@ -11569,6 +11569,74 @@ TEST(InstructionHazardTest, DynamicRdna1ExecCaptureFollowsNativeIssue) {
   run_instruction_probe(arch, 32, {0xdc300000, 0x037d0000, vm, save}, 0);
 }
 
+TEST(MemoryWaitExecutionTest, Cdna3RepeatedKernargLoadStillRequiresAWaitBeforeUse) {
+  constexpr uint32_t pc = 0x4000, addr = 0x1000;
+  // Both loads read s4 from s[0:1]+0x14 unless a case changes the
+  // immediate or base. A descriptor can omit the kernel argument size.
+  struct Case {
+    bool abi;
+    unsigned size;
+    uint32_t base;
+    uint32_t offset;
+    bool duplicate;
+    bool partial = false;
+    bool waited = false;
+  };
+  for (auto test : {Case{true, 24, addr, 20, true},
+                    {true, 0, addr, 20, false},
+                    {false, 0, addr, 20, false},
+                    {true, 20, addr, 20, false},
+                    {true, 32, addr, 24, false},
+                    {true, 32, addr + 4, 20, false},
+                    {true, 32, addr, 20, false, true},
+                    {true, 24, addr, 20, true, false, true}}) {
+    SCOPED_TRACE(testing::Message()
+                 << test.abi << " " << test.size << " " << test.base << " " << test.offset);
+    GpuMemory memory("kernarg_memory");
+    L2Cache l2("kernarg_cache");
+    l2.set_backing_memory(&memory);
+    ComputeUnitCore::Config config{};
+    config.arch = rocjitsu::IsaFamily::Cdna3;
+    config.memory_wait_diagnostics = MemoryWaitDiagnostics::Warn;
+    config.functional_quantum = 1;
+    config.num_wf_slots = 1;
+    config.sgprs_per_wf = 32;
+    config.vgprs_per_wf = 32;
+    config.lds_size_kb = 64;
+    auto cu = ComputeUnitCore::create("kernarg_cu", config, &memory, &l2);
+    ASSERT_NE(cu, nullptr);
+    auto *wf = cu->dispatch_wf(0, pc, 32, 32, 64);
+    ASSERT_NE(wf, nullptr);
+    wf->set_exec(1);
+    if (test.abi)
+      wf->ensure_memory_wait_scoreboard().set_kernarg(0, addr, test.size, pc);
+    const auto base = wf->sgpr_alloc().base;
+    cu->write_sgpr(base, addr);
+    cu->write_sgpr(base + 1, 0);
+    memory.write32(addr + 20, 1);
+    memory.write32(addr + 24, 2);
+    // The partial variant first loads s5, then s[4:5] from the same
+    // offset. s5 receives different bytes and must still warn.
+    memory.write32(pc, test.partial ? 0xc0020140 : 0xc0020100);
+    memory.write32(pc + 4, 20);
+    memory.write32(pc + 8, test.partial ? 0xc0060100 : 0xc0020100);
+    memory.write32(pc + 12, test.offset);
+    if (test.waited)
+      memory.write32(pc + 16, 0xbf8c0000);                    // s_waitcnt 0
+    memory.write32(pc + (test.waited ? 20 : 16), 0xbe860004); // s_mov_b32 s6, s4
+    cu->step();
+    cu->write_sgpr(base, test.base);
+    cu->step();
+    ASSERT_EQ(wf->pc, pc + 16);
+    const auto writes = cu->memory_wait_diagnostic_count();
+    EXPECT_EQ(writes, unsigned(!test.duplicate));
+    if (test.waited)
+      cu->step();
+    cu->step();
+    EXPECT_EQ(cu->memory_wait_diagnostic_count() > writes, !test.waited);
+  }
+}
+
 TEST(InstructionHazardTest, DynamicSpacing) {
   rocjitsu::test::check_instruction_spacing_examples(
       [](auto arch, auto target, unsigned wave, const auto &words, unsigned slots) {

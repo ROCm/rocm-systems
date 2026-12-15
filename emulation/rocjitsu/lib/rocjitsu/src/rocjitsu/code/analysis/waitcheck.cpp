@@ -27,7 +27,6 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/accvgpr_layout.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/block_memory.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/instruction_encoding.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/machine_insts_cdna.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/valu_operand_bytes.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/vgpr_msb.h"
@@ -1805,24 +1804,6 @@ bool Analyzer::is_counter_token_only(const PendingEvent &event) {
          !event.check_program_end && !event.check_counter_parity_order;
 }
 
-std::optional<Analyzer::KernargRead> Analyzer::kernarg_read(const Instruction &inst,
-                                                            RegisterRef base) const {
-  if (!inst.mnemonic().starts_with("s_load_dword") || inst.num_dst_operands() != 1 ||
-      inst.num_src_operands() != 3 || inst.src_operand(0)->to_register_ref() != base ||
-      !inst.raw_encoding() || inst.size() != sizeof(amdgpu::SmemMachineInst)) {
-    return std::nullopt;
-  }
-  amdgpu::SmemMachineInst smem{};
-  std::memcpy(&smem, inst.raw_encoding(), sizeof(smem));
-  const auto dst = inst.dst_operand(0)->to_register_ref();
-  if (!dst || dst->cls != RegClass::SGPR || dst->index + dst->width > current_kernel_->min_sgprs ||
-      !smem.imm || smem.soffset_en || smem.offset >= (1u << 20) || smem.offset % 4) {
-    return std::nullopt;
-  }
-  // A positive CDNA3 SMEM immediate has only 20 bits. The last byte fits in uint32_t.
-  return KernargRead{{smem.offset, smem.offset + static_cast<uint32_t>(dst->width) * 4}, *dst};
-}
-
 bool Analyzer::repeats_kernarg_read(uint64_t producer, const Instruction &consumer) {
   if (report_.arch != rocjitsu::IsaFamily::Cdna3 || !current_kernel_ ||
       !current_kernel_->kernarg_sgpr || !current_kernel_->alias_descriptor_vaddrs.empty() ||
@@ -1838,7 +1819,7 @@ bool Analyzer::repeats_kernarg_read(uint64_t producer, const Instruction &consum
   }
 
   const RegisterRef base{RegClass::SGPR, *current_kernel_->kernarg_sgpr, 2};
-  const auto later = kernarg_read(consumer, base);
+  const auto later = cdna3_kernarg_read(consumer, base, current_kernel_->min_sgprs);
   if (!later) {
     return false;
   }
@@ -1857,9 +1838,7 @@ bool Analyzer::repeats_kernarg_read(uint64_t producer, const Instruction &consum
   if (prior == pos || prior->section_offset != producer) {
     return false;
   }
-  const auto earlier = kernarg_read(*prior->instruction, base);
-  if (!earlier || earlier->destination != later->destination ||
-      compare_intervals(earlier->bytes, later->bytes) != IntervalRelation::Identical) {
+  if (cdna3_kernarg_read(*prior->instruction, base, current_kernel_->min_sgprs) != later) {
     return false;
   }
 
@@ -1881,7 +1860,7 @@ bool Analyzer::repeats_kernarg_read(uint64_t producer, const Instruction &consum
     return false;
   }
 
-  return later->bytes.end <= metadata_.kernarg_extent(image_, *current_kernel_);
+  return later->end() <= metadata_.kernarg_extent(image_, *current_kernel_);
 }
 
 uint32_t Analyzer::minimum_source_vgprs(rocjitsu::IsaFamily arch) const {

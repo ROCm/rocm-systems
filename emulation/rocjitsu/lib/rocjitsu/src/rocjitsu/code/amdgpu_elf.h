@@ -270,6 +270,7 @@ inline constexpr uint32_t NT_AMDGPU_METADATA = 32;
 // Program header types.
 inline constexpr uint32_t PT_LOAD = 1;
 inline constexpr uint32_t PF_X = 1;
+inline constexpr uint32_t PF_R = 4;
 inline constexpr uint32_t PT_DYNAMIC = 2;
 inline constexpr uint32_t PT_NOTE = 4;
 

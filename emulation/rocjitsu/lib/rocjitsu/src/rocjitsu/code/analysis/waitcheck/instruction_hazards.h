@@ -143,6 +143,17 @@ struct SpacingViolation {
 /// Shared policy for software-managed dependencies. Register sets are physical
 /// words. The caller supplies possible or concrete accesses and issue facts.
 struct InstructionHazards : WaitcheckTarget {
+  // The caller proves that base points at immutable HSA kernel arguments.
+  struct KernargRead {
+    uint32_t offset;
+    RegisterRef destination;
+    // The positive immediate fits in 20 bits.
+    uint32_t end() const { return offset + 4u * destination.width; }
+    bool operator==(const KernargRead &) const = default;
+  };
+  static std::optional<KernargRead> cdna3_kernarg_read(const Instruction &inst, RegisterRef base,
+                                                       uint32_t num_sgprs);
+
   static std::string reg_name(RegisterRef ref);
   static bool has_spacing_rules(IsaFamily arch) {
     return arch == IsaFamily::Cdna1 || arch == IsaFamily::Cdna2 || arch == IsaFamily::Cdna3 ||

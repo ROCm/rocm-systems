@@ -2532,6 +2532,8 @@ void ComputeUnitCore::bind_memory_wait(MemoryWaitScoreboard &scoreboard, const I
   const bool observe =
       plugin_group_->observes_register_hazards() && plugin_group_->observes_register_hazards(wf);
   scoreboard.bind(wf.pc, &wf, &ComputeUnitCore::report_memory_wait, observe ? &inst : nullptr);
+  if ((inst.flags() & SMEM) && config_.arch == rocjitsu::IsaFamily::Cdna3)
+    scoreboard.bind_kernarg_read(inst, wf);
 }
 
 void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf) {

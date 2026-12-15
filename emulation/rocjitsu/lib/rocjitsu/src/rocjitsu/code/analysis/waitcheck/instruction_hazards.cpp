@@ -3,11 +3,32 @@
 
 #include "rocjitsu/code/analysis/waitcheck/instruction_hazards.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna5/partial_trans.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/machine_insts_cdna.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/register_modifiers.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/operand.h"
 
+#include <cstring>
+
 namespace rocjitsu::waitcheck_detail {
+std::optional<InstructionHazards::KernargRead>
+InstructionHazards::cdna3_kernarg_read(const Instruction &inst, RegisterRef base,
+                                       uint32_t num_sgprs) {
+  if (!inst.mnemonic().starts_with("s_load_dword") || inst.num_dst_operands() != 1 ||
+      inst.num_src_operands() != 3 || inst.src_operand(0)->to_register_ref() != base ||
+      !inst.raw_encoding() || inst.size() != sizeof(amdgpu::SmemMachineInst)) {
+    return std::nullopt;
+  }
+  amdgpu::SmemMachineInst smem{};
+  std::memcpy(&smem, inst.raw_encoding(), sizeof(smem));
+  const auto dst = inst.dst_operand(0)->to_register_ref();
+  if (!dst || dst->cls != RegClass::SGPR || dst->index + dst->width > num_sgprs || !smem.imm ||
+      smem.soffset_en || smem.offset >= (1u << 20) || smem.offset % 4) {
+    return std::nullopt;
+  }
+  return KernargRead{smem.offset, *dst};
+}
+
 uint8_t InstructionHazards::trans_window(IsaFamily arch) {
   if (arch == IsaFamily::Rdna3)
     return kGfx11TransValuDistance;

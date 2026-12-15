@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/vm/amdgpu/command_processor.h"
+#include "rocjitsu/code/amdhsa_metadata.h"
 #include "rocjitsu/code/kernel_descriptor_scan.h"
 #include "rocjitsu/code/kernel_symbol.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/isa_properties.h"
@@ -720,6 +721,15 @@ VmAccessOutcome CommandProcessor::init_wavefront_regs(ComputeUnitCore *cu, Wavef
     if (RJ_AMDHSA_BITS_GET(kcp, KERNEL_CODE_PROPERTY_ENABLE_SGPR_KERNARG_SEGMENT_PTR)) {
       cu->write_sgpr(sbase + idx, static_cast<uint32_t>(pkt.kernarg_addr));
       cu->write_sgpr(sbase + idx + 1, static_cast<uint32_t>(pkt.kernarg_addr >> 32));
+      if (wf->memory_wait_checks_enabled() && cu->arch() == rocjitsu::IsaFamily::Cdna3 &&
+          pkt.kernarg_addr != 0) {
+        const auto extent = pkt.kernarg_size  ? pkt.kernarg_size
+                            : launch_metadata ? launch_metadata->kernarg_extent
+                                              : 0;
+        if (extent)
+          wf->ensure_memory_wait_scoreboard().set_kernarg(
+              static_cast<uint16_t>(idx), pkt.kernarg_addr, extent, pkt.kernel_entry_pc);
+      }
       util::Logger::vm("CP: init_wf kernarg s[", idx, ":", idx + 1, "] = 0x", std::hex,
                        pkt.kernarg_addr, std::dec, " sbase=", sbase);
       idx += 2;
@@ -5051,6 +5061,11 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
         uint64_t elf_accessible =
             host_range_size - static_cast<uint64_t>(elf_base - host_range_begin);
         kernel_symbol = find_kernel_symbol(kernel_object_host_ptr, elf_base, elf_accessible);
+        if (arch == rocjitsu::IsaFamily::Cdna3 && dp.kernarg_addr && !dp.kernarg_size &&
+            !kernel_symbol.empty() && cus_[0]->config().memory_wait_checks_enabled()) {
+          launch_metadata.kernarg_extent = amdhsa::loaded_kernarg_extent(
+              {elf_base, static_cast<size_t>(elf_accessible)}, kernel_symbol);
+        }
       }
     }
   }

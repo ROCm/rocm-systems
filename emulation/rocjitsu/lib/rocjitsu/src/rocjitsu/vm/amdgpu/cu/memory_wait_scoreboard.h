@@ -192,6 +192,8 @@ public:
     // write competes only with lanes written by this counter's pipeline.
     uint64_t writeback_lanes = ~uint64_t{0};
     std::optional<InstructionSnapshot> instruction = std::nullopt;
+    // CDNA3 immediate scalar loads in a proven HSA argument segment.
+    uint32_t kernarg_offset = UINT32_MAX;
     bool holds_source() const {
       return gds_source_lock || export_source || counter == WaitCounterKind::X;
     }
@@ -303,12 +305,17 @@ public:
   /// With an observer, retain ordinary dependencies until the modeled wait or completion.
   void bind(uint64_t pc, void *context, Reporter reporter, const Instruction *observed = nullptr) {
     pc_ = pc;
+    kernarg_offset_ = UINT32_MAX;
     context_ = context;
     reporter_ = reporter;
     if (observed || observing_) [[unlikely]] {
       bind_observation(observed);
     }
   }
+  void set_kernarg(uint16_t pair, uint64_t address, uint32_t size, uint64_t entry) {
+    kernarg_ = {pair, size, address, entry};
+  }
+  void bind_kernarg_read(const Instruction &inst, const Wavefront &wf);
   const std::vector<Event> &events() const { return events_; }
 
 private:
@@ -349,6 +356,14 @@ private:
   Reporter reporter_ = nullptr;
   bool observing_ = false;
   bool pending_scalar_ = false;
+  uint32_t kernarg_offset_ = UINT32_MAX;
+  struct {
+    uint16_t pair;
+    uint32_t size;
+    uint64_t address;
+    uint64_t entry;
+    RegisterRef destination{};
+  } kernarg_{};
   // Once any FIFO nears capacity, keep using the exact admission scan until clear().
   bool may_need_backpressure_ = false;
   // Once two events share a shadow slot, retirement must restore overlapping

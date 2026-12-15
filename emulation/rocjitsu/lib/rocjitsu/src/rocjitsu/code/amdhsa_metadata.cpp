@@ -109,6 +109,38 @@ private:
   size_t nodes_ = 0;
 };
 
+bool read_notes(std::span<const uint8_t> image, uint64_t start, uint64_t size,
+                std::optional<std::span<const uint8_t>> &result, size_t *size_field = nullptr,
+                size_t *capacity = nullptr) {
+  if (!util::is_range_in_bounds(start, size, image.size()))
+    return false;
+  const auto bytes = image.subspan(start, size);
+  for (size_t offset = 0; offset < bytes.size();) {
+    if (bytes.size() - offset < 12) {
+      return false;
+    }
+    std::array<uint32_t, 3> framing{};
+    std::memcpy(framing.data(), bytes.data() + offset, 12);
+    const uint64_t name_bytes = (uint64_t{framing[0]} + 3) & ~uint64_t{3};
+    const uint64_t data_bytes = (uint64_t{framing[1]} + 3) & ~uint64_t{3};
+    if (name_bytes + data_bytes > bytes.size() - offset - 12) {
+      return false;
+    }
+    if (framing[2] == NT_AMDGPU_METADATA) {
+      if (result || framing[0] != 7 || std::memcmp(bytes.data() + offset + 12, "AMDGPU", 7) != 0) {
+        return false;
+      }
+      result = bytes.subspan(offset + 12 + name_bytes, framing[1]);
+      if (size_field != nullptr)
+        *size_field = start + offset + sizeof(uint32_t);
+      if (capacity != nullptr)
+        *capacity = data_bytes;
+    }
+    offset += 12 + name_bytes + data_bytes;
+  }
+  return true;
+}
+
 std::optional<std::span<const uint8_t>> find_metadata_note(std::span<const uint8_t> image,
                                                            size_t *size_field = nullptr,
                                                            size_t *capacity = nullptr) {
@@ -130,34 +162,8 @@ std::optional<std::span<const uint8_t>> find_metadata_note(std::span<const uint8
     if (section.sh_type != SHT_NOTE) {
       continue;
     }
-    if (!util::is_range_in_bounds(section.sh_offset, section.sh_size, image.size())) {
+    if (!read_notes(image, section.sh_offset, section.sh_size, result, size_field, capacity))
       return std::nullopt;
-    }
-    const std::span<const uint8_t> bytes = image.subspan(section.sh_offset, section.sh_size);
-    for (size_t offset = 0; offset < bytes.size();) {
-      if (bytes.size() - offset < 12) {
-        return std::nullopt;
-      }
-      std::array<uint32_t, 3> framing{};
-      std::memcpy(framing.data(), bytes.data() + offset, 12);
-      const uint64_t name_bytes = (uint64_t{framing[0]} + 3) & ~uint64_t{3};
-      const uint64_t data_bytes = (uint64_t{framing[1]} + 3) & ~uint64_t{3};
-      if (name_bytes + data_bytes > bytes.size() - offset - 12) {
-        return std::nullopt;
-      }
-      if (framing[2] == NT_AMDGPU_METADATA) {
-        if (result || framing[0] != 7 ||
-            std::memcmp(bytes.data() + offset + 12, "AMDGPU", 7) != 0) {
-          return std::nullopt;
-        }
-        result = bytes.subspan(offset + 12 + name_bytes, framing[1]);
-        if (size_field != nullptr)
-          *size_field = section.sh_offset + offset + sizeof(uint32_t);
-        if (capacity != nullptr)
-          *capacity = data_bytes;
-      }
-      offset += 12 + name_bytes + data_bytes;
-    }
   }
   return result;
 }
@@ -204,6 +210,46 @@ FailureOr<MetadataDocument> MetadataDocument::parse(std::span<const uint8_t> ima
     return fail(error, "unsupported AMDHSA metadata encoding");
   }
   return document;
+}
+
+uint32_t loaded_kernarg_extent(std::span<const uint8_t> image, std::string_view symbol) {
+  // A loaded image has program headers. Its section table need not be mapped.
+  Elf64_Ehdr header{};
+  if (symbol.empty() || image.size() < sizeof(header))
+    return 0;
+  std::memcpy(&header, image.data(), sizeof(header));
+  if (std::memcmp(header.e_ident, EI_MAGIC, EI_MAGIC_SIZE) != 0 || header.e_machine != EM_AMDGPU ||
+      header.e_ident[EI_OSABI] != ELFOSABI_AMDGPU_HSA || header.e_ident[EI_CLASS] != ELFCLASS64 ||
+      header.e_ident[EI_DATA] != ELFDATA2LSB || header.e_phentsize != sizeof(Elf64_Phdr) ||
+      header.e_phnum > 64)
+    return 0;
+  const auto segments =
+      read_elf_table<Elf64_Phdr>(image, header.e_phoff, header.e_phnum, header.e_phentsize);
+  if (!segments)
+    return 0;
+  std::optional<std::span<const uint8_t>> payload;
+  for (const auto &note : *segments) {
+    if (note.p_type != PT_NOTE)
+      continue;
+    const bool mapped = std::ranges::any_of(*segments, [&](const auto &load) {
+      return load.p_type == PT_LOAD && (load.p_flags & PF_R) && load.p_filesz <= load.p_memsz &&
+             note.p_vaddr >= load.p_vaddr &&
+             util::is_range_in_bounds(note.p_vaddr - load.p_vaddr, note.p_filesz, load.p_filesz);
+    });
+    if (!mapped || !read_notes(image, note.p_vaddr, note.p_filesz, payload))
+      return 0;
+  }
+  if (!payload)
+    return 0;
+  MetadataValue root;
+  Cursor cursor(*payload);
+  if (!cursor.read(root) || !cursor.at_end() || root.kind != MetadataValue::Kind::Map)
+    return 0;
+  const auto *kernels = root.field("amdhsa.kernels");
+  if (!kernels || kernels->array.size() != 1 ||
+      !kernels->array[0].text_field_is(".symbol", std::string(symbol) + ".kd"))
+    return 0;
+  return kernels->array[0].integer_field(".kernarg_segment_size").value_or(0);
 }
 
 Result update_resource_metadata(std::span<uint8_t> image, const KernelDescriptorInfo &kernel,

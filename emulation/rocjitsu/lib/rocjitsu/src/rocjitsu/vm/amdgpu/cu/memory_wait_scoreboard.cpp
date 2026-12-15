@@ -2040,6 +2040,22 @@ void MemoryWaitScoreboard::check_memory_result(const Instruction &inst, Wavefron
   }
 }
 
+void MemoryWaitScoreboard::bind_kernarg_read(const Instruction &inst, const Wavefront &wf) {
+  // Restrict the proof to the entry prologue and a bounded, immutable
+  // segment. Recheck the actual pointer in case the program reused it.
+  if (!kernarg_.size || !kernarg_.address || pc_ - kernarg_.entry >= 256)
+    return;
+  const RegisterRef base{RegClass::SGPR, kernarg_.pair, 2};
+  const auto load =
+      waitcheck_detail::InstructionHazards::cdna3_kernarg_read(inst, base, wf.num_sgprs());
+  if (!load || load->end() > kernarg_.size || !wf.has_direct_sgprs(base.index, 2))
+    return;
+  if (RegisterAccess(wf).read_scalar64(*inst.src_operand(0)) == kernarg_.address) {
+    kernarg_offset_ = load->offset;
+    kernarg_.destination = load->destination;
+  }
+}
+
 void MemoryWaitScoreboard::bind_observation(const Instruction *observed) {
   observing_ = observed != nullptr;
   instruction_ = observed ? InstructionSnapshot::capture(pc_, *observed) : std::nullopt;
@@ -2268,6 +2284,8 @@ void MemoryWaitScoreboard::check_issue(const Instruction &inst, Wavefront &wf,
 
 void MemoryWaitScoreboard::clear() {
   instruction_state_.reset();
+  kernarg_ = {};
+  kernarg_offset_ = UINT32_MAX;
   instruction_.reset();
   observing_ = false;
   events_.clear();
@@ -2667,6 +2685,8 @@ void MemoryWaitScoreboard::add(Event event, bool ordered_native_result) {
 void MemoryWaitScoreboard::record_event(Event &event, bool ordered_native_result) {
   event.reg = pending_.canonical(event.reg);
   stamp_order(event);
+  if (kernarg_offset_ != UINT32_MAX && event.reg == kernarg_.destination && event.pc == pc_)
+    event.kernarg_offset = kernarg_offset_;
   // A newer result covering the entire old destination is the stronger
   // dependency within the same VGPR writeback class. Discard the superseded record rather
   // than growing with a loop that repeatedly loads an unused destination.
@@ -3014,6 +3034,11 @@ void MemoryWaitScoreboard::check_pending(RegisterRef reg, uint64_t lanes, uint8_
         event.reg.index >= reg.index + reg.width) {
       continue;
     }
+    // Repeating the same immutable load cannot change the result. Keep
+    // both events pending so a subsequent use still requires a wait.
+    if (write && !deferred && kernarg_offset_ != UINT32_MAX &&
+        event.kernarg_offset == kernarg_offset_ && event.reg == kernarg_.destination)
+      continue;
     uint32_t threshold;
     if (deferred) {
       const auto it = std::ranges::find_if(deferred->producers, [&](const auto &producer) {

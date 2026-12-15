@@ -130,6 +130,13 @@ accesses, and private address uses of FLAT_SCRATCH are checked too. Preserved sc
 halves and inactive vector lanes are not treated as consumed inputs. EXEC is consumed
 even when its eagerly computed value disables all vector lanes.
 
+On gfx942 both checkers recognize repeated scalar loads of the same immutable
+HSA kernel argument into the same destination. The simulator compares the
+argument pointer from the dispatch, the offset, the recipient registers and
+the argument size in the entry prologue. For an assembly descriptor with
+no size it can use a readable AMDHSA note for a single matching kernel.
+Without a bound it keeps the warning. A later read still needs a wait.
+
 MFMA wait checks use the lanes that the emulator reads from each source register.
 For example, `blgp:4` broadcasts B from lanes 0–15 on a batched FP32 MFMA.
 A pending load into B in lane 8 requires a wait. A load in lane 40 can still be

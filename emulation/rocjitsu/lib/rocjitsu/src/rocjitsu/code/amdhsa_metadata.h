@@ -52,6 +52,11 @@ private:
   MetadataValue root_;
 };
 
+/// Size from an unambiguous single-kernel AMDHSA note in a loaded ELF.
+/// Returns zero if the symbol, segment or size cannot be verified.
+[[nodiscard]] uint32_t loaded_kernarg_extent(std::span<const uint8_t> image,
+                                             std::string_view symbol);
+
 /// @brief Update one kernel's numeric resources within its existing note extent.
 /// @details Only the named kernel in supported v1.2 metadata is edited. Integer
 /// encodings may grow into existing descriptor alignment padding; no ELF extent

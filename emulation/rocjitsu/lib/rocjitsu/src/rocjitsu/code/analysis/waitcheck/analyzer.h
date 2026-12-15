@@ -233,11 +233,6 @@ private:
 
   [[nodiscard]] bool should_stop_after_diagnostic() const { return report_.stopped_early; }
 
-  struct KernargRead {
-    ByteInterval bytes;
-    RegisterRef destination;
-  };
-  std::optional<KernargRead> kernarg_read(const Instruction &inst, RegisterRef base) const;
   bool repeats_kernarg_read(uint64_t producer, const Instruction &consumer);
   uint32_t minimum_source_vgprs(rocjitsu::IsaFamily arch) const;
   void transfer_saved_source_mask(const Instruction &inst, bool writes_exec, bool km_pending,
