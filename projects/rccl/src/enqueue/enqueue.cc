@@ -2127,6 +2127,21 @@ static ncclResult_t scheduleP2pTasksToPlan(struct ncclComm* comm, int* p2pEpoch,
         // Ensure room for worst case of one new batch per channel. Cap by both the round's
         // maxCTAs-derived pairChannelsMax and the CE-connector-aware per-task channel policy.
         int reservationChannels = std::min(pairChannelsMax, taskChannels);
+        if (recv != nullptr && send != nullptr && sendRank != comm->rank &&
+            rcclP2pWorkBase(comm, *p2pRound, p2pTasks, 0) != rcclP2pWorkBase(comm, *p2pRound, p2pTasks, 1)) {
+          struct channelMasks reservationMask = {};
+          for (int dir = 0; dir < 2; dir++) {
+            int dirChannels = rcclP2pReservationChannels(comm, dir == 0 ? recv : nullptr,
+                                                         dir == 1 ? send : nullptr);
+            uint8_t base = rcclP2pWorkBase(comm, *p2pRound, p2pTasks, dir);
+            for (int part = 0; part < std::min(pairChannelsMax, dirChannels); part++) {
+              int channelId = ncclP2pChannelForPart(comm->p2pnChannels, base, part, comm->p2pnChannelsPerPeer,
+                                                    comm->nNodes, comm->p2pChannelShiftSize);
+              reservationMask.masks[channelId / 64] |= uint64_t(1) << (channelId % 64);
+            }
+          }
+          reservationChannels = countOneBits(reservationMask);
+        }
         if (!ncclTestBudget(budget, plan->nWorkBatches + reservationChannels,
                             plan->workBytes + sizeof(struct ncclDevWorkP2p))) {
           if (plan->nWorkBatches == 0) {
