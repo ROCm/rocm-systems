@@ -331,6 +331,7 @@ if(_rj_sanitizer_count GREATER 0)
         if(undefined IN_LIST _rj_sanitizer_kinds)
             message(STATUS "UBSan vptr checks: ${RJ_UBSAN_VPTR}")
             if(RJ_UBSAN_VPTR)
+                list(APPEND RJ_HEADER_DEFINITIONS RJ_EXPORT_OBSERVER_RTTI)
                 # Clang does not include vptr in -fsanitize=undefined.
                 list(APPEND RJ_SANITIZER_COMPILE_OPTIONS -fsanitize=vptr)
                 list(APPEND RJ_SANITIZER_LINK_OPTIONS -fsanitize=vptr)
