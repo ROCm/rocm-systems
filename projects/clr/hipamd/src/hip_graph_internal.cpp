@@ -3518,7 +3518,12 @@ void GraphExecBase::UpdateStreams(hip::Stream* launch_stream) {
   std::unordered_set<uint64_t> used_qids;
   hip::Stream* skipped_stream = nullptr;
   if (launch_stream != nullptr) {
-    used_qids.insert(launch_stream->getQueueID());
+    const uint64_t launch_id = launch_stream->getQueueID();
+    used_qids.insert(launch_id);
+    if (DEBUG_HIP_GRAPH_SEPARATE_BRANCH && parallel_streams.size() == 1 &&
+        devId == captureDeviceId_ && cross_device_stream_ == nullptr) {
+      used_qids.insert(launch_stream->vdev()->device().graphQueuePeer(launch_id));
+    }
     // The launch stream fills slot 0 here, so a stream added for cross-device use
     // stays idle.
     skipped_stream = (devId == captureDeviceId_) ? cross_device_stream_ : nullptr;

@@ -3691,6 +3691,28 @@ void Device::getHwEventTime(const amd::Event& event, uint64_t* start, uint64_t* 
 }
 
 // ================================================================================================
+uint64_t Device::graphQueuePeer(uint64_t launch_id) const {
+  if (isa().versionMajor() != 12 || isa().versionMinor() != 0 || isa().versionStepping() != 1 ||
+      settings().max_hw_queues_ != 4 || settings().dynamic_queues_ != 1) {
+    return launch_id;
+  }
+  amd::ScopedLock lock(active_queue_access_);
+  const auto& pool = queuePool_[QueuePriority::Normal];
+  if (pool.size() != 4 || !queuePool_[QueuePriority::Low].empty() ||
+      !queuePool_[QueuePriority::High].empty()) {
+    return launch_id;
+  }
+  uint64_t ordered[4];
+  size_t position = 0;
+  size_t launch = pool.size();
+  for (const auto& entry : pool) {
+    if (entry.second.hasDedicatedQueue_) return launch_id;
+    if (entry.first->id == launch_id) launch = position;
+    ordered[position++] = entry.first->id;
+  }
+  return launch == pool.size() ? launch_id : ordered[(launch + 2) % pool.size()];
+}
+
 hsa_queue_t* Device::getQueueFromPool(const uint qIndex, bool force_reuse,
                                       hsa_queue_t* preferred,
                                       const std::unordered_set<uint64_t>* excluded_ids) {

@@ -4,6 +4,10 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 ## HIP 7.19.0 for ROCm 10.4.0
 
+### Added
+
+* Added `DEBUG_HIP_GRAPH_SEPARATE_BRANCH=1` to opt into an alternative queue selection policy for single-branch HIP graphs on gfx1201 with four normal pooled queues. The default policy is unchanged.
+
 ### Changed
 
 * `GPU_FORCE_BLIT_COPY_SIZE=0` now sends host, staging, P2P and IPC copies of any size to SDMA.
