@@ -1775,6 +1775,22 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
   const size_t original_predicate_count = relevant_predicates.size();
   relevant_predicates.merge(repeated_after_producer);
   const bool added_predicates = relevant_predicates.size() != original_predicate_count;
+  if (added_predicates) {
+    // Repeated tests after issue only refine a path that the original
+    // predicates admit. Keep the original answer if it is a disproof or the
+    // search ran out of states. If the expanded search runs out of states,
+    // the query stays inconclusive: the path that the original predicates
+    // admit may contradict a repeated test.
+    const auto original = has_cfg_path_with_event_pending(
+        event, consumer_offset, arch, before_target, requires_active_lane, minimum_younger,
+        weakened, lane_operand, scalar_full_drains_only, track_younger_predicates, masked_guard,
+        parity, query_access, source_lookback, /*include_post_issue_repeats=*/false);
+    if (original != true) {
+      return feasible_path_cache_[cache_key] = original;
+    }
+  }
+  // Scalar memory is unordered, so a zero wait discharges its result on a
+  // particular path. Wave32 EXEC_LO and VCC_LO each describe the whole wave.
   const bool track_masks =
       requires_active_lane || weakened || track_async_issue || cyclic_guard || expert ||
       scratch_guard || pc_guard ||
@@ -1785,8 +1801,9 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
       (!before_target && event.kind == WaitEventKind::Smem && event.counter != WaitCounterKind::X &&
        current_kernel_ && wavefront_size_ == 32 && cfg_has_mask_branches_);
   // A comparison before a scalar load drains may observe a different value
-  // from a later comparison, even on paths that never change EXEC.
-  const bool track_scalar_results = track_masks || !relevant_predicates.empty();
+  // from a later comparison, even on paths that never change EXEC. Track
+  // this for the repeated tests, leaving the original search unchanged.
+  const bool track_scalar_results = track_masks || added_predicates;
   const bool track_exec_source =
       track_masks && wavefront_size_ == 32 &&
       (partial_trans ||
@@ -2002,17 +2019,6 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
   auto can_continue_from = [&](size_t block_index, bool pending) {
     return pending ? can_reach_consumer[block_index] != 0 : can_reach_producer[block_index] != 0;
   };
-  auto on_search_budget_exhausted = [&]() -> std::optional<bool> {
-    if (!added_predicates) {
-      return std::nullopt;
-    }
-    // More predicates can consume the budget even when the original set
-    // already suffices to disprove a pending path.
-    return has_cfg_path_with_event_pending(
-        event, consumer_offset, arch, before_target, requires_active_lane, minimum_younger,
-        weakened, lane_operand, scalar_full_drains_only, track_younger_predicates, masked_guard,
-        parity, query_access, source_lookback, /*include_post_issue_repeats=*/false);
-  };
 
   // A single continuation is always next in this depth-first search. Keep
   // its scalar facts in place and use the worklist for alternate paths.
@@ -2137,7 +2143,8 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
     }
     last_visit->second.set(bit);
     if (++states_processed > max_path_states) {
-      return feasible_path_cache_[cache_key] = on_search_budget_exhausted();
+      feasible_path_cache_[cache_key] = std::nullopt;
+      return std::nullopt;
     }
 
     if (state.inst_index >= block_view.instructions.size()) {
@@ -2211,7 +2218,8 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
       if (run_end > state.inst_index) {
         const size_t additional_states = run_end - state.inst_index - 1;
         if (additional_states > max_path_states - states_processed) {
-          return feasible_path_cache_[cache_key] = on_search_budget_exhausted();
+          feasible_path_cache_[cache_key] = std::nullopt;
+          return std::nullopt;
         }
         states_processed += additional_states;
         state.inst_index = run_end;
