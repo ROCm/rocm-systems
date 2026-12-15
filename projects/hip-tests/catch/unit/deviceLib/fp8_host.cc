@@ -10,6 +10,10 @@
 #include <type_traits>
 #include <vector>
 #include <bitset>
+#include <cmath>
+#include <cstring>
+#include <ios>
+#include <limits>
 
 /*
  * Tests for fp8 conversions on host
@@ -1193,5 +1197,159 @@ HIP_TEST_CASE(Unit_fp8_fnuz_vector_basic_conversions) {
 
     REQUIRE(f2 == bf2_1);
     REQUIRE(f2 == h2_1);
+  }
+}
+
+/*
+ * Without saturation, a value above the largest finite fp8 value that rounds to it (round to
+ * nearest, ties to even) converts to it; only values that round past it are NaN/Inf.
+ * Every float in (max, max + half_ulp], three values above it, and a dense sample of doubles are
+ * checked, both signs.
+ * https://github.com/ROCm/rocm-systems/issues/13521
+ */
+HIP_TEMPLATE_TEST_CASE(Unit_fp8_nosat_round_to_max_host, float, double) {
+  struct Format {
+    const char* name;
+    __hip_fp8_interpretation_t interp;
+    TestType max;       // largest finite value
+    TestType half_ulp;  // half the spacing below max: max + half_ulp is the rounding boundary
+    unsigned char max_code;
+    unsigned char nosat_overflow_code;  // positive sign
+    bool tie_to_max;                    // max has an even mantissa, so the tie rounds to it
+    bool fnuz;
+  };
+  const Format formats[] = {
+      {"e4m3", __HIP_E4M3, 448, 16, 0x7e, 0x7f, true, false},
+      {"e5m2", __HIP_E5M2, 57344, 4096, 0x7b, 0x7c, false, false},
+      {"e4m3_fnuz", __HIP_E4M3_FNUZ, 240, 8, 0x7f, 0x80, false, true},
+      {"e5m2_fnuz", __HIP_E5M2_FNUZ, 57344, 4096, 0x7f, 0x80, false, true},
+  };
+
+  auto cvt = [](TestType v, __hip_saturation_t sat, __hip_fp8_interpretation_t interp) -> int {
+    if constexpr (std::is_same<TestType, float>::value) {
+      return __hip_cvt_float_to_fp8(v, sat, interp);
+    } else {
+      return __hip_cvt_double_to_fp8(v, sat, interp);
+    }
+  };
+
+  // The values from the issue
+  CHECK(cvt(449, __HIP_NOSAT, __HIP_E4M3) == 0x7e);
+  CHECK(cvt(460, __HIP_NOSAT, __HIP_E4M3) == 0x7e);
+  CHECK(cvt(470, __HIP_NOSAT, __HIP_E4M3) == 0x7f);
+  CHECK(cvt(60000, __HIP_NOSAT, __HIP_E5M2) == 0x7b);
+  CHECK(cvt(241, __HIP_NOSAT, __HIP_E4M3_FNUZ) == 0x7f);
+
+  for (const auto& f : formats) {
+    const TestType boundary = f.max + f.half_ulp;
+    const TestType end = f.max + 2 * f.half_ulp;
+    // every value of TestType in (max, boundary] (doubles: a dense sample), and a few above it
+    std::vector<TestType> vals;
+    if constexpr (std::is_same<TestType, float>::value) {
+      for (float v = std::nextafter(f.max, end); v <= boundary; v = std::nextafter(v, end)) {
+        vals.push_back(v);
+      }
+    } else {
+      const double step = f.half_ulp / 65536;
+      for (double v = f.max + step; v <= boundary; v += step) {
+        vals.push_back(v);
+      }
+      for (double v : {f.max, boundary}) {
+        vals.push_back(std::nextafter(v, 0.0));
+        vals.push_back(std::nextafter(v, 2 * end));
+      }
+      vals.push_back(boundary);
+    }
+    vals.push_back(std::nextafter(boundary, 2 * end));
+    vals.push_back(boundary + f.half_ulp / 2);
+    vals.push_back(end);
+
+    for (TestType v : vals) {
+      for (TestType sign : {TestType(1), TestType(-1)}) {
+        const TestType in = sign * v;
+        const int sign_bit = sign < 0 ? 0x80 : 0x00;
+        const int max_code = sign_bit | f.max_code;
+        const bool overflows = v > boundary || (v == boundary && !f.tie_to_max);
+        const int overflow_code =
+            f.fnuz ? f.nosat_overflow_code : (sign_bit | f.nosat_overflow_code);
+        const int nosat_expected = overflows ? overflow_code : max_code;
+        const int nosat = cvt(in, __HIP_NOSAT, f.interp);
+        const int satfinite = cvt(in, __HIP_SATFINITE, f.interp);
+        // one assertion per mismatch keeps this dense sweep fast
+        if (nosat != nosat_expected || satfinite != max_code) {
+          INFO(f.name << " input " << std::hexfloat << in);
+          REQUIRE(nosat == nosat_expected);
+          REQUIRE(satfinite == max_code);
+        }
+      }
+    }
+  }
+}
+
+/*
+ * A value below half the smallest fp8 subnormal converts to a signed zero (zero for FNUZ),
+ * however small it is: the mantissa shifts in cast_to_f8 went out of range for inputs far below
+ * the subnormal range. Every binade of TestType below that point is checked, with the subnormals
+ * of TestType, both signs and both saturation modes, and the rounding at half the smallest
+ * subnormal. https://github.com/ROCm/rocm-systems/issues/10591
+ */
+HIP_TEMPLATE_TEST_CASE(Unit_fp8_underflow_to_zero_host, float, double) {
+  struct Format {
+    const char* name;
+    __hip_fp8_interpretation_t interp;
+    int min_subnormal_exp;  // smallest subnormal is 2^min_subnormal_exp
+    bool fnuz;
+  };
+  const Format formats[] = {
+      {"e4m3", __HIP_E4M3, -9, false},
+      {"e5m2", __HIP_E5M2, -16, false},
+      {"e4m3_fnuz", __HIP_E4M3_FNUZ, -10, true},
+      {"e5m2_fnuz", __HIP_E5M2_FNUZ, -17, true},
+  };
+
+  auto cvt = [](TestType v, __hip_saturation_t sat, __hip_fp8_interpretation_t interp) -> int {
+    if constexpr (std::is_same<TestType, float>::value) {
+      return __hip_cvt_float_to_fp8(v, sat, interp);
+    } else {
+      return __hip_cvt_double_to_fp8(v, sat, interp);
+    }
+  };
+
+  // The inputs from the issue: float exponent fields 46..49 to e5m2 gave 0x01..0x04
+  for (unsigned int bits : {0x17000001u, 0x17800000u, 0x18000000u, 0x18800000u}) {
+    float x;
+    std::memcpy(&x, &bits, sizeof(x));
+    INFO("float bits " << std::hex << bits);
+    CHECK(__hip_cvt_float_to_fp8(x, __HIP_SATFINITE, __HIP_E5M2) == 0x00);
+    CHECK(__hip_cvt_float_to_fp8(-x, __HIP_SATFINITE, __HIP_E5M2) == 0x80);
+  }
+
+  const TestType eps = std::numeric_limits<TestType>::epsilon();
+  const TestType denorm_min = std::numeric_limits<TestType>::denorm_min();
+  const TestType norm_min = std::numeric_limits<TestType>::min();
+  for (const auto& f : formats) {
+    std::vector<TestType> vals = {denorm_min, 3 * denorm_min, norm_min - denorm_min, norm_min / 2};
+    // every binade [2^e, 2^(e+1)) below half the smallest subnormal
+    for (int e = std::numeric_limits<TestType>::min_exponent - 1; e < f.min_subnormal_exp - 1;
+         ++e) {
+      for (TestType m : {TestType(1), 1 + eps, TestType(1.5), 2 - eps}) {
+        vals.push_back(std::ldexp(m, e));
+      }
+    }
+    const TestType half_min_subnormal = std::ldexp(TestType(1), f.min_subnormal_exp - 1);
+    vals.push_back(half_min_subnormal);  // tie: rounds to even, zero
+
+    for (TestType v : vals) {
+      for (TestType sign : {TestType(1), TestType(-1)}) {
+        const unsigned char zero = (f.fnuz || sign > 0) ? 0x00 : 0x80;
+        INFO(f.name << " input " << std::hexfloat << sign * v);
+        REQUIRE(cvt(sign * v, __HIP_SATFINITE, f.interp) == zero);
+        REQUIRE(cvt(sign * v, __HIP_NOSAT, f.interp) == zero);
+      }
+    }
+    // just above half the smallest subnormal rounds up to it
+    const TestType above = std::nextafter(half_min_subnormal, TestType(1));
+    INFO(f.name << " input " << std::hexfloat << above);
+    REQUIRE(cvt(above, __HIP_SATFINITE, f.interp) == 0x01);
   }
 }

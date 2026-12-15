@@ -266,7 +266,10 @@ __FP8_HOST_DEVICE_STATIC__ __hip_fp8_storage_t cast_to_f8(T _x, int wm, int we, 
     return sign == 0 ? 0x7C : 0xFC;      // E5M2 Inf
   }
 
-  if ((x & mask) > ifmax) {
+  // When saturating, everything above the largest finite value clips to it. Without saturation,
+  // overflow depends on the rounded value: inputs just above the largest finite value round to
+  // it, so they are left to the range check after rounding.
+  if (clip && (x & mask) > ifmax) {
     return signed_inf;
   }
 
@@ -315,8 +318,13 @@ So for fp32/fp16, exponent -8 is the cut point to convert to fp8 nanoo */
     mantissa += (1ull << mfmt);  // Add the implicit 1 into mantissa
   }
 
-  bool midpoint = (mantissa & ((1ull << (mfmt - wm + exponent_diff)) - 1)) ==
-                  (1ull << (mfmt - wm + exponent_diff - 1));
+  // For inputs far below the smallest f8 subnormal, exponent_diff can exceed 63 (up to 120 for
+  // float, 1016 for double), and shifting the 64-bit mantissa by 64 or more is undefined. The
+  // mantissa is below 2^53, so both shifts are clamped to 63: that clears it and can never look
+  // like a tie, and the result underflows to a signed zero below. Clamping keeps this branch-free.
+  const int shift = mfmt - wm + exponent_diff;
+  const int midpoint_shift = shift < 63 ? shift : 63;
+  bool midpoint = (mantissa & ((1ull << midpoint_shift) - 1)) == (1ull << (midpoint_shift - 1));
   /* This part is a bit tricky. The judgment of whether it is a tie needs to be done before we shift
 right as shift right could rip off some residual part and make something not midpoint look like
 midpoint. For example, the fp16 number 0x1002 (0 00100 0000000010), it is larger than midpoint, but
@@ -324,7 +332,7 @@ after shift right by 4 bits, it would look like midpoint.
 */
 
   if (exponent_diff > 0)
-    mantissa >>= exponent_diff;
+    mantissa >>= (exponent_diff < 63 ? exponent_diff : 63);
   else if (exponent_diff == -1)
     mantissa <<= -exponent_diff;
   bool implicit_one = mantissa & (1ull << mfmt);
@@ -354,7 +362,9 @@ after shift right by 4 bits, it would look like midpoint.
   mantissa >>= (mfmt - wm);
 
   // above range: quantize to maximum possible float of the same sign
-  const int max_exp = (1 << we) - 1;
+  // OCP E5M2 keeps its top exponent for Inf/NaN. For OCP E4M3 the only code above the largest
+  // finite value is NaN (S.1111.111), which is what the non-saturating case returns.
+  const int max_exp = (1 << we) - 1 - ((!is_fnuz && we == 5) ? 1 : 0);
   if (f8_exponent > max_exp) {
     if (clip) {
       mantissa = (1 << wm) - 1;
