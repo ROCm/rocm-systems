@@ -8,11 +8,29 @@ from pathlib import Path
 import shutil
 import signal
 import tempfile
+import time
 import unittest
 from unittest import mock
 
 import consan_runtime_e2e
 from consan_runtime_e2e import Driver, HardwareUnavailable, parse_target_arguments
+
+
+def exits_within(pid, seconds):
+    # A killed process that is not our child may still be exiting, or may be
+    # reaped by its new parent while we read its state.
+    stat = Path('/proc') / str(pid) / 'stat'
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            state = consan_runtime_e2e.stat_fields(stat.read_text())[0]
+        except (FileNotFoundError, ProcessLookupError):
+            return True
+        if state in ('Z', 'X'):
+            return True
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.01)
 
 
 class RuntimeIntegration(unittest.TestCase):
@@ -123,7 +141,13 @@ class RuntimeIntegration(unittest.TestCase):
             consan_runtime_e2e, 'RUN_TIMEOUT_SECONDS', 0.5
         ), mock.patch.object(consan_runtime_e2e.shutil, 'which', return_value=None):
             driver = Driver(argparse.Namespace(root=Path(directory), case='disjoint'))
-            command = ['sh', '-c', 'echo started; sleep 30 & exec sleep 31']
+            # The background process releases the pipes so that collecting the
+            # output does not wait for it to exit by itself.
+            command = [
+                'sh',
+                '-c',
+                'echo started; sleep 30 >/dev/null 2>&1 & exec sleep 31',
+            ]
             with self.assertRaisesRegex(
                 AssertionError, 'prepare: no exit after 0.5 seconds'
             ) as raised:
@@ -146,8 +170,7 @@ class RuntimeIntegration(unittest.TestCase):
             ]
             self.assertEqual(len(pids), 2)
             for pid in pids:
-                stat = Path('/proc') / str(pid) / 'stat'
-                self.assertFalse(stat.exists() and ' Z ' not in stat.read_text())
+                self.assertTrue(exits_within(pid, 5), f'process {pid} survived')
 
     @unittest.skipUnless(shutil.which('gdb'), 'gdb is not installed')
     def test_hung_commands_include_a_gdb_backtrace(self):
