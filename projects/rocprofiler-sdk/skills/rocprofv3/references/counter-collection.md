@@ -189,6 +189,8 @@ device memory between passes.
 - Cannot be combined with `--att`, PC sampling, or `--spm`. No MPI coordination.
 - Output is one database (no `pass_N`). JSON adds `replay_pass`; CSV has no pass column, so give
   each group distinct counters.
+- The kernel-replay skill, when installed, covers eligibility checks, collection, and its
+  `analyze_kernel_replay.py` verifies that every dispatch really ran all passes.
 
 ## Counter group rotation
 
