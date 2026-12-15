@@ -5,6 +5,7 @@
 
 import argparse
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest import mock
@@ -146,6 +147,17 @@ class RuntimeIntegration(unittest.TestCase):
             for pid in pids:
                 stat = Path('/proc') / str(pid) / 'stat'
                 self.assertFalse(stat.exists() and ' Z ' not in stat.read_text())
+
+    @unittest.skipUnless(shutil.which('gdb'), 'gdb is not installed')
+    def test_hung_commands_include_a_gdb_backtrace(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+            consan_runtime_e2e, 'RUN_TIMEOUT_SECONDS', 0.5
+        ):
+            driver = Driver(argparse.Namespace(root=Path(directory), case='disjoint'))
+            with self.assertRaisesRegex(AssertionError, 'no exit after'):
+                driver.run('prepare', ['sleep', '31'])
+            report = (driver.directory / 'prepare.hang').read_text()
+            self.assertRegex(report, r'(?m)^#0 .*nanosleep')
 
     def test_grouped_scenarios_keep_their_original_fixtures(self):
         with tempfile.TemporaryDirectory() as directory:
