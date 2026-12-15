@@ -390,8 +390,8 @@ mi_gpu_spec:
         l2_banks: 24
         roofline:
           # Ceilings that match gfx110x/0400_roofline.yaml empirical peaks.
-          # VRAM matches AMD GDDR peak; L2/L0/LDS are cache ceilings.
-          bandwidth: [VRAM, L2, L0, LDS]
+          # VRAM matches AMD GDDR peak; L2/L1/L0/LDS are cache ceilings.
+          bandwidth: [VRAM, L2, L1, L0, LDS]
           valu: [FP16, BF16, FP32, FP64]
           wmma: []  # no Navi3 WMMA counters; do not enable WMMA benches
         perfmon_config:
@@ -447,8 +447,8 @@ mi_gpu_spec:
         # Confirmed for RX 7800 XT. Per-SKU design.l2_banks overrides when set.
         l2_banks: 16
         roofline:
-          # VRAM matches AMD GDDR peak; L2/L0/LDS are cache ceilings.
-          bandwidth: [VRAM, L2, L0, LDS]
+          # VRAM matches AMD GDDR peak; L2/L1/L0/LDS are cache ceilings.
+          bandwidth: [VRAM, L2, L1, L0, LDS]
           valu: [FP16, BF16, FP32, FP64]
           wmma: []  # no Navi3 WMMA counters; do not enable WMMA benches
         perfmon_config:
@@ -491,8 +491,8 @@ mi_gpu_spec:
         # Confirmed for RX 7600 XT. Per-SKU design.l2_banks overrides when set.
         l2_banks: 8
         roofline:
-          # VRAM matches AMD GDDR peak; L2/L0/LDS are cache ceilings.
-          bandwidth: [VRAM, L2, L0, LDS]
+          # VRAM matches AMD GDDR peak; L2/L1/L0/LDS are cache ceilings.
+          bandwidth: [VRAM, L2, L1, L0, LDS]
           valu: [FP16, BF16, FP32, FP64]
           wmma: []  # no Navi3 WMMA counters; do not enable WMMA benches
         perfmon_config:
