@@ -3232,9 +3232,7 @@ hipError_t hipGraphExecUpdate(hipGraphExec_t hGraphExec, hipGraph_t hGraph,
         HIP_RETURN(hipErrorGraphExecUpdateFailure);
       }
 
-      if (newGraphNode->GetType() == hipGraphNodeTypeKernel &&
-          static_cast<hip::GraphKernelNode*>(oldGraphExecNodes[i])->IsCooperative() !=
-              static_cast<hip::GraphKernelNode*>(newGraphNode)->IsCooperative()) {
+      if (!oldGraphExecNodes[i]->HasSameAttributes(newGraphNode)) {
         *hErrorNode_out = reinterpret_cast<hipGraphNode_t>(newGraphNode);
         *updateResult_out = hipGraphExecUpdateErrorAttributesChanged;
         HIP_RETURN(hipErrorGraphExecUpdateFailure);
