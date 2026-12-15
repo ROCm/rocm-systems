@@ -284,6 +284,25 @@ public:
     next_cu_ = cursor;
   }
 
+  /// @brief Number of WGPs, each a pair of consecutive CUs of this SPI.
+  [[nodiscard]] size_t wgp_count() const { return wgps_.size(); }
+
+  /// @brief Index of the WGP where a WGP-mode workgroup's search starts.
+  [[nodiscard]] size_t wgp_cursor() const { return next_wgp_; }
+
+  /// @brief Half, 0 or 1, of a WGP that a WGP-mode workgroup tries first.
+  [[nodiscard]] uint32_t wgp_half_cursor() const { return next_wgp_half_; }
+
+  /// @brief Start the next WGP-mode search at WGP @p wgp, trying its half
+  /// @p half first. @p wgp must name one of this SPI's WGPs, or be 0 for an SPI
+  /// without any, and @p half must be 0 or 1.
+  void set_wgp_cursor(size_t wgp, uint32_t half) {
+    assert(wgps_.empty() ? wgp == 0 : wgp < wgps_.size());
+    assert(half <= 1);
+    next_wgp_ = wgp;
+    next_wgp_half_ = half;
+  }
+
   /// @brief Legacy: select a CU with capacity for direct dispatch.
   ///
   /// @details Used by dispatch_workgroups() fallback path when SPIs are not

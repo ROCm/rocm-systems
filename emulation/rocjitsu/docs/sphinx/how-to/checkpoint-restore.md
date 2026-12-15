@@ -164,10 +164,11 @@ The LDS requirement applies only to active waves. An idle or active checkpoint
 can also be rejected because of its [saved arithmetic policy](../../configuration.md#cpu-arithmetic-policy).
 
 A checkpoint records the shader engine that receives each XCD's next
-workgroup and the CU each shader engine tries first, so a restored VM places
-new workgroups where the original VM would. Checkpoints written before this
-state was recorded restore with every XCD starting at its first shader engine
-and every shader engine at its first CU.
+workgroup, and the CU and the WGP half each shader engine tries first, so a
+restored VM places new workgroups where the original VM would. Checkpoints
+written before this state was recorded restore with every XCD starting at its
+first shader engine and every shader engine at its first CU and the first half
+of its first WGP.
 
 ## Save periodic checkpoints during a long simulation
 

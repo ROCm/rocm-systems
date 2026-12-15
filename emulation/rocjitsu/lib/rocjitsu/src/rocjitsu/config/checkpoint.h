@@ -49,11 +49,12 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
 ///
 /// Rebuilds the component tree from the stored config, then restores all
 /// wavefront register state and GPU memory pages to match the checkpointed
-/// values. Each XCD's shader-engine placement, with the CU each shader engine
-/// tries first, is restored, so the next workgroups go to the shader engines
-/// and CUs they would have gone to in the original run; a checkpoint that
-/// predates it starts every XCD at its first shader engine, and one that
-/// predates the CU cursors starts every shader engine at its first CU. The
+/// values. Each XCD's shader-engine placement, with the CU and the WGP half
+/// each shader engine tries first, is restored, so the next workgroups go to
+/// the shader engines, CUs and WGPs they would have gone to in the original
+/// run; a checkpoint that predates it starts every XCD at its first shader
+/// engine, and one that predates the CU or WGP cursors starts every shader
+/// engine at its first CU or the first half of its first WGP. The
 /// command processor's own CU round-robin position, used only without shader
 /// engines, and its packet count are saved but not restored.
 /// @param path Path to the binary checkpoint file.

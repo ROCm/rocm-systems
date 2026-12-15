@@ -234,6 +234,12 @@ table ShaderEnginePlacementState {
   // CU for its next ordinary workgroup starts. Older checkpoints omit it, and
   // each engine then starts at its first CU.
   cu_cursors: [uint32];
+  // Per shader engine, the WGP where the search for a WGP for its next
+  // WGP-mode workgroup starts, and the half (0 or 1) of a WGP that workgroup
+  // tries first. Older checkpoints omit them, and each engine then starts at
+  // the first half of its first WGP.
+  wgp_cursors: [uint32];
+  wgp_half_cursors: [uint32];
 }
 
 /// Serialized state of a command processor.

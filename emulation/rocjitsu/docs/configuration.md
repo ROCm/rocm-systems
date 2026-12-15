@@ -617,11 +617,13 @@ checkpoints without shader-array geometry keep CU_ID unsupported.
 
 Checkpoints also preserve each XCD's shader-engine placement: the shader engine
 that receives its next workgroup, and where each shader engine places its next
-cluster and searches first for a CU for its next ordinary workgroup. A restored
-VM therefore places new workgroups on the shader engines and CUs, and reports
-the `HW_ID` shader-engine and CU IDs, that the original VM would have. Older
-checkpoints lack this state, so each XCD starts at its first shader engine and
-each shader engine at its first CU.
+cluster, searches first for a CU for its next ordinary workgroup, and searches
+first for a WGP, and which half of it, for its next WGP-mode workgroup. A
+restored VM therefore places new workgroups on the shader engines, CUs and
+WGPs, and reports the `HW_ID` shader-engine, CU and WGP IDs, that the original
+VM would have. Older checkpoints lack this state, so each XCD starts at its
+first shader engine and each shader engine at its first CU and the first half
+of its first WGP.
 
 A checkpoint stores one compute-unit configuration for the whole topology. Saving
 therefore fails when XCDs hold different numbers of shader engines, shader

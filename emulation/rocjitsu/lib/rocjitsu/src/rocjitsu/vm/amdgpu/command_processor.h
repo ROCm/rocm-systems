@@ -445,36 +445,53 @@ public:
     /// Per SPI, the CU in its own order where its search for a CU for the next
     /// ordinary workgroup starts (ShaderProcessorInput::cu_cursor()).
     std::vector<size_t> cu_cursors;
+    /// Per SPI, the WGP where its search for a WGP for the next WGP-mode
+    /// workgroup starts (ShaderProcessorInput::wgp_cursor()).
+    std::vector<size_t> wgp_cursors;
+    /// Per SPI, the half, 0 or 1, of a WGP that its next WGP-mode workgroup
+    /// tries first (ShaderProcessorInput::wgp_half_cursor()).
+    std::vector<uint32_t> wgp_half_cursors;
 
     bool operator==(const ShaderEnginePlacement &) const = default;
   };
 
   /// @brief This XCD's shader-engine placement, for checkpointing.
   [[nodiscard]] ShaderEnginePlacement shader_engine_placement() const {
-    std::vector<size_t> cu_cursors;
-    cu_cursors.reserve(spis_.size());
+    ShaderEnginePlacement placement{.next_spi = next_spi_,
+                                    .cluster_cursors = spi_cluster_cursors_,
+                                    .cu_cursors = {},
+                                    .wgp_cursors = {},
+                                    .wgp_half_cursors = {}};
     for (const ShaderProcessorInput *spi : spis_) {
-      cu_cursors.push_back(spi->cu_cursor());
+      placement.cu_cursors.push_back(spi->cu_cursor());
+      placement.wgp_cursors.push_back(spi->wgp_cursor());
+      placement.wgp_half_cursors.push_back(spi->wgp_half_cursor());
     }
-    return {.next_spi = next_spi_,
-            .cluster_cursors = spi_cluster_cursors_,
-            .cu_cursors = std::move(cu_cursors)};
+    return placement;
   }
 
   /// @brief Restore a placement that shader_engine_placement() returned on
   /// the same topology, before any workgroup is placed.
   /// @returns false, changing nothing, if @p placement does not name an
-  ///          existing SPI as the next one, and one cluster cursor and one CU
-  ///          cursor that names one of its CUs per SPI.
+  ///          existing SPI as the next one, and per SPI one cluster cursor, one
+  ///          CU cursor that names one of its CUs, one WGP cursor that names one
+  ///          of its WGPs, and one WGP half cursor of 0 or 1.
   bool restore_shader_engine_placement(const ShaderEnginePlacement &placement) {
     if (placement.cluster_cursors.size() != spis_.size() ||
         placement.cu_cursors.size() != spis_.size() ||
+        placement.wgp_cursors.size() != spis_.size() ||
+        placement.wgp_half_cursors.size() != spis_.size() ||
         (spis_.empty() ? placement.next_spi != 0 : placement.next_spi >= spis_.size())) {
       return false;
     }
+    // An SPI without CUs or WGPs keeps its cursor at 0.
+    const auto names_one_of = [](size_t cursor, size_t count) {
+      return count == 0 ? cursor == 0 : cursor < count;
+    };
     for (size_t i = 0; i < spis_.size(); ++i) {
-      const size_t cus = spis_[i]->compute_units().size();
-      if (cus == 0 ? placement.cu_cursors[i] != 0 : placement.cu_cursors[i] >= cus) {
+      if (!names_one_of(placement.cu_cursors[i], spis_[i]->compute_units().size()) ||
+          !names_one_of(placement.wgp_cursors[i], spis_[i]->wgp_count()) ||
+          placement.wgp_half_cursors[i] > 1) {
         return false;
       }
     }
@@ -482,6 +499,7 @@ public:
     spi_cluster_cursors_ = placement.cluster_cursors;
     for (size_t i = 0; i < spis_.size(); ++i) {
       spis_[i]->set_cu_cursor(placement.cu_cursors[i]);
+      spis_[i]->set_wgp_cursor(placement.wgp_cursors[i], placement.wgp_half_cursors[i]);
     }
     return true;
   }

@@ -1673,6 +1673,13 @@ enum class TwoCuLayout {
   /// CU i is CU i % 2 of shader engine i / 2, and takes the register blocks,
   /// LDS and wave slots of index i / 2.
   ShaderEnginePairs,
+  /// One XCD whose one shader engine holds four CUs, two WGPs, in one shader
+  /// array. Every CU takes the register blocks, LDS and wave slots of index 0.
+  ShaderEngineQuad,
+  /// One XCD whose two shader engines each hold four CUs in one shader array.
+  /// CU i is CU i % 4 of shader engine i / 4, and takes the register blocks,
+  /// LDS and wave slots of index i / 4.
+  ShaderEngineQuads,
 };
 
 /// Whether the topology @p layout names spreads its CUs over two XCDs.
@@ -1804,6 +1811,22 @@ util::Result build_two_cu_soc(const TwoSpiDispatch &params, TwoCuSoc &out,
     xcds = xcd(0, shader_engine(0, named_cu_config(0, 0) + "," + named_cu_config(1, 0)) + "," +
                       shader_engine(1, named_cu_config(0, 1) + "," + named_cu_config(1, 1)));
     break;
+  case TwoCuLayout::ShaderEngineQuad:
+  case TwoCuLayout::ShaderEngineQuads: {
+    const uint32_t engines = params.layout == TwoCuLayout::ShaderEngineQuad ? 1 : 2;
+    std::string engine_list;
+    for (uint32_t se = 0; se < engines; ++se) {
+      std::string cus;
+      for (uint32_t cu = 0; cu < 4; ++cu) {
+        paths.push_back("xcd0.se" + std::to_string(se) + ".cu" + std::to_string(cu));
+        cus += (cu ? "," : "") + named_cu_config(cu, se);
+      }
+      engine_list += (se ? "," : "") + shader_engine(se, cus);
+    }
+    cu_xcds.assign(paths.size(), 0);
+    xcds = xcd(0, engine_list);
+    break;
+  }
   }
   std::string links;
   for (size_t cu = 0; cu < paths.size(); ++cu) {
@@ -1816,11 +1839,19 @@ util::Result build_two_cu_soc(const TwoSpiDispatch &params, TwoCuSoc &out,
              R"(.req","dst":")" + xcd_path + ".l2.cpl_" + port + R"(","latency":1,"weight":10})";
   }
   // Shader-array geometry backs the HW_ID CU_ID and WAVE_HW_ID1 WGP_ID reads.
-  // Every shader engine must match it, so only the two-CU engines declare it.
-  const std::string geometry = params.layout == TwoCuLayout::ShaderEnginePairs
-                                   ? R"(,"gpu":{"device":{"num_sdma_engines":0,"num_cu_per_sh":2,)"
-                                     R"("num_shader_arrays_per_engine":1}})"
-                                   : "";
+  // Every shader engine must match it, so only the two- and four-CU engines
+  // declare it.
+  uint32_t cus_per_array = 0;
+  if (params.layout == TwoCuLayout::ShaderEnginePairs) {
+    cus_per_array = 2;
+  } else if (params.layout == TwoCuLayout::ShaderEngineQuad ||
+             params.layout == TwoCuLayout::ShaderEngineQuads) {
+    cus_per_array = 4;
+  }
+  const std::string geometry =
+      cus_per_array ? R"(,"gpu":{"device":{"num_sdma_engines":0,"num_cu_per_sh":)" +
+                          std::to_string(cus_per_array) + R"(,"num_shader_arrays_per_engine":1}})"
+                    : "";
   const std::string json =
       R"({"config_version":1,"max_ticks":100000,"num_threads":1,"vm":{"arch":")" + params.arch +
       R"(")" + geometry + R"(},"topology":{"root":{"name":"soc","type":"soc",
@@ -1877,6 +1908,14 @@ util::Result attach_two_cu_soc(const TwoSpiDispatch &params, config::LoadedConfi
     for (uint32_t se : {0u, 1u}) {
       out.cus.push_back(xcd0->shader_engine(se)->compute_unit(0));
       out.cus.push_back(xcd0->shader_engine(se)->compute_unit(1));
+    }
+    break;
+  case TwoCuLayout::ShaderEngineQuad:
+  case TwoCuLayout::ShaderEngineQuads:
+    for (uint32_t se = 0; se < (params.layout == TwoCuLayout::ShaderEngineQuad ? 1u : 2u); ++se) {
+      for (uint32_t cu = 0; cu < 4; ++cu) {
+        out.cus.push_back(xcd0->shader_engine(se)->compute_unit(cu));
+      }
     }
     break;
   }
@@ -5723,6 +5762,155 @@ TEST(CheckpointTest, RestoredVmResumesEachShaderEnginesCuCursor) {
   const std::map<std::pair<uint32_t, uint32_t>, HwIdPlacement> expected{
       {{1, 0}, {1, 0, 1}}, {{1, 1}, {3, 1, 1}}, {{2, 0}, {0, 0, 0}}};
   EXPECT_EQ(place_after_restore(restored, KD_ADDR), expected);
+}
+
+/// Where a workgroup ran on gfx1100: its CU in topology order and the
+/// WAVE_HW_ID1 WGP_ID, SIMD_ID[0] and SE_ID it read.
+struct WgpHwIdPlacement {
+  uint32_t cu = UINT32_MAX;
+  uint32_t wgp_id = 0;
+  uint32_t simd_id0 = 0;
+  uint32_t se_id = 0;
+
+  bool operator==(const WgpHwIdPlacement &) const = default;
+};
+
+std::ostream &operator<<(std::ostream &os, const WgpHwIdPlacement &placement) {
+  return os << "CU " << placement.cu << " (WGP_ID " << placement.wgp_id << ", SIMD_ID[0] "
+            << placement.simd_id0 << ", SE_ID " << placement.se_id << ")";
+}
+
+/// Parameters of a gfx1100 topology @p layout names, for Wave64 workgroups of
+/// one wave in WGP mode, or CU mode when @p wgp_mode is false.
+TwoSpiDispatch gfx1100_quad_params(TwoCuLayout layout, bool wgp_mode = true) {
+  TwoSpiDispatch params;
+  params.arch = "rdna3";
+  params.layout = layout;
+  params.kernel_vgprs = 32;
+  params.vgpr_granule = 4; // Wave64
+  params.wgp_mode = wgp_mode;
+  return params;
+}
+
+/// Write gfx1100 kernels tagged 0, 1 and 2 at @p kd_addr, 0x100 bytes apart,
+/// in WGP mode but for the last, which runs in CU mode.
+void write_gfx1100_wgp_kernels(TwoCuLayout layout, amdgpu::GpuMemory *memory, uint64_t kd_addr) {
+  for (uint32_t tag = 0; tag < 3; ++tag) {
+    // s_getreg_b32 s5, hwreg(HW_REG_HW_ID1, 8, 1); s_getreg_b32 s7, hwreg(HW_REG_HW_ID1, 10, 4);
+    // s_getreg_b32 s8, hwreg(HW_REG_HW_ID1, 18, 3); s_mov_b32 s6, tag; s_endpgm
+    write_two_cu_kernel(gfx1100_quad_params(layout, tag != 2),
+                        {0xB8850217, 0xB8871A97, 0xB8881497, 0xBE860080 + tag, 0xBFB00000}, memory,
+                        kd_addr + tag * 0x100);
+  }
+}
+
+/// Where each workgroup that halted on @p two ran, by (tag, workgroup id).
+std::map<std::pair<uint32_t, uint32_t>, WgpHwIdPlacement> wgp_placements(const TwoCuSoc &two) {
+  std::map<std::pair<uint32_t, uint32_t>, WgpHwIdPlacement> placements;
+  for (const auto &snapshot : two.halts->snapshots()) {
+    placements[{snapshot.sgpr(6), snapshot.wg_id}] = {
+        two.cu_index(snapshot.cu_id), snapshot.sgpr(7), snapshot.sgpr(5), snapshot.sgpr(8)};
+  }
+  return placements;
+}
+
+/// On gfx1100 @p layout, run @p retired WGP-mode workgroups of the kernel
+/// tagged 0 that write_gfx1100_wgp_kernels() wrote at @p kd_addr, save a
+/// checkpoint, and restore it into @p restored. @p source keeps the VM that
+/// saved it.
+void checkpoint_after_wgp_workgroups(TwoCuLayout layout, uint32_t retired, uint64_t kd_addr,
+                                     TwoCuSoc &source, TwoCuSoc &restored) {
+  const TwoSpiDispatch params = gfx1100_quad_params(layout);
+  util::StringDiagnostic diagnostic;
+  ASSERT_TRUE(build_two_cu_soc(params, source, diagnostic.emitter()).succeeded())
+      << diagnostic.message();
+  write_gfx1100_wgp_kernels(layout, source.soc->memory(), kd_addr);
+  {
+    test::AqlQueue queue(source.soc->memory(), source.soc->xcd(0)->command_processor());
+    queue.dispatch(kd_addr, retired * 64, 64);
+    source.engine->run();
+  }
+  ASSERT_EQ(source.halts->snapshots().size(), retired);
+
+  test::ScopedTempFile file;
+  ASSERT_TRUE(file.initialize("rocjitsu-wgp-cursor-"));
+  ASSERT_TRUE(config::save_checkpoint(file.path(), *source.soc, 0, source.loaded.engine_config, 1,
+                                      diagnostic.emitter())
+                  .succeeded())
+      << diagnostic.message();
+  config::LoadedConfig restored_config;
+  ASSERT_TRUE(test::restore_valid_checkpoint(file.path(), restored_config));
+  ASSERT_TRUE(attach_two_cu_soc(params, std::move(restored_config), restored, diagnostic.emitter())
+                  .succeeded())
+      << diagnostic.message();
+  EXPECT_EQ(restored.soc->xcd(0)->command_processor()->shader_engine_placement(),
+            source.soc->xcd(0)->command_processor()->shader_engine_placement());
+}
+
+TEST(CheckpointTest, RestoredVmResumesEachShaderEnginesWgpCursor) {
+  // WGP-mode workgroups take the WGPs of a shader engine in turn, and the CUs
+  // of a WGP in turn across them. One Wave64 workgroup takes CU 0 of WGP 0, so
+  // the next takes CU 1 of WGP 1, which reads WGP_ID 1 and SIMD_ID[0] 1. After
+  // two, the next takes CU 0 of WGP 0 again, and after three CU 1 of WGP 1.
+  // A VM restored from a checkpoint saved after each count must place its next
+  // workgroup the same way.
+  for (uint32_t retired = 1; retired <= 3; ++retired) {
+    SCOPED_TRACE(testing::Message() << retired << " workgroups before the checkpoint");
+    constexpr uint64_t KD_ADDR = 0x1000;
+    TwoCuSoc source, restored;
+    ASSERT_NO_FATAL_FAILURE(checkpoint_after_wgp_workgroups(TwoCuLayout::ShaderEngineQuad, retired,
+                                                            KD_ADDR, source, restored));
+    const auto placement = source.soc->xcd(0)->command_processor()->shader_engine_placement();
+    EXPECT_EQ(placement.wgp_cursors, (std::vector<size_t>{retired % 2}));
+    EXPECT_EQ(placement.wgp_half_cursors, (std::vector<uint32_t>{retired % 2}));
+
+    constexpr uint64_t kRing = 0xF0200000;
+    test::AqlQueue queue(restored.soc->memory(), restored.soc->xcd(0)->command_processor(), kRing,
+                         test::AqlQueue::DEFAULT_RING_SIZE, kRing + 0x10000, kRing + 0x10008,
+                         kRing + 0x10010, /*xcd_fanout=*/false, /*queue_id=*/2);
+    queue.dispatch(KD_ADDR + 0x100, 64, 64);
+    restored.engine->run();
+    const uint32_t odd = retired % 2;
+    const std::map<std::pair<uint32_t, uint32_t>, WgpHwIdPlacement> expected{
+        {{1, 0}, {3 * odd, odd, odd, 0}}};
+    EXPECT_EQ(wgp_placements(restored), expected);
+  }
+}
+
+TEST(CheckpointTest, RestoredWgpCursorsKeepEachQueuesShaderEngine) {
+  // Two WGP-mode workgroups take CU 0 of the first WGP of each shader engine,
+  // so each engine's next WGP-mode workgroup goes to CU 1 of its second WGP.
+  // After a checkpoint saved then, two more do so, and a CU-mode workgroup
+  // from a queue that may not use shader engine 0's second WGP goes to shader
+  // engine 0's first, which is idle. A VM restored from that checkpoint must
+  // place all three the same way, rather than fill both first WGPs and so
+  // send the CU-mode workgroup to shader engine 1.
+  constexpr uint64_t KD_ADDR = 0x1000;
+  TwoCuSoc source, restored;
+  ASSERT_NO_FATAL_FAILURE(checkpoint_after_wgp_workgroups(TwoCuLayout::ShaderEngineQuads, 2,
+                                                          KD_ADDR, source, restored));
+  const auto placement = source.soc->xcd(0)->command_processor()->shader_engine_placement();
+  EXPECT_EQ(placement.wgp_cursors, (std::vector<size_t>{1, 1}));
+  EXPECT_EQ(placement.wgp_half_cursors, (std::vector<uint32_t>{1, 1}));
+
+  auto *cp = restored.soc->xcd(0)->command_processor();
+  constexpr uint64_t kRingA = 0xF0200000, kRingB = 0xF0400000;
+  test::AqlQueue queue_a(restored.soc->memory(), cp, kRingA, test::AqlQueue::DEFAULT_RING_SIZE,
+                         kRingA + 0x10000, kRingA + 0x10008, kRingA + 0x10010,
+                         /*xcd_fanout=*/false, /*queue_id=*/2);
+  test::AqlQueue queue_b(restored.soc->memory(), cp, kRingB, test::AqlQueue::DEFAULT_RING_SIZE,
+                         kRingB + 0x10000, kRingB + 0x10008, kRingB + 0x10010,
+                         /*xcd_fanout=*/false, /*queue_id=*/3);
+  std::vector<amdgpu::ComputeUnitCore *> allowed = restored.cus;
+  allowed.erase(allowed.begin() + 2, allowed.begin() + 4);
+  cp->set_queue_cu_selection(/*queue_id=*/3, /*process_id=*/0,
+                             amdgpu::QueueCuSelection(std::in_place, std::move(allowed)));
+  queue_a.dispatch(KD_ADDR + 0x100, 2 * 64, 64);
+  queue_b.dispatch(KD_ADDR + 0x200, 64, 64);
+  restored.engine->run();
+  const std::map<std::pair<uint32_t, uint32_t>, WgpHwIdPlacement> expected{
+      {{1, 0}, {3, 1, 1, 0}}, {{1, 1}, {7, 1, 1, 1}}, {{2, 0}, {0, 0, 0, 0}}};
+  EXPECT_EQ(wgp_placements(restored), expected);
 }
 
 TEST(CheckpointTest, SaveRejectsComputeUnitsWithDifferentRegisterBlocks) {
