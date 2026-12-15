@@ -134,7 +134,7 @@ and the tool notes the pass number, ``current_pass``:
 
 .. literalinclude:: ../../../samples/kernel_replay/stream_client.cpp
    :language: cpp
-   :start-at: uint64_t replay_pass_count(
+   :start-at: // The number of passes for a launch of the application's kernels.
    :end-before: // Called for each pass of a kernel launch, before the kernel runs
 
 **It chooses the counters of each pass.** The counter collection service calls the tool before
