@@ -36,6 +36,7 @@ import logging
 import math
 import os
 import pwd
+import random
 import re
 import shlex
 import shutil
@@ -44,6 +45,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1316,6 +1318,45 @@ _MANIFEST_MEDIA_TYPES = ", ".join((
 ))
 
 
+# Docker Hub meters anonymous manifest requests by source IP, so runners that
+# share one egress address share a single budget. Measured from the ruby
+# runners on 2026-12-15: `ratelimit-limit: 100;w=3600`. A nightly fans
+# MADEngine out over workloads, clusters and nodes at once, and that burst
+# can spend the hour, after which the next job is refused before any workload
+# starts (run 49480239678 failed exactly there). The window refills
+# continuously, so waiting is the remedy. Jitter keeps concurrent jobs from
+# returning in lockstep and colliding again. Worst case is about 11 minutes,
+# against a job whose own timeout is hours.
+REGISTRY_RETRIES = 4
+REGISTRY_BACKOFF_S = 30.0
+REGISTRY_BACKOFF_CAP_S = 240.0
+
+
+def _registry_retry_delay(exc: Exception, attempt: int) -> float | None:
+    """Seconds to wait before retrying *exc*, or None if it will never pass.
+
+    Retried: the rate limit, the registry's own 5xx, and transport failures —
+    each of which a later request can still answer. Not retried: a 404, a 401
+    the caller could not satisfy, and a malformed reply, which would only fail
+    again more slowly.
+    """
+    if isinstance(exc, urllib.error.HTTPError):
+        if exc.code != 429 and exc.code < 500:
+            return None
+    elif isinstance(exc, (ValueError, KeyError)):
+        return None
+    delay = min(REGISTRY_BACKOFF_S * 2 ** attempt, REGISTRY_BACKOFF_CAP_S)
+    # Retry-After is authoritative when the registry sends it, but only the
+    # delta-seconds form; the HTTP-date form leaves the computed backoff.
+    after = getattr(exc, "headers", None)
+    if after is not None:
+        try:
+            delay = max(delay, float(after.get("Retry-After") or 0))
+        except (TypeError, ValueError):
+            pass
+    return delay + random.uniform(0, delay / 2)
+
+
 def registry_digest(image: str, timeout: int = 60) -> str:
     """*image* pinned by digest as its registry serves it now, or "" on failure.
 
@@ -1336,31 +1377,41 @@ def registry_digest(image: str, timeout: int = 60) -> str:
         host, path = "registry-1.docker.io", name if rest else f"library/{name}"
     url = f"https://{host}/v2/{path}/manifests/{tag}"
     headers = {"Accept": _MANIFEST_MEDIA_TYPES}
-    try:
+    for attempt in range(REGISTRY_RETRIES + 1):
         try:
-            req = urllib.request.Request(url, headers=headers, method="HEAD")
-            resp = urllib.request.urlopen(req, timeout=timeout)
-        except urllib.error.HTTPError as exc:
-            challenge = exc.headers.get("WWW-Authenticate", "")
-            if exc.code != 401 or not challenge.startswith("Bearer "):
-                raise
-            params = dict(re.findall(r'(\w+)="([^"]*)"', challenge))
-            realm = params.pop("realm")
-            params.setdefault("scope", f"repository:{path}:pull")
-            token_url = f"{realm}?{urllib.parse.urlencode(params)}"
-            with urllib.request.urlopen(token_url, timeout=timeout) as tok:
-                body = json.load(tok)
-            headers["Authorization"] = (
-                f"Bearer {body.get('token') or body.get('access_token')}"
-            )
-            req = urllib.request.Request(url, headers=headers, method="HEAD")
-            resp = urllib.request.urlopen(req, timeout=timeout)
-        with resp:
-            digest = resp.headers.get("Docker-Content-Digest", "")
-    except (OSError, ValueError, KeyError) as exc:
-        log.warning("Could not get the registry digest of %s: %s", image, exc)
-        return ""
-    return f"{name}@{digest}" if digest.startswith("sha256:") else ""
+            try:
+                req = urllib.request.Request(url, headers=headers, method="HEAD")
+                resp = urllib.request.urlopen(req, timeout=timeout)
+            except urllib.error.HTTPError as exc:
+                challenge = exc.headers.get("WWW-Authenticate", "")
+                if exc.code != 401 or not challenge.startswith("Bearer "):
+                    raise
+                params = dict(re.findall(r'(\w+)="([^"]*)"', challenge))
+                realm = params.pop("realm")
+                params.setdefault("scope", f"repository:{path}:pull")
+                token_url = f"{realm}?{urllib.parse.urlencode(params)}"
+                with urllib.request.urlopen(token_url, timeout=timeout) as tok:
+                    body = json.load(tok)
+                headers["Authorization"] = (
+                    f"Bearer {body.get('token') or body.get('access_token')}"
+                )
+                req = urllib.request.Request(url, headers=headers, method="HEAD")
+                resp = urllib.request.urlopen(req, timeout=timeout)
+            with resp:
+                digest = resp.headers.get("Docker-Content-Digest", "")
+        except (OSError, ValueError, KeyError) as exc:
+            delay = (None if attempt == REGISTRY_RETRIES
+                     else _registry_retry_delay(exc, attempt))
+            if delay is None:
+                log.warning("Could not get the registry digest of %s: %s", image, exc)
+                return ""
+            log.warning("Registry digest of %s: %s; retrying in %.0f s "
+                        "(attempt %d of %d)",
+                        image, exc, delay, attempt + 1, REGISTRY_RETRIES)
+            time.sleep(delay)
+            continue
+        return f"{name}@{digest}" if digest.startswith("sha256:") else ""
+    return ""
 
 
 def resolve_base_digest(base_image: str) -> str:

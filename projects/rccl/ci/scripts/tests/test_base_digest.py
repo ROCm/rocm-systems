@@ -22,6 +22,12 @@ class Response(io.BytesIO):
         self.headers = headers or {}
 
 
+def rate_limited(retry_after: str | None = None) -> urllib.error.HTTPError:
+    headers = {"Retry-After": retry_after} if retry_after else {}
+    return urllib.error.HTTPError(
+        "url", 429, "Too Many Requests", headers, None)
+
+
 def unauthorized(scope: str) -> urllib.error.HTTPError:
     challenge = (f'Bearer realm="https://auth.docker.io/token",'
                  f'service="registry.docker.io",scope="{scope}"')
@@ -81,6 +87,126 @@ class RegistryDigestTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "no digest for rocm/primus:gone"):
                 tm.resolve_base_digest("rocm/primus:gone")
         run.assert_not_called()
+
+
+class RateLimitRetryTest(unittest.TestCase):
+    """Docker Hub meters anonymous manifest requests per source IP, and the
+    cluster shares one. The budget refills, so a 429 is worth waiting out."""
+
+    def setUp(self):
+        self.slept = []
+        patches = [
+            mock.patch.object(tm.time, "sleep", self.slept.append),
+            # Pin the jitter so the assertions below are about the backoff.
+            mock.patch.object(tm.random, "uniform", lambda a, b: 0.0),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_rate_limit_is_waited_out(self):
+        replies = [rate_limited(), rate_limited(),
+                   Response({"Docker-Content-Digest": DIGEST})]
+
+        def urlopen(req, timeout):
+            reply = replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        with mock.patch.object(tm.urllib.request, "urlopen", urlopen):
+            self.assertEqual(tm.registry_digest("rocm/primus:v26.4"),
+                             f"rocm/primus@{DIGEST}")
+        self.assertEqual(self.slept, [30.0, 60.0])
+
+    def test_gives_up_after_a_bounded_number_of_attempts(self):
+        attempts = []
+
+        def urlopen(req, timeout):
+            attempts.append(req)
+            raise rate_limited()
+
+        with mock.patch.object(tm.urllib.request, "urlopen", urlopen):
+            self.assertEqual(tm.registry_digest("rocm/primus:v26.4"), "")
+        self.assertEqual(len(attempts), tm.REGISTRY_RETRIES + 1)
+        self.assertEqual(self.slept, [30.0, 60.0, 120.0, 240.0])
+        # Bounded well under the job's own timeout, which is hours.
+        self.assertLess(sum(self.slept), 15 * 60)
+
+    def test_retry_after_outranks_the_backoff(self):
+        replies = [rate_limited("600"),
+                   Response({"Docker-Content-Digest": DIGEST})]
+
+        def urlopen(req, timeout):
+            reply = replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        with mock.patch.object(tm.urllib.request, "urlopen", urlopen):
+            tm.registry_digest("rocm/primus:v26.4")
+        self.assertEqual(self.slept, [600.0])
+
+    def test_an_http_date_retry_after_leaves_the_backoff(self):
+        replies = [rate_limited("Wed, 21 Oct 2026 07:28:00 GMT"),
+                   Response({"Docker-Content-Digest": DIGEST})]
+
+        def urlopen(req, timeout):
+            reply = replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        with mock.patch.object(tm.urllib.request, "urlopen", urlopen):
+            tm.registry_digest("rocm/primus:v26.4")
+        self.assertEqual(self.slept, [30.0])
+
+    def test_server_errors_and_transport_failures_are_retried(self):
+        for failure in (urllib.error.HTTPError("url", 503, "x", {}, None),
+                        urllib.error.URLError("connection reset")):
+            with self.subTest(failure=failure):
+                self.slept.clear()
+                replies = [failure, Response({"Docker-Content-Digest": DIGEST})]
+
+                def urlopen(req, timeout):
+                    reply = replies.pop(0)
+                    if isinstance(reply, Exception):
+                        raise reply
+                    return reply
+
+                with mock.patch.object(tm.urllib.request, "urlopen", urlopen):
+                    self.assertEqual(tm.registry_digest("rocm/primus:v26.4"),
+                                     f"rocm/primus@{DIGEST}")
+                self.assertEqual(self.slept, [30.0])
+
+    def test_permanent_failures_are_not_retried(self):
+        for code in (404, 403):
+            with self.subTest(code=code):
+                attempts = []
+
+                def urlopen(req, timeout):
+                    attempts.append(req)
+                    raise urllib.error.HTTPError("url", code, "x", {}, None)
+
+                with mock.patch.object(tm.urllib.request, "urlopen", urlopen):
+                    self.assertEqual(tm.registry_digest("rocm/primus:gone"), "")
+                self.assertEqual(len(attempts), 1)
+                self.assertEqual(self.slept, [])
+
+    def test_jitter_spreads_concurrent_jobs(self):
+        """Without it, every job rate-limited in the same burst comes back at
+        the same instant and collides again."""
+        draws = []
+
+        def urlopen(req, timeout):
+            raise rate_limited()
+
+        with mock.patch.object(tm.random, "uniform",
+                               lambda a, b: draws.append((a, b)) or b), \
+                mock.patch.object(tm.urllib.request, "urlopen", urlopen):
+            tm.registry_digest("rocm/primus:v26.4")
+        self.assertEqual(draws, [(0, 15.0), (0, 30.0), (0, 60.0), (0, 120.0)])
+        self.assertEqual(self.slept, [45.0, 90.0, 180.0, 360.0])
 
 
 if __name__ == "__main__":
