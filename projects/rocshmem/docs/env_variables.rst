@@ -394,6 +394,16 @@ control the behavior of rocSHMEM.
       - * ``0``: Apply wf_id spreading only for the default (shared) context.
         * ``1``: Apply wf_id spreading for all contexts.
 
+    * - ``ROCSHMEM_SDMA_SPLIT_MIN_BYTES``
+
+        Once a GPU's pod peers outnumber its SDMA engines and remote peers share
+        SDMA queues (for example 4 hosts x 4 GPUs on MI450), alltoall puts of at
+        least this many bytes are split into up to 4 pieces over distinct queues,
+        so every queue carries the same bytes. Layouts with a queue per peer, or
+        ``ROCSHMEM_SDMA_NUM_CHANNELS`` above 1, never split.
+      - ``4194304``
+      - Size in bytes; ``0`` disables splitting.
+
     * - ``ROCSHMEM_LDS_STAGE_TILE_BYTES``
 
         Tile size in bytes for LDS-staged work-group or wave put/get (requires
