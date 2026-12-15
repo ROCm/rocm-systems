@@ -179,6 +179,12 @@ void Heap::SetAccess(hip::Device* device, bool enable) {
 
 // ================================================================================================
 void* MemoryPool::AllocateMemory(size_t size, Stream* stream, void* dptr) {
+  if (state_.use_vm_heap_ && device_->NullStream(false) == nullptr) {
+    // The VM heap maps memory on the null stream. Create it before taking lock_pool_ops_:
+    // creation takes Device::lock_, and the device walks over mem_pools_ hold Device::lock_
+    // while they take lock_pool_ops_. Every later VM heap map or unmap finds the stream.
+    return nullptr;
+  }
   std::scoped_lock lock(lock_pool_ops_);
 
   void* dev_ptr = nullptr;
