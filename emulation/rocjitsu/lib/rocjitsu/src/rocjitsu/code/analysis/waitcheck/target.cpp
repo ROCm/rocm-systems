@@ -9,6 +9,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/vgpr_msb.h"
 #include "rocjitsu/isa/instruction.h"
+#include "rocjitsu/isa/isa_traits.h"
 #include "rocjitsu/isa/operand.h"
 
 namespace rocjitsu {
@@ -311,7 +312,7 @@ bool WaitcheckTarget::is_async_transfer_kind(WaitEventKind kind) {
 
 [[nodiscard]] bool WaitcheckTarget::is_cdna_lds_dma_load(const Instruction &inst,
                                                          rocjitsu::IsaFamily arch) {
-  if (arch != rocjitsu::IsaFamily::Cdna3 && arch != rocjitsu::IsaFamily::Cdna4) {
+  if (!arch_is_cdna_4_or_lower(arch)) {
     return false;
   }
   const MemoryAddressing addressing = inst.amdgpu_memory_addressing();

@@ -31738,6 +31738,9 @@ void KfdIoctlTest::check_cwsr_handler_exec(bool edit) {
   constexpr uint64_t kInterruptedExec = 0x15ULL;
   constexpr uint64_t kHandlerExec = 0xFFFFFFFFULL;
   constexpr uint64_t kDebuggerExec = 0x1FULL;
+  constexpr uint64_t kInitialVcc = 0x123456789abcdef0ULL;
+  constexpr uint64_t kEditedVcc = 0xfeedbeefULL;
+  constexpr uint32_t kSgprs = 96; // VCC shares s[94:95] in the live wave.
   const auto pid = static_cast<uint32_t>(getpid());
 
   std::vector<uint8_t> code_page(4096);
@@ -31809,12 +31812,13 @@ void KfdIoctlTest::check_cwsr_handler_exec(bool edit) {
     (void)vm_write32(kTrapHandlerAddress + i * 4, trap_handler[i], driver_->local_process_id());
   }
 
-  auto *wave = cu->dispatch_wf(/*wg_id=*/0, kKernelAddress, /*sgprs=*/16, /*vgprs=*/4);
+  auto *wave = cu->dispatch_wf(/*wg_id=*/0, kKernelAddress, /*sgprs=*/kSgprs, /*vgprs=*/4);
   ASSERT_NE(wave, nullptr);
   wave->set_process_id(driver_->local_process_id());
   wave->set_queue_id(create.queue_id);
   wave->set_dispatch_id(7);
   wave->set_exec(kInterruptedExec);
+  wave->set_vcc_raw(kInitialVcc);
 
   // Consume EC_QUEUE_NEW the way rocdbgapi does at attach; until it is cleared
   // the queue reads as invalid and cannot be suspended.
@@ -31847,7 +31851,7 @@ void KfdIoctlTest::check_cwsr_handler_exec(bool edit) {
   ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &control), 1);
 
   std::vector<rocjitsu::kmd::CwsrWaveState> states(1);
-  states[0].num_sgprs = 16;
+  states[0].num_sgprs = kSgprs;
   states[0].num_vgprs = 4;
   ASSERT_TRUE(rocjitsu::kmd::deserialize_queue_cwsr(
       kCwsrAddress, kCwsrSize, states,
@@ -31856,10 +31860,12 @@ void KfdIoctlTest::check_cwsr_handler_exec(bool edit) {
   // The debugger sees the application's lanes, and the live register is
   // untouched by having published them.
   EXPECT_EQ(states[0].exec, kInterruptedExec);
+  EXPECT_EQ(states[0].vcc, kInitialVcc);
   EXPECT_EQ(wave->exec(), kHandlerExec);
 
   if (edit) {
     states[0].exec = kDebuggerExec;
+    states[0].vcc = kEditedVcc;
   }
   ASSERT_TRUE(rocjitsu::kmd::serialize_queue_cwsr(
                   kCwsrAddress, kCwsrSize, states,
@@ -31918,6 +31924,7 @@ void KfdIoctlTest::check_cwsr_handler_exec(bool edit) {
   EXPECT_FALSE(wave->in_trap_handler());
   EXPECT_TRUE(wave->debug_halted());
   EXPECT_EQ(wave->exec(), edit ? kDebuggerExec : kHandlerExec);
+  EXPECT_EQ(wave->vcc(), edit ? kEditedVcc : kInitialVcc);
 }
 
 TEST_F(KfdIoctlTest, DbgTrapCwsrShadowsTrapHandlerRegistersAndRoutesDebuggerEdits) {

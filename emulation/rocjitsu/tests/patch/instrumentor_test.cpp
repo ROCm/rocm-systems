@@ -3127,9 +3127,14 @@ TEST(InstrumentorProbePatch, RejectsGfx1251ProbeForGfx1250Destination) {
       << "error was: " << result.errors.front();
 }
 
-TEST(InstrumentorProbePatch, Cdna3ReturnLinkMustBeOrdinaryInThePatchedAllocation) {
-  constexpr auto arch = rocjitsu::IsaFamily::Cdna3;
-  constexpr auto mach = EF_AMDGPU_MACH_AMDGCN_GFX942;
+class Gfx9ProbeAliases : public testing::TestWithParam<rocjitsu::IsaFamily> {};
+
+INSTANTIATE_TEST_SUITE_P(Instrumentor, Gfx9ProbeAliases,
+                         testing::Values(rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4));
+
+TEST_P(Gfx9ProbeAliases, ReturnLinkMustBeOrdinaryInThePatchedAllocation) {
+  const auto arch = GetParam();
+  const uint32_t mach = elf_mach_for_arch(arch);
   const auto set_s8 = build_s_mov_b32(8, 133, arch);
   const auto end = build_s_endpgm(arch);
   const auto set_vcc = build_s_mov_b64(106, 128, arch);
@@ -3306,9 +3311,9 @@ TEST(InstrumentorProbePatch, Cdna3BeforeInstChecksBothPathsThroughReturningHelpe
   }
 }
 
-TEST(InstrumentorProbePatch, Cdna3RegisterGrowthPreservesNumericGuestAliases) {
-  constexpr auto arch = rocjitsu::IsaFamily::Cdna3;
-  constexpr auto mach = EF_AMDGPU_MACH_AMDGCN_GFX942;
+TEST_P(Gfx9ProbeAliases, RegisterGrowthPreservesNumericGuestAliases) {
+  const auto arch = GetParam();
+  const uint32_t mach = elf_mach_for_arch(arch);
   const auto probe = test::make_amdgpu_probe_elf("growth", {0xbed00082u, 0xbe801d1eu}, mach);
   const AmdGpuCodeObject probe_obj(probe.data(), probe.size());
   // A 48-register wave backs FLAT_SCRATCH at s[42:43] and VCC at s[46:47].
@@ -3345,9 +3350,9 @@ TEST(InstrumentorProbePatch, Cdna3RegisterGrowthPreservesNumericGuestAliases) {
   }
 }
 
-TEST(InstrumentorProbePatch, Cdna3ProbeBodyCannotWriteFlatScratchBacking) {
-  constexpr auto arch = rocjitsu::IsaFamily::Cdna3;
-  constexpr auto mach = EF_AMDGPU_MACH_AMDGCN_GFX942;
+TEST_P(Gfx9ProbeAliases, ProbeBodyCannotWriteFlatScratchBacking) {
+  const auto arch = GetParam();
+  const uint32_t mach = elf_mach_for_arch(arch);
   const auto ret = build_s_setpc_b64(30, arch);
   ASSERT_TRUE(ret.succeeded());
   struct Case {
@@ -4209,7 +4214,8 @@ TEST(InstrumentorEntryPrologue, AWiderVgprAllocationAdmitsAFifthArgument) {
   namespace kd = rocjitsu::amdhsa;
   const auto target = test::make_kernarg_kernel_elf(
       {0xBF800000u, 0xBF800000u}, /*private_bytes=*/0, EF_AMDGPU_MACH_AMDGCN_GFX950,
-      kTestKernargSize, /*wave32=*/false, /*granulated_sgpr_count=*/3, /*entry_text_offset=*/0,
+      kTestKernargSize, /*wave32=*/false, test::kCallableProbeGranulatedSgprCount,
+      /*entry_text_offset=*/0,
       /*granulated_vgpr_count=*/1, /*accum_offset=*/1);
 
   // The patch outcome turns on the AGPR window alone, so check that the helper
@@ -4359,7 +4365,7 @@ TEST(InstrumentorEntryPrologue, StubKeepsANonzeroEntryResidue) {
   auto target = test::make_kernarg_kernel_elf(
       {0xBF800000u, 0xBF800000u, 0xBF800000u, 0xBF800000u, 0xBF810000u}, /*private_bytes=*/0,
       EF_AMDGPU_MACH_AMDGCN_GFX950, kTestKernargSize, /*wave32=*/false,
-      /*granulated_sgpr_count=*/3, kEntry);
+      test::kCallableProbeGranulatedSgprCount, kEntry);
   auto probe = make_gfx950_probe_elf("rj_test_probe", {kProbeSetpcS30S31});
   AmdGpuCodeObject obj(target.data(), target.size());
   AmdGpuCodeObject probe_obj(probe.data(), probe.size());
@@ -5286,7 +5292,7 @@ protected:
   std::vector<uint8_t> kernel_elf(const std::vector<uint32_t> &body, uint32_t private_bytes,
                                   uint32_t granulated_vgpr_count = 0, uint32_t accum_offset = 0) {
     const uint32_t granulated_sgpr_count =
-        arch() == rocjitsu::IsaFamily::Cdna3 ? test::kCallableProbeGranulatedSgprCount : 3u;
+        arch() == rocjitsu::IsaFamily::Rdna4 ? 3u : test::kCallableProbeGranulatedSgprCount;
     return a_.make_kernel(body, private_bytes, granulated_sgpr_count, granulated_vgpr_count,
                           accum_offset);
   }
@@ -7551,7 +7557,7 @@ void expect_hazard_patch(rocjitsu::IsaFamily arch, uint32_t flags, std::vector<u
   probe_words.push_back(ret.value());
   const bool wave32 = arch == rocjitsu::IsaFamily::Cdna5 || arch == rocjitsu::IsaFamily::Rdna4;
   const uint32_t granulated_sgpr_count =
-      arch == rocjitsu::IsaFamily::Cdna3 ? test::kCallableProbeGranulatedSgprCount : 3u;
+      arch == rocjitsu::IsaFamily::Rdna4 ? 3u : test::kCallableProbeGranulatedSgprCount;
   const uint32_t sgpr_count = (granulated_sgpr_count + 1) * 8;
   const std::vector<uint8_t> image = test::with_resource_metadata(
       make_amdgpu_kernel_elf(guest, 64, granulated_sgpr_count, flags, 7, wave32 ? 0 : 7, false,
@@ -9593,8 +9599,8 @@ TEST(InstrumentorDisjointEntries, EntryOnlyRequestAcceptsNativeAbortTrapAsPathTe
     const std::vector<uint32_t> words = {nop.value(), end.value(), nop.value(), trap.value(),
                                          test_case.branch_after_trap ? dead_branch.value()
                                                                      : end.value()};
-    std::vector<uint8_t> image =
-        make_amdgpu_two_kernel_elf(words, 0, 3, EF_AMDGPU_MACH_AMDGCN_GFX950);
+    std::vector<uint8_t> image = make_amdgpu_two_kernel_elf(
+        words, 0, test::kCallableProbeGranulatedSgprCount, EF_AMDGPU_MACH_AMDGCN_GFX950);
     std::vector<KernelDescriptorInfo> kernels = entry_growth_kernels(image);
     ASSERT_EQ(kernels.size(), 2u);
     amdhsa::kernel_descriptor_t native = kernels[1].descriptor;
@@ -9666,7 +9672,8 @@ TEST(InstrumentorDisjointEntries, EntryOnlyRequestRejectsNativeDebugBranchesInto
       EXPECT_EQ(*decoded->branch_offset_bytes(), -12);
     }
     std::vector<uint8_t> image = make_amdgpu_two_kernel_elf(
-        {nop.value(), end.value(), instruction, end.value()}, 0, 3, EF_AMDGPU_MACH_AMDGCN_GFX950);
+        {nop.value(), end.value(), instruction, end.value()}, 0,
+        test::kCallableProbeGranulatedSgprCount, EF_AMDGPU_MACH_AMDGCN_GFX950);
     std::vector<KernelDescriptorInfo> kernels = entry_growth_kernels(image);
     ASSERT_EQ(kernels.size(), 2u);
     amdhsa::kernel_descriptor_t native = kernels[1].descriptor;

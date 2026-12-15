@@ -234,7 +234,9 @@ struct WaitcheckReport {
 /// @brief Return the rocjitsu ISA family supported by waitcheck for @p target.
 ///
 /// @details Unsupported targets return rocjitsu::IsaFamily::Invalid.
-[[nodiscard]] rocjitsu::IsaFamily waitcheck_arch_for_target(rj_code_target_id_t target);
+[[nodiscard]] IsaFamily
+waitcheck_arch_for_target(rj_code_target_id_t target,
+                          const IsaTargetRegistry &registry = default_isa_target_registry());
 
 /// @brief Conventional wavefront size for a descriptor-less code object.
 ///
@@ -292,8 +294,6 @@ public:
                                               WaitcheckOptions options) const;
 
 private:
-  friend WaitcheckReport analyze_rdna1_waitcnts_for_qualification(const CodeObject &,
-                                                                  WaitcheckOptions);
   struct Unindexed {
     std::string_view name;
     std::optional<uint64_t> entry;
@@ -315,7 +315,8 @@ private:
 /// offline analysis. The allocation and argument fields of a merged group do
 /// not describe any particular dispatch. Use waitcheck_kernels_exact() for individual descriptors.
 [[nodiscard]] std::vector<WaitcheckKernelInfo>
-waitcheck_kernels(const AmdGpuCodeObject &code_object, WaitcheckKernelCoverage *coverage = nullptr);
+waitcheck_kernels(const AmdGpuCodeObject &code_object, WaitcheckKernelCoverage *coverage = nullptr,
+                  const IsaTargetRegistry &registry = default_isa_target_registry());
 
 /// @brief Discover one kernel record for each AMDHSA dispatch descriptor.
 /// @param code_object Final AMDGPU device object.
@@ -325,7 +326,8 @@ waitcheck_kernels(const AmdGpuCodeObject &code_object, WaitcheckKernelCoverage *
 /// bounds.
 [[nodiscard]] std::vector<WaitcheckKernelInfo>
 waitcheck_kernels_exact(const AmdGpuCodeObject &code_object,
-                        WaitcheckKernelCoverage *coverage = nullptr);
+                        WaitcheckKernelCoverage *coverage = nullptr,
+                        const IsaTargetRegistry &registry = default_isa_target_registry());
 
 /// @brief Analyze one stream of 32-bit instruction words.
 ///
@@ -347,14 +349,6 @@ waitcheck_kernels_exact(const AmdGpuCodeObject &code_object,
 [[nodiscard]] WaitcheckReport analyze_waitcnts(const CodeObject &code_object,
                                                rocjitsu::IsaFamily arch,
                                                WaitcheckOptions options = {});
-
-/// @brief Analyze RDNA1 code objects for internal regression and corpus qualification.
-///
-/// @details Ordinary waitcheck target selection remains unchanged. This entry
-/// point is limited to explicit qualification of finalized RDNA1 code objects.
-[[nodiscard]] WaitcheckReport
-analyze_rdna1_waitcnts_for_qualification(const CodeObject &code_object,
-                                         WaitcheckOptions options = {});
 
 /// @brief Analyze all merged entry/wave groups at @p kernel_entry_offset.
 ///

@@ -148,7 +148,7 @@ target_link_libraries(
 add_library(rocjitsu_waitcheck SHARED $<TARGET_OBJECTS:rocjitsu_waitcheck_api>)
 target_link_libraries(
     rocjitsu_waitcheck
-    PRIVATE rocjitsu_waitcheck_internal rocjitsu_amdgpu_isa_model_registry
+    PRIVATE rocjitsu_waitcheck_internal rocjitsu_waitcheck_model_registry
 )
 set_target_properties(rocjitsu_waitcheck PROPERTIES VERSION 1.0.0 SOVERSION 1)
 rj_configure_target(rocjitsu_waitcheck PRIVATE_INCLUDES WARNINGS HIDDEN)

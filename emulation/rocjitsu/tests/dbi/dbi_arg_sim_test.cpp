@@ -374,8 +374,7 @@ TEST(DbiAfterInstSim, ProbeObservesTheResultAndPreservesLiveGuestDefinitions) {
                                            test::make_mov_vgpr_inline(0, kAnchorResult), kMovV1V0,
                                            guest_move.value(), endpgm.value()};
       const bool wave32 = arch.arch == rocjitsu::IsaFamily::Rdna4;
-      const uint32_t granulated_sgpr_count =
-          arch.arch == rocjitsu::IsaFamily::Cdna3 ? test::kCallableProbeGranulatedSgprCount : 3u;
+      const uint32_t granulated_sgpr_count = wave32 ? 3u : test::kCallableProbeGranulatedSgprCount;
       const std::vector<uint8_t> image =
           wave32 ? test::make_gfx1200_wave32_kernel_elf(guest, 64, 3)
                  : test::make_amdgpu_kernel_elf(guest, 64, granulated_sgpr_count, arch.e_flags);
@@ -453,7 +452,7 @@ TEST(DbiAfterInstSim, RejectsGprIndexEnableWhileBeforeInstPreservesTheDisplacedR
       test::make_gfx950_kernel_elf({test::make_mov_vgpr_inline(7, kDisplacedV7Value),
                                     index_displacement.value(), enable, nop.value(), disable,
                                     readback.value(), endpgm.value()},
-                                   /*private_bytes=*/64, /*granulated_sgpr_count=*/3,
+                                   /*private_bytes=*/64, test::kCallableProbeGranulatedSgprCount,
                                    /*granulated_vgpr_count=*/3, /*accum_offset=*/1),
       kArch);
   const std::vector<uint8_t> probe = test::make_gfx950_probe_elf(
@@ -528,8 +527,9 @@ TEST(DbiAfterInstSim, RejectsFutureIndexedReadsWhileDirectReadsPreserveGuestStat
     ASSERT_NO_FATAL_FAILURE(baseline.initialize("cdna4", 64));
     EXPECT_EQ(baseline.run_and_read_vgpr(guest, 64, 2), std::vector<uint32_t>(64, kGuestV7Value));
 
-    const std::vector<uint8_t> image =
-        test::with_descriptor_metadata(test::make_gfx950_kernel_elf(guest, 64, 3, 3, 1), kArch);
+    const std::vector<uint8_t> image = test::with_descriptor_metadata(
+        test::make_gfx950_kernel_elf(guest, 64, test::kCallableProbeGranulatedSgprCount, 3, 1),
+        kArch);
     const AmdGpuCodeObject object(image.data(), image.size());
     Instrumentor instrumentor(object, kArch);
     instrumentor.add_point({.anchor_offset = 8,
@@ -583,8 +583,9 @@ TEST(DbiAfterInstSim, PreservesGuestValueReadByResolvedHelper) {
     ASSERT_NO_FATAL_FAILURE(baseline.initialize("cdna4", 64));
     EXPECT_EQ(baseline.run_and_read_vgpr(guest, 64, 2), std::vector<uint32_t>(64, 9));
 
-    const std::vector<uint8_t> image =
-        test::with_descriptor_metadata(test::make_gfx950_kernel_elf(guest, 64, 3, 3, 1), kArch);
+    const std::vector<uint8_t> image = test::with_descriptor_metadata(
+        test::make_gfx950_kernel_elf(guest, 64, test::kCallableProbeGranulatedSgprCount, 3, 1),
+        kArch);
     const AmdGpuCodeObject object(image.data(), image.size());
     Instrumentor instrumentor(object, kArch);
     instrumentor.add_point({.anchor_offset = 4,

@@ -47,7 +47,7 @@ target_link_libraries(
         rocjitsu_cli
         rocjitsu_cli_json
         rocjitsu_waitcheck_internal
-        rocjitsu_amdgpu_isa_model_registry
+        rocjitsu_waitcheck_model_registry
         rocjitsu_executable
 )
 rj_configure_target(rj_waitcheck PRIVATE_INCLUDES WARNINGS)

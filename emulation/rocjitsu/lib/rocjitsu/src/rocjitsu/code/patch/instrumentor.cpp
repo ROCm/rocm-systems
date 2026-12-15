@@ -782,7 +782,8 @@ std::optional<uint8_t> common_wavefront_size(rocjitsu::IsaFamily arch,
 bool check_probe_special_state(const ProbeClobberSummary &summary, rocjitsu::IsaFamily arch,
                                std::span<const uint32_t> allocations, std::string *error_out) {
   const bool writes_backing =
-      arch == rocjitsu::IsaFamily::Cdna3 && std::ranges::any_of(allocations, [&](uint32_t count) {
+      arch_uses_legacy_flat_scratch_sgprs(arch) &&
+      std::ranges::any_of(allocations, [&](uint32_t count) {
         const auto base = cdna3::flat_scratch_base(cdna3::sgpr_alias_end(count));
         return summary.ordinary_clobbers.intersects(RegisterRef{RegClass::SGPR, base, 2});
       });
@@ -1824,7 +1825,7 @@ bool mode_state_is_preserved_in_closed_text(const std::vector<std::unique_ptr<Ba
     const std::vector<BasicBlock *> reached =
         reachable_kernel_blocks(blocks, offsets, positions, *entry, spec);
     const std::unordered_set<BasicBlock *> reachable(reached.begin(), reached.end());
-    const uint32_t ordinary = arch == rocjitsu::IsaFamily::Cdna3
+    const uint32_t ordinary = arch_uses_legacy_flat_scratch_sgprs(arch)
                                   ? cdna3::flat_scratch_base(cdna3::sgpr_alias_end(*count))
                                   : ordinary_sgpr_bound(arch, *count);
     if (kernel_has_unknown_target(*entry, spec, offsets, reachable, ordinary, proven_reentries,
@@ -1840,25 +1841,23 @@ bool mode_state_is_preserved_in_closed_text(const std::vector<std::unique_ptr<Ba
 
 // Shared code must satisfy every kernel that can execute a probe. Keep an
 // unresolved caller among the possible owners of every site.
-std::unordered_map<uint64_t, std::vector<uint32_t>>
-cdna3_probe_sgpr_counts(const std::vector<std::unique_ptr<BasicBlock>> &blocks,
-                        std::span<const KernelDescriptorInfo> kernels,
-                        std::span<const ResolvedInstrumentationSite> sites,
-                        uint64_t source_text_size) {
+std::unordered_map<uint64_t, std::vector<uint32_t>> gfx9_probe_sgpr_counts(
+    rocjitsu::IsaFamily arch, const std::vector<std::unique_ptr<BasicBlock>> &blocks,
+    std::span<const KernelDescriptorInfo> kernels,
+    std::span<const ResolvedInstrumentationSite> sites, uint64_t source_text_size) {
   std::unordered_map<uint64_t, std::vector<uint32_t>> owners;
   const auto offsets = build_block_offset_index(blocks);
   const auto positions = build_block_position_index(blocks);
   std::vector<uint32_t> all_counts;
   for (const auto &kernel : kernels) {
-    const uint32_t count =
-        *AmdGpuCodeObject::min_kernel_sgpr_count(rocjitsu::IsaFamily::Cdna3, std::span(&kernel, 1));
+    const uint32_t count = *AmdGpuCodeObject::min_kernel_sgpr_count(arch, std::span(&kernel, 1));
     all_counts.push_back(count);
     auto *entry = block_for_offset(offsets, kernel.entry_text_offset);
     KernelScopeSpec spec;
     bool missing_firmware_entry = false;
-    if (has_kernarg_preload_firmware_entry(kernel, rocjitsu::IsaFamily::Cdna3)) {
+    if (has_kernarg_preload_firmware_entry(kernel, arch)) {
       const std::optional<uint64_t> firmware =
-          kernarg_preload_firmware_entry(kernel, rocjitsu::IsaFamily::Cdna3, source_text_size);
+          kernarg_preload_firmware_entry(kernel, arch, source_text_size);
       BasicBlock *extra = firmware ? block_for_offset(offsets, *firmware) : nullptr;
       missing_firmware_entry = extra == nullptr || extra->start_offset() != *firmware;
       if (!missing_firmware_entry) {
@@ -4048,12 +4047,10 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
         const std::array source_kernel{plan.kernel};
         // gfx942/gfx950 round physical SGPR storage to 16 dwords. The
         // FLAT_SCRATCH, XNACK_MASK and VCC pairs alias its final six slots.
-        const auto alias_end = [](uint32_t requested) {
-          return std::min(amdgpu::kVccSelectorLast + 1, std::max(16u, (requested + 15u) & ~15u));
-        };
         const uint32_t old_end =
-            alias_end(*AmdGpuCodeObject::min_kernel_sgpr_count(arch_, source_kernel));
-        const uint32_t new_end = alias_end(plan.resources.sgprs + kCdnaSpecialSgprTailReserve);
+            cdna3::sgpr_alias_end(*AmdGpuCodeObject::min_kernel_sgpr_count(arch_, source_kernel));
+        const uint32_t new_end =
+            cdna3::sgpr_alias_end(plan.resources.sgprs + kCdnaSpecialSgprTailReserve);
         const auto uses_alias = [&](uint32_t end) {
           return plan.guest_registers.intersects(
               {RegClass::SGPR, static_cast<uint16_t>(end - kCdnaSpecialSgprTailReserve),
@@ -4478,10 +4475,11 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
   // size is written back to the descriptor after all sites succeed.
   std::optional<SpillManager> spills;
 
-  std::unordered_map<uint64_t, std::vector<uint32_t>> cdna3_owners;
-  if (arch_ == rocjitsu::IsaFamily::Cdna3 && kernels.size() > 1 && !resolved.probes.empty()) {
-    cdna3_owners =
-        cdna3_probe_sgpr_counts(blocks_, kernels, sites, obj_.text_sections().front()->size());
+  std::unordered_map<uint64_t, std::vector<uint32_t>> gfx9_owners;
+  if (arch_uses_legacy_flat_scratch_sgprs(arch_) && kernels.size() > 1 &&
+      !resolved.probes.empty()) {
+    gfx9_owners = gfx9_probe_sgpr_counts(arch_, blocks_, kernels, sites,
+                                         obj_.text_sections().front()->size());
   }
 
   std::vector<AppliedSite> applied;
@@ -4504,11 +4502,11 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
 
       const uint32_t default_count = kernel_sgpr_count.value_or(0);
       std::span<const uint32_t> allocations(&default_count, 1);
-      if (!cdna3_owners.empty()) {
-        allocations = cdna3_owners.at(site.anchor_offset);
+      if (!gfx9_owners.empty()) {
+        allocations = gfx9_owners.at(site.anchor_offset);
       }
       const uint32_t site_sgpr_count = std::ranges::min(allocations);
-      // The kernel must own an ordinary pair throughout the call. On gfx942 an
+      // The kernel must own an ordinary pair throughout the call. On gfx9 an
       // in-bounds pair can still be the physical backing of VCC or FLAT_SCRATCH.
       if (is_valid_probe_abi(probe.abi)) {
         const uint16_t link_base = probe.abi.link_pair_base;
@@ -4521,7 +4519,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
           continue;
         }
         const auto alias = std::ranges::find_if(allocations, [&](uint32_t count) {
-          return arch_ == rocjitsu::IsaFamily::Cdna3 &&
+          return arch_uses_legacy_flat_scratch_sgprs(arch_) &&
                  cdna3::sgpr_pair_overlaps_vcc_or_flat_scratch(count, link_base);
         });
         if (alias != allocations.end()) {
@@ -4997,7 +4995,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
         result.errors.emplace_back("instrumentation exceeds the bounded register allocation");
         return result;
       }
-      if (arch_ == rocjitsu::IsaFamily::Cdna3) {
+      if (arch_uses_legacy_flat_scratch_sgprs(arch_)) {
         const uint32_t old_end =
             cdna3::sgpr_alias_end(*AmdGpuCodeObject::min_kernel_sgpr_count(arch_, kernels));
         const uint32_t new_end =

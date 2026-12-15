@@ -11,6 +11,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
+#include "rocjitsu/isa/isa_traits.h"
 #include "rocjitsu/isa/target_registry.h"
 
 #include <algorithm>
@@ -426,22 +427,10 @@ util::FailureOr<WaitcheckStreamReport> analyze_stream(std::span<const uint32_t> 
                                                       rj_code_target_id_t target, Decoder &decoder,
                                                       WaitcheckStreamOptions options,
                                                       const util::DiagnosticEmitter &emit_error) {
-  // Runtime diagnostics share the counter model but also support older GPUs.
-  // Keep stream analysis limited to its independently qualified architectures.
-  switch (arch) {
-  case rocjitsu::IsaFamily::Cdna3:
-  case rocjitsu::IsaFamily::Cdna4:
-  case rocjitsu::IsaFamily::Cdna5:
-  case rocjitsu::IsaFamily::Rdna3:
-  case rocjitsu::IsaFamily::Rdna3_5:
-  case rocjitsu::IsaFamily::Rdna4:
-    break;
-  default:
+  if (amdgpu::waitcnt_model(arch).failed())
     return emit_error.emit() << "unsupported waitcheck architecture";
-  }
   if ((options.wave_size != 32 && options.wave_size != 64) ||
-      ((arch == rocjitsu::IsaFamily::Cdna3 || arch == rocjitsu::IsaFamily::Cdna4) &&
-       options.wave_size != 64)) {
+      (arch_is_cdna_4_or_lower(arch) && options.wave_size != 64)) {
     return emit_error.emit() << "invalid waitcheck wave size";
   }
   if (options.expert_scheduling && !amdgpu::supports_expert_scheduling(arch)) {

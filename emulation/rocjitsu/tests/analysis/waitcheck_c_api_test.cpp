@@ -1070,13 +1070,32 @@ TEST(WaitcheckCApiTest, RejectsUninitializedOrWrongVersionStructures) {
             ROCJITSU_STATUS_INVALID_ARGUMENT);
 }
 
-TEST(WaitcheckCApiTest, RetainsInferredTargetWhenTargetIsUnsupported) {
+TEST(WaitcheckCApiTest, RelatedRdna2MachineReportsInstructionSpacing) {
+  // gfx1035 has no standalone execution provider.
   const auto image = rocjitsu::waitcheck_test::make_gfx_code_object(
-      {0xBFB00000U}, rocjitsu::EF_AMDGPU_MACH_AMDGCN_GFX90A);
+      {0xdd008000u, 0x007d0408u, 0xbfa50000u, 0xbf810000u}, // global_atomic_fmax, s_denorm_mode
+      /*mach=*/0x3d, /*wave32=*/true, /*allocation_alias=*/false);
+  CallbackState state;
+  const auto options = callback_options(state);
+  auto result = initialized_result();
+  ASSERT_EQ(rj_experimental_waitcheck_analyze(image.data(), image.size(), &options, &result),
+            ROCJITSU_STATUS_SUCCESS);
+  EXPECT_EQ(result.target, ROCJITSU_CODE_TARGET_GFX1035);
+  EXPECT_STREQ(rj_experimental_waitcheck_target_name(result.target), "gfx1035");
+  ASSERT_EQ(state.diagnostics.size(), 1u);
+  EXPECT_EQ(state.diagnostics[0].code,
+            ROCJITSU_EXPERIMENTAL_WAITCHECK_DIAGNOSTIC_INSTRUCTION_SPACING);
+  EXPECT_EQ(state.diagnostics[0].counter, ROCJITSU_EXPERIMENTAL_WAITCHECK_COUNTER_INVALID);
+  EXPECT_EQ(state.diagnostics[0].required_count, 3u);
+}
+
+TEST(WaitcheckCApiTest, RetainsGfx90aTarget) {
+  const auto image = rocjitsu::waitcheck_test::make_gfx_code_object(
+      {0xBF810000U}, rocjitsu::EF_AMDGPU_MACH_AMDGCN_GFX90A);
   rj_experimental_waitcheck_result_t result = initialized_result();
 
   EXPECT_EQ(rj_experimental_waitcheck_analyze(image.data(), image.size(), nullptr, &result),
-            ROCJITSU_STATUS_INVALID_CODE_OBJECT);
+            ROCJITSU_STATUS_SUCCESS);
   EXPECT_EQ(result.target, ROCJITSU_CODE_TARGET_GFX90A);
   EXPECT_STREQ(rj_experimental_waitcheck_target_name(result.target), "gfx90a");
   EXPECT_STREQ(rj_experimental_waitcheck_target_name(ROCJITSU_CODE_TARGET_INVALID), "unknown");

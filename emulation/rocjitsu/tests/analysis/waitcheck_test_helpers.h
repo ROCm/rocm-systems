@@ -1169,7 +1169,7 @@ inline WaitcheckReport analyze_rdna1_workgroup_id_x(const std::vector<uint32_t> 
   std::memcpy(image.data() + rodata.sh_offset, &group_segment_bytes, sizeof(group_segment_bytes));
   std::memcpy(image.data() + rodata.sh_offset + 52, &rsrc2, sizeof(rsrc2));
   AmdGpuCodeObject object(image.data(), image.size());
-  return analyze_rdna1_waitcnts_for_qualification(object);
+  return analyze_waitcnts(object, rocjitsu::IsaFamily::Rdna1);
 }
 
 } // namespace waitcheck_helpers

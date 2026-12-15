@@ -8,6 +8,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/machine_insts_cdna.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/register_modifiers.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
+#include "rocjitsu/isa/isa_traits.h"
 #include "rocjitsu/isa/operand.h"
 
 #include <cstring>
@@ -402,13 +403,15 @@ void add_window(SpacingWindows &dst, const SpacingWindow &window) {
   it->defs |= window.defs;
   it->inputs |= window.inputs;
   it->vcc_words |= window.vcc_words;
+  it->via_dgemm |= window.via_dgemm;
   it->remaining = std::max(it->remaining, window.remaining);
   it->active_remaining = std::max(it->active_remaining, window.active_remaining);
   it->implies_active_exec &= window.implies_active_exec;
 }
 
-// CDNA3 ISA 7.5 and CDNA4 ISA 7.6, dense VOP3P matrix instructions.
-// A/B and ordinary VALU reads use one deadline. Memory and C can differ.
+// Dense VOP3P matrix instructions, CDNA1/2 ISA 7.2, CDNA3 7.5, CDNA4 7.6.
+// CDNA1 uses a distinct accumulator pipeline. On CDNA2-4 an ordinary
+// VALU and factors A/B use the same deadline. Memory and C can differ.
 struct MfmaTiming {
   uint8_t valu = 0;
   uint8_t memory = 0;
@@ -417,7 +420,11 @@ struct MfmaTiming {
   uint8_t passes = 0; // SGEMM and XDL
   bool xdl = false;
 
+  bool dgemm() const { return valu && !passes; }
+
   uint8_t accumulator(MfmaTiming reader, bool same_opcode, bool exact, IsaFamily arch) const {
+    if (arch == IsaFamily::Cdna1)
+      return exact && passes == reader.passes ? 0 : 2;
     if (same_opcode && exact)
       return same_c;
     if (!xdl && reader.xdl) {
@@ -427,6 +434,8 @@ struct MfmaTiming {
         return overlap_c;
       return 0;
     }
+    if (arch == IsaFamily::Cdna2 && xdl && !reader.xdl)
+      return passes + 1;
     // A two-pass XDL on gfx950 needs one extra state only for XDL C.
     if (xdl && passes == 2 && arch == IsaFamily::Cdna4 && reader.xdl)
       return 4;
@@ -437,8 +446,16 @@ struct MfmaTiming {
 bool cdna3_or_4(IsaFamily arch) { return arch == IsaFamily::Cdna3 || arch == IsaFamily::Cdna4; }
 
 MfmaTiming mfma_timing(amdgpu::Operation op, IsaFamily arch) {
-  if (!cdna3_or_4(arch))
+  if (!arch_is_cdna_4_or_lower(arch))
     return {};
+  const auto legacy = [arch](uint8_t passes) -> MfmaTiming {
+    // On gfx908 the largest window is the transfer from AGPR to VGPR.
+    // gfx90a unified the two banks and groups FP32 with the other XDLs.
+    if (arch == IsaFamily::Cdna1)
+      return {uint8_t(passes + 2), 0, 0, 2, passes, true};
+    const uint8_t states = passes + 3;
+    return {states, states, 0, passes, passes, true};
+  };
   const auto sgemm = [](uint8_t passes) -> MfmaTiming {
     const uint8_t states = passes + 2;
     return {states, states, uint8_t(passes == 2 ? 2 : 0), passes, passes};
@@ -449,10 +466,40 @@ MfmaTiming mfma_timing(amdgpu::Operation op, IsaFamily arch) {
   };
   using enum amdgpu::Operation;
   switch (op) {
+  case V_MFMA_F32_4X4X1F32:
+  case V_MFMA_F32_4X4X2BF16:
+  case V_MFMA_F32_4X4X4BF16_1K:
+  case V_MFMA_F32_4X4X4F16:
+  case V_MFMA_I32_4X4X4I8:
+    return legacy(2);
+  case V_MFMA_F32_16X16X16BF16_1K:
+  case V_MFMA_F32_16X16X16F16:
+  case V_MFMA_F32_16X16X1F32:
+  case V_MFMA_F32_16X16X2BF16:
+  case V_MFMA_F32_16X16X4BF16_1K:
+  case V_MFMA_F32_16X16X4F16:
+  case V_MFMA_F32_16X16X4F32:
+  case V_MFMA_F32_16X16X8BF16:
+  case V_MFMA_I32_16X16X16I8:
+  case V_MFMA_I32_16X16X4I8:
+    return legacy(8);
+  case V_MFMA_F32_32X32X1F32:
+  case V_MFMA_F32_32X32X2BF16:
+  case V_MFMA_F32_32X32X2F32:
+  case V_MFMA_F32_32X32X4BF16:
+  case V_MFMA_F32_32X32X4BF16_1K:
+  case V_MFMA_F32_32X32X4F16:
+  case V_MFMA_F32_32X32X8BF16_1K:
+  case V_MFMA_F32_32X32X8F16:
+  case V_MFMA_I32_32X32X4I8:
+  case V_MFMA_I32_32X32X8I8:
+    return legacy(16);
+  case V_MFMA_F64_4X4X4F64:
   case V_MFMA_F64_4X4X4_4B_F64:
     return {6, 9, 4, 4};
+  case V_MFMA_F64_16X16X4F64:
   case V_MFMA_F64_16X16X4_F64:
-    return arch == IsaFamily::Cdna3 ? MfmaTiming{11, 18, 0, 9} : MfmaTiming{19, 18, 0, 17};
+    return arch == IsaFamily::Cdna4 ? MfmaTiming{19, 18, 0, 17} : MfmaTiming{11, 18, 0, 9};
   case V_MFMA_F32_4X4X1_16B_F32:
     return sgemm(2);
   case V_MFMA_F32_16X16X1_4B_F32:
@@ -507,11 +554,15 @@ bool selects_vskip(const Operand &operand) {
          slice.begin + slice.width > amdgpu::MODE_VSKIP_SHIFT;
 }
 
-bool sets_vskip_field(const Instruction &inst) {
+bool selects_mode(const Operand &operand) {
+  return amdgpu::decode_hwreg_slice(operand.encoding_value()).id == amdgpu::MODE_HWREG;
+}
+
+bool sets_mode(const Instruction &inst) {
   using enum amdgpu::Operation;
   return (inst.amdgpu_operation() == S_SETREG_B32 ||
           inst.amdgpu_operation() == S_SETREG_IMM32_B32) &&
-         selects_vskip(*inst.dst_operand(0));
+         selects_mode(*inst.dst_operand(0));
 }
 
 bool wide_store(amdgpu::Operation op) {
@@ -547,15 +598,17 @@ struct StoreData {
   uint8_t states;
 };
 
-std::optional<StoreData> wide_store_data(const Instruction &inst) {
+std::optional<StoreData> wide_store_data(const Instruction &inst, IsaFamily arch) {
   amdgpu::RegisterModifiers mods;
   inst.amdgpu_register_modifiers(mods);
-  uint8_t states = 2;
+  uint8_t states = cdna3_or_4(arch) ? 2 : 1;
   if (mods.buffer_offset) {
     const auto offset = mods.buffer_offset->to_register_ref();
     if (offset && offset->cls == RegClass::SGPR)
-      states = 1;
+      --states;
   }
+  if (!states)
+    return std::nullopt;
   for (int i = 0; i < inst.num_src_operands(); ++i) {
     const auto reg = inst.src_operand(i)->to_register_ref();
     if (reg && reg->width > 2 && (reg->cls == RegClass::VGPR || reg->cls == RegClass::ACC_VGPR))
@@ -579,11 +632,11 @@ bool shifts_result(const Instruction &inst, const amdgpu::RegisterModifiers &mod
   return (bits == 16 && (enc.op_sel & 8)) || (bits == 8 && (enc.op_sel & 12));
 }
 
-// CDNA3/4 ISA 4.5. Inspect explicit scalar selectors so that predication,
+// CDNA1-4 ISA 4.5. Inspect explicit scalar selectors so that predication,
 // carry-in and condition masks do not look like reads of a scalar constant.
 template <typename Report>
 void check_scalar_sources(const Instruction &inst, const amdgpu::RegisterModifiers &mods,
-                          const SpacingWindow &w, Report report) {
+                          const SpacingWindow &w, bool extended, Report report) {
   const auto &written = w.defs;
   using enum amdgpu::Operation;
   const auto op = inst.amdgpu_operation();
@@ -604,19 +657,26 @@ void check_scalar_sources(const Instruction &inst, const amdgpu::RegisterModifie
     const bool lane =
         (op == V_READLANE_B32 || op == V_WRITELANE_B32) && i == inst.num_src_operands() - 1;
     if (sel == amdgpu::kExecSelectorFirst || sel == amdgpu::kExecSelectorLast) {
-      if (written.contains(exec))
+      if (extended && written.contains(exec))
         report("EXEC as scalar data", 2, exec);
     } else if (sel == amdgpu::kVccSelectorFirst || sel == amdgpu::kVccSelectorLast) {
       const auto half = static_cast<uint16_t>(sel - amdgpu::kVccSelectorFirst);
       const uint8_t read = src.size_bits() > 32 ? 3u : 1u << half;
-      if (written.contains(vcc) && (read & w.vcc_words))
+      // On older GFX9 the single-state row is specifically *mixed*
+      // VCC and numbered SGPR accesses. There is no general SGPR
+      // data-read restriction as on gfx942/950. Lane selects are separate.
+      if ((extended || lane || !w.named_vcc) && (read & w.vcc_words))
         report(lane ? "VALU to lane select" : "VCC as scalar data", lane ? 4 : 1,
                RegisterRef{RegClass::VCC, half, 1});
     } else if (auto reg = src.to_register_ref(); reg && reg->cls == RegClass::SGPR) {
       for (unsigned j = 0; j < reg->width; ++j) {
         const RegisterRef word{RegClass::SGPR, uint16_t(reg->index + j), 1};
-        if (written.contains(word))
-          report(lane ? "VALU to lane select" : "VALU to scalar data", lane ? 4 : 2, word);
+        if (written.contains(word)) {
+          if (extended || lane)
+            report(lane ? "VALU to lane select" : "VALU to scalar data", lane ? 4 : 2, word);
+          else if (w.named_vcc)
+            report("VCC as scalar data", 1, word);
+        }
       }
     }
   }
@@ -671,12 +731,21 @@ RegisterSet select(const RegisterSet &regs, RegClass cls) {
 }
 } // namespace
 
-bool InstructionHazards::nonvalu_spacing_producer(const Instruction &inst, IsaFamily arch) {
+bool InstructionHazards::starts_spacing(const Instruction &inst, IsaFamily arch) {
   using enum amdgpu::Operation;
-  if (!cdna3_or_4(arch))
-    return false;
+  const bool gfx9 = arch_is_cdna_4_or_lower(arch);
+  if (inst.flags() & VALU) {
+    // RDNA1-4 require a VALU between a compare that writes EXEC and
+    // a PERMLANE. Confirm the destination in step_spacing.
+    return gfx9 || arch == IsaFamily::Cdna5 || inst.mnemonic().starts_with("v_cmp");
+  }
+  if (!gfx9) {
+    // GFX10 VMEM floating-point atomics sample the denorm mode late.
+    return (arch == IsaFamily::Rdna1 || arch == IsaFamily::Rdna2) && (inst.flags() & VMEM) &&
+           inst.mnemonic().find("_atomic_f") != std::string_view::npos;
+  }
   const auto op = inst.amdgpu_operation();
-  if (op == S_SETVSKIP || sets_vskip_field(inst) || wide_store(op))
+  if (op == S_SETVSKIP || sets_mode(inst) || wide_store(op))
     return true;
   if ((inst.flags() & SALU) && inst.num_dst_operands()) {
     const auto &dst = *inst.dst_operand(0);
@@ -686,10 +755,20 @@ bool InstructionHazards::nonvalu_spacing_producer(const Instruction &inst, IsaFa
   return false;
 }
 
+void InstructionHazards::drain_va_vdst(SpacingWindows &windows) {
+  std::erase_if(windows, [](const SpacingWindow &w) { return w.drained_by_va_vdst(); });
+}
+
+void InstructionHazards::drain_idle(SpacingWindows &windows) {
+  std::erase_if(windows,
+                [](const SpacingWindow &w) { return w.rule != SpacingRule::ComparePermlane; });
+}
+
 bool InstructionHazards::needs_matrix_inputs(const Instruction &inst, IsaFamily arch,
                                              rj_code_target_id_t target) {
-  if (cdna3_or_4(arch))
-    return mfma_timing(inst.amdgpu_operation(), arch).valu || inst.mnemonic().starts_with("v_dot");
+  if (arch_is_cdna_4_or_lower(arch))
+    return mfma_timing(inst.amdgpu_operation(), arch).valu ||
+           (arch != IsaFamily::Cdna1 && inst.mnemonic().starts_with("v_dot"));
   return wmma_valu_wait_states(inst, arch, target);
 }
 
@@ -722,14 +801,23 @@ void InstructionHazards::merge_spacing(SpacingWindows &dst, const SpacingWindows
 std::string SpacingViolation::message() const {
   std::ostringstream os;
   os << rule << " requires " << unsigned(remaining);
-  if (valu_slots) {
-    os << (remaining == 1 ? " independent VALU slot" : " independent VALU slots")
-       << " (v_nop per slot)";
+  if (unit == Unit::NonNopValu) {
+    os << " independent non-NOP VALU (v_mov_b32 of the PERMLANE source to itself)";
+  } else if (unit == Unit::Valu || unit == Unit::ValuWithNonNop) {
+    os << (remaining == 1 ? " independent VALU slot" : " independent VALU slots");
+    if (unit == Unit::ValuWithNonNop)
+      os << " (include a non-NOP VALU for VCMPX to PERMLANE)";
+    else
+      os << " (v_nop per slot)";
   } else {
     os << (remaining == 1 ? " wait state" : " wait states") << " (";
     if (remaining > 16)
       os << "s_nop 15, ";
     os << "s_nop " << unsigned((remaining - 1) % 16) << ")";
+  }
+  if (reg.cls == RegClass::PC) {
+    os << " before issue";
+    return os.str();
   }
   os << " before " << (overwrite ? "overwrite" : "read") << " of "
      << InstructionHazards::reg_name(reg);
@@ -752,25 +840,36 @@ InstructionHazards::step_spacing(SpacingWindows &windows, const Instruction &ins
   const auto mfma = mfma_timing(op, arch);
   const bool permute = arch == IsaFamily::Cdna4 && inst.mnemonic().starts_with("v_permlane");
   amdgpu::RegisterModifiers modifiers;
-  if (valu && !cdna5)
+  if (valu && arch_is_cdna_4_or_lower(arch))
     inst.amdgpu_register_modifiers(modifiers);
 
-  // Test the consumer before counting its issue. One repair for the
-  // largest deficit covers all overlaps, even A/B and C on the same word.
+  // Test the consumer before counting its issue. Keep the largest
+  // deficit and any restriction on the kind of VALU that can fill it.
+  using Unit = SpacingViolation::Unit;
+  bool needs_non_nop = false;
   auto violation = check_vskip(windows, inst);
   for (auto &w : windows) {
-    if (cdna5 && issue.active_exec)
+    const bool permlane = w.rule == SpacingRule::ComparePermlane;
+    const bool counts_valu = cdna5 || permlane;
+    if (counts_valu && issue.active_exec)
       w.remaining = w.active_remaining;
-    const auto remaining = cdna5 && !issue.must_issue ? w.active_remaining : w.remaining;
+    const auto remaining = counts_valu && !issue.must_issue ? w.active_remaining : w.remaining;
     const unsigned elapsed = w.duration - remaining;
     const auto report = [&](std::string_view reason, unsigned states,
                             std::optional<RegisterRef> reg, bool overwrite = false) {
-      if (!reg || states <= elapsed || (violation && states - elapsed <= violation->remaining))
+      if (!reg || states <= elapsed)
         return;
+      needs_non_nop |= permlane;
+      if (violation && states - elapsed <= violation->remaining &&
+          !(violation->unit == Unit::NonNopValu && !permlane))
+        return;
+      const Unit unit = permlane ? Unit::NonNopValu : cdna5 ? Unit::Valu : Unit::WaitState;
       violation =
-          SpacingViolation{w.producer, reason, *reg, overwrite, uint8_t(states - elapsed), cdna5};
+          SpacingViolation{w.producer, reason, *reg, overwrite, uint8_t(states - elapsed), unit};
     };
-    if (issue.may_issue && remaining && (!violation || remaining > violation->remaining)) {
+    if (issue.may_issue && remaining &&
+        (permlane || !violation || remaining > violation->remaining ||
+         violation->unit == Unit::NonNopValu)) {
       const auto read = [&](std::string_view reason, unsigned states, const RegisterSet &sources) {
         if (states > elapsed)
           report(reason, states, w.defs.first_intersection(sources));
@@ -780,9 +879,23 @@ InstructionHazards::step_spacing(SpacingWindows &windows, const Instruction &ins
           report(reason, states, w.inputs.first_intersection(defs), true);
       };
       switch (w.rule) {
+      case SpacingRule::ComparePermlane:
+        if (inst.mnemonic().starts_with("v_permlane"))
+          report("VCMPX to PERMLANE", 1, RegisterRef{RegClass::EXEC, 0, 1});
+        break;
+      case SpacingRule::FpAtomicDenorm:
+        if (op == S_DENORM_MODE)
+          report("FP atomic to DENORM_MODE", 3, RegisterRef{RegClass::MODE, 0, 1}, true);
+        break;
       case SpacingRule::VectorResult:
+        if (memory && w.via_dgemm)
+          read("VALU to memory across DGEMM", 2, uses);
         if (modifiers.dpp)
           read("VALU to DPP", 2, uses);
+        if (arch == IsaFamily::Cdna1 && w.operation == V_ACCVGPR_READ && memory)
+          read("Accumulator read to memory", 2, uses);
+        if (arch == IsaFamily::Cdna1 && op == V_ACCVGPR_WRITE)
+          read("VALU to accumulator write", 2, uses);
         if (extended && op == V_READLANE_B32)
           read("VALU to readlane", 1, uses);
         if (permute)
@@ -800,14 +913,17 @@ InstructionHazards::step_spacing(SpacingWindows &windows, const Instruction &ins
         const RegisterRef exec{RegClass::EXEC, 0, 1};
         if (modifiers.dpp)
           report("EXEC to DPP", 5, exec);
-        if (extended && valu) {
-          if (op == V_READFIRSTLANE_B32 || op == V_READLANE_B32 || op == V_WRITELANE_B32)
+        if (valu) {
+          if (extended &&
+              (op == V_READFIRSTLANE_B32 || op == V_READLANE_B32 || op == V_WRITELANE_B32))
             report("EXEC to lane operation", 4, exec);
+          if (arch == IsaFamily::Cdna1 && op == V_ACCVGPR_WRITE)
+            report("EXEC to accumulator write", 4, exec);
           if (mfma.valu)
             report("EXEC to MFMA", 4, exec);
           if (permute)
             report("EXEC to permlane", 4, exec);
-          check_scalar_sources(inst, modifiers, w, report);
+          check_scalar_sources(inst, modifiers, w, extended, report);
         }
         break;
       }
@@ -817,16 +933,20 @@ InstructionHazards::step_spacing(SpacingWindows &windows, const Instruction &ins
           if (reg && (reg->cls != RegClass::VCC || (named_vcc_words(inst, false) & w.vcc_words)))
             report("VALU to VMEM", 5, reg);
         }
-        if (extended && valu)
-          check_scalar_sources(inst, modifiers, w, report);
+        if (valu)
+          check_scalar_sources(inst, modifiers, w, extended, report);
         break;
       case SpacingRule::M0Write:
         if (op == DS_READ_ADDTID_B32 || op == DS_WRITE_ADDTID_B32 || op == S_SENDMSG ||
             inst.mnemonic().starts_with("s_movrel") || is_cdna_lds_dma_load(inst, arch) ||
-            (arch == IsaFamily::Cdna3 && inst.mnemonic().starts_with("ds_gws_")))
+            (arch != IsaFamily::Cdna4 && inst.mnemonic().starts_with("ds_gws_")))
           report("SALU to M0 consumer", 1, RegisterRef{RegClass::M0, 0, 1});
         break;
+      case SpacingRule::SetregMode:
       case SpacingRule::SetregVskip:
+        if ((op == S_GETREG_B32 && selects_mode(*inst.src_operand(0))) || sets_mode(inst))
+          report("SETREG to MODE access", 2, RegisterRef{RegClass::MODE, 0, 1}, op != S_GETREG_B32);
+        break;
       case SpacingRule::SetVskip:
         if (op == S_GETREG_B32 && selects_vskip(*inst.src_operand(0)))
           report("VSKIP to MODE read", 2, RegisterRef{RegClass::MODE, 0, 1});
@@ -853,21 +973,45 @@ InstructionHazards::step_spacing(SpacingWindows &windows, const Instruction &ins
           write("Dot product result", 3);
         }
         break;
+      case SpacingRule::AccWrite:
+        if (mfma.valu && issue.matrix) {
+          read("Accumulator write to A/B", 3, issue.matrix->factors);
+          read("Accumulator write to C", 1, issue.matrix->accumulator);
+        } else if (op == V_ACCVGPR_READ) {
+          read("Accumulator write to read", 3, uses);
+        }
+        break;
       case SpacingRule::MfmaResult: {
         const auto timing = mfma_timing(w.operation, arch);
+        // FP64 matrix and vector FMA share an issue restriction even
+        // when their register tuples are independent.
+        if (timing.dgemm() && (op == V_FMA_F64 || op == V_FMAC_F64))
+          report("DGEMM to FP64 FMA", 2, RegisterRef{RegClass::PC, 0, 1});
         if (mfma.valu && issue.matrix) {
-          read("MFMA result to A/B", timing.valu, issue.matrix->factors);
+          read("MFMA result to A/B", arch == IsaFamily::Cdna1 ? 4 : timing.valu,
+               issue.matrix->factors);
           const auto &acc = issue.matrix->accumulator;
           // Equal unions of possible indexed tuples need not select the
           // same tuple. Forward only one complete physical result.
           const bool exact = w.matrix_width == inst.dst_operand(0)->size_bits() / 32 &&
                              w.defs == acc && acc.size() == w.matrix_width;
           read("MFMA result to C", timing.accumulator(mfma, w.operation == op, exact, arch), acc);
+        } else if (arch == IsaFamily::Cdna1) {
+          if (op == V_ACCVGPR_READ) {
+            read("MFMA result", timing.passes + 2, uses);
+          } else if (op == V_ACCVGPR_WRITE) {
+            report("MFMA result", timing.passes - 1, w.defs.first_intersection(defs), true);
+            if (timing.passes > 2)
+              write("MFMA accumulator", timing.passes - 3);
+          }
         } else if (valu && !matrix) {
           read("MFMA result", timing.valu, uses);
           report("MFMA result", timing.valu, w.defs.first_intersection(defs), true);
           if (timing.xdl)
-            write("MFMA accumulator", timing.passes - 1);
+            // MI200 lists 11/19 for the long WAR windows. LLVM uses
+            // 7/15. Keep the ISA requirement, independently of RAW.
+            write("MFMA accumulator",
+                  arch == IsaFamily::Cdna2 && timing.passes > 2 ? timing.valu : timing.passes - 1);
         } else if (memory) {
           read("MFMA result", timing.memory, uses);
         }
@@ -908,15 +1052,34 @@ InstructionHazards::step_spacing(SpacingWindows &windows, const Instruction &ins
         continue;
       }
     }
-    if (!cdna5) {
+    // An intervening VALU or a memory-counter wait also expires the
+    // GFX10 denorm hazard. A dependency-counter wait does not.
+    if (w.rule == SpacingRule::FpAtomicDenorm &&
+        ((valu && (issue.must_issue || (issue.may_issue && w.implies_active_exec))) ||
+         op == S_WAITCNT || op == S_WAITCNT_VMCNT || op == S_WAITCNT_VSCNT ||
+         op == S_WAITCNT_EXPCNT || op == S_WAITCNT_LGKMCNT)) {
+      w.remaining = w.active_remaining = 0;
+      continue;
+    }
+    // On gfx90a the scheduler misses the VALU-to-memory interlock
+    // when DGEMM intervenes.
+    if (arch == IsaFamily::Cdna2 && mfma.dgemm() && issue.may_issue &&
+        w.rule == SpacingRule::VectorResult)
+      w.via_dgemm = true;
+    // S_VERSION may issue together with the next instruction.
+    if (op == S_VERSION)
+      continue;
+    // SQ can discard V_NOP on the VCMPX/PERMLANE path.
+    const bool separator = valu && !(permlane && op == V_NOP);
+    if (!counts_valu) {
       slots = op == amdgpu::Operation::S_NOP && inst.raw_encoding()
                   ? 1 + (inst.raw_encoding()[0] & 15)
                   : 1;
-    } else if (valu && (issue.must_issue || (issue.may_issue && w.implies_active_exec))) {
+    } else if (separator && (issue.must_issue || (issue.may_issue && w.implies_active_exec))) {
       slots = 1;
     }
     w.remaining -= std::min<unsigned>(w.remaining, slots);
-    const auto active_slots = cdna5 && valu && issue.may_issue ? 1u : slots;
+    const auto active_slots = counts_valu && separator && issue.may_issue ? 1u : slots;
     w.active_remaining -= std::min<unsigned>(w.active_remaining, active_slots);
     if (issue.writes_exec) {
       w.implies_active_exec = false;
@@ -924,21 +1087,28 @@ InstructionHazards::step_spacing(SpacingWindows &windows, const Instruction &ins
     }
   }
   std::erase_if(windows, [](const SpacingWindow &w) { return !w.remaining; });
-  if (!issue.may_issue || (!valu && !nonvalu_spacing_producer(inst, arch)))
+  if (needs_non_nop && violation->unit == Unit::Valu)
+    violation->unit = Unit::ValuWithNonNop;
+  if (!issue.may_issue || !starts_spacing(inst, arch))
     return violation;
 
   const uint8_t wmma = cdna5 ? wmma_valu_wait_states(inst, arch, target) : 0;
-  if (cdna5 && !wmma && !trans)
+  const bool compare = !arch_is_cdna_4_or_lower(arch) && valu && issue.writes_exec &&
+                       inst.mnemonic().starts_with("v_cmp");
+  if (valu && !compare && (arch_is_rdna(arch) || (cdna5 && !wmma && !trans)))
     return violation;
   const SgprHazardProducer producer{section ? *section : "", pc, file_offset,
                                     section ? inst.disassemble() : ""};
   const auto add = [&](SpacingRule rule, uint8_t slots, const RegisterSet &out,
-                       const RegisterSet &inputs = {}, uint8_t vcc_words = 0) {
+                       const RegisterSet &inputs = {}, uint8_t vcc_words = 0,
+                       bool named_vcc = false) {
     if (out.none() && inputs.none())
       return;
-    SpacingWindow window{rule, slots, slots, trans && !issue.writes_exec, producer, out, inputs};
+    const bool active = (trans || rule == SpacingRule::FpAtomicDenorm) && !issue.writes_exec;
+    SpacingWindow window{rule, slots, slots, active, producer, out, inputs};
     window.operation = op;
     window.vcc_words = vcc_words;
+    window.named_vcc = named_vcc;
     if (rule == SpacingRule::MfmaResult)
       window.matrix_width = static_cast<uint8_t>(inst.dst_operand(0)->size_bits() / 32);
     if (rule == SpacingRule::TransCoexecution) {
@@ -953,6 +1123,20 @@ InstructionHazards::step_spacing(SpacingWindows &windows, const Instruction &ins
     else
       windows.push_back(std::move(window));
   };
+  if (compare) {
+    RegisterSet exec;
+    exec.expand({RegClass::EXEC, 0, 1});
+    add(SpacingRule::ComparePermlane, 1, exec);
+    return violation;
+  }
+  if (arch_is_rdna(arch)) {
+    RegisterSet mode;
+    mode.expand({RegClass::MODE, 0, 1});
+    if (!issue.empty_exec)
+      add(SpacingRule::FpAtomicDenorm, 3, {}, mode);
+    return violation;
+  }
+
   auto out = select(defs, RegClass::VGPR);
   if (cdna5) {
     // CDNA5 ISA 5.7.2 and 7.12.1. TRANS protects its inputs and output.
@@ -966,12 +1150,15 @@ InstructionHazards::step_spacing(SpacingWindows &windows, const Instruction &ins
   }
 
   if (!valu) {
-    if (op == S_SETVSKIP || sets_vskip_field(inst)) {
+    if (op == S_SETVSKIP || sets_mode(inst)) {
       RegisterSet mode;
       mode.expand({RegClass::MODE, 0, 1});
-      add(op == S_SETVSKIP ? SpacingRule::SetVskip : SpacingRule::SetregVskip, 2, mode);
+      const auto rule = op == S_SETVSKIP                      ? SpacingRule::SetVskip
+                        : selects_vskip(*inst.dst_operand(0)) ? SpacingRule::SetregVskip
+                                                              : SpacingRule::SetregMode;
+      add(rule, 2, mode);
     } else if (wide_store(op)) {
-      if (const auto store = wide_store_data(inst)) {
+      if (const auto store = wide_store_data(inst, arch)) {
         RegisterSet data;
         data.expand(store->reg);
         add(SpacingRule::WideStore, store->states, {}, data & uses);
@@ -990,20 +1177,18 @@ InstructionHazards::step_spacing(SpacingWindows &windows, const Instruction &ins
     add(SpacingRule::ExecResult, 5, exec);
   }
   auto scalars = select(defs, RegClass::SGPR);
-  uint8_t vcc_words = 0;
-  if (extended) {
-    uint8_t named = named_vcc_words(inst, true);
-    if (!named && defs.contains({RegClass::VCC, 0, 1}))
-      named = 3;
-    if (named || !scalars.none())
-      vcc_words = vcc_aliases(scalars, named, issue);
-    out |= select(defs, RegClass::ACC_VGPR);
-  }
-  add(SpacingRule::ScalarResult, 5, scalars, {}, vcc_words);
+  uint8_t named = named_vcc_words(inst, true);
+  if (!named && defs.contains({RegClass::VCC, 0, 1}))
+    named = 3;
+  const uint8_t vcc_words = named || !scalars.none() ? vcc_aliases(scalars, named, issue) : 0;
+  out |= select(defs, RegClass::ACC_VGPR);
+  add(SpacingRule::ScalarResult, 5, scalars, {}, vcc_words, named != 0);
   if (mfma.valu) {
     add(SpacingRule::MfmaResult, std::max(mfma.valu, mfma.memory), out,
         mfma.xdl && issue.matrix ? issue.matrix->accumulator : RegisterSet{});
-  } else if (extended && inst.mnemonic().starts_with("v_dot")) {
+  } else if (arch == IsaFamily::Cdna1 && op == V_ACCVGPR_WRITE) {
+    add(SpacingRule::AccWrite, 3, out);
+  } else if (arch != IsaFamily::Cdna1 && inst.mnemonic().starts_with("v_dot")) {
     add(SpacingRule::DotResult, 3, out, out);
   } else {
     add(SpacingRule::VectorResult, 2, out);

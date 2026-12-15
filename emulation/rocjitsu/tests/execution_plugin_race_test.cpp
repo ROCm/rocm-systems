@@ -6399,7 +6399,7 @@ TEST(RaceDetectorPluginTest, DirectLdsReadBlocksOnlyOtherWavesUntilBarrier) {
   EXPECT_EQ(events.ldsIntervals(race.getBarrierPendingEvents().front()).getTotalBytes(), 1);
 }
 
-TEST(RaceDetectorPluginTest, Cdna3AqlTracksNamedAndNumberedSgprAliases) {
+TEST(RaceDetectorPluginTest, Cdna3And4AqlTrackNamedAndNumberedSgprAliases) {
   enum Use { Read, Write, VccBranch, ScratchLoad, GenericScratchLoad, SdwaVcc, SdwaSgpr };
   struct Case {
     uint8_t producer;
@@ -6412,15 +6412,16 @@ TEST(RaceDetectorPluginTest, Cdna3AqlTracksNamedAndNumberedSgprAliases) {
     uint32_t descriptor = 1; // Sixteen physical SGPRs.
   };
   const Case cases[] = {
-      {14, true, 0, SdwaVcc, 14, true},       {14, true, 6, SdwaSgpr, 6, false},
-      {14, true, 14, SdwaSgpr, 14, true},     {14, true, 106, Read, 14, true},
-      {15, false, 107, Read, 15, true},       {15, false, 106, Read, 14, false},
-      {106, true, 15, Read, 15, true},        {106, true, 107, Write, 15, true},
-      {14, true, 251, Read, 14, true},        {10, true, 102, Read, 10, true},
-      {102, true, 11, Read, 11, true},        {11, false, 102, Read, 10, false},
-      {11, false, 103, Write, 11, true},      {15, false, 0, VccBranch, 15, true},
-      {10, true, 0, ScratchLoad, 10, true},   {10, true, 0, GenericScratchLoad, 10, true},
-      {14, true, 106, Read, 14, false, true}, {106, true, 107, Read, 107, true, false, 12}};
+      {14, true, 0, SdwaVcc, 14, true},          {14, true, 6, SdwaSgpr, 6, false},
+      {14, true, 14, SdwaSgpr, 14, true},        {14, true, 106, Read, 14, true},
+      {15, false, 107, Read, 15, true},          {15, false, 106, Read, 14, false},
+      {106, true, 15, Read, 15, true},           {106, true, 107, Write, 15, true},
+      {14, true, 251, Read, 14, true},           {10, true, 102, Read, 10, true},
+      {102, true, 11, Read, 11, true},           {11, false, 102, Read, 10, false},
+      {11, false, 103, Write, 11, true},         {15, false, 0, VccBranch, 15, true},
+      {10, true, 0, ScratchLoad, 10, true},      {10, true, 0, GenericScratchLoad, 10, true},
+      {14, true, 106, Read, 14, true, true},     {30, true, 106, Read, 30, true, true, 3},
+      {14, true, 106, Read, 14, false, true, 3}, {106, true, 107, Read, 107, true, false, 12}};
   for (auto c : cases) {
     for (bool wait : {false, true}) {
       SCOPED_TRACE(testing::Message() << "producer=" << +c.producer << " consumer=" << +c.consumer

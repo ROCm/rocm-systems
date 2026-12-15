@@ -890,7 +890,7 @@ ComputeUnitCore::dispatch_wf_at_locked(uint32_t wf_id, uint32_t wg_id, uint64_t 
   wf->vgpr_write_mask_ = wf->lane_mask();
   wf->vcc_ = {};
   wf->scratch_base_ = {};
-  if (arch() == rocjitsu::IsaFamily::Cdna3) {
+  if (arch_uses_legacy_flat_scratch_sgprs(arch())) {
     const uint32_t end = cdna3::sgpr_alias_end(num_sgprs);
     auto bind_pair = [&](Wavefront::SgprPair &pair, uint32_t first) {
       if (first < config_.sgprs_per_wf) {

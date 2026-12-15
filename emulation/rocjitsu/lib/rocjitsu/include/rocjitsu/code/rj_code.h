@@ -63,10 +63,27 @@ typedef enum rj_code_target_id_t {
   ROCJITSU_CODE_TARGET_RV64I = 12,
   /// @brief gfx1151 target ID (RDNA3.5).
   ROCJITSU_CODE_TARGET_GFX1151 = 13,
+  // Additional AMDGPU code object identities in the waitcheck model registry.
+  ROCJITSU_CODE_TARGET_GFX900 = 14,
+  ROCJITSU_CODE_TARGET_GFX906 = 15,
+  ROCJITSU_CODE_TARGET_GFX90C = 16,
+  ROCJITSU_CODE_TARGET_GFX1011 = 17,
+  ROCJITSU_CODE_TARGET_GFX1012 = 18,
+  ROCJITSU_CODE_TARGET_GFX1031 = 19,
+  ROCJITSU_CODE_TARGET_GFX1032 = 20,
+  ROCJITSU_CODE_TARGET_GFX1033 = 21,
+  ROCJITSU_CODE_TARGET_GFX1034 = 22,
+  ROCJITSU_CODE_TARGET_GFX1035 = 23,
+  ROCJITSU_CODE_TARGET_GFX1036 = 24,
+  ROCJITSU_CODE_TARGET_GFX1101 = 25,
+  ROCJITSU_CODE_TARGET_GFX1102 = 26,
+  ROCJITSU_CODE_TARGET_GFX1103 = 27,
+  ROCJITSU_CODE_TARGET_GFX1152 = 28,
+  ROCJITSU_CODE_TARGET_GFX1153 = 29,
   // \NPI new target: add its public target identifier here and bind its
   // code-object name and ELF machine value in the corresponding ISA provider.
   /// @brief Number of named targets and their exclusive upper bound.
-  ROCJITSU_CODE_TARGET_NUM_TARGETS = 14,
+  ROCJITSU_CODE_TARGET_NUM_TARGETS = 30,
   /// @brief Stable sentinel value representing an invalid target.
   ROCJITSU_CODE_TARGET_INVALID = INT32_MAX
 } rj_code_target_id_t;

@@ -16,16 +16,85 @@ slots. The C API returns an invalid counter because no memory counter applies.
 
 | Targets | Examples |
 |---|---|
+| gfx900, gfx906, gfx908, gfx90c, gfx90a | DPP, mask zero tests, mixed VCC aliases, lane selection, M0, MODE and wide store data. gfx908 and gfx90a have distinct dense MFMA rules. |
 | gfx942, gfx950 | Scalar and vector dependencies, DPP, lane operations, TRANS, wide store data, dot products and dense MFMA. gfx950 also checks lane permutations. |
-| gfx1100 | TRANS result read within both the VALU and TRANS forwarding windows |
-| gfx1200, gfx1201 | SGPR pair or VCC read by a VALU, then written and read again. A SALU write requires SA_SDST(0) before a scalar or vector read, including a scalar branch on VCC. |
-| gfx1250, gfx1251 | TRANS result reads and source overwrites, opposite-half writes after a true16 TRANS, and dense 16×16×32 FP16/BF16 WMMA overlaps with an ordinary VALU |
+| gfx1010–gfx1012 | VMEM and DS scalar sources, compare to lane permutation, floating-point atomic to denorm mode |
+| gfx1030–gfx1036 | Compare to lane permutation, floating-point atomic to denorm mode |
+| gfx1100–gfx1103 | Compare to lane permutation, TRANS result read within both the VALU and TRANS forwarding windows |
+| gfx1150–gfx1153 | Compare to lane permutation |
+| gfx1200, gfx1201 | Compare to lane permutation, SGPR and VCC dependencies following a VALU read and subsequent write. A SALU write requires SA_SDST(0) before a scalar or vector read, including a scalar branch on VCC. |
+| gfx1250, gfx1251 | Compare to lane permutation, TRANS result reads and source overwrites, opposite-half writes after a true16 TRANS, and dense 16×16×32 FP16/BF16 WMMA overlaps with an ordinary VALU |
+
+The standalone tool and `librocjitsu_waitcheck` keep the ELF machine
+identity when several targets share an ISA model. gfx900, gfx906 and
+gfx90c use the gfx908 decoder. gfx1011–12, gfx1031–36, gfx1101–03 and
+gfx1152–53 use their family's decoder. Instruction support is limited
+to that decoder. These analysis bindings do not enable execution or
+translation of additional targets. No gfx117* target is supported.
+
+### Wait states and vector issue
 
 On gfx942, `v_sqrt_f32 v1, v0` immediately followed by `v_add_f32 v3, v1, v2`
 needs one wait state. Either `s_nop 0` or an independent instruction fills
 it. On gfx1250 a scalar move cannot cover the co-execution slot. Use
 `v_nop` or an independent VALU. An optional `s_delay_alu` scheduling hint
 can issue in zero cycles and does not prove a mandatory wait.
+
+On gfx10–12, a `v_cmpx` that changes EXEC followed by a
+`v_permlane*` needs an intervening VALU. A copy of the permutation's
+source to itself works. The checker follows [LLVM's hazard
+recognizer](https://github.com/llvm/llvm-project/blob/254f05a4807997ae410e157f1673c8c26020a88c/llvm/lib/Target/AMDGPU/GCNHazardRecognizer.cpp#L1990)
+and excludes `v_nop` because the scheduler can discard it. Some ISA
+manuals give `v_nop` as an example. A scalar delay, a dependency
+wait, `s_wait_idle` or a move suppressed by empty EXEC cannot guarantee
+vector issue. If WMMA also protects the source of PERMLANE, at least
+one slot must contain a non-NOP VALU independent of the matrix operation.
+The [RDNA2 ISA, section 6.10](https://docs.amd.com/v/u/en-US/rdna2-shader-instruction-set-architecture)
+also specifies this restriction. Both checkers enforce it on gfx103x,
+where LLVM [omits the feature](https://github.com/llvm/llvm-project/blob/254f05a4807997ae410e157f1673c8c26020a88c/llvm/lib/Target/AMDGPU/AMDGPU.td#L2278).
+
+On gfx101x and gfx103x, [LLVM's floating-point atomic
+rule](https://github.com/llvm/llvm-project/blob/254f05a4807997ae410e157f1673c8c26020a88c/llvm/lib/Target/AMDGPU/GCNHazardRecognizer.cpp#L3104)
+requires three states before `s_denorm_mode`. A VALU or a memory
+counter wait also closes the window. `s_version` can issue in the
+same cycle as the next instruction and contributes no wait state.
+
+### Earlier gfx9 targets
+
+On gfx908 an accumulator write can feed a matrix factor after three
+states and C after one. An eight-pass MFMA result needs ten states
+before `v_accvgpr_read_b32`. On gfx90a the result can be in either
+bank and an ordinary VALU read or overwrite needs eleven states.
+For overlapping matrix inputs the checker distinguishes exact
+forwarding from partial overlap and checks each producer separately.
+See the [MI100 ISA, section 7.2](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/instinct-mi100-cdna1-shader-instruction-set-architecture.pdf#page=57)
+and [MI200 ISA, section 7.2](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/instinct-mi200-cdna2-instruction-set-architecture.pdf#page=57).
+For an early overwrite of XDL input C, MI200 Table 26 lists 11 or
+19 states for an eight- or sixteen-pass instruction. LLVM uses 7
+or 15. Both checkers use the ISA values. Treat such differences as
+candidates for hardware testing.
+
+On gfx90a, a DGEMM between a VALU write and a memory read of the
+same VGPR can defeat the hardware interlock. The two operations
+must be separated by two states. DGEMM itself supplies one. See
+[LLVM's gfx90a rule](https://github.com/llvm/llvm-project/blob/254f05a4807997ae410e157f1673c8c26020a88c/llvm/lib/Target/AMDGPU/GCNHazardRecognizer.cpp#L3824).
+
+On gfx90a, gfx942 and gfx950, both checkers follow
+[LLVM's DGEMM-to-FMA rule](https://github.com/llvm/llvm-project/blob/254f05a4807997ae410e157f1673c8c26020a88c/llvm/lib/Target/AMDGPU/GCNHazardRecognizer.cpp#L3906).
+After DGEMM, `v_fma_f64` and `v_fmac_f64` need two states even with
+disjoint registers. In this case the diagnostic identifies the PC
+because the restriction applies to issue. A longer register dependency
+takes precedence.
+
+The earlier gfx9 tables specify one state when VCC is accessed through
+both a numbered SGPR and a named selector. The checker interprets
+this as a mixed-alias rule. It does not apply the newer general
+scalar-data or TRANS delay here. VCCZ and a scalar lane selector
+have separate deadlines of five and four states. A wide store with
+an inline offset needs one state before an overwrite. A buffer
+store with an SGPR offset needs none.
+
+### gfx942 and gfx950
 
 On gfx942 and gfx950 the check covers dense SGEMM, DGEMM and XDL
 results in VGPRs and accumulator registers. It reports a VALU read or
@@ -44,7 +113,11 @@ one fewer state than the number of passes. DGEMM and SGEMM have no
 such restriction. Forwarding requires a single known physical tuple.
 For SGEMM to XDL C, CDNA3 Table 37 requires separation unless the
 register range and pass count match. CDNA4 allows any overlap without
-a wait. LLVM permits both forms on both targets.
+a wait. In [LLVM's hazard recognizer](https://github.com/llvm/llvm-project/blob/254f05a4807997ae410e157f1673c8c26020a88c/llvm/lib/Target/AMDGPU/GCNHazardRecognizer.cpp#L3410),
+the same SGEMM-to-XDL partial overlap needs zero states on both targets.
+An exact match with a two-pass producer needs two states in that LLVM
+revision, even when the ISA table lists zero.
+
 Within each matrix family the checker also requires the same opcode
 to use the exact-match delay. Two-pass forms and 4×4 DGEMM
 still need spacing. Each producer keeps its own deadline, even when a
@@ -80,12 +153,16 @@ store completion also protects the data. An asynchronous load writes its
 destination when it returns, so the checker excludes load issue from
 this overwrite test.
 
+### gfx1250 and gfx1251
+
 On gfx1250 the WMMA check assumes co-execution is enabled. The
 [CDNA5 ISA, sections 5.7.2 and 7.12.1](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna5-instruction-set-architecture.pdf#page=108)
 specifies four independent slots for these overlaps and zero when
 co-execution is disabled. Neither checker measures an individual GPU's
 stall timing. A report identifies an instruction dependency under the
 stated scheduling rules. It does not establish a numerical error.
+
+### Static and per-wave evidence
 
 These checks use the same instruction rules as the
 [optional per-wave checker](../memory-wait-diagnostics.md#instruction-hazards).
@@ -97,10 +174,13 @@ gap if EXEC suppressed the moves. The dynamic checker
 identifies the producer and consumer on the path taken. An unresolved indirect branch still makes the
 static result incomplete.
 
-The RDNA1 qualification entry point also checks scalar overwrites of
-VMEM and DS sources in ordinary scheduling mode. The per-wave checker
+On gfx101x, the static checker also tracks scalar overwrites of VMEM
+and DS sources in ordinary scheduling mode. The per-wave checker
 covers EXEC, including the implicit definition in `s_and_saveexec_b32`.
-The qualification API does not add gfx101x to the CLI's target list.
+To match its treatment of operand-free `buffer_gl0_inv` and
+`buffer_gl1_inv`, pass `--assume-gfx101x-scalar-invalidations`.
+The CLI otherwise treats both operations as potential EXEC readers.
+Summaries and replay commands record the assumption.
 
 ## Check a kernel
 

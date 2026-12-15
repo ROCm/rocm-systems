@@ -11845,7 +11845,6 @@ void SimulatedKfd::apply_cwsr_to_wave(amdgpu::Wavefront &wave, const kmd::CwsrWa
   } else {
     wave.set_exec(state.exec);
   }
-  wave.set_vcc_raw(state.vcc);
   wave.set_m0(state.m0);
   // STATUS shadows the same way EXEC does, and the cost of getting it wrong is
   // higher: the ROCr handler raises STATUS.HALT and only then returns, so a
@@ -11908,7 +11907,9 @@ void SimulatedKfd::apply_cwsr_to_wave(amdgpu::Wavefront &wave, const kmd::CwsrWa
       }
     }
   }
-  // Install the debugger's FLAT_SCRATCH edit after restoring the ordinary SGPRs.
+  // The saved record can place named pairs at different offsets from
+  // the wave allocation. Restore debugger edits after the numbered SGPRs.
+  wave.set_vcc_raw(state.vcc);
   wave.set_scratch_base(state.flat_scratch);
   const bool single_step = !state.wave_stopped && (gfx12_5 ? (state.trap_ctrl & (1u << 9)) != 0
                                                            : (state.mode & kModeDebugEnMask) != 0);

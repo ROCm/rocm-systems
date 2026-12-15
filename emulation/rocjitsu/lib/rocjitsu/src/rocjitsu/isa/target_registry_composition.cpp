@@ -14,11 +14,16 @@
 
 #include RJ_ISA_TARGET_HEADERS
 
+#ifdef RJ_ISA_TARGET_BINDINGS
+#include RJ_ISA_TARGET_BINDINGS
+#else
+#define ROCJITSU_GET_ISA_TARGET_DESCRIPTOR(descriptor) descriptor,
+#endif
+
 namespace rocjitsu {
 
 const IsaTargetRegistry &default_isa_target_registry() {
   static constexpr IsaTargetDescriptor targets[] = {
-#define ROCJITSU_GET_ISA_TARGET_DESCRIPTOR(descriptor) descriptor,
 #include RJ_ISA_TARGET_HEADERS
 #undef ROCJITSU_GET_ISA_TARGET_DESCRIPTOR
   };

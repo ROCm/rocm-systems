@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "instruction_hazard_cases.h"
+#include "rocjitsu/isa/target_registry.h"
 
 #include "cdna5_sim_test_common.h"
 #include "compute_unit_test_util.h"
@@ -4162,6 +4163,23 @@ TEST_F(MemoryWaitOrderingTest, Gfx11ScalarChecksCoverCarryAndMixedRegisterDepend
     check(load, {RegClass::SGPR, 11, 1}, true);
     check(load, {RegClass::SGPR, 12, 1}, false);
     wf->halt();
+  }
+}
+
+TEST_F(MemoryWaitOrderingTest, Gfx9ScalarLoadAndVccUseTheSameAllocatedPair) {
+  for (auto arch : {IsaFamily::Cdna1, IsaFamily::Cdna2, IsaFamily::Cdna3, IsaFamily::Cdna4}) {
+    for (bool waited : {false, true}) {
+      ASSERT_NO_FATAL_FAILURE(setup(arch, false, 32, 96));
+      const auto base = wf->sgpr_alloc().base;
+      cu->write_sgpr(base + 94, 123);
+      EXPECT_EQ(static_cast<uint32_t>(wf->vcc()), 123u);
+      track(std::array<uint32_t, 2>{0xc0021782, 0}); // s_load_dword s94, s[4:5], 0
+      if (waited)
+        track(std::array<uint32_t, 1>{0xbf8cc07f}); // s_waitcnt lgkmcnt(0)
+      track(std::array<uint32_t, 1>{0x7e04026a});   // v_mov_b32 v2, vcc_lo
+      EXPECT_EQ(cu->memory_wait_diagnostic_count(), unsigned(!waited));
+      wf->halt();
+    }
   }
 }
 
@@ -11432,8 +11450,13 @@ static void run_instruction_probe(rocjitsu::IsaFamily arch, unsigned wave,
   constexpr uint64_t pc = 0x4000;
   auto *wf = cu->dispatch_wf(0, pc, 96, 32, wave);
   ASSERT_NE(wf, nullptr);
-  if (arch == IsaFamily::Cdna3 || arch == IsaFamily::Cdna4)
+  if (arch == IsaFamily::Cdna2 || arch == IsaFamily::Cdna3 || arch == IsaFamily::Cdna4)
     wf->set_accum_vgpr_base(16);
+  if (arch == IsaFamily::Rdna1 || arch == IsaFamily::Rdna2) {
+    memory.write32(pc + 1024, 0);
+    for (unsigned lane = 0; lane < wave; ++lane)
+      cu->write_vgpr(wf->vgpr_alloc().base + 8, lane, pc + 1024);
+  }
   wf->set_exec(target == ROCJITSU_CODE_TARGET_INVALID ? 1ull
                                                       : (wave == 64 ? ~0ull : 0xffffffffull));
   cu->write_vgpr(wf->vgpr_alloc().base, 0, pc); // Mapped address for FLAT loads.
@@ -11641,8 +11664,29 @@ TEST(InstructionHazardTest, DynamicSpacing) {
   rocjitsu::test::check_instruction_spacing_examples(
       [](auto arch, auto target, unsigned wave, const auto &words, unsigned slots) {
         SCOPED_TRACE(testing::PrintToString(words));
+        SCOPED_TRACE(target);
+        // Waitcheck also admits related ELF machines with a family model.
+        // Replay their common encodings on the family's actual CU. Keep
+        // the exact identity for all targets with an execution provider.
+        const auto &registry = rocjitsu::default_isa_target_registry();
+        if (!registry.find_target(target)) {
+          ASSERT_GE(target, ROCJITSU_CODE_TARGET_GFX900);
+          const auto *model = registry.find(arch);
+          ASSERT_NE(model, nullptr);
+          ASSERT_FALSE(model->bindings.empty());
+          target = model->bindings.front().public_id;
+        }
         run_instruction_probe(arch, wave, words, slots != 0, target);
       });
+}
+
+TEST(InstructionHazardTest, DynamicPermlaneNeedsAnIssuedSeparator) {
+  const auto &program = rocjitsu::test::kMaskedPermlane;
+  // The probe sets v0 nonzero in lane 0 and zero everywhere else.
+  // One active lane at entry loses the move. With all lanes active
+  // the other lanes make the very same instruction issue.
+  run_instruction_probe(IsaFamily::Rdna3, 32, program, 1);
+  run_instruction_probe(IsaFamily::Rdna3, 32, program, 0, ROCJITSU_CODE_TARGET_GFX1100);
 }
 
 TEST(InstructionHazardTest, Rdna4BothConsumersNeedTheMatchingField) {

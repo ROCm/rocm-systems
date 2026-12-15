@@ -28,6 +28,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/isa/isa_traits.h"
 #include "rocjitsu/vm/amdgpu/cu/buffer_format.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/cu/hwreg.h"
@@ -2111,7 +2112,7 @@ void MemoryWaitScoreboard::check_issue(const Instruction &inst, Wavefront &wf,
   const bool rdna4 = arch == IsaFamily::Rdna4;
   if (Rules::waits_for_idle(inst, arch)) {
     if (instruction_state_) {
-      instruction_state_->spacing.clear();
+      Rules::drain_idle(instruction_state_->spacing);
       instruction_state_->trans.clear();
       instruction_state_->exec_sources.clear();
       Rules::clear_all_sgpr_hazards(instruction_state_->scalar);
@@ -2119,18 +2120,15 @@ void MemoryWaitScoreboard::check_issue(const Instruction &inst, Wavefront &wf,
     }
     return;
   }
-  const bool other_producer = !valu && Rules::nonvalu_spacing_producer(inst, arch);
+  const bool producer = Rules::starts_spacing(inst, arch);
   if (!instruction_state_) {
-    if (!other_producer &&
-        (!valu || !(rdna4 || Rules::has_spacing_rules(arch) || Rules::trans_window(arch))))
+    if (!producer && !(valu && (rdna4 || Rules::trans_window(arch))))
       return;
     instruction_state_ = std::make_unique<InstructionState>();
   }
   auto &state = *instruction_state_;
-  if (arch == IsaFamily::Rdna1) {
+  if (arch == IsaFamily::Rdna1 && !state.exec_sources.empty()) {
     auto &sources = state.exec_sources;
-    if (sources.empty())
-      return;
     if (Rules::releases_gfx10_scalar_sources(inst, arch)) {
       sources.clear();
     } else if (op == Operation::S_WAITCNT_DEPCTR) {
@@ -2161,7 +2159,6 @@ void MemoryWaitScoreboard::check_issue(const Instruction &inst, Wavefront &wf,
         }
       }
     }
-    return;
   }
   if (rdna4) {
     (void)Rules::apply_sgpr_hazard_ds_nop_cull(state.scalar, inst.mnemonic());
@@ -2172,11 +2169,14 @@ void MemoryWaitScoreboard::check_issue(const Instruction &inst, Wavefront &wf,
     const auto value = static_cast<uint32_t>(inst.src_operand(0)->encoding_value());
     if (rdna4)
       Rules::apply_sgpr_hazard_wait(state.scalar, value);
+    if (!state.spacing.empty())
+      Rules::step_spacing(state.spacing, inst, {}, {}, arch, target, {true, true, false, false},
+                          wf.pc);
     const auto fields = Rules::explicit_wait_fields(inst, arch);
     if (fields.succeeded() && fields.value() &&
         (*fields.value())[static_cast<size_t>(WaitCounterKind::VaVdst)] == 0) {
       state.trans.clear();
-      state.spacing.clear();
+      Rules::drain_va_vdst(state.spacing);
     }
     return;
   }
@@ -2193,7 +2193,7 @@ void MemoryWaitScoreboard::check_issue(const Instruction &inst, Wavefront &wf,
     }
   }
 
-  if (!valu && !rdna4 && !other_producer && state.spacing.empty())
+  if (!producer && state.spacing.empty() && !rdna4 && !(valu && Rules::trans_window(arch)))
     return;
   RegisterSet defs, uses;
   std::vector<InstructionState::TransWord> produced;
@@ -2207,19 +2207,20 @@ void MemoryWaitScoreboard::check_issue(const Instruction &inst, Wavefront &wf,
     halves.emplace();
   const bool vector_sources =
       (inst.flags() & (VMEM | LDS)) && std::ranges::any_of(state.spacing, [](const auto &window) {
-        return window.rule == waitcheck_detail::SpacingRule::ScalarResult ||
+        return window.operation == Operation::V_ACCVGPR_READ ||
+               window.rule == waitcheck_detail::SpacingRule::ScalarResult ||
                window.rule == waitcheck_detail::SpacingRule::WideStore ||
                window.rule == waitcheck_detail::SpacingRule::DotResult ||
                window.rule == waitcheck_detail::SpacingRule::MfmaResult;
       });
-  if (valu || other_producer || vector_sources || (rdna4 && !inst.is_memory_op())) {
+  if (valu || producer || vector_sources || (rdna4 && !inst.is_memory_op())) {
     visit_registers(
         inst, wf, true, [&](RegisterRef reg, uint64_t lanes, uint8_t bytes, bool write) {
           if (!lanes || !bytes)
             return;
-          // The memory scoreboard packs CDNA3/4 accumulators into its
+          // The memory scoreboard packs legacy accumulators into its
           // upper VGPR bank. Use architectural names for spacing reports.
-          if ((arch == IsaFamily::Cdna3 || arch == IsaFamily::Cdna4) && reg.cls == RegClass::VGPR &&
+          if (arch_is_cdna_4_or_lower(arch) && reg.cls == RegClass::VGPR &&
               reg.index >= ACC_VGPR_OFFSET) {
             reg.cls = RegClass::ACC_VGPR;
             reg.index -= ACC_VGPR_OFFSET;
@@ -2252,10 +2253,11 @@ void MemoryWaitScoreboard::check_issue(const Instruction &inst, Wavefront &wf,
   const bool issued =
       !valu || wf.exec() ||
       Rules::expert_valu_issues_without_active_lanes(inst, defs, arch, wf.wf_size());
-  if (Rules::has_spacing_rules(arch) && (valu || other_producer || !state.spacing.empty())) {
+  if (producer || !state.spacing.empty()) {
     waitcheck_detail::SpacingIssue issue{
         issued,         issued,         defs.contains({RegClass::EXEC, 0, 1}),
         wf.exec() != 0, wf.num_sgprs(), wf.num_sgprs()};
+    issue.empty_exec = !wf.exec();
     if (halves)
       issue.half_reads = &*halves;
     std::optional<waitcheck_detail::MatrixInputs> matrix;

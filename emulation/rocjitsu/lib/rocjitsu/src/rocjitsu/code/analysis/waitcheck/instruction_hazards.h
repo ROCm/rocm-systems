@@ -87,9 +87,13 @@ enum class SpacingRule : uint8_t {
   ShiftedResult,
   DotResult,
   MfmaResult,
+  AccWrite,
+  ComparePermlane,
+  FpAtomicDenorm,
   M0Write,
   SetVskip,
   SetregVskip,
+  SetregMode,
   WideStore,
   TransCoexecution,
   WmmaCoexecution,
@@ -109,11 +113,16 @@ struct SpacingWindow {
   uint8_t duration = remaining;
   amdgpu::Operation operation{};
   uint8_t vcc_words = 0;
+  bool via_dgemm = false;   // gfx90a DGEMM between a VALU write and a memory read.
+  bool named_vcc = false;   // The producer wrote VCC by name, including an implicit mask.
   uint8_t matrix_width = 0; // Encoded D width, unchanged by joining possible indices.
   // For unary true16 TRANS these masks are fixed by the encoding,
   // including when a join adds possible words from other banks.
   uint8_t result_bytes = 0xf;
   uint8_t input_bytes = 0xf;
+  bool drained_by_va_vdst() const {
+    return rule == SpacingRule::TransCoexecution || rule == SpacingRule::WmmaCoexecution;
+  }
   bool operator==(const SpacingWindow &) const = default;
 };
 using SpacingWindows = std::vector<SpacingWindow>;
@@ -161,6 +170,7 @@ struct SpacingIssue {
   uint32_t max_sgprs = 0;
   const MatrixInputs *matrix = nullptr;
   const HalfReads *half_reads = nullptr;
+  bool empty_exec = false; // Proven empty, distinct from an unknown mask.
 };
 
 struct SpacingViolation {
@@ -169,7 +179,8 @@ struct SpacingViolation {
   RegisterRef reg;
   bool overwrite;
   uint8_t remaining;
-  bool valu_slots = false;
+  enum class Unit : uint8_t { WaitState, Valu, NonNopValu, ValuWithNonNop };
+  Unit unit = Unit::WaitState;
   std::string message() const;
 };
 
@@ -188,11 +199,12 @@ struct InstructionHazards : WaitcheckTarget {
                                                        uint32_t num_sgprs);
 
   static std::string reg_name(RegisterRef ref);
-  static bool has_spacing_rules(IsaFamily arch) {
-    return arch == IsaFamily::Cdna1 || arch == IsaFamily::Cdna2 || arch == IsaFamily::Cdna3 ||
-           arch == IsaFamily::Cdna4 || arch == IsaFamily::Cdna5;
-  }
-  static bool nonvalu_spacing_producer(const Instruction &inst, IsaFamily arch);
+  /// Cheap producer filter. Existing windows must see every intervening issue.
+  static bool starts_spacing(const Instruction &inst, IsaFamily arch);
+  /// A vector destination wait drains co-execution, not VCMPX/PERMLANE.
+  static void drain_va_vdst(SpacingWindows &windows);
+  /// Waiting for idle completes pending work but cannot issue a VALU.
+  static void drain_idle(SpacingWindows &windows);
   static bool needs_matrix_inputs(const Instruction &inst, IsaFamily arch,
                                   rj_code_target_id_t target);
   /// A vector operation can encounter a stale MODE bit even if VSKIP

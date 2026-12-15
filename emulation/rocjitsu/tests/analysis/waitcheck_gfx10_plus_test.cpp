@@ -441,7 +441,7 @@ TEST(WaitcheckTest, LegacyRdnaAcquireNeedsThePendingCoherentResultAndBothInvalid
       const AmdGpuCodeObject object(image.data(), image.size());
       WaitcheckOptions options;
       options.check_counter_parity = true;
-      const auto report = gfx10 ? analyze_rdna1_waitcnts_for_qualification(object, options)
+      const auto report = gfx10 ? analyze_waitcnts(object, rocjitsu::IsaFamily::Rdna1, options)
                                 : analyze_waitcnts_for_kernel(object, arch, 0, options);
       ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
       EXPECT_EQ(report.diagnostics.size(), test == Case::Missing ? 1u : 0u)
@@ -3867,10 +3867,10 @@ TEST(WaitcheckTest, ScalarInvalidationsKeepOlderRdna1Sources) {
             waitcheck_test::make_gfx_code_object(code, EF_AMDGPU_MACH_AMDGCN_GFX1010,
                                                  /*wave32=*/true, /*allocation_alias=*/false);
         const AmdGpuCodeObject object(bytes.data(), bytes.size());
-        const auto original = analyze_rdna1_waitcnts_for_qualification(object);
+        const auto original = analyze_waitcnts(object, rocjitsu::IsaFamily::Rdna1);
         WaitcheckOptions options;
         options.assume_gfx101x_scalar_invalidations = true;
-        const auto scalar = analyze_rdna1_waitcnts_for_qualification(object, options);
+        const auto scalar = analyze_waitcnts(object, rocjitsu::IsaFamily::Rdna1, options);
         ASSERT_TRUE(original.supported && original.complete) << original.analysis_error;
         ASSERT_TRUE(scalar.supported && scalar.complete) << scalar.analysis_error;
         EXPECT_EQ(scalar.memory_events_tracked, original.memory_events_tracked);
@@ -4091,7 +4091,7 @@ TEST(WaitcheckTest, Rdna1LinkedPointerNullGuardKeepsUnprovedAndReachableSourceHa
       std::memcpy(image.data() + header.e_phoff, &load, sizeof(load));
     }
     const AmdGpuCodeObject object(image.data(), image.size());
-    const auto report = analyze_rdna1_waitcnts_for_qualification(object);
+    const auto report = analyze_waitcnts(object, rocjitsu::IsaFamily::Rdna1);
     ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
     const auto source_hazard = [&](uint64_t producer) {
       return std::ranges::any_of(report.diagnostics, [&](const auto &diag) {
@@ -4175,9 +4175,7 @@ TEST(WaitcheckTest, Rdna1SavedExecProvesNativeDsDrainOnlyOnIntactActivePaths) {
     const auto image =
         waitcheck_test::make_gfx_code_object(code, EF_AMDGPU_MACH_AMDGCN_GFX1010, true, false);
     AmdGpuCodeObject object(image.data(), image.size());
-    const auto default_report = analyze_waitcnts(object, rocjitsu::IsaFamily::Rdna1);
-    EXPECT_FALSE(default_report.supported);
-    const auto report = analyze_rdna1_waitcnts_for_qualification(object);
+    const auto report = analyze_waitcnts(object, rocjitsu::IsaFamily::Rdna1);
     ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
     const bool source_warning = std::ranges::any_of(report.diagnostics, [&](const auto &diag) {
       return diag.counter == WaitCounterKind::VmVsrc && diag.producer_section_offset == producer &&
@@ -4492,7 +4490,7 @@ TEST(WaitcheckTest, Rdna1PrimaryParityFollowsIndependentScalarSourceRelease) {
     AmdGpuCodeObject object(image.data(), image.size());
     WaitcheckOptions options;
     options.check_counter_parity = true;
-    const auto report = analyze_rdna1_waitcnts_for_qualification(object, options);
+    const auto report = analyze_waitcnts(object, rocjitsu::IsaFamily::Rdna1, options);
     ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
     const auto &fields = report.counter_underaccounting_diagnostics;
     const bool unmodeled = std::ranges::any_of(fields, [](const auto &d) {
@@ -4539,7 +4537,7 @@ TEST(WaitcheckTest, Rdna1ComplementaryDrainsExcludeOnlyTheRetiredDsResult) {
     AmdGpuCodeObject object(image.data(), image.size());
     WaitcheckOptions options;
     options.check_counter_parity = true;
-    const auto report = analyze_rdna1_waitcnts_for_qualification(object, options);
+    const auto report = analyze_waitcnts(object, rocjitsu::IsaFamily::Rdna1, options);
     ASSERT_TRUE(report.passed()) << diagnostic_summary(report);
     const auto &fields = report.counter_underaccounting_diagnostics;
     const auto last = std::ranges::find_if(fields, [](const auto &diag) {
@@ -4774,7 +4772,7 @@ TEST(WaitcheckTest, Rdna1ScalarSourceWindowAfterIndependentMaskBranches) {
         AmdGpuCodeObject object(image.data(), image.size());
         WaitcheckOptions options;
         options.check_counter_parity = true;
-        const auto waited = analyze_rdna1_waitcnts_for_qualification(object, options);
+        const auto waited = analyze_waitcnts(object, rocjitsu::IsaFamily::Rdna1, options);
         ASSERT_TRUE(waited.passed()) << diagnostic_summary(waited);
         EXPECT_EQ(waited.counter_parity_fields_checked, 1u);
         EXPECT_EQ(waited.counter_parity_exact, reaches_write ? 1u : 0u);
@@ -4860,7 +4858,7 @@ TEST(WaitcheckTest, Rdna1DominatingSourceCanRetireBeforeWait) {
     AmdGpuCodeObject object(image.data(), image.size());
     WaitcheckOptions options;
     options.check_counter_parity = true;
-    const auto report = analyze_rdna1_waitcnts_for_qualification(object, options);
+    const auto report = analyze_waitcnts(object, rocjitsu::IsaFamily::Rdna1, options);
     ASSERT_TRUE(report.passed()) << diagnostic_summary(report);
     EXPECT_EQ(report.counter_parity_fields_checked, 1u);
     EXPECT_EQ(report.counter_parity_exact, skip_valu ? 1u : 0u);

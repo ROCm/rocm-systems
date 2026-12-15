@@ -39,7 +39,7 @@ struct WaitcheckMemoryDiagnostic {
 
 /// @brief Entry modes supplied by the caller, normally from kernel metadata.
 struct WaitcheckStreamOptions {
-  /// @brief Wave width in lanes: 32 or 64; CDNA3/4 require 64.
+  /// @brief Wave width in lanes. CDNA1-4 require 64. Other targets also admit 32.
   uint32_t wave_size = 64;
   /// @brief Enable memory source-lifetime checks for expert scheduling mode.
   bool expert_scheduling = false;

@@ -30,7 +30,7 @@
 
 namespace rocjitsu::test {
 
-// Declare 40 SGPRs for a callable returning through s[30:31]. The gfx942
+// Declare 40 SGPRs for a callable returning through s[30:31]. A gfx9
 // 32-SGPR allocation aliases that pair to VCC.
 inline constexpr uint32_t kCallableProbeGranulatedSgprCount = 40 / 8 - 1;
 
@@ -329,21 +329,19 @@ inline std::vector<uint8_t> make_amdgpu_kernel_elf(
 }
 
 // CDNA3 (gfx942) single-kernel target ELF.
-inline std::vector<uint8_t> make_gfx942_kernel_elf(const std::vector<uint32_t> &text_words,
-                                                   uint32_t private_bytes,
-                                                   uint32_t granulated_sgpr_count = 3,
-                                                   uint32_t granulated_vgpr_count = 0,
-                                                   uint32_t accum_offset = 0) {
+inline std::vector<uint8_t>
+make_gfx942_kernel_elf(const std::vector<uint32_t> &text_words, uint32_t private_bytes,
+                       uint32_t granulated_sgpr_count = kCallableProbeGranulatedSgprCount,
+                       uint32_t granulated_vgpr_count = 0, uint32_t accum_offset = 0) {
   return make_amdgpu_kernel_elf(text_words, private_bytes, granulated_sgpr_count,
                                 EF_AMDGPU_MACH_AMDGCN_GFX942, granulated_vgpr_count, accum_offset);
 }
 
 // CDNA4 (gfx950) single-kernel target ELF.
-inline std::vector<uint8_t> make_gfx950_kernel_elf(const std::vector<uint32_t> &text_words,
-                                                   uint32_t private_bytes,
-                                                   uint32_t granulated_sgpr_count = 3,
-                                                   uint32_t granulated_vgpr_count = 0,
-                                                   uint32_t accum_offset = 0) {
+inline std::vector<uint8_t>
+make_gfx950_kernel_elf(const std::vector<uint32_t> &text_words, uint32_t private_bytes,
+                       uint32_t granulated_sgpr_count = kCallableProbeGranulatedSgprCount,
+                       uint32_t granulated_vgpr_count = 0, uint32_t accum_offset = 0) {
   return make_amdgpu_kernel_elf(text_words, private_bytes, granulated_sgpr_count,
                                 EF_AMDGPU_MACH_AMDGCN_GFX950, granulated_vgpr_count, accum_offset);
 }
@@ -382,8 +380,9 @@ inline std::vector<uint8_t> make_gfx1200_wave32_kernel_elf(const std::vector<uin
 inline std::vector<uint8_t>
 make_kernarg_kernel_elf(const std::vector<uint32_t> &text_words, uint32_t private_bytes,
                         uint32_t e_flags, uint32_t kernarg_size, bool wave32 = false,
-                        uint32_t granulated_sgpr_count = 3, uint64_t entry_text_offset = 0,
-                        uint32_t granulated_vgpr_count = 0, uint32_t accum_offset = 0) {
+                        uint32_t granulated_sgpr_count = kCallableProbeGranulatedSgprCount,
+                        uint64_t entry_text_offset = 0, uint32_t granulated_vgpr_count = 0,
+                        uint32_t accum_offset = 0) {
   return make_amdgpu_kernel_elf(text_words, private_bytes, granulated_sgpr_count, e_flags,
                                 granulated_vgpr_count, accum_offset,
                                 /*unterminated_kd_name=*/false,
@@ -595,9 +594,9 @@ inline std::vector<uint8_t> make_amdgpu_two_kernel_elf(const std::vector<uint32_
 }
 
 // CDNA4 (gfx950) two-kernel target ELF.
-inline std::vector<uint8_t> make_gfx950_two_kernel_elf(const std::vector<uint32_t> &text_words,
-                                                       uint32_t private_bytes,
-                                                       uint32_t granulated_sgpr_count = 3) {
+inline std::vector<uint8_t>
+make_gfx950_two_kernel_elf(const std::vector<uint32_t> &text_words, uint32_t private_bytes,
+                           uint32_t granulated_sgpr_count = kCallableProbeGranulatedSgprCount) {
   return make_amdgpu_two_kernel_elf(text_words, private_bytes, granulated_sgpr_count,
                                     EF_AMDGPU_MACH_AMDGCN_GFX950);
 }

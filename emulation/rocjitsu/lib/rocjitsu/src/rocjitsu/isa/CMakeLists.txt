@@ -153,6 +153,17 @@ rj_add_isa_target_registry(
     PROVIDERS ${_rj_builtin_amdgpu_isa_model_providers}
 )
 
+# Additional family members are available to wait analysis only.
+rj_add_isa_target_registry(
+    rocjitsu_waitcheck_model_registry
+    PROVIDERS ${_rj_builtin_amdgpu_isa_model_providers}
+)
+target_compile_definitions(
+    rocjitsu_waitcheck_model_registry__composition
+    PRIVATE
+        "RJ_ISA_TARGET_BINDINGS=\"rocjitsu/code/analysis/waitcheck/model_targets.h\""
+)
+
 # Keep an AMDGPU-only composition for DBT tools and hooks that intentionally do
 # not link the RISC-V VM. Each final image owns exactly one registry and public
 # Decoder::create adapter.

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "instruction_hazard_cases.h"
+#include "rocjitsu/isa/isa_traits.h"
 
 #include "waitcheck_test_helpers.h"
 
@@ -528,10 +529,13 @@ TEST(WaitcheckTest, ReportsUnsupportedArchitectures) {
   EXPECT_TRUE(report.diagnostics.empty());
 }
 
-TEST(WaitcheckTest, Gfx90aPublicTargetIdIsNotWaitcheckAdmission) {
-  // The code API knows this target, but the public waitcheck frontend has not
-  // qualified it; the explicit-architecture qualification adapter is separate.
-  EXPECT_EQ(waitcheck_arch_for_target(ROCJITSU_CODE_TARGET_GFX90A), rocjitsu::IsaFamily::Invalid);
+TEST(WaitcheckTest, EveryRegisteredGpuHasWaitAnalysis) {
+  for (const auto &model : default_isa_target_registry().targets())
+    for (const auto &target : model.bindings)
+      if (target.elf_machine)
+        EXPECT_EQ(waitcheck_arch_for_target(target.public_id), model.family) << target.id;
+  EXPECT_EQ(waitcheck_arch_for_target(ROCJITSU_CODE_TARGET_RV64I), IsaFamily::Invalid);
+  EXPECT_EQ(waitcheck_arch_for_target(ROCJITSU_CODE_TARGET_INVALID), IsaFamily::Invalid);
 }
 
 TEST(WaitcheckTest, MapsGfx942TargetToCdna3) {
@@ -8232,6 +8236,11 @@ void check_scalar_load_aliases(rocjitsu::IsaFamily arch) {
   }
 }
 
+TEST(WaitcheckTest, EarlierGfx9ScalarLoadsShareStorageWithNamedSgprPairs) {
+  for (auto arch : {rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2})
+    check_scalar_load_aliases(arch);
+}
+
 TEST(WaitcheckTest, Gfx942ScalarLoadsShareStorageWithNamedSgprPairs) {
   check_scalar_load_aliases(rocjitsu::IsaFamily::Cdna3);
 }
@@ -10621,7 +10630,7 @@ TEST(InstructionHazardTest, StaticRdna1ExecCapture) {
     const AmdGpuCodeObject object(bytes.data(), bytes.size());
     WaitcheckOptions options;
     options.assume_gfx101x_scalar_invalidations = true;
-    const auto r = analyze_rdna1_waitcnts_for_qualification(object, options);
+    const auto r = analyze_waitcnts(object, rocjitsu::IsaFamily::Rdna1, options);
     ASSERT_TRUE(r.complete && r.supported) << r.analysis_error;
     EXPECT_EQ(std::ranges::count_if(r.diagnostics,
                                     [](const auto &d) {
@@ -10641,13 +10650,16 @@ TEST(InstructionHazardTest, StaticSpacing) {
     options.concrete_gpu_target = target;
     options.fallback_wavefront_size = wave;
     auto text = words;
-    text.push_back(wave == 64 ? 0xbf810000 : 0xbfb00000);
+    const bool gfx9 = arch_is_cdna_4_or_lower(arch);
+    const bool gfx10 = arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2;
+    SCOPED_TRACE(target);
+    text.push_back(gfx9 || gfx10 ? 0xbf810000 : 0xbfb00000);
     rocjitsu::WaitcheckKernelInfo kernel;
     kernel.code_size = text.size() * sizeof(uint32_t);
     kernel.wavefront_size = wave;
     kernel.min_sgprs = kernel.max_sgprs = 96;
-    kernel.min_vgprs = kernel.max_vgprs = wave == 64 ? 16 : 32;
-    if (wave == 64)
+    kernel.min_vgprs = kernel.max_vgprs = gfx9 ? 16 : 32;
+    if (gfx9)
       kernel.max_memory_vgprs = kernel.max_memory_acc_vgprs = 16;
     auto r = rocjitsu::analyze_waitcnts_for_kernel(waitcheck_helpers::TestCodeObject(text), arch,
                                                    kernel, options);
@@ -10657,10 +10669,40 @@ TEST(InstructionHazardTest, StaticSpacing) {
     if (slots) {
       EXPECT_EQ(r.diagnostics.front().kind, rocjitsu::WaitcheckDiagnosticKind::InstructionSpacing);
       EXPECT_EQ(r.diagnostics.front().required_count, slots);
+      if (words.front() == 0xcc600010 && slots == 3)
+        EXPECT_NE(r.diagnostics.front().message.find("include a non-NOP VALU"), std::string::npos);
       if (slots == 18)
         EXPECT_NE(r.diagnostics.front().message.find("s_nop 15, s_nop 1"), std::string::npos);
     }
   });
+}
+
+TEST(InstructionHazardTest, VaVdstParityCountsOnlyTheMatrixWindowBeforePermlane) {
+  for (bool matrix : {false, true}) {
+    std::vector<uint32_t> program;
+    if (matrix)
+      program = {0xcc600010, 0x1c421100}; // WMMA writes v[16:23].
+    // Compare v26, wait for VA_VDST(0), then read v16 with PERMLANE.
+    program.insert(program.end(), {0x7d94351a, 0xbf880f9f, 0xd65b0019, 0x000c0510, 0xbfb00000});
+    rocjitsu::WaitcheckOptions options;
+    options.check_counter_parity = true;
+    options.concrete_gpu_target = ROCJITSU_CODE_TARGET_GFX1250;
+    const auto report = rocjitsu::analyze_waitcnts(program, rocjitsu::IsaFamily::Cdna5, options);
+    ASSERT_TRUE(report.supported) << report.analysis_error;
+    ASSERT_EQ(report.diagnostics.size(), 1u);
+    EXPECT_NE(report.diagnostics.front().message.find("VCMPX to PERMLANE"), std::string::npos);
+    EXPECT_EQ(report.counter_parity_exact, matrix ? 1u : 0u);
+    EXPECT_EQ(report.counter_unmodeled_wait_observed, matrix ? 0u : 1u);
+  }
+}
+
+TEST(InstructionHazardTest, StaticPermlaneRetainsTheMaskedPath) {
+  auto program = rocjitsu::test::kMaskedPermlane;
+  program.push_back(0xbfb00000);
+  const auto report = rocjitsu::analyze_waitcnts(program, rocjitsu::IsaFamily::Rdna3);
+  ASSERT_TRUE(report.supported) << report.analysis_error;
+  ASSERT_EQ(report.diagnostics.size(), 1u);
+  EXPECT_NE(report.diagnostics[0].message.find("non-NOP VALU"), std::string::npos);
 }
 
 TEST(InstructionHazardTest, EqualPossibleSetsDoNotProveExactMfmaForwarding) {

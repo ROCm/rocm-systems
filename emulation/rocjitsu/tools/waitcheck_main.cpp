@@ -79,6 +79,7 @@ struct CliOptions {
   bool summary_only = false;
   bool check_counter_parity = false;
   bool assume_trap_two_aborts = false;
+  bool assume_gfx101x_scalar_invalidations = false;
   bool no_fail = false;
   bool show_help = false;
   uint32_t jobs = 1;
@@ -260,6 +261,8 @@ void write_reproducer(std::ostream &output, std::span<const std::string> argumen
   if (options.assume_trap_two_aborts) {
     append("--assume-trap-two-aborts");
   }
+  if (options.assume_gfx101x_scalar_invalidations)
+    append("--assume-gfx101x-scalar-invalidations");
   if (kernel_entry) {
     append("--kernel-entry");
     append(hex_value(*kernel_entry));
@@ -535,14 +538,17 @@ private:
       switch_flag("--check-counter-parity", "Compare emitted waits with modeled requirements");
   auto trap_abort =
       switch_flag("--assume-trap-two-aborts", "Assume software trap ID 2 always aborts its wave");
+  auto scalar_inv =
+      switch_flag("--assume-gfx101x-scalar-invalidations",
+                  "Assume gfx101x BUFFER_GL0_INV and BUFFER_GL1_INV do not read EXEC");
   auto summary = switch_flag("--summary-only", "Print only final batch totals");
   auto no_fail = switch_flag("--no-fail", "Return success even when hazards are reported");
   auto help = switch_flag("--help", "Show this help", {"-h"});
   if (command
           .add_flags("Options",
                      {target, index, entry, wave, list_kernels, exhaustive, jobs, cfg_event_limit,
-                      limit, diagnostics, parity_output, parity, trap_abort, summary, no_fail,
-                      help},
+                      limit, diagnostics, parity_output, parity, trap_abort, scalar_inv, summary,
+                      no_fail, help},
                      diagnostic)
           .failed()) {
     return false;
@@ -590,6 +596,7 @@ private:
   options.diagnostics_jsonl_path = diagnostics->value();
   options.counter_parity_jsonl_path = parity_output->value();
   options.assume_trap_two_aborts = trap_abort->value();
+  options.assume_gfx101x_scalar_invalidations = scalar_inv->value();
   options.check_counter_parity = parity->value() || options.counter_parity_jsonl_path.has_value();
   options.summary_only = summary->value();
   options.no_fail = no_fail->value();
@@ -612,8 +619,9 @@ private:
   }
   if (options.list_kernels &&
       (options.exhaustive || options.kernel_entry || options.diagnostics_jsonl_path ||
-       options.check_counter_parity || options.assume_trap_two_aborts || options.summary_only ||
-       options.no_fail || jobs->value() || limit->value() || cfg_event_limit->value())) {
+       options.check_counter_parity || options.assume_trap_two_aborts ||
+       options.assume_gfx101x_scalar_invalidations || options.summary_only || options.no_fail ||
+       jobs->value() || limit->value() || cfg_event_limit->value())) {
     std::cerr << "--list-kernels only accepts --target and --code-object-index\n";
     return false;
   }
@@ -833,6 +841,8 @@ void print_summary(const std::string &input_path, rj_code_target_id_t target,
   if (options.assume_trap_two_aborts) {
     std::cout << " trap-two=abort";
   }
+  if (options.assume_gfx101x_scalar_invalidations)
+    std::cout << " gfx101x-invalidations=scalar";
   std::cout << "\n";
 }
 
@@ -860,6 +870,8 @@ void record_analysis_error(const std::string &input_path, std::string_view reaso
       options.counter_parity_jsonl_path ? lossless : print_limit;
   analysis_options.check_counter_parity = options.check_counter_parity;
   analysis_options.assume_trap_two_aborts = options.assume_trap_two_aborts;
+  analysis_options.assume_gfx101x_scalar_invalidations =
+      options.assume_gfx101x_scalar_invalidations;
   if (options.max_cfg_event_bytes) {
     analysis_options.max_cfg_event_bytes = *options.max_cfg_event_bytes;
   }
@@ -1416,6 +1428,8 @@ int run_waitcheck(int argc, char **argv) {
     if (options.assume_trap_two_aborts) {
       std::cout << " trap-two=abort";
     }
+    if (options.assume_gfx101x_scalar_invalidations)
+      std::cout << " gfx101x-invalidations=scalar";
     std::cout << "\n";
   }
   if (incomplete) {

@@ -179,8 +179,8 @@ void check_wide_entry_source_attribution(bool with_entry, bool with_replacement)
     ASSERT_EQ(decoded.value()->mnemonic(), source_case.mnemonic);
     std::vector<uint32_t> words = source_case.original_words;
     words.push_back(end.value());
-    const std::vector<uint8_t> image =
-        test::make_amdgpu_kernel_elf(words, 0, 3, source_case.machine);
+    const std::vector<uint8_t> image = test::make_amdgpu_kernel_elf(
+        words, 0, test::kCallableProbeGranulatedSgprCount, source_case.machine);
     const std::vector<uint8_t> pristine = image;
     const std::vector<uint8_t> probe_image =
         test::make_amdgpu_probe_elf("entry_probe", {probe_return.value()}, source_case.machine);
@@ -1286,7 +1286,8 @@ TEST(InstrumentorReplacement, ProbeAdmissionUsesEffectiveGuestVgprCompletenessAc
     words.insert(words.end(), test_case.tail.begin(), test_case.tail.end());
     words.push_back(end.value());
     const std::vector<uint8_t> image =
-        test::make_amdgpu_kernel_elf(words, 0, 3, machine, 0, 0, false, false, false, false, rdna);
+        test::make_amdgpu_kernel_elf(words, 0, test::kCallableProbeGranulatedSgprCount, machine, 0,
+                                     0, false, false, false, false, rdna);
     const std::vector<uint8_t> probe_image =
         test::make_amdgpu_probe_elf("probe", {ret.value()}, machine);
     const AmdGpuCodeObject source(image.data(), image.size());

@@ -1484,7 +1484,7 @@ util::Result WaitcheckStateOps::apply_wait_fields(PendingState &state, const Wai
     case WaitCounterKind::VaVdst:
       if (count == 0) {
         state.trans_result_hazards.clear();
-        state.spacing.clear();
+        drain_va_vdst(state.spacing);
       }
       std::erase_if(state.va_vdst_hazards.hazards, [count](const auto &entry) {
         return count == 0 || (!entry.first.second && entry.second.age >= count);
@@ -1557,7 +1557,7 @@ util::Result WaitcheckStateOps::apply_waitcnt(PendingState &state, const Instruc
     state.sgpr_hazards.consecutive_ds_nops = 0;
     state.va_vdst_hazards = {};
     state.trans_result_hazards.clear();
-    state.spacing.clear();
+    drain_idle(state.spacing);
     state.vgpr_msb_setreg_hazard = false;
     state.previous_vm_vsrc_zero_wait = false;
     state.async_barrier_post_wait.reset();

@@ -47,6 +47,7 @@ rj_waitcheck --exhaustive --target gfx950 --summary-only -j 4 \
 | `--diagnostics-jsonl PATH` | Write all hazards from completed entries to a JSONL file. |
 | `--check-counter-parity` | Compare emitted waits with modeled requirements. |
 | `--counter-parity-jsonl PATH` | Enable that comparison and write its findings as JSONL. |
+| `--assume-gfx101x-scalar-invalidations` | Treat operand-free `buffer_gl0_inv` and `buffer_gl1_inv` on gfx101x as independent of EXEC. |
 | `--assume-trap-two-aborts` | End paths at `s_trap 2`. Use only if execution cannot resume. |
 | `--summary-only` | Print final totals and suppress individual diagnostics on standard output. |
 | `--no-fail` | Return success for hazards when analysis completed. |
@@ -90,13 +91,17 @@ See `docs/waitcheck/README.md` and the public header for a complete example.
 
 ## Supported architectures
 
--   `gfx942` (CDNA3)
--   `gfx950` (CDNA4)
--   `gfx1100` (RDNA3)
--   `gfx1150` and `gfx1151` (RDNA3.5)
--   `gfx1200` (RDNA4)
--   `gfx1201` (RDNA4)
+-   `gfx900`, `gfx906` and `gfx90c` (Vega, using the CDNA1 decoder)
+-   `gfx908` (CDNA1), `gfx90a` (CDNA2), `gfx942` (CDNA3) and `gfx950` (CDNA4)
+-   `gfx1010` through `gfx1012` (RDNA1)
+-   `gfx1030` through `gfx1036` (RDNA2)
+-   `gfx1100` through `gfx1103` (RDNA3)
+-   `gfx1150` through `gfx1153` (RDNA3.5)
+-   `gfx1200` and `gfx1201` (RDNA4)
 -   `gfx1250` and `gfx1251` (CDNA5)
+
+Several ELF machines share a decoder in the standalone CLI and C library.
+The list does not extend simulator or translation support to those machines.
 
 See [Supported GPU architectures](/reference/supported-architectures.md) for the full list of architectures supported by rocjitsu.
 
@@ -108,7 +113,7 @@ On GFX12 targets, the analyzer tracks split `loadcnt`, `storecnt`, `dscnt`, `kmc
 
 ### Legacy combined wait hazards
 
-On CDNA3 and CDNA4, the analyzer tracks legacy `VMcnt`, `LGKMcnt`, and `EXPcnt` waits. On RDNA3, it additionally tracks the separate `VScnt`.
+On gfx9, the analyzer tracks legacy `VMcnt`, `LGKMcnt`, and `EXPcnt` waits. On RDNA1 through RDNA3.5, it additionally tracks the separate `VScnt`.
 
 ### Out-of-order scalar-memory completion
 
@@ -149,7 +154,7 @@ When `--summary-only` is used, only final batch totals are printed. For `--exhau
 
 -   waitcheck validates final encoded programs. It does not rewrite code.
 -   The analyzer is only as complete as the ISA metadata available to rocjitsu. Missing implicit operands, instruction-class flags, wait-counter effects, or target predicates can cause false negatives or false positives.
--   The checker covers selected software spacing rules on gfx942, gfx950 and gfx1250/1251. Optional scheduling hints do not substitute for a mandatory dependency wait.
+-   Each supported architecture has its own subset of software spacing rules. Optional scheduling hints do not substitute for a mandatory dependency wait.
 -   AMDGPU relocatable device ELF objects (`ET_REL`) are rejected because they are not final loadable code objects. Host `.o` files containing final HIP code objects in `.hip_fatbin` are accepted.
 -   Host ELF discovery requires the `.hip_fatbin` section header. After `llvm-objcopy --strip-sections`, the host can still contain device code but count as `ignored` in a sweep. Check the original host ELF or the device code object.
 -   Software trap ID 2 can have a fallthrough path. When `--assume-trap-two-aborts` is enabled, summaries and JSONL replay commands record the assumption. Independent entry points and other trap IDs keep their usual analysis.

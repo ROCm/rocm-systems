@@ -537,6 +537,28 @@ TEST_F(RjWaitcheck, CfgEventBudgetAppliesToSweepsAndRecovery) {
   }
 }
 
+TEST_F(RjWaitcheck, Rdna1SiblingKeepsItsIdentityAndInvalidationPolicy) {
+  const auto input = temp / "invalidate.co";
+  const auto diagnostics = temp / "hazards.jsonl";
+  // gfx1012 has its own machine ID. Both operations precede a SAVEEXEC.
+  // The opt-in policy can release the invalidate, never the older load.
+  const auto image = fixture::make_gfx_code_object(
+      {0xdc308000u, 0x02180000u, 0xe1c40000u, 0u, 0xbe843c00u, 0xbf810000u},
+      /*mach=*/0x35, /*wave32=*/true, /*allocation_alias=*/false);
+  ASSERT_TRUE(write_binary_file(input, image));
+  const std::string flags =
+      "--target gfx1012 --no-fail --diagnostics-jsonl " + shell_quote(diagnostics.string());
+  EXPECT_TRUE(contains(run_waitcheck(input, flags, 0).out, "diagnostics=2"));
+  const auto scalar = run_waitcheck(input, flags + " --assume-gfx101x-scalar-invalidations", 0);
+  EXPECT_TRUE(contains(scalar.out, "diagnostics=1")) << scalar.out;
+  EXPECT_TRUE(contains(scalar.out, "gfx101x-invalidations=scalar"));
+  const auto json = read_text_file(diagnostics);
+  EXPECT_TRUE(contains(json, "\"target\":\"gfx1012\""));
+  EXPECT_TRUE(contains(json, "\"--assume-gfx101x-scalar-invalidations\""));
+  run_waitcheck(input, "--target gfx1010", 2);
+  run_waitcheck(input, "--target gfx1172", 1);
+}
+
 TEST_F(RjWaitcheck, TrapAbortOptionPreservesIndependentKernelsAndReproducers) {
   const auto input = temp / "trap.co";
   const auto hazards = temp / "hazards.jsonl";

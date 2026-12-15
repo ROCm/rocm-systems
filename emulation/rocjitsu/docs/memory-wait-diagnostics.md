@@ -60,8 +60,13 @@ EXEC and M0 at the consumer. Each CU prints up to 16 distinct warnings.
 `ComputeUnitCore::instruction_hazard_count()` counts repeat occurrences too.
 The [instruction spacing rules](waitcheck/README.md#instruction-hazards)
 are shared with the static checker. Each wave checks the instructions
-on its executed path using its actual register selectors. On gfx942
-and gfx950, a vector instruction checks for a recent write to MODE.VSKIP
+on its executed path using its actual register selectors. The policy
+covers every AMDGPU family with a simulator provider. For example, on
+gfx1100 a move between `v_cmpx` and `v_permlane16_b32` separates the
+pair only if the wave issues it. If the compare empties EXEC and a
+scalar restore reactivates lanes after the move, the dependency remains.
+
+On CDNA1–4, a vector instruction checks for a recent write to MODE.VSKIP
 even if the bit suppresses issue. A suppressed instruction contributes
 no register accesses or wait states. The checker assumes
 co-execution for the selected CDNA5 matrix operations. These checks

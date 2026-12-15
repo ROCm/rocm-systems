@@ -3150,7 +3150,7 @@ target_link_libraries(
     PRIVATE
         rocjitsu_waitcheck_internal
         rocjitsu_dbt_internal
-        rocjitsu_amdgpu_isa_model_registry
+        rocjitsu_waitcheck_model_registry
         GTest::gtest_main
 )
 rj_configure_target(waitcheck_object_test PRIVATE_INCLUDES WARNINGS)

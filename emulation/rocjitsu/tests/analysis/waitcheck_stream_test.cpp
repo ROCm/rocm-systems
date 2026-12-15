@@ -389,8 +389,34 @@ TEST(WaitcheckStream, ConcreteCdna5TargetSelectsMatrixCompletionWindow) {
   }));
 }
 
+TEST(WaitcheckStream, LegacyTargetsTrackLdsAndValidateWaveSize) {
+  for (auto target : {ROCJITSU_CODE_TARGET_GFX908, ROCJITSU_CODE_TARGET_GFX90A,
+                      ROCJITSU_CODE_TARGET_GFX1010, ROCJITSU_CODE_TARGET_GFX1030}) {
+    SCOPED_TRACE(target);
+    const bool gfx9 =
+        target == ROCJITSU_CODE_TARGET_GFX908 || target == ROCJITSU_CODE_TARGET_GFX90A;
+    const auto &registry = default_isa_target_registry();
+    const auto *model = registry.find(target);
+    ASSERT_NE(model, nullptr);
+    EXPECT_TRUE(analyze_waitcheck_stream({}, model->family, {.wave_size = 64}).succeeded());
+    EXPECT_EQ(analyze_waitcheck_stream({}, registry, target, {.wave_size = 32}).succeeded(), !gfx9);
+    for (bool wait : {false, true}) {
+      Program words{gfx9 ? 0xd86c0000u : 0xd8d80000u, 1}; // ds_read_b32 v0, v1
+      if (wait)
+        words.push_back(0xbf8cc07f); // s_waitcnt lgkmcnt(0)
+      words.push_back(v_mov(1, 0));
+      auto report = analyze_waitcheck_stream(words, registry, target, {});
+      ASSERT_TRUE(report.succeeded());
+      ASSERT_FALSE(report.value().incomplete);
+      ASSERT_EQ(report.value().diagnostics.size(), wait ? 0u : 1u);
+      if (!wait)
+        EXPECT_EQ(report.value().diagnostics.front().counter, amdgpu::WaitCounterKind::Ds);
+    }
+  }
+}
+
 TEST(WaitcheckStream, UnknownAndUnsupportedConcreteTargetsFail) {
-  for (auto target : {ROCJITSU_CODE_TARGET_INVALID, ROCJITSU_CODE_TARGET_GFX90A}) {
+  for (auto target : {ROCJITSU_CODE_TARGET_INVALID, ROCJITSU_CODE_TARGET_RV64I}) {
     SCOPED_TRACE(target);
     util::StringDiagnostic error;
     EXPECT_TRUE(
@@ -1441,11 +1467,7 @@ TEST(WaitcheckStream, InvalidOptionsAndTruncatedInputFail) {
   EXPECT_TRUE(analyze_waitcheck_stream({}, rocjitsu::IsaFamily::Cdna3, {.wave_size = 32}).failed());
   EXPECT_TRUE(analyze_waitcheck_stream({}, rocjitsu::IsaFamily::Rdna3, {.expert_scheduling = true})
                   .failed());
-  for (auto arch : {rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
-                    rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
-    SCOPED_TRACE(arch);
-    EXPECT_TRUE(analyze_waitcheck_stream({}, arch, {.wave_size = 64}).failed());
-  }
+  EXPECT_TRUE(analyze_waitcheck_stream({}, rocjitsu::IsaFamily::Invalid, {}).failed());
   for (const auto &words : {Program{0xee050000u}, Program{0xee050000u, 0}, Program{0xffffffffu}}) {
     util::StringDiagnostic error;
     EXPECT_TRUE(analyze_waitcheck_stream(words, rocjitsu::IsaFamily::Rdna4, {.wave_size = 64},

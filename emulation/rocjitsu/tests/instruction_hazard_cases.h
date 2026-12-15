@@ -10,18 +10,170 @@
 
 namespace rocjitsu::test {
 
+// With EXEC restored after a masked move, the same bytes can issue
+// different numbers of VALUs depending on whether any v0 lane was zero.
+inline const std::vector<uint32_t> kMaskedPermlane = {
+    0x7d940080,             // v_cmpx_eq_u32 0, v0
+    0x7e000300,             // v_mov_b32 v0, v0
+    0xbefe00c1,             // s_mov_b32 exec_lo, -1
+    0xd65b0001, 0x000c0500, // v_permlane16_b32 v1, v0, s2, s3
+};
+
 // The simulator and checker must agree on these straight-line programs
 // with known register selectors and active lanes.
 template <typename Check> void check_instruction_spacing_examples(Check check) {
   constexpr uint32_t snop = 0xbf800000;
   constexpr uint32_t vnop = 0x7e000000;
   constexpr uint32_t smov = 0xbe820087; // s_mov_b32 s2, 7
+  const auto check_gap = [&](auto run, std::initializer_list<uint32_t> producer,
+                             std::initializer_list<uint32_t> consumer, unsigned states) {
+    for (unsigned gap = 0; gap <= states; ++gap) {
+      if (gap && gap + 1 < states)
+        continue;
+      std::vector<uint32_t> words(producer);
+      if (gap > 16)
+        words.push_back(snop + 15);
+      if (gap)
+        words.push_back(snop + ((gap - 1) % 16));
+      words.insert(words.end(), consumer);
+      run(words, states - gap);
+    }
+  };
+
+  const auto check_fp64_issue = [&](auto run) {
+    // DGEMM writes v[4:5]. FMA and FMAC use only v[0:3].
+    check_gap(run, {0xd3ef0004, 0x04321508}, {0xd1cc0000, 0x040a0502}, 2);
+    check_gap(run, {0xd3ef0004, 0x04321508}, {0x08000502}, 2);
+    // A read of the matrix result still requires the longer delay.
+    check_gap(run, {0xd3ef0004, 0x04321508}, {0xd1cc0000, 0x040a0504}, 6);
+  };
+
+  for (const auto target :
+       {ROCJITSU_CODE_TARGET_GFX900, ROCJITSU_CODE_TARGET_GFX906, ROCJITSU_CODE_TARGET_GFX90C,
+        ROCJITSU_CODE_TARGET_GFX908, ROCJITSU_CODE_TARGET_GFX90A}) {
+    const auto arch = target == ROCJITSU_CODE_TARGET_GFX90A ? IsaFamily::Cdna2 : IsaFamily::Cdna1;
+    const auto run = [&](const std::vector<uint32_t> &words, unsigned slots) {
+      check(arch, target, 64u, words, slots);
+    };
+    check_gap(run, {0x7e000287}, {0x7e0402fa, 0xff010100}, 2); // v0 to DPP
+    check_gap(run, {0x7db40100}, {0x7e0402fa, 0xff010100}, 5); // EXEC to DPP
+    check_gap(run, {0x7e0c0501}, {0xd2890007, 0x00000d00}, 4); // s6 selects the lane
+    check_gap(run, {0x7d940100}, {0x7e0402fb}, 5);             // VCCZ
+    // Mixed aliases in a 96-SGPR allocation. Using the same spelling
+    // on these targets does not have the general gfx942/950 SGPR delay.
+    check_gap(run, {0x7ebc0501}, {0x7e04026a}, 1);             // s94 to vcc_lo
+    check_gap(run, {0x7ed60501}, {0x7e04025f}, 1);             // vcc_hi to s95
+    run({0x7d940100, 0x7e04026b}, 0);                          // vcc to vcc_hi
+    run({0x7ebe0501, 0x7e04026a}, 0);                          // s95 to vcc_lo
+    run({0x7ebc0501, 0x7e04025e}, 0);                          // s94 to s94
+    check_gap(run, {0xb9050801}, {0xb8830801}, 2);             // MODE write to read
+    check_gap(run, {0xb9050801}, {0xba000881, 0}, 2);          // different field, same MODE
+    check_gap(run, {0xe07c0000, 0x80000400}, {0x7e0e0287}, 1); // wide store, inline offset
+    check_gap(run, {0xe07c0000, 0x08000400}, {0x7e0e0287}, 0); // SGPR offset
+    check_gap(run, {0xbefc0080}, {0xe0511000, 0x80000000}, 1); // M0 to direct LDS load
+    run({0x7e024f00, 0x02060501}, 0); // Old targets lack the CDNA3/4 TRANS restriction.
+    // 16x16x4 FP32, D = 4:7, A = v0, B = v1, C = 8:11.
+    constexpr uint32_t mfma = 0xd3c50004, src = 0x04220300;
+    if (target == ROCJITSU_CODE_TARGET_GFX908) {
+      // On gfx908 the result and C are implicitly AGPRs.
+      check_gap(run, {0xd3d94004, 0x18000102}, {0xd3d84003, 0x18000104}, 3); // a4 to v3
+      check_gap(run, {mfma, src}, {0xd3d84003, 0x18000104}, 10);             // read of a4
+      check_gap(run, {mfma, src}, {0xd3d94004, 0x18000102}, 7);              // overwrite a4
+      check_gap(run, {mfma, src}, {0xd3d94008, 0x18000102}, 5);              // overwrite a8
+      check_gap(run, {mfma, src}, {mfma, 0x0c120304}, 4);                    // a4 as A and C
+      check_gap(run, {mfma, src}, {mfma, 0x04120300}, 0);                    // exact C forwards
+      check_gap(run, {0x7e040287}, {0xd3d94004, 0x18000102}, 2);             // v2 to accumulator
+      check_gap(run, {mfma, src}, {mfma, 0x041a0300}, 2);              // partial overlap with C
+      check_gap(run, {0xd3d94004, 0x18000102}, {mfma, 0x04120300}, 1); // write to C
+      check_gap(run, {0xd3d94004, 0x18000102}, {mfma, 0x0c120304}, 3); // write to A
+      check_gap(run, {0xd3d84004, 0x18000104}, {0xe07c0000, 0x80000400}, 2); // read to store
+      run({mfma, src, 0x7e060304}, 0); // A read of v4 cannot alias a4.
+    }
+    if (target == ROCJITSU_CODE_TARGET_GFX90A) {
+      check_fp64_issue(run);
+      // v_mov_b32 v0, 7, independent DGEMM, ds_write_b32 v1, v0.
+      check_gap(run, {0x7e000287, 0xd3ef0004, 0x04321508}, {0xd81a0000, 1}, 1);
+      run({0x7e000287, 0xd3ef0004, 0x04321508, 0xd81a0000, 0x201}, 0); // unrelated data
+      run({0x7e000287, 0xd81a0000, 1}, 0);           // hardware interlock without DGEMM
+      check_gap(run, {mfma, src}, {0x7e060304}, 11); // v4 result
+      check_gap(run, {mfma, src}, {0x7e100287}, 11); // overwrite v8
+      check_gap(run, {mfma, src}, {mfma, 0x04120300}, 0);
+      check_gap(run, {mfma | 0x8000, src}, {0xd3d84003, 0x18000104}, 11);
+      check_gap(run, {mfma, src}, {mfma, 0x041a0300}, 8); // partial overlap with C
+      // The younger exact D to C match does not clear the older
+      // producer's partial overlap with v[2:5].
+      check_gap(run, {mfma, src, mfma - 2, 0x04120300}, {mfma - 2, 0x040a0300}, 7);
+      run({mfma | 0x8000, src, 0x7e060304}, 0);
+    }
+  }
+
+  // Wave32 and wave64 both use the same issue rules. The GFX10 and
+  // GFX11+ VOPC and VOP3 encodings differ.
+  const auto modern = [&](IsaFamily arch, std::initializer_list<rj_code_target_id_t> targets) {
+    const bool gfx10 = arch == IsaFamily::Rdna1 || arch == IsaFamily::Rdna2;
+    const uint32_t cmpx = gfx10 ? 0x7da40100 : 0x7d940100;  // v_cmpx_eq_u32 v0, v0
+    const uint32_t perm = gfx10 ? 0xd7770001 : 0xd65b0001;  // v_permlane16_b32 v1,v0,s2,s3
+    constexpr uint32_t args = 0x000c0500, mov = 0x7e000300; // v_mov_b32 v0, v0
+    const uint32_t dep = gfx10 ? 0xbfa30000 : 0xbf880000;
+    for (auto target : targets) {
+      const auto run = [&](const std::vector<uint32_t> &words, unsigned slots) {
+        check(arch, target, 32u, words, slots);
+      };
+      run({cmpx, perm, args}, 1);
+      run({cmpx, snop + 15, vnop, dep, perm, args}, 1);
+      // The generated RDNA2 decoder has no S_WAIT_IDLE opcode.
+      if (arch != IsaFamily::Rdna2) {
+        const uint32_t idle = gfx10 ? 0xbfa20000 : 0xbf8a0000;
+        run({cmpx, idle, perm, args}, 1);
+        run({cmpx, idle, mov, perm, args}, 0);
+      }
+      run({cmpx, mov, perm, args}, 0);
+      // An inactive consumer cannot observe a register hazard.
+      run({cmpx, gfx10 ? 0xbefe0380u : 0xbefe0080u, perm, args}, 0);
+      if (arch != IsaFamily::Cdna5) {
+        check(arch, target, 64u, std::vector<uint32_t>{cmpx, perm, args}, 1);
+        check(arch, target, 64u, std::vector<uint32_t>{cmpx, mov, perm, args}, 0);
+      }
+      if (target == ROCJITSU_CODE_TARGET_GFX1250) {
+        // WMMA writes v[16:23]. PERMLANE reads v16 after CMPX on v26.
+        constexpr uint32_t wmma = 0xcc600010, ab = 0x1c421100;
+        constexpr uint32_t cmp26 = 0x7d94351a, perm25 = 0xd65b0019, v16 = 0x000c0510;
+        run({wmma, ab, cmp26, perm25, v16}, 3);
+        run({wmma, ab, cmp26, vnop, vnop, vnop, perm25, v16}, 1);
+        run({wmma, ab, cmp26, vnop, vnop, 0x7e34031a, perm25, v16}, 0);
+      }
+      if (gfx10) {
+        // global_atomic_fmax v[8:9], v4, off followed by s_denorm_mode 0.
+        constexpr uint32_t atom = 0xdd008000, addr = 0x007d0408, mode = 0xbfa50000;
+        check_gap(run, {atom, addr}, {mode}, 3);
+        run({atom, addr, mov, mode}, 0);
+        run({atom, addr, 0xb0800001, mode}, 3); // s_version 1
+        run({0xbefe0380, atom, addr, mode}, 0); // inactive atomic
+        run({atom, addr, 0xbf8c0000, mode}, 0); // s_waitcnt 0
+        run({atom, addr, dep, mode}, 2);        // s_waitcnt_depctr only advances one state
+      }
+    }
+  };
+  modern(IsaFamily::Rdna1, {ROCJITSU_CODE_TARGET_GFX1010, ROCJITSU_CODE_TARGET_GFX1011,
+                            ROCJITSU_CODE_TARGET_GFX1012});
+  modern(IsaFamily::Rdna2,
+         {ROCJITSU_CODE_TARGET_GFX1030, ROCJITSU_CODE_TARGET_GFX1031, ROCJITSU_CODE_TARGET_GFX1032,
+          ROCJITSU_CODE_TARGET_GFX1033, ROCJITSU_CODE_TARGET_GFX1034, ROCJITSU_CODE_TARGET_GFX1035,
+          ROCJITSU_CODE_TARGET_GFX1036});
+  modern(IsaFamily::Rdna3, {ROCJITSU_CODE_TARGET_GFX1100, ROCJITSU_CODE_TARGET_GFX1101,
+                            ROCJITSU_CODE_TARGET_GFX1102, ROCJITSU_CODE_TARGET_GFX1103});
+  modern(IsaFamily::Rdna3_5, {ROCJITSU_CODE_TARGET_GFX1150, ROCJITSU_CODE_TARGET_GFX1151,
+                              ROCJITSU_CODE_TARGET_GFX1152, ROCJITSU_CODE_TARGET_GFX1153});
+  modern(IsaFamily::Rdna4, {ROCJITSU_CODE_TARGET_GFX1200, ROCJITSU_CODE_TARGET_GFX1201});
+  modern(IsaFamily::Cdna5, {ROCJITSU_CODE_TARGET_GFX1250, ROCJITSU_CODE_TARGET_GFX1251});
+
   for (auto arch : {IsaFamily::Cdna3, IsaFamily::Cdna4}) {
     const auto target =
         arch == IsaFamily::Cdna3 ? ROCJITSU_CODE_TARGET_GFX942 : ROCJITSU_CODE_TARGET_GFX950;
     const auto run = [&](std::vector<uint32_t> words, unsigned slots) {
       check(arch, target, 64u, words, slots);
     };
+    check_fp64_issue(run);
     constexpr uint32_t sqrt = 0x7e024f00; // v_sqrt_f32 v1, v0
     constexpr uint32_t add = 0x02060501;  // v_add_f32 v3, v1, v2
     run({sqrt, add}, 1);
@@ -91,19 +243,8 @@ template <typename Check> void check_instruction_spacing_examples(Check check) {
     // CDNA3/4 ISA 4.5 and the VOP3P matrix wait table. Check back-to-back
     // issue, one state short, and the first legal schedule in both paths.
     const auto pair = [&](std::initializer_list<uint32_t> producer,
-                          std::initializer_list<uint32_t> consumer, unsigned states) {
-      for (unsigned gap = 0; gap <= states; ++gap) {
-        if (gap && gap + 1 < states)
-          continue;
-        std::vector<uint32_t> words(producer);
-        if (gap > 16)
-          words.push_back(snop + 15);
-        if (gap)
-          words.push_back(snop + ((gap - 1) % 16));
-        words.insert(words.end(), consumer);
-        run(words, states - gap);
-      }
-    };
+                          std::initializer_list<uint32_t> consumer,
+                          unsigned states) { check_gap(run, producer, consumer, states); };
     constexpr uint32_t cmp = 0x7d940100, cmpx = 0x7db40100; // v0 == v0
     pair({cmp}, {0x7e0402fb}, 5);                           // src_vccz
     pair({cmpx}, {0x7e0402fc}, 5);                          // src_execz

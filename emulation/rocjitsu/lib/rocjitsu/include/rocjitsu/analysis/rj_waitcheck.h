@@ -62,10 +62,10 @@ typedef enum rj_experimental_waitcheck_diagnostic_code_e {
 } rj_experimental_waitcheck_diagnostic_code_t;
 
 /// @brief Hardware wait counter associated with a diagnostic.
-/// @details Interpret this field together with the result target. On gfx90a,
-/// gfx942, and gfx950, LOAD is vmcnt, DS is lgkmcnt, and EXP is expcnt; stores,
+/// @details Interpret this field together with the result target. On gfx9,
+/// LOAD is vmcnt, DS is lgkmcnt, and EXP is expcnt. Stores,
 /// image samples, and BVH operations share vmcnt rather than a separate STORE,
-/// SAMPLE, or BVH counter. On gfx1100, gfx1150, and gfx1151, LOAD is vmcnt,
+/// SAMPLE, or BVH counter. On gfx10 and gfx11, LOAD is vmcnt,
 /// STORE is vscnt, DS is lgkmcnt, and EXP is expcnt. In particular, scalar
 /// memory and LDS both use DS on these legacy targets. On gfx1200 and newer,
 /// LOAD, STORE, DS, KM, SAMPLE, BVH, and EXP name their separate wait fields.

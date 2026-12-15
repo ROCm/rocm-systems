@@ -102,7 +102,13 @@ Analyzer::spacing_requirement(const PendingState &state, const Instruction &inst
     return std::nullopt;
   // Test the counterfactual issue without changing the replay state. A
   // zero VA_VDST wait drains both TRANS and WMMA co-execution windows.
-  auto windows = state.spacing;
+  SpacingWindows windows;
+  for (const auto &w : state.spacing) {
+    if (w.drained_by_va_vdst())
+      windows.push_back(w);
+  }
+  if (windows.empty())
+    return std::nullopt;
   const auto conflict =
       advance_spacing(state, windows, inst, du, arch, section_offset, nullptr, file_offset);
   if (!conflict)

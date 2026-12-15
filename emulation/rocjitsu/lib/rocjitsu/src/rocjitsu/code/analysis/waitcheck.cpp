@@ -65,12 +65,6 @@ namespace {
 
 using namespace waitcheck_detail;
 
-[[nodiscard]] bool is_supported_waitcheck_arch(rocjitsu::IsaFamily arch) {
-  return arch == rocjitsu::IsaFamily::Cdna3 || arch == rocjitsu::IsaFamily::Cdna4 ||
-         arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5 ||
-         arch == rocjitsu::IsaFamily::Rdna4 || arch == rocjitsu::IsaFamily::Cdna5;
-}
-
 [[nodiscard]] uint32_t descriptor_sgpr_count(rocjitsu::IsaFamily arch, uint32_t rsrc1) {
   if (!isa_properties(arch).descriptor_sgpr_count_encoded) {
     return amdgpu::kVccSelectorFirst;
@@ -590,12 +584,6 @@ std::vector<size_t> cfg_reverse_postorder(const std::vector<std::vector<size_t>>
   return order;
 }
 
-// Kernel ownership and ROCdbgapi place the storage for VCC and FLAT_SCRATCH
-// at the end of the descriptor allocation on gfx942 and gfx950.
-[[nodiscard]] bool has_descriptor_sgpr_aliases(IsaFamily arch) {
-  return arch == IsaFamily::Cdna3 || arch == IsaFamily::Cdna4;
-}
-
 // Count retained vector capacity even after a wait clears its events.
 // TRANS can also retain distinct witnesses from many incoming paths.
 size_t cfg_event_bytes(const PendingState &state) {
@@ -615,16 +603,13 @@ namespace waitcheck_detail {
 uint32_t minimum_pc_sgprs(rocjitsu::IsaFamily arch, const WaitcheckKernelInfo *kernel) {
   const uint32_t allocated =
       kernel && kernel->min_sgprs ? kernel->min_sgprs : descriptor_sgpr_count(arch, 0);
-  if (has_descriptor_sgpr_aliases(arch)) {
+  if (arch_uses_legacy_flat_scratch_sgprs(arch)) {
     // Writes through the named selectors can clobber a numbered PC pair.
     const uint32_t ordinary = cdna3::flat_scratch_base(cdna3::sgpr_alias_end(allocated));
     return std::min(allocated, ordinary);
   }
   // Special selectors do not name ordinary storage for a PC pair.
-  const uint32_t first_special = arch_uses_legacy_flat_scratch_sgprs(arch)
-                                     ? amdgpu::kFlatScratchSelectorFirst
-                                     : amdgpu::kVccSelectorFirst;
-  return std::min(allocated, first_special);
+  return std::min<uint32_t>(allocated, amdgpu::kVccSelectorFirst);
 }
 
 // Older hand-written objects can supply the kernel argument extent solely in the
@@ -822,7 +807,7 @@ void Analyzer::analyze_cfg(std::vector<std::unique_ptr<BasicBlock>> &blocks,
 
   // A named write can invalidate a guard on a numbered SGPR even
   // when the pending memory result is in an unrelated register.
-  legacy_sgpr_aliases_ = has_descriptor_sgpr_aliases(arch) && current_kernel_ &&
+  legacy_sgpr_aliases_ = arch_uses_legacy_flat_scratch_sgprs(arch) && current_kernel_ &&
                          current_kernel_->min_sgprs &&
                          link_sgprs < amdgpu::kFlatScratchSelectorFirst;
 
@@ -3659,8 +3644,8 @@ auto Analyzer::legacy_alias_ends() const {
     return cdna3::physical_sgpr_count(std::min(108u, requested)) / 16;
   };
   // Without a descriptor, track the two FLAT_SCRATCH words by selector.
-  const bool movable =
-      has_descriptor_sgpr_aliases(report_.arch) && current_kernel_ && current_kernel_->min_sgprs;
+  const bool movable = arch_uses_legacy_flat_scratch_sgprs(report_.arch) && current_kernel_ &&
+                       current_kernel_->min_sgprs;
   const auto first = blocks(movable ? current_kernel_->min_sgprs : amdgpu::kVccSelectorLast + 1);
   const auto last = movable ? std::max(first, blocks(current_kernel_->max_sgprs)) : first;
   return std::views::iota(first, last + 1) |
@@ -3674,7 +3659,7 @@ bool Analyzer::smem_writes_fixed_scratch(const Instruction &inst) const {
   if (WaitcheckTarget::legacy_scratch_halves(operand)) {
     return true;
   }
-  if (!has_descriptor_sgpr_aliases(report_.arch) || !operand || !current_kernel_ ||
+  if (!arch_uses_legacy_flat_scratch_sgprs(report_.arch) || !operand || !current_kernel_ ||
       !current_kernel_->min_sgprs) {
     return false;
   }
@@ -4174,7 +4159,7 @@ InstDefUse Analyzer::inst_def_use_for_waitcheck(const Instruction &inst, const V
     const bool scalar_half =
         arch == IsaFamily::Rdna4 && inst.amdgpu_operation() == amdgpu::Operation::S_CVT_F16_F32;
     amdgpu::RegisterModifiers mods;
-    if ((inst.flags() & VALU) && has_spacing_rules(arch) && arch != IsaFamily::Cdna5)
+    if ((inst.flags() & VALU) && arch_is_cdna_4_or_lower(arch))
       inst.amdgpu_register_modifiers(mods);
     if (mods.dpp || scalar_half) {
       if (const auto dst = inst.dst_operand(0)->to_register_ref())
@@ -5190,6 +5175,7 @@ Analyzer::advance_spacing(const PendingState &state, SpacingWindows &windows,
   SpacingIssue issue{unconditional || !state.exec_empty, unconditional || active_exec,
                      writes_exec_mask(inst) || du.defs.contains({RegClass::EXEC, 0, 1}),
                      active_exec};
+  issue.empty_exec = state.exec_empty;
   if (current_kernel_) {
     issue.min_sgprs = current_kernel_->min_sgprs;
     issue.max_sgprs = current_kernel_->max_sgprs;
@@ -7997,8 +7983,7 @@ void Analyzer::analyze_instruction(PendingState &state, const Instruction &inst,
 
   InstDefUse du = inst_def_use_for_waitcheck(inst, state.vgpr_msb, arch, wavefront_size_, state.m0,
                                              state.gpr_index);
-  if (has_spacing_rules(arch) &&
-      (!state.spacing.empty() || (inst.flags() & VALU) || nonvalu_spacing_producer(inst, arch))) {
+  if (!state.spacing.empty() || starts_spacing(inst, arch)) {
     const auto hazard = advance_spacing(state, state.spacing, inst, du, arch, section_offset,
                                         &section_name, file_offset);
     record_spacing(hazard);
@@ -8248,43 +8233,26 @@ WaitcheckKernelInfo waitcheck_kernel_from_descriptor(
           descriptor.private_segment_fixed_size};
 }
 
-rocjitsu::IsaFamily waitcheck_arch_for_target(rj_code_target_id_t target) {
-  switch (target) {
-  case ROCJITSU_CODE_TARGET_GFX942:
-    return rocjitsu::IsaFamily::Cdna3;
-  case ROCJITSU_CODE_TARGET_GFX1100:
-    return rocjitsu::IsaFamily::Rdna3;
-  case ROCJITSU_CODE_TARGET_GFX1150:
-  case ROCJITSU_CODE_TARGET_GFX1151:
-    return rocjitsu::IsaFamily::Rdna3_5;
-  case ROCJITSU_CODE_TARGET_GFX1200:
-  case ROCJITSU_CODE_TARGET_GFX1201:
-    return rocjitsu::IsaFamily::Rdna4;
-  case ROCJITSU_CODE_TARGET_GFX1250:
-  case ROCJITSU_CODE_TARGET_GFX1251:
-    return rocjitsu::IsaFamily::Cdna5;
-  case ROCJITSU_CODE_TARGET_GFX950:
-    return rocjitsu::IsaFamily::Cdna4;
-  default:
-    return rocjitsu::IsaFamily::Invalid;
-  }
+IsaFamily waitcheck_arch_for_target(rj_code_target_id_t target, const IsaTargetRegistry &registry) {
+  const auto *model = registry.find(target);
+  return model && amdgpu::waitcnt_model(model->family).succeeded() ? model->family
+                                                                   : IsaFamily::Invalid;
 }
 
 uint32_t waitcheck_default_wavefront_size(rocjitsu::IsaFamily arch) {
-  return arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5 ||
-                 arch == rocjitsu::IsaFamily::Rdna4 || arch == rocjitsu::IsaFamily::Cdna5
-             ? 32
-             : 64;
+  return arch_is_rdna(arch) || arch == IsaFamily::Cdna5 ? 32 : 64;
 }
 
 std::vector<WaitcheckKernelInfo> waitcheck_kernels(const AmdGpuCodeObject &code_object,
-                                                   WaitcheckKernelCoverage *coverage) {
-  return group_waitcheck_kernels(waitcheck_kernels_exact(code_object, coverage));
+                                                   WaitcheckKernelCoverage *coverage,
+                                                   const IsaTargetRegistry &registry) {
+  return group_waitcheck_kernels(waitcheck_kernels_exact(code_object, coverage, registry));
 }
 
 std::vector<WaitcheckKernelInfo> waitcheck_kernels_exact(const AmdGpuCodeObject &code_object,
-                                                         WaitcheckKernelCoverage *coverage) {
-  const auto arch = waitcheck_arch_for_target(code_object.target_id());
+                                                         WaitcheckKernelCoverage *coverage,
+                                                         const IsaTargetRegistry &registry) {
+  const auto arch = waitcheck_arch_for_target(code_object.target_id(), registry);
   auto symbols = find_waitcheck_symbols(code_object);
   auto kernels = find_waitcheck_kernels_exact(code_object, arch, symbols);
   if (coverage) {
@@ -8348,7 +8316,7 @@ WaitcheckReport analyze_waitcnts(std::span<const uint32_t> words, rocjitsu::IsaF
                                  WaitcheckOptions options) {
   WaitcheckReport report;
   report.arch = arch;
-  if (!is_supported_waitcheck_arch(arch)) {
+  if (amdgpu::waitcnt_model(arch).failed()) {
     report.supported = false;
     report.analysis_error = "unsupported architecture";
     return report;
@@ -8399,11 +8367,10 @@ WaitcheckReport analyze_code_object(const CodeObject &code_object, rocjitsu::Isa
                                     std::optional<uint64_t> selected_kernel_entry,
                                     std::span<const WaitcheckKernelInfo> kernels,
                                     const ImageMetadata &metadata, WaitcheckKernelCoverage coverage,
-                                    bool kernels_known, WaitcheckOptions options,
-                                    bool admit_rdna1 = false) {
+                                    bool kernels_known, WaitcheckOptions options) {
   WaitcheckReport report;
   report.arch = arch;
-  if (!is_supported_waitcheck_arch(arch) && !(admit_rdna1 && arch == rocjitsu::IsaFamily::Rdna1)) {
+  if (amdgpu::waitcnt_model(arch).failed()) {
     report.supported = false;
     report.analysis_error = "unsupported architecture";
     return report;
@@ -8677,14 +8644,6 @@ WaitcheckReport WaitcheckImage::analyze_batch(size_t first, size_t count,
                                               WaitcheckOptions options) const {
   return analyze_code_object(object_, arch_, std::nullopt, kernels().subspan(first, count),
                              metadata_, coverage(), true, options);
-}
-
-WaitcheckReport analyze_rdna1_waitcnts_for_qualification(const CodeObject &code_object,
-                                                         WaitcheckOptions options) {
-  const WaitcheckImage image(code_object, rocjitsu::IsaFamily::Rdna1);
-  return analyze_code_object(code_object, rocjitsu::IsaFamily::Rdna1, std::nullopt, image.kernels(),
-                             image.metadata_, image.coverage(), false, options,
-                             /*admit_rdna1=*/true);
 }
 
 WaitcheckReport analyze_waitcnts_for_kernel(const CodeObject &code_object, rocjitsu::IsaFamily arch,
