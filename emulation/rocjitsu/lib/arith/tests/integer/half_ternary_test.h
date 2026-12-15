@@ -23,8 +23,8 @@ void check_half_ternary(Call call, HalfTernary operation) {
           [[maybe_unused]] uint32_t d, [[maybe_unused]] uint32_t mode, [[maybe_unused]] int lane) {
         return integer16_ternary_reference(operation, a, b, c, mode, d);
       },
-      RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B | RJ_ARITH_ALU_HIGH_C |
-          RJ_ARITH_ALU_HIGH_D,
+      RJ_INTERNAL_ARITH_ALU_CLAMP | RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_B |
+          RJ_INTERNAL_ARITH_ALU_HIGH_C | RJ_INTERNAL_ARITH_ALU_HIGH_D,
       false);
 }
 

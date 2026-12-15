@@ -48,9 +48,9 @@ template <typename Float> struct DivisionOperands {
 
 // Translate the legacy guest MODE representation without changing host controls.
 uint64_t division_flags(uint32_t rounding, uint32_t denorm) {
-  return RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (uint64_t(rounding) << 24) |
-         ((denorm & 1) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) |
-         ((denorm & 2) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
+  return RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (uint64_t(rounding) << 24) |
+         ((denorm & 1) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) |
+         ((denorm & 2) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
 }
 
 template <typename Float> struct DivisionScaleResult {
@@ -66,14 +66,14 @@ DivisionScaleResult<Float> div_scale(Float a, Float b, Float c, uint32_t roundin
   uint32_t condition = 0;
   auto api = [] {
     if constexpr (sizeof(Float) == 4) {
-      return rj_arith_v_div_scale_f32_w32_gfx942;
+      return rj_internal_arith_v_div_scale_f32_w32_gfx942;
     } else {
-      return rj_arith_v_div_scale_f64_w32_gfx942;
+      return rj_internal_arith_v_div_scale_f64_w32_gfx942;
     }
   }();
   EXPECT_EQ(api(division_flags(rounding, denorm), 1, 0, operands.d, &condition, operands.a,
                 operands.b, operands.c),
-            RJ_ARITH_SUCCESS);
+            RJ_INTERNAL_ARITH_SUCCESS);
   return {operands.result(), (condition & 1) != 0};
 }
 
@@ -83,15 +83,15 @@ Float div_fmas(Float a, Float b, Float c, bool scale, uint32_t rounding, uint32_
   DivisionOperands<Float> operands(a, b, c);
   auto api = [] {
     if constexpr (sizeof(Float) == 4) {
-      return rj_arith_v_div_fmas_f32_w32_gfx942;
+      return rj_internal_arith_v_div_fmas_f32_w32_gfx942;
     } else {
-      return rj_arith_v_div_fmas_f64_w32_gfx942;
+      return rj_internal_arith_v_div_fmas_f64_w32_gfx942;
     }
   }();
   uint32_t status = 0;
   EXPECT_EQ(api(division_flags(rounding, denorm), 1, 0, operands.d, operands.a, operands.b,
                 operands.c, scale ? 1 : 0, &status),
-            RJ_ARITH_SUCCESS);
+            RJ_INTERNAL_ARITH_SUCCESS);
   return operands.result();
 }
 
@@ -101,15 +101,15 @@ Float div_fixup(Float a, Float b, Float c, uint32_t rounding, uint32_t denorm) {
   DivisionOperands<Float> operands(a, b, c);
   auto api = [] {
     if constexpr (sizeof(Float) == 4) {
-      return rj_arith_v_div_fixup_f32_w32_gfx942;
+      return rj_internal_arith_v_div_fixup_f32_w32_gfx942;
     } else {
-      return rj_arith_v_div_fixup_f64_w32_gfx942;
+      return rj_internal_arith_v_div_fixup_f64_w32_gfx942;
     }
   }();
   uint32_t status = 0;
   EXPECT_EQ(api(division_flags(rounding, denorm), 1, 0, operands.d, operands.a, operands.b,
                 operands.c, &status),
-            RJ_ARITH_SUCCESS);
+            RJ_INTERNAL_ARITH_SUCCESS);
   return operands.result();
 }
 

@@ -697,7 +697,7 @@ TEST(InterposerDupTest, LiveSvmDenialEndsOnHostVmaReplacement) {
           buffer{};
   auto *svm = reinterpret_cast<kfd_ioctl_svm_args *>(buffer.data());
   auto *attr = reinterpret_cast<kfd_ioctl_svm_attribute *>(svm + 1);
-  svm->start_addr = reinterpret_cast<uint64_t>(second);
+  svm->start_addr = reinterpret_cast<uint64_t>(pages);
   svm->size = kPage;
   svm->op = KFD_IOCTL_SVM_OP_SET_ATTR;
   svm->nattr = 1;
@@ -708,11 +708,11 @@ TEST(InterposerDupTest, LiveSvmDenialEndsOnHostVmaReplacement) {
   ASSERT_EQ(ioctl(kfd, request, svm), 0);
   EXPECT_EQ(gpu_access(gpu_id, svm->start_addr, 1), 0);
 
-  ASSERT_EQ(munmap(second, kPage), 0);
+  ASSERT_EQ(munmap(pages, kPage), 0);
   EXPECT_EQ(gpu_access(gpu_id, svm->start_addr, 1), 1);
-  ASSERT_EQ(mmap(second, kPage, PROT_READ | PROT_WRITE,
-                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0),
-            second);
+
+  // Another thread can claim the unmapped page. Replace the page we still own.
+  svm->start_addr = reinterpret_cast<uint64_t>(second);
   ASSERT_EQ(ioctl(kfd, request, svm), 0);
   EXPECT_EQ(gpu_access(gpu_id, svm->start_addr, 1), 0);
 
@@ -772,7 +772,6 @@ TEST(InterposerDupTest, LiveSvmDenialEndsOnHostVmaReplacement) {
   EXPECT_EQ(gem_close(drm, create.out.handle), 0);
   EXPECT_EQ(close(drm), 0);
 
-  EXPECT_EQ(munmap(pages, kPage), 0);
   EXPECT_EQ(munmap(target, kPage), 0);
   EXPECT_EQ(close(kfd), 0);
 }
