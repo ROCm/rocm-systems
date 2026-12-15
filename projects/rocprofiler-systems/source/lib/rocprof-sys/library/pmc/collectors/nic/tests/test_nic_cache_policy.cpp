@@ -187,4 +187,21 @@ TEST_F(nic_cache_policy_test_interface, store_sample_stores_nothing_while_paused
                          0);
 }
 
+TEST(nic_track_key, same_counter_on_two_nics_has_two_keys)
+{
+    // Both NICs number their counters from 0, so the agent must be part of the key.
+    EXPECT_NE(track_key(0, 3), track_key(1, 3));
+}
+
+TEST(nic_track_key, two_counters_of_one_nic_have_two_keys)
+{
+    EXPECT_NE(track_key(1, 3), track_key(1, 4));
+}
+
+TEST(nic_track_key, key_packs_agent_above_the_low_16_bits_of_the_counter_id)
+{
+    EXPECT_EQ(track_key(2, 5), (2U << 16U) | 5U);
+    EXPECT_EQ(track_key(0, 0xFFFFU), 0xFFFFU);
+}
+
 }  // namespace rocprofsys::pmc::collectors::nic::testing

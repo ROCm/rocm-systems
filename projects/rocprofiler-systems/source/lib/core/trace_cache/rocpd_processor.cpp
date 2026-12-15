@@ -1393,8 +1393,13 @@ rocpd_processor_t::post_process_metadata()
         pmc_info_data.expression       = pmc_info.expression;
         pmc_info_data.is_constant      = pmc_info.is_constant;
         pmc_info_data.is_derived       = pmc_info.is_derived;
-        pmc_info_data.node_id          = n_info.id;
-        pmc_info_data.process_id       = process_info.pid;
+        if(!pmc_info.extdata.empty())
+        {
+            // Rows without extdata keep the writer's "{}"; an empty string is not JSON.
+            pmc_info_data.extdata = pmc_info.extdata;
+        }
+        pmc_info_data.node_id    = n_info.id;
+        pmc_info_data.process_id = process_info.pid;
         m_writer->register_pmc_info(pmc_info_data);
     }
 }

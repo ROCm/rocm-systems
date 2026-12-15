@@ -1424,9 +1424,6 @@ perfetto_processor_t::handle([[maybe_unused]] const gpu_pmc_sample& _gpu_pmc)
 void
 perfetto_processor_t::handle(const ainic_pmc_sample& nic_sample)
 {
-    // Counter ids are dense per NIC, so they fit in the low half of a track key.
-    constexpr auto k_agent_shift = 32U;
-
     if(!m_nic_pmc_index)
     {
         m_nic_pmc_index.emplace(m_metadata.get_pmc_info_list());
@@ -1441,8 +1438,7 @@ perfetto_processor_t::handle(const ainic_pmc_sample& nic_sample)
         }
 
         const auto key =
-            (static_cast<std::size_t>(nic_sample.device_id) << k_agent_shift) |
-            entry.counter_id;
+            pmc::collectors::nic::track_key(nic_sample.device_id, entry.counter_id);
         if(!amd_smi_nic_track::exists(key))
         {
             amd_smi_nic_track::emplace(

@@ -51,6 +51,24 @@ track_name(std::size_t agent_type_index, std::string_view symbol)
     return fmt::format("NIC [{}] {} (S)", agent_type_index, symbol);
 }
 
+/**
+ * @brief Key of one NIC counter in Perfetto's counter_track map.
+ *
+ * Only the Perfetto handler uses this. ROCpd binds a sample by its device_id and
+ * counter_id, so it has no packed key. counter_track stores keys in 32 bits
+ * (core/perfetto/counter_track.hpp), and this packs the agent's type index above the
+ * low 16 bits of the counter id. AMD SMI lists at most 32 ports of 256 counters per
+ * NIC, so the ids stay below 2^13.
+ */
+[[nodiscard]] constexpr std::uint32_t
+track_key(std::uint32_t agent_type_index, std::uint64_t counter_id) noexcept
+{
+    constexpr auto k_counter_bits = 16U;
+    constexpr auto k_counter_mask = (std::uint64_t{ 1 } << k_counter_bits) - 1U;
+    return (agent_type_index << k_counter_bits) |
+           static_cast<std::uint32_t>(counter_id & k_counter_mask);
+}
+
 }  // namespace rocprofsys::pmc::collectors::nic
 
 namespace rocprofsys::trace_cache::type_traits

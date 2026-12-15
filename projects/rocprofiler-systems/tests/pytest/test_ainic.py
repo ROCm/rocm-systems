@@ -143,6 +143,7 @@ class TestAINIC(RocprofsysTest):
         ainic_download_url_2,
         ainic_rocpd_rules,
         test_output_dir,
+        rocprof_config,
     ):
         target = shutil.which("wget")
         if not target:
@@ -166,10 +167,15 @@ class TestAINIC(RocprofsysTest):
 
         # The download is TCP traffic, which does not move the RDMA counters of every
         # driver (bnxt_re counts RoCE traffic only), so the tracks must exist and be
-        # sampled but may stay zero.
+        # sampled but may stay zero. Each NIC's netdev must name its own tracks: the
+        # Perfetto track key is 32 bits, and a key that drops the NIC index writes every
+        # NIC onto the first NIC's tracks.
         self.assert_perfetto(
             result,
-            counter_names_present=[AINIC_PERFETTO_TRACK_PREFIX],
+            counter_names_present=[
+                AINIC_PERFETTO_TRACK_PREFIX,
+                *rocprof_config.capabilities.ai_nic_devices,
+            ],
             pass_regex=self.PERFETTO_PASS_REGEX,
             fail_regex=self.PERFETTO_FAIL_REGEX,
         )

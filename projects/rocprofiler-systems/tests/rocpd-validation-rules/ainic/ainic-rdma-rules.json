@@ -33,7 +33,8 @@
                 "name",
                 "symbol",
                 "units",
-                "value_type"
+                "value_type",
+                "extdata"
             ],
             "validation_queries": [
                 {
@@ -84,6 +85,13 @@
                     "error_message": "Found AI NIC PMC rows not linked to an agent with type NIC",
                     "expected_result": 0,
                     "query": "SELECT COUNT(*) as count FROM {table_name} pmc LEFT JOIN rocpd_info_agent ag ON pmc.agent_id = ag.id AND pmc.guid = ag.guid WHERE pmc.target_arch = 'NIC' AND (ag.id IS NULL OR ag.type != 'NIC')"
+                },
+                {
+                    "comparison": "equals",
+                    "description": "Check that each AI NIC counter's extdata names its RDMA device, port and netdev",
+                    "error_message": "Found an AI NIC info_pmc row whose extdata lacks rdma_dev, rdma_port or netdev",
+                    "expected_result": 0,
+                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE target_arch = 'NIC' AND (json_extract(extdata, '$.rdma_dev') IS NULL OR json_extract(extdata, '$.rdma_dev') = '' OR json_extract(extdata, '$.rdma_port') IS NULL OR json_extract(extdata, '$.netdev') IS NULL OR json_extract(extdata, '$.netdev') = '')"
                 }
             ]
         },

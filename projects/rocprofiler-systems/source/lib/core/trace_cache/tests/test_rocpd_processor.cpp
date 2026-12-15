@@ -182,6 +182,7 @@ struct nic_counter_spec
     std::uint64_t counter_id       = 0;
     const char*   name             = nullptr;  ///< "<counter>[port=<k>]"
     const char*   symbol           = nullptr;  ///< "<netdev> <counter>"
+    const char*   extdata          = "{}";
 };
 
 // One counter row as the NIC cache policy names it.
@@ -350,6 +351,7 @@ protected:
         row.agent_type_index = spec.agent_type_index;
         row.event_code       = spec.counter_id;
         row.symbol           = spec.symbol;
+        row.extdata          = spec.extdata;
         metadata->add_pmc_info(row);
         add_process_scoped_track(metadata, rocprofsys::pmc::collectors::nic::track_name(
                                                spec.agent_type_index, spec.symbol));
@@ -2131,6 +2133,27 @@ TEST_F(rocpd_write_read_test_interface,
         << handle_output;
     EXPECT_EQ(pmc_tracks().size(), 1U);
     expect_one_pmc_value("tx_bytes[port=0]", k_timestamp, static_cast<double>(k_value));
+}
+
+TEST_F(rocpd_write_read_test_interface, register_pmc_info_stores_the_row_extdata)
+{
+    // Prepare: a NIC counter whose extdata names its RDMA port.
+    const std::string extdata = nlohmann::json{
+        { "rdma_dev", "rocep86s0" }, { "rdma_port", 1 }, { "netdev", "eth0" }
+    }.dump();
+    run_processor_and_open_reader(
+        { nic_agent() },
+        [&](const std::shared_ptr<metadata_registry>& metadata) {
+            seed_nic_counter(metadata, { .name    = "tx_bytes[port=0]",
+                                         .symbol  = "eth0 tx_bytes",
+                                         .extdata = extdata.c_str() });
+        },
+        [](rocpd_processor_t&) {});
+
+    // Validate: profiler_hub::reader_t read-back matches inserted values.
+    const auto pmc_infos = m_reader->get_all_pmc_info();
+    ASSERT_EQ(pmc_infos.size(), 1U);
+    expect_stored_json_matches(pmc_infos.front()->extdata, extdata);
 }
 
 TEST_F(rocpd_write_read_test_interface, handle_ainic_pmc_sample_skips_an_unknown_nic)
