@@ -2722,6 +2722,11 @@ own shared state should retain the parallel default.</p>
 <code>observes_tensor_dma_memory_access()</code>, <code>observes_tensor_dma_issue()</code>, or
 <code>observes_lds_barrier_arrival()</code>. The group samples these stable flags when the plugin is added and avoids both
 fanout and upstream observation work when no contained plugin consumes a hook.</p>
+<p>An after-execute observer can also return an instruction flag mask from
+<code>after_execute_instruction_flags()</code>. Matching is per plugin, and the default
+keeps all after-execute callbacks, including instructions without flags.
+<code>Wavefront::request_plugin_after_execute()</code> bypasses the flag masks for the
+current instruction, without bypassing the plugin or wave subscriptions.</p>
 <p>For finer-grained selection, <code>observes_hot_hooks_for_wavefront(wf)</code> controls
 all high-frequency callbacks for one wavefront. After every plugin's
 <code>onAmdgpuWavefrontDispatched()</code> callback completes, the group samples and caches
@@ -2740,12 +2745,19 @@ state for those waves, while a replacement that reuses a plugin slot can see
 state left by the previous plugin. Stateful plugin groups should be replaced at
 a quiescent boundary unless they explicitly tolerate both cases.</p>
 <h3 id="observing-memory-accesses">Observing memory accesses<a class="headerlink" href="#observing-memory-accesses" title="Permanent link">&para;</a></h3>
-<p>There are two memory hooks, and they see different things.
-<code>onAmdgpuRouteMemoryInstruction</code> fires before routing decides anything: the
+<p><code>onAmdgpuRouteMemoryInstruction</code> fires before routing decides anything: the
 instruction still carries the address space it decoded as and the addresses it
-computed. <code>onAmdgpuMemoryAccessRouted</code> fires once routing has settled and
-reports the selected pipeline and effective addresses in a <code>MemoryAccessObservation</code>.
-The observation's scalar <code>wait_counter</code> field identifies the counter for that route. Mixed FLAT
+computed. Once routing has settled, plugins can observe either the issue for
+dependency tracking or the full memory traffic:</p>
+<ul>
+<li>Implement <code>AmdgpuRoutedMemoryIssueObserver</code> to get the route, requesting lanes,
+  and LDS bounds. Use the borrowed instruction to read its effective operands
+  and counter plan. This callback does not require a traffic observation.</li>
+<li>Subscribe to <code>onAmdgpuMemoryAccessRouted</code> to get a <code>MemoryAccessObservation</code>
+  with effective addresses and traffic details such as image taps and original
+  FLAT addresses.</li>
+</ul>
+<p>The observation's scalar <code>wait_counter</code> field identifies the counter for that route. Mixed FLAT
 requests retain their VMEM counter in this field. For the full set of issued
 counters, use <code>onAmdgpuMemoryAccessRouted(access, inst, wf)</code>. For generic FLAT,
 <code>inst.data_as&lt;VectorMemState&gt;()-&gt;routed_issue_info-&gt;counter_obligations()</code> includes
@@ -2798,7 +2810,8 @@ address, <code>pre_routing_addresses</code> contains the original per-lane span 
 changed; when present, both spans have <code>wavefront_size</code> entries and only lanes
 in <code>valid_lane_mask</code> are meaningful.</p>
 <p>Building the observation is real work on the per-instruction path, so it is
-skipped entirely unless a contained plugin asks for it. A plugin that overrides
+skipped unless a plugin subscribed to the wave or a clocked driver asks for it.
+A plugin that overrides
 <code>onAmdgpuMemoryAccessRouted</code> must also override <code>observes_memory_routing()</code> to
 return <code>true</code>; the group samples this policy when each plugin is added, and its
 conservative default is <code>false</code>. Overriding the hook alone is silent — the
@@ -2815,7 +2828,7 @@ wavefront already reflect the selected route and are valid only during the
 callback.</p>
 <p>A plugin can also implement <code>AmdgpuMemoryCancellationObserver</code> to roll back an
 individual routed issue. The group calls <code>onAmdgpuMemoryAccessCancelled(inst, wf)</code>
-only when the plugin enables <code>observes_memory_routing()</code> and subscribes to hot
+only when the plugin observes either routed-memory hook and subscribes to hot
 hooks for that wavefront. The instruction and wavefront are borrowed for the
 callback, which runs before the pipeline deletes the instruction. When an entire
 wave is cancelled, release its outstanding issues in <code>onAmdgpuWavefrontCancelled</code>
