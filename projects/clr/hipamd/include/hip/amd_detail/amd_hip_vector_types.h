@@ -1264,6 +1264,8 @@ using char1 = HIP_vector_type<signed char, 1>;
 using char2 = HIP_vector_type<signed char, 2>;
 using char3 = HIP_vector_type<signed char, 3>;
 using char4 = HIP_vector_type<signed char, 4>;
+// char8/char16 remain plain char: CUDA does not define them, and the MSVC
+// path specializes HIP_vector_type<char, 8/16> to __m64/__m128i.
 using char8 = HIP_vector_type<char, 8>;
 using char16 = HIP_vector_type<char, 16>;
 using uchar1 = HIP_vector_type<unsigned char, 1>;
@@ -1401,6 +1403,7 @@ using char1 = HIP_vector_type<signed char, 1>;
 using char2 = HIP_vector_type<signed char, 2>;
 using char3 = HIP_vector_type<signed char, 3>;
 using char4 = HIP_vector_type<signed char, 4>;
+// char8/char16 remain plain char: CUDA does not define them.
 using char8 = HIP_vector_type<char, 8>;
 using char16 = HIP_vector_type<char, 16>;
 using uchar1 = HIP_vector_type<unsigned char, 1>;

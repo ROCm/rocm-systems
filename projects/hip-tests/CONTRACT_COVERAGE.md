@@ -13,8 +13,8 @@ contract tier intentionally pins only small, portable semantic guarantees.
 ## Snapshot
 
 <!-- contract-coverage-snapshot
-contract_tests: 662
-contract_domains: 120
+contract_tests: 663
+contract_domains: 121
 declared_apis: 516
 covered_apis: 503
 uncovered_allowlisted: 13
@@ -23,8 +23,8 @@ coverage_pct: 97.5
 
 - Snapshot date: 2026-12-02
 - Snapshot commit: `2188f9b4404`
-- Contract tests: 662
-- Contract domains: 120
+- Contract tests: 663
+- Contract domains: 121
 - Declared HIP runtime APIs parsed from `hip_runtime_api.h`: 516
 - Declared HIP runtime APIs directly exercised by contract tests: 503
 - Intentionally uncovered, allowlisted APIs: 13
@@ -209,6 +209,7 @@ binaries instead of exposing portable state to assert.
 | `texture_reference` | 6 |
 | `texture_reference_symbol` | 10 |
 | `transfer` | 4 |
+| `vector_types_char` | 1 |
 | `vmm` | 5 |
 | `vmm_handle` | 6 |
 
