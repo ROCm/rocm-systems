@@ -13,10 +13,11 @@ ARCH_BINS := $(addprefix mega_kernel_test_,$(ARCHES))
 #   - MI300/MI300X (CDNA3): gfx942
 #   - MI350/MI355X (CDNA4): gfx950
 #
-#   RDNA3 dGPU (gfx110x):
-#   - Navi 31 (RDNA3): gfx1100
-#   - Navi 32 (RDNA3): gfx1101
-#   - Navi 33 (RDNA3): gfx1102
+#   RDNA3 gfx110x (shared rocprof-compute configs):
+#   - Navi 31 (RDNA3 dGPU): gfx1100
+#   - Navi 32 (RDNA3 dGPU): gfx1101
+#   - Navi 33 (RDNA3 dGPU): gfx1102
+#   - Phoenix / Hawk Point (RDNA3 APU iGPU): gfx1103
 #
 #   RDNA 3.5+ APU iGPU (gfx115x-class today; additional APUs may use this bucket later):
 #   - Strix Point (RDNA 3.5): gfx1150
@@ -43,6 +44,7 @@ GFX1250_HEALTH_BATCH ?= 655360
 #   make gfx1100  - Build for Navi 31 (gfx1100/RDNA3)
 #   make gfx1101  - Build for Navi 32 (gfx1101/RDNA3)
 #   make gfx1102  - Build for Navi 33 (gfx1102/RDNA3)
+#   make gfx1103  - Build for Phoenix / Hawk Point (gfx1103/RDNA3)
 #   make gfx1150  - Build for Strix Point (gfx1150/RDNA3.5)
 #   make gfx1151  - Build for Strix Halo (gfx1151/RDNA3.5)
 #   make gfx1152  - Build for Krackan (gfx1152/RDNA3.5)

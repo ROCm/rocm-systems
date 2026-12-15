@@ -43,10 +43,11 @@
 #    define HAS_ASYNC_LDS       1
 #endif
 
-// Navi 31 / Navi 32 / Navi 33 — gfx110x RDNA3 dGPU family
-#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__)
+// gfx110x RDNA3 family (Navi dGPU + Phoenix / Hawk Point iGPU)
+#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || \
+    defined(__gfx1103__)
 #    define ARCH_RDNA3_DGPU     1
-#    define ARCH_NAME           "RDNA3 dGPU (gfx110x - Navi 31/32/33)"
+#    define ARCH_NAME           "RDNA3 gfx110x (Navi 31/32/33, Phoenix/Hawk Point)"
 #    define HAS_HW_FP64_ATOMICS 0
 #    define HAS_FP8             0
 #    define HAS_ASYNC_LDS       0
