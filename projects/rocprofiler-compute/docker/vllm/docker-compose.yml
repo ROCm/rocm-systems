@@ -3,7 +3,7 @@ services:
     build:
       # Context is the rocm-systems root so COPY projects/rocprofiler-compute/docker/... resolves.
       context: ../../../
-      dockerfile: projects/rocprofiler-compute/docker/Dockerfile.therock.tarball.vllm
+      dockerfile: projects/rocprofiler-compute/docker/vllm/Dockerfile.tarball
     image: rocprofiler-compute-therock-tarball-vllm
     devices:
       - /dev/kfd
@@ -15,7 +15,7 @@ services:
       - ${BENCHMARK_RESULTS:-../benchmark-results}:/results
       - ${MODELS:-../models}:/models
       - ${VLLM_CACHE:-../vllm-cache}:/root/.cache
-      - ./vllm-benchmarks:/opt/vllm-benchmarks
+      - ../vllm-benchmarks:/opt/vllm-benchmarks
       - ${ROCPROFILER_COMPUTE_INSTALL:-../rocprofiler-compute-install}:/opt/rocprofiler-compute
       - ${ROCPROFILER_COMPUTE_SRC:-../rocprofiler-compute-src}:/src/rocm-systems
     tty: true
