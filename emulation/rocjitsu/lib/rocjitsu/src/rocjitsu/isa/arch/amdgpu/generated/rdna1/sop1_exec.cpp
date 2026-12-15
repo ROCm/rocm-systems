@@ -8,7 +8,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/sop1.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/dot_packed16.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"

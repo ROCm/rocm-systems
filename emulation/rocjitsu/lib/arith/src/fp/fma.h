@@ -10,6 +10,30 @@
 
 namespace rocjitsu::arith {
 
+// Numeric leaves shared by the qualified Radeon ABI and the CDNA5 bindings.
+int gfx12_fma_f16_w32_numeric(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                              uint32_t *const *d, const uint32_t *const *a,
+                              const uint32_t *const *b, const uint32_t *const *c,
+                              uint32_t *excp_flag_user);
+int gfx12_fma_f16_w64_numeric(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                              uint32_t *const *d, const uint32_t *const *a,
+                              const uint32_t *const *b, const uint32_t *const *c,
+                              uint32_t *excp_flag_user);
+int gfx12_pk_fma_f16_w32_numeric(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                 uint32_t *const *d, const uint32_t *const *a,
+                                 const uint32_t *const *b, const uint32_t *const *c,
+                                 uint32_t *excp_flag_user);
+int gfx12_pk_fma_f16_w64_numeric(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                 uint32_t *const *d, const uint32_t *const *a,
+                                 const uint32_t *const *b, const uint32_t *const *c,
+                                 uint32_t *excp_flag_user);
+int gfx12_pk_fmac_f16_w32_numeric(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                  uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, uint32_t *excp_flag_user);
+int gfx12_pk_fmac_f16_w64_numeric(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                  uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, uint32_t *excp_flag_user);
+
 // Placement of the scalar literal in a fused multiply-add.
 enum class FmaOperands { Registers, MultiplyLiteral, AddLiteral };
 

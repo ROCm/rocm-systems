@@ -4,6 +4,7 @@
 #include "rocjitsu/vm/amdgpu/compute_queue_binding_factory.h"
 
 #include "rocjitsu/vm/amdgpu/command_processor.h"
+#include "rocjitsu/vm/amdgpu/xcd.h"
 
 #include <memory>
 #include <utility>
@@ -13,9 +14,10 @@ namespace {
 class ComputeQueueBinding final : public QueueBinding {
 public:
   ComputeQueueBinding(CommandProcessor &command_processor, uint64_t registration_id,
-                      QueuePacketFormat format, uint64_t ring_base, uint32_t ring_size)
+                      QueuePacketFormat format, uint64_t ring_base, uint32_t ring_size,
+                      std::span<Xcd *const> xcds)
       : command_processor_(command_processor), registration_id_(registration_id), format_(format),
-        ring_base_(ring_base), ring_size_(ring_size) {}
+        ring_base_(ring_base), ring_size_(ring_size), xcds_(xcds) {}
 
   ~ComputeQueueBinding() override {
     if (registration_id_) {
@@ -24,27 +26,15 @@ public:
   }
 
   QueuePrepareCloseStatus prepare_close() noexcept override {
-    if (registration_id_ == 0) {
-      return QueuePrepareCloseStatus::Ready;
-    }
-    const QueuePrepareCloseStatus status =
-        command_processor_.prepare_unregister_queue_registration(registration_id_);
-    if (status == QueuePrepareCloseStatus::Ready) {
-      registration_id_ = 0;
-    }
-    return status;
+    return prepare_close(QueueCloseMode::Graceful);
   }
 
-  QueuePrepareCloseStatus prepare_preempt_close() noexcept override {
-    if (registration_id_ == 0) {
-      return QueuePrepareCloseStatus::Ready;
-    }
-    const QueuePrepareCloseStatus status =
-        command_processor_.prepare_preempt_queue_registration(registration_id_);
-    if (status == QueuePrepareCloseStatus::Ready) {
-      registration_id_ = 0;
-    }
-    return status;
+  QueuePrepareCloseStatus prepare_preempt_close(QueuePreemptionState &) noexcept override {
+    return prepare_close(QueueCloseMode::Preempt);
+  }
+
+  QueuePrepareCloseStatus prepare_destroy_close() noexcept override {
+    return prepare_close(QueueCloseMode::Destroy);
   }
 
   QueueReconfigureStatus reconfigure(const QueueReconfigureRequest &request) override {
@@ -65,6 +55,41 @@ public:
     return status;
   }
 
+  QueueCuSelectionStatus set_cu_mask(const QueueCuMask &mask) override {
+    if (xcds_.empty()) {
+      return QueueCuSelectionStatus::Unsupported;
+    }
+    QueueCuSelection selected(std::in_place);
+    const size_t count = std::min<size_t>(mask.words.size() * 32, mask.active_cus);
+    const uint32_t step = mask.paired ? 2 : 1;
+    size_t bit = 0;
+    // KFD interleaves XCC, SE and SH before advancing the CU index.
+    // On RDNA the two sibling CUs of a WGP stay adjacent.
+    for (uint32_t cu = 0; cu < mask.cus_per_array && bit < count; cu += step) {
+      for (uint32_t sh = 0; sh < mask.arrays_per_engine; ++sh) {
+        for (uint32_t se = 0; se < mask.shader_engines; ++se) {
+          for (auto *xcd : xcds_) {
+            if (se >= xcd->num_shader_engines()) {
+              continue;
+            }
+            auto *shader = xcd->shader_engine(se);
+            const uint32_t local = sh * mask.cus_per_array + cu;
+            if (local + step > shader->num_compute_units()) {
+              continue;
+            }
+            if (bit < count && ((mask.words[bit / 32] >> (bit % 32)) & 1u)) {
+              for (uint32_t half = 0; half < step; ++half) {
+                selected->push_back(shader->compute_unit(local + half));
+              }
+            }
+            bit += step;
+          }
+        }
+      }
+    }
+    return command_processor_.set_registered_queue_cu_selection(registration_id_, selected);
+  }
+
   QueueSubmissionStatus submit_producer(uint64_t producer_cursor) override {
     if (!registration_id_) {
       return QueueSubmissionStatus::Faulted;
@@ -77,18 +102,31 @@ public:
   }
 
 private:
+  QueuePrepareCloseStatus prepare_close(QueueCloseMode mode) noexcept {
+    if (registration_id_ == 0) {
+      return QueuePrepareCloseStatus::Ready;
+    }
+    const QueuePrepareCloseStatus status =
+        command_processor_.prepare_close_queue_registration(registration_id_, mode);
+    if (status == QueuePrepareCloseStatus::Ready) {
+      registration_id_ = 0;
+    }
+    return status;
+  }
+
   CommandProcessor &command_processor_;
   uint64_t registration_id_ = 0;
   QueuePacketFormat format_;
   uint64_t ring_base_;
   uint32_t ring_size_;
+  std::span<Xcd *const> xcds_;
 };
 
 class ComputeQueueBindingFactory final : public QueueBindingFactory {
 public:
   explicit ComputeQueueBindingFactory(CommandProcessor &command_processor,
-                                      Pm4PacketCallbacks callbacks)
-      : command_processor_(command_processor), callbacks_(std::move(callbacks)) {}
+                                      Pm4PacketCallbacks callbacks, std::span<Xcd *const> xcds)
+      : command_processor_(command_processor), callbacks_(std::move(callbacks)), xcds_(xcds) {}
 
   QueueBindingCreateResult create_binding(const QueueRegistrationRequest &request) override {
     if (request.type != QueueType::Compute || (request.packet_format != QueuePacketFormat::Aql &&
@@ -130,21 +168,23 @@ public:
       return {.status = QueueBindingCreateStatus::Bound,
               .binding = std::make_unique<ComputeQueueBinding>(
                   command_processor_, registration_id, request.packet_format,
-                  request.ring.base_address, request.ring.size_bytes)};
+                  request.ring.base_address, request.ring.size_bytes, xcds_)};
     }();
   }
 
 private:
   CommandProcessor &command_processor_;
   Pm4PacketCallbacks callbacks_;
+  std::span<Xcd *const> xcds_;
 };
 
 } // namespace
 
 std::shared_ptr<QueueBindingFactory>
 make_compute_queue_binding_factory(CommandProcessor &command_processor,
-                                   Pm4PacketCallbacks callbacks) {
-  return std::make_shared<ComputeQueueBindingFactory>(command_processor, std::move(callbacks));
+                                   Pm4PacketCallbacks callbacks, std::span<Xcd *const> xcds) {
+  return std::make_shared<ComputeQueueBindingFactory>(command_processor, std::move(callbacks),
+                                                      xcds);
 }
 
 } // namespace rocjitsu::amdgpu

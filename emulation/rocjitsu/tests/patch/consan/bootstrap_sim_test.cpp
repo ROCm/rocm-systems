@@ -53,6 +53,7 @@ constexpr uint64_t kOpaqueContext = 0x90000;
 constexpr uint64_t kReport = 0xa0000;
 
 constexpr std::string_view kTopology = R"({
+  "config_version": 1,
   "max_ticks":100000,"num_threads":1,"vm":{"arch":"rdna3"},
   "topology":{"root":{"name":"soc","type":"soc","children":[
     {"name":"vram","type":"gpu_memory"},

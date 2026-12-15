@@ -196,12 +196,16 @@ void expect_captured_conversion_gfx11(Call call, uint32_t mode, uint64_t modifie
 // packing. References return one or two words; comparators own numeric rules.
 // Exact entry points without a status parameter accept mode 3 only when status_free;
 // status_noop_exact qualifies non-DPP mode-3 calls whose hardware leaves TRAPSTS unchanged.
+// reports_status marks entry points that accumulate FP status in mode 3;
+// reports_silent qualifies status-parameter entry points that accept mode 3 without reporting.
 template <int Lanes, int Operands, int InputWords, int OutputWords, bool Dpp, typename Call,
           typename Reference, typename Compare>
 void check_conversion(Call call, const Registers<8, Lanes> &input, Reference reference,
                       Compare compare, uint64_t modifiers, bool exact, uint64_t guest_flags = 0,
                       uint64_t separately_tested_modifiers = 0, bool status_free = true,
-                      bool status_noop_exact = false) {
+                      bool status_noop_exact = false, bool reports_status = false,
+                      bool reports_silent = false, bool sample_dpp = Dpp,
+                      uint64_t status_unsupported_modifiers = 0) {
   using Mask = WaveMask<Lanes>;
   using Source = const uint32_t *const *;
   constexpr bool status_parameter =
@@ -233,7 +237,7 @@ void check_conversion(Call call, const Registers<8, Lanes> &input, Reference ref
         return error;
       },
       modifiers | separately_tested_modifiers);
-  auto modes = conversion_modes(modifiers, Dpp);
+  auto modes = conversion_modes(modifiers, sample_dpp);
   auto cpu_levels = supported_cpu_levels();
   // Independent samples of guest policies and modifiers, plus a full-mask
   // scaling witness under every guest policy (RDNA3 gates OMOD on these bits).
@@ -261,7 +265,10 @@ void check_conversion(Call call, const Registers<8, Lanes> &input, Reference ref
                                                                                        : 3);
         const bool dpp_mode = (mode & (RJ_ARITH_DPP8 | RJ_ARITH_DPP16)) != 0;
         const bool status_supported =
-            status_noop_exact ? !dpp_mode : (!status_parameter && (!exact || status_free));
+            reports_status ||
+            (status_noop_exact
+                 ? (!dpp_mode && !(mode & status_unsupported_modifiers))
+                 : ((!status_parameter || reports_silent) && (!exact || status_free)));
         int error =
             semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS && !status_supported
                 ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
@@ -279,15 +286,23 @@ void check_conversion(Call call, const Registers<8, Lanes> &input, Reference ref
           // A nonzero sentinel detects unwanted writes when FP status is unused or reporting is
           // rejected.
           uint32_t status = 0x80000055U;
+          const bool reporting =
+              reports_status && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
           uint32_t *status_ptr =
-              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS || scenario % 2
+              reporting || semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
+                      scenario % 2
                   ? &status
                   : nullptr;
           ASSERT_EQ(invoke(flags, exec_mask, mode, exec_mask ? d : nullptr,
                            exec_mask ? r.v : nullptr, exec_mask ? r.v + 2 : nullptr,
                            exec_mask ? r.v + 4 : nullptr, status_ptr),
                     error);
-          EXPECT_EQ(status, 0x80000055U);
+          if (!reporting || error || !exec_mask) {
+            EXPECT_EQ(status, 0x80000055U);
+          } else {
+            EXPECT_EQ(status & 0xffffff80U, 0x80000000U);
+            EXPECT_EQ(status & 0x80000055U, 0x80000055U);
+          }
           if (error) {
             r.expect_preserved(input, 0, 0);
             continue;

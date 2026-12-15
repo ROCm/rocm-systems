@@ -32,107 +32,91 @@ inline __m256i mul_units(__m256i a_u16_zext, __m256i b_units) {
 
 // Cold exact fallback for rows in one 8-column slice that hit infinite factors,
 // nonfinite B, intermediate overflow, or gradual subnormal underflow.
-template <bool Bf16, bool Rdna3, bool Packed>
+template <bool Bf16, bool Rdna3, bool Packed, int Groups>
 [[gnu::noinline]] void repair_slice_rows(uint32_t row_mask, int half, uint32_t flags, bool saturate,
                                          __m256i (&acc)[16], const __m256i (&c_init)[16],
                                          const uint32_t *const (&a)[8],
-                                         const uint32_t *const (&b)[8]) {
+                                         const uint32_t *const (&b)[Groups][8]) {
   using namespace exact_dot;
   constexpr int N = Rdna3 ? 2 : 4;
   constexpr int Infinity = Bf16 ? 0x7f80 : 0x7c00;
-  for (uint32_t m = row_mask; m; m &= m - 1) {
-    int row = __builtin_ctz(m);
-    acc[row] = c_init[row];
-  }
-  for (int step = 0; step < 16; step += N) {
-    Factor right[N];
-    __m256i b_max = splat(0);
-    RJ_ARITH_UNROLL(2)
-    for (int p = 0; p < N / 2; ++p) {
-      int pair = step / 2 + p;
-      __m256i b_packed = load<__m256i>(b[pair] + 8 * half);
-      __m256i bh[2] = {
-          bit_xor(bit_and(b_packed, splat(0xffff)),
-                  splat(flags & RJ_ARITH_WMMA_NEG_LO_B ? 0x8000 : 0)),
-          bit_xor(shift_right(b_packed, 16), splat(flags & RJ_ARITH_WMMA_NEG_HI_B ? 0x8000 : 0))};
-      RJ_ARITH_UNROLL(2)
-      for (int h = 0; h < 2; ++h) {
-        int j = 2 * p + h;
-        right[j] = decode<Bf16, Rdna3>(bh[h], kGridBias<Bf16, Packed>);
-        b_max = maximum(b_max, bit_and(bh[h], splat(0x7fff)));
-      }
+  for (int group = 0; group < Groups; ++group) {
+    uint32_t group_mask = row_mask & wmma_group_row_mask<Groups>(group);
+    if (!group_mask) {
+      continue;
     }
-    bool exceptional_columns = lane_mask(greater(b_max, splat(Infinity - 1))) != 0;
-    for (uint32_t m = row_mask; m; m &= m - 1) {
+    for (uint32_t m = group_mask; m; m &= m - 1) {
       int row = __builtin_ctz(m);
-      Factor factors[N];
-      int row_max = 0;
-      RJ_ARITH_UNROLL(4)
-      for (int j = 0; j < N; ++j) {
-        int pair = (step + j) / 2, shift = 16 * (j % 2);
-        uint32_t neg_a =
-            (flags & (j % 2 ? RJ_ARITH_WMMA_NEG_HI_A : RJ_ARITH_WMMA_NEG_LO_A)) ? 0x8000u : 0u;
-        int abits = int(((a[pair][row] >> shift) & 0xffffu) ^ neg_a);
-        int amag = abits & 0x7fff;
-        if (amag > row_max) {
-          row_max = amag;
+      acc[row] = c_init[row];
+    }
+    for (int step = 0; step < 16; step += N) {
+      Factor right[N];
+      __m256i b_max = splat(0);
+      RJ_ARITH_UNROLL(2)
+      for (int p = 0; p < N / 2; ++p) {
+        int pair = step / 2 + p;
+        __m256i b_packed = load<__m256i>(b[group][pair] + 8 * half);
+        __m256i bh[2] = {
+            bit_xor(bit_and(b_packed, splat(0xffff)),
+                    splat(flags & RJ_ARITH_WMMA_NEG_LO_B ? 0x8000 : 0)),
+            bit_xor(shift_right(b_packed, 16), splat(flags & RJ_ARITH_WMMA_NEG_HI_B ? 0x8000 : 0))};
+        RJ_ARITH_UNROLL(2)
+        for (int h = 0; h < 2; ++h) {
+          int j = 2 * p + h;
+          right[j] = decode<Bf16, Rdna3>(bh[h], kGridBias<Bf16, Packed>);
+          b_max = maximum(b_max, bit_and(bh[h], splat(0x7fff)));
         }
-        factors[j] = decode<Bf16, Rdna3>(splat(abits));
       }
-      __m256i old = acc[row];
-      __m256i c_exception;
-      __m256i result = stage<Bf16, Rdna3, Packed>(factors, right, old, saturate, c_exception);
-      if (exceptional_columns || row_max >= Infinity || lane_mask(c_exception)) {
-        __m256i factor_max = maximum(b_max, splat(row_max));
-        __m256i mask = bit_or(c_exception, greater(factor_max, splat(Infinity - 1)));
-        result =
-            choose(mask, special<Bf16, Rdna3, Packed>(factors, right, factor_max, old), result);
+      bool exceptional_columns = lane_mask(greater(b_max, splat(Infinity - 1))) != 0;
+      for (uint32_t m = group_mask; m; m &= m - 1) {
+        int row = __builtin_ctz(m);
+        Factor factors[N];
+        int row_max = 0;
+        RJ_ARITH_UNROLL(4)
+        for (int j = 0; j < N; ++j) {
+          int pair = (step + j) / 2, shift = 16 * (j % 2);
+          uint32_t neg_a =
+              (flags & (j % 2 ? RJ_ARITH_WMMA_NEG_HI_A : RJ_ARITH_WMMA_NEG_LO_A)) ? 0x8000u : 0u;
+          int abits = int(((a[pair][row] >> shift) & 0xffffu) ^ neg_a);
+          int amag = abits & 0x7fff;
+          if (amag > row_max) {
+            row_max = amag;
+          }
+          factors[j] = decode<Bf16, Rdna3>(splat(abits));
+        }
+        __m256i old = acc[row];
+        __m256i c_exception;
+        __m256i result = stage<Bf16, Rdna3, Packed>(factors, right, old, saturate, c_exception);
+        if (exceptional_columns || row_max >= Infinity || lane_mask(c_exception)) {
+          __m256i factor_max = maximum(b_max, splat(row_max));
+          __m256i mask = bit_or(c_exception, greater(factor_max, splat(Infinity - 1)));
+          result =
+              choose(mask, special<Bf16, Rdna3, Packed>(factors, right, factor_max, old), result);
+        }
+        acc[row] = result;
       }
-      acc[row] = result;
     }
   }
 }
 
-// Decode one stage of A (16 rows) and B (both 8-column slices), loading each
-// packed A/B pair once and classifying nonfinite A rows into NaN vs Inf.
-template <bool Bf16, bool Rdna3, int GridBias>
-inline void decode_stage(int step, uint32_t flags, const uint32_t *const (&a)[8],
-                         const uint32_t *const (&b)[8], StageLeft<Rdna3> (&left)[Rdna3 ? 2 : 4],
-                         __m256i (&b_units)[2][Rdna3 ? 2 : 4], __m256i (&b_grid)[2][Rdna3 ? 2 : 4],
-                         __m256i (&b_sign)[2][Rdna3 ? 2 : 1], uint32_t &a_nan_rows,
-                         uint32_t &a_inf_rows, uint32_t (&b_special)[2]) {
+// Decode one stage of A (16 rows) and classify nonfinite A rows into NaN vs Inf.
+template <bool Bf16, bool Rdna3>
+inline void decode_a_stage(int step, uint32_t flags, const uint32_t *const (&a)[8],
+                           StageLeft<Rdna3> (&left)[Rdna3 ? 2 : 4], uint32_t &a_nan_rows,
+                           uint32_t &a_inf_rows) {
   using namespace exact_dot;
   constexpr int N = Rdna3 ? 2 : 4;
   constexpr int Infinity = Bf16 ? 0x7f80 : 0x7c00;
   __m256i neg_lo_a = splat(flags & RJ_ARITH_WMMA_NEG_LO_A ? 0x8000 : 0);
   __m256i neg_hi_a = splat(flags & RJ_ARITH_WMMA_NEG_HI_A ? 0x8000 : 0);
-  __m256i neg_lo_b = splat(flags & RJ_ARITH_WMMA_NEG_LO_B ? 0x8000 : 0);
-  __m256i neg_hi_b = splat(flags & RJ_ARITH_WMMA_NEG_HI_B ? 0x8000 : 0);
   __m256i mask_lo = splat(0xffff);
   __m256i mask_mag = splat(0x7fff);
   __m256i a_max[2] = {splat(0), splat(0)};
-  __m256i b_max[2] = {splat(0), splat(0)};
   __m256i a_mags[2][N];
 
   RJ_ARITH_UNROLL(2)
   for (int p = 0; p < N / 2; ++p) {
     int pair = step / 2 + p;
-    for (int half = 0; half < 2; ++half) {
-      __m256i b_packed = load<__m256i>(b[pair] + 8 * half);
-      __m256i bh[2] = {bit_xor(bit_and(b_packed, mask_lo), neg_lo_b),
-                       bit_xor(shift_right(b_packed, 16), neg_hi_b)};
-      RJ_ARITH_UNROLL(2)
-      for (int h = 0; h < 2; ++h) {
-        int j = 2 * p + h;
-        Factor bf = decode<Bf16, Rdna3>(bh[h], GridBias);
-        b_units[half][j] = bf.units;
-        b_grid[half][j] = bf.grid;
-        if constexpr (Rdna3) {
-          b_sign[half][j] = bf.sign;
-        }
-        b_max[half] = maximum(b_max[half], bit_and(bh[h], mask_mag));
-      }
-    }
     for (int k = 0; k < 2; ++k) {
       __m256i a_packed = load<__m256i>(a[pair] + 8 * k);
       __m256i ah[2] = {bit_xor(bit_and(a_packed, mask_lo), neg_lo_a),
@@ -167,6 +151,43 @@ inline void decode_stage(int step, uint32_t flags, const uint32_t *const (&a)[8]
       for (int j = 0; j < N; ++j) {
         left[j].units[r] = 0;
         left[j].grid[r] = gfx12_dot_detail::kEmptyExponent;
+      }
+    }
+  }
+}
+
+// Decode one stage of B (both 8-column slices) for one factor group.
+template <bool Bf16, bool Rdna3, int GridBias>
+inline void decode_b_stage(int step, uint32_t flags, const uint32_t *const (&b)[8],
+                           __m256i (&b_units)[2][Rdna3 ? 2 : 4],
+                           __m256i (&b_grid)[2][Rdna3 ? 2 : 4], __m256i (&b_sign)[2][Rdna3 ? 2 : 1],
+                           uint32_t (&b_special)[2]) {
+  using namespace exact_dot;
+  constexpr int N = Rdna3 ? 2 : 4;
+  constexpr int Infinity = Bf16 ? 0x7f80 : 0x7c00;
+  __m256i neg_lo_b = splat(flags & RJ_ARITH_WMMA_NEG_LO_B ? 0x8000 : 0);
+  __m256i neg_hi_b = splat(flags & RJ_ARITH_WMMA_NEG_HI_B ? 0x8000 : 0);
+  __m256i mask_lo = splat(0xffff);
+  __m256i mask_mag = splat(0x7fff);
+  __m256i b_max[2] = {splat(0), splat(0)};
+
+  RJ_ARITH_UNROLL(2)
+  for (int p = 0; p < N / 2; ++p) {
+    int pair = step / 2 + p;
+    for (int half = 0; half < 2; ++half) {
+      __m256i b_packed = load<__m256i>(b[pair] + 8 * half);
+      __m256i bh[2] = {bit_xor(bit_and(b_packed, mask_lo), neg_lo_b),
+                       bit_xor(shift_right(b_packed, 16), neg_hi_b)};
+      RJ_ARITH_UNROLL(2)
+      for (int h = 0; h < 2; ++h) {
+        int j = 2 * p + h;
+        Factor bf = decode<Bf16, Rdna3>(bh[h], GridBias);
+        b_units[half][j] = bf.units;
+        b_grid[half][j] = bf.grid;
+        if constexpr (Rdna3) {
+          b_sign[half][j] = bf.sign;
+        }
+        b_max[half] = maximum(b_max[half], bit_and(bh[h], mask_mag));
       }
     }
   }
@@ -225,12 +246,13 @@ inline void stage_sum(int row, const StageLeft<Rdna3> (&left)[Rdna3 ? 2 : 4],
 // - Packed BF16 uses exact-only biased_top_bit + unpacked (c_val, c_grid) to
 //   preserve host MXCSR exceptions without repacking/re-unpacking between stages.
 // - Packed FP16 preserves host MXCSR exceptions via exact-only biased_top_bit.
-template <bool Bf16, bool Rdna3, bool Packed>
+template <bool Bf16, bool Rdna3, bool Packed, int Groups>
 void accumulate_tile(uint32_t flags, bool saturate, __m256i (&acc)[2][16],
                      const __m256i (&c_init)[2][16], const uint32_t *const (&a)[8],
-                     const uint32_t *const (&b)[8]) {
+                     const uint32_t *const (&b)[Groups][8]) {
   using namespace exact_dot;
   constexpr int N = Rdna3 ? 2 : 4;
+  constexpr int GroupRows = 16 / Groups;
   constexpr bool Half = Packed && !Bf16;
   constexpr int Sign = int(0x80000000U);
 
@@ -275,116 +297,129 @@ void accumulate_tile(uint32_t flags, bool saturate, __m256i (&acc)[2][16],
       }
     }
 
-    uint32_t a_nan_rows = 0, a_inf_rows = 0, b_special[2] = {0, 0};
+    uint32_t a_nan_rows = 0, a_inf_rows = 0, b_special[Groups][2] = {};
     __m256i any_bad[2] = {splat(0), splat(0)};
 
     for (int step = 0; step < 16 - N; step += N) {
       StageLeft<Rdna3> left[N];
-      __m256i b_units[2][N], b_grid[2][N], b_sign[2][Rdna3 ? N : 1];
-      decode_stage<Bf16, Rdna3, 0>(step, flags, a, b, left, b_units, b_grid, b_sign, a_nan_rows,
-                                   a_inf_rows, b_special);
-      for (int half = 0; half < 2; ++half) {
-        __m256i bad_acc = any_bad[half];
-        for (int row = 0; row < 16; ++row) {
-          __m256i total, grid;
-          __m256i cs = Rdna3 ? c_sign[half][row] : splat(0);
-          stage_sum<Rdna3>(row, left, b_units[half], b_grid[half], b_sign[half], c_val[half][row],
-                           c_grid[half][row], cs, total, grid);
-          __m256i z_mask = equal(total, splat(0));
-          __m256i ce, raw_cv;
-          if constexpr (!Packed) {
-            __m256i rounded = _mm256_castps_si256(_mm256_cvtepi32_ps(total));
-            __m256i mag = bit_and(rounded, splat(0x7fffffff));
-            ce = add(shift_right(mag, 23), grid);
-            raw_cv = bit_or(bit_and(shift_left(rounded, 3), splat(FracMaskShl3)), splat(1 << 26));
-          } else {
-            __m256i magnitude = absolute(total);
-            __m256i top = biased_top_bit(magnitude);
-            __m256i exponent = add(top, grid);
-            __m256i normalized = shift_left(magnitude, sub(splat(127 + 30), top));
-            __m256i parity = bit_and(shift_right(normalized, 7), splat(1));
-            __m256i rounded = shift_right(add(normalized, add(splat(63), parity)), 7);
-            ce = add(exponent, shift_right(rounded, 24));
-            raw_cv = bit_or(bit_and(shift_left(rounded, 3), splat(FracMaskShl3)), splat(1 << 26));
+      decode_a_stage<Bf16, Rdna3>(step, flags, a, left, a_nan_rows, a_inf_rows);
+      for (int group = 0; group < Groups; ++group) {
+        __m256i b_units[2][N], b_grid[2][N], b_sign[2][Rdna3 ? N : 1];
+        decode_b_stage<Bf16, Rdna3, 0>(step, flags, b[group], b_units, b_grid, b_sign,
+                                       b_special[group]);
+        for (int half = 0; half < 2; ++half) {
+          __m256i bad_acc = any_bad[half];
+          for (int i = 0; i < GroupRows; ++i) {
+            int row = Rdna3 ? i * Groups + group : i;
+            __m256i total, grid;
+            __m256i cs = Rdna3 ? c_sign[half][row] : splat(0);
+            stage_sum<Rdna3>(row, left, b_units[half], b_grid[half], b_sign[half], c_val[half][row],
+                             c_grid[half][row], cs, total, grid);
+            __m256i z_mask = equal(total, splat(0));
+            __m256i ce, raw_cv;
+            if constexpr (!Packed) {
+              __m256i rounded = _mm256_castps_si256(_mm256_cvtepi32_ps(total));
+              __m256i mag = bit_and(rounded, splat(0x7fffffff));
+              ce = add(shift_right(mag, 23), grid);
+              raw_cv = bit_or(bit_and(shift_left(rounded, 3), splat(FracMaskShl3)), splat(1 << 26));
+            } else {
+              __m256i magnitude = absolute(total);
+              __m256i top = biased_top_bit(magnitude);
+              __m256i exponent = add(top, grid);
+              __m256i normalized = shift_left(magnitude, sub(splat(127 + 30), top));
+              __m256i parity = bit_and(shift_right(normalized, 7), splat(1));
+              __m256i rounded = shift_right(add(normalized, add(splat(63), parity)), 7);
+              ce = add(exponent, shift_right(rounded, 24));
+              raw_cv = bit_or(bit_and(shift_left(rounded, 3), splat(FracMaskShl3)), splat(1 << 26));
+            }
+            if constexpr (Rdna3) {
+              __m256i keep = andnot(z_mask, greater(ce, splat(0)));
+              bad_acc = bit_or(bad_acc, bit_and(keep, greater(ce, splat(254))));
+              c_val[half][row] = bit_and(keep, raw_cv);
+              c_grid[half][row] =
+                  choose(keep, sub(ce, splat(153)), splat(gfx12_dot_detail::kEmptyExponent));
+              c_sign[half][row] = bit_and(keep, signed_shift_right(bit_xor(total, cs), 31));
+            } else {
+              bad_acc = bit_or(
+                  bad_acc, andnot(z_mask, bit_or(greater(splat(1), ce), greater(ce, splat(254)))));
+              c_val[half][row] = _mm256_sign_epi32(raw_cv, total);
+              c_grid[half][row] = choose(z_mask, splat(-152), sub(ce, splat(153)));
+            }
           }
-          if constexpr (Rdna3) {
-            __m256i keep = andnot(z_mask, greater(ce, splat(0)));
-            bad_acc = bit_or(bad_acc, bit_and(keep, greater(ce, splat(254))));
-            c_val[half][row] = bit_and(keep, raw_cv);
-            c_grid[half][row] =
-                choose(keep, sub(ce, splat(153)), splat(gfx12_dot_detail::kEmptyExponent));
-            c_sign[half][row] = bit_and(keep, signed_shift_right(bit_xor(total, cs), 31));
-          } else {
-            bad_acc = bit_or(
-                bad_acc, andnot(z_mask, bit_or(greater(splat(1), ce), greater(ce, splat(254)))));
-            c_val[half][row] = _mm256_sign_epi32(raw_cv, total);
-            c_grid[half][row] = choose(z_mask, splat(-152), sub(ce, splat(153)));
-          }
+          any_bad[half] = bad_acc;
         }
-        any_bad[half] = bad_acc;
       }
     }
 
     // Final stage: pack branchlessly into FP32 or Packed BF16.
     {
       StageLeft<Rdna3> left[N];
-      __m256i b_units[2][N], b_grid[2][N], b_sign[2][Rdna3 ? N : 1];
-      decode_stage<Bf16, Rdna3, 0>(16 - N, flags, a, b, left, b_units, b_grid, b_sign, a_nan_rows,
-                                   a_inf_rows, b_special);
-      for (int half = 0; half < 2; ++half) {
-        __m256i bad_acc = any_bad[half];
-        for (int row = 0; row < 16; ++row) {
-          __m256i total, grid;
-          __m256i cs = Rdna3 ? c_sign[half][row] : splat(0);
-          stage_sum<Rdna3>(row, left, b_units[half], b_grid[half], b_sign[half], c_val[half][row],
-                           c_grid[half][row], cs, total, grid);
-          __m256i z_mask = equal(total, splat(0));
-          __m256i exp, bits, sign_src;
-          if constexpr (!Packed) {
-            __m256i rounded = _mm256_castps_si256(_mm256_cvtepi32_ps(total));
-            __m256i mag = bit_and(rounded, splat(0x7fffffff));
-            exp = add(shift_right(mag, 23), grid);
-            bits = _mm256_min_epu32(add(mag, shift_left(grid, 23)), splat(0x7f800000));
-            sign_src = rounded;
-          } else {
-            __m256i magnitude = absolute(total);
-            __m256i top = biased_top_bit(magnitude);
-            __m256i exponent = add(top, grid);
-            __m256i normalized = shift_left(magnitude, sub(splat(127 + 30), top));
-            __m256i parity = bit_and(shift_right(normalized, 7), splat(1));
-            __m256i rounded = shift_right(add(normalized, add(splat(63), parity)), 7);
-            exp = add(exponent, shift_right(rounded, 24));
-            __m256i raw = add(shift_left(sub(exponent, splat(1)), 23), rounded);
-            bits = _mm256_min_epu32(raw, splat(0x7f800000));
-            sign_src = total;
+      decode_a_stage<Bf16, Rdna3>(16 - N, flags, a, left, a_nan_rows, a_inf_rows);
+      for (int group = 0; group < Groups; ++group) {
+        __m256i b_units[2][N], b_grid[2][N], b_sign[2][Rdna3 ? N : 1];
+        decode_b_stage<Bf16, Rdna3, 0>(16 - N, flags, b[group], b_units, b_grid, b_sign,
+                                       b_special[group]);
+        for (int half = 0; half < 2; ++half) {
+          __m256i bad_acc = any_bad[half];
+          for (int i = 0; i < GroupRows; ++i) {
+            int row = Rdna3 ? i * Groups + group : i;
+            __m256i total, grid;
+            __m256i cs = Rdna3 ? c_sign[half][row] : splat(0);
+            stage_sum<Rdna3>(row, left, b_units[half], b_grid[half], b_sign[half], c_val[half][row],
+                             c_grid[half][row], cs, total, grid);
+            __m256i z_mask = equal(total, splat(0));
+            __m256i exp, bits, sign_src;
+            if constexpr (!Packed) {
+              __m256i rounded = _mm256_castps_si256(_mm256_cvtepi32_ps(total));
+              __m256i mag = bit_and(rounded, splat(0x7fffffff));
+              exp = add(shift_right(mag, 23), grid);
+              bits = _mm256_min_epu32(add(mag, shift_left(grid, 23)), splat(0x7f800000));
+              sign_src = rounded;
+            } else {
+              __m256i magnitude = absolute(total);
+              __m256i top = biased_top_bit(magnitude);
+              __m256i exponent = add(top, grid);
+              __m256i normalized = shift_left(magnitude, sub(splat(127 + 30), top));
+              __m256i parity = bit_and(shift_right(normalized, 7), splat(1));
+              __m256i rounded = shift_right(add(normalized, add(splat(63), parity)), 7);
+              exp = add(exponent, shift_right(rounded, 24));
+              __m256i raw = add(shift_left(sub(exponent, splat(1)), 23), rounded);
+              bits = _mm256_min_epu32(raw, splat(0x7f800000));
+              sign_src = total;
+            }
+            __m256i res;
+            if constexpr (Rdna3) {
+              __m256i keep = andnot(z_mask, greater(exp, splat(0)));
+              __m256i sign = bit_and(bit_xor(sign_src, cs), splat(Sign));
+              res = bit_and(keep, bit_or(bits, sign));
+            } else {
+              bad_acc = bit_or(bad_acc, andnot(z_mask, greater(splat(1), exp)));
+              __m256i sign = bit_and(sign_src, splat(Sign));
+              res = andnot(z_mask, bit_or(bits, sign));
+            }
+            if constexpr (Packed) {
+              res = shift_right(res, 16);
+            }
+            acc[half][row] = res;
           }
-          __m256i res;
-          if constexpr (Rdna3) {
-            __m256i keep = andnot(z_mask, greater(exp, splat(0)));
-            __m256i sign = bit_and(bit_xor(sign_src, cs), splat(Sign));
-            res = bit_and(keep, bit_or(bits, sign));
-          } else {
-            bad_acc = bit_or(bad_acc, andnot(z_mask, greater(splat(1), exp)));
-            __m256i sign = bit_and(sign_src, splat(Sign));
-            res = andnot(z_mask, bit_or(bits, sign));
-          }
-          if constexpr (Packed) {
-            res = shift_right(res, 16);
-          }
-          acc[half][row] = res;
+          any_bad[half] = bad_acc;
         }
-        any_bad[half] = bad_acc;
       }
     }
 
     for (int half = 0; half < 2; ++half) {
+      uint32_t b_special_rows = 0;
+      for (int group = 0; group < Groups; ++group) {
+        if (b_special[group][half]) {
+          b_special_rows |= wmma_group_row_mask<Groups>(group);
+        }
+      }
       bool bad_any = lane_mask(any_bad[half]) != 0;
-      if (b_special[half] || a_inf_rows || bad_any) [[unlikely]] {
-        uint32_t repair_mask = (b_special[half] || bad_any)
-                                   ? 0xffffu
-                                   : (a_inf_rows | a_nan_rows | c_special_rows[half]);
-        repair_slice_rows<Bf16, Rdna3, Packed>(repair_mask, half, flags, saturate, acc[half],
-                                               c_init[half], a, b);
+      if (b_special_rows || a_inf_rows || bad_any) [[unlikely]] {
+        uint32_t repair_mask =
+            bad_any ? 0xffffu : (b_special_rows | a_inf_rows | a_nan_rows | c_special_rows[half]);
+        repair_slice_rows<Bf16, Rdna3, Packed, Groups>(repair_mask, half, flags, saturate,
+                                                       acc[half], c_init[half], a, b);
       } else if (c_special_rows[half] | a_nan_rows) [[unlikely]] {
         for (uint32_t m = c_special_rows[half]; m; m &= m - 1) {
           int row = __builtin_ctz(m);
@@ -422,62 +457,71 @@ void accumulate_tile(uint32_t flags, bool saturate, __m256i (&acc)[2][16],
       }
     }
 
-    uint32_t a_nan_rows = 0, a_inf_rows = 0, b_special[2] = {0, 0};
+    uint32_t a_nan_rows = 0, a_inf_rows = 0, b_special[Groups][2] = {};
     __m256i any_bad[2] = {splat(0), splat(0)};
     for (int step = 0; step < 16; step += N) {
       StageLeft<Rdna3> left[N];
-      __m256i b_units[2][N], b_grid[2][N], b_sign[2][Rdna3 ? N : 1];
-      decode_stage<false, Rdna3, GridBias>(step, flags, a, b, left, b_units, b_grid, b_sign,
-                                           a_nan_rows, a_inf_rows, b_special);
+      decode_a_stage<false, Rdna3>(step, flags, a, left, a_nan_rows, a_inf_rows);
       const bool check_ovf = (step + N < 16) && !saturate;
-      for (int half = 0; half < 2; ++half) {
-        __m256i bad_acc = any_bad[half];
-        for (int row = 0; row < 16; ++row) {
-          __m256i old = acc[half][row];
-          __m256i ce = bit_and(shift_right(old, 10), splat(31));
-          __m256i cf = shift_left(bit_and(old, splat(1023)), 16);
-          __m256i cv = bit_or(cf, _mm256_sign_epi32(splat(1 << 26), ce));
-          __m256i c_val, c_grid = sub(maximum(ce, splat(1)), splat(128 + 26)), frame;
-          if constexpr (Rdna3) {
-            c_val = cv;
-            frame = greater(old, splat(0x7fff));
-          } else {
-            c_val = _mm256_sign_epi32(cv, shift_left(old, 16));
-            frame = splat(0);
-          }
+      for (int group = 0; group < Groups; ++group) {
+        __m256i b_units[2][N], b_grid[2][N], b_sign[2][Rdna3 ? N : 1];
+        decode_b_stage<false, Rdna3, GridBias>(step, flags, b[group], b_units, b_grid, b_sign,
+                                               b_special[group]);
+        for (int half = 0; half < 2; ++half) {
+          __m256i bad_acc = any_bad[half];
+          for (int i = 0; i < GroupRows; ++i) {
+            int row = Rdna3 ? i * Groups + group : i;
+            __m256i old = acc[half][row];
+            __m256i ce = bit_and(shift_right(old, 10), splat(31));
+            __m256i cf = shift_left(bit_and(old, splat(1023)), 16);
+            __m256i cv = bit_or(cf, _mm256_sign_epi32(splat(1 << 26), ce));
+            __m256i c_val, c_grid = sub(maximum(ce, splat(1)), splat(128 + 26)), frame;
+            if constexpr (Rdna3) {
+              c_val = cv;
+              frame = greater(old, splat(0x7fff));
+            } else {
+              c_val = _mm256_sign_epi32(cv, shift_left(old, 16));
+              frame = splat(0);
+            }
 
-          __m256i total, grid;
-          stage_sum<Rdna3>(row, left, b_units[half], b_grid[half], b_sign[half], c_val, c_grid,
-                           frame, total, grid);
+            __m256i total, grid;
+            stage_sum<Rdna3>(row, left, b_units[half], b_grid[half], b_sign[half], c_val, c_grid,
+                             frame, total, grid);
 
-          __m256i magnitude = absolute(total);
-          __m256i top = biased_top_bit(magnitude);
-          __m256i exponent = add(top, grid);
-          __m256i normalized = shift_left(magnitude, sub(splat(127 + 30), top));
-          __m256i parity = bit_and(shift_right(normalized, OutShift), splat(1));
-          __m256i rounded =
-              shift_right(add(normalized, add(splat((1 << (OutShift - 1)) - 1), parity)), OutShift);
-          __m256i bits = add(shift_left(exponent, OutFrac), rounded);
-          bad_acc = bit_or(bad_acc, _mm256_sign_epi32(exponent, magnitude));
-          bits = _mm256_min_epu32(bits, clamp_limit);
-          if (check_ovf) {
-            bad_acc = bit_or(bad_acc, equal(bits, splat(0x7c00)));
+            __m256i magnitude = absolute(total);
+            __m256i top = biased_top_bit(magnitude);
+            __m256i exponent = add(top, grid);
+            __m256i normalized = shift_left(magnitude, sub(splat(127 + 30), top));
+            __m256i parity = bit_and(shift_right(normalized, OutShift), splat(1));
+            __m256i rounded = shift_right(
+                add(normalized, add(splat((1 << (OutShift - 1)) - 1), parity)), OutShift);
+            __m256i bits = add(shift_left(exponent, OutFrac), rounded);
+            bad_acc = bit_or(bad_acc, _mm256_sign_epi32(exponent, magnitude));
+            bits = _mm256_min_epu32(bits, clamp_limit);
+            if (check_ovf) {
+              bad_acc = bit_or(bad_acc, equal(bits, splat(0x7c00)));
+            }
+            __m256i sign = bit_and(bit_xor(signed_shift_right(total, 31), frame), splat(0x8000));
+            acc[half][row] = _mm256_sign_epi32(bit_or(bits, sign), magnitude);
           }
-          __m256i sign = bit_and(bit_xor(signed_shift_right(total, 31), frame), splat(0x8000));
-          acc[half][row] = _mm256_sign_epi32(bit_or(bits, sign), magnitude);
+          any_bad[half] = bad_acc;
         }
-        any_bad[half] = bad_acc;
       }
     }
 
     for (int half = 0; half < 2; ++half) {
+      uint32_t b_special_rows = 0;
+      for (int group = 0; group < Groups; ++group) {
+        if (b_special[group][half]) {
+          b_special_rows |= wmma_group_row_mask<Groups>(group);
+        }
+      }
       bool bad_any = lane_mask(any_bad[half]) != 0;
-      if (b_special[half] || a_inf_rows || bad_any) [[unlikely]] {
-        uint32_t repair_mask = (b_special[half] || bad_any)
-                                   ? 0xffffu
-                                   : (a_inf_rows | a_nan_rows | c_special_rows[half]);
-        repair_slice_rows<false, Rdna3, true>(repair_mask, half, flags, saturate, acc[half],
-                                              c_init[half], a, b);
+      if (b_special_rows || a_inf_rows || bad_any) [[unlikely]] {
+        uint32_t repair_mask =
+            bad_any ? 0xffffu : (b_special_rows | a_inf_rows | a_nan_rows | c_special_rows[half]);
+        repair_slice_rows<false, Rdna3, true, Groups>(repair_mask, half, flags, saturate, acc[half],
+                                                      c_init[half], a, b);
       } else if (c_special_rows[half] | a_nan_rows) [[unlikely]] {
         for (uint32_t m = c_special_rows[half]; m; m &= m - 1) {
           int row = __builtin_ctz(m);
@@ -511,12 +555,33 @@ void wmma_exact_x86_64_v3(uint32_t instruction_flags, bool saturate, uint32_t *c
                  : 16 * (row / 8) + (Lanes == 64 ? 32 * ((row / 4) % 2) : 0);
   };
   int high = instruction_flags & RJ_ARITH_WMMA_HIGH_C_D ? 16 : 0;
-  const uint32_t *left[8], *right[8];
+  constexpr int FactorGroups = wmma_groups<Lanes, Rdna3>();
+  alignas(32) uint32_t a_staged[Rdna3 ? 8 : 1][16];
+  const uint32_t *left[8], *right[FactorGroups][8];
   for (int pair = 0; pair < 8; ++pair) {
-    int k = !Rdna3 && Lanes == 32 ? wmma_gfx12_w32_k(2 * pair) : 2 * pair;
-    int reg = Rdna3 ? k / 2 : (k % Registers) / 2, lane = Rdna3 ? 0 : 16 * (k / Registers);
-    left[pair] = a[reg] + lane;
-    right[pair] = b[reg] + lane;
+    if constexpr (Rdna3) {
+      // Blend each row's A word from its own sixteen-lane factor group.
+      for (int half = 0; half < 2; ++half) {
+        __m256i aw = load<__m256i>(a[pair] + 8 * half);
+        if constexpr (Lanes == 32) {
+          aw = _mm256_blend_epi32(aw, load<__m256i>(a[pair] + 16 + 8 * half), 0xaa);
+        } else {
+          aw = _mm256_blend_epi32(aw, load<__m256i>(a[pair] + 16 + 8 * half), 0x22);
+          aw = _mm256_blend_epi32(aw, load<__m256i>(a[pair] + 32 + 8 * half), 0x44);
+          aw = _mm256_blend_epi32(aw, load<__m256i>(a[pair] + 48 + 8 * half), 0x88);
+        }
+        store(a_staged[pair] + 8 * half, aw);
+      }
+      left[pair] = a_staged[pair];
+      for (int group = 0; group < FactorGroups; ++group) {
+        right[group][pair] = b[pair] + 16 * group;
+      }
+    } else {
+      int k = Lanes == 32 ? wmma_gfx12_w32_k(2 * pair) : 2 * pair;
+      int reg = (k % Registers) / 2, lane = 16 * (k / Registers);
+      left[pair] = a[reg] + lane;
+      right[0][pair] = b[reg] + lane;
+    }
   }
   __m256i c_init[2][16], acc[2][16];
   __m256i preserved[Rdna3 && Packed ? 2 : 1][16];
@@ -542,7 +607,8 @@ void wmma_exact_x86_64_v3(uint32_t instruction_flags, bool saturate, uint32_t *c
       c_init[col / 8][row] = v;
     }
   }
-  accumulate_tile<Bf16, Rdna3, Packed>(instruction_flags, saturate, acc, c_init, left, right);
+  accumulate_tile<Bf16, Rdna3, Packed, FactorGroups>(instruction_flags, saturate, acc, c_init, left,
+                                                     right);
 
   // All inputs and preserved halves have been read; store in ascending
   // register order so the last store wins if D pointers alias.

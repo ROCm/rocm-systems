@@ -334,6 +334,26 @@ TEST(Gfx1250DecodeTest, DisassemblesDpp8Selectors) {
   EXPECT_EQ(inst->disassemble(), "v_fract_f32_dpp v0, v204 dpp8:[0,0,1,0,0,0,0,0] fi:1");
 }
 
+// DPP16 bits 20-23 modify the encoded sources src0 and vsrc1, not the implicit accumulator.
+TEST(DecoderSmokeTest, PackedFmacDpp16PrintsEncodedSourceModifiers) {
+  for (auto arch :
+       {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna3,
+        rocjitsu::IsaFamily::Rdna3_5, rocjitsu::IsaFamily::Rdna4}) {
+    auto decoder = Decoder::create(arch);
+    ASSERT_NE(decoder, nullptr);
+    // v_pk_fmac_f16 v4, v2, v1 row_shr:1 fi:1 with one of bits 20-23 set.
+    const char *const sources[] = {"-v2, v1", "|v2|, v1", "v2, -v1", "v2, |v1|"};
+    for (uint32_t bit = 20; bit < 24; ++bit) {
+      const uint32_t words[] = {0x780802FAu, 0xFF051102u | (1u << bit)};
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words));
+      ASSERT_NE(inst, nullptr);
+      EXPECT_EQ(inst->disassemble(), std::string("v_pk_fmac_f16_dpp v4, v4, ") + sources[bit - 20] +
+                                         " row_shr:1 row_mask:0xf bank_mask:0xf fi:1")
+          << int(arch);
+    }
+  }
+}
+
 TEST(DecoderSmokeTest, Gfx1201DisassemblesDpp16Attributes) {
   const uint32_t words[] = {
       0xD6410800u,
@@ -1998,12 +2018,12 @@ TEST(FieldlessOperandDecodeTest, SaveexecExposesInertExecAndSccOperands) {
     EXPECT_EQ(op->size_bits(), size_bits);
     EXPECT_EQ(op->encoding_value(), encoding_value);
     EXPECT_FALSE(op->to_register_ref().has_value());
-    // Inertness must span the register/SIMD classification surface too, not
+    // Inertness must span the register and bulk classification surface too, not
     // just def-use (to_register_ref): a fieldless operand must not inherit
-    // VGPR/SIMD behavior from its operand type by accident. The capability
+    // VGPR behavior from its operand type by accident. The capability
     // flags applied at construction (apply_fieldless_caps) drive this.
     EXPECT_FALSE(op->is_vgpr());
-    EXPECT_FALSE(op->simd_capable());
+    EXPECT_FALSE(op->supports_bulk_access());
     EXPECT_FALSE(op->reads_value());
     EXPECT_FALSE(op->is_writable());
   };
@@ -2012,7 +2032,7 @@ TEST(FieldlessOperandDecodeTest, SaveexecExposesInertExecAndSccOperands) {
   expect_inert_fieldless_operand(inst->dst_operand(2), 1, 253);  // SCC write.
   expect_inert_fieldless_operand(inst->src_operand(1), 64, 126); // EXEC read.
 
-  // The fieldless special operands are inert for ordinary register/SIMD access
+  // The fieldless special operands are inert for ordinary register and bulk access
   // (asserted above), but each still reports its architectural special register
   // through to_special_reg_class() -- the special-effect counterpart of
   // to_register_ref(). The ordinary sdst carries no special class.
@@ -2024,11 +2044,11 @@ TEST(FieldlessOperandDecodeTest, SaveexecExposesInertExecAndSccOperands) {
   EXPECT_EQ(inst->disassemble(), "s_and_saveexec_b64 s[0:1], s[0:1]");
 }
 
-// A fieldless operand must not retain register/SIMD behavior from its operand
+// A fieldless operand must not retain register and bulk behavior from its operand
 // type by accident. Placeholder/metadata operands (the image `vaddr`, generated
-// as OPR_VGPR with canonical value 0) must be inert across every register/SIMD
-// API -- is_vgpr()/simd_capable()/to_register_ref(), the read/write accessors,
-// and the SIMD chunk paths -- while value-bearing fieldless operands stay live.
+// as OPR_VGPR with canonical value 0) must be inert across every register and bulk
+// API -- is_vgpr()/supports_bulk_access()/to_register_ref(), the read/write accessors,
+// and the bulk lane paths -- while value-bearing fieldless operands stay live.
 TEST(FieldlessOperandDecodeTest, PlaceholderVaddrInertButSimm32StaysValueBearing) {
   ScopedIsaExecutionBackend execution_backend_scope{&rdna4::execution_backend()};
 
@@ -2036,7 +2056,7 @@ TEST(FieldlessOperandDecodeTest, PlaceholderVaddrInertButSimm32StaysValueBearing
   // and is a normal readable/writable operand.
   rdna4::Operand v0(128, rdna4::OperandType::OPR_VGPR, 0);
   EXPECT_TRUE(v0.is_vgpr());
-  EXPECT_TRUE(v0.simd_capable());
+  EXPECT_TRUE(v0.supports_bulk_access());
   EXPECT_TRUE(v0.to_register_ref().has_value());
   EXPECT_TRUE(v0.reads_value());
   EXPECT_TRUE(v0.is_writable());
@@ -2048,26 +2068,26 @@ TEST(FieldlessOperandDecodeTest, PlaceholderVaddrInertButSimm32StaysValueBearing
   vaddr.apply_fieldless_caps(/*reads_value=*/false, /*writable=*/false, /*is_vgpr=*/false);
   EXPECT_TRUE(vaddr.is_fieldless());
   EXPECT_FALSE(vaddr.is_vgpr());
-  EXPECT_FALSE(vaddr.simd_capable());
+  EXPECT_FALSE(vaddr.supports_bulk_access());
   EXPECT_FALSE(vaddr.to_register_ref().has_value());
   EXPECT_FALSE(vaddr.reads_value());
   EXPECT_FALSE(vaddr.is_writable());
 
   // Value-bearing literal: a fieldless inline literal is suppressed from
   // disasm/def-use (to_register_ref) and is not a write target, but it still
-  // carries a value, so it stays readable and SIMD-capable (immediate
+  // carries a value, so it stays readable and readable in bulk (immediate
   // broadcast). Note, this is what keeps FMA-K / S_SETREG_IMM32_B32 literals
   // live.
   rdna4::Operand simm(32, rdna4::OperandType::OPR_SIMM32, 0x1234);
   simm.apply_fieldless_caps(/*reads_value=*/true, /*writable=*/false, /*is_vgpr=*/false);
   EXPECT_TRUE(simm.is_fieldless());
   EXPECT_FALSE(simm.is_vgpr());
-  EXPECT_TRUE(simm.simd_capable());
+  EXPECT_TRUE(simm.supports_bulk_access());
   EXPECT_FALSE(simm.to_register_ref().has_value());
   EXPECT_TRUE(simm.reads_value());
   EXPECT_FALSE(simm.is_writable());
 
-  // The same inertness must hold across the read/write and SIMD chunk paths:
+  // The same inertness must hold across the read/write and bulk lane paths:
   // a fieldless placeholder must not read or clobber a real register, while a
   // value-bearing fieldless literal must still read its value.
   amdgpu::GpuMemory gpu_mem("fieldless_io_mem");
@@ -2125,7 +2145,7 @@ TEST(FieldlessOperandDecodeTest, PlaceholderVaddrInertButSimm32StaysValueBearing
   // Value-bearing fieldless literal still reads its carried value.
   EXPECT_EQ(amdgpu::RegisterAccess(*wf).read_scalar(simm), 0x1234u);
   EXPECT_EQ(amdgpu::RegisterAccess(*wf).read_lane(simm, 0), 0x1234u);
-  // ...and its SIMD chunk path broadcasts the literal to every lane (the mirror
+  // ...and its bulk lane path broadcasts the literal to every lane (the mirror
   // of the placeholder's zero-fill check above): a value-bearing fieldless
   // operand must stay live across the chunk path, not just read_scalar.
   std::array<uint32_t, 4> simm_chunk{0u, 0u, 0u, 0u};
@@ -2477,6 +2497,39 @@ TEST(Rdna4LiteralOperandTest, SignedI64SignExtendsWithoutClaimingLiteral64Encodi
     EXPECT_FALSE(scalar_src0->literal64_value().has_value());
     EXPECT_EQ(regs.read_scalar64(*scalar_src0), signed_value);
   }
+}
+
+TEST(Rdna4DecodeTest, SharedScalarOperandsKeepOpcodeAndInstanceIdentity) {
+  rdna4::Sop2InstLiteralMachineInst raw{};
+  raw.sdst = 3;
+  raw.ssrc0 = 255;
+  raw.ssrc1 = 4;
+  raw.simm32 = 42;
+  const auto *inst = reinterpret_cast<const rdna4::MachineInst *>(&raw);
+
+  ScopedIsaExecutionBackend model_scope{nullptr};
+  rdna4::SAddCoU32Sop2 model(inst);
+  EXPECT_EQ(model.execute, nullptr);
+
+  const auto &backend = rdna4::execution_backend();
+  ScopedIsaExecutionBackend exec_scope{&backend};
+  rdna4::SAddCoU32Sop2 add(inst);
+  raw.simm32 = 43;
+  rdna4::SSubCoU32Sop2 sub(inst);
+  EXPECT_EQ(add.mnemonic(), "s_add_co_u32");
+  EXPECT_EQ(sub.mnemonic(), "s_sub_co_u32");
+  EXPECT_EQ(add.amdgpu_operation(), amdgpu::Operation::S_ADD_CO_U32);
+  EXPECT_EQ(sub.amdgpu_operation(), amdgpu::Operation::S_SUB_CO_U32);
+  using Id = rdna4::InstructionExecutionId;
+  EXPECT_EQ(add.execute, backend.instruction_callbacks[static_cast<size_t>(Id::SAddCoU32Sop2)]);
+  EXPECT_EQ(sub.execute, backend.instruction_callbacks[static_cast<size_t>(Id::SSubCoU32Sop2)]);
+  EXPECT_NE(add.execute, sub.execute);
+  EXPECT_EQ(add.dst_operand(0), &add.sdst);
+  EXPECT_EQ(sub.dst_operand(1), &sub.scc);
+  ASSERT_EQ(add.src_operand(0), &add.ssrc0);
+  ASSERT_EQ(sub.src_operand(0), &sub.ssrc0);
+  EXPECT_EQ(add.src_operand(0)->encoding_value(), 42);
+  EXPECT_EQ(sub.src_operand(0)->encoding_value(), 43);
 }
 
 TEST(Rdna3DecodeTest, GlobalFlatAllOnesSaddrIsNull) {

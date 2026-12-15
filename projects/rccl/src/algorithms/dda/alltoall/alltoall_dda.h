@@ -17,8 +17,8 @@ namespace dda::common {
 
 // kCopyInKernel is the host's only staging decision (ddaAlltoAllIpcStaging): false means the host already copied
 // sendbuff into scratch. kBanked (kCopyInKernel only): stage in this call's staging bank, no trailing barrier; ipcbuffs
-// then holds both banks' peer pointers.
-template <typename T, int NRANKS, bool hasAcc, bool kCopyInKernel, bool kBanked = false>
+// then holds both banks' peer pointers. kAligned as in ddaAllReduceFlatIpc.
+template <typename T, int NRANKS, bool hasAcc, bool kCopyInKernel = false, bool kBanked = false, bool kAligned = true>
 #if defined(USE_ROCM)
 __launch_bounds__(512)
 #endif
@@ -41,8 +41,9 @@ __launch_bounds__(512)
 
   // kCopyInKernel is the host's only staging decision (ddaAlltoAllIpcStaging).
   if constexpr (kCopyInKernel) {
-    // Block b stages the idx set that block b reads on every peer, so the per-block-index barrier publishes it.
-    allToAllStage<T, NRANKS>(sendbuff, bufs[selfRank], NRANKS, idxStart, idxEnd, idxStride);
+    // Fuse the sendbuff -> scratch copy into the kernel to avoid cudaMemcpyAsync launch overhead on ROCm. Block b
+    // stages the slot indices block b of every peer reads, so the per-block-index barrier publishes them at any grid.
+    stageShards<T, NRANKS, kAligned>(sendbuff, bufs[selfRank], count, idxStart, idxStride);
     barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */, kBanked>(
       barrierAborted);
   } else {
@@ -50,7 +51,35 @@ __launch_bounds__(512)
     barrier.syncOnSameBlockIdx<false /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
   }
 
-  allToAllRead<T, NRANKS>(bufs, recvbuff, selfRank, NRANKS, idxStart, idxEnd, idxStride);
+  for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
+    if constexpr (kCopyInKernel) {
+      uint4 v[NRANKS];
+#pragma unroll
+      for (int r = 0; r < NRANKS; ++r) {
+        v[r] = ddaGlobalLoadLine(&bufs[r][idx + static_cast<size_t>(selfRank) * idxEnd]);
+      }
+#pragma unroll
+      for (int r = 0; r < NRANKS; ++r) {
+        if constexpr (kAligned) {
+          ddaGlobalStoreLine(&recvbuff[idx + static_cast<size_t>(r) * idxEnd], v[r]);
+        } else {
+          ddaUserStoreLine<false>(&recvbuff[idx + static_cast<size_t>(r) * idxEnd], v[r]);
+        }
+      }
+      continue;
+    }
+#pragma unroll NRANKS
+    for (int r = 0; r < NRANKS; ++r) {
+      int srcRank = r;
+      size_t srcIdx = idx + selfRank * idxEnd;
+      size_t destIdx = idx + r * idxEnd;
+      if constexpr (kAligned) {
+        ddaGlobalStoreLine(&recvbuff[destIdx], ddaGlobalLoadLine(&bufs[srcRank][srcIdx]));
+      } else {
+        ddaUserStoreLine<false>(&recvbuff[destIdx], ddaGlobalLoadLine(&bufs[srcRank][srcIdx]));
+      }
+    }
+  }
 
   // Peers finish reading this rank's staging buffer before its next call reuses it; a banked call skips it.
   barrier.syncAfterPeerReads<kBanked>(barrierAborted);

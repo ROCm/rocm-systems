@@ -31,9 +31,10 @@ using nccl_dda_detail::kDdaNranks;
 
 // Single source of the launch geometry: grid/block for a byte payload (the
 // kernel is instantiated for int8_t). The grid is sized from the per-rank-pair
-// chunk, not the whole message.
-static inline std::pair<dim3, dim3> ddaAllToAllIpcGeom(size_t bytes) {
-  return dda::common::getGridAndBlockDims(bytes, 1, ddaMaxNBlocksForScratch());
+// chunk, not the whole message, unless the arch table has a rule for the total.
+static inline std::pair<dim3, dim3> ddaAllToAllIpcGeom(const ncclComm* comm, size_t bytes) {
+  return nccl_dda_detail::ddaIpcTunedGeom(rcclDdaIpcGeomTable(comm), ncclFuncAlltoAll, bytes * kDdaNranks,
+                                          dda::common::getGridAndBlockDims(bytes, 1, ddaMaxNBlocksForScratch()));
 }
 
 template <typename T>
@@ -51,7 +52,7 @@ static ncclResult_t ncclAllToAllDdaIpcTyped(const void* sendbuff, void* recvbuff
     return ncclInvalidArgument;
   }
 
-  auto gridBlock = ddaAllToAllIpcGeom(count);
+  auto gridBlock = ddaAllToAllIpcGeom(comm, count);
   const auto& grid = gridBlock.first;
   const auto& block = gridBlock.second;
 
@@ -64,20 +65,28 @@ static ncclResult_t ncclAllToAllDdaIpcTyped(const void* sendbuff, void* recvbuff
   const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
   const bool copyInKernel =
     dda::common::ddaAlltoAllIpcStaging(count, sizeof(T)) == dda::common::DdaA2aIpcStaging::InKernel;
-  if (copyInKernel) {
-    // The kernel stages sendbuff into scratch itself (see alltoall_dda.h): banked whenever it fits a bank.
-    bool banked = false;
-    T** buffs = nccl_dda_detail::ddaIpcStagingTable(barrierState, d_ipcbuffs, totalBytes, &banked);
-    hipExtLaunchKernelGGL((banked ? &dda::common::ddaAllToAllIpc<T, kDdaNranks, false, true, true>
-                                  : &dda::common::ddaAllToAllIpc<T, kDdaNranks, false, true, false>),
-                          grid, block, 0, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, buffs,
-                          static_cast<T*>(recvbuff), count, static_cast<const T*>(sendbuff), comm->rank, barrierHost);
-  } else {
+  if (!copyInKernel) {
     CUDACHECK(cudaMemcpyAsync(comm->ddaScratch, sendbuff, totalBytes, cudaMemcpyDeviceToDevice, stream));
-    hipExtLaunchKernelGGL((dda::common::ddaAllToAllIpc<T, kDdaNranks, false, false>), grid, block, 0, stream,
-                          /*startEvent=*/nullptr, stopEvent, /*flags=*/0, d_ipcbuffs, static_cast<T*>(recvbuff), count,
-                          static_cast<const T*>(sendbuff), comm->rank, barrierHost);
   }
+  // This rank's instance: aligned when the buffers its kernel touches are; the host copy reads sendbuff at any address.
+  const bool aligned = dda::common::ddaUserBuffers16ByteAligned(copyInKernel ? sendbuff : recvbuff, recvbuff);
+  dda::common::ddaPickAligned(aligned, [&](auto a) {
+    constexpr bool kAligned = decltype(a)::value;
+    if (copyInKernel) {
+      // The kernel stages sendbuff into scratch itself (see alltoall_dda.h): banked whenever it fits a bank.
+      bool banked = false;
+      T** buffs = nccl_dda_detail::ddaIpcStagingTable(barrierState, d_ipcbuffs, totalBytes, &banked);
+      hipExtLaunchKernelGGL((banked ? &dda::common::ddaAllToAllIpc<T, kDdaNranks, false, true, true, kAligned>
+                                    : &dda::common::ddaAllToAllIpc<T, kDdaNranks, false, true, false, kAligned>),
+                            grid, block, 0, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, buffs,
+                            static_cast<T*>(recvbuff), count, static_cast<const T*>(sendbuff), comm->rank, barrierHost);
+    } else {
+      hipExtLaunchKernelGGL((dda::common::ddaAllToAllIpc<T, kDdaNranks, false, false, false, kAligned>), grid, block, 0,
+                            stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, d_ipcbuffs,
+                            static_cast<T*>(recvbuff), count, static_cast<const T*>(sendbuff), comm->rank,
+                            barrierHost);
+    }
+  });
   CUDACHECK(cudaGetLastError());
 
   return ncclSuccess;
@@ -118,16 +127,13 @@ bool ncclAllToAllDdaIpcEligible(ncclComm* comm, const void* sendbuff, void* recv
     return false;
   }
 
-  if (!dda::common::ddaUserBuffers16ByteAligned(sendbuff, recvbuff)) {
-    return false;
-  }
+  // No buffer pointer is read, so every rank decides alike; the launch picks each rank's aligned or unaligned kernel.
 
   return true;
 }
 
 uint32_t ncclAllToAllDdaIpcBlocks(ncclComm* comm, size_t count, ncclDataType_t datatype) {
-  (void)comm;
-  const auto grid = ddaAllToAllIpcGeom(count * ncclTypeSize(datatype)).first;
+  const auto grid = ddaAllToAllIpcGeom(comm, count * ncclTypeSize(datatype)).first;
   return grid.x * grid.y;
 }
 
