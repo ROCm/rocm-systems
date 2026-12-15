@@ -142,10 +142,6 @@ class Agent : public Checked<0xF6BC25EB17E6F917> {
     return HSA_STATUS_ERROR;
   }
 
-  // @brief Pre-build the blit DmaCopy() needs, so a copy under memory_lock_ cannot allocate.
-  // Must return only once the blit is built.
-  virtual void PrepareDeviceCopy() {}
-
   // @brief Submit DMA copy command to move data from src to dst. This call
   // does not wait until the copy is finished
   //

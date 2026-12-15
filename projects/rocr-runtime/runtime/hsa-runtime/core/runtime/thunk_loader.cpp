@@ -481,6 +481,7 @@ std::string GetAdjacentThunkLibraryPath(const std::string& library_name) {
          "not supported", rather than failing to load the runtime at all. */
       HSAKMT_PFN(hsaKmtMemoryCpuMapToVa) = (HSAKMT_DEF(hsaKmtMemoryCpuMapToVa)*)rocr::os::GetExportAddress(thunk_handle, "hsaKmtMemoryCpuMapToVa");
       HSAKMT_PFN(hsaKmtMemoryCpuUnmapFromVa) = (HSAKMT_DEF(hsaKmtMemoryCpuUnmapFromVa)*)rocr::os::GetExportAddress(thunk_handle, "hsaKmtMemoryCpuUnmapFromVa");
+      HSAKMT_PFN(hsaKmtMemoryCopyLinear) = (HSAKMT_DEF(hsaKmtMemoryCopyLinear)*)rocr::os::GetExportAddress(thunk_handle, "hsaKmtMemoryCopyLinear");
 
       HSAKMT_PFN(hsaKmtGetNodeWallclockFrequency) = (HSAKMT_DEF(hsaKmtGetNodeWallclockFrequency)*)rocr::os::GetExportAddress(thunk_handle, "hsaKmtGetNodeWallclockFrequency");
       if (HSAKMT_PFN(hsaKmtGetNodeWallclockFrequency) == nullptr) goto LOAD_ERROR;
@@ -643,9 +644,11 @@ LOAD_ERROR:
       // each call on a null pfn, exactly as for HSAKMT_STATUS_NOT_IMPLEMENTED.
       HSAKMT_PFN(hsaKmtMemoryCpuMapToVa) = nullptr;
       HSAKMT_PFN(hsaKmtMemoryCpuUnmapFromVa) = nullptr;
+      HSAKMT_PFN(hsaKmtMemoryCopyLinear) = nullptr;
 #else
       HSAKMT_PFN(hsaKmtMemoryCpuMapToVa) = (HSAKMT_DEF(hsaKmtMemoryCpuMapToVa)*)(&hsaKmtMemoryCpuMapToVa);
       HSAKMT_PFN(hsaKmtMemoryCpuUnmapFromVa) = (HSAKMT_DEF(hsaKmtMemoryCpuUnmapFromVa)*)(&hsaKmtMemoryCpuUnmapFromVa);
+      HSAKMT_PFN(hsaKmtMemoryCopyLinear) = (HSAKMT_DEF(hsaKmtMemoryCopyLinear)*)(&hsaKmtMemoryCopyLinear);
 #endif
       HSAKMT_PFN(hsaKmtGetNodeWallclockFrequency) = (HSAKMT_DEF(hsaKmtGetNodeWallclockFrequency)*)(&hsaKmtGetNodeWallclockFrequency);
 

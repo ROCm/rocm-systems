@@ -400,6 +400,9 @@ class ThunkLoader {
                                       HSAuint32 Permissions);
     typedef HSAKMT_STATUS (HSAKMT_DEF(hsaKmtMemoryCpuUnmapFromVa))(HsaMemoryObjectHandle Handle, \
                                       void* TargetVa, HSAuint64 Offset, HSAuint64 Size);
+    typedef HSAKMT_STATUS (HSAKMT_DEF(hsaKmtMemoryCopyLinear))( \
+                                      HsaMemoryObjectHandle Dst, HsaMemoryObjectHandle Src, \
+                                      HSAuint64 Size);
     typedef HSAKMT_STATUS (HSAKMT_DEF(hsaKmtGetNodeWallclockFrequency))(HSAuint32 NodeId, \
                                       uint64_t* Frequency);
     typedef HSAKMT_STATUS (HSAKMT_DEF(hsaKmtGetAmdGPUDeviceFd))(HsaAMDGPUDeviceHandle DeviceHandle, \
@@ -600,6 +603,7 @@ class ThunkLoader {
     /* Optional: null when loaded against a thunk that predates them. */
     HSAKMT_DEF(hsaKmtMemoryCpuMapToVa)* HSAKMT_PFN(hsaKmtMemoryCpuMapToVa);
     HSAKMT_DEF(hsaKmtMemoryCpuUnmapFromVa)* HSAKMT_PFN(hsaKmtMemoryCpuUnmapFromVa);
+    HSAKMT_DEF(hsaKmtMemoryCopyLinear)* HSAKMT_PFN(hsaKmtMemoryCopyLinear);
     HSAKMT_DEF(hsaKmtGetNodeWallclockFrequency)* HSAKMT_PFN(hsaKmtGetNodeWallclockFrequency);
 
     DRM_DEF(amdgpu_device_initialize)* DRM_PFN(amdgpu_device_initialize);
