@@ -61,7 +61,7 @@ working there:
   ([`cmake/HipFileCompilerOptions.cmake`](cmake/HipFileCompilerOptions.cmake))
   does, rather than globally.
 - **The `AIS_*` CMake options are deprecated** aliases for the `HIPFILE_*`
-  ones ([`cmake/HipFileDeprecatedAISOptions.cmake`](cmake/HipFileDeprecatedAISOptions.cmake)).
+  ones ([`cmake/HipFileDeprecatedOptions.cmake`](cmake/HipFileDeprecatedOptions.cmake)).
   Don't add new `AIS_*` options or new uses of the old names. The
   `AIS_TESTING` compile definition is separate, and is still the name the
   code uses.
@@ -80,7 +80,7 @@ The same team writes two sister projects:
   conventions (its `.clang-format` and warning-suppression header came from
   here), but it's newer and its code and checks are stricter: dependencies
   passed in rather than looked up globally, Clang thread safety annotations,
-  `-Wunsafe-buffer-usage` on, a coverage target, and more linters. It's the
+  a coverage target, and more linters. It's the
   model for most of the **Advisory** rules here.
 - **rocm-ernic**, in its own repository
   ([ROCm/rocm-ernic](https://github.com/ROCm/rocm-ernic)).
@@ -359,7 +359,7 @@ async-monitor locks. Batch operations run on an internal thread pool
 - **Use `PassKey<T>`** ([`src/amd_detail/passkey.h`](src/amd_detail/passkey.h))
   to limit who can construct a class, as the registered file and buffer
   classes do, rather than making a whole class a friend.
-- **Advisory: don't do arithmetic on raw pointers.** Clang's
+- **Don't do arithmetic on raw pointers.** Clang's
   `-Wunsafe-buffer-usage` flags pointer arithmetic, indexing through a raw
   pointer, the C library's memory and string functions, and building a
   `std::span` from a pointer and a separate length. Use the bounded
@@ -370,10 +370,11 @@ async-monitor locks. Batch operations run on an internal thread pool
   type. A pointer and length that arrive from C (the public API, libmount,
   `argv`) become a view once, where they enter, through the helpers in
   [`shared/hipfile-span.h`](shared/hipfile-span.h), rather than suppressing
-  the warning where they're used. The
-  `HIPFILE_WARN_UNSAFE_BUFFER_OPS` option turns it on; it's off by default
-  until the existing warnings are fixed. Build with it on and keep the files
-  you touch from adding to the count. HIP kernel code is exempt.
+  the warning where they're used. Every Clang build turns the warning on,
+  so CI's Clang jobs, which build with `-DHIPFILE_WERROR=ON`, fail on a new
+  one. Clang versions disagree on some cases, so check with upstream Clang
+  as well as `amdclang++`. HIP kernel code and the examples, which are
+  C++17, are exempt.
 - **Advisory: avoid `reinterpret_cast`.** If a conversion is
   unavoidable, such as a pointer to an integer address, put it in one small,
   named helper rather than repeating it.
@@ -455,7 +456,8 @@ for, so security takes priority over speed and convenience.
 - **Fully initialize structures handed to the kernel or the HIP runtime**
   (`T x{}`), and don't let uninitialized memory reach a file or a caller.
 - **Keep the hardening flags.** Don't remove or weaken `_FORTIFY_SOURCE`, the
-  stack protector, `-fstack-clash-protection`,
+  standard library hardening (`_GLIBCXX_ASSERTIONS` and
+  `_LIBCPP_HARDENING_MODE`), the stack protector, `-fstack-clash-protection`,
   `-ftrivial-auto-var-init=pattern`, or the `-z noexecstack` link option
   ([`cmake/`](cmake/)). Ask before changing any compile or link options (see
   [Project direction](#project-direction)).
