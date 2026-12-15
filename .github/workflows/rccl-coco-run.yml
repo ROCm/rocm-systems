@@ -477,6 +477,14 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      # PR runs only: notes in the job summary when coco did not store results. Never fails the job.
+      - name: Say when results are not written
+        if: always() && inputs.mode == 'pr'
+        run: |
+          set -u
+          "${COCO_VENV:?}/bin/python3" coco-rocm-systems/.github/scripts/rccl_coco_unwritten_results.py \
+            "${BUILD_LOG:-}" "${LOG_FILE:-}" || true
+
       - name: Run summary
         if: always()
         env:
