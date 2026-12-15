@@ -298,8 +298,8 @@ constexpr __host__ __device__ int ncclSymkHierFlagsPerBlock(int nGroups) {
 
 // Where the three-level AllReduce keeps its flags in a block's row, for nGroups packages of which nNodeGroups share
 // each node. Each field is the first of a run with one flag per node peer (other packages of the node) or
-// rail peer (other nodes). Runs skip word nGroups - 1, the round count all the hierarchical kernels share. Over two
-// or more nodes they take at most 4 * nNodeGroups + 3 * nNodes - 6 words, within ncclSymkHierFlagsPerBlock.
+// rail peer (other nodes). A run that would cover word nGroups - 1, the round count all the hierarchical kernels
+// share, starts past it instead. They fit within ncclSymkHierFlagsPerBlock.
 struct ncclSymkHierThreeLevelFlagLayout {
   int nodeReady; // Node peers' partial sums landed in our node slots.
   int nodeCredit; // Node peers summed what we stored to their node slots.
@@ -329,7 +329,7 @@ constexpr __host__ __device__ ncclSymkHierThreeLevelFlagLayout ncclSymkHierThree
   l.railCredit = ncclSymkHierThreeLevelFlagRun(nGroups, &at, railPeers);
   l.railAgReady = ncclSymkHierThreeLevelFlagRun(nGroups, &at, railPeers);
   l.nodeAgOwn = ncclSymkHierThreeLevelFlagRun(nGroups, &at, nodePeers);
-  l.nodeAgRail = ncclSymkHierThreeLevelFlagRun(nGroups, &at, nodePeers);
+  l.nodeAgRail = ncclSymkHierThreeLevelFlagRun(nGroups, &at, railPeers > 0 ? nodePeers : 0);
   l.end = at;
   return l;
 }

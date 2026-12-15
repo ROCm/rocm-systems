@@ -2165,6 +2165,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
     int symHierCtas;
     int64_t symHierChunkBytes;
     int64_t symHierPipeline;
+    int64_t symHierArLevels;
   };
 
   int nChannelsOrig;
@@ -2792,6 +2793,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   allGather3Data[rank].symHierCtas = ncclSymkHierCtas();
   allGather3Data[rank].symHierChunkBytes = int64_t(ncclSymkHierChunkBytes());
   allGather3Data[rank].symHierPipeline = ncclParamSymHierPipeline();
+  allGather3Data[rank].symHierArLevels = ncclParamSymHierArLevels();
 
   allGather3Data[rank].localNetDeviceCount = localNetDeviceCount;
   allGather3Data[rank].localNetCountByBw = localNetCountByBw;
@@ -2866,21 +2868,22 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   }
 
   // The hierarchical kernels pair blocks across ranks by index and chunk, so ranks that size their grid,
-  // chunks or pipeline differently hang
+  // chunks, pipeline or AllReduce levels differently hang
   if (ncclSymkHierAvailable(comm)) {
     for (int r = 0; r < nranks; r++) {
       const auto& mine = allGather3Data[rank];
       const auto& peer = allGather3Data[r];
       if (peer.minCTAs != mine.minCTAs || peer.maxCTAs != mine.maxCTAs || peer.symCtas != mine.symCtas ||
           peer.symHierCtas != mine.symHierCtas || peer.symHierChunkBytes != mine.symHierChunkBytes ||
-          peer.symHierPipeline != mine.symHierPipeline) {
-        WARN("CTA bounds or NCCL_SYM_CTAS/NCCL_SYM_HIER_CTAS/NCCL_SYM_HIER_CHUNK_BYTES/NCCL_SYM_HIER_PIPELINE "
-             "mismatch: rank %d (%s) has minCTAs %d maxCTAs %d sym CTAs %lld hier CTAs %d hier chunk %lld "
-             "hier pipeline %lld, rank %d (%s) has %d %d %lld %d %lld %lld; all ranks must match",
+          peer.symHierPipeline != mine.symHierPipeline || peer.symHierArLevels != mine.symHierArLevels) {
+        WARN("CTA bounds or NCCL_SYM_CTAS/NCCL_SYM_HIER_CTAS/NCCL_SYM_HIER_CHUNK_BYTES/NCCL_SYM_HIER_PIPELINE/"
+             "NCCL_SYM_HIER_AR_LEVELS mismatch: rank %d (%s) has minCTAs %d maxCTAs %d sym CTAs %lld hier CTAs %d "
+             "hier chunk %lld hier pipeline %lld hier AR levels %lld, rank %d (%s) has %d %d %lld %d %lld %lld %lld; "
+             "all ranks must match",
              rank, mine.hostname, mine.minCTAs, mine.maxCTAs, (long long)mine.symCtas, mine.symHierCtas,
-             (long long)mine.symHierChunkBytes, (long long)mine.symHierPipeline, r, peer.hostname, peer.minCTAs,
-             peer.maxCTAs, (long long)peer.symCtas, peer.symHierCtas, (long long)peer.symHierChunkBytes,
-             (long long)peer.symHierPipeline);
+             (long long)mine.symHierChunkBytes, (long long)mine.symHierPipeline, (long long)mine.symHierArLevels, r,
+             peer.hostname, peer.minCTAs, peer.maxCTAs, (long long)peer.symCtas, peer.symHierCtas,
+             (long long)peer.symHierChunkBytes, (long long)peer.symHierPipeline, (long long)peer.symHierArLevels);
         ret = ncclInvalidUsage;
         goto fail;
       }

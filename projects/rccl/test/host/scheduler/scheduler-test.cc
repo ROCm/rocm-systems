@@ -2847,7 +2847,7 @@ TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_HierKernel_LaunchTuningReaches
     EXPECT_EQ(kernelId, ncclSymkKernelId_AllReduce_HierLsaLDST);
     seenBytes = nBytes;
     seenBlocks = nBlocks;
-    *tuned = ncclSymkHierTuning{nBlocks, 512, true, 32 << 10};
+    *tuned = ncclSymkHierTuning{nBlocks, 512, true, 32 << 10, 3};
     return true;
   });
 
@@ -2858,7 +2858,9 @@ TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_HierKernel_LaunchTuningReaches
   EXPECT_GT(seenBlocks, 0);
   EXPECT_EQ(argsBuf->kcomm.hierChunkSize, 32u << 10);
   EXPECT_TRUE(argsBuf->kcomm.hierPipeline);
+  EXPECT_EQ(argsBuf->kcomm.hierLevels, 3);
   EXPECT_EQ(scene.comm->symkState.kcomm.hierChunkSize, 128u << 10);
+  EXPECT_EQ(scene.comm->symkState.kcomm.hierLevels, 0);
 }
 
 // The tuned width's windows, one byte short: the plan has to fail rather than launch an overrun

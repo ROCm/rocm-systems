@@ -689,6 +689,59 @@ TEST_F(SymKernelMicrotest, HierScaleInSize_EqualRunsOfConsecutiveRanksPerDevice)
   comm_->peerInfo = nullptr;
 }
 
+TEST_F(SymKernelMicrotest, HierNodeSize_EqualRunsOfConsecutiveRanksPerHost) {
+  struct {
+    const char* layout;
+    std::vector<int> hosts;  // host of each rank
+    int scaleIn;
+    int nodeSize;
+  } const cases[] = {
+      {"two hosts, four ranks each", {0, 0, 0, 0, 1, 1, 1, 1}, 2, 4},
+      {"four hosts, two ranks each", {0, 0, 1, 1, 2, 2, 3, 3}, 2, 2},
+      {"one package per host", {0, 0, 1, 1}, 2, 2},
+      {"single host", {0, 0, 0, 0}, 2, 4},
+      {"interleaved", {0, 1, 0, 1}, 2, 0},
+      {"uneven", {0, 0, 0, 0, 1, 1}, 2, 0},
+      {"host splits a package", {0, 0, 0, 1, 1, 1}, 2, 0},
+      {"no packages", {0, 0, 1, 1}, 0, 0},
+  };
+  for (const auto& c : cases) {
+    std::vector<ncclPeerInfo> peers(c.hosts.size());
+    for (size_t r = 0; r < peers.size(); ++r) peers[r].hostHash = uint64_t(c.hosts[r]) + 1;
+    comm_->nRanks = int(peers.size());
+    comm_->peerInfo = peers.data();
+    EXPECT_EQ(computeHierNodeSize(comm_.get(), c.scaleIn), c.nodeSize) << c.layout;
+  }
+  comm_->peerInfo = nullptr;
+  EXPECT_EQ(computeHierNodeSize(comm_.get(), 2), 0) << "no peer info";
+}
+
+TEST_F(SymKernelMicrotest, HierFlags_ThreeLevelLayoutDisjointWithinTheRow) {
+  for (int nNodeGroups = 1; nNodeGroups <= 8; nNodeGroups++) {
+    for (int nNodes = 1; nNodes <= 16; nNodes++) {
+      int const nGroups = nNodeGroups * nNodes;
+      ncclSymkHierThreeLevelFlagLayout const l = ncclSymkHierThreeLevelFlags(nGroups, nNodeGroups);
+      int const nodePeers = nNodeGroups - 1, railPeers = nNodes - 1;
+      struct {
+        int first, n;
+      } const runs[] = {{l.nodeReady, nodePeers},  {l.nodeCredit, nodePeers},  {l.railReady, railPeers},
+                        {l.railCredit, railPeers}, {l.railAgReady, railPeers}, {l.nodeAgOwn, nodePeers},
+                        {l.nodeAgRail, railPeers > 0 ? nodePeers : 0}};
+      std::vector<int> owner(l.end, -1);
+      for (int i = 0; i < int(std::size(runs)); i++) {
+        for (int f = runs[i].first; f < runs[i].first + runs[i].n; f++) {
+          ASSERT_GE(f, 0);
+          ASSERT_LT(f, l.end);
+          EXPECT_NE(f, nGroups - 1) << "run " << i << " covers the round count, " << nNodes << "x" << nNodeGroups;
+          EXPECT_EQ(owner[f], -1) << "runs " << owner[f] << " and " << i << " share flag " << f;
+          owner[f] = i;
+        }
+      }
+      EXPECT_LE(l.end, ncclSymkHierFlagsPerBlock(nGroups)) << nNodes << "x" << nNodeGroups;
+    }
+  }
+}
+
 TEST_F(SymKernelMaskTest, HierKernels_OnlyOnGfx1250PartitionModeWithTwoOrMorePackages) {
   struct {
     const char* name;
@@ -828,6 +881,47 @@ TEST_F(SymKernelMicrotest, HierLaunch_AllReduceThreeLevelSettings) {
   ASSERT_TRUE(arTuning(size_t(1) << 30));
   EXPECT_EQ(t.levels, 3);
   EXPECT_EQ(t.threads, 256);
+}
+
+TEST_F(SymKernelMicrotest, HierLaunch_AllReduceLevelsOverrideAndFallback) {
+  SetTdmCapableArch(comm_.get());
+  comm_->hasMloPart = true;
+  comm_->symkState.kcomm.hierChunkSize = ncclSymkHierMaxChunkBytes;
+  comm_->symkState.kcomm.hierNodeSize = 8;
+  struct ncclSymkHierTuning t;
+  auto arTuning = [&](size_t nBytes) {
+    return ncclSymkHierLaunchTuning(comm_.get(), ncclSymkKernelId_AllReduce_HierLsaLDST, nBytes, /*nBlocks=*/1, &t);
+  };
+  comm_->nRanks = 24;
+  ASSERT_TRUE(arTuning(size_t(1) << 30));
+  EXPECT_EQ(t.levels, 2) << "three nodes";
+
+  comm_->nRanks = 32;
+  g_loadParam = ParamOverride({{"SYM_HIER_AR_LEVELS", 2}});
+  ASSERT_TRUE(arTuning(size_t(1) << 30));
+  EXPECT_EQ(t.levels, 2);
+  EXPECT_EQ(t.threads, 512);
+
+  g_loadParam =
+      ParamOverride({{"SYM_HIER_AR_LEVELS", 3}, {"SYM_HIER_CHUNK_BYTES", 64 << 10}, {"SYM_HIER_PIPELINE", 0}});
+  ASSERT_TRUE(arTuning(size_t(1) << 30));
+  EXPECT_EQ(t.levels, 3);
+  EXPECT_EQ(t.chunkBytes, 64u << 10);
+  EXPECT_FALSE(t.pipeline);
+
+  comm_->nRanks = 8;
+  ASSERT_TRUE(arTuning(size_t(1) << 30));
+  EXPECT_EQ(t.levels, 3) << "one node";
+  g_loadParam = ParamOverride({});
+  ASSERT_TRUE(arTuning(size_t(1) << 30));
+  EXPECT_EQ(t.levels, 2) << "one node, size schedule";
+
+  comm_->symkState.kcomm.hierNodeSize = 0;
+  g_loadParam = ParamOverride({{"SYM_HIER_AR_LEVELS", 3}});
+  ASSERT_TRUE(arTuning(size_t(1) << 30));
+  EXPECT_EQ(t.levels, 2) << "no whole nodes of packages";
+  EXPECT_EQ(t.threads, 512);
+  EXPECT_EQ(t.chunkBytes, 32u << 10);
 }
 
 // The mask drops the hierarchical kernels across LSA teams, so the groups that open their window must be 0 too.

@@ -455,7 +455,7 @@ static __device__ void arHierCopyBatch(ncclCoopWarpSpan role, Red red, int nBatc
 // (input, outLocal, outLsa, pieceElts, lo, nElts, round, aligned). The elements past the last whole pack per
 // rank go last, unless tail is false. Returns the block's round count.
 template <typename T, typename Red, typename RoundFn>
-static __device__ uint64_t arHierRounds(ncclSymkArgsHandler& handler, Red red, size_t roundElts,
+static __device__ __forceinline__ uint64_t arHierRounds(ncclSymkArgsHandler& handler, Red red, size_t roundElts,
                                         RoundFn runRound, bool tail = true) {
   constexpr size_t PackElts = ncclSymkBytePerPack / sizeof(T);
   int const& rank = handler.comm.rank;
@@ -739,9 +739,9 @@ static __device__ __forceinline__ uint64_t arHierThreeLevel(ncclSymkDevWorkArgs 
       /*getSrc=*/[&] __device__(int b) -> T* { return q.outLocal + railOff(b / nOut); });
     role.sync();
     if (leader) {
-      hierRaise</*Up=*/true>(comm, nodeX, flagsBuf, nGroups, fl.nodeAgRail, done);
+      if (nRailPeers > 0) hierRaise</*Up=*/true>(comm, nodeX, flagsBuf, nGroups, fl.nodeAgRail, done);
       hierWaitFlags(comm, flags + fl.nodeAgOwn, nNodePeers, done);
-      hierWaitFlags(comm, flags + fl.nodeAgRail, nNodePeers, done);
+      if (nRailPeers > 0) hierWaitFlags(comm, flags + fl.nodeAgRail, nNodePeers, done);
     }
     role.sync();
     auto nodeOff = [&] __device__(int p) -> size_t {
@@ -759,9 +759,12 @@ static __device__ __forceinline__ uint64_t arHierThreeLevel(ncclSymkDevWorkArgs 
   uint64_t nRounds = runPhase(nodeSend, nodeSum, /*tail=*/false);
   // The next phase's warps read what this one's other role wrote to our output.
   __syncthreads();
-  setPhase(max(2 * nRailPeers, 1), max(1 + 3 * nRailPeers, 1));
-  runPhase(railSend, railFinish, /*tail=*/false);
-  __syncthreads();
+  // On one node the node sums are already the result.
+  if (nRailPeers > 0) {
+    setPhase(max(2 * nRailPeers, 1), max(1 + 3 * nRailPeers, 1));
+    runPhase(railSend, railFinish, /*tail=*/false);
+    __syncthreads();
+  }
   setPhase(max(2 * (nNodePeers + nFwd), 1),
            max(2 * nRailPeers * (nNodePeers + nFwd) + 2 * nNodePeers * nNodes * nFwd, 1));
   runPhase(nodeAgOwn, nodeAgRelay, /*tail=*/true);

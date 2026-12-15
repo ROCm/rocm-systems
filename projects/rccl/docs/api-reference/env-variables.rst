@@ -2222,7 +2222,8 @@ threshold table introduced for gfx1250.
           uses 64 blocks when the gathered size (``nRanks`` times the bytes per
           rank) is below 1 GiB and 72 from 1 GiB up. ReduceScatter uses 64, 80
           or 96 blocks for a total size below 16 MiB, below 64 MiB, or above.
-          AllReduce uses 64 blocks up to 64 MiB and 88 above. A positive value
+          AllReduce uses 64 blocks up to 64 MiB and 88 above over two levels,
+          and 64 up to 256 MiB and 88 above over three. A positive value
           uses that count for every size, clamped to ``MAXCHANNELS``; the TDM
           AllGather never exceeds 48. ``NCCL_SYM_CTAS``, when set, is used
           instead, capped at this limit. The communicator sizes the kernels'
@@ -2256,3 +2257,18 @@ threshold table introduced for gfx1250.
       - | ``-1``: Size schedule, split above 64 MiB (default).
         | ``0``: Every role on all warps in turn.
         | ``1``: Concurrent roles.
+
+    * - | ``NCCL_SYM_HIER_AR_LEVELS``
+        | Levels of the hierarchical AllReduce (``AllReduce_HierLsaLDST``). Two
+          levels exchange with every other package at once. Three levels
+          reduce-scatter within each node, all-reduce across the nodes, then
+          all-gather within each node; on one node the middle step has nothing
+          to do. Three levels need every node to hold an equal run of
+          consecutive ranks made of whole packages; elsewhere the kernel runs
+          two. Set the same value on every
+          rank; on a partitioned communicator, initialization fails when ranks
+          differ.
+      - | ``-1``: Size schedule, three levels from 32 MiB on four or more
+          nodes, two elsewhere (default).
+        | ``2``: Two levels.
+        | ``3``: Three levels where the communicator allows.

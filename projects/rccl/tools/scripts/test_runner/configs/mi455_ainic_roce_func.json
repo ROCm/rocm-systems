@@ -6343,6 +6343,31 @@
           "name": "Symk_HierReduceScatterThenAllReduce",
           "description": "Forced ReduceScatter_HierLsaLDST and AllReduce_HierLsaLDST alternated with no host sync, so they share round state; own process so RCCL_SYM_K_MIN/MAX_BYTES are not read earlier; skips below four ranks or outside partition mode with two or more packages",
           "test_filter": "SymmetricKernelCorruptionTest.HierReduceScatterThenAllReduce_ShareRoundState"
+        },
+        {
+          "name": "Symk_AllReduceHierLsaLDSTThreeLevelData",
+          "description": "Forced AllReduce_HierLsaLDST with NCCL_SYM_HIER_AR_LEVELS=3 (sum, fp32 and bf16) with position-dependent data, in place, out of place and misaligned, at counts either side of the 64 MiB switch to the pipelined roles; own process so RCCL_SYM_K_MIN/MAX_BYTES and NCCL_SYM_HIER_AR_LEVELS are not read earlier; skips below four ranks or outside partition mode with two or more packages",
+          "test_filter": "SymmetricKernelCorruptionTest.AllReduceHierLsaLDST_ThreeLevel_PositionDependentData"
+        },
+        {
+          "name": "Symk_AllReduceHierLsaLDSTThreeLevelPipelineOff",
+          "description": "Forced AllReduce_HierLsaLDST with NCCL_SYM_HIER_AR_LEVELS=3 and NCCL_SYM_HIER_PIPELINE=0 at counts whose blocks run several rounds per phase, so node and rail slots are reused behind credit waits; own process so RCCL_SYM_K_MIN/MAX_BYTES, NCCL_SYM_HIER_PIPELINE and NCCL_SYM_HIER_AR_LEVELS are not read earlier; skips below four ranks or outside partition mode with two or more packages",
+          "test_filter": "SymmetricKernelCorruptionTest.AllReduceHierLsaLDST_ThreeLevel_PipelineOff_MultiRound"
+        },
+        {
+          "name": "Symk_AllReduceHierLsaLDSTThreeLevelGrouped",
+          "description": "Forced AllReduce_HierLsaLDST with NCCL_SYM_HIER_AR_LEVELS=3 on grouped works sharing a launch, launched twice; own process so RCCL_SYM_K_MIN/MAX_BYTES and NCCL_SYM_HIER_AR_LEVELS are not read earlier; skips below four ranks or outside partition mode with two or more packages",
+          "test_filter": "SymmetricKernelCorruptionTest.AllReduceHierLsaLDST_ThreeLevel_GroupedWorks"
+        },
+        {
+          "name": "Symk_AllReduceHierLsaLDSTThreeLevelPipelineOnGrouped",
+          "description": "Forced AllReduce_HierLsaLDST with NCCL_SYM_HIER_AR_LEVELS=3 and NCCL_SYM_HIER_PIPELINE=1 on grouped works sharing a launch, launched twice; own process so RCCL_SYM_K_MIN/MAX_BYTES, NCCL_SYM_HIER_PIPELINE and NCCL_SYM_HIER_AR_LEVELS are not read earlier; skips below four ranks or outside partition mode with two or more packages",
+          "test_filter": "SymmetricKernelCorruptionTest.AllReduceHierLsaLDST_ThreeLevel_PipelineOn_GroupedWorks"
+        },
+        {
+          "name": "Symk_HierReduceScatterThenThreeLevelAllReduce",
+          "description": "Forced ReduceScatter_HierLsaLDST and AllReduce_HierLsaLDST with NCCL_SYM_HIER_AR_LEVELS=3 alternated with no host sync, so they share round state over different flag layouts; own process so RCCL_SYM_K_MIN/MAX_BYTES and NCCL_SYM_HIER_AR_LEVELS are not read earlier; skips below four ranks or outside partition mode with two or more packages",
+          "test_filter": "SymmetricKernelCorruptionTest.HierReduceScatterThenThreeLevelAllReduce_ShareRoundState"
         }
       ]
     },

@@ -130,6 +130,7 @@ struct HierArPattern<hip_bfloat16>
 } // namespace
 
 extern int64_t ncclParamSymHierPipeline();
+extern int64_t ncclParamSymHierArLevels();
 
 // ---------------------------------------------------------------------------
 // Fixture
@@ -461,8 +462,9 @@ protected:
     }
 
     // Forces kernels and lifts the symmetric size window for the rest of the test; pipeline >= 0 also forces
-    // NCCL_SYM_HIER_PIPELINE. These are cached on first read, so they apply only in a process that hasn't read them.
-    void forceHierKernels(const char* kernels, int pipeline = -1)
+    // NCCL_SYM_HIER_PIPELINE and levels >= 0 NCCL_SYM_HIER_AR_LEVELS. These are cached on first read, so they apply
+    // only in a process that hasn't read them.
+    void forceHierKernels(const char* kernels, int pipeline = -1, int levels = -1)
     {
         hierEnv_.push_back(std::make_unique<MPIHelpers::MpiEnvGuard>("NCCL_SYM_KERNEL", kernels));
         hierEnv_.push_back(std::make_unique<MPIHelpers::MpiEnvGuard>("RCCL_SYM_K_MIN_BYTES", "0"));
@@ -474,15 +476,23 @@ protected:
                                                                          std::to_string(pipeline).c_str()));
             hierPipeline_ = pipeline;
         }
+        if(levels >= 0)
+        {
+            hierEnv_.push_back(std::make_unique<MPIHelpers::MpiEnvGuard>("NCCL_SYM_HIER_AR_LEVELS",
+                                                                         std::to_string(levels).c_str()));
+            hierArLevels_ = levels;
+        }
     }
+
 
     std::string hierSkipReason()
     {
         const std::string gated = mpiCoordinatedSkipReason(
             rcclParamSymKMinBytes() != 0 || rcclParamSymKMaxBytes() != std::numeric_limits<int64_t>::max()
-                || (hierPipeline_ >= 0 && ncclParamSymHierPipeline() != hierPipeline_),
-            "RCCL_SYM_K_MIN_BYTES, RCCL_SYM_K_MAX_BYTES or NCCL_SYM_HIER_PIPELINE was read earlier in this process; "
-            "run the test in its own mpirun invocation");
+                || (hierPipeline_ >= 0 && ncclParamSymHierPipeline() != hierPipeline_)
+                || (hierArLevels_ >= 0 && ncclParamSymHierArLevels() != hierArLevels_),
+            "RCCL_SYM_K_MIN_BYTES, RCCL_SYM_K_MAX_BYTES, NCCL_SYM_HIER_PIPELINE or NCCL_SYM_HIER_AR_LEVELS was read "
+            "earlier in this process; run the test in its own mpirun invocation");
         if(!gated.empty())
         {
             return gated;
@@ -497,7 +507,10 @@ protected:
         {
             return "Symmetric kernels unavailable (symmetricSupport off, e.g. cuMem/VMM unavailable)";
         }
-        return {};
+        // Without whole nodes of packages the AllReduce quietly runs two levels.
+        return mpiCoordinatedSkipReason(
+            hierArLevels_ == 3 && getActiveCommunicator()->symkState.kcomm.hierNodeSize == 0,
+            "Three-level AllReduce needs equal runs of consecutive ranks per node, whole packages each");
     }
 
     template <typename T>
@@ -588,13 +601,13 @@ protected:
         ASSERT_MPI_TRUE(ok);
     }
 
-    void runHierArDataTest(const std::vector<size_t>& counts, int pipeline = -1)
+    void runHierArDataTest(const std::vector<size_t>& counts, int pipeline = -1, int levels = -1)
     {
         if(!validateTestPrerequisites(4))
         {
             GTEST_SKIP() << "Need 4 or more MPI ranks";
         }
-        forceHierKernels("AllReduce_HierLsaLDST", pipeline);
+        forceHierKernels("AllReduce_HierLsaLDST", pipeline, levels);
         ASSERT_EQ(ncclSuccess, createTestCommunicator());
 
         int rank{};
@@ -660,13 +673,13 @@ protected:
     }
 
     // Grouped works share a launch and carry the round count between them, and into the next launch.
-    void runHierArGroupedTest(int pipeline = -1)
+    void runHierArGroupedTest(int pipeline = -1, int levels = -1)
     {
         if(!validateTestPrerequisites(4))
         {
             GTEST_SKIP() << "Need 4 or more MPI ranks";
         }
-        forceHierKernels("AllReduce_HierLsaLDST", pipeline);
+        forceHierKernels("AllReduce_HierLsaLDST", pipeline, levels);
         ASSERT_EQ(ncclSuccess, createTestCommunicator());
 
         int rank{};
@@ -714,9 +727,123 @@ protected:
         }
     }
 
+    // The hierarchical ReduceScatter and AllReduce share their round count and flags; alternate them with no host
+    // sync.
+    void runHierRsThenArTest(int levels = -1)
+    {
+        if(!validateTestPrerequisites(4))
+        {
+            GTEST_SKIP() << "Need 4 or more MPI ranks";
+        }
+        forceHierKernels("ReduceScatter_HierLsaLDST,AllReduce_HierLsaLDST", /*pipeline=*/-1, levels);
+        ASSERT_EQ(ncclSuccess, createTestCommunicator());
+
+        int rank{};
+        int nRanks{};
+        ASSERT_EQ(ncclSuccess, ncclCommUserRank(getActiveCommunicator(), &rank));
+        ASSERT_EQ(ncclSuccess, ncclCommCount(getActiveCommunicator(), &nRanks));
+
+        constexpr int    kRounds   = 3;
+        constexpr size_t kRsCount  = (1 << 18) + 4;
+        constexpr size_t kArCount  = (1 << 20) + 5;
+        const size_t     rsInCount = kRsCount * static_cast<size_t>(nRanks);
+        const size_t     arStride  = (kArCount + kGuard + 3) & ~size_t(3); // the gap after each output stays zero
+
+        std::string skip = hierSkipReason();
+        if(!skip.empty())
+        {
+            GTEST_SKIP() << skip;
+        }
+        SymBuf rsSendSym;
+        SymBuf rsRecvSym;
+        SymBuf arSendSym;
+        SymBuf arRecvSym;
+        skip = allocSymBufsSkipReason({{rsInCount * sizeof(float), &rsSendSym},
+                                       {kRounds * kRsCount * sizeof(float), &rsRecvSym},
+                                       {arStride * sizeof(float), &arSendSym},
+                                       {kRounds * arStride * sizeof(float), &arRecvSym}});
+        if(!skip.empty())
+        {
+            GTEST_SKIP() << skip;
+        }
+
+        float* rsSend = static_cast<float*>(rsSendSym.ptr);
+        float* rsRecv = static_cast<float*>(rsRecvSym.ptr);
+        float* arSend = static_cast<float*>(arSendSym.ptr);
+        float* arRecv = static_cast<float*>(arRecvSym.ptr);
+        ASSERT_MPI_EQ(hipSuccess, initializeBufferWithPattern<float>(
+                                      rsSend, rsInCount, [rank](size_t i) { return ldPatternValue(rank, i); }));
+        ASSERT_MPI_EQ(hipSuccess, initializeBufferWithPattern<float>(
+                                      arSend, kArCount, [rank](size_t i) { return ldPatternValue(rank, i); }));
+        ASSERT_MPI_EQ(hipSuccess, zeroInitializeBuffer<float>(rsRecv, kRounds * kRsCount));
+        ASSERT_MPI_EQ(hipSuccess, zeroInitializeBuffer<float>(arRecv, kRounds * arStride));
+
+        ncclResult_t firstRes = ncclSuccess;
+        ncclResult_t res      = ncclSuccess;
+        for(int round = 0; round < kRounds && res == ncclSuccess; ++round)
+        {
+            res = ncclReduceScatter(rsSend, rsRecv + round * kRsCount, kRsCount, ncclFloat, ncclSum,
+                                    getActiveCommunicator(), getActiveStream());
+            if(round == 0)
+            {
+                firstRes = res;
+            }
+            if(res == ncclSuccess)
+            {
+                res = ncclAllReduce(arSend, arRecv + round * arStride, kArCount, ncclFloat, ncclSum,
+                                    getActiveCommunicator(), getActiveStream());
+            }
+        }
+        hipError_t        syncErr = (firstRes == ncclSuccess) ? hipStreamSynchronize(getActiveStream()) : hipSuccess;
+        const std::string ineligible
+            = mpiCoordinatedSkipReason(firstRes == ncclInvalidUsage,
+                                       "ReduceScatter_HierLsaLDST symmetric kernel not eligible on this topology");
+        if(!ineligible.empty())
+        {
+            GTEST_SKIP() << ineligible;
+        }
+        ASSERT_MPI_EQ(ncclSuccess, res);
+        ASSERT_MPI_EQ(hipSuccess, syncErr);
+
+        const size_t rsBase = static_cast<size_t>(rank) * kRsCount;
+        bool         ok     = true;
+        for(int round = 0; round < kRounds; ++round)
+        {
+            size_t errIdx{};
+            float  expVal{}, actVal{};
+            if(!verifyBufferData<float>(
+                   rsRecv + round * kRsCount, kRsCount,
+                   [nRanks, rsBase](size_t j) { return ldPatternSum(nRanks, rsBase + j); }, 0, 1e-5, &errIdx, &expVal,
+                   &actVal))
+            {
+                ADD_FAILURE() << "ReduceScatter_HierLsaLDST mismatch, round " << round << " index=" << errIdx
+                              << " expected=" << expVal << " got=" << actVal;
+                ok = false;
+            }
+            if(!verifyBufferData<float>(
+                   arRecv + round * arStride, kArCount, [nRanks](size_t j) { return ldPatternSum(nRanks, j); }, 0, 1e-5,
+                   &errIdx, &expVal, &actVal))
+            {
+                ADD_FAILURE() << "AllReduce_HierLsaLDST mismatch, round " << round << " index=" << errIdx
+                              << " expected=" << expVal << " got=" << actVal;
+                ok = false;
+            }
+            if(!verifyBufferData<float>(
+                   arRecv + round * arStride + kArCount, arStride - kArCount, [](size_t) { return 0.0f; }, 0, 0.0,
+                   &errIdx, &expVal, &actVal))
+            {
+                ADD_FAILURE() << "AllReduce_HierLsaLDST stored past the output, round " << round
+                              << " gap index=" << errIdx;
+                ok = false;
+            }
+        }
+        ASSERT_MPI_TRUE(ok);
+    }
+
 private:
     std::vector<std::unique_ptr<MPIHelpers::MpiEnvGuard>> hierEnv_;
     int64_t                                               hierPipeline_ = -1;
+    int64_t                                               hierArLevels_ = -1;
 };
 
 // ===========================================================================
@@ -2150,115 +2277,37 @@ TEST_F(SymmetricKernelCorruptionTest, AllReduceHierLsaLDST_PipelineOn_GroupedWor
     runHierArGroupedTest(/*pipeline=*/1);
 }
 
+TEST_F(SymmetricKernelCorruptionTest, AllReduceHierLsaLDST_ThreeLevel_PositionDependentData)
+{
+    runHierArDataTest(
+        {1, 3, 4, 15, 16, 17, 4097, 65539, (1 << 20) + 5, 8 << 20, 16 << 20, (16 << 20) + 3, (32 << 20) + 3},
+        /*pipeline=*/-1, /*levels=*/3);
+}
+
+TEST_F(SymmetricKernelCorruptionTest, AllReduceHierLsaLDST_ThreeLevel_PipelineOff_MultiRound)
+{
+    runHierArDataTest({4097, (4 << 20) + 5, (16 << 20) + 3, (32 << 20) + 3}, /*pipeline=*/0, /*levels=*/3);
+}
+
+TEST_F(SymmetricKernelCorruptionTest, AllReduceHierLsaLDST_ThreeLevel_GroupedWorks)
+{
+    runHierArGroupedTest(/*pipeline=*/-1, /*levels=*/3);
+}
+
+TEST_F(SymmetricKernelCorruptionTest, AllReduceHierLsaLDST_ThreeLevel_PipelineOn_GroupedWorks)
+{
+    runHierArGroupedTest(/*pipeline=*/1, /*levels=*/3);
+}
+
+TEST_F(SymmetricKernelCorruptionTest, HierReduceScatterThenThreeLevelAllReduce_ShareRoundState)
+{
+    runHierRsThenArTest(/*levels=*/3);
+}
+
 // The hierarchical ReduceScatter and AllReduce share their round count and flags; alternate them with no host sync.
 TEST_F(SymmetricKernelCorruptionTest, HierReduceScatterThenAllReduce_ShareRoundState)
 {
-    if(!validateTestPrerequisites(4))
-    {
-        GTEST_SKIP() << "Need 4 or more MPI ranks";
-    }
-    forceHierKernels("ReduceScatter_HierLsaLDST,AllReduce_HierLsaLDST");
-    ASSERT_EQ(ncclSuccess, createTestCommunicator());
-
-    int rank{};
-    int nRanks{};
-    ASSERT_EQ(ncclSuccess, ncclCommUserRank(getActiveCommunicator(), &rank));
-    ASSERT_EQ(ncclSuccess, ncclCommCount(getActiveCommunicator(), &nRanks));
-
-    constexpr int    kRounds   = 3;
-    constexpr size_t kRsCount  = (1 << 18) + 4;
-    constexpr size_t kArCount  = (1 << 20) + 5;
-    const size_t     rsInCount = kRsCount * static_cast<size_t>(nRanks);
-    const size_t     arStride  = (kArCount + kGuard + 3) & ~size_t(3); // the gap after each output stays zero
-
-    std::string skip = hierSkipReason();
-    if(!skip.empty())
-    {
-        GTEST_SKIP() << skip;
-    }
-    SymBuf rsSendSym;
-    SymBuf rsRecvSym;
-    SymBuf arSendSym;
-    SymBuf arRecvSym;
-    skip = allocSymBufsSkipReason({{rsInCount * sizeof(float), &rsSendSym},
-                                   {kRounds * kRsCount * sizeof(float), &rsRecvSym},
-                                   {arStride * sizeof(float), &arSendSym},
-                                   {kRounds * arStride * sizeof(float), &arRecvSym}});
-    if(!skip.empty())
-    {
-        GTEST_SKIP() << skip;
-    }
-
-    float* rsSend = static_cast<float*>(rsSendSym.ptr);
-    float* rsRecv = static_cast<float*>(rsRecvSym.ptr);
-    float* arSend = static_cast<float*>(arSendSym.ptr);
-    float* arRecv = static_cast<float*>(arRecvSym.ptr);
-    ASSERT_MPI_EQ(hipSuccess, initializeBufferWithPattern<float>(
-                                  rsSend, rsInCount, [rank](size_t i) { return ldPatternValue(rank, i); }));
-    ASSERT_MPI_EQ(hipSuccess, initializeBufferWithPattern<float>(
-                                  arSend, kArCount, [rank](size_t i) { return ldPatternValue(rank, i); }));
-    ASSERT_MPI_EQ(hipSuccess, zeroInitializeBuffer<float>(rsRecv, kRounds * kRsCount));
-    ASSERT_MPI_EQ(hipSuccess, zeroInitializeBuffer<float>(arRecv, kRounds * arStride));
-
-    ncclResult_t firstRes = ncclSuccess;
-    ncclResult_t res      = ncclSuccess;
-    for(int round = 0; round < kRounds && res == ncclSuccess; ++round)
-    {
-        res = ncclReduceScatter(rsSend, rsRecv + round * kRsCount, kRsCount, ncclFloat, ncclSum,
-                                getActiveCommunicator(), getActiveStream());
-        if(round == 0)
-        {
-            firstRes = res;
-        }
-        if(res == ncclSuccess)
-        {
-            res = ncclAllReduce(arSend, arRecv + round * arStride, kArCount, ncclFloat, ncclSum,
-                                getActiveCommunicator(), getActiveStream());
-        }
-    }
-    hipError_t        syncErr = (firstRes == ncclSuccess) ? hipStreamSynchronize(getActiveStream()) : hipSuccess;
-    const std::string ineligible
-        = mpiCoordinatedSkipReason(firstRes == ncclInvalidUsage,
-                                   "ReduceScatter_HierLsaLDST symmetric kernel not eligible on this topology");
-    if(!ineligible.empty())
-    {
-        GTEST_SKIP() << ineligible;
-    }
-    ASSERT_MPI_EQ(ncclSuccess, res);
-    ASSERT_MPI_EQ(hipSuccess, syncErr);
-
-    const size_t rsBase = static_cast<size_t>(rank) * kRsCount;
-    bool         ok     = true;
-    for(int round = 0; round < kRounds; ++round)
-    {
-        size_t errIdx{};
-        float  expVal{}, actVal{};
-        if(!verifyBufferData<float>(
-               rsRecv + round * kRsCount, kRsCount,
-               [nRanks, rsBase](size_t j) { return ldPatternSum(nRanks, rsBase + j); }, 0, 1e-5, &errIdx, &expVal,
-               &actVal))
-        {
-            ADD_FAILURE() << "ReduceScatter_HierLsaLDST mismatch, round " << round << " index=" << errIdx
-                          << " expected=" << expVal << " got=" << actVal;
-            ok = false;
-        }
-        if(!verifyBufferData<float>(
-               arRecv + round * arStride, kArCount, [nRanks](size_t j) { return ldPatternSum(nRanks, j); }, 0, 1e-5,
-               &errIdx, &expVal, &actVal))
-        {
-            ADD_FAILURE() << "AllReduce_HierLsaLDST mismatch, round " << round << " index=" << errIdx
-                          << " expected=" << expVal << " got=" << actVal;
-            ok = false;
-        }
-        if(!verifyBufferData<float>(
-               arRecv + round * arStride + kArCount, arStride - kArCount, [](size_t) { return 0.0f; }, 0, 0.0, &errIdx,
-               &expVal, &actVal))
-        {
-            ADD_FAILURE() << "AllReduce_HierLsaLDST stored past the output, round " << round << " gap index=" << errIdx;
-            ok = false;
-        }
-    }
-    ASSERT_MPI_TRUE(ok);
+    runHierRsThenArTest();
 }
 
 // ===========================================================================

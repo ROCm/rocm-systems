@@ -501,15 +501,15 @@ static int computeHierScaleInSize(struct ncclComm* comm) {
   return size;
 }
 
-// Ranks per host when the comm spans two or more hosts of equal runs of consecutive ranks, each a whole number of
-// packages; 0 otherwise.
+// Ranks per host when every host holds an equal run of consecutive ranks, a whole number of packages; 0 otherwise.
+// A comm on one host is one node.
 static int computeHierNodeSize(struct ncclComm* comm, int scaleIn) {
   struct ncclPeerInfo* peerInfo = comm->peerInfo;
   if (peerInfo == nullptr || scaleIn <= 0) return 0;
 
   int size = 1;
   while (size < comm->nRanks && peerInfo[size].hostHash == peerInfo[0].hostHash) size++;
-  if (size == comm->nRanks || comm->nRanks % size != 0 || size % scaleIn != 0) return 0;
+  if (comm->nRanks % size != 0 || size % scaleIn != 0) return 0;
 
   for (int r = 1; r < comm->nRanks; r++) {
     if ((peerInfo[r].hostHash == peerInfo[r - 1].hostHash) != (r % size != 0)) return 0;
