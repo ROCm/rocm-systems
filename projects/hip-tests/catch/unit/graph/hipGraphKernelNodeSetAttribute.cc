@@ -80,6 +80,8 @@ HIP_TEST_CASE(Unit_hipGraphKernelNodeSetAttribute_Positive_AccessPolicyWindow) {
 }
 
 HIP_TEST_CASE(Unit_hipGraphKernelNodeSetAttribute_Positive_Cooperative) {
+  CHECK_COOPERATIVE_LAUNCH_SUPPORT
+
   constexpr int N = 1024;
 
   int *A_d, *B_d, *C_d;

@@ -34,6 +34,8 @@ hipKernelNodeParams KernelNodeParams(void** args) {
 
 // @asserts: hipGraphKernelNodeSetAttribute - the cooperative kernel-node attribute set on a node is observable through a subsequent get
 HIP_TEST_CASE(Contract_GraphNodeAttributes_HipGraphKernelNodeSetAttribute_Cooperative_RoundTrips) {
+  CHECK_COOPERATIVE_LAUNCH_SUPPORT
+
   hip::contract::ContractCleanup cleanup;
   int value = kInitialValue;
   int* device_value = nullptr;

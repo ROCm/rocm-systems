@@ -203,6 +203,8 @@ HIP_TEST_CASE(Unit_hipGraphKernelNodePriority_CaptureStreamPriorityCopied) {
  * slot, so a node with two attributes set would lose all but one.
  * -------------------------------------------------------------------------- */
 HIP_TEST_CASE(Unit_hipGraphKernelNodeCopyAttributes_MultiAttr) {
+  CHECK_COOPERATIVE_LAUNCH_SUPPORT
+
   int lo, hi;
   HIP_CHECK(hipDeviceGetStreamPriorityRange(&lo, &hi));
   if (lo == hi) {
