@@ -53,8 +53,8 @@ using namespace DdaMPITestHelpers;
 
 namespace
 {
-constexpr char kOneShotLogNeedle[] = "taking DDA LL one-shot path";
-constexpr char kTwoShotLogNeedle[] = "taking DDA LL two-shot path";
+constexpr char kOneShotLogNeedle[] = "taking DDA fabric LL one-shot path";
+constexpr char kTwoShotLogNeedle[] = "taking DDA fabric LL two-shot path";
 
 constexpr char kLL128OneShotLogNeedle[] = "taking DDA fabric LL128 one-shot path";
 constexpr char kLL128TwoShotLogNeedle[] = "taking DDA fabric LL128 two-shot path";
@@ -1175,7 +1175,7 @@ TEST_F(DdaMPI_AllReduce, CapturedOnGraphOriginJoinsSerialEvent)
 namespace
 {
 constexpr size_t kMiB = 1024 * 1024;
-constexpr char   kDdaArTakenNeedle[] = "AllReduce: taking DDA ";
+constexpr char   kDdaArTakenNeedle[] = "AllReduce: taking DDA fabric";
 constexpr char   kRerouteOffReason[] = "the arch table keeps this re-route off (DPX or RCCL_IGNORE_ARCH_TABLE=1)";
 
 // Grid and block of the last DDA fabric AllReduce kernel launch logged in `log`; false when there is none.
