@@ -299,7 +299,7 @@ bool for_each_coalesced_lane_run(uint64_t cpu_flags, const uint64_t *addrs, uint
   uint64_t leading_mask = uint64_t{1} << first;
   if (first + count == past_last) {
     if (count > 1) {
-      prefix = rj_array_strided_prefix_u64(cpu_flags, addrs + first, count, stride);
+      prefix = rj_internal_array_strided_prefix_u64(cpu_flags, addrs + first, count, stride);
     }
     if (prefix == count) {
       return fn(CoalescedLaneRun{.address = addrs[first],

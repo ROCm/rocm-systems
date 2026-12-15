@@ -675,7 +675,7 @@ def test_scalar_fmamk_generated_execute_uses_literal_multiplier():
 
     body = codegen._gen_execute_body(inst, sem, 'ENC_SOP2')
 
-    assert 'rj_arith_s_fmamk_f32(' in body
+    assert 'rj_internal_arith_s_fmamk_f32(' in body
     assert 'input0 = registers.read_scalar(ssrc0)' in body
     assert 'input1 = registers.read_scalar(simm32)' in body
     assert 'input2 = registers.read_scalar(ssrc1)' in body
@@ -737,7 +737,7 @@ def test_scalar_mul_u64_generated_execute_reads_full_source_pairs():
     assert 'registers.read_scalar64(ssrc0)' in body
     assert 'registers.read_scalar64(ssrc1)' in body
     assert 'registers.write_scalar64(sdst, result);' in body
-    assert 'rj_arith_s_mul_u64(' in body
+    assert 'rj_internal_arith_s_mul_u64(' in body
     assert 'registers.read_scalar(ssrc0)' not in body
     assert 'registers.read_scalar(ssrc1)' not in body
 

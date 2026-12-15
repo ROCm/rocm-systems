@@ -1985,6 +1985,15 @@ class CdnaProfile(_AmdgpuProfileBase):
         return True
 
     @property
+    def dpp_bound_ctrl_applies_to_inactive_sources(self) -> bool:
+        # MI210 (gfx90a), MI300A (gfx942) and MI350X (gfx950) DPP16 captures
+        # (quad_perm, row_shl/shr, row_bcast) suppress the write for a source
+        # lane outside EXEC when BOUND_CTRL=0 and read +0 when BOUND_CTRL=1.
+        # MI210 and MI300A apply the same rule to row_newbcast (ROW_SHARE).
+        # dpp_masks_carry also clears the VCC bit of these suppressed lanes.
+        return True
+
+    @property
     def image_dimensions_in_resource(self) -> bool:
         return True
 
@@ -2200,14 +2209,6 @@ class Cdna4Profile(CdnaProfile):
         return False
 
     @property
-    def dpp_bound_ctrl_applies_to_inactive_sources(self) -> bool:
-        # MI350X (gfx950) Wave 3B DPP16 captures (quad_perm, row_shl/shr, row_bcast)
-        # suppress writes on inactive EXEC sources when BOUND_CTRL=0 and substitute +0
-        # when BOUND_CTRL=1; row_newbcast (ROW_SHARE) is unmeasured in that capture
-        # and gated in strict exact modes on the calibrated float routes.
-        return True
-
-    @property
     def mfma_scale_vop3px2_specs(self) -> tuple[MfmaScaleVop3px2Spec, ...]:
         return (
             MfmaScaleVop3px2Spec(
@@ -2276,6 +2277,11 @@ class Cdna1Profile(CdnaProfile):
     @property
     def dpp_masks_carry(self) -> bool:
         # No MI100 capture; keep the pre-gfx11 model.
+        return False
+
+    @property
+    def dpp_bound_ctrl_applies_to_inactive_sources(self) -> bool:
+        # No MI100 capture; keep reading inactive DPP sources.
         return False
 
     @property
@@ -2469,6 +2475,15 @@ class Rdna1Profile(_AmdgpuProfileBase):
     @property
     def dpp_bound_ctrl_applies_to_inactive_sources(self) -> bool:
         # gfx1010/gfx1030 MOV and ADD preserve the destination for FI=BC=0.
+        return True
+
+    @property
+    def dpp_masks_carry(self) -> bool:
+        # The destination and the carry do not follow the same rule. RX 5700 XT,
+        # RX 6800 XT and RX 9070 XT agree (rdna-carry-probe-1210, Probe 7): with
+        # every row and bank enabled, FI=0 and BOUND_CTRL=0, an inactive DPP source
+        # preserves the destination VGPR but still writes the carry as 0, clearing
+        # a VCC bit that was already 1. RDNA3 and RDNA4 also clear it.
         return True
 
     gfx10_buffer_tfe = True
@@ -2686,6 +2701,7 @@ class Rdna3Profile(_AmdgpuProfileBase):
     - Reserved field omissions (version 1.0.0): synthesized by the parser.
     """
 
+    scratch_has_vaddr_expr = 'inst_.sve != 0'
     gfx11_memory_cache_policy = True
     gfx11_buffer_tfe = True
     check_buffer_load_result_bounds = True

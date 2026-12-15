@@ -103,9 +103,9 @@ TEST(WmmaF16F16W32Gfx12, Arithmetic) {
   };
   // clang-format on
 
-  rocjitsu::arith::test::expect_matrix_invalid_flags(rj_arith_v_wmma_f16_16x16x16_f16_w32_gfx12,
-                                                     input, 13, 0, 4, 8,
-                                                     rocjitsu::arith::test::kFloatingWmmaModifiers);
+  rocjitsu::arith::test::expect_matrix_invalid_flags(
+      rj_internal_arith_v_wmma_f16_16x16x16_f16_w32_gfx12, input, 13, 0, 4, 8,
+      rocjitsu::arith::test::kFloatingWmmaModifiers);
 
   // A occupies 4 registers, B 4, C/D 4. Reuse the same arithmetic
   // data for overlapping and disjoint destination ranges.
@@ -118,15 +118,15 @@ TEST(WmmaF16F16W32Gfx12, Arithmetic) {
           SCOPED_TRACE(::testing::Message()
                        << cpu << '/' << semantics << '/' << mode << '/' << aliasing_offset);
           Registers r = input;
-          ASSERT_EQ(rj_arith_v_wmma_f16_16x16x16_f16_w32_gfx12(
+          ASSERT_EQ(rj_internal_arith_v_wmma_f16_16x16x16_f16_w32_gfx12(
                         cpu | semantics, mode, r.v + aliasing_offset, r.v, r.v + 4, r.v + 8),
-                    RJ_ARITH_SUCCESS);
+                    RJ_INTERNAL_ARITH_SUCCESS);
           for (int row = 0; row < 16; ++row) {
             for (int col = 0; col < 16; ++col) {
               uint32_t actual = r.v[aliasing_offset + ((row % 8) / 2)][col + 16 * (row / 8)];
               float value =
                   rocjitsu::arith::test::f16_value(uint16_t(actual >> (16 * ((row % 8) % 2))));
-              if (semantics != RJ_ARITH_SEMANTICS_LOOSE) {
+              if (semantics != RJ_INTERNAL_ARITH_SEMANTICS_LOOSE) {
                 EXPECT_EQ(std::bit_cast<uint32_t>(value),
                           std::bit_cast<uint32_t>(golden[row][col]));
               } else {
@@ -144,13 +144,13 @@ TEST(WmmaF16F16W32Gfx12, Arithmetic) {
     }
   }
   rocjitsu::arith::test::expect_matrix_modifiers<false, 32, false, true>(
-      rj_arith_v_wmma_f16_16x16x16_f16_w32_gfx12);
+      rj_internal_arith_v_wmma_f16_16x16x16_f16_w32_gfx12);
   rocjitsu::arith::test::expect_wmma_fixed_controls<false, 32, false, true>(
-      rj_arith_v_wmma_f16_16x16x16_f16_w32_gfx12);
+      rj_internal_arith_v_wmma_f16_16x16x16_f16_w32_gfx12);
   rocjitsu::arith::test::expect_packed_wmma_capture<false, 32, false>(
-      rj_arith_v_wmma_f16_16x16x16_f16_w32_gfx12);
+      rj_internal_arith_v_wmma_f16_16x16x16_f16_w32_gfx12);
   rocjitsu::arith::test::expect_wmma_exact_simd<false, 32, false, true>(
-      rj_arith_v_wmma_f16_16x16x16_f16_w32_gfx12);
+      rj_internal_arith_v_wmma_f16_16x16x16_f16_w32_gfx12);
 }
 
 // Check ties at zero, the normal/subnormal boundary, and between DOT4 stages.
@@ -171,10 +171,10 @@ TEST(WmmaF16F16W32Gfx12, ExactPackedHalfway) {
 
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     SCOPED_TRACE(cpu);
-    ASSERT_EQ(rj_arith_v_wmma_f16_16x16x16_f16_w32_gfx12(
-                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, r.v + 12, r.v,
-                  r.v + 4, r.v + 8),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(rj_internal_arith_v_wmma_f16_16x16x16_f16_w32_gfx12(
+                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, r.v + 12,
+                  r.v, r.v + 4, r.v + 8),
+              RJ_INTERNAL_ARITH_SUCCESS);
     // Row 0 is the low half of D[0]. The four exact ties round to even.
     EXPECT_EQ(uint16_t(r.v[12][0]), 0x0000);
     EXPECT_EQ(uint16_t(r.v[12][1]), 0x0002);
@@ -201,10 +201,10 @@ TEST(WmmaF16F16W32Gfx12, ExactPackedDoubleRounding) {
 
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     SCOPED_TRACE(cpu);
-    ASSERT_EQ(rj_arith_v_wmma_f16_16x16x16_f16_w32_gfx12(
-                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, r.v + 12, r.v,
-                  r.v + 4, r.v + 8),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(rj_internal_arith_v_wmma_f16_16x16x16_f16_w32_gfx12(
+                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, r.v + 12,
+                  r.v, r.v + 4, r.v + 8),
+              RJ_INTERNAL_ARITH_SUCCESS);
     // Adding 2^-11 ± 2^-26 puts column 0 just above its midpoint and column 1
     // just below its midpoint. Both round to the same odd FP16 significand.
     EXPECT_EQ(uint16_t(r.v[12][0]), 0x3c01);

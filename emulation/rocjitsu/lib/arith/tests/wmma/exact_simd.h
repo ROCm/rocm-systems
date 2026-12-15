@@ -129,33 +129,33 @@ void expect_wmma_exact_simd(Call call) {
     uint64_t instruction_flags = sample % 64;
     if constexpr (Packed && Rdna3) {
       if ((sample / 64) % 2) {
-        instruction_flags |= RJ_ARITH_WMMA_HIGH_C_D;
+        instruction_flags |= RJ_INTERNAL_ARITH_WMMA_HIGH_C_D;
       }
     }
-    uint64_t flags = sample % 2 ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                                : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+    uint64_t flags = sample % 2 ? RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                                : RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
     if ((sample / 64) % 2) {
-      flags |= RJ_ARITH_FP16_OVFL;
+      flags |= RJ_INTERNAL_ARITH_FP16_OVFL;
     }
     if (sample % 3 == 0) {
-      flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
-               RJ_ARITH_FP_IEEE_MODE;
+      flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
+               RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_INTERNAL_ARITH_FP_IEEE_MODE;
     }
     const int aliases[] = {0, 4, 8, 16, 24};
     int destination = aliases[sample % 5];
     auto expected = input;
     ASSERT_EQ(call(flags, instruction_flags, expected.v + destination, expected.v, expected.v + 8,
                    expected.v + 16),
-              RJ_ARITH_SUCCESS);
+              RJ_INTERNAL_ARITH_SUCCESS);
     for (uint64_t cpu : levels) {
-      if (cpu == RJ_CPU_BASELINE) {
+      if (cpu == RJ_INTERNAL_CPU_BASELINE) {
         continue;
       }
       SCOPED_TRACE(::testing::Message() << sample << '/' << cpu << '/' << instruction_flags);
       auto actual = input;
       ASSERT_EQ(call(flags | cpu, instruction_flags, actual.v + destination, actual.v, actual.v + 8,
                      actual.v + 16),
-                RJ_ARITH_SUCCESS);
+                RJ_INTERNAL_ARITH_SUCCESS);
       for (int reg = destination; reg < destination + dest_regs; ++reg) {
         for (int lane = 0; lane < Lanes; ++lane) {
           ASSERT_EQ(actual.v[reg][lane], expected.v[reg][lane]) << reg << '/' << lane;
