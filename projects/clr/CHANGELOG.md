@@ -8,6 +8,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 * Fixed an issue where calling `hiprtcCompileProgram` more than once on the same `hiprtcProgram` failed with `HIPRTC_ERROR_COMPILATION` due to duplicate symbol linker errors. Repeated compilation of the same program is now supported as expected.
 * Fixed excessive VRAM usage by `hipGraphExec_t` objects, where each instantiated graph executable consumed approximately 2 MiB of VRAM regardless of graph size. This change significantly reduces memory overhead for workloads that create large numbers of HIP graphs.
+* Fixed `hipDrvMemcpy3DAsync`, `hipMemcpy3DBatchAsync` and `hipMemcpy3DWithAttributesAsync` copying at once and adding nothing to the graph when called on a stream that is being captured. They are now captured as memcpy nodes, one per copy, and replays of the graph repeat the copies. A copy with `hipMemcpySrcAccessOrderDuringApiCall` cannot be captured: it returns `hipErrorStreamCaptureUnsupported` and invalidates the capture.
 
 ## HIP 7.18.0 for ROCm 10.3.0
 

@@ -6672,7 +6672,12 @@ hipError_t hipExtMemcpyBatchAsync(void** dsts, void** srcs,
  * @param [in] flags   - Flags for future use, must be zero now.
  * @param [in] stream  - The stream to enqueue the operations in.
  *
- * @returns #hipSuccess, #hipErrorInvalidValue
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorStreamCaptureUnsupported
+ *
+ * On a stream that is being captured, each operation is recorded as a memcpy node, and every node
+ * depends on the work captured before the call. An operation with
+ * #hipMemcpySrcAccessOrderDuringApiCall cannot be captured: the call returns
+ * #hipErrorStreamCaptureUnsupported and invalidates the capture.
  */
 hipError_t hipMemcpy3DBatchAsync(size_t numOps, struct hipMemcpy3DBatchOp* opList, size_t* failIdx,
                                  unsigned long long flags, hipStream_t stream __dparm(0));
@@ -6716,7 +6721,11 @@ hipError_t hipMemcpyWithAttributesAsync(void* dst, const void* src, size_t size,
  * @param [in] stream - Stream for asynchronous execution
  *
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidResourceHandle,
- * #hipErrorNotSupported
+ * #hipErrorNotSupported, #hipErrorStreamCaptureUnsupported
+ *
+ * On a stream that is being captured, the copy is recorded as a memcpy node, except with
+ * #hipMemcpySrcAccessOrderDuringApiCall, which returns #hipErrorStreamCaptureUnsupported and
+ * invalidates the capture.
  *
  * @see hipMemcpy3DBatchAsync, hipMemcpyWithAttributesAsync
  */

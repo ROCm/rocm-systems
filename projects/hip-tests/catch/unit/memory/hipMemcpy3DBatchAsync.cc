@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include <hip_test_common.hh>
@@ -819,6 +820,245 @@ HIP_TEST_CASE(Unit_hipMemcpy3DBatchAsync_PartiallyRegisteredHostSource_IsRejecte
   static_cast<void>(hipGetLastError());
   REQUIRE(status == hipErrorInvalidValue);
 }
+
+// The capture tests check what HIP on AMD records: one memcpy node per operation, and no capture
+// of a DuringApiCall copy. The graph CUDA records for these calls is not checked.
+#if HT_AMD
+/**
+ * Test Description
+ * ------------------------
+ * - A batch of two copies on a stream that is being captured, followed by a copy of each batch
+ *   destination: the batch adds one memcpy node per operation, copies nothing during capture, and
+ *   each later copy depends on both batch nodes. A launch of the graph copies the sources as they
+ *   are at launch time (https://github.com/ROCm/rocm-systems/issues/16191). The second operation
+ *   reads from device memory or from an array.
+ * Test source
+ * ------------------------
+ * - catch/unit/memory/hipMemcpy3DBatchAsync.cc
+ * Test requirements
+ * ------------------------
+ * - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_hipMemcpy3DBatchAsync_Capture_AddsMemcpyNodePerOp) {
+  const auto mode = GENERATE(hipStreamCaptureModeGlobal, hipStreamCaptureModeThreadLocal,
+                             hipStreamCaptureModeRelaxed);
+  const bool array_source = GENERATE(false, true);
+  INFO("capture mode " << mode << ", second source " << (array_source ? "array" : "pointer"));
+  if (array_source) {
+    CHECK_IMAGE_SUPPORT
+  }
+  const std::vector<uint8_t> first_pattern = {0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87};
+  const std::vector<uint8_t> second_pattern = {0x90, 0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6, 0x07};
+  const size_t bytes = first_pattern.size();
+  // Byte-sized elements: the extent is the same for the pointer and the array operands.
+  const hipExtent extent = make_hipExtent(4, 2, 1);
+  StreamGuard stream(Streams::created);
+  LinearAllocGuard<uint8_t> first_source(LinearAllocs::hipMalloc, bytes);
+  LinearAllocGuard<uint8_t> second_source(LinearAllocs::hipMalloc, bytes);
+  // Allocated only for the array case: without image support the array cannot be allocated.
+  std::optional<ArrayAllocGuard<uint8_t>> second_array_source;
+  if (array_source) {
+    second_array_source.emplace(extent);
+  }
+  LinearAllocGuard<uint8_t> first_destination(LinearAllocs::hipMalloc, bytes);
+  LinearAllocGuard<uint8_t> second_destination(LinearAllocs::hipMalloc, bytes);
+  LinearAllocGuard<uint8_t> first_witness(LinearAllocs::hipMalloc, bytes);
+  LinearAllocGuard<uint8_t> second_witness(LinearAllocs::hipMalloc, bytes);
+  const auto write_second_source = [&](const std::vector<uint8_t>& contents) {
+    if (array_source) {
+      hipMemcpy3DParms fill{};
+      fill.srcPtr = make_hipPitchedPtr(const_cast<uint8_t*>(contents.data()), extent.width,
+                                       extent.width, extent.height);
+      fill.dstArray = second_array_source->ptr();
+      fill.extent = extent;
+      fill.kind = hipMemcpyHostToDevice;
+      HIP_CHECK(hipMemcpy3D(&fill));
+    } else {
+      HIP_CHECK(hipMemcpy(second_source.ptr(), contents.data(), bytes, hipMemcpyHostToDevice));
+    }
+  };
+  HIP_CHECK(hipMemset(first_source.ptr(), 0x11, bytes));
+  write_second_source(std::vector<uint8_t>(bytes, 0x22));
+  HIP_CHECK(hipMemset(first_destination.ptr(), 0x33, bytes));
+  HIP_CHECK(hipMemset(second_destination.ptr(), 0x33, bytes));
+  HIP_CHECK(hipMemset(first_witness.ptr(), 0x44, bytes));
+  HIP_CHECK(hipMemset(second_witness.ptr(), 0x44, bytes));
+  HIP_CHECK(hipDeviceSynchronize());
+
+  hipMemcpy3DBatchOp ops[] = {
+      MakePointerToPointerOp(first_source.ptr(), first_destination.ptr(), extent),
+      MakePointerToPointerOp(second_source.ptr(), second_destination.ptr(), extent)};
+  if (array_source) {
+    ops[1].src.type = hipMemcpyOperandTypeArray;
+    ops[1].src.op.array = {};
+    ops[1].src.op.array.array = second_array_source->ptr();
+  }
+  size_t fail_idx = 0;
+  HIP_CHECK(hipStreamBeginCapture(stream.stream(), mode));
+  HIP_CHECK(hipMemcpy3DBatchAsync(2, ops, &fail_idx, 0, stream.stream()));
+  HIP_CHECK(hipMemcpyAsync(first_witness.ptr(), first_destination.ptr(), bytes,
+                           hipMemcpyDeviceToDevice, stream.stream()));
+  HIP_CHECK(hipMemcpyAsync(second_witness.ptr(), second_destination.ptr(), bytes,
+                           hipMemcpyDeviceToDevice, stream.stream()));
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipStreamEndCapture(stream.stream(), &graph));
+  REQUIRE(graph != nullptr);
+  REQUIRE(fail_idx == SIZE_MAX);
+
+  // Two batch nodes are roots; the first witness copy depends on both of them.
+  size_t num_nodes = 0;
+  HIP_CHECK(hipGraphGetNodes(graph, nullptr, &num_nodes));
+  REQUIRE(num_nodes == 4);
+  size_t num_roots = 0;
+  HIP_CHECK(hipGraphGetRootNodes(graph, nullptr, &num_roots));
+  REQUIRE(num_roots == 2);
+  std::vector<hipGraphNode_t> roots(num_roots);
+  HIP_CHECK(hipGraphGetRootNodes(graph, roots.data(), &num_roots));
+  for (hipGraphNode_t root : roots) {
+    hipGraphNodeType node_type;
+    HIP_CHECK(hipGraphNodeGetType(root, &node_type));
+    REQUIRE(node_type == hipGraphNodeTypeMemcpy);
+    size_t num_dependents = 0;
+    HIP_CHECK(hipGraphNodeGetDependentNodes(root, nullptr, &num_dependents));
+    REQUIRE(num_dependents == 1);
+    hipGraphNode_t dependent = nullptr;
+    HIP_CHECK(hipGraphNodeGetDependentNodes(root, &dependent, &num_dependents));
+    size_t num_dependencies = 0;
+    HIP_CHECK(hipGraphNodeGetDependencies(dependent, nullptr, &num_dependencies));
+    REQUIRE(num_dependencies == 2);
+  }
+
+  // Capture records the copies without running them.
+  std::vector<uint8_t> first_copied(bytes);
+  std::vector<uint8_t> second_copied(bytes);
+  HIP_CHECK(hipMemcpy(first_copied.data(), first_destination.ptr(), bytes, hipMemcpyDeviceToHost));
+  HIP_CHECK(
+      hipMemcpy(second_copied.data(), second_destination.ptr(), bytes, hipMemcpyDeviceToHost));
+  REQUIRE(first_copied == std::vector<uint8_t>(bytes, 0x33));
+  REQUIRE(second_copied == std::vector<uint8_t>(bytes, 0x33));
+
+  // The launch copies the sources as they are when the graph runs.
+  HIP_CHECK(hipMemcpy(first_source.ptr(), first_pattern.data(), bytes, hipMemcpyHostToDevice));
+  write_second_source(second_pattern);
+  hipGraphExec_t graph_exec = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+  HIP_CHECK(hipGraphLaunch(graph_exec, stream.stream()));
+  HIP_CHECK(hipStreamSynchronize(stream.stream()));
+  HIP_CHECK(hipMemcpy(first_copied.data(), first_witness.ptr(), bytes, hipMemcpyDeviceToHost));
+  HIP_CHECK(hipMemcpy(second_copied.data(), second_witness.ptr(), bytes, hipMemcpyDeviceToHost));
+  REQUIRE(first_copied == first_pattern);
+  REQUIRE(second_copied == second_pattern);
+
+  HIP_CHECK(hipGraphExecDestroy(graph_exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+}
+
+/**
+ * Test Description
+ * ------------------------
+ * - hipMemcpy3DWithAttributesAsync, which shares the 3D batch copy path, on a stream that is being
+ *   captured: one memcpy node, nothing copied during capture, and a launch copies the source as it
+ *   is at launch time.
+ * Test source
+ * ------------------------
+ * - catch/unit/memory/hipMemcpy3DBatchAsync.cc
+ * Test requirements
+ * ------------------------
+ * - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_hipMemcpy3DWithAttributesAsync_Capture_AddsMemcpyNode) {
+  const std::vector<uint8_t> pattern = {0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87};
+  const size_t bytes = pattern.size();
+  StreamGuard stream(Streams::created);
+  LinearAllocGuard<uint8_t> source(LinearAllocs::hipMalloc, bytes);
+  LinearAllocGuard<uint8_t> destination(LinearAllocs::hipMalloc, bytes);
+  HIP_CHECK(hipMemset(source.ptr(), 0x11, bytes));
+  HIP_CHECK(hipMemset(destination.ptr(), 0x33, bytes));
+  HIP_CHECK(hipDeviceSynchronize());
+
+  hipMemcpy3DBatchOp op =
+      MakePointerToPointerOp(source.ptr(), destination.ptr(), make_hipExtent(4, 2, 1));
+  HIP_CHECK(hipStreamBeginCapture(stream.stream(), hipStreamCaptureModeGlobal));
+  HIP_CHECK(hipMemcpy3DWithAttributesAsync(&op, 0, stream.stream()));
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipStreamEndCapture(stream.stream(), &graph));
+  REQUIRE(graph != nullptr);
+
+  size_t num_nodes = 0;
+  HIP_CHECK(hipGraphGetNodes(graph, nullptr, &num_nodes));
+  REQUIRE(num_nodes == 1);
+  hipGraphNode_t node = nullptr;
+  HIP_CHECK(hipGraphGetNodes(graph, &node, &num_nodes));
+  hipGraphNodeType node_type;
+  HIP_CHECK(hipGraphNodeGetType(node, &node_type));
+  REQUIRE(node_type == hipGraphNodeTypeMemcpy);
+
+  std::vector<uint8_t> copied(bytes);
+  HIP_CHECK(hipMemcpy(copied.data(), destination.ptr(), bytes, hipMemcpyDeviceToHost));
+  REQUIRE(copied == std::vector<uint8_t>(bytes, 0x33));
+
+  HIP_CHECK(hipMemcpy(source.ptr(), pattern.data(), bytes, hipMemcpyHostToDevice));
+  hipGraphExec_t graph_exec = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+  HIP_CHECK(hipGraphLaunch(graph_exec, stream.stream()));
+  HIP_CHECK(hipStreamSynchronize(stream.stream()));
+  HIP_CHECK(hipMemcpy(copied.data(), destination.ptr(), bytes, hipMemcpyDeviceToHost));
+  REQUIRE(copied == pattern);
+
+  HIP_CHECK(hipGraphExecDestroy(graph_exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+}
+
+/**
+ * Test Description
+ * ------------------------
+ * - A copy with srcAccessOrder DuringApiCall on a stream that is being captured, alone through
+ *   hipMemcpy3DWithAttributesAsync or as the second operation of a hipMemcpy3DBatchAsync batch:
+ *   such a source may be freed when the call returns, so it cannot be read by a graph launch. The
+ *   call returns hipErrorStreamCaptureUnsupported, copies nothing, and invalidates the capture;
+ *   the next copy reports the invalidated capture and so does hipStreamEndCapture.
+ * Test source
+ * ------------------------
+ * - catch/unit/memory/hipMemcpy3DBatchAsync.cc
+ * Test requirements
+ * ------------------------
+ * - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_hipMemcpy3DBatchAsync_Capture_DuringApiCallIsUnsupported) {
+  const bool single_operation = GENERATE(false, true);
+  INFO((single_operation ? "hipMemcpy3DWithAttributesAsync" : "hipMemcpy3DBatchAsync"));
+  constexpr size_t kBytes = 8;
+  const hipExtent extent = make_hipExtent(4, 2, 1);
+  StreamGuard stream(Streams::created);
+  LinearAllocGuard<uint8_t> source(LinearAllocs::hipMalloc, kBytes);
+  LinearAllocGuard<uint8_t> destination(LinearAllocs::hipMalloc, kBytes);
+  HIP_CHECK(hipMemset(source.ptr(), 0x11, kBytes));
+  HIP_CHECK(hipMemset(destination.ptr(), 0x33, kBytes));
+  HIP_CHECK(hipDeviceSynchronize());
+
+  hipMemcpy3DBatchOp ops[] = {MakePointerToPointerOp(source.ptr(), destination.ptr(), extent),
+                              MakePointerToPointerOp(source.ptr(), destination.ptr(), extent)};
+  ops[1].srcAccessOrder = hipMemcpySrcAccessOrderDuringApiCall;
+  HIP_CHECK(hipStreamBeginCapture(stream.stream(), hipStreamCaptureModeGlobal));
+  for (hipError_t expected : {hipErrorStreamCaptureUnsupported, hipErrorStreamCaptureInvalidated}) {
+    if (single_operation) {
+      HIP_CHECK_ERROR(hipMemcpy3DWithAttributesAsync(&ops[1], 0, stream.stream()), expected);
+    } else {
+      size_t fail_idx = 0;
+      HIP_CHECK_ERROR(hipMemcpy3DBatchAsync(2, ops, &fail_idx, 0, stream.stream()), expected);
+      REQUIRE(fail_idx == SIZE_MAX);
+    }
+  }
+  hipGraph_t graph = nullptr;
+  HIP_CHECK_ERROR(hipStreamEndCapture(stream.stream(), &graph), hipErrorStreamCaptureInvalidated);
+  REQUIRE(graph == nullptr);
+  static_cast<void>(hipGetLastError());
+
+  std::vector<uint8_t> copied(kBytes);
+  HIP_CHECK(hipMemcpy(copied.data(), destination.ptr(), kBytes, hipMemcpyDeviceToHost));
+  REQUIRE(copied == std::vector<uint8_t>(kBytes, 0x33));
+}
+#endif  // HT_AMD
 
 /**
  * End doxygen group MemoryTest.
