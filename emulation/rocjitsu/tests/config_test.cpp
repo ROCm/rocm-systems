@@ -1665,6 +1665,10 @@ enum class TwoCuLayout {
   /// queue. CU i is on XCD i / 2 and its shader engine i % 2, and takes the
   /// register blocks, LDS and wave slots of index i / 2.
   XcdShaderEngines,
+  /// Two XCDs fed by a fan-out queue: XCD 0 holds two shader engines of one CU
+  /// with the resources of index 0, and XCD 1 one shader engine of one CU with
+  /// those of index 1. CU i is on XCD i / 2 and its shader engine i % 2.
+  XcdUnevenShaderEngines,
   /// One XCD whose two shader engines each hold two CUs in one shader array.
   /// CU i is CU i % 2 of shader engine i / 2, and takes the register blocks,
   /// LDS and wave slots of index i / 2.
@@ -1673,7 +1677,8 @@ enum class TwoCuLayout {
 
 /// Whether the topology @p layout names spreads its CUs over two XCDs.
 bool spans_xcds(TwoCuLayout layout) {
-  return layout == TwoCuLayout::Xcds || layout == TwoCuLayout::XcdShaderEngines;
+  return layout == TwoCuLayout::Xcds || layout == TwoCuLayout::XcdShaderEngines ||
+         layout == TwoCuLayout::XcdUnevenShaderEngines;
 }
 
 /// Register blocks of each CU, and the kernel to run, for run_two_spi_dispatch().
@@ -1786,6 +1791,13 @@ util::Result build_two_cu_soc(const TwoSpiDispatch &params, TwoCuSoc &out,
                                                   shader_engine(1, named_cu_config(0, index)));
     }
     break;
+  case TwoCuLayout::XcdUnevenShaderEngines:
+    cu_xcds = {0, 0, 1};
+    paths = {"xcd0.se0.cu0", "xcd0.se1.cu0", "xcd1.se0.cu0"};
+    xcds = xcd(0, shader_engine(0, named_cu_config(0, 0)) + "," +
+                      shader_engine(1, named_cu_config(0, 0))) +
+           "," + xcd(1, shader_engine(0, named_cu_config(0, 1)));
+    break;
   case TwoCuLayout::ShaderEnginePairs:
     cu_xcds = {0, 0, 0, 0};
     paths = {"xcd0.se0.cu0", "xcd0.se0.cu1", "xcd0.se1.cu0", "xcd0.se1.cu1"};
@@ -1856,6 +1868,10 @@ util::Result attach_two_cu_soc(const TwoSpiDispatch &params, config::LoadedConfi
       out.cus.push_back(xcd->shader_engine(0)->compute_unit(0));
       out.cus.push_back(xcd->shader_engine(1)->compute_unit(0));
     }
+    break;
+  case TwoCuLayout::XcdUnevenShaderEngines:
+    out.cus = {xcd0->shader_engine(0)->compute_unit(0), xcd0->shader_engine(1)->compute_unit(0),
+               out.soc->xcd(1)->shader_engine(0)->compute_unit(0)};
     break;
   case TwoCuLayout::ShaderEnginePairs:
     for (uint32_t se : {0u, 1u}) {
@@ -5857,12 +5873,69 @@ TEST(ConfigLoaderTest, FanoutDispatchUsesTheLdsOfEveryXcd) {
   }
 }
 
+/// Addresses of the amd_queue_t and doorbell run_gfx1250_kfd_scratch_cluster() uses.
+constexpr uint64_t kGfx1250KfdQueue = 0xF0010000, kGfx1250KfdDoorbell = 0xF0020000;
+
+/// Load @p params' topology into @p two and run a cluster of two single-Wave32
+/// workgroups with 64 private bytes per lane on a gfx1250 KFD queue owned by
+/// XCD @p owner and fanned out to every XCD. The queue's scratch ring provides
+/// ten waves per shader engine, so it sets the per-engine scratch stride.
+void run_gfx1250_kfd_scratch_cluster(const TwoSpiDispatch &params, uint32_t owner, TwoCuSoc &two) {
+  util::StringDiagnostic diagnostic;
+  ASSERT_TRUE(build_two_cu_soc(params, two, diagnostic.emitter()).succeeded())
+      << diagnostic.message();
+  auto *memory = two.soc->memory();
+  constexpr uint64_t kKernel = 0x1000, kScratch = 0x200000;
+  constexpr uint32_t kPrivateBytes = 64;
+  write_two_cu_kernel(params, {0xBFB00000}, memory, kKernel); // s_endpgm
+  memory->write32(kKernel +
+                      offsetof(rocjitsu::amdhsa::kernel_descriptor_t, private_segment_fixed_size),
+                  kPrivateBytes);
+
+  amd_queue_v2_t queue_desc{};
+  queue_desc.scratch_backing_memory_location = kScratch;
+  // Ten waves per shader engine of 64 bytes per lane, in 256-byte units.
+  queue_desc.compute_tmpring_size = 10u | ((kPrivateBytes * 32 / 256) << 12);
+  queue_desc.write_dispatch_id = 1;
+  memory->load_image(reinterpret_cast<const uint8_t *>(&queue_desc), sizeof(queue_desc),
+                     kGfx1250KfdQueue);
+  memory->write64(kGfx1250KfdDoorbell, 1);
+  amdgpu::AmdExtKernelDispatchPacket packet{};
+  packet.header = HSA_PACKET_TYPE_VENDOR_SPECIFIC;
+  packet.amd_format = amdgpu::kHsaAmdPacketTypeExtKernelDispatch;
+  packet.setup = 1;
+  packet.workgroup_size_x = params.wavefront_size;
+  packet.workgroup_size_y = packet.workgroup_size_z = 1;
+  packet.cluster_count_x = packet.cluster_count_y = packet.cluster_count_z = 1;
+  packet.cluster_size_x = 2;
+  packet.cluster_size_y = packet.cluster_size_z = 1;
+  packet.kernel_object = kKernel;
+  memory->load_image(reinterpret_cast<const uint8_t *>(&packet), sizeof(packet),
+                     test::AqlQueue::DEFAULT_RING_ADDR);
+
+  amdgpu::ComputeQueueConfig queue{};
+  queue.queue_id = 1;
+  queue.ring_base_va = test::AqlQueue::DEFAULT_RING_ADDR;
+  queue.ring_size = test::AqlQueue::DEFAULT_RING_SIZE;
+  queue.read_ptr_va = kGfx1250KfdQueue + offsetof(amd_queue_t, read_dispatch_id);
+  queue.write_ptr_va = kGfx1250KfdQueue + offsetof(amd_queue_t, write_dispatch_id);
+  queue.doorbell_va = kGfx1250KfdDoorbell;
+  queue.doorbell_mode = amdgpu::QueueDoorbellMode::VmPolled;
+  queue.uses_kfd_queue_abi = true;
+  queue.xcd_fanout = true;
+  auto *cp = two.soc->xcd(owner)->command_processor();
+  ASSERT_NE(cp->register_queue(std::move(queue)), 0u);
+  two.engine->schedule_event_now(cp->doorbell_event());
+  two.engine->run();
+}
+
 TEST(ConfigLoaderTest, Gfx1250FanoutScratchAdmissionUsesTheWidestXcd) {
   // A gfx1250 KFD queue provisions ten scratch waves per shader engine. XCD
   // 0's CUs have one wave slot each, so each of its engines has one scratch
   // ID; XCD 1's have ten. A cluster of two single-wave workgroups with private
-  // memory fits only on an engine of XCD 1, and a fanned-out dispatch runs
-  // there whichever XCD owns the queue.
+  // memory fits only on an engine of XCD 1. Both XCDs have two engines and the
+  // queue sets the stride, so they share one scratch layout, and a fanned-out
+  // dispatch runs there whichever XCD owns the queue.
   for (const uint32_t owner : {0u, 1u}) {
     SCOPED_TRACE(testing::Message() << "owner XCD " << owner);
     TwoSpiDispatch params;
@@ -5874,53 +5947,8 @@ TEST(ConfigLoaderTest, Gfx1250FanoutScratchAdmissionUsesTheWidestXcd) {
     params.kernel_vgprs = 512;
     params.vgpr_granule = 16;
     params.wavefront_size = 32;
-    util::StringDiagnostic diagnostic;
     TwoCuSoc two;
-    ASSERT_TRUE(build_two_cu_soc(params, two, diagnostic.emitter()).succeeded())
-        << diagnostic.message();
-    auto *memory = two.soc->memory();
-    constexpr uint64_t kKernel = 0x1000, kScratch = 0x200000, kQueue = 0xF0010000;
-    constexpr uint64_t kDoorbell = 0xF0020000;
-    constexpr uint32_t kPrivateBytes = 64;
-    write_two_cu_kernel(params, {0xBFB00000}, memory, kKernel); // s_endpgm
-    memory->write32(kKernel +
-                        offsetof(rocjitsu::amdhsa::kernel_descriptor_t, private_segment_fixed_size),
-                    kPrivateBytes);
-
-    amd_queue_v2_t queue_desc{};
-    queue_desc.scratch_backing_memory_location = kScratch;
-    // Ten waves per shader engine of 64 bytes per lane, in 256-byte units.
-    queue_desc.compute_tmpring_size = 10u | ((kPrivateBytes * 32 / 256) << 12);
-    queue_desc.write_dispatch_id = 1;
-    memory->load_image(reinterpret_cast<const uint8_t *>(&queue_desc), sizeof(queue_desc), kQueue);
-    memory->write64(kDoorbell, 1);
-    amdgpu::AmdExtKernelDispatchPacket packet{};
-    packet.header = HSA_PACKET_TYPE_VENDOR_SPECIFIC;
-    packet.amd_format = amdgpu::kHsaAmdPacketTypeExtKernelDispatch;
-    packet.setup = 1;
-    packet.workgroup_size_x = params.wavefront_size;
-    packet.workgroup_size_y = packet.workgroup_size_z = 1;
-    packet.cluster_count_x = packet.cluster_count_y = packet.cluster_count_z = 1;
-    packet.cluster_size_x = 2;
-    packet.cluster_size_y = packet.cluster_size_z = 1;
-    packet.kernel_object = kKernel;
-    memory->load_image(reinterpret_cast<const uint8_t *>(&packet), sizeof(packet),
-                       test::AqlQueue::DEFAULT_RING_ADDR);
-
-    amdgpu::ComputeQueueConfig queue{};
-    queue.queue_id = 1;
-    queue.ring_base_va = test::AqlQueue::DEFAULT_RING_ADDR;
-    queue.ring_size = test::AqlQueue::DEFAULT_RING_SIZE;
-    queue.read_ptr_va = kQueue + offsetof(amd_queue_t, read_dispatch_id);
-    queue.write_ptr_va = kQueue + offsetof(amd_queue_t, write_dispatch_id);
-    queue.doorbell_va = kDoorbell;
-    queue.doorbell_mode = amdgpu::QueueDoorbellMode::VmPolled;
-    queue.uses_kfd_queue_abi = true;
-    queue.xcd_fanout = true;
-    auto *cp = two.soc->xcd(owner)->command_processor();
-    ASSERT_NE(cp->register_queue(std::move(queue)), 0u);
-    two.engine->schedule_event_now(cp->doorbell_event());
-    two.engine->run();
+    ASSERT_NO_FATAL_FAILURE(run_gfx1250_kfd_scratch_cluster(params, owner, two));
 
     ASSERT_EQ(two.halts->snapshots().size(), 2u);
     const uint32_t first_cu = two.cu_index(two.halts->snapshots().front().cu_id);
@@ -5928,11 +5956,108 @@ TEST(ConfigLoaderTest, Gfx1250FanoutScratchAdmissionUsesTheWidestXcd) {
     for (const auto &snapshot : two.halts->snapshots()) {
       EXPECT_EQ(two.cu_index(snapshot.cu_id), first_cu) << "workgroup " << snapshot.wg_id;
     }
-    EXPECT_EQ(memory->read64(kQueue + offsetof(amd_queue_t, read_dispatch_id)), 1u);
+    EXPECT_EQ(two.soc->memory()->read64(kGfx1250KfdQueue + offsetof(amd_queue_t, read_dispatch_id)),
+              1u);
     for (uint32_t xcd = 0; xcd < 2; ++xcd) {
       EXPECT_FALSE(two.soc->xcd(xcd)->command_processor()->queue_faulted_for_test(1, 0))
           << "xcd" << xcd;
     }
+  }
+}
+
+TEST(ConfigLoaderTest, Gfx1250FanoutScratchOnUnevenEnginesKeepsTheOwnersBound) {
+  // XCD 0 has two shader engines of one CU with one wave slot, XCD 1 one engine
+  // of one CU with ten. Each XCD multiplies its XCC index by its own engine
+  // count, so the XCDs do not share one scratch layout even with the queue's
+  // stride. A queue owned by XCD 0 keeps its bound of one scratch ID per engine
+  // and rejects the two-workgroup cluster; one owned by XCD 1 runs it there.
+  for (const uint32_t owner : {0u, 1u}) {
+    SCOPED_TRACE(testing::Message() << "owner XCD " << owner);
+    TwoSpiDispatch params;
+    params.arch = "cdna5";
+    params.layout = TwoCuLayout::XcdUnevenShaderEngines;
+    params.sgprs_per_wf = {128, 128};
+    params.vgprs_per_wf = {512, 512};
+    params.num_wf_slots = {1, 10};
+    params.kernel_vgprs = 512;
+    params.vgpr_granule = 16;
+    params.wavefront_size = 32;
+    TwoCuSoc two;
+    ASSERT_NO_FATAL_FAILURE(run_gfx1250_kfd_scratch_cluster(params, owner, two));
+
+    if (owner == 0) {
+      EXPECT_TRUE(two.halts->snapshots().empty());
+      EXPECT_TRUE(two.soc->xcd(0)->command_processor()->queue_faulted_for_test(1, 0));
+    } else {
+      ASSERT_EQ(two.halts->snapshots().size(), 2u);
+      for (const auto &snapshot : two.halts->snapshots()) {
+        EXPECT_EQ(two.cu_index(snapshot.cu_id), 2u) << "workgroup " << snapshot.wg_id;
+      }
+      EXPECT_FALSE(two.soc->xcd(1)->command_processor()->queue_faulted_for_test(1, 0));
+    }
+  }
+}
+
+TEST(ConfigLoaderTest, Gfx1250FanoutScratchWithoutAQueueStrideKeepsTheOwnersBound) {
+  // Without a queue-provided stride each XCD lays out its scratch slots with
+  // its own scratch IDs per engine: ten on XCD 0, one on XCD 1. XCD 0's second
+  // ID would then share XCD 1's first slot, so a queue owned by XCD 1 keeps
+  // its bound of one ID per engine, and every workgroup reloads what it stored.
+  TwoSpiDispatch params;
+  params.arch = "cdna5";
+  params.layout = TwoCuLayout::Xcds;
+  params.sgprs_per_wf = {128, 128};
+  params.vgprs_per_wf = {512, 512};
+  params.num_wf_slots = {10, 1};
+  params.kernel_vgprs = 512;
+  params.vgpr_granule = 16;
+  params.wavefront_size = 32;
+  util::StringDiagnostic diagnostic;
+  TwoCuSoc two;
+  ASSERT_TRUE(build_two_cu_soc(params, two, diagnostic.emitter()).succeeded())
+      << diagnostic.message();
+  auto *memory = two.soc->memory();
+  constexpr uint64_t kKernel = 0x1000;
+  constexpr uint32_t kPrivateBytes = 64, kWorkgroups = 3;
+  write_two_cu_kernel(params,
+                      {
+                          0x7e000275,                         // v_mov_b32 v0, ttmp9
+                          0xed06807c, 0x00000000, 0x00000000, // scratch_store_b32 off, v0, off
+                          0xbfc10000,                         // s_wait_storecnt 0
+                          0xee0b007c, 0x000c0000, 0x00000000, // global_wb scope:SCOPE_SYS
+                          0xbfc10000,                         // s_wait_storecnt 0
+                          0xee0ac07c, 0x000c0000, 0x00000000, // global_inv scope:SCOPE_SYS
+                          0xbfc00000,                         // s_wait_loadcnt 0
+                          0xbf830001,                         // s_sleep 1
+                          0xed05007c, 0x00000001, 0x00000000, // scratch_load_b32 v1, off, off
+                          0xbfc00000,                         // s_wait_loadcnt 0
+                          0x7e0a0501,                         // v_readfirstlane_b32 s5, v1
+                          0xbfb00000,                         // s_endpgm
+                      },
+                      memory, kKernel);
+  memory->write32(kKernel +
+                      offsetof(rocjitsu::amdhsa::kernel_descriptor_t, private_segment_fixed_size),
+                  kPrivateBytes);
+  auto *cp = two.soc->xcd(1)->command_processor();
+  test::AqlQueue queue(memory, cp, test::AqlQueue::DEFAULT_RING_ADDR,
+                       test::AqlQueue::DEFAULT_RING_SIZE, test::AqlQueue::DEFAULT_READ_PTR_ADDR,
+                       test::AqlQueue::DEFAULT_WRITE_PTR_ADDR,
+                       test::AqlQueue::DEFAULT_DOORBELL_ADDR, /*xcd_fanout=*/true);
+  queue.dispatch(kKernel, kWorkgroups * params.wavefront_size, params.wavefront_size);
+  two.engine->run();
+
+  ASSERT_EQ(two.halts->snapshots().size(), kWorkgroups);
+  std::array<uint32_t, 2> workgroups_per_cu{};
+  for (const auto &snapshot : two.halts->snapshots()) {
+    const uint32_t cu = two.cu_index(snapshot.cu_id);
+    ASSERT_LT(cu, workgroups_per_cu.size());
+    ++workgroups_per_cu[cu];
+    EXPECT_EQ(snapshot.sgpr(5), snapshot.wg_id) << "workgroup " << snapshot.wg_id;
+  }
+  EXPECT_EQ(workgroups_per_cu, (std::array<uint32_t, 2>{2, 1}));
+  for (uint32_t xcd = 0; xcd < 2; ++xcd) {
+    EXPECT_FALSE(two.soc->xcd(xcd)->command_processor()->queue_faulted_for_test(1, 0))
+        << "xcd" << xcd;
   }
 }
 

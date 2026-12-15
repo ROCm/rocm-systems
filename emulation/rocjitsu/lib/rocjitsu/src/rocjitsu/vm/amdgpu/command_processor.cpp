@@ -5008,13 +5008,25 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   }
 
   if (private_segment_fixed_size > 0 && arch == rocjitsu::IsaFamily::Cdna5) {
-    // A fanned-out dispatch may run on any XCD, so its cap is the most scratch
-    // IDs any of them has per engine. Placement on each XCD still holds a
+    // A fanned-out dispatch may run on any XCD. When the queue provides the
+    // per-engine stride and every XCD has as many shader engines, all XCDs
+    // address scratch with one layout, so the cap is the most scratch IDs any
+    // of them has per engine. Otherwise an XCD lays out its slots with its own
+    // engine count or IDs per engine, and a wider cap would let two XCDs share
+    // a slot, so the owner's bound stands. Placement on each XCD still holds a
     // workgroup to the IDs its own engines have.
     uint32_t engine_scratch_waves = scratch_waves_per_se_;
-    if (queue.xcd_fanout) {
-      for (const CommandProcessor *peer : xcd_peers_) {
-        engine_scratch_waves = std::max(engine_scratch_waves, peer->scratch_waves_per_se_);
+    if (queue.xcd_fanout && scratch_wave_stride_per_se != 0) {
+      const auto engines = [](const CommandProcessor &cp) {
+        return std::max(cp.scratch_wave_divisor_, cp.scratch_shader_engine_count_);
+      };
+      const bool common_layout = std::ranges::all_of(xcd_peers_, [&](const CommandProcessor *peer) {
+        return engines(*peer) == engines(*this);
+      });
+      if (common_layout) {
+        for (const CommandProcessor *peer : xcd_peers_) {
+          engine_scratch_waves = std::max(engine_scratch_waves, peer->scratch_waves_per_se_);
+        }
       }
     }
     scratch_wave_limit_per_se = std::min(scratch_wave_limit_per_se, engine_scratch_waves);
