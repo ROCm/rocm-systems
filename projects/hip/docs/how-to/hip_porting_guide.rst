@@ -382,28 +382,10 @@ The ``__HIP_DEVICE_COMPILE__`` macro is defined when the compiler is compiling
 for the device. This macro can be used to replace the ``__CUDA_ARCH__`` macro
 when porting from CUDA.
 
-.. code-block:: cpp
-
-  #include "hip/hip_runtime.h"
-  #include <iostream>
-
-  __host__ __device__ void call_func(){
-    #ifdef __HIP_DEVICE_COMPILE__
-      printf("device\n");
-    #else
-      std::cout << "host" << std::endl;
-    #endif
-  }
-
-  __global__ void test_kernel(){
-    call_func();
-  }
-
-  int main(int argc, char** argv) {
-    test_kernel<<<1, 1, 0, 0>>>();
-
-    call_func();
-  }
+.. literalinclude:: ../tools/example_codes/identifying_host_device_compilation_pass.hip
+  :start-after: // [sphinx-start]
+  :end-before: // [sphinx-end]
+  :language: cpp
 
 HIP-Clang implementation notes
 ==============================
@@ -466,80 +448,18 @@ not used).
 
 For example:
 
-.. code-block:: cpp
-
-    hipModule_t module;
-    void *imagePtr = ...; // Somehow populate data pointer with code object
-
-    const int numOptions = 1;
-    hipJitOption options[numOptions];
-    void *optionValues[numOptions];
-
-    options[0] = hipJitOptionMaxRegisters;
-    unsigned maxRegs = 15;
-    optionValues[0] = (void *)(&maxRegs);
-
-    // hipModuleLoadData(module, imagePtr) will be called, JIT options will not be used
-    hipModuleLoadDataEx(module, imagePtr, numOptions, options, optionValues);
-
-    hipFunction_t k;
-    hipModuleGetFunction(&k, module, "myKernel");
+.. literalinclude:: ../tools/example_codes/load_module_ex.cpp
+    :start-after: // [sphinx-start]
+    :end-before: // [sphinx-end]
+    :dedent:
+    :language: cpp
 
 The sample below shows how to use :cpp:func:``hipModuleGetFunction``.
 
-.. code-block:: cpp
-
-    #include <hip/hip_runtime.h>
-    #include <hip/hip_runtime_api.h>
-
-    #include <vector>
-
-    int main() {
-
-        size_t elements = 64*1024;
-        size_t size_bytes = elements * sizeof(float);
-
-        std::vector<float> A(elements), B(elements);
-
-        // Allocate device memory
-        hipDeviceptr_t d_A, d_B;
-        HIPCHECK(hipMalloc(&d_A, size_bytes));
-        HIPCHECK(hipMalloc(&d_B, size_bytes));
-
-        // Copy data to device
-        HIPCHECK(hipMemcpyHtoD(d_A, A.data(), size_bytes));
-        HIPCHECK(hipMemcpyHtoD(d_B, B.data(), size_bytes));
-
-        // Load module
-        hipModule_t Module;
-        // The module file must contain architecture specific object code (.hsaco)
-        HIPCHECK(hipModuleLoad(&Module, "vcpy_isa.co"));
-        // Get kernel function from the module via its name
-        hipFunction_t Function;
-        HIPCHECK(hipModuleGetFunction(&Function, Module, "hello_world"));
-
-        // Create buffer for kernel arguments
-        std::vector<void*> argBuffer{&d_A, &d_B};
-        size_t arg_size_bytes = argBuffer.size() * sizeof(void*);
-
-        // Create configuration passed to the kernel as arguments
-        void* config[] = {HIP_LAUNCH_PARAM_BUFFER_POINTER, argBuffer.data(),
-                          HIP_LAUNCH_PARAM_BUFFER_SIZE, &arg_size_bytes, HIP_LAUNCH_PARAM_END};
-
-        int threads_per_block = 128;
-        int blocks = (elements + threads_per_block - 1) / threads_per_block;
-
-        // Actually launch kernel
-        HIPCHECK(hipModuleLaunchKernel(Function, blocks, 1, 1, threads_per_block, 1, 1, 0, 0, NULL, config));
-
-        HIPCHECK(hipMemcpyDtoH(A.data(), d_A, elements));
-        HIPCHECK(hipMemcpyDtoH(B.data(), d_B, elements));
-
-        HIPCHECK(hipFree(d_A));
-        HIPCHECK(hipFree(d_B));
-
-        return 0;
-    }
+.. literalinclude:: ../tools/example_codes/load_module.cpp
+    :start-after: // [sphinx-start]
+    :end-before: // [sphinx-end]
+    :language: cpp
 
 .. _identifying_device_architecture_features:
 
@@ -564,12 +484,11 @@ architecture specific.
 
 For instance,
 
-.. code-block:: cpp
-
-  //#if __CUDA_ARCH__ >= 130 // does not properly specify what feature is required
-  #if __HIP_ARCH_HAS_DOUBLES__ == 1 // explicitly specifies what feature is required
-    // device code
-  #endif
+.. literalinclude:: ../tools/example_codes/device_code_feature_identification.hip
+  :start-after: // [sphinx-start]
+  :end-before: // [sphinx-end]
+  :dedent:
+  :language: cpp
 
 For host code, the ``__HIP_ARCH_<FEATURE>__`` defines are set to 0, if
 ``hip_runtime.h`` is included, and undefined otherwise. It should not be relied
@@ -584,37 +503,10 @@ architectural features differ. Alternatively, the host code can query architectu
 feature flags during runtime by using :cpp:func:`hipGetDeviceProperties`
 or :cpp:func:`hipDeviceGetAttribute`.
 
-.. code-block:: cpp
-
-  #include <hip/hip_runtime.h>
-  #include <cstdlib>
-  #include <iostream>
-
-  #define HIP_CHECK(expression) {                           \
-    const hipError_t err = expression;                      \
-    if (err != hipSuccess){                                 \
-      std::cout << "HIP Error: " << hipGetErrorString(err)) \
-                << " at line " << __LINE__ << std::endl;    \
-      std::exit(EXIT_FAILURE);                              \
-    }                                                       \
-  }
-
-  int main(){
-    int deviceCount;
-    HIP_CHECK(hipGetDeviceCount(&deviceCount));
-
-    int device = 0; // Query first available GPU. Can be replaced with any
-                    // integer up to, not including, deviceCount
-    hipDeviceProp_t deviceProp;
-    HIP_CHECK(hipGetDeviceProperties(&deviceProp, device));
-
-    std::cout << "The queried device ";
-    if (deviceProp.arch.hasSharedInt32Atomics) // HIP feature query
-      std::cout << "supports";
-    else
-      std::cout << "does not support";
-    std::cout << " shared int32 atomic operations" << std::endl;
-  }
+.. literalinclude:: ../tools/example_codes/host_code_feature_identification.cpp
+  :start-after: // [sphinx-start]
+  :end-before: // [sphinx-end]
+  :language: cpp
 
 Feature macros and properties
 -----------------------------
@@ -837,45 +729,10 @@ Address retrieval
 The :cpp:func:`hipGetProcAddress` function can be used to obtain the address of
 a runtime function. This is demonstrated in the following example:
 
-.. code-block:: cpp
-
-  #include <hip/hip_runtime.h>
-  #include <hip/hip_runtime_api.h>
-
-  #include <iostream>
-
-  typedef hipError_t (*hipInit_t)(unsigned int);
-
-  int main() {
-      // Initialize the HIP runtime
-      hipError_t res = hipInit(0);
-      if (res != hipSuccess) {
-          std::cerr << "Failed to initialize HIP runtime." << std::endl;
-          return 1;
-      }
-
-      // Get the address of the hipInit function
-      hipInit_t hipInitFunc;
-      int hipVersion = HIP_VERSION; // Use the HIP version defined in hip_runtime_api.h
-      uint64_t flags = 0; // No special flags
-      hipDriverProcAddressQueryResult symbolStatus;
-
-      res = hipGetProcAddress("hipInit", (void**)&hipInitFunc, hipVersion, flags, &symbolStatus);
-      if (res != hipSuccess) {
-          std::cerr << "Failed to get address of hipInit()." << std::endl;
-          return 1;
-      }
-
-      // Call the hipInit function using the obtained address
-      res = hipInitFunc(0);
-      if (res == hipSuccess) {
-          std::cout << "HIP runtime initialized successfully using hipGetProcAddress()." << std::endl;
-      } else {
-          std::cerr << "Failed to initialize HIP runtime using hipGetProcAddress()." << std::endl;
-      }
-
-      return 0;
-  }
+.. literalinclude:: ../tools/example_codes/address_retrieval.cpp
+  :start-after: // [sphinx-start]
+  :end-before: // [sphinx-end]
+  :language: cpp
 
 Per-thread default stream version request
 -----------------------------------------
@@ -885,55 +742,10 @@ HIP offers functionality for managing streams on a per-thread basis. By using
 simplifying operations. The following example demonstrates how this feature
 enhances performance by reducing contention and improving efficiency.
 
-.. code-block:: cpp
-
-  #include <hip/hip_runtime.h>
-
-  #include <iostream>
-
-  int main() {
-      // Initialize the HIP runtime
-      hipError_t res = hipInit(0);
-      if (res != hipSuccess) {
-          std::cerr << "Failed to initialize HIP runtime." << std::endl;
-          return 1;
-      }
-
-      // Get the per-thread default stream
-      hipStream_t stream = hipStreamPerThread;
-
-      // Use the stream for some operation
-      // For example, allocate memory on the device
-      void* d_ptr;
-      size_t size = 1024;
-      res = hipMalloc(&d_ptr, size);
-      if (res != hipSuccess) {
-          std::cerr << "Failed to allocate memory." << std::endl;
-          return 1;
-      }
-
-      // Perform some operation using the stream
-      // For example, set memory on the device
-      res = hipMemsetAsync(d_ptr, 0, size, stream);
-      if (res != hipSuccess) {
-          std::cerr << "Failed to set memory." << std::endl;
-          return 1;
-      }
-
-      // Synchronize the stream
-      res = hipStreamSynchronize(stream);
-      if (res != hipSuccess) {
-          std::cerr << "Failed to synchronize stream." << std::endl;
-          return 1;
-      }
-
-      std::cout << "Operation completed successfully using per-thread default stream." << std::endl;
-
-      // Free the allocated memory
-      hipFree(d_ptr);
-
-      return 0;
-  }
+.. literalinclude:: ../tools/example_codes/per_thread_default_stream.cpp
+  :start-after: // [sphinx-start]
+  :end-before: // [sphinx-end]
+  :language: cpp
 
 Accessing HIP features with a newer driver
 ------------------------------------------
@@ -953,15 +765,11 @@ older toolkit.
 
 An example is provided for a hypothetical ``foo()`` function.
 
-.. code-block:: cpp
-
-  // Get the address of the foo function
-  foo_t fooFunc;
-  int hipVersion = 60300000; // HIP version number (e.g. 6.3.0)
-  uint64_t flags = 0; // No special flags
-  hipDriverProcAddressQueryResult symbolStatus;
-
-  res = hipGetProcAddress("foo", (void**)&fooFunc, hipVersion, flags, &symbolStatus);
+.. literalinclude:: ../tools/example_codes/address_retrieval.cpp
+  :start-after: // [sphinx-future-start]
+  :end-before: // [sphinx-future-end]
+  :dedent:
+  :language: cpp
 
 The HIP version number is defined as an integer:
 
@@ -976,21 +784,11 @@ To return the pointer's memory type in HIP, developers should use :cpp:func:`hip
 The first parameter of the function is `hipPointerAttribute_t`. Its ``type`` member variable indicates
 whether the memory pointed to is allocated on the device or the host. For example:
 
-.. code-block:: cpp
-
-  double * ptr;
-  hipMalloc(&ptr, sizeof(double));
-  hipPointerAttribute_t attr;
-  hipPointerGetAttributes(&attr, ptr); /*attr.type is hipMemoryTypeDevice*/
-  if(attr.type == hipMemoryTypeDevice)
-    std::cout << "ptr is of type hipMemoryTypeDevice" << std::endl;
-
-  double* ptrHost;
-  hipHostMalloc(&ptrHost, sizeof(double));
-  hipPointerAttribute_t attr;
-  hipPointerGetAttributes(&attr, ptrHost); /*attr.type is hipMemoryTypeHost*/
-  if(attr.type == hipMemoryTypeHost)
-    std::cout << "ptrHost is of type hipMemoryTypeHost" << std::endl;
+.. literalinclude:: ../tools/example_codes/pointer_memory_type.cpp
+  :start-after: // [sphinx-start]
+  :end-before: // [sphinx-end]
+  :dedent:
+  :language: cpp
 
 Note that ``hipMemoryType`` enum values are different from the
 ``cudaMemoryType`` enum values.

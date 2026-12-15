@@ -124,41 +124,10 @@ The convolution kernel
 
 Here's the complete 2D convolution kernel for image smoothing:
 
-.. code-block:: c++
-
-    __global__ void conv2d(uint8_t *image, float *mask, int image_width,
-                          int image_height, int mask_width, int mask_height)
-    {
-        int x = blockIdx.x * blockDim.x + threadIdx.x;
-        int y = blockIdx.y * blockDim.y + threadIdx.y;
-        
-        if (x >= image_width || y >= image_height) {
-            return;
-        }
-        
-        float sum = 0;
-        for (int i = 0; i < mask_width; i++) {
-            for (int j = 0; j < mask_height; j++) {
-                // Calculate the coordinate of the pixel to read.
-                int image_x = x + i - mask_width / 2;
-                int image_y = y + j - mask_height / 2;
-                
-                // Do not read outside the image.
-                if (image_x < 0 || image_x >= image_width || 
-                    image_y < 0 || image_y >= image_height) {
-                    continue;
-                }
-                
-                // Accumulate the value of the pixel.
-                int image_index = image_y * image_width + image_x;
-                int mask_index = j * mask_width + i;
-                sum += image[image_index] / 255.0f * mask[mask_index];
-            }
-        }
-        
-        int image_index = y * image_width + x;
-        image[image_index] = sum * 255;
-    }
+.. literalinclude:: ../../tools/example_codes/programming_patterns_image_convolution.hip
+    :start-after: // [Sphinx HIP 2D convolution kernel start]
+    :end-before: // [Sphinx HIP 2D convolution kernel end]
+    :language: cpp
 
 Thread identification in 2D
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~

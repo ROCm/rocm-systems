@@ -229,14 +229,10 @@ from the corresponding SIMD execution.
 
 A kernel follows the same C++ rules as the functions on the host, but it has a special ``__global__`` label to mark it for execution on the device, as shown in the following example:
 
-.. code-block:: cpp
-
-  __global__ void AddKernel(float* a, const float* b)
-  {
-    int global_idx = threadIdx.x + blockIdx.x * blockDim.x;
-
-    a[global_idx] += b[global_idx];
-  }
+.. literalinclude:: ../tools/example_codes/add_kernel.hip
+  :start-after: // [sphinx-kernel-start]
+  :end-before: // [sphinx-kernel-end]
+  :language: cpp
 
 One of the first things you might notice is the usage of the special ``threadIdx``,
 ``blockIdx`` and ``blockDim`` variables. Unlike normal C++ host functions, a kernel
@@ -246,9 +242,11 @@ is a separate thread, with its own values for ``threadIdx``, ``blockIdx`` and ``
 The kernel program is launched from the host application using a language extension
 called the triple chevron syntax, which looks like the following: 
 
-.. code-block:: cpp
-
-  AddKernel<<<number_of_blocks, threads_per_block>>>(a, b);
+.. literalinclude:: ../tools/example_codes/add_kernel.hip
+  :start-after: // [sphinx-kernel-launch-start]
+  :end-before: // [sphinx-kernel-launch-end]
+  :dedent:
+  :language: cpp
 
 Inside the angle brackets, provide the following:
 

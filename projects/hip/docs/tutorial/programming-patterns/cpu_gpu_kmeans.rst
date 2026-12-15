@@ -379,38 +379,10 @@ Free temporary GPU memory and return the change count.
 Kernel implementation
 ~~~~~~~~~~~~~~~~~~~~~
 
-.. code-block:: c++
-
-    __global__ void updateMembershipGPU(
-        float* data, float* centroids, int* membership,
-        int dataSize, int dimension, int k)
-    {
-        int tid = blockIdx.x * blockDim.x + threadIdx.x;
-        
-        if (tid < dataSize) {
-            float minDistance = INFINITY;
-            int bestCluster = 0;
-            
-            // Find nearest centroid
-            for (int cluster = 0; cluster < k; ++cluster) {
-                float distance = 0.0f;
-                
-                // Calculate Euclidean distance
-                for (int d = 0; d < dimension; ++d) {
-                    float diff = data[tid * dimension + d] - 
-                                centroids[cluster * dimension + d];
-                    distance += diff * diff;
-                }
-                
-                if (distance < minDistance) {
-                    minDistance = distance;
-                    bestCluster = cluster;
-                }
-            }
-            
-            membership[tid] = bestCluster;
-        }
-    }
+.. literalinclude:: ../../tools/example_codes/programming_patterns_kmeans.hip
+    :start-after: // [Sphinx HIP KMeans membership kernel start]
+    :end-before: // [Sphinx HIP KMeans membership kernel end]
+    :language: cpp
 
 **Kernel operation:**
 
