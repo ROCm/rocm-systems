@@ -325,8 +325,8 @@ std::vector<uint32_t> AMDSmiSystem::get_cpu_sockets_from_numa_node(int32_t numa_
   return sockets;
 }
 
-// flags == 0 skips all discovery below and returns SUCCESS -- GpuUnit tests
-// (ras_features_test.cc) rely on this fall-through to init with no hardware.
+// AMD_SMI_INIT_FLAG_NO_DISCOVERY alone skips all discovery below and returns SUCCESS; no-hardware
+// unit tests rely on this.
 amdsmi_status_t AMDSmiSystem::init(uint64_t flags) {
   init_flag_ = flags;
   auto amd_smi_status = AMDSMI_STATUS_SUCCESS;
