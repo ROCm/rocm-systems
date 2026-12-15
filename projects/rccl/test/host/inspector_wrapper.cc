@@ -134,6 +134,19 @@ int test_inspectorGetOrCreateFileHandle(void* dumper,
   return f != nullptr ? 1 : 0;
 }
 
+// As above, but writes `text` through the returned handle and flushes it.
+// Returns 1 on success, 0 if the plugin refused or the write failed.
+int test_inspectorGetOrCreateFileHandleAndWrite(void* dumper,
+                                                const char* deviceUuidStr,
+                                                const char* filename,
+                                                uint64_t currentTime,
+                                                const char* text) {
+  FILE* f = static_cast<inspectorDumpThread*>(dumper)->getOrCreateFileHandle(
+      deviceUuidStr, filename, currentTime);
+  if (f == nullptr) return 0;
+  return (fputs(text, f) >= 0 && fflush(f) == 0) ? 1 : 0;
+}
+
 int test_inspectorStateDumpJSON(void* dumper, const char* outputRoot) {
   return static_cast<int>(
       static_cast<inspectorDumpThread*>(dumper)->inspectorStateDumpJSON(

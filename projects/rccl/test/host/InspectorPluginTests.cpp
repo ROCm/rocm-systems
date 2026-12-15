@@ -70,6 +70,11 @@ int test_inspectorGetOrCreateFileHandle(void* dumper,
                                         const char* deviceUuidStr,
                                         const char* filename,
                                         uint64_t currentTime);
+int test_inspectorGetOrCreateFileHandleAndWrite(void* dumper,
+                                                const char* deviceUuidStr,
+                                                const char* filename,
+                                                uint64_t currentTime,
+                                                const char* text);
 int test_inspectorStateDumpJSON(void* dumper, const char* outputRoot);
 int test_inspectorResultSuccess(void);
 int test_inspectorResultFileOpenError(void);
@@ -366,21 +371,26 @@ TEST_F(InspectorOutputFileTest,
 TEST_F(InspectorOutputFileTest,
        GetOrCreateFileHandle_PeriodicFlush_ReusesHandleAndTruncates) {
   // A flush must not reopen the file: reopening re-checks ownership, which
-  // fails for a file this process created on a squashed export. Chown-ing the
-  // file away after the first open (root only) makes a reopen fail.
+  // fails for a file this process created on a squashed export. Renaming the
+  // file away between flushes detects a reopen (it would recreate `path`), and
+  // the content check needs both the ftruncate and the rewind.
   ScopedDumper dumper(root_, /*sampleIntervalUsecs=*/10);
   const std::string path = root_ + "/nccl_inspector_metrics_uuid0.prom";
 
-  ASSERT_EQ(test_inspectorGetOrCreateFileHandle(dumper.get(), "uuid0",
-                                                path.c_str(), /*currentTime=*/1),
+  ASSERT_EQ(test_inspectorGetOrCreateFileHandleAndWrite(
+                dumper.get(), "uuid0", path.c_str(), /*currentTime=*/1,
+                "old-and-longer\n"),
             1);
+  ASSERT_EQ(rename(path.c_str(), (path + ".old").c_str()), 0);
   if (geteuid() == 0) {
-    ASSERT_EQ(chown(path.c_str(), 65534, static_cast<gid_t>(-1)), 0);
+    ASSERT_EQ(chown((path + ".old").c_str(), 65534, static_cast<gid_t>(-1)), 0);
   }
-  ASSERT_EQ(test_inspectorGetOrCreateFileHandle(dumper.get(), "uuid0",
-                                                path.c_str(), /*currentTime=*/100),
+  ASSERT_EQ(test_inspectorGetOrCreateFileHandleAndWrite(
+                dumper.get(), "uuid0", path.c_str(), /*currentTime=*/100,
+                "new\n"),
             1);
-  EXPECT_EQ(ReadFile(path), "");
+  EXPECT_EQ(PermsOf(path), -1) << "flush reopened the file";
+  EXPECT_EQ(ReadFile(path + ".old"), "new\n");
 }
 
 }  // namespace
