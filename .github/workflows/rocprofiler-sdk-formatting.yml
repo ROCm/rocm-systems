@@ -256,7 +256,7 @@ jobs:
         FILES=$(git diff --name-only --diff-filter=ACMR "$MERGE_BASE" "$HEAD_SHA" \
           | while IFS= read -r f; do
               case "$f" in
-                projects/rocprofiler-sdk/*) [ -f "$f" ] && echo "$f" ;;
+                projects/rocprofiler-sdk/*) if [ -f "$f" ]; then echo "$f"; fi ;;
               esac
             done)
         if [ -z "$FILES" ]; then

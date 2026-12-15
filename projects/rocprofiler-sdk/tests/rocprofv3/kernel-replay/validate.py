@@ -48,6 +48,7 @@
 import collections
 import json
 import math
+import os
 import sys
 
 # Python 3.6 compatibility: dataclasses added in 3.7
@@ -347,6 +348,34 @@ def test_expected_logical_dispatch_count(json_data, expected_dispatch_count):
         f"expected {expected_dispatch_count} selected logical dispatches, found {len(table)}: "
         f"dispatch_ids={sorted(table)}"
     )
+
+
+def test_stream_counter_groups(json_data, request):
+    if request.config.getoption("--csv-input") is None:
+        pytest.skip("not a stream validation run")
+    groups = (
+        {"SQ_WAVES", "SQ_INSTS_VALU", "GRBM_COUNT"},
+        {"SQ_WAVES", "SQ_INSTS_VALU", "GRBM_GUI_ACTIVE"},
+        {"SQ_WAVES", "SQ_INSTS_VALU", "SQ_INSTS_SMEM"},
+    )
+    table = _records_by_dispatch(_sdk(json_data))
+    for did, entry in table.items():
+        for pass_index, batch in entry["passes"].items():
+            assert pass_index in range(
+                len(groups)
+            ), f"dispatch {did}: unexpected pass {pass_index}"
+            assert set(batch) == groups[pass_index], (
+                f"dispatch {did}, pass {pass_index}: counters {sorted(batch)} != "
+                f"{sorted(groups[pass_index])}"
+            )
+
+
+def test_stream_csv_output(request):
+    path = request.config.getoption("--csv-input")
+    if path is None:
+        pytest.skip("not a stream validation run")
+    assert path and os.path.isfile(path), f"missing CSV input: {path}"
+    assert os.path.getsize(path) > 0, f"empty CSV input: {path}"
 
 
 def test_unselected_dispatches_run_once(json_data, expected_passes):

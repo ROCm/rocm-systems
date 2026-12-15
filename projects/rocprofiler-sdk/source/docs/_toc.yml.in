@@ -39,6 +39,8 @@ subtrees:
     - file: how-to/using-thread-trace
     - file: how-to/using-rocprofv3-on-wsl
     - file: how-to/using-spm
+    - file: how-to/replay-overview
+      title: Replay overview
     - file: how-to/using-application-replay
       title: Using application replay
     - file: how-to/kernel-replay-overview
