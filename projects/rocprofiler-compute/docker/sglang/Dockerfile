@@ -1,7 +1,7 @@
 # ROCm SGLang validation image. SGLang is built from git on TheRock wheels.
 # Not an AMD-certified SGLang product. Index: https://nightly.repo.amd.com/rocm/whl-next/
 # Build from the rocm-systems root. COPY paths are relative to that context:
-#   docker build -f projects/rocprofiler-compute/docker/Dockerfile.therock.wheel.sglang .
+#   docker build -f projects/rocprofiler-compute/docker/sglang/Dockerfile .
 # GFX_ARCH selects the wheel extra (gfx942, gfx950, gfx1250). Default is gfx950.
 # Override ROCM_DIST_NAME for another GPU. The dist is for cmake only. It is not on PATH.
 FROM ubuntu:24.04
