@@ -91,3 +91,4 @@ jobs:
       coco_args: ${{ needs.setup.outputs.coco_args }}
       timeout_minutes: ${{ matrix.timeout }}
       concurrency_group: ${{ matrix.group }}
+      web_store: ${{ matrix.web_store }}

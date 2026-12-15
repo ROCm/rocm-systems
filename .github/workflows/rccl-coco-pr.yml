@@ -211,6 +211,7 @@ jobs:
       coco_args: ${{ needs.setup.outputs.coco_args }}
       timeout_minutes: 100
       concurrency_group: rccl-coco-pr-${{ needs.setup.outputs.pr_number }}-${{ matrix.prefix }}
+      web_store: ${{ matrix.web_store }}
 
   # Commenting on a pull request is authorized by pull-requests: write, not
   # issues: write, even though the endpoint path is /issues/.../comments --

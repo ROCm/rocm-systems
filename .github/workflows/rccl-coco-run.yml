@@ -91,6 +91,16 @@ on:
         type: string
         required: false
         default: ''
+      web_store:
+        description: >-
+          Send this leg's results through the coco web server rather than to the
+          database. Used only when the leg checks out and installs coco: the leg
+          uses the cluster env file of the permanent coco install when its token
+          check passes, and the database URL in every other case. A leg on the
+          permanent install already uses that env file.
+        type: boolean
+        required: false
+        default: false
     secrets:
       APP_ID:
         description: >-
@@ -186,7 +196,7 @@ jobs:
           path: coco-rocm-systems
           sparse-checkout: |
             .github/actions/rccl-checkout-coco-harness
-            ${{ inputs.mode == 'pr' && '.github/scripts' || '' }}
+            .github/scripts
 
       # PR runs only: decides between the permanent coco install on this host and
       # the checkout and install below.
@@ -320,6 +330,18 @@ jobs:
           fi
           echo "dir=${stage_dir}" >> "${GITHUB_OUTPUT}"
 
+      # A fresh install only: the permanent install already has the cluster .env.
+      # Links tRCCL/.env to that file after a token check; the token is not a
+      # GitHub secret, so it never goes into the environment or the log.
+      - name: Prepare the web server write
+        if: inputs.web_store && steps.permanent.outputs.use != 'true'
+        env:
+          RUNS_ON: ${{ inputs.runs_on }}
+          COCO_CHECKOUT: ${{ env.COCO_DIR }}/tRCCL
+        run: |
+          set -euo pipefail
+          "${COCO_VENV}/bin/python3" coco-rocm-systems/.github/scripts/rccl_coco_web_store.py
+
       - name: Launch coco
         id: launch
         # coco finds its configs and .env through the project root of the install,
@@ -344,8 +366,8 @@ jobs:
         run: |
           set -euo pipefail
           # An empty export would shadow the same name in the install's .env.
-          # Only the permanent install has one.
-          if [[ "${PERMANENT_USED:-}" == 'true' ]]; then
+          # Only the permanent install and a web server write have one.
+          if [[ "${PERMANENT_USED:-}" == 'true' || "${WEB_STORE_USED:-}" == 'true' ]]; then
             for name in COCO_DATABASE_URL MAD_SECRETS_HFTOKEN; do
               [[ -n "${!name:-}" ]] || unset "${name}"
             done
@@ -355,7 +377,7 @@ jobs:
             # shellcheck disable=SC1091
             source /etc/profile.d/spur.sh
           fi
-          if [[ -z "${COCO_DATABASE_URL:-}" && "${PERMANENT_USED:-}" != 'true' ]]; then
+          if [[ -z "${COCO_DATABASE_URL:-}" && "${WEB_STORE_USED:-}" != 'true' && "${PERMANENT_USED:-}" != 'true' ]]; then
             echo "::warning::RCCL_COCO_DB_URL is empty; this run will not publish results to the coco database."
           fi
 
