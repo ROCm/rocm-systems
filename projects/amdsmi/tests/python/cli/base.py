@@ -307,18 +307,14 @@ class TestCliBase(unittest.TestCase):
     def _read_clk_freq(cls):
         """Per-GPU DPM clock tables, read from the library rather than the CLI.
 
-        Neither CLI command can say how many levels are settable, and combining them
-        does not close the gap either:
+        Neither CLI command says whether the table carries the non-settable
+        deep-sleep row:
 
-        - ``amd-smi static --clock`` lists every row of the table as ``Level N``,
-          including the non-settable deep-sleep row, and does not mark which one it
-          is. A three-entry list is therefore either three settable levels, or two
-          plus an ``S`` row, and the two cases are indistinguishable.
+        - ``amd-smi static --clock`` lists only the levels and leaves that row out.
         - ``amd-smi metric --clock`` does report a per-clock ``deep_sleep``, but it
           discards the library value and recomputes it as (current clk < min clk).
-          That is a runtime state which flips as the GPU idles, so it cannot identify
-          the row static left ambiguous -- the same device answers differently
-          depending on how busy it was when the command ran.
+          That is a runtime state which flips as the GPU idles, so the same device
+          answers differently depending on how busy it was when the command ran.
 
         ``amdsmi_get_clock_info`` returns ``clk_deep_sleep`` before the CLI recomputes
         it, and it is populated only when the table carries the ``S`` row, which is

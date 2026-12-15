@@ -548,6 +548,42 @@ TEST(GpuUnit, SysfsDrmRootPpDpmClockFrequenciesUseRenderNode) {
   EXPECT_EQ(frequencies.has_deep_sleep, 0u);
 }
 
+// A clock in deep sleep lists its sleep frequency first, labeled "S:" in place of a level index.
+TEST(GpuUnit, SysfsDrmRootPpDpmClockFrequenciesFlagDeepSleepRow) {
+  ScopedAmdsmiInit smi_init;
+  FakeSysfsTree tree;
+
+  const std::string gpu_path = "card_test_pp_dpm_sleep";
+
+  tree.WriteFile(gpu_path + "/device/pp_dpm_vclk",
+                 "S: 66Mhz *\n"
+                 "1: 2100Mhz\n");
+
+  ScopedOverride<std::string> root_guard(SysfsDrmRoot, SetSysfsDrmRoot, tree.root());
+
+  ScopedRocmSmiDevice rocm_device(tree.root() + "/" + gpu_path);
+  AMDSmiDrm drm;
+  AMDSmiGPUDevice gpu_device(rocm_device.index(), gpu_path, amdsmi_bdf_t{}, drm);
+
+  ScopedProcessorRegistration registration(&gpu_device);
+
+  amdsmi_frequencies_t frequencies{};
+  const bool verbose = GetTestVerbosity() >= TestBase::VERBOSE_STANDARD;
+
+  DISPLAY_AMDSMI_API("amdsmi_get_clk_freq", "card=" + gpu_path + ", clk=VCLK0", verbose);
+  amdsmi_status_t status =
+      amdsmi_get_clk_freq(registration.handle(), AMDSMI_CLK_TYPE_VCLK0, &frequencies);
+  DISPLAY_AMDSMI_STATUS(verbose, __FILE__, __LINE__, status, AMDSMI_STATUS_SUCCESS);
+
+  ASSERT_EQ(status, AMDSMI_STATUS_SUCCESS);
+
+  EXPECT_TRUE(frequencies.has_deep_sleep);
+  ASSERT_EQ(frequencies.num_supported, 2u);
+  EXPECT_EQ(frequencies.current, 0u);
+  EXPECT_EQ(frequencies.frequency[0], 66000000ULL);
+  EXPECT_EQ(frequencies.frequency[1], 2100000000ULL);
+}
+
 // Socket-scope CPU affinity is read from the overridden DRM root, not the host's sysfs.
 TEST(GpuUnit, SysfsDrmRootLocalCpulistUsesOverride) {
   constexpr uint32_t kCpuNode = 0;
