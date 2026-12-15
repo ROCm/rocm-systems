@@ -164,10 +164,10 @@ AMDSMI_GENERATE_RUST_WRAPPER=1 cargo build
 To run the tests, use the following command:
 
 ```sh
-cargo test --doc -- --show-output --test-threads=1
+cargo test
 ```
 
-This command will execute all the unit tests that are defined in the API's example code within the API's documentation comments.
+This runs the unit and integration tests (the integration tests stub the library calls) and compiles the examples in the API documentation comments. None of it needs a GPU, but `libamd_smi.so` must be findable: set `AMDSMI_LIB_DIR` to its directory and add that directory to `LD_LIBRARY_PATH` if it is not under the ROCm install. The doc examples are tagged `no_run` because they call into a GPU, so they are compiled but not executed. To check the bindings against real hardware, run an example such as `cargo run --example amdsmi_get_gpu_info`.
 
 ## Running Examples
 
@@ -209,7 +209,7 @@ This will generate the documentation and open it in your default web browser.
 
 ### Adding Tests
 
-Include examples in the documentation comments of your functions. These examples will be compiled and run as tests when you run `cargo test`.
+Include examples in the documentation comments of your functions. Tag the fence `rust,no_run`: the examples are compiled by `cargo test` (and by CI, which has no GPU) but not executed.
 
 
 ### Example of New API
@@ -232,7 +232,7 @@ Here is an example of adding a new API function and documenting it with a doc te
 ///
 /// # Example
 ///
-/// ```rust
+/// ```rust,no_run
 /// # use amdsmi::*;
 /// #
 /// # fn main() {
