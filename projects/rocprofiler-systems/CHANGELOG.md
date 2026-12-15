@@ -33,6 +33,9 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   Kokkos events are attributed to CPU agent 0 so they resolve correctly.
 - Fixed `--export-config` omitting settings whose value matches a `ROCPROFSYS_*` variable
   already set in the calling environment.
+- Fixed process sampler counter tracks, such as GPU, CPU, and NIC metrics, showing their
+  last value across a paused stretch when several `--selected-regions` regions closed
+  during one sampler sweep. Each region close now records its own zero-valued sample.
 
 ## ROCm Systems Profiler 1.11.0 for ROCm 10.3 (unreleased)
 

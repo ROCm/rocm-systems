@@ -4,6 +4,7 @@
 # PMC Common Sources
 set(pmc_common_sources
     ${CMAKE_CURRENT_LIST_DIR}/collector_slice.hpp
+    ${CMAKE_CURRENT_LIST_DIR}/pending_pauses.hpp
     ${CMAKE_CURRENT_LIST_DIR}/settings.hpp
 )
 
