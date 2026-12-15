@@ -578,27 +578,66 @@ TEST_P(FaultOrdinaryAcquire, InvalidateCompletionCanFollowAnExactFallthrough) {
   words.insert(words.end(), acquire.begin(), acquire.end());
   if (!cdna5)
     words.push_back(test::kOrdinaryWaitLoadZero);
-  const FaultMutationContext context(test::make_ordinary_words_elf(fixture, words));
-  FaultMutationError error;
-  const FailureOr<const FaultSourceFacts *> facts = context.source_facts("test_kernel", error);
-  ASSERT_TRUE(facts.succeeded()) << error.message;
-  const std::vector<BasicBlock *>::const_iterator block =
-      std::ranges::find(facts.value()->blocks, 4u, &BasicBlock::start_offset);
-  ASSERT_NE(block, facts.value()->blocks.end());
-  ASSERT_EQ((*block)->end_offset(), 32u);
-  ASSERT_FALSE((*block)->has_terminator());
-  ASSERT_EQ((*block)->successors().size(), 1u);
-  EXPECT_EQ((*block)->successors().front()->start_offset(), 32u);
+  words.push_back(build_s_endpgm(fixture.arch).value());
+  ASSERT_EQ(words.size() * sizeof(uint32_t), 40u);
+  for (bool split_completion : {false, true}) {
+    if (split_completion && !cdna5)
+      continue;
+    SCOPED_TRACE(split_completion);
+    std::vector<uint8_t> image = test::make_amdgpu_kernel_elf(
+        words, 0, 3, fixture.machine, 3, 0, false, false, false, false, fixture.wave == 32);
+    image[EI_DATA] = ELFDATA2LSB;
+    image[EI_ABIVERSION] = ELFABIVERSION_AMDGPU_HSA_V5;
+    ASSERT_TRUE(
+        test::add_ordinary_function_symbol(image, 0, split_completion ? 32 : 40, "test_kernel"));
+    if (split_completion) {
+      ASSERT_TRUE(test::add_ordinary_function_symbol(image, 32, 8, "completion_helper"));
+    }
+    const FaultMutationContext context(image);
+    ASSERT_TRUE(has_function_range(context.source(), 0, split_completion ? 32 : 40));
+    if (split_completion) {
+      ASSERT_TRUE(has_function_range(context.source(), 32, 8));
+    }
+    const std::array<uint32_t, 1> wait = {test::kOrdinaryWaitLoadZero};
+    ASSERT_TRUE(source_instruction_matches(context, 32, wait, "s_wait_loadcnt"));
+    const std::shared_ptr<const AmdGpuCodeObject> ownership_source =
+        std::make_shared<AmdGpuCodeObject>(image.data(), image.size());
+    std::string ownership_error;
+    const FailureOr<KernelOwnership> ownership =
+        KernelOwnership::build(ownership_source, fixture.target, ownership_error);
+    ASSERT_TRUE(ownership.succeeded()) << ownership_error;
+    const std::optional<std::span<const KernelExecutionOwner>> cache_owners =
+        ownership.value().owners_at(20);
+    const std::optional<std::span<const KernelExecutionOwner>> wait_owners =
+        ownership.value().owners_at(32);
+    ASSERT_TRUE(cache_owners);
+    ASSERT_TRUE(wait_owners);
+    ASSERT_EQ(cache_owners->size(), 1u);
+    ASSERT_EQ(wait_owners->size(), 1u);
+    EXPECT_EQ(cache_owners->front(), wait_owners->front());
+    const std::optional<KernelOwnerFlow> flow = ownership.value().owner_flow(0);
+    ASSERT_TRUE(flow);
+    const std::span<BasicBlock *const>::iterator block =
+        std::ranges::find(flow->blocks, 4u, &BasicBlock::start_offset);
+    ASSERT_NE(block, flow->blocks.end());
+    ASSERT_EQ((*block)->end_offset(), 32u);
+    ASSERT_FALSE((*block)->has_terminator());
+    ASSERT_EQ((*block)->successors().size(), 1u);
+    EXPECT_EQ((*block)->successors().front()->start_offset(), 32u);
 
-  const FailureOr<OrdinaryAcquireInventory> found =
-      discover_ordinary_acquires(context, "test_kernel", error);
-  ASSERT_TRUE(found.succeeded()) << error.message;
-  ASSERT_EQ(found.value().sites().size(), 1u);
-  const OrdinaryAcquireSite &site = found.value().sites().front();
-  EXPECT_EQ(site.offset, 4u);
-  ASSERT_EQ(site.wait_members.size(), cdna5 ? 2u : 1u);
-  EXPECT_EQ(site.wait_members.front().offset, 16u);
-  EXPECT_EQ(site.wait_members.back().offset, cdna5 ? 32u : 16u);
+    FaultMutationError error;
+    const FailureOr<OrdinaryAcquireInventory> found =
+        discover_ordinary_acquires(context, "test_kernel", error);
+    ASSERT_TRUE(found.succeeded()) << error.message;
+    ASSERT_EQ(found.value().sites().size(), split_completion ? 0u : 1u);
+    if (split_completion)
+      continue;
+    const OrdinaryAcquireSite &site = found.value().sites().front();
+    EXPECT_EQ(site.offset, 4u);
+    ASSERT_EQ(site.wait_members.size(), cdna5 ? 2u : 1u);
+    EXPECT_EQ(site.wait_members.front().offset, 16u);
+    EXPECT_EQ(site.wait_members.back().offset, cdna5 ? 32u : 16u);
+  }
 }
 
 TEST_P(FaultOrdinaryAcquire, OnlyLoadCompletionWaitsBecomeAcquireMembers) {
@@ -1008,53 +1047,109 @@ TEST(FaultOrdinaryAcquireIdentity,
   EXPECT_EQ(error.code, FaultMutationErrorCode::BadIdentity);
 }
 
-TEST(FaultOrdinaryAcquireIdentity, CrossingARealFunctionBoundaryCannotUseKernelOwnerAsContainer) {
-  const test::OrdinaryTargetCase &fixture = test::kOrdinaryTargetCases.front();
-  // Mirror the positive fallthrough fixture: the branch targets the cache,
-  // making the second FUNC's entry an actual reachable CFG block leader.
-  std::vector<uint32_t> words{test::ordinary_vccz_branch(5, fixture.arch)};
+TEST_P(FaultOrdinaryAcquire, ExactFallthroughCanCrossAFunctionBoundaryBeforeInvalidate) {
+  const test::OrdinaryTargetCase &fixture = GetParam();
+  const bool cdna5 = fixture.arch == IsaFamily::Cdna5;
+  const uint32_t nop = build_s_nop(0, fixture.arch).value();
   const std::array<uint32_t, 3> load = test::ordinary_load_words();
-  words.insert(words.end(), load.begin(), load.end());
-  words.push_back(test::kOrdinaryWaitLoadZero);
-  words.push_back(test::kOrdinaryDelay);
-  words.insert(words.end(), test::kOrdinaryAcquireCache.begin(), test::kOrdinaryAcquireCache.end());
-  test::append_ordinary_invalidate_wait(words, fixture.arch);
-  words.push_back(build_s_endpgm(fixture.arch).value());
-  std::vector<uint8_t> image = test::make_amdgpu_kernel_elf(
-      words, 0, 3, fixture.machine, 3, 0, false, false, false, false, fixture.wave == 32);
-  image[EI_DATA] = ELFDATA2LSB;
-  image[EI_ABIVERSION] = ELFABIVERSION_AMDGPU_HSA_V5;
-  ASSERT_TRUE(test::add_ordinary_function_symbol(image, 0, 24, "test_kernel"));
-  ASSERT_TRUE(test::add_ordinary_function_symbol(image, 24, 20, "cache_helper"));
+  const std::vector<uint32_t> later_acquire = test::ordinary_acquire_words(fixture.arch, 2, 4);
+  const uint64_t later_load_offset = cdna5 ? 44 : 40;
+  const uint64_t text_end = cdna5 ? 80 : 72;
+  for (bool fallthrough : {false, true}) {
+    SCOPED_TRACE(fallthrough);
+    // Target the second function at 24, where bookkeeping precedes the invalidate.
+    // The control reaches the same leader via an explicit branch at byte 20.
+    const uint32_t gap =
+        fallthrough ? test::kOrdinaryDelay : build_s_branch(0, fixture.arch).value();
+    std::vector<uint32_t> words{test::ordinary_vccz_branch(5, fixture.arch)};
+    words.insert(words.end(), load.begin(), load.end());
+    words.insert(words.end(), {test::kOrdinaryWaitLoadZero, gap, nop});
+    words.insert(words.end(), test::kOrdinaryAcquireCache.begin(),
+                 test::kOrdinaryAcquireCache.end());
+    test::append_ordinary_invalidate_wait(words, fixture.arch);
+    words.insert(words.end(), later_acquire.begin(), later_acquire.end());
+    words.push_back(build_s_endpgm(fixture.arch).value());
+    ASSERT_EQ(words.size() * sizeof(uint32_t), text_end);
+    std::vector<uint8_t> image = test::make_amdgpu_kernel_elf(
+        words, 0, 3, fixture.machine, 3, 0, false, false, false, false, fixture.wave == 32);
+    image[EI_DATA] = ELFDATA2LSB;
+    image[EI_ABIVERSION] = ELFABIVERSION_AMDGPU_HSA_V5;
+    ASSERT_TRUE(test::add_ordinary_function_symbol(image, 0, 24, "test_kernel"));
+    ASSERT_TRUE(test::add_ordinary_function_symbol(image, 24, text_end - 24, "cache_helper"));
 
-  // Establish complete source ownership independently of acquire qualification.
-  // Both exact members belong to one kernel despite their distinct containers.
-  const std::shared_ptr<const AmdGpuCodeObject> ownership_source =
-      std::make_shared<AmdGpuCodeObject>(image.data(), image.size());
-  std::string ownership_error;
-  const FailureOr<KernelOwnership> ownership =
-      KernelOwnership::build(ownership_source, fixture.target, ownership_error);
-  ASSERT_TRUE(ownership.succeeded()) << ownership_error;
-  const std::optional<std::span<const KernelExecutionOwner>> load_owners =
-      ownership.value().owners_at(4);
-  const std::optional<std::span<const KernelExecutionOwner>> cache_owners =
-      ownership.value().owners_at(24);
-  ASSERT_TRUE(load_owners);
-  ASSERT_TRUE(cache_owners);
-  ASSERT_EQ(load_owners->size(), 1u);
-  ASSERT_EQ(cache_owners->size(), 1u);
-  EXPECT_EQ(load_owners->front(), cache_owners->front());
+    const std::shared_ptr<const AmdGpuCodeObject> ownership_source =
+        std::make_shared<AmdGpuCodeObject>(image.data(), image.size());
+    std::string ownership_error;
+    const FailureOr<KernelOwnership> ownership =
+        KernelOwnership::build(ownership_source, fixture.target, ownership_error);
+    ASSERT_TRUE(ownership.succeeded()) << ownership_error;
+    const std::optional<std::span<const KernelExecutionOwner>> load_owners =
+        ownership.value().owners_at(4);
+    const std::optional<std::span<const KernelExecutionOwner>> cache_owners =
+        ownership.value().owners_at(28);
+    ASSERT_TRUE(load_owners);
+    ASSERT_TRUE(cache_owners);
+    ASSERT_EQ(load_owners->size(), 1u);
+    ASSERT_EQ(cache_owners->size(), 1u);
+    EXPECT_EQ(load_owners->front(), cache_owners->front());
 
-  const FaultMutationContext context(image);
-  ASSERT_TRUE(has_function_range(context.source(), 0, 24));
-  ASSERT_TRUE(has_function_range(context.source(), 24, 20));
-  EXPECT_TRUE(source_instruction_matches(context, 4, load, "global_load_b32"));
-  EXPECT_TRUE(source_instruction_matches(context, 24, test::kOrdinaryAcquireCache, "global_inv"));
-  FaultMutationError error;
-  const FailureOr<OrdinaryAcquireInventory> found =
-      discover_ordinary_acquires(context, "test_kernel", error);
-  ASSERT_TRUE(found.succeeded()) << error.message;
-  EXPECT_TRUE(found.value().sites().empty());
+    const FaultMutationContext context(image);
+    ASSERT_TRUE(has_function_range(context.source(), 0, 24));
+    ASSERT_TRUE(has_function_range(context.source(), 24, text_end - 24));
+    ASSERT_TRUE(source_instruction_matches(context, 4, load, "global_load_b32"));
+    ASSERT_TRUE(source_instruction_matches(context, 24, std::span(&nop, 1), "s_nop"));
+    ASSERT_TRUE(source_instruction_matches(context, 28, test::kOrdinaryAcquireCache, "global_inv"));
+    ASSERT_TRUE(source_instruction_matches(context, later_load_offset,
+                                           test::ordinary_load_words(2, 4), "global_load_b32"));
+
+    const std::optional<KernelOwnerFlow> flow = ownership.value().owner_flow(0);
+    ASSERT_TRUE(flow);
+    const std::span<BasicBlock *const>::iterator block =
+        std::ranges::find(flow->blocks, 4u, &BasicBlock::start_offset);
+    ASSERT_NE(block, flow->blocks.end());
+    ASSERT_EQ((*block)->end_offset(), 24u);
+    ASSERT_EQ((*block)->has_terminator(), !fallthrough);
+    ASSERT_EQ((*block)->successors().size(), 1u);
+    EXPECT_EQ((*block)->successors().front()->start_offset(), 24u);
+    if (!fallthrough) {
+      EXPECT_EQ((*block)->terminator()->mnemonic(), "s_branch");
+      EXPECT_EQ((*block)->terminator()->src_loc(), 20u);
+    }
+
+    FaultMutationError error;
+    const FailureOr<OrdinaryAcquireInventory> found =
+        discover_ordinary_acquires(context, "test_kernel", error);
+    ASSERT_TRUE(found.succeeded()) << error.message;
+    EXPECT_EQ(found.value().sites().size(), fallthrough ? 2u : 1u);
+    const FailureOr<OrdinaryAcquireSelection> selected =
+        select_ordinary_acquire(found.value(), {}, error);
+    ASSERT_TRUE(selected.succeeded()) << error.message;
+    const OrdinaryAcquireSite &site = selected.value().site();
+    ASSERT_EQ(site.offset, fallthrough ? 4u : later_load_offset);
+    if (!fallthrough)
+      continue;
+    EXPECT_EQ(site.path, OrdinaryAcquirePath::ExactFallthroughJoin);
+    EXPECT_EQ(site.container_entry, 0u);
+    EXPECT_EQ(site.container_size, 24u);
+    EXPECT_EQ(site.container_name, "test_kernel");
+    ASSERT_EQ(site.affected_owners.size(), 1u);
+    EXPECT_EQ(site.affected_owners.front().entry, "test_kernel");
+    ASSERT_EQ(site.cache_members.size(), 1u);
+    EXPECT_EQ(site.cache_members.front().offset, 28u);
+    ASSERT_EQ(site.wait_members.size(), cdna5 ? 2u : 1u);
+    EXPECT_EQ(site.wait_members.front().offset, 16u);
+    if (cdna5) {
+      EXPECT_EQ(site.wait_members.back().offset, 40u);
+    }
+    const FailureOr<OrdinaryAcquireSelection> later =
+        select_ordinary_acquire(found.value(), {.exact = std::nullopt, .ordinal = 1}, error);
+    ASSERT_TRUE(later.succeeded()) << error.message;
+    EXPECT_EQ(later.value().site().offset, later_load_offset);
+    const FailureOr<OrdinaryAcquireSelection> exact =
+        select_ordinary_acquire(found.value(), {.exact = selected.value(), .ordinal = 1}, error);
+    ASSERT_TRUE(exact.succeeded()) << error.message;
+    EXPECT_EQ(exact.value().site(), site);
+  }
 }
 
 INSTANTIATE_TEST_SUITE_P(Targets, FaultOrdinaryAcquire,

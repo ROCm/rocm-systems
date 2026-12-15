@@ -196,8 +196,8 @@ bool completes_global_loads(const AcquirePoint &point) {
 }
 
 bool compatible_endpoints(const AcquirePoint &load, const AcquirePoint &cache) {
-  return load.exact && cache.exact && load.container && cache.container &&
-         load.container == cache.container && !load.owners.empty() && load.owners == cache.owners;
+  return load.exact && cache.exact && load.container && cache.container && !load.owners.empty() &&
+         load.owners == cache.owners;
 }
 
 bool bounded_bookkeeping(const Instruction &instruction) {
@@ -272,7 +272,7 @@ bool prove_invalidate_completion(const AcquirePoint &cache,
        ++candidate) {
     const AcquirePoint &point = candidate->second;
     if (candidate->first != expected || !compatible_endpoints(cache, point) ||
-        !bounded_bookkeeping(*point.instruction))
+        cache.container != point.container || !bounded_bookkeeping(*point.instruction))
       return false;
     if (point.block != block) {
       if (candidate->first != point.block->start_offset() ||
@@ -306,14 +306,18 @@ std::optional<AcquirePathProof> prove_acquire_path(const AcquirePoint &load,
   // The bounded scans and CFG checks reject calls encountered by the proof.
   AcquirePathProof proof;
   if (&source == &boundary) {
-    if (!scan_bookkeeping(source, load_end, cache_begin, *load.container, points, proof) ||
+    if (load.container != cache.container ||
+        !scan_bookkeeping(source, load_end, cache_begin, *load.container, points, proof) ||
         proof.waits.empty())
       return std::nullopt;
     return proof;
   }
+  // TODO: Extend the proof if a concrete kernel needs another cross-function path shape.
   if (exact_fallthrough(source, boundary)) {
+    // The function boundary may coincide with this edge. Validate each side
+    // against the extent of its own endpoint.
     if (!scan_bookkeeping(source, load_end, source.end_offset(), *load.container, points, proof) ||
-        !scan_bookkeeping(boundary, boundary.start_offset(), cache_begin, *load.container, points,
+        !scan_bookkeeping(boundary, boundary.start_offset(), cache_begin, *cache.container, points,
                           proof) ||
         proof.waits.empty())
       return std::nullopt;
@@ -321,8 +325,9 @@ std::optional<AcquirePathProof> prove_acquire_path(const AcquirePoint &load,
     return proof;
   }
   const Instruction *terminator = source.terminator();
-  if (!terminator || (terminator->flags() & COND_BRANCH) == 0 ||
-      !terminator->branch_offset_bytes() || load_begin < source.start_offset() ||
+  if (load.container != cache.container || !terminator ||
+      (terminator->flags() & COND_BRANCH) == 0 || !terminator->branch_offset_bytes() ||
+      load_begin < source.start_offset() ||
       load_begin - source.start_offset() > kMaximumLoopPrefixBytes ||
       source.end_offset() != boundary.start_offset() || source.successors().size() != 2 ||
       std::ranges::find(source.successors(), &source) == source.successors().end() ||

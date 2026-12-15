@@ -35,7 +35,8 @@ struct OrdinaryAcquireMember {
 /// and allows SE-scope invalidation on gfx1250/gfx1251, which do not use MTYPE NC.
 /// On RDNA4 the invalidate must cover the load's scope. `raw_scope` describes the
 /// encoded load scope when present. Legacy profiles define an implicit Agent scope
-/// and leave this field absent. This query does not advertise any particular
+/// and leave this field absent. The `container_*` fields describe the load's
+/// function extent. This query does not advertise any particular
 /// mutation or execution support.
 struct OrdinaryAcquireSite {
   uint64_t offset = 0;
@@ -96,8 +97,10 @@ struct OrdinaryAcquireSelector {
 /// @details Inventories contain qualified sites only, in pristine source order.
 /// Endpoint owners must be complete and equal; the kernel name only selects a
 /// real affected owner. Shared helper container identity is preserved separately.
+/// An exact load-to-invalidate fallthrough may cross an ELF function boundary,
+/// with each side's instructions contained in its endpoint's function extent.
 /// CDNA5 requires a completion wait within 64 bytes of the invalidate's end,
-/// along an exact straight-line path in the same container with the same owners.
+/// along an exact straight-line path in the invalidate's container with the same owners.
 /// Facts and source handles expire with the context. Successful discovery proves
 /// neither that a future rewrite can be emitted nor runtime/detector behavior.
 [[nodiscard]] FailureOr<OrdinaryAcquireInventory>
