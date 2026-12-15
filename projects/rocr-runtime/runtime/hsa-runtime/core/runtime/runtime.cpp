@@ -2648,17 +2648,16 @@ bool Runtime::HwExceptionHandler(hsa_signal_value_t val, void* arg) {
 
   hsa_status_t custom_handler_status = HSA_STATUS_ERROR;
   auto system_event_handlers = runtime_singleton_->GetSystemEventHandlers();
-  // If custom handler is registered, pack the fault info and call the handler
+  // Null when the reported node has no registered GPU agent.
+  Agent* faulty_agent = runtime_singleton_->FaultingGpuAgent(exception.NodeId);
+  // If custom handler is registered, pack the fault info and call the handler. A handler needs a
+  // valid agent, so an exception that cannot be attributed takes the default report below.
 
-  if (!system_event_handlers.empty()) {
+  if (!system_event_handlers.empty() && faulty_agent != nullptr) {
     hsa_amd_event_t hw_exception_event;
     hw_exception_event.event_type = HSA_AMD_GPU_HW_EXCEPTION_EVENT;
     hsa_amd_gpu_hw_exception_info_t& exception_info = hw_exception_event.hw_exception;
 
-    // Find the faulty agent
-    auto it = runtime_singleton_->agents_by_node_.find(exception.NodeId);
-    assert(it != runtime_singleton_->agents_by_node_.end() && "Can't find faulty agent.");
-    Agent* faulty_agent = it->second.front();
     exception_info.agent = Agent::Convert(faulty_agent);
 
     // This field is not set by KFD at the moment
@@ -2675,10 +2674,15 @@ bool Runtime::HwExceptionHandler(hsa_signal_value_t val, void* arg) {
   }
 
   if (custom_handler_status != HSA_STATUS_SUCCESS) {
-    core::Agent* faultingAgent = runtime_singleton_->agents_by_node_[exception.NodeId][0];
-    fprintf(stderr, "HW Exception by GPU node-%u (Agent handle: %p) reason :%s\n", exception.NodeId,
-            reinterpret_cast<void*>(faultingAgent->public_handle().handle),
-            (exception.ResetCause == HSA_EVENTID_HW_EXCEPTION_ECC) ? "ECC" : "GPU Hang");
+    const char* cause = (exception.ResetCause == HSA_EVENTID_HW_EXCEPTION_ECC) ? "ECC" : "GPU Hang";
+    if (faulty_agent != nullptr) {
+      fprintf(stderr, "HW Exception by GPU node-%u (Agent handle: %p) reason :%s\n",
+              exception.NodeId, reinterpret_cast<void*>(faulty_agent->public_handle().handle),
+              cause);
+    } else {
+      fprintf(stderr, "HW Exception by GPU node-%u (unknown agent) reason :%s\n",
+              exception.NodeId, cause);
+    }
 
     assert(false && "GPU HW Exception");
     std::abort();
@@ -2725,16 +2729,14 @@ bool Runtime::VMFaultHandler(hsa_signal_value_t val, void* arg) {
 
   // Stamp fault address and reason onto any queues that ExceptionHandler
   // marked as faulted on this agent.
-  auto node_it = runtime_singleton_->agents_by_node_.find(fault.NodeId);
-  if (node_it != runtime_singleton_->agents_by_node_.end()) {
-    Agent* agent = node_it->second.front();
-    if (agent->device_type() == Agent::DeviceType::kAmdGpuDevice) {
-      AMD::GpuAgent* gpu_agent = static_cast<AMD::GpuAgent*>(agent);
-      for (auto* q : gpu_agent->GetAqlQueues()) {
-        auto* aql_q = static_cast<AMD::AqlQueue*>(q);
-        if (aql_q->IsVMFaulted()) {
-          aql_q->SetVMFaultDetails(fault.VirtualAddress, reason_mask);
-        }
+  // Null when the reported node has no registered GPU agent.
+  Agent* fault_gpu_agent = runtime_singleton_->FaultingGpuAgent(fault.NodeId);
+  if (fault_gpu_agent != nullptr) {
+    AMD::GpuAgent* gpu_agent = static_cast<AMD::GpuAgent*>(fault_gpu_agent);
+    for (auto* q : gpu_agent->GetAqlQueues()) {
+      auto* aql_q = static_cast<AMD::AqlQueue*>(q);
+      if (aql_q->IsVMFaulted()) {
+        aql_q->SetVMFaultDetails(fault.VirtualAddress, reason_mask);
       }
     }
   }
@@ -2742,16 +2744,14 @@ bool Runtime::VMFaultHandler(hsa_signal_value_t val, void* arg) {
   hsa_status_t custom_handler_status = HSA_STATUS_ERROR;
   auto system_event_handlers = runtime_singleton_->GetSystemEventHandlers();
   Agent* faulty_agent = nullptr;
-  // If custom handler is registered, pack the fault info and call the handler
-  if (!system_event_handlers.empty()) {
+  // If custom handler is registered, pack the fault info and call the handler. A handler needs a
+  // valid agent, so a fault that cannot be attributed takes the default report below.
+  if (!system_event_handlers.empty() && fault_gpu_agent != nullptr) {
     hsa_amd_event_t memory_fault_event;
     memory_fault_event.event_type = HSA_AMD_GPU_MEMORY_FAULT_EVENT;
     hsa_amd_gpu_memory_fault_info_t& fault_info = memory_fault_event.memory_fault;
 
-    // Find the faulty agent
-    auto it = runtime_singleton_->agents_by_node_.find(fault.NodeId);
-    assert(it != runtime_singleton_->agents_by_node_.end() && "Can't find faulty agent.");
-    faulty_agent = it->second.front();
+    faulty_agent = fault_gpu_agent;
     fault_info.agent = Agent::Convert(faulty_agent);
 
     fault_info.virtual_address = fault.VirtualAddress;
@@ -2786,14 +2786,22 @@ bool Runtime::VMFaultHandler(hsa_signal_value_t val, void* arg) {
         reason += "Unknown";
       }
 
-      faulty_agent = runtime_singleton_->agents_by_node_[fault.NodeId][0];
+      faulty_agent = fault_gpu_agent;
 
-      fprintf(
-          stderr,
-          "Memory access fault by GPU node-%u (Agent handle: %p) on address %p%s. Reason: %s.\n",
-          fault.NodeId, reinterpret_cast<void*>(faulty_agent->public_handle().handle),
-          reinterpret_cast<const void*>(fault.VirtualAddress),
-          (fault.Failure.Imprecise == 1) ? "(may not be exact address)" : "", reason.c_str());
+      if (faulty_agent != nullptr) {
+        fprintf(
+            stderr,
+            "Memory access fault by GPU node-%u (Agent handle: %p) on address %p%s. Reason: %s.\n",
+            fault.NodeId, reinterpret_cast<void*>(faulty_agent->public_handle().handle),
+            reinterpret_cast<const void*>(fault.VirtualAddress),
+            (fault.Failure.Imprecise == 1) ? "(may not be exact address)" : "", reason.c_str());
+      } else {
+        fprintf(
+            stderr,
+            "Memory access fault by GPU node-%u (unknown agent) on address %p%s. Reason: %s.\n",
+            fault.NodeId, reinterpret_cast<const void*>(fault.VirtualAddress),
+            (fault.Failure.Imprecise == 1) ? "(may not be exact address)" : "", reason.c_str());
+      }
 
 #ifndef NDEBUG
       PrintMemoryMapNear(reinterpret_cast<void*>(fault.VirtualAddress));
@@ -2816,6 +2824,17 @@ bool Runtime::VMFaultHandler(hsa_signal_value_t val, void* arg) {
   }
   // No need to keep the signal because we are done.
   return false;
+}
+
+Agent* Runtime::FaultingGpuAgent(uint32_t node_id) const {
+  auto it = agents_by_node_.find(node_id);
+  if (it == agents_by_node_.end()) return nullptr;
+  // Node ids restart at 0 for each driver, so a node can list a CPU or AIE agent ahead of its
+  // GPU agent. Match the device type rather than taking the first entry.
+  for (Agent* agent : it->second) {
+    if (agent->device_type() == Agent::DeviceType::kAmdGpuDevice) return agent;
+  }
+  return nullptr;
 }
 
 void Runtime::PrintMemoryMapNear(void* ptr) {
