@@ -96,7 +96,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 2
@@ -107,7 +107,7 @@ jobs:
             .github/workflows
 
       - name: Checkout device-metrics-exporter
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ROCm/device-metrics-exporter
           path: dme-upstream
@@ -172,7 +172,7 @@ jobs:
       AUTO_PUBLISH: ${{ vars.RDC_DME_SYNC_AUTO_PUBLISH }}
     steps:
       - name: Checkout the tools (this run's commit)
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: tools
           persist-credentials: false
@@ -189,7 +189,7 @@ jobs:
       # started from. resolve picks which step runs.
       - name: Checkout the target (develop)
         if: steps.resolve.outputs.base_ref == 'develop'
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: develop
           path: target
@@ -201,7 +201,7 @@ jobs:
 
       - name: Checkout the target (this run's commit)
         if: steps.resolve.outputs.base_ref != 'develop'
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           path: target
@@ -212,7 +212,7 @@ jobs:
             projects/rdc/tools
 
       - name: Checkout device-metrics-exporter
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ROCm/device-metrics-exporter
           path: dme-upstream
@@ -231,7 +231,7 @@ jobs:
           test -s "$RUNNER_TEMP/report/sync-report.json"
 
       - name: Upload the report
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dme-sync-report-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/report/sync-report.json
@@ -249,7 +249,7 @@ jobs:
             --out "$RUNNER_TEMP/plan/plan.json"
 
       - name: Upload the plan
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dme-sync-plan-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/plan/plan.json
@@ -296,7 +296,7 @@ jobs:
           fi
 
       - name: Checkout the target
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.check.outputs.base_sha }}
           path: rdc-dme-sync-target
@@ -308,7 +308,7 @@ jobs:
             projects/amdsmi/src
 
       - name: Checkout the tools (this run's commit)
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: rdc-dme-sync-tools
           persist-credentials: false
@@ -316,7 +316,7 @@ jobs:
           sparse-checkout: projects/rdc/tools
 
       - name: Checkout device-metrics-exporter
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ROCm/device-metrics-exporter
           ref: ${{ needs.check.outputs.dme_sha }}
@@ -336,7 +336,7 @@ jobs:
           chmod -R go-w "$RUN/base" "$RUN/tools" "$RUN/dme"
 
       - name: Set up Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
 
@@ -394,7 +394,7 @@ jobs:
 
       - name: Upload the result
         if: always() && steps.run.outputs.artifact_name != ''
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.run.outputs.artifact_name }}
           path: ${{ steps.run.outputs.artifact_dir }}
@@ -441,7 +441,7 @@ jobs:
       AUTO_PUBLISH: ${{ vars.RDC_DME_SYNC_AUTO_PUBLISH }}
     steps:
       - name: Checkout the tools (this run's commit)
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: tools
           persist-credentials: false
@@ -449,7 +449,7 @@ jobs:
           sparse-checkout: projects/rdc/tools
 
       - name: Checkout the target
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.check.outputs.base_sha }}
           path: target
@@ -462,7 +462,7 @@ jobs:
             projects/amdsmi/include
 
       - name: Download the plan
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.check.outputs.plan_artifact_name }}
           path: ${{ runner.temp }}/plan
@@ -496,7 +496,7 @@ jobs:
       - name: Mint the PR token
         if: steps.prep.outputs.pr_ready == 'true'
         id: app
-        uses: actions/create-github-app-token@a8d616148505b5069dccd32f177bb87d7f39123b # v2.1.1
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
@@ -556,7 +556,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout the tools (this run's commit)
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: tools
           persist-credentials: false
