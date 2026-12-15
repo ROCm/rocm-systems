@@ -356,11 +356,11 @@ shows one choice from `What a tool can customize`_:
 
 The tests exercise the same service:
 
-* ``tests/kernel-replay-concurrency/`` — a client that replays one kernel and opts another out, and
+* ``tests/kernel-replay-concurrency/``: a client that replays one kernel and opts another out, and
   checks that work that is not replayed is not disturbed by the snapshot and restore.
-* ``tests/kernel-replay-local-context/`` — a client that starts and stops per-service contexts
+* ``tests/kernel-replay-local-context/``: a client that starts and stops per-service contexts
   across passes.
-* ``source/lib/rocprofiler-sdk/kernel_replay/tests/`` — unit tests for configuration, per-pass
+* ``source/lib/rocprofiler-sdk/kernel_replay/tests/``: unit tests for configuration, per-pass
   contexts, and snapshot and restore.
 
 What is snapshotted
@@ -486,11 +486,11 @@ Limitations
 See also
 ========
 
-* :ref:`using-application-replay` — one process per counter group
-* :ref:`using-kernel-replay-rocprofv3` — the command-line form of this service
-* :ref:`using-thread-trace`, :ref:`using-spm`, and :ref:`using-pc-sampling` — the services a pass
+* :ref:`using-application-replay`: one process per counter group
+* :ref:`using-kernel-replay-rocprofv3`: the command-line form of this service
+* :ref:`using-thread-trace`, :ref:`using-spm`, and :ref:`using-pc-sampling`: the services a pass
   can collect
-* :ref:`kernel-replay-sdk-api` — payload, operations, dispatch counting pattern
-* :ref:`kernel-replay-callback-api` — API contract and source map
-* :ref:`kernel-replay-concurrency` — isolation model
-* :ref:`kernel-replay-memory-snapshot` — what ``snap()`` / ``restore()`` actually do
+* :ref:`kernel-replay-sdk-api`: payload, operations, dispatch counting pattern
+* :ref:`kernel-replay-callback-api`: API contract and source map
+* :ref:`kernel-replay-concurrency`: isolation model
+* :ref:`kernel-replay-memory-snapshot`: what ``snap()`` / ``restore()`` actually do

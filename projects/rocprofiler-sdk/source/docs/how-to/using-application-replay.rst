@@ -185,10 +185,10 @@ Limitations
 See also
 ========
 
-* :ref:`kernel-counter-collection` — command lines and input files
-* :ref:`using-kernel-replay-rocprofv3` — replay one dispatch in process
-* :ref:`using-kernel-replay` — the same service from a custom tool
-* :ref:`gpu-performance-level` — pinning clocks for a comparison
-* :ref:`using-rocprofv3-avail` — which counters exist, and whether a group fits
-* :ref:`using-rocpd-output-format` — the default output
+* :ref:`kernel-counter-collection`: command lines and input files
+* :ref:`using-kernel-replay-rocprofv3`: replay one dispatch in process
+* :ref:`using-kernel-replay`: the same service from a custom tool
+* :ref:`gpu-performance-level`: pinning clocks for a comparison
+* :ref:`using-rocprofv3-avail`: which counters exist, and whether a group fits
+* :ref:`using-rocpd-output-format`: the default output
 * `HIP memory management <https://rocm.docs.amd.com/projects/HIP/en/latest/how-to/hip_runtime_api/memory_management.html>`_

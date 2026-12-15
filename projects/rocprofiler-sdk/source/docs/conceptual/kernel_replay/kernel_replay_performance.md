@@ -43,13 +43,15 @@ that change most of what they touch, restore in full.
 captured and restored at device-memory bandwidth by copy kernels queued with the pass. The part
 that spills to pinned host memory crosses the host link.
 
-So the bytes moved over a run are approximately:
+The copied payload over a run is approximately:
 
 ```text
 bytes ~= dispatches x (tracked_footprint + (passes - 1) x changed_bytes)
 ```
 
-with `changed_bytes` equal to the footprint for a full restore. The tests in
+with `changed_bytes` equal to the footprint for a full restore. This excludes digest reads:
+hash-every-pass reads the entire captured footprint before each restore, even when no tiles
+have changed. The tests in
 `tests/kernel-replay-perf/perf_cost_model.py` encode the full-restore form of this model. What
 follows is about the range over which it has been exercised.
 

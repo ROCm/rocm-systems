@@ -117,8 +117,9 @@ plus the snapshot and restore copies.
 
 This design captures every tracked region in full, into device memory first and pinned host memory
 for what does not fit, and keeps a digest per 16 KiB tile. Restores between passes copy back only
-the tiles whose digest changed, so restore cost tracks the bytes a kernel changed rather than the
-whole footprint; the capture still scales with the footprint. Snapshots are not spilled to disk.
+the tiles whose digest changed, so copied payload tracks the bytes a kernel changed. Digest reads
+also contribute to restore cost: hash-every-pass reads the whole captured footprint before each
+restore. The capture still scales with the footprint. Snapshots are not spilled to disk.
 See [Memory snapshot](kernel_replay_memory_snapshot.md).
 
 ## Concurrency hardening (implemented)
