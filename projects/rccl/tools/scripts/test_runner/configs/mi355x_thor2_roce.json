@@ -4824,6 +4824,14 @@
           "test_filter": "DdaIpcMPI_IndexData.AlltoAllKernelStaging"
         },
         {
+          "name": "DDA_IpcAlltoAllPreKernelStaging_8Ranks",
+          "description": "The same DDA IPC AlltoAll calls with the DDA cap raised past the 4 MiB in-kernel staging cap, so host pre-copied calls run right after banked in-kernel ones",
+          "test_filter": "DdaIpcMPI_IndexData.AlltoAllKernelStaging",
+          "env_variables": {
+            "RCCL_DDA_THRESHOLD": "8388608"
+          }
+        },
+        {
           "name": "DDA_IpcBroadcastIndexData_8Ranks",
           "description": "DDA Broadcast Simple one-shot over IPC at the arch table cap, a late rank in the IPC barrier, and no LL epoch cells on an IPC comm",
           "test_filter": "DdaIpcMPI_IndexData.Broadcast:DdaIpcMPI_IndexData.LateRankSimple:DdaIpcMPI_IndexData.InitAllocatesNoLLEpochCells"

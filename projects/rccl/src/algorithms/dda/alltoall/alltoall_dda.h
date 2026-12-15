@@ -53,7 +53,9 @@ __launch_bounds__(512)
     barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */, kBanked>(
       barrierAborted);
   } else {
-    // Host enqueued cudaMemcpyAsync into ddaScratch before launch.
+    // Host enqueued cudaMemcpyAsync into ddaScratch before launch. It writes only the payload below ddaScratchBytes,
+    // which excludes the two staging banks at the top (ddaIpcPayloadBytes), so it never overwrites a bank that peers of
+    // an earlier banked call may still read. Unbanked calls that stage in the payload end with the trailing barrier.
     barrier.syncOnSameBlockIdx<false /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
   }
 

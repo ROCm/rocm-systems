@@ -128,13 +128,14 @@ float expectedSum(ncclDataType_t dtype, int nRanks, size_t j, int call) {
   return sum;
 }
 
-// Settings under which RCCL legitimately routes away from DDA IPC.
-bool ddaRoutingOverridden(const ncclComm* comm) {
+// Settings under which RCCL legitimately routes away from DDA IPC. followsDdaCap: the test reads its DDA cap from
+// rcclDdaVmmThreshold, so RCCL_DDA_THRESHOLD only moves its expectations.
+bool ddaRoutingOverridden(const ncclComm* comm, bool followsDdaCap = false) {
   const char* ddaEnable = std::getenv("RCCL_DDA_ENABLE");
   // NCCL_CHECK_MODE and NCCL_CHECK_POINTERS select and report the native enqueue path instead of DDA IPC.
   return comm->checkMode != ncclCheckModeDefault ||
          (ddaEnable != nullptr && std::string(ddaEnable) == "0") || std::getenv("NCCL_ALGO") != nullptr ||
-         std::getenv("RCCL_DDA_THRESHOLD") != nullptr;
+         (!followsDdaCap && std::getenv("RCCL_DDA_THRESHOLD") != nullptr);
 }
 
 // Points the comm at a copy of its arch table with ddaArTreeKernelCopyMaxBytes = cap; restores the table on scope exit.
@@ -222,8 +223,12 @@ protected:
     ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
     // ddaIpcMemHandler is set only on gfx942/gfx950 with full P2P; skip together or the others block.
     const ncclComm* comm = getActiveCommunicator();
-    const std::string skip = mpiCoordinatedSkipReason(comm->ddaIpcMemHandler == nullptr || ddaRoutingOverridden(comm),
-                                                      "DDA IPC not initialised, or env routes away from it");
+    // AlltoAllKernelStaging also runs with RCCL_DDA_THRESHOLD raised, so the pre-kernel copy follows banked calls.
+    const bool followsDdaCap =
+      std::string(::testing::UnitTest::GetInstance()->current_test_info()->name()) == "AlltoAllKernelStaging";
+    const std::string skip =
+      mpiCoordinatedSkipReason(comm->ddaIpcMemHandler == nullptr || ddaRoutingOverridden(comm, followsDdaCap),
+                               "DDA IPC not initialised, or env routes away from it");
     if (!skip.empty()) {
       GTEST_SKIP() << skip;
     }
@@ -335,6 +340,8 @@ protected:
   // copy in between, syncs once and checks each result. lateRank waits kA2aLateRankDelay before it enqueues.
   void runAlltoAllStaging(const std::vector<size_t>& perPeerBytes, ncclDataType_t dtype, bool inPlace, int lateRank) {
     ncclComm* comm = getActiveCommunicator();
+    const std::string tag = std::string(inPlace ? "AlltoAll in-place" : "AlltoAll out-of-place") + " late rank " +
+                            std::to_string(lateRank) + (dtype == ncclFloat32 ? " fp32" : " bf16");
     const size_t ddaMax = rcclDdaVmmThreshold(comm, ncclFuncAlltoAll);
     const size_t kernelCopyMax =
       comm->archThresholds != nullptr ? comm->archThresholds->ddaA2aIpcKernelCopyMaxBytes : 0;
@@ -369,15 +376,12 @@ protected:
       char* send = static_cast<char*>(sendArena) + offsets[i];
       char* recv = static_cast<char*>(recvArena) + offsets[i];
       const size_t count = perPeer / elemBytes(dtype);
-      int algo = -1;
-      int protocol = -1;
-      int maxChannels = -1;
-      ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAlltoAll, count, dtype, ncclSum, send, recv,
-                                                     0, &algo, &protocol, &maxChannels));
       const bool dda = total <= ddaMax;
-      EXPECT_EQ(dda, algo == static_cast<int>(RCCL_DDA_IPC)) << "Rank " << rank_ << ": total " << total << " algo "
-                                                             << algo;
-      ASSERT_MPI_EQ(dda, algo == static_cast<int>(RCCL_DDA_IPC));
+      expectAlgo(ncclFuncAlltoAll, count, dtype, send, recv, dda ? static_cast<int>(RCCL_DDA_IPC) : -1,
+                 tag + " total=" + std::to_string(total));
+      if (HasFailure()) {
+        return;
+      }
       if (!dda) {
         continue;
       }
@@ -439,12 +443,8 @@ protected:
         break;
       }
     }
-    const std::string tag = std::string(inPlace ? "AlltoAll in-place" : "AlltoAll out-of-place") + " late rank " +
-                            std::to_string(lateRank) + (dtype == ncclFloat32 ? " fp32" : " bf16");
     EXPECT_TRUE(ok) << "Rank " << rank_ << ": " << tag << ": " << detail;
-    int badRanks = ok ? 0 : 1;
-    MPI_Allreduce(MPI_IN_PLACE, &badRanks, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
-    EXPECT_EQ(0, badRanks) << tag << ": " << badRanks << " rank(s) received wrong values";
+    expectAllRanksOk(ok, tag + " received wrong values");
   }
 
   // The Broadcast DDA IPC cap on this comm (the arch table's, as bcDdaIpcExpected leaves the env alone).
