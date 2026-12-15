@@ -562,6 +562,8 @@ if(BUILD_TESTS)
     # The gfx942 b128 global-aperture builtins fault on those pointers; use the
     # nontemporal dword-pair fallback in op128.h for this target only.
     target_compile_definitions(rccl-UnitTestsFixtures PRIVATE DWORDX4_INTRINSICS_FORCE_OFF)
+    # Except the Flow tests: they build the device API as an application kernel does, so they run its b128 LL path.
+    set_source_files_properties(DeviceApiFlowTests.cpp PROPERTIES COMPILE_OPTIONS -UDWORDX4_INTRINSICS_FORCE_OFF)
 
     target_include_directories(rccl-UnitTestsFixtures PRIVATE
       ${PROJECT_BINARY_DIR}/hipify/src/device
