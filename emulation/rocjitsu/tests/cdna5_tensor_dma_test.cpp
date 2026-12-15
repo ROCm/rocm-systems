@@ -794,6 +794,7 @@ TEST(Gfx1250ExecutionTest, DenseTensorRowsPreserveAddressesAndPublishOnlyTheTile
   KfdProcess process(kPid);
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  TensorDmaIssuePlugin &issue_observer = install_tensor_dma_issue_observer(sim);
   auto *cu = sim.cu();
   auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
   ASSERT_NE(wf, nullptr);
@@ -839,6 +840,11 @@ TEST(Gfx1250ExecutionTest, DenseTensorRowsPreserveAddressesAndPublishOnlyTheTile
       const uint32_t bytes = kWidth * kHeight * size;
       const std::vector<amdgpu::TensorDmaLdsRange> ranges{{lds, bytes}};
       EXPECT_EQ(tensor_dma_lds_ranges(state), ranges);
+      issue_observer.issues.clear();
+      report_issued_tensor_dma(*wf, state);
+      ASSERT_EQ(issue_observer.issues.size(), 1u);
+      EXPECT_TRUE(issue_observer.issues.front().is_load);
+      EXPECT_EQ(issue_observer.issues.front().lds_ranges, ranges);
       std::vector<uint64_t> addresses(kWidth * kHeight);
       ASSERT_TRUE(materialize_observed_addresses(&desc, addresses));
       for (uint32_t offset = 0; offset < ((kHeight - 1) * stride + kWidth) * size; ++offset) {

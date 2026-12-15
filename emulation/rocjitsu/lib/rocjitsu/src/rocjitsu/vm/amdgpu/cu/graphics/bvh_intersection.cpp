@@ -105,13 +105,13 @@ void complete_bvh_intersection(Wavefront &wf, ComputeUnitCore &cu, const VectorM
   const uint64_t flags = wf.cu().arithmetic_flags();
   const int status =
       state.wf_size == 32
-          ? rj_arith_image_bvh_intersect_ray_w32(
+          ? rj_internal_arith_image_bvh_intersect_ray_w32(
                 flags, uint32_t(state.exec_mask), 0, d, state.response_data.data(), stride,
                 uint32_t(state.lane_mask), access.rays.data(), &access.controls)
-          : rj_arith_image_bvh_intersect_ray_w64(
+          : rj_internal_arith_image_bvh_intersect_ray_w64(
                 flags, state.exec_mask, 0, d, state.response_data.data(), stride, state.lane_mask,
                 access.rays.data(), &access.controls);
-  if (status != RJ_ARITH_SUCCESS) {
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return;
   }

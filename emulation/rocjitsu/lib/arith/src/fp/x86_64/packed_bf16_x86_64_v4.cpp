@@ -14,9 +14,9 @@ namespace {
 
 // Widen the selected BF16 half exactly and apply its packed sign modifier.
 __m512 input(__m512i bits, uint32_t mode) {
-  bits = mode & RJ_ARITH_ALU_HIGH_A ? _mm512_and_si512(bits, _mm512_set1_epi32(-65536))
-                                    : _mm512_slli_epi32(bits, 16);
-  if (mode & RJ_ARITH_ALU_NEG_A) {
+  bits = mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? _mm512_and_si512(bits, _mm512_set1_epi32(-65536))
+                                             : _mm512_slli_epi32(bits, 16);
+  if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
     bits = _mm512_xor_si512(bits, _mm512_set1_epi32(INT32_MIN));
   }
   return _mm512_castsi512_ps(bits);
@@ -61,7 +61,7 @@ __m512i compute(__m512i a, __m512i b, __m512i c, uint32_t mode, bool saturate) {
     result =
         _mm512_mask_mov_epi32(result, overflow, _mm512_sub_epi32(result, _mm512_set1_epi32(1)));
   }
-  if (mode & RJ_ARITH_ALU_CLAMP) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     // All negative encodings and positive NaNs clamp to zero, positive infinity to one.
     auto zero = _mm512_setzero_si512();
     auto negative = _mm512_cmpgt_epi32_mask(result, _mm512_set1_epi32(0x7fff));

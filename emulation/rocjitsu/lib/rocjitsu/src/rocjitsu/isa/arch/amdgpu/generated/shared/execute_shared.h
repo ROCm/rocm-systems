@@ -324,7 +324,7 @@ inline void execute_s_get_barrier_state_sop1([[maybe_unused]] Inst &inst,
   bool source_is_m0 = static_cast<uint32_t>(inst.ssrc0.encoding_value()) ==
                       amdgpu::scalar_m0_selector(wf.cu().arch());
   int32_t barrier_id = amdgpu::barrier_operand_id(source, source_is_m0);
-  amdgpu::RegisterAccess(wf).write_scalar(inst.sdst, wf.barrier_state(barrier_id));
+  amdgpu::RegisterAccess(wf).write_scalar(inst.sdst, wf.read_barrier_state(barrier_id));
 }
 
 template <typename Inst>
