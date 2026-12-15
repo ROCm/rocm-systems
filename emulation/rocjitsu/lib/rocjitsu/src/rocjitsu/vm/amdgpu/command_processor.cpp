@@ -5062,8 +5062,9 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   }
   // A workgroup needs an allowed pair with its LDS and, on one of the pair's
   // compute units, register blocks wide enough for its waves and room for all
-  // of them once idle.
-  if (dp.wgp_mode && !wgp_placeable) {
+  // of them once idle. Placement sees the capped request, so a request wider
+  // than every block is rejected here.
+  if (dp.wgp_mode && (!wgp_placeable || sgprs > sgpr_limit || vgprs > vgpr_limit)) {
     return {.status = AqlAdmissionStatus::Unsupported,
             .diagnostic = AqlPacketDiagnostic::WgpTopologyUnavailable};
   }

@@ -2389,6 +2389,8 @@ struct WgpRegisterCase {
     /// XCD 0 holds a pair whose first CU has 128-VGPR blocks and whose second
     /// has 256-VGPR blocks. XCD 1 holds a pair with 128-VGPR blocks.
     OneWideHalf,
+    /// Each XCD holds a pair with 128-VGPR blocks, so no CU can run the waves.
+    NarrowEverywhere,
   };
   Layout layout;
   bool masked; // Enable every compute unit through the queue's CU mask.
@@ -2404,6 +2406,9 @@ void PrintTo(const WgpRegisterCase &test, std::ostream *out) {
     break;
   case WgpRegisterCase::Layout::OneWideHalf:
     *out << "OneWideHalf";
+    break;
+  case WgpRegisterCase::Layout::NarrowEverywhere:
+    *out << "NarrowEverywhere";
     break;
   }
   *out << (test.masked ? "_Masked" : "_Unmasked");
@@ -2426,6 +2431,9 @@ protected:
     case WgpRegisterCase::Layout::OneWideHalf:
       SetUpXcds(wgp("wgp0", cu("cu0", 32, 128) + ", " + cu("cu1")), cu("cu[0:2]", 32, 128), 2);
       break;
+    case WgpRegisterCase::Layout::NarrowEverywhere:
+      SetUpXcds(cu("cu[0:2]", 32, 128), cu("cu[0:2]", 32, 128), 2);
+      break;
     }
   }
 };
@@ -2445,13 +2453,23 @@ TEST_P(KfdWgpRegisterTest, WgpModeWorkRunsOnlyOnCusWithWideEnoughRegisterBlocks)
   ASSERT_EQ(results.size(), 2u);
   for (uint32_t owner = 0; owner < results.size(); ++owner) {
     SCOPED_TRACE(owner);
+    const std::vector<uint64_t> &shares = results[owner].workgroups_per_xcd;
+    ASSERT_EQ(shares.size(), 2u);
+    if (GetParam().layout == WgpRegisterCase::Layout::NarrowEverywhere) {
+      // Admission rejects a request wider than every CU's blocks and faults
+      // the queue.
+      EXPECT_EQ(results[owner].read_id, 0u);
+      EXPECT_TRUE(results[owner].faulted);
+      EXPECT_EQ(results[owner].signal, 1u);
+      EXPECT_EQ(shares[0], 0u);
+      EXPECT_EQ(shares[1], 0u);
+      continue;
+    }
     EXPECT_EQ(results[owner].read_id, 1u);
     EXPECT_FALSE(results[owner].faulted);
     EXPECT_EQ(results[owner].signal, 0u);
     // Only XCD 0 has a CU whose blocks are wide enough, whichever XCD owns
     // the queue, and with OneWideHalf its waves run only on the wide half.
-    const std::vector<uint64_t> &shares = results[owner].workgroups_per_xcd;
-    ASSERT_EQ(shares.size(), 2u);
     EXPECT_EQ(shares[0], 2u);
     EXPECT_EQ(shares[1], 0u);
     const std::vector<uint32_t> &output = results[owner].output;
@@ -2471,7 +2489,9 @@ INSTANTIATE_TEST_SUITE_P(
                       WgpRegisterCase{WgpRegisterCase::Layout::NarrowXcd, false},
                       WgpRegisterCase{WgpRegisterCase::Layout::NarrowXcd, true},
                       WgpRegisterCase{WgpRegisterCase::Layout::OneWideHalf, false},
-                      WgpRegisterCase{WgpRegisterCase::Layout::OneWideHalf, true}));
+                      WgpRegisterCase{WgpRegisterCase::Layout::OneWideHalf, true},
+                      WgpRegisterCase{WgpRegisterCase::Layout::NarrowEverywhere, false},
+                      WgpRegisterCase{WgpRegisterCase::Layout::NarrowEverywhere, true}));
 
 struct WgpOnePairCase {
   enum class Layout : uint8_t {
