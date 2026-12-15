@@ -8,6 +8,7 @@
 #include "rocjitsu/code/consan/encoding.h"
 #include "rocjitsu/code/consan/image/artifact.h"
 #include "rocjitsu/code/consan/target.h"
+#include "rocjitsu/code/kernel_descriptor_abi.h"
 #include "rocjitsu/hooks/consan/api.h"
 #include "rocjitsu/hooks/consan/runtime_core.h"
 #include "rocjitsu/hooks/consan/testing.h"
@@ -88,6 +89,7 @@ struct EntryBinding {
   uint64_t kernel_object = 0;
   uint32_t kernarg_alignment = 0;
   bool dynamic_callstack = false;
+  uint32_t original_kernarg_hint = 0;
   std::shared_ptr<const Manifest> facts;
 };
 
@@ -518,8 +520,11 @@ public:
     std::set<uint64_t> objects;
     std::set<uint64_t> symbols;
     bool valid = true;
+    std::string mismatch = "loaded HSA symbols/resources do not match complete image facts";
     const std::vector<ImageEntryFacts> &inventory =
         module->facts ? module->facts->entries : module->native_image->inventory.entries;
+    const std::vector<uint8_t> &original =
+        module->capture ? module->capture->original : module->native_image->original;
     for (const ImageEntryFacts &entry : inventory) {
       EntryBinding binding = {.key = entry.key,
                               .disposition = entry.disposition,
@@ -528,7 +533,19 @@ public:
                               .kernel_object = 0,
                               .kernarg_alignment = 0,
                               .dynamic_callstack = false,
+                              .original_kernarg_hint = 0,
                               .facts = {}};
+      // The verified descriptor's zero hint is observable through ROCR even
+      // when metadata gives a nonzero effective argument extent. Retain both:
+      // the hint is the HSA query contract, the extent bounds argument access.
+      constexpr size_t kHintOffset = offsetof(rocjitsu::amdhsa::kernel_descriptor_t, kernarg_size);
+      if (entry.key > original.size() ||
+          original.size() - entry.key < kHintOffset + sizeof(uint32_t)) {
+        valid = false;
+        break;
+      }
+      binding.original_kernarg_hint =
+          *wire::read_u32(original, static_cast<size_t>(entry.key) + kHintOffset);
       const std::string symbol = entry.binding.name + ".kd";
       status = core_.hsa_executable_get_symbol_by_name_fn(executable, symbol.c_str(),
                                                           &module->agent, &binding.symbol);
@@ -559,7 +576,7 @@ public:
             binding.symbol, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_DYNAMIC_CALLSTACK,
             &binding.dynamic_callstack);
       }
-      uint32_t expected_kernarg = entry.binding.original_kernarg_bytes;
+      uint32_t expected_kernarg = binding.original_kernarg_hint;
       if (entry.selected) {
         binding.facts = std::shared_ptr<const Manifest>(module->facts, &*entry.selected);
         const std::optional<rocjitsu::KernargExtensionLayout> wrapper =
@@ -577,6 +594,15 @@ public:
           !std::has_single_bit(binding.kernarg_alignment) || binding.kernarg_alignment < 8 ||
           group != entry.binding.prepared_group_bytes ||
           private_bytes != entry.binding.prepared_private_bytes) {
+        mismatch += " for " + entry.binding.name +
+                    " (status=" + std::to_string(static_cast<uint32_t>(status)) +
+                    ", kernarg=" + std::to_string(kernarg) + "/" +
+                    std::to_string(expected_kernarg) +
+                    ", alignment=" + std::to_string(binding.kernarg_alignment) +
+                    ", group=" + std::to_string(group) + "/" +
+                    std::to_string(entry.binding.prepared_group_bytes) +
+                    ", private=" + std::to_string(private_bytes) + "/" +
+                    std::to_string(entry.binding.prepared_private_bytes) + ")";
         valid = false;
         break;
       }
@@ -589,7 +615,7 @@ public:
     if (closed_ || status_ != RuntimeStatus::Success || find_module_locked(executable) != module)
       return reject_locked("freeze admission ended during HSA symbol queries");
     if (!valid || bindings.size() != inventory.size())
-      return reject_locked("loaded HSA symbols/resources do not match complete image facts");
+      return reject_locked(mismatch);
     const auto collides = [&](const std::shared_ptr<Module> &other) {
       return other != module && std::ranges::any_of(other->entries, [&](const EntryBinding &entry) {
                return objects.contains(entry.kernel_object) ||
@@ -620,7 +646,7 @@ public:
           }
           const uint32_t *original = nullptr;
           if (attribute == HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_KERNARG_SEGMENT_SIZE) {
-            original = &entry.binding.original_kernarg_bytes;
+            original = &entry.original_kernarg_hint;
           } else if (attribute == HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_KERNARG_SEGMENT_ALIGNMENT) {
             original = &entry.kernarg_alignment;
           } else if (attribute == HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_GROUP_SEGMENT_SIZE) {
