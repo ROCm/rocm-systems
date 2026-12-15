@@ -19,7 +19,8 @@
 #   Sourced (CI):  source build-ci-images-matrix.sh
 #                  -> sets shell vars build_CI_images_matrix and ci_images (see
 #                     plan_ci_images) from the env vars CAN_PUSH_IMAGES,
-#                     CHANGED_DOCKERFILE, FULL_CI_IMAGES_MATRIX, CI_IMAGES,
+#                     CHANGED_DOCKERFILE, FULL_CI_IMAGES_MATRIX,
+#                     CANDIDATE_CI_IMAGES (from candidate-ci-images.sh),
 #                     NIGHTLY_BUILD, and NIGHTLY_RECENT_BUILDS (querying GHCR
 #                     for nightly rows)
 #   Tests:         bash build-ci-images-matrix.sh --test
@@ -65,9 +66,9 @@ _image_published() {
 # Emit the matrix of images to (re)build on stdout. Progress notes go to stderr
 # so stdout carries only the JSON result.
 # Args: changed_dockerfile ("1" or other) full_ci_images_matrix (JSON)
-#       ci_images (JSON map: "<sp>-<rv>" -> {ci_image, ci_image_cache})
+#       candidate_ci_images (JSON map: "<sp>-<rv>" -> {ci_image, ci_image_cache})
 compute_build_set() {
-  local changed_dockerfile="$1" full_ci_images_matrix="$2" ci_images="$3"
+  local changed_dockerfile="$1" full_ci_images_matrix="$2" candidate_ci_images="$3"
 
   if [ "${changed_dockerfile}" = "1" ]; then
     printf '%s' "${full_ci_images_matrix}"
@@ -80,7 +81,7 @@ compute_build_set() {
   # A nightly row is (re)built when its image is missing.
   for key in $(printf '%s' "${nightly_matrix}" \
       | jq -r '.include[] | "\(.supported_platforms)-\(.rocm_versions)"'); do
-    img=$(printf '%s' "${ci_images}" | jq -r --arg k "${key}" '.[$k].ci_image')
+    img=$(printf '%s' "${candidate_ci_images}" | jq -r --arg k "${key}" '.[$k].ci_image')
     if ! _image_published "${img}"; then
       echo "Nightly image not yet published, will build: ${key}" >&2
       to_build="${to_build}${key} "
@@ -96,16 +97,16 @@ compute_build_set() {
 # ROCm's nightly publish (about 00:00 UTC) and the refresh by
 # hipfile-image-update-nightly.yml (about 08:00 UTC), or after that refresh
 # fails, so the older image is usually a day old.
-# Prints the updated ci_images on stdout, and a notice for each row it changes
+# Prints the ci_images to use on stdout, and a notice for each row it changes
 # on stderr. Fails, with an error that says what to do, if a row has no
 # published image in recent_builds.
-# Args: ci_images (JSON map: "<sp>-<rv>" -> {ci_image, ci_image_cache})
+# Args: candidate_ci_images (JSON map: "<sp>-<rv>" -> {ci_image, ci_image_cache})
 #       full_ci_images_matrix (JSON)
-#       nightly_build (the build id the nightly ci_images end with)
+#       nightly_build (the build id the nightly candidate_ci_images end with)
 #       recent_builds (space-separated build ids, newest first)
 use_published_nightly() {
-  local ci_images="$1" full_ci_images_matrix="$2" nightly_build="$3" recent_builds="$4"
-  local nightly_matrix key img prefix candidate fallback
+  local candidate_ci_images="$1" full_ci_images_matrix="$2" nightly_build="$3" recent_builds="$4"
+  local ci_images="${candidate_ci_images}" nightly_matrix key img prefix candidate fallback
 
   nightly_matrix=$(filter_nightly_rows "${full_ci_images_matrix}")
   for key in $(printf '%s' "${nightly_matrix}" \
@@ -115,11 +116,11 @@ use_published_nightly() {
       continue
     fi
 
-    # ci-images.sh ends a nightly image's tag with the build id, so another
-    # build's image has the same name with that build id instead.
+    # candidate-ci-images.sh ends a nightly image's tag with the build id, so
+    # another build's image has the same name with that build id instead.
     prefix="${img%"${nightly_build}"}"
     if [ -z "${nightly_build}" ] || [ "${prefix}" = "${img}" ]; then
-      echo "::error title=Unexpected nightly CI image name::${key}'s CI image ${img} isn't published, and its tag doesn't end with the nightly build id '${nightly_build}', so the older images to use instead can't be named. Check that util/ci-images.sh still ends nightly tags with the build id that util/resolve-rocm-nightly.sh reports." >&2
+      echo "::error title=Unexpected nightly CI image name::${key}'s CI image ${img} isn't published, and its tag doesn't end with the nightly build id '${nightly_build}', so the older images to use instead can't be named. Check that util/candidate-ci-images.sh still ends nightly tags with the build id that util/resolve-rocm-nightly.sh reports." >&2
       return 1
     fi
 
@@ -145,23 +146,24 @@ use_published_nightly() {
 
 # Decides which images to build and which the jobs use, and sets:
 #   build_CI_images_matrix  the images build_CI_image builds
-#   ci_images               the images the jobs use, keyed like ci_images_in
+#   ci_images               the images the jobs use, keyed like
+#                           candidate_ci_images
 # A run that can push builds what compute_build_set says. A run that can't
 # push builds nothing, and uses the published images, falling back to older
 # nightly images where it has to. It fails, with an error that says what to
 # do, if it changes a Dockerfile, since its jobs couldn't use the images it
 # built.
 # Args: can_push ("true" or other) changed_dockerfile ("1" or other)
-#       full_ci_images_matrix (JSON) ci_images_in (JSON map)
+#       full_ci_images_matrix (JSON) candidate_ci_images (JSON map)
 #       nightly_build recent_builds (as for use_published_nightly)
 plan_ci_images() {
   local can_push="$1" changed_dockerfile="$2" full_ci_images_matrix="$3"
-  local ci_images_in="$4" nightly_build="$5" recent_builds="$6"
+  local candidate_ci_images="$4" nightly_build="$5" recent_builds="$6"
 
   if [ "${can_push}" = "true" ]; then
-    build_CI_images_matrix=$(compute_build_set \
-      "${changed_dockerfile}" "${full_ci_images_matrix}" "${ci_images_in}") || return 1
-    ci_images="${ci_images_in}"
+    build_CI_images_matrix=$(compute_build_set "${changed_dockerfile}" \
+      "${full_ci_images_matrix}" "${candidate_ci_images}") || return 1
+    ci_images="${candidate_ci_images}"
     return 0
   fi
 
@@ -170,7 +172,7 @@ plan_ci_images() {
     return 1
   fi
 
-  ci_images=$(use_published_nightly "${ci_images_in}" \
+  ci_images=$(use_published_nightly "${candidate_ci_images}" \
     "${full_ci_images_matrix}" "${nightly_build}" "${recent_builds}") || return 1
   build_CI_images_matrix='{"include":[]}'
 }
@@ -286,7 +288,7 @@ _run_tests() {
     '{"include":[{"supported_platforms":"ubuntu","rocm_versions":"nightly"}]}' || failures=$((failures+1))
 
   # Fixtures for the runs that can't push: nightly tags end with the build id,
-  # as ci-images.sh makes them.
+  # as candidate-ci-images.sh makes them.
   local NEW="20260603-300" MID="20260602-200" OLD="20260601-100"
   local RECENT="${NEW} ${MID} ${OLD}"
   local IMAGES_NEW='{
@@ -411,7 +413,7 @@ if [ "${BASH_SOURCE[0]}" != "${0}" ]; then
   # SC2153: the UPPER_CASE names are CI env vars, not typos of the lowercase args.
   # shellcheck disable=SC2153
   plan_ci_images "${CAN_PUSH_IMAGES}" "${CHANGED_DOCKERFILE}" "${FULL_CI_IMAGES_MATRIX}" \
-    "${CI_IMAGES}" "${NIGHTLY_BUILD}" "${NIGHTLY_RECENT_BUILDS}" || return 1
+    "${CANDIDATE_CI_IMAGES}" "${NIGHTLY_BUILD}" "${NIGHTLY_RECENT_BUILDS}" || return 1
 else
   case "${1:-}" in
     --test) _run_tests ;;
