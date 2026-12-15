@@ -3691,6 +3691,13 @@ bool KernelBlitManager::copyBuffer(device::Memory& srcMemory, device::Memory& ds
   if (useLimitedP2pBlitWg) {
     constexpr uint32_t kLimitWgForKernelP2p = 16;
     blitWg = kLimitWgForKernelP2p;
+  } else if (flagIsDefault(DEBUG_CLR_LIMIT_BLIT_WG) &&
+             dev().isa().versionMajor() == 12 && dev().isa().versionMinor() == 5) {
+    // One workgroup per CU is 25% occupancy on gfx12.5, too few loads in flight to cover
+    // memory latency: 7.38 -> 17.23 TB/s on gfx1250. Other blits read limit_blit_wg_
+    // unchanged.
+    constexpr uint32_t kBlitWgMultiplierForLocalCopy = 8;
+    blitWg *= kBlitWgMultiplierForLocalCopy;
   }
 
   if (!useShaderCopyPath) {
