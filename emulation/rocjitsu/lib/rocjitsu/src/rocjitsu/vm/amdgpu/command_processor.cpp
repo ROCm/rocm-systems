@@ -3918,10 +3918,17 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
   dp.pm4_failure = queue.commands.submissions.front().failure;
   std::ranges::copy_n(regs.begin() + kPm4ComputeUserData0, dp.num_user_sgprs,
                       dp.user_sgprs.begin());
-  // As for AQL, the request is capped at the widest block, and placement skips
-  // CUs whose blocks are narrower.
-  dp.sgprs_per_wf = std::min(kernel_wave_sgprs(arch, rsrc1),
-                             widest_sgpr_block(cus_, cus_[0]->config().sgprs_per_wf));
+  // In WGP mode, as for AQL, the request is capped at the widest block, and
+  // placement skips CUs whose blocks are narrower. CU-mode placement does not
+  // check register widths, so a CU-mode launch is limited by the first CU's
+  // blocks.
+  const bool wgp_mode = RJ_AMDHSA_BITS_GET(rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE);
+  const uint32_t sgpr_limit = wgp_mode ? widest_sgpr_block(cus_, cus_[0]->config().sgprs_per_wf)
+                                       : cus_[0]->sgpr_allocation_block_size();
+  const uint32_t vgpr_limit = wgp_mode
+                                  ? widest_vgpr_block(cus_, cus_[0]->vgpr_allocation_block_size())
+                                  : cus_[0]->vgpr_allocation_block_size();
+  dp.sgprs_per_wf = std::min(kernel_wave_sgprs(arch, rsrc1), sgpr_limit);
   const auto granule = descriptor_vgpr_count_granule_for_wavefront(arch, dp.kernel_wave_size);
   if (!granule) {
     return emit_error.emit() << "unsupported PM4 wave size";
@@ -3941,7 +3948,7 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
     }
     dp.vgprs_per_wf += dp.shared_vgpr_count;
   }
-  if (dp.vgprs_per_wf > widest_vgpr_block(cus_, cus_[0]->vgpr_allocation_block_size())) {
+  if (dp.vgprs_per_wf > vgpr_limit) {
     return emit_error.emit() << "PM4 launch exceeds available VGPRs";
   }
   dp.initial_mode_raw = initial_mode_from_compute_pgm_rsrc1(rsrc1, arch);
@@ -3957,7 +3964,7 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
   dp.enable_wg_id_z = RJ_AMDHSA_BITS_GET(rsrc2, COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Z);
   dp.enable_wg_info = RJ_AMDHSA_BITS_GET(rsrc2, COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_INFO);
   dp.enable_vgpr_workitem_id = RJ_AMDHSA_BITS_GET(rsrc2, COMPUTE_PGM_RSRC2_ENABLE_VGPR_WORKITEM_ID);
-  dp.wgp_mode = RJ_AMDHSA_BITS_GET(rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE);
+  dp.wgp_mode = wgp_mode;
   dp.group_segment_fixed_size =
       RJ_AMDHSA_BITS_GET(rsrc2, COMPUTE_PGM_RSRC2_GRANULATED_LDS_SIZE) * 512;
   if (arch_is_rdna(arch) && dp.group_segment_fixed_size > arch_lds_bytes(arch)) {

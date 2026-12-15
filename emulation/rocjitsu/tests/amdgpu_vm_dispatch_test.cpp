@@ -1252,11 +1252,12 @@ struct ShaderEngineOutsideAnXcd {
   amdgpu::L2Cache *l2 = nullptr;
   amdgpu::GpuMemory *memory = nullptr;
 
-  void initialize(std::string_view arch, Layout layout, bool declared_wgp) {
+  /// @param cus The two compute units' topology entries.
+  void initialize(std::string_view arch, Layout layout, bool declared_wgp,
+                  const std::string &cus = R"({"name": "cu[0:2]", "type": "compute_unit"})") {
     const std::string header = R"({"config_version": 1, "max_ticks": 10000, "num_threads": 1,
         "vm": {"arch": ")" + std::string(arch) +
                                R"("}, "topology": {"root": )";
-    const std::string cus = R"({"name": "cu[0:2]", "type": "compute_unit"})";
     const std::string se_json =
         R"({"name": "se", "type": "shader_engine", "children": [)" +
         std::string(layout == Layout::L2BesideEngine ? ""
@@ -1450,6 +1451,62 @@ TEST(RdnaDispatchTest, ShaderEngineOutsideAnXcdSharesOneOrderedAppendCounter) {
     f.se->compute_unit(0)->gws_device().access_gds(
         rocjitsu::IsaFamily::Rdna2, 0,
         [](const amdgpu::Lds &gds) { EXPECT_EQ(gds.read32(0), 2u); });
+  }
+}
+
+TEST(RdnaDispatchTest, CuModePm4LaunchOnAMixedWidthWgpFailsAtLaunch) {
+  // The WGP's first CU has 128-VGPR blocks and its second 256-VGPR blocks.
+  // CU-mode placement does not check register widths, so a CU-mode shader
+  // that needs 184 VGPRs must fail at launch rather than run on the first CU.
+  // A WGP-mode workgroup runs on the wide half.
+  using namespace rocjitsu::amdhsa;
+  constexpr uint64_t kCode = 0x8000, kIb = 0x4000;
+  constexpr uint32_t kVgprs = 184;
+  const auto cu = [](const std::string &name, uint32_t vgprs) {
+    return R"({"name": ")" + name + R"(", "type": "compute_unit", "config": [
+        {"key": "sgprs_per_wf", "value": "128"},
+        {"key": "vgprs_per_wf", "value": ")" +
+           std::to_string(vgprs) + R"("}]})";
+  };
+  for (const bool wgp_mode : {false, true}) {
+    SCOPED_TRACE(wgp_mode);
+    ShaderEngineOutsideAnXcd f;
+    ASSERT_NO_FATAL_FAILURE(f.initialize("rdna4", ShaderEngineOutsideAnXcd::Layout::Root, true,
+                                         cu("cu0", 128) + ", " + cu("cu1", 256)));
+    ASSERT_EQ(f.se->compute_unit(0)->vgpr_allocation_block_size(), 128u);
+    ASSERT_EQ(f.se->compute_unit(1)->vgpr_allocation_block_size(), 256u);
+    const auto end = build_s_endpgm(rocjitsu::IsaFamily::Rdna4);
+    ASSERT_TRUE(end.succeeded());
+    f.memory->write32(kCode, end.value());
+    uint32_t rsrc1 = 0;
+    // Wave32 VGPRs are allocated in granules of 8.
+    RJ_AMDHSA_BITS_SET(rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WORKITEM_VGPR_COUNT, kVgprs / 8 - 1);
+    RJ_AMDHSA_BITS_SET(rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE, wgp_mode);
+    std::vector<uint32_t> words;
+    append_pm4(words, amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputeNumThreadX, 32, 1, 1});
+    append_pm4(words, amdgpu::Pm4Opcode::SetShReg,
+               {amdgpu::kPm4ComputePgmLo, uint32_t(kCode >> 8), 0});
+    append_pm4(words, amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmRsrc1, rsrc1, 0});
+    append_pm4(words, amdgpu::Pm4Opcode::DispatchDirect, {1, 1, 1, 1u | (1u << 15)});
+    amdgpu::ComputeQueueConfig queue;
+    queue.queue_id = 71;
+    ASSERT_TRUE(f.cp->register_drm_queue(std::move(queue)));
+    f.memory->load_image(reinterpret_cast<const uint8_t *>(words.data()), words.size() * 4, kIb);
+    std::vector<bool> completions;
+    amdgpu::Pm4Submission submission;
+    submission.buffers.push_back({kIb, uint32_t(words.size())});
+    submission.complete = [&](bool ok) { completions.push_back(ok); };
+    ASSERT_TRUE(f.cp->submit_pm4(71, 0, std::move(submission)));
+    f.engine->run();
+    EXPECT_EQ(completions, std::vector<bool>{wgp_mode});
+    EXPECT_EQ(f.cp->queue_faulted_for_test(71, 0), !wgp_mode);
+    if (wgp_mode) {
+      ASSERT_EQ(f.halts->snapshots().size(), 1u);
+      EXPECT_EQ(f.halts->snapshots()[0].cu_id, f.se->compute_unit(1)->id());
+    } else {
+      EXPECT_EQ(f.cp->dispatched_workgroups(), 0u);
+      EXPECT_TRUE(f.halts->snapshots().empty());
+    }
   }
 }
 
