@@ -4375,7 +4375,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             NAME RocjitsuLibraryAbi.PrivateRegisterAccessors
             COMMAND
                 ${CMAKE_COMMAND} -DNM=${CMAKE_NM}
-                -DLIBRARY=$<TARGET_FILE:rocjitsu_shared> -P
+                -DLIBRARY=$<TARGET_FILE:rocjitsu_shared>
+                -DVPTR=$<AND:$<BOOL:${RJ_ENABLE_UBSAN}>,$<BOOL:${RJ_UBSAN_VPTR}>>
+                -P
                 ${CMAKE_CURRENT_SOURCE_DIR}/check_private_register_exports.cmake
         )
     endif()

@@ -333,6 +333,8 @@ if(BUILD_TESTS)
     device/DdaAllReduceFabricLL128PeerParTests.cpp
     # Also in rccl-UnitTestsFixtures; this copy runs the production b128 user-buffer loads and stores.
     device/DdaAllGatherFabricLL128Tests.cpp
+    # Also in rccl-UnitTestsFixtures; built here without DWORDX4_INTRINSICS_FORCE_OFF, so it runs the b128 paths.
+    device/DdaAllGatherAllToAllFabricLLTests.cpp
     NetPluginReloadTests.cpp
     GinPluginInitFailTests.cpp
     GinRmaPluginVersionTests.cpp
@@ -512,6 +514,7 @@ if(BUILD_TESTS)
       device/DdaLL128ArchGeometryTests.cpp
       device/DdaReduceScatterFabricLL128PeerParTests.cpp
       device/DdaAllGatherFabricLL128Tests.cpp
+      device/DdaAllGatherAllToAllFabricLLTests.cpp
       device/TestTDM.cpp
       device/TestTdmCopy.cpp
       device/TestTdmReduceCopy.cpp
@@ -519,12 +522,14 @@ if(BUILD_TESTS)
       device/TestLdsTransfer.cpp
       device/GinDeviceTests.cpp
       device/GinBackendMaskDispatch_test.cpp
+      device/GinBarrierFlushOrderTests.cpp
       device/HierarchicalShuffleTests.cpp
       device/NcclUtilityDeviceTests.cpp
       device/SymkWorldPointerGetterTests.cpp
       device/ChannelMaskMapTests.cpp
       device/CoopApplicationBuildTests.cpp
       DeviceApiTests.cpp
+      DeviceApiFlowTests.cpp
       common/main_fixtures.cpp
       common/EnvVars.cpp
       common/GpuCountProbe.cpp
@@ -557,6 +562,8 @@ if(BUILD_TESTS)
     # The gfx942 b128 global-aperture builtins fault on those pointers; use the
     # nontemporal dword-pair fallback in op128.h for this target only.
     target_compile_definitions(rccl-UnitTestsFixtures PRIVATE DWORDX4_INTRINSICS_FORCE_OFF)
+    # Except the Flow tests: they build the device API as an application kernel does, so they run its b128 LL path.
+    set_source_files_properties(DeviceApiFlowTests.cpp PROPERTIES COMPILE_OPTIONS -UDWORDX4_INTRINSICS_FORCE_OFF)
 
     target_include_directories(rccl-UnitTestsFixtures PRIVATE
       ${PROJECT_BINARY_DIR}/hipify/src/device
@@ -1277,6 +1284,7 @@ if(BUILD_TESTS)
       DdaAlltoAllLLBankMPITests.cpp
       HostHierAllReduceMPITests.cpp
       SymmetricAbortCheckModeMPITests.cpp
+      Fp8WidenedReduceScatterMPITests.cpp
     )
 
     # rccl_ep has no library target by default, so the test binary compiles its

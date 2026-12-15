@@ -320,7 +320,8 @@ private:
   void access_pending(RegisterRef reg, uint64_t lanes, uint8_t bytes, bool write,
                       WriteOrder ordered_write_order);
   void check_pending(RegisterRef reg, uint64_t lanes, uint8_t bytes, bool write,
-                     WriteOrder ordered_write_order, const DeferredWrite *deferred);
+                     WriteOrder ordered_write_order, const DeferredWrite *deferred,
+                     uint8_t excluded_bytes = 0);
   void rebuild_mask();
   void clear_destination(const Event &event);
   void record_event(Event &event, bool ordered_native_result);
