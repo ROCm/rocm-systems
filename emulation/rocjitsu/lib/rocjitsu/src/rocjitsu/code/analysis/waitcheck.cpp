@@ -4298,7 +4298,10 @@ uint8_t Analyzer::instruction_register_mask(const Instruction &inst, RegisterRef
       // that half has a pending memory result. The written half remains
       // a definition unless an explicit source reads it too.
       const Operand *dst = inst.dst_operand(0);
-      if (dst && dst->size_bits() == 16 && source_operand_contains(inst, *dst, ref, banks, arch)) {
+      if (dst &&
+          (dst->size_bits() == 16 || (arch == IsaFamily::Rdna4 &&
+                                      amdgpu::fp8_partial_destination(inst.amdgpu_operation()))) &&
+          source_operand_contains(inst, *dst, ref, banks, arch)) {
         bytes |= 0xf & ~amdgpu::valu_operand_bytes(inst, *dst, 0);
       }
       return vgpr_half_mask(bytes);

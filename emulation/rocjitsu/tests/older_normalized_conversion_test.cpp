@@ -4,6 +4,8 @@
 // Decoded normalized conversions: inherited rounding, guest denormals,
 // halfword publication, modifiers, source staging, aliases and masked lanes.
 
+#include "rj_arith/rj_arith.h"
+
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/execution_backend.h"
@@ -148,7 +150,11 @@ TEST(OlderNormalizedConversion, Arithmetic) {
       if (cdna && lanes != 64) {
         continue;
       }
-      for (auto semantics : {ArithmeticSemantics::Loose}) {
+      for (auto semantics :
+           {ArithmeticSemantics::BitExactStrictWithFpStatus, ArithmeticSemantics::Loose}) {
+        if (cdna && semantics != ArithmeticSemantics::Loose) {
+          continue;
+        }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
         config.arithmetic = {semantics};
@@ -241,7 +247,24 @@ TEST(OlderNormalizedConversion, Arithmetic) {
               std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
               ASSERT_NE(instruction, nullptr);
               ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
-              EXPECT_EQ(wave->trapsts(), 0x100U);
+              uint32_t expected_status = 0x100;
+              if (!cdna && !packed &&
+                  semantics == ArithmeticSemantics::BitExactStrictWithFpStatus &&
+                  sample.form != Form::SuppressedDpp && !wave->dx10_clamp()) {
+                for (int lane = 0; lane < lanes; ++lane) {
+                  if (!(wave->exec() >> lane & 1))
+                    continue;
+                  uint32_t raw = sgpr ? 0x3f801fff : a[dpp ? lane ^ 1 : lane];
+                  if (high || e32_high || sdwa)
+                    raw >>= 16;
+                  const uint16_t magnitude = uint16_t(raw) & 0x7fff;
+                  if (magnitude > 0x7c00 && !(magnitude & 0x0200))
+                    expected_status |= RJ_ARITH_EXCEPTION_INVALID;
+                  if (magnitude && magnitude < 0x0400 && (wave->fp_denorm_mode_f16_f64() & 1))
+                    expected_status |= RJ_ARITH_EXCEPTION_INPUT_DENORM;
+                }
+              }
+              EXPECT_EQ(wave->trapsts(), expected_status);
               for (int lane = 0; lane < lanes; ++lane) {
                 const uint32_t old = aliasing_offset == 0   ? a[lane]
                                      : aliasing_offset == 1 ? b[lane]

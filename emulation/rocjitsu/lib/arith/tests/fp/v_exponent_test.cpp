@@ -635,6 +635,68 @@ TEST(FpLdexpF32, ScalarAndSimdAgree) {
 
 // The existing scalar integer model remains the reference when normal lanes
 // use SIMD and neighboring exceptional lanes require individual repair.
+// Normal chunks precede a single exceptional lane. Aliasing exposes any repeated stores on restart.
+TEST(FpLdexp, SimdRangeAndRestart) {
+  using namespace rocjitsu::arith::test;
+  for (bool half : {false, true}) {
+    auto call = half ? rj_arith_v_ldexp_f16_w32_gfx12 : rj_arith_v_ldexp_f64_w32_gfx12;
+    for (unsigned exceptional : {5u, 8u, 16u, 24u}) {
+      for (unsigned scenario = 0; scenario < 5; ++scenario) {
+        Registers<5, 32> input{};
+        for (int i = 0; i < 32; ++i) {
+          input.v[0][i] = half ? 0x3c00 : 0;
+          input.v[1][i] = 0x3ff00000;
+          input.v[2][i] = 1;
+        }
+        if (scenario ==
+            0) { // 1.5 overflows. Its nonzero fraction exposes a NaN on a bad fast path.
+          input.v[0][exceptional] = half ? 0x3e00 : 0;
+          input.v[1][exceptional] = 0x3ff80000;
+          input.v[2][exceptional] = half ? 16 : 1024;
+        } else if (scenario == 1 || scenario == 2) {
+          input.v[0][exceptional] = 1;
+          input.v[1][exceptional] = scenario == 1 ? 0 : 0x7ff00000;
+          if (half && scenario == 2) {
+            input.v[0][exceptional] = 0x7c01;
+          }
+          input.v[2][exceptional] = half || scenario == 2 ? 1 : 52;
+        } else { // Both ends of the normal output range, with every lane eligible for SIMD.
+          input.v[2][exceptional] = scenario == 3 ? (half ? -14 : -1022) : (half ? 15 : 1023);
+        }
+        for (uint64_t flags :
+             {uint64_t(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT),
+              uint64_t(RJ_ARITH_SEMANTICS_LOOSE | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)}) {
+          for (int alias : {0, 1, 2}) {
+            if (half && alias == 1) {
+              continue;
+            }
+            uint32_t exec =
+                scenario < 3 && exceptional != 5 ? 0x55555555u | (1u << exceptional) : ~0u;
+            auto reference = input;
+            const uint32_t mode =
+                flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS ? RJ_ARITH_ALU_CLAMP : 0;
+            ASSERT_EQ(
+                call(flags, exec, mode, reference.v + alias, reference.v, reference.v + 2, nullptr),
+                RJ_ARITH_SUCCESS);
+            for (auto cpu : supported_cpu_levels()) {
+              auto actual = input;
+              ASSERT_EQ(
+                  call(flags | cpu, exec, mode, actual.v + alias, actual.v, actual.v + 2, nullptr),
+                  RJ_ARITH_SUCCESS);
+              for (int word = 0; word < (half ? 1 : 2); ++word) {
+                for (int i = 0; i < 32; ++i) {
+                  EXPECT_EQ(actual.v[alias + word][i], reference.v[alias + word][i])
+                      << exceptional << '/' << scenario;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST(FpLdexpF64, SimdMatchesInheritedScalar) {
   using namespace rocjitsu::arith::test;
   auto input = make_ldexp_inputs<64, 64>();
