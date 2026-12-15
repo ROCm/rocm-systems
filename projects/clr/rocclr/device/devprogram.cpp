@@ -1422,7 +1422,8 @@ std::vector<std::string> Program::ProcessOptions(amd::option::Options* options) 
     amd::Os::getAppPathAndFileName(appName, appPathAndName);
     if ((appName == "Indigo Benchmark.exe") ||
         (appName == "Adobe Premiere Pro.exe") ||
-        (appName == "AfterFX.exe")) {
+        (appName == "AfterFX.exe") ||
+        (appName == "AfterFX (Beta).exe")) {
       optionsVec.push_back("-Xclang");
       optionsVec.push_back("-Wno-error=incompatible-pointer-types");
     }
