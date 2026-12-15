@@ -202,8 +202,6 @@ jobs:
 
     steps:
       - name: Install base dependencies
-        # gdb lets the ConSan end-to-end driver record backtraces of a hung
-        # command before killing it.
         run: |
           sudo -n chmod 1777 /dev/shm
           df -h /dev/shm
@@ -212,7 +210,6 @@ jobs:
             build-essential \
             ca-certificates \
             curl \
-            gdb \
             git \
             libclang-rt-dev \
             libdrm-dev \
@@ -223,6 +220,16 @@ jobs:
             ninja-build \
             tini \
             clang
+
+      # gdb lets the ConSan end-to-end driver record backtraces of a hung
+      # command. It pulls Python updates from Ubuntu's update pockets, which
+      # are sometimes briefly unavailable, so a failed install only loses the
+      # backtraces.
+      - name: Install gdb for ConSan hang reports
+        if: matrix.name == 'release' || matrix.name == 'ubsan-gcc'
+        continue-on-error: true
+        run: |
+          sudo -n DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends gdb
 
       - name: Checkout rocm-systems
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
