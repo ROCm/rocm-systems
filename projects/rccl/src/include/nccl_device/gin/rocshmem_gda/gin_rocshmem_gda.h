@@ -70,6 +70,26 @@ NCCL_DEVICE_INLINE void forEachLaneSerially(Fn&& fn) {
   }
 }
 
+NCCL_DEVICE_INLINE bool tryLockWave(rocshmem::QueuePair* qp) {
+#if defined(GDA_MUX) || (defined(GDA_MLX5) && !defined(GDA_IONIC) && !defined(GDA_BNXT))
+  return qp->try_lock_wave();
+#else
+  (void)qp;
+  return false;
+#endif
+}
+
+// All lanes post at once only if each got its SQ lock without waiting, else one at a time.
+template <bool threadSafe, typename Post>
+NCCL_DEVICE_INLINE void postLanes(rocshmem::QueuePair* qp, Post&& post) {
+  if (threadSafe && tryLockWave(qp)) {
+    post(std::false_type{});
+    qp->unlock();
+  } else {
+    forEachLaneSerially([&]() { post(std::bool_constant<threadSafe>{}); });
+  }
+}
+
 // Polls instead of calling quiet(), which also waits for work posted after target and can't return on abort.
 // Each lane polls its own queue pair, since lanes with the same peer can hold different GIN contexts.
 template <bool HasTimeout>
@@ -104,7 +124,8 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA> {
     bool hasSignal = signal.type != NCCL_GIN_SIGNAL_TYPE_NONE;
 
     coop.sync();
-    if (coop.thread_rank() == 0) nccl::gin::rocshmem_gda::forEachLaneSerially([&]() {
+    if (coop.thread_rank() == 0)
+      nccl::gin::rocshmem_gda::postLanes<threadSafe>(nccl::gin::rocshmem_gda::peerQp(ctx, peer), [&](auto locking) {
       ncclGinRocshmemGdaGPUContext* rsCtx = nccl::gin::rocshmem_gda::detail::gdaGpuCtx(ctx);
       rocshmem::QueuePair* qp = loadConst(loadConst(&rsCtx->qps) + peer);
       rocshmem::ActiveWFInfo wf_info(peer, rocshmem::ThreadScope::thread);
@@ -128,17 +149,17 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA> {
         // GIN API design prevents us from determining at compile-time whether we have a signal
         if (hasSignal) {
           qp->put_nbi(dstAddr, dstRkey, srcAddr, srcLkey, bytes, wf_info,
-                      PostOpt{RingDB<false>, ThreadSafe<threadSafe>});
+                      PostOpt{RingDB<false>, ThreadSafe<decltype(locking)::value>});
         } else {
           qp->put_nbi(dstAddr, dstRkey, srcAddr, srcLkey, bytes, wf_info,
-                      PostOpt{RingDB<true>, ThreadSafe<threadSafe>});
+                      PostOpt{RingDB<true>, ThreadSafe<decltype(locking)::value>});
         }
       }
 
       if (hasSignal) {
         if (signalOp == ncclGinSignalInc) signalOpArg = 1;
         auto target = nccl::gin::rocshmem_gda::detail::gdaSignalTarget(rsCtx, peer, signal);
-        qp->atomic_add(target.raddr, target.rkey, signalOpArg, wf_info, PostOpt{RingDB<true>, ThreadSafe<threadSafe>});
+        qp->atomic_add(target.raddr, target.rkey, signalOpArg, wf_info, PostOpt{RingDB<true>, ThreadSafe<decltype(locking)::value>});
         if (hasCounter) {
           atomicAdd((unsigned long long*)&loadConst(&rsCtx->counters)[counterId], 1ULL);
         }
@@ -191,7 +212,8 @@ struct ncclGinApi_PutValue<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA> {
     bool hasSignal = signal.type != NCCL_GIN_SIGNAL_TYPE_NONE;
 
     coop.sync();
-    if (coop.thread_rank() == 0) nccl::gin::rocshmem_gda::forEachLaneSerially([&]() {
+    if (coop.thread_rank() == 0)
+      nccl::gin::rocshmem_gda::postLanes<threadSafe>(nccl::gin::rocshmem_gda::peerQp(ctx, peer), [&](auto locking) {
       ncclGinRocshmemGdaGPUContext* rsCtx = nccl::gin::rocshmem_gda::detail::gdaGpuCtx(ctx);
       rocshmem::QueuePair* qp = loadConst(loadConst(&rsCtx->qps) + peer);
       rocshmem::ActiveWFInfo wf_info(peer, rocshmem::ThreadScope::thread);
@@ -213,15 +235,15 @@ struct ncclGinApi_PutValue<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA> {
                     "ncclGin::putValue must inline srcVal into WQE");
       // GIN API design prevents us from determining at compile-time whether we have a signal
       if (hasSignal) {
-        qp->put_nbi(dstAddr, dstRkey, srcAddr, 0, sizeof(T), wf_info, PostOpt{RingDB<false>, ThreadSafe<threadSafe>});
+        qp->put_nbi(dstAddr, dstRkey, srcAddr, 0, sizeof(T), wf_info, PostOpt{RingDB<false>, ThreadSafe<decltype(locking)::value>});
       } else {
-        qp->put_nbi(dstAddr, dstRkey, srcAddr, 0, sizeof(T), wf_info, PostOpt{RingDB<true>, ThreadSafe<threadSafe>});
+        qp->put_nbi(dstAddr, dstRkey, srcAddr, 0, sizeof(T), wf_info, PostOpt{RingDB<true>, ThreadSafe<decltype(locking)::value>});
       }
 
       if (hasSignal) {
         if (signalOp == ncclGinSignalInc) signalOpArg = 1;
         auto target = nccl::gin::rocshmem_gda::detail::gdaSignalTarget(rsCtx, peer, signal);
-        qp->atomic_add(target.raddr, target.rkey, signalOpArg, wf_info, PostOpt{RingDB<true>, ThreadSafe<threadSafe>});
+        qp->atomic_add(target.raddr, target.rkey, signalOpArg, wf_info, PostOpt{RingDB<true>, ThreadSafe<decltype(locking)::value>});
       }
     });
     coop.sync();
