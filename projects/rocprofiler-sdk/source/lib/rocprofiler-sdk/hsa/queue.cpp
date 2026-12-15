@@ -974,7 +974,7 @@ WriteInterceptor(const void* packets,
             }
 
 #if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
-            if(auto pcs_id = pc_sampling::configured_context_id_on_agent(
+            if(auto pcs_id = pc_sampling::pc_sampling_context_on_agent(
                    queue.get_agent().get_rocp_agent()->id))
             {
                 transformed_packets.emplace_back(

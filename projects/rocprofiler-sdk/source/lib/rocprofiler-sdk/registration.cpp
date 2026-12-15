@@ -81,6 +81,7 @@
 #include <rocprofiler-sdk/cxx/utility.hpp>
 
 #include <fmt/format.h>
+#include <fmt/ranges.h>
 
 #include <dlfcn.h>
 #include <link.h>
@@ -1679,10 +1680,14 @@ rocprofiler_set_api_table(const char* name,
         // install queue interposition AFTER update_table so our wrappers
         // sit outermost in core_ and chain through the tracing functors
         {
+            using rocprofiler::hsa::queue_interposition::supports_queue_interposition;
             auto non_queue_interposition_contexts = rocprofiler::context::get_registered_contexts(
                 [](const rocprofiler::context::context* ctx) {
                     return (ctx->dispatch_counter_collection != nullptr ||
                             ctx->dispatch_thread_trace != nullptr || ctx->dispatch_spm != nullptr ||
+                            // Use marker packets at startup. Late sampling must preserve
+                            // the inline wrappers used by existing queues.
+                            (ctx->pc_sampler != nullptr && !supports_queue_interposition()) ||
                             ctx->is_tracing(ROCPROFILER_BUFFER_TRACING_HIP_GRAPH) ||
                             ctx->is_tracing(ROCPROFILER_CALLBACK_TRACING_KERNEL_REPLAY) ||
                             ctx->is_tracing(ROCPROFILER_CALLBACK_TRACING_HIP_EVENT) ||
@@ -1736,8 +1741,8 @@ rocprofiler_set_api_table(const char* name,
             // Late registration (e.g. rocprofiler_force_configure after HSA init): restore_table
             // above already removed the inline wrappers and they are not reinstalled here, so
             // dispatches are no longer intercepted on queues set up for inline intercept.
-            if(!enable_queue_interposition &&
-               rocprofiler::hsa::queue_interposition::supports_queue_interposition())
+            if(!enable_queue_interposition && !non_queue_interposition_contexts.empty() &&
+               supports_queue_interposition())
             {
                 auto _names = std::set<std::string>{};
                 for(const auto* ctx : non_queue_interposition_contexts)
@@ -1749,10 +1754,6 @@ rocprofiler_set_api_table(const char* name,
                     _names.emplace(std::move(_name));
                 }
 
-                auto _clients = std::string{};
-                for(const auto& itr : _names)
-                    _clients += (_clients.empty() ? "" : ", ") + itr;
-
                 ROCP_WARNING << fmt::format(
                     "[queue-interposition] late tool registration switched kernel dispatch "
                     "interception from inline to non-inline: {} context(s) from [{}] require "
@@ -1760,7 +1761,7 @@ rocprofiler_set_api_table(const char* name,
                     "be incomplete from this point on. Register these tools before the GPU is "
                     "first used to avoid this.",
                     non_queue_interposition_contexts.size(),
-                    _clients);
+                    fmt::join(_names, ", "));
             }
 
             // (eventually) we will want to always install the intercepts so that dynamic enablement

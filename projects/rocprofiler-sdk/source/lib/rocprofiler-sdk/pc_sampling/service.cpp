@@ -136,7 +136,8 @@ post_hsa_init_start_active_service()
 
         // A sampler can start in the middle of a running kernel. Keep one consumer for
         // the lifetime of the configured sessions, independent of context start/stop.
-        ::rocprofiler::hsa::queue_interposition::add_queue_interposition_consumer();
+        if(::rocprofiler::hsa::queue_interposition::supports_queue_interposition())
+            ::rocprofiler::hsa::queue_interposition::add_queue_interposition_consumer();
 
         // Start any services that are already enabled
         for(auto* service : services_to_configure)

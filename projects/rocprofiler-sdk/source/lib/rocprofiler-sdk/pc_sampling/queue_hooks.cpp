@@ -50,7 +50,7 @@ is_configured_on_agent(rocprofiler_agent_id_t agent_id)
 }
 
 std::optional<rocprofiler_context_id_t>
-configured_context_id_on_agent(rocprofiler_agent_id_t agent_id)
+pc_sampling_context_on_agent(rocprofiler_agent_id_t agent_id)
 {
 #if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
     if(is_hsa_initialized().load())

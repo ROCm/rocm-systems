@@ -1266,7 +1266,7 @@ write_interceptor(Queue*                                queue,
                                tracing_data_v);
     // Sampled agents need dispatch correlation even before the sampling context starts.
     const auto pcs_id =
-        pc_sampling::configured_context_id_on_agent(queue->get_agent().get_rocp_agent()->id);
+        pc_sampling::pc_sampling_context_on_agent(queue->get_agent().get_rocp_agent()->id);
     if(!pcs_id && tracing_data_v.callback_contexts.empty() &&
        tracing_data_v.buffered_contexts.empty())
     {
@@ -1312,10 +1312,17 @@ write_interceptor(Queue*                                queue,
 
     using packet_writer_fn_t = std::function<void(packet_vector_t &&)>;
 
-    auto process_packet_batch = [&](const rocprofiler_packet* _packets,
-                                    uint64_t                  _num_packets,
-                                    uint64_t                  _base_pkt_index,
-                                    const packet_writer_fn_t& _writer) {
+    auto process_packet_batch = [queue,
+                                 corr_id,
+                                 tracing_data_v,
+                                 &pcs_id,
+#if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
+                                 pcs_ctx,
+#endif
+                                 &deferred_completions](const rocprofiler_packet* _packets,
+                                                        uint64_t                  _num_packets,
+                                                        uint64_t                  _base_pkt_index,
+                                                        const packet_writer_fn_t& _writer) {
         static constexpr auto null_signal = hsa_signal_t{.handle = 0};
 
         auto transformed_packets = packet_vector_t{};

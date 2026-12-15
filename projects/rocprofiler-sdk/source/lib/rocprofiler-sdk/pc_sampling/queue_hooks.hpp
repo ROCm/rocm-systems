@@ -42,7 +42,7 @@ is_configured_on_agent(rocprofiler_agent_id_t agent_id);
 
 // The context owning this agent's configured session, even while sampling is stopped.
 std::optional<rocprofiler_context_id_t>
-configured_context_id_on_agent(rocprofiler_agent_id_t agent_id);
+pc_sampling_context_on_agent(rocprofiler_agent_id_t agent_id);
 
 // Explicit replacement for the PC-sampling per-queue completion callback that
 // used to be registered with the HSA queue controller. Notifies the CID manager
