@@ -54,7 +54,8 @@ division_round(Uint128 significand, int exponent, bool negative, bool omod,
   int highest = division_top_bit(significand);
   if (highest + exponent > F::bias) {
     if (exceptions) {
-      *exceptions |= RJ_ARITH_EXCEPTION_OVERFLOW | (omod ? 0 : RJ_ARITH_EXCEPTION_INEXACT);
+      *exceptions |=
+          RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW | (omod ? 0 : RJ_INTERNAL_ARITH_EXCEPTION_INEXACT);
     }
     return sign | division_overflow<Width>(negative, rounding);
   }
@@ -88,7 +89,8 @@ division_round(Uint128 significand, int exponent, bool negative, bool omod,
   // with zero is also inexact and underflows (RDNA; gfx950 rejects status with output flushing).
   const bool tiny = highest + exponent < 1 - F::bias && !reaches_normal();
   if (exceptions && !omod && (guard || sticky || (tiny && flush_output))) {
-    *exceptions |= RJ_ARITH_EXCEPTION_INEXACT | (tiny ? RJ_ARITH_EXCEPTION_UNDERFLOW : 0);
+    *exceptions |=
+        RJ_INTERNAL_ARITH_EXCEPTION_INEXACT | (tiny ? RJ_INTERNAL_ARITH_EXCEPTION_UNDERFLOW : 0);
   }
   if (flush_output && shift > normal_shift && !reaches_normal()) {
     return sign;
@@ -104,7 +106,8 @@ division_round(Uint128 significand, int exponent, bool negative, bool omod,
   }
   if (result_exponent > F::bias) {
     if (exceptions) {
-      *exceptions |= RJ_ARITH_EXCEPTION_OVERFLOW | (omod ? 0 : RJ_ARITH_EXCEPTION_INEXACT);
+      *exceptions |=
+          RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW | (omod ? 0 : RJ_INTERNAL_ARITH_EXCEPTION_INEXACT);
     }
     return sign | division_overflow<Width>(negative, rounding);
   }
@@ -135,16 +138,16 @@ division_fmas(typename IeeeFormat<Width>::Bits a, typename IeeeFormat<Width>::Bi
 
   // DIV_FMAS suppresses invalid and input-denormal exceptions, even for sNaNs
   // and invalid infinity operations. CLAMP suppresses all remaining flags.
-  if (mode & RJ_ARITH_ALU_CLAMP) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     exceptions = nullptr;
   }
   constexpr T fraction_mask = (T(1) << F::fraction) - 1;
   T inputs[] = {a, b, c};
   for (int i = 0; i < 3; ++i) {
-    if (mode & (RJ_ARITH_ALU_ABS_A << i)) {
+    if (mode & (RJ_INTERNAL_ARITH_ALU_ABS_A << i)) {
       inputs[i] &= ~F::sign;
     }
-    if (mode & (RJ_ARITH_ALU_NEG_A << i)) {
+    if (mode & (RJ_INTERNAL_ARITH_ALU_NEG_A << i)) {
       inputs[i] ^= F::sign;
     }
   }
@@ -175,7 +178,7 @@ division_fmas(typename IeeeFormat<Width>::Bits a, typename IeeeFormat<Width>::Bi
     int pe = (ae ? ae : 1) + (be ? be : 1) - 2 * (F::bias + F::fraction),
         se = (ce ? ce : 1) - F::bias - F::fraction;
     int adjustment = post_scale ? (ce > F::bias ? 1 : -1) * (Width == 32 ? 64 : 128) : 0;
-    bool omod = (mode & RJ_ARITH_ALU_OMOD_MASK) != 0 && !gradual_before_omod;
+    bool omod = (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) != 0 && !gradual_before_omod;
     if (product == 0 && addend == 0) {
       result = (pn == cn ? pn : rounding == 2) ? F::sign : 0;
     } else if (product == 0) {
@@ -201,10 +204,10 @@ division_fmas(typename IeeeFormat<Width>::Bits a, typename IeeeFormat<Width>::Bi
   T magnitude = result & ~F::sign;
   if (exceptions && (omod == 1 || omod == 2) && magnitude < F::infinity &&
       (magnitude >> F::fraction) + omod >= unsigned(2 * F::bias + 1)) {
-    *exceptions |= RJ_ARITH_EXCEPTION_OVERFLOW;
+    *exceptions |= RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW;
   }
   if (dx10_clamp_off && (result & (F::sign - 1)) > F::infinity) {
-    mode &= ~RJ_ARITH_ALU_CLAMP;
+    mode &= ~RJ_INTERNAL_ARITH_ALU_CLAMP;
   }
   return float_output<Width>(result, mode,
                              division_overflow<Width>((result & F::sign) != 0, rounding));

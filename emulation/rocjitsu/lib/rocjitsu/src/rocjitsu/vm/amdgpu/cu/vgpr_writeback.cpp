@@ -22,9 +22,10 @@ void write_back(uint64_t cpu_flags, const DstFormat &f, uint32_t *const *dst, bo
     std::memcpy(dst[0], lanes, size_t{wave} * sizeof(uint32_t));
     return;
   }
-  const uint32_t flags = sram_ecc ? RJ_ARRAY_WB_FLAG_ZERO_OTHER_HALF : RJ_ARRAY_WB_FLAG_NONE;
-  rj_array_writeback_lanes(cpu_flags, array_format(f), dst, lanes, static_cast<int>(wave), exec,
-                           flags);
+  const uint32_t flags =
+      sram_ecc ? RJ_INTERNAL_ARRAY_WB_FLAG_ZERO_OTHER_HALF : RJ_INTERNAL_ARRAY_WB_FLAG_NONE;
+  rj_internal_array_writeback_lanes(cpu_flags, array_format(f), dst, lanes, static_cast<int>(wave),
+                                    exec, flags);
 }
 
 } // namespace vgpr_writeback
