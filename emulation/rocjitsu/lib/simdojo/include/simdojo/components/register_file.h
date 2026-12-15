@@ -39,8 +39,8 @@ public:
   static constexpr uint32_t registers_per_chunk =
       static_cast<uint32_t>(std::max<size_t>(1, 4096 / sizeof(RegType)));
 
-  // A Wave32 access touches half of a 64-lane VGPR. Keep its two 64-byte
-  // SIMD loads or stores from straddling host cache lines.
+  // A wave32 span of 32-bit elements occupies exactly two 64-byte cache
+  // lines when the register storage starts on a cache-line boundary.
   struct alignas(std::max<size_t>(64, alignof(RegType))) Chunk {
     std::array<RegType, registers_per_chunk> registers{};
   };

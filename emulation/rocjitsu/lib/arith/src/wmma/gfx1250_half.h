@@ -6,7 +6,6 @@
 #pragma once
 #include "common/float_formats.h"
 #include "common/internal.h"
-#include "mfma/nan_fma.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
 #include "wmma/gfx1250_backends.h"
 
@@ -42,20 +41,6 @@ inline float gfx1250_read_c(const uint32_t *const *c, int row, int col, uint64_t
   } else {
     return gfx1250_accumulator(c[row % 8][lane], controls);
   }
-}
-
-// Repair only NaN mixed-result elements, before destination stores can
-// overwrite their inputs.
-inline float gfx1250_repair_nan(float value, const float *left, const float *right, int row,
-                                int col, float initial) {
-  if ((as_bits(value) & 0x7fffffffU) <= 0x7f800000U) {
-    return value;
-  }
-  float dot = 0.0f;
-  for (int k = 0; k < 32; ++k) {
-    dot = matrix_nan_fma(left[gfx1250_half_index(row, k)], right[gfx1250_half_index(col, k)], dot);
-  }
-  return matrix_nan_fma(dot, 1.0f, initial);
 }
 
 // Pack once: FP16 rounds to nearest-even; BF16 truncates in both semantics.

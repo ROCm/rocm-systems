@@ -271,7 +271,8 @@ bool accesses_sgprs_indirectly_via_movrel(KernelBlockScope blocks) {
 LivenessAnalysis::LivenessAnalysis(KernelBlockScope blocks, uint8_t wave_size,
                                    std::unique_ptr<ExecMaskAnalysis> exec,
                                    LivenessAnalysisOptions options,
-                                   std::span<const ScopedCfgEdge> extra_edges) {
+                                   std::span<const ScopedCfgEdge> extra_edges, uint64_t cpu_flags)
+    : cpu_flags_(cpu_flags) {
   assert(wave_size == 32 || wave_size == 64);
   assert((!exec || exec->wave_size() == wave_size) &&
          "the EXEC analysis must be computed for the same wave size");
@@ -637,7 +638,7 @@ void LivenessAnalysis::analyze(KernelBlockScope blocks, bool restrict_live_befor
       successor_words.push_back(states[succ].live_in.bit_words().data());
     }
   }
-  const uint64_t cpu_flags = host_cpu_flags();
+  const uint64_t cpu_flags = cpu_flags_;
 
   while (!worklist.empty()) {
     const size_t idx = worklist.front();
@@ -778,7 +779,8 @@ LivenessAnalysis::find_globally_unused_sgpr_pair(const Instruction *inst) const 
   if (!global_sgpr_usage_is_complete_ || !inst || !scoped_blocks_.contains(inst->parent())) {
     return std::optional<uint16_t>{};
   }
-  return rocjitsu::find_free_sgpr_pair(globally_used_registers_, REGISTER_SET_ALLOCATABLE_SGPRS);
+  return rocjitsu::find_free_sgpr_pair(globally_used_registers_, REGISTER_SET_ALLOCATABLE_SGPRS, 0,
+                                       cpu_flags_);
 }
 
 FailureOr<std::optional<uint16_t>>
@@ -800,7 +802,7 @@ LivenessAnalysis::find_globally_unused_vgpr_run(const Instruction *inst, uint16_
   const auto limit = static_cast<uint32_t>(std::min<size_t>(available_count, max_free_vgpr_));
   return rocjitsu::find_free_run(globally_used_registers_, RegClass::VGPR,
                                  static_cast<uint8_t>(count), first_candidate, base_alignment,
-                                 limit);
+                                 limit, cpu_flags_);
 }
 
 FailureOr<std::optional<uint16_t>> LivenessAnalysis::find_free_run(const Instruction *inst,
@@ -818,7 +820,7 @@ FailureOr<std::optional<uint16_t>> LivenessAnalysis::find_free_run(const Instruc
   const auto first_candidate =
       static_cast<uint16_t>(std::max<size_t>(search_start, min_free_vgpr_));
   return rocjitsu::find_free_run(live_it->second, RegClass::VGPR, static_cast<uint8_t>(count),
-                                 first_candidate, base_alignment, max_free_vgpr_);
+                                 first_candidate, base_alignment, max_free_vgpr_, cpu_flags_);
 }
 
 FailureOr<std::optional<uint16_t>>
@@ -832,7 +834,7 @@ LivenessAnalysis::find_free_sgpr_pair(const Instruction *inst, uint16_t search_s
   }
 
   return rocjitsu::find_free_sgpr_pair(live_it->second, REGISTER_SET_ALLOCATABLE_SGPRS,
-                                       search_start);
+                                       search_start, cpu_flags_);
 }
 
 FailureOr<std::optional<uint16_t>> LivenessAnalysis::find_free_sgpr(const Instruction *inst,
@@ -848,7 +850,8 @@ FailureOr<std::optional<uint16_t>> LivenessAnalysis::find_free_sgpr(const Instru
   // Only normal SGPRs that are valid across supported families are candidates
   // for temporary allocation, which is what REGISTER_SET_ALLOCATABLE_SGPRS
   // bounds here and in find_free_sgpr_pair().
-  return rocjitsu::find_free_sgpr(live_it->second, REGISTER_SET_ALLOCATABLE_SGPRS, search_start);
+  return rocjitsu::find_free_sgpr(live_it->second, REGISTER_SET_ALLOCATABLE_SGPRS, search_start,
+                                  cpu_flags_);
 }
 
 } // namespace rocjitsu

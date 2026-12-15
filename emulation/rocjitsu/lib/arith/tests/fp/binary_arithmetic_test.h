@@ -52,6 +52,7 @@ void check_binary64_rounding(Call call, uint64_t a, uint64_t b, const uint64_t (
 struct BinaryArithmeticOptions {
   bool half_selectors = true;
   bool half_exact = true;
+  bool full_status_domain = false;
 };
 
 // Test ADD/SUB/SUBREV/MUL, using the independent scalar reference at the call site. FP32, packed
@@ -88,8 +89,8 @@ void check_binary_arithmetic(Call call, Reference reference, bool gfx12,
       instruction_flag_cases.push_back(RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_D);
     } else {
       for (uint64_t high : {RJ_ARITH_ALU_HIGH_A, RJ_ARITH_ALU_HIGH_B, RJ_ARITH_ALU_HIGH_D}) {
-        EXPECT_EQ(call(RJ_CPU_BASELINE | RJ_ARITH_SEMANTICS_LOOSE, ~Mask(0), high, nullptr, nullptr,
-                       nullptr, nullptr),
+        EXPECT_EQ(call(RJ_CPU_BASELINE | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, ~Mask(0), high,
+                       nullptr, nullptr, nullptr, nullptr),
                   RJ_ARITH_ERROR_INVALID_FLAGS);
       }
     }
@@ -123,7 +124,8 @@ void check_binary_arithmetic(Call call, Reference reference, bool gfx12,
                              result.v + aliasing_offset, result.v, result.v + 2, &fp_status);
             if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
                 (!fp_status_supported ||
-                 (instruction_flags & (RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_MASK)))) {
+                 (Width != 64 && !options.full_status_domain &&
+                  (instruction_flags & (RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_MASK))))) {
               EXPECT_EQ(error, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               result.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);

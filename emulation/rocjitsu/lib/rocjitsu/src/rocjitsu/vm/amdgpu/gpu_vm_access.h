@@ -1024,6 +1024,9 @@ public:
   [[nodiscard]] std::optional<Mtype> cached_private_ram_mtype(uint64_t address,
                                                               const VmMtypeCache &cache) const;
   [[nodiscard]] bool try_write_contiguous(uint64_t address, std::span<const std::byte> bytes) const;
+  /// Validate the atomic operand and translation before ingress, reporting
+  /// the same terminal faults as an atomic load without reading memory.
+  [[nodiscard]] VmAccessOutcome probe_atomic_load(uint64_t address, std::size_t width) const;
   [[nodiscard]] AtomicLoadResult atomic_load(uint64_t address, uint32_t width) const;
   [[nodiscard]] VmAccessOutcome atomic_store(uint64_t address, uint32_t width,
                                              uint64_t value) const;
@@ -1059,6 +1062,7 @@ private:
 
   friend class GpuVmTransferBatch;
   void report_terminal_fault(uint64_t address, VmAccessKind access, VmAccessOutcome outcome) const;
+  [[nodiscard]] bool check_atomic_load_operand(uint64_t address, std::size_t width) const;
   [[nodiscard]] VmAccessOutcome probe_impl(uint64_t address, std::size_t size, VmAccessKind access,
                                            bool report_fault) const;
   template <typename Span>
