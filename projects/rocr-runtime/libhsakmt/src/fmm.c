@@ -5674,7 +5674,11 @@ HSAKMT_STATUS hsakmt_fmm_deregister_memory(HsaKFDContext *ctx, void *address)
 		 * userptrs means releasing the BO.
 		 */
 		pthread_mutex_unlock(&aperture->fmm_mutex);
-		__fmm_release(ctx, object, aperture);
+		/* On failure the BO and its vm_object are left in place (see
+		 * __fmm_release_locked), so report it and let the caller retry.
+		 */
+		if (__fmm_release(ctx, object, aperture))
+			return HSAKMT_STATUS_ERROR;
 		return HSAKMT_STATUS_SUCCESS;
 	}
 
