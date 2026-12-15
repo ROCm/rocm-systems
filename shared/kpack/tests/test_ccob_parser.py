@@ -17,6 +17,8 @@ from rocm_kpack.ccob_parser import (
     parse_concatenated_bundles,
     parse_fatbin_data,
 )
+from rocm_kpack.coff import SECTION_HIP_FATBIN, CoffSurgery
+from rocm_kpack.elf import ElfSurgery
 
 
 def test_ccob_header_parse():
@@ -345,3 +347,41 @@ def test_empty_uncompressed_bundle_makes_progress():
     assert len(bundles) == 2
     assert bundles[0].num_entries == 0
     assert bundles[1].get_code_object("next") == b"payload"
+
+
+def test_parse_fatbin_data_real_elf_binary(test_assets_dir):
+    """Parses the .hip_fatbin section of a real, compiled ELF binary."""
+    binary = test_assets_dir / "bundled_binaries/linux/cov5/libtest_kernel_single.so"
+    if not binary.exists():
+        pytest.skip(f"test asset not found: {binary}")
+
+    data = ElfSurgery.read_section(binary, ".hip_fatbin")
+    assert data is not None
+
+    bundles = parse_fatbin_data(data)
+    assert len(bundles) == 1
+
+    code_objects = extract_code_objects_from_fatbin(data)
+    assert len(code_objects) == 1
+    assert code_objects[0].target == "hipv4-amdgcn-amd-amdhsa--gfx1100"
+    assert len(code_objects[0].data) > 0
+
+
+def test_parse_fatbin_data_real_coff_binary(test_assets_dir):
+    """Parses the .hip_fat section of a real, compiled PE/COFF binary.
+
+    Pure byte-format parsing, so this runs on any host OS, not just Windows.
+    """
+    binary = test_assets_dir / "bundled_binaries/windows/cov5/test_kernel_single.dll"
+    if not binary.exists():
+        pytest.skip(f"test asset not found: {binary}")
+
+    data = CoffSurgery.load(binary).get_section_content(SECTION_HIP_FATBIN)
+
+    bundles = parse_fatbin_data(data)
+    assert len(bundles) == 1
+
+    code_objects = extract_code_objects_from_fatbin(data)
+    assert len(code_objects) == 1
+    assert code_objects[0].target == "hipv4-amdgcn-amd-amdhsa--gfx1100"
+    assert len(code_objects[0].data) > 0
