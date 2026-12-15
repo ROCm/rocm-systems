@@ -74,6 +74,32 @@ FailureOr<DropBarrierSelection> select_drop_barrier(const FaultBarrierInventory 
   return selection;
 }
 
+FailureOr<DropBarrierSelection> select_drop_barrier_group(const DropBarrierSelection &primary,
+                                                          const DropBarrierSelection &companion,
+                                                          FaultMutationError &error) {
+  error = {};
+  // One record binds the source, section, and exclusive kernel owner of both barriers.
+  const std::shared_ptr<const FaultBarrierRecord> record = primary.record_.lock();
+  if (!record || record->source.expired() || companion.record_.lock() != record) {
+    return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
+                                 "both barriers must belong to the same live kernel inventory");
+  }
+  if (primary.companion_ordinal_ || companion.companion_ordinal_) {
+    return reject_fault_mutation(error, FaultMutationErrorCode::InvalidParameters,
+                                 "a Drop group requires two individual barriers");
+  }
+  const StaticBarrierMember &last = record->barriers[primary.ordinal_].members.back();
+  const StaticBarrier &second = record->barriers[companion.ordinal_];
+  if (last.offset + last.bytes.size() > second.members.front().offset) {
+    return reject_fault_mutation(error, FaultMutationErrorCode::InvalidParameters,
+                                 "Drop barriers must be disjoint and in source order");
+  }
+  DropBarrierSelection group = primary;
+  group.companion_ = second;
+  group.companion_ordinal_ = companion.ordinal_;
+  return group;
+}
+
 std::vector<FaultMutationCapability> fault_mutation_capabilities() {
   const IsaTargetRegistry &registry = default_isa_target_registry();
   std::vector<FaultMutationCapability> capabilities;
@@ -92,7 +118,8 @@ std::vector<FaultMutationCapability> fault_mutation_capabilities() {
              .target = binding.public_id,
              .wave_size = wave,
              .admission = "shared DBI ELF admission; file-backed text/descriptors; exact kernel; "
-                          "independent siblings; closed direct CFG; complete builtin barrier"});
+                          "independent siblings; closed direct CFG; complete builtin barrier or "
+                          "ordered exact group of two"});
       }
     }
   }
@@ -229,17 +256,27 @@ FailureOr<DropBarrierResult> apply_drop_barrier(const FaultMutationContext &cont
                                  "target cannot encode the Drop replacement NOP");
   }
   const uint32_t nop = encoded_nop.value();
-  for (const StaticBarrierMember &member : barrier.members) {
-    InstructionReplacement replacement = {.expected_bytes = member.bytes,
-                                          .replacement_bytes =
-                                              std::vector<uint8_t>(member.bytes.size())};
-    std::memcpy(replacement.replacement_bytes.data(), &nop, sizeof(nop));
-    InstrumentationPoint point = {.anchor_offset = member.offset,
-                                  .kind = InstrumentationKind::ReplaceWithInst,
-                                  .probe_symbol = {},
-                                  .probe_args = {},
-                                  .replacement = std::move(replacement)};
-    instrumentor->add_point(std::move(point));
+  const StaticBarrier *companion =
+      selection.companion_ordinal_ ? &record->barriers[*selection.companion_ordinal_] : nullptr;
+  std::vector<uint64_t> offsets;
+  auto queue_barrier = [&](const StaticBarrier &selected) {
+    for (const StaticBarrierMember &member : selected.members) {
+      offsets.push_back(member.offset);
+      InstructionReplacement replacement = {.expected_bytes = member.bytes,
+                                            .replacement_bytes =
+                                                std::vector<uint8_t>(member.bytes.size())};
+      std::memcpy(replacement.replacement_bytes.data(), &nop, sizeof(nop));
+      InstrumentationPoint point = {.anchor_offset = member.offset,
+                                    .kind = InstrumentationKind::ReplaceWithInst,
+                                    .probe_symbol = {},
+                                    .probe_args = {},
+                                    .replacement = std::move(replacement)};
+      instrumentor->add_point(std::move(point));
+    }
+  };
+  queue_barrier(barrier);
+  if (companion) {
+    queue_barrier(*companion);
   }
   InstrumentedCodeObject applied = instrumentor->patch();
   if (applied.edit_error) {
@@ -257,14 +294,25 @@ FailureOr<DropBarrierResult> apply_drop_barrier(const FaultMutationContext &cont
     return reject_fault_mutation(error, FaultMutationErrorCode::ValidationFailure,
                                  std::move(message));
   }
+  if (!std::ranges::equal(
+          applied.sites, offsets, [](const InstrumentedSite &site, uint64_t offset) {
+            return site.kind == InstrumentationKind::ReplaceWithInst &&
+                   site.original_offset == offset && site.original_size == sizeof(uint32_t) &&
+                   site.guest_size == sizeof(uint32_t);
+          })) {
+    return reject_fault_mutation(error, FaultMutationErrorCode::ValidationFailure,
+                                 "emitted sites do not match the selected Drop members");
+  }
   DropBarrierResult result = {
       .selection = selection,
       .image = std::move(applied.elf_bytes),
+      .physical_edit_count = applied.sites.size(),
       .assumptions = {
-          "Static mutation affects every executed occurrence of the selected logical barrier.",
+          "Static mutation affects every executed occurrence of each selected logical barrier.",
           "Same-block membership does not prove barrier convergence.",
           "Execution and detector qualification have not been performed."}};
-  if (barrier.scope == StaticBarrierScope::Cluster) {
+  if (barrier.scope == StaticBarrierScope::Cluster ||
+      (companion && companion->scope == StaticBarrierScope::Cluster)) {
     result.assumptions.emplace_back(
         "Cluster barrier -3 assumes a clustered dispatch with multiple workgroups per cluster; "
         "it is inert otherwise. A valid pristine barrier requires exactly one signal per workgroup "

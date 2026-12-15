@@ -13,6 +13,8 @@
 #include "rocjitsu/code/builders/instruction_builder.h"
 #include "rocjitsu/code/patch/code_object_patcher.h"
 #include "rocjitsu/code/patch/instrumentor.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/target_registry.h"
@@ -149,6 +151,98 @@ TEST_P(FaultDropBarrierFamily, SelectorUsesLogicalOrderExactPrecedenceAndImmutab
       matches_drop_output(context, exact.value(), repeated.value().image, error).succeeded());
 }
 
+TEST_P(FaultDropBarrierFamily, GroupDropsTwoExactBarriersAndPreservesSibling) {
+  const DropTargetRow &row = GetParam();
+  const FaultMutationContext context(
+      make_barrier_elf_for_target(row, make_barrier_words(row), true));
+  FaultMutationError error;
+  const FailureOr<FaultBarrierInventory> inventory =
+      discover_drop_barriers(context, "test_kernel0", error);
+  ASSERT_TRUE(inventory.succeeded()) << error.message;
+  const DropBarrierSelection first = select_barrier_for_test(inventory.value());
+  const DropBarrierSelection second = select_barrier_for_test(inventory.value(), 1);
+  const FailureOr<DropBarrierSelection> group = select_drop_barrier_group(first, second, error);
+  ASSERT_TRUE(group.succeeded()) << error.message;
+  const FailureOr<DropBarrierSelection> exact =
+      select_drop_barrier(inventory.value(), {.exact = group.value(), .ordinal = 999}, error);
+  ASSERT_TRUE(exact.succeeded());
+  const FailureOr<DropBarrierResult> result = apply_drop_barrier(context, exact.value(), error);
+  ASSERT_TRUE(result.succeeded()) << error.message;
+  EXPECT_EQ(result.value().logical_mutation_count, 1u);
+  EXPECT_EQ(result.value().physical_edit_count, row.split ? 4u : 2u);
+  EXPECT_EQ(result.value().selection.barrier(), first.barrier());
+  EXPECT_EQ(result.value().selection.companion(), second.barrier());
+  std::vector<uint64_t> offsets;
+  for (const StaticBarrierMember &member : test::requested_drop_members(group.value())) {
+    offsets.push_back(member.offset);
+  }
+  EXPECT_EQ(offsets,
+            row.split ? (std::vector<uint64_t>{4, 12, 20, 28}) : (std::vector<uint64_t>{4, 16}));
+  EXPECT_TRUE(matches_drop_output(context, group.value(), result.value().image, error).succeeded())
+      << error.message;
+  const std::vector<uint8_t> partial = expected_drop_for_test(context, first);
+  EXPECT_TRUE(matches_drop_output(context, group.value(), partial, error).failed());
+  std::vector<uint8_t> corrupt = result.value().image;
+  const FaultMutationContext mutated(corrupt);
+  const Section &text = *mutated.source().text_sections().front();
+  corrupt[text.sectionOffset() + 8] ^= 1;
+  EXPECT_TRUE(matches_drop_output(context, group.value(), corrupt, error).failed());
+  EXPECT_TRUE(select_drop_barrier_group(first, first, error).failed());
+  EXPECT_TRUE(select_drop_barrier_group(second, first, error).failed());
+  EXPECT_TRUE(select_drop_barrier_group(first, group.value(), error).failed());
+  EXPECT_TRUE(select_drop_barrier_group(group.value(), second, error).failed());
+  EXPECT_TRUE(select_drop_barrier_group(first, {}, error).failed());
+}
+
+TEST(FaultDropBarrier, GroupPreservesInterveningBarrierAndReportsCompanionScope) {
+  const std::array<uint32_t, 2> store =
+      cdna5::build_vds(cdna5::kDsStoreB32Vds, {.addr = 2, .data0 = 3});
+  std::vector<uint32_t> words(34, kMov);
+  words.front() = kSignal;
+  words.insert(words.end(),
+               {kWait, store[0], store[1], kSignal, kWait, 0xbe804ec3u, 0xbf94fffdu, kEnd});
+  const FaultMutationContext context(make_gfx1250_barrier_elf(words));
+  FaultMutationError error;
+  const FailureOr<FaultBarrierInventory> inventory =
+      discover_drop_barriers(context, "test_kernel", error);
+  ASSERT_TRUE(inventory.succeeded()) << error.message;
+  const FailureOr<DropBarrierSelection> group =
+      select_drop_barrier_group(select_barrier_for_test(inventory.value()),
+                                select_barrier_for_test(inventory.value(), 2), error);
+  ASSERT_TRUE(group.succeeded()) << error.message;
+  const FailureOr<DropBarrierResult> result = apply_drop_barrier(context, group.value(), error);
+  ASSERT_TRUE(result.succeeded()) << error.message;
+  EXPECT_TRUE(std::ranges::any_of(result.value().assumptions, [](const std::string &message) {
+    return message.find("clustered dispatch") != std::string::npos;
+  }));
+  EXPECT_TRUE(matches_drop_output(context, group.value(), result.value().image, error).succeeded());
+  // Changing just the final wait in the caller's image cannot rebind the group.
+  words[words.size() - 2] = kWait;
+  const FaultMutationContext stale(make_gfx1250_barrier_elf(words));
+  EXPECT_TRUE(apply_drop_barrier(stale, group.value(), error).failed());
+  EXPECT_EQ(error.code, FaultMutationErrorCode::BadIdentity);
+}
+
+TEST(FaultDropBarrier, GroupRejectsLateReturnWithoutPublishingEitherPair) {
+  const std::vector<uint8_t> image = test::make_out_of_range_group_elf();
+  const FaultMutationContext context(image);
+  FaultMutationError error;
+  const FailureOr<FaultBarrierInventory> inventory =
+      discover_drop_barriers(context, "test_kernel", error);
+  ASSERT_TRUE(inventory.succeeded()) << error.message;
+  const DropBarrierSelection first = select_barrier_for_test(inventory.value());
+  const DropBarrierSelection second = select_barrier_for_test(inventory.value(), 1);
+  const FailureOr<DropBarrierSelection> group = select_drop_barrier_group(first, second, error);
+  ASSERT_TRUE(group.succeeded()) << error.message;
+  EXPECT_TRUE(apply_drop_barrier(context, group.value(), error).failed());
+  EXPECT_EQ(error.code, FaultMutationErrorCode::ValidationFailure);
+  EXPECT_NE(error.message.find("return branch exceeds s_branch simm16"), std::string::npos)
+      << error.message;
+  EXPECT_TRUE(std::ranges::equal(context.image(), image));
+  EXPECT_TRUE(apply_drop_barrier(context, first, error).succeeded()) << error.message;
+  EXPECT_TRUE(apply_drop_barrier(context, second, error).succeeded()) << error.message;
+}
+
 TEST(FaultDropBarrier, SourceFactsDoNotRequireBarrierQualification) {
   for (const std::vector<uint32_t> &words :
        {std::vector<uint32_t>{kMov, kEnd}, std::vector<uint32_t>{kSignal, kEnd}}) {
@@ -267,6 +361,10 @@ TEST(FaultDropBarrier, ExactSelectorRejectsOtherKernelAndEqualBytesInAnotherCont
   const FailureOr<DropBarrierSelection> selected = select_drop_barrier(first.value(), {}, error);
   ASSERT_TRUE(selected.succeeded());
   for (const FaultBarrierInventory *inventory : {&second.value(), &foreign.value()}) {
+    EXPECT_TRUE(
+        select_drop_barrier_group(selected.value(), select_barrier_for_test(*inventory), error)
+            .failed());
+    EXPECT_EQ(error.code, FaultMutationErrorCode::BadIdentity);
     EXPECT_TRUE(
         select_drop_barrier(*inventory, {.exact = selected.value(), .ordinal = 0}, error).failed());
     EXPECT_EQ(error.code, FaultMutationErrorCode::BadIdentity);

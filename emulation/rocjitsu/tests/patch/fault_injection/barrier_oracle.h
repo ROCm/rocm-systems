@@ -24,6 +24,16 @@
 
 namespace rocjitsu::test {
 
+inline std::vector<StaticBarrierMember>
+requested_drop_members(const DropBarrierSelection &selection) {
+  std::vector<StaticBarrierMember> members = selection.barrier().members;
+  if (selection.companion()) {
+    const std::vector<StaticBarrierMember> &second = selection.companion()->members;
+    members.insert(members.end(), second.begin(), second.end());
+  }
+  return members;
+}
+
 inline std::optional<std::vector<uint8_t>>
 expected_drop_image(const FaultMutationContext &context, const DropBarrierSelection &selection) {
   const IsaTargetDescriptor *target =
@@ -36,7 +46,7 @@ expected_drop_image(const FaultMutationContext &context, const DropBarrierSelect
     return std::nullopt;
   }
   std::vector<test::ExpectedReplacement> edits;
-  for (const StaticBarrierMember &member : selection.barrier().members) {
+  for (const StaticBarrierMember &member : requested_drop_members(selection)) {
     std::vector<uint8_t> replacement(sizeof(uint32_t));
     const uint32_t word = nop.value();
     std::memcpy(replacement.data(), &word, sizeof(word));
@@ -176,6 +186,12 @@ inline Result matches_drop_output(const FaultMutationContext &context,
   if (selected == barriers.end() || !expected || !std::ranges::equal(*expected, candidate)) {
     return mismatch();
   }
+  std::vector<StaticBarrier> wanted(barriers.begin(), barriers.end());
+  std::erase(wanted, *selected);
+  if (selection.companion() && std::erase(wanted, *selection.companion()) != 1) {
+    return mismatch();
+  }
+  const std::vector<StaticBarrierMember> members = requested_drop_members(selection);
   const FaultMutationContext mutant(candidate);
   if (!mutant.source().is_valid() || mutant.source().text_sections().size() != 1 ||
       mutant.source().target_id() != context.source().target_id() ||
@@ -190,10 +206,9 @@ inline Result matches_drop_output(const FaultMutationContext &context,
     return mismatch();
   }
   for (uint64_t offset = 0; offset < original_text.size(); ++offset) {
-    const bool selected_byte =
-        std::ranges::any_of(selected->members, [&](const StaticBarrierMember &member) {
-          return offset >= member.offset && offset - member.offset < member.bytes.size();
-        });
+    const bool selected_byte = std::ranges::any_of(members, [&](const StaticBarrierMember &member) {
+      return offset >= member.offset && offset - member.offset < member.bytes.size();
+    });
     if (!selected_byte && original_bytes[offset] != mutant_bytes[offset]) {
       return mismatch();
     }
@@ -204,7 +219,7 @@ inline Result matches_drop_output(const FaultMutationContext &context,
     return mismatch();
   }
   uint64_t cave = pristine.value().section().size;
-  for (const StaticBarrierMember &member : selected->members) {
+  for (const StaticBarrierMember &member : members) {
     if (member.bytes.size() != 4 || cave > text.size() || text.size() - cave < 8 ||
         !branch_reaches(*decoder, text, member.offset, cave) ||
         !branch_reaches(*decoder, text, cave + 4, member.offset + member.bytes.size())) {
@@ -236,8 +251,6 @@ inline Result matches_drop_output(const FaultMutationContext &context,
   if (remaining.failed()) {
     return mismatch();
   }
-  std::vector<StaticBarrier> wanted(barriers.begin(), barriers.end());
-  std::erase(wanted, *selected);
   if (!std::ranges::equal(remaining.value().barriers(), wanted, same_barrier_members)) {
     return mismatch();
   }

@@ -44,7 +44,8 @@ constexpr std::string_view kMutationHelp =
     "the first member of a barrier, or the LDS instruction. For atomic sites, it selects\n"
     "the complete atomic instruction. Exact takes precedence\n"
     "over the zero-based --ordinal (default 0); invalid exact never falls back.\n"
-    "Split pairs count as one barrier.\n"
+    "Split pairs count as one barrier. For DropBarrier use --exact A and\n"
+    "--companion-exact B to drop two complete barriers in source order as one mutation.\n"
     "--target only asserts the source identity; it cannot override the ELF.\n"
     "Input: extracted little-endian AMDHSA ET_DYN ELF64, at most 256 MiB.\n"
     "Complete builtin split pairs: RDNA4 workgroup; CDNA5 workgroup/cluster.\n"
@@ -346,6 +347,11 @@ int run(int argc, char **argv) {
                     .aliases = {},
                     .description = "Exact site .text byte offset",
                     .value_placeholder = "TEXT-OFFSET"});
+  auto companion_flag = std::make_shared<MutationFlag<uint64_t>>(
+      cli::FlagInfo{.name = "--companion-exact",
+                    .aliases = {},
+                    .description = "Second complete DropBarrier offset (requires --exact)",
+                    .value_placeholder = "TEXT-OFFSET"});
   auto ordinal_flag = std::make_shared<MutationFlag<uint64_t>>(
       cli::FlagInfo{.name = "--ordinal",
                     .aliases = {},
@@ -386,8 +392,8 @@ int run(int argc, char **argv) {
   if (command
           .add_flags("Mutation",
                      {input_flag, kernel_flag, output_flag, kind_flag, target_flag, exact_flag,
-                      ordinal_flag, address_vgpr_flag, address_delta_flag, order_edge_flag,
-                      list_flag},
+                      companion_flag, ordinal_flag, address_vgpr_flag, address_delta_flag,
+                      order_edge_flag, list_flag},
                      diagnostic)
           .failed() ||
       command.add_flags("Information", {capabilities_flag, help_flag}, diagnostic).failed()) {
@@ -478,6 +484,10 @@ int run(int argc, char **argv) {
     address_delta = static_cast<uint32_t>(requested_address_delta);
   }
   const bool list = list_flag->value().value_or(false);
+  const std::optional<uint64_t> companion = companion_flag->value();
+  if (companion && (kind != "DropBarrier" || !exact || list)) {
+    return reject("--companion-exact requires a DropBarrier mutation with --exact");
+  }
   if (input.empty() || kernel.empty() ||
       (list ? output_flag->value().has_value() || exact.has_value() ||
                   ordinal_flag->value().has_value()
@@ -954,28 +964,38 @@ int run(int argc, char **argv) {
     }
     return finish_stdout();
   }
-  DropBarrierSelector selector = {.exact = std::nullopt, .ordinal = ordinal};
-  if (exact) {
-    // Resolve this input's coordinate once. A miss must not select the ordinal
-    // fallback or masquerade as a library handle from another source.
-    const std::span<const StaticBarrier> barriers = inventory.value().barriers();
-    const std::span<const StaticBarrier>::iterator found =
-        std::ranges::find_if(barriers, [&](const StaticBarrier &barrier) {
-          return barrier.members.front().offset == *exact;
-        });
-    if (found == barriers.end()) {
-      return reject({.code = FaultMutationErrorCode::InvalidParameters,
-                     .offset = *exact,
-                     .message = "no complete barrier starts at .text offset " +
-                                std::to_string(*exact) + " for this entry"},
-                    "selection", exact);
+  auto resolve = [&](std::optional<uint64_t> offset) -> FailureOr<DropBarrierSelection> {
+    DropBarrierSelector selector = {.exact = std::nullopt, .ordinal = ordinal};
+    if (offset) {
+      const std::span<const StaticBarrier> barriers = inventory.value().barriers();
+      const std::span<const StaticBarrier>::iterator found =
+          std::ranges::find_if(barriers, [&](const StaticBarrier &barrier) {
+            return barrier.members.front().offset == *offset;
+          });
+      if (found == barriers.end()) {
+        error = {.code = FaultMutationErrorCode::InvalidParameters,
+                 .offset = *offset,
+                 .message = "no complete barrier starts at .text offset " +
+                            std::to_string(*offset) + " for this entry"};
+        return Result::failure();
+      }
+      selector.ordinal = static_cast<size_t>(found - barriers.begin());
     }
-    selector.ordinal = static_cast<size_t>(found - barriers.begin());
-  }
-  const FailureOr<DropBarrierSelection> selection =
-      select_drop_barrier(inventory.value(), selector, error);
+    return select_drop_barrier(inventory.value(), selector, error);
+  };
+  FailureOr<DropBarrierSelection> selection = resolve(exact);
   if (selection.failed()) {
-    return reject(error, "selection");
+    return reject(error, "selection", exact);
+  }
+  if (companion) {
+    const FailureOr<DropBarrierSelection> second = resolve(companion);
+    if (second.failed()) {
+      return reject(error, "selection", companion);
+    }
+    selection = select_drop_barrier_group(selection.value(), second.value(), error);
+    if (selection.failed()) {
+      return reject(error, "selection", companion);
+    }
   }
   const FailureOr<DropBarrierResult> mutant = apply_drop_barrier(context, selection.value(), error);
   if (mutant.failed()) {
@@ -993,9 +1013,12 @@ int run(int argc, char **argv) {
     return 3;
   }
   std::cout << "kind=DropBarrier target=" << target->id
-            << " exact=" << selection.value().barrier().members.front().offset
-            << " logical_mutations=" << mutant.value().logical_mutation_count
-            << " members=" << selection.value().barrier().members.size()
+            << " exact=" << selection.value().barrier().members.front().offset;
+  if (selection.value().companion()) {
+    std::cout << " companion_exact=" << selection.value().companion()->members.front().offset;
+  }
+  std::cout << " logical_mutations=" << mutant.value().logical_mutation_count
+            << " members=" << mutant.value().physical_edit_count
             << " output_bytes=" << mutant.value().image.size() << '\n';
   return finish_stdout();
 }

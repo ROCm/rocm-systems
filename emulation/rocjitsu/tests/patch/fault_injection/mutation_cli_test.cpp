@@ -282,6 +282,58 @@ TEST_P(FaultMutationCliFamily, ListsSelectsAndEmitsExactLibraryBytes) {
   EXPECT_EQ(read(input_), image);
 }
 
+TEST_P(FaultMutationCliFamily, GroupMatchesTwoExactLibrarySelections) {
+  const test::DropTargetRow &row = GetParam();
+  const std::vector<uint8_t> image =
+      test::make_barrier_elf_for_target(row, test::make_barrier_words(row));
+  write(input_, image);
+  const std::string companion = row.split ? "20" : "16";
+  ASSERT_EQ(invoke(args({"--exact", "0x4", "--companion-exact", companion, "--ordinal", "999"})), 0)
+      << stderr_;
+  EXPECT_NE(stdout_.find("exact=4 companion_exact=" + companion +
+                         " logical_mutations=1 members=" + (row.split ? "4 " : "2 ")),
+            std::string::npos);
+  const FaultMutationContext context(image);
+  FaultMutationError error;
+  const FailureOr<FaultBarrierInventory> inventory =
+      discover_drop_barriers(context, "test_kernel", error);
+  ASSERT_TRUE(inventory.succeeded()) << error.message;
+  const FailureOr<DropBarrierSelection> first = select_drop_barrier(inventory.value(), {}, error);
+  const FailureOr<DropBarrierSelection> second =
+      select_drop_barrier(inventory.value(), {.exact = std::nullopt, .ordinal = 1}, error);
+  ASSERT_TRUE(first.succeeded());
+  ASSERT_TRUE(second.succeeded());
+  const FailureOr<DropBarrierSelection> group =
+      select_drop_barrier_group(first.value(), second.value(), error);
+  ASSERT_TRUE(group.succeeded()) << error.message;
+  const FailureOr<DropBarrierResult> library = apply_drop_barrier(context, group.value(), error);
+  ASSERT_TRUE(library.succeeded()) << error.message;
+  EXPECT_EQ(read(output_), library.value().image);
+  EXPECT_TRUE(test::matches_drop_output(context, group.value(), read(output_), error).succeeded());
+  EXPECT_EQ(read(input_), image);
+}
+
+TEST_F(FaultMutationCli, GroupRejectsInvalidCoordinatesAndLateFailureWithoutOutput) {
+  const test::DropTargetRow &row = test::kDropRows[4];
+  write(input_, test::make_barrier_elf_for_target(row, test::make_barrier_words(row)));
+  for (const std::vector<std::string> &options : std::vector<std::vector<std::string>>{
+           {"--companion-exact", "20"},
+           {"--exact", "4", "--companion-exact"},
+           {"--exact", "4", "--companion-exact", "4"},
+           {"--exact", "20", "--companion-exact", "4"},
+           {"--exact", "12", "--companion-exact", "20", "--ordinal", "0"},
+           {"--exact", "4", "--companion-exact", "28", "--ordinal", "1"},
+           {"--exact", "4", "--companion-exact", "20", "--kind", "LdsWrongAddress",
+            "--address-vgpr", "6"}}) {
+    expect_rejected(args(options));
+  }
+  const std::vector<uint8_t> image = test::make_out_of_range_group_elf();
+  write(input_, image);
+  expect_rejected(args({"--exact", "0", "--companion-exact", "8"}));
+  EXPECT_NE(stderr_.find("mutation failed"), std::string::npos) << stderr_;
+  EXPECT_EQ(read(input_), image);
+}
+
 INSTANTIATE_TEST_SUITE_P(TargetWaves, FaultMutationCliFamily, ::testing::ValuesIn(test::kDropRows),
                          [](const ::testing::TestParamInfo<test::DropTargetRow> &info) {
                            return info.param.name;
@@ -511,6 +563,7 @@ TEST_F(FaultMutationCli, Gfx1251SharedBankDisagreementCannotPublishAMutant) {
 
 TEST_F(FaultMutationCli, HelpCapabilitiesAndArguments) {
   EXPECT_EQ(invoke({"--help"}), 0);
+  EXPECT_NE(stdout_.find("--companion-exact"), std::string::npos);
   EXPECT_NE(stdout_.find("Exact takes precedence"), std::string::npos);
   EXPECT_NE(stdout_.find("LdsWrongAddress admits gfx1100/gfx1200/gfx1201 wave32/wave64 scalar"),
             std::string::npos);
@@ -524,6 +577,7 @@ TEST_F(FaultMutationCli, HelpCapabilitiesAndArguments) {
             std::string::npos);
   EXPECT_EQ(invoke({"--capabilities"}), 0);
   const std::string capabilities = stdout_;
+  EXPECT_NE(capabilities.find("ordered exact group of two"), std::string::npos);
   EXPECT_EQ(std::count(capabilities.begin(), capabilities.end(), '\n'),
             309 + static_cast<std::ptrdiff_t>(atomic_wrong_address_capabilities().size() +
                                               atomic_weaken_order_capabilities().size() +
