@@ -5,6 +5,7 @@
 #include "common/internal.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
+#include "rj_cpu/rj_cpu.h"
 #include "wmma/gfx1250_backends.h"
 #include "wmma/gfx1250_mixed.h"
 namespace {
@@ -15,7 +16,7 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
              const uint32_t *const *scale_a = nullptr, const uint32_t *const *scale_b = nullptr) {
   using namespace rocjitsu::arith;
   [[maybe_unused]] const uint64_t implementation_flags = flags;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+
   if (int error =
           validate(flags, controls & ~((M == 32 ? 0xc0ULL : 0xffULL) | (Block ? 0x3f00ULL : 0)),
                    kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
@@ -31,11 +32,11 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
       return RJ_ARITH_ERROR_INVALID_FLAGS;
     }
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
 #if defined(RJ_ARITH_HAVE_AVX512VNNI) || defined(RJ_ARITH_HAVE_X86_64_V4_BF16)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_ZEN4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4)) {
     const bool both_fp4 = M == 32 || ((controls & 0x3fULL) == ((4ULL << 3) | 4ULL));
 #if defined(RJ_ARITH_HAVE_AVX512VNNI)
     if (both_fp4) {
@@ -55,7 +56,7 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     if constexpr (Block != 0) {
       wmma_gfx1250_scaled_x86_64_v4<M, Block>(controls, d, a, b, c, scale_a, scale_b);
     } else {
@@ -65,7 +66,7 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     if constexpr (Block != 0) {
       wmma_gfx1250_scaled_x86_64_v3<M, Block>(controls, d, a, b, c, scale_a, scale_b);
     } else {

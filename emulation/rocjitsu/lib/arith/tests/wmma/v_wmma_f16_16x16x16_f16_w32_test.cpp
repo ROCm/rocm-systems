@@ -59,12 +59,12 @@ TEST(WmmaF16F16W32Gfx11, Arithmetic) {
   Registers input;
   for (int row = 0; row < 16; ++row) {
     for (int k = 0; k < 16; ++k) {
-      rocjitsu::arith::test::set_wmma_gfx11<16, 32>(input.v, row, k, a[row][k]);
+      rocjitsu::arith::test::set_wmma_gfx11_replicated<16, 32>(input.v, row, k, a[row][k]);
     }
   }
   for (int k = 0; k < 16; ++k) {
     for (int col = 0; col < 16; ++col) {
-      rocjitsu::arith::test::set_wmma_gfx11<16, 32>(input.v + 8, col, k, b[k][col]);
+      rocjitsu::arith::test::set_wmma_gfx11_replicated<16, 32>(input.v + 8, col, k, b[k][col]);
     }
   }
   // C/D layout: register and lane select a row/column; packed gfx12
@@ -172,12 +172,18 @@ TEST(WmmaF16F16W32Gfx11, ExactPackedPreservesHostExceptions) {
     ASSERT_EQ(std::feholdexcept(&saved), 0);
     std::feraiseexcept(FE_DIVBYZERO);
     int before = std::fetestexcept(FE_ALL_EXCEPT);
-    auto status = rj_arith_v_wmma_f16_16x16x16_f16_w32(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL,
-                                                       0, r.v + 24, r.v, r.v + 8, r.v + 16);
+    auto status = rj_arith_v_wmma_f16_16x16x16_f16_w32(
+        cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, r.v + 24, r.v, r.v + 8,
+        r.v + 16);
     int after = std::fetestexcept(FE_ALL_EXCEPT);
     ASSERT_EQ(std::fesetenv(&saved), 0);
     EXPECT_EQ(status, RJ_ARITH_SUCCESS);
     EXPECT_EQ(after, before);
     EXPECT_EQ(uint16_t(r.v[24][0]), 0x3c01);
   }
+}
+
+TEST(WmmaF16F16W32Gfx11, GroupOperands) {
+  rocjitsu::arith::test::expect_gfx11_wmma_group_operands_float<false, 32, true>(
+      rj_arith_v_wmma_f16_16x16x16_f16_w32);
 }

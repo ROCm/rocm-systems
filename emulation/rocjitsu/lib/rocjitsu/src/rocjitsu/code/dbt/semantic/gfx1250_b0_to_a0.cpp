@@ -321,9 +321,7 @@ constexpr uint16_t kGfx1250ScratchBaseSgprEnd = 104;
     return false;
   }
 
-  RegisterSet candidate;
-  candidate.expand({RegClass::SGPR, base, static_cast<uint8_t>(request.count)});
-  return !candidate.intersects(request.forbidden);
+  return !request.forbidden.intersects({RegClass::SGPR, base, static_cast<uint8_t>(request.count)});
 }
 
 /// @brief Prefer dead SGPRs, then preserve a live SGPR window through VGPRs.
@@ -357,9 +355,7 @@ acquire_gfx1250_sgprs(const Instruction &inst, const LivenessAnalysis &liveness,
     if (!gfx1250_sgpr_window_allowed(base, request)) {
       continue;
     }
-    RegisterSet candidate;
-    candidate.expand({RegClass::SGPR, base, static_cast<uint8_t>(request.count)});
-    if (!candidate.intersects(live)) {
+    if (!live.intersects({RegClass::SGPR, base, static_cast<uint8_t>(request.count)})) {
       context.require_sgprs(static_cast<uint32_t>(base) + request.count);
       return std::optional<Gfx1250SgprScratchLease>{
           Gfx1250SgprScratchLease{.base = base,

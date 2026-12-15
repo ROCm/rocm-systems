@@ -209,7 +209,14 @@ ph_ctx_create_files_cached(ph_ctx_t*          ctx,
         }
         else if(future->try_attach())
         {
-            created->load_async(future->shared_from_this());
+            try
+            {
+                created->load_async(future->shared_from_this());
+            } catch(...)
+            {
+                future->finish(PH_FUTURE_ERROR, PH_RESULT_CONTEXT_ALLOCATION_FAILED);
+                return PH_RESULT_CONTEXT_ALLOCATION_FAILED;
+            }
         }
         else
         {
@@ -976,6 +983,12 @@ ph_event_query_read(ph_event_query_t  query,
     {
         return PH_RESULT_INVALID_ARGUMENT;
     }
+    // A single row read from the start can be the row with id 0. The caller
+    // would then pass after_id 0 again and read it forever.
+    if(capacity == 1 && after_id == 0)
+    {
+        return PH_RESULT_INVALID_ARGUMENT;
+    }
 
     return guard_call(
         [query, event_type, after_id, last_id, rows, capacity, count, future]() {
@@ -1226,7 +1239,11 @@ ph_trim_trace(ph_ctx_t    ctx,
     {
         return PH_RESULT_INVALID_ARGUMENT;
     }
-    return run_operation(ctx, future, [=]() -> ph_result_t {
-        return ctx->trim_trace(start_ts, end_ts, output_path, future);
-    });
+    return run_operation(
+        ctx,
+        future,
+        [ctx, start_ts, end_ts, path = std::string{ output_path }, future]()
+            -> ph_result_t {
+            return ctx->trim_trace(start_ts, end_ts, path.c_str(), future);
+        });
 }

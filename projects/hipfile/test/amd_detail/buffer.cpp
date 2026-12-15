@@ -22,6 +22,7 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <vector>
 
 using namespace hipFile;
 
@@ -110,6 +111,31 @@ TEST_F(HipFileBuffer, register_unsupported_hip_memory)
         EXPECT_CALL(mhip, hipPointerGetAttributes).WillOnce(testing::Return(attrs));
         ASSERT_EQ(hipFileBufRegister(nonnull_ptr, 0, 0), HipFileOpError(hipFileHipMemoryTypeInvalid));
     }
+}
+
+TEST_F(HipFileBuffer, register_internal_host_memory_rejected_if_host_disabled)
+{
+    StrictMock<MHip>           mhip;
+    StrictMock<MConfiguration> mcfg;
+    hipPointerAttribute_t      attrs{};
+    attrs.type = hipMemoryTypeHost;
+    EXPECT_CALL(mhip, hipPointerGetAttributes).WillOnce(testing::Return(attrs));
+    EXPECT_CALL(mcfg, host()).WillOnce(testing::Return(false));
+    ASSERT_THROW(Context<DriverState>::get()->registerBuffer(nonnull_ptr, 1, 0), InvalidMemoryType);
+}
+
+TEST_F(HipFileBuffer, register_internal_device_memory_accepted_if_host_disabled)
+{
+    StrictMock<MHip>           mhip;
+    StrictMock<MConfiguration> mcfg;
+    hipPointerAttribute_t      attrs{};
+    attrs.type = hipMemoryTypeDevice;
+    HipMemAddressRange range{reinterpret_cast<void *>(0x1), UINT64_MAX - 1};
+    EXPECT_CALL(mhip, hipPointerGetAttributes).WillOnce(testing::Return(attrs));
+    EXPECT_CALL(mhip, hipMemGetAddressRange).WillOnce(testing::Return(range));
+    EXPECT_CALL(mcfg, host()).WillOnce(testing::Return(false));
+    Context<DriverState>::get()->registerBuffer(nonnull_ptr, 1, 0);
+    Context<DriverState>::get()->deregisterBuffer(nonnull_ptr);
 }
 
 TEST_F(HipFileBuffer, register_internal_hip_pointer_get_attributes_error)

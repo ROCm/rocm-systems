@@ -16,8 +16,6 @@
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_arith_s_bcnt0_i32_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                              uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -38,8 +36,6 @@ int rj_arith_s_bcnt0_i32_b32(uint64_t flags, uint64_t instruction_flags, uint32_
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_arith_s_bcnt0_i32_b64(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint64_t a,
                              uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -60,8 +56,6 @@ int rj_arith_s_bcnt0_i32_b64(uint64_t flags, uint64_t instruction_flags, uint32_
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_arith_s_bcnt1_i32_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                              uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -82,8 +76,6 @@ int rj_arith_s_bcnt1_i32_b32(uint64_t flags, uint64_t instruction_flags, uint32_
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_arith_s_bcnt1_i32_b64(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint64_t a,
                              uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -103,8 +95,6 @@ int rj_arith_s_bcnt1_i32_b64(uint64_t flags, uint64_t instruction_flags, uint32_
 // Count trailing zeros.
 // Return errors before changing outputs.
 int rj_arith_s_ctz_i32_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -122,8 +112,6 @@ int rj_arith_s_ctz_i32_b32(uint64_t flags, uint64_t instruction_flags, uint32_t 
 // Count trailing zeros.
 // Return errors before changing outputs.
 int rj_arith_s_ctz_i32_b64(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint64_t a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -141,8 +129,6 @@ int rj_arith_s_ctz_i32_b64(uint64_t flags, uint64_t instruction_flags, uint32_t 
 // Count leading zeros.
 // Return errors before changing outputs.
 int rj_arith_s_clz_i32_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -160,8 +146,6 @@ int rj_arith_s_clz_i32_u32(uint64_t flags, uint64_t instruction_flags, uint32_t 
 // Count leading zeros.
 // Return errors before changing outputs.
 int rj_arith_s_clz_i32_u64(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint64_t a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -179,8 +163,6 @@ int rj_arith_s_clz_i32_u64(uint64_t flags, uint64_t instruction_flags, uint32_t 
 // Count redundant sign bits.
 // Return errors before changing outputs.
 int rj_arith_s_cls_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -199,8 +181,6 @@ int rj_arith_s_cls_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, 
 // Count redundant sign bits.
 // Return errors before changing outputs.
 int rj_arith_s_cls_i32_i64(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint64_t a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

@@ -1,3 +1,5 @@
+![rocjitsu](docs/assets/rocjitsu.svg)
+
 # rocjitsu: ROCm&trade; Just-in-Time Suite
 
 [![rocjitsu CI](https://github.com/ROCm/rocm-systems/actions/workflows/rocjitsu-ci.yml/badge.svg)](https://github.com/ROCm/rocm-systems/actions/workflows/rocjitsu-ci.yml)
@@ -125,6 +127,13 @@ rocjitsu --config configs/gfx950_mi350x_kmd.json -- ./my_hip_app
 # Daemon mode (separate daemon process)
 rocjitsu --daemon --config configs/gfx950_mi350x_kmd.json -- ./my_hip_app
 ```
+
+If you encounter numerical discrepancies, try `rocjitsu --bit-exact` (also
+available with `mirage run`). This selects `bit_exact_best_effort`: bit-exact
+arithmetic where supported by rj-arith, with approximate fallback elsewhere.
+The expert JSON setting also offers strict guarantees for instructions handled
+by rj-arith; see [CPU arithmetic policy](docs/configuration.md#cpu-arithmetic-policy)
+for the modes and default. `RJ_LOG=info` reports the effective policy at VM initialization.
 
 See [docs/rocjitsu-cli.md](docs/rocjitsu-cli.md) for all CLI modes.
 

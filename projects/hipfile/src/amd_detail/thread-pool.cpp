@@ -3,7 +3,13 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include "hipfile-warnings.h"
+
+// Taskflow uses fences, which GCC's ThreadSanitizer doesn't support
+HIPFILE_WARN_TSAN_FENCE_OFF
 #include "taskflow/taskflow.hpp"
+HIPFILE_WARN_TSAN_FENCE_ON
+
 #include "thread-pool.h"
 
 #include <algorithm>

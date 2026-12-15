@@ -1783,6 +1783,7 @@ protected:
 
   void SetUp() override {
     RmaTestBase::SetUp();
+    comm_->globalRmaProxySupport = true;
     plan_->rmaArgs = &args_;
     args_.func = ncclFuncPutSignal;
     args_.nRmaTasksProxy = 1;
@@ -1863,6 +1864,32 @@ TEST_F(RmaProxyReadyTest, RmaDisableSet_CeOnlyPlanStillLaunches) {
 
   EXPECT_EQ(ncclRmaPut(comm_.get(), plan_.get(), kMainStream), ncclSuccess);
   EXPECT_EQ(log_.CountOf(LaunchLog::kCePut), 1);
+}
+
+// When globalRmaProxySupport was cleared (e.g. cross-domain NIC on gfx1250),
+// a subset of ranks launching an off-LSA put/wait must fail locally without
+// entering collective ncclRmaProxyConnectOnce.
+TEST_F(RmaProxyReadyTest, ProxySupportCleared_FailsWithoutConnecting) {
+  comm_->rmaState.rmaProxyState.connected = false;
+  comm_->globalRmaProxySupport = false;
+  ScopedHook connect(g_devrRmaProxyConnectOnce, [](ncclComm*) { return ncclSuccess; });
+  AllHooks hooks(log_);
+
+  EXPECT_EQ(ncclRmaPut(comm_.get(), plan_.get(), kMainStream), ncclInvalidUsage);
+  EXPECT_EQ(connect.calls, 0);
+  EXPECT_TRUE(log_.entries.empty());
+}
+
+TEST_F(RmaProxyReadyTest, ProxySupportCleared_WaitSignalFailsWithoutConnecting) {
+  args_.func = ncclFuncWaitSignal;
+  comm_->rmaState.rmaProxyState.connected = false;
+  comm_->globalRmaProxySupport = false;
+  ScopedHook connect(g_devrRmaProxyConnectOnce, [](ncclComm*) { return ncclSuccess; });
+  AllHooks hooks(log_);
+
+  EXPECT_EQ(ncclRmaWaitSignal(comm_.get(), plan_.get(), kMainStream), ncclInvalidUsage);
+  EXPECT_EQ(connect.calls, 0);
+  EXPECT_TRUE(log_.entries.empty());
 }
 
 // No proxy work means the gate is skipped entirely, so a disconnected proxy is

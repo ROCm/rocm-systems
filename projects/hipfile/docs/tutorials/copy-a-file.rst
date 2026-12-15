@@ -12,7 +12,8 @@ The walkthrough covers every required step of a synchronous hipFile workflow:
 
 1. Opening files with ``O_DIRECT`` and registering them for GPU I/O
 2. Allocating a device buffer with ``hipMalloc()``
-3. Performing chunked reads and writes with ``hipFileRead()`` and ``hipFileWrite()``
+3. Performing chunked reads and writes with ``hipFileRead()`` and
+   ``hipFileWrite()``
 4. Handling errors with the ``IS_HIPFILE_ERR`` and ``HIPFILE_ERRSTR`` macros
 5. Cleaning up handles, buffers, and file descriptors
 
@@ -21,24 +22,33 @@ When to use this pattern
 
 Use synchronous GPU-mediated copy when you need to:
 
-- Move bulk data between storage and GPU memory without staging through host DRAM.
-- Keep the control flow on the host in a single thread with blocking ``hipFileRead()`` and ``hipFileWrite()`` calls.
-- Match a minimal reference path before layering async or Python bindings on top.
+- Move bulk data between storage and GPU memory without staging through host
+  DRAM.
+- Keep the control flow on the host in a single thread with blocking
+  ``hipFileRead()`` and ``hipFileWrite()`` calls.
+- Match a minimal reference path before layering async or Python bindings on
+  top.
 
 Prerequisites
 ===============
 
 Verify you have:
 
-- A supported AMD GPU with the ROCm stack installed and visible to the HIP runtime.
+- A supported AMD GPU with the ROCm stack installed and visible to the HIP
+  runtime.
 - hipFile built and installed. See :doc:`/install/install`.
-- A file system that supports ``O_DIRECT``, for example ext4 or XFS. The hipFile fast path expects direct I/O to aligned host storage. See :doc:`/reference/hipFile-io-backends` for backend rules and alignment constraints.
+- A file system that supports ``O_DIRECT``, for example ext4 or XFS. The
+  hipFile fast path expects direct I/O to aligned host storage.
+  See :doc:`/reference/hipFile-io-backends` for backend rules and alignment
+  constraints.
 - The HIP runtime development headers from ``hip/hip_runtime_api.h``.
 
 Build the example
 ==================
 
-Create a build directory and point CMake at ``examples/aiscp`` in your hipFile checkout. If ROCm or hipFile are in non-standard locations, pass them through ``CMAKE_PREFIX_PATH``:
+Create a build directory and point CMake at ``examples/aiscp`` in your hipFile
+checkout. If ROCm or hipFile are in non-standard locations, pass them through
+``CMAKE_PREFIX_PATH``:
 
 .. code:: shell
 
@@ -51,7 +61,8 @@ Run the resulting binary the same way as the Linux ``cp`` command:
 
    ./aiscp SOURCE DEST
 
-Both paths should sit on a file system that supports ``O_DIRECT``. If the source is empty, the program exits successfully without entering the read loop.
+Both paths should sit on a file system that supports ``O_DIRECT``. If the
+source is empty, the program exits successfully without entering the read loop.
 
 Step-by-step walkthrough
 ===========================
@@ -64,7 +75,10 @@ writes.
 
 #. **Define the chunk size limit**
 
-   ``AISCP_CHUNK_SIZE`` defaults to ``0x7ffff000``, roughly 2 GiB minus one page. That value matches the Linux kernel ``MAX_RW_COUNT`` cap on a single ``read()`` or ``write()``-sized transfer. Each loop iteration moves at most that many bytes.
+   ``AISCP_CHUNK_SIZE`` defaults to ``0x7ffff000``, roughly 2 GiB minus one
+   page. That value matches the Linux kernel ``MAX_RW_COUNT`` cap on a single
+   ``read()`` or ``write()``-sized transfer. Each loop iteration moves at most
+   that many bytes.
 
    .. code-block:: cpp
 
@@ -76,7 +90,10 @@ writes.
 
 #. **Open and register files**
 
-   Both paths use ``O_DIRECT`` so hipFile can use its direct GPU I/O fast path. Each POSIX descriptor is wrapped in a ``hipFileDescr_t`` and registered with ``hipFileHandleRegister()``. On success the call fills in an opaque ``hipFileHandle_t`` for all later hipFile I/O on that file.
+   Both paths use ``O_DIRECT`` so hipFile can use its direct GPU I/O fast path.
+   Each POSIX descriptor is wrapped in a ``hipFileDescr_t`` and registered with
+   ``hipFileHandleRegister()``. On success the call fills in an opaque
+   ``hipFileHandle_t`` for all later hipFile I/O on that file.
 
    .. code-block:: cpp
 
@@ -142,7 +159,9 @@ writes.
 
 #. **Allocate a GPU buffer**
 
-   ``hipMalloc()`` receives a buffer sized to the minimum of the source file size and ``AISCP_CHUNK_SIZE``, rounded up to the file system block size so ``O_DIRECT`` alignment rules hold.
+   ``hipMalloc()`` receives a buffer sized to the minimum of the source file
+   size and ``AISCP_CHUNK_SIZE``, rounded up to the file system block size so
+   ``O_DIRECT`` alignment rules hold.
 
    .. code-block:: cpp
 
@@ -167,7 +186,9 @@ writes.
 
 #. **Read and write in a chunk loop**
 
-   The copy is a ``do`` / ``while`` loop that reads from the source into device memory, then writes from device memory to the destination. ``file_offset`` advances by the number of bytes read each iteration.
+   The copy is a ``do`` / ``while`` loop that reads from the source into device
+   memory, then writes from device memory to the destination. ``file_offset``
+   advances by the number of bytes read each iteration.
 
    .. code-block:: cpp
 
@@ -224,7 +245,10 @@ writes.
 
 #. **Truncate to the exact size**
 
-   ``O_DIRECT`` forces block-aligned transfer sizes. The last write can overshoot the true file size. ``ftruncate()`` trims the destination to match the source. If it fails, the destination is longer than the source, so the program reports failure.
+   ``O_DIRECT`` forces block-aligned transfer sizes. The last write can
+   overshoot the true file size. ``ftruncate()`` trims the destination to match
+   the source. If it fails, the destination is longer than the source, so the
+   program reports failure.
 
    .. code-block:: cpp
 
@@ -236,7 +260,9 @@ writes.
 
 #. **Clean up resources**
 
-   Teardown reverses acquisition order: ``hipFree()`` releases device memory, ``hipFileHandleDeregister()`` drops hipFile tracking for each handle, then ``close()`` closes the POSIX descriptors.
+   Teardown reverses acquisition order: ``hipFree()`` releases device memory,
+   ``hipFileHandleDeregister()`` drops hipFile tracking for each handle, then
+   ``close()`` closes the POSIX descriptors.
 
    .. code-block:: cpp
 

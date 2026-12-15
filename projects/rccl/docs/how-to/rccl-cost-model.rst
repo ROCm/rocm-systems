@@ -382,7 +382,7 @@ and the cost model picks the cheapest member of that set.
    precedence over a per-call ``algSelection`` for any collective they force.
 
 Single-node Broadcast Ring LL ceiling
-====================================
+=====================================
 
 On gfx950 and gfx942, a table-driven ceiling can change a Ring Simple Broadcast
 choice to Ring LL. It applies to two through eight ranks, one per unpartitioned

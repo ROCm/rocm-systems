@@ -6,12 +6,17 @@
 
 #include "rocjitsu/vmm/vfu/vfio_device_host.h"
 
+#include "util/shared_memory.h"
+
 #include <algorithm>
 #include <cassert>
 #include <cerrno>
-#include <cstring>
+#include <cstddef>
+#include <cstdint>
 #include <fcntl.h>
 #include <limits>
+#include <memory>
+#include <span>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -754,12 +759,72 @@ VfioTargetGrants::PrepareResult VfioTargetGrants::prepare(uint32_t requester,
   return result;
 }
 
+namespace {
+
+/// @brief A peer's granted BAR bytes, reached only through util/shared_memory.h.
+/// @details simdojo::RetainedMemoryRange::from_mapping() would copy these with
+/// memmove, which is a plain access to bytes the owning device and its guest
+/// reach atomically, and may store a byte twice.
+class PeerBarRange final : public simdojo::BackingRangeAccess {
+public:
+  PeerBarRange(std::shared_ptr<std::byte> first_byte, uint64_t backing_id, uint64_t base_offset,
+               std::size_t extent) noexcept
+      : first_byte_(std::move(first_byte)), backing_id_(backing_id), base_offset_(base_offset),
+        extent_(extent) {}
+
+  [[nodiscard]] uint64_t base_offset() const noexcept override { return base_offset_; }
+  [[nodiscard]] std::size_t extent() const noexcept override { return extent_; }
+  [[nodiscard]] uint64_t backing_id() const noexcept override { return backing_id_; }
+
+  [[nodiscard]] bool read(uint64_t backing_offset, std::span<std::byte> result) noexcept override {
+    if (!contains(backing_offset, result.size())) {
+      return false;
+    }
+    util::load_once(result.data(), first_byte_.get() + (backing_offset - base_offset_),
+                    result.size());
+    return true;
+  }
+
+  [[nodiscard]] bool write(uint64_t backing_offset,
+                           std::span<const std::byte> bytes) noexcept override {
+    if (!contains(backing_offset, bytes.size())) {
+      return false;
+    }
+    util::store_once(first_byte_.get() + (backing_offset - base_offset_), bytes.data(),
+                     bytes.size());
+    return true;
+  }
+
+private:
+  [[nodiscard]] bool contains(uint64_t backing_offset, std::size_t length) const noexcept {
+    return backing_offset >= base_offset_ && backing_offset - base_offset_ <= extent_ &&
+           length <= extent_ - (backing_offset - base_offset_);
+  }
+
+  std::shared_ptr<std::byte> first_byte_;
+  uint64_t backing_id_;
+  uint64_t base_offset_;
+  std::size_t extent_;
+};
+
+} // namespace
+
+amdgpu::GpuBackingRange VfioTargetGrants::PeerSnapshot::retain_backing_range() const noexcept {
+  if (mapped_bytes == nullptr) {
+    return {owner_gpu_id, {}};
+  }
+  return {owner_gpu_id,
+          simdojo::RetainedMemoryRange(
+              std::make_shared<PeerBarRange>(mapped_bytes, backing_id, backing_offset, length),
+              backing_offset, length)};
+}
+
 void VfioTargetGrants::PreparedSegment::copy(std::span<std::byte> bytes, bool to_guest) const {
   assert(bytes.size() == length && mapped_bytes != nullptr && owner_lease);
   if (to_guest) {
-    std::memmove(mapped_bytes.get(), bytes.data(), length);
+    util::store_once(mapped_bytes.get(), bytes.data(), length);
   } else {
-    std::memmove(bytes.data(), mapped_bytes.get(), length);
+    util::load_once(bytes.data(), mapped_bytes.get(), length);
   }
 }
 

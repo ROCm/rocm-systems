@@ -27,7 +27,7 @@ int interp_guest(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *co
   }
   const uint32_t *ap = av, *cp = cv;
   // Guest controls and opcode RTZ retain the directed mixed-FMA model.
-  flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+  flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
   if constexpr (Rtz) {
     flags = (flags & ~RJ_ARITH_FP_ROUND_MASK) | RJ_ARITH_FP_ROUND_ZERO;
   }

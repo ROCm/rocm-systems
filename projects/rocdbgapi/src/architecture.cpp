@@ -8530,6 +8530,16 @@ public:
   }
 };
 
+class gfx1251_t final : public gfx12_5_architecture_t
+{
+public:
+  gfx1251_t ()
+    : gfx12_5_architecture_t (EF_AMDGPU_MACH_AMDGCN_GFX1251,
+                              "amdgcn-amd-amdhsa--gfx1251")
+  {
+  }
+};
+
 architecture_t::architecture_t (elf_amdgpu_machine_t e_machine,
                                 std::string target_triple,
                                 amdgpu_regnum_t max_vgpr32,
@@ -8736,6 +8746,7 @@ decltype (architecture_t::s_architecture_map)
       map.emplace (make_architecture<gfx12_5_generic_t> ());
       map.emplace (make_architecture<gfx1250_t> ());
       map.emplace (make_architecture<gfx1250_strict_t> ());
+      map.emplace (make_architecture<gfx1251_t> ());
       return map;
     }()
   };
@@ -8841,7 +8852,10 @@ static const std::vector<arch_compat_entry_t> arch_compat_table = {
   { EF_AMDGPU_MACH_AMDGCN_GFX1172, EF_AMDGPU_MACH_AMDGCN_GFX11_7_GENERIC },
 
   /* gfx12.5 family can run gfx12-5-generic code objects.  */
-  { EF_AMDGPU_MACH_AMDGCN_GFX1250, EF_AMDGPU_MACH_AMDGCN_GFX12_5_GENERIC }
+  { EF_AMDGPU_MACH_AMDGCN_GFX1250, EF_AMDGPU_MACH_AMDGCN_GFX12_5_GENERIC },
+
+  /* gfx12.5 can run gfx12.5-strict code objects.  */
+  { EF_AMDGPU_MACH_AMDGCN_GFX1250, EF_AMDGPU_MACH_AMDGCN_GFX1250_STRICT },
 };
 
 } /* namespace  */

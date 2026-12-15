@@ -11,18 +11,17 @@
 #include "hipfile-private.h"
 #include "state.h"
 #include "thread-pool.h"
+#include "util.h"
 
 #include <algorithm>
-#include <bit>
 #include <chrono>
 #include <cstddef>
 #include <ctime>
+#include <format>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
-#include <sstream>
 #include <stdexcept>
-#include <string>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -69,7 +68,7 @@ makeBatchDeadline(const struct timespec *timeout, std::chrono::time_point<std::c
 }
 
 InvalidStateTransition::InvalidStateTransition(const char *from, const char *to)
-    : std::logic_error{std::string{"Invalid batch operation state transition: "} + from + " -> " + to}
+    : std::logic_error{std::format("Invalid batch operation state transition: {} -> {}", from, to)}
 {
 }
 
@@ -164,25 +163,21 @@ BatchOperation::BatchOperation(std::unique_ptr<const hipFileIOParams_t> params,
         throw std::invalid_argument("Buffer does not match buffer specified in io_params.");
     }
     if (io_params->u.batch.devPtr_offset < 0) {
-        std::stringstream msg;
-        msg << "Negative buffer offset specified. Value: " << io_params->u.batch.devPtr_offset;
-        msg << ". Cookie: " << io_params->cookie;
-        throw std::invalid_argument(msg.str());
+        throw std::invalid_argument(std::format("Negative buffer offset specified. Value: {}. Cookie: {}",
+                                                io_params->u.batch.devPtr_offset, io_params->cookie));
     }
     if (buffer->getLength() <= static_cast<size_t>(io_params->u.batch.devPtr_offset)) {
-        std::stringstream msg;
-        msg << "Buffer offset exceeds the size of the buffer. Size: " << buffer->getLength();
-        msg << ". Value: " << io_params->u.batch.devPtr_offset << ". Cookie: " << io_params->cookie;
-        throw std::invalid_argument(msg.str());
+        throw std::invalid_argument(
+            std::format("Buffer offset exceeds the size of the buffer. Size: {}. Value: {}. Cookie: {}",
+                        buffer->getLength(), io_params->u.batch.devPtr_offset, io_params->cookie));
     }
     if (buffer->getLength() - static_cast<size_t>(io_params->u.batch.devPtr_offset) <
         io_params->u.batch.size) {
-        std::stringstream msg;
-        msg << "IO Size exceeds the size of the buffer & offset. Buffer size: " << buffer->getLength();
-        msg << ". Buffer offset: " << io_params->u.batch.devPtr_offset
-            << ". IO size: " << io_params->u.batch.size;
-        msg << ". Cookie: " << io_params->cookie;
-        throw std::invalid_argument(msg.str());
+        throw std::invalid_argument(
+            std::format("IO Size exceeds the size of the buffer & offset. Buffer size: {}. "
+                        "Buffer offset: {}. IO size: {}. Cookie: {}",
+                        buffer->getLength(), io_params->u.batch.devPtr_offset, io_params->u.batch.size,
+                        io_params->cookie));
     }
 
     // Check File parameters
@@ -190,30 +185,24 @@ BatchOperation::BatchOperation(std::unique_ptr<const hipFileIOParams_t> params,
         throw std::invalid_argument("File does not match handle specified in io_params.");
     }
     if (io_params->u.batch.file_offset < 0) {
-        std::stringstream msg;
-        msg << "Negative file offset specified. Value: " << io_params->u.batch.file_offset;
-        msg << ". Cookie: " << io_params->cookie;
-        throw std::invalid_argument(msg.str());
+        throw std::invalid_argument(std::format("Negative file offset specified. Value: {}. Cookie: {}",
+                                                io_params->u.batch.file_offset, io_params->cookie));
     }
 
     // Check OpCode. A C caller may pass a value outside the enum's valid range,
     // and an lvalue-to-rvalue load of such a value as the enum type is undefined
-    // behavior. Reinterpret the bits as the underlying integer type instead.
-    auto opcode = std::bit_cast<std::underlying_type_t<hipFileOpcode_t>>(io_params->opcode);
+    // behavior. Read the bits as the underlying integer type instead.
+    auto opcode = enumBits(io_params->opcode);
     if (opcode != hipFileBatchRead && opcode != hipFileBatchWrite) {
-        std::stringstream msg;
-        msg << "Bad opcode specified. Value: " << opcode;
-        msg << ". Cookie: " << io_params->cookie;
-        throw std::invalid_argument(msg.str());
+        throw std::invalid_argument(
+            std::format("Bad opcode specified. Value: {}. Cookie: {}", opcode, io_params->cookie));
     }
 
-    // Check Batch Mode (reinterpret the bits as the underlying integer, see above).
-    auto mode = std::bit_cast<std::underlying_type_t<hipFileBatchMode_t>>(io_params->mode);
+    // Check Batch Mode (read the bits as the underlying integer, see above).
+    auto mode = enumBits(io_params->mode);
     if (mode != hipFileBatch) {
-        std::stringstream msg;
-        msg << "Invalid Batch mode specified. Value: " << mode;
-        msg << ". Cookie: " << io_params->cookie;
-        throw std::invalid_argument(msg.str());
+        throw std::invalid_argument(
+            std::format("Invalid Batch mode specified. Value: {}. Cookie: {}", mode, io_params->cookie));
     }
 }
 
@@ -321,7 +310,7 @@ BatchContext::BatchContext(unsigned _capacity) : capacity{_capacity}
         throw std::invalid_argument("Batch capacity cannot be zero");
     }
     if (_capacity > MAX_SIZE) {
-        throw std::invalid_argument("Batch capacity is limited to " + std::to_string(MAX_SIZE));
+        throw std::invalid_argument(std::format("Batch capacity is limited to {}", MAX_SIZE));
     }
 
     task_group = Context<IThreadPool>::get()->makeTaskGroup();

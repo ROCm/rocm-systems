@@ -130,9 +130,9 @@ void captured_wave(const Form &form, Placement position = {}, bool zero_other_ou
                           position.col;
   input[2 * inputs + output_reg][output_lane] = form.captured[2 * form.k];
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE,
-                               RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                               RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+    for (uint64_t semantics :
+         {RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+          RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       for (int aliasing_offset : {0, inputs, 2 * inputs, 2 * inputs + outputs}) {
         auto storage = input;
         const uint32_t *a[8], *b[8], *c[32];
@@ -308,10 +308,10 @@ TEST(MfmaGfx942Exact, QualificationIsLocalToTargetAndControls) {
     }
     // Dense source-lane controls (CBSZ, ABID, BLGP, including wrapping ABID >= 2^CBSZ)
     // remain gated in strict modes pending simulator A-lane read-mask alignment, leaving D
-    // untouched while Loose and ExactAllowLoose execute the approximate fallback.
+    // untouched while Loose and bit_exact_best_effort execute the approximate fallback.
     for (uint64_t unqualified_control : {1ULL, 8ULL, 1ULL | (5ULL << 3), 4ULL, 1ULL << 7}) {
-      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                                 RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                 RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
         for (uint64_t ovfl : {uint64_t{0}, RJ_ARITH_FP16_OVFL}) {
           d_buf[0][0] = 0xdeadbeefU;
           EXPECT_EQ(form.entry(semantics | ovfl, unqualified_control, d, a, b, c),
@@ -320,7 +320,7 @@ TEST(MfmaGfx942Exact, QualificationIsLocalToTargetAndControls) {
         }
       }
       for (uint64_t ovfl : {uint64_t{0}, RJ_ARITH_FP16_OVFL}) {
-        // Seed C with both +0.0 and qNaN so ExactAllowLoose with FP16_OVFL is verified to
+        // Seed C with both +0.0 and qNaN so bit_exact_best_effort with FP16_OVFL is verified to
         // preserve NaN identically to Loose rather than flushing to +0.0 via the exact path.
         for (uint32_t c_init : {0U, 0x7fc00000U}) {
           c_buf[0][0] = c_init;
@@ -330,16 +330,16 @@ TEST(MfmaGfx942Exact, QualificationIsLocalToTargetAndControls) {
           const uint32_t loose_out = d_buf[0][0];
           EXPECT_EQ(loose_out, c_init);
           d_buf[0][0] = 0xdeadbeefU;
-          EXPECT_EQ(form.entry(RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE | ovfl,
-                               unqualified_control, d, a, b, c),
+          EXPECT_EQ(form.entry(RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | ovfl, unqualified_control,
+                               d, a, b, c),
                     RJ_ARITH_SUCCESS);
           EXPECT_EQ(d_buf[0][0], loose_out);
         }
       }
       c_buf[0][0] = 0U;
     }
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                               RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                               RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       EXPECT_EQ(form.gfx950(semantics, 0, nullptr, nullptr, nullptr, nullptr),
                 RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
       EXPECT_EQ(form.gfx950(semantics | RJ_ARITH_FP16_OVFL, 0, nullptr, nullptr, nullptr, nullptr),
@@ -376,7 +376,8 @@ TEST(MfmaGfx942Exact, Fp16OvflSanitizesEachStepOutput) {
       c_buf[0][0] = tc.c_bits;
       for (uint64_t cpu : supported_cpu_levels()) {
         SCOPED_TRACE(cpu);
-        const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL | RJ_ARITH_FP16_OVFL;
+        const uint64_t flags =
+            cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP16_OVFL;
         ASSERT_EQ(form.entry(flags, 0, d, a, b, c), RJ_ARITH_SUCCESS);
         EXPECT_EQ(d_buf[0][0], tc.expected);
       }
@@ -400,7 +401,8 @@ TEST(MfmaGfx942Exact, Fp16OvflSanitizesEachStepOutput) {
     b_buf[0][32] = 0x00005f00U;
     for (uint64_t cpu : supported_cpu_levels()) {
       SCOPED_TRACE(cpu);
-      const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL | RJ_ARITH_FP16_OVFL;
+      const uint64_t flags =
+          cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP16_OVFL;
       ASSERT_EQ(rj_arith_v_mfma_f32_16x16x16_bf16_w64(flags, 0, d, a, b, c), RJ_ARITH_SUCCESS);
       EXPECT_EQ(d_buf[0][0], 0x7efffffeU);
     }
@@ -410,9 +412,10 @@ TEST(MfmaGfx942Exact, Fp16OvflSanitizesEachStepOutput) {
     b_buf[0][0] = 0U;
     a_buf[0][32] = 0x00003f80U;
     b_buf[0][32] = 0x00004040U;
-    ASSERT_EQ(rj_arith_v_mfma_f32_16x16x16_bf16_w64(
-                  RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL | RJ_ARITH_FP16_OVFL, 0, d, a, b, c),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(
+        rj_arith_v_mfma_f32_16x16x16_bf16_w64(
+            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP16_OVFL, 0, d, a, b, c),
+        RJ_ARITH_SUCCESS);
     EXPECT_EQ(d_buf[0][0], 0x40400000U);
 
     // Nonfinite initial C = qNaN is NOT flushed before step 0: with step-0 1.0 * 2.0 and
@@ -424,9 +427,10 @@ TEST(MfmaGfx942Exact, Fp16OvflSanitizesEachStepOutput) {
     a_buf[0][0] = 0x00003f80U;
     b_buf[0][0] = 0x00004000U;
     c_buf[0][0] = 0x7fc00000U;
-    ASSERT_EQ(rj_arith_v_mfma_f32_16x16x16_bf16_w64(
-                  RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL | RJ_ARITH_FP16_OVFL, 0, d, a, b, c),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(
+        rj_arith_v_mfma_f32_16x16x16_bf16_w64(
+            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP16_OVFL, 0, d, a, b, c),
+        RJ_ARITH_SUCCESS);
     EXPECT_EQ(d_buf[0][0], 0x00000000U);
   }
 
@@ -447,13 +451,14 @@ TEST(MfmaGfx942Exact, Fp16OvflSanitizesEachStepOutput) {
     b_buf[0][11] = 0x8000c2dbU;
     b_buf[1][11] = 0x8000c2cbU;
     c_buf[0][11] = 0x7fc00000U;
-    ASSERT_EQ(rj_arith_v_mfma_f32_4x4x4_16b_bf16_w64(RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, 0, d,
-                                                     a, b, c),
+    ASSERT_EQ(rj_arith_v_mfma_f32_4x4x4_16b_bf16_w64(
+                  RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, d, a, b, c),
               RJ_ARITH_SUCCESS);
     EXPECT_EQ(d_buf[0][11], 0xffc00000U);
-    ASSERT_EQ(rj_arith_v_mfma_f32_4x4x4_16b_bf16_w64(
-                  RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL | RJ_ARITH_FP16_OVFL, 0, d, a, b, c),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(
+        rj_arith_v_mfma_f32_4x4x4_16b_bf16_w64(
+            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP16_OVFL, 0, d, a, b, c),
+        RJ_ARITH_SUCCESS);
     EXPECT_EQ(d_buf[0][11], 0x00000000U);
   }
   {
@@ -473,13 +478,14 @@ TEST(MfmaGfx942Exact, Fp16OvflSanitizesEachStepOutput) {
     b_buf[0][48] = 0xc2dd0000U;
     b_buf[1][48] = 0xc2b48000U;
     c_buf[14][0] = 0x7fc00000U;
-    ASSERT_EQ(rj_arith_v_mfma_f32_16x16x4_4b_bf16_w64(RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, 0, d,
-                                                      a, b, c),
+    ASSERT_EQ(rj_arith_v_mfma_f32_16x16x4_4b_bf16_w64(
+                  RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, d, a, b, c),
               RJ_ARITH_SUCCESS);
     EXPECT_EQ(d_buf[14][0], 0xffc00000U);
-    ASSERT_EQ(rj_arith_v_mfma_f32_16x16x4_4b_bf16_w64(
-                  RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL | RJ_ARITH_FP16_OVFL, 0, d, a, b, c),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(
+        rj_arith_v_mfma_f32_16x16x4_4b_bf16_w64(
+            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP16_OVFL, 0, d, a, b, c),
+        RJ_ARITH_SUCCESS);
     EXPECT_EQ(d_buf[14][0], 0x00000000U);
   }
 
@@ -501,7 +507,8 @@ TEST(MfmaGfx942Exact, Fp16OvflSanitizesEachStepOutput) {
     b_buf[0][32] = 0x00005f00U;
     for (uint64_t cpu : supported_cpu_levels()) {
       SCOPED_TRACE(cpu);
-      const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL | RJ_ARITH_FP16_OVFL;
+      const uint64_t flags =
+          cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP16_OVFL;
       ASSERT_EQ(rj_arith_v_smfmac_f32_16x16x32_bf16_w64(flags, 0, d, a, b, index),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(d_buf[0][0], 0x7efffffeU);
@@ -592,9 +599,9 @@ void captured_sparse_wave(const SparseForm &form, int row, int col) {
     const uint32_t expected_d = form.captured[2 + 3 * form.k / 2 + 1];
 
     for (uint64_t cpu : supported_cpu_levels()) {
-      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE,
-                                 RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                                 RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+      for (uint64_t semantics :
+           {RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
         auto storage = input;
         const uint32_t *a[] = {storage[0].data(), storage[1].data()};
         const uint32_t *b[] = {storage[2].data(), storage[3].data(), storage[4].data(),
@@ -636,8 +643,8 @@ TEST(MfmaGfx942Exact, SparseCapturedOutputsControlsAndAliasing) {
 TEST(MfmaGfx942Exact, SparseQualificationIsLocalToTarget) {
   for (const auto &form : kSparseForms) {
     SCOPED_TRACE(form.name);
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                               RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                               RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       EXPECT_EQ(form.gfx950(semantics, 0, nullptr, nullptr, nullptr, nullptr),
                 RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
       EXPECT_EQ(form.gfx950(semantics | RJ_ARITH_FP16_OVFL, 0, nullptr, nullptr, nullptr, nullptr),

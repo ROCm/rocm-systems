@@ -48,6 +48,13 @@ struct SymbolLoweredName {
   std::string* loweredName;
 };
 
+//! Lifecycle of the code object symbol cache used by DynCO loads
+enum class CodeObjSymbolCache {
+  kOff,        //!< No names are collected
+  kRequested,  //!< Collect names during the next metadata pass
+  kFilled,     //!< Names hold every named OBJECT and FUNC symbol
+};
+
 //! A program object for a specific device.
 class Program {
  public:
@@ -130,6 +137,8 @@ class Program {
   amd_comgr_metadata_node_t metadata_ = {};                             //!< COMgr metadata
   uint32_t codeObjectVer_;                                              //!< version of code object
   std::map<std::string, amd_comgr_metadata_node_t> kernelMetadataMap_;  //!< Map of kernel metadata
+  CodeObjSymbolCache codeObjSymbolCache_ = CodeObjSymbolCache::kOff;
+  std::vector<std::pair<amd_comgr_symbol_type_t, std::string>> codeObjSymbols_;
   //! Sanitizer lock - lock when launching init/fini kernels
   static std::recursive_mutex initFiniLock_;
 
@@ -253,6 +262,11 @@ class Program {
   bool getGlobalFuncFromCodeObj(std::vector<std::string>* func_names) const;
   bool getGlobalVarFromCodeObj(std::vector<std::string>* var_names) const;
   bool getUndefinedVarFromCodeObj(std::vector<std::string>* var_names) const;
+
+  //! Keep the symbol names seen at load time, so the queries above don't hand COMgr
+  //! another full copy of the code object. Must be enabled before the program is loaded.
+  void enableCodeObjSymbolCache() { codeObjSymbolCache_ = CodeObjSymbolCache::kRequested; }
+  void releaseCodeObjSymbolCache();
 
   virtual bool createGlobalVarObj(amd::Memory** amd_mem_obj, void** dptr, size_t* bytes,
                                   const char* globalName) const {

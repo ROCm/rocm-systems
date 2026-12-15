@@ -3058,7 +3058,9 @@ class AMDSMIParser(argparse.ArgumentParser):
                 set_ampp_configure_help = (
                     "Configure an AMPP (amdsmi power profile) custom slot by staging one or "
                     "more KEY=VALUE fields, then committing them."
-                    "\n\tUse `amd-smi static --ampp` to see writable profiles and field names."
+                    "\n\tUse `amd-smi static --ampp` to see writable profiles, and "
+                    "`amd-smi static --ampp --json` for field names (matched case-insensitively; "
+                    "the human-readable FIELDS block upper-cases them for display)."
                     "\n\tExample: --ampp-configure profile_2 PPT0_Limit=300"
                     "\n\tAlternatively, pass @<path> to restore every writable profile found "
                     "in a JSON file (as produced by `amd-smi static --ampp --json`)."
@@ -3111,6 +3113,8 @@ class AMDSMIParser(argparse.ArgumentParser):
                     " insertion_priority accepts a name (OPPORTUNISTIC, GUARANTEED,"
                     " DYNAMIC) or its integer value; the rest, including"
                     " ramp_max_ramp_up_rate/ramp_max_ramp_down_rate, are integers."
+                    " ramp_max_ramp_up_rate/ramp_max_ramp_down_rate are in tenths of"
+                    " %%PL/sec (1000 disables ramp management)."
                     "\n\tExample: enable=on power_floor=70 insertion_priority=GUARANTEED"
                     " ramp_max_ramp_up_rate=5"
                     "\n\tEach key is applied in order; processing stops at the first failure."
@@ -3711,7 +3715,7 @@ class AMDSMIParser(argparse.ArgumentParser):
 
         # Subparser help text
         node_help = "Gets power and baseboard information for the node"
-        node_subcommand_help = f"{self.description}\n\nReturns information for node 0 (OAM_ID 0) on the system.\
+        node_subcommand_help = f"{self.description}\n\nReturns information for node 0 on the system.\
                                 \nIf no node argument is provided, all node information except CUIDs will be displayed."
         node_optionals_title = "Node arguments"
 

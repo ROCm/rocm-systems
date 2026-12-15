@@ -103,9 +103,9 @@ def config_func(config):
         if key == "update_freq":
             update_freq = int(val)
         if key == "max_keep_age":
-            max_keep_age = int(max_keep_age)
+            max_keep_age = int(val)
         if key == "max_keep_samples":
-            max_keep_samples = int(max_keep_samples)
+            max_keep_samples = int(val)
         if key == "gpu_indexes":
             gpu_indexes = [int(x) for x in node.values]
 

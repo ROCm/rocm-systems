@@ -6,6 +6,7 @@
 #include "fp/fp64.h"
 #include "fp/packed_f64.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include "rj_cpu/rj_cpu.h"
 namespace {
 // Canonicalize two-NaN selection results and guest-flush subnormals without FP operations.
 void publish_scalar(bool selection, uint64_t flags, uint32_t exec_mask, uint32_t mode,
@@ -49,8 +50,7 @@ int packed(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d
   constexpr uint64_t supported = RJ_ARITH_PK_NEG_LO_A | RJ_ARITH_PK_NEG_LO_B |
                                  RJ_ARITH_PK_NEG_HI_A | RJ_ARITH_PK_NEG_HI_B | RJ_ARITH_PK_CLAMP |
                                  (fma ? RJ_ARITH_PK_NEG_LO_C | RJ_ARITH_PK_NEG_HI_C : 0);
-  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+
   if (int error =
           validate(flags, mode & ~supported,
                    RJ_ARITH_FP_ROUND_MASK | RJ_ARITH_FP_IEEE_MODE |
@@ -60,7 +60,7 @@ int packed(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d
   if (reports_fp_status(flags)) {
     return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if (!exec_mask) {
@@ -68,9 +68,7 @@ int packed(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d
   }
   // The inherited model is not newly empirically qualified; mode1 uses its allowed Loose fallback.
   flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_LOOSE;
-  // Preserve the composed arithmetic's inherited NaN policy in Compatibility.
-  const uint64_t numeric_flags =
-      compatibility ? (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_COMPATIBILITY : flags;
+  const uint64_t numeric_flags = flags;
   uint32_t words[4][32];
   uint32_t *result[] = {words[0], words[1], words[2], words[3]};
   uint32_t ignored = 0;
@@ -102,13 +100,13 @@ int packed(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d
     }
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     publish_packed_f64_x86_64_v4(selection, flags, exec_mask, uint32_t(mode), d, result, a, b);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     publish_packed_f64_x86_64_v3(selection, flags, exec_mask, uint32_t(mode), d, result, a, b);
     return RJ_ARITH_SUCCESS;
   }
