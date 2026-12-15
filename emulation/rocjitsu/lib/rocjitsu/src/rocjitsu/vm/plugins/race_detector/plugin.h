@@ -99,9 +99,6 @@ util::FailureOr<std::string> formatTrace(
 /// known, for example "0x7f00000a3cc (code object 0xa3cc)".
 std::string formatCodePc(uint64_t pc, uint64_t code_base);
 
-/// @brief Return "RAW", "WAR" or "WAW" for an LDS violation.
-std::string_view ldsHazard(const RaceViolation &violation);
-
 /// @brief Describe a violation: the hazard direction, the current access at
 /// `access_pc`, the conflicting event, and that event's completion and
 /// synchronization observed by the detector, with counter names for `arch`.
