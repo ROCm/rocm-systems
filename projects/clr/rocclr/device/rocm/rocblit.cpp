@@ -2381,7 +2381,7 @@ bool KernelBlitManager::readBuffer(device::Memory& srcMemory, void* dstHost,
     size_t totalSize = size[0];
     // Do a staging copy
     bool useShaderCopyPath =
-        setup_.disableHwlCopyBuffer_ || (totalSize <= dev().settings().sdmaCopyThreshold_) ||
+        dev().settings().useShaderHostCopy(totalSize) ||
         (copyMetadata.copyEnginePreference_ == amd::CopyMetadata::CopyEnginePreference::BLIT);
 
     if (!useShaderCopyPath) {
@@ -2515,7 +2515,7 @@ bool KernelBlitManager::writeBuffer(const void* srcHost, device::Memory& dstMemo
     size_t totalSize = size[0];
     // Do a staging copy
     bool useShaderCopyPath =
-        setup_.disableHwlCopyBuffer_ || (totalSize <= dev().settings().sdmaCopyThreshold_) ||
+        dev().settings().useShaderHostCopy(totalSize) ||
         (copyMetadata.copyEnginePreference_ == amd::CopyMetadata::CopyEnginePreference::BLIT);
 
     if (!useShaderCopyPath) {
@@ -3662,11 +3662,8 @@ bool KernelBlitManager::copyBuffer(device::Memory& srcMemory, device::Memory& ds
   const bool requireSDMA =
       copyMetadata.copyEnginePreference_ == amd::CopyMetadata::CopyEnginePreference::SDMA;
   bool useLimitedP2pBlitWg = false;
-  const bool useShaderCopyBuffer =
-      useShaderCopyBufferPath(srcRocMemory, dstRocMemory, sizeIn[0], copyMetadata,
-                              &useLimitedP2pBlitWg);
-  const bool useShaderCopyPath =
-      !requireSDMA && (setup_.disableHwlCopyBuffer_ || useShaderCopyBuffer);
+  const bool useShaderCopyPath = useShaderCopyBufferPath(srcRocMemory, dstRocMemory, sizeIn[0],
+                                                         copyMetadata, &useLimitedP2pBlitWg);
   if (useLimitedP2pBlitWg) {
     constexpr uint32_t kLimitWgForKernelP2p = 16;
     blitWg = kLimitWgForKernelP2p;
