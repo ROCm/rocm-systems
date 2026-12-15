@@ -40,8 +40,10 @@ from asm import RUNS, demangle_all, run, run_to, tool, short
 #   gfx1250     s_get_pc_i64  s_add_nc_u64 (64-bit offset), or  s_swap_pc_i64
 #                             s_add_co_u32 + s_add_co_ci_u32
 # llvm-objdump does not resolve the target (it is an immediate, not a
-# relocation), so find_calls() tracks it by hand. A call-like instruction in a
-# form not listed here is still counted, as <unresolved>.
+# relocation), so find_calls() tracks register values by hand, including copies
+# and VGPR-lane spills of a computed address. A call-like instruction in a form
+# not listed here, or through a register it cannot follow (e.g. vcc), is still
+# counted, as <unresolved>. The walk is in program order, not over the CFG.
 
 LABEL_RE = re.compile(r"^([0-9a-f]{8,16}) <(.+)>:$")
 INSN_RE = re.compile(r"^\s*(\S.*?)\s*//\s*[0-9A-Fa-f]+:\s*[0-9A-Fa-f]+(?:\s+[0-9A-Fa-f]+)*\s*$")
@@ -54,6 +56,19 @@ ADD64_RE = re.compile(rf"^s_add_(?:nc_)?u64\s+s\[(\d+):(\d+)\],\s*s\[(\d+):(\d+)
 SWAPPC_RE = re.compile(r"^s_swap_?pc_(?:b64|i64)\s+s\[\d+:\d+\],\s*s\[(\d+):(\d+)\]$")
 CALLISH_RE = re.compile(r"^s_swap_?pc_")
 SEXT_RE = re.compile(r"^s_sext_i32_i16\s+s(\d+),\s*s(\d+)$")
+MOV32_RE = re.compile(rf"^s_mov_b32\s+s(\d+),\s*(?:s(\d+)|{IMM})$")
+MOV64_RE = re.compile(r"^s_mov_b64\s+s\[(\d+):(\d+)\],\s*s\[(\d+):(\d+)\]$")
+WRITELANE_RE = re.compile(r"^v_writelane_b32\s+v(\d+),\s*s(\d+),\s*(\d+)$")
+READLANE_RE = re.compile(r"^v_readlane_b32\s+s(\d+),\s*v(\d+),\s*(\d+)$")
+VDST_RE = re.compile(r"^\S+\s+v(?:\[(\d+):(\d+)\]|(\d+))\s*(?:,|$)")
+# Call through the GOT (callee with default visibility in a -shared link):
+# the address computed by get-PC/add is a GOT slot, and this load reads the callee.
+GOTLOAD_RE = re.compile(r"^s_load_(?:dwordx2|b64)\s+s\[(\d+):(\d+)\],\s*s\[(\d+):(\d+)\],\s*"
+                        r"(0x[0-9a-fA-F]+|\d+)(?:\s.*)?$")
+# Scalar ops that leave SCC (the carry between the two 32-bit adds) intact.
+SCC_SAFE = ("s_wait", "s_delay", "s_nop", "s_clause", "s_mov_", "s_sext_", "s_getpc", "s_get_pc",
+            "s_load", "s_buffer_load", "s_setprio", "s_sendmsg")
+M32 = 0xFFFFFFFF
 DST_RE = re.compile(r"^\S+\s+s(?:\[(\d+):(\d+)\]|(\d+))\s*(?:,|$)")
 DEFINE_RE = re.compile(r'^define\b.*?@"?([^("\s]+)')
 TRIPLE_RE = re.compile(rb"hip[v0-9]*-amdgcn-amd-amdhsa--[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*(?::[A-Za-z0-9_-]+[+-])*")
@@ -143,65 +158,152 @@ def written_sgprs(insn):
     return range(int(m.group(1)), int(m.group(2)) + 1)
 
 
-def find_calls(body):
+def written_vgprs(insn):
+    """VGPRs named by the first operand of each half of a (possibly dual) VALU op."""
+    regs = []
+    for part in insn.split("::"):
+        m = VDST_RE.match(part.strip())
+        if m:
+            regs += [int(m.group(3))] if m.group(3) else range(int(m.group(1)), int(m.group(2)) + 1)
+    return regs
+
+
+def find_calls(body, got=None):
     """Return [(call_addr, target_or_None), ...] for every swap-PC call in body.
 
-    Tracks each getpc/add base per register pair in program order. State is
-    dropped when any of its registers is overwritten and after the swap-PC that
-    consumes it, so a reuse without a fresh sequence stays None, not a stale target.
+    Walks the body in program order tracking the known 32-bit value of each SGPR:
+    set by get-PC, updated by the add-immediate idioms, copied by s_mov, saved
+    to / restored from VGPR lanes (v_writelane/v_readlane, how the compiler keeps
+    an address alive across calls), and loaded from a GOT slot listed in `got`
+    ({slot_addr: callee_addr}). Any other write to a register forgets its
+    value, so an overwritten register (e.g. s_mov_b64 from an untracked pair)
+    gives None, never a stale target. Values survive a call: the compiler only
+    reuses a register after a call when the callee preserves it.
     """
-    pending, lo_val, hi_val, calls = {}, {}, {}, []
+    val, lanes, calls = {}, {}, []
+    got = got or {}
+    scc = None  # carry out of the last tracked 32-bit low add
 
-    def invalidate(regs):
+    def forget(regs):
         for r in regs:
-            lo_val.pop(r, None)
-            hi_val.pop(r, None)
-            for key in [k for k in pending if r in k]:
-                del pending[key]
+            val.pop(r, None)
 
     for addr, insn in body:
+        mnem = insn.split(None, 1)[0]
+        if mnem.startswith("s_") and not mnem.startswith(SCC_SAFE):
+            new_scc = None
+        else:
+            new_scc = scc
         m = GETPC_RE.match(insn)
         if m:
-            key = (int(m.group(1)), int(m.group(2)))
-            invalidate(key)
-            pending[key] = addr + 4  # s_getpc_b64 yields the address of the next insn
+            pc = addr + 4  # get-PC yields the address of the next instruction
+            val[int(m.group(1))], val[int(m.group(2))] = pc & M32, (pc >> 32) & M32
+            scc = new_scc
             continue
         m = SEXT_RE.match(insn)
-        if m and m.group(1) == m.group(2) and any(int(m.group(1)) == k[1] for k in pending):
-            continue  # gfx12 canonicalizes the getpc high half; a no-op on a real address
-        for rx, half in ((ADD_LO_RE, lo_val), (ADD_HI_RE, hi_val)):
-            m = rx.match(insn)
-            if m:
-                dst, src, imm = int(m.group(1)), int(m.group(2)), to_int(m.group(3))
-                if dst == src:
-                    half[dst] = imm & 0xFFFFFFFF
-                else:
-                    invalidate((dst,))
-                break
         if m:
+            d, s = int(m.group(1)), int(m.group(2))
+            if s in val:
+                v = val[s] & 0xFFFF
+                val[d] = (v - 0x10000 if v & 0x8000 else v) & M32
+            else:
+                forget((d,))
+            scc = new_scc
+            continue
+        m = ADD_LO_RE.match(insn)
+        if m:
+            d, s, imm = int(m.group(1)), int(m.group(2)), to_int(m.group(3))
+            if s in val:
+                r = val[s] + (imm & M32)
+                val[d], scc = r & M32, r >> 32
+            else:
+                forget((d,))
+                scc = None
+            continue
+        m = ADD_HI_RE.match(insn)
+        if m:
+            d, s, imm = int(m.group(1)), int(m.group(2)), to_int(m.group(3))
+            if s in val and scc is not None:
+                val[d] = (val[s] + (imm & M32) + scc) & M32
+            else:
+                forget((d,))
+            scc = None
             continue
         m = ADD64_RE.match(insn)
         if m:
             dlo, dhi, slo, shi = (int(m.group(i)) for i in range(1, 5))
-            imm = to_int(m.group(5))
-            if (dlo, dhi) == (slo, shi):
-                lo_val[dlo], hi_val[dhi] = imm & 0xFFFFFFFF, (imm >> 32) & 0xFFFFFFFF
+            if slo in val and shi in val:
+                v = (((val[shi] << 32) | val[slo]) + to_int(m.group(5))) & ((1 << 64) - 1)
+                val[dlo], val[dhi] = v & M32, v >> 32
             else:
-                invalidate((dlo, dhi))
+                forget((dlo, dhi))
+            scc = None
+            continue
+        m = GOTLOAD_RE.match(insn)
+        if m:
+            d, s = int(m.group(1)), int(m.group(3))
+            slot = None
+            if s in val and s + 1 in val:
+                slot = ((val[s + 1] << 32) | val[s]) + to_int(m.group(5))
+            if slot in got:
+                val[d], val[d + 1] = got[slot] & M32, got[slot] >> 32
+            else:
+                forget((d, d + 1))
+            scc = new_scc
+            continue
+        m = MOV64_RE.match(insn)
+        if m:
+            d, s = int(m.group(1)), int(m.group(3))
+            pair = [val.get(s), val.get(s + 1)]
+            for i, v in enumerate(pair):
+                if v is None:
+                    forget((d + i,))
+                else:
+                    val[d + i] = v
+            scc = new_scc
+            continue
+        m = MOV32_RE.match(insn)
+        if m:
+            d = int(m.group(1))
+            v = val.get(int(m.group(2))) if m.group(2) else to_int(m.group(3)) & M32
+            if v is None:
+                forget((d,))
+            else:
+                val[d] = v
+            scc = new_scc
+            continue
+        m = WRITELANE_RE.match(insn)
+        if m:
+            key, s = (int(m.group(1)), int(m.group(3))), int(m.group(2))
+            if s in val:
+                lanes[key] = val[s]
+            else:
+                lanes.pop(key, None)
+            continue
+        m = READLANE_RE.match(insn)
+        if m:
+            d, key = int(m.group(1)), (int(m.group(2)), int(m.group(3)))
+            if key in lanes:
+                val[d] = lanes[key]
+            else:
+                forget((d,))
             continue
         m = SWAPPC_RE.match(insn)
         if m or CALLISH_RE.match(insn):
             target = None
             if m:
                 lo, hi = int(m.group(1)), int(m.group(2))
-                base = pending.get((lo, hi))
-                if base is not None and lo in lo_val and hi in hi_val:
-                    target = base + sign_extend((hi_val[hi] << 32) | lo_val[lo], 64)
-                invalidate((lo, hi))
+                if lo in val and hi in val:
+                    target = sign_extend((val[hi] << 32) | val[lo], 64)
             calls.append((addr, target))
-            invalidate(written_sgprs(insn))
+            forget(written_sgprs(insn))  # the return address
+            scc = None
             continue
-        invalidate(written_sgprs(insn))
+        forget(written_sgprs(insn))
+        for v in written_vgprs(insn):
+            for key in [k for k in lanes if k[0] == v]:
+                del lanes[key]
+        scc = new_scc
     return calls
 
 
@@ -238,11 +340,13 @@ def find_triple(fatbin, arch):
 
 
 def disassemble(artifact, arch):
-    """Return (full.s, symtab.txt) for one arch of an artifact, cached per artifact path."""
+    """Return (full.s, symtab.txt) for one arch of an artifact, cached per artifact path.
+    The dynamic relocations (GOT slots) are saved next to them as relocs.txt."""
     key = hashlib.md5(str(artifact.resolve()).encode()).hexdigest()[:8]
     work = RUNS / "disasm" / f"{artifact.name}-{arch}-{key}"
-    full, symtab = work / "full.s", work / "symtab.txt"
-    if full.exists() and symtab.exists() and full.stat().st_mtime >= artifact.stat().st_mtime:
+    full, symtab, relocs = work / "full.s", work / "symtab.txt", work / "relocs.txt"
+    if (full.exists() and symtab.exists() and relocs.exists()
+            and full.stat().st_mtime >= artifact.stat().st_mtime):
         return full, symtab
     work.mkdir(parents=True, exist_ok=True)
     base = arch.split(":")[0]
@@ -262,8 +366,24 @@ def disassemble(artifact, arch):
         fat.unlink()
     run_to([tool("llvm-objdump"), "-d", f"--mcpu={base}", str(hsaco)], full)
     run_to([tool("llvm-objdump"), "-t", str(hsaco)], symtab)
+    run_to([tool("llvm-objdump"), "-R", str(hsaco)], relocs)
     hsaco.unlink()
     return full, symtab
+
+
+def load_got(symtab, syms):
+    """{GOT slot address: callee address} from the relocs.txt next to symtab.txt."""
+    path = Path(symtab).with_name("relocs.txt")
+    if not path.exists():
+        return {}
+    addr_of = {name: addr for addr, _, name in syms}
+    got = {}
+    with open(path) as f:
+        for line in f:
+            parts = line.split()
+            if len(parts) == 3 and parts[1] == "R_AMDGPU_ABS64" and parts[2] in addr_of:
+                got[int(parts[0], 16)] = addr_of[parts[2]]
+    return got
 
 
 def roster(build, arch):
@@ -286,6 +406,7 @@ def roster(build, arch):
 def cmd_calls(a):
     full, symtab = disassemble(Path(a.artifact), a.arch)
     syms = parse_symtab(symtab)
+    got = load_got(symtab, syms)
     func_re = re.compile(a.function, re.I)
     callee_re = re.compile(a.callee, re.I) if a.callee else None
     with open(full) as f:
@@ -300,7 +421,7 @@ def cmd_calls(a):
         hits += 1
         if hits > a.max:
             continue
-        calls = find_calls(body)
+        calls = find_calls(body, got)
         print(f"=== {short(d, 200)}  ({len(calls)} out-of-line call(s))")
         if not calls:
             print("  (none: leaf, or fully inlined)")
@@ -323,10 +444,11 @@ def cmd_calls(a):
 
 def classify(names, full, symtab):
     syms = parse_symtab(symtab)
+    got = load_got(symtab, syms)
     defined, counts, unresolved = set(), defaultdict(int), 0
     for label, body in iter_functions(full):
         defined.add(label)
-        for _, target in find_calls(body):
+        for _, target in find_calls(body, got):
             if target is None:
                 unresolved += 1
                 continue

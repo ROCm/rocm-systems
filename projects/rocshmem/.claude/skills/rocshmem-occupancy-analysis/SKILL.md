@@ -21,7 +21,7 @@ $R --commit1 HEAD --commit2 "$(git stash create)" --build-config ipc_single --fo
 - Defaults: `--gpu-target gfx950`, `--build-config all_backends` (slow; `ipc_single` is enough unless the change is backend-specific).
 - **Cached builds are reused by default**, and AMDGPU LTO codegen is non-deterministic build-to-build, so a stale cache can show spurious deltas. Use `--force-rebuild` for a real before/after.
 - Other flags: `--match REGEX` (pin matching kernels to the top; use it when an unrelated kernel dominates), `--top N` (default 50), `--output-dir`, `--config-path`, `--commit{1,2}-extra-args "-D..."`. Full reference: `scripts/analysis/README.md`.
-- Output (sibling of the project dir, i.e. `projects/`): `resource-usage/<gpu>-<config>-<sha1>-vs-<sha2>/` with `res_diff_<Column>.{csv,png}` per resource, `res_diff_bitcode_<Column>.*` for the bitcode artifact, and `resource_dashboard.html`. Builds are cached in `projects/build-cache/`.
+- Output (sibling of the project dir, i.e. `projects/`): `resource-usage/<gpu>-<config>-<sha1>-vs-<sha2>/` with `res_diff_<Column>.{csv,png}` per resource, `res_diff_bitcode_<Column>.*` for the bitcode artifact, and `resource_dashboard.html` (`_bitcode.html` for the bitcode artifact). The `.png` charts need `matplotlib`; without it they are skipped with a note, and the CSVs and dashboards are still written. Builds are cached in `projects/build-cache/`.
 
 Then check correctness with `rocshmem-tests` (`ctest -L quick`). Lower pressure does not always mean lower latency; run perf for perf-sensitive changes.
 
