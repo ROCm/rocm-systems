@@ -184,6 +184,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amd-smi static --clock --csv` mixing the frequency levels of different clocks**.  
   - All clocks shared one set of `Level N` columns, so each column showed only the last clock that has that level. Each clock now has its own columns, such as `sys_level_0` and `mem_level_0`, and the column names are the same whichever clocks are selected.
 
+- **Fixed CSV columns changing order between runs when devices report different columns**.  
+  - Columns that only some devices report were added to the header in no fixed order, so the header could differ from run to run, for example the board temperature columns of `amd-smi metric --csv` on MI455X, or `amd-smi static --csv` on a host with more than one GPU model. They now come after the first device's columns, in the order the devices report them.
+
 - **Fixed ``amd-smi monitor --gpu-board-temps`` and ``--base-board-temps`` showing temperatures under the wrong sensor**.  
   - The column headers were sorted by name while the values were not, so each temperature appeared under another sensor's name. JSON and CSV output were not affected.
 - **Fixed `amdsmi_get_energy_count()` reporting energy about 0.27% too high**.
