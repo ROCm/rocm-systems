@@ -91,6 +91,9 @@ enum class WfState : uint8_t {
   /// - Dispatch abort, queue close and cluster rollback free it like any
   ///   resident wave and send its CU workgroup_withdrawn() for its workgroup;
   ///   launch_wave() then returns false for it.
+  /// - It is not a GWS producer its CU can run. While the CU's other waves only
+  ///   wait at barriers, which it stays a member of, or on GWS, the CU ends its
+  ///   functional quantum after each step rather than spin until the launch.
   PRE_LAUNCH,
 };
 

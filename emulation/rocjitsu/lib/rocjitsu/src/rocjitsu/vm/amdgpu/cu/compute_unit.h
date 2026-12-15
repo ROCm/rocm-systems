@@ -2550,6 +2550,11 @@ protected:
   /// @brief Fault a dispatch for an exhausted GWS inactivity budget or a barrier before INIT.
   void fail_gws_wait(Wavefront &wf, const char *reason);
 
+  /// @brief End the functional quantum when only a held wave's launch can make progress.
+  /// @details Yields when a resident wave is in PRE_LAUNCH and every other one
+  /// that is not paused waits at a barrier or on GWS. Call under the wave-state lock.
+  void yield_until_held_wave_launch();
+
   /// @brief Cancel a fatal decode or execution failure without successful completion.
   /// @param exception_claimed The illegal-instruction handler already owns notification;
   /// do not also publish a queue-abort exception.

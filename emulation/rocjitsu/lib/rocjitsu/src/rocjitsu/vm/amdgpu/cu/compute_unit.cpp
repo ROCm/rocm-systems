@@ -3394,6 +3394,36 @@ void ComputeUnitCore::update_waiting_wfs() {
     }
     notify_barrier_released(completion.woken);
   }
+
+  if (holds_placed_waves()) {
+    yield_until_held_wave_launch();
+  }
+}
+
+void ComputeUnitCore::yield_until_held_wave_launch() {
+  // A wave held in PRE_LAUNCH runs only once an event launches it, and stays a
+  // member of its workgroup's barrier meanwhile. While every other wave waits at
+  // a barrier or on GWS, no step can make progress before that event runs.
+  bool held = false;
+  for (uint32_t slot = 0; slot < active_slot_limit_; ++slot) {
+    const Wavefront *wave = wfs_[slot].get();
+    if (!wave || wave->is_halted() || wave->debug_paused() || wave->status_halt()) {
+      continue;
+    }
+    switch (wave->state()) {
+    case WfState::PRE_LAUNCH:
+      held = true;
+      break;
+    case WfState::BARRIER:
+    case WfState::GWS_WAIT:
+      break;
+    default:
+      return;
+    }
+  }
+  if (held) {
+    request_functional_yield();
+  }
 }
 
 bool ComputeUnitCore::workgroup_barrier_releasable(const Wavefront &wf) const {

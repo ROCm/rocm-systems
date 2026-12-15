@@ -2209,6 +2209,44 @@ TEST(DsGwsHeldWaveTest, WaiterOutlastsProducerHeldOnSameCu) {
   EXPECT_FALSE(cu.has_active_wfs());
 }
 
+// A wave waiting at s_barrier for a sibling still held in PRE_LAUNCH ends its
+// CU's quantum after one step, an unlimited quantum included. The held sibling
+// stays a member of the barrier, which it releases once launched.
+TEST(DsGwsHeldWaveTest, BarrierWaiterYieldsUntilHeldSiblingLaunches) {
+  GwsTestContext context(rocjitsu::IsaFamily::Cdna3);
+  HoldingCdna3ComputeUnit cu(context.cu_config(), &context.mem, &context.l2);
+  constexpr uint64_t kPc = 0x200000;
+  context.mem.write32(kPc, build_s_barrier(context.arch)[0]);
+  context.mem.write32(kPc + 4, gws_s_endpgm_word(context.arch));
+  auto *first = cu.dispatch_wf(/*wg_id=*/0, kPc, 102, 16);
+  auto *held = cu.dispatch_wf(/*wg_id=*/0, kPc, 102, 16);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(held, nullptr);
+  cu.begin_workgroup(/*dispatch_id=*/0, /*wg_id=*/0, /*wf_count=*/2);
+  ASSERT_TRUE(cu.launch_wave(*first));
+  cu.set_functional_quantum(64);
+  const auto arrival = cu.run_quantum();
+  EXPECT_TRUE(arrival.yielded);
+  ASSERT_LE(arrival.iterations, 2u) << "the CU stepped on after its wave reached the barrier";
+  for (uint32_t quantum : {64u, 0u}) {
+    SCOPED_TRACE(quantum);
+    cu.set_functional_quantum(quantum);
+    const auto result = cu.run_quantum();
+    EXPECT_TRUE(result.yielded);
+    // Stop before an unlimited quantum could spin at the barrier.
+    ASSERT_EQ(result.iterations, 1u);
+    EXPECT_EQ(result.next_tick_delay(), 1u);
+    EXPECT_EQ(first->state(), amdgpu::WfState::BARRIER);
+    EXPECT_EQ(held->state(), amdgpu::WfState::PRE_LAUNCH);
+  }
+  ASSERT_TRUE(cu.launch_wave(*held));
+  for (int i = 0; i < 4 && cu.has_active_wfs(); ++i) {
+    (void)cu.run_quantum();
+  }
+  EXPECT_TRUE(first->is_halted());
+  EXPECT_TRUE(held->is_halted());
+}
+
 TEST_P(DsGwsTest, OnlySameProcessInstructionProgressExtendsWaitBudget) {
   for (bool same_process : {false, true}) {
     SCOPED_TRACE(same_process);
