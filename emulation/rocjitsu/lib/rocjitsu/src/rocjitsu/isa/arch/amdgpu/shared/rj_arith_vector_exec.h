@@ -17,7 +17,6 @@
 #include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
-#include "util/simd_control.h"
 
 #include <array>
 #include <bit>
@@ -50,13 +49,14 @@ inline bool try_move_vgpr_half(Wavefront &wave, const Operand &destination, cons
   const uint32_t base = wave.vgpr_alloc().base + output->index;
   auto status = registers.try_bulk_write_vgprs<1>(base, 1, [&](uint32_t *const *d) {
     return wave.wf_size() == 32
-               ? rj_arith_v_mov_b16_w32(flags, uint32_t(wave.exec()), modifiers, d, &values)
-               : rj_arith_v_mov_b16_w64(flags, wave.exec(), modifiers, d, &values);
+               ? rj_internal_arith_v_mov_b16_w32(flags, uint32_t(wave.exec()), modifiers, d,
+                                                 &values)
+               : rj_internal_arith_v_mov_b16_w64(flags, wave.exec(), modifiers, d, &values);
   });
   if (!status) {
     return false;
   }
-  if (*status != RJ_ARITH_SUCCESS) {
+  if (*status != RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
   }
   return true;
@@ -122,7 +122,7 @@ inline bool try_vop2_logic(Wavefront &wave, uint32_t selector, const Operand &so
   if (!status) {
     return false;
   }
-  if (*status != RJ_ARITH_SUCCESS) {
+  if (*status != RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
   }
   return true;
@@ -203,8 +203,8 @@ public:
     if (!signs) {
       return;
     }
-    const uint64_t low_high = RJ_ARITH_PK_LO_A_HIGH << index;
-    const uint64_t high_low = RJ_ARITH_PK_HI_A_LOW << index;
+    const uint64_t low_high = RJ_INTERNAL_ARITH_PK_LO_A_HIGH << index;
+    const uint64_t high_low = RJ_INTERNAL_ARITH_PK_HI_A_LOW << index;
     for (unsigned lane = 0; lane < lanes; ++lane) {
       values_[lane] = select_packed_halves(data[lane], (modifiers & low_high) != 0,
                                            (modifiers & high_low) == 0, 0, signs);
@@ -388,10 +388,10 @@ inline bool write_vector32_result(Wavefront &wave, RegisterAccess &registers,
   }
   if (allow_direct && (byte_mask == 0xF || preserve_destination)) {
     if (auto status = registers.try_bulk_write_operand(destination, exec_mask, invoke)) {
-      if (*status != RJ_ARITH_SUCCESS) {
+      if (*status != RJ_INTERNAL_ARITH_SUCCESS) {
         wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
       }
-      return *status == RJ_ARITH_SUCCESS;
+      return *status == RJ_INTERNAL_ARITH_SUCCESS;
     }
   }
   std::array<uint32_t, 64> result{};
@@ -403,7 +403,7 @@ inline bool write_vector32_result(Wavefront &wave, RegisterAccess &registers,
   }
   uint32_t *d = result.data();
   const int status = invoke(&d, exec_mask);
-  if (status != RJ_ARITH_SUCCESS) {
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return false;
   }
@@ -435,9 +435,9 @@ inline void execute_conditional(Inst &inst, Wavefront &wave, Wave32 wave32, Wave
   }
   RegisterAccess registers(wave);
   VectorInput32 a(registers, wave, lhs, exec_mask & ~condition,
-                  Half ? (modifiers & RJ_ARITH_ALU_HIGH_A ? 0xc : 0x3) : 0xf);
+                  Half ? (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 0xc : 0x3) : 0xf);
   VectorInput32 b(registers, wave, rhs, exec_mask & condition,
-                  Half ? (modifiers & RJ_ARITH_ALU_HIGH_B ? 0xc : 0x3) : 0xf);
+                  Half ? (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 0xc : 0x3) : 0xf);
   auto invoke = [&](uint32_t *const *d, uint64_t write_mask) {
     return wave.wf_size() == 32
                ? wave32(flags, uint32_t(write_mask), modifiers, d, &a.data, &b.data,
@@ -448,7 +448,7 @@ inline void execute_conditional(Inst &inst, Wavefront &wave, Wave32 wave32, Wave
     if (inst.inst_.src0 == SRC_SDWA) {
       uint32_t result[64]{};
       uint32_t *d = result;
-      if (invoke(&d, exec_mask) != RJ_ARITH_SUCCESS) {
+      if (invoke(&d, exec_mask) != RJ_INTERNAL_ARITH_SUCCESS) {
         wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
         return;
       }
@@ -464,7 +464,7 @@ inline void execute_conditional(Inst &inst, Wavefront &wave, Wave32 wave32, Wave
   }
   write_vector32_result(wave, registers, destination, exec_mask & wave.vgpr_write_mask(), invoke,
                         /*allow_direct=*/!Half,
-                        Half ? (modifiers & RJ_ARITH_ALU_HIGH_D ? 0xc : 0x3) : 0xf);
+                        Half ? (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 0xc : 0x3) : 0xf);
 }
 
 // Consume the selected input halves and commit only the selected destination
@@ -486,21 +486,21 @@ inline void execute_integer16(Wavefront &wave, Wave32 wave32, Wave64 wave64, uin
   }
   RegisterAccess registers(wave);
   VectorInput32 a(registers, wave, source_a, exec_mask,
-                  FullSources                       ? 0xF
-                  : modifiers & RJ_ARITH_ALU_HIGH_A ? 0xC
-                                                    : 0x3);
+                  FullSources                                ? 0xF
+                  : modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 0xC
+                                                             : 0x3);
   std::optional<VectorInput32> b, c;
   if constexpr (SourceCount >= 2) {
     b.emplace(registers, wave, *source_b, exec_mask,
-              FullSources                       ? 0xF
-              : modifiers & RJ_ARITH_ALU_HIGH_B ? 0xC
-                                                : 0x3);
+              FullSources                                ? 0xF
+              : modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 0xC
+                                                         : 0x3);
   }
   if constexpr (SourceCount == 3) {
     c.emplace(registers, wave, *source_c, exec_mask,
-              FullSources                       ? 0xF
-              : modifiers & RJ_ARITH_ALU_HIGH_C ? 0xC
-                                                : 0x3);
+              FullSources                                ? 0xF
+              : modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_C ? 0xC
+                                                         : 0x3);
   }
   write_vector32_result(
       wave, registers, destination, exec_mask,
@@ -520,9 +520,9 @@ inline void execute_integer16(Wavefront &wave, Wave32 wave32, Wave64 wave64, uin
         }
       },
       /*allow_direct=*/false,
-      modifiers & RJ_ARITH_ALU_HIGH_D ? 0xC
-      : ZeroHigh                      ? 0xF
-                                      : 0x3);
+      modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 0xC
+      : ZeroHigh                               ? 0xF
+                                               : 0x3);
 }
 
 // A two-word result uses one logical 64-bit write, preserving observation and
@@ -536,15 +536,15 @@ inline bool write_vector64_result(Wavefront &wave, RegisterAccess &registers,
   }
   if (allow_direct) {
     if (auto status = registers.try_bulk_write_operand<2>(destination, exec_mask, invoke)) {
-      if (*status != RJ_ARITH_SUCCESS) {
+      if (*status != RJ_INTERNAL_ARITH_SUCCESS) {
         wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
       }
-      return *status == RJ_ARITH_SUCCESS;
+      return *status == RJ_INTERNAL_ARITH_SUCCESS;
     }
   }
   std::array<std::array<uint32_t, 64>, 2> result{};
   uint32_t *d[] = {result[0].data(), result[1].data()};
-  if (invoke(d, exec_mask) != RJ_ARITH_SUCCESS) {
+  if (invoke(d, exec_mask) != RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return false;
   }
@@ -585,15 +585,15 @@ inline void execute_pair_move(Wavefront &wave, uint64_t modifiers, const Operand
       [&](uint32_t *const *d, uint64_t exec_mask) {
         if constexpr (Packed) {
           return wave.wf_size() == 32
-                     ? rj_arith_v_pk_mov_b32_w32(flags, uint32_t(exec_mask), modifiers, d,
-                                                 a.data.data(), b->data.data())
-                     : rj_arith_v_pk_mov_b32_w64(flags, exec_mask, modifiers, d, a.data.data(),
-                                                 b->data.data());
+                     ? rj_internal_arith_v_pk_mov_b32_w32(flags, uint32_t(exec_mask), modifiers, d,
+                                                          a.data.data(), b->data.data())
+                     : rj_internal_arith_v_pk_mov_b32_w64(flags, exec_mask, modifiers, d,
+                                                          a.data.data(), b->data.data());
         } else {
-          return wave.wf_size() == 32
-                     ? rj_arith_v_mov_b64_w32(flags, uint32_t(exec_mask), modifiers, d,
-                                              a.data.data())
-                     : rj_arith_v_mov_b64_w64(flags, exec_mask, modifiers, d, a.data.data());
+          return wave.wf_size() == 32 ? rj_internal_arith_v_mov_b64_w32(flags, uint32_t(exec_mask),
+                                                                        modifiers, d, a.data.data())
+                                      : rj_internal_arith_v_mov_b64_w64(flags, exec_mask, modifiers,
+                                                                        d, a.data.data());
         }
       });
 }
@@ -675,7 +675,7 @@ inline void execute_mad64(Wavefront &wave, Wave32 wave32, Wave64 wave64, uint64_
         wave.wf_size() == 64
             ? wave64(flags, 0, modifiers, nullptr, &carry64, nullptr, nullptr, nullptr)
             : wave32(flags, 0, modifiers, nullptr, &carry32, nullptr, nullptr, nullptr);
-    if (status != RJ_ARITH_SUCCESS) {
+    if (status != RJ_INTERNAL_ARITH_SUCCESS) {
       wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     } else {
       commit(0);
@@ -724,9 +724,10 @@ inline void execute_mad64_nc(Wavefront &wave, Wave32 wave32, Wave64 wave64, uint
       });
 }
 
-// gfx11/gfx12 mask carry with the vector destination. Legacy CDNA carry uses
-// EXEC; the decoder separately preserves source-suppressed bits. Sources use
-// EXEC.
+// gfx11/gfx12 mask carry with the vector destination. CDNA1-4 and RDNA1/2
+// compute carry on EXEC (MaskCarry=false); the generated DPP commit then
+// clears the row/bank-masked and source-suppressed bits on CDNA2-4 and RDNA1/2
+// (dpp_masks_carry). Only CDNA1 keeps the old bits for suppressed sources. Sources use EXEC.
 template <bool WithCarry, bool MaskCarry = true, typename Wave32, typename Wave64, typename Commit>
 inline void execute_carry32(Wavefront &wave, Wave32 wave32, Wave64 wave64, uint64_t flags,
                             uint64_t modifiers, const Operand &destination, const Operand &source_a,
@@ -792,7 +793,7 @@ inline void execute_sdwa_carry32(Inst &inst, Wavefront &wave, Wave32 wave32, Wav
   } else {
     status = wave64(flags, exec_mask, modifiers, &d, &carry, &a.data, &b.data);
   }
-  if (status != RJ_ARITH_SUCCESS) {
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
   }
   if (!wave.instruction_execution_failed()) {
@@ -894,7 +895,7 @@ inline void execute_qsad(Wavefront &wave, Ternary32Function wave32, Ternary64Fun
     return;
   }
   if (auto status = registers.try_bulk_write_operand<4>(destination, exec_mask, invoke)) {
-    if (*status != RJ_ARITH_SUCCESS) {
+    if (*status != RJ_INTERNAL_ARITH_SUCCESS) {
       wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     }
     return;
@@ -903,7 +904,7 @@ inline void execute_qsad(Wavefront &wave, Ternary32Function wave32, Ternary64Fun
   word.size_bits_ = 32;
   std::array<std::array<uint32_t, 64>, 4> result{};
   uint32_t *d[] = {result[0].data(), result[1].data(), result[2].data(), result[3].data()};
-  if (invoke(d, exec_mask) != RJ_ARITH_SUCCESS) {
+  if (invoke(d, exec_mask) != RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
@@ -952,7 +953,7 @@ inline bool try_execute_sdwa_integer32(Inst &inst, Wavefront &wave, Wave32 wave3
                               &inputs[1].data)
                      : wave64(flags, exec_mask, modifiers, &d, &inputs[0].data, &inputs[1].data);
       }
-      if (status != RJ_ARITH_SUCCESS) {
+      if (status != RJ_INTERNAL_ARITH_SUCCESS) {
         wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
       }
       if (!wave.instruction_execution_failed()) {
@@ -1041,6 +1042,99 @@ inline void execute_unary32(Wavefront &wave, Unary32Function wave32, Unary64Func
       /*allow_direct=*/destination_bytes == 0xF, destination_bytes);
 }
 
+// Keep the original EXEC for FI and acquire physical source lanes before the
+// destination can alias them. The arithmetic ABI performs the permutation.
+struct NativeDpp {
+  uint64_t descriptor;
+  uint64_t source_mask;
+  uint64_t write_mask;
+};
+
+template <typename Inst> inline NativeDpp decode_native_dpp(const Inst &inst, Wavefront &wave) {
+  const auto exec = wave.exec();
+  const auto size = wave.wf_size();
+  uint64_t descriptor = inst.dpp_fi_ ? RJ_INTERNAL_ARITH_DPP_FI : 0;
+  dpp::DppPlan plan;
+  if (inst.inst_.src0 == SRC_DPP) {
+    descriptor |= RJ_INTERNAL_ARITH_DPP16 |
+                  (uint64_t{inst.dpp_ctrl_} << RJ_INTERNAL_ARITH_DPP_CTRL_SHIFT) |
+                  (uint64_t{inst.dpp_row_mask_} << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT) |
+                  (uint64_t{inst.dpp_bank_mask_} << RJ_INTERNAL_ARITH_DPP_BANK_SHIFT) |
+                  (inst.dpp_bound_ctrl_ ? RJ_INTERNAL_ARITH_DPP_BOUND_CTRL : 0);
+    plan = dpp::make_dpp_plan(size, inst.dpp_ctrl_, inst.dpp_row_mask_, inst.dpp_bank_mask_,
+                              inst.dpp_bound_ctrl_, inst.dpp_fi_, exec, true);
+  } else {
+    descriptor |= RJ_INTERNAL_ARITH_DPP8 |
+                  (uint64_t{inst.dpp8_lane_sel_} << RJ_INTERNAL_ARITH_DPP8_SELECT_SHIFT);
+    plan = dpp::make_dpp8_plan(size, inst.dpp8_lane_sel_, inst.dpp_fi_, exec);
+  }
+  return {descriptor, dpp::dpp_physical_source_mask(plan, exec, size),
+          exec & plan.row_bank_mask & plan.source_write_mask};
+}
+
+// ADD/SUB_CO_CI permute A, while integer SUBREV_CO_CI permutes B.
+// Carry-in is captured before either architectural destination is written.
+template <bool Reverse, typename Inst, typename Wave32, typename Wave64, typename Commit>
+inline void execute_native_dpp_carry(const Inst &inst, Wavefront &wave, Wave32 wave32,
+                                     Wave64 wave64, uint64_t modifiers, const Operand &destination,
+                                     const Operand &lhs, const Operand &rhs, uint64_t input_carry,
+                                     Commit commit) {
+  const uint64_t exec = wave.exec();
+  const auto route = decode_native_dpp(inst, wave);
+  RegisterAccess registers(wave);
+  VectorInput32 a(registers, wave, lhs, Reverse ? exec : route.source_mask);
+  VectorInput32 b(registers, wave, rhs, Reverse ? route.source_mask : exec);
+  const uint64_t stores = route.write_mask & wave.vgpr_write_mask();
+  const uint64_t flags = wave.cu().arithmetic_flags();
+  uint64_t carry = 0;
+  const bool success = write_vector32_result(
+      wave, registers, destination, stores,
+      [&](uint32_t *const *d, uint64_t) {
+        if (wave.wf_size() == 32) {
+          uint32_t carry32 = 0;
+          const int status = wave32(flags, uint32_t(exec), modifiers | route.descriptor, d,
+                                    &carry32, &a.data, &b.data, uint32_t(input_carry));
+          carry = carry32;
+          return status;
+        }
+        return wave64(flags, exec, modifiers | route.descriptor, d, &carry, &a.data, &b.data,
+                      input_carry);
+      },
+      /*allow_direct=*/stores == route.write_mask);
+  if (success) {
+    commit(carry);
+  }
+}
+
+template <bool Half, typename Inst>
+inline void execute_dpp_move(const Inst &inst, Wavefront &wave, const Operand &destination,
+                             const Operand &source, uint64_t modifiers) {
+  if (!wave.exec()) {
+    return;
+  }
+  const NativeDpp dpp = decode_native_dpp(inst, wave);
+  RegisterAccess registers(wave);
+  // E32 True16 operands expose logical low-aligned halves through the
+  // operand accessor. VOP3 uses an ordinary VGPR with explicit OPSEL.
+  const uint8_t source_bytes = Half ? source.register_byte_mask() : 0xf;
+  const uint8_t destination_bytes = Half ? destination.register_byte_mask() : 0xf;
+  VectorInput32 a(registers, wave, source, dpp.source_mask, source_bytes);
+  const auto flags = wave.cu().arithmetic_flags();
+  const auto stores = dpp.write_mask & wave.vgpr_write_mask();
+  write_vector32_result(
+      wave, registers, destination, stores,
+      [&](uint32_t *const *d, uint64_t) {
+        constexpr auto wave32 =
+            Half ? rj_internal_arith_v_mov_b16_w32 : rj_internal_arith_v_mov_b32_w32;
+        constexpr auto wave64 =
+            Half ? rj_internal_arith_v_mov_b16_w64 : rj_internal_arith_v_mov_b32_w64;
+        return wave.wf_size() == 32
+                   ? wave32(flags, uint32_t(wave.exec()), modifiers | dpp.descriptor, d, &a.data)
+                   : wave64(flags, wave.exec(), modifiers | dpp.descriptor, d, &a.data);
+      },
+      /*allow_direct=*/!Half && stores == dpp.write_mask, destination_bytes);
+}
+
 // Pack a staged SDWA source before applying integer destination placement.
 // All source lanes are captured before any potentially aliased destination
 // write.
@@ -1062,7 +1156,7 @@ inline void execute_saturating_pack_sdwa(Inst &inst, Wavefront &wave, Unary32Fun
   uint64_t flags = wave.cu().arithmetic_flags();
   const int error = wave.wf_size() == 32 ? wave32(flags, uint32_t(exec_mask), 0, &d, &a.data)
                                          : wave64(flags, exec_mask, 0, &d, &a.data);
-  if (error != RJ_ARITH_SUCCESS) {
+  if (error != RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
@@ -1094,9 +1188,9 @@ inline void execute_move32(Inst &inst, Wavefront &wave, const Operand &destinati
       const auto flags = wave.cu().arithmetic_flags();
       const int status =
           wave.wf_size() == 32
-              ? rj_arith_v_mov_b32_w32(flags, uint32_t(exec_mask), 0, &d, &input.data)
-              : rj_arith_v_mov_b32_w64(flags, exec_mask, 0, &d, &input.data);
-      if (status != RJ_ARITH_SUCCESS) {
+              ? rj_internal_arith_v_mov_b32_w32(flags, uint32_t(exec_mask), 0, &d, &input.data)
+              : rj_internal_arith_v_mov_b32_w64(flags, exec_mask, 0, &d, &input.data);
+      if (status != RJ_INTERNAL_ARITH_SUCCESS) {
         wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
         return;
       }
@@ -1108,7 +1202,7 @@ inline void execute_move32(Inst &inst, Wavefront &wave, const Operand &destinati
       return;
     }
   }
-  execute_unary32(wave, rj_arith_v_mov_b32_w32, rj_arith_v_mov_b32_w64,
+  execute_unary32(wave, rj_internal_arith_v_mov_b32_w32, rj_internal_arith_v_mov_b32_w64,
                   wave.cu().arithmetic_flags(), 0, destination, source);
 }
 
@@ -1130,8 +1224,9 @@ inline void execute_screen_partition(Inst &inst, Wavefront &wave, const Operand 
       }
       uint32_t result[64] = {};
       uint32_t *d = result;
-      if (rj_arith_v_screen_partition_4se_b32_w64(wave.cu().arithmetic_flags(), exec_mask, 0, &d,
-                                                  &a.data) != RJ_ARITH_SUCCESS) {
+      if (rj_internal_arith_v_screen_partition_4se_b32_w64(wave.cu().arithmetic_flags(), exec_mask,
+                                                           0, &d,
+                                                           &a.data) != RJ_INTERNAL_ARITH_SUCCESS) {
         wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
         return;
       }
@@ -1143,7 +1238,7 @@ inline void execute_screen_partition(Inst &inst, Wavefront &wave, const Operand 
       return;
     }
   }
-  execute_unary32(wave, nullptr, rj_arith_v_screen_partition_4se_b32_w64,
+  execute_unary32(wave, nullptr, rj_internal_arith_v_screen_partition_4se_b32_w64,
                   wave.cu().arithmetic_flags(), 0, destination, source);
 }
 
@@ -1196,6 +1291,30 @@ inline void execute_ternary32(Wavefront &wave, Ternary32Function wave32, Ternary
       });
 }
 
+// CUBE and floating DOT4 read B/C only for lanes where they produce a result. A is
+// acquired at its physical VGPR lanes, and the public API performs the route.
+inline void execute_dpp_ternary32(Wavefront &wave, Ternary32Function wave32,
+                                  Ternary64Function wave64, uint64_t flags, uint64_t modifiers,
+                                  const Operand &destination, const Operand &source_a,
+                                  const Operand &source_b, const Operand &source_c,
+                                  NativeDpp route) {
+  RegisterAccess registers(wave);
+  VectorInput32 a(registers, wave, source_a, route.source_mask);
+  VectorInput32 b(registers, wave, source_b, route.write_mask);
+  VectorInput32 c(registers, wave, source_c, route.write_mask);
+  const uint64_t exec = wave.exec();
+  const uint64_t stores = route.write_mask & wave.vgpr_write_mask();
+  write_vector32_result(
+      wave, registers, destination, stores,
+      [&](uint32_t *const *d, uint64_t) {
+        return wave.wf_size() == 32 ? wave32(flags, uint32_t(exec), modifiers | route.descriptor, d,
+                                             &a.data, &b.data, &c.data)
+                                    : wave64(flags, exec, modifiers | route.descriptor, d, &a.data,
+                                             &b.data, &c.data);
+      },
+      stores == route.write_mask);
+}
+
 // For a VOP3 literal, the decoder replaces the selector field with the appended
 // word in the control operand. On a 32-lane wave, borrow VGPR storage for the
 // unmodified register form. Every other form takes the logical path.
@@ -1233,12 +1352,13 @@ inline void execute_ternary32(Wavefront &wave, Ternary32Function wave32, Ternary
   const auto selector = static_cast<uint32_t>(control.encoding_value());
   const auto status = registers.try_masked_bulk_write_vgprs<1>(
       base + dest->index, exec, [=](uint32_t *const *d, uint64_t mask) {
-        return rj_arith_v_perm_b32_uniform_w32(flags, uint32_t(mask), d[0], lhs, rhs, selector);
+        return rj_internal_arith_v_perm_b32_uniform_w32(flags, uint32_t(mask), d[0], lhs, rhs,
+                                                        selector);
       });
   if (!status) {
     return false;
   }
-  if (*status != RJ_ARITH_SUCCESS) {
+  if (*status != RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
   }
   return true;
@@ -1253,7 +1373,7 @@ RJ_NOINLINE inline void execute_rdna3_wave32_perm_b32_literal(Wavefront &wave, u
                                                               const Operand &source_b,
                                                               const Operand &control) {
   if (!try_rdna3_wave32_perm_b32_literal(wave, destination, source_a, source_b, control)) {
-    execute_ternary32(wave, rj_arith_v_perm_b32_w32, rj_arith_v_perm_b32_w64,
+    execute_ternary32(wave, rj_internal_arith_v_perm_b32_w32, rj_internal_arith_v_perm_b32_w64,
                       wave.cu().arithmetic_flags(), modifiers, destination, source_a, source_b,
                       control);
   }
@@ -1317,13 +1437,13 @@ inline bool try_cdna4_perm_b32(Wavefront &wave, const OperandT &destination,
   const auto flags = wave.cu().arithmetic_flags();
   const auto status = registers.try_masked_bulk_write_vgprs<1>(
       base + dest->index, exec, [&](uint32_t *const *d, uint64_t mask) {
-        return c ? rj_arith_v_perm_b32_w64(flags, mask, 0, d, &a, &b, &c)
-                 : rj_arith_v_perm_b32_uniform_w64(flags, mask, d[0], a, b, selector);
+        return c ? rj_internal_arith_v_perm_b32_w64(flags, mask, 0, d, &a, &b, &c)
+                 : rj_internal_arith_v_perm_b32_uniform_w64(flags, mask, d[0], a, b, selector);
       });
   if (!status) {
     return false;
   }
-  if (*status != RJ_ARITH_SUCCESS) {
+  if (*status != RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
   }
   return true;
@@ -1350,11 +1470,11 @@ inline bool try_add_shift2(Wavefront &wave, const Operand &destination, const Op
     return false;
   const auto status =
       registers.try_bulk_write_operand(destination, active, [&](uint32_t *const *d, uint64_t mask) {
-        return rj_arith_v_add_lshl_u32_s_v_2_w32(wave.cu().arithmetic_flags(),
-                                                 static_cast<uint32_t>(mask), d[0], a,
-                                                 words.value().data());
+        return rj_internal_arith_v_add_lshl_u32_s_v_2_w32(wave.cu().arithmetic_flags(),
+                                                          static_cast<uint32_t>(mask), d[0], a,
+                                                          words.value().data());
       });
-  if (status && *status != RJ_ARITH_SUCCESS)
+  if (status && *status != RJ_INTERNAL_ARITH_SUCCESS)
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
   return status.has_value();
 }
@@ -1383,11 +1503,11 @@ inline bool try_cndmask_inplace_ones(Wavefront &wave, const Operand &destination
       registers.try_bulk_write_operand(destination, active, [&](uint32_t *const *d, uint64_t mask) {
         same_storage = d[0] == words.value().data();
         return same_storage
-                   ? rj_arith_v_cndmask_b32_inplace_ones_w32(
+                   ? rj_internal_arith_v_cndmask_b32_inplace_ones_w32(
                          wave.cu().arithmetic_flags(), static_cast<uint32_t>(mask) & ~keep, d[0])
-                   : RJ_ARITH_SUCCESS;
+                   : RJ_INTERNAL_ARITH_SUCCESS;
       });
-  if (status && *status != RJ_ARITH_SUCCESS)
+  if (status && *status != RJ_INTERNAL_ARITH_SUCCESS)
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
   return status.has_value() && same_storage;
 }

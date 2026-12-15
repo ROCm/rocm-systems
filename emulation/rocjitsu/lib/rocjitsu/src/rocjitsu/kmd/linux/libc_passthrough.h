@@ -140,8 +140,18 @@ private:
 /// @brief Resolve the host realpath that supports caller-allocated and libc-allocated buffers.
 auto resolve_host_realpath() -> decltype(LibcPassthrough::realpath_fn);
 
+#if defined(RJ_STANDALONE_KEEPER)
+/// @brief Keeper host calls always take the direct libc or syscall fallback.
+/// @details The private helper runs without interposition. A constant empty
+/// table lets shared protocol code fold the fallback test at each call site.
+inline const LibcPassthrough &libc_passthrough() {
+  static constexpr LibcPassthrough empty;
+  return empty;
+}
+#else
 /// @brief Return the process-wide libc pass-through table.
 LibcPassthrough &libc_passthrough();
+#endif
 
 /// @brief Call the resolved host function, falling back to libc before interposition is active.
 template <typename Function, typename Fallback, typename... Args>

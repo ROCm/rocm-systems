@@ -109,20 +109,23 @@ TEST(CdnaComparisonTest, Gfx9SignalingConstantsAndMasks) {
         }
       }
       wave->halt();
-      // Unsupported Wave32 test slots fail before the omitted callback is used.
-      wave = cu->dispatch_wf(0, 0, 104, 8, 32);
-      ASSERT_NE(wave, nullptr);
-      wave->set_exec(1);
-      wave->set_trapsts(0x100);
-      cu->write_sgpr(wave->sgpr_alloc().base, 0xdeadbeef);
-      const auto words = encode(formats[1].equal, 0, true);
-      auto instruction = decoder->decode_window(words);
-      ASSERT_TRUE(instruction.succeeded());
-      EXPECT_TRUE(cu->execute_instruction(instruction.value().get(), *wave).failed());
-      EXPECT_EQ(wave->exec(), 1U);
-      EXPECT_EQ(wave->trapsts(), 0x100U);
-      EXPECT_EQ(cu->read_sgpr(wave->sgpr_alloc().base), 0xdeadbeefU);
-      wave->halt();
+      // On gfx908 (Cdna1), unsupported Wave32 test slots fail before the omitted callback is used;
+      // gfx942 (Cdna3) routes through the calibrated w32/w64 CDNA comparator.
+      if (arch == rocjitsu::IsaFamily::Cdna1) {
+        wave = cu->dispatch_wf(0, 0, 104, 8, 32);
+        ASSERT_NE(wave, nullptr);
+        wave->set_exec(1);
+        wave->set_trapsts(0x100);
+        cu->write_sgpr(wave->sgpr_alloc().base, 0xdeadbeef);
+        const auto words = encode(formats[1].equal, 0, true);
+        auto instruction = decoder->decode_window(words);
+        ASSERT_TRUE(instruction.succeeded());
+        EXPECT_TRUE(cu->execute_instruction(instruction.value().get(), *wave).failed());
+        EXPECT_EQ(wave->exec(), 1U);
+        EXPECT_EQ(wave->trapsts(), 0x100U);
+        EXPECT_EQ(cu->read_sgpr(wave->sgpr_alloc().base), 0xdeadbeefU);
+        wave->halt();
+      }
     }
   }
 }

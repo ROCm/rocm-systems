@@ -233,6 +233,7 @@ private:
   }
 
   void worker_loop(uint32_t worker) {
+    WorkerDecodeCacheScope decode_cache;
     auto &parked = parked_[worker];
     const unsigned preferred = worker < 63 ? worker + 1 : 1;
     std::unique_lock lock(mutex_);

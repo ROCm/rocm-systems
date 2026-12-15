@@ -16,9 +16,9 @@
 TEST(Transport, WordsMasksAndAliasing) {
   for (uint64_t cpu : array_test::levels()) {
     std::minstd_rand rng;
-    SCOPED_TRACE(rj_cpu_name(cpu));
-    rj_array_copy_u32(cpu, nullptr, nullptr, 0, UINT32_MAX);
-    rj_array_copy_masked_u32(cpu, nullptr, nullptr, 0, UINT64_MAX, UINT32_MAX);
+    SCOPED_TRACE(rj_internal_cpu_name(cpu));
+    rj_internal_array_copy_u32(cpu, nullptr, nullptr, 0, UINT32_MAX);
+    rj_internal_array_copy_masked_u32(cpu, nullptr, nullptr, 0, UINT64_MAX, UINT32_MAX);
     for (int count = 0; count <= 70; ++count) {
       SCOPED_TRACE(count);
       std::vector<uint32_t> source(count + 2), initial(count + 2);
@@ -33,10 +33,10 @@ TEST(Transport, WordsMasksAndAliasing) {
         for (int i = 1; i <= count; ++i) {
           expected[i] = source[i] & bits;
         }
-        rj_array_copy_u32(cpu, output.data() + 1, source.data() + 1, count, bits);
+        rj_internal_array_copy_u32(cpu, output.data() + 1, source.data() + 1, count, bits);
         EXPECT_EQ(output, expected);
         auto alias = source;
-        rj_array_copy_u32(cpu, alias.data() + 1, alias.data() + 1, count, bits);
+        rj_internal_array_copy_u32(cpu, alias.data() + 1, alias.data() + 1, count, bits);
         for (int i = 1; i <= count; ++i) {
           EXPECT_EQ(alias[i], source[i] & bits);
         }
@@ -56,12 +56,12 @@ TEST(Transport, WordsMasksAndAliasing) {
             }
           }
           // High bits are deliberately set: they must not select an out-of-range element.
-          rj_array_copy_masked_u32(cpu, output.data() + 1, source.data() + 1, count,
-                                   selected | ~full, bits);
+          rj_internal_array_copy_masked_u32(cpu, output.data() + 1, source.data() + 1, count,
+                                            selected | ~full, bits);
           EXPECT_EQ(output, expected);
           alias = source;
-          rj_array_copy_masked_u32(cpu, alias.data() + 1, alias.data() + 1, count, selected | ~full,
-                                   bits);
+          rj_internal_array_copy_masked_u32(cpu, alias.data() + 1, alias.data() + 1, count,
+                                            selected | ~full, bits);
           EXPECT_EQ(alias, source);
           if (count == 32 || count == 64) {
             for (int source_offset : {0, 1}) {
@@ -73,8 +73,9 @@ TEST(Transport, WordsMasksAndAliasing) {
                   word = (word & ~bits) | (ordered[i + source_offset] & bits);
                 }
               }
-              rj_array_copy_masked_u32(cpu, overlap.data() + destination_offset,
-                                       overlap.data() + source_offset, count, selected, bits);
+              rj_internal_array_copy_masked_u32(cpu, overlap.data() + destination_offset,
+                                                overlap.data() + source_offset, count, selected,
+                                                bits);
               EXPECT_EQ(overlap, ordered);
             }
           }
@@ -85,7 +86,7 @@ TEST(Transport, WordsMasksAndAliasing) {
     const std::array<uint32_t, 8> encodings{0,           0x80000000U, 1,           0x7f800000U,
                                             0xff800000U, 0x7f800001U, 0x7fc12345U, 0xffffffffU};
     std::array<uint32_t, 8> output;
-    rj_array_copy_u32(cpu, output.data(), encodings.data(), output.size(), UINT32_MAX);
+    rj_internal_array_copy_u32(cpu, output.data(), encodings.data(), output.size(), UINT32_MAX);
     EXPECT_EQ(output, encodings);
   }
 }
@@ -108,19 +109,20 @@ TEST(Transport, BoundsAndInactiveElements) {
         source[i] = 0xabcdef01U;
         output[i] = 0x12345678U;
       }
-      rj_array_copy_u32(cpu, output, source, count, UINT32_MAX);
+      rj_internal_array_copy_u32(cpu, output, source, count, UINT32_MAX);
       for (int i = 0; i < count; ++i) {
         EXPECT_EQ(output[i], source[i]);
       }
       if (count <= 64) {
-        rj_array_copy_masked_u32(cpu, output, source, count, UINT64_MAX, 0x00ff00ffU);
+        rj_internal_array_copy_masked_u32(cpu, output, source, count, UINT64_MAX, 0x00ff00ffU);
       }
     }
     // Only the last lane is readable. A SIMD load of inactive lower lanes would fault.
     auto *last = reinterpret_cast<uint32_t *>(bytes + 2 * page);
     *last = 0xabcdef01U;
     uint32_t destination[64]{};
-    rj_array_copy_masked_u32(cpu, destination, last - 63, 64, uint64_t{1} << 63, UINT32_MAX);
+    rj_internal_array_copy_masked_u32(cpu, destination, last - 63, 64, uint64_t{1} << 63,
+                                      UINT32_MAX);
     EXPECT_EQ(destination[63], *last);
     EXPECT_EQ(destination[62], 0u);
     // All but the first element are inaccessible, not just unwritable.
@@ -129,7 +131,7 @@ TEST(Transport, BoundsAndInactiveElements) {
     for (uint32_t bits : {UINT32_MAX, 0x00ff00ffU}) {
       *source = 0xabcdef01U;
       *output = 0x12345678U;
-      rj_array_copy_masked_u32(cpu, output, source, 64, 1, bits);
+      rj_internal_array_copy_masked_u32(cpu, output, source, 64, 1, bits);
       EXPECT_EQ(*output, (0x12345678U & ~bits) | (0xabcdef01U & bits));
     }
   }
@@ -195,16 +197,16 @@ TEST(Transport, RequestedBackendsActuallyExecute) {
         n = 0;
       }
     }
-    rj_array_copy_u32(cpu, output, source, 32, UINT32_MAX);
-    rj_array_copy_masked_u32(cpu, output, source, 32, 0x55555555U, 0xff00ff00U);
+    rj_internal_array_copy_u32(cpu, output, source, 32, UINT32_MAX);
+    rj_internal_array_copy_masked_u32(cpu, output, source, 32, 0x55555555U, 0xff00ff00U);
     int expected = 0;
 #if defined(RJ_ARRAY_HAVE_X86_64_V3)
-    if (cpu >= RJ_CPU_X86_64_V3) {
+    if (cpu >= RJ_INTERNAL_CPU_X86_64_V3) {
       expected = 1;
     }
 #endif
 #if defined(RJ_ARRAY_HAVE_X86_64_V4)
-    if (cpu >= RJ_CPU_X86_64_V4) {
+    if (cpu >= RJ_INTERNAL_CPU_X86_64_V4) {
       expected = 2;
     }
 #endif

@@ -1324,6 +1324,17 @@ VMinNumF16Vop2::VMinNumF16Vop2(const MachineInst *inst)
     dpp_bound_ctrl_ = dp->bound_ctrl;
     dpp_fi_ = dp->fi;
   }
+  if (has_encoded_dpp() || has_encoded_dpp8()) {
+    if (vdst.is_vgpr()) {
+      vdst.set_register_byte_mask(amdgpu::true16_source_byte_mask(vdst.encoding_value(), 7));
+    }
+    if (src0.is_vgpr()) {
+      src0.set_register_byte_mask(amdgpu::true16_source_byte_mask(src0.encoding_value(), 7));
+    }
+    if (vsrc1.is_vgpr()) {
+      vsrc1.set_register_byte_mask(amdgpu::true16_source_byte_mask(vsrc1.encoding_value(), 7));
+    }
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_MIN_NUM_F16);
 }
@@ -1390,6 +1401,17 @@ VMaxNumF16Vop2::VMaxNumF16Vop2(const MachineInst *inst)
     dpp_bank_mask_ = dp->bank_mask;
     dpp_bound_ctrl_ = dp->bound_ctrl;
     dpp_fi_ = dp->fi;
+  }
+  if (has_encoded_dpp() || has_encoded_dpp8()) {
+    if (vdst.is_vgpr()) {
+      vdst.set_register_byte_mask(amdgpu::true16_source_byte_mask(vdst.encoding_value(), 7));
+    }
+    if (src0.is_vgpr()) {
+      src0.set_register_byte_mask(amdgpu::true16_source_byte_mask(src0.encoding_value(), 7));
+    }
+    if (vsrc1.is_vgpr()) {
+      vsrc1.set_register_byte_mask(amdgpu::true16_source_byte_mask(vsrc1.encoding_value(), 7));
+    }
   }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_MAX_NUM_F16);
@@ -1948,6 +1970,23 @@ VPkFmacF16Vop2::VPkFmacF16Vop2(const MachineInst *inst)
         32, OperandType::OPR_SIMM32,
         static_cast<int>(reinterpret_cast<const Vop2InstLiteralMachineInst *>(inst)->simm32));
   }
+  if (amdgpu::dpp::is_src_dpp8(reinterpret_cast<const OpEncoding *>(inst)->src0)) {
+    auto *dp8 = reinterpret_cast<const Vop2VopDpp8MachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp8->vsrc0);
+    dpp8_lane_sel_ = (dp8->lane_sel_0 << 0) | (dp8->lane_sel_1 << 3) | (dp8->lane_sel_2 << 6) |
+                     (dp8->lane_sel_3 << 9) | (dp8->lane_sel_4 << 12) | (dp8->lane_sel_5 << 15) |
+                     (dp8->lane_sel_6 << 18) | (dp8->lane_sel_7 << 21);
+    dpp_fi_ = amdgpu::dpp::src_dpp8_fi(reinterpret_cast<const OpEncoding *>(inst)->src0);
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop2VopDpp16MachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+    dpp_fi_ = dp->fi;
+  }
   set_amdgpu_operation(amdgpu::Operation::V_PK_FMAC_F16);
 }
 
@@ -1959,10 +1998,11 @@ DecodeResult decodeVPkFmacF16Vop2(const MachineInst *opcode, const DecodeErrorEm
   if (validation.failed()) [[unlikely]] {
     return Result::failure();
   }
-  if (reinterpret_cast<const Vop2::OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP ||
-      amdgpu::dpp::is_src_dpp8(reinterpret_cast<const Vop2::OpEncoding *>(inst)->src0))
-      [[unlikely]] {
-    return emit_error.emit() << "V_PK_FMAC_F16 does not support DPP";
+  if (reinterpret_cast<const Vop2::OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop2VopDpp16MachineInst *>(inst);
+    if (!amdgpu::dpp::dpp_ctrl_is_valid(dp->dpp_ctrl, false, false, true)) [[unlikely]] {
+      return emit_error.emit() << "v_pk_fmac_f16: reserved DPP control";
+    }
   }
   return std::make_unique<VPkFmacF16Vop2>(opcode);
 }

@@ -76,6 +76,7 @@ bool Wavefront::memory_destination_out_of_range(const Instruction &inst) const {
 
 void Wavefront::set_process_id(uint32_t id, ProcessIdentityKind kind) {
   process_id_ = id;
+  cu_.last_vmid_.store(id, std::memory_order_relaxed);
   if (const auto apertures = cu_.resolve_shader_apertures(id, kind)) {
     set_apertures(apertures->shared_base, apertures->shared_limit, apertures->private_base,
                   apertures->private_limit, /*override_launch=*/true);
@@ -128,6 +129,35 @@ void Wavefront::update_activity_counts(bool was_active, bool was_runnable) {
          "active wave count underflow");
   assert((runnable || !was_runnable || (previous >> 32) != 0) && "runnable wave count underflow");
   (void)previous;
+}
+
+bool Wavefront::issue_cycle_idle() const {
+  if (fatal_halt_pending() || waitcnt_satisfied() || ending_drained()) {
+    return false;
+  }
+  switch (state_) {
+  case WfState::EXPORT_WAIT:
+  case WfState::PARAM_WAIT:
+  case WfState::MEMORY_TRAP:
+  case WfState::GWS_WAIT:
+    return false;
+  case WfState::RUNNING:
+    // The issue loop cancels the sleep of a wave the debugger single-steps.
+    return debug_paused() || !single_step_ || sleep_cycles_ == 0;
+  default:
+    return true;
+  }
+}
+
+void Wavefront::skip_idle_sleep(uint64_t first_cycle, uint64_t last_cycle) {
+  assert(issue_cycle_idle() && "skipping sleep in cycles that would change the wave");
+  if (state_ != WfState::RUNNING || debug_paused() || sleep_cycles_ == 0 ||
+      sleep_cycles_ == kSleepForever) {
+    return;
+  }
+  const uint64_t burning_from = std::max(first_cycle, nop_ready_cycle_);
+  const uint64_t burnt = burning_from > last_cycle ? 0 : last_cycle - burning_from + 1;
+  sleep_cycles_ -= static_cast<uint32_t>(std::min<uint64_t>(sleep_cycles_, burnt));
 }
 
 ShaderExportIssue Wavefront::shader_export_issue(const ShaderExportOperands &operands) const {
