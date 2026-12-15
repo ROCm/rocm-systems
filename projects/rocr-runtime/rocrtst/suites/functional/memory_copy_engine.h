@@ -43,6 +43,11 @@ class MemoryCopyEngineTest : public TestBase {
   /// @brief Copy between two GPUs with hsa_amd_memory_async_copy and on an
   /// engine. Skipped when fewer than two GPUs can access each other's memory.
   void PeerCopyTest();
+
+  /// @brief With HSA_ENABLE_SDMA=0, run copies in both host directions and check
+  /// that the engine status query still reports a free engine and that a copy on
+  /// that engine succeeds. Each round reuses the blit kernels built by the last.
+  void StatusAfterBlitCopiesTest();
 };
 
 #endif  // ROCRTST_SUITES_FUNCTIONAL_MEMORY_COPY_ENGINE_H_
