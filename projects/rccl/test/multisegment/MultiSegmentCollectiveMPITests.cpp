@@ -59,7 +59,7 @@ TEST_F(UBR_MultiSegment, Symmetric_Lsa)
 
     ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(sendBuf, recvBuf, count, getNcclDataType<T>(), ncclSum,
                                              getActiveCommunicator(), getActiveStream()));
-    ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+    ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
     ASSERT_MPI_TRUE(verifyAllReduceResult<T>(recvBuf, count, nRanks));
 
     REGLogChecker checker = getLogChecker();
@@ -233,7 +233,7 @@ TEST_F(UBR_MultiSegment, Symmetric_LsaGin)
 
     ASSERT_MPI_EQ(ncclSuccess, ncclAllGather(sendSeg.vaBase, recvSeg.vaBase, sendCount, getNcclDataType<T>(),
                                              getActiveCommunicator(), getActiveStream()));
-    ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+    ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
     ASSERT_MPI_TRUE(verifyAllGatherResult<T>(recvSeg.vaBase, sendCount, nRanks));
 }
 
@@ -312,7 +312,7 @@ TEST_F(UBR_MultiSegment, Symmetric_Elastic_Lsa)
      ASSERT_MPI_HELPER(initSendBuffer<T>(sendBuf, count, rank));
  
      ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(sendBuf, recvBuf, count, getNcclDataType<T>(), ncclSum, getActiveCommunicator(), getActiveStream()));
-     ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+     ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
      ASSERT_MPI_TRUE(verifyAllReduceResult<T>(recvBuf, count, nRanks));
  
      REGLogChecker checker = getLogChecker();

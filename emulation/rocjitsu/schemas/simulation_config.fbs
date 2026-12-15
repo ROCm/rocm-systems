@@ -368,6 +368,13 @@ table SystemManifestDef {
   coherence_domains: [SystemCoherenceDomainDef];
 }
 
+/// Execution-plugin output sink configuration. Parsed by PluginLoader from the
+/// same top-level JSON as the VM config.
+table PluginSinkDef {
+  types: [string];
+  dir: string;
+}
+
 /// Top-level simulation configuration.
 /// Structured statistics are independent of execution-plugin log sinks.
 table StatisticsOutputConfig {
@@ -427,6 +434,9 @@ table SimulationConfig {
   host_cpu_level: string;
   // Required in JSON. Append to preserve the field IDs shared with binary checkpoints.
   config_version: uint32;
+  // Optional execution-plugin sink configuration. The simulator schema accepts
+  // it so the plugin layer can consume it from the original JSON.
+  sinks: PluginSinkDef;
 }
 
 root_type SimulationConfig;

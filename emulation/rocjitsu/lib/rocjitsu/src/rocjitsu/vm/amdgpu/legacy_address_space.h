@@ -164,6 +164,8 @@ struct LegacyDataRoute {
   // local write with no proven extent cannot authorize a raw backing path.
   std::size_t first_extent_bytes = 0;
   LegacyDeferredCandidate candidate = LegacyDeferredCandidate::None;
+  // Authorizes only the strict atomic path. Ordinary peer writes stay deferred.
+  bool synchronous_peer_atomic = false;
 };
 
 /// @brief Complete frontend contribution to one legacy address-space binding.
@@ -2099,6 +2101,12 @@ private:
     uintptr_t mask = UINTPTR_MAX;
     uintptr_t delta = 0;
   };
+
+  // System V shmid 0 appears as a shared mapping with inode 0.
+  static uintptr_t shared_backing_base(unsigned major, unsigned minor, uint64_t inode) {
+    return (inode * 0x9e3779b97f4a7c15ULL ^ (uint64_t{major} << 32) ^ minor)
+           << kBackingAtomicGranuleShift;
+  }
 
   // The mapping lease pins both the address and the generation of the
   // identity used to synchronize it. The range cache is per host thread.

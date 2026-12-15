@@ -141,7 +141,7 @@ void check_loose_dot(Call call, const Registers<4, Lanes> &input, Check check, u
         EXPECT_EQ(status, 0x80000055U);
         EXPECT_EQ((invoke_dot<Accumulate, HasStatus>(call, flags, ~Mask(0), instruction_flags,
                                                      nullptr, nullptr, nullptr, nullptr, &status)),
-                  RJ_ARITH_ERROR_INVALID_FLAGS);
+                  RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
         return error;
       },
       modifiers);
@@ -149,27 +149,29 @@ void check_loose_dot(Call call, const Registers<4, Lanes> &input, Check check, u
   auto cpu_levels = supported_cpu_levels();
   for (uint64_t cpu : cpu_levels) {
     for (uint64_t semantics : semantics_modes()) {
-      if (has_exact && semantics != RJ_ARITH_SEMANTICS_LOOSE) {
+      if (has_exact && semantics != RJ_INTERNAL_ARITH_SEMANTICS_LOOSE) {
         continue;
       }
       for (int scenario = 0; scenario < 5 + int(instruction_flag_cases.size()); ++scenario) {
         uint64_t instruction_flags = scenario < 5 ? 0 : instruction_flag_cases[scenario - 5];
         Mask exec_mask = exec_mask_for_case<Lanes>(scenario < 5 ? scenario : scenario % 2 ? 0 : 3);
-        uint64_t flags = cpu | semantics | (scenario % 2 ? RJ_ARITH_FP16_OVFL : 0) |
+        uint64_t flags = cpu | semantics | (scenario % 2 ? RJ_INTERNAL_ARITH_FP16_OVFL : 0) |
                          (scenario % 3 ? guest_flags : 0);
-        int error = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS && HasStatus
-                        ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                    : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
-                            semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT
-                        ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
-                        : RJ_ARITH_SUCCESS;
+        int error =
+            semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS && HasStatus
+                ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+            : semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
+                    semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT
+                ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
+                : RJ_INTERNAL_ARITH_SUCCESS;
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << scenario);
         for (int aliasing_offset : {3, 0, 1, 2}) {
           auto r = input;
           // Keep a sentinel in unused FP-status storage to detect unintended updates.
           uint32_t status = 0x80000055U;
           uint32_t *status_ptr =
-              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS || scenario % 2
+              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
+                      scenario % 2
                   ? &status
                   : nullptr;
           ASSERT_EQ((invoke_dot<Accumulate, HasStatus>(
@@ -185,7 +187,7 @@ void check_loose_dot(Call call, const Registers<4, Lanes> &input, Check check, u
           r.expect_preserved(input, aliasing_offset, 1);
           for (int lane = 0; lane < Lanes; ++lane) {
             int source = lane;
-            bool write = instruction_flags & (RJ_ARITH_DPP8 | RJ_ARITH_DPP16)
+            bool write = instruction_flags & (RJ_INTERNAL_ARITH_DPP8 | RJ_INTERNAL_ARITH_DPP16)
                              ? dpp_source(instruction_flags, exec_mask, lane, source)
                              : bool((exec_mask >> lane) & 1);
             if (!write) {

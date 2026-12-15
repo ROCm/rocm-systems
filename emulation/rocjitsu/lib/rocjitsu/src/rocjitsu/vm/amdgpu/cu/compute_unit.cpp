@@ -42,6 +42,7 @@
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/target_registry.h"
 #include "rocjitsu/vm/amdgpu/cu/hwreg.h"
+#include "rocjitsu/vm/amdgpu/cu/instruction_timing.h"
 #include "rocjitsu/vm/amdgpu/cu/matrix_coexecution.h"
 #include "rocjitsu/vm/amdgpu/cu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/cu/memory_wait_scoreboard.h"
@@ -459,14 +460,13 @@ ComputeUnitCore::ComputeUnitCore(std::string name, const Config &config, GpuMemo
       l2_(l2), l1_scalar_(l2),
       l1_vector_(l2, memory ? memory->transaction_policy() : MemoryTransactionPolicy{},
                  host_cpu_flags()),
-      lds_(config.lds_size_kb), scalar_mem_pipeline_(&l1_scalar_),
+      inst_cache_(l2), lds_(config.lds_size_kb), scalar_mem_pipeline_(&l1_scalar_),
       global_mem_pipeline_(&l1_vector_, l2), local_mem_pipeline_() {
   // Admitted built-in architectures always provide a decoder.
   assert(decoder_ && "validated ComputeUnit architecture must provide a decoder");
 
   direct_alu_hints_ = config.arch == IsaFamily::Rdna3 || config.arch == IsaFamily::Rdna3_5 ||
                       config.arch == IsaFamily::Rdna4 || config.arch == IsaFamily::Cdna5;
-  inst_cache_.set_l2(l2_);
 
   // Decoded instructions use heap storage: cache entries and asynchronous
   // work can outlive an issue quantum and move between execution workers.
@@ -878,6 +878,8 @@ ComputeUnitCore::dispatch_wf_at_locked(uint32_t wf_id, uint32_t wg_id, uint64_t 
   wf->wf_size_ = dispatched_wave_size;
   wf->wg_id_ = wg_id;
   wf->pc = pc;
+  last_entry_pc_.store(pc, std::memory_order_relaxed);
+  last_vmid_.store(wf->process_id(), std::memory_order_relaxed);
   wf->sgpr_alloc_ = {static_cast<uint32_t>(sgpr_base), num_sgprs};
   wf->vgpr_alloc_ = {static_cast<uint32_t>(vgpr_base), num_vgprs};
   const uint32_t backed_sgprs = arch_is_cdna_4_or_lower(arch())
@@ -1642,6 +1644,30 @@ uint32_t ComputeUnitCore::barrier_state(const Wavefront &wf, int32_t barrier_id)
   return pack_barrier_state(barrier.member_count, barrier.signal_count, allocation_blocks);
 }
 
+uint32_t ComputeUnitCore::read_barrier_state(Wavefront &wf, int32_t barrier_id) {
+  const uint32_t state = barrier_state(wf, barrier_id);
+  const uint32_t signal_count = (state >> 16) & 0x7fu;
+  // A cluster round counts signals from several workgroups, whose ordering
+  // plugins do not model, so reads of its count are not reported. The cluster
+  // barriers also have no entry in the group's workgroup barrier array.
+  if (signal_count == 0 || barrier_id == kClusterBarrierId || barrier_id == kClusterTrapBarrierId) {
+    return state;
+  }
+  // A nonzero count implies a valid workgroup or named barrier of this group.
+  auto &group = barrier_wgs_.at(wg_key(wf.dispatch_id(), wf.wg_id()));
+  if (barrier_id > 0) {
+    const auto named_id = static_cast<uint32_t>(barrier_id);
+    plugin_group_->onAmdgpuBarrierStateRead(
+        wf, barrier_round(kNamedBarrierBit, named_id, group.named[named_id].generation));
+  } else {
+    const auto completion_bit = static_cast<uint8_t>(-barrier_id);
+    plugin_group_->onAmdgpuBarrierStateRead(
+        wf, barrier_round(completion_bit, 0,
+                          group.workgroup[completion_bit - kWorkgroupBarrierBit].generation));
+  }
+  return state;
+}
+
 void ComputeUnitCore::barrier_wait(Wavefront &wf, int32_t barrier_id) {
   uint8_t completion_bit = kNamedBarrierBit;
   if (barrier_id >= 0) {
@@ -2034,6 +2060,21 @@ void ComputeUnitCore::qualify_gfx11_memory(Instruction &inst, const Wavefront &w
   // so a suppressed read writes zeros even for the second destination of a dual load.
   if (d.tag() == LOCAL_MEM && !d.lds_stack_inputs) {
     const uint32_t bytes = d.elem_size * d.num_elems;
+    // Dense non-atomic requests can validate a whole address array without
+    // iterating set bits. Keep lane-specific suppression for any failed check.
+    if (d.atomic_op == AtomicOp::NONE && (d.lane_mask == UINT32_MAX || d.lane_mask == UINT64_MAX)) {
+      const unsigned count = d.lane_mask == UINT32_MAX ? 32 : 64;
+      const auto all_in_bounds = [&](const auto &addresses) {
+        bool valid = true;
+        for (unsigned lane = 0; lane < count; ++lane) {
+          valid &= wf.contains_lds_range(addresses[lane], bytes);
+        }
+        return valid;
+      };
+      if (all_in_bounds(d.per_lane_addr) && (!d.ds2_active || all_in_bounds(d.ds2_per_lane_addr))) {
+        return;
+      }
+    }
     for (uint64_t lanes = d.lane_mask; lanes; lanes &= lanes - 1) {
       const unsigned lane = std::countr_zero(lanes);
       if (d.atomic_op != AtomicOp::NONE && d.elem_size != 0 &&
@@ -2068,8 +2109,9 @@ bool ComputeUnitCore::nullify_unallocated_memory_result(Instruction &inst, const
   uint32_t words = d.destination_vgpr_count() + d.buffer_tfe;
   // On GFX12 the VBUFFER status register still participates in allocation
   // when the data fits exactly. LDS and FLAT have no such encoded status.
-  if (wf.cu().arch() == rocjitsu::IsaFamily::Rdna4 &&
-      d.dst_reg_base + words == allocation.base + allocation.count) {
+  if ((wf.cu().arch() == rocjitsu::IsaFamily::Rdna4 ||
+       wf.cu().arch() == rocjitsu::IsaFamily::Cdna5) &&
+      !d.buffer_tfe && d.dst_reg_base + words == allocation.base + allocation.count) {
     RegisterModifiers modifiers;
     inst.amdgpu_register_modifiers(modifiers);
     words += modifiers.buffer_tfe;
@@ -2113,7 +2155,7 @@ VmAccessOutcome ComputeUnitCore::route_memory_inst(std::unique_ptr<Instruction> 
   if (arch() == rocjitsu::IsaFamily::Rdna3 || arch() == rocjitsu::IsaFamily::Rdna3_5) {
     qualify_gfx11_memory(*inst, wf);
   }
-  if (arch() == rocjitsu::IsaFamily::Rdna4) {
+  if (arch() == rocjitsu::IsaFamily::Rdna4 || arch() == rocjitsu::IsaFamily::Cdna5) {
     nullify_unallocated_memory_result(*inst, wf);
   }
   return route_prepared_memory_inst(inst, wf, deferred_gds_sources);
@@ -2145,10 +2187,12 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
   if (wf.instruction_execution_failed()) {
     return VmAccessOutcome::Malformed;
   }
-  const bool observe_routed_access =
-      observes_memory_routing_ && plugin_group_->observes_memory_routing(wf);
-  // The plugins and the CU's routed-memory listener share one observation.
-  const bool build_routed_observation = observe_routed_access || routed_memory_listener_ != nullptr;
+  const ExecutionPluginGroup::MemoryRoutingSubscriptions subscriptions =
+      has_memory_routing_observers_ ? plugin_group_->memory_routing_subscriptions(wf)
+                                    : ExecutionPluginGroup::MemoryRoutingSubscriptions{};
+  const bool observe_routed_access = subscriptions.issue || subscriptions.traffic;
+  const bool report_traffic = subscriptions.traffic || routed_memory_listener_ != nullptr;
+  const bool report_routing = observe_routed_access || report_traffic;
   const uint8_t decoded_route_tag = inst->data()->tag();
   bool normalized_to_local = false;
   uint64_t flat_local_lane_mask = 0;
@@ -2195,7 +2239,7 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
       d.flat_local_allocation_end = d.lds_allocation->end;
     }
     if (flat_shared_lane_mask != 0) {
-      if (build_routed_observation) {
+      if (report_traffic) {
         std::ranges::copy_n(d.per_lane_addr.begin(), wf_size, pre_routing_address_storage.begin());
         pre_routing_addresses = {pre_routing_address_storage.data(), wf_size};
       }
@@ -2278,7 +2322,7 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
 
   const uint8_t route_tag = inst->data()->tag();
   if (route_tag == LOCAL_MEM && arch() == rocjitsu::IsaFamily::Rdna2 &&
-      (deferred_gds_sources || build_routed_observation) &&
+      (deferred_gds_sources || report_routing) &&
       (wf.mode_raw() & Wavefront::kRdna2MemoryViolationEnable)) {
     auto &data = *inst->data_as<VectorMemState>();
     // An ordered count's M0 holds the logical wave ID, not a GDS allocation.
@@ -2307,10 +2351,10 @@ VmAccessOutcome ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Inst
       data.ds_memviol = true;
     }
   }
-  if (build_routed_observation) {
-    report_routed_access(*inst, wf, route_tag, decoded_route_tag, normalized_to_local,
+  if (report_routing) {
+    report_routed_memory(*inst, wf, route_tag, decoded_route_tag, normalized_to_local,
                          pre_routing_addresses, flat_local_lane_mask, flat_dds_lane_mask,
-                         observe_routed_access);
+                         subscriptions);
   }
   if (wf.instruction_execution_failed()) {
     return VmAccessOutcome::Malformed;
@@ -2494,8 +2538,7 @@ void ComputeUnitCore::lock_gds_sources(const Instruction &inst, Wavefront &wf, u
 
 void ComputeUnitCore::bind_memory_wait(MemoryWaitScoreboard &scoreboard, const Instruction &inst,
                                        Wavefront &wf) {
-  const bool observe =
-      plugin_group_->observes_register_hazards() && plugin_group_->observes_register_hazards(wf);
+  const bool observe = plugin_group_->observes_register_hazards_fast(wf);
   scoreboard.bind(wf.pc, &wf, &ComputeUnitCore::report_memory_wait, observe ? &inst : nullptr);
 }
 
@@ -2518,7 +2561,21 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
     const bool lds = completion == MemoryCompletionClass::LDS;
     const bool unordered = completion == MemoryCompletionClass::UNORDERED;
     const bool vmem = completion == MemoryCompletionClass::VMEM;
-    const bool load = (inst.flags() & SIMPLE_MEMORY_RESULT) && (lds || unordered || vmem);
+    // SRAM ECC makes a packed D16 buffer load write full DWORDs. For a
+    // built-in, single-FIFO load with one ordinary VGPR result, the usual
+    // conditional lane and allocation checks suffice.
+    constexpr auto packed = D16_MEMORY_DATA | DIRECT_REGISTER_ACCESSES | CONDITIONAL_MEMORY_LANES;
+    constexpr auto excluded = SIMPLE_MEMORY_RESULT | MEMORY_TO_LDS | CONDITIONAL_LAST_VGPR_DEF;
+    const bool ecc_buffer_load = (inst.flags() & (packed | excluded)) == packed && sram_ecc() &&
+                                 vmem && inst.has_builtin_operands(config_.arch) &&
+                                 info->exec_masked && !info->counts_with_empty_exec &&
+                                 obligation.wait_counter_type() == WaitCounterType::LOADCNT &&
+                                 inst.amdgpu_memory_kind() == MemoryKind::Load &&
+                                 inst.amdgpu_memory_addressing() == MemoryAddressing::Buffer &&
+                                 inst.num_dst_operands() == 1 &&
+                                 inst.dst_operand(0)->decoded_whole_vgpr();
+    const bool load =
+        ((inst.flags() & SIMPLE_MEMORY_RESULT) && (lds || unordered || vmem)) || ecc_buffer_load;
     // A fixed-domain store with only a memory destination advances one FIFO.
     // GDS source locks, FLAT and additional DMA counters need full classification.
     const bool store = inst.amdgpu_memory_kind() == MemoryKind::Store &&
@@ -2533,15 +2590,14 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
                            : lds   ? WaitCounterKind::Ds
                            : store ? vmem_store_wait_counter(model)
                                    : WaitCounterKind::Load;
-      if (wf.exec() == 0 &&
-          !MemoryWaitScoreboard::counts_with_zero_exec(inst, config_.arch, counter)) {
+      auto &scoreboard = wf.ensure_memory_wait_scoreboard();
+      if (wf.exec() == 0 && !scoreboard.counts_with_zero_exec(inst, config_.arch, counter)) {
         return;
       }
       const auto kind = scalar  ? WaitEventKind::Smem
                         : lds   ? WaitEventKind::Ds
                         : store ? WaitEventKind::VmemStore
                                 : WaitEventKind::VmemNoSamplerLoad;
-      auto &scoreboard = wf.ensure_memory_wait_scoreboard();
       bind_memory_wait(scoreboard, inst, wf);
       uint64_t lanes = ~uint64_t{0};
       if (!scalar) {
@@ -2561,7 +2617,7 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
           return;
         }
       }
-      if (store && wf.instruction_execution_failed()) [[unlikely]] {
+      if ((store || ecc_buffer_load) && wf.instruction_execution_failed()) [[unlikely]] {
         return;
       }
       // Legacy VM stores share the load FIFO. Split VM stores have a dedicated
@@ -2665,6 +2721,9 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
                                           : flat_requests & ~flat_shared_lanes;
   };
   const auto issues_flat_counter = [&](WaitCounterKind counter) {
+    if (!memory_lanes.issue && !scoreboard.counts_with_zero_exec(inst, config_.arch, counter)) {
+      return false;
+    }
     return issue_both || flat_counter_lanes(counter) != 0;
   };
   const auto is_flat_memory_counter = [&](WaitCounterKind counter) {
@@ -2824,8 +2883,7 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
   std::optional<WaitCounterKind> xcnt_completion;
   for (const auto &event : classified) {
     const auto counter = event.counter;
-    if (wf.exec() == 0 &&
-        !MemoryWaitScoreboard::counts_with_zero_exec(inst, config_.arch, counter)) {
+    if (wf.exec() == 0 && !scoreboard.counts_with_zero_exec(inst, config_.arch, counter)) {
       continue;
     }
     if (is_flat_memory_counter(counter) && !issues_flat_counter(counter)) {
@@ -2840,7 +2898,6 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
                           reg, counter, MemoryWaitScoreboard::kFullDwordByteMask});
         };
         // Zero-EXEC VMEM still occupies a queue entry but has no data sources.
-        // EXEC itself must survive until the instruction can no longer replay.
         if (xscalar || vector_lanes) {
           RegisterModifiers modifiers;
           inst.amdgpu_register_modifiers(modifiers);
@@ -2881,7 +2938,9 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
             implicit.for_each(add_source);
           }
         }
-        if (!xscalar) {
+        // Changing EXEC can enable an empty request during replay. It
+        // cannot make a rejected destination fit the wave's allocation.
+        if (!xscalar && (vector_lanes || !wf.memory_destination_out_of_range(inst))) {
           add_source({RegClass::EXEC, 0, static_cast<uint8_t>(wf.wf_size() / 32)});
         }
       }
@@ -2956,6 +3015,10 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
         if (event.kind == WaitEventKind::FlatLoad && counter == WaitCounterKind::Ds) {
           result.ordered_overwrite = has_ordered_flat_lds_writeback(config_.arch);
         }
+        if (event.kind == WaitEventKind::FlatLoad && counter == WaitCounterKind::Load &&
+            arch_is_cdna_4_or_lower(config_.arch)) {
+          result.writeback = VmemWriteback::GenericFlat;
+        }
         if (feedback_reg && d.reg.cls == RegClass::VGPR && d.reg.index == *feedback_reg) {
           const auto order = scoreboard.ordered_write_order(event, config_.arch);
           result.order = order.fifo;
@@ -3021,12 +3084,63 @@ DecodedMemorySpace decoded_memory_space(const Instruction &inst, uint8_t decoded
 
 } // namespace
 
-void ComputeUnitCore::report_routed_access(const Instruction &inst, Wavefront &wf,
-                                           uint8_t route_tag, uint8_t decoded_route_tag,
-                                           bool normalized_to_local,
-                                           std::span<const uint64_t> pre_routing_addresses,
-                                           uint64_t flat_local_lane_mask,
-                                           uint64_t flat_dds_lane_mask, bool notify_plugins) {
+void ComputeUnitCore::report_routed_memory(
+    const Instruction &inst, Wavefront &wf, uint8_t route_tag, uint8_t decoded_route_tag,
+    bool normalized_to_local, std::span<const uint64_t> pre_routing_addresses,
+    uint64_t flat_local_lane_mask, uint64_t flat_dds_lane_mask,
+    ExecutionPluginGroup::MemoryRoutingSubscriptions subscriptions) {
+  RoutedMemoryIssue issue;
+  issue.decoded_space = decoded_memory_space(inst, decoded_route_tag);
+  issue.normalized_to_local = normalized_to_local;
+  switch (route_tag) {
+  case SCALAR_MEM: {
+    const auto &state = *inst.data_as<ScalarMemState>();
+    issue.route = MemoryRoute::SCALAR;
+    issue.request_lane_mask = !state.memviol && state.load_dword_mask != 0;
+    break;
+  }
+  case GLOBAL_MEM:
+  case LOCAL_MEM: {
+    const auto &state = *inst.data_as<VectorMemState>();
+    issue.route = route_tag == LOCAL_MEM ? MemoryRoute::LOCAL : MemoryRoute::GLOBAL;
+    if (state.gds_m0 || state.gds) {
+      issue.decoded_space = DecodedMemorySpace::GDS;
+    }
+    if (state.gds_register) {
+      break;
+    }
+    if (!state.rejects_routed_access()) {
+      issue.request_lane_mask = transpose_request_lane_mask(state, wf.wf_size());
+      issue.flat_local_lane_mask = flat_local_lane_mask & issue.request_lane_mask;
+      issue.flat_dds_lane_mask = flat_dds_lane_mask & issue.request_lane_mask;
+      issue.flat_local_oob_lane_mask = state.flat_local_oob_lane_mask;
+    }
+    issue.lds_allocation = state.lds_allocation;
+    if (!issue.lds_allocation && route_tag == LOCAL_MEM && !state.gds_m0 && !state.gds) {
+      issue.lds_allocation = LdsAllocationRange::from_size(wf.lds_base(), wf.lds_size());
+    }
+    if (issue.lds_allocation) {
+      issue.lds_allocation->end =
+          std::min<uint64_t>(issue.lds_allocation->end, wf.lds().size_bytes());
+    }
+    break;
+  }
+  default:
+    // Tell consumers about unaccounted traffic, even if no pipeline takes it.
+    break;
+  }
+
+  if (subscriptions.traffic || routed_memory_listener_) {
+    report_routed_traffic(inst, wf, issue, decoded_route_tag, pre_routing_addresses, subscriptions);
+  } else {
+    plugin_group_->onAmdgpuRoutedMemoryIssue(issue, inst, wf);
+  }
+}
+
+void ComputeUnitCore::report_routed_traffic(
+    const Instruction &inst, Wavefront &wf, const RoutedMemoryIssue &issue,
+    uint8_t decoded_route_tag, std::span<const uint64_t> pre_routing_addresses,
+    ExecutionPluginGroup::MemoryRoutingSubscriptions subscriptions) {
   std::vector<ImageSampleFootprint> image_footprints;
   std::array<uint64_t, 16> scalar_element_masks;
   MemoryAccessObservation access;
@@ -3040,14 +3154,22 @@ void ComputeUnitCore::report_routed_access(const Instruction &inst, Wavefront &w
   access.workgroup_id = wf.wg_id();
   access.wavefront_id = wf.wf_id();
   access.process_id = wf.process_id();
-  access.decoded_space = decoded_memory_space(inst, decoded_route_tag);
-  access.normalized_to_local = normalized_to_local;
+  access.route = issue.route;
+  access.decoded_space = issue.decoded_space;
+  access.normalized_to_local = issue.normalized_to_local;
+  access.request_lane_mask = issue.request_lane_mask;
+  access.flat_local_lane_mask = issue.flat_local_lane_mask;
+  access.flat_dds_lane_mask = issue.flat_dds_lane_mask;
+  access.flat_local_oob_lane_mask = issue.flat_local_oob_lane_mask;
+  access.lds_allocation = issue.lds_allocation;
+  if (issue.flat_local_lane_mask && issue.lds_allocation) {
+    access.flat_local_allocation_end = issue.lds_allocation->end;
+  }
   access.pre_routing_addresses = pre_routing_addresses;
 
-  switch (route_tag) {
-  case SCALAR_MEM: {
+  switch (issue.route) {
+  case MemoryRoute::SCALAR: {
     const auto &state = *inst.data_as<ScalarMemState>();
-    access.route = MemoryRoute::SCALAR;
     access.is_load = state.is_load || state.translation_probe;
     access.atomic_op = state.atomic_op;
     access.mtype = state.mtype;
@@ -3065,10 +3187,9 @@ void ComputeUnitCore::report_routed_access(const Instruction &inst, Wavefront &w
     access.architectural_exec_lane_mask = 1;
     // The pipeline skips a buffer access whose bounds mask clears every DWORD.
     // Like an out-of-range vector lane, its lane is active but not valid.
-    const bool accessed = !state.memviol && state.load_dword_mask != 0;
-    access.valid_lane_mask = accessed;
-    access.request_lane_mask = accessed;
-    if (accessed && state.atomic_op == AtomicOp::NONE && state.load_dword_mask != 0xffff) {
+    access.valid_lane_mask = access.request_lane_mask;
+    if (access.valid_lane_mask && state.atomic_op == AtomicOp::NONE &&
+        state.load_dword_mask != 0xffff) {
       assert(state.num_dwords <= scalar_element_masks.size());
       auto masks = std::span(scalar_element_masks).first(state.num_dwords);
       for (size_t word = 0; word < masks.size(); ++word) {
@@ -3081,14 +3202,10 @@ void ComputeUnitCore::report_routed_access(const Instruction &inst, Wavefront &w
     access.addresses = std::span<const uint64_t>(&state.addr, 1);
     break;
   }
-  case GLOBAL_MEM:
-  case LOCAL_MEM: {
+  case MemoryRoute::GLOBAL:
+  case MemoryRoute::LOCAL: {
     const auto &state = *inst.data_as<VectorMemState>();
     const uint32_t wf_size = wf.wf_size();
-    access.route = route_tag == LOCAL_MEM ? MemoryRoute::LOCAL : MemoryRoute::GLOBAL;
-    if (state.gds_m0 || state.gds) {
-      access.decoded_space = DecodedMemorySpace::GDS;
-    }
     access.is_load = state.is_load;
     access.atomic_op = state.atomic_op;
     access.mtype = state.mtype;
@@ -3107,42 +3224,29 @@ void ComputeUnitCore::report_routed_access(const Instruction &inst, Wavefront &w
       access.elements_per_lane = 0;
       break;
     }
-    const uint64_t requests = transpose_request_lane_mask(state, wf_size);
     const bool rejected = state.rejects_routed_access();
-    access.valid_lane_mask = state.ordered_count ? state.exec_mask : state.lane_mask;
     // A prequalified synchronous fault rejects every lane before either pipeline accesses bytes.
-    if (rejected) {
-      access.valid_lane_mask = 0;
-    }
-    access.request_lane_mask = rejected ? 0 : requests;
-    access.flat_local_lane_mask = flat_local_lane_mask & access.request_lane_mask;
-    access.flat_dds_lane_mask = flat_dds_lane_mask & access.request_lane_mask;
+    access.valid_lane_mask = rejected ? 0 : state.ordered_count ? state.exec_mask : state.lane_mask;
     if (state.ds_src2) {
       access.ds2_suppressed_lanes = state.ds2_oob_lane_mask;
     }
-    access.flat_local_oob_lane_mask = rejected ? 0 : state.flat_local_oob_lane_mask;
     if (!state.is_load && state.lds_per_lane_addr && !state.lds_dst) {
       access.lds_source_addresses = std::span(state.per_lane_lds_addr).first(wf_size);
-    }
-    access.lds_allocation = state.lds_allocation;
-    if (!access.lds_allocation && route_tag == LOCAL_MEM && !state.gds_m0 && !state.gds) {
-      access.lds_allocation = LdsAllocationRange::from_size(wf.lds_base(), wf.lds_size());
-    }
-    if (access.lds_allocation) {
-      access.lds_allocation->end =
-          std::min<uint64_t>(access.lds_allocation->end, wf.lds().size_bytes());
-      if (access.flat_local_lane_mask) {
-        access.flat_local_allocation_end = access.lds_allocation->end;
-      }
     }
     if (decoded_route_tag == LOCAL_MEM && arch() == rocjitsu::IsaFamily::Cdna4 &&
         access.lds_allocation) {
       const uint32_t bytes = state.num_elems * state.elem_size;
+      const auto [begin, end] = *access.lds_allocation;
       const auto suppressed = [&](const auto &addresses, uint64_t lanes) {
         uint64_t mask = state.exec_mask;
+        if (bytes == 0 || bytes > end) {
+          return mask;
+        }
+        const uint64_t last = end - bytes;
         for (; lanes; lanes &= lanes - 1) {
           const unsigned lane = std::countr_zero(lanes);
-          if (access.lds_allocation->retained_bytes(addresses[lane], bytes, bytes)) {
+          const uint64_t address = addresses[lane];
+          if (address >= begin && address <= last) {
             mask &= ~(uint64_t{1} << lane);
           }
         }
@@ -3179,14 +3283,14 @@ void ComputeUnitCore::report_routed_access(const Instruction &inst, Wavefront &w
     }
     break;
   }
-  default:
-    // Left UNKNOWN, so a consumer counting the kernel's memory traffic sees an
-    // access it cannot account for rather than never hearing about it.
+  case MemoryRoute::UNKNOWN:
     break;
   }
 
-  if (notify_plugins) {
-    plugin_group_->onAmdgpuMemoryAccessRouted(access, inst, wf);
+  if (subscriptions.traffic) {
+    plugin_group_->notify_routed_memory(issue, access, inst, wf);
+  } else if (subscriptions.issue) {
+    plugin_group_->onAmdgpuRoutedMemoryIssue(issue, inst, wf);
   }
   // The listener hears only of an access a pipeline is about to take.
   if (routed_memory_listener_ && access.route != MemoryRoute::UNKNOWN &&
@@ -3456,6 +3560,24 @@ void ComputeUnitCore::issue_async_instruction(Wavefront *active, MmaAdmissionCac
   }
 }
 
+constinit thread_local WorkerDecodeCacheScope *WorkerDecodeCacheScope::current_ = nullptr;
+
+void ComputeUnitCore::InstructionFetchScope::borrow_worker_cache() {
+  const auto &cu = *snapshot_.compute_unit;
+  auto *scope = WorkerDecodeCacheScope::current_;
+  if (scope && cu.uses_registry_decoder_ && cu.arch() != IsaFamily::Invalid) {
+    snapshot_.worker_cache = scope->borrow({cu.arch(), cu.config_.target,
+                                            cu.last_entry_pc_.load(std::memory_order_relaxed),
+                                            cu.last_vmid_.load(std::memory_order_relaxed)});
+  }
+}
+
+ComputeUnitCore::InstructionFetchScope::~InstructionFetchScope() {
+  if (snapshot_.worker_cache) {
+    WorkerDecodeCacheScope::current_ = snapshot_.worker_cache;
+  }
+}
+
 constinit thread_local ComputeUnitCore::InstructionVmSnapshot
     *ComputeUnitCore::instruction_vm_snapshot_ = nullptr;
 
@@ -3638,13 +3760,8 @@ template <bool EnableAsync, bool RetainedSync>
       }
     }
   }
-  // GFX10 MIMG has a two-bit NSA count at bits 2:1. Only NSA=3 needs
-  // a fifth word; shorter instructions must not fetch beyond the normal window.
-  constexpr uint32_t kMimgEncodingAndNsaMask = 0xfc000006u;
-  constexpr uint32_t kMimgWithThreeNsaWords = 0xf0000006u;
   if (fetch_outcome == VmAccessOutcome::Complete &&
-      (arch() == rocjitsu::IsaFamily::Rdna1 || arch() == rocjitsu::IsaFamily::Rdna2) &&
-      (words[0] & kMimgEncodingAndNsaMask) == kMimgWithThreeNsaWords) {
+      instruction_fetch_bytes(arch(), words[0]) > kFirstFetchBytes) {
     fetch_outcome = fetch(fetch_pc + kFirstFetchBytes, &words.back(), sizeof(words.back()));
   }
 
@@ -3702,14 +3819,21 @@ template <bool EnableAsync, bool RetainedSync>
       active->clear_pending_alu_causes();
       active->clear_setreg_vgpr_msb_hazard();
       record_gws_instruction_progress(vmid);
+      if (active->recording_issue()) {
+        active->record_issued_encoding(active->pc, std::span(words).first(1));
+      }
       active->pc += sizeof(words[0]);
       return IssueOutcome::Issued;
     }
   }
 
   const bool reuse_decoded = !debugger_active;
-  DecodeResult decoded = decoded_inst_cache_.decode(*decoder_, active->pc, vmid, words,
-                                                    decode_error_.emitter(), reuse_decoded);
+  auto &cache =
+      snapshot && snapshot->compute_unit == this && snapshot->worker_cache && uses_registry_decoder_
+          ? snapshot->worker_cache->cache_
+          : decoded_inst_cache_;
+  DecodeResult decoded =
+      cache.decode(*decoder_, active->pc, vmid, words, decode_error_.emitter(), reuse_decoded);
   if (decoded.failed()) [[unlikely]] {
     ++active->trace_inst_count_;
     drain_async_window();
@@ -3735,10 +3859,16 @@ template <bool EnableAsync, bool RetainedSync>
   }
   Instruction *const inst = decoded.value().get();
   const uint64_t instruction_pc = active->pc;
+  if (active->recording_issue()) {
+    static_assert(DecodedInstructionCache::kNumWords <= Wavefront::kMaxIssuedEncodingWords);
+    active->record_issued_encoding(
+        instruction_pc,
+        std::span(words).first(static_cast<size_t>(inst->size()) / sizeof(words[0])));
+  }
   // Avoid building a closure of references to the decode key on every issue.
   const auto finish_issue = [&](IssueOutcome outcome) __attribute__((always_inline)) {
     if (reuse_decoded) {
-      decoded_inst_cache_.return_completed(instruction_pc, vmid, words, decoded);
+      cache.return_completed(instruction_pc, vmid, words, decoded);
     }
     return outcome;
   };
@@ -3774,6 +3904,8 @@ template <bool EnableAsync, bool RetainedSync>
   // Operand resolution outside execute_instruction() participates in the same
   // per-instruction failure contract as the generated execution callback.
   active->begin_instruction_execution();
+  // A failed issue can leave an after-execute request that was never delivered.
+  active->take_plugin_after_execute();
 
   const bool gfx10 =
       config_.arch == rocjitsu::IsaFamily::Rdna1 || config_.arch == rocjitsu::IsaFamily::Rdna2;
@@ -4187,7 +4319,10 @@ template <bool EnableAsync, bool RetainedSync>
     }
   }
 
-  if (observes_after_execute_instruction_) [[unlikely]] {
+  if (observes_after_execute_instruction_ &&
+      (ExecutionPluginGroup::matches_after_execute_flags(inst->flags(),
+                                                         after_execute_instruction_flags_) ||
+       active->plugin_after_execute_requested())) [[unlikely]] {
     plugin_group_->onAmdgpuAfterExecuteInstruction(active->pc, *inst, *active);
   }
   if (active->instruction_execution_failed()) [[unlikely]] {
@@ -4233,8 +4368,29 @@ template <bool EnableAsync, bool RetainedSync>
       handle_memory_access_failure(*active, tensor_outcome, issue_pc);
       return IssueOutcome::Issued;
     }
+    // The transfer charged and released TENSORCNT itself, outside the
+    // pipeline that records charges; record it as the pipeline would. A
+    // deferred transfer's charge was recorded when it was deferred.
+    active->record_issue_charge(WaitCounterType::TENSORCNT);
     active->pc += inst_size;
     return IssueOutcome::Issued;
+  }
+  // Only a memory op reaches a memory pipeline, which records what it
+  // charges. Any other instruction that counts, such as s_sendmsg_rtn_b32 or
+  // ds_bpermute_b32, completes as it executes; record what it counts in
+  // hardware, as a clocked driver reserved it. On RDNA4 a single-wave
+  // workgroup has no barrier to signal, and s_barrier_signal_isfirst is a
+  // no-op that counts nothing.
+  const bool signal_no_op = config_.arch == rocjitsu::IsaFamily::Rdna4 &&
+                            inst->amdgpu_operation() == Operation::S_BARRIER_SIGNAL_ISFIRST &&
+                            !active->cu().in_multiwave_workgroup();
+  if (active->recording_issue() && !inst->is_memory_op() && inst->is_memory_wait_producer() &&
+      !signal_no_op) {
+    const MemoryPipeline::WaitCounterTokens counters =
+        InstructionTiming::issue_counters(*inst, config_.arch);
+    for (uint8_t i = 0; i < counters.size; ++i) {
+      active->record_issue_charge(counters.types[i]);
+    }
   }
 
   // Ordinary non-memory instructions have no memory probe or fault to
@@ -4752,6 +4908,36 @@ ComputeUnitCore::step_impl(MmaAdmissionCache *admission, uint32_t async_wave_siz
 
 bool ComputeUnitCore::step() { return step_impl<false>(); }
 
+MemoryPipeline::WaitCounterTokens ComputeUnitCore::issue_charges(uint32_t slot) const {
+  MemoryPipeline::WaitCounterTokens tokens;
+  if (slot >= wfs_.size() || !wfs_[slot]) {
+    return tokens;
+  }
+  // The record holds no more than the tokens do; see MemoryPipeline.
+  const std::span<const WaitCounterType> charges = wfs_[slot]->issue_charges();
+  std::ranges::copy(charges, tokens.types.begin());
+  tokens.size = static_cast<uint8_t>(charges.size());
+  return tokens;
+}
+
+ComputeUnitCore::IssuedInstruction ComputeUnitCore::issued_instruction(uint32_t slot) const {
+  if (slot >= wfs_.size() || !wfs_[slot]) {
+    return {};
+  }
+  return {.pc = wfs_[slot]->issued_pc(), .encoding = wfs_[slot]->issued_encoding()};
+}
+
+uint32_t ComputeUnitCore::instruction_fetch_bytes(rocjitsu::IsaFamily arch, uint32_t first_word) {
+  // GFX10 MIMG has a two-bit NSA count at bits 2:1. Only NSA=3 needs a fifth
+  // word; shorter instructions must not fetch beyond the normal window.
+  constexpr uint32_t kMimgEncodingAndNsaMask = 0xfc000006u;
+  constexpr uint32_t kMimgWithThreeNsaWords = 0xf0000006u;
+  const bool fifth_word =
+      (arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2) &&
+      (first_word & kMimgEncodingAndNsaMask) == kMimgWithThreeNsaWords;
+  return InstructionCache::kFetchBytes + (fifth_word ? sizeof(uint32_t) : 0);
+}
+
 uint64_t ComputeUnitCore::run_issue_cycle(uint64_t selected_slots) {
   assert(wfs_.size() <= 64 && "issue-cycle slot masks cover at most 64 wave slots");
   // The ownership a driver can lose without noticing: CommandProcessor's
@@ -4762,10 +4948,22 @@ uint64_t ComputeUnitCore::run_issue_cycle(uint64_t selected_slots) {
   assert(!dispatch_worker_owned_ &&
          "a clocked driver needs a single CP dispatch thread, or the pool runs this CU");
   const InstructionFetchScope fetch_scope(*this);
+  // Only the selected waves record what they issue, and only for this cycle,
+  // so functional execution copies nothing into the record.
+  const auto for_each_selected_wave = [&](auto &&apply) {
+    for (uint64_t pending = selected_slots; pending != 0; pending &= pending - 1) {
+      const auto slot = static_cast<size_t>(std::countr_zero(pending));
+      if (slot < wfs_.size() && wfs_[slot]) {
+        apply(*wfs_[slot]);
+      }
+    }
+  };
+  for_each_selected_wave([](Wavefront &wf) { wf.begin_issue_record(); });
   // The clocked driver times each instruction itself, so it takes the
   // ordinary issue path rather than the batched asynchronous MMA window.
   uint64_t issued = 0;
   (void)step_impl<false>(nullptr, 0, false, selected_slots, &issued);
+  for_each_selected_wave([](Wavefront &wf) { wf.end_issue_record(); });
   return issued;
 }
 
