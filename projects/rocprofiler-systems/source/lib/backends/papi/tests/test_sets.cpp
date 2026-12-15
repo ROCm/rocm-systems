@@ -163,7 +163,7 @@ TEST(papi_backend, add_failure_after_attach_releases_set)
     EXPECT_EQ(calls.back(), "destroy_eventset");
 }
 
-TEST(papi_backend, stop_of_exited_target_returns_final_values)
+TEST(papi_backend, read_of_exited_target_returns_final_values)
 {
     const auto papi    = papi_for_attach();
     const auto backend = papi.make_backend();
@@ -176,11 +176,7 @@ TEST(papi_backend, stop_of_exited_target_returns_final_values)
     counter_values values = {};
     EXPECT_EQ(backend.read_attached_set(*event_set, values), fake_wrapper::k_ok);
     EXPECT_EQ(values.at(0), fake_wrapper::final_value_of(0));
-    const auto final_values = backend.stop_attached_set(*event_set);
-
-    EXPECT_EQ(final_values.at(0), fake_wrapper::final_value_of(0));
-    EXPECT_EQ(final_values.at(1), fake_wrapper::final_value_of(1));
-    EXPECT_TRUE(papi.state.event_sets.empty());
+    EXPECT_EQ(values.at(1), fake_wrapper::final_value_of(1));
 }
 
 TEST(papi_backend, read_of_a_live_attached_set_returns_the_status_and_counts)
@@ -199,15 +195,12 @@ TEST(papi_backend, read_of_a_live_attached_set_returns_the_status_and_counts)
 
 TEST(papi_backend, release_makes_no_unregister_or_detach_call)
 {
-    const auto papi    = papi_for_attach();
-    const auto backend = papi.make_backend();
-    const auto stopped = backend.start_attached_set(k_target_tid, { "perf::CYCLES" });
-    const auto dropped = backend.start_attached_set(k_target_tid + 1, { "perf::CYCLES" });
-    ASSERT_TRUE(stopped.has_value());
-    ASSERT_TRUE(dropped.has_value());
+    const auto papi      = papi_for_attach();
+    const auto backend   = papi.make_backend();
+    const auto event_set = backend.start_attached_set(k_target_tid, { "perf::CYCLES" });
+    ASSERT_TRUE(event_set.has_value());
 
-    static_cast<void>(backend.stop_attached_set(*stopped));
-    backend.release_attached_set(*dropped);
+    backend.release_attached_set(*event_set);
 
     EXPECT_TRUE(papi.state.event_sets.empty());
     EXPECT_EQ(papi.state.unregister_thread_calls, 0);

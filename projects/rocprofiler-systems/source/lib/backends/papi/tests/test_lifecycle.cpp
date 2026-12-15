@@ -24,7 +24,8 @@ TEST(papi_backend, uninitialized_papi_is_initialized_once_with_threads)
 
     EXPECT_EQ(papi.state.library_init_calls, 1);
     EXPECT_EQ(papi.state.thread_init_calls, 1);
-    EXPECT_TRUE(backend.is_initialized());
+    EXPECT_TRUE(papi.state.library_initialized);
+    EXPECT_TRUE(papi.state.threads_initialized);
 }
 
 TEST(papi_backend, papi_initialized_elsewhere_only_gets_thread_support)
@@ -36,7 +37,8 @@ TEST(papi_backend, papi_initialized_elsewhere_only_gets_thread_support)
 
     EXPECT_EQ(papi.state.library_init_calls, 0);
     EXPECT_EQ(papi.state.thread_init_calls, 1);
-    EXPECT_TRUE(backend.is_initialized());
+    EXPECT_TRUE(papi.state.library_initialized);
+    EXPECT_TRUE(papi.state.threads_initialized);
 }
 
 TEST(papi_backend, papi_initialized_with_threads_is_left_alone)
@@ -49,7 +51,8 @@ TEST(papi_backend, papi_initialized_with_threads_is_left_alone)
 
     EXPECT_EQ(papi.state.library_init_calls, 0);
     EXPECT_EQ(papi.state.thread_init_calls, 0);
-    EXPECT_TRUE(backend.is_initialized());
+    EXPECT_TRUE(papi.state.library_initialized);
+    EXPECT_TRUE(papi.state.threads_initialized);
 }
 
 TEST(papi_backend, abandoned_backend_makes_no_call_when_destroyed)

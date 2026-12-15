@@ -21,7 +21,7 @@ using namespace rocprofsys::backends::papi::testing;
 // PAPI_EBUF, the code PAPI gives a component it disabled; backend<> passes it through.
 constexpr int k_buffer_exceeded = -20;
 
-TEST(papi_backend, describe_preset_uses_its_short_description_as_title)
+TEST(papi_backend, countable_preset_uses_its_short_description_as_title)
 {
     const fake_papi papi;
     papi.state.presets = { { .name        = "PAPI_TOT_INS",
@@ -29,16 +29,17 @@ TEST(papi_backend, describe_preset_uses_its_short_description_as_title)
                              .long_descr  = "Instructions completed",
                              .umasks      = {} } };
 
-    const auto info = papi.make_backend().describe("PAPI_TOT_INS");
+    const auto events = papi.make_backend().countable_events();
 
-    EXPECT_EQ(info, (event_info{ .name        = "PAPI_TOT_INS",
-                                 .title       = "Instr completed",
-                                 .description = "Instructions completed",
-                                 .kind        = event_kind::preset,
-                                 .scope       = event_scope::thread }));
+    ASSERT_EQ(events.size(), 1U);
+    EXPECT_EQ(events.at(0), (event_info{ .name        = "PAPI_TOT_INS",
+                                         .title       = "Instr completed",
+                                         .description = "Instructions completed",
+                                         .kind        = event_kind::preset,
+                                         .scope       = event_scope::thread }));
 }
 
-TEST(papi_backend, describe_native_without_short_description_uses_name_as_title)
+TEST(papi_backend, countable_native_without_short_description_uses_name_as_title)
 {
     const fake_papi papi;
     papi.state.components = { fake_component{
@@ -49,22 +50,14 @@ TEST(papi_backend, describe_native_without_short_description_uses_name_as_title)
                         .long_descr  = "PERF_COUNT_HW_CPU_CYCLES",
                         .umasks      = {} } } } };
 
-    const auto info = papi.make_backend().describe("perf::CYCLES");
+    const auto events = papi.make_backend().countable_events();
 
-    EXPECT_EQ(info, (event_info{ .name        = "perf::CYCLES",
-                                 .title       = "perf::CYCLES",
-                                 .description = "PERF_COUNT_HW_CPU_CYCLES",
-                                 .kind        = event_kind::native,
-                                 .scope       = event_scope::thread }));
-}
-
-TEST(papi_backend, describe_unknown_name_uses_name_and_empty_description)
-{
-    const fake_papi papi;
-    const auto      info = papi.make_backend().describe("NOT_AN_EVENT");
-
-    EXPECT_EQ(info.title, "NOT_AN_EVENT");
-    EXPECT_TRUE(info.description.empty());
+    ASSERT_EQ(events.size(), 1U);
+    EXPECT_EQ(events.at(0), (event_info{ .name        = "perf::CYCLES",
+                                         .title       = "perf::CYCLES",
+                                         .description = "PERF_COUNT_HW_CPU_CYCLES",
+                                         .kind        = event_kind::native,
+                                         .scope       = event_scope::thread }));
 }
 
 TEST(papi_backend, countable_events_lists_presets_before_natives)
@@ -179,13 +172,13 @@ TEST(papi_backend, perf_event_attach_component_is_thread_scope)
 {
     const fake_papi papi;
     papi.state.components = { perf_event({ event("perf::CYCLES") }) };
-    ASSERT_TRUE(papi.make_backend().is_initialized());
     ASSERT_TRUE(papi.state.components.at(0).attach);
 
-    const auto info = papi.make_backend().describe("perf::CYCLES");
+    const auto events = papi.make_backend().validate_set({ "perf::CYCLES" });
 
-    EXPECT_EQ(info.scope, event_scope::thread);
-    EXPECT_EQ(info.value, value_kind::counter);
+    ASSERT_EQ(events.size(), 1U);
+    EXPECT_EQ(events.at(0).scope, event_scope::thread);
+    EXPECT_EQ(events.at(0).value, value_kind::counter);
 }
 
 TEST(papi_backend, net_io_coretemp_are_process_scope)
@@ -215,7 +208,7 @@ TEST(papi_backend, appio_is_excluded)
     const auto unavailable = backend.unavailable_components();
     ASSERT_EQ(unavailable.size(), 1U);
     EXPECT_EQ(unavailable.at(0).name, "appio");
-    EXPECT_NE(unavailable.at(0).reason.find("ADR-007 P-1"), std::string::npos);
+    EXPECT_NE(unavailable.at(0).reason.find("thread-local"), std::string::npos);
     EXPECT_EQ(unavailable.at(0).code, 0);
 }
 
@@ -268,13 +261,28 @@ TEST(papi_backend, io_reports_absolute_value_kind_net_counter_coretemp_gauge)
         component("coretemp", { event("coretemp:::hwmon0:temp1_input") }));
     const auto backend = papi.make_backend();
 
-    EXPECT_EQ(backend.describe("io:::rchar").value, value_kind::absolute);
-    EXPECT_EQ(backend.describe("net:::lo:rx:byte").value, value_kind::counter);
-    EXPECT_EQ(backend.describe("coretemp:::hwmon0:temp1_input").value, value_kind::gauge);
-    EXPECT_EQ(backend.describe("perf::CYCLES").value, value_kind::counter);
+    const auto events =
+        backend.validate_set({ "io:::rchar", "net:::lo:rx:byte",
+                               "coretemp:::hwmon0:temp1_input", "perf::CYCLES" });
+
+    ASSERT_EQ(events.size(), 4U);
+    EXPECT_EQ(events.at(0).value, value_kind::absolute);
+    EXPECT_EQ(events.at(1).value, value_kind::counter);
+    EXPECT_EQ(events.at(2).value, value_kind::gauge);
+    EXPECT_EQ(events.at(3).value, value_kind::counter);
+}
+
+TEST(papi_backend, validate_set_of_each_countable_event_returns_its_listing)
+{
+    auto papi = papi_with_components();
+    papi.state.components.push_back(
+        component("coretemp", { event("coretemp:::hwmon0:temp1_input") }));
+    const auto backend = papi.make_backend();
+
     for(const auto& info : backend.countable_events())
     {
-        EXPECT_EQ(info, backend.describe(info.name)) << info.name;
+        EXPECT_EQ(backend.validate_set({ info.name }), (std::vector<event_info>{ info }))
+            << info.name;
     }
 }
 
