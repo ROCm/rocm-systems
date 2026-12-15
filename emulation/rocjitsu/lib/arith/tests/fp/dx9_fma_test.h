@@ -67,8 +67,8 @@ void compute_dx9_fma_expected(const rocjitsu::arith::test::Registers<10, Lanes> 
 template <int Lanes, bool Accumulate, typename Call> void check_dx9_fma(Call entry_point) {
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
   static_assert(Lanes == 32 || Lanes == 64);
-  auto call = [&](uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-                  const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
+  auto call = [&](uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *d,
+                  const uint32_t *a, const uint32_t *b, const uint32_t *c) {
     if constexpr (Accumulate) {
       return entry_point(flags, exec_mask, instruction_flags, d, a, b);
     } else {
@@ -76,8 +76,8 @@ template <int Lanes, bool Accumulate, typename Call> void check_dx9_fma(Call ent
     }
   };
   check_fma_simd<32, Lanes>(
-      [&](uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-          const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
+      [&](uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *d,
+          const uint32_t *a, const uint32_t *b, const uint32_t *c,
           uint32_t *) { return call(flags, exec_mask, instruction_flags, d, a, b, c); },
       {0, RJ_INTERNAL_ARITH_ALU_OMOD_2, RJ_INTERNAL_ARITH_ALU_OMOD_HALF,
        RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_CLAMP});
@@ -90,7 +90,7 @@ template <int Lanes, bool Accumulate, typename Call> void check_dx9_fma(Call ent
       r.v[0][0] = r.v[2][0] = 0x3f800001U;
       r.v[4][0] = r.v[6][0] = 0xbf800000U;
       ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | rounding, Mask(1), 0,
-                     r.v + 6, r.v, r.v + 2, r.v + 4),
+                     r.v[6], r.v[0], r.v[2], r.v[4]),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[6][0], rounding == RJ_INTERNAL_ARITH_FP_ROUND_UP ? 0x34800001U : 0x34800000U);
     }
@@ -104,7 +104,7 @@ template <int Lanes, bool Accumulate, typename Call> void check_dx9_fma(Call ent
         Mask exec_mask = ~Mask(0);
 
         int result =
-            call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v, r.v + 2, r.v + 4);
+            call(flags, exec_mask, instruction_flags, r.v[aliasing_offset], r.v[0], r.v[2], r.v[4]);
         r.expect_preserved(input, 0, 0);
         EXPECT_EQ(call(flags, exec_mask, instruction_flags, nullptr, nullptr, nullptr, nullptr),
                   result);
@@ -134,8 +134,8 @@ template <int Lanes, bool Accumulate, typename Call> void check_dx9_fma(Call ent
             Registers r = input, expected_registers = input;
             uint64_t flags = cpu | semantics;
 
-            int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v,
-                              r.v + 2, r.v + 4);
+            int result = call(flags, exec_mask, instruction_flags, r.v[aliasing_offset], r.v[0],
+                              r.v[2], r.v[4]);
             // Unlike FMA, the DX9 FMAC form does not accept DPP encodings.
             if (Accumulate && (instruction_flags & RJ_INTERNAL_ARITH_DPP8)) {
               EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
@@ -171,7 +171,7 @@ template <int Lanes, bool Accumulate, typename Call> void check_dx9_fma(Call ent
         r.v[2][lane] = test.b;
         r.v[Accumulate ? 6 : 4][lane] = test.c;
         Registers before = r;
-        ASSERT_EQ(call(cpu | semantics, Mask(1) << lane, 0, r.v + 6, r.v, r.v + 2, r.v + 4),
+        ASSERT_EQ(call(cpu | semantics, Mask(1) << lane, 0, r.v[6], r.v[0], r.v[2], r.v[4]),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(r.v[6][lane], test.c);
         r.expect_preserved(before, 6, 1);

@@ -20,10 +20,10 @@ struct ProductGroup {
 
 // Return four multiply-add results and carry indicators, retaining saturation policy.
 template <bool Signed>
-ProductGroup evaluate(int lane, uint32_t mode, const uint32_t *const *a, const uint32_t *const *b,
+ProductGroup evaluate(int lane, uint32_t mode, const uint32_t *a, const uint32_t *b,
                       const uint32_t *const *c) {
-  auto av = _mm256_cvtepu32_epi64(_mm_loadu_si128(reinterpret_cast<const __m128i *>(a[0] + lane)));
-  auto bv = _mm256_cvtepu32_epi64(_mm_loadu_si128(reinterpret_cast<const __m128i *>(b[0] + lane)));
+  auto av = _mm256_cvtepu32_epi64(_mm_loadu_si128(reinterpret_cast<const __m128i *>(a + lane)));
+  auto bv = _mm256_cvtepu32_epi64(_mm_loadu_si128(reinterpret_cast<const __m128i *>(b + lane)));
   auto low = _mm256_cvtepu32_epi64(_mm_loadu_si128(reinterpret_cast<const __m128i *>(c[0] + lane)));
   auto high =
       _mm256_cvtepu32_epi64(_mm_loadu_si128(reinterpret_cast<const __m128i *>(c[1] + lane)));
@@ -63,9 +63,8 @@ ProductGroup evaluate(int lane, uint32_t mode, const uint32_t *const *a, const u
 // Add 32-bit products to 64-bit accumulators. Preserve destination lanes outside exec_mask.
 // Requires the named CPU features and validated instruction controls.
 template <bool Signed>
-uint32_t mad64_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
-                         const uint32_t *const *a, const uint32_t *const *b,
-                         const uint32_t *const *c) {
+uint32_t mad64_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *const *d, const uint32_t *a,
+                         const uint32_t *b, const uint32_t *const *c) {
   uint32_t output_carry = 0;
   const auto order = _mm256_setr_epi32(0, 2, 4, 6, 1, 3, 5, 7);
   for (int lane = 0; lane < 32; lane += 8) {
@@ -86,11 +85,9 @@ uint32_t mad64_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
   return output_carry & exec_mask;
 }
 
-template uint32_t mad64_x86_64_v3<false>(uint32_t, uint32_t, uint32_t *const *,
-                                         const uint32_t *const *, const uint32_t *const *,
-                                         const uint32_t *const *);
-template uint32_t mad64_x86_64_v3<true>(uint32_t, uint32_t, uint32_t *const *,
-                                        const uint32_t *const *, const uint32_t *const *,
-                                        const uint32_t *const *);
+template uint32_t mad64_x86_64_v3<false>(uint32_t, uint32_t, uint32_t *const *, const uint32_t *,
+                                         const uint32_t *, const uint32_t *const *);
+template uint32_t mad64_x86_64_v3<true>(uint32_t, uint32_t, uint32_t *const *, const uint32_t *,
+                                        const uint32_t *, const uint32_t *const *);
 
 } // namespace rocjitsu::arith
