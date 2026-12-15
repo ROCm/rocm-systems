@@ -24,8 +24,6 @@
 #include "gin_sdma_broadcast_policy.h"
 
 #if !defined(__CUDA_ARCH__) && !defined(__HIP_DEVICE_COMPILE__)
-#include <cctype>
-#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #endif
@@ -126,8 +124,8 @@ static constexpr size_t kAllGatherCtasUnset = (size_t)-1;
 //   * GIN-put / Anvil-SDMA tier (chunk > threshold): peers are partitioned across
 //     CTAs (peer p -> CTA p % gridDim.x); only the receiving CTA waits on its
 //     signal. Four CTAs give one put slot per peer on 8-rank MI355X; extra CTAs
-//     beyond nRanks are unused for puts. Puts the backend may split over shared
-//     SDMA queues come from CTA 0 alone instead (sdmaPutsFromOneWave).
+//     beyond nRanks are unused for puts. RCCL_TESTS_AG_SDMA_ONE_WAVE=1 issues
+//     every put from CTA 0 instead (parseOneWaveEnv).
 // NCCL_GIN_ANVIL_SDMA_ALLGATHER_CTAS pins a fixed count for all sizes (diagnostic).
 // NCCL_GIN_ANVIL_AG_CTAS is a deprecated alias. The pin is
 // clamped to the launched barrier/lsaBarrier/signal pool (allGatherPoolCtas): the
@@ -167,23 +165,12 @@ GIN_SDMA_AG_HD inline int allGatherCtas(size_t chunkBytes_, size_t sdmaThreshold
   return (adaptive > poolCtas) ? poolCtas : adaptive;
 }
 
-// Smallest put the Anvil backend splits over shared SDMA queues; 0 turns splitting off.
-// Mirrors NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES_DEFAULT and the parsing of the same env.
-static constexpr const char* kSplitMinBytesEnv = "NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES";
-static constexpr size_t kSplitMinBytesDefault = 4u << 20;
-
-// RCCL_TESTS_AG_SDMA_ONE_WAVE=0 or 1 forces the SDMA tier's put layout; unset (or any other
-// value) leaves it to sdmaPutsFromOneWave's rule.
+// RCCL_TESTS_AG_SDMA_ONE_WAVE=1 issues every SDMA-tier put from CTA 0's lanes instead of
+// spreading peers over the CTAs. The Anvil backend orders the pieces of puts it splits over
+// shared SDMA queues only across the lanes of one wave (ginSplitPostRound), so this shows what
+// multi-host puts at or above NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES gain from that ordering.
+// Must agree on every rank.
 static constexpr const char* kOneWaveEnv = "RCCL_TESTS_AG_SDMA_ONE_WAVE";
-static constexpr int kOneWaveAuto = -1;
-
-// SDMA-tier put layout: true issues every put from CTA 0's lanes, for puts the backend may split over
-// shared queues (multi-host, >= splitMinBytes); false spreads peers over the CTAs. Must agree on every rank.
-GIN_SDMA_AG_HD inline bool sdmaPutsFromOneWave(size_t chunkBytes_, bool commSpansHosts,
-                                               size_t splitMinBytes, int forced = kOneWaveAuto) {
-  if (forced == 0 || forced == 1) return forced == 1;
-  return commSpansHosts && splitMinBytes != 0 && chunkBytes_ >= splitMinBytes;
-}
 
 // One step of an LSA-tier CTA ladder: chunks of at most maxChunkBytes per rank
 // launch `ctas` CTAs. Steps are in ascending maxChunkBytes order.
@@ -327,22 +314,10 @@ inline size_t parseAllGatherCtasEnv() {
   return parseCtasEnv(kAllGatherCtasEnv, kAllGatherCtasEnvAlias);
 }
 
-// kSplitMinBytesEnv as the backend reads it: a plain decimal byte count, capped at UINT32_MAX;
-// anything else gives kSplitMinBytesDefault.
-inline size_t parseSplitMinBytesEnv() {
-  const char* e = getenv(kSplitMinBytesEnv);
-  if (!e || !e[0] || isspace((unsigned char)e[0]) || *e == '-') return kSplitMinBytesDefault;
-  errno = 0;
-  char* end = nullptr;
-  unsigned long long v = strtoull(e, &end, 10);
-  if (end == e || *end != '\0' || errno == ERANGE) return kSplitMinBytesDefault;
-  return v > UINT32_MAX ? (size_t)UINT32_MAX : (size_t)v;
-}
-
-inline int parseOneWaveEnv() {
+// Only the exact value "1" opts in.
+inline bool parseOneWaveEnv() {
   const char* e = getenv(kOneWaveEnv);
-  if (!e || (strcmp(e, "0") != 0 && strcmp(e, "1") != 0)) return kOneWaveAuto;
-  return e[0] - '0';
+  return e != nullptr && strcmp(e, "1") == 0;
 }
 
 // Per-collective env `perCollName` > global kSdmaThresholdEnv > compiledDefault, parsed

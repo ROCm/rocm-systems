@@ -44,7 +44,7 @@
       "args": "-b 128 -e {E} -f 2 -g 1 -R 2 -D 3 -A 1"
     },
     {
-      "_comment": "Forces the SDMA tier's one-wave put layout, which otherwise turns on only for multi-host communicators.",
+      "_comment": "Opts in to the SDMA tier's one-wave put layout (all puts from CTA 0); the default spreads them over the CTAs.",
       "name": "rccl-gin-rocshmem-sdma-ag-d3-one-wave",
       "kind": "rccl-tests",
       "bin": "all_gather_perf",

@@ -97,14 +97,12 @@ static inline size_t AllGatherResolveSdmaThreshold() {
   return ginSdmaResolveSdmaThreshold<AllGatherSdmaColl>();
 }
 
-static inline bool AllGatherSdmaPutsFromOneWave(size_t chunkBytes) {
+static inline bool AllGatherSdmaPutsFromOneWave() {
 #if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__)
-  (void)chunkBytes;
   return false;
 #else
-  static const size_t splitMinBytes = gin_sdma_allgather::parseSplitMinBytesEnv();
-  static const int forced = gin_sdma_allgather::parseOneWaveEnv();
-  return gin_sdma_allgather::sdmaPutsFromOneWave(chunkBytes, commSpansHosts != 0, splitMinBytes, forced);
+  static const bool oneWave = gin_sdma_allgather::parseOneWaveEnv();
+  return oneWave;
 #endif
 }
 
@@ -169,7 +167,7 @@ __device__ void ginAllGatherBody(ncclWindow_t sendwin, size_t sendoffset, ncclWi
   // duplicate puts per peer onto that peer's single SDMA queue and inflate its
   // signal by blockDim.x, making waitSignal return before the data landed.
   //
-  // putsFromOneWave (sdmaPutsFromOneWave) narrows the stride to CTA 0, whose
+  // putsFromOneWave (RCCL_TESTS_AG_SDMA_ONE_WAVE=1) narrows the stride to CTA 0, whose
   // lanes then issue every put: the Anvil backend orders the pieces of puts split
   // over shared SDMA queues only across the lanes of one wave (ginSplitPostRound).
   const int peerStride = putsFromOneWave ? 1 : (int)gridDim.x;
@@ -239,7 +237,7 @@ testResult_t AllGatherRunColl(void* sendbuff, size_t sendoffset, void* recvbuff,
         const size_t agChunkBytes = gin_sdma_allgather::chunkBytes(count, (size_t)wordSize(type));
         const int agGridCtas = ginSdmaResolveLaunchCtas<AllGatherSdmaColl>(agChunkBytes, agSdmaThreshold);
         TESTCHECK(ginSdmaLaunchDeviceKernel(SPECIALIZE_KERNEL(GinHybridAllGatherKernel, type, op), sendbuff, sendoffset, recvbuff, recvoffset, count, root, comm, stream, agSdmaThreshold, agGridCtas,
-                                            AllGatherSdmaPutsFromOneWave(agChunkBytes)));
+                                            AllGatherSdmaPutsFromOneWave()));
         return testSuccess;
       }
 #endif
@@ -280,7 +278,7 @@ testResult_t AllGatherDeviceTime(struct threadArgs* args, ncclDataType_t type, n
 
   const size_t sdmaThreshold = AllGatherResolveSdmaThreshold();
   const int gridCtas = ginSdmaResolveLaunchCtas<AllGatherSdmaColl>(chunkBytes, sdmaThreshold);
-  const bool putsFromOneWave = AllGatherSdmaPutsFromOneWave(chunkBytes);
+  const bool putsFromOneWave = AllGatherSdmaPutsFromOneWave();
   double devUs = 0.0;
   TESTCHECK(gin_devtime::measure(args, gridCtas, loop,
       [&](int i, long long* d_start, long long* d_end) {
