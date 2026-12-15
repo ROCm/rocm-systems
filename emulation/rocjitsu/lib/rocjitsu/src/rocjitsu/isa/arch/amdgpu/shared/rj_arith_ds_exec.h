@@ -84,8 +84,9 @@ inline void execute_ds_swizzle(Wavefront &wave, uint64_t flags, const Operand &d
       wave, registers, destination, write_mask,
       [&](uint32_t *const *d, uint64_t) {
         return wave.wf_size() == 32
-                   ? rj_arith_ds_swizzle_b32_w32(flags, uint32_t(exec_mask), 0, d, &a.data, offset)
-                   : rj_arith_ds_swizzle_b32_w64(flags, exec_mask, 0, d, &a.data, offset);
+                   ? rj_internal_arith_ds_swizzle_b32_w32(flags, uint32_t(exec_mask), 0, d, &a.data,
+                                                          offset)
+                   : rj_internal_arith_ds_swizzle_b32_w64(flags, exec_mask, 0, d, &a.data, offset);
       },
       /*allow_direct=*/write_mask == exec_mask);
 }

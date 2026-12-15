@@ -60,6 +60,23 @@ private:
     hipError_t status_ = hipSuccess;
 };
 
+// Scaling to target_width x target_height is not implemented, and rocDecGetVideoFrame returns the whole decoded
+// surface. Accept only a target that asks for no scaling: 0, or the display_rect size (rounded up to even, as
+// the size is documented to be aligned to 2). An empty display_rect stands for the coded width x height.
+bool IsTargetSizeSupported(int16_t left, int16_t top, int16_t right, int16_t bottom, uint32_t width, uint32_t height,
+                           uint32_t target_width, uint32_t target_height) {
+    bool has_display_area = right > left && bottom > top;
+    uint32_t disp_width = has_display_area ? right - left : width;
+    uint32_t disp_height = has_display_area ? bottom - top : height;
+    auto matches = [](uint32_t target, uint32_t disp) { return target == 0 || target == disp || target == ((disp + 1) & ~1u); };
+    if (matches(target_width, disp_width) && matches(target_height, disp_height)) {
+        return true;
+    }
+    CriticalLog(g_rocdec_logger, "Scaling is not supported: target size " + ROCDEC_TOSTR(target_width) + "x" + ROCDEC_TOSTR(target_height) +
+                " differs from the display size " + ROCDEC_TOSTR(disp_width) + "x" + ROCDEC_TOSTR(disp_height) + ".");
+    return false;
+}
+
 }  // namespace
 
 RocDecoder::RocDecoder(RocDecoderCreateInfo& decoder_create_info): va_video_decoder_{decoder_create_info}, decoder_create_info_{decoder_create_info},
@@ -108,6 +125,12 @@ RocDecoder::RocDecoder(RocDecoderCreateInfo& decoder_create_info): va_video_deco
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_INVALID_PARAMETER;
     }
+    const auto &rect = decoder_create_info_.display_rect;
+    if (!IsTargetSizeSupported(rect.left, rect.top, rect.right, rect.bottom, decoder_create_info_.width, decoder_create_info_.height,
+                               decoder_create_info_.target_width, decoder_create_info_.target_height)) {
+        FunctionExitLog(g_rocdec_logger);
+        return ROCDEC_NOT_SUPPORTED;
+    }
     hip_interop_.resize(decoder_create_info_.num_decode_surfaces);
     for (auto i = 0; i < hip_interop_.size(); i++) {
         memset((void *)&hip_interop_[i], 0, sizeof(hip_interop_[i]));
@@ -150,6 +173,12 @@ rocDecStatus RocDecoder::ReconfigureDecoder(RocdecReconfigureDecoderInfo *reconf
         reconfig_params->num_decode_surfaces < 1 || reconfig_params->bit_depth_minus_8 > 2) {
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_INVALID_PARAMETER;
+    }
+    const auto &rect = reconfig_params->display_rect;
+    if (!IsTargetSizeSupported(rect.left, rect.top, rect.right, rect.bottom, reconfig_params->width, reconfig_params->height,
+                               reconfig_params->target_width, reconfig_params->target_height)) {
+        FunctionExitLog(g_rocdec_logger);
+        return ROCDEC_NOT_SUPPORTED;
     }
     // Freeing the interop memory below must run on the decoder's device.
     DeviceGuard device_guard(device_id_);
