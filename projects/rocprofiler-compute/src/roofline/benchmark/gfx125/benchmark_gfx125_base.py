@@ -1,20 +1,16 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-"""WMMA benchmark kernels and setup for gfx1250."""
+"""Benchmark setup and kernels shared by the gfx125 archs."""
 
 from .. import benchmark_gfx12_base
 
 
 class Bench_gfx125(benchmark_gfx12_base.Bench_gfx12):
-    """Configure the WMMA benchmarks for gfx1250."""
+    """Set up the benchmarks of the gfx125 archs."""
 
     def __init__(self, device_id: int, cache_sizes: dict, gpu_arch: str) -> None:
         super().__init__(device_id, cache_sizes, gpu_arch)
-
-        # gfx1250: 384KB shared LDS/GL0, with max. LDS being 320KB
-        # Confirm if the default is 128KB, and if the amd-smi tools can read
-        # LDS and GL0 accurately if not the default.
 
         self.matrix_kernel_selector = {
             "F4": "wmma_f8f6f4<FP4_E2M1>",
@@ -32,16 +28,15 @@ class Bench_gfx125(benchmark_gfx12_base.Bench_gfx12):
         self.apply_roofline_spec(gpu_arch)
 
         self.matrix_ops = {
-            "F4": 65536,
-            "F6": 65536,
-            "F6F4": 65536,  # Mixed precision F6 x F4
-            "MXF8": 65536,  # microscaling FP8 format
-            "F8": 32768,
-            "F16": 16384,
-            "F32": 2048,
-            "F64": 0,  # Unsupported
-            "BF16": 16384,
-            "I8": 32768,
+            "F4": benchmark_gfx12_base.wmma_ops(128),
+            "F6": benchmark_gfx12_base.wmma_ops(128),
+            "F6F4": benchmark_gfx12_base.wmma_ops(128),  # Mixed precision F6 x F4
+            "MXF8": benchmark_gfx12_base.wmma_ops(128),  # microscaling FP8 format
+            "F8": benchmark_gfx12_base.wmma_ops(64),
+            "F16": benchmark_gfx12_base.wmma_ops(32),
+            "F32": benchmark_gfx12_base.wmma_ops(4),
+            "BF16": benchmark_gfx12_base.wmma_ops(32),
+            "I8": benchmark_gfx12_base.wmma_ops(64),
         }
 
     def set_kernel_source(self) -> None:

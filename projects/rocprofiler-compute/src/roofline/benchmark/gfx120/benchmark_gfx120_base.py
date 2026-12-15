@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-"""Shared benchmark kernels and setup for the gfx120 family."""
+"""Benchmark setup and kernels shared by the gfx120 archs."""
 
 import utils.hip_interface as hip
 
@@ -15,21 +15,17 @@ L0_WORKING_SET_BYTES = 32 * 1024
 L0_TRAFFIC_BYTES = 64 * 1024 * 1024 * 1024
 L0_WORKGROUPS_PER_CU = 128
 
-# One 16x16x16 WMMA does 16**3 multiply-adds, which are 2 FLOPs each. Each
-# kernel below runs WMMA_ACC independent accumulator chains per iteration so
-# the WMMA unit stays saturated and the measured ceiling is stable.
+# Each WMMA kernel below runs WMMA_ACC independent accumulator chains per
+# iteration so the WMMA unit stays saturated and the measured ceiling is stable.
 WMMA_ACC = 8
-WMMA_FLOPS_PER_INSTRUCTION = 2 * 16**3
 
 
 class Bench_gfx120(benchmark_gfx12_base.Bench_gfx12):
-    """Configure the GL0 and WMMA benchmarks."""
+    """Set up the benchmarks of the gfx120 archs."""
 
     def __init__(self, device_id: int, cache_sizes: dict, gpu_arch: str) -> None:
         super().__init__(device_id, cache_sizes, gpu_arch)
 
-        # Replace the generic L0 test with the GL0-sized buffer benchmark.
-        self.tests["L0"] = self.l0_bw_bench
         self.matrix_kernel_selector = {
             "F8": "wmma_fp8",
             "F16": "wmma_f16",
@@ -41,9 +37,9 @@ class Bench_gfx120(benchmark_gfx12_base.Bench_gfx12):
 
         # FLOPs per wave per inner iteration, accounting for the WMMA_ACC chains.
         self.matrix_ops = {
-            "F8": WMMA_FLOPS_PER_INSTRUCTION * WMMA_ACC,
-            "F16": WMMA_FLOPS_PER_INSTRUCTION * WMMA_ACC,
-            "BF16": WMMA_FLOPS_PER_INSTRUCTION * WMMA_ACC,
+            "F8": benchmark_gfx12_base.wmma_ops(16) * WMMA_ACC,
+            "F16": benchmark_gfx12_base.wmma_ops(16) * WMMA_ACC,
+            "BF16": benchmark_gfx12_base.wmma_ops(16) * WMMA_ACC,
         }
 
     def l0_bw_bench(self, device: int) -> float:

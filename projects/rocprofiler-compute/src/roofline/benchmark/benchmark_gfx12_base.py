@@ -1,56 +1,59 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-"""Shared wave32 setup and device-memory kernel for gfx12 benchmarks."""
+"""Benchmark setup and kernels shared by the gfx120 and gfx125 packages."""
 
 from utils.mi_gpu_spec import mi_gpu_specs
 
 from . import benchmark_base
 
 
+def wmma_ops(k: int) -> int:
+    """Return the operations of one wave32 16x16xk WMMA instruction."""
+    return 2 * 16 * 16 * k
+
+
 class Bench_gfx12(benchmark_base.Bench_base):
-    """Configure the common benchmarks used by the gfx120 and gfx125 families."""
+    """Set up the benchmarks of the gfx120 and gfx125 archs."""
 
     def __init__(self, device_id: int, cache_sizes: dict, gpu_arch: str) -> None:
-        # Set the label before parent setup so its hooks see the selected memory.
+        super().__init__(device_id, cache_sizes)
+        self.WAVEFRONT_SIZE = 32
+
         self.DEVICE_MEMORY_LABEL = next(
             level
             for level in mi_gpu_specs.get_roofline_bandwidth(gpu_arch)
             if level in ("HBM", "VRAM")
         )
-
-        super().__init__(device_id, cache_sizes)
-        self.WAVEFRONT_SIZE = 32
-
         self.tests = {
-            self.DEVICE_MEMORY_LABEL: super().device_memory_bw_benchmark,
-            "MALL": super().mall_bw_bench,
-            "L2": super().l2_bw_bench,
-            "L1": super().l1_bw_bench,
-            "L0": super().l0_bw_bench,
-            "LDS": super().lds_bw_benchmark,
-            "F16": super().fp16_benchmark,
-            "F32": super().fp32_benchmark,
-            "F64": super().fp64_benchmark,
-            "I8": super().int8_benchmark,
-            "I32": super().int32_benchmark,
-            "I64": super().int64_benchmark,
-            "WMMA-F4": super().matrix_f4_bench,
-            "WMMA-F6": super().matrix_f6_bench,
-            "WMMA-F6F4": super().matrix_f6f4_bench,
-            "WMMA-MXF8": super().matrix_mxf8_bench,
-            "WMMA-F8": super().matrix_f8_bench,
-            "WMMA-F16": super().matrix_f16_bench,
-            "WMMA-BF16": super().matrix_bf16_bench,
-            "WMMA-F32": super().matrix_f32_bench,
-            "WMMA-F64": super().matrix_f64_bench,
-            "WMMA-I8": super().matrix_i8_bench,
+            self.DEVICE_MEMORY_LABEL: self.device_memory_bw_benchmark,
+            "MALL": self.mall_bw_bench,
+            "L2": self.l2_bw_bench,
+            "L1": self.l1_bw_bench,
+            "L0": self.l0_bw_bench,
+            "LDS": self.lds_bw_benchmark,
+            "F16": self.fp16_benchmark,
+            "F32": self.fp32_benchmark,
+            "F64": self.fp64_benchmark,
+            "I8": self.int8_benchmark,
+            "I32": self.int32_benchmark,
+            "I64": self.int64_benchmark,
+            "WMMA-F4": self.matrix_f4_bench,
+            "WMMA-F6": self.matrix_f6_bench,
+            "WMMA-F6F4": self.matrix_f6f4_bench,
+            "WMMA-MXF8": self.matrix_mxf8_bench,
+            "WMMA-F8": self.matrix_f8_bench,
+            "WMMA-F16": self.matrix_f16_bench,
+            "WMMA-BF16": self.matrix_bf16_bench,
+            "WMMA-F32": self.matrix_f32_bench,
+            "WMMA-F64": self.matrix_f64_bench,
+            "WMMA-I8": self.matrix_i8_bench,
         }
 
     def set_kernel_source(self) -> None:
         super().set_kernel_source()
 
-        # The shared launcher looks up HBM_bw for both HBM and VRAM devices.
+        # Bench_base runs this device memory kernel by the name HBM_bw.
         self.device_memory_bw_src = """
         extern "C" __global__ void HBM_bw(__uint128_t *src, long numSteps)
         {
