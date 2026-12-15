@@ -109,7 +109,7 @@ program cooperative_launch
   kfun = c_funloc(vector_add)
   kernel = transfer(kfun, kernel)
   call hipCheck(hipLaunchCooperativeKernel(kernel, &
-                                           grid, block, args(1), 0, c_null_ptr))
+                                           grid, block, args, 0, c_null_ptr))
   call hipCheck(hipDeviceSynchronize())
 
   call hipCheck(hipMemcpy(c_loc(hout(1)), dout, nbytes, hipMemcpyDeviceToHost))
@@ -123,7 +123,7 @@ program cooperative_launch
   ! More blocks than can be resident at once cannot be launched cooperatively.
   grid = dim3(nblocks * ncu * 64, 1, 1)
   stat = hipLaunchCooperativeKernel(kernel, &
-                                    grid, block, args(1), 0, c_null_ptr)
+                                    grid, block, args, 0, c_null_ptr)
   if (stat /= hipErrorCooperativeLaunchTooLarge) then
      write(*,*) "FAILED! oversized cooperative launch returned", stat, &
                 " expected", int(hipErrorCooperativeLaunchTooLarge)

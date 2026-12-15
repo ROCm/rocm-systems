@@ -54,7 +54,6 @@ program library_module
   integer(c_int), target :: nn
   type(c_ptr), target :: args(4)
   type(c_ptr) :: lib = c_null_ptr, hmod = c_null_ptr, kernel = c_null_ptr
-  type(c_ptr) :: jitvals = c_null_ptr, libvals = c_null_ptr
   type(c_ptr), allocatable :: funcs(:)
   integer(c_int) :: count, maxthreads, attr
   integer(c_size_t) :: nbytes
@@ -69,8 +68,8 @@ program library_module
   cofile = copath(1:pathlen)//c_null_char
 
   call hipCheck(hipSetDevice(0))
-  call hipCheck(hipLibraryLoadFromFile(lib, c_loc(cofile), c_null_ptr, jitvals, 0, &
-                                       c_null_ptr, libvals, 0))
+  call hipCheck(hipLibraryLoadFromFile(lib, c_loc(cofile), c_null_ptr, numJitOptions=0, &
+                                       libraryOptions=c_null_ptr, numLibraryOptions=0))
 
   ! The module behind the library, and the kernels it holds
   call hipCheck(hipLibraryGetModule(hmod, lib))
@@ -86,7 +85,7 @@ program library_module
   end if
   allocate(funcs(count))
   funcs = c_null_ptr
-  call hipCheck(hipModuleEnumerateFunctions(funcs(1), count, hmod))
+  call hipCheck(hipModuleEnumerateFunctions(funcs, count, hmod))
   if (.not. c_associated(funcs(1))) then
      write(*,*) "FAILED! hipModuleEnumerateFunctions returned a null function"
      call exit(1)
@@ -115,7 +114,7 @@ program library_module
   args(3) = c_loc(db)
   args(4) = c_loc(nn)
   call hipCheck(hipModuleLaunchKernel(funcs(1), n/256, 1, 1, 256, 1, 1, 0, c_null_ptr, &
-                                      args(1), c_null_ptr))
+                                      args, c_null_ptr))
   call hipCheck(hipDeviceSynchronize())
   call hipCheck(hipMemcpy(c_loc(hout(1)), dout, nbytes, hipMemcpyDeviceToHost))
   do i = 1, n

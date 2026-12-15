@@ -136,10 +136,10 @@ program stream_capture_info
 
   ! 4. The captured graph holds exactly the memset node; add an empty node so
   !    hipGraphNodeGetType has two different kinds to tell apart.
-  call hipCheck(hipGraphAddEmptyNode(emptynode, graph, c_null_ptr, 0_c_size_t))
+  call hipCheck(hipGraphAddEmptyNode(emptynode, graph, numDependencies=0_c_size_t))
 
   numnodes = size(nodes_out, kind=c_size_t)
-  call hipCheck(hipGraphGetNodes(graph, nodes_out(1), numnodes))
+  call hipCheck(hipGraphGetNodes(graph, nodes_out, numnodes))
   if (numnodes /= 2) then
      write(*,*) "FAILED! captured graph holds ", numnodes, " nodes (expected 2)"
      call exit(1)

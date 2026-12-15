@@ -64,7 +64,7 @@ program graph_memset_node
   mp%pitch       = nbytes
   mp%value       = 9
 
-  call hipCheck(hipGraphAddMemsetNode(node, graph, c_null_ptr, 0_c_size_t, mp))
+  call hipCheck(hipGraphAddMemsetNode(node, graph, numDependencies=0_c_size_t, pMemsetParams=mp))
 
   call hipCheck(hipGraphInstantiate(gexec, graph, errnode, c_null_ptr, 0_c_size_t))
   call hipCheck(hipGraphLaunch(gexec, stream))

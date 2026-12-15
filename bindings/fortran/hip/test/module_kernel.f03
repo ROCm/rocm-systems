@@ -122,7 +122,7 @@ program module_kernel
   kparams%kernelParams = c_loc(args(1))
   kparams%extra = c_null_ptr
 
-  call hipCheck(hipGraphAddKernelNode(knode, graph, c_null_ptr, 0_c_size_t, kparams))
+  call hipCheck(hipGraphAddKernelNode(knode, graph, numDependencies=0_c_size_t, pNodeParams=kparams))
   call hipCheck(hipGraphInstantiate(gexec, graph, c_null_ptr, c_null_ptr, 0_c_size_t))
   call hipCheck(hipGraphLaunch(gexec, stream))
   call hipCheck(hipStreamSynchronize(stream))
@@ -147,7 +147,7 @@ program module_kernel
   call hipCheck(hipDeviceGetAttribute(coop, hipDeviceAttributeCooperativeLaunch, 0))
   if (coop /= 0) then
      call hipCheck(hipMemset(dout, 0, nbytes))
-     call hipCheck(hipModuleLaunchCooperativeKernel(kfunc, 4, 1, 1, 256, 1, 1, 0, stream, args(1)))
+     call hipCheck(hipModuleLaunchCooperativeKernel(kfunc, 4, 1, 1, 256, 1, 1, 0, stream, args))
      call hipCheck(hipStreamSynchronize(stream))
      call check_result("hipModuleLaunchCooperativeKernel", dout)
   end if

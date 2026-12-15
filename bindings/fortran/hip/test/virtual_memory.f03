@@ -80,7 +80,7 @@ program virtual_memory
   desc%location%type = hipMemLocationTypeDevice
   desc%location%id = 0
   desc%flags = hipMemAccessFlagsProtReadWrite
-  call hipCheck(hipMemSetAccess(vptr, padded, desc, 1_c_size_t))
+  call hipCheck(hipMemSetAccess(vptr, padded, [desc], 1_c_size_t))
 
   do i = 1, n
      hx(i) = real(i, c_double)

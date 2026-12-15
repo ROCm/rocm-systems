@@ -86,9 +86,9 @@ program graph_empty_node
   cp%dstPtr   = hipPitchedPtr(dptr, nbytes, int(n, c_size_t), 1_c_size_t)
   cp%extent   = hipExtent(nbytes, 1_c_size_t, 1_c_size_t)
   cp%kind     = int(hipMemcpyHostToDevice, c_int)
-  call hipCheck(hipGraphAddMemcpyNode(nodeH2D, graph, c_null_ptr, 0_c_size_t, cp))
+  call hipCheck(hipGraphAddMemcpyNode(nodeH2D, graph, numDependencies=0_c_size_t, pCopyParams=cp))
 
-  call hipCheck(hipGraphAddEmptyNode(nodeEmpty, graph, nodeH2D, 1_c_size_t))
+  call hipCheck(hipGraphAddEmptyNode(nodeEmpty, graph, [nodeH2D], 1_c_size_t))
 
   mp%dst         = dptr
   mp%elementSize = 4_c_int
@@ -96,7 +96,7 @@ program graph_empty_node
   mp%height      = 1_c_size_t
   mp%pitch       = nbytes
   mp%value       = fill
-  call hipCheck(hipGraphAddMemsetNode(nodeMemset, graph, nodeEmpty, 1_c_size_t, mp))
+  call hipCheck(hipGraphAddMemsetNode(nodeMemset, graph, [nodeEmpty], 1_c_size_t, mp))
 
   cp%srcArray = c_null_ptr
   cp%srcPos   = hipPos(0_c_size_t, 0_c_size_t, 0_c_size_t)
@@ -106,13 +106,13 @@ program graph_empty_node
   cp%dstPtr   = hipPitchedPtr(c_loc(hdst(1)), nbytes, int(n, c_size_t), 1_c_size_t)
   cp%extent   = hipExtent(nbytes, 1_c_size_t, 1_c_size_t)
   cp%kind     = int(hipMemcpyDeviceToHost, c_int)
-  call hipCheck(hipGraphAddMemcpyNode(nodeD2H, graph, nodeEmpty, 1_c_size_t, cp))
+  call hipCheck(hipGraphAddMemcpyNode(nodeD2H, graph, [nodeEmpty], 1_c_size_t, cp))
 
   ! Complete the diamond: D2H must also wait for memset so it reads the fill.
-  call hipCheck(hipGraphAddDependencies(graph, nodeMemset, nodeD2H, 1_c_size_t))
+  call hipCheck(hipGraphAddDependencies(graph, [nodeMemset], [nodeD2H], 1_c_size_t))
 
   numnodes = size(nodes_out, kind=c_size_t)
-  call hipCheck(hipGraphGetNodes(graph, nodes_out(1), numnodes))
+  call hipCheck(hipGraphGetNodes(graph, nodes_out, numnodes))
   if (numnodes /= 4) then
     write(*,*) "FAILED! graph node count =", numnodes, " (expected 4)"
     call exit(1)
