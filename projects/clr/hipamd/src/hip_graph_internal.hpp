@@ -779,17 +779,6 @@ class Graph {
 
   std::unordered_set<GraphNode*> GetManualNodesDuringCapture() { return capturedNodes_; }
 
-  GraphNode* AddExternalEventWaitNode(hip::GraphNode* pDependencies, size_t numDependencies,
-    hipEvent_t event) {
-    GraphNode* node = new GraphEventWaitNode(event);
-    amd::ScopedLock lock(nodeLock_);
-    for (size_t i = 0; i < numDependencies; i++) {
-      pDependencies[i].AddEdgeDep(node);
-    }
-    AddNode(node);
-    return node;
-  }
-
   //! Serializes node and edge insertion; host threads capturing into this graph add nodes concurrently.
   amd::Monitor& NodeLock() { return nodeLock_; }
 
