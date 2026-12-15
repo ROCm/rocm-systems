@@ -22,18 +22,18 @@ namespace {
 template <bool P2>
 int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
         const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
-  const uint32_t known =
-      RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_NEG_C | RJ_ARITH_ALU_CLAMP;
+  const uint32_t known = RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_NEG_B |
+                         RJ_INTERNAL_ARITH_ALU_NEG_C | RJ_INTERNAL_ARITH_ALU_CLAMP;
   if (int error =
           rocjitsu::arith::validate(flags, mode & ~known, rocjitsu::arith::interp_fp_flags)) {
     return error;
   }
   if (!exec_mask) {
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
   const auto guest = [&](uint32_t lanes) {
     return lanes ? rocjitsu::arith::interp_guest<P2, false>(flags, lanes, mode, d, a, b, c)
-                 : RJ_ARITH_SUCCESS;
+                 : RJ_INTERNAL_ARITH_SUCCESS;
   };
   // Exact requests repair NaN blocks through the inherited model. Loose lets the
   // same SIMD arithmetic publish native results without a NaN fallback.
@@ -43,13 +43,13 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
   [[maybe_unused]] const auto level =
       rocjitsu::arith::wave_cpu_level(flags, !P2 || mode || rocjitsu::arith::aligned_for_512(a[0]));
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (level >= RJ_CPU_X86_64_V4) {
+  if (level >= RJ_INTERNAL_CPU_X86_64_V4) {
     return guest(
         rocjitsu::arith::interp32_x86_64_v4<P2>(flags, exec_mask, mode, d[0], a[0], b[0], c[0]));
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (level >= RJ_CPU_X86_64_V3) {
+  if (level >= RJ_INTERNAL_CPU_X86_64_V3) {
     return guest(
         rocjitsu::arith::interp32_x86_64_v3<P2>(flags, exec_mask, mode, d[0], a[0], b[0], c[0]));
   }
@@ -64,7 +64,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
     if (rocjitsu::arith::is_exact(flags) && ((exec_mask >> lane) & 1u) && __builtin_isnan(value)) {
       return guest(exec_mask);
     }
-    result[lane] = (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) && __builtin_isnan(value)
+    result[lane] = (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) && __builtin_isnan(value)
                        ? rocjitsu::arith::as_bits(value)
                        : rocjitsu::arith::as_bits(rocjitsu::arith::alu_output(value, mode));
   }
@@ -73,7 +73,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
       d[0][lane] = result[lane];
     }
   }
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Evaluate an FP32 interpolation stage for Wave64. Reject invalid controls before changing
@@ -86,7 +86,7 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint32_t mode, uint32_t *cons
     return error;
   }
   if (!exec_mask) {
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 
   // Quad broadcasts never cross a 32-lane half.
@@ -98,62 +98,66 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint32_t mode, uint32_t *cons
       return error;
     }
   }
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 } // namespace
 
 // Execute INTERP_P10_F32 for the selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_interp_p10_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_interp_p10_f32_w32(uint64_t flags, uint32_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           const uint32_t *const *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   return run<false>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
 // Execute INTERP_P2_F32 for the selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_interp_p2_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                 uint32_t *const *d, const uint32_t *const *a,
-                                 const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_interp_p2_f32_w32(uint64_t flags, uint32_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          const uint32_t *const *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   return run<true>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
 // Execute INTERP_P10_F32 for the selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_interp_p10_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                  uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_interp_p10_f32_w64(uint64_t flags, uint64_t exec_mask,
+                                           uint64_t instruction_flags, uint32_t *const *d,
+                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           const uint32_t *const *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   return run_wave64<false>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
 // Execute INTERP_P2_F32 for the selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_interp_p2_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                 uint32_t *const *d, const uint32_t *const *a,
-                                 const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_interp_p2_f32_w64(uint64_t flags, uint64_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          const uint32_t *const *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   return run_wave64<true>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
