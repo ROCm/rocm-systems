@@ -25,17 +25,35 @@ ROCPROFV3_ARGS = [
     "--marker-trace",
 ]
 
-WORKLOAD_DEFAULTS = {
-    "mode": "offline",
-    "profiler": "rocprof-compute",
-    "gpus": 1,
-    "multiprocessing": 0,
-    "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
-    "model_weights": "",
-}
+
+def load_framework_env(path="/opt/framework.env"):
+    if not os.path.isfile(path):
+        return
+    with open(path, encoding="utf-8") as env_file:
+        for raw in env_file:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            key, separator, value = line.partition("=")
+            if not separator:
+                continue
+            os.environ.setdefault(key.strip(), value)
+
+
+def workload_defaults():
+    return {
+        "mode": os.environ.get("MODE", "offline"),
+        "profiler": os.environ.get("PROFILER", "rocprof-compute"),
+        "gpus": int(os.environ.get("GPUS", "1")),
+        "multiprocessing": int(os.environ.get("MULTIPROCESSING", "0")),
+        "model": os.environ.get("MODEL", "Qwen/Qwen3-Coder-30B-A3B-Instruct"),
+        "model_weights": os.environ.get("MODEL_WEIGHTS", ""),
+    }
 
 
 def parse_args(argv=None):
+    load_framework_env()
+    defaults = workload_defaults()
     parser = argparse.ArgumentParser(
         usage=(
             "%(prog)s [--mode offline|online] [--profiler rocprof-compute|rocprofv3] "
@@ -45,27 +63,28 @@ def parse_args(argv=None):
     parser.add_argument(
         "--mode",
         choices=("offline", "online"),
-        default=WORKLOAD_DEFAULTS["mode"],
+        default=defaults["mode"],
     )
     parser.add_argument(
         "--profiler",
         choices=("rocprof-compute", "rocprofv3"),
-        default=WORKLOAD_DEFAULTS["profiler"],
+        default=defaults["profiler"],
     )
-    parser.add_argument("--gpus", type=_positive_int, default=WORKLOAD_DEFAULTS["gpus"])
+    parser.add_argument("--gpus", type=_positive_int, default=defaults["gpus"])
     parser.add_argument(
         "--multiprocessing",
         type=int,
         choices=(0, 1),
-        default=WORKLOAD_DEFAULTS["multiprocessing"],
+        default=defaults["multiprocessing"],
     )
-    parser.add_argument("--model", default=WORKLOAD_DEFAULTS["model"])
+    parser.add_argument("--model", default=defaults["model"])
     parser.add_argument(
         "--model-weights",
         dest="model_weights",
-        default=WORKLOAD_DEFAULTS["model_weights"],
+        default=defaults["model_weights"],
     )
     args = parser.parse_args(argv)
+    args.workload_defaults = defaults
     if args.mode == "offline" and args.multiprocessing == 0 and args.gpus != 1:
         print(
             "gpus must be 1: sglang_offline.py is profiled on one GPU",
@@ -102,6 +121,7 @@ def format_run_field(label, value, default):
 
 
 def write_run_header(args, workload, out_dir, log_path):
+    defaults = args.workload_defaults
     if args.profiler == "rocprof-compute":
         if COMPUTE_ARGS:
             profiling_args = " ".join(COMPUTE_ARGS)
@@ -111,19 +131,19 @@ def write_run_header(args, workload, out_dir, log_path):
         profiling_args = " ".join(ROCPROFV3_ARGS)
 
     lines = [
-        format_run_field("mode", args.mode, WORKLOAD_DEFAULTS["mode"]),
-        format_run_field("profiler", args.profiler, WORKLOAD_DEFAULTS["profiler"]),
-        format_run_field("gpus", args.gpus, WORKLOAD_DEFAULTS["gpus"]),
+        format_run_field("mode", args.mode, defaults["mode"]),
+        format_run_field("profiler", args.profiler, defaults["profiler"]),
+        format_run_field("gpus", args.gpus, defaults["gpus"]),
         format_run_field(
             "multiprocessing",
             args.multiprocessing,
-            WORKLOAD_DEFAULTS["multiprocessing"],
+            defaults["multiprocessing"],
         ),
-        format_run_field("model", args.model, WORKLOAD_DEFAULTS["model"]),
+        format_run_field("model", args.model, defaults["model"]),
         format_run_field(
             "model-weights",
             args.model_weights,
-            WORKLOAD_DEFAULTS["model_weights"],
+            defaults["model_weights"],
         ),
         "profiling: {}".format(profiling_args),
         "workload: {}".format(" ".join(workload)),
