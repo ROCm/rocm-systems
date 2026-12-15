@@ -480,7 +480,11 @@ class Driver:
             stdout, stderr = process.communicate(timeout=RUN_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired:
             hang = describe_hung_group(process.pid)
-            os.killpg(process.pid, signal.SIGKILL)
+        finally:
+            # Terminal interrupts do not reach the command's own session.
+            if process.returncode is None:
+                os.killpg(process.pid, signal.SIGKILL)
+        if hang is not None:
             stdout, stderr = process.communicate()
         (self.directory / f'{label}.stdout').write_text(stdout)
         (self.directory / f'{label}.stderr').write_text(stderr)
