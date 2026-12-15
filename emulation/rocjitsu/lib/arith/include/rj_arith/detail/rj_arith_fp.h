@@ -887,12 +887,9 @@ int rj_arith_v_pk_fmac_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
 // the two results use original inputs even with aliases. Packed ADD/MUL do not support DPP.
 // ADD/MUL accept guest IEEE and input/output denormal flags. Flushing applies to each selected
 // input half and each output half that is tiny after rounding, including a product rounded to
-// minimum normal on the subnormal grid. In the RDNA3 scalar guest-mode path, IEEE controls NaN
-// quieting. Directed guest rounding uses scalar FP64 arithmetic and integer narrowing. RDNA3
-// RJ_ARITH_FP_DX10_CLAMP_OFF uses that scalar path to preserve NaNs under CLAMP. Loose is
-// supported; mode 1 may fall back to Loose. Both RDNA3 and RDNA4 variants also support exact
-// semantics (no FP status) through the scalar guest-mode path, which matches gfx1100 with IEEE set
-// and clear and gfx1201. IEEE mode quiets signaling NaNs. Loose permits approximate NaN results.
+// minimum normal on the subnormal grid. Exact calls honor guest rounding. IEEE mode quiets
+// signaling NaNs, and RDNA3 DX10_CLAMP_OFF preserves NaNs under CLAMP. Loose permits approximate
+// NaN results. Use RJ_CPU_BASELINE for a scalar reference when comparing CPU implementations.
 // ADD/MUL without _gfx12 take RDNA3 trapsts; RDNA4 variants take excp_flag_user. The unsuffixed
 // calls reject bit_exact_strict_with_fp_status. The _gfx11 and _gfx12/_gfx1201 calls report FP
 // status for both halves in that mode. All variants leave status untouched in numeric modes.
@@ -1632,9 +1629,9 @@ int rj_arith_v_ldexp_f64_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_
 
 // Wave32 mixed FMA: one VGPR per operand; supports source ABS/NEG, source
 // format/half selectors, and CLAMP. DPP8/DPP16 permute A before format/half
-// selection and modifiers; B and C retain their lanes. OMOD and HIGH_D are
-// invalid. MIX_F32
-// produces FP32; MIXLO/MIXHI round directly to FP16 and preserve the other
+// selection and modifiers. B and C retain their lanes. Radeon inline FP16 constants
+// occupy the low 16 bits of the supplied word. OMOD and HIGH_D are invalid.
+// MIX_F32 produces FP32. MIXLO/MIXHI round directly to FP16 and preserve the other
 // destination half. RJ_ARITH_FP16_OVFL saturates finite FP16 overflow only.
 // Loose semantics require host nearest-even arithmetic with denormals enabled.
 // All result types support bit-exact scalar guest rounding via
@@ -2662,11 +2659,11 @@ int rj_arith_v_mad_mixhi_f16_w64_gfx908(uint64_t flags, uint64_t exec_mask,
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         const uint32_t *const *c, uint32_t *trapsts);
 
-// Mixed MAD on gfx942 (gfx950 callers should use *_gfx950 below). Each operand occupies one VGPR,
-// selected per source as FP32 or FP16. Retains an FP32 fused intermediate before optional
-// guest-rounded half narrowing; CLAMP precedes narrowing. Denormal controls and FP32 guest rounding
-// are unused. Low/high outputs preserve the other half. Strict semantics are unsupported. FP status
-// is unused and left unchanged.
+// Legacy FP32-intermediate mixed MAD fallback (gfx942 and gfx950 callers should use *_gfx942 and
+// *_gfx950 below). Each operand occupies one VGPR, selected per source as FP32 or FP16. Retains an
+// FP32 fused intermediate before optional guest-rounded half narrowing; CLAMP precedes narrowing.
+// Denormal controls and FP32 guest rounding are unused. Low/high outputs preserve the other half.
+// Strict semantics are unsupported. FP status is unused and left unchanged.
 int rj_arith_v_mad_mix_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, const uint32_t *const *c,
@@ -2692,12 +2689,36 @@ int rj_arith_v_mad_mixhi_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t in
                                  const uint32_t *const *b, const uint32_t *const *c,
                                  uint32_t *trapsts);
 
-// MI350X (gfx950) V_MAD_MIX_* / V_FMA_MIX_* matches single-rounded fused mixed FMA across
-// guest rounding, independent input/output and split F16/F32 input denormal flushing, IEEE=0/1
-// (preserving sNaN on FP32 output when IEEE=0 while quieting sNaN on FP16 output), DX10_CLAMP_OFF,
-// and FP16_OVFL, without raising TRAPSTS. Loose retains the fast
+// MI300X (gfx942) and MI350X (gfx950) V_MAD_MIX_* / V_FMA_MIX_* match single-rounded fused mixed
+// FMA across guest rounding, independent input/output and split F16/F32 input denormal flushing,
+// IEEE=0/1 (preserving sNaN on FP32 output when IEEE=0 while quieting sNaN on FP16 output),
+// DX10_CLAMP_OFF, and FP16_OVFL, without raising TRAPSTS. Loose retains the fast
 // FP32-intermediate SIMD approximation; exact modes (including bit_exact_strict_with_fp_status,
 // leaving trapsts unchanged) use the single-rounded exact model, while DPP flags are rejected.
+int rj_arith_v_mad_mix_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_mad_mix_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_mad_mixlo_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_mad_mixlo_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_mad_mixhi_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *trapsts);
+int rj_arith_v_mad_mixhi_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        const uint32_t *const *a, const uint32_t *const *b,
+                                        const uint32_t *const *c, uint32_t *trapsts);
 int rj_arith_v_mad_mix_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -3093,9 +3114,12 @@ int rj_arith_v_add_f64_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t 
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b,
                                    [[maybe_unused]] uint32_t *excp_flag_user);
-// CDNA3/4 legacy MIN/MAX select B when both sources are NaN, except that IEEE
-// mode prioritizes and quiets signaling NaNs in source order. Other controls
-// match the unsuffixed legacy selection APIs. FP status reporting is unsupported.
+// Inherited CDNA legacy MIN/MAX (gfx908 and gfx90a callers) select B when both
+// sources are NaN, except that IEEE mode prioritizes and quiets signaling NaNs in
+// source order. gfx942 and gfx950 callers use the unsuffixed entries instead: MI300A
+// and MI350X select A for two NaNs under the same IEEE signaling-NaN rule. Other controls
+// match the unsuffixed legacy selection APIs. FP status reporting is unsupported; the
+// unsuffixed entries report RDNA status, so CDNA callers reject that mode themselves.
 int rj_arith_v_min_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, uint32_t *trapsts);
@@ -3128,10 +3152,10 @@ int rj_arith_v_max_f64_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t i
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, uint32_t *trapsts);
 
-// CDNA3 legacy ternary selection (_gfx942) uses second-NaN priority and equates signed zeros
-// when MED3 matches the largest source. CDNA4 (_gfx950) uses first-NaN priority and orders
-// -0.0 < +0.0 in MED3, calibrated against MI350X captures. Other controls follow the binary
-// selections.
+// Inherited CDNA ternary selection (_gfx942; gfx908 and gfx90a) uses second-NaN priority and
+// equates signed zeros when MED3 matches the largest source. CDNA3 and CDNA4 call _gfx950,
+// which uses first-NaN priority and orders -0.0 < +0.0 in MED3, calibrated against MI300A and
+// MI350X. Other controls follow the binary selections.
 int rj_arith_v_min3_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, const uint32_t *const *c,
@@ -3249,8 +3273,9 @@ int rj_arith_v_med3_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t 
                                    const uint32_t *const *b, const uint32_t *const *c,
                                    uint32_t *trapsts);
 
-// CDNA3 legacy FP16 selection (_gfx942) prefers B when both operands are NaNs;
-// CDNA4 (_gfx950) prefers A (MI350X captures). Ordinary forms select source/destination
+// Inherited CDNA legacy FP16 selection (_gfx942) prefers B when both operands are NaNs;
+// _gfx950 prefers A (MI300X and MI350X captures). gfx950, and gfx942 unpacked MIN/MAX, call
+// _gfx950; gfx942 packed MIN/MAX keep _gfx942. Ordinary forms select source/destination
 // halves; packed forms select both halves.
 int rj_arith_v_min_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
