@@ -3,18 +3,19 @@
 
 #pragma once
 
-#include "services/threads/internal_thread_list.hpp"
+#include "services/threads/types.hpp"
 
 namespace rocprofsys::services::threads
 {
 /**
  * @brief Told which application threads to start and stop working on.
  *
- * thread_monitor calls it from its own thread, never from the target thread, and only
- * for application threads: threads of the internal thread list are never published.
- * Both calls run while the monitor holds the rescan gate, so an implementation must not
- * create threads. No production code implements it yet; the CPU hardware counter service
- * is the first planned implementer.
+ * Both calls run on the target thread itself, after its TID is in the application list
+ * (register_thread) and before it is removed (unregister_thread, the thread is still
+ * alive). They run outside the registry lock, only for application threads: internal
+ * threads are never published. Implementations must be cheap and must not create
+ * threads; an adapter that needs another thread owns the hop (for example by queueing to
+ * its own worker).
  */
 class thread_subscriber_interface
 {
@@ -22,15 +23,15 @@ public:
     virtual ~thread_subscriber_interface() = default;
 
     /**
-     * @brief An application thread that was not in the previous listing.
-     * @param tid System TID. The thread may already be gone when this is called.
-     * @note An exception from this call is not caught: it leaves thread_monitor::run_once
-     *       and the monitor thread, so only a fatal failure may throw.
+     * @brief The calling thread became an application thread.
+     * @param tid System TID of the calling thread.
+     * @note An exception from this call is not caught: it leaves the registering
+     *       thread's start path, so only a fatal failure may throw.
      */
     virtual void register_thread(pid_type tid) = 0;
 
     /**
-     * @brief An application thread that is no longer listed.
+     * @brief The calling thread is about to leave the application list.
      * @param tid System TID. Called only for a TID that register_thread was called for.
      */
     virtual void unregister_thread(pid_type tid) noexcept = 0;

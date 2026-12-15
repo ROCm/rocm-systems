@@ -118,9 +118,7 @@ private:
 
     void worker()
     {
-        const services::threads::internal_thread_scope internal_thread{
-            services::threads::get_internal_thread_list()
-        };
+        const services::threads::internal_thread_scope internal_thread{};
 
         const auto thread_state_guard = state::thread::scoped(state::thread::Internal);
 

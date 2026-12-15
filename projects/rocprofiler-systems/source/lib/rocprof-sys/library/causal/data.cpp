@@ -512,9 +512,7 @@ perform_experiment_impl(std::shared_ptr<std::promise<void>> _started)  // NOLINT
     using duration_nsec_t = std::chrono::duration<double, std::nano>;
     using duration_sec_t  = std::chrono::duration<double, std::ratio<1>>;
 
-    const services::threads::internal_thread_scope internal_thread{
-        services::threads::get_internal_thread_list()
-    };
+    const services::threads::internal_thread_scope internal_thread{};
 
     const auto& _thr_info = thread_info::init(true);
     state::thread::set(state::thread::Disabled);

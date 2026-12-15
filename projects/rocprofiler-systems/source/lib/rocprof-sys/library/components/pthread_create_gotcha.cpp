@@ -15,7 +15,9 @@
 #include "library/thread_data.hpp"
 #include "library/thread_info.hpp"
 #include "library/tracing.hpp"
-#include "services/threads/internal_thread_list.hpp"
+#include "services/threads/scoped_thread_registration.hpp"
+#include "services/threads/thread_registry.hpp"
+#include "services/threads/types.hpp"
 #include <cstdint>
 
 #include <timemory/backends/threading.hpp>
@@ -33,7 +35,6 @@
 #include <future>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <ostream>
 #include <pthread.h>
 #include <string>
@@ -91,16 +92,12 @@ pthread_create_gotcha::wrapper::wrapper(routine_t _routine, void* _arg,
 void*
 pthread_create_gotcha::wrapper::operator()() const
 {
-    // First thing in the child: the creator holds the creation gate until this signal.
-    auto internal_thread = std::optional<services::threads::scoped_internal_thread>{};
-    if(m_config.internal)
-    {
-        internal_thread.emplace(services::threads::get_internal_thread_list());
-    }
-    if(m_config.registered)
-    {
-        m_config.registered->set_value();
-    }
+    // First thing in the child, so every return and thread exit below unregisters it.
+    auto const registration = services::threads::scoped_thread_registration{
+        services::threads::get_thread_registry(),
+        m_config.internal ? services::threads::thread_kind::internal
+                          : services::threads::thread_kind::application
+    };
 
     auto const own_tid = backends::posix::backend::current_tid();
     if(m_config.internal)
@@ -378,28 +375,25 @@ constexpr const std::array k_rocm_internal_libraries = { "libhsa-runtime64",
                                                          "librocprofiler-sdk",
                                                          "libamdhip64" };
 
-constexpr auto k_registration_timeout = std::chrono::milliseconds{ 500 };
-
 // Start routine and argument of a ROCm-internal thread, forwarded unchanged once the
 // new thread is in the internal list.
 struct rocm_thread_launch
 {
     void* (*func)(void*);
-    void*              arg;
-    std::promise<void> registered;
-    std::string        origin;
+    void*       arg;
+    std::string origin;
 
     static void* run(void* launch_ptr)
     {
         auto launch = std::unique_ptr<rocm_thread_launch>{
             static_cast<rocm_thread_launch*>(launch_ptr)
         };
-        auto const                                      func = launch->func;
-        auto* const                                     arg  = launch->arg;
-        const services::threads::scoped_internal_thread internal_thread{
-            services::threads::get_internal_thread_list()
+        auto const                                          func = launch->func;
+        auto* const                                         arg  = launch->arg;
+        const services::threads::scoped_thread_registration registration{
+            services::threads::get_thread_registry(),
+            services::threads::thread_kind::internal
         };
-        launch->registered.set_value();
         LOG_DEBUG("Thread {} excluded: {}", backends::posix::backend::current_tid(),
                   launch->origin);
         launch.reset();
@@ -419,19 +413,6 @@ describe_start_routine(const void* func_ptr)
     return fmt::format("start routine {} in {}",
                        info.dli_sname != nullptr ? info.dli_sname : "?",
                        info.dli_fname != nullptr ? info.dli_fname : "?");
-}
-
-// Waits for the child to register; a timeout means the creation gate was held for
-// nothing and the child may be sampled before it is listed.
-void
-wait_for_registration(const std::future<void>& registered, const std::string& origin)
-{
-    if(registered.wait_for(k_registration_timeout) == std::future_status::timeout)
-    {
-        LOG_WARNING("Thread created by {} did not register within {} ms: {}",
-                    backends::posix::backend::current_tid(),
-                    k_registration_timeout.count(), origin);
-    }
 }
 
 bool
@@ -468,16 +449,13 @@ pthread_create_gotcha::operator()(pthread_t* thread, const pthread_attr_t* attr,
     {
         auto const origin = "ROCm runtime thread, " +
                             describe_start_routine(reinterpret_cast<void*>(func));
-        auto launch     = std::make_unique<rocm_thread_launch>(func, arg);
-        launch->origin  = origin;
-        auto registered = launch->registered.get_future();
-        auto creation   = services::threads::get_internal_thread_list().begin_creation();
+        auto launch    = std::make_unique<rocm_thread_launch>(func, arg);
+        launch->origin = origin;
         auto ret = (*m_wrappee)(thread, attr, &rocm_thread_launch::run, launch.get());
         if(ret == 0)
         {
             // ownership moved to the child
             launch.release();
-            wait_for_registration(registered, origin);
         }
         return ret;
     }
@@ -512,7 +490,7 @@ pthread_create_gotcha::operator()(pthread_t* thread, const pthread_attr_t* attr,
     // excluded from profiling (disabled child, sampling of children off) stays an
     // application thread.
     auto const internal      = (thr_state == state::thread::Internal ||
-                           services::threads::get_internal_thread_list().contains(
+                           services::threads::get_thread_registry().is_internal(
                                backends::posix::backend::current_tid()));
     auto const record_region = (active && !coverage && !offset && !is_paused());
     auto const enable_sampling =
@@ -562,9 +540,7 @@ pthread_create_gotcha::operator()(pthread_t* thread, const pthread_attr_t* attr,
     state::thread::set(state::thread::Disabled);
     auto const blocked = get_sampling_signals();
     auto const promise = active ? std::make_shared<std::promise<void>>() : promise_t{};
-    auto const registered =
-        internal ? std::make_shared<std::promise<void>>() : promise_t{};
-    auto origin = std::string{};
+    auto       origin  = std::string{};
     if(internal)
     {
         origin = "started by rocprof-sys, " +
@@ -576,7 +552,6 @@ pthread_create_gotcha::operator()(pthread_t* thread, const pthread_attr_t* attr,
                                         .internal        = internal,
                                         .parent_tid      = tid,
                                         .promise         = promise,
-                                        .registered      = registered,
                                         .origin          = origin };
     auto*      wrap   = new wrapper{ func, arg, config };
     state::thread::set(state::thread::Internal);
@@ -598,29 +573,7 @@ pthread_create_gotcha::operator()(pthread_t* thread, const pthread_attr_t* attr,
     // threads must process their delays before creating a new thread
     causal::delay::process();
 
-    // create the thread; an internal child is in the internal list before the creator
-    // releases the creation gate
-    auto const create_thread = [&]() {
-        auto const created =
-            (*m_wrappee)(thread, attr, &wrapper::wrap, static_cast<void*>(wrap));
-        if(registered && created == 0)
-        {
-            auto registered_future = registered->get_future();
-            wait_for_registration(registered_future, origin);
-        }
-        return created;
-    };
-    auto ret = 0;
-    if(internal)
-    {
-        auto const creation =
-            services::threads::get_internal_thread_list().begin_creation();
-        ret = create_thread();
-    }
-    else
-    {
-        ret = create_thread();
-    }
+    auto const ret = (*m_wrappee)(thread, attr, &wrapper::wrap, static_cast<void*>(wrap));
 
     // wait for thread to set promise
     if(promise)

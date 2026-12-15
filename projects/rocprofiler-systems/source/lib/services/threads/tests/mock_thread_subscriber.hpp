@@ -3,8 +3,8 @@
 
 #pragma once
 
-#include "services/threads/internal_thread_list.hpp"
 #include "services/threads/thread_subscriber_interface.hpp"
+#include "services/threads/types.hpp"
 
 #include <gmock/gmock.h>
 

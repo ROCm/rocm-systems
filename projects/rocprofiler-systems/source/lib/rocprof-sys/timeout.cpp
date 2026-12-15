@@ -142,9 +142,7 @@ void
 ensure_ci_timeout_backtrace(double             ci_timeout_seconds,
                             std::promise<void> ci_timeout_ready)
 {
-    const services::threads::internal_thread_scope internal_thread{
-        services::threads::get_internal_thread_list()
-    };
+    const services::threads::internal_thread_scope internal_thread{};
 
     ci_timeout_ready.set_value();
 

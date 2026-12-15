@@ -70,8 +70,8 @@
 #include "library/thread_data.hpp"
 #include "library/thread_info.hpp"
 #include "library/tracing.hpp"
-#include "services/threads/internal_thread_list.hpp"
-#include "services/threads/thread_monitor.hpp"
+#include "services/threads/thread_registry.hpp"
+#include "services/threads/types.hpp"
 
 #include <timemory/hash/types.hpp>
 #include <timemory/log/logger.hpp>
@@ -91,14 +91,11 @@
 #include <rocprofiler-sdk/registration.h>
 
 #include <nlohmann/json.hpp>
-#include <spdlog/common.h>
 
 #include "logger/debug.hpp"
-#include "logger/logger.hpp"
 
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -111,9 +108,7 @@
 #include <pthread.h>
 #include <sstream>
 #include <stdexcept>
-#include <stop_token>
 #include <string_view>
-#include <thread>
 #include <tuple>
 #include <unistd.h>
 #include <utility>
@@ -143,66 +138,22 @@ get_control_session()
     return s_instance;
 }
 
-class thread_monitor_runner
+// The main thread is not created through pthread_create, so the gotcha never registers
+// it. It stays registered until the process ends.
+void
+register_main_thread()
 {
-public:
-    void start()
+    auto const tid = backends::posix::backend::current_tid();
+    if(tid != getpid())
     {
-        m_pid    = getpid();
-        m_thread = std::jthread{ [this](std::stop_token stop) { run(stop); } };
+        LOG_WARNING("Thread {} runs initialization but is not the main thread of process "
+                    "{}; it is not registered",
+                    tid, getpid());
+        return;
     }
-
-    void stop() noexcept
-    {
-        if(!m_thread.joinable())
-        {
-            return;
-        }
-        if(getpid() != m_pid)
-        {
-            m_thread.detach();
-            return;
-        }
-        m_thread.request_stop();
-        m_thread.join();
-    }
-
-private:
-    static constexpr auto k_monitor_period = std::chrono::milliseconds{ 100 };
-    static constexpr auto k_thread_name    = "omni.thread_mon";
-
-    void run(const std::stop_token& stop)
-    {
-        const services::threads::internal_thread_scope internal_thread{
-            services::threads::get_internal_thread_list()
-        };
-        pthread_setname_np(pthread_self(), k_thread_name);
-
-        std::mutex                   wait_mutex;
-        std::condition_variable_any  wait_cv;
-        std::unique_lock<std::mutex> wait_lock{ wait_mutex };
-        while(!stop.stop_requested())
-        {
-            std::ignore = m_monitor.run_once();
-            wait_cv.wait_for(wait_lock, stop, k_monitor_period, [] { return false; });
-        }
-        // Reports the exits that happened after the last scan.
-        std::ignore = m_monitor.run_once();
-    }
-
-    services::threads::thread_monitor<backends::posix::backend> m_monitor{
-        services::threads::get_internal_thread_list()
-    };
-    std::jthread m_thread;
-    pid_t        m_pid = 0;
-};
-
-thread_monitor_runner&
-get_thread_monitor_runner()
-{
-    static auto*& s_runner =
-        common::static_object<thread_monitor_runner>::construct(common::do_not_destroy{});
-    return *s_runner;
+    services::threads::get_thread_registry().add_thread(
+        tid, services::threads::thread_kind::application);
+    LOG_DEBUG("Thread {} registered as application (main thread)", tid);
 }
 
 void
@@ -885,13 +836,6 @@ rocprofsys_init_tooling_hidden(void)
             trace_cache::get_buffer_storage().start(getpid());
         }
 
-        if(logger_t::instance().should_log(spdlog::level::debug))
-        {
-            const auto internal_state = state::thread::scoped(state::thread::Internal);
-            ROCPROFSYS_SCOPED_SAMPLING_ON_CHILD_THREADS(false);
-            get_thread_monitor_runner().start();
-        }
-
         rocprofiler_sdk::set_session(get_control_session());
 
         {
@@ -983,6 +927,8 @@ rocprofsys_init_tooling_hidden(void)
         {
             rocprofiler_sdk::setup();
         }
+
+        register_main_thread();
 
         state::process::set(
             state::process::Active);  // set to active as very last operation
@@ -1346,7 +1292,8 @@ finalize_session(rocprofiler_sdk::client_registration registration)
         component::vaapi_gotcha::shutdown();
     }
 
-    get_thread_monitor_runner().stop();
+    LOG_DEBUG("Thread registry at finalization: {}",
+              services::threads::get_thread_registry().dump());
 
     if(get_use_process_sampling())
     {

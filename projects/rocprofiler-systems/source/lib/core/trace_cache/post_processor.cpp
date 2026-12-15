@@ -273,9 +273,7 @@ post_processor::run_multithreaded(
          &_progress_cb](const std::shared_ptr<data::processor_config_t>& cfg) {
             LOG_TRACE("Spawning processing thread for pid={}", cfg->_pid);
             return std::thread{ [this, cfg, &formats, _progress_cb] {
-                const services::threads::internal_thread_scope internal_thread{
-                    services::threads::get_internal_thread_list()
-                };
+                const services::threads::internal_thread_scope internal_thread{};
 
                 const auto _filename =
                     utility::get_buffered_storage_filename(cfg->_ppid, cfg->_pid);

@@ -1,0 +1,191 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+#include "services/threads/thread_registry.hpp"
+
+#include "backends/posix/backend.hpp"
+#include "common/static_object.hpp"
+#include "core/state.hpp"
+#include "services/threads/types.hpp"
+
+#include <fmt/format.h>
+#include <fmt/ranges.h>
+
+#include <algorithm>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+namespace rocprofsys::services::threads
+{
+namespace
+{
+// Kind the calling thread was registered with. Survives fork in the child, where it is
+// the only record of what the forking thread is.
+thread_local std::optional<thread_kind> g_current_kind;
+
+constexpr const char*
+to_string(thread_kind kind)
+{
+    switch(kind)
+    {
+        case thread_kind::application: return "application";
+        case thread_kind::internal: return "internal";
+        default:
+            throw std::logic_error(
+                fmt::format("thread_kind {} not handled", static_cast<int>(kind)));
+    }
+}
+
+std::string
+join_sorted(const std::unordered_set<pid_type>& tids)
+{
+    std::vector<pid_type> sorted{ tids.begin(), tids.end() };
+    std::ranges::sort(sorted);
+    return fmt::format("{}", fmt::join(sorted, ", "));
+}
+}  // namespace
+
+void
+thread_registry::add_thread(pid_type tid, thread_kind kind)
+{
+    {
+        const auto            internal = state::thread::scoped(state::thread::Internal);
+        const std::lock_guard lock{ m_mutex };
+        if(m_application.contains(tid) || m_internal.contains(tid))
+        {
+            throw std::logic_error(fmt::format(
+                "thread {} added as {} is already registered", tid, to_string(kind)));
+        }
+        if(kind == thread_kind::application)
+        {
+            m_application.add(tid);
+        }
+        else
+        {
+            m_internal.add(tid);
+        }
+    }
+
+    if(tid == backends::posix::backend::current_tid())
+    {
+        g_current_kind = kind;
+    }
+
+    if(kind != thread_kind::application)
+    {
+        return;
+    }
+    for(auto* subscriber : subscribers_snapshot())
+    {
+        subscriber->register_thread(tid);
+    }
+}
+
+void
+thread_registry::remove_thread(pid_type tid)
+{
+    const bool is_application = m_application.contains(tid);
+    if(is_application)
+    {
+        for(auto* subscriber : subscribers_snapshot())
+        {
+            subscriber->unregister_thread(tid);
+        }
+    }
+
+    {
+        const auto            internal = state::thread::scoped(state::thread::Internal);
+        const std::lock_guard lock{ m_mutex };
+        const bool            removed =
+            is_application ? m_application.remove(tid) : m_internal.contains(tid);
+        if(!removed)
+        {
+            throw std::logic_error(
+                fmt::format("thread {} removed but not registered", tid));
+        }
+        if(!is_application)
+        {
+            m_internal.remove(tid);
+        }
+    }
+
+    if(tid == backends::posix::backend::current_tid())
+    {
+        g_current_kind.reset();
+    }
+}
+
+bool
+thread_registry::contains(pid_type tid) const
+{
+    const auto            internal = state::thread::scoped(state::thread::Internal);
+    const std::lock_guard lock{ m_mutex };
+    return m_application.contains(tid) || m_internal.contains(tid);
+}
+
+bool
+thread_registry::is_internal(pid_type tid) const
+{
+    return m_internal.contains(tid);
+}
+
+void
+thread_registry::subscribe(thread_subscriber_interface& subscriber)
+{
+    const auto            internal = state::thread::scoped(state::thread::Internal);
+    const std::lock_guard lock{ m_mutex };
+    m_subscribers.push_back(&subscriber);
+}
+
+std::vector<thread_subscriber_interface*>
+thread_registry::subscribers_snapshot() const
+{
+    const auto            internal = state::thread::scoped(state::thread::Internal);
+    const std::lock_guard lock{ m_mutex };
+    return m_subscribers;
+}
+
+void
+thread_registry::reset_after_fork(pid_type forking_tid) noexcept
+{
+    std::construct_at(&m_mutex);
+    m_internal.reset_after_fork();
+    m_application.reset_after_fork();
+
+    if(!g_current_kind.has_value())
+    {
+        return;
+    }
+    if(*g_current_kind == thread_kind::application)
+    {
+        m_application.add(forking_tid);
+    }
+    else
+    {
+        m_internal.add(forking_tid);
+    }
+}
+
+std::string
+thread_registry::dump() const
+{
+    const auto            internal = state::thread::scoped(state::thread::Internal);
+    const std::lock_guard lock{ m_mutex };
+    return fmt::format("application: [{}] internal: [{}]",
+                       join_sorted(m_application.snapshot()),
+                       join_sorted(m_internal.snapshot()));
+}
+
+thread_registry&
+get_thread_registry()
+{
+    static auto*& s_registry =
+        common::static_object<thread_registry>::construct(common::do_not_destroy{});
+    return *s_registry;
+}
+}  // namespace rocprofsys::services::threads

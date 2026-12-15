@@ -58,9 +58,7 @@ void
 sampler::poll(std::atomic<state::process::State>* _state, nsec_t _interval,
               promise_t* _ready)
 {
-    const services::threads::internal_thread_scope internal_thread{
-        services::threads::get_internal_thread_list()
-    };
+    const services::threads::internal_thread_scope internal_thread{};
 
     threading::offset_this_id(true);
     threading::set_thread_name("omni.sampler");
