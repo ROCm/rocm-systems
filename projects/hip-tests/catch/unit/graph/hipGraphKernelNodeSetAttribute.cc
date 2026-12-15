@@ -188,6 +188,70 @@ HIP_TEST_CASE(Unit_hipGraphKernelNodeSetAttribute_Cooperative_GridSync) {
   HIP_CHECK(hipFree(out_d));
 }
 
+static __global__ void CooperativeNoopKernel() {}
+
+static dim3 OversizedCooperativeGrid() {
+  constexpr int kThreads = 64;
+  int blocks_per_sm = 0;
+  HIP_CHECK(hipOccupancyMaxActiveBlocksPerMultiprocessor(&blocks_per_sm, CooperativeNoopKernel,
+                                                         kThreads, 0));
+  int sm_count = 0;
+  HIP_CHECK(hipDeviceGetAttribute(&sm_count, hipDeviceAttributeMultiprocessorCount, 0));
+  const dim3 grid(2 * blocks_per_sm * sm_count + 1);
+  HIP_CHECK_ERROR(hipLaunchCooperativeKernel(reinterpret_cast<void*>(CooperativeNoopKernel), grid,
+                                             dim3(kThreads), nullptr, 0, nullptr),
+                  hipErrorCooperativeLaunchTooLarge);
+  return grid;
+}
+
+static hipGraphNode_t AddNoopNode(hipGraph_t graph, dim3 grid) {
+  hipKernelNodeParams params{};
+  params.func = reinterpret_cast<void*>(CooperativeNoopKernel);
+  params.gridDim = grid;
+  params.blockDim = dim3(64);
+  hipGraphNode_t node = nullptr;
+  HIP_CHECK(hipGraphAddKernelNode(&node, graph, nullptr, 0, &params));
+  return node;
+}
+
+static int Cooperative(hipGraphNode_t node) {
+  hipKernelNodeAttrValue value{};
+  HIP_CHECK(hipGraphKernelNodeGetAttribute(node, hipKernelNodeAttributeCooperative, &value));
+  return value.cooperative;
+}
+
+// CUDA takes (dst, src); HIP takes (src, dst). The NVIDIA wrapper forwards the arguments as given.
+static hipError_t CopyAttributesTo(hipGraphNode_t dst, hipGraphNode_t src) {
+#if HT_AMD
+  return hipGraphKernelNodeCopyAttributes(src, dst);
+#else
+  return hipGraphKernelNodeCopyAttributes(dst, src);
+#endif
+}
+
+// An oversized grid is rejected when the cooperative attribute is set or copied onto the node, and
+// the node stays non-cooperative.
+HIP_TEST_CASE(Unit_hipGraphKernelNodeSetAttribute_Negative_Cooperative_OversizedGrid) {
+  CHECK_COOPERATIVE_LAUNCH_SUPPORT
+
+  hipGraph_t graph;
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+  const hipGraphNode_t node = AddNoopNode(graph, OversizedCooperativeGrid());
+  const hipGraphNode_t source = AddNoopNode(graph, dim3(1));
+
+  hipKernelNodeAttrValue value{};
+  value.cooperative = 1;
+  HIP_CHECK_ERROR(hipGraphKernelNodeSetAttribute(node, hipKernelNodeAttributeCooperative, &value),
+                  hipErrorCooperativeLaunchTooLarge);
+  REQUIRE(Cooperative(node) == 0);
+
+  HIP_CHECK(hipGraphKernelNodeSetAttribute(source, hipKernelNodeAttributeCooperative, &value));
+  HIP_CHECK_ERROR(CopyAttributesTo(node, source), hipErrorInvalidValue);
+  REQUIRE(Cooperative(node) == 0);
+
+  HIP_CHECK(hipGraphDestroy(graph));
+}
+
 // Priority enum: High = -1, Normal = 0, Low = 1. Values outside [-1, 1] are invalid.
 HIP_TEST_CASE(Unit_hipGraphKernelNodeSetAttribute_Priority) {
   constexpr int N = 1024;
