@@ -48,6 +48,7 @@
 #include <set>
 #include <sstream>
 #include <tuple>
+#include <vector>
 
 #if defined(__linux__)
 #include <unistd.h>
@@ -2072,6 +2073,52 @@ TEST(ExecutionPluginTest, SgprReadOptOutSkipsComputeUnitCallback) {
   EXPECT_EQ(plugin_ptr->callbacks, 0u);
 }
 
+TEST(ExecutionPluginTest, AfterExecuteHonorsIndividualInstructionMasks) {
+  class AfterExecuteRecorder final : public ExecutionPlugin {
+  public:
+    AfterExecuteRecorder(const char *name, uint64_t flags) : ExecutionPlugin(name), flags_(flags) {}
+
+    uint64_t after_execute_instruction_flags() const override { return flags_; }
+    void onAmdgpuAfterExecuteInstruction(uint64_t, const Instruction &inst, Wavefront &) override {
+      operations.push_back(inst.amdgpu_operation());
+    }
+
+    std::vector<Operation> operations;
+
+  private:
+    uint64_t flags_;
+  };
+
+  PluginFixture fixture;
+  ASSERT_NO_FATAL_FAILURE(fixture.initialize(/*num_wf_slots=*/1));
+  fixture.plugin_group_ = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  auto all =
+      std::make_unique<AfterExecuteRecorder>("all", ExecutionPlugin::kAllAfterExecuteInstructions);
+  auto waits = std::make_unique<AfterExecuteRecorder>("waits", WAITCNT);
+  const auto &all_operations = all->operations;
+  const auto &wait_operations = waits->operations;
+  ASSERT_TRUE(fixture.plugin_group_->add(std::move(all)));
+  ASSERT_TRUE(fixture.plugin_group_->add(std::move(waits)));
+  fixture.soc->set_plugin_group(fixture.plugin_group_);
+
+  constexpr auto wait = cdna4::build_sopp(cdna4::kSWaitcntSopp);
+  const uint32_t code[] = {S_NOP, wait[0], S_NOP, S_ENDPGM};
+  fixture.run_kernel(code, std::size(code));
+  EXPECT_EQ(all_operations,
+            (std::vector{Operation::S_NOP, Operation::S_WAITCNT, Operation::S_NOP}));
+  EXPECT_EQ(wait_operations, std::vector{Operation::S_WAITCNT});
+
+  auto *wave = fixture.cu()->dispatch_wf(0, 0, 32, 32);
+  ASSERT_NE(wave, nullptr);
+  const InstructionMixTestInstruction unclassified(Operation::Unknown, "unclassified");
+  ASSERT_EQ(unclassified.flags(), 0u);
+  fixture.plugin_group_->onAmdgpuAfterExecuteInstruction(0, unclassified, *wave);
+  EXPECT_EQ(all_operations.size(), 4u);
+  EXPECT_EQ(all_operations.back(), Operation::Unknown);
+  EXPECT_EQ(wait_operations, std::vector{Operation::S_WAITCNT});
+  wave->halt();
+}
+
 TEST(ExecutionPluginTest, ReportedInstructionHookFailureCancelsBeforeContinuing) {
   class FailingHookPlugin final : public ExecutionPlugin {
   public:
@@ -2142,27 +2189,37 @@ TEST(ExecutionPluginTest, ReportedInstructionHookFailureCancelsBeforeContinuing)
 }
 
 TEST(ExecutionPluginTest, ReportedRoutingHookFailurePreventsPipelineIssue) {
-  class FailingRoutePlugin final : public ExecutionPlugin {
+  enum class FailureStage { BeforeRoute, RoutedIssue, RoutedTraffic };
+  class FailingRoutePlugin final : public ExecutionPlugin, public AmdgpuRoutedMemoryIssueObserver {
   public:
-    explicit FailingRoutePlugin(bool after_routing)
-        : ExecutionPlugin("failing_route"), after_routing_(after_routing) {}
-    bool observes_memory_routing() const override { return true; }
+    explicit FailingRoutePlugin(FailureStage stage)
+        : ExecutionPlugin("failing_route"), stage_(stage) {}
+    bool observes_memory_routing() const override { return stage_ == FailureStage::RoutedTraffic; }
     void onAmdgpuRouteMemoryInstruction(const Instruction &, Wavefront &wave) override {
-      if (!after_routing_) {
+      if (stage_ == FailureStage::BeforeRoute) {
         wave.report_instruction_execution_error(InstructionExecutionError::PluginFailure,
                                                 "route hook failed");
       }
     }
+    void onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIssue &, const Instruction &,
+                                   Wavefront &wave) override {
+      ++issue_callbacks;
+      if (stage_ == FailureStage::RoutedIssue) {
+        wave.report_instruction_execution_error(InstructionExecutionError::PluginFailure,
+                                                "routed issue hook failed");
+      }
+    }
     void onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessObservation &, const Instruction &,
                                     Wavefront &wave) override {
-      ++routed_callbacks;
+      ++traffic_callbacks;
       wave.report_instruction_execution_error(InstructionExecutionError::PluginFailure,
                                               "routed hook failed");
     }
-    unsigned routed_callbacks = 0;
+    unsigned issue_callbacks = 0;
+    unsigned traffic_callbacks = 0;
 
   private:
-    bool after_routing_;
+    FailureStage stage_;
   };
   class CountingListener final : public amdgpu::ComputeUnitCore::RoutedMemoryListener {
   public:
@@ -2173,12 +2230,13 @@ TEST(ExecutionPluginTest, ReportedRoutingHookFailurePreventsPipelineIssue) {
     unsigned calls = 0;
   };
 
-  for (bool after_routing : {false, true}) {
-    SCOPED_TRACE(after_routing);
+  for (auto stage :
+       {FailureStage::BeforeRoute, FailureStage::RoutedIssue, FailureStage::RoutedTraffic}) {
+    SCOPED_TRACE(static_cast<int>(stage));
     PluginFixture fixture;
     ASSERT_NO_FATAL_FAILURE(fixture.initialize(/*num_wf_slots=*/1));
     fixture.plugin_group_ = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
-    auto plugin = std::make_unique<FailingRoutePlugin>(after_routing);
+    auto plugin = std::make_unique<FailingRoutePlugin>(stage);
     auto *observed = plugin.get();
     ASSERT_TRUE(fixture.plugin_group_->add(std::move(plugin)));
     fixture.soc->set_plugin_group(fixture.plugin_group_);
@@ -2205,7 +2263,8 @@ TEST(ExecutionPluginTest, ReportedRoutingHookFailurePreventsPipelineIssue) {
     EXPECT_EQ(test::ComputeUnitTestAccess::route_memory_inst(*cu, std::move(instruction), *wave),
               amdgpu::VmAccessOutcome::Malformed);
     EXPECT_EQ(wave->instruction_execution_error(), InstructionExecutionError::PluginFailure);
-    EXPECT_EQ(observed->routed_callbacks, after_routing ? 1u : 0u);
+    EXPECT_EQ(observed->issue_callbacks, stage == FailureStage::BeforeRoute ? 0u : 1u);
+    EXPECT_EQ(observed->traffic_callbacks, stage == FailureStage::RoutedTraffic ? 1u : 0u);
     EXPECT_EQ(listener.calls, 0u);
     EXPECT_EQ(cu->read_vgpr_storage(destination, 0), 0xfeedu);
     EXPECT_TRUE(wave->wait_satisfied());

@@ -2496,9 +2496,16 @@ class CodeGenerator:
                 '!valu_destinations_in_range(instruction, wf))\n'
                 '                return;'
             )
-        if arch in {'cdna2', 'cdna3', 'cdna4'}:
+        if arch in {'cdna2', 'cdna3', 'cdna4', 'cdna5'}:
+            # Returning atomics with invalid destinations still issue, but
+            # plugins must not observe active source lanes in the callback.
+            check_memory = (
+                'instruction.amdgpu_memory_kind() == amdgpu::MemoryKind::Atomic'
+                if arch == 'cdna5'
+                else 'instruction.is_memory_op()'
+            )
             destination_check += (
-                '\n              if (instruction.is_memory_op() && '
+                f'\n              if ({check_memory} && '
                 'wf.memory_destination_out_of_range(instruction)) [[unlikely]] {\n'
                 '                execute_with_empty_memory_mask(static_cast<Derived &>(instruction), wf);\n'
                 '                return;\n'
@@ -7942,7 +7949,7 @@ class CodeGenerator:
                 '  int32_t barrier_id = amdgpu::barrier_operand_id(source, source_is_m0);'
             )
             L.append(
-                f'  amdgpu::RegisterAccess(wf).write_scalar({dst_ops[0]}, wf.barrier_state(barrier_id));'
+                f'  amdgpu::RegisterAccess(wf).write_scalar({dst_ops[0]}, wf.read_barrier_state(barrier_id));'
             )
             return '\n'.join(L)
 
