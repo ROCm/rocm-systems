@@ -2287,7 +2287,7 @@ def create_config_file(test_output_dir) -> Path:
     """
     # Settings that should only be in environment, not config files
     env_only_pattern = re.compile(
-        r"ROCPROFSYS_(CI|MODE|USE_MPIP|DEBUG_[A-Z_]+|"
+        r"ROCPROFSYS_(MODE|USE_MPIP|DEBUG_[A-Z_]+|"
         r"FORCE_ROCPROFILER_INIT|DEFAULT_MIN_INSTRUCTIONS|MONOCHROME|VERBOSE)$"
     )
 
