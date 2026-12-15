@@ -1448,10 +1448,9 @@ static ncclResult_t sendProxyConnect(struct ncclProxyConnection* connection, str
         // memory fails ("Bad address") and corrupts VMM state, so ibv_reg_dmabuf_mr
         // must be used instead.
         if (ncclCuMemEnable()) {
-          CUCHECK(cuMemGetHandleForAddressRange(
-            (void*)&map->mems[NCCL_NET_MAP_DEVMEM].dmaBufFd, (CUdeviceptr)map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr,
-            map->mems[NCCL_NET_MAP_DEVMEM].size, CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
-            getHandleForAddressRangeFlags(resources->useGdr)));
+          CUCHECK(ncclCuMemGetDmaBufFd(
+            &map->mems[NCCL_NET_MAP_DEVMEM].dmaBufFd, (CUdeviceptr)map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr,
+            map->mems[NCCL_NET_MAP_DEVMEM].size, getHandleForAddressRangeFlags(resources->useGdr)));
         }
 #endif
       } else {
@@ -1520,9 +1519,8 @@ static ncclResult_t sendProxyConnect(struct ncclProxyConnection* connection, str
                                                      map->mems[NCCL_NET_MAP_DEVMEM].dmaBufFd, &resources->mhandles[p]));
         } else {
           int dmabuf_fd;
-          CUCHECK(cuMemGetHandleForAddressRange((void*)&dmabuf_fd, (CUdeviceptr)resources->buffers[p],
-                                                resources->buffSizes[p], CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
-                                                getHandleForAddressRangeFlags(resources->useGdr)));
+          CUCHECK(ncclCuMemGetDmaBufFd(&dmabuf_fd, (CUdeviceptr)resources->buffers[p], resources->buffSizes[p],
+                                       getHandleForAddressRangeFlags(resources->useGdr)));
           ncclResult_t dmaBufRegRes =
             proxyState->ncclNet->regMrDmaBuf(resources->netSendComm, resources->buffers[p], resources->buffSizes[p], type,
                                              0ULL, dmabuf_fd, &resources->mhandles[p]);
@@ -1710,10 +1708,9 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
         // Get DMA-BUF fd for cuMem VMM allocations. Required even when DMA-BUF is
         // globally disabled to avoid ibv_reg_mr on VMM memory.
         {
-          CUCHECK(cuMemGetHandleForAddressRange(
-            (void*)&map->mems[NCCL_NET_MAP_DEVMEM].dmaBufFd, (CUdeviceptr)map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr,
-            map->mems[NCCL_NET_MAP_DEVMEM].size, CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
-            getHandleForAddressRangeFlags(resources->useGdr)));
+          CUCHECK(ncclCuMemGetDmaBufFd(
+            &map->mems[NCCL_NET_MAP_DEVMEM].dmaBufFd, (CUdeviceptr)map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr,
+            map->mems[NCCL_NET_MAP_DEVMEM].size, getHandleForAddressRangeFlags(resources->useGdr)));
         }
 #endif
       } else {
@@ -1775,9 +1772,8 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
                                                      map->mems[NCCL_NET_MAP_DEVMEM].dmaBufFd, &resources->mhandles[p]));
         } else {
           int dmabuf_fd;
-          CUCHECK(cuMemGetHandleForAddressRange((void*)&dmabuf_fd, (CUdeviceptr)resources->buffers[p],
-                                                resources->buffSizes[p], CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
-                                                getHandleForAddressRangeFlags(resources->useGdr)));
+          CUCHECK(ncclCuMemGetDmaBufFd(&dmabuf_fd, (CUdeviceptr)resources->buffers[p], resources->buffSizes[p],
+                                       getHandleForAddressRangeFlags(resources->useGdr)));
           ncclResult_t dmaBufRegRes =
             proxyState->ncclNet->regMrDmaBuf(resources->netRecvComm, resources->buffers[p], resources->buffSizes[p], type,
                                              0ULL, dmabuf_fd, &resources->mhandles[p]);
@@ -2712,9 +2708,8 @@ static ncclResult_t sendProxyRegBuffer(struct ncclProxyConnection* connection, s
   int dmabuf_fd = -1;
   /* DMA-BUF support */
   if (resources->useDmaBuf && ncclCuMemEnable()) {
-    CUCHECKGOTO(cuMemGetHandleForAddressRange((void*)&dmabuf_fd, (CUdeviceptr)info->buffer, info->size,
-                                              CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
-                                              getHandleForAddressRangeFlags(resources->useGdr)),
+    CUCHECKGOTO(ncclCuMemGetDmaBufFd(&dmabuf_fd, (CUdeviceptr)info->buffer, info->size,
+                                     getHandleForAddressRangeFlags(resources->useGdr)),
                 ret, peermem);
     NCCLCHECKGOTO(proxyState->ncclNet->regMrDmaBuf(resources->netSendComm, (void*)info->buffer, info->size,
                                                    NCCL_PTR_CUDA, 0ULL, dmabuf_fd, &handle),
@@ -2796,9 +2791,8 @@ static ncclResult_t recvProxyRegBuffer(struct ncclProxyConnection* connection, s
   int dmabuf_fd = -1;
   /* DMA-BUF support */
   if (resources->useDmaBuf && ncclCuMemEnable()) {
-    CUCHECKGOTO(cuMemGetHandleForAddressRange((void*)&dmabuf_fd, (CUdeviceptr)info->buffer, info->size,
-                                              CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
-                                              getHandleForAddressRangeFlags(resources->useGdr)),
+    CUCHECKGOTO(ncclCuMemGetDmaBufFd(&dmabuf_fd, (CUdeviceptr)info->buffer, info->size,
+                                     getHandleForAddressRangeFlags(resources->useGdr)),
                 ret, peermem);
     NCCLCHECKGOTO(proxyState->ncclNet->regMrDmaBuf(resources->netRecvComm, (void*)info->buffer, info->size,
                                                    NCCL_PTR_CUDA, 0ULL, dmabuf_fd, &handle),

@@ -14,10 +14,13 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 #include <hip/hip_runtime_api.h>
 #include <hsa/hsa.h>
+
+#include "nccl.h"
 
 extern std::vector<int> g_exportedFds;
 extern int g_nextExportFd;
@@ -42,7 +45,12 @@ struct CuMemExportRecorder : std::vector<CuMemExport> {
 
 extern int g_rocmLibraryInitCalls;
 
-// Resets the dmaBufSupported gate (pfn_hsa_amd_portable_export_dmabuf) to NULL, i.e. unsupported.
+// ncclCuMemExportPosixFdQuiet. Defaults to one hipMemExportToShareableHandle (a fresh-fd runtime).
+extern std::function<ncclResult_t(int*, hipMemGenericAllocationHandle_t)> g_ncclCuMemExportPosixFdQuiet;
+ncclResult_t DefaultCuMemExportPosixFdQuiet(int* fd, hipMemGenericAllocationHandle_t handle);
+
+// Resets the dmaBufSupported gate (pfn_hsa_amd_portable_export_dmabuf) to NULL, i.e. unsupported,
+// and g_ncclCuMemExportPosixFdQuiet to its default.
 void ResetRocmWrapFakes();
 
 #endif  // RCCL_TEST_HOST_ROCMWRAP_FAKES_H_

@@ -73,6 +73,30 @@ void CuMemExportRecorder::CloseOpen() {
   }
 }
 
+ncclResult_t DefaultCuMemExportPosixFdQuiet(int* fd, hipMemGenericAllocationHandle_t handle) {
+  *fd = -1;
+  if (hipMemExportToShareableHandle(fd, handle, hipMemHandleTypePosixFileDescriptor, 0) != hipSuccess) {
+    return ncclUnhandledCudaError;
+  }
+  if (*fd < 0) {
+    *fd = -1;
+    return ncclSystemError;
+  }
+  return ncclSuccess;
+}
+std::function<ncclResult_t(int*, hipMemGenericAllocationHandle_t)> g_ncclCuMemExportPosixFdQuiet =
+    DefaultCuMemExportPosixFdQuiet;
+ncclResult_t ncclCuMemExportPosixFdQuiet(ncclIpcFd* fd, hipMemGenericAllocationHandle_t handle) {
+  return g_ncclCuMemExportPosixFdQuiet(fd, handle);
+}
+
+#if NCCL_CUMEM_DMABUF_EXPORT_GATE
+hipError_t ncclCuMemGetDmaBufFd(int* fd, hipDeviceptr_t ptr, size_t size, unsigned long long flags) {
+  *fd = -1;
+  return hipMemGetHandleForAddressRange(fd, ptr, size, hipMemRangeHandleTypeDmaBufFd, flags);
+}
+#endif
+
 int64_t rcclParamForceEnableDMABUF() { return g_loadParam("RCCL_FORCE_ENABLE_DMABUF", 0); }
 
 void ResetRocmWrapFakes() {
@@ -83,4 +107,5 @@ void ResetRocmWrapFakes() {
   g_exportedFds.clear();
   g_nextExportFd = 200;
   g_rocmLibraryInitCalls = 0;
+  g_ncclCuMemExportPosixFdQuiet = DefaultCuMemExportPosixFdQuiet;
 }

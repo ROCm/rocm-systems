@@ -734,8 +734,7 @@ static void rcclRmaExportSingleSegDmaBuf(void* data, size_t size, int type, int*
   *fd = -1;
   *offset = 0;
 #if CUDA_VERSION >= 11070 || NCCL_CUMEM_DMABUF_EXPORT_GATE
-  if (!ncclCuMemEnable() || cuMemGetHandleForAddressRange((void*)fd, (CUdeviceptr)aligned, alignedSize,
-                                                          CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD, 0) != CUDA_SUCCESS) {
+  if (!ncclCuMemEnable() || ncclCuMemGetDmaBufFd(fd, (CUdeviceptr)aligned, alignedSize, 0) != CUDA_SUCCESS) {
     *fd = -1;
   }
 #endif

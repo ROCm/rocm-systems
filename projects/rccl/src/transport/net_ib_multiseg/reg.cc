@@ -206,9 +206,7 @@ static ncclResult_t rcclIbRegMrDmaBufFromRange(void* comm, void* data, size_t si
       size_t thisLen = 0;
       NCCLCHECKGOTO(rcclIbRangeSegmentStep(segPtr, remaining, &thisLen), ret, fail);
       int fd = -1;
-      CUCHECKGOTO(cuMemGetHandleForAddressRange((void*)&fd, (CUdeviceptr)segPtr, thisLen,
-                                                CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD, handleFlags),
-                  ret, fail);
+      CUCHECKGOTO(ncclCuMemGetDmaBufFd(&fd, (CUdeviceptr)segPtr, thisLen, handleFlags), ret, fail);
       segAddrs[s] = (void*)segPtr;
       segLens[s] = thisLen;
       segOffsets[s] = 0ULL;

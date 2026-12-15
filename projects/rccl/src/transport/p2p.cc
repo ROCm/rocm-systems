@@ -464,20 +464,19 @@ static ncclResult_t p2pImportShareableBuffer(struct ncclComm* comm, int peer, si
     CUCHECK(cuMemGetAllocationGranularity(&granularity, &prop, CU_MEM_ALLOC_GRANULARITY_MINIMUM));
     ALIGN_SIZE(size, granularity);
 
+    ncclResult_t ret = ncclSuccess;
+    // Some ROCm 7.14 runtimes read the imported fd only in cuMemSetAccess, so keep it open until then.
+    ncclIpcFd fd = NCCL_INVALID_IPC_FD;
+    CUmemAccessDesc accessDesc = {};
     // Import and map the remote memory descriptor to the local GPU
     if (type == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) {
       // UDS fd support
-      ncclIpcFd fd = NCCL_INVALID_IPC_FD;
       // Send cuMem handle to remote for conversion to an fd
       NCCLCHECK(ncclProxyClientGetFdBlocking(comm, peer, &cuDesc->data, &fd));
       INFO(NCCL_P2P, "UDS converted handle 0x%lx to fd %lld on remote peer %d", *(uint64_t*)&cuDesc->data,
            (long long)fd, peer);
       // For POSIX_FD, pass the fd value (not a pointer to fd) cast as void*
-      ncclResult_t ret = ncclSuccess;
       CUCHECKGOTO(cuMemImportFromShareableHandle(&handle, (void*)(uintptr_t)fd, type), ret, closeFd);
-    closeFd:
-      SYSCHECK(ncclIpcFdClose(fd), "close");
-      NCCLCHECK(ret);
     } else {
 #ifdef ENABLE_TRACE
       // Log handle bytes to verify correct data received cross-node
@@ -501,19 +500,21 @@ static ncclResult_t p2pImportShareableBuffer(struct ncclComm* comm, int peer, si
 #endif
       CUCHECK(cuMemImportFromShareableHandle(&handle, (void*)cuDesc, type));
     }
-    CUCHECK(cuMemAddressReserve(&dptr, size, /* alignment */ 0, /* addr */ 0, /* flags */ 0));
-    CUCHECK(cuMemMap(dptr, size, /* offset */ 0, handle, /* flags */ 0));
+    CUCHECKGOTO(cuMemAddressReserve(&dptr, size, /* alignment */ 0, /* addr */ 0, /* flags */ 0), ret, closeFd);
+    CUCHECKGOTO(cuMemMap(dptr, size, /* offset */ 0, handle, /* flags */ 0), ret, closeFd);
 
     TRACE(NCCL_P2P, "Imported shareable buffer size %zu handle %p dptr %p", size, (void*)(uintptr_t)handle,
           (void*)dptr);
 
     // Allow access by the local GPU
-    CUmemAccessDesc accessDesc = {};
     accessDesc.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
     accessDesc.location.id = comm->cudaDev;
     accessDesc.flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
-    CUCHECK(cuMemSetAccess(dptr, size, &accessDesc, 1));
+    CUCHECKGOTO(cuMemSetAccess(dptr, size, &accessDesc, 1), ret, closeFd);
     TRACE(NCCL_P2P, "Set Access for %p size %zu on dev %d", (void*)dptr, size, accessDesc.location.id);
+  closeFd:
+    if (fd != NCCL_INVALID_IPC_FD) SYSCHECK(ncclIpcFdClose(fd), "close");
+    NCCLCHECK(ret);
 
     *devMemPtr = (void*)dptr;
     // Freed through ncclCudaFree / ncclCuMemFree, which subtract the mapped size.
@@ -1268,7 +1269,9 @@ static ncclResult_t p2pQueryPosixFd(ncclComm* comm, ncclProxyConnector* proxyCon
                                     ncclIpcFd* impFd) {
   ncclResult_t ret = ncclSuccess;
   ncclIpcFd expFd = NCCL_INVALID_IPC_FD;
-  CUCHECKGOTO(cuMemExportToShareableHandle(&expFd, handle, CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR, 0), ret, exit);
+  // Not a direct cuMemExportToShareableHandle: some ROCm 7.14 runtimes hand back the
+  // same cached fd on every export, and the wrapper dups it so the close below is ours.
+  NCCLCHECKGOTO(ncclCuMemExportPosixFd(&expFd, handle), ret, exit);
   NCCLCHECKGOTO(ncclProxyClientQueryFdBlocking(comm, proxyConn, expFd, impFd), ret, exit);
 exit:
   if (expFd != NCCL_INVALID_IPC_FD && ncclIpcFdClose(expFd) != 0 && ret == ncclSuccess) {
@@ -1351,9 +1354,7 @@ ncclResult_t ipcHandleMultiSegmentRegistration(CUdeviceptr userBuff, size_t user
                          "skipping registration", segment, proxyConn->rank);
           goto fail;
         }
-        CUCHECKGOTO(cuMemExportToShareableHandle(&expFds[segment], segmentHandles[segment],
-                                                 CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR, 0),
-                    ret, fail);
+        NCCLCHECKGOTO(ncclCuMemExportPosixFd(&expFds[segment], segmentHandles[segment]), ret, fail);
       } else {
         CUCHECKGOTO(cuMemExportToShareableHandle(&ipcInfo->ipcDesc.cuDesc.handle, segmentHandles[segment],
                                                  ipcInfo->handleType, 0),
@@ -1820,6 +1821,8 @@ static ncclResult_t p2pProxyRegister(struct ncclProxyConnection* connection, str
   int numSegments = reqSize / sizeof(struct p2pIpcExpInfo);
   bool* mapped = nullptr;
   bool* imported = nullptr;
+  // Segments whose imported fd this call already closed after set-access.
+  int fdsClosedUpTo = 0;
   struct proxyMemHandle* memHandle = nullptr;
   struct ncclIpcImpInfo* ipcInfo = nullptr;
 #if ROCM_VERSION >= 70000
@@ -1866,9 +1869,7 @@ static ncclResult_t p2pProxyRegister(struct ncclProxyConnection* connection, str
           CUCHECKGOTO(cuMemImportFromShareableHandle(&segmentHandles[segment],
                                                      (void*)(uintptr_t)ipcExpInfo[segment].impFd, type),
                       ret, fail);
-          // Must be set before the fd close below can jump to fail:, which releases only imported handles.
           imported[segment] = true;
-          SYSCHECKGOTO(ncclIpcFdClose(ipcExpInfo[segment].impFd), "close", ret, fail);
         } else {
           CUCHECKGOTO(cuMemImportFromShareableHandle(&segmentHandles[segment],
                                                      (void*)&ipcExpInfo[segment].ipcDesc.cuDesc, type),
@@ -1890,6 +1891,18 @@ static ncclResult_t p2pProxyRegister(struct ncclProxyConnection* connection, str
     accessDesc.location.id = proxyState->cudaDev;
     accessDesc.flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
     CUCHECKGOTO(cuMemSetAccess((CUdeviceptr)regAddr, totalSize, &accessDesc, 1), ret, fail);
+    // Some ROCm 7.14 runtimes read the imported fds only in cuMemSetAccess, so close them
+    // after it. Per segment, matching the handle type the requester set on each one. The
+    // request buffer is the requester's, so this does not write back into it: fdsClosedUpTo
+    // is what stops the fail path below closing these a second time.
+    if (!connection->sameProcess) {
+      for (int segment = 0; segment < numSegments; segment++) {
+        fdsClosedUpTo = segment + 1;
+        if (ipcExpInfo[segment].handleType != CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) continue;
+        if (ipcExpInfo[segment].impFd == NCCL_INVALID_IPC_FD) continue;
+        SYSCHECKGOTO(ncclIpcFdClose(ipcExpInfo[segment].impFd), "close", ret, fail);
+      }
+    }
     regAddrOffset = ipcExpInfo[0].offset;
     regAddr = (void*)((uintptr_t)regAddr + regAddrOffset);
 #endif
@@ -1936,9 +1949,13 @@ fail:
       }
       if (imported && imported[segment]) {
         CUCHECKIGNORE(cuMemRelease(segmentHandles[segment]));
-      } else if (!connection->sameProcess &&
-                 ipcExpInfo[segment].handleType == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) {
-        // RCCL: the requester cannot close this process's fds, so close those this call did not import.
+      }
+      // RCCL: the requester cannot close this process's fds, so close every fd this call
+      // still owns, whether or not it got as far as importing that segment. Segments below
+      // fdsClosedUpTo were already closed after set-access, so they are skipped here.
+      if (!connection->sameProcess && segment >= fdsClosedUpTo &&
+          ipcExpInfo[segment].handleType == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR &&
+          ipcExpInfo[segment].impFd != NCCL_INVALID_IPC_FD) {
         (void)ncclIpcFdClose(ipcExpInfo[segment].impFd);
       }
       offset += ipcExpInfo[segment].size;

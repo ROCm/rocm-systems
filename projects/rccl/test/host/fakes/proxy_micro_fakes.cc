@@ -230,6 +230,9 @@ ncclResult_t ncclShmUnlink(ncclShmHandle_t) {
 
 // cuMem, thread naming, profiler.
 int g_cuMemEnabled, g_cuMemHostEnabled;
+int g_cuMemExportPosixFdCalls;
+ncclResult_t g_cuMemExportPosixFdResult = ncclSuccess;
+int g_ipcInitsAtExport;
 int g_threadNames;
 bool g_proxyDiagEnabled;
 int g_profOpStarts, g_profCtrlStarts, g_profCtrlStops;
@@ -238,6 +241,14 @@ std::atomic<int> g_profSleeps;
 
 int ncclCuMemEnable() { return g_cuMemEnabled; }
 int ncclCuMemHostEnable() { return g_cuMemHostEnabled; }
+ncclResult_t ncclCuMemExportPosixFd(ncclIpcFd* fd, hipMemGenericAllocationHandle_t handle) {
+  g_cuMemExportPosixFdCalls++;
+  g_ipcInitsAtExport = g_ipc.inits;
+  *fd = NCCL_INVALID_IPC_FD;
+  if (g_cuMemExportPosixFdResult != ncclSuccess) return g_cuMemExportPosixFdResult;
+  CUCHECK(hipMemExportToShareableHandle(fd, handle, hipMemHandleTypePosixFileDescriptor, 0));
+  return ncclSuccess;
+}
 void ncclSetThreadName(std::thread&, const char*, ...) { g_threadNames++; }
 
 bool ncclProfilerProxyDiagEnabled(void) { return g_proxyDiagEnabled; }
@@ -320,6 +331,8 @@ void ResetProxyMicroFakes() {
   g_ipc.recvFd = NCCL_INVALID_IPC_FD;
   g_shm = ProxyShmFakes{};
   g_cuMemEnabled = g_cuMemHostEnabled = 0;
+  g_cuMemExportPosixFdResult = ncclSuccess;
+  g_ipcInitsAtExport = -1;
   g_threadNames = 0;
   g_proxyDiagEnabled = false;
   g_profOpStarts = g_profCtrlStarts = g_profCtrlStops = 0;
