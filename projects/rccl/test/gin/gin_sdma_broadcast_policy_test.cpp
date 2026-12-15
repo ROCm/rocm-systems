@@ -313,6 +313,36 @@ TEST(BcastFlowChunkBytes, DefaultClampAndAlignment) {
   EXPECT_EQ(bcastFlowChunkBytes(65536 + 23) % 16, (size_t)0);
 }
 
+TEST(BcastFlowStepBytes, SplitsSmallMessagesOverEveryChannel) {
+  // 16 MiB over 128 channels: 128 KiB each instead of 32 slot-sized chunks.
+  EXPECT_EQ(bcastFlowStepBytes(16u << 20, 128, 512u << 10), (size_t)128 << 10);
+  EXPECT_EQ(bcastFlowStepBytes(16u << 20, 64, 512u << 10), (size_t)256 << 10);
+}
+
+TEST(BcastFlowStepBytes, CappedAtTheSlot) {
+  EXPECT_EQ(bcastFlowStepBytes(1ull << 30, 128, 512u << 10), (size_t)512 << 10);
+  EXPECT_EQ(bcastFlowStepBytes(64u << 20, 128, 128u << 10), (size_t)128 << 10);
+}
+
+TEST(BcastFlowStepBytes, AlignedAndAtLeastTheChunkMin) {
+  EXPECT_EQ(bcastFlowStepBytes(64u << 10, 128, 512u << 10), kBroadcastFlowChunkBytesMin);
+  EXPECT_EQ(bcastFlowStepBytes(0, 128, 512u << 10), kBroadcastFlowChunkBytesMin);
+  for (size_t m : {(size_t)1048588, (size_t)4194305, (size_t)50000017, (size_t)1 << 28}) {
+    for (int ctas : {1, 3, 64, 128, 256}) {
+      const size_t s = bcastFlowStepBytes(m, ctas, 256u << 10);
+      EXPECT_EQ(s % 16, (size_t)0) << m << " " << ctas;
+      EXPECT_LE(s, (size_t)256 << 10);
+      EXPECT_GE(s, kBroadcastFlowChunkBytesMin);
+      // ctas chunks of s bytes cover the message unless the slot caps the step.
+      if (s < ((size_t)256 << 10)) EXPECT_GE(s * (size_t)ctas, m) << m << " " << ctas;
+    }
+  }
+}
+
+TEST(BcastFlowStepBytes, ClampsDegenerateInputs) {
+  EXPECT_EQ(bcastFlowStepBytes(1u << 20, 0, 512u << 10), (size_t)512 << 10);
+}
+
 TEST(BcastArchRingMinDefault, Gfx1250HasNoRingDefault) {
   EXPECT_EQ(bcastArchRingMinDefault("gfx1250"), 0u);
   EXPECT_EQ(bcastArchRingMinDefault("gfx1250-strict"), 0u);

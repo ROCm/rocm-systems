@@ -191,13 +191,21 @@ GIN_SDMA_HD inline bool bcastUseRing(size_t msgBytes, size_t count,
 // only), one channel per CTA. Each hop writes into the next rank's per-channel
 // FIFO and signals it point to point, so unlike the SM ring no step waits on a
 // team-wide barrier. Off unless NCCL_GIN_ANVIL_BCAST_FLOW_MIN_BYTES is set, since
-// it provisions ctas * kBroadcastFlowFifoSlots * chunk bytes of FIFO per rank.
+// it provisions ctas * kBroadcastFlowFifoSlots * chunk bytes of FIFO per rank,
+// 512 MiB with the defaults.
 // The FIFO is reached with peer pointers from the world ring order, so the LSA
 // team must cover the world (see bcastUseRing).
+//
+// Defaults from a 4x MI455X sweep (float, out-of-place, December 2026). 128
+// channels with 512 KiB slots beat the default -D 3 tiers at every size from
+// 1 MiB to 1 GiB: 1 MiB 37 vs 62 us, 16 MiB 64 vs 139, 64 MiB 150 vs 284, 1 GiB
+// 1777 vs 1912 (host path 14, 41, 140, 1703). Smaller slots lose at 1 GiB (256
+// KiB 2068, 128 KiB 2263), 64 channels lose from 32 MiB up (1 GiB 3226), and 256
+// channels of 128 KiB lose from 64 MiB up (1 GiB 2954).
 static constexpr int    kBroadcastFlowFifoSlots         = 8;  // == ncclFlowFifoSlots
 static constexpr int    kBroadcastFlowCtasDefault       = 128;
 static constexpr int    kBroadcastFlowCtasMax           = 256;
-static constexpr size_t kBroadcastFlowChunkBytesDefault = 128 * 1024;
+static constexpr size_t kBroadcastFlowChunkBytesDefault = 512 * 1024;
 static constexpr size_t kBroadcastFlowChunkBytesMin     = 4 * 1024;
 static constexpr size_t kBroadcastFlowChunkBytesMax     = 1024 * 1024;
 
@@ -212,7 +220,7 @@ inline int bcastFlowCtas(size_t envCtas) {
   return envCtas > (size_t)kBroadcastFlowCtasMax ? kBroadcastFlowCtasMax : (int)envCtas;
 }
 
-// Bytes one channel moves per Flow step, which is also one FIFO slot.
+// FIFO slot bytes, the most one channel moves per Flow step.
 // NCCL_GIN_ANVIL_BCAST_FLOW_CHUNK_BYTES, unset or 0 for the default; clamped and
 // rounded down to 16 bytes so every chunk starts b128-aligned.
 inline size_t bcastFlowChunkBytes(size_t envBytes) {
@@ -220,6 +228,23 @@ inline size_t bcastFlowChunkBytes(size_t envBytes) {
   if (b < kBroadcastFlowChunkBytesMin) b = kBroadcastFlowChunkBytesMin;
   if (b > kBroadcastFlowChunkBytesMax) b = kBroadcastFlowChunkBytesMax;
   return b & ~(size_t)15;
+}
+
+// Bytes one channel moves per Flow step for a msgBytes launch. Chunks go to the
+// channels round-robin, so slot-sized steps leave channels idle once msgBytes is
+// below ctas * slotBytes (16 MiB over 128 channels with 512 KiB slots keeps 32
+// busy). The step is the message split evenly over the channels, rounded up to
+// 16 bytes so every chunk starts b128-aligned, within [chunk min, slotBytes].
+// Splitting further only adds per-step cost: 2 or 4 steps per channel were
+// slower than 1 at every size from 1 MiB to 1 GiB (4x MI455X, December 2026).
+// slotBytes comes from bcastFlowChunkBytes, so the result is 16-byte aligned.
+GIN_SDMA_HD inline size_t bcastFlowStepBytes(size_t msgBytes, int ctas, size_t slotBytes) {
+  if (ctas < 1) ctas = 1;
+  size_t s = (msgBytes + (size_t)ctas - 1) / (size_t)ctas;
+  s = (s + 15) & ~(size_t)15;
+  if (s < kBroadcastFlowChunkBytesMin) s = kBroadcastFlowChunkBytesMin;
+  if (s > slotBytes) s = slotBytes;
+  return s;
 }
 
 enum class BcastLargeTier { None, Ring, ScatterAG, FlowRing };

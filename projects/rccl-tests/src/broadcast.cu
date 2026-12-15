@@ -73,9 +73,9 @@ thread_local ncclDevResourceRequirements g_bcastLLReq = {};
 #ifdef BC_HAVE_FLOW
 // Flow-ring tier resources, thread_local for the same reason as the LL ones.
 // g_bcastFlowCtas stays 0 unless the requirements provisioned the FIFO, which is
-// what keeps the tier unselectable otherwise. Channel count and chunk size are
+// what keeps the tier unselectable otherwise. Channel count and slot size are
 // fixed at requirements time: the persistent connection state is per channel and
-// the FIFO slot is one chunk.
+// the FIFO is sized in slots. Each launch moves at most one slot per step.
 thread_local int g_bcastFlowCtas = 0;
 thread_local size_t g_bcastFlowChunkBytes = 0;
 thread_local ncclDevResourceHandle g_bcastFlowFifo = {};
@@ -1020,8 +1020,9 @@ struct BcastFlowNoRedOp {};
 // team barrier. Each rank writes only its own output; the remote writes land in
 // FIFOs, which close() leaves consistent for the next launch whatever its root.
 // The chunk split depends only on the message size and grid, so every rank
-// drives each connection through the same number of steps.
-__global__ void __launch_bounds__(512) GinFlowRingBroadcastKernel(ncclWindow_t sendwin, size_t sendoffset, ncclWindow_t recvwin, size_t recvoffset, size_t nBytes, int root, struct ncclDevComm devComm, ncclDevResourceHandle fifo, ncclDevResourceHandle state, size_t chunkBytes) {
+// drives each connection through the same number of steps. stepBytes (at most
+// slotBytes, see bcastFlowStepBytes) is the chunk size.
+__global__ void __launch_bounds__(512) GinFlowRingBroadcastKernel(ncclWindow_t sendwin, size_t sendoffset, ncclWindow_t recvwin, size_t recvoffset, size_t nBytes, int root, struct ncclDevComm devComm, ncclDevResourceHandle fifo, ncclDevResourceHandle state, size_t slotBytes, size_t stepBytes) {
   const ncclTeam world = ncclTeamWorld(devComm);
   const int nRanks = world.nRanks;
   const int rank = world.rank;
@@ -1035,19 +1036,19 @@ __global__ void __launch_bounds__(512) GinFlowRingBroadcastKernel(ncclWindow_t s
   ncclCoopNamedBarrierInit();
   __shared__ ncclFlowShmem flowShmem;
   const ncclFlowConfig<0> cfg{ncclGetResourceBuffer(devComm, fifo), ncclGetResourceBuffer(devComm, state),
-                              (size_t)ncclFlowFifoSlots * chunkBytes, ncclFlowFifoSlots,
+                              (size_t)ncclFlowFifoSlots * slotBytes, ncclFlowFifoSlots,
                               /*connStatesPerChannel=*/1};
   ncclFlowProcessor<0, /*SlicesPerChunk=*/1, /*MaxPeers=*/1, ncclFlowProtocolSimple, BcastFlowCopyOps> flow(
       BcastFlowCopyOps{}, devComm, cfg, sendPeers, 1, recvPeers, 1, blockIdx.x, nWorkerWarps, flowShmem);
 
   const ncclSymPtr<uint8_t> input(sendwin, sendoffset);
   const ncclSymPtr<uint8_t> output(recvwin, recvoffset);
-  const size_t nChunks = (nBytes + chunkBytes - 1) / chunkBytes;
+  const size_t nChunks = (nBytes + stepBytes - 1) / stepBytes;
   ncclFlowNullPtrFn<uint8_t> nullPtr;
   BcastFlowNoRedOp op;
   for (size_t c = blockIdx.x; c < nChunks; c += gridDim.x) {
-    const size_t off = c * chunkBytes;
-    const int n = (int)(nBytes - off < chunkBytes ? nBytes - off : chunkBytes);
+    const size_t off = c * stepBytes;
+    const int n = (int)(nBytes - off < stepBytes ? nBytes - off : stepBytes);
     uint8_t* const dst = (output + off).localPtr();
     if (rank == root) {
       uint8_t* const src = (input + off).localPtr();
@@ -1545,7 +1546,8 @@ testResult_t BroadcastRunColl(void* sendbuff, size_t sendoffset, void* recvbuff,
           struct ncclDevComm* devComm = (struct ncclDevComm*)comm;
           GinFlowRingBroadcastKernel<<<g_bcastFlowCtas, 512, 0, stream>>>(
               (ncclWindow_t)sendbuff, sendoffset, (ncclWindow_t)recvbuff, recvoffset, msgBytes, root, *devComm,
-              g_bcastFlowFifo, g_bcastFlowState, g_bcastFlowChunkBytes);
+              g_bcastFlowFifo, g_bcastFlowState, g_bcastFlowChunkBytes,
+              gin_sdma::bcastFlowStepBytes(msgBytes, g_bcastFlowCtas, g_bcastFlowChunkBytes));
           return testSuccess;
         }
 #endif
