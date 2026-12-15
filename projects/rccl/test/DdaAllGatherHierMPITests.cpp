@@ -10,10 +10,9 @@
  *
  * The receive is 1.5x the fabric scratch, so the kernel runs at least three rounds and reuses both scratch banks.
  * The second test enqueues DDA collectives on their SIMPLE (VMM) kernels, AllGather, AllReduce, ReduceScatter and
- * AlltoAll, right behind it with no sync. The hierarchical kernel has no exit handshake, so a rank may leave it while
- * a peer still reads its scratch. That is safe only while every kernel that writes a peer's scratch waits for that
- * peer to enter first, as the SIMPLE kernels do. The LL and LL128 tiers write peers' scratch without that wait, so
- * the test sizes its collectives to the SIMPLE tier and never uses them.
+ * AlltoAll, right behind it with no sync. The hierarchical kernel closes with every rank it writes to, so no rank
+ * leaves it while a peer still reads its scratch, even though the LL and LL128 tiers write peers' scratch without
+ * waiting for them to enter. The test sizes its collectives to the SIMPLE tier.
  *
  * The comm must group two or more consecutive ranks per device (DPX). The hierarchical tier is off unless
  * RCCL_DDA_AG_HIER=1. That param is cached for the process, so set it before launch. A receive of 1.5x the default

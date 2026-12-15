@@ -91,8 +91,6 @@ test_categories:
       - "NCCL_DEBUG=INFO"
       - "RCCL_TEST_NETSOCKET_MAX_ATTEMPTS=200"
       - "RCCL_TEST_NETSOCKET_SLEEP_MS=100"
-      # Hierarchical DDA AllGather is off unless this is 1. The eligibility cases read the cached param.
-      - "RCCL_DDA_AG_HIER=1"
   standard:
     <<: *fixtures_debug_quick
     description: "Same patterns and env as quick; standard labels."

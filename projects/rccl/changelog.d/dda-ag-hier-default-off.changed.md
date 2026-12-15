@@ -1,1 +1,0 @@
-* `RCCL_DDA_AG_HIER` now defaults to `0`. The hierarchical DDA AllGather stays off unless it is set to `1`. Setting `RCCL_DDA_THRESHOLD`, `RCCL_DDA_LL_THRESHOLD` or `RCCL_DDA_LL128_THRESHOLD` still turns it off.

@@ -7,8 +7,8 @@
  * The ranks form nGroups devices of scaleIn consecutive ranks. A rank's rail is the ranks with its partition
  * index on every device; its siblings are the other ranks of its device. Each rank pushes its chunk to every
  * rail peer and to its siblings, and forwards each rail chunk it receives to its siblings, so a chunk crosses
- * into each device once. Group-0 blocks copy the own chunk; a group-g block splits into pusher warps (to the
- * rail peer g devices ahead) and forwarder warps (from the rail peer g devices behind).
+ * into each device once. Blocks of card offset 0 copy the own chunk; a block of card offset g splits into pusher
+ * warps (to the rail peer g devices ahead) and forwarder warps (from the rail peer g devices behind).
  *
  * User buffers are not registered, so every remote write lands in the receiver's scratch at the owner's slot
  * and the receiver copies it to recvbuff. A receive larger than the scratch runs in rounds that alternate
@@ -65,21 +65,44 @@ __device__ __forceinline__ void agHierWaitPackage(uint32_t* abortFlag, const Fab
   }
 }
 
-// Loads 16 B lines lo, lo + stride, ... < hi of src, then hands each line to store.
+// One 16 B line of a user buffer. kAligned=false reads and writes it at any address (the lines of scratch are always
+// aligned). Whether a rank's user buffers are aligned never reaches the wire, so ranks may differ.
+template <bool kAligned>
+__device__ __forceinline__ uint4 ddaAgHierLoadLine(const uint4* src) {
+  if constexpr (kAligned) {
+    return *src;
+  } else {
+    uint4 v;
+    __builtin_memcpy(&v, src, sizeof(v));
+    return v;
+  }
+}
+
+template <bool kAligned>
+__device__ __forceinline__ void ddaAgHierStoreLine(uint4* dst, uint4 v) {
+  if constexpr (kAligned) {
+    *dst = v;
+  } else {
+    __builtin_memcpy(dst, &v, sizeof(v));
+  }
+}
+
+// Loads 16 B lines lo, lo + stride, ... < hi of src, then hands each line to store. kSrcAligned=false loads from a
+// user buffer at any address.
 // Groups of kDdaAgHierUnroll lines are loaded before any of them is stored. Plain loads: a scratch line written by
 // another GPU is read only after the leader's system-scope acquire of its flag and the block-scope sync that follows.
-template <typename Store>
+template <bool kSrcAligned, typename Store>
 __device__ __forceinline__ void ddaAgHierScatter(const uint4* src, size_t lo, size_t hi, size_t stride, Store store) {
   constexpr int kUnroll = kDdaAgHierUnroll;
   size_t i = lo;
   for (; i + (kUnroll - 1) * stride < hi; i += kUnroll * stride) {
     uint4 v[kUnroll];
 #pragma unroll
-    for (int u = 0; u < kUnroll; ++u) v[u] = src[i + u * stride];
+    for (int u = 0; u < kUnroll; ++u) v[u] = ddaAgHierLoadLine<kSrcAligned>(src + i + u * stride);
 #pragma unroll
     for (int u = 0; u < kUnroll; ++u) store(i + u * stride, v[u]);
   }
-  for (; i < hi; i += stride) store(i, src[i]);
+  for (; i < hi; i += stride) store(i, ddaAgHierLoadLine<kSrcAligned>(src + i));
 }
 
 // count is the per-rank chunk in elements, a multiple of 16 B. It goes in rounds of windowLines 16 B lines; round r
@@ -92,13 +115,16 @@ __device__ __forceinline__ void ddaAgHierScatter(const uint4* src, size_t lo, si
 // rank reads what a rank writes, so after round r a block posts release r to every other rank, and before round r
 // it waits for release r - 2 from each. Piece flag values run on across units and rounds (seq), and each flag slot
 // has one writer:
-//   group 0:  chunk i is copied to recvbuff and the siblings, then seq + i is posted to each sibling;
-//   group g:  pushers write chunk i to the rail peer g ahead and post seq + i to it; forwarders wait for seq + i
+//   offset 0: chunk i is copied to recvbuff and the siblings, then seq + i is posted to each sibling;
+//   offset g: pushers write chunk i to the rail peer g ahead and post seq + i to it; forwarders wait for seq + i
 //             from the rail peer g behind, copy the chunk to recvbuff and the siblings, and post seq + i to each
 //             sibling.
 // The drain of the siblings' chunk i - 1 from this rank's scratch overlaps chunk i's transfer. Every wait is on
 // an earlier post, so the waits cannot form a cycle.
-template <typename T>
+//
+// kAligned says this rank's sendbuff and recvbuff are 16 B aligned; false accesses them at any address. It picks only
+// this rank's user-buffer accesses, never the tier, the wire or the flags, so ranks may differ.
+template <typename T, bool kAligned = true>
 __launch_bounds__(256)
   // recvbuff and sendbuff are not __restrict__: an in-place call passes sendbuff == recvbuff + selfRank * count.
   __global__ void ddaAllGatherFabricHier(T* const* __restrict__ ipcbuffs, T* recvbuff, const T* sendbuff,
@@ -134,7 +160,7 @@ __launch_bounds__(256)
   const int nUnitRows = nGroups * nG0Blocks;
   const int nUnits = nG0Blocks + (nGroups - 1) * nGroupBlocks;
 
-  // Half of each block pushes and half forwards in a group-g unit, threads numbered over the half.
+  // Half of each block pushes and half forwards in a unit of card offset g, threads numbered over the half.
   // WARP_SIZE, not warpSize: ncclCoopWarpSpan counts warps the same way (32 on gfx1250).
   const int lane = static_cast<int>(threadIdx.x) % WARP_SIZE;
   const int warp = static_cast<int>(threadIdx.x) / WARP_SIZE;
@@ -213,17 +239,19 @@ __launch_bounds__(256)
     // Stores one line into recvbuff at recvOff (unless writeRecv is false) and into every sibling's scratch at
     // scratchOff.
     auto storeRecvAndSiblings = [&](size_t recvOff, size_t scratchOff, size_t line, uint4 v, bool writeRecv) {
-      if (writeRecv) recvLines[recvOff + line] = v;
+      if (writeRecv) ddaAgHierStoreLine<kAligned>(recvLines + recvOff + line, v);
 #pragma unroll
       for (int d = 1; d < kDdaAgHierMaxScaleIn; ++d) {
         if (d < scaleIn) scratchOf(sibling(d))[scratchOff + line] = v;
       }
     };
     for (int unit = block; unit < nUnits; unit += nBlocks) {
-      const int group = unit < nUnitRows ? unit % nGroups : 1 + (unit - nUnitRows) % (nGroups - 1);
+      // 0 for this rank's own device, g for the rail peer g devices ahead (pushers) or behind (forwarders). It is a
+      // card offset, not a device index.
+      const int cardOffset = unit < nUnitRows ? unit % nGroups : 1 + (unit - nUnitRows) % (nGroups - 1);
       const int groupBlock = unit < nUnitRows ? unit / nGroups : nG0Blocks + (unit - nUnitRows) / (nGroups - 1);
 
-      if (group == 0) {
+      if (cardOffset == 0) {
         const unsigned n = blockChunks(groupBlock, nG0Blocks, g0Chunks);
         const int t = static_cast<int>(threadIdx.x);
         const int tn = static_cast<int>(blockDim.x);
@@ -241,7 +269,7 @@ __launch_bounds__(256)
         for (unsigned i = 0; i <= n; ++i) {
           if (i < n) {
             auto [lo, hi] = range(i);
-            ddaAgHierScatter(sendLines, lo + t, hi, tn,
+            ddaAgHierScatter<kAligned>(sendLines, lo + t, hi, tn,
                                     [&](size_t line, uint4 v) {
                                       storeRecvAndSiblings(ownRecv, ownScratch, line, v, !inPlace);
                                     });
@@ -256,7 +284,8 @@ __launch_bounds__(256)
                 const int sib = sibling(d);
                 const uint4* const src = selfScratch + scratchSlot(sib);
                 uint4* const dst = recvLines + recvSlot(sib);
-                ddaAgHierScatter(src, lo + t, hi, tn, [&](size_t line, uint4 v) { dst[line] = v; });
+                ddaAgHierScatter<true>(src, lo + t, hi, tn,
+                                       [&](size_t line, uint4 v) { ddaAgHierStoreLine<kAligned>(dst + line, v); });
               }
             }
           }
@@ -284,7 +313,7 @@ __launch_bounds__(256)
         return {lo, lo + gChunkLines < roundLines ? lo + gChunkLines : roundLines};
       };
       if (pusher) {
-        const int to = cardAt(group) * scaleIn + local;
+        const int to = cardAt(cardOffset) * scaleIn + local;
         uint4* const toSlot = scratchOf(to) + ownScratch;
         // The pushers write only into `to`, so they wait for that rank alone to enter the launch.
         if (round == 0) {
@@ -295,13 +324,13 @@ __launch_bounds__(256)
         }
         for (unsigned i = 0; i < n; ++i) {
           auto [lo, hi] = range(i);
-          ddaAgHierScatter(sendLines, lo + ht, hi, htn, [&](size_t line, uint4 v) { toSlot[line] = v; });
+          ddaAgHierScatter<kAligned>(sendLines, lo + ht, hi, htn, [&](size_t line, uint4 v) { toSlot[line] = v; });
           // Orders every pusher warp's stores before the leader's system-scope flag post.
           half.sync();
           if (ht == 0) barrier.epochStorePiece(to, epoch, seq + i);
         }
       } else if (forwarder) {
-        const int fromCard = cardAt(-group);
+        const int fromCard = cardAt(-cardOffset);
         const int from = fromCard * scaleIn + local;
         const uint4* const fromSrc = selfScratch + scratchSlot(from);
         const size_t fromScratch = scratchSlot(from);
@@ -327,7 +356,8 @@ __launch_bounds__(256)
                 const int owner = fromCard * scaleIn + (sib - card * scaleIn);
                 const uint4* const src = selfScratch + scratchSlot(owner);
                 uint4* const dst = recvLines + recvSlot(owner);
-                ddaAgHierScatter(src, lo + ht, hi, htn, [&](size_t line, uint4 v) { dst[line] = v; });
+                ddaAgHierScatter<true>(src, lo + ht, hi, htn,
+                                       [&](size_t line, uint4 v) { ddaAgHierStoreLine<kAligned>(dst + line, v); });
               }
             }
           }
@@ -339,7 +369,7 @@ __launch_bounds__(256)
             half.sync();
             // The chunk is in this rank's scratch. Remote-write it to the siblings' scratch, at the slot of its owner,
             // and copy it to recvbuff.
-            ddaAgHierScatter(fromSrc, lo + ht, hi, htn, [&](size_t line, uint4 v) {
+            ddaAgHierScatter<true>(fromSrc, lo + ht, hi, htn, [&](size_t line, uint4 v) {
               storeRecvAndSiblings(fromRecv, fromScratch, line, v, /*writeRecv=*/true);
             });
             // Orders every forwarder warp's stores before the leader's system-scope release fence and flag posts.
@@ -364,11 +394,21 @@ __launch_bounds__(256)
     }
   }
 
-  // No exit handshake: a rank's scratch is read only by that rank, and only after it has waited for every chunk
-  // written to it, so no data write to it is still in flight here. A peer may still be reading its own scratch, so a
-  // later kernel that writes a peer's scratch must wait for that peer to enter first, as this one does. Every piece
-  // post is below epoch + 2 + seqBound, the next launch's epoch.
-  barrier.epochEnd(epoch, seqBound);
+  // Close with every rank this rank writes to: none may exit while this rank still reads what it wrote, since its
+  // next DDA kernel may write this scratch without an entry handshake (the LL tiers), and no release covers the
+  // last two rounds. The close piece is above every piece post (epoch + 2 + piece, piece < seqBound) and, with
+  // epochEnd's extra step, below the next launch's epoch.
+  __syncthreads();
+  const unsigned closePiece = seqBound;
+  for (int i = static_cast<int>(threadIdx.x); i < nPeers; i += static_cast<int>(blockDim.x)) {
+    cuda::atomic_thread_fence(cuda::memory_order_release, cuda::thread_scope_system);
+    barrier.epochStorePieceRelaxed(peerOf(i), epoch, closePiece);
+  }
+  for (int i = static_cast<int>(threadIdx.x); i < nPeers; i += static_cast<int>(blockDim.x)) {
+    agHierWait(barrier.abortFlag(), const_cast<FlagType*>(barrier.epochFlagFrom(peerOf(i))), epoch + 2 + closePiece);
+  }
+  __syncthreads();
+  barrier.epochEnd(epoch, seqBound + 1);
 }
 
 } // namespace dda::common

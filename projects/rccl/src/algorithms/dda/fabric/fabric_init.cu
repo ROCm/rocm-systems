@@ -11,6 +11,7 @@
 #include "checks.h"
 #include "comm.h"
 #include "debug.h"
+#include "hier_scale_in.h"
 #include "algorithms/dda/dda_init_detail.h"
 #include "algorithms/dda/fabric/fabric_gpu_barrier.h"
 #include "algorithms/dda/fabric/fabric_mem_handler.h"
@@ -39,21 +40,9 @@ RCCL_PARAM(DdaFabricBufferSizeForScratch, "DDA_FABRIC_BUFFER_SIZE", -1);
 RCCL_PARAM(DdaA2APushPeerEpoch, "DDA_A2A_PUSH_PEER_EPOCH", 1);
 
 // Ranks per physical device when the ranks form two or more equal groups of consecutive ranks per device (the
-// partitions of a GPU in DPX), else 0. Same rule as the symmetric kernels' computeHierScaleInSize.
+// partitions of a GPU in DPX), else 0. The rule is shared with the symmetric kernels (hier_scale_in.h).
 static int ddaFabricHierScaleIn(const ncclComm* comm) {
-  const ncclPeerInfo* peerInfo = comm->peerInfo;
-  const int nRanks = comm->nRanks;
-  if (peerInfo == nullptr || nRanks < 4) return 0;
-  auto sameCard = [&](int a, int b) {
-    return peerInfo[a].hostHash == peerInfo[b].hostHash && (peerInfo[a].busId & ~0xfLL) == (peerInfo[b].busId & ~0xfLL);
-  };
-  int size = 1;
-  while (size < nRanks && sameCard(size, 0)) size++;
-  if (size < 2 || size == nRanks || nRanks % size != 0) return 0;
-  for (int r = 1; r < nRanks; r++) {
-    if (sameCard(r, r - 1) != (r % size != 0)) return 0;
-  }
-  return size;
+  return rcclHierScaleInSize(comm->peerInfo, comm->nRanks);
 }
 
 bool ncclDdaUseFabricPath(ncclComm* comm) {

@@ -200,33 +200,14 @@ public:
     __syncthreads();
   }
 
-  // The post half of epochSignalWaitPeers: posts epoch to every peerOf(i), i < nPeers, and does not wait. A caller
-  // waits for a peer's epoch before it first writes to that peer.
+  // Posts epoch to every peerOf(i), i < nPeers, and does not wait. A caller waits for a peer's epoch before it first
+  // writes to that peer.
   template <typename PeerOf>
   __device__ __forceinline__ void epochSignalPeers(int nPeers, PeerOf peerOf, FlagType epoch) {
     for (int i = threadIdx.x; i < nPeers; i += blockDim.x) {
       __scoped_atomic_store_n(peerFlags_[peerOf(i)] + getEpochFlagIdx(selfRank_, blockIdx.x), epoch, __ATOMIC_RELEASE,
                               __MEMORY_SCOPE_SYSTEM);
     }
-  }
-
-  // Entry handshake with nPeers ranks, peerOf(i) for i < nPeers, each of which handshakes with this rank too: posts
-  // epoch to all of them, then waits for all. Every post precedes every wait, so it cannot deadlock.
-  template <typename PeerOf>
-  __device__ __forceinline__ void epochSignalWaitPeers(int nPeers, PeerOf peerOf, FlagType epoch) {
-    for (int i = threadIdx.x; i < nPeers; i += blockDim.x) {
-      __scoped_atomic_store_n(peerFlags_[peerOf(i)] + getEpochFlagIdx(selfRank_, blockIdx.x), epoch, __ATOMIC_RELEASE,
-                              __MEMORY_SCOPE_SYSTEM);
-    }
-    for (int i = threadIdx.x; i < nPeers; i += blockDim.x) {
-      const FlagType* flag = epochFlagFrom(peerOf(i));
-      int spins = 0;
-      while (static_cast<int32_t>(__scoped_atomic_load_n(flag, __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM) - epoch) < 0) {
-        if (params_.abortSpinTick(spins)) break;
-      }
-    }
-    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "");
-    __syncthreads();
   }
 
   // Posts value to rank `to` once every store of the block has completed.
@@ -243,13 +224,8 @@ public:
   __device__ __forceinline__ void epochPostPiece(int to, FlagType epoch, unsigned piece) {
     epochPost(to, epoch + 2 + piece);
   }
-  // epochPostPiece without the store drain, for a block posting one piece to several ranks: call orderDestWrites()
-  // once, then this for each rank.
-  __device__ __forceinline__ void epochPostPieceDrained(int to, FlagType epoch, unsigned piece) {
-    if (threadIdx.x == 0) epochStorePiece(to, epoch, piece);
-  }
-  // The store of epochPostPieceDrained from whichever single thread calls it, for a warp group that drains its own
-  // stores (drainWaveWrites plus a sync of its waves) and posts from its leader.
+  // The piece post from whichever single thread calls it, for a warp group that drains its own stores
+  // (drainWaveWrites plus a sync of its waves) and posts from its leader.
   __device__ __forceinline__ void epochStorePiece(int to, FlagType epoch, unsigned piece) {
     __builtin_amdgcn_fence(__ATOMIC_RELEASE, "");
     epochStorePieceRelaxed(to, epoch, piece);
@@ -259,21 +235,6 @@ public:
   __device__ __forceinline__ void epochStorePieceRelaxed(int to, FlagType epoch, unsigned piece) {
     __scoped_atomic_store_n(peerFlags_[to] + getEpochFlagIdx(selfRank_, blockIdx.x), epoch + 2 + piece,
                             __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
-  }
-  // epochWaitPiece for one wave: lane 0 polls and the wave goes on alone. Every lane must call it; the wavefront
-  // fences publish lane 0's acquire to the other lanes.
-  __device__ __forceinline__ void epochWaitPieceWave(const FlagType* ready, FlagType epoch, unsigned piece) const {
-    if (threadIdx.x % warpSize == 0) {
-      const FlagType want = epoch + 2 + piece;
-      int spins = 0;
-      while (static_cast<int32_t>(__scoped_atomic_load_n(ready, __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM) - want) < 0) {
-        if (params_.abortSpinTick(spins)) break;
-      }
-      __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "");
-    }
-    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "wavefront");
-    __builtin_amdgcn_wave_barrier();
-    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "wavefront");
   }
 
   __device__ __forceinline__ void epochWaitPiece(const FlagType* ready, FlagType epoch, unsigned piece) {

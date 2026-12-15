@@ -99,9 +99,10 @@ typedef enum {
   // Reporting only (rcclGetCollImplInfo / rcclSymKGetInfo): a symmetric dispatch that
   // resolves to a Tensor Data Mover kernel. Live dispatch always tags RCCL_SYMMETRIC.
   RCCL_SYMMETRIC_TDM,
-  RCCL_DDA_FABRIC_HIER, // DDA fabric, hierarchical AllGather (rail alltoall + sibling broadcast)
   RCCL_AG_GIN_SDMA,     // AllGather via GIN LSA/SDMA
   RCCL_HOST_HIER_ALLREDUCE, // AllReduce as intra-host RS, inter-host AR, intra-host AG on split comms
+  // Appended so the values of the entries above stay stable.
+  RCCL_DDA_FABRIC_HIER, // DDA fabric, hierarchical AllGather (rail alltoall + sibling broadcast)
   RCCL_ALGO_COUNT
 } rcclAddonAlgos_t;
 
@@ -405,6 +406,7 @@ RCCL_PARAM_DECLARE(DdaLL);
 RCCL_PARAM_DECLARE(DdaLLThreshold);
 RCCL_PARAM_DECLARE(DdaLL128);
 RCCL_PARAM_DECLARE(DdaLL128Threshold);
+RCCL_PARAM_DECLARE(DdaAgHier);
 RCCL_PARAM_DECLARE(DdaEnable);
 // Defined in enqueue.cc. When 0, addon launches through rcclAddonLaunch skip doneEvent
 // wait/record; destroy/abort must device-sync before tearing down peer mappings.

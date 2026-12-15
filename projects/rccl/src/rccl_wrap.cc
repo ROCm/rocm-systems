@@ -120,6 +120,9 @@ RCCL_PARAM(DdaLL128AsyncWire, "DDA_LL128_ASYNC_WIRE", 0);
 RCCL_PARAM(DdaLL128ArPeerParallel, "DDA_LL128_AR_PEER_PARALLEL", 1);
 RCCL_PARAM(DdaLL128, "DDA_LL128", kDdaThresholdUnset);
 RCCL_PARAM(DdaLL128Threshold, "DDA_LL128_THRESHOLD", kDdaThresholdUnset);
+// 0 (default) leaves the hierarchical fabric AllGather off, and the scratch it needs unrequested. 1 lets the
+// selector take it inside the arch table's ddaAgHier window.
+RCCL_PARAM(DdaAgHier, "DDA_AG_HIER", 0);
 // Broadcast DDA: unset follows the arch table (any Broadcast DDA tier), 0 off, >0 on.
 RCCL_PARAM(DdaBc, "DDA_BC", kDdaThresholdUnset);
 // Cap in total bytes of the IPC LL one-shot of AllReduce and ReduceScatter: unset follows the table, 0 off.
@@ -1779,8 +1782,9 @@ size_t rcclDdaScratchPayloadCap(const ncclComm* comm) {
     // ddaScratch, so that window must fit. AR 2-shot uses ceARTmpBuf.
     if (i != (int)ncclFuncAllReduce) bump(table->ceNonRegMax[i]);
   }
-  // The hierarchical AllGather stages every chunk in scratch, in rounds once a receive outgrows it.
-  if (rcclDdaAgHierTableOn(table)) bump(table->ddaAgHierScratchBytes);
+  // The hierarchical AllGather stages every chunk in scratch, in rounds once a receive outgrows it. Only when
+  // RCCL_DDA_AG_HIER enables it: the switch that turns the algorithm off also stops it asking for scratch.
+  if (rcclParamDdaAgHier() && rcclDdaAgHierTableOn(table)) bump(table->ddaAgHierScratchBytes);
   return cap;
 }
 

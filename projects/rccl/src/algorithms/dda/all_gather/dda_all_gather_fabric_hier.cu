@@ -23,9 +23,8 @@
 #include <cstdint>
 #include <utility>
 
-// RCCL_DDA_AG_HIER: 0 (default) leaves the hierarchical fabric AllGather off. 1 lets the selector take it inside
-// the arch table's ddaAgHier window.
-RCCL_PARAM(DdaAgHier, "DDA_AG_HIER", 0);
+// RCCL_DDA_AG_HIER (0 by default, defined in rccl_wrap.cc beside the selector that reads it) leaves the hierarchical
+// fabric AllGather off; 1 lets the selector take it inside the arch table's ddaAgHier window.
 // RCCL_DDA_AG_HIER_BLOCKS: grid size, at most the init block cap. 0 (default) = 72 up to 32 MiB of total message
 // size, 96 above.
 // Must be the same on every rank.
@@ -120,10 +119,15 @@ static ncclResult_t ncclAllGatherDdaFabricHierBytes(const void* sendbuff, void* 
        nRounds, windowLines * sizeof(uint4));
 
   const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
-  hipExtLaunchKernelGGL((dda::common::ddaAllGatherFabricHier<int8_t>), grid, block, 0, stream,
-                        /*startEvent=*/nullptr, stopEvent, /*flags=*/0, d_ipcbuffs, static_cast<int8_t*>(recvbuff),
-                        static_cast<const int8_t*>(sendbuff), bytes, comm->rank, nRanks, scaleIn, chunkLines,
-                        windowLines, barrierHost);
+  // Alignment differs between ranks, so it only picks this rank's user-buffer access, never the wire.
+  const bool aligned = dda::common::ddaUserBuffers16ByteAligned(sendbuff, recvbuff);
+  dda::common::ddaPickAligned(aligned, [&](auto a) {
+    constexpr bool kAligned = decltype(a)::value;
+    hipExtLaunchKernelGGL((dda::common::ddaAllGatherFabricHier<int8_t, kAligned>), grid, block, 0, stream,
+                          /*startEvent=*/nullptr, stopEvent, /*flags=*/0, d_ipcbuffs, static_cast<int8_t*>(recvbuff),
+                          static_cast<const int8_t*>(sendbuff), bytes, comm->rank, nRanks, scaleIn, chunkLines,
+                          windowLines, barrierHost);
+  });
   CUDACHECK(cudaGetLastError());
   return ncclSuccess;
 }
@@ -132,6 +136,8 @@ static ncclResult_t ncclAllGatherDdaFabricHierBytes(const void* sendbuff, void* 
 
 bool ncclAllGatherDdaFabricHierEligible(ncclComm* comm, const void* sendbuff, void* recvbuff, size_t sendcount,
                                         ncclDataType_t datatype) {
+  (void)sendbuff;
+  (void)recvbuff;
   if (!rcclParamDdaAgHier()) {
     return false;
   }
@@ -160,9 +166,11 @@ bool ncclAllGatherDdaFabricHierEligible(ncclComm* comm, const void* sendbuff, vo
   if (ddaAllGatherFabricHierWindowLines(comm, bytes) == 0) {
     return false;
   }
-  // The kernel moves 16-byte lines of both user buffers. In-place calls (sendbuff == recvbuff + rank * bytes) are
-  // supported: the kernel skips the own-chunk copy into recvbuff.
-  if (bytes % 16 != 0 || !dda::common::ddaUserBuffers16ByteAligned(sendbuff, recvbuff)) {
+  // The kernel moves 16-byte lines, so the size must be a multiple of 16 B. Buffer alignment is not checked: it differs
+  // between ranks, and every rank has to take the same path; an unaligned rank launches the any-address kernel.
+  // In-place calls (sendbuff == recvbuff + rank * bytes) are supported: the kernel skips the own-chunk copy into
+  // recvbuff.
+  if (bytes % 16 != 0) {
     return false;
   }
   return true;

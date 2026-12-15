@@ -269,6 +269,7 @@ set(SRC_FILES
   include/graph.h
   include/group.h
   include/hier_host.h
+  include/hier_scale_in.h
   include/hip_rocm_version_info.h
   include/ib_gid_utils.h
   include/ibvcore.h

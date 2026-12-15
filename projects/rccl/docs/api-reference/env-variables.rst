@@ -1983,7 +1983,8 @@ threshold table introduced for gfx1250.
           to 512 MiB on 4 or more nodes. Messages outside the window use the other
           tiers. Setting ``RCCL_DDA_THRESHOLD``, ``RCCL_DDA_LL_THRESHOLD`` or
           ``RCCL_DDA_LL128_THRESHOLD`` also turns it off, so those thresholds keep
-          their meaning. Has no effect when ``RCCL_DDA_ENABLE=0``.
+          their meaning. Has no effect when ``RCCL_DDA_ENABLE=0``. Disabled, it
+          also leaves the scratch it needs out of the fabric scratch request.
       - | ``0``: Disabled; ``ncclAllGather`` uses the other DDA tiers or its
           non-DDA path (default).
         | ``1``: Enabled inside the arch table window.
