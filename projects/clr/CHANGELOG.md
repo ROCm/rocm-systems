@@ -4,6 +4,10 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 ## HIP 7.19.0 for ROCm 10.4.0
 
+### Added
+
+* `hipDeviceGetAttribute` now reports support for host and host-NUMA virtual memory allocations through `hipDeviceAttributeHostVirtualMemoryManagementSupported` and `hipDeviceAttributeHostNumaVirtualMemoryManagementSupported`, respectively.
+
 ### Resolved issues
 
 * Fixed an issue where calling `hiprtcCompileProgram` more than once on the same `hiprtcProgram` failed with `HIPRTC_ERROR_COMPILATION` due to duplicate symbol linker errors. Repeated compilation of the same program is now supported as expected.

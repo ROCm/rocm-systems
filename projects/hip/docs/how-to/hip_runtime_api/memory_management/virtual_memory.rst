@@ -90,6 +90,14 @@ interpreted:
 * ``hipMemLocationTypeHostNumaCurrent``: host memory on the NUMA node closest to
   the CPU of the calling thread. ``location.id`` is ignored.
 
+For host-backed allocations, also use :cpp:func:`hipDeviceGetAttribute` to
+check that the attribute for the requested location is nonzero:
+
+* ``hipDeviceAttributeHostVirtualMemoryManagementSupported`` for
+  ``hipMemLocationTypeHost``.
+* ``hipDeviceAttributeHostNumaVirtualMemoryManagementSupported`` for
+  ``hipMemLocationTypeHostNuma`` or ``hipMemLocationTypeHostNumaCurrent``.
+
 The allocated memory must be aligned with the appropriate granularity. The
 granularity value can be queried with :cpp:func:`hipMemGetAllocationGranularity`,
 and its value depends on the target device hardware and the type of memory

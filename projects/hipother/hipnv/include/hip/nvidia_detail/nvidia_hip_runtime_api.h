@@ -29,6 +29,7 @@
 #define CUDA_12020 12020
 #define CUDA_12030 12030
 #define CUDA_12080 12080
+#define CUDA_12090 12090
 #define CUDA_13000 13000
 #define CUDA_13010 13010
 #define CUDA_13020 13020
@@ -3191,7 +3192,15 @@ inline static hipError_t hipDeviceGetAttribute(int* pi, hipDeviceAttribute_t att
     case hipDeviceAttributeDmaBufSupported:
       return hipCUResultTohipError(
           cuDeviceGetAttribute(pi, CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED, device));
+#if CUDA_VERSION >= CUDA_12090
+    case hipDeviceAttributeHostNumaVirtualMemoryManagementSupported:
+      return hipCUResultTohipError(cuDeviceGetAttribute(
+          pi, CU_DEVICE_ATTRIBUTE_HOST_NUMA_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED, device));
+#endif  // CUDA_VERSION >= CUDA_12090
 #if CUDA_VERSION >= CUDA_13000
+    case hipDeviceAttributeHostVirtualMemoryManagementSupported:
+      return hipCUResultTohipError(cuDeviceGetAttribute(
+          pi, CU_DEVICE_ATTRIBUTE_HOST_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED, device));
     case hipDeviceAttributeHostAllocDmaBufSupported:
       return hipCUResultTohipError(
           cuDeviceGetAttribute(pi, CU_DEVICE_ATTRIBUTE_HOST_ALLOC_DMA_BUF_SUPPORTED, device));

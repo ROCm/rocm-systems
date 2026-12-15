@@ -613,6 +613,10 @@ inline constexpr char const kWarpVoteUnsupported[] =
     "warp vote is not supported on this device.";
 inline constexpr char const kVmmUnsupported[] =
     "virtual memory management (VMM) is not supported.";
+inline constexpr char const kHostVmmUnsupported[] =
+    "host virtual memory management is not supported.";
+inline constexpr char const kHostNumaVmmUnsupported[] =
+    "host NUMA virtual memory management is not supported.";
 inline constexpr char const kFineGrainHwUnsupported[] =
     "fine-grained memory / atomic hardware support is not available on this device.";
 inline constexpr char const kTextureImageUnsupported[] =

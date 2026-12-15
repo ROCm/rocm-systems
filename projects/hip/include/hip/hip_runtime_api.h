@@ -602,6 +602,8 @@ typedef enum hipDeviceAttribute_t {
                                                   ///< giving the scope at which GPUDirect RDMA
                                                   ///< writes are naturally ordered, i.e. visible
                                                   ///< without an explicit flush
+  hipDeviceAttributeHostVirtualMemoryManagementSupported,      ///< VMM support for host memory.
+  hipDeviceAttributeHostNumaVirtualMemoryManagementSupported,  ///< VMM support for host NUMA nodes.
 
   hipDeviceAttributeCudaCompatibleEnd = 9999,
   hipDeviceAttributeAmdSpecificBegin = 10000,
@@ -10699,11 +10701,17 @@ hipError_t hipMemAddressReserve(void** ptr, size_t size, size_t alignment, void*
  * @param [in] flags - currently unused, must be zero.
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported
  *
- * This API creates a memory allocation on the target device specified through the prop structure.
- * The prop allocation type must be specified as either #hipMemAllocationTypePinned or
- * #hipMemAllocationTypeUncached.
- * The prop location type must be specified as #hipMemLocationTypeDevice or #hipMemLocationTypeHost.
+ * The allocation type must be #hipMemAllocationTypePinned or #hipMemAllocationTypeUncached.
+ * The location type must be #hipMemLocationTypeDevice, #hipMemLocationTypeHost,
+ * #hipMemLocationTypeHostNuma, or #hipMemLocationTypeHostNumaCurrent.
  * Any other value results in #hipErrorInvalidValue.
+ *
+ * @note #hipDeviceAttributeVirtualMemoryManagementSupported alone does not imply support for
+ * host-backed allocations. Use #hipDeviceGetAttribute on the current device to verify that
+ * the attribute corresponding to @c prop->location.type is nonzero:
+ * - #hipMemLocationTypeHost: #hipDeviceAttributeHostVirtualMemoryManagementSupported.
+ * - #hipMemLocationTypeHostNuma or #hipMemLocationTypeHostNumaCurrent:
+ *   #hipDeviceAttributeHostNumaVirtualMemoryManagementSupported.
  *
  */
 hipError_t hipMemCreate(hipMemGenericAllocationHandle_t* handle, size_t size,

@@ -96,6 +96,7 @@ HIP_TEST_CASE(Unit_hipMemImportFromShareableHandle_HostBackedAlloc) {
   hipDevice_t device;
   HIP_CHECK(hipDeviceGet(&device, 0));
   checkVMMSupported(device);
+  checkHostVMMSupported(device);
   checkHostAllocDmaBufSupported(device);
 
   hipMemAllocationProp prop = {};

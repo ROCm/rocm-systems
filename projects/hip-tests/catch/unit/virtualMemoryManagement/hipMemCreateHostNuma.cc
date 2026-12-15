@@ -133,6 +133,7 @@ HIP_TEST_CASE(Unit_hipMemCreate_HostNuma_BasicAllocDealloc) {
   hipDevice_t device;
   HIP_CHECK(hipDeviceGet(&device, 0));
   checkVMMSupported(device);
+  checkHostNumaVMMSupported(device);
 
   if (numa_available() < 0) {
     HIP_SKIP_TEST(HipTest::SkipReason::kHostNumaUnavailable);
@@ -190,6 +191,7 @@ HIP_TEST_CASE(Unit_hipMemCreate_HostNuma_ChkDev2HstMemcpy) {
   hipDevice_t device;
   HIP_CHECK(hipDeviceGet(&device, 0));
   checkVMMSupported(device);
+  checkHostNumaVMMSupported(device);
 
   if (numa_available() < 0) {
     HIP_SKIP_TEST(HipTest::SkipReason::kHostNumaUnavailable);
@@ -266,6 +268,7 @@ HIP_TEST_CASE(Unit_hipMemCreate_HostNuma_ChkWithKerLaunch) {
   hipDevice_t device;
   HIP_CHECK(hipDeviceGet(&device, 0));
   checkVMMSupported(device);
+  checkHostNumaVMMSupported(device);
 
   if (numa_available() < 0) {
     HIP_SKIP_TEST(HipTest::SkipReason::kHostNumaUnavailable);
@@ -355,6 +358,7 @@ HIP_TEST_CASE(Unit_hipMemCreate_HostNuma_HostAndDeviceAccess) {
   hipDevice_t device;
   HIP_CHECK(hipDeviceGet(&device, 0));
   checkVMMSupported(device);
+  checkHostNumaVMMSupported(device);
 
   if (numa_available() < 0) {
     HIP_SKIP_TEST(HipTest::SkipReason::kHostNumaUnavailable);
@@ -453,6 +457,7 @@ HIP_TEST_CASE(Unit_hipMemCreate_HostNuma_NumaTypedAccess) {
   hipDevice_t device;
   HIP_CHECK(hipDeviceGet(&device, 0));
   checkVMMSupported(device);
+  checkHostNumaVMMSupported(device);
 
   if (numa_available() < 0) {
     HIP_SKIP_TEST(HipTest::SkipReason::kHostNumaUnavailable);

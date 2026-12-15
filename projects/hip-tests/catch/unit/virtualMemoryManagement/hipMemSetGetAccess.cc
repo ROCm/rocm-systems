@@ -1498,6 +1498,7 @@ HIP_TEST_CASE(Unit_hipMemSetAccessHostDevice_hostalloc) {
   REQUIRE(hipSetDevice(0) == hipSuccess);
 
   checkVMMSupported(0);
+  checkHostVMMSupported(0);
 
   // ---- Describe a HOST-backed allocation (NUMA-unaware) ----
   hipMemAllocationProp prop{};
