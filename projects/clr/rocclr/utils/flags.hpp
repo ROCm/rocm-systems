@@ -268,7 +268,9 @@ release(bool, DEBUG_HIP_GRAPH_CLASSIC_PATH, false,                            \
         "Force GraphExecClassic (classic topological path) regardless of "    \
         "GPU_ENABLE_PAL, for testing on Linux")                                \
 release(bool, DEBUG_HIP_GRAPH_SEPARATE_BRANCH, false,                         \
-        "On gfx1201 prefer a different queue-pool parity for a single graph branch") \
+        "Opt-in. On gfx1201 with GPU_MAX_HW_QUEUES=4, DEBUG_HIP_DYNAMIC_QUEUES=1 and "  \
+        "four normal-priority pooled queues, a single-branch graph avoids the queue "   \
+        "two positions from the launch queue. Set AMD_LOG_LEVEL>=3 to log fallbacks")  \
 release(uint, DEBUG_HIP_BLOCK_SYNC, 50,                                       \
         "Blocks synchronization on CPU until the callback processing is done")\
 release(uint, DEBUG_CLR_MAX_BATCH_SIZE, 1000,                                 \
