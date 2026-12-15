@@ -1210,18 +1210,19 @@ extern "C"
                 void* handle = dlopen(omnilib.c_str(), RTLD_NOLOAD | RTLD_LAZY);
                 if(handle)
                 {
-                    using configure_func_t  =
+                    using configure_func_t =
                         void* (*) (unsigned int, void*, unsigned int, void*, void*);
                     using force_configure_t = int (*)(configure_func_t);
                     using is_initialized_t  = int (*)(int*);
-                    auto* configure = reinterpret_cast<configure_func_t>(
+                    auto* configure         = reinterpret_cast<configure_func_t>(
                         dlsym(handle, "rocprofiler_configure"));
                     auto* force_config = reinterpret_cast<force_configure_t>(
                         dlsym(handle, "rocprofiler_force_configure"));
                     auto* is_initialized = reinterpret_cast<is_initialized_t>(
                         dlsym(handle, "rocprofiler_is_initialized"));
                     int sdk_status = -1;
-                    // ROCPROFILER_STATUS_SUCCESS == 0; sdk_status == 0 means not yet started.
+                    // ROCPROFILER_STATUS_SUCCESS == 0; sdk_status == 0 means not yet
+                    // started.
                     if(configure && force_config && is_initialized &&
                        is_initialized(&sdk_status) == 0 && sdk_status == 0)
                     {
