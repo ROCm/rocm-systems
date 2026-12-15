@@ -68,6 +68,7 @@
 * When two threads call `hipFileDriverClose()` at the same time to close the driver's last reference, one of them now returns `hipFileDriverNotInitialized`. Previously, both could return `hipFileSuccess`, and if another thread opened the driver in the meantime, the second close dropped that thread's reference and deregistered its files and buffers.
 * `hipFileGetOpErrorString()` no longer has undefined behavior when given a status that isn't one of the `hipFileOpError_t` values. It returns "Unknown hipFile error" for any such status.
 * `hipFileRead()`, `hipFileWrite()`, `hipFileReadAsync()`, and `hipFileWriteAsync()` now check that an I/O fits in its buffer before choosing a backend for it, and return `hipFileInvalidValue` (negated, for `hipFileRead()` and `hipFileWrite()`) for one that doesn't. Previously, if no backend accepted such an I/O, for example because the fastpath rejected it and the compatibility path was disabled with `HIPFILE_ALLOW_COMPAT_MODE=false`, they returned `hipFileInternalError`, and `ais-stats` could count it under "Fastpath Rejections". As before, `hipFileRead()` and `hipFileWrite()` return -1 and set `errno` to `EINVAL` for a negative file or buffer offset.
+* On Windows Subsystem for Linux (WSL2), hipFile now sends all I/O to the fallback backend, since the fastpath is not yet implemented on WSL.
 
 ### Removed
 
@@ -95,7 +96,6 @@
 
 ### Fixed
 
-* On Windows Subsystem for Linux (WSL2), hipFile now sends all I/O to the fallback backend, since the fastpath is not yet implemented on WSL.
 * Asynchronous fastpath operations now fail over to the fallback backend on `ENODEV` or `EREMOTEIO`, matching the synchronous and batch paths.
 * hipFile now returns `hipFileGetNewFDFailed` instead of `hipFileInternalError` when the process or system runs out of file descriptors. API calls that need a new file descriptor, such as `hipFileHandleRegister()`, can return this error.
 * The `HIPFILE_WARN_UNSAFE_BUFFER_OPS` CMake option now applies the clang `-Wunsafe-buffer-usage` and `-fsafe-buffer-usage-suggestions` flags to C++ sources. Previously, the flags were never passed to the compiler.
