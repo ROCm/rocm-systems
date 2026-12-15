@@ -177,15 +177,13 @@ __device__ void ROContext::pe_quiet([[maybe_unused]] size_t pe) {
   quiet();
 }
 
-__device__ void* ROContext::shmem_ptr(const void* dest, int pe) {
-  void* ret = nullptr;
+__device__ void *ROContext::shmem_ptr(const void *dest, int pe) {
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
-    void* dst         = const_cast<void*>(dest);
-    uint64_t L_offset = reinterpret_cast<char*>(dst) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
-    ret               = ipcImpl_.ipc_bases[local_pe] + L_offset;
+  if (!ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
+    return nullptr;
   }
-  return ret;
+  /* Translates heap addresses; anything else yields nullptr. */
+  return ipcImpl_.ipcPeerPtr(dest, local_pe);
 }
 
 __device__ void ROContext::barrier_all() {

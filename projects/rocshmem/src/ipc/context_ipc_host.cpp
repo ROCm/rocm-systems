@@ -46,9 +46,10 @@ __global__ static void ipc_fcas(T* dst, T cond, T val, T* result) {
 
 namespace rocshmem {
 
-__host__ IPCHostContext::IPCHostContext(Backend* backend, [[maybe_unused]] int64_t options)
-    : Context(backend) {
-  IPCBackend* b{static_cast<IPCBackend*>(backend)};
+__host__ IPCHostContext::IPCHostContext(Backend *backend,
+                                        [[maybe_unused]] int64_t options)
+    : Context(backend), backend_(backend) {
+  IPCBackend *b{static_cast<IPCBackend *>(backend)};
 
   host_interface = b->host_interface;
 
@@ -140,12 +141,12 @@ __host__ void IPCHostContext::quiet() {
   host_interface->quiet(context_window_info);
 }
 
-__host__ void* IPCHostContext::shmem_ptr(const void* dest, int pe) {
-  void* ret         = nullptr;
-  void* dst         = const_cast<void*>(dest);
-  uint64_t L_offset = reinterpret_cast<char*>(dst) - ipcImpl_.ipc_bases[my_pe];
-  ret               = ipcImpl_.ipc_bases[pe] + L_offset;
-  return ret;
+__host__ void *IPCHostContext::shmem_ptr(const void *dest, int pe) {
+  /* All PEs are node-local for the IPC backend: the peer index is the PE. */
+  if (pe < 0 || pe >= num_pes) {
+    return nullptr;
+  }
+  return backend_->host_peer_ptr(dest, pe, ipcImpl_.ipc_bases);
 }
 
 template <typename T>
