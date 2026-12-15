@@ -1515,8 +1515,9 @@ TEST(RdnaDispatchTest, CuModeAqlSharedVgprsOnAMixedWidthWgpFailBeforeLaunch) {
   // The WGP's first CU has 128-VGPR blocks and its second 256-VGPR blocks.
   // CU-mode placement does not check register widths, so a CU-mode kernel
   // whose private and shared VGPRs exceed the first CU's block is rejected
-  // before launch. A WGP-mode kernel runs on the wide half and reads back its
-  // first shared VGPR.
+  // before launch. A WGP-mode workgroup of two waves runs on the wide half.
+  // Each wave writes its first shared VGPR, waits at a barrier for the other,
+  // and reads it back, and neither wave's write reaches the other's VGPRs.
   using namespace rocjitsu::amdhsa;
   constexpr uint64_t kKernel = 0x1000;
   constexpr uint32_t kSharedVgprs = 8;
@@ -1547,23 +1548,32 @@ TEST(RdnaDispatchTest, CuModeAqlSharedVgprsOnAMixedWidthWgpFailBeforeLaunch) {
       const auto set = rdna2::build_vop1(rdna2::kVMovB32Vop1, {.src0 = 128 + 7, .vdst = shared});
       const auto copy =
           rdna2::build_vop1(rdna2::kVMovB32Vop1, {.src0 = uint16_t(256 + shared), .vdst = 1});
-      const uint32_t code[] = {set[0], copy[0], SOPP_S_ENDPGM};
+      const auto barrier = rdna2::build_sopp(rdna2::kSBarrierSopp);
+      const uint32_t code[] = {set[0], barrier[0], copy[0], SOPP_S_ENDPGM};
       f.memory->load_image(reinterpret_cast<const uint8_t *>(&kd), sizeof(kd), kKernel);
       f.memory->load_image(reinterpret_cast<const uint8_t *>(code), sizeof(code),
                            kKernel + sizeof(kd));
       test::AqlQueue queue(f.memory, f.cp);
-      queue.dispatch(kKernel, 64, 64);
+      queue.dispatch(kKernel, 128, 128);
       f.engine->run();
       EXPECT_EQ(f.cp->queue_faulted_for_test(1, 0), !wgp_mode);
       if (wgp_mode) {
-        ASSERT_EQ(f.halts->snapshots().size(), 1u);
-        const auto &wave = f.halts->snapshots()[0];
-        EXPECT_EQ(wave.cu_id, f.se->compute_unit(1)->id());
-        EXPECT_EQ(wave.num_vgprs, private_vgprs + kSharedVgprs);
-        for (unsigned lane = 0; lane < 64; ++lane) {
-          EXPECT_EQ(wave.vgpr(0, lane), lane) << lane;
-          EXPECT_EQ(wave.vgpr(1, lane), 7u) << lane;
+        const auto &waves = f.halts->snapshots();
+        ASSERT_EQ(waves.size(), 2u);
+        uint32_t first_ids = 0;
+        for (const auto &wave : waves) {
+          EXPECT_EQ(wave.cu_id, f.se->compute_unit(1)->id());
+          EXPECT_EQ(wave.num_vgprs, private_vgprs + kSharedVgprs);
+          // v0 holds the work-item ID, so the wave's first ID is 0 or 64.
+          const uint32_t first = wave.vgpr(0, 0);
+          ASSERT_TRUE(first == 0 || first == 64) << first;
+          first_ids |= 1u << (first / 64);
+          for (unsigned lane = 0; lane < 64; ++lane) {
+            EXPECT_EQ(wave.vgpr(0, lane), first + lane) << lane;
+            EXPECT_EQ(wave.vgpr(1, lane), 7u) << lane;
+          }
         }
+        EXPECT_EQ(first_ids, 3u);
       } else {
         EXPECT_EQ(f.cp->dispatched_workgroups(), 0u);
         EXPECT_TRUE(f.halts->snapshots().empty());
