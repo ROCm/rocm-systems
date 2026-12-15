@@ -574,3 +574,65 @@ void PcSamplingTest::TestStochasticSessionLifecycle() {
     rocrtst::SkipCurrentTest("no GPU agent advertises the stochastic PC sampling method");
   }
 }
+
+void PcSamplingTest::TestCrossMethodCreateBusy() {
+  std::vector<hsa_agent_t> gpus;
+  ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_iterate_agents(rocrtst::IterateGPUAgents, &gpus));
+
+  for (hsa_agent_t gpu : gpus) {
+    std::vector<hsa_ven_amd_pcs_configuration_t> configs;
+    if (hsa_ven_amd_pcs_iterate_configuration(gpu, CollectConfig, &configs) != HSA_STATUS_SUCCESS)
+      continue;
+    auto find = [&configs](hsa_ven_amd_pcs_method_kind_t m) {
+      return std::find_if(configs.begin(), configs.end(),
+                          [m](const hsa_ven_amd_pcs_configuration_t& c) { return c.method == m; });
+    };
+    const auto hosttrap = find(HSA_VEN_AMD_PCS_METHOD_HOSTTRAP_V1);
+    const auto stochastic = find(HSA_VEN_AMD_PCS_METHOD_STOCHASTIC_V1);
+    if (hosttrap == configs.end() || stochastic == configs.end()) continue;
+
+    auto create = [gpu](const hsa_ven_amd_pcs_configuration_t& c, PcsCallbackState* state,
+                        hsa_ven_amd_pcs_t* session) {
+      const size_t sample_size = (c.method == HSA_VEN_AMD_PCS_METHOD_HOSTTRAP_V1)
+                                     ? sizeof(perf_sample_hosttrap_v1_t)
+                                     : sizeof(perf_sample_snapshot_v1_t);
+      return hsa_ven_amd_pcs_create(gpu, c.method, c.units, ChooseInterval(c), /*latency=*/0,
+                                    64 * sample_size, PcsDataReadyCallback, state, session);
+    };
+
+    std::cout << "  " << AgentName(gpu) << ": ";
+    PcsCallbackState ht_state;
+    hsa_ven_amd_pcs_t ht_session = {0};
+    hsa_status_t err = create(*hosttrap, &ht_state, &ht_session);
+    if (err == (hsa_status_t)HSA_STATUS_ERROR_RESOURCE_BUSY) {
+      std::cout << "SKIPPED (host-trap is busy)" << std::endl;
+      rocrtst::SkipCurrentTest("host-trap PC sampling is in use on this device");
+      return;
+    }
+    ASSERT_EQ(HSA_STATUS_SUCCESS, err) << "host-trap create failed on " << AgentName(gpu);
+
+    // The two methods share one per-XCC stride in the trap handler's TMA, so the
+    // runtime must refuse the second method while the first session exists.
+    PcsCallbackState st_state;
+    hsa_ven_amd_pcs_t st_session = {0};
+    err = create(*stochastic, &st_state, &st_session);
+    EXPECT_EQ((hsa_status_t)HSA_STATUS_ERROR_RESOURCE_BUSY, err)
+        << "stochastic create while a host-trap session exists on " << AgentName(gpu);
+    if (err == HSA_STATUS_SUCCESS) hsa_ven_amd_pcs_destroy(st_session);
+
+    EXPECT_EQ(HSA_STATUS_SUCCESS, hsa_ven_amd_pcs_destroy(ht_session));
+
+    // With the host-trap session gone, the stochastic method must be available again.
+    st_session = {0};
+    err = create(*stochastic, &st_state, &st_session);
+    EXPECT_EQ(HSA_STATUS_SUCCESS, err)
+        << "stochastic create after the host-trap session was destroyed on " << AgentName(gpu);
+    if (err == HSA_STATUS_SUCCESS)
+      EXPECT_EQ(HSA_STATUS_SUCCESS, hsa_ven_amd_pcs_destroy(st_session));
+
+    std::cout << (::testing::Test::HasFailure() ? "FAILED" : "PASSED") << std::endl;
+    return;
+  }
+
+  rocrtst::SkipCurrentTest("no GPU agent advertises both host-trap and stochastic PC sampling");
+}

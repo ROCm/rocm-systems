@@ -1312,6 +1312,13 @@ void GpuAgent::ReleaseResources() {
 
     if (trap_code_buf_ != NULL)
       system_deallocator()(trap_code_buf_);
+
+    // Shutdown: release retired (already unbound) PC sampling memory. The signal pool
+    // is cleared only after every agent's ReleaseResources (see Runtime::Unload).
+    FreeRetiredPcsBuffer(pcs_hosttrap_data_.retired);
+    FreeRetiredPcsBuffer(pcs_stochastic_data_.retired);
+    if (retired_tma_region_) finegrain_deallocator()(retired_tma_region_);
+    retired_tma_region_ = nullptr;
   }
 }
 
@@ -4380,10 +4387,18 @@ hsa_status_t GpuAgent::UpdateTrapHandlerWithPCS(pcs_sampling_data_t* pcs_hosttra
   void* tma_addr = nullptr;
   uint64_t tma_size = 0;
 
-  assert(core::Runtime::runtime_singleton_->KfdVersion().supports_exception_debugging);
+  // BindTrapHandler pairs a pcs_tma2_t only with this handler variant; NDEBUG drops an assert.
+  if (!core::Runtime::runtime_singleton_->KfdVersion().supports_exception_debugging)
+    return HSA_STATUS_ERROR;
 
-  AssembleShader("TrapHandlerKfdExceptions", AssembleTarget::ISA, trap_code_buf_,
-                 trap_code_buf_size_);
+  // BindTrapHandler already assembled this variant, and the device may be running from it.
+  if (trap_code_buf_ == nullptr)
+    AssembleShader("TrapHandlerKfdExceptions", AssembleTarget::ISA, trap_code_buf_,
+                   trap_code_buf_size_);
+
+  // Build the new region beside the bound one; the bound one stays valid until replaced.
+  void* old_tma_region = trap_handler_tma_region_;
+  void* new_tma_region = nullptr;
 
   /* pcs_hosttrap_buffers and pcs_stochastic_buffers are NULL until PC sampling is enabled */
   if (pcs_hosttrap_buffers || pcs_stochastic_buffers) {
@@ -4400,36 +4415,51 @@ hsa_status_t GpuAgent::UpdateTrapHandlerWithPCS(pcs_sampling_data_t* pcs_hosttra
     tma_region_host->stochastic_trap_buffers = pcs_stochastic_buffers;
     tma_region_host->per_xcc_size = per_xcc_size;
 
-    if (!trap_handler_tma_region_) {
-      trap_handler_tma_region_ = (uint64_t*)finegrain_allocator()(sizeof(pcs_tma2_t), 0);
-      if (trap_handler_tma_region_ == nullptr) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    new_tma_region = finegrain_allocator()(sizeof(pcs_tma2_t), 0);
+    if (new_tma_region == nullptr) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
-      // NearestCpuAgent owns pool returned system_allocator()
-      auto cpuAgent = GetNearestCpuAgent()->public_handle();
+    // NearestCpuAgent owns pool returned system_allocator()
+    auto cpuAgent = GetNearestCpuAgent()->public_handle();
 
-      [[maybe_unused]] hsa_status_t allow_ret =
-          AMD::hsa_amd_agents_allow_access(1, &cpuAgent, NULL, trap_handler_tma_region_);
-      assert(allow_ret == HSA_STATUS_SUCCESS);
-    }
+    [[maybe_unused]] hsa_status_t allow_ret =
+        AMD::hsa_amd_agents_allow_access(1, &cpuAgent, NULL, new_tma_region);
+    assert(allow_ret == HSA_STATUS_SUCCESS);
 
     /* On non-large BAR systems, we may not be able to access device memory, so do a DmaCopy */
-    if (DmaCopy(trap_handler_tma_region_, tma_region_host, sizeof(pcs_tma2_t)) !=
-        HSA_STATUS_SUCCESS) {
-      finegrain_deallocator()(trap_handler_tma_region_);
-      trap_handler_tma_region_ = nullptr;
+    if (DmaCopy(new_tma_region, tma_region_host, sizeof(pcs_tma2_t)) != HSA_STATUS_SUCCESS) {
+      finegrain_deallocator()(new_tma_region);
       return HSA_STATUS_ERROR;
     }
 
     tma_size = sizeof(pcs_tma2_t);
-    tma_addr = trap_handler_tma_region_;
-  } else if (trap_handler_tma_region_) {
-    finegrain_deallocator()(trap_handler_tma_region_);
-    trap_handler_tma_region_ = NULL;
+    tma_addr = new_tma_region;
   }
 
-  // Bind the trap handler to this node.
-  return driver().SetTrapHandler(node_id(), trap_code_buf_, trap_code_buf_size_, tma_addr,
-                                 tma_size);
+  // Bind the trap handler to this node. On failure the old region is still bound.
+  hsa_status_t status =
+      driver().SetTrapHandler(node_id(), trap_code_buf_, trap_code_buf_size_, tma_addr, tma_size);
+  if (status != HSA_STATUS_SUCCESS) {
+    if (new_tma_region) finegrain_deallocator()(new_tma_region);
+    return status;
+  }
+
+  trap_handler_tma_region_ = new_tma_region;
+
+  // Unbound now, but an earlier trapped wave may still read it; keep it until the next one.
+  if (old_tma_region) {
+    if (retired_tma_region_) finegrain_deallocator()(retired_tma_region_);
+    retired_tma_region_ = old_tma_region;
+  }
+
+  return HSA_STATUS_SUCCESS;
+}
+
+void GpuAgent::FreeRetiredPcsBuffer(RetiredPcsBuffer& retired) {
+  for (hsa_signal_t sig : retired.done_sigs)
+    if (core::Signal::IsValidHandle(sig)) core::Signal::Convert(sig)->DestroySignal();
+  retired.done_sigs.clear();
+  if (retired.region) finegrain_deallocator()(retired.region);
+  retired.region = nullptr;
 }
 
 void GpuAgent::WarnIfNoSecondLevelTrapHandler() {
@@ -4787,6 +4817,10 @@ hsa_status_t GpuAgent::PcSamplingCreate(pcs::PcsRuntime::PcSamplingSession& sess
   // sampling session.
   HSAKMT_STATUS retkmt = HSAKMT_CALL(hsaKmtPcSamplingCreate(node_id(), &sampleInfo, &thunkId));
   if (retkmt != HSAKMT_STATUS_SUCCESS) {
+    // No KFD session exists; undo what PcSamplingCreateFromId bound and allocated.
+    PcSamplingReleaseBuffers(session.method() == HSA_VEN_AMD_PCS_METHOD_HOSTTRAP_V1
+                                 ? &pcs_hosttrap_data_
+                                 : &pcs_stochastic_data_);
     return (retkmt == HSAKMT_STATUS_KERNEL_ALREADY_OPENED) ? (hsa_status_t)HSA_STATUS_ERROR_RESOURCE_BUSY
             : HSA_STATUS_ERROR;
   }
@@ -4814,8 +4848,9 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
 
-  // Ensure only one session is active at a time for the given method
-  if (pcs_data->session)
+  // Ensure only one session holds buffers at a time for the given method. Stop clears
+  // session but keeps the buffers until Destroy, so check both.
+  if (pcs_data->session || pcs_data->device_data_base)
     return HSA_STATUS_ERROR_OUT_OF_RESOURCES;  // TODO: For now, we can only have
                                                // 1 pc sampling session at a
                                                // time. As a final solution, we
@@ -4826,6 +4861,11 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
                                                // complicated if multiple
                                                // sessions have different buffer
                                                // sizes.
+
+  // Both methods share one per-XCC stride in the TMA, so only one method may hold buffers.
+  const pcs_data_t& other_data =
+      (pcs_data == &pcs_hosttrap_data_) ? pcs_stochastic_data_ : pcs_hosttrap_data_;
+  if (other_data.device_data_base) return (hsa_status_t)HSA_STATUS_ERROR_RESOURCE_BUSY;
 
   // Initialize per-XCC structures
   pcs_data->num_xcc = properties_.NumXcc;
@@ -4857,6 +4897,7 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
 
   // Create scope guard before per-XCC allocations to ensure cleanup on early return
   MAKE_NAMED_SCOPE_GUARD(freeResources, [&]() {
+    pcs_data->session = nullptr;
     // Free per-XCC data array and destroy signals
     if (pcs_data->xcc_data) {
       for (uint32_t i = 0; i < pcs_data->num_xcc; i++) {
@@ -5173,7 +5214,7 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
   // Allocate contiguous device memory for all XCCs, each XCC gets deviceAllocSize bytes
   size_t deviceAllocSize = AlignUp(sizeof(pcs_sampling_data_t) + (2 * trap_buffer_size), 256);
   size_t totalDeviceAllocSize = deviceAllocSize * pcs_data->num_xcc;
-  pcs_data->per_xcc_device_stride = deviceAllocSize;  // Cache for trap handler update in Destroy
+  pcs_data->per_xcc_device_stride = deviceAllocSize;
 
   pcs_data->device_data_base = (pcs_sampling_data_t*)finegrain_allocator()(totalDeviceAllocSize, 0);
   if (pcs_data->device_data_base == nullptr) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
@@ -5238,17 +5279,14 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
 
   pcs_data->session = &session;
 
-  // Trap handler adds XCC_ID * per_xcc_size to base address.
-  // Preserve the other method's buffer pointer only if it has an active session.
-  // Note: Create/Destroy are not thread-safe across methods - caller must serialize.
+  // Trap handler adds XCC_ID * per_xcc_size to base address. The other method holds no
+  // buffers (checked above). Note: Create/Destroy are not thread-safe - caller must serialize.
   pcs_sampling_data_t* hosttrap_buffers =
-      (sampling_method == HSA_VEN_AMD_PCS_METHOD_HOSTTRAP_V1)
-          ? pcs_data->device_data_base
-          : (pcs_hosttrap_data_.session ? pcs_hosttrap_data_.device_data_base : nullptr);
+      (sampling_method == HSA_VEN_AMD_PCS_METHOD_HOSTTRAP_V1) ? pcs_data->device_data_base
+                                                              : nullptr;
   pcs_sampling_data_t* stochastic_buffers =
-      (sampling_method == HSA_VEN_AMD_PCS_METHOD_STOCHASTIC_V1)
-          ? pcs_data->device_data_base
-          : (pcs_stochastic_data_.session ? pcs_stochastic_data_.device_data_base : nullptr);
+      (sampling_method == HSA_VEN_AMD_PCS_METHOD_STOCHASTIC_V1) ? pcs_data->device_data_base
+                                                                : nullptr;
 
   /* A stride of 0 tells the trap handler to use the buffer base directly.  A single-XCC
      agent allocates one buffer, so the base is the only valid address. */
@@ -5267,9 +5305,6 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
 }
 
 hsa_status_t GpuAgent::PcSamplingDestroy(pcs::PcsRuntime::PcSamplingSession& session) {
-  if (PcSamplingStop(session) != HSA_STATUS_SUCCESS) return HSA_STATUS_ERROR;
-
-  HSAKMT_STATUS retKmt = HSAKMT_CALL(hsaKmtPcSamplingDestroy(node_id(), session.ThunkId()));
   hsa_ven_amd_pcs_method_kind_t sampling_method = session.method();
 
   pcs_data_t* pcs_data = nullptr;
@@ -5283,40 +5318,44 @@ hsa_status_t GpuAgent::PcSamplingDestroy(pcs::PcsRuntime::PcSamplingSession& ses
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
 
+  // The caller erases the session whatever this returns, so release the buffers on every path.
+  // PcSamplingStop joins the worker threads even when the KFD stop fails.
+  hsa_status_t stop_status = PcSamplingStop(session);
+  HSAKMT_STATUS retKmt = HSAKMT_CALL(hsaKmtPcSamplingDestroy(node_id(), session.ThunkId()));
+
+  PcSamplingReleaseBuffers(pcs_data);
+
+  if (stop_status != HSA_STATUS_SUCCESS) return HSA_STATUS_ERROR;
+  return (retKmt == HSAKMT_STATUS_SUCCESS) ? HSA_STATUS_SUCCESS : HSA_STATUS_ERROR;
+}
+
+void GpuAgent::PcSamplingReleaseBuffers(pcs_data_t* pcs_data) {
   // Session is made inactive
   pcs_data->session = nullptr;
 
-  pcs_sampling_data_t* hosttrap_buffers =
-      (sampling_method == HSA_VEN_AMD_PCS_METHOD_HOSTTRAP_V1)
-          ? nullptr  // Clear hosttrap (being destroyed)
-          : pcs_hosttrap_data_.device_data_base;  // Preserve if still active
-  pcs_sampling_data_t* stochastic_buffers =
-      (sampling_method == HSA_VEN_AMD_PCS_METHOD_STOCHASTIC_V1)
-          ? nullptr  // Clear stochastic (being destroyed)
-          : pcs_stochastic_data_.device_data_base;  // Preserve if still active
-
-  uint32_t per_xcc_size = 0;
-  if (properties_.NumXcc > 1) {
-    if (hosttrap_buffers)
-      per_xcc_size = std::max(per_xcc_size,
-                              static_cast<uint32_t>(pcs_hosttrap_data_.per_xcc_device_stride));
-    if (stochastic_buffers)
-      per_xcc_size = std::max(per_xcc_size,
-                              static_cast<uint32_t>(pcs_stochastic_data_.per_xcc_device_stride));
+  // The trap handler names the done signals in the buffer header, so they retire with it.
+  RetiredPcsBuffer retiring;
+  retiring.region = pcs_data->device_data_base;
+  if (pcs_data->xcc_data) {
+    retiring.done_sigs.reserve(2 * pcs_data->num_xcc);
+    for (uint32_t xcc_id = 0; xcc_id < pcs_data->num_xcc; xcc_id++) {
+      retiring.done_sigs.push_back(pcs_data->xcc_data[xcc_id].done_sig0);
+      retiring.done_sigs.push_back(pcs_data->xcc_data[xcc_id].done_sig1);
+    }
   }
 
-  hsa_status_t tma_status = UpdateTrapHandlerWithPCS(hosttrap_buffers, stochastic_buffers, per_xcc_size);
+  // Only this method held buffers (see PcSamplingCreateFromId), so unbind the TMA entirely.
+  hsa_status_t tma_status = UpdateTrapHandlerWithPCS(nullptr, nullptr, 0);
   if (tma_status != HSA_STATUS_SUCCESS) {
-    debug_print("Warning: UpdateTrapHandlerWithPCS failed in PcSamplingDestroy (status=%d)\n", tma_status);
+    log_warning_n(0,
+                  "PC sampling trap handler unbind failed on GPU node %u (status=%d); "
+                  "the session's sample buffer is leaked because it may still be bound.\n",
+                  node_id(), tma_status);
   }
 
-  // Destroy per-XCC signals, PM4 resources, and free xcc_data array
+  // Destroy PM4 resources and free xcc_data array (done signals retire with the buffer)
   if (pcs_data->xcc_data) {
     for (uint32_t xcc_id = 0; xcc_id < pcs_data->num_xcc; xcc_id++) {
-      if (pcs_data->xcc_data[xcc_id].done_sig0.handle)
-        HSA::hsa_signal_destroy(pcs_data->xcc_data[xcc_id].done_sig0);
-      if (pcs_data->xcc_data[xcc_id].done_sig1.handle)
-        HSA::hsa_signal_destroy(pcs_data->xcc_data[xcc_id].done_sig1);
       // Clean up per-XCC PM4 drain resources
       if (pcs_data->xcc_data[xcc_id].old_val) {
         system_deallocator()(pcs_data->xcc_data[xcc_id].old_val);
@@ -5335,10 +5374,13 @@ hsa_status_t GpuAgent::PcSamplingDestroy(pcs::PcsRuntime::PcSamplingSession& ses
     pcs_data->xcc_data = nullptr;
   }
 
-  if (pcs_data->device_data_base) {
-    finegrain_deallocator()(pcs_data->device_data_base);
-    pcs_data->device_data_base = nullptr;
+  // A wave that trapped before the unbind can still write the buffer; keep it one Destroy
+  // longer. If the unbind failed it may still be bound, so it is neither retired nor freed.
+  if (tma_status == HSA_STATUS_SUCCESS) {
+    FreeRetiredPcsBuffer(pcs_data->retired);
+    pcs_data->retired = std::move(retiring);
   }
+  pcs_data->device_data_base = nullptr;
 
   if (pcs_data->host_buffer) {
     system_deallocator()(pcs_data->host_buffer);
@@ -5349,8 +5391,6 @@ hsa_status_t GpuAgent::PcSamplingDestroy(pcs::PcsRuntime::PcSamplingSession& ses
     system_deallocator()(pcs_data->staging_buffer);
     pcs_data->staging_buffer = nullptr;
   }
-
-  return (retKmt == HSAKMT_STATUS_SUCCESS) ? HSA_STATUS_SUCCESS : HSA_STATUS_ERROR;
 }
 
 hsa_status_t GpuAgent::PcSamplingStart(pcs::PcsRuntime::PcSamplingSession& session) {

@@ -1107,6 +1107,16 @@ class GpuAgent : public GpuAgentInt {
 
   void* trap_handler_tma_region_;
 
+  /// @brief Last TMA region displaced by a rebind. A wave that trapped before the rebind
+  /// can still read it, so it is freed when the next region is displaced or in ReleaseResources.
+  void* retired_tma_region_ = nullptr;
+
+  /// @brief A PC sampling sample buffer and the done signals named in its header.
+  struct RetiredPcsBuffer {
+    void* region = nullptr;
+    std::vector<hsa_signal_t> done_sigs;
+  };
+
   /* PC Sampling fields - begin */
   /* 2nd level Trap handler code is based on the offsets within this structure.
    * Buffers start at offset 0x40, so the header must be exactly 64 bytes. */
@@ -1209,12 +1219,21 @@ class GpuAgent : public GpuAgentInt {
     std::mutex delivery_mutex;              // Serializes callback delivery (consumer vs Flush)
 
     pcs::PcsRuntime::PcSamplingSession* session;
+
+    /* Last destroyed session's buffer, kept for the same reason as retired_tma_region_ */
+    RetiredPcsBuffer retired;
   } pcs_data_t;
   /* PC Sampling fields - end */
 
   hsa_status_t UpdateTrapHandlerWithPCS(pcs_sampling_data_t* pcs_hosttrap_buffers,
                                         pcs_sampling_data_t* pcs_stochastic_buffers,
                                         uint32_t per_xcc_size);
+
+  /// @brief Destroys the done signals and frees the region of @p retired, then empties it.
+  void FreeRetiredPcsBuffer(RetiredPcsBuffer& retired);
+
+  /// @brief Unbinds the TMA, retires the sample buffer and frees the host state of @p pcs_data.
+  void PcSamplingReleaseBuffers(pcs_data_t* pcs_data);
 
   // @brief Per-XCC thread function (flushes device->host only, notifies consumer)
   void PcSamplingThreadPerXCC(pcs_data_t& pcs_data, uint32_t xcc_id, const char* thread_name);
