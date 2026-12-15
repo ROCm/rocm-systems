@@ -30,6 +30,7 @@
 #include <timemory/utility/procfs/maps.hpp>
 #include <timemory/utility/types.hpp>
 
+#include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
 #include "logger/debug.hpp"
