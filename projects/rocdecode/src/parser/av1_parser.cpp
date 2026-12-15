@@ -105,6 +105,9 @@ ParserResult Av1VideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
             }
             case kObuSequenceHeader: {
                 if ((ret = ParseSequenceHeaderObu(pic_data_buffer_ptr_ + obu_byte_offset_, obu_size_)) != PARSER_OK) {
+                    seen_frame_header_ = 0;
+                    frame_header_.is_received = 0;
+                    memset(&tile_group_data_, 0, sizeof(Av1TileGroupDataInfo));
                     FunctionExitLog(g_rocdec_logger);
                     return ret;
                 }
