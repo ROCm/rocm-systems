@@ -44,9 +44,8 @@ ENV VIRTUAL_ENV=/rocm-venv \
     FLASH_ATTENTION_TRITON_AMD_ENABLE=TRUE
 
 COPY projects/rocprofiler-compute/docker/setup-rocprofiler-compute-develop.sh /usr/local/bin/setup-rocprofiler-compute-develop.sh
-COPY projects/rocprofiler-compute/docker/vllm-benchmarks /opt/vllm-benchmarks
 RUN mkdir -p /results /models && \
-    chmod +x /usr/local/bin/setup-rocprofiler-compute-develop.sh /opt/vllm-benchmarks/profile-vllm.sh
+    chmod +x /usr/local/bin/setup-rocprofiler-compute-develop.sh
 
 WORKDIR /opt/vllm-benchmarks
 ENTRYPOINT ["/usr/local/bin/setup-rocprofiler-compute-develop.sh"]
