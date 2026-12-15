@@ -821,3 +821,33 @@ TEST(FpBinaryF32, WideExponentGapAndStickyInvalidOnUpperWave64Lane) {
     }
   }
 }
+
+// Mode 3 classifies the DPP-routed source of each written lane. With row_shr:1, lane 1 adds
+// lane 0's A to its own B and overflows; lane 0 has no source and contributes no cause unless
+// BOUND_CTRL supplies +0. Unrouted operands would raise INVALID (lane 1's sNaN) instead.
+TEST(FpAddF32Gfx12, StatusFollowsDpp16Routing) {
+  using namespace rocjitsu::arith::test;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (bool bound_ctrl : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << cpu << '/' << bound_ctrl);
+      Registers<3, 32> r;
+      r.v[0][0] = 0x7f7fffffU;
+      r.v[0][1] = 0x7f800001U;
+      r.v[1][0] = 0x3f800000U;
+      r.v[1][1] = 0x7f7fffffU;
+      r.v[2][0] = 0xdeadbeefU;
+      r.v[2][1] = 0xdeadbeefU;
+      const uint64_t dpp = RJ_ARITH_DPP16 | (0x111ULL << RJ_ARITH_DPP_CTRL_SHIFT) |
+                           RJ_ARITH_DPP_ROW_MASK | RJ_ARITH_DPP_BANK_MASK |
+                           (bound_ctrl ? RJ_ARITH_DPP_BOUND_CTRL : 0);
+      uint32_t status = 0x80000000U;
+      ASSERT_EQ(
+          rj_arith_v_add_f32_w32_gfx12(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 3,
+                                       dpp, r.v + 2, r.v, r.v + 1, &status),
+          RJ_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x80000028U);
+      EXPECT_EQ(r.v[2][0], bound_ctrl ? 0x3f800000U : 0xdeadbeefU);
+      EXPECT_EQ(r.v[2][1], 0x7f800000U);
+    }
+  }
+}

@@ -37,9 +37,11 @@ template <int Lanes> constexpr int unary_golden_index(int scenario, int lane) {
 // point. extra_modifiers lists controls exercised by separate focused tests.
 template <int Lanes, bool Half, bool Gfx12, typename Call>
 void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers = 0,
-                 bool accepts_exact = true) {
+                 bool accepts_exact = true, bool integral_status = false,
+                 bool frexp_status = false) {
   if constexpr (Half) {
-    if (op <= 6) {
+    // RCP, RSQ, SQRT, EXP and LOG all have exact FP16 SIMD backends.
+    if (op <= 8) {
       // Exhaust all half encodings against the inherited scalar implementation.
       // Rotate policies across waves; independent model checkpoints below
       // remain the model oracle rather than treating SIMD agreement as proof.
@@ -212,7 +214,8 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
   // FRACT accepts exact requests but has no goldens; its captured results are pinned by
   // literal cases, so every mode is checked against the loose reference here.
   const bool goldens = op != 9;
-  const bool reporting = (op >= 4 && op <= 8) || iflag || (Gfx12 && op == 9);
+  const bool math_status =
+      (op >= 4 && op <= 8) || iflag || (Gfx12 && op == 9) || (!Half && Gfx12 && op == 10);
   Registers<2, Lanes> random_input;
   std::minstd_rand random;
   for (int reg = 0; reg < 2; ++reg) {
@@ -269,6 +272,7 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
           auto actual = input;
           auto exec_mask = exec_mask_for_case<Lanes>(scenario);
           uint32_t status = 0x80000040U;
+          const bool reporting = math_status || frexp_status || integral_status;
           int wanted = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS && !reporting
                            ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                        : !accepts_exact && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT
@@ -350,23 +354,26 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
   if constexpr (Half) {
     if (op >= 4 && op <= 6) {
       // Compact inherited rocjitsu oracle: 16 hashes validate every half
-      // encoding, including all NaN payloads. Run once, not per scenario.
-      uint64_t hash = capture_hash_seed;
-      Registers<2, Lanes> r;
-      for (int base = 0; base < 65536; base += Lanes) {
-        for (int lane = 0; lane < Lanes; ++lane) {
-          r.v[0][lane] = base + lane;
-        }
-        ASSERT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_ARITH_FP_IEEE_MODE,
-                       WaveMask<Lanes>(~WaveMask<Lanes>(0)), 0, r.v + 1, r.v, nullptr),
-                  RJ_ARITH_SUCCESS);
-        for (int lane = 0; lane < Lanes; ++lane) {
-          hash = capture_hash_word(hash, uint16_t(r.v[1][lane]));
-        }
-        if ((base + Lanes) % 4096 == 0) {
-          EXPECT_EQ(hash, half_unary_checkpoints[op == 5   ? 0
-                                                 : op == 6 ? 1
-                                                           : 2][(base + Lanes) / 4096 - 1]);
+      // encoding, including all NaN payloads. Check every runnable CPU level without modifiers or
+      // masking.
+      for (auto cpu : supported_cpu_levels()) {
+        uint64_t hash = capture_hash_seed;
+        Registers<2, Lanes> r;
+        for (int base = 0; base < 65536; base += Lanes) {
+          for (int lane = 0; lane < Lanes; ++lane) {
+            r.v[0][lane] = base + lane;
+          }
+          ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_ARITH_FP_IEEE_MODE,
+                         WaveMask<Lanes>(~WaveMask<Lanes>(0)), 0, r.v + 1, r.v, nullptr),
+                    RJ_ARITH_SUCCESS);
+          for (int lane = 0; lane < Lanes; ++lane) {
+            hash = capture_hash_word(hash, uint16_t(r.v[1][lane]));
+          }
+          if ((base + Lanes) % 4096 == 0) {
+            EXPECT_EQ(hash, half_unary_checkpoints[op == 5   ? 0
+                                                   : op == 6 ? 1
+                                                             : 2][(base + Lanes) / 4096 - 1]);
+          }
         }
       }
     }

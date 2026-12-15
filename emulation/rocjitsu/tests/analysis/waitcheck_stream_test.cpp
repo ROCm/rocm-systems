@@ -135,7 +135,7 @@ TEST(WaitcheckStream, ReportsProducerConsumerAndRequiredWait) {
   EXPECT_EQ(diagnostic.reg, (RegisterRef{RegClass::VGPR, 0, 1}));
   EXPECT_EQ(diagnostic.access, WaitcheckAccess::Read);
   EXPECT_EQ(diagnostic.required_count, 0u);
-  EXPECT_EQ(diagnostic.required_wait, "s_wait_loadcnt <= 0");
+  EXPECT_EQ(diagnostic.required_wait, "s_wait_loadcnt 0");
   EXPECT_TRUE(diagnostic.producer.starts_with("global_load_b32"));
   EXPECT_TRUE(diagnostic.consumer.starts_with("v_mov_b32"));
   EXPECT_EQ(report.instructions_analyzed, 2u);
@@ -332,7 +332,7 @@ TEST(WaitcheckStream, Gfx1251PackedArithmeticPreservesSubsequentMemoryChecks) {
       EXPECT_EQ(diagnostic.counter, amdgpu::WaitCounterKind::Load);
       EXPECT_EQ(diagnostic.reg, (RegisterRef{RegClass::VGPR, 0, 1}));
       EXPECT_EQ(diagnostic.access, WaitcheckAccess::Read);
-      EXPECT_EQ(diagnostic.required_wait, "s_wait_loadcnt <= 0");
+      EXPECT_EQ(diagnostic.required_wait, "s_wait_loadcnt 0");
     }
   }
 }
@@ -353,6 +353,40 @@ TEST(WaitcheckStream, ConcreteTargetsUseTheirArchitectureOptions) {
                   .succeeded(),
               cdna5);
   }
+}
+
+TEST(WaitcheckStream, ConcreteCdna5TargetSelectsMatrixCompletionWindow) {
+  Program program{0xbefe0081u, 0xcc600000u, 0x1c02e528u};
+  // Set EXEC_LO nonzero so the six independent VALUs are known to issue.
+  // The dense f16 WMMA reads v42.
+  for (unsigned i = 0; i < 6; ++i) {
+    program.push_back(v_mov(12, 11));
+  }
+  append(program, cdna5::build_sopp(cdna5::kSWaitAluSopp, {.simm16 = 0x1f9f}));
+  append(program, cdna5::build_vglobal(cdna5::kGlobalLoadB32Vglobal,
+                                       {.saddr = 124, .vdst = 42, .vaddr = 8}));
+
+  const auto has_matrix_hazard = [&](rj_code_target_id_t target) {
+    util::StringDiagnostic error;
+    auto result =
+        analyze_waitcheck_stream(program, default_isa_target_registry(), target,
+                                 {.wave_size = 32, .expert_scheduling = true}, error.emitter());
+    EXPECT_TRUE(result.succeeded()) << error.message();
+    if (result.failed()) {
+      return false;
+    }
+    EXPECT_FALSE(result.value().incomplete);
+    return std::ranges::any_of(result.value().diagnostics, [](const auto &row) {
+      return row.counter == amdgpu::WaitCounterKind::VaVdst && row.reg.index == 42;
+    });
+  };
+  EXPECT_FALSE(has_matrix_hazard(ROCJITSU_CODE_TARGET_GFX1250));
+  EXPECT_TRUE(has_matrix_hazard(ROCJITSU_CODE_TARGET_GFX1251));
+  const auto targetless = analyze(program, rocjitsu::IsaFamily::Cdna5, true, 32);
+  EXPECT_FALSE(targetless.incomplete);
+  EXPECT_TRUE(std::ranges::any_of(targetless.diagnostics, [](const auto &row) {
+    return row.counter == amdgpu::WaitCounterKind::VaVdst && row.reg.index == 42;
+  }));
 }
 
 TEST(WaitcheckStream, UnknownAndUnsupportedConcreteTargetsFail) {
@@ -413,21 +447,61 @@ TEST(WaitcheckStream, PartialWaitRetiresOnlyOlderLoads) {
   EXPECT_EQ(report.diagnostics[0].reg.index, 2u);
 }
 
-TEST(WaitcheckStream, CounterOnlyLoadsStillAgePendingResults) {
-  Program program;
-  load(program, 0);
-  // global_inv contributes to LOAD_CNT without a register result.
-  program.insert(program.end(), {0xee0ac07cu, 0, 0, 0xbfc00001u, v_mov(1, 0)});
-  const auto report = analyze(program);
-  EXPECT_FALSE(report.incomplete);
-  EXPECT_TRUE(report.diagnostics.empty());
+TEST(WaitcheckStream, GlobalInvalidateAdvancesTheOlderLoadOnGfx12) {
+  for (unsigned threshold : {0u, 1u, 2u}) {
+    SCOPED_TRACE(threshold);
+    Program program;
+    load(program);
+    program.insert(program.end(), {0xee0ac07cu, 0, 0}); // global_inv
+    program.insert(program.end(), {0xbfc00000u | threshold, v_mov(1, 0)});
+    const auto report = analyze(program);
+    ASSERT_FALSE(report.incomplete);
+    ASSERT_EQ(report.diagnostics.size(), threshold > 1 ? 1u : 0u);
+    if (threshold > 1) {
+      EXPECT_EQ(report.diagnostics.front().required_count, 1u);
+    }
+  }
 }
 
-TEST(WaitcheckStream, CounterBoundsSaturateWithoutWrapping) {
+TEST(WaitcheckStream, GlobalWritebackDoesNotAdvanceALoadOnGfx12) {
   Program program;
-  load(program, 0);
+  load(program);
+  program.insert(program.end(), {0xee0b007cu, 0, 0}); // global_wb
+  program.insert(program.end(), {0xbfc00001u, v_mov(1, 0)});
+  const auto report = analyze(program);
+  ASSERT_FALSE(report.incomplete);
+  ASSERT_EQ(report.diagnostics.size(), 1u);
+  EXPECT_EQ(report.diagnostics.front().required_count, 0u);
+}
+
+TEST(WaitcheckStream, CdnaBufferCacheAcknowledgmentsAdvanceAnOlderLoad) {
+  for (auto arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+    for (bool invalidate : {false, true}) {
+      for (unsigned threshold : {0u, 1u, 2u}) {
+        SCOPED_TRACE(arch);
+        SCOPED_TRACE(invalidate);
+        SCOPED_TRACE(threshold);
+        Program program{0xe0501000u, 0x80000008u}; // buffer_load_dword v0
+        append(program,
+               cdna3::build_mubuf(invalidate ? cdna3::kBufferInvMubuf : cdna3::kBufferWbl2Mubuf));
+        program.insert(program.end(), {0xbf8c0f70u | threshold, v_mov(1, 0)});
+        const auto report = analyze(program, arch);
+        ASSERT_FALSE(report.incomplete);
+        const unsigned required = 1;
+        ASSERT_EQ(report.diagnostics.size(), threshold > required ? 1u : 0u);
+        if (threshold > required) {
+          EXPECT_EQ(report.diagnostics.front().required_count, required);
+        }
+      }
+    }
+  }
+}
+
+TEST(WaitcheckStream, LongSequenceOfInvalidationsAdvancesAnOlderLoad) {
+  Program program;
+  load(program);
   for (unsigned i = 0; i < 300; ++i) {
-    program.insert(program.end(), {0xee0ac07cu, 0, 0}); // global_inv ages LOAD_CNT.
+    program.insert(program.end(), {0xee0ac07cu, 0, 0});
   }
   program.insert(program.end(), {0xbfc0003eu, v_mov(4, 0)});
   const auto report = analyze(program);
@@ -584,6 +658,84 @@ TEST(WaitcheckStream, LdsOrderDoesNotEndExpertModeDsSourceLifetimes) {
   }
 }
 
+TEST(WaitcheckStream, OptionalExpertDelayDoesNotCompleteVa) {
+  for (auto arch : {rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
+    for (const uint32_t mask : {0xbefe0080u, 0xbefe0081u, 0xbefe0007u}) {
+      Program delayed{0xbefe0081, v_mov(8, 3), mask, 0xbf870001, v_mov(22, 23), 0xbefe0081};
+      load(delayed, 9);
+      const auto delayed_report = analyze(delayed, arch, true, 32);
+      ASSERT_FALSE(delayed_report.incomplete);
+      EXPECT_EQ(std::ranges::any_of(delayed_report.diagnostics,
+                                    [](const auto &diag) {
+                                      return diag.counter == amdgpu::WaitCounterKind::VaVdst &&
+                                             diag.reg.index == 8;
+                                    }),
+                true);
+      // The optional hint does not prove completion for the later memory read.
+      Program younger{0xbefe0081, v_mov(22, 23), mask,         v_mov(8, 3),
+                      0xbefe0081, 0xbf870002,    v_mov(16, 18)};
+      load(younger, 9);
+      const auto younger_report = analyze(younger, arch, true, 32);
+      ASSERT_FALSE(younger_report.incomplete);
+      EXPECT_EQ(std::ranges::any_of(younger_report.diagnostics,
+                                    [](const auto &diag) {
+                                      return diag.counter == amdgpu::WaitCounterKind::VaVdst &&
+                                             diag.reg.index == 8;
+                                    }),
+                mask != 0xbefe0080);
+      for (const auto tag : {0u, 1u, 2u}) {
+        Program program{0xbefe0081, v_mov(8, 3),       mask,         v_mov(22, 23),
+                        0xbefe0081, 0xbf870000u | tag, v_mov(16, 18)};
+        load(program, 9); // Uses the earlier v8 as its address.
+        const auto report = analyze(program, arch, true, 32);
+        ASSERT_FALSE(report.incomplete);
+        const auto observer = std::ranges::find_if(report.diagnostics, [](const auto &diag) {
+          return diag.counter == amdgpu::WaitCounterKind::VaVdst && diag.reg.index == 8;
+        });
+        EXPECT_NE(observer, report.diagnostics.end());
+        if (observer != report.diagnostics.end()) {
+          EXPECT_EQ(observer->required_count, mask == 0xbefe0081 ? 2u : 1u);
+        }
+      }
+    }
+  }
+}
+
+TEST(WaitcheckStream, ExpertEmptyExecLoadCountsWithoutReadingAnAddressRegister) {
+  for (auto arch : {rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
+    for (uint32_t wave_size : {32u, 64u}) {
+      for (uint32_t count : {0u, 1u, 2u}) {
+        SCOPED_TRACE(testing::Message() << arch << '/' << wave_size << '/' << count);
+        Program program;
+        load(program, 2);
+        program.push_back(0xbefe0080); // s_mov_b32 exec_lo, 0.
+        const auto younger = program.size() * sizeof(uint32_t);
+        load(program, 3);
+        program.push_back(0xbf88ff83u | (count << 2)); // s_wait_alu depctr_vm_vsrc(count).
+        program.push_back(0xbefe0081);                 // s_mov_b32 exec_lo, 1.
+        program.push_back(v_mov(8, 13));
+        const auto report = analyze(program, arch, true, wave_size);
+        ASSERT_FALSE(report.incomplete);
+        std::vector<std::pair<uint64_t, uint32_t>> sources;
+        for (const auto &d : report.diagnostics) {
+          if (d.counter == amdgpu::WaitCounterKind::VmVsrc) {
+            sources.emplace_back(d.producer_offset, d.required_count);
+          }
+        }
+        std::vector<std::pair<uint64_t, uint32_t>> expected;
+        if (count > 1) {
+          expected.emplace_back(0, 1);
+        }
+        // Writing EXEC_LO alone leaves the upper lanes possible in wave64.
+        if (wave_size == 64 && count > 0) {
+          expected.emplace_back(younger, 0);
+        }
+        EXPECT_EQ(sources, expected);
+      }
+    }
+  }
+}
+
 TEST(WaitcheckStream, UnorderedVmemWritebackRequiresAWait) {
   for (auto arch : {rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
     for (bool waited : {false, true}) {
@@ -629,6 +781,18 @@ TEST(WaitcheckStream, ScalarMemoryCannotUseAPartialWait) {
   report = analyze(program);
   EXPECT_FALSE(report.incomplete);
   EXPECT_TRUE(report.diagnostics.empty());
+}
+
+TEST(WaitcheckStream, AsynchronousExecResultsRequireObjectAnalysis) {
+  // s_sendmsg_rtn_b32 exec_lo/hi or s_sendmsg_rtn_b64 exec, then v_mov_b32 v2, 0.
+  for (uint32_t send : {0xbefe4c80u, 0xbeff4c80u, 0xbefe4d80u}) {
+    SCOPED_TRACE(send);
+    const auto report = analyze({send, 0x7e040280}, rocjitsu::IsaFamily::Cdna5, false, 32);
+    ASSERT_TRUE(report.incomplete);
+    EXPECT_EQ(report.incomplete->offset, 0u);
+    EXPECT_EQ(report.instructions_analyzed, 0u);
+    EXPECT_NE(report.incomplete->reason.find("EXEC"), std::string::npos);
+  }
 }
 
 TEST(WaitcheckStream, UntrackedScalarMemoryDestinationsStopBeforeLosingDependencies) {
@@ -681,6 +845,31 @@ TEST(WaitcheckStream, TrapTemporaryUsesAndOverwritesAreIncomplete) {
     EXPECT_EQ(report.incomplete->offset, 0u);
     EXPECT_EQ(report.instructions_analyzed, 0u);
   }
+}
+
+TEST(WaitcheckStream, ScalarPrefetchRequiresModeAndMemoryOrderAnalysis) {
+  for (auto opcode :
+       {cdna5::kSPrefetchInstSmem, cdna5::kSPrefetchInstPcRelSmem, cdna5::kSPrefetchDataSmem,
+        cdna5::kSBufferPrefetchDataSmem, cdna5::kSPrefetchDataPcRelSmem}) {
+    SCOPED_TRACE(opcode);
+    Program program;
+    load(program, 4);
+    const auto offset = program.size() * sizeof(uint32_t);
+    append(program, cdna5::build_smem(opcode, {.sbase = 2, .soffset = 124}));
+    program.push_back(v_mov(8, 10));
+    const auto report = analyze(program, rocjitsu::IsaFamily::Cdna5);
+    ASSERT_TRUE(report.incomplete);
+    EXPECT_EQ(report.incomplete->offset, offset);
+    EXPECT_EQ(report.instructions_analyzed, 1u);
+  }
+  Program rdna_program;
+  append(rdna_program, rdna4::build_smem(rdna4::kSPrefetchDataSmem, {.sbase = 2, .soffset = 124}));
+  ds_load(rdna_program, rocjitsu::IsaFamily::Rdna4, 8);
+  rdna_program.push_back(v_mov(8, 10));
+  const auto report = analyze(rdna_program, rocjitsu::IsaFamily::Rdna4);
+  ASSERT_FALSE(report.incomplete);
+  ASSERT_EQ(report.diagnostics.size(), 1u);
+  EXPECT_EQ(report.diagnostics[0].reg, (RegisterRef{RegClass::VGPR, 8, 1}));
 }
 
 TEST(WaitcheckStream, ScalarBufferStoresUseDecodedDataAndDescriptorWidths) {
@@ -755,11 +944,13 @@ TEST(WaitcheckStream, MixedFlatAndGlobalStoreSourcesRequireTheirCompletionRoutes
         bool global_pending;
       };
       const WaitCase cases[] = {
-          {{store_one}, true, true},
+          {{store_one}, true, flat_first},
           {{store_zero}, true, false},
           {{ds_zero}, true, true},
-          {{ds_zero, store_one}, true, true},
-          {{store_one, ds_zero}, true, true},
+          // Either store occupies a VMEM position. Only the FLAT store
+          // also needs its independent LDS route to complete.
+          {{ds_zero, store_one}, !flat_first, flat_first},
+          {{store_one, ds_zero}, !flat_first, flat_first},
           {{ds_one, store_zero}, true, false},
           {{store_zero, ds_one}, true, false},
           {{ds_zero, store_zero}, false, false},
@@ -827,6 +1018,56 @@ TEST(WaitcheckStream, FlatLoadSourcesRequireBothCompletionRoutes) {
   }
 }
 
+TEST(WaitcheckStream, PartialStoreWaitReleasesOnlyTheOlderStoreSource) {
+  for (const uint32_t dst : {5u, 11u}) {
+    Program program = {0xbefe0081u, 0xee06807cu, 0x2800000u,  0x10u,         0xee06807cu,
+                       0x5800000u,  0x12u,       0xbfc10001u, v_mov(dst, 25)};
+    for (auto arch : {rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
+      if (arch == rocjitsu::IsaFamily::Cdna5) {
+        program.insert(program.end() - 1, 0xbfc50000u); // XCNT(0)
+      }
+      const auto report = analyze(program, arch, true, 32);
+      ASSERT_FALSE(report.incomplete);
+      const auto it =
+          std::find_if(report.diagnostics.begin(), report.diagnostics.end(),
+                       [](const auto &d) { return d.counter == amdgpu::WaitCounterKind::VmVsrc; });
+      EXPECT_EQ(it != report.diagnostics.end(), dst == 11);
+      if (it != report.diagnostics.end()) {
+        EXPECT_EQ(it->required_count, 0u);
+      }
+    }
+  }
+}
+
+TEST(WaitcheckStream, DynamicVgprAllocationStopsBeforeCreditingYoungerMemorySources) {
+  // Active global_store v0, scratch_load v[4:7], VM_VSRC(1), then overwrite v0.
+  Program fixed = {0xbefe0081u, 0xee06807cu, 0,           2,           0xed05c07cu, 4,
+                   0,           0xbf88ff87u, v_mov(0, 1), 0xbfc00000u, 0xbfc10000u, 0xbfb00000u};
+  auto resized = fixed;
+  resized.insert(resized.begin() + 7, 0xbe805390u); // s_alloc_vgpr 16
+  resized.insert(resized.begin() + 4, 0xbe805380u); // s_alloc_vgpr 0
+  for (const auto arch : {rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
+    for (const bool expert : {false, true}) {
+      const auto report = analyze(resized, arch, expert, 32);
+      ASSERT_TRUE(report.incomplete);
+      EXPECT_EQ(report.instructions_analyzed, 2u);
+      EXPECT_EQ(report.incomplete->offset, 0x10u);
+      EXPECT_EQ(report.incomplete->reason, "dynamic VGPR allocation requires dispatch state");
+      EXPECT_TRUE(report.diagnostics.empty());
+    }
+  }
+
+  const auto covered = analyze(fixed, rocjitsu::IsaFamily::Rdna4, true, 32);
+  EXPECT_FALSE(covered.incomplete);
+  EXPECT_TRUE(covered.diagnostics.empty());
+  fixed[7] = 0xbf88ff8bu; // VM_VSRC(2) leaves the store source live.
+  const auto pending = analyze(fixed, rocjitsu::IsaFamily::Rdna4, true, 32);
+  EXPECT_FALSE(pending.incomplete);
+  ASSERT_EQ(pending.diagnostics.size(), 1u);
+  EXPECT_EQ(pending.diagnostics[0].counter, amdgpu::WaitCounterKind::VmVsrc);
+  EXPECT_EQ(pending.diagnostics[0].required_count, 1u);
+}
+
 TEST(WaitcheckStream, ExpertModeProtectsVmemAddressSources) {
   Program program;
   load(program);
@@ -843,6 +1084,24 @@ TEST(WaitcheckStream, ExpertModeProtectsVmemAddressSources) {
   report = analyze(program, rocjitsu::IsaFamily::Rdna4, true);
   EXPECT_FALSE(report.incomplete);
   EXPECT_TRUE(report.diagnostics.empty());
+}
+
+TEST(WaitcheckStream, DependentExpertMovesOnlyConflictWithThePendingDsAddress) {
+  for (auto arch : {rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
+    SCOPED_TRACE(arch);
+    Program program;
+    ds_load(program, arch, /*dst=*/0, /*gds=*/false, /*addr=*/8);
+    program.push_back(v_mov(6, 5));
+    program.push_back(v_mov(8, 6));
+    const auto report = analyze(program, arch, /*expert_scheduling=*/true, /*wave_size=*/32);
+    ASSERT_FALSE(report.incomplete);
+    ASSERT_EQ(report.diagnostics.size(), 1u);
+    const auto &diagnostic = report.diagnostics.front();
+    EXPECT_EQ(diagnostic.counter, amdgpu::WaitCounterKind::VmVsrc);
+    EXPECT_EQ(diagnostic.reg, (RegisterRef{RegClass::VGPR, 8, 1}));
+    EXPECT_EQ(diagnostic.access, WaitcheckAccess::Write);
+    EXPECT_EQ(diagnostic.required_count, 0u);
+  }
 }
 
 TEST(WaitcheckStream, MemoryWaitImpliesSourceLifetimeCompletion) {
@@ -922,19 +1181,123 @@ TEST(WaitcheckStream, CdnaGdsSourceReuseNeedsExpcntOnlyBeforeCdna4) {
   EXPECT_EQ(missing_wait.diagnostics[0].required_wait, "s_waitcnt lgkmcnt(0)");
 }
 
-TEST(WaitcheckStream, CdnaPreservesCommittedAndLiveInGenerations) {
+TEST(WaitcheckStream, CdnaReadsWaitForPendingPhysicalDestinations) {
   for (auto arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+    SCOPED_TRACE(arch);
     for (uint32_t establish : {v_mov(4, 2), v_mov(5, 4)}) {
-      Program program{establish,   0xd86c0000u, 0x04000000u, v_mov(5, 4),
-                      0xbf8cc07fu, v_mov(4, 2), v_mov(5, 4)};
-      auto report = analyze(program, arch);
-      EXPECT_FALSE(report.incomplete);
-      EXPECT_TRUE(report.diagnostics.empty());
+      SCOPED_TRACE(establish);
+      for (bool waited : {false, true}) {
+        SCOPED_TRACE(waited);
+        Program program{establish, 0xd86c0000u, 0x04000000u}; // ds_read_b32 v4, v0
+        if (waited) {
+          program.push_back(0xbf8cc07fu); // s_waitcnt lgkmcnt(0)
+        }
+        program.insert(program.end(), {v_mov(5, 4), 0xbf8cc07fu, v_mov(4, 2), v_mov(5, 4)});
+        const auto report = analyze(program, arch);
+        ASSERT_FALSE(report.incomplete);
+        ASSERT_EQ(report.diagnostics.size(), waited ? 0u : 1u);
+        if (!waited) {
+          EXPECT_EQ(report.diagnostics[0].access, WaitcheckAccess::Read);
+          EXPECT_EQ(report.diagnostics[0].reg, (RegisterRef{RegClass::VGPR, 4, 1}));
+          EXPECT_EQ(report.diagnostics[0].producer_offset, 4u);
+          EXPECT_EQ(report.diagnostics[0].consumer_offset, 12u);
+          EXPECT_EQ(report.diagnostics[0].required_wait, "s_waitcnt lgkmcnt(0)");
+        }
+      }
     }
-    const auto report = analyze({0xd86c0000u, 0x04000000u, v_mov(5, 4)}, arch);
+  }
+}
+
+TEST(WaitcheckStream, CdnaSynchronousOverwriteDoesNotRetireLoadResult) {
+  for (auto arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+    SCOPED_TRACE(arch);
+    for (bool masked : {false, true}) {
+      SCOPED_TRACE(masked);
+      for (bool waited : {false, true}) {
+        SCOPED_TRACE(waited);
+        Program program{0xd86c0000u, 0x04000000u}; // ds_read_b32 v4, v0
+        if (waited) {
+          program.push_back(0xbf8cc07fu); // s_waitcnt lgkmcnt(0)
+        }
+        if (masked) {
+          program.push_back(0xbe842000u); // s_and_saveexec_b64 s[4:5], s[0:1]
+        }
+        program.push_back(v_mov(4, 2));
+        if (masked) {
+          program.push_back(0xbefe0104u); // s_mov_b64 exec, s[4:5]
+        }
+        program.insert(program.end(), {v_mov(5, 4), 0xbf8cc07fu, v_mov(5, 4)});
+        const auto report = analyze(program, arch);
+        ASSERT_FALSE(report.incomplete);
+        ASSERT_EQ(report.diagnostics.size(), waited ? 0u : 2u);
+        if (!waited) {
+          EXPECT_EQ(report.diagnostics[0].access, WaitcheckAccess::Write);
+          EXPECT_EQ(report.diagnostics[0].consumer_offset, masked ? 12u : 8u);
+          EXPECT_EQ(report.diagnostics[1].access, WaitcheckAccess::Read);
+          EXPECT_EQ(report.diagnostics[1].consumer_offset, masked ? 20u : 12u);
+          for (const auto &diagnostic : report.diagnostics) {
+            EXPECT_EQ(diagnostic.reg, (RegisterRef{RegClass::VGPR, 4, 1}));
+            EXPECT_EQ(diagnostic.producer_offset, 0u);
+            EXPECT_EQ(diagnostic.required_wait, "s_waitcnt lgkmcnt(0)");
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST(WaitcheckStream, CdnaPartialWaitKeepsNewerDestinationPending) {
+  for (auto arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+    SCOPED_TRACE(arch);
+    for (bool waited : {false, true}) {
+      SCOPED_TRACE(waited);
+      Program program{0xe0501000u, 0x80000008u, 0xe0501000u, 0x80000008u, 0xbf8c0f71u};
+      // Two ordered buffer_load_dword v0 writes followed by vmcnt(1).
+      if (waited) {
+        program.push_back(0xbf8c0f70u); // s_waitcnt vmcnt(0)
+      }
+      program.push_back(v_mov(1, 0));
+      const auto report = analyze(program, arch);
+      ASSERT_FALSE(report.incomplete);
+      ASSERT_EQ(report.diagnostics.size(), waited ? 0u : 1u);
+      if (!waited) {
+        EXPECT_EQ(report.diagnostics[0].access, WaitcheckAccess::Read);
+        EXPECT_EQ(report.diagnostics[0].reg, (RegisterRef{RegClass::VGPR, 0, 1}));
+        EXPECT_EQ(report.diagnostics[0].producer_offset, 8u);
+        EXPECT_EQ(report.diagnostics[0].consumer_offset, 20u);
+        EXPECT_EQ(report.diagnostics[0].required_wait, "s_waitcnt vmcnt(0)");
+      }
+    }
+  }
+}
+
+TEST(WaitcheckStream, Gfx950FmoeDsOverwritesRequireOrderedWaits) {
+  for (bool waited : {false, true}) {
+    SCOPED_TRACE(waited);
+    Program program{0xd9fe1140u, 0x60000006u, 0xd9fe1180u, 0x64000006u};
+    // ds_read_b128 v[96:99], v6 offset:4416; ds_read_b128 v[100:103], v6 offset:4480
+    if (waited) {
+      program.push_back(0xbf8cc17fu); // s_waitcnt lgkmcnt(1)
+    }
+    program.insert(program.end(), {0xd1340060u, 0x00007902u}); // v_add_u32 v96, v2, s60
+    if (waited) {
+      program.push_back(0xbf8cc07fu); // s_waitcnt lgkmcnt(0)
+    }
+    program.insert(program.end(), {0xd1340064u, 0x00007902u}); // v_add_u32 v100, v2, s60
+    const auto report = analyze(program, rocjitsu::IsaFamily::Cdna4);
     ASSERT_FALSE(report.incomplete);
-    ASSERT_EQ(report.diagnostics.size(), 1u);
-    EXPECT_EQ(report.diagnostics[0].reg.index, 4u);
+    ASSERT_EQ(report.diagnostics.size(), waited ? 0u : 2u);
+    if (!waited) {
+      EXPECT_EQ(report.diagnostics[0].required_wait, "s_waitcnt lgkmcnt(1)");
+      EXPECT_EQ(report.diagnostics[1].required_wait, "s_waitcnt lgkmcnt(0)");
+      for (size_t i = 0; i < report.diagnostics.size(); ++i) {
+        EXPECT_EQ(report.diagnostics[i].access, WaitcheckAccess::Write);
+        EXPECT_EQ(report.diagnostics[i].reg,
+                  (RegisterRef{RegClass::VGPR, static_cast<uint16_t>(96 + 4 * i), 1}));
+        EXPECT_EQ(report.diagnostics[i].producer_offset, 8 * i);
+        EXPECT_EQ(report.diagnostics[i].consumer_offset, 16 + 8 * i);
+      }
+    }
   }
 }
 
@@ -969,15 +1332,23 @@ TEST(WaitcheckStream, EndProgramBoundsAnalysisBeforeUnrelatedBytes) {
   EXPECT_EQ(report.instructions_analyzed, 1u);
 }
 
-TEST(WaitcheckStream, AbortTrapBoundsAnalysisButReturningTrapIsIncomplete) {
+TEST(WaitcheckStream, TrapWithoutKnownHandlerStopsAnalysisAsIncomplete) {
   for (auto arch : {rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
     const auto abort = analyze({0xbf900002u, 0xffffffffu}, arch);
-    EXPECT_FALSE(abort.incomplete);
-    EXPECT_EQ(abort.instructions_analyzed, 1u);
+    ASSERT_TRUE(abort.incomplete);
+    EXPECT_EQ(abort.instructions_analyzed, 0u);
     const auto returning = analyze({0xbf900001u, 0xbfc00000u}, arch);
     ASSERT_TRUE(returning.incomplete);
     EXPECT_EQ(returning.instructions_analyzed, 0u);
   }
+  const auto gfx1100 = analyze({0xbf900002u, 0xbfc00000u}, rocjitsu::IsaFamily::Rdna3);
+  ASSERT_TRUE(gfx1100.incomplete);
+  EXPECT_EQ(gfx1100.incomplete->offset, 0u);
+  EXPECT_EQ(gfx1100.instructions_analyzed, 0u);
+
+  const auto gfx1150 = analyze({0xbf900002u, 0xffffffffu}, rocjitsu::IsaFamily::Rdna3_5);
+  EXPECT_TRUE(gfx1150.incomplete);
+  EXPECT_EQ(gfx1150.instructions_analyzed, 0u);
 }
 
 TEST(WaitcheckStream, ControlFlowStopsBeforeAFallthroughWait) {
@@ -1135,6 +1506,39 @@ TEST(WaitcheckStream, Gfx1250VmemDestinationsImplicitlyWaitForAddressTranslation
   EXPECT_TRUE(report.diagnostics.empty());
 }
 
+TEST(WaitcheckStream, Gfx1250FlatResultMayOverwriteAnOlderReplaySourceThroughLds) {
+  for (bool flat : {false, true}) {
+    for (bool drained : {false, true}) {
+      SCOPED_TRACE(testing::Message() << flat << ' ' << drained);
+      Program program;
+      append(program,
+             cdna5::build_vflat(cdna5::kFlatLoadB32Vflat, {.saddr = 124, .vdst = 30, .vaddr = 30}));
+      if (drained) {
+        program.push_back(0xbfc50000u); // s_wait_xcnt 0
+      }
+      if (flat) {
+        append(program, cdna5::build_vflat(cdna5::kFlatLoadU16Vflat,
+                                           {.saddr = 124, .vdst = 31, .vaddr = 32}));
+      } else {
+        append(program, cdna5::build_vglobal(cdna5::kGlobalLoadU16Vglobal,
+                                             {.saddr = 124, .vdst = 31, .vaddr = 32}));
+      }
+      const auto report = analyze(program, rocjitsu::IsaFamily::Cdna5, false, 32);
+      ASSERT_FALSE(report.incomplete);
+      ASSERT_EQ(report.diagnostics.size(), flat && !drained ? 1u : 0u);
+      if (flat && !drained) {
+        const auto &hazard = report.diagnostics.front();
+        EXPECT_EQ(hazard.counter, amdgpu::WaitCounterKind::X);
+        EXPECT_EQ(hazard.reg, (RegisterRef{RegClass::VGPR, 31, 1}));
+        EXPECT_EQ(hazard.access, WaitcheckAccess::Write);
+        EXPECT_EQ(hazard.producer_offset, 0u);
+        EXPECT_EQ(hazard.consumer_offset, 12u);
+        EXPECT_EQ(hazard.required_count, 0u);
+      }
+    }
+  }
+}
+
 TEST(WaitcheckStream, BothWaveSizesAcceptOrdinaryMemoryStreams) {
   Program program;
   load(program);
@@ -1143,6 +1547,22 @@ TEST(WaitcheckStream, BothWaveSizesAcceptOrdinaryMemoryStreams) {
     const auto report = analyze(program, rocjitsu::IsaFamily::Rdna4, false, wave_size);
     EXPECT_FALSE(report.incomplete);
     EXPECT_TRUE(report.diagnostics.empty());
+  }
+}
+
+TEST(WaitcheckStream, ScratchStoreReadsUpperPayloadWithOrWithoutVectorAddress) {
+  for (auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5}) {
+    for (uint32_t addr : {0x00210200u, 0x00a10200u}) {
+      const Program program{
+          0xdc520000u, 0x047c0008u, // global_load_b32 v4, v[8:9], off
+          0xdc750000u, addr,        // scratch_store_b128 off/v0, v[2:5], s33
+      };
+      const auto report = analyze(program, arch);
+      ASSERT_FALSE(report.incomplete);
+      ASSERT_EQ(report.diagnostics.size(), 1u);
+      EXPECT_EQ(report.diagnostics[0].consumer_offset, 8u);
+      EXPECT_EQ(report.diagnostics[0].reg, (RegisterRef{RegClass::VGPR, 4, 1}));
+    }
   }
 }
 

@@ -64,7 +64,8 @@ TEST(MathFractF16W32Gfx11, Arithmetic) {
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathFrexpMantF16W32Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, true, false>(rj_arith_v_frexp_mant_f16_w32, 10);
+  rocjitsu::arith::test::check_unary<32, true, false>(rj_arith_v_frexp_mant_f16_w32, 10, false, 0,
+                                                      true, false, /*frexp_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
@@ -75,7 +76,8 @@ TEST(MathFractF16W32Gfx12, Arithmetic) {
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathFrexpMantF16W32Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, true, true>(rj_arith_v_frexp_mant_f16_w32_gfx12, 10);
+  rocjitsu::arith::test::check_unary<32, true, true>(rj_arith_v_frexp_mant_f16_w32_gfx12, 10, false,
+                                                     0, true, false, /*frexp_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
@@ -85,7 +87,8 @@ TEST(MathFractF16W64Gfx11, Arithmetic) {
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathFrexpMantF16W64Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, true, false>(rj_arith_v_frexp_mant_f16_w64, 10);
+  rocjitsu::arith::test::check_unary<64, true, false>(rj_arith_v_frexp_mant_f16_w64, 10, false, 0,
+                                                      true, false, /*frexp_status=*/true);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
@@ -95,7 +98,8 @@ TEST(MathFractF16W64Gfx12, Arithmetic) {
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathFrexpMantF16W64Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, true, true>(rj_arith_v_frexp_mant_f16_w64_gfx12, 10);
+  rocjitsu::arith::test::check_unary<64, true, true>(rj_arith_v_frexp_mant_f16_w64_gfx12, 10, false,
+                                                     0, true, false, /*frexp_status=*/true);
 }
 
 // Share the arithmetic contract while checking the CDNA NaN-policy difference.

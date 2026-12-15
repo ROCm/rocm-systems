@@ -64,7 +64,8 @@ TEST(FpPackedFma, GuestRounding) {
       {0x8000, 0x3c00, 0x8000, 0x8000, 2, false}, // Matching negative zeros.
       {0x0001, 0x3800, 0, 0x0001, 1, false},      // Upward rounding reaches the minimum subnormal.
       {0x8001, 0x3800, 0, 0x8001, 2, false},
-      {0x7bff, 0x4000, 0, 0x7bff, 2, false}, // Inward overflow remains finite.
+      {0x4300, 0x7492, 0x9400, 0x7bff, 0, false}, // FP32 rounds up to the overflow midpoint.
+      {0x7bff, 0x4000, 0, 0x7bff, 2, false},      // Inward overflow remains finite.
       {0xfbff, 0x4000, 0, 0xfc00, 2, false},
       {0x0001, 0x3400, 0x8400, 0x8400, 2, true}, // Test tininess after guest significand rounding.
       {0x0001, 0x3400, 0x8400, 0x8000, 3, true},

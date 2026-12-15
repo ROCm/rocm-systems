@@ -364,7 +364,7 @@ void VMadMixF32Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_mixed_fma(wf, rj_arith_v_mad_mix_f32_w32_gfx908,
                                    rj_arith_v_mad_mix_f32_w64_gfx908, wf.cu().arithmetic_flags(),
                                    modifiers, vdst, src0, src1, src2, narrow_sources, 0xF, true,
-                                   false, true);
+                                   true);
 }
 
 void VMadMixloF16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
@@ -385,7 +385,7 @@ void VMadMixloF16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_mixed_fma(wf, rj_arith_v_mad_mixlo_f16_w32_gfx908,
                                    rj_arith_v_mad_mixlo_f16_w64_gfx908, wf.cu().arithmetic_flags(),
                                    modifiers, vdst, src0, src1, src2, narrow_sources, 0x3, true,
-                                   false, true);
+                                   true);
 }
 
 void VMadMixhiF16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
@@ -406,7 +406,7 @@ void VMadMixhiF16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_mixed_fma(wf, rj_arith_v_mad_mixhi_f16_w32_gfx908,
                                    rj_arith_v_mad_mixhi_f16_w64_gfx908, wf.cu().arithmetic_flags(),
                                    modifiers, vdst, src0, src1, src2, narrow_sources, 0xC, true,
-                                   false, true);
+                                   true);
 }
 
 void VDot2F32F16Vop3p::execute_impl(amdgpu::Wavefront &wf) {

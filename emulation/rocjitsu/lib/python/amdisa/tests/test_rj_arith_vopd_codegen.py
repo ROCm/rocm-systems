@@ -51,6 +51,11 @@ def test_dual_routes_every_slot_and_removes_old_execution(
         arch in ('rdna3', 'rdna3_5')
     )
     assert 'rj_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150' not in dx9
+    for selection in ('kVopdMinF32', 'kVopdMaxF32'):
+        assert (f'case {selection}:' in body) == (arch in ('rdna3', 'rdna3_5'))
+        if f'case {selection}:' in body:
+            case = body.split(f'case {selection}:', 1)[1].split('case ', 1)[0]
+            assert 'float32_flags(wf, flags, true);' in case
     assert len(profile.vopd_slot_ops) == (26 if arch == 'cdna5' else 17)
     for op in profile.vopd_slot_ops:
         assert f'case k{op.enum_name}:' in body

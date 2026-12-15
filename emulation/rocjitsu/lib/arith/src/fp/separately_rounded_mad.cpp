@@ -186,9 +186,7 @@ int run_gfx1010(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint
                            kFmaGuestFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
   }
-  if (reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
+  // The separately rounded gfx1010 MAD and MAC instructions preserve TRAPSTS.
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
   }

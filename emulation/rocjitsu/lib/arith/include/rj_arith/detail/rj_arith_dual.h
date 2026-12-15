@@ -186,8 +186,10 @@ int rj_arith_v_dual_fma_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                         const uint32_t *const *c, uint32_t *excp_flag_user);
 
 // gfx1250 FP32 slots accept encoded source NEG flags, but no ABS/CLAMP/OMOD.
-// MUL returns UNSUPPORTED_FP_STATUS in bit_exact_strict_with_fp_status pending gfx1250
-// qualification. The additional integer slots have no modifiers. BITOP2 uses bits 0..7 of
+// ADD, SUB, SUBREV, MUL, FMAC and FMA return UNSUPPORTED_FP_STATUS in
+// bit_exact_strict_with_fp_status pending gfx1250 qualification. ADD, SUB, SUBREV, FMAC, FMA and
+// the literal FMA slots keep the gfx12 model in bit_exact_strict, which the ordinary gfx1250
+// entries reject. The additional integer slots have no modifiers. BITOP2 uses bits 0..7 of
 // instruction_flags as the BITOP3 truth table evaluated with C=0.
 int rj_arith_v_dual_add_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,

@@ -86,9 +86,15 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - **`rdci diag` runs its Compute Queue and System memory checks on gfx11 and gfx12 GPUs**, such as the Radeon RX 7000 and 9000 series and the Radeon AI PRO R9700.
   - RDC shipped no GPU kernels for these GPUs, so both checks were skipped and `rdc_diagnostic_run()` and `rdc_test_case_run()` still returned `RDC_ST_OK`.
 
+- **The `max_keep_samples` and `max_keep_age` limits of `rdc_field_watch()` apply to each new sample and each read.**
+  - RDC applied them about once a second, so a field read ten times a second kept up to 15 samples for a limit of 5, and `rdc_field_get_value_since()` returned samples up to a second older than `max_keep_age`.
+
 - **C API calls check more of their arguments**. `get_field_id_from_name()` returns `RDC_FI_INVALID` for a NULL name instead of crashing. `rdc_is_partition_string()` and `rdc_parse_partition_string()` return `false` for an out-of-range socket or partition number, even if it is too large to convert. Such numbers could crash the process, as could a NULL output to `rdc_parse_partition_string()`, which now returns `false`.
   - `rdc_field_watch()` returns `RDC_ST_BAD_PARAMETER` for a `max_keep_age` that is NaN, infinite or negative; it accepted those values. `rdc_policy_register()` returns `RDC_ST_BAD_PARAMETER` for a NULL callback. Embedded mode accepted the callback and skipped notifications; a client connected to `rdcd` could crash on its first notification.
   - `rdc_group_field_create()` through `rdcd` returns `RDC_ST_MAX_LIMIT` for more than 128 field IDs, as in embedded mode, without reading them; it returned `RDC_ST_CLIENT_ERROR`.
+
+- **RDC removes `HSA_TOOLS_LIB`, which breaks rocprofiler-sdk, once when the RDC library loads instead of at every embedded handle start.**
+  - Other threads of the program that read the environment while a handle started could miss a variable. A value that the program sets after the RDC library has loaded is kept.
 
 - `rdcd` no longer keeps a thread and memory for each policy registration whose client went away, and no longer hangs at shutdown while policy registrations arrive. Unregistering the policies of a group also ends a registration whose client stays connected but stopped reading notifications.
 
@@ -184,6 +190,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - **`rdc_device_get_attributes()` reports the device ID, the number of compute units and the target graphics version**. These fields were always 0.
   - `RDC_FI_DEV_ID` is N/A when AMD SMI cannot read the device ID, instead of AMD SMI's "not available" value.
+
+- **The Python binding's structures and field IDs match `rdc.h`**.
+  - `rdc_job_get_stats()` and `rdc_device_get_attributes()` no longer write past the binding's structures, and Python gets correct job statistics. CPU field IDs no longer name other fields; earlier names remain as aliases, except the four that have no RDC field, such as `RDC_FI_CPU_CORE_ENERGY`, which are removed.
 
 - `rdc_instance_profile_get()` sets the profile's `resource_type` to the resource asked for. It left whatever the caller's structure held.
 

@@ -5,6 +5,7 @@
 #include "common/input_status.h"
 #include "common/validation.h"
 #include "fp/float_output.h"
+#include "register/dpp.h"
 
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 
@@ -37,7 +38,7 @@ bool selection_overflows(typename IeeeFormat<Width>::Bits a, typename IeeeFormat
     return large_a;
   }
   if (ca.nan || cb.nan) {
-    return !PropagateNaN && (large_a || large_b);
+    return !PropagateNaN && !(ca.snan || cb.snan) && (large_a || large_b);
   }
   const auto ordered = [](typename F::Bits raw) {
     return (raw & F::sign) ? (F::sign - 1) - (raw & (F::sign - 1)) : raw | F::sign;
@@ -50,16 +51,63 @@ template <int Width, bool Legacy, bool Maximum, bool PropagateNaN, typename Mask
 int rdna_binary_selection(uint64_t flags, Mask exec, uint64_t modifiers, uint32_t *const *d,
                           const uint32_t *const *a, const uint32_t *const *b, uint32_t *status,
                           Numeric numeric) {
-  const bool ordinary = !(modifiers >> 32) && !(modifiers & RJ_ARITH_ALU_SDWA);
+  const bool dpp = modifiers >> 32;
+  const bool sdwa = modifiers & RJ_ARITH_ALU_SDWA;
+  const bool qualified = (!dpp || Width != 64) && (!sdwa || (Legacy && Width != 64));
+  // GFX10 selection applies the ordinary result controls to the selected words.
+  // SDWA byte extraction and destination placement belong to the caller.
+  if (sdwa && !dpp && qualified && is_exact(flags)) {
+    modifiers &= ~uint64_t(RJ_ARITH_ALU_SDWA);
+  }
   if (!reports_fp_status(flags)) {
     return numeric(flags, exec, modifiers, d, a, b, nullptr);
   }
-  flags = without_fp_status(flags);
+  const auto value_flags = without_fp_status(flags);
+  if constexpr (Width < 64) {
+    if (dpp) {
+      if (sdwa || !valid_dpp(modifiers)) {
+        return RJ_ARITH_ERROR_INVALID_FLAGS;
+      }
+      if (int error = numeric(value_flags, Mask{0}, uint32_t(modifiers), nullptr, nullptr, nullptr,
+                              nullptr)) {
+        return error;
+      }
+      if (exec && !status) {
+        return RJ_ARITH_ERROR_INVALID_FLAGS;
+      }
+      if (!exec || ((modifiers & RJ_ARITH_DPP16) && (!(modifiers & RJ_ARITH_DPP_ROW_MASK) ||
+                                                     !(modifiers & RJ_ARITH_DPP_BANK_MASK)))) {
+        return RJ_ARITH_SUCCESS;
+      }
+      uint32_t permuted[sizeof(Mask) * 8];
+      Mask writes = 0;
+      for (unsigned half = 0; half < sizeof(Mask) / sizeof(uint32_t); ++half) {
+        auto lanes = uint32_t(exec >> (half * 32));
+        if (!lanes) {
+          continue;
+        }
+        const auto half_mode = dpp_half_wave_instruction_flags(modifiers, half);
+        if (half_mode & RJ_ARITH_DPP8) {
+          dpp8_source(flags, lanes, half_mode, permuted + half * 32, a[0] + half * 32);
+        } else {
+          lanes = dpp16_source(flags, lanes, half_mode, permuted + half * 32, a[0] + half * 32);
+        }
+        writes |= Mask{lanes} << (half * 32);
+      }
+      const uint32_t *source[] = {permuted};
+      return rdna_binary_selection<Width, Legacy, Maximum, PropagateNaN>(
+          flags, writes, uint32_t(modifiers), d, source, b, status, numeric);
+    }
+  }
+  flags = value_flags;
   if (int error = numeric(flags, Mask{0}, modifiers, nullptr, nullptr, nullptr, nullptr)) {
     return error;
   }
-  if (!ordinary) {
+  if (!qualified) {
     return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  }
+  if (exec && !status) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
   const unsigned scale = (modifiers & RJ_ARITH_ALU_OMOD_MASK) >> RJ_ARITH_ALU_OMOD_SHIFT;
   uint32_t causes = 0;

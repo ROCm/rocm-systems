@@ -134,6 +134,24 @@ template <bool Half, typename Call> static void check_guest_controls(Call call) 
   constexpr uint32_t one = Half ? 0x3c00U : 0x3f800000U;
   constexpr uint32_t half_ulp = Half ? 0x1000U : 0x33800000U;
   for (uint64_t cpu : supported_cpu_levels()) {
+    if constexpr (Half) {
+      // Both sums round to the same FP32 midpoint. Only lane 1 is below the tininess threshold.
+      Registers<4, 32> r;
+      r.v[0][0] = 0x0800;
+      r.v[1][0] = 0x8800;
+      r.v[0][1] = 0x0842;
+      r.v[1][1] = 0x8784;
+      r.v[2][0] = r.v[2][1] = 0x0400;
+      r.v[3][0] = r.v[3][1] = 0;
+      for (bool flush : {false, true}) {
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                           (flush ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0),
+                       3, flush ? 0 : RJ_ARITH_ALU_OMOD_2, r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(r.v[3][0], flush ? 0x0400u : 0x0800u);
+        EXPECT_EQ(r.v[3][1], 0u);
+      }
+    }
     if constexpr (!Half) {
       // Existing rocjitsu FmaF32FlushesTinySignificandBeforePacking witness.
       Registers<4, 32> r;
@@ -975,7 +993,7 @@ TEST(FpFmaF64Gfx11, CapturedTininess) {
   check_captured_gfx11_exact<64, 64>(rj_arith_v_fma_f64_w64, fma_f64_rules);
 }
 
-// Every CPU path rounds CDNA OMOD underflow before deciding whether to flush the output.
+// Every CPU path applies the same CDNA OMOD underflow rule before flushing the output.
 TEST(FpFmaF64Cdna, ScaledMinimumNormal) {
   using namespace rocjitsu::arith::test;
   for (auto cpu : supported_cpu_levels()) {
@@ -1012,7 +1030,10 @@ TEST(FpFmaF64Cdna, ScaledMinimumNormal) {
         ASSERT_EQ(call(flags, 1, RJ_ARITH_ALU_OMOD_HALF, r.v + 6, r.v, r.v + 2, r.v + 4, nullptr),
                   RJ_ARITH_SUCCESS);
         EXPECT_EQ(r.v[6][0], 0U);
-        EXPECT_EQ(r.v[7][0], rounding <= 1 ? 0x00100000U : 0U);
+        // MI300X, MI210 and RX 5700 XT flush 0x001fffff_ffffffff div:2 to +0 even under RNE and
+        // RUP: tininess is judged before rounding. gfx1250 keeps rounding first.
+        EXPECT_EQ(r.v[7][0],
+                  call == rj_arith_v_fma_f64_w32_gfx1250 && rounding <= 1 ? 0x00100000U : 0U);
       }
     }
   }

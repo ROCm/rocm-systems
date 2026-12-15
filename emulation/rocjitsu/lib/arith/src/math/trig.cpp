@@ -76,20 +76,26 @@ uint32_t output(uint32_t bits, uint32_t mode, bool preserve_nan) {
 template <bool Cosine>
 void evaluate_wave([[maybe_unused]] uint64_t flags, uint32_t *d, const uint32_t *a, unsigned denorm,
                    bool quiet_snan) {
-  if constexpr (!Cosine) {
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+    if constexpr (Cosine) {
+      rocjitsu::arith::cos_exact_x86_64_v4(d, a, denorm, quiet_snan);
+    } else {
       rocjitsu::arith::sin_exact_x86_64_v4(d, a, denorm, quiet_snan);
-      return;
     }
+    return;
+  }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+    if constexpr (Cosine) {
+      rocjitsu::arith::cos_exact_x86_64_v3(d, a, denorm, quiet_snan);
+    } else {
       rocjitsu::arith::sin_exact_x86_64_v3(d, a, denorm, quiet_snan);
-      return;
     }
-#endif
+    return;
   }
+#endif
   for (int lane = 0; lane < 32; ++lane) {
     d[lane] = rocjitsu::arith::trig::evaluate(a[lane], Cosine, denorm, quiet_snan);
   }

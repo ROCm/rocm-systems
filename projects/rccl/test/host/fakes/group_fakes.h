@@ -28,6 +28,11 @@ extern std::function<ncclResult_t(struct ncclComm*, int)> g_doLaunches;
 extern std::function<ncclResult_t()> g_ncclGroupStart;
 extern std::function<ncclResult_t()> g_ncclGroupEnd;
 
+// ncclGroupStartInternal/ncclGroupEndInternal. By default a no-op, and an end that only stops the profiler's
+// GroupApi event as the real one does.
+extern std::function<ncclResult_t()> g_ncclGroupStartInternal;
+extern std::function<ncclResult_t(ncclSimInfo_t*)> g_ncclGroupEndInternal;
+
 void ResetGroupFakes();
 
 #endif  // RCCL_TEST_HOST_GROUP_FAKES_H_
