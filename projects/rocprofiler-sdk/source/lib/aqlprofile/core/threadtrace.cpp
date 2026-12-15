@@ -43,7 +43,7 @@
 #define DEFAULT_TRACE_BUFFER_SIZE (3 << 26)
 
 inline rocprof_trace_decoder_gfx9_header_t
-getHeaderPacket(int SE, int CU, int SIMD, aql_profile::gpu_id_t id, bool double_buffer)
+getHeaderPacket(int SE, int CU, int simd_mask, aql_profile::gpu_id_t id, bool double_buffer)
 {
     rocprof_trace_decoder_gfx9_header_t header{.raw = 0};
     // Requires decoder version 0.1.2 or higher
@@ -57,7 +57,7 @@ getHeaderPacket(int SE, int CU, int SIMD, aql_profile::gpu_id_t id, bool double_
     header.legacy_version = 0x11;
     header.SEID           = SE;
     header.DCU            = CU;
-    header.DSIMDM         = SIMD;
+    header.DSIMDM         = simd_mask;
     header.DSA            = 0;
     header.double_buffer  = double_buffer ? 1 : 0;
     return header;
