@@ -587,6 +587,15 @@ TEST_F(NetIbCastGinMicrotest, CloseColl_NullIsANoOpAndCloseErrorsArePassedUp) {
   EXPECT_EQ(closeSend.calls, 1);
 }
 
+TEST_F(NetIbCastGinMicrotest, RmaProxyDestroyContext_NullIsANoOp) {
+  ScopedHook closeRecv(g_ibCastCloseRecv, [](void*) { return ncclSuccess; });
+  ScopedHook closeSend(g_ibCastCloseSend, [](void*) { return ncclSuccess; });
+  EXPECT_EQ(IbCastRmaIbProxyDestroyContext(nullptr), ncclSuccess);
+  EXPECT_EQ(IbCastRmaIbProxy.destroyContext(nullptr), ncclSuccess);
+  EXPECT_EQ(closeRecv.calls, 0);
+  EXPECT_EQ(closeSend.calls, 0);
+}
+
 TEST_F(NetIbCastGinMicrotest, RmaProxyCloseColl_FreesTheCollComm) {
   void* c = calloc(1, sizeof(struct CastIbGinCollComm));
   EXPECT_EQ(IbCastRmaIbProxyCloseColl(c), ncclSuccess);

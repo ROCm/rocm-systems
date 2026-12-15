@@ -1,0 +1,1 @@
+* Fixed a segmentation fault during communicator setup (symmetric-kernel / CE hierarchical init) when the RMA plugin fails to create a proxy context: the error path no longer passes a NULL context to the plugin's `destroyContext`, and the failure is now reported with a `WARN` message.

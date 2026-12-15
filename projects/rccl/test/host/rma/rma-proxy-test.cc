@@ -155,7 +155,9 @@ struct FakeRma {
     int              rejectAfterNReg = -1;
     int              regAttempts     = 0;
     std::set<void*>* hostAddrs     = nullptr;
+    ncclResult_t     createCtxResult = ncclSuccess;
     int              destroyCtxCalls = 0;
+    int              destroyNullCtxCalls = 0;
     // What the last createContext was handed: its config and a copy of its
     // peerArray (production frees the array once createContext returns).
     ncclRmaConfig_t  createConfig{};
@@ -222,6 +224,7 @@ private:
         rma->createConfig = *config;
         rma->createPeers.assign(config->peerArray,
                                 config->peerArray + (config->peerArray ? config->peerArrayCount : 0));
+        if (rma->createCtxResult != ncclSuccess) return rma->createCtxResult;
         *rmaCtx = &rma->ctxH;
         return ncclSuccess;
     }
@@ -246,6 +249,10 @@ private:
         return ncclSuccess;
     }
     static ncclResult_t TrampDestroyContext(void* rmaCtx) {
+        if (rmaCtx == nullptr) {
+            if (current) ++current->destroyNullCtxCalls;
+            return ncclSuccess;
+        }
         ++Rma(rmaCtx)->destroyCtxCalls;
         return ncclSuccess;
     }
@@ -499,6 +506,27 @@ TEST_F(RmaProxyAllocGraphTest, PluginRefusesCpuAccessSignalsRegistration_CreateC
            "tests prove nothing";
     // Production stopped at the refusal: signalsDev got through, nothing after.
     EXPECT_EQ(1u, rmaNet_.regs.size());
+    EXPECT_EQ(1, rmaNet_.destroyCtxCalls);
+    EXPECT_EQ(0, rmaNet_.destroyNullCtxCalls);
+}
+
+TEST_F(RmaProxyAllocGraphTest, PluginCreateContextFails_ReturnsErrorWithoutDestroyingANullContext) {
+    rmaNet_.createCtxResult = ncclSystemError;
+
+    EXPECT_EQ(ncclSystemError, CreateCtx());
+    EXPECT_EQ(0, rmaNet_.destroyCtxCalls);
+    EXPECT_EQ(0, rmaNet_.destroyNullCtxCalls);
+    EXPECT_TRUE(rmaNet_.regs.empty());
+}
+
+TEST_F(RmaProxyAllocGraphTest, DestroyContext_PartialContextWithoutPluginContext_IsSafe) {
+    ncclRmaProxyCtx* p = (ncclRmaProxyCtx*)calloc(1, sizeof(*p));
+    p->comm = comm_.get();
+
+    EXPECT_EQ(ncclSuccess, ncclRmaProxyDestroyContext(&rma_, p));
+    EXPECT_EQ(0, rmaNet_.destroyNullCtxCalls);
+    EXPECT_EQ(0, rmaNet_.destroyCtxCalls);
+    EXPECT_EQ(ncclSuccess, ncclRmaProxyDestroyContext(&rma_, nullptr));
 }
 
 // ---------------------------------------------------------------------------
