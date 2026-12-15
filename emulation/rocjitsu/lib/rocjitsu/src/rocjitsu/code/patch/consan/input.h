@@ -71,6 +71,7 @@ struct InputProgram {
   // Canonical static table entry; never borrows the caller's aggregate/name.
   const TargetProfile *target = nullptr;
   ScopeKind scope = ScopeKind::NativeLdsNoSynchronization;
+  uint32_t code_object_abi = 0;
   uint32_t wave_size = 0;
   uint32_t maximum_workgroup_size = 0;
   uint32_t kernarg_alignment = 8;
@@ -94,6 +95,9 @@ struct InputProgram {
   FlatPolicy flat_policy = FlatPolicy::Likely;
   std::vector<FlatExclusion> flat_exclusions;
   std::vector<BarrierFacts> barriers;
+  std::optional<PublicationFacts> publication = {};
+  uint8_t publication_address = 0;
+  uint8_t publication_result = 0;
   bool repeated = false;
   bool has_local_helper = false;
 };

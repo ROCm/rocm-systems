@@ -10,6 +10,8 @@
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
 #include <array>
+#include <bit>
+#include <cmath>
 #include <gtest/gtest.h>
 #include <random>
 
@@ -211,6 +213,86 @@ TEST(SwmmacGfx1250Float, Bf8NanConversion) {
                 RJ_ARITH_SUCCESS);
       expect_nan_word(wave.v[D][0], 0xffc00000U, RJ_ARITH_SEMANTICS_LOOSE);
       expect_nan_word(wave.v[D + 1][0], 0x7fc00000U, RJ_ARITH_SEMANTICS_LOOSE);
+    }
+  }
+}
+
+// One selected product distinguishes round-to-even from truncation in both packed rows.
+TEST(SwmmacGfx1250Float, PackedHalfwayProducts) {
+  constexpr int A = 0, B = 8, Index = 24, D = 26;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    Registers<D + 4, 32> input;
+    for (auto *reg : input.v) {
+      std::fill_n(reg, 32, 0u);
+    }
+    for (int i : {Index, Index + 1}) {
+      std::fill_n(input.v[i], 32, 0x44444444u);
+    }
+    // 2^-3 * 2^-8 puts both accumulators exactly halfway to the next F16.
+    input.v[A][0] = input.v[A][1] = 0x20u;
+    input.v[B][0] = 0x02u;
+    input.v[D][0] = 0x3c013c00u;
+    const auto flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
+    ASSERT_EQ(rj_arith_v_swmmac_f16_16x16x128_fp8_fp8_w32(flags, 0, input.v + D, input.v + A,
+                                                          input.v + B, input.v + Index),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(input.v[D][0], 0x3c023c00u);
+
+    // In BF16, 0x3f01 * 0x3f40 is halfway above the odd value 0x3ec1.
+    input.v[A][0] = input.v[A][1] = 0x3f01u;
+    input.v[B][0] = 0x3f40u;
+    input.v[D][0] = 0u;
+    ASSERT_EQ(rj_arith_v_swmmac_bf16_16x16x64_bf16_w32(flags, 0, input.v + D, input.v + A,
+                                                       input.v + B, input.v + Index),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(input.v[D][0], 0x3ec23ec2u);
+  }
+}
+
+// Fused 2^64 * 2^64 - FLT_MAX stays finite even though the product alone overflows.
+TEST(SwmmacGfx1250Float, FusedBf16Product) {
+  constexpr int A = 0, B = 8, Index = 24, D = 25;
+  struct Case {
+    Entry entry;
+    uint32_t accumulator;
+    uint32_t expected;
+  };
+  constexpr Case cases[] = {{rj_arith_v_swmmac_f32_16x16x64_bf16_w32, 0xff7fffffu, 0x73800000u},
+                            {rj_arith_v_swmmac_bf16f32_16x16x64_bf16_w32, 0xff7fffffu, 0x7380u},
+                            {rj_arith_v_swmmac_bf16_16x16x64_bf16_w32, 0xff7fu, 0x7b80u}};
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (const auto &test : cases) {
+      Registers<D + 8, 32> input;
+      for (auto *reg : input.v) {
+        std::fill_n(reg, 32, 0u);
+      }
+      std::fill_n(input.v[Index], 32, 0x44444444u);
+      input.v[A][0] = input.v[B][0] = 0x5f80u;
+      input.v[D][0] = test.accumulator;
+      ASSERT_EQ(test.entry(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0, input.v + D,
+                           input.v + A, input.v + B, input.v + Index),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(input.v[D][0], test.expected);
+    }
+  }
+}
+
+TEST(SwmmacGfx1250Float, ZeroBPreservesNonfiniteProducts) {
+  constexpr int A = 0, B = 8, Index = 24, D = 25;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (uint32_t a : {0x7c00u, 0x7c01u}) {
+      Registers<D + 8, 32> input;
+      for (auto *reg : input.v) {
+        std::fill_n(reg, 32, 0u);
+      }
+      std::fill_n(input.v[Index], 32, 0x44444444u);
+      input.v[A][0] = a;
+      ASSERT_EQ(rj_arith_v_swmmac_f32_16x16x64_f16_w32(
+                    cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0, input.v + D, input.v + A,
+                    input.v + B, input.v + Index),
+                RJ_ARITH_SUCCESS);
+      EXPECT_TRUE(std::isnan(std::bit_cast<float>(input.v[D][0])));
+      EXPECT_EQ(input.v[D + 1][0], 0u);
     }
   }
 }

@@ -3,6 +3,7 @@
 
 // FP32 and XF32 MFMA use the shared floating-point reduction.
 #include "common/internal.h"
+#include "fp/fma_scalar.h"
 #include "mfma/backends.h"
 #include "mfma/gfx942_exact.h"
 #include "mfma/reduction.h"
@@ -238,6 +239,13 @@ int rj_arith_v_mfma_f32_16x16x4_f32_w64_gfx90a(uint64_t flags, uint64_t controls
 
 namespace {
 
+// MI350X flushes a +-2^-126 result that is tiny after rounding: rounded to 24 bits with an
+// unbounded exponent range, a * b + c lies below 2^-126. MFMA ignores the MODE round mode.
+[[gnu::noinline]] bool tiny_after_rounding(uint32_t a, uint32_t b, uint32_t c) {
+  using namespace rocjitsu::arith;
+  return (fma_narrow_f32(fma_finite_round_odd(a, b, c), true) & 0x7fffffffU) == 0;
+}
+
 uint32_t step_fma32_gfx950(uint32_t a, uint32_t b, uint32_t c, bool flush_in, bool flush_out) {
   using namespace rocjitsu::arith;
   auto is_sub = [](uint32_t u) { return (u & 0x7f800000U) == 0 && (u & 0x007fffffU) != 0; };
@@ -288,7 +296,8 @@ uint32_t step_fma32_gfx950(uint32_t a, uint32_t b, uint32_t c, bool flush_in, bo
     return c;
   }
   uint32_t out = as_bits(__builtin_fmaf(as_float(a), as_float(b), as_float(c)));
-  if (flush_out && is_sub(out)) {
+  if (flush_out &&
+      (is_sub(out) || ((out & 0x7fffffffU) == 0x00800000U && tiny_after_rounding(a, b, c)))) {
     out &= 0x80000000U;
   }
   return out;
