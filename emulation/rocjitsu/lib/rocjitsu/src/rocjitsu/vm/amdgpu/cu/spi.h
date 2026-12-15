@@ -274,6 +274,16 @@ public:
       }
     }
   }
+  /// @brief Index, in this SPI's CU order, where select_cu() starts its search.
+  [[nodiscard]] size_t cu_cursor() const { return next_cu_; }
+
+  /// @brief Start select_cu()'s next search at CU @p cursor of this SPI, which
+  /// must name one of its CUs, or be 0 for an SPI without any.
+  void set_cu_cursor(size_t cursor) {
+    assert(cus_.empty() ? cursor == 0 : cursor < cus_.size());
+    next_cu_ = cursor;
+  }
+
   /// @brief Legacy: select a CU with capacity for direct dispatch.
   ///
   /// @details Used by dispatch_workgroups() fallback path when SPIs are not

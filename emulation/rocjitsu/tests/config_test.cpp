@@ -5540,6 +5540,98 @@ TEST(CheckpointTest, RestoredVmPlacesWorkgroupsOnTheOriginalShaderEngines) {
   }
 }
 
+/// Where a workgroup ran: its CU in topology order and the HW_ID.SE_ID and
+/// HW_ID.CU_ID it read.
+struct HwIdPlacement {
+  uint32_t cu = UINT32_MAX;
+  uint32_t se_id = 0;
+  uint32_t cu_id = 0;
+
+  bool operator==(const HwIdPlacement &) const = default;
+};
+
+std::ostream &operator<<(std::ostream &os, const HwIdPlacement &placement) {
+  return os << "CU " << placement.cu << " (SE_ID " << placement.se_id << ", CU_ID "
+            << placement.cu_id << ")";
+}
+
+/// On @p two, whose engine has not run yet, dispatch two workgroups of the
+/// kernel tagged 1 at @p kd_addr from one queue, then one of the kernel tagged
+/// 2 from a queue that may use every CU but shader engine 0's CU 1. Returns
+/// where each ran, by (tag, workgroup id).
+std::map<std::pair<uint32_t, uint32_t>, HwIdPlacement> place_after_restore(TwoCuSoc &two,
+                                                                           uint64_t kd_addr) {
+  auto *cp = two.soc->xcd(0)->command_processor();
+  constexpr uint64_t kRingA = 0xF0200000, kRingB = 0xF0400000;
+  test::AqlQueue queue_a(two.soc->memory(), cp, kRingA, test::AqlQueue::DEFAULT_RING_SIZE,
+                         kRingA + 0x10000, kRingA + 0x10008, kRingA + 0x10010,
+                         /*xcd_fanout=*/false, /*queue_id=*/2);
+  test::AqlQueue queue_b(two.soc->memory(), cp, kRingB, test::AqlQueue::DEFAULT_RING_SIZE,
+                         kRingB + 0x10000, kRingB + 0x10008, kRingB + 0x10010,
+                         /*xcd_fanout=*/false, /*queue_id=*/3);
+  cp->set_queue_cu_selection(
+      /*queue_id=*/3, /*process_id=*/0,
+      amdgpu::QueueCuSelection(std::in_place, {two.cus[0], two.cus[2], two.cus[3]}));
+  queue_a.dispatch(kd_addr + 0x100, 2 * 64, 64);
+  queue_b.dispatch(kd_addr + 0x200, 64, 64);
+  two.engine->run();
+  std::map<std::pair<uint32_t, uint32_t>, HwIdPlacement> placements;
+  for (const auto &snapshot : two.halts->snapshots()) {
+    placements[{snapshot.sgpr(6), snapshot.wg_id}] = {two.cu_index(snapshot.cu_id),
+                                                      snapshot.sgpr(5), snapshot.sgpr(7)};
+  }
+  return placements;
+}
+
+TEST(CheckpointTest, RestoredVmResumesEachShaderEnginesCuCursor) {
+  // Two 48 KiB workgroups on CUs of 64 KiB take CU 0 of each shader engine,
+  // so each engine's next workgroup goes to its CU 1. After a checkpoint saved
+  // then, two more take CU 1 of each engine, and a third, which may not use
+  // shader engine 0's CU 1, goes to shader engine 0's CU 0, its next CU. A VM
+  // restored from that checkpoint must place all three the same way.
+  TwoSpiDispatch params;
+  params.layout = TwoCuLayout::ShaderEnginePairs;
+  params.group_segment_bytes = 48 * 1024;
+  util::StringDiagnostic diagnostic;
+  TwoCuSoc source;
+  ASSERT_TRUE(build_two_cu_soc(params, source, diagnostic.emitter()).succeeded())
+      << diagnostic.message();
+  constexpr uint64_t KD_ADDR = 0x1000;
+  for (uint32_t tag = 0; tag < 3; ++tag) {
+    // s_getreg_b32 s5, hwreg(HW_ID, 13, 3); s_getreg_b32 s7, hwreg(HW_ID, 8, 4);
+    // s_mov_b32 s6, tag; s_endpgm
+    write_two_cu_kernel(params, {0xB8851344, 0xB8871A04, 0xBE860080 + tag, 0xBF810000},
+                        source.soc->memory(), KD_ADDR + tag * 0x100);
+  }
+  {
+    test::AqlQueue queue(source.soc->memory(), source.soc->xcd(0)->command_processor());
+    queue.dispatch(KD_ADDR, 2 * 64, 64);
+    source.engine->run();
+  }
+  ASSERT_EQ(source.halts->snapshots().size(), 2u);
+
+  test::ScopedTempFile file;
+  ASSERT_TRUE(file.initialize("rocjitsu-cu-cursor-"));
+  ASSERT_TRUE(config::save_checkpoint(file.path(), *source.soc, 0, source.loaded.engine_config, 1,
+                                      diagnostic.emitter())
+                  .succeeded())
+      << diagnostic.message();
+  config::LoadedConfig restored_config;
+  ASSERT_TRUE(test::restore_valid_checkpoint(file.path(), restored_config));
+  TwoCuSoc restored;
+  ASSERT_TRUE(attach_two_cu_soc(params, std::move(restored_config), restored, diagnostic.emitter())
+                  .succeeded())
+      << diagnostic.message();
+
+  const auto *source_cp = source.soc->xcd(0)->command_processor();
+  EXPECT_EQ(source_cp->shader_engine_placement().cu_cursors, (std::vector<size_t>{1, 1}));
+  EXPECT_EQ(restored.soc->xcd(0)->command_processor()->shader_engine_placement(),
+            source_cp->shader_engine_placement());
+  const std::map<std::pair<uint32_t, uint32_t>, HwIdPlacement> expected{
+      {{1, 0}, {1, 0, 1}}, {{1, 1}, {3, 1, 1}}, {{2, 0}, {0, 0, 0}}};
+  EXPECT_EQ(place_after_restore(restored, KD_ADDR), expected);
+}
+
 TEST(CheckpointTest, SaveRejectsComputeUnitsWithDifferentRegisterBlocks) {
   // A checkpoint stores one CU configuration, which restore gives every CU, so
   // CUs whose SGPR or VGPR blocks differ cannot be saved. Matching blocks save

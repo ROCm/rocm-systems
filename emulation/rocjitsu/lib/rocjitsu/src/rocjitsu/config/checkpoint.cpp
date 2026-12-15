@@ -893,16 +893,19 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
       const auto *xcd_cp = soc.xcd(i)->command_processor();
       const amdgpu::CommandProcessor::ShaderEnginePlacement placement =
           xcd_cp->shader_engine_placement();
+      const auto too_large = [](size_t cursor) { return cursor > UINT32_MAX; };
       if (placement.next_spi > UINT32_MAX ||
-          std::ranges::any_of(placement.cluster_cursors,
-                              [](size_t cursor) { return cursor > UINT32_MAX; })) {
+          std::ranges::any_of(placement.cluster_cursors, too_large) ||
+          std::ranges::any_of(placement.cu_cursors, too_large)) {
         return emit_error.emit() << "Cannot checkpoint the shader-engine placement of XCD " << i;
       }
       const std::vector<uint32_t> cluster_cursors(placement.cluster_cursors.begin(),
                                                   placement.cluster_cursors.end());
-      placements.push_back(
-          fb::CreateShaderEnginePlacementState(builder, static_cast<uint32_t>(placement.next_spi),
-                                               builder.CreateVector(cluster_cursors)));
+      const std::vector<uint32_t> cu_cursors(placement.cu_cursors.begin(),
+                                             placement.cu_cursors.end());
+      placements.push_back(fb::CreateShaderEnginePlacementState(
+          builder, static_cast<uint32_t>(placement.next_spi), builder.CreateVector(cluster_cursors),
+          builder.CreateVector(cu_cursors)));
       if (xcd_cp->has_pending_aql_dispatch_work()) {
         return emit_error.emit() << "Cannot checkpoint AQL workgroups awaiting launch "
                                     "or a pending completion signal";
@@ -1102,6 +1105,11 @@ util::FailureOr<LoadedConfig> restore_checkpoint(const std::string &path,
       placement.next_spi = saved->next_shader_engine();
       if (const auto *cluster_cursors = saved->cluster_cursors()) {
         placement.cluster_cursors.assign(cluster_cursors->begin(), cluster_cursors->end());
+      }
+      if (const auto *cu_cursors = saved->cu_cursors()) {
+        placement.cu_cursors.assign(cu_cursors->begin(), cu_cursors->end());
+      } else {
+        placement.cu_cursors.assign(placement.cluster_cursors.size(), 0);
       }
       if (!soc_ptr->xcd(i)->command_processor()->restore_shader_engine_placement(placement)) {
         return emit_error.emit() << "Invalid checkpoint shader-engine placement for XCD " << i;

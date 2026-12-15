@@ -230,6 +230,10 @@ table ShaderEnginePlacementState {
   // Per shader engine, the CU, in its CP-visible order, where its next
   // cluster starts.
   cluster_cursors: [uint32];
+  // Per shader engine, the CU, in that engine's order, where the search for a
+  // CU for its next ordinary workgroup starts. Older checkpoints omit it, and
+  // each engine then starts at its first CU.
+  cu_cursors: [uint32];
 }
 
 /// Serialized state of a command processor.

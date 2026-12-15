@@ -442,26 +442,44 @@ public:
     /// Per SPI, where its next cluster starts: an index into spi_visible_cus()
     /// of that SPI, taken modulo its size.
     std::vector<size_t> cluster_cursors;
+    /// Per SPI, the CU in its own order where its search for a CU for the next
+    /// ordinary workgroup starts (ShaderProcessorInput::cu_cursor()).
+    std::vector<size_t> cu_cursors;
 
     bool operator==(const ShaderEnginePlacement &) const = default;
   };
 
   /// @brief This XCD's shader-engine placement, for checkpointing.
   [[nodiscard]] ShaderEnginePlacement shader_engine_placement() const {
-    return {.next_spi = next_spi_, .cluster_cursors = spi_cluster_cursors_};
+    ShaderEnginePlacement placement{.next_spi = next_spi_, .cluster_cursors = spi_cluster_cursors_};
+    for (const ShaderProcessorInput *spi : spis_) {
+      placement.cu_cursors.push_back(spi->cu_cursor());
+    }
+    return placement;
   }
 
   /// @brief Restore a placement that shader_engine_placement() returned on
   /// the same topology, before any workgroup is placed.
-  /// @returns false, changing nothing, if @p placement does not name one
-  ///          cursor per SPI and an existing SPI as the next one.
+  /// @returns false, changing nothing, if @p placement does not name an
+  ///          existing SPI as the next one, and one cluster cursor and one CU
+  ///          cursor that names one of its CUs per SPI.
   bool restore_shader_engine_placement(const ShaderEnginePlacement &placement) {
     if (placement.cluster_cursors.size() != spis_.size() ||
+        placement.cu_cursors.size() != spis_.size() ||
         (spis_.empty() ? placement.next_spi != 0 : placement.next_spi >= spis_.size())) {
       return false;
     }
+    for (size_t i = 0; i < spis_.size(); ++i) {
+      const size_t cus = spis_[i]->compute_units().size();
+      if (cus == 0 ? placement.cu_cursors[i] != 0 : placement.cu_cursors[i] >= cus) {
+        return false;
+      }
+    }
     next_spi_ = placement.next_spi;
     spi_cluster_cursors_ = placement.cluster_cursors;
+    for (size_t i = 0; i < spis_.size(); ++i) {
+      spis_[i]->set_cu_cursor(placement.cu_cursors[i]);
+    }
     return true;
   }
 

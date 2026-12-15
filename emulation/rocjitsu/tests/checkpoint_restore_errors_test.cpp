@@ -94,6 +94,9 @@ struct InvalidCheckpoint {
   /// Per XCD, the shader engine that places its next workgroup and each
   /// shader engine's cluster cursor; empty omits the field.
   std::vector<std::pair<uint32_t, std::vector<uint32_t>>> placements = {};
+  /// Per XCD of @c placements, each shader engine's CU cursor; empty omits
+  /// the field.
+  std::vector<std::vector<uint32_t>> cu_cursors = {};
 };
 
 [[nodiscard]] testing::AssertionResult write_checkpoint(test::ScopedTempFile &file,
@@ -192,9 +195,11 @@ struct InvalidCheckpoint {
   flatbuffers::Offset<fb::CommandProcessorState> cp;
   if (input.has_cp_cursor || input.dispatch_cursor || !input.placements.empty()) {
     std::vector<flatbuffers::Offset<fb::ShaderEnginePlacementState>> placements;
-    for (const auto &[next_shader_engine, cluster_cursors] : input.placements) {
+    for (size_t i = 0; i < input.placements.size(); ++i) {
+      const auto &[next_shader_engine, cluster_cursors] = input.placements[i];
       placements.push_back(fb::CreateShaderEnginePlacementState(
-          builder, next_shader_engine, builder.CreateVector(cluster_cursors)));
+          builder, next_shader_engine, builder.CreateVector(cluster_cursors),
+          i < input.cu_cursors.size() ? builder.CreateVector(input.cu_cursors[i]) : 0));
     }
     cp = fb::CreateCommandProcessorState(
         builder, 0, 0, 0,
@@ -231,8 +236,33 @@ TEST(CheckpointRestoreErrorsTest, RejectsAShaderEnginePlacementOutsideTheTopolog
     auto restored = config::restore_checkpoint(file.path(), diagnostic.emitter());
     ASSERT_TRUE(restored.succeeded()) << diagnostic.message();
     EXPECT_EQ(restored.value().soc()->xcd(0)->command_processor()->shader_engine_placement(),
-              (amdgpu::CommandProcessor::ShaderEnginePlacement{.next_spi = 1,
-                                                               .cluster_cursors = {1, 0}}));
+              (amdgpu::CommandProcessor::ShaderEnginePlacement{
+                  .next_spi = 1, .cluster_cursors = {1, 0}, .cu_cursors = {0, 0}}));
+  }
+  {
+    test::ScopedTempFile file;
+    ASSERT_TRUE(write_checkpoint(file, {.num_shader_engines = 2,
+                                        .num_compute_units = 2,
+                                        .placements = {{1, {1, 0}}},
+                                        .cu_cursors = {{0, 1}}}));
+    util::StringDiagnostic diagnostic;
+    auto restored = config::restore_checkpoint(file.path(), diagnostic.emitter());
+    ASSERT_TRUE(restored.succeeded()) << diagnostic.message();
+    EXPECT_EQ(restored.value().soc()->xcd(0)->command_processor()->shader_engine_placement(),
+              (amdgpu::CommandProcessor::ShaderEnginePlacement{
+                  .next_spi = 1, .cluster_cursors = {1, 0}, .cu_cursors = {0, 1}}));
+  }
+  // Each shader engine has CUs 0 and 1, and one CU cursor.
+  for (const std::vector<uint32_t> &cu_cursors :
+       std::vector<std::vector<uint32_t>>{{0, 2}, {0}, {0, 0, 0}}) {
+    SCOPED_TRACE(testing::Message()
+                 << cu_cursors.size() << " CU cursors, the last " << cu_cursors.back());
+    test::ScopedTempFile file;
+    ASSERT_TRUE(write_checkpoint(file, {.num_shader_engines = 2,
+                                        .num_compute_units = 2,
+                                        .placements = {{0, {0, 0}}},
+                                        .cu_cursors = {cu_cursors}}));
+    expect_restore_failure(file.path(), "Invalid checkpoint shader-engine placement for XCD 0");
   }
   // The XCD has shader engines 0 and 1, each with its own cluster cursor.
   for (const auto &placement : std::vector<std::pair<uint32_t, std::vector<uint32_t>>>{
