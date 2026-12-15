@@ -674,26 +674,9 @@ TEST(EngineChoices, Gfx1250FramesListEveryEngineWithoutPreference) {
   }
 }
 
-//===----------------------------------------------------------------------===//
-// Known defects
-//
-// Disabled so the suite stays green, and kept as real tests so the defect is
-// reproducible and the fix is verifiable: run with --gtest_also_run_disabled_tests
-// and --gtest_filter=KnownDefects.*
-//===----------------------------------------------------------------------===//
-
-// On gfx90a, SDMA0 is the only engine legal for H2D. A multicast above the
-// broadcast threshold is decomposed into one linear copy per destination, and
-// each goes through abce_copy_orchestrator_select_engine(). With fan-out enabled
-// that function restricts `allowed` to the candidates not yet selected, and only
-// then ranks them for legality. The first destination takes engine 0; for the
-// second the only unselected candidate is engine 1, which the RAS reservation
-// makes illegal for H2D, so the ranked set is empty and map fails with
-// NO_LEGAL_ENGINE although engine 0 could take every copy. A plain linear batch
-// does not hit this: it goes through the legal-set balancer instead. With one
-// engine registered the same request maps, and gfx942 never hits it because its
-// ranking appends every remaining engine.
-TEST(KnownDefects, DISABLED_Gfx90aLargeMulticastWithSeveralEnginesIsMappable) {
+// On gfx90a a large H2D multicast decomposes into individual copies.
+// SDMA0 remains the only legal engine even when other engines are idle.
+TEST(EngineChoices, Gfx90aLargeMulticastReusesTheLegalEngine) {
   for (const uint32_t num_engines : {1u, 2u, 4u}) {
     SCOPED_TRACE(::testing::Message() << num_engines << " engines registered");
     MapperOptions options;
@@ -701,7 +684,10 @@ TEST(KnownDefects, DISABLED_Gfx90aLargeMulticastWithSeveralEnginesIsMappable) {
     Mapper mapper(IsaByName("gfx90a"), options);
     std::vector<void*> destinations = MakeDestinations(5);
     MappedPlan mapped = MapOn(mapper, {MakeMulticast(0x8000, &destinations, 1 * kMiB)});
-    EXPECT_EQ(mapped.status, ABCE_STATUS_OK);
+    ASSERT_EQ(mapped.status, ABCE_STATUS_OK);
+    ASSERT_EQ(mapped.plan.num_frames, 1u);
+    EXPECT_EQ(mapped.plan.frames[0].engine, 0u);
+    EXPECT_EQ(mapped.plan.frames[0].num_ops, destinations.size());
   }
 }
 
@@ -750,13 +736,9 @@ class SizingMatchesEmission : public ::testing::TestWithParam<std::string> {
       batches.push_back({"multicast " + std::to_string(num_dsts) + " dsts 4 KiB",
                          {MakeMulticast(0x8000, &destination_storage_.back(), 4 * kKiB)}});
     }
-    // gfx90a with more than one engine registered cannot map this: see
-    // KnownDefects.DISABLED_Gfx90aLargeMulticastWithSeveralEnginesIsMappable.
-    if (std::string(isa_case.name) != "gfx90a") {
-      destination_storage_.push_back(MakeDestinations(5));
-      batches.push_back(
-          {"multicast 5 dsts 1 MiB", {MakeMulticast(0x8000, &destination_storage_.back(), 1 * kMiB)}});
-    }
+    destination_storage_.push_back(MakeDestinations(5));
+    batches.push_back(
+        {"multicast 5 dsts 1 MiB", {MakeMulticast(0x8000, &destination_storage_.back(), 1 * kMiB)}});
 
     if (!isa_case.is_gfx125plus && isa_case.swap_supported) {
       destination_storage_.push_back(MakeDestinations(2));

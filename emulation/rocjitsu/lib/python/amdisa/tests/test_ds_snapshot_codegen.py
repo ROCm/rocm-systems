@@ -41,14 +41,14 @@ def test_ds_dword_store_snapshots_observed_registers(name, size, elements):
     assert 'RegisterAccess(cu).read_vgpr(' in body
 
 
-@pytest.mark.parametrize(
-    ('name', 'size'), [('DS_WRITE_B8_D16_HI', 1), ('DS_WRITE_B16_D16_HI', 2)]
-)
-def test_ds_subword_store_retains_selected_byte_observations(name, size):
+@pytest.mark.parametrize('size', [1, 2])
+@pytest.mark.parametrize('high', [False, True])
+def test_ds_subword_store_retains_selected_byte_observations(size, high):
     codegen = object.__new__(CodeGenerator)
     codegen.isa_spec = SimpleNamespace(arch_name='cdna4', profile=Cdna4Profile())
-    semantics = SimpleNamespace(name=name, elem_size=size, num_elems=1, d16_hi=True)
+    name = f'DS_WRITE_B{8 * size}' + ('_D16_HI' if high else '')
+    semantics = SimpleNamespace(name=name, elem_size=size, num_elems=1, d16_hi=high)
     body = codegen._gen_ds_write([], [], semantics)
     assert 'copy_dwords_lane_major' not in body
-    assert f'read_vgpr(data_base, lane, {((1 << size) - 1) << 2:#x})' in body
-    assert 'val0 >>= 16;' in body
+    byte_mask = ((1 << size) - 1) << (2 if high else 0)
+    assert f'snapshot_ds_subword<{byte_mask:#x}>' in body

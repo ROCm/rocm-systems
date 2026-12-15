@@ -43,6 +43,8 @@ class RdcCacheManager {
                                                  uint64_t* next_since_time_stamp,
                                                  rdc_field_value* value) = 0;
   virtual rdc_status_t rdc_update_cache(uint32_t gpu_index, const rdc_field_value& value) = 0;
+  // Drops the field's samples beyond the limits, which from then on also hold for each new
+  // sample. RDC_ST_NOT_FOUND: the cache holds none of the field's samples.
   virtual rdc_status_t evict_cache(uint32_t gpu_index, rdc_field_t field_id,
                                    uint64_t max_keep_samples, double max_keep_age) = 0;
   virtual std::string get_cache_stats() = 0;

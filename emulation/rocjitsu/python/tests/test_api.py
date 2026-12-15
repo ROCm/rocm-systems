@@ -382,9 +382,16 @@ assert not rocjitsu.run(lambda: importlib.util.find_spec('parent_only_framework'
             with self.assertRaisesRegex(rocjitsu.WorkerError, "status 23"):
                 session.run(os._exit, 23)
 
+    def test_missing_config_version(self):
+        config = json.loads(CONFIG.read_text())
+        del config["config_version"]
+        with self.assertRaises(rocjitsu.WorkerError) as caught:
+            rocjitsu.Session(config, capture_output=True)
+        self.assertIn("missing required config_version", caught.exception.stderr)
+
     def test_bad_config_and_missing_launcher(self):
         with self.assertRaises(rocjitsu.WorkerError):
-            rocjitsu.Session({"not_a_config_field": 1})
+            rocjitsu.Session({"config_version": 1, "not_a_config_field": 1})
         with tempfile.TemporaryDirectory() as directory:
             with (
                 mock.patch.object(sys, "prefix", directory),
@@ -699,7 +706,10 @@ finally:
             self.assertLessEqual(len(error.stderr), 4096)
             self.assertTrue(session.closed)
         with self.assertRaises(rocjitsu.WorkerError) as caught:
-            rocjitsu.Session({"vm": {"arch": "invalid_arch"}}, capture_output=True)
+            rocjitsu.Session(
+                {"config_version": 1, "vm": {"arch": "invalid_arch"}},
+                capture_output=True,
+            )
         self.assertIn("arch", caught.exception.stderr)
 
     def test_close_cancels_active_call(self):
