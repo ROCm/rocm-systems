@@ -26,7 +26,7 @@ template <int Lanes, typename Call> void check_readlane(Call call) {
         int selected = index % Lanes;
         // The scalar result overlaps a source lane; reads must precede stores.
         ASSERT_EQ(call(cpu | semantics, 0, actual.v[0], actual.v, 0xffffff00U | uint32_t(index)),
-                  RJ_ARITH_SUCCESS);
+                  RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < Lanes; ++lane) {
           EXPECT_EQ(actual.v[0][lane], lane == 0 ? input.v[0][selected] : input.v[0][lane]);
         }
@@ -52,7 +52,7 @@ template <int Lanes, typename Call> void check_writelane(Call call) {
         int selected = index % Lanes;
         // Writing the selected lane preserves every other lane.
         ASSERT_EQ(call(cpu | semantics, 0, actual.v, input.v[0][0], 0xffffff00U | uint32_t(index)),
-                  RJ_ARITH_SUCCESS);
+                  RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < Lanes; ++lane) {
           EXPECT_EQ(actual.v[0][lane], lane == selected ? input.v[0][0] : input.v[0][lane]);
         }
@@ -79,7 +79,8 @@ template <int Lanes, typename Call> void check_readfirstlane(Call call) {
             rocjitsu::arith::test::WaveMask<Lanes>(index ? (1ULL << (index % Lanes)) : 0);
         int selected = index ? index % Lanes : 0;
         // The scalar result overlaps a source lane; reads must precede stores.
-        ASSERT_EQ(call(cpu | semantics, exec_mask, 0, actual.v[0], actual.v), RJ_ARITH_SUCCESS);
+        ASSERT_EQ(call(cpu | semantics, exec_mask, 0, actual.v[0], actual.v),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < Lanes; ++lane) {
           EXPECT_EQ(actual.v[0][lane], lane == 0 ? input.v[0][selected] : input.v[0][lane]);
         }
@@ -93,18 +94,26 @@ template <int Lanes, typename Call> void check_readfirstlane(Call call) {
 
 } // namespace
 
-TEST(RegisterVReadlaneB32W32, Arithmetic) { check_readlane<32>(rj_arith_v_readlane_b32_w32); }
-
-TEST(RegisterVWritelaneB32W32, Arithmetic) { check_writelane<32>(rj_arith_v_writelane_b32_w32); }
-
-TEST(RegisterVReadfirstlaneB32W32, Arithmetic) {
-  check_readfirstlane<32>(rj_arith_v_readfirstlane_b32_w32);
+TEST(RegisterVReadlaneB32W32, Arithmetic) {
+  check_readlane<32>(rj_internal_arith_v_readlane_b32_w32);
 }
 
-TEST(RegisterVReadlaneB32W64, Arithmetic) { check_readlane<64>(rj_arith_v_readlane_b32_w64); }
+TEST(RegisterVWritelaneB32W32, Arithmetic) {
+  check_writelane<32>(rj_internal_arith_v_writelane_b32_w32);
+}
 
-TEST(RegisterVWritelaneB32W64, Arithmetic) { check_writelane<64>(rj_arith_v_writelane_b32_w64); }
+TEST(RegisterVReadfirstlaneB32W32, Arithmetic) {
+  check_readfirstlane<32>(rj_internal_arith_v_readfirstlane_b32_w32);
+}
+
+TEST(RegisterVReadlaneB32W64, Arithmetic) {
+  check_readlane<64>(rj_internal_arith_v_readlane_b32_w64);
+}
+
+TEST(RegisterVWritelaneB32W64, Arithmetic) {
+  check_writelane<64>(rj_internal_arith_v_writelane_b32_w64);
+}
 
 TEST(RegisterVReadfirstlaneB32W64, Arithmetic) {
-  check_readfirstlane<64>(rj_arith_v_readfirstlane_b32_w64);
+  check_readfirstlane<64>(rj_internal_arith_v_readfirstlane_b32_w64);
 }

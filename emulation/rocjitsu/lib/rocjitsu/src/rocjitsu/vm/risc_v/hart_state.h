@@ -9,10 +9,18 @@
 #include <cstdint>
 #include <unordered_map>
 
+namespace simdojo {
+class SparseMemory;
+}
+
 namespace rocjitsu {
 namespace risc_v {
 
-class Memory;
+constexpr uint16_t kCsrFflags = 0x001;
+constexpr uint16_t kCsrFrm = 0x002;
+constexpr uint16_t kCsrFcsr = 0x003;
+constexpr uint16_t kCsrMcountinhibit = 0x320;
+constexpr uint16_t kCsrMcycle = 0xb00;
 
 /// @brief RISC-V hart architectural state.
 ///
@@ -28,12 +36,17 @@ struct HartState : public ThreadContext {
   bool reservation_valid = false;
   uint64_t reservation_addr = 0;
 
+  uint8_t fcsr = 0;
   std::unordered_map<uint16_t, uint64_t> csrs;
+  uint64_t cycle = 0;
+
+  simdojo::SparseMemory *memory = nullptr;
 
   int64_t read_xreg(int idx) const { return (idx == 0) ? 0 : xreg[idx]; }
   void write_xreg(int idx, int64_t val) {
-    if (idx != 0)
+    if (idx != 0) {
       xreg[idx] = val;
+    }
   }
 
   uint64_t read_freg(int idx) const { return freg[idx]; }
@@ -45,12 +58,6 @@ struct HartState : public ThreadContext {
 
 /// @brief Convenience: cast a ThreadContext& to HartState*.
 inline HartState *as_hart(ThreadContext &ctx) { return static_cast<HartState *>(&ctx); }
-
-/// @brief Get the current thread's memory.
-Memory *current_memory();
-
-/// @brief Set the current thread's memory.
-void set_current_memory(Memory *m);
 
 // Sign-extend 32-bit result to 64 bits (common for W-instructions).
 inline int64_t sext32(int32_t val) { return static_cast<int64_t>(val); }

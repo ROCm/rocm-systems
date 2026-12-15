@@ -6,21 +6,22 @@
 
 #pragma once
 
+#include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
-#include "rocjitsu/vm/canonical_line_freshness.h"
 #include "simdojo/sim/simulation.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <span>
-#include <stdexcept>
 #include <vector>
 
 namespace rocjitsu::test {
@@ -50,9 +51,6 @@ public:
   std::atomic<uint32_t> write_effects{0};
   std::atomic<uint32_t> cancellations{0};
   std::function<void()> submit_probe;
-  // Optional synthetic stamp for serialized cache-probe tests. Tests using
-  // concurrent writers must provide their own writer authority.
-  std::shared_ptr<CanonicalLineFreshness> read_freshness;
   uint64_t read_backing_id = 0;
 };
 
@@ -66,7 +64,8 @@ struct AsyncVmRequest {
   std::vector<std::byte> response;
   std::atomic<Phase> phase{Phase::Queued};
   VmAccessOutcome outcome = VmAccessOutcome::Unavailable;
-  std::optional<CanonicalLineFreshness::ReadStamp> read_stamp;
+  bool request_fill = false;
+  std::shared_ptr<const amdgpu::PendingCacheFill> pending_fill;
   std::atomic<bool> cancelled{false};
 };
 
@@ -89,15 +88,17 @@ private:
     std::shared_ptr<AsyncVmRequest> request;
     {
       std::lock_guard lock(mutex_);
-      if (queued_.empty())
+      if (queued_.empty()) {
         return;
+      }
       request = std::move(queued_.front());
       queued_.pop_front();
     }
     AsyncVmRequest::Phase expected = AsyncVmRequest::Phase::Queued;
     if (!request->phase.compare_exchange_strong(expected, AsyncVmRequest::Phase::Entered,
-                                                std::memory_order_acq_rel))
+                                                std::memory_order_acq_rel)) {
       return;
+    }
     if (!request->effect_gate || !request->effect_gate->commit([&] {
           std::lock_guard backing_lock(request->backing->mutex);
           const std::size_t size =
@@ -115,14 +116,16 @@ private:
           } else {
             std::ranges::copy_n(at, size, request->response.begin());
             ++request->backing->read_effects;
-            if (request->backing->read_freshness)
-              request->read_stamp = request->backing->read_freshness->try_capture_read(
+            if (request->request_fill && request->backing->read_backing_id) {
+              request->pending_fill = std::make_shared<const amdgpu::PendingCacheFill>(
                   request->backing->read_backing_id, request->address, size);
+            }
           }
           request->outcome = VmAccessOutcome::Complete;
           request->phase.store(AsyncVmRequest::Phase::Done, std::memory_order_release);
-        }))
+        })) {
       request->phase.store(AsyncVmRequest::Phase::Revoked, std::memory_order_release);
+    }
   }
 
   simdojo::Event event_{this, simdojo::EventType::TIMER_CALLBACK};
@@ -135,21 +138,26 @@ public:
   AsyncVmOperation(AsyncVmOwner &owner, std::shared_ptr<AsyncVmRequest> request)
       : owner_(owner), request_(std::move(request)) {}
 
-  void submit() override {
+  void submit(CacheAllocation allocation) override {
+    request_->request_fill = allocation == CacheAllocation::RequestFill;
     ++request_->backing->posts;
-    if (request_->backing->submit_probe)
-      request_->backing->submit_probe();
     owner_.enqueue(request_);
+    if (request_->backing->submit_probe) {
+      request_->backing->submit_probe();
+    }
   }
 
   VmAccessOutcome poll(std::span<std::byte> result) override {
     const AsyncVmRequest::Phase phase = request_->phase.load(std::memory_order_acquire);
-    if (phase == AsyncVmRequest::Phase::Queued || phase == AsyncVmRequest::Phase::Entered)
+    if (phase == AsyncVmRequest::Phase::Queued || phase == AsyncVmRequest::Phase::Entered) {
       return VmAccessOutcome::Unavailable;
-    if (phase == AsyncVmRequest::Phase::Revoked)
+    }
+    if (phase == AsyncVmRequest::Phase::Revoked) {
       return VmAccessOutcome::Revoked;
-    if (request_->outcome == VmAccessOutcome::Complete && !request_->write)
+    }
+    if (request_->outcome == VmAccessOutcome::Complete && !request_->write) {
       std::ranges::copy(request_->response, result.begin());
+    }
     return request_->outcome;
   }
 
@@ -158,22 +166,29 @@ public:
     if (phase == AsyncVmRequest::Phase::Queued) {
       AsyncVmRequest::Phase expected = AsyncVmRequest::Phase::Queued;
       if (request_->phase.compare_exchange_strong(expected, AsyncVmRequest::Phase::Revoked,
-                                                  std::memory_order_acq_rel))
+                                                  std::memory_order_acq_rel)) {
         return VmAccessOutcome::Revoked;
+      }
       phase = expected;
     }
-    if (phase == AsyncVmRequest::Phase::Entered)
+    if (phase == AsyncVmRequest::Phase::Entered) {
       return VmAccessOutcome::Unavailable;
-    if (phase == AsyncVmRequest::Phase::Revoked)
+    }
+    if (phase == AsyncVmRequest::Phase::Revoked) {
       return VmAccessOutcome::Revoked;
-    if (request_->outcome == VmAccessOutcome::Complete && !request_->write)
+    }
+    if (request_->outcome == VmAccessOutcome::Complete && !request_->write) {
       std::ranges::copy(request_->response, result.begin());
+    }
     return request_->outcome;
   }
 
-  [[nodiscard]] std::optional<CanonicalLineFreshness::ReadStamp>
-  completed_read_stamp() const override {
-    return request_->read_stamp;
+  [[nodiscard]] std::shared_ptr<const amdgpu::PendingCacheFill>
+  pending_cache_fill() const override {
+    if (request_->phase.load(std::memory_order_acquire) != AsyncVmRequest::Phase::Done) {
+      return {};
+    }
+    return request_->pending_fill;
   }
 
   void cancel() noexcept override {
@@ -201,20 +216,23 @@ public:
 
   VmDataRoute classify_data_route(uint64_t address, std::size_t size,
                                   VmAccessKind access) const override {
-    if (!overlaps_deferred(address, size))
+    if (!overlaps_deferred(address, size)) {
       return VmDataRoute::Local;
+    }
     return access == VmAccessKind::Read || access == VmAccessKind::Write ? VmDataRoute::Deferred
                                                                          : VmDataRoute::Faulted;
   }
 
   VmTranslationResult translate(uint64_t address, std::size_t size, VmAccessKind) const override {
-    if (size == 0 || address >= backing->bytes.size())
+    if (size == 0 || address >= backing->bytes.size()) {
       return {.outcome = VmAccessOutcome::Faulted, .translation = {}};
+    }
     std::size_t contiguous = std::min<std::size_t>(size, backing->bytes.size() - address);
-    if (address < deferred_begin_)
+    if (address < deferred_begin_) {
       contiguous = std::min<std::size_t>(contiguous, deferred_begin_ - address);
-    else if (is_deferred(address))
+    } else if (is_deferred(address)) {
       contiguous = std::min<std::size_t>(contiguous, deferred_end_ - address);
+    }
     return {
         .outcome = VmAccessOutcome::Complete,
         .translation = {.domain = VmMemoryDomain::System,
@@ -227,8 +245,9 @@ public:
   prepare_deferred_read(PhysicalMemoryAccess &, uint64_t address, std::size_t size,
                         VmAccessKind access,
                         const std::shared_ptr<VmTransferEffectGate> &effect_gate) const override {
-    if (access != VmAccessKind::Read || !is_deferred(address))
+    if (access != VmAccessKind::Read || !is_deferred(address)) {
       return std::nullopt;
+    }
     const std::size_t chunk = std::min<std::size_t>({size, 4, deferred_end_ - address});
     auto request = std::make_shared<AsyncVmRequest>();
     request->backing = backing;
@@ -241,8 +260,9 @@ public:
   std::optional<VmTransferToken>
   prepare_deferred_write(PhysicalMemoryAccess &, uint64_t address, std::span<const std::byte> bytes,
                          const std::shared_ptr<VmTransferEffectGate> &effect_gate) const override {
-    if (!is_deferred(address))
+    if (!is_deferred(address)) {
       return std::nullopt;
+    }
     const std::size_t chunk = std::min<std::size_t>({bytes.size(), 4, deferred_end_ - address});
     auto request = std::make_shared<AsyncVmRequest>();
     request->backing = backing;
@@ -255,15 +275,17 @@ public:
 
   VmTransferStep read_step(PhysicalMemoryAccess &memory, uint64_t address,
                            std::span<std::byte> bytes, VmAccessKind access) const override {
-    if (access == VmAccessKind::Execute && is_deferred(address))
+    if (access == VmAccessKind::Execute && is_deferred(address)) {
       return {.outcome = VmAccessOutcome::Malformed};
+    }
     return AddressSpaceTranslator::read_step(memory, address, bytes, access);
   }
 
   VmAccessOutcome read(VmMemoryDomain, uint64_t address, std::span<std::byte> bytes) override {
     if (overlaps_deferred(address, bytes.size()) || address > backing->bytes.size() ||
-        bytes.size() > backing->bytes.size() - address)
+        bytes.size() > backing->bytes.size() - address) {
       return VmAccessOutcome::Faulted;
+    }
     std::lock_guard lock(backing->mutex);
     std::ranges::copy_n(backing->bytes.begin() + address, bytes.size(), bytes.begin());
     return VmAccessOutcome::Complete;
@@ -272,8 +294,9 @@ public:
   VmAccessOutcome write(VmMemoryDomain, uint64_t address,
                         std::span<const std::byte> bytes) override {
     if (overlaps_deferred(address, bytes.size()) || address > backing->bytes.size() ||
-        bytes.size() > backing->bytes.size() - address)
+        bytes.size() > backing->bytes.size() - address) {
       return VmAccessOutcome::Faulted;
+    }
     std::lock_guard lock(backing->mutex);
     std::ranges::copy(bytes, backing->bytes.begin() + address);
     return VmAccessOutcome::Complete;
@@ -281,8 +304,9 @@ public:
 
   AtomicLoadResult atomic_load(VmMemoryDomain, uint64_t address, uint32_t width) override {
     if ((width != 4 && width != 8) || overlaps_deferred(address, width) ||
-        address > backing->bytes.size() || width > backing->bytes.size() - address)
+        address > backing->bytes.size() || width > backing->bytes.size() - address) {
       return {.outcome = VmAccessOutcome::Malformed};
+    }
     uint64_t value = 0;
     std::lock_guard lock(backing->mutex);
     std::memcpy(&value, backing->bytes.data() + address, width);
@@ -292,8 +316,9 @@ public:
   VmAccessOutcome atomic_store(VmMemoryDomain, uint64_t address, uint32_t width,
                                uint64_t value) override {
     if ((width != 4 && width != 8) || overlaps_deferred(address, width) ||
-        address > backing->bytes.size() || width > backing->bytes.size() - address)
+        address > backing->bytes.size() || width > backing->bytes.size() - address) {
       return VmAccessOutcome::Malformed;
+    }
     std::lock_guard lock(backing->mutex);
     std::memcpy(backing->bytes.data() + address, &value, width);
     return VmAccessOutcome::Complete;
@@ -330,8 +355,10 @@ public:
     auto root = std::make_unique<simdojo::CompositeComponent>("root");
     owner = static_cast<AsyncVmOwner *>(root->add_child(std::make_unique<AsyncVmOwner>()));
     engine.topology().set_root(std::move(root));
-    if (engine.create().failed())
-      throw std::runtime_error("cannot create asynchronous VM test engine");
+    if (engine.create().failed()) {
+      std::fputs("cannot create asynchronous VM test engine\n", stderr);
+      std::abort();
+    }
   }
 
   simdojo::SimulationEngine engine;

@@ -7,6 +7,7 @@
 #pragma once
 
 #include "common/isa.h"
+#include "common/validation.h"
 #include "rj_arith/detail/rj_arith_common.h"
 
 #include <stdint.h>
@@ -51,12 +52,13 @@ namespace RJ_ARITH_IMPL_NAMESPACE {
 
 // Restrict a Wave64 DPP16 row mask to one 32-lane half-wave (half is 0 or 1).
 inline uint64_t dpp_half_wave_instruction_flags(uint64_t instruction_flags, int half) {
-  if (!(instruction_flags & RJ_ARITH_DPP16)) {
+  if (!(instruction_flags & RJ_INTERNAL_ARITH_DPP16)) {
     return instruction_flags;
   }
-  uint64_t rows = (instruction_flags & RJ_ARITH_DPP_ROW_MASK) >> RJ_ARITH_DPP_ROW_SHIFT;
-  return (instruction_flags & ~RJ_ARITH_DPP_ROW_MASK) |
-         (((rows >> (half * 2)) & 3) << RJ_ARITH_DPP_ROW_SHIFT);
+  uint64_t rows =
+      (instruction_flags & RJ_INTERNAL_ARITH_DPP_ROW_MASK) >> RJ_INTERNAL_ARITH_DPP_ROW_SHIFT;
+  return (instruction_flags & ~RJ_INTERNAL_ARITH_DPP_ROW_MASK) |
+         (((rows >> (half * 2)) & 3) << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT);
 }
 
 // Applies DPP to one 32-bit source VGPR, then executes vector-only arithmetic.
@@ -67,8 +69,9 @@ inline uint64_t dpp_half_wave_instruction_flags(uint64_t instruction_flags, int 
 template <typename Execute>
 int execute_dpp(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                 const uint32_t *const *a, Execute execute) {
-  if (!(instruction_flags & (RJ_ARITH_DPP8 | RJ_ARITH_DPP16)) || !valid_dpp(instruction_flags)) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  if (!(instruction_flags & (RJ_INTERNAL_ARITH_DPP8 | RJ_INTERNAL_ARITH_DPP16)) ||
+      !valid_dpp(instruction_flags)) {
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
 
   // Validate the underlying operation before routing can read operands or change outputs.
@@ -76,14 +79,61 @@ int execute_dpp(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
   if (error || !exec_mask) {
     return error;
   }
+  if ((instruction_flags & RJ_INTERNAL_ARITH_DPP16) &&
+      (!(instruction_flags & RJ_INTERNAL_ARITH_DPP_ROW_MASK) ||
+       !(instruction_flags & RJ_INTERNAL_ARITH_DPP_BANK_MASK))) {
+    return RJ_INTERNAL_ARITH_SUCCESS;
+  }
   uint32_t permuted[32];
   const uint32_t *source = permuted;
-  if (instruction_flags & RJ_ARITH_DPP8) {
+  if (instruction_flags & RJ_INTERNAL_ARITH_DPP8) {
     dpp8_source(flags, exec_mask, instruction_flags, permuted, a[0]);
   } else {
     exec_mask = dpp16_source(flags, exec_mask, instruction_flags, permuted, a[0]);
   }
   return execute(exec_mask, &source);
+}
+
+// A reporting instruction must classify the very same routed source words and
+// destination lanes used for its numeric result. Snapshot both halves before
+// handing control to an arbitrary aliased Wave32/Wave64 arithmetic operation.
+template <typename Mask, typename Execute>
+int execute_routed_wave(uint64_t flags, Mask exec, uint64_t descriptor, const uint32_t *const *a,
+                        uint32_t *status, Execute execute) {
+  if (!valid_dpp(descriptor)) {
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
+  }
+  if (int error = execute(Mask{0}, nullptr)) {
+    return error;
+  }
+  if (!exec) {
+    return RJ_INTERNAL_ARITH_SUCCESS;
+  }
+  if (reports_fp_status(flags) && !status) {
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
+  }
+  if ((descriptor & RJ_INTERNAL_ARITH_DPP16) && (!(descriptor & RJ_INTERNAL_ARITH_DPP_ROW_MASK) ||
+                                                 !(descriptor & RJ_INTERNAL_ARITH_DPP_BANK_MASK))) {
+    return RJ_INTERNAL_ARITH_SUCCESS;
+  }
+  uint32_t routed[sizeof(Mask) * 8]{};
+  Mask writes = 0;
+  for (unsigned half = 0; half < sizeof(Mask) / 4; ++half) {
+    const unsigned offset = half * 32;
+    uint32_t lanes = uint32_t(exec >> offset);
+    if (!lanes) {
+      continue;
+    }
+    if (descriptor & RJ_INTERNAL_ARITH_DPP8) {
+      dpp8_source(flags, lanes, descriptor, routed + offset, a[0] + offset);
+    } else {
+      lanes = dpp16_source(flags, lanes, dpp_half_wave_instruction_flags(descriptor, half),
+                           routed + offset, a[0] + offset);
+    }
+    writes |= Mask(lanes) << offset;
+  }
+  const uint32_t *source = routed;
+  return execute(writes, &source);
 }
 
 } // namespace RJ_ARITH_IMPL_NAMESPACE

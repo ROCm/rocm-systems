@@ -12,6 +12,7 @@
 #include <cerrno>
 #include <cstdint>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -191,21 +192,20 @@ AisCapability::report() const
 {
     auto pass_fail = [](bool ok) { return ok ? "Pass" : "Fail"; };
 
-    std::ostringstream os;
-    os << "Fastpath Validation:\n";
-    os << "  HIP Runtime Check:  " << pass_fail(hip_runtime) << "\n";
-    os << "  amdgpu Check:       " << pass_fail(amdgpu) << "\n";
-    os << "  AIS init check:     " << pass_fail(kernel_ais) << "\n";
-
     const char *io_status =
         io_probe == IoProbeResult::Ok ? "Pass" : (io_probe == IoProbeResult::NotRun ? "Skipped" : "Fail");
-    os << "  Test I/O check:     " << io_status;
+    std::string text =
+        std::format("Fastpath Validation:\n"
+                    "  HIP Runtime Check:  {}\n"
+                    "  amdgpu Check:       {}\n"
+                    "  AIS init check:     {}\n"
+                    "  Test I/O check:     {}",
+                    pass_fail(hip_runtime), pass_fail(amdgpu), pass_fail(kernel_ais), io_status);
     if (io_probe != IoProbeResult::Ok && io_probe != IoProbeResult::NotRun) {
-        os << " (" << ioProbeReason(io_probe) << "; ret=" << io_probe_ret << ", errno=" << io_probe_errno
-           << ")";
+        text += std::format(" ({}; ret={}, errno={})", ioProbeReason(io_probe), io_probe_ret, io_probe_errno);
     }
 
-    return os.str();
+    return text;
 }
 
 std::string

@@ -196,8 +196,10 @@ struct logd_constants {
 
   int      pe_number;
   uint32_t flags;
-} __attribute__((aligned(16)));
-extern __constant__ logd_constants logd_constants;
+};
+
+// Defined in constmem.hpp, which includes this header.
+__device__ inline int logd_pe_number();
 
 template <typename... Args>
 [[maybe_unused]] __device__ __attribute__((noinline))
@@ -206,7 +208,7 @@ void dprintf(const char* fmt, const Args&... args) {
                        hipThreadIdx_z * hipBlockDim_x * hipBlockDim_y;
   int flat_wg_id = hipBlockIdx_x + hipBlockIdx_y * hipGridDim_x +
                    hipBlockIdx_z * hipGridDim_x * hipGridDim_y;
-  printf(fmt, logd_constants.pe_number, flat_wg_id, flat_thread_id, args...);
+  printf(fmt, logd_pe_number(), flat_wg_id, flat_thread_id, args...);
 }
 
 }  // namespace rocshmem
@@ -240,8 +242,8 @@ void dprintf(const char* fmt, const Args&... args) {
 
 #define LOGD_ERROR(fmt, ...) do {                                             \
   rocshmem::static_assert_device_only();                                      \
-  if (rocshmem::logd_constants.flags & rocshmem::logd_constants::SHOW_ERROR)  \
-    rocshmem::dprintf(rocshmem::logd_constants.flags                          \
+  if (rocshmem::constmem.logd.flags & rocshmem::logd_constants::SHOW_ERROR)   \
+    rocshmem::dprintf(rocshmem::constmem.logd.flags                           \
         & rocshmem::logd_constants::SHOW_COLOR                                \
         ? "\033[1;91mE%04dw%04ut%04u\033[0m " fmt                             \
           "\t\033[90m" __FILE__ ":%d\033[0m\n"                                \
@@ -251,8 +253,8 @@ void dprintf(const char* fmt, const Args&... args) {
 
 #define LOGD_ERROR_ABORT(fmt, ...) do {                                       \
   rocshmem::static_assert_device_only();                                      \
-  if (rocshmem::logd_constants.flags & rocshmem::logd_constants::SHOW_ERROR)  \
-    rocshmem::dprintf(rocshmem::logd_constants.flags                          \
+  if (rocshmem::constmem.logd.flags & rocshmem::logd_constants::SHOW_ERROR)   \
+    rocshmem::dprintf(rocshmem::constmem.logd.flags                           \
         & rocshmem::logd_constants::SHOW_COLOR                                \
         ? "\033[1;91mE%04dw%04ut%04u\033[0m " fmt                             \
           "\t\033[90m" __FILE__ ":%d\033[0m\n"                                \
@@ -265,8 +267,8 @@ void dprintf(const char* fmt, const Args&... args) {
 
 #define LOGD_WARN(fmt, ...) do {                                              \
   rocshmem::static_assert_device_only();                                      \
-  if (rocshmem::logd_constants.flags & rocshmem::logd_constants::SHOW_WARN)   \
-    rocshmem::dprintf(rocshmem::logd_constants.flags                          \
+  if (rocshmem::constmem.logd.flags & rocshmem::logd_constants::SHOW_WARN)    \
+    rocshmem::dprintf(rocshmem::constmem.logd.flags                           \
         & rocshmem::logd_constants::SHOW_COLOR                                \
         ? "\033[1;93mW%04dw%04ut%04u\033[0m " fmt                             \
           "\t\033[90m" __FILE__ ":%d\033[0m\n"                                \
@@ -276,8 +278,8 @@ void dprintf(const char* fmt, const Args&... args) {
 
 #define LOGD_INFO(fmt, ...) do {                                              \
   rocshmem::static_assert_device_only();                                      \
-  if (rocshmem::logd_constants.flags & rocshmem::logd_constants::SHOW_INFO)   \
-    rocshmem::dprintf(rocshmem::logd_constants.flags                          \
+  if (rocshmem::constmem.logd.flags & rocshmem::logd_constants::SHOW_INFO)    \
+    rocshmem::dprintf(rocshmem::constmem.logd.flags                           \
         & rocshmem::logd_constants::SHOW_COLOR                                \
         ? "\033[32mI%04dw%04ut%04u\033[0m " fmt                               \
           "\t\033[90m" __FILE__ ":%d\033[0m\n"                                \
@@ -288,8 +290,8 @@ void dprintf(const char* fmt, const Args&... args) {
 #if defined(BUILD_DEBUG_TRACE_DEVICE)
 #define LOGD_API(fmt, ...) do {                                               \
   rocshmem::static_assert_device_only();                                      \
-  if (rocshmem::logd_constants.flags & rocshmem::logd_constants::SHOW_API)    \
-    rocshmem::dprintf(rocshmem::logd_constants.flags                          \
+  if (rocshmem::constmem.logd.flags & rocshmem::logd_constants::SHOW_API)     \
+    rocshmem::dprintf(rocshmem::constmem.logd.flags                           \
         & rocshmem::logd_constants::SHOW_COLOR                                \
         ? "\033[95mA%04dw%04ut%04u\033[0m " fmt                               \
           "\t\033[90m" __FILE__ ":%d\033[0m\n"                                \
@@ -299,8 +301,8 @@ void dprintf(const char* fmt, const Args&... args) {
 
 #define LOGD_TRACE(fmt, ...) do {                                             \
   rocshmem::static_assert_device_only();                                      \
-  if (rocshmem::logd_constants.flags & rocshmem::logd_constants::SHOW_TRACE)  \
-    rocshmem::dprintf(rocshmem::logd_constants.flags                          \
+  if (rocshmem::constmem.logd.flags & rocshmem::logd_constants::SHOW_TRACE)   \
+    rocshmem::dprintf(rocshmem::constmem.logd.flags                           \
         & rocshmem::logd_constants::SHOW_COLOR                                \
         ? "\033[94mT%04dw%04ut%04u\033[0m " fmt                               \
           "\t\033[90m" __FILE__ ":%d\033[0m\n"                                \
@@ -320,5 +322,8 @@ void dprintf(const char* fmt, const Args&... args) {
 #define LOGD_TRACE(...)       do { rocshmem::static_assert_device_only(); } while (0)
 
 #endif  /* BUILD_DEBUG_DEVICE */
+
+// LOGD_* macros read rocshmem::constmem; make it visible to every user.
+#include "constmem.hpp"
 
 #endif  // LIBRARY_SRC_LOG_HPP_

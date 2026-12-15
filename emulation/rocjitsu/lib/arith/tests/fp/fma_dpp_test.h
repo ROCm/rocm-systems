@@ -28,16 +28,17 @@ template <int Lanes, bool Half = false, typename Call> void check_fma_dpp16(Call
     input.v[1][lane] = Half ? 0x3c00U : std::bit_cast<uint32_t>(1.0f);
     input.v[2][lane] = 0;
   }
-  uint64_t instruction_flags =
-      RJ_ARITH_DPP16 | RJ_ARITH_DPP_FI | (0x140ULL << RJ_ARITH_DPP_CTRL_SHIFT) |
-      ((1ULL << (Lanes / 16 - 1)) << RJ_ARITH_DPP_ROW_SHIFT) | (15ULL << RJ_ARITH_DPP_BANK_SHIFT);
+  uint64_t instruction_flags = RJ_INTERNAL_ARITH_DPP16 | RJ_INTERNAL_ARITH_DPP_FI |
+                               (0x140ULL << RJ_INTERNAL_ARITH_DPP_CTRL_SHIFT) |
+                               ((1ULL << (Lanes / 16 - 1)) << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT) |
+                               (15ULL << RJ_INTERNAL_ARITH_DPP_BANK_SHIFT);
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       auto r = input;
       ASSERT_EQ(call(cpu | semantics, ~Mask(0), instruction_flags, r.v + 3, r.v, r.v + 1, r.v + 2,
                      nullptr),
-                RJ_ARITH_SUCCESS);
+                RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < Lanes; ++lane) {
         uint32_t expected = input.v[0][lane ^ 15];
         if constexpr (Half) {
@@ -53,12 +54,12 @@ template <int Lanes, bool Half = false, typename Call> void check_fma_dpp16(Call
     for (int control : {0x121, 0x141, 0x153, 0x165, 0xe4}) {
       auto r = input;
       const uint64_t banks = control == 0xe4 ? 14 : 15;
-      uint64_t instruction_flags = RJ_ARITH_DPP16 | (uint64_t(control) << RJ_ARITH_DPP_CTRL_SHIFT) |
-                                   (15ULL << RJ_ARITH_DPP_ROW_SHIFT) |
-                                   (banks << RJ_ARITH_DPP_BANK_SHIFT);
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, ~Mask(0),
+      uint64_t instruction_flags =
+          RJ_INTERNAL_ARITH_DPP16 | (uint64_t(control) << RJ_INTERNAL_ARITH_DPP_CTRL_SHIFT) |
+          (15ULL << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT) | (banks << RJ_INTERNAL_ARITH_DPP_BANK_SHIFT);
+      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, ~Mask(0),
                      instruction_flags, r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
-                RJ_ARITH_SUCCESS);
+                RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < Lanes; ++lane) {
         int source = control == 0x121   ? (lane & ~15) | ((lane + 15) & 15)
                      : control == 0x141 ? lane ^ 7
@@ -87,18 +88,19 @@ template <int Lanes, bool Half = false, typename Call> void check_fma_dpp16(Call
   for (const auto &route : routes) {
     const Mask exec_mask = Mask(0xb5b5b5b5b5b5b5b5ULL);
     const uint64_t instruction_flags =
-        RJ_ARITH_DPP16 | (uint64_t(route.control) << RJ_ARITH_DPP_CTRL_SHIFT) |
-        (0xaULL << RJ_ARITH_DPP_ROW_SHIFT) | (0xbULL << RJ_ARITH_DPP_BANK_SHIFT) |
-        (route.fi ? RJ_ARITH_DPP_FI : 0) | (route.bc ? RJ_ARITH_DPP_BOUND_CTRL : 0);
+        RJ_INTERNAL_ARITH_DPP16 | (uint64_t(route.control) << RJ_INTERNAL_ARITH_DPP_CTRL_SHIFT) |
+        (0xaULL << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT) | (0xbULL << RJ_INTERNAL_ARITH_DPP_BANK_SHIFT) |
+        (route.fi ? RJ_INTERNAL_ARITH_DPP_FI : 0) |
+        (route.bc ? RJ_INTERNAL_ARITH_DPP_BOUND_CTRL : 0);
     auto expected = input;
-    ASSERT_EQ(call(RJ_ARITH_SEMANTICS_LOOSE, exec_mask, instruction_flags, expected.v + 3,
+    ASSERT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, exec_mask, instruction_flags, expected.v + 3,
                    expected.v, expected.v + 1, expected.v + 2, nullptr),
-              RJ_ARITH_SUCCESS);
+              RJ_INTERNAL_ARITH_SUCCESS);
     for (uint64_t cpu : supported_cpu_levels()) {
       auto actual = input;
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_LOOSE, exec_mask, instruction_flags, actual.v + 3,
-                     actual.v, actual.v + 1, actual.v + 2, nullptr),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, exec_mask, instruction_flags,
+                     actual.v + 3, actual.v, actual.v + 1, actual.v + 2, nullptr),
+                RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < Lanes; ++lane) {
         EXPECT_EQ(actual.v[3][lane], expected.v[3][lane])
             << route.control << '/' << cpu << '/' << lane;
@@ -120,13 +122,14 @@ template <int Lanes, bool Half = false, typename Call> void check_fma_dpp16(Call
           auto r = input;
           const Mask exec_mask = ~Mask(8);
           uint64_t instruction_flags =
-              RJ_ARITH_DPP16 |
-              (uint64_t(source_delta > 0 ? 0x101 : 0x111) << RJ_ARITH_DPP_CTRL_SHIFT) |
-              (15ULL << RJ_ARITH_DPP_ROW_SHIFT) | (uint64_t(banks) << RJ_ARITH_DPP_BANK_SHIFT) |
-              (bc ? RJ_ARITH_DPP_BOUND_CTRL : 0) | (fi ? RJ_ARITH_DPP_FI : 0);
-          ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, exec_mask,
+              RJ_INTERNAL_ARITH_DPP16 |
+              (uint64_t(source_delta > 0 ? 0x101 : 0x111) << RJ_INTERNAL_ARITH_DPP_CTRL_SHIFT) |
+              (15ULL << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT) |
+              (uint64_t(banks) << RJ_INTERNAL_ARITH_DPP_BANK_SHIFT) |
+              (bc ? RJ_INTERNAL_ARITH_DPP_BOUND_CTRL : 0) | (fi ? RJ_INTERNAL_ARITH_DPP_FI : 0);
+          ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, exec_mask,
                          instruction_flags, r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
-                    RJ_ARITH_SUCCESS);
+                    RJ_INTERNAL_ARITH_SUCCESS);
           for (int lane = 0; lane < Lanes; ++lane) {
             const int source = lane + source_delta;
             const bool out_of_range = lane % 16 == (source_delta > 0 ? 15 : 0);

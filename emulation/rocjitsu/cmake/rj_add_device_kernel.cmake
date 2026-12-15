@@ -12,12 +12,10 @@
 #   name         - base name of the .hip source (without extension)
 #   offload_arch - GPU target (e.g. gfx942, gfx950)
 #   OUTPUT_NAME  - optional; basename of the output .o (default: ${name}).
-#                  Use when the same source is compiled for multiple targets
-#                  so each build lands in a distinct .o file. (Multi-target
-#                  fat binaries via repeated --offload-arch flags would be
-#                  more elegant but the Executable fat-binary loader has a
-#                  pre-existing single-bundle assumption — see
-#                  executable.cpp::load_hip_fatbin.)
+#                  Use when the same source is compiled separately for multiple
+#                  targets so each invocation lands in a distinct .o file.
+#                  The loader also accepts multi-target HIP bundles; this
+#                  helper builds one target per invocation for test fixtures.
 function(rj_add_device_kernel name offload_arch)
     set(oneValueArgs OUTPUT_NAME)
     cmake_parse_arguments(RJ_KERNEL "" "${oneValueArgs}" "" ${ARGN})
@@ -34,7 +32,8 @@ function(rj_add_device_kernel name offload_arch)
         OUTPUT ${out}
         COMMAND
             ${AMDCXX} -x hip --offload-arch=${offload_arch}
-            --rocm-path=${ROCM_PATH} -fPIC -c -O2 -o ${out} ${src}
+            --rocm-path=${ROCM_PATH} -fno-exceptions -fPIC -c -O2 -o ${out}
+            ${src}
         DEPENDS ${src} ${AMDCXX}
         COMMENT "Compiling device kernel: ${output_name} (${offload_arch})"
     )
@@ -95,8 +94,8 @@ function(rj_add_probe_object name offload_arch)
         COMMAND
             ${CMAKE_CXX_COMPILER_LAUNCHER} ${AMDCXX} -x hip
             --offload-arch=${offload_arch} --rocm-path=${ROCM_PATH}
-            --cuda-device-only -O2 ${RJ_PROBE_COMPILE_OPTIONS} -o ${bundle}
-            ${src}
+            --cuda-device-only -O2 ${RJ_PROBE_COMPILE_OPTIONS} -fno-exceptions
+            -o ${bundle} ${src}
         DEPENDS ${src} ${AMDCXX} ${RJ_PROBE_DEPENDS}
         COMMENT
             "Compiling probe object (device-only): ${output_name} (${offload_arch})"

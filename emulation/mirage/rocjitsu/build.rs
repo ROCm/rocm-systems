@@ -17,7 +17,7 @@ fn main() {
         "gfx942_cdna3",
         "gfx950_mi350x",
         "gfx1100_w7900",
-        "gfx1151",
+        "gfx1151_8060s",
         "gfx1201_r9700",
         "gfx1250_mi455x",
         "gfx950_mi350x_kmd_2gpu",

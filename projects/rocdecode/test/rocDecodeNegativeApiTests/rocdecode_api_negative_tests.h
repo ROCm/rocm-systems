@@ -22,6 +22,7 @@ THE SOFTWARE.
 #ifndef ROCDECODE_API_NEGATIVE_TESTS_H
 #define ROCDECODE_API_NEGATIVE_TESTS_H
 
+#include <cstring>
 #include <iostream>
 #include <rocdecode/rocdecode.h>
 #include <rocdecode/rocparser.h>
@@ -42,24 +43,30 @@ class RocDecodeApiNegativeTests {
         int RunTests();
     private:
         int TestInvalidCreateDecoder();
+        int TestCreateDecoderSizeOutsideCaps();
         int TestInvalidDestroyDecoder();
         int TestInvalidGetDecoderCaps();
         int TestInvalidDecodeFrame();
+        int TestDecodeFrameKeepsPicParams();
         int TestInvalidGetDecodeStatus();
         int TestInvalidReconfigureDecoder();
+        int TestFailedReconfigureDecoder();
         int TestinvalidGetVideoFrame();
         int TestinvalidGetErrorName();
         int TestinvalidCreateVideoParser();
         int TestinvalidParseVideoData();
+        int TestParseVideoDataNotifyEos();
         int TestinvalidDestroyVideoParser();
         int TestinvalidCreateBitstreamReader();
         int TestinvalidGetBitstreamCodecType();
         int TestinvalidGetBitstreamBitDepth();
         int TestinvalidGetBitstreamPicData();
+        int TestBitstreamReaderIvfPts();
         int TestinvalidDestroyBitstreamReader();
-        rocDecDecoderHandle decoder_handle_;
+        // Null until a test creates them, so the destructor doesn't destroy garbage handles after an earlier test fails
+        rocDecDecoderHandle decoder_handle_ = nullptr;
         RocDecoderCreateInfo decoder_create_info_;
-        RocdecVideoParser parser_handle_;
+        RocdecVideoParser parser_handle_ = nullptr;
 };
 
 #endif // ROCDECODE_API_NEGATIVE_TESTS_H

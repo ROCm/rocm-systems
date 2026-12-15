@@ -183,6 +183,9 @@ void HostQueue::finish(bool cpu_wait) {
   } else {
     // Force CPU wait for OpenCL, since the tests may check OCL command status after finish
     cpu_wait = true;
+    if (AMD_DIRECT_DISPATCH) {
+      command = getLastQueuedCommand(true);
+    }
   }
 
   size_t batchSize = GetSubmissionBatchSize();
@@ -198,7 +201,13 @@ void HostQueue::finish(bool cpu_wait) {
     }
     const Command::EventWaitList nullWaitList = {};
     // Send a finish to make sure we finished all commands
-    command = new Marker(*this, false, nullWaitList, nullptr, batchSize < minBatchSize);
+    bool markerCpuWait;
+    if (IS_HIP || !AMD_DIRECT_DISPATCH) {
+      markerCpuWait = batchSize < minBatchSize;
+    } else {
+      markerCpuWait = vdev()->QueuedAsyncHandlers().load() == 0;
+    }
+    command = new Marker(*this, false, nullWaitList, nullptr, markerCpuWait);
     if (command == NULL) {
       return;
     }

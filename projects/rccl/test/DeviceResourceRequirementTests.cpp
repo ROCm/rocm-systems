@@ -264,7 +264,7 @@ TEST(DeviceResourceRequirementTests, GinInboxA2ACreateRequirement_BufferSizeAndS
 
 // A 1-rank team makes nPeers = 0, and idivRcp32(0) (bitops.h) divides by zero at runtime: a real
 // defect, unreachable from any in-tree caller (src/sym_kernels.cc guards nRanks >= 2 via
-// computeLsaSize's GCD construction). A crash-containment pin, not an assertion on the exact
+// computeLsaTeamSize's GCD construction). A crash-containment pin, not an assertion on the exact
 // signal: ProcessIsolatedTestRunner's public API clears per-test results before executeAllTests()
 // returns, so nothing here can read back WTERMSIG. A gtest death test would pin SIGFPE precisely,
 // but this file compiles for both host and the gfx1151 device pass, which never defines __linux__,
@@ -333,10 +333,15 @@ TEST(DeviceResourceRequirementTests, GinBarrierCreateRequirement_NullCommAndSign
     const char* name;
     int nBarriers;
     int nRanks;
+    int goldenGinSignalCount;
   };
+  // A 1-rank team still reserves 2 signals per barrier: device code strides by ncclGinBarrierSlots(), which is >= 2.
   const std::vector<Case> cases = {
-    {"zero_barriers", 0, 5},
-    {"small", 3, 4},
+    {"zero_barriers", 0, 5, 0},
+    {"small", 3, 4, 12},
+    {"one_rank_one_barrier", 1, 1, 2},
+    {"one_rank_three_barriers", 3, 1, 6},
+    {"two_ranks_three_barriers", 3, 2, 6},
   };
   for (const Case& c : cases) {
     SCOPED_TRACE(c.name);
@@ -344,7 +349,7 @@ TEST(DeviceResourceRequirementTests, GinBarrierCreateRequirement_NullCommAndSign
     ncclGinBarrierHandle_t handle = poisonedHandle<ncclGinBarrierHandle_t>();
     ncclDevResourceRequirements_t req = poisonedRequirement();
     ASSERT_EQ(ncclGinBarrierCreateRequirement(/*comm=*/nullptr, team, c.nBarriers, &handle, &req), ncclSuccess);
-    EXPECT_EQ(req.ginSignalCount, c.nBarriers * c.nRanks);
+    EXPECT_EQ(req.ginSignalCount, c.goldenGinSignalCount);
     EXPECT_EQ(req.outGinSignalStart, &handle.signal0);
     EXPECT_EQ(req.bufferSize, 0u);
     EXPECT_EQ(req.bufferAlign, 0u);

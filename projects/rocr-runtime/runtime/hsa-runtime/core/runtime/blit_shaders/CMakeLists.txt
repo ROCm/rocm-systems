@@ -49,10 +49,10 @@ find_package(Clang REQUIRED HINTS ${CMAKE_PREFIX_PATH}/llvm PATHS /opt/rocm/llvm
 find_package(LLVM REQUIRED HINTS ${CMAKE_PREFIX_PATH}/llvm PATHS /opt/rocm/llvm )
 
 # Set the target devices
-set (TARGET_DEVS "gfx900;gfx1010;gfx1030;gfx1100;gfx1200;gfx1250")
+set (TARGET_DEVS "gfx900;gfx1010;gfx1030;gfx1100;gfx1200;gfx1250;gfx1310")
 
 # Set the postfix for each target device
-set (POSTFIX "9;1010;10;11;12;1250")
+set (POSTFIX "9;1010;10;11;12;1250;13")
 
 # If verbose output is enabled, print paths and target devices
 if(${CMAKE_VERBOSE_MAKEFILE})
@@ -156,7 +156,7 @@ endfunction(generate_bytecodeStrm)
 
 
 # Build kernels for deviceodeCopyAligned
-build_kernels_for_devices("kCodeCopyAligned;kCodeCopyMisaligned;kCodeFill" "blit_copyAligned.s;blit_copyMisaligned.s;blit_fill.s")
+build_kernels_for_devices("kCodeCopyAligned;kCodeCopyMisaligned;kCodeFill;kCodeSwapCopy;kCodeBroadcastCopy" "blit_copyAligned.s;blit_copyMisaligned.s;blit_fill.s;blit_swapCopy.s;blit_broadcastCopy.s")
 
 # Generate bytecode stream
 generate_bytecodeStrm("amd_blit_shaders_v2")

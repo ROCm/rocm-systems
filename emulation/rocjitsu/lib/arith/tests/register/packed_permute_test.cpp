@@ -41,25 +41,25 @@ template <int Bits, int Lanes, typename Call> void check_packed(Call call) {
 } // namespace
 
 TEST(RegisterPackedPermuteB4W32, Arithmetic) {
-  check_packed<4, 32>(rj_arith_v_perm_pk16_b4_u4_w32);
+  check_packed<4, 32>(rj_internal_arith_v_perm_pk16_b4_u4_w32);
 }
 
 TEST(RegisterPackedPermuteB4W64, Arithmetic) {
-  check_packed<4, 64>(rj_arith_v_perm_pk16_b4_u4_w64);
+  check_packed<4, 64>(rj_internal_arith_v_perm_pk16_b4_u4_w64);
 }
 
 TEST(RegisterPackedPermuteB6W32, Arithmetic) {
-  check_packed<6, 32>(rj_arith_v_perm_pk16_b6_u4_w32);
+  check_packed<6, 32>(rj_internal_arith_v_perm_pk16_b6_u4_w32);
 }
 
 TEST(RegisterPackedPermuteB6W64, Arithmetic) {
-  check_packed<6, 64>(rj_arith_v_perm_pk16_b6_u4_w64);
+  check_packed<6, 64>(rj_internal_arith_v_perm_pk16_b6_u4_w64);
 }
 
 TEST(RegisterPackedPermuteB8W32, Arithmetic) {
-  check_packed<8, 32>(rj_arith_v_perm_pk16_b8_u4_w32);
+  check_packed<8, 32>(rj_internal_arith_v_perm_pk16_b8_u4_w32);
 }
 
 TEST(RegisterPackedPermuteB8W64, Arithmetic) {
-  check_packed<8, 64>(rj_arith_v_perm_pk16_b8_u4_w64);
+  check_packed<8, 64>(rj_internal_arith_v_perm_pk16_b8_u4_w64);
 }

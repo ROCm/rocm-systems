@@ -4,230 +4,245 @@
  * SPDX-License-Identifier: MIT
  */
 
-/**
- * hipExtStreamCreateWithCUMask — CU enforcement validation.
- *
- * Verifies that stream-level CU masks actually restrict kernel execution,
- * not just that the API accepts/returns masks. Uses raw __smid() values
- * with architecture-specific topology decoding where available.
- *
- * Tests:
- *   1. HalfMask       — first half of CUs produces fewer unique SMIDs
- *   2. DisjointHalves — first/second half produce zero-overlap SMID sets
- *   3. QuarterMask    — quarter of CUs produces proportionally fewer SMIDs
- *   4. NoLeak         — masked stream doesn't affect default stream
- *   5. PerThreadAudit — 1M threads, every one checked against allowed set
- */
+#include "stream_cu_mask_validation.hh"
 
 #include <hip_test_common.hh>
-#include <hip_test_cumask.hh>
 #include <resource_guards.hh>
+
+#include <cstdlib>
+#include <filesystem>
+#include <iomanip>
+#include <sstream>
+#include <string>
+#include <utility>
 
 #if HT_AMD
 
 namespace {
 
+using namespace StreamCuMask;
+
 constexpr uint32_t kBlockSize = 256;
-constexpr uint32_t kProbeN = 256 * 1024;
-constexpr int kProbePasses = 3;
+constexpr uint32_t kBlocks = 1024;
+constexpr uint32_t kThreads = kBlockSize * kBlocks;
+constexpr uint32_t kUnwritten = UINT32_MAX;
 
-__global__ void record_smid_raw(uint32_t* out, uint32_t n) {
-  uint32_t tid = blockIdx.x * blockDim.x + threadIdx.x;
-  if (tid >= n) return;
-  out[tid] = __smid();
-}
-
-void launchSmidKernel(hipStream_t stream, uint32_t* d_out, uint32_t n) {
-  uint32_t grid = (n + kBlockSize - 1) / kBlockSize;
-  record_smid_raw<<<dim3(grid), dim3(kBlockSize), 0, stream>>>(d_out, n);
-}
-
-struct TestResources {
-  LinearAllocGuard<uint32_t> d_out;
-  std::vector<uint32_t> h_out;
-  int numCUs;
-
-  TestResources()
-      : d_out(LinearAllocs::hipMalloc, kProbeN * sizeof(uint32_t)),
-        h_out(kProbeN),
-        numCUs(0) {
-    int dev = 0;
-    HIP_CHECK(hipGetDevice(&dev));
-    hipDeviceProp_t props{};
-    HIP_CHECK(hipGetDeviceProperties(&props, dev));
-    numCUs = props.multiProcessorCount;
-  }
-
-  std::set<uint32_t> probe(hipStream_t stream, int passes = kProbePasses) {
-    return HipTest::CuMask::probeSmidsMulti(
-        stream, d_out.ptr(), h_out.data(), kProbeN, passes, launchSmidKernel);
-  }
+struct Observation {
+  uint32_t smid;
+  uint32_t has_cu_selector;
 };
 
-}  // namespace
-
-// ============================================================================
-// Test 1: Half-mask — first half of CUs produces fewer unique SMIDs
-// ============================================================================
-TEST_CASE("StreamCUMask_Enforcement_HalfMask") {
-  CHECK_CU_MASK_ENFORCEMENT_SUPPORT(2);
-
-  TestResources res;
-  const int half = res.numCUs / 2;
-
-  auto baseline = res.probe(nullptr);
-
-  auto mask = HipTest::CuMask::buildRangeMask(res.numCUs, 0, half);
-  HipTest::CuMaskStreamGuard maskedStream(mask);
-  auto masked = res.probe(maskedStream.stream());
-
-  CAPTURE(baseline.size(), masked.size(), res.numCUs, half);
-  CHECK(masked.size() < baseline.size());
+__global__ void record_smids(Observation* output) {
+  const auto tid = blockIdx.x * blockDim.x + threadIdx.x;
+#if defined(__GFX11__) && defined(__AMDGCN_CUMODE__)
+  output[tid] = {__smid(), 1};
+#else
+  output[tid] = {__smid(), 0};
+#endif
 }
 
-// ============================================================================
-// Test 2: Disjoint halves — zero overlap between first and second half
-// ============================================================================
-TEST_CASE("StreamCUMask_Enforcement_DisjointHalves") {
-  CHECK_CU_MASK_ENFORCEMENT_SUPPORT(2);
-
-  TestResources res;
-  const int half = res.numCUs / 2;
-
-  auto maskA = HipTest::CuMask::buildRangeMask(res.numCUs, 0, half);
-  auto maskB = HipTest::CuMask::buildRangeMask(res.numCUs, half, res.numCUs - half);
-
-  HipTest::CuMaskStreamGuard sA(maskA);
-  HipTest::CuMaskStreamGuard sB(maskB);
-
-  auto obsA = res.probe(sA.stream());
-  auto obsB = res.probe(sB.stream());
-
-  uint32_t overlap = 0;
-  for (auto a : obsA)
-    if (obsB.count(a)) overlap++;
-
-  CAPTURE(obsA.size(), obsB.size(), overlap);
-  CHECK(!obsA.empty());
-  CHECK(!obsB.empty());
-  CHECK(overlap == 0);
-}
-
-// ============================================================================
-// Test 3: Quarter-mask — quarter of CUs produces proportionally fewer SMIDs
-// ============================================================================
-TEST_CASE("StreamCUMask_Enforcement_QuarterMask") {
-  CHECK_CU_MASK_ENFORCEMENT_SUPPORT(4);
-
-  TestResources res;
-  const int quarter = res.numCUs / 4;
-
-  auto baseline = res.probe(nullptr);
-
-  auto mask = HipTest::CuMask::buildRangeMask(res.numCUs, 0, quarter);
-  HipTest::CuMaskStreamGuard maskedStream(mask);
-  auto masked = res.probe(maskedStream.stream());
-
-  CAPTURE(baseline.size(), masked.size(), res.numCUs, quarter);
-  CHECK(masked.size() < baseline.size());
-}
-
-// ============================================================================
-// Test 4: NoLeak — masked stream doesn't affect default stream
-// ============================================================================
-TEST_CASE("StreamCUMask_Enforcement_NoLeak") {
-  CHECK_CU_MASK_ENFORCEMENT_SUPPORT(2);
-
-  TestResources res;
-  const int half = res.numCUs / 2;
-
-  auto baseline = res.probe(nullptr);
-
-  {
-    auto mask = HipTest::CuMask::buildRangeMask(res.numCUs, 0, half);
-    HipTest::CuMaskStreamGuard maskedStream(mask);
-    auto maskedObs = res.probe(maskedStream.stream());
-    CAPTURE(maskedObs.size(), baseline.size());
-    CHECK(maskedObs.size() < baseline.size());
-  }
-  // maskedStream destroyed here via RAII
-
-  auto afterObs = res.probe(nullptr, 5);
-
-  // After destroying the masked stream, the default stream must still reach
-  // CUs outside the mask. Check that afterObs contains at least one SMID
-  // that the half-mask would not have produced.
-  auto halfMaskSmids = res.probe(nullptr);  // just reuse baseline
-  CAPTURE(baseline.size(), afterObs.size());
-  CHECK(afterObs.size() >= baseline.size());
-}
-
-// ============================================================================
-// Test 5: Per-thread audit — 1M threads, every one checked against allowed set
-// ============================================================================
-TEST_CASE("StreamCUMask_Enforcement_PerThreadAudit") {
-  CHECK_CU_MASK_ENFORCEMENT_SUPPORT(2);
-
-  int dev = 0;
-  HIP_CHECK(hipGetDevice(&dev));
-  hipDeviceProp_t props{};
-  HIP_CHECK(hipGetDeviceProperties(&props, dev));
-  const int numCUs = props.multiProcessorCount;
-  const int half = numCUs / 2;
-
-  auto mask = HipTest::CuMask::buildRangeMask(numCUs, 0, half);
-  HipTest::CuMaskStreamGuard maskedStream(mask);
-
-  // Build the allowed SMID set.
-  // When topology is known, derive deterministically from the mask (non-circular).
-  // When topology is unknown, fall back to probing with a baseline guard.
-  std::set<uint32_t> allowed;
-  auto topology = HipTest::CuMask::getSmidTopology(dev);
-
-  if (topology.has_value()) {
-    allowed = topology->maskToExpectedSmids(mask, numCUs);
-    REQUIRE(!allowed.empty());
-  } else {
-    // Fallback: probe both streams, guard against vacuous pass
-    LinearAllocGuard<uint32_t> d_probe(LinearAllocs::hipMalloc, kProbeN * sizeof(uint32_t));
-    std::vector<uint32_t> h_probe(kProbeN);
-
-    auto baseline = HipTest::CuMask::probeSmidsMulti(
-        nullptr, d_probe.ptr(), h_probe.data(), kProbeN, kProbePasses, launchSmidKernel);
-    allowed = HipTest::CuMask::probeSmidsMulti(
-        maskedStream.stream(), d_probe.ptr(), h_probe.data(), kProbeN,
-        kProbePasses, launchSmidKernel);
-
-    CAPTURE(baseline.size(), allowed.size());
-    REQUIRE(allowed.size() < baseline.size());
+class SmidProbe {
+ public:
+  const std::vector<Observation>& launch(hipStream_t stream) {
+    HIP_CHECK(hipMemsetAsync(device_.ptr(), 0xFF, kThreads * sizeof(Observation), stream));
+    record_smids<<<kBlocks, kBlockSize, 0, stream>>>(device_.ptr());
+    HIP_CHECK(hipGetLastError());
+    HIP_CHECK(hipStreamSynchronize(stream));
+    HIP_CHECK(hipMemcpy(host_.data(), device_.ptr(), kThreads * sizeof(Observation),
+                        hipMemcpyDeviceToHost));
+    return host_;
   }
 
-  // Audit: launch 1M threads on the masked stream, every SMID must be in allowed
-  const uint32_t auditN = 1024 * 1024;
-  LinearAllocGuard<uint32_t> d_audit(LinearAllocs::hipMalloc, auditN * sizeof(uint32_t));
+ private:
+  LinearAllocGuard<Observation> device_{LinearAllocs::hipMalloc, kThreads * sizeof(Observation)};
+  std::vector<Observation> host_ = std::vector<Observation>(kThreads);
+};
 
-  HIP_CHECK(hipMemsetAsync(d_audit.ptr(), 0xFF, auditN * sizeof(uint32_t),
-                           maskedStream.stream()));
-  uint32_t grid = (auditN + kBlockSize - 1) / kBlockSize;
-  record_smid_raw<<<dim3(grid), dim3(kBlockSize), 0, maskedStream.stream()>>>(
-      d_audit.ptr(), auditN);
-  HIP_CHECK(hipGetLastError());
-  HIP_CHECK(hipStreamSynchronize(maskedStream.stream()));
+class MaskedStream {
+ public:
+  explicit MaskedStream(Mask requested) : cu_mask_expected(std::move(requested)) {
+    HIP_CHECK(hipExtStreamCreateWithCUMask(&stream, cu_mask_expected.size(),
+                                          cu_mask_expected.data()));
+  }
 
-  std::vector<uint32_t> h_audit(auditN);
-  HIP_CHECK(hipMemcpy(h_audit.data(), d_audit.ptr(), auditN * sizeof(uint32_t),
-                       hipMemcpyDeviceToHost));
+  ~MaskedStream() {
+    if (stream) static_cast<void>(hipStreamDestroy(stream));
+  }
 
-  uint32_t violations = 0;
-  for (uint32_t i = 0; i < auditN; ++i) {
-    if (h_audit[i] != HipTest::CuMask::kSmidSentinel &&
-        allowed.find(h_audit[i]) == allowed.end()) {
-      violations++;
+  MaskedStream(const MaskedStream&) = delete;
+  MaskedStream& operator=(const MaskedStream&) = delete;
+
+  const Mask cu_mask_expected;
+  hipStream_t stream = nullptr;
+};
+
+std::string print_mask(const Mask& mask) {
+  std::ostringstream out;
+  out << "0x" << std::hex << std::setfill('0');
+  for (auto word = mask.rbegin(); word != mask.rend(); ++word) {
+    out << std::setw(8) << *word;
+  }
+  return out.str();
+}
+
+void validate_launch(SmidProbe& probe, const MaskedStream& masked, Target target,
+                     const LogicalBits& logical_bits) {
+  const auto& cu_mask_expected = masked.cu_mask_expected;
+  Mask cu_mask_encountered(cu_mask_expected.size());
+  const auto& observations = probe.launch(masked.stream);
+  REQUIRE_FALSE(observations.empty());
+
+  for (const auto& observation : observations) {
+    const auto bit = unwrap_smid(target, logical_bits, observation.smid,
+                                 observation.has_cu_selector != 0);
+    if (!bit) {
+      CAPTURE(observation.smid, print_mask(cu_mask_expected), print_mask(cu_mask_encountered));
+      INFO("The SMID was unwritten or has no logical bit in the unrestricted mapping");
+      REQUIRE(bit.has_value());
+    }
+
+    set_bit(cu_mask_encountered, *bit);
+    const auto word = *bit / 32;
+    // All earlier words have already passed. Check the modified word immediately.
+    const auto outside = unexpected_bits(cu_mask_encountered[word], cu_mask_expected[word]);
+    if (outside) {
+      CAPTURE(observation.smid, *bit, print_mask(cu_mask_expected), print_mask(cu_mask_encountered));
+      REQUIRE(outside == 0);
     }
   }
 
-  CAPTURE(violations, auditN, allowed.size());
-  CHECK(violations == 0);
+  const auto result = compare(cu_mask_encountered, cu_mask_expected);
+  REQUIRE(result != Match::Empty);
+  if (result == Match::Subset) {
+    WARN("Scheduler used " << print_mask(cu_mask_encountered) << " of requested "
+                           << print_mask(cu_mask_expected));
+  }
+}
+
+std::optional<LogicalBits> discover(SmidProbe& probe, Target target, uint32_t logical_count) {
+  std::set<Slot> active;
+  for (int pass = 0; pass < 8; ++pass) {
+    const auto& observations = probe.launch(nullptr);
+    REQUIRE_FALSE(observations.empty());
+    for (const auto& observation : observations) {
+      if (observation.smid == kUnwritten) {
+        INFO("Unwritten SMID in unrestricted discovery");
+        REQUIRE(observation.smid != kUnwritten);
+      }
+      const auto slot = decode_smid(target, observation.smid, observation.has_cu_selector != 0);
+      if (!slot) return std::nullopt;
+      active.insert(*slot);
+    }
+    if (active.size() >= logical_count) break;
+  }
+  return build_logical_bits(active, logical_count);
+}
+
+enum class Pattern { Single, Half, Quarter, Sparse, Disjoint };
+
+Mask range_mask(uint32_t count, uint32_t first, uint32_t length) {
+  Mask mask((count + 31) / 32);
+  for (uint32_t bit = first; bit < first + length; ++bit) set_bit(mask, bit);
+  return mask;
+}
+
+bool env_set(const char* name) {
+  const auto* value = std::getenv(name);
+  return value && *value;
+}
+
+void test_mask(Pattern pattern, uint32_t minimum) {
+#if !defined(__linux__)
+  HIP_SKIP_TEST("SMID mapping requires Linux KFD");
+#endif
+  if (!std::filesystem::exists("/dev/kfd")) {
+    HIP_SKIP_TEST("SMID mapping requires Linux KFD (/dev/kfd)");
+  }
+  if (env_set("HIP_SKIP_CU_MASK_ENFORCEMENT") &&
+      std::string_view(std::getenv("HIP_SKIP_CU_MASK_ENFORCEMENT")) != "0") {
+    HIP_SKIP_TEST("CU mask enforcement disabled by HIP_SKIP_CU_MASK_ENFORCEMENT");
+  }
+  if (env_set("ROC_GLOBAL_CU_MASK") || env_set("HSA_CU_MASK")) {
+    HIP_SKIP_TEST("ROC_GLOBAL_CU_MASK or HSA_CU_MASK can restrict the discovery and test queues");
+  }
+
+  int device = 0;
+  hipDeviceProp_t props{};
+  HIP_CHECK(hipGetDevice(&device));
+  HIP_CHECK(hipGetDeviceProperties(&props, device));
+  const auto target = std::string_view(props.gcnArchName).substr(
+      0, std::string_view(props.gcnArchName).find(':'));
+  // Match CLR's release flag parser and default in rocsettings.cpp and flags.hpp.
+  const auto* wgp_flag = std::getenv("GPU_ENABLE_WGP_MODE");
+  const bool clr_wgp = !wgp_flag || std::string_view(wgp_flag) == "true" ||
+                       std::atoi(wgp_flag) != 0;
+  const auto config = configuration(target, clr_wgp);
+  if (!config) {
+    HIP_SKIP_TEST("No verified KFD mapping for " << target << " with GPU_ENABLE_WGP_MODE="
+                                               << clr_wgp);
+  }
+  const auto mode = mode_name(config->mode);
+  CAPTURE(target, mode);
+  REQUIRE(props.multiProcessorCount > 0);
+  // CLR already reports WGPs in multiProcessorCount when it expands paired
+  // masks. gfx125x KFD exposes native WGP mask bits and needs no expansion.
+  const auto count = static_cast<uint32_t>(props.multiProcessorCount);
+  if (count < minimum) {
+    HIP_SKIP_TEST(target << " (" << mode << ") has too few logical units for this mask");
+  }
+
+  SmidProbe probe;
+  const auto logical_bits = discover(probe, config->target, count);
+  if (!logical_bits) {
+    HIP_SKIP_TEST(target << " (" << mode << "): unrestricted discovery did not establish a "
+                        << "complete, unambiguous mapping of " << count << " logical units");
+  }
+
+  auto validate = [&](const MaskedStream& stream) {
+    validate_launch(probe, stream, config->target, *logical_bits);
+  };
+  const auto quarter = count / 4;
+  switch (pattern) {
+    case Pattern::Single: validate(MaskedStream(range_mask(count, 0, 1))); break;
+    case Pattern::Half: validate(MaskedStream(range_mask(count, 0, count / 2))); break;
+    case Pattern::Quarter: validate(MaskedStream(range_mask(count, 0, quarter))); break;
+    case Pattern::Sparse: {
+      auto mask = range_mask(count, 0, 1);
+      set_bit(mask, 31);
+      set_bit(mask, 32);
+      validate(MaskedStream(std::move(mask)));
+      break;
+    }
+    case Pattern::Disjoint: {
+      const MaskedStream first(range_mask(count, 0, quarter));
+      const MaskedStream last(range_mask(count, count - quarter, quarter));
+      validate(first);
+      validate(last);
+      break;
+    }
+  }
+}
+
+}  // namespace
+
+HIP_TEST_CASE(Unit_hipExtStreamCreateWithCUMask_SingleBitExecution) {
+  test_mask(Pattern::Single, 1);
+}
+
+HIP_TEST_CASE(Unit_hipExtStreamCreateWithCUMask_HalfMaskExecution) {
+  test_mask(Pattern::Half, 2);
+}
+
+HIP_TEST_CASE(Unit_hipExtStreamCreateWithCUMask_QuarterMaskExecution) {
+  test_mask(Pattern::Quarter, 4);
+}
+
+HIP_TEST_CASE(Unit_hipExtStreamCreateWithCUMask_SparseMaskExecution) {
+  test_mask(Pattern::Sparse, 33);
+}
+
+HIP_TEST_CASE(Unit_hipExtStreamCreateWithCUMask_DisjointMaskExecution) {
+  test_mask(Pattern::Disjoint, 4);
 }
 
 #endif  // HT_AMD

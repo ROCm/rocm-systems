@@ -38,11 +38,11 @@ template <int Words, int Lanes, typename Call> void check_sad(Call call, Sad ope
         int error = call(flags, ~Mask(0), mode, r.v + 8, r.v, r.v + 2, r.v + 4);
         expect_integer_registers(r, input);
         EXPECT_EQ(call(flags, ~Mask(0), mode, nullptr, nullptr, nullptr, nullptr),
-                  RJ_ARITH_ERROR_INVALID_FLAGS);
+                  RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
         return error;
       },
-      RJ_ARITH_ALU_CLAMP);
-  const auto modes = integer_modes(RJ_ARITH_ALU_CLAMP, Words == 1);
+      RJ_INTERNAL_ARITH_ALU_CLAMP);
+  const auto modes = integer_modes(RJ_INTERNAL_ARITH_ALU_CLAMP, Words == 1);
   const auto cpu_levels = supported_cpu_levels();
   for (uint64_t cpu : cpu_levels) {
     for (uint64_t semantics : semantics_modes()) {
@@ -63,7 +63,7 @@ template <int Words, int Lanes, typename Call> void check_sad(Call call, Sad ope
             }
             auto result =
                 sad_reference(operation, source < 0 ? 0 : input.v[0][source], input.v[1][lane],
-                              input.v[2][lane], c, mode & RJ_ARITH_ALU_CLAMP);
+                              input.v[2][lane], c, mode & RJ_INTERNAL_ARITH_ALU_CLAMP);
             for (int word = 0; word < Words; ++word) {
               expected.v[aliasing_offset + word][lane] = result[word];
             }
@@ -71,7 +71,7 @@ template <int Words, int Lanes, typename Call> void check_sad(Call call, Sad ope
           ASSERT_EQ(call(cpu | semantics, exec_mask, mode,
                          exec_mask ? r.v + aliasing_offset : nullptr, exec_mask ? r.v : nullptr,
                          exec_mask ? r.v + 2 : nullptr, exec_mask ? r.v + 4 : nullptr),
-                    RJ_ARITH_SUCCESS);
+                    RJ_INTERNAL_ARITH_SUCCESS);
           expect_integer_registers(r, expected);
         }
       }

@@ -31,4 +31,5 @@ rocprofiler-sdk:
           - gfx1200
           - gfx1201
           - gfx1250
+          - gfx1251
           expression: reduce(GRBM_GUI_ACTIVE,max)*CU_NUM

@@ -1,9 +1,9 @@
 .. meta::
-   :description: ROCm Compute Profiler performance model: Local data share (LDS)
+   :description: ROCm Compute Profiler performance model: Local Data Share (LDS)
    :keywords: Omniperf, ROCm Compute Profiler, ROCm, profiler, tool, Instinct, accelerator, local, data, share, LDS
 
 **********************
-Local data share (LDS)
+Local Data Share (LDS)
 **********************
 
 .. _lds-sol:

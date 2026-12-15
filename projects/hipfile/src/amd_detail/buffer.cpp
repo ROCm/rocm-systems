@@ -63,10 +63,9 @@ Buffer::Buffer(const void *_buffer, size_t _length, int _flags, const PassKey<Bu
 
     type = _attrs.type;
 
-    std::initializer_list<hipMemoryType> validTypes{hipMemoryTypeDevice, hipMemoryTypeHost};
-    bool                                 hostEnabled = Context<Configuration>::get()->host();
-    auto                                 endValid    = validTypes.end() - (hostEnabled ? 0 : 1);
-    if (std::find(validTypes.begin(), endValid, type) == endValid) {
+    const bool hostEnabled{Context<Configuration>::get()->host()};
+    const bool validType{type == hipMemoryTypeDevice || (hostEnabled && type == hipMemoryTypeHost)};
+    if (!validType) {
         throw InvalidMemoryType();
     }
 

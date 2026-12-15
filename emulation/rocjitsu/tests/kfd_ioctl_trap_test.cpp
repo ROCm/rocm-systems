@@ -1,0 +1,3510 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+#include "kfd_ioctl_test_util.h"
+
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna3/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna3/opcodes.h"
+#include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/kmd/linux/cwsr.h"
+#include "rocjitsu/kmd/linux/libc_passthrough.h"
+#include "rocjitsu/kmd/linux/memory_backing.h"
+#include "rocjitsu/kmd/linux/simulated_kfd.h"
+#include "rocjitsu/vm/amdgpu/aql/aql_packet_types.h"
+#include "rocjitsu/vm/amdgpu/command_processor.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/hwreg.h"
+#include "rocjitsu/vm/amdgpu/xcd.h"
+#include "rocjitsu/vm/plugins/execution_plugin_group.h"
+#include "util/diagnostic.h"
+
+#include "rocjitsu/base/rj_compiler.h"
+RJ_DIAGNOSTIC_PUSH
+RJ_DIAGNOSTIC_IGNORE_PEDANTIC
+#include "hsa/amd_hsa_queue.h"
+#include "hsa/hsa.h"
+RJ_DIAGNOSTIC_POP
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <condition_variable>
+#include <csignal>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <fstream>
+#include <functional>
+#include <future>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <poll.h>
+#include <span>
+#include <string>
+#include <sys/eventfd.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/ptrace.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
+#include <utility>
+#include <vector>
+
+namespace rocjitsu::kfd_test {
+
+int daemon_debug_enable(rocjitsu::SimulatedKfd &daemon, uint32_t debugger,
+                        kfd_ioctl_dbg_trap_args &args) {
+  const std::string proc_path = std::format("/proc/{}", args.pid);
+  const int proc_fd = ::open(proc_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (proc_fd < 0) {
+    return -errno;
+  }
+  int mem_fd = ::openat(proc_fd, "mem", O_RDWR | O_CLOEXEC);
+  if (mem_fd < 0) {
+    const int open_errno = errno;
+    ::close(proc_fd);
+    return -open_errno;
+  }
+  const int result = daemon.ioctl(debugger, AMDKFD_IOC_DBG_TRAP, &args, &mem_fd, proc_fd);
+  if (mem_fd >= 0) {
+    ::close(mem_fd);
+  }
+  ::close(proc_fd);
+  return result;
+}
+
+// An unfetchable PC is the only wave stop that reaches the debug callbacks
+// without going through the decoder, which is what makes it usable on a part
+// whose instruction encodings this file does not otherwise touch. The cost is
+// that a declined fault here halts the wave and frees its slot, so it cannot
+// show whether a declined stop was cleanly undone -- the scalar-load fault
+// below is used for that. Returns the resident wave, halted or not.
+rocjitsu::amdgpu::Wavefront *fault_a_wave_on_an_unmapped_pc(rocjitsu::SoC *soc,
+                                                            rocjitsu::SimulatedKfd *driver,
+                                                            uint64_t unmapped_pc,
+                                                            uint32_t queue_id) {
+  rocjitsu::amdgpu::ComputeUnitCore *cu = nullptr;
+  soc->for_each_cp([&](rocjitsu::amdgpu::CommandProcessor *cp) {
+    if (cu == nullptr && !cp->compute_units().empty()) {
+      cu = cp->compute_units().front();
+    }
+  });
+  if (cu == nullptr) {
+    return nullptr;
+  }
+  auto *wave = cu->dispatch_wf(/*wg_id=*/0, unmapped_pc, /*sgprs=*/16, /*vgprs=*/4);
+  if (wave == nullptr) {
+    return nullptr;
+  }
+  wave->set_process_id(driver->local_process_id());
+  wave->set_queue_id(queue_id);
+  wave->set_dispatch_id(7);
+  for (uint32_t i = 0; i < 4 && !wave->is_halted() && !wave->debug_halted(); ++i) {
+    cu->step();
+  }
+  return wave;
+}
+
+// A data-side fault instead: s_load_dword through the selected sbase. A declined
+// fault leaves this wave running -- the access is re-issued at its own PC and
+// retires -- which is what makes it able to tell a stop that was rolled back
+// from one that was never attempted. gfx9 encodings, so CDNA fixtures only.
+rocjitsu::amdgpu::Wavefront *fault_a_wave_on_a_scalar_load(
+    rocjitsu::SoC *soc, rocjitsu::SimulatedKfd *driver, uint64_t kernel_pc, uint32_t queue_id,
+    rocjitsu::amdgpu::ComputeUnitCore *cu = nullptr, uint64_t data_va = 0) {
+  const uint32_t pid = driver->local_process_id();
+  const std::optional<rocjitsu::amdgpu::GpuVmAccess> memory = soc->gpu_vm().snapshot_vmid(pid);
+  if (!memory) {
+    return nullptr;
+  }
+  (void)memory->atomic_store(kernel_pc, sizeof(uint32_t),
+                             0xC0020000u);                         // s_load_dword s0, s[0:1], 0x0
+  (void)memory->atomic_store(kernel_pc + 4, sizeof(uint32_t), 0u); // ... its immediate offset
+  (void)memory->atomic_store(kernel_pc + 8, sizeof(uint32_t), 0xBF800000u); // s_nop 0
+
+  soc->for_each_cp([&](rocjitsu::amdgpu::CommandProcessor *cp) {
+    if (cu == nullptr && !cp->compute_units().empty()) {
+      cu = cp->compute_units().front();
+    }
+  });
+  if (cu == nullptr) {
+    return nullptr;
+  }
+  auto *wave = cu->dispatch_wf(/*wg_id=*/0, kernel_pc, /*sgprs=*/16, /*vgprs=*/4);
+  if (wave == nullptr) {
+    return nullptr;
+  }
+  wave->set_process_id(pid);
+  wave->set_queue_id(queue_id);
+  wave->set_dispatch_id(7);
+  cu->write_sgpr(wave->sgpr_alloc().base, static_cast<uint32_t>(data_va));
+  cu->write_sgpr(wave->sgpr_alloc().base + 1, static_cast<uint32_t>(data_va >> 32));
+  cu->step();
+  return wave;
+}
+
+enum class PendingMemorySaveMode { Runtime, AttachedResolved, DebuggerReplay };
+
+class KfdPendingMemorySaveTest : public KfdIoctlTest,
+                                 public ::testing::WithParamInterface<PendingMemorySaveMode> {};
+
+TEST_P(KfdPendingMemorySaveTest, SnapshotDrainsRetainedLoadsBeforeCapturingRegisters) {
+  const bool replay = GetParam() == PendingMemorySaveMode::DebuggerReplay;
+  const bool attached = GetParam() != PendingMemorySaveMode::Runtime;
+  constexpr uint64_t kernel = 0x600000000ULL, context = 0x600100000ULL;
+  constexpr uint32_t area_size = 0x10000;
+  if (attached) {
+    kfd_ioctl_runtime_enable_args runtime{};
+    runtime.mode_mask = KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK;
+    ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &runtime), 0);
+  }
+  auto process = driver_->find_process(driver_->local_process_id());
+  std::vector<uint8_t> code(4096), save(area_size * soc_->num_xcds());
+  process->map_pages(kernel, code.data(), code.size());
+  process->map_pages(context, save.data(), save.size());
+  alignas(64) std::array<hsa_kernel_dispatch_packet_t, 64> ring{};
+  uint64_t read_pointer = 0, write_pointer = 0;
+  kfd_ioctl_create_queue_args create{};
+  create.gpu_id = kGpuId;
+  create.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+  create.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+  create.ring_size = sizeof(ring);
+  create.read_pointer_address = reinterpret_cast<uint64_t>(&read_pointer);
+  create.write_pointer_address = reinterpret_cast<uint64_t>(&write_pointer);
+  create.ctx_save_restore_address = context;
+  create.ctx_save_restore_size = area_size;
+  create.queue_percentage = 100;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+  auto *cu = soc_->xcd(0)->command_processor()->compute_units().front();
+  // Disable host passthrough so an unmapped page stays Unavailable until mapped.
+  driver_->set_process_passthrough_for_testing(process->process_id(), false);
+  auto *wave = fault_a_wave_on_a_scalar_load(soc_, driver_, kernel, create.queue_id, cu);
+  ASSERT_NE(wave, nullptr);
+  ASSERT_FALSE(wave->wait_counters().empty());
+  kfd_ioctl_update_queue_args update{};
+  update.queue_id = create.queue_id;
+  update.ring_base_address = create.ring_base_address;
+  update.ring_size = create.ring_size;
+  update.queue_percentage = 0;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_UPDATE_QUEUE, &update), 0);
+  kfd_ioctl_get_queue_wave_state_args state{};
+  state.queue_id = create.queue_id;
+  state.ctl_stack_address = context;
+  const auto untouched = save;
+  EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_GET_QUEUE_WAVE_STATE, &state), -EIO);
+  EXPECT_EQ(save, untouched);
+  EXPECT_TRUE(wave->runtime_suspended());
+  // Resolve the retained read while every wave on the CU remains paused.
+  // Snapshot collection itself must drain it, without a peer or manual step.
+  if (attached) {
+    kfd_ioctl_dbg_trap_args enable{};
+    enable.pid = static_cast<uint32_t>(getpid());
+    enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+    enable.enable.dbg_fd = make_debug_fd();
+    ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+    kfd_queue_snapshot_entry entry{};
+    kfd_ioctl_dbg_trap_args snapshot{};
+    snapshot.pid = static_cast<uint32_t>(getpid());
+    snapshot.op = KFD_IOC_DBG_TRAP_GET_QUEUE_SNAPSHOT;
+    snapshot.queue_snapshot.exception_mask = KFD_EC_MASK(EC_QUEUE_NEW);
+    snapshot.queue_snapshot.snapshot_buf_ptr = reinterpret_cast<uint64_t>(&entry);
+    snapshot.queue_snapshot.num_queues = 1;
+    snapshot.queue_snapshot.entry_size = sizeof(entry);
+    ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &snapshot), 0);
+  }
+  std::array<uint32_t, 1024> data{};
+  data[0] = 0x12345678;
+  if (!replay) {
+    process->map_pages(0, data.data(), sizeof(data));
+  }
+  ASSERT_FALSE(wave->wait_counters().empty());
+  if (attached) {
+    uint32_t queue_id = create.queue_id;
+    kfd_ioctl_dbg_trap_args suspend{};
+    suspend.pid = static_cast<uint32_t>(getpid());
+    suspend.op = KFD_IOC_DBG_TRAP_SUSPEND_QUEUES;
+    suspend.suspend_queues.queue_array_ptr = reinterpret_cast<uint64_t>(&queue_id);
+    suspend.suspend_queues.num_queues = 1;
+    ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &suspend), 1);
+    EXPECT_EQ(queue_id, create.queue_id);
+  }
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_GET_QUEUE_WAVE_STATE, &state), 0);
+  ASSERT_TRUE(wave->wait_counters().empty());
+  EXPECT_EQ(wave->debug_read_sgpr(0), replay ? 0u : data[0]);
+  EXPECT_EQ(wave->pc, replay ? kernel : kernel + 8);
+  EXPECT_TRUE(wave->runtime_suspended());
+  const uint32_t end = vm_read32(context + 8, driver_->local_process_id());
+  ASSERT_GT(end, 64u + 128u + 16u * sizeof(uint32_t));
+  const uint64_t sgpr0 =
+      context + end - 64 - 128 - rocjitsu::kmd::kCwsrSavedSgprSlots * sizeof(uint32_t);
+  EXPECT_EQ(vm_read32(sgpr0, driver_->local_process_id()), replay ? 0u : data[0]);
+  if (replay) {
+    // Resume the saved issuing PC after backing appears. The retained operation
+    // was cancelled, so execution re-issues the load exactly once.
+    process->map_pages(0, data.data(), sizeof(data));
+    uint32_t queue_id = create.queue_id;
+    kfd_ioctl_dbg_trap_args resume{};
+    resume.pid = static_cast<uint32_t>(getpid());
+    resume.op = KFD_IOC_DBG_TRAP_RESUME_QUEUES;
+    resume.resume_queues.queue_array_ptr = reinterpret_cast<uint64_t>(&queue_id);
+    resume.resume_queues.num_queues = 1;
+    ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &resume), 1);
+    EXPECT_EQ(wave->pc, kernel);
+    update.queue_percentage = 100;
+    ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_UPDATE_QUEUE, &update), 0);
+    const auto diagnostic_count = cu->memory_wait_diagnostic_count();
+    testing::internal::CaptureStderr();
+    cu->step();
+    const auto diagnostics = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(cu->memory_wait_diagnostic_count(), diagnostic_count);
+    EXPECT_EQ(diagnostics.find("memory-wait:"), std::string::npos) << diagnostics;
+    EXPECT_EQ(diagnostics.find("xcnt-wait:"), std::string::npos) << diagnostics;
+    EXPECT_EQ(wave->debug_read_sgpr(0), data[0]);
+    EXPECT_EQ(wave->pc, kernel + 8);
+    EXPECT_TRUE(wave->wait_counters().empty());
+  }
+}
+
+#if !defined(RJ_DISABLE_HOST_FAULT_RECOVERY)
+TEST_F(KfdIoctlTest, RuntimeSnapshotSettlesTheWaveAfterARetainedFault) {
+  constexpr uint64_t kernel = 0x600000000ULL, context = 0x600100000ULL;
+  constexpr uint32_t area_size = 0x10000, expected = 0x12345678;
+  auto process = driver_->find_process(driver_->local_process_id());
+  std::vector<uint8_t> code(4096), save(area_size * soc_->num_xcds());
+  process->map_pages(kernel, code.data(), code.size());
+  process->map_pages(context, save.data(), save.size());
+  alignas(64) std::array<hsa_kernel_dispatch_packet_t, 64> ring{};
+  uint64_t read_pointer = 0, write_pointer = 0;
+  kfd_ioctl_create_queue_args create{};
+  create.gpu_id = kGpuId;
+  create.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+  create.queue_percentage = 100;
+  create.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+  create.ring_size = sizeof(ring);
+  create.read_pointer_address = reinterpret_cast<uint64_t>(&read_pointer);
+  create.write_pointer_address = reinterpret_cast<uint64_t>(&write_pointer);
+  create.ctx_save_restore_address = context;
+  create.ctx_save_restore_size = area_size;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+  auto *cu = soc_->xcd(0)->command_processor()->compute_units().front();
+  // Disable host passthrough so an unmapped page stays Unavailable until mapped.
+  driver_->set_process_passthrough_for_testing(process->process_id(), false);
+  auto *first = fault_a_wave_on_a_scalar_load(soc_, driver_, kernel, create.queue_id, cu);
+  ASSERT_NE(first, nullptr);
+  auto *second = cu->dispatch_wf(1, kernel, 16, 4);
+  ASSERT_NE(second, nullptr);
+  second->set_process_id(process->process_id());
+  second->set_queue_id(create.queue_id);
+  second->set_dispatch_id(8);
+  second->debug_write_sgpr(0, 0);
+  second->debug_write_sgpr(1, 0);
+  cu->step();
+  ASSERT_FALSE(first->wait_counters().empty());
+  ASSERT_FALSE(second->wait_counters().empty());
+  kfd_ioctl_update_queue_args update{};
+  update.queue_id = create.queue_id;
+  update.ring_base_address = create.ring_base_address;
+  update.ring_size = create.ring_size;
+  update.queue_percentage = 0;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_UPDATE_QUEUE, &update), 0);
+  // Both reads are retained at the same unavailable address. A frontend
+  // retains the first terminal fault and makes backing available for the next
+  // wave, without issuing any more instructions on this runtime-paused CU.
+  process->map_pages(0, reinterpret_cast<void *>(4096), 4096);
+  std::array<uint32_t, 1024> data{};
+  data[0] = expected;
+  uint32_t faults = 0;
+  cu->set_memory_violation_handler([&](auto &wave, uint64_t, bool, uint64_t) {
+    EXPECT_EQ(&wave, first);
+    ++faults;
+    wave.set_fatal_exception_pending(true);
+    wave.set_debug_suspended(true);
+    process->map_pages(0, data.data(), sizeof(data));
+    return true;
+  });
+  struct Guard {
+    rocjitsu::amdgpu::ComputeUnitCore *cu;
+    ~Guard() { cu->set_memory_violation_handler(nullptr); }
+  } guard{cu};
+  kfd_ioctl_get_queue_wave_state_args state{};
+  state.queue_id = create.queue_id;
+  state.ctl_stack_address = context;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_GET_QUEUE_WAVE_STATE, &state), 0);
+  EXPECT_EQ(faults, 1u);
+  EXPECT_TRUE(first->fatal_exception_pending());
+  EXPECT_TRUE(first->wait_counters().empty());
+  EXPECT_TRUE(second->wait_counters().empty());
+  EXPECT_EQ(second->debug_read_sgpr(0), expected);
+  std::vector<rocjitsu::kmd::CwsrWaveState> waves(2);
+  for (size_t i = 0; i < waves.size(); ++i) {
+    waves[i].num_sgprs = second->num_sgprs();
+    waves[i].num_vgprs = second->num_vgprs();
+    waves[i].is_first_in_group = i == 0;
+    waves[i].is_last_in_group = i == 1;
+  }
+  ASSERT_TRUE(rocjitsu::kmd::deserialize_queue_cwsr(
+      context, area_size, waves,
+      [&](uint64_t address) { return vm_read32(address, process->process_id()); },
+      rocjitsu::IsaFamily::Cdna4));
+  ASSERT_EQ(waves.size(), 2u);
+  EXPECT_TRUE(std::ranges::any_of(
+      waves, [&](const auto &wave) { return !wave.sgprs.empty() && wave.sgprs[0] == expected; }));
+}
+#endif
+
+INSTANTIATE_TEST_SUITE_P(QueueOwners, KfdPendingMemorySaveTest,
+                         ::testing::Values(PendingMemorySaveMode::Runtime,
+                                           PendingMemorySaveMode::AttachedResolved,
+                                           PendingMemorySaveMode::DebuggerReplay));
+
+// The CWSR codec reproduces the gfx9.4 record only, so on any other part a
+// published record is one rocm-dbgapi would decode against a layout that does
+// not match. Declining the stop has to happen before the wave is touched: a
+// wave stopped for a record that never appears parks forever, because the only
+// thing that could resume it is a debugger reading that record. The fault
+// therefore takes its ordinary undebugged path instead.
+TEST_F(KfdIoctlRdna3Test, DbgTrapDeclinesWaveStopsOnAPartWithNoModelledCwsrLayout) {
+  constexpr uint64_t kUnmappedAddress = 0x600200000ULL;
+  constexpr uint64_t kCwsrAddress = 0x600100000ULL;
+  constexpr uint32_t kCwsrSize = 0x40000;
+
+  std::vector<uint8_t> cwsr(static_cast<size_t>(kCwsrSize) * soc_->num_xcds());
+  auto process = driver_->find_process(driver_->local_process_id());
+  ASSERT_NE(process, nullptr);
+  ASSERT_NE(driver_->local_process_id(), 0u);
+  process->map_pages(kCwsrAddress, cwsr.data(), cwsr.size());
+
+  kfd_ioctl_runtime_enable_args runtime{};
+  runtime.mode_mask = KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &runtime), 0);
+
+  int notifier = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(notifier, 0);
+  debug_fds_.push_back(notifier);
+
+  kfd_ioctl_dbg_trap_args enable{};
+  enable.pid = static_cast<uint32_t>(getpid());
+  enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  enable.enable.dbg_fd = notifier;
+  enable.enable.exception_mask = KFD_EC_MASK(EC_QUEUE_WAVE_MEMORY_VIOLATION);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+
+  alignas(rocjitsu::amdgpu::kAqlPacketBytes) std::array<uint8_t, 4096> ring{};
+  uint64_t read_pointer = 0;
+  uint64_t write_pointer = 0;
+  kfd_ioctl_create_queue_args create{};
+  create.gpu_id = kRdna3GpuId;
+  create.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+  create.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+  create.ring_size = static_cast<uint32_t>(ring.size());
+  create.read_pointer_address = reinterpret_cast<uint64_t>(&read_pointer);
+  create.write_pointer_address = reinterpret_cast<uint64_t>(&write_pointer);
+  create.ctx_save_restore_address = kCwsrAddress;
+  create.ctx_save_restore_size = kCwsrSize;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+
+  auto *wave = fault_a_wave_on_an_unmapped_pc(soc_, driver_, kUnmappedAddress, create.queue_id);
+  ASSERT_NE(wave, nullptr);
+
+  // Declined, not deferred: the wave halts the way it would with no debugger
+  // attached, and the callback leaves no half-applied stop behind it.
+  EXPECT_FALSE(wave->debug_halted());
+  EXPECT_TRUE(wave->is_halted());
+  EXPECT_EQ(wave->trapsts(), 0u);
+
+  EXPECT_EQ(vm_read32(kCwsrAddress, driver_->local_process_id()), 0u);
+
+  uint64_t notifications = 0;
+  EXPECT_EQ(::read(notifier, &notifications, sizeof(notifications)), -1);
+  EXPECT_EQ(errno, EAGAIN);
+}
+
+// The stop gate above is the last line of defence, not the first: rocdbgapi asks
+// the device snapshot whether an agent is debuggable before it attaches to one.
+// Withholding the support bit there declines at the capability boundary, with
+// every other agent in the process still usable, rather than letting an attach
+// succeed and then declining each individual wave stop behind it.
+TEST_F(KfdIoctlRdna3Test, DbgTrapDeviceSnapshotWithholdsTrapDebugOnUnmodelledArch) {
+  kfd_ioctl_dbg_trap_args en{};
+  en.pid = static_cast<uint32_t>(getpid());
+  en.op = KFD_IOC_DBG_TRAP_ENABLE;
+  en.enable.dbg_fd = make_debug_fd();
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &en), 0);
+
+  kfd_dbg_device_info_entry entry{};
+  kfd_ioctl_dbg_trap_args snap{};
+  snap.pid = static_cast<uint32_t>(getpid());
+  snap.op = KFD_IOC_DBG_TRAP_GET_DEVICE_SNAPSHOT;
+  snap.device_snapshot.entry_size = sizeof(entry);
+  snap.device_snapshot.num_devices = 1;
+  snap.device_snapshot.snapshot_buf_ptr = reinterpret_cast<uint64_t>(&entry);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &snap), 0);
+  ASSERT_EQ(snap.device_snapshot.num_devices, 1u);
+
+  ASSERT_FALSE(rocjitsu::kmd::cwsr_layout_modelled_for_gc_ip_version(
+      rocjitsu::kmd::gc_ip_version_for_gfx_target_version(entry.gfx_target_version)))
+      << "this fixture is supposed to be a part the CWSR codec does not model";
+  EXPECT_EQ(entry.capability & HSA_CAP_TRAP_DEBUG_SUPPORT, 0u)
+      << "an agent whose CWSR record the simulator cannot produce advertised trap debugging";
+
+  // Only that claim is withheld. The agent is still enumerated, still carries
+  // its address-watch description, and is still usable for everything a
+  // non-debugging client does with it.
+  EXPECT_EQ(entry.gpu_id, kRdna3GpuId);
+  EXPECT_NE(entry.capability & HSA_CAP_WATCH_POINTS_SUPPORTED, 0u);
+  EXPECT_NE(entry.debug_prop, 0u);
+  EXPECT_NE(entry.simd_count, 0u);
+}
+
+// rocm-dbgapi reaches the same publication through its own request rather than
+// through a wave stop, and that route stops the waves first. Without the same
+// gate it would strand every resident wave behind the queue error it reports.
+void KfdIoctlTest::check_unmodelled_cwsr_queue(uint32_t gpu_id) {
+  constexpr uint64_t kUnmappedAddress = 0x600200000ULL;
+  constexpr uint64_t kCwsrAddress = 0x600100000ULL;
+  constexpr uint32_t kCwsrSize = 0x40000;
+
+  std::vector<uint8_t> cwsr(static_cast<size_t>(kCwsrSize) * soc_->num_xcds());
+  auto process = driver_->find_process(driver_->local_process_id());
+  ASSERT_NE(process, nullptr);
+  process->map_pages(kCwsrAddress, cwsr.data(), cwsr.size());
+
+  kfd_ioctl_runtime_enable_args runtime{};
+  runtime.mode_mask = KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &runtime), 0);
+
+  int notifier = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(notifier, 0);
+  debug_fds_.push_back(notifier);
+
+  kfd_ioctl_dbg_trap_args enable{};
+  enable.pid = static_cast<uint32_t>(getpid());
+  enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  enable.enable.dbg_fd = notifier;
+  enable.enable.exception_mask = KFD_EC_MASK(EC_QUEUE_WAVE_TRAP);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+
+  alignas(rocjitsu::amdgpu::kAqlPacketBytes) std::array<uint8_t, 4096> ring{};
+  uint64_t read_pointer = 0;
+  uint64_t write_pointer = 0;
+  kfd_ioctl_create_queue_args create{};
+  create.gpu_id = gpu_id;
+  create.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+  create.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+  create.ring_size = static_cast<uint32_t>(ring.size());
+  create.read_pointer_address = reinterpret_cast<uint64_t>(&read_pointer);
+  create.write_pointer_address = reinterpret_cast<uint64_t>(&write_pointer);
+  create.ctx_save_restore_address = kCwsrAddress;
+  create.ctx_save_restore_size = kCwsrSize;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+
+  rocjitsu::amdgpu::ComputeUnitCore *cu = nullptr;
+  soc_->for_each_cp([&](rocjitsu::amdgpu::CommandProcessor *cp) {
+    if (cu == nullptr && !cp->compute_units().empty()) {
+      cu = cp->compute_units().front();
+    }
+  });
+  ASSERT_NE(cu, nullptr);
+  auto *wave = cu->dispatch_wf(/*wg_id=*/0, kUnmappedAddress, /*sgprs=*/16, /*vgprs=*/4);
+  ASSERT_NE(wave, nullptr);
+  wave->set_process_id(driver_->local_process_id());
+  wave->set_queue_id(create.queue_id);
+  const bool has_credit = wave->supports_sleep_wakeup_credit();
+  wave->set_sleep_wakeup(has_credit);
+
+  // SUSPEND_QUEUES rejects a queue still carrying EC_QUEUE_NEW as invalid, so
+  // acknowledge it the way a debugger does before the request under test.
+  kfd_queue_snapshot_entry snapshot_entry{};
+  kfd_ioctl_dbg_trap_args snapshot{};
+  snapshot.pid = static_cast<uint32_t>(getpid());
+  snapshot.op = KFD_IOC_DBG_TRAP_GET_QUEUE_SNAPSHOT;
+  snapshot.queue_snapshot.exception_mask = KFD_EC_MASK(EC_QUEUE_NEW);
+  snapshot.queue_snapshot.snapshot_buf_ptr = reinterpret_cast<uint64_t>(&snapshot_entry);
+  snapshot.queue_snapshot.num_queues = 1;
+  snapshot.queue_snapshot.entry_size = sizeof(snapshot_entry);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &snapshot), 0);
+
+  uint32_t queue_id = create.queue_id;
+  kfd_ioctl_dbg_trap_args control{};
+  control.pid = static_cast<uint32_t>(getpid());
+  control.op = KFD_IOC_DBG_TRAP_SUSPEND_QUEUES;
+  control.suspend_queues.queue_array_ptr = reinterpret_cast<uint64_t>(&queue_id);
+  control.suspend_queues.num_queues = 1;
+  control.suspend_queues.exception_mask = KFD_EC_MASK(EC_QUEUE_WAVE_TRAP);
+  EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &control), 0);
+  EXPECT_NE(queue_id & KFD_DBG_QUEUE_ERROR_MASK, 0u);
+
+  // Reporting the error and stranding the waves would be strictly worse than
+  // reporting it alone: the queue would never run again and never be resumable.
+  EXPECT_FALSE(wave->debug_suspended());
+  EXPECT_EQ(vm_read32(kCwsrAddress, driver_->local_process_id()), 0u);
+  EXPECT_EQ(wave->sleep_wakeup(), has_credit);
+  queue_id = create.queue_id;
+  control.op = KFD_IOC_DBG_TRAP_RESUME_QUEUES;
+  control.resume_queues.queue_array_ptr = reinterpret_cast<uint64_t>(&queue_id);
+  control.resume_queues.num_queues = 1;
+  EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &control), 1);
+  EXPECT_EQ(wave->sleep_wakeup(), has_credit);
+}
+
+TEST_F(KfdIoctlRdna3Test, DbgTrapSuspendQueuesOnUnmodelledArchErrsWithoutStrandingWaves) {
+  check_unmodelled_cwsr_queue(kRdna3GpuId);
+}
+
+class KfdIoctlRdna4Test : public KfdIoctlTest {
+protected:
+  void SetUp() override { SetUpWithConfig(std::string(CONFIG_DIR) + "/gfx1201_r9700.json"); }
+};
+
+TEST_F(KfdIoctlRdna4Test, UnmodelledCwsrPreservesPendingSleepCredit) {
+  check_unmodelled_cwsr_queue(8716);
+}
+
+// The positive control for the two cases below: on a modelled part with an area
+// the queue's waves fit in, the same fault stops the wave, publishes a record
+// and wakes the debugger. Without this the rollback cases could pass by never
+// reaching the callback at all.
+class KfdMemoryFaultPcTest : public KfdIoctlTest, public ::testing::WithParamInterface<bool> {};
+
+TEST_P(KfdMemoryFaultPcTest, PublishesThePcRequiredByXnackMode) {
+  constexpr uint64_t kKernelAddress = 0x600000000ULL;
+  constexpr uint64_t kCwsrAddress = 0x600100000ULL;
+  constexpr uint32_t kCwsrSize = 0x40000;
+
+  kfd_ioctl_set_xnack_mode_args mode{};
+  mode.xnack_enabled = GetParam();
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_SET_XNACK_MODE, &mode), 0);
+  std::vector<uint8_t> code_page(4096);
+  std::vector<uint8_t> cwsr(static_cast<size_t>(kCwsrSize) * soc_->num_xcds());
+  auto process = driver_->find_process(driver_->local_process_id());
+  ASSERT_NE(process, nullptr);
+  process->map_pages(kKernelAddress, code_page.data(), code_page.size());
+  process->map_pages(kCwsrAddress, cwsr.data(), cwsr.size());
+
+  kfd_ioctl_runtime_enable_args runtime{};
+  runtime.mode_mask = KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &runtime), 0);
+
+  int notifier = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(notifier, 0);
+  debug_fds_.push_back(notifier);
+
+  kfd_ioctl_dbg_trap_args enable{};
+  enable.pid = static_cast<uint32_t>(getpid());
+  enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  enable.enable.dbg_fd = notifier;
+  enable.enable.exception_mask = KFD_EC_MASK(EC_QUEUE_WAVE_MEMORY_VIOLATION);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+
+  alignas(rocjitsu::amdgpu::kAqlPacketBytes) std::array<uint8_t, 4096> ring{};
+  uint64_t read_pointer = 0;
+  uint64_t write_pointer = 0;
+  kfd_ioctl_create_queue_args create{};
+  create.gpu_id = kGpuId;
+  create.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+  create.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+  create.ring_size = static_cast<uint32_t>(ring.size());
+  create.read_pointer_address = reinterpret_cast<uint64_t>(&read_pointer);
+  create.write_pointer_address = reinterpret_cast<uint64_t>(&write_pointer);
+  create.ctx_save_restore_address = kCwsrAddress;
+  create.ctx_save_restore_size = kCwsrSize;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+
+  auto *wave = fault_a_wave_on_a_scalar_load(soc_, driver_, kKernelAddress, create.queue_id);
+  ASSERT_NE(wave, nullptr);
+
+  constexpr uint32_t kTrapstsXnackError = 1u << 28;
+  EXPECT_TRUE(wave->debug_halted());
+  EXPECT_NE(wave->trapsts() & kTrapstsXnackError, 0u);
+  const uint64_t expected_pc = GetParam() ? kKernelAddress : kKernelAddress + 8;
+  EXPECT_EQ(wave->pc, expected_pc);
+  const uint32_t end = vm_read32(kCwsrAddress + 8, driver_->local_process_id());
+  ASSERT_GT(end, 64u + 128u);
+  EXPECT_EQ(vm_read_unaligned64(kCwsrAddress + end - 64 - 128 + 4, driver_->local_process_id()),
+            expected_pc);
+
+  EXPECT_EQ(vm_read32(kCwsrAddress, driver_->local_process_id()), 0x100u);
+
+  uint64_t notifications = 0;
+  ASSERT_EQ(::read(notifier, &notifications, sizeof(notifications)),
+            static_cast<ssize_t>(sizeof(notifications)))
+      << strerror(errno);
+  EXPECT_EQ(notifications, 1u);
+}
+
+class KfdUnpublishedTopologyTest : public KfdIoctlTest {
+  void SetUp() override { SetUpWithConfig(CONFIG_PATH, false); }
+};
+
+TEST_F(KfdUnpublishedTopologyTest, UnidentifiedBackingKeepsHostDumpPolicyAcrossAliases) {
+  kfd_ioctl_alloc_memory_of_gpu_args allocation{};
+  allocation.size = 4096;
+  allocation.flags = KFD_IOC_ALLOC_MEM_FLAGS_VRAM | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &allocation), 0);
+  auto process = driver_->find_process(driver_->local_process_id());
+  ASSERT_NE(process, nullptr);
+  const int fd = process->allocations_.at(allocation.handle).backing_fd;
+  ASSERT_GE(fd, 0);
+  EXPECT_FALSE(rocjitsu::kmd::is_device_memory_backing(fd));
+  void *mapped = driver_->mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
+                               static_cast<off_t>(allocation.mmap_offset));
+  ASSERT_NE(mapped, MAP_FAILED);
+  void *alias =
+      rocjitsu::map_memory_backing(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  ASSERT_NE(alias, MAP_FAILED);
+  for (void *address : {mapped, alias}) {
+    std::ifstream smaps("/proc/self/smaps");
+    std::string line;
+    bool selected = false, found = false;
+    while (std::getline(smaps, line)) {
+      unsigned long begin = 0, end = 0;
+      if (std::sscanf(line.c_str(), "%lx-%lx", &begin, &end) == 2) {
+        selected = reinterpret_cast<uintptr_t>(address) >= begin &&
+                   reinterpret_cast<uintptr_t>(address) < end;
+      }
+      if (selected && line.starts_with("VmFlags:")) {
+        EXPECT_EQ((line + " ").find(" dd "), std::string::npos);
+        found = true;
+        break;
+      }
+    }
+    EXPECT_TRUE(found);
+  }
+  EXPECT_EQ(::munmap(alias, 4096), 0);
+}
+
+TEST_F(KfdIoctlTest, OtherProcessDebuggerDoesNotClaimARevokedRuntimeProbe) {
+  constexpr uint64_t kCode = 0x600000000ULL, kContext = 0x600100000ULL;
+  constexpr uint64_t kStatus = 0x600900000ULL, kData = 0x600A00000ULL;
+  constexpr uint32_t kAreaSize = 0x40000, kEvent = 83, kValue = 0x12345678;
+  // Process A is debugged. The distinct runtime process B has no debugger,
+  // but enabling A's session turns on the CU-wide memory probe for B as well.
+  kfd_ioctl_runtime_enable_args runtime{};
+  runtime.mode_mask = KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &runtime), 0);
+  kfd_ioctl_dbg_trap_args enable{};
+  enable.pid = static_cast<uint32_t>(getpid());
+  enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  enable.enable.dbg_fd = make_debug_fd();
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+  const uint32_t pid = driver_->open_process();
+  ASSERT_NE(pid, 0u);
+  auto process = driver_->find_process(pid);
+  ASSERT_NE(process, nullptr);
+  ASSERT_NE(process->client_pid(), getpid());
+  std::array<uint32_t, 1024> code{}, data{}, status{};
+  code[0] = 0xC0020000u; // s_load_dword s0, s[0:1], 0
+  code[2] = 0xBF800000u; // s_nop 0
+  data[0] = kValue;
+  std::vector<uint8_t> context(kAreaSize * soc_->num_xcds());
+  std::memcpy(context.data() + 24, &kStatus, sizeof(kStatus));
+  std::memcpy(context.data() + 32, &kEvent, sizeof(kEvent));
+  process->map_pages(kCode, code.data(), sizeof(code));
+  process->map_pages(kData, data.data(), sizeof(data));
+  process->map_pages(kContext, context.data(), context.size());
+  process->map_pages(kStatus, status.data(), sizeof(status));
+  alignas(64) std::array<uint8_t, 4096> ring{};
+  uint64_t read_pointer = 0, write_pointer = 0;
+  kfd_ioctl_create_queue_args create{};
+  create.gpu_id = kGpuId;
+  create.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+  create.queue_percentage = 100;
+  create.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+  create.ring_size = ring.size();
+  create.read_pointer_address = reinterpret_cast<uint64_t>(&read_pointer);
+  create.write_pointer_address = reinterpret_cast<uint64_t>(&write_pointer);
+  create.ctx_save_restore_address = kContext;
+  create.ctx_save_restore_size = kAreaSize;
+  ASSERT_EQ(driver_->ioctl(pid, AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+  ASSERT_TRUE(process->queue_snapshot_map_.at(create.queue_id).has_runtime_exception_signal);
+  class RevokeBeforeLoad final : public rocjitsu::ExecutionPlugin {
+  public:
+    RevokeBeforeLoad(rocjitsu::amdgpu::GpuVm &vm, rocjitsu::amdgpu::AddressSpaceHandle handle)
+        : ExecutionPlugin("revoke-runtime-load"), vm_(vm), handle_(handle) {}
+    void onAmdgpuBeforeExecuteInstruction(uint64_t, const rocjitsu::Instruction &,
+                                          rocjitsu::amdgpu::Wavefront &) override {
+      if (!revoked) {
+        revoked = true;
+        EXPECT_TRUE(vm_.invalidate(handle_));
+      }
+    }
+    bool revoked = false;
+
+  private:
+    rocjitsu::amdgpu::GpuVm &vm_;
+    rocjitsu::amdgpu::AddressSpaceHandle handle_;
+  };
+  auto group = std::make_shared<rocjitsu::ExecutionPluginGroup>(rocjitsu::PluginSinkConfig{});
+  auto plugin = std::make_unique<RevokeBeforeLoad>(soc_->gpu_vm(), process->gpu(0).address_space);
+  auto *revoke = plugin.get();
+  ASSERT_TRUE(group->add(std::move(plugin)));
+  soc_->set_plugin_group(group);
+  uint32_t publications = 0;
+  driver_->set_interrupt_callback_for_testing([&](uint32_t event_pid, uint32_t event) {
+    if (event_pid == pid && event == kEvent) {
+      ++publications;
+    }
+  });
+  struct Guard {
+    rocjitsu::SimulatedKfd *driver;
+    uint32_t pid;
+    ~Guard() {
+      driver->set_interrupt_callback_for_testing(nullptr);
+      driver->close(pid);
+    }
+  } guard{driver_, pid};
+  auto *cu = soc_->xcd(0)->command_processor()->compute_units().front();
+  ASSERT_TRUE(cu->debug_active());
+  auto *wave = cu->dispatch_wf(0, kCode, 16, 4);
+  ASSERT_NE(wave, nullptr);
+  wave->set_process_id(pid);
+  wave->set_address_space(process->gpu(0).address_space);
+  wave->set_queue_id(create.queue_id);
+  wave->set_dispatch_id(7);
+  wave->debug_write_sgpr(0, static_cast<uint32_t>(kData));
+  wave->debug_write_sgpr(1, kData >> 32);
+  cu->step();
+  EXPECT_TRUE(revoke->revoked);
+  EXPECT_FALSE(wave->fatal_exception_pending());
+  EXPECT_FALSE(wave->debug_stopped());
+  EXPECT_EQ(publications, 0u);
+  EXPECT_EQ(status[0], 0u);
+}
+
+namespace {
+
+/// What ROCr observes when one wave runs on a runtime-owned queue.
+struct RuntimeQueueObservation {
+  std::vector<uint64_t> published; ///< Queue error statuses, in publication order.
+  bool vm_fault_event = false;     ///< Whether a KFD memory event fired.
+  uint32_t trapsts = 0;            ///< The wave's TRAPSTS before the queue is destroyed.
+  bool sample_lds = false;         ///< Set by the caller to fill lds_dword1.
+  uint32_t lds_dword1 = 0;         ///< The wave's LDS bytes 4-7 before the queue is destroyed.
+  std::string warnings;
+};
+
+/// Run @p access on a runtime queue without a debugger, then report what reached
+/// ROCr. ROCr defers EC_QUEUE_WAVE_MEMORY_VIOLATION to its VM fault handler,
+/// which only the VM fault event wakes, so that status without the event is a
+/// hang in hipDeviceSynchronize(). The caller checks the rest.
+void run_on_runtime_queue(rocjitsu::SimulatedKfd &driver, rocjitsu::SoC &soc, uint32_t gpu_id,
+                          uint64_t code_va, std::span<const uint32_t> access,
+                          const std::function<void(rocjitsu::amdgpu::ComputeUnitCore &,
+                                                   rocjitsu::amdgpu::Wavefront &)> &setup,
+                          RuntimeQueueObservation &observed, unsigned max_steps = 4,
+                          const std::function<void(rocjitsu::amdgpu::Wavefront &)> &inspect = {}) {
+  constexpr uint32_t kEvent = 83, kEndpgm = 0xBFB00000u;
+  auto process = driver.find_process(driver.local_process_id());
+  ASSERT_NE(process, nullptr);
+  std::array<uint32_t, 1024> code{};
+  std::copy(access.begin(), access.end(), code.begin());
+  code[access.size()] = kEndpgm;
+  process->map_pages(code_va, code.data(), sizeof(code));
+  alignas(4096) std::array<uint8_t, 4096> cwsr{};
+  alignas(4096) std::array<uint64_t, 512> status{};
+  const uint64_t status_va = reinterpret_cast<uint64_t>(status.data());
+  process->map_pages(status_va, status.data(), sizeof(status));
+  std::memcpy(cwsr.data() + 6 * sizeof(uint32_t), &status_va, sizeof(status_va));
+  std::memcpy(cwsr.data() + 6 * sizeof(uint32_t) + sizeof(uint64_t), &kEvent, sizeof(kEvent));
+  alignas(rocjitsu::amdgpu::kAqlPacketBytes) std::array<uint8_t, 4096> ring{};
+  alignas(4096) amd_queue_v2_t queue_descriptor{};
+  process->map_pages(reinterpret_cast<uint64_t>(&queue_descriptor), &queue_descriptor,
+                     sizeof(queue_descriptor));
+  kfd_ioctl_create_queue_args create{};
+  create.gpu_id = gpu_id;
+  create.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+  create.queue_percentage = 100;
+  create.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+  create.ring_size = static_cast<uint32_t>(ring.size());
+  create.read_pointer_address = reinterpret_cast<uint64_t>(&queue_descriptor.read_dispatch_id);
+  create.write_pointer_address = reinterpret_cast<uint64_t>(&queue_descriptor.write_dispatch_id);
+  create.ctx_save_restore_address = reinterpret_cast<uint64_t>(cwsr.data());
+  create.ctx_save_restore_size = static_cast<uint32_t>(cwsr.size());
+  ASSERT_EQ(driver.ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+  ASSERT_TRUE(process->queue_snapshot_map_.at(create.queue_id).has_runtime_exception_signal);
+  kfd_ioctl_create_event_args memory_event{};
+  memory_event.event_type = KFD_IOC_EVENT_MEMORY;
+  ASSERT_EQ(driver.ioctl(AMDKFD_IOC_CREATE_EVENT, &memory_event), 0);
+  driver.set_interrupt_callback_for_testing([&](uint32_t, uint32_t event) {
+    if (event != kEvent) {
+      return;
+    }
+    observed.published.push_back(status[0]);
+    // ROCr consumes and clears the queue error signal to acknowledge it.
+    status[0] = 0;
+  });
+  struct Guard {
+    rocjitsu::SimulatedKfd &driver;
+    uint32_t queue, event;
+    ~Guard() {
+      driver.set_interrupt_callback_for_testing(nullptr);
+      kfd_ioctl_destroy_queue_args destroy{};
+      destroy.queue_id = queue;
+      driver.ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy);
+      kfd_ioctl_destroy_event_args destroy_event{};
+      destroy_event.event_id = event;
+      driver.ioctl(AMDKFD_IOC_DESTROY_EVENT, &destroy_event);
+    }
+  } guard{driver, create.queue_id, memory_event.event_id};
+  auto *cu = soc.xcd(0)->command_processor()->compute_units().front();
+  auto *wave = cu->dispatch_wf(/*wg_id=*/0, code_va, /*sgprs=*/16, /*vgprs=*/4);
+  ASSERT_NE(wave, nullptr);
+  wave->set_process_id(driver.local_process_id());
+  wave->set_address_space(process->gpu(0).address_space);
+  wave->set_queue_id(create.queue_id);
+  wave->set_dispatch_id(7);
+  wave->set_exec(1);
+  setup(*cu, *wave);
+  testing::internal::CaptureStderr();
+  // MEMVIOL is delivered before the next instruction issues.
+  for (unsigned step = 0; step < max_steps && observed.published.empty() && !wave->is_halted();
+       ++step) {
+    cu->step();
+  }
+  observed.warnings = testing::internal::GetCapturedStderr();
+  observed.trapsts = wave->trapsts();
+  if (inspect) {
+    inspect(*wave);
+  }
+  if (observed.sample_lds) {
+    observed.lds_dword1 = wave->lds().read32(4);
+  }
+  kfd_event_data event{};
+  event.event_id = memory_event.event_id;
+  kfd_ioctl_wait_events_args wait{};
+  wait.events_ptr = reinterpret_cast<uint64_t>(&event);
+  wait.num_events = 1;
+  wait.wait_for_all = 1;
+  wait.timeout = 0;
+  ASSERT_EQ(driver.ioctl(AMDKFD_IOC_WAIT_EVENTS, &wait), 0);
+  observed.vm_fault_event = wait.wait_result == KFD_IOC_WAIT_RESULT_COMPLETE;
+  for (const uint64_t published : observed.published) {
+    if (published & KFD_EC_MASK(EC_QUEUE_WAVE_MEMORY_VIOLATION)) {
+      EXPECT_TRUE(observed.vm_fault_event) << "memory violation without a VM fault event";
+    }
+  }
+}
+
+/// An ALU cause that bit_exact_strict_with_fp_status reports on each RDNA target.
+/// rocjitsu has no mode-3 V_MUL_F32 status model before gfx12, so gfx10 uses the
+/// CLAMP-signaling V_CMP_F_F32 INVALID rule, gfx1100 V_RCP_IFLAG_F32(0) INT_DIV0, and
+/// gfx1151/gfx1201 square 0x7f61b1e6 with S_MUL_F32 (OVERFLOW | INEXACT).
+struct Mode3AluCause {
+  std::vector<uint32_t> code; ///< Raises the cause from v1, or s0 when scalar.
+  bool scalar;
+  uint32_t source; ///< Initial v1 or s0.
+  uint32_t cause;  ///< TRAPSTS / EXCP_FLAG_USER bits.
+  uint32_t result; ///< v1, or s1 when scalar, after the instruction.
+};
+
+Mode3AluCause mode3_alu_cause(uint32_t gpu_id) {
+  if (gpu_id == 10649 || gpu_id == 14637) {
+    // v_cmp_f_f32_e64 s[4:5], v1, v1 clamp
+    return {{0xd4008004u, 0x00020301u}, false, 0x7fc00000u, 0x1u, 0x7fc00000u};
+  }
+  if (gpu_id == kRdna3GpuId) {
+    // v_rcp_iflag_f32 v1, v1
+    return {{0x7e025701u}, false, 0u, 0x40u, 0x7f800000u};
+  }
+  // s_mul_f32 s1, s0, s0
+  return {{0xa2010000u}, true, 0x7f61b1e6u, 0x28u, 0x7f800000u};
+}
+
+/// Restore mode 3 before dispatch: the default Loose policy reports no ALU causes.
+void select_fp_status_semantics(rocjitsu::SoC &soc) {
+  soc.xcd(0)->command_processor()->compute_units().front()->restore_arithmetic_policy(
+      {rocjitsu::amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus});
+}
+
+} // namespace
+
+struct RdnaAluTrapTarget {
+  const char *name;
+  const char *config;
+  uint32_t gpu_id;
+  bool runtime_traps;
+};
+
+class KfdRdnaAluTrapTest : public KfdIoctlTest,
+                           public ::testing::WithParamInterface<RdnaAluTrapTarget> {
+protected:
+  void SetUp() override { SetUpWithConfig(std::string(CONFIG_DIR) + "/" + GetParam().config); }
+};
+
+TEST_P(KfdRdnaAluTrapTest, UnboundRocrQueueUsesVisibleTrapEnable) {
+  const auto &target = GetParam();
+  select_fp_status_semantics(*soc_);
+  const auto trigger = mode3_alu_cause(target.gpu_id);
+  std::vector<uint32_t> code;
+  for (int i = 0; i < 4; ++i) {
+    code.insert(code.end(), trigger.code.begin(), trigger.code.end());
+  }
+  const uint32_t cause = trigger.cause;
+  RuntimeQueueObservation observed;
+  run_on_runtime_queue(
+      *driver_, *soc_, target.gpu_id, 0x600000000ull, code,
+      [&](auto &cu, auto &wave) {
+        uint32_t enabled = 0;
+        EXPECT_EQ(rocjitsu::amdgpu::read_hwreg_field(wave, 2u | (6u << 6), enabled),
+                  rocjitsu::amdgpu::HwregAccessResult::Success);
+        EXPECT_EQ(enabled, target.runtime_traps);
+        if (wave.uses_separate_trap_ctrl()) {
+          wave.set_gfx12_trap_ctrl_raw(cause);
+        } else {
+          wave.set_mode_raw(cause << 12);
+        }
+        wave.set_trapsts(cause); // TRAP_EN gates delivery of a newly raised, already sticky cause.
+        if (trigger.scalar) {
+          cu.write_sgpr(wave.sgpr_alloc().base, trigger.source);
+        } else {
+          cu.write_vgpr(wave.vgpr_alloc().base + 1, 0, trigger.source);
+        }
+      },
+      observed);
+  const std::vector<uint64_t> expected =
+      target.runtime_traps ? std::vector<uint64_t>{KFD_EC_MASK(EC_QUEUE_WAVE_MATH_ERROR)}
+                           : std::vector<uint64_t>{};
+  EXPECT_EQ(observed.published, expected);
+  EXPECT_EQ(observed.trapsts & 0x7fu, cause);
+  EXPECT_FALSE(observed.vm_fault_event);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Rdna, KfdRdnaAluTrapTest,
+    ::testing::Values(RdnaAluTrapTarget{"Gfx1010", "gfx1010_rx5700xt.json", 10649, true},
+                      RdnaAluTrapTarget{"Gfx1030", "gfx1030_rx6800xt.json", 14637, true},
+                      RdnaAluTrapTarget{"Gfx1100", "gfx1100_w7900.json", kRdna3GpuId, false},
+                      RdnaAluTrapTarget{"Gfx1201", "gfx1201_r9700.json", 8716, true}),
+    [](const auto &info) { return info.param.name; });
+
+struct RocrBoundAluTrapTarget {
+  const char *name;
+  const char *config;
+  uint32_t gpu_id;
+  bool debugger;
+  bool trap_en; ///< Expected STATUS.TRAP_EN.
+  bool delivered;
+};
+
+class KfdRocrBoundAluTrapTest : public KfdIoctlTest,
+                                public ::testing::WithParamInterface<RocrBoundAluTrapTarget> {
+protected:
+  void SetUp() override { SetUpWithConfig(std::string(CONFIG_DIR) + "/" + GetParam().config); }
+};
+
+// The k_trap probe captured 2026-12-07 without a debugger, ROCr having bound its
+// trap handler. gfx10/11 clear MODE.DX10_CLAMP and set MODE.EXCP_EN=0x7f; gfx12
+// writes TRAP_CTRL[6:0]=0x7f instead. Each squares 0x7f61b1e6 with v_mul_f32:
+// - gfx1010 (RX 5700 XT, shark-mkm-4): the queue aborts (EC 0x1016) from the handler.
+// - gfx1100 (W7900, shark-mkm-2): completes, 0x7f800000, TRAPSTS 0x28, STATUS
+//   0x00018020 (TRAP_EN=0). KFD clears MES trap_en on GC 11.0.0-11.0.3 until a
+//   debugger activates traps (kfd_dbg_has_cwsr_workaround); GC 11.5 keeps it set.
+// - gfx1201 (R9700, shark-mkm-2; RX 9070 XT, shark-mkm-4): completes, 0x7f800000,
+//   EXCP_FLAG_USER 0x28, STATUS 0x00010040 (TRAP_EN=1), TRAP_CTRL reads 0: the
+//   user write of the privileged register is dropped.
+// The replay keeps those enables and trap owners in mode 3, raising the cause with
+// mode3_alu_cause(): gfx1151/gfx1201 square the same value with S_MUL_F32.
+TEST_P(KfdRocrBoundAluTrapTest, AluTrapFollowsTheQueueTrapEnable) {
+  const auto &target = GetParam();
+  select_fp_status_semantics(*soc_);
+  const auto trigger = mode3_alu_cause(target.gpu_id);
+  constexpr uint64_t kCode = 0x600000000ull, kHandler = 0x600010000ull;
+  const bool gfx10 = target.gpu_id == 10649 || target.gpu_id == 14637;
+  const bool gfx12 = target.gpu_id == 8716;
+  const uint32_t setreg = gfx10 ? 0xba800000u : 0xb9800000u;
+  const uint32_t getreg = gfx10 ? 0xb9000000u : 0xb8800000u;
+  const uint32_t spin = gfx10 ? 0xbf82ffffu : 0xbfa0ffffu; // s_branch -1
+  std::vector<uint32_t> code;
+  if (gfx12) {
+    // s_setreg_imm32_b32 hwreg(EXCP_FLAG_USER, 0, 7), 0
+    // s_setreg_imm32_b32 hwreg(TRAP_CTRL, 0, 7), 0x7f
+    code = {setreg | 0x3012u, 0, setreg | 0x3013u, 0x7f};
+  } else {
+    // s_setreg_imm32_b32 hwreg(MODE, 8, 1), 0
+    // s_setreg_imm32_b32 hwreg(TRAPSTS, 0, 7), 0
+    // s_setreg_imm32_b32 hwreg(MODE, 12, 7), 0x7f
+    code = {setreg | 0x0201u, 0, setreg | 0x3003u, 0, setreg | 0x3301u, 0x7f};
+  }
+  // s_mov_b32 s0, source or v_mov_b32 v1, source; then the mode-3 cause instruction.
+  code.insert(code.end(), {trigger.scalar ? 0xbe8000ffu : 0x7e0202ffu, trigger.source});
+  code.insert(code.end(), trigger.code.begin(), trigger.code.end());
+  // s_getreg_b32 s8, the sticky flags; s_getreg_b32 s9, hwreg(STATUS)
+  code.insert(code.end(), {getreg | (gfx12 ? 0x083012u : 0x083003u), getreg | 0x09f802u});
+  if (gfx12) {
+    code.push_back(getreg | 0x0af813u); // s_getreg_b32 s10, hwreg(TRAP_CTRL)
+  }
+  code.push_back(spin);
+  auto process = driver_->find_process(driver_->local_process_id());
+  ASSERT_NE(process, nullptr);
+  alignas(4096) std::array<uint32_t, 1024> handler{};
+  handler[0] = spin;
+  process->map_pages(kHandler, handler.data(), sizeof(handler));
+  kfd_ioctl_set_trap_handler_args trap{};
+  trap.gpu_id = target.gpu_id;
+  trap.tba_addr = kHandler;
+  trap.tma_addr = kHandler + 0x800;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_SET_TRAP_HANDLER, &trap), 0);
+  // ROCr enables the runtime with or without a debugger, so on gfx1100 only the
+  // debugger may set the queue's TRAP_EN.
+  kfd_ioctl_runtime_enable_args runtime{};
+  runtime.mode_mask = KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &runtime), 0);
+  if (target.debugger) {
+    kfd_ioctl_dbg_trap_args enable{};
+    enable.pid = static_cast<uint32_t>(getpid());
+    enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+    enable.enable.dbg_fd = make_debug_fd();
+    ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+  }
+  RuntimeQueueObservation observed;
+  bool in_handler = false;
+  uint64_t pc = 0;
+  uint32_t sticky = 0, status = 0, trap_ctrl = ~0u, result = 0, saved_status = 0;
+  rocjitsu::amdgpu::ComputeUnitCore *core = nullptr;
+  run_on_runtime_queue(
+      *driver_, *soc_, target.gpu_id, kCode, code, [&](auto &cu, auto &) { core = &cu; }, observed,
+      16,
+      [&](rocjitsu::amdgpu::Wavefront &wave) {
+        in_handler = wave.in_trap_handler();
+        pc = wave.pc;
+        saved_status = wave.ttmp(12);
+        sticky = wave.debug_read_sgpr(8);
+        status = wave.debug_read_sgpr(9);
+        trap_ctrl = wave.debug_read_sgpr(10);
+        result = trigger.scalar ? wave.debug_read_sgpr(1)
+                                : core->read_vgpr(wave.vgpr_alloc().base + 1, 0);
+      });
+  EXPECT_TRUE(observed.published.empty());
+  EXPECT_EQ(result, trigger.result);
+  EXPECT_EQ(observed.trapsts & 0x7fu, trigger.cause);
+  EXPECT_EQ(in_handler, target.delivered);
+  if (target.delivered) {
+    EXPECT_EQ(pc, kHandler);
+    EXPECT_EQ((saved_status >> 6) & 1u, 1u); // The handler's interrupted STATUS.TRAP_EN.
+    return;
+  }
+  EXPECT_EQ(pc, kCode + 4 * (code.size() - 1));
+  EXPECT_EQ(sticky, trigger.cause);
+  EXPECT_EQ((status >> 6) & 1u, uint32_t{target.trap_en});
+  if (gfx12) {
+    EXPECT_EQ(trap_ctrl, 0u);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Rdna, KfdRocrBoundAluTrapTest,
+    ::testing::Values(
+        RocrBoundAluTrapTarget{"Gfx1010", "gfx1010_rx5700xt.json", 10649, false, true, true},
+        RocrBoundAluTrapTarget{"Gfx1030", "gfx1030_rx6800xt.json", 14637, false, true, true},
+        RocrBoundAluTrapTarget{"Gfx1100", "gfx1100_w7900.json", kRdna3GpuId, false, false, false},
+        RocrBoundAluTrapTarget{"Gfx1100Debugger", "gfx1100_w7900.json", kRdna3GpuId, true, true,
+                               true},
+        RocrBoundAluTrapTarget{"Gfx1151", "gfx1151_8060s.json", 36524, false, true, true},
+        RocrBoundAluTrapTarget{"Gfx1201", "gfx1201_r9700.json", 8716, false, true, false}),
+    [](const auto &info) { return info.param.name; });
+
+// A memory instruction rejected before translation raises no VM fault event, so
+// it must reach the runtime as a status ROCr handles directly: a wave abort for
+// an access the emulator cannot perform, and the aperture violation hardware
+// reports for MEMVIOL.
+TEST_F(KfdIoctlCdna5Test, MemoryFailuresWithoutAVmFaultEventReachTheRuntimeDirectly) {
+  constexpr uint64_t kSharedBase = uint64_t{1} << 48;
+  constexpr uint32_t kTrapstsMemViol = 1u << 8, kTrapstsXnackError = 1u << 28;
+  constexpr uint64_t kWaveAbort = KFD_EC_MASK(EC_QUEUE_WAVE_ABORT);
+  constexpr uint64_t kAperture = KFD_EC_MASK(EC_QUEUE_WAVE_APERTURE_VIOLATION);
+  const auto flat = [](uint16_t op, rocjitsu::cdna5::VflatBuilderFields fields) {
+    const auto words = rocjitsu::cdna5::build_vflat(op, fields);
+    return std::vector<uint32_t>(words.begin(), words.end());
+  };
+  const auto ds_add =
+      rocjitsu::cdna5::build_vds(rocjitsu::cdna5::kDsAddU32Vds, {.addr = 0, .data0 = 2});
+  const auto scratch = rocjitsu::cdna5::build_vscratch(rocjitsu::cdna5::kScratchLoadB32Vscratch,
+                                                       {.saddr = 124, .vdst = 2});
+  struct Case {
+    const char *name;
+    std::vector<uint32_t> access;
+    uint64_t address;            // v[0:1]
+    uint64_t exception;          // 0: the access completes
+    const char *cause = nullptr; // Diagnostic of an aborted access.
+  };
+  const Case cases[] = {
+      {"DDS", flat(rocjitsu::cdna5::kFlatLoadB32Vflat, {.saddr = 124, .vdst = 2, .vaddr = 0}),
+       kSharedBase + 0xffffffc0, kWaveAbort, "CDNA5 FLAT DDS backing is not implemented"},
+      {"unbacked SCRATCH",
+       {scratch.begin(), scratch.end()},
+       0,
+       kWaveAbort,
+       "private access without scratch backing"},
+      {"misaligned DS atomic", {ds_add.begin(), ds_add.end()}, 5, kAperture},
+      {"aligned DS atomic", {ds_add.begin(), ds_add.end()}, 4, 0},
+      {"misaligned FLAT LDS atomic",
+       flat(rocjitsu::cdna5::kFlatAtomicAddU32Vflat, {.saddr = 124, .vsrc = 2, .vaddr = 0}),
+       kSharedBase + 5, kAperture},
+  };
+  for (size_t index = 0; index < std::size(cases); ++index) {
+    const Case &c = cases[index];
+    SCOPED_TRACE(c.name);
+    RuntimeQueueObservation observed;
+    observed.sample_lds = true;
+    // Separate code addresses keep the decoded-instruction cache apart.
+    const uint64_t code_va = 0x600000000ULL + index * 0x100000;
+    run_on_runtime_queue(
+        *driver_, *soc_, kCdna5GpuId, code_va, c.access,
+        [&](rocjitsu::amdgpu::ComputeUnitCore &cu, rocjitsu::amdgpu::Wavefront &wf) {
+          cu.set_apertures(kSharedBase, kSharedBase + UINT32_MAX, 0, 0);
+          wf.set_lds_size(1024);
+          wf.lds().write32(4, 41);
+          ASSERT_EQ(wf.scratch_base(), 0u);
+          const uint32_t base = wf.vgpr_alloc().base;
+          cu.write_vgpr(base, 0, static_cast<uint32_t>(c.address));
+          cu.write_vgpr(base + 1, 0, static_cast<uint32_t>(c.address >> 32));
+          cu.write_vgpr(base + 2, 0, 1);
+        },
+        observed);
+    EXPECT_EQ(observed.published,
+              c.exception ? std::vector<uint64_t>{c.exception} : std::vector<uint64_t>{});
+    if (c.exception == kAperture) {
+      EXPECT_EQ(observed.trapsts & (kTrapstsMemViol | kTrapstsXnackError), kTrapstsMemViol);
+      EXPECT_EQ(observed.lds_dword1, 41u);
+    } else if (c.exception == 0) {
+      EXPECT_EQ(observed.lds_dword1, 42u);
+    }
+    if (c.cause) {
+      const auto reported = observed.warnings.find(std::string("memory access failed: ") + c.cause);
+      ASSERT_NE(reported, std::string::npos) << observed.warnings;
+      // Name the failing instruction, not the advanced resume PC.
+      EXPECT_NE(observed.warnings.find(std::format("pc={:#x}", code_va), reported),
+                std::string::npos)
+          << observed.warnings;
+    }
+  }
+}
+
+// RDNA3 S_BUFFER checks the immediate offset separately (ISA 8.1.2): a negative
+// one raises MEMVIOL before any translation, which reaches the runtime as an
+// aperture violation rather than a memory violation awaiting a VM fault event.
+TEST_F(KfdIoctlRdna3Test, NegativeScalarBufferImmediateReachesTheRuntimeDirectly) {
+  constexpr uint32_t kTrapstsMemViol = 1u << 8, kTrapstsXnackError = 1u << 28;
+  const auto load =
+      rocjitsu::rdna3::build_smem(rocjitsu::rdna3::kSBufferLoadB32Smem,
+                                  {.sbase = 0, .sdata = 8, .offset = 0x1ffffc, .soffset = 124});
+  RuntimeQueueObservation observed;
+  run_on_runtime_queue(
+      *driver_, *soc_, kRdna3GpuId, 0x600000000ULL, load,
+      [&](rocjitsu::amdgpu::ComputeUnitCore &, rocjitsu::amdgpu::Wavefront &wf) {
+        // A 4 KiB buffer at address 0: the -4 immediate is the only violation.
+        for (uint32_t sgpr = 0; sgpr < 4; ++sgpr) {
+          wf.debug_write_sgpr(sgpr, sgpr == 2 ? 0x1000u : 0u);
+        }
+      },
+      observed);
+  EXPECT_EQ(observed.published,
+            std::vector<uint64_t>{KFD_EC_MASK(EC_QUEUE_WAVE_APERTURE_VIOLATION)});
+  EXPECT_EQ(observed.trapsts & (kTrapstsMemViol | kTrapstsXnackError), kTrapstsMemViol);
+}
+
+TEST_P(KfdMemoryFaultPcTest, RuntimeReceivesEveryFaultWithoutRepeatedAcknowledgments) {
+  constexpr uint64_t kKernel = 0x600000000ULL;
+  constexpr uint64_t kContext = 0x600100000ULL;
+  constexpr uint64_t kStatus = 0x600900000ULL;
+  constexpr uint32_t kAreaSize = 0x40000, kEvent = 83;
+  constexpr uint32_t kTrapstsXnackError = 1u << 28;
+  constexpr uint64_t kException = KFD_EC_MASK(EC_QUEUE_WAVE_MEMORY_VIOLATION);
+  kfd_ioctl_set_xnack_mode_args mode{};
+  mode.xnack_enabled = GetParam();
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_SET_XNACK_MODE, &mode), 0);
+  for (bool attached : {false, true}) {
+    SCOPED_TRACE(attached);
+    auto process = driver_->find_process(driver_->local_process_id());
+    std::vector<uint8_t> code(4096), context(kAreaSize * soc_->num_xcds()), status(4096);
+    process->map_pages(kKernel, code.data(), code.size());
+    process->map_pages(kContext, context.data(), context.size());
+    process->map_pages(kStatus, status.data(), status.size());
+    std::memcpy(context.data() + 24, &kStatus, sizeof(kStatus));
+    std::memcpy(context.data() + 32, &kEvent, sizeof(kEvent));
+    if (attached) {
+      kfd_ioctl_dbg_trap_args enable{};
+      enable.pid = static_cast<uint32_t>(getpid());
+      enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+      enable.enable.dbg_fd = make_debug_fd();
+      enable.enable.exception_mask = kException;
+      ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+    }
+    alignas(64) std::array<uint8_t, 4096> ring{};
+    uint64_t read_pointer = 0, write_pointer = 0;
+    kfd_ioctl_create_queue_args create{};
+    create.gpu_id = kGpuId;
+    create.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+    create.queue_percentage = 100;
+    create.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+    create.ring_size = ring.size();
+    create.read_pointer_address = reinterpret_cast<uint64_t>(&read_pointer);
+    create.write_pointer_address = reinterpret_cast<uint64_t>(&write_pointer);
+    create.ctx_save_restore_address = kContext;
+    // An attached debugger without enough save space must use the runtime fallback.
+    create.ctx_save_restore_size = attached ? 64 : kAreaSize;
+    ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+    std::atomic<uint32_t> publications{0}, deliveries{0};
+    struct Guard {
+      rocjitsu::SimulatedKfd *driver;
+      uint32_t queue;
+      ~Guard() {
+        driver->set_interrupt_callback_for_testing(nullptr);
+        driver->set_runtime_exception_result_hook_for_testing(nullptr);
+        kfd_ioctl_destroy_queue_args destroy{};
+        destroy.queue_id = queue;
+        driver->ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy);
+      }
+    } guard{driver_, create.queue_id};
+    driver_->set_interrupt_callback_for_testing([&](uint32_t pid, uint32_t event) {
+      if (event != kEvent) {
+        return;
+      }
+      EXPECT_EQ(vm_read64(kStatus, pid), kException);
+      // ROCr removes its async handler after this one acknowledgment.
+      if (publications.fetch_add(1) == 0) {
+        (void)vm_write64(kStatus, 0, pid);
+      }
+    });
+    driver_->set_runtime_exception_result_hook_for_testing([&](bool delivered) {
+      EXPECT_TRUE(delivered);
+      deliveries += delivered;
+    });
+    soc_->for_each_cp([](rocjitsu::amdgpu::CommandProcessor *cp) {
+      cp->set_runtime_exception_ack_timeout_for_testing(std::chrono::milliseconds(0));
+    });
+    const auto &cus = soc_->xcd(0)->command_processor()->compute_units();
+    ASSERT_FALSE(cus.empty());
+    // Access checks can be active without this process owning a debug session.
+    cus[0]->set_debug_active(true);
+    std::array<rocjitsu::amdgpu::Wavefront *, 2> waves{};
+    cus[0]->set_notification_flush_hook_for_testing([&] {
+      EXPECT_EQ(publications.load(), 0u);
+      // Keep both faults pending before either runtime publication. Inject the
+      // second wave under the same CU guard so its nested dispatch/step cannot
+      // flush the first notification prematurely. Cross-CU debugger stop
+      // serialization has a separate, pre-existing lock-order limitation.
+      cus[0]->with_wave_state_locked([&] {
+        waves[1] = fault_a_wave_on_a_scalar_load(soc_, driver_, kKernel, create.queue_id, cus[0]);
+        EXPECT_EQ(publications.load(), 0u);
+      });
+    });
+    waves[0] = fault_a_wave_on_a_scalar_load(soc_, driver_, kKernel, create.queue_id, cus[0]);
+    EXPECT_EQ(publications.load(), 2u);
+    EXPECT_EQ(deliveries.load(), 2u);
+    for (auto *wave : waves) {
+      ASSERT_NE(wave, nullptr);
+      EXPECT_TRUE(wave->fatal_exception_pending());
+      EXPECT_TRUE(wave->debug_suspended());
+      EXPECT_EQ(wave->trapsts() & kTrapstsXnackError, kTrapstsXnackError);
+      EXPECT_EQ(wave->pc, GetParam() ? kKernel : kKernel + 8);
+    }
+    std::lock_guard lock(process->alloc_mutex_);
+    const auto &snapshot = process->queue_snapshot_map_.at(create.queue_id);
+    EXPECT_EQ(snapshot.runtime_exception_pending_status, 0u);
+    EXPECT_EQ(snapshot.runtime_exception_retained_status, 0u);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(XnackModes, KfdMemoryFaultPcTest, ::testing::Bool());
+
+TEST_F(KfdIoctlTest, RevokedGpuGrantFaultsResidentCuScalarHit) {
+  constexpr uint64_t kKernelAddress = 0x610000000ULL;
+  constexpr uint64_t kCwsrAddress = 0x610100000ULL;
+  constexpr uint32_t kCwsrSize = 0x40000;
+  alignas(4096) std::array<std::byte, 4096> data{};
+  data.fill(std::byte{0x3a});
+  std::array<uint8_t, 4096> code_page{};
+  std::vector<uint8_t> cwsr(static_cast<size_t>(kCwsrSize) * soc_->num_xcds());
+  auto process = driver_->find_process(driver_->local_process_id());
+  ASSERT_NE(process, nullptr);
+  process->map_pages(kKernelAddress, code_page.data(), code_page.size());
+  process->map_pages(kCwsrAddress, cwsr.data(), cwsr.size());
+
+  kfd_ioctl_alloc_memory_of_gpu_args allocation{};
+  allocation.va_addr = reinterpret_cast<uint64_t>(data.data());
+  allocation.mmap_offset = allocation.va_addr;
+  allocation.size = data.size();
+  allocation.gpu_id = kGpuId;
+  allocation.flags = KFD_IOC_ALLOC_MEM_FLAGS_USERPTR | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &allocation), 0);
+  uint32_t gpu_id = 0;
+  kfd_ioctl_map_memory_to_gpu_args map{};
+  map.handle = allocation.handle;
+  map.n_devices = 1;
+  map.device_ids_array_ptr = reinterpret_cast<uint64_t>(&gpu_id);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_MAP_MEMORY_TO_GPU, &map), 0);
+  gpu_id = kGpuId;
+  map.n_success = 0;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_MAP_MEMORY_TO_GPU, &map), 0);
+
+  kfd_ioctl_runtime_enable_args runtime{};
+  runtime.mode_mask = KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &runtime), 0);
+  const int notifier = make_debug_fd();
+  ASSERT_GE(notifier, 0);
+  kfd_ioctl_dbg_trap_args enable{};
+  enable.pid = static_cast<uint32_t>(getpid());
+  enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  enable.enable.dbg_fd = notifier;
+  enable.enable.exception_mask = KFD_EC_MASK(EC_QUEUE_WAVE_MEMORY_VIOLATION);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+
+  alignas(rocjitsu::amdgpu::kAqlPacketBytes) std::array<uint8_t, 4096> ring{};
+  uint64_t read_pointer = 0;
+  uint64_t write_pointer = 0;
+  kfd_ioctl_create_queue_args create{};
+  create.gpu_id = kGpuId;
+  create.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+  create.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+  create.ring_size = static_cast<uint32_t>(ring.size());
+  create.read_pointer_address = reinterpret_cast<uint64_t>(&read_pointer);
+  create.write_pointer_address = reinterpret_cast<uint64_t>(&write_pointer);
+  create.ctx_save_restore_address = kCwsrAddress;
+  create.ctx_save_restore_size = kCwsrSize;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+
+  auto *cp = soc_->xcd(0)->command_processor();
+  ASSERT_NE(cp, nullptr);
+  ASSERT_FALSE(cp->compute_units().empty());
+  auto *cu = cp->compute_units().front();
+  uint32_t warmed = 0;
+  ASSERT_EQ(cu->l1_scalar().load(allocation.va_addr, 1, &warmed, driver_->local_process_id()),
+            rocjitsu::amdgpu::VmAccessOutcome::Complete);
+  EXPECT_EQ(warmed, 0x3a3a3a3au);
+
+  kfd_ioctl_unmap_memory_from_gpu_args unmap{};
+  unmap.handle = allocation.handle;
+  unmap.n_devices = 1;
+  unmap.device_ids_array_ptr = reinterpret_cast<uint64_t>(&gpu_id);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_UNMAP_MEMORY_FROM_GPU, &unmap), 0);
+
+  auto *wave = fault_a_wave_on_a_scalar_load(soc_, driver_, kKernelAddress, create.queue_id,
+                                             nullptr, allocation.va_addr);
+  ASSERT_NE(wave, nullptr);
+  EXPECT_TRUE(wave->debug_halted());
+  EXPECT_NE(wave->trapsts() & (1u << 28), 0u);
+  EXPECT_EQ(wave->pc, kKernelAddress + 8);
+  EXPECT_EQ(vm_read32(kCwsrAddress, driver_->local_process_id()), 0x100u);
+  uint64_t notifications = 0;
+  ASSERT_EQ(::read(notifier, &notifications, sizeof(notifications)),
+            static_cast<ssize_t>(sizeof(notifications)));
+  EXPECT_EQ(notifications, 1u);
+
+  kfd_ioctl_free_memory_of_gpu_args free{};
+  free.handle = allocation.handle;
+  EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_FREE_MEMORY_OF_GPU, &free), 0);
+}
+
+void KfdIoctlTest::check_rejected_memory_violation(bool private_atomic) {
+  constexpr uint64_t kKernelAddress = 0x600000000ULL;
+  constexpr uint64_t kCwsrAddress = 0x600100000ULL;
+  constexpr uint64_t kExceptionStatusAddress = 0x600900000ULL;
+  constexpr uint32_t kCwsrSize = 0x40000;
+  constexpr uint32_t kTrapstsXnackError = 1u << 28;
+  constexpr uint32_t kExceptionEventId = 83;
+  const uint64_t exception = private_atomic ? KFD_EC_MASK(EC_QUEUE_WAVE_APERTURE_VIOLATION)
+                                            : KFD_EC_MASK(EC_QUEUE_WAVE_MEMORY_VIOLATION);
+  const uint32_t expected_cause = private_atomic ? (1u << 8) : kTrapstsXnackError;
+  constexpr uint32_t cause_mask = (1u << 8) | kTrapstsXnackError;
+  const auto arch = private_atomic ? rocjitsu::IsaFamily::Cdna5 : rocjitsu::IsaFamily::Cdna4;
+  const uint32_t vgprs = private_atomic ? 16u : 4u;
+
+  std::vector<uint8_t> code_page(4096);
+  std::vector<uint8_t> cwsr(static_cast<size_t>(kCwsrSize) * soc_->num_xcds());
+  std::array<uint8_t, 4096> exception_page{};
+  auto process = driver_->find_process(driver_->local_process_id());
+  ASSERT_NE(process, nullptr);
+  process->map_pages(kKernelAddress, code_page.data(), code_page.size());
+  process->map_pages(kCwsrAddress, cwsr.data(), cwsr.size());
+  process->map_pages(kExceptionStatusAddress, exception_page.data(), exception_page.size());
+  std::memcpy(cwsr.data() + 6 * sizeof(uint32_t), &kExceptionStatusAddress,
+              sizeof(kExceptionStatusAddress));
+  std::memcpy(cwsr.data() + 6 * sizeof(uint32_t) + sizeof(uint64_t), &kExceptionEventId,
+              sizeof(kExceptionEventId));
+
+  kfd_ioctl_runtime_enable_args runtime{};
+  runtime.mode_mask = KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &runtime), 0);
+
+  const int notifier = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(notifier, 0);
+  debug_fds_.push_back(notifier);
+
+  kfd_ioctl_dbg_trap_args enable{};
+  enable.pid = static_cast<uint32_t>(getpid());
+  enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  enable.enable.dbg_fd = notifier;
+  enable.enable.exception_mask = exception;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+
+  alignas(rocjitsu::amdgpu::kAqlPacketBytes) std::array<uint8_t, 4096> ring{};
+  uint64_t read_pointer = 0;
+  uint64_t write_pointer = 0;
+  kfd_ioctl_create_queue_args create{};
+  create.gpu_id = private_atomic ? kCdna5GpuId : kGpuId;
+  create.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+  create.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+  create.ring_size = static_cast<uint32_t>(ring.size());
+  create.read_pointer_address = reinterpret_cast<uint64_t>(&read_pointer);
+  create.write_pointer_address = reinterpret_cast<uint64_t>(&write_pointer);
+  alignas(4096) amd_queue_v2_t descriptor{};
+  if (private_atomic) {
+    const auto address = reinterpret_cast<uint64_t>(&descriptor);
+    process->map_pages(address, &descriptor, sizeof(descriptor));
+    create.read_pointer_address = address + offsetof(amd_queue_v2_t, read_dispatch_id);
+    create.write_pointer_address = address + offsetof(amd_queue_v2_t, write_dispatch_id);
+  }
+  create.ctx_save_restore_address = kCwsrAddress;
+  create.ctx_save_restore_size = kCwsrSize;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+
+  kfd_queue_snapshot_entry snapshot_entry{};
+  kfd_ioctl_dbg_trap_args snapshot{};
+  snapshot.pid = static_cast<uint32_t>(getpid());
+  snapshot.op = KFD_IOC_DBG_TRAP_GET_QUEUE_SNAPSHOT;
+  snapshot.queue_snapshot.exception_mask = KFD_EC_MASK(EC_QUEUE_NEW);
+  snapshot.queue_snapshot.snapshot_buf_ptr = reinterpret_cast<uint64_t>(&snapshot_entry);
+  snapshot.queue_snapshot.num_queues = 1;
+  snapshot.queue_snapshot.entry_size = sizeof(snapshot_entry);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &snapshot), 0);
+
+  std::atomic<uint64_t> runtime_status = 0;
+  driver_->set_interrupt_callback_for_testing([&](uint32_t process_id, uint32_t event_id) {
+    if (event_id != kExceptionEventId) {
+      return;
+    }
+    runtime_status.store(vm_read64(kExceptionStatusAddress, process_id), std::memory_order_release);
+    (void)vm_write64(kExceptionStatusAddress, 0, process_id);
+  });
+
+  // The callback claims the stop while subscribed, then loses that claim only
+  // after CWSR serialization. It must roll the debugger stop back and hand the
+  // fatal exception to ROCr instead of continuing the faulting queue.
+  driver_->set_debug_event_claim_mask_for_testing(0);
+  rocjitsu::amdgpu::Wavefront *wave = nullptr;
+  std::array<uint8_t, 4096> scratch_page{};
+  if (private_atomic) {
+    constexpr uint64_t scratch = 0x10000;
+    process->map_pages(scratch, scratch_page.data(), scratch_page.size());
+    constexpr std::array code{0xec10c07cu, 0x02100000u, 2u}; // flat_atomic_add_u64
+    std::memcpy(code_page.data(), code.data(), sizeof(code));
+    rocjitsu::amdgpu::ComputeUnitCore *cu = nullptr;
+    soc_->for_each_cp([&](auto *cp) {
+      if (!cu && !cp->compute_units().empty()) {
+        cu = cp->compute_units().front();
+      }
+    });
+    ASSERT_NE(cu, nullptr);
+    wave = cu->dispatch_wf(0, kKernelAddress, 16, vgprs, 32);
+    ASSERT_NE(wave, nullptr);
+    wave->set_process_id(driver_->local_process_id());
+    wave->set_queue_id(create.queue_id);
+    wave->set_dispatch_id(7);
+    wave->set_scratch_base(scratch);
+    wave->set_scratch_lane_size(64);
+    wave->set_exec(1);
+    const auto base = wave->vgpr_alloc().base;
+    cu->write_vgpr(base + 2, 0, scratch);
+    cu->write_vgpr(base + 3, 0, 1u << 20); // The gfx1250 scratch aperture begins at 1 << 52.
+    cu->step();
+    ASSERT_TRUE(wave->memory_trap_pending());
+    cu->step();
+  } else {
+    wave = fault_a_wave_on_a_scalar_load(soc_, driver_, kKernelAddress, create.queue_id);
+  }
+  ASSERT_NE(wave, nullptr);
+  EXPECT_EQ(runtime_status.load(std::memory_order_acquire), exception);
+  EXPECT_TRUE(wave->debug_suspended());
+  EXPECT_TRUE(wave->fatal_exception_pending());
+  EXPECT_EQ(wave->trapsts() & cause_mask, expected_cause);
+  EXPECT_FALSE(wave->fatal_exception_cwsr_valid());
+  soc_->for_each_cp([&](rocjitsu::amdgpu::CommandProcessor *cp) {
+    EXPECT_TRUE(
+        cp->queue_exception_suspended_for_test(create.queue_id, driver_->local_process_id()));
+  });
+  uint64_t notifications = 0;
+  EXPECT_EQ(::read(notifier, &notifications, sizeof(notifications)), -1);
+  EXPECT_EQ(errno, EAGAIN);
+
+  kfd_ioctl_dbg_trap_args exceptions{};
+  exceptions.pid = static_cast<uint32_t>(getpid());
+  exceptions.op = KFD_IOC_DBG_TRAP_SET_EXCEPTIONS_ENABLED;
+  exceptions.set_exceptions_enabled.exception_mask = exception;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &exceptions), 0);
+  ASSERT_EQ(::read(notifier, &notifications, sizeof(notifications)),
+            static_cast<ssize_t>(sizeof(notifications)))
+      << strerror(errno);
+  EXPECT_EQ(notifications, 1u);
+
+  kfd_ioctl_dbg_trap_args query{};
+  query.pid = static_cast<uint32_t>(getpid());
+  query.op = KFD_IOC_DBG_TRAP_QUERY_DEBUG_EVENT;
+  query.query_debug_event.exception_mask = exception;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &query), 0);
+  EXPECT_EQ(query.query_debug_event.queue_id, create.queue_id);
+  EXPECT_EQ(query.query_debug_event.exception_mask, exception);
+
+  uint32_t queue_id = create.queue_id;
+  kfd_ioctl_dbg_trap_args control{};
+  control.pid = static_cast<uint32_t>(getpid());
+  control.op = KFD_IOC_DBG_TRAP_SUSPEND_QUEUES;
+  control.suspend_queues.queue_array_ptr = reinterpret_cast<uint64_t>(&queue_id);
+  control.suspend_queues.num_queues = 1;
+  control.suspend_queues.exception_mask = exception;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &control), 1);
+  EXPECT_TRUE(wave->fatal_exception_cwsr_valid());
+  std::vector<rocjitsu::kmd::CwsrWaveState> states(1);
+  states.front().num_sgprs = 16;
+  states.front().num_vgprs = vgprs;
+  ASSERT_TRUE(rocjitsu::kmd::deserialize_queue_cwsr(
+      kCwsrAddress, kCwsrSize, states,
+      [&](uint64_t address) { return vm_read32(address, driver_->local_process_id()); }, arch));
+  EXPECT_EQ(states.front().pc, wave->pc);
+  if (private_atomic) {
+    EXPECT_EQ(states.front().excp_flag_priv & ((1u << 4) | (1u << 12)), 1u << 4);
+  } else {
+    EXPECT_EQ(states.front().trapsts & cause_mask, expected_cause);
+  }
+  EXPECT_FALSE(states.front().wave_stopped);
+
+  // A saved runtime-fatal image belongs to one debugger session. Teardown
+  // invalidates it so a newly attached debugger republishes the live wave
+  // rather than inheriting edits left in the previous session's buffer.
+  const uint64_t stale_session_pc = states.front().pc + 8 * sizeof(uint32_t);
+  states.front().pc = stale_session_pc;
+  ASSERT_TRUE(rocjitsu::kmd::serialize_queue_cwsr(
+                  kCwsrAddress, kCwsrSize, states,
+                  [&](uint64_t address, uint32_t value) {
+                    (void)vm_write32(address, value, driver_->local_process_id());
+                  },
+                  arch)
+                  .ok);
+  kfd_ioctl_dbg_trap_args disable{};
+  disable.pid = static_cast<uint32_t>(getpid());
+  disable.op = KFD_IOC_DBG_TRAP_DISABLE;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &disable), 0);
+  EXPECT_FALSE(wave->fatal_exception_cwsr_valid());
+
+  kfd_ioctl_dbg_trap_args reenable{};
+  reenable.pid = static_cast<uint32_t>(getpid());
+  reenable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  reenable.enable.dbg_fd = notifier;
+  reenable.enable.exception_mask = exception;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &reenable), 0);
+  queue_id = create.queue_id;
+  control.op = KFD_IOC_DBG_TRAP_SUSPEND_QUEUES;
+  control.suspend_queues.queue_array_ptr = reinterpret_cast<uint64_t>(&queue_id);
+  control.suspend_queues.num_queues = 1;
+  control.suspend_queues.exception_mask = 0;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &control), 1);
+  EXPECT_TRUE(wave->fatal_exception_cwsr_valid());
+  std::vector<rocjitsu::kmd::CwsrWaveState> reattached_states(1);
+  reattached_states.front().num_sgprs = 16;
+  reattached_states.front().num_vgprs = vgprs;
+  ASSERT_TRUE(rocjitsu::kmd::deserialize_queue_cwsr(
+      kCwsrAddress, kCwsrSize, reattached_states,
+      [&](uint64_t address) { return vm_read32(address, driver_->local_process_id()); }, arch));
+  EXPECT_EQ(reattached_states.front().pc, wave->pc);
+  EXPECT_NE(reattached_states.front().pc, stale_session_pc);
+}
+
+TEST_F(KfdIoctlTest, DbgTrapRejectedMemoryViolationFallsBackToRuntime) {
+  check_rejected_memory_violation(false);
+}
+
+// An atomic rejected by its pre-RMW check must still raise the memory-exception
+// event a load raises. Halting the queue without it leaves the runtime waiting
+// on a dispatch that never completes.
+TEST_F(KfdIoctlTest, UnmappedGlobalAtomicRaisesMemoryExceptionEvent) {
+  constexpr uint64_t kKernelAddress = 0x600000000ULL;
+  constexpr uint64_t kUnmapped = 0x700000040ULL;
+  constexpr std::array<uint32_t, 3> kCode{0xdd098000u,
+                                          0x007f0102u,  // global_atomic_add v0, v[2:3], v1, off sc0
+                                          0xbf810000u}; // s_endpgm
+  std::vector<uint8_t> code_page(4096);
+  std::memcpy(code_page.data(), kCode.data(), sizeof(kCode));
+  auto process = driver_->find_process(driver_->local_process_id());
+  ASSERT_NE(process, nullptr);
+  process->map_pages(kKernelAddress, code_page.data(), code_page.size());
+
+  kfd_ioctl_create_event_args event{};
+  event.event_type = KFD_IOC_EVENT_MEMORY;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_EVENT, &event), 0);
+
+  rocjitsu::amdgpu::ComputeUnitCore *cu = nullptr;
+  soc_->for_each_cp([&](rocjitsu::amdgpu::CommandProcessor *cp) {
+    if (cu == nullptr && !cp->compute_units().empty())
+      cu = cp->compute_units().front();
+  });
+  ASSERT_NE(cu, nullptr);
+  auto *wave = cu->dispatch_wf(/*wg_id=*/0, kKernelAddress, /*sgprs=*/16, /*vgprs=*/4);
+  ASSERT_NE(wave, nullptr);
+  wave->set_process_id(driver_->local_process_id());
+  wave->set_dispatch_id(7);
+  wave->set_exec(1);
+  const auto base = wave->vgpr_alloc().base;
+  cu->write_vgpr(base + 1, 0, 1u);
+  cu->write_vgpr(base + 2, 0, static_cast<uint32_t>(kUnmapped));
+  cu->write_vgpr(base + 3, 0, static_cast<uint32_t>(kUnmapped >> 32));
+  cu->step();
+
+  kfd_event_data fault{};
+  fault.event_id = event.event_id;
+  kfd_ioctl_wait_events_args wait{};
+  wait.events_ptr = reinterpret_cast<uint64_t>(&fault);
+  wait.num_events = 1;
+  wait.wait_for_all = 1;
+  wait.timeout = 0;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_WAIT_EVENTS, &wait), 0);
+  EXPECT_EQ(wait.wait_result, KFD_IOC_WAIT_RESULT_COMPLETE);
+  EXPECT_EQ(fault.memory_exception_data.va, kUnmapped);
+}
+
+TEST_F(KfdIoctlCdna5Test, RejectedPrivateAtomicApertureViolationPreservesCwsrCause) {
+  check_rejected_memory_violation(true);
+}
+
+TEST_F(KfdIoctlTest, FailedDirectFatalDeliveryRemainsStoppedAcrossDetach) {
+  constexpr uint64_t kKernelAddress = 0x600000000ULL;
+  constexpr uint64_t kCwsrAddress = 0x600100000ULL;
+  constexpr uint32_t kCwsrSize = 0x40000;
+  constexpr uint64_t kMemoryViolation = KFD_EC_MASK(EC_QUEUE_WAVE_MEMORY_VIOLATION);
+
+  std::vector<uint8_t> code_page(4096);
+  std::vector<uint8_t> cwsr(static_cast<size_t>(kCwsrSize) * soc_->num_xcds());
+  auto process = driver_->find_process(driver_->local_process_id());
+  ASSERT_NE(process, nullptr);
+  process->map_pages(kKernelAddress, code_page.data(), code_page.size());
+  process->map_pages(kCwsrAddress, cwsr.data(), cwsr.size());
+
+  kfd_ioctl_runtime_enable_args runtime{};
+  runtime.mode_mask = KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &runtime), 0);
+
+  const int notifier = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(notifier, 0);
+  debug_fds_.push_back(notifier);
+  kfd_ioctl_dbg_trap_args enable{};
+  enable.pid = static_cast<uint32_t>(getpid());
+  enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  enable.enable.dbg_fd = notifier;
+  enable.enable.exception_mask = 0;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+
+  alignas(rocjitsu::amdgpu::kAqlPacketBytes) std::array<uint8_t, 4096> ring{};
+  uint64_t read_pointer = 0;
+  uint64_t write_pointer = 0;
+  kfd_ioctl_create_queue_args create{};
+  create.gpu_id = kGpuId;
+  create.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+  create.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+  create.ring_size = static_cast<uint32_t>(ring.size());
+  create.read_pointer_address = reinterpret_cast<uint64_t>(&read_pointer);
+  create.write_pointer_address = reinterpret_cast<uint64_t>(&write_pointer);
+  create.ctx_save_restore_address = kCwsrAddress;
+  create.ctx_save_restore_size = kCwsrSize;
+  // Keep the ROCr exception-status target zero so deferred delivery fails.
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+
+  kfd_queue_snapshot_entry snapshot_entry{};
+  kfd_ioctl_dbg_trap_args snapshot{};
+  snapshot.pid = static_cast<uint32_t>(getpid());
+  snapshot.op = KFD_IOC_DBG_TRAP_GET_QUEUE_SNAPSHOT;
+  snapshot.queue_snapshot.exception_mask = KFD_EC_MASK(EC_QUEUE_NEW);
+  snapshot.queue_snapshot.snapshot_buf_ptr = reinterpret_cast<uint64_t>(&snapshot_entry);
+  snapshot.queue_snapshot.num_queues = 1;
+  snapshot.queue_snapshot.entry_size = sizeof(snapshot_entry);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &snapshot), 0);
+
+  std::promise<void> runtime_failure_pending;
+  auto runtime_failure_pending_future = runtime_failure_pending.get_future();
+  std::promise<void> release_runtime_failure;
+  auto release_runtime_failure_future = release_runtime_failure.get_future().share();
+  std::atomic<bool> result_announced = false;
+  std::atomic<bool> result_timed_out = false;
+  driver_->set_runtime_exception_result_hook_for_testing([&](bool delivered) {
+    if (delivered || result_announced.exchange(true, std::memory_order_acq_rel)) {
+      return;
+    }
+    runtime_failure_pending.set_value();
+    if (release_runtime_failure_future.wait_for(std::chrono::seconds(1)) !=
+        std::future_status::ready) {
+      result_timed_out.store(true, std::memory_order_release);
+    }
+  });
+  auto fault = std::async(std::launch::async, [&] {
+    return fault_a_wave_on_a_scalar_load(soc_, driver_, kKernelAddress, create.queue_id);
+  });
+  if (runtime_failure_pending_future.wait_for(std::chrono::seconds(1)) !=
+      std::future_status::ready) {
+    release_runtime_failure.set_value();
+    fault.wait();
+    driver_->set_runtime_exception_result_hook_for_testing({});
+    FAIL() << "failed runtime delivery did not reach ownership resolution";
+  }
+
+  // The mask transition cannot consume the event while ROCr owns its pending
+  // decision, but rejection must hand it to the now-subscribed debugger.
+  kfd_ioctl_dbg_trap_args exceptions{};
+  exceptions.pid = static_cast<uint32_t>(getpid());
+  exceptions.op = KFD_IOC_DBG_TRAP_SET_EXCEPTIONS_ENABLED;
+  exceptions.set_exceptions_enabled.exception_mask = kMemoryViolation;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &exceptions), 0);
+  uint64_t notifications = 0;
+  EXPECT_EQ(::read(notifier, &notifications, sizeof(notifications)), -1);
+  EXPECT_EQ(errno, EAGAIN);
+  kfd_ioctl_dbg_trap_args query{};
+  query.pid = static_cast<uint32_t>(getpid());
+  query.op = KFD_IOC_DBG_TRAP_QUERY_DEBUG_EVENT;
+  query.query_debug_event.exception_mask = kMemoryViolation;
+  EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &query), -EAGAIN);
+
+  driver_->set_debug_notifier_dup_error_for_testing(EMFILE);
+  release_runtime_failure.set_value();
+  ASSERT_EQ(fault.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+  auto *wave = fault.get();
+  driver_->set_runtime_exception_result_hook_for_testing({});
+  ASSERT_NE(wave, nullptr);
+  EXPECT_FALSE(result_timed_out.load(std::memory_order_acquire));
+  EXPECT_EQ(::read(notifier, &notifications, sizeof(notifications)), -1);
+  EXPECT_EQ(errno, EAGAIN);
+
+  // A failed duplicate has no ioctl caller to receive its errno. The reaper
+  // keeps the wakeup obligation live and retries as soon as the descriptor is
+  // available again.
+  driver_->set_debug_notifier_dup_error_for_testing(std::nullopt);
+  pollfd retry_poll{notifier, POLLIN, 0};
+  ASSERT_EQ(::poll(&retry_poll, 1, 1000), 1);
+  ASSERT_EQ(::read(notifier, &notifications, sizeof(notifications)),
+            static_cast<ssize_t>(sizeof(notifications)));
+  EXPECT_EQ(notifications, 1u);
+  EXPECT_EQ(wave->pc, kKernelAddress + 2 * sizeof(uint32_t));
+  EXPECT_TRUE(wave->debug_suspended());
+  EXPECT_TRUE(wave->fatal_exception_pending());
+  EXPECT_EQ(wave->trap_runtime_exception_status() & kMemoryViolation, 0u);
+
+  // The first wake established the asynchronous retry. Disable and re-enable
+  // the mask without querying so the same retained fatal event drives a
+  // session-generation race below.
+  exceptions.set_exceptions_enabled.exception_mask = 0;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &exceptions), 0);
+
+  std::promise<void> notification_in_flight;
+  auto notification_in_flight_future = notification_in_flight.get_future();
+  std::promise<void> release_notification;
+  auto release_notification_future = release_notification.get_future().share();
+  std::promise<void> notification_released;
+  auto notification_released_future = notification_released.get_future();
+  std::atomic<bool> notification_announced = false;
+  std::atomic<bool> notification_timed_out = false;
+  driver_->set_debug_notification_result_hook_for_testing([&](bool delivered) {
+    if (!delivered || notification_announced.exchange(true, std::memory_order_acq_rel)) {
+      return;
+    }
+    notification_in_flight.set_value();
+    if (release_notification_future.wait_for(std::chrono::seconds(1)) !=
+        std::future_status::ready) {
+      notification_timed_out.store(true, std::memory_order_release);
+    }
+    notification_released.set_value();
+  });
+
+  exceptions.set_exceptions_enabled.exception_mask = kMemoryViolation;
+  auto notification_commit = std::async(
+      std::launch::async, [&] { return driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &exceptions); });
+  ASSERT_EQ(notification_in_flight_future.wait_for(std::chrono::seconds(1)),
+            std::future_status::ready);
+  ASSERT_EQ(::read(notifier, &notifications, sizeof(notifications)),
+            static_cast<ssize_t>(sizeof(notifications)));
+  EXPECT_EQ(notifications, 1u);
+
+  // Replace session A's generation while its successful notification is still
+  // committing. Session B must be woken before QUERY; A's stale completion
+  // must not consume B's notification obligation. The test seam bypasses the
+  // self-debug ioctl mutex so it can exercise the asynchronous KFD handoff.
+  const int replacement_notifier = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(replacement_notifier, 0);
+  debug_fds_.push_back(replacement_notifier);
+  ASSERT_EQ(
+      driver_->replace_debug_session_for_testing(getpid(), replacement_notifier, kMemoryViolation),
+      0);
+  ASSERT_EQ(::read(replacement_notifier, &notifications, sizeof(notifications)),
+            static_cast<ssize_t>(sizeof(notifications)));
+  EXPECT_EQ(notifications, 1u);
+
+  release_notification.set_value();
+  ASSERT_EQ(notification_released_future.wait_for(std::chrono::seconds(1)),
+            std::future_status::ready);
+  EXPECT_EQ(notification_commit.get(), 0);
+  driver_->set_debug_notification_result_hook_for_testing({});
+  EXPECT_FALSE(notification_timed_out.load(std::memory_order_acquire));
+
+  query.query_debug_event.exception_mask = kMemoryViolation;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &query), 0);
+  EXPECT_EQ(query.query_debug_event.queue_id, create.queue_id);
+  EXPECT_EQ(query.query_debug_event.exception_mask, kMemoryViolation);
+
+  // Query acknowledges this session's notification but does not resolve the
+  // fatal stop. Detach and attach once more: the next session must rediscover
+  // the retained runtime ownership and can then suspend/resume it cleanly.
+  kfd_ioctl_dbg_trap_args disable{};
+  disable.pid = static_cast<uint32_t>(getpid());
+  disable.op = KFD_IOC_DBG_TRAP_DISABLE;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &disable), 0);
+  const int final_notifier = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(final_notifier, 0);
+  debug_fds_.push_back(final_notifier);
+  enable.enable.dbg_fd = final_notifier;
+  enable.enable.exception_mask = kMemoryViolation;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+  ASSERT_EQ(::read(final_notifier, &notifications, sizeof(notifications)),
+            static_cast<ssize_t>(sizeof(notifications)));
+  query.query_debug_event.exception_mask = kMemoryViolation;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &query), 0);
+
+  const uint64_t stopped_pc = wave->pc;
+  rocjitsu::amdgpu::ComputeUnitCore *owner = nullptr;
+  soc_->for_each_cp([&](rocjitsu::amdgpu::CommandProcessor *cp) {
+    for (auto *cu : cp->compute_units()) {
+      if (owner == nullptr) {
+        for (uint32_t slot = 0; slot < cu->num_wf_slots(); ++slot) {
+          if (cu->wf(slot) == wave) {
+            owner = cu;
+          }
+        }
+      }
+    }
+  });
+  ASSERT_NE(owner, nullptr);
+  owner->step();
+  EXPECT_EQ(wave->pc, stopped_pc);
+
+  uint32_t queue_id = create.queue_id;
+  kfd_ioctl_dbg_trap_args control{};
+  control.pid = static_cast<uint32_t>(getpid());
+  control.op = KFD_IOC_DBG_TRAP_SUSPEND_QUEUES;
+  control.suspend_queues.queue_array_ptr = reinterpret_cast<uint64_t>(&queue_id);
+  control.suspend_queues.num_queues = 1;
+  control.suspend_queues.exception_mask = kMemoryViolation;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &control), 1);
+  EXPECT_TRUE(wave->fatal_exception_cwsr_valid());
+
+  queue_id = create.queue_id;
+  control.op = KFD_IOC_DBG_TRAP_RESUME_QUEUES;
+  control.resume_queues.queue_array_ptr = reinterpret_cast<uint64_t>(&queue_id);
+  control.resume_queues.num_queues = 1;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &control), 1);
+  EXPECT_FALSE(wave->fatal_exception_pending());
+  EXPECT_FALSE(wave->debug_suspended());
+}
+
+// The arch gate cannot be the only check: on a modelled part serialization can
+// still fail, and the wave is already stopped by then because the serializer
+// selects waves by debug_stopped(). An area too small for the queue's waves is
+// the reachable case -- ROCr sizes it from the largest dispatch it expects, and
+// nothing validates it at CREATE_QUEUE. The stop has to come back off the wave.
+TEST_F(KfdIoctlTest, DbgTrapUnpublishableStopRollsBackInsteadOfStrandingTheWave) {
+  constexpr uint64_t kKernelAddress = 0x600000000ULL;
+  constexpr uint64_t kCwsrAddress = 0x600100000ULL;
+  // Enough to map, nowhere near enough for a 16-SGPR, 4-VGPR wave plus header,
+  // control stack and LDS.
+  constexpr uint32_t kCwsrSize = 0x100;
+  constexpr uint32_t kTrapstsXnackError = 1u << 28;
+
+  std::vector<uint8_t> code_page(4096);
+  std::vector<uint8_t> cwsr(4096);
+  auto process = driver_->find_process(driver_->local_process_id());
+  ASSERT_NE(process, nullptr);
+  process->map_pages(kKernelAddress, code_page.data(), code_page.size());
+  process->map_pages(kCwsrAddress, cwsr.data(), cwsr.size());
+
+  kfd_ioctl_runtime_enable_args runtime{};
+  runtime.mode_mask = KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &runtime), 0);
+
+  int notifier = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(notifier, 0);
+  debug_fds_.push_back(notifier);
+
+  kfd_ioctl_dbg_trap_args enable{};
+  enable.pid = static_cast<uint32_t>(getpid());
+  enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  enable.enable.dbg_fd = notifier;
+  enable.enable.exception_mask = KFD_EC_MASK(EC_QUEUE_WAVE_MEMORY_VIOLATION);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+
+  alignas(rocjitsu::amdgpu::kAqlPacketBytes) std::array<uint8_t, 4096> ring{};
+  uint64_t read_pointer = 0;
+  uint64_t write_pointer = 0;
+  kfd_ioctl_create_queue_args create{};
+  create.gpu_id = kGpuId;
+  create.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+  create.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+  create.ring_size = static_cast<uint32_t>(ring.size());
+  create.read_pointer_address = reinterpret_cast<uint64_t>(&read_pointer);
+  create.write_pointer_address = reinterpret_cast<uint64_t>(&write_pointer);
+  create.ctx_save_restore_address = kCwsrAddress;
+  create.ctx_save_restore_size = kCwsrSize;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+
+  auto *wave = fault_a_wave_on_a_scalar_load(soc_, driver_, kKernelAddress, create.queue_id);
+  ASSERT_NE(wave, nullptr);
+
+  // Every field the callback set on the way to the failed publication is back
+  // where it was, so the wave keeps running exactly as it would with nobody
+  // debugging it. Leaving debug_halted set would park it with no record for a
+  // debugger to resume from; leaving TRAPSTS.XNACK_ERROR behind would make the
+  // next stop report a memory violation that never happened.
+  EXPECT_FALSE(wave->debug_halted());
+  EXPECT_FALSE(wave->is_halted());
+  EXPECT_EQ(wave->trapsts() & kTrapstsXnackError, 0u);
+  EXPECT_EQ(wave->pc, kKernelAddress + 8);
+
+  uint64_t notifications = 0;
+  EXPECT_EQ(::read(notifier, &notifications, sizeof(notifications)), -1);
+  EXPECT_EQ(errno, EAGAIN);
+}
+
+// Between MSG_INTERRUPT and s_rfe, ROCr runs with the handler's EXEC while
+// the debugger inspects the interrupted EXEC through CWSR. A debugger edit
+// takes effect when the handler returns. An unchanged CWSR preserves its live EXEC.
+void KfdIoctlTest::check_cwsr_handler_exec(bool edit) {
+  constexpr uint64_t kKernelAddress = 0x600400000ULL;
+  constexpr uint64_t kTrapHandlerAddress = 0x600480000ULL;
+  constexpr uint64_t kCwsrAddress = 0x600500000ULL;
+  constexpr uint32_t kCwsrSize = 0x40000;
+  constexpr uint32_t kSTrapBreakpoint = 0xBF920001u;
+  constexpr uint32_t kSEndpgm = 0xBF810000u;
+  // Lanes 0, 2 and 4 of a five-lane wave: the shape gdb.rocm/lane-info.exp
+  // produces, where half the lanes have converged out of the divergent branch.
+  constexpr uint64_t kInterruptedExec = 0x15ULL;
+  constexpr uint64_t kHandlerExec = 0xFFFFFFFFULL;
+  constexpr uint64_t kDebuggerExec = 0x1FULL;
+  const auto pid = static_cast<uint32_t>(getpid());
+
+  std::vector<uint8_t> code_page(4096);
+  std::vector<uint8_t> trap_handler_page(4096);
+  // CREATE_QUEUE supplies this size per XCC, including empty XCC headers.
+  std::vector<uint8_t> cwsr(static_cast<size_t>(kCwsrSize) * soc_->num_xcds());
+  auto process = driver_->find_process(driver_->local_process_id());
+  ASSERT_NE(process, nullptr);
+  process->map_pages(kKernelAddress, code_page.data(), code_page.size());
+  process->map_pages(kTrapHandlerAddress, trap_handler_page.data(), trap_handler_page.size());
+  process->map_pages(kCwsrAddress, cwsr.data(), cwsr.size());
+
+  kfd_ioctl_runtime_enable_args runtime{};
+  runtime.mode_mask = KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &runtime), 0);
+
+  const int notifier = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(notifier, 0);
+  debug_fds_.push_back(notifier);
+
+  kfd_ioctl_dbg_trap_args enable{};
+  enable.pid = pid;
+  enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  enable.enable.dbg_fd = notifier;
+  enable.enable.exception_mask = KFD_EC_MASK(EC_QUEUE_WAVE_TRAP);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+
+  kfd_ioctl_set_trap_handler_args set_handler{};
+  set_handler.gpu_id = kGpuId;
+  set_handler.tba_addr = kTrapHandlerAddress;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_SET_TRAP_HANDLER, &set_handler), 0);
+
+  alignas(rocjitsu::amdgpu::kAqlPacketBytes) std::array<uint8_t, 4096> ring{};
+  uint64_t read_pointer = 0;
+  uint64_t write_pointer = 0;
+  kfd_ioctl_create_queue_args create{};
+  create.gpu_id = kGpuId;
+  create.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+  create.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+  create.ring_size = static_cast<uint32_t>(ring.size());
+  create.read_pointer_address = reinterpret_cast<uint64_t>(&read_pointer);
+  create.write_pointer_address = reinterpret_cast<uint64_t>(&write_pointer);
+  create.ctx_save_restore_address = kCwsrAddress;
+  create.ctx_save_restore_size = kCwsrSize;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+
+  rocjitsu::amdgpu::ComputeUnitCore *cu = nullptr;
+  soc_->for_each_cp([&](rocjitsu::amdgpu::CommandProcessor *cp) {
+    if (cu == nullptr && !cp->compute_units().empty()) {
+      cu = cp->compute_units().front();
+    }
+  });
+  ASSERT_NE(cu, nullptr);
+  (void)vm_write32(kKernelAddress, kSTrapBreakpoint, driver_->local_process_id());
+  (void)vm_write32(kKernelAddress + 4, kSEndpgm, driver_->local_process_id());
+  // The clobber stands in for the doorbell exchange the real ROCr handler runs
+  // through EXEC_LO, and lands before the halt so the snapshot is taken with
+  // the handler's mask live.
+  const uint32_t trap_handler[] = {
+      0x806C846Cu,              // s_add_u32 ttmp0, ttmp0, 4
+      0x826D806Du,              // s_addc_u32 ttmp1, ttmp1, 0
+      0xBEFE00FFu, 0xFFFFFFFFu, // s_mov_b32 exec_lo, 0xffffffff
+      0xBEF800FFu, 0x00002000u, // s_mov_b32 ttmp12, STATUS.HALT
+      0xBF900001u,              // s_sendmsg sendmsg(MSG_INTERRUPT)
+      0xB978F802u,              // s_setreg_b32 hwreg(HW_REG_STATUS), ttmp12
+      0xBE801F6Cu,              // s_rfe_b64 ttmp[0:1]
+  };
+  for (uint32_t i = 0; i < std::size(trap_handler); ++i) {
+    (void)vm_write32(kTrapHandlerAddress + i * 4, trap_handler[i], driver_->local_process_id());
+  }
+
+  auto *wave = cu->dispatch_wf(/*wg_id=*/0, kKernelAddress, /*sgprs=*/16, /*vgprs=*/4);
+  ASSERT_NE(wave, nullptr);
+  wave->set_process_id(driver_->local_process_id());
+  wave->set_queue_id(create.queue_id);
+  wave->set_dispatch_id(7);
+  wave->set_exec(kInterruptedExec);
+
+  // Consume EC_QUEUE_NEW the way rocdbgapi does at attach; until it is cleared
+  // the queue reads as invalid and cannot be suspended.
+  kfd_queue_snapshot_entry snapshot_entry{};
+  kfd_ioctl_dbg_trap_args snapshot{};
+  snapshot.pid = pid;
+  snapshot.op = KFD_IOC_DBG_TRAP_GET_QUEUE_SNAPSHOT;
+  snapshot.queue_snapshot.exception_mask = KFD_EC_MASK(EC_QUEUE_NEW);
+  snapshot.queue_snapshot.snapshot_buf_ptr = reinterpret_cast<uint64_t>(&snapshot_entry);
+  snapshot.queue_snapshot.num_queues = 1;
+  snapshot.queue_snapshot.entry_size = sizeof(snapshot_entry);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &snapshot), 0);
+
+  // Suspend after MSG_INTERRUPT, while the handler still owns the live mask.
+  // At s_rfe a pending debugger edit takes effect and the wave leaves the handler.
+  for (uint32_t i = 0; i < 10 && !wave->trap_interrupt_sent(); ++i) {
+    cu->step();
+  }
+  ASSERT_TRUE(wave->trap_interrupt_sent());
+  ASSERT_TRUE(wave->in_trap_handler());
+  ASSERT_EQ(wave->exec(), kHandlerExec);
+
+  uint32_t queue_id = create.queue_id;
+  kfd_ioctl_dbg_trap_args control{};
+  control.pid = pid;
+  control.op = KFD_IOC_DBG_TRAP_SUSPEND_QUEUES;
+  control.suspend_queues.queue_array_ptr = reinterpret_cast<uint64_t>(&queue_id);
+  control.suspend_queues.num_queues = 1;
+  control.suspend_queues.exception_mask = KFD_EC_MASK(EC_QUEUE_WAVE_TRAP);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &control), 1);
+
+  std::vector<rocjitsu::kmd::CwsrWaveState> states(1);
+  states[0].num_sgprs = 16;
+  states[0].num_vgprs = 4;
+  ASSERT_TRUE(rocjitsu::kmd::deserialize_queue_cwsr(
+      kCwsrAddress, kCwsrSize, states,
+      [&](uint64_t address) { return vm_read32(address, driver_->local_process_id()); },
+      rocjitsu::IsaFamily::Cdna4));
+  // The debugger sees the application's lanes, and the live register is
+  // untouched by having published them.
+  EXPECT_EQ(states[0].exec, kInterruptedExec);
+  EXPECT_EQ(wave->exec(), kHandlerExec);
+
+  if (edit) {
+    states[0].exec = kDebuggerExec;
+  }
+  ASSERT_TRUE(rocjitsu::kmd::serialize_queue_cwsr(
+                  kCwsrAddress, kCwsrSize, states,
+                  [&](uint64_t address, uint32_t value) {
+                    (void)vm_write32(address, value, driver_->local_process_id());
+                  },
+                  rocjitsu::IsaFamily::Cdna4)
+                  .ok);
+  control.op = KFD_IOC_DBG_TRAP_RESUME_QUEUES;
+  control.resume_queues.queue_array_ptr = reinterpret_cast<uint64_t>(&queue_id);
+  control.resume_queues.num_queues = 1;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &control), 1);
+
+  // The edit went to the shadow, so the handler is still running under its own
+  // mask and only installs the debugger's on s_rfe.
+  EXPECT_EQ(wave->exec(), kHandlerExec);
+
+  // STATUS is the same contract and the costlier half. Step the s_setreg that
+  // raises STATUS.HALT -- the handler announcing it wants the wave kept stopped
+  // -- and take another snapshot before s_rfe consumes it.
+  constexpr uint32_t kStatusHalt = 1u << 13;
+  cu->step();
+  ASSERT_TRUE(wave->in_trap_handler());
+  ASSERT_NE(wave->status_raw() & kStatusHalt, 0u);
+
+  control.op = KFD_IOC_DBG_TRAP_SUSPEND_QUEUES;
+  control.suspend_queues.queue_array_ptr = reinterpret_cast<uint64_t>(&queue_id);
+  control.suspend_queues.num_queues = 1;
+  control.suspend_queues.exception_mask = 0;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &control), 1);
+  ASSERT_TRUE(rocjitsu::kmd::deserialize_queue_cwsr(
+      kCwsrAddress, kCwsrSize, states,
+      [&](uint64_t address) { return vm_read32(address, driver_->local_process_id()); },
+      rocjitsu::IsaFamily::Cdna4));
+  // The wave has not stopped for the debugger yet -- the handler has only asked
+  // -- so the record describes it as running, exactly as it did before.
+  EXPECT_FALSE(states[0].wave_stopped);
+  ASSERT_TRUE(rocjitsu::kmd::serialize_queue_cwsr(
+                  kCwsrAddress, kCwsrSize, states,
+                  [&](uint64_t address, uint32_t value) {
+                    (void)vm_write32(address, value, driver_->local_process_id());
+                  },
+                  rocjitsu::IsaFamily::Cdna4)
+                  .ok);
+  control.op = KFD_IOC_DBG_TRAP_RESUME_QUEUES;
+  control.resume_queues.queue_array_ptr = reinterpret_cast<uint64_t>(&queue_id);
+  control.resume_queues.num_queues = 1;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &control), 1);
+  // Applying that record must not take the handler's HALT away. It used to, and
+  // s_rfe then resumed a wave the debugger was expecting to catch.
+  EXPECT_NE(wave->status_raw() & kStatusHalt, 0u);
+
+  for (uint32_t i = 0; i < 4 && wave->in_trap_handler(); ++i) {
+    cu->step();
+  }
+  EXPECT_FALSE(wave->in_trap_handler());
+  EXPECT_TRUE(wave->debug_halted());
+  EXPECT_EQ(wave->exec(), edit ? kDebuggerExec : kHandlerExec);
+}
+
+TEST_F(KfdIoctlTest, DbgTrapCwsrShadowsTrapHandlerRegistersAndRoutesDebuggerEdits) {
+  check_cwsr_handler_exec(true);
+}
+
+TEST_F(KfdIoctlTest, DbgTrapUneditedCwsrLeavesTheHandlersExecAtReturn) {
+  check_cwsr_handler_exec(false);
+}
+
+TEST_F(KfdIoctlTest, DbgTrapRejectedBreakpointDoesNotRetainAStaleEvent) {
+  constexpr uint64_t kKernelAddress = 0x600000000ULL;
+  constexpr uint64_t kTrapHandlerAddress = 0x600080000ULL;
+  constexpr uint64_t kCwsrAddress = 0x600100000ULL;
+  constexpr uint32_t kCwsrSize = 0x40000;
+  constexpr uint32_t kSTrapBreakpoint = 0xBF920001u;
+  constexpr uint32_t kSNop = 0xBF800000u;
+
+  std::vector<uint8_t> code_page(4096);
+  std::vector<uint8_t> trap_handler_page(4096);
+  std::vector<uint8_t> cwsr(static_cast<size_t>(kCwsrSize) * soc_->num_xcds());
+  auto process = driver_->find_process(driver_->local_process_id());
+  ASSERT_NE(process, nullptr);
+  process->map_pages(kKernelAddress, code_page.data(), code_page.size());
+  process->map_pages(kTrapHandlerAddress, trap_handler_page.data(), trap_handler_page.size());
+  process->map_pages(kCwsrAddress, cwsr.data(), cwsr.size());
+
+  kfd_ioctl_runtime_enable_args runtime{};
+  runtime.mode_mask = KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &runtime), 0);
+
+  const int notifier = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(notifier, 0);
+  debug_fds_.push_back(notifier);
+
+  kfd_ioctl_dbg_trap_args enable{};
+  enable.pid = static_cast<uint32_t>(getpid());
+  enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  enable.enable.dbg_fd = notifier;
+  enable.enable.exception_mask = KFD_EC_MASK(EC_QUEUE_WAVE_TRAP);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+
+  kfd_ioctl_set_trap_handler_args set_handler{};
+  set_handler.gpu_id = kGpuId;
+  set_handler.tba_addr = kTrapHandlerAddress;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_SET_TRAP_HANDLER, &set_handler), 0);
+
+  alignas(rocjitsu::amdgpu::kAqlPacketBytes) std::array<uint8_t, 4096> ring{};
+  uint64_t read_pointer = 0;
+  uint64_t write_pointer = 0;
+  kfd_ioctl_create_queue_args create{};
+  create.gpu_id = kGpuId;
+  create.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+  create.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+  create.ring_size = static_cast<uint32_t>(ring.size());
+  create.read_pointer_address = reinterpret_cast<uint64_t>(&read_pointer);
+  create.write_pointer_address = reinterpret_cast<uint64_t>(&write_pointer);
+  create.ctx_save_restore_address = kCwsrAddress;
+  create.ctx_save_restore_size = kCwsrSize;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+
+  kfd_queue_snapshot_entry snapshot_entry{};
+  kfd_ioctl_dbg_trap_args snapshot{};
+  snapshot.pid = static_cast<uint32_t>(getpid());
+  snapshot.op = KFD_IOC_DBG_TRAP_GET_QUEUE_SNAPSHOT;
+  snapshot.queue_snapshot.exception_mask = KFD_EC_MASK(EC_QUEUE_NEW);
+  snapshot.queue_snapshot.snapshot_buf_ptr = reinterpret_cast<uint64_t>(&snapshot_entry);
+  snapshot.queue_snapshot.num_queues = 1;
+  snapshot.queue_snapshot.entry_size = sizeof(snapshot_entry);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &snapshot), 0);
+
+  rocjitsu::amdgpu::ComputeUnitCore *cu = nullptr;
+  soc_->for_each_cp([&](rocjitsu::amdgpu::CommandProcessor *cp) {
+    if (cu == nullptr && !cp->compute_units().empty()) {
+      cu = cp->compute_units().front();
+    }
+  });
+  ASSERT_NE(cu, nullptr);
+  (void)vm_write32(kKernelAddress, kSTrapBreakpoint, driver_->local_process_id());
+  for (uint32_t offset = sizeof(uint32_t); offset < 16 * sizeof(uint32_t);
+       offset += sizeof(uint32_t)) {
+    (void)vm_write32(kKernelAddress + offset, kSNop, driver_->local_process_id());
+  }
+  const uint32_t trap_handler[] = {
+      0x806C846Cu,              // s_add_u32 ttmp0, ttmp0, 4
+      0x826D806Du,              // s_addc_u32 ttmp1, ttmp1, 0
+      0xBEF800FFu, 0x00002000u, // s_mov_b32 ttmp12, STATUS.HALT
+      0xBF900001u,              // s_sendmsg sendmsg(MSG_INTERRUPT)
+      0xB978F802u,              // s_setreg_b32 hwreg(HW_REG_STATUS), ttmp12
+      0xBE801F6Cu,              // s_rfe_b64 ttmp[0:1]
+  };
+  for (uint32_t index = 0; index < std::size(trap_handler); ++index) {
+    (void)vm_write32(kTrapHandlerAddress + index * sizeof(uint32_t), trap_handler[index],
+                     driver_->local_process_id());
+  }
+
+  auto *wave = cu->dispatch_wf(/*wg_id=*/0, kKernelAddress, /*sgprs=*/16, /*vgprs=*/4);
+  ASSERT_NE(wave, nullptr);
+  wave->set_process_id(driver_->local_process_id());
+  wave->set_queue_id(create.queue_id);
+  wave->set_dispatch_id(7);
+
+  // Lose the subscription after the trap was claimed. An ordinary breakpoint
+  // has no ROCr exception to route, so rolling its HALT back must also discard
+  // its debugger-only status rather than expose a trap after the wave advances.
+  driver_->set_debug_event_claim_mask_for_testing(0);
+  for (uint32_t step = 0; step < 16 && (wave->in_trap_handler() || wave->pc <= kKernelAddress + 4);
+       ++step) {
+    cu->step();
+  }
+  EXPECT_FALSE(wave->in_trap_handler());
+  EXPECT_FALSE(wave->debug_halted());
+  EXPECT_FALSE(wave->is_halted());
+  EXPECT_GT(wave->pc, kKernelAddress + 4);
+
+  uint64_t notifications = 0;
+  EXPECT_EQ(::read(notifier, &notifications, sizeof(notifications)), -1);
+  EXPECT_EQ(errno, EAGAIN);
+  kfd_ioctl_dbg_trap_args exceptions{};
+  exceptions.pid = static_cast<uint32_t>(getpid());
+  exceptions.op = KFD_IOC_DBG_TRAP_SET_EXCEPTIONS_ENABLED;
+  exceptions.set_exceptions_enabled.exception_mask = KFD_EC_MASK(EC_QUEUE_WAVE_TRAP);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &exceptions), 0);
+  EXPECT_EQ(::read(notifier, &notifications, sizeof(notifications)), -1);
+  EXPECT_EQ(errno, EAGAIN);
+
+  kfd_ioctl_dbg_trap_args query{};
+  query.pid = static_cast<uint32_t>(getpid());
+  query.op = KFD_IOC_DBG_TRAP_QUERY_DEBUG_EVENT;
+  query.query_debug_event.exception_mask = KFD_EC_MASK(EC_QUEUE_WAVE_TRAP);
+  EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &query), -EAGAIN);
+}
+
+TEST_F(KfdIoctlTest, DbgTrapFailedNotifierWriteRollsBackSingleStep) {
+  constexpr uint64_t kKernelAddress = 0x600000000ULL;
+  constexpr uint64_t kCwsrAddress = 0x600100000ULL;
+  constexpr uint32_t kCwsrSize = 0x40000;
+  constexpr uint32_t kSNop = 0xBF800000u;
+  constexpr uint32_t kTrapAfterInst = 1u << 25;
+
+  std::vector<uint8_t> code_page(4096);
+  std::vector<uint8_t> cwsr(static_cast<size_t>(kCwsrSize) * soc_->num_xcds());
+  auto process = driver_->find_process(driver_->local_process_id());
+  ASSERT_NE(process, nullptr);
+  process->map_pages(kKernelAddress, code_page.data(), code_page.size());
+  process->map_pages(kCwsrAddress, cwsr.data(), cwsr.size());
+
+  kfd_ioctl_runtime_enable_args runtime{};
+  runtime.mode_mask = KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &runtime), 0);
+
+  // ENABLE accepts a live writable descriptor. /dev/full satisfies that
+  // contract but deterministically refuses the later notification write.
+  const int failing_notifier = ::open("/dev/full", O_WRONLY | O_CLOEXEC | O_NONBLOCK);
+  ASSERT_GE(failing_notifier, 0);
+  debug_fds_.push_back(failing_notifier);
+  kfd_ioctl_dbg_trap_args enable{};
+  enable.pid = static_cast<uint32_t>(getpid());
+  enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  enable.enable.dbg_fd = failing_notifier;
+  enable.enable.exception_mask = KFD_EC_MASK(EC_QUEUE_WAVE_TRAP);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+
+  alignas(rocjitsu::amdgpu::kAqlPacketBytes) std::array<uint8_t, 4096> ring{};
+  uint64_t read_pointer = 0;
+  uint64_t write_pointer = 0;
+  kfd_ioctl_create_queue_args create{};
+  create.gpu_id = kGpuId;
+  create.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+  create.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+  create.ring_size = static_cast<uint32_t>(ring.size());
+  create.read_pointer_address = reinterpret_cast<uint64_t>(&read_pointer);
+  create.write_pointer_address = reinterpret_cast<uint64_t>(&write_pointer);
+  create.ctx_save_restore_address = kCwsrAddress;
+  create.ctx_save_restore_size = kCwsrSize;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+
+  kfd_queue_snapshot_entry snapshot_entry{};
+  kfd_ioctl_dbg_trap_args snapshot{};
+  snapshot.pid = static_cast<uint32_t>(getpid());
+  snapshot.op = KFD_IOC_DBG_TRAP_GET_QUEUE_SNAPSHOT;
+  snapshot.queue_snapshot.exception_mask = KFD_EC_MASK(EC_QUEUE_NEW);
+  snapshot.queue_snapshot.snapshot_buf_ptr = reinterpret_cast<uint64_t>(&snapshot_entry);
+  snapshot.queue_snapshot.num_queues = 1;
+  snapshot.queue_snapshot.entry_size = sizeof(snapshot_entry);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &snapshot), 0);
+
+  rocjitsu::amdgpu::ComputeUnitCore *cu = nullptr;
+  soc_->for_each_cp([&](rocjitsu::amdgpu::CommandProcessor *cp) {
+    if (cu == nullptr && !cp->compute_units().empty()) {
+      cu = cp->compute_units().front();
+    }
+  });
+  ASSERT_NE(cu, nullptr);
+  (void)vm_write32(kKernelAddress, kSNop, driver_->local_process_id());
+  (void)vm_write32(kKernelAddress + sizeof(uint32_t), kSNop, driver_->local_process_id());
+  auto *wave = cu->dispatch_wf(/*wg_id=*/0, kKernelAddress, /*sgprs=*/16, /*vgprs=*/4);
+  ASSERT_NE(wave, nullptr);
+  wave->set_process_id(driver_->local_process_id());
+  wave->set_queue_id(create.queue_id);
+  wave->set_dispatch_id(7);
+  wave->set_debug_single_step(true);
+
+  cu->step();
+  EXPECT_EQ(wave->pc, kKernelAddress + sizeof(uint32_t));
+  EXPECT_FALSE(wave->debug_halted());
+  EXPECT_FALSE(wave->debug_single_step());
+  EXPECT_EQ(wave->trapsts() & kTrapAfterInst, 0u);
+
+  kfd_ioctl_dbg_trap_args query{};
+  query.pid = static_cast<uint32_t>(getpid());
+  query.op = KFD_IOC_DBG_TRAP_QUERY_DEBUG_EVENT;
+  query.query_debug_event.exception_mask = KFD_EC_MASK(EC_QUEUE_WAVE_TRAP);
+  EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &query), -EAGAIN);
+
+  // Retained events are not rolled back when their wakeup fails, but the mask
+  // transition that attempted the wakeup must report the descriptor error.
+  kfd_ioctl_dbg_trap_args exceptions{};
+  exceptions.pid = static_cast<uint32_t>(getpid());
+  exceptions.op = KFD_IOC_DBG_TRAP_SET_EXCEPTIONS_ENABLED;
+  exceptions.set_exceptions_enabled.exception_mask = 0;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &exceptions), 0);
+  constexpr uint64_t kRetainedException = KFD_EC_MASK(EC_QUEUE_WAVE_MEMORY_VIOLATION);
+  EXPECT_FALSE(driver_->notify_debug_event_for_testing(create.queue_id, kRetainedException,
+                                                       /*retain_on_rejection=*/true));
+  exceptions.set_exceptions_enabled.exception_mask = kRetainedException;
+  // Stop retries before this failed write commits so QUERY cannot race a new
+  // pending notification claim that temporarily hides the retained event.
+  driver_->set_debug_notification_result_hook_for_testing([this](bool delivered) {
+    EXPECT_FALSE(delivered);
+    driver_->set_debug_notifier_dup_error_for_testing(EMFILE);
+  });
+  EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &exceptions), -ENOSPC);
+  driver_->set_debug_notification_result_hook_for_testing({});
+
+  query.query_debug_event.exception_mask = kRetainedException;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &query), 0);
+  EXPECT_EQ(query.query_debug_event.queue_id, create.queue_id);
+  EXPECT_EQ(query.query_debug_event.exception_mask, kRetainedException);
+  driver_->set_debug_notifier_dup_error_for_testing(std::nullopt);
+
+  // A failed notifier duplicate is just as observable as a failed write.
+  exceptions.set_exceptions_enabled.exception_mask = 0;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &exceptions), 0);
+  EXPECT_FALSE(driver_->notify_debug_event_for_testing(create.queue_id, kRetainedException,
+                                                       /*retain_on_rejection=*/true));
+  driver_->set_debug_notifier_dup_error_for_testing(EMFILE);
+  exceptions.set_exceptions_enabled.exception_mask = kRetainedException;
+  EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &exceptions), -EMFILE);
+  query.query_debug_event.exception_mask = kRetainedException;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &query), 0);
+  EXPECT_EQ(query.query_debug_event.queue_id, create.queue_id);
+  EXPECT_EQ(query.query_debug_event.exception_mask, kRetainedException);
+  driver_->set_debug_notifier_dup_error_for_testing(std::nullopt);
+}
+
+TEST_F(KfdIoctlTest, ConcurrentNotifierFailureCannotEraseSuccessfulPublication) {
+  constexpr uint64_t kCwsrAddress = 0x600100000ULL;
+  constexpr uint32_t kCwsrSize = 0x40000;
+  constexpr uint64_t kWaveTrap = KFD_EC_MASK(EC_QUEUE_WAVE_TRAP);
+
+  std::vector<uint8_t> cwsr(static_cast<size_t>(kCwsrSize) * soc_->num_xcds());
+  auto process = driver_->find_process(driver_->local_process_id());
+  ASSERT_NE(process, nullptr);
+  process->map_pages(kCwsrAddress, cwsr.data(), cwsr.size());
+
+  kfd_ioctl_runtime_enable_args runtime{};
+  runtime.mode_mask = KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &runtime), 0);
+
+  const int notifier = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(notifier, 0);
+  debug_fds_.push_back(notifier);
+  const uint64_t saturated = std::numeric_limits<uint64_t>::max() - 1;
+  ASSERT_EQ(::write(notifier, &saturated, sizeof(saturated)),
+            static_cast<ssize_t>(sizeof(saturated)));
+
+  kfd_ioctl_dbg_trap_args enable{};
+  enable.pid = static_cast<uint32_t>(getpid());
+  enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  enable.enable.dbg_fd = notifier;
+  enable.enable.exception_mask = kWaveTrap;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+
+  alignas(rocjitsu::amdgpu::kAqlPacketBytes) std::array<uint8_t, 4096> ring{};
+  uint64_t read_pointer = 0;
+  uint64_t write_pointer = 0;
+  kfd_ioctl_create_queue_args create{};
+  create.gpu_id = kGpuId;
+  create.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+  create.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+  create.ring_size = static_cast<uint32_t>(ring.size());
+  create.read_pointer_address = reinterpret_cast<uint64_t>(&read_pointer);
+  create.write_pointer_address = reinterpret_cast<uint64_t>(&write_pointer);
+  create.ctx_save_restore_address = kCwsrAddress;
+  create.ctx_save_restore_size = kCwsrSize;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+
+  kfd_queue_snapshot_entry snapshot_entry{};
+  kfd_ioctl_dbg_trap_args snapshot{};
+  snapshot.pid = static_cast<uint32_t>(getpid());
+  snapshot.op = KFD_IOC_DBG_TRAP_GET_QUEUE_SNAPSHOT;
+  snapshot.queue_snapshot.exception_mask = KFD_EC_MASK(EC_QUEUE_NEW);
+  snapshot.queue_snapshot.snapshot_buf_ptr = reinterpret_cast<uint64_t>(&snapshot_entry);
+  snapshot.queue_snapshot.num_queues = 1;
+  snapshot.queue_snapshot.entry_size = sizeof(snapshot_entry);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &snapshot), 0);
+
+  std::mutex hook_mutex;
+  std::condition_variable hook_cv;
+  bool failed_write_paused = false;
+  bool release_failed_write = false;
+  bool hook_timed_out = false;
+  driver_->set_debug_notification_result_hook_for_testing([&](bool delivered) {
+    if (delivered) {
+      return;
+    }
+    std::unique_lock<std::mutex> lock(hook_mutex);
+    failed_write_paused = true;
+    hook_cv.notify_all();
+    if (!hook_cv.wait_for(lock, std::chrono::seconds(1), [&] { return release_failed_write; })) {
+      hook_timed_out = true;
+    }
+  });
+
+  auto failed = std::async(std::launch::async, [&] {
+    return driver_->notify_debug_event_for_testing(create.queue_id, kWaveTrap,
+                                                   /*retain_on_rejection=*/false);
+  });
+  {
+    std::unique_lock<std::mutex> lock(hook_mutex);
+    if (!hook_cv.wait_for(lock, std::chrono::seconds(1), [&] { return failed_write_paused; })) {
+      release_failed_write = true;
+      hook_cv.notify_all();
+      lock.unlock();
+      failed.wait();
+      driver_->set_debug_notification_result_hook_for_testing({});
+      FAIL() << "failed notifier write did not reach its pre-rollback hook";
+    }
+  }
+
+  uint64_t drained = 0;
+  ASSERT_EQ(::read(notifier, &drained, sizeof(drained)), static_cast<ssize_t>(sizeof(drained)));
+  EXPECT_EQ(drained, saturated);
+  EXPECT_TRUE(driver_->notify_debug_event_for_testing(create.queue_id, kWaveTrap,
+                                                      /*retain_on_rejection=*/false));
+  uint64_t notifications = 0;
+  ASSERT_EQ(::read(notifier, &notifications, sizeof(notifications)),
+            static_cast<ssize_t>(sizeof(notifications)));
+  EXPECT_EQ(notifications, 1u);
+
+  {
+    std::lock_guard<std::mutex> lock(hook_mutex);
+    release_failed_write = true;
+    hook_cv.notify_all();
+  }
+  EXPECT_FALSE(failed.get());
+  EXPECT_FALSE(hook_timed_out);
+  driver_->set_debug_notification_result_hook_for_testing({});
+
+  kfd_ioctl_dbg_trap_args query{};
+  query.pid = static_cast<uint32_t>(getpid());
+  query.op = KFD_IOC_DBG_TRAP_QUERY_DEBUG_EVENT;
+  query.query_debug_event.exception_mask = kWaveTrap;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &query), 0);
+  EXPECT_EQ(query.query_debug_event.queue_id, create.queue_id);
+  EXPECT_EQ(query.query_debug_event.exception_mask, kWaveTrap);
+}
+
+TEST_F(KfdIoctlTest, DbgTrapSingleStepReportsWhilePeerWaveRuns) {
+  constexpr uint64_t kSteppingAddress = 0x600200000ULL;
+  constexpr uint64_t kPeerAddress = 0x600201000ULL;
+  constexpr uint64_t kCwsrAddress = 0x600300000ULL;
+  constexpr uint32_t kCwsrSize = 0x40000;
+  constexpr uint32_t kSNop = 0xBF800000u;
+  constexpr uint32_t kModeDebugEn = 1u << 11;
+  constexpr uint32_t kTrapAfterInst = 1u << 25;
+  constexpr uint32_t kStepCount = 5;
+  constexpr uint64_t kSteppingWaveId = 0x123456789ABCDEF0ULL;
+
+  std::vector<uint8_t> stepping_code(4096);
+  std::vector<uint8_t> peer_code(4096);
+  std::vector<uint8_t> cwsr(static_cast<size_t>(kCwsrSize) * soc_->num_xcds());
+  auto process = driver_->find_process(driver_->local_process_id());
+  ASSERT_NE(process, nullptr);
+  process->map_pages(kSteppingAddress, stepping_code.data(), stepping_code.size());
+  process->map_pages(kPeerAddress, peer_code.data(), peer_code.size());
+  process->map_pages(kCwsrAddress, cwsr.data(), cwsr.size());
+
+  kfd_ioctl_runtime_enable_args runtime{};
+  runtime.mode_mask = KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_RUNTIME_ENABLE, &runtime), 0);
+
+  const int notifier = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(notifier, 0);
+  debug_fds_.push_back(notifier);
+
+  kfd_ioctl_dbg_trap_args enable{};
+  enable.pid = static_cast<uint32_t>(getpid());
+  enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  enable.enable.dbg_fd = notifier;
+  enable.enable.exception_mask = KFD_EC_MASK(EC_QUEUE_WAVE_TRAP);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+
+  alignas(rocjitsu::amdgpu::kAqlPacketBytes) std::array<uint8_t, 4096> ring{};
+  uint64_t read_pointer = 0;
+  uint64_t write_pointer = 0;
+  kfd_ioctl_create_queue_args create{};
+  create.gpu_id = kGpuId;
+  create.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+  create.queue_percentage = 100;
+  create.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+  create.ring_size = static_cast<uint32_t>(ring.size());
+  create.read_pointer_address = reinterpret_cast<uint64_t>(&read_pointer);
+  create.write_pointer_address = reinterpret_cast<uint64_t>(&write_pointer);
+  create.ctx_save_restore_address = kCwsrAddress;
+  create.ctx_save_restore_size = kCwsrSize;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+
+  kfd_queue_snapshot_entry snapshot_entry{};
+  kfd_ioctl_dbg_trap_args snapshot{};
+  snapshot.pid = static_cast<uint32_t>(getpid());
+  snapshot.op = KFD_IOC_DBG_TRAP_GET_QUEUE_SNAPSHOT;
+  snapshot.queue_snapshot.exception_mask = KFD_EC_MASK(EC_QUEUE_NEW);
+  snapshot.queue_snapshot.snapshot_buf_ptr = reinterpret_cast<uint64_t>(&snapshot_entry);
+  snapshot.queue_snapshot.num_queues = 1;
+  snapshot.queue_snapshot.entry_size = sizeof(snapshot_entry);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &snapshot), 0);
+
+  rocjitsu::amdgpu::ComputeUnitCore *cu = nullptr;
+  soc_->for_each_cp([&](rocjitsu::amdgpu::CommandProcessor *cp) {
+    if (cu == nullptr && !cp->compute_units().empty()) {
+      cu = cp->compute_units().front();
+    }
+  });
+  ASSERT_NE(cu, nullptr);
+
+  for (uint32_t step = 0; step <= kStepCount; ++step) {
+    (void)vm_write32(kSteppingAddress + step * sizeof(uint32_t), kSNop,
+                     driver_->local_process_id());
+    (void)vm_write32(kPeerAddress + step * sizeof(uint32_t), kSNop, driver_->local_process_id());
+  }
+
+  auto *stepping = cu->dispatch_wf(/*wg_id=*/0, kSteppingAddress, /*sgprs=*/16, /*vgprs=*/4);
+  auto *peer = cu->dispatch_wf(/*wg_id=*/1, kPeerAddress, /*sgprs=*/16, /*vgprs=*/4);
+  ASSERT_NE(stepping, nullptr);
+  ASSERT_NE(peer, nullptr);
+  for (auto *wave : {stepping, peer}) {
+    wave->set_process_id(driver_->local_process_id());
+    wave->set_queue_id(create.queue_id);
+    wave->set_dispatch_id(7);
+  }
+  stepping->set_debug_single_step(true);
+
+  // Lose the debugger subscription at the exact claim-to-publication
+  // boundary. The completed step is still consumed, but its unpublished stop
+  // must be rolled back so the wave remains runnable and invisible to the
+  // debugger.
+  kfd_ioctl_dbg_trap_args exceptions{};
+  exceptions.pid = static_cast<uint32_t>(getpid());
+  exceptions.op = KFD_IOC_DBG_TRAP_SET_EXCEPTIONS_ENABLED;
+  driver_->set_debug_event_claim_mask_for_testing(0);
+  cu->step();
+  EXPECT_EQ(stepping->pc, kSteppingAddress + sizeof(uint32_t));
+  EXPECT_FALSE(stepping->debug_halted());
+  EXPECT_FALSE(stepping->debug_single_step());
+  EXPECT_EQ(stepping->trapsts() & kTrapAfterInst, 0u);
+  EXPECT_EQ(peer->pc, kPeerAddress + sizeof(uint32_t));
+  uint64_t rejected_notifications = 0;
+  EXPECT_EQ(::read(notifier, &rejected_notifications, sizeof(rejected_notifications)), -1);
+  EXPECT_EQ(errno, EAGAIN);
+  kfd_ioctl_dbg_trap_args rejected_query{};
+  rejected_query.pid = static_cast<uint32_t>(getpid());
+  rejected_query.op = KFD_IOC_DBG_TRAP_QUERY_DEBUG_EVENT;
+  EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &rejected_query), -EAGAIN);
+
+  exceptions.set_exceptions_enabled.exception_mask = KFD_EC_MASK(EC_QUEUE_WAVE_TRAP);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &exceptions), 0);
+
+  // Single-step is a synthetic debugger-only stop. Losing the subscription
+  // rolls it back, so re-enabling the mask must not surface a stale event for
+  // a wave that has continued past the reported PC.
+  uint64_t retained_notifications = 0;
+  EXPECT_EQ(::read(notifier, &retained_notifications, sizeof(retained_notifications)), -1);
+  EXPECT_EQ(errno, EAGAIN);
+  rejected_query.query_debug_event.exception_mask = KFD_EC_MASK(EC_QUEUE_WAVE_TRAP);
+  EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &rejected_query), -EAGAIN);
+
+  stepping->set_debug_single_step(true);
+
+  for (uint32_t step = 0; step < kStepCount; ++step) {
+    cu->step();
+
+    EXPECT_TRUE(stepping->debug_halted());
+    EXPECT_EQ(stepping->pc, kSteppingAddress + (step + 2) * sizeof(uint32_t));
+    EXPECT_FALSE(peer->debug_halted());
+    EXPECT_EQ(peer->pc, kPeerAddress + (step + 2) * sizeof(uint32_t));
+
+    uint64_t notifications = 0;
+    ASSERT_EQ(::read(notifier, &notifications, sizeof(notifications)),
+              static_cast<ssize_t>(sizeof(notifications)))
+        << strerror(errno);
+    EXPECT_EQ(notifications, 1u);
+
+    kfd_ioctl_dbg_trap_args query{};
+    query.pid = static_cast<uint32_t>(getpid());
+    query.op = KFD_IOC_DBG_TRAP_QUERY_DEBUG_EVENT;
+    query.query_debug_event.exception_mask = 0;
+    ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &query), 0);
+    EXPECT_EQ(query.query_debug_event.queue_id, create.queue_id);
+    EXPECT_NE(query.query_debug_event.exception_mask & KFD_EC_MASK(EC_QUEUE_WAVE_TRAP), 0u);
+
+    // A single-step trap signals an interrupt; it does not implicitly save the
+    // queue. The debugger's explicit suspension below is the publication point.
+    EXPECT_EQ(vm_read32(kCwsrAddress, driver_->local_process_id()), 0u);
+
+    uint32_t queue_id = create.queue_id;
+    kfd_ioctl_dbg_trap_args control{};
+    control.pid = static_cast<uint32_t>(getpid());
+    control.op = KFD_IOC_DBG_TRAP_SUSPEND_QUEUES;
+    control.suspend_queues.queue_array_ptr = reinterpret_cast<uint64_t>(&queue_id);
+    control.suspend_queues.num_queues = 1;
+    control.suspend_queues.exception_mask = KFD_EC_MASK(EC_QUEUE_WAVE_TRAP);
+    ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &control), 1);
+    EXPECT_EQ(vm_read32(kCwsrAddress, driver_->local_process_id()), 0x100u);
+
+    // Model rocdbgapi selecting this wave for another scheduler-locked step.
+    // Its CWSR writes are consumed by RESUME_QUEUES each cycle.
+    std::vector<rocjitsu::kmd::CwsrWaveState> states(2);
+    for (auto &state : states) {
+      state.num_sgprs = 16;
+      state.num_vgprs = 4;
+    }
+    ASSERT_TRUE(rocjitsu::kmd::deserialize_queue_cwsr(
+        kCwsrAddress, kCwsrSize, states,
+        [&](uint64_t address) { return vm_read32(address, driver_->local_process_id()); },
+        rocjitsu::IsaFamily::Cdna4));
+    auto selected = std::ranges::find_if(states, [&](const auto &state) {
+      return step == 0 ? state.group_ids[0] == 0 && state.wave_in_group == 0
+                       : state.wave_id == kSteppingWaveId;
+    });
+    ASSERT_NE(selected, states.end());
+    EXPECT_EQ(selected->pc, kSteppingAddress + (step + 2) * sizeof(uint32_t));
+    selected->wave_id = kSteppingWaveId;
+    if (step != 0) {
+      selected->queue_packet_id = 100 + step;
+      selected->group_ids = {200 + step, 300 + step, 400 + step};
+      selected->wave_in_group = 10 + step;
+    }
+    selected->wave_stopped = false;
+    selected->mode |= kModeDebugEn;
+    selected->trapsts &= ~kTrapAfterInst;
+    ASSERT_TRUE(rocjitsu::kmd::serialize_queue_cwsr(
+                    kCwsrAddress, kCwsrSize, states,
+                    [&](uint64_t address, uint32_t value) {
+                      (void)vm_write32(address, value, driver_->local_process_id());
+                    },
+                    rocjitsu::IsaFamily::Cdna4)
+                    .ok);
+    control.op = KFD_IOC_DBG_TRAP_RESUME_QUEUES;
+    control.resume_queues.queue_array_ptr = reinterpret_cast<uint64_t>(&queue_id);
+    control.resume_queues.num_queues = 1;
+    ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &control), 1);
+    EXPECT_EQ(stepping->debug_wave_id(), kSteppingWaveId);
+    if (step != 0) {
+      EXPECT_EQ(stepping->queue_packet_id(), 100 + step);
+    }
+    EXPECT_TRUE(stepping->debug_single_step());
+    EXPECT_FALSE(stepping->debug_halted());
+    EXPECT_FALSE(peer->debug_halted());
+
+    if (step + 1 == kStepCount) {
+      control = {};
+      control.pid = static_cast<uint32_t>(getpid());
+      control.op = KFD_IOC_DBG_TRAP_SUSPEND_QUEUES;
+      control.suspend_queues.queue_array_ptr = reinterpret_cast<uint64_t>(&queue_id);
+      control.suspend_queues.num_queues = 1;
+      ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &control), 1);
+      ASSERT_TRUE(rocjitsu::kmd::deserialize_queue_cwsr(
+          kCwsrAddress, kCwsrSize, states,
+          [&](uint64_t address) { return vm_read32(address, driver_->local_process_id()); },
+          rocjitsu::IsaFamily::Cdna4));
+      auto stopped_peer = std::ranges::find_if(
+          states, [&](const auto &state) { return state.wave_id != kSteppingWaveId; });
+      ASSERT_NE(stopped_peer, states.end());
+      stopped_peer->wave_stopped = true;
+      stopped_peer->mode |= kModeDebugEn;
+      peer->set_fatal_exception_pending(true);
+      ASSERT_TRUE(rocjitsu::kmd::serialize_queue_cwsr(
+                      kCwsrAddress, kCwsrSize, states,
+                      [&](uint64_t address, uint32_t value) {
+                        (void)vm_write32(address, value, driver_->local_process_id());
+                      },
+                      rocjitsu::IsaFamily::Cdna4)
+                      .ok);
+      control.op = KFD_IOC_DBG_TRAP_RESUME_QUEUES;
+      control.resume_queues.queue_array_ptr = reinterpret_cast<uint64_t>(&queue_id);
+      control.resume_queues.num_queues = 1;
+      ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &control), 1);
+      EXPECT_TRUE(peer->debug_halted());
+      EXPECT_TRUE(peer->debug_suspended());
+      EXPECT_FALSE(peer->debug_single_step());
+      bool queue_suspended = false;
+      soc_->for_each_cp([&](rocjitsu::amdgpu::CommandProcessor *cp) {
+        queue_suspended |=
+            cp->queue_debug_suspended_for_test(create.queue_id, driver_->local_process_id());
+      });
+      EXPECT_TRUE(queue_suspended);
+      // RESUME ends the full queue suspension even though a halted peer keeps
+      // the launch gate closed. The other wave runs, so a runtime capture must
+      // first explicitly pause it rather than return a partial image.
+      kfd_ioctl_get_queue_wave_state_args state{};
+      state.queue_id = create.queue_id;
+      state.ctl_stack_address = kCwsrAddress;
+      EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_GET_QUEUE_WAVE_STATE, &state), -EINVAL);
+    }
+
+    // Clear the header sentinel only, so the next completion proves that
+    // notification remains independent from CWSR serialization.
+    (void)vm_write32(kCwsrAddress, 0, driver_->local_process_id());
+  }
+}
+
+TEST_F(KfdIoctlTest, RuntimeQueryCoordinatesWithExternalDebuggerContextEdits) {
+  constexpr uint32_t area_size = 0x10000;
+  const size_t save_bytes = area_size * soc_->num_xcds();
+  void *save = mmap(nullptr, save_bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  ASSERT_NE(save, MAP_FAILED);
+  struct MappingGuard {
+    void *address;
+    size_t size;
+    ~MappingGuard() { munmap(address, size); }
+  } mapping{save, save_bytes};
+  pid_t child = fork();
+  ASSERT_GE(child, 0);
+  if (child == 0) {
+    for (;;) {
+      pause();
+    }
+  }
+  ChildProcessGuard child_guard(child);
+  ASSERT_EQ(ptrace(PTRACE_ATTACH, child, nullptr, nullptr), 0);
+  int child_status = 0;
+  ASSERT_EQ(waitpid(child, &child_status, 0), child);
+  ASSERT_TRUE(WIFSTOPPED(child_status));
+  rocjitsu::SimulatedKfd daemon(*soc_, /*daemon_mode=*/true);
+  const uint32_t debugger = daemon.open_process(getpid());
+  const uint32_t inferior = daemon.open_process(child);
+  ASSERT_NE(debugger, 0u);
+  ASSERT_NE(inferior, 0u);
+  auto process = daemon.find_process(inferior);
+  const uint64_t context = reinterpret_cast<uint64_t>(save);
+  process->map_pages(context, save, save_bytes);
+  kfd_ioctl_runtime_enable_args runtime{};
+  runtime.mode_mask = KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK;
+  ASSERT_EQ(daemon.ioctl(inferior, AMDKFD_IOC_RUNTIME_ENABLE, &runtime), 0);
+  kfd_ioctl_dbg_trap_args enable{};
+  enable.pid = static_cast<uint32_t>(child);
+  enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  enable.enable.dbg_fd = make_debug_fd();
+  ASSERT_EQ(daemon_debug_enable(daemon, debugger, enable), 0);
+  alignas(64) std::array<hsa_kernel_dispatch_packet_t, 64> ring{};
+  uint64_t read_pointer = 0, write_pointer = 0;
+  kfd_ioctl_create_queue_args create{};
+  create.gpu_id = 0;
+  create.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+  create.queue_percentage = 100;
+  create.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+  create.ring_size = sizeof(ring);
+  create.read_pointer_address = reinterpret_cast<uint64_t>(&read_pointer);
+  create.write_pointer_address = reinterpret_cast<uint64_t>(&write_pointer);
+  create.ctx_save_restore_address = context;
+  create.ctx_save_restore_size = area_size;
+  create.ctl_stack_size = 4096;
+  ASSERT_EQ(daemon.ioctl(inferior, AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+  kfd_queue_snapshot_entry entry{};
+  kfd_ioctl_dbg_trap_args snapshot{};
+  snapshot.pid = static_cast<uint32_t>(child);
+  snapshot.op = KFD_IOC_DBG_TRAP_GET_QUEUE_SNAPSHOT;
+  snapshot.queue_snapshot.exception_mask = KFD_EC_MASK(EC_QUEUE_NEW);
+  snapshot.queue_snapshot.snapshot_buf_ptr = reinterpret_cast<uint64_t>(&entry);
+  snapshot.queue_snapshot.num_queues = 1;
+  snapshot.queue_snapshot.entry_size = sizeof(entry);
+  ASSERT_EQ(daemon.ioctl(debugger, AMDKFD_IOC_DBG_TRAP, &snapshot), 0);
+  auto *cu = soc_->xcd(0)->command_processor()->compute_units().front();
+  auto *wave = cu->dispatch_wf(0, 0x12340000, 16, 4);
+  ASSERT_NE(wave, nullptr);
+  wave->set_process_id(inferior);
+  wave->set_queue_id(create.queue_id);
+  kfd_ioctl_update_queue_args update{};
+  update.queue_id = create.queue_id;
+  update.ring_base_address = create.ring_base_address;
+  update.ring_size = create.ring_size;
+  update.queue_percentage = 0;
+  ASSERT_EQ(daemon.ioctl(inferior, AMDKFD_IOC_UPDATE_QUEUE, &update), 0);
+  std::promise<void> query_entered, query_continue, debugger_entered;
+  auto proceed = query_continue.get_future().share();
+  daemon.set_queue_wave_state_hook_for_testing([&] {
+    query_entered.set_value();
+    proceed.wait();
+  });
+  kfd_ioctl_get_queue_wave_state_args state{};
+  state.queue_id = create.queue_id;
+  state.ctl_stack_address = context;
+  auto query = std::async(std::launch::async, [&] {
+    return daemon.ioctl(inferior, AMDKFD_IOC_GET_QUEUE_WAVE_STATE, &state);
+  });
+  const auto entered = query_entered.get_future().wait_for(std::chrono::seconds(5));
+  if (entered != std::future_status::ready) {
+    query_continue.set_value();
+    EXPECT_EQ(query.get(), 0);
+    FAIL() << "Runtime query never reached its ownership check";
+    return;
+  }
+  uint32_t queue_id = create.queue_id;
+  kfd_ioctl_dbg_trap_args control{};
+  control.pid = static_cast<uint32_t>(child);
+  control.op = KFD_IOC_DBG_TRAP_SUSPEND_QUEUES;
+  control.suspend_queues.queue_array_ptr = reinterpret_cast<uint64_t>(&queue_id);
+  control.suspend_queues.num_queues = 1;
+  auto suspension = std::async(std::launch::async, [&] {
+    debugger_entered.set_value();
+    return daemon.ioctl(debugger, AMDKFD_IOC_DBG_TRAP, &control);
+  });
+  debugger_entered.get_future().wait();
+  const auto suspension_status = suspension.wait_for(std::chrono::milliseconds(100));
+  EXPECT_EQ(suspension_status, std::future_status::timeout);
+  auto edit_pc = [&] {
+    auto *bytes = static_cast<uint8_t *>(save);
+    uint32_t end = 0;
+    std::memcpy(&end, bytes + 8, sizeof(end));
+    EXPECT_GT(end, 64u + 128u);
+    if (end > 64u + 128u) {
+      constexpr uint32_t edited_pc = 0x12348000;
+      std::memcpy(bytes + end - 64 - 128 + 4, &edited_pc, sizeof(edited_pc));
+    }
+  };
+  if (suspension_status == std::future_status::ready) {
+    // Reproduce the old interleaving: debugger edits after the runtime checked
+    // ownership, then that pending runtime publication overwrites the edit.
+    EXPECT_EQ(suspension.get(), 1);
+    edit_pc();
+    query_continue.set_value();
+    EXPECT_EQ(query.get(), 0);
+  } else {
+    query_continue.set_value();
+    EXPECT_EQ(query.get(), 0);
+    EXPECT_EQ(suspension.get(), 1);
+    edit_pc();
+  }
+  daemon.set_queue_wave_state_hook_for_testing(nullptr);
+  control.op = KFD_IOC_DBG_TRAP_RESUME_QUEUES;
+  control.resume_queues.queue_array_ptr = reinterpret_cast<uint64_t>(&queue_id);
+  control.resume_queues.num_queues = 1;
+  EXPECT_EQ(daemon.ioctl(debugger, AMDKFD_IOC_DBG_TRAP, &control), 1);
+  EXPECT_EQ(wave->pc, 0x12348000u);
+  EXPECT_EQ(daemon.close(debugger), 0);
+  EXPECT_EQ(daemon.close(inferior), 0);
+}
+
+TEST_F(KfdIoctlTest, DbgTrapCrossProcessEnableAuthorizedByPtrace) {
+  pid_t child = fork();
+  ASSERT_GE(child, 0);
+  if (child == 0) {
+    for (;;) {
+      pause();
+    }
+    _exit(0);
+  }
+  ChildProcessGuard child_guard(child);
+
+  rocjitsu::SimulatedKfd daemon(*soc_, /*daemon_mode=*/true);
+  uint32_t debugger = daemon.open_process(getpid());
+  uint32_t inferior = daemon.open_process(child);
+  ASSERT_NE(debugger, 0u);
+  ASSERT_NE(inferior, 0u);
+
+  auto enable_from_debugger = [&]() {
+    kfd_ioctl_dbg_trap_args en{};
+    en.pid = static_cast<uint32_t>(child);
+    en.op = KFD_IOC_DBG_TRAP_ENABLE;
+    en.enable.dbg_fd = KFD_INVALID_FD;
+    return daemon.ioctl(debugger, AMDKFD_IOC_DBG_TRAP, &en);
+  };
+
+  EXPECT_EQ(enable_from_debugger(), -EPERM);
+
+  ASSERT_EQ(ptrace(PTRACE_ATTACH, child, nullptr, nullptr), 0) << strerror(errno);
+  int status = 0;
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+  ASSERT_TRUE(WIFSTOPPED(status));
+
+  int dbg_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(dbg_fd, 0);
+  kfd_ioctl_dbg_trap_args en{};
+  en.pid = static_cast<uint32_t>(child);
+  en.op = KFD_IOC_DBG_TRAP_ENABLE;
+  en.enable.dbg_fd = static_cast<uint32_t>(dbg_fd);
+  const int enable_result = daemon_debug_enable(daemon, debugger, en);
+  if (enable_result != 0) {
+    close(dbg_fd);
+  }
+  ASSERT_EQ(enable_result, 0);
+
+  kfd_ioctl_dbg_trap_args exceptions{};
+  exceptions.pid = static_cast<uint32_t>(child);
+  exceptions.op = KFD_IOC_DBG_TRAP_SET_EXCEPTIONS_ENABLED;
+  exceptions.set_exceptions_enabled.exception_mask = 0x1234;
+  EXPECT_EQ(daemon.ioctl(debugger, AMDKFD_IOC_DBG_TRAP, &exceptions), 0);
+
+  EXPECT_EQ(ptrace(PTRACE_DETACH, child, nullptr, nullptr), 0);
+
+  daemon.close(debugger);
+  daemon.close(inferior);
+}
+
+// A session can be enabled before the inferior opens /dev/kfd. Once that
+// inferior exits, DISABLE must release the stale session/notifier but still
+// return ESRCH, matching the kernel's target-liveness check.
+TEST_F(KfdIoctlTest, DbgTrapExitedTargetDisableReturnsESRCHAndReleasesSession) {
+  pid_t child = fork();
+  ASSERT_GE(child, 0);
+  if (child == 0) {
+    for (;;) {
+      pause();
+    }
+    _exit(0);
+  }
+  ChildProcessGuard child_guard(child);
+
+  rocjitsu::SimulatedKfd daemon(*soc_, /*daemon_mode=*/true);
+  uint32_t debugger = daemon.open_process(getpid());
+  ASSERT_NE(debugger, 0u);
+  // Deliberately do NOT open_process(child): the inferior has not connected to
+  // /dev/kfd, so it has no KfdProcess.
+
+  ASSERT_EQ(ptrace(PTRACE_ATTACH, child, nullptr, nullptr), 0) << strerror(errno);
+  int status = 0;
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+  ASSERT_TRUE(WIFSTOPPED(status));
+
+  int dbg_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(dbg_fd, 0);
+  kfd_ioctl_dbg_trap_args en{};
+  en.pid = static_cast<uint32_t>(child);
+  en.op = KFD_IOC_DBG_TRAP_ENABLE;
+  en.enable.dbg_fd = static_cast<uint32_t>(dbg_fd);
+  ASSERT_EQ(daemon_debug_enable(daemon, debugger, en), 0);
+
+  ASSERT_EQ(kill(child, SIGKILL), 0);
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+
+  // A pidfd distinguishes this exited target from a future process that reuses
+  // its numeric pid. DISABLE reaps the stale session and owned notifier.
+  kfd_ioctl_dbg_trap_args dis{};
+  dis.pid = static_cast<uint32_t>(child);
+  dis.op = KFD_IOC_DBG_TRAP_DISABLE;
+  EXPECT_EQ(daemon.ioctl(debugger, AMDKFD_IOC_DBG_TRAP, &dis), -ESRCH);
+  EXPECT_EQ(fcntl(dbg_fd, F_GETFD), -1);
+  EXPECT_EQ(errno, EBADF);
+
+  daemon.close(debugger);
+}
+
+TEST_F(KfdIoctlTest, DbgTrapIdentityChangeDuringAuthorizationReturnsESRCH) {
+  pid_t child = fork();
+  ASSERT_GE(child, 0);
+  if (child == 0) {
+    for (;;) {
+      pause();
+    }
+  }
+  ChildProcessGuard child_guard(child);
+
+  ASSERT_EQ(ptrace(PTRACE_ATTACH, child, nullptr, nullptr), 0) << strerror(errno);
+  int status = 0;
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+  ASSERT_TRUE(WIFSTOPPED(status));
+
+  bool hook_ran = false;
+  rocjitsu::SimulatedKfd daemon(*soc_, /*daemon_mode=*/true, [&] {
+    hook_ran = true;
+    ASSERT_EQ(kill(child, SIGKILL), 0);
+    ASSERT_EQ(waitpid(child, &status, 0), child);
+  });
+  uint32_t debugger = daemon.open_process(getpid());
+  ASSERT_NE(debugger, 0u);
+
+  int dbg_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(dbg_fd, 0);
+  kfd_ioctl_dbg_trap_args en{};
+  en.pid = static_cast<uint32_t>(child);
+  en.op = KFD_IOC_DBG_TRAP_ENABLE;
+  en.enable.dbg_fd = static_cast<uint32_t>(dbg_fd);
+
+  EXPECT_EQ(daemon.ioctl(debugger, AMDKFD_IOC_DBG_TRAP, &en), -ESRCH);
+  EXPECT_TRUE(hook_ran);
+  EXPECT_NE(fcntl(dbg_fd, F_GETFD), -1) << "failed ENABLE must not adopt the notifier";
+  ::close(dbg_fd);
+  daemon.close(debugger);
+}
+
+TEST_F(KfdIoctlTest, DbgTrapExitedTargetReturnsESRCHBeforePtraceAuthorization) {
+  pid_t child = fork();
+  ASSERT_GE(child, 0);
+  if (child == 0) {
+    for (;;) {
+      pause();
+    }
+  }
+  ChildProcessGuard child_guard(child);
+
+  rocjitsu::SimulatedKfd daemon(*soc_, /*daemon_mode=*/true);
+  uint32_t debugger = daemon.open_process(getpid());
+  ASSERT_NE(debugger, 0u);
+
+  ASSERT_EQ(ptrace(PTRACE_ATTACH, child, nullptr, nullptr), 0) << strerror(errno);
+  int status = 0;
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+  ASSERT_TRUE(WIFSTOPPED(status));
+
+  int dbg_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(dbg_fd, 0);
+  kfd_ioctl_dbg_trap_args en{};
+  en.pid = static_cast<uint32_t>(child);
+  en.op = KFD_IOC_DBG_TRAP_ENABLE;
+  en.enable.dbg_fd = static_cast<uint32_t>(dbg_fd);
+  ASSERT_EQ(daemon_debug_enable(daemon, debugger, en), 0);
+
+  ASSERT_EQ(kill(child, SIGKILL), 0);
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+
+  for (int attempt = 0; attempt < 100 && fcntl(dbg_fd, F_GETFD) != -1; ++attempt) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  EXPECT_EQ(fcntl(dbg_fd, F_GETFD), -1) << "target-exit reaper did not release notifier";
+  EXPECT_EQ(errno, EBADF);
+
+  kfd_ioctl_dbg_trap_args op{};
+  op.pid = static_cast<uint32_t>(child);
+  op.op = KFD_IOC_DBG_TRAP_SET_EXCEPTIONS_ENABLED;
+  EXPECT_EQ(daemon.ioctl(debugger, AMDKFD_IOC_DBG_TRAP, &op), -ESRCH);
+  daemon.close(debugger);
+}
+
+TEST_F(KfdIoctlTest, DbgTrapSessionSurvivesTargetKfdConnectionClose) {
+  pid_t child = fork();
+  ASSERT_GE(child, 0);
+  if (child == 0) {
+    for (;;) {
+      pause();
+    }
+  }
+  ChildProcessGuard child_guard(child);
+
+  rocjitsu::SimulatedKfd daemon(*soc_, /*daemon_mode=*/true);
+  uint32_t debugger = daemon.open_process(getpid());
+  uint32_t inferior = daemon.open_process(child);
+  ASSERT_NE(debugger, 0u);
+  ASSERT_NE(inferior, 0u);
+
+  ASSERT_EQ(ptrace(PTRACE_ATTACH, child, nullptr, nullptr), 0) << strerror(errno);
+  int status = 0;
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+
+  int dbg_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(dbg_fd, 0);
+  kfd_ioctl_dbg_trap_args en{};
+  en.pid = static_cast<uint32_t>(child);
+  en.op = KFD_IOC_DBG_TRAP_ENABLE;
+  en.enable.dbg_fd = static_cast<uint32_t>(dbg_fd);
+  ASSERT_EQ(daemon_debug_enable(daemon, debugger, en), 0);
+
+  ASSERT_EQ(daemon.close(inferior), 0);
+  kfd_ioctl_dbg_trap_args op{};
+  op.pid = static_cast<uint32_t>(child);
+  op.op = KFD_IOC_DBG_TRAP_SET_EXCEPTIONS_ENABLED;
+  EXPECT_EQ(daemon.ioctl(debugger, AMDKFD_IOC_DBG_TRAP, &op), 0);
+
+  kfd_ioctl_dbg_trap_args dis{};
+  dis.pid = static_cast<uint32_t>(child);
+  dis.op = KFD_IOC_DBG_TRAP_DISABLE;
+  EXPECT_EQ(daemon.ioctl(debugger, AMDKFD_IOC_DBG_TRAP, &dis), 0);
+  EXPECT_EQ(ptrace(PTRACE_DETACH, child, nullptr, nullptr), 0);
+  daemon.close(debugger);
+}
+
+TEST_F(KfdIoctlTest, DbgTrapDisableAfterTargetKfdCloseAndExitReturnsESRCH) {
+  pid_t child = fork();
+  ASSERT_GE(child, 0);
+  if (child == 0) {
+    for (;;) {
+      pause();
+    }
+  }
+  ChildProcessGuard child_guard(child);
+
+  rocjitsu::SimulatedKfd daemon(*soc_, /*daemon_mode=*/true);
+  uint32_t debugger = daemon.open_process(getpid());
+  uint32_t inferior = daemon.open_process(child);
+  ASSERT_NE(debugger, 0u);
+  ASSERT_NE(inferior, 0u);
+
+  ASSERT_EQ(ptrace(PTRACE_ATTACH, child, nullptr, nullptr), 0) << strerror(errno);
+  int status = 0;
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+
+  int dbg_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(dbg_fd, 0);
+  kfd_ioctl_dbg_trap_args en{};
+  en.pid = static_cast<uint32_t>(child);
+  en.op = KFD_IOC_DBG_TRAP_ENABLE;
+  en.enable.dbg_fd = static_cast<uint32_t>(dbg_fd);
+  ASSERT_EQ(daemon_debug_enable(daemon, debugger, en), 0);
+
+  ASSERT_EQ(daemon.close(inferior), 0);
+  ASSERT_EQ(kill(child, SIGKILL), 0);
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+
+  kfd_ioctl_dbg_trap_args dis{};
+  dis.pid = static_cast<uint32_t>(child);
+  dis.op = KFD_IOC_DBG_TRAP_DISABLE;
+  EXPECT_EQ(daemon.ioctl(debugger, AMDKFD_IOC_DBG_TRAP, &dis), -ESRCH);
+  EXPECT_EQ(daemon.ioctl(debugger, AMDKFD_IOC_DBG_TRAP, &dis), -ESRCH);
+  daemon.close(debugger);
+}
+
+TEST_F(KfdIoctlTest, DbgTrapDisableWithoutSessionReportsZombieAsExited) {
+  pid_t child = fork();
+  ASSERT_GE(child, 0);
+  if (child == 0) {
+    _exit(0);
+  }
+
+  siginfo_t info{};
+  ASSERT_EQ(waitid(P_PID, child, &info, WEXITED | WNOWAIT), 0);
+
+  rocjitsu::SimulatedKfd daemon(*soc_, /*daemon_mode=*/true);
+  uint32_t debugger = daemon.open_process(getpid());
+  ASSERT_NE(debugger, 0u);
+
+  kfd_ioctl_dbg_trap_args dis{};
+  dis.pid = static_cast<uint32_t>(child);
+  dis.op = KFD_IOC_DBG_TRAP_DISABLE;
+  EXPECT_EQ(daemon.ioctl(debugger, AMDKFD_IOC_DBG_TRAP, &dis), -ESRCH);
+
+  int status = 0;
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+  daemon.close(debugger);
+}
+
+TEST_F(KfdIoctlTest, DbgTrapSessionSurvivesDebuggerKfdConnectionClose) {
+  pid_t child = fork();
+  ASSERT_GE(child, 0);
+  if (child == 0) {
+    for (;;) {
+      pause();
+    }
+  }
+  ChildProcessGuard child_guard(child);
+
+  rocjitsu::SimulatedKfd daemon(*soc_, /*daemon_mode=*/true);
+  uint32_t debugger = daemon.open_process(getpid());
+  ASSERT_NE(debugger, 0u);
+
+  ASSERT_EQ(ptrace(PTRACE_ATTACH, child, nullptr, nullptr), 0) << strerror(errno);
+  int status = 0;
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+
+  int dbg_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(dbg_fd, 0);
+  kfd_ioctl_dbg_trap_args en{};
+  en.pid = static_cast<uint32_t>(child);
+  en.op = KFD_IOC_DBG_TRAP_ENABLE;
+  en.enable.dbg_fd = static_cast<uint32_t>(dbg_fd);
+  ASSERT_EQ(daemon_debug_enable(daemon, debugger, en), 0);
+
+  ASSERT_EQ(daemon.close(debugger), 0);
+  debugger = daemon.open_process(getpid());
+  ASSERT_NE(debugger, 0u);
+  kfd_ioctl_dbg_trap_args op{};
+  op.pid = static_cast<uint32_t>(child);
+  op.op = KFD_IOC_DBG_TRAP_SET_EXCEPTIONS_ENABLED;
+  EXPECT_EQ(daemon.ioctl(debugger, AMDKFD_IOC_DBG_TRAP, &op), 0);
+
+  kfd_ioctl_dbg_trap_args dis{};
+  dis.pid = static_cast<uint32_t>(child);
+  dis.op = KFD_IOC_DBG_TRAP_DISABLE;
+  EXPECT_EQ(daemon.ioctl(debugger, AMDKFD_IOC_DBG_TRAP, &dis), 0);
+  EXPECT_EQ(ptrace(PTRACE_DETACH, child, nullptr, nullptr), 0);
+  daemon.close(debugger);
+}
+
+TEST_F(KfdIoctlTest, DbgTrapDebuggerExitReapsSessionAndAllowsReenable) {
+  int debugger_ready[2];
+  ASSERT_EQ(pipe2(debugger_ready, O_CLOEXEC), 0);
+
+  pid_t debugger_pid = fork();
+  ASSERT_GE(debugger_pid, 0);
+  if (debugger_pid == 0) {
+    ::close(debugger_ready[0]);
+    int target_ready[2];
+    if (pipe2(target_ready, O_CLOEXEC) != 0) {
+      _exit(2);
+    }
+
+    pid_t target_pid = fork();
+    if (target_pid < 0) {
+      _exit(3);
+    }
+    if (target_pid == 0) {
+      ::close(target_ready[0]);
+      ::close(debugger_ready[1]);
+      if (prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY) != 0) {
+        _exit(4);
+      }
+      const char ready = 1;
+      if (::write(target_ready[1], &ready, sizeof(ready)) != sizeof(ready)) {
+        _exit(5);
+      }
+      for (;;) {
+        pause();
+      }
+    }
+
+    auto fail = [&](int code) {
+      kill(target_pid, SIGKILL);
+      while (waitpid(target_pid, nullptr, 0) == -1 && errno == EINTR) {
+      }
+      _exit(code);
+    };
+    ::close(target_ready[1]);
+    char ready = 0;
+    if (::read(target_ready[0], &ready, sizeof(ready)) != sizeof(ready)) {
+      fail(6);
+    }
+    if (ptrace(PTRACE_ATTACH, target_pid, nullptr, nullptr) != 0) {
+      fail(7);
+    }
+    int status = 0;
+    if (waitpid(target_pid, &status, 0) != target_pid || !WIFSTOPPED(status)) {
+      fail(8);
+    }
+    if (::write(debugger_ready[1], &target_pid, sizeof(target_pid)) != sizeof(target_pid)) {
+      fail(9);
+    }
+    for (;;) {
+      pause();
+    }
+  }
+  ChildProcessGuard debugger_guard(debugger_pid);
+  ::close(debugger_ready[1]);
+
+  pid_t target_pid = 0;
+  ASSERT_EQ(::read(debugger_ready[0], &target_pid, sizeof(target_pid)),
+            static_cast<ssize_t>(sizeof(target_pid)));
+  ASSERT_GT(target_pid, 0);
+  ChildProcessGuard target_guard(target_pid);
+  ::close(debugger_ready[0]);
+
+  rocjitsu::SimulatedKfd daemon(*soc_, /*daemon_mode=*/true);
+  uint32_t debugger = daemon.open_process(debugger_pid);
+  ASSERT_NE(debugger, 0u);
+
+  int first_notifier = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(first_notifier, 0);
+  kfd_ioctl_dbg_trap_args first_enable{};
+  first_enable.pid = static_cast<uint32_t>(target_pid);
+  first_enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  first_enable.enable.dbg_fd = static_cast<uint32_t>(first_notifier);
+  ASSERT_EQ(daemon_debug_enable(daemon, debugger, first_enable), 0);
+
+  // A wave stopped for this debugger. Erasing the session is only half of the
+  // release: a wave left halted with its queue gate shut outlives the debugger
+  // that stopped it, and nothing else will ever resume it, so the inferior is
+  // stranded for good. Set both halves of the stop -- the scheduler's flag and
+  // the architectural STATUS.HALT that s_rfe consults -- because clearing only
+  // the former re-halts the wave at the handler return.
+  const uint32_t target_process = daemon.open_process(target_pid);
+  ASSERT_NE(target_process, 0u);
+  alignas(rocjitsu::amdgpu::kAqlPacketBytes) std::array<uint8_t, 4096> ring{};
+  uint64_t read_pointer = 0;
+  uint64_t write_pointer = 0;
+  kfd_ioctl_create_queue_args create{};
+  // Not kGpuId: this daemon is a bare SimulatedKfd over soc_, with no
+  // setup_topology() call to rename its single device, so it keeps the
+  // constructor's default id. Only self-consistency matters here -- the release
+  // path finds the queue's GPU by the same number this creates it under.
+  create.gpu_id = 0;
+  create.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+  create.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+  create.ring_size = static_cast<uint32_t>(ring.size());
+  create.read_pointer_address = reinterpret_cast<uint64_t>(&read_pointer);
+  create.write_pointer_address = reinterpret_cast<uint64_t>(&write_pointer);
+  ASSERT_EQ(daemon.ioctl(target_process, AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+
+  rocjitsu::amdgpu::Wavefront *wave = nullptr;
+  rocjitsu::amdgpu::CommandProcessor *wave_cp = nullptr;
+  rocjitsu::amdgpu::ComputeUnitCore *wave_cu = nullptr;
+  soc_->for_each_cp([&](rocjitsu::amdgpu::CommandProcessor *cp) {
+    if (wave != nullptr || cp->compute_units().empty()) {
+      return;
+    }
+    wave_cp = cp;
+    wave_cu = cp->compute_units().front();
+    wave = wave_cu->dispatch_wf(/*wg_id=*/0, /*pc=*/0x600000000ULL,
+                                /*sgprs=*/16, /*vgprs=*/4);
+  });
+  ASSERT_NE(wave, nullptr);
+  ASSERT_NE(wave_cp, nullptr);
+  ASSERT_NE(wave_cu, nullptr);
+  // Under the CU's wave-state lock, the same one release_debuggee_state takes:
+  // the reaper thread is already running, so every access to a wave's debug
+  // state from here on shares its mutex or races it.
+  wave_cu->with_wave_state_locked([&] {
+    wave->set_process_id(target_process);
+    wave->set_queue_id(create.queue_id);
+    wave->set_debug_halted(true);
+    wave->set_debug_suspended(true);
+    wave->set_debug_single_step(true);
+    wave->set_status_halt(true);
+    wave->set_self_halted(true);
+  });
+  wave_cp->set_queue_debug_suspended(create.queue_id, target_process, true);
+
+  ASSERT_EQ(kill(debugger_pid, SIGKILL), 0);
+  int status = 0;
+  ASSERT_EQ(waitpid(debugger_pid, &status, 0), debugger_pid);
+  ASSERT_TRUE(WIFSIGNALED(status));
+  debugger_guard.release();
+
+  for (int attempt = 0; attempt < 100 && fcntl(first_notifier, F_GETFD) != -1; ++attempt) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  EXPECT_EQ(fcntl(first_notifier, F_GETFD), -1) << "debugger-exit reaper did not release notifier";
+  EXPECT_EQ(errno, EBADF);
+  ASSERT_EQ(kill(target_pid, 0), 0) << "target exited with its debugger";
+
+  // The reaper runs the same release path an explicit DISABLE does, so the
+  // stopped wave is running again and its queue can launch.
+  //
+  // Poll for the wave rather than reading it once: the closed notifier above is
+  // not a happens-before for this. The reaper drops the session -- and with it
+  // the fd -- while still holding debug_sessions_mutex_, then releases the
+  // debuggee only after unlocking, so the fd can already be gone while the wave
+  // is still stopped. Sample under the CU's wave-state lock, which is what the
+  // release itself holds while it writes these fields.
+  struct WaveStop {
+    bool debug_halted = true;
+    bool debug_suspended = true;
+    bool debug_single_step = true;
+    bool status_halt = true;
+    bool self_halted = true;
+  };
+  auto sample = [&] {
+    return wave_cu->with_wave_state_locked([&] {
+      return WaveStop{wave->debug_halted(), wave->debug_suspended(), wave->debug_single_step(),
+                      wave->status_halt(), wave->self_halted()};
+    });
+  };
+  WaveStop stop = sample();
+  for (int attempt = 0; attempt < 100 && stop.debug_halted; ++attempt) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    stop = sample();
+  }
+  EXPECT_FALSE(stop.debug_halted) << "debugger-exit reaper stranded a stopped wave";
+  EXPECT_FALSE(stop.debug_suspended);
+  EXPECT_FALSE(stop.debug_single_step);
+  EXPECT_FALSE(stop.status_halt)
+      << "the architectural halt outlived the session, so the wave re-halts at the handler return";
+  EXPECT_FALSE(stop.self_halted);
+  EXPECT_FALSE(wave_cp->queue_debug_suspended_for_test(create.queue_id, target_process))
+      << "the queue launch gate stayed shut after the debugger died";
+
+  ASSERT_EQ(ptrace(PTRACE_ATTACH, target_pid, nullptr, nullptr), 0) << strerror(errno);
+  ASSERT_EQ(waitpid(target_pid, &status, 0), target_pid);
+  ASSERT_TRUE(WIFSTOPPED(status));
+
+  uint32_t replacement_debugger = daemon.open_process(getpid());
+  ASSERT_NE(replacement_debugger, 0u);
+  int replacement_notifier = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(replacement_notifier, 0);
+  kfd_ioctl_dbg_trap_args replacement_enable{};
+  replacement_enable.pid = static_cast<uint32_t>(target_pid);
+  replacement_enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  replacement_enable.enable.dbg_fd = static_cast<uint32_t>(replacement_notifier);
+  EXPECT_EQ(daemon_debug_enable(daemon, replacement_debugger, replacement_enable), 0);
+
+  kfd_ioctl_dbg_trap_args dis{};
+  dis.pid = static_cast<uint32_t>(target_pid);
+  dis.op = KFD_IOC_DBG_TRAP_DISABLE;
+  EXPECT_EQ(daemon.ioctl(replacement_debugger, AMDKFD_IOC_DBG_TRAP, &dis), 0);
+  ASSERT_EQ(ptrace(PTRACE_KILL, target_pid, nullptr, nullptr), 0);
+  ASSERT_EQ(waitpid(target_pid, &status, 0), target_pid);
+  target_guard.release();
+  daemon.close(debugger);
+  daemon.close(replacement_debugger);
+  daemon.close(target_process);
+}
+
+#if defined(__SANITIZE_THREAD__)
+#define RJ_TEST_THREAD_SANITIZER 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define RJ_TEST_THREAD_SANITIZER 1
+#endif
+#endif
+
+TEST_F(KfdIoctlTest, DebugSessionReaperShutdownDoesNotHang) {
+#ifdef RJ_TEST_THREAD_SANITIZER
+  // The child below starts the reaper thread after forking from this
+  // multi-threaded parent, which ThreadSanitizer refuses outright ("starting new
+  // threads after multi-threaded fork is not supported") and kills the child
+  // for. The shutdown this test exists to measure never runs, so the result
+  // would say nothing about it either way.
+  GTEST_SKIP() << "starting threads after fork is unsupported under ThreadSanitizer";
+#else
+  pid_t worker = fork();
+  ASSERT_GE(worker, 0);
+  if (worker == 0) {
+    alarm(5);
+    for (int iteration = 0; iteration < 250; ++iteration) {
+      rocjitsu::SimulatedKfd daemon(*soc_, /*daemon_mode=*/true);
+    }
+    _exit(0);
+  }
+
+  int status = 0;
+  ASSERT_EQ(waitpid(worker, &status, 0), worker);
+  ASSERT_TRUE(WIFEXITED(status));
+  EXPECT_EQ(WEXITSTATUS(status), 0);
+#endif
+}
+
+} // namespace rocjitsu::kfd_test

@@ -31,6 +31,10 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace rocprofiler
@@ -54,6 +58,56 @@ get_ids();
 
 uint64_t
 get_kernel_id(uint64_t kernel_object);
+
+// A range of a kernarg segment, in bytes from its start.
+struct kernarg_region_t
+{
+    uint32_t offset{0};
+    uint32_t size{0};
+
+    friend bool operator==(const kernarg_region_t& lhs, const kernarg_region_t& rhs) noexcept
+    {
+        return lhs.offset == rhs.offset && lhs.size == rhs.size;
+    }
+};
+
+// A loaded kernel, found by the kernel_object of a dispatch packet.
+struct kernel_locator_t
+{
+    uint64_t           kernel_id{0};
+    size_t             segment_size{0};  // kernarg segment size the load reported
+    const std::string* name{nullptr};    // interned in the process-lifetime string table
+    // The ranges of the kernarg segment that can hold a pointer, read from the kernel's amdhsa
+    // metadata when its code object was loaded; null when that metadata was not readable.
+    std::shared_ptr<const std::vector<kernarg_region_t>> pointer_regions{};
+};
+
+// The kernel whose descriptor handle is `kernel_object`, or nullopt when no loaded kernel carries
+// it.
+std::optional<kernel_locator_t>
+locate_kernel(uint64_t kernel_object);
+
+// Layout of the AMDHSA kernel descriptor fields read for kernel symbol register counts.
+struct kernel_descriptor_t
+{
+    uint8_t  reserved0[16];
+    int64_t  kernel_code_entry_byte_offset = 0;
+    uint8_t  reserved1[20];
+    uint32_t compute_pgm_rsrc3      = 0;
+    uint32_t compute_pgm_rsrc1      = 0;
+    uint32_t compute_pgm_rsrc2      = 0;
+    uint16_t kernel_code_properties = 0;
+    uint8_t  reserved2[6];
+};
+
+// Architected VGPRs a kernel allocates on the agent named `name` (e.g. "gfx90a").
+uint32_t
+arch_vgpr_count(std::string_view name, kernel_descriptor_t kernel_code);
+
+// Accumulation VGPRs (AGPRs) a kernel allocates on the agent named `name`; 0 where the
+// architecture has none or is not supported.
+uint32_t
+accum_vgpr_count(std::string_view name, kernel_descriptor_t kernel_code);
 
 void
 iterate_loaded_code_objects(code_object_iterator_t&& func);

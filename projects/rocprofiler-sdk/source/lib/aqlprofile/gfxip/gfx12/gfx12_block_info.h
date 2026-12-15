@@ -404,6 +404,14 @@ static const uint32_t Gcutcl2FfbmCounterBlockMaxEvent   = 24;
 static const uint32_t Gcutcl2NhttlbCounterBlockMaxEvent = 28;
 }  // namespace gfx1250
 
+// gfx1251 currently shares the MI450 (gfx1250) block constants. It gets its own namespace
+// so that the variant-specific tables/primitives built for GFX12_VARIANT_1251 have distinct
+// symbols (and can diverge from gfx1250 without ODR violations).
+namespace gfx1251
+{
+using namespace gfx1250;
+}  // namespace gfx1251
+
 static const uint32_t SdmaCounterBlockMaxInstances = 8;
 static const uint32_t UmcCounterBlockMaxInstances  = 32;
 

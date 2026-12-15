@@ -187,7 +187,8 @@ class PythonApiTest(unittest.TestCase):
                 rocjitsu.RemoteError, "ZeroDivisionError"
             ) as caught:
                 session.run(lambda: 1 / 0)
-            self.assertIn("test_api.py", caught.exception.remote_traceback)
+            # Cloudpickle can elide the source filename of a dynamic callable.
+            self.assertIn("in <lambda>\n", caught.exception.remote_traceback)
             self.assertEqual(session.run(lambda: 42), 42)
         with self.assertRaisesRegex(RuntimeError, "closed"):
             session.run(lambda: 1)
@@ -381,9 +382,16 @@ assert not rocjitsu.run(lambda: importlib.util.find_spec('parent_only_framework'
             with self.assertRaisesRegex(rocjitsu.WorkerError, "status 23"):
                 session.run(os._exit, 23)
 
+    def test_missing_config_version(self):
+        config = json.loads(CONFIG.read_text())
+        del config["config_version"]
+        with self.assertRaises(rocjitsu.WorkerError) as caught:
+            rocjitsu.Session(config, capture_output=True)
+        self.assertIn("missing required config_version", caught.exception.stderr)
+
     def test_bad_config_and_missing_launcher(self):
         with self.assertRaises(rocjitsu.WorkerError):
-            rocjitsu.Session({"not_a_config_field": 1})
+            rocjitsu.Session({"config_version": 1, "not_a_config_field": 1})
         with tempfile.TemporaryDirectory() as directory:
             with (
                 mock.patch.object(sys, "prefix", directory),
@@ -588,6 +596,44 @@ assert not rocjitsu.run(lambda: importlib.util.find_spec('parent_only_framework'
                     ):
                         time.sleep(0.01)
                     self.assertTrue(Path(directory, "daemon.sock").exists())
+                    attach_probe = """
+import json
+import os
+from pathlib import Path
+
+descriptor = os.open("/dev/kfd", os.O_RDWR)
+try:
+    print(json.dumps(sorted(
+        int(line.split()[1])
+        for path in Path("/sys/class/kfd/kfd/topology/nodes").glob("*/properties")
+        if int(path.with_name("gpu_id").read_text()) == 1250
+        for line in path.read_text().splitlines()
+        if line.startswith("gfx_target_version ") and int(line.split()[1]) != 0
+    )))
+finally:
+    os.close(descriptor)
+"""
+                    for attach_args in (
+                        ["--attach", "default"],
+                        ["--attach", "default", "--config", str(CONFIG)],
+                    ):
+                        result = subprocess.run(
+                            [
+                                launcher,
+                                *attach_args,
+                                "--",
+                                sys.executable,
+                                "-c",
+                                attach_probe,
+                            ],
+                            env={**os.environ, **env},
+                            text=True,
+                            capture_output=True,
+                            timeout=30,
+                            check=True,
+                        )
+                        self.assertEqual(json.loads(result.stdout), [120500])
+                        self.assertIsNone(daemon.poll())
                     for _ in range(2):
                         with rocjitsu.Session(
                             CONFIG, mode="attach", env=env, capture_output=True
@@ -660,7 +706,10 @@ assert not rocjitsu.run(lambda: importlib.util.find_spec('parent_only_framework'
             self.assertLessEqual(len(error.stderr), 4096)
             self.assertTrue(session.closed)
         with self.assertRaises(rocjitsu.WorkerError) as caught:
-            rocjitsu.Session({"vm": {"arch": "invalid_arch"}}, capture_output=True)
+            rocjitsu.Session(
+                {"config_version": 1, "vm": {"arch": "invalid_arch"}},
+                capture_output=True,
+            )
         self.assertIn("arch", caught.exception.stderr)
 
     def test_close_cancels_active_call(self):

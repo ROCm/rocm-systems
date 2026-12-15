@@ -432,14 +432,18 @@ int RocVideoESParser::GetPicDataAv1(uint8_t **p_pic_data, int *pic_size) {
     return 0;
 }
 
-int RocVideoESParser::GetPicDataIvf(uint8_t **p_pic_data, int *pic_size) {
-    FunctionEntryLogWithArgs(g_rocdec_logger, RocDecFmtPtr(p_pic_data) + ", " + RocDecFmtPtr(pic_size));
+int RocVideoESParser::GetPicDataIvf(uint8_t **p_pic_data, int *pic_size, int64_t *pts) {
+    FunctionEntryLogWithArgs(g_rocdec_logger, RocDecFmtPtr(p_pic_data) + ", " + RocDecFmtPtr(pic_size) + ", " + RocDecFmtPtr(pts));
     uint8_t frame_header[12];
     pic_data_size_ = 0;
     if (ReadBytes(curr_byte_offset_, 12, frame_header)) {
         curr_byte_offset_ = (curr_byte_offset_ + 12) % BS_RING_SIZE;
         SetReadPointer(curr_byte_offset_);
         int frame_size = frame_header[0] | (frame_header[1] << 8) | (frame_header[2] << 16) | (frame_header[3] << 24);
+        uint64_t frame_pts = 0;
+        for (int i = 11; i >= 4; i--) {
+            frame_pts = (frame_pts << 8) | frame_header[i];
+        }
         if (frame_size > pic_data_.size()) {
             pic_data_.resize(frame_size);
         }
@@ -447,6 +451,10 @@ int RocVideoESParser::GetPicDataIvf(uint8_t **p_pic_data, int *pic_size) {
             pic_data_size_ = frame_size;
             curr_byte_offset_ = (curr_byte_offset_ + frame_size) % BS_RING_SIZE;
             SetReadPointer(curr_byte_offset_);
+        }
+        // Size 0, including a last frame cut short by the end of the file, is end of stream, which keeps pts 0.
+        if (pic_data_size_ > 0) {
+            *pts = static_cast<int64_t>(frame_pts);
         }
     }
     *p_pic_data = pic_data_.data();
@@ -480,7 +488,7 @@ int RocVideoESParser::GetPicData(uint8_t **p_pic_data, int *pic_size, int64_t *p
                 SetReadPointer(curr_byte_offset_);
                 ivf_file_header_read_ = true;
             }
-            ret = GetPicDataIvf(p_pic_data, pic_size);
+            ret = GetPicDataIvf(p_pic_data, pic_size, pts);
             FunctionExitLog(g_rocdec_logger);
             return ret;
         }

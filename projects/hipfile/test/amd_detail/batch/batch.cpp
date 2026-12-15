@@ -19,6 +19,7 @@
 
 #include <array>
 #include <chrono>
+#include <format>
 #include <functional>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -27,20 +28,13 @@
 #include <optional>
 #include <ratio>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 
-using ::testing::_;
-using ::testing::AllOf;
-using ::testing::ByMove;
-using ::testing::Field;
-using ::testing::Return;
-using ::testing::StrictMock;
-using ::testing::Throw;
-using ::testing::UnorderedElementsAre;
-
 using namespace hipFile;
+using namespace testing;
 
 static_assert(std::ratio_equal_v<std::chrono::steady_clock::period, std::nano>,
               "Tests require a nanosecond steady_clock period");
@@ -75,6 +69,26 @@ struct HipFileBatch : public HipFileUnopened {
         io_params->opcode              = hipFileBatchRead;
         io_params->cookie              = &cookie;
     }
+
+    // Constructs a BatchOperation from io_params, and returns the message of
+    // the std::invalid_argument it throws, or an empty string if it doesn't
+    // throw
+    std::string constructionError()
+    {
+        try {
+            const BatchOperation op{std::move(io_params), default_mock_buffer, default_mock_file};
+        }
+        catch (const std::invalid_argument &e) {
+            return e.what();
+        }
+        return {};
+    }
+
+    // The text a message shows for the cookie
+    std::string cookieText() const
+    {
+        return std::format("{}", static_cast<const void *>(&cookie));
+    }
 };
 
 TEST_F(HipFileBatch, CreateOperationRead)
@@ -83,7 +97,9 @@ TEST_F(HipFileBatch, CreateOperationRead)
 
     BatchOperation op = BatchOperation{std::move(io_params), default_mock_buffer, default_mock_file};
 
-    ASSERT_EQ(op.event().status, hipFileWaiting);
+    const hipFileIOEvents_t event = op.event();
+    ASSERT_EQ(event.status, hipFileWaiting);
+    ASSERT_EQ(event.ret, 0);
 }
 
 TEST_F(HipFileBatch, CreateOperationWrite)
@@ -110,13 +126,27 @@ TEST_F(HipFileBatch, OnlyFinalStatesAreTerminal)
     static_assert(Failed::isTerminal());
 }
 
+TEST_F(HipFileBatch, StatesWithoutAResultReturnZero)
+{
+    using namespace batchOperationState;
+
+    static_assert(Waiting::ret() == 0);
+    static_assert(Pending::ret() == 0);
+    static_assert(Running::ret() == 0);
+    static_assert(Canceled::ret() == 0);
+    static_assert(Invalid::ret() == 0);
+    static_assert(Timeout::ret() == 0);
+}
+
 TEST_F(HipFileBatch, MarkOperationPending)
 {
     BatchOperation op = BatchOperation{std::move(io_params), default_mock_buffer, default_mock_file};
 
     op.markPending();
 
-    ASSERT_EQ(op.event().status, hipFilePending);
+    const hipFileIOEvents_t event = op.event();
+    ASSERT_EQ(event.status, hipFilePending);
+    ASSERT_EQ(event.ret, 0);
 }
 
 TEST_F(HipFileBatch, TryCancelWaitingOperationIsNoOp)
@@ -134,7 +164,13 @@ TEST_F(HipFileBatch, MarkPendingPendingOperationThrowsInvalidStateTransition)
 
     op.markPending();
 
-    ASSERT_THROW(op.markPending(), InvalidStateTransition);
+    try {
+        op.markPending();
+        FAIL() << "markPending() did not throw";
+    }
+    catch (const InvalidStateTransition &e) {
+        EXPECT_THAT(e.what(), HasSubstr("hipFilePending"));
+    }
     ASSERT_EQ(op.event().status, hipFilePending);
 }
 
@@ -145,7 +181,9 @@ TEST_F(HipFileBatch, CancelPendingOperation)
     op.markPending();
     op.tryCancel();
 
-    ASSERT_EQ(op.event().status, hipFileCanceled);
+    const hipFileIOEvents_t event = op.event();
+    ASSERT_EQ(event.status, hipFileCanceled);
+    ASSERT_EQ(event.ret, 0);
 }
 
 TEST_F(HipFileBatch, CancelPendingOperationIsIdempotent)
@@ -215,16 +253,15 @@ TEST_F(HipFileBatch, CreateOperationBadbufferOffsetIsNegative)
 {
     io_params->u.batch.devPtr_offset = -1;
 
-    EXPECT_THROW(BatchOperation(std::move(io_params), default_mock_buffer, default_mock_file),
-                 std::invalid_argument);
+    EXPECT_THAT(constructionError(), AllOf(HasSubstr("Value: -1"), HasSubstr(cookieText())));
 }
 
 TEST_F(HipFileBatch, CreateOperationBadBufferOffsetExceedsBuffer)
 {
     io_params->u.batch.devPtr_offset = 1;
 
-    EXPECT_THROW(BatchOperation(std::move(io_params), default_mock_buffer, default_mock_file),
-                 std::invalid_argument);
+    EXPECT_THAT(constructionError(),
+                AllOf(HasSubstr("Size: 1"), HasSubstr("Value: 1"), HasSubstr(cookieText())));
 }
 
 TEST_F(HipFileBatch, CreateOperationBadOperationLargerThanBuffer)
@@ -241,32 +278,31 @@ TEST_F(HipFileBatch, CreateOperationBadOperationLargerThanBufferWithOffset)
     io_params->u.batch.devPtr_offset = 6;
     io_params->u.batch.size          = 5;
 
-    EXPECT_THROW(BatchOperation(std::move(io_params), default_mock_buffer, default_mock_file),
-                 std::invalid_argument);
+    EXPECT_THAT(constructionError(), AllOf(HasSubstr("Buffer size: 10"), HasSubstr("Buffer offset: 6"),
+                                           HasSubstr("IO size: 5"), HasSubstr(cookieText())));
 }
 
 TEST_F(HipFileBatch, CreateOperationBadFileOffsetIsNegative)
 {
     io_params->u.batch.file_offset = -1;
 
-    EXPECT_THROW(BatchOperation(std::move(io_params), default_mock_buffer, default_mock_file),
-                 std::invalid_argument);
+    EXPECT_THAT(constructionError(), AllOf(HasSubstr("Value: -1"), HasSubstr(cookieText())));
 }
 
 TEST_F(HipFileBatch, CreateOperationBadOpcode)
 {
     io_params->opcode = invalidEnum<hipFileOpcode_t>(maxEnum<hipFileOpcode_t>());
 
-    EXPECT_THROW(BatchOperation(std::move(io_params), default_mock_buffer, default_mock_file),
-                 std::invalid_argument);
+    EXPECT_THAT(constructionError(), AllOf(HasSubstr(std::format("Value: {}", maxEnum<hipFileOpcode_t>())),
+                                           HasSubstr(cookieText())));
 }
 
 TEST_F(HipFileBatch, CreateOperationBadMode)
 {
     io_params->mode = invalidEnum<hipFileBatchMode_t>(maxEnum<hipFileBatchMode_t>());
 
-    EXPECT_THROW(BatchOperation(std::move(io_params), default_mock_buffer, default_mock_file),
-                 std::invalid_argument);
+    EXPECT_THAT(constructionError(), AllOf(HasSubstr(std::format("Value: {}", maxEnum<hipFileBatchMode_t>())),
+                                           HasSubstr(cookieText())));
 }
 
 TEST_F(HipFileBatch, CreateContext)
@@ -298,7 +334,13 @@ TEST_F(HipFileBatch, CreateContextMaxCapacity)
 
 TEST_F(HipFileBatch, CreateContextOverCapacity)
 {
-    ASSERT_THROW(batch_map.createContext(BatchContext::MAX_SIZE + 1), std::invalid_argument);
+    try {
+        batch_map.createContext(BatchContext::MAX_SIZE + 1);
+        FAIL() << "createContext() did not throw";
+    }
+    catch (const std::invalid_argument &e) {
+        EXPECT_THAT(e.what(), HasSubstr(std::format("{}", BatchContext::MAX_SIZE)));
+    }
 }
 
 TEST_F(HipFileBatch, DestroyContext)

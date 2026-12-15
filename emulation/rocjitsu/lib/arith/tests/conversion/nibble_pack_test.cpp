@@ -28,9 +28,10 @@ template <int Lanes, bool Signed, typename Function> void check(Function functio
           for (int shift : {0, 16}) {
             auto actual = input;
             uint64_t exec_mask = 0xaaaaaaaaaaaaaaabULL;
-            uint64_t mode = routing | (shift ? RJ_ARITH_ALU_HIGH_D : 0) | RJ_ARITH_ALU_CLAMP;
+            uint64_t mode =
+                routing | (shift ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0) | RJ_INTERNAL_ARITH_ALU_CLAMP;
             ASSERT_EQ(function(cpu | semantics, exec_mask, mode, actual.v + destination, actual.v),
-                      RJ_ARITH_SUCCESS);
+                      RJ_INTERNAL_ARITH_SUCCESS);
             for (int lane = 0; lane < Lanes; ++lane) {
               int source = lane;
               bool active = routing
@@ -61,7 +62,7 @@ template <int Lanes, bool Signed, typename Function> void check(Function functio
   }
 }
 } // namespace
-TEST(NibblePack, SignedWave32) { check<32, true>(rj_arith_v_sat_pk4_i4_i8_w32); }
-TEST(NibblePack, SignedWave64) { check<64, true>(rj_arith_v_sat_pk4_i4_i8_w64); }
-TEST(NibblePack, UnsignedWave32) { check<32, false>(rj_arith_v_sat_pk4_u4_u8_w32); }
-TEST(NibblePack, UnsignedWave64) { check<64, false>(rj_arith_v_sat_pk4_u4_u8_w64); }
+TEST(NibblePack, SignedWave32) { check<32, true>(rj_internal_arith_v_sat_pk4_i4_i8_w32); }
+TEST(NibblePack, SignedWave64) { check<64, true>(rj_internal_arith_v_sat_pk4_i4_i8_w64); }
+TEST(NibblePack, UnsignedWave32) { check<32, false>(rj_internal_arith_v_sat_pk4_u4_u8_w32); }
+TEST(NibblePack, UnsignedWave64) { check<64, false>(rj_internal_arith_v_sat_pk4_u4_u8_w64); }

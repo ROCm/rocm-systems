@@ -122,9 +122,6 @@ protected:
     Av1TileGroupDataInfo tile_group_data_;
     std::vector<RocdecAv1SliceParams> tile_param_list_;
 
-    int temporal_id_; //  temporal level of the data contained in the OBU
-    int spatial_id_;  // spatial level of the data contained in the OBU
-
     DecodedPictureBuffer dpb_buffer_;
     Av1Picture curr_pic_;
 

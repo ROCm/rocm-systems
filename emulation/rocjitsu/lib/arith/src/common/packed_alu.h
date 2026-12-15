@@ -19,7 +19,8 @@ inline uint32_t packed_half_instruction_flags(uint32_t mode, bool high) {
   // high-half choice, whereas low-result flags enable high-half selection.
   uint32_t selected = high ? (~(mode >> 10) & 7) : ((mode >> 7) & 7);
   uint32_t negation = (mode >> (high ? 3 : 0)) & 7;
-  return negation | (selected << 9) | ((mode & RJ_ARITH_PK_CLAMP) ? RJ_ARITH_ALU_CLAMP : 0);
+  return negation | (selected << 9) |
+         ((mode & RJ_INTERNAL_ARITH_PK_CLAMP) ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0);
 }
 
 // Return whether a selected active FP16 operand is NaN. Read no inactive lanes.

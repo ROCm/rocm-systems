@@ -25,9 +25,11 @@ class TestCpuClock(unittest.TestCase):
     def setUp(self):
         self.raise_exception = None
         self.common.amdsmi_smart_init()
+        self.common.save_cpu_state(self)
         self.common.processors = amdsmi.amdsmi_get_processor_handles()
 
     def tearDown(self):
+        self.common.restore_cpu_state()
         amdsmi.amdsmi_shut_down()
 
     def test_soc_pstate(self):

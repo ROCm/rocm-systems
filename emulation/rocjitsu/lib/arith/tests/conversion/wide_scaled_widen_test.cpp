@@ -24,9 +24,13 @@ using namespace rocjitsu::arith::test;
 
 // Decode finite fields mathematically, supplying OCP special encodings explicitly.
 // Scale in FP32 and round to the output format using the independent reference.
-uint32_t reference(int source, int destination, uint32_t code, int scale, bool saturate) {
+uint32_t reference(int source, int destination, uint32_t code, int scale, bool saturate,
+                   bool byte_scale, bool flush_output) {
   if (scale == 255) {
-    return destination == 0 ? 0x7fc00000U : destination == 1 ? 0x7e00U : 0x7fc0U;
+    if (byte_scale) {
+      return destination == 0 ? 0x7fc00000U : destination == 1 ? 0x7e00U : 0x7fc0U;
+    }
+    return destination == 0 ? 0xffc00000U : destination == 1 ? 0xfe00U : 0xffc0U;
   }
   int width = source == 0 ? 4 : source >= 3 ? 6 : 8;
   int fraction = source == 0 ? 1 : (source == 1 || source == 3) ? 3 : 2;
@@ -47,7 +51,7 @@ uint32_t reference(int source, int destination, uint32_t code, int scale, bool s
   float value = decoded * multiplier;
   uint32_t bits = std::bit_cast<uint32_t>(value);
   if (!destination) {
-    return bits;
+    return flush_output && (bits & 0x7f800000U) == 0 ? (bits & 0x80000000U) : bits;
   }
   uint32_t result = uint32_t(
       conversion_reencode(bits, 23, 127, destination == 1 ? 10 : 7, destination == 1 ? 15 : 127));
@@ -55,7 +59,7 @@ uint32_t reference(int source, int destination, uint32_t code, int scale, bool s
   if (saturate && (bits & 0x7fffffffU) < 0x7f800000U && (result & 0x7fff) == infinity) {
     --result;
   }
-  return result;
+  return flush_output && (result & infinity) == 0 ? (result & 0x8000U) : result;
 }
 
 // Share each entry point's API contract, deterministic data, exact reference
@@ -88,26 +92,34 @@ void check(Call call) {
       [&](uint64_t flags, uint64_t mode) {
         return call(flags, ~Mask(0), mode, nullptr, nullptr, nullptr);
       },
-      ByteScale ? RJ_ARITH_CVT_BYTE_3 : 0);
+      ByteScale ? RJ_INTERNAL_ARITH_CVT_BYTE_3 : 0);
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : semantics_modes()) {
       for (int scenario = 0; scenario < 5; ++scenario) {
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << scenario);
         Mask exec_mask = exec_mask_for_case<Lanes>(scenario);
-        uint64_t flags = cpu | semantics | (scenario % 2 ? RJ_ARITH_FP16_OVFL : 0);
+        uint64_t flags =
+            cpu | semantics | (scenario % 2 ? RJ_INTERNAL_ARITH_FP16_OVFL : 0) |
+            (!ByteScale && (scenario & 2) ? RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0);
         int destination = scenario == 0 ? 8 : scenario == 2 ? 0 : scenario == 3 ? 3 : 6;
         int shift = ByteScale ? (scenario % 4) * 8 : 23;
         uint64_t mode = ByteScale ? uint64_t(scenario % 4) << 16 : 0;
         auto actual = input;
         int error = call(flags, exec_mask, mode, actual.v + destination, actual.v, actual.v + 6);
-        bool exact = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                     semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
-        ASSERT_EQ(error, exact ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);
+        bool exact = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                     semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+        bool status_rejected =
+            !ByteScale && Dst != 2 &&
+            semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+        bool rejected = (ByteScale && exact) || status_rejected;
+        ASSERT_EQ(error, ByteScale && exact ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
+                         : status_rejected  ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+                                            : RJ_INTERNAL_ARITH_SUCCESS);
         auto expected = input;
-        if (!exact) {
+        if (!rejected) {
           for (int lane = 0; lane < Lanes; ++lane) {
             int scale = (input.v[6][lane] >> shift) & 255;
-            if (!((exec_mask >> lane) & 1) || (!ByteScale && scale == 255)) {
+            if (!((exec_mask >> lane) & 1)) {
               continue;
             }
             for (int element = 0; element < elements; ++element) {
@@ -117,7 +129,9 @@ void check(Call call) {
                 int offset = element * width + bit;
                 code |= ((input.v[offset / 32][lane] >> (offset % 32)) & 1) << bit;
               }
-              uint32_t value = reference(Source, Dst, code, scale, flags & RJ_ARITH_FP16_OVFL);
+              uint32_t value = reference(
+                  Source, Dst, code, scale, ByteScale && (flags & RJ_INTERNAL_ARITH_FP16_OVFL),
+                  ByteScale, flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
               int reg = destination + (Dst == 0 ? element : element / 2);
               if (Dst == 0 || element % 2 == 0) {
                 expected.v[reg][lane] = value;
@@ -133,7 +147,7 @@ void check(Call call) {
                 << "word=" << reg << ", lane=" << lane;
           }
         }
-        actual.expect_preserved(input, destination, exact ? 0 : words);
+        actual.expect_preserved(input, destination, rejected ? 0 : words);
       }
     }
   }
@@ -141,109 +155,109 @@ void check(Call call) {
 } // namespace
 
 TEST(ScaledWideFP6F32W32, Arithmetic) {
-  check<32, 3, 0>(rj_arith_v_cvt_scalef32_pk32_f32_fp6_w32_gfx950);
+  check<32, 3, 0>(rj_internal_arith_v_cvt_scalef32_pk32_f32_fp6_w32_gfx950);
 }
 
 TEST(ScaledWideFP6F32W64, Arithmetic) {
-  check<64, 3, 0>(rj_arith_v_cvt_scalef32_pk32_f32_fp6_w64_gfx950);
+  check<64, 3, 0>(rj_internal_arith_v_cvt_scalef32_pk32_f32_fp6_w64_gfx950);
 }
 
 TEST(ScaledWideFP6F16W32, Arithmetic) {
-  check<32, 3, 1>(rj_arith_v_cvt_scalef32_pk32_f16_fp6_w32_gfx950);
+  check<32, 3, 1>(rj_internal_arith_v_cvt_scalef32_pk32_f16_fp6_w32_gfx950);
 }
 
 TEST(ScaledWideFP6F16W64, Arithmetic) {
-  check<64, 3, 1>(rj_arith_v_cvt_scalef32_pk32_f16_fp6_w64_gfx950);
+  check<64, 3, 1>(rj_internal_arith_v_cvt_scalef32_pk32_f16_fp6_w64_gfx950);
 }
 
 TEST(ScaledWideFP6BF16W32, Arithmetic) {
-  check<32, 3, 2>(rj_arith_v_cvt_scalef32_pk32_bf16_fp6_w32_gfx950);
+  check<32, 3, 2>(rj_internal_arith_v_cvt_scalef32_pk32_bf16_fp6_w32_gfx950);
 }
 
 TEST(ScaledWideFP6BF16W64, Arithmetic) {
-  check<64, 3, 2>(rj_arith_v_cvt_scalef32_pk32_bf16_fp6_w64_gfx950);
+  check<64, 3, 2>(rj_internal_arith_v_cvt_scalef32_pk32_bf16_fp6_w64_gfx950);
 }
 
 TEST(ScaledWideBF6F32W32, Arithmetic) {
-  check<32, 4, 0>(rj_arith_v_cvt_scalef32_pk32_f32_bf6_w32_gfx950);
+  check<32, 4, 0>(rj_internal_arith_v_cvt_scalef32_pk32_f32_bf6_w32_gfx950);
 }
 
 TEST(ScaledWideBF6F32W64, Arithmetic) {
-  check<64, 4, 0>(rj_arith_v_cvt_scalef32_pk32_f32_bf6_w64_gfx950);
+  check<64, 4, 0>(rj_internal_arith_v_cvt_scalef32_pk32_f32_bf6_w64_gfx950);
 }
 
 TEST(ScaledWideBF6F16W32, Arithmetic) {
-  check<32, 4, 1>(rj_arith_v_cvt_scalef32_pk32_f16_bf6_w32_gfx950);
+  check<32, 4, 1>(rj_internal_arith_v_cvt_scalef32_pk32_f16_bf6_w32_gfx950);
 }
 
 TEST(ScaledWideBF6F16W64, Arithmetic) {
-  check<64, 4, 1>(rj_arith_v_cvt_scalef32_pk32_f16_bf6_w64_gfx950);
+  check<64, 4, 1>(rj_internal_arith_v_cvt_scalef32_pk32_f16_bf6_w64_gfx950);
 }
 
 TEST(ScaledWideBF6BF16W32, Arithmetic) {
-  check<32, 4, 2>(rj_arith_v_cvt_scalef32_pk32_bf16_bf6_w32_gfx950);
+  check<32, 4, 2>(rj_internal_arith_v_cvt_scalef32_pk32_bf16_bf6_w32_gfx950);
 }
 
 TEST(ScaledWideBF6BF16W64, Arithmetic) {
-  check<64, 4, 2>(rj_arith_v_cvt_scalef32_pk32_bf16_bf6_w64_gfx950);
+  check<64, 4, 2>(rj_internal_arith_v_cvt_scalef32_pk32_bf16_bf6_w64_gfx950);
 }
 
 TEST(ScaledWideFP6F32W32Gfx1250, Arithmetic) {
-  check<32, 3, 0, true>(rj_arith_v_cvt_scale_pk16_f32_fp6_w32_gfx1250);
+  check<32, 3, 0, true>(rj_internal_arith_v_cvt_scale_pk16_f32_fp6_w32_gfx1250);
 }
 
 TEST(ScaledWideFP6F16W32Gfx1250, Arithmetic) {
-  check<32, 3, 1, true>(rj_arith_v_cvt_scale_pk16_f16_fp6_w32_gfx1250);
+  check<32, 3, 1, true>(rj_internal_arith_v_cvt_scale_pk16_f16_fp6_w32_gfx1250);
 }
 
 TEST(ScaledWideFP6BF16W32Gfx1250, Arithmetic) {
-  check<32, 3, 2, true>(rj_arith_v_cvt_scale_pk16_bf16_fp6_w32_gfx1250);
+  check<32, 3, 2, true>(rj_internal_arith_v_cvt_scale_pk16_bf16_fp6_w32_gfx1250);
 }
 
 TEST(ScaledWideBF6F32W32Gfx1250, Arithmetic) {
-  check<32, 4, 0, true>(rj_arith_v_cvt_scale_pk16_f32_bf6_w32_gfx1250);
+  check<32, 4, 0, true>(rj_internal_arith_v_cvt_scale_pk16_f32_bf6_w32_gfx1250);
 }
 
 TEST(ScaledWideBF6F16W32Gfx1250, Arithmetic) {
-  check<32, 4, 1, true>(rj_arith_v_cvt_scale_pk16_f16_bf6_w32_gfx1250);
+  check<32, 4, 1, true>(rj_internal_arith_v_cvt_scale_pk16_f16_bf6_w32_gfx1250);
 }
 
 TEST(ScaledWideBF6BF16W32Gfx1250, Arithmetic) {
-  check<32, 4, 2, true>(rj_arith_v_cvt_scale_pk16_bf16_bf6_w32_gfx1250);
+  check<32, 4, 2, true>(rj_internal_arith_v_cvt_scale_pk16_bf16_bf6_w32_gfx1250);
 }
 
 TEST(ScaledWideFP4F32W32Gfx1250, Arithmetic) {
-  check<32, 0, 0, true>(rj_arith_v_cvt_scale_pk8_f32_fp4_w32_gfx1250);
+  check<32, 0, 0, true>(rj_internal_arith_v_cvt_scale_pk8_f32_fp4_w32_gfx1250);
 }
 
 TEST(ScaledWideFP4F16W32Gfx1250, Arithmetic) {
-  check<32, 0, 1, true>(rj_arith_v_cvt_scale_pk8_f16_fp4_w32_gfx1250);
+  check<32, 0, 1, true>(rj_internal_arith_v_cvt_scale_pk8_f16_fp4_w32_gfx1250);
 }
 
 TEST(ScaledWideFP4BF16W32Gfx1250, Arithmetic) {
-  check<32, 0, 2, true>(rj_arith_v_cvt_scale_pk8_bf16_fp4_w32_gfx1250);
+  check<32, 0, 2, true>(rj_internal_arith_v_cvt_scale_pk8_bf16_fp4_w32_gfx1250);
 }
 
 TEST(ScaledWideFP8F32W32Gfx1250, Arithmetic) {
-  check<32, 1, 0, true>(rj_arith_v_cvt_scale_pk8_f32_fp8_w32_gfx1250);
+  check<32, 1, 0, true>(rj_internal_arith_v_cvt_scale_pk8_f32_fp8_w32_gfx1250);
 }
 
 TEST(ScaledWideFP8F16W32Gfx1250, Arithmetic) {
-  check<32, 1, 1, true>(rj_arith_v_cvt_scale_pk8_f16_fp8_w32_gfx1250);
+  check<32, 1, 1, true>(rj_internal_arith_v_cvt_scale_pk8_f16_fp8_w32_gfx1250);
 }
 
 TEST(ScaledWideFP8BF16W32Gfx1250, Arithmetic) {
-  check<32, 1, 2, true>(rj_arith_v_cvt_scale_pk8_bf16_fp8_w32_gfx1250);
+  check<32, 1, 2, true>(rj_internal_arith_v_cvt_scale_pk8_bf16_fp8_w32_gfx1250);
 }
 
 TEST(ScaledWideBF8F32W32Gfx1250, Arithmetic) {
-  check<32, 2, 0, true>(rj_arith_v_cvt_scale_pk8_f32_bf8_w32_gfx1250);
+  check<32, 2, 0, true>(rj_internal_arith_v_cvt_scale_pk8_f32_bf8_w32_gfx1250);
 }
 
 TEST(ScaledWideBF8F16W32Gfx1250, Arithmetic) {
-  check<32, 2, 1, true>(rj_arith_v_cvt_scale_pk8_f16_bf8_w32_gfx1250);
+  check<32, 2, 1, true>(rj_internal_arith_v_cvt_scale_pk8_f16_bf8_w32_gfx1250);
 }
 
 TEST(ScaledWideBF8BF16W32Gfx1250, Arithmetic) {
-  check<32, 2, 2, true>(rj_arith_v_cvt_scale_pk8_bf16_bf8_w32_gfx1250);
+  check<32, 2, 2, true>(rj_internal_arith_v_cvt_scale_pk8_bf16_bf8_w32_gfx1250);
 }

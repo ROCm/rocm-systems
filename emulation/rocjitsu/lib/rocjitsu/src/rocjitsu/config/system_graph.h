@@ -104,7 +104,7 @@ public:
 
   /// Select one local node. An empty selector is valid only for one-node input.
   /// Returns failure with one diagnostic for an unknown or ambiguous selection.
-  /// The returned pointer borrows this graph. Allocation failures may still throw.
+  /// The returned pointer borrows this graph.
   util::FailureOr<const SystemNode *> select_node(util::DiagnosticEmitter emit_error,
                                                   std::string_view node_id = {}) const;
 
@@ -123,9 +123,14 @@ public:
 
 /// Normalize and validate an in-scope FlatBuffers configuration. The returned
 /// graph does not retain any FlatBuffers pointers. Invalid input returns failure
-/// after emitting one diagnostic. Allocation and library failures may still throw.
+/// after emitting one diagnostic.
 util::FailureOr<SystemGraph> system_graph_from_fb(const fb::SimulationConfig *config,
                                                   util::DiagnosticEmitter emit_error);
+
+/// Strictly validate an explicit-system config after removing plugin-owned
+/// top-level fields that are parsed by the plugin loader instead.
+util::Result validate_system_config_json(std::string_view json, const std::string &schema_text,
+                                         util::DiagnosticEmitter emit_error);
 
 /// Parse a JSON file or string through the supplied FlatBuffers schema.
 util::FailureOr<SystemGraph> load_system_graph(const std::string &json_path,

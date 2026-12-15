@@ -326,12 +326,12 @@ class Backend {
   int hip_dev_id{0};
 
   /**
-   * @brief Host-side copy of the auto-resolved TDM tile size (bytes).
+   * @brief Host-side copy of the auto-resolved LDS-staged copy tile size (bytes).
    *
-   * Mirrors constmem_t::tdm_tile_bytes (GPU constant memory) so host code
-   * can query the resolved tile size without a device->host memcpy.
+   * Mirrors constmem_t::lds_stage_tile_bytes (GPU constant memory) so host
+   * code can query the resolved tile size without a device->host memcpy.
    */
-  uint32_t tdm_resolved_tile_bytes{0};
+  uint32_t lds_stage_resolved_tile_bytes{0};
 
   /**
    * @brief Add ctx from the list of user-created ctxs
@@ -593,11 +593,6 @@ class Backend {
    */
   void init_mpi_once(MPI_Comm comm);
 };
-
-/**
- * @brief Global handle used by the device to access the backend.
- */
-extern __constant__ Backend* device_backend_proxy;
 
 }  // namespace rocshmem
 

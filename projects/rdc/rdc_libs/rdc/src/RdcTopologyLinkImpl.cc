@@ -29,6 +29,7 @@ THE SOFTWARE.
 
 #include <algorithm>
 #include <ctime>
+#include <limits>
 #include <map>
 #include <sstream>
 #include <unordered_map>
@@ -104,6 +105,17 @@ rdc_status_t RdcTopologyLinkImpl::rdc_device_topology_get(uint32_t gpu_index,
 
     amdsmi_processor_handle peer_handle;
     err = get_processor_handle_from_id(i, &peer_handle);
+    if (err == AMDSMI_STATUS_NOT_FOUND) {
+      // An unavailable GPU has no links: its entry reads N/A.
+      rdc_topology_link_info_t& unavailable = results->link_infos[i];
+      unavailable.weight = std::numeric_limits<uint64_t>::max();
+      unavailable.min_bandwidth = std::numeric_limits<uint64_t>::max();
+      unavailable.max_bandwidth = std::numeric_limits<uint64_t>::max();
+      unavailable.hops = std::numeric_limits<uint64_t>::max();
+      unavailable.link_type = RDC_IOLINK_TYPE_UNDEFINED;
+      unavailable.is_p2p_accessible = false;
+      continue;
+    }
     if (err != AMDSMI_STATUS_SUCCESS) {
       RDC_LOG(RDC_INFO, "Fail to get process GPUs processor handle information: " << err);
       return RDC_ST_NOT_FOUND;
@@ -177,7 +189,11 @@ rdc_status_t RdcTopologyLinkImpl::rdc_link_status_get(rdc_link_status_t* results
 
   // Assign the index to the index list
   count = device_count.value.l_int;
-  assert(count <= RDC_MAX_NUM_DEVICES);
+  if (count > RDC_MAX_NUM_DEVICES) {
+    RDC_LOG(RDC_ERROR,
+            "GPU count " << count << " exceeds the link status limit " << RDC_MAX_NUM_DEVICES);
+    return RDC_ST_MAX_LIMIT;
+  }
   for (uint32_t i = 0; i < count; i++) {
     gpu_index_list[i] = i;
   }
@@ -186,9 +202,15 @@ rdc_status_t RdcTopologyLinkImpl::rdc_link_status_get(rdc_link_status_t* results
   for (uint32_t i = 0; i < count; i++) {
     amdsmi_processor_handle processor_handle;
     err = get_processor_handle_from_id(gpu_index_list[i], &processor_handle);
+    if (err == AMDSMI_STATUS_NOT_FOUND) {
+      // A GPU AMD SMI cannot identify keeps its index and reports no links.
+      results->gpus[i].gpu_index = gpu_index_list[i];
+      results->gpus[i].link_types = RDC_IOLINK_TYPE_XGMI;
+      continue;
+    }
     if (err != AMDSMI_STATUS_SUCCESS) {
       RDC_LOG(RDC_INFO, "Fail to get process GPUs processor handle information: " << err);
-      return status;
+      return RDC_ST_NOT_FOUND;
     }
 
     amdsmi_xgmi_link_status_t link_status = {};
@@ -196,12 +218,9 @@ rdc_status_t RdcTopologyLinkImpl::rdc_link_status_get(rdc_link_status_t* results
     if (err != AMDSMI_STATUS_SUCCESS) {
       RDC_LOG(RDC_INFO, "Fail to get process GPUs xgmi link information: " << err);
       // A failed call can leave link_status unset or partly set, so report no
-      // links. NOT_SUPPORTED is the exception: amdsmi returns it with every link
-      // filled in as disabled when no link is enabled. When it returns
-      // NOT_SUPPORTED before writing anything, the zero-init leaves 0 links.
-      if (err != AMDSMI_STATUS_NOT_SUPPORTED) {
-        link_status.total_links = 0;
-      }
+      // links. AMD SMI also returns NOT_SUPPORTED, with each link marked disabled,
+      // when the GPU metrics hold no state for any link, as on a GPU without XGMI.
+      link_status.total_links = 0;
     }
     // Never copy more links than either status array holds.
     const uint32_t num_links =

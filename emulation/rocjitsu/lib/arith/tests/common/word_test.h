@@ -33,10 +33,13 @@ template <int Lanes> Registers<12, Lanes> make_integer_inputs() {
                             0x7fffffffU, 0xffff0000U, 0x0000ffffU, 0x80008000U,
                             0x7fff7fffU, 0xaaaaaaaaU, 0x55555555U, 15,
                             16,          31,          32,          63};
+  // Edge encodings appear in every 16-lane group, rotated per group, with the
+  // rest of each group arbitrary. Confining them to lanes 0-15 would let a
+  // backend that is only right in its first lane group pass.
   for (int reg = 0; reg < 12; ++reg) {
     for (int lane = 0; lane < Lanes; ++lane) {
       uint32_t bits = random_word(random);
-      input.v[reg][lane] = lane < 16 ? edges[(lane + 3 * reg) % 16] : bits;
+      input.v[reg][lane] = (lane % 16) < 10 ? edges[(lane + lane / 16 * 7 + 3 * reg) % 16] : bits;
     }
   }
   return input;
@@ -79,8 +82,9 @@ inline std::vector<uint64_t> integer_modes(uint64_t low_modifiers, bool supports
 // DPP acts before arithmetic and half selection. SUBREV routes B, not A.
 template <typename Mask> bool integer_source(uint64_t mode, Mask exec_mask, int lane, int &source) {
   source = lane;
-  return mode & (RJ_ARITH_DPP8 | RJ_ARITH_DPP16) ? dpp_source(mode, exec_mask, lane, source)
-                                                 : bool((exec_mask >> lane) & 1);
+  return mode & (RJ_INTERNAL_ARITH_DPP8 | RJ_INTERNAL_ARITH_DPP16)
+             ? dpp_source(mode, exec_mask, lane, source)
+             : bool((exec_mask >> lane) & 1);
 }
 
 // Same one-word ALU contract for unary, binary and ternary instructions.
@@ -113,7 +117,7 @@ void check_integer_word(Call call, Reference reference, uint64_t low_modifiers,
         expect_integer_registers(r, input);
         EXPECT_EQ(call_integer_word<Operands>(call, flags, ~Mask(0), mode, nullptr, nullptr,
                                               nullptr, nullptr),
-                  RJ_ARITH_ERROR_INVALID_FLAGS);
+                  RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
         return error;
       },
       low_modifiers);
@@ -139,12 +143,12 @@ void check_integer_word(Call call, Reference reference, uint64_t low_modifiers,
             expected.v[aliasing_offset][lane] = reference(
                 a, b, input.v[4][lane], input.v[aliasing_offset][lane], uint32_t(mode), lane);
           }
-          uint64_t flags = cpu | semantics | (scenario % 2 ? RJ_ARITH_FP16_OVFL : 0);
+          uint64_t flags = cpu | semantics | (scenario % 2 ? RJ_INTERNAL_ARITH_FP16_OVFL : 0);
           ASSERT_EQ(call_integer_word<Operands>(
                         call, flags, exec_mask, mode, exec_mask ? r.v + aliasing_offset : nullptr,
                         exec_mask ? r.v : nullptr, exec_mask ? r.v + 2 : nullptr,
                         exec_mask ? r.v + 4 : nullptr),
-                    RJ_ARITH_SUCCESS);
+                    RJ_INTERNAL_ARITH_SUCCESS);
           expect_integer_registers(r, expected);
         }
       }
