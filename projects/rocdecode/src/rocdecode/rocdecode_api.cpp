@@ -61,6 +61,13 @@ rocDecCreateDecoder(rocDecDecoderHandle *decoder_handle, RocDecoderCreateInfo *d
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_NOT_INITIALIZED;
     }
+    if (ret != ROCDEC_SUCCESS) {
+        // A failed create returns no handle, so the caller has nothing to destroy. Free what InitializeDecoder
+        // allocated before it failed, such as the VA display and surfaces, here.
+        delete static_cast<DecHandle *>(handle);
+        FunctionExitLog(g_rocdec_logger);
+        return ret;
+    }
     *decoder_handle = handle;
     FunctionExitLog(g_rocdec_logger);
     return ret;

@@ -45,8 +45,15 @@ rocDecCreateDecoderHost(rocDecDecoderHandle *decoder_handle, RocDecoderHostCreat
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_NOT_INITIALIZED;
     }
-    *decoder_handle = handle;
     rocDecStatus ret = static_cast<DecHandleHost *>(handle)->roc_decoder_host_->InitializeDecoder();
+    if (ret != ROCDEC_SUCCESS) {
+        // A failed create returns no handle, so the caller has nothing to destroy. Free what InitializeDecoder
+        // allocated before it failed, such as the codec context, here.
+        delete static_cast<DecHandleHost *>(handle);
+        FunctionExitLog(g_rocdec_logger);
+        return ret;
+    }
+    *decoder_handle = handle;
     FunctionExitLog(g_rocdec_logger);
     return ret;
 }

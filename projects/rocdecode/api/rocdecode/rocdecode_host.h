@@ -127,7 +127,8 @@ extern rocDecStatus ROCDECAPI rocDecCreateDecoderHost(rocDecDecoderHandle *decod
 /*****************************************************************************************************/
 //! \fn rocDecStatus ROCDECAPI rocDecDestroyDecoderHost(rocDecDecoderHandle decoder_handle)
 //! \ingroup group_amd_rocdecode
-//! Destroy the decoder object
+//! Destroy the decoder object. Only a successful rocDecCreateDecoderHost call returns one: a failed call leaves the
+//! caller's handle variable unchanged, so there is nothing to destroy.
 /*****************************************************************************************************/
 extern rocDecStatus ROCDECAPI rocDecDestroyDecoderHost(rocDecDecoderHandle decoder_handle);
 
