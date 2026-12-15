@@ -6,7 +6,11 @@
 Register a file and GPU buffer for GPU I/O
 *******************************************
 
-This guide walks you through registering a file and a GPU memory buffer for direct GPU I/O with hipFile. After registration, you can perform read and write operations directly between storage and GPU memory. Buffer-only semantics (registered versus unregistered device memory) are summarized on :doc:`/reference/hipFile-buffer-registration`.
+This guide walks you through registering a file and a GPU memory buffer for
+direct GPU I/O with hipFile. After registration, you can perform read and write
+operations directly between storage and GPU memory. Buffer-only semantics
+(registered versus unregistered device memory) are summarized
+on :doc:`/reference/hipFile-buffer-registration`.
 
 Prerequisites
 ==============
@@ -22,7 +26,8 @@ Prerequisites
 Open a file with ``O_DIRECT``
 =============================
 
-Use the POSIX ``open(2)`` system call to open the file. Include the ``O_DIRECT`` flag to enable direct I/O:
+Use the POSIX ``open(2)`` system call to open the file. Include the
+``O_DIRECT`` flag to enable direct I/O:
 
 .. code-block:: c
 
@@ -37,7 +42,8 @@ Use the POSIX ``open(2)`` system call to open the file. Include the ``O_DIRECT``
        return 1;
    }
 
-For writable files, use ``O_WRONLY | O_DIRECT`` or ``O_RDWR | O_DIRECT`` as appropriate. When creating a new file, add ``O_CREAT`` and specify a mode:
+For writable files, use ``O_WRONLY | O_DIRECT`` or ``O_RDWR | O_DIRECT`` as
+appropriate. When creating a new file, add ``O_CREAT`` and specify a mode:
 
 .. code-block:: c
 
@@ -47,7 +53,8 @@ For writable files, use ``O_WRONLY | O_DIRECT`` or ``O_RDWR | O_DIRECT`` as appr
 Register the file handle
 ===========================
 
-1. Populate a ``hipFileDescr_t`` structure with the file descriptor and handle type:
+1. Populate a ``hipFileDescr_t`` structure with the file descriptor and handle
+   type:
 
    .. code-block:: c
 
@@ -97,7 +104,8 @@ Allocate a GPU memory buffer using ``hipMalloc()``:
 Register the GPU buffer
 ========================
 
-Call ``hipFileBufRegister()`` to register the GPU memory region for use with GPU I/O:
+Call ``hipFileBufRegister()`` to register the GPU memory region for use with
+GPU I/O:
 
 .. code-block:: c
 
@@ -117,17 +125,21 @@ The third parameter is a flags field. Pass ``0`` for default behavior.
 
    If the hipFile library has not already been initialized, the first call to ``hipFileBufRegister()`` also initializes the library and increments its reference count.
 
-After both the file handle and buffer are registered, you can perform GPU I/O operations such as ``hipFileRead()`` and ``hipFileWrite()``. For a complete worked example, see :doc:`/tutorials/copy-a-file`.
+After both the file handle and buffer are registered, you can perform GPU I/O
+operations such as ``hipFileRead()`` and ``hipFileWrite()``. For a complete
+worked example, see :doc:`/tutorials/copy-a-file`.
 
 Error handling
 =================
 
 hipFile API calls return a ``hipFileError_t`` struct containing two fields:
 
-- ``err``: a ``hipFileOpError_t`` value indicating a hipFile-specific or GPU I/O driver error.
+- ``err``: a ``hipFileOpError_t`` value indicating a hipFile-specific or GPU
+  I/O driver error.
 - ``hip_drv_err``: a ``hipError_t`` value for GPU driver errors.
 
-Use the ``HIPFILE_ERRSTR`` macro to get a human-readable description of a hipFile error:
+Use the ``HIPFILE_ERRSTR`` macro to get a human-readable description of a
+hipFile error:
 
 .. code-block:: c
 
@@ -136,7 +148,8 @@ Use the ``HIPFILE_ERRSTR`` macro to get a human-readable description of a hipFil
        fprintf(stderr, "hipFile error: %s\n", HIPFILE_ERRSTR(err.err));
    }
 
-To check whether an error is a GPU driver error, use the ``IS_HIP_DRV_ERR`` macro, and retrieve the underlying ``hipError_t`` with ``HIP_DRV_ERR``:
+To check whether an error is a GPU driver error, use the ``IS_HIP_DRV_ERR``
+macro, and retrieve the underlying ``hipError_t`` with ``HIP_DRV_ERR``:
 
 .. code-block:: c
 
@@ -145,7 +158,11 @@ To check whether an error is a GPU driver error, use the ``IS_HIP_DRV_ERR`` macr
        fprintf(stderr, "HIP driver error: %d\n", drv_err);
    }
 
-For synchronous I/O functions such as ``hipFileRead()`` and ``hipFileWrite()``, the return value is a ``ssize_t``. A non-negative value indicates the number of bytes transferred. A return value of ``-1`` indicates a system error (check ``errno``). Any other negative value is the negated ``hipFileOpError_t`` error code, which you can inspect with ``IS_HIPFILE_ERR`` and ``HIPFILE_ERRSTR``:
+For synchronous I/O functions such as ``hipFileRead()`` and ``hipFileWrite()``,
+the return value is a ``ssize_t``. A non-negative value indicates the number of
+bytes transferred. A return value of ``-1`` indicates a system error (check
+``errno``). Any other negative value is the negated ``hipFileOpError_t`` error
+code, which you can inspect with ``IS_HIPFILE_ERR`` and ``HIPFILE_ERRSTR``:
 
 .. code-block:: c
 
@@ -158,12 +175,14 @@ For synchronous I/O functions such as ``hipFileRead()`` and ``hipFileWrite()``, 
        }
    }
 
-For the complete list of error codes and their descriptions, see the :doc:`/reference/api-errors`.
+For the complete list of error codes and their descriptions, see
+the :doc:`/reference/api-errors`.
 
 Teardown
 ============
 
-When you are finished with GPU I/O, release all resources in the following order:
+When you are finished with GPU I/O, release all resources in the following
+order:
 
 1. Deregister the GPU buffer:
 

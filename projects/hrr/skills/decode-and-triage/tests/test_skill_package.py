@@ -3,7 +3,7 @@
 
 The AMD skills catalogue imports this skill from here unchanged, so its
 authoring rules are checked here: a frontmatter that routes, a governance card,
-lists rather than tables, and an eval dataset in the format skillscope, the
+lists rather than tables, and an eval dataset in the format skillgauge, the
 catalogue's runner, reads (evals/evals.json plus evals/hooks.py), whose
 deterministic checks can fail.
 """
@@ -32,7 +32,7 @@ EXPECTATIONS = {"expected_behavior", "unexpected_behavior", "logs_contain", "fil
 NON_TRIGGERING_KEYS = {"id", "prompt", "skill_should_trigger", "note"}
 TRIGGERING_KEYS = NON_TRIGGERING_KEYS | EXPECTATIONS | {"workspace"}
 
-# Everything skillscope reads from evals/. Anything else there is never run.
+# Everything skillgauge reads from evals/. Anything else there is never run.
 EVALS_FILES = {"evals.json", "extended_evals.json", "hooks.py", "machine.yml", "files"}
 
 
@@ -49,7 +49,7 @@ def _dataset() -> list[dict]:
 
 
 def _load_hooks():
-    """Import hooks.py the way skillscope does, with nothing stubbed."""
+    """Import hooks.py the way skillgauge does, with nothing stubbed."""
     spec = importlib.util.spec_from_file_location("decode_and_triage_evalhooks", HOOKS)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -57,7 +57,7 @@ def _load_hooks():
 
 
 def _log(*tool_uses: tuple[str, dict], result: str = f"No need for {SKILL} here.") -> str:
-    """A run log as skillscope's Run.logs holds it: one stream-json event per line,
+    """A run log as skillgauge's Run.logs holds it: one stream-json event per line,
     with an init event that lists the skill, as a real one does."""
     events = [{"type": "system", "subtype": "init", "skills": [SKILL, "enable-recording"]}]
     for name, args in tool_uses:
@@ -72,7 +72,7 @@ def _log(*tool_uses: tuple[str, dict], result: str = f"No need for {SKILL} here.
 
 
 def _run(*tool_uses: tuple[str, dict], result: str) -> types.SimpleNamespace:
-    """The two attributes of skillscope's Run that the hooks read."""
+    """The two attributes of skillgauge's Run that the hooks read."""
     return types.SimpleNamespace(logs=_log(*tool_uses, result=result), result_text=result)
 
 
@@ -119,7 +119,7 @@ class SkillCardTests(unittest.TestCase):
 
 
 class EvalDatasetTests(unittest.TestCase):
-    """evals/evals.json against skillscope's schema and coverage bar."""
+    """evals/evals.json against skillgauge's schema and coverage bar."""
 
     def test_evals_dir_holds_only_what_the_runner_reads(self):
         present = {p.name for p in EVALS_DIR.iterdir() if p.name != "__pycache__"}
@@ -194,7 +194,7 @@ class EvalHooksTests(unittest.TestCase):
                 self.assertTrue(self.hooks.skill_loaded(_log(tool_use)))
 
     def test_every_hooked_case_is_a_behavioral_case(self):
-        # skillscope only calls the hooks for triggering cases with expectations.
+        # skillgauge only calls the hooks for triggering cases with expectations.
         self.assertTrue(self.hooks.CASES)
         for case_id in self.hooks.CASES:
             with self.subTest(case=case_id):

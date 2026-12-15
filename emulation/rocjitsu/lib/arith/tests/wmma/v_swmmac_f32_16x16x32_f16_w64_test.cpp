@@ -9,7 +9,8 @@
 #include "common/floating_point.h"
 #include "common/registers.h"
 #include "common/semantics.h"
-#include "rj_arith/rj_arith.h"
+#include "rj_arith/detail/rj_arith_common.h"
+#include "rj_arith/detail/rj_arith_wmma.h"
 #include "wmma/helpers.h"
 #include <limits>
 
@@ -220,9 +221,9 @@ TEST(SwmmacF32F16W64, CapturedRegisters) {
         }
       }
       const int d = key == 0 ? 29 : 24;
-      ASSERT_EQ(rj_arith_v_swmmac_f32_16x16x32_f16_w64(
-                    cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                    key == 0 ? 0 : RJ_ARITH_SWMMAC_INDEX_KEY_2, r.v + d, r.v, r.v + 8, r.v + 32),
+      ASSERT_EQ(rj_arith_v_swmmac_f32_16x16x32_f16_w64(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                                       key == 0 ? 0 : RJ_ARITH_SWMMAC_INDEX_KEY_2,
+                                                       r.v + d, r.v, r.v + 8, r.v + 32),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(r.v[d][0], key == 0 ? 0x4babaedfU : 0xcc879066U);
       if (key == 0) {

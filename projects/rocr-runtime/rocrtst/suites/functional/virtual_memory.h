@@ -99,6 +99,7 @@ class VirtMemoryTestBasic : public TestBase {
   void TestFabricExportAcceleratorReadiness(hsa_agent_t gpu_agent, hsa_amd_memory_pool_t pool);
   void FabricImportedHandlePointerInfo(hsa_agent_t gpu_agent, hsa_amd_memory_pool_t pool);
   void DmaBufImportedHandlePointerInfo(hsa_agent_t gpu_agent, hsa_amd_memory_pool_t pool);
+  void HostBackedImportedHandlePointerInfo(hsa_agent_t gpu_agent, hsa_amd_memory_pool_t cpu_pool);
   void ImportedAllocInfoForPool(hsa_amd_memory_pool_t pool, hsa_device_type_t expected_owner,
                                 const char* label);
   void TestCreateDestroy(hsa_agent_t agent, hsa_amd_memory_pool_t pool);
@@ -134,7 +135,10 @@ struct SharedVirtMem {
   int sv[2];
 };
 
-enum class PoolType { kDevicePool, kCpuPool };
+// kPeerGpuHostAccess: the exporter shares VRAM that lives on two GPUs other than the first GPU
+// agent, the importer grants Host access on both imports, and the exporter then runs GPU to GPU
+// copies between the two (ROCM-35365).
+enum class PoolType { kDevicePool, kCpuPool, kPeerGpuHostAccess };
 
 class VirtMemoryTestInterProcess : public TestBase {
  public:
@@ -165,6 +169,8 @@ class VirtMemoryTestInterProcess : public TestBase {
  private:
   int SendDmaBufFd(int socket, int dmabuf_fd);
   int ReceiveDmaBufFd(int socket);
+  void ParentProcessPeerGpuHostAccess();
+  void ChildProcessPeerGpuHostAccess();
 
   int child_;
   SharedVirtMem* shared_;

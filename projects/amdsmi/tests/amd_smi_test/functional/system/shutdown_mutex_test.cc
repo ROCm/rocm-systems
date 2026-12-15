@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 #include <pthread.h>
+#include <unistd.h>
 
 #include <cerrno>
 #include <thread>
@@ -13,7 +14,13 @@
 
 TEST(SystemFunctionalReadOnly, ShutdownPreservesDeviceMutex) {
   const auto status = rsmi_init(RSMI_INIT_FLAG_THRAD_ONLY_MUTEX);
-  if (status == RSMI_STATUS_NOT_SUPPORTED) {
+  // INIT_ERROR / DRIVER_NOT_LOADED also occur on the DXG backend (WSL), where
+  // legacy rocm_smi device discovery can't run at all (no KFD topology). Gate on
+  // /dev/dxg so a genuine init regression on real KFD/sysfs hardware still fails.
+  const bool dxg_backend = access("/dev/dxg", F_OK) == 0;
+  if (status == RSMI_STATUS_NOT_SUPPORTED ||
+      (dxg_backend &&
+       (status == RSMI_STATUS_INIT_ERROR || status == RSMI_STATUS_DRIVER_NOT_LOADED))) {
     GTEST_SKIP() << "ROCm driver is unavailable";
   }
   ASSERT_EQ(RSMI_STATUS_SUCCESS, status);

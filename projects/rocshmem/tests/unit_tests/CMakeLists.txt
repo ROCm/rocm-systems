@@ -65,6 +65,8 @@ target_sources(
     envvar_gtest.cpp
     backend_bc_buffer_register_gtest.cpp
     anvil_engine_map_gtest.cpp
+    sdma_agreement_gtest.cpp
+    constmem_init_gtest.cpp
 )
 
 if (USE_IPC)
@@ -77,13 +79,16 @@ if (USE_IPC)
   )
 endif()
 
-if (USE_IPC AND USE_TDM)
+if (USE_IPC AND (USE_TDM OR USE_LDS_STAGE))
+  # these also cover the async (non-TDM) backend
   target_sources(
     ${PROJECT_NAME}
     PRIVATE
       tdm_raw_put_gtest.cpp
+      tdm_raw_get_gtest.cpp
       tdm_struct_put_gtest.cpp
       tdm_wave_put_gtest.cpp
+      tdm_wave_get_gtest.cpp
   )
 endif()
 
@@ -93,6 +98,19 @@ if (USE_GDA)
     ${PROJECT_NAME}
     PRIVATE
       topology_gtest.cpp
+  )
+endif()
+
+if (USE_HOST_VERBS)
+  target_sources(
+    ${PROJECT_NAME}
+    PRIVATE
+      net_helpers_gtest.cpp
+      ibv_shim_gtest.cpp
+      ib_ctrl_gtest.cpp
+      rdma_loopback_gtest.cpp
+      rma_engine_gtest.cpp
+      window_info_verbs_gtest.cpp
   )
 endif()
 
@@ -119,6 +137,8 @@ target_link_libraries(
     MPI::MPI_CXX
     roc::rocshmem
 )
+
+include(${CMAKE_CURRENT_SOURCE_DIR}/CMakeConstmemMock.cmake)
 
 ###############################################################################
 # GTEST DEPENDENCY

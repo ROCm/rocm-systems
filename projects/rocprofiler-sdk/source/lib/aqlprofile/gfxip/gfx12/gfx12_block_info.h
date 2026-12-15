@@ -342,13 +342,13 @@ static const uint32_t Gcutcl2FfbmCounterBlockNumCounters   = 0;
 static const uint32_t Gcutcl2NhttlbCounterBlockNumCounters = 0;
 static const uint32_t GcAtcL2CounterBlockNumCounters       = 0;
 static const uint32_t GcCaneCounterBlockNumCounters        = 1 * 4;
-static const uint32_t GcEaCpwdCounterBlockNumCounters      = 1 * 4;
-static const uint32_t GcEaSeCounterBlockNumCounters        = 1 * 4;
+static const uint32_t GcEaCpwdCounterBlockNumCounters      = 0;
+static const uint32_t GcEaSeCounterBlockNumCounters        = 0;
 static const uint32_t GcL2tlbCounterBlockNumCounters       = 0;
 static const uint32_t Gl1aCounterBlockNumCounters          = 4 * 4;
 static const uint32_t Gl1cCounterBlockNumCounters          = 4 * 4;
-static const uint32_t Gl2aCounterBlockNumCounters          = 4 * 4;
-static const uint32_t Gl2cCounterBlockNumCounters          = 4 * 4;
+static const uint32_t Gl2aCounterBlockNumCounters          = 0;
+static const uint32_t Gl2cCounterBlockNumCounters          = 0;
 static const uint32_t GlarbaCounterBlockNumCounters        = 4 * 4;
 static const uint32_t GlarbcCounterBlockNumCounters        = 4 * 4;
 static const uint32_t GrbmCounterBlockNumCounters          = 0;
@@ -403,6 +403,14 @@ static const uint32_t GcAtcl2CounterBlockMaxEvent       = 77;
 static const uint32_t Gcutcl2FfbmCounterBlockMaxEvent   = 24;
 static const uint32_t Gcutcl2NhttlbCounterBlockMaxEvent = 28;
 }  // namespace gfx1250
+
+// gfx1251 currently shares the MI450 (gfx1250) block constants. It gets its own namespace
+// so that the variant-specific tables/primitives built for GFX12_VARIANT_1251 have distinct
+// symbols (and can diverge from gfx1250 without ODR violations).
+namespace gfx1251
+{
+using namespace gfx1250;
+}  // namespace gfx1251
 
 static const uint32_t SdmaCounterBlockMaxInstances = 8;
 static const uint32_t UmcCounterBlockMaxInstances  = 32;

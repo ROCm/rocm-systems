@@ -264,13 +264,13 @@ public:
   ErrorCode CreateGpuMemory(const GpuMemoryCreateInfo &create_info, GpuMemory **gpu_mem, gpusize *gpu_va = nullptr);
   uint32_t RegisterEvent(uint32_t type, HANDLE event_handle, uint64_t* mailbox);
   bool UnregisterEvent(uint32_t event_id, HANDLE event_handle);
-  static HSAKMT_STATUS WaitOnMultipleEvents(HsaEvent* events[], uint32_t num_elems, bool wait_all, uint32_t msec);
+  static HSAKMT_STATUS WaitOnMultipleEvents(HsaEvent* events[], uint64_t event_ages[], uint32_t num_elems, bool wait_all, uint32_t msec);
   device_init_result InitStatus() const { return init_status_; }
   uint32_t GbAddrConfig() const { return device_info_.gb_addr_config; }
 
   // Debugger support
   bool GetKmdDbgVersion(struct Wkmi::KmdDbgVersion *version) const;
-  bool RegisterRuntimeState(uint32_t runtime_state, const void* r_debug, bool ttmp_setup_hint) const;
+  bool RegisterRuntimeState(uint32_t runtime_state, const void* r_debug, bool ttmp_setup_hint);
   bool SetTrapHandler(uint64_t tba, uint64_t tma) const;
 
 private:

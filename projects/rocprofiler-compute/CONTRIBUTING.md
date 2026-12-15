@@ -26,11 +26,125 @@ All pull requests must pass CI checks before merging. For `rocprofiler-compute`,
 > [!TIP]
 > Run our pre-commit hooks locally before pushing to catch formatting issues early. See [Using Pre-Commit Hooks](#using-pre-commit-hooks) below for setup instructions.
 
-## Adding Experimental Features
+## Adding or Changing Command-Line Options
+
+Follow these rules for every new or changed option in
+[`src/argparser.py`](src/argparser.py) and any other user-facing CLI.
+
+### Filtering
+
+Filter options match with **glob patterns** by default (`fnmatch`), not regex.
+Glob covers most filtering cases and is much easier for users to write.
+
+```console
+rocprof-compute --select-kernel '*my-kernel*'
+```
+
+Regex may be offered **in addition** to glob where it is genuinely needed, never
+as the replacement.
+
+### Naming
+
+An option that is only valid together with another option must be named with
+that option as a prefix.
+
+```text
+--pc-sampling --pc-sampling-method stochastic
+```
+
+If an option already exists with the same meaning in another mode,
+keep its name. Don't add a prefix. For example, an `--example-ids`
+filter in `profile` is also `--example-ids` in `analyze`.
+
+Options that belong to one feature share its name as a prefix even when they can
+be used on their own, such as `--roofline-device`.
+
+Frequently used options get a short alias: a single lowercase letter with a
+single dash, such as `-v`.
+
+Options are named for what they enable, not what they disable: use
+`--roofline`, not `--no-roofline`.
+
+### Arguments
+
+To pass several values, list them after the flag, separated by spaces:
+
+```text
+--example-ids 0 1 2
+```
+
+Don't split values on commas, so that a value can contain a comma.
+
+### Help Messages
+
+Always set `metavar` so the help shows what the option takes. Never leave it
+empty (`metavar=""`).
+
+- If the value is required, use `metavar="<arg>"`.
+- If the value is optional (`nargs="?"` or `nargs="*"`), use `metavar="arg"`.
+  The help adds the `[]` automatically.
+
+`CliHelpFormatter` adds `...` to options that take a list, so `<args>` shows as
+`<args>...` and `args` shows as `[args]...`.
+
+For an option that takes an argument, the help message follows these rules:
+
+| Case | Notation |
+|------|----------|
+| Required argument | `<arg>` |
+| Optional argument | `[arg]` |
+| Array of required arguments | `<args>...` |
+| Array of optional arguments | `[args]...` |
+
+An argument with a fixed set of accepted values sets `choices`, so that argparse
+rejects any other value, and its help ends with `Values: %(choices)s`. An
+argument with a default states it at the end of the description as
+`(Default: value)`.
+
+```text
+--option <arg>   Description of the option (Default: value).
+                 Values: <value1>, <value2>, ..., <valueN>
+```
+
+### Renaming and Deprecation
+
+A renamed option must keep its old name working for now. Add the old name as an
+extra option string of the new option, keep the same `dest`, and declare the
+option with `DeprecatedAction`, the `base_action` it used before, and the old name
+in `deprecated_names`:
+
+```python
+roofline_group.add_argument(
+    "--roofline-device",
+    "--device",
+    dest="device",
+    action=DeprecatedAction,
+    base_action="store",
+    deprecated_names=["--device"],
+    help="Target GPU device ID per amd-smi for roofline benchmarking (Default: 0).",
+)
+```
+
+The help then lists `--device` as a deprecated alias, and using `--device` prints
+a warning that names `--roofline-device`.
+
+To deprecate an option without a rename, declare it with `DeprecatedAction` and
+leave out `deprecated_names`. Set `advice` to say what to use instead, if
+anything. Its help then starts with `DEPRECATED:`.
+
+Every rename also needs these updates:
+
+- Add the new name to `CHANGELOG.md` under "Changed"
+- Add the old name to `CHANGELOG.md` under "Upcoming changes", since it will be removed later
+
+An experimental option may be renamed or removed without keeping the old name
+working, but the change still needs a `CHANGELOG.md` entry.
+
+### Adding Experimental Features
 
 New features that aren't yet stable can be introduced behind the `--experimental` flag. This lets users opt in to preview functionality while keeping the default experience stable.
 
-### How It Works
+#### How It Works
 
 The `--experimental` flag acts as a master toggle:
 
@@ -44,7 +158,7 @@ To see available experimental features:
 rocprof-compute profile --experimental --help
 ```
 
-### Adding a New Experimental Feature
+#### Adding a New Experimental Feature
 
 Follow these three steps to add a new experimental flag.
 
@@ -81,8 +195,8 @@ profile_group.add_argument(
     base_action="store",  # Required — see supported actions below
     type=str,
     nargs="*",
-    metavar="",
-    help="\t\t\tDescription of your feature",
+    metavar="values",
+    help="Description of your feature",
 )
 
 # For a boolean toggle flag
@@ -94,14 +208,13 @@ analyze_group.add_argument(
     action=ExperimentalAction,
     experimental_enabled=experimental_enabled,
     feature_label="Your feature description",
-    base_action="store_const",  # Required — see supported actions below
-    nargs=0,
-    const=True,
-    help="\t\tDescription of your feature",
+    base_action="store_true",  # Required — see supported actions below
+    help="Description of your feature",
 )
 ```
 
-The `base_action` parameter is required and must be one of:
+The `base_action` parameter is required. The option takes the same arguments as
+`add_argument` with that action, and must be one of:
 
 | Value | Behavior |
 |---|---|
@@ -126,7 +239,7 @@ rocprof-compute profile --help
 rocprof-compute profile --experimental --help
 ```
 
-### Promoting a Feature to Stable
+#### Promoting a Feature to Stable
 
 When a feature is ready for general availability:
 
@@ -134,6 +247,41 @@ When a feature is ready for general availability:
 2. Replace `action=ExperimentalAction` with a standard argparse action (e.g. `action="store"`).
 3. Remove the `experimental_enabled`, `feature_label`, and `base_action` parameters.
 4. Update documentation and tests accordingly.
+
+### Adding Debug Options
+
+Debug options help troubleshoot rocprof-compute itself. Like experimental options,
+they are hidden from help output unless `--debug` is passed. Unlike experimental
+options, they work without `--debug`. The
+[analyze CLI documentation](docs/how-to/analyze/cli.rst#debug-options) describes
+them for users.
+
+#### Adding a New Debug Option
+
+**Step 1 — Add the argument using `DebugAction`**
+
+In `src/argparser.py`, name the option `--debug-<name>` and add it to the
+Debug Options group of its mode, such as `analyze_debug_group` for analyze.
+
+```python
+analyze_debug_group.add_argument(
+    "--debug-your-option",
+    action=DebugAction,
+    debug_enabled=debug_enabled,
+    base_action="store_true",  # Required — same values as ExperimentalAction
+    help="Description of your option.",
+)
+```
+
+**Step 2 — Verify behavior**
+
+```bash
+# Should not appear
+rocprof-compute analyze --help
+
+# Should appear
+rocprof-compute analyze --debug --help
+```
 
 ## Using Pre-Commit Hooks
 
@@ -184,47 +332,115 @@ ruff format .
 Metric equations in YAML config files follow a canonical format. The canonical
 implementation is [`tools/format_yaml.py`](tools/format_yaml.py).
 
-**Scope.** Equation formatting applies to YAML files under:
+**Scope.** The formatter checks these YAML files under `src/rocprof_compute_soc/`:
 
-- `src/rocprof_compute_soc/analysis_configs/gfx*/*.yaml`
+- `analysis_configs/gfx*/*.yaml` (panel configs)
+- `metric_library/<arch>/*.yaml`, including `collectables.yaml`
+- `analysis_configs/collectables/<arch>_collectables.yaml` (panel collectables)
 
-Template files (`*_template.yaml`) and build artifacts are excluded. Only values
-under these keys are treated as equations: `value`, `avg`, `min`, `max`, `peak`.
+It skips template files (`*_template.yaml`) and build artifacts. In the panel configs
+and metric library files, the equations are the values of these keys: `value`, `avg`,
+`min`, `max`, `std dev`, `expr`, `peak`, `formula` and `peak_empirical`. Table headers
+use the same keys for column titles, so the formatter skips them. In the panel
+collectables files, every top-level value is an equation.
 
 **Rules.**
 
-- **Operator spacing** — all binary operators (`+`, `-`, `*`, `/`) have exactly
-  one space on each side: `SUM(x) / SUM(y)`.
-- **Constant factoring** — when an aggregation (`SUM`, `AVG`, `MIN`, `MAX`)
-  multiplies by a numeric constant, factor it out:
-  `128 * SUM(x)`, not `SUM(x * 128)`. Addition inside aggregations is left as-is.
-- **Minimal parentheses** — remove parentheses made redundant by operator
-  precedence (`a + b + c`, not `(a + b) + c`), but preserve those required for
-  correct evaluation (`a - (b - c)`, `(a + b) * c`).
-- **Unary negation** — negation of a compound expression keeps its parentheses:
-  `-(a + b)`, not `-a + b`.
-- **Literal values** — `N/A`, `None`, `null`, `true`, `false`, and
-  `Peak (Empirical)` are never parsed as equations and must be written exactly
-  as shown (the space before `(` in `Peak (Empirical)` is required).
+- Operator spacing: each binary operator (`+`, `-`, `*`, `/`) has one space on each
+  side, as in `SUM(x) / SUM(y)`.
+- Constant factoring: a number that multiplies the single argument of an aggregation
+  (`SUM`, `AVG`, `MIN`, `MAX`) moves out of the call, so `SUM(x * 128)` becomes
+  `128 * SUM(x)`. A sum or a quotient inside an aggregation stays as written.
+- Minimal parentheses: the formatter removes parentheses that operator precedence
+  makes redundant, so `(a + b) + c` becomes `a + b + c`. A right operand of the same
+  precedence keeps its parentheses, and so does an operand whose parentheses change
+  the order of evaluation. `a - (b - c)`, `a + (b + c)` and `(a + b) * c` stay as
+  written.
+- Unary minus: a minus sign before an operation keeps its parentheses, so `-(a + b)`
+  does not become `-a + b`.
+- Left as written: the formatter does not parse per-channel templates such as
+  `TCC_HIT[::_1]`. A cell without a value is written `None`.
 
-Equations with unsupported syntax (unknown characters, unmatched parentheses) are
-left unchanged; the formatter never corrupts an equation it cannot fully parse.
+The formatter reports each equation that it cannot parse, such as one with an
+unknown character, an unmatched parenthesis or a missing operand. The report gives
+the key of the equation and the parser message. The formatter leaves the equation
+unchanged, so fix it by hand.
 
 **Enforcement.** The `yaml-format-fix` pre-commit hook runs
 `tools/format_yaml.py --fix` on staged config files and auto-corrects equations
 in place. Re-stage the modified files and commit again.
 
 ```bash
+# Report equations that need formatting
+python tools/format_yaml.py --check src/rocprof_compute_soc/analysis_configs/gfx950/*.yaml
+
 # Show proposed changes
-python tools/format_yaml.py --diff src/rocprof_compute_soc/analysis_configs/gfx950/*.yaml
+python tools/format_yaml.py --diff src/rocprof_compute_soc/metric_library/gfx950/*.yaml
 
 # Auto-fix in place
-python tools/format_yaml.py --fix src/rocprof_compute_soc/analysis_configs/gfx950/*.yaml
+python tools/format_yaml.py --fix src/rocprof_compute_soc/analysis_configs/collectables/*.yaml
 ```
+
+`tools/test_format_yaml.py` tests the formatter.
 
 ## Documentation Changes
 
 For instructions on building and testing changes to files under the `docs/` folder, see the [ROCm documentation contributing guide](https://rocm.docs.amd.com/en/latest/contribute/contributing.html).
+
+## Writing Style
+
+These rules cover how sentences read in documentation, code comments, docstrings, commit messages, pull request descriptions, and design documents. They cover the language only, not what to write. Plain sentences make review faster.
+
+### Rules
+
+- Write short sentences. Give each sentence one idea.
+- Put the subject and the main verb first. Do not open a sentence with a long clause.
+- Add extra detail in a "which" clause or in a second sentence.
+- Use ordinary words. Avoid jargon such as "rolls up to".
+- Use the domain word when one exists, such as "aggregate" instead of "add up".
+- Say what happens, not how the code makes it happen.
+- Reuse the terms that the user docs already define. Define any new term the first time you use it.
+- Name the concrete thing, such as "per-kernel ISA CSV" or "source line". Do not write a bare "row", "line", "file", or "it" when the reader cannot tell which one you mean.
+- Call a metric a "metric", not a "row".
+- When classes with similar names exist in several modules, qualify each with its module, for example `analysis_orm.InstructionLine` and `pc_sampling_analysis.InstructionLineRecord`.
+- Write grammatical sentences, not fragments.
+- Do not stack nouns. Turn the stack into a sentence with a verb.
+- Do not end a relative clause with a preposition. Rewrite "the X that Y gave Z" as "X with Z" or "X without Z".
+- Keep the normal order of subject, verb, and object.
+- Put one point in each bullet, also inside note boxes in `.rst` files.
+- Join ideas with periods, commas, parentheses, or colons. Do not use em dashes or en dashes. Hyphens in compound words are fine.
+
+### Examples
+
+**Long clause before the verb**
+
+- Bad: "Where ROCm Compute Profiler runs, for example on the host when the process is in a container, use the ROCprofiler-SDK from the same ROCm release as ROCm Compute Profiler or a newer one."
+- Good: "ROCm Compute Profiler needs ROCprofiler-SDK from the same ROCm release, or a newer one."
+
+**How instead of what**
+
+- Bad: "`_` is left out of the safe set so a run of them collapses to the one replacing it."
+- Good: "Consecutive underscores are collapsed into one."
+
+**Relative clause ending in a preposition**
+
+- Bad: `Skip the rows that "?" frames are stored as.`
+- Good: `Skip "?" frames, which are stored without a line number.`
+
+**Relative clause with two objects**
+
+- Bad: "the instructions that the compiler gave no line number"
+- Good: "instructions without a source line number"
+
+**Inverted order**
+
+- Bad: "A source line's counts add up the instructions whose inline stack names it."
+- Good: "The counts of a source line are the sums over all instructions whose inline stack includes that source line."
+
+**Noun stack**
+
+- Bad: "RDNA 3.5 and RDNA 4 specs with GL1 count and GDDR channel fields."
+- Good: "Specs of RDNA 3.5 and RDNA 4 GPUs. They also hold the number of GL1 caches and of GDDR channels."
 
 ## Writing for Users
 
@@ -244,9 +460,19 @@ If your PR modifies **metric configurations** — panel YAMLs under `src/rocprof
 
 For full details, see the [metric config management README](./tools/config_management/README.md).
 
+A metric whose counters do not fit one profiling pass is split into collectables. The [metric library README](./src/rocprof_compute_soc/metric_library/README.md#collectables) explains how.
+
+### Metric Library
+
+The metric library in `src/rocprof_compute_soc/metric_library/` defines each metric once per architecture. Until production reads the library, a metric change goes into both the panel YAMLs and the metric library. See the [metric library README](./src/rocprof_compute_soc/metric_library/README.md) for its layout, inheritance and checks, and its [description rules](./src/rocprof_compute_soc/metric_library/README.md#descriptions) before writing a metric description.
+
+`tools/test_metric_library_sync.py` checks that the metric library matches the panel YAMLs.
+
 ## Memory Chart Layouts
 
 The memory chart is drawn from one JSON layout per architecture family. To add or change a layout, see the [memory chart layouts README](./src/memory_chart/README.md).
+
+`tools/test_memory_chart_layout_format.py` and `tools/test_memory_chart_preview.py` test the layout formatter and the preview script.
 
 ## Analysis Database Schema Diagrams
 
@@ -264,9 +490,11 @@ the ORM metadata for the schema diagram, and materializes the views in a
 throwaway database to read back their real columns for the views diagram, so
 neither diagram can drift from the code. Do not edit the PNGs by hand.
 
+`tools/test_schema_visualizer.py` tests the diagram generator.
+
 ## Instruction Execution Pipeline Table
 
-[`src/rocprof_compute_soc/analysis_configs/instruction_pipelines.yaml`](src/rocprof_compute_soc/analysis_configs/instruction_pipelines.yaml)
+[`src/pc_sampling/instruction_pipelines.yaml`](src/pc_sampling/instruction_pipelines.yaml)
 is generated, not written by hand. Rerun the generator when a new GPU family
 needs support, or when an instruction shows up with an empty type in analyze,
 and commit the regenerated file as is:
@@ -278,6 +506,8 @@ and commit the regenerated file as is:
 This requires `llvm-tblgen` and `llvm-objdump` from ROCm (set `ROCM_PATH` if
 they are not under `/opt/rocm`) and network access. Do not edit the YAML by
 hand.
+
+`tools/test_instruction_pipeline_generator.py` tests the generator.
 
 ## Vendoring External Dependencies
 
@@ -294,6 +524,7 @@ For detailed vendoring workflow (adding/updating packages), see [`src/vendored/R
 This project uses AI coding assistants (Claude Code, Cursor, GitHub Copilot). All AI-specific guidelines live in [`AGENTS.md`](AGENTS.md), which serves as the single source of truth. Tool-specific adapter files (e.g., `CLAUDE.md`, `.github/copilot-instructions.md`) reference `AGENTS.md` without duplicating content.
 
 To add or update AI guidelines, edit the appropriate file under `.ai/` and add a reference in `AGENTS.md`.
+
 ## Profile Mode Dependency Policy
 
 Profile mode code should not use non-standard Python libraries.
@@ -320,13 +551,16 @@ These tests are automatically protected by guards in `tests/conftest.py` when te
 The guard intercepts ALL imports (direct, nested, dynamic) and fails tests immediately if
 non-stdlib packages are imported.
 
+Only integration tests use `ProfileModeImportGuard`. Unit tests don't check
+profile-mode imports.
+
 ### What's Allowed
 
 **Python standard library** (Python 3.8+):
 - `json`, `csv`, `sqlite3`, `subprocess`, `pathlib`, `logging`, `sys`, `os`, etc.
 
 **Project modules**:
-- `rocprof_compute`, `utils`, `vendored.*`, `roofline`, `config`, `argparser`
+- `rocprof_compute`, `utils`, `ml_api_tracing`, `vendored.*`, `roofline`, `config`, `argparser`
 
 **ROCm system libraries** (bundled with ROCm, not pip packages):
 - `amdsmi` - AMD System Management Interface

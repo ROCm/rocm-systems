@@ -262,7 +262,7 @@ TEST_F(NetIbMPITest, ConnectAndTransfer_VNic) {
     const int rank = MPIEnvironment::world_rank;
     ConnectionPair pair;
     NetConnectionGuard connGuard(net_);
-    ASSERT_NO_FATAL_FAILURE(SetupConnectionWithGuard(vdev, pair, connGuard));
+    ASSERT_SETUP_CONNECTION(vdev, pair, connGuard);
 
     const size_t bufferSize = kSmallBufferSize;
     const int tag = 500;
@@ -532,7 +532,7 @@ TEST_F(NetIbMPITest, CloseWithoutTransfer_VNic) {
     {
         ConnectionPair pair;
         NetConnectionGuard connGuard(net_);
-        ASSERT_NO_FATAL_FAILURE(SetupConnectionWithGuard(vdev, pair, connGuard));
+        ASSERT_SETUP_CONNECTION(vdev, pair, connGuard);
         // Guard triggers closeSend/closeRecv/closeListen on a connection that
         // never had regMr, isend, or irecv called.
     }
@@ -542,7 +542,7 @@ TEST_F(NetIbMPITest, CloseWithoutTransfer_VNic) {
     // Phase 2: reconnect on the same vdev and do a transfer to verify no corruption.
     ConnectionPair pair2;
     NetConnectionGuard connGuard2(net_);
-    ASSERT_NO_FATAL_FAILURE(SetupConnectionWithGuard(vdev, pair2, connGuard2));
+    ASSERT_SETUP_CONNECTION(vdev, pair2, connGuard2);
 
     const size_t bufferSize = kSmallBufferSize;
     const int tag = 520;
@@ -676,7 +676,7 @@ TEST_F(NetIbMPITest, RegDeregCycling_VNic) {
 
     ConnectionPair pair;
     NetConnectionGuard connGuard(net_);
-    ASSERT_NO_FATAL_FAILURE(SetupConnectionWithGuard(vdev, pair, connGuard));
+    ASSERT_SETUP_CONNECTION(vdev, pair, connGuard);
 
     const size_t bufferSize = kSmallBufferSize;
     void* buffer = malloc(bufferSize);
@@ -773,7 +773,7 @@ TEST_F(NetIbMPITest, LargeTransfer_VNic) {
 
     ConnectionPair pair;
     NetConnectionGuard connGuard(net_);
-    ASSERT_NO_FATAL_FAILURE(SetupConnectionWithGuard(vdev, pair, connGuard));
+    ASSERT_SETUP_CONNECTION(vdev, pair, connGuard);
 
     // 64MB buffer — ncclIbMultiSend stripes this across the doubled QPs.
     const size_t bufferSize = 64 * 1024 * 1024;
@@ -860,7 +860,7 @@ TEST_F(NetIbMPITest, MixedSizes_VNic) {
 
     ConnectionPair pair;
     NetConnectionGuard connGuard(net_);
-    ASSERT_NO_FATAL_FAILURE(SetupConnectionWithGuard(vdev, pair, connGuard));
+    ASSERT_SETUP_CONNECTION(vdev, pair, connGuard);
 
     for (size_t idx = 0; idx < testSizes.size(); idx++) {
         size_t size = testSizes[idx];
@@ -945,7 +945,7 @@ TEST_F(NetIbMPITest, UnalignedSizeTransfer_VNic) {
 
     ConnectionPair pair;
     NetConnectionGuard connGuard(net_);
-    ASSERT_NO_FATAL_FAILURE(SetupConnectionWithGuard(vdev, pair, connGuard));
+    ASSERT_SETUP_CONNECTION(vdev, pair, connGuard);
 
     for (size_t idx = 0; idx < testSizes.size(); idx++) {
         size_t size = testSizes[idx];
@@ -1131,14 +1131,14 @@ TEST_F(NetIbMPITest, FlushRepeated_VNic) {
     int ndev = 0;
     AssertInitAndGetDevices(&ndev);
 
-    if (ndev < 2) {
+    if (SkipAgreedAcrossRanks(ndev < 2)) {
         GTEST_SKIP() << "Need at least 2 IB devices for NIC fusion tests";
     }
 
     // Check GDR support on device 0 before creating the vNIC.
     ncclNetProperties_t props;
     ASSERT_EQ(GetDeviceProperties(0, &props), ncclSuccess);
-    if (!(props.ptrSupport & NCCL_PTR_CUDA)) {
+    if (SkipAgreedAcrossRanks(!(props.ptrSupport & NCCL_PTR_CUDA))) {
         GTEST_SKIP() << "GDR not supported, skipping flush test";
     }
 
@@ -1196,7 +1196,7 @@ TEST_F(NetIbMPITest, FlushRepeated_VNic) {
                     // flush that did nothing would leave the previous payload in place
                     // and verify clean. Zeroing first makes each iteration prove that
                     // this transfer's data became visible.
-                    if (rank == 0 && hipMemset(gpuBuffer, 0, size) != hipSuccess) {
+                    if (rank == 0 && fillBufferAndWait(gpuBuffer, 0, size) != hipSuccess) {
                         result.ok = false;
                         result.msg = "clearing the GPU receive buffer failed at iteration "
                                      + std::to_string(iter);
@@ -1274,7 +1274,7 @@ TEST_F(NetIbMPITest, FlushRepeated_VNic) {
 
     ConnectionPair pair;
     NetConnectionGuard connGuard(net_);
-    ASSERT_NO_FATAL_FAILURE(SetupConnectionWithGuard(vdev, pair, connGuard));
+    ASSERT_SETUP_CONNECTION(vdev, pair, connGuard);
 
     const size_t bufferSize = kSmallBufferSize;
     const int tag = 600;
@@ -1388,7 +1388,7 @@ TEST_F(NetIbMPITest, SequentialTransfers_VNic) {
     // Single connection through the vNIC, reused across all 100 iterations.
     ConnectionPair pair;
     NetConnectionGuard connGuard(net_);
-    ASSERT_NO_FATAL_FAILURE(SetupConnectionWithGuard(vdev, pair, connGuard));
+    ASSERT_SETUP_CONNECTION(vdev, pair, connGuard);
 
     const size_t bufferSize = kSmallBufferSize;
     const int tag = 700;
@@ -1460,8 +1460,8 @@ TEST_F(NetIbMPITest, SendRecvDifferentMemoryTypes) {
     ASSERT_EQ(InitNetIb(), ncclSuccess);
 
     int mergedDev = CreateMergedDevice(2);
-    if (mergedDev == -1) {
-        GTEST_SKIP() << mergeSkipReason_;
+    if (SkipAgreedAcrossRanks(mergedDev == -1)) {
+        GTEST_SKIP() << (mergedDev == -1 ? mergeSkipReason_ : "the peer could not create the merged device");
     }
 
     ncclNetProperties_t mProps;
@@ -1535,7 +1535,7 @@ TEST_F(NetIbMPITest, SendRecvDifferentMemoryTypes) {
             }
         } else {
             if (memType == NCCL_PTR_CUDA) {
-                HIP_TEST_CHECK_GTEST_FAIL(hipMemset(buf, 0, sz));
+                HIP_TEST_CHECK_GTEST_FAIL(fillBufferAndWait(buf, 0, sz));
             } else {
                 memset(buf, 0, sz);
             }
@@ -1588,8 +1588,8 @@ TEST_F(NetIbMPITest, SendRecvMultipleSizesFusion) {
     ASSERT_EQ(InitNetIb(), ncclSuccess);
 
     int mergedDev = CreateMergedDevice(3);
-    if (mergedDev == -1) {
-        GTEST_SKIP() << mergeSkipReason_;
+    if (SkipAgreedAcrossRanks(mergedDev == -1)) {
+        GTEST_SKIP() << (mergedDev == -1 ? mergeSkipReason_ : "the peer could not create the merged device");
     }
 
     // Build test size list
@@ -1712,8 +1712,8 @@ TEST_F(NetIbMPITest, MultidirectionalTransfer) {
     ASSERT_EQ(InitNetIb(), ncclSuccess);
 
     int mergedSendDev = CreateMergedDevice(4);
-    if (mergedSendDev == -1) {
-        GTEST_SKIP() << mergeSkipReason_;
+    if (SkipAgreedAcrossRanks(mergedSendDev == -1)) {
+        GTEST_SKIP() << (mergedSendDev == -1 ? mergeSkipReason_ : "the peer could not create the merged device");
     }
     int mergedRecvDev = mergedSendDev;
 
@@ -1851,8 +1851,8 @@ TEST_F(NetIbMPITest, MultipleOutstandingSendRecv) {
     ASSERT_EQ(InitNetIb(), ncclSuccess);
 
     int mergedDev = CreateMergedDevice(2);
-    if (mergedDev == -1) {
-        GTEST_SKIP() << mergeSkipReason_;
+    if (SkipAgreedAcrossRanks(mergedDev == -1)) {
+        GTEST_SKIP() << (mergedDev == -1 ? mergeSkipReason_ : "the peer could not create the merged device");
     }
 
     // --- Parameters ---
@@ -2424,14 +2424,14 @@ TEST_F(NetIbMPITest, MultiRecvGPUShuffled) {
     ASSERT_EQ(InitNetIb(), ncclSuccess);
 
     int dev = CreateMergedDevice(3);
-    if (dev == -1) {
-        GTEST_SKIP() << mergeSkipReason_;
+    if (SkipAgreedAcrossRanks(dev == -1)) {
+        GTEST_SKIP() << (dev == -1 ? mergeSkipReason_ : "the peer could not create the merged device");
     }
 
     {
         ncclNetProperties_t props = {};
         ASSERT_EQ(GetDeviceProperties(dev, &props), ncclSuccess);
-        if (!(props.ptrSupport & NCCL_PTR_CUDA)) {
+        if (SkipAgreedAcrossRanks(!(props.ptrSupport & NCCL_PTR_CUDA))) {
             GTEST_SKIP() << "GDR not supported on this device, skipping GPU MultiRecv test";
         }
     }
@@ -2504,7 +2504,7 @@ TEST_F(NetIbMPITest, MultiRecvGPUShuffled) {
                 recvSizesArg[slot] = msgSizes[msgId];
 
                 HIP_TEST_CHECK_GTEST_FAIL(hipMalloc(&gpuBufs[slot], recvSizesArg[slot]));
-                HIP_TEST_CHECK_GTEST_FAIL(hipMemset(gpuBufs[slot], 0xCC, recvSizesArg[slot]));
+                HIP_TEST_CHECK_GTEST_FAIL(fillBufferAndWait(gpuBufs[slot], 0xCC, recvSizesArg[slot]));
 
                 ASSERT_EQ(RegisterMemory(recvComm, gpuBufs[slot], recvSizesArg[slot],
                                          NCCL_PTR_CUDA, &mhs[slot]),

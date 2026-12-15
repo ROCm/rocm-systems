@@ -2,7 +2,8 @@
 
 Unit tests for the `ais-check` tool. They are fully hermetic: every system
 touchpoint (kernel config files, `/proc/kallsyms`, environment variables,
-`glob` over `/opt/rocm`, and `ctypes.CDLL`) is faked with `monkeypatch`, so the
+`glob` over `/opt/rocm`, `ctypes.CDLL`, and the `dkms`, `dmsetup`, and
+`amd-smi` commands) is faked with `monkeypatch`, so the
 suite runs and produces identical results on any machine — no ROCm install,
 GPU, or special privileges required.
 

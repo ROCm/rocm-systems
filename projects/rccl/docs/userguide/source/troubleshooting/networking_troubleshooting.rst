@@ -94,7 +94,18 @@ in ``ibstat``.
 
 When troubleshooting GPUDirect RDMA, it is often useful to compare host-memory
 results with GPU-memory results. Depending on how ``perftest`` was built, the
-GPU-memory options may include commands such as:
+GPU-memory options may include commands such as the following. ``perftest``
+builds with ROCm support take the ``--use_rocm`` options:
+
+.. code:: shell
+
+  # GPU memory path
+  ib_write_bw -d mlx5_0 --use_rocm=<gpu_id> <server_hostname_or_ip> -a
+
+  # DMA-BUF path, when supported by the kernel, driver, and perftest build
+  ib_write_bw -d mlx5_0 --use_rocm=<gpu_id> --use_rocm_dmabuf <server_hostname_or_ip> -a
+
+``perftest`` builds with CUDA support take the ``--use_cuda`` options instead:
 
 .. code:: shell
 
