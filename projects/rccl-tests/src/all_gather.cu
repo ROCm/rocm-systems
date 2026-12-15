@@ -151,10 +151,11 @@ __device__ void AllGatherLsaDirect(ncclWindow_t sendwin, size_t sendoffset, nccl
 }
 
 // LL tier (see gin_sdma_allgather_policy.h): the chunk is split evenly over the grid, at
-// most tn packs per CTA per epoch. CTA b moves packs [b*ppe, b*ppe + ppe) of every rank's
-// chunk per epoch, then the next gridDim.x*ppe. Slot peer*n + p of CTA b holds pack p of
-// that epoch from LSA peer `peer`. Each CTA runs the same epochs on every rank, which is
-// what makes the per-CTA epoch-parity slot sets reuse-safe.
+// most kAllGatherLLPacksPerEpoch packs per CTA per epoch. CTA b moves packs
+// [b*ppe, b*ppe + ppe) of every rank's chunk per epoch, then the next gridDim.x*ppe.
+// Slot peer*n + p of CTA b holds pack p of that epoch from LSA peer `peer`. Each CTA runs
+// the same epochs on every rank, which is what makes the per-CTA epoch-parity slot sets
+// reuse-safe.
 __device__ void AllGatherLL(ncclLLA2ASession<ncclCoopCta>& ll, ncclWindow_t sendwin, size_t sendoffset,
                             ncclWindow_t recvwin, size_t recvoffset, size_t chunkBytes, ncclTeam lsa) {
   const uint64_t* src = (const uint64_t*)ncclGetLocalPointer(sendwin, sendoffset);
@@ -162,7 +163,7 @@ __device__ void AllGatherLL(ncclLLA2ASession<ncclCoopCta>& ll, ncclWindow_t send
   const int nPacks = (int)(chunkBytes / 8);
   const int t = threadIdx.x;
   const int tn = blockDim.x;
-  const int ppe = min(tn, (nPacks + (int)gridDim.x - 1) / (int)gridDim.x);
+  const int ppe = gin_sdma_allgather::allGatherLLPacksPerEpoch(nPacks, (int)gridDim.x);
   constexpr int Unroll = 8;
   for (int base = blockIdx.x * ppe; base < nPacks; base += gridDim.x * ppe) {
     const int n = min(nPacks - base, ppe);

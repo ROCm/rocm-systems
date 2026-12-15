@@ -175,16 +175,24 @@ GIN_SDMA_AG_HD inline int allGatherCtas(size_t chunkBytes_, size_t sdmaThreshold
 // architecture default from kAllGatherLLMaxBytesByArch (off where unmeasured), clamped
 // to kAllGatherLLMaxBytes. The cap takes precedence over the LSA<->SDMA threshold, so
 // chunks up to it take LL even above the threshold; an explicit threshold of 0 still
-// forces the SDMA tier for every size. The LL buffer holds kAllGatherLLThreads packs
-// per rank per CTA per epoch, for at most kAllGatherCtasLLMax CTAs.
+// forces the SDMA tier for every size. The LL buffer holds kAllGatherLLPacksPerEpoch
+// packs per rank per CTA per epoch, for at most kAllGatherCtasLLMax CTAs.
 static constexpr size_t kAllGatherLLMaxBytes = 64u << 10;
 static constexpr const char* kAllGatherLLMaxBytesEnv = "NCCL_GIN_ANVIL_ALLGATHER_LL_MAX_BYTES";
 static constexpr int kAllGatherLLThreads = 512;
-static constexpr int kAllGatherCtasLLMax = 16;
+static constexpr int kAllGatherCtasLLMax = 64;
 // Packs per rank each LL CTA moves. A CTA's remote-store rate bounds LL, so the grid
 // grows with the chunk: on 4x and 8x MI455X (gfx1250, 1 and 2 hosts) 16 CTAs halve the
-// time of 1 CTA from 4 KiB per rank, while below 1 KiB 1-2 CTAs are marginally faster.
+// time of 1 CTA from 4 KiB per rank, and 64 CTAs beat 16 by a third or more from 16 KiB
+// per rank on 2 hosts and at 64 KiB per rank on 1 host.
 static constexpr int kAllGatherLLPacksPerCta = 64;
+// Most packs per rank one CTA moves per epoch: the default grid at the largest cap
+// (kAllGatherLLMaxBytes / 8 packs on kAllGatherCtasLLMax CTAs). A pin to fewer CTAs
+// runs more epochs per launch instead of growing the buffer.
+static constexpr int kAllGatherLLPacksPerEpoch = 128;
+static_assert(kAllGatherLLPacksPerEpoch <= kAllGatherLLThreads, "one bcast pack per thread");
+static_assert((int)(kAllGatherLLMaxBytes / 8) <= kAllGatherLLPacksPerEpoch * kAllGatherCtasLLMax,
+              "the default grid at the cap needs one epoch");
 
 // LL beats both other tiers up to 64 KiB per rank on 4x and 8x MI455X (gfx1250).
 static constexpr ArchSdmaThreshold kAllGatherLLMaxBytesByArch[] = {
@@ -221,9 +229,17 @@ GIN_SDMA_AG_HD inline int allGatherLLCtas(size_t chunkBytes_, size_t envCtas) {
   return (ctas > (size_t)kAllGatherCtasLLMax) ? kAllGatherCtasLLMax : (int)ctas;
 }
 
-// LL slots per CTA: one 8-byte pack per thread from each of nRanks ranks.
+// LL slots per CTA: kAllGatherLLPacksPerEpoch 8-byte packs from each of nRanks ranks.
 GIN_SDMA_AG_HD inline int allGatherLLSlots(int nRanks) {
-  return nRanks * kAllGatherLLThreads;
+  return nRanks * kAllGatherLLPacksPerEpoch;
+}
+
+// Packs per rank one CTA moves per epoch: the chunk split evenly over the grid, at most
+// kAllGatherLLPacksPerEpoch.
+GIN_SDMA_AG_HD inline int allGatherLLPacksPerEpoch(int nPacks, int gridCtas) {
+  if (gridCtas < 1) gridCtas = 1;
+  const int even = (nPacks + gridCtas - 1) / gridCtas;
+  return even < kAllGatherLLPacksPerEpoch ? even : kAllGatherLLPacksPerEpoch;
 }
 
 // One step of an LSA-tier CTA ladder: chunks of at most maxChunkBytes per rank

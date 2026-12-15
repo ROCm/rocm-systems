@@ -547,24 +547,41 @@ TEST(AllGatherPolicyLL, OffOrIneligibleFallsBackToLsaSdma) {
   EXPECT_EQ(allGatherTier(1024, 32768, 65536, 0, 12), AllGatherTier::Lsa);   // unaligned recv offset
 }
 
-TEST(AllGatherPolicyLL, OneCtaPer64PacksUpTo16) {
+TEST(AllGatherPolicyLL, OneCtaPer64PacksUpTo64) {
   EXPECT_EQ(allGatherLLCtas(8, kAllGatherCtasUnset), 1);
   EXPECT_EQ(allGatherLLCtas(512, kAllGatherCtasUnset), 1);
   EXPECT_EQ(allGatherLLCtas(520, kAllGatherCtasUnset), 2);
   EXPECT_EQ(allGatherLLCtas(4096, kAllGatherCtasUnset), 8);
-  EXPECT_EQ(allGatherLLCtas(8192, kAllGatherCtasUnset), kAllGatherCtasLLMax);
+  EXPECT_EQ(allGatherLLCtas(16384, kAllGatherCtasUnset), 32);
+  EXPECT_EQ(allGatherLLCtas(32768, kAllGatherCtasUnset), kAllGatherCtasLLMax);
   EXPECT_EQ(allGatherLLCtas(65536, kAllGatherCtasUnset), kAllGatherCtasLLMax);
 }
 
 TEST(AllGatherPolicyLL, EnvPinClampedToLLPool) {
   EXPECT_EQ(allGatherLLCtas(16384, 2), 2);
-  EXPECT_EQ(allGatherLLCtas(16384, 64), kAllGatherCtasLLMax);
-  EXPECT_EQ(allGatherLLCtas(16384, 0), kAllGatherCtasLLMax);                 // 0 is "not pinned"
+  EXPECT_EQ(allGatherLLCtas(16384, 1000), kAllGatherCtasLLMax);
+  EXPECT_EQ(allGatherLLCtas(16384, 0), 32);                                  // 0 is "not pinned"
 }
 
-TEST(AllGatherPolicyLL, SlotsCoverEveryPeerAtFullBlock) {
-  EXPECT_EQ(allGatherLLSlots(8), 8 * kAllGatherLLThreads);
-  EXPECT_EQ(allGatherLLSlots(32), 32 * kAllGatherLLThreads);
+TEST(AllGatherPolicyLL, EpochSplitsEvenlyUpToTheSlotCount) {
+  EXPECT_EQ(allGatherLLPacksPerEpoch(1, 1), 1);
+  EXPECT_EQ(allGatherLLPacksPerEpoch(1024, 16), 64);
+  EXPECT_EQ(allGatherLLPacksPerEpoch(1025, 16), 65);
+  EXPECT_EQ(allGatherLLPacksPerEpoch(8192, 1), kAllGatherLLPacksPerEpoch);  // pinned grid: several epochs
+  EXPECT_EQ(allGatherLLPacksPerEpoch(64, 0), 64);                            // degenerate grid
+}
+
+TEST(AllGatherPolicyLL, DefaultGridRunsOneEpochUpToTheCap) {
+  for (size_t bytes = 8; bytes <= kAllGatherLLMaxBytes; bytes *= 2) {
+    const int nPacks = (int)(bytes / 8);
+    const int ctas = allGatherLLCtas(bytes, kAllGatherCtasUnset);
+    EXPECT_GE(allGatherLLPacksPerEpoch(nPacks, ctas) * ctas, nPacks) << "bytes=" << bytes;
+  }
+}
+
+TEST(AllGatherPolicyLL, SlotsCoverEveryPeerAtFullEpoch) {
+  EXPECT_EQ(allGatherLLSlots(8), 8 * kAllGatherLLPacksPerEpoch);
+  EXPECT_EQ(allGatherLLSlots(32), 32 * kAllGatherLLPacksPerEpoch);
 }
 
 TEST(AllGatherPolicyLL, ArchDefaultOnlyOnGfx1250) {
