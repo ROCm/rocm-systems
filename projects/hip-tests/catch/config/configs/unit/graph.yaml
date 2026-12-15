@@ -1843,6 +1843,9 @@ graph:
   Unit_hipGraphKernelNodeSetAttribute_Positive_Cooperative:
     <<: *level_default
     tags: [node]
+  Unit_hipGraphKernelNodeSetAttribute_Cooperative_GridSync:
+    <<: *level_default
+    tags: [node]
   Unit_hipGraphKernelNodeSetAttribute_Priority:
     <<: *level_2
     tags: [node]
