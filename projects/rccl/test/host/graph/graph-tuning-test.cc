@@ -63,7 +63,9 @@ TEST(GraphTuningIndexAinicMicrotest, Gfx942SwitchesToTheAinicModel) {
 TEST(GraphTuningOverridesMicrotest, ArchIndexReplacesTheRomeModelTuningOnlyForGfx950AndAinicGfx942) {
   auto system = std::make_unique<ncclTopoSystem>();
   auto overrideFrom = [&](const char* arch, bool ainic) {
-    strcpy(system->nodes[GPU].nodes[0].gpu.gcn, arch);
+    char* gcn = system->nodes[GPU].nodes[0].gpu.gcn;
+    strncpy(gcn, arch, GCN_ARCH_NAME_LEN - 1);
+    gcn[GCN_ARCH_NAME_LEN - 1] = '\0';
     system->tuning = 3;
     g_rcclUseAinicValue = ainic;
     rcclApplyTuningOverrides(system.get());
@@ -73,7 +75,7 @@ TEST(GraphTuningOverridesMicrotest, ArchIndexReplacesTheRomeModelTuningOnlyForGf
   EXPECT_EQ(6, overrideFrom("gfx950", false));
   EXPECT_EQ(6, overrideFrom("gfx950", true));
   EXPECT_EQ(3, overrideFrom("gfx942", false));
-  EXPECT_EQ(8, overrideFrom("gfx942:sramecc+:xnack-", true));
+  EXPECT_EQ(8, overrideFrom("gfx942:sramecc+", true));
   EXPECT_EQ(3, overrideFrom("gfx1151", true));
 }
 
