@@ -1804,6 +1804,21 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
   // from a later comparison, even on paths that never change EXEC. Track
   // this for the repeated tests, leaving the original search unchanged.
   const bool track_scalar_results = track_masks || added_predicates;
+  // Without mask tracking, a pending destination matters only if a
+  // correlated comparison reads it. Dropping the others keeps unrelated
+  // scalar loads from multiplying the replay states.
+  std::vector<uint16_t> correlated_sgprs;
+  if (track_scalar_results && !track_masks) {
+    for (const auto &[kind, reg, value] : relevant_predicates) {
+      correlated_sgprs.push_back(reg);
+    }
+    if (parity) {
+      correlated_sgprs.push_back(parity->live);
+    }
+    std::ranges::sort(correlated_sgprs);
+    const auto duplicates = std::ranges::unique(correlated_sgprs);
+    correlated_sgprs.erase(duplicates.begin(), duplicates.end());
+  }
   const bool track_exec_source =
       track_masks && wavefront_size_ == 32 &&
       (partial_trans ||
@@ -2739,6 +2754,9 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
                (inst_view.issued_scalar_result_counters ||
                 (state.masks.scalar_pending_counters & inst_view.zero_wait_counters))) {
       update_path_scalar_results(state.masks, inst_view);
+      std::erase_if(state.masks.scalar_pending_sgprs, [&](uint16_t reg) {
+        return !std::ranges::binary_search(correlated_sgprs, reg);
+      });
       state.constraint_id.reset();
     }
     if (state.masks.pending_scc_write_counters != pending_scc_write_counters) {
