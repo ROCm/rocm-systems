@@ -1656,7 +1656,11 @@ testResult_t BenchTime(struct threadArgs* args, ncclDataType_t type, ncclRedOp_t
 
   const bool gpuTimer = timer_mode == 1 || timer_mode == 2;
   const bool leadIn = timer_mode == 2 || timer_mode == 3;
-  if (leadIn && (int)leadinBufs.size() != args->nGpus) return testInternalError;  // setupLeadIn() not run
+  if (leadIn && (int)leadinBufs.size() != args->nGpus) {
+    fprintf(stderr, "--timer %d: lead-in scratch not set up (%zu of %d GPUs)\n", timer_mode, leadinBufs.size(),
+            args->nGpus);
+    return testInternalError;
+  }
 
   // --timer 1/2: per-GPU events [pre-lead-in, start, stop] on the measured stream, created before the barrier
   std::vector<cudaEvent_t> tEv(gpuTimer ? 3*args->nGpus : 0);
@@ -2564,6 +2568,12 @@ testResult_t threadRunTests(struct threadArgs* args) {
     *args->devMemUsed = std::max(*args->devMemUsed, totalGpuFreeMem[g] - totalGpuFreeMem[g + args->nGpus]);
   }
   free(totalGpuFreeMem);
+  // Release the lead-in scratch before the comms are destroyed.
+  for (int i = 0; i < (int)leadinBufs.size(); i++) {
+    CUDACHECK(cudaSetDevice(args->gpus[i]));
+    CUDACHECK(cudaFree(leadinBufs[i]));
+  }
+  leadinBufs.clear();
   return testSuccess;
 }
 
@@ -3300,6 +3310,10 @@ int main(int argc, char* argv[], char **envp) {
   }
   if (timer_mode && (cudaGraphLaunches >= 1 || blocking_coll == 3 || per_iter_timing || deviceImpl)) {
     fprintf(stderr, "--timer 1/2/3 is incompatible with -G, -z 3, -I and -D. Using the host timer.\n");
+    timer_mode = 0;
+  }
+  if ((timer_mode == 1 || timer_mode == 2) && report_cputime) {
+    fprintf(stderr, "--timer 1/2 report GPU time, but -C 1 prints host CPU time. Using the host timer.\n");
     timer_mode = 0;
   }
   if (per_iter_skip && !per_iter_timing) {

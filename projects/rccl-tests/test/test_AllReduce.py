@@ -179,6 +179,17 @@ def test_AllReduceTimerFallback(tmp_path):
     rows = list(csv.DictReader((tmp_path / "rank0000.csv").read_text().splitlines()[1:]))
     assert rows and all(r["timer"] == "0" for r in rows)
 
+# -C 1 prints host CPU time, so GPU-event modes fall back to the host timer; mode 3 is kept.
+@pytest.mark.parametrize("timer, expected", [("2", "0"), ("3", "3")])
+def test_AllReduceTimerWithCputime(tmp_path, timer, expected):
+    env = dict(os.environ, RCCL_TESTS_TIMING_DIAG=str(tmp_path))
+    args = [executable, "-g", "1", "-b", "4K", "-e", "4K", "-n", "5", "-C", "1", "--timer", timer]
+    rccl_test = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True,
+                               env=env)
+    assert rccl_test.returncode == 0, rccl_test.stdout
+    rows = list(csv.DictReader((tmp_path / "rank0000.csv").read_text().splitlines()[1:]))
+    assert rows and all(r["timer"] == expected for r in rows)
+
 # --timer 2/3: a rank delayed after the barrier is waited for inside the lead-in, not the measured interval.
 # Two threads in one process (no mpirun), so CI runs it; thread 0 is comm rank 0 and is delayed.
 @pytest.mark.skipif(ngpus < 2, reason="needs 2 GPUs")
