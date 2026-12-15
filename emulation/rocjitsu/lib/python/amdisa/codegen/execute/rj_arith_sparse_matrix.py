@@ -49,7 +49,7 @@ def gen_swmmac(ctx: ExecuteContext) -> str | None:
         return None
     bits = 16 if factors in ('F16', 'BF16') else 4 if factors == 'IU4' else 8
     packed = result in ('F16', 'BF16')
-    api = 'rj_arith_' + ctx.inst.name.lower()
+    func = 'rj_internal_arith_' + ctx.inst.name.lower()
     lines = [
         '  const uint32_t lanes = wf.wf_size();',
         '  const uint32_t vb = wf.vgpr_alloc().base;',
@@ -80,14 +80,14 @@ def gen_swmmac(ctx: ExecuteContext) -> str | None:
     ]
     if result == 'I32':
         lines.append(
-            '  modifiers |= (inst_.neg & 3u) | (inst_.clamp ? RJ_ARITH_WMMA_CLAMP : 0u);'
+            '  modifiers |= (inst_.neg & 3u) | (inst_.clamp ? RJ_INTERNAL_ARITH_WMMA_CLAMP : 0u);'
         )
     elif bits == 16:
         lines.append(
             '  modifiers |= (inst_.neg & 7u) | (uint64_t(inst_.neg_hi & 7u) << 3);'
         )
         if packed:
-            lines.append('  if (wf.fp16_ovfl()) flags |= RJ_ARITH_FP16_OVFL;')
+            lines.append('  if (wf.fp16_ovfl()) flags |= RJ_INTERNAL_ARITH_FP16_OVFL;')
     # A contains half as many elements as dense B. Round up for Wave64 IU4,
     # whose one physical A register uses only lanes 0..31 for K=32.
     a_words = 16 * (depth // 2) * bits // 32
@@ -95,7 +95,7 @@ def gen_swmmac(ctx: ExecuteContext) -> str | None:
     d_words = 128 if packed else 256
     a_lanes = '32' if bits == 4 and depth == 32 else 'lanes'
     lines += [
-        f'  amdgpu::arith::exec_swmmac(wf, lanes == 32 ? {wave_api(api, 32)} : {wave_api(api, 64)},',
+        f'  amdgpu::arith::exec_swmmac(wf, lanes == 32 ? {wave_api(func, 32)} : {wave_api(func, 64)},',
         '      flags, modifiers, dst, src0_base, src1_base, index_base,',
         f'      ({a_words} + lanes - 1) / lanes, {b_words} / lanes, {d_words} / lanes, {a_lanes});',
     ]

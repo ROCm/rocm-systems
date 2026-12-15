@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 #include "../common/DdaFabricTestHelpers.hpp"
 #include "algorithms/dda/DdaCollSeams.h"
@@ -37,6 +38,11 @@ const void* Kernel() {
   return KernelPtr(&dda::common::ddaAllToAllFabricLL<int8_t, N>);
 }
 
+template <int N>
+const void* InPlaceKernel() {
+  return KernelPtr(&dda::common::ddaAllToAllFabricLL<int8_t, N, true>);
+}
+
 class DdaAlltoallFabricLLMicrotest : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -58,6 +64,13 @@ class DdaAlltoallFabricLLMicrotest : public ::testing::Test {
 
   ncclResult_t Run(size_t count, ncclDataType_t datatype = ncclFloat32) {
     return ncclAllToAllDdaFabricLL(kSendbuff, kRecvbuff, count, datatype, mock_.get(), kStream);
+  }
+
+  const DdaLaunch& RunOneOn(const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype) {
+    g_ddaLaunches.clear();
+    EXPECT_EQ(ncclAllToAllDdaFabricLL(sendbuff, recvbuff, count, datatype, mock_.get(), kStream), ncclSuccess);
+    EXPECT_EQ(g_ddaLaunches.size(), 1u);
+    return g_ddaLaunches.at(0);
   }
 
   DdaFabricMockComm mock_;
@@ -221,6 +234,28 @@ TEST_F(DdaAlltoallFabricLLMicrotest, Launch_BlocksPerPeerCappedByTheCuBudget) {
 TEST_F(DdaAlltoallFabricLLMicrotest, Blocks_SizedOnBytesNotElements) {
   EXPECT_EQ(ncclAllToAllDdaFabricLLBlocks(mock_.get(), 1024, ncclFloat16), 8u);
   EXPECT_EQ(ncclAllToAllDdaFabricLLBlocks(mock_.get(), 1024, ncclFloat32), 16u);
+}
+
+// sendbuff == recvbuff takes the kInPlace kernel, which reads every chunk through recvbuff; distinct buffers,
+// overlapping ones included, take the plain one.
+TEST_F(DdaAlltoallFabricLLMicrotest, Launch_InPlaceTakesTheInPlaceKernel) {
+  ASSERT_NE(Kernel<8>(), InPlaceKernel<8>());
+  void* const shifted = static_cast<char*>(kRecvbuff) + 16;
+  const std::pair<int, std::pair<const void*, const void*>> cases[] = {
+      {8, {Kernel<8>(), InPlaceKernel<8>()}}, {4, {Kernel<4>(), InPlaceKernel<4>()}},
+      {3, {Kernel<0>(), InPlaceKernel<0>()}}};
+  for (const auto& [nRanks, kernels] : cases) {
+    comm().nRanks = nRanks;
+    const DdaLaunch& launch = RunOneOn(kRecvbuff, kRecvbuff, 4, ncclFloat32);
+    EXPECT_EQ(launch.kernel, kernels.second) << "nRanks " << nRanks;
+    EXPECT_EQ(launch.Arg<int8_t*>(1), kRecvbuff);
+    EXPECT_EQ(launch.Arg<const int8_t*>(2), kRecvbuff);
+    EXPECT_EQ(RunOneOn(kSendbuff, kRecvbuff, 4, ncclFloat32).kernel, kernels.first) << "nRanks " << nRanks;
+    EXPECT_EQ(RunOneOn(kRecvbuff, shifted, 4, ncclFloat32).kernel, kernels.first) << "nRanks " << nRanks;
+  }
+  comm().nRanks = 8;
+  EXPECT_EQ(RunOneOn(kRecvbuff, kRecvbuff, 8, ncclBfloat16).kernel, InPlaceKernel<8>());
+  EXPECT_EQ(RunOneOn(kSendbuff, kRecvbuff, 8, ncclBfloat16).kernel, Kernel<8>());
 }
 
 TEST_F(DdaAlltoallFabricLLMicrotest, Launch_LaunchErrorIsReported) {

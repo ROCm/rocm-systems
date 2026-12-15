@@ -61,6 +61,7 @@ class RocDecodeApiNegativeTests {
         int TestinvalidGetBitstreamCodecType();
         int TestinvalidGetBitstreamBitDepth();
         int TestinvalidGetBitstreamPicData();
+        int TestBitstreamReaderIvfPts();
         int TestinvalidDestroyBitstreamReader();
         // Null until a test creates them, so the destructor doesn't destroy garbage handles after an earlier test fails
         rocDecDecoderHandle decoder_handle_ = nullptr;
