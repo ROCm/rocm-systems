@@ -2567,6 +2567,41 @@ plugins.</p>
 protocols, such as polling a publication flag or a necessary reduction of a
 named barrier's threshold by <code>s_barrier_leave</code>, can order LDS accesses but are
 not recognized as handoffs by this model.</p>
+<p>A wave can also observe signals without waiting. Bits 22:16 of the state
+returned by <code>s_get_barrier_state</code> give the number of signals the round in
+progress has counted (CDNA5 ISA 5.6, Table 22). A wave that reads the count
+acquires what those signals released, as passing the wait acquires a completed
+round. This recognizes a consumer that polls for a producer's arrival before
+supplying its own.</p>
+<div class="highlight"><pre><span></span><code><span class="c1">; wave 0, producer</span>
+<span class="w">    </span><span class="nf">ds_store_b32</span><span class="w"> </span><span class="no">v0</span><span class="p">,</span><span class="w"> </span><span class="no">v1</span>
+<span class="w">    </span><span class="nf">s_wait_dscnt</span><span class="w"> </span><span class="mi">0</span>
+<span class="w">    </span><span class="nf">s_barrier_signal</span><span class="w"> </span><span class="mi">1</span>
+<span class="w">    </span><span class="nf">s_barrier_wait</span><span class="w"> </span><span class="mi">1</span>
+
+<span class="c1">; wave 1, consumer</span>
+<span class="nl">poll:</span>
+<span class="w">    </span><span class="nf">s_get_barrier_state</span><span class="w"> </span><span class="no">s0</span><span class="p">,</span><span class="w"> </span><span class="mi">1</span>
+<span class="w">    </span><span class="nf">s_wait_kmcnt</span><span class="w"> </span><span class="mi">0</span>
+<span class="w">    </span><span class="nf">s_and_b32</span><span class="w"> </span><span class="no">s0</span><span class="p">,</span><span class="w"> </span><span class="no">s0</span><span class="p">,</span><span class="w"> </span><span class="mi">0x7f0000</span>
+<span class="w">    </span><span class="nf">s_cmp_lg_u32</span><span class="w"> </span><span class="no">s0</span><span class="p">,</span><span class="w"> </span><span class="mi">0x10000</span>
+<span class="w">    </span><span class="nf">s_cbranch_scc1</span><span class="w"> </span><span class="no">poll</span>
+
+<span class="w">    </span><span class="nf">ds_load_b32</span><span class="w"> </span><span class="no">v2</span><span class="p">,</span><span class="w"> </span><span class="no">v0</span><span class="w">  </span><span class="c1">; ordered</span>
+<span class="w">    </span><span class="nf">s_barrier_signal</span><span class="w"> </span><span class="mi">1</span>
+<span class="w">    </span><span class="nf">s_barrier_wait</span><span class="w"> </span><span class="mi">1</span>
+</code></pre></div>
+<p>Named barrier 1 has member count two, so the round cannot complete, and the
+count cannot reset, until wave 1 signals after its load. A count of one
+therefore identifies wave 0's signal, which followed its completed store. If
+wave 0 signalled before <code>s_wait_dscnt 0</code>, the same count would not order the
+store, and the load is reported.</p>
+<p>Only the reading wave acquires, and only the signals counted when it reads.
+A count read before the producer's signal acquires nothing, and a signal
+from another producer counted after the read is not acquired. A read of a
+count that a completion has reset acquires nothing either. Reads of a cluster
+barrier's count do not acquire, because ordering between workgroups is not
+modeled.</p>
 <p>The ordering recorded by a counted barrier depends on which signals reached
 its threshold in this execution. For example, A and B each complete a write
 to a different LDS tile and signal a named barrier with member count one. C
@@ -3036,6 +3071,13 @@ config in your rocm-systems checkout.</p>
   mode except unaligned (CDNA5 ISA 3.3.4.1), but the ISA does not say whether
   async copies follow that rule, so neither the emulator nor the detector
   applies it to them.</p>
+</li>
+<li>
+<p><strong>Barrier signal counts</strong>: a wave acquires the counted signals when its
+  <code>s_get_barrier_state</code> executes, whether or not it then waits for the result
+  and tests the count. A wave that reads the count, ignores it and uses the
+  data is reported only if the read ran before the producer's signal, which
+  depends on how the simulator interleaves the waves.</p>
 </li>
 <li>
 <p><strong>LDS barrier cells</strong>:</p>
