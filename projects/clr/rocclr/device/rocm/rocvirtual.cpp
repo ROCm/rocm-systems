@@ -6162,7 +6162,14 @@ bool VirtualGPU::createVirtualQueue(uint deviceQueueSize) {
 void VirtualGPU::HiddenHeapInit() {
   // We don't really need its id, just want to ensure the queue is created.
   (void)getQueueID();
-  const_cast<Device&>(dev()).HiddenHeapInit(*this);
+  // A graph whose only heap users are uncaptured (cooperative) kernels has not allocated it yet.
+  if (dev().HeapBuffer() == nullptr) {
+    const_cast<Device&>(dev()).HiddenHeapAlloc(*this);
+  }
+  // A failed allocation is logged there; skip the init, as the regular launch path does.
+  if (dev().HeapBuffer() != nullptr) {
+    const_cast<Device&>(dev()).HiddenHeapInit(*this);
+  }
 }
 
 // ================================================================================================
