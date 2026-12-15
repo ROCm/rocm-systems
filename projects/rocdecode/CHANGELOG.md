@@ -25,6 +25,7 @@ Full documentation for rocDecode is available at [https://rocm.docs.amd.com/proj
 * Fixed `rocDecCreateDecoder` returning `ROCDEC_NOT_SUPPORTED` when querying the decode capabilities of the `device_id` failed, for example because the `device_id` doesn't exist or no GPU is visible, which made a setup problem look like an unsupported codec. It now returns the error status that `rocDecGetDecoderCaps` returns in that case, such as `ROCDEC_DEVICE_INVALID` or `ROCDEC_RUNTIME_ERROR`.
 * Fixed the AV1 display area extending past the decoded picture when a frame header carried a render size larger than the coded frame size, which the specification permits because the render size is only a display hint. The display area is now limited to the coded size, so the surface dimensions and stride derived from it stay within the decoded picture.
 * Fixed `rocdecode.dll` on Windows having no version information, so File Explorer showed an empty file description, file version, product name, product version, copyright, language and original file name in the DLL's properties. The DLL now carries a version resource with the rocDecode version.
+* Fixed `rocDecGetBitstreamPicData` returning a `pts` of 0 for every frame of AV1 and VP9 IVF files. It now returns the presentation time stamp from each IVF frame header. AVC, HEVC and AV1 elementary streams carry no time stamps, so `pts` stays 0 for them, as the header now states. The `rocDecode_Negative_API_Tests` CTest now checks the returned time stamps.
 
 ## rocDecode 1.13.0 for ROCm 10.3.0
 
