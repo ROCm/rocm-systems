@@ -171,10 +171,18 @@ amdhsa.kernels:
     .wavefront_size: CONSAN_WAVE_SIZE
     .max_flat_workgroup_size: CONSAN_MAX_WORKGROUP
     .args:
+#ifdef CONSAN_PUBLICATION
+      - .name: counter
+        .size: 8
+        .offset: 0
+        .value_kind: global_buffer
+        .address_space: global
+#else
       - .name: input
         .size: 4
         .offset: 0
         .value_kind: by_value
+#endif
       - .name: output
         .size: 8
         .offset: 8

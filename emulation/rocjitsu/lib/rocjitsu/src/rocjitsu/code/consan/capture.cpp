@@ -48,8 +48,9 @@ Result validate_execution(const Manifest &manifest, const CapturedExecution &exe
     return diagnostic.emit() << "capture argument budget exceeded";
   }
   if (execution.entry_key != manifest.entry.original_descriptor_offset || execution.serial == 0 ||
-      execution.storage_slot == 0 || execution.storage_generation == 0 ||
-      completion_evidence(mode) == 0 || execution.completion != completion_evidence(mode) ||
+      (manifest.publication && execution.serial != 1) || execution.storage_slot == 0 ||
+      execution.storage_generation == 0 || completion_evidence(mode) == 0 ||
+      execution.completion != completion_evidence(mode) ||
       execution.arguments.size() != manifest.entry.original_kernarg_bytes ||
       execution.report.size() != layout.value().report_bytes ||
       execution.group_bytes != layout.value().group_bytes ||
