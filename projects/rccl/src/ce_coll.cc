@@ -230,7 +230,6 @@ ncclResult_t ncclCeInit(struct ncclComm* comm) {
   size_t ceDevBaseSize = alignUp(comm->nRanks * sizeof(uint32_t), 16) * 2;
   size_t sigBufferSize = NUM_SLOTS * comm->nRanks * sizeof(uint32_t);
   static int64_t paramStaging = rcclParamCeArStagingBytes();
-  comm->ceColl.ceArMaxBytes     = rcclCeArNonRegCap(comm);
   comm->ceColl.ceArStagingBytes = ncclCeArStagingBytes(paramStaging);
 
   int i = 0;
@@ -1512,6 +1511,11 @@ bool ncclHierCeAvailable(struct ncclComm* comm, ncclFunc_t coll, int /*ncclDevRe
   // Need registered windows for both send and recv buffers
   if (winRegType != ncclSymSendRegRecvReg) {
     TRACE(NCCL_TUNING, "Skipping hierarchical CE collective: window registration type %d not supported", winRegType);
+    return false;
+  }
+  // RCCL: the inter-node puts need RMA handles; every rank skips a window's RMA registration together.
+  if (ncclDevrGetRmaWin(sendWin, 0) == nullptr || ncclDevrGetRmaWin(recvWin, 0) == nullptr) {
+    TRACE(NCCL_TUNING, "Skipping hierarchical CE collective: a window has no RMA registration");
     return false;
   }
   return true;

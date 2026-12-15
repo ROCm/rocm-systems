@@ -42,7 +42,7 @@ __launch_bounds__(512)
 #pragma unroll
     for (int k = 0; k < NRANKS; ++k) {
       const size_t off = static_cast<size_t>(k) * sliceCount;
-      copyFromSrcToDest<T, kSendAligned, true>(sendbuff + off, ipcbuffs[selfRank] + off, idxStart, idxEnd, idxStride);
+      copyFromSrcToDest<T, kSendAligned>(sendbuff + off, ipcbuffs[selfRank] + off, idxStart, idxEnd, idxStride);
     }
   }
 
@@ -54,13 +54,16 @@ __launch_bounds__(512)
   } else if (sendbuff != recvbuff) {
     // The root's own copy waits for phase 2, where it is otherwise idle, so it stays off the scatter's critical path.
     const size_t total = static_cast<size_t>(NRANKS) * sliceCount;
-    copyFromSrcToDest<T, kSendAligned, kRecvAligned>(sendbuff, recvbuff, idxStart, total, idxStride);
+    for (size_t idx = idxStart; idx < total; idx += idxStride) {
+      ddaUserStoreLine<kRecvAligned>(&recvbuff[idx], ddaUserLoadLine<kSendAligned>(&sendbuff[idx]));
+    }
   }
 
   barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
 
   if (!isRoot) {
-    allGather<T, NRANKS, kRecvAligned>(ipcbuffs, recvbuff, selfRank, NRANKS, idxStart, idxEnd, idxStride, true);
+    allGather<T, NRANKS, /*kBatchPeers=*/false, kRecvAligned>(ipcbuffs, recvbuff, selfRank, NRANKS, idxStart, idxEnd,
+                                                              idxStride, true);
   }
 
   // Peers may still read this rank's scratch until they pass this barrier.

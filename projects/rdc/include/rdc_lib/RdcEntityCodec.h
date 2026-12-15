@@ -42,8 +42,8 @@ static constexpr uint32_t RDC_ENTITY_DEVICE_SHIFT = 0;
 
 static constexpr uint32_t RDC_ENTITY_TYPE_MASK = 0x7;        // 3 bits for type.
 static constexpr uint32_t RDC_ENTITY_ROLE_MASK = 0x3;        // 2 bits for role.
-static constexpr uint32_t RDC_ENTITY_INSTANCE_MASK = 0x3FF;  // 10 bits for instance.
-static constexpr uint32_t RDC_ENTITY_DEVICE_MASK = 0x3FF;    // 10 bits for device.
+static constexpr uint32_t RDC_ENTITY_INSTANCE_MASK = 0x7FF;  // 11 bits for instance.
+static constexpr uint32_t RDC_ENTITY_DEVICE_MASK = 0x7FF;    // 11 bits for device.
 
 // entity functions are declared in rdc.h
 #endif  // INCLUDE_RDC_LIB_RDCENTITYCODEC_H_

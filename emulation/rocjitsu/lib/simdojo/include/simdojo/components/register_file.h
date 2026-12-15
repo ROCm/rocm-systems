@@ -31,6 +31,38 @@ enum class RegisterFileStorage {
   SOFTWARE_LAZY, ///< Portable chunk storage allocated on first mutable access.
 };
 
+/// Borrow the live chunk table of a lazy register file without its capacity parameter.
+/// The table address stays fixed from initialization through destruction. Register
+/// pointers returned from it have the same allocation lifetime as operator[].
+template <typename RegType> class MaterializedRegisters {
+public:
+  static constexpr uint32_t registers_per_chunk =
+      static_cast<uint32_t>(std::max<size_t>(1, 4096 / sizeof(RegType)));
+
+  // A wave32 span of 32-bit elements occupies exactly two 64-byte cache
+  // lines when the register storage starts on a cache-line boundary.
+  struct alignas(std::max<size_t>(64, alignof(RegType))) Chunk {
+    std::array<RegType, registers_per_chunk> registers{};
+  };
+
+  MaterializedRegisters() = default;
+  explicit MaterializedRegisters(std::unique_ptr<Chunk> *chunks) : chunks_(chunks) {}
+
+  /// Look up one allocated register without materializing an absent chunk.
+  RegType *find(uint32_t idx) {
+    auto *chunk = chunks_[idx / registers_per_chunk].get();
+    return chunk ? &chunk->registers[idx % registers_per_chunk] : nullptr;
+  }
+
+  const RegType *find(uint32_t idx) const {
+    auto *chunk = chunks_[idx / registers_per_chunk].get();
+    return chunk ? &chunk->registers[idx % registers_per_chunk] : nullptr;
+  }
+
+private:
+  std::unique_ptr<Chunk> *chunks_ = nullptr;
+};
+
 namespace detail {
 
 template <typename RegType, size_t MaxRegisters> class ContiguousRegisterStorage {
@@ -137,10 +169,10 @@ public:
       const size_t clear_begin = std::max(static_cast<size_t>(base), chunk_base);
       const size_t clear_end = std::min(range_end, valid_chunk_end);
       if (clear_begin == chunk_base && clear_end == valid_chunk_end) {
-        // Retain up to 64 KiB of retired chunks per register file for reuse.
-        // They are logically absent and are zeroed when materialized again;
-        // excess chunks release their allocations immediately.
+        // Clear reusable chunks while still local to the worker retiring
+        // the wave. Excess chunks release their allocations immediately.
         if (spare_count_ < spares_.size()) {
+          std::ranges::fill(chunk->registers, RegType{});
           spares_[spare_count_++] = std::move(chunk);
         } else {
           chunk.reset();
@@ -155,6 +187,10 @@ public:
 
   [[nodiscard]] static constexpr bool can_reclaim_independently(uint32_t count) noexcept {
     return count % REGS_PER_CHUNK == 0;
+  }
+
+  MaterializedRegisters<RegType> materialized_registers() {
+    return MaterializedRegisters<RegType>(chunks_.data());
   }
 
   [[nodiscard]] static constexpr uint32_t registers_per_chunk() noexcept { return REGS_PER_CHUNK; }
@@ -276,26 +312,20 @@ public:
   }
 
 private:
-  static constexpr size_t TARGET_CHUNK_BYTES = 4096;
-  static constexpr uint32_t REGS_PER_CHUNK =
-      static_cast<uint32_t>(std::max<size_t>(1, TARGET_CHUNK_BYTES / sizeof(RegType)));
+  using Chunk = MaterializedRegisters<RegType>::Chunk;
+  static constexpr uint32_t REGS_PER_CHUNK = MaterializedRegisters<RegType>::registers_per_chunk;
   static constexpr size_t MAX_CHUNKS = (MaxRegisters + REGS_PER_CHUNK - 1) / REGS_PER_CHUNK;
-
-  struct Chunk {
-    std::array<RegType, REGS_PER_CHUNK> registers{};
-  };
 
   std::unique_ptr<Chunk> acquire_chunk() {
     if (spare_count_ == 0) {
       return std::make_unique<Chunk>();
     }
-    auto chunk = std::move(spares_[--spare_count_]);
-    std::ranges::fill(chunk->registers, RegType{});
-    return chunk;
+    return std::move(spares_[--spare_count_]);
   }
 
-  // At most 64 KiB per register file, independent of the logical capacity.
-  std::array<std::unique_ptr<Chunk>, (64 * 1024) / sizeof(Chunk)> spares_{};
+  // Allow the command processor to initialize work-item IDs for 32 wave
+  // slots using one spare 4 KiB VGPR chunk per slot.
+  std::array<std::unique_ptr<Chunk>, (128 * 1024) / sizeof(Chunk)> spares_{};
   size_t spare_count_ = 0;
 
   template <typename Function>
@@ -313,7 +343,7 @@ private:
     }
   }
 
-  inline static const RegType zero_register_{};
+  alignas(Chunk) inline static const RegType zero_register_{};
   std::conditional_t<MaxRegisters == 0, std::vector<std::unique_ptr<Chunk>>,
                      std::array<std::unique_ptr<Chunk>, MAX_CHUNKS>>
       chunks_{};
@@ -378,12 +408,19 @@ public:
       return -1;
     }
     assert(count <= regs_per_block_ && "requested register count exceeds block size");
-    const size_t i =
-        block ? *block
-              : static_cast<size_t>(std::find(free_blocks_.begin(), free_blocks_.end(), true) -
-                                    free_blocks_.begin());
+    uint32_t i = block.value_or(first_candidate_);
+    if (!block) {
+      // Fixed placements and out-of-order retirements can leave occupied
+      // blocks above the known occupied prefix.
+      while (i < free_blocks_.size() && !free_blocks_[i]) {
+        ++i;
+      }
+    }
     if (i >= free_blocks_.size() || !free_blocks_[i]) {
       return -1;
+    }
+    if (!block || i == first_candidate_) {
+      first_candidate_ = i + 1;
     }
     free_blocks_[i] = false;
     --free_block_count_;
@@ -411,9 +448,10 @@ public:
     assert(!free_blocks_[block] && "double-free of register block");
     free_blocks_[block] = true;
     ++free_block_count_;
+    first_candidate_ = std::min(first_candidate_, block);
     if constexpr (Storage == RegisterFileStorage::SOFTWARE_LAZY) {
       // Immediately restore the retired block's logical zero state. Wholly
-      // covered chunks become absent; up to 64 KiB is retained for reuse.
+      // covered chunks become absent and may be retained for reuse.
       // Layouts whose blocks share chunks receive one final whole-file reset
       // so their boundary chunks can also be reclaimed.
       const bool independently_reclaimable = data_.can_reclaim_independently(regs_per_block_);
@@ -529,6 +567,13 @@ public:
   /// @returns Number of blocks available for allocation.
   uint32_t free_block_count() const { return free_block_count_; }
 
+  /// Borrow a lookup into the live chunk table after initialization.
+  [[nodiscard]] MaterializedRegisters<RegType> materialized_registers()
+    requires(Storage == RegisterFileStorage::SOFTWARE_LAZY)
+  {
+    return data_.materialized_registers();
+  }
+
   /// @brief Count chunks with materialized backing storage.
   /// @returns Number of currently materialized chunks, excluding retained spares.
   [[nodiscard]] size_t materialized_chunk_count() const
@@ -567,6 +612,7 @@ private:
   uint32_t regs_per_block_ = 0;                                  ///< Registers per block.
   std::vector<bool> free_blocks_; ///< One bit per block (true = free).
   uint32_t free_block_count_ = 0;
+  uint32_t first_candidate_ = 0;  ///< Every block below this index is allocated.
   std::vector<bool> needs_reset_; ///< Blocks dirtied by prior allocation.
 };
 

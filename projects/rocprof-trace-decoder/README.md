@@ -1,7 +1,7 @@
 # ROCprof Trace Decoder
 
 > [!WARNING]
-> This is an early preview of beta 0.2.0
+> This is an early preview of beta 0.3.0
 
 - Please check the [CHANGELOG](CHANGELOG.md)
 - Integration with TheRock is a work in progress.
@@ -122,7 +122,8 @@ The library API version is controlled by `VERSION_MINOR` and reflected in the SO
 | VERSION_MINOR | SONAME | API |
 |---|---|---|
 | 1 | `librocprof-trace-decoder.so.0.1` | V1: stateless `rocprof_trace_decoder_parse_data(se_data_cb, trace_cb, isa_cb, userdata)`. Compatible with rocprofiler-sdk <= 7.13. |
-| 2 (default) | `librocprof-trace-decoder.so.0.2` | V2: handle-based `rocprof_trace_decoder_parse(handle, data, size, trace_cb, userdata)` with `create_handle`, `destroy_handle`, `codeobj_load/unload`, and `set_isa_callback`. |
+| 2 | `librocprof-trace-decoder.so.0.2` | V2: handle-based `rocprof_trace_decoder_parse(handle, data, size, trace_cb, userdata)` with `create_handle`, `destroy_handle`, `codeobj_load/unload`, and `set_isa_callback`. |
+| 3 (default) | `librocprof-trace-decoder.so.0.3` | Extends the handle-based API with opt-in SQTT marker records and per-record-type filtering via `rocprof_trace_decoder_set_record_enabled`. |
 
 To build the V1 library for backwards compatibility with older rocprofiler-sdk releases:
 

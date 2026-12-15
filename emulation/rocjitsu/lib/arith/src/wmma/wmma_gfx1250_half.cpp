@@ -6,6 +6,7 @@
 #include "common/internal.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
+#include "rj_cpu/rj_cpu.h"
 #include "wmma/flags.h"
 #include "wmma/gfx1250_backends.h"
 #include "wmma/gfx1250_half.h"
@@ -20,25 +21,20 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
   constexpr bool Bf16 = Form != Wmma1250Form::F32F16 && Form != Wmma1250Form::F16;
   constexpr bool PackedC = Form == Wmma1250Form::F16 || Form == Wmma1250Form::Bf16;
   constexpr bool DotFirst = Bf16 && !PackedC;
-  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-  const uint64_t packing_flags = flags;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+
   if (int error = validate(
           flags,
           controls & ~uint64_t(kWmmaInstructionFlags | (PackedC ? RJ_ARITH_WMMA_INLINE_C : 0)),
           kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   uint32_t inline_word = 0;
   const uint32_t *inline_c[] = {&inline_word};
   if constexpr (PackedC) {
-    if (compatibility) {
-      // Preserve legacy same-type C: ignored signs and full-width inline FP32.
-      controls &= ~(RJ_ARITH_WMMA_ABS_C | RJ_ARITH_WMMA_NEG_C);
-    } else if (controls & RJ_ARITH_WMMA_INLINE_C) {
+    if (controls & RJ_ARITH_WMMA_INLINE_C) {
       // Loose inline C is a packed half; widen before the shared backend path.
       inline_word =
           as_bits(Bf16 ? bf16_to_float(uint16_t(c[0][0])) : f16_to_float(uint16_t(c[0][0])));
@@ -47,21 +43,21 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4_BF16)
   if constexpr (Bf16) {
-    if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_ZEN4)) {
-      wmma_gfx1250_half_x86_64_v4_bf16<Form>(packing_flags, controls, d, a, b, c);
+    if (cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4)) {
+      wmma_gfx1250_half_x86_64_v4_bf16<Form>(flags, controls, d, a, b, c);
       return RJ_ARITH_SUCCESS;
     }
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
-    wmma_gfx1250_half_x86_64_v4<Form>(packing_flags, controls, d, a, b, c);
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+    wmma_gfx1250_half_x86_64_v4<Form>(flags, controls, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
-    wmma_gfx1250_half_x86_64_v3<Form>(packing_flags, controls, d, a, b, c);
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+    wmma_gfx1250_half_x86_64_v3<Form>(flags, controls, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
 #endif
@@ -89,15 +85,10 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
       if constexpr (DotFirst) {
         acc += initial;
       }
-      if constexpr (Form == Wmma1250Form::Bf16F32) {
-        if (compatibility) {
-          acc = gfx1250_repair_nan(acc, left, right, row, col, initial);
-        }
-      }
       result[row][col] = acc;
     }
   }
-  gfx1250_write_result<Form>(packing_flags, d, result);
+  gfx1250_write_result<Form>(flags, d, result);
   return RJ_ARITH_SUCCESS;
 }
 } // namespace

@@ -21,13 +21,15 @@ THE SOFTWARE.
 */
 
 // The values RdcMetricFetcherImpl reads from the fake AMD SMI (tests/fake_amdsmi), their
-// statuses, the event counters RdcSmiLib starts, the records RdcTelemetryModule makes
+// statuses, the event counters it starts and releases, which RdcSmiLib watches, the
+// records RdcTelemetryModule makes
 // and the instance profiles RdcPartitionImpl reads.
 // The fake reads its RDC_FAKE_* knobs once per process, at the first amdsmi_init(),
 // so each case runs in a child process with its own knobs.
 
 #include <gtest/gtest.h>
 #include <stdlib.h>
+#include <sys/capability.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -56,6 +58,23 @@ THE SOFTWARE.
 
 extern char** environ;
 
+// ModifyCapability() (common/rdc_capabilities.cc, compiled into this test) calls libcap's
+// cap_set_proc() through this wrapper (the test links with --wrap=cap_set_proc). With
+// g_fail_drop set, it fails the next call that clears CAP_DAC_OVERRIDE from the effective
+// set, as a failed drop of the capability would.
+extern "C" int __real_cap_set_proc(cap_t caps);
+static bool g_fail_drop = false;
+extern "C" int __wrap_cap_set_proc(cap_t caps) {
+  cap_flag_value_t effective = CAP_SET;
+  if (g_fail_drop && cap_get_flag(caps, CAP_DAC_OVERRIDE, CAP_EFFECTIVE, &effective) == 0 &&
+      effective == CAP_CLEAR) {
+    g_fail_drop = false;
+    errno = EPERM;
+    return -1;
+  }
+  return __real_cap_set_proc(caps);
+}
+
 namespace {
 
 using amd::rdc::RdcMetricFetcherImpl;
@@ -70,10 +89,54 @@ struct Gpu0 {
 
 constexpr int64_t kHzPerMHz = 1000000;
 
+// The knobs the fake reads, except RDC_FAKE_LOG and RDC_FAKE_ARM, which name files:
+// a test has no reason to point the fake at a file (with_armed_fake sets RDC_FAKE_ARM
+// itself). A misspelled knob fails the test instead of being ignored.
+constexpr const char* kKnobs[] = {
+    "RDC_FAKE_COUNTER_RESET",
+    "RDC_FAKE_CPER_AFID",
+    "RDC_FAKE_CPER_BYTES",
+    "RDC_FAKE_CPER_COUNT",
+    "RDC_FAKE_CPER_LENGTH",
+    "RDC_FAKE_DELAY_MS",
+    "RDC_FAKE_EVENTS",
+    "RDC_FAKE_EVENT_MASKS",
+    "RDC_FAKE_EVENT_WAIT_MS",
+    "RDC_FAKE_FAIL",
+    "RDC_FAKE_FAIL_ONCE",
+    "RDC_FAKE_GFXCLK_HOLES",
+    "RDC_FAKE_GFXCLKS",
+    "RDC_FAKE_GPUS",
+    "RDC_FAKE_HIVES",
+    "RDC_FAKE_LISTED",
+    "RDC_FAKE_LONG_STRINGS",
+    "RDC_FAKE_NUM_FREQ",
+    "RDC_FAKE_PARTITIONS",
+    "RDC_FAKE_POISON",
+    "RDC_FAKE_PROCS",
+    "RDC_FAKE_PROCS_GROW",
+    "RDC_FAKE_SENTINEL",
+    "RDC_FAKE_UNFILLED",
+    "RDC_FAKE_VERSION_BUILD_NULL",
+};
+
+bool is_knob(const std::string& name) {
+  for (const char* knob : kKnobs) {
+    if (name == knob) return true;
+  }
+  return false;
+}
+
 // Runs body with an AMD SMI session and a fetcher, in a child process whose fake
-// has only these knobs. The test fails unless the child exits 0; a failure of its
-// own, not one the test had before, makes it exit 1.
-void with_fake(const Knobs& knobs, const std::function<void(RdcMetricFetcherImpl&)>& body) {
+// has only these knobs, RDC_FAKE_ARM set to armed and RDC_FAKE_LOG set to log unless
+// they are empty. The test fails unless the child exits 0; a failure of its own, not
+// one the test had before, makes it exit 1.
+void run_fake(const Knobs& knobs, const std::string& armed, const std::string& log,
+              const std::function<void(RdcMetricFetcherImpl&)>& body) {
+  for (const auto& knob : knobs) {
+    ASSERT_TRUE(is_knob(knob.first))
+        << "with_fake: not a fake knob (add it to kKnobs): " << knob.first;
+  }
   const ::testing::TestResult& result =
       *::testing::UnitTest::GetInstance()->current_test_info()->result();
   const int parts_before = result.total_part_count();
@@ -87,6 +150,8 @@ void with_fake(const Knobs& knobs, const std::function<void(RdcMetricFetcherImpl
     }
     for (const auto& name : inherited) unsetenv(name.c_str());
     for (const auto& knob : knobs) setenv(knob.first.c_str(), knob.second.c_str(), 1);
+    if (!armed.empty()) setenv("RDC_FAKE_ARM", armed.c_str(), 1);
+    if (!log.empty()) setenv("RDC_FAKE_LOG", log.c_str(), 1);
     try {
       amd::rdc::SmiSession session;
       RdcMetricFetcherImpl fetcher;
@@ -110,6 +175,32 @@ void with_fake(const Knobs& knobs, const std::function<void(RdcMetricFetcherImpl
   int status = 0;
   ASSERT_EQ(waitpid(pid, &status, 0), pid) << strerror(errno);
   EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0) << "child wait status " << status;
+}
+
+void with_fake(const Knobs& knobs, const std::function<void(RdcMetricFetcherImpl&)>& body) {
+  run_fake(knobs, "", "", body);
+}
+
+// with_fake, but the fake also logs its calls to the file log (RDC_FAKE_LOG; see calls()).
+void with_logged_fake(const std::string& log, const Knobs& knobs,
+                      const std::function<void(RdcMetricFetcherImpl&)>& body) {
+  run_fake(knobs, "", log, body);
+}
+
+// with_fake, but the fake applies its rules only once body calls arm(): RDC_FAKE_ARM
+// names a file unique to this process and test, which arm() creates. Given a log, the
+// fake also logs its calls to that file, as in with_logged_fake.
+void with_armed_fake(
+    const std::string& name, const Knobs& knobs,
+    const std::function<void(RdcMetricFetcherImpl&, const std::function<void()>& arm)>& body,
+    const std::string& log = "") {
+  const std::string armed =
+      ::testing::TempDir() + "rdc_field_status_" + name + "_" + std::to_string(getpid());
+  unlink(armed.c_str());
+  run_fake(knobs, armed, log, [&armed, &body](RdcMetricFetcherImpl& fetcher) {
+    body(fetcher, [&armed] { std::ofstream(armed) << "armed\n"; });
+  });
+  unlink(armed.c_str());
 }
 
 // What a caller's stack can hold before the fetch.
@@ -254,6 +345,25 @@ TEST(FieldValues, AGpuWithoutAnOamIdHasNone) {
             });
 }
 
+// amd-smi reports a device ID, a compute unit count or a graphics version that it cannot
+// read at its maximum: the field has no value then. RDC_FI_DEV_ID reported 2^64 - 1.
+TEST(FieldValues, AnAsicValueThatAmdSmiCannotReadHasNone) {
+  with_fake({{"RDC_FAKE_SENTINEL", "amdsmi_get_gpu_asic_info@1"}},
+            [](RdcMetricFetcherImpl& fetcher) {
+              for (rdc_field_t field :
+                   {RDC_FI_DEV_ID, RDC_FI_NUM_OF_COMPUTE_UNITS, RDC_FI_TARGET_GRAPHICS_VERSION}) {
+                SCOPED_TRACE("field " + std::to_string(field));
+                rdc_field_value value = dirty_value();
+                ASSERT_EQ(fetcher.fetch_smi_field(2, field, &value), RDC_ST_OK);
+                EXPECT_NE(value.value.l_int, 0);
+                value = dirty_value();
+                EXPECT_NE(fetcher.fetch_smi_field(1, field, &value), RDC_ST_OK);
+                EXPECT_EQ(value.status, RDC_ST_NOT_SUPPORTED);
+                EXPECT_EQ(value.value.l_int, 0);
+              }
+            });
+}
+
 // When its profile cannot be read, a GPU counts as one partition: a partition
 // past that has no clock, rather than one read past the valid clocks.
 TEST(FieldValues, APartitionPastThePartitionCountHasNoClock) {
@@ -273,6 +383,61 @@ TEST(FieldValues, APartitionPastThePartitionCountHasNoClock) {
         ASSERT_EQ(fetcher.fetch_smi_field(partition(0, 0), RDC_FI_GPU_CLOCK, &value), RDC_ST_OK);
         EXPECT_EQ(value.value.l_int, Gpu0::GFX_CLK_MHZ * kHzPerMHz);
       });
+}
+
+// amd-smi reports a value it cannot read as the largest value of the field: UINT32_MAX for
+// the fields it copies from the driver's 32-bit ones, such as the activity accumulators.
+// RDC reported 4294967295, or -1 for the 64-bit ones.
+TEST(FieldValues, AValueThatAmdSmiCannotReadHasNone) {
+  with_fake({{"RDC_FAKE_SENTINEL",
+              "amdsmi_get_gpu_metrics_info@1,amdsmi_get_gpu_vram_info@1,amdsmi_get_pcie_info@1"}},
+            [](RdcMetricFetcherImpl& fetcher) {
+              for (rdc_field_t field :
+                   {RDC_FI_GFX_ACTIVITY_ACC, RDC_FI_MEM_ACTIVITY_ACC, RDC_FI_ACCUMULATION_COUNTER,
+                    RDC_FI_PCIE_NAK_SENT_COUNT_ACC, RDC_FI_PCIE_NAK_RCVD_COUNT_ACC,
+                    RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY, RDC_FI_GPU_MEMORY_MAX_BANDWIDTH,
+                    RDC_HEALTH_PCIE_REPLAY_COUNT}) {
+                SCOPED_TRACE("field " + std::to_string(field));
+                rdc_field_value value = dirty_value();
+                EXPECT_EQ(fetcher.fetch_smi_field(0, field, &value), RDC_ST_OK);
+                value = dirty_value();
+                EXPECT_NE(fetcher.fetch_smi_field(1, field, &value), RDC_ST_OK);
+                EXPECT_EQ(value.status, RDC_ST_NOT_SUPPORTED);
+                EXPECT_EQ(value.value.l_int, 0);
+              }
+            });
+}
+
+// The current memory bandwidth is activity times the maximum bandwidth: with a maximum that
+// amd-smi cannot read (UINT64_MAX), RDC reported activity times 2^64 - 1.
+TEST(FieldValues, ACurrentBandwidthWithoutAMaximumHasNone) {
+  with_fake(
+      {{"RDC_FAKE_SENTINEL", "amdsmi_get_gpu_vram_info@1"}}, [](RdcMetricFetcherImpl& fetcher) {
+        rdc_field_value value = dirty_value();
+        EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_FI_GPU_MEMORY_CUR_BANDWIDTH, &value), RDC_ST_OK);
+        value = dirty_value();
+        EXPECT_NE(fetcher.fetch_smi_field(1, RDC_FI_GPU_MEMORY_CUR_BANDWIDTH, &value), RDC_ST_OK);
+        EXPECT_EQ(value.status, RDC_ST_NOT_SUPPORTED);
+        EXPECT_EQ(value.value.l_int, 0);
+      });
+}
+
+// RDC_HEALTH_PCIE_REPLAY_COUNT is the field of the PCIe health component. A GPU that does not
+// report a replay count, such as an AMD Instinct MI210, gets UINT64_MAX from amd-smi, which RDC
+// returned as -1 with RDC_ST_OK. The read now fails and the value's status says the GPU does
+// not support the field, which a health watch can tell apart from a failed read.
+TEST(FieldValues, APcieReplayCountThatAmdSmiCannotReadIsNotSupported) {
+  with_fake({{"RDC_FAKE_SENTINEL", "amdsmi_get_pcie_info@1"}}, [](RdcMetricFetcherImpl& fetcher) {
+    rdc_field_value value = dirty_value();
+    ASSERT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_PCIE_REPLAY_COUNT, &value), RDC_ST_OK);
+    EXPECT_EQ(value.status, RDC_ST_OK);
+    EXPECT_EQ(value.type, INTEGER);
+    EXPECT_GE(value.value.l_int, 0);
+    value = dirty_value();
+    EXPECT_EQ(fetcher.fetch_smi_field(1, RDC_HEALTH_PCIE_REPLAY_COUNT, &value), RDC_ST_SMI_ERROR);
+    EXPECT_EQ(value.status, RDC_ST_NOT_SUPPORTED);
+    EXPECT_EQ(value.value.l_int, 0);
+  });
 }
 
 // With as many valid clocks as partitions, each partition reads a valid clock, not
@@ -475,14 +640,6 @@ TEST(FieldValues, ABulkFetchOfUnfilledMetricsDoesNotDependOnTheStack) {
 // instance profiles
 // ---------------------------------------------------------------------------
 
-// A path for RDC_FAKE_ARM, unique to this process: the fake applies its rules once
-// the file exists.
-std::string arm_path(const std::string& name) {
-  return ::testing::TempDir() + "rdc_field_status_" + name + "_" + std::to_string(getpid());
-}
-
-void arm(const std::string& path) { std::ofstream(path) << "armed\n"; }
-
 // Whether this process may start an event counter: RDC raises CAP_DAC_OVERRIDE for it,
 // and without it the start fails before AMD SMI is called.
 bool can_start_counters() {
@@ -585,25 +742,22 @@ TEST(FieldStatus, AnUnwatchReportsACounterThatFailsToStop) {
   for (const Case& c : {Case{"AMDSMI_STATUS_UNKNOWN_ERROR", RDC_ST_UNKNOWN_ERROR},
                         Case{"AMDSMI_STATUS_NOT_SUPPORTED", RDC_ST_NOT_SUPPORTED}}) {
     SCOPED_TRACE(c.status);
-    const std::string armed = arm_path("stop");
-    unlink(armed.c_str());
     const rdc_status_t expected = c.expected;
-    with_fake({{"RDC_FAKE_ARM", armed},
-               {"RDC_FAKE_FAIL", std::string("amdsmi_gpu_control_counter=") + c.status}},
-              [&armed, expected](RdcMetricFetcherImpl& fetcher) {
-                amd::rdc::RdcMetricFetcherPtr mf(&fetcher, [](amd::rdc::RdcMetricFetcher*) {});
-                auto lib = std::make_shared<amd::rdc::RdcSmiLib>(mf);
-                rdc_gpu_field_t counter = {0, RDC_EVNT_XGMI_0_THRPUT};
-                ASSERT_EQ(lib->rdc_telemetry_fields_watch(&counter, 1), RDC_ST_OK);
-                EXPECT_EQ(lib->rdc_telemetry_fields_watch(&counter, 1), RDC_ST_OK);  // started
-                rdc_gpu_field_t plain = {0, RDC_FI_GPU_TEMP};
-                EXPECT_EQ(lib->rdc_telemetry_fields_unwatch(&plain, 1), RDC_ST_OK);
-                rdc_gpu_field_t never = {0, RDC_EVNT_XGMI_1_THRPUT};  // no counter started
-                EXPECT_EQ(lib->rdc_telemetry_fields_unwatch(&never, 1), RDC_ST_OK);
-                arm(armed);
-                EXPECT_EQ(lib->rdc_telemetry_fields_unwatch(&counter, 1), expected);
-              });
-    unlink(armed.c_str());
+    with_armed_fake(
+        "stop", {{"RDC_FAKE_FAIL", std::string("amdsmi_gpu_control_counter=") + c.status}},
+        [expected](RdcMetricFetcherImpl& fetcher, const std::function<void()>& arm) {
+          amd::rdc::RdcMetricFetcherPtr mf(&fetcher, [](amd::rdc::RdcMetricFetcher*) {});
+          auto lib = std::make_shared<amd::rdc::RdcSmiLib>(mf);
+          rdc_gpu_field_t counter = {0, RDC_EVNT_XGMI_0_THRPUT};
+          ASSERT_EQ(lib->rdc_telemetry_fields_watch(&counter, 1), RDC_ST_OK);
+          EXPECT_EQ(lib->rdc_telemetry_fields_watch(&counter, 1), RDC_ST_OK);  // started
+          rdc_gpu_field_t plain = {0, RDC_FI_GPU_TEMP};
+          EXPECT_EQ(lib->rdc_telemetry_fields_unwatch(&plain, 1), RDC_ST_OK);
+          rdc_gpu_field_t never = {0, RDC_EVNT_XGMI_1_THRPUT};  // no counter started
+          EXPECT_EQ(lib->rdc_telemetry_fields_unwatch(&never, 1), RDC_ST_OK);
+          arm();
+          EXPECT_EQ(lib->rdc_telemetry_fields_unwatch(&counter, 1), expected);
+        });
   }
 }
 
@@ -631,22 +785,18 @@ std::vector<uint32_t> gpus_of(const std::vector<rdc_gpu_field_value_t>& values) 
 // One GPU's failed metrics read leaves that GPU's fields to the per-field fetch, for
 // that call only; the other GPU's are read in bulk.
 TEST(FieldStatus, TheBulkFetchOutlivesAFailedMetricsRead) {
-  const std::string armed = arm_path("bulk");
-  unlink(armed.c_str());
-  with_fake({{"RDC_FAKE_GPUS", "2"},
-             {"RDC_FAKE_ARM", armed},
-             {"RDC_FAKE_FAIL_ONCE", "amdsmi_get_gpu_metrics_info@0"}},
-            [&armed](RdcMetricFetcherImpl& fetcher) {
-              rdc_gpu_field_t fields[] = {{0, RDC_FI_GPU_TEMP}, {1, RDC_FI_GPU_TEMP}};
-              std::vector<rdc_gpu_field_value_t> results;
-              arm(armed);
-              fetcher.bulk_fetch_smi_fields(fields, 2, results);
-              EXPECT_EQ(gpus_of(results), std::vector<uint32_t>{1});
-              results.clear();
-              EXPECT_EQ(fetcher.bulk_fetch_smi_fields(fields, 2, results), RDC_ST_OK);
-              EXPECT_EQ(gpus_of(results), (std::vector<uint32_t>{0, 1}));
-            });
-  unlink(armed.c_str());
+  with_armed_fake("bulk",
+                  {{"RDC_FAKE_GPUS", "2"}, {"RDC_FAKE_FAIL_ONCE", "amdsmi_get_gpu_metrics_info@0"}},
+                  [](RdcMetricFetcherImpl& fetcher, const std::function<void()>& arm) {
+                    rdc_gpu_field_t fields[] = {{0, RDC_FI_GPU_TEMP}, {1, RDC_FI_GPU_TEMP}};
+                    std::vector<rdc_gpu_field_value_t> results;
+                    arm();
+                    fetcher.bulk_fetch_smi_fields(fields, 2, results);
+                    EXPECT_EQ(gpus_of(results), std::vector<uint32_t>{1});
+                    results.clear();
+                    EXPECT_EQ(fetcher.bulk_fetch_smi_fields(fields, 2, results), RDC_ST_OK);
+                    EXPECT_EQ(gpus_of(results), (std::vector<uint32_t>{0, 1}));
+                  });
 }
 
 // A partition's clock and activity are not read in bulk, from the whole GPU's metrics:
@@ -674,34 +824,31 @@ TEST(FieldStatus, TheBulkFetchLeavesAPartitionsClockAndActivityToItsOwnRead) {
 // clocks): fetch_smi_field() reads nothing for the partitions past it, whatever the
 // field.
 TEST(FieldStatus, PartitionsPastThePartitionCountReadNothing) {
-  const std::string armed = arm_path("count");
-  unlink(armed.c_str());
-  with_fake({{"RDC_FAKE_GPUS", "1"},
-             {"RDC_FAKE_PARTITIONS", "4"},
-             {"RDC_FAKE_ARM", armed},
-             {"RDC_FAKE_FAIL",
-              "amdsmi_get_gpu_accelerator_partition_profile=AMDSMI_STATUS_NOT_SUPPORTED"}},
-            [&armed](RdcMetricFetcherImpl& fetcher) {
-              rdc_field_value value = dirty_value();
-              ASSERT_EQ(fetcher.fetch_smi_field(partition(0, 1), RDC_FI_GPU_MEMORY_TOTAL, &value),
-                        RDC_ST_OK);
-              arm(armed);
-              uint16_t count = 0;
-              ASSERT_EQ(amd::rdc::get_num_partition(partition(0, 1), &count),
-                        AMDSMI_STATUS_SUCCESS);
-              ASSERT_EQ(count, 1);
-              for (rdc_field_t field : {RDC_FI_GPU_MEMORY_TOTAL, RDC_FI_GPU_MEMORY_USAGE,
-                                        RDC_FI_GPU_UTIL, RDC_FI_GPU_MM_DEC_UTIL}) {
-                SCOPED_TRACE("field " + std::to_string(field));
-                value = dirty_value();
-                EXPECT_NE(fetcher.fetch_smi_field(partition(0, 1), field, &value), RDC_ST_OK);
-                EXPECT_EQ(value.status, static_cast<int>(RDC_ST_NO_DATA));
-              }
-              value = dirty_value();
-              EXPECT_EQ(fetcher.fetch_smi_field(partition(0, 0), RDC_FI_GPU_MEMORY_TOTAL, &value),
-                        RDC_ST_OK);
-            });
-  unlink(armed.c_str());
+  with_armed_fake(
+      "count",
+      {{"RDC_FAKE_GPUS", "1"},
+       {"RDC_FAKE_PARTITIONS", "4"},
+       {"RDC_FAKE_FAIL",
+        "amdsmi_get_gpu_accelerator_partition_profile=AMDSMI_STATUS_NOT_SUPPORTED"}},
+      [](RdcMetricFetcherImpl& fetcher, const std::function<void()>& arm) {
+        rdc_field_value value = dirty_value();
+        ASSERT_EQ(fetcher.fetch_smi_field(partition(0, 1), RDC_FI_GPU_MEMORY_TOTAL, &value),
+                  RDC_ST_OK);
+        arm();
+        uint16_t count = 0;
+        ASSERT_EQ(amd::rdc::get_num_partition(partition(0, 1), &count), AMDSMI_STATUS_SUCCESS);
+        ASSERT_EQ(count, 1);
+        for (rdc_field_t field : {RDC_FI_GPU_MEMORY_TOTAL, RDC_FI_GPU_MEMORY_USAGE, RDC_FI_GPU_UTIL,
+                                  RDC_FI_GPU_MM_DEC_UTIL}) {
+          SCOPED_TRACE("field " + std::to_string(field));
+          value = dirty_value();
+          EXPECT_NE(fetcher.fetch_smi_field(partition(0, 1), field, &value), RDC_ST_OK);
+          EXPECT_EQ(value.status, static_cast<int>(RDC_ST_NO_DATA));
+        }
+        value = dirty_value();
+        EXPECT_EQ(fetcher.fetch_smi_field(partition(0, 0), RDC_FI_GPU_MEMORY_TOTAL, &value),
+                  RDC_ST_OK);
+      });
 }
 
 // The record for a field that no telemetry module reads is defined throughout, whatever
@@ -743,6 +890,146 @@ TEST(FieldStatus, AnInstanceProfileNamesItsResource) {
       }
     }
   });
+}
+
+// A file path unique to this process, for an RDC_FAKE_LOG file.
+std::string log_path(const std::string& name) {
+  return ::testing::TempDir() + "rdc_field_status_" + name + "_" + std::to_string(getpid());
+}
+
+// The calls of api in an RDC_FAKE_LOG file: one line each, "api gpu", plus " !" when a
+// rule failed the call.
+int calls(const std::string& log, const std::string& api) {
+  std::ifstream in(log);
+  int count = 0;
+  for (std::string line; std::getline(in, line);) {
+    if (line.compare(0, api.size() + 1, api + " ") == 0) ++count;
+  }
+  return count;
+}
+
+// A counter that fails to start is destroyed: the watch keeps no handle of it.
+TEST(Counters, ACounterThatFailsToStartIsReleased) {
+  if (!can_start_counters()) {
+    GTEST_SKIP() << "creating an event counter takes CAP_DAC_OVERRIDE";
+  }
+  const std::string log = log_path("start_log");
+  unlink(log.c_str());
+  with_logged_fake(log,
+                   {{"RDC_FAKE_FAIL", "amdsmi_gpu_control_counter=AMDSMI_STATUS_UNKNOWN_ERROR"}},
+                   [&log](RdcMetricFetcherImpl& fetcher) {
+                     for (rdc_field_t field : {RDC_EVNT_XGMI_0_NOP_TX, RDC_EVNT_XGMI_0_THRPUT}) {
+                       EXPECT_EQ(fetcher.acquire_smi_handle({0, field}), RDC_ST_UNKNOWN_ERROR);
+                     }
+                     EXPECT_EQ(calls(log, "amdsmi_gpu_create_counter"), 2);
+                     EXPECT_EQ(calls(log, "amdsmi_gpu_control_counter"), 2);  // the starts, no stop
+                     EXPECT_EQ(calls(log, "amdsmi_gpu_destroy_counter"), 2);
+                   });
+  unlink(log.c_str());
+}
+
+// A counter that starts while RDC cannot drop CAP_DAC_OVERRIDE again is stopped and destroyed:
+// the watch fails and keeps no handle of it.
+TEST(Counters, ACounterThatStartsWithoutTheCapabilityDropIsReleased) {
+  if (!can_start_counters()) {
+    GTEST_SKIP() << "starting an event counter takes CAP_DAC_OVERRIDE";
+  }
+  const std::string log = log_path("drop_log");
+  unlink(log.c_str());
+  with_logged_fake(log, {}, [&log](RdcMetricFetcherImpl& fetcher) {
+    g_fail_drop = true;
+    EXPECT_EQ(fetcher.acquire_smi_handle({0, RDC_EVNT_XGMI_0_THRPUT}), RDC_ST_PERM_ERROR);
+    EXPECT_FALSE(g_fail_drop) << "no drop of the capability failed";
+    EXPECT_EQ(calls(log, "amdsmi_gpu_create_counter"), 1);
+    EXPECT_EQ(calls(log, "amdsmi_gpu_control_counter"), 2);  // the start and the stop
+    EXPECT_EQ(calls(log, "amdsmi_gpu_destroy_counter"), 1);
+  });
+  unlink(log.c_str());
+}
+
+// A counter that fails to stop is still destroyed, and the unwatch reports the stop.
+TEST(Counters, ACounterThatFailsToStopIsReleased) {
+  if (!can_start_counters()) {
+    GTEST_SKIP() << "starting an event counter takes CAP_DAC_OVERRIDE";
+  }
+  const std::string log = log_path("stop_log");
+  unlink(log.c_str());
+  with_armed_fake(
+      "stop_arm", {{"RDC_FAKE_FAIL", "amdsmi_gpu_control_counter=AMDSMI_STATUS_UNKNOWN_ERROR"}},
+      [&log](RdcMetricFetcherImpl& fetcher, const std::function<void()>& arm) {
+        ASSERT_EQ(fetcher.acquire_smi_handle({0, RDC_EVNT_XGMI_0_THRPUT}), RDC_ST_OK);
+        arm();
+        EXPECT_EQ(fetcher.delete_smi_handle({0, RDC_EVNT_XGMI_0_THRPUT}), RDC_ST_UNKNOWN_ERROR);
+        EXPECT_EQ(calls(log, "amdsmi_gpu_create_counter"), 1);
+        EXPECT_EQ(calls(log, "amdsmi_gpu_destroy_counter"), 1);
+      },
+      log);
+  unlink(log.c_str());
+}
+
+// The unwatch of a counter reports the stop's failure, else the destroy's.
+TEST(Counters, AnUnwatchReportsTheStopBeforeTheDestroy) {
+  if (!can_start_counters()) {
+    GTEST_SKIP() << "starting an event counter takes CAP_DAC_OVERRIDE";
+  }
+  const std::string stop = "amdsmi_gpu_control_counter=AMDSMI_STATUS_UNKNOWN_ERROR";
+  const std::string destroy = "amdsmi_gpu_destroy_counter=AMDSMI_STATUS_NOT_SUPPORTED";
+  const struct {
+    const char* what;
+    std::string rules;
+    rdc_status_t expected;
+  } cases[] = {
+      {"the stop and the destroy fail", stop + "," + destroy, RDC_ST_UNKNOWN_ERROR},
+      {"the destroy fails", destroy, RDC_ST_NOT_SUPPORTED},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.what);
+    const std::string log = log_path("release_log");
+    unlink(log.c_str());
+    with_armed_fake(
+        "release_arm", {{"RDC_FAKE_FAIL", c.rules}},
+        [&log, &c](RdcMetricFetcherImpl& fetcher, const std::function<void()>& arm) {
+          ASSERT_EQ(fetcher.acquire_smi_handle({0, RDC_EVNT_XGMI_0_THRPUT}), RDC_ST_OK);
+          arm();
+          EXPECT_EQ(fetcher.delete_smi_handle({0, RDC_EVNT_XGMI_0_THRPUT}), c.expected);
+          EXPECT_EQ(calls(log, "amdsmi_gpu_destroy_counter"), 1);
+        },
+        log);
+    unlink(log.c_str());
+  }
+}
+
+// A counter read that fails gives no value: not the previous reading, nor what the read left
+// in its output (RDC_FAKE_POISON fills a failed call's outputs with 0xA5 bytes).
+TEST(Counters, AFailedCounterReadReportsNoValue) {
+  if (!can_start_counters()) {
+    GTEST_SKIP() << "starting an event counter takes CAP_DAC_OVERRIDE";
+  }
+  with_armed_fake("read_arm",
+                  {{"RDC_FAKE_POISON", "1"},
+                   {"RDC_FAKE_FAIL", "amdsmi_gpu_read_counter=AMDSMI_STATUS_UNKNOWN_ERROR"}},
+                  [](RdcMetricFetcherImpl& fetcher, const std::function<void()>& arm) {
+                    const std::vector<rdc_field_t> fields = {RDC_EVNT_XGMI_0_NOP_TX,
+                                                             RDC_EVNT_XGMI_0_THRPUT};
+                    for (rdc_field_t field : fields) {
+                      ASSERT_EQ(fetcher.acquire_smi_handle({0, field}), RDC_ST_OK);
+                    }
+                    // The fake's counters count milliseconds.
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    for (rdc_field_t field : fields) {
+                      rdc_field_value value = dirty_value();
+                      ASSERT_EQ(fetcher.fetch_smi_field(0, field, &value), RDC_ST_OK);
+                      ASSERT_GT(value.value.l_int, 0) << "field " << field;
+                    }
+                    arm();
+                    for (rdc_field_t field : fields) {
+                      SCOPED_TRACE("field " + std::to_string(field));
+                      rdc_field_value value = dirty_value();
+                      EXPECT_NE(fetcher.fetch_smi_field(0, field, &value), RDC_ST_OK);
+                      EXPECT_EQ(value.status, static_cast<int>(RDC_ST_UNKNOWN_ERROR));
+                      EXPECT_EQ(value.value.l_int, 0);
+                    }
+                  });
 }
 
 }  // namespace

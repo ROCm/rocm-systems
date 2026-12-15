@@ -31,13 +31,13 @@ class RaceTestBuilder {
 public:
   // Enable LDS WAW by default here so core tests exercise all race checks.
   RaceTestBuilder(
-      int numWaves, int vgprs, int sgprs, int waveSize = 64, Dim3d wgId = Dim3d(0),
+      int numWaves, int waveSize = 64, Dim3d wgId = Dim3d(0),
       CounterCapacities counterCapacities = counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna4),
       bool checkLdsWaw = true)
       : waveSize_(waveSize), defaultExec_(waveSize == 64 ? ~0ULL : (1ULL << waveSize) - 1) {
     detector_ = std::make_unique<RaceDetector>(
-        numWaves, vgprs, sgprs, wgId, [this](RaceViolation v) { violations_.push_back(v); },
-        counterCapacities, /*ldsSizeBytes=*/64 * 1024, checkLdsWaw);
+        numWaves, wgId, [this](RaceViolation v) { violations_.push_back(v); }, counterCapacities,
+        /*ldsSizeBytes=*/64 * 1024, checkLdsWaw);
     for (int w = 0; w < numWaves; ++w) {
       waves_.push_back(&detector_->getWaveRaceState(w));
     }
@@ -47,47 +47,17 @@ public:
 
   // -- Memory events --
 
-  /// Register a global load into VGPRs (tracked by vmcnt).
-  void
-  globalLoad(int wave, int vgprBase, int numRegs, uint64_t exec = 0, uint8_t byteMask = 0xF,
-             MemoryOrderClass memoryOrder = defaultMemoryOrder(MemoryEventType::GLOBAL_TO_VGPR),
-             std::optional<amdgpu::WaitCounterType> additionalWaitCounterType = std::nullopt) {
-    if (!exec) {
-      exec = defaultExec_;
-    }
-    ASSERT_TRUE(
-        waves_[wave]->prepareForCounterIncrement(amdgpu::WaitCounterType::VMCNT).succeeded());
-    if (additionalWaitCounterType) {
-      ASSERT_TRUE(waves_[wave]->prepareForCounterIncrement(*additionalWaitCounterType).succeeded());
-    }
-    std::vector<uint32_t> regs(numRegs);
-    for (int i = 0; i < numRegs; ++i) {
-      regs[i] = vgprBase + i;
-      waves_[wave]->checkVgprWrite(vgprBase + i, exec, byteMask, memoryOrder);
-    }
-    waves_[wave]->registerEvent(
-        testInstruction(pc_++), MemoryEventType::GLOBAL_TO_VGPR, std::move(regs), exec, byteMask,
-        CounterObligations{amdgpu::WaitCounterType::VMCNT, memoryOrder, additionalWaitCounterType},
-        memoryOrder);
-  }
-
-  /// Register a global load with caller-supplied counter obligations.
-  void
-  globalLoadWithObligations(int wave, int vgprBase, int numRegs,
-                            std::span<const amdgpu::MemoryCounterObligation> counterObligations,
-                            uint64_t exec = 0) {
-    if (!exec) {
-      exec = defaultExec_;
-    }
-    const MemoryOrderClass memoryOrder = memoryOrderForObligations(counterObligations);
-    std::vector<uint32_t> registers(numRegs);
-    for (int i = 0; i < numRegs; ++i) {
-      registers[i] = vgprBase + i;
-      waves_[wave]->checkVgprWrite(vgprBase + i, exec, /*byteMask=*/0xF, memoryOrder);
-    }
+  void counterIssue(int wave, amdgpu::WaitCounterType counter, MemoryOrderClass order,
+                    uint8_t increment = 1) {
+    ASSERT_TRUE(waves_[wave]->prepareForCounterIncrement(counter, increment).succeeded());
+    const std::array obligations{amdgpu::MemoryCounterObligation{counter, order, increment}};
     waves_[wave]->registerEvent(testInstruction(pc_++), MemoryEventType::GLOBAL_TO_VGPR,
-                                std::move(registers), exec,
-                                /*byteMask=*/0xF, counterObligations, memoryOrder);
+                                obligations, order);
+  }
+  void globalLoadWithObligations(int wave,
+                                 std::span<const amdgpu::MemoryCounterObligation> obligations) {
+    waves_[wave]->registerEvent(testInstruction(pc_++), MemoryEventType::GLOBAL_TO_VGPR,
+                                obligations, memoryOrderForObligations(obligations));
   }
 
   /// Register a Direct-to-LDS global load (tracked by vmcnt).
@@ -107,11 +77,9 @@ public:
                                  memoryOrder);
       }
     }
-    waves_[wave]->registerLdsEvent(testInstruction(pc_++), MemoryEventType::GLOBAL_TO_LDS,
-                                   /*registers=*/{}, exec, waveSize_, ldsAddrs, bytesPerLane,
-                                   /*byteMask=*/0xF,
-                                   CounterObligations{amdgpu::WaitCounterType::VMCNT, memoryOrder},
-                                   memoryOrder);
+    waves_[wave]->registerLdsEvent(
+        testInstruction(pc_++), MemoryEventType::GLOBAL_TO_LDS, exec, waveSize_, ldsAddrs,
+        bytesPerLane, CounterObligations{amdgpu::WaitCounterType::VMCNT, memoryOrder}, memoryOrder);
   }
 
   /// Register a tensor DMA load into LDS (tracked by tensorcnt). The load
@@ -124,57 +92,6 @@ public:
   /// reads every range; it is validated against outstanding LDS writes.
   void tensorStoreFromLds(int wave, std::vector<LdsByteRange> ranges) {
     tensorTransfer(wave, MemoryEventType::LDS_TO_GLOBAL, ranges);
-  }
-
-  /// Register a global store from VGPRs (tracked by vmcnt).
-  /// Stores read VGPRs at issue time — no destination registers.
-  void globalStore(int wave, uint64_t exec = 0) {
-    if (!exec) {
-      exec = defaultExec_;
-    }
-    constexpr MemoryOrderClass memoryOrder = MemoryOrderClass::VMEM;
-    ASSERT_TRUE(
-        waves_[wave]->prepareForCounterIncrement(amdgpu::WaitCounterType::VMCNT).succeeded());
-    waves_[wave]->registerEvent(testInstruction(pc_++), MemoryEventType::VGPR_TO_GLOBAL,
-                                /*registers=*/{}, exec, /*byteMask=*/0xF,
-                                CounterObligations{amdgpu::WaitCounterType::VMCNT, memoryOrder},
-                                memoryOrder);
-  }
-
-  /// Register a scalar load into SGPRs with its architecture-specific counter.
-  void scalarLoad(int wave, int sgprBase, int numRegs,
-                  amdgpu::WaitCounterType waitCounterType = amdgpu::WaitCounterType::LGKMCNT) {
-    const uint8_t increment = numRegs > 1 ? 2 : 1;
-    ASSERT_TRUE(waves_[wave]->prepareForCounterIncrement(waitCounterType, increment).succeeded());
-    const std::array obligations{
-        amdgpu::MemoryCounterObligation{waitCounterType, MemoryOrderClass::UNORDERED, increment}};
-    waves_[wave]->registerScalarLoad(
-        testInstruction(pc_++),
-        RegisterRef{RegClass::SGPR, static_cast<uint16_t>(sgprBase), static_cast<uint8_t>(numRegs)},
-        defaultExec_, obligations, MemoryOrderClass::UNORDERED);
-  }
-
-  /// Register a scalar load into TTMPs with its architecture-specific counter.
-  void ttmpLoad(int wave, int ttmpBase, int numRegs,
-                amdgpu::WaitCounterType waitCounterType = amdgpu::WaitCounterType::LGKMCNT) {
-    const uint8_t increment = numRegs > 1 ? 2 : 1;
-    ASSERT_TRUE(waves_[wave]->prepareForCounterIncrement(waitCounterType, increment).succeeded());
-    const std::array obligations{
-        amdgpu::MemoryCounterObligation{waitCounterType, MemoryOrderClass::UNORDERED, increment}};
-    waves_[wave]->registerScalarLoad(
-        testInstruction(pc_++),
-        RegisterRef{RegClass::TTMP, static_cast<uint16_t>(ttmpBase), static_cast<uint8_t>(numRegs)},
-        defaultExec_, obligations, MemoryOrderClass::UNORDERED);
-  }
-
-  /// Register a scalar store so partial waits retain counter ordering.
-  void scalarStore(int wave,
-                   amdgpu::WaitCounterType waitCounterType = amdgpu::WaitCounterType::LGKMCNT) {
-    ASSERT_TRUE(waves_[wave]->prepareForCounterIncrement(waitCounterType).succeeded());
-    waves_[wave]->registerEvent(testInstruction(pc_++), MemoryEventType::SCALAR_TO_GLOBAL, {},
-                                defaultExec_, 0xF,
-                                CounterObligations{waitCounterType, MemoryOrderClass::UNORDERED},
-                                MemoryOrderClass::UNORDERED);
   }
 
   /// Apply issue-time backpressure before checking an operation's accesses.
@@ -192,17 +109,6 @@ public:
   // as the plugin does before an instruction's accesses, then registers one
   // event. They name the counter exactly, so they can exercise split counters
   // (LOADCNT, STORECNT, DSCNT, KMCNT, ASYNCCNT, TENSORCNT) directly.
-
-  /// An operation with no destination register and no LDS bytes, such as a
-  /// store to global memory.
-  void counterOp(int wave, amdgpu::WaitCounterType counter, MemoryOrderClass order,
-                 uint8_t increment = 1) {
-    ASSERT_TRUE(waves_[wave]->prepareForCounterIncrement(counter, increment).succeeded());
-    const std::array obligations{amdgpu::MemoryCounterObligation{counter, order, increment}};
-    waves_[wave]->registerEvent(testInstruction(pc_++), MemoryEventType::VGPR_TO_GLOBAL,
-                                /*registers=*/{}, defaultExec_, /*byteMask=*/0xF, obligations,
-                                order);
-  }
 
   /// A transfer that writes (GLOBAL_TO_LDS) or reads (LDS_TO_GLOBAL) LDS byte
   /// ranges, such as an async or tensor transfer. Its LDS accesses are checked
@@ -250,16 +156,12 @@ public:
     ldsAddrs[lane] = addr;
     uint64_t laneMask = 1ULL << lane;
     waves_[wave]->registerLdsEvent(
-        testInstruction(pc_++), MemoryEventType::VGPR_TO_LDS,
-        /*registers=*/{}, laneMask, waveSize_, ldsAddrs, bytes,
-        /*byteMask=*/0xF,
+        testInstruction(pc_++), MemoryEventType::VGPR_TO_LDS, laneMask, waveSize_, ldsAddrs, bytes,
         CounterObligations{waitCounterType, memoryOrder, additionalWaitCounterType}, memoryOrder);
   }
 
   /// Register an LDS read and validate against outstanding writes.
-  /// byteMask: which bytes of the destination VGPR are written by this load
-  /// (0xF=full, 0x3=lo D16, 0xC=hi D16). Used for byte-level race tracking.
-  void ldsRead(int wave, int lane, int addr, int bytes, int vgprDst, uint8_t byteMask = 0xF,
+  void ldsRead(int wave, int lane, int addr, int bytes,
                amdgpu::WaitCounterType waitCounterType = amdgpu::WaitCounterType::LGKMCNT,
                MemoryOrderClass memoryOrder = MemoryOrderClass::LDS,
                std::optional<amdgpu::WaitCounterType> additionalWaitCounterType = std::nullopt) {
@@ -271,17 +173,15 @@ public:
     std::vector<uint32_t> ldsAddrs(waveSize_, 0);
     ldsAddrs[lane] = addr;
     uint64_t laneMask = 1ULL << lane;
-    std::vector<uint32_t> regs = {static_cast<uint32_t>(vgprDst)};
     waves_[wave]->registerLdsEvent(
-        testInstruction(pc_++), MemoryEventType::LDS_TO_VGPR, std::move(regs), laneMask, waveSize_,
-        ldsAddrs, bytes, byteMask,
+        testInstruction(pc_++), MemoryEventType::LDS_TO_VGPR, laneMask, waveSize_, ldsAddrs, bytes,
         CounterObligations{waitCounterType, memoryOrder, additionalWaitCounterType}, memoryOrder);
   }
 
   /// Inject an unordered LDS read with independent VMCNT and LGKMCNT obligations.
-  void unorderedLdsRead(int wave, int lane, int addr, int bytes, int vgprDst) {
-    ldsRead(wave, lane, addr, bytes, vgprDst, /*byteMask=*/0xF, amdgpu::WaitCounterType::VMCNT,
-            MemoryOrderClass::UNORDERED, amdgpu::WaitCounterType::LGKMCNT);
+  void unorderedLdsRead(int wave, int lane, int addr, int bytes) {
+    ldsRead(wave, lane, addr, bytes, amdgpu::WaitCounterType::VMCNT, MemoryOrderClass::UNORDERED,
+            amdgpu::WaitCounterType::LGKMCNT);
   }
 
   /// Inject an unordered LDS write with independent VMCNT and LGKMCNT obligations.
@@ -292,7 +192,7 @@ public:
 
   /// Register a routed FLAT read of LDS. Its LDS access completes with
   /// lgkmcnt, before the destination VGPR's writeback completes with vmcnt.
-  void flatLdsRead(int wave, int lane, int addr, int bytes, int vgprDst) {
+  void flatLdsRead(int wave, int lane, int addr, int bytes) {
     constexpr MemoryOrderClass memoryOrder = MemoryOrderClass::UNORDERED;
     ASSERT_TRUE(
         waves_[wave]->prepareForCounterIncrement(amdgpu::WaitCounterType::VMCNT).succeeded());
@@ -302,8 +202,7 @@ public:
     std::vector<uint32_t> ldsAddrs(waveSize_, 0);
     ldsAddrs[lane] = addr;
     waves_[wave]->registerLdsEvent(testInstruction(pc_++), MemoryEventType::LDS_TO_VGPR,
-                                   {static_cast<uint32_t>(vgprDst)}, uint64_t{1} << lane, waveSize_,
-                                   ldsAddrs, bytes, /*byteMask=*/0xF,
+                                   uint64_t{1} << lane, waveSize_, ldsAddrs, bytes,
                                    CounterObligations{amdgpu::WaitCounterType::VMCNT, memoryOrder,
                                                       amdgpu::WaitCounterType::LGKMCNT},
                                    memoryOrder, /*ldsLaneMask=*/~uint64_t{0}, /*elementBytes=*/0,
@@ -438,8 +337,7 @@ public:
       const std::array obligations{amdgpu::MemoryCounterObligation{counter, order}};
       waves_[wave]->registerEventWithIntervals(
           testInstruction(pc_++), ds ? MemoryEventType::LDS_TO_VGPR : MemoryEventType::VGPR_TO_LDS,
-          /*registers=*/{}, /*execMask=*/1, /*byteMask=*/0xF, std::move(intervals), obligations,
-          order, /*lastRegisterByteMask=*/0,
+          std::move(intervals), obligations, order,
           LdsAccess{.read_modify_write = true,
                     .aligned_atomic_bytes = kBarrierCellBytes,
                     .barrier_arrive = true});
@@ -450,9 +348,8 @@ public:
   /// A DS load of `bytes` bytes at `addr` on DSCNT, such as a poll of a barrier
   /// cell: validated and registered like any LDS read, then offered to the
   /// detector as a read of whichever barrier cells it overlaps.
-  void cellRead(int wave, int addr, int vgprDst, int bytes = kBarrierCellBytes) {
-    ldsRead(wave, /*lane=*/0, addr, bytes, vgprDst, /*byteMask=*/0xF,
-            amdgpu::WaitCounterType::DSCNT);
+  void cellRead(int wave, int addr, int bytes = kBarrierCellBytes) {
+    ldsRead(wave, /*lane=*/0, addr, bytes, amdgpu::WaitCounterType::DSCNT);
     IntervalSet intervals;
     intervals.append(addr, addr + bytes);
     intervals.finalize();
@@ -460,47 +357,6 @@ public:
   }
 
   // -- Trigger race checks --
-
-  /// Check a VGPR read for races against pending loads.
-  /// byteMask selects which bytes of the 4-byte register are read:
-  ///   0xF = all 4 bytes (default, full 32-bit read)
-  ///   0x3 = lo 2 bytes (D16 lo half)
-  ///   0xC = hi 2 bytes (D16 hi half)
-  /// A race fires only when the pending load's bytes overlap the read's bytes.
-  void checkVgprRead(int wave, int reg, int lane, uint8_t byteMask = 0xF) {
-    waves_[wave]->checkVgprReadLanes(reg, uint64_t{1} << lane, byteMask);
-  }
-
-  void checkVgprReadLanes(int wave, int reg, uint64_t laneMask, uint8_t byteMask = 0xF) {
-    waves_[wave]->checkVgprReadLanes(reg, laneMask, byteMask);
-  }
-
-  void checkVgprWrite(int wave, int reg, int lane, uint8_t byteMask = 0xF) {
-    waves_[wave]->checkVgprWriteLanes(reg, uint64_t{1} << lane, byteMask);
-  }
-
-  void checkVgprWriteLanes(int wave, int reg, uint64_t laneMask, uint8_t byteMask = 0xF) {
-    waves_[wave]->checkVgprWriteLanes(reg, laneMask, byteMask);
-  }
-
-  void checkSgprRead(int wave, int reg, int width = 1) {
-    waves_[wave]->checkScalarRead(
-        RegisterRef{RegClass::SGPR, static_cast<uint16_t>(reg), static_cast<uint8_t>(width)});
-  }
-
-  void checkSgprWrite(int wave, int reg, int width = 1) {
-    waves_[wave]->checkScalarWrite(
-        RegisterRef{RegClass::SGPR, static_cast<uint16_t>(reg), static_cast<uint8_t>(width)});
-  }
-
-  void checkTtmpRead(int wave, int reg) {
-    waves_[wave]->checkScalarRead(RegisterRef{RegClass::TTMP, static_cast<uint16_t>(reg), 1});
-  }
-
-  void checkTtmpWrite(int wave, int reg, int width = 1) {
-    waves_[wave]->checkScalarWrite(
-        RegisterRef{RegClass::TTMP, static_cast<uint16_t>(reg), static_cast<uint8_t>(width)});
-  }
 
   void checkLdsRead(int wave, int lane, int addr, int bytes,
                     MemoryOrderClass memoryOrder = MemoryOrderClass::LDS) {
@@ -525,36 +381,9 @@ public:
   int raceCount() const { return static_cast<int>(violations_.size()); }
   const std::vector<RaceViolation> &violations() const { return violations_; }
 
-  bool hasVgprRace(int reg) const {
-    for (const auto &v : violations_) {
-      if (v.space == RaceViolation::Space::VGPR && v.index == reg) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  bool hasSgprRace(int reg) const {
-    for (const auto &v : violations_) {
-      if (v.space == RaceViolation::Space::SGPR && v.index == reg) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  bool hasTtmpRace(int reg) const {
-    for (const auto &v : violations_) {
-      if (v.space == RaceViolation::Space::TTMP && v.index == reg) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   bool hasLdsRace(int addr) const {
     for (const auto &v : violations_) {
-      if (v.space == RaceViolation::Space::LDS && v.index == addr) {
+      if (v.index == addr) {
         return true;
       }
     }
