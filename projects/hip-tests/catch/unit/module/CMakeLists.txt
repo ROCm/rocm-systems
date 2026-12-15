@@ -4,7 +4,6 @@
 
 # Common Tests - Test independent of all platforms
 set(TEST_SRC
-    hip_module_common.cc
     hipModuleLoad.cc
     hipModuleLoadData.cc
     hipModuleLoadDataEx.cc
@@ -294,19 +293,10 @@ if(HIP_PLATFORM MATCHES "amd")
                   COMMENT "Compiling copyKernelCompressed.code")
   add_custom_target(copyKernelCompressed_code DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/copyKernelCompressed.code)
 
-  set(OFFLOAD_ARCH_GENERIC_STR
-  --offload-arch=gfx9-generic
-  --offload-arch=gfx9-4-generic:sramecc+:xnack-
-  --offload-arch=gfx9-4-generic:sramecc-:xnack-
-  --offload-arch=gfx9-4-generic:sramecc+:xnack+
-  --offload-arch=gfx9-4-generic:sramecc-:xnack+
-  --offload-arch=gfx10-1-generic
-  --offload-arch=gfx10-3-generic
-  --offload-arch=gfx11-generic
-  --offload-arch=gfx11-7-generic
-  --offload-arch=gfx12-generic
-  --offload-arch=gfx12-5-generic
-)
+  include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/hip-tests-generic-targets.cmake")
+  hip_tests_get_generic_target_options(OFFLOAD_ARCH_GENERIC_STR GENERIC_TARGETS)
+  list(JOIN GENERIC_TARGETS "," _generic_target_ids)
+  add_compile_definitions(HIP_TESTS_GENERIC_TARGETS="${_generic_target_ids}")
   add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/copyKernelGenericTarget.code
                   COMMAND ${CMAKE_HIP_COMPILER} ${HIP_DEVICE_BUILD_FLAGS_NO_ARCH} -mcode-object-version=6 --cuda-device-only ${OFFLOAD_ARCH_GENERIC_STR}
                   -x hip ${CMAKE_CURRENT_SOURCE_DIR}/copyKernel.cc
@@ -440,11 +430,13 @@ else()
   set(RTCLIB "nvrtc")
 endif()
 
+set(COMMON_SHARED_SRC hip_module_common.cc)
 hip_add_exe_to_target(NAME ModuleTest
   TEST_SRC ${TEST_SRC}
   TEST_TARGET_NAME build_tests
   LINKER_LIBS ${RTCLIB}
   COMMON_SHARED_SRC ${COMMON_SHARED_SRC})
+unset(COMMON_SHARED_SRC)
 
 if(NOT WIN32)
   add_dependencies(ModuleTest coopKernel_code)
@@ -677,3 +669,18 @@ set_property(GLOBAL APPEND PROPERTY G_INSTALL_EXE_TARGETS testhipModuleLoadUnloa
 
 add_dependencies(module managed_kernel_code vcpy_kernel_code matmul_code kernel_composite_test_code
 testhipModuleLoadUnloadFunc_exe)
+
+# The standalone generic-target tests load the same files as ModuleTest.
+if(STANDALONE_TESTS AND HIP_PLATFORM MATCHES "amd")
+  foreach(test IN ITEMS hipModuleLoadData hipModuleLoadFatBinary hipExtModuleLaunchKernel)
+    add_dependencies(${test} copyKernelCompressed_code copyKernelGenericTarget_code
+                     copyKernelGenericTargetCompressed_code)
+  endforeach()
+  add_dependencies(hipModuleLoadData empty_module vcpy_kernel_code)
+  add_dependencies(hipModuleLoadFatBinary emptyModuleCount_code)
+  add_dependencies(hipExtModuleLaunchKernel copyKernel_code copyKernel_s matmul_code
+                   anyOrderLaunch_code)
+  if(NOT WIN32)
+    add_dependencies(hipExtModuleLaunchKernel launch_kernel_module)
+  endif()
+endif()
