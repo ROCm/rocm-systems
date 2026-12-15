@@ -319,7 +319,7 @@ TEST(ScalarCompareGfx1250, PredicatesAndPolicy) {
           const uint32_t b = test.width == 16
                                  ? rocjitsu::arith::test::compare_class_value<16>(i / 10)
                                  : rocjitsu::arith::test::compare_class_value<32>(i / 10);
-          const bool effective_flush = flush && semantics != RJ_ARITH_SEMANTICS_COMPATIBILITY;
+          const bool effective_flush = flush;
           const float x =
               test.width == 16
                   ? rocjitsu::arith::test::compare_float_value<16>(a, 0, 0, effective_flush)
@@ -336,8 +336,8 @@ TEST(ScalarCompareGfx1250, PredicatesAndPolicy) {
           uint32_t out = a, status = 0x80000000U;
           const int error = test.call(semantics | (flush ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0),
                                       0, &out, out, b, &status);
-          const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+          const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
           ASSERT_EQ(error, strict ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);
           EXPECT_EQ(out, strict ? a : uint32_t(expected[test.predicate]));
           EXPECT_EQ(status, 0x80000000U);
@@ -353,5 +353,15 @@ TEST(ScalarCompareGfx1250, PredicatesAndPolicy) {
           return error;
         },
         0);
+  }
+}
+
+TEST(ScalarCompareRadeon, MissingReportingStoragePreservesScc) {
+  for (auto compare : {rj_arith_s_cmp_eq_f32, rj_arith_s_cmp_eq_f32_gfx1150}) {
+    uint32_t scc = 0xdeadbeef;
+    EXPECT_EQ(compare(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, &scc, 0x7f800001u, 0,
+                      nullptr),
+              RJ_ARITH_ERROR_INVALID_FLAGS);
+    EXPECT_EQ(scc, 0xdeadbeefu);
   }
 }

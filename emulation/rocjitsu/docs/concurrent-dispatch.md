@@ -8,7 +8,7 @@ another even when pool workers were idle.
 ## Submission ownership
 
 Each `CpuDispatchPool::run()` now owns its task span, result span, atomic task
-index, exception and completion condition. A short mutex protects an intrusive
+index and completion condition. A short mutex protects an intrusive
 queue of worker assignments. Workers claim an assignment under the mutex, then
 drain its CUs without holding that mutex. Pending submissions rotate when a
 worker takes an assignment. An assigned worker finishes its current submission;
@@ -41,6 +41,12 @@ choose the largest fitting entry. Later entries break ties. It does not fill
 unused budget between entries. The default budget is CPU affinity and the
 target table sets the allocation ceiling. `cpu_thread_budget` overrides the
 budget; explicit knob settings take priority.
+
+A VFIO-user server always runs one engine thread. It applies the resolved
+dispatch width only when it presents a single function, and then no wider than
+its widest command processor; presenting several, it
+keeps every GPU at D=1 whatever the table or an explicit `cpu_dispatch_threads`
+selects. See [Simulation threading](configuration.md#simulation-threading).
 
 The single-GPU gfx942 and gfx950 presets use up to 48 execution threads.
 gfx1250 uses up to 64. Each uses eight engines at its highest granule. See
@@ -144,8 +150,8 @@ be waiting for the caller's own submission to finish.
 
 ## Validation and reproduction
 
-Focused tests cover overlapping submissions, independent completion, exception
-ownership, per-submission width limits, repeated reuse, caller isolation and XCD
+Focused tests cover overlapping submissions, independent completion,
+per-submission width limits, repeated reuse, caller isolation and XCD
 queue/barrier ordering. Policy tests cover affinity, overrides, multiple GPUs,
 topology clamps, discrete granules, preset tables and checkpoint persistence.
 Mirage tests exercise generated configurations and the real CLI override path.

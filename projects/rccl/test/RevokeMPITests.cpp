@@ -15,6 +15,7 @@
 #include "rccl_common.h"
 
 #include <chrono>
+#include <cstdlib>
 #include <memory>
 #include <sched.h>
 #include <string>
@@ -628,6 +629,17 @@ bool ddaLL128OneShotThresholdAtDefault()
            == kDefaultLL128OneShot;
 }
 
+/// True when an env var moves an 8-rank IPC Broadcast of `bytes` off its default Simple tier (rcclSelectBroadcast):
+/// NCCL_ALGO, RCCL_DDA_ENABLE=0, RCCL_DDA_BC=0, or RCCL_DDA_THRESHOLD below `bytes`.
+bool ddaIpcBroadcastOptedOut(size_t bytes)
+{
+    const int64_t bc  = MPIHelpers::getEnvParam<int64_t>("RCCL_DDA_BC", kDdaThresholdUnset);
+    const int64_t cap = MPIHelpers::getEnvParam<int64_t>("RCCL_DDA_THRESHOLD", kDdaThresholdUnset);
+    return std::getenv("NCCL_ALGO") != nullptr || MPIHelpers::getEnvParam<int64_t>("RCCL_DDA_ENABLE", 1) == 0
+           || (bc != kDdaThresholdUnset && bc <= 0)
+           || (cap != kDdaThresholdUnset && cap < static_cast<int64_t>(bytes));
+}
+
 /// Shared body: GTEST_SKIP() returns from here, so call it as the last statement of a test.
 void runIncompleteDdaRevokeShrink(MPITestBase& test, const DdaRevokeCase& tc)
 {
@@ -1062,7 +1074,7 @@ protected:
 
 TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcAllReduce)
 {
-    runIncompleteDdaRevokeShrink(*this, {ncclFuncAllReduce, 1024, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
+    runIncompleteDdaRevokeShrink(*this, {ncclFuncAllReduce, 2048, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
 }
 
 // 512 KiB is above the 256 KiB flat/tree split, so this reaches the three-barrier ddaAllReduceTreeIpc.
@@ -1079,12 +1091,76 @@ TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcAllGather)
 TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcReduceScatter)
 {
     runIncompleteDdaRevokeShrink(*this,
-                                 {ncclFuncReduceScatter, 1024, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
+                                 {ncclFuncReduceScatter, 2048, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
+}
+
+// One-block Simple one-shots (AllReduce 4 KiB, ReduceScatter 32 KiB total) wait in the first IPC barrier until revoked.
+TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcSmallAllReduce)
+{
+    runIncompleteDdaRevokeShrink(*this, {ncclFuncAllReduce, 1024, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
+}
+
+TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcSmallReduceScatter)
+{
+    runIncompleteDdaRevokeShrink(*this, {ncclFuncReduceScatter, 1024, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
+}
+
+// Broadcast over IPC is on by default on gfx942/gfx950 at 8 ranks, so skip only when the env turns it off. At 256 KiB
+// the 8 root blocks stage and wait in the barrier for rank np-1, which never launches.
+TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcBroadcast)
+{
+    constexpr size_t  kCount     = 65536; // 256 KiB of floats
+    const std::string skipReason = mpiCoordinatedSkipReason(
+        ddaIpcBroadcastOptedOut(kCount * sizeof(float)), "env moves Broadcast off the IPC Simple tier");
+    if(!skipReason.empty())
+    {
+        GTEST_SKIP() << skipReason;
+    }
+    runIncompleteDdaRevokeShrink(*this, {ncclFuncBroadcast, kCount, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
 }
 
 TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcAlltoAll)
 {
     runIncompleteDdaRevokeShrink(*this, {ncclFuncAlltoAll, 1024, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
+}
+
+/** DDA IPC Simple one-shots under ncclCommAbort: the launched ranks leave the epoch barrier on the abort flag. */
+class AbortDdaIpcMPITest : public AbortDdaMPITest
+{
+protected:
+    void SetUp() override
+    {
+        MPITestBase::SetUp();
+        const std::string skipReason
+            = mpiCoordinatedSkipReason(!isDdaIpcArchDevice(), "DDA IPC requires gfx942 or gfx950");
+        if(!skipReason.empty())
+            GTEST_SKIP() << skipReason;
+        if(!validateTestPrerequisites(8, 8, kNoPowerOfTwoRequired, 1, 1))
+            GTEST_SKIP() << "DDA IPC requires exactly 8 MPI processes on one node";
+    }
+};
+
+TEST_F(AbortDdaIpcMPITest, IncompleteCollective_DdaIpcSmallAllReduce)
+{
+    runIncompleteDdaAbort({ncclFuncAllReduce, 1024, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
+}
+
+// 512 KiB total: the 16-block tuned ReduceScatter grid.
+TEST_F(AbortDdaIpcMPITest, IncompleteCollective_DdaIpcReduceScatter)
+{
+    runIncompleteDdaAbort({ncclFuncReduceScatter, 16384, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
+}
+
+TEST_F(AbortDdaIpcMPITest, IncompleteCollective_DdaIpcBroadcast)
+{
+    constexpr size_t  kCount     = 32768; // 128 KiB of floats
+    const std::string skipReason = mpiCoordinatedSkipReason(
+        ddaIpcBroadcastOptedOut(kCount * sizeof(float)), "env moves Broadcast off the IPC Simple tier");
+    if(!skipReason.empty())
+    {
+        GTEST_SKIP() << skipReason;
+    }
+    runIncompleteDdaAbort({ncclFuncBroadcast, kCount, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
 }
 
 TEST_F(RevokeDdaIpcMPITest, ShrinkAbort_DisablesDdaOnParent)

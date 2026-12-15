@@ -5,6 +5,7 @@
 
 #include "scoped_temp.h"
 #include "test_paths.h"
+#include "util/log.h"
 
 #include <gtest/gtest.h>
 
@@ -47,6 +48,7 @@ using Vm = std::unique_ptr<rj_vm_t, decltype(&rj_vm_destroy)>;
 
 std::string small_config(bool replicated, std::string_view system_fields = {}) {
   return std::string(R"({
+    "config_version": 1,
     "max_ticks":100,"num_threads":1,"cpu_dispatch_threads":1,
     "vm":{"arch":"cdna5","gpu":{)") +
          (replicated ? R"("num_gpus":2,)" : "") +
@@ -144,13 +146,12 @@ TEST(VmConfigApi, CanonicalGpuProfilesAreDiscoverableWithoutActivation) {
                                                               runtime.path());
   const auto tasks = directory_entries("/proc/self/task");
   const auto descriptors = directory_entries("/proc/self/fd");
-  for (const char *name :
-       {"gfx1100_w7900.json", "gfx1151.json", "gfx1151_8060s.json", "gfx1201_r9700.json",
-        "gfx1250_mi455x.json", "gfx1250_mi455x_kmd_2node_net.json", "gfx1250_mi455x_kmd_4gpu.json",
-        "gfx1251_synthetic.json", "gfx90a_mi210_kmd.json", "gfx942_cdna3.json",
-        "gfx942_cdna3_kmd.json", "gfx950_mi350x.json", "gfx950_mi350x_kmd.json",
-        "gfx950_mi350x_kmd_2gpu.json", "gfx950_mi355x.json", "gfx950_mi355x_kmd.json",
-        "gfx950_mi355x_kmd_2gpu.json"}) {
+  for (const char *name : {"gfx1010_rx5700xt.json", "gfx1030_rx6800xt.json", "gfx1100_w7900.json",
+                           "gfx1151_8060s.json", "gfx1201_r9700.json", "gfx1250_mi455x.json",
+                           "gfx1250_mi455x_kmd_2node_net.json", "gfx1250_mi455x_kmd_4gpu.json",
+                           "gfx1251_synthetic.json", "gfx90a_mi210_kmd.json", "gfx942_cdna3.json",
+                           "gfx942_cdna3_kmd.json", "gfx950_mi350x.json", "gfx950_mi350x_kmd.json",
+                           "gfx950_mi350x_kmd_2gpu.json"}) {
     SCOPED_TRACE(name);
     rj_vm_config_t *raw = nullptr;
     {
@@ -432,7 +433,9 @@ TEST(VmConfigApi, InvalidArgumentsLeaveOutputsUntouched) {
   EXPECT_EQ(rj_vm_config_create_from_string(json.c_str(), nullptr),
             ROCJITSU_STATUS_INVALID_ARGUMENT);
   EXPECT_EQ(rj_vm_config_create_from_string("{", &sentinel), ROCJITSU_STATUS_INVALID_ARGUMENT);
-  EXPECT_EQ(rj_vm_config_create_from_string("{}", &sentinel), ROCJITSU_STATUS_UNSUPPORTED);
+  EXPECT_EQ(rj_vm_config_create_from_string("{}", &sentinel), ROCJITSU_STATUS_INVALID_ARGUMENT);
+  EXPECT_EQ(rj_vm_config_create_from_string(R"({"config_version":1})", &sentinel),
+            ROCJITSU_STATUS_UNSUPPORTED);
   EXPECT_EQ(sentinel, reinterpret_cast<rj_vm_config_t *>(uintptr_t{1}));
 
   rj_vm_config_t *raw = nullptr;
@@ -459,6 +462,39 @@ TEST(VmConfigApi, InvalidArgumentsLeaveOutputsUntouched) {
   EXPECT_EQ(rj_vm_create_from_config(config.get(), RJ_VM_MODE_LOCAL, nullptr),
             ROCJITSU_STATUS_INVALID_ARGUMENT);
   rj_vm_config_destroy(nullptr);
+}
+
+TEST(VmConfigApi, ArithmeticPolicyIsLoggedOnceAtInfoAndSilentAtWarn) {
+  struct RestoreLevel {
+    util::Logger::Level saved = util::Logger::runtime_level();
+    ~RestoreLevel() { util::Logger::set_runtime_level(saved); }
+  } restore;
+  auto json = small_config(false);
+  constexpr std::string_view cus = R"({"name":"cu[0:4]","type":"compute_unit"})";
+  const auto pos = json.find(cus);
+  ASSERT_NE(pos, std::string::npos);
+  json.replace(pos, cus.size(), R"({"name":"cu[0:2]","type":"compute_unit",
+    "config":[{"key":"arithmetic_semantics","value":"bit_exact_strict"}]},
+    {"name":"cu[2:4]","type":"compute_unit",
+    "config":[{"key":"arithmetic_semantics","value":"loose"}]})");
+  for (auto level : {util::Logger::Level::WARN, util::Logger::Level::INFO}) {
+    util::Logger::set_runtime_level(level);
+    testing::internal::CaptureStderr();
+    rj_vm_t *raw = nullptr;
+    const auto status = rj_vm_create_from_string(json.c_str(), RJ_VM_MODE_DEFAULT, &raw);
+    const auto output = testing::internal::GetCapturedStderr();
+    Vm vm(raw, rj_vm_destroy);
+    ASSERT_EQ(status, ROCJITSU_STATUS_SUCCESS);
+    if (level == util::Logger::Level::WARN) {
+      EXPECT_EQ(output.find("CPU arithmetic semantics:"), std::string::npos);
+    } else {
+      const std::string message = "CPU arithmetic semantics: loose, bit_exact_strict";
+      const auto first = output.find(message);
+      ASSERT_NE(first, std::string::npos) << output;
+      EXPECT_EQ(output.find(message, first + message.size()), std::string::npos);
+      EXPECT_NE(output.find("--bit-exact"), std::string::npos);
+    }
+  }
 }
 
 } // namespace

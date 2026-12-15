@@ -22,7 +22,8 @@ template <int M, int K, int Batch, int PerWord, bool Bf16 = false,
 void mfma_reduce_scalar(uint64_t instruction_flags, uint32_t *const *d, const float *left,
                         const float *right, const uint32_t *const *c, bool clamp_overflow = false,
                         uint64_t fp_flags = 0) {
-  constexpr int ABlockLanes = Model == MfmaF32Model::Gfx90a ? M : 0;
+  constexpr int ABlockLanes =
+      Model == MfmaF32Model::Gfx90a || (Model == MfmaF32Model::Default && Batch > 1) ? M : 0;
   constexpr int Regs = M * M * Batch / 64;
   uint32_t result[Regs][64];
   for (int batch = 0; batch < Batch; ++batch) {

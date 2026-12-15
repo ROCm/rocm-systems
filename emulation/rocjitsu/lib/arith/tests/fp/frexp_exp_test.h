@@ -7,6 +7,7 @@
 #pragma once
 
 #include "common/cpu.h"
+#include "common/dpp_reference.h"
 #include "common/registers.h"
 #include "common/semantics.h"
 #include "fp/elementwise.h"
@@ -24,7 +25,6 @@
 #include <vector>
 
 namespace rocjitsu::arith::test {
-
 // Fill active destination elements from the independent arithmetic reference.
 template <int Width, int Lanes>
 void compute_frexp_exp_expected(const rocjitsu::arith::test::Registers<10, Lanes> &input,
@@ -73,7 +73,8 @@ void expect_exponent_result(const rocjitsu::arith::test::Registers<10, Lanes> &i
 }
 
 // Exercise this instruction contract for either wave size.
-template <int Width, int Lanes, typename Call> void check_frexp_exp(Call call) {
+template <int Width, int Lanes, bool Reports = false, typename Call>
+void check_frexp_exp(Call call) {
   static_assert(Width == 16 || Width == 32 || Width == 64);
   static_assert(Lanes == 32 || Lanes == 64);
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
@@ -111,9 +112,7 @@ template <int Width, int Lanes, typename Call> void check_frexp_exp(Call call) {
   const auto cpu_levels = rocjitsu::arith::test::supported_cpu_levels();
   if constexpr (Width == 16) {
     for (uint64_t cpu : cpu_levels) {
-      for (uint64_t semantics :
-           {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-            RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
         for (bool flush : {false, true}) {
           Registers r;
           r.v[0][0] = 0x0001U;
@@ -139,14 +138,44 @@ template <int Width, int Lanes, typename Call> void check_frexp_exp(Call call) {
 
             int result =
                 call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v, &fp_status);
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+            if (!Reports && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               r.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);
               continue;
             }
             ASSERT_EQ(result, RJ_ARITH_SUCCESS);
-            EXPECT_EQ(fp_status, 0x80000000U);
+            uint32_t expected_status = 0x80000000U;
+            if (Reports && !(instruction_flags & RJ_ARITH_ALU_CLAMP) &&
+                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+              for (int lane = 0; lane < Lanes; ++lane) {
+                if (!(exec_mask >> lane & 1)) {
+                  continue;
+                }
+                int source = lane;
+                if (instruction_flags & (RJ_ARITH_DPP8 | RJ_ARITH_DPP16)) {
+                  if (!dpp_source(instruction_flags, exec_mask, lane, source) || source < 0) {
+                    continue;
+                  }
+                }
+                constexpr uint64_t inf = Width == 16   ? 0x7c00
+                                         : Width == 32 ? 0x7f800000
+                                                       : 0x7ff0000000000000ULL;
+                constexpr uint64_t min = Width == 16   ? 0x400
+                                         : Width == 32 ? 0x800000
+                                                       : 0x10000000000000ULL;
+                const auto raw = read_fp(input.v, source, Width,
+                                         Width == 16 && (instruction_flags & RJ_ARITH_ALU_HIGH_A));
+                const auto mag = raw & ((uint64_t(1) << (Width - 1)) - 1);
+                if (mag == inf || (mag > inf && !(mag & (min / 2)))) {
+                  expected_status |= RJ_ARITH_EXCEPTION_INVALID;
+                }
+                if (mag && mag < min) {
+                  expected_status |= RJ_ARITH_EXCEPTION_INPUT_DENORM;
+                }
+              }
+            }
+            EXPECT_EQ(fp_status, expected_status);
             compute_frexp_exp_expected<Width>(input, exec_mask, instruction_flags, aliasing_offset,
                                               expected_registers);
 
@@ -157,5 +186,4 @@ template <int Width, int Lanes, typename Call> void check_frexp_exp(Call call) {
     }
   }
 }
-
 } // namespace rocjitsu::arith::test

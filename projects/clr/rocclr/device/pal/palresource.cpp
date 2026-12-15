@@ -2073,7 +2073,7 @@ void* Resource::map(VirtualGPU* gpu, uint flags, uint startLayer, uint numLayers
       address_ = reinterpret_cast<uint8_t*>(memRef_->cpuAddress_) + subOffset_;
     } else {
       address_ = gpuMemoryMap(&desc_.pitch_, flags, iMem());
-      address_ = reinterpret_cast<address>(address_) + offset_;
+      if (address_ != nullptr) address_ = reinterpret_cast<address>(address_) + offset_;
     }
 
     if (address_ == nullptr) {

@@ -5,7 +5,7 @@
 
 #include "checkpoint_generated.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "util/diagnostic.h"
 
 namespace rocjitsu::config {
@@ -77,7 +77,7 @@ public:
         builder, &aperture, wave.aperture_override_, &limits, wave.trapsts(), wave.scratch_base(),
         wave.scratch_lane_size(), wave.lds_base(), wave.lds_size(), wave.dispatch_id(),
         wave.wave_in_group(), wave.queue_id(), wave.queue_packet_id(), wave.num_vgprs(),
-        wave.self_halted());
+        wave.self_halted(), wave.shared_vgprs().count);
   }
 
   static util::Result restore_cu(const fb::Gfx10CuResources &s, amdgpu::ComputeUnitCore &cu,
@@ -108,6 +108,12 @@ public:
         limits.lgkm() > 63 || limits.exp() > 7 || limits.vs() > 63) {
       return emit_error.emit() << "Invalid GFX10 wave resource state";
     }
+    const auto shared = s.shared_vgpr_count();
+    if (shared && (wave.wf_size() != 64 || shared % 8 || shared > 120 ||
+                   shared >= wave.num_vgprs() || wave.num_vgprs() > 256)) {
+      return emit_error.emit() << "Invalid GFX10 checkpoint shared VGPR allocation";
+    }
+    wave.set_shared_vgpr_count(shared);
     wave.flat_pointer32_ = a.ptr32();
     wave.set_apertures(a.shared_base(), a.shared_limit(), a.private_base(), a.private_limit(),
                        s.override_launch());

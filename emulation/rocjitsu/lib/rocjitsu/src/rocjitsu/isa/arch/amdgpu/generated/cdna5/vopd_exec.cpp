@@ -5,11 +5,11 @@
 // See lib/python/amdisa/README.md for regeneration instructions.
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vopd.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vopd_exec.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -83,16 +83,16 @@ void Vopd::execute_impl(amdgpu::Wavefront &wf) {
           flags = amdgpu::arith::float32_flags(wf, flags, false) & ~RJ_ARITH_FP_DX10_CLAMP_OFF;
           amdgpu::arith::VectorInput32 a(registers, wf, *slot.src0, wf.exec());
           amdgpu::arith::VectorInput32 b(registers, wf, *slot.src1, wf.exec());
-          return rj_arith_v_dual_fmaak_f32_w32_gfx12(flags, exec_mask, 0, &result, &a.data, &b.data,
-                                                     slot.src2_imm, state);
+          return rj_arith_v_dual_fmaak_f32_w32_gfx1250(flags, exec_mask, 0, &result, &a.data,
+                                                       &b.data, slot.src2_imm, state);
         }
         case kVopdFmamkF32: {
           uint64_t flags = wf.cu().arithmetic_flags();
           flags = amdgpu::arith::float32_flags(wf, flags, false) & ~RJ_ARITH_FP_DX10_CLAMP_OFF;
           amdgpu::arith::VectorInput32 a(registers, wf, *slot.src0, wf.exec());
           amdgpu::arith::VectorInput32 b(registers, wf, *slot.src1, wf.exec());
-          return rj_arith_v_dual_fmamk_f32_w32_gfx12(flags, exec_mask, 0, &result, &a.data,
-                                                     slot.src2_imm, &b.data, state);
+          return rj_arith_v_dual_fmamk_f32_w32_gfx1250(flags, exec_mask, 0, &result, &a.data,
+                                                       slot.src2_imm, &b.data, state);
         }
         case kVopdMulF32: {
           uint64_t flags = wf.cu().arithmetic_flags();

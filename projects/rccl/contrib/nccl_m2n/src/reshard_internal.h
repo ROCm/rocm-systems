@@ -554,6 +554,8 @@ inline ncclResult_t reshardRecordDevCommUse(ReshardDevCommUse* use, cudaStream_t
 void reshardFailNextCompletionEventRecordForTest(bool bFailStreamSynchronize = false);
 void reshardFailNextCacheEventSynchronizeForTest();
 void reshardSplitSetLaneCompletionForTest(int lane, cudaEvent_t event);
+/* Appends a pool entry owned by no real communicator on cudaDev; cacheFinalize drops it. */
+void stagingBufferPoolAddPlaceholderForTest(int cudaDev);
 #endif
 
 ncclWindow_t* findCachedInternalWindowByPtr(ncclComm_t comm, void* buffer, size_t size,
@@ -838,6 +840,12 @@ struct StagingPipeDevicePlan;
 
 ncclResult_t launchStagingReshardDirect(StagingKernelParams* devParams, ncclDevComm* devComm, int numCtas,
                                         cudaStream_t stream, bool verbose);
+#ifdef NCCL_M2N_TESTING
+/* Warp size the staging launches use on the current device. */
+ncclResult_t stagingDeviceWarpSizeForTest(int* warp_size);
+/* The calling thread's cached warp size for cudaDev, or 0 if none. */
+int stagingCachedWarpSizeForTest(int cudaDev);
+#endif
 
 ncclResult_t launchStagingReshardPipe(const StagingKernelParams* hostParams,
                                          const StagingPipeCallParams* call, StagingKernelParams* devParams,

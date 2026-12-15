@@ -83,7 +83,8 @@ class RuntimeIntegration(unittest.TestCase):
             source = build / 'source'
             source.mkdir()
             (build / 'CMakeCache.txt').write_text(
-                f'CMAKE_HOME_DIRECTORY:INTERNAL={source}\n'
+                f'CMAKE_HOME_DIRECTORY:INTERNAL={source.parent}\n'
+                f'rocm_jit_suite_SOURCE_DIR:STATIC={source}\n'
             )
             binaries = {}
             for name in ('prepare', 'runner', 'inspect', 'plugin'):
@@ -243,7 +244,8 @@ class RuntimeIntegration(unittest.TestCase):
             source = build / 'source'
             source.mkdir()
             (build / 'CMakeCache.txt').write_text(
-                f'CMAKE_HOME_DIRECTORY:INTERNAL={source}\n'
+                f'CMAKE_HOME_DIRECTORY:INTERNAL={source.parent}\n'
+                f'rocm_jit_suite_SOURCE_DIR:STATIC={source}\n'
             )
             binaries = {}
             for name in ('prepare', 'runner', 'inspect', 'plugin'):

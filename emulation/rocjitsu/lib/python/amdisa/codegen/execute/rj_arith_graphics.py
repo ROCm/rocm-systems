@@ -15,13 +15,13 @@ INTERP_NAMES = {
     'V_INTERP_P2_RTZ_F16_F32',
 }
 
-# Architecture suffix of the MULLIT entry points. RDNA3 owns the unsuffixed entry and RDNA4
-# the _gfx12 entry; both accept bit-exact semantics. gfx1250 inherits the same model through a
-# loose-only entry until its captures are reviewed.
+# Architecture suffix of the MULLIT entry points. RDNA3 and RDNA3.5 own the unsuffixed entry
+# and RDNA4 the _gfx12 entry; all three accept bit-exact semantics. gfx1250 inherits the same
+# model through a loose-only entry until its captures are reviewed.
 MULLIT_ARCH_SUFFIX = {
     'rdna1': '_gfx10',
     'rdna2': '_gfx10',
-    'rdna3_5': '_gfx1150',
+    'rdna3_5': '',
     'rdna3': '',
     'rdna4': '_gfx12',
     'cdna5': '_gfx1250',
@@ -53,10 +53,6 @@ def gen_interp(ctx: ExecuteContext) -> str | None:
         ]
     controls = 'wf.cu().arithmetic_flags()'
     wave32, wave64 = wave_api(api, 32), wave_api(api, 64)
-    if arch == 'rdna3_5':
-        p2_half_rtz = ', '.join(str(b).lower() for b in (p2, half, '_RTZ_' in mnemonic))
-        kernel = f'amdgpu::arith::gfx115_interp<{p2_half_rtz}, '
-        wave32, wave64 = kernel + 'uint32_t>', kernel + 'uint64_t>'
     return '\n'.join(
         [
             '  const uint64_t modifiers = ' + ' | '.join(terms) + ';',
@@ -115,11 +111,28 @@ def gen_cube(ctx: ExecuteContext) -> str | None:
         '      ((inst_.neg & 4) ? RJ_ARITH_ALU_NEG_C : 0u) |',
         '      (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) |',
         '      (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);',
-        f'  amdgpu::arith::execute_ternary32(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
-        f'      {dst[0]}, {src[0]}, {src[1]}, {src[2]}, 0xF, 0xF,',
-        '      wf.exec() & wf.vgpr_write_mask());',
     ]
-    return '\n'.join(lines)
+    from .rj_arith_float import RjArithBody
+
+    def emit(routed: bool) -> str:
+        helper = 'execute_dpp_ternary32' if routed else 'execute_ternary32'
+        tail = (
+            'amdgpu::arith::decode_native_dpp(*this, wf)'
+            if routed
+            else ('0xF, 0xF, wf.exec() & wf.vgpr_write_mask()')
+        )
+        return '\n'.join(
+            [
+                *lines,
+                f'  amdgpu::arith::{helper}(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
+                f'      {dst[0]}, {", ".join(src)}, {tail});',
+            ]
+        )
+
+    body = RjArithBody(emit(False))
+    if arch in ('rdna3', 'rdna3_5', 'rdna4'):
+        body.native_dpp = emit(True) + '\n'
+    return body
 
 
 def gen_mullit(ctx: ExecuteContext) -> str | None:
@@ -147,11 +160,27 @@ def gen_mullit(ctx: ExecuteContext) -> str | None:
         '(uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2)',
         '(inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u)',
     ]
-    return '\n'.join(
-        [
-            '  const uint64_t modifiers = ' + ' | '.join(terms) + ';',
-            f'  amdgpu::arith::execute_float_ternary32(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
-            '      wf.cu().arithmetic_flags(), modifiers,',
-            f'      {dst[0]}, {", ".join(src)}, {str(arch not in ("rdna4", "cdna5")).lower()});',
-        ]
-    )
+    from .rj_arith_float import RjArithBody
+
+    pre12 = str(arch not in ('rdna4', 'cdna5')).lower()
+
+    def emit(native: bool) -> str:
+        setup = (
+            ['  const auto route = amdgpu::arith::decode_native_dpp(*this, wf);']
+            if native
+            else []
+        )
+        return '\n'.join(
+            setup
+            + [
+                '  const uint64_t modifiers = ' + ' | '.join(terms) + ';',
+                f'  amdgpu::arith::execute_float_ternary32(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
+                '      wf.cu().arithmetic_flags(), modifiers,',
+                f'      {dst[0]}, {", ".join(src)}, {pre12}{", &route" if native else ""});',
+            ]
+        )
+
+    body = RjArithBody(emit(False))
+    if arch in ('rdna3', 'rdna3_5', 'rdna4'):
+        body.native_dpp = emit(True) + '\n'
+    return body

@@ -341,7 +341,7 @@ for target in "${targets[@]}"; do
   # Only the soft-timeout run is configured to output a JUnit XML report.
   first_run_status=0
   run_pytest "${soft_timeout_seconds}" 0 "${name}" "${rocjitsu_config_path}" \
-    "${skip_tests_config_path}" "${artifact_dir}" "${cache_dir}" "iree,kernels,cts" \
+    "${skip_tests_config_path}" "${artifact_dir}" "${cache_dir}" "iree,kernels" \
     --junitxml "${junit_xml}" || first_run_status=$?
   if [[ -f "${junit_xml}" ]]; then
     junit_xml_paths+=("${junit_xml}")
@@ -368,7 +368,7 @@ for target in "${targets[@]}"; do
   echo "::group::(${name}) pytest rerun failed tests"
   if run_pytest "${hard_timeout_seconds}" "${rerun_timeout_seconds}" "${name}" \
        "${rocjitsu_config_path}" "${skip_tests_config_path}" "${artifact_dir}" \
-       "${cache_dir}" "iree,kernels,cts" --last-failed --last-failed-no-failures=none; then
+       "${cache_dir}" "iree,kernels" --last-failed --last-failed-no-failures=none; then
     echo "::endgroup::"
     echo "::warning::Retried (${name}) tests passed."
     continue
@@ -380,7 +380,7 @@ if [[ "${race_tests}" == true ]]; then
   race_targets=(
     "gfx942 ${ROCJITSU_SOURCE_DIR}/tests/race-detector/race_test_gfx942_config.json"
     "gfx950 ${ROCJITSU_SOURCE_DIR}/tests/race-detector/race_test_config.json"
-    "gfx1151 ${ROCJITSU_SOURCE_DIR}/configs/gfx1151.json"
+    "gfx1151 ${ROCJITSU_SOURCE_DIR}/configs/gfx1151_8060s.json"
     "gfx1250 ${ROCJITSU_SOURCE_DIR}/configs/gfx1250_mi455x.json"
   )
   export ROCJITSU_RACE_BUILD_ROOT="${corpus_work_dir}/.pytest-artifacts/race-build"

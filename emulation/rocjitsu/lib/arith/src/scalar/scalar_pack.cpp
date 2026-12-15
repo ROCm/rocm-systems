@@ -13,7 +13,6 @@
 #include <stdint.h>
 
 namespace {
-
 // Validate the instruction's accepted flags before operand access or output writes.
 int validate(uint64_t flags, uint32_t mode) {
   return rocjitsu::arith::validate(
@@ -36,15 +35,12 @@ template <typename T, bool Compress> T quad(T a) {
   }
   return a;
 }
-
 } // namespace
 
 // Pack the selected source halfwords.
 // Return errors before changing outputs.
 int rj_arith_s_pack_ll_b32_b16(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                                uint32_t b) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -63,8 +59,6 @@ int rj_arith_s_pack_ll_b32_b16(uint64_t flags, uint64_t instruction_flags, uint3
 // Return errors before changing outputs.
 int rj_arith_s_pack_lh_b32_b16(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                                uint32_t b) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -83,8 +77,6 @@ int rj_arith_s_pack_lh_b32_b16(uint64_t flags, uint64_t instruction_flags, uint3
 // Return errors before changing outputs.
 int rj_arith_s_pack_hl_b32_b16(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                                uint32_t b) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -103,8 +95,6 @@ int rj_arith_s_pack_hl_b32_b16(uint64_t flags, uint64_t instruction_flags, uint3
 // Return errors before changing outputs.
 int rj_arith_s_pack_hh_b32_b16(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                                uint32_t b) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -123,8 +113,6 @@ int rj_arith_s_pack_hh_b32_b16(uint64_t flags, uint64_t instruction_flags, uint3
 // Return errors before changing outputs.
 int rj_arith_s_bitreplicate_b64_b32(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
                                     uint32_t a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -149,8 +137,6 @@ int rj_arith_s_bitreplicate_b64_b32(uint64_t flags, uint64_t instruction_flags, 
 // Read SCC bit 0 without changing SCC; errors leave outputs unchanged.
 int rj_arith_s_cselect_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                            uint32_t b, uint32_t input_scc) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -169,8 +155,6 @@ int rj_arith_s_cselect_b32(uint64_t flags, uint64_t instruction_flags, uint32_t 
 // Read SCC bit 0 without changing SCC; errors leave outputs unchanged.
 int rj_arith_s_cselect_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, uint64_t a,
                            uint64_t b, uint32_t input_scc) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -189,8 +173,6 @@ int rj_arith_s_cselect_b64(uint64_t flags, uint64_t instruction_flags, uint64_t 
 // Set SCC to (result != 0); errors leave outputs unchanged.
 int rj_arith_s_quadmask_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                             uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -211,8 +193,6 @@ int rj_arith_s_quadmask_b32(uint64_t flags, uint64_t instruction_flags, uint32_t
 // Set SCC to (result != 0); errors leave outputs unchanged.
 int rj_arith_s_quadmask_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, uint64_t a,
                             uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -233,8 +213,6 @@ int rj_arith_s_quadmask_b64(uint64_t flags, uint64_t instruction_flags, uint64_t
 // Set SCC to (result != 0); errors leave outputs unchanged.
 int rj_arith_s_wqm_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                        uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -255,8 +233,6 @@ int rj_arith_s_wqm_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, 
 // Set SCC to (result != 0); errors leave outputs unchanged.
 int rj_arith_s_wqm_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, uint64_t a,
                        uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

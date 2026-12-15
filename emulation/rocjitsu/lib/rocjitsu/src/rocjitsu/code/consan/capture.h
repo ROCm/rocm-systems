@@ -7,6 +7,7 @@
 #include "util/sha256.h"
 
 #include <map>
+#include <optional>
 
 namespace rocjitsu::consan {
 
@@ -17,20 +18,54 @@ inline constexpr uint32_t kExecutionSingleQueue = 1;
 inline constexpr uint32_t kExecutionNonoverlapping = 2;
 inline constexpr uint32_t kExecutionProfilingDisabled = 4;
 inline constexpr uint32_t kExecutionSystemFineGrain = 8;
-inline constexpr uint32_t kSupportedExecutionConditions =
+inline constexpr uint32_t kControlledExecutionConditions =
     kExecutionSingleQueue | kExecutionNonoverlapping | kExecutionProfilingDisabled |
     kExecutionSystemFineGrain;
-// Evidence of completion, host visibility and signal forwarding. The contract
-// accepts only this complete value; individual bits are not separate states.
+inline constexpr uint32_t kApplicationExecutionConditions = kExecutionSystemFineGrain;
+// Evidence of completion, host visibility and signal forwarding. Each execution
+// must match the mode recorded by its capture header, independently of analysis.
 inline constexpr uint32_t kCompletionVisibleForwarded = 7;
+inline constexpr uint32_t kCompletionVisible = 3;
+
+enum class ExecutionMode { Controlled, Application };
+
+[[nodiscard]] constexpr uint32_t capture_execution_conditions(ExecutionMode mode) {
+  switch (mode) {
+  case ExecutionMode::Controlled:
+    return kControlledExecutionConditions;
+  case ExecutionMode::Application:
+    return kApplicationExecutionConditions;
+  }
+  return 0;
+}
+
+[[nodiscard]] constexpr std::optional<ExecutionMode> capture_execution_mode(uint32_t conditions) {
+  if (conditions == kControlledExecutionConditions)
+    return ExecutionMode::Controlled;
+  if (conditions == kApplicationExecutionConditions)
+    return ExecutionMode::Application;
+  return std::nullopt;
+}
+
+[[nodiscard]] constexpr uint32_t completion_evidence(ExecutionMode mode) {
+  switch (mode) {
+  case ExecutionMode::Controlled:
+    return kCompletionVisibleForwarded;
+  case ExecutionMode::Application:
+    return kCompletionVisible;
+  }
+  return 0;
+}
 
 class CaptureHeader {
 public:
   std::array<uint8_t, 16> run_identity{};
   ImageFacts image;
-  uint32_t execution_conditions = kSupportedExecutionConditions;
+  uint32_t execution_conditions = kControlledExecutionConditions;
   bool operator==(const CaptureHeader &) const = default;
 };
+
+inline constexpr uint32_t kPublicationExclusiveDispatch = 1;
 
 /// @brief Owning evidence for one execution in a capture, not live process state.
 class CapturedExecution {
@@ -47,6 +82,9 @@ public:
   uint32_t storage_generation = 0;
   // Completion/visibility/forwarding evidence, not a live HSA signal value.
   uint32_t completion = kCompletionVisibleForwarded;
+  // Caller attests exclusive, unaliased global storage and immutable kernargs
+  // through completion. Only the defined assertion can close external actors.
+  uint32_t publication_isolation = 0;
   // Copied dispatch context. Its saved addresses must not be dereferenced by
   // offline readers, which need no live application or HSA allocations.
   std::array<uint8_t, kContextBytes> context{};
@@ -68,6 +106,13 @@ struct Capture {
   CaptureHeader header;
   std::vector<CapturedExecution> executions;
 };
+
+/// @brief Check the saved context, launch and ownership without inspecting GPU rows.
+[[nodiscard]] Result validate_captured_execution(const Manifest &manifest,
+                                                 const CapturedExecution &execution,
+                                                 ExecutionMode mode,
+                                                 util::DiagnosticEmitter diagnostic = {},
+                                                 const CaptureLimits &limits = {});
 
 /// @brief Incremental encoding with an explicit, checksummed End dependency.
 /// @details Owns immutable run facts. Returned chunks belong to the caller;

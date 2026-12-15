@@ -12,6 +12,7 @@
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include "rj_cpu/rj_cpu.h"
 #include <stdint.h>
 
 // Preserve legacy zero-product priority, quieting and post-round output flushing.
@@ -39,7 +40,6 @@ uint32_t rocjitsu::arith::legacy_mul_value(uint64_t flags, uint32_t mode, uint32
 }
 
 namespace {
-
 // Validate one wave block before access, then execute the inherited arithmetic.
 template <bool Older>
 int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
@@ -52,7 +52,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
           [&](uint64_t core_mode) { return run<Older>(flags, exec_mask, core_mode, d, a, b); });
     }
   }
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+
   const uint32_t known = RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_NEG_A |
                          RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP;
   if (int error = rocjitsu::arith::validate(flags, uint32_t(mode) & ~known,
@@ -60,7 +60,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
                                                 (Older ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0))) {
     return error;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) > RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) > RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if (mode >> 32) {
@@ -76,13 +76,13 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
     return RJ_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::legacy_mul_x86_64_v4(flags, exec_mask, uint32_t(mode), d[0], a[0], b[0]);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::legacy_mul_x86_64_v3(flags, exec_mask, uint32_t(mode), d[0], a[0], b[0]);
     return RJ_ARITH_SUCCESS;
   }
@@ -127,14 +127,13 @@ int run_gfx950(Entry entry, uint64_t flags, Mask exec_mask, uint64_t instruction
                uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                uint32_t *trapsts) {
   const bool requested_mode2 =
-      (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+      (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   const uint64_t check_flags =
-      (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+      (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
   if (int error = entry(check_flags, 0, instruction_flags, nullptr, nullptr, nullptr, nullptr)) {
     return error;
   }
@@ -146,7 +145,6 @@ int run_gfx950(Entry entry, uint64_t flags, Mask exec_mask, uint64_t instruction
   }
   return entry(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
-
 } // namespace
 
 // Multiply selected lanes with inherited gfx942 policy; FP status remains unchanged.

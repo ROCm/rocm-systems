@@ -54,12 +54,11 @@ inline bool is_elaborate_match(int wave, InstCategory line)
 {
     if (is_trivial_match(wave, line)) return true;
 
+    // A branch line matches either a taken (JUMP) or a not-taken (NEXT) token.
     if (line == InstCategory::BRANCH)
-        return wave == WaveInstCategory::JUMP;
+        return wave == WaveInstCategory::JUMP || wave == WaveInstCategory::NEXT;
     else if (wave == WaveInstCategory::IMMED)
         return skippable(line);
-    else if (line == InstCategory::BRANCH)
-        return wave == WaveInstCategory::NEXT;
 
     return false;
 }
@@ -178,7 +177,7 @@ std::pair<size_t, barrier_list_t> Stitcher::stitchWave(class WaveDataInternal& w
                     auto type = 0;
                     auto lookahead = next;
                     // Apply ahead and if we dont match, then we should not exclude this
-                    for (size_t idx = inst_index; idx < wave.instructions.size() && addEntry && lookahead; idx++)
+                    for (size_t idx = inst_index; idx < wave.instructions.size() && addEntry && lookahead;)
                     {
                         auto line2cat = lookahead->cat;
                         auto inst2cat = wave.instructions.at(idx).category;
@@ -389,17 +388,18 @@ void insert_gfx12_barrier_wait(WaveDataInternal& wave, const barrier_list_t& bar
 void Stitcher::setgfxip(uint64_t _gfxip)
 {
     this->gfxip = _gfxip;
-    std::call_once(gfx_flag, callback, RADT(GFXIP), reinterpret_cast<void*>(_gfxip), 0, cbdata);
+    if (records().enabled(RADT(GFXIP)))
+        std::call_once(gfx_flag, [&]() { records().emit(RADT(GFXIP), reinterpret_cast<void*>(_gfxip), 0); });
 }
 
 void Stitcher::stitch(WaveDataInternal& wave)
 {
     assert(gfxip != 0);
-    auto EmitWarning = [&](rocprofiler_thread_trace_decoder_info_t info)
-    { callback(RADT(INFO), (void*) &info, 1, cbdata); };
+    auto EmitWarning = [&](rocprofiler_thread_trace_decoder_info_t info) { records().emit(RADT(INFO), info); };
 
     if (wave.callbackComplete) return;
     wave.callbackComplete = true;
+    if (!records().enabled(RADT(WAVE)) || records().status() != ROCPROFILER_THREAD_TRACE_DECODER_STATUS_SUCCESS) return;
 
     if (!pctranslator) pctranslator = std::make_unique<PCTranslator>(raw_code, codeobj_service, static_cast<int>(gfxip));
 
@@ -426,11 +426,5 @@ void Stitcher::stitch(WaveDataInternal& wave)
     if (!wave.bIsComplete)
         for (auto& inst : wave.instructions) wave.end_time = std::max(wave.end_time, inst.time + inst.duration + 4);
 
-    callback(RADT(WAVE), (void*) &wave, 1, cbdata);
+    records().emit(RADT(WAVE), wave);
 }
-
-Stitcher::Stitcher(
-    std::shared_ptr<ICodeServicer> service, rocprof_trace_decoder_trace_callback_t _callback, void* _cbdata
-) :
-codeobj_service(service), callback(_callback), cbdata(_cbdata)
-{}

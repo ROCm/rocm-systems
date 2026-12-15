@@ -7,10 +7,9 @@
 #include "mfma/x86_64/fp8.h"
 
 namespace rocjitsu::arith {
-
-// Every finite FP8/BF8 product (FNUZ and OCP) is an integer multiple of at least 2^-34, so
-// nonzero products cannot cancel a normal FP32 accumulator into a subnormal. Only subnormal C
-// requires fallback to the general x86-64-v4 FMA backend.
+// Every finite FP8/BF8 product (FNUZ and OCP) is an integer multiple of at least 2^-34, so nonzero
+// products cannot cancel a normal FP32 accumulator into a subnormal. Loose accepts native
+// accumulator flushing.
 template <int M, int K, bool Bf8A, bool Bf8B, bool Fnuz>
 bool mfma_fp8_x86_64_v4_bf16(uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
                              const uint32_t *const *b, const uint32_t *const *c) {
@@ -33,7 +32,7 @@ bool mfma_fp8_x86_64_v4_bf16(uint64_t controls, uint32_t *const *d, const uint32
       _mm512_store_si512(right[2 * reg + 1] + lane, _mm512_rol_epi32(b1, 16));
     }
   }
-  return mfma_reduce_bf16_pairs<M, K, 1>(controls, d, left, right, c, false);
+  return mfma_reduce_bf16_pairs<M, K, 1>(controls, d, left, right, c, RJ_ARITH_SEMANTICS_LOOSE);
 }
 
 template bool mfma_fp8_x86_64_v4_bf16<16, 32, false, false, true>(uint64_t, uint32_t *const *,
@@ -100,5 +99,4 @@ template bool mfma_fp8_x86_64_v4_bf16<32, 16, true, true, false>(uint64_t, uint3
                                                                  const uint32_t *const *,
                                                                  const uint32_t *const *,
                                                                  const uint32_t *const *);
-
 } // namespace rocjitsu::arith
