@@ -3,21 +3,24 @@
 #
 # SPDX-License-Identifier: MIT
 #
-# Single source of truth for the ci_images jq used by the Precheck job in
-# .github/workflows/hipfile-ci-toplevel.yml ("Compute CI image names" step).
-# ci_images consumes full_CI_images_matrix.include and emits the keyed map of
-# image names (and caches) used by the downstream build/test jobs.
+# Single source of truth for the candidate_ci_images jq used by the Precheck
+# job in .github/workflows/hipfile-ci-toplevel.yml ("Compute candidate CI image
+# names" step). candidate_ci_images consumes full_CI_images_matrix.include and
+# emits the keyed map of image names (and caches) for this run's images.
+# They're candidates: build-ci-images-matrix.sh decides which of them to build,
+# and which the downstream build/test jobs use (its ci_images), since a run
+# that can't push images uses older published nightly images instead.
 #
 # Two ways to use it:
-#   Sourced (CI):  source ci-images.sh
-#                  -> sets shell var ci_images from the env vars REGISTRY_URL,
-#                     tag, NIGHTLY_BUILD, FULL_CI_IMAGES_MATRIX
-#   Tests:         bash ci-images.sh --test
+#   Sourced (CI):  source candidate-ci-images.sh
+#                  -> sets shell var candidate_ci_images from the env vars
+#                     REGISTRY_URL, tag, NIGHTLY_BUILD, FULL_CI_IMAGES_MATRIX
+#   Tests:         bash candidate-ci-images.sh --test
 #
 # Because the same jq is both shipped to CI and exercised by --test, the two
 # can never drift. The tests are self-contained: they feed literal
-# full_CI_images_matrix fixtures into compute_ci_images and assert the map, so
-# they do not depend on ci-matrices.sh or on any env vars.
+# full_CI_images_matrix fixtures into compute_candidate_ci_images and assert
+# the map, so they do not depend on ci-matrices.sh or on any env vars.
 
 # --- pure functions: the jq, one copy -------------------------------------
 
@@ -34,7 +37,7 @@
 # floating (:latest-rocm-nightly-cache) so successive nightly builds share cache
 # layers.
 # Args: registry tag nightly_build full_CI_images_matrix (JSON)
-compute_ci_images() {
+compute_candidate_ci_images() {
   local registry="$1" tag="$2" nightly_build="$3" full_CI_images_matrix="$4"
   jq -c -n \
     --arg registry "${registry}" \
@@ -74,8 +77,8 @@ compute_ci_images() {
 
 _assert_eq() {
   local label="$1" actual="$2" expected="$3"
-  # ci_images is a plain object map; normalize by sorting object keys (-S),
-  # compact (-c).
+  # candidate_ci_images is a plain object map; normalize by sorting object
+  # keys (-S), compact (-c).
   local a_norm e_norm
   a_norm=$(printf '%s' "${actual}"   | jq -cS .)
   e_norm=$(printf '%s' "${expected}" | jq -cS .)
@@ -93,14 +96,14 @@ _run_tests() {
 
   echo "Test 1: single (ubuntu, 7.2.2) row -> one keyed entry, both URL fields"
   bm='{"include":[{"supported_platforms":"ubuntu","rocm_versions":"7.2.2"}]}'
-  out=$(compute_ci_images "ghcr.io/testorg" "latest-rocm" "" "$bm")
+  out=$(compute_candidate_ci_images "ghcr.io/testorg" "latest-rocm" "" "$bm")
   _assert_eq "  output" "$out" \
     '{"ubuntu-7.2.2":{"ci_image":"ghcr.io/testorg/hipfile/ais_ci_ubuntu:latest-rocm7.2.2","ci_image_cache":"ghcr.io/testorg/hipfile/ais_ci_ubuntu:latest-rocm7.2.2-cache"}}' || failures=$((failures+1))
 
   echo
   echo "Test 2: multiple rows -> one entry per (platform, version)"
   bm='{"include":[{"supported_platforms":"rocky","rocm_versions":"7.2.2"},{"supported_platforms":"ubuntu","rocm_versions":"7.13.0"}]}'
-  out=$(compute_ci_images "ghcr.io/testorg" "latest-rocm" "" "$bm")
+  out=$(compute_candidate_ci_images "ghcr.io/testorg" "latest-rocm" "" "$bm")
   _assert_eq "  output" "$out" \
     '{"rocky-7.2.2":{"ci_image":"ghcr.io/testorg/hipfile/ais_ci_rocky:latest-rocm7.2.2","ci_image_cache":"ghcr.io/testorg/hipfile/ais_ci_rocky:latest-rocm7.2.2-cache"},"ubuntu-7.13.0":{"ci_image":"ghcr.io/testorg/hipfile/ais_ci_ubuntu:latest-rocm7.13.0","ci_image_cache":"ghcr.io/testorg/hipfile/ais_ci_ubuntu:latest-rocm7.13.0-cache"}}' || failures=$((failures+1))
 
@@ -109,7 +112,7 @@ _run_tests() {
   # When a DOCKERFILE changes, CI passes a per-ref tag instead of latest-rocm.
   # The cache fields are pinned to latest-rocm regardless (warm-cache reuse).
   bm='{"include":[{"supported_platforms":"ubuntu","rocm_versions":"7.2.2"}]}'
-  out=$(compute_ci_images "ghcr.io/testorg" "refs-pull-42-merge-rocm" "" "$bm")
+  out=$(compute_candidate_ci_images "ghcr.io/testorg" "refs-pull-42-merge-rocm" "" "$bm")
   _assert_eq "  output" "$out" \
     '{"ubuntu-7.2.2":{"ci_image":"ghcr.io/testorg/hipfile/ais_ci_ubuntu:refs-pull-42-merge-rocm7.2.2","ci_image_cache":"ghcr.io/testorg/hipfile/ais_ci_ubuntu:latest-rocm7.2.2-cache"}}' || failures=$((failures+1))
 
@@ -119,14 +122,14 @@ _run_tests() {
   # key is built from the raw matrix values so it round-trips with the GHA
   # format('{0}-{1}', ...) lookup, which also uses raw matrix values.
   bm='{"include":[{"supported_platforms":"Ubuntu","rocm_versions":"7.2.2"}]}'
-  out=$(compute_ci_images "ghcr.io/TestOrg" "latest-rocm" "" "$bm")
+  out=$(compute_candidate_ci_images "ghcr.io/TestOrg" "latest-rocm" "" "$bm")
   _assert_eq "  output" "$out" \
     '{"Ubuntu-7.2.2":{"ci_image":"ghcr.io/testorg/hipfile/ais_ci_ubuntu:latest-rocm7.2.2","ci_image_cache":"ghcr.io/testorg/hipfile/ais_ci_ubuntu:latest-rocm7.2.2-cache"}}' || failures=$((failures+1))
 
   echo
   echo "Test 5: empty include -> empty map"
   bm='{"include":[]}'
-  out=$(compute_ci_images "ghcr.io/testorg" "latest-rocm" "" "$bm")
+  out=$(compute_candidate_ci_images "ghcr.io/testorg" "latest-rocm" "" "$bm")
   _assert_eq "  output" "$out" '{}' || failures=$((failures+1))
 
   echo
@@ -135,7 +138,7 @@ _run_tests() {
   # image ref. The pull fails downstream, surfacing the bad include rather
   # than silently dropping it.
   bm='{"include":[{"supported_platforms":"rocky"}]}'
-  out=$(compute_ci_images "ghcr.io/testorg" "latest-rocm" "" "$bm")
+  out=$(compute_candidate_ci_images "ghcr.io/testorg" "latest-rocm" "" "$bm")
   _assert_eq "  output" "$out" \
     '{"rocky-":{"ci_image":"ghcr.io/testorg/hipfile/ais_ci_rocky:latest-rocm","ci_image_cache":"ghcr.io/testorg/hipfile/ais_ci_rocky:latest-rocm-cache"}}' || failures=$((failures+1))
 
@@ -144,7 +147,7 @@ _run_tests() {
   # The image tag carries the resolved build id; the cache ref drops it so
   # successive nightly builds share cache layers.
   bm='{"include":[{"supported_platforms":"ubuntu","rocm_versions":"nightly"}]}'
-  out=$(compute_ci_images "ghcr.io/testorg" "latest-rocm" "20260602-26796279962" "$bm")
+  out=$(compute_candidate_ci_images "ghcr.io/testorg" "latest-rocm" "20260602-26796279962" "$bm")
   _assert_eq "  output" "$out" \
     '{"ubuntu-nightly":{"ci_image":"ghcr.io/testorg/hipfile/ais_ci_ubuntu:latest-rocm-nightly-20260602-26796279962","ci_image_cache":"ghcr.io/testorg/hipfile/ais_ci_ubuntu:latest-rocm-nightly-cache"}}' || failures=$((failures+1))
 
@@ -153,7 +156,7 @@ _run_tests() {
   # When the resolver yields no build id, build_suffix is empty so the tag is
   # the floating ":latest-rocm-nightly" rather than a malformed trailing dash.
   bm='{"include":[{"supported_platforms":"ubuntu","rocm_versions":"nightly"}]}'
-  out=$(compute_ci_images "ghcr.io/testorg" "latest-rocm" "" "$bm")
+  out=$(compute_candidate_ci_images "ghcr.io/testorg" "latest-rocm" "" "$bm")
   _assert_eq "  output" "$out" \
     '{"ubuntu-nightly":{"ci_image":"ghcr.io/testorg/hipfile/ais_ci_ubuntu:latest-rocm-nightly","ci_image_cache":"ghcr.io/testorg/hipfile/ais_ci_ubuntu:latest-rocm-nightly-cache"}}' || failures=$((failures+1))
 
@@ -171,15 +174,15 @@ _run_tests() {
 # shell); when executed they are equal. So "!=" means "we are being sourced".
 # Do NOT set shell options here: sourcing must not mutate the caller's shell.
 if [ "${BASH_SOURCE[0]}" != "${0}" ]; then
-  # SC2034: ci_images is consumed by the sourcing CI step.
+  # SC2034: candidate_ci_images is consumed by the sourcing CI step.
   # SC2153: NIGHTLY_BUILD / FULL_CI_IMAGES_MATRIX are CI env vars, not typos of
   # the lowercase args.
   # shellcheck disable=SC2034,SC2153
-  ci_images=$(compute_ci_images "${REGISTRY_URL}" "${tag}" "${NIGHTLY_BUILD}" "${FULL_CI_IMAGES_MATRIX}")
+  candidate_ci_images=$(compute_candidate_ci_images "${REGISTRY_URL}" "${tag}" "${NIGHTLY_BUILD}" "${FULL_CI_IMAGES_MATRIX}")
 else
   set -euo pipefail
   case "${1:-}" in
     --test) _run_tests ;;
-    *) echo "usage: source ci-images.sh | bash ci-images.sh --test" >&2; exit 2 ;;
+    *) echo "usage: source candidate-ci-images.sh | bash candidate-ci-images.sh --test" >&2; exit 2 ;;
   esac
 fi

@@ -10,6 +10,7 @@
 #include "rocjitsu/kmd/linux/memory_backing.h"
 #include "rocjitsu/kmd/linux/simulated_kfd.h"
 #include "rocjitsu/stats/statistics.h"
+#include "rocjitsu/vm/amdgpu/cu/decoded_instruction_cache.h"
 #include "rocjitsu/vm/amdgpu/legacy_address_space.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/gpu_info.h"
@@ -437,7 +438,7 @@ rj_status_t rj_vm_run(rj_vm_t *vm, uint64_t *ticks_executed) {
   const amdgpu::LegacyAddressSpace::ScopedPteCache translation_cache;
   const SimulatedKfd::ScopedIngressCache ingress_cache;
   const amdgpu::GpuVmAccessBatchGuard::ScopedCache execution_cache;
-  auto exit = vm->engine->run();
+  auto exit = vm->engine->run_with_worker_scope<amdgpu::WorkerDecodeCacheScope>();
   record_statistics_exit(vm, exit);
 
   if (ticks_executed) {
