@@ -449,11 +449,17 @@ util::FailureOr<std::string> formatRaceDescription(const RaceViolation &v,
     return diagnostic.emit() << "race report has an unsupported architecture";
   }
   const EventId event = v.conflictingEvent;
-  const bool conflicting_read =
-      v.conflictsWithSrc2Read || v.conflictsWithBarrierArrive || events.readsLds(event);
-  const char *hazard = !v.isWrite         ? "read-after-write (RAW)"
-                       : conflicting_read ? "write-after-read (WAR)"
-                                          : "write-after-write (WAW)";
+  const char *hazard = [&] {
+    switch (v.hazard) {
+    case LdsHazard::ReadAfterWrite:
+      return "read-after-write (RAW)";
+    case LdsHazard::WriteAfterRead:
+      return "write-after-read (WAR)";
+    case LdsHazard::WriteAfterWrite:
+      return "write-after-write (WAW)";
+    }
+    return "unknown hazard";
+  }();
   std::ostringstream oss;
   oss << "Race on LDS byte " << v.index;
   oss << " [workgroup (" << v.workgroupId.x << ", " << v.workgroupId.y << ", " << v.workgroupId.z
