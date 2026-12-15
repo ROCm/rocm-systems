@@ -8,7 +8,7 @@
 Each case configures bindings/ir on its own (no RCCL build, no ROCm, no GPU;
 `true` stands in for the LLVM tools) and runs a sequence of configures of one
 build directory, checking the --offload-arch= of the generated bitcode and
-LTO IR rules after every step.
+LTO IR rules, and the IR_ARCH override message, after every step.
 """
 
 import os
@@ -67,6 +67,8 @@ _CASES = {
     "bitcode_lib_arch_then_same_ir_arch": [
         ((_IR + "gfx942",), "gfx942"), (("BITCODE_LIB_ARCH=gfx90a",), "gfx90a"),
         ((), "gfx90a"), ((_IR + "gfx942",), "gfx942")],
+    "ir_arch_wins_on_one_command_line": [
+        ((_IR + "gfx90a", "BITCODE_LIB_ARCH=gfx942"), "gfx90a"), ((), "gfx90a")],
 }
 
 
@@ -98,11 +100,20 @@ def configure(tmp_path, paths):
 
 @pytest.mark.parametrize("steps", list(_CASES.values()), ids=list(_CASES))
 def test_ir_arch_sequence(configure, steps):
+    cached = None
     for i, (defs, want) in enumerate(steps, 1):
         what = f"step {i} ({' '.join(defs) or 'plain reconfigure'})"
+        given = dict(d.split("=", 1) for d in defs)
+        ir_arch, before = given.get("IR_ARCH"), given.get("BITCODE_LIB_ARCH", cached)
         proc, (bitcode, lto_ir) = configure(defs)
         assert proc.returncode == 0, f"{what}: configure failed:\n{proc.stdout}"
         assert bitcode == {want}, (
             f"{what}: bitcode rule --offload-arch {sorted(bitcode)}, want {want}:\n{proc.stdout}")
         assert lto_ir == {want}, (
             f"{what}: LTO IR rule --offload-arch {sorted(lto_ir)}, want {want}:\n{proc.stdout}")
+        said = [line for line in proc.stdout.splitlines() if "overrides BITCODE_LIB_ARCH" in line]
+        want_said = ([f"-- RCCL IR: IR_ARCH={ir_arch} overrides BITCODE_LIB_ARCH={before}"]
+                     if ir_arch and before not in (None, ir_arch) else [])
+        assert said == want_said, (
+            f"{what}: override message {said}, want {want_said}:\n{proc.stdout}")
+        cached = want
