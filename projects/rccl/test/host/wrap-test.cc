@@ -12736,7 +12736,8 @@ struct Bc2PhaseHooks {
   HookOf<decltype(g_broadcastDdaIpcEligible)> oneShot{
     g_broadcastDdaIpcEligible, [](ncclComm*, size_t n, ncclDataType_t) { return n % 16 == 0; }};
   HookOf<decltype(g_broadcastDdaIpc2PhaseEligible)> twoPhase{
-    g_broadcastDdaIpc2PhaseEligible, [](ncclComm*, size_t n, ncclDataType_t) { return n % kDdaBcIpcGranuleBytes == 0; }};
+    g_broadcastDdaIpc2PhaseEligible,
+    [](ncclComm*, size_t n, ncclDataType_t) { return n % kDdaBcIpcGranuleBytes == 0; }};
 };
 }  // namespace
 
