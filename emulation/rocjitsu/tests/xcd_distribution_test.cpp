@@ -2233,7 +2233,8 @@ std::vector<uint32_t> cdna5_scratch_round_trip_kernel() {
 /// queue without a queue-provided scratch stride. Each workgroup stores its
 /// lanes' values to scratch and reloads them once every lane of the grid has
 /// stored. Expect XCD i to have @p engines[i] shader engines with a per-engine
-/// scratch bound of @p bounds[i], and every lane to reload its own value.
+/// scratch bound of @p bounds[i], every XCD to provision the same pool, and
+/// every lane to reload its own value.
 void expect_cdna5_fanout_scratch_round_trip(const std::string &config,
                                             std::span<const uint32_t> engines,
                                             std::span<const uint32_t> bounds) {
@@ -2269,6 +2270,16 @@ void expect_cdna5_fanout_scratch_round_trip(const std::string &config,
   fx.memory->load_image(reinterpret_cast<const uint8_t *>(arguments.data()), sizeof(arguments),
                         kArgumentsAddress);
 
+  // The memory is already backed, so the allocator only records each XCD's
+  // pool size.
+  std::vector<std::vector<size_t>> pool_sizes(num_xcds);
+  for (uint32_t xcd = 0; xcd < num_xcds; ++xcd) {
+    fx.soc->xcd(xcd)->command_processor()->set_scratch_backing_allocator(
+        [&pool_sizes, xcd](uint32_t, uint64_t, size_t size) {
+          pool_sizes[xcd].push_back(size);
+          return true;
+        });
+  }
   auto *cp = fx.soc->xcd(0)->command_processor();
   auto queue = test::make_fanout_queue(fx.memory, cp);
   queue->dispatch(kKernelAddress, lanes, kCdna5WavefrontSize, kArgumentsAddress);
@@ -2276,6 +2287,18 @@ void expect_cdna5_fanout_scratch_round_trip(const std::string &config,
 
   EXPECT_EQ(fx.soc->dispatched_workgroups_per_xcd(), std::vector<uint64_t>(num_xcds, 1));
   EXPECT_FALSE(cp->queue_faulted_for_test(1, 0));
+  // Every XCD sizes the pool for the device: as many engines per XCD as the
+  // XCD with the most, each with the largest bound.
+  const uint64_t slots = uint64_t{num_xcds} * std::ranges::max(engines) * std::ranges::max(bounds);
+  ASSERT_FALSE(pool_sizes[0].empty());
+  const size_t pool_size = pool_sizes[0][0];
+  EXPECT_EQ(pool_size % slots, 0u);
+  for (uint32_t xcd = 0; xcd < num_xcds; ++xcd) {
+    EXPECT_FALSE(pool_sizes[xcd].empty()) << "XCD " << xcd;
+    for (const size_t size : pool_sizes[xcd]) {
+      EXPECT_EQ(size, pool_size) << "XCD " << xcd;
+    }
+  }
   for (uint32_t workgroup = 0; workgroup < num_xcds; ++workgroup) {
     uint32_t wrong = 0;
     for (uint32_t lane = 0; lane < kCdna5WavefrontSize; ++lane) {
@@ -2299,8 +2322,10 @@ TEST(XcdDistributionTest, Cdna5FanoutScratchStrideIsTheLargestXcdBound) {
 }
 
 // Every XCD's scratch slots also start at its index times the device's
-// largest shader-engine count. With each XCD's own count, XCD 1's first
-// engine (1 x 2 x 64) and XCD 2 (2 x 1 x 64) would both start at slot 128.
+// largest shader-engine count, and every XCD sizes the pool with it. With
+// each XCD's own count, XCD 1's first engine (1 x 2 x 64) and XCD 2
+// (2 x 1 x 64) would both start at slot 128, and XCDs 0, 2 and 3 would size
+// a pool of 4 x 1 x 64 slots.
 TEST(XcdDistributionTest, Cdna5FanoutScratchUsesTheLargestXcdEngineCount) {
   for (const bool wgps : {false, true}) {
     SCOPED_TRACE(wgps ? "single-CU WGPs" : "compute units");
