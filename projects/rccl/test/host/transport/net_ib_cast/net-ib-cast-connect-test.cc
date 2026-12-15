@@ -41,6 +41,7 @@
 #include "fakes/net_ib_cast_multiplane_fakes.h"
 #include "fakes/net_ib_cast_p2p_fakes.h"
 #include "fakes/net_ib_cast_p2p_resiliency_fakes.h"
+#include "fakes/net_ib_cast_scheduler_fakes.h"
 #include "fakes/os_fakes.h"
 #include "fakes/rocmwrap_fakes.h"
 #include "fakes/socket_fakes.h"
@@ -282,6 +283,7 @@ class NetIbCastConnectMicrotest : public ::testing::Test {
     ResetNetIbCastMultiplaneFakes();
     ResetNetIbCastP2pFakes();
     ResetNetIbCastP2pResiliencyFakes();
+    ResetNetIbCastSchedulerFakes();
     ResetHipFakes();
     ResetLibcFakes();
     ResetEnvFakes();
@@ -1578,6 +1580,22 @@ TEST_F(NetIbCastConnectMicrotest, MatchingScheme_FollowsOffloadSharingOooRqFailo
   IbCastQpSharingGlobalEnable = true;
   EXPECT_EQ(IbCastResolveRecvMatchingScheme(false), BY_ID);
   EXPECT_EQ(IbCastResolveRecvMatchingScheme(true), BY_ORDER);
+}
+
+TEST_F(NetIbCastConnectMicrotest, MatchingScheme_AinicWithSchedulerOn_ResolvesUnsetToByIndex) {
+  Ainic();
+  castGlobalQpSchedParms.enable = true;
+  EXPECT_EQ(IbCastResolveRecvMatchingScheme(false), BY_INDEX);
+  EXPECT_FALSE(IbCastByOrderRequested());
+  EXPECT_EQ(IbCastResolveRecvMatchingScheme(true), BY_ORDER);
+  Param("IB_OOO_RQ", 1);
+  EXPECT_EQ(IbCastResolveRecvMatchingScheme(false), BY_ID);
+  Param("IB_OOO_RQ", 0);
+  Param("IB_RECEIVER_SIDE_MATCHING_SCHEME", BY_ORDER);
+  EXPECT_EQ(IbCastResolveRecvMatchingScheme(false), BY_ORDER);
+  Param("IB_RECEIVER_SIDE_MATCHING_SCHEME", -2);
+  castGlobalQpSchedParms.enable = false;
+  EXPECT_EQ(IbCastResolveRecvMatchingScheme(false), BY_ORDER);
 }
 
 TEST_F(NetIbCastConnectMicrotest, CtsOffload_IsOffForP2pOnlyWhenP2pDisablesIt) {

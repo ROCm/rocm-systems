@@ -133,9 +133,11 @@ inline uint64_t dense_buffer_addresses(VectorMemState &d, std::span<const uint32
   return whole;
 }
 
-constexpr uint64_t buffer_total_offset(uint32_t index, uint32_t stride, uint32_t offset_part,
-                                       uint32_t soffset) {
-  return static_cast<uint64_t>(index) * stride + offset_part + soffset;
+constexpr uint64_t linear_buffer_offset(uint32_t index, uint32_t stride, uint32_t offset_part,
+                                        uint32_t soffset) {
+  // The indexed byte offset wraps at 32 bits. SOFFSET and the base are added at address width.
+  const uint32_t buffer_offset = index * stride + offset_part;
+  return uint64_t{buffer_offset} + soffset;
 }
 
 /// @brief RDNA V# OOB_SELECT policies from SQ_BUF_RSRC_WORD3[29:28].
@@ -197,7 +199,7 @@ constexpr uint64_t gfx9_buffer_lane_offset(const Gfx9BufferResource &srd, bool i
   const uint32_t stride =
       add_lane && !format_op ? (srd.data_format << 14) | srd.stride : srd.stride;
   if (!srd.swizzle_enable) {
-    return buffer_total_offset(index, stride, offset_part, soffset);
+    return linear_buffer_offset(index, stride, offset_part, soffset);
   }
   const uint32_t index_msb = index / srd.index_stride;
   const uint32_t index_lsb = index % srd.index_stride;
@@ -290,7 +292,7 @@ constexpr RdnaBufferAddress rdna_buffer_address(uint32_t srd1, uint32_t srd3, ui
   }
   const bool swizzled = (swizzle & 1u) != 0 && (idxen || add_tid);
   if (!swizzled) {
-    return {index, false, buffer_total_offset(index, stride, offset, soffset)};
+    return {index, false, linear_buffer_offset(index, stride, offset, soffset)};
   }
   const uint32_t size = swizzle == 3 ? 16 : 4;
   const uint32_t group = 8u << ((srd3 >> 21) & 3);
@@ -414,7 +416,7 @@ constexpr RdnaBufferAddress gfx10_buffer_address(uint32_t srd1, uint32_t srd3, u
                                                  uint32_t soffset, uint32_t lane) {
   index = (idxen ? index : 0) + ((srd3 & (1u << 23)) ? lane : 0);
   if (!(srd1 & (1u << 31))) {
-    return {index, false, buffer_total_offset(index, stride, offset, soffset)};
+    return {index, false, linear_buffer_offset(index, stride, offset, soffset)};
   }
   const uint32_t group = 8u << ((srd3 >> 21) & 3);
   return {index, true,

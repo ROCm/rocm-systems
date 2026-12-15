@@ -937,13 +937,13 @@ Result qualify_lds_race_barrier(InputProgram &program, std::span<BasicBlock *con
 }
 
 FailureOr<uint32_t> lds_race_row_stride(size_t sites, InputError &error, bool has_barriers,
-                                        uint32_t quota) {
+                                        uint32_t quota, bool publication) {
   if (!supported_address_quota(quota, kMaxAddressGroupsPerSite))
     return reject(error, "address groups per site must be a power of two in 1..64");
   if (sites > ContractLimits{}.sites) {
     return reject(error, "no bounded LDS report-row layout");
   }
-  const uint64_t stride = report_row_bytes(sites, has_barriers, quota);
+  const uint64_t stride = report_row_bytes(sites, has_barriers, quota, publication);
   if (stride > ContractLimits{}.report_bytes - kReportHeaderBytes) {
     return reject(error, "no bounded LDS report-row layout");
   }
@@ -953,6 +953,9 @@ FailureOr<uint32_t> lds_race_row_stride(size_t sites, InputError &error, bool ha
 Result validate_lds_race_accesses(const InputProgram &program, const Manifest &manifest,
                                   std::span<BasicBlock *const> blocks,
                                   std::span<const uint8_t> prepared_text, InputError &error) {
+  if (program.publication != manifest.publication)
+    return reject(error, "publication facts differ from original qualification");
+  size_t returning_adds = 0;
   std::unordered_map<uint64_t, uint32_t> transfer_drains;
   std::set<uint64_t> barrier_offsets;
   std::unordered_map<uint64_t, size_t> access_offsets;
@@ -976,6 +979,16 @@ Result validate_lds_race_accesses(const InputProgram &program, const Manifest &m
         }
         ++terminal_bundles;
       }
+      if (program.publication && operation == amdgpu::Operation::GLOBAL_ATOMIC_ADD_U32) {
+        ++returning_adds;
+        if (instruction.src_loc() != program.publication->atomic_offset ||
+            instruction.size() != 12 ||
+            std::memcmp(instruction.raw_encoding(),
+                        program.image.data() + program.text_file_offset +
+                            program.publication->atomic_offset,
+                        12) != 0)
+          return reject(error, "prepared returning atomic differs from original");
+      }
       if (operation == amdgpu::Operation::S_BARRIER ||
           operation == amdgpu::Operation::S_BARRIER_SIGNAL ||
           operation == amdgpu::Operation::S_BARRIER_WAIT) {
@@ -994,6 +1007,8 @@ Result validate_lds_race_accesses(const InputProgram &program, const Manifest &m
       }
     }
   }
+  if (program.publication && returning_adds != 1)
+    return reject(error, "prepared returning atomic multiplicity differs from original");
   std::set<uint64_t> expected_barriers;
   for (const BarrierFacts &barrier : manifest.barriers) {
     expected_barriers.insert(barrier.prepared_signal);
