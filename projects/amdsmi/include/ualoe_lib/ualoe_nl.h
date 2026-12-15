@@ -27,21 +27,30 @@
 
 int ualoe_nl_open(const char* gpu_uuid, ualoe_handle_t* handle);
 int ualoe_nl_close(ualoe_handle_t handle);
+int ualoe_nl_validate_uapi_selection(int client_major, int client_minor,
+                                     int advertised_driver_major, int advertised_driver_minor,
+                                     int returned_driver_major, int returned_driver_minor,
+                                     int selected_major, int selected_minor);
 int ualoe_nl_get_version(ualoe_handle_t handle, ualoe_version_t* lib_version,
                          ualoe_version_t* fw_version, ualoe_version_t* telemetry_version);
+int ualoe_nl_get_module_version(ualoe_handle_t handle, ualoe_module_version_t* versions);
 int ualoe_nl_reset(ualoe_handle_t handle);
 int ualoe_nl_get_capabilities(ualoe_handle_t handle, ualoe_capabilities_t* capabilities);
 int ualoe_nl_set_identity(ualoe_handle_t handle, unsigned accelerator_id);
 int ualoe_nl_set_accelerator_config(ualoe_handle_t handle, unsigned bitmask_size,
                                     uint32_t active_accelerator_bitmask[],
                                     uint32_t local_accelerator_bitmask[]);
+int ualoe_nl_set_active_accelerators(ualoe_handle_t handle, unsigned bitmask_size,
+                                     uint32_t active_accelerator_bitmask[]);
 int ualoe_nl_set_ifoe_config(ualoe_handle_t handle, ifoe_virt_mode_e virt_mode,
                              ifoe_encap_type_e encap_type, ifoe_failover_mode_e failover_mode,
-                             ifoe_loopback_mode_e loopback_mode);
-int ualoe_nl_get_ifoe_config(ualoe_handle_t handle, ifoe_config_t* config, unsigned bitmask_size,
+                             ifoe_loopback_mode_e loopback_mode, unsigned num_vcs,
+                             ifoe_provider_activation_mode_e activation_mode);
+int ualoe_nl_get_ifoe_config(ualoe_handle_t handle, ualoe_ifoe_cfg_t* cfg, unsigned bitmask_size,
                              uint32_t active_accelerator_bitmask[],
                              uint32_t local_accelerator_bitmask[],
                              uint32_t enabled_accelerator_bitmask[]);
+int ualoe_nl_get_ifoe_num_vcs(ualoe_handle_t handle, unsigned* num_vcs);
 int ualoe_nl_set_config_phase(ualoe_handle_t handle, ualoe_config_phase_e next_phase);
 int ualoe_nl_get_current_config_phase(ualoe_handle_t handle, ualoe_config_phase_e* phase);
 int ualoe_nl_enable_accelerators(ualoe_handle_t handle, unsigned bitmask_size,
@@ -82,6 +91,9 @@ int ifoe_nl_netport_config_link_auto(ualoe_handle_t handle, unsigned netport_idx
 int ifoe_nl_netport_config_link_manual(ualoe_handle_t handle, unsigned netport_idx,
                                        ualoe_eth_tech_e eth_tech, ualoe_fec_mode_e fec_mode,
                                        ualoe_netport_loopback_mode_e loopback_mode);
+int ifoe_nl_netport_get_llr(ualoe_handle_t handle, unsigned netport_idx, ualoe_llr_state_t* state);
+int ifoe_nl_set_llr_stations(ualoe_handle_t handle, const uint32_t* stations, size_t stations_len);
+int ifoe_nl_get_llr_stations(ualoe_handle_t handle, uint32_t* stations, size_t stations_len);
 int ifoe_nl_netport_get_state(ualoe_handle_t handle, unsigned netport_idx,
                               ifoe_netport_state_t* state);
 int ifoe_nl_ifcp_netport_get_state(ualoe_handle_t handle, unsigned netport_idx,
@@ -102,6 +114,8 @@ int ualoe_nl_set_scaleup_fabric_vpod_config(ualoe_handle_t handle,
 int ualoe_nl_set_scaleup_fabric_station_info(ualoe_handle_t handle,
                                              const ualoe_scaleup_fabric_station_info_t* info);
 int ualoe_nl_get_gpu_identity(ualoe_handle_t handle, ualoe_gpu_identity_t* identity);
+int ualoe_nl_get_privilege_mask(ualoe_handle_t handle, uint32_t* mask);
+int ualoe_nl_get_net_qos(ualoe_handle_t handle, ualoe_net_qos_t* qos);
 int ualoe_nl_telemetry_alloc(ualoe_handle_t handle, unsigned category_mask,
                              ualoe_telemetry_t** telemetry);
 int ualoe_nl_telemetry_get(ualoe_handle_t handle, ualoe_telemetry_t* telemetry);
@@ -119,10 +133,12 @@ int ualoe_nl_diag_config_pma_lane(ualoe_handle_t handle, unsigned netport_idx, u
                                   ualoe_pma_polarity_e rx_polarity);
 int ualoe_nl_diag_config_prbs_tx(ualoe_handle_t handle, unsigned netport_idx, unsigned lane_idx,
                                  bool enable, ualoe_prbs_pattern_e pattern,
-                                 __uint128_t user_pattern);
+                                 __uint128_t user_pattern, bool inject_errors);
 int ualoe_nl_diag_config_prbs_rx(ualoe_handle_t handle, unsigned netport_idx, unsigned lane_idx,
                                  bool enable, bool resync, ualoe_prbs_pattern_e pattern,
                                  __uint128_t user_pattern);
 int ualoe_nl_diag_get_prbs_results(ualoe_handle_t handle, unsigned netport_idx, unsigned lane_idx,
                                    ualoe_prbs_results_t* results);
+int ualoe_nl_diag_pma_resync(ualoe_handle_t handle, unsigned netport_idx, unsigned lane_idx,
+                             bool start, ualoe_pma_resync_status_t* status);
 #endif /* UALOE_NL_H */

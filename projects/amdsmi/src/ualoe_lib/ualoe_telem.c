@@ -1,13 +1,34 @@
-// Copyright Advanced Micro Devices, Inc.
-// SPDX-License-Identifier: MIT
+/*
+ * Copyright (c) Advanced Micro Devices, Inc. All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
 
 #include "ualoe_telem.h"
 
 #include <cbl_cfg/uapi.h>
 #include <errno.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -16,8 +37,24 @@
 #include "telemetry_dataset.h"
 #include "ualoe_log.h"
 
-_Static_assert((int)CFG_TELEMETRY_CATEGORY_MAX >= (int)TELEMETRY_SRC_CATEGORY_COUNT,
-               "CFG_TELEMETRY_CATEGORY_MAX must be >= TELEMETRY_SRC_CATEGORY_COUNT");
+_Static_assert((int)UALOE_TELEMETRY_CATEGORY_MAX >= (int)TELEMETRY_SRC_CATEGORY_COUNT,
+               "UALOE_TELEMETRY_CATEGORY_MAX must be >= TELEMETRY_SRC_CATEGORY_COUNT");
+
+_Static_assert(UALOE_TELEMETRY_CATEGORY_IFOE == IFOE_TELEM_CAT_IFOE, "IFOE category mismatch");
+_Static_assert(UALOE_TELEMETRY_CATEGORY_SWITCH == IFOE_TELEM_CAT_SWITCH,
+               "SWITCH category mismatch");
+_Static_assert(UALOE_TELEMETRY_CATEGORY_CRYPTO == IFOE_TELEM_CAT_CRYPTO,
+               "CRYPTO category mismatch");
+_Static_assert(UALOE_TELEMETRY_CATEGORY_PFC == IFOE_TELEM_CAT_PFC, "PFC category mismatch");
+_Static_assert(UALOE_TELEMETRY_CATEGORY_NETPORT == IFOE_TELEM_CAT_NETPORT,
+               "NETPORT category mismatch");
+_Static_assert(UALOE_TELEMETRY_CATEGORY_DERIVED_IFOE == IFOE_TELEM_CAT_DERIVED_IFOE,
+               "DERIVED_IFOE category mismatch");
+_Static_assert(UALOE_TELEMETRY_CATEGORY_DERIVED_NETPORT == IFOE_TELEM_CAT_DERIVED_NETPORT,
+               "DERIVED_NETPORT category mismatch");
+_Static_assert(UALOE_TELEMETRY_CATEGORY_IFOE_DEBUG == IFOE_TELEM_CAT_IFOE_DEBUG,
+               "IFOE_DEBUG category mismatch");
+_Static_assert(UALOE_TELEMETRY_CATEGORY_PHY == IFOE_TELEM_CAT_PHY, "PHY category mismatch");
 
 #define EXTRACT_FIELD(value, field) (((value) >> field##_LBN) & ((1ULL << field##_WIDTH) - 1))
 
@@ -58,26 +95,42 @@ long ualoe_get_page_size(void) {
   return page_size;
 }
 
+/*
+ * How a telemetry category's instances are indexed: per station, per netport
+ * (PFC/NETPORT/DERIVED_NETPORT), or per serdes lane (PHY).
+ */
+enum telem_inst_type {
+  TELEM_INST_STATION,
+  TELEM_INST_NETPORT,
+  TELEM_INST_PHY_LANE,
+};
+
 static void set_instance_ids(ualoe_telemetry_instance_t* instance, uint64_t tlv_tag,
-                             bool netport_based, uint32_t netports_per_station) {
-  uint32_t station_idx;
+                             enum telem_inst_type inst_type, uint32_t rel_per_station) {
+  uint32_t station_idx, rel_idx, logical_idx;
 
   station_idx = EXTRACT_FIELD(tlv_tag, IFOE_TELEM_TAG_STATION_IDX);
 
-  if (!netport_based) {
-    instance->logical_idx = station_idx;
-    snprintf(instance->name.text, sizeof(instance->name.text), CFG_STATION_LABEL_FMT, station_idx);
-  } else {
-    uint32_t netport_rel_idx;
-    uint32_t netport_logical_idx;
-
-    netport_rel_idx = EXTRACT_FIELD(tlv_tag, IFOE_TELEM_TAG_NETPORT_REL_IDX);
-    netport_logical_idx =
-        CFG_NETPORT_LOGICAL_IDX(station_idx, netports_per_station, netport_rel_idx);
-
-    instance->logical_idx = netport_logical_idx;
-    snprintf(instance->name.text, sizeof(instance->name.text), CFG_NETPORT_LABEL_FMT,
-             netport_logical_idx);
+  switch (inst_type) {
+    case TELEM_INST_NETPORT:
+      rel_idx = EXTRACT_FIELD(tlv_tag, IFOE_TELEM_TAG_NETPORT_REL_IDX);
+      logical_idx = CFG_NETPORT_LOGICAL_IDX(station_idx, rel_per_station, rel_idx);
+      instance->logical_idx = logical_idx;
+      snprintf(instance->name.text, sizeof(instance->name.text), CFG_NETPORT_LABEL_FMT,
+               logical_idx);
+      break;
+    case TELEM_INST_PHY_LANE:
+      rel_idx = EXTRACT_FIELD(tlv_tag, IFOE_TELEM_TAG_PHY_LANE_REL_IDX);
+      logical_idx = CFG_PHY_LOGICAL_IDX(station_idx, rel_per_station, rel_idx);
+      instance->logical_idx = logical_idx;
+      snprintf(instance->name.text, sizeof(instance->name.text), CFG_PHY_LABEL_FMT, logical_idx);
+      break;
+    case TELEM_INST_STATION:
+    default:
+      instance->logical_idx = station_idx;
+      snprintf(instance->name.text, sizeof(instance->name.text), CFG_STATION_LABEL_FMT,
+               station_idx);
+      break;
   }
 }
 
@@ -91,19 +144,75 @@ static const ifoe_telem_tlv_data_t* tlv_next(const ifoe_telem_tlv_data_t* data, 
   return (const ifoe_telem_tlv_data_t*)((const char*)data + advance);
 }
 
-static int ualoe_telem_parse_snapshot_hdr(const void* mmap_buf, size_t buf_size,
-                                          struct telem_regions* rgn) {
-  const struct cfg_telem_snapshot_hdr* snap_hdr;
+_Static_assert(sizeof(struct cfg_telem_snapshot_hdr) == 64,
+               "telemetry snapshot header size changed");
+_Static_assert(offsetof(struct cfg_telem_snapshot_hdr, gen_count) == 0 &&
+                   offsetof(struct cfg_telem_snapshot_hdr, const_offset) == 8 &&
+                   offsetof(struct cfg_telem_snapshot_hdr, const_size) == 12 &&
+                   offsetof(struct cfg_telem_snapshot_hdr, dyn_offset) == 16 &&
+                   offsetof(struct cfg_telem_snapshot_hdr, dyn_size) == 20 &&
+                   offsetof(struct cfg_telem_snapshot_hdr, magic) == 24,
+               "legacy telemetry mmap header prefix changed");
 
-  if (buf_size < sizeof(struct cfg_telem_snapshot_hdr)) {
-    ualoe_log_error("telemetry_parse: buffer too small for snapshot header\n");
+int ualoe_telem_snapshot_validate(const void* buf, size_t mapped_size, bool require_versioned,
+                                  bool full_map, size_t* valid_len) {
+  const struct cfg_telem_snapshot_hdr* hdr = buf;
+  size_t const_end, dyn_end, header_len, total_len;
+  long page_size;
+
+  if (!buf || !valid_len || mapped_size < offsetof(struct cfg_telem_snapshot_hdr, magic))
     return EIO;
+
+  if (ADD_OVERFLOW((size_t)hdr->const_offset, (size_t)hdr->const_size, &const_end) ||
+      ADD_OVERFLOW((size_t)hdr->dyn_offset, (size_t)hdr->dyn_size, &dyn_end))
+    return EIO;
+
+  if (!require_versioned &&
+      (mapped_size < sizeof(*hdr) || hdr->magic != CFG_TELEM_SNAPSHOT_MAGIC)) {
+    *valid_len = const_end > dyn_end ? const_end : dyn_end;
+    return full_map && *valid_len > mapped_size ? EIO : 0;
+  }
+
+  if (mapped_size < sizeof(*hdr)) return EIO;
+  if (hdr->magic != CFG_TELEM_SNAPSHOT_MAGIC ||
+      hdr->layout_major != CFG_TELEM_SNAPSHOT_LAYOUT_MAJOR)
+    return EPROTONOSUPPORT;
+  if (hdr->flags) return EOPNOTSUPP;
+
+  page_size = ualoe_get_page_size();
+  if (page_size <= 0) return EIO;
+  header_len = hdr->header_len;
+  total_len = hdr->total_len;
+  if (header_len < sizeof(*hdr) || header_len > (size_t)page_size || header_len > mapped_size ||
+      total_len < header_len || total_len > CFG_TELEM_SNAPSHOT_MAX_SIZE ||
+      hdr->const_offset < header_len || hdr->dyn_offset < header_len || (hdr->const_offset & 7) ||
+      (hdr->dyn_offset & 7) || const_end > hdr->dyn_offset || dyn_end > total_len ||
+      (full_map && total_len > mapped_size))
+    return EPROTO;
+
+  *valid_len = total_len;
+  return 0;
+}
+
+static int ualoe_telem_parse_snapshot_hdr(const void* mmap_buf, size_t buf_size,
+                                          bool require_versioned, struct telem_regions* rgn) {
+  const struct cfg_telem_snapshot_hdr* snap_hdr;
+  size_t valid_len;
+  int rc;
+
+  rc = ualoe_telem_snapshot_validate(mmap_buf, buf_size, require_versioned, true, &valid_len);
+  if (rc) {
+    if (rc == EPROTONOSUPPORT)
+      ualoe_log_error("telemetry_parse: unsupported mmap layout\n");
+    else
+      ualoe_log_error("telemetry_parse: invalid mmap header\n");
+    return rc;
   }
 
   snap_hdr = (const struct cfg_telem_snapshot_hdr*)mmap_buf;
 
-  if (CHECK_BOUNDS(snap_hdr->const_offset, snap_hdr->const_size, buf_size) ||
-      CHECK_BOUNDS(snap_hdr->dyn_offset, snap_hdr->dyn_size, buf_size)) {
+  if (CHECK_BOUNDS(snap_hdr->const_offset, snap_hdr->const_size, valid_len) ||
+      CHECK_BOUNDS(snap_hdr->dyn_offset, snap_hdr->dyn_size, valid_len)) {
     ualoe_log_error("telemetry_parse: snapshot header offsets exceed buffer\n");
     return EIO;
   }
@@ -171,10 +280,10 @@ static int ualoe_telem_validate_locators(const ifoe_telem_tlv_hdr_t* hdr, const 
 
 static int count_data_tlvs(const struct telem_regions* rgn,
                            const ifoe_telem_tlv_dataset_hdr_t* data_hdr, unsigned cat,
-                           bool netport_based, unsigned* instance_count,
-                           uint32_t* netports_per_station) {
-  uint32_t max_netport_rel_idx = 0;
+                           enum telem_inst_type inst_type, unsigned* instance_count,
+                           uint32_t* rel_per_station) {
   const ifoe_telem_tlv_data_t* data;
+  uint32_t max_rel_idx = 0;
   unsigned inst_idx = 0;
 
   data =
@@ -195,9 +304,12 @@ static int count_data_tlvs(const struct telem_regions* rgn,
       continue;
     }
     if (tag_id != IFOE_TELEM_TAG_DATA) break;
-    if (netport_based) {
+    if (inst_type == TELEM_INST_NETPORT) {
       uint32_t nri = EXTRACT_FIELD(data->tlv.tag, IFOE_TELEM_TAG_NETPORT_REL_IDX);
-      if (nri > max_netport_rel_idx) max_netport_rel_idx = nri;
+      if (nri > max_rel_idx) max_rel_idx = nri;
+    } else if (inst_type == TELEM_INST_PHY_LANE) {
+      uint32_t lri = EXTRACT_FIELD(data->tlv.tag, IFOE_TELEM_TAG_PHY_LANE_REL_IDX);
+      if (lri > max_rel_idx) max_rel_idx = lri;
     }
     inst_idx++;
     data = tlv_next(data, rgn->dyn_end);
@@ -211,14 +323,15 @@ static int count_data_tlvs(const struct telem_regions* rgn,
   }
 
   *instance_count = inst_idx;
-  *netports_per_station = netport_based ? (max_netport_rel_idx + 1) : 1;
+  *rel_per_station = (inst_type == TELEM_INST_STATION) ? 1 : (max_rel_idx + 1);
   return 0;
 }
 
 static int populate_instances(ualoe_telemetry_dataset_t* dataset, const struct telem_regions* rgn,
                               const ifoe_telem_tlv_dataset_hdr_t* data_hdr,
-                              const ifoe_telem_tlv_desc_t* desc, unsigned cat, bool netport_based,
-                              unsigned item_count, uint32_t netports_per_station) {
+                              const ifoe_telem_tlv_desc_t* desc, unsigned cat,
+                              enum telem_inst_type inst_type, unsigned item_count,
+                              uint32_t rel_per_station) {
   const ifoe_telem_tlv_data_t* data;
   unsigned inst_idx;
 
@@ -267,10 +380,24 @@ static int populate_instances(ualoe_telemetry_dataset_t* dataset, const struct t
     }
 
     instance = &dataset->instances[inst_idx];
-    set_instance_ids(instance, data->tlv.tag, netport_based, netports_per_station);
-    instance->item_count = item_count;
+    set_instance_ids(instance, data->tlv.tag, inst_type, rel_per_station);
 
-    for (k = 0; k < IFOE_TELEMETRY_ID_COUNT && k < item_count; k++) {
+    if (instance->item_count != item_count) {
+      ualoe_telemetry_item_t* items;
+
+      items = realloc(instance->items, sizeof(*items) * item_count);
+      if (!items && item_count) {
+        ualoe_log_error(
+            "telemetry_parse: category %u: "
+            "cannot size %u items\n",
+            cat, item_count);
+        return ENOMEM;
+      }
+      instance->items = items;
+      instance->item_count = item_count;
+    }
+
+    for (k = 0; k < item_count; k++) {
       instance->items[k].id = desc->ids[k];
       instance->items[k].value = data->values[k];
     }
@@ -293,11 +420,11 @@ static int parse_category(const struct telem_regions* rgn, unsigned cat,
                           const ifoe_telem_tlv_dataset_locator_t* dataset_locator,
                           ualoe_telemetry_dataset_t* dataset) {
   size_t const_size, dyn_size, offset;
-  uint32_t netports_per_station;
+  uint32_t rel_per_station;
   const ifoe_telem_tlv_dataset_hdr_t* data_hdr;
   const ifoe_telem_tlv_desc_t* desc;
   unsigned item_count;
-  bool netport_based;
+  enum telem_inst_type inst_type;
   int rc;
 
   /* Find desc TLV in const region */
@@ -315,13 +442,13 @@ static int parse_category(const struct telem_regions* rgn, unsigned cat,
   }
 
   dataset->category = EXTRACT_FIELD(desc->tlv.tag, IFOE_TELEM_TAG_CATEGORY);
-  item_count = desc->tlv.len / sizeof(uint64_t);
-  if (item_count > IFOE_TELEMETRY_ID_COUNT) item_count = IFOE_TELEMETRY_ID_COUNT;
 
-  if ((const char*)&desc->ids[item_count] > rgn->const_end) {
+  if (desc->tlv.len / sizeof(uint64_t) >
+      (uint64_t)(rgn->const_end - (const char*)desc->ids) / sizeof(desc->ids[0])) {
     ualoe_log_error("telemetry_parse: category %u: desc ids exceed const region\n", cat);
     return EIO;
   }
+  item_count = (unsigned)(desc->tlv.len / sizeof(uint64_t));
 
   /* Find dataset header TLV in dyn region */
   dyn_size = (size_t)(rgn->dyn_end - rgn->dyn_base);
@@ -337,26 +464,30 @@ static int parse_category(const struct telem_regions* rgn, unsigned cat,
     return EIO;
   }
 
-  netport_based = (cat == CFG_TELEMETRY_CATEGORY_PFC || cat == CFG_TELEMETRY_CATEGORY_NETPORT ||
-                   cat == CFG_TELEMETRY_CATEGORY_DERIVED_NETPORT);
+  if (cat == IFOE_TELEM_CAT_PFC || cat == IFOE_TELEM_CAT_NETPORT ||
+      cat == IFOE_TELEM_CAT_DERIVED_NETPORT)
+    inst_type = TELEM_INST_NETPORT;
+  else if (cat == IFOE_TELEM_CAT_PHY)
+    inst_type = TELEM_INST_PHY_LANE;
+  else
+    inst_type = TELEM_INST_STATION;
 
-  rc = count_data_tlvs(rgn, data_hdr, cat, netport_based, &dataset->instance_count,
-                       &netports_per_station);
+  rc = count_data_tlvs(rgn, data_hdr, cat, inst_type, &dataset->instance_count, &rel_per_station);
   if (rc) return rc;
 
   dataset->generation_count = data_hdr->gen_count;
   dataset->timestamp.tv_sec = data_hdr->timestamp / 1000;
   dataset->timestamp.tv_nsec = (data_hdr->timestamp % 1000) * 1000000;
 
-  rc = populate_instances(dataset, rgn, data_hdr, desc, cat, netport_based, item_count,
-                          netports_per_station);
+  rc =
+      populate_instances(dataset, rgn, data_hdr, desc, cat, inst_type, item_count, rel_per_station);
   if (rc) return rc;
 
   return 0;
 }
 
 int ualoe_telem_parse(const void* mmap_buf, size_t buf_size, unsigned category_mask,
-                      ualoe_telemetry_t* telemetry) {
+                      bool require_versioned, ualoe_telemetry_t* telemetry) {
   const ifoe_telem_tlv_dataset_locator_t* dataset_locator;
   const ifoe_telem_tlv_desc_locator_t* desc_locator;
   const ifoe_telem_tlv_hdr_t* hdr;
@@ -366,7 +497,7 @@ int ualoe_telem_parse(const void* mmap_buf, size_t buf_size, unsigned category_m
 
   rgn.page_size = ualoe_get_page_size();
 
-  rc = ualoe_telem_parse_snapshot_hdr(mmap_buf, buf_size, &rgn);
+  rc = ualoe_telem_parse_snapshot_hdr(mmap_buf, buf_size, require_versioned, &rgn);
   if (rc) return rc;
 
   rc = ualoe_telem_validate_hdr(&rgn, &hdr);

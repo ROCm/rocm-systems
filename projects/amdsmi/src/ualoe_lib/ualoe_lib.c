@@ -1,5 +1,24 @@
-// Copyright Advanced Micro Devices, Inc.
-// SPDX-License-Identifier: MIT
+/*
+ * Copyright (c) Advanced Micro Devices, Inc. All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
 
 #include "ualoe_lib.h"
 
@@ -93,6 +112,18 @@ static int ualoe_validate_virt_mode(ifoe_virt_mode_e mode) {
 }
 
 /**
+ * Validate the IFoE v2 number of virtual channels. Only 1 and 2 are valid.
+ *
+ * @param num_vcs: VC count to validate
+ * @return: 0 on success, EINVAL on validation failure
+ */
+static int ualoe_validate_num_vcs(unsigned num_vcs) {
+  if (num_vcs == 1 || num_vcs == 2) return 0;
+  ualoe_log_error("%s: invalid num_vcs value %u (valid: 1, 2)\n", __func__, num_vcs);
+  return EINVAL;
+}
+
+/**
  * Validate ifoe_encap_type_e enum value
  *
  * @param encap: Encapsulation type to validate
@@ -119,6 +150,7 @@ static int ualoe_validate_failover_mode(ifoe_failover_mode_e mode) {
   switch (mode) {
     case IFOE_FAILOVER_DISABLED:
     case IFOE_FAILOVER_ENABLED:
+    case IFOE_FAILOVER_INFINITE_RETRY:
       return 0;
   }
   ualoe_log_error("%s: invalid failover_mode value %d\n", __func__, mode);
@@ -139,6 +171,24 @@ static int ualoe_validate_loopback_mode(ifoe_loopback_mode_e mode) {
       return 0;
   }
   ualoe_log_error("%s: invalid loopback_mode value %d\n", __func__, mode);
+  return EINVAL;
+}
+
+/**
+ * Validate ifoe_provider_activation_mode_e enum value
+ *
+ * @param mode: Provider activation mode to validate
+ * @return: 0 on success, EINVAL on validation failure
+ */
+static int ualoe_validate_provider_activation_mode(ifoe_provider_activation_mode_e mode) {
+  switch (mode) {
+    case IFOE_PROVIDER_ACTIVATION_AUTO:
+    case IFOE_PROVIDER_ACTIVATION_DELEGATED:
+      return 0;
+    case IFOE_PROVIDER_ACTIVATION_INVALID:
+      break;
+  }
+  ualoe_log_error("%s: invalid provider activation mode value %d\n", __func__, mode);
   return EINVAL;
 }
 
@@ -250,6 +300,20 @@ int ualoe_get_version(ualoe_handle_t handle, ualoe_version_t* lib_version,
 #endif /* UALOE_NETLINK */
 }
 
+int ualoe_get_version_v2(ualoe_handle_t handle, ualoe_module_version_t* versions) {
+  if (versions == NULL) {
+    ualoe_log_error("%s: versions cannot be NULL\n", __func__);
+    return EINVAL;
+  }
+
+  memset(versions, 0, sizeof(*versions));
+#ifdef UALOE_NETLINK
+  return ualoe_nl_get_module_version(handle, versions);
+#else
+  return EOPNOTSUPP;
+#endif /* UALOE_NETLINK */
+}
+
 int ualoe_reset(ualoe_handle_t handle) {
 #ifdef UALOE_NETLINK
   return ualoe_nl_reset(handle);
@@ -317,9 +381,39 @@ int ualoe_set_accelerator_config(ualoe_handle_t handle, unsigned bitmask_size,
 #endif /* UALOE_NETLINK */
 }
 
-int ualoe_set_ifoe_config(ualoe_handle_t handle, ifoe_virt_mode_e virt_mode,
-                          ifoe_encap_type_e encap_type, ifoe_failover_mode_e failover_mode,
-                          ifoe_loopback_mode_e loopback_mode) {
+int ualoe_set_active_accelerators(ualoe_handle_t handle, unsigned bitmask_size,
+                                  uint32_t active_accelerator_bitmask[]) {
+  if (bitmask_size < UALOE_MIN_BITMASK_SIZE_BYTES || bitmask_size > UALOE_MAX_BITMASK_SIZE_BYTES) {
+    ualoe_log_error("%s: bitmask_size must be between %u and %u (got %u)\n", __func__,
+                    UALOE_MIN_BITMASK_SIZE_BYTES, UALOE_MAX_BITMASK_SIZE_BYTES, bitmask_size);
+    return EINVAL;
+  }
+  if ((bitmask_size % 4) != 0) {
+    ualoe_log_error("%s: bitmask_size must be a multiple of 4 (got %u)\n", __func__, bitmask_size);
+    return EINVAL;
+  }
+  if (active_accelerator_bitmask == NULL) {
+    ualoe_log_error("%s: active_accelerator_bitmask cannot be NULL\n", __func__);
+    return EINVAL;
+  }
+
+#ifdef UALOE_NETLINK
+  return ualoe_nl_set_active_accelerators(handle, bitmask_size, active_accelerator_bitmask);
+#else
+  /* No cdev fallback; netlink only */
+  (void)handle;
+  return EOPNOTSUPP;
+#endif /* UALOE_NETLINK */
+}
+
+/* num_vcs 0 means not specified: the netlink request does not carry it, and
+ * the ioctl request carries two. IFOE_PROVIDER_ACTIVATION_INVALID means not
+ * specified and is not sent. */
+static int ualoe_set_ifoe_config_common(ualoe_handle_t handle, ifoe_virt_mode_e virt_mode,
+                                        ifoe_encap_type_e encap_type,
+                                        ifoe_failover_mode_e failover_mode,
+                                        ifoe_loopback_mode_e loopback_mode, unsigned num_vcs,
+                                        ifoe_provider_activation_mode_e activation_mode) {
   int rc;
 
   rc = ualoe_validate_virt_mode(virt_mode);
@@ -335,20 +429,78 @@ int ualoe_set_ifoe_config(ualoe_handle_t handle, ifoe_virt_mode_e virt_mode,
   if (rc != 0) return rc;
 
 #ifdef UALOE_NETLINK
-  return ualoe_nl_set_ifoe_config(handle, virt_mode, encap_type, failover_mode, loopback_mode);
+  return ualoe_nl_set_ifoe_config(handle, virt_mode, encap_type, failover_mode, loopback_mode,
+                                  num_vcs, activation_mode);
 #else
-  return ualoe_cdev_set_ifoe_config(handle, virt_mode, encap_type, failover_mode, loopback_mode);
+  /* struct cfg_ifoe_config does not carry the mode */
+  if (activation_mode != IFOE_PROVIDER_ACTIVATION_INVALID) return EOPNOTSUPP;
+  return ualoe_cdev_set_ifoe_config(handle, virt_mode, encap_type, failover_mode, loopback_mode,
+                                    num_vcs);
 #endif /* UALOE_NETLINK */
 }
 
-int ualoe_get_ifoe_config(ualoe_handle_t handle, ifoe_config_t* config, unsigned bitmask_size,
-                          uint32_t active_accelerator_bitmask[],
-                          uint32_t local_accelerator_bitmask[],
-                          uint32_t enabled_accelerator_bitmask[]) {
-  if (config == NULL) {
-    ualoe_log_error("%s: config parameter is NULL\n", __func__);
+int ualoe_set_ifoe_config(ualoe_handle_t handle, ifoe_virt_mode_e virt_mode,
+                          ifoe_encap_type_e encap_type, ifoe_failover_mode_e failover_mode,
+                          ifoe_loopback_mode_e loopback_mode) {
+  return ualoe_set_ifoe_config_common(handle, virt_mode, encap_type, failover_mode, loopback_mode,
+                                      0, IFOE_PROVIDER_ACTIVATION_INVALID);
+}
+
+int ualoe_set_ifoe_config_v2(ualoe_handle_t handle, ifoe_virt_mode_e virt_mode,
+                             ifoe_encap_type_e encap_type, ifoe_failover_mode_e failover_mode,
+                             ifoe_loopback_mode_e loopback_mode, unsigned num_vcs) {
+  int rc;
+
+  rc = ualoe_validate_num_vcs(num_vcs);
+  if (rc != 0) return rc;
+
+  return ualoe_set_ifoe_config_common(handle, virt_mode, encap_type, failover_mode, loopback_mode,
+                                      num_vcs, IFOE_PROVIDER_ACTIVATION_INVALID);
+}
+
+#define UALOE_IFOE_CFG_SET_REQUIRED                               \
+  (UALOE_IFOE_CFG_HAS_VIRT_MODE | UALOE_IFOE_CFG_HAS_ENCAP_TYPE | \
+   UALOE_IFOE_CFG_HAS_FAILOVER_MODE | UALOE_IFOE_CFG_HAS_LOOPBACK_MODE)
+#define UALOE_IFOE_CFG_SET_MASK \
+  (UALOE_IFOE_CFG_SET_REQUIRED | UALOE_IFOE_CFG_HAS_NUM_VCS | UALOE_IFOE_CFG_HAS_ACTIVATION_MODE)
+
+int ualoe_set_ifoe_config_v3(ualoe_handle_t handle, const ualoe_ifoe_cfg_t* cfg) {
+  ifoe_provider_activation_mode_e activation_mode;
+  unsigned num_vcs = 0;
+  int rc;
+
+  if (cfg == NULL) {
+    ualoe_log_error("%s: cfg parameter is NULL\n", __func__);
     return EINVAL;
   }
+  if ((cfg->present & ~UALOE_IFOE_CFG_SET_MASK) != 0 ||
+      (cfg->present & UALOE_IFOE_CFG_SET_REQUIRED) != UALOE_IFOE_CFG_SET_REQUIRED) {
+    ualoe_log_error("%s: invalid present bitmask 0x%x\n", __func__, cfg->present);
+    return EINVAL;
+  }
+
+  if (cfg->present & UALOE_IFOE_CFG_HAS_NUM_VCS) {
+    rc = ualoe_validate_num_vcs(cfg->num_vcs);
+    if (rc != 0) return rc;
+    num_vcs = cfg->num_vcs;
+  }
+
+  activation_mode = IFOE_PROVIDER_ACTIVATION_INVALID;
+  if (cfg->present & UALOE_IFOE_CFG_HAS_ACTIVATION_MODE) {
+    rc = ualoe_validate_provider_activation_mode(cfg->activation_mode);
+    if (rc != 0) return rc;
+    activation_mode = cfg->activation_mode;
+  }
+
+  return ualoe_set_ifoe_config_common(handle, cfg->virt_mode, cfg->encap_type, cfg->failover_mode,
+                                      cfg->loopback_mode, num_vcs, activation_mode);
+}
+
+static int ualoe_get_ifoe_config_common(ualoe_handle_t handle, ualoe_ifoe_cfg_t* cfg,
+                                        unsigned bitmask_size,
+                                        uint32_t active_accelerator_bitmask[],
+                                        uint32_t local_accelerator_bitmask[],
+                                        uint32_t enabled_accelerator_bitmask[]) {
   if (bitmask_size != 0 && (bitmask_size < UALOE_MIN_BITMASK_SIZE_BYTES ||
                             bitmask_size > UALOE_MAX_BITMASK_SIZE_BYTES)) {
     ualoe_log_error("%s: bitmask_size must be 0 or between %u and %u (got %u)\n", __func__,
@@ -376,8 +528,77 @@ int ualoe_get_ifoe_config(ualoe_handle_t handle, ifoe_config_t* config, unsigned
   }
 
 #ifdef UALOE_NETLINK
-  return ualoe_nl_get_ifoe_config(handle, config, bitmask_size, active_accelerator_bitmask,
+  return ualoe_nl_get_ifoe_config(handle, cfg, bitmask_size, active_accelerator_bitmask,
                                   local_accelerator_bitmask, enabled_accelerator_bitmask);
+#else
+  return EOPNOTSUPP;
+#endif /* UALOE_NETLINK */
+}
+
+int ualoe_get_ifoe_config(ualoe_handle_t handle, ifoe_config_t* config, unsigned bitmask_size,
+                          uint32_t active_accelerator_bitmask[],
+                          uint32_t local_accelerator_bitmask[],
+                          uint32_t enabled_accelerator_bitmask[]) {
+  ualoe_ifoe_cfg_t cfg = {0};
+  int rc;
+
+  if (config == NULL) {
+    ualoe_log_error("%s: config parameter is NULL\n", __func__);
+    return EINVAL;
+  }
+
+  rc = ualoe_get_ifoe_config_common(handle, &cfg, bitmask_size, active_accelerator_bitmask,
+                                    local_accelerator_bitmask, enabled_accelerator_bitmask);
+  if (rc != 0) return rc;
+
+  config->configured_flags = cfg.configured_flags;
+  config->accelerator_id = cfg.accelerator_id;
+  config->current_phase = cfg.current_phase;
+  config->virt_mode = cfg.virt_mode;
+  config->encap_mode = cfg.encap_type;
+  config->failover_mode = cfg.failover_mode;
+  config->crypto_mode = cfg.crypto_mode;
+  config->loopback_mode = cfg.loopback_mode;
+  return 0;
+}
+
+int ualoe_get_ifoe_config_v2(ualoe_handle_t handle, ualoe_ifoe_cfg_t* cfg, unsigned bitmask_size,
+                             uint32_t active_accelerator_bitmask[],
+                             uint32_t local_accelerator_bitmask[],
+                             uint32_t enabled_accelerator_bitmask[]) {
+  int rc;
+
+  if (cfg == NULL) {
+    ualoe_log_error("%s: cfg parameter is NULL\n", __func__);
+    return EINVAL;
+  }
+
+  memset(cfg, 0, sizeof(*cfg));
+  rc = ualoe_get_ifoe_config_common(handle, cfg, bitmask_size, active_accelerator_bitmask,
+                                    local_accelerator_bitmask, enabled_accelerator_bitmask);
+  if (rc != 0) return rc;
+
+  if (!(cfg->present & UALOE_IFOE_CFG_HAS_ACTIVATION_MODE)) return 0;
+  /* Firmware that does not support the mode reports INVALID */
+  if (cfg->activation_mode == IFOE_PROVIDER_ACTIVATION_INVALID) {
+    cfg->present &= ~UALOE_IFOE_CFG_HAS_ACTIVATION_MODE;
+    return 0;
+  }
+  if ((unsigned)cfg->activation_mode > IFOE_PROVIDER_ACTIVATION_DELEGATED) {
+    ualoe_log_error("%s: unknown provider activation mode %u\n", __func__, cfg->activation_mode);
+    return EPROTO;
+  }
+  return 0;
+}
+
+int ualoe_get_ifoe_num_vcs(ualoe_handle_t handle, unsigned* num_vcs) {
+  if (num_vcs == NULL) {
+    ualoe_log_error("%s: num_vcs parameter is NULL\n", __func__);
+    return EINVAL;
+  }
+
+#ifdef UALOE_NETLINK
+  return ualoe_nl_get_ifoe_num_vcs(handle, num_vcs);
 #else
   return EOPNOTSUPP;
 #endif /* UALOE_NETLINK */
@@ -665,9 +886,33 @@ int ifoe_netport_config_link_manual(ualoe_handle_t handle, unsigned netport_idx,
 int ifoe_netport_set_addr(ualoe_handle_t handle, unsigned netport_idx,
                           ifoe_network_addr_type_e addr_type, uint8_t mac_addr[],
                           uint32_t ip_addr) {
-  if ((addr_type == IFOE_NETWORK_ADDR_TYPE_MAC || addr_type == IFOE_NETWORK_ADDR_TYPE_MAC_IP) &&
-      mac_addr == NULL) {
-    ualoe_log_error("%s: mac_addr cannot be NULL for the specified addr_type\n", __func__);
+  if (addr_type == IFOE_NETWORK_ADDR_TYPE_MAC || addr_type == IFOE_NETWORK_ADDR_TYPE_MAC_IP) {
+    bool mac_all_zero = true;
+
+    if (mac_addr == NULL) {
+      ualoe_log_error("%s: mac_addr cannot be NULL for the specified addr_type\n", __func__);
+      return EINVAL;
+    }
+
+    for (unsigned i = 0; i < UALOE_MAC_ADDRESS_SIZE; i++) {
+      if (mac_addr[i] != 0) {
+        mac_all_zero = false;
+        break;
+      }
+    }
+
+    if (mac_all_zero) {
+      ualoe_log_error(
+          "%s: mac_addr cannot be all zeros for "
+          "the specified addr_type\n",
+          __func__);
+      return EINVAL;
+    }
+  }
+
+  if ((addr_type == IFOE_NETWORK_ADDR_TYPE_IP || addr_type == IFOE_NETWORK_ADDR_TYPE_MAC_IP) &&
+      ip_addr == 0) {
+    ualoe_log_error("%s: ip_addr cannot be 0 for the specified addr_type\n", __func__);
     return EINVAL;
   }
 
@@ -725,6 +970,56 @@ int ifoe_netport_get_accelerator_addr_map(ualoe_handle_t handle, unsigned netpor
 #ifdef UALOE_NETLINK
   return ifoe_nl_netport_get_accelerator_addr_map(handle, netport_idx, map_count, map);
 #else
+  return EOPNOTSUPP;
+#endif /* UALOE_NETLINK */
+}
+
+int ifoe_netport_get_llr(ualoe_handle_t handle, unsigned netport_idx, ualoe_llr_state_t* state) {
+  if (state == NULL) {
+    ualoe_log_error("%s: state cannot be equal to NULL\n", __func__);
+    return EINVAL;
+  }
+
+#ifdef UALOE_NETLINK
+  return ifoe_nl_netport_get_llr(handle, netport_idx, state);
+#else
+  /* No cdev fallback for Link Level Retry commands; netlink only */
+  return EOPNOTSUPP;
+#endif /* UALOE_NETLINK */
+}
+
+int ifoe_set_llr_stations(ualoe_handle_t handle, const uint32_t* stations, size_t stations_len) {
+  if (stations == NULL || stations_len == 0) {
+    ualoe_log_error("%s: stations cannot be empty\n", __func__);
+    return EINVAL;
+  }
+
+  if (stations_len > UALOE_LLR_STATIONS_WORDS) {
+    ualoe_log_error("%s: stations_len %zu exceeds %d\n", __func__, stations_len,
+                    UALOE_LLR_STATIONS_WORDS);
+    return EINVAL;
+  }
+
+#ifdef UALOE_NETLINK
+  return ifoe_nl_set_llr_stations(handle, stations, stations_len);
+#else
+  /* No cdev fallback for Link Level Retry commands; netlink only */
+  (void)handle;
+  return EOPNOTSUPP;
+#endif /* UALOE_NETLINK */
+}
+
+int ifoe_get_llr_stations(ualoe_handle_t handle, uint32_t* stations, size_t stations_len) {
+  if (stations == NULL || stations_len == 0) {
+    ualoe_log_error("%s: stations cannot be empty\n", __func__);
+    return EINVAL;
+  }
+
+#ifdef UALOE_NETLINK
+  return ifoe_nl_get_llr_stations(handle, stations, stations_len);
+#else
+  /* No cdev fallback for Link Level Retry commands; netlink only */
+  (void)stations_len;
   return EOPNOTSUPP;
 #endif /* UALOE_NETLINK */
 }
@@ -907,18 +1202,42 @@ int ualoe_get_gpu_identity(ualoe_handle_t handle, ualoe_gpu_identity_t* identity
 #endif /* UALOE_NETLINK */
 }
 
-int ualoe_telemetry_alloc(ualoe_handle_t handle, unsigned category_mask,
-                          ualoe_telemetry_t** telemetry) {
-  if (category_mask >= (1U << UALOE_TELEMETRY_CATEGORY_MAX)) {
-    ualoe_log_error("%s: category_mask (0x%x) exceeds valid range [0, 0x%x]\n", __func__,
-                    category_mask, (1U << UALOE_TELEMETRY_CATEGORY_MAX) - 1);
-    return EINVAL;
-  }
-  if (telemetry == NULL) {
-    ualoe_log_error("%s: telemetry parameter is NULL\n", __func__);
+int ualoe_get_privilege_mask(ualoe_handle_t handle, uint32_t* mask) {
+  if (mask == NULL) {
+    ualoe_log_error("%s: mask cannot be NULL\n", __func__);
     return EINVAL;
   }
 
+  *mask = 0;
+
+#ifdef UALOE_NETLINK
+  return ualoe_nl_get_privilege_mask(handle, mask);
+#else
+  /* No cdev fallback for privilege mask command; netlink only */
+  (void)handle;
+  return EOPNOTSUPP;
+#endif /* UALOE_NETLINK */
+}
+
+int ualoe_get_net_qos(ualoe_handle_t handle, ualoe_net_qos_t* qos) {
+  if (qos == NULL) {
+    ualoe_log_error("%s: qos cannot be NULL\n", __func__);
+    return EINVAL;
+  }
+
+  memset(qos, 0, sizeof(*qos));
+
+#ifdef UALOE_NETLINK
+  return ualoe_nl_get_net_qos(handle, qos);
+#else
+  /* No cdev fallback for network QoS commands; netlink only */
+  (void)handle;
+  return EOPNOTSUPP;
+#endif /* UALOE_NETLINK */
+}
+
+int ualoe_telemetry_alloc(ualoe_handle_t handle, unsigned category_mask,
+                          ualoe_telemetry_t** telemetry) {
 #ifdef UALOE_NETLINK
   return ualoe_nl_telemetry_alloc(handle, category_mask, telemetry);
 #else
@@ -927,11 +1246,6 @@ int ualoe_telemetry_alloc(ualoe_handle_t handle, unsigned category_mask,
 }
 
 int ualoe_telemetry_get(ualoe_handle_t handle, ualoe_telemetry_t* telemetry) {
-  if (telemetry == NULL) {
-    ualoe_log_error("%s: telemetry cannot be NULL\n", __func__);
-    return EINVAL;
-  }
-
 #ifdef UALOE_NETLINK
   return ualoe_nl_telemetry_get(handle, telemetry);
 #else
@@ -940,11 +1254,6 @@ int ualoe_telemetry_get(ualoe_handle_t handle, ualoe_telemetry_t* telemetry) {
 }
 
 int ualoe_telemetry_free(ualoe_handle_t handle, ualoe_telemetry_t* telemetry) {
-  if (telemetry == NULL) {
-    ualoe_log_error("%s: telemetry cannot be NULL\n", __func__);
-    return EINVAL;
-  }
-
 #ifdef UALOE_NETLINK
   return ualoe_nl_telemetry_free(handle, telemetry);
 #else
@@ -968,17 +1277,23 @@ int ualoe_telemetry_get_category_mask(ualoe_handle_t handle, unsigned* category_
 }
 
 int ualoe_l2ping_start(ualoe_handle_t handle, ualoe_ping_spec_t* spec, ualoe_ping_t** ping) {
-  if (spec == NULL) {
-    ualoe_log_error("%s: spec parameter is NULL\n", __func__);
-    return EINVAL;
-  }
   if (ping == NULL) {
     ualoe_log_error("%s: ping parameter is NULL\n", __func__);
+    return EINVAL;
+  }
+  /* No context on any failure */
+  *ping = NULL;
+  if (spec == NULL) {
+    ualoe_log_error("%s: spec parameter is NULL\n", __func__);
     return EINVAL;
   }
   if (spec->num_pings == 0 || spec->num_pings > UALOE_L2PING_MAX_PINGS) {
     ualoe_log_error("%s: num_pings (%u) must be between 1 and %u\n", __func__, spec->num_pings,
                     UALOE_L2PING_MAX_PINGS);
+    return EINVAL;
+  }
+  if (!spec->include_ifoe_req && !spec->include_ifoe_resp && !spec->include_non_ifoe) {
+    ualoe_log_error("%s: no traffic type is included\n", __func__);
     return EINVAL;
   }
 
@@ -1037,9 +1352,11 @@ int ualoe_diag_config_pma_lane(ualoe_handle_t handle, unsigned netport_idx, unsi
 }
 
 int ualoe_diag_config_prbs_tx(ualoe_handle_t handle, unsigned netport_idx, unsigned lane_idx,
-                              bool enable, ualoe_prbs_pattern_e pattern, __uint128_t user_pattern) {
+                              bool enable, ualoe_prbs_pattern_e pattern, __uint128_t user_pattern,
+                              bool inject_errors) {
 #ifdef UALOE_NETLINK
-  return ualoe_nl_diag_config_prbs_tx(handle, netport_idx, lane_idx, enable, pattern, user_pattern);
+  return ualoe_nl_diag_config_prbs_tx(handle, netport_idx, lane_idx, enable, pattern, user_pattern,
+                                      inject_errors);
 #else
   return EOPNOTSUPP;
 #endif /* UALOE_NETLINK */
@@ -1064,6 +1381,19 @@ int ualoe_diag_get_prbs_results(ualoe_handle_t handle, unsigned netport_idx, uns
   }
 #ifdef UALOE_NETLINK
   return ualoe_nl_diag_get_prbs_results(handle, netport_idx, lane_idx, results);
+#else
+  return EOPNOTSUPP;
+#endif /* UALOE_NETLINK */
+}
+
+int ualoe_diag_pma_resync(ualoe_handle_t handle, unsigned netport_idx, unsigned lane_idx,
+                          bool start, ualoe_pma_resync_status_t* status) {
+  if (status == NULL) {
+    ualoe_log_error("%s: status cannot be NULL\n", __func__);
+    return EINVAL;
+  }
+#ifdef UALOE_NETLINK
+  return ualoe_nl_diag_pma_resync(handle, netport_idx, lane_idx, start, status);
 #else
   return EOPNOTSUPP;
 #endif /* UALOE_NETLINK */

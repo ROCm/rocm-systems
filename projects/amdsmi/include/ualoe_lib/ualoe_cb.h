@@ -23,10 +23,20 @@
 #ifndef UALOE_CB_H
 #define UALOE_CB_H
 
+#include <stdint.h>
+
 #include "ualoe_lib.h"
 
 void ualoe_cb_fini(ualoe_handle_t handle);
 int ualoe_cb_init(ualoe_handle_t handle, int dev_id, ualoe_handle_t cdev_fd,
                   ualoe_event_callback_t cb, void* user_ctx);
+
+/* Call _begin before the SET so the completion cannot be missed, then _wait,
+ * then _end.
+ */
+struct ualoe_scaleup_waiter;
+int ualoe_cb_scaleup_wait_begin(int dev_id, uint16_t cmd_code, struct ualoe_scaleup_waiter** out);
+int ualoe_cb_scaleup_wait(struct ualoe_scaleup_waiter* w, int timeout_ms, uint16_t* fw_rc);
+void ualoe_cb_scaleup_wait_end(struct ualoe_scaleup_waiter* w);
 
 #endif /* UALOE_CB_H */

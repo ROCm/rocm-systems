@@ -31,16 +31,7 @@
 #define STATIC_ASSERT(expr) _Static_assert(expr, #expr)
 
 /* Number of telemetry categories currently supported */
-#define TELEMETRY_SRC_CATEGORY_COUNT (8)
-
-/* ID Count for each category */
-#define IFOE_TELEMETRY_ID_COUNT (167)
-#define SWITCH_TELEMETRY_ID_COUNT (6)
-#define CRYPTO_TELEMETRY_ID_COUNT (17)
-#define PFC_TELEMETRY_ID_COUNT (90)
-#define NETPORT_TELEMETRY_ID_COUNT (114)
-#define IFOE_DERIVED_TELEMETRY_ID_COUNT (20)
-#define NETPORT_DERIVED_TELEMETRY_ID_COUNT (25)
+#define TELEMETRY_SRC_CATEGORY_COUNT (9)
 
 /* Definition of the fundamental Tag-Length-Value format used to organize
  *  the telemetry
