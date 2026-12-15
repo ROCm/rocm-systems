@@ -177,7 +177,7 @@ extern std::vector<device_prop_t> device_properties;
  * Returns true if the caller's thread index is (0, 0, 0) in its block.
  */
 [[maybe_unused]] __device__ __forceinline__ bool is_thread_zero_in_block() {
-  return hipThreadIdx_x == 0 && hipThreadIdx_y == 0 && hipThreadIdx_z == 0;
+  return threadIdx.x == 0 && threadIdx.y == 0 && threadIdx.z == 0;
 }
 
 /*
@@ -185,21 +185,21 @@ extern std::vector<device_prop_t> device_properties;
  * threads in the same block will return the same answer.
  */
 [[maybe_unused]] __device__ __forceinline__ bool is_block_zero_in_grid() {
-  return hipBlockIdx_x == 0 && hipBlockIdx_y == 0 && hipBlockIdx_z == 0;
+  return blockIdx.x == 0 && blockIdx.y == 0 && blockIdx.z == 0;
 }
 
 /*
  * Returns the number of threads in the caller's flattened thread block.
  */
 [[maybe_unused]] __device__ __forceinline__ int get_flat_block_size() {
-  return hipBlockDim_x * hipBlockDim_y * hipBlockDim_z;
+  return blockDim.x * blockDim.y * blockDim.z;
 }
 
 /*
  * Returns the number of threads in the caller's flattened grid.
  */
 [[maybe_unused]] __device__ __forceinline__ int get_flat_grid_size() {
-  return get_flat_block_size() * hipGridDim_x * hipGridDim_y * hipGridDim_z;
+  return get_flat_block_size() * gridDim.x * gridDim.y * gridDim.z;
 }
 
 /*
@@ -207,15 +207,14 @@ extern std::vector<device_prop_t> device_properties;
  * thread block.
  */
 [[maybe_unused]] __device__ __forceinline__ int get_flat_block_id() {
-  return hipThreadIdx_x + hipThreadIdx_y * hipBlockDim_x +
-         hipThreadIdx_z * hipBlockDim_x * hipBlockDim_y;
+  return threadIdx.x + threadIdx.y * blockDim.x + threadIdx.z * blockDim.x * blockDim.y;
 }
 
 /*
  * Returns the number of blocks in the caller's flattened grid.
  */
 [[maybe_unused]] __device__ __forceinline__ int get_grid_num_blocks() {
-  return hipGridDim_x * hipGridDim_y * hipGridDim_z;
+  return gridDim.x * gridDim.y * gridDim.z;
 }
 
 /*
@@ -223,28 +222,35 @@ extern std::vector<device_prop_t> device_properties;
  * in the grid. Callers from the same block will have the same index.
  */
 [[maybe_unused]] __device__ __forceinline__ int get_flat_grid_id() {
-  return hipBlockIdx_x + hipBlockIdx_y * hipGridDim_x + hipBlockIdx_z * hipGridDim_x * hipGridDim_y;
+  return blockIdx.x + blockIdx.y * gridDim.x + blockIdx.z * gridDim.x * gridDim.y;
 }
 
 /*
  * Returns the flattened thread index of the calling thread within the grid.
  */
 [[maybe_unused]] __device__ __forceinline__ int get_flat_id() {
-  return get_flat_grid_id() * (hipBlockDim_x * hipBlockDim_y * hipBlockDim_z) + get_flat_block_id();
+  return get_flat_grid_id() * (blockDim.x * blockDim.y * blockDim.z) + get_flat_block_id();
 }
 
 /*
- * Returns true if the caller's thread flad_id is 0 in its wave.
+ * Returns true if the caller's thread flat_id is 0 in its wave.
  */
 [[maybe_unused]] __device__ __forceinline__ bool is_thread_zero_in_wave() {
-  return (get_flat_block_id() % WF_SIZE) == 0;
+  return __lane_id() == 0;
 }
 
 /*
  * Returns true if the caller's thread flat_id is in the zero'th wave.
  */
 [[maybe_unused]] __device__ __forceinline__ bool is_wave_zero_in_block() {
-  return (get_flat_block_id() / WF_SIZE) == 0;
+#if __has_builtin(__builtin_amdgcn_wave_id)
+  // use __builtin_amdgcn_wave_id on supported targets (gfx12+)
+  if (__builtin_amdgcn_is_invocable(__builtin_amdgcn_wave_id))
+    return __builtin_amdgcn_wave_id() == 0;
+#endif
+  /* ask the lowest active thread if its thread index is (0, 0, 0)
+   * only correct if thread (0, 0, 0) is active in its wave, otherwise returns a false negative */
+  return __builtin_amdgcn_readfirstlane(is_thread_zero_in_block());
 }
 
 [[maybe_unused]] __device__ __forceinline__ uint64_t get_active_lane_mask() {
@@ -260,7 +266,26 @@ extern std::vector<device_prop_t> device_properties;
 }
 
 [[maybe_unused]] __device__ __forceinline__ int get_active_lane_num(uint64_t active_lane_mask) {
-  return popcount(active_lane_mask & (__lanemask_eq() - 1));
+  /* popcount(mask & ((1 << __lane_id()) - 1)) is lowered to ~10 instructions:
+   *                        __lane_id()        =>   v_mbcnt_lo     + v_mbcnt_hi
+   *                   1 << __lane_id()        => + v_lshlrev_b64
+   *                  (1 << __lane_id()) - 1   => + v_sub_co_u32   + v_subb_co_u32
+   *          mask & ((1 << __lane_id()) - 1)  => + v_and_b32      + v_and_b32
+   * popcount(mask & ((1 << __lane_id()) - 1)) => + v_bcnt_u32_b32 + v_bcnt_u32_b32 + v_add_u32
+   *
+   * but v_mbcnt_lo + v_mbcnt_hi alone do exactly what we need, in only 2 instructions
+   * the below is based off definition of __lane_id() in amd_warp_functions.h from clr/hipamd */
+  uint32_t mask_lo = static_cast<uint32_t>(active_lane_mask);
+  if (static_cast<int>(warpSize) == 32 &&
+      __builtin_amdgcn_is_invocable(__builtin_amdgcn_mbcnt_lo)) {
+    return __builtin_amdgcn_mbcnt_lo(mask_lo, 0);
+  }
+  if (__builtin_amdgcn_is_invocable(__builtin_amdgcn_mbcnt_hi) &&
+      __builtin_amdgcn_is_invocable(__builtin_amdgcn_mbcnt_lo)) {
+    uint32_t mask_hi = static_cast<uint32_t>(active_lane_mask >> 32);
+    return __builtin_amdgcn_mbcnt_hi(mask_hi, __builtin_amdgcn_mbcnt_lo(mask_lo, 0));
+  }
+  __builtin_trap();
 }
 
 [[maybe_unused]] __device__ __forceinline__ int get_active_lane_num() {

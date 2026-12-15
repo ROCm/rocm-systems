@@ -135,30 +135,19 @@ class QueuePairMux : public QueuePairSHMEM<QueuePairMux> {
   __host__ ~QueuePairMux()                                    = default;
 
  public:
-  template <OpCode Op, typename... Options>
+  template <OpCode Op, WFCollectivity C, typename... Options>
   __device__ __forceinline__ void post_wqe_rma(uintptr_t laddr, uint32_t lkey, uintptr_t raddr,
-                                               uint32_t rkey, size_t size,
-                                               const ActiveWFInfo& wf_info,
+                                               uint32_t rkey, size_t size, PostGroup<C> post_group,
                                                PostOpt<Options...> = {});
 
-  template <OpCode Op, typename... Options>
-  __device__ __forceinline__ void post_wqe_rma_single(uintptr_t laddr, uint32_t lkey,
-                                                      uintptr_t raddr, uint32_t rkey, size_t size,
-                                                      PostOpt<Options...> = {});
-
-  template <OpCode Op, AMOFetchType Fetch, typename... Options>
+  template <OpCode Op, AMOFetchType Fetch, WFCollectivity C, typename... Options>
   __device__ __forceinline__ amo_ret_t<Fetch> post_wqe_amo(uintptr_t raddr, uint32_t rkey,
                                                            uint64_t swap_add, uint64_t compare,
-                                                           const ActiveWFInfo& wf_info,
+                                                           PostGroup<C> post_group,
                                                            PostOpt<Options...> = {});
 
-  template <OpCode Op, AMOFetchType Fetch, typename... Options>
-  __device__ __forceinline__ amo_ret_t<Fetch> post_wqe_amo_single(uintptr_t raddr, uint32_t rkey,
-                                                                  uint64_t swap_add,
-                                                                  uint64_t compare,
-                                                                  PostOpt<Options...> = {});
-
-  __device__ __forceinline__ void quiet_single();
+  template <WFCollectivity C>
+  __device__ __forceinline__ void quiet(PostGroup<C> post_group);
 
   __device__ __forceinline__ uint64_t cq_target();
 
@@ -276,123 +265,72 @@ __host__ __device__ constexpr typename Provider::OpCode QueuePairMux::provider_o
   }
 }
 
-template <QueuePairMux::OpCode Op, typename... Options>
+template <QueuePairMux::OpCode Op, WFCollectivity C, typename... Options>
 __device__ __forceinline__ void QueuePairMux::post_wqe_rma(uintptr_t laddr, uint32_t lkey,
                                                            uintptr_t raddr, uint32_t rkey,
-                                                           size_t size, const ActiveWFInfo& wf_info,
+                                                           size_t size, PostGroup<C> post_group,
                                                            PostOpt<Options...> options) {
   switch (get_provider()) {
 #if defined(GDA_IONIC)
   case GDAProvider::IONIC:
     return qp.ionic.post_wqe_rma<provider_op<Op, QueuePairIONIC>()>(laddr, lkey, raddr, rkey, size,
-                                                                    wf_info, options);
+                                                                    post_group, options);
 #endif
 #if defined(GDA_BNXT)
   case GDAProvider::BNXT:
     return qp.bnxt.post_wqe_rma<provider_op<Op, QueuePairBNXT>()>(laddr, lkey, raddr, rkey, size,
-                                                                  wf_info, options);
+                                                                  post_group, options);
 #endif
 #if defined(GDA_MLX5)
   case GDAProvider::MLX5:
     return qp.mlx5.post_wqe_rma<provider_op<Op, QueuePairMLX5>()>(laddr, lkey, raddr, rkey, size,
-                                                                  wf_info, options);
+                                                                  post_group, options);
 #endif
   default:
     invalid_provider();
   }
 }
 
-template <QueuePairMux::OpCode Op, typename... Options>
-__device__ __forceinline__ void QueuePairMux::post_wqe_rma_single(uintptr_t laddr, uint32_t lkey,
-                                                                  uintptr_t raddr, uint32_t rkey,
-                                                                  size_t size,
-                                                                  PostOpt<Options...> options) {
-  switch (get_provider()) {
-#if defined(GDA_IONIC)
-  case GDAProvider::IONIC:
-    return qp.ionic.post_wqe_rma_single<provider_op<Op, QueuePairIONIC>()>(laddr, lkey, raddr, rkey,
-                                                                           size, options);
-#endif
-#if defined(GDA_BNXT)
-  case GDAProvider::BNXT:
-    return qp.bnxt.post_wqe_rma_single<provider_op<Op, QueuePairBNXT>()>(laddr, lkey, raddr, rkey,
-                                                                         size, options);
-#endif
-#if defined(GDA_MLX5)
-  case GDAProvider::MLX5:
-    return qp.mlx5.post_wqe_rma_single<provider_op<Op, QueuePairMLX5>()>(laddr, lkey, raddr, rkey,
-                                                                         size, options);
-#endif
-  default:
-    invalid_provider();
-  }
-}
-
-template <QueuePairMux::OpCode Op, AMOFetchType Fetch, typename... Options>
+template <QueuePairMux::OpCode Op, AMOFetchType Fetch, WFCollectivity C, typename... Options>
 __device__ __forceinline__ QueuePairMux::amo_ret_t<Fetch> QueuePairMux::post_wqe_amo(
-    uintptr_t raddr, uint32_t rkey, uint64_t swap_add, uint64_t compare,
-    const ActiveWFInfo& wf_info, PostOpt<Options...> options) {
-  static_assert(Fetch != AMOFetchType::NonBlocking, "non-blocking AMOs not yet implemented");
-  switch (get_provider()) {
-#if defined(GDA_IONIC)
-  case GDAProvider::IONIC:
-    return qp.ionic.post_wqe_amo<provider_op<Op, QueuePairIONIC>(), Fetch>(
-        raddr, rkey, swap_add, compare, wf_info, options);
-#endif
-#if defined(GDA_BNXT)
-  case GDAProvider::BNXT:
-    return qp.bnxt.post_wqe_amo<provider_op<Op, QueuePairBNXT>(), Fetch>(raddr, rkey, swap_add,
-                                                                         compare, wf_info, options);
-#endif
-#if defined(GDA_MLX5)
-  case GDAProvider::MLX5:
-    return qp.mlx5.post_wqe_amo<provider_op<Op, QueuePairMLX5>(), Fetch>(raddr, rkey, swap_add,
-                                                                         compare, wf_info, options);
-#endif
-  default:
-    invalid_provider();
-  }
-}
-
-template <QueuePairMux::OpCode Op, AMOFetchType Fetch, typename... Options>
-__device__ __forceinline__ QueuePairMux::amo_ret_t<Fetch> QueuePairMux::post_wqe_amo_single(
-    uintptr_t raddr, uint32_t rkey, uint64_t swap_add, uint64_t compare,
+    uintptr_t raddr, uint32_t rkey, uint64_t swap_add, uint64_t compare, PostGroup<C> post_group,
     PostOpt<Options...> options) {
   static_assert(Fetch != AMOFetchType::NonBlocking, "non-blocking AMOs not yet implemented");
   switch (get_provider()) {
 #if defined(GDA_IONIC)
   case GDAProvider::IONIC:
-    return qp.ionic.post_wqe_amo_single<provider_op<Op, QueuePairIONIC>(), Fetch>(
-        raddr, rkey, swap_add, compare, options);
+    return qp.ionic.post_wqe_amo<provider_op<Op, QueuePairIONIC>(), Fetch>(
+        raddr, rkey, swap_add, compare, post_group, options);
 #endif
 #if defined(GDA_BNXT)
   case GDAProvider::BNXT:
-    return qp.bnxt.post_wqe_amo_single<provider_op<Op, QueuePairBNXT>(), Fetch>(
-        raddr, rkey, swap_add, compare, options);
+    return qp.bnxt.post_wqe_amo<provider_op<Op, QueuePairBNXT>(), Fetch>(
+        raddr, rkey, swap_add, compare, post_group, options);
 #endif
 #if defined(GDA_MLX5)
   case GDAProvider::MLX5:
-    return qp.mlx5.post_wqe_amo_single<provider_op<Op, QueuePairMLX5>(), Fetch>(
-        raddr, rkey, swap_add, compare, options);
+    return qp.mlx5.post_wqe_amo<provider_op<Op, QueuePairMLX5>(), Fetch>(
+        raddr, rkey, swap_add, compare, post_group, options);
 #endif
   default:
     invalid_provider();
   }
 }
 
-__device__ __forceinline__ void QueuePairMux::quiet_single() {
+template <WFCollectivity C>
+__device__ __forceinline__ void QueuePairMux::quiet(PostGroup<C> post_group) {
   switch (get_provider()) {
 #if defined(GDA_IONIC)
   case GDAProvider::IONIC:
-    return qp.ionic.quiet_single();
+    return qp.ionic.quiet(post_group);
 #endif
 #if defined(GDA_BNXT)
   case GDAProvider::BNXT:
-    return qp.bnxt.quiet_single();
+    return qp.bnxt.quiet(post_group);
 #endif
 #if defined(GDA_MLX5)
   case GDAProvider::MLX5:
-    return qp.mlx5.quiet_single();
+    return qp.mlx5.quiet(post_group);
 #endif
   default:
     invalid_provider();
