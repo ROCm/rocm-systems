@@ -39,6 +39,7 @@ rj_add_object_library(
     lds_banks/plugin.cpp
     lds_banks/bank_model.cpp
 )
+target_link_libraries(rocjitsu_plugin_lds_banks PRIVATE flatbuffers)
 
 if(ROCJITSU_ENABLE_PERFSIM_PLUGIN)
     rj_add_object_library(

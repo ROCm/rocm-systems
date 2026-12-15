@@ -198,8 +198,10 @@ A dispatch's code target comes from the `target` entry of the configuration's
 CDNA 5 defaults to gfx1250; CDNA 4 has no default, so a configuration without
 the entry, such as `gfx950_mi350x.json`, leaves the code target of a dispatch
 of a gfx950 code object invalid. The plugin treats a dispatch with an invalid
-code target on a CDNA 4 compute unit as gfx950, the only CDNA 4 target, and
-does not observe one on a CDNA 5 compute unit.
+code target and a `KernelDispatchInfo::isa_family` (the ISA family of the
+compute units that run it) of CDNA 4 as gfx950, the only CDNA 4 target. It does
+not observe a dispatch with an invalid code target and an `isa_family` of
+CDNA 5.
 
 Both targets have 64 banks of 4 bytes. An opcode's conflict period P, in
 dwords, determines its banks: dword d falls in bank d mod P. An instruction issues its lanes in phases. A
@@ -372,7 +374,9 @@ followed by one `"record":"pc"` object per instruction of the dispatched kernel
 that accesses LDS, sorted by extra cycles.
 
 A `"record":"dispatch"` object carries `complete`, which is false for a
-dispatch still running at shutdown, whose totals omit the waves still running.
+dispatch that had not finished at shutdown: a running dispatch (its totals omit
+the waves still running), a dispatch waiting to start, or a dispatch whose queue
+was cancelled.
 It also carries the dispatch's DS `issues`, `cycles`
 (the modelled cost), `ideal_cycles` (the cost of the same dwords without
 conflicts), `extra_cycles` (their difference) and `conflicted_issues`. A
@@ -381,7 +385,8 @@ kernel entry, its `mnemonic`, the same totals, the `inferred`, `misaligned` and
 `unmodelled` flags, and `worst`: the phase with the most extra cycles over all
 issues, the bank in that phase with the most distinct dwords (`residue`), and up
 to 8 of that bank's lanes with their offsets into the workgroup's LDS
-allocation. For `ds_pk_add_f16` and `ds_pk_add_bf16`, which have no phases,
+allocation. The phases of the second address set of a two-address instruction, such as
+`ds_read2_b32` or `ds_load_2addr_b32`, are numbered after those of the first. On gfx1250, `ds_pk_add_f16` and `ds_pk_add_bf16` have no phases:
 `phase` is 0, `residue` is the parity of the dwords with more active lanes (0
 even, 1 odd), and the lanes are up to 8 lanes at dwords of that parity; the
 extra cycles come from the imbalance between even and odd dwords, whatever
@@ -616,7 +621,8 @@ If no group configures a sink, the default is stderr.
 
 `KernelDispatchInfo` reports the effective LDS allocation in
 `lds_size_bytes`, the descriptor-selected `wave_size`, the configured
-execution `code_target`, and the workgroup-cluster dimensions. The code target
+execution `code_target`, the ISA family (`isa_family`) of the compute units,
+and the workgroup-cluster dimensions. The code target
 describes the simulator ISA selected for execution; it is not source-code-object
 or translation provenance.
 

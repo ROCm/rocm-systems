@@ -18,7 +18,6 @@
 #include <cstdint>
 #include <map>
 #include <mutex>
-#include <optional>
 #include <string>
 #include <unordered_map>
 
@@ -61,6 +60,7 @@ public:
 
   bool observes_sgpr_reads() const override { return false; }
   bool observes_memory_routing() const override { return true; }
+  bool observes_hot_hooks_for_wavefront(const amdgpu::Wavefront *wf) const override;
   bool observes_before_execute_instruction() const override { return false; }
   bool observes_after_execute_instruction() const override { return false; }
   bool observes_async_instruction_issued() const override { return false; }
@@ -82,9 +82,7 @@ public:
 private:
   struct DispatchState {
     KernelDispatchInfo info;
-    /// Empty until the dispatch's first wave resolves an invalid code_target;
-    /// a dispatch whose target stays empty is not reported.
-    std::optional<Target> target;
+    Target target{};
     PcMap pcs;
   };
 

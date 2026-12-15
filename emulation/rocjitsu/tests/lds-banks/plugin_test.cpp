@@ -26,22 +26,32 @@ protected:
   static constexpr uint64_t kPc = 0x1000;
   static constexpr uint64_t kEntry = 0x800;
 
-  /// @brief Builds a CU of `arch` and announces one dispatch of `code_target`
-  ///        with one wave.
-  void start(rj_code_target_id_t code_target, const char *arch = "cdna4", uint32_t wave_size = 64) {
+  /// @brief Builds a CU of `arch` and announces one dispatch of `code_target`.
+  void announce(rj_code_target_id_t code_target, const char *arch = "cdna4",
+                uint32_t wave_size = 64, std::string symbol = {}) {
     ASSERT_NO_FATAL_FAILURE(fixture.initialize(1, arch, wave_size));
     PluginSinkConfig sink_config;
     sink = &sink_config.emplace<StringSink>();
     fixture.plugin_group_ = std::make_shared<ExecutionPluginGroup>(std::move(sink_config));
-    ASSERT_TRUE(fixture.plugin_group_->add(std::make_unique<LdsBanksPlugin>()));
+    auto owned = std::make_unique<LdsBanksPlugin>();
+    plugin = owned.get();
+    ASSERT_TRUE(fixture.plugin_group_->add(std::move(owned)));
     fixture.soc->set_plugin_group(fixture.plugin_group_);
     fixture.plugin_group_->onInit();
     KernelDispatchInfo info;
     info.dispatch_id = kDispatch;
     info.code_target = code_target;
+    info.isa_family = fixture.cu()->arch();
     info.entry_pc = kEntry;
+    info.kernel_symbol = std::move(symbol);
     info.workgroup_count = 1;
     fixture.plugin_group_->onAmdgpuDispatchPacketProcessed(info);
+  }
+
+  /// @brief As announce(), then starts one wave of the dispatch.
+  void start(rj_code_target_id_t code_target, const char *arch = "cdna4", uint32_t wave_size = 64,
+             std::string symbol = {}) {
+    ASSERT_NO_FATAL_FAILURE(announce(code_target, arch, wave_size, std::move(symbol)));
     wave = fixture.cu()->dispatch_wf(0, kEntry, 104, 256, wave_size);
     ASSERT_NE(wave, nullptr);
     wave->set_dispatch_id(kDispatch);
@@ -97,6 +107,7 @@ protected:
   bool reported(std::string_view text) const { return sink->str().find(text) != std::string::npos; }
 
   PluginFixture fixture;
+  LdsBanksPlugin *plugin = nullptr;
   StringSink *sink = nullptr;
   amdgpu::Wavefront *wave = nullptr;
   std::array<uint64_t, 64> addresses{};
@@ -113,6 +124,45 @@ TEST_F(LdsBanksPluginTest, Gfx950DispatchReportsConflict) {
   EXPECT_TRUE(reported("\"extra_cycles\":1,")) << sink->str();
 }
 
+// lds_offsets are relative to the workgroup's LDS allocation.
+TEST_F(LdsBanksPluginTest, WorstLanesAndOffsets) {
+  ASSERT_NO_FATAL_FAILURE(start(ROCJITSU_CODE_TARGET_GFX950));
+  wave->set_lds_base(256);
+  auto access = read_b32(0x3ull << 32);
+  addresses[32] = 260;
+  addresses[33] = 388;
+  route(access);
+  finish();
+  EXPECT_TRUE(reported("\"worst\":{\"extra_cycles\":1,\"phase\":1,\"residue\":1,"
+                       "\"lanes\":[32,33],\"lds_offsets\":[4,132]}"))
+      << sink->str();
+}
+
+TEST_F(LdsBanksPluginTest, Gfx950WaveObservesHotHooks) {
+  ASSERT_NO_FATAL_FAILURE(start(ROCJITSU_CODE_TARGET_GFX950));
+  EXPECT_TRUE(plugin->observes_hot_hooks_for_wavefront(wave));
+  EXPECT_FALSE(plugin->observes_hot_hooks_for_wavefront(nullptr));
+  finish();
+  EXPECT_FALSE(plugin->observes_hot_hooks_for_wavefront(wave));
+}
+
+TEST_F(LdsBanksPluginTest, Gfx942WaveObservesNoHotHooks) {
+  ASSERT_NO_FATAL_FAILURE(start(ROCJITSU_CODE_TARGET_GFX942));
+  EXPECT_FALSE(plugin->observes_hot_hooks_for_wavefront(wave));
+}
+
+TEST_F(LdsBanksPluginTest, KernelSymbolIsValidJson) {
+  ASSERT_NO_FATAL_FAILURE(start(ROCJITSU_CODE_TARGET_GFX950, "cdna4", 64, "k\xc3\xa9\x01"));
+  finish();
+  EXPECT_TRUE(reported("\"kernel_symbol\":\"k\\u00E9\\u0001\"")) << sink->str();
+}
+
+TEST_F(LdsBanksPluginTest, InvalidUtf8KernelSymbolIsReplaced) {
+  ASSERT_NO_FATAL_FAILURE(start(ROCJITSU_CODE_TARGET_GFX950, "cdna4", 64, "k\xff"));
+  finish();
+  EXPECT_TRUE(reported("\"kernel_symbol\":\"?\"")) << sink->str();
+}
+
 TEST_F(LdsBanksPluginTest, Gfx942IsNotObserved) {
   ASSERT_NO_FATAL_FAILURE(start(ROCJITSU_CODE_TARGET_GFX942));
   route(read_b32());
@@ -127,6 +177,14 @@ TEST_F(LdsBanksPluginTest, Cdna4WithoutCodeTargetIsGfx950) {
   route(read_b32());
   finish();
   EXPECT_TRUE(reported("\"extra_cycles\":1,")) << sink->str();
+}
+
+// A dispatch whose AQL packet has the barrier bit set is processed before any of
+// its waves start, and can wait for its predecessor until shutdown.
+TEST_F(LdsBanksPluginTest, Cdna4WithoutCodeTargetReportedBeforeFirstWave) {
+  ASSERT_NO_FATAL_FAILURE(announce(ROCJITSU_CODE_TARGET_INVALID));
+  fixture.plugin_group_->onShutdown();
+  EXPECT_TRUE(reported("\"record\":\"dispatch\",\"complete\":false")) << sink->str();
 }
 
 TEST_F(LdsBanksPluginTest, Cdna5WithoutCodeTargetIsNotObserved) {
@@ -217,7 +275,9 @@ TEST_F(LdsBanksPluginTest, Gfx950RequestPastAllocationIsNotCosted) {
   access.lds_allocation = amdgpu::LdsAllocationRange::from_size(0, 256);
   route(access);
   finish();
-  EXPECT_TRUE(reported("\"mnemonic\":\"ds_read_b64\",\"issues\":1")) << sink->str();
+  EXPECT_TRUE(reported("\"mnemonic\":\"ds_read_b64\",\"issues\":1,\"cycles\":1,"
+                       "\"ideal_cycles\":1,\"extra_cycles\":0,"))
+      << sink->str();
   EXPECT_TRUE(reported("\"inferred\":false")) << sink->str();
 }
 
@@ -247,6 +307,20 @@ TEST_F(LdsBanksPluginTest, Gfx1250LoadOfNoWholeElementIsNotCosted) {
                        "\"ideal_cycles\":2,\"extra_cycles\":1,"))
       << sink->str();
   EXPECT_TRUE(reported("\"inferred\":false")) << sink->str();
+}
+
+// Lane 1's ds_load_b64 at byte 2044 of a 2 KiB LDS allocation transfers one dword,
+// in lane 0's bank.
+TEST_F(LdsBanksPluginTest, Gfx1250LoadOfOneWholeElementIsInferred) {
+  ASSERT_NO_FATAL_FAILURE(start(ROCJITSU_CODE_TARGET_GFX1250, "cdna5", 32));
+  auto access = access1250("ds_load_b64", 8, 0x3);
+  addresses[0] = 252;
+  addresses[1] = 2044;
+  route(access);
+  finish();
+  EXPECT_TRUE(reported("\"mnemonic\":\"ds_load_b64\",\"issues\":1,"));
+  EXPECT_TRUE(reported("\"extra_cycles\":1,\"conflicted_issues\":1,\"inferred\":true"))
+      << sink->str();
 }
 
 // A lane that transfers nothing does not lower the common alignment: lanes 0

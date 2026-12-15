@@ -4,9 +4,10 @@
 #include "rocjitsu/vm/plugins/lds_banks/plugin.h"
 
 #include "rocjitsu/isa/instruction.h"
-#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/plugins/memory_access_observation.h"
+
+#include "flatbuffers/util.h"
 
 #include <algorithm>
 #include <array>
@@ -19,28 +20,27 @@
 namespace rocjitsu::plugins::lds_banks {
 namespace {
 
-std::string json_escape(std::string_view value) {
+/// @brief A JSON string literal of `value`, or of "?" when `value` is not valid UTF-8.
+std::string json_string(const std::string &value) {
   std::string out;
-  out.reserve(value.size());
-  for (const unsigned char character : value) {
-    if (character == '"' || character == '\\') {
-      out += '\\';
-      out += static_cast<char>(character);
-    } else if (character < 0x20) {
-      out += std::format("\\u{:04x}", character);
-    } else {
-      out += static_cast<char>(character);
-    }
-  }
+  if (!flatbuffers::EscapeString(value.c_str(), value.size(), &out, /*allow_non_utf8=*/false,
+                                 /*natural_utf8=*/false))
+    out = "\"?\"";
   return out;
 }
 
-std::optional<Target> target_of(rj_code_target_id_t code_target) {
-  switch (code_target) {
+std::optional<Target> target_of(const KernelDispatchInfo &info) {
+  switch (info.code_target) {
   case ROCJITSU_CODE_TARGET_GFX950:
     return Target::Gfx950;
   case ROCJITSU_CODE_TARGET_GFX1250:
     return Target::Gfx1250;
+  case ROCJITSU_CODE_TARGET_INVALID:
+    // code_target is invalid when the configuration's vm section has no target.
+    // gfx950 is the only CDNA 4 target; CDNA 5 may be gfx1250 or gfx1251.
+    if (info.isa_family == IsaFamily::Cdna4)
+      return Target::Gfx950;
+    [[fallthrough]];
   default:
     return std::nullopt;
   }
@@ -125,13 +125,13 @@ LdsBanksPlugin::LdsBanksPlugin(const char * /*config_json*/) : ExecutionPlugin("
 LdsBanksPlugin::~LdsBanksPlugin() { onShutdown(); }
 
 void LdsBanksPlugin::onAmdgpuDispatchPacketProcessed(const KernelDispatchInfo &info) {
-  const auto target = target_of(info.code_target);
-  if (!target && info.code_target != ROCJITSU_CODE_TARGET_INVALID)
+  const auto target = target_of(info);
+  if (!target)
     return;
   std::lock_guard lock(mutex_);
   DispatchState &state = dispatches_[info.dispatch_id];
   state.info = info;
-  state.target = target;
+  state.target = *target;
 }
 
 void LdsBanksPlugin::onAmdgpuWavefrontDispatched(amdgpu::Wavefront &wf) {
@@ -140,15 +140,13 @@ void LdsBanksPlugin::onAmdgpuWavefrontDispatched(amdgpu::Wavefront &wf) {
   wf.set_plugin_state(slot_index(), nullptr);
   std::lock_guard lock(mutex_);
   const auto dispatch = dispatches_.find(wf.dispatch_id());
-  if (dispatch == dispatches_.end())
-    return;
-  auto &target = dispatch->second.target;
-  // code_target is invalid when the configuration's vm section has no target.
-  // gfx950 is the only CDNA 4 target; CDNA 5 may be gfx1250 or gfx1251.
-  if (!target && wf.cu().arch() == rocjitsu::IsaFamily::Cdna4)
-    target = Target::Gfx950;
-  if (target)
-    wf.set_plugin_state(slot_index(), std::make_unique<LdsBanksWavefrontState>(*target));
+  if (dispatch != dispatches_.end())
+    wf.set_plugin_state(slot_index(),
+                        std::make_unique<LdsBanksWavefrontState>(dispatch->second.target));
+}
+
+bool LdsBanksPlugin::observes_hot_hooks_for_wavefront(const amdgpu::Wavefront *wf) const {
+  return wf != nullptr && wf->has_plugin_state(slot_index());
 }
 
 void LdsBanksPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessObservation &access,
@@ -240,7 +238,7 @@ void LdsBanksPlugin::onAmdgpuWavefrontHalted(amdgpu::Wavefront &wf) {
       for (const auto &[pc, stats] : state->pcs)
         dispatch->second.pcs[pc].merge(stats);
   }
-  state->pcs.clear();
+  wf.clear_plugin_state(slot_index());
 }
 
 void LdsBanksPlugin::onAmdgpuWavefrontCancelled(amdgpu::Wavefront &wf) {
@@ -253,16 +251,14 @@ void LdsBanksPlugin::onAmdgpuDispatchExecutionEnd(uint32_t dispatch_id) {
   if (dispatch == dispatches_.end())
     return;
   dispatch->second.info.dispatch_id = dispatch_id;
-  if (dispatch->second.target)
-    emit(dispatch->second, true);
+  emit(dispatch->second, true);
   dispatches_.erase(dispatch);
 }
 
 void LdsBanksPlugin::onShutdown() {
   std::lock_guard lock(mutex_);
   for (const auto &[id, state] : dispatches_)
-    if (state.target)
-      emit(state, false);
+    emit(state, false);
   dispatches_.clear();
 }
 
@@ -283,11 +279,11 @@ void LdsBanksPlugin::emit(const DispatchState &state, bool complete) {
     const uint64_t rhs_extra = rhs->second.cycles - rhs->second.ideal_cycles;
     return lhs_extra != rhs_extra ? lhs_extra > rhs_extra : lhs->first < rhs->first;
   });
-  const std::string head = std::format(
-      "{{\"schema\":\"rocjitsu.lds_banks.v1\",\"dispatch_id\":{},\"kernel_name\":\"{}\","
-      "\"kernel_symbol\":\"{}\"",
-      info.dispatch_id, json_escape(info.kernelNameOrUnknown()),
-      json_escape(info.kernelSymbolOrUnknown()));
+  const std::string head =
+      std::format("{{\"schema\":\"rocjitsu.lds_banks.v1\",\"dispatch_id\":{},\"kernel_name\":{},"
+                  "\"kernel_symbol\":{}",
+                  info.dispatch_id, json_string(info.kernelNameOrUnknown()),
+                  json_string(info.kernelSymbolOrUnknown()));
   sink().write(std::format("{},\"record\":\"dispatch\",\"complete\":{},\"workgroups\":{},"
                            "\"issues\":{},\"cycles\":{},\"ideal_cycles\":{},"
                            "\"extra_cycles\":{},\"conflicted_issues\":{}}}\n",
@@ -305,14 +301,14 @@ void LdsBanksPlugin::emit(const DispatchState &state, bool complete) {
           std::format("{}{}", separator, stats.worst.addresses[index] - stats.worst_lds_base);
     }
     sink().write(std::format(
-        "{},\"record\":\"pc\",\"pc\":\"0x{:x}\",\"offset\":\"{}0x{:x}\",\"mnemonic\":\"{}\","
+        "{},\"record\":\"pc\",\"pc\":\"0x{:x}\",\"offset\":\"{}0x{:x}\",\"mnemonic\":{},"
         "\"issues\":{},\"cycles\":{},\"ideal_cycles\":{},\"extra_cycles\":{},"
         "\"conflicted_issues\":{},\"inferred\":{},\"misaligned\":{},\"unmodelled\":{},"
         "\"worst\":{{\"extra_cycles\":{},\"phase\":{},\"residue\":{},\"lanes\":[{}],"
         "\"lds_offsets\":[{}]}}}}\n",
         head, item->first, before_entry ? "-" : "",
         before_entry ? info.entry_pc - item->first : item->first - info.entry_pc,
-        json_escape(stats.mnemonic), stats.issues, stats.cycles, stats.ideal_cycles,
+        json_string(stats.mnemonic), stats.issues, stats.cycles, stats.ideal_cycles,
         stats.cycles - stats.ideal_cycles, stats.conflicted_issues, stats.inferred,
         stats.misaligned, stats.unmodelled, stats.worst.extra_cycles, stats.worst.phase,
         stats.worst.residue, lanes, offsets));

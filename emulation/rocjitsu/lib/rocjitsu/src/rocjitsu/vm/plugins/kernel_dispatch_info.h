@@ -4,6 +4,7 @@
 #pragma once
 
 #include "rocjitsu/code/rj_code.h"
+#include "rocjitsu/isa/isa_family.h"
 
 #include <cstdint>
 #include <string>
@@ -22,6 +23,8 @@ struct KernelDispatchInfo {
   uint32_t lds_size_bytes = 0;
   uint32_t wave_size = 0;
   rj_code_target_id_t code_target = ROCJITSU_CODE_TARGET_INVALID;
+  /// ISA family of the compute units that run the dispatch.
+  IsaFamily isa_family = IsaFamily::Invalid;
   uint32_t grid_size_x = 0, grid_size_y = 0, grid_size_z = 0;
   uint32_t workgroup_size_x = 0, workgroup_size_y = 0, workgroup_size_z = 0;
   uint32_t cluster_size_x = 1, cluster_size_y = 1, cluster_size_z = 1;

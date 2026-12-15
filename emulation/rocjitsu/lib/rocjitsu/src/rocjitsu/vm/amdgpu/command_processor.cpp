@@ -3985,6 +3985,7 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
   info.entry_pc = dp.kernel_entry_pc;
   info.kernel_name = "PM4 compute";
   info.code_target = cus_[0]->config().target;
+  info.isa_family = cus_[0]->arch();
   info.lds_size_bytes = dp.group_segment_fixed_size;
   info.wave_size = dp.kernel_wave_size;
   info.grid_size_x = dp.grid_size_x;
@@ -5068,6 +5069,7 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   dispatch_info.wave_size = wave_size;
   dispatch_info.code_target =
       cus_.empty() ? ROCJITSU_CODE_TARGET_INVALID : cus_[0]->config().target;
+  dispatch_info.isa_family = cus_.empty() ? rocjitsu::IsaFamily::Invalid : cus_[0]->arch();
   dispatch_info.grid_size_x = pkt.grid_size_x;
   dispatch_info.grid_size_y = pkt.grid_size_y;
   dispatch_info.grid_size_z = pkt.grid_size_z;

@@ -431,6 +431,17 @@ TEST(LdsBankModel, AtomicLanesOnOneDwordAreUnmodelled) {
   EXPECT_TRUE(issue_cost(Target::Gfx1250, dual.ds).unmodelled);
 }
 
+// An LDS atomic not aligned to its size faults, so 64-bit atomics on distinct
+// dwords do not overlap.
+TEST(LdsBankModel, Gfx950DisjointAtomicsAreModelled) {
+  Issue disjoint("ds_add_u64", false, 64, 8, [](uint32_t lane) { return 8 * lane; });
+  disjoint.ds.atomic = AtomicKind::Integer;
+  EXPECT_FALSE(issue_cost(Target::Gfx950, disjoint.ds).unmodelled);
+  Issue shared("ds_add_u64", false, 64, 8, [](uint32_t lane) { return lane < 2 ? 0 : 8 * lane; });
+  shared.ds.atomic = AtomicKind::Integer;
+  EXPECT_TRUE(issue_cost(Target::Gfx950, shared.ds).unmodelled);
+}
+
 TEST(LdsBankModel, Gfx1250StoreB96At8Bytes) {
   const auto cost = cost1250("ds_store_b96", false, 12, pair(0, 8, 64, 8));
   EXPECT_EQ(cost.extra_cycles(), 0u);
