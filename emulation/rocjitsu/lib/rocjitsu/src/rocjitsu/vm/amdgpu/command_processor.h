@@ -1159,7 +1159,7 @@ private:
   bool packed_tid_ = false;
   // Whether the ISA has cluster barriers (gfx1250), which batches_cu_quanta()
   // must then resolve at the same point however many host threads run a CU.
-  bool cluster_barriers_ = false;
+  bool has_cluster_barriers_ = false;
   uint32_t next_dispatch_id_ = 1;
   // Step between successive dispatch ids from this CP. Set to the XCD count when
   // the SoC wires the topology so no two XCDs ever mint the same id.

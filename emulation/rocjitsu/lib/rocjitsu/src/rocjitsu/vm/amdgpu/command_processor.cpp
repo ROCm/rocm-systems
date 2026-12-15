@@ -351,7 +351,7 @@ void CommandProcessor::configure_for_arch(rocjitsu::IsaFamily arch) {
                 arch == rocjitsu::IsaFamily::Rdna3_5 || arch == rocjitsu::IsaFamily::Rdna4 ||
                 arch == rocjitsu::IsaFamily::Cdna5;
   const bool was_batched = batches_cu_quanta();
-  cluster_barriers_ = arch == rocjitsu::IsaFamily::Cdna5;
+  has_cluster_barriers_ = arch == rocjitsu::IsaFamily::Cdna5;
   if (batches_cu_quanta() != was_batched) {
     switch_cu_dispatch_drivers(was_batched);
   }
@@ -646,7 +646,7 @@ void CommandProcessor::set_dispatch_threads(uint32_t threads) {
 
 bool CommandProcessor::batches_cu_quanta() const {
   return exec_mode_ == simdojo::ExecMode::FUNCTIONAL &&
-         (dispatch_threads_ > 1 || xcd_peers_.size() > 1 || cluster_barriers_);
+         (dispatch_threads_ > 1 || xcd_peers_.size() > 1 || has_cluster_barriers_);
 }
 
 void CommandProcessor::set_cu_dispatch_driver(ComputeUnitCore &cu) {
