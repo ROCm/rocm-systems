@@ -892,6 +892,18 @@ memory:
   Unit_hipMemcpyBatchAsync_AdjacentEntries_FailIdx_Swap:
     <<: *level_default
     tags: [transfer]
+  Unit_hipMemcpyBatchAsync_AdjacentEntries_Ops:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyBatchAsync_AdjacentEntries_IndividualHints:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyBatchAsync_AdjacentEntries_CrossesCutoff:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyBatchAsync_AdjacentEntries_Graph:
+    <<: *level_default
+    tags: [transfer]
   Unit_hipMemcpyBatchAsync_NestedBufferViews:
     <<: *level_default
     tags: [transfer]
