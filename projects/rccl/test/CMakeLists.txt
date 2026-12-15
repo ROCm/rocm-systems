@@ -333,6 +333,8 @@ if(BUILD_TESTS)
     device/DdaAllReduceFabricLL128PeerParTests.cpp
     # Also in rccl-UnitTestsFixtures; this copy runs the production b128 user-buffer loads and stores.
     device/DdaAllGatherFabricLL128Tests.cpp
+    # Also in rccl-UnitTestsFixtures; built here without DWORDX4_INTRINSICS_FORCE_OFF, so it runs the b128 paths.
+    device/DdaAllGatherAllToAllFabricLLTests.cpp
     NetPluginReloadTests.cpp
     GinPluginInitFailTests.cpp
     GinRmaPluginVersionTests.cpp
@@ -512,6 +514,7 @@ if(BUILD_TESTS)
       device/DdaLL128ArchGeometryTests.cpp
       device/DdaReduceScatterFabricLL128PeerParTests.cpp
       device/DdaAllGatherFabricLL128Tests.cpp
+      device/DdaAllGatherAllToAllFabricLLTests.cpp
       device/TestTDM.cpp
       device/TestTdmCopy.cpp
       device/TestTdmReduceCopy.cpp

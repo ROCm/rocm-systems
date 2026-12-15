@@ -88,6 +88,8 @@ test_categories:
       - "DdaAllReduceFabricLL.*"
       - "DdaAllReduceFabricLL128PeerPar.*"
       - "DdaAllGatherFabricLL128.*"
+      - "DdaAllGatherFabricLL.*"
+      - "DdaAllToAllFabricLL.*"
       - "DIVUP.*"
       - "ROUNDUP.*"
       - "ALIGN_POWER.*"
