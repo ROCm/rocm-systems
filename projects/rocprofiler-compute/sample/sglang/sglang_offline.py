@@ -29,6 +29,27 @@ PROMPTS = [
 ]
 
 
+def load_framework_env(path="/opt/framework.env"):
+    if not os.path.isfile(path):
+        return
+    with open(path, encoding="utf-8") as env_file:
+        for raw in env_file:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            key, separator, value = line.partition("=")
+            if not separator:
+                continue
+            os.environ.setdefault(key.strip(), value)
+
+
+def env_flag(name):
+    value = os.environ.get(name)
+    if value is None or value == "1":
+        return 1
+    return 0
+
+
 def is_local_model(path):
     return os.path.isdir(path) and os.path.isfile(os.path.join(path, "config.json"))
 
@@ -51,20 +72,37 @@ def resolve_model(model, weights):
 
 
 def parse_args():
+    load_framework_env()
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model", default=DEFAULT_MODEL)
-    parser.add_argument("--model-weights", default="")
-    parser.add_argument("--gpus", type=int, default=1)
+    parser.add_argument("--model", default=os.environ.get("MODEL", DEFAULT_MODEL))
+    parser.add_argument("--model-weights", default=os.environ.get("MODEL_WEIGHTS", ""))
+    parser.add_argument("--gpus", type=int, default=int(os.environ.get("GPUS", "1")))
+    parser.add_argument(
+        "--context-length",
+        type=int,
+        default=int(os.environ.get("CONTEXT_LENGTH", "4096")),
+    )
+    parser.add_argument(
+        "--mem-fraction-static",
+        type=float,
+        default=float(os.environ.get("MEM_FRACTION_STATIC", "0.5")),
+    )
+    parser.add_argument(
+        "--disable-cuda-graph",
+        type=int,
+        choices=(0, 1),
+        default=env_flag("DISABLE_CUDA_GRAPH"),
+    )
     return parser.parse_args()
 
 
-def load_in_process_runner(model_path):
+def load_in_process_runner(model_path, args):
     server_args = ServerArgs(
         model_path=model_path,
         tp_size=1,
-        context_length=4096,
-        mem_fraction_static=0.5,
-        disable_cuda_graph=True,
+        context_length=args.context_length,
+        mem_fraction_static=args.mem_fraction_static,
+        disable_cuda_graph=bool(args.disable_cuda_graph),
         log_level="error",
     )
     server_args.resolve_once()
@@ -126,7 +164,7 @@ def main():
     if args.gpus != 1:
         raise SystemExit("in-process SGLang requires --gpus 1")
     model = resolve_model(args.model, args.model_weights.strip())
-    model_runner, tokenizer = load_in_process_runner(model)
+    model_runner, tokenizer = load_in_process_runner(model, args)
     completions = generate_completions(
         model_runner,
         tokenizer,
