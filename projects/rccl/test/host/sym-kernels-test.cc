@@ -791,6 +791,45 @@ TEST_F(SymKernelMicrotest, HierLaunch_AllReduceSettings) {
   EXPECT_FALSE(arTuning(1 << 20));
 }
 
+// Four nodes and up take three levels from 32 MiB; two nodes only when NCCL_SYM_HIER_AR_LEVELS asks.
+TEST_F(SymKernelMicrotest, HierLaunch_AllReduceThreeLevelSettings) {
+  SetTdmCapableArch(comm_.get());
+  comm_->hasMloPart = true;
+  comm_->symkState.kcomm.hierChunkSize = ncclSymkHierMaxChunkBytes;
+  comm_->symkState.kcomm.hierNodeSize = 8;
+  comm_->nRanks = 32;
+  struct ncclSymkHierTuning t;
+  auto arTuning = [&](size_t nBytes) {
+    return ncclSymkHierLaunchTuning(comm_.get(), ncclSymkKernelId_AllReduce_HierLsaLDST, nBytes, /*nBlocks=*/1, &t);
+  };
+  ASSERT_TRUE(arTuning((size_t(32) << 20) - 1));
+  EXPECT_EQ(t.levels, 2);
+  ASSERT_TRUE(arTuning(size_t(32) << 20));
+  EXPECT_EQ(t.levels, 3);
+  EXPECT_EQ(t.blocks, 64);
+  EXPECT_EQ(t.threads, 256);
+  EXPECT_FALSE(t.pipeline);
+  EXPECT_EQ(t.chunkBytes, 32u << 10);
+  ASSERT_TRUE(arTuning(size_t(256) << 20));
+  EXPECT_EQ(t.levels, 3);
+  EXPECT_EQ(t.blocks, 64);
+  EXPECT_TRUE(t.pipeline);
+  ASSERT_TRUE(arTuning((size_t(256) << 20) + 1));
+  EXPECT_EQ(t.blocks, 88);
+  EXPECT_EQ(t.threads, 256);
+  EXPECT_EQ(t.chunkBytes, 32u << 10);
+
+  comm_->nRanks = 16;
+  ASSERT_TRUE(arTuning(size_t(1) << 30));
+  EXPECT_EQ(t.levels, 2);
+  EXPECT_EQ(t.blocks, 88);
+  EXPECT_EQ(t.threads, 512);
+  g_loadParam = ParamOverride({{"SYM_HIER_AR_LEVELS", 3}});
+  ASSERT_TRUE(arTuning(size_t(1) << 30));
+  EXPECT_EQ(t.levels, 3);
+  EXPECT_EQ(t.threads, 256);
+}
+
 // The mask drops the hierarchical kernels across LSA teams, so the groups that open their window must be 0 too.
 TEST_F(SymKernelMaskTest, HierGroups_LsaTeamSmallerThanTheComm_NoGroups) {
   SetTdmCapableArch(comm_.get());

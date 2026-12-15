@@ -570,15 +570,23 @@ bool ncclSymkHierLaunchTuning(struct ncclComm* comm, enum ncclSymkKernelId kerne
   case ncclSymkKernelId_AllReduce_HierLsaLDST: {
     if (!ncclSymkHierAvailable(comm)) return false;
     bool big = nBytes > (size_t(64) << 20);
-    tuning->blocks = big ? 88 : 64;
-    tuning->threads = big ? ncclSymkHierArMaxThreads : ncclSymkMaxThreads;
     tuning->pipeline = big;
-    int levels = 2;
+    int hierNodeSize = comm->symkState.kcomm.hierNodeSize;
+    int nHierNodes = hierNodeSize > 0 ? comm->nRanks / hierNodeSize : 1;
+    int levels = nHierNodes >= 4 && nBytes >= (size_t(32) << 20) ? 3 : 2;
     int64_t levelsOverride = ncclParamSymHierArLevels();
     if (levelsOverride == 2 || levelsOverride == 3) levels = int(levelsOverride);
-    tuning->levels = levels == 3 && comm->symkState.kcomm.hierNodeSize > 0 ? 3 : 2;
-    // The three-level AllReduce syncs with its peers every round, so it takes larger rounds: 128K over 32K on 2 nodes.
-    size_t chunkBytes = big && tuning->levels == 2 ? 32 << 10 : 128 << 10;
+    tuning->levels = levels == 3 && hierNodeSize > 0 ? 3 : 2;
+    size_t chunkBytes;
+    if (tuning->levels == 3) {
+      tuning->blocks = nBytes > (size_t(256) << 20) ? 88 : 64;
+      tuning->threads = ncclSymkMaxThreads;
+      chunkBytes = 32 << 10;
+    } else {
+      tuning->blocks = big ? 88 : 64;
+      tuning->threads = big ? ncclSymkHierArMaxThreads : ncclSymkMaxThreads;
+      chunkBytes = big ? 32 << 10 : 128 << 10;
+    }
     tuning->chunkBytes = ncclSymkHierFitChunk(comm, chunkOverride > 0 ? chunkOverride : chunkBytes);
     int64_t pipelineOverride = ncclParamSymHierPipeline();
     if (pipelineOverride >= 0) tuning->pipeline = pipelineOverride != 0;
