@@ -44,10 +44,6 @@ Pre-built simulator configs are in `configs/`:
 | `gfx1200_rx9060xt.json` | Radeon RX 9060 XT 16 GB with 32 compute units (standalone simulation) |
 | `gfx1201_r9700.json` | Single RDNA4 GPU (standalone simulation) |
 
-The RX 9060 XT profile uses simulator defaults for queue counts, L2 cache line size,
-and memory and compute clocks. These values have not been measured on the board.
-Automatic CPU thread allocation uses serial dispatch for this functional profile.
-
 For scripts that used the retired `gfx950_mi355x*.json` files, use the corresponding `gfx950_mi350x*.json` paths. All three configurations describe the MI350X (PCI device ID `0x75a0`).
 
 Existing HIP test builds can retain the retired single-GPU path in `CMakeCache.txt`.
