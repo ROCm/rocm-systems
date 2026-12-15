@@ -24,6 +24,7 @@
 #include "../../../common/LogCapture.hpp"
 #include "../../../common/ProcessIsolatedTestRunner.hpp"
 #include "AsanCheck.h"
+#include "HostAllocLedger.h"
 #include "fakes/gdr_peermem_fakes.h"
 #include "fakes/gdr_probe_fakes.h"
 #include "fakes/hip_fakes.h"
@@ -32,7 +33,18 @@
 #include "net-ib-cast-test-common.h"
 #include "fakes/param_redirect.h"
 
+// gin.cc's ncclCalloc/ncclIbMalloc/free go through g_hostAllocs, so a test can see what a failure exit leaves behind.
+#pragma push_macro("ncclCalloc")
+#pragma push_macro("ncclIbMalloc")
+#undef ncclCalloc
+#undef ncclIbMalloc
+#define ncclCalloc(...) g_hostAllocs.Calloc(__VA_ARGS__, __FILE__, __LINE__, __func__)
+#define ncclIbMalloc(...) g_hostAllocs.Malloc(__VA_ARGS__, __FILE__, __LINE__, __func__)
+#define free(ptr) g_hostAllocs.Free(ptr)
 #include NET_IB_CAST_GIN_CC_PATH
+#undef free
+#pragma pop_macro("ncclIbMalloc")
+#pragma pop_macro("ncclCalloc")
 // gin.cc brings the devices up through init.cc; compiled here so TearDown can reset its netRefCount.
 #include "transport/net_ib_cast/NetIbCastInit.h"
 
@@ -89,6 +101,11 @@ class NetIbCastGinMicrotest : public ::testing::Test {
     ResetSocketFakes();
     ResetGdrPeermemFakes();
     ResetGdrProbeFakes();
+    EXPECT_EQ(g_hostAllocs.badFrees, 0) << g_hostAllocs.Summary();
+    for (const auto& allocation : g_hostAllocs.live) {
+      std::free(allocation.first);
+    }
+    g_hostAllocs.Reset();
   }
 
   // An MR per registration, so lkey/rkey tell the registrations apart.
@@ -480,9 +497,12 @@ TEST_F(NetIbCastGinConnectMicrotest, Connect_RetriesUntilBothSidesAreUpAndFillsT
   int h0, h1;
   void* handles[2] = {&h0, &h1};
   void* collComm = nullptr;
-  ASSERT_EQ(IbCastRmaIbProxy.connect(&netConfig_, handles, 2, 1, &lComm_, &collComm, nullptr), ncclSuccess);
+  volatile uint32_t abortFlag = 0;
+  ASSERT_EQ(IbCastRmaIbProxy.connect(&netConfig_, handles, 2, 1, &lComm_, &collComm, &abortFlag), ncclSuccess);
   auto* c = static_cast<struct CastIbGinCollComm*>(collComm);
   ASSERT_NE(c, nullptr);
+  // Kept so the all-gather and the context build can stop on abort.
+  EXPECT_EQ(c->abortFlag, &abortFlag);
   EXPECT_EQ(c->rank, 1);
   EXPECT_EQ(c->nranks, 2);
   EXPECT_EQ(c->ctx, &netConfig_);
@@ -533,10 +553,10 @@ TEST_F(NetIbCastGinConnectMicrotest, Connect_GinTrafficClassWinsOverTheIbOne) {
   void* collComm = nullptr;
   params_.Set("IB_TC", 40);
   ASSERT_EQ(IbCastGinIbConnect(&netConfig_, handles, 2, 0, &lComm_, &collComm, nullptr), ncclSuccess);
-  free(collComm);
+  g_hostAllocs.Free(collComm);
   params_.Set("GIN_IB_TC", 104);
   ASSERT_EQ(IbCastGinIbConnect(&netConfig_, handles, 2, 0, &lComm_, &collComm, nullptr), ncclSuccess);
-  free(collComm);
+  g_hostAllocs.Free(collComm);
   EXPECT_EQ(connectTcs_, (std::vector<int>{40, 104}));
 }
 
@@ -570,7 +590,8 @@ TEST_F(NetIbCastGinConnectMicrotest, Connect_AcceptFailure_ClosesTheSendComm) {
 
 TEST_F(NetIbCastGinMicrotest, CloseColl_NullIsANoOpAndCloseErrorsArePassedUp) {
   EXPECT_EQ(IbCastGinIbCloseColl(nullptr), ncclSuccess);
-  auto* c = static_cast<struct CastIbGinCollComm*>(calloc(1, sizeof(struct CastIbGinCollComm)));
+  struct CastIbGinCollComm* c = nullptr;
+  ASSERT_EQ(g_hostAllocs.Calloc(&c, 1), ncclSuccess);
   c->recvComm = recv_.get();
   c->sendComm = send_.get();
   {
@@ -580,16 +601,18 @@ TEST_F(NetIbCastGinMicrotest, CloseColl_NullIsANoOpAndCloseErrorsArePassedUp) {
   c->recvComm = nullptr;
   ScopedHook closeSend(g_ibCastCloseSend, [](void*) { return ncclSystemError; });
   EXPECT_EQ(IbCastGinIbCloseColl(c), ncclSystemError);
-  free(c);
+  g_hostAllocs.Free(c);
   // With neither comm there is nothing to close.
-  c = static_cast<struct CastIbGinCollComm*>(calloc(1, sizeof(struct CastIbGinCollComm)));
+  ASSERT_EQ(g_hostAllocs.Calloc(&c, 1), ncclSuccess);
   EXPECT_EQ(IbCastGinIbCloseColl(c), ncclSuccess);
   EXPECT_EQ(closeSend.calls, 1);
 }
 
 TEST_F(NetIbCastGinMicrotest, RmaProxyCloseColl_FreesTheCollComm) {
-  void* c = calloc(1, sizeof(struct CastIbGinCollComm));
+  struct CastIbGinCollComm* c = nullptr;
+  ASSERT_EQ(g_hostAllocs.Calloc(&c, 1), ncclSuccess);
   EXPECT_EQ(IbCastRmaIbProxyCloseColl(c), ncclSuccess);
+  EXPECT_TRUE(g_hostAllocs.live.empty());
 }
 
 // The context: every rank's handle is exchanged, then one send and one recv comm per peer per
@@ -609,10 +632,10 @@ class NetIbCastGinContextMicrotest : public NetIbCastGinRingMicrotest {
   void TearDown() override {
     for (struct IbCastRmaIbProxyCtx* c : contexts_) {
       for (int i = 0; i < c[0].nContexts; i++) {
-        free(c[i].fullSendComm);
-        free(c[i].fullRecvComm);
+        g_hostAllocs.Free(c[i].fullSendComm);
+        g_hostAllocs.Free(c[i].fullRecvComm);
       }
-      free(c);
+      g_hostAllocs.Free(c);
     }
     NetIbCastGinRingMicrotest::TearDown();
   }
@@ -842,7 +865,6 @@ TEST_F(NetIbCastGinContextMicrotest, CreateContext_KnownBug_FailureLeavesConnect
 
 // ncclCommAbort while connecting the per-peer comms: the context build gives up and closes the listener.
 TEST_F(NetIbCastGinContextMicrotest, CreateContext_Aborted_StopsWaitingForAPeer) {
-  if (kAsan) GTEST_SKIP() << "a failure past the peer-comm arrays leaks them";
   cComm_.allGather = HandleAllGather;
   char ring[4 * sizeof(int)];
   base_ = ring;
@@ -860,6 +882,11 @@ TEST_F(NetIbCastGinContextMicrotest, CreateContext_Aborted_StopsWaitingForAPeer)
   EXPECT_EQ(ctx, nullptr);
   EXPECT_EQ(accepts, 1);
   EXPECT_EQ(closeListen_.calls, 1);
+  // Failure exits leave the two peer-comm arrays behind (see the KnownBug test above); the context array is freed.
+  EXPECT_EQ(g_hostAllocs.live.size(), 2u);
+  for (const auto& allocation : g_hostAllocs.live) {
+    EXPECT_EQ(allocation.second, 4 * sizeof(void*));
+  }
 }
 
 TEST_F(NetIbCastGinContextMicrotest, DestroyContext_ClosesEveryPeerCommOfEveryContext) {
