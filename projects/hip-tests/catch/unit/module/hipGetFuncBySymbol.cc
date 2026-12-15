@@ -19,6 +19,8 @@
 #include <hip_test_checkers.hh>
 #include <hip_test_process.hh>
 
+#include <future>
+
 #define LEN 64
 #define SIZE LEN * sizeof(float)
 
@@ -179,6 +181,49 @@ HIP_TEST_CASE(Unit_hipGetFuncBySymbol_NegativeTests) {
 HIP_TEST_CASE(Unit_hipGetFuncBySymbol_InChildProcess) {
   hip::SpawnProc proc("hipGetFuncBySymbol_exe", true);
   REQUIRE(proc.run() == 0);
+}
+
+static __global__ void firstLookupKernel() {}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Race two first lookups of the same kernel on the same device. Loading the module
+ *    beforehand leaves only the per-kernel cache cold.
+ * Test source
+ * ------------------------
+ *  - unit/module/hipGetFuncBySymbol.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 6.2
+ */
+HIP_TEST_CASE(Unit_hipGetFuncBySymbol_ConcurrentFirstUse) {
+  int device{};
+  HIP_CHECK(hipGetDevice(&device));
+  hipFunction_t warmup{};
+  HIP_CHECK(hipGetFuncBySymbol(&warmup, reinterpret_cast<const void*>(hipKernel)));
+
+  const auto* symbol = reinterpret_cast<const void*>(firstLookupKernel);
+  hipFunction_t first{}, second{};
+  std::promise<void> ready;
+  std::promise<void> start;
+  std::thread worker([&] {
+    const auto status = hipSetDevice(device);
+    ready.set_value();
+    start.get_future().wait();
+    HIP_CHECK_THREAD(status);
+    HIP_CHECK_THREAD(hipGetFuncBySymbol(&second, symbol));
+  });
+  ready.get_future().wait();
+  start.set_value();
+  const auto status = hipGetFuncBySymbol(&first, symbol);
+  worker.join();
+  HIP_CHECK_THREAD_FINALIZE();
+  HIP_CHECK(status);
+  REQUIRE(first != nullptr);
+  REQUIRE(first == second);
+  HIP_CHECK(hipModuleLaunchKernel(first, 1, 1, 1, 1, 1, 1, 0, nullptr, nullptr, nullptr));
+  HIP_CHECK(hipDeviceSynchronize());
 }
 
 /**

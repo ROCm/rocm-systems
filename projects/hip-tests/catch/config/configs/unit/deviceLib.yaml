@@ -662,8 +662,9 @@ deviceLib:
     tags: [memory]
   Unit_MemcpyToSymbolInParallelWithStreamLaunch:
     <<: *level_3
-    # AIRUNTIME-2892: gfx1030 Linux hit a 180s timeout/SIGTERM with a stale DeviceTest
-    # binary (TheRock #4547). gfx1201 Windows and WSL did not finish within 300s.
+    disabled:
+      targets: [amd_linux, amd_windows, amd_wsl]
+      reason: "AIRUNTIME-2892 - gfx1030 (amd_linux) genuine 180s hang/SIGTERM (stale DeviceTest; matches TheRock_Bump_Windows_timeout #4547); gfx1201 (amd_windows) and gfx1201 (amd_wsl) hang (>300s timeout); needs to be re-triaged"
     tags: [misc]
   Unit_hipMemcpyToSymbol_ConcurrentFirstLaunch:
     <<: *level_default

@@ -290,13 +290,14 @@ void __hipRegisterSurface(
 
 // ================================================================================================
 void __hipRegisterManagedVar(
-    void* hipModule,  // Pointer to hip module returned from __hipRegisterFatbinary
-    void** pointer,   // Pointer to a chunk of managed memory with size \p size and alignment \p
-                      // align HIP runtime allocates such managed memory and assign it to \p pointer
-    void* init_value,  // Initial value to be copied into \p pointer
+    void* hipModule,   // Pointer to hip module returned from __hipRegisterFatbinary
+    void** pointer,    // Host accesses to the variable go through this pointer.
+    void* init_value,  // The compiler's initialized host variable.
     const char* name,  // Name of the variable in code object
     size_t size, unsigned align) {
   if (hipModule == nullptr) {
+    // No device image was registered. The original storage lives until the library unloads.
+    *pointer = init_value;
     return;
   }
   static const bool enable_deferred_loading = []() {

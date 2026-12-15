@@ -7,6 +7,7 @@
 #ifndef HIP_GLOBAL_HPP
 #define HIP_GLOBAL_HPP
 
+#include <atomic>
 #include <cstdint>
 #include <vector>
 #include <string>
@@ -41,16 +42,17 @@ class Function {
   hipError_t GetDynFunc(hipFunction_t* hfunc, hipModule_t hmod, int deviceId);
   hipError_t GetStatFunc(hipFunction_t* hfunc, int deviceId, FatBinaryInfo& fat_binary);
   hipError_t GetStatFuncAttr(hipFuncAttributes* func_attr, int deviceId, FatBinaryInfo& fat_binary);
-  void ResizeDFunc(size_t size) { dFunc_.resize(size); }
+  void ResizeDFunc(size_t size);
   FatBinarySlot* ModuleInfo() { return modules_; }
   const std::string& GetName() const { return name_; }
 
  private:
-  amd::Kernel* BuildKernel(hipModule_t hmod) const;
+  //! Caller holds the fat binary's lock for static code or DynCO::dclock_ for dynamic code.
+  amd::Kernel* GetOrCreateKernelLocked(hipModule_t hmod, int deviceId);
 
-  std::vector<amd::Kernel*> dFunc_;  //!< Per-device kernel objects; index matches g_devices
-  std::string name_;                 //!< Symbol name for kernel lookup in the program
-  FatBinarySlot* modules_;           //!< Owning fat binary; nullptr for dynamic COs
+  std::vector<std::atomic<amd::Kernel*>> dFunc_;  //!< Per-device kernels for lock-free lookup
+  std::string name_;                              //!< Symbol name for kernel lookup in the program
+  FatBinarySlot* modules_;                        //!< Owning fat binary; nullptr for dynamic COs
 };
 
 class Var {
