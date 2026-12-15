@@ -8,6 +8,18 @@ disable-model-invocation: true
 
 Run from the project root (`projects/rocshmem`). Style is `.clang-format` (Google base, 100 columns); files in `.clang-format-ignore` (dlmalloc, vendor NIC headers, SDMA opcode/packet tables, build output) are never touched. Needs clang-format >= 22; a different major version can format differently.
 
+## Getting clang-format 22
+
+Check with `clang-format-22 --version || clang-format --version`. It is not installed by default, ROCm does not ship it, and distro packages are usually older (Ubuntu 24.04 ships 18). If it is missing or older than 22, do not install anything yourself; tell the user and suggest one of:
+
+```bash
+pip install --user 'clang-format==22.*'      # no root; provides clang-format and git-clang-format
+# Debian/Ubuntu, from apt.llvm.org (provides clang-format-22 and git-clang-format-22):
+wget https://apt.llvm.org/llvm.sh && sudo bash llvm.sh 22 && sudo apt install clang-format-22
+```
+
+CI pins the version in `.pre-commit-config.yaml` (`mirrors-clang-format`); install the same major version.
+
 ## Default: format only what you changed
 
 Whole-tree formatting of an unformatted branch creates huge diffs and conflicts with `develop`. Prefer line-scoped formatting:

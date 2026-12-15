@@ -12,7 +12,7 @@
 # Usage:
 #   find-dispatch.sh <log_dir> [min_bytes]
 #
-#   <log_dir>   : e.g. ./profiles/logs-wgput-vol-buffer-unaligned
+#   <log_dir>   : e.g. ./build/profiles/logs-wgput-vol-buffer-unaligned
 #   [min_bytes] : default 1000
 #
 # Prints "<size_bytes>  <path>" sorted largest-first.

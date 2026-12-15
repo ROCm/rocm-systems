@@ -8,9 +8,9 @@ disable-model-invocation: true
 
 Run from the project root. Build configs, build env knobs and runtime env vars are in AGENTS.md.
 
-## IPC runs: set `UCX_TLS`
+## Troubleshooting: UCX transport errors on IPC runs
 
-For IPC-only runs (single node, no network, even when built with `all_backends`), if using MPI/UCX, **always** export UCX's transport list before running any test (functional, unit, or ctest), so UCX/MPI does not probe or use network transports:
+Not needed by default; the drivers and CI do not set it. Only if a single-node IPC run fails or hangs in MPI/UCX setup (e.g. UCX probing a NIC it cannot use), restrict UCX to local transports for that run:
 
 ```bash
 export UCX_TLS=sm,self,rocm,tcp
@@ -40,9 +40,11 @@ Notes:
 ```bash
 T=./build/tests/functional_tests/rocshmem_functional_tests
 ./scripts/functional_tests/driver.sh $T <suite|test|"config"> <log_dir> [hostfile] [--artifact-dir=DIR]
-./scripts/functional_tests/driver.sh $T all logs-all
-./scripts/functional_tests/driver.sh $T "putnbi 2 8 1024 65536" logs-one
+./scripts/functional_tests/driver.sh $T all build/logs-all
+./scripts/functional_tests/driver.sh $T "putnbi 2 8 1024 65536" build/logs-one
 ```
+
+Keep log and artifact dirs under `build/` (gitignored).
 
 - **Suites** (the `case` near the end of `driver.sh` is authoritative): `all`, `gda*`, `ro`, `heatmap`, `heatmaprma`, `heatmapcoll`, and any name *ending* in `rma put get amo sigops coll stream other tiles host`.
 - **Single test**: a key of `TEST_NUMBERS` (e.g. `putnbi`, `amo_fadd`), alone (defaults: 2 ranks, 1 WG, 1 thread, 8 B) or as a quoted `"<name> <ranks> <workgroups> <threads> [max_msg_size]"`.
@@ -57,8 +59,8 @@ Direct run: `mpirun -n 2 $T -a <id|name> -w <wgs> -z <wg_size> [-s max_bytes] [-
 Slow, no timeout, no verification, says nothing about correctness. Only run when asked. The RMA heatmap raises `ROCSHMEM_HEAP_SIZE` to >= 22 GiB itself.
 
 ```bash
-./scripts/functional_tests/driver.sh $T heatmap logs-heatmap --artifact-dir=artifacts-heatmap
-./scripts/functional_tests/run_perf_compare.sh --suite heatmap --build-config ipc_single --pr <PR_NUM> --outdir perf-out   # baseline vs branch
+./scripts/functional_tests/driver.sh $T heatmap build/logs-heatmap --artifact-dir=build/artifacts-heatmap
+./scripts/functional_tests/run_perf_compare.sh --suite heatmap --build-config ipc_single --pr <PR_NUM> --outdir build/perf-out   # baseline vs branch
 ```
 
 `run_perf_compare.sh` flags: `--help` or `scripts/functional_tests/README-perf_compare.md`.
@@ -74,20 +76,24 @@ Slow, no timeout, no verification, says nothing about correctness. Only run when
 
 ## ctest tiers
 
-Each tier includes the ones before it. Definitions: `tests/test_categories.yaml`.
+Select tiers by the tier labels. A tier label includes every tier before it. Definitions: `tests/test_categories.yaml`, labels applied by `tests/ApplyInstallTierLabels.cmake`.
 
-| Label | Use |
+| Label | Runs |
 |---|---|
 | `quick` | Pre-commit smoke (~1-2 min) |
-| `pr` / `standard` | PR gate |
-| `nightly` / `comprehensive` | Broader |
-| `weekly` / `full` | Everything, incl. flood/fence/heatmap |
+| `standard` | quick + standard: PR gate |
+| `comprehensive` | quick + standard + comprehensive |
+| `full` | Everything, incl. flood/fence/heatmap |
+
+`ctest -L` takes a regex and matches substrings, so anchor it: `-L '^standard$'`.
+
+Don't select tiers with the extra labels `smoke`, `pre-commit`, `pr`, `nightly` or `weekly`. Each is attached to only one category's own tests, not to the tier. Unanchored, `-L pr` also matches `pre-commit` and `comprehensive` (so it runs quick + standard + comprehensive), and `-L weekly` runs only the full-only tests.
 
 ```bash
-cd build && ctest -L quick      # or pr, nightly, weekly
-ctest -R putnbi                 # by name
+cd build && ctest -L '^quick$'     # or '^standard$', '^comprehensive$', '^full$'
+ctest -R putnbi                    # by name
 ```
 
-Pin a backend in a multi-backend build with `ROCSHMEM_BACKEND_TYPE=<ipc|ro|gda> ctest -L ...`.
+Pin a backend in a multi-backend build with `ROCSHMEM_BACKEND=<ipc|ro|gda> ctest -L ...`. The library reads `ROCSHMEM_BACKEND`, and `test_wrapper.sh` uses it for backend-specific skips. `ROCSHMEM_BACKEND_TYPE` only drives those skips, so it does not pin the backend.
 
-"Run all tests" = `ipc_single` build, `ctest -L pr`, unit tests `all`. Heatmap only if asked.
+"Run all tests" = `ipc_single` build, `ctest -L '^standard$'`, unit tests `all`. Heatmap only if asked.

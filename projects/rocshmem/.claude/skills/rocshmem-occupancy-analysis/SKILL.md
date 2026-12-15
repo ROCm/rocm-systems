@@ -1,5 +1,5 @@
 ---
-name: rocshmem-resource-usage
+name: rocshmem-occupancy-analysis
 description: Compare per-kernel VGPR/SGPR/AGPR/scratch/LDS/occupancy between commits, a PR, or the working tree for rocSHMEM changes.
 disable-model-invocation: true
 ---

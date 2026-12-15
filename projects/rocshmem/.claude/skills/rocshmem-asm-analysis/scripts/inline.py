@@ -29,21 +29,31 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from asm import PROJECT, demangle_all, run, run_to, tool, short
+from asm import RUNS, demangle_all, run, run_to, tool, short
 
 # ----------------------------------------------------- disassembly parsing ----
-# AMDGPU has no PC-relative call opcode: a call in a linked object is the
-# s_getpc_b64 / s_add_u32 / s_addc_u32 / s_swappc_b64 idiom. llvm-objdump does not
-# resolve the target (it is split across two immediates, not a relocation), so
-# find_calls() tracks it by hand.
+# AMDGPU has no PC-relative call opcode: a call in a linked object is a
+# get-PC / add-offset / swap-PC idiom whose mnemonics differ per generation:
+#   gfx9/10/11  s_getpc_b64   s_add_u32 + s_addc_u32           s_swappc_b64
+#   gfx12       s_getpc_b64   s_add_co_u32 + s_add_co_ci_u32   s_swappc_b64
+#               (+ s_sext_i32_i16 on the high half after the getpc)
+#   gfx1250     s_get_pc_i64  s_add_nc_u64 (64-bit offset), or  s_swap_pc_i64
+#                             s_add_co_u32 + s_add_co_ci_u32
+# llvm-objdump does not resolve the target (it is an immediate, not a
+# relocation), so find_calls() tracks it by hand. A call-like instruction in a
+# form not listed here is still counted, as <unresolved>.
 
 LABEL_RE = re.compile(r"^([0-9a-f]{8,16}) <(.+)>:$")
-INSN_RE = re.compile(r"^\s*(\S.*?)\s*//\s*[0-9A-Fa-f]+:\s*[0-9A-Fa-f]+(?:\s+[0-9A-Fa-f]+)?\s*$")
+INSN_RE = re.compile(r"^\s*(\S.*?)\s*//\s*[0-9A-Fa-f]+:\s*[0-9A-Fa-f]+(?:\s+[0-9A-Fa-f]+)*\s*$")
 ADDR_RE = re.compile(r"//\s*([0-9A-Fa-f]+):")
-GETPC_RE = re.compile(r"^s_getpc_b64\s+s\[(\d+):(\d+)\]$")
-ADD_RE = re.compile(r"^s_add_u32\s+s(\d+),\s*s(\d+),\s*(?:lit\()?(0x[0-9a-fA-F]+|-?\d+)\)?$")
-ADDC_RE = re.compile(r"^s_addc_u32\s+s(\d+),\s*s(\d+),\s*(?:lit\()?(0x[0-9a-fA-F]+|-?\d+)\)?$")
-SWAPPC_RE = re.compile(r"^s_swappc_b64\s+s\[30:31\],\s*s\[(\d+):(\d+)\]$")
+IMM = r"(?:lit(?:64)?\()?(0x[0-9a-fA-F]+|-?\d+)\)?"
+GETPC_RE = re.compile(r"^s_get_?pc_(?:b64|i64)\s+s\[(\d+):(\d+)\]$")
+ADD_LO_RE = re.compile(rf"^s_add(?:_co)?_u32\s+s(\d+),\s*s(\d+),\s*{IMM}$")
+ADD_HI_RE = re.compile(rf"^s_add(?:c|_co_ci)_u32\s+s(\d+),\s*s(\d+),\s*{IMM}$")
+ADD64_RE = re.compile(rf"^s_add_(?:nc_)?u64\s+s\[(\d+):(\d+)\],\s*s\[(\d+):(\d+)\],\s*{IMM}$")
+SWAPPC_RE = re.compile(r"^s_swap_?pc_(?:b64|i64)\s+s\[\d+:\d+\],\s*s\[(\d+):(\d+)\]$")
+CALLISH_RE = re.compile(r"^s_swap_?pc_")
+SEXT_RE = re.compile(r"^s_sext_i32_i16\s+s(\d+),\s*s(\d+)$")
 DST_RE = re.compile(r"^\S+\s+s(?:\[(\d+):(\d+)\]|(\d+))\s*(?:,|$)")
 DEFINE_RE = re.compile(r'^define\b.*?@"?([^("\s]+)')
 TRIPLE_RE = re.compile(rb"hip[v0-9]*-amdgcn-amd-amdhsa--[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*(?::[A-Za-z0-9_-]+[+-])*")
@@ -75,7 +85,9 @@ def parse_symtab(path):
                 addr, size = int(parts[0], 16), int(parts[sec + 1], 16)
             except (ValueError, IndexError):
                 continue
-            name = " ".join(parts[sec + 2:])
+            # Visibility (.hidden/.protected/.internal) is printed before the name.
+            rest = [p for p in parts[sec + 2:] if p not in (".hidden", ".protected", ".internal")]
+            name = " ".join(rest)
             if name:
                 entries.append((addr, size, name))
     entries.sort(key=lambda e: e[0])
@@ -132,10 +144,10 @@ def written_sgprs(insn):
 
 
 def find_calls(body):
-    """Return [(call_addr, target_or_None), ...] for every s_swappc_b64 in body.
+    """Return [(call_addr, target_or_None), ...] for every swap-PC call in body.
 
-    Tracks each getpc/add/addc base per register pair in program order. State is
-    dropped when any of its registers is overwritten and after the swappc that
+    Tracks each getpc/add base per register pair in program order. State is
+    dropped when any of its registers is overwritten and after the swap-PC that
     consumes it, so a reuse without a fresh sequence stays None, not a stale target.
     """
     pending, lo_val, hi_val, calls = {}, {}, {}, []
@@ -154,23 +166,40 @@ def find_calls(body):
             invalidate(key)
             pending[key] = addr + 4  # s_getpc_b64 yields the address of the next insn
             continue
-        m = ADD_RE.match(insn) or ADDC_RE.match(insn)
+        m = SEXT_RE.match(insn)
+        if m and m.group(1) == m.group(2) and any(int(m.group(1)) == k[1] for k in pending):
+            continue  # gfx12 canonicalizes the getpc high half; a no-op on a real address
+        for rx, half in ((ADD_LO_RE, lo_val), (ADD_HI_RE, hi_val)):
+            m = rx.match(insn)
+            if m:
+                dst, src, imm = int(m.group(1)), int(m.group(2)), to_int(m.group(3))
+                if dst == src:
+                    half[dst] = imm & 0xFFFFFFFF
+                else:
+                    invalidate((dst,))
+                break
         if m:
-            dst, src, imm = int(m.group(1)), int(m.group(2)), to_int(m.group(3))
-            if dst == src:
-                (lo_val if insn.startswith("s_add_u32") else hi_val)[dst] = imm & 0xFFFFFFFF
+            continue
+        m = ADD64_RE.match(insn)
+        if m:
+            dlo, dhi, slo, shi = (int(m.group(i)) for i in range(1, 5))
+            imm = to_int(m.group(5))
+            if (dlo, dhi) == (slo, shi):
+                lo_val[dlo], hi_val[dhi] = imm & 0xFFFFFFFF, (imm >> 32) & 0xFFFFFFFF
             else:
-                invalidate((dst,))
+                invalidate((dlo, dhi))
             continue
         m = SWAPPC_RE.match(insn)
-        if m:
-            lo, hi = int(m.group(1)), int(m.group(2))
-            base = pending.get((lo, hi))
+        if m or CALLISH_RE.match(insn):
             target = None
-            if base is not None and lo in lo_val and hi in hi_val:
-                target = base + sign_extend((hi_val[hi] << 32) | lo_val[lo], 64)
+            if m:
+                lo, hi = int(m.group(1)), int(m.group(2))
+                base = pending.get((lo, hi))
+                if base is not None and lo in lo_val and hi in hi_val:
+                    target = base + sign_extend((hi_val[hi] << 32) | lo_val[lo], 64)
+                invalidate((lo, hi))
             calls.append((addr, target))
-            invalidate((lo, hi))
+            invalidate(written_sgprs(insn))
             continue
         invalidate(written_sgprs(insn))
     return calls
@@ -211,7 +240,7 @@ def find_triple(fatbin, arch):
 def disassemble(artifact, arch):
     """Return (full.s, symtab.txt) for one arch of an artifact, cached per artifact path."""
     key = hashlib.md5(str(artifact.resolve()).encode()).hexdigest()[:8]
-    work = PROJECT / "asm-runs" / "disasm" / f"{artifact.name}-{arch}-{key}"
+    work = RUNS / "disasm" / f"{artifact.name}-{arch}-{key}"
     full, symtab = work / "full.s", work / "symtab.txt"
     if full.exists() and symtab.exists() and full.stat().st_mtime >= artifact.stat().st_mtime:
         return full, symtab
@@ -323,7 +352,7 @@ def artifact_path(build, arch, artifact):
 
 def census_dir(build):
     tag = re.sub(r"\W+", "_", str(build.resolve())).strip("_")[-120:]
-    return PROJECT / "asm-runs" / "census" / tag
+    return RUNS / "census" / tag
 
 
 def run_census(build, arch, artifact, force=False):

@@ -71,9 +71,9 @@ Build scripts run from inside the build dir, forward extra args to cmake, and re
 Tests need a GPU. Prefer the drivers over hand-written `mpirun`. Suites, flags, ctest tiers and perf runs are in the **rocshmem-tests** skill.
 
 ```bash
-./scripts/functional_tests/driver.sh ./build/tests/functional_tests/rocshmem_functional_tests putnbi logs-putnbi
+./scripts/functional_tests/driver.sh ./build/tests/functional_tests/rocshmem_functional_tests putnbi build/logs-putnbi
 ./scripts/unit_tests/driver.sh ./build/tests/unit_tests/rocshmem_unit_tests all
-cd build && ctest -L quick          # also: pr, nightly, weekly (aliases of standard/comprehensive/full tiers)
+cd build && ctest -L '^quick$'      # tiers: quick, standard, comprehensive, full (anchor the regex)
 ```
 
 Test names/IDs come from the `TestType` enum in `tests/functional_tests/tester.hpp`; `driver.sh` mirrors them in `TEST_NUMBERS`. `scripts/unit_tests/driver.sh` skips unit tests on gfx1201.
@@ -129,9 +129,9 @@ Skills are in `.claude/skills/` and have `disable-model-invocation: true`, so Cl
 | Skill | When |
 |---|---|
 | `rocshmem-tests` | Build configs, functional/unit/ctest runs, heatmap and PR-vs-baseline perf runs |
-| `rocshmem-resource-usage` | VGPR/SGPR/scratch/LDS/occupancy before vs after a change (working tree or commit-vs-commit) |
+| `rocshmem-occupancy-analysis` | VGPR/SGPR/scratch/LDS/occupancy before vs after a change (working tree or commit-vs-commit) |
 | `rocshmem-asm-analysis` | Per-arch GCN assembly of one source file (`asm.py`); call and inlining checks on a real build (`inline.py`) |
-| `rocshmem-profile-analysis` | ATT (`rocprofv3 --att`) instruction-level stall analysis of one slow kernel |
+| `rocshmem-att-profile-analysis` | ATT (`rocprofv3 --att`) instruction-level stall analysis of one slow kernel |
 | `rocshmem-format` | Format/check C/C++/HIP code with clang-format (changed lines, or specific paths) |
 
-Skill outputs: `asm-runs/` (assembly, disassembly, inline census), `profiles/`, logs in the project root; resource-usage reports and build caches in `projects/` (sibling of the project dir).
+Skill outputs go under `build/` (gitignored): `build/asm-runs/` (assembly, disassembly, inline census), `build/profiles/`, test logs `build/logs-*`. Resource-usage reports and build caches go to `projects/` (sibling of the project dir).

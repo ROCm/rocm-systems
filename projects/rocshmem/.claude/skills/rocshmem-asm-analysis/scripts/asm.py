@@ -13,6 +13,12 @@
 
 Each arch is compiled on its own: `#if __gfxNNN__` branches are resolved at
 compile time, so retargeting another arch's bitcode silently drops code paths.
+
+Tools come from $ROCM_PATH/llvm/bin (clang++, llvm-objdump, clang-offload-bundler,
+ld.lld, llvm-dis), plus objcopy and c++filt from PATH. Tested with ROCm 7.2, 7.14,
+10.0 and 10.2 on gfx942, gfx950, gfx1201 and gfx1250. The scripts parse text output
+(llvm-objdump disassembly, "; Kernel info:" / "; Function info:" comments in -S
+output); if a future LLVM changes it, expect "?" counts or <unresolved> calls.
 """
 import argparse
 import concurrent.futures as cf
@@ -28,8 +34,10 @@ from pathlib import Path
 PROJECT = Path(__file__).resolve().parents[4]
 FALLBACK_ARCHS = ["gfx942", "gfx950", "gfx1201"]
 ROCM = Path(os.environ.get("ROCM_PATH", "/opt/rocm"))
+RUNS = PROJECT / "build" / "asm-runs"  # build/ is gitignored
 
 FUNC_RE = re.compile(r"^\t\.type\t([^,\n]+),@function", re.M)
+INFO_RE = re.compile(r"^; (?:Kernel|Function) info:", re.M)
 CATEGORIES = {
     "wait": re.compile(r"\bs_wait(?:cnt|_\w+cnt)\b"),
     "cache": re.compile(r"\b(?:sc0|sc1|slc|glc|nt)\b"),
@@ -139,7 +147,7 @@ def cmd_extract(a):
     build = Path(a.build).resolve() if a.build else PROJECT / "build"
     src = resolve_src(a.src, root)
     archs = [x for x in (a.archs.split(",") if a.archs else default_archs(build)) if x]
-    out = Path(a.out) if a.out else PROJECT / "asm-runs" / src.stem
+    out = Path(a.out) if a.out else RUNS / src.stem
     out.mkdir(parents=True, exist_ok=True)
 
     incs = [f"-I{root/'include'}", f"-I{build/'include'}", f"-I{build/'include'/'rocshmem'}",
@@ -222,16 +230,21 @@ def extract_body(text, name):
     label = text.find(f"\n{name}:", start)
     end = text.find("\n.Lfunc_end", label)
     end = len(text) if end < 0 else text.find("\n", end + 1) + 1
-    res = {}
-    info = text.find("; Function info:", end)
-    if info >= 0:
-        block = text[info:info + 2000]
+    # The resource block follows the function: "; Kernel info:" for kernels,
+    # "; Function info:" otherwise. Only accept one before the next function, or
+    # a function without a block would report its neighbour's numbers.
+    nxt = FUNC_RE.search(text, end)
+    m = INFO_RE.search(text, end, nxt.start() if nxt else len(text))
+    block = ""
+    if m:
+        block = text[m.start():m.start() + 4000]
         cut = block.find("\n\t.text")
         if cut > 0:
             block = block[:cut]
-        for k, rx in RESOURCE.items():
-            m = rx.search(block)
-            res[k] = int(m.group(1)) if m else None
+    res = {}
+    for k, rx in RESOURCE.items():
+        r = rx.search(block)
+        res[k] = int(r.group(1)) if r else None
     return text[start:end], res
 
 
@@ -350,7 +363,7 @@ def main():
     e = sub.add_parser("extract", help="compile one TU per arch to .s")
     e.add_argument("src", help="path, or name under src/ (e.g. rocshmem_gpu)")
     e.add_argument("--archs", help="comma list (default: GPU_TARGETS from the build)")
-    e.add_argument("--out", help="output dir (default: asm-runs/<stem>)")
+    e.add_argument("--out", help="output dir (default: build/asm-runs/<stem>)")
     e.add_argument("--root", help="source tree to compile (default: this project; use a worktree for before/after)")
     e.add_argument("--build", help="configured build dir for rocshmem_config.h (default: ./build)")
     e.add_argument("--cxxflags", default="", help="extra compiler flags, e.g. '-DUSE_TDM=1'")

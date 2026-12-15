@@ -6,7 +6,9 @@ disable-model-invocation: true
 
 # rocSHMEM assembly & inlining analysis
 
-Run from the project root. `S=.claude/skills/rocshmem-asm-analysis/scripts`. Output goes to `asm-runs/` (gitignored). `python3 $S/asm.py -h` and `python3 $S/inline.py -h` list all flags.
+Run from the project root. `S=.claude/skills/rocshmem-asm-analysis/scripts`. Output goes to `build/asm-runs/` (`build/` is gitignored). `python3 $S/asm.py -h` and `python3 $S/inline.py -h` list all flags.
+
+Tools come from `$ROCM_PATH/llvm/bin`. Tested with ROCm 7.2, 7.14, 10.0 and 10.2 on gfx942, gfx950, gfx1201 and gfx1250. The scripts parse `llvm-objdump` and `-S` text output. If a future LLVM changes that text, the symptoms are `?` counts or `<unresolved>` calls.
 
 | Question | Command |
 |---|---|
@@ -16,10 +18,10 @@ Run from the project root. `S=.claude/skills/rocshmem-asm-analysis/scripts`. Out
 | What is inlined across the library, or what changed? | `inline.py census BUILD ARCH` / `inline.py diff BUILD_A BUILD_B ARCH` |
 
 ```bash
-python3 $S/asm.py extract rocshmem_gpu --archs gfx950,gfx1201        # -> asm-runs/rocshmem_gpu/
-python3 $S/asm.py list asm-runs/rocshmem_gpu --filter barrier_all
-python3 $S/asm.py compare asm-runs/rocshmem_gpu <mangled> --show gfx950 --show-limit 80
-python3 $S/asm.py extract rocshmem_gpu --root /tmp/wt --out asm-runs/before   # a worktree, for before/after
+python3 $S/asm.py extract rocshmem_gpu --archs gfx950,gfx1201        # -> build/asm-runs/rocshmem_gpu/
+python3 $S/asm.py list build/asm-runs/rocshmem_gpu --filter barrier_all
+python3 $S/asm.py compare build/asm-runs/rocshmem_gpu <mangled> --show gfx950 --show-limit 80
+python3 $S/asm.py extract rocshmem_gpu --root /tmp/wt --out build/asm-runs/before   # a worktree, for before/after
 python3 $S/inline.py calls build/tests/functional_tests/rocshmem_functional_tests gfx950 \
     --function 'rocshmem_ctx_getmem_nbi\b' --callee GDAContext
 python3 $S/inline.py census build gfx950
@@ -46,4 +48,5 @@ python3 $S/inline.py census build gfx950
   ```
 
   `<shaA>`/`<shaB>` are the 12-character short SHAs in the cache directory names.
-- `census` on the `library` artifact takes about 40 s. `bitcode` takes several minutes on first run; results are cached as CSV under `asm-runs/census/` and reused until the artifact changes (`--force` to override).
+- `census` on the `library` artifact takes about 40 s. `bitcode` takes several minutes on first run; results are cached as CSV under `build/asm-runs/census/` and reused until the artifact changes (`--force` to override).
+- **Call detection is per ISA generation.** `inline.py` recognizes the get-PC/add/swap-PC call idiom of gfx9/10/11 (`s_getpc_b64`, `s_add_u32`/`s_addc_u32`, `s_swappc_b64`), gfx12 (`s_add_co_u32`/`s_add_co_ci_u32`) and gfx1250 (`s_get_pc_i64`, `s_swap_pc_i64`, or one `s_add_nc_u64`). A call whose target it cannot compute is printed as `<unresolved>`, never dropped; many of them on a new arch mean the idiom changed.
