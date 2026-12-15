@@ -38,10 +38,18 @@ Pre-built simulator configs are in `configs/`:
 | `gfx1250_mi455x_kmd_4node_2gpu_if.json` | Four-node, two-GPU-per-node mixed P2P/NET fixture; see the [same-host RCCL gate](same-host-pod-rccl-gate.md#run-this-gate) |
 | `gfx1251_synthetic.json` | Minimal synthetic gfx1251 topology for functional simulation; not a product model |
 | `gfx1010_rx5700xt.json` | Radeon RX 5700 XT (RDNA1), 40 active compute units |
+| `gfx1011_v520.json` | Radeon Pro V520 (RDNA1), 36 active compute units, 8 GiB HBM2 |
+| `gfx1012_rx5500xt.json` | Radeon RX 5500 XT (RDNA1), 22 active compute units, 8 GiB GDDR6 |
 | `gfx1030_rx6800xt.json` | Radeon RX 6800 XT (RDNA2), 72 active compute units |
 | `gfx1100_w7900.json` | Single RDNA3 GPU (standalone simulation) |
 | `gfx1151_8060s.json` | Single Radeon 8060S with 40 compute units (standalone simulation) |
 | `gfx1201_r9700.json` | Single RDNA4 GPU (standalone simulation) |
+
+The V520 profile enables 36 of 40 physical compute units. The RX 5500 XT
+profile enables 22 of 24. Both profiles can produce a `Shader-array geometry mismatch`
+warning because the simulator instantiates only the active compute units.
+The driver reports a synthetic mask of active pairs. The exact positions
+of disabled pairs on a particular board are unknown.
 
 For scripts that used the retired `gfx950_mi355x*.json` files, use the corresponding `gfx950_mi350x*.json` paths. All three configurations describe the MI350X (PCI device ID `0x75a0`).
 
