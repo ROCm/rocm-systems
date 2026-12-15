@@ -53,6 +53,7 @@ RJ_DIAGNOSTIC_POP
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -3142,6 +3143,132 @@ TEST(HeldWaveLaunchTest, CompletionIsReportedOnTheSteppingThread) {
   EXPECT_EQ(log.completions.front().thread, log.launches.front().thread);
   EXPECT_NE(log.completions.front().thread, updater_id);
   EXPECT_EQ(fx.signal_value(), 0);
+}
+
+// Two dispatches of one queue run on two CUs stepped by two dispatch pool
+// threads in the same quantum. The first dispatch's workgroup ends, and its
+// thread pauses after releasing that CU's wave-state lock, before sending the
+// completion. The second dispatch faults on the other thread, whose queue
+// fault aborts the first dispatch on the paused CU. That turns the queued
+// completion into a withdrawal, which the paused thread sends once it resumes.
+TEST(HeldWaveLaunchTest, WithdrawalOfEndedWorkgroupStaysWithItsThread) {
+  using namespace rocjitsu::amdhsa;
+  using Clock = std::chrono::steady_clock;
+  constexpr auto kTimeout = std::chrono::seconds(30);
+  RecordingSocFixture fx;
+  // One wave slot per CU places the two dispatches on different CUs.
+  ASSERT_NO_FATAL_FAILURE(fx.initialize({.cus_per_xcd = 2, .wf_slots = 1, .dispatch_threads = 2}));
+  ASSERT_EQ(fx.soc->dispatch_threads(), 2u);
+  constexpr uint64_t kFailingKernel = 0x60000;
+  kernel_descriptor_t kd{};
+  kd.kernel_code_entry_byte_offset = sizeof(kernel_descriptor_t);
+  fx.memory->load_image(reinterpret_cast<const uint8_t *>(&kd), sizeof(kd), kFailingKernel);
+  fx.memory->write32(kFailingKernel + sizeof(kernel_descriptor_t), test::kUndecodableInstruction);
+
+  // The CU that ran the first dispatch pauses; the faulting CU waits for that
+  // pause before it sends its fault.
+  struct Roles {
+    std::mutex mutex;
+    std::thread::id ended_thread;
+    std::thread::id faulting_thread;
+    const amdgpu::ComputeUnitCore *ended_cu = nullptr;
+    const amdgpu::ComputeUnitCore *faulting_cu = nullptr;
+    /// Withdrawals already sent when the paused thread resumed.
+    size_t withdrawals_on_resume = 0;
+    bool timed_out = false;
+  } roles;
+  std::atomic<bool> ended_paused = false;
+  const auto withdrawal_from = [&](const amdgpu::ComputeUnitCore *cu) {
+    const std::lock_guard lock(fx.log.mutex);
+    return std::ranges::any_of(fx.log.withdrawals,
+                               [cu](const NoticeLog::Notice &notice) { return notice.cu == cu; });
+  };
+  const auto time_out = [&] {
+    const std::lock_guard lock(roles.mutex);
+    roles.timed_out = true;
+  };
+  std::array<std::function<void()>, 2> pause;
+  for (size_t i = 0; i < pause.size(); ++i) {
+    pause[i] = [&, i] {
+      RecordingComputeUnit *cu = fx.cus[i];
+      const amdgpu::ComputeUnitCore *core = cu;
+      std::optional<bool> ended;
+      {
+        const std::lock_guard lock(fx.log.mutex);
+        const auto launch = std::ranges::find(fx.log.launches, core, &NoticeLog::Notice::cu);
+        if (launch != fx.log.launches.end()) {
+          ended = launch->dispatch_id == fx.log.placements.front().dispatch_id;
+        }
+      }
+      if (!ended || cu->has_active_wfs()) {
+        cu->set_notification_flush_hook_for_testing(pause[i]);
+        return;
+      }
+      const Clock::time_point deadline = Clock::now() + kTimeout;
+      if (*ended) {
+        {
+          const std::lock_guard lock(roles.mutex);
+          roles.ended_thread = std::this_thread::get_id();
+          roles.ended_cu = cu;
+        }
+        ended_paused = true;
+        const amdgpu::ComputeUnitCore *faulting_cu = fx.cus[1 - i];
+        while (!withdrawal_from(faulting_cu)) {
+          if (Clock::now() > deadline) {
+            time_out();
+            return;
+          }
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        const std::lock_guard log_lock(fx.log.mutex);
+        const std::lock_guard lock(roles.mutex);
+        roles.withdrawals_on_resume = fx.log.withdrawals.size();
+        return;
+      }
+      {
+        const std::lock_guard lock(roles.mutex);
+        roles.faulting_thread = std::this_thread::get_id();
+        roles.faulting_cu = cu;
+      }
+      while (!ended_paused) {
+        if (Clock::now() > deadline) {
+          time_out();
+          return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+    };
+    fx.cus[i]->set_notification_flush_hook_for_testing(pause[i]);
+    fx.cus[i]->launch_at(2 * RecordingComputeUnit::kHold);
+  }
+  fx.set_signal_value(2);
+  test::AqlQueue queue(fx.memory, fx.soc->xcd(0)->command_processor());
+  fx.dispatch(queue, 1, kCdna5WavefrontSize);
+  fx.dispatch(queue, 1, kCdna5WavefrontSize, /*barrier=*/false, kFailingKernel);
+  fx.engine->run();
+
+  const NoticeLog &log = fx.log;
+  ASSERT_EQ(log.placements.size(), 2u);
+  ASSERT_EQ(log.launches.size(), 2u);
+  ASSERT_EQ(log.launches[0].tick, log.launches[1].tick);
+  EXPECT_FALSE(roles.timed_out);
+  ASSERT_NE(roles.ended_cu, nullptr) << "the ended workgroup's completion was not paused";
+  ASSERT_NE(roles.faulting_cu, nullptr) << "the fault was sent before the pause";
+  ASSERT_NE(roles.ended_thread, roles.faulting_thread)
+      << "one thread stepped both CUs in the same quantum";
+  EXPECT_EQ(roles.withdrawals_on_resume, 1u)
+      << "the paused workgroup was withdrawn before its thread resumed";
+  EXPECT_TRUE(log.completions.empty()) << "a canceled workgroup was reported completed";
+  ASSERT_EQ(log.withdrawals.size(), 2u);
+  const uint32_t ended_dispatch = log.placements.front().dispatch_id;
+  for (const auto &withdrawal : log.withdrawals) {
+    const bool ended = withdrawal.dispatch_id == ended_dispatch;
+    EXPECT_EQ(withdrawal.cu, ended ? roles.ended_cu : roles.faulting_cu);
+    EXPECT_EQ(withdrawal.thread, ended ? roles.ended_thread : roles.faulting_thread)
+        << "dispatch " << withdrawal.dispatch_id << " was withdrawn on another thread";
+  }
+  EXPECT_EQ(log.refused_launches, 0u);
+  EXPECT_EQ(fx.signal_value(), 2);
 }
 
 // A clocked driver that runs its CU only while the CU has a runnable wave is
