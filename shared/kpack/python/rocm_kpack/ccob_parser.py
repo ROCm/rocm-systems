@@ -410,26 +410,6 @@ def list_ccob_targets(data: bytes) -> list[str]:
 UNCOMPRESSED_BUNDLE_MAGIC = b"__CLANG_OFFLOAD_BUNDLE__"
 
 
-def find_bundle_offsets(data: bytes) -> list[int]:
-    """Find offsets of all bundle headers in concatenated data.
-
-    Args:
-        data: Raw fatbin data that may contain multiple concatenated bundles
-
-    Returns:
-        List of byte offsets where bundle headers start
-    """
-    offsets = []
-    pos = 0
-    while True:
-        pos = data.find(UNCOMPRESSED_BUNDLE_MAGIC, pos)
-        if pos == -1:
-            break
-        offsets.append(pos)
-        pos += 1
-    return offsets
-
-
 def parse_concatenated_bundles(data: bytes) -> list[UncompressedBundle]:
     """Parse all concatenated uncompressed bundles in data.
 
