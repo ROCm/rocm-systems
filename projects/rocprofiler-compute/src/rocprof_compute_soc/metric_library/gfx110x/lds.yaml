@@ -23,6 +23,7 @@ lds.theoretical_bw:
   description: >-
     The maximum number of bytes per second the LDS could have moved, from its active
     cycles without bank conflicts. It ignores the execution mask.
+  peak_empirical: $LDSBw_empirical_peak
 lds.util:
   name: LDS Utilization
   formula: 100 * SUM(SQC_LDS_IDX_ACTIVE_sum) / (SUM(GRBM_GUI_ACTIVE) * $cu_per_gpu)

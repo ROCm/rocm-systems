@@ -380,13 +380,20 @@ mi_gpu_spec:
               virtual: 30136
 
   #########################################################
-  # RDNA 3 family (gfx110x). Navi 31, 32, and 33 are dGPUs with L2, Infinity Cache,
-  # and VRAM.
+  # RDNA 3 family (gfx110x). Navi 31, 32, and 33 are dGPUs with L2 and VRAM.
+  # No WMMA SQ counters in the Navi3 RAI, and the Memory Chart has no MALL
+  # panel (GCEA → VRAM), so do not enable WMMA or MALL roofline tests.
   - gpu_series: rdna3
     gpu_archs:
       - gpu_arch: gfx1100
         # Confirmed for RX 7900 XTX. Per-SKU design.l2_banks overrides when set.
         l2_banks: 24
+        roofline:
+          # Ceilings that match gfx110x/0400_roofline.yaml empirical peaks.
+          # VRAM matches AMD GDDR peak; L2/L0/LDS are cache ceilings.
+          bandwidth: [VRAM, L2, L0, LDS]
+          valu: [FP16, BF16, FP32, FP64]
+          wmma: []  # no Navi3 WMMA counters; do not enable WMMA benches
         perfmon_config:
           SQ: 8
           TA: 2
@@ -405,22 +412,22 @@ mi_gpu_spec:
         models:
           - gpu_model: navi31_1
             design:
-              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+              memory_levels: ["LDS", "L0", "L1", "L2", "VRAM"]
             chip_ids:
               physical: 29768  # 0x7448  Radeon PRO W7900
           - gpu_model: navi31_2
             design:
-              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+              memory_levels: ["LDS", "L0", "L1", "L2", "VRAM"]
             chip_ids:
               physical: 29769  # 0x7449  Radeon PRO W7800 48GB
           - gpu_model: navi31_3
             design:
-              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+              memory_levels: ["LDS", "L0", "L1", "L2", "VRAM"]
             chip_ids:
               physical: 29770  # 0x744A  Radeon PRO W7900 Dual Slot
           - gpu_model: navi31_4
             design:
-              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+              memory_levels: ["LDS", "L0", "L1", "L2", "VRAM"]
             chip_ids:
               physical: 29771  # 0x744B  Radeon PRO W7900D
           - gpu_model: navi31_5
@@ -428,17 +435,22 @@ mi_gpu_spec:
               # Confirmed GL2C channel counts for this chip ID differ by SKU
               # (RX 7900 XTX: 24, RX 7900 XT: 20). No design.l2_banks until a
               # SKU discriminator is available. Uses the gfx1100 arch default.
-              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+              memory_levels: ["LDS", "L0", "L1", "L2", "VRAM"]
             chip_ids:
               physical: 29772  # 0x744C  RX 7900 XTX / XT / GRE
           - gpu_model: navi31_6
             design:
-              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+              memory_levels: ["LDS", "L0", "L1", "L2", "VRAM"]
             chip_ids:
               physical: 29790  # 0x745E  Radeon PRO W7800
       - gpu_arch: gfx1101
         # Confirmed for RX 7800 XT. Per-SKU design.l2_banks overrides when set.
         l2_banks: 16
+        roofline:
+          # VRAM matches AMD GDDR peak; L2/L0/LDS are cache ceilings.
+          bandwidth: [VRAM, L2, L0, LDS]
+          valu: [FP16, BF16, FP32, FP64]
+          wmma: []  # no Navi3 WMMA counters; do not enable WMMA benches
         perfmon_config:
           SQ: 8
           TA: 2
@@ -455,29 +467,34 @@ mi_gpu_spec:
         models:
           - gpu_model: navi32_1
             design:
-              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+              memory_levels: ["LDS", "L0", "L1", "L2", "VRAM"]
             chip_ids:
               physical: 29792  # 0x7460  Radeon PRO V710
           - gpu_model: navi32_2
             design:
-              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+              memory_levels: ["LDS", "L0", "L1", "L2", "VRAM"]
             chip_ids:
               physical: 29793  # 0x7461  Radeon PRO V710
           - gpu_model: navi32_3
             design:
-              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+              memory_levels: ["LDS", "L0", "L1", "L2", "VRAM"]
             chip_ids:
               physical: 29808  # 0x7470  Radeon PRO W7700
           - gpu_model: navi32_4
             design:
               # Confirmed for RX 7800 XT (16). RX 7700 XT on this chip ID has no
               # confirmed value yet, so there is no design.l2_banks override.
-              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+              memory_levels: ["LDS", "L0", "L1", "L2", "VRAM"]
             chip_ids:
               physical: 29822  # 0x747E  RX 7800 XT / 7700 XT
       - gpu_arch: gfx1102
         # Confirmed for RX 7600 XT. Per-SKU design.l2_banks overrides when set.
         l2_banks: 8
+        roofline:
+          # VRAM matches AMD GDDR peak; L2/L0/LDS are cache ceilings.
+          bandwidth: [VRAM, L2, L0, LDS]
+          valu: [FP16, BF16, FP32, FP64]
+          wmma: []  # no Navi3 WMMA counters; do not enable WMMA benches
         perfmon_config:
           SQ: 8
           TA: 2
@@ -494,7 +511,7 @@ mi_gpu_spec:
         models:
           - gpu_model: navi33_1
             design:
-              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+              memory_levels: ["LDS", "L0", "L1", "L2", "VRAM"]
             chip_ids:
               physical: 29824  # 0x7480  RX 7600
       # Phoenix / Hawk Point iGPU (Radeon 780M). Unified memory; no MALL/VRAM.
