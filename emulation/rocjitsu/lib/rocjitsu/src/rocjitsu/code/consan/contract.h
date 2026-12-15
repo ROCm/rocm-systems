@@ -92,7 +92,25 @@ struct FlatExclusion {
   FlatAssumption assumption = FlatAssumption::None;
   bool operator==(const FlatExclusion &) const = default;
 };
-enum class AccessOrigin : uint32_t { Native = 0, GroupFlat = 1, DirectToLds = 2 };
+enum class AccessOrigin : uint32_t {
+  Native = 0,
+  GroupFlat = 1,
+  DirectToLds = 2,
+  AsyncToLds = 3,
+  AsyncFromLds = 4,
+  TensorToLds = 5,
+  TensorFromLds = 6
+};
+constexpr bool is_async_transfer(AccessOrigin origin) {
+  return origin == AccessOrigin::AsyncToLds || origin == AccessOrigin::AsyncFromLds;
+}
+constexpr bool is_tensor_transfer(AccessOrigin origin) {
+  return origin == AccessOrigin::TensorToLds || origin == AccessOrigin::TensorFromLds;
+}
+constexpr bool requires_transfer_wait(AccessOrigin origin) {
+  return origin == AccessOrigin::DirectToLds || is_async_transfer(origin) ||
+         is_tensor_transfer(origin);
+}
 enum class AccessKind : uint32_t { Read = 1, Write = 2, Atomic = 3 };
 enum class ScopeKind : uint32_t {
   NativeLdsNoSynchronization = 1,
@@ -133,6 +151,11 @@ inline constexpr uint32_t kRowAddressLoss = 36;
 inline constexpr uint32_t kRowCounterExhausted = 40;
 inline constexpr uint32_t kRowWorkgroupX = 44;
 inline constexpr uint32_t kRowReservedBegin = 48;
+// Tensor entries use a sticky per-wave bitset for descriptor sampling and exclusions.
+inline constexpr uint32_t kRowTensorStatus = kRowReservedBegin;
+inline constexpr uint32_t kTensorSampled = 1;
+inline constexpr uint32_t kTensorUnsupportedLayout = 2;
+inline constexpr uint32_t kTensorOutOfBounds = 4;
 inline constexpr uint32_t kRowEntered = 1;
 inline constexpr uint32_t kRowExited = 2;
 inline constexpr uint32_t kRowExhausted = 4;
@@ -176,6 +199,7 @@ inline constexpr uint32_t kRecordSelectedRequestMask = kRecordAnchorExec + 8;
 inline constexpr uint32_t kAccessCommitted = 0x43534143;
 inline constexpr uint32_t kExactGuestMask = 1;
 inline constexpr uint32_t kExactTransposeRequestMask = 4;
+inline constexpr uint32_t kTensorSampleMask = 8;
 } // namespace wire
 
 /// @brief Initial software budgets, checked before allocating untrusted extents.
@@ -248,7 +272,7 @@ public:
   AnalysisKind analysis = AnalysisKind::Invalid;
   RecordKind record = RecordKind::Access;
   AccessKind access = AccessKind::Read;
-  // Byte width of each range. Zero is unspecified/invalid.
+  // Fixed width in bytes. Tensor DMA uses zero for descriptor-derived record widths.
   uint32_t width = 0;
   LdsRangeRecipe lds_ranges{};
   AccessOrigin origin = AccessOrigin::Native;
@@ -261,7 +285,7 @@ public:
   uint32_t probe_size = 0;
   uint32_t first_slot = 0;
   UniformStoreProof uniform_store_proof = UniformStoreProof::None;
-  // Direct-to-LDS sites require a same-block original vmcnt(0) before control leaves.
+  // Original same-block VM or ASYNC drain for an LDS transfer, zero otherwise.
   uint64_t original_completion_wait = 0;
   bool operator==(const SiteFacts &) const = default;
 };

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /// @file vector_reg.h
-/// @brief Fixed-width SIMD vector register type with elementwise arithmetic.
+/// @brief Simulated vector register type with elementwise arithmetic.
 
 #ifndef SIMDOJO_COMPONENTS_VECTOR_REG_H_
 #define SIMDOJO_COMPONENTS_VECTOR_REG_H_
@@ -19,7 +19,7 @@
 
 namespace simdojo {
 
-/// @brief Fixed-width SIMD vector register with elementwise arithmetic operators.
+/// @brief Simulated vector register with elementwise arithmetic operators.
 ///
 /// @details Stores NUM_ELEMS elements of type VecElem in a std::array. Supports
 /// elementwise arithmetic with other VectorReg instances of the same element

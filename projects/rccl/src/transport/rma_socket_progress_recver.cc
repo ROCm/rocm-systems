@@ -52,8 +52,8 @@ static ncclResult_t ncclRmaSocketProxyResolveSignalTarget(struct ncclRmaSocketPr
     WARN("RMA/Socket : received iPutSignal with unsupported signalOp=%u from rank=%d", controlMsg->signalOp, peer);
     return ncclInvalidUsage;
   }
-  if (handle->type != NCCL_PTR_CUDA) {
-    WARN("RMA/Socket : host VA signals are not supported");
+  if (!ncclRmaSocketProxySupportedPtrType(handle->type)) {
+    WARN("RMA/Socket : unsupported signal pointer type=%d", handle->type);
     return ncclInvalidUsage;
   }
   NCCLCHECK(ncclRmaSocketProxyValidateRange(handle->size, controlMsg->signalOff, sizeof(uint64_t), "signal MR"));
@@ -68,11 +68,37 @@ static ncclResult_t ncclRmaSocketProxyResolveSignalTarget(struct ncclRmaSocketPr
 
 static ncclResult_t ncclRmaSocketProxyApplySignal(struct ncclRmaSocketProxyPeerReceiver* receiver) {
   if (!receiver->hasSignal) return ncclSuccess;
-  if (receiver->signalType != NCCL_PTR_CUDA || receiver->signalHandle == NULL) {
+  if (!ncclRmaSocketProxySupportedPtrType(receiver->signalType) || receiver->signalHandle == NULL) {
     WARN("RMA/Socket : invalid iPutSignal target type=%d handle=%p", receiver->signalType, receiver->signalHandle);
     return ncclInvalidArgument;
   }
 
+  if (receiver->signalType == NCCL_PTR_HOST) {
+    /* Host-backed signal word, polled by the RMA proxy thread. The payload copies above are synchronous, so a
+     * release add publishes the data before the signal. */
+    if (((uintptr_t)receiver->signalPtr % sizeof(uint64_t)) != 0) {
+      WARN("RMA/Socket : misaligned signal address %p", receiver->signalPtr);
+      return ncclInternalError;
+    }
+    COMPILER_ATOMIC_FETCH_ADD((uint64_t*)receiver->signalPtr, receiver->signalDelta, std::memory_order_release);
+    return ncclSuccess;
+  }
+
+#if NCCL_RMA_SOCKET_HIP_DEVICE_COPY
+  /* [RCCL] HIP: read-modify-write the signal word with synchronous 8-byte copies. The progress thread is
+   * the only writer and the payload copies are synchronous too, so the signal lands after its data. */
+  if (((uintptr_t)receiver->signalPtr % sizeof(uint64_t)) != 0) {
+    WARN("RMA/Socket : misaligned signal address %p", receiver->signalPtr);
+    return ncclInternalError;
+  }
+  uint64_t signalValue = 0;
+  NCCLCHECK(ncclRmaSocketProxyCopy(&signalValue, NCCL_PTR_HOST, NULL, receiver->signalPtr, NCCL_PTR_CUDA,
+                                   receiver->signalHandle, sizeof(signalValue)));
+  signalValue += receiver->signalDelta;
+  NCCLCHECK(ncclRmaSocketProxyCopy(receiver->signalPtr, NCCL_PTR_CUDA, receiver->signalHandle, &signalValue,
+                                   NCCL_PTR_HOST, NULL, sizeof(signalValue)));
+  return ncclSuccess;
+#else
   void* signalBarPtr = NULL;
   NCCLCHECK(ncclRmaSocketProxyGdrPtr(receiver->signalHandle, receiver->signalPtr, sizeof(uint64_t), &signalBarPtr));
   if (((uintptr_t)signalBarPtr % sizeof(uint64_t)) != 0) {
@@ -87,6 +113,7 @@ static ncclResult_t ncclRmaSocketProxyApplySignal(struct ncclRmaSocketProxyPeerR
   /* gdr_copy_to_mapping() already fences its write-combined stores. */
   // wc_store_fence();
   return ncclSuccess;
+#endif
 }
 
 static void ncclRmaSocketProxyReleaseRecvMr(struct ncclRmaSocketProxyMrHandle* handle) {

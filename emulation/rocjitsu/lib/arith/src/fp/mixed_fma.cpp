@@ -16,7 +16,6 @@
 #include <stdint.h>
 
 namespace {
-
 static const uint64_t fp_flags =
     rocjitsu::arith::kFmaGuestFpFlags | RJ_ARITH_FP_INPUT_DENORMALS_F16_MASK;
 
@@ -45,14 +44,11 @@ int mixed_fma(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, ui
   if ((flags & RJ_ARITH_FP_INPUT_DENORMALS_F16_MASK) == RJ_ARITH_FP_INPUT_DENORMALS_F16_MASK) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  if ((Rdna3 || Dst == rocjitsu::arith::MixedFma::Float) &&
-      rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
+  // The RDNA mixed FMA instructions preserve all seven sticky causes.
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
   }
-  // Loose uses host nearest rounding; strict and Compatibility retain guest ROUND.
+  // Loose uses host nearest rounding.
   if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_LOOSE) {
     flags &= ~RJ_ARITH_FP_ROUND_MASK;
   }
@@ -178,15 +174,29 @@ int mixed_fma_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_fl
   return RJ_ARITH_SUCCESS;
 }
 
+// gfx1250 shares RDNA4's mixed-FMA values but has no exception-status evidence, so it keeps the
+// inherited non-reporting model: validate the call with status removed, then refuse mode 3 without
+// touching any output.
+template <auto Operation, typename Mask>
+int gfx1250_mixed_fma(uint64_t flags, Mask exec_mask, uint64_t instruction_flags,
+                      uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
+                      const uint32_t *const *c) {
+  if (rocjitsu::arith::reports_fp_status(flags)) {
+    const int error = Operation(rocjitsu::arith::without_fp_status(flags), Mask(0),
+                                instruction_flags, nullptr, nullptr, nullptr, nullptr, nullptr);
+    return error ? error : RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  }
+  return Operation(flags, exec_mask, instruction_flags, d, a, b, c, nullptr);
+}
+
 } // namespace
 
 // Compute fused A*B+C with mixed FP16/FP32 operands for selected lanes.
-// Return errors before changing outputs; required FP-status reporting is unsupported.
+// The qualified Radeon operation preserves guest FP status.
 int rj_arith_v_fma_mix_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      const uint32_t *const *b, const uint32_t *const *c,
                                      [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -202,7 +212,6 @@ int rj_arith_v_fma_mixlo_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                        const uint32_t *const *a, const uint32_t *const *b,
                                        const uint32_t *const *c,
                                        [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -216,7 +225,6 @@ int rj_arith_v_fma_mixhi_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                        const uint32_t *const *a, const uint32_t *const *b,
                                        const uint32_t *const *c,
                                        [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -225,12 +233,11 @@ int rj_arith_v_fma_mixhi_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 }
 
 // Compute fused A*B+C with mixed FP16/FP32 operands for selected lanes.
-// Return errors before changing outputs; required FP-status reporting is unsupported.
+// The qualified Radeon operation preserves guest FP status.
 int rj_arith_v_fma_mix_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      const uint32_t *const *b, const uint32_t *const *c,
                                      [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -246,7 +253,6 @@ int rj_arith_v_fma_mixlo_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                        const uint32_t *const *a, const uint32_t *const *b,
                                        const uint32_t *const *c,
                                        [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -261,7 +267,6 @@ int rj_arith_v_fma_mixhi_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                        const uint32_t *const *a, const uint32_t *const *b,
                                        const uint32_t *const *c,
                                        [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -269,13 +274,68 @@ int rj_arith_v_fma_mixhi_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                                            a, b, c);
 }
 
+// gfx1250 reuses the RDNA4 values but not its status model: refuse an explicit FP-status request
+// after the shared entry has validated everything else, and leave every output unchanged.
+int rj_arith_v_fma_mix_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       const uint32_t *const *c,
+                                       [[maybe_unused]] uint32_t *excp_flag_user) {
+  return gfx1250_mixed_fma<rj_arith_v_fma_mix_f32_w32_gfx12>(flags, exec_mask, instruction_flags, d,
+                                                             a, b, c);
+}
+
+int rj_arith_v_fma_mix_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       const uint32_t *const *c,
+                                       [[maybe_unused]] uint32_t *excp_flag_user) {
+  return gfx1250_mixed_fma<rj_arith_v_fma_mix_f32_w64_gfx12>(flags, exec_mask, instruction_flags, d,
+                                                             a, b, c);
+}
+
+int rj_arith_v_fma_mixlo_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         const uint32_t *const *c,
+                                         [[maybe_unused]] uint32_t *excp_flag_user) {
+  return gfx1250_mixed_fma<rj_arith_v_fma_mixlo_f16_w32_gfx12>(flags, exec_mask, instruction_flags,
+                                                               d, a, b, c);
+}
+
+int rj_arith_v_fma_mixlo_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         const uint32_t *const *c,
+                                         [[maybe_unused]] uint32_t *excp_flag_user) {
+  return gfx1250_mixed_fma<rj_arith_v_fma_mixlo_f16_w64_gfx12>(flags, exec_mask, instruction_flags,
+                                                               d, a, b, c);
+}
+
+int rj_arith_v_fma_mixhi_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         const uint32_t *const *c,
+                                         [[maybe_unused]] uint32_t *excp_flag_user) {
+  return gfx1250_mixed_fma<rj_arith_v_fma_mixhi_f16_w32_gfx12>(flags, exec_mask, instruction_flags,
+                                                               d, a, b, c);
+}
+
+int rj_arith_v_fma_mixhi_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                         uint64_t instruction_flags, uint32_t *const *d,
+                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         const uint32_t *const *c,
+                                         [[maybe_unused]] uint32_t *excp_flag_user) {
+  return gfx1250_mixed_fma<rj_arith_v_fma_mixhi_f16_w64_gfx12>(flags, exec_mask, instruction_flags,
+                                                               d, a, b, c);
+}
+
 // Compute fused A*B+C with mixed FP16/FP32 operands for selected lanes.
-// Return errors before changing outputs; required FP-status reporting is unsupported.
+// The qualified Radeon operation preserves guest FP status.
 int rj_arith_v_fma_mix_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, const uint32_t *const *c,
                                [[maybe_unused]] uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -284,12 +344,11 @@ int rj_arith_v_fma_mix_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t inst
 }
 
 // Compute fused A*B+C with mixed FP16/FP32 operands for selected lanes.
-// Return errors before changing outputs; required FP-status reporting is unsupported.
+// The qualified Radeon operation preserves guest FP status.
 int rj_arith_v_fma_mixlo_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, const uint32_t *const *c,
                                  [[maybe_unused]] uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -298,12 +357,11 @@ int rj_arith_v_fma_mixlo_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t in
 }
 
 // Compute fused A*B+C with mixed FP16/FP32 operands for selected lanes.
-// Return errors before changing outputs; required FP-status reporting is unsupported.
+// The qualified Radeon operation preserves guest FP status.
 int rj_arith_v_fma_mixhi_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, const uint32_t *const *c,
                                  [[maybe_unused]] uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -312,12 +370,11 @@ int rj_arith_v_fma_mixhi_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t in
 }
 
 // Compute fused A*B+C with mixed FP16/FP32 operands for selected lanes.
-// Return errors before changing outputs; required FP-status reporting is unsupported.
+// The qualified Radeon operation preserves guest FP status.
 int rj_arith_v_fma_mix_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a,
                                const uint32_t *const *b, const uint32_t *const *c,
                                [[maybe_unused]] uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -326,12 +383,11 @@ int rj_arith_v_fma_mix_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t inst
 }
 
 // Compute fused A*B+C with mixed FP16/FP32 operands for selected lanes.
-// Return errors before changing outputs; required FP-status reporting is unsupported.
+// The qualified Radeon operation preserves guest FP status.
 int rj_arith_v_fma_mixlo_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, const uint32_t *const *c,
                                  [[maybe_unused]] uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -340,12 +396,11 @@ int rj_arith_v_fma_mixlo_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t in
 }
 
 // Compute fused A*B+C with mixed FP16/FP32 operands for selected lanes.
-// Return errors before changing outputs; required FP-status reporting is unsupported.
+// The qualified Radeon operation preserves guest FP status.
 int rj_arith_v_fma_mixhi_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, const uint32_t *const *c,
                                  [[maybe_unused]] uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

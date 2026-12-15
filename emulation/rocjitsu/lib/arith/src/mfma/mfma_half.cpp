@@ -12,7 +12,6 @@
 #include "rj_cpu/rj_cpu.h"
 
 namespace {
-
 // Keep the scalar stack buffer out of the SIMD dispatch prologue.
 template <int M, int K, int Batch, bool Bf16, rocjitsu::arith::MfmaF32Model Model>
 [[gnu::noinline]] void mfma_half_scalar(uint64_t instruction_flags, uint64_t flags,
@@ -45,13 +44,13 @@ int mfma(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const u
          const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
   [[maybe_unused]] const uint64_t implementation_flags = flags;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+
   if (int error = validate(flags, instruction_flags & ~0x3ffULL,
                            kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
   }
-  // Captured gfx942 forms with default source controls support exact modes for
-  // both FP16_OVFL=0 and 1. Compatibility retains the fast approximate reduction.
+  // Captured gfx942 forms with default source controls support exact modes for both FP16_OVFL=0 and
+  // 1.
   if constexpr (Gfx942) {
     if (is_exact(flags) && !instruction_flags) {
       constexpr MfmaGfx942Format format = Bf16 ? MfmaGfx942Format::Bf16 : MfmaGfx942Format::F16;
@@ -90,10 +89,7 @@ int mfma(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const u
   if constexpr (Bf16 && (Batch == 1 || M == 4)) {
     constexpr int ABlockLanes =
         Model == MfmaF32Model::Gfx90a || (Model == MfmaF32Model::Default && Batch > 1) ? M : 0;
-    const bool native_policy =
-        Model == MfmaF32Model::Default ||
-        (implementation_flags & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY;
-    if (native_policy && cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4) &&
+    if (cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4) &&
         mfma_half_x86_64_v4_bf16<M, K, Batch, ABlockLanes>(
             instruction_flags,
             implementation_flags &

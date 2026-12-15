@@ -81,10 +81,17 @@ hipError_t hipOccupancyMaxActiveBlocksPerMultiprocessor(int* numBlocks, const vo
 const char* hipGetErrorString(hipError_t) { return "hipError"; }
 }
 
-double ncclTuningGetLsaBw(struct ncclComm*) { return 100.0; }
-double ncclTuningGetGinBw(struct ncclComm*) { return 50.0; }
-double ncclTuningGetGinLat(struct ncclComm*) { return 5.0; }
-double ncclTuningGetSmLatReduceScatterRailA2A(struct ncclComm*, bool) { return 1.0; }
+static struct {
+  double lsaBw = 100.0;
+  double ginBw = 50.0;
+  double ginLat = 5.0;
+  double smLat = 1.0;
+} g_symKernelTuning;
+
+double ncclTuningGetLsaBw(struct ncclComm*) { return g_symKernelTuning.lsaBw; }
+double ncclTuningGetGinBw(struct ncclComm*) { return g_symKernelTuning.ginBw; }
+double ncclTuningGetGinLat(struct ncclComm*) { return g_symKernelTuning.ginLat; }
+double ncclTuningGetSmLatReduceScatterRailA2A(struct ncclComm*, bool) { return g_symKernelTuning.smLat; }
 void ncclTuningGetBusMulReduceScatterRailA2A(struct ncclComm*, bool, double* a, double* b, double* c) {
   *a = 1.0;
   *b = 1.0;
@@ -113,6 +120,7 @@ class SymKernelMicrotest : public ::testing::Test {
   }
   void TearDown() override {
     g_devrCommCreateInternal = nullptr;
+    g_symKernelTuning = {};
     ResetDevcommFakes();
     ResetNcclFakes();
   }
@@ -418,6 +426,50 @@ TEST_F(SymKernelMaskTest, NeedGinTrue_HasGinTrue_GinKernelSurvivesNonGinKernelCl
   ncclSymkKernelMask kmask = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSum, kTy, /*nElts=*/1024);
   EXPECT_TRUE(KernelBitSet(kmask, ncclSymkKernelId_ReduceScatter_RailA2A_LsaLD));
   EXPECT_FALSE(KernelBitSet(kmask, ncclSymkKernelId_ReduceScatter_LL));
+}
+
+// The GIN RS kernels narrow the per-node partial to T before the avg scale (AICOMRCCL-4021), so f16/fp8 avg must
+// not reach them. Multimem on and compCap 100 make both LsaLD and LsaLDMC eligible for every type checked, so each
+// LsaLDMC assertion depends on the avg rule rather than on the LDMC gate. Sum, wide types and AllGather keep them.
+TEST_F(SymKernelMaskTest, GinReduceScatterAvgNarrowTypes_RailKernelsCleared) {
+  ScopedHook teamLsa(g_ncclTeamLsa, [](ncclComm_t) {
+    ncclTeam_t t{};
+    t.nRanks = 2;
+    return t;
+  });
+  ScopedHook loadParam(g_loadParam, SymGinKernelsEnable(1));
+  comm_->symkState.hasLsaMultimem = true;
+  comm_->compCap = 100;
+  for (ncclDataType_t ty : {ncclFloat16, ncclFloat8e4m3, ncclFloat8e5m2}) {
+    ncclSymkKernelMask avg = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSumPostDiv, ty, 1024);
+    EXPECT_FALSE(KernelBitSet(avg, ncclSymkKernelId_ReduceScatter_RailA2A_LsaLD)) << ty;
+    EXPECT_FALSE(KernelBitSet(avg, ncclSymkKernelId_ReduceScatter_RailA2A_LsaLDMC)) << ty;
+    ncclSymkKernelMask sum = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSum, ty, 1024);
+    EXPECT_TRUE(KernelBitSet(sum, ncclSymkKernelId_ReduceScatter_RailA2A_LsaLD)) << ty;
+    EXPECT_TRUE(KernelBitSet(sum, ncclSymkKernelId_ReduceScatter_RailA2A_LsaLDMC)) << ty;
+  }
+  for (ncclDataType_t ty : {ncclFloat32, ncclBfloat16}) {
+    ncclSymkKernelMask avg = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSumPostDiv, ty, 1024);
+    EXPECT_TRUE(KernelBitSet(avg, ncclSymkKernelId_ReduceScatter_RailA2A_LsaLD)) << ty;
+    EXPECT_TRUE(KernelBitSet(avg, ncclSymkKernelId_ReduceScatter_RailA2A_LsaLDMC)) << ty;
+  }
+  ncclSymkKernelMask ag = ncclSymkMask(comm_.get(), ncclFuncAllGather, ncclDevSum, ncclFloat16, 1024);
+  EXPECT_TRUE(KernelBitSet(ag, ncclSymkKernelId_AllGather_RailRing_LsaST));
+}
+
+// With one rank per LSA team the GIN RS kernel posts its input directly and accumulates in AccT, so nothing is
+// narrowed to T and f16/fp8 avg keeps the rail kernel.
+TEST_F(SymKernelMaskTest, GinReduceScatterAvgNarrowTypes_OneRankLsaTeamKeepsRailKernel) {
+  ScopedHook teamLsa(g_ncclTeamLsa, [](ncclComm_t) {
+    ncclTeam_t t{};
+    t.nRanks = 1;  // one GPU per node: four LSA teams of one rank
+    return t;
+  });
+  ScopedHook loadParam(g_loadParam, SymGinKernelsEnable(1));
+  for (ncclDataType_t ty : {ncclFloat16, ncclFloat8e4m3, ncclFloat8e5m2}) {
+    ncclSymkKernelMask avg = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSumPostDiv, ty, 1024);
+    EXPECT_TRUE(KernelBitSet(avg, ncclSymkKernelId_ReduceScatter_RailA2A_LsaLD)) << ty;
+  }
 }
 
 TEST_F(SymKernelMaskTest, NeedGinTrue_HasGinFalse_EverythingCleared) {
@@ -1056,3 +1108,50 @@ TEST_F(SymKernelMicrotest, SymkInitOnce_HierBuffersCoverEveryRow) {
 }
 
 }  // namespace
+
+namespace {
+
+class SymGinBuffMaxSizeTest : public SymKernelMicrotest {
+ protected:
+  void SetUp() override {
+    SymKernelMicrotest::SetUp();
+    g_symKernelTuning = {1.e12, 1.e11, 90.e-6, 10.e-6};
+  }
+
+  size_t BufSize(int64_t cap) {
+    comm_->rank = 0;
+    g_loadParam = ParamOverride({{"SYM_GINBUFF_MAX_SIZE", cap}});
+    int blocks = 0;
+    size_t bytes = 0;
+    getRequirements_gin(comm_.get(), &blocks, &bytes);
+    EXPECT_EQ(blocks, 4);
+    return bytes;
+  }
+};
+
+TEST_F(SymGinBuffMaxSizeTest, Unset_EstimateUncapped) { EXPECT_GT(BufSize(0), size_t(9) << 20); }
+
+TEST_F(SymGinBuffMaxSizeTest, CapBelowEstimate_Honored) {
+  int warnings = 0;
+  g_ncclDebugLog = [&warnings](ncclDebugLogLevel level, unsigned long, const char*, int, const char* message) {
+    if (level == NCCL_LOG_ATTN && std::strstr(message, "NCCL_SYM_GINBUFF_MAX_SIZE")) ++warnings;
+  };
+  EXPECT_EQ(BufSize(int64_t(4) << 20), size_t(4) << 20);
+  EXPECT_EQ(warnings, 0);
+  EXPECT_EQ(BufSize(int64_t(3) << 20), size_t(3) << 20);
+  EXPECT_EQ(warnings, 2);
+}
+
+TEST_F(SymGinBuffMaxSizeTest, TinyCap_ClampedToTwoChunks) {
+  EXPECT_EQ(BufSize(1), 2 * ncclSymkRsGinChunkBytes());
+  EXPECT_EQ(2 * ncclSymkRsGinChunkBytes(), size_t(256) << 10);
+}
+
+TEST_F(SymGinBuffMaxSizeTest, CapAboveEstimate_DoesNotIncreaseBuffer) {
+  const size_t uncapped = BufSize(0);
+  const int64_t cap = int64_t(16) << 20;
+  ASSERT_LT(uncapped, static_cast<size_t>(cap));
+  EXPECT_EQ(BufSize(cap), uncapped);
+}
+
+}

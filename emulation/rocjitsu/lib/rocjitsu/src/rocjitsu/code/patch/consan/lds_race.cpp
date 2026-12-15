@@ -8,9 +8,12 @@
 
 #include "rocjitsu/code/basic_block.h"
 #include "rocjitsu/code/builders/instruction_builder.h"
+#include "rocjitsu/code/consan/transfer_wait.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/machine_insts.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/ds2_addressing.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/instruction.h"
 
@@ -189,6 +192,25 @@ uint32_t direct_lds_width(const Instruction &inst, IsaFamily arch) {
     return 4;
   case amdgpu::Operation::BUFFER_LOAD_DWORDX4:
     return arch == IsaFamily::Cdna4 ? 16 : 0;
+  default:
+    return 0;
+  }
+}
+
+uint32_t async_transfer_width(const Instruction &instruction) {
+  switch (instruction.amdgpu_operation()) {
+  case amdgpu::Operation::GLOBAL_LOAD_ASYNC_TO_LDS_B8:
+  case amdgpu::Operation::GLOBAL_STORE_ASYNC_FROM_LDS_B8:
+    return 1;
+  case amdgpu::Operation::GLOBAL_LOAD_ASYNC_TO_LDS_B32:
+  case amdgpu::Operation::GLOBAL_STORE_ASYNC_FROM_LDS_B32:
+    return 4;
+  case amdgpu::Operation::GLOBAL_LOAD_ASYNC_TO_LDS_B64:
+  case amdgpu::Operation::GLOBAL_STORE_ASYNC_FROM_LDS_B64:
+    return 8;
+  case amdgpu::Operation::GLOBAL_LOAD_ASYNC_TO_LDS_B128:
+  case amdgpu::Operation::GLOBAL_STORE_ASYNC_FROM_LDS_B128:
+    return 16;
   default:
     return 0;
   }
@@ -513,6 +535,70 @@ Result classify_lds_race_instruction(const Instruction &instruction, rocjitsu::I
                         .address_vgpr = *address,
                         .width = width,
                         .origin = AccessOrigin::DirectToLds});
+    return Result::success();
+  }
+  const bool tensor_store = operation == amdgpu::Operation::TENSOR_STORE_FROM_LDS;
+  if (arch == IsaFamily::Cdna5 &&
+      (tensor_store || operation == amdgpu::Operation::TENSOR_LOAD_TO_LDS)) {
+    if (instruction.size() != sizeof(cdna5::VimageMachineInst))
+      return reject_instruction(error, InputErrorCode::UnsupportedAccess,
+                                "tensor transfer requires a three-dword VIMAGE", offset);
+    const uint32_t *words = instruction.raw_encoding();
+    cdna5::VimageMachineInst issue{};
+    std::memcpy(&issue, words, sizeof(issue));
+    const uint8_t d0 = issue.vaddr0;
+    const uint8_t d1 = issue.vaddr1;
+    const uint8_t d2 = issue.vaddr2;
+    const uint8_t d3 = issue.vaddr3;
+    const AccessOrigin origin =
+        tensor_store ? AccessOrigin::TensorFromLds : AccessOrigin::TensorToLds;
+    const auto expected = tensor_issue(origin, d0, d1, d2, d3);
+    if (std::memcmp(words, expected.data(), sizeof(issue)) != 0 ||
+        !valid_tensor_groups(d0, d1, d2, d3, allocated_sgprs))
+      return reject_instruction(error, InputErrorCode::UnsupportedAccess,
+                                "tensor transfer requires valid descriptor register groups",
+                                offset);
+    accesses.push_back({.site = static_cast<uint32_t>(accesses.size()),
+                        .original_offset = offset,
+                        .kind = tensor_store ? AccessKind::Read : AccessKind::Write,
+                        .guest_size = 12,
+                        .tensor_d0 = d0,
+                        .tensor_d1 = d1,
+                        .tensor_d2 = d2,
+                        .tensor_d3 = d3,
+                        .origin = origin});
+    return Result::success();
+  }
+  if (arch == IsaFamily::Cdna5 && (operation == amdgpu::Operation::S_WAIT_ASYNCCNT ||
+                                   operation == amdgpu::Operation::S_WAIT_TENSORCNT))
+    return Result::success();
+  if (const uint32_t width = async_transfer_width(instruction)) {
+    cdna5::VglobalMachineInst form{};
+    if (arch != IsaFamily::Cdna5 || instruction.size() != sizeof(form))
+      return reject_instruction(error, InputErrorCode::UnsupportedAccess,
+                                "async LDS transfers require gfx1250 VGLOBAL", offset);
+    std::memcpy(&form, instruction.raw_encoding(), sizeof(form));
+    // Both directions consume a 32-bit LDS address. A global load reads it
+    // from VDST (first decoded source), a global store from VSRC (second).
+    const bool to_lds = instruction.amdgpu_memory_kind() == amdgpu::MemoryKind::Load;
+    const std::optional<RegisterRef> lds =
+        allocated_vgpr_tuple(instruction.src_operand(to_lds ? 0 : 1), 1, allocated_vgprs);
+    const bool scalar_base = form.saddr != amdgpu::kModernNullSelector;
+    if (!lds || form.ioffset || form.nv || form.sve || (to_lds ? form.vsrc : form.vdst) ||
+        form.pad_8_13 || form.pad_22_23 || form.pad_40_47 || form.pad_63 ||
+        (scalar_base && ((form.saddr & 1u) || form.saddr + 2u > allocated_sgprs)) ||
+        !allocated_vgpr_tuple(instruction.src_operand(to_lds ? 1 : 0), scalar_base ? 1 : 2,
+                              allocated_vgprs))
+      return reject_instruction(error, InputErrorCode::UnsupportedAccess,
+                                "unsupported async LDS transfer VGLOBAL operands or offset",
+                                offset);
+    accesses.push_back({.site = static_cast<uint32_t>(accesses.size()),
+                        .original_offset = offset,
+                        .kind = to_lds ? AccessKind::Write : AccessKind::Read,
+                        .address_vgpr = lds->index,
+                        .guest_size = static_cast<uint32_t>(instruction.size()),
+                        .width = width,
+                        .origin = to_lds ? AccessOrigin::AsyncToLds : AccessOrigin::AsyncFromLds});
     return Result::success();
   }
   if (const uint32_t flat_width = group_flat_width(instruction)) {
@@ -867,7 +953,7 @@ FailureOr<uint32_t> lds_race_row_stride(size_t sites, InputError &error, bool ha
 Result validate_lds_race_accesses(const InputProgram &program, const Manifest &manifest,
                                   std::span<BasicBlock *const> blocks,
                                   std::span<const uint8_t> prepared_text, InputError &error) {
-  std::set<uint64_t> vm_drains;
+  std::unordered_map<uint64_t, uint32_t> transfer_drains;
   std::set<uint64_t> barrier_offsets;
   std::unordered_map<uint64_t, size_t> access_offsets;
   size_t terminal_bundles = 0;
@@ -895,13 +981,15 @@ Result validate_lds_race_accesses(const InputProgram &program, const Manifest &m
           operation == amdgpu::Operation::S_BARRIER_WAIT) {
         barrier_offsets.insert(instruction.src_loc());
       }
-      if (operation == amdgpu::Operation::S_WAITCNT &&
-          amdgpu::decode_legacy_waitcnt(instruction.raw_encoding()[0] & 0xffff,
-                                        program.target->arch)
-                  .vmcnt == 0)
-        vm_drains.insert(instruction.src_loc());
+      if (instruction.size() == 4 && (operation == amdgpu::Operation::S_WAITCNT ||
+                                      operation == amdgpu::Operation::S_WAIT_TENSORCNT ||
+                                      operation == amdgpu::Operation::S_WAIT_ASYNCCNT))
+        transfer_drains.emplace(instruction.src_loc(), instruction.raw_encoding()[0]);
       if (native_lds_form(instruction).width != 0 || group_flat_width(instruction) != 0 ||
-          direct_lds_width(instruction, program.target->arch) != 0) {
+          direct_lds_width(instruction, program.target->arch) != 0 ||
+          async_transfer_width(instruction) != 0 ||
+          operation == amdgpu::Operation::TENSOR_LOAD_TO_LDS ||
+          operation == amdgpu::Operation::TENSOR_STORE_FROM_LDS) {
         access_offsets.emplace(instruction.src_loc(), instruction.size());
       }
     }
@@ -928,14 +1016,16 @@ Result validate_lds_race_accesses(const InputProgram &program, const Manifest &m
     return reject(error, "final reachable guest access multiplicity differs from original");
   }
   for (const SiteFacts &site : manifest.sites) {
-    // The VM drain is never an insertion anchor. It must still be reachable at
+    // The transfer drain is never an insertion anchor. It must still be reachable at
     // the original PC, even though the issue itself moved into a trampoline.
-    if (site.origin == AccessOrigin::DirectToLds &&
-        (!vm_drains.contains(site.original_completion_wait) ||
+    if (requires_transfer_wait(site.origin) &&
+        (!transfer_drains.contains(site.original_completion_wait) ||
+         !is_transfer_drain(program.target->arch, transfer_drains.at(site.original_completion_wait),
+                            site.origin) ||
          std::memcmp(program.image.data() + program.text_file_offset +
                          site.original_completion_wait,
                      prepared_text.data() + site.original_completion_wait, 4) != 0))
-      return reject(error, "original direct-to-LDS completion wait missing from final text");
+      return reject(error, "original transfer completion wait missing from final text");
     if (access_offsets.erase(site.prepared_guest_offset) != 1 ||
         std::memcmp(program.image.data() + program.text_file_offset + site.original_offset,
                     prepared_text.data() + site.prepared_guest_offset, site.original_size) != 0) {

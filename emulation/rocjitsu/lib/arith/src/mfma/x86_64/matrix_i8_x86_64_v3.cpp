@@ -128,7 +128,7 @@ void matrix_i8_dense_v3(uint64_t controls, uint32_t *const *d, const uint32_t *c
               }
               if constexpr (ClampPerPass) {
                 if ((q & 3) == 3) {
-                  // gfx950 saturates after each 16-element (4-word) K pass.
+                  // MI300A and MI350X saturate after each 16-element (4-word) K pass.
                   RJ_ARITH_UNROLL(4)
                   for (int r = 0; r < 4; ++r) {
                     const int row = rb * 8 + r0 + r;

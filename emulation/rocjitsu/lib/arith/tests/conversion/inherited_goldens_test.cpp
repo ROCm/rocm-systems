@@ -11,15 +11,7 @@
 #include <gtest/gtest.h>
 
 namespace {
-
 using Unary = decltype(&rj_arith_v_cvt_f16_f32_w32_gfx12);
-
-// Adapt the two integer-source FP32 APIs that have no FP-status parameter.
-template <auto Call>
-int without_status(uint64_t flags, uint32_t exec_mask, uint64_t modifiers, uint32_t *const *d,
-                   const uint32_t *const *a, uint32_t *) {
-  return Call(flags, exec_mask, modifiers, d, a);
-}
 
 // Check inherited literal results through each supported scalar/SIMD dispatch path.
 TEST(ConversionInheritedGoldens, FloatingDestinations) {
@@ -32,9 +24,8 @@ TEST(ConversionInheritedGoldens, FloatingDestinations) {
       {rj_arith_v_cvt_f16_i16_w32, 0xffffffffU, 0xbc00},
       {rj_arith_v_cvt_f16_u16_w32, 0xffff0001U, 0x3c00},
       {rj_arith_v_cvt_f16_u16_w32, 0x0000fff0U, 0x7c00},
-      {without_status<rj_arith_v_cvt_f32_i32_w32>, 0x80000001U, 0xceffffffU,
-       RJ_ARITH_FP_ROUND_ZERO},
-      {without_status<rj_arith_v_cvt_f32_u32_w32>, 0xffffffffU, 0x4fffffffU,
+      {rj_arith_v_cvt_f32_i32_w32, 0x80000001U, 0xceffffffU, RJ_ARITH_FP_ROUND_ZERO},
+      {rj_arith_v_cvt_f32_u32_w32, 0xffffffffU, 0x4fffffffU,
        RJ_ARITH_FP_ROUND_ZERO | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, RJ_ARITH_ALU_OMOD_2},
       {rj_arith_v_cvt_f16_i16_w32, 0x7fff, 0x3c00, 0, RJ_ARITH_ALU_CLAMP},
       {rj_arith_v_cvt_f16_i16_w32, 0xffff, 0, 0, RJ_ARITH_ALU_CLAMP},
@@ -81,8 +72,8 @@ TEST(ConversionInheritedGoldens, FloatingDestinations) {
       const uint32_t *a[] = {source[0], source[1]};
       uint32_t *d[] = {result[0], result[1]};
       uint32_t status = 0;
-      ASSERT_EQ(test.call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | test.flags, 1, test.modifiers, d,
-                          a, &status),
+      ASSERT_EQ(test.call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | test.flags, 1,
+                          test.modifiers, d, a, &status),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(result[0][0] | (uint64_t(result[1][0]) << 32), test.expected)
           << "input=" << test.input << " cpu=" << cpu;
@@ -120,8 +111,8 @@ TEST(ConversionInheritedGoldens, Fp8Narrowing) {
       const uint32_t *a = source, *b = other;
       uint32_t *d = result;
       uint64_t flags =
-          cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | (test.saturate ? RJ_ARITH_FP16_OVFL : 0);
-      ASSERT_EQ(test.call(flags, 1, 0, &d, &a, &b), RJ_ARITH_SUCCESS);
+          cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (test.saturate ? RJ_ARITH_FP16_OVFL : 0);
+      ASSERT_EQ(test.call(flags, 1, 0, &d, &a, &b, nullptr), RJ_ARITH_SUCCESS);
       EXPECT_EQ(result[0], test.expected) << "input=" << test.input << " cpu=" << cpu;
     }
   }
@@ -146,10 +137,10 @@ TEST(ConversionInheritedGoldens, Fp8Widening) {
       source[0] = test.input;
       const uint32_t *a = source;
       uint32_t *d = result;
-      ASSERT_EQ(test.call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, 1, 0, &d, &a), RJ_ARITH_SUCCESS);
+      ASSERT_EQ(test.call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 1, 0, &d, &a),
+                RJ_ARITH_SUCCESS);
       EXPECT_EQ(result[0], test.expected) << "input=" << test.input << " cpu=" << cpu;
     }
   }
 }
-
 } // namespace
