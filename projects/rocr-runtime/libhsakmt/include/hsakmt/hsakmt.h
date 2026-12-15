@@ -1520,6 +1520,19 @@ hsaKmtMemoryCpuMapToVa(
 );
 
 /**
+  Copy Size bytes between two memory objects using the device's own copy engine.
+  Neither has to be mapped or CPU reachable, so this serves a caller that holds nothing
+  but the two handles. Returns once the copy has retired.
+*/
+HSAKMT_STATUS
+HSAKMTAPI
+hsaKmtMemoryCopyLinear(
+    HsaMemoryObjectHandle Dst,
+    HsaMemoryObjectHandle Src,
+    HSAuint64 Size
+);
+
+/**
   Undo hsaKmtMemoryCpuMapToVa(): release the driver pin and leave TargetVa as the
   caller's reserved, inaccessible range.
 */
