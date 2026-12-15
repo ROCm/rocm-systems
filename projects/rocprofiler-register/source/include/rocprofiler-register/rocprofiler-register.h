@@ -66,8 +66,7 @@ typedef struct
 /// @brief Rocprofiler-register API function was provided an invalid argument
 ///
 /// @var ROCP_REG_ATTACHMENT_NOT_AVAILABLE
-/// @brief Rocprofiler-register attach or detach was invoked, but the attachment
-/// library was not loaded at app startup.
+/// @brief Attachment helper is unavailable or has not been initialized.
 ///
 typedef enum rocprofiler_register_error_code_t  // NOLINT(performance-enum-size)
 {

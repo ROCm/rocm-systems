@@ -378,9 +378,9 @@ ROCP_REG_DEFINE_ERROR_MESSAGE(
 ROCP_REG_DEFINE_ERROR_MESSAGE(
     ROCP_REG_INVALID_ARGUMENT,
     "rocprofiler-register API function was provided an invalid argument")
-ROCP_REG_DEFINE_ERROR_MESSAGE(ROCP_REG_ATTACHMENT_NOT_AVAILABLE,
-                              "rocprofiler-register attach was invoked, but the "
-                              "attachment library was never loaded.")
+ROCP_REG_DEFINE_ERROR_MESSAGE(
+    ROCP_REG_ATTACHMENT_NOT_AVAILABLE,
+    "Attachment helper is unavailable or has not been initialized.")
 
 auto
 get_this_library_path()
@@ -1133,7 +1133,7 @@ rocprofiler_register_library_api_table(
                        "was not found or able to be loaded. The attaching profiler will "
                        "not "
                        "be able to profile anything that requires proxy queues.";
-                return ROCP_REG_NO_TOOLS;
+                return ROCP_REG_ATTACHMENT_NOT_AVAILABLE;
             }
         }
         else
@@ -1150,7 +1150,7 @@ rocprofiler_register_library_api_table(
                               "entry point was not found. The attaching profiler will "
                               "not be able "
                               "to profile anything that requires proxy queues.";
-                return ROCP_REG_NO_TOOLS;
+                return ROCP_REG_ATTACHMENT_NOT_AVAILABLE;
             }
 
             // Pass a functor to the attach library that it can use to pass back its own
@@ -1176,25 +1176,27 @@ rocprofiler_register_library_api_table(
 
             if(_activate_rocprofiler)
             {
-                // Publish rocattach before HSA. The SDK can then preserve the attachment
-                // helper's classic-queue ownership while installing its own
-                // descriptor-queue wrapper.
-                for(auto& itr : registered)
+                // Publish rocattach before HSA so the SDK adopts the helper's queue
+                // ownership instead of installing competing queue-creation hooks.
+                auto itr = std::find_if(
+                    registered.begin(), registered.end(), [](const auto& entry) {
+                        return entry &&
+                               std::string_view{ entry->common_name } ==
+                                   supported_library_trait<
+                                       ROCP_REG_ROCATTACH>::common_name &&
+                               !entry->propagated;
+                    });
+                if(itr != registered.end())
                 {
-                    if(!itr || itr->propagated ||
-                       std::string_view{ itr->common_name } !=
-                           supported_library_trait<ROCP_REG_ROCATTACH>::common_name)
-                        continue;
-
+                    auto& entry           = **itr;
                     existing_scanned_data = _scan_result;
-                    _ret = _scan_result.set_api_table_fn(itr->common_name,
-                                                         itr->lib_version,
-                                                         itr->instance_value,
-                                                         itr->api_tables.data(),
-                                                         itr->api_tables.size());
+                    _ret = _scan_result.set_api_table_fn(entry.common_name,
+                                                         entry.lib_version,
+                                                         entry.instance_value,
+                                                         entry.api_tables.data(),
+                                                         entry.api_tables.size());
                     if(_ret != 0) return ROCP_REG_ROCPROFILER_ERROR;
-                    itr->propagated = true;
-                    break;
+                    entry.propagated = true;
                 }
             }
 
