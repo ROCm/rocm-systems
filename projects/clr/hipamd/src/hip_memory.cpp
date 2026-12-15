@@ -3219,9 +3219,10 @@ struct BatchCopyClassification {
 
 // Merges adjacent copies of a batch into one op, since the host cost is per copy. Only copies
 // whose path (shader or SDMA) is known here merge: peer-to-peer and device-to-device ones, not
-// imported (IPC/VMM) or host-direct memory, swap or indirect entries, nor batches with waits or
-// signals. The path follows the device's copy cutoffs (Settings::useShaderCopy), and the part, the
-// copy and the result must take the same path.
+// imported (IPC/VMM) or host-direct memory, swap or indirect entries, nor batches with waits,
+// signals, or attributes that ask for individual copies or broadcasts. The path follows the
+// device's copy cutoffs (Settings::useShaderCopy), and the part, the copy and the result must take
+// the same path.
 //
 // The limits follow the batch: the number of distinct memory objects the batched lookup saw and
 // the sizes of the entries.
@@ -3258,10 +3259,15 @@ class BatchCopyMerger {
     tableBatch_ = DEBUG_CLR_ENABLE_ABCE || count >= 4 * window_;
     // Without a preference only peer-to-peer copies above the P2P cutoff take SDMA.
     anySdma_ = !settings.useShaderCopy(sizes.max, true);
-    for (size_t a = 0; a < numAttrs && !anySdma_; ++a) {
-      anySdma_ = (attrs[a].flags & hipMemcpyFlagExtPreferCE) != 0;
+    // Copies that ask to be issued individually, or as a broadcast, are not merged.
+    bool individual = false;
+    for (size_t a = 0; a < numAttrs; ++a) {
+      anySdma_ = anySdma_ || (attrs[a].flags & hipMemcpyFlagExtPreferCE) != 0;
+      individual = individual ||
+          (attrs[a].flags & (hipMemcpyFlagExtPreferLinear | hipMemcpyFlagExtPreferBroadcast)) != 0;
     }
-    enabled_ = !hasWaitSignal && settings.rocr_backend_ && (shaderBatch_ || anySdma_);
+    enabled_ = !hasWaitSignal && !individual && settings.rocr_backend_ &&
+        (shaderBatch_ || anySdma_);
   }
 
   // False once no copy of the batch can merge; the caller then skips merge().
