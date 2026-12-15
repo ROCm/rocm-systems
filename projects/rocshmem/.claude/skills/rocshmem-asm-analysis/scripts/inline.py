@@ -342,7 +342,8 @@ def find_triple(fatbin, arch):
 def disassemble(artifact, arch):
     """Return (full.s, symtab.txt) for one arch of an artifact, cached per artifact path.
     The dynamic relocations (GOT slots) are saved next to them as relocs.txt."""
-    key = hashlib.md5(str(artifact.resolve()).encode()).hexdigest()[:8]
+    # Cache-directory key only, not a security use.
+    key = hashlib.md5(str(artifact.resolve()).encode(), usedforsecurity=False).hexdigest()[:8]
     work = RUNS / "disasm" / f"{artifact.name}-{arch}-{key}"
     full, symtab, relocs = work / "full.s", work / "symtab.txt", work / "relocs.txt"
     if (full.exists() and symtab.exists() and relocs.exists()
