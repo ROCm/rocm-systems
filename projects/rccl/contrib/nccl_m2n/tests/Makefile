@@ -53,6 +53,7 @@ TEST_LOCAL_SRCS  := $(TESTSDIR)/nonblocking_comm_test.cc \
                     $(TESTSDIR)/devcomm_cache_test.cc \
                     $(TESTSDIR)/memcpy3d_test.cc \
                     $(TESTSDIR)/validated_config_test.cc \
+                    $(TESTSDIR)/staging_warp_size_test.cc \
                     $(TEST_HELPERS_SRC)
 
 .PHONY: all tests basic_api_test_mpi basic_api_test_local gtest gtest-clean clean help

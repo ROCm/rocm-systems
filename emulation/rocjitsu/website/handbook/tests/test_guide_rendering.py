@@ -64,6 +64,13 @@ class GuideRenderingTests(unittest.TestCase):
     def page(self, name):
         return (self.site / name / 'index.html').read_text()
 
+    def test_homepage_publishes_the_readme_logo(self):
+        self.assertIn('src="assets/rocjitsu.svg"', self.page(''))
+        self.assertEqual(
+            (self.site / 'assets' / 'rocjitsu.svg').read_bytes(),
+            (HANDBOOK.parents[1] / 'docs' / 'assets' / 'rocjitsu.svg').read_bytes(),
+        )
+
     def test_race_checks_belong_to_step_five_of_six(self):
         lists = RenderedLists(self.page('race-detector'))
         steps = [

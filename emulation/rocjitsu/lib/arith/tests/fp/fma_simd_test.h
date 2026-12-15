@@ -11,6 +11,7 @@
 #include "common/registers.h"
 #include "fp/reference.h"
 #include "rj_arith/detail/rj_arith_common.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <gtest/gtest.h>
 #include <random>
@@ -31,7 +32,7 @@ template <int Lanes, typename Call> void check_half_fma_directed_flush(Call call
       r.v[0][0] = 0x0800;
       r.v[2][0] = negative ? 0x0ab1 : 0x8ab1;
       r.v[4][0] = negative ? 0x8400 : 0x0400;
-      uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS |
+      uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT |
                        RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
                        (negative ? RJ_ARITH_FP_ROUND_DOWN : RJ_ARITH_FP_ROUND_UP);
       ASSERT_EQ(call(flags, Mask(1), 0, r.v + 6, r.v, r.v + 2, r.v + 4, nullptr), RJ_ARITH_SUCCESS);
@@ -47,9 +48,8 @@ template <int Width, int Lanes, bool Packed = false, typename Call>
 void check_fma_simd(Call call, const std::vector<uint64_t> &instruction_flag_cases,
                     bool check_register_input_flush = true,
                     const std::vector<uint64_t> &semantics_cases = {
-                        RJ_ARITH_SEMANTICS_LOOSE,
-                        RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                        RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+                        RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                        RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
   const auto cpus = supported_cpu_levels();
   if (check_register_input_flush) {
@@ -115,7 +115,7 @@ void check_fma_simd(Call call, const std::vector<uint64_t> &instruction_flag_cas
               call(semantics | fp, exec_mask, instruction_flags, expected.v + aliasing_offset,
                    expected.v, expected.v + 2, expected.v + 4, &expected_status);
           for (uint64_t cpu : cpus) {
-            if (cpu == RJ_ARITH_CPU_BASELINE) {
+            if (cpu == RJ_CPU_BASELINE) {
               continue;
             }
             SCOPED_TRACE(::testing::Message() << sample << '/' << instruction_flags << '/' << fp

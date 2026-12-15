@@ -1,4 +1,4 @@
-name: hipfile-iwyu
+name: "hipFile include-what-you-use"
 run-name: Check that hipFile still builds with include-what-you-use
 
 # Builds with HIPFILE_USE_IWYU to check that include-what-you-use still
@@ -31,7 +31,7 @@ permissions:
 jobs:
   iwyu:
     name: include-what-you-use (advisory)
-    runs-on: [ubuntu-24.04]
+    runs-on: [ubuntu-26.04]
     steps:
       - name: Set AIS CI container name
         # On non-pull_request triggering workflows, AIS_PR_NUMBER may be empty.
@@ -41,15 +41,16 @@ jobs:
         run: |
           echo "AIS_CONTAINER_NAME=${AIS_PR_NUMBER:=${GITHUB_RUN_ID}}_${GITHUB_JOB}_iwyu" >> "${GITHUB_ENV}"
       - name: Fetching code repository...
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           path: rocm-systems
           sparse-checkout: |
             projects/hipfile
             .github/workflows
+          persist-credentials: false
       - name: Authenticating to GitHub Container Registry
-        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -78,14 +79,17 @@ jobs:
         # Installed here rather than baked into the CI image because this is the
         # only job that needs it. Ninja keeps each command's output together, so
         # IWYU's output for one file isn't interleaved with another's in the
-        # build log.
+        # build log. The image keeps the package lists from when it was built,
+        # and AMD can change a ROCm repo's release info (its Label, for
+        # example) after that, which apt-get update rejects without
+        # --allow-releaseinfo-change.
         run: |
           docker exec \
             -t \
             "${AIS_CONTAINER_NAME}" \
             /bin/bash -c '
               set -e
-              apt-get update
+              apt-get update --allow-releaseinfo-change
               apt-get install -y --no-install-recommends iwyu ninja-build
               include-what-you-use --version
             '
@@ -97,8 +101,8 @@ jobs:
         # with its own, older clang, so the build leaves out the warning flags
         # when IWYU is on (see hipfile_set_compiler_flags()).
         #
-        # No -Werror: the build workflow checks for warnings, and this job is
-        # only about IWYU.
+        # HIPFILE_WERROR is off: the build workflow checks for warnings, and
+        # this job is only about IWYU.
         run: |
           docker exec \
             -t \

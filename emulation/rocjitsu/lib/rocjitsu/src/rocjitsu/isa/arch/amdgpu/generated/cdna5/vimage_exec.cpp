@@ -5,9 +5,10 @@
 // See lib/python/amdisa/README.md for regeneration instructions.
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vimage.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/dot_packed16.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/tensor_dma.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
 #include "util/except.h"
 #include <algorithm>
@@ -20,18 +21,20 @@ namespace cdna5 {
 
 void TensorLoadToLdsVimage::execute_impl(amdgpu::Wavefront &wf) {
   if (amdgpu::execute_tensor_load_to_lds(*this, wf).failed()) [[unlikely]] {
-    if (!wf.instruction_execution_failed())
+    if (!wf.instruction_execution_failed()) {
       wf.report_instruction_execution_error(
           amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+    }
     return;
   }
 }
 
 void TensorStoreFromLdsVimage::execute_impl(amdgpu::Wavefront &wf) {
   if (amdgpu::execute_tensor_store_from_lds(*this, wf).failed()) [[unlikely]] {
-    if (!wf.instruction_execution_failed())
+    if (!wf.instruction_execution_failed()) {
       wf.report_instruction_execution_error(
           amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+    }
     return;
   }
 }

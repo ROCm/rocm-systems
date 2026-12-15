@@ -7,8 +7,9 @@
 #include "rocjitsu/config/config_loader.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/compute_queue_binding_factory.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/hsa_clock.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "rocjitsu/vm/soc.h"
@@ -39,8 +40,9 @@ public:
   Pm4QueueMemory() : bytes_(0x4000) {}
 
   VmTranslationResult translate(uint64_t address, std::size_t size, VmAccessKind) const override {
-    if (size == 0 || address > bytes_.size() || size > bytes_.size() - address)
+    if (size == 0 || address > bytes_.size() || size > bytes_.size() - address) {
       return {.outcome = VmAccessOutcome::Faulted, .translation = {}};
+    }
     return {
         .outcome = VmAccessOutcome::Complete,
         .translation = {.domain = VmMemoryDomain::System,
@@ -51,10 +53,12 @@ public:
   }
 
   VmAccessOutcome read(VmMemoryDomain, uint64_t address, std::span<std::byte> bytes) override {
-    if (unavailable_read_ && address == *unavailable_read_)
+    if (unavailable_read_ && address == *unavailable_read_) {
       return VmAccessOutcome::Unavailable;
-    if (address > bytes_.size() || bytes.size() > bytes_.size() - address)
+    }
+    if (address > bytes_.size() || bytes.size() > bytes_.size() - address) {
       return VmAccessOutcome::Faulted;
+    }
     std::ranges::copy_n(bytes_.begin() + static_cast<std::ptrdiff_t>(address), bytes.size(),
                         bytes.begin());
     return VmAccessOutcome::Complete;
@@ -62,17 +66,20 @@ public:
 
   VmAccessOutcome write(VmMemoryDomain, uint64_t address,
                         std::span<const std::byte> bytes) override {
-    if (write_failure_ && address == write_failure_->first)
+    if (write_failure_ && address == write_failure_->first) {
       return write_failure_->second;
-    if (address > bytes_.size() || bytes.size() > bytes_.size() - address)
+    }
+    if (address > bytes_.size() || bytes.size() > bytes_.size() - address) {
       return VmAccessOutcome::Faulted;
+    }
     std::ranges::copy(bytes, bytes_.begin() + static_cast<std::ptrdiff_t>(address));
     return VmAccessOutcome::Complete;
   }
 
   AtomicLoadResult atomic_load(VmMemoryDomain, uint64_t address, uint32_t width) override {
-    if (unavailable_read_ && address == *unavailable_read_)
+    if (unavailable_read_ && address == *unavailable_read_) {
       return {.outcome = VmAccessOutcome::Unavailable};
+    }
     if ((width != 2 && width != 4 && width != 8) || address % width != 0 ||
         address > bytes_.size() || width > bytes_.size() - address) {
       return {.outcome = VmAccessOutcome::Malformed};
@@ -84,10 +91,12 @@ public:
 
   VmAccessOutcome atomic_store(VmMemoryDomain, uint64_t address, uint32_t width,
                                uint64_t value) override {
-    if (unavailable_store_ && address == *unavailable_store_)
+    if (unavailable_store_ && address == *unavailable_store_) {
       return VmAccessOutcome::Unavailable;
-    if (faulted_store_ && address == *faulted_store_)
+    }
+    if (faulted_store_ && address == *faulted_store_) {
       return VmAccessOutcome::Faulted;
+    }
     if ((width != 4 && width != 8) || address % width != 0 || address > bytes_.size() ||
         width > bytes_.size() - address) {
       return VmAccessOutcome::Malformed;
@@ -96,9 +105,19 @@ public:
     return VmAccessOutcome::Complete;
   }
 
-  AtomicCompareExchangeResult compare_exchange(VmMemoryDomain, uint64_t, uint32_t, uint64_t,
-                                               uint64_t) override {
-    return {.outcome = VmAccessOutcome::Malformed};
+  AtomicCompareExchangeResult compare_exchange(VmMemoryDomain, uint64_t address, uint32_t width,
+                                               uint64_t expected, uint64_t desired) override {
+    if ((width != 4 && width != 8) || address % width != 0 || address > bytes_.size() ||
+        width > bytes_.size() - address) {
+      return {.outcome = VmAccessOutcome::Malformed};
+    }
+    uint64_t observed = 0;
+    std::memcpy(&observed, bytes_.data() + address, width);
+    const bool exchanged = observed == expected;
+    if (exchanged) {
+      std::memcpy(bytes_.data() + address, &desired, width);
+    }
+    return {.outcome = VmAccessOutcome::Complete, .observed = observed, .exchanged = exchanged};
   }
 
   template <typename T> void store(uint64_t address, T value) {
@@ -141,14 +160,15 @@ protected:
     ASSERT_TRUE(address_space);
     memory->store<uint32_t>(kReadPointer, 0);
     config::LoadedConfig loaded;
-    ASSERT_TRUE(test::load_valid_config_from_string(R"({"max_ticks":100000,"num_threads":1,
+    ASSERT_TRUE(test::load_valid_config_from_string(
+        R"({"config_version":1,"max_ticks":100000,"num_threads":1,
       "vm":{"arch":"cdna3"},"topology":{"root":{"name":"soc","type":"soc","children":[
       {"name":"vram","type":"gpu_memory"},{"name":"xcd0","type":"xcd","children":[
       {"name":"l2","type":"l2_cache"},{"name":"cp","type":"command_processor"},
       {"name":"se0","type":"shader_engine","children":[{"name":"cu0","type":"compute_unit"}]}]}]},
       "links":[{"src":"xcd0.cp.req_0","dst":"xcd0.se0.cu0.cpl","latency":1,"weight":2},
       {"src":"xcd0.se0.cu0.req","dst":"xcd0.l2.cpl_0","latency":1,"weight":10}]}})",
-                                                    loaded));
+        loaded));
     cp = loaded.soc()->xcd(0)->command_processor();
     l2 = loaded.soc()->xcd(0)->l2_cache();
     gpu_memory = loaded.soc()->memory();
@@ -193,8 +213,9 @@ TEST_F(Pm4ComputeQueueTest, RejectsSubmissionsForUnknownQueueOrProcess) {
       cp->register_drm_queue({.address_space = address_space, .process_id = 7, .queue_id = 1}));
   constexpr uint32_t kOutput = 0x300;
   const std::array words{0xc0033700u, 0x100u, kOutput, 0u, 0xdeadbeefu};
-  for (size_t word_index = 0; word_index < words.size(); ++word_index)
+  for (size_t word_index = 0; word_index < words.size(); ++word_index) {
     memory->store<uint32_t>(kRing + word_index * 4, words[word_index]);
+  }
 
   uint32_t completions = 0;
   for (const auto &[queue_id, process_id] : {std::pair{2u, 7u}, std::pair{1u, 8u}}) {
@@ -221,8 +242,9 @@ TEST_F(Pm4ComputeQueueTest, RejectsSubmissionsForNativeRingQueue) {
   ASSERT_NE(registration, 0u);
   constexpr uint32_t kOutput = 0x300;
   const std::array words{0xc0033700u, 0x100u, kOutput, 0u, 0xdeadbeefu};
-  for (size_t word_index = 0; word_index < words.size(); ++word_index)
+  for (size_t word_index = 0; word_index < words.size(); ++word_index) {
     memory->store<uint32_t>(kRing + word_index * 4, words[word_index]);
+  }
 
   uint32_t completions = 0;
   Pm4Submission submission;
@@ -348,15 +370,17 @@ TEST_F(Pm4ComputeQueueTest, BlockedSubmissionsKeepStallRecheckWorkBounded) {
   // A persistent dependency must back off even when several queues and several
   // service sites request a retry. Duplicate retries would multiply at each tick
   // and prevent later shader or dependency-completion events from progressing.
-  while (engine->context(cp->partition_id()).current_tick() < 20000u)
+  while (engine->context(cp->partition_id()).current_tick() < 20000u) {
     ASSERT_TRUE(engine->step());
+  }
   EXPECT_LT(cp->doorbell_handle_count_for_test(), 64u);
   EXPECT_EQ(completed, 0u);
 
   ready = true;
   // Readiness alone must be observed by the coalesced timer.
-  for (uint32_t i = 0; i < 8 && completed != 2; ++i)
+  for (uint32_t i = 0; i < 8 && completed != 2; ++i) {
     service();
+  }
   EXPECT_EQ(completed, 2u);
 }
 
@@ -385,7 +409,7 @@ TEST_F(Pm4ComputeQueueTest, FailedDependencyCancelsQueuedSubmissionsOnce) {
     };
     ASSERT_TRUE(cp->submit_pm4(1, 0, std::move(submission)));
   }
-  EXPECT_NO_THROW(service());
+  service();
   EXPECT_EQ(completions, 2u);
   EXPECT_EQ(memory->load<uint32_t>(kDirtyLine), 0xababababu);
   EXPECT_EQ(foreign_memory->load<uint32_t>(kDirtyLine), 0u);
@@ -401,14 +425,16 @@ public:
   Pm4FlushPlugin() : ExecutionPlugin("pm4-flush") {}
   void onAmdgpuDispatchPacketProcessed(const KernelDispatchInfo &) override {
     ++processed;
-    if (on_processed)
+    if (on_processed) {
       on_processed();
+    }
   }
   void onAmdgpuDispatchExecutionBegin(uint32_t id) override { begins.push_back(id); }
   void onAmdgpuDispatchExecutionEnd(uint32_t id) override { ends.push_back(id); }
   void onAmdgpuWorkgroupCompleted(uint32_t, uint32_t) override {
-    if (on_completed)
+    if (on_completed) {
       on_completed();
+    }
   }
   void onAmdgpuWavefrontDispatched(Wavefront &wave) override {
     wave_process_ids.push_back(wave.process_id());
@@ -461,8 +487,9 @@ protected:
                            0x40u,
                            0xdeadbeefu};
     memory->store<uint32_t>(0x2000, 0xbf810000u); // s_endpgm
-    for (size_t i = 0; i < words.size(); ++i)
+    for (size_t i = 0; i < words.size(); ++i) {
       memory->store<uint32_t>(kRing + i * 4, words[i]);
+    }
     ComputeQueueConfig queue{
         .address_space = address_space,
         .process_id = process_id,
@@ -493,8 +520,9 @@ protected:
   }
 
   void expect_cancelled() {
-    for (uint32_t i = 0; i < 100 && !completions; ++i)
+    for (uint32_t i = 0; i < 100 && !completions; ++i) {
       service();
+    }
     EXPECT_EQ(completions, 1u);
     EXPECT_EQ(successors, 0u);
     service();
@@ -540,8 +568,9 @@ TEST_F(Pm4DispatchFlushTest, AqlVendorIbFlushFailurePreventsWritesCompletionAndS
   ASSERT_NO_FATAL_FAILURE(inject_flush_failure());
   testing::internal::CaptureStderr();
   engine->schedule_event_now(cp->doorbell_event());
-  for (unsigned step = 0; step < 100 && !cp->queue_faulted_for_test(1, kProcessId); ++step)
-    EXPECT_NO_THROW(service());
+  for (unsigned step = 0; step < 100 && !cp->queue_faulted_for_test(1, kProcessId); ++step) {
+    service();
+  }
   const std::string diagnostic = testing::internal::GetCapturedStderr();
   EXPECT_NE(diagnostic.find("PM4 cache flush failed"), std::string::npos) << diagnostic;
   EXPECT_TRUE(cp->queue_faulted_for_test(1, kProcessId));
@@ -587,14 +616,119 @@ TEST_F(Pm4DispatchFlushTest, RetirementPublishesDirtyLineUnderWaveProcessId) {
     EXPECT_EQ(memory->load<uint32_t>(kDirtyLine), 0u);
   };
   ASSERT_NO_FATAL_FAILURE(submit_dispatch(true));
-  for (uint32_t i = 0; i < 100 && !completions; ++i)
+  for (uint32_t i = 0; i < 100 && !completions; ++i) {
     service();
+  }
   EXPECT_EQ(completions, 1u);
   EXPECT_EQ(successors, 1u);
   ASSERT_EQ(plugin->begins.size(), 1u);
   EXPECT_EQ(plugin->ends, plugin->begins);
   EXPECT_EQ(plugin->wave_process_ids, std::vector<uint32_t>{kProcessId});
   EXPECT_EQ(memory->load<uint32_t>(kDirtyLine), 0xababababu);
+}
+
+TEST_F(Pm4ComputeQueueTest, ProfilingTimestampReadsTheHostClockWithoutAProfilingClock) {
+  const uint64_t before = gpu_timestamp(rocjitsu::IsaFamily::Cdna3);
+  const uint64_t stamp = cp->profiling_timestamp();
+  EXPECT_LE(before, stamp);
+  EXPECT_LE(stamp, gpu_timestamp(rocjitsu::IsaFamily::Cdna3));
+}
+
+// An attached profiling clock supplies every dispatch profiling timestamp: the
+// start and end stamps of a kernel dispatch's and a PM4 IB's completion signals,
+// and the timestamps PM4 RELEASE_MEM and COPY_DATA write. The clock starts above
+// 32 bits, so a truncated stamp falls below it, and jumps to a known tick when the
+// kernel's workgroup completes, which the kernel signal's stamps must bracket.
+TEST_F(Pm4DispatchFlushTest, ProfilingClockSuppliesSignalAndPm4Timestamps) {
+  constexpr uint64_t kClockStart = uint64_t{UINT32_MAX} + 1000;
+  constexpr uint64_t kKernelCompletedTick = kClockStart + 1000000;
+  uint64_t clock = kClockStart;
+  cp->set_profiling_clock([&] { return clock++; });
+  plugin->on_completed = [&] {
+    ASSERT_LT(clock, kKernelCompletedTick);
+    clock = kKernelCompletedTick;
+  };
+
+  constexpr uint64_t kWritePointer = 0x210;
+  constexpr uint64_t kDoorbell = 0x218;
+  constexpr uint64_t kKernelSignal = 0x800;
+  constexpr uint64_t kIbSignal = 0x840;
+  constexpr uint32_t kIb = 0x900;
+  constexpr uint32_t kReleaseOutput = 0xb00;
+  constexpr uint32_t kCopyOutput = 0xb08;
+  constexpr uint64_t kKernelDescriptor = 0x3000;
+  constexpr uint64_t kKernelCode = 0x3100;
+  constexpr uint32_t kSignalValueOffset = 8;
+  constexpr uint32_t kSignalStartOffset = 32;
+  constexpr uint32_t kSignalEndOffset = 40;
+
+  // RELEASE_MEM with DATA_SEL 3 and COPY_DATA from source 9 both write the GPU
+  // clock, 64 bits wide.
+  const std::array words{0xc0064900u, 0x528u,
+                         3u << 29,    kReleaseOutput,
+                         0u,          0u,
+                         0u,          0u,
+                         0xc0044000u, 9u | (5u << 8) | (1u << 16),
+                         0u,          0u,
+                         kCopyOutput, 0u};
+  for (size_t index = 0; index < words.size(); ++index) {
+    memory->store<uint32_t>(kIb + index * 4, words[index]);
+  }
+  // An all-default kernel descriptor whose entry is a lone s_endpgm.
+  memory->store<int64_t>(kKernelDescriptor + 16, int64_t{kKernelCode - kKernelDescriptor});
+  memory->store<uint32_t>(kKernelCode, 0xbf810000u);
+  hsa_kernel_dispatch_packet_t kernel{};
+  kernel.header = HSA_PACKET_TYPE_KERNEL_DISPATCH;
+  kernel.setup = 1;
+  kernel.workgroup_size_x = kernel.workgroup_size_y = kernel.workgroup_size_z = 1;
+  kernel.grid_size_x = kernel.grid_size_y = kernel.grid_size_z = 1;
+  kernel.kernel_object = kKernelDescriptor;
+  kernel.completion_signal.handle = kKernelSignal;
+  memory->store(kRing, kernel);
+  memory->store(kRing + kAqlPacketBytes, test::make_pm4_ib_packet(kIb, words.size(), kIbSignal));
+  memory->store<uint64_t>(kKernelSignal + kSignalValueOffset, 1);
+  memory->store<uint64_t>(kIbSignal + kSignalValueOffset, 1);
+  memory->store<uint64_t>(kWritePointer, 2);
+  memory->store<uint64_t>(kDoorbell, 2);
+  ASSERT_NE(cp->register_queue({.address_space = address_space,
+                                .process_id = kProcessId,
+                                .queue_id = 1,
+                                .ring_base_va = kRing,
+                                .ring_size = 2 * kAqlPacketBytes,
+                                .read_ptr_va = kReadPointer,
+                                .write_ptr_va = kWritePointer,
+                                .doorbell_va = kDoorbell,
+                                .doorbell_mode = QueueDoorbellMode::VmPolled}),
+            0u);
+  engine->schedule_event_now(cp->doorbell_event());
+  const auto signalled = [&](uint64_t signal) {
+    return memory->load<uint64_t>(signal + kSignalValueOffset) == 0;
+  };
+  for (unsigned step = 0; step < 1000 && !(signalled(kKernelSignal) && signalled(kIbSignal));
+       ++step) {
+    service();
+  }
+  ASSERT_TRUE(signalled(kKernelSignal));
+  ASSERT_TRUE(signalled(kIbSignal));
+  EXPECT_FALSE(cp->queue_faulted_for_test(1, kProcessId));
+
+  const auto expect_from_clock = [&](uint64_t address) {
+    SCOPED_TRACE(address);
+    const uint64_t stamp = memory->load<uint64_t>(address);
+    EXPECT_GE(stamp, kClockStart);
+    EXPECT_LT(stamp, clock);
+    return stamp;
+  };
+  for (const uint64_t signal : {kKernelSignal, kIbSignal}) {
+    const uint64_t start = expect_from_clock(signal + kSignalStartOffset);
+    const uint64_t end = expect_from_clock(signal + kSignalEndOffset);
+    EXPECT_LT(start, end);
+  }
+  // The start stamp is taken at admission and the end stamp after the kernel ran.
+  EXPECT_LT(memory->load<uint64_t>(kKernelSignal + kSignalStartOffset), kKernelCompletedTick);
+  EXPECT_GE(memory->load<uint64_t>(kKernelSignal + kSignalEndOffset), kKernelCompletedTick);
+  expect_from_clock(kReleaseOutput);
+  expect_from_clock(kCopyOutput);
 }
 
 TEST_F(Pm4DispatchFlushTest, MismatchedProcessIdFaultsBeforeDispatch) {
@@ -612,8 +746,9 @@ TEST_F(Pm4DispatchFlushTest, MismatchedProcessIdFaultsBeforeDispatch) {
 TEST_F(Pm4DispatchFlushTest, NativeMismatchedProcessIdFaultsBeforeDispatch) {
   ASSERT_NO_FATAL_FAILURE(submit_dispatch(true, 0, true));
   testing::internal::CaptureStderr();
-  for (uint32_t i = 0; i < 100 && !cp->queue_faulted_for_test(1, 0); ++i)
+  for (uint32_t i = 0; i < 100 && !cp->queue_faulted_for_test(1, 0); ++i) {
     service();
+  }
   const std::string diagnostic = testing::internal::GetCapturedStderr();
   EXPECT_NE(diagnostic.find("PM4 dispatch process ID does not match address-space VMID"),
             std::string::npos)
@@ -639,8 +774,9 @@ TEST_F(Pm4ComputeQueueTest, ForeignFlushFailureDoesNotBlockFreshQueues) {
   ASSERT_TRUE(healthy_space);
   constexpr uint32_t kOutput = 0x300;
   const std::array words{0xc0033700u, 0x100u, kOutput, 0u, 0xdeadbeefu};
-  for (size_t i = 0; i < words.size(); ++i)
+  for (size_t i = 0; i < words.size(); ++i) {
     healthy_memory->store<uint32_t>(kRing + i * 4, words[i]);
+  }
   uint32_t completions = 0;
   for (uint32_t id : {1u, 2u}) {
     ASSERT_TRUE(cp->register_drm_queue({.address_space = healthy_space, .queue_id = id}));
@@ -652,8 +788,9 @@ TEST_F(Pm4ComputeQueueTest, ForeignFlushFailureDoesNotBlockFreshQueues) {
       ++completions;
     };
     ASSERT_TRUE(cp->submit_pm4(id, 0, std::move(submission)));
-    for (uint32_t i = 0; i < 10 && completions != id; ++i)
+    for (uint32_t i = 0; i < 10 && completions != id; ++i) {
       service();
+    }
     EXPECT_EQ(completions, id);
     EXPECT_EQ(healthy_memory->load<uint32_t>(kOutput), 0xdeadbeefu);
     EXPECT_EQ(memory->load<uint32_t>(kDirtyLine), 0u);
@@ -673,8 +810,9 @@ TEST_P(Pm4QueueCacheFlushFailureTest, CancellationCompletesEvenWhenCleanupFlushA
   constexpr uint64_t kDirtyLine = 0x1000;
   constexpr uint32_t kOutput = 0x300;
   const std::array words{0xc0033700u, 0x100u, kOutput, 0u, 0xdeadbeefu};
-  for (size_t i = 0; i < words.size(); ++i)
+  for (size_t i = 0; i < words.size(); ++i) {
     memory->store<uint32_t>(kRing + i * 4, words[i]);
+  }
   std::array<uint8_t, L2Cache::LINE_SIZE> dirty{};
   dirty.fill(0xab);
   ASSERT_EQ(l2->writeback_line(kDirtyLine, dirty.data(), Mtype::RW, 1), VmAccessOutcome::Complete);
@@ -690,7 +828,7 @@ TEST_P(Pm4QueueCacheFlushFailureTest, CancellationCompletesEvenWhenCleanupFlushA
     };
     ASSERT_TRUE(cp->submit_pm4(1, 0, std::move(submission)));
   }
-  EXPECT_NO_THROW(service());
+  service();
   EXPECT_EQ(completions, 2u);
   EXPECT_EQ(memory->load<uint32_t>(kOutput), 0u);
   EXPECT_EQ(memory->load<uint32_t>(kDirtyLine), 0u);
@@ -715,8 +853,9 @@ TEST_F(Pm4ComputeQueueTest, ProducerCompletionWakesEarlierConsumerPromptly) {
   };
   ASSERT_TRUE(cp->submit_pm4(1, 0, std::move(consumer)));
   auto tick = [&] { return engine->context(cp->partition_id()).current_tick(); };
-  while (tick() < 20000)
+  while (tick() < 20000) {
     ASSERT_TRUE(engine->step());
+  }
   Pm4Submission producer;
   producer.complete = [&](bool success) {
     EXPECT_TRUE(success);
@@ -728,14 +867,16 @@ TEST_F(Pm4ComputeQueueTest, ProducerCompletionWakesEarlierConsumerPromptly) {
   ASSERT_TRUE(engine->step());
   ASSERT_EQ(producer_done, 1u);
   ASSERT_EQ(consumer_done, 0u);
-  for (unsigned i = 0; i < 8 && consumer_done == 0; ++i)
+  for (unsigned i = 0; i < 8 && consumer_done == 0; ++i) {
     ASSERT_TRUE(engine->step());
+  }
   EXPECT_EQ(consumer_done, 1u);
   EXPECT_LE(tick() - start, 1u);
   const auto passes = cp->doorbell_handle_count_for_test();
   unsigned stale_steps = 0;
-  while (engine->step())
+  while (engine->step()) {
     ASSERT_LT(++stale_steps, 20u);
+  }
   // Completing both submissions may request one final retry, but superseded
   // long deadlines must not enter the CP handler after all work is retired.
   EXPECT_LE(cp->doorbell_handle_count_for_test() - passes, 1u);
@@ -759,8 +900,9 @@ TEST_F(Pm4ComputeQueueTest, CancelsDeferredDataBeforeTheCompletionCallback) {
     ++completions;
   };
   ASSERT_TRUE(cp->submit_pm4(1, 2, std::move(submission)));
-  while (!deferred->backing->posts && !completions)
+  while (!deferred->backing->posts && !completions) {
     ASSERT_TRUE(engine->step());
+  }
   ASSERT_EQ(completions, 0u);
   ASSERT_EQ(deferred->backing->posts, 1u);
   EXPECT_EQ(deferred->backing->write_effects, 0u);
@@ -776,8 +918,9 @@ TEST_F(Pm4ComputeQueueTest, BoundsEachQueueServiceTurn) {
   constexpr uint64_t kLargeReadPointer = 0xe00;
   constexpr uint32_t kPacketCount = 257;
   constexpr uint32_t kLargeRingBytes = 512 * sizeof(uint32_t);
-  for (uint32_t packet = 0; packet < kPacketCount; ++packet)
+  for (uint32_t packet = 0; packet < kPacketCount; ++packet) {
     memory->store<uint32_t>(kLargeRing + packet * sizeof(uint32_t), 0xffff1000);
+  }
   memory->store<uint32_t>(kLargeReadPointer, 0);
 
   ASSERT_TRUE(cp->register_drm_queue({.address_space = address_space, .queue_id = 99}));
@@ -785,8 +928,9 @@ TEST_F(Pm4ComputeQueueTest, BoundsEachQueueServiceTurn) {
   blocked.ready = [](util::DiagnosticEmitter) -> util::FailureOr<bool> { return false; };
   ASSERT_TRUE(cp->submit_pm4(99, 0, std::move(blocked)));
   auto tick = [&] { return engine->context(cp->partition_id()).current_tick(); };
-  while (tick() < 20000)
+  while (tick() < 20000) {
     ASSERT_TRUE(engine->step());
+  }
   const auto start = tick();
 
   const auto registration = attach({}, kLargeRing, kLargeReadPointer, kLargeRingBytes);
@@ -1305,11 +1449,12 @@ TEST_F(Pm4ComputeQueueTest, NativeRegisterWritesRequireSupportedCallbacks) {
     memory->store<uint32_t>(kRing + 8, 0xdeadbeef);
     uint32_t writes = 0;
     Pm4PacketCallbacks callbacks;
-    if (opcode == 0xbe)
+    if (opcode == 0xbe) {
       callbacks.write_uconfig_register = [&](uint64_t, uint32_t) {
         ++writes;
         return Pm4RegisterWriteStatus::Complete;
       };
+    }
     const auto id = attach(std::move(callbacks));
     ASSERT_NE(id, 0u);
     ASSERT_EQ(cp->notify_pm4_queue_doorbell(id, 3), QueueSubmissionStatus::Accepted);
@@ -1525,10 +1670,12 @@ TEST_F(Pm4ComputeQueueTest, ComputeQueueCancellationDropsItsNestedStreamAndVmLea
   constexpr uint64_t child = 0x400, gate = 0x700;
   const std::array<uint32_t, 4> root{0xc0023f00, uint32_t(child), 0, (1u << 23) | 7};
   const std::array<uint32_t, 7> wait{0xc0053c00, 0x13, uint32_t(gate), 0, 1, 0xffffffff, 4};
-  for (uint32_t i = 0; i < root.size(); ++i)
+  for (uint32_t i = 0; i < root.size(); ++i) {
     memory->store<uint32_t>(kRing + i * 4, root[i]);
-  for (uint32_t i = 0; i < wait.size(); ++i)
+  }
+  for (uint32_t i = 0; i < wait.size(); ++i) {
     memory->store<uint32_t>(child + i * 4, wait[i]);
+  }
   const auto id = cp.register_pm4_queue({.address_space = address_space,
                                          .ring_base = kRing,
                                          .ring_size_bytes = kRingBytes,

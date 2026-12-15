@@ -4,10 +4,12 @@
 // Whole-word and selected-halfword moves with EXEC masking.
 // Owns public entry points and their validation/dispatch policy.
 
+#include "register/move.h"
 #include "common/simd.h"
 #include "common/validation.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_register.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -15,8 +17,6 @@
 // Return errors before changing outputs.
 int rj_arith_v_mov_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -34,6 +34,18 @@ int rj_arith_v_mov_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruct
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
   }
+#if defined(RJ_ARITH_HAVE_X86_64_V4)
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+    rocjitsu::arith::move_words_x86_64_v4(exec_mask, instruction_flags, d[0], a[0]);
+    return RJ_ARITH_SUCCESS;
+  }
+#endif
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+    rocjitsu::arith::move_words_x86_64_v3(exec_mask, instruction_flags, d[0], a[0]);
+    return RJ_ARITH_SUCCESS;
+  }
+#endif
   if (instruction_flags) {
     // ABS precedes NEG; all other bits, including NaN payloads, are preserved.
     uint32_t keep = instruction_flags & RJ_ARITH_ALU_ABS_A ? 0x7fffffffU : UINT32_MAX;
@@ -65,8 +77,6 @@ int rj_arith_v_mov_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruct
 // Return errors before changing outputs.
 int rj_arith_v_mov_b16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -86,13 +96,13 @@ int rj_arith_v_mov_b16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruct
     return RJ_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::move_half_x86_64_v4(exec_mask, instruction_flags, d[0], a[0]);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::move_half_x86_64_v3(exec_mask, instruction_flags, d[0], a[0]);
     return RJ_ARITH_SUCCESS;
   }
@@ -118,7 +128,6 @@ int rj_arith_v_mov_b16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruct
 }
 
 namespace {
-
 // Accepted DPP controls never cross a 16-lane row, so each 32-lane half can
 // reuse the existing implementation. Whole-VGPR aliasing cannot couple halves.
 template <bool Half>
@@ -134,13 +143,8 @@ int move_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *con
     return RJ_ARITH_SUCCESS;
   }
   for (int half = 0; half < 2; ++half) {
-    uint64_t half_instruction_flags = mode;
-    if (mode & RJ_ARITH_DPP16) {
-      // Each half-wave uses only its own two DPP16 rows.
-      uint64_t rows = (mode & RJ_ARITH_DPP_ROW_MASK) >> RJ_ARITH_DPP_ROW_SHIFT;
-      half_instruction_flags =
-          (mode & ~RJ_ARITH_DPP_ROW_MASK) | (((rows >> (half * 2)) & 3) << RJ_ARITH_DPP_ROW_SHIFT);
-    }
+    const uint64_t half_instruction_flags =
+        rocjitsu::arith::dpp_half_wave_instruction_flags(mode, half);
     uint32_t *destination = d[0] + half * 32;
     const uint32_t *source = a[0] + half * 32;
 
@@ -153,15 +157,12 @@ int move_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *con
   }
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace
 
 // Copy the selected source value for selected lanes.
 // Return errors before changing outputs.
 int rj_arith_v_mov_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -172,8 +173,6 @@ int rj_arith_v_mov_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruct
 // Return errors before changing outputs.
 int rj_arith_v_mov_b16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

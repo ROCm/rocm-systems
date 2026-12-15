@@ -40,7 +40,6 @@
  */
 
 #include <hip/hip_runtime.h>
-#include <hip/hip_version.h>
 
 #include <cstdlib>
 
@@ -97,13 +96,9 @@ __attribute__((visibility("default"))) ROCSHMEM_CTX_DEFAULT{};
 
 __constant__  rocshmem_ctx_t *rocshmem_ctx_array;
 
-__constant__ Backend *device_backend_proxy;
-
 __constant__ constmem_t constmem;
 
 __constant__ rocshmem_ctx_t ROCSHMEM_CTX_INVALID = {nullptr, nullptr};
-
-__constant__ struct logd_constants logd_constants;
 
 namespace device {
     extern "C" __constant__ rocshmem_team_t
@@ -1239,7 +1234,7 @@ __device__ __forceinline__ size_t direct_ctx_wait_until_some_vector(
 #undef ROCSHMEM_DIRECT_BACKEND_DISPATCH_RET_PTR
 
 /*
- * Part 2: direct dispatch for device_backend_proxy->create_ctx/destroy_ctx,
+ * Part 2: direct dispatch for constmem.backend_proxy->create_ctx/destroy_ctx,
  * bypassing Backend::create_ctx/destroy_ctx's runtime switch(this->type)
  * (backend_bc_device.cpp) in favor of the already-resident
  * constmem.backend_type scalar.
@@ -1279,24 +1274,24 @@ __device__ __forceinline__ bool direct_create_ctx(int64_t options,
 #if defined(USE_GDA) && defined(USE_RO) && defined(USE_IPC)
   switch (constmem.backend_type) {
     case BackendType::GDA_BACKEND:
-      return get_backend<BackendType::GDA_BACKEND>(device_backend_proxy)
+      return get_backend<BackendType::GDA_BACKEND>(constmem.backend_proxy)
           ->create_ctx(options, ctx);
     case BackendType::RO_BACKEND:
-      return get_backend<BackendType::RO_BACKEND>(device_backend_proxy)
+      return get_backend<BackendType::RO_BACKEND>(constmem.backend_proxy)
           ->create_ctx(options, ctx);
     case BackendType::IPC_BACKEND:
     default:
-      return get_backend<BackendType::IPC_BACKEND>(device_backend_proxy)
+      return get_backend<BackendType::IPC_BACKEND>(constmem.backend_proxy)
           ->create_ctx(options, ctx);
   }
 #elif defined(USE_GDA)
-  return get_backend<BackendType::GDA_BACKEND>(device_backend_proxy)
+  return get_backend<BackendType::GDA_BACKEND>(constmem.backend_proxy)
       ->create_ctx(options, ctx);
 #elif defined(USE_RO)
-  return get_backend<BackendType::RO_BACKEND>(device_backend_proxy)
+  return get_backend<BackendType::RO_BACKEND>(constmem.backend_proxy)
       ->create_ctx(options, ctx);
 #elif defined(USE_IPC)
-  return get_backend<BackendType::IPC_BACKEND>(device_backend_proxy)
+  return get_backend<BackendType::IPC_BACKEND>(constmem.backend_proxy)
       ->create_ctx(options, ctx);
 #endif
 }
@@ -1305,26 +1300,26 @@ __device__ __forceinline__ void direct_destroy_ctx(rocshmem_ctx_t *ctx) {
 #if defined(USE_GDA) && defined(USE_RO) && defined(USE_IPC)
   switch (constmem.backend_type) {
     case BackendType::GDA_BACKEND:
-      get_backend<BackendType::GDA_BACKEND>(device_backend_proxy)
+      get_backend<BackendType::GDA_BACKEND>(constmem.backend_proxy)
           ->destroy_ctx(ctx);
       break;
     case BackendType::RO_BACKEND:
-      get_backend<BackendType::RO_BACKEND>(device_backend_proxy)
+      get_backend<BackendType::RO_BACKEND>(constmem.backend_proxy)
           ->destroy_ctx(ctx);
       break;
     case BackendType::IPC_BACKEND:
     default:
-      get_backend<BackendType::IPC_BACKEND>(device_backend_proxy)
+      get_backend<BackendType::IPC_BACKEND>(constmem.backend_proxy)
           ->destroy_ctx(ctx);
       break;
   }
 #elif defined(USE_GDA)
-  get_backend<BackendType::GDA_BACKEND>(device_backend_proxy)
+  get_backend<BackendType::GDA_BACKEND>(constmem.backend_proxy)
       ->destroy_ctx(ctx);
 #elif defined(USE_RO)
-  get_backend<BackendType::RO_BACKEND>(device_backend_proxy)->destroy_ctx(ctx);
+  get_backend<BackendType::RO_BACKEND>(constmem.backend_proxy)->destroy_ctx(ctx);
 #elif defined(USE_IPC)
-  get_backend<BackendType::IPC_BACKEND>(device_backend_proxy)
+  get_backend<BackendType::IPC_BACKEND>(constmem.backend_proxy)
       ->destroy_ctx(ctx);
 #endif
 }
@@ -3143,9 +3138,7 @@ __device__ int rocshmem_team_translate_pe(rocshmem_team_t src_team, int src_pe,
   RMA_SIGNAL_SUFFIX_DEF(uint32_t, uint32, SUFFIX)              \
   RMA_SIGNAL_SUFFIX_DEF(uint64_t, uint64, SUFFIX)              \
   RMA_SIGNAL_SUFFIX_DEF(size_t, size, SUFFIX)                  \
-  RMA_SIGNAL_SUFFIX_DEF(ptrdiff_t, ptrdiff, SUFFIX)            \
-  RMA_SIGNAL_SUFFIX_DEF(__half, half, SUFFIX)                  \
-  RMA_SIGNAL_SUFFIX_DEF(__hip_bfloat16, bfloat16, SUFFIX)
+  RMA_SIGNAL_SUFFIX_DEF(ptrdiff_t, ptrdiff, SUFFIX)
 
 RMA_SIGNAL_GEN(_wg)
 RMA_SIGNAL_GEN()
@@ -3163,19 +3156,8 @@ INT_REDUCTION_GEN(int)
 INT_REDUCTION_GEN(short)
 INT_REDUCTION_GEN(long)
 INT_REDUCTION_GEN(long long)
-INT_REDUCTION_GEN(char)
-INT_REDUCTION_GEN(signed char)
-INT_REDUCTION_GEN(unsigned char)
-INT_REDUCTION_GEN(unsigned short)
-INT_REDUCTION_GEN(unsigned int)
-INT_REDUCTION_GEN(unsigned long)
-INT_REDUCTION_GEN(unsigned long long)
 FLOAT_REDUCTION_GEN(float)
 FLOAT_REDUCTION_GEN(double)
-FLOAT_REDUCTION_GEN(__half)
-#if !(HIP_VERSION_MAJOR == 7 && (HIP_VERSION_MINOR == 16 || HIP_VERSION_MINOR == 17))
-FLOAT_REDUCTION_GEN(__hip_bfloat16)
-#endif
 // long double reduction fails. hipcc/device may not support long double.
 // so disable it for now.
 // FLOAT_REDUCTION_GEN(long double)
@@ -3194,8 +3176,6 @@ RMA_GEN(unsigned short)
 RMA_GEN(unsigned int)
 RMA_GEN(unsigned long)
 RMA_GEN(unsigned long long)
-RMA_GEN(__half)
-RMA_GEN(__hip_bfloat16)
 
 AMO_STANDARD_GEN(int)
 AMO_STANDARD_GEN(long)
@@ -3232,37 +3212,13 @@ WAIT_GEN(long long)
 WAIT_GEN(unsigned int)
 WAIT_GEN(unsigned long)
 WAIT_GEN(unsigned long long)
-WAIT_GEN(__half)
-WAIT_GEN(__hip_bfloat16)
 
 INT_REDUCTION_DEF_GEN(int, int)
 INT_REDUCTION_DEF_GEN(short, short)
 INT_REDUCTION_DEF_GEN(long, long)
 INT_REDUCTION_DEF_GEN(long long, longlong)
-INT_REDUCTION_DEF_GEN(char, char)
-INT_REDUCTION_DEF_GEN(signed char, schar)
-INT_REDUCTION_DEF_GEN(unsigned int, uint)
-INT_REDUCTION_DEF_GEN(unsigned char, uchar)
-INT_REDUCTION_DEF_GEN(unsigned short, ushort)
-INT_REDUCTION_DEF_GEN(unsigned long, ulong)
-INT_REDUCTION_DEF_GEN(unsigned long long, ulonglong)
-INT_REDUCTION_DEF_GEN(int8_t, int8)
-INT_REDUCTION_DEF_GEN(int16_t, int16)
-INT_REDUCTION_DEF_GEN(int32_t, int32)
-INT_REDUCTION_DEF_GEN(int64_t, int64)
-INT_REDUCTION_DEF_GEN(uint8_t, uint8)
-INT_REDUCTION_DEF_GEN(uint16_t, uint16)
-INT_REDUCTION_DEF_GEN(uint32_t, uint32)
-INT_REDUCTION_DEF_GEN(uint64_t, uint64)
-INT_REDUCTION_DEF_GEN(size_t, size)
-INT_REDUCTION_DEF_GEN(ptrdiff_t, ptrdiff)
-
 FLOAT_REDUCTION_DEF_GEN(float, float)
 FLOAT_REDUCTION_DEF_GEN(double, double)
-FLOAT_REDUCTION_DEF_GEN(__half, half)
-#if !(HIP_VERSION_MAJOR == 7 && (HIP_VERSION_MINOR == 16 || HIP_VERSION_MINOR == 17))
-FLOAT_REDUCTION_DEF_GEN(__hip_bfloat16, bfloat16)
-#endif
 // long double reduction fails. hipcc/device may not support long double.
 // so disable it for now.
 // FLOAT_REDUCTION_DEF_GEN(long double, longdouble)
@@ -3291,8 +3247,6 @@ RMA_DEF_GEN(uint32_t, uint32)
 RMA_DEF_GEN(uint64_t, uint64)
 RMA_DEF_GEN(size_t, size)
 RMA_DEF_GEN(ptrdiff_t, ptrdiff)
-RMA_DEF_GEN(__half, half)
-RMA_DEF_GEN(__hip_bfloat16, bfloat16)
 
 AMO_STANDARD_DEF_GEN(int, int)
 AMO_STANDARD_DEF_GEN(long, long)
@@ -3344,37 +3298,15 @@ WAIT_DEF_GEN(unsigned short, ushort)
 WAIT_DEF_GEN(unsigned int, uint)
 WAIT_DEF_GEN(unsigned long, ulong)
 WAIT_DEF_GEN(unsigned long long, ulonglong)
-WAIT_DEF_GEN(int8_t, int8)
-WAIT_DEF_GEN(int16_t, int16)
-WAIT_DEF_GEN(int32_t, int32)
-WAIT_DEF_GEN(int64_t, int64)
-WAIT_DEF_GEN(uint8_t, uint8)
-WAIT_DEF_GEN(uint16_t, uint16)
-WAIT_DEF_GEN(uint32_t, uint32)
 WAIT_DEF_GEN(uint64_t, uint64)
-WAIT_DEF_GEN(size_t, size)
-WAIT_DEF_GEN(ptrdiff_t, ptrdiff)
-WAIT_DEF_GEN(__half, half)
-WAIT_DEF_GEN(__hip_bfloat16, bfloat16)
 
 INT_REDUCTION_ON_STREAM_KERNEL_GEN(int, int)
 INT_REDUCTION_ON_STREAM_KERNEL_GEN(long, long)
 INT_REDUCTION_ON_STREAM_KERNEL_GEN(long long, longlong)
 INT_REDUCTION_ON_STREAM_KERNEL_GEN(short, short)
-INT_REDUCTION_ON_STREAM_KERNEL_GEN(char, char)
-INT_REDUCTION_ON_STREAM_KERNEL_GEN(signed char, schar)
-INT_REDUCTION_ON_STREAM_KERNEL_GEN(unsigned char, uchar)
-INT_REDUCTION_ON_STREAM_KERNEL_GEN(unsigned short, ushort)
-INT_REDUCTION_ON_STREAM_KERNEL_GEN(unsigned int, uint)
-INT_REDUCTION_ON_STREAM_KERNEL_GEN(unsigned long, ulong)
-INT_REDUCTION_ON_STREAM_KERNEL_GEN(unsigned long long, ulonglong)
 
 FLOAT_REDUCTION_ON_STREAM_KERNEL_GEN(float, float)
 FLOAT_REDUCTION_ON_STREAM_KERNEL_GEN(double, double)
-FLOAT_REDUCTION_ON_STREAM_KERNEL_GEN(__half, half)
-#if !(HIP_VERSION_MAJOR == 7 && (HIP_VERSION_MINOR == 16 || HIP_VERSION_MINOR == 17))
-FLOAT_REDUCTION_ON_STREAM_KERNEL_GEN(__hip_bfloat16, bfloat16)
-#endif
 // clang-format on
 
 }  // namespace rocshmem

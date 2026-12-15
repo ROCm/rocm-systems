@@ -293,7 +293,7 @@ const core::MemoryRegion* RegionMemory::AgentLocal(hsa_agent_t agent, bool is_co
           std::find_if(gpu_agent->regions().begin(), gpu_agent->regions().end(),
                        [&](const std::shared_ptr<const core::MemoryRegion>& region) {
                          auto amd_region = static_cast<const AMD::MemoryRegion*>(region.get());
-                         return amd_region->IsLocalMemory() && (!amd_region->fine_grain());
+                         return amd_region->IsGeneralCoarseLocal();
                        });
       return region_it == gpu_agent->regions().end() ? nullptr : region_it->get();
     }
@@ -619,9 +619,10 @@ bool LoaderContext::SegmentFreeze(amdgpu_hsa_elf_segment_t segment, // not used.
 bool LoaderContext::ImageExtensionSupported() {
   hsa_status_t hsa_status = HSA_STATUS_SUCCESS;
   bool result = false;
+  uint16_t version_minor = 0;
 
-  hsa_status =
-      HSA::hsa_system_extension_supported(HSA_EXTENSION_IMAGES, 1, 0, &result);
+  hsa_status = HSA::hsa_system_major_extension_supported(HSA_EXTENSION_IMAGES, 1, &version_minor,
+                                                         &result);
   if (HSA_STATUS_SUCCESS != hsa_status) {
     return false;
   }

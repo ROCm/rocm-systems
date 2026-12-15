@@ -14,11 +14,12 @@
 
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/register_set.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/plugins/kernel_dispatch_info.h"
 #include "rocjitsu/vm/plugins/lds_barrier_arrival_observation.h"
 #include "rocjitsu/vm/plugins/memory_access_observation.h"
 #include "rocjitsu/vm/plugins/plugin_sink.h"
+#include "rocjitsu/vm/plugins/register_hazard_observation.h"
 #include "rocjitsu/vm/plugins/tensor_dma_issue_observation.h"
 #include "rocjitsu/vm/plugins/tensor_dma_memory_access_observation.h"
 #include "rocjitsu/vm/plugins/wavefront_state.h"
@@ -40,6 +41,15 @@ enum class BarrierKind : uint8_t {
   /// A cluster barrier or cluster trap barrier. One signal from any wave of
   /// a workgroup counts for the whole workgroup.
   Cluster,
+};
+
+/// Ordinary memory-wait findings for subscribed waves. Each conflicting access
+/// is delivered independently of the stderr warning budget. XCNT checks are separate.
+class AmdgpuRegisterHazardObserver {
+public:
+  virtual ~AmdgpuRegisterHazardObserver() = default;
+  virtual void onAmdgpuRegisterHazard(const amdgpu::RegisterHazardObservation &finding,
+                                      const amdgpu::Wavefront &wave) = 0;
 };
 
 /// Optional notification when an implicit instruction wait retires its memory producers.
@@ -425,10 +435,12 @@ public:
   /// May run concurrently across simulation partitions unless
   /// requires_serial_hot_hooks() returns true.
   virtual void onAmdgpuReadScalarRegister(const amdgpu::Wavefront *wf, RegisterRef reg) {
-    if (!wf || reg.cls != RegClass::SGPR)
+    if (!wf || reg.cls != RegClass::SGPR) {
       return;
-    for (uint32_t offset = 0; offset < reg.width; ++offset)
+    }
+    for (uint32_t offset = 0; offset < reg.width; ++offset) {
       onAmdgpuReadSgpr(wf, wf->sgpr_alloc().base + reg.index + offset);
+    }
   }
 
   /// Called when an architectural scalar register is written during instruction execution.

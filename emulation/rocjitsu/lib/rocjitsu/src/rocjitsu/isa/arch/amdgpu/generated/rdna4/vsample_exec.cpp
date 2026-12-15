@@ -5,11 +5,12 @@
 // See lib/python/amdisa/README.md for regeneration instructions.
 
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/vsample.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/dot_packed16.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/gfx12_cache_flags.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/image_sample.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/image_transfer.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
 #include "util/except.h"
 #include <algorithm>
@@ -71,8 +72,9 @@ void ImageSampleVsample::execute_impl(amdgpu::Wavefront &wf) {
                                       .lwe = bool(inst_.lwe),
                                       .unorm = bool(inst_.unorm)},
                                      inst_.samp, amdgpu::ImageSampleMode::Implicit)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -121,8 +123,9 @@ void ImageSampleDVsample::execute_impl(amdgpu::Wavefront &wf) {
                                       .lwe = bool(inst_.lwe),
                                       .unorm = bool(inst_.unorm)},
                                      inst_.samp, amdgpu::ImageSampleMode::Derivatives)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -171,8 +174,9 @@ void ImageSampleLVsample::execute_impl(amdgpu::Wavefront &wf) {
                                       .lwe = bool(inst_.lwe),
                                       .unorm = bool(inst_.unorm)},
                                      inst_.samp, amdgpu::ImageSampleMode::Explicit)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -226,8 +230,9 @@ void ImageSampleLzVsample::execute_impl(amdgpu::Wavefront &wf) {
                                       .lwe = bool(inst_.lwe),
                                       .unorm = bool(inst_.unorm)},
                                      inst_.samp, amdgpu::ImageSampleMode::Zero)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -352,8 +357,9 @@ void ImageGather4Vsample::execute_impl(amdgpu::Wavefront &wf) {
                                       .unorm = bool(inst_.unorm),
                                       .gather = true},
                                      inst_.samp, amdgpu::ImageSampleMode::Implicit)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -403,8 +409,9 @@ void ImageGather4LVsample::execute_impl(amdgpu::Wavefront &wf) {
                                       .unorm = bool(inst_.unorm),
                                       .gather = true},
                                      inst_.samp, amdgpu::ImageSampleMode::Explicit)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
@@ -459,8 +466,9 @@ void ImageGather4LzVsample::execute_impl(amdgpu::Wavefront &wf) {
                                       .unorm = bool(inst_.unorm),
                                       .gather = true},
                                      inst_.samp, amdgpu::ImageSampleMode::Zero)
-          .failed())
+          .failed()) {
     return;
+  }
   set_data(std::move(d));
 }
 
