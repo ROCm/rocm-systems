@@ -4,32 +4,32 @@ These tests measure latency and bandwidth / message rate of NCCL GIN
 point-to-point device API operations (`put`, `get`, `signal`, and combined
 variants).
 
-They require NCCL 2.30.7+, MPI, and must always run with exactly
-**2 ranks** (one GPU each).
+They require an RCCL that implements the NCCL 2.30.7+ device API, MPI, and
+must always run with exactly **2 ranks** (one GPU each).
 
 ## Build
 
-From the root of the `nccl-tests` repository, build the tests with MPI enabled:
+They are built only when both MPI and the device API are enabled. With CMake,
+configure and build from the root of the `rccl-tests` directory:
 
 ```shell
-$ make -j MPI=1 MPI_HOME=/path/to/mpi NCCL_HOME=/path/to/nccl
-```
-
-If CUDA is not installed in `/usr/local/cuda`, set `CUDA_HOME`. Binaries are
-written under `build/device_api/gin/`.
-
-You can also build a single binary, for example:
-
-```shell
-$ make -C src -j MPI=1 MPI_HOME=/path/to/mpi NCCL_HOME=/path/to/nccl \
-    build/device_api/gin/throughput/ginPutBW_perf
-```
-
-With CMake, configure and build from the repository root:
-
-```shell
-$ cmake -S . -B build -DNCCL_HOME=/path/to/nccl
+$ cmake -S . -B build -DUSE_MPI=ON -DENABLE_DEVICE_API=ON \
+    -DCMAKE_PREFIX_PATH="/path/to/rccl;/opt/rocm"
 $ cmake --build build -j
+```
+
+With the Makefile:
+
+```shell
+$ make -j MPI=1 ENABLE_DEVICE_API=1 MPI_HOME=/path/to/mpi NCCL_HOME=/path/to/rccl
+```
+
+Binaries are written under `build/device_api/gin/`. You can also build a
+single binary, for example:
+
+```shell
+$ make -C src -j MPI=1 ENABLE_DEVICE_API=1 MPI_HOME=/path/to/mpi NCCL_HOME=/path/to/rccl \
+    build/device_api/gin/throughput/ginPutBW_perf
 ```
 
 ## Usage

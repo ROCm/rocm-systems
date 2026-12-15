@@ -266,3 +266,106 @@ endif
 
 clean_intermediates:
 	rm -f ${DST_DIR}/*.o $(TEST_VERIFIABLE_OBJS)
+
+# Point-to-point GIN device API perf sub-framework (device_api/gin), built with
+# MPI=1 (or MPICH=1) and ENABLE_DEVICE_API=1. Each benchmark category (latency
+# and throughput) has runner sources and operation sources; the operation
+# objects are archived once per category and linked into every category runner.
+# Keep this in step with device_api/gin/CMakeLists.txt.
+DEVICE_API_GIN_SRCDIR     := device_api/gin
+DEVICE_API_GIN_HIPIFY_DIR := $(HIPIFY_DIR)/device_api/gin
+DEVICE_API_GIN_DST        := $(BUILDDIR)/device_api/gin
+DEVICE_API_GIN_ENABLED    := $(and $(filter 1,$(MPI) $(MPICH)),$(filter 1,$(ENABLE_DEVICE_API)))
+DEVICE_API_GIN_HIPCUFLAGS := $(HIPCUFLAGS) -DNCCL_DEVICE_PERMIT_EXPERIMENTAL_CODE=1 -I$(DEVICE_API_GIN_HIPIFY_DIR)/utils
+DEVICE_API_GIN_HIPLDFLAGS := $(filter-out -lnccl_test_os -L$(TEST_OS_BUILDDIR),$(HIPLDFLAGS))
+
+# The GIN device API requirements these benchmarks fill in are only available
+# from NCCL 2.30.7 onwards, so anything older is left out of the build. An
+# undetermined version is not treated as too old, so a missing nccl.h fails at
+# compile time like every other test rather than quietly skipping.
+DEVICE_API_GIN_MIN_NCCL_VERSION := 23007
+DEVICE_API_GIN_NCCL_HEADER := $(firstword $(wildcard $(NCCL_HOME)/include/nccl.h $(NCCL_HOME)/include/rccl/rccl.h \
+                                                     $(ROCM_PATH)/include/nccl.h $(ROCM_PATH)/include/rccl/rccl.h))
+DEVICE_API_GIN_NCCL_VERSION := $(if $(DEVICE_API_GIN_NCCL_HEADER),$(shell awk '/^$(_hash)define[ \t]+NCCL_VERSION_CODE[ \t]+[0-9]+/ {print $$3}' $(DEVICE_API_GIN_NCCL_HEADER) 2>/dev/null))
+DEVICE_API_GIN_NCCL_TOO_OLD := $(shell [ -n "$(DEVICE_API_GIN_NCCL_VERSION)" ] && \
+  [ "$(DEVICE_API_GIN_NCCL_VERSION)" -lt $(DEVICE_API_GIN_MIN_NCCL_VERSION) ] 2>/dev/null && echo 1)
+
+ifneq ($(DEVICE_API_GIN_ENABLED),)
+ifneq ($(DEVICE_API_GIN_NCCL_TOO_OLD),)
+$(warning Skipping GIN device API performance tests: NCCL version code $(DEVICE_API_GIN_NCCL_VERSION) is older than $(DEVICE_API_GIN_MIN_NCCL_VERSION))
+endif
+endif
+
+DEVICE_API_GIN_HDRS := $(patsubst $(DEVICE_API_GIN_SRCDIR)/%,$(DEVICE_API_GIN_HIPIFY_DIR)/%,$(wildcard $(DEVICE_API_GIN_SRCDIR)/*/*.h))
+DEVICE_API_GIN_UTILS_SRCS := $(wildcard $(DEVICE_API_GIN_SRCDIR)/utils/*.cc)
+DEVICE_API_GIN_UTILS_OBJS := $(patsubst $(DEVICE_API_GIN_SRCDIR)/%.cc,$(DEVICE_API_GIN_DST)/%.o,$(DEVICE_API_GIN_UTILS_SRCS))
+
+.PRECIOUS: $(DEVICE_API_GIN_HIPIFY_DIR)/%.cu.cpp $(DEVICE_API_GIN_HIPIFY_DIR)/%.cc $(DEVICE_API_GIN_HIPIFY_DIR)/%.h
+
+$(DEVICE_API_GIN_HIPIFY_DIR)/%.cu.cpp: $(DEVICE_API_GIN_SRCDIR)/%.cu
+	@printf "Hipifying  %-35s > %s\n" $< $@
+	@mkdir -p $(@D)
+	${HIPIFY_PL_EXE} ${HIPIFY_PL_FLAGS} $< > $@
+
+$(DEVICE_API_GIN_HIPIFY_DIR)/%.cc: $(DEVICE_API_GIN_SRCDIR)/%.cc
+	@printf "Hipifying  %-35s > %s\n" $< $@
+	@mkdir -p $(@D)
+	${HIPIFY_PL_EXE} ${HIPIFY_PL_FLAGS} $< > $@
+
+$(DEVICE_API_GIN_HIPIFY_DIR)/%.h: $(DEVICE_API_GIN_SRCDIR)/%.h
+	@printf "Hipifying  %-35s > %s\n" $< $@
+	@mkdir -p $(@D)
+	${HIPIFY_PL_EXE} ${HIPIFY_PL_FLAGS} $< > $@
+
+$(DEVICE_API_GIN_DST)/%.o: $(DEVICE_API_GIN_HIPIFY_DIR)/%.cc $(DEVICE_API_GIN_HDRS)
+	@printf "Compiling  %-35s > %s\n" $< $@
+	@mkdir -p $(@D)
+	$(HIPCC) $(DEVICE_API_GIN_HIPCUFLAGS) -c -o $@ $<
+
+$(DEVICE_API_GIN_DST)/%.o: $(DEVICE_API_GIN_HIPIFY_DIR)/%.cu.cpp $(DEVICE_API_GIN_HDRS)
+	@printf "Compiling  %-35s > %s\n" $< $@
+	@mkdir -p $(@D)
+	$(HIPCC) $(DEVICE_API_GIN_HIPCUFLAGS) -c -o $@ $<
+
+# Allow a single benchmark to be requested with the repository-relative path.
+build/device_api/gin/%: $(DEVICE_API_GIN_DST)/%
+	@:
+
+define DEVICE_API_GIN_CATEGORY
+DEVICE_API_GIN_$(1)_SRCDIR := $$(DEVICE_API_GIN_SRCDIR)/$(1)
+DEVICE_API_GIN_$(1)_DST := $$(DEVICE_API_GIN_DST)/$(1)
+DEVICE_API_GIN_$(1)_MAIN_SRCS := $$(wildcard $$(DEVICE_API_GIN_$(1)_SRCDIR)/*_main.cu)
+DEVICE_API_GIN_$(1)_TEST_SRCS := $$(filter-out $$(DEVICE_API_GIN_$(1)_MAIN_SRCS),$$(wildcard $$(DEVICE_API_GIN_$(1)_SRCDIR)/*.cu))
+DEVICE_API_GIN_$(1)_TEST_OBJS := $$(patsubst $$(DEVICE_API_GIN_$(1)_SRCDIR)/%.cu,$$(DEVICE_API_GIN_$(1)_DST)/%.o,$$(DEVICE_API_GIN_$(1)_TEST_SRCS))
+DEVICE_API_GIN_$(1)_LIB := $$(DEVICE_API_GIN_$(1)_DST)/libginPerf$(1).a
+DEVICE_API_GIN_$(1)_BINS := $$(patsubst $$(DEVICE_API_GIN_$(1)_SRCDIR)/%_main.cu,$$(DEVICE_API_GIN_$(1)_DST)/%_perf,$$(DEVICE_API_GIN_$(1)_MAIN_SRCS))
+
+ifneq ($$(DEVICE_API_GIN_ENABLED),)
+ifeq ($$(DEVICE_API_GIN_NCCL_TOO_OLD),)
+build: $$(DEVICE_API_GIN_$(1)_BINS)
+endif
+endif
+
+$$(DEVICE_API_GIN_$(1)_LIB): $$(DEVICE_API_GIN_$(1)_TEST_OBJS)
+	@printf "Archiving  %-35s > %s\n" $(1) $$@
+	@mkdir -p $$(@D)
+	$$(AR) rcs $$@ $$^
+
+ifeq ($$(DEVICE_API_GIN_ENABLED),)
+$$(DEVICE_API_GIN_$(1)_BINS):
+	$$(error GIN device API performance tests require MPI=1 (or MPICH=1) and ENABLE_DEVICE_API=1)
+else ifneq ($$(DEVICE_API_GIN_NCCL_TOO_OLD),)
+$$(DEVICE_API_GIN_$(1)_BINS):
+	$$(error GIN device API performance tests require NCCL version code $$(DEVICE_API_GIN_MIN_NCCL_VERSION) or newer)
+else
+# The archive must follow the objects that reference it so the linker resolves
+# the launch entry points the runner names, and takes only those members.
+$$(DEVICE_API_GIN_$(1)_BINS): $$(DEVICE_API_GIN_$(1)_DST)/%_perf: $$(DEVICE_API_GIN_$(1)_DST)/%_main.o $$(DEVICE_API_GIN_$(1)_LIB) $$(DEVICE_API_GIN_UTILS_OBJS)
+	@printf "Linking  %-35s > %s\n" $$< $$@
+	@mkdir -p $$(@D)
+	$$(HIPCC) -o $$@ $$< $$(DEVICE_API_GIN_UTILS_OBJS) $$(DEVICE_API_GIN_$(1)_LIB) $$(DEVICE_API_GIN_HIPLDFLAGS)
+endif
+endef
+
+$(eval $(call DEVICE_API_GIN_CATEGORY,latency))
+$(eval $(call DEVICE_API_GIN_CATEGORY,throughput))
