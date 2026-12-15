@@ -236,7 +236,7 @@ In this run, the launcher supplied ``{2}`` to all three survivors. They used
 became child ranks 0, 1 and 2, on the same GPUs as before. Ten consecutive
 all-reduces on the child returned ``1 + 2 + 4 = 7`` on every survivor.
 Repeating the run with ``recoverSurvivors`` above gave the same ranks and sums.
-While both handles were still open, ``rcclras -v`` showed:
+In the direct-shrink run, ``rcclras -v`` showed both communicators:
 
 .. code-block:: text
 
