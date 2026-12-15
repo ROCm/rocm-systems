@@ -304,7 +304,8 @@ protected:
     expectAllRanksOk(ok, tag);
   }
 
-  // Checks on every rank that rcclGetCollImplInfo picks `want`, or any native algorithm when want < 0.
+  // Checks on every rank that rcclGetCollImplInfo picks `want`, or any native algorithm when want < 0. Native AlltoAll
+  // includes RCCL's Direct AlltoAll, its per-peer Send/Recv path.
   void expectAlgo(ncclFunc_t func, size_t count, ncclDataType_t dtype, const void* sendBuf, void* recvBuf, int want,
                   const std::string& tag, int capturing = 0) {
     int algo = -1;
@@ -314,7 +315,9 @@ protected:
                                                    recvBuf, capturing, &algo, &protocol, &maxChannels));
     const char* algoName = nullptr;
     rcclGetAlgoName(algo, &algoName);
-    const bool ok = want >= 0 ? algo == want : algo < NCCL_NUM_ALGORITHMS;
+    const bool native =
+      algo < NCCL_NUM_ALGORITHMS || (func == ncclFuncAlltoAll && algo == static_cast<int>(RCCL_DIRECT_ALLTOALL));
+    const bool ok = want >= 0 ? algo == want : native;
     EXPECT_TRUE(ok) << "Rank " << rank_ << ": " << tag << " selected " << (algoName ? algoName : "?");
     ASSERT_MPI_TRUE(ok);
   }
