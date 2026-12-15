@@ -10,17 +10,10 @@ if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
     include(${CMAKE_CURRENT_LIST_DIR}/../cmake/standalone-helpers.cmake OPTIONAL)
 endif()
 
-# Determine warning level: downgrade to STATUS during CI to avoid spurious warnings
-if("${CMAKE_PROJECT_NAME}" STREQUAL "rocprofiler-systems" AND "$ENV{ROCPROFSYS_CI}")
-    set(_MSG_TYPE STATUS)
-else()
-    set(_MSG_TYPE AUTHOR_WARNING)
-endif()
-
 # HIP runtime is required for hipStream_t, hipStreamCreate/Synchronize/Destroy
 find_package(hip HINTS ${ROCmVersion_DIR} ${ROCM_PATH} /opt/rocm QUIET)
 if(NOT hip_FOUND)
-    message(${_MSG_TYPE} "rocshmem-test skipped: HIP not found.")
+    message(AUTHOR_WARNING "rocshmem-test skipped: HIP not found.")
     return()
 endif()
 
@@ -55,7 +48,7 @@ if(NOT TARGET roc::rocshmem)
 endif()
 
 if(NOT TARGET roc::rocshmem)
-    message(${_MSG_TYPE} "rocshmem-test skipped: rocSHMEM (roc::rocshmem) not found.")
+    message(AUTHOR_WARNING "rocshmem-test skipped: rocSHMEM (roc::rocshmem) not found.")
     return()
 endif()
 
@@ -63,7 +56,7 @@ endif()
 # Older releases (shipped with ROCm 7.2.x) only declare rocshmem_barrier_all_on_stream, so skip.
 if(rocshmem_VERSION AND rocshmem_VERSION VERSION_LESS 3.6.0)
     message(
-        ${_MSG_TYPE}
+        AUTHOR_WARNING
         "rocshmem-test skipped: rocSHMEM ${rocshmem_VERSION} lacks the host-stream APIs "
         "that this example requires (e.g. rocshmem_putmem_on_stream); rocSHMEM >= 3.6.0 is needed."
     )

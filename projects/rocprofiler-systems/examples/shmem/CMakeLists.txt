@@ -18,13 +18,8 @@ if(NOT OSHCC_EXECUTABLE)
     find_program(OSHCC_EXECUTABLE NAMES oshcc)
 endif()
 if(NOT OSHCC_EXECUTABLE)
-    if("${CMAKE_PROJECT_NAME}" STREQUAL "rocprofiler-systems" AND "$ENV{ROCPROFSYS_CI}")
-        set(_MSG_TYPE STATUS) # don't generate warnings during CI
-    else()
-        set(_MSG_TYPE AUTHOR_WARNING)
-    endif()
     message(
-        ${_MSG_TYPE}
+        AUTHOR_WARNING
         "oshcc not found. Skipping SHMEM examples (shmem-hello, shmem-pingpong)."
     )
     return()

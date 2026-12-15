@@ -1036,7 +1036,6 @@ env_vars_to_json_schema(const std::map<std::string, std::string>& env_map)
     //                                        rocprof-sys-avail; setting them
     //                                        in a preset would break config
     //                                        file handling.
-    //   ROCPROFSYS_CI                      - Internal CI mode flag.
     //   ROCPROFSYS_LOG_LEVEL               - Diagnostic logging verbosity for
     //                                        the profiler itself; controls how
     //                                        the tool reports its own activity,

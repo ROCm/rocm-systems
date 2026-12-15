@@ -143,64 +143,28 @@ if(DEFINED CMAKE_INSTALL_LIBDIR AND NOT DEFINED CMAKE_DEFAULT_INSTALL_LIBDIR)
     )
 endif()
 
-if(NOT "$ENV{ROCPROFSYS_CI}" STREQUAL "")
-    set(CI_BUILD $ENV{ROCPROFSYS_CI})
-else()
-    set(CI_BUILD OFF)
-endif()
-
 include(GNUInstallDirs) # install directories
 include(MacroUtilities) # various functions and macros
 
-if(CI_BUILD)
-    rocprofiler_systems_add_option(ROCPROFSYS_BUILD_CI "Enable internal asserts, etc." ON
-        ADVANCED NO_FEATURE
-    )
-    rocprofiler_systems_add_option(ROCPROFSYS_BUILD_EXAMPLES
-        "Enable building the examples" ON ADVANCED
-    )
-    rocprofiler_systems_add_option(ROCPROFSYS_BUILD_TESTING
-        "Enable building the testing suite" ON ADVANCED
-    )
-    rocprofiler_systems_add_option(
-        ROCPROFSYS_BUILD_DEBUG "Enable building with extensive debug symbols" OFF
-        ADVANCED
-    )
-    rocprofiler_systems_add_option(
-        ROCPROFSYS_BUILD_HIDDEN_VISIBILITY
-        "Build with hidden visibility (disable for Debug builds)" OFF ADVANCED
-    )
-    rocprofiler_systems_add_option(ROCPROFSYS_STRIP_LIBRARIES "Strip the libraries" OFF
-        ADVANCED
-    )
-else()
-    rocprofiler_systems_add_option(ROCPROFSYS_BUILD_CI "Enable internal asserts, etc."
-        OFF ADVANCED NO_FEATURE
-    )
-    rocprofiler_systems_add_option(ROCPROFSYS_BUILD_EXAMPLES
-        "Enable building the examples" OFF ADVANCED
-    )
-    rocprofiler_systems_add_option(ROCPROFSYS_INSTALL_EXAMPLES
-        "Install the examples" OFF
-    )
-    rocprofiler_systems_add_option(ROCPROFSYS_BUILD_TESTING
-        "Enable building the testing suite" OFF ADVANCED
-    )
-    rocprofiler_systems_add_option(ROCPROFSYS_INSTALL_TESTING
-        "Install the test suite" OFF
-    )
-    rocprofiler_systems_add_option(
-        ROCPROFSYS_BUILD_DEBUG "Enable building with extensive debug symbols" OFF
-        ADVANCED
-    )
-    rocprofiler_systems_add_option(
-        ROCPROFSYS_BUILD_HIDDEN_VISIBILITY
-        "Build with hidden visibility (disable for Debug builds)" ON ADVANCED
-    )
-    rocprofiler_systems_add_option(ROCPROFSYS_STRIP_LIBRARIES "Strip the libraries"
-        ${_STRIP_LIBRARIES_DEFAULT} ADVANCED
-    )
-endif()
+rocprofiler_systems_add_option(ROCPROFSYS_BUILD_EXAMPLES "Enable building the examples"
+    OFF ADVANCED
+)
+rocprofiler_systems_add_option(ROCPROFSYS_INSTALL_EXAMPLES "Install the examples" OFF)
+rocprofiler_systems_add_option(ROCPROFSYS_BUILD_TESTING
+    "Enable building the testing suite" OFF ADVANCED
+)
+rocprofiler_systems_add_option(ROCPROFSYS_INSTALL_TESTING "Install the test suite" OFF)
+rocprofiler_systems_add_option(
+    ROCPROFSYS_BUILD_DEBUG "Enable building with extensive debug symbols" OFF
+    ADVANCED
+)
+rocprofiler_systems_add_option(
+    ROCPROFSYS_BUILD_HIDDEN_VISIBILITY
+    "Build with hidden visibility (disable for Debug builds)" ON ADVANCED
+)
+rocprofiler_systems_add_option(ROCPROFSYS_STRIP_LIBRARIES "Strip the libraries"
+    ${_STRIP_LIBRARIES_DEFAULT} ADVANCED
+)
 
 # TheRock injects these variables, which takes precedence over our
 # own python discovery, even when versions differ. Unset them to prevent this.
@@ -295,14 +259,6 @@ if(ROCPROFSYS_USE_PYTHON)
     rocprofiler_systems_add_option(ROCPROFSYS_BUILD_PYTHON
         "Build python bindings with internal pybind11" ON
     )
-elseif("$ENV{ROCPROFSYS_CI}")
-    # quiet warnings in dashboard
-    if(ROCPROFSYS_PYTHON_ENVS OR ROCPROFSYS_PYTHON_PREFIX)
-        rocprofiler_systems_message(
-            STATUS
-            "Ignoring values of ROCPROFSYS_PYTHON_ENVS and/or ROCPROFSYS_PYTHON_PREFIX"
-        )
-    endif()
 endif()
 
 if(ROCPROFSYS_INSTALL_TESTING)
@@ -415,7 +371,7 @@ if(ROCPROFSYS_BUILD_HIDDEN_VISIBILITY AND _rocprofsys_sanitizer_flag_pos EQUAL -
     set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 endif()
 
-if(ROCPROFSYS_BUILD_TESTING OR "$ENV{ROCPROFSYS_CI}" MATCHES "[1-9]+|ON|on|y|yes")
+if(ROCPROFSYS_BUILD_TESTING)
     enable_testing()
     include(CTest)
 endif()

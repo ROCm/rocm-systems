@@ -58,7 +58,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  ROCPROFSYS_CI: ON
   ROCPROFSYS_TMPDIR: "%env{PWD}%/testing-tmp"
   ROCM_PATH: "/opt/rocm"
 
@@ -146,7 +145,6 @@ jobs:
     runs-on: ${{ matrix.system.runner }}
     env:
       HIP_PLATFORM: "amd"
-      ROCPROFSYS_CI: ON
       OMPI_ALLOW_RUN_AS_ROOT: 1
       OMPI_ALLOW_RUN_AS_ROOT_CONFIRM: 1
       ROCPROFSYS_KEEP_TEST_OUTPUT: '0'
@@ -258,7 +256,6 @@ jobs:
             -DCMAKE_INSTALL_PREFIX=/opt/rocprofiler-systems \
             -DROCPROFSYS_BUILD_DYNINST=ON \
             -DROCPROFSYS_BUILD_ELFUTILS=ON \
-            -DROCPROFSYS_BUILD_CI=ON \
             -DROCPROFSYS_BUILD_EXAMPLES=ON \
             -DROCPROFSYS_BUILD_TESTING=ON \
             -DROCPROFSYS_USE_PYTHON=ON \

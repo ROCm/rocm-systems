@@ -143,19 +143,5 @@
 #define ROCPROFSYS_LIKELY(...)   __builtin_expect((__VA_ARGS__), 1)
 #define ROCPROFSYS_UNLIKELY(...) __builtin_expect((__VA_ARGS__), 0)
 
-#if defined(ROCPROFSYS_CI) && ROCPROFSYS_CI > 0
-#    if defined(NDEBUG)
-#        undef NDEBUG
-#    endif
-#    if !defined(DEBUG)
-#        define DEBUG 1
-#    endif
-#    if defined(__cplusplus)
-#        include <cassert>
-#    else
-#        include <assert.h>
-#    endif
-#endif
-
 #define ROCPROFSYS_VAR_NAME_COMBINE(X, Y) X##Y
 #define ROCPROFSYS_VARIABLE(X, Y)         ROCPROFSYS_VAR_NAME_COMBINE(X, Y)

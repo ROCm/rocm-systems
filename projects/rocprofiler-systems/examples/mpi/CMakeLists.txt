@@ -12,13 +12,8 @@ endif()
 
 find_package(MPI)
 if(NOT MPI_FOUND)
-    if("${CMAKE_PROJECT_NAME}" STREQUAL "rocprofiler-systems" AND "$ENV{ROCPROFSYS_CI}")
-        set(_MSG_TYPE STATUS) # don't generate warnings during CI
-    else()
-        set(_MSG_TYPE AUTHOR_WARNING)
-    endif()
     message(
-        ${_MSG_TYPE}
+        AUTHOR_WARNING
         "MPI could not be found. Cannot build rocprofiler-systems-mpi target"
     )
     return()

@@ -207,7 +207,6 @@ def derived_defaults(config: RocprofsysConfig) -> dict[str, str]:
 
 # Settings shared by every ``base_*`` environment preset.
 COMMON_BASE_DEFAULT_VARS = {
-    "ROCPROFSYS_CI": "ON",
     "ROCPROFSYS_USE_PID": "OFF",
     "ROCPROFSYS_CONFIG_FILE": "",
 }
