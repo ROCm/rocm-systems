@@ -6,6 +6,7 @@
 import argparse
 from pathlib import Path
 import shutil
+import signal
 import tempfile
 import unittest
 from unittest import mock
@@ -158,6 +159,29 @@ class RuntimeIntegration(unittest.TestCase):
                 driver.run('prepare', ['sleep', '31'])
             report = (driver.directory / 'prepare.hang').read_text()
             self.assertRegex(report, r'(?m)^#0 .*nanosleep')
+
+    def test_interrupted_commands_are_killed(self):
+        # The command runs in its own session, so a terminal interrupt reaches
+        # only the driver.
+        processes = []
+
+        def interrupt(process, timeout=None):
+            processes.append(process)
+            raise KeyboardInterrupt
+
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+            consan_runtime_e2e.subprocess.Popen, 'communicate', interrupt
+        ):
+            driver = Driver(argparse.Namespace(root=Path(directory), case='disjoint'))
+            with self.assertRaises(KeyboardInterrupt):
+                driver.run('prepare', ['sleep', '31'])
+        (process,) = processes
+        try:
+            self.assertEqual(process.wait(timeout=5), -signal.SIGKILL)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
 
     def test_grouped_scenarios_keep_their_original_fixtures(self):
         with tempfile.TemporaryDirectory() as directory:
