@@ -33,7 +33,8 @@ RUN_TIMEOUT_SECONDS = 60
 GDB_TIMEOUT_SECONDS = 30
 
 # prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY) lets gdb attach to a hung command
-# when Yama restricts ptrace to ancestors. The permission survives exec.
+# when Yama restricts ptrace to ancestors. The permission survives exec, but
+# processes that the command forks do not inherit it.
 PR_SET_PTRACER = 0x59616D61
 PR_SET_PTRACER_ANY = ctypes.c_ulong(-1)
 
