@@ -6,7 +6,7 @@ ROCm Compute Profiler lives under `projects/rocprofiler-compute` in the [ROCm Sy
 
 ## Reporting Issues and Bugs
 
-- Search [existing issues](https://github.com/ROCm/rocm-systems/issues) before filing a new one — your bug may already be tracked.
+- Search [existing issues](https://github.com/ROCm/rocm-systems/issues) before filing a new one. Your bug may already be tracked.
 - If you don't find an existing issue, [open a new one](https://github.com/ROCm/rocm-systems/issues/new) with a clear description of the problem and steps to reproduce it.
 
 ## Submitting a Pull Request
@@ -162,7 +162,7 @@ rocprof-compute profile --experimental --help
 
 Follow these three steps to add a new experimental flag.
 
-**Step 1 — Register it in the `--experimental` help text**
+**Step 1: Register it in the `--experimental` help text**
 
 In `src/argparser.py`, update the `add_general_group()` function:
 
@@ -178,7 +178,7 @@ general_group.add_argument(
 )
 ```
 
-**Step 2 — Add the argument using `ExperimentalAction`**
+**Step 2: Add the argument using `ExperimentalAction`**
 
 Add your flag to the relevant parser group (profile, analyze, etc.):
 
@@ -192,7 +192,7 @@ profile_group.add_argument(
     action=ExperimentalAction,
     experimental_enabled=experimental_enabled,
     feature_label="Your feature name",
-    base_action="store",  # Required — see supported actions below
+    base_action="store",  # Required: see supported actions below
     type=str,
     nargs="*",
     metavar="values",
@@ -208,7 +208,7 @@ analyze_group.add_argument(
     action=ExperimentalAction,
     experimental_enabled=experimental_enabled,
     feature_label="Your feature description",
-    base_action="store_true",  # Required — see supported actions below
+    base_action="store_true",  # Required: see supported actions below
     help="Description of your feature",
 )
 ```
@@ -227,7 +227,7 @@ The `base_action` parameter is required. The option takes the same arguments as
 | `count` | Count occurrences (e.g. `-vvv`) |
 | `extend` | Extend a list with multiple values |
 
-**Step 3 — Verify behavior**
+**Step 3: Verify behavior**
 
 Confirm the flag is hidden without `--experimental` and visible with it:
 
@@ -258,7 +258,7 @@ them for users.
 
 #### Adding a New Debug Option
 
-**Step 1 — Add the argument using `DebugAction`**
+**Step 1: Add the argument using `DebugAction`**
 
 In `src/argparser.py`, name the option `--debug-<name>` and add it to the
 Debug Options group of its mode, such as `analyze_debug_group` for analyze.
@@ -268,12 +268,12 @@ analyze_debug_group.add_argument(
     "--debug-your-option",
     action=DebugAction,
     debug_enabled=debug_enabled,
-    base_action="store_true",  # Required — same values as ExperimentalAction
+    base_action="store_true",  # Required: same values as ExperimentalAction
     help="Description of your option.",
 )
 ```
 
-**Step 2 — Verify behavior**
+**Step 2: Verify behavior**
 
 ```bash
 # Should not appear
@@ -310,8 +310,9 @@ ROCm Compute Profiler uses [Ruff](https://docs.astral.sh/ruff/) for linting and 
 
 | Topic | Source of Truth |
 |-------|-----------------|
-| Function design, naming, code organization | [Python Coding Style Guidelines](PYTHON_CODING_STYLE.md) |
-| C++ and CMake conventions | [C++ Coding Style Guidelines](CPP_CODING_STYLE.md) |
+| Function design, naming, code organization | [Python Coding Style Guidelines](development_docs/development_guidelines/python-coding-style.md) |
+| C++ and CMake conventions | [C++ Coding Style Guidelines](development_docs/development_guidelines/cpp-coding-style.md) |
+| Ruff rules, with examples | [Ruff Rules](development_docs/development_guidelines/ruff.md) |
 | Ruff configuration (enforced rules, ignores, formatting) | [`pyproject.toml`](pyproject.toml) |
 | YAML metric equation formatting | [YAML Metric Equation Formatting](#yaml-metric-equation-formatting) |
 
@@ -359,7 +360,7 @@ For instructions on building and testing changes to files under the `docs/` fold
 
 ### Design Documents
 
-`docs/design/` holds design documents: high-level designs (HLD) and low-level designs (LLD). Write one with the [design document skill](.ai/skills/rocprof-compute-design-doc.md) and the [writing style rules](.ai/rules/writing-style.md).
+`development_docs/architecture_design/` holds design documents: high-level designs (HLD) and low-level designs (LLD). Write one with the [design document skill](.ai/skills/rocprof-compute-design-doc.md) and the [writing style rules](.ai/rules/writing-style.md).
 
 A design document records the design as it was when the feature was designed. Update it only while that feature is in progress. Once the feature is done, pull requests leave its design documents unchanged, even when the code moves on.
 
@@ -423,8 +424,21 @@ These rules cover how sentences read in documentation, code comments, docstrings
 Customers read `docs/how-to/`, `CHANGELOG.md`, and the CLI help.
 
 - Write short, complete sentences in plain English. Say what the user sees and what to do.
-- Leave out internals such as marker formats, class names, and processing steps. Put those in `docs/design/`.
+- Leave out internals such as marker formats, class names, and processing steps. Put those in `development_docs/architecture_design/`.
 - Add a changelog entry only for a change users can notice: a new or changed option, output, or requirement, or a fixed bug they could hit. Skip tests, samples, refactors, and dropped support for older workloads.
+
+### Symbols and Trademarks
+
+These rules apply to the `.rst` files under `docs/`, except those in `docs/archive/`.
+
+- Use `*` to represent multiplication, not `x` or the Unicode multiplication sign (`×`).
+- Replace the Unicode ellipsis character (`…`) with three periods (`...`).
+- Trademark and registered trademark symbols:
+  - Apply ™ or ® to the **first** reader-visible prose instance of a trademarked term in each file. Leave all later instances bare.
+  - Do not add symbols inside code blocks, profiler output, metric names, meta keyword tags, link/reference titles, or organization names.
+  - Trademark terms: AMD Instinct™, Infinity Fabric™, CDNA™, GCN™, Ryzen™, RDNA™, Radeon™.
+  - Registered trademark terms: PCIe®.
+  - When a file uses a registered-trademark term, add a disclaimer at the end of the file: `.. rubric:: Disclaimer` followed by the appropriate notice (for example, `PCIe® is a registered trademark of PCI-SIG Corporation.`).
 
 ## Metrics Management
 
@@ -497,7 +511,7 @@ For detailed vendoring workflow (adding/updating packages), see [`src/vendored/R
 
 This project uses AI coding assistants (Claude Code, Cursor, GitHub Copilot). All AI-specific guidelines live in [`AGENTS.md`](AGENTS.md), which serves as the single source of truth. Tool-specific adapter files (e.g., `CLAUDE.md`, `.github/copilot-instructions.md`) reference `AGENTS.md` without duplicating content.
 
-To add or update AI guidelines, edit the appropriate file under `.ai/` and add a reference in `AGENTS.md`.
+Coding guidelines live in [`development_docs/development_guidelines/`](development_docs/development_guidelines/), and design documents in [`development_docs/architecture_design/`](development_docs/architecture_design/). `.ai/` holds agent workflows and skills, plus pointers to these guidelines. To add or update an agent workflow or skill, edit its file under `.ai/` and add a reference in `AGENTS.md`.
 
 ## Workload Compatibility
 

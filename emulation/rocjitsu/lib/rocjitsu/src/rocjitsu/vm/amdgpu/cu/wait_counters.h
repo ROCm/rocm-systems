@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
 
 namespace rocjitsu {
@@ -151,6 +152,12 @@ struct WaitCounters {
     }
   }
 };
+
+/// @brief The most wait-counter increments a wave records for one issued
+/// instruction; see Wavefront::issue_charges().
+/// @details Equal to MemoryPipeline::MAX_WAIT_COUNTER_TOKENS, which asserts it,
+/// so the record holds everything one memory access charges.
+inline constexpr size_t kMaxIssueCharges = 6;
 
 /// @brief Target counter thresholds for s_waitcnt and split-wait instructions.
 ///

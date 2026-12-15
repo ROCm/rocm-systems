@@ -5,7 +5,7 @@
 
 import ast
 import re
-from typing import Dict, FrozenSet, Set, Union
+from typing import Dict, Set, Union
 
 from utils.logger import console_warning
 from utils.utils_common import SUPPORTED_FIELD
@@ -18,8 +18,8 @@ class InvalidExpressionError(ValueError):
     """Raised when a metric formula contains disallowed AST constructs."""
 
 
-# ast.Attribute is deliberately omitted — it enables dunder-chain escapes.
-ALLOWED_AST_NODES: FrozenSet[type] = frozenset({
+# ast.Attribute is deliberately omitted: it enables dunder-chain escapes.
+ALLOWED_AST_NODES: frozenset[type] = frozenset({
     ast.Module,
     ast.Expr,
     ast.Expression,

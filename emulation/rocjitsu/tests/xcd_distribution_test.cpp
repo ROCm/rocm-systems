@@ -479,6 +479,7 @@ TEST(ScratchDispatchAbiTest, KfdQueueFillsLegacyRdnaDescriptorForBothWaveSizes) 
       uint64_t doorbell = 1;
       XcdDistributionFixture fx;
       const std::string json = std::string(R"({
+        "config_version": 1,
         "num_threads": 1,
         "vm": {"arch": ")") + config +
                                R"(", "gpu": {"device": {"num_sdma_engines": 0}}},

@@ -40,6 +40,12 @@ inline double as_double(uint64_t bits) { return rocjitsu::arith::bit_cast<double
 // Return the FP64 representation without numeric conversion.
 inline uint64_t double_bits(double value) { return rocjitsu::arith::bit_cast<uint64_t>(value); }
 
+// GFX10 routes that were historically backed by CDNA keep that implementation
+// only for Loose; every bit-exact mode selects the qualified RDNA entry.
+inline bool uses_inherited_gfx10_numeric(uint64_t flags) {
+  return (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_LOOSE;
+}
+
 // Test the caller-selected CPU level, ignoring semantics and fine-grained feature bits.
 inline bool cpu_level_at_least(uint64_t flags, uint64_t level) {
   return (flags & RJ_CPU_LEVEL_MASK) >= level;
@@ -55,6 +61,11 @@ inline bool is_exact(uint64_t flags) {
 // Return whether the requested semantics require guest FP status reporting.
 inline bool reports_fp_status(uint64_t flags) {
   return (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+}
+
+// Active reporting calls require a place to publish the instruction's sticky causes.
+inline bool missing_fp_status(uint64_t flags, uint64_t exec, const uint32_t *status) {
+  return reports_fp_status(flags) && exec && !status;
 }
 
 // A composed instruction may calculate its own status around a numeric sub-operation.

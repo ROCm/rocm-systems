@@ -40,6 +40,7 @@ int invoke(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d
   }
 }
 // Check the inherited nearest/preserved-denormal model; decoded tests cover guest MODE boundaries.
+// CDNA packed FP64 is numeric only: no mode changes the seeded status and mode 3 is rejected.
 template <int Op> void arithmetic() {
   Storage input;
   std::minstd_rand random;
