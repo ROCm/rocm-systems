@@ -1460,26 +1460,29 @@ ncclResult_t ncclProfilerStopGroupEvent(struct ncclKernelPlan* plan) {
   return ncclSuccess;
 }
 
-// Largest channel count the descriptor's uint8_t nChannels field can carry.
+// Largest channel count the descriptor's uint8_t coll.nChannels field can carry.
 #define PROFILER_DESCR_MAX_NCHANNELS 255
 
-static bool profilerNChannelsCapped = false;
+static bool profilerNChannelsUnknown = false;
 
-// Narrows a task's channel count into the uint8_t coll/p2p nChannels field of the event
+// Narrows a collective's channel count into the uint8_t coll.nChannels field of the event
 // descriptor, which RCCL's MAXCHANNELS of 256 (512 with ENABLE_WARP_SPEED) can exceed. Plugins
-// wait for nChannels KernelCh events, and a wrapped 0 frees the record early, so saturate
-// instead; plugins/profiler/README.md carries the contract the saturated value then has.
-static uint8_t profilerDescrNChannels(uint16_t nChannels) {
+// wait for nChannels KernelCh events, so a count the field cannot hold reports 0, which means
+// "unknown, wait for your own maximum" and is the value plugins already handle; truncating to it
+// would instead report a small exact-looking count, such as 1 for 257 channels. A count of 0 with
+// nWarps of 0 remains the Addon sentinel for a collective that delivers no channel events at all,
+// so the pair separates the two; plugins/profiler/README.md carries the contract.
+static uint8_t profilerDescrCollNChannels(uint16_t nChannels) {
   if (nChannels <= PROFILER_DESCR_MAX_NCHANNELS) return (uint8_t)nChannels;
-  // Once per process: the cap is a property of the build, not of the operation. ATTN, not WARN,
+  // Once per process: the limit is a property of the build, not of the operation. ATTN, not WARN,
   // because nothing failed: WARN also replaces ncclLastError, so ncclGetLastError() would report
   // this notice and lose a real error stored before it.
-  if (!COMPILER_ATOMIC_EXCHANGE(&profilerNChannelsCapped, true, std::memory_order_relaxed)) {
-    ATTN("Profiler: a task runs on %u channels but the event descriptor advertises at most %d; "
-         "plugins waiting on KernelCh events will see the capped count",
+  if (!COMPILER_ATOMIC_EXCHANGE(&profilerNChannelsUnknown, true, std::memory_order_relaxed)) {
+    ATTN("Profiler: a collective runs on %u channels but the event descriptor carries at most %d; "
+         "plugins waiting on KernelCh events will see the unknown-count value 0",
          nChannels, PROFILER_DESCR_MAX_NCHANNELS);
   }
-  return PROFILER_DESCR_MAX_NCHANNELS;
+  return 0;
 }
 
 ncclResult_t ncclProfilerStartTaskEvents(struct ncclKernelPlan* plan) {
@@ -1508,7 +1511,7 @@ ncclResult_t ncclProfilerStartTaskEvents(struct ncclKernelPlan* plan) {
       eDescr.coll.count = ct->count;
       eDescr.coll.root = ct->root;
       eDescr.coll.datatype = ncclDatatypeToString(ct->datatype);
-      eDescr.coll.nChannels = profilerDescrNChannels(ct->nChannels);
+      eDescr.coll.nChannels = profilerDescrCollNChannels(ct->nChannels);
       eDescr.coll.nWarps = ct->nWarps;
       eDescr.coll.isSymColl = plan->isSymColl;
       if (plan->isSymColl) {
@@ -1538,6 +1541,9 @@ ncclResult_t ncclProfilerStartTaskEvents(struct ncclKernelPlan* plan) {
   struct ncclTaskP2p* pt = ncclIntruQueueHead(&plan->p2pTaskQueue);
   while (pt) {
     int enable = pt->eActivationMask & profilerEventGate(ncclProfileP2p);
+    // Neither source can exceed the descriptor's uint8_t, so the unknown-count value the
+    // collective path reports has no counterpart here: the channel mask is one 64-bit word, and
+    // the task's own count is already 8-bit. p2p has no nWarps to pair with a 0 either.
     uint16_t profNChannels = pt->nChannels;
     if (pt->eActivationMask & ncclProfileKernelCh) profNChannels = (uint16_t)countOneBits(pt->channelMask);
     if (enable) {
@@ -1549,7 +1555,7 @@ ncclResult_t ncclProfilerStartTaskEvents(struct ncclKernelPlan* plan) {
       eDescr.p2p.count = pt->count;
       eDescr.p2p.datatype = ncclDatatypeToString(pt->datatype);
       eDescr.p2p.peer = pt->root;
-      eDescr.p2p.nChannels = profilerDescrNChannels(profNChannels);
+      eDescr.p2p.nChannels = (uint8_t)profNChannels;
       eDescr.p2p.userTag = pt->profilerTag;
       profilerStart(plan->comm->profilerContext, &pt->eventHandle, &eDescr, &pt->p2pApiEventHandle,
                     &plan->groupEventHandle);

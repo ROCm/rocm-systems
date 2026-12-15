@@ -324,9 +324,10 @@ static void inspectorPluginCollInfoInit(struct inspectorCollInfo **collInfo,
   collInfoPtr->algo = eDescr->coll.algo;
   collInfoPtr->proto = eDescr->coll.proto;
   collInfoPtr->sn = eDescr->coll.seqNumber;
-  // RCCL: bound nChannels by kernelCh[MAX_CHANNELS], and read the descriptor's cap value as
-  // "that many or more" rather than an exact child count; see inspectorCollInfoSetChannels().
-  inspectorCollInfoSetChannels(collInfoPtr, eDescr->coll.nChannels);
+  // RCCL: read the count and the warp count as a pair, and bound it by kernelCh[]; RCCL
+  // MAXCHANNELS (128/512) can exceed both that array and the descriptor's own field.
+  collInfoPtr->nChannels =
+    inspectorCollChannelsToExpect(eDescr->coll.nChannels, eDescr->coll.nWarps);
   if (collInfoPtr->nChannels > 0) {
     inspectorPluginCollInfoRef(collInfoPtr); //extra ref for kernel completion
   }
@@ -359,8 +360,9 @@ static void inspectorPluginP2pInfoInit(struct inspectorP2pInfo **p2pInfo,
   p2pInfoPtr->refCount = 0;
   inspectorPluginP2pInfoRef(p2pInfoPtr); // self ref
   p2pInfoPtr->func = eDescr->p2p.func;
-  // RCCL: same bound and same reading of the cap value as the collective path above.
-  p2pInfoPtr->nChannels = inspectorChannelsToExpect(eDescr->p2p.nChannels);
+  // RCCL: clamp nChannels to MAX_CHANNELS; RCCL MAXCHANNELS (128/512) can exceed kernelCh[].
+  p2pInfoPtr->nChannels = (eDescr->p2p.nChannels < MAX_CHANNELS)
+                           ? eDescr->p2p.nChannels : MAX_CHANNELS;
   p2pInfoPtr->peer = eDescr->p2p.peer;
   if (p2pInfoPtr->nChannels > 0) {
     inspectorPluginP2pInfoRef(p2pInfoPtr); // extra ref for kernel completion

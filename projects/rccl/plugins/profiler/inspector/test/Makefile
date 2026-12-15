@@ -4,9 +4,9 @@
 
 CXX := g++
 CXXFLAGS := -Wall -Wextra -g -std=c++17 -pthread
-TARGETS := test_coll_info_lifecycle test_nchannels_contract test_metadata_header
-# test_nchannels_contract.cpp calls the plugin's own inspectorChannelsToExpect() and links its
-# event pool, so it tests the production code rather than a copy of it.
+TARGETS := test_coll_info_lifecycle test_nchannels_contract
+# test_nchannels_contract.cpp calls the plugin's own inspectorCollChannelsToExpect(), so it tests
+# the production rule rather than a copy of it.
 PLUGIN_CXXFLAGS := -I.. -I../nccl
 ASAN ?= 0
 
@@ -61,11 +61,8 @@ all: $(TARGETS)
 test_coll_info_lifecycle: test_coll_info_lifecycle.cpp $(GTEST_DEPS)
 	$(CXX) $(CXXFLAGS) -o $@ $< $(LDFLAGS)
 
-test_nchannels_contract: test_nchannels_contract.cpp ../inspector_event_pool.cc ../inspector.h ../inspector_event_pool.h $(GTEST_DEPS)
-	$(CXX) $(CXXFLAGS) $(PLUGIN_CXXFLAGS) -o $@ test_nchannels_contract.cpp ../inspector_event_pool.cc $(LDFLAGS)
-
-test_metadata_header: test_metadata_header.cpp ../inspector_json.cc ../inspector_event_pool.cc ../json.cc ../inspector_json.h ../inspector_event_pool.h ../inspector.h $(GTEST_DEPS)
-	$(CXX) $(CXXFLAGS) $(PLUGIN_CXXFLAGS) -o $@ test_metadata_header.cpp ../inspector_event_pool.cc ../json.cc $(LDFLAGS)
+test_nchannels_contract: test_nchannels_contract.cpp ../inspector.h $(GTEST_DEPS)
+	$(CXX) $(CXXFLAGS) $(PLUGIN_CXXFLAGS) -o $@ test_nchannels_contract.cpp $(LDFLAGS)
 
 test: $(TARGETS)
 	@for t in $(TARGETS); do echo "==> ./$$t"; ./$$t || exit 1; done

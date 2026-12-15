@@ -347,17 +347,7 @@ Validate a snapshot with `promtool check metrics < file.prom`. Import the AMD Gr
 
 ## Output Example
 
-Each output file contains JSON objects with the following structure. A non-zero
-`unreported_colls_capped_nchannels` in a record's `metadata` counts collectives absent from the
-output because RCCL reported their channel count as the profiler descriptor's cap, which only means
-"that many or more", so the Inspector cannot tell when they completed. It needs a communicator
-running collectives on 255 channels or more; see the `nChannels` section of the
-[profiler plugin documentation](../README.md). The count is reported whenever it changes, in a
-`dump_stats` record of its own if the communicator has nothing else to report in that dump, and the
-teardown dump carries any last change. It rides in this JSON output only: the Prometheus and
-OpenTelemetry paths of `NCCL_INSPECTOR_PROM_DUMP` and `NCCL_INSPECTOR_OTEL_EXPORT` replace the JSON
-dump rather than adding to it, and they export no equivalent, so a run using either sees the count
-only in the teardown log notice, which needs `NCCL_DEBUG=ATTN` or above.
+Each output file contains JSON objects with the following structure:
 
 ```json
 {
@@ -368,11 +358,10 @@ only in the teardown log notice, which needs `NCCL_DEBUG=ATTN` or above.
     "nnodes": 1
   },
   "metadata": {
-    "inspector_output_format_version": "v4.4",
+    "inspector_output_format_version": "v4.3",
     "git_rev": "",
     "rec_mechanism": "nccl_profiler_interface",
     "dump_timestamp_us": 1748030377748202,
-    "unreported_colls_capped_nchannels": 0,
     "hostname": "example-hostname",
     "pid": 1639453
   },
@@ -442,11 +431,10 @@ This will include additional event trace information in the JSON output, showing
     "nnodes": 1
   },
   "metadata": {
-    "inspector_output_format_version": "v4.4",
+    "inspector_output_format_version": "v4.3",
     "git_rev": "9019a1912-dirty",
     "rec_mechanism": "nccl_profiler_interface",
     "dump_timestamp_us": 1752867229276385,
-    "unreported_colls_capped_nchannels": 0,
     "hostname": "example-hostname",
     "pid": 438776
   },

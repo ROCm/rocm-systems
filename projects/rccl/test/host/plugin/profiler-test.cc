@@ -343,7 +343,7 @@ void ResetProfilerStatics() {
   profilerPluginCount = 0;
   ncclProfiler = nullptr;
   profilerLegacyNetPlugin = false;
-  profilerNChannelsCapped = false;
+  profilerNChannelsUnknown = false;
   profilerTsMode = 0;
   std::memset(ncclProfilerProxyTraceDumpFn, 0, sizeof(ncclProfilerProxyTraceDumpFn));
   pid = 0;
@@ -1539,12 +1539,15 @@ TEST_F(ProfilerPlanMicrotest, StartTaskEvents_SymPlan_AdvertisesTheKernelVariant
 }
 
 // coll.nChannels is uint8_t in every descriptor version while a task's is 16-bit, so a count
-// above 255 saturates there rather than wrapping. A wrapped 256 would advertise 0 children for a
-// collective that has 256 of them, and a plugin waiting for 0 retires its record at coll-stop.
-TEST_F(ProfilerPlanMicrotest, StartTaskEvents_CollChannelsAboveTheDescriptorField_Saturate) {
+// above 255 cannot be carried. It reports 0, the value that means "unknown, wait for your own
+// maximum" and that plugins keyed on the count already promote. Truncating instead would report
+// an exact-looking 1 for 257 channels, and a plugin waiting for 1 retires its record at the first
+// of 257 children.
+TEST_F(ProfilerPlanMicrotest, StartTaskEvents_CollChannelsAboveTheDescriptorField_ReportUnknown) {
   Load(ncclProfileColl);
   ncclTaskColl* ct = AddColl(ncclProfileColl);
-  const std::pair<uint16_t, int> kCases[] = {{1, 1}, {255, 255}, {256, 255}, {257, 255}, {512, 255}};
+  const std::pair<uint16_t, int> kCases[] = {{1, 1}, {254, 254}, {255, 255},
+                                             {256, 0}, {257, 0}, {300, 0}, {512, 0}};
   for (const auto& c : kCases) {
     fake_.Clear();
     ct->nChannels = c.first;
@@ -1555,23 +1558,53 @@ TEST_F(ProfilerPlanMicrotest, StartTaskEvents_CollChannelsAboveTheDescriptorFiel
   }
 }
 
+// The unknown value is only separable from an Addon collective, which delivers no channel events
+// at all, by nWarps. A collective large enough to miss the field always launches warps.
+TEST_F(ProfilerPlanMicrotest, StartTaskEvents_CollChannelsUnknown_KeepsWarpsNonZero) {
+  Load(ncclProfileColl);
+  ncclTaskColl* ct = AddColl(ncclProfileColl);
+  ct->nChannels = 256;
+  ct->nWarps = 8;
+  ASSERT_EQ(ncclSuccess, ncclProfilerStartTaskEvents(plan_.get()));
+  auto starts = fake_.StartsOf(ncclProfileColl);
+  ASSERT_EQ(starts.size(), 1u);
+  EXPECT_EQ(starts[0].d.coll.nChannels, 0);
+  EXPECT_NE(starts[0].d.coll.nWarps, 0) << "0/0 is the Addon sentinel for no channel events";
+}
+
+// p2p has no nWarps to pair with a 0, and neither of its sources can exceed the field: the
+// channel mask is one 64-bit word, and the task's own count is already 8-bit. So it reports its
+// own value and never the unknown one.
+TEST_F(ProfilerPlanMicrotest, StartTaskEvents_P2pChannels_ReportedAsIs) {
+  Load(ncclProfileP2p);
+  ncclTaskP2p* pt = AddP2p(ncclProfileP2p);
+  for (uint8_t n : {uint8_t(1), uint8_t(64), uint8_t(255)}) {
+    fake_.Clear();
+    pt->nChannels = n;
+    ASSERT_EQ(ncclSuccess, ncclProfilerStartTaskEvents(plan_.get()));
+    auto starts = fake_.StartsOf(ncclProfileP2p);
+    ASSERT_EQ(starts.size(), 1u) << (int)n;
+    EXPECT_EQ(starts[0].d.p2p.nChannels, n) << (int)n;
+  }
+}
+
 // An ENABLE_WARP_SPEED build can exceed the field on every collective, so say it once rather than
-// silently under-reporting the number of KernelCh events a plugin should wait for. ATTN rather
-// than WARN: a capped count is a notice, and WARN would also overwrite ncclLastError.
+// silently reporting an unknown count for the rest of the run. ATTN rather than WARN: nothing
+// failed, and WARN would also overwrite ncclLastError.
 TEST_F(ProfilerPlanMicrotest, StartTaskEvents_CollChannelsAboveTheDescriptorField_NoticeOnce) {
   Load(ncclProfileColl);
   ncclTaskColl* ct = AddColl(ncclProfileColl);
   ct->nChannels = 255;
   ASSERT_EQ(ncclSuccess, ncclProfilerStartTaskEvents(plan_.get()));
-  EXPECT_FALSE(Logged(NCCL_LOG_ATTN, "advertises at most 255"));
+  EXPECT_FALSE(Logged(NCCL_LOG_ATTN, "carries at most 255"));
 
   ct->nChannels = 256;
   ASSERT_EQ(ncclSuccess, ncclProfilerStartTaskEvents(plan_.get()));
-  EXPECT_TRUE(Logged(NCCL_LOG_ATTN, "runs on 256 channels but the event descriptor advertises at most 255"));
-  EXPECT_FALSE(Logged(NCCL_LOG_WARN, "advertises at most 255"));
+  EXPECT_TRUE(Logged(NCCL_LOG_ATTN, "runs on 256 channels but the event descriptor carries at most 255"));
+  EXPECT_FALSE(Logged(NCCL_LOG_WARN, "carries at most 255"));
   TakeLog();
   ASSERT_EQ(ncclSuccess, ncclProfilerStartTaskEvents(plan_.get()));
-  EXPECT_FALSE(Logged(NCCL_LOG_ATTN, "advertises at most 255"));
+  EXPECT_FALSE(Logged(NCCL_LOG_ATTN, "carries at most 255"));
 }
 
 TEST_F(ProfilerPlanMicrotest, StartTaskEvents_GraphCapturedPlan_CountsSeqNumberOnlyWithKernelChEvents) {
@@ -2388,11 +2421,10 @@ TEST_F(ProfilerThreadMicrotest, PostPlanWork_CollTask_DrivesKernelChStartAndStop
 // at all. Its own maximum rather than MAXCHANNELS, so the expectations do not move with the build.
 class CollRecordLifetime {
  public:
-  static constexpr int kDescrCap = 255;
   static constexpr int kPluginMaxChannels = 256;
 
-  // Stands in for the plugin's end-of-run drain, which reclaims a record still held because its
-  // advertised child count was a lower bound it never reached.
+  // Stands in for the plugin's end-of-run drain. With the unknown count promoted and every other
+  // count exact, nothing should reach it, which the tests assert.
   ~CollRecordLifetime() { delete record_; }
 
   void Attach(FakePlugin& fake) {
@@ -2424,9 +2456,13 @@ class CollRecordLifetime {
   void OnStart(const StartCall& s) {
     std::lock_guard<std::mutex> lock(mu_);
     if (s.d.type == ncclProfileColl) {
+      // What a plugin keyed on the count must do: 0 with warps is the unknown value, so wait for
+      // its own maximum; 0 without warps is an Addon collective with no children; anything else
+      // is exact. See plugins/profiler/README.md.
       int advertised = s.d.coll.nChannels;
+      bool unknown = advertised == 0 && s.d.coll.nWarps != 0;
       collHandle_ = s.handle;
-      record_ = new Record{advertised == kDescrCap ? kPluginMaxChannels : advertised, 0, false};
+      record_ = new Record{unknown ? kPluginMaxChannels : advertised, 0, false};
     } else if (s.d.type == ncclProfileKernelCh && s.d.parentObj == collHandle_) {
       if (record_ == nullptr) {
         callbacksAfterRelease_++;
@@ -2487,6 +2523,7 @@ class ProfilerCollLifetimeMicrotest : public ProfilerThreadMicrotest {
     CreateThread(comm_.get());
     ncclTaskColl* ct = AddColl(ncclProfileColl | ncclProfileKernelCh);
     ct->nChannels = nChannels;
+    ct->nWarps = 8;  // a real collective launches warps; 0/0 is the Addon sentinel
     ct->channelLo = 0;
     ct->channelHi = nChannels - 1;
     ASSERT_EQ(ncclSuccess, ncclProfilerStartTaskEvents(plan_.get()));
@@ -2522,9 +2559,9 @@ TEST_F(ProfilerCollLifetimeMicrotest, CollBelowTheDescriptorCap_ReleasesAfterThe
   EXPECT_EQ(lifetime_.callbacksAfterRelease(), 0);
 }
 
-// 256 channels do not fit the uint8_t descriptor field, so the collective advertises the cap and
-// the plugin waits for its own maximum. Before the saturation it advertised 0 and the record was
-// released at coll-stop, with all 256 KernelCh events still to come.
+// 256 channels do not fit the uint8_t descriptor field, so the collective advertises the unknown
+// value and a plugin reading it with nWarps waits for its own maximum. Truncating instead would
+// advertise an exact-looking count and release the record with KernelCh events still to come.
 TEST_F(ProfilerCollLifetimeMicrotest, CollAboveTheDescriptorCap_ReleasesAfterTheLastChild) {
   ASSERT_NO_FATAL_FAILURE(RunCollective(256, kChildrenTogether));
   EXPECT_EQ(lifetime_.releases(), 1);
@@ -2534,11 +2571,21 @@ TEST_F(ProfilerCollLifetimeMicrotest, CollAboveTheDescriptorCap_ReleasesAfterThe
 
 // The same, with each child starting and stopping before the next one starts: the count of
 // children seen so far reaches 255 while channel 255 has not started, so a plugin keyed on that
-// instead of on the advertised count would release the record with a child still to come.
+// instead of on its own maximum would release the record with a child still to come.
 TEST_F(ProfilerCollLifetimeMicrotest, CollAboveTheDescriptorCap_InterleavedChildren_ReleasesAfterTheLastChild) {
   ASSERT_NO_FATAL_FAILURE(RunCollective(256, kChildrenInterleaved));
   EXPECT_EQ(lifetime_.releases(), 1);
   EXPECT_EQ(lifetime_.childrenDoneAtRelease(), 256);
+  EXPECT_EQ(lifetime_.callbacksAfterRelease(), 0);
+}
+
+// 255 fits the field, so it is an exact count and the record completes on its last child rather
+// than being held for a 256th that never arrives. A count read as a floor would hold every such
+// record until the plugin's drain, and enough of them exhaust its pool.
+TEST_F(ProfilerCollLifetimeMicrotest, CollExactlyAtTheDescriptorCap_ReleasesAfterTheLastChild) {
+  ASSERT_NO_FATAL_FAILURE(RunCollective(255, kChildrenTogether));
+  EXPECT_EQ(lifetime_.releases(), 1);
+  EXPECT_EQ(lifetime_.childrenDoneAtRelease(), 255);
   EXPECT_EQ(lifetime_.callbacksAfterRelease(), 0);
 }
 // Only sym kernels publish phases, so a regular task carrying the global KernelPhase bit must not wait for them.

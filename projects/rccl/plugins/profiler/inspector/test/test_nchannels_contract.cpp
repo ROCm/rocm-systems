@@ -4,174 +4,101 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// How many KernelCh events a collective is expected to deliver. RCCL's nChannels descriptor field
-// is uint8_t while its MAXCHANNELS is at least 256, so the field's top value means "that many or
-// more" and must not be used as an exact child count: inspector_plugin.cc completes a collective
-// when its completed children equal the count it started and the count it expects, and a count
-// below reality either never completes the record or completes it while a channel is still to come.
+// How many KernelCh events a collective is expected to deliver. RCCL's coll.nChannels descriptor
+// field is uint8_t while its MAXCHANNELS is at least 256, so a count that does not fit is reported
+// as 0, meaning "unknown, wait for your own maximum". An Addon collective also reports 0, with no
+// warps, and really does deliver nothing. Only the pair separates the two, and reading either one
+// wrongly breaks a record: taken literally, an unknown count releases the record while its
+// channels are still arriving; promoted wrongly, an Addon collective is never completed at all.
 
 #include <gtest/gtest.h>
 
 #include <cstdarg>
 #include <cstdio>
-#include <string>
-#include <vector>
 
 #include "inspector.h"
-#include "inspector_event_pool.h"
-
-namespace {
-struct LoggedMessage {
-  ncclDebugLogLevel level;
-  std::string text;
-};
-std::vector<LoggedMessage> g_logged;
-
-bool LoggedAt(ncclDebugLogLevel level, const char* needle) {
-  for (const auto& m : g_logged)
-    if (m.level == level && m.text.find(needle) != std::string::npos) return true;
-  return false;
-}
-bool LoggedContains(const char* needle) {
-  for (const auto& m : g_logged)
-    if (m.text.find(needle) != std::string::npos) return true;
-  return false;
-}
-}  // namespace
-
-// The pool logs through the plugin's logger; capture it so the teardown report can be asserted.
-static void testLogFn(ncclDebugLogLevel level, unsigned long, const char*, int, const char* fmt, ...) {
-  char buf[1024];
-  va_list ap;
-  va_start(ap, fmt);
-  std::vsnprintf(buf, sizeof(buf), fmt, ap);
-  va_end(ap);
-  g_logged.push_back({level, buf});
-}
-ncclDebugLogger_t logFn = testLogFn;
 
 namespace {
 
-// inspector_plugin.cc:642: the condition that completes a collective and drops its kernel
-// reference. Replays one collective's channel events and reports when it fires.
+// inspector_plugin.cc: a collective drops its kernel reference once the channels it expects have
+// all reported. Replays one collective's events and reports when that happens.
 struct CollCompletion {
+  CollCompletion(uint32_t reported, uint32_t nWarps)
+      : expected(inspectorCollChannelsToExpect(reported, nWarps)) {}
+
   uint32_t expected;
-  uint32_t started = 0;
   uint32_t completed = 0;
-  int completions = 0;
-  uint32_t completedAtFire = 0;
+  bool released = false;
 
-  explicit CollCompletion(uint32_t reported) : expected(inspectorChannelsToExpect(reported)) {}
-
-  void ChannelStart() { started++; }
-  void ChannelStop() {
-    completed++;
-    if (completed == started && completed == expected) {
-      completions++;
-      completedAtFire = completed;
-    }
+  // The extra reference for kernel completion is only taken when channels are expected, so a
+  // collective expecting none is complete as soon as it stops.
+  void Stop() { if (expected == 0) released = true; }
+  void ChannelStopped() {
+    EXPECT_FALSE(released) << "a channel event arrived after the record was released";
+    if (++completed >= expected) released = true;
   }
 };
 
-TEST(InspectorChannelsToExpect, PassesThroughEveryCountTheFieldHolds) {
-  EXPECT_EQ(inspectorChannelsToExpect(1u), 1u);
-  EXPECT_EQ(inspectorChannelsToExpect(64u), 64u);
-  EXPECT_EQ(inspectorChannelsToExpect(DESCR_NCHANNELS_CAP - 1), DESCR_NCHANNELS_CAP - 1);
-}
-
-// The Addon sentinel: no KernelCh children at all, so the reported 0 is exact.
-TEST(InspectorChannelsToExpect, KeepsTheAddonSentinelExact) {
-  EXPECT_EQ(inspectorChannelsToExpect(0u), 0u);
-}
-
-TEST(InspectorChannelsToExpect, ReadsTheCapAsALowerBound) {
-  EXPECT_EQ(inspectorChannelsToExpect(DESCR_NCHANNELS_CAP), uint32_t(MAX_CHANNELS));
-}
-
-TEST(InspectorCollCompletion, CollectiveOnEveryChannel_CompletesOnItsLastChannel) {
-  CollCompletion coll(DESCR_NCHANNELS_CAP);  // what a 256-channel collective reports
-  for (uint32_t ch = 0; ch < MAX_CHANNELS; ch++) coll.ChannelStart();
-  for (uint32_t ch = 0; ch < MAX_CHANNELS; ch++) {
-    coll.ChannelStop();
-    EXPECT_EQ(coll.completions, ch + 1 == MAX_CHANNELS ? 1 : 0) << "channel " << ch;
-  }
-  EXPECT_EQ(coll.completedAtFire, uint32_t(MAX_CHANNELS));
-}
-
-// The profiler thread starts and stops one channel's event before moving to the next whenever the
-// device has published both of its counters, so the children seen so far are no completion test.
-TEST(InspectorCollCompletion, CollectiveOnEveryChannel_InterleavedChannels_CompletesOnTheLastOne) {
-  CollCompletion coll(DESCR_NCHANNELS_CAP);
-  for (uint32_t ch = 0; ch < MAX_CHANNELS; ch++) {
-    coll.ChannelStart();
-    coll.ChannelStop();
-    EXPECT_EQ(coll.completions, ch + 1 == MAX_CHANNELS ? 1 : 0) << "channel " << ch;
-  }
-  EXPECT_EQ(coll.completedAtFire, uint32_t(MAX_CHANNELS));
-}
-
-TEST(InspectorCollCompletion, CollectiveBelowTheCap_CompletesOnItsLastChannel) {
-  CollCompletion coll(8);
-  for (uint32_t ch = 0; ch < 8; ch++) coll.ChannelStart();
-  for (uint32_t ch = 0; ch < 8; ch++) coll.ChannelStop();
-  EXPECT_EQ(coll.completions, 1);
-  EXPECT_EQ(coll.completedAtFire, 8u);
-}
-
-// The cost of reading the cap as a lower bound: a collective on exactly that many channels cannot
-// be told from a larger one, so it never completes and its record waits for teardown.
-TEST(InspectorCollCompletion, CollectiveExactlyAtTheCap_DoesNotComplete) {
-  CollCompletion coll(DESCR_NCHANNELS_CAP);
-  for (uint32_t ch = 0; ch < DESCR_NCHANNELS_CAP; ch++) coll.ChannelStart();
-  for (uint32_t ch = 0; ch < DESCR_NCHANNELS_CAP; ch++) coll.ChannelStop();
-  EXPECT_EQ(coll.completions, 0);
-}
-
-// Those records are the ones the run never sees in the output, so teardown has to account for them.
-class InspectorHeldRecords : public ::testing::Test {
- protected:
-  void SetUp() override {
-    g_logged.clear();
-    ASSERT_EQ(inspectorEventPoolInit(8, 8, 8), inspectorSuccess);
-  }
-  void TearDown() override { g_logged.clear(); }
-
-  // One collective that advertised `reported` channels, through the same call
-  // inspectorPluginCollInfoInit() makes, so dropping it there fails these tests.
-  struct inspectorCollInfo* StartColl(uint32_t reported) {
-    struct inspectorCollInfo* coll = inspectorEventPoolAllocColl();
-    if (coll == nullptr) return nullptr;
-    inspectorCollInfoSetChannels(coll, reported);
-    return coll;
-  }
-};
-
-// ATTN, not WARN: nothing failed, and a WARN would also replace what ncclGetLastError() reports.
-TEST_F(InspectorHeldRecords, TeardownReportsTheRecordsItStillHolds) {
-  for (int i = 0; i < 3; i++) ASSERT_NE(StartColl(DESCR_NCHANNELS_CAP), nullptr);
-  ASSERT_EQ(inspectorEventPoolFinalize(), inspectorSuccess);
-  EXPECT_TRUE(LoggedAt(NCCL_LOG_ATTN, "3 collective(s) were not reported"))
-      << "teardown must account for the records whose channel count was only a lower bound";
-  EXPECT_FALSE(LoggedAt(NCCL_LOG_WARN, "were not reported"));
-}
-
-TEST_F(InspectorHeldRecords, TeardownStaysQuietWhenNothingIsHeld) {
-  struct inspectorCollInfo* coll = StartColl(8);
-  ASSERT_NE(coll, nullptr);
-  inspectorEventPoolReleaseColl(coll);
-  ASSERT_EQ(inspectorEventPoolFinalize(), inspectorSuccess);
-  EXPECT_FALSE(LoggedContains("were not reported"));
-}
-
-// A held record that is released after all — on comm teardown, say — is no longer held.
-TEST_F(InspectorHeldRecords, ReleasingAHeldRecordTakesItOutOfTheCount) {
-  struct inspectorCollInfo* held = StartColl(DESCR_NCHANNELS_CAP);
-  struct inspectorCollInfo* released = StartColl(DESCR_NCHANNELS_CAP);
-  ASSERT_NE(held, nullptr);
-  ASSERT_NE(released, nullptr);
-  inspectorEventPoolReleaseColl(released);
-  ASSERT_EQ(inspectorEventPoolFinalize(), inspectorSuccess);
-  EXPECT_TRUE(LoggedContains("1 collective(s) were not reported"));
-}
+constexpr uint32_t kWarps = 8;  // any real collective launches at least one warp
 
 }  // namespace
+
+TEST(InspectorNChannelsPairRule, CountThatFitsIsExact) {
+  EXPECT_EQ(inspectorCollChannelsToExpect(1, kWarps), 1u);
+  EXPECT_EQ(inspectorCollChannelsToExpect(64, kWarps), 64u);
+  EXPECT_EQ(inspectorCollChannelsToExpect(254, kWarps), 254u);
+}
+
+TEST(InspectorNChannelsPairRule, TopOfTheFieldIsExactNotAFloor) {
+  // 255 fits, so it means 255 and nothing else. Treating it as a floor would hold the record of
+  // every 255-channel collective until the process exits.
+  EXPECT_EQ(inspectorCollChannelsToExpect(255, kWarps), 255u);
+}
+
+TEST(InspectorNChannelsPairRule, ZeroWithWarpsIsUnknownAndWaitsForTheMaximum) {
+  EXPECT_EQ(inspectorCollChannelsToExpect(0, kWarps), uint32_t(MAX_CHANNELS));
+  EXPECT_EQ(inspectorCollChannelsToExpect(0, 1), uint32_t(MAX_CHANNELS));
+}
+
+TEST(InspectorNChannelsPairRule, ZeroWithoutWarpsIsTheAddonSentinelAndIsExact) {
+  // An Addon collective (DDA, GIN-SDMA) delivers no channel events. Promoting its 0 would leave
+  // the record waiting for children that never come.
+  EXPECT_EQ(inspectorCollChannelsToExpect(0, 0), 0u);
+}
+
+TEST(InspectorCollLifetime, UnknownCountHoldsTheRecordForEveryChannel) {
+  CollCompletion coll(0, kWarps);  // a collective on 256 channels, reported as unknown
+  coll.Stop();
+  for (uint32_t ch = 0; ch < MAX_CHANNELS; ch++) {
+    EXPECT_FALSE(coll.released) << "released before channel " << ch;
+    coll.ChannelStopped();
+  }
+  EXPECT_TRUE(coll.released);
+}
+
+TEST(InspectorCollLifetime, UnknownCountSurvivesAStopBeforeTheLastChannel) {
+  // RCCL stops a collective as soon as its work is enqueued, so the stop lands in the middle of
+  // the channel events rather than after them.
+  CollCompletion coll(0, kWarps);
+  for (uint32_t ch = 0; ch < MAX_CHANNELS - 1; ch++) coll.ChannelStopped();
+  coll.Stop();
+  EXPECT_FALSE(coll.released);
+  coll.ChannelStopped();
+  EXPECT_TRUE(coll.released);
+}
+
+TEST(InspectorCollLifetime, ExactlyTopOfFieldCompletesAndIsNotHeld) {
+  // The regression this pair rule avoids: a 255-channel collective that was read as a floor
+  // waited for a 256th event that never arrives, and its record was never completed.
+  CollCompletion coll(255, kWarps);
+  for (uint32_t ch = 0; ch < 255; ch++) coll.ChannelStopped();
+  EXPECT_TRUE(coll.released) << "a 255-channel collective must complete on its 255th channel";
+  EXPECT_EQ(coll.completed, 255u);
+}
+
+TEST(InspectorCollLifetime, AddonCollectiveCompletesAtStopWithNoChannels) {
+  CollCompletion coll(0, 0);
+  coll.Stop();
+  EXPECT_TRUE(coll.released);
+  EXPECT_EQ(coll.expected, 0u);
+}
