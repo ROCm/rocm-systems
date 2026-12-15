@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include <functional>
+#include <string_view>
 #include <vector>
 
 namespace rocjitsu::plugins::lds_banks {
@@ -70,6 +71,102 @@ AddressFn pair(uint32_t first, uint32_t second, uint32_t dwords_apart, uint64_t 
       return offset + 4 * dwords_apart;
     return offset + 4 * 528;
   };
+}
+
+struct Gfx950PhaseCase {
+  std::string_view mnemonic;
+  bool is_load;
+  uint32_t bytes;
+  uint32_t period;
+  uint32_t same_phase;  ///< A lane in lane 0's phase.
+  uint32_t other_phase; ///< A lane in another phase.
+};
+
+// Each row of the measured gfx950 table. Lane 0 conflicts with a lane in its
+// phase `period` dwords away, with one 32 dwords away only when `period` is 32,
+// and never with a lane in another phase.
+TEST(LdsBankModel, Gfx950PhasesAndPeriods) {
+  const Gfx950PhaseCase cases[] = {
+      {"ds_read_b32", true, 4, 32, 31, 32},        {"ds_read_b64", true, 8, 64, 31, 32},
+      {"ds_read_b64_tr_b16", true, 8, 64, 31, 32}, {"ds_read_b96", true, 12, 32, 20, 4},
+      {"ds_read_b96", true, 12, 32, 3, 8},         {"ds_read_b128", true, 16, 64, 27, 4},
+      {"ds_write_b32", false, 4, 32, 31, 32},      {"ds_write_b64", false, 8, 32, 15, 16},
+      {"ds_write_b96", false, 12, 32, 7, 8},       {"ds_write_b128", false, 16, 32, 7, 8},
+      {"ds_read_u8", true, 1, 32, 31, 32},         {"ds_read_i8", true, 1, 32, 31, 32},
+      {"ds_read_u16", true, 2, 32, 31, 32},        {"ds_read_i16", true, 2, 32, 31, 32},
+      {"ds_write_b8", false, 1, 32, 31, 32},       {"ds_write_b16", false, 2, 32, 31, 32},
+  };
+  for (const auto &row : cases) {
+    EXPECT_EQ(cost950(row.mnemonic, row.is_load, row.bytes, pair(0, row.same_phase, row.period))
+                  .extra_cycles(),
+              1u)
+        << row.mnemonic;
+    EXPECT_EQ(
+        cost950(row.mnemonic, row.is_load, row.bytes, pair(0, row.same_phase, 32)).extra_cycles(),
+        row.period == 32 ? 1u : 0u)
+        << row.mnemonic;
+    EXPECT_EQ(cost950(row.mnemonic, row.is_load, row.bytes, pair(0, row.other_phase, row.period))
+                  .extra_cycles(),
+              0u)
+        << row.mnemonic;
+  }
+  // Dual-address rows: the same pair in both address sets conflicts twice.
+  const Gfx950PhaseCase dual[] = {
+      {"ds_read2_b32", true, 4, 32, 31, 32},       {"ds_read2_b64", true, 8, 32, 15, 16},
+      {"ds_read2st64_b32", true, 4, 32, 31, 32},   {"ds_read2st64_b64", true, 8, 32, 15, 16},
+      {"ds_write2_b32", false, 4, 32, 31, 32},     {"ds_write2_b64", false, 8, 32, 15, 16},
+      {"ds_write2st64_b32", false, 4, 32, 31, 32}, {"ds_write2st64_b64", false, 8, 32, 15, 16},
+  };
+  for (const auto &row : dual) {
+    for (const uint32_t lane : {row.same_phase, row.other_phase}) {
+      Issue issue(row.mnemonic, row.is_load, 64, row.bytes, pair(0, lane, row.period));
+      issue.set_secondary(pair(0, lane, row.period, 4096));
+      EXPECT_EQ(issue_cost(Target::Gfx950, issue.ds).extra_cycles(),
+                lane == row.same_phase ? 2u : 0u)
+          << row.mnemonic << " lane " << lane;
+    }
+  }
+}
+
+struct Gfx1250PhaseCase {
+  std::string_view mnemonic;
+  bool is_load;
+  uint32_t bytes;
+  uint64_t offset; ///< Sets the common alignment of the lanes' addresses.
+  uint32_t lanes;  ///< Lanes per phase.
+};
+
+// Each measured gfx1250 row for loads and stores. The last lane of lane 0's
+// phase conflicts with lane 0, and the first lane of the next phase does not.
+TEST(LdsBankModel, Gfx1250PhaseSizes) {
+  const Gfx1250PhaseCase cases[] = {
+      {"ds_load_b128", true, 16, 0, 16},  {"ds_store_b128", false, 16, 0, 16},
+      {"ds_load_b128", true, 16, 8, 16},  {"ds_load_b128", true, 16, 4, 8},
+      {"ds_store_b128", false, 16, 4, 8}, {"ds_load_b128", true, 16, 2, 2},
+      {"ds_load_b128", true, 16, 1, 2},   {"ds_load_b96", true, 12, 0, 16},
+      {"ds_store_b96", false, 12, 0, 16}, {"ds_store_b96", false, 12, 8, 8},
+      {"ds_store_b96", false, 12, 4, 8},  {"ds_load_b96", true, 12, 1, 2},
+      {"ds_load_b64", true, 8, 0, 32},    {"ds_store_b64", false, 8, 0, 32},
+      {"ds_load_b64", true, 8, 4, 16},    {"ds_store_b64", false, 8, 4, 16},
+      {"ds_load_b64", true, 8, 2, 4},     {"ds_load_b64", true, 8, 1, 4},
+      {"ds_load_b32", true, 4, 0, 32},    {"ds_store_b32", false, 4, 0, 32},
+      {"ds_load_b32", true, 4, 2, 8},     {"ds_load_b32", true, 4, 1, 8},
+      {"ds_load_u16", true, 2, 0, 32},    {"ds_store_b16", false, 2, 0, 32},
+      {"ds_load_u16", true, 2, 1, 8},     {"ds_load_u8", true, 1, 0, 32},
+      {"ds_store_b8", false, 1, 0, 32},
+  };
+  for (const auto &row : cases) {
+    const auto last =
+        cost1250(row.mnemonic, row.is_load, row.bytes, pair(0, row.lanes - 1, 64, row.offset));
+    EXPECT_EQ(last.extra_cycles(), 1u) << row.mnemonic << " offset " << row.offset;
+    EXPECT_FALSE(last.inferred) << row.mnemonic << " offset " << row.offset;
+    if (row.lanes < 32) {
+      EXPECT_EQ(cost1250(row.mnemonic, row.is_load, row.bytes, pair(0, row.lanes, 64, row.offset))
+                    .extra_cycles(),
+                0u)
+          << row.mnemonic << " offset " << row.offset;
+    }
+  }
 }
 
 TEST(LdsBankModel, Gfx950ReadB32Linear) {
@@ -302,6 +399,12 @@ TEST(LdsBankModel, Gfx1250PackedHalfAtomics) {
               0u)
         << mnemonic;
   }
+  // Eight lanes, all at even dwords: M = 8 gives max(6, M + 1) = 9 cycles;
+  // four lanes at each parity would take 6.
+  const auto eight = atomic1250(
+      "ds_pk_add_f16", AtomicKind::PackedHalf, 4, [](uint32_t lane) { return 8 * lane; }, 0xff);
+  EXPECT_EQ(eight.cycles, 9u);
+  EXPECT_EQ(eight.extra_cycles(), 3u);
   // Lanes 0 and 16 alone, both at even dwords of bank 0.
   const auto pair_0_16 = [](uint32_t lane) -> uint64_t { return lane == 16 ? 256 : 0; };
   EXPECT_EQ(
@@ -321,6 +424,11 @@ TEST(LdsBankModel, AtomicLanesOnOneDwordAreUnmodelled) {
                  return 4 * lane;
                }).unmodelled);
   EXPECT_FALSE(cost1250("ds_load_b32", true, 4, [](uint32_t) { return 0; }).unmodelled);
+  // Lanes 0 and 1 share a dword only in the second address set.
+  Issue dual("ds_wrxchg2_rtn_b32", false, 32, 4, [](uint32_t lane) { return 4 * lane; });
+  dual.ds.atomic = AtomicKind::Integer;
+  dual.set_secondary([](uint32_t lane) { return lane < 2 ? 512 : 512 + 4 * lane; });
+  EXPECT_TRUE(issue_cost(Target::Gfx1250, dual.ds).unmodelled);
 }
 
 TEST(LdsBankModel, Gfx1250StoreB96At8Bytes) {
@@ -344,6 +452,10 @@ TEST(LdsBankModel, Gfx1250TransposeBelowNaturalAlignment) {
   EXPECT_TRUE(cost1250("ds_load_tr16_b128", true, 16, [](uint32_t lane) {
                 return 16 * lane + 2;
               }).inferred);
+  // At 8-byte alignment, lanes 0 and 8 share a phase of 16 lanes.
+  Issue tr16_8("ds_load_tr16_b128", true, 32, 16, pair(0, 8, 64, 8));
+  tr16_8.ds.lane_mask = (1ull << 0) | (1ull << 8);
+  EXPECT_EQ(issue_cost(Target::Gfx1250, tr16_8.ds).extra_cycles(), 1u);
 }
 
 TEST(LdsBankModel, SuppressedLanesAreNotCosted) {

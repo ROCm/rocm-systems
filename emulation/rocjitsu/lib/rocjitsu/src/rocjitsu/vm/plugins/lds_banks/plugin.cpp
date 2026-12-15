@@ -67,20 +67,34 @@ bool addresses_no_lds(std::string_view mnemonic) {
          mnemonic.find("gws") != std::string_view::npos;
 }
 
-/// @brief Bytes of each lane's request inside the workgroup's LDS allocation;
-///        empty when every active request falls inside it.
-std::span<const uint32_t> retained(const amdgpu::MemoryAccessObservation &access,
-                                   std::span<const uint64_t> addresses, uint64_t mask,
-                                   std::array<uint32_t, 64> &storage) {
+/// @brief Bounds one address set by the workgroup's LDS allocation as the LDS
+///        pipeline does: clears from `mask` each lane that transfers no bytes,
+///        and returns the bytes each lane transfers, or an empty span when every
+///        lane left in `mask` transfers its whole request.
+///
+/// @details On gfx950, and for atomics on gfx1250, a lane transfers its whole
+/// request or nothing. A gfx1250 load transfers whole elements of up to 4
+/// bytes, a store whole bytes.
+std::span<const uint32_t> bound_to_allocation(Target target,
+                                              const amdgpu::MemoryAccessObservation &access,
+                                              std::span<const uint64_t> addresses, uint64_t &mask,
+                                              std::array<uint32_t, 64> &storage) {
   if (!access.lds_allocation)
     return {};
-  const uint64_t bytes = access.bytes_per_lane();
+  const auto bytes = static_cast<uint32_t>(access.bytes_per_lane());
+  uint32_t granule = bytes;
+  if (target == Target::Gfx1250 && access.atomic_op == amdgpu::AtomicOp::NONE)
+    granule = access.is_load ? std::min(access.element_size_bytes, 4u) : 1u;
   bool clipped = false;
   for (uint32_t lane = 0; lane < access.wavefront_size; ++lane) {
+    storage[lane] = bytes;
+    if (!((mask >> lane) & 1))
+      continue;
     storage[lane] = static_cast<uint32_t>(
-        (mask >> lane) & 1 ? access.lds_allocation->retained_bytes(addresses[lane], bytes, 1)
-                           : bytes);
-    clipped |= storage[lane] < bytes;
+        access.lds_allocation->retained_bytes(addresses[lane], bytes, granule));
+    if (storage[lane] == 0)
+      mask &= ~(uint64_t{1} << lane);
+    clipped |= storage[lane] != 0 && storage[lane] < bytes;
   }
   if (!clipped)
     return {};
@@ -121,6 +135,9 @@ void LdsBanksPlugin::onAmdgpuDispatchPacketProcessed(const KernelDispatchInfo &i
 }
 
 void LdsBanksPlugin::onAmdgpuWavefrontDispatched(amdgpu::Wavefront &wf) {
+  // A wave slot retains plugin state from its previous wave; clear it so that
+  // a wave of an unobserved dispatch has none.
+  wf.set_plugin_state(slot_index(), nullptr);
   std::lock_guard lock(mutex_);
   const auto dispatch = dispatches_.find(wf.dispatch_id());
   if (dispatch == dispatches_.end())
@@ -146,7 +163,8 @@ void LdsBanksPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessObserv
       stats.mnemonic = access.mnemonic;
     return stats;
   };
-  if (access.route == amdgpu::MemoryRoute::GLOBAL && access.lds_destination) {
+  if (access.route == amdgpu::MemoryRoute::GLOBAL &&
+      (access.lds_destination || !access.lds_source_addresses.empty())) {
     PcStats &stats = pc_stats();
     stats.unmodelled = true;
     ++stats.issues;
@@ -168,8 +186,13 @@ void LdsBanksPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessObserv
   }
   const bool dual = !access.secondary_addresses.empty();
   if (access.addresses.size() < access.wavefront_size ||
-      (dual && access.secondary_addresses.size() < access.wavefront_size))
+      (dual && access.secondary_addresses.size() < access.wavefront_size)) {
+    PcStats &stats = pc_stats();
+    stats.ds = true;
+    stats.unmodelled = true;
+    ++stats.issues;
     return;
+  }
 
   DsIssue issue;
   issue.mnemonic = access.mnemonic;
@@ -182,10 +205,12 @@ void LdsBanksPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessObserv
   issue.addresses = access.addresses;
   issue.secondary_addresses = access.secondary_addresses;
   std::array<uint32_t, 64> retained_storage, secondary_retained_storage;
-  issue.retained_bytes = retained(access, access.addresses, issue.lane_mask, retained_storage);
+  issue.retained_bytes = bound_to_allocation(state->target, access, access.addresses,
+                                             issue.lane_mask, retained_storage);
   if (dual)
-    issue.secondary_retained_bytes = retained(
-        access, access.secondary_addresses, issue.secondary_lane_mask, secondary_retained_storage);
+    issue.secondary_retained_bytes =
+        bound_to_allocation(state->target, access, access.secondary_addresses,
+                            issue.secondary_lane_mask, secondary_retained_storage);
   const IssueCost cost = issue_cost(state->target, issue);
 
   PcStats &stats = pc_stats();
@@ -270,6 +295,8 @@ void LdsBanksPlugin::emit(const DispatchState &state, bool complete) {
                            cycles - ideal, conflicted));
   for (const auto *item : sorted) {
     const PcStats &stats = item->second;
+    // A device function placed before the kernel entry has a negative offset.
+    const bool before_entry = item->first < info.entry_pc;
     std::string lanes, offsets;
     for (uint32_t index = 0; index < stats.worst.lane_count; ++index) {
       const char *separator = index ? "," : "";
@@ -278,15 +305,17 @@ void LdsBanksPlugin::emit(const DispatchState &state, bool complete) {
           std::format("{}{}", separator, stats.worst.addresses[index] - stats.worst_lds_base);
     }
     sink().write(std::format(
-        "{},\"record\":\"pc\",\"pc\":\"0x{:x}\",\"offset\":\"0x{:x}\",\"mnemonic\":\"{}\","
+        "{},\"record\":\"pc\",\"pc\":\"0x{:x}\",\"offset\":\"{}0x{:x}\",\"mnemonic\":\"{}\","
         "\"issues\":{},\"cycles\":{},\"ideal_cycles\":{},\"extra_cycles\":{},"
         "\"conflicted_issues\":{},\"inferred\":{},\"misaligned\":{},\"unmodelled\":{},"
         "\"worst\":{{\"extra_cycles\":{},\"phase\":{},\"residue\":{},\"lanes\":[{}],"
         "\"lds_offsets\":[{}]}}}}\n",
-        head, item->first, item->first - info.entry_pc, json_escape(stats.mnemonic), stats.issues,
-        stats.cycles, stats.ideal_cycles, stats.cycles - stats.ideal_cycles,
-        stats.conflicted_issues, stats.inferred, stats.misaligned, stats.unmodelled,
-        stats.worst.extra_cycles, stats.worst.phase, stats.worst.residue, lanes, offsets));
+        head, item->first, before_entry ? "-" : "",
+        before_entry ? info.entry_pc - item->first : item->first - info.entry_pc,
+        json_escape(stats.mnemonic), stats.issues, stats.cycles, stats.ideal_cycles,
+        stats.cycles - stats.ideal_cycles, stats.conflicted_issues, stats.inferred,
+        stats.misaligned, stats.unmodelled, stats.worst.extra_cycles, stats.worst.phase,
+        stats.worst.residue, lanes, offsets));
   }
 }
 

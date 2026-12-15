@@ -183,18 +183,23 @@ for the other borrowed parts of an `Instruction`.
 
 ### LDS Banks Plugin
 
-The LDS banks plugin applies the bank model of the dispatch's code target to
+The LDS banks plugin applies the bank model of a dispatch's code target to
 every DS instruction that addresses LDS in dispatches of gfx950 and gfx1250
 code objects, and reports the cycles each instruction spends at the LDS beyond
 a conflict-free access. Dispatches of other code objects, gfx1251 included, are
-not observed; neither are FLAT instructions that access LDS. Lanes whose access
-falls outside the workgroup's LDS allocation are not costed.
+not observed; neither are FLAT instructions that access LDS. Each lane is
+costed on the bytes transferred for it within the workgroup's LDS allocation. On gfx950, and for atomics on gfx1250, a lane's whole request is
+transferred or nothing; on gfx1250 a load transfers whole elements of up to 4
+bytes and a store whole bytes. A lane that transfers nothing is not costed, and
+its instruction still counts as an issue.
 
 A dispatch's code target comes from the `target` entry of the configuration's
-`vm` section. A configuration without that entry, such as `gfx950_mi350x.json`,
-leaves the code target invalid. The plugin then treats a dispatch on a CDNA 4
-compute unit as gfx950, the only CDNA 4 target, and does not observe a dispatch
-on a CDNA 5 compute unit.
+`vm` section, or, without that entry, from the ISA family's default target.
+CDNA 5 defaults to gfx1250; CDNA 4 has no default, so a configuration without
+the entry, such as `gfx950_mi350x.json`, leaves the code target of a dispatch
+of a gfx950 code object invalid. The plugin treats a dispatch with an invalid
+code target on a CDNA 4 compute unit as gfx950, the only CDNA 4 target, and
+does not observe one on a CDNA 5 compute unit.
 
 Both targets have 64 banks of 4 bytes. An opcode's conflict period P, in
 dwords, determines its banks: dword d falls in bank d mod P. An instruction issues its lanes in phases. A
@@ -282,10 +287,10 @@ phases:
 | Opcode | Alignment (bytes) | Lanes per phase |
 |---|---:|---:|
 | `ds_load_tr16_b128` | 16 | 16 |
-| `ds_load_tr16_b128` | 8 | 16 |
-| `ds_load_tr16_b128` | 4 | 8 |
+| | 8 | 16 |
+| | 4 | 8 |
 | `ds_load_tr8_b64` | 8 | 32 |
-| `ds_load_tr8_b64` | 4 | 16 |
+| | 4 | 16 |
 | `ds_load_2addr_b32` | 4 | 32 per address set |
 | `ds_load_2addr_b64` | 8 | 32 per address set |
 | `ds_load_2addr_stride64_b32` | 4 | 32 per address set |
@@ -352,13 +357,13 @@ marked `inferred`:
   decoded operation is a 32-bit integer operation other than compare-swap, and
   16 otherwise; a packed 16-bit atomic other than `ds_pk_add_f16` and
   `ds_pk_add_bf16` follows their rule;
-- a request that extends past the workgroup's LDS allocation is costed on its
-  bytes inside the allocation.
+- on gfx1250, a load or store of which the LDS transfers only part is costed
+  on the bytes it transfers.
 
 #### Output
 
-Global and buffer loads that write LDS have no bank model; the plugin counts
-their issues per PC and marks them `unmodelled`. `ds_append` and `ds_consume`,
+Global and buffer loads that write LDS, and stores that read LDS, have no bank
+model; the plugin counts their issues per PC and marks them `unmodelled`. `ds_append` and `ds_consume`,
 which perform one read-modify-write of a counter for the whole wave, count as
 DS issues without a cost and are marked `unmodelled` as well. The plugin does
 not observe tensor DMA. It emits one JSON object per line using the
@@ -374,10 +379,19 @@ conflicts), `extra_cycles` (their difference) and `conflicted_issues`. A
 `"record":"pc"` object carries the instruction's `pc`, its `offset` from the
 kernel entry, its `mnemonic`, the same totals, the `inferred`, `misaligned` and
 `unmodelled` flags, and `worst`: the phase with the most extra cycles over all
-issues, the bank in that phase with the most distinct dwords, and up to 8 of
-that bank's lanes with their offsets into the workgroup's LDS allocation.
+issues, the bank in that phase with the most distinct dwords (`residue`), and up
+to 8 of that bank's lanes with their offsets into the workgroup's LDS
+allocation. For `ds_pk_add_f16` and `ds_pk_add_bf16`, which have no phases,
+`phase` is 0, `residue` is the parity of the dwords with more active lanes (0
+even, 1 odd), and the lanes are up to 8 lanes at dwords of that parity; the
+extra cycles come from the imbalance between even and odd dwords, whatever
+their banks. `offset` is negative, such as `-0x40`, for an instruction placed
+before the kernel entry, such as one in a device function.
 `misaligned` (gfx950 only) marks an instruction in which a lane's address is
 not a multiple of its request size, or of 4 for a 96-bit request.
+
+To enable the plugin, add these entries to a complete configuration, such as
+`configs/gfx1250_mi455x.json`:
 
 ```json
 {
@@ -386,8 +400,9 @@ not a multiple of its request size, or of 4 for a 96-bit request.
 }
 ```
 
-With this configuration, the report is written to
-`/tmp/rocjitsu-lds-banks/lds-banks.log`.
+The report is then written to `/tmp/rocjitsu-lds-banks/lds-banks.log`. Create
+the directory before the run; if it does not exist, the report goes to standard
+error.
 
 ### Kernel Logging Plugin
 

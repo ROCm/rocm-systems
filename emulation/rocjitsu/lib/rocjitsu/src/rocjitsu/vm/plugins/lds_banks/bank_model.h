@@ -34,8 +34,9 @@ struct DsIssue {
   std::span<const uint64_t> addresses;
   /// Second address set of a dual-address instruction; empty otherwise.
   std::span<const uint64_t> secondary_addresses;
-  /// Bytes of each lane's request that fall inside the workgroup's LDS
-  /// allocation, per address set; empty when every request falls inside it.
+  /// Bytes of each active lane's request that the LDS transfers within the
+  /// workgroup's allocation, per address set; empty when every active lane
+  /// transfers its whole request.
   std::span<const uint32_t> retained_bytes;
   std::span<const uint32_t> secondary_retained_bytes;
 };

@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -23,6 +24,7 @@ class LdsBanksPluginTest : public ::testing::Test {
 protected:
   static constexpr uint32_t kDispatch = 1;
   static constexpr uint64_t kPc = 0x1000;
+  static constexpr uint64_t kEntry = 0x800;
 
   /// @brief Builds a CU of `arch` and announces one dispatch of `code_target`
   ///        with one wave.
@@ -37,10 +39,10 @@ protected:
     KernelDispatchInfo info;
     info.dispatch_id = kDispatch;
     info.code_target = code_target;
-    info.entry_pc = 0x800;
+    info.entry_pc = kEntry;
     info.workgroup_count = 1;
     fixture.plugin_group_->onAmdgpuDispatchPacketProcessed(info);
-    wave = fixture.cu()->dispatch_wf(0, 0x800, 104, 256, wave_size);
+    wave = fixture.cu()->dispatch_wf(0, kEntry, 104, 256, wave_size);
     ASSERT_NE(wave, nullptr);
     wave->set_dispatch_id(kDispatch);
     fixture.plugin_group_->onAmdgpuWavefrontDispatched(*wave);
@@ -64,6 +66,21 @@ protected:
     return access;
   }
 
+  /// @brief A gfx1250 load of `bytes` per lane in a 2 KiB allocation, every
+  ///        lane at its own bank.
+  MemoryAccessObservation access1250(std::string_view mnemonic, uint32_t bytes, uint64_t lanes) {
+    auto access = read_b32(lanes);
+    for (uint32_t lane = 0; lane < 32; ++lane)
+      addresses[lane] = 16 * lane;
+    access.mnemonic = mnemonic;
+    access.wavefront_size = 32;
+    access.element_size_bytes = bytes;
+    access.is_load = true;
+    access.addresses = std::span<const uint64_t>(addresses).first(32);
+    access.lds_allocation = amdgpu::LdsAllocationRange::from_size(0, 2048);
+    return access;
+  }
+
   void route(const MemoryAccessObservation &access) {
     class DsInstruction final : public Instruction {
     public:
@@ -83,6 +100,8 @@ protected:
   StringSink *sink = nullptr;
   amdgpu::Wavefront *wave = nullptr;
   std::array<uint64_t, 64> addresses{};
+  std::array<uint64_t, 64> secondary{};
+  std::array<uint32_t, 64> lds_sources{};
 };
 
 TEST_F(LdsBanksPluginTest, Gfx950DispatchReportsConflict) {
@@ -94,8 +113,6 @@ TEST_F(LdsBanksPluginTest, Gfx950DispatchReportsConflict) {
   EXPECT_TRUE(reported("\"extra_cycles\":1,")) << sink->str();
 }
 
-// Only dispatches of gfx950 and gfx1250 code objects are observed; gfx1251
-// shares gfx1250's ISA family but has no measured model.
 TEST_F(LdsBanksPluginTest, Gfx942IsNotObserved) {
   ASSERT_NO_FATAL_FAILURE(start(ROCJITSU_CODE_TARGET_GFX942));
   route(read_b32());
@@ -119,6 +136,7 @@ TEST_F(LdsBanksPluginTest, Cdna5WithoutCodeTargetIsNotObserved) {
   EXPECT_EQ(sink->str(), "");
 }
 
+// gfx1251 shares gfx1250's ISA family but has no measured model.
 TEST_F(LdsBanksPluginTest, Gfx1251IsNotObserved) {
   ASSERT_NO_FATAL_FAILURE(start(ROCJITSU_CODE_TARGET_GFX1251));
   route(read_b32());
@@ -171,16 +189,140 @@ TEST_F(LdsBanksPluginTest, SuppressedLaneIsNotCosted) {
   EXPECT_FALSE(reported("\"extra_cycles\":1,")) << sink->str();
 }
 
-TEST_F(LdsBanksPluginTest, RequestPastAllocationIsInferred) {
+// ds_read2_b32 with lanes 0 and 1 colliding in both address sets; suppressing
+// lane 1's second access leaves the conflict of the first address set.
+TEST_F(LdsBanksPluginTest, SuppressedSecondAccessIsNotCosted) {
   ASSERT_NO_FATAL_FAILURE(start(ROCJITSU_CODE_TARGET_GFX950));
-  auto access = read_b32(0x1);
+  auto access = read_b32();
+  access.mnemonic = "ds_read2_b32";
+  for (uint32_t lane = 0; lane < 64; ++lane)
+    secondary[lane] = addresses[lane] + 1024;
+  access.secondary_addresses = secondary;
+  route(access);
+  access.ds2_suppressed_lanes = 0x2;
+  route(access);
+  finish();
+  EXPECT_TRUE(reported("\"mnemonic\":\"ds_read2_b32\",\"issues\":2,\"cycles\":7,"
+                       "\"ideal_cycles\":4,\"extra_cycles\":3,"))
+      << sink->str();
+}
+
+// gfx950 transfers a lane's whole request or nothing.
+TEST_F(LdsBanksPluginTest, Gfx950RequestPastAllocationIsNotCosted) {
+  ASSERT_NO_FATAL_FAILURE(start(ROCJITSU_CODE_TARGET_GFX950));
+  auto access = read_b32();
   access.mnemonic = "ds_read_b64";
   access.element_size_bytes = 8;
-  addresses[0] = 252;
+  addresses[1] = 252;
   access.lds_allocation = amdgpu::LdsAllocationRange::from_size(0, 256);
   route(access);
   finish();
-  EXPECT_TRUE(reported("\"inferred\":true")) << sink->str();
+  EXPECT_TRUE(reported("\"mnemonic\":\"ds_read_b64\",\"issues\":1")) << sink->str();
+  EXPECT_TRUE(reported("\"inferred\":false")) << sink->str();
+}
+
+// A gfx1250 store transfers the bytes of a lane's request inside the allocation.
+TEST_F(LdsBanksPluginTest, Gfx1250StorePastAllocationIsInferred) {
+  ASSERT_NO_FATAL_FAILURE(start(ROCJITSU_CODE_TARGET_GFX1250, "cdna5", 32));
+  auto access = access1250("ds_store_b64", 8, 0x1);
+  access.is_load = false;
+  addresses[0] = 2044;
+  route(access);
+  finish();
+  EXPECT_TRUE(reported("\"cycles\":1,") && reported("\"inferred\":true")) << sink->str();
+}
+
+// A gfx1250 load transfers whole elements of up to 4 bytes: lane 1's request
+// at byte 2046 of 2 KiB transfers nothing and does not conflict with lane 0.
+TEST_F(LdsBanksPluginTest, Gfx1250LoadOfNoWholeElementIsNotCosted) {
+  ASSERT_NO_FATAL_FAILURE(start(ROCJITSU_CODE_TARGET_GFX1250, "cdna5", 32));
+  auto access = access1250("ds_load_b32", 4, 0x3);
+  addresses[0] = 252;
+  addresses[1] = 2044;
+  route(access);
+  addresses[1] = 2046;
+  route(access);
+  finish();
+  EXPECT_TRUE(reported("\"mnemonic\":\"ds_load_b32\",\"issues\":2,\"cycles\":3,"
+                       "\"ideal_cycles\":2,\"extra_cycles\":1,"))
+      << sink->str();
+  EXPECT_TRUE(reported("\"inferred\":false")) << sink->str();
+}
+
+// A lane that transfers nothing does not lower the common alignment: lanes 0
+// and 16 at 0 and 256 share a phase of 32 lanes whatever lane 1's address.
+TEST_F(LdsBanksPluginTest, Gfx1250LaneOutsideAllocationKeepsAlignment) {
+  ASSERT_NO_FATAL_FAILURE(start(ROCJITSU_CODE_TARGET_GFX1250, "cdna5", 32));
+  auto access = access1250("ds_load_b32", 4, (1ull << 0) | (1ull << 1) | (1ull << 16));
+  addresses[0] = 0;
+  addresses[1] = 4097;
+  addresses[16] = 256;
+  route(access);
+  finish();
+  EXPECT_TRUE(reported("\"extra_cycles\":1,")) << sink->str();
+}
+
+// Atomics transfer a lane's whole request or nothing.
+TEST_F(LdsBanksPluginTest, Gfx1250AtomicOutsideAllocationIsNotCosted) {
+  ASSERT_NO_FATAL_FAILURE(start(ROCJITSU_CODE_TARGET_GFX1250, "cdna5", 32));
+  auto access = access1250("ds_pk_add_bf16", 4, 0xffffffff);
+  access.is_load = false;
+  access.atomic_op = AtomicOp::PK_ADD_BF16;
+  for (uint32_t lane = 0; lane < 32; ++lane)
+    addresses[lane] = 4096 + 8 * lane;
+  route(access);
+  finish();
+  EXPECT_TRUE(reported("\"mnemonic\":\"ds_pk_add_bf16\",\"issues\":1,\"cycles\":0,"))
+      << sink->str();
+}
+
+// A wave slot that held plugin state for a gfx950 dispatch holds none for a
+// later gfx942 dispatch.
+TEST_F(LdsBanksPluginTest, SlotOfUnobservedDispatchHasNoState) {
+  ASSERT_NO_FATAL_FAILURE(start(ROCJITSU_CODE_TARGET_GFX950));
+  ASSERT_TRUE(wave->has_plugin_state(0));
+  finish();
+  KernelDispatchInfo info;
+  info.dispatch_id = kDispatch + 1;
+  info.code_target = ROCJITSU_CODE_TARGET_GFX942;
+  fixture.plugin_group_->onAmdgpuDispatchPacketProcessed(info);
+  wave->set_dispatch_id(kDispatch + 1);
+  fixture.plugin_group_->onAmdgpuWavefrontDispatched(*wave);
+  EXPECT_FALSE(wave->has_plugin_state(0));
+}
+
+TEST_F(LdsBanksPluginTest, LdsToGlobalStoreIsUnmodelled) {
+  ASSERT_NO_FATAL_FAILURE(start(ROCJITSU_CODE_TARGET_GFX950));
+  auto access = read_b32();
+  access.mnemonic = "global_store_lds_dword";
+  access.route = MemoryRoute::GLOBAL;
+  access.decoded_space = DecodedMemorySpace::GLOBAL;
+  access.is_load = false;
+  access.lds_source_addresses = std::span<const uint32_t>(lds_sources);
+  route(access);
+  finish();
+  EXPECT_TRUE(reported("\"mnemonic\":\"global_store_lds_dword\",\"issues\":1")) << sink->str();
+  EXPECT_TRUE(reported("\"unmodelled\":true")) << sink->str();
+}
+
+TEST_F(LdsBanksPluginTest, ShortAddressSpanIsUnmodelledIssue) {
+  ASSERT_NO_FATAL_FAILURE(start(ROCJITSU_CODE_TARGET_GFX950));
+  auto access = read_b32();
+  access.addresses = {};
+  route(access);
+  finish();
+  EXPECT_TRUE(reported("\"record\":\"dispatch\",\"complete\":true,\"workgroups\":1,\"issues\":1,"))
+      << sink->str();
+  EXPECT_TRUE(reported("\"unmodelled\":true")) << sink->str();
+}
+
+TEST_F(LdsBanksPluginTest, PcBeforeEntryHasNegativeOffset) {
+  ASSERT_NO_FATAL_FAILURE(start(ROCJITSU_CODE_TARGET_GFX950));
+  auto access = read_b32();
+  access.pc = kEntry - 0x40;
+  route(access);
+  finish();
+  EXPECT_TRUE(reported("\"offset\":\"-0x40\"")) << sink->str();
 }
 
 } // namespace

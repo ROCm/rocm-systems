@@ -168,8 +168,7 @@ private:
 bool lane_active(uint64_t mask, uint32_t lane) { return (mask >> lane) & 1; }
 
 /// @brief One address set of an issue: its addresses, the lanes whose access
-///        reaches LDS, and the bytes of each request inside the workgroup's
-///        LDS allocation.
+///        reaches LDS, and the bytes the LDS transfers for each lane.
 class AddressSet {
 public:
   AddressSet(std::span<const uint64_t> addresses, uint64_t mask, std::span<const uint32_t> retained)
@@ -179,7 +178,7 @@ public:
     return retained_.empty() ? requested : std::min(retained_[lane], requested);
   }
 
-  /// @brief Whether some active lane's request extends past the allocation.
+  /// @brief Whether the LDS transfers only part of some active lane's request.
   bool clipped(uint32_t wave_size, uint32_t requested) const {
     for (uint32_t lane = 0; lane < wave_size; ++lane)
       if (lane_active(mask, lane) && bytes(lane, requested) < requested)
@@ -200,15 +199,23 @@ int address_sets(const DsIssue &issue, AddressSet (&sets)[2]) {
   return issue.secondary_addresses.empty() ? 1 : 2;
 }
 
-/// @brief Whether two active lanes of an atomic access one dword.
+/// @brief Whether two active lanes in one address set of an atomic access the
+///        same dword. Atomics are aligned to their size, so overlapping requests
+///        start at the same dword.
 bool shares_dword(const DsIssue &issue) {
-  std::array<uint64_t, 64> dwords;
-  uint32_t count = 0;
-  for (uint32_t lane = 0; lane < issue.wave_size; ++lane)
-    if (lane_active(issue.lane_mask, lane))
-      dwords[count++] = issue.addresses[lane] / 4;
-  std::sort(dwords.begin(), dwords.begin() + count);
-  return std::adjacent_find(dwords.begin(), dwords.begin() + count) != dwords.begin() + count;
+  AddressSet sets[2] = {{{}, 0, {}}, {{}, 0, {}}};
+  const int set_count = address_sets(issue, sets);
+  for (int set = 0; set < set_count; ++set) {
+    std::array<uint64_t, 64> dwords;
+    uint32_t count = 0;
+    for (uint32_t lane = 0; lane < issue.wave_size; ++lane)
+      if (lane_active(sets[set].mask, lane))
+        dwords[count++] = sets[set].addresses[lane] / 4;
+    std::sort(dwords.begin(), dwords.begin() + count);
+    if (std::adjacent_find(dwords.begin(), dwords.begin() + count) != dwords.begin() + count)
+      return true;
+  }
+  return false;
 }
 
 IssueCost gfx950_cost(const DsIssue &issue) {

@@ -6,8 +6,8 @@
 ///
 /// @details Costs come from bank_model.h for dispatches of gfx950 and gfx1250
 /// code objects; other dispatches are not observed. Global and buffer loads to
-/// LDS have no bank model: the plugin counts them per PC as unmodelled. It
-/// observes neither FLAT accesses to LDS nor tensor DMA.
+/// LDS and stores from LDS have no bank model: the plugin counts them per PC as
+/// unmodelled. It observes neither FLAT accesses to LDS nor tensor DMA.
 
 #pragma once
 
