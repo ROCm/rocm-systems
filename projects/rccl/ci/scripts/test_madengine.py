@@ -31,6 +31,7 @@ import csv
 import fcntl
 import filecmp
 import hashlib
+import http.client
 import json
 import logging
 import math
@@ -1318,27 +1319,22 @@ _MANIFEST_MEDIA_TYPES = ", ".join((
 ))
 
 
-# Docker Hub meters anonymous manifest requests by source IP, so runners that
-# share one egress address share a single budget. Measured from the ruby
-# runners on 2026-12-15: `ratelimit-limit: 100;w=3600`. A nightly fans
-# MADEngine out over workloads, clusters and nodes at once, and that burst
-# can spend the hour, after which the next job is refused before any workload
-# starts (run 49480239678 failed exactly there). The window refills
-# continuously, so waiting is the remedy. Jitter keeps concurrent jobs from
-# returning in lockstep and colliding again. Worst case is about 11 minutes,
-# against a job whose own timeout is hours.
+# Docker Hub meters anonymous manifest requests per source IP (100;w=3600 from
+# the ruby runners, 2026-12-15), so a nightly's fan-out can spend the hour and
+# the next job is refused before any workload runs. The window refills, so
+# retry; jitter stops jobs limited by one burst from colliding again, and the
+# budget keeps setup inside the job's own time limit.
 REGISTRY_RETRIES = 4
 REGISTRY_BACKOFF_S = 30.0
 REGISTRY_BACKOFF_CAP_S = 240.0
+REGISTRY_WAIT_BUDGET_S = 900.0
 
 
 def _registry_retry_delay(exc: Exception, attempt: int) -> float | None:
-    """Seconds to wait before retrying *exc*, or None if it will never pass.
+    """Backoff for *exc*, or None when retrying cannot help.
 
-    Retried: the rate limit, the registry's own 5xx, and transport failures —
-    each of which a later request can still answer. Not retried: a 404, a 401
-    the caller could not satisfy, and a malformed reply, which would only fail
-    again more slowly.
+    A rate limit, a 5xx and a transport failure can pass later; a 404, a 401
+    the caller could not satisfy and a malformed reply cannot.
     """
     if isinstance(exc, urllib.error.HTTPError):
         if exc.code != 429 and exc.code < 500:
@@ -1346,8 +1342,7 @@ def _registry_retry_delay(exc: Exception, attempt: int) -> float | None:
     elif isinstance(exc, (ValueError, KeyError)):
         return None
     delay = min(REGISTRY_BACKOFF_S * 2 ** attempt, REGISTRY_BACKOFF_CAP_S)
-    # Retry-After is authoritative when the registry sends it, but only the
-    # delta-seconds form; the HTTP-date form leaves the computed backoff.
+    # Retry-After wins, but only in delta-seconds; a date leaves the backoff.
     after = getattr(exc, "headers", None)
     if after is not None:
         try:
@@ -1377,6 +1372,7 @@ def registry_digest(image: str, timeout: int = 60) -> str:
         host, path = "registry-1.docker.io", name if rest else f"library/{name}"
     url = f"https://{host}/v2/{path}/manifests/{tag}"
     headers = {"Accept": _MANIFEST_MEDIA_TYPES}
+    waited = 0.0
     for attempt in range(REGISTRY_RETRIES + 1):
         try:
             try:
@@ -1399,9 +1395,16 @@ def registry_digest(image: str, timeout: int = 60) -> str:
                 resp = urllib.request.urlopen(req, timeout=timeout)
             with resp:
                 digest = resp.headers.get("Docker-Content-Digest", "")
-        except (OSError, ValueError, KeyError) as exc:
+        # IncompleteRead, from a truncated token reply, is an HTTPException
+        # and not an OSError, so it has to be named here.
+        except (OSError, http.client.HTTPException, ValueError, KeyError) as exc:
             delay = (None if attempt == REGISTRY_RETRIES
                      else _registry_retry_delay(exc, attempt))
+            if delay is not None and waited + delay > REGISTRY_WAIT_BUDGET_S:
+                log.warning("Registry digest of %s: %s; the wait it asks for "
+                            "exceeds the %.0f s budget, so not retrying",
+                            image, exc, REGISTRY_WAIT_BUDGET_S)
+                delay = None
             if delay is None:
                 log.warning("Could not get the registry digest of %s: %s", image, exc)
                 return ""
@@ -1409,6 +1412,7 @@ def registry_digest(image: str, timeout: int = 60) -> str:
                         "(attempt %d of %d)",
                         image, exc, delay, attempt + 1, REGISTRY_RETRIES)
             time.sleep(delay)
+            waited += delay
             continue
         return f"{name}@{digest}" if digest.startswith("sha256:") else ""
     return ""

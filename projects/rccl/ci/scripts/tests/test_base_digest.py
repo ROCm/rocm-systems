@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The base digest comes from the registry, without pulling the image."""
 
+import http.client
 import io
 import json
 import sys
@@ -20,6 +21,15 @@ class Response(io.BytesIO):
     def __init__(self, headers: dict | None = None, body: bytes = b""):
         super().__init__(body)
         self.headers = headers or {}
+
+
+class TruncatedBody(io.BytesIO):
+    """A token reply that stops short of its advertised Content-Length."""
+
+    headers: dict = {}
+
+    def read(self, *args, **kwargs):
+        raise http.client.IncompleteRead(b'{"tok')
 
 
 def rate_limited(retry_after: str | None = None) -> urllib.error.HTTPError:
@@ -192,6 +202,49 @@ class RateLimitRetryTest(unittest.TestCase):
                     self.assertEqual(tm.registry_digest("rocm/primus:gone"), "")
                 self.assertEqual(len(attempts), 1)
                 self.assertEqual(self.slept, [])
+
+    def test_retry_after_longer_than_the_budget_is_refused(self):
+        """Honouring it would eat the job's own time budget before the
+        workload starts, so give up and let the job report instead."""
+        attempts = []
+
+        def urlopen(req, timeout):
+            attempts.append(req)
+            raise rate_limited("3600")
+
+        with mock.patch.object(tm.urllib.request, "urlopen", urlopen):
+            self.assertEqual(tm.registry_digest("rocm/primus:v26.4"), "")
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(self.slept, [])
+
+    def test_the_total_wait_is_capped_by_the_budget(self):
+        def urlopen(req, timeout):
+            raise rate_limited("600")
+
+        with mock.patch.object(tm.urllib.request, "urlopen", urlopen):
+            self.assertEqual(tm.registry_digest("rocm/primus:v26.4"), "")
+        # 600 fits; a second 600 would not, so it stops rather than sleeping.
+        self.assertEqual(self.slept, [600.0])
+        self.assertLessEqual(sum(self.slept), tm.REGISTRY_WAIT_BUDGET_S)
+
+    def test_a_truncated_token_reply_is_retried(self):
+        """IncompleteRead is an HTTPException, not an OSError, so it has to be
+        caught by name or it aborts setup instead of retrying."""
+        replies = [unauthorized("repository:rocm/primus:pull"), TruncatedBody(),
+                   unauthorized("repository:rocm/primus:pull"),
+                   Response(body=json.dumps({"token": "t"}).encode()),
+                   Response({"Docker-Content-Digest": DIGEST})]
+
+        def urlopen(req, timeout):
+            reply = replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        with mock.patch.object(tm.urllib.request, "urlopen", urlopen):
+            self.assertEqual(tm.registry_digest("rocm/primus:v26.4"),
+                             f"rocm/primus@{DIGEST}")
+        self.assertEqual(self.slept, [30.0])
 
     def test_jitter_spreads_concurrent_jobs(self):
         """Without it, every job rate-limited in the same burst comes back at
