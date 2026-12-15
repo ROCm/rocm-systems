@@ -128,6 +128,7 @@ jobs:
           path: external-repo-config
           sparse-checkout: .github
           sparse-checkout-cone-mode: false
+          persist-credentials: false
 
       - name: Checkout TheRock for configure script
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -145,6 +146,7 @@ jobs:
             build_tools/project_mappings.json
             build_tools/artifact_subprojects.json
           sparse-checkout-cone-mode: false
+          persist-credentials: false
 
       # Resolve the changed projects from this PR's diff, then map them to the
       # minimal allowlist of TheRock build stages needed to build them
@@ -292,6 +294,7 @@ jobs:
           ref: 591ab9b6f6ae4b18291fa02505f140dac281267f # 2026-12-11
           sparse-checkout: build_tools/github_actions
           sparse-checkout-cone-mode: true
+          persist-credentials: false
 
       - name: Evaluate workflow results
         env:

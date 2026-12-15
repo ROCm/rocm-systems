@@ -546,6 +546,31 @@ TEST_F(ConSanContract, OwningFactsRoundTripIsCanonicalAndLittleEndian) {
   EXPECT_EQ(decoded.value(), original);
 }
 
+TEST_F(ConSanContract, SemanticCodeObjectVersionsRoundTripWithoutElfAbiBytes) {
+  for (const uint32_t abi : {3u, 4u, 5u, 6u}) {
+    SCOPED_TRACE(abi);
+    Manifest manifest = example();
+    manifest.code_object_abi = abi;
+    const FailureOr<std::vector<uint8_t>> encoded = encode_manifest(manifest, error_.emitter());
+    ASSERT_TRUE(encoded.succeeded()) << error_.message();
+    const FailureOr<Manifest> decoded = decode_manifest(encoded.value(), error_.emitter());
+    ASSERT_TRUE(decoded.succeeded()) << error_.message();
+    EXPECT_EQ(decoded.value(), manifest);
+    EXPECT_EQ(decoded.value().code_object_abi, abi);
+  }
+  for (const uint32_t abi : {0u, 2u, 7u, UINT32_MAX}) {
+    SCOPED_TRACE(abi);
+    Manifest manifest = example();
+    manifest.code_object_abi = abi;
+    EXPECT_TRUE(validate_manifest(manifest, error_.emitter()).failed());
+    EXPECT_TRUE(encode_manifest(manifest, error_.emitter()).failed());
+    // Two image identities, options, target and wave precede the ABI field.
+    put32(kHeader + 120, abi);
+    rehash();
+    EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
+  }
+}
+
 TEST_F(ConSanContract, RequiredWorkgroupShapeSurvivesEncodingAndConstrainsLaunches) {
   Manifest manifest = example();
   manifest.entry.required_workgroup_size = {64, 1, 1};
@@ -751,6 +776,32 @@ TEST_F(ConSanContract, BarrierGroupsCanEndExactlyAtTheOriginalTextBoundary) {
       const FailureOr<Manifest> decoded = decode_manifest(encoded.value(), error_.emitter());
       ASSERT_TRUE(decoded.succeeded()) << error_.message();
       EXPECT_EQ(decoded.value(), manifest);
+    }
+  }
+}
+
+TEST_F(ConSanContract, TransferCompletionCanShareOnlyALegacyBarrierDrain) {
+  for (const auto origin : {AccessOrigin::TensorToLds, AccessOrigin::TensorFromLds,
+                            AccessOrigin::AsyncToLds, AccessOrigin::DirectToLds}) {
+    SCOPED_TRACE(static_cast<unsigned>(origin));
+    const bool legacy = origin == AccessOrigin::DirectToLds;
+    Manifest manifest = barrier_example(*target_profile(legacy ? 950 : 1250), legacy ? 64 : 32,
+                                        ScopeKind::NativeLdsWorkgroupBarrier);
+    BarrierFacts &group = manifest.barriers.front();
+    group.original_drain = 16;
+    group.original_signal = 20;
+    group.original_wait = legacy ? 20 : 24;
+    SiteFacts &site = manifest.sites.front();
+    site.origin = origin;
+    site.access = origin == AccessOrigin::TensorFromLds ? AccessKind::Read : AccessKind::Write;
+    site.width = is_tensor_transfer(origin) ? 0 : 4;
+    site.original_size = site.prepared_guest_size = legacy ? 8 : 12;
+    site.original_completion_wait = 12;
+    ASSERT_TRUE(validate_manifest(manifest, error_.emitter()).succeeded()) << error_.message();
+    site.original_completion_wait = group.original_drain;
+    EXPECT_EQ(validate_manifest(manifest, error_.emitter()).succeeded(), legacy);
+    if (!legacy) {
+      EXPECT_EQ(error_.message(), "transfer and split barrier require distinct original drains");
     }
   }
 }
@@ -1393,7 +1444,7 @@ TEST_F(ConSanContract, UnsupportedTargetAbiAndOptionsAreRejected) {
   manifest.wave_size = 16;
   EXPECT_TRUE(validate_manifest(manifest, error_.emitter()).failed());
   manifest = example();
-  manifest.code_object_abi = 6;
+  manifest.code_object_abi = 7;
   EXPECT_TRUE(validate_manifest(manifest, error_.emitter()).failed());
   manifest = example();
   manifest.options[0] ^= 1;
