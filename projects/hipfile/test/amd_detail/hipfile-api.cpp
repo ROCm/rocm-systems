@@ -44,6 +44,7 @@
 #include <hip/hip_runtime_api.h>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <sys/types.h>
@@ -111,6 +112,14 @@ struct HipFileUnit : public HipFileUnopened {
         auto context = std::make_shared<StrictMock<MBatchContext>>();
         EXPECT_CALL(*context, getCapacity).WillRepeatedly(Return(capacity));
         return context;
+    }
+
+    /// @brief Match a span that views exactly the same events as expected.
+    static auto viewsEvents(std::span<hipFileIOEvents_t> expected)
+    {
+        return Truly([expected](std::span<hipFileIOEvents_t> events) {
+            return events.data() == expected.data() && events.size() == expected.size();
+        });
     }
 };
 
@@ -216,6 +225,31 @@ TEST_F(HipFileUnit, TestHipFileBatchIOSubmitAtCapacity)
         .WillRepeatedly(Return(file_buffer_pair{batch_file, batch_buffer}));
     EXPECT_CALL(*mock_b_context, submitOperations(_)).WillOnce([](BatchOperations ops) {
         EXPECT_EQ(ops.size(), 2);
+    });
+
+    auto result = hipFileBatchIOSubmit(b_handle, io_params.size(), io_params.data(), 0);
+    ASSERT_EQ(result, HIPFILE_SUCCESS);
+}
+
+TEST_F(HipFileUnit, TestHipFileBatchIOSubmitReadsEveryRequestInOrder)
+{
+    hipFileBatchHandle_t             b_handle = reinterpret_cast<hipFileBatchHandle_t>(0x12345678);
+    std::array<int, 3>               cookies{};
+    std::array<hipFileIOParams_t, 3> io_params{makeBatchParam(), makeBatchParam(), makeBatchParam()};
+    std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = makeBatchContext();
+    for (size_t i = 0; i < io_params.size(); i++) {
+        io_params[i].cookie = &cookies[i];
+    }
+
+    EXPECT_CALL(mock_state, getBatchContext(b_handle)).WillOnce(Return(mock_b_context));
+    EXPECT_CALL(mock_state, getFileAndBuffer(batch_file->handle(), batch_buffer->getBuffer()))
+        .Times(io_params.size())
+        .WillRepeatedly(Return(file_buffer_pair{batch_file, batch_buffer}));
+    EXPECT_CALL(*mock_b_context, submitOperations(_)).WillOnce([&cookies](BatchOperations ops) {
+        ASSERT_EQ(ops.size(), cookies.size());
+        for (size_t i = 0; i < ops.size(); i++) {
+            EXPECT_EQ(ops[i]->event().cookie, &cookies[i]);
+        }
     });
 
     auto result = hipFileBatchIOSubmit(b_handle, io_params.size(), io_params.data(), 0);
@@ -489,12 +523,13 @@ TEST_F(HipFileUnit, TestHipFileBatchIOGetStatusSuccess)
     std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = std::make_shared<StrictMock<MBatchContext>>();
 
     EXPECT_CALL(mock_state, getBatchContext(b_handle)).WillOnce(Return(mock_b_context));
-    EXPECT_CALL(*mock_b_context, getStatus(1, &nr, events.data(), _))
-        .WillOnce(DoAll(SaveArg<3>(&deadline), Invoke([](unsigned, unsigned *num_events,
-                                                         hipFileIOEvents_t *io_events, BatchDeadline) {
+    // The span must view the caller's whole buffer, and nr must come from the return value
+    EXPECT_CALL(*mock_b_context, getStatus(1, viewsEvents(events), _))
+        .WillOnce(DoAll(SaveArg<2>(&deadline),
+                        Invoke([](unsigned, std::span<hipFileIOEvents_t> io_events, BatchDeadline) {
                             io_events[0].status = hipFileComplete;
                             io_events[0].ret    = 7;
-                            *num_events         = 1;
+                            return 1U;
                         })));
 
     const auto before = std::chrono::steady_clock::now();
@@ -519,10 +554,12 @@ TEST_F(HipFileUnit, TestHipFileBatchIOGetStatusNullTimeoutHasNoDeadline)
     std::shared_ptr<StrictMock<MBatchContext>> mock_b_context = std::make_shared<StrictMock<MBatchContext>>();
 
     EXPECT_CALL(mock_state, getBatchContext(b_handle)).WillOnce(Return(mock_b_context));
-    EXPECT_CALL(*mock_b_context, getStatus(1, &nr, &event, Eq(BatchDeadline{}))).Times(1);
+    EXPECT_CALL(*mock_b_context, getStatus(1, viewsEvents(std::span{&event, 1}), Eq(BatchDeadline{})))
+        .WillOnce(Return(0));
 
     auto result = hipFileBatchIOGetStatus(b_handle, 1, &nr, &event, nullptr);
     ASSERT_EQ(result, HIPFILE_SUCCESS);
+    ASSERT_EQ(nr, 0);
 }
 
 TEST_F(HipFileUnit, TestHipFileBatchIOGetStatusInvalidTimeout)
