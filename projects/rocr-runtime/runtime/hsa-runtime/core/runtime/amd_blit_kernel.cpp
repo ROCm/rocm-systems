@@ -898,7 +898,11 @@ hsa_status_t BlitKernel::SubmitLinearCopyCommand(
   if (taken == BlitQueueBudget::TakeResult::kMismatch) return HSA_STATUS_ERROR;
   if (taken == BlitQueueBudget::TakeResult::kUnreserved) {
     std::unique_lock<std::mutex> lock(reservation_lock_, std::defer_lock);
-    write_index = AcquireWriteIndexUnreserved(total_num_packet, &lock, 1, &claim);
+    // A gang member may be submitted after other members of the same copy are already running
+    // against the same buffers, so, like a later chunk of one submission, it must not give up.
+    const bool bounded = gang_signals.empty();
+    if (!AcquireWriteIndexUnreserved(total_num_packet, &lock, &write_index, 1, &claim, bounded))
+      return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
     total_num_packet += claim.markers;
     RecordBlitHistory(size, write_index + total_num_packet - 1);
   }
@@ -1018,7 +1022,8 @@ hsa_status_t BlitKernel::SubmitLinearFillCommand(void* ptr, uint32_t value,
   KernargClaim claim;
   {
     std::unique_lock<std::mutex> lock(reservation_lock_, std::defer_lock);
-    write_index = AcquireWriteIndexUnreserved(total_num_packet, &lock, 1, &claim);
+    if (!AcquireWriteIndexUnreserved(total_num_packet, &lock, &write_index, 1, &claim))
+      return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
     total_num_packet += claim.markers;
     RecordBlitHistory(fill_size, write_index + total_num_packet - 1);
   }
@@ -1370,15 +1375,26 @@ uint32_t BlitKernel::MaxReservationPackets() const {
   return std::max(1u, queue_size / kReservationRingDivisor);
 }
 
-uint64_t BlitKernel::AcquireWriteIndexUnreserved(uint32_t num_packet,
-                                                 std::unique_lock<std::mutex>* lock,
-                                                 uint32_t num_kernarg, KernargClaim* claim) {
+bool BlitKernel::AcquireWriteIndexUnreserved(uint32_t num_packet,
+                                             std::unique_lock<std::mutex>* lock,
+                                             uint64_t* write_index, uint32_t num_kernarg,
+                                             KernargClaim* claim, bool bounded) {
   // A reservation larger than the ring can never be satisfied. Callers check
   // this with ReservationFits and fail the submission, because there is no
   // value this function could return that would be correct.
   assert((num_kernarg != 0) == (claim != nullptr));
   assert(ReservationFits(num_packet + (num_kernarg != 0 ? kMaxKernargMarkersPerClaim : 0)));
 
+  // A dependency-gated barrier already queued ahead of this submission on the same ring can hold
+  // the room closed for as long as its dependency takes, so an indefinite wait here can be a
+  // caller-visible hang. The bound measures a stall, not a wait: it is armed on the first failed
+  // attempt and re-armed whenever the ring's read index moves, so ordinary backpressure on a
+  // draining ring never fails. A timeout of 0 waits indefinitely.
+  const uint32_t timeout_ms =
+      bounded ? core::Runtime::runtime_singleton_->flag().blit_ring_wait_timeout_ms() : 0;
+  bool armed = false;
+  uint64_t last_read = 0;
+  timer::fast_clock::time_point deadline;
   while (true) {
     // Hold the lock only for one CAS attempt while waiting. A BlitQueueBudget::Reserve() call on
     // another thread takes this same lock blockingly for its first queue and must never be
@@ -1386,15 +1402,30 @@ uint64_t BlitKernel::AcquireWriteIndexUnreserved(uint32_t num_packet,
     *lock = std::unique_lock<std::mutex>(reservation_lock_);
     WaitForKernargSegment(num_kernarg);
     const uint32_t markers = KernargMarkersFor(num_kernarg);
-    uint64_t write_index;
-    if (TryAcquireWriteIndex(num_packet + markers, &write_index)) {
+    if (TryAcquireWriteIndex(num_packet + markers, write_index)) {
       if (claim != nullptr) {
         ClaimAsyncKernelArgs(num_kernarg, claim);
         assert(claim->markers == markers);
       }
-      return write_index;
+      return true;
     }
     lock->unlock();
+    if (timeout_ms != 0) {
+      const uint64_t read = queue_->LoadReadIndexRelaxed();
+      const timer::fast_clock::time_point now = timer::fast_clock::now();
+      if (!armed || read != last_read) {
+        armed = true;
+        last_read = read;
+        deadline = now + std::chrono::milliseconds(timeout_ms);
+      } else if (now >= deadline) {
+        LogWarning(rocr::LOG_BLIT,
+                   "[blit kernel] ring made no progress for %u ms; failing the submission with "
+                   "HSA_STATUS_ERROR_OUT_OF_RESOURCES instead of waiting for room that may never "
+                   "open (HSA_BLIT_RING_WAIT_TIMEOUT_MS=0 waits indefinitely)",
+                   timeout_ms);
+        return false;
+      }
+    }
     os::YieldThread();
   }
 }
@@ -1567,6 +1598,19 @@ bool BlitKernel::RegisterInternalDispatchCounter(core::unique_signal_ptr& counte
   return true;
 }
 
+void BlitKernel::DropInternalDispatchCounter(core::Signal* counter) {
+  std::lock_guard<std::mutex> lock(internal_counters_lock_);
+  for (auto it = internal_counters_.begin(); it != internal_counters_.end(); ++it) {
+    if (it->signal == counter) {
+      assert(it->barrier_index == UINT64_MAX && "a counter with a queued barrier is still in use");
+      internal_counters_.erase(it);
+      counter->DestroySignal();
+      return;
+    }
+  }
+  assert(false && "internal dispatch counter was not registered");
+}
+
 void BlitKernel::SetInternalCounterBarrier(const core::Signal* counter, uint64_t barrier_index) {
   std::lock_guard<std::mutex> lock(internal_counters_lock_);
   for (InternalCounter& c : internal_counters_) {
@@ -1641,7 +1685,8 @@ hsa_status_t BlitKernel::SubmitEmptyCopyCommand(std::vector<core::Signal*>& dep_
   if (taken == BlitQueueBudget::TakeResult::kMismatch) return HSA_STATUS_ERROR;
   if (taken == BlitQueueBudget::TakeResult::kUnreserved) {
     std::unique_lock<std::mutex> lock(reservation_lock_, std::defer_lock);
-    write_index = AcquireWriteIndexUnreserved(num_barrier_packet, &lock);
+    if (!AcquireWriteIndexUnreserved(num_barrier_packet, &lock, &write_index))
+      return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
     RecordBlitHistory(0, write_index + num_barrier_packet - 1);
   }
 
@@ -1662,7 +1707,8 @@ hsa_status_t BlitKernel::SubmitCompletionBarrier(core::Signal& out_signal) {
   if (taken == BlitQueueBudget::TakeResult::kMismatch) return HSA_STATUS_ERROR;
   if (taken == BlitQueueBudget::TakeResult::kUnreserved) {
     std::unique_lock<std::mutex> lock(reservation_lock_, std::defer_lock);
-    write_index = AcquireWriteIndexUnreserved(1, &lock);
+    if (!AcquireWriteIndexUnreserved(1, &lock, &write_index))
+      return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
     RecordBlitHistory(0, write_index);
   }
 
@@ -1953,8 +1999,12 @@ hsa_status_t BlitKernel::SubmitBroadcastCopyCommand(const void* src, void* const
     KernargClaim claim;
     {
       std::unique_lock<std::mutex> lock(reservation_lock_, std::defer_lock);
-      write_index = AcquireWriteIndexUnreserved(uint32_t(shape.packets), &lock,
-                                                uint32_t(shape.dispatches), &claim);
+      if (!AcquireWriteIndexUnreserved(uint32_t(shape.packets), &lock, &write_index,
+                                       uint32_t(shape.dispatches), &claim)) {
+        // Nothing of this submission is published, so its counter is unreferenced.
+        if (counter_signal != nullptr) DropInternalDispatchCounter(counter_signal);
+        return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+      }
       RecordBlitHistory(shape.bytes, write_index + claim.markers + shape.packets - 1);
     }
     PublishKernargClaimMarkers(claim, &write_index);
@@ -1972,7 +2022,17 @@ hsa_status_t BlitKernel::SubmitBroadcastCopyCommand(const void* src, void* const
       KernargClaim claim;
       {
         std::unique_lock<std::mutex> lock(reservation_lock_, std::defer_lock);
-        write_index = AcquireWriteIndexUnreserved(total_num_packet, &lock, dispatches_now, &claim);
+        // Only the first reservation may give up. Once a chunk is published it runs against the
+        // caller's buffers, and only the trailing barrier, in the last reservation, completes
+        // out_signal and the counter, so a later reservation must wait for room however long it
+        // takes, as it did before the bound existed. That wait is unbounded even if another
+        // caller's dependency-gated barrier lands between two reservations of this call.
+        if (!AcquireWriteIndexUnreserved(total_num_packet, &lock, &write_index, dispatches_now,
+                                         &claim, /*bounded=*/dispatched == 0)) {
+          assert(dispatched == 0 && "an unbounded reservation cannot fail");
+          if (counter_signal != nullptr) DropInternalDispatchCounter(counter_signal);
+          return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+        }
         // Attribute the bytes to the first reservation only; later ones extend the packet range
         // those same bytes are pending behind.
         RecordBlitHistory(dispatched == 0 ? shape.bytes : 0,
@@ -2163,8 +2223,12 @@ hsa_status_t BlitKernel::SubmitSwapCopyCommand(uint32_t num_entries, void* const
     KernargClaim claim;
     {
       std::unique_lock<std::mutex> lock(reservation_lock_, std::defer_lock);
-      write_index = AcquireWriteIndexUnreserved(uint32_t(shape.packets), &lock,
-                                                uint32_t(shape.dispatches), &claim);
+      if (!AcquireWriteIndexUnreserved(uint32_t(shape.packets), &lock, &write_index,
+                                       uint32_t(shape.dispatches), &claim)) {
+        // Nothing of this submission is published, so its counter is unreferenced.
+        if (counter_signal != nullptr) DropInternalDispatchCounter(counter_signal);
+        return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+      }
       RecordBlitHistory(shape.bytes, write_index + claim.markers + shape.packets - 1);
     }
     PublishKernargClaimMarkers(claim, &write_index);
@@ -2183,7 +2247,13 @@ hsa_status_t BlitKernel::SubmitSwapCopyCommand(uint32_t num_entries, void* const
       KernargClaim claim;
       {
         std::unique_lock<std::mutex> lock(reservation_lock_, std::defer_lock);
-        write_index = AcquireWriteIndexUnreserved(total_num_packet, &lock, dispatches_now, &claim);
+        // Only the first reservation may give up; see SubmitBroadcastCopyCommand.
+        if (!AcquireWriteIndexUnreserved(total_num_packet, &lock, &write_index, dispatches_now,
+                                         &claim, /*bounded=*/first_reservation)) {
+          assert(first_reservation && "an unbounded reservation cannot fail");
+          if (counter_signal != nullptr) DropInternalDispatchCounter(counter_signal);
+          return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+        }
         // Attribute the bytes to the first reservation only; later ones extend the packet range
         // those same bytes are pending behind.
         RecordBlitHistory(first_reservation ? shape.bytes : 0,

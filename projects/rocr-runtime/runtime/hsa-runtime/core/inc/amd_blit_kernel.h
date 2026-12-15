@@ -446,8 +446,17 @@ class BlitKernel : public core::Blit {
   /// between the CAS and the caller's own bookkeeping would not guarantee.
   /// With @p num_kernarg != 0 it also claims those kernarg slots into @p claim, and the
   /// returned range is num_packet + claim->markers long, the markers first.
-  uint64_t AcquireWriteIndexUnreserved(uint32_t num_packet, std::unique_lock<std::mutex>* lock,
-                                       uint32_t num_kernarg = 0, KernargClaim* claim = nullptr);
+  /// With @p bounded, returns false, with @p lock not held and @p write_index unset, once the
+  /// ring has made no progress at all (its read index has not moved) for the configured ring-wait
+  /// timeout: an already-queued dependency-gated barrier on this same ring can hold that room
+  /// closed indefinitely, and the caller must then fail the submission instead of waiting for
+  /// room that may never open. A ring that keeps draining, however slowly, never times out.
+  /// Without @p bounded it waits as long as it takes and always returns true; a caller that has
+  /// already published part of one submission must pass false, because it can no longer fail
+  /// without leaving that part running with no completion.
+  bool AcquireWriteIndexUnreserved(uint32_t num_packet, std::unique_lock<std::mutex>* lock,
+                                   uint64_t* write_index, uint32_t num_kernarg = 0,
+                                   KernargClaim* claim = nullptr, bool bounded = true);
 
   /// Update the queue doorbell register with ::write_index. This
   /// function also serializes concurrent doorbell update to ensure that the
@@ -608,6 +617,10 @@ class BlitKernel : public core::Blit {
   /// Takes ownership of @p counter before any packet using it is written, and is the only step
   /// that can fail; on failure ownership stays with the caller.
   bool RegisterInternalDispatchCounter(core::unique_signal_ptr& counter);
+
+  /// Unregisters and destroys @p counter after a submission failed before any packet that
+  /// references it was published.
+  void DropInternalDispatchCounter(core::Signal* counter);
 
   /// Records the index of @p counter's trailing barrier once it is queued, so it can be reclaimed.
   void SetInternalCounterBarrier(const core::Signal* counter, uint64_t barrier_index);
