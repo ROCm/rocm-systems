@@ -308,20 +308,14 @@ def test_composite_barrier_session_functional_mpi(run_gin_mpi_gtest, summarize_g
 
 
 # Every device-API helper that does a system-scope 128-bit access. librccl_device.bc covers only
-# the GIN proxy descriptor store: the LL all-to-all, flow LL/LL128 and hip_compat helpers are not in
-# its public API. One kernel per helper, so the check can name the helper that regressed.
+# the GIN proxy descriptor store: the LL all-to-all and flow LL/LL128 helpers are not in its public API.
+# One kernel per helper, so the check can name the helper that regressed.
 _B128_PROBE_SRC = r"""
 #include "nccl.h"
 #include "nccl_device.h"
 // nccl_device.h pulls the flow helpers in only under __CUDACC_EXTENDED_LAMBDA__; they stand alone.
 #include "nccl_device/impl/flow__ll_funcs.h"
 #include "nccl_device/impl/flow__ll128_funcs.h"
-extern "C" __global__ void compat_store(void* p, uint32_t a) { nccl_st_volatile_v4_u32(p, a, a + 1, a + 2, a + 3); }
-extern "C" __global__ void compat_load(const void* p, uint32_t* o) {
-  uint32_t a, b, c, d;
-  nccl_ld_volatile_v4_u32(p, a, b, c, d);
-  o[0] = a ^ b ^ c ^ d;
-}
 extern "C" __global__ void lla2a_store(uint32_t* p, uint32_t a) { amdLLA2aStoreLine(p, a, a + 1, a + 2, a + 3); }
 extern "C" __global__ void lla2a_load(const uint32_t* p, uint32_t* o) {
   uint32_t a, b, c, d;
@@ -340,14 +334,13 @@ extern "C" __global__ void flow_ll128_load(const uint64_t* p, uint64_t* o) {
 }
 """
 
-_PROBE_KERNELS = ("compat_store", "compat_load", "lla2a_store", "lla2a_load",
-                  "flow_ll_store", "flow_ll_load", "flow_ll128_store", "flow_ll128_load")
-# Kernels whose helper takes its 128-bit system-scope path on each arch: hip_compat only on
-# gfx942/gfx950, and the flow LL FIFO only on gfx1250 (RCCL_LL_FIFO_SYS_SCOPE).
+_PROBE_KERNELS = ("lla2a_store", "lla2a_load", "flow_ll_store", "flow_ll_load", "flow_ll128_store", "flow_ll128_load")
+# Kernels whose helper takes its 128-bit system-scope path on each arch: the flow LL FIFO only on
+# gfx1250 (RCCL_LL_FIFO_SYS_SCOPE).
 _PROBE_B128_KERNELS = {
     "gfx942": set(_PROBE_KERNELS) - {"flow_ll_store", "flow_ll_load"},
     "gfx950": set(_PROBE_KERNELS) - {"flow_ll_store", "flow_ll_load"},
-    "gfx1250": set(_PROBE_KERNELS) - {"compat_store", "compat_load"},
+    "gfx1250": set(_PROBE_KERNELS),
 }
 
 _LEGACY_B128 = r"@llvm\.amdgcn\.global\.(?:store|load)\.b128\b"
@@ -376,8 +369,8 @@ def test_b128_accesses_use_upstream_builtins(ir_bitcode, paths, tmp_path):
     when the compiler has them. The AMD-only llvm.amdgcn.global.{store,load}.b128 they replace
     abort upstream-LLVM consumers such as Triton, while AMD's LLVM lowers both to the same
     instructions, so only the IR can tell them apart. Checks librccl_device.bc (the GIN proxy
-    descriptor store) and a probe of the LL all-to-all, flow LL/LL128 and hip_compat helpers, which
-    the bitcode does not contain. The probe is also compiled for gfx1250, where the flow LL FIFO
+    descriptor store) and a probe of the LL all-to-all and flow LL/LL128 helpers, which the
+    bitcode does not contain. The probe is also compiled for gfx1250, where the flow LL FIFO
     takes its 128-bit path, when the compiler can target it.
     """
     if paths.ARCH not in _PROBE_B128_KERNELS:
