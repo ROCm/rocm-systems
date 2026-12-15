@@ -17,7 +17,12 @@ inline constexpr char kUnknownKernelIdentity[] = "?";
 struct KernelDispatchInfo {
   uint32_t dispatch_id = 0;
   uint64_t kernel_object = 0;
+  /// First instruction the waves execute. On CDNA2 through CDNA4 it is 256 bytes
+  /// past @ref code_entry_pc for a kernel that preloads kernel arguments.
   uint64_t entry_pc = 0;
+  /// Kernel code entry named by the kernel descriptor, where a disassembler places
+  /// the kernel symbol.
+  uint64_t code_entry_pc = 0;
   std::string kernel_symbol;
   std::string kernel_name;
   uint32_t lds_size_bytes = 0;

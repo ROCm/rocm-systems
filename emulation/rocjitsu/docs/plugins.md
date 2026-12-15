@@ -381,7 +381,7 @@ It also carries the dispatch's DS `issues`, `cycles`
 (the modelled cost), `ideal_cycles` (the cost of the same dwords without
 conflicts), `extra_cycles` (their difference) and `conflicted_issues`. A
 `"record":"pc"` object carries the instruction's `pc`, its `offset` from the
-kernel entry, its `mnemonic`, the same totals, the `inferred`, `misaligned` and
+kernel symbol, its `mnemonic`, the same totals, the `inferred`, `misaligned` and
 `unmodelled` flags, and `worst`: the phase with the most extra cycles over all
 issues, the bank in that phase with the most distinct dwords (`residue`), and up
 to 8 of that bank's lanes with their offsets into the workgroup's LDS
@@ -391,7 +391,10 @@ allocation. The phases of the second address set of a two-address instruction, s
 even, 1 odd), and the lanes are up to 8 lanes at dwords of that parity; the
 extra cycles come from the imbalance between even and odd dwords, whatever
 their banks. `offset` is negative, such as `-0x40`, for an instruction placed
-before the kernel entry, such as one in a device function.
+before the kernel symbol, such as one in a device function. Adding `offset` to
+the kernel symbol's address in `llvm-objdump -d` output of the code object
+locates the instruction, including in a kernel that preloads kernel arguments,
+whose waves start 256 bytes past the symbol.
 `misaligned` (gfx950 only) marks an instruction in which a lane's address is
 not a multiple of its request size, or of 4 for a 96-bit request.
 
@@ -622,7 +625,8 @@ If no group configures a sink, the default is stderr.
 `KernelDispatchInfo` reports the effective LDS allocation in
 `lds_size_bytes`, the descriptor-selected `wave_size`, the configured
 execution `code_target`, the ISA family (`isa_family`) of the compute units,
-and the workgroup-cluster dimensions. The code target
+the workgroup-cluster dimensions, and both the kernel's `code_entry_pc`, where
+its symbol is, and the `entry_pc` its waves start at. The code target
 describes the simulator ISA selected for execution; it is not source-code-object
 or translation provenance.
 

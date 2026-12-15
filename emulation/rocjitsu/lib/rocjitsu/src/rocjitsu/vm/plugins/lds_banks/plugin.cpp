@@ -289,10 +289,13 @@ void LdsBanksPlugin::emit(const DispatchState &state, bool complete) {
                            "\"extra_cycles\":{},\"conflicted_issues\":{}}}\n",
                            head, complete, info.workgroup_count, issues, cycles, ideal,
                            cycles - ideal, conflicted));
+  // Offsets are from the kernel symbol, as a disassembler shows it, rather than
+  // from the first executed instruction, which can skip a preload prologue.
+  const uint64_t code_entry = info.code_entry_pc != 0 ? info.code_entry_pc : info.entry_pc;
   for (const auto *item : sorted) {
     const PcStats &stats = item->second;
     // A device function placed before the kernel entry has a negative offset.
-    const bool before_entry = item->first < info.entry_pc;
+    const bool before_entry = item->first < code_entry;
     std::string lanes, offsets;
     for (uint32_t index = 0; index < stats.worst.lane_count; ++index) {
       const char *separator = index ? "," : "";
@@ -307,7 +310,7 @@ void LdsBanksPlugin::emit(const DispatchState &state, bool complete) {
         "\"worst\":{{\"extra_cycles\":{},\"phase\":{},\"residue\":{},\"lanes\":[{}],"
         "\"lds_offsets\":[{}]}}}}\n",
         head, item->first, before_entry ? "-" : "",
-        before_entry ? info.entry_pc - item->first : item->first - info.entry_pc,
+        before_entry ? code_entry - item->first : item->first - code_entry,
         json_string(stats.mnemonic), stats.issues, stats.cycles, stats.ideal_cycles,
         stats.cycles - stats.ideal_cycles, stats.conflicted_issues, stats.inferred,
         stats.misaligned, stats.unmodelled, stats.worst.extra_cycles, stats.worst.phase,

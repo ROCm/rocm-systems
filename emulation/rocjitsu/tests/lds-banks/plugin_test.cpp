@@ -43,6 +43,7 @@ protected:
     info.code_target = code_target;
     info.isa_family = fixture.cu()->arch();
     info.entry_pc = kEntry;
+    info.code_entry_pc = code_entry_pc;
     info.kernel_symbol = std::move(symbol);
     info.workgroup_count = 1;
     fixture.plugin_group_->onAmdgpuDispatchPacketProcessed(info);
@@ -108,6 +109,8 @@ protected:
 
   PluginFixture fixture;
   LdsBanksPlugin *plugin = nullptr;
+  /// Code entry announced with the dispatch; zero leaves it unset.
+  uint64_t code_entry_pc = 0;
   StringSink *sink = nullptr;
   amdgpu::Wavefront *wave = nullptr;
   std::array<uint64_t, 64> addresses{};
@@ -397,6 +400,16 @@ TEST_F(LdsBanksPluginTest, PcBeforeEntryHasNegativeOffset) {
   route(access);
   finish();
   EXPECT_TRUE(reported("\"offset\":\"-0x40\"")) << sink->str();
+}
+
+TEST_F(LdsBanksPluginTest, OffsetIsFromCodeEntryWhenPreloadSkipsPrologue) {
+  // Kernarg preload enters 256 bytes past the code entry; the offset must match
+  // the disassembly, which counts from the kernel symbol at the code entry.
+  code_entry_pc = kEntry - 0x100;
+  ASSERT_NO_FATAL_FAILURE(start(ROCJITSU_CODE_TARGET_GFX950));
+  route(read_b32());
+  finish();
+  EXPECT_TRUE(reported("\"offset\":\"0x900\"")) << sink->str();
 }
 
 } // namespace

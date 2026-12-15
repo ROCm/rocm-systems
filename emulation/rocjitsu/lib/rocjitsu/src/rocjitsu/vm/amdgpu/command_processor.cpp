@@ -3983,6 +3983,7 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
   KernelDispatchInfo info{};
   info.dispatch_id = dp.dispatch_id;
   info.entry_pc = dp.kernel_entry_pc;
+  info.code_entry_pc = dp.kernel_entry_pc;
   info.kernel_name = "PM4 compute";
   info.code_target = cus_[0]->config().target;
   info.isa_family = cus_[0]->arch();
@@ -4630,7 +4631,9 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   }
   uint32_t sgprs = sgpr_count_is_descriptor_encoded(arch, sgpr_gran) ? (sgpr_gran + 1) * 8 : 0;
   uint32_t user_sgprs = kernel_descriptor_user_sgpr_count(arch, kd);
-  uint64_t entry_pc = pkt.kernel_object + static_cast<uint64_t>(kd.kernel_code_entry_byte_offset);
+  const uint64_t code_entry_pc =
+      pkt.kernel_object + static_cast<uint64_t>(kd.kernel_code_entry_byte_offset);
+  uint64_t entry_pc = code_entry_pc;
   // CDNA2 through CDNA4 preload kernargs through the firmware compatibility window:
   // firmware that writes the preload SGPRs, as init_wf() does, enters
   // kKernargPreloadSkipBytes past the descriptor entry and skips the code's
@@ -5063,6 +5066,7 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   dispatch_info.dispatch_id = dp.dispatch_id;
   dispatch_info.kernel_object = pkt.kernel_object;
   dispatch_info.entry_pc = entry_pc;
+  dispatch_info.code_entry_pc = code_entry_pc;
   dispatch_info.kernel_symbol = kernel_symbol;
   dispatch_info.kernel_name = kernel_name;
   dispatch_info.lds_size_bytes = dp.group_segment_fixed_size;
