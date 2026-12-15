@@ -41,6 +41,7 @@ Vp9VideoParser::Vp9VideoParser() {
     curr_surface_width_ = 0;
     curr_surface_height_ = 0;
     reconfig_option_ = ROCDEC_RECONFIG_NEW_SURFACES;
+    memset(&accepted_color_config_, 0, sizeof(Vp9ColorConfig));
 }
 
 Vp9VideoParser::~Vp9VideoParser() {
@@ -274,6 +275,7 @@ ParserResult Vp9VideoParser::NotifyNewSequence(Vp9UncompressedHeader *p_uncomp_h
         FunctionExitLog(g_rocdec_logger);
         return PARSER_FAIL;
     } else {
+        accepted_color_config_ = p_uncomp_header->color_config;
         FunctionExitLog(g_rocdec_logger);
         return PARSER_OK;
     }
@@ -664,12 +666,23 @@ ParserResult Vp9VideoParser::ParseUncompressedHeaderBody(uint8_t *p_stream, size
         return PARSER_OUT_OF_RANGE;
     }
 
-    // Arbitrary size change is only supported on key frames. For other frame types, particularly inter-coded frames, only size down is
-    // supported where the existing surface can be reused.
+    // A key frame or an intra only frame can also change the bit depth or the chroma subsampling, for example where
+    // adaptive streaming switches between profile 0 (8 bit) and profile 2 (10 bit) renditions of the same size. A
+    // decoder is created for one bit depth and chroma format, so such a frame starts a new sequence too. It is compared
+    // with the format of the last sequence that the sequence callback accepted, not with the frame before it: the
+    // frames after a change that the callback rejected, or that NotifyNewSequence() can't report, keep the new format,
+    // and none of them may reach the decoder of the old one.
+    const bool format_changed = p_uncomp_header->color_config.bit_depth != accepted_color_config_.bit_depth ||
+                                p_uncomp_header->color_config.subsampling_x != accepted_color_config_.subsampling_x ||
+                                p_uncomp_header->color_config.subsampling_y != accepted_color_config_.subsampling_y;
+
+    // Arbitrary size change is only supported on key frames, and on intra only frames that change the format once a
+    // sequence has been accepted, as they replace the surfaces anyway. For other frame types, particularly inter-coded
+    // frames, only size down is supported where the existing surface can be reused.
     if (pic_width_ != p_uncomp_header->frame_size.frame_width || pic_height_ != p_uncomp_header->frame_size.frame_height) {
         pic_width_ = p_uncomp_header->frame_size.frame_width;
         pic_height_ = p_uncomp_header->frame_size.frame_height;
-        if (p_uncomp_header->frame_type == kVp9KeyFrame) {
+        if (p_uncomp_header->frame_type == kVp9KeyFrame || (frame_is_intra_ && format_changed && accepted_color_config_.bit_depth != 0)) {
             curr_surface_width_ = pic_width_;
             curr_surface_height_ = pic_height_;
             reconfig_option_ = ROCDEC_RECONFIG_NEW_SURFACES; // Normal mode: free existing surfaces and allocate new surfaces.
@@ -681,6 +694,13 @@ ParserResult Vp9VideoParser::ParseUncompressedHeaderBody(uint8_t *p_stream, size
                 return PARSER_WRONG_STATE;
             }
         }
+        new_seq_activated_ = true;
+    }
+    // The surfaces are replaced because their format changes, also when the size stays the same or shrinks.
+    if (format_changed) {
+        curr_surface_width_ = pic_width_;
+        curr_surface_height_ = pic_height_;
+        reconfig_option_ = ROCDEC_RECONFIG_NEW_SURFACES;
         new_seq_activated_ = true;
     }
     uncomp_header_size_ = (offset + 7) >> 3;

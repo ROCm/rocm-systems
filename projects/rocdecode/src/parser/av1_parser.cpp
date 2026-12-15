@@ -30,6 +30,7 @@ Av1VideoParser::Av1VideoParser() {
     memset(&curr_pic_, 0, sizeof(Av1Picture));
     memset(&dpb_buffer_, 0, sizeof(DecodedPictureBuffer));
     memset(&seq_header_, 0, sizeof(Av1SequenceHeader));
+    memset(&active_color_config_, 0, sizeof(Av1ColorConfig));
     memset(&frame_header_, 0, sizeof(Av1FrameHeader));
     memset(&tile_group_data_, 0, sizeof(Av1TileGroupDataInfo));
     InitDpb();
@@ -1366,6 +1367,17 @@ ParserResult Av1VideoParser::ParseUncompressedHeader(uint8_t *p_stream, size_t s
 
     *p_bytes_parsed = (offset + 7) >> 3;
     p_frame_header->is_received = 1;
+
+    // A new sequence header can also change the bit depth or the chroma format, for example where adaptive
+    // streaming switches between 8 bit and 10 bit renditions of the same size. A decoder is created for one
+    // bit depth and chroma format, so this starts a new sequence too. It is checked only once the whole header
+    // has been read without error, as the sequence callback takes the display area from this frame header.
+    const Av1ColorConfig &color_config = p_seq_header->color_config;
+    if (color_config.bit_depth != active_color_config_.bit_depth || color_config.mono_chrome != active_color_config_.mono_chrome ||
+        color_config.subsampling_x != active_color_config_.subsampling_x || color_config.subsampling_y != active_color_config_.subsampling_y) {
+        active_color_config_ = color_config;
+        new_seq_activated_ = true;
+    }
     FunctionExitLog(g_rocdec_logger);
     return PARSER_OK;
 }
