@@ -2248,6 +2248,15 @@ void Analyzer::prepare_cfg_path_filter(const std::vector<BasicBlock *> &blocks,
   exec_masked_results_.clear();
   cfg_has_mask_branches_ = false;
   cfg_has_saved_source_exec_ = false;
+  cfg_scalar_result_counters_ = 0;
+  // SMEM and message results use LGKM (Ds) or KM, SCC writes use KM, and
+  // GFX1250 SMEM also uses XCNT.
+  for (const WaitCounterKind counter :
+       {WaitCounterKind::Ds, WaitCounterKind::Km, WaitCounterKind::X}) {
+    if (counter_no_wait_value(arch, counter).value()) {
+      cfg_scalar_result_counters_ |= uint64_t{1} << counter_index(counter);
+    }
+  }
   source_save_destinations_.reset();
   valu_source_mask_writes_.reset();
   cfg_has_constant_scc_ = false;

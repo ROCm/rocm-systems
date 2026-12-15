@@ -664,7 +664,7 @@ void Analyzer::update_path_masks(PathMasks &masks, const CfgInstructionView &vie
        saved_exec_unknown_transfer) &&
       !(track_exec_source && view.enters_resolved_callee)) {
     masks = {};
-    masks.scalar_pending_counters = UINT64_MAX;
+    masks.scalar_pending_counters = cfg_scalar_result_counters_;
     masks.scalar_pending_unknown = true;
     return;
   }
@@ -1854,7 +1854,7 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
     if ((track_masks || scalar_full_drains_only) && current_kernel_) {
       masks.exec = true;
     } else if (track_masks) {
-      masks.scalar_pending_counters = UINT64_MAX;
+      masks.scalar_pending_counters = cfg_scalar_result_counters_;
       masks.scalar_pending_unknown = true;
     }
     worklist.push_back({i, 0, false, {}, {}, std::nullopt, std::nullopt, masks});
@@ -1869,9 +1869,9 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
     }
     for (size_t producer_block_index : producer_block_indices) {
       PathMasks masks;
-      masks.pending_scc_write_counters = UINT64_MAX;
+      masks.pending_scc_write_counters = cfg_scalar_result_counters_;
       if (track_masks) {
-        masks.scalar_pending_counters = UINT64_MAX;
+        masks.scalar_pending_counters = cfg_scalar_result_counters_;
         masks.scalar_pending_unknown = true;
       }
       worklist.push_back(
@@ -2595,7 +2595,7 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
     pending_scc_write_counters &= ~inst_view.zero_wait_counters;
     pending_scc_write_counters |= inst_view.issued_scc_write_counters;
     if (unknown_path_transfer) {
-      pending_scc_write_counters = UINT64_MAX;
+      pending_scc_write_counters = cfg_scalar_result_counters_;
     }
     if (track_masks) {
       // A skipped then-arm saves zero EXEC. XORing its saved value

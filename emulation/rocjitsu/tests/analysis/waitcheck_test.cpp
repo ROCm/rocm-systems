@@ -8630,6 +8630,44 @@ TEST(WaitcheckTest, UnrelatedScalarExecAndKeepsGuardedWaitProof) {
   EXPECT_TRUE(report.diagnostics.empty()) << diagnostic_summary(report);
 }
 
+TEST(WaitcheckTest, Gfx950ScalarWaitAfterCallRestoresRepeatedTest) {
+  // After the call returns, s6 == 1 skips both the load and the drain, so v4
+  // is never overwritten while the load is pending. The callee may leave
+  // scalar loads pending, so the path search can rely on s6 only after
+  // lgkmcnt(0). Without that wait, a pending scalar result could change s6
+  // between the two tests.
+  constexpr auto arch = rocjitsu::IsaFamily::Cdna4;
+  for (const bool scalar_wait : {true, false}) {
+    SCOPED_TRACE(scalar_wait);
+    std::vector<uint32_t> program{
+        build_s_getpc_b64(8, arch).value(),
+        build_s_add_u32(8, 8, 255, arch).value(),
+        0, // Literal: distance from the s_add_u32 to the callee.
+        build_s_addc_u32(9, 9, 128, arch).value(),
+        build_s_swappc_b64(30, 8, arch).value(),
+    };
+    if (scalar_wait) {
+      program.push_back(0xbf8cc07fu); // s_waitcnt lgkmcnt(0)
+    }
+    program.push_back(0xbf068106u); // s_cmp_eq_u32 s6, 1
+    program.push_back(0xbf850002u); // s_cbranch_scc1 +2
+    // buffer_load_dwordx4 v[4:7], v2, s[16:19], 0 offen
+    program.insert(program.end(), {0xe05c1000u, 0x80040402u});
+    program.push_back(0xbf068106u); // s_cmp_eq_u32 s6, 1
+    program.push_back(0xbf850001u); // s_cbranch_scc1 +1
+    program.push_back(0xbf8c0f70u); // s_waitcnt vmcnt(0)
+    program.push_back(0x7e080280u); // v_mov_b32 v4, 0
+    program.push_back(build_s_endpgm(arch).value());
+    program[2] = static_cast<uint32_t>(program.size() * 4 - 4);
+    program.push_back(build_sop1_encoding(arch, 0x1d, 0, 30).value()); // s_setpc_b64 s[30:31]
+    const auto image = waitcheck_test::make_gfx_code_object(program, EF_AMDGPU_MACH_AMDGCN_GFX950);
+    const AmdGpuCodeObject object(image.data(), image.size());
+    const auto report = analyze_waitcnts(object, arch);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    EXPECT_EQ(report.diagnostics.empty(), scalar_wait) << diagnostic_summary(report);
+  }
+}
+
 TEST(WaitcheckTest, Gfx942MarksDiagnosticsWhosePathSearchReachesItsLimit) {
   // The load issues only when s4 != 1 and the drain is skipped only when
   // s4 == 1, so v4 is never overwritten while the load is pending. Proving
