@@ -43,8 +43,8 @@ template <bool Maximum, bool PropagateNaN, typename Float> Float minmax(Float x,
 // Legacy MIN/MAX prioritize signaling NaNs only in IEEE mode. A lone NaN
 // loses to a number; two NaNs select A on RDNA3 and on MI100, MI210, MI300A/X
 // and MI350X. The inherited CDNA model (FirstNaN = false) selects B; gfx908,
-// gfx90a until its reroute lands, and the gfx942 MIN3/MAX3 and packed FP16
-// entries still call it.
+// gfx90a until its reroute lands, and the gfx942 packed FP16 entries still
+// call it.
 template <bool Maximum, bool FirstNaN = true, typename Float>
 Float minmax_legacy(Float x, Float y, bool ieee) {
   using Bits = FloatBits<Float>;
