@@ -333,14 +333,18 @@ TEST_F(EnqueueMicrotest, AddP2pToPlan_HalvedMloPartMixedPair_PlacesEachDirection
     EXPECT_EQ((sendBlock >> ch) & 1, uint64_t(sendOps)) << "send ops on channel " << ch;
     EXPECT_EQ((recvBlock >> ch) & 1, uint64_t(recvOps)) << "recv ops on channel " << ch;
   }
-  // The device sees the same parts on each channel it was given: the inverse of the base it is handed.
+  // The device sizes the pool from nP2pChannelsLog2 (sendrecv.h), so 64 channels must read back as 6.
+  EXPECT_EQ(6, work->nP2pChannelsLog2);
+  // The device sees the same parts on each channel it was given: it inverts the mapping with the pool size
+  // from the work item and the base of the direction (send: channelBase, recv: recvChannelBase).
+  const int devicePool = 1 << work->nP2pChannelsLog2;
   for (int part = 0; part < kHalvedStride; part++) {
     int ch = ncclP2pChannelForPart(64, work->channelBase, part, kHalvedStride, 1, 0);
-    EXPECT_EQ(part, (ch - work->channelBase * kHalvedStride) & 63);
+    EXPECT_EQ(part, ncclP2pChannelToPart(devicePool, work->channelBase, ch, kHalvedStride, 1, 0));
   }
   for (int part = 0; part < kUnhalvedParts; part++) {
     int ch = ncclP2pChannelForPart(64, work->recvChannelBase, part, kHalvedStride, 1, 0);
-    EXPECT_EQ(part, (ch - work->recvChannelBase * kHalvedStride) & 63);
+    EXPECT_EQ(part, ncclP2pChannelToPart(devicePool, work->recvChannelBase, ch, kHalvedStride, 1, 0));
   }
 }
 
