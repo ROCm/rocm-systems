@@ -843,7 +843,11 @@ typedef enum hipDeviceP2PAttr {
   hipDevP2PAttrPerformanceRank = 0,
   hipDevP2PAttrAccessSupported,
   hipDevP2PAttrNativeAtomicSupported,
-  hipDevP2PAttrHipArrayAccessSupported
+  hipDevP2PAttrHipArrayAccessSupported,
+  hipDevP2PAttrLinkActive  ///< Returns 1 if the P2P link is active and ready for traffic, 0 otherwise.
+                           ///< On systems with fabric interconnects (e.g., UALink), this indicates
+                           ///< whether the fabric backend is configured and operational.
+                           ///< Applications should check this before P2P transfers to avoid failures.
 } hipDeviceP2PAttr;
 typedef enum hipDriverEntryPointQueryResult {
   hipDriverEntryPointSuccess = 0,
