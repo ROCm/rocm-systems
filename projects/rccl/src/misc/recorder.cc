@@ -537,7 +537,8 @@ void Recorder::record(ncclComm_t* comms, int ndev, const int* devlist) {
   call.sendbuff = devlist;
   record(call);
 
-  if (devlist) {
+  // Recorded before ncclCommInitAll validates ndev, so a non-positive count must not index devlist.
+  if (devlist && ndev > 0) {
     if (output_json) {
       outputFile << ", devlist : [";
       for (int i = 0; i < call.root - 1; i++) outputFile << devlist[i] << ", ";

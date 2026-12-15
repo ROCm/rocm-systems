@@ -477,6 +477,22 @@ TEST_F(RecorderMicrotest, Json_InitAndDestroyEntries) {
   EXPECT_NE(e[3].find("]], devlist : [4, 6]"), std::string::npos) << e[3];
 }
 
+TEST_F(RecorderMicrotest, Json_CommInitAllNonPositiveNdev_OmitsDevlist) {
+  // Recorded before ncclCommInitAll rejects ndev <= 0; devlist[ndev - 1] would read out of bounds.
+  Recorder& r = StartJson();
+  ncclComm_t comms[1];
+  int devs[1] = {4};
+
+  r.record(comms, 0, devs);
+  r.record(comms, -1, devs);
+
+  std::vector<std::string> e = Entries();
+  ASSERT_EQ(e.size(), 2u);
+  EXPECT_EQ(Head(e[0]), "  CommInitAll : [# of device : 0, context : [");
+  EXPECT_EQ(Head(e[1]), "  CommInitAll : [# of device : -1, context : [");
+  for (const std::string& s : e) EXPECT_EQ(s.find("devlist"), std::string::npos) << s;
+}
+
 TEST_F(RecorderMicrotest, Json_UniqueIdHashIsStable) {
   ncclUniqueId zero = {}, other = {};
   other.internal[NCCL_UNIQUE_ID_BYTES - 1] = 1;
