@@ -167,6 +167,8 @@ public:
   ~MemoryWaitScoreboard();
   /// Check an issued instruction before its architectural register effects.
   void check_issue(const Instruction &inst, Wavefront &wf, ComputeUnitCore &cu);
+  /// Check MODE before skipping vector issue, without advancing any dependency.
+  void check_skipped_issue(const Instruction &inst, Wavefront &wf, ComputeUnitCore &cu) const;
   /// Tie a GFX10.1 EXEC source to the native memory position just issued.
   void capture_exec_source(WaitCounterKind counter, uint64_t pc);
   class Event {

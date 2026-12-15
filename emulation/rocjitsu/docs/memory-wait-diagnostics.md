@@ -58,7 +58,12 @@ the CU config. Its default is `off`.
 physical register, the guard or additional spacing needed, and the wave's
 EXEC and M0 at the consumer. Each CU prints up to 16 distinct warnings.
 `ComputeUnitCore::instruction_hazard_count()` counts repeat occurrences too.
-Checks cover only the instructions that run. The checker assumes
+The [instruction spacing rules](waitcheck/README.md#instruction-hazards)
+are shared with the static checker. Each wave checks the instructions
+on its executed path using its actual register selectors. On gfx942
+and gfx950, a vector instruction checks for a recent write to MODE.VSKIP
+even if the bit suppresses issue. A suppressed instruction contributes
+no register accesses or wait states. The checker assumes
 co-execution for the selected CDNA5 matrix operations. These checks
 exclude general expert-scheduling VA_VDST and VM_VSRC counters. They do
 not model stale values or change the result of functional execution.
@@ -203,9 +208,9 @@ outside this register-dependency check. Not every store/read pair needs a wait:
 ordinary same-wave DS accesses are ordered, and
 CDNA5 VMEM stores and loads to the same global address stay ordered too.
 
-Warnings can also be false positives. The checker does not model instruction
-latency or distance: it cannot recognize a dependency made safe by
-architecturally sufficient instruction spacing. Counter backpressure is modeled
+Memory-result warnings can also be false positives. The memory scoreboard
+does not infer completion from instruction latency or distance. The
+instruction checker models selected spacing rules separately. Counter backpressure is modeled
 only where the target's counter capacity and completion ordering prove readiness;
 unqualified completion classes remain conservative. The checker does not simulate
 hardware occupancy or select a latency at which memory becomes visible.

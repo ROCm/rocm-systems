@@ -2818,16 +2818,16 @@ TEST(WaitcheckTest, VectorSkipModeControlsWholeInstructionsAndCounterCredits) {
     ASSERT_TRUE(report.complete) << report.analysis_error;
     ASSERT_EQ(report.diagnostics.size(), expected) << diagnostic_summary(report);
   };
-  check({0xbf108081}, 1);    // Explicit enable.
-  check({0xbf108080}, 0);    // Explicit disable.
-  check({0xbf108002}, 1);    // Run-time selector can enable the skip.
-  check({0xba000701, 1}, 1); // Immediate write to MODE[28].
-  check({0xba000701, 0}, 0);
+  check({0xbf108081}, 1);                // Explicit enable.
+  check({0xbf108080}, 0);                // Explicit disable.
+  check({0xbf108002}, 1);                // Run-time selector can enable the skip.
+  check({0xba000701, 1, 0xbf800001}, 1); // Immediate write to MODE[28].
+  check({0xba000701, 0, 0xbf800001}, 0);
   // MODE[27] enables GPR_IDX. With M0 = 0 it preserves the unindexed read and
   // does not set VSKIP. With unknown M0 the same read may select v4.
   check({0xbefc0080, 0xba0006c1, 1}, 0);
   check({0xba0006c1, 1}, 1);
-  check({0xb9070701}, 1); // Register-sourced MODE[28] write.
+  check({0xb9070701, 0xbf800001}, 1); // Register-sourced MODE[28] write.
 }
 
 TEST(WaitcheckTest, MatrixUseRespectsRepeatedScalarGuardsOnYoungerLoads) {
@@ -8183,6 +8183,7 @@ void check_scalar_load_aliases(rocjitsu::IsaFamily arch) {
             std::vector<uint32_t> program{0xc0020000u | ((dst + 1u) << 6), 0};
             if (m0) {
               program.push_back(0xbefc0080u + *m0); // s_mov_b32 m0, 0/1
+              program.push_back(0xbf800000);        // M0 to relative move.
             }
             if (waited) {
               program.push_back(0xbf8cc07f); // s_waitcnt lgkmcnt(0)
@@ -10660,6 +10661,40 @@ TEST(InstructionHazardTest, StaticSpacing) {
         EXPECT_NE(r.diagnostics.front().message.find("s_nop 15, s_nop 1"), std::string::npos);
     }
   });
+}
+
+TEST(InstructionHazardTest, EqualPossibleSetsDoNotProveExactMfmaForwarding) {
+  const auto check = [](auto arch, const std::vector<uint32_t> &words, unsigned missing) {
+    rocjitsu::WaitcheckKernelInfo kernel;
+    kernel.code_size = words.size() * sizeof(uint32_t);
+    kernel.wavefront_size = 64;
+    kernel.min_sgprs = kernel.max_sgprs = 48;
+    kernel.min_vgprs = kernel.max_vgprs = 32;
+    kernel.max_memory_vgprs = kernel.max_memory_acc_vgprs = 32;
+    auto r = rocjitsu::analyze_waitcnts_for_kernel(waitcheck_helpers::TestCodeObject(words), arch,
+                                                   kernel);
+    ASSERT_TRUE(r.complete) << r.analysis_error;
+    ASSERT_EQ(r.diagnostics.size(), unsigned(missing != 0))
+        << waitcheck_helpers::diagnostic_summary(r);
+    if (missing)
+      EXPECT_EQ(r.diagnostics.front().required_count, missing);
+  };
+  for (auto arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+    // Independent offsets can select partially overlapping tuples.
+    // Equal constant offsets permit forwarding.
+    for (bool known : {false, true}) {
+      const uint32_t dst_index = known ? 0xbf110880 : 0xbf11080c; // DST = 0 or s12
+      const uint32_t c_index = known ? 0xbf110480 : 0xbf11040d;   // SRC2 = 0 or s13
+      check(arch, {dst_index, 0xd3cd0000, 0x02020d04, c_index, 0xd3cd0010, 0x1c020d04, 0xbf810000},
+            known ? 0 : (arch == rocjitsu::IsaFamily::Cdna3 ? 4 : 5));
+    }
+    // SGEMM writes one of four disjoint four-word tuples. Their union
+    // equals the sixteen-word XDL input, but each match is partial.
+    check(arch,
+          {0x860c8c0c, 0xbf11080c, 0xd3c50010, 0x02020300,  // DST = s12 & 12
+           0xbf9c0000, 0xd3cc0010, 0x04420902, 0xbf810000}, // C = v[16:31]
+          arch == rocjitsu::IsaFamily::Cdna3 ? 7 : 0);
+  }
 }
 
 TEST(InstructionHazardTest, MaskedDispatchFollowsBothTargetsAndRejectsUnknownOffsets) {

@@ -80,12 +80,17 @@ struct TransResultHazard {
 using TransResultHazards = std::map<std::pair<uint16_t, SgprHazardProducer>, TransResultHazard>;
 
 enum class SpacingRule : uint8_t {
-  DppSource,
-  DppExec,
-  VmemScalar,
-  ReadLane,
+  VectorResult,
+  ScalarResult,
+  ExecResult,
   TransResult,
+  ShiftedResult,
+  DotResult,
   MfmaResult,
+  M0Write,
+  SetVskip,
+  SetregVskip,
+  WideStore,
   TransCoexecution,
   WmmaCoexecution,
 };
@@ -100,6 +105,11 @@ struct SpacingWindow {
   SgprHazardProducer producer;
   RegisterSet defs;
   RegisterSet inputs;
+  // Different consumers of one producer can have different deadlines.
+  uint8_t duration = remaining;
+  amdgpu::Operation operation{};
+  uint8_t vcc_words = 0;
+  uint8_t matrix_width = 0; // Encoded D width, unchanged by joining possible indices.
   // For unary true16 TRANS these masks are fixed by the encoding,
   // including when a join adds possible words from other banks.
   uint8_t result_bytes = 0xf;
@@ -121,22 +131,45 @@ struct HalfReads {
   static bool needed(const SpacingWindows &windows, const Instruction &inst);
 };
 
+/// Physical operands after indexing and allocation fallback. A factor may
+/// alias C, so subtracting the C tuple from all reads does not recover A/B.
+struct MatrixInputs {
+  RegisterSet factors;
+  RegisterSet accumulator;
+
+  template <typename Resolve>
+  void collect(const Instruction &inst, IsaFamily arch, Resolve resolve) {
+    // Dense MFMA and DOT list A, B, C. In a tied VOP3 DOT2C/DOT4C
+    // the decoder lists the destination first, then A and B.
+    const bool tied_first = inst.src_operand(0) == inst.dst_operand(0);
+    for (int i = 0; i < inst.num_src_operands(); ++i) {
+      const bool c = tied_first ? i == 0 : i >= 2;
+      if (c && arch == IsaFamily::Cdna5)
+        continue;
+      resolve(i, c ? accumulator : factors);
+    }
+  }
+};
+
 struct SpacingIssue {
   bool may_issue;
   bool must_issue;
   bool writes_exec;
   bool active_exec;
-  /// Physical A/B words for a dense WMMA, excluding the accumulator.
-  const RegisterSet *wmma_factors = nullptr;
+  // Descriptor bounds on the movable legacy SGPR aliases. Equal for a wave.
+  uint32_t min_sgprs = 0;
+  uint32_t max_sgprs = 0;
+  const MatrixInputs *matrix = nullptr;
   const HalfReads *half_reads = nullptr;
 };
 
 struct SpacingViolation {
   SgprHazardProducer producer;
-  SpacingRule rule;
+  std::string_view rule;
   RegisterRef reg;
   bool overwrite;
   uint8_t remaining;
+  bool valu_slots = false;
   std::string message() const;
 };
 
@@ -159,6 +192,13 @@ struct InstructionHazards : WaitcheckTarget {
     return arch == IsaFamily::Cdna1 || arch == IsaFamily::Cdna2 || arch == IsaFamily::Cdna3 ||
            arch == IsaFamily::Cdna4 || arch == IsaFamily::Cdna5;
   }
+  static bool nonvalu_spacing_producer(const Instruction &inst, IsaFamily arch);
+  static bool needs_matrix_inputs(const Instruction &inst, IsaFamily arch,
+                                  rj_code_target_id_t target);
+  /// A vector operation can encounter a stale MODE bit even if VSKIP
+  /// suppresses its issue. It then has no further effects.
+  static std::optional<SpacingViolation> check_vskip(const SpacingWindows &windows,
+                                                     const Instruction &inst);
   static void merge_spacing(SpacingWindows &dst, const SpacingWindows &src);
   static std::optional<SpacingViolation>
   step_spacing(SpacingWindows &windows, const Instruction &inst, const RegisterSet &defs,

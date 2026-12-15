@@ -16,7 +16,7 @@ slots. The C API returns an invalid counter because no memory counter applies.
 
 | Targets | Examples |
 |---|---|
-| gfx942, gfx950 | VALU to DPP, VALU to VMEM scalar input, VALU to `v_readlane`, TRANS to non-TRANS VALU, and dense MFMA result dependencies |
+| gfx942, gfx950 | Scalar and vector dependencies, DPP, lane operations, TRANS, wide store data, dot products and dense MFMA. gfx950 also checks lane permutations. |
 | gfx1100 | TRANS result read within both the VALU and TRANS forwarding windows |
 | gfx1200, gfx1201 | SGPR pair or VCC read by a VALU, then written and read again. A SALU write requires SA_SDST(0) before a scalar or vector read, including a scalar branch on VCC. |
 | gfx1250, gfx1251 | TRANS result reads and source overwrites, opposite-half writes after a true16 TRANS, and dense 16×16×32 FP16/BF16 WMMA overlaps with an ordinary VALU |
@@ -27,14 +27,58 @@ it. On gfx1250 a scalar move cannot cover the co-execution slot. Use
 `v_nop` or an independent VALU. An optional `s_delay_alu` scheduling hint
 can issue in zero cycles and does not prove a mandatory wait.
 
-On gfx942 and gfx950 the check covers dense SGEMM and XDL results. It
-reports a VALU read or overwrite and a VMEM or LDS read of any result
-word. For example, a four-pass FP16 MFMA takes seven independent wait
+On gfx942 and gfx950 the check covers dense SGEMM, DGEMM and XDL
+results in VGPRs and accumulator registers. It reports a VALU read or
+overwrite, a VMEM or LDS read, and dependencies between matrix operations.
+The required wait depends on the producer and which operand consumes it.
+For example, a VALU reading a four-pass FP16 MFMA result needs seven wait
 states on gfx942 and eight on gfx950. An `s_nop N` contributes N + 1
 states, up to 16 per instruction. The windows follow [CDNA3 ISA
 section 7.5](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-mi300-cdna3-instruction-set-architecture.pdf#page=63)
 and [CDNA4 ISA section 7.6](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna4-instruction-set-architecture.pdf#page=75).
-This check excludes matrix-to-matrix, FP64, scaled and sparse forms.
+Scaled and sparse forms are outside the dense matrix table.
+
+A product used as factor A or B has a different deadline from a product
+forwarded to accumulator C. A VALU overwrite of an XDL input C needs
+one fewer state than the number of passes. DGEMM and SGEMM have no
+such restriction. Forwarding requires a single known physical tuple.
+For SGEMM to XDL C, CDNA3 Table 37 requires separation unless the
+register range and pass count match. CDNA4 allows any overlap without
+a wait. LLVM permits both forms on both targets.
+Within each matrix family the checker also requires the same opcode
+to use the exact-match delay. Two-pass forms and 4×4 DGEMM
+still need spacing. Each producer keeps its own deadline, even when a
+more recent MFMA forwards. This follows [LLVM's per-producer
+check](https://github.com/llvm/llvm-project/pull/225989). A DOT can forward
+to C of the same opcode immediately. An overlapping A or B, a different
+opcode or an immediate store of the DOT result still needs three states.
+
+For a non-matrix VALU write followed by MFMA, the checker protects
+VGPRs and AGPR factors A and B for two states. The ISA lists VGPRs.
+LLVM also protects an AGPR used only as C. The checker follows the
+[SuperAssembler no-delay control](https://github.com/ROCm/SuperAssembler/blob/3f36dde2298a7a3783bb65af9d2467a351ae0e4e/tests/test_hazards.py#L903-L923)
+for this last case. SuperAssembler labels that control an assumption.
+It still needs physical GPU validation.
+
+Section 4.5 of the same manuals lists the scalar, vector and memory
+rules. For example, `v_cmp` followed by `v_mov_b32 v1, src_vccz` needs
+five states. For a named VCC data read, the checker uses the one
+state in the specific VCC row, as SuperAssembler does. Numbered SGPR
+data reads use the general two-state row. LLVM conservatively uses
+two states for named VCC too. Carry-in needs none. The checker
+tracks both VCC halves and the numbered SGPRs they alias in the
+kernel's allocation. Other checks cover lane selectors, shifted
+subword results, writes to M0 before direct LDS transfers, LDS add-TID,
+gfx942 GWS or scalar relative moves, and accesses to MODE.VSKIP.
+
+A wide store protects its data registers against early overwrite. The
+checker follows [LLVM's SGPR-offset rule](https://github.com/llvm/llvm-project/pull/197267)
+for buffer stores. LLVM applies a one-state window measured on gfx950
+to both targets. The ISA tables list zero for that case. With an inline
+offset the window for a VALU overwrite is two states. A wait that proves
+store completion also protects the data. An asynchronous load writes its
+destination when it returns, so the checker excludes load issue from
+this overwrite test.
 
 On gfx1250 the WMMA check assumes co-execution is enabled. The
 [CDNA5 ISA, sections 5.7.2 and 7.12.1](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna5-instruction-set-architecture.pdf#page=108)

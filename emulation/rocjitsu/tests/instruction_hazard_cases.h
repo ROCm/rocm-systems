@@ -5,6 +5,7 @@
 
 #include "rocjitsu/code/analysis/waitcheck/target.h"
 
+#include <initializer_list>
 #include <vector>
 
 namespace rocjitsu::test {
@@ -86,6 +87,145 @@ template <typename Check> void check_instruction_spacing_examples(Check check) {
     run({0xd3c40000, 0x02020300, snop + 15, snop + 1, 0x7e1e0287}, 0);
     if (arch == IsaFamily::Cdna4)
       run({0xd3b50004, 0x02021908, 0x7e0e0287}, 8); // 16x16x32 BF16
+
+    // CDNA3/4 ISA 4.5 and the VOP3P matrix wait table. Check back-to-back
+    // issue, one state short, and the first legal schedule in both paths.
+    const auto pair = [&](std::initializer_list<uint32_t> producer,
+                          std::initializer_list<uint32_t> consumer, unsigned states) {
+      for (unsigned gap = 0; gap <= states; ++gap) {
+        if (gap && gap + 1 < states)
+          continue;
+        std::vector<uint32_t> words(producer);
+        if (gap > 16)
+          words.push_back(snop + 15);
+        if (gap)
+          words.push_back(snop + ((gap - 1) % 16));
+        words.insert(words.end(), consumer);
+        run(words, states - gap);
+      }
+    };
+    constexpr uint32_t cmp = 0x7d940100, cmpx = 0x7db40100; // v0 == v0
+    pair({cmp}, {0x7e0402fb}, 5);                           // src_vccz
+    pair({cmpx}, {0x7e0402fc}, 5);                          // src_execz
+    pair({cmp}, {0x7e04026a}, 1);                           // vcc_lo as data
+    pair({cmpx}, {0x7e04027e}, 2);                          // exec_lo as data
+    pair({cmp}, {0x7e04027e}, 0);                           // EXEC unchanged
+    pair({cmp}, {0xd1e20003, 0x040a0502}, 4);               // v_div_fmas_f32
+    pair({0x320400c1}, {0x38060680}, 0);                    // carry-in forwards
+    pair({0x7e0c0501}, {0x7e040206}, 2);                    // s6 as data
+    pair({0x7e0c0501}, {0xd2890007, 0x00000d00}, 4);        // s6 selects the lane
+    pair({cmpx}, {0x7e0c0500}, 4);                          // v_readfirstlane
+    pair({cmpx}, {f16, ab}, 4);
+    if (arch == IsaFamily::Cdna4) {
+      pair({cmpx}, {0x7e02b502}, 4); // v_permlane32_swap_b32 v1, v2
+      pair({0x7e040287}, {0x7e02b502}, 2);
+      pair({0x7e060287}, {0x7e02b502}, 0);
+    }
+    pair({0x7e0602f9, 0x00040502}, {0x7e080303}, 1); // SDWA dst_sel:WORD_1
+    pair({0x7e0602f9, 0x00040402}, {0x7e080303}, 0); // WORD_0 leaves the result in place
+
+    pair({0xbefc0080}, {0xd96c0000, 0x04000000}, 1); // M0, ds_read_addtid
+    pair({0xbefc0080}, {0xbe882a06}, 1);             // M0, s_movrels
+    pair({0xbf108081}, {0xb8860701}, 2);             // s_setvskip, s_getreg MODE[28]
+    pair({0xbf108081}, {0xb8860001}, 0);             // MODE[0] only
+    pair({0xba000701, 1}, {0x7e040287}, 2);          // MODE[28] skips the vector op
+    pair({0xba000701, 0}, {0x7e040287}, 2);          // clearing it also needs spacing
+    pair({0xba000001, 0}, {0x7e040287}, 0);          // another MODE field
+    pair({0xdc7c8000, 0x00040201}, {0x7e0a0287}, 2); // overwrite last of v[2:5]
+    pair({0xdc7c8000, 0x00040201}, {0x7e020287}, 0); // only the address
+    pair({0xdc748000, 0x00040201}, {0x7e060287}, 0); // a two-word store
+
+    constexpr uint32_t dot = 0xd3a94003, dot_ab = 0x1a020502; // v3 = dot(v2, v2, 0)
+    pair({dot, dot_ab}, {dot + 1, dot_ab + 1}, 3);            // v3 as A
+    pair({dot, dot_ab}, {dot, 0x1c0e0502}, 0);                // v3 as C only
+    pair({dot, dot_ab}, {dot, 0x1c0e0503}, 3);                // v3 as A and C
+    pair({dot, dot_ab}, {0x7e080303}, 3);                     // read v3
+    pair({dot, dot_ab}, {0x7e060287}, 3);                     // overwrite v3
+
+    pair({0x7e020287}, {f16, ab}, 2);                             // VALU writes last word of A
+    pair({0xd3d94003, 0x18000101}, {0xd3c58004, 0x04020301}, 0);  // AGPR C
+    pair({f16, ab}, {0xd3c20008, 0x02020907}, xdl);               // D feeds A/B
+    pair({f16, ab}, {f16 + 8, 0x041a0502}, xdl - 2);              // C partially overlaps D
+    pair({f16, ab}, {f16 + 8, 0x04120502}, 0);                    // exact D to C
+    pair({f16, ab}, {f16 + 8, 0x04120504}, xdl);                  // exact C but A also reads D
+    pair({0xd3ca0004, ab}, {0xd3ca0004, 0x04120502}, 2);          // two-pass C
+    pair({0xd3c50004, 0x02020300}, {0xd3c20008, 0x02020907}, 10); // SGEMM A/B
+    pair({0xd3c50004, 0x02020300}, {0xd3c20008, 0x041a0301}, 8);  // SGEMM C
+
+    constexpr uint32_t small = 0xd3ef0004, large = 0xd3ee0008; // DGEMM 4x4 and 16x16
+    const unsigned dgemm = arch == IsaFamily::Cdna3 ? 11 : 19;
+    pair({small, ab}, {0x7e0e0305}, 6);             // VALU reads D
+    pair({small, ab}, {0xdc748000, 0x00040401}, 9); // VMEM reads D
+    pair({small, ab}, {small, 0x04120502}, 4);      // same C still needs four states
+    pair({small, ab}, {large, 0x04120502}, 4);      // partial C
+    pair({small, ab}, {small + 2, 0x02020504}, 6);  // D feeds A
+    pair({large, ab}, {0x7e0e030f}, dgemm);
+    pair({large, ab}, {0xdc7c8000, 0x00040c01}, 18);
+    pair({large, ab}, {large, 0x04220502}, 0);
+    pair({large, ab}, {small, 0x043a0502}, dgemm - 2);
+    pair({large, ab}, {small, 0x0202110e}, dgemm);
+
+    // Source roles, mask halves and explicit inputs matter more than the
+    // numeric selector. The third VOP3 carry/condition operand forwards.
+    pair({cmp}, {0xd11c6a02, 0x01aa0700}, 0);
+    pair({cmp}, {0xd1000002, 0x01aa0700}, 0);
+    pair({0x7ed60501}, {0x7e04026a}, 0);              // v_readfirstlane vcc_hi, then read vcc_lo
+    pair({0x7ed60501}, {0x7e0402fb}, 5);              // VCCZ observes both halves
+    pair({0x7e0c0501}, {0xd28a0000, 0x00000c80}, 4);  // v_writelane v0, 0, s6
+    pair({0x7e0c0501}, {0xd28a0000, 0x00010006}, 2);  // v_writelane v0, s6, 0
+    pair({0xd2a24003, 0x00020501}, {0x7e080303}, 1);  // v_cvt_pk_fp8_f32, high half
+    pair({0xd2a20003, 0x00020501}, {0x7e080303}, 0);  // low half
+    pair({dot, dot_ab}, {0xd3a84004, 0x1c0e0502}, 3); // different DOT opcode, same C
+    pair({dot, dot_ab}, {0xdc708000, 0x00040301}, 3); // store the DOT result
+    pair({0xd1370003, 0x00020902}, {0xd1370003, 0x00020902}, 0); // tied DOT2C
+    pair({0xd1370003, 0x00020902}, {0xd1370004, 0x00020702}, 3); // v3 as B
+    pair({f16, ab}, {0xd3e1000c, 0x04120502}, xdl - 2);          // F16 to BF16 on exact C
+    // The newest producer forwards C, but an earlier partially overlapping
+    // producer still has a live deadline. Keep each producer's own distance.
+    run({f16, ab, f16 + 2, 0x04120502, f16 + 8, 0x041a0502}, xdl - 3);
+
+    if (arch == IsaFamily::Cdna3)
+      pair({0xbefc00ff, 0x10000}, {0xd9330000, 0x00000000}, 1); // M0 to ds_gws_init
+    pair({0xbefc0080}, {0xdca86000, 0x007f0000}, 1);            // M0 to scratch_load_lds_dword
+    pair({0xbefc0080}, {0xe0511000, 0x80000000}, 1);            // M0 to buffer_load_dword lds
+    pair({0xbefc0080}, {0xe0501000, 0x80000001}, 0);            // regular buffer load
+    pair({0xbefc0080}, {0xdca88000, 0x00020000}, 1);            // M0 to global_load_lds_dword
+    pair({0x7ed60501}, {0xe0500000, 0x6a000200}, 0);            // vcc_hi then vcc_lo buffer offset
+    pair({0x7ed60501}, {0xe0500000, 0x6b000200}, 5);            // vcc_hi buffer offset
+    // With 96 allocated SGPRs, VCC also occupies s[94:95].
+    pair({0x7ebc0501}, {0x7e04026a}, 1); // s94 to vcc_lo
+    pair({0x7ebe0501}, {0x7e04026a}, 0); // s95 to vcc_lo
+    pair({0x7ebe0501}, {0x7e0402fb}, 5); // s95 to VCCZ
+    pair({0x7ed60501}, {0x7e04025f}, 2); // vcc_hi to numbered s95
+    pair({0x7ed60501}, {0x7e04025e}, 0); // vcc_hi to numbered s94
+    pair({0x7ebe0501}, {0xe0500000, 0x6b000200}, 5);
+    pair({0x7ebe0501}, {0xe0500000, 0x6a000200}, 0);
+    pair({0xd3d94003, 0x18000101}, {0xd3c58004, 0x0c020303}, 2);  // AGPR A and C
+    pair({0xd3c50004, 0x02020300}, {0xd3c50008, 0x02020204}, 10); // unbiased VGPR A
+    // CDNA3 forwards an SGEMM into XDL C only for an exact, equal-pass tuple.
+    pair({0xd3c20004, 0x02020300}, {0xd3ca0008, 0x04120500}, 0); // equal
+    pair({0xd3c20004, 0x02020300}, {0xd3ca0008, 0x041a0500},
+         arch == IsaFamily::Cdna3 ? 2 : 0); // partial
+    pair({0xd3c50004, 0x02020300}, {f16 + 4, 0x04120500},
+         arch == IsaFamily::Cdna3 ? 8 : 0);      // different pass counts
+    pair({small, ab}, {f16 + 4, 0x04120500}, 0); // DGEMM to XDL C
+    // XDL reads C after it starts. Reusing C and D has different deadlines.
+    pair({f16, 0x04220500}, {0x7e160287}, 3);        // overwrite v11, the last word of C
+    pair({f16, 0x04220500}, {0x7e0e0287}, xdl);      // overwrite D
+    pair({f16, 0x04220500}, {0x7e180287}, 0);        // outside C and D
+    pair({f16, 0x04220500}, {0x7e18030b}, 0);        // read C
+    pair({0xd3c50004, 0x04220300}, {0x7e160287}, 0); // SGEMM C
+    pair({small, 0x04220500}, {0x7e100287}, 0);      // DGEMM C
+
+    // The store completes at vmcnt(0). Neither a nonzero threshold nor
+    // draining only LDS proves this. A load writes its VGPR on return.
+    run({0xdc7c8000, 0x00040201, 0xbf8c0f70, 0x7e0a0287}, 0);
+    run({0xdc7c8000, 0x00040201, 0xbf8c0f71, 0x7e0a0287}, 1);
+    run({0xdc7c8000, 0x00040201, 0xbf8cc07f, 0x7e0a0287}, 1);
+    pair({0xdc7c8000, 0x00040201}, {0xdc508000, 0x05040001}, 0);
+    pair({0xdc7c8000, 0x00040201}, {0xd86c0000, 0x05000001}, 0);
+    pair({0xe07c0000, 0x08000400}, {0x7e0e0287}, 1); // s8 offset
+    pair({0xe07c0000, 0x80000400}, {0x7e0e0287}, 2); // constant offset
   }
   for (auto target : {ROCJITSU_CODE_TARGET_GFX1250, ROCJITSU_CODE_TARGET_GFX1251}) {
     const auto run = [&](std::vector<uint32_t> words, unsigned slots) {

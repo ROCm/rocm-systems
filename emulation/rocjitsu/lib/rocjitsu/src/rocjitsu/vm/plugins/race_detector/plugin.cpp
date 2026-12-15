@@ -74,6 +74,8 @@ std::string_view register_space(RegClass cls) {
     return "M0";
   case RegClass::FLAT_SCRATCH:
     return "FLAT_SCRATCH";
+  case RegClass::MODE:
+    return "MODE";
   case RegClass::PC:
     return "PC";
   }

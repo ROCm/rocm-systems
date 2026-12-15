@@ -2475,6 +2475,8 @@ void ComputeUnitCore::report_memory_wait(void *context,
       return std::string("m0");
     case RegClass::FLAT_SCRATCH:
       return std::string("flat_scratch");
+    case RegClass::MODE:
+      return std::string("mode");
     case RegClass::PC:
       return std::string("pc");
     }
@@ -3885,6 +3887,8 @@ template <bool EnableAsync, bool RetainedSync>
   // Skipped vector instructions never issue: no register/plugin effects, wait
   // counter changes, or async matrix submission. Scalar instructions still run.
   if ((active->mode_raw() & Wavefront::VSKIP_BIT) && inst->is_vskip_affected()) {
+    if (config_.instruction_hazard_diagnostics && active->memory_wait_scoreboard())
+      active->memory_wait_scoreboard()->check_skipped_issue(*inst, *active, *this);
     active->pc += inst_size;
     return finish_issue(IssueOutcome::NotIssued);
   }

@@ -2091,6 +2091,16 @@ MemoryWaitScoreboard::MemoryWaitScoreboard(MemoryWaitShadow &shadow, const Wavef
 }
 MemoryWaitScoreboard::~MemoryWaitScoreboard() = default;
 
+void MemoryWaitScoreboard::check_skipped_issue(const Instruction &inst, Wavefront &wf,
+                                               ComputeUnitCore &cu) const {
+  if (instruction_state_) {
+    const auto hazard =
+        waitcheck_detail::InstructionHazards::check_vskip(instruction_state_->spacing, inst);
+    if (hazard)
+      cu.report_instruction_hazard(wf, hazard->producer.section_offset, hazard->message());
+  }
+}
+
 void MemoryWaitScoreboard::check_issue(const Instruction &inst, Wavefront &wf,
                                        ComputeUnitCore &cu) {
   const auto target = cu.config().target;
@@ -2109,8 +2119,10 @@ void MemoryWaitScoreboard::check_issue(const Instruction &inst, Wavefront &wf,
     }
     return;
   }
+  const bool other_producer = !valu && Rules::nonvalu_spacing_producer(inst, arch);
   if (!instruction_state_) {
-    if (!valu || !(rdna4 || Rules::has_spacing_rules(arch) || Rules::trans_window(arch)))
+    if (!other_producer &&
+        (!valu || !(rdna4 || Rules::has_spacing_rules(arch) || Rules::trans_window(arch))))
       return;
     instruction_state_ = std::make_unique<InstructionState>();
   }
@@ -2181,7 +2193,7 @@ void MemoryWaitScoreboard::check_issue(const Instruction &inst, Wavefront &wf,
     }
   }
 
-  if (!valu && !rdna4 && state.spacing.empty())
+  if (!valu && !rdna4 && !other_producer && state.spacing.empty())
     return;
   RegisterSet defs, uses;
   std::vector<InstructionState::TransWord> produced;
@@ -2195,10 +2207,12 @@ void MemoryWaitScoreboard::check_issue(const Instruction &inst, Wavefront &wf,
     halves.emplace();
   const bool vector_sources =
       (inst.flags() & (VMEM | LDS)) && std::ranges::any_of(state.spacing, [](const auto &window) {
-        return window.rule == waitcheck_detail::SpacingRule::VmemScalar ||
+        return window.rule == waitcheck_detail::SpacingRule::ScalarResult ||
+               window.rule == waitcheck_detail::SpacingRule::WideStore ||
+               window.rule == waitcheck_detail::SpacingRule::DotResult ||
                window.rule == waitcheck_detail::SpacingRule::MfmaResult;
       });
-  if (valu || vector_sources || (rdna4 && !inst.is_memory_op())) {
+  if (valu || other_producer || vector_sources || (rdna4 && !inst.is_memory_op())) {
     visit_registers(
         inst, wf, true, [&](RegisterRef reg, uint64_t lanes, uint8_t bytes, bool write) {
           if (!lanes || !bytes)
@@ -2238,18 +2252,28 @@ void MemoryWaitScoreboard::check_issue(const Instruction &inst, Wavefront &wf,
   const bool issued =
       !valu || wf.exec() ||
       Rules::expert_valu_issues_without_active_lanes(inst, defs, arch, wf.wf_size());
-  if (Rules::has_spacing_rules(arch) && (valu || !state.spacing.empty())) {
-    waitcheck_detail::SpacingIssue issue{issued, issued, defs.contains({RegClass::EXEC, 0, 1}),
-                                         wf.exec() != 0};
+  if (Rules::has_spacing_rules(arch) && (valu || other_producer || !state.spacing.empty())) {
+    waitcheck_detail::SpacingIssue issue{
+        issued,         issued,         defs.contains({RegClass::EXEC, 0, 1}),
+        wf.exec() != 0, wf.num_sgprs(), wf.num_sgprs()};
     if (halves)
       issue.half_reads = &*halves;
-    std::optional<RegisterSet> factors;
-    if (Rules::wmma_valu_wait_states(inst, arch, target)) {
-      factors.emplace();
-      for (int i = 0; i < 2; ++i)
-        if (auto reg = cdna5_dense_source(*inst.src_operand(i), wf))
-          factors->expand(*reg);
-      issue.wmma_factors = &*factors;
+    std::optional<waitcheck_detail::MatrixInputs> matrix;
+    if (Rules::needs_matrix_inputs(inst, arch, target)) {
+      matrix.emplace();
+      matrix->collect(inst, arch, [&](int index, RegisterSet &words) {
+        const auto &src = *inst.src_operand(index);
+        auto reg = Rules::source_register(inst, index, arch);
+        if (!reg || (reg->cls != RegClass::VGPR && reg->cls != RegClass::ACC_VGPR))
+          return;
+        if (arch == IsaFamily::Cdna5)
+          reg = cdna5_dense_source(src, wf);
+        else if (reg->cls == RegClass::VGPR)
+          reg = RegisterAccess(wf).source_register(src);
+        if (reg)
+          words.expand(*reg);
+      });
+      issue.matrix = &*matrix;
     }
     auto violation =
         Rules::step_spacing(state.spacing, inst, defs, uses, arch, target, issue, wf.pc);

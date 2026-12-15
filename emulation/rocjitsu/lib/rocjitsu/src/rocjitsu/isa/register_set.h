@@ -6,7 +6,7 @@
 ///
 /// @details Tracks the ordinary indexed register files (SGPR, VGPR, AccVGPR) as
 /// per-index bitsets and the architectural special registers (EXEC, VCC, SCC,
-/// M0, FLAT_SCRATCH, PC) as a compact singleton mask in the same set.
+/// M0, FLAT_SCRATCH, PC, MODE) as a compact singleton mask in the same set.
 /// Consumers that only reason about allocatable/indexed registers (scratch
 /// liveness, spilling) project the special members out with `ordinary_only()`.
 
@@ -57,12 +57,12 @@ inline constexpr size_t REGISTER_SET_ALLOCATABLE_SGPRS =
 /// labels, waitcnt immediates, message IDs, and other non-register values should
 /// not produce a RegisterRef.
 /// @details SGPR, VGPR, and ACC_VGPR are ordinary indexed register files with a
-/// per-index bitset. EXEC, VCC, SCC, M0, FLAT_SCRATCH, and PC are architectural
+/// per-index bitset. EXEC, VCC, SCC, M0, FLAT_SCRATCH, PC and MODE are architectural
 /// special registers: singletons (there is one EXEC, one SCC, ...), not used for
 /// scratch allocation, stored in a compact membership mask. TTMP is a per-index
 /// trap-temporary file that this set deliberately does not track — it has
 /// neither a bitset nor a mask bit. `is_special_reg_class()` therefore names
-/// specifically "held in the special mask" (true for EXEC..PC), not "is it
+/// specifically "held in the special mask" (including MODE), not "is it
 /// indexed": it is false for TTMP just as for the ordinary classes.
 enum class RegClass : uint8_t {
   SGPR,         ///< Scalar general-purpose register, indexed as sN. Ordinary, per-index.
@@ -75,10 +75,11 @@ enum class RegClass : uint8_t {
   FLAT_SCRATCH, ///< Flat-scratch base pair. Special singleton register.
   TTMP,         ///< Trap-temporary file (ttmpN). Per-index, but untracked here.
   PC,           ///< Program counter/control-flow dep. Special singleton register.
+  MODE,         ///< Wave execution mode. Special singleton register.
 };
 
 /// @brief True if @p cls is an architectural special register (EXEC, VCC, SCC,
-/// M0, FLAT_SCRATCH, PC) rather than an ordinary indexed register file
+/// M0, FLAT_SCRATCH, PC, MODE) rather than an ordinary indexed register file
 /// (SGPR, VGPR, ACC_VGPR). Special registers are singletons held in the set's
 /// special mask; ordinary ones occupy per-index bitsets.
 [[nodiscard]] constexpr bool is_special_reg_class(RegClass cls) {
@@ -88,6 +89,7 @@ enum class RegClass : uint8_t {
   case RegClass::SCC:
   case RegClass::M0:
   case RegClass::FLAT_SCRATCH:
+  case RegClass::MODE:
   case RegClass::PC:
     return true;
   case RegClass::SGPR:
@@ -673,6 +675,7 @@ inline void RegisterSet::expand(RegisterRef ref) {
   case RegClass::SCC:
   case RegClass::M0:
   case RegClass::FLAT_SCRATCH:
+  case RegClass::MODE:
   case RegClass::PC:
     // Special singleton: index/width are meaningless, so just set its bit.
     special_regs() |= special_bit(ref.cls);
@@ -699,6 +702,7 @@ inline void RegisterSet::erase(RegisterRef ref) {
   case RegClass::SCC:
   case RegClass::M0:
   case RegClass::FLAT_SCRATCH:
+  case RegClass::MODE:
   case RegClass::PC:
     special_regs() &= static_cast<uint16_t>(~special_bit(ref.cls));
     break;
@@ -723,6 +727,7 @@ inline void RegisterSet::clear_class(RegClass cls) {
   case RegClass::SCC:
   case RegClass::M0:
   case RegClass::FLAT_SCRATCH:
+  case RegClass::MODE:
   case RegClass::PC:
     special_regs() &= static_cast<uint16_t>(~special_bit(cls));
     break;
@@ -745,6 +750,7 @@ inline bool RegisterSet::contains(RegisterRef ref) const {
   case RegClass::SCC:
   case RegClass::M0:
   case RegClass::FLAT_SCRATCH:
+  case RegClass::MODE:
   case RegClass::PC:
     return (special_regs() & special_bit(ref.cls)) != 0;
   }

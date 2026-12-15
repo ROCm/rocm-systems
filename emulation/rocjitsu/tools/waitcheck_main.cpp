@@ -190,6 +190,8 @@ void print_supported_targets(std::ostream &os) {
     return "flat-scratch";
   case RegClass::TTMP:
     return "ttmp";
+  case RegClass::MODE:
+    return "mode";
   case RegClass::PC:
     return "pc";
   }

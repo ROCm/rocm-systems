@@ -149,6 +149,8 @@ void report_error(const rj_experimental_waitcheck_options_t &options,
     return ROCJITSU_EXPERIMENTAL_WAITCHECK_REGISTER_FLAT_SCRATCH;
   case RegClass::TTMP:
     return ROCJITSU_EXPERIMENTAL_WAITCHECK_REGISTER_TTMP;
+  case RegClass::MODE:
+    return ROCJITSU_EXPERIMENTAL_WAITCHECK_REGISTER_MODE;
   case RegClass::PC:
     return ROCJITSU_EXPERIMENTAL_WAITCHECK_REGISTER_PC;
   }

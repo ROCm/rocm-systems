@@ -5190,17 +5190,32 @@ Analyzer::advance_spacing(const PendingState &state, SpacingWindows &windows,
   SpacingIssue issue{unconditional || !state.exec_empty, unconditional || active_exec,
                      writes_exec_mask(inst) || du.defs.contains({RegClass::EXEC, 0, 1}),
                      active_exec};
-  std::optional<RegisterSet> factors;
-  if (wmma_valu_wait_states(inst, arch, target_)) {
-    factors.emplace();
-    // Resolve the factors separately. Intersecting encoded indices with
-    // all uses loses allocation fallbacks and can select C by mistake.
-    for (int i = 0; i < 2; ++i) {
-      const auto &op = *inst.src_operand(i);
-      if (const auto ref = op.to_register_ref())
-        add_source_use(*factors, *ref, op, inst, state.vgpr_msb, arch);
-    }
-    issue.wmma_factors = &*factors;
+  if (current_kernel_) {
+    issue.min_sgprs = current_kernel_->min_sgprs;
+    issue.max_sgprs = current_kernel_->max_sgprs;
+  }
+  std::optional<MatrixInputs> matrix;
+  if (needs_matrix_inputs(inst, arch, target_)) {
+    matrix.emplace();
+    // Resolve each operand separately. A/B and C can alias, including
+    // through GPR indexing and allocation fallbacks.
+    matrix->collect(inst, arch, [&](int index, RegisterSet &words) {
+      const auto &op = *inst.src_operand(index);
+      const auto ref = source_register(inst, index, arch);
+      if (!ref || (ref->cls != RegClass::VGPR && ref->cls != RegClass::ACC_VGPR))
+        return;
+      if (state.gpr_index.enabled != false) {
+        InstDefUse indexed(inst, wavefront_size_);
+        indexed.uses = {};
+        if (add_indexed_access(indexed, inst, *ref, op, state.gpr_index, false, arch)) {
+          indexed.uses.clear_class(RegClass::M0);
+          words |= indexed.uses;
+          return;
+        }
+      }
+      add_source_use(words, *ref, op, inst, state.vgpr_msb, arch);
+    });
+    issue.matrix = &*matrix;
   }
   auto uses = du.uses;
   if (state.exec_empty && (inst.flags() & (VMEM | LDS))) {
@@ -7863,9 +7878,30 @@ void Analyzer::analyze_instruction(PendingState &state, const Instruction &inst,
                                    uint64_t file_offset, rocjitsu::IsaFamily arch,
                                    bool emit_diagnostics, const DependencyObserver *observe,
                                    PrivateWords *words) {
+  const auto record_spacing = [&](const std::optional<SpacingViolation> &hazard) {
+    if (emit_diagnostics && hazard) {
+      WaitcheckDiagnostic diag;
+      diag.kind = WaitcheckDiagnosticKind::InstructionSpacing;
+      diag.counter = WaitCounterKind::Count;
+      diag.access = hazard->overwrite ? WaitcheckAccessKind::Def : WaitcheckAccessKind::Use;
+      diag.reg = hazard->reg;
+      diag.section_name = section_name;
+      diag.section_offset = section_offset;
+      diag.file_offset = file_offset;
+      diag.instruction = inst.disassemble();
+      diag.producer_section_offset = hazard->producer.section_offset;
+      diag.producer_file_offset = hazard->producer.file_offset;
+      diag.producer_instruction = hazard->producer.instruction;
+      diag.required_count = hazard->remaining;
+      diag.message = hazard->message();
+      record_diagnostic(std::move(diag));
+    }
+  };
   update_vector_skip(state.vector_skip, inst, arch);
   if (inst.is_vskip_affected() && state.vector_skip != false) {
     if (state.vector_skip == true) {
+      if (emit_diagnostics)
+        record_spacing(check_vskip(state.spacing, inst));
       return;
     }
     // A dynamic MODE bit can bypass this entire instruction, including its
@@ -7961,26 +7997,11 @@ void Analyzer::analyze_instruction(PendingState &state, const Instruction &inst,
 
   InstDefUse du = inst_def_use_for_waitcheck(inst, state.vgpr_msb, arch, wavefront_size_, state.m0,
                                              state.gpr_index);
-  if (has_spacing_rules(arch) && (!state.spacing.empty() || (inst.flags() & VALU))) {
+  if (has_spacing_rules(arch) &&
+      (!state.spacing.empty() || (inst.flags() & VALU) || nonvalu_spacing_producer(inst, arch))) {
     const auto hazard = advance_spacing(state, state.spacing, inst, du, arch, section_offset,
                                         &section_name, file_offset);
-    if (emit_report_diagnostics && hazard) {
-      WaitcheckDiagnostic diag;
-      diag.kind = WaitcheckDiagnosticKind::InstructionSpacing;
-      diag.counter = WaitCounterKind::Count;
-      diag.access = hazard->overwrite ? WaitcheckAccessKind::Def : WaitcheckAccessKind::Use;
-      diag.reg = hazard->reg;
-      diag.section_name = section_name;
-      diag.section_offset = section_offset;
-      diag.file_offset = file_offset;
-      diag.instruction = inst.disassemble();
-      diag.producer_section_offset = hazard->producer.section_offset;
-      diag.producer_file_offset = hazard->producer.file_offset;
-      diag.producer_instruction = hazard->producer.instruction;
-      diag.required_count = hazard->remaining;
-      diag.message = hazard->message();
-      record_diagnostic(std::move(diag));
-    }
+    record_spacing(hazard);
   }
   if (empty_export) {
     // POS0 and DONE still reserve an export position and protect EXEC when
