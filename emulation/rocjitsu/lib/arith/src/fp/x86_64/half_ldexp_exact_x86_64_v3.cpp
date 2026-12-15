@@ -49,15 +49,15 @@ __m256i narrow(__m256 value, unsigned rounding, bool saturate) {
 // or underflow. Keeps the normal-to-normal integer path register-clean on AVX2.
 [[gnu::noinline]] __m256i half_ldexp_general_v3(__m256i bits, __m256i exponent, uint64_t flags,
                                                 uint32_t modifiers, bool quiet_snan) {
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
   const unsigned omod = (modifiers >> 6) & 3;
-  const bool saturate = flags & RJ_ARITH_FP16_OVFL;
+  const bool saturate = flags & RJ_INTERNAL_ARITH_FP16_OVFL;
   const float scales[] = {1, 2, 4, 0.5f};
   auto magnitude = _mm256_and_si256(bits, _mm256_set1_epi32(0x7fff));
   auto special = _mm256_cmpgt_epi32(magnitude, _mm256_set1_epi32(0x7bff));
   auto nan = _mm256_cmpgt_epi32(magnitude, _mm256_set1_epi32(0x7c00));
   auto finite = _mm256_blendv_epi8(bits, _mm256_setzero_si256(), special);
-  if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+  if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
     auto tiny_input = _mm256_cmpgt_epi32(_mm256_set1_epi32(0x400), magnitude);
     finite =
         _mm256_blendv_epi8(finite, _mm256_and_si256(finite, _mm256_set1_epi32(0x8000)), tiny_input);
@@ -70,7 +70,7 @@ __m256i narrow(__m256 value, unsigned rounding, bool saturate) {
       _mm256_set1_epi32(0x38800000),
       _mm256_and_si256(_mm256_castps_si256(value), _mm256_set1_epi32(0x7fffffff)));
   auto result = narrow(value, rounding, saturate);
-  if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+  if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
     result = _mm256_blendv_epi8(result, _mm256_and_si256(result, _mm256_set1_epi32(0x8000)), tiny);
   }
   if (omod) {
@@ -96,18 +96,18 @@ __m256i narrow(__m256 value, unsigned rounding, bool saturate) {
   const bool quiet_snan = rocjitsu::arith::ldexp_quiet_snan(flags);
   const int start_lane = rocjitsu::arith::ldexp_start_lane(flags);
   flags = rocjitsu::arith::ldexp_guest_flags(flags);
-  const int a_shift = modifiers & RJ_ARITH_ALU_HIGH_A ? 16 : 0;
-  const int b_shift = modifiers & RJ_ARITH_ALU_HIGH_B ? 16 : 0;
-  const int d_shift = modifiers & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  const int a_shift = modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0;
+  const int b_shift = modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0;
+  const int d_shift = modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   const auto zero = _mm256_setzero_si256();
   const auto keep_d = _mm256_set1_epi32(d_shift ? 0xffff : int(0xffff0000U));
   const auto bit_shifts = _mm256_setr_epi32(31, 30, 29, 28, 27, 26, 25, 24);
   for (int lane = start_lane; lane < 32; lane += 8) {
     auto raw = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane));
-    auto bits =
-        _mm256_and_si256(_mm256_srl_epi32(raw, _mm_cvtsi32_si128(a_shift)),
-                         _mm256_set1_epi32(modifiers & RJ_ARITH_ALU_ABS_A ? 0x7fff : 0xffff));
-    if (modifiers & RJ_ARITH_ALU_NEG_A) {
+    auto bits = _mm256_and_si256(
+        _mm256_srl_epi32(raw, _mm_cvtsi32_si128(a_shift)),
+        _mm256_set1_epi32(modifiers & RJ_INTERNAL_ARITH_ALU_ABS_A ? 0x7fff : 0xffff));
+    if (modifiers & RJ_INTERNAL_ARITH_ALU_NEG_A) {
       bits = _mm256_xor_si256(bits, _mm256_set1_epi32(0x8000));
     }
     auto exponent = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + lane));
@@ -116,14 +116,15 @@ __m256i narrow(__m256 value, unsigned rounding, bool saturate) {
     exponent =
         _mm256_min_epi32(_mm256_max_epi32(exponent, _mm256_set1_epi32(-64)), _mm256_set1_epi32(64));
     auto result = half_ldexp_general_v3(bits, exponent, flags, modifiers, quiet_snan);
-    if (modifiers & RJ_ARITH_ALU_CLAMP) {
+    if (modifiers & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       auto magnitude = _mm256_and_si256(bits, _mm256_set1_epi32(0x7fff));
       auto nan = _mm256_cmpgt_epi32(magnitude, _mm256_set1_epi32(0x7c00));
       auto negative = _mm256_cmpgt_epi32(_mm256_and_si256(result, _mm256_set1_epi32(0x8000)), zero);
       auto clamped = _mm256_min_epi32(result, _mm256_set1_epi32(0x3c00));
       clamped = _mm256_andnot_si256(_mm256_or_si256(negative, nan), clamped);
-      result =
-          (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) ? _mm256_blendv_epi8(clamped, result, nan) : clamped;
+      result = (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)
+                   ? _mm256_blendv_epi8(clamped, result, nan)
+                   : clamped;
     }
     auto old = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(d + lane));
     result = _mm256_or_si256(_mm256_sll_epi32(result, _mm_cvtsi32_si128(d_shift)),
@@ -141,7 +142,7 @@ namespace rocjitsu::arith {
 // unmodified normal/special waves; modifiers or boundary lanes tail-call cold.
 void half_ldexp_exact_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t modifiers, uint32_t *d,
                                 const uint32_t *a, const uint32_t *b) {
-  if (modifiers || (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)) [[unlikely]] {
+  if (modifiers || (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS)) [[unlikely]] {
     return half_ldexp_exact_cold_v3(flags, exec_mask, modifiers, d, a, b);
   }
   const auto zero = _mm256_setzero_si256();

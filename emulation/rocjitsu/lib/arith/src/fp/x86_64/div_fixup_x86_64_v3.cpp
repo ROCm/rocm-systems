@@ -183,7 +183,7 @@ __m256i value(__m256i a, __m256i b, __m256i c, uint32_t mode, bool saturate, boo
       result = VectorOps::select(VectorOps::eq(exponent, zero), zero, result);
     }
   }
-  if (mode & RJ_ARITH_ALU_CLAMP) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     const auto unclamped = result;
     auto negative = VectorOps::inverse(VectorOps::eq(_mm256_and_si256(result, signbit), zero));
     result =
@@ -215,19 +215,20 @@ __m256i load(const uint32_t *const *v, int lane, uint32_t mode, int operand, uin
   } else {
     result = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(v[0] + lane));
     if constexpr (Width == 16) {
-      unsigned shift = mode & (RJ_ARITH_ALU_HIGH_A << operand) ? 16 : 0;
+      unsigned shift = mode & (RJ_INTERNAL_ARITH_ALU_HIGH_A << operand) ? 16 : 0;
       result = _mm256_and_si256(_mm256_srl_epi32(result, _mm_cvtsi32_si128(int(shift))),
                                 VectorOps::set(65535));
     }
   }
   // Flush denominator/numerator only; the provisional quotient is preserved.
-  if (operand && (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)) {
+  if (operand && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS)) {
     result = VectorOps::select(
         VectorOps::eq(VectorOps::band(result, VectorOps::set(F::infinity)), VectorOps::set(0)),
         VectorOps::band(result, VectorOps::set(F::sign)), result);
   }
-  auto keep = VectorOps::set(mode & (RJ_ARITH_ALU_ABS_A << operand) ? F::sign - 1 : ~uint64_t(0));
-  auto flip = VectorOps::set(mode & (RJ_ARITH_ALU_NEG_A << operand) ? F::sign : 0);
+  auto keep =
+      VectorOps::set(mode & (RJ_INTERNAL_ARITH_ALU_ABS_A << operand) ? F::sign - 1 : ~uint64_t(0));
+  auto flip = VectorOps::set(mode & (RJ_INTERNAL_ARITH_ALU_NEG_A << operand) ? F::sign : 0);
   return _mm256_xor_si256(_mm256_and_si256(result, keep), flip);
 }
 
@@ -246,10 +247,10 @@ void fixup_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint64_t flags, uint32_t
   for (int lane = 0; lane < 32; lane += lanes) {
     auto result = value<Width, Rdna3>(
         load<Width>(a, lane, mode, 0, flags), load<Width>(b, lane, mode, 1, flags),
-        load<Width>(c, lane, mode, 2, flags), mode, flags & RJ_ARITH_FP16_OVFL,
-        flags & RJ_ARITH_FP_DX10_CLAMP_OFF, flags & RJ_ARITH_FP_IEEE_MODE,
-        unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24),
-        flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, cdna);
+        load<Width>(c, lane, mode, 2, flags), mode, flags & RJ_INTERNAL_ARITH_FP16_OVFL,
+        flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF, flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE,
+        unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24),
+        flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, cdna);
     if constexpr (Width == 64) {
       auto words = _mm256_permutevar8x32_epi32(result, _mm256_setr_epi32(0, 2, 4, 6, 1, 3, 5, 7));
       _mm_storeu_si128(reinterpret_cast<__m128i *>(staged[0] + lane),
@@ -258,7 +259,7 @@ void fixup_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint64_t flags, uint32_t
                        _mm256_extracti128_si256(words, 1));
     } else {
       if constexpr (Width == 16) {
-        unsigned shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+        unsigned shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
         auto old = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(d[0] + lane));
         result = _mm256_or_si256(_mm256_andnot_si256(_mm256_set1_epi32(int(65535u << shift)), old),
                                  _mm256_sll_epi32(result, _mm_cvtsi32_si128(int(shift))));
@@ -312,7 +313,7 @@ template <int Width>
 uint32_t fixup_exceptions_x86_64_v3(uint32_t exec_mask, uint32_t mode, const uint32_t *const *a,
                                     const uint32_t *const *b, const uint32_t *const *c,
                                     uint64_t flags, bool legacy) {
-  if (!legacy && (mode & RJ_ARITH_ALU_CLAMP)) {
+  if (!legacy && (mode & RJ_INTERNAL_ARITH_ALU_CLAMP)) {
     return 0;
   }
   constexpr int lanes = Width == 64 ? 4 : 8;

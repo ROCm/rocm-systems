@@ -41,7 +41,7 @@ host_cpu_override_from_fb(const fb::SimulationConfig &config, util::DiagnosticEm
     return std::optional<uint64_t>{};
   }
   const uint64_t flags = resolve_host_cpu_flags(level->c_str());
-  if (level->string_view() != rj_cpu_name(flags)) {
+  if (level->string_view() != rj_internal_cpu_name(flags)) {
     return emit_error.emit() << "Unknown host_cpu_level: " << level->str();
   }
   return std::optional<uint64_t>{flags};

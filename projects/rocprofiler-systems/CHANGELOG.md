@@ -33,6 +33,9 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   Kokkos events are attributed to CPU agent 0 so they resolve correctly.
 - Fixed `--export-config` omitting settings whose value matches a `ROCPROFSYS_*` variable
   already set in the calling environment.
+- Fixed Perfetto reporting a track that conflicts with the process track for regions
+  recorded by threads past the thread limit. These threads have no thread info and their
+  regions were attributed to thread id 0. They now use the OS thread id.
 
 ## ROCm Systems Profiler 1.11.0 for ROCm 10.3 (unreleased)
 
