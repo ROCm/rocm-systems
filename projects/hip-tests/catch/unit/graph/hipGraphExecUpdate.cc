@@ -983,7 +983,7 @@ HIP_TEST_CASE(Unit_hipGraphExecUpdate_CooperativeTransition) {
     hipGraphExecUpdateResult result = hipGraphExecUpdateSuccess;
     HIP_CHECK_ERROR(hipGraphExecUpdate(exec, replacement, &error_node, &result),
                     hipErrorGraphExecUpdateFailure);
-    REQUIRE(result == hipGraphExecUpdateErrorParametersChanged);
+    REQUIRE(result == hipGraphExecUpdateErrorAttributesChanged);
     HIP_CHECK(hipGraphExecDestroy(exec));
   };
   expect_rejected(normal, cooperative);
