@@ -1642,7 +1642,7 @@ static ncclResult_t addP2pToPlan(struct ncclComm* comm, struct ncclKernelPlan* p
   }
   // A self pair copies each send part into the recv part on the same channel (sendrecv.h isCopy), so
   // both directions must split the bytes into the same parts. Their clamps can differ (16 parts for a
-  // gather, 4 for the alltoallv on the same halved comm), so both take the smaller bound.
+  // gather, 4 for a send/recv or alltoall on the same halved comm), so both take the smaller bound.
   if (selfSend && p2pTasks[0] && p2pTasks[1]) {
     int maxParts = std::min(p2pChMax[0], p2pChMax[1]);
     p2pChMax[0] = p2pChMax[1] = maxParts;
@@ -5085,7 +5085,7 @@ static ncclResult_t rawTaskAppend(struct ncclComm* comm, struct ncclInfo* info) 
     t = ncclMemoryPoolAlloc<struct ncclRawTask>(&comm->memPool_ncclRawTask, &comm->memPermanent);
     t->kind = ncclTaskKindSendRecv;
     t->sendRecv.func = info->coll;
-    t->sendRecv.collAPI = (comm->p2pFromAlltoAllv) ? ncclFuncAlltoAllv : info->coll;
+    t->sendRecv.collAPI = info->coll;
     t->sendRecv.buff = info->recvbuff;
     t->sendRecv.count = info->count;
     t->sendRecv.datatype = info->datatype;
@@ -5219,10 +5219,7 @@ static bool p2pFanoutReportsCollApi(const struct ncclInfo* info) {
 // Converts `info` to a task and adds it to `comm->planner`. Single-rank collectives
 // execute immediately and do not need a task.
 static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
-  // AlltoAllv lowers to Send/Recv. Keep that collective's part count, which is the halved one.
-  ncclFunc_t collAPI = (comm->p2pFromAlltoAllv && (info->coll == ncclFuncSend || info->coll == ncclFuncRecv))
-                         ? ncclFuncAlltoAllv
-                         : info->coll;
+  ncclFunc_t collAPI = info->coll;
   bool hasLaunchCompletionEvent = ncclInfoHasLaunchCompletionEvent(info);
 
   if (ncclParamEnqueueRearchEnable()) {

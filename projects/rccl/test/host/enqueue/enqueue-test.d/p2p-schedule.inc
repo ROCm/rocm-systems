@@ -369,7 +369,7 @@ TEST_F(EnqueueMicrotest, AddP2pToPlan_HalvedMloPartUniformPair_BothDirectionsSha
   EXPECT_EQ(kUnhalvedParts, work->nRecvChannels);
 }
 
-// A self pair on a halved comm: the gather send places the 16 unhalved parts and the alltoallv recv
+// A self pair on a halved comm: the gather send places the 16 unhalved parts and a plain recv
 // the 4-part stride. The self copy (sendrecv.h isCopy) writes each send part into the recv part on the
 // same channel, so both directions must split the bytes into the same parts on the same channels: one
 // part count and one base. Otherwise the recv part on a channel past the stride gets the send bytes.
@@ -380,7 +380,7 @@ TEST_F(EnqueueMicrotest, AddP2pToPlan_HalvedMloPartSelfPair_BothDirectionsSplitT
   SetHalvedMloPart(c);
   c->rank = 0;
   sc.sendTask.collAPI = ncclFuncGather;
-  sc.recvTask.collAPI = ncclFuncAlltoAllv;
+  sc.recvTask.collAPI = ncclFuncRecv;
   constexpr int kRound = 3;
   constexpr ssize_t kBytes = ssize_t(64) << 20;
   struct ncclTaskP2p* tasks[2] = {&sc.recvTask, &sc.sendTask};
