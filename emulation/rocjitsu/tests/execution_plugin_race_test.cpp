@@ -15030,7 +15030,8 @@ TEST_F(LdsFlushTest, SixLane64BitAtomicIsNotAFlush) {
 }
 
 // A mixed FLAT store writes its LDS lane after its global lane completes,
-// possibly after a later flush issues; the flush still covers it.
+// possibly after a later flush issues and before the flush's wait returns; the
+// flush covers it.
 TEST_F(LdsFlushTest, FlushCoversAnEarlierMixedFlatStore) {
   waves[0]->pc += 16;
   constexpr uint64_t kExec = 0x3;
@@ -15055,7 +15056,8 @@ TEST_F(LdsFlushTest, FlushCoversAnEarlierMixedFlatStore) {
   access.request_lane_mask = kExec;
   access.flat_local_lane_mask = 0x2;
   issue(0, store, access, kExec);
-  flush(0);
+  const std::vector<uint32_t> addresses(6, kFlushAddress);
+  ds_or(0, 0x3f, addresses);
   fixture.plugin_group_->onAmdgpuMixedFlatLdsAccess(store, *waves[0]);
   wait_storecnt(0, 0);
   wait_dscnt(0);
