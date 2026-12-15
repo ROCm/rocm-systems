@@ -1,5 +1,5 @@
 repository: https://github.com/NVIDIA/nccl-extensions
 path: nccl_m2n
-branch: main
-commit: cd509938321658a5d4bfc4cf94bdae9c5d9c6d08
-date: 2026-10-28
+branch: release/0.3.0
+commit: 73a6b820ff90d29a184e355c30dad79a38a14521
+date: 2026-11-27
