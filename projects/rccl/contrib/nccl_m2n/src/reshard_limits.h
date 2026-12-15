@@ -97,6 +97,7 @@ inline constexpr int STAGING_LOCAL_FC_BASE = STAGING_MAX_REMOTES;
 inline constexpr int STAGING_CTRL_ENTRIES = STAGING_MAX_REMOTES + MAX_TARGETS;
 inline constexpr size_t STAGING_CTRL_REGION_SIZE = (size_t)STAGING_CTRL_ENTRIES * STAGING_CTRL_ENTRY_SIZE;
 static_assert(MAX_SOURCES <= STAGING_CTRL_ENTRIES, "each staging source owns one control entry on the destination");
+static_assert(MAX_SOURCES <= STAGING_LOCAL_FC_BASE, "source control entries must end before the local flow-control entries");
 inline constexpr int STAGING_DEFAULT_CONTROL_SLOTS = 1;
 inline constexpr int STAGING_PIPE_CONTROL_SLOTS = 256;
 /* Upper bound for NCCL_RESHARD_PIPE_CONTROL_SLOTS; sizes the host-side slot and plan-cache tables. */

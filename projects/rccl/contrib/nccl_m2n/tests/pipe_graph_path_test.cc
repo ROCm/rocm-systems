@@ -12,6 +12,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdlib>
+#include <string>
 #include <vector>
 
 #include <cuda_runtime.h>
@@ -121,7 +122,10 @@ static ncclResult_t crossDimStagingPlanLimits(int shards) {
 TEST(PipeGraphPathPlannerTest, SourceCountBoundedByMaxSources) {
   EXPECT_EQ(ncclSuccess, crossDimStagingPlanLimits(24));
   EXPECT_EQ(ncclSuccess, crossDimStagingPlanLimits(MAX_SOURCES));
+  m2nClearLastError();
   EXPECT_EQ(ncclInvalidArgument, crossDimStagingPlanLimits(MAX_SOURCES + 1));
+  EXPECT_NE(std::string::npos, std::string(ncclM2nGetLastError()).find("sources=33 > MAX_SOURCES=32"))
+    << ncclM2nGetLastError();
 }
 
 TEST(PipeGraphPathPlannerTest, UsesActualRdmaTargetsForSourceLocalFifo) {
