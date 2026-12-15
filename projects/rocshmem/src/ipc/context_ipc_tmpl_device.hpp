@@ -145,6 +145,20 @@ __device__ T IPCContext::amo_fetch_cas(void *dest, T value, T cond, int pe) {
 }
 
 // Collectives
+// copy_aligned_body needs at least one 16 B chunk; smaller copies go element by element.
+template <typename T>
+__device__ __forceinline__ void ipc_copy_elems(T *dst, const T *src, int n, int tid,
+                                               int nthreads) {
+  const size_t bytes = static_cast<size_t>(n) * sizeof(T);
+  if (bytes >= sizeof(__uint128_t)) {
+    copy_aligned_body<__uint128_t, CachePolicy::Standard, CachePolicy::Standard, 8>(
+        reinterpret_cast<uint8_t *>(dst), reinterpret_cast<uint8_t *>(const_cast<T *>(src)),
+        bytes, tid, nthreads);
+  } else {
+    for (int i = tid; i < n; i += nthreads) dst[i] = src[i];
+  }
+}
+
 template <typename T, ROCSHMEM_OP Op>
 __device__ void ipc_compute_reduce(T *src, T *dst, int size, int wg_id, int wg_size) {
   for (int i = wg_id; i < size; i += wg_size) {
@@ -169,46 +183,81 @@ __device__ void IPCContext::internal_direct_allreduce_wg(
   int wg_id = get_flat_block_id();
   int wg_size = get_flat_block_size();
   int64_t flag_val = 1;
+  // Uniform by API contract; see reduce_wg.
+  nelems = __builtin_amdgcn_readfirstlane(nelems);
+  PE_size = __builtin_amdgcn_readfirstlane(PE_size);
+  const int my_rank = (pe - PE_start) / stride;
+  const size_t bytes = static_cast<size_t>(nelems) * sizeof(T);
 
-  for (int i = wg_id; i < nelems; i += wg_size) {
-    dst[i] = src[i];
-  }
-  __syncthreads();
+  const bool thread_puts =
+      PE_size > 2 && (bytes < 512 || bytes >= constmem.ipc_sdma_threshold);
 
-  for (int i = PE_start; i < finish; i += stride) {
-    if (i != pe) {
-      internal_putmem_wg(&pWrk[pe * nelems], reinterpret_cast<const void *>(src),
-                    nelems * sizeof(T), i);
+  if (thread_puts) {
+    // Thread j puts src into team member j's pWrk slot and raises this PE's flag there.
+    const ptrdiff_t slot_off =
+        reinterpret_cast<char *>(&pWrk[static_cast<size_t>(pe) * nelems]) -
+        wrk_sync_pool_bases_[pe];
+    const ptrdiff_t flag_off =
+        reinterpret_cast<char *>(&pSync[my_rank]) - wrk_sync_pool_bases_[pe];
+    for (int j = wg_id; j < PE_size; j += wg_size) {
+      if (j == my_rank) continue;
+      int dest_pe = PE_start + j * stride;
+      ipcImpl_.ipcCopy<MemcpyKind::Put>(wrk_sync_pool_bases_[dest_pe] + slot_off,
+                                        const_cast<T *>(src), bytes, dest_pe);
+    }
+    for (int j = wg_id; j < PE_size; j += wg_size) {
+      if (j == my_rank) continue;
+      int dest_pe = PE_start + j * stride;
+      fence(dest_pe);
+      ipcImpl_.ipcAMOAdd(
+          reinterpret_cast<long *>(wrk_sync_pool_bases_[dest_pe] + flag_off), 1L);
+    }
+    // reduce_wg ends in a team barrier, so no flag is raised again before this reset.
+    for (int j = wg_id; j < PE_size; j += wg_size) {
+      if (j == my_rank) continue;
+      wait_until(&pSync[j], ROCSHMEM_CMP_EQ, 1L);
+      pSync[j] = ROCSHMEM_SYNC_VALUE;
+    }
+  } else {
+    for (int i = PE_start; i < finish; i += stride) {
+      if (i != pe) {
+        internal_putmem_wg(&pWrk[pe * nelems], reinterpret_cast<const void *>(src),
+                      bytes, i);
 
-      if (is_thread_zero_in_block()) {
-        fence(i);
-        internal_putmem(&pSync[pe], &flag_val, sizeof(*pSync), i);
+        if (is_thread_zero_in_block()) {
+          fence(i);
+          internal_putmem(&pSync[pe], &flag_val, sizeof(*pSync), i);
+        }
+      }
+    }
+    threadfence_system();
+
+    // Wait for every peer's contribution before the single reduce pass.
+    if (is_thread_zero_in_block()) {
+      for (int i = PE_start; i < finish; i += stride) {
+        if (i != pe) {
+          wait_until(&pSync[i], ROCSHMEM_CMP_EQ, flag_val);
+        }
       }
     }
   }
+  atomic::threadfence<atomic::memory_scope::system,
+                      atomic::memory_order::acquire>();
+  __syncthreads();
+
+  const ReduceSlots<T> slots{&pWrk[static_cast<size_t>(PE_start) * nelems],
+                             static_cast<size_t>(stride) * nelems, src,
+                             my_rank, PE_size};
+  reduce_slots<T, Op>(slots, dst, nelems, wg_id, wg_size);
   threadfence_system();
   __syncthreads();
 
-  // Do the compute and pSync reset in parallel.
-  for (int i = PE_start; i < finish; i += stride) {
-    if (i != pe) {
-      // Wait for leader thread to see that the buffer is ready.
-      if (is_thread_zero_in_block()) {
-        wait_until(&pSync[i], ROCSHMEM_CMP_EQ, flag_val);
-      }
-      __syncthreads();
-
-      T *ptr = &pWrk[i * nelems];
-      ipc_compute_reduce<T, Op>(ptr, dst, nelems, wg_id, wg_size);
-      threadfence_system();
+  if (!thread_puts) {
+    for (int i = wg_id; i < constmem.num_pes; i += wg_size) {
+      pSync[i] = ROCSHMEM_SYNC_VALUE;
     }
+    __syncthreads();
   }
-  __syncthreads();
-
-  for (int i = wg_id; i < constmem.num_pes; i += wg_size) {
-    pSync[i] = ROCSHMEM_SYNC_VALUE;
-  }
-  __syncthreads();
 }
 
 template <typename T, ROCSHMEM_OP Op>
@@ -225,39 +274,75 @@ __device__ void IPCContext::internal_direct_allreduce_wave(
   int pe = my_pe;
   int wf_tid = get_flat_block_id() % WF_SIZE;
   int64_t flag_val = 1;
+  // Uniform by API contract; see reduce_wg.
+  nelems = __builtin_amdgcn_readfirstlane(nelems);
+  PE_size = __builtin_amdgcn_readfirstlane(PE_size);
+  const int my_rank = (pe - PE_start) / stride;
+  const size_t bytes = static_cast<size_t>(nelems) * sizeof(T);
 
-  // Initialize local dst from src
-  for (int i = wf_tid; i < nelems; i += WF_SIZE) {
-    dst[i] = src[i];
-  }
+  const bool thread_puts =
+      PE_size > 2 && (bytes < 512 || bytes >= constmem.ipc_sdma_threshold);
+  const int step = get_flat_block_size() < WF_SIZE ? get_flat_block_size() : WF_SIZE;
 
-  // Put src to pWrk on all other PEs and signal via pSync
-  for (int i = PE_start; i < finish; i += stride) {
-    if (i != pe) {
-      internal_putmem_wave(&pWrk[pe * nelems],
-        reinterpret_cast<const void *>(src), nelems * sizeof(T), i);
-      if (is_thread_zero_in_wave()) {
-        fence(i);
-        internal_putmem(&pSync[pe], &flag_val, sizeof(*pSync), i);
+  if (thread_puts) {
+    // Lane j puts src into team member j's pWrk slot and raises this PE's flag there.
+    const ptrdiff_t slot_off =
+        reinterpret_cast<char *>(&pWrk[static_cast<size_t>(pe) * nelems]) -
+        wrk_sync_pool_bases_[pe];
+    const ptrdiff_t flag_off =
+        reinterpret_cast<char *>(&pSync[my_rank]) - wrk_sync_pool_bases_[pe];
+    for (int j = wf_tid; j < PE_size; j += step) {
+      if (j == my_rank) continue;
+      int dest_pe = PE_start + j * stride;
+      ipcImpl_.ipcCopy<MemcpyKind::Put>(wrk_sync_pool_bases_[dest_pe] + slot_off,
+                                        const_cast<T *>(src), bytes, dest_pe);
+    }
+    for (int j = wf_tid; j < PE_size; j += step) {
+      if (j == my_rank) continue;
+      int dest_pe = PE_start + j * stride;
+      fence(dest_pe);
+      ipcImpl_.ipcAMOAdd(
+          reinterpret_cast<long *>(wrk_sync_pool_bases_[dest_pe] + flag_off), 1L);
+    }
+    for (int j = wf_tid; j < PE_size; j += step) {
+      if (j == my_rank) continue;
+      wait_until(&pSync[j], ROCSHMEM_CMP_EQ, 1L);
+      pSync[j] = ROCSHMEM_SYNC_VALUE;
+    }
+  } else {
+    // Put src to pWrk on all other PEs and signal via pSync
+    for (int i = PE_start; i < finish; i += stride) {
+      if (i != pe) {
+        internal_putmem_wave(&pWrk[pe * nelems],
+          reinterpret_cast<const void *>(src), bytes, i);
+        if (is_thread_zero_in_wave()) {
+          fence(i);
+          internal_putmem(&pSync[pe], &flag_val, sizeof(*pSync), i);
+        }
+      }
+    }
+
+    // Wait for every peer's contribution before the single reduce pass.
+    if (is_thread_zero_in_wave()) {
+      for (int i = PE_start; i < finish; i += stride) {
+        if (i != pe) {
+          wait_until(&pSync[i], ROCSHMEM_CMP_EQ, flag_val);
+        }
       }
     }
   }
+  atomic::threadfence<atomic::memory_scope::system,
+                      atomic::memory_order::acquire>();
+  __builtin_amdgcn_wave_barrier();
 
-  // Reduce contributions from all other PEs into dst
-  for (int i = PE_start; i < finish; i += stride) {
-    if (i != pe) {
-      if (is_thread_zero_in_wave()) {
-        wait_until(&pSync[i], ROCSHMEM_CMP_EQ, flag_val);
-      }
-      T *ptr = &pWrk[i * nelems];
-      for (int j = wf_tid; j < nelems; j += WF_SIZE) {
-        OpWrap<Op>::Calc(ptr, dst, j);
-      }
-    }
-  }
+  const ReduceSlots<T> slots{&pWrk[static_cast<size_t>(PE_start) * nelems],
+                             static_cast<size_t>(stride) * nelems, src,
+                             my_rank, PE_size};
+  reduce_slots<T, Op>(slots, dst, nelems, wf_tid, step);
+  __builtin_amdgcn_wave_barrier();
 
-  // Reset pSync entries
-  if (is_thread_zero_in_wave()) {
+  // Reset pSync entries (the thread-puts path already reset its own slots)
+  if (!thread_puts && is_thread_zero_in_wave()) {
     for (int i = 0; i < num_pes; i++) {
       pSync[i] = ROCSHMEM_SYNC_VALUE;
     }
@@ -408,9 +493,7 @@ __device__ void IPCContext::internal_ring_allreduce_wg(
   int wg_size = get_flat_block_size();
   int wg_id = get_flat_block_id();
 
-  for (int i = wg_id; i < nelems; i += wg_size) {
-    dst[i] = src[i];
-  }
+  ipc_copy_elems<T>(dst, src, nelems, wg_id, wg_size);
   __syncthreads();
 
   for (int seg = 0; seg < n_seg; seg++) {
@@ -423,8 +506,12 @@ __device__ void IPCContext::internal_ring_allreduce_wg(
       internal_putmem_wg(reinterpret_cast<void *>(&pWrk[off_send]),
                     reinterpret_cast<void *>(&dst[off_send + off_seg]),
                     chunk_size * sizeof(T), send_pe);
-      fence(send_pe);
+      // Each thread releases its own IPC stores; thread 0 then drains SDMA once.
+      atomic::threadfence<atomic::memory_scope::system,
+                          atomic::memory_order::release>();
+      __syncthreads();
       if (is_thread_zero_in_block()) {
+        fence(send_pe);
         wait_val = seg + 100;
         internal_putmem(&pSync[iter], &wait_val, sizeof(*pSync), send_pe);
         wait_until(&pSync[iter], ROCSHMEM_CMP_EQ, wait_val);
@@ -433,8 +520,9 @@ __device__ void IPCContext::internal_ring_allreduce_wg(
                           atomic::memory_order::acquire>();
       __syncthreads();
 
-      ipc_compute_reduce<T, Op>(&pWrk[off_recv], &dst[off_seg + off_recv],
-                            chunk_size, wg_id, wg_size);
+      reduce_vec_into<T, Op>(&pWrk[off_recv], &dst[off_seg + off_recv],
+                             chunk_size, wg_id, wg_size);
+      __syncthreads();
     }
 
     // Loop 2 in the example above (allgather). Relayed through pWrk (like
@@ -449,8 +537,12 @@ __device__ void IPCContext::internal_ring_allreduce_wg(
       internal_putmem_wg(reinterpret_cast<void *>(&pWrk[off_send]),
                     reinterpret_cast<void *>(&dst[off_send + off_seg]),
                     chunk_size * sizeof(T), send_pe);
-      fence(send_pe);
+      // Each thread releases its own IPC stores; thread 0 then drains SDMA once.
+      atomic::threadfence<atomic::memory_scope::system,
+                          atomic::memory_order::release>();
+      __syncthreads();
       if (is_thread_zero_in_block()) {
+        fence(send_pe);
         wait_val = seg + 10;
         internal_putmem(&pSync[iter], &wait_val, sizeof(*pSync), send_pe);
         wait_until(&pSync[iter], ROCSHMEM_CMP_EQ, wait_val);
@@ -459,9 +551,7 @@ __device__ void IPCContext::internal_ring_allreduce_wg(
                           atomic::memory_order::acquire>();
       __syncthreads();
 
-      for (int i = wg_id; i < chunk_size; i += wg_size) {
-        dst[off_seg + off_recv + i] = pWrk[off_recv + i];
-      }
+      ipc_copy_elems<T>(&dst[off_seg + off_recv], &pWrk[off_recv], chunk_size, wg_id, wg_size);
       __syncthreads();
     }
 
@@ -499,9 +589,7 @@ __device__ void IPCContext::internal_ring_allreduce_wave(
   int wave_size = wave_SZ();
   int wf_tid = get_flat_block_id() % wave_size;
 
-  for (int i = wf_tid; i < nelems; i += wave_size) {
-    dst[i] = src[i];
-  }
+  ipc_copy_elems<T>(dst, src, nelems, wf_tid, wave_size);
   __builtin_amdgcn_wave_barrier();
 
   for (int seg = 0; seg < n_seg; seg++) {
@@ -526,9 +614,8 @@ __device__ void IPCContext::internal_ring_allreduce_wave(
                           atomic::memory_order::acquire>();
       __builtin_amdgcn_wave_barrier();
 
-      for (int j = wf_tid; j < chunk_size; j += wave_size) {
-        OpWrap<Op>::Calc(&pWrk[off_recv], &dst[off_seg + off_recv], j);
-      }
+      reduce_vec_into<T, Op>(&pWrk[off_recv], &dst[off_seg + off_recv],
+                             chunk_size, wf_tid, wave_size);
       __builtin_amdgcn_wave_barrier();
     }
 
