@@ -588,8 +588,8 @@ private:
   [[nodiscard]] IntervalRelation async_lds_access_relation(const PendingEvent &event,
                                                            const Instruction &inst,
                                                            uint32_t lds_bytes) const;
-  [[nodiscard]] bool is_lds_transfer_consumer(const PendingEvent &event,
-                                              const Instruction &inst) const;
+  [[nodiscard]] bool is_lds_transfer_consumer(const PendingEvent &event, const Instruction &inst,
+                                              bool exec_empty) const;
   [[nodiscard]] static bool is_memory_ordering_consumer(std::string_view mnemonic);
   [[nodiscard]] static bool is_va_vdst_expiring_instruction(const Instruction &inst);
   [[nodiscard]] static bool is_program_end(std::string_view mnemonic) {
@@ -1116,7 +1116,7 @@ private:
           }
           const bool is_consumer =
               event.counter == WaitCounterKind::Async || event.counter == WaitCounterKind::Tensor
-                  ? is_lds_transfer_consumer(event, inst)
+                  ? is_lds_transfer_consumer(event, inst, state.exec_empty)
                   : is_memory_ordering_consumer(inst.mnemonic());
           if (is_consumer) {
             reg = RegisterRef{RegClass::PC, 0, 1};

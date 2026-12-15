@@ -4537,7 +4537,8 @@ IntervalRelation Analyzer::async_lds_access_relation(const PendingEvent &event,
         pos->vgpr_msb.mode) {
       return std::nullopt;
     }
-    const auto address = cdna5_lds_address(*pos->instruction);
+    const auto &access = *pos->instruction;
+    const auto address = cdna5_lds_address(access);
     if (!address || address->vgpr >= current_kernel_->min_vgprs) {
       return std::nullopt;
     }
@@ -4548,46 +4549,45 @@ IntervalRelation Analyzer::async_lds_access_relation(const PendingEvent &event,
           view.invalidates_exec) {
         break;
       }
-      const auto op = inst.mnemonic();
-      if (op == "s_mov_b32" || op == "s_nop" || inst.is_waitcnt() || is_async_lds_load(inst) ||
-          is_async_lds_store(inst) || op.starts_with("ds_store_b")) {
+      const RegisterRef reg{RegClass::VGPR, static_cast<uint16_t>(address->vgpr), 1};
+      const auto du =
+          inst_def_use_for_waitcheck(inst, view.vgpr_msb, report_.arch, wavefront_size_);
+      if (!du.defs.contains(reg)) {
         continue;
       }
-      if (op != "v_mov_b32_e32") {
+      if (!is_constant_vgpr_overwrite(inst, reg)) {
         break;
       }
-      const auto dst = inst.dst_operand(0)->to_register_ref();
-      if (!dst || dst->cls != RegClass::VGPR || dst->width != 1) {
+      // IOFFSET adds in bytes to the 32-bit LDS address even when the
+      // global address uses scale_offset.
+      const uint32_t begin =
+          static_cast<uint32_t>(*inst.src_operand(0)->const_value()) + address->offset;
+      if (begin % address->alignment || begin >= lds_bytes) {
         break;
       }
-      if (dst->index == address->vgpr) {
-        const auto base = inst.src_operand(0)->const_value();
-        if (!base) {
-          break;
-        }
-        // IOFFSET adds in bytes to the 32-bit LDS address even when the
-        // global address uses scale_offset.
-        const uint32_t begin = static_cast<uint32_t>(*base) + address->offset;
-        if (begin % address->alignment) {
-          break;
-        }
-        return ByteInterval::within(begin, address->bytes, lds_bytes);
-      }
+      // Async stores read the in-bounds prefix. Loads require the whole write.
+      const auto bytes =
+          is_async_lds_store(access) ? std::min(address->bytes, lds_bytes - begin) : address->bytes;
+      return ByteInterval::within(begin, bytes, lds_bytes);
     }
     return std::nullopt;
   };
   return compare_intervals(interval(event.section_offset), interval(consumer.src_loc()));
 }
 
-bool Analyzer::is_lds_transfer_consumer(const PendingEvent &event, const Instruction &inst) const {
+bool Analyzer::is_lds_transfer_consumer(const PendingEvent &event, const Instruction &inst,
+                                        bool exec_empty) const {
   const auto mnemonic = inst.mnemonic();
   if (mnemonic.starts_with("s_barrier_wait")) {
     return true;
   }
   if (event.counter == WaitCounterKind::Async && current_kernel_ &&
-      (event.kind == WaitEventKind::AsyncLdsLoad || event.kind == WaitEventKind::AsyncLdsStore) &&
+      is_async_transfer_kind(event.kind) &&
       (is_async_lds_load(inst) ||
        (event.kind == WaitEventKind::AsyncLdsLoad && is_async_lds_store(inst)))) {
+    if (event.async_exec_empty || exec_empty) {
+      return false;
+    }
     // Async transfers can access LDS out of order even within one wave
     // (CDNA5 ISA 10.8). Only report conflicts proved within the allocation.
     const auto relation = async_lds_access_relation(event, inst, current_kernel_->min_lds_bytes);
@@ -8152,6 +8152,7 @@ void Analyzer::add_event(PendingState &state, ClassifiedEvent classification,
   event.file_offset = file_offset;
   event.instruction = text;
   event.check_memory_order = classification.check_memory_order;
+  event.async_exec_empty = state.exec_empty && is_async_transfer_kind(event.kind);
   event.tensor_store_reads_lds_only =
       event.kind == WaitEventKind::TensorLdsStore && tensor_store_reads_lds_only(state, inst);
   event.check_program_end = classification.check_program_end;
@@ -8213,6 +8214,7 @@ void Analyzer::materialize_event(std::vector<PendingEvent> &pending, PendingEven
   if (position != pending.end() && same_event_identity(*position, event)) {
     // A reissued store may use a different descriptor from its pending predecessor.
     event.tensor_store_reads_lds_only &= position->tensor_store_reads_lds_only;
+    event.async_exec_empty &= position->async_exec_empty;
     if (event.kind == WaitEventKind::Gfx10ScalarSource) {
       // Reissuing at the same PC cannot give an older skipped-EXEC
       // source a primary counter position.

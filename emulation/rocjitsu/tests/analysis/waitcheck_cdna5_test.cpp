@@ -2893,6 +2893,32 @@ TEST(WaitcheckTest, Cdna5AsyncLdsUsesUniformByteRanges) {
   check(words, true, "offset:128");
 }
 
+auto async_lds_transfer(uint16_t op, uint8_t lds, uint8_t global) {
+  cdna5::VglobalBuilderFields fields{.saddr = amdgpu::kModernNullSelector, .vaddr = global};
+  if (op == cdna5::kGlobalStoreAsyncFromLdsB32Vglobal ||
+      op == cdna5::kGlobalStoreAsyncFromLdsB64Vglobal) {
+    fields.vsrc = lds;
+  } else {
+    fields.vdst = lds;
+  }
+  return cdna5::build_vglobal(op, fields);
+}
+
+auto analyze_async_lds(const std::vector<uint32_t> &words, uint32_t lds_bytes,
+                       bool alias_without_lds = false) {
+  auto image = waitcheck_test::make_gfx_code_object(words, EF_AMDGPU_MACH_AMDGCN_GFX1250, true,
+                                                    alias_without_lds);
+  Elf64_Ehdr header{};
+  std::memcpy(&header, image.data(), sizeof(header));
+  Elf64_Shdr rodata{};
+  std::memcpy(&rodata, image.data() + header.e_shoff + 2 * sizeof(rodata), sizeof(rodata));
+  std::memcpy(image.data() + rodata.sh_offset +
+                  offsetof(amdhsa::kernel_descriptor_t, group_segment_fixed_size),
+              &lds_bytes, sizeof(lds_bytes));
+  const AmdGpuCodeObject object(image.data(), image.size());
+  return analyze_waitcnts_for_kernel(object, IsaFamily::Cdna5, 0);
+}
+
 TEST(WaitcheckTest, Cdna5ReportsOverlappingAsyncLdsTransfers) {
   constexpr auto load = cdna5::kGlobalLoadAsyncToLdsB32Vglobal;
   constexpr auto wide_load = cdna5::kGlobalLoadAsyncToLdsB64Vglobal;
@@ -2919,45 +2945,85 @@ TEST(WaitcheckTest, Cdna5ReportsOverlappingAsyncLdsTransfers) {
       {wide_load, store, 4, false, false, 7},
       {load, store, 0, false, false, 16, true},
   };
-  const auto transfer = [](uint16_t op, uint8_t lds, uint8_t global) {
-    cdna5::VglobalBuilderFields fields{.saddr = amdgpu::kModernNullSelector, .vaddr = global};
-    if (op == store) {
-      fields.vsrc = lds;
-    } else {
-      fields.vdst = lds;
-    }
-    return cdna5::build_vglobal(op, fields);
-  };
   for (const auto &test : cases) {
     SCOPED_TRACE(testing::Message()
                  << test.first << ", " << test.second << ", " << test.second_address << ", "
                  << test.wait << ", " << test.lds_bytes << ", " << test.alias_without_lds);
     std::vector<uint32_t> words{0x7e060280u, 0x7e080280u + test.second_address}; // v3, v4
-    append_inst(words, transfer(test.first, 3, 8));
+    append_inst(words, async_lds_transfer(test.first, 3, 8));
     if (test.wait) {
       append_inst(words, sopp(74, 0)); // s_wait_asynccnt 0
     }
-    append_inst(words, transfer(test.second, 4, 10));
+    append_inst(words, async_lds_transfer(test.second, 4, 10));
     append_inst(words, sopp(74, 0));
     append_inst(words, s_endpgm());
 
-    auto image = waitcheck_test::make_gfx_code_object(words, EF_AMDGPU_MACH_AMDGCN_GFX1250, true,
-                                                      test.alias_without_lds);
-    Elf64_Ehdr header{};
-    std::memcpy(&header, image.data(), sizeof(header));
-    Elf64_Shdr rodata{};
-    std::memcpy(&rodata, image.data() + header.e_shoff + 2 * sizeof(rodata), sizeof(rodata));
-    std::memcpy(image.data() + rodata.sh_offset +
-                    offsetof(amdhsa::kernel_descriptor_t, group_segment_fixed_size),
-                &test.lds_bytes, sizeof(test.lds_bytes));
-    const AmdGpuCodeObject object(image.data(), image.size());
-    const auto report = analyze_waitcnts_for_kernel(object, IsaFamily::Cdna5, 0);
+    const auto report = analyze_async_lds(words, test.lds_bytes, test.alias_without_lds);
     ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
     ASSERT_EQ(report.diagnostics.size(), test.conflict ? 1u : 0u) << diagnostic_summary(report);
     if (test.conflict) {
       EXPECT_EQ(report.diagnostics.front().counter, WaitCounterKind::Async);
       EXPECT_EQ(report.diagnostics.front().access, WaitcheckAccessKind::MemoryOrder);
       EXPECT_EQ(report.diagnostics.front().required_count, 0u);
+    }
+  }
+}
+
+TEST(WaitcheckTest, Cdna5AsyncLdsKeepsConstantAcrossUnrelatedWrites) {
+  for (bool clobber : {false, true}) {
+    SCOPED_TRACE(clobber);
+    std::vector<uint32_t> words{0x7e060280u, 0x7e080280u}; // v3 = v4 = 0
+    append_inst(words, async_lds_transfer(cdna5::kGlobalLoadAsyncToLdsB32Vglobal, 3, 8));
+    words.push_back(build_s_add_u32(12, 12, 129, IsaFamily::Cdna5).value());
+    if (clobber) {
+      words.push_back(0x7e08020cu); // v_mov_b32_e32 v4, s12
+    }
+    append_inst(words, async_lds_transfer(cdna5::kGlobalStoreAsyncFromLdsB32Vglobal, 4, 10));
+    append_inst(words, s_wait_asynccnt(0));
+    append_inst(words, s_endpgm());
+    const auto report = analyze_async_lds(words, 2048);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    EXPECT_EQ(report.diagnostics.size(), clobber ? 0u : 1u) << diagnostic_summary(report);
+  }
+}
+
+TEST(WaitcheckTest, Cdna5AsyncStoreReadsTheInBoundsPrefixOfLds) {
+  for (bool store_first : {false, true}) {
+    SCOPED_TRACE(store_first);
+    std::vector<uint32_t> words{0x7e0602ffu, 2044, 0x7e0802ffu, 2044}; // v3 = v4 = 2044
+    const auto load = async_lds_transfer(cdna5::kGlobalLoadAsyncToLdsB32Vglobal, 3, 8);
+    const auto store = async_lds_transfer(cdna5::kGlobalStoreAsyncFromLdsB64Vglobal, 4, 10);
+    append_inst(words, store_first ? store : load);
+    append_inst(words, store_first ? load : store);
+    append_inst(words, s_wait_asynccnt(0));
+    append_inst(words, s_endpgm());
+    for (uint32_t bytes : {2044u, 2047u, 2048u, 4096u}) {
+      SCOPED_TRACE(bytes);
+      const auto report = analyze_async_lds(words, bytes);
+      ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+      EXPECT_EQ(report.diagnostics.size(), bytes >= 2048 ? 1u : 0u) << diagnostic_summary(report);
+    }
+  }
+}
+
+TEST(WaitcheckTest, Cdna5EmptyAsyncTransferCountsWithoutTouchingLds) {
+  for (uint32_t first : {0u, 1u}) {
+    for (uint32_t second : {0u, 1u}) {
+      SCOPED_TRACE(testing::Message() << first << '/' << second);
+      std::vector<uint32_t> words{0xbefe0080u | first, 0x7e060280u}; // exec_lo, v3
+      append_inst(words, async_lds_transfer(cdna5::kGlobalLoadAsyncToLdsB32Vglobal, 3, 8));
+      if (first != second) {
+        append_inst(words, s_wait_xcnt(0)); // Release EXEC but leave the LDS transfer pending.
+        words.push_back(0xbefe0080u | second);
+      }
+      words.push_back(0x7e080280u); // v4 = 0
+      append_inst(words, async_lds_transfer(cdna5::kGlobalStoreAsyncFromLdsB32Vglobal, 4, 10));
+      append_inst(words, s_wait_asynccnt(0));
+      append_inst(words, s_endpgm());
+      const auto report = analyze_async_lds(words, 16);
+      ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+      EXPECT_EQ(report.diagnostics.size(), first && second ? 1u : 0u) << diagnostic_summary(report);
+      EXPECT_GE(report.memory_events_tracked, 2u);
     }
   }
 }

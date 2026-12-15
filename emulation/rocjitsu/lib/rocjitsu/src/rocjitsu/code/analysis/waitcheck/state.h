@@ -239,6 +239,8 @@ template <typename Registers, typename Section, typename Text> struct BasicPendi
   bool crossed_exec_expansion = false;
   // Every outstanding tensor store represented here disabled the LDS atomic arrival.
   bool tensor_store_reads_lds_only = false;
+  // Every async transfer represented here issued without an active lane.
+  bool async_exec_empty = false;
   // While this source is still live, a younger active same-FIFO source
   // cannot have completed its primary operation before reading its operands.
   uint8_t younger_source_primaries = 0;
