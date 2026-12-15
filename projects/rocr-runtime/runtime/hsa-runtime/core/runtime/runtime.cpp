@@ -1098,7 +1098,6 @@ hsa_status_t Runtime::InteropMap(uint32_t num_agents, Agent** agents, hsa_handle
 
   if (num_agents > tinyArraySize) {
     nodes = new HSAuint32[num_agents];
-    if (nodes == NULL) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
   }
   MAKE_SCOPE_GUARD([&]() {
     if (num_agents > tinyArraySize) delete[] nodes;
@@ -2141,7 +2140,6 @@ hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, 
     nodes = new HSAuint32[num_agents];
   else
     nodes = (HSAuint32*)alloca(sizeof(HSAuint32) * num_agents);
-  if (nodes == NULL) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
   MAKE_SCOPE_GUARD([&]() {
     if (num_agents > tinyArraySize) delete[] nodes;
@@ -2588,16 +2586,6 @@ void Runtime::ConcurrentAsyncEvents::Clear() {
   asyncEventPool_.clear();
 }
 
-bool Runtime::ConcurrentAsyncEvents::GetEvent(AsyncEventItem& event) {
-  AsyncEventItem* item = event_queue_.dequeue();
-  if (item != nullptr) {
-    event = *item;
-    asyncEventPool_.free(item);
-    return true;
-  }
-  return false;
-}
-
 bool Runtime::ConcurrentAsyncEvents::GetAllEvents(std::vector<AsyncEventItem>& all_events) {
   AsyncEventItem* item = nullptr;
   while (!event_queue_.empty()) {
@@ -2609,14 +2597,6 @@ bool Runtime::ConcurrentAsyncEvents::GetAllEvents(std::vector<AsyncEventItem>& a
     asyncEventPool_.free(item);
   }
   return true;
-}
-
-void Runtime::ConcurrentAsyncEvents::AddEventsBack(const std::vector<AsyncEventItem>& events) {
-  for (const auto& event : events) {
-    AsyncEventItem* item = asyncEventPool_.alloc();
-    *item = event;
-    event_queue_.enqueue(item);
-  }
 }
 
 size_t Runtime::ConcurrentAsyncEvents::Size() { return event_queue_.size(); }

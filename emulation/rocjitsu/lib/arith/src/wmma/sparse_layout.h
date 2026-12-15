@@ -19,13 +19,13 @@ template <int Bits, int K, int WaveSize> struct SwmmacIndex {
   static constexpr int bank_bits = WaveSize == 64 && Bits != 4 ? 8
                                    : WaveSize == 32 && K == 64 ? 32
                                                                : 16;
-  static constexpr uint32_t mask = (bank_bits < 32 ? RJ_ARITH_SWMMAC_INDEX_KEY_1 : 0) |
-                                   (bank_bits == 8 ? RJ_ARITH_SWMMAC_INDEX_KEY_2 : 0);
+  static constexpr uint32_t mask = (bank_bits < 32 ? RJ_INTERNAL_ARITH_SWMMAC_INDEX_KEY_1 : 0) |
+                                   (bank_bits == 8 ? RJ_INTERNAL_ARITH_SWMMAC_INDEX_KEY_2 : 0);
 
   // Return the bit offset of the bank selected by already-validated controls.
   static constexpr int shift(uint32_t instruction_flags) {
-    int selector = (instruction_flags & RJ_ARITH_SWMMAC_INDEX_KEY_1 ? 1 : 0) |
-                   (instruction_flags & RJ_ARITH_SWMMAC_INDEX_KEY_2 ? 2 : 0);
+    int selector = (instruction_flags & RJ_INTERNAL_ARITH_SWMMAC_INDEX_KEY_1 ? 1 : 0) |
+                   (instruction_flags & RJ_INTERNAL_ARITH_SWMMAC_INDEX_KEY_2 ? 2 : 0);
     return selector * bank_bits;
   }
 };

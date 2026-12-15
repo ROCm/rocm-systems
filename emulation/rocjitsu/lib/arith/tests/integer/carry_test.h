@@ -47,13 +47,13 @@ void check_carry(Call call, Carry operation) {
         expect_integer_registers(r, input);
         EXPECT_EQ(carry, ~Mask(0));
         EXPECT_EQ(invoke(flags, ~Mask(0), mode, nullptr, &carry, nullptr, nullptr),
-                  RJ_ARITH_ERROR_INVALID_FLAGS);
+                  RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
         EXPECT_EQ(carry, ~Mask(0));
         return error;
       },
-      RJ_ARITH_ALU_CLAMP);
+      RJ_INTERNAL_ARITH_ALU_CLAMP);
   const bool reverse = operation == Carry::Subrev || operation == Carry::SubrevCi;
-  const auto modes = integer_modes(RJ_ARITH_ALU_CLAMP, true);
+  const auto modes = integer_modes(RJ_INTERNAL_ARITH_ALU_CLAMP, true);
   const auto cpu_levels = supported_cpu_levels();
   for (uint64_t cpu : cpu_levels) {
     for (uint64_t semantics : semantics_modes()) {
@@ -74,7 +74,7 @@ void check_carry(Call call, Carry operation) {
             uint32_t a = reverse ? input.v[0][lane] : source < 0 ? 0 : input.v[0][source];
             uint32_t b = !reverse ? input.v[2][lane] : source < 0 ? 0 : input.v[2][source];
             auto result = carry_reference(operation, a, b, (input_carry >> lane) & 1,
-                                          mode & RJ_ARITH_ALU_CLAMP);
+                                          mode & RJ_INTERNAL_ARITH_ALU_CLAMP);
             expected.v[offset][lane] = result.value;
             if (result.carry) {
               want_carry |= Mask(1) << lane;
@@ -88,7 +88,7 @@ void check_carry(Call call, Carry operation) {
           ASSERT_EQ(invoke(cpu | semantics, exec_mask, mode, exec_mask ? r.v + offset : nullptr,
                            static_cast<Mask *>(storage), exec_mask ? r.v : nullptr,
                            exec_mask ? r.v + 2 : nullptr),
-                    RJ_ARITH_SUCCESS);
+                    RJ_INTERNAL_ARITH_SUCCESS);
           std::memcpy(&carry, storage, sizeof carry);
           EXPECT_EQ(carry, want_carry);
           expect_integer_registers(r, expected);

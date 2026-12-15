@@ -1639,10 +1639,24 @@ VmAccessOutcome GpuVmAccess::write(uint64_t address, std::span<const std::byte> 
                             allow_deferred, maintenance, ingress, {});
 }
 
-AtomicLoadResult GpuVmAccess::atomic_load(uint64_t address, uint32_t width) const {
+bool GpuVmAccess::check_atomic_load_operand(uint64_t address, std::size_t width) const {
   if ((width != sizeof(uint16_t) && width != sizeof(uint32_t) && width != sizeof(uint64_t)) ||
       (address & (width - 1)) != 0) {
     report_terminal_fault(address, VmAccessKind::Atomic, VmAccessOutcome::Malformed);
+    return false;
+  }
+  return true;
+}
+
+VmAccessOutcome GpuVmAccess::probe_atomic_load(uint64_t address, std::size_t width) const {
+  if (!check_atomic_load_operand(address, width)) {
+    return VmAccessOutcome::Malformed;
+  }
+  return probe(address, width, VmAccessKind::Atomic);
+}
+
+AtomicLoadResult GpuVmAccess::atomic_load(uint64_t address, uint32_t width) const {
+  if (!check_atomic_load_operand(address, width)) {
     return {.outcome = VmAccessOutcome::Malformed, .value = 0};
   }
   if (access_state_ == nullptr) {

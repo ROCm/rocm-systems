@@ -67,13 +67,13 @@ uint32_t fixup_exception_lanes(typename Ops::V p, typename Ops::V b, typename Op
       causes |= cause;
     }
   };
-  accumulate(invalid, RJ_ARITH_EXCEPTION_INVALID);
-  accumulate(div0, RJ_ARITH_EXCEPTION_FLOAT_DIV0);
-  accumulate(denorm, RJ_ARITH_EXCEPTION_INPUT_DENORM);
-  accumulate(overflow, RJ_ARITH_EXCEPTION_OVERFLOW);
+  accumulate(invalid, RJ_INTERNAL_ARITH_EXCEPTION_INVALID);
+  accumulate(div0, RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0);
+  accumulate(denorm, RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM);
+  accumulate(overflow, RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW);
   if (!omod) {
-    accumulate(underflow, RJ_ARITH_EXCEPTION_UNDERFLOW);
-    accumulate(inexact, RJ_ARITH_EXCEPTION_INEXACT);
+    accumulate(underflow, RJ_INTERNAL_ARITH_EXCEPTION_UNDERFLOW);
+    accumulate(inexact, RJ_INTERNAL_ARITH_EXCEPTION_INEXACT);
   }
   return causes;
 }
