@@ -811,12 +811,15 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      block: SPI
+      event: 46
+    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
       - gfx1103
       block: SPI
-      event: 46
+      event: 45
     - architectures:
       - gfx908
       - gfx90a
@@ -830,12 +833,15 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      block: SPI
+      event: 47
+    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
       - gfx1103
       block: SPI
-      event: 47
+      event: 46
     - architectures:
       - gfx908
       - gfx90a
@@ -849,12 +855,15 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      block: SPI
+      event: 50
+    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
       - gfx1103
       block: SPI
-      event: 50
+      event: 49
     - architectures:
       - gfx908
       - gfx90a
@@ -874,12 +883,16 @@ rocprofiler-sdk:
       block: SPI
       event: 47
     - architectures:
+      - gfx1250
+      block: SPI
+      event: 45
+    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
       - gfx1103
       block: SPI
-      event: 45
+      event: 44
   - name: SPI_RA_BAR_CU_FULL_CSN
     description: Sum of CU where BARRIER can't take csn wave when !fits. Source is RA0
     properties: []
@@ -2884,12 +2897,15 @@ rocprofiler-sdk:
     - architectures:
       - gfx1200
       - gfx1201
+      block: TCP
+      event: 17
+    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
       - gfx1103
       block: TCP
-      event: 17
+      event: 18
   - name: TCP_REQ
     description: Total cache line accesses
     properties: []
@@ -2917,12 +2933,17 @@ rocprofiler-sdk:
       block: TCP
       event: 64
     - architectures:
+      - gfx1200
+      - gfx1201
+      block: TCP
+      event: 38
+    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
       - gfx1103
       block: TCP
-      event: 38
+      event: 39
   - name: TCP_TCP_TA_REQ_STALL
     description: ''
     properties: []
@@ -2930,12 +2951,15 @@ rocprofiler-sdk:
     - architectures:
       - gfx1200
       - gfx1201
+      block: TCP
+      event: 39
+    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
       - gfx1103
       block: TCP
-      event: 39
+      event: 40
   - name: GRBM_GUI_ACTIVE_sum
     description: ''
     properties: []
@@ -23271,7 +23295,7 @@ rocprofiler-sdk:
       - gfx1102
       - gfx1103
       block: TCP
-      event: 41
+      event: 42
   - name: TCP_GL1_REQ_READ_128B
     description: ''
     properties: []
@@ -23282,7 +23306,7 @@ rocprofiler-sdk:
       - gfx1102
       - gfx1103
       block: TCP
-      event: 31
+      event: 32
   - name: TCP_GL1_REQ_READ
     description: ''
     properties: []
@@ -23293,7 +23317,7 @@ rocprofiler-sdk:
       - gfx1102
       - gfx1103
       block: TCP
-      event: 30
+      event: 31
   - name: TCP_GL1_REQ_WRITE
     description: ''
     properties: []
@@ -23304,7 +23328,7 @@ rocprofiler-sdk:
       - gfx1102
       - gfx1103
       block: TCP
-      event: 33
+      event: 34
   - name: TCP_GL1_TCP_BACK_PRESSURE
     description: ''
     properties: []
@@ -23315,7 +23339,7 @@ rocprofiler-sdk:
       - gfx1102
       - gfx1103
       block: TCP
-      event: 51
+      event: 52
   - name: TCP_REQ_READ
     description: ''
     properties: []
