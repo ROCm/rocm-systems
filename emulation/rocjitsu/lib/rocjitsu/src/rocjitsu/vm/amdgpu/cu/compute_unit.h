@@ -377,14 +377,22 @@ public:
 
   /// @brief Called when a placed workgroup has finished on this CU.
   /// @details The workgroup's last wave has ended, every wave of it is HALTED
-  /// and has released its slot and registers. Called on the thread whose step
-  /// ended the workgroup, this CU's engine thread or a dispatch pool worker when
-  /// dispatch_threads > 1, after that thread releases the wave-state lock and
-  /// before the command processor learns of the completion. Another thread that
-  /// takes the lock meanwhile, e.g. to reconfigure an unrelated queue, leaves the
-  /// notice to it. A workgroup freed without finishing, by cluster rollback or by
-  /// an aborted dispatch, gets workgroup_withdrawn() instead, as does one whose
-  /// queue faults in the same step: the fault is handled first.
+  /// and has released its slot and registers. Called on the thread that ended
+  /// the last wave, after that thread releases the wave-state lock and before
+  /// the command processor learns of the completion. Another thread that takes
+  /// the lock meanwhile, e.g. to reconfigure an unrelated queue, leaves the
+  /// notice to it. The thread that ends the wave is the one stepping this CU,
+  /// its engine thread or a dispatch pool worker when dispatch_threads > 1,
+  /// except for deferred writeback: a wave in ENDING that waits for a deferred
+  /// memory response ends when that response releases its last counter, on the
+  /// thread that delivers it. A cluster LDS multicast backend that returns
+  /// Deferred (set_cluster_lds_multicast_engine()) can deliver its responses on
+  /// any thread. A model that schedules events from this hook hands them to this
+  /// CU's partition when called on another thread, e.g. with
+  /// simdojo::SimulationEngine::schedule_event_async().
+  /// A workgroup freed without finishing, by cluster rollback or by an aborted
+  /// dispatch, gets workgroup_withdrawn() instead, as does one whose queue faults
+  /// in the same step: the fault is handled first.
   virtual void workgroup_completed(uint32_t /*dispatch_id*/, uint32_t /*workgroup_id*/) {}
 
   /// @brief Advance every RUNNING wavefront by one instruction, then report
