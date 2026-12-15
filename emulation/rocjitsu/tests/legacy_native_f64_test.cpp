@@ -49,19 +49,19 @@ double reference(double value, int operation, bool ieee) {
 // The direct native operations have separate silicon value/status vectors in the arithmetic tests.
 uint64_t gfx10_native_reference(uint64_t raw, int operation, uint32_t mode, uint64_t modifiers,
                                 uint32_t &causes) {
-  auto run = operation == 0   ? rj_arith_v_rcp_f64_w32
-             : operation == 1 ? rj_arith_v_rsq_f64_w32
-                              : rj_arith_v_sqrt_f64_w32;
-  const uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+  auto run = operation == 0   ? rj_internal_arith_v_rcp_f64_w32
+             : operation == 1 ? rj_internal_arith_v_rsq_f64_w32
+                              : rj_internal_arith_v_sqrt_f64_w32;
+  const uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                          (uint64_t((mode >> 2) & 3) << 24) |
-                         ((mode & 0x40) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) |
-                         ((mode & 0x80) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) |
-                         ((mode & 0x100) ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF) |
-                         ((mode & 0x200) ? RJ_ARITH_FP_IEEE_MODE : 0);
+                         ((mode & 0x40) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) |
+                         ((mode & 0x80) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) |
+                         ((mode & 0x100) ? 0 : RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) |
+                         ((mode & 0x200) ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0);
   uint32_t lo[32]{uint32_t(raw)}, hi[32]{uint32_t(raw >> 32)};
   const uint32_t *src[] = {lo, hi};
   uint32_t *dst[] = {lo, hi};
-  EXPECT_EQ(run(flags, 1, modifiers, dst, src, &causes), RJ_ARITH_SUCCESS);
+  EXPECT_EQ(run(flags, 1, modifiers, dst, src, &causes), RJ_INTERNAL_ARITH_SUCCESS);
   return uint64_t(lo[0]) | (uint64_t(hi[0]) << 32);
 }
 
@@ -206,10 +206,10 @@ TEST(LegacyNativeF64, Arithmetic) {
               ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
               uint32_t expected_status = 0x100;
               const bool native = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
-              const uint64_t modifiers = (sample.absolute ? RJ_ARITH_ALU_ABS_A : 0) |
-                                         (sample.negate ? RJ_ARITH_ALU_NEG_A : 0) |
-                                         (sample.clamp ? RJ_ARITH_ALU_CLAMP : 0) |
-                                         (sample.omod * RJ_ARITH_ALU_OMOD_2);
+              const uint64_t modifiers = (sample.absolute ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0) |
+                                         (sample.negate ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0) |
+                                         (sample.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0) |
+                                         (sample.omod * RJ_INTERNAL_ARITH_ALU_OMOD_2);
               for (int lane = 0; lane < lanes; ++lane) {
                 uint64_t expected = 0;
                 for (int word = 0; word < 2; ++word) {

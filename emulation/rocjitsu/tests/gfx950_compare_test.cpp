@@ -158,10 +158,10 @@ TEST(Gfx950ComparisonTest, MasksDx10ClampTrapstsAndBitExactStrictWithFpStatus) {
                 uint32_t expected_causes = 0;
                 if (reports_mode && !dx10_clamp) {
                   if ((exec_mask & (1ULL | (1ULL << 63))) || (clamp && (exec_mask & 2ULL))) {
-                    expected_causes |= RJ_ARITH_EXCEPTION_INVALID;
+                    expected_causes |= RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
                   }
                   if (!flush_in && (exec_mask & 4ULL)) {
-                    expected_causes |= RJ_ARITH_EXCEPTION_INPUT_DENORM;
+                    expected_causes |= RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM;
                   }
                   // Lane 3 (subnormal vs +Inf) must NOT raise INPUT_DENORM.
                 }
@@ -188,7 +188,7 @@ TEST(Gfx950ComparisonTest, MasksDx10ClampTrapstsAndBitExactStrictWithFpStatus) {
             ASSERT_TRUE(cu->execute_instruction(e32_inst.value().get(), *wave).succeeded());
             EXPECT_EQ(wave->vcc(), 4ULL);
             const uint32_t want_causes =
-                (reports_mode && !dx10_clamp) ? RJ_ARITH_EXCEPTION_INPUT_DENORM : 0U;
+                (reports_mode && !dx10_clamp) ? RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM : 0U;
             EXPECT_EQ(wave->trapsts(), 0x80U | want_causes);
             EXPECT_EQ(wave->pending_alu_causes(), want_causes);
           }
@@ -241,9 +241,9 @@ TEST(Gfx950ComparisonTest, MasksDx10ClampTrapstsAndBitExactStrictWithFpStatus) {
             EXPECT_EQ(wave->vcc(), 0x123456789abcdef0ULL);
             uint32_t expected_causes = 0;
             if (reports_mode && !dx10_clamp) {
-              expected_causes |= RJ_ARITH_EXCEPTION_INVALID;
+              expected_causes |= RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
               if (!flush_in) {
-                expected_causes |= RJ_ARITH_EXCEPTION_INPUT_DENORM;
+                expected_causes |= RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM;
               }
             }
             EXPECT_EQ(wave->trapsts(), 0x80U | expected_causes);
@@ -287,14 +287,14 @@ TEST(Gfx950ComparisonTest, PackedF32BridgeCommitsCausesAndRejectsCleanly) {
       +[](uint64_t, uint64_t mask, uint64_t, uint32_t *const *d, const uint32_t *const *,
           const uint32_t *const *, uint32_t *causes) -> int {
     if (!causes) {
-      return RJ_ARITH_ERROR_INVALID_FLAGS;
+      return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
     }
     if (mask & 1ULL) {
       d[0][0] = 0x3f800000U;
       d[1][0] = 0x40000000U;
-      *causes |= RJ_ARITH_EXCEPTION_INVALID | RJ_ARITH_EXCEPTION_INEXACT;
+      *causes |= RJ_INTERNAL_ARITH_EXCEPTION_INVALID | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
     }
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   };
   amdgpu::arith::execute_packed_binary32(*wave, nullptr, reporting_binary64,
                                          wave->cu().arithmetic_flags(), 0, *inst.dst_operand(0),
@@ -302,7 +302,8 @@ TEST(Gfx950ComparisonTest, PackedF32BridgeCommitsCausesAndRejectsCleanly) {
   ASSERT_FALSE(wave->instruction_execution_failed());
   EXPECT_EQ(cu->read_vgpr(wave->vgpr_alloc().base + 4, 0), 0x3f800000U);
   EXPECT_EQ(cu->read_vgpr(wave->vgpr_alloc().base + 5, 0), 0x40000000U);
-  const uint32_t expected_causes = RJ_ARITH_EXCEPTION_INVALID | RJ_ARITH_EXCEPTION_INEXACT;
+  const uint32_t expected_causes =
+      RJ_INTERNAL_ARITH_EXCEPTION_INVALID | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
   EXPECT_EQ(wave->trapsts(), 0x40U | expected_causes);
   EXPECT_EQ(wave->pending_alu_causes(), expected_causes);
 
