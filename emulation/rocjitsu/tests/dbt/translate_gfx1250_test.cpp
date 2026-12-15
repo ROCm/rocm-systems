@@ -7329,6 +7329,24 @@ TEST(BinaryTranslatorE2E, Cdna4ToCdna3RejectsWrapCapableUntypedFormatLoads) {
                     true);
 }
 
+TEST(BinaryTranslatorE2E, Cdna4ToCdna3RejectsDivScaleExecDestination) {
+  for (uint16_t opcode : {cdna4::kVDivScaleF32Vop3SdstEnc, cdna4::kVDivScaleF64Vop3SdstEnc}) {
+    SCOPED_TRACE(opcode);
+    const auto words = cdna4::build_vop3_sdst_enc(
+        opcode, {.vdst = 8, .sdst = cdna4::OPR_SRC_EXEC_LO, .src0 = 256, .src1 = 258, .src2 = 260});
+    auto image = rocjitsu::test_support::make_minimal_amdgpu_elf_with_descriptor_after_text(
+        {words[0], words[1], 0xbf810000});
+    rocjitsu::AmdGpuCodeObject source(image.data(), image.size());
+    ASSERT_TRUE(source.is_valid());
+    rocjitsu::BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna3);
+    const auto result = translator.translate(source);
+    EXPECT_FALSE(result.ok());
+    EXPECT_EQ(result.elf_bytes, image);
+    EXPECT_TRUE(rocjitsu::test_support::has_error_containing(
+        result, rocjitsu::DiagnosticKind::ExpandFailed, "Unsupported DIV_SCALE EXEC destination"));
+  }
+}
+
 TEST(BinaryTranslatorE2E, Cdna4ToCdna3DivScaleClearsInactiveConditionBits) {
   constexpr uint64_t last_lane = uint64_t{1} << 63;
   for (bool wide : {false, true}) {

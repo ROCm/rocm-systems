@@ -187,8 +187,9 @@ int fp64(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
   if constexpr (Policy == NativeMathPolicy::Gfx942Trans) {
     if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT &&
         !(instruction_flags & RJ_ARITH_ALU_OMOD_MASK)) {
-      // TRANS is qualified for effective positive normal inputs. Leave an active
-      // output scale or an effective clamp to the inherited CDNA arithmetic.
+      // TRANS is qualified for effective positive normal inputs. Use the inherited
+      // path when clamp changes the mathematical result, and clamp the TRANS result
+      // as well because the approximation can cross the upper bound.
       constexpr uint64_t one = 0x3ff0000000000000ULL;
       constexpr uint32_t sign = 0x80000000U;
       uint32_t trans_mask = 0;
@@ -209,9 +210,7 @@ int fp64(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
         }
       }
       if (trans_mask) {
-        const uint32_t source_modifiers =
-            instruction_flags & (RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A);
-        if (int error = fp64_exact<Op>(flags, trans_mask, source_modifiers, d, a, true, status)) {
+        if (int error = fp64_exact<Op>(flags, trans_mask, instruction_flags, d, a, true, status)) {
           return error;
         }
         exec_mask &= ~trans_mask;

@@ -395,9 +395,19 @@ TEST(FpNativeMathCdna, Gfx942BestEffortUsesTransResult) {
   constexpr uint64_t expected[] = {0x3fd5555554000000ULL, 0x3fe279a744000000ULL,
                                    0x3ffbb67aec000000ULL};
   for (uint64_t cpu : supported_cpu_levels()) {
+    Registers<4, 64> registers;
+    // The TRANS approximation of sqrt(1.0) can exceed 1.0 before CLAMP.
+    constexpr uint64_t best_effort = RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
+    const uint64_t one = fp_bits(1.0, 64);
+    write_fp(registers.v, lane, 64, one);
+    ASSERT_EQ(rj_arith_v_sqrt_f64_w64_gfx942(cpu | best_effort, uint64_t{1} << lane,
+                                             RJ_ARITH_ALU_CLAMP, registers.v + 2, registers.v,
+                                             nullptr),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(read_fp(registers.v + 2, lane, 64), one);
+
     unsigned operation = 0;
     for (auto call : operations) {
-      Registers<4, 64> registers;
       constexpr struct {
         double input;
         uint32_t mode;

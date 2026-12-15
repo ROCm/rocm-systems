@@ -1904,15 +1904,13 @@ ExpandResult expand_div_scale_cdna4_to_cdna3(const Instruction &inst, uint32_t, 
   std::memcpy(&fields, raw, sizeof(fields));
   const auto destination = static_cast<uint8_t>(fields.sdst);
   constexpr uint8_t vcc_lo = cdna4::OPR_SRC_VCC_LO;
-  if (destination != vcc_lo && destination != kExecLo &&
-      ((destination & 1) || destination >= kCdna3MaxOrdinarySgprs)) {
+  if (destination == kExecLo) {
+    return failed_existing_expand_rule(inst, "Unsupported DIV_SCALE EXEC destination", {});
+  }
+  if (destination != vcc_lo && ((destination & 1) || destination >= kCdna3MaxOrdinarySgprs)) {
     return failed_existing_expand_rule(inst, "Unsupported DIV_SCALE condition register pair", {});
   }
   std::vector<uint32_t> words(raw, raw + bytes / sizeof(uint32_t));
-  if (destination == kExecLo) {
-    // Original inactive bits are already zero when SDST is EXEC itself.
-    return ExpandResult::success(std::move(words));
-  }
 
   const auto scratch = choose_cdna3_exec_save_sgpr(inst, liveness, context, false, destination);
   if (scratch.failed()) {
