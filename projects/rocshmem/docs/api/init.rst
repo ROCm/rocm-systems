@@ -96,7 +96,16 @@ ROCSHMEM_FINALIZE
   :returns: None.
 
 **Description:**
-This routine finalizes the rocSHMEM library.
+This routine finalizes the rocSHMEM library. After it returns, the library can
+be initialized again in the same process with any ``rocshmem_init*`` routine.
+
+.. NOTE::
+   Re-initialization requires MPI to remain initialized: if rocSHMEM
+   initialized MPI itself, ``rocshmem_finalize`` also finalizes it, so
+   applications that re-initialize and use MPI should call ``MPI_Init`` before
+   the first ``rocshmem_init*``. Unique-ID initialization does not use MPI
+   (unless ``ROCSHMEM_UNIQUEID_WITH_MPI`` is set or the RO backend is used) and
+   is not affected.
 
 .. WARNING::
    Routine `rocshmem_wg_finalize` has been deprecated.

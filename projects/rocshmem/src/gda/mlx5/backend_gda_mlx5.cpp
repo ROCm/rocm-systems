@@ -35,7 +35,12 @@ namespace rocshmem {
 
 void* GDABackend::mlx5_dv_dlopen() {
   void* dv_handle{nullptr};
-  dv_handle = dlopen("libmlx5.so.1", RTLD_LAZY);
+  /*
+   * RTLD_NODELETE: the library must never be unloaded, even by dlclose;
+   * unloading it crashes the next ibv_open_device (e.g. on rocshmem_init
+   * after rocshmem_finalize).
+   */
+  dv_handle = dlopen("libmlx5.so.1", RTLD_LAZY | RTLD_NODELETE);
   if (!dv_handle) {
     LOG_TRACE("Could not open libmlx5.so.1. Returning");
   }

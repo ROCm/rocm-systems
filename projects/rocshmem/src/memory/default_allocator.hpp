@@ -119,6 +119,7 @@ namespace rocshmem {
   {
     if (default_allocator_ != nullptr) {
       delete default_allocator_;
+      default_allocator_ = nullptr;
     }
   }
 

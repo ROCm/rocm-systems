@@ -1439,7 +1439,7 @@ int GDABackend::backend_can_run() {
     handle = bnxt_dv_dlopen();
     if (handle) {
       auto ret = has_active_ib_interface(GDAProvider::BNXT);
-//      dlclose(handle); //TODO: unloading the lib crashes the next call to ibv_open_device
+      dlclose(handle);  // safe: opened with RTLD_NODELETE
       if (ret) return ROCSHMEM_SUCCESS;
       LOG_TRACE("BNXT DV library found but no active InfiniBand interface available");
     }
@@ -1452,7 +1452,7 @@ int GDABackend::backend_can_run() {
     handle = ionic_dv_dlopen();
     if (handle) {
       auto ret = has_active_ib_interface(GDAProvider::IONIC);
-//      dlclose(handle); //TODO: unloading the lib crashes the next call to ibv_open_device
+      dlclose(handle);  // safe: opened with RTLD_NODELETE
       if (ret) return ROCSHMEM_SUCCESS;
       LOG_TRACE("IONIC DV library found but no active InfiniBand interface available");
     }
@@ -1465,7 +1465,7 @@ int GDABackend::backend_can_run() {
     handle = mlx5_dv_dlopen();
     if (handle) {
       auto ret = has_active_ib_interface(GDAProvider::MLX5);
-//      dlclose(handle); //TODO: unloading the lib crashes the next call to ibv_open_device
+      dlclose(handle);  // safe: opened with RTLD_NODELETE
       if (ret) return ROCSHMEM_SUCCESS;
       LOG_TRACE("MLX5 DV library found but no active InfiniBand interface available");
     }
@@ -1631,14 +1631,26 @@ void GDABackend::open_dv_libs() {
 }
 
 void GDABackend::close_dv_libs() {
-  if (bnxtdv_handle_ != nullptr)
+  /*
+   * The DV libraries are opened with RTLD_NODELETE (see *_dv_dlopen), so
+   * dlclose only drops our reference and never unloads them; unloading would
+   * crash the next ibv_open_device, e.g. on rocshmem_init after
+   * rocshmem_finalize.
+   */
+  if (bnxtdv_handle_ != nullptr) {
     dlclose(bnxtdv_handle_);
+    bnxtdv_handle_ = nullptr;
+  }
 
-  if (ionicdv_handle_ != nullptr)
+  if (ionicdv_handle_ != nullptr) {
     dlclose(ionicdv_handle_);
+    ionicdv_handle_ = nullptr;
+  }
 
-  if (mlx5dv_handle_ != nullptr)
+  if (mlx5dv_handle_ != nullptr) {
     dlclose(mlx5dv_handle_);
+    mlx5dv_handle_ = nullptr;
+  }
 
   gda_provider = GDAProvider::UNSET;
 }
