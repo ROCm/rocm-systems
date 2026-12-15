@@ -30,7 +30,6 @@
 #include <string_view>
 #include <system_error>
 #include <unistd.h>
-#include <utility>
 #include <sys/stat.h>
 
 #define MAX_BATCH_IO_OPS 16
@@ -38,12 +37,11 @@
 
 #define LOG_DEBUG 1
 
-template <typename... Args>
 static void
-debug_print(std::format_string<Args...> format, Args &&...args)
+debug_print(std::string_view text)
 {
     if constexpr (LOG_DEBUG) {
-        std::cout << std::format(format, std::forward<Args>(args)...);
+        std::cout << text;
     }
 }
 
@@ -102,7 +100,7 @@ main(int argc, char *argv[])
 
     // Allocate buffers for GPU IO
     for (unsigned i = 0; i < batch_size; i++) {
-        debug_print("hipMalloc {}\n", i);
+        debug_print(std::format("hipMalloc {}\n", i));
         hip_err = hipMalloc(&dbufs[i], MAX_BUFFER_SIZE);
         if (hip_err != hipSuccess) {
             fprintf(stderr, "Could not allocate buffer: %d.\n", hip_err);
@@ -114,7 +112,7 @@ main(int argc, char *argv[])
             rc = 1;
             goto free_dbufs;
         }
-        debug_print("hipFileBufRegister {}\n", i);
+        debug_print(std::format("hipFileBufRegister {}\n", i));
         err = hipFileBufRegister(dbufs[i], MAX_BUFFER_SIZE, 0);
         if (err.err != hipFileSuccess) {
             fprintf(stderr, "Failed to register GPU buffer.\n");
@@ -137,7 +135,7 @@ main(int argc, char *argv[])
 
     // Setup Batch FD's.
     for (unsigned i = 0; i < batch_size; i++) {
-        debug_print("open {}\n", i);
+        debug_print(std::format("open {}\n", i));
         fd[i].handle.fd = open(fin_path, O_RDONLY | O_DIRECT);
         if (fd[i].handle.fd < 0) {
             std::cerr << std::format("Could not open {}: {}\n", fin_path, strerror(errno));
@@ -146,7 +144,7 @@ main(int argc, char *argv[])
         }
         fd[i].type = hipFileHandleTypeOpaqueFD;
 
-        debug_print("hipFileHandleRegister {}\n", i);
+        debug_print(std::format("hipFileHandleRegister {}\n", i));
         err = hipFileHandleRegister(&fh[i], &fd[i]);
         if (err.err != hipFileSuccess) {
             fprintf(stderr, "Failed to register fd[%u].\n", i);
@@ -200,7 +198,7 @@ main(int argc, char *argv[])
             fprintf(stderr, "hipError: %d\n", err.hip_drv_err);
             goto finish_batch_io;
         }
-        debug_print("Received {} Batch IO Events.\n", num_events_reported);
+        debug_print(std::format("Received {} Batch IO Events.\n", num_events_reported));
         events_completed += num_events_reported;
         for (unsigned i = 0; i < num_events_reported; i++) {
             // At this point the example copies the data into a Host buffer.
@@ -224,13 +222,13 @@ main(int argc, char *argv[])
     // We are reusing our previous data structures. So we will free and
     // reinitialize for the write step.
     for (unsigned i = 0; i < batch_size; i++) {
-        debug_print("hipFileHandleDeregister {}\n", i);
+        debug_print(std::format("hipFileHandleDeregister {}\n", i));
         hipFileHandleDeregister(fh[i]);
 
-        debug_print("close {}\n", i);
+        debug_print(std::format("close {}\n", i));
         close(fd[i].handle.fd);
 
-        debug_print("open output file {}\n", i);
+        debug_print(std::format("open output file {}\n", i));
         fd[i].handle.fd = open(fout_path, O_RDWR | O_CREAT | O_DIRECT, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
         if (fd[i].handle.fd < 0) {
             std::cerr << std::format("Could not open {}: {}\n", fout_path, strerror(errno));
@@ -239,7 +237,7 @@ main(int argc, char *argv[])
         }
         fd[i].type = hipFileHandleTypeOpaqueFD;
 
-        debug_print("hipFileHandleRegister {}\n", i);
+        debug_print(std::format("hipFileHandleRegister {}\n", i));
         err = hipFileHandleRegister(&fh[i], &fd[i]);
         if (err.err != hipFileSuccess) {
             fprintf(stderr, "Failed to register fd[%u].\n", i);
@@ -292,7 +290,7 @@ main(int argc, char *argv[])
             fprintf(stderr, "hipError: %d\n", err.hip_drv_err);
             goto finish_batch_io;
         }
-        debug_print("Received {} Batch IO Events.\n", num_events_reported);
+        debug_print(std::format("Received {} Batch IO Events.\n", num_events_reported));
         events_completed += num_events_reported;
         for (unsigned i = 0; i < num_events_reported; i++) {
             // At this point the example copies the data into a Host buffer.
@@ -313,7 +311,7 @@ close_files:
     for (unsigned i = 0; i < batch_size; i++) {
         if (fd[i].handle.fd >= 0) {
             if (fh[i] != nullptr) {
-                debug_print("hipFileHandleDeregister {}\n", i);
+                debug_print(std::format("hipFileHandleDeregister {}\n", i));
                 hipFileHandleDeregister(fh[i]);
                 if (err.err != hipFileSuccess) {
                     fprintf(stderr, "Failed to deregister fd[%u].\n", i);
@@ -322,7 +320,7 @@ close_files:
                     rc = 1;
                 }
             }
-            debug_print("close {}\n", i);
+            debug_print(std::format("close {}\n", i));
             int close_status = close(fd[i].handle.fd);
             if (close_status) {
                 std::cerr << std::format("Failed to close fd[{}]: {}\n", i, strerror(errno));
@@ -342,7 +340,7 @@ close_files:
 
 free_dbufs:
     for (unsigned i = 0; i < batch_size; i++) {
-        debug_print("hipFileBufDeregister {}\n", i);
+        debug_print(std::format("hipFileBufDeregister {}\n", i));
         err = hipFileBufDeregister(dbufs[i]);
         if (err.err != hipFileSuccess) {
             fprintf(stderr, "Failed to deregister GPU buffer %u.\n", i);
@@ -352,7 +350,7 @@ free_dbufs:
         }
 
         if (dbufs[i] != nullptr) {
-            debug_print("hipFree {}\n", i);
+            debug_print(std::format("hipFree {}\n", i));
             hip_err = hipFree(dbufs[i]);
             if (hip_err != hipSuccess) {
                 fprintf(stderr, "Could not free device buffer %u\n", i);
