@@ -256,10 +256,12 @@ rocDecStatus AvcodecVideoDecoder::SubmitDecode(RocdecPicParamsHost *pPicParams) 
     av_pkt->flags = 0;
     av_pkt->pts = pPicParams->pts;
 
-    // avcodec only releases the frames it still holds once drained with a null packet. flags is a
-    // bitmask: the caller may set ROCDEC_PKT_ENDOFSTREAM on the last data packet, alone or combined.
+    // avcodec only releases the frames it still holds once drained with a null packet. ENDOFSTREAM
+    // is matched as a bit; ENDOFPICTURE keeps its exact match, since draining mid-stream would make
+    // the next call flush the reference pictures later frames are predicted from.
     bool needs_drain_packet = !pPicParams->bitstream_data_len ||
-                              (pPicParams->flags & (ROCDEC_PKT_ENDOFPICTURE | ROCDEC_PKT_ENDOFSTREAM));
+                              pPicParams->flags == ROCDEC_PKT_ENDOFPICTURE ||
+                              (pPicParams->flags & ROCDEC_PKT_ENDOFSTREAM);
 
     if (!b_multithreading_) {
         // flush and reconfigure the decoder when we reached eos.
