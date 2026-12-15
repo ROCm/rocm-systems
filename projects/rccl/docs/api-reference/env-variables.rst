@@ -558,7 +558,10 @@ collected in the following table.
           the symmetric kernel. Under graph capture it also needs
           ``RCCL_DIRECT_A2A_GRAPH``. Anything else takes the standard path. All
           ranks must use the same value: a rank that does not enable it makes
-          the whole communicator use the standard path.
+          the whole communicator use the standard path. The ranks also agree on
+          ``RCCL_DIRECT_A2A_ONESHOT_THRESHOLD``, ``RCCL_DIRECT_A2A_MAX_BYTES``
+          and ``RCCL_DIRECT_A2A_GRAPH`` at initialization, and warn if they
+          were set differently.
       - | ``0``: Disabled (default).
         | ``1``: Enabled. Each communicator allocates its scratch buffer at
           initialization and frees it at destroy.
@@ -567,7 +570,7 @@ collected in the following table.
         | Largest message, in bytes, that ``RCCL_DIRECT_A2A_ENABLE`` sends
           one-shot; larger eligible messages take two-shot. With two ranks the
           path is always one-shot, since two-shot moves the same bytes in an
-          extra step.
+          extra step. Every rank uses the smallest value set on any rank.
       - | Integer byte count, capped at the maximum message size.
         | Default: ``65536`` (64 KiB).
         | ``0`` or negative: always two-shot (three or four ranks).
@@ -575,7 +578,7 @@ collected in the following table.
     * - | ``RCCL_DIRECT_A2A_MAX_BYTES``
         | Largest message, in bytes, that takes the ``RCCL_DIRECT_A2A_ENABLE``
           path. The defaults are where it stops beating the standard path over
-          USB4.
+          USB4. Every rank uses the smallest value set on any rank.
       - | Integer byte count, capped at 32 MiB.
         | Default: ``-1``: 64 KiB with two ranks, 128 KiB with three and
           16 MiB with four.
@@ -1552,7 +1555,8 @@ communicator is configured for it, which is not the default.
     * - | ``RCCL_DIRECT_A2A_GRAPH``
         | Lets the ``RCCL_DIRECT_A2A_ENABLE`` AllReduce path be selected while
           a graph is being captured. Its copy, peer exchange and reduction are
-          all ordered on the captured stream, so they replay as captured.
+          all ordered on the captured stream, so they replay as captured. Used
+          only if every rank sets it.
       - | ``0``: Disabled (default). Captured AllReduce takes the standard
           path.
         | ``1``: Enabled. Needs ``RCCL_DIRECT_A2A_ENABLE=1``.

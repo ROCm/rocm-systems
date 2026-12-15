@@ -9,6 +9,7 @@
 #include "nccl.h"
 
 #include <cstddef>
+#include <cstdint>
 
 struct ncclComm;
 
@@ -25,6 +26,23 @@ constexpr int RCCL_DIRECT_A2A_MAX_RANKS = 4;
 // Bytes CommInit would allocate for this rank count. Host tests size the
 // eligibility fixture from this so documented maxima match production scratch.
 size_t rcclDirectA2aAllReduceScratchBytes(int nRanks);
+
+// The settings that decide which path a call takes. Ranks that disagree on them post send/recv that do not match, so
+// each rank proposes its own at CommInit and every rank then uses rcclDirectA2aAgree's result (comm->directA2a*).
+struct rcclDirectA2aLimits {
+  uint64_t maxBytes;     // largest message that takes the path
+  uint64_t oneShotBytes; // largest message sent one-shot; equal to maxBytes with two ranks
+  int32_t graph;         // also taken under graph capture
+  int32_t ready;         // enabled on a gfx1151 rank that allocated its scratch
+};
+
+// This rank's proposal for this rank count, from RCCL_DIRECT_A2A_MAX_BYTES, RCCL_DIRECT_A2A_ONESHOT_THRESHOLD and
+// RCCL_DIRECT_A2A_GRAPH; ready is 0.
+rcclDirectA2aLimits rcclDirectA2aLocalLimits(int nRanks);
+
+// The limits every rank uses: the smallest maximum and one-shot threshold, and graph and ready only if every rank
+// has them. Returns false if the proposals differed in anything but ready.
+bool rcclDirectA2aAgree(const rcclDirectA2aLimits* proposals, int nRanks, rcclDirectA2aLimits* agreed);
 
 // Element count and offset of two-shot shard `chunk` of a `count`-element
 // message. The first count % nRanks shards hold one extra element.
@@ -44,6 +62,6 @@ bool rcclDirectA2aAllReduceEligible(struct ncclComm* comm, size_t count, ncclDat
 // Three and four ranks use one-shot for small messages and two-shot
 // ReduceScatter + AllGather up to 128 KiB and 16 MiB by default.
 // RCCL_DIRECT_A2A_MAX_BYTES overrides the maximum for every rank count
-// (0 disables, capped at 32 MiB).
+// (0 disables, capped at 32 MiB). Every rank uses the agreed limits.
 ncclResult_t rcclDirectA2aAllReduce(const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype,
                                     ncclRedOp_t op, struct ncclComm* comm, cudaStream_t stream);

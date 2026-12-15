@@ -6356,12 +6356,13 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_DirectA2aSkippedUnderCaptureByDefaul
       });
 }
 
-TEST(WrapMicrotestIsolated, SelectAllReduce_DirectA2aGraphParamAllowsCapture) {
+// directA2aGraph is the value every rank agreed at init from RCCL_DIRECT_A2A_GRAPH.
+TEST(WrapMicrotestIsolated, SelectAllReduce_DirectA2aGraphAllowsCapture) {
   RUN_ISOLATED_TEST(
-      "Wrap_SelectAllReduce_DirectA2aGraphParamAllowsCapture",
+      "Wrap_SelectAllReduce_DirectA2aGraphAllowsCapture",
       []() {
-        g_loadParam = ForceParam("RCCL_DIRECT_A2A_GRAPH", int64_t(1));
         ncclComm* comm = MakeSelectComm();
+        comm->directA2aGraph = true;
         EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DIRECT_A2A, SelectWithDirectA2aEligible(comm, /*capturing=*/true));
         DeleteCommWithArch(comm);
       });

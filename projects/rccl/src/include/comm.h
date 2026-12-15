@@ -795,6 +795,10 @@ struct ncclComm {
   // across different streams (no serialization).
   void* directA2aScratch;
   size_t directA2aScratchBytes;
+  // Agreed by every rank at CommInit (rcclDirectA2aAgree), so all ranks take the same path for a call.
+  size_t directA2aMaxBytes;
+  size_t directA2aOneShotBytes;
+  bool directA2aGraph;
 
   // Bitmasks for ncclTransportP2pSetup
   struct channelMasks* connectSend;

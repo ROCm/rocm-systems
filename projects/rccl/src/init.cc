@@ -873,6 +873,9 @@ static ncclResult_t commAlloc(struct ncclComm* comm, struct ncclComm* parent, in
   comm->ddaLLEpochLen = 0;
   comm->directA2aScratch = nullptr;
   comm->directA2aScratchBytes = 0;
+  comm->directA2aMaxBytes = 0;
+  comm->directA2aOneShotBytes = 0;
+  comm->directA2aGraph = false;
 
   comm->rank = rank;
   comm->nRanks = ndev;

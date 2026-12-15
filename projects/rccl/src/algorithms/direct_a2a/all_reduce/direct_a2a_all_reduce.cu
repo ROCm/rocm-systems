@@ -27,6 +27,9 @@ RCCL_PARAM(DirectA2aOneShotThreshold, "DIRECT_A2A_ONESHOT_THRESHOLD",
            RCCL_DIRECT_A2A_DEFAULT_ONESHOT_THRESHOLD_BYTES);
 // -1 (unset) selects the per-rank-count default.
 RCCL_PARAM(DirectA2aMaxBytes, "DIRECT_A2A_MAX_BYTES", -1);
+// RCCL_DIRECT_A2A_GRAPH=1 also takes DIRECT_A2A while a graph is being captured: its copy, grouped P2P and
+// reduction are all stream-ordered on the captured stream, so they replay as captured.
+RCCL_PARAM(DirectA2aGraph, "DIRECT_A2A_GRAPH", 0);
 
 namespace {
 
@@ -215,6 +218,31 @@ size_t rcclDirectA2aAllReduceScratchBytes(int nRanks) {
   return std::max(oneShotScratchBytes, twoShotScratchBytes);
 }
 
+rcclDirectA2aLimits rcclDirectA2aLocalLimits(int nRanks) {
+  rcclDirectA2aLimits limits{};
+  limits.maxBytes = directA2aMaxBytes(nRanks);
+  limits.oneShotBytes = directA2aOneShotThreshold(nRanks);
+  limits.graph = rcclParamDirectA2aGraph() ? 1 : 0;
+  return limits;
+}
+
+bool rcclDirectA2aAgree(const rcclDirectA2aLimits* proposals, int nRanks, rcclDirectA2aLimits* agreed) {
+  bool same = true;
+  *agreed = proposals[0];
+  for (int r = 1; r < nRanks; ++r) {
+    const rcclDirectA2aLimits& p = proposals[r];
+    same &= p.maxBytes == proposals[0].maxBytes && p.oneShotBytes == proposals[0].oneShotBytes &&
+            p.graph == proposals[0].graph;
+    agreed->maxBytes = std::min(agreed->maxBytes, p.maxBytes);
+    // Each rank's threshold is at most its own maximum, so the smallest threshold is at most the smallest maximum,
+    // and with two ranks, where every threshold equals its maximum, the two stay equal.
+    agreed->oneShotBytes = std::min(agreed->oneShotBytes, p.oneShotBytes);
+    agreed->graph = agreed->graph && p.graph;
+    agreed->ready = agreed->ready && p.ready;
+  }
+  return same;
+}
+
 ncclResult_t rcclDirectA2aAllReduceCommInit(ncclComm* comm) {
   // Only comm-wide fields may return before the gather below; a rank-local return would leave the peers blocked in it.
   if (comm == nullptr || comm->nRanks < RCCL_DIRECT_A2A_MIN_RANKS || comm->nRanks > RCCL_DIRECT_A2A_MAX_RANKS ||
@@ -224,16 +252,21 @@ ncclResult_t rcclDirectA2aAllReduceCommInit(ncclComm* comm) {
 
   const size_t scratchBytes = rcclDirectA2aAllReduceScratchBytes(comm->nRanks);
   // A rank without scratch takes the standard AllReduce and never matches the send/recv its peers post for
-  // DIRECT_A2A, so every rank has to agree before any of them enables it. The env and arch are rank-local, so they
-  // only set what this rank publishes.
+  // DIRECT_A2A, and ranks with different limits pick different paths or splits for the same call, so every rank
+  // has to agree before any of them enables it. The env and arch are rank-local, so they only set what this rank
+  // proposes. The agreed limits are at most this rank's, so the scratch sized from its own still fits them.
   void* scratch = nullptr;
-  std::vector<int> ready(comm->nRanks, 0);
+  std::vector<rcclDirectA2aLimits> proposals(comm->nRanks);
+  rcclDirectA2aLimits& mine = proposals[comm->rank];
+  mine = rcclDirectA2aLocalLimits(comm->nRanks);
   if (rcclParamDirectA2aEnable() && IsArchMatch(comm->archName, "gfx1151")) {
-    ready[comm->rank] = ncclCudaMalloc(&scratch, scratchBytes, comm->memManager) == ncclSuccess ? 1 : 0;
+    mine.ready = ncclCudaMalloc(&scratch, scratchBytes, comm->memManager) == ncclSuccess ? 1 : 0;
   }
-  const bool localReady = ready[comm->rank] != 0;
-  ncclResult_t res = bootstrapAllGather(comm->bootstrap, ready.data(), sizeof(int));
-  if (res != ncclSuccess || std::find(ready.begin(), ready.end(), 0) != ready.end()) {
+  const bool localReady = mine.ready != 0;
+  ncclResult_t res = bootstrapAllGather(comm->bootstrap, proposals.data(), sizeof(rcclDirectA2aLimits));
+  rcclDirectA2aLimits agreed{};
+  const bool same = res == ncclSuccess && rcclDirectA2aAgree(proposals.data(), comm->nRanks, &agreed);
+  if (res != ncclSuccess || !agreed.ready) {
     if (scratch != nullptr) (void)ncclCudaFree(scratch, comm->memManager);
     NCCLCHECK(res);
     if (localReady) {
@@ -241,10 +274,20 @@ ncclResult_t rcclDirectA2aAllReduceCommInit(ncclComm* comm) {
     }
     return ncclSuccess;
   }
+  if (!same && comm->rank == 0) {
+    WARN("RCCL_DIRECT_A2A_MAX_BYTES / RCCL_DIRECT_A2A_ONESHOT_THRESHOLD / RCCL_DIRECT_A2A_GRAPH differ between ranks; "
+         "every rank uses maximum %zu, one-shot threshold %zu and graph %d. Set them the same on every rank.",
+         (size_t)agreed.maxBytes, (size_t)agreed.oneShotBytes, (int)agreed.graph);
+  }
   comm->directA2aScratch = scratch;
   comm->directA2aScratchBytes = scratchBytes;
-  INFO(NCCL_INIT, "DIRECT_A2A standalone path initialized: rank=%d/%d scratchBytes=%zu", comm->rank, comm->nRanks,
-       scratchBytes);
+  comm->directA2aMaxBytes = agreed.maxBytes;
+  comm->directA2aOneShotBytes = agreed.oneShotBytes;
+  comm->directA2aGraph = agreed.graph != 0;
+  INFO(NCCL_INIT,
+       "DIRECT_A2A standalone path initialized: rank=%d/%d scratchBytes=%zu maxBytes=%zu oneShotBytes=%zu graph=%d",
+       comm->rank, comm->nRanks, scratchBytes, comm->directA2aMaxBytes, comm->directA2aOneShotBytes,
+       (int)comm->directA2aGraph);
   return ncclSuccess;
 }
 
@@ -273,9 +316,9 @@ bool rcclDirectA2aAllReduceEligible(ncclComm* comm, size_t count, ncclDataType_t
   if (datatype != ncclFloat16 && datatype != ncclBfloat16 && datatype != ncclFloat32) return false;
 
   const size_t typeSize = ncclTypeSize(datatype);
-  if (count > directA2aMaxBytes(comm->nRanks) / typeSize) return false;
+  if (count > comm->directA2aMaxBytes / typeSize) return false;
   const size_t bytes = count * typeSize;
-  if (bytes <= directA2aOneShotThreshold(comm->nRanks)) {
+  if (bytes <= comm->directA2aOneShotBytes) {
     return (size_t)comm->nRanks * bytes <= comm->directA2aScratchBytes;
   }
 
@@ -289,7 +332,7 @@ ncclResult_t rcclDirectA2aAllReduce(const void* sendbuff, void* recvbuff, size_t
   if (!rcclDirectA2aAllReduceEligible(comm, count, datatype, op)) return ncclInvalidUsage;
 
   const size_t bytes = count * ncclTypeSize(datatype);
-  const bool oneShot = bytes <= directA2aOneShotThreshold(comm->nRanks);
+  const bool oneShot = bytes <= comm->directA2aOneShotBytes;
   INFO(NCCL_COLL, "AllReduce: taking standalone DIRECT_A2A %s path: rank=%d/%d count=%zu datatype=%d bytes=%zu",
        oneShot ? "one-shot" : "two-shot", comm->rank, comm->nRanks, count, (int)datatype, bytes);
   if (oneShot) {

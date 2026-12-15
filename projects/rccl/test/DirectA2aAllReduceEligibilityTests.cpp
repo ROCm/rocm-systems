@@ -35,10 +35,15 @@ struct DirectA2aTestComm {
     setRanks(RCCL_DIRECT_A2A_MAX_RANKS);
   }
 
+  // The limits are what CommInit agrees when every rank proposes this process's settings.
   void setRanks(int nRanks) {
     comm_.nRanks = nRanks;
     comm_.nNodes = nRanks;
     comm_.directA2aScratchBytes = rcclDirectA2aAllReduceScratchBytes(nRanks);
+    const rcclDirectA2aLimits limits = rcclDirectA2aLocalLimits(nRanks);
+    comm_.directA2aMaxBytes = limits.maxBytes;
+    comm_.directA2aOneShotBytes = limits.oneShotBytes;
+    comm_.directA2aGraph = limits.graph != 0;
   }
 
   ncclComm comm_{};
@@ -55,11 +60,14 @@ protected:
     unsetenv("RCCL_DIRECT_A2A_ENABLE");
     unsetenv("RCCL_DIRECT_A2A_ONESHOT_THRESHOLD");
     unsetenv("RCCL_DIRECT_A2A_MAX_BYTES");
+    unsetenv("RCCL_DIRECT_A2A_GRAPH");
     reset();
   }
 };
 
 namespace {
+
+size_t divUpCount(size_t count, size_t n) { return (count + n - 1) / n; }
 
 // RCCL_PARAM reads each variable once per process, so a case that sets one runs in its own process. Variables a
 // case does not set are cleared, so an exported override cannot leak into it. A test registers all of its cases,
@@ -70,7 +78,8 @@ void registerDirectA2aEnvCase(const std::string& name, const std::unordered_map<
                .withEnvironment(env)
                .withTimeout(std::chrono::seconds(30))
                .withNumGpus(0);
-  for (const char* var : {"RCCL_DIRECT_A2A_ENABLE", "RCCL_DIRECT_A2A_ONESHOT_THRESHOLD", "RCCL_DIRECT_A2A_MAX_BYTES"}) {
+  for (const char* var : {"RCCL_DIRECT_A2A_ENABLE", "RCCL_DIRECT_A2A_ONESHOT_THRESHOLD", "RCCL_DIRECT_A2A_MAX_BYTES",
+                          "RCCL_DIRECT_A2A_GRAPH"}) {
     if (env.find(var) == env.end()) cfg.clearVariable(var);
   }
   ProcessIsolatedTestRunner::registerTest(cfg);
@@ -175,6 +184,68 @@ TEST(DirectA2aAllReduceEligibility, NonPositiveOneShotThresholdSelectsTwoShot) {
     });
   }
   EXPECT_TRUE(ProcessIsolatedTestRunner::executeAllTests());
+}
+
+// Ranks that set the limits differently would pick different paths for one call (3 ranks, 32 KiB fp32 with a
+// 4096-byte one-shot threshold on rank 0 only: rank 0 two-shot, its peers one-shot) and post send/recv that do not
+// match. Every rank uses the smallest maximum and threshold, and the graph path only if every rank allows it.
+TEST(DirectA2aAllReduceEligibility, AgreeTakesTheMostRestrictiveLimits) {
+  const rcclDirectA2aLimits def = {RCCL_DIRECT_A2A_THREE_RANK_MAX_BYTES, RCCL_DIRECT_A2A_DEFAULT_ONESHOT_THRESHOLD_BYTES,
+                                   1, 1};
+  rcclDirectA2aLimits agreed{};
+
+  rcclDirectA2aLimits same[3] = {def, def, def};
+  EXPECT_TRUE(rcclDirectA2aAgree(same, 3, &agreed));
+  EXPECT_EQ(def.maxBytes, agreed.maxBytes);
+  EXPECT_EQ(def.oneShotBytes, agreed.oneShotBytes);
+  EXPECT_EQ(1, agreed.graph);
+  EXPECT_EQ(1, agreed.ready);
+
+  rcclDirectA2aLimits threshold[3] = {def, def, def};
+  threshold[0].oneShotBytes = 4096;
+  EXPECT_FALSE(rcclDirectA2aAgree(threshold, 3, &agreed));
+  EXPECT_EQ(4096u, agreed.oneShotBytes);
+  EXPECT_EQ(def.maxBytes, agreed.maxBytes);
+
+  rcclDirectA2aLimits disabled[3] = {def, def, def};
+  disabled[2].maxBytes = disabled[2].oneShotBytes = 0;
+  EXPECT_FALSE(rcclDirectA2aAgree(disabled, 3, &agreed));
+  EXPECT_EQ(0u, agreed.maxBytes);
+  EXPECT_EQ(0u, agreed.oneShotBytes);
+
+  rcclDirectA2aLimits graph[3] = {def, def, def};
+  graph[1].graph = 0;
+  EXPECT_FALSE(rcclDirectA2aAgree(graph, 3, &agreed));
+  EXPECT_EQ(0, agreed.graph);
+
+  // ready is the scratch outcome, not a setting: it only has to be on everywhere.
+  rcclDirectA2aLimits notReady[3] = {def, def, def};
+  notReady[1].ready = 0;
+  EXPECT_TRUE(rcclDirectA2aAgree(notReady, 3, &agreed));
+  EXPECT_EQ(0, agreed.ready);
+
+  // With two ranks the threshold equals the maximum on each rank, and still does after agreeing.
+  rcclDirectA2aLimits two[2] = {{4096, 4096, 0, 1}, {RCCL_DIRECT_A2A_TWO_RANK_MAX_BYTES,
+                                                     RCCL_DIRECT_A2A_TWO_RANK_MAX_BYTES, 0, 1}};
+  EXPECT_FALSE(rcclDirectA2aAgree(two, 2, &agreed));
+  EXPECT_EQ(4096u, agreed.maxBytes);
+  EXPECT_EQ(agreed.maxBytes, agreed.oneShotBytes);
+}
+
+// Eligibility and the one-shot choice follow the agreed limits on the comm, not this rank's settings.
+TEST_F(DirectA2aAllReduceEligibilityTest, UsesTheAgreedLimits) {
+  setRanks(3);
+  const size_t count = (32 * 1024) / sizeof(float);
+  const size_t twoShotBytes = (3 + 1) * divUpCount(count, 3) * sizeof(float);
+  comm_.directA2aScratchBytes = twoShotBytes;
+  // Under the default 64 KiB threshold 32 KiB is one-shot and needs 3 x 32 KiB of scratch, which this is not.
+  EXPECT_FALSE(rcclDirectA2aAllReduceEligible(&comm_, count, ncclFloat32, ncclSum));
+  comm_.directA2aOneShotBytes = 4096;
+  EXPECT_TRUE(rcclDirectA2aAllReduceEligible(&comm_, count, ncclFloat32, ncclSum));
+
+  reset();
+  comm_.directA2aMaxBytes = 0;
+  EXPECT_FALSE(rcclDirectA2aAllReduceEligible(&comm_, 1, ncclFloat32, ncclSum));
 }
 
 // Every element of an uneven two-shot split belongs to exactly one shard, and shards are contiguous in rank order.

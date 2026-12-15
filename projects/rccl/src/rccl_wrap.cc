@@ -2180,10 +2180,6 @@ bool rcclCeArGraphSafe(struct ncclComm* comm) {
   return !comm->ceColl.graphModeSeen;
 }
 
-// RCCL_DIRECT_A2A_GRAPH=1 also takes DIRECT_A2A while a graph is being captured: its copy, grouped P2P and
-// reduction are all stream-ordered on the captured stream, so they replay as captured.
-RCCL_PARAM(DirectA2aGraph, "DIRECT_A2A_GRAPH", 0);
-
 // Single source of truth for AllReduce implementation selection. See the header
 // comment on rcclSelectAllReduce(). The priority chain and every gate below are a
 // faithful consolidation of what was previously split between ncclAllReduce_impl()
@@ -2294,7 +2290,7 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
 
     // gfx1151 one-GPU-per-node NET path. Its topology gate is disjoint from CE (nNodes == 1) and DDA, so it
     // returns directly instead of joining the candidate search below.
-    if (!symEligible && (!ceCapturing || rcclParamDirectA2aGraph()) && comm->config.launchOrderImplicit != 1 &&
+    if (!symEligible && (!ceCapturing || comm->directA2aGraph) && comm->config.launchOrderImplicit != 1 &&
         ncclGroupDepth == 0 && rcclDirectA2aAllReduceEligible(comm, count, datatype, op)) {
       decision->algo = RCCL_DIRECT_A2A;
       return rcclSelectDone("AR", query, decision);
