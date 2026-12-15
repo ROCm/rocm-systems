@@ -241,6 +241,7 @@
         {"name": "VersionInfoTests", "description": "HIP/ROCm version string formatting tests", "test_filter": "VersionInfoTests.*"},
         {"name": "GinDeviceTest", "description": "GIN proxy backend device-leaf tests", "test_filter": "GinDeviceTest.*:GinProxyFlushWaitTest.*:GinProxyPutTest.*"},
         {"name": "GinBackendMaskDispatchTest", "description": "GIN backend-mask put dispatch tests", "test_filter": "GinBackendMaskDispatchTest.*"},
+        {"name": "GinBarrierFlushOrderTest", "description": "GIN barrier fence paths: every (context, peer) flush completes before any signal, Get-fence flushes after signals", "test_filter": "GinBarrierFlushOrderTest.*"},
         {"name": "DdaVecElementAdd", "description": "DDA vecElementAdd float/half/bf16 lane arithmetic on device", "test_filter": "DdaVecElementAdd.*"},
         {"name": "DdaLL128PollWire", "description": "DDA LL128 wire round trip and flag/payload visibility under a same-GPU and a peer-GPU writer", "test_filter": "DdaLL128PollWire.*", "timeout": 180},
         {"name": "DdaLL128ArchGeometry", "description": "DDA LL128 wire helpers at the per-arch line and wave size (64B/wave64 on gfx9, 128B/wave32 on gfx1250): flag placement, payload per slice, aligned and misaligned round trips, ClearWire", "test_filter": "DdaLL128ArchGeometry.*", "timeout": 180},

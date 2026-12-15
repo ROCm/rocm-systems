@@ -164,6 +164,8 @@ struct LegacyDataRoute {
   // local write with no proven extent cannot authorize a raw backing path.
   std::size_t first_extent_bytes = 0;
   LegacyDeferredCandidate candidate = LegacyDeferredCandidate::None;
+  // Authorizes only the strict atomic path. Ordinary peer writes stay deferred.
+  bool synchronous_peer_atomic = false;
 };
 
 /// @brief Complete frontend contribution to one legacy address-space binding.
