@@ -106,7 +106,7 @@ Generic mechanics and recipe semantics have separate responsibilities:
 
 | Feature | Status and main boundary | References |
 | --- | --- | --- |
-| Complete barrier Drop | Implemented for the target/wave forms below. Removes one logical barrier: an ordered two-member signal/wait pair or one true full-barrier instruction. A half-pair is never a singleton. | [`StaticBarrier` / family policy](../lib/rocjitsu/src/rocjitsu/code/analysis/static_barriers.h), [qualification](../lib/rocjitsu/src/rocjitsu/code/analysis/static_barriers.cpp), [analysis regressions](../tests/analysis/static_barriers_test.cpp), [Drop regressions](../tests/patch/fault_injection/drop_barrier_test.cpp) |
+| Complete barrier Drop | Implemented for the target/wave forms below. Removes one complete barrier or an explicitly selected group of two. Each barrier is a signal/wait pair or one full-barrier instruction. A half-pair is never a singleton. | [`StaticBarrier` / family policy](../lib/rocjitsu/src/rocjitsu/code/analysis/static_barriers.h), [qualification](../lib/rocjitsu/src/rocjitsu/code/analysis/static_barriers.cpp), [analysis regressions](../tests/analysis/static_barriers_test.cpp), [Drop regressions](../tests/patch/fault_injection/drop_barrier_test.cpp) |
 | LDS wrong address | Implements the exact scalar, two-address, subword, D16 and transpose matrices below on seven concrete targets and ten target/wave profiles. Replaces only the address VGPR with an explicitly supplied, distinct, allocated VGPR. Direct and shared execution owners must all satisfy allocation and bank requirements. | [LDS API](../lib/rocjitsu/src/rocjitsu/code/patch/fault_injection/lds_wrong_address.h), [library tests](../tests/patch/fault_injection/lds_wrong_address_test.cpp), [CLI tests](../tests/patch/fault_injection/lds_cli_test.cpp) |
 | Atomic wrong address (`AtomicWrongAddress`) | Lists all owned atomic sites before recipe admission. Mutates the signed24 byte offset of twelve-byte FLAT/GLOBAL/BUFFER atomics on gfx1200/gfx1201 wave32/wave64 and gfx1250/gfx1251 wave32, preserving the operation's alignment. Unsupported forms retain their ordinals and fail on apply. | [Atomic API](../lib/rocjitsu/src/rocjitsu/code/patch/fault_injection/atomic_wrong_address.h), [library tests](../tests/patch/fault_injection/atomic_wrong_address_test.cpp), [Buffer tests](../tests/patch/fault_injection/atomic_buffer_test.cpp), [CLI tests](../tests/patch/fault_injection/atomic_cli_test.cpp) |
 | Exact and logical-ordinal selection | An exact kernel name chooses one inventory; an exact context-bound handle takes precedence over the zero-based logical ordinal. Invalid exact requests fail without fallback. Ordinal zero chooses the first barrier by first-member offset, or the first LDS instruction or atomic site by source offset. Atomic ordinals include unsupported forms. There is no race ranking or legacy physical-index adapter. | [`DropBarrierSelector`](../lib/rocjitsu/src/rocjitsu/code/patch/fault_injection/drop_barrier.h), [`select_drop_barrier`](../lib/rocjitsu/src/rocjitsu/code/patch/fault_injection/drop_barrier.cpp), [`LdsSelector`](../lib/rocjitsu/src/rocjitsu/code/patch/fault_injection/lds_wrong_address.h) and [`select_lds_wrong_address`](../lib/rocjitsu/src/rocjitsu/code/patch/fault_injection/lds_wrong_address.cpp), [selection regressions](../tests/patch/fault_injection/drop_barrier_test.cpp) |
@@ -115,7 +115,7 @@ Generic mechanics and recipe semantics have separate responsibilities:
 | Offline CLI | Lists current-input sites and emits one complete Drop, supported LDS address mutation, or supported atomic address mutation using the same library. | [usage](#command-line-usage), [frontend](../tools/rj_code_mutate.cpp), [integration tests](../tests/patch/fault_injection/mutation_cli_test.cpp) |
 | Persistent selection files and replay bundles | Not provided; no durable replay format is committed. | — |
 | Helper, indirect-flow and firmware-preload ownership | LDS can list sites reached through shared helpers, recovered calls and supported CDNA preload entry points when complete ownership is proved. Recovered calls may still prevent emission. Drop requires independent direct control flow; unresolved flow remains rejected. | [ownership tests](../tests/patch/fault_injection/lds_ownership_test.cpp) |
-| Other mutation recipes and composition | Planned. Barrier movement, ordinary address changes, order/scope changes, grouped or destructive partial Drop, and multi-mutation composition are not implemented here. | — |
+| Other mutation recipes and composition | Planned. Barrier movement, ordinary address changes, order/scope changes, destructive partial Drop, and multi-mutation composition are not implemented here. | — |
 | Multiple text sections or dynamic occurrence selection | Unsupported. | — |
 
 A caller uses `discover_drop_barriers` with an exact kernel name to obtain an
@@ -128,6 +128,15 @@ members and `selection.owner()` retains pristine owner offsets. Rescan the
 emitted image for its section and descriptor file locations. Fresh CFG block
 boundaries can differ because of the added branches. FI does not expose a
 second generic edit plan, validator, or writer.
+
+To remove two complete barriers together, pass two individual selections to
+`select_drop_barrier_group(primary, companion, error)` and apply the returned
+selection once. Both handles must belong to the same live kernel inventory.
+The primary must end before the companion starts. Intervening instructions,
+including other barriers, remain intact. The result retains both sequences in
+`selection.barrier()` and `selection.companion()`. One logical mutation replaces
+two singleton instructions or four split-pair members. `physical_edit_count`
+counts those source instructions. A failure in either sequence returns no mutant.
 
 Atomic callers use `discover_atomic_wrong_address`, `select_atomic_wrong_address`
 and `apply_atomic_wrong_address` with the same context lifetime rule. Inventory
@@ -570,6 +579,12 @@ instead of assigning them a logical ordinal, including when an admitted user
 barrier follows them. CDNA5 cluster ID -3 remains admitted subject to the
 dispatch assumptions described above; listing or mutation does not establish
 that cluster semantics are active.
+
+For a grouped Drop, supply `--exact A --companion-exact B`, where both offsets
+are first-member coordinates from the same listing. For example, if split pairs
+start at offsets 4 and 20, `--exact 4 --companion-exact 20` reports
+`exact=4 companion_exact=20 logical_mutations=1 members=4`. The CLI never
+infers a companion. Duplicate, reversed or partial selections fail.
 
 Use `--exact TEXT-OFFSET` to resolve that coordinate into a context-bound library
 selection. Exact takes precedence over `--ordinal`, including an out-of-range
