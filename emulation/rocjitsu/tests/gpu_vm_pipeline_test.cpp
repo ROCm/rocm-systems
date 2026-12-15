@@ -4411,6 +4411,73 @@ TEST(GpuVmPipeline, TranslatedTensorLoadRetriesBeforeCommittingLdsOrBarrier) {
   EXPECT_EQ(context.external->read_history[2].address, kGlobalAddress + sizeof(uint32_t));
 }
 
+TEST(GpuVmPipeline, PaddedTensorLoadResumesWithinTheLastUnmaskedElement) {
+  using namespace amdgpu::tensor_dma_detail;
+  TranslatedPipelineContext context;
+  ASSERT_NO_FATAL_FAILURE(context.initialize());
+  ASSERT_NE(context.wf, nullptr);
+  auto &wf = *context.wf;
+  wf.set_lds_base(context.cu->allocate_lds(256));
+  wf.set_lds_size(256);
+
+  TensorDmaDescriptor desc;
+  desc.count = 1;
+  desc.tensor_rank = 2;
+  desc.elem_size = 8;
+  desc.tile_dims = {1, 3};
+  desc.tensor_dims = {1, 2};
+  desc.global_base = 0x2fec;
+  desc.global_strides[0] = 2;
+  desc.pad = true;
+  desc.pad_interval = 2;
+  desc.pad_amount = 2;
+  desc.atomic_barrier = true;
+  desc.atomic_barrier_addr = 64;
+
+  constexpr uint64_t kFirst = 0x123456789abcdef0ull;
+  constexpr uint64_t kSecond = 0x23456789abcdef01ull;
+  context.external->store(0x2fec, kFirst);
+  context.external->store(0x2ffc, kSecond);
+  // The second row crosses a page. Only its second half needs to retry.
+  context.external->translation_granule = 4096;
+  context.external->unavailable_read_call = 3;
+  const uint32_t base = wf.lds_base();
+  for (uint32_t offset = 0; offset <= 32; offset += 8) {
+    wf.lds().write64(base + offset, UINT64_MAX);
+  }
+  const uint32_t barrier = base + desc.atomic_barrier_addr;
+  const auto initial = amdgpu::lds_barrier_cell_init_state(2);
+  wf.lds().write64(barrier, initial);
+
+  TensorDmaState state(desc, false);
+  ASSERT_TRUE(prepare_tensor(state, wf).succeeded());
+  ASSERT_TRUE(state.dense_lds_base);
+  ASSERT_EQ(resume_tensor_dma_state(state, wf), amdgpu::VmAccessOutcome::Unavailable);
+  EXPECT_EQ(state.next_element, 1u);
+  EXPECT_EQ(state.completed_bytes, 4u);
+  for (uint32_t offset = 0; offset <= 32; offset += 8) {
+    EXPECT_EQ(wf.lds().read64(base + offset), UINT64_MAX);
+  }
+  EXPECT_EQ(wf.lds().read64(barrier), initial);
+
+  context.external->store(0x2fec, uint64_t{0});
+  context.external->store(0x2ffc, uint32_t{0});
+  ASSERT_EQ(resume_tensor_dma_state(state, wf), amdgpu::VmAccessOutcome::Complete);
+  EXPECT_EQ(state.next_element, 3u);
+  EXPECT_EQ(wf.lds().read64(base), kFirst);
+  EXPECT_EQ(wf.lds().read64(base + 8), UINT64_MAX);
+  EXPECT_EQ(wf.lds().read64(base + 16), kSecond);
+  EXPECT_EQ(wf.lds().read64(base + 24), UINT64_MAX);
+  EXPECT_EQ(wf.lds().read64(base + 32), 0u);
+  wf.lds().write64(base, 42u);
+  ASSERT_EQ(resume_tensor_dma_state(state, wf), amdgpu::VmAccessOutcome::Complete);
+  EXPECT_EQ(wf.lds().read64(base), 42u);
+  EXPECT_EQ(wf.lds().read64(barrier), amdgpu::lds_barrier_cell_update_arrive(initial));
+  ASSERT_EQ(context.external->read_history.size(), 4u);
+  EXPECT_EQ(context.external->read_history.back().address, 0x3000u);
+  EXPECT_EQ(context.external->read_history.back().size, 4u);
+}
+
 // A tensor load deferred for memory arrives at its barrier cell when it
 // resumes, not when it issues. Its wave is still stalled in VM_RETRY at that
 // point, so the wave issues nothing between the transfer and its arrival.

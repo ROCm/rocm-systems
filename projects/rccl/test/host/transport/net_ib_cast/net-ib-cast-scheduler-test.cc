@@ -107,17 +107,31 @@ TEST_F(NetIbCastSchedulerMicrotest, UseQpSched_ExplicitParamOverridesNetAndAinic
   EXPECT_TRUE(rcclUseIbCastQpSched());
 }
 
-TEST_F(NetIbCastSchedulerMicrotest, UseQpSched_ForcedOnWithByOrder_WarnsButStaysOn) {
+// The AINIC default reads BY_ORDER until the scheduler is on, so an explicit enable must not warn on it here;
+// IbCastInit warns once the final scheme is known.
+TEST_F(NetIbCastSchedulerMicrotest, UseQpSched_ExplicitParam_WinsOverByOrderSilently) {
   ScopedHook byOrder(g_ibCastByOrderRequested, [] { return true; });
   params_["RCCL_IB_QP_SCHED_ENABLE"] = 1;
   bool on = false;
-  const std::string log = CaptureLog([&] { on = rcclUseIbCastQpSched(); });
+  EXPECT_TRUE(CaptureLog([&] { on = rcclUseIbCastQpSched(); }).empty());
   EXPECT_TRUE(on);
-  EXPECT_TRUE(LogHas(log, "unsupported combination")) << log;
 
   params_["RCCL_IB_QP_SCHED_ENABLE"] = 0;
   EXPECT_TRUE(CaptureLog([&] { on = rcclUseIbCastQpSched(); }).empty());
   EXPECT_FALSE(on);
+}
+
+// The scheme depends on castGlobalQpSchedParms.enable (AINIC: BY_ORDER unless the scheduler is on), so
+// InitParms must decide before it writes the global, or it would read its own transient enable.
+TEST_F(NetIbCastSchedulerMicrotest, InitParms_DecidesBeforeWritingTheGlobal) {
+  ScopedHook byOrder(g_ibCastByOrderRequested, [] { return !castGlobalQpSchedParms.enable; });
+  SetMicroEnv("NCCL_NET", "ib-cast");
+  ASSERT_EQ(IbCastQpSchedInitParms(&castGlobalQpSchedParms), ncclSuccess);
+  EXPECT_FALSE(castGlobalQpSchedParms.enable);
+
+  params_["RCCL_IB_QP_SCHED_ENABLE"] = 1;
+  ASSERT_EQ(IbCastQpSchedInitParms(&castGlobalQpSchedParms), ncclSuccess);
+  EXPECT_TRUE(castGlobalQpSchedParms.enable);
 }
 
 TEST_F(NetIbCastSchedulerMicrotest, UseQpSched_ByOrderByDefault_DisablesWithAWarning) {

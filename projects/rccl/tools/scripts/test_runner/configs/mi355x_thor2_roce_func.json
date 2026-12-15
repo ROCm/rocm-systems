@@ -2571,6 +2571,56 @@
         }
       ]
     },
+    "unit_tests_reduce_ring_ll128": {
+      "is_gtest": true,
+      "binary": "rccl-UnitTests",
+      "num_ranks": 1,
+      "num_nodes": 1,
+      "num_gpus": 4,
+      "timeout": 0,
+      "env_variables": {
+        "NCCL_DEBUG": "",
+        "UT_MIN_GPUS": "2",
+        "UT_MAX_GPUS": "8",
+        "NCCL_ALGO": "Ring",
+        "NCCL_PROTO": "LL128"
+      },
+      "rerun_env_variables": {
+        "NCCL_DEBUG": "INFO"
+      },
+      "tests": [
+        {
+          "name": "Reduce.OutOfPlace_RingLL128",
+          "description": "Reduce out-of-place under forced Ring + LL128",
+          "test_filter": "Reduce.OutOfPlace"
+        },
+        {
+          "name": "Reduce.OutOfPlaceGraph_RingLL128",
+          "description": "Reduce out-of-place graph under forced Ring + LL128",
+          "test_filter": "Reduce.OutOfPlaceGraph"
+        },
+        {
+          "name": "Reduce.InPlace_RingLL128",
+          "description": "Reduce in-place under forced Ring + LL128",
+          "test_filter": "Reduce.InPlace"
+        },
+        {
+          "name": "Reduce.InPlaceGraph_RingLL128",
+          "description": "Reduce in-place graph under forced Ring + LL128",
+          "test_filter": "Reduce.InPlaceGraph"
+        },
+        {
+          "name": "Reduce.ManagedMem_RingLL128",
+          "description": "Reduce managed memory under forced Ring + LL128",
+          "test_filter": "Reduce.ManagedMem"
+        },
+        {
+          "name": "Reduce.ManagedMemGraph_RingLL128",
+          "description": "Reduce managed memory graph under forced Ring + LL128",
+          "test_filter": "Reduce.ManagedMemGraph"
+        }
+      ]
+    },
     "debug_tests": {
       "is_gtest": true,
       "binary": "rccl-UnitTests",
@@ -6045,6 +6095,12 @@
       "name": "Unit Tests - Standard Collectives",
       "description": "Basic collective operation tests",
       "config": "unit_tests_standard",
+      "enabled": true
+    },
+    {
+      "name": "Unit Tests - Reduce (Ring + LL128 forced)",
+      "description": "Reduce gtests on 2 to 8 GPUs with NCCL_ALGO=Ring NCCL_PROTO=LL128. Auto tuning never picks LL128 for Reduce at these sizes, so RunWorkColl<Reduce, RING, LL128> runs only here",
+      "config": "unit_tests_reduce_ring_ll128",
       "enabled": true
     },
     {

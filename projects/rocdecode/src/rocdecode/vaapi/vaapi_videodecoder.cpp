@@ -256,12 +256,17 @@ rocDecStatus VaapiVideoDecoder::InitializeDecoder() {
     return rocdec_status;
 }
 
-rocDecStatus VaapiVideoDecoder::SubmitDecode(RocdecPicParams *pPicParams) {
+rocDecStatus VaapiVideoDecoder::SubmitDecode(const RocdecPicParams *pPicParams) {
     FunctionEntryLogWithArgs(g_rocdec_logger, RocDecFmtPtr(pPicParams));
     void *pic_params_ptr, *iq_matrix_ptr, *slice_params_ptr;
     uint32_t pic_params_size, iq_matrix_size, slice_params_size;
     bool scaling_list_enabled = false;
     VASurfaceID curr_surface_id;
+    // The picture indices are converted to VA surface IDs in this copy, so the caller's RocdecPicParams is only read,
+    // whether the call succeeds or fails, and can be submitted again (to retry, or to another decoder).
+    auto va_pic_params = pPicParams->pic_params;
+    // VA surface IDs of the AV1 anchor frames, since anchor_frames_list points to the caller's array
+    std::vector<int> va_anchor_frames;
 
     if (!IsConfigured()) {
         ErrorLog(g_rocdec_logger, "The VAAPI decoder has no valid configuration; a previous reconfiguration failed.");
@@ -279,21 +284,21 @@ rocDecStatus VaapiVideoDecoder::SubmitDecode(RocdecPicParams *pPicParams) {
     // Upload data buffers
     switch (decoder_create_info_.codec_type) {
         case rocDecVideoCodec_HEVC: {
-            pPicParams->pic_params.hevc.curr_pic.pic_idx = curr_surface_id;
+            va_pic_params.hevc.curr_pic.pic_idx = curr_surface_id;
             for (int i = 0; i < 15; i++) {
-                if (pPicParams->pic_params.hevc.ref_frames[i].pic_idx != 0xFF) {
-                    if (pPicParams->pic_params.hevc.ref_frames[i].pic_idx >= va_surface_ids_.size() || pPicParams->pic_params.hevc.ref_frames[i].pic_idx < 0) {
+                if (va_pic_params.hevc.ref_frames[i].pic_idx != 0xFF) {
+                    if (va_pic_params.hevc.ref_frames[i].pic_idx >= va_surface_ids_.size() || va_pic_params.hevc.ref_frames[i].pic_idx < 0) {
                         ErrorLog(g_rocdec_logger, "Reference frame index exceeded the VAAPI surface pool limit.");
                         FunctionExitLog(g_rocdec_logger);
                         return ROCDEC_INVALID_PARAMETER;
                     }
-                    pPicParams->pic_params.hevc.ref_frames[i].pic_idx = va_surface_ids_[pPicParams->pic_params.hevc.ref_frames[i].pic_idx];
+                    va_pic_params.hevc.ref_frames[i].pic_idx = va_surface_ids_[va_pic_params.hevc.ref_frames[i].pic_idx];
                 }
             }
-            pic_params_ptr = (void*)&pPicParams->pic_params.hevc;
+            pic_params_ptr = (void*)&va_pic_params.hevc;
             pic_params_size = sizeof(RocdecHevcPicParams);
 
-            if (pPicParams->pic_params.hevc.pic_fields.bits.scaling_list_enabled_flag) {
+            if (va_pic_params.hevc.pic_fields.bits.scaling_list_enabled_flag) {
                 scaling_list_enabled = true;
                 iq_matrix_ptr = (void*)&pPicParams->iq_matrix.hevc;
                 iq_matrix_size = sizeof(RocdecHevcIQMatrix);
@@ -312,18 +317,18 @@ rocDecStatus VaapiVideoDecoder::SubmitDecode(RocdecPicParams *pPicParams) {
         }
 
         case rocDecVideoCodec_AVC: {
-            pPicParams->pic_params.avc.curr_pic.pic_idx = curr_surface_id;
+            va_pic_params.avc.curr_pic.pic_idx = curr_surface_id;
             for (int i = 0; i < 16; i++) {
-                if (pPicParams->pic_params.avc.ref_frames[i].pic_idx != 0xFF) {
-                    if (pPicParams->pic_params.avc.ref_frames[i].pic_idx >= va_surface_ids_.size() || pPicParams->pic_params.avc.ref_frames[i].pic_idx < 0) {
+                if (va_pic_params.avc.ref_frames[i].pic_idx != 0xFF) {
+                    if (va_pic_params.avc.ref_frames[i].pic_idx >= va_surface_ids_.size() || va_pic_params.avc.ref_frames[i].pic_idx < 0) {
                         ErrorLog(g_rocdec_logger, "Reference frame index exceeded the VAAPI surface pool limit.");
                         FunctionExitLog(g_rocdec_logger);
                         return ROCDEC_INVALID_PARAMETER;
                     }
-                    pPicParams->pic_params.avc.ref_frames[i].pic_idx = va_surface_ids_[pPicParams->pic_params.avc.ref_frames[i].pic_idx];
+                    va_pic_params.avc.ref_frames[i].pic_idx = va_surface_ids_[va_pic_params.avc.ref_frames[i].pic_idx];
                 }
             }
-            pic_params_ptr = (void*)&pPicParams->pic_params.avc;
+            pic_params_ptr = (void*)&va_pic_params.avc;
             pic_params_size = sizeof(RocdecAvcPicParams);
 
             scaling_list_enabled = true;
@@ -343,16 +348,16 @@ rocDecStatus VaapiVideoDecoder::SubmitDecode(RocdecPicParams *pPicParams) {
 
         case rocDecVideoCodec_VP9: {
             for (int i = 0; i < 8; i++) {
-                if (pPicParams->pic_params.vp9.reference_frames[i] != 0xFF) {
-                    if (pPicParams->pic_params.vp9.reference_frames[i] >= va_surface_ids_.size()) {
+                if (va_pic_params.vp9.reference_frames[i] != 0xFF) {
+                    if (va_pic_params.vp9.reference_frames[i] >= va_surface_ids_.size()) {
                         ErrorLog(g_rocdec_logger, "Reference frame index exceeded the VAAPI surface pool limit.");
                         FunctionExitLog(g_rocdec_logger);
                         return ROCDEC_INVALID_PARAMETER;
                     }
-                    pPicParams->pic_params.vp9.reference_frames[i] = va_surface_ids_[pPicParams->pic_params.vp9.reference_frames[i]];
+                    va_pic_params.vp9.reference_frames[i] = va_surface_ids_[va_pic_params.vp9.reference_frames[i]];
                 }
             }
-            pic_params_ptr = (void*)&pPicParams->pic_params.vp9;
+            pic_params_ptr = (void*)&va_pic_params.vp9;
             pic_params_size = sizeof(RocdecVp9PicParams);
             slice_params_ptr = (void*)pPicParams->slice_params.vp9;
             slice_params_size = sizeof(RocdecVp9SliceParams);
@@ -365,38 +370,43 @@ rocDecStatus VaapiVideoDecoder::SubmitDecode(RocdecPicParams *pPicParams) {
         }
 
         case rocDecVideoCodec_AV1: {
-            pPicParams->pic_params.av1.current_frame = curr_surface_id;
+            va_pic_params.av1.current_frame = curr_surface_id;
 
-            if (pPicParams->pic_params.av1.current_display_picture != 0xFF) {
-                if (pPicParams->pic_params.av1.current_display_picture >= va_surface_ids_.size() || pPicParams->pic_params.av1.current_display_picture < 0) {
+            if (va_pic_params.av1.current_display_picture != 0xFF) {
+                if (va_pic_params.av1.current_display_picture >= va_surface_ids_.size() || va_pic_params.av1.current_display_picture < 0) {
                     ErrorLog(g_rocdec_logger, "Current display picture index exceeded the VAAPI surface pool limit.");
                     FunctionExitLog(g_rocdec_logger);
                     return ROCDEC_INVALID_PARAMETER;
                 }
-                pPicParams->pic_params.av1.current_display_picture = va_surface_ids_[pPicParams->pic_params.av1.current_display_picture];
+                va_pic_params.av1.current_display_picture = va_surface_ids_[va_pic_params.av1.current_display_picture];
             }
 
-            for (int i = 0; i < pPicParams->pic_params.av1.anchor_frames_num; i++) {
-                if (pPicParams->pic_params.av1.anchor_frames_list[i] >= va_surface_ids_.size() || pPicParams->pic_params.av1.anchor_frames_list[i] < 0) {
-                    ErrorLog(g_rocdec_logger, "Anchor frame index exceeded the VAAPI surface pool limit.");
-                    FunctionExitLog(g_rocdec_logger);
-                    return ROCDEC_INVALID_PARAMETER;
+            if (va_pic_params.av1.anchor_frames_num > 0) {
+                va_anchor_frames.resize(va_pic_params.av1.anchor_frames_num);
+                for (int i = 0; i < va_pic_params.av1.anchor_frames_num; i++) {
+                    int anchor_frame_idx = pPicParams->pic_params.av1.anchor_frames_list[i];
+                    if (anchor_frame_idx >= va_surface_ids_.size() || anchor_frame_idx < 0) {
+                        ErrorLog(g_rocdec_logger, "Anchor frame index exceeded the VAAPI surface pool limit.");
+                        FunctionExitLog(g_rocdec_logger);
+                        return ROCDEC_INVALID_PARAMETER;
+                    }
+                    va_anchor_frames[i] = va_surface_ids_[anchor_frame_idx];
                 }
-                pPicParams->pic_params.av1.anchor_frames_list[i] = va_surface_ids_[pPicParams->pic_params.av1.anchor_frames_list[i]];
+                va_pic_params.av1.anchor_frames_list = va_anchor_frames.data();
             }
 
             for (int i = 0; i < 8; i++) {
-                if (pPicParams->pic_params.av1.ref_frame_map[i] != 0xFF) {
-                    if (pPicParams->pic_params.av1.ref_frame_map[i] >= va_surface_ids_.size() || pPicParams->pic_params.av1.ref_frame_map[i] < 0) {
+                if (va_pic_params.av1.ref_frame_map[i] != 0xFF) {
+                    if (va_pic_params.av1.ref_frame_map[i] >= va_surface_ids_.size() || va_pic_params.av1.ref_frame_map[i] < 0) {
                         ErrorLog(g_rocdec_logger, "Reference frame index exceeded the VAAPI surface pool limit.");
                         FunctionExitLog(g_rocdec_logger);
                         return ROCDEC_INVALID_PARAMETER;
                     }
-                    pPicParams->pic_params.av1.ref_frame_map[i] = va_surface_ids_[pPicParams->pic_params.av1.ref_frame_map[i]];
+                    va_pic_params.av1.ref_frame_map[i] = va_surface_ids_[va_pic_params.av1.ref_frame_map[i]];
                 }
             }
 
-            pic_params_ptr = (void*)&pPicParams->pic_params.av1;
+            pic_params_ptr = (void*)&va_pic_params.av1;
             pic_params_size = sizeof(RocdecAv1PicParams);
 
             slice_params_ptr = (void*)pPicParams->slice_params.av1;
