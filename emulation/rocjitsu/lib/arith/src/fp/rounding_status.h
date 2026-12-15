@@ -56,13 +56,13 @@ inline uint32_t rounding_causes(uint64_t exact, uint32_t result, unsigned roundi
     magnitude += unit;
   }
   if (magnitude > largest) {
-    return RJ_ARITH_EXCEPTION_OVERFLOW | RJ_ARITH_EXCEPTION_INEXACT;
+    return RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
   }
   if (widen_bits_f64<Half>(result) == exact) {
     return 0;
   }
-  return RJ_ARITH_EXCEPTION_INEXACT |
-         (magnitude < smallest_normal ? RJ_ARITH_EXCEPTION_UNDERFLOW : 0);
+  return RJ_INTERNAL_ARITH_EXCEPTION_INEXACT |
+         (magnitude < smallest_normal ? RJ_INTERNAL_ARITH_EXCEPTION_UNDERFLOW : 0);
 }
 
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE

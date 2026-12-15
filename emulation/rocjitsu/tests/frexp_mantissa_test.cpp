@@ -16,8 +16,11 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna2/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna4/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/instruction.h"
@@ -155,7 +158,12 @@ TEST(FrexpMantissa, Arithmetic) {
       if ((cdna && !cdna5_family && lanes == 32) || (cdna5_family && lanes == 64)) {
         continue;
       }
-      for (auto semantics : {ArithmeticSemantics::Loose}) {
+      for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+                             ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+        // CDNA entries are numeric-only and reject explicit FP status reporting.
+        if (cdna && semantics == ArithmeticSemantics::BitExactStrictWithFpStatus) {
+          continue;
+        }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
         config.arithmetic = {semantics};
@@ -244,7 +252,9 @@ TEST(FrexpMantissa, Arithmetic) {
                   decode_valid(dpp && wide ? *wide_decoder : *decoder, words.data()));
               ASSERT_NE(instruction, nullptr);
               ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
-              EXPECT_EQ(wave->trapsts(), 0x100U);
+              uint32_t expected_status = 0x100;
+              const bool gfx10 = family.arch == rocjitsu::IsaFamily::Rdna1 ||
+                                 family.arch == rocjitsu::IsaFamily::Rdna2;
               for (int lane = 0; lane < lanes; ++lane) {
                 uint64_t expected = 0;
                 for (int word = 0; word < (wide ? 2 : 1); ++word) {
@@ -266,6 +276,12 @@ TEST(FrexpMantissa, Arithmetic) {
                   }
                   const bool flush =
                       !((wide ? wave->fp_denorm_mode_f16_f64() : wave->fp_denorm_mode_f32()) & 1);
+                  if (gfx10 && !wave->dx10_clamp() && !sample.modifiers &&
+                      semantics == ArithmeticSemantics::BitExactStrictWithFpStatus) {
+                    expected_status |=
+                        rocjitsu::test::decomposition_input_causes(bits, wide, flush, true);
+                  }
+
                   const auto mantissa = reference(bits, wide, flush);
                   const uint32_t omod = sample.modifiers ? 3 : 0;
                   const bool modern = family.arch == rocjitsu::IsaFamily::Rdna4 ||
@@ -276,9 +292,16 @@ TEST(FrexpMantissa, Arithmetic) {
                       modern || (!wave->ieee_mode() && !(denorm & 2)) ? omod : 0,
                       wide ? wave->fp_round_mode_f16_f64() : wave->fp_round_mode_f32(),
                       sample.modifiers == 2, modern || wave->dx10_clamp()};
-                  const bool preserve_snan = family.arch == rocjitsu::IsaFamily::Cdna4 && !wide &&
-                                             !sdwa && !wave->ieee_mode() &&
-                                             (uint32_t(bits) & 0x7fffffffU) > 0x7f800000U;
+                  // MI300X and MI350X also keep an F64 sNaN at IEEE=0.
+                  const bool cdna3_or_4 = family.arch == rocjitsu::IsaFamily::Cdna3 ||
+                                          family.arch == rocjitsu::IsaFamily::Cdna4;
+                  const bool gfx10_strict = gfx10 && semantics != ArithmeticSemantics::Loose;
+                  const bool preserve_snan =
+                      !sdwa && !wave->ieee_mode() &&
+                      (wide ? (cdna3_or_4 || gfx10_strict) &&
+                                  (bits & 0x7fffffffffffffffULL) > 0x7ff0000000000000ULL
+                            : (family.arch == rocjitsu::IsaFamily::Cdna4 || gfx10_strict) &&
+                                  (uint32_t(bits) & 0x7fffffffU) > 0x7f800000U);
                   const auto value =
                       preserve_snan ? ((output.clamp && output.nan_to_zero) ? 0ULL : bits)
                       : wide        ? std::bit_cast<uint64_t>(rocjitsu::test::finish_floating(
@@ -293,6 +316,7 @@ TEST(FrexpMantissa, Arithmetic) {
                       << "lane=" << lane << " word=" << word;
                 }
               }
+              EXPECT_EQ(wave->trapsts(), expected_status);
             }
           }
         }
@@ -301,5 +325,61 @@ TEST(FrexpMantissa, Arithmetic) {
     }
   }
 }
+
+// Raw gfx1036 and gfx1201 rows distinguish each selection stage and infinity
+// from a quiet NaN in FREXP. Execute the actual scalar-mask/payload encodings.
+TEST(RdnaSelectionAndFrexp, CapturedFp32Status) {
+  for (auto arch : {IsaFamily::Rdna2, IsaFamily::Rdna4}) {
+    ComputeUnitCore::Config config{};
+    config.arch = arch;
+    config.arithmetic = {ArithmeticSemantics::BitExactStrictWithFpStatus};
+    config.num_wf_slots = 1;
+    config.sgprs_per_wf = 104;
+    config.vgprs_per_wf = 8;
+    GpuMemory memory("captured_fp32");
+    L2Cache cache("captured_fp32");
+    auto cu = ComputeUnitCore::create("captured_fp32", config, &memory, &cache);
+    auto decoder = Decoder::create(arch);
+    auto *wave = cu->dispatch_wf(0, 0, 104, 8, 64);
+    ASSERT_NE(wave, nullptr);
+    auto base = wave->vgpr_alloc().base;
+    auto issue = [&](auto words, unsigned mode) {
+      wave->set_mode_raw(mode);
+      wave->set_exec(uint64_t(1) << 63);
+      wave->set_trapsts(0x100);
+      auto inst = decoder->decode_window(words);
+      ASSERT_TRUE(inst.succeeded());
+      ASSERT_TRUE(cu->execute_instruction(inst.value().get(), *wave).succeeded());
+    };
+    bool legacy = arch == IsaFamily::Rdna2;
+    for (const auto &sample : std::array<std::array<uint32_t, 3>, 3>{
+             {{0x7fc00001, 0x2f0, 2}, {0x7f800001, 0xf0, 3}, {0x7f800001, 0x2f0, 1}}}) {
+      cu->write_vgpr(base, 63, sample[0]);
+      cu->write_vgpr(base + 1, 63, 1);
+      cu->write_vgpr(base + 2, 63, 0);
+      auto words = legacy ? rdna2::build_vop3(rdna2::kVMin3F32Vop3,
+                                              {.vdst = 3, .src0 = 256, .src1 = 257, .src2 = 258})
+                          : rdna4::build_vop3(rdna4::kVMin3NumF32Vop3,
+                                              {.vdst = 3, .src0 = 256, .src1 = 257, .src2 = 258});
+      issue(words, sample[1]);
+      EXPECT_EQ(wave->trapsts(),
+                0x100u | (legacy ? sample[2] : (sample[0] == 0x7fc00001 ? 2u : 3u)));
+    }
+    for (bool mantissa : {false, true}) {
+      cu->write_vgpr(base, 63, 0x7f800000);
+      auto words = legacy ? rdna2::build_vop1(mantissa ? rdna2::kVFrexpMantF32Vop1
+                                                       : rdna2::kVFrexpExpI32F32Vop1,
+                                              {.src0 = 256, .vdst = 3})
+                          : rdna4::build_vop1(mantissa ? rdna4::kVFrexpMantF32Vop1
+                                                       : rdna4::kVFrexpExpI32F32Vop1,
+                                              {.src0 = 256, .vdst = 3});
+      issue(words, 0xf0);
+      EXPECT_EQ(wave->trapsts(), 0x101u);
+      EXPECT_EQ(cu->read_vgpr(base + 3, 63), mantissa ? 0x7f800000u : 0u);
+    }
+    wave->halt();
+  }
+}
+
 } // namespace
 } // namespace rocjitsu::amdgpu

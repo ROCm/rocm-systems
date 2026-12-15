@@ -537,37 +537,45 @@ void Sysfs::write_drm_tree(const std::vector<GpuInfo> &gpus) {
            << gpu.domain << ":" << std::setw(2) << std::setfill('0') << bus << ":" << std::setw(2)
            << std::setfill('0') << dev << "." << func << "\n";
 
-    for (const std::string &entry_name : {card_name, render_name}) {
-      std::string device_dir = drm_dir_ + "/" + entry_name + "/device";
-      make_dir(device_dir + "/drm/" + card_name);
-      make_dir(device_dir + "/drm/" + render_name);
-      queue_file(device_dir + "/vendor", vendor_hex.str());
-      queue_file(device_dir + "/device", device_hex.str());
-      queue_file(device_dir + "/uevent", uevent.str());
-      // drmParseSubsystemType does readlink("subsystem") then strncmp for "/pci"
-      std::error_code error;
-      fs::create_symlink("../../../bus/pci", device_dir + "/subsystem", error);
-      if (error) {
-        util::Logger::warn("Cannot generate topology symlink: ", error.message());
-        generation_failed_ = true;
-      }
-      // drmParsePciDeviceInfo reads all five files; missing any causes -ENODEV
-      queue_file(device_dir + "/revision", revision_hex.str());
-      queue_file(device_dir + "/subsystem_vendor", vendor_hex.str());
-      queue_file(device_dir + "/subsystem_device", device_hex.str());
-      // Match DRM's memory-size attributes so runtime topology readers can
-      // discover local and CPU-visible VRAM through the sysfs overlay.
-      queue_file(device_dir + "/mem_info_vram_total", std::to_string(gpu.local_mem_size) + "\n");
-      queue_file(device_dir + "/mem_info_vis_vram_total",
-                 std::to_string(gpu.visible_vram_size) + "\n");
-      for (const auto &block : gpu.ip_versions) {
-        std::string instance_dir =
-            device_dir + "/ip_discovery/die/0/" + std::to_string(block.hardware_id) + "/0";
-        make_dir(instance_dir);
-        queue_file(instance_dir + "/major", std::to_string(block.major) + "\n");
-        queue_file(instance_dir + "/minor", std::to_string(block.minor) + "\n");
-        queue_file(instance_dir + "/revision", std::to_string(block.revision) + "\n");
-      }
+    // Both DRM nodes belong to the same PCI device. Share its attributes while
+    // keeping the card and render node directories and dev_dri files distinct.
+    const std::string device_dir = drm_dir_ + "/" + render_name + "/device";
+    make_dir(device_dir + "/drm/" + card_name);
+    make_dir(device_dir + "/drm/" + render_name);
+    queue_file(device_dir + "/vendor", vendor_hex.str());
+    queue_file(device_dir + "/device", device_hex.str());
+    queue_file(device_dir + "/uevent", uevent.str());
+    // drmParseSubsystemType does readlink("subsystem") then strncmp for "/pci"
+    std::error_code error;
+    fs::create_symlink("../../../bus/pci", device_dir + "/subsystem", error);
+    if (error) {
+      util::Logger::warn("Cannot generate topology symlink: ", error.message());
+      generation_failed_ = true;
+    }
+    // drmParsePciDeviceInfo reads all five files; missing any causes -ENODEV
+    queue_file(device_dir + "/revision", revision_hex.str());
+    queue_file(device_dir + "/subsystem_vendor", vendor_hex.str());
+    queue_file(device_dir + "/subsystem_device", device_hex.str());
+    // Match DRM's memory-size attributes so runtime topology readers can
+    // discover local and CPU-visible VRAM through the sysfs overlay.
+    queue_file(device_dir + "/mem_info_vram_total", std::to_string(gpu.local_mem_size) + "\n");
+    queue_file(device_dir + "/mem_info_vis_vram_total",
+               std::to_string(gpu.visible_vram_size) + "\n");
+    for (const auto &block : gpu.ip_versions) {
+      std::string instance_dir =
+          device_dir + "/ip_discovery/die/0/" + std::to_string(block.hardware_id) + "/0";
+      make_dir(instance_dir);
+      queue_file(instance_dir + "/major", std::to_string(block.major) + "\n");
+      queue_file(instance_dir + "/minor", std::to_string(block.minor) + "\n");
+      queue_file(instance_dir + "/revision", std::to_string(block.revision) + "\n");
+    }
+
+    const std::string card_dir = drm_dir_ + "/" + card_name;
+    make_dir(card_dir);
+    fs::create_directory_symlink("../" + render_name + "/device", card_dir + "/device", error);
+    if (error) {
+      util::Logger::warn("Cannot generate card device link: ", error.message());
+      generation_failed_ = true;
     }
   }
 

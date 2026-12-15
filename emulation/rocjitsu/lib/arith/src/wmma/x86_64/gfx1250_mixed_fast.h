@@ -5,7 +5,7 @@
 // - Vectorized C load/store and E8M0/E5M3/E4M3 scale decoding.
 // - Zero-transpose vpshufb + vpmaddubsw exact integer dot for FP4xFP4 (note: for unscaled
 //   Block == 0, integer 0 converts to +0.0f so C = -0.0f with all -0.0f products yields +0.0f,
-//   which is permitted under RJ_ARITH_SEMANTICS_LOOSE).
+//   which is permitted under RJ_INTERNAL_ARITH_SEMANTICS_LOOSE).
 // - Fast FP8/BF8/FP6/BF6/FP4 decoding and 16-row (v4) / 4x2 (v3) FMA tiling.
 #pragma once
 
@@ -72,8 +72,8 @@ inline void gfx1250_decode_scales_16(const uint32_t *const *scale_vgprs, int lan
 
 template <int M>
 inline void gfx1250_mixed_load_c(const uint32_t *const *c, uint64_t controls, float result[M][16]) {
-  const uint32_t keep = (controls & RJ_ARITH_WMMA_MIXED_ABS_C) ? 0x7fffffffU : 0xffffffffU;
-  const uint32_t negate = (controls & RJ_ARITH_WMMA_MIXED_NEG_C) ? 0x80000000U : 0U;
+  const uint32_t keep = (controls & RJ_INTERNAL_ARITH_WMMA_MIXED_ABS_C) ? 0x7fffffffU : 0xffffffffU;
+  const uint32_t negate = (controls & RJ_INTERNAL_ARITH_WMMA_MIXED_NEG_C) ? 0x80000000U : 0U;
 #if defined(RJ_ARITH_TARGET_X86_64_V4)
   const __m512i kv = _mm512_set1_epi32(int(keep));
   const __m512i nv = _mm512_set1_epi32(int(negate));
@@ -376,8 +376,9 @@ template <int Fmt> struct Gfx1250Mag6Table {
 // FP4 loads each VGPR (8 codes) once.
 template <bool InterleaveFour>
 inline void gfx1250_mixed_decode_16(const uint32_t *const *input, int format, float out[128][16]) {
-  if (format == RJ_ARITH_MATRIX_FORMAT_FP8 || format == RJ_ARITH_MATRIX_FORMAT_BF8) {
-    const bool is_bf8 = format == RJ_ARITH_MATRIX_FORMAT_BF8;
+  if (format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP8 ||
+      format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF8) {
+    const bool is_bf8 = format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF8;
     for (int k = 0; k < 128; k += 4) {
       const int reg = 4 * (k / 32) + (k % 16) / 4;
       const int lane = 16 * ((k / 16) % 2);
@@ -436,7 +437,7 @@ inline void gfx1250_mixed_decode_16(const uint32_t *const *input, int format, fl
     return;
   }
 
-  if (format == RJ_ARITH_MATRIX_FORMAT_FP4) {
+  if (format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP4) {
 #if defined(RJ_ARITH_TARGET_X86_64_V4)
     const __m512 lut =
         _mm512_setr_ps(0, 0.5f, 1, 1.5f, 2, 3, 4, 6, -0.0f, -0.5f, -1, -1.5f, -2, -3, -4, -6);
@@ -533,13 +534,14 @@ inline void gfx1250_mixed_decode_16(const uint32_t *const *input, int format, fl
       }
     }
 #else
-    constexpr int fraction = Fmt == RJ_ARITH_MATRIX_FORMAT_FP6 ? 3 : 2;
-    constexpr int bias = Fmt == RJ_ARITH_MATRIX_FORMAT_FP6 ? 1 : 3;
+    constexpr int fraction = Fmt == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP6 ? 3 : 2;
+    constexpr int bias = Fmt == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP6 ? 1 : 3;
     const __m256i mask31 = _mm256_set1_epi32(31);
     const __m256i mask32 = _mm256_set1_epi32(32);
     const __m256i exp_bias = _mm256_set1_epi32((127 - bias) << 23);
     const __m256i sub_thresh = _mm256_set1_epi32(1 << fraction);
-    const __m256 sub_scale = _mm256_set1_ps(Fmt == RJ_ARITH_MATRIX_FORMAT_FP6 ? 0x1p-3f : 0x1p-4f);
+    const __m256 sub_scale =
+        _mm256_set1_ps(Fmt == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP6 ? 0x1p-3f : 0x1p-4f);
     auto widen6 = [&](__m256i code) {
       const __m256i mag = _mm256_and_si256(code, mask31);
       const __m256i normal = _mm256_add_epi32(_mm256_slli_epi32(mag, 23 - fraction), exp_bias);
@@ -586,10 +588,10 @@ inline void gfx1250_mixed_decode_16(const uint32_t *const *input, int format, fl
     }
 #endif
   };
-  if (format == RJ_ARITH_MATRIX_FORMAT_FP6) {
-    decode_6.template operator()<RJ_ARITH_MATRIX_FORMAT_FP6>();
+  if (format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP6) {
+    decode_6.template operator()<RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP6>();
   } else {
-    decode_6.template operator()<RJ_ARITH_MATRIX_FORMAT_BF6>();
+    decode_6.template operator()<RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF6>();
   }
 }
 
@@ -599,9 +601,9 @@ void gfx1250_mixed_fast_kernel(uint64_t controls, uint32_t *const *d, const uint
                                const uint32_t *const *b, const uint32_t *const *c,
                                const uint32_t *const *scale_a = nullptr,
                                const uint32_t *const *scale_b = nullptr) {
-  const int fa = M == 32 ? RJ_ARITH_MATRIX_FORMAT_FP4 : int(controls & 7);
-  const int fb = M == 32 ? RJ_ARITH_MATRIX_FORMAT_FP4 : int((controls >> 3) & 7);
-  if (fa == RJ_ARITH_MATRIX_FORMAT_FP4 && fb == RJ_ARITH_MATRIX_FORMAT_FP4) {
+  const int fa = M == 32 ? RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP4 : int(controls & 7);
+  const int fb = M == 32 ? RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP4 : int((controls >> 3) & 7);
+  if (fa == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP4 && fb == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP4) {
     gfx1250_fp4_exact_int_kernel<M, Block>(controls, d, a, b, c, scale_a, scale_b);
     return;
   }

@@ -2092,9 +2092,9 @@ bool KernelBlitManager::writeBufferRect(const void* srcHost, device::Memory& dst
     amd::Memory* amdMemory = pinHostMemory(srcHost, pinSize, partial);
 
     if (amdMemory == NULL) {
-      // Force SW copy
-      result = HostBlitManager::writeBufferRect(srcHost, dstMemory, hostRect, bufRect, size, entire,
-                                                copyMetadata);
+      // Pinning can fail (e.g. read-only pages); stage instead, dst is not CPU-mappable
+      result = DmaBlitManager::writeBufferRect(srcHost, dstMemory, hostRect, bufRect, size, entire,
+                                               copyMetadata);
       synchronize();
       return result;
     }
