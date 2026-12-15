@@ -463,15 +463,10 @@ discover_text_function_symbol_extents(const AmdGpuCodeObject &object) {
     const size_t explicit_first = first + (has_zero ? 1 : 0);
     for (size_t index = explicit_first; index < next; ++index)
       append_extent(start, candidates[index].size, false);
-    if (has_zero) {
-      if (next - explicit_first == 1) {
-        // A unique explicit size remains authoritative even when invalid. Reject
-        // that resulting extent rather than inventing a different fallback.
-        append_extent(start, candidates[explicit_first].size, false);
-      } else {
-        const uint64_t end = next < candidates.size() ? candidates[next].start_offset : text_size;
-        append_extent(start, end - start, true);
-      }
+    // A unique explicit size remains authoritative even when the loop rejects it.
+    if (has_zero && next - explicit_first != 1) {
+      const uint64_t end = next < candidates.size() ? candidates[next].start_offset : text_size;
+      append_extent(start, end - start, true);
     }
     first = next;
   }

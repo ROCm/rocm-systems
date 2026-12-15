@@ -49,7 +49,6 @@ struct OrdinaryAcquireSite {
   uint64_t container_entry = 0;
   uint64_t container_size = 0;
   std::string container_name;
-  std::optional<uint64_t> polling_loop_header;
   std::vector<OrdinaryAcquireMember> cache_members;
   std::vector<OrdinaryAcquireMember> wait_members;
   std::vector<FaultMutationOwner> affected_owners;

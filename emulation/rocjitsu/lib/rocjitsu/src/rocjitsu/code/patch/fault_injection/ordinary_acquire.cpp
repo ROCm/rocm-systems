@@ -195,9 +195,10 @@ bool completes_global_loads(const AcquirePoint &point) {
          (form == "s_wait_loadcnt_dscnt" && (word & ~0x3fu) == 0xbfc80000u);
 }
 
-bool compatible_endpoints(const AcquirePoint &load, const AcquirePoint &cache) {
-  return load.exact && cache.exact && load.container && cache.container && !load.owners.empty() &&
-         load.owners == cache.owners;
+// Each path proof decides where a function boundary is permitted.
+bool compatible_endpoints(const AcquirePoint &source, const AcquirePoint &destination) {
+  return source.exact && destination.exact && source.container && destination.container &&
+         !source.owners.empty() && source.owners == destination.owners;
 }
 
 bool bounded_bookkeeping(const Instruction &instruction) {
@@ -219,7 +220,6 @@ bool bounded_bookkeeping(const Instruction &instruction) {
 
 struct AcquirePathProof {
   OrdinaryAcquirePath kind = OrdinaryAcquirePath::SameBlock;
-  std::optional<uint64_t> loop_header;
   std::vector<OrdinaryAcquireMember> waits;
   std::vector<uint64_t> proof_offsets;
 };
@@ -352,7 +352,6 @@ std::optional<AcquirePathProof> prove_acquire_path(const AcquirePoint &load,
       proof.waits.empty())
     return std::nullopt;
   proof.kind = OrdinaryAcquirePath::ExactSelfLoopExit;
-  proof.loop_header = source.start_offset();
   proof.proof_offsets.push_back(terminator->src_loc());
   return proof;
 }
@@ -535,8 +534,7 @@ FailureOr<OrdinaryAcquireInventory> discover_ordinary_acquires(const FaultMutati
          candidate != points.end() && candidate->first - load_end <= kMaximumBookkeepingBytes;
          ++candidate) {
       const AcquirePoint &cache = candidate->second;
-      if (profile->classify_cache(cache.instruction->mnemonic()) != AcquireCacheKind::Single ||
-          !compatible_endpoints(load, cache))
+      if (profile->classify_cache(cache.instruction->mnemonic()) != AcquireCacheKind::Single)
         continue;
       if (cache.instruction->mnemonic() == "global_inv") {
         const std::optional<uint32_t> cache_scope = modern_invalidate_scope(cache);
@@ -572,7 +570,6 @@ FailureOr<OrdinaryAcquireInventory> discover_ordinary_acquires(const FaultMutati
                                 .container_entry = load.container->begin,
                                 .container_size = load.container->size,
                                 .container_name = std::string(load.container->name),
-                                .polling_loop_header = association->proof.loop_header,
                                 .cache_members = {},
                                 .wait_members = association->proof.waits,
                                 .affected_owners = load.owners};

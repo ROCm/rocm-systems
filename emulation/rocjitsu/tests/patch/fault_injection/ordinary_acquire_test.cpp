@@ -99,7 +99,6 @@ TEST_P(FaultOrdinaryAcquire, SameBlockKeepsExactLoadWaitCacheAndMatchingScopes) 
     EXPECT_EQ(site.container_entry, 0u);
     EXPECT_EQ(site.container_size, function_size);
     EXPECT_EQ(site.container_name, "test_kernel");
-    EXPECT_FALSE(site.polling_loop_header);
     ASSERT_EQ(site.cache_members.size(), 1u);
     EXPECT_EQ(site.cache_members.front().offset, 20u);
     EXPECT_EQ(site.cache_members.front().instruction_size, 12u);
@@ -324,7 +323,6 @@ TEST_P(FaultOrdinaryAcquire, ExactFallthroughCanJoinAnAdditionalCachePredecessor
   if (cdna5) {
     EXPECT_EQ(site.wait_members.back().offset, 36u);
   }
-  EXPECT_FALSE(site.polling_loop_header);
 }
 
 TEST_P(FaultOrdinaryAcquire, OriginalPollingLoopAndBoundedAddressBookkeepingAreRetained) {
@@ -340,8 +338,6 @@ TEST_P(FaultOrdinaryAcquire, OriginalPollingLoopAndBoundedAddressBookkeepingAreR
     const OrdinaryAcquireSite &site = found.value().sites().front();
     EXPECT_EQ(site.offset, prefix_words * 4);
     EXPECT_EQ(site.path, OrdinaryAcquirePath::ExactSelfLoopExit);
-    ASSERT_TRUE(site.polling_loop_header);
-    EXPECT_EQ(*site.polling_loop_header, 0u);
     ASSERT_EQ(site.cache_members.size(), 1u);
     EXPECT_EQ(site.cache_members.front().offset, prefix_words * 4 + 40);
     ASSERT_EQ(site.wait_members.size(), cdna5 ? 2u : 1u);
@@ -1036,7 +1032,7 @@ TEST(FaultOrdinaryAcquireIdentity, SnapshotForeignContextAndExpiredMetadataAreIn
 TEST(FaultOrdinaryAcquireIdentity,
      TargetsWithoutAnAcquireProfileAndDefaultInventoryFailExplicitly) {
   std::vector<uint8_t> image = test::make_amdgpu_kernel_elf(
-      {build_s_endpgm(IsaFamily::Cdna4).value()}, 0, 3, EF_AMDGPU_MACH_AMDGCN_GFX950);
+      {build_s_endpgm(IsaFamily::Cdna2).value()}, 0, 3, EF_AMDGPU_MACH_AMDGCN_GFX90A);
   image[EI_DATA] = ELFDATA2LSB;
   image[EI_ABIVERSION] = ELFABIVERSION_AMDGPU_HSA_V5;
   const FaultMutationContext context(image);
@@ -1055,27 +1051,46 @@ TEST_P(FaultOrdinaryAcquire, ExactFallthroughCanCrossAFunctionBoundaryBeforeInva
   const std::vector<uint32_t> later_acquire = test::ordinary_acquire_words(fixture.arch, 2, 4);
   const uint64_t later_load_offset = cdna5 ? 44 : 40;
   const uint64_t text_end = cdna5 ? 80 : 72;
-  for (bool fallthrough : {false, true}) {
-    SCOPED_TRACE(fallthrough);
-    // Target the second function at 24, where bookkeeping precedes the invalidate.
-    // The control reaches the same leader via an explicit branch at byte 20.
-    const uint32_t gap =
-        fallthrough ? test::kOrdinaryDelay : build_s_branch(0, fixture.arch).value();
-    std::vector<uint32_t> words{test::ordinary_vccz_branch(5, fixture.arch)};
-    words.insert(words.end(), load.begin(), load.end());
-    words.insert(words.end(), {test::kOrdinaryWaitLoadZero, gap, nop});
-    words.insert(words.end(), test::kOrdinaryAcquireCache.begin(),
-                 test::kOrdinaryAcquireCache.end());
-    test::append_ordinary_invalidate_wait(words, fixture.arch);
-    words.insert(words.end(), later_acquire.begin(), later_acquire.end());
-    words.push_back(build_s_endpgm(fixture.arch).value());
-    ASSERT_EQ(words.size() * sizeof(uint32_t), text_end);
+  constexpr uint64_t kBranchOffset = 20;
+  constexpr uint64_t kBoundaryOffset = 24;
+  // The entry branch makes byte 24 a block leader. Both fallthrough cases
+  // have identical instructions and differ only in function symbols.
+  std::vector<uint32_t> fallthrough_words{test::ordinary_vccz_branch(5, fixture.arch)};
+  fallthrough_words.insert(fallthrough_words.end(), load.begin(), load.end());
+  fallthrough_words.insert(fallthrough_words.end(),
+                           {test::kOrdinaryWaitLoadZero, test::kOrdinaryDelay, nop});
+  fallthrough_words.insert(fallthrough_words.end(), test::kOrdinaryAcquireCache.begin(),
+                           test::kOrdinaryAcquireCache.end());
+  test::append_ordinary_invalidate_wait(fallthrough_words, fixture.arch);
+  fallthrough_words.insert(fallthrough_words.end(), later_acquire.begin(), later_acquire.end());
+  fallthrough_words.push_back(build_s_endpgm(fixture.arch).value());
+  ASSERT_EQ(fallthrough_words.size() * sizeof(uint32_t), text_end);
+  std::vector<uint32_t> branch_words = fallthrough_words;
+  branch_words[kBranchOffset / sizeof(uint32_t)] = build_s_branch(0, fixture.arch).value();
+
+  struct TestLayout {
+    std::string_view name;
+    bool fallthrough;
+    bool split_functions;
+  };
+  constexpr std::array<TestLayout, 3> layouts = {{
+      {.name = "single extent fallthrough", .fallthrough = true, .split_functions = false},
+      {.name = "split extent fallthrough", .fallthrough = true, .split_functions = true},
+      {.name = "split extent explicit branch", .fallthrough = false, .split_functions = true},
+  }};
+  for (const TestLayout &layout : layouts) {
+    SCOPED_TRACE(layout.name);
+    const std::vector<uint32_t> &words = layout.fallthrough ? fallthrough_words : branch_words;
     std::vector<uint8_t> image = test::make_amdgpu_kernel_elf(
         words, 0, 3, fixture.machine, 3, 0, false, false, false, false, fixture.wave == 32);
     image[EI_DATA] = ELFDATA2LSB;
     image[EI_ABIVERSION] = ELFABIVERSION_AMDGPU_HSA_V5;
-    ASSERT_TRUE(test::add_ordinary_function_symbol(image, 0, 24, "test_kernel"));
-    ASSERT_TRUE(test::add_ordinary_function_symbol(image, 24, text_end - 24, "cache_helper"));
+    const uint64_t load_extent_size = layout.split_functions ? kBoundaryOffset : text_end;
+    ASSERT_TRUE(test::add_ordinary_function_symbol(image, 0, load_extent_size, "test_kernel"));
+    if (layout.split_functions) {
+      ASSERT_TRUE(test::add_ordinary_function_symbol(image, kBoundaryOffset,
+                                                     text_end - kBoundaryOffset, "cache_helper"));
+    }
 
     const std::shared_ptr<const AmdGpuCodeObject> ownership_source =
         std::make_shared<AmdGpuCodeObject>(image.data(), image.size());
@@ -1094,8 +1109,11 @@ TEST_P(FaultOrdinaryAcquire, ExactFallthroughCanCrossAFunctionBoundaryBeforeInva
     EXPECT_EQ(load_owners->front(), cache_owners->front());
 
     const FaultMutationContext context(image);
-    ASSERT_TRUE(has_function_range(context.source(), 0, 24));
-    ASSERT_TRUE(has_function_range(context.source(), 24, text_end - 24));
+    ASSERT_TRUE(has_function_range(context.source(), 0, load_extent_size));
+    if (layout.split_functions) {
+      ASSERT_TRUE(
+          has_function_range(context.source(), kBoundaryOffset, text_end - kBoundaryOffset));
+    }
     ASSERT_TRUE(source_instruction_matches(context, 4, load, "global_load_b32"));
     ASSERT_TRUE(source_instruction_matches(context, 24, std::span(&nop, 1), "s_nop"));
     ASSERT_TRUE(source_instruction_matches(context, 28, test::kOrdinaryAcquireCache, "global_inv"));
@@ -1107,30 +1125,30 @@ TEST_P(FaultOrdinaryAcquire, ExactFallthroughCanCrossAFunctionBoundaryBeforeInva
     const std::span<BasicBlock *const>::iterator block =
         std::ranges::find(flow->blocks, 4u, &BasicBlock::start_offset);
     ASSERT_NE(block, flow->blocks.end());
-    ASSERT_EQ((*block)->end_offset(), 24u);
-    ASSERT_EQ((*block)->has_terminator(), !fallthrough);
+    ASSERT_EQ((*block)->end_offset(), kBoundaryOffset);
+    ASSERT_EQ((*block)->has_terminator(), !layout.fallthrough);
     ASSERT_EQ((*block)->successors().size(), 1u);
-    EXPECT_EQ((*block)->successors().front()->start_offset(), 24u);
-    if (!fallthrough) {
+    EXPECT_EQ((*block)->successors().front()->start_offset(), kBoundaryOffset);
+    if (!layout.fallthrough) {
       EXPECT_EQ((*block)->terminator()->mnemonic(), "s_branch");
-      EXPECT_EQ((*block)->terminator()->src_loc(), 20u);
+      EXPECT_EQ((*block)->terminator()->src_loc(), kBranchOffset);
     }
 
     FaultMutationError error;
     const FailureOr<OrdinaryAcquireInventory> found =
         discover_ordinary_acquires(context, "test_kernel", error);
     ASSERT_TRUE(found.succeeded()) << error.message;
-    EXPECT_EQ(found.value().sites().size(), fallthrough ? 2u : 1u);
+    EXPECT_EQ(found.value().sites().size(), layout.fallthrough ? 2u : 1u);
     const FailureOr<OrdinaryAcquireSelection> selected =
         select_ordinary_acquire(found.value(), {}, error);
     ASSERT_TRUE(selected.succeeded()) << error.message;
     const OrdinaryAcquireSite &site = selected.value().site();
-    ASSERT_EQ(site.offset, fallthrough ? 4u : later_load_offset);
-    if (!fallthrough)
+    ASSERT_EQ(site.offset, layout.fallthrough ? 4u : later_load_offset);
+    if (!layout.fallthrough)
       continue;
     EXPECT_EQ(site.path, OrdinaryAcquirePath::ExactFallthroughJoin);
     EXPECT_EQ(site.container_entry, 0u);
-    EXPECT_EQ(site.container_size, 24u);
+    EXPECT_EQ(site.container_size, load_extent_size);
     EXPECT_EQ(site.container_name, "test_kernel");
     ASSERT_EQ(site.affected_owners.size(), 1u);
     EXPECT_EQ(site.affected_owners.front().entry, "test_kernel");
