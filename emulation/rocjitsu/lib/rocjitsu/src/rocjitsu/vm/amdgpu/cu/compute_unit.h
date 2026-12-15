@@ -324,14 +324,22 @@ public:
     uint32_t dispatch_id;
     /// Flat workgroup id within the dispatch's grid.
     uint32_t workgroup_id;
-    /// The AQL barrier bit: the dispatch waited for every earlier packet in its
-    /// queue to complete before any of its workgroups was placed.
+    /// The ordering the command processor applied: the dispatch waited for every
+    /// earlier packet in its queue to complete before any of its workgroups was
+    /// placed. An AQL dispatch takes it from its barrier bit; a PM4 dispatch,
+    /// which has no AQL header, always waits.
     bool wait_for_predecessors;
-    /// Number of XCDs the dispatch's workgroups are spread across.
+    /// Number of XCDs eligible to receive the dispatch's workgroups, counting
+    /// those whose share is empty: a one-workgroup grid fanned out across four
+    /// XCDs reports four, though only one XCD places a wave.
     uint32_t xcds;
     /// Number of the dispatch's workgroups this CU's XCD places.
     uint32_t shard_workgroups;
-    /// The workgroup's waves, in wave order, all resident on this CU.
+    /// The workgroup's waves, in wave order, all resident on this CU. Valid only
+    /// during workgroup_placed(): the span points into the command processor's
+    /// placement state, so copying the PlacedWorkgroup does not keep it alive.
+    /// A timing model that launches the waves later copies each wave pointer and
+    /// its dispatch_generation() before returning.
     std::span<Wavefront *const> waves;
   };
 
