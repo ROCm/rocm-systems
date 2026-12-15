@@ -41,10 +41,21 @@ TEST_F(ValidatedConfigTest, DirectWithSeveralDevicesOnlyWarns) {
 }
 
 #if defined(__HIP_PLATFORM_AMD__)
-TEST_F(ValidatedConfigTest, PipeNeedsExperimentalFlag) {
-  EXPECT_EQ(ncclInvalidUsage, check(RESHARD_COPY_ALGO_PIPE, NCCL_GIN_TYPE_PROXY));
-  gReshardEnableExperimental = true;
+TEST_F(ValidatedConfigTest, PipeAllowsProxyGinWithoutExperimentalFlag) {
   EXPECT_EQ(ncclSuccess, check(RESHARD_COPY_ALGO_PIPE, NCCL_GIN_TYPE_PROXY));
+}
+
+TEST_F(ValidatedConfigTest, PipeRequiresConfirmedProxyGinUnlessExperimental) {
+  EXPECT_EQ(ncclInvalidUsage, check(RESHARD_COPY_ALGO_PIPE, NCCL_GIN_TYPE_NONE));
+  EXPECT_EQ(ncclInvalidUsage, check(RESHARD_COPY_ALGO_PIPE, NCCL_GIN_TYPE_ROCSHMEM_GDA));
+  ncclCommProperties props = NCCL_COMM_PROPERTIES_INITIALIZER;
+  props.ginType = NCCL_GIN_TYPE_PROXY;
+  EXPECT_EQ(ncclInvalidUsage,
+            reshardCheckValidatedConfig("test", 0, RESHARD_COPY_ALGO_PIPE, ncclInternalError, &props, 0));
+  EXPECT_EQ(ncclInvalidUsage,
+            reshardCheckValidatedConfig("test", 0, RESHARD_COPY_ALGO_PIPE, ncclSuccess, nullptr, 0));
+  gReshardEnableExperimental = true;
+  EXPECT_EQ(ncclSuccess, check(RESHARD_COPY_ALGO_PIPE, NCCL_GIN_TYPE_ROCSHMEM_GDA));
 }
 
 TEST_F(ValidatedConfigTest, NonProxyGinNeedsExperimentalFlag) {
