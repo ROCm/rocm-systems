@@ -54,6 +54,7 @@ class ExpansionKind(Enum):
     CMP_REMOVED = auto()
     ATOMIC_FP_POLICY = auto()
     BUFFER_FORMAT_POLICY = auto()
+    PRESERVE_VDST_HALF = auto()
 
 
 @dataclass
@@ -734,16 +735,15 @@ _BUFFER_FORMAT_FAMILIES = {
 }
 
 
+# These ternaries need an expansion to retain the other half of VDST.
+_CDNA4_INTEGER_TERNARIES = frozenset(
+    ('V_MIN3_I16', 'V_MIN3_U16', 'V_MAX3_I16', 'V_MAX3_U16', 'V_MED3_I16', 'V_MED3_U16')
+)
+
+
 # These CDNA4 instructions have no semantics-preserving lowering to CDNA3.
 _CDNA4_TO_CDNA3_UNSUPPORTED = frozenset(
     (
-        # CDNA3 zeroes the untouched half of these integer ternaries.
-        'V_MIN3_I16',
-        'V_MIN3_U16',
-        'V_MAX3_I16',
-        'V_MAX3_U16',
-        'V_MED3_I16',
-        'V_MED3_U16',
         # FP32 mul/add neither reproduces gfx950's fixed-point alignment and rounding
         # nor gives the same overflow results.
         'V_DOT2_F32_BF16',
@@ -784,11 +784,17 @@ def _apply_domain_rules(
     # The translator looks up the encoding and opcode, not the mnemonic.
     # Mark every alias of a rejected instruction so none can authorize re-encoding.
     rejected_keys = set()
+    lowering_keys = set()
     if (src_isa, dst_isa) == ('cdna4', 'cdna3'):
         rejected_keys = {
             (entry.src_encoding_order, entry.src_opcode)
             for entry in entries
             if entry.src_mnemonic in _CDNA4_TO_CDNA3_UNSUPPORTED
+        }
+        lowering_keys = {
+            (entry.src_encoding_order, entry.src_opcode)
+            for entry in entries
+            if entry.src_mnemonic in _CDNA4_INTEGER_TERNARIES
         }
 
     for entry in entries:
@@ -801,6 +807,10 @@ def _apply_domain_rules(
 
         if (entry.src_encoding_order, entry.src_opcode) in rejected_keys:
             entry.action = LegalizationAction.illegal()
+            continue
+
+        if (entry.src_encoding_order, entry.src_opcode) in lowering_keys:
+            entry.action = LegalizationAction.expand(ExpansionKind.PRESERVE_VDST_HALF)
             continue
 
         # Formatted accesses need compatible descriptor/format encoding; stores

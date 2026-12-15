@@ -918,7 +918,23 @@ std::array<uint32_t, 2> make_cdna4_buffer_load_lds_words(uint16_t op, uint8_t va
 }
 
 std::vector<Cdna4ToCdna3SemanticRuleCase> cdna4_to_cdna3_semantic_rule_cases() {
+  const auto integer_ternary = [](const char *name, uint16_t source_opcode,
+                                  uint16_t target_opcode) {
+    return Cdna4ToCdna3SemanticRuleCase{
+        name,
+        cdna4::encoding::kVop3OpHi3,
+        source_opcode,
+        cdna4::build_vop3(source_opcode, {.vdst = 8, .src0 = 256, .src1 = 257, .src2 = 258}),
+        {expect_vop3(target_opcode), expect_vop2(cdna3::kVAndB32Vop2),
+         expect_vop3(cdna3::kVOrB32Vop3)}};
+  };
   return {
+      integer_ternary("VMin3I16", cdna4::kVMin3I16Vop3, cdna3::kVMin3I16Vop3),
+      integer_ternary("VMin3U16", cdna4::kVMin3U16Vop3, cdna3::kVMin3U16Vop3),
+      integer_ternary("VMax3I16", cdna4::kVMax3I16Vop3, cdna3::kVMax3I16Vop3),
+      integer_ternary("VMax3U16", cdna4::kVMax3U16Vop3, cdna3::kVMax3U16Vop3),
+      integer_ternary("VMed3I16", cdna4::kVMed3I16Vop3, cdna3::kVMed3I16Vop3),
+      integer_ternary("VMed3U16", cdna4::kVMed3U16Vop3, cdna3::kVMed3U16Vop3),
       {"VBitop3B16", cdna4::encoding::kVop3OpHi4, cdna4::kVBitop3B16Vop3,
        make_cdna4_bitop3_words(cdna4::kVBitop3B16Vop3, 8), expected_cdna3_bitop3_sequence(true)},
       {"VBitop3B16FastEc", cdna4::encoding::kVop3OpHi4, cdna4::kVBitop3B16Vop3,
@@ -7246,25 +7262,101 @@ TEST(BinaryTranslatorE2E, Cdna4ToCdna3LegacyMathAndBitop3PreserveResults) {
   }
 }
 
-TEST(BinaryTranslatorE2E, Cdna4ToCdna3RejectsIncompatibleHalfWrites) {
-  constexpr uint32_t endpgm = 0xbf810000;
-  std::vector<std::array<uint32_t, 2>> cases;
-  for (uint16_t opcode : {cdna4::kVMin3I16Vop3, cdna4::kVMin3U16Vop3, cdna4::kVMax3I16Vop3,
-                          cdna4::kVMax3U16Vop3, cdna4::kVMed3I16Vop3, cdna4::kVMed3U16Vop3}) {
-    cases.push_back(cdna4::build_vop3(opcode, {.vdst = 8, .src0 = 256, .src1 = 257, .src2 = 258}));
-  }
-  for (const auto &words : cases) {
-    auto image = rocjitsu::test_support::make_minimal_amdgpu_elf_with_descriptor_after_text(
-        {words[0], words[1], endpgm});
-    rocjitsu::AmdGpuCodeObject source(image.data(), image.size());
-    ASSERT_TRUE(source.is_valid());
-    rocjitsu::BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna3);
-    const auto result = translator.translate(source);
-    EXPECT_FALSE(result.ok());
-    EXPECT_TRUE(std::ranges::any_of(result.diagnostics, [](const auto &diagnostic) {
-      return diagnostic.kind == rocjitsu::DiagnosticKind::Legalization &&
-             diagnostic.message.find("illegal") != std::string::npos;
-    }));
+TEST(BinaryTranslatorE2E, Cdna4ToCdna3IntegerTernariesPreserveUnselectedHalf) {
+  using namespace rocjitsu;
+  struct Case {
+    uint16_t opcode;
+    uint16_t low_result;
+    uint16_t high_result;
+  };
+  constexpr std::array cases{
+      Case{cdna4::kVMin3I16Vop3, 0xdead, 0xbeef}, Case{cdna4::kVMin3U16Vop3, 3, 18},
+      Case{cdna4::kVMax3I16Vop3, 7, 41},          Case{cdna4::kVMax3U16Vop3, 0xdead, 0xbeef},
+      Case{cdna4::kVMed3I16Vop3, 3, 18},          Case{cdna4::kVMed3U16Vop3, 7, 41},
+  };
+  constexpr uint8_t destination = 8;
+  constexpr uint32_t initial = 0xdeadbeef;
+  constexpr uint32_t inactive = 0xa5a55a5a;
+
+  const auto execute = [&](IsaFamily arch, const AmdGpuCodeObject &object,
+                           std::array<uint32_t, 2> &result) {
+    ASSERT_FALSE(object.text_sections().empty());
+    const auto *section = object.text_sections().front();
+    ASSERT_EQ(section->size() % sizeof(uint32_t), 0u);
+    const auto *words = reinterpret_cast<const uint32_t *>(section->data());
+    const size_t word_count = section->size() / sizeof(uint32_t);
+    auto decoder = Decoder::create(arch);
+    ASSERT_NE(decoder, nullptr);
+
+    amdgpu::GpuMemory memory("dbt_ternary_mem");
+    amdgpu::L2Cache l2("dbt_ternary_l2");
+    amdgpu::ComputeUnitCore::Config config{};
+    config.arch = arch;
+    config.num_wf_slots = 1;
+    config.sgprs_per_wf = 102;
+    config.vgprs_per_wf = 256;
+    config.lds_size_kb = 64;
+    auto cu = amdgpu::ComputeUnitCore::create("dbt_ternary", config, &memory, &l2);
+    ASSERT_NE(cu, nullptr);
+    auto *wave = cu->dispatch_wf(0, 0, config.sgprs_per_wf, config.vgprs_per_wf);
+    ASSERT_NE(wave, nullptr);
+    wave->set_exec(1);
+    wave->debug_write_vgpr(destination, 0, initial);
+    wave->debug_write_vgpr(destination, 1, inactive);
+    wave->debug_write_vgpr(9, 0, 0x00070012);
+    wave->debug_write_vgpr(10, 0, 0x00290003);
+
+    bool reached_end = false;
+    for (size_t offset = 0; offset < word_count;) {
+      std::array<uint32_t, 4> window{};
+      std::copy_n(words + offset, std::min(window.size(), word_count - offset), window.begin());
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, window.data()));
+      ASSERT_NE(inst, nullptr);
+      if (std::string_view(inst->mnemonic()) == "s_endpgm") {
+        reached_end = true;
+        break;
+      }
+      ASSERT_TRUE(cu->execute_instruction(inst.get(), *wave).succeeded()) << inst->mnemonic();
+      offset += static_cast<size_t>(inst->size()) / sizeof(uint32_t);
+    }
+    ASSERT_TRUE(reached_end);
+    EXPECT_EQ(wave->exec(), 1u);
+    result = {wave->debug_read_vgpr(destination, 0), wave->debug_read_vgpr(destination, 1)};
+    wave->halt();
+  };
+
+  for (const auto &test : cases) {
+    for (bool high_destination : {false, true}) {
+      SCOPED_TRACE(::testing::Message()
+                   << "opcode=" << test.opcode << " high_destination=" << high_destination);
+      // SRC0 aliases VDST and selects the opposite half. The operands are
+      // {0xdead, 7, 3} for the low write and {0xbeef, 18, 41} for the high write.
+      const uint8_t opsel = high_destination ? 0xc : 0x3;
+      const auto words = cdna4::build_vop3(test.opcode, {.vdst = destination,
+                                                         .op_sel = opsel,
+                                                         .src0 = 256 + destination,
+                                                         .src1 = 265,
+                                                         .src2 = 266});
+      auto image = test_support::make_minimal_amdgpu_elf_with_descriptor_after_text(
+          {words[0], words[1], 0xbf810000});
+      AmdGpuCodeObject source(image.data(), image.size());
+      ASSERT_TRUE(source.is_valid());
+      BinaryTranslator translator(IsaFamily::Cdna4, IsaFamily::Cdna3);
+      const auto result = translator.translate(source);
+      ASSERT_TRUE(result.ok()) << (result.diagnostics.empty() ? ""
+                                                              : result.diagnostics.front().message);
+      AmdGpuCodeObject translated(result.elf_bytes.data(), result.elf_bytes.size());
+      ASSERT_TRUE(translated.is_valid());
+
+      std::array<uint32_t, 2> interpreted{}, lowered{};
+      ASSERT_NO_FATAL_FAILURE(execute(IsaFamily::Cdna4, source, interpreted));
+      ASSERT_NO_FATAL_FAILURE(execute(IsaFamily::Cdna3, translated, lowered));
+      const uint32_t expected = high_destination ? (uint32_t{test.high_result} << 16) | 0xbeefu
+                                                 : 0xdead0000u | test.low_result;
+      EXPECT_EQ(interpreted[0], expected);
+      EXPECT_EQ(interpreted[1], inactive);
+      EXPECT_EQ(lowered, interpreted);
+    }
   }
 }
 

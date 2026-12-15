@@ -109,7 +109,7 @@ TEST(LegalizationTable, Cdna4ToCdna3RejectsKnownSemanticMismatches) {
   std::ranges::sort(rejected);
   rejected.erase(std::unique(rejected.begin(), rejected.end()), rejected.end());
   // The end-to-end translator test checks each of the rejected mnemonics.
-  EXPECT_EQ(rejected.size(), 19u);
+  EXPECT_EQ(rejected.size(), 13u);
 }
 
 #undef CHECK_NO_ILLEGAL
