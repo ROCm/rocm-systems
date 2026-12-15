@@ -303,7 +303,7 @@ protected:
      */
     ParserResult FindFreeBufInDpb();
 
-    /*! \brief Function to derive the frame level marking of a complementary field pair from its two fields. 8.2.4.1.
+    /*! \brief Function to derive the frame level marking of a complementary field pair from its two fields. 8.2.5 NOTE 2, 8.2.5.4.3.
      * \param [in] frame_index Index into frame_buffer_list
      */
     void UpdateRefPairMarking(int frame_index);

@@ -2270,6 +2270,9 @@ ParserResult AvcVideoParser::DecodeFrameNumGaps() {
                     }
                 }
                 if (min_index < dpb_buffer_.dpb_size) {
+                    // 8.2.5.3 step 2: both fields of the chosen pair go with it.
+                    dpb_buffer_.field_pic_list[min_index * 2].is_reference = kUnusedForReference;
+                    dpb_buffer_.field_pic_list[min_index * 2 + 1].is_reference = kUnusedForReference;
                     dpb_buffer_.frame_buffer_list[min_index].is_reference = kUnusedForReference;
                 } else {
                     ErrorLog(g_rocdec_logger, "Could not find any short term ref picture.");
@@ -2425,7 +2428,9 @@ ParserResult AvcVideoParser::SetupReflist(AvcSliceInfo *p_slice_info) {
         if (p_slice_header->field_pic_flag == 0) {
             for (i = 0; i < dpb_buffer_.dpb_size; i++) {
                 AvcPicture *p_ref_pic = &dpb_buffer_.frame_buffer_list[i];
-                if (p_ref_pic->is_reference == kUsedForShortTerm) {
+                // 8.2.4.1 assigns FrameNumWrap to every short term reference picture, and a pair
+                // whose frame level marking was cleared can still hold a short term field.
+                if (PicHasRefMarking(i, kUsedForShortTerm)) {
                     // Eq. 8-27
                     if (p_ref_pic->frame_num > curr_pic_.frame_num) {
                         p_ref_pic->frame_num_wrap = p_ref_pic->frame_num - max_frame_num;
@@ -3023,6 +3028,12 @@ void AvcVideoParser::UpdateRefPairMarking(int frame_index) {
 }
 
 bool AvcVideoParser::PicHasRefMarking(int frame_index, uint32_t marking) {
+    // A released frame buffer keeps its field entries until a picture overwrites them, and
+    // BumpPicFromDpb() releases a pair on its frame level marking alone, so it can leave a field
+    // marked behind. An empty buffer holds no reference picture.
+    if (dpb_buffer_.frame_buffer_list[frame_index].use_status == kNotUsed) {
+        return false;
+    }
     // The frame level marking stands in for a picture that has no field entries. A frame coded
     // picture gets them only in a PICAFF stream, and a first field has none until its sibling
     // arrives.
@@ -3480,6 +3491,10 @@ ParserResult AvcVideoParser::InsertCurrPicIntoDpb() {
         else {
             if (second_field_ == 0) {
                 dpb_buffer_.field_pic_list[i * 2] = curr_pic_;
+                // The buffer may have been released with this entry still marked, and the second
+                // field has not arrived to overwrite it.
+                dpb_buffer_.field_pic_list[i * 2 + 1].is_reference = kUnusedForReference;
+                dpb_buffer_.field_pic_list[i * 2 + 1].use_status = kNotUsed;
                 dpb_buffer_.frame_buffer_list[i] = curr_pic_; // Store several parameters
                 dpb_buffer_.frame_buffer_list[i].pic_structure = kFrame;
                 dpb_buffer_.frame_buffer_list[i].pic_output_flag = 0;
