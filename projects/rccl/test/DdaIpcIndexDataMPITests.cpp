@@ -6,12 +6,15 @@
 
 /**
  * @file DdaIpcIndexDataMPITests.cpp
- * @brief MPI end-to-end checks for the DDA IPC AllReduce and ReduceScatter kernels and for DDA IPC init.
+ * @brief MPI end-to-end checks for the DDA IPC AllReduce, ReduceScatter and AlltoAll kernels and for DDA IPC init.
  *
  * DdaIpcMPI_IndexData: every rank sends rank- and index-dependent data, so each element and each slice of the result
  * is distinct. A per-rank constant fill sums to the same value everywhere and hides a kernel that reads or writes the
  * wrong offset. Data changes per call, so stale peer scratch never holds the next call's bytes. AllReduceTreeStaging
- * runs back to back across the tree's kernel copy cap. On gfx950 and gfx942 it also checks DDA Broadcast over IPC.
+ * runs back to back across the tree's kernel copy cap. AlltoAll runs back to back at one- to multi-pass grids, where
+ * each block stages the slice of scratch that the same block index on every peer reads. AlltoAllHostPreCopy lifts the
+ * table's AlltoAll cap to run past the per-peer cutoff above which the host copies sendbuff into scratch before the
+ * kernel. On gfx950 and gfx942 it also checks DDA Broadcast over IPC.
  *
  * DdaIpcMPI_Simple: IPC Simple one-shots at the tuned grids, mixed calls with no sync, graph replays (the barrier's
  * per-block epochs across grids of 1 to 24 blocks).
@@ -49,6 +52,7 @@
 #include "ResourceGuards.hpp"
 #include "TestChecks.hpp"
 #include "algorithms/dda/dda_init_detail.h"
+#include "algorithms/dda/device/CollCommon.h"
 #include "comm.h"
 #include "rccl_arch_thresholds.h"
 #include "rccl_common.h"
@@ -72,6 +76,44 @@ constexpr int kLifecycleCycles = 2;
 
 // AllReduce fp32 counts of the lifecycle cases: the 1 KiB and 16 KiB Simple one-shots.
 constexpr size_t kLifecycleCounts[] = {256, 4096};
+
+// AlltoAll bytes per peer; the grid is 512-thread blocks of 16-byte lanes, capped at 24 blocks. 8208 is the
+// smallest two-block grid, 20000 leaves idle threads in the last of its 3 blocks, 64 KiB is 8 full blocks, and
+// 200000 and 512 KiB pass the cap, so each block strides the chunk (200000 ends on a partial second pass).
+// 512 KiB per peer is the 4 MiB DDA IPC AlltoAll cap on gfx942 and gfx950, and the largest in-kernel staging size.
+constexpr size_t kA2aPerPeerBytes[] = {8208, 20000, 64 * 1024, 200000, 512 * 1024};
+
+// AlltoAll bytes per peer past the in-kernel staging cutoff, where the host pre-copies: one 16 B lane over it, then
+// twice it (1 MiB). Both end on a partial pass of the 24-block grid.
+constexpr size_t kA2aHostPreCopyPerPeerBytes[] = {dda::common::kDdaA2aIpcKernelCopyMaxBytes + 16,
+                                                  2 * dda::common::kDdaA2aIpcKernelCopyMaxBytes};
+
+// DDA IPC AlltoAll cap AlltoAllHostPreCopy sets in its table copy: the largest case's total at 8 ranks.
+constexpr size_t kA2aHostPreCopyCapBytes = kDdaIpcRanks * kA2aHostPreCopyPerPeerBytes[1];
+
+// AlltoAll calls queued back to back per case, each on its own buffers with new data.
+constexpr int kA2aCallsPerCase = 3;
+
+// Word w of the chunk rank src sends to rank dst in call `call`. Unique while call < kA2aMaxCalls, ranks < 8 and
+// w < kA2aMaxChunkWords, so a stale, misplaced or unwritten word cannot match. Calls count from 1 in the key, so
+// zeroed memory is never sent; call kA2aMaxCalls could send 0xFFFFFFFF, the fill of unwritten receive words.
+constexpr size_t kA2aMaxChunkWords = size_t{1} << 18;
+constexpr int kA2aMaxCalls = static_cast<int>((uint64_t{1} << 32) / (64 * kA2aMaxChunkWords)) - 2;
+static_assert(kA2aHostPreCopyPerPeerBytes[1] / sizeof(uint32_t) <= kA2aMaxChunkWords,
+              "every AlltoAll chunk word needs its own key");
+
+uint32_t a2aWord(int call, int src, int dst, size_t w) {
+  return static_cast<uint32_t>(((static_cast<size_t>(call + 1) * 8 + src) * 8 + dst) * kA2aMaxChunkWords + w);
+}
+
+std::string describeA2aWord(uint32_t word) {
+  const size_t key = word / kA2aMaxChunkWords;
+  if (key < 64 || word == 0xFFFFFFFFu) {
+    return std::to_string(word) + " (never sent)";
+  }
+  return "call " + std::to_string(key / 64 - 1) + " rank " + std::to_string(key / 8 % 8) + "->" +
+         std::to_string(key % 8) + " word " + std::to_string(word % kA2aMaxChunkWords);
+}
 
 struct IndexCase {
   ncclDataType_t dtype;
@@ -108,21 +150,23 @@ bool ddaRoutingOverridden(const ncclComm* comm) {
          std::getenv("RCCL_DDA_THRESHOLD") != nullptr;
 }
 
-// Points the comm at a copy of its arch table with ddaArTreeKernelCopyMaxBytes = cap; restores the table on scope exit.
-class ScopedTreeKernelCopyCap {
+// Points the comm at a copy of its arch table with edit applied; restores the table on scope exit. Without a table it
+// changes nothing.
+class ScopedArchTableEdit {
 public:
-  ScopedTreeKernelCopyCap(ncclComm* comm, size_t cap) : comm_(comm), saved_(comm->archThresholds) {
+  template <typename Edit>
+  ScopedArchTableEdit(ncclComm* comm, Edit edit) : comm_(comm), saved_(comm->archThresholds) {
     if (saved_ != nullptr) {
       table_ = *saved_;
-      table_.ddaArTreeKernelCopyMaxBytes = cap;
+      edit(table_);
       comm_->archThresholds = &table_;
     }
   }
-  ~ScopedTreeKernelCopyCap() {
+  ~ScopedArchTableEdit() {
     comm_->archThresholds = saved_;
   }
-  ScopedTreeKernelCopyCap(const ScopedTreeKernelCopyCap&) = delete;
-  ScopedTreeKernelCopyCap& operator=(const ScopedTreeKernelCopyCap&) = delete;
+  ScopedArchTableEdit(const ScopedArchTableEdit&) = delete;
+  ScopedArchTableEdit& operator=(const ScopedArchTableEdit&) = delete;
 
 private:
   ncclComm* comm_;
@@ -367,7 +411,7 @@ protected:
   // Launches every case back to back at `cap` with no sync in between, then checks each.
   void runTreeStaging(size_t cap, const std::vector<IndexCase>& cases, bool inPlace) {
     ncclComm* comm = getActiveCommunicator();
-    ScopedTreeKernelCopyCap capGuard(comm, cap);
+    ScopedArchTableEdit capGuard(comm, [cap](rcclArchThresholds& t) { t.ddaArTreeKernelCopyMaxBytes = cap; });
     constexpr size_t kAlign = 256;
 
     std::vector<size_t> offsets;
@@ -440,6 +484,96 @@ protected:
         return;
       }
     }
+  }
+
+  // The AlltoAll selector checks Pivot (RCCL_ALL_TO_ALL_PIVOT_ENABLE, from 744 KiB per peer) and GIN SDMA (builds with
+  // ENABLE_ROCSHMEM_GIN) ahead of DDA; skips on every rank if either takes any of these sizes.
+  template <size_t N>
+  void skipIfA2aRoutedAheadOfDda(const size_t (&perPeerBytes)[N]) {
+    bool ahead = false;
+    for (size_t bytes : perPeerBytes) {
+      int algo = -1;
+      int protocol = -1;
+      int maxChannels = -1;
+      ASSERT_MPI_EQ(ncclSuccess,
+                    rcclGetCollImplInfo(getActiveCommunicator(), ncclFuncAlltoAll, bytes / sizeof(float), ncclFloat32,
+                                        ncclSum, nullptr, nullptr, 0, &algo, &protocol, &maxChannels));
+      ahead = ahead || algo == static_cast<int>(RCCL_A2A_PIVOT) || algo == static_cast<int>(RCCL_A2A_GIN_SDMA);
+    }
+    const std::string skip = mpiCoordinatedSkipReason(ahead, "Pivot or GIN SDMA AlltoAll routes away from DDA IPC");
+    if (!skip.empty()) {
+      GTEST_SKIP() << skip;
+    }
+  }
+
+  // Queues kA2aCallsPerCase AlltoAll calls with no sync in between, each on its own buffers with new data, then checks
+  // every word of every call on every rank. A block that skipped staging its slice leaves the previous call's words in
+  // scratch, and a block that staged another block's slice leaves them unpublished at the barrier.
+  void runAlltoAll(ncclDataType_t dtype, size_t perPeerBytes, bool inPlace) {
+    ncclComm* comm = getActiveCommunicator();
+    const size_t count = perPeerBytes / elemBytes(dtype);
+    const size_t totalBytes = perPeerBytes * static_cast<size_t>(nRanks_);
+    const size_t chunkWords = perPeerBytes / sizeof(uint32_t);
+    const size_t totalWords = totalBytes / sizeof(uint32_t);
+    ASSERT_MPI_TRUE(chunkWords <= kA2aMaxChunkWords);
+    ASSERT_MPI_TRUE(call_ + kA2aCallsPerCase <= kA2aMaxCalls);
+
+    void* sendArena = nullptr;
+    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&sendArena, kA2aCallsPerCase * totalBytes));
+    DeviceBufferAutoGuard sendGuard(sendArena);
+    void* recvArena = sendArena;
+    DeviceBufferAutoGuard recvGuard;
+    if (!inPlace) {
+      ASSERT_MPI_EQ(hipSuccess, hipMalloc(&recvArena, kA2aCallsPerCase * totalBytes));
+      recvGuard.set(recvArena);
+      ASSERT_MPI_EQ(hipSuccess, fillBufferAndWait(recvArena, 0xFF, kA2aCallsPerCase * totalBytes));
+    }
+
+    const bool fp32 = dtype == ncclFloat32;
+    const std::string tag = "AlltoAll perPeerBytes=" + std::to_string(perPeerBytes) + (fp32 ? " fp32" : " bf16") +
+                            (inPlace ? " in-place" : " out-of-place");
+    const int rank = rank_;
+    std::vector<int> calls;
+    for (int i = 0; i < kA2aCallsPerCase; ++i) {
+      char* send = static_cast<char*>(sendArena) + i * totalBytes;
+      char* recv = static_cast<char*>(recvArena) + i * totalBytes;
+      const int call = call_++;
+      calls.push_back(call);
+      ASSERT_MPI_EQ(hipSuccess, initializeBufferWithPattern<uint32_t>(send, totalWords, [=](size_t w) {
+                      return a2aWord(call, rank, static_cast<int>(w / chunkWords), w % chunkWords);
+                    }));
+      expectAlgo(ncclFuncAlltoAll, count, dtype, send, recv, static_cast<int>(RCCL_DDA_IPC), tag);
+      if (HasFailure() || IsSkipped()) {
+        return;
+      }
+    }
+    // The fills above are synchronous; every launch below is queued without a sync in between.
+    for (int i = 0; i < kA2aCallsPerCase; ++i) {
+      void* send = static_cast<char*>(sendArena) + i * totalBytes;
+      void* recv = static_cast<char*>(recvArena) + i * totalBytes;
+      ASSERT_MPI_EQ(ncclSuccess, ncclAlltoAll(send, recv, count, dtype, comm, getActiveStream()));
+    }
+    ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+
+    bool ok = true;
+    std::string detail;
+    for (int i = 0; i < kA2aCallsPerCase && ok; ++i) {
+      const void* recv = static_cast<char*>(recvArena) + i * totalBytes;
+      const int call = calls[i];
+      size_t badIdx = 0;
+      uint32_t want = 0;
+      uint32_t got = 0;
+      ok = verifyBufferData<uint32_t>(
+        recv, totalWords,
+        [=](size_t w) { return a2aWord(call, static_cast<int>(w / chunkWords), rank, w % chunkWords); }, 0, 0.0,
+        &badIdx, &want, &got);
+      if (!ok) {
+        detail = "call " + std::to_string(call) + " recv word " + std::to_string(badIdx) + " holds " +
+                 describeA2aWord(got) + ", expected " + describeA2aWord(want);
+      }
+    }
+    EXPECT_TRUE(ok) << "Rank " << rank_ << ": " << tag << ": " << detail;
+    expectAllRanksOk(ok, tag);
   }
 };
 
@@ -515,10 +649,64 @@ TEST_F(DdaIpcMPI_IndexData, LateRankSimple) {
   }
 }
 
+// Each rank stages its input into scratch inside the kernel, block by block, and the same block index on every peer
+// reads it after the barrier: one block per chunk up to multi-pass grids (all at or below the 512 KiB per-peer
+// kernel-copy cutoff), out of place and in place.
+TEST_F(DdaIpcMPI_IndexData, AlltoAll) {
+  skipIfA2aRoutedAheadOfDda(kA2aPerPeerBytes);
+  if (HasFailure() || IsSkipped()) {
+    return;
+  }
+  for (ncclDataType_t dtype : {ncclFloat32, ncclBfloat16}) {
+    for (size_t perPeerBytes : kA2aPerPeerBytes) {
+      ASSERT_TRUE(dda::common::ddaAlltoAllIpcStaging(perPeerBytes, 1) == dda::common::DdaA2aIpcStaging::InKernel)
+        << perPeerBytes << " B per peer misses the in-kernel staging";
+      for (bool inPlace : {false, true}) {
+        runAlltoAll(dtype, perPeerBytes, inPlace);
+        if (HasFailure() || IsSkipped()) {
+          return;
+        }
+      }
+    }
+  }
+}
+
+// Past the per-peer cutoff the host copies sendbuff into scratch and the kernel only reads it after the barrier. The
+// gfx942 and gfx950 tables stop DDA IPC AlltoAll at 4 MiB, the cutoff at 8 ranks, so a table copy lifts the cap.
+TEST_F(DdaIpcMPI_IndexData, AlltoAllHostPreCopy) {
+  ncclComm* comm = getActiveCommunicator();
+  const std::string skip =
+    mpiCoordinatedSkipReason(comm->archThresholds == nullptr, "no arch table to lift the DDA IPC AlltoAll cap in");
+  if (!skip.empty()) {
+    GTEST_SKIP() << skip;
+  }
+  skipIfA2aRoutedAheadOfDda(kA2aHostPreCopyPerPeerBytes);
+  if (HasFailure() || IsSkipped()) {
+    return;
+  }
+  // A per-rank entry on a rank-scaled table would replace the total.
+  ScopedArchTableEdit capGuard(comm, [](rcclArchThresholds& t) {
+    t.ddaVmmMax[ncclFuncAlltoAll] = kA2aHostPreCopyCapBytes;
+    t.ddaVmmMaxPerRank[ncclFuncAlltoAll] = 0;
+  });
+  for (ncclDataType_t dtype : {ncclFloat32, ncclBfloat16}) {
+    for (size_t perPeerBytes : kA2aHostPreCopyPerPeerBytes) {
+      ASSERT_TRUE(dda::common::ddaAlltoAllIpcStaging(perPeerBytes, 1) == dda::common::DdaA2aIpcStaging::HostPreCopy)
+        << perPeerBytes << " B per peer misses the host pre-copy";
+      for (bool inPlace : {false, true}) {
+        runAlltoAll(dtype, perPeerBytes, inPlace);
+        if (HasFailure() || IsSkipped()) {
+          return;
+        }
+      }
+    }
+  }
+}
+
 // Cap 0 and 2 MiB, out of place then in place, sizes around the flat/tree split and the cap; rounds rotate the order.
 TEST_F(DdaIpcMPI_IndexData, AllReduceTreeStaging) {
   const ncclComm* comm = getActiveCommunicator();
-  // The env cap wins over the table cap ScopedTreeKernelCopyCap sets, so both rounds would take the same path.
+  // The env cap wins over the table cap runTreeStaging sets, so both rounds would take the same path.
   const bool capNotSteerable =
     comm->archThresholds == nullptr || std::getenv("RCCL_DDA_AR_TREE_KERNEL_COPY_MAX_BYTES") != nullptr;
   const std::string skip = mpiCoordinatedSkipReason(rcclCeAllReduceEnabled(comm) || capNotSteerable,
@@ -846,7 +1034,7 @@ TEST_F(DdaIpcMPI_Simple, OneRankMisaligned) {
     {ncclFuncAllGather, ncclFloat32, 1024},
     {ncclFuncAllGather, ncclBfloat16, 8192},
     {ncclFuncAlltoAll, ncclFloat32, 32},             // staged in the kernel
-    {ncclFuncAlltoAll, ncclBfloat16, 4096},          // 8 KiB per peer, copied by the host
+    {ncclFuncAlltoAll, ncclBfloat16, 4096},          // 8 KiB per peer, staged in the kernel
     {ncclFuncBroadcast, ncclFloat32, 4096},
   };
   const bool bc = bcDdaIpcExpected(getActiveCommunicator());
