@@ -1188,14 +1188,18 @@ extern "C"
         //
         // We only need force_configure() for GPU-offload binaries: the presence
         // of libomptarget.so in the process is the reliable signal for this.
-        // For CPU-only OpenMP, force_configure() with an already-initialized SDK
-        // (init_status > 0) can abort in CI when the rocprofiler-register version
-        // does not support late-start propagation; and GPU OMPT callbacks are not
-        // needed for CPU-only workloads anyway.
+        // For CPU-only OpenMP, GPU OMPT callbacks are not needed anyway.
+        //
+        // Even for GPU-offload binaries, force_configure() must only be called
+        // when the SDK has not yet started (rocprofiler_is_initialized status==0).
+        // If HSA fired before ompt_start_tool() (init_status > 0), force_configure
+        // would take the anytime-init path, which can log ROCP_CI_LOG(WARNING) on
+        // propagation failure and abort in CI.  When the SDK is already running,
+        // rocprofiler_ompt_start_tool proceeds normally without force_configure.
         //
         // librocprofiler-sdk.so is a dep of librocprof-sys.so (opened RTLD_LOCAL),
         // so its symbols are not in RTLD_DEFAULT.  Use RTLD_NOLOAD to get the
-        // already-loaded handle and reach rocprofiler_force_configure through it.
+        // already-loaded handle and reach the symbols through it.
         void* omptarget_h = dlopen("libomptarget.so", RTLD_NOLOAD | RTLD_LAZY);
         if(omptarget_h)
         {
@@ -1206,14 +1210,20 @@ extern "C"
                 void* handle = dlopen(omnilib.c_str(), RTLD_NOLOAD | RTLD_LAZY);
                 if(handle)
                 {
-                    using configure_func_t =
+                    using configure_func_t  =
                         void* (*) (unsigned int, void*, unsigned int, void*, void*);
                     using force_configure_t = int (*)(configure_func_t);
-                    auto* configure         = reinterpret_cast<configure_func_t>(
+                    using is_initialized_t  = int (*)(int*);
+                    auto* configure = reinterpret_cast<configure_func_t>(
                         dlsym(handle, "rocprofiler_configure"));
                     auto* force_config = reinterpret_cast<force_configure_t>(
                         dlsym(handle, "rocprofiler_force_configure"));
-                    if(force_config && configure)
+                    auto* is_initialized = reinterpret_cast<is_initialized_t>(
+                        dlsym(handle, "rocprofiler_is_initialized"));
+                    int sdk_status = -1;
+                    // ROCPROFILER_STATUS_SUCCESS == 0; sdk_status == 0 means not yet started.
+                    if(configure && force_config && is_initialized &&
+                       is_initialized(&sdk_status) == 0 && sdk_status == 0)
                     {
                         force_config(configure);
                     }
