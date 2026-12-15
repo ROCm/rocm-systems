@@ -203,7 +203,7 @@
       ROCm/rocm-systems
       <ul class="md-source__facts">
         <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 594 · build snapshot" aria-label="Stars: 594">594</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 545 · build snapshot" aria-label="Forks: 545">545</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 544 · build snapshot" aria-label="Forks: 544">544</li>
       </ul>
     </div>
   </a>
@@ -256,7 +256,7 @@
       ROCm/rocm-systems
       <ul class="md-source__facts">
         <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 594 · build snapshot" aria-label="Stars: 594">594</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 545 · build snapshot" aria-label="Forks: 545">545</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 544 · build snapshot" aria-label="Forks: 544">544</li>
       </ul>
     </div>
   </a>
@@ -2940,12 +2940,14 @@ This observation contributes no ordering edge. Other atomic and barrier forms
 require their own qualification. Exact
 conditions are defined by <a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/code/patch/consan/lds_race.cpp">compiler qualification</a>
 and <a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/hooks/consan/hsa_plugin.cpp">runtime admission</a>.</p>
-<p>The device-publication profile supports gfx1250 wave32 and gfx1201 wave32 and
-wave64. It admits one returning <code>global_atomic_add_u32</code> of one at device scope
-in the entry block, within the original release, return-ready wait and
-acquire invalidate sequence. The gfx1250 release uses device writeback and
-an LDS drain. The gfx1201 release uses a store wait and a combined load/LDS
-drain. A single workgroup of two full waves runs in one dispatch. Preparation
+<p>The device-publication profile supports gfx942 and gfx950 wave64, gfx1201
+wave32 and wave64, and gfx1250 wave32. It admits one returning global U32 add
+of one at device scope in the entry block, within the original release,
+return-ready wait and acquire invalidate sequence. The gfx1250 release uses
+device writeback and an LDS drain. The gfx1201 release uses a store wait and
+a combined load/LDS drain. The gfx942 and gfx950 release uses device writeback
+and a combined VM/LDS drain. A single workgroup of two full waves runs in one
+dispatch. Preparation
 requires the metadata's maximum workgroup size to permit that group, with the
 required shape either absent or <code>[64, 1, 1]</code> on wave32 and <code>[128, 1, 1]</code> on
 wave64. This profile records native LDS accesses. Each wave must execute the
@@ -2979,10 +2981,20 @@ preparation credits four adjacent canonical <code>v_nop</code> instructions afte
 WMMA as proof of spacing for an overlapping move. On gfx1250, preparation
 allows capture with an unproven addend and replay leaves the dependent pair
 unresolved.</p>
+<p>On gfx942 and gfx950, preparation rejects any earlier load or atomic that can
+write the scalar base, vector offset or addend, even if a guest wait drained
+its result. The fixture loads the token pointer into <code>s[4:5]</code>, waits with
+<code>s_waitcnt lgkmcnt(0)</code>, then uses <code>s_mov_b64</code> to copy the pointer into the fresh
+atomic base <code>s[30:31]</code>. Using either pair directly as both the load destination
+and the atomic base fails this check.</p>
 <p>An acquire-only gfx1250 control replaces the three-dword device writeback
 and one-dword LDS drain with four NOPs. Its load, store and XNACK waits remain
 in place. On gfx1201 the acquire-only control replaces the combined load/LDS
 drain with a NOP.
+On gfx942 and gfx950 the returning <code>global_atomic_add ... sc0</code> overwrites its zero vector offset.
+The probe takes the token address from the unchanged scalar base after <code>s_waitcnt vmcnt(0)</code>.
+The acquire-only control removes both <code>buffer_wbl2 sc1</code> and the combined VM/LDS
+wait. It retains the return-ready wait and <code>buffer_inv sc1</code>.
 With complete evidence the overlapping pair remains a confirmed conflict
 when no earlier guest wait could have drained the LDS write. An earlier
 standalone or combined DS wait can participate in a workgroup release with
