@@ -624,6 +624,17 @@ FILE* inspectorDumpThread::getOrCreateFileHandle(const char* deviceUuidStr,
   // Flush (clear) the file by truncating the handle we already hold. Reopening
   // would re-run the ownership check on a file this process created, which
   // fails on root_squash/all_squash exports where it is owned by nobody.
+  // If the path no longer names the inode we hold (unlinked or replaced), drop
+  // the handle and recreate the file below instead of writing to an orphan.
+  if (needsFlush && deviceFlushEntries[flushIndex].fileHandle) {
+    FILE* fp = deviceFlushEntries[flushIndex].fileHandle;
+    struct stat heldSt, pathSt;
+    if (fstat(fileno(fp), &heldSt) != 0 || stat(filename, &pathSt) != 0 ||
+        heldSt.st_dev != pathSt.st_dev || heldSt.st_ino != pathSt.st_ino) {
+      fclose(fp);
+      deviceFlushEntries[flushIndex].fileHandle = NULL;
+    }
+  }
   if (needsFlush && deviceFlushEntries[flushIndex].fileHandle) {
     FILE* fp = deviceFlushEntries[flushIndex].fileHandle;
     if (fflush(fp) != 0 || ftruncate(fileno(fp), 0) != 0) {

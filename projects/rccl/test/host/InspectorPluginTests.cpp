@@ -369,11 +369,8 @@ TEST_F(InspectorOutputFileTest,
 }
 
 TEST_F(InspectorOutputFileTest,
-       GetOrCreateFileHandle_PeriodicFlush_ReusesHandleAndTruncates) {
-  // A flush must not reopen the file: reopening re-checks ownership, which
-  // fails for a file this process created on a squashed export. Renaming the
-  // file away between flushes detects a reopen (it would recreate `path`), and
-  // the content check needs both the ftruncate and the rewind.
+       GetOrCreateFileHandle_PeriodicFlush_TruncatesAndRewinds) {
+  // The content check needs both the ftruncate and the rewind.
   ScopedDumper dumper(root_, /*sampleIntervalUsecs=*/10);
   const std::string path = root_ + "/nccl_inspector_metrics_uuid0.prom";
 
@@ -381,16 +378,30 @@ TEST_F(InspectorOutputFileTest,
                 dumper.get(), "uuid0", path.c_str(), /*currentTime=*/1,
                 "old-and-longer\n"),
             1);
-  ASSERT_EQ(rename(path.c_str(), (path + ".old").c_str()), 0);
-  if (geteuid() == 0) {
-    ASSERT_EQ(chown((path + ".old").c_str(), 65534, static_cast<gid_t>(-1)), 0);
-  }
   ASSERT_EQ(test_inspectorGetOrCreateFileHandleAndWrite(
                 dumper.get(), "uuid0", path.c_str(), /*currentTime=*/100,
                 "new\n"),
             1);
-  EXPECT_EQ(PermsOf(path), -1) << "flush reopened the file";
-  EXPECT_EQ(ReadFile(path + ".old"), "new\n");
+  EXPECT_EQ(ReadFile(path), "new\n");
+}
+
+TEST_F(InspectorOutputFileTest,
+       GetOrCreateFileHandle_PeriodicFlush_RecreatesFileRemovedFromPath) {
+  // A cleanup of the dump directory must not leave us writing to an orphan.
+  ScopedDumper dumper(root_, /*sampleIntervalUsecs=*/10);
+  const std::string path = root_ + "/nccl_inspector_metrics_uuid0.prom";
+
+  ASSERT_EQ(test_inspectorGetOrCreateFileHandleAndWrite(
+                dumper.get(), "uuid0", path.c_str(), /*currentTime=*/1,
+                "old\n"),
+            1);
+  ASSERT_EQ(unlink(path.c_str()), 0);
+  ASSERT_EQ(test_inspectorGetOrCreateFileHandleAndWrite(
+                dumper.get(), "uuid0", path.c_str(), /*currentTime=*/100,
+                "new\n"),
+            1);
+  EXPECT_EQ(ReadFile(path), "new\n");
+  EXPECT_EQ(PermsOf(path), 0644);
 }
 
 }  // namespace
