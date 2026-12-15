@@ -3623,7 +3623,7 @@ def test_host_model_float_dot_bindings(arch):
                     )
                 assert 'const unsigned replicate_sources = 0;' in body
                 if accumulate:
-                    if arch == 'rdna2':
+                    if arch in ('rdna1', 'rdna2'):
                         assert (
                             'pk16_src_needs_narrowing(inst_.src0, a.size_bits())'
                             in body
@@ -3631,7 +3631,7 @@ def test_host_model_float_dot_bindings(arch):
                         assert 'pk16_src_needs_narrowing(inst_.src1' not in body
                     else:
                         assert 'const unsigned narrow_sources = 0;' in body
-                    if arch == 'rdna2' and encoding == 'ENC_VOP2':
+                    if arch in ('rdna1', 'rdna2') and encoding == 'ENC_VOP2':
                         assert 'inst_.src0 == amdgpu::SRC_DPP' in body
                         for index, source in enumerate('AB'):
                             assert f'dpp_modifiers_.negate & {1 << index}' in body
