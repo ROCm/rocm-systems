@@ -46,6 +46,7 @@
 #include "amd_smi/impl/amd_smi_rdma_port.h"
 #include "amd_smi/impl/amd_smi_socket.h"
 #include "amd_smi/impl/amd_smi_system.h"
+#include "amd_smi/impl/amd_smi_test_flags.h"
 #include "amd_smi/impl/amd_smi_test_internal.h"
 #include "amd_smi/impl/amd_smi_test_overrides.h"
 #include "amd_smi/impl/amd_smi_ualoe.h"
@@ -246,12 +247,28 @@ static amdsmi_status_t get_ainic_device_from_handle(amdsmi_processor_handle proc
   return AMDSMI_STATUS_NOT_SUPPORTED;
 }
 
+static constexpr uint64_t kValidInitFlags =
+    static_cast<uint64_t>(AMDSMI_INIT_AMD_CPUS | AMDSMI_INIT_AMD_GPUS | AMDSMI_INIT_NON_AMD_CPUS |
+                          AMDSMI_INIT_NON_AMD_GPUS | AMDSMI_INIT_AMD_NICS) |
+    AMD_SMI_INIT_FLAG_RESRV_TEST1 | AMD_SMI_INIT_FLAG_NO_DISCOVERY;
+
+// An int holding AMDSMI_INIT_ALL_PROCESSORS sign-extends to ~0 as uint64_t, so ~0 is also accepted.
+static bool init_flags_are_valid(uint64_t flags) {
+  if (flags == static_cast<uint64_t>(AMDSMI_INIT_ALL_PROCESSORS) || flags == ~uint64_t{0}) {
+    return true;
+  }
+  return flags != 0 && (flags & ~kValidInitFlags) == 0;
+}
+
 // Serializes init and shut_down so one thread at a time sets up or tears down the
 // system, and the reference count matches the calls.
 static std::mutex g_init_shut_down_mutex;
 
 amdsmi_status_t amdsmi_init(uint64_t flags) {
   std::lock_guard<std::mutex> lock(g_init_shut_down_mutex);
+  if (!init_flags_are_valid(flags)) {
+    return AMDSMI_STATUS_INVAL;
+  }
   if (amd::smi::amdsmi_library_initialized()) {
     amd::smi::amdsmi_library_init_ref_acquire();
     return AMDSMI_STATUS_SUCCESS;
