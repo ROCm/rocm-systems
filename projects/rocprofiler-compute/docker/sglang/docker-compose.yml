@@ -18,9 +18,9 @@ services:
       - seccomp:unconfined
     ipc: host
     volumes:
-      - ${BENCHMARK_RESULTS:-../benchmark-results}:/results
-      - ${MODELS:-../models}:/models
-      - ${SGLANG_CACHE:-../sglang-cache}:/root/.cache
+      - ${MODELS_HOST}:/models
+      - ${RESULTS_HOST}:/results
+      - ${CACHE_HOST}:/root/.cache
       - ../../sample/sglang:/opt/sglang-benchmarks
       - sglang-aiter-jit:/opt/aiter/aiter/jit
       - ${ROCPROFILER_COMPUTE_INSTALL:-../rocprofiler-compute-install-sglang}:/opt/rocprofiler-compute
