@@ -4,9 +4,13 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// Host-only microtests for src/graph/tuning.cc: the arch to tuning-model index lookup, with and without an AI NIC.
+// Host-only microtests for src/graph/tuning.cc: the arch to tuning-model index lookup and the overrides applied over a
+// Rome topology model's tuning, with and without an AI NIC.
 
 #include <gtest/gtest.h>
+
+#include <cstring>
+#include <memory>
 
 #include "fakes/transport_stubs.h"
 
@@ -20,7 +24,6 @@ class GraphTuningIndexMicrotest : public ::testing::TestWithParam<bool> {
   void TearDown() override { g_rcclUseAinicValue = false; }
 };
 
-// Every Navi and Strix arch picks the same tuning model whether or not the primary NIC is an AI NIC.
 TEST_P(GraphTuningIndexMicrotest, NaviAndStrixIndexIsTheSameWithAndWithoutAinic) {
   EXPECT_EQ(10, rcclGetTuningIndexForArch("gfx1100"));
   EXPECT_EQ(10, rcclGetTuningIndexForArch("gfx1101"));
@@ -39,7 +42,7 @@ TEST_P(GraphTuningIndexMicrotest, FeatureSuffixesMatchTheBaseArch) {
 
 TEST_P(GraphTuningIndexMicrotest, NullAndUnknownArchFallBackToModelZero) {
   EXPECT_EQ(0, rcclGetTuningIndexForArch(nullptr));
-  EXPECT_EQ(0, rcclGetTuningIndexForArch("gfx1152"));
+  EXPECT_EQ(0, rcclGetTuningIndexForArch("gfx0000"));
   EXPECT_EQ(0, rcclGetTuningIndexForArch(""));
 }
 
@@ -55,6 +58,23 @@ TEST(GraphTuningIndexAinicMicrotest, Gfx942SwitchesToTheAinicModel) {
   EXPECT_EQ(8, rcclGetTuningIndexForArch("gfx942:sramecc+:xnack-"));
   EXPECT_EQ(6, rcclGetTuningIndexForArch("gfx950"));
   g_rcclUseAinicValue = false;
+}
+
+TEST(GraphTuningOverridesMicrotest, ArchIndexReplacesTheRomeModelTuningOnlyForGfx950AndAinicGfx942) {
+  auto system = std::make_unique<ncclTopoSystem>();
+  auto overrideFrom = [&](const char* arch, bool ainic) {
+    strcpy(system->nodes[GPU].nodes[0].gpu.gcn, arch);
+    system->tuning = 3;
+    g_rcclUseAinicValue = ainic;
+    rcclApplyTuningOverrides(system.get());
+    g_rcclUseAinicValue = false;
+    return system->tuning;
+  };
+  EXPECT_EQ(6, overrideFrom("gfx950", false));
+  EXPECT_EQ(6, overrideFrom("gfx950", true));
+  EXPECT_EQ(3, overrideFrom("gfx942", false));
+  EXPECT_EQ(8, overrideFrom("gfx942:sramecc+:xnack-", true));
+  EXPECT_EQ(3, overrideFrom("gfx1151", true));
 }
 
 }  // namespace
