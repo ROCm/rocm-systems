@@ -47,6 +47,8 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <memory>
+#include <new>
 #include <core/util/utils.h>
 
 #include "core/inc/amd_gpu_agent.h"
@@ -72,6 +74,27 @@ inline uint32_t ptrhigh32(const void* p) {
   return 0;
 #endif
 }
+
+// Per-call cache of dependency-signal values: inline up to HSA_MAX_DEP_SIGNALS,
+// nothrow heap above it. Check alloc_failed() before use.
+class DepSignalValueCache {
+ public:
+  explicit DepSignalValueCache(size_t count) : ptr_(inline_) {
+    if (count > HSA_MAX_DEP_SIGNALS) {
+      heap_.reset(new (std::nothrow) uint64_t[count]);
+      ptr_ = heap_.get();
+    }
+  }
+  DepSignalValueCache(const DepSignalValueCache&) = delete;
+  DepSignalValueCache& operator=(const DepSignalValueCache&) = delete;
+  bool alloc_failed() const { return ptr_ == nullptr; }
+  uint64_t& operator[](size_t i) { return ptr_[i]; }
+
+ private:
+  uint64_t inline_[HSA_MAX_DEP_SIGNALS];
+  std::unique_ptr<uint64_t[]> heap_;
+  uint64_t* ptr_;
+};
 
 const size_t BlitSdmaBase::kQueueSize = 1024 * 1024 * 8;
 const size_t BlitSdmaBase::kCopyPacketSize = sizeof(SDMA_PKT_COPY_LINEAR);
@@ -347,7 +370,7 @@ class CommandCallBackData {
                         out_signal_(&out_signal),
                         owner_(owner) {
       cmd_ = malloc(cmd_size);
-      if (cmd == nullptr)
+      if (cmd_ == nullptr)
         throw AMD::hsa_exception(HSA_STATUS_ERROR_OUT_OF_RESOURCES,
                               "Failed to allocate data for copy callback.");
 
@@ -428,14 +451,9 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitCommand(const void* cmd, size_
   uint32_t num_poll_command = 0;
   uint32_t num_poll_signals = 0;
 
-  // Cached copy of dep_signals[i]->LoadRelaxed. Inline storage for up to
-  // HSA_MAX_DEP_SIGNALS entries, heap only above that.
-  uint64_t dep_signals_value_stack[HSA_MAX_DEP_SIGNALS];
-  std::vector<uint64_t> dep_signals_value_heap(
-      dep_signals.size() > HSA_MAX_DEP_SIGNALS ? dep_signals.size() : 0);
-  uint64_t* dep_signals_value = dep_signals.size() <= HSA_MAX_DEP_SIGNALS
-      ? dep_signals_value_stack
-      : dep_signals_value_heap.data();
+  // Cached copy of dep_signals[i]->LoadRelaxed
+  DepSignalValueCache dep_signals_value(dep_signals.size());
+  if (dep_signals_value.alloc_failed()) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
   for (size_t i = 0; i < dep_signals.size(); ++i) {
     // The signal is 64 bit value, and poll checks for 32 bit value.
@@ -861,14 +879,8 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitPrologue(
   const bool emit_deps = !fused_bodies || profiling_enabled;
 
   uint32_t num_poll_command = 0;
-  // Cached copy of dep_signals[i]->LoadRelaxed. Inline storage for up to
-  // HSA_MAX_DEP_SIGNALS entries, heap only above that.
-  uint64_t dep_signals_value_stack[HSA_MAX_DEP_SIGNALS];
-  std::vector<uint64_t> dep_signals_value_heap(
-      dep_signals.size() > HSA_MAX_DEP_SIGNALS ? dep_signals.size() : 0);
-  uint64_t* dep_signals_value = dep_signals.size() <= HSA_MAX_DEP_SIGNALS
-      ? dep_signals_value_stack
-      : dep_signals_value_heap.data();
+  DepSignalValueCache dep_signals_value(dep_signals.size());
+  if (dep_signals_value.alloc_failed()) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
   if (emit_deps) {
     for (size_t i = 0; i < dep_signals.size(); ++i) {
@@ -1207,14 +1219,8 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
   // --- Prologue size computation ---
   uint32_t prologue_size = 0;
   uint32_t num_poll_command = 0;
-  // Cached copy of dep_signals[i]->LoadRelaxed. Inline storage for up to
-  // HSA_MAX_DEP_SIGNALS entries, heap only above that.
-  uint64_t dep_signals_value_stack[HSA_MAX_DEP_SIGNALS];
-  std::vector<uint64_t> dep_signals_value_heap(
-      dep_signals.size() > HSA_MAX_DEP_SIGNALS ? dep_signals.size() : 0);
-  uint64_t* dep_signals_value = dep_signals.size() <= HSA_MAX_DEP_SIGNALS
-      ? dep_signals_value_stack
-      : dep_signals_value_heap.data();
+  DepSignalValueCache dep_signals_value(dep_signals.size());
+  if (dep_signals_value.alloc_failed()) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
   if (need_prologue) {
     const bool emit_deps = profiling_enabled;
@@ -2156,6 +2162,8 @@ char* BlitSdma<useGCR, scopeFields>::AcquireWriteAddress(uint32_t cmd_size, uint
 
 template <bool useGCR, bool scopeFields>
 void BlitSdma<useGCR, scopeFields>::UpdateWriteAndDoorbellRegister(uint64_t curr_index, uint64_t new_index) {
+  constexpr uint32_t kMaxMwaitxSpins = 8;
+  uint32_t mwaitx_spins = 0;
   while (true) {
     // Make sure that the address before ::curr_index is already released.
     // Otherwise the CP may read invalid packets.
@@ -2193,10 +2201,9 @@ void BlitSdma<useGCR, scopeFields>::UpdateWriteAndDoorbellRegister(uint64_t curr
       break;
     }
 
-    // Waiting for another thread to submit preceding commands first.
-    // Use mwaitx to efficiently monitor cached_commit_index_ instead of
-    // burning CPU cycles.
-    if (core::g_use_mwaitx) {
+    // Waiting for another thread to submit preceding commands first. mwaitx does not
+    // give up the CPU, so after a short spin yield to let a descheduled predecessor run.
+    if (core::g_use_mwaitx && mwaitx_spins++ < kMaxMwaitxSpins) {
       timer::DoMwaitx(static_cast<int64_t*>(static_cast<void*>(&cached_commit_index_)),
                       static_cast<int64_t>(commit_index),
                       10000, true);
@@ -2226,8 +2233,9 @@ void BlitSdma<useGCR, scopeFields>::PadRingToEnd(uint64_t curr_index) {
 
   // Check whether the engine has finished using this region.
   if (CanWriteUpto(new_index) == false) {
-    // Engine hasn't freed this region yet.  Pause briefly.
-    cpu_relax();
+    // Engine hasn't freed this region yet. Yield, as the ring-full wait does, so the
+    // producers whose commits move the read pointer can run.
+    os::YieldThread();
     return;
   }
 
@@ -3283,11 +3291,13 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::BuildMemoryWaitCommand(char* cmd_add
     *cmd_size = poll_64b_command_size_;
   } else {
     // POLL_REGMEM compares one dword: the masked compare must fit in one half.
+    bool low_only, high_only;
+    ClassifyMemoryWaitDword(value, mask, &low_only, &high_only);
     uint32_t* dw = reinterpret_cast<uint32_t*>(addr);
-    if ((mask >> 32) == 0 && (value >> 32) == 0) {
+    if (low_only) {
       BuildPollCommand(cmd_addr, &dw[0], static_cast<uint32_t>(value), static_cast<uint32_t>(mask),
                        function);
-    } else if (static_cast<uint32_t>(mask) == 0 && static_cast<uint32_t>(value) == 0) {
+    } else if (high_only) {
       BuildPollCommand(cmd_addr, &dw[1], static_cast<uint32_t>(value >> 32),
                        static_cast<uint32_t>(mask >> 32), function);
     } else {
