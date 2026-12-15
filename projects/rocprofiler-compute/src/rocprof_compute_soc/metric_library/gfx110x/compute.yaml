@@ -107,6 +107,14 @@ compute.lds_parameter_load_insts:
   description: >-
     Number of LDS parameter load instructions. These load shader input parameters that
     have been staged in LDS for efficient access by the wavefront.
+compute.total_flops:
+  name: Performance (GFLOPs)
+  formula: SUM($wave_size * SQ_INSTS_VALU_sum) / (SUM(End_Timestamp - Start_Timestamp) / 1e9) / 1e9
+  unit: GFLOP/s
+  description: >-
+    Achieved compute throughput measured in billions of floating-point operations per
+    second. This value, combined with arithmetic intensity, determines the kernel's
+    position on the roofline chart for performance analysis.
 compute.total_insts:
   name: Total Instructions
   formula: AVG(SQ_INSTS_ALL_sum)

@@ -1,3 +1,12 @@
+lds.ai:
+  name: LDS Arithmetic Intensity
+  formula: SUM($wave_size * SQ_INSTS_VALU_sum) / SUM((SQC_LDS_IDX_ACTIVE_sum - SQC_LDS_BANK_CONFLICT_sum) * 4 * $lds_banks_per_cu)
+  unit: FLOPs/Byte
+  description: >-
+    Arithmetic Intensity relative to the Local Data Share (LDS). Higher values indicate
+    more compute per byte of LDS traffic, suggesting effective reuse of shared data
+    within a workgroup. Lower values suggest memory-bound behavior limited by LDS
+    bandwidth or bank-conflict pressure.
 lds.bank_conflict_rate:
   name: LDS Bank Conflict Rate
   formula: 100 * SUM(SQC_LDS_BANK_CONFLICT_sum) / SUM(SQC_LDS_IDX_ACTIVE_sum)
