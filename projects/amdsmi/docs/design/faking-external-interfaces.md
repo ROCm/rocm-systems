@@ -39,10 +39,10 @@ coverage and the general pattern for closing that gap elsewhere.
 
 Every amd-smi public API call reaches its target processor through the same
 dispatch: `get_gpu_device_from_handle()` (or its CPU/NIC/switch equivalents) calls
-`AMDSmiSystem::handle_to_processor()`, which looks up the handle by pointer identity
-in one of `AMDSmiSystem`'s private sets (`processors_`, `nic_processors_`,
-`switch_processors_`, `ainic_processors_`). This holds **regardless of processor
-type** — CPU sockets/cores are inserted into the exact same `processors_` set as
+`AMDSmiSystem::handle_to_processor()`, which resolves the handle, an ID that
+`AMDSmiSystem` issues for each processor in `processors_` or `ainic_processors_`,
+through its ID table. This holds **regardless of processor type** — CPU
+sockets/cores are inserted into the exact same `processors_` set as
 GPUs.
 
 That gives a clean two-layer split for any future device-type test:
