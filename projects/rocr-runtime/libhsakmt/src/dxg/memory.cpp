@@ -371,7 +371,9 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtHostAccessVramSupported(HSAuint32 NodeId, bool *Su
 
   *Supported = false;
 
-#if defined(__linux__)
+  // Linux (WSL) moves the Lock2 view onto the GPU VA with mremap; Windows
+  // reserves the GPU VA at the Lock2 view instead (GpuMemory::LockVramAtGpuAddress).
+  // Either way CPU and GPU end up at one address, so both are supported.
   wsl::thunk::WDDMDevice *dev = get_wddmdev(NodeId);
 
   if (dev == nullptr) {
@@ -379,7 +381,6 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtHostAccessVramSupported(HSAuint32 NodeId, bool *Su
   }
 
   *Supported = dev->IsDgpu();
-#endif
 
   return HSAKMT_STATUS_SUCCESS;
 }
