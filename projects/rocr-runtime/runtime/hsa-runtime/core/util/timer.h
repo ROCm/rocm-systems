@@ -45,7 +45,9 @@
 
 #include "core/util/utils.h"
 #include "core/util/os.h"
+#include <algorithm>
 #include <chrono>
+#include <limits>
 #include <time.h>
 #include <type_traits>
 
@@ -73,9 +75,24 @@ static __forceinline To
   typedef typename wide_type<std::is_floating_point<Rep>::value,
                              std::is_signed<Rep>::value>::type wide;
   typedef std::chrono::duration<wide, typename To::period> unit_convert_t;
+  typedef typename To::rep to_rep;
 
   unit_convert_t temp = std::chrono::duration_cast<unit_convert_t>(d);
-  return To(static_cast<typename To::rep>(temp.count()));
+  if constexpr (std::is_floating_point<wide>::value) {
+    // Compare against bounds before casting, not after a std::min/std::max pre-clamp -
+    // the bound can round past to_rep's true extreme in wide. NaN falls through to the
+    // first check (max); lowest(), not min(), gives the correct negative extreme for To.
+    const wide to_rep_max = static_cast<wide>(std::numeric_limits<to_rep>::max());
+    const wide to_rep_lowest = static_cast<wide>(std::numeric_limits<to_rep>::lowest());
+    const wide count = temp.count();
+    if (!(count < to_rep_max)) return To(std::numeric_limits<to_rep>::max());
+    if (count <= to_rep_lowest) return To(std::numeric_limits<to_rep>::lowest());
+    return To(static_cast<to_rep>(count));
+  } else {
+    // wide is intmax_t/uintmax_t here, so this narrowing is well-defined (modulo 2^n)
+    // under C++20; no live caller passes an integral Rep.
+    return To(static_cast<to_rep>(temp.count()));
+  }
 }
 // End patch
 
