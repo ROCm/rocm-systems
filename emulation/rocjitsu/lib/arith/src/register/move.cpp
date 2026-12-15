@@ -11,7 +11,63 @@
 #include "rj_arith/detail/rj_arith_register.h"
 #include "rj_cpu/rj_cpu.h"
 
+#include <cstring>
 #include <stdint.h>
+
+namespace {
+// SIMD kernels consume 32 lanes. Skip empty halves without reading their operands.
+template <unsigned Lanes, typename Kernel>
+void move_chunks(uint64_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a, Kernel kernel) {
+  for (unsigned lane = 0; lane < Lanes; lane += 32) {
+    if (uint32_t mask = exec_mask >> lane) {
+      kernel(mask, mode, d + lane, a + lane);
+    }
+  }
+}
+
+// Move words after DPP routing, validating and selecting a CPU path once per wave.
+template <unsigned Lanes>
+int move_words(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
+               const uint32_t *const *a) {
+  const uint32_t known = RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A;
+  if (int error = rocjitsu::arith::validate(flags, instruction_flags & ~known)) {
+    return error;
+  }
+  if (!exec_mask) {
+    return RJ_INTERNAL_ARITH_SUCCESS;
+  }
+  if (exec_mask == (Lanes == 32 ? UINT32_MAX : UINT64_MAX) && !instruction_flags) {
+    // Identical VGPRs need no copy; distinct VGPRs do not overlap.
+    if (d[0] != a[0]) {
+      std::memcpy(d[0], a[0], Lanes * sizeof(*d[0]));
+    }
+    return RJ_INTERNAL_ARITH_SUCCESS;
+  }
+#if defined(RJ_ARITH_HAVE_X86_64_V4)
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
+    move_chunks<Lanes>(exec_mask, instruction_flags, d[0], a[0],
+                       rocjitsu::arith::move_words_x86_64_v4);
+    return RJ_INTERNAL_ARITH_SUCCESS;
+  }
+#endif
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
+    move_chunks<Lanes>(exec_mask, instruction_flags, d[0], a[0],
+                       rocjitsu::arith::move_words_x86_64_v3);
+    return RJ_INTERNAL_ARITH_SUCCESS;
+  }
+#endif
+  // ABS precedes NEG; all other bits, including NaN payloads, are preserved.
+  uint32_t keep = instruction_flags & RJ_INTERNAL_ARITH_ALU_ABS_A ? 0x7fffffffU : UINT32_MAX;
+  uint32_t toggle = instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_A ? 0x80000000U : 0;
+  for (unsigned lane = 0; lane < Lanes; ++lane) {
+    if ((exec_mask >> lane) & 1) {
+      d[0][lane] = (a[0][lane] & keep) ^ toggle;
+    }
+  }
+  return RJ_INTERNAL_ARITH_SUCCESS;
+}
+} // namespace
 
 // Copy the selected source value for selected lanes.
 // Return errors before changing outputs.
@@ -28,50 +84,7 @@ int rj_internal_arith_v_mov_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t
                                               source);
                                         });
   }
-  const uint32_t known = RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A;
-  if (int error = rocjitsu::arith::validate(flags, instruction_flags & ~known)) {
-    return error;
-  }
-  if (!exec_mask) {
-    return RJ_INTERNAL_ARITH_SUCCESS;
-  }
-#if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
-    rocjitsu::arith::move_words_x86_64_v4(exec_mask, instruction_flags, d[0], a[0]);
-    return RJ_INTERNAL_ARITH_SUCCESS;
-  }
-#endif
-#if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
-    rocjitsu::arith::move_words_x86_64_v3(exec_mask, instruction_flags, d[0], a[0]);
-    return RJ_INTERNAL_ARITH_SUCCESS;
-  }
-#endif
-  if (instruction_flags) {
-    // ABS precedes NEG; all other bits, including NaN payloads, are preserved.
-    uint32_t keep = instruction_flags & RJ_INTERNAL_ARITH_ALU_ABS_A ? 0x7fffffffU : UINT32_MAX;
-    uint32_t toggle = instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_A ? 0x80000000U : 0;
-    for (int lane = 0; lane < 32; ++lane) {
-      if ((exec_mask >> lane) & 1) {
-        d[0][lane] = (a[0][lane] & keep) ^ toggle;
-      }
-    }
-    return RJ_INTERNAL_ARITH_SUCCESS;
-  }
-  if (exec_mask == UINT32_MAX) {
-    const uint32_t *src = a[0];
-    uint32_t *dst = d[0];
-    for (int lane = 0; lane < 32; ++lane) {
-      dst[lane] = src[lane];
-    }
-    return RJ_INTERNAL_ARITH_SUCCESS;
-  }
-  for (int lane = 0; lane < 32; ++lane) {
-    if ((exec_mask >> lane) & 1) {
-      d[0][lane] = a[0][lane];
-    }
-  }
-  return RJ_INTERNAL_ARITH_SUCCESS;
+  return move_words<32>(flags, exec_mask, instruction_flags, d, a);
 }
 
 // Copy the selected source value for selected lanes.
@@ -166,6 +179,9 @@ int move_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *con
 // Return errors before changing outputs.
 int rj_internal_arith_v_mov_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a) {
+  if (!(instruction_flags >> 32)) {
+    return move_words<64>(flags, exec_mask, instruction_flags, d, a);
+  }
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
