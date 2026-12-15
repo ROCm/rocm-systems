@@ -20,47 +20,42 @@ constexpr uint32_t kBanks = 64;
 enum class PhaseFn : uint8_t { Bit5, Bit54, Bit543, Read96, Read128 };
 
 struct Gfx950Row {
-  std::string_view mnemonic;
   uint32_t period;
   PhaseFn phase;
 };
 
-constexpr Gfx950Row kGfx950[] = {
-    {"ds_read_b32", 32, PhaseFn::Bit5},        {"ds_read_b64", 64, PhaseFn::Bit5},
-    {"ds_read_b64_tr_b16", 64, PhaseFn::Bit5}, {"ds_read_b96", 32, PhaseFn::Read96},
-    {"ds_read_b128", 64, PhaseFn::Read128},    {"ds_write_b32", 32, PhaseFn::Bit5},
-    {"ds_write_b64", 32, PhaseFn::Bit54},      {"ds_write_b96", 32, PhaseFn::Bit543},
-    {"ds_write_b128", 32, PhaseFn::Bit543},    {"ds_read_u8", 32, PhaseFn::Bit5},
-    {"ds_read_i8", 32, PhaseFn::Bit5},         {"ds_read_u16", 32, PhaseFn::Bit5},
-    {"ds_read_i16", 32, PhaseFn::Bit5},        {"ds_write_b8", 32, PhaseFn::Bit5},
-    {"ds_write_b16", 32, PhaseFn::Bit5},       {"ds_read2_b32", 32, PhaseFn::Bit5},
-    {"ds_read2_b64", 32, PhaseFn::Bit54},      {"ds_read2st64_b32", 32, PhaseFn::Bit5},
-    {"ds_read2st64_b64", 32, PhaseFn::Bit54},  {"ds_write2_b32", 32, PhaseFn::Bit5},
-    {"ds_write2_b64", 32, PhaseFn::Bit54},     {"ds_write2st64_b32", 32, PhaseFn::Bit5},
-    {"ds_write2st64_b64", 32, PhaseFn::Bit54},
+/// @brief Opcodes whose gfx950 phases and conflict period were measured. Each
+///        follows gfx950_row(); others take the row of their direction and
+///        request size and are inferred.
+constexpr std::string_view kGfx950Measured[] = {
+    "ds_read_b32",   "ds_read_b64",       "ds_read_b64_tr_b16", "ds_read_b96",      "ds_read_b128",
+    "ds_write_b32",  "ds_write_b64",      "ds_write_b96",       "ds_write_b128",    "ds_read_u8",
+    "ds_read_i8",    "ds_read_u16",       "ds_read_i16",        "ds_write_b8",      "ds_write_b16",
+    "ds_read2_b32",  "ds_read2_b64",      "ds_read2st64_b32",   "ds_read2st64_b64", "ds_write2_b32",
+    "ds_write2_b64", "ds_write2st64_b32", "ds_write2st64_b64",
 };
 
-/// @brief Row for an opcode missing from kGfx950: that of the opcode with the
-///        same direction and request size.
-Gfx950Row gfx950_fallback(const DsIssue &issue) {
+/// @brief Conflict period and phase function, by direction, request size and
+///        whether the opcode has two address sets.
+Gfx950Row gfx950_row(const DsIssue &issue) {
   const bool dual = !issue.secondary_addresses.empty();
   const uint32_t bytes = issue.bytes_per_lane;
   if (dual)
-    return {{}, 32, bytes <= 4 ? PhaseFn::Bit5 : PhaseFn::Bit54};
+    return {32, bytes <= 4 ? PhaseFn::Bit5 : PhaseFn::Bit54};
   if (issue.is_load) {
     if (bytes <= 4)
-      return {{}, 32, PhaseFn::Bit5};
+      return {32, PhaseFn::Bit5};
     if (bytes <= 8)
-      return {{}, 64, PhaseFn::Bit5};
+      return {64, PhaseFn::Bit5};
     if (bytes <= 12)
-      return {{}, 32, PhaseFn::Read96};
-    return {{}, 64, PhaseFn::Read128};
+      return {32, PhaseFn::Read96};
+    return {64, PhaseFn::Read128};
   }
   if (bytes <= 4)
-    return {{}, 32, PhaseFn::Bit5};
+    return {32, PhaseFn::Bit5};
   if (bytes <= 8)
-    return {{}, 32, PhaseFn::Bit54};
-  return {{}, 32, PhaseFn::Bit543};
+    return {32, PhaseFn::Bit54};
+  return {32, PhaseFn::Bit543};
 }
 
 uint32_t gfx950_phase(PhaseFn function, uint32_t lane) {
@@ -220,17 +215,9 @@ bool shares_dword(const DsIssue &issue) {
 
 IssueCost gfx950_cost(const DsIssue &issue) {
   IssueCost out;
-  Gfx950Row row{};
-  const auto *match =
-      std::find_if(std::begin(kGfx950), std::end(kGfx950), [&](const Gfx950Row &candidate) {
-        return candidate.mnemonic == issue.mnemonic;
-      });
-  if (match != std::end(kGfx950)) {
-    row = *match;
-  } else {
-    row = gfx950_fallback(issue);
-    out.inferred = true;
-  }
+  const Gfx950Row row = gfx950_row(issue);
+  out.inferred = std::find(std::begin(kGfx950Measured), std::end(kGfx950Measured),
+                           issue.mnemonic) == std::end(kGfx950Measured);
   const uint32_t align = std::has_single_bit(issue.bytes_per_lane) ? issue.bytes_per_lane : 4;
   // The SQ_LDS_BANK_CONFLICT counter is zero for a ds_read2_b32 whose lanes
   // collide only across the two address sets.
