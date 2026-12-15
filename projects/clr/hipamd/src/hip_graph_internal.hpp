@@ -531,6 +531,9 @@ class GraphNode : public hipGraphNodeDOTAttribute {
   virtual bool HasSameTopology(const GraphNode* node) const { return true; }
   // Default false: conservatively forces SetParams for node types without an override.
   virtual bool HasSameParams(const GraphNode* node) const { return false; }
+  // Default true: only kernel nodes (and child graphs holding them) have attributes that an
+  // exec update cannot change.
+  virtual bool HasSameAttributes(const GraphNode* node) const { return true; }
   virtual GraphMemcpyNodeKind GetMemcpyNodeKind() const { return GraphMemcpyNodeKind::None; }
   virtual void SetCapturedPriority(int priority) {}
   virtual void GenerateDOT(std::ostream& fout, hipGraphDebugDotFlags flag) {}
@@ -1743,6 +1746,19 @@ class ChildGraphNode : public GraphNode {
     return HasSameTopology(childGraphNode->childGraph_);
   }
 
+  //! Requires HasSameTopology() to hold, so both child graphs pair their nodes by index.
+  bool HasSameAttributes(const GraphNode* node) const override {
+    const ChildGraphNode* childGraphNode = static_cast<const ChildGraphNode*>(node);
+    const std::vector<Node>& newNodes = childGraphNode->childGraph_->GetNodes();
+    const std::vector<Node>& oldNodes = childGraph_->GetNodes();
+    for (size_t i = 0; i < oldNodes.size(); ++i) {
+      if (!oldNodes[i]->HasSameAttributes(newNodes[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   virtual std::string GetLabel(hipGraphDebugDotFlags flag) override {
     return std::to_string(GraphNode::GetID()) + "\n" + "graph_" +
         std::to_string(childGraph_->GetID());
@@ -2087,6 +2103,10 @@ class GraphKernelNode : public GraphNode {
     return static_cast<size_t>(g.x) * g.y * g.z * static_cast<size_t>(b.x) * b.y * b.z;
   }
 
+  bool HasSameAttributes(const GraphNode* node) const override {
+    return IsCooperative() == static_cast<const GraphKernelNode*>(node)->IsCooperative();
+  }
+
   bool HasSameParams(const GraphNode* node) const override {
     const GraphKernelNode* other = static_cast<const GraphKernelNode*>(node);
     const hipKernelNodeParams& lhs = kernelParams_;
@@ -2286,7 +2306,7 @@ class GraphKernelNode : public GraphNode {
     }
 
     hipError_t status = hipErrorInvalidDeviceFunction;
-    hipFunction_t func = resolvedFunc_ ? resolvedFunc_ : getFunc(kernelParams_, dev_id_);
+    hipFunction_t func = getFunc(kernelParams_, dev_id_);
     if (func != nullptr) {
       status = validateKernelParams(&kernelParams_, func, dev_id_, clusterDim_);
     }
