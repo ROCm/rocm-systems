@@ -57,12 +57,11 @@ template <rocjitsu::arith::Unary Op, bool Rdna3 = false, bool PreserveClampNan =
                                   uint32_t *const *d, const uint32_t *const *a,
                                   uint32_t *status = nullptr, uint32_t encoded = 0) {
   if (mode >> 32) {
-    return rocjitsu::arith::execute_dpp(routing_level<Op>(flags), exec_mask, mode, a,
-                                        [&](uint32_t exec_mask, const uint32_t *const *source) {
-                                          return unary_exact<Op, Rdna3, PreserveClampNan>(
-                                              flags, exec_mask, uint32_t(mode), d, source, status,
-                                              encoded);
-                                        });
+    return rocjitsu::arith::execute_dpp(
+        flags, exec_mask, mode, a, [&](uint32_t exec_mask, const uint32_t *const *source) {
+          return unary_exact<Op, Rdna3, PreserveClampNan>(flags, exec_mask, uint32_t(mode), d,
+                                                          source, status, encoded);
+        });
   }
   const uint32_t known = RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_OMOD_MASK |
                          RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_D;
@@ -100,16 +99,29 @@ template <rocjitsu::arith::Unary Op, bool Rdna3 = false, bool PreserveClampNan =
       (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_LOOSE) {
     flags &= ~RJ_ARITH_FP_ROUND_MASK;
   }
-#if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if constexpr (rocjitsu::arith::half_unary_rcp_rsq_sqrt<Op>) {
-    if (!(flags & RJ_ARITH_FP_ROUND_MASK) &&
-        rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
-      rocjitsu::arith::half_unary_exact_x86_64_v3<Op>(flags, exec_mask, uint32_t(mode), d[0], a[0],
-                                                      !Rdna3 || (flags & RJ_ARITH_FP_IEEE_MODE));
+  if constexpr (rocjitsu::arith::half_unary_rcp_rsq_sqrt<Op> || Op == rocjitsu::arith::Unary::Exp ||
+                Op == rocjitsu::arith::Unary::Log) {
+    // TRANS arithmetic and its overflow use fixed rounding, independently of
+    // guest ROUND. Clear it so the SIMD and scalar routes see the same flags.
+    flags &= ~RJ_ARITH_FP_ROUND_MASK;
+    [[maybe_unused]] const uint64_t clamp_flags =
+        PreserveClampNan ? flags : (flags & ~RJ_ARITH_FP_DX10_CLAMP_OFF);
+    [[maybe_unused]] const bool quiet_snan = !Rdna3 || (flags & RJ_ARITH_FP_IEEE_MODE);
+#if defined(RJ_ARITH_HAVE_X86_64_V4)
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+      rocjitsu::arith::half_trans_exact_x86_64_v4<Op>(clamp_flags, exec_mask, uint32_t(mode), d[0],
+                                                      a[0], quiet_snan);
       return RJ_ARITH_SUCCESS;
     }
-  }
 #endif
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+      rocjitsu::arith::half_trans_exact_x86_64_v3<Op>(clamp_flags, exec_mask, uint32_t(mode), d[0],
+                                                      a[0], quiet_snan);
+      return RJ_ARITH_SUCCESS;
+    }
+#endif
+  }
   if constexpr (Op == rocjitsu::arith::Unary::Trunc || Op == rocjitsu::arith::Unary::Ceil ||
                 Op == rocjitsu::arith::Unary::Floor || Op == rocjitsu::arith::Unary::Rndne ||
                 Op == rocjitsu::arith::Unary::FrexpMant || Op == rocjitsu::arith::Unary::Fract) {

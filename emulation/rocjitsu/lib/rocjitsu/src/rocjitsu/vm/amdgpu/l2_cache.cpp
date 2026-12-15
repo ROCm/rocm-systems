@@ -211,7 +211,10 @@ void L2Cache::synchronize_epoch_locked() {
 void L2Cache::discard_all_lines_locked() {
   cache_.invalidate_all();
   may_have_shared_lines_.store(false, std::memory_order_relaxed);
-  clear_all_dirty_bytes();
+  // Exclusive admission orders prior mask changes, as in flush_dirty_locked.
+  if (has_dirty_lines_.load(std::memory_order_relaxed)) {
+    clear_all_dirty_bytes();
+  }
 }
 
 void L2Cache::mark_dirty_bytes(uint64_t line_addr, uint32_t offset, uint32_t size, uint32_t vmid) {
@@ -1756,7 +1759,50 @@ VmAccessOutcome L2Cache::invalidate_for_scope(bool system_scope) {
   // Device scope reaches L2 only when CUs do not all share this one.
   if (!system_scope && !coherence_->has_multiple_l2_caches())
     return VmAccessOutcome::Complete;
-  return flush_all(0);
+
+  return finish_scope_invalidation(scope_invalidation_.load(std::memory_order_acquire));
+}
+
+VmAccessOutcome L2Cache::finish_scope_invalidation(uint32_t state) {
+  const uint32_t idle = state & ~kScopePending;
+  const uint32_t pending = idle | kScopePending;
+  // Claim only the generation we observed, even when retrying a failed
+  // writeback. A later generation means another caller already flushed ours.
+  for (;;) {
+    if (state == pending) {
+      scope_invalidation_.wait(pending, std::memory_order_acquire);
+      state = scope_invalidation_.load(std::memory_order_acquire);
+    } else if (state != idle) {
+      return VmAccessOutcome::Complete;
+    } else if (scope_invalidation_.compare_exchange_strong(state, pending,
+                                                           std::memory_order_acq_rel)) {
+      break;
+    }
+  }
+
+  struct PendingFlush {
+    std::atomic<uint32_t> &state;
+    bool published = false;
+    ~PendingFlush() {
+      // On failure or exception, reopen the same generation for retry.
+      // Order either transition before notification as in L2MaintenanceMutex.
+      if (!published) {
+        state.fetch_sub(1, std::memory_order_seq_cst);
+      }
+      state.notify_all();
+    }
+  } flush{scope_invalidation_};
+  // Normal cache accesses hold this lock shared. Exclusive admission drains
+  // earlier accesses and excludes refills until we publish success below.
+  const auto maintenance_lock = acquire_cache_maintenance();
+  const auto outcome = flush_all_locked();
+  if (outcome == VmAccessOutcome::Complete) {
+    // Adding one clears the pending bit and advances the generation.
+    scope_invalidation_.fetch_add(1, std::memory_order_seq_cst);
+    assert(maintenance_lock.owns_lock());
+    flush.published = true;
+  }
+  return outcome;
 }
 
 VmAccessOutcome L2Cache::invalidate_buffer_scope(bool system_scope) {
@@ -1787,6 +1833,10 @@ VmAccessOutcome L2Cache::invalidate_buffer_scope(bool system_scope) {
 VmAccessOutcome L2Cache::flush_all(uint32_t vmid) {
   (void)vmid;
   auto maintenance_lock = acquire_cache_maintenance();
+  return flush_all_locked();
+}
+
+VmAccessOutcome L2Cache::flush_all_locked() {
   const VmAccessOutcome outcome = flush_dirty_locked();
   if (outcome != VmAccessOutcome::Complete) {
     return outcome;

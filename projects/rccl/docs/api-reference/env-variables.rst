@@ -543,6 +543,56 @@ collected in the following table.
         | ``0``: Disabled.
         | ``1``: Enabled for every eligible AllReduce.
 
+    * - | ``RCCL_FP8_RS_WIDEN_MIN_RANKS``
+        | Sums fp8 (``ncclFloat8e4m3``, ``ncclFloat8e5m2``) ``ncclReduceScatter``
+          with ``ncclSum`` or ``ncclAvg`` in float on communicators of at least
+          this many ranks, and rounds each result to fp8 once. Off by default.
+          The default fp8 ring rounds every partial sum to fp8: at 16 ranks
+          about half of the results differ from the correctly rounded sum, at 32
+          nearly all, and ``ncclAvg`` of small values can return 0 at any rank
+          count, because each input is scaled by 1/nRanks in fp8 first.
+        | Summing in float gives the correctly rounded result whenever the float
+          sums are exact, which they always are for e4m3 up to 64 ranks. For
+          e5m2, whose values span more than float's precision, a sum that mixes
+          very large and very small values can still land one fp8 step off.
+        | Cost: when every node has the same number of ranks, the ranks of a node
+          exchange fp8 and only one float partial per node crosses the network,
+          2x (two nodes) to 4x (many nodes) the network bytes of the fp8 ring.
+          On 2 and 4 MI300X nodes a 1 GiB call reaches about 80-100 GB/s of bus
+          bandwidth, against about 340 GB/s for the fp8 ring. Each rank sends
+          to every other node, so connections grow with the node count, and
+          the first call on a communicator makes them, so every rank must reach
+          it, as with any collective.
+          Otherwise the call runs as a float ReduceScatter, 4x the bytes.
+        | Applies only to calls outside ``ncclGroupStart``/``ncclGroupEnd``, on
+          communicators whose ranks are all blocking, where the fp8 ring would
+          otherwise run. Grouped calls, ``ncclReduceScatterConfig``, and calls
+          that another backend takes (symmetric kernel, DDA, Copy Engine,
+          Direct, hierarchical) keep their own fp8 behaviour. ``NCCL_ALGO`` only
+          picks the algorithm of the float ReduceScatter in the second case.
+        | Set the same value on every rank. The value is agreed at init: if any
+          rank leaves it at ``0`` the path is off, otherwise the highest value
+          wins; ranks that differ get a warning. With ``NCCL_DEBUG=INFO`` and
+          ``NCCL_DEBUG_SUBSYS=COLL``, each call that takes the path logs
+          ``fp8 widened to float`` and which of the two ways it ran.
+      - | ``0``: Disabled (default).
+        | ``N``: Sum in float on communicators of ``N`` or more ranks, for
+          example ``16``, or ``1`` for every eligible call.
+
+    * - | ``RCCL_FP8_RS_WIDEN_SCRATCH_MB``
+        | Size, in MiB, of the float scratch of
+          ``RCCL_FP8_RS_WIDEN_MIN_RANKS``. Every communicator that turns it on
+          allocates the scratch on each GPU at init and frees it when it is
+          destroyed, whether or not it ever runs an fp8 ReduceScatter. That
+          includes communicators split from it and the ones RCCL creates
+          internally (for example for hierarchical collectives) that have at
+          least ``RCCL_FP8_RS_WIDEN_MIN_RANKS`` ranks. If any rank cannot
+          allocate it, the path is off on every rank, with a warning. Larger
+          calls run in chunks that fit. The value is agreed at init: the
+          smallest value wins.
+      - | ``64``: 64 MiB (default).
+        | ``N``: ``N`` MiB (1 to 1048576).
+
     * - | ``NCCL_TREE_COMPACT``
         | Builds the inter-node trees with a half-interleave node remapping.
           Intended for jobs whose nodes are ordered by network domain. Both

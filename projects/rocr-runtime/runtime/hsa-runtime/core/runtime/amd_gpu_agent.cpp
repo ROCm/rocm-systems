@@ -99,6 +99,17 @@
 
 namespace rocr {
 
+// Set while this thread is constructing the PC sampling queue. Suppresses the eager utility
+// queue creation in QueueCreate.
+static thread_local bool creating_pc_sampling_queue = false;
+
+// Set while this thread is assembling the blit kernel that runs on the PC sampling queue.
+// Redirects code cache invalidation onto that queue. Armed only after the queue itself is
+// fully constructed, so the redirected dereference can never re-enter the queue's own
+// construction. Both flags are saved and restored rather than cleared, because these
+// constructions can nest.
+static thread_local bool assembling_pc_sampling_blit = false;
+
 namespace AMD {
 const uint64_t CP_DMA_DATA_TRANSFER_CNT_MAX = (1 << 26) - 1;
 
@@ -1066,6 +1077,44 @@ core::Blit* GpuAgent::CreateBlitKernel(core::Queue* queue) {
   return kernl;
 }
 
+void GpuAgent::ResetPcSamplingQueue() {
+  // This queue is created on every agent PC sampling is configured on, including agents the
+  // process never dispatches to. Such an agent does not need the utility queue that QueueCreate
+  // otherwise pre-creates, so suppress that for the duration of this construction.
+  queues_[QueuePCSampling].reset([this]() {
+    const bool prev = creating_pc_sampling_queue;
+    creating_pc_sampling_queue = true;
+    MAKE_SCOPE_GUARD([&]() { creating_pc_sampling_queue = prev; });
+
+    auto queue = CreateInterceptibleQueue(false);
+    if (queue == nullptr)
+      throw AMD::hsa_exception(HSA_STATUS_ERROR_OUT_OF_RESOURCES,
+                               "Internal queue creation failed.");
+
+    if (queue->SetPriority(HSA::HSA_AMD_QUEUE_PRIORITY_MAXIMUM) != HSA_STATUS_SUCCESS)
+      throw AMD::hsa_exception(HSA_STATUS_ERROR,
+                               "Failed to increase queue priority for PC Sampling");
+    return queue;
+  });
+}
+
+void GpuAgent::ResetPcsBlit() {
+  // Construct queues_[QueuePCSampling] first and arm the redirect only afterwards, so the
+  // redirected dereference cannot re-enter the queue's own construction.
+  pcs_blit_.reset([this]() {
+    core::Queue* pcs_queue = (*queues_[QueuePCSampling]).get();
+
+    const bool prev = assembling_pc_sampling_blit;
+    assembling_pc_sampling_blit = true;
+    MAKE_SCOPE_GUARD([&]() { assembling_pc_sampling_blit = prev; });
+
+    auto ret = CreateBlitKernel(pcs_queue);
+    if (ret == nullptr)
+      throw AMD::hsa_exception(HSA_STATUS_ERROR_OUT_OF_RESOURCES, "Blit creation failed.");
+    return ret;
+  });
+}
+
 void GpuAgent::InitDma() {
   // Setup lazy init pointers on queues and blits.
   auto queue_lambda = [this](HSA::hsa_amd_queue_priority_internal_t priority = HSA::HSA_AMD_QUEUE_PRIORITY_NORMAL) {
@@ -1100,7 +1149,7 @@ void GpuAgent::InitDma() {
   // Dedicated compute queue for PC Sampling CP-DMA commands. We need a dedicated queue that runs at
   // highest priority because we do not want the CP-DMA commands to be delayed/blocked due to
   // other dispatches/barriers that could be in the other AQL queues.
-  queues_[QueuePCSampling].reset([queue_lambda]() { return queue_lambda(HSA::HSA_AMD_QUEUE_PRIORITY_MAXIMUM); });
+  ResetPcSamplingQueue();
 
   // Decide which engine to use for blits.
   auto blit_lambda = [this](bool prefer_xgmi, lazy_ptr<core::Queue>& queue, bool isHostToDev, uint32_t rec_eng) {
@@ -1179,6 +1228,9 @@ void GpuAgent::InitDma() {
         [blit_lambda, this, eng]() { return blit_lambda(true, queues_[QueueUtility], false, eng); });
   }
 
+  // Blit kernel for PC sampling setup copies.
+  ResetPcsBlit();
+
   // GWS queues.
   InitGWS();
 }
@@ -1228,6 +1280,11 @@ void GpuAgent::ReleaseResources() {
     }
     // SDMA queues are gone; free wait/signal chains while the signal pool is alive.
     RetireWaitSignalChains(true);
+
+    if (!pcs_blit_.empty()) {
+      [[maybe_unused]] hsa_status_t destroy_st = pcs_blit_->Destroy();
+      assert(destroy_st == HSA_STATUS_SUCCESS);
+    }
 
     for (int i = 0; i < QueueCount; i++)
       queues_[i].reset();
@@ -1333,7 +1390,25 @@ hsa_status_t GpuAgent::DmaCopy(void* dst, core::Agent& dst_agent,
   // Recommended SDMA engine copies only have gang factor 1
   uint32_t rec_mask = 0;
   DmaPreferredEngine(dst_agent, src_agent, &rec_mask);
-  uint32_t rec_sdma_eng = NthSdmaEngine(rec_mask, 0);
+  // Prefer an idle recommended engine, searching only this host copy's own direction so a
+  // busy H2D engine never spills onto the D2H engine (or vice versa). gfx94x recommends
+  // ENGINE_1|ENGINE_2 for D2H, so both stay eligible there.
+  const bool host_copy = src_agent.device_type() == core::Agent::kAmdCpuDevice ||
+                         dst_agent.device_type() == core::Agent::kAmdCpuDevice;
+  uint32_t idle_mask = rec_mask;
+  if (host_copy) {
+    const bool is_h2d = src_agent.device_type() == core::Agent::kAmdCpuDevice;
+    const bool isGfx94x = (supported_isas()[0]->GetMajorVersion() == 9 &&
+                          (supported_isas()[0]->GetMinorVersion() == 4 ||
+                           supported_isas()[0]->GetMinorVersion() == 5));
+    const uint32_t direction_mask =
+        is_h2d ? HSA_AMD_SDMA_ENGINE_0
+               : (isGfx94x ? (HSA_AMD_SDMA_ENGINE_1 | HSA_AMD_SDMA_ENGINE_2) : HSA_AMD_SDMA_ENGINE_1);
+    idle_mask = rec_mask & direction_mask;
+  }
+  uint32_t rec_sdma_eng = FirstFreeSdmaEngine(idle_mask);
+  // Fall back within the same direction; rec_mask is used only when it has no bit for it.
+  if (!rec_sdma_eng) rec_sdma_eng = NthSdmaEngine(idle_mask ? idle_mask : rec_mask, 0);
   if (rec_sdma_eng)
     return DmaCopyOnEngine(dst, dst_agent, src, src_agent, size,
                            dep_signals, out_signal, rec_sdma_eng, false);
@@ -1409,7 +1484,7 @@ hsa_status_t GpuAgent::DmaCopy(void* dst, core::Agent& dst_agent,
   for (int i = 0; i < gang_factor; i++) {
     // Set leader and gang status to blit
     lazy_ptr<core::Blit>& blit = gang_factor > 1 ?
-                                 (has_aux_gang ? blits_[i + 1] : blits_[i + DefaultBlitCount]) :
+                                 (has_aux_gang ? GetBlitObject(i + 1) : GetBlitObject(i + DefaultBlitCount)) :
                                  GetBlitObject(dst_agent, src_agent, size);
     blit->GangLeader(gang_factor > 1 && !i);
 
@@ -1543,7 +1618,7 @@ bool GpuAgent::DmaEngineIsFree(uint32_t engine_offset) {
   lazy_ptr<core::Blit>& blit = blits_[engine_offset];
   if (blit.empty()) return true;
 
-  return blit->isSDMA() && !blit->PendingBytes();
+  return blit->isSDMA() && blit->Idle();
 }
 
 hsa_status_t GpuAgent::DmaCopyStatus(core::Agent& dst_agent, core::Agent& src_agent,
@@ -1832,13 +1907,19 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
 
   const bool fused = coordinator->IsGfx125Plus();
 
-  // gfx125+ fan-out completes the shared out_signal with 64-bit atomics only
-  // (see SubmitFusedCoordinator), so refuse it up front without them.
-  if (fused && !coordinator->PlatformAtomicSupport()) {
-    LogPrint(HSA_AMD_LOG_FLAG_SDMA,
-             "SDMA FanOut(%s): refused, gfx125+ fan-out needs 64-bit platform atomics",
-             op_name);
-    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  // The rendezvous decrement has no non-atomic variant, so every engine this
+  // call uses needs the 64-bit platform atomic, not only the coordinator's.
+  if (fused) {
+    bool all_atomic = coordinator->PlatformAtomicSupport();
+    for (uint32_t d = 0; all_atomic && d < num_entries; ++d)
+      all_atomic = engines[d].blit->PlatformAtomicSupport();
+    if (!all_atomic) {
+      LogPrint(HSA_AMD_LOG_FLAG_SDMA,
+               "SDMA FanOut(%s): refused, gfx125+ fan-out needs 64-bit platform atomics "
+               "on every participating engine",
+               op_name);
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    }
   }
 
   const bool need_prologue = !fused || profiling_enabled();
@@ -1878,45 +1959,74 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
   for (uint32_t d = 0; d < num_entries; ++d)
     engine_groups[engines[d].idx].push_back(d);
 
-  // Classic path without platform atomics: allocate one body signal per group.
-  // Bodies fence their body_signal to 0; epilogue polls them instead of
-  // relying on atomic decrements of out_signal.
+  // The caller's completion signal is shared by every operation of a batch and
+  // is initialised to the operation count, so this operation may only decrement
+  // it, exactly once, at the end. The engines therefore rendezvous on signals
+  // this operation owns.
+  //
+  // With platform atomics one counter initialised to the group count serves all
+  // groups. Without them the engine has no decrement packet, so each group
+  // fences a signal of its own to 0 and the epilogue polls every one of them.
   const bool use_body_signals = !fused && !coordinator->PlatformAtomicSupport();
-  std::vector<core::unique_signal_ptr> body_signal_ptrs;
-  std::vector<core::Signal*> body_signals_raw;
+  const size_t num_groups = engine_groups.size();
 
-  // Other ops of the same batch share out_signal, so an epilogue cannot poll
-  // it for a fixed value. When an epilogue runs, the final body packet of each
-  // engine group decrements a private group counter instead; the epilogue
-  // polls that counter to 0 and then decrements out_signal once.
-  const bool use_group_signal =
-      fused ? coordinator->FusedEpilogueRequired(out_signal) : !use_body_signals;
-  if (use_group_signal) {
-    body_signal_ptrs.emplace_back(
-        new core::DefaultSignal(static_cast<hsa_signal_value_t>(engine_groups.size())));
-    if (!body_signal_ptrs.back()->IsValid())
-      return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
-    body_signals_raw.push_back(body_signal_ptrs.back().get());
+  // On the fused path the coordinator never waits on its own contribution: its
+  // body packets carry no rendezvous SIGNAL and its epilogue follows them
+  // in-order on the same ring. Only the groups on other engines decrement the
+  // rendezvous counter, so the counter is sized to those groups alone. This
+  // also keeps an inline SIGNAL and a poll of the same address from ever
+  // becoming adjacent packets on one ring.
+  const size_t num_remote_groups =
+      num_groups - (engine_groups.count(coord_idx) ? 1 : 0);
+
+  // A lone engine group with no epilogue to emit needs no rendezvous: its final
+  // body packet already carries the one permitted decrement. The classic path
+  // always emits an epilogue, so it always rendezvous.
+  const bool need_rendezvous = !fused || num_groups > 1 ||
+                               coordinator->FanOutEpilogueRequired(out_signal);
+
+  std::vector<core::unique_signal_ptr> rendezvous_signal_ptrs;
+  std::vector<core::Signal*> rendezvous_signals;
+  if (need_rendezvous) {
+    const size_t count = use_body_signals ? num_groups : 1;
+    const hsa_signal_value_t initial_value =
+        use_body_signals ? 1
+                         : static_cast<hsa_signal_value_t>(
+                               fused ? num_remote_groups : num_groups);
+    rendezvous_signal_ptrs.reserve(count);
+    rendezvous_signals.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+      rendezvous_signal_ptrs.emplace_back(new core::DefaultSignal(initial_value));
+      if (!rendezvous_signal_ptrs.back()->IsValid())
+        return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+      rendezvous_signals.push_back(rendezvous_signal_ptrs.back().get());
+    }
   }
-  core::Signal& body_out = use_group_signal ? *body_signals_raw[0] : out_signal;
 
-  // Once a doorbell has rung, SDMA packets can still poll or decrement the
-  // signals created above, so an error return must not free them: the engine
-  // would touch memory that gets reused. A cleanup deferred to out_signal
-  // would never run either, as the failed op's own decrement never comes. The
-  // signals are leaked instead, a few bytes per failed op.
-  bool in_flight = false;
+  // Each submission below rings its engine's doorbell before it returns, so as
+  // soon as one of them succeeds its packets are visible to that engine and the
+  // engine may write the signal value locations they name. A later submission
+  // failure must not destroy those signals: the engine would then write into
+  // freed and possibly recycled memory and silently corrupt an unrelated
+  // signal. Leak the signals on that path instead. They are small, and the
+  // operation has already failed.
+  //
+  // Declared after the owning pointers so that it is destroyed before them.
+  bool packets_live = false;
+  MAKE_NAMED_SCOPE_GUARD(leakLiveSignals, [&]() {
+    if (!packets_live) return;
+    for (auto& rp : rendezvous_signal_ptrs) rp.release();
+    prologue_signal.release();
+  });
+
+  // A later submission failure must not stall engines that already queued
+  // bodies waiting on the prologue signal; release it so they drain instead.
   auto fail = [&](hsa_status_t err) {
-    if (!in_flight) return err;
-    // gfx125+ bodies already queued on other engines wait for the prologue
-    // signal, which the coordinator's prologue would have set. Set it so they
-    // drain instead of stalling their engines.
+    if (!packets_live) return err;
     if (fused && prologue_signal) prologue_signal->StoreRelease(0);
     LogPrint(HSA_AMD_LOG_FLAG_SDMA,
              "SDMA FanOut: error %d after the first submission, leaking %zu signal(s)",
-             static_cast<int>(err), body_signal_ptrs.size() + (prologue_signal ? 1 : 0));
-    prologue_signal.release();
-    for (auto& bp : body_signal_ptrs) bp.release();
+             static_cast<int>(err), rendezvous_signal_ptrs.size() + (prologue_signal ? 1 : 0));
     return err;
   };
 
@@ -1925,10 +2035,9 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
   if (fused) {
     // === gfx125+ WaitSignal path (1 doorbell for coordinator) ===
 
-    // Without an epilogue the final packet of each engine group decrements
-    // out_signal directly; together they make this op's single decrement.
-    if (!use_group_signal && engine_groups.size() > 1)
-      out_signal.AddRelaxed(static_cast<uint32_t>(engine_groups.size() - 1));
+    core::Signal* const rendezvous =
+        need_rendezvous ? rendezvous_signals[0] : nullptr;
+    core::Signal& group_signal = rendezvous ? *rendezvous : out_signal;
 
     // Gather coordinator group entries.
     std::vector<void*> coord_dsts;
@@ -1958,47 +2067,35 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
       const std::vector<uint32_t>& idxs = grp.second;
       LogPrint(HSA_AMD_LOG_FLAG_SDMA,
                "SDMA FanOut(%s) Bodies: engine %02u, entries=%zu, "
-               "completion_signal=0x%zx",
+               "completion_signal=0x%zx, rendezvous_signal=%p",
                op_name, grp.first, idxs.size(),
-               core::Signal::Convert(&out_signal).handle);
+               core::Signal::Convert(&out_signal).handle, rendezvous);
       stat = engines[idxs[0]].blit->SubmitBodies(
           op, dst_list, src_list, size_list, idxs,
-          ind_src, ind_dst, body_deps, body_out, nullptr, dst_size_list);
+          ind_src, ind_dst, body_deps, group_signal, nullptr, dst_size_list);
       if (stat != HSA_STATUS_SUCCESS) return fail(stat);
-      in_flight = true;
+      packets_live = true;
     }
 
     // Coordinator: prologue + coord bodies + epilogue in one doorbell.
     LogPrint(HSA_AMD_LOG_FLAG_SDMA,
              "SDMA FanOut(%s) Coordinator: engine %02u, coord_entries=%zu, "
              "other_groups=%zu, completion_signal=0x%zx, prologue_signal=%p, "
-             "group_signal=%p",
-             op_name, coord_idx, coord_dsts.size(),
-             engine_groups.size() - (engine_groups.count(coord_idx) ? 1 : 0),
+             "rendezvous_signal=%p",
+             op_name, coord_idx, coord_dsts.size(), num_remote_groups,
              core::Signal::Convert(&out_signal).handle,
-             prologue_signal ? prologue_signal.get() : nullptr,
-             use_group_signal ? &body_out : nullptr);
+             prologue_signal ? prologue_signal.get() : nullptr, rendezvous);
     stat = coordinator->SubmitFusedCoordinator(
         dep_signals, out_signal,
-        prologue_signal.get(),
-        use_group_signal ? &body_out : nullptr,
+        prologue_signal.get(), rendezvous,
+        static_cast<uint32_t>(num_remote_groups),
         op, coord_dsts, coord_srcs, coord_sizes_a, coord_sizes_b,
         ind_src, ind_dst, body_deps);
     if (stat != HSA_STATUS_SUCCESS) return fail(stat);
+    packets_live = true;
 
   } else {
     // === Classic path (gfx942 etc.): separate prologue/bodies/epilogue ===
-
-    if (use_body_signals) {
-      body_signal_ptrs.reserve(engine_groups.size());
-      body_signals_raw.reserve(engine_groups.size());
-      for (size_t i = 0; i < engine_groups.size(); ++i) {
-        body_signal_ptrs.emplace_back(new core::DefaultSignal(1));
-        if (!body_signal_ptrs.back()->IsValid())
-          return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
-        body_signals_raw.push_back(body_signal_ptrs.back().get());
-      }
-    }
 
     // Prologue
     if (need_prologue) {
@@ -2011,58 +2108,67 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
       stat = coordinator->SubmitPrologue(dep_signals, out_signal,
                                          *prologue_signal, fused);
       if (stat != HSA_STATUS_SUCCESS) return stat;
-      in_flight = true;
+      packets_live = true;
     }
 
-    // Bodies: one SubmitBodies call per engine group
+    // Bodies: one SubmitBodies call per engine group. Each group completes on a
+    // rendezvous signal, never on the caller's completion signal.
     size_t grp_idx = 0;
     for (const auto& grp : engine_groups) {
       const std::vector<uint32_t>& idxs = grp.second;
-      core::Signal* body_sig = use_body_signals ? body_signals_raw[grp_idx] : nullptr;
+      core::Signal* group_sig =
+          use_body_signals ? rendezvous_signals[grp_idx] : rendezvous_signals[0];
+      core::Signal* body_sig = use_body_signals ? group_sig : nullptr;
       LogPrint(HSA_AMD_LOG_FLAG_SDMA,
                "SDMA FanOut(%s) Bodies: engine %02u, entries=%zu, "
-               "completion_signal=0x%zx, body_signal=%p",
+               "completion_signal=0x%zx, rendezvous_signal=%p",
                op_name, grp.first, idxs.size(),
                core::Signal::Convert(&out_signal).handle,
-               (void*)body_sig);
+               group_sig);
       stat = engines[idxs[0]].blit->SubmitBodies(
           op, dst_list, src_list, size_list, idxs,
-          ind_src, ind_dst, body_deps, body_out, body_sig, dst_size_list);
+          ind_src, ind_dst, body_deps, *group_sig, body_sig, dst_size_list);
       if (stat != HSA_STATUS_SUCCESS) return fail(stat);
-      in_flight = true;
+      packets_live = true;
       ++grp_idx;
     }
 
     // Epilogue
     LogPrint(HSA_AMD_LOG_FLAG_SDMA,
              "SDMA FanOut(%s) Epilogue: coordinator %02u, completion_signal=0x%zx, "
-             "body_signals=%zu",
+             "rendezvous_signals=%zu",
              op_name, coord_idx, core::Signal::Convert(&out_signal).handle,
-             body_signals_raw.size());
-    stat = coordinator->SubmitEpilogue(out_signal, body_signals_raw);
+             rendezvous_signals.size());
+    stat = coordinator->SubmitEpilogue(out_signal, rendezvous_signals);
     if (stat != HSA_STATUS_SUCCESS) return fail(stat);
+    packets_live = true;
   }
 
-  // --- Async cleanup: destroy prologue_signal and body_signals when done ---
+  // --- Async cleanup: destroy the signals this operation owns when it ends ---
   {
     struct CleanupCtx {
       core::Signal* prologue = nullptr;
-      std::vector<core::Signal*> bodies;
+      std::vector<core::Signal*> rendezvous;
     };
     auto* ctx = new CleanupCtx{};
-    if (prologue_signal)
-      ctx->prologue = prologue_signal.release();
-    for (auto& bp : body_signal_ptrs)
-      ctx->bodies.push_back(bp.release());
+    ctx->rendezvous.reserve(rendezvous_signal_ptrs.size());
 
-    if (ctx->prologue || !ctx->bodies.empty()) {
+    // Mirror the pointers before releasing: if reserve() throws, leakLiveSignals
+    // is still armed and leaks them safely on unwind instead of destroying them.
+    if (prologue_signal) ctx->prologue = prologue_signal.get();
+    for (auto& rp : rendezvous_signal_ptrs) ctx->rendezvous.push_back(rp.get());
+    if (prologue_signal) prologue_signal.release();
+    for (auto& rp : rendezvous_signal_ptrs) rp.release();
+    leakLiveSignals.Dismiss();
+
+    if (ctx->prologue || !ctx->rendezvous.empty()) {
       core::Runtime::runtime_singleton_->SetAsyncSignalHandler(
           core::Signal::Convert(&out_signal),
           HSA_SIGNAL_CONDITION_EQ, 0,
           [](hsa_signal_value_t, void* arg) -> bool {
             auto* c = reinterpret_cast<CleanupCtx*>(arg);
             if (c->prologue) c->prologue->DestroySignal();
-            for (auto* s : c->bodies) s->DestroySignal();
+            for (auto* s : c->rendezvous) s->DestroySignal();
             delete c;
             return false;
           },
@@ -3276,8 +3382,9 @@ hsa_status_t GpuAgent::QueueCreate(size_t size, hsa_queue_type32_t queue_type, u
 
   // Ensure utility queue has been created.
   // Deferring longer risks exhausting queue count before ISA upload and invalidation capability is
-  // ensured.
-  queues_[QueueUtility].touch();
+  // ensured. The PC sampling queue is exempt: the blit kernel that runs on it performs its own
+  // ISA upload and invalidation on that queue, so it does not depend on the utility queue.
+  if (!creating_pc_sampling_queue) queues_[QueueUtility].touch();
 
   bool dev_mem_queue_descriptor = (flags & HSA_AMD_QUEUE_CREATE_DEVICE_MEM_QUEUE_DESCRIPTOR) != 0;
 
@@ -3942,9 +4049,12 @@ hsa_status_t GpuAgent::UpdateTrapHandlerWithPCS(pcs_sampling_data_t* pcs_hosttra
       assert(allow_ret == HSA_STATUS_SUCCESS);
     }
 
-    /* On non-large BAR systems, we may not be able to access device memory, so do a DmaCopy */
-    if (DmaCopy(trap_handler_tma_region_, tma_region_host, sizeof(pcs_tma2_t)) !=
-        HSA_STATUS_SUCCESS) {
+    /* On non-large BAR systems, we may not be able to access device memory, so do a copy.
+       Not under pcs_pm4_mutex_, for the same reason as the other pcs_blit_ submissions:
+       that mutex guards the queue's shared pm4_ib_buf_, not AQL dispatch, and the blit
+       serializes its own callers. */
+    if (pcs_blit_->SubmitLinearCopyCommand(trap_handler_tma_region_, tma_region_host,
+                                           sizeof(pcs_tma2_t)) != HSA_STATUS_SUCCESS) {
       finegrain_deallocator()(trap_handler_tma_region_);
       trap_handler_tma_region_ = nullptr;
       return HSA_STATUS_ERROR;
@@ -4067,8 +4177,18 @@ void GpuAgent::InvalidateCodeCaches(void *ptr, size_t size) {
     cache_inv[3] = PM4_ACQUIRE_MEM_DW3_COHER_SIZE_HI(0xFF);
   }
 
-  // Submit the command to the utility queue and wait for it to complete.
-  queues_[QueueUtility]->ExecutePM4(cache_inv, cache_inv_size_dw * sizeof(uint32_t));
+  // Submit the command and wait for it to complete. While the PC sampling blit kernel is being
+  // assembled, submit on queues_[QueuePCSampling] instead of the utility queue: that is the
+  // queue the code object being invalidated will be dispatched on, and dereferencing the utility
+  // queue here would create the queue that construction is avoiding. That queue is already
+  // constructed by the time the flag is set, so the dereference cannot re-enter it. Submissions
+  // on it are serialized by pcs_pm4_mutex_.
+  const bool on_pcs_queue = assembling_pc_sampling_blit;
+  std::unique_lock<std::mutex> pcs_lock(pcs_pm4_mutex_, std::defer_lock);
+  if (on_pcs_queue) pcs_lock.lock();
+
+  auto& inv_queue = on_pcs_queue ? queues_[QueuePCSampling] : queues_[QueueUtility];
+  inv_queue->ExecutePM4(cache_inv, cache_inv_size_dw * sizeof(uint32_t));
 }
 
 lazy_ptr<core::Blit>& GpuAgent::GetBlitObject(uint32_t engine_offset) {
@@ -4424,6 +4544,12 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
       system_deallocator()(pcs_data->staging_buffer);
       pcs_data->staging_buffer = nullptr;
     }
+
+    // This guard clears xcc_data for the failing method above, so a create that fails
+    // (including after UpdateTrapHandlerWithPCS) must also drop the PC sampling queue
+    // and blit here, or they stay allocated with no running session until the next
+    // successful Destroy or process exit.
+    ReleasePcsSamplingQueueIfIdle();
   });
 
   // PM4 fallback requires PCSampling queue and per-XCC resources
@@ -4748,10 +4874,15 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
     init_data->buf_watermark0 = kPCSamplingWatermarkFraction * init_data->buf_size;
     init_data->buf_watermark1 = kPCSamplingWatermarkFraction * init_data->buf_size;
 
-    // DMA copy init structure to device (required for non-large BAR systems)
-    if (DmaCopy(pcs_data->xcc_data[xcc_id].device_data, init_data, sizeof(*init_data)) !=
-        HSA_STATUS_SUCCESS) {
-      debug_print("Failed to dmaCopy for XCC %u!\n", xcc_id);
+    // Copy init structure to device (required for non-large BAR systems).
+    // Deliberately not under pcs_pm4_mutex_: that mutex guards the queue's shared
+    // pm4_ib_buf_ used by ExecutePM4. These blit submissions enqueue AQL dispatch and
+    // barrier packets with per-packet atomic write-index reservation, and
+    // BlitKernel::SubmitLinear*Command already serializes concurrent callers on its own
+    // lock_, so there is no shared-IB hazard to protect against here.
+    if (pcs_blit_->SubmitLinearCopyCommand(pcs_data->xcc_data[xcc_id].device_data, init_data,
+                                           sizeof(*init_data)) != HSA_STATUS_SUCCESS) {
+      debug_print("Failed to copy for XCC %u!\n", xcc_id);
       return HSA_STATUS_ERROR;
     }
 
@@ -4760,8 +4891,9 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
         reinterpret_cast<uint8_t*>(pcs_data->xcc_data[xcc_id].device_data) + sizeof(pcs_sampling_data_t);
     size_t count_in_bytes = deviceAllocSize - sizeof(pcs_sampling_data_t);
     size_t count_in_dwords = count_in_bytes / sizeof(uint32_t);
-    if (DmaFill(device_buf_ptr, 0, count_in_dwords) != HSA_STATUS_SUCCESS) {
-      debug_print("Failed to dmaFill for XCC %u!\n", xcc_id);
+    if (pcs_blit_->SubmitLinearFillCommand(device_buf_ptr, 0, count_in_dwords) !=
+        HSA_STATUS_SUCCESS) {
+      debug_print("Failed to fill for XCC %u!\n", xcc_id);
       return HSA_STATUS_ERROR;
     }
   }
@@ -4794,6 +4926,28 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
   freeResources.Dismiss();
 
   return HSA_STATUS_SUCCESS;
+}
+
+// Both sampling methods share the single PC sampling queue/blit slot, so only release
+// it when neither still has an xcc_data array allocated. Called from PcSamplingDestroy
+// and from the PcSamplingCreateFromId failure-guard, since a failed create clears the
+// failing method's xcc_data without Destroy ever running, which otherwise left the
+// queue and blit allocated until a later successful Destroy or process exit.
+void GpuAgent::ReleasePcsSamplingQueueIfIdle() {
+  if (pcs_hosttrap_data_.xcc_data != nullptr || pcs_stochastic_data_.xcc_data != nullptr) return;
+
+  std::lock_guard<std::mutex> pm4_lock(pcs_pm4_mutex_);
+
+  // pcs_blit_ holds a raw Queue* into queues_[QueuePCSampling]. Tear it down and rearm
+  // it before the queue itself is released, so a later session rebuilds the blit on the
+  // queue it actually gets instead of dispatching through the freed one.
+  if (!pcs_blit_.empty()) {
+    [[maybe_unused]] hsa_status_t destroy_st = pcs_blit_->Destroy();
+    assert(destroy_st == HSA_STATUS_SUCCESS);
+  }
+  ResetPcsBlit();
+
+  ResetPcSamplingQueue();
 }
 
 hsa_status_t GpuAgent::PcSamplingDestroy(pcs::PcsRuntime::PcSamplingSession& session) {
@@ -4879,6 +5033,13 @@ hsa_status_t GpuAgent::PcSamplingDestroy(pcs::PcsRuntime::PcSamplingSession& ses
     system_deallocator()(pcs_data->staging_buffer);
     pcs_data->staging_buffer = nullptr;
   }
+
+  // Release the dedicated PC sampling queue now that this session is gone. xcc_data is
+  // cleared on both the Destroy path above and the PcSamplingCreateFromId failure-guard
+  // path, so it reflects whether a method actually holds resources, as opposed to
+  // ->session, which is also cleared at the end of Stop() and would read as "gone" for a
+  // session that is merely stopped and can still be restarted.
+  ReleasePcsSamplingQueueIfIdle();
 
   return (retKmt == HSAKMT_STATUS_SUCCESS) ? HSA_STATUS_SUCCESS : HSA_STATUS_ERROR;
 }
