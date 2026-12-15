@@ -29,6 +29,31 @@ PendingEvent load(uint16_t reg, uint32_t younger, uint64_t offset = 0) {
   return event;
 }
 
+TEST(WaitcheckState, FrozenQueuesAndOperandsRemainIndependentOnForkedPaths) {
+  PendingState seed;
+  seed.pending[kLoad].reserve(4);
+  seed.pending[kLoad].push_back(load(0, 1));
+  const auto capacity = seed.pending[kLoad].capacity();
+  EXPECT_EQ(seed.pending.freeze(), capacity);
+  const auto snapshot = seed;
+  EXPECT_EQ(seed.pending.freeze(), 1u);
+
+  auto left = snapshot;
+  auto right = snapshot;
+  left.pending[kLoad].front().regs.expand({RegClass::VGPR, 3, 1});
+  left.pending[kLoad].front().min_younger = 2;
+  Ops::apply_wait(right, WaitCounterKind::Load, 0);
+  left.pending.freeze();
+  right.pending.freeze();
+
+  ASSERT_EQ(snapshot.pending[kLoad].size(), 1u);
+  EXPECT_EQ(snapshot.pending[kLoad].front(), load(0, 1));
+  EXPECT_TRUE(right.pending[kLoad].empty());
+  ASSERT_EQ(left.pending[kLoad].size(), 1u);
+  EXPECT_TRUE(left.pending[kLoad].front().regs.contains({RegClass::VGPR, 3, 1}));
+  EXPECT_EQ(left.pending[kLoad].front().min_younger, 2u);
+}
+
 TEST(WaitcheckState, Rdna4Wave64CmpxAdvancesExpertValuWithEmptyExec) {
   constexpr auto arch = rocjitsu::IsaFamily::Rdna4;
   auto decoder = Decoder::create(arch);
@@ -766,6 +791,28 @@ TEST(WaitcheckState, JoinedAgeRemainsALowerBoundForEachEvent) {
                   .succeeded());
   ASSERT_EQ(left.pending[kLoad].size(), 1u);
   EXPECT_TRUE(left.pending[kLoad][0].regs.contains({RegClass::VGPR, 2, 1}));
+}
+
+TEST(WaitcheckState, FlatReplayRetainsEachRouteStillPendingAtAJoin) {
+  constexpr auto arch = rocjitsu::IsaFamily::Cdna5;
+  const size_t x = Ops::counter_index(WaitCounterKind::X);
+  PendingState left;
+  auto source = load(4, 1);
+  source.counter = WaitCounterKind::X;
+  source.kind = WaitEventKind::FlatLoad;
+  source.min_younger_ds = 1;
+  left.pending[x].push_back(source);
+  auto right = left;
+  ASSERT_TRUE(Ops::apply_memory_wait(left, WaitCounterKind::Load, 0, arch).succeeded());
+  ASSERT_TRUE(Ops::apply_memory_wait(right, WaitCounterKind::Ds, 1, arch).succeeded());
+  Ops::merge_into(left, right);
+  ASSERT_EQ(left.pending[x].size(), 1u);
+  EXPECT_EQ(left.pending[x][0].min_younger_primary, 0u);
+  EXPECT_EQ(left.pending[x][0].min_younger_ds, 1u);
+  ASSERT_TRUE(Ops::apply_memory_wait(left, WaitCounterKind::Ds, 1, arch).succeeded());
+  EXPECT_EQ(left.pending[x].size(), 1u);
+  ASSERT_TRUE(Ops::apply_memory_wait(left, WaitCounterKind::Load, 0, arch).succeeded());
+  EXPECT_TRUE(left.pending[x].empty());
 }
 
 TEST(WaitcheckState, CounterOnlySmemPreventsPartialXcntRetirement) {
