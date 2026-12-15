@@ -79,17 +79,29 @@ rocDecStatus HevcVideoParser::ParseVideoData(RocdecSourceDataPacket *p_data) {
 
         // Init Roc decoder for the first time or reconfigure the existing decoder
         if (new_seq_activated_) {
-            if (FillSeqCallbackFn(&sps_list_[active_sps_id_]) != PARSER_OK) {
-                // Drop the picture that will not be decoded; otherwise each rejected picture keeps a
-                // decode buffer until the pool runs out and the next sequence cannot be parsed. The
-                // pictures decoded before it belong to the previous sequence, so output them now; the
-                // next IRAP picture then starts a new coded video sequence as after an end of
-                // sequence. new_seq_activated_ stays set to retry the callback.
+            // When the callback rejects the sequence, drop the picture that will not be decoded;
+            // otherwise each rejected picture keeps a decode buffer until the pool runs out and the
+            // next sequence cannot be parsed. The pictures decoded before it belong to the previous
+            // sequence, so output them now; the next IRAP picture then starts a new coded video
+            // sequence as after an end of sequence. new_seq_activated_ stays set to retry the
+            // callback. The callback can also reject the sequence by throwing, as RocVideoDecoder
+            // does; rocDecParseVideoData returns ROCDEC_RUNTIME_ERROR for that.
+            auto reject_sequence = [this]() {
                 if (num_slices_ > 0) {
                     DropCurrentPicture();
                 }
                 FlushDpb();
                 first_pic_after_eos_nal_unit_ = 1;
+            };
+            int seq_ret;
+            try {
+                seq_ret = FillSeqCallbackFn(&sps_list_[active_sps_id_]);
+            } catch (...) {
+                reject_sequence();
+                throw;
+            }
+            if (seq_ret != PARSER_OK) {
+                reject_sequence();
                 FunctionExitLog(g_rocdec_logger);
                 return ROCDEC_RUNTIME_ERROR;
             }

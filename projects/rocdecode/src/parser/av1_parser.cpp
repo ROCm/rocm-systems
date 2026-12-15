@@ -174,10 +174,21 @@ ParserResult Av1VideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
                 FunctionExitLog(g_rocdec_logger);
                 return ret;
             }
-            if ((ret = NotifyNewSequence(&seq_header_, &frame_header_)) != PARSER_OK) {
-                // Drop the frame so that it is not submitted again after the next OBU.
+            // Drop the frame when the callback rejects the sequence, so that it is not submitted
+            // again after the next OBU. The callback can also reject it by throwing, as
+            // RocVideoDecoder does; rocDecParseVideoData returns ROCDEC_RUNTIME_ERROR for that.
+            auto drop_frame = [this]() {
                 memset(&frame_header_, 0, sizeof(Av1FrameHeader));
                 memset(&tile_group_data_, 0, sizeof(Av1TileGroupDataInfo));
+            };
+            try {
+                ret = NotifyNewSequence(&seq_header_, &frame_header_);
+            } catch (...) {
+                drop_frame();
+                throw;
+            }
+            if (ret != PARSER_OK) {
+                drop_frame();
                 FunctionExitLog(g_rocdec_logger);
                 return ret;
             }

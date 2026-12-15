@@ -26,15 +26,16 @@ THE SOFTWARE.
 // that, the same parser has to call the callback again for the next sequence and deliver its
 // pictures.
 //
-// For each codec, the installed test stream is parsed three times:
+// For each codec, the first kMaxPackets packets of the installed test stream are parsed:
 //   - on a fresh parser, to count the pictures it displays;
 //   - on a second parser, first with the sequence callback rejecting every sequence (stage A), then
 //     again with the callback accepting the stream's format (stage B), with and without an end of
 //     stream packet between the two.
-// Stage A must neither submit nor display any picture, and stage B must parse every packet and
-// display as many pictures as the fresh parser. For AV1, the stream is also parsed with the callback
-// accepting it, followed by the stage A stream, and every picture of the accepted stream must still
-// be displayed. For AV1, stage A uses a copy of the stream with a
+// Stage A rejects by returning 0 and, except on Windows, again by throwing, as RocVideoDecoder does
+// when rocDecCreateDecoder fails. Stage A must neither submit nor display any picture, and stage B
+// must parse every packet and display as many pictures as the fresh parser. For AV1, the stream is
+// also parsed with the callback accepting it, followed by the stage A stream, and every picture of
+// the accepted stream must still be displayed. For AV1, stage A uses a copy of the stream with a
 // smaller max_frame_width_minus_1 in its sequence headers, so that a parser that notifies stage B
 // with the stage A sequence header is rejected by the format check.
 //
@@ -44,6 +45,7 @@ THE SOFTWARE.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 #include <string>
 #include <vector>
 #include "rocdecode/rocparser.h"
@@ -66,6 +68,7 @@ struct ParseCounts {
 
 struct CallbackState {
     bool reject_all = false;             // stage A: reject every sequence
+    bool reject_by_throwing = false;     // reject by throwing instead of returning 0
     uint32_t accepted_width = 0;         // stage B: accept only this coded width (0 = any)
     bool have_decoder = false;           // whether the last sequence callback accepted
     uint32_t first_accepted_width = 0;
@@ -80,6 +83,9 @@ static int ROCDECAPI SequenceCallback(void *user_data, RocdecVideoFormat *format
             state->counts.first_rejected_width = format->coded_width;
         }
         state->have_decoder = false;
+        if (state->reject_by_throwing) {
+            throw std::runtime_error("sequence rejected by the test callback (expected)");
+        }
         return 0;
     }
     if (!state->first_accepted_width) {
@@ -105,6 +111,10 @@ static int ROCDECAPI DisplayCallback(void *user_data, RocdecParserDispInfo *) {
     return 1;
 }
 
+// Enough packets that the rejected HEVC pictures would run out the decode buffer pool (7 here)
+// without the fix, while keeping the Critical log of each callback exception short.
+static const size_t kMaxPackets = 32;
+
 static bool ReadPackets(const std::string &path, rocDecVideoCodec *codec, std::vector<Packet> *packets) {
     RocdecBitstreamReader reader;
     if (rocDecCreateBitstreamReader(&reader, path.c_str()) != ROCDEC_SUCCESS) {
@@ -112,7 +122,7 @@ static bool ReadPackets(const std::string &path, rocDecVideoCodec *codec, std::v
         return false;
     }
     bool ok = rocDecGetBitstreamCodecType(reader, codec) == ROCDEC_SUCCESS;
-    while (ok) {
+    while (ok && packets->size() < kMaxPackets) {
         uint8_t *data = nullptr;
         int size = 0;
         int64_t pts = 0;
@@ -313,6 +323,15 @@ static bool Check(bool condition, const char *codec, const char *what) {
     return condition;
 }
 
+// The sequence callback can reject a sequence by returning 0 or by throwing; rocDecParseVideoData
+// turns the exception into ROCDEC_RUNTIME_ERROR. On Windows the test is built with MinGW and
+// rocdecode.dll with MSVC, so an exception cannot unwind through the library there.
+#ifdef _WIN32
+static const int kNumRejectModes = 1;
+#else
+static const int kNumRejectModes = 2;
+#endif
+
 static bool RunCodec(const char *name, const std::string &path) {
     printf("%s: %s\n", name, path.c_str());
     rocDecVideoCodec codec;
@@ -343,59 +362,64 @@ static bool RunCodec(const char *name, const std::string &path) {
         return false;
     }
 
-    for (int end_of_stream = 0; end_of_stream <= 1; end_of_stream++) {
-        CallbackState state;
-        parser = CreateParser(codec, &state);
-        if (!parser) {
-            printf("  FAIL %s: rocDecCreateVideoParser failed\n", name);
-            return false;
+    for (int throwing = 0; throwing < kNumRejectModes; throwing++) {
+        const char *reject_mode = throwing ? "rejecting by throwing" : "rejecting by returning 0";
+        for (int end_of_stream = 0; end_of_stream <= 1; end_of_stream++) {
+            CallbackState state;
+            parser = CreateParser(codec, &state);
+            if (!parser) {
+                printf("  FAIL %s: rocDecCreateVideoParser failed\n", name);
+                return false;
+            }
+            state.reject_all = true;
+            state.reject_by_throwing = throwing;
+            ParsePackets(parser, &state, rejected_packets, end_of_stream);
+            ParseCounts rejected = state.counts;
+
+            state.counts = ParseCounts();
+            state.reject_all = false;
+            state.accepted_width = control.first_accepted_width;
+            ParsePackets(parser, &state, packets, true);
+            ParseCounts accepted = state.counts;
+            rocDecDestroyVideoParser(parser);
+
+            printf(" %s, %s\n", reject_mode, end_of_stream ? "with end of stream between the streams:" : "without end of stream between the streams:");
+            PrintCounts("rejected stream:", rejected);
+            PrintCounts("accepted stream:", accepted);
+            ok &= Check(rejected.seq_callbacks >= 1, name, "the sequence callback was not called for the rejected stream");
+            if (codec == rocDecVideoCodec_AV1) {
+                ok &= Check(rejected.first_rejected_width != control.first_accepted_width, name, "the patched sequence header did not change the coded width");
+            }
+            ok &= Check(rejected.decodes_without_decoder == 0, name, "a picture of the rejected stream was submitted for decode");
+            ok &= Check(rejected.displays == 0, name, "a picture of the rejected stream was displayed");
+            ok &= Check(accepted.parse_errors == 0, name, "parsing the next stream returned an error");
+            ok &= Check(accepted.seq_accepted >= 1, name, "the sequence callback was not called again for the next stream");
+            ok &= Check(accepted.decodes_without_decoder == 0, name, "a picture of the next stream was submitted for decode without an accepted sequence");
+            ok &= Check(accepted.displays == control.counts.displays, name, "the next stream did not display as many pictures as on a fresh parser");
         }
-        state.reject_all = true;
-        ParsePackets(parser, &state, rejected_packets, end_of_stream);
-        ParseCounts rejected = state.counts;
 
-        state.counts = ParseCounts();
-        state.reject_all = false;
-        state.accepted_width = control.first_accepted_width;
-        ParsePackets(parser, &state, packets, true);
-        ParseCounts accepted = state.counts;
-        rocDecDestroyVideoParser(parser);
-
-        printf(" %s\n", end_of_stream ? "with end of stream between the streams:" : "without end of stream between the streams:");
-        PrintCounts("rejected stream:", rejected);
-        PrintCounts("accepted stream:", accepted);
-        ok &= Check(rejected.seq_callbacks >= 1, name, "the sequence callback was not called for the rejected stream");
+        // The other order: rejecting the next stream must not drop the pictures of the accepted one.
+        // Only the AV1 copy has a different sequence; for the other codecs the parser would see the
+        // same sequence continue and never call the sequence callback.
         if (codec == rocDecVideoCodec_AV1) {
-            ok &= Check(rejected.first_rejected_width != control.first_accepted_width, name, "the patched sequence header did not change the coded width");
+            CallbackState state;
+            parser = CreateParser(codec, &state);
+            if (!parser) {
+                printf("  FAIL %s: rocDecCreateVideoParser failed\n", name);
+                return false;
+            }
+            state.accepted_width = control.first_accepted_width;
+            ParsePackets(parser, &state, packets, false);
+            state.reject_all = true;
+            state.reject_by_throwing = throwing;
+            ParsePackets(parser, &state, rejected_packets, true);
+            rocDecDestroyVideoParser(parser);
+            printf(" %s, accepted stream, then rejected stream:\n", reject_mode);
+            PrintCounts("both streams:", state.counts);
+            ok &= Check(state.counts.seq_callbacks > state.counts.seq_accepted, name, "the sequence callback was not called for the rejected stream");
+            ok &= Check(state.counts.decodes_without_decoder == 0, name, "a picture of the rejected stream was submitted for decode");
+            ok &= Check(state.counts.displays == control.counts.displays, name, "rejecting the next stream changed the pictures displayed for the accepted one");
         }
-        ok &= Check(rejected.decodes_without_decoder == 0, name, "a picture of the rejected stream was submitted for decode");
-        ok &= Check(rejected.displays == 0, name, "a picture of the rejected stream was displayed");
-        ok &= Check(accepted.parse_errors == 0, name, "parsing the next stream returned an error");
-        ok &= Check(accepted.seq_accepted >= 1, name, "the sequence callback was not called again for the next stream");
-        ok &= Check(accepted.decodes_without_decoder == 0, name, "a picture of the next stream was submitted for decode without an accepted sequence");
-        ok &= Check(accepted.displays == control.counts.displays, name, "the next stream did not display as many pictures as on a fresh parser");
-    }
-
-    // The other order: rejecting the next stream must not drop the pictures of the accepted one.
-    // Only the AV1 copy has a different sequence; for the other codecs the parser would see the
-    // same sequence continue and never call the sequence callback.
-    if (codec == rocDecVideoCodec_AV1) {
-        CallbackState state;
-        parser = CreateParser(codec, &state);
-        if (!parser) {
-            printf("  FAIL %s: rocDecCreateVideoParser failed\n", name);
-            return false;
-        }
-        state.accepted_width = control.first_accepted_width;
-        ParsePackets(parser, &state, packets, false);
-        state.reject_all = true;
-        ParsePackets(parser, &state, rejected_packets, true);
-        rocDecDestroyVideoParser(parser);
-        printf(" accepted stream, then rejected stream:\n");
-        PrintCounts("both streams:", state.counts);
-        ok &= Check(state.counts.seq_callbacks > state.counts.seq_accepted, name, "the sequence callback was not called for the rejected stream");
-        ok &= Check(state.counts.decodes_without_decoder == 0, name, "a picture of the rejected stream was submitted for decode");
-        ok &= Check(state.counts.displays == control.counts.displays, name, "rejecting the next stream changed the pictures displayed for the accepted one");
     }
     printf("  %s %s\n", ok ? "PASS" : "FAIL", name);
     return ok;
