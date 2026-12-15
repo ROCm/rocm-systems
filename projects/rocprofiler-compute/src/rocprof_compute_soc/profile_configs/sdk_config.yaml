@@ -899,12 +899,15 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      block: SPI
+      event: 179
+    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
       - gfx1103
       block: SPI
-      event: 179
+      event: 177
     - architectures:
       - gfx908
       - gfx90a
@@ -929,7 +932,7 @@ rocprofiler-sdk:
       - gfx1102
       - gfx1103
       block: SPI
-      event: 181
+      event: 179
   - name: SPI_RA_LDS_CU_FULL_CSN
     description: Sum of CU where LDS can't take csn wave when !fits. Source is RA0
     properties: []
@@ -1021,7 +1024,7 @@ rocprofiler-sdk:
       - gfx1102
       - gfx1103
       block: SPI
-      event: 183
+      event: 181
   - name: SPI_RA_TMP_STALL_CSN
     description: Cycles where csn wants to req but does not fit in temp space.
     properties: []
@@ -1096,7 +1099,7 @@ rocprofiler-sdk:
       - gfx1102
       - gfx1103
       block: SPI
-      event: 188
+      event: 186
   - name: SQ_ACCUM_PREV
     description: This is a hardware register that can be used for accumulating values for other counters. This is useful in expressions where you want to integrate over time. Only accumulates once every 4 cycles. This counter is primarily for use with derived counters supplied by rocprof.
     properties: []
