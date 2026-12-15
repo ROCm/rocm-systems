@@ -1569,6 +1569,9 @@ memory:
   Unit_hipMemcpyToFromSymbol_Capture:
     <<: *level_default
     tags: [transfer, P1]
+  Unit_hipMemcpyToFromSymbol_DefaultKind:
+    <<: *level_default
+    tags: [transfer, P1]
   Unit_hipPtrGetAttribute_Simple:
     <<: *level_default
     tags: [query, P1]
