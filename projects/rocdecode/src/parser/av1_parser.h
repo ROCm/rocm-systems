@@ -118,9 +118,9 @@ protected:
 
     uint32_t seen_frame_header_; // SeenFrameHeader
     Av1SequenceHeader seq_header_;
-    // Color config of the current sequence, as pic_width_ and pic_height_ hold its size, to tell when a new
-    // sequence header changes the bit depth or the chroma format
-    Av1ColorConfig active_color_config_;
+    // Color config of the last sequence that the sequence callback accepted. A frame whose sequence header has
+    // another bit depth or chroma format starts a new sequence.
+    Av1ColorConfig accepted_color_config_;
     Av1FrameHeader frame_header_;
     Av1TileGroupDataInfo tile_group_data_;
     std::vector<RocdecAv1SliceParams> tile_param_list_;
