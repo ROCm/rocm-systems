@@ -390,11 +390,12 @@ class TestOpenMPInitDeadlock(RocprofsysTest):
     The binary's DT_INIT_ARRAY constructor calls omp_get_num_places() before
     main(), which triggers OpenMP initialization and ompt_start_tool() while
     the OpenMP init lock is held on the main thread.  Running under
-    rocprof-sys-run with ROCPROFSYS_USE_OMPT=ON reproduces the scenario; the
-    test passes if the binary exits within the 30-second timeout.
+    rocprof-sys-run or rocprof-sys-sample with ROCPROFSYS_USE_OMPT=ON
+    reproduces the scenario; the test passes if the binary exits within the
+    30-second timeout.
     """
 
-    @pytest.mark.parametrize("mode", ["baseline", "sys_run"])
+    @pytest.mark.parametrize("mode", ["baseline", "sys_run", "sampling"])
     def test(self, mode, ompt_base_env):
         result = self.run_test(mode, "openmp-init-deadlock", env=ompt_base_env)
         self.assert_regex(result)
