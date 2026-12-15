@@ -69,3 +69,6 @@ endif()
 
 add_dependencies(LibraryTests library_code_load_code)
 add_dependencies(LibraryTests reverse_kernel_code)
+if(STANDALONE_TESTS)
+  add_dependencies(hipKernelGetAttribute library_code_load_code reverse_kernel_code)
+endif()
