@@ -214,6 +214,10 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
       EXPECT_EQ(d[0], 0xdeadbeefU);
     }
   };
+  check_half.template operator()<32, 0>(rj_arith_v_mad_mixlo_f16_w32_gfx942);
+  check_half.template operator()<64, 0>(rj_arith_v_mad_mixlo_f16_w64_gfx942);
+  check_half.template operator()<32, 1>(rj_arith_v_mad_mixhi_f16_w32_gfx942);
+  check_half.template operator()<64, 1>(rj_arith_v_mad_mixhi_f16_w64_gfx942);
   check_half.template operator()<32, 0>(rj_arith_v_mad_mixlo_f16_w32_gfx950);
   check_half.template operator()<64, 0>(rj_arith_v_mad_mixlo_f16_w64_gfx950);
   check_half.template operator()<32, 1>(rj_arith_v_mad_mixhi_f16_w32_gfx950);
@@ -302,5 +306,171 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
         RJ_ARITH_SUCCESS);
     EXPECT_EQ(d[0], 0x7f800005U);
     EXPECT_EQ(status, 0x77777777U);
+
+    // MI300X (gfx942) matches MI350X across exact modes 1-3, asymmetric denormals, IEEE=0/1 sNaN,
+    // and zero TRAPSTS.
+    ASSERT_EQ(rj_arith_v_mad_mix_f32_w64_gfx942(
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP_IEEE_MODE,
+                  1ULL, 0, &dp, &ap, &bp, &cp, &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x7fc00005U);
+    EXPECT_EQ(status, 0x77777777U);
+
+    ASSERT_EQ(
+        rj_arith_v_mad_mix_f32_w64_gfx942(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                                          1ULL, 0, &dp, &ap, &bp, &cp, &status),
+        RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x7f800005U);
+    EXPECT_EQ(status, 0x77777777U);
+
+    ASSERT_EQ(
+        rj_arith_v_mad_mix_f32_w32_gfx942(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                                          1U, 0, &dp, &ap, &bp, &cp, &status),
+        RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x7f800005U);
+    EXPECT_EQ(status, 0x77777777U);
+
+    a[0] = 0x00800000U;
+    b[0] = 0x3f000000U;
+    c[0] = 0U;
+    ASSERT_EQ(rj_arith_v_mad_mix_f32_w64_gfx942(
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP_IEEE_MODE |
+                      RJ_ARITH_FP_FLUSH_INPUT_DENORMALS,
+                  1ULL, 0, &dp, &ap, &bp, &cp, &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x00400000U);
+    EXPECT_EQ(status, 0x77777777U);
+
+    // MI300X (gfx942) Wave 3C (20-mode asymmetric FP_DENORM), final_micro_closure (18-mode
+    // asymmetric FP_ROUND), and Wave 2 3F (FP16_OVFL) witness rows:
+    constexpr uint64_t kAllF16 = RJ_ARITH_MIX_F16_A | RJ_ARITH_MIX_F16_B | RJ_ARITH_MIX_F16_C;
+
+    // 1) MIX_F32 (FP16 sources): 0x0200 * 0x3c00 + 0 -> 0 at MODE=0x000 and 0x030 (FP16 input
+    //    denorms flushed), and 0x38000000 at MODE=0x070 (FP16 input denorms preserved).
+    a[0] = 0x0200U;
+    b[0] = 0x3c00U;
+    c[0] = 0U;
+    status = 0U;
+    ASSERT_EQ(rj_arith_v_mad_mix_f32_w64_gfx942(
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                      RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                      RJ_ARITH_FP_FLUSH_INPUT_DENORMALS_F16,
+                  1ULL, kAllF16, &dp, &ap, &bp, &cp, &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0U);
+    EXPECT_EQ(status, 0U);
+
+    ASSERT_EQ(
+        rj_arith_v_mad_mix_f32_w64_gfx942(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                                              RJ_ARITH_FP_FLUSH_INPUT_DENORMALS_F16,
+                                          1ULL, kAllF16, &dp, &ap, &bp, &cp, &status),
+        RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0U);
+    EXPECT_EQ(status, 0U);
+
+    ASSERT_EQ(
+        rj_arith_v_mad_mix_f32_w64_gfx942(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                                              RJ_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16,
+                                          1ULL, kAllF16, &dp, &ap, &bp, &cp, &status),
+        RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x38000000U);
+    EXPECT_EQ(status, 0U);
+
+    // 2) MIXLO_F16 (FP16 sources): 0x0400 * 0x3800 + 0 -> 0 at MODE=0x000 and 0x030 (FP16 output
+    //    denorms flushed), and 0x0200 at MODE=0x0b0 (FP16 output denorms preserved while FP16
+    //    input denorms are flushed).
+    a[0] = 0x0400U;
+    b[0] = 0x3800U;
+    c[0] = 0U;
+    d[0] = 0xabcd0000U;
+    ASSERT_EQ(rj_arith_v_mad_mixlo_f16_w64_gfx942(
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                      RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                      RJ_ARITH_FP_FLUSH_INPUT_DENORMALS_F16,
+                  1ULL, kAllF16, &dp, &ap, &bp, &cp, &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0xabcd0000U);
+    EXPECT_EQ(status, 0U);
+
+    ASSERT_EQ(rj_arith_v_mad_mixlo_f16_w64_gfx942(
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                      RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS_F16,
+                  1ULL, kAllF16, &dp, &ap, &bp, &cp, &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0xabcd0000U);
+    EXPECT_EQ(status, 0U);
+
+    ASSERT_EQ(rj_arith_v_mad_mixlo_f16_w64_gfx942(
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                      RJ_ARITH_FP_FLUSH_INPUT_DENORMALS_F16,
+                  1ULL, kAllF16, &dp, &ap, &bp, &cp, &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0xabcd0200U);
+    EXPECT_EQ(status, 0U);
+
+    // 3) MIX_F32 (FP32 sources, IEEE=0 at MODE=0x0f0): 0 * 0x7f800005 + 0 preserves signaling NaN
+    //    in either operand order without raising TRAPSTS.
+    a[0] = 0U;
+    b[0] = 0x7f800005U;
+    c[0] = 0U;
+    ASSERT_EQ(
+        rj_arith_v_mad_mix_f32_w64_gfx942(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                                          1ULL, 0, &dp, &ap, &bp, &cp, &status),
+        RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x7f800005U);
+    EXPECT_EQ(status, 0U);
+
+    a[0] = 0x7f800005U;
+    b[0] = 0U;
+    ASSERT_EQ(
+        rj_arith_v_mad_mix_f32_w64_gfx942(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                                          1ULL, 0, &dp, &ap, &bp, &cp, &status),
+        RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x7f800005U);
+    EXPECT_EQ(status, 0U);
+
+    // 4) MIXLO_F16 directed rounding (MODE=0x2f1 RNE_16_64 -> 0x3c00 vs MODE=0x2f4 RTP_16_64 ->
+    //    0x3c01 on 0x0400 * 0x0400 + 0x3c00).
+    a[0] = 0x0400U;
+    b[0] = 0x0400U;
+    c[0] = 0x3c00U;
+    d[0] = 0x12340000U;
+    ASSERT_EQ(rj_arith_v_mad_mixlo_f16_w64_gfx942(
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP_IEEE_MODE |
+                      RJ_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16,
+                  1ULL, kAllF16, &dp, &ap, &bp, &cp, &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x12343c00U);
+    EXPECT_EQ(status, 0U);
+
+    ASSERT_EQ(rj_arith_v_mad_mixlo_f16_w64_gfx942(
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP_IEEE_MODE |
+                      RJ_ARITH_FP_ROUND_UP | RJ_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16,
+                  1ULL, kAllF16, &dp, &ap, &bp, &cp, &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x12343c01U);
+    EXPECT_EQ(status, 0U);
+
+    // 5) MIXLO_F16 FP16_OVFL saturation (MODE=0x2f0 -> 0x7c00 vs MODE=0x8002f0 -> 0x7bff on
+    //    0x7bff * 0x4000 + 0).
+    a[0] = 0x7bffU;
+    b[0] = 0x4000U;
+    c[0] = 0U;
+    d[0] = 0x56780000U;
+    ASSERT_EQ(rj_arith_v_mad_mixlo_f16_w64_gfx942(
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP_IEEE_MODE |
+                      RJ_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16,
+                  1ULL, kAllF16, &dp, &ap, &bp, &cp, &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x56787c00U);
+    EXPECT_EQ(status, 0U);
+
+    ASSERT_EQ(rj_arith_v_mad_mixlo_f16_w64_gfx942(
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP_IEEE_MODE |
+                      RJ_ARITH_FP16_OVFL | RJ_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16,
+                  1ULL, kAllF16, &dp, &ap, &bp, &cp, &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x56787bffU);
+    EXPECT_EQ(status, 0U);
   }
 }
