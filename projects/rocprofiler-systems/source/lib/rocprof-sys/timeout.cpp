@@ -11,7 +11,6 @@
 #include "library/runtime.hpp"
 #include "library/thread_info.hpp"
 #include "logger/debug.hpp"
-#include "services/threads/internal_thread_list.hpp"
 
 #include <timemory/log/color.hpp>
 #include <timemory/process/process.hpp>
@@ -142,7 +141,7 @@ void
 ensure_ci_timeout_backtrace(double             ci_timeout_seconds,
                             std::promise<void> ci_timeout_ready)
 {
-    const services::threads::internal_thread_scope internal_thread{};
+    const auto internal_state_guard = state::thread::scoped(state::thread::Internal);
 
     ci_timeout_ready.set_value();
 

@@ -4,8 +4,6 @@
 add_library(
     threads-service-tests
     OBJECT
-    test_application_thread_list.cpp
-    test_internal_thread_list.cpp
     test_scoped_thread_registration.cpp
     test_thread_registry.cpp
 )

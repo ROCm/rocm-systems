@@ -4,12 +4,11 @@
 #pragma once
 
 #include "common/spin_mutex.hpp"
-#include "services/threads/application_thread_list.hpp"
-#include "services/threads/internal_thread_list.hpp"
 #include "services/threads/thread_subscriber_interface.hpp"
 #include "services/threads/types.hpp"
 
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace rocprofsys::services::threads
@@ -67,8 +66,8 @@ private:
     std::vector<thread_subscriber_interface*> subscribers_snapshot() const;
 
     mutable common::spin_mutex                m_mutex;
-    internal_thread_list                      m_internal;
-    application_thread_list                   m_application;
+    std::unordered_set<pid_type>              m_internal;
+    std::unordered_set<pid_type>              m_application;
     std::vector<thread_subscriber_interface*> m_subscribers;
 };
 

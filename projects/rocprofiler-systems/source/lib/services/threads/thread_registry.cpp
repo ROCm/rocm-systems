@@ -63,11 +63,11 @@ thread_registry::add_thread(pid_type tid, thread_kind kind)
         }
         if(kind == thread_kind::application)
         {
-            m_application.add(tid);
+            m_application.insert(tid);
         }
         else
         {
-            m_internal.add(tid);
+            m_internal.insert(tid);
         }
     }
 
@@ -89,7 +89,12 @@ thread_registry::add_thread(pid_type tid, thread_kind kind)
 void
 thread_registry::remove_thread(pid_type tid)
 {
-    const bool is_application = m_application.contains(tid);
+    bool is_application = false;
+    {
+        const auto            internal = state::thread::scoped(state::thread::Internal);
+        const std::lock_guard lock{ m_mutex };
+        is_application = m_application.contains(tid);
+    }
     if(is_application)
     {
         for(auto* subscriber : subscribers_snapshot())
@@ -101,16 +106,10 @@ thread_registry::remove_thread(pid_type tid)
     {
         const auto            internal = state::thread::scoped(state::thread::Internal);
         const std::lock_guard lock{ m_mutex };
-        const bool            removed =
-            is_application ? m_application.remove(tid) : m_internal.contains(tid);
-        if(!removed)
+        if(m_application.erase(tid) == 0 && m_internal.erase(tid) == 0)
         {
             throw std::logic_error(
                 fmt::format("thread {} removed but not registered", tid));
-        }
-        if(!is_application)
-        {
-            m_internal.remove(tid);
         }
     }
 
@@ -131,6 +130,8 @@ thread_registry::contains(pid_type tid) const
 bool
 thread_registry::is_internal(pid_type tid) const
 {
+    const auto            internal = state::thread::scoped(state::thread::Internal);
+    const std::lock_guard lock{ m_mutex };
     return m_internal.contains(tid);
 }
 
@@ -154,8 +155,8 @@ void
 thread_registry::reset_after_fork(pid_type forking_tid) noexcept
 {
     std::construct_at(&m_mutex);
-    m_internal.reset_after_fork();
-    m_application.reset_after_fork();
+    m_internal.clear();
+    m_application.clear();
 
     if(!g_current_kind.has_value())
     {
@@ -163,11 +164,11 @@ thread_registry::reset_after_fork(pid_type forking_tid) noexcept
     }
     if(*g_current_kind == thread_kind::application)
     {
-        m_application.add(forking_tid);
+        m_application.insert(forking_tid);
     }
     else
     {
-        m_internal.add(forking_tid);
+        m_internal.insert(forking_tid);
     }
 }
 
@@ -176,9 +177,8 @@ thread_registry::dump() const
 {
     const auto            internal = state::thread::scoped(state::thread::Internal);
     const std::lock_guard lock{ m_mutex };
-    return fmt::format("application: [{}] internal: [{}]",
-                       join_sorted(m_application.snapshot()),
-                       join_sorted(m_internal.snapshot()));
+    return fmt::format("application: [{}] internal: [{}]", join_sorted(m_application),
+                       join_sorted(m_internal));
 }
 
 thread_registry&

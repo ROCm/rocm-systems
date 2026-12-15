@@ -6,7 +6,6 @@
 #include "core/state.hpp"
 #include "core/trace_cache/cacheable.hpp"
 #include "logger/debug.hpp"
-#include "services/threads/internal_thread_list.hpp"
 
 #include <condition_variable>
 #include <memory>
@@ -58,7 +57,7 @@ flush_worker_t::start(const pid_t& current_pid)
     // The child thread registers as internal only if its creator is Internal.
     const auto thread_state_guard = state::thread::scoped(state::thread::Internal);
     m_flushing_thread             = std::jthread{ [this](std::stop_token stoken) {
-        const services::threads::internal_thread_scope internal_thread{};
+        const auto worker_state_guard = state::thread::scoped(state::thread::Internal);
 
         LOG_TRACE("Flush worker thread started for pid={}",
                   m_worker_synchronization->origin_pid);

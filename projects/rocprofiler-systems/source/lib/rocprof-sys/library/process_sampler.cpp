@@ -3,12 +3,12 @@
 
 #include "library/process_sampler.hpp"
 #include "core/config.hpp"
+#include "core/state.hpp"
 #include "library/pmc/sampler.hpp"
 #include "library/runtime.hpp"
 #include <cstdint>
 
 #include "logger/debug.hpp"
-#include "services/threads/internal_thread_list.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -58,12 +58,10 @@ void
 sampler::poll(std::atomic<state::process::State>* _state, nsec_t _interval,
               promise_t* _ready)
 {
-    const services::threads::internal_thread_scope internal_thread{};
+    const auto thread_state_guard = state::thread::scoped(state::thread::Internal);
 
     threading::offset_this_id(true);
     threading::set_thread_name("omni.sampler");
-
-    auto const _thread_state_guard = state::thread::scoped(state::thread::Internal);
 
     // notify thread started
     if(_ready)

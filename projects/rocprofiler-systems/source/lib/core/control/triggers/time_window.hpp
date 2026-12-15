@@ -6,7 +6,6 @@
 #include "core/control/session.hpp"
 #include "core/control/waitable_clocks/contract.hpp"
 #include "core/state.hpp"
-#include "services/threads/internal_thread_list.hpp"
 
 #include <memory>
 #include <mutex>
@@ -118,8 +117,6 @@ private:
 
     void worker()
     {
-        const services::threads::internal_thread_scope internal_thread{};
-
         const auto thread_state_guard = state::thread::scoped(state::thread::Internal);
 
         const auto current_ts   = m_clock.now();
