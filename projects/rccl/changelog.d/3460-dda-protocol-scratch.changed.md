@@ -1,6 +1,6 @@
 * The gfx1250 DDA fabric scratch is one allocation split into separate Simple, LL and LL128 regions, sized by the
   `RCCL_DDA_FABRIC_*_BUFFER_SIZE` variables instead of from the tuning thresholds and rank count. With the defaults
-  each fabric communicator allocates 1920 MiB of scratch per GPU; lowering the variables reduces it, and the tiers that
+  each fabric communicator allocates 1344 MiB of scratch per GPU; lowering the variables reduces it, and the tiers that
   no longer fit fall back.
 * With `NCCL_CTA_POLICY=2` (`NCCL_CTA_POLICY_ZERO`) on gfx1250 fabric communicators, unregistered `ncclAllGather`
   and `ncclAlltoAll` stay on CE-scratch only while the whole received message fits

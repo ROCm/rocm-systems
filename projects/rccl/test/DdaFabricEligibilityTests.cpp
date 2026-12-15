@@ -1948,7 +1948,7 @@ TEST_F(DdaFabricLL128EligibilityTest, ReduceScatterLL128_AtThresholdEligible)
 }
 
 // A 64 MiB LL128 region cannot hold the table's 112 MiB 2-rank shard, so the tier falls back instead of running past
-// its region; the default 1152 MiB region holds it.
+// its region; the default 576 MiB region holds it.
 TEST_F(DdaFabricLL128EligibilityTest, ReduceScatterLL128_SmallRegionRejectsShardPastRegion)
 {
     const int savedRanks = mockComm_.comm.nRanks;
@@ -1959,7 +1959,7 @@ TEST_F(DdaFabricLL128EligibilityTest, ReduceScatterLL128_SmallRegionRejectsShard
         mockComm_.get(), sendbuff_, recvbuff_, shardBytes / sizeof(float), ncclFloat32, ncclSum));
     EXPECT_TRUE(ncclReduceScatterDdaFabricLL128Eligible(
         mockComm_.get(), sendbuff_, recvbuff_, 1024, ncclFloat32, ncclSum));
-    mockComm_.comm.ddaRegionLL128.bytes = 1152ULL * 1024 * 1024;
+    mockComm_.comm.ddaRegionLL128.bytes = 576ULL * 1024 * 1024;
     EXPECT_TRUE(ncclReduceScatterDdaFabricLL128Eligible(
         mockComm_.get(), sendbuff_, recvbuff_, shardBytes / sizeof(float), ncclFloat32, ncclSum));
     mockComm_.comm.nRanks = savedRanks;

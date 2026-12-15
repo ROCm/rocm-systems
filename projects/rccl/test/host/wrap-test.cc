@@ -10883,7 +10883,7 @@ TEST(WrapMicrotestIsolated, DdaFabricScratch_SpxCarriesA2aLL128Ceiling) {
   RUN_ISOLATED_TEST(
       "Wrap_DdaFabricScratch_SpxCarriesA2aLL128Ceiling",
       []() {
-        constexpr size_t kLL128RegionDefault = 1152 * kMiB;  // RCCL_DDA_FABRIC_LL128_BUFFER_SIZE default
+        constexpr size_t kLL128RegionDefault = 576 * kMiB;  // RCCL_DDA_FABRIC_LL128_BUFFER_SIZE default
         ncclComm* comm = MakeCommWithArch("gfx1250");
         comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_SPX);
         ASSERT_NE(nullptr, comm->archThresholds);

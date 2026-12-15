@@ -1861,9 +1861,10 @@ threshold table introduced for gfx1250.
           which every DDA LL128 tier stages through. Like the LL region, it is
           split into two banks of per-rank slots, and a message that does not fit
           falls back to the next tier. The default covers every LL128 limit in the
-          gfx1250 arch tables at any rank count. Rounded up to 4 KiB. Must match
-          on every rank.
-      - | ``1207959552`` (1152 MiB, default)
+          gfx1250 arch tables except SPX ``ncclReduceScatter`` from 32 ranks,
+          where messages above about 270 MiB take the non-DDA path. Rounded up to
+          4 KiB. Must match on every rank.
+      - | ``603979776`` (576 MiB, default)
         | ``0``: No LL128 region; every DDA LL128 tier is skipped.
 
     * - | ``RCCL_DDA_THRESHOLD``
