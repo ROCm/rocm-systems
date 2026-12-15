@@ -904,7 +904,9 @@ module hip
     enumerator :: hipGraphNodeTypeMemcpyFromSymbol = 12
     enumerator :: hipGraphNodeTypeMemcpyToSymbol = 13
     enumerator :: hipGraphNodeTypeBatchMemOp = 14
-    enumerator :: hipGraphNodeTypeCount = 15
+    enumerator :: hipGraphNodeTypeMemcpyBatch = 15
+    enumerator :: hipGraphNodeTypeExtMemcpyBatch = 1024
+    enumerator :: hipGraphNodeTypeCount = 1025
   end enum
 
   ! hipAccessProperty
@@ -1026,6 +1028,7 @@ module hip
     enumerator :: hipGraphDebugDotFlagsExtSemasWaitNodeParams = 256
     enumerator :: hipGraphDebugDotFlagsKernelNodeAttributes = 512
     enumerator :: hipGraphDebugDotFlagsHandles = 1024
+    enumerator :: hipGraphDebugDotFlagsMemcpyBatchNodeParams = 65536
   end enum
 
   ! hipGraphInstantiateResult
@@ -1079,7 +1082,7 @@ module hip
   end enum
 
   integer(c_int), parameter :: HIP_VERSION_MAJOR = 7
-  integer(c_int), parameter :: HIP_VERSION_MINOR = 18
+  integer(c_int), parameter :: HIP_VERSION_MINOR = 19
   integer(c_int), parameter :: HIP_VERSION_PATCH = 0
   integer(c_int), parameter :: HIP_VERSION_BUILD_ID = 0
   integer(c_int), parameter :: HIP_GET_PROC_ADDRESS_DEFAULT = 0
@@ -1841,6 +1844,30 @@ module hip
   type, bind(c) :: hipMemFreeNodeParams
     type(c_ptr) :: dptr
   end type hipMemFreeNodeParams
+
+  type, bind(c) :: hipMemcpyBatchNodeParams
+    integer(c_size_t) :: count
+    type(c_ptr) :: dsts
+    type(c_ptr) :: srcs
+    type(c_ptr) :: sizes
+    type(c_ptr) :: attrs
+    type(c_ptr) :: attrsIdxs
+    integer(c_size_t) :: numAttrs
+    type(c_ptr) :: ctx
+  end type hipMemcpyBatchNodeParams
+
+  type, bind(c) :: hipExtMemcpyBatchNodeParams
+    type(c_ptr) :: dsts
+    type(c_ptr) :: srcs
+    type(c_ptr) :: sizes
+    type(c_ptr) :: sizesDst
+    type(c_ptr) :: waits
+    type(c_ptr) :: signals
+    integer(c_size_t) :: count
+    type(c_ptr) :: attrs
+    type(c_ptr) :: attrsIdxs
+    integer(c_size_t) :: numAttrs
+  end type hipExtMemcpyBatchNodeParams
 
   type, bind(c) :: hipGraphNodeParams
     integer(c_int) :: type
@@ -2800,7 +2827,7 @@ module hip
     end function
   end interface
 
-  interface hipGraphAddBatchMemOpNode
+  interface
     function hipGraphAddBatchMemOpNode_(phGraphNode,hGraph,dependencies,numDependencies, &
         nodeParams) &
         bind(c, name="hipGraphAddBatchMemOpNode")
@@ -2809,10 +2836,15 @@ module hip
       integer(c_int) :: hipGraphAddBatchMemOpNode_
       type(c_ptr) :: phGraphNode
       type(c_ptr),value :: hGraph
-      type(c_ptr) :: dependencies
+      type(c_ptr),value :: dependencies
       integer(c_size_t),value :: numDependencies
       type(hipBatchMemOpNodeParams) :: nodeParams
     end function
+  end interface
+
+  interface hipGraphAddBatchMemOpNode
+
+    module procedure hipGraphAddBatchMemOpNode_opt
   end interface
 
   interface hipGraphBatchMemOpNodeGetParams
@@ -2969,7 +3001,7 @@ module hip
       integer(c_int) :: hipDrvPointerGetAttributes_
       integer(c_int),value :: numAttributes
       type(c_ptr),value :: attributes
-      type(c_ptr) :: myData
+      type(c_ptr) :: myData(*)
       type(c_ptr),value :: ptr
     end function
 
@@ -3001,8 +3033,8 @@ module hip
       import
       implicit none
       integer(c_int) :: hipSignalExternalSemaphoresAsync_
-      type(c_ptr) :: extSemArray
-      type(hipExternalSemaphoreSignalParams) :: paramsArray
+      type(c_ptr) :: extSemArray(*)
+      type(hipExternalSemaphoreSignalParams) :: paramsArray(*)
       integer(c_int),value :: numExtSems
       type(c_ptr),value :: stream
     end function
@@ -3014,8 +3046,8 @@ module hip
       import
       implicit none
       integer(c_int) :: hipWaitExternalSemaphoresAsync_
-      type(c_ptr) :: extSemArray
-      type(hipExternalSemaphoreWaitParams) :: paramsArray
+      type(c_ptr) :: extSemArray(*)
+      type(hipExternalSemaphoreWaitParams) :: paramsArray(*)
       integer(c_int),value :: numExtSems
       type(c_ptr),value :: stream
     end function
@@ -3138,10 +3170,10 @@ module hip
       import
       implicit none
       integer(c_int) :: hipMemPrefetchBatchAsync_
-      type(c_ptr) :: dev_ptrs
+      type(c_ptr) :: dev_ptrs(*)
       type(c_ptr),value :: sizes
       integer(c_size_t),value :: count
-      type(hipMemLocation) :: prefetch_locs
+      type(hipMemLocation) :: prefetch_locs(*)
       type(c_ptr),value :: prefetch_loc_idxs
       integer(c_size_t),value :: num_prefetch_locs
       integer(c_int64_t),value :: flags
@@ -3165,7 +3197,7 @@ module hip
       import
       implicit none
       integer(c_int) :: hipMemDiscardBatchAsync_
-      type(c_ptr) :: dev_ptrs
+      type(c_ptr) :: dev_ptrs(*)
       type(c_ptr),value :: sizes
       integer(c_size_t),value :: count
       integer(c_int64_t),value :: flags
@@ -3189,7 +3221,7 @@ module hip
       import
       implicit none
       integer(c_int) :: hipDrvMemDiscardBatchAsync_
-      type(c_ptr) :: dptrs
+      type(c_ptr) :: dptrs(*)
       type(c_ptr),value :: sizes
       integer(c_size_t),value :: count
       integer(c_int64_t),value :: flags
@@ -3214,10 +3246,10 @@ module hip
       import
       implicit none
       integer(c_int) :: hipMemDiscardAndPrefetchBatchAsync_
-      type(c_ptr) :: dptrs
+      type(c_ptr) :: dptrs(*)
       type(c_ptr),value :: sizes
       integer(c_size_t),value :: count
-      type(hipMemLocation) :: prefetchLocs
+      type(hipMemLocation) :: prefetchLocs(*)
       type(c_ptr),value :: prefetchLocIdxs
       integer(c_size_t),value :: numPrefetchLocs
       integer(c_int64_t),value :: flags
@@ -3242,10 +3274,10 @@ module hip
       import
       implicit none
       integer(c_int) :: hipDrvMemDiscardAndPrefetchBatchAsync_
-      type(c_ptr) :: dptrs
+      type(c_ptr) :: dptrs(*)
       type(c_ptr),value :: sizes
       integer(c_size_t),value :: count
-      type(hipMemLocation) :: prefetchLocs
+      type(hipMemLocation) :: prefetchLocs(*)
       type(c_ptr),value :: prefetchLocIdxs
       integer(c_size_t),value :: numPrefetchLocs
       integer(c_int64_t),value :: flags
@@ -3307,7 +3339,7 @@ module hip
       import
       implicit none
       integer(c_int) :: hipMemRangeGetAttributes_
-      type(c_ptr) :: myData
+      type(c_ptr) :: myData(*)
       type(c_ptr),value :: data_sizes
       type(c_ptr),value :: attributes
       integer(c_size_t),value :: num_attributes
@@ -3398,7 +3430,7 @@ module hip
       implicit none
       integer(c_int) :: hipMemPoolSetAccess_
       type(c_ptr),value :: mem_pool
-      type(hipMemAccessDesc) :: desc_list
+      type(hipMemAccessDesc) :: desc_list(*)
       integer(c_size_t),value :: count
     end function
   end interface
@@ -4433,11 +4465,11 @@ module hip
       import
       implicit none
       integer(c_int) :: hipMemcpyBatchAsync_
-      type(c_ptr) :: dsts
-      type(c_ptr) :: srcs
+      type(c_ptr) :: dsts(*)
+      type(c_ptr) :: srcs(*)
       type(c_ptr),value :: sizes
       integer(c_size_t),value :: count
-      type(hipMemcpyAttributes) :: attrs
+      type(hipMemcpyAttributes) :: attrs(*)
       type(c_ptr),value :: attrsIdxs
       integer(c_size_t),value :: numAttrs
       type(c_ptr),value :: failIdx
@@ -4457,25 +4489,30 @@ module hip
 #endif
   end interface
 
-  interface hipExtMemcpyBatchAsync
+  interface
     function hipExtMemcpyBatchAsync_(dsts,srcs,sizes,sizesDst,waits,signals,count,attrs,attrsIdxs, &
         numAttrs,stream) &
         bind(c, name="hipExtMemcpyBatchAsync")
       import
       implicit none
       integer(c_int) :: hipExtMemcpyBatchAsync_
-      type(c_ptr) :: dsts
-      type(c_ptr) :: srcs
+      type(c_ptr) :: dsts(*)
+      type(c_ptr) :: srcs(*)
       type(c_ptr),value :: sizes
       type(c_ptr),value :: sizesDst
-      type(hipExtMemcpyWait) :: waits
-      type(hipExtMemcpySignal) :: signals
+      type(c_ptr),value :: waits
+      type(c_ptr),value :: signals
       integer(c_size_t),value :: count
-      type(hipExtMemcpyAttributes) :: attrs
+      type(hipExtMemcpyAttributes) :: attrs(*)
       type(c_ptr),value :: attrsIdxs
       integer(c_size_t),value :: numAttrs
       type(c_ptr),value :: stream
     end function
+  end interface
+
+  interface hipExtMemcpyBatchAsync
+
+    module procedure hipExtMemcpyBatchAsync_opt
 
 #ifdef USE_ASSUMED_RANK
     module procedure hipExtMemcpyBatchAsync_assumed_rank
@@ -4495,7 +4532,7 @@ module hip
       implicit none
       integer(c_int) :: hipMemcpy3DBatchAsync_
       integer(c_size_t),value :: numOps
-      type(hipMemcpy3DBatchOp) :: opList
+      type(hipMemcpy3DBatchOp) :: opList(*)
       type(c_ptr),value :: failIdx
       integer(c_int64_t),value :: flags
       type(c_ptr),value :: stream
@@ -4569,6 +4606,18 @@ module hip
       integer(c_int) :: hipArrayGetSparseProperties_
       type(hipArraySparseProperties) :: sparseProperties
       type(c_ptr),value :: array
+    end function
+  end interface
+
+  interface hipArrayGetMemoryRequirements
+    function hipArrayGetMemoryRequirements_(memoryRequirements,array,device) &
+        bind(c, name="hipArrayGetMemoryRequirements")
+      import
+      implicit none
+      integer(c_int) :: hipArrayGetMemoryRequirements_
+      type(hipArrayMemoryRequirements) :: memoryRequirements
+      type(c_ptr),value :: array
+      integer(c_int),value :: device
     end function
   end interface
 
@@ -4646,36 +4695,46 @@ module hip
     end function
   end interface
 
-  interface hipDevSmResourceSplitByCount
+  interface
     function hipDevSmResourceSplitByCount_(myResult,nbGroups,input,remainder,flags,minCount) &
         bind(c, name="hipDevSmResourceSplitByCount")
       import
       implicit none
       integer(c_int) :: hipDevSmResourceSplitByCount_
-      type(hipDevResource) :: myResult
+      type(c_ptr),value :: myResult
       type(c_ptr),value :: nbGroups
       type(hipDevResource) :: input
-      type(hipDevResource) :: remainder
+      type(c_ptr),value :: remainder
       integer(c_int),value :: flags
       integer(c_int),value :: minCount
     end function
-
-    module procedure hipDevSmResourceSplitByCount_typed
   end interface
 
-  interface hipDevSmResourceSplit
+  interface hipDevSmResourceSplitByCount
+
+    module procedure &
+      hipDevSmResourceSplitByCount_opt,&
+      hipDevSmResourceSplitByCount_typed
+  end interface
+
+  interface
     function hipDevSmResourceSplit_(myResult,nbGroups,input,remainder,flags,groupParams) &
         bind(c, name="hipDevSmResourceSplit")
       import
       implicit none
       integer(c_int) :: hipDevSmResourceSplit_
-      type(hipDevResource) :: myResult
+      type(hipDevResource) :: myResult(*)
       integer(c_int),value :: nbGroups
       type(hipDevResource) :: input
-      type(hipDevResource) :: remainder
+      type(c_ptr),value :: remainder
       integer(c_int),value :: flags
-      type(hipDevSmResourceGroupParams) :: groupParams
+      type(hipDevSmResourceGroupParams) :: groupParams(*)
     end function
+  end interface
+
+  interface hipDevSmResourceSplit
+
+    module procedure hipDevSmResourceSplit_opt
   end interface
 
   interface hipDevResourceGenerateDesc
@@ -4685,7 +4744,7 @@ module hip
       implicit none
       integer(c_int) :: hipDevResourceGenerateDesc_
       type(c_ptr) :: phDesc
-      type(hipDevResource) :: resources
+      type(hipDevResource) :: resources(*)
       integer(c_int),value :: nbResources
     end function
   end interface
@@ -5078,7 +5137,7 @@ module hip
       import
       implicit none
       integer(c_int) :: hipModuleEnumerateFunctions_
-      type(c_ptr) :: functions
+      type(c_ptr) :: functions(*)
       integer(c_int),value :: numFunctions
       type(c_ptr),value :: mod
     end function
@@ -5098,7 +5157,7 @@ module hip
     module procedure hipKernelGetAttribute_typed
   end interface
 
-  interface hipLibraryLoadData
+  interface
     function hipLibraryLoadData_(library,code,jitOptions,jitOptionsValues,numJitOptions, &
         libraryOptions,libraryOptionValues,numLibraryOptions) &
         bind(c, name="hipLibraryLoadData")
@@ -5108,12 +5167,17 @@ module hip
       type(c_ptr) :: library
       type(c_ptr),value :: code
       type(c_ptr),value :: jitOptions
-      type(c_ptr) :: jitOptionsValues
+      type(c_ptr),value :: jitOptionsValues
       integer(c_int),value :: numJitOptions
       type(c_ptr),value :: libraryOptions
-      type(c_ptr) :: libraryOptionValues
+      type(c_ptr),value :: libraryOptionValues
       integer(c_int),value :: numLibraryOptions
     end function
+  end interface
+
+  interface hipLibraryLoadData
+
+    module procedure hipLibraryLoadData_opt
 
 #ifdef USE_ASSUMED_RANK
     module procedure hipLibraryLoadData_assumed_rank
@@ -5126,7 +5190,7 @@ module hip
 #endif
   end interface
 
-  interface hipLibraryLoadFromFile
+  interface
     function hipLibraryLoadFromFile_(library,fileName,jitOptions,jitOptionsValues,numJitOptions, &
         libraryOptions,libraryOptionValues,numLibraryOptions) &
         bind(c, name="hipLibraryLoadFromFile")
@@ -5136,12 +5200,17 @@ module hip
       type(c_ptr) :: library
       type(c_ptr),value :: fileName
       type(c_ptr),value :: jitOptions
-      type(c_ptr) :: jitOptionsValues
+      type(c_ptr),value :: jitOptionsValues
       integer(c_int),value :: numJitOptions
       type(c_ptr),value :: libraryOptions
-      type(c_ptr) :: libraryOptionValues
+      type(c_ptr),value :: libraryOptionValues
       integer(c_int),value :: numLibraryOptions
     end function
+  end interface
+
+  interface hipLibraryLoadFromFile
+
+    module procedure hipLibraryLoadFromFile_opt
 
 #ifdef USE_ASSUMED_RANK
     module procedure hipLibraryLoadFromFile_assumed_rank
@@ -5240,7 +5309,7 @@ module hip
       import
       implicit none
       integer(c_int) :: hipLibraryEnumerateKernels_
-      type(c_ptr) :: kernels
+      type(c_ptr) :: kernels(*)
       integer(c_int),value :: numKernels
       type(c_ptr),value :: library
     end function
@@ -5350,7 +5419,7 @@ module hip
     end function
   end interface
 
-  interface hipModuleLoadDataEx
+  interface
     function hipModuleLoadDataEx_(myModule,image,numOptions,options,optionValues) &
         bind(c, name="hipModuleLoadDataEx")
       import
@@ -5360,8 +5429,13 @@ module hip
       type(c_ptr),value :: image
       integer(c_int),value :: numOptions
       type(c_ptr),value :: options
-      type(c_ptr) :: optionValues
+      type(c_ptr),value :: optionValues
     end function
+  end interface
+
+  interface hipModuleLoadDataEx
+
+    module procedure hipModuleLoadDataEx_opt
 
 #ifdef USE_ASSUMED_RANK
     module procedure hipModuleLoadDataEx_assumed_rank
@@ -5374,7 +5448,7 @@ module hip
 #endif
   end interface
 
-  interface hipLinkAddData
+  interface
     function hipLinkAddData_(state,myType,myData,mySize,name,numOptions,options,optionValues) &
         bind(c, name="hipLinkAddData")
       import
@@ -5387,8 +5461,13 @@ module hip
       type(c_ptr),value :: name
       integer(c_int),value :: numOptions
       type(c_ptr),value :: options
-      type(c_ptr) :: optionValues
+      type(c_ptr),value :: optionValues
     end function
+  end interface
+
+  interface hipLinkAddData
+
+    module procedure hipLinkAddData_opt
 
 #ifdef USE_ASSUMED_RANK
     module procedure hipLinkAddData_assumed_rank
@@ -5401,7 +5480,7 @@ module hip
 #endif
   end interface
 
-  interface hipLinkAddFile
+  interface
     function hipLinkAddFile_(state,myType,path,numOptions,options,optionValues) &
         bind(c, name="hipLinkAddFile")
       import
@@ -5412,8 +5491,13 @@ module hip
       type(c_ptr),value :: path
       integer(c_int),value :: numOptions
       type(c_ptr),value :: options
-      type(c_ptr) :: optionValues
+      type(c_ptr),value :: optionValues
     end function
+  end interface
+
+  interface hipLinkAddFile
+
+    module procedure hipLinkAddFile_opt
 
 #ifdef USE_ASSUMED_RANK
     module procedure hipLinkAddFile_assumed_rank
@@ -5439,16 +5523,21 @@ module hip
     module procedure hipLinkComplete_typed
   end interface
 
-  interface hipLinkCreate
+  interface
     function hipLinkCreate_(numOptions,options,optionValues,stateOut) bind(c, name="hipLinkCreate")
       import
       implicit none
       integer(c_int) :: hipLinkCreate_
       integer(c_int),value :: numOptions
       type(c_ptr),value :: options
-      type(c_ptr) :: optionValues
+      type(c_ptr),value :: optionValues
       type(c_ptr) :: stateOut
     end function
+  end interface
+
+  interface hipLinkCreate
+
+    module procedure hipLinkCreate_opt
 
 #ifdef USE_ASSUMED_RANK
     module procedure hipLinkCreate_assumed_rank
@@ -5470,7 +5559,7 @@ module hip
     end function
   end interface
 
-  interface hipModuleLaunchKernel
+  interface
     function hipModuleLaunchKernel_(f,gridDimX,gridDimY,gridDimZ,blockDimX,blockDimY,blockDimZ, &
         sharedMemBytes,stream,kernelParams,extra) &
         bind(c, name="hipModuleLaunchKernel")
@@ -5486,12 +5575,17 @@ module hip
       integer(c_int),value :: blockDimZ
       integer(c_int),value :: sharedMemBytes
       type(c_ptr),value :: stream
-      type(c_ptr) :: kernelParams
+      type(c_ptr),value :: kernelParams
       type(c_ptr),value :: extra
     end function
   end interface
 
-  interface hipModuleLaunchCooperativeKernel
+  interface hipModuleLaunchKernel
+
+    module procedure hipModuleLaunchKernel_opt
+  end interface
+
+  interface
     function hipModuleLaunchCooperativeKernel_(f,gridDimX,gridDimY,gridDimZ,blockDimX,blockDimY, &
         blockDimZ,sharedMemBytes,stream,kernelParams) &
         bind(c, name="hipModuleLaunchCooperativeKernel")
@@ -5507,8 +5601,13 @@ module hip
       integer(c_int),value :: blockDimZ
       integer(c_int),value :: sharedMemBytes
       type(c_ptr),value :: stream
-      type(c_ptr) :: kernelParams
+      type(c_ptr),value :: kernelParams
     end function
+  end interface
+
+  interface hipModuleLaunchCooperativeKernel
+
+    module procedure hipModuleLaunchCooperativeKernel_opt
   end interface
 
   interface hipModuleLaunchCooperativeKernelMultiDevice
@@ -5517,13 +5616,13 @@ module hip
       import
       implicit none
       integer(c_int) :: hipModuleLaunchCooperativeKernelMultiDevice_
-      type(hipFunctionLaunchParams) :: launchParamsList
+      type(hipFunctionLaunchParams) :: launchParamsList(*)
       integer(c_int),value :: numDevices
       integer(c_int),value :: flags
     end function
   end interface
 
-  interface hipLaunchCooperativeKernel
+  interface
     function hipLaunchCooperativeKernel_(f,gridDim,blockDimX,kernelParams,sharedMemBytes,stream) &
         bind(c, name="hipLaunchCooperativeKernel")
       import
@@ -5532,10 +5631,15 @@ module hip
       type(c_ptr),value :: f
       type(dim3),value :: gridDim
       type(dim3),value :: blockDimX
-      type(c_ptr) :: kernelParams
+      type(c_ptr),value :: kernelParams
       integer(c_int),value :: sharedMemBytes
       type(c_ptr),value :: stream
     end function
+  end interface
+
+  interface hipLaunchCooperativeKernel
+
+    module procedure hipLaunchCooperativeKernel_opt
   end interface
 
   interface hipLaunchCooperativeKernelMultiDevice
@@ -5544,7 +5648,7 @@ module hip
       import
       implicit none
       integer(c_int) :: hipLaunchCooperativeKernelMultiDevice_
-      type(hipLaunchParams) :: launchParamsList
+      type(hipLaunchParams) :: launchParamsList(*)
       integer(c_int),value :: numDevices
       integer(c_int),value :: flags
     end function
@@ -5556,33 +5660,43 @@ module hip
       import
       implicit none
       integer(c_int) :: hipExtLaunchMultiKernelMultiDevice_
-      type(hipLaunchParams) :: launchParamsList
+      type(hipLaunchParams) :: launchParamsList(*)
       integer(c_int),value :: numDevices
       integer(c_int),value :: flags
     end function
   end interface
 
-  interface hipLaunchKernelExC
+  interface
     function hipLaunchKernelExC_(config,fPtr,args) bind(c, name="hipLaunchKernelExC")
       import
       implicit none
       integer(c_int) :: hipLaunchKernelExC_
       type(hipLaunchConfig_t) :: config
       type(c_ptr),value :: fPtr
-      type(c_ptr) :: args
+      type(c_ptr),value :: args
     end function
   end interface
 
-  interface hipDrvLaunchKernelEx
+  interface hipLaunchKernelExC
+
+    module procedure hipLaunchKernelExC_opt
+  end interface
+
+  interface
     function hipDrvLaunchKernelEx_(config,f,params,extra) bind(c, name="hipDrvLaunchKernelEx")
       import
       implicit none
       integer(c_int) :: hipDrvLaunchKernelEx_
       type(HIP_LAUNCH_CONFIG) :: config
       type(c_ptr),value :: f
-      type(c_ptr) :: params
+      type(c_ptr),value :: params
       type(c_ptr),value :: extra
     end function
+  end interface
+
+  interface hipDrvLaunchKernelEx
+
+    module procedure hipDrvLaunchKernelEx_opt
   end interface
 
   interface hipMemGetHandleForAddressRange
@@ -5808,7 +5922,7 @@ module hip
     end function
   end interface
 
-  interface hipLaunchKernel
+  interface
     function hipLaunchKernel_(function_address,numBlocks,dimBlocks,args,sharedMemBytes,stream) &
         bind(c, name="hipLaunchKernel")
       import
@@ -5817,10 +5931,15 @@ module hip
       type(c_ptr),value :: function_address
       type(dim3),value :: numBlocks
       type(dim3),value :: dimBlocks
-      type(c_ptr) :: args
+      type(c_ptr),value :: args
       integer(c_size_t),value :: sharedMemBytes
       type(c_ptr),value :: stream
     end function
+  end interface
+
+  interface hipLaunchKernel
+
+    module procedure hipLaunchKernel_opt
   end interface
 
   interface hipLaunchHostFunc
@@ -5843,7 +5962,7 @@ module hip
     end function
   end interface
 
-  interface hipExtLaunchKernel
+  interface
     function hipExtLaunchKernel_(function_address,numBlocks,dimBlocks,args,sharedMemBytes,stream, &
         startEvent,stopEvent,flags) &
         bind(c, name="hipExtLaunchKernel")
@@ -5853,13 +5972,18 @@ module hip
       type(c_ptr),value :: function_address
       type(dim3),value :: numBlocks
       type(dim3),value :: dimBlocks
-      type(c_ptr) :: args
+      type(c_ptr),value :: args
       integer(c_size_t),value :: sharedMemBytes
       type(c_ptr),value :: stream
       type(c_ptr),value :: startEvent
       type(c_ptr),value :: stopEvent
       integer(c_int),value :: flags
     end function
+  end interface
+
+  interface hipExtLaunchKernel
+
+    module procedure hipExtLaunchKernel_opt
   end interface
 
   interface hipCreateTextureObject
@@ -6488,7 +6612,7 @@ module hip
     end function
   end interface
 
-  interface hipStreamBeginCaptureToGraph
+  interface
     function hipStreamBeginCaptureToGraph_(stream,graph,dependencies,dependencyData, &
         numDependencies,mode) &
         bind(c, name="hipStreamBeginCaptureToGraph")
@@ -6497,11 +6621,16 @@ module hip
       integer(c_int) :: hipStreamBeginCaptureToGraph_
       type(c_ptr),value :: stream
       type(c_ptr),value :: graph
-      type(c_ptr) :: dependencies
-      type(hipGraphEdgeData) :: dependencyData
+      type(c_ptr),value :: dependencies
+      type(c_ptr),value :: dependencyData
       integer(c_size_t),value :: numDependencies
       integer(c_int),value :: mode
     end function
+  end interface
+
+  interface hipStreamBeginCaptureToGraph
+
+    module procedure hipStreamBeginCaptureToGraph_opt
   end interface
 
   interface hipStreamEndCapture
@@ -6563,17 +6692,22 @@ module hip
     module procedure hipStreamIsCapturing_typed
   end interface
 
-  interface hipStreamUpdateCaptureDependencies
+  interface
     function hipStreamUpdateCaptureDependencies_(stream,dependencies,numDependencies,flags) &
         bind(c, name="hipStreamUpdateCaptureDependencies")
       import
       implicit none
       integer(c_int) :: hipStreamUpdateCaptureDependencies_
       type(c_ptr),value :: stream
-      type(c_ptr) :: dependencies
+      type(c_ptr),value :: dependencies
       integer(c_size_t),value :: numDependencies
       integer(c_int),value :: flags
     end function
+  end interface
+
+  interface hipStreamUpdateCaptureDependencies
+
+    module procedure hipStreamUpdateCaptureDependencies_opt
   end interface
 
   interface hipThreadExchangeStreamCaptureMode
@@ -6607,30 +6741,40 @@ module hip
     end function
   end interface
 
-  interface hipGraphAddDependencies
+  interface
     function hipGraphAddDependencies_(graph,from,to,numDependencies) &
         bind(c, name="hipGraphAddDependencies")
       import
       implicit none
       integer(c_int) :: hipGraphAddDependencies_
       type(c_ptr),value :: graph
-      type(c_ptr) :: from
-      type(c_ptr) :: to
+      type(c_ptr),value :: from
+      type(c_ptr),value :: to
       integer(c_size_t),value :: numDependencies
     end function
   end interface
 
-  interface hipGraphRemoveDependencies
+  interface hipGraphAddDependencies
+
+    module procedure hipGraphAddDependencies_opt
+  end interface
+
+  interface
     function hipGraphRemoveDependencies_(graph,from,to,numDependencies) &
         bind(c, name="hipGraphRemoveDependencies")
       import
       implicit none
       integer(c_int) :: hipGraphRemoveDependencies_
       type(c_ptr),value :: graph
-      type(c_ptr) :: from
-      type(c_ptr) :: to
+      type(c_ptr),value :: from
+      type(c_ptr),value :: to
       integer(c_size_t),value :: numDependencies
     end function
+  end interface
+
+  interface hipGraphRemoveDependencies
+
+    module procedure hipGraphRemoveDependencies_opt
   end interface
 
   interface
@@ -6876,7 +7020,7 @@ module hip
     end function
   end interface
 
-  interface hipGraphAddNode
+  interface
     function hipGraphAddNode_(pGraphNode,graph,pDependencies,numDependencies,nodeParams) &
         bind(c, name="hipGraphAddNode")
       import
@@ -6884,10 +7028,15 @@ module hip
       integer(c_int) :: hipGraphAddNode_
       type(c_ptr) :: pGraphNode
       type(c_ptr),value :: graph
-      type(c_ptr) :: pDependencies
+      type(c_ptr),value :: pDependencies
       integer(c_size_t),value :: numDependencies
       type(hipGraphNodeParams) :: nodeParams
     end function
+  end interface
+
+  interface hipGraphAddNode
+
+    module procedure hipGraphAddNode_opt
   end interface
 
   interface hipGraphExecGetFlags
@@ -6907,6 +7056,16 @@ module hip
       import
       implicit none
       integer(c_int) :: hipGraphNodeSetParams_
+      type(c_ptr),value :: node
+      type(hipGraphNodeParams) :: nodeParams
+    end function
+  end interface
+
+  interface hipGraphNodeGetParams
+    function hipGraphNodeGetParams_(node,nodeParams) bind(c, name="hipGraphNodeGetParams")
+      import
+      implicit none
+      integer(c_int) :: hipGraphNodeGetParams_
       type(c_ptr),value :: node
       type(hipGraphNodeParams) :: nodeParams
     end function
@@ -6948,7 +7107,7 @@ module hip
     module procedure hipGraphExecUpdate_typed
   end interface
 
-  interface hipGraphAddKernelNode
+  interface
     function hipGraphAddKernelNode_(pGraphNode,graph,pDependencies,numDependencies,pNodeParams) &
         bind(c, name="hipGraphAddKernelNode")
       import
@@ -6956,10 +7115,15 @@ module hip
       integer(c_int) :: hipGraphAddKernelNode_
       type(c_ptr) :: pGraphNode
       type(c_ptr),value :: graph
-      type(c_ptr) :: pDependencies
+      type(c_ptr),value :: pDependencies
       integer(c_size_t),value :: numDependencies
       type(hipKernelNodeParams) :: pNodeParams
     end function
+  end interface
+
+  interface hipGraphAddKernelNode
+
+    module procedure hipGraphAddKernelNode_opt
   end interface
 
   interface hipGraphKernelNodeGetParams
@@ -6996,7 +7160,7 @@ module hip
     end function
   end interface
 
-  interface hipDrvGraphAddMemcpyNode
+  interface
     function hipDrvGraphAddMemcpyNode_(phGraphNode,hGraph,dependencies,numDependencies,copyParams, &
         ctx) &
         bind(c, name="hipDrvGraphAddMemcpyNode")
@@ -7005,14 +7169,19 @@ module hip
       integer(c_int) :: hipDrvGraphAddMemcpyNode_
       type(c_ptr) :: phGraphNode
       type(c_ptr),value :: hGraph
-      type(c_ptr) :: dependencies
+      type(c_ptr),value :: dependencies
       integer(c_size_t),value :: numDependencies
       type(HIP_MEMCPY3D) :: copyParams
       type(c_ptr),value :: ctx
     end function
   end interface
 
-  interface hipGraphAddMemcpyNode
+  interface hipDrvGraphAddMemcpyNode
+
+    module procedure hipDrvGraphAddMemcpyNode_opt
+  end interface
+
+  interface
     function hipGraphAddMemcpyNode_(pGraphNode,graph,pDependencies,numDependencies,pCopyParams) &
         bind(c, name="hipGraphAddMemcpyNode")
       import
@@ -7020,10 +7189,15 @@ module hip
       integer(c_int) :: hipGraphAddMemcpyNode_
       type(c_ptr) :: pGraphNode
       type(c_ptr),value :: graph
-      type(c_ptr) :: pDependencies
+      type(c_ptr),value :: pDependencies
       integer(c_size_t),value :: numDependencies
       type(hipMemcpy3DParms) :: pCopyParams
     end function
+  end interface
+
+  interface hipGraphAddMemcpyNode
+
+    module procedure hipGraphAddMemcpyNode_opt
   end interface
 
   interface hipGraphMemcpyNodeGetParams
@@ -7084,7 +7258,7 @@ module hip
     end function
   end interface
 
-  interface hipGraphAddMemcpyNode1D
+  interface
     function hipGraphAddMemcpyNode1D_(pGraphNode,graph,pDependencies,numDependencies,dst,src, &
         count,myKind) &
         bind(c, name="hipGraphAddMemcpyNode1D")
@@ -7093,13 +7267,18 @@ module hip
       integer(c_int) :: hipGraphAddMemcpyNode1D_
       type(c_ptr) :: pGraphNode
       type(c_ptr),value :: graph
-      type(c_ptr) :: pDependencies
+      type(c_ptr),value :: pDependencies
       integer(c_size_t),value :: numDependencies
       type(c_ptr),value :: dst
       type(c_ptr),value :: src
       integer(c_size_t),value :: count
       integer(c_int),value :: myKind
     end function
+  end interface
+
+  interface hipGraphAddMemcpyNode1D
+
+    module procedure hipGraphAddMemcpyNode1D_opt
   end interface
 
   interface hipGraphMemcpyNodeSetParams1D
@@ -7131,7 +7310,7 @@ module hip
     end function
   end interface
 
-  interface hipGraphAddMemcpyNodeFromSymbol
+  interface
     function hipGraphAddMemcpyNodeFromSymbol_(pGraphNode,graph,pDependencies,numDependencies,dst, &
         symbol,count,offset,myKind) &
         bind(c, name="hipGraphAddMemcpyNodeFromSymbol")
@@ -7140,7 +7319,7 @@ module hip
       integer(c_int) :: hipGraphAddMemcpyNodeFromSymbol_
       type(c_ptr) :: pGraphNode
       type(c_ptr),value :: graph
-      type(c_ptr) :: pDependencies
+      type(c_ptr),value :: pDependencies
       integer(c_size_t),value :: numDependencies
       type(c_ptr),value :: dst
       type(c_ptr),value :: symbol
@@ -7148,6 +7327,11 @@ module hip
       integer(c_size_t),value :: offset
       integer(c_int),value :: myKind
     end function
+  end interface
+
+  interface hipGraphAddMemcpyNodeFromSymbol
+
+    module procedure hipGraphAddMemcpyNodeFromSymbol_opt
   end interface
 
   interface hipGraphMemcpyNodeSetParamsFromSymbol
@@ -7182,7 +7366,7 @@ module hip
     end function
   end interface
 
-  interface hipGraphAddMemcpyNodeToSymbol
+  interface
     function hipGraphAddMemcpyNodeToSymbol_(pGraphNode,graph,pDependencies,numDependencies,symbol, &
         src,count,offset,myKind) &
         bind(c, name="hipGraphAddMemcpyNodeToSymbol")
@@ -7191,7 +7375,7 @@ module hip
       integer(c_int) :: hipGraphAddMemcpyNodeToSymbol_
       type(c_ptr) :: pGraphNode
       type(c_ptr),value :: graph
-      type(c_ptr) :: pDependencies
+      type(c_ptr),value :: pDependencies
       integer(c_size_t),value :: numDependencies
       type(c_ptr),value :: symbol
       type(c_ptr),value :: src
@@ -7199,6 +7383,11 @@ module hip
       integer(c_size_t),value :: offset
       integer(c_int),value :: myKind
     end function
+  end interface
+
+  interface hipGraphAddMemcpyNodeToSymbol
+
+    module procedure hipGraphAddMemcpyNodeToSymbol_opt
   end interface
 
   interface hipGraphMemcpyNodeSetParamsToSymbol
@@ -7233,7 +7422,7 @@ module hip
     end function
   end interface
 
-  interface hipGraphAddMemsetNode
+  interface
     function hipGraphAddMemsetNode_(pGraphNode,graph,pDependencies,numDependencies,pMemsetParams) &
         bind(c, name="hipGraphAddMemsetNode")
       import
@@ -7241,10 +7430,15 @@ module hip
       integer(c_int) :: hipGraphAddMemsetNode_
       type(c_ptr) :: pGraphNode
       type(c_ptr),value :: graph
-      type(c_ptr) :: pDependencies
+      type(c_ptr),value :: pDependencies
       integer(c_size_t),value :: numDependencies
       type(hipMemsetParams) :: pMemsetParams
     end function
+  end interface
+
+  interface hipGraphAddMemsetNode
+
+    module procedure hipGraphAddMemsetNode_opt
   end interface
 
   interface hipGraphMemsetNodeGetParams
@@ -7281,7 +7475,7 @@ module hip
     end function
   end interface
 
-  interface hipGraphAddHostNode
+  interface
     function hipGraphAddHostNode_(pGraphNode,graph,pDependencies,numDependencies,pNodeParams) &
         bind(c, name="hipGraphAddHostNode")
       import
@@ -7289,10 +7483,15 @@ module hip
       integer(c_int) :: hipGraphAddHostNode_
       type(c_ptr) :: pGraphNode
       type(c_ptr),value :: graph
-      type(c_ptr) :: pDependencies
+      type(c_ptr),value :: pDependencies
       integer(c_size_t),value :: numDependencies
       type(hipHostNodeParams) :: pNodeParams
     end function
+  end interface
+
+  interface hipGraphAddHostNode
+
+    module procedure hipGraphAddHostNode_opt
   end interface
 
   interface hipGraphHostNodeGetParams
@@ -7327,7 +7526,7 @@ module hip
     end function
   end interface
 
-  interface hipGraphAddChildGraphNode
+  interface
     function hipGraphAddChildGraphNode_(pGraphNode,graph,pDependencies,numDependencies,childGraph) &
         bind(c, name="hipGraphAddChildGraphNode")
       import
@@ -7335,10 +7534,15 @@ module hip
       integer(c_int) :: hipGraphAddChildGraphNode_
       type(c_ptr) :: pGraphNode
       type(c_ptr),value :: graph
-      type(c_ptr) :: pDependencies
+      type(c_ptr),value :: pDependencies
       integer(c_size_t),value :: numDependencies
       type(c_ptr),value :: childGraph
     end function
+  end interface
+
+  interface hipGraphAddChildGraphNode
+
+    module procedure hipGraphAddChildGraphNode_opt
   end interface
 
   interface hipGraphChildGraphNodeGetGraph
@@ -7364,7 +7568,7 @@ module hip
     end function
   end interface
 
-  interface hipGraphAddEmptyNode
+  interface
     function hipGraphAddEmptyNode_(pGraphNode,graph,pDependencies,numDependencies) &
         bind(c, name="hipGraphAddEmptyNode")
       import
@@ -7372,12 +7576,17 @@ module hip
       integer(c_int) :: hipGraphAddEmptyNode_
       type(c_ptr) :: pGraphNode
       type(c_ptr),value :: graph
-      type(c_ptr) :: pDependencies
+      type(c_ptr),value :: pDependencies
       integer(c_size_t),value :: numDependencies
     end function
   end interface
 
-  interface hipGraphAddEventRecordNode
+  interface hipGraphAddEmptyNode
+
+    module procedure hipGraphAddEmptyNode_opt
+  end interface
+
+  interface
     function hipGraphAddEventRecordNode_(pGraphNode,graph,pDependencies,numDependencies,event) &
         bind(c, name="hipGraphAddEventRecordNode")
       import
@@ -7385,10 +7594,15 @@ module hip
       integer(c_int) :: hipGraphAddEventRecordNode_
       type(c_ptr) :: pGraphNode
       type(c_ptr),value :: graph
-      type(c_ptr) :: pDependencies
+      type(c_ptr),value :: pDependencies
       integer(c_size_t),value :: numDependencies
       type(c_ptr),value :: event
     end function
+  end interface
+
+  interface hipGraphAddEventRecordNode
+
+    module procedure hipGraphAddEventRecordNode_opt
   end interface
 
   interface hipGraphEventRecordNodeGetEvent
@@ -7425,7 +7639,7 @@ module hip
     end function
   end interface
 
-  interface hipGraphAddEventWaitNode
+  interface
     function hipGraphAddEventWaitNode_(pGraphNode,graph,pDependencies,numDependencies,event) &
         bind(c, name="hipGraphAddEventWaitNode")
       import
@@ -7433,10 +7647,15 @@ module hip
       integer(c_int) :: hipGraphAddEventWaitNode_
       type(c_ptr) :: pGraphNode
       type(c_ptr),value :: graph
-      type(c_ptr) :: pDependencies
+      type(c_ptr),value :: pDependencies
       integer(c_size_t),value :: numDependencies
       type(c_ptr),value :: event
     end function
+  end interface
+
+  interface hipGraphAddEventWaitNode
+
+    module procedure hipGraphAddEventWaitNode_opt
   end interface
 
   interface hipGraphEventWaitNodeGetEvent
@@ -7473,7 +7692,7 @@ module hip
     end function
   end interface
 
-  interface hipGraphAddMemAllocNode
+  interface
     function hipGraphAddMemAllocNode_(pGraphNode,graph,pDependencies,numDependencies,pNodeParams) &
         bind(c, name="hipGraphAddMemAllocNode")
       import
@@ -7481,10 +7700,15 @@ module hip
       integer(c_int) :: hipGraphAddMemAllocNode_
       type(c_ptr) :: pGraphNode
       type(c_ptr),value :: graph
-      type(c_ptr) :: pDependencies
+      type(c_ptr),value :: pDependencies
       integer(c_size_t),value :: numDependencies
       type(hipMemAllocNodeParams) :: pNodeParams
     end function
+  end interface
+
+  interface hipGraphAddMemAllocNode
+
+    module procedure hipGraphAddMemAllocNode_opt
   end interface
 
   interface hipGraphMemAllocNodeGetParams
@@ -7498,7 +7722,7 @@ module hip
     end function
   end interface
 
-  interface hipGraphAddMemFreeNode
+  interface
     function hipGraphAddMemFreeNode_(pGraphNode,graph,pDependencies,numDependencies,dev_ptr) &
         bind(c, name="hipGraphAddMemFreeNode")
       import
@@ -7506,10 +7730,15 @@ module hip
       integer(c_int) :: hipGraphAddMemFreeNode_
       type(c_ptr) :: pGraphNode
       type(c_ptr),value :: graph
-      type(c_ptr) :: pDependencies
+      type(c_ptr),value :: pDependencies
       integer(c_size_t),value :: numDependencies
       type(c_ptr),value :: dev_ptr
     end function
+  end interface
+
+  interface hipGraphAddMemFreeNode
+
+    module procedure hipGraphAddMemFreeNode_opt
   end interface
 
   interface hipGraphMemFreeNodeGetParams
@@ -7663,7 +7892,7 @@ module hip
     module procedure hipGraphNodeGetEnabled_typed
   end interface
 
-  interface hipGraphAddExternalSemaphoresWaitNode
+  interface
     function hipGraphAddExternalSemaphoresWaitNode_(pGraphNode,graph,pDependencies, &
         numDependencies,nodeParams) &
         bind(c, name="hipGraphAddExternalSemaphoresWaitNode")
@@ -7672,13 +7901,18 @@ module hip
       integer(c_int) :: hipGraphAddExternalSemaphoresWaitNode_
       type(c_ptr) :: pGraphNode
       type(c_ptr),value :: graph
-      type(c_ptr) :: pDependencies
+      type(c_ptr),value :: pDependencies
       integer(c_size_t),value :: numDependencies
       type(hipExternalSemaphoreWaitNodeParams) :: nodeParams
     end function
   end interface
 
-  interface hipGraphAddExternalSemaphoresSignalNode
+  interface hipGraphAddExternalSemaphoresWaitNode
+
+    module procedure hipGraphAddExternalSemaphoresWaitNode_opt
+  end interface
+
+  interface
     function hipGraphAddExternalSemaphoresSignalNode_(pGraphNode,graph,pDependencies, &
         numDependencies,nodeParams) &
         bind(c, name="hipGraphAddExternalSemaphoresSignalNode")
@@ -7687,10 +7921,15 @@ module hip
       integer(c_int) :: hipGraphAddExternalSemaphoresSignalNode_
       type(c_ptr) :: pGraphNode
       type(c_ptr),value :: graph
-      type(c_ptr) :: pDependencies
+      type(c_ptr),value :: pDependencies
       integer(c_size_t),value :: numDependencies
       type(hipExternalSemaphoreSignalNodeParams) :: nodeParams
     end function
+  end interface
+
+  interface hipGraphAddExternalSemaphoresSignalNode
+
+    module procedure hipGraphAddExternalSemaphoresSignalNode_opt
   end interface
 
   interface hipGraphExternalSemaphoresSignalNodeSetParams
@@ -7783,7 +8022,7 @@ module hip
     end function
   end interface
 
-  interface hipDrvGraphAddMemsetNode
+  interface
     function hipDrvGraphAddMemsetNode_(phGraphNode,hGraph,dependencies,numDependencies, &
         memsetParams,ctx) &
         bind(c, name="hipDrvGraphAddMemsetNode")
@@ -7792,14 +8031,19 @@ module hip
       integer(c_int) :: hipDrvGraphAddMemsetNode_
       type(c_ptr) :: phGraphNode
       type(c_ptr),value :: hGraph
-      type(c_ptr) :: dependencies
+      type(c_ptr),value :: dependencies
       integer(c_size_t),value :: numDependencies
       type(hipMemsetParams) :: memsetParams
       type(c_ptr),value :: ctx
     end function
   end interface
 
-  interface hipDrvGraphAddMemFreeNode
+  interface hipDrvGraphAddMemsetNode
+
+    module procedure hipDrvGraphAddMemsetNode_opt
+  end interface
+
+  interface
     function hipDrvGraphAddMemFreeNode_(phGraphNode,hGraph,dependencies,numDependencies,dptr) &
         bind(c, name="hipDrvGraphAddMemFreeNode")
       import
@@ -7807,10 +8051,15 @@ module hip
       integer(c_int) :: hipDrvGraphAddMemFreeNode_
       type(c_ptr) :: phGraphNode
       type(c_ptr),value :: hGraph
-      type(c_ptr) :: dependencies
+      type(c_ptr),value :: dependencies
       integer(c_size_t),value :: numDependencies
       type(c_ptr),value :: dptr
     end function
+  end interface
+
+  interface hipDrvGraphAddMemFreeNode
+
+    module procedure hipDrvGraphAddMemFreeNode_opt
   end interface
 
   interface hipDrvGraphExecMemcpyNodeSetParams
@@ -7956,7 +8205,7 @@ module hip
       import
       implicit none
       integer(c_int) :: hipMemMapArrayAsync_
-      type(hipArrayMapInfo) :: mapInfoList
+      type(hipArrayMapInfo) :: mapInfoList(*)
       integer(c_int),value :: count
       type(c_ptr),value :: stream
     end function
@@ -7988,7 +8237,7 @@ module hip
       integer(c_int) :: hipMemSetAccess_
       type(c_ptr),value :: ptr
       integer(c_size_t),value :: mySize
-      type(hipMemAccessDesc) :: desc
+      type(hipMemAccessDesc) :: desc(*)
       integer(c_size_t),value :: count
     end function
   end interface
@@ -8010,7 +8259,7 @@ module hip
       implicit none
       integer(c_int) :: hipGraphicsMapResources_
       integer(c_int),value :: count
-      type(c_ptr) :: resources
+      type(c_ptr) :: resources(*)
       type(c_ptr),value :: stream
     end function
   end interface
@@ -8049,7 +8298,7 @@ module hip
       implicit none
       integer(c_int) :: hipGraphicsUnmapResources_
       integer(c_int),value :: count
-      type(c_ptr) :: resources
+      type(c_ptr) :: resources(*)
       type(c_ptr),value :: stream
     end function
   end interface
@@ -8483,7 +8732,7 @@ module hip
     end function
   end interface
 
-  interface hipLaunchCooperativeKernel_spt
+  interface
     function hipLaunchCooperativeKernel_spt_(f,gridDim,blockDim,kernelParams,sharedMemBytes, &
         hStream) &
         bind(c, name="hipLaunchCooperativeKernel_spt")
@@ -8493,13 +8742,18 @@ module hip
       type(c_ptr),value :: f
       type(dim3),value :: gridDim
       type(dim3),value :: blockDim
-      type(c_ptr) :: kernelParams
+      type(c_ptr),value :: kernelParams
       integer(c_int32_t),value :: sharedMemBytes
       type(c_ptr),value :: hStream
     end function
   end interface
 
-  interface hipLaunchKernel_spt
+  interface hipLaunchCooperativeKernel_spt
+
+    module procedure hipLaunchCooperativeKernel_spt_opt
+  end interface
+
+  interface
     function hipLaunchKernel_spt_(function_address,numBlocks,dimBlocks,args,sharedMemBytes,stream) &
         bind(c, name="hipLaunchKernel_spt")
       import
@@ -8508,10 +8762,15 @@ module hip
       type(c_ptr),value :: function_address
       type(dim3),value :: numBlocks
       type(dim3),value :: dimBlocks
-      type(c_ptr) :: args
+      type(c_ptr),value :: args
       integer(c_size_t),value :: sharedMemBytes
       type(c_ptr),value :: stream
     end function
+  end interface
+
+  interface hipLaunchKernel_spt
+
+    module procedure hipLaunchKernel_spt_opt
   end interface
 
   interface hipGraphLaunch_spt
@@ -10761,6 +11020,23 @@ module hip
       hipStreamGetDevice_typed = hipStreamGetDevice_(stream,c_loc(device))
     end function
 
+    function hipGraphAddBatchMemOpNode_opt(phGraphNode,hGraph,dependencies,numDependencies, &
+        nodeParams)
+      implicit none
+      integer(kind(hipSuccess)) :: hipGraphAddBatchMemOpNode_opt
+      type(c_ptr) :: phGraphNode
+      type(c_ptr), value :: hGraph
+      type(c_ptr),optional,target :: dependencies(*)
+      integer(c_size_t) :: numDependencies
+      type(hipBatchMemOpNodeParams) :: nodeParams
+      type(c_ptr) :: dependencies__p
+      !
+      dependencies__p = c_null_ptr
+      if (present(dependencies)) dependencies__p = c_loc(dependencies(1))
+      hipGraphAddBatchMemOpNode_opt = hipGraphAddBatchMemOpNode_(phGraphNode,hGraph, &
+        dependencies__p,numDependencies,nodeParams)
+    end function
+
     function hipEventElapsedTime_typed(ms,start,myStop)
       implicit none
       integer(kind(hipSuccess)) :: hipEventElapsedTime_typed
@@ -10903,11 +11179,11 @@ module hip
         stream)
       implicit none
       integer(kind(hipSuccess)) :: hipMemcpyBatchAsync_typed
-      type(c_ptr) :: dsts
-      type(c_ptr) :: srcs
+      type(c_ptr) :: dsts(*)
+      type(c_ptr) :: srcs(*)
       type(c_ptr) :: sizes
       integer(c_size_t) :: count
-      type(hipMemcpyAttributes) :: attrs
+      type(hipMemcpyAttributes) :: attrs(*)
       type(c_ptr) :: attrsIdxs
       integer(c_size_t) :: numAttrs
       integer(c_size_t),target :: failIdx
@@ -10917,11 +11193,37 @@ module hip
         numAttrs,c_loc(failIdx),stream)
     end function
 
+    function hipExtMemcpyBatchAsync_opt(dsts,srcs,sizes,sizesDst,waits,signals,count,attrs, &
+        attrsIdxs,numAttrs,stream)
+      implicit none
+      integer(kind(hipSuccess)) :: hipExtMemcpyBatchAsync_opt
+      type(c_ptr) :: dsts(*)
+      type(c_ptr) :: srcs(*)
+      type(c_ptr) :: sizes
+      type(c_ptr) :: sizesDst
+      type(hipExtMemcpyWait),optional,target :: waits(*)
+      type(hipExtMemcpySignal),optional,target :: signals(*)
+      integer(c_size_t) :: count
+      type(hipExtMemcpyAttributes) :: attrs(*)
+      type(c_ptr) :: attrsIdxs
+      integer(c_size_t) :: numAttrs
+      type(c_ptr), value :: stream
+      type(c_ptr) :: waits__p
+      type(c_ptr) :: signals__p
+      !
+      waits__p = c_null_ptr
+      if (present(waits)) waits__p = c_loc(waits(1))
+      signals__p = c_null_ptr
+      if (present(signals)) signals__p = c_loc(signals(1))
+      hipExtMemcpyBatchAsync_opt = hipExtMemcpyBatchAsync_(dsts,srcs,sizes,sizesDst,waits__p, &
+        signals__p,count,attrs,attrsIdxs,numAttrs,stream)
+    end function
+
     function hipMemcpy3DBatchAsync_typed(numOps,opList,failIdx,flags,stream)
       implicit none
       integer(kind(hipSuccess)) :: hipMemcpy3DBatchAsync_typed
       integer(c_size_t) :: numOps
-      type(hipMemcpy3DBatchOp) :: opList
+      type(hipMemcpy3DBatchOp) :: opList(*)
       integer(c_size_t),target :: failIdx
       integer(c_int64_t) :: flags
       type(c_ptr), value :: stream
@@ -10941,18 +11243,61 @@ module hip
         peerDeviceId)
     end function
 
+    function hipDevSmResourceSplitByCount_opt(myResult,nbGroups,input,remainder,flags,minCount)
+      implicit none
+      integer(kind(hipSuccess)) :: hipDevSmResourceSplitByCount_opt
+      type(hipDevResource),optional,target :: myResult(*)
+      type(c_ptr),value :: nbGroups
+      type(hipDevResource) :: input
+      type(hipDevResource),optional,target :: remainder
+      integer(c_int) :: flags
+      integer(c_int) :: minCount
+      type(c_ptr) :: myResult__p
+      type(c_ptr) :: remainder__p
+      !
+      myResult__p = c_null_ptr
+      if (present(myResult)) myResult__p = c_loc(myResult(1))
+      remainder__p = c_null_ptr
+      if (present(remainder)) remainder__p = c_loc(remainder)
+      hipDevSmResourceSplitByCount_opt = hipDevSmResourceSplitByCount_(myResult__p,nbGroups,input, &
+        remainder__p,flags,minCount)
+    end function
+
     function hipDevSmResourceSplitByCount_typed(myResult,nbGroups,input,remainder,flags,minCount)
       implicit none
       integer(kind(hipSuccess)) :: hipDevSmResourceSplitByCount_typed
-      type(hipDevResource) :: myResult
+      type(hipDevResource),optional,target :: myResult(*)
       integer(c_int),target :: nbGroups
       type(hipDevResource) :: input
-      type(hipDevResource) :: remainder
+      type(hipDevResource),optional,target :: remainder
       integer(c_int) :: flags
       integer(c_int) :: minCount
+      type(c_ptr) :: myResult__p
+      type(c_ptr) :: remainder__p
       !
-      hipDevSmResourceSplitByCount_typed = hipDevSmResourceSplitByCount_(myResult,c_loc(nbGroups), &
-        input,remainder,flags,minCount)
+      myResult__p = c_null_ptr
+      if (present(myResult)) myResult__p = c_loc(myResult(1))
+      remainder__p = c_null_ptr
+      if (present(remainder)) remainder__p = c_loc(remainder)
+      hipDevSmResourceSplitByCount_typed = hipDevSmResourceSplitByCount_(myResult__p, &
+        c_loc(nbGroups),input,remainder__p,flags,minCount)
+    end function
+
+    function hipDevSmResourceSplit_opt(myResult,nbGroups,input,remainder,flags,groupParams)
+      implicit none
+      integer(kind(hipSuccess)) :: hipDevSmResourceSplit_opt
+      type(hipDevResource) :: myResult(*)
+      integer(c_int) :: nbGroups
+      type(hipDevResource) :: input
+      type(hipDevResource),optional,target :: remainder
+      integer(c_int) :: flags
+      type(hipDevSmResourceGroupParams) :: groupParams(*)
+      type(c_ptr) :: remainder__p
+      !
+      remainder__p = c_null_ptr
+      if (present(remainder)) remainder__p = c_loc(remainder)
+      hipDevSmResourceSplit_opt = hipDevSmResourceSplit_(myResult,nbGroups,input,remainder__p, &
+        flags,groupParams)
     end function
 
     function hipExecutionCtxGetDevice_typed(device,ctx)
@@ -11043,6 +11388,52 @@ module hip
       integer(c_int) :: dev
       !
       hipKernelGetAttribute_typed = hipKernelGetAttribute_(c_loc(pi),attrib,kernel,dev)
+    end function
+
+    function hipLibraryLoadData_opt(library,code,jitOptions,jitOptionsValues,numJitOptions, &
+        libraryOptions,libraryOptionValues,numLibraryOptions)
+      implicit none
+      integer(kind(hipSuccess)) :: hipLibraryLoadData_opt
+      type(c_ptr) :: library
+      type(c_ptr), value :: code
+      type(c_ptr) :: jitOptions
+      type(c_ptr),optional,target :: jitOptionsValues(*)
+      integer(c_int) :: numJitOptions
+      type(c_ptr) :: libraryOptions
+      type(c_ptr),optional,target :: libraryOptionValues(*)
+      integer(c_int) :: numLibraryOptions
+      type(c_ptr) :: jitOptionsValues__p
+      type(c_ptr) :: libraryOptionValues__p
+      !
+      jitOptionsValues__p = c_null_ptr
+      if (present(jitOptionsValues)) jitOptionsValues__p = c_loc(jitOptionsValues(1))
+      libraryOptionValues__p = c_null_ptr
+      if (present(libraryOptionValues)) libraryOptionValues__p = c_loc(libraryOptionValues(1))
+      hipLibraryLoadData_opt = hipLibraryLoadData_(library,code,jitOptions,jitOptionsValues__p, &
+        numJitOptions,libraryOptions,libraryOptionValues__p,numLibraryOptions)
+    end function
+
+    function hipLibraryLoadFromFile_opt(library,fileName,jitOptions,jitOptionsValues, &
+        numJitOptions,libraryOptions,libraryOptionValues,numLibraryOptions)
+      implicit none
+      integer(kind(hipSuccess)) :: hipLibraryLoadFromFile_opt
+      type(c_ptr) :: library
+      type(c_ptr), value :: fileName
+      type(c_ptr) :: jitOptions
+      type(c_ptr),optional,target :: jitOptionsValues(*)
+      integer(c_int) :: numJitOptions
+      type(c_ptr) :: libraryOptions
+      type(c_ptr),optional,target :: libraryOptionValues(*)
+      integer(c_int) :: numLibraryOptions
+      type(c_ptr) :: jitOptionsValues__p
+      type(c_ptr) :: libraryOptionValues__p
+      !
+      jitOptionsValues__p = c_null_ptr
+      if (present(jitOptionsValues)) jitOptionsValues__p = c_loc(jitOptionsValues(1))
+      libraryOptionValues__p = c_null_ptr
+      if (present(libraryOptionValues)) libraryOptionValues__p = c_loc(libraryOptionValues(1))
+      hipLibraryLoadFromFile_opt = hipLibraryLoadFromFile_(library,fileName,jitOptions, &
+        jitOptionsValues__p,numJitOptions,libraryOptions,libraryOptionValues__p,numLibraryOptions)
     end function
 
     function hipLibraryGetKernelCount_typed(count,library)
@@ -11155,6 +11546,57 @@ module hip
       hipGetDriverEntryPoint_typed = hipGetDriverEntryPoint_(symbol,funcPtr,flags,driverStatus__p)
     end function
 
+    function hipModuleLoadDataEx_opt(myModule,image,numOptions,options,optionValues)
+      implicit none
+      integer(kind(hipSuccess)) :: hipModuleLoadDataEx_opt
+      type(c_ptr) :: myModule
+      type(c_ptr), value :: image
+      integer(c_int) :: numOptions
+      type(c_ptr) :: options
+      type(c_ptr),optional,target :: optionValues(*)
+      type(c_ptr) :: optionValues__p
+      !
+      optionValues__p = c_null_ptr
+      if (present(optionValues)) optionValues__p = c_loc(optionValues(1))
+      hipModuleLoadDataEx_opt = hipModuleLoadDataEx_(myModule,image,numOptions,options, &
+        optionValues__p)
+    end function
+
+    function hipLinkAddData_opt(state,myType,myData,mySize,name,numOptions,options,optionValues)
+      implicit none
+      integer(kind(hipSuccess)) :: hipLinkAddData_opt
+      type(c_ptr), value :: state
+      integer(kind(hipJitInputCubin)) :: myType
+      type(c_ptr), value :: myData
+      integer(c_size_t) :: mySize
+      type(c_ptr), value :: name
+      integer(c_int) :: numOptions
+      type(c_ptr) :: options
+      type(c_ptr),optional,target :: optionValues(*)
+      type(c_ptr) :: optionValues__p
+      !
+      optionValues__p = c_null_ptr
+      if (present(optionValues)) optionValues__p = c_loc(optionValues(1))
+      hipLinkAddData_opt = hipLinkAddData_(state,myType,myData,mySize,name,numOptions,options, &
+        optionValues__p)
+    end function
+
+    function hipLinkAddFile_opt(state,myType,path,numOptions,options,optionValues)
+      implicit none
+      integer(kind(hipSuccess)) :: hipLinkAddFile_opt
+      type(c_ptr), value :: state
+      integer(kind(hipJitInputCubin)) :: myType
+      type(c_ptr), value :: path
+      integer(c_int) :: numOptions
+      type(c_ptr) :: options
+      type(c_ptr),optional,target :: optionValues(*)
+      type(c_ptr) :: optionValues__p
+      !
+      optionValues__p = c_null_ptr
+      if (present(optionValues)) optionValues__p = c_loc(optionValues(1))
+      hipLinkAddFile_opt = hipLinkAddFile_(state,myType,path,numOptions,options,optionValues__p)
+    end function
+
     function hipLinkComplete_typed(state,hipBinOut,sizeOut)
       implicit none
       integer(kind(hipSuccess)) :: hipLinkComplete_typed
@@ -11166,6 +11608,109 @@ module hip
       sizeOut__p = c_null_ptr
       if (present(sizeOut)) sizeOut__p = c_loc(sizeOut)
       hipLinkComplete_typed = hipLinkComplete_(state,hipBinOut,sizeOut__p)
+    end function
+
+    function hipLinkCreate_opt(numOptions,options,optionValues,stateOut)
+      implicit none
+      integer(kind(hipSuccess)) :: hipLinkCreate_opt
+      integer(c_int) :: numOptions
+      type(c_ptr) :: options
+      type(c_ptr),optional,target :: optionValues(*)
+      type(c_ptr) :: stateOut
+      type(c_ptr) :: optionValues__p
+      !
+      optionValues__p = c_null_ptr
+      if (present(optionValues)) optionValues__p = c_loc(optionValues(1))
+      hipLinkCreate_opt = hipLinkCreate_(numOptions,options,optionValues__p,stateOut)
+    end function
+
+    function hipModuleLaunchKernel_opt(f,gridDimX,gridDimY,gridDimZ,blockDimX,blockDimY,blockDimZ, &
+        sharedMemBytes,stream,kernelParams,extra)
+      implicit none
+      integer(kind(hipSuccess)) :: hipModuleLaunchKernel_opt
+      type(c_ptr), value :: f
+      integer(c_int) :: gridDimX
+      integer(c_int) :: gridDimY
+      integer(c_int) :: gridDimZ
+      integer(c_int) :: blockDimX
+      integer(c_int) :: blockDimY
+      integer(c_int) :: blockDimZ
+      integer(c_int) :: sharedMemBytes
+      type(c_ptr), value :: stream
+      type(c_ptr),optional,target :: kernelParams(*)
+      type(c_ptr), value :: extra
+      type(c_ptr) :: kernelParams__p
+      !
+      kernelParams__p = c_null_ptr
+      if (present(kernelParams)) kernelParams__p = c_loc(kernelParams(1))
+      hipModuleLaunchKernel_opt = hipModuleLaunchKernel_(f,gridDimX,gridDimY,gridDimZ,blockDimX, &
+        blockDimY,blockDimZ,sharedMemBytes,stream,kernelParams__p,extra)
+    end function
+
+    function hipModuleLaunchCooperativeKernel_opt(f,gridDimX,gridDimY,gridDimZ,blockDimX, &
+        blockDimY,blockDimZ,sharedMemBytes,stream,kernelParams)
+      implicit none
+      integer(kind(hipSuccess)) :: hipModuleLaunchCooperativeKernel_opt
+      type(c_ptr), value :: f
+      integer(c_int) :: gridDimX
+      integer(c_int) :: gridDimY
+      integer(c_int) :: gridDimZ
+      integer(c_int) :: blockDimX
+      integer(c_int) :: blockDimY
+      integer(c_int) :: blockDimZ
+      integer(c_int) :: sharedMemBytes
+      type(c_ptr), value :: stream
+      type(c_ptr),optional,target :: kernelParams(*)
+      type(c_ptr) :: kernelParams__p
+      !
+      kernelParams__p = c_null_ptr
+      if (present(kernelParams)) kernelParams__p = c_loc(kernelParams(1))
+      hipModuleLaunchCooperativeKernel_opt = hipModuleLaunchCooperativeKernel_(f,gridDimX, &
+        gridDimY,gridDimZ,blockDimX,blockDimY,blockDimZ,sharedMemBytes,stream,kernelParams__p)
+    end function
+
+    function hipLaunchCooperativeKernel_opt(f,gridDim,blockDimX,kernelParams,sharedMemBytes,stream)
+      implicit none
+      integer(kind(hipSuccess)) :: hipLaunchCooperativeKernel_opt
+      type(c_ptr), value :: f
+      type(dim3) :: gridDim
+      type(dim3) :: blockDimX
+      type(c_ptr),optional,target :: kernelParams(*)
+      integer(c_int) :: sharedMemBytes
+      type(c_ptr), value :: stream
+      type(c_ptr) :: kernelParams__p
+      !
+      kernelParams__p = c_null_ptr
+      if (present(kernelParams)) kernelParams__p = c_loc(kernelParams(1))
+      hipLaunchCooperativeKernel_opt = hipLaunchCooperativeKernel_(f,gridDim,blockDimX, &
+        kernelParams__p,sharedMemBytes,stream)
+    end function
+
+    function hipLaunchKernelExC_opt(config,fPtr,args)
+      implicit none
+      integer(kind(hipSuccess)) :: hipLaunchKernelExC_opt
+      type(hipLaunchConfig_t) :: config
+      type(c_ptr), value :: fPtr
+      type(c_ptr),optional,target :: args(*)
+      type(c_ptr) :: args__p
+      !
+      args__p = c_null_ptr
+      if (present(args)) args__p = c_loc(args(1))
+      hipLaunchKernelExC_opt = hipLaunchKernelExC_(config,fPtr,args__p)
+    end function
+
+    function hipDrvLaunchKernelEx_opt(config,f,params,extra)
+      implicit none
+      integer(kind(hipSuccess)) :: hipDrvLaunchKernelEx_opt
+      type(HIP_LAUNCH_CONFIG) :: config
+      type(c_ptr), value :: f
+      type(c_ptr),optional,target :: params(*)
+      type(c_ptr), value :: extra
+      type(c_ptr) :: params__p
+      !
+      params__p = c_null_ptr
+      if (present(params)) params__p = c_loc(params(1))
+      hipDrvLaunchKernelEx_opt = hipDrvLaunchKernelEx_(config,f,params__p,extra)
     end function
 
     function hipModuleOccupancyMaxPotentialBlockSize_typed(gridSize,blockSize,f, &
@@ -11304,6 +11849,44 @@ module hip
         clusterSize),f,config)
     end function
 
+    function hipLaunchKernel_opt(function_address,numBlocks,dimBlocks,args,sharedMemBytes,stream)
+      implicit none
+      integer(kind(hipSuccess)) :: hipLaunchKernel_opt
+      type(c_ptr), value :: function_address
+      type(dim3) :: numBlocks
+      type(dim3) :: dimBlocks
+      type(c_ptr),optional,target :: args(*)
+      integer(c_size_t) :: sharedMemBytes
+      type(c_ptr), value :: stream
+      type(c_ptr) :: args__p
+      !
+      args__p = c_null_ptr
+      if (present(args)) args__p = c_loc(args(1))
+      hipLaunchKernel_opt = hipLaunchKernel_(function_address,numBlocks,dimBlocks,args__p, &
+        sharedMemBytes,stream)
+    end function
+
+    function hipExtLaunchKernel_opt(function_address,numBlocks,dimBlocks,args,sharedMemBytes, &
+        stream,startEvent,stopEvent,flags)
+      implicit none
+      integer(kind(hipSuccess)) :: hipExtLaunchKernel_opt
+      type(c_ptr), value :: function_address
+      type(dim3) :: numBlocks
+      type(dim3) :: dimBlocks
+      type(c_ptr),optional,target :: args(*)
+      integer(c_size_t) :: sharedMemBytes
+      type(c_ptr), value :: stream
+      type(c_ptr), value :: startEvent
+      type(c_ptr), value :: stopEvent
+      integer(c_int) :: flags
+      type(c_ptr) :: args__p
+      !
+      args__p = c_null_ptr
+      if (present(args)) args__p = c_loc(args(1))
+      hipExtLaunchKernel_opt = hipExtLaunchKernel_(function_address,numBlocks,dimBlocks,args__p, &
+        sharedMemBytes,stream,startEvent,stopEvent,flags)
+    end function
+
     function hipBindTexture_typed(offset,tex,devPtr,desc,mySize)
       implicit none
       integer(kind(hipSuccess)) :: hipBindTexture_typed
@@ -11426,6 +12009,27 @@ module hip
       hipTexRefSetAddress_typed = hipTexRefSetAddress_(c_loc(ByteOffset),texRef,dptr,bytes)
     end function
 
+    function hipStreamBeginCaptureToGraph_opt(stream,graph,dependencies,dependencyData, &
+        numDependencies,mode)
+      implicit none
+      integer(kind(hipSuccess)) :: hipStreamBeginCaptureToGraph_opt
+      type(c_ptr), value :: stream
+      type(c_ptr), value :: graph
+      type(c_ptr),optional,target :: dependencies(*)
+      type(hipGraphEdgeData),optional,target :: dependencyData(*)
+      integer(c_size_t) :: numDependencies
+      integer(kind(hipStreamCaptureModeGlobal)) :: mode
+      type(c_ptr) :: dependencies__p
+      type(c_ptr) :: dependencyData__p
+      !
+      dependencies__p = c_null_ptr
+      if (present(dependencies)) dependencies__p = c_loc(dependencies(1))
+      dependencyData__p = c_null_ptr
+      if (present(dependencyData)) dependencyData__p = c_loc(dependencyData(1))
+      hipStreamBeginCaptureToGraph_opt = hipStreamBeginCaptureToGraph_(stream,graph, &
+        dependencies__p,dependencyData__p,numDependencies,mode)
+    end function
+
     function hipStreamGetCaptureInfo_typed(stream,pCaptureStatus,pId)
       implicit none
       integer(kind(hipSuccess)) :: hipStreamGetCaptureInfo_typed
@@ -11496,6 +12100,21 @@ module hip
       hipStreamIsCapturing_typed = hipStreamIsCapturing_(stream,c_loc(pCaptureStatus))
     end function
 
+    function hipStreamUpdateCaptureDependencies_opt(stream,dependencies,numDependencies,flags)
+      implicit none
+      integer(kind(hipSuccess)) :: hipStreamUpdateCaptureDependencies_opt
+      type(c_ptr), value :: stream
+      type(c_ptr),optional,target :: dependencies(*)
+      integer(c_size_t) :: numDependencies
+      integer(c_int) :: flags
+      type(c_ptr) :: dependencies__p
+      !
+      dependencies__p = c_null_ptr
+      if (present(dependencies)) dependencies__p = c_loc(dependencies(1))
+      hipStreamUpdateCaptureDependencies_opt = hipStreamUpdateCaptureDependencies_(stream, &
+        dependencies__p,numDependencies,flags)
+    end function
+
     function hipThreadExchangeStreamCaptureMode_typed(mode)
       implicit none
       integer(kind(hipSuccess)) :: hipThreadExchangeStreamCaptureMode_typed
@@ -11504,20 +12123,55 @@ module hip
       hipThreadExchangeStreamCaptureMode_typed = hipThreadExchangeStreamCaptureMode_(c_loc(mode))
     end function
 
+    function hipGraphAddDependencies_opt(graph,from,to,numDependencies)
+      implicit none
+      integer(kind(hipSuccess)) :: hipGraphAddDependencies_opt
+      type(c_ptr), value :: graph
+      type(c_ptr),optional,target :: from(*)
+      type(c_ptr),optional,target :: to(*)
+      integer(c_size_t) :: numDependencies
+      type(c_ptr) :: from__p
+      type(c_ptr) :: to__p
+      !
+      from__p = c_null_ptr
+      if (present(from)) from__p = c_loc(from(1))
+      to__p = c_null_ptr
+      if (present(to)) to__p = c_loc(to(1))
+      hipGraphAddDependencies_opt = hipGraphAddDependencies_(graph,from__p,to__p,numDependencies)
+    end function
+
+    function hipGraphRemoveDependencies_opt(graph,from,to,numDependencies)
+      implicit none
+      integer(kind(hipSuccess)) :: hipGraphRemoveDependencies_opt
+      type(c_ptr), value :: graph
+      type(c_ptr),optional,target :: from(*)
+      type(c_ptr),optional,target :: to(*)
+      integer(c_size_t) :: numDependencies
+      type(c_ptr) :: from__p
+      type(c_ptr) :: to__p
+      !
+      from__p = c_null_ptr
+      if (present(from)) from__p = c_loc(from(1))
+      to__p = c_null_ptr
+      if (present(to)) to__p = c_loc(to(1))
+      hipGraphRemoveDependencies_opt = hipGraphRemoveDependencies_(graph,from__p,to__p, &
+        numDependencies)
+    end function
+
     function hipGraphGetEdges_opt(graph,from,to,numEdges)
       implicit none
       integer(kind(hipSuccess)) :: hipGraphGetEdges_opt
       type(c_ptr), value :: graph
-      type(c_ptr),optional,target :: from
-      type(c_ptr),optional,target :: to
+      type(c_ptr),optional,target :: from(*)
+      type(c_ptr),optional,target :: to(*)
       type(c_ptr),value :: numEdges
       type(c_ptr) :: from__p
       type(c_ptr) :: to__p
       !
       from__p = c_null_ptr
-      if (present(from)) from__p = c_loc(from)
+      if (present(from)) from__p = c_loc(from(1))
       to__p = c_null_ptr
-      if (present(to)) to__p = c_loc(to)
+      if (present(to)) to__p = c_loc(to(1))
       hipGraphGetEdges_opt = hipGraphGetEdges_(graph,from__p,to__p,numEdges)
     end function
 
@@ -11525,16 +12179,16 @@ module hip
       implicit none
       integer(kind(hipSuccess)) :: hipGraphGetEdges_typed
       type(c_ptr), value :: graph
-      type(c_ptr),optional,target :: from
-      type(c_ptr),optional,target :: to
+      type(c_ptr),optional,target :: from(*)
+      type(c_ptr),optional,target :: to(*)
       integer(c_size_t),target :: numEdges
       type(c_ptr) :: from__p
       type(c_ptr) :: to__p
       !
       from__p = c_null_ptr
-      if (present(from)) from__p = c_loc(from)
+      if (present(from)) from__p = c_loc(from(1))
       to__p = c_null_ptr
-      if (present(to)) to__p = c_loc(to)
+      if (present(to)) to__p = c_loc(to(1))
       hipGraphGetEdges_typed = hipGraphGetEdges_(graph,from__p,to__p,c_loc(numEdges))
     end function
 
@@ -11542,12 +12196,12 @@ module hip
       implicit none
       integer(kind(hipSuccess)) :: hipGraphGetNodes_opt
       type(c_ptr), value :: graph
-      type(c_ptr),optional,target :: nodes
+      type(c_ptr),optional,target :: nodes(*)
       type(c_ptr),value :: numNodes
       type(c_ptr) :: nodes__p
       !
       nodes__p = c_null_ptr
-      if (present(nodes)) nodes__p = c_loc(nodes)
+      if (present(nodes)) nodes__p = c_loc(nodes(1))
       hipGraphGetNodes_opt = hipGraphGetNodes_(graph,nodes__p,numNodes)
     end function
 
@@ -11555,12 +12209,12 @@ module hip
       implicit none
       integer(kind(hipSuccess)) :: hipGraphGetNodes_typed
       type(c_ptr), value :: graph
-      type(c_ptr),optional,target :: nodes
+      type(c_ptr),optional,target :: nodes(*)
       integer(c_size_t),target :: numNodes
       type(c_ptr) :: nodes__p
       !
       nodes__p = c_null_ptr
-      if (present(nodes)) nodes__p = c_loc(nodes)
+      if (present(nodes)) nodes__p = c_loc(nodes(1))
       hipGraphGetNodes_typed = hipGraphGetNodes_(graph,nodes__p,c_loc(numNodes))
     end function
 
@@ -11568,12 +12222,12 @@ module hip
       implicit none
       integer(kind(hipSuccess)) :: hipGraphGetRootNodes_opt
       type(c_ptr), value :: graph
-      type(c_ptr),optional,target :: pRootNodes
+      type(c_ptr),optional,target :: pRootNodes(*)
       type(c_ptr),value :: pNumRootNodes
       type(c_ptr) :: pRootNodes__p
       !
       pRootNodes__p = c_null_ptr
-      if (present(pRootNodes)) pRootNodes__p = c_loc(pRootNodes)
+      if (present(pRootNodes)) pRootNodes__p = c_loc(pRootNodes(1))
       hipGraphGetRootNodes_opt = hipGraphGetRootNodes_(graph,pRootNodes__p,pNumRootNodes)
     end function
 
@@ -11581,12 +12235,12 @@ module hip
       implicit none
       integer(kind(hipSuccess)) :: hipGraphGetRootNodes_typed
       type(c_ptr), value :: graph
-      type(c_ptr),optional,target :: pRootNodes
+      type(c_ptr),optional,target :: pRootNodes(*)
       integer(c_size_t),target :: pNumRootNodes
       type(c_ptr) :: pRootNodes__p
       !
       pRootNodes__p = c_null_ptr
-      if (present(pRootNodes)) pRootNodes__p = c_loc(pRootNodes)
+      if (present(pRootNodes)) pRootNodes__p = c_loc(pRootNodes(1))
       hipGraphGetRootNodes_typed = hipGraphGetRootNodes_(graph,pRootNodes__p,c_loc(pNumRootNodes))
     end function
 
@@ -11594,12 +12248,12 @@ module hip
       implicit none
       integer(kind(hipSuccess)) :: hipGraphNodeGetDependencies_opt
       type(c_ptr), value :: node
-      type(c_ptr),optional,target :: pDependencies
+      type(c_ptr),optional,target :: pDependencies(*)
       type(c_ptr),value :: pNumDependencies
       type(c_ptr) :: pDependencies__p
       !
       pDependencies__p = c_null_ptr
-      if (present(pDependencies)) pDependencies__p = c_loc(pDependencies)
+      if (present(pDependencies)) pDependencies__p = c_loc(pDependencies(1))
       hipGraphNodeGetDependencies_opt = hipGraphNodeGetDependencies_(node,pDependencies__p, &
         pNumDependencies)
     end function
@@ -11608,12 +12262,12 @@ module hip
       implicit none
       integer(kind(hipSuccess)) :: hipGraphNodeGetDependencies_typed
       type(c_ptr), value :: node
-      type(c_ptr),optional,target :: pDependencies
+      type(c_ptr),optional,target :: pDependencies(*)
       integer(c_size_t),target :: pNumDependencies
       type(c_ptr) :: pDependencies__p
       !
       pDependencies__p = c_null_ptr
-      if (present(pDependencies)) pDependencies__p = c_loc(pDependencies)
+      if (present(pDependencies)) pDependencies__p = c_loc(pDependencies(1))
       hipGraphNodeGetDependencies_typed = hipGraphNodeGetDependencies_(node,pDependencies__p, &
         c_loc(pNumDependencies))
     end function
@@ -11622,12 +12276,12 @@ module hip
       implicit none
       integer(kind(hipSuccess)) :: hipGraphNodeGetDependentNodes_opt
       type(c_ptr), value :: node
-      type(c_ptr),optional,target :: pDependentNodes
+      type(c_ptr),optional,target :: pDependentNodes(*)
       type(c_ptr),value :: pNumDependentNodes
       type(c_ptr) :: pDependentNodes__p
       !
       pDependentNodes__p = c_null_ptr
-      if (present(pDependentNodes)) pDependentNodes__p = c_loc(pDependentNodes)
+      if (present(pDependentNodes)) pDependentNodes__p = c_loc(pDependentNodes(1))
       hipGraphNodeGetDependentNodes_opt = hipGraphNodeGetDependentNodes_(node,pDependentNodes__p, &
         pNumDependentNodes)
     end function
@@ -11636,12 +12290,12 @@ module hip
       implicit none
       integer(kind(hipSuccess)) :: hipGraphNodeGetDependentNodes_typed
       type(c_ptr), value :: node
-      type(c_ptr),optional,target :: pDependentNodes
+      type(c_ptr),optional,target :: pDependentNodes(*)
       integer(c_size_t),target :: pNumDependentNodes
       type(c_ptr) :: pDependentNodes__p
       !
       pDependentNodes__p = c_null_ptr
-      if (present(pDependentNodes)) pDependentNodes__p = c_loc(pDependentNodes)
+      if (present(pDependentNodes)) pDependentNodes__p = c_loc(pDependentNodes(1))
       hipGraphNodeGetDependentNodes_typed = hipGraphNodeGetDependentNodes_(node, &
         pDependentNodes__p,c_loc(pNumDependentNodes))
     end function
@@ -11691,6 +12345,22 @@ module hip
       hipGraphExecGetId_typed = hipGraphExecGetId_(graphExec,c_loc(graphId))
     end function
 
+    function hipGraphAddNode_opt(pGraphNode,graph,pDependencies,numDependencies,nodeParams)
+      implicit none
+      integer(kind(hipSuccess)) :: hipGraphAddNode_opt
+      type(c_ptr) :: pGraphNode
+      type(c_ptr), value :: graph
+      type(c_ptr),optional,target :: pDependencies(*)
+      integer(c_size_t) :: numDependencies
+      type(hipGraphNodeParams) :: nodeParams
+      type(c_ptr) :: pDependencies__p
+      !
+      pDependencies__p = c_null_ptr
+      if (present(pDependencies)) pDependencies__p = c_loc(pDependencies(1))
+      hipGraphAddNode_opt = hipGraphAddNode_(pGraphNode,graph,pDependencies__p,numDependencies, &
+        nodeParams)
+    end function
+
     function hipGraphExecGetFlags_typed(graphExec,flags)
       implicit none
       integer(kind(hipSuccess)) :: hipGraphExecGetFlags_typed
@@ -11712,6 +12382,246 @@ module hip
         c_loc(updateResult_out))
     end function
 
+    function hipGraphAddKernelNode_opt(pGraphNode,graph,pDependencies,numDependencies,pNodeParams)
+      implicit none
+      integer(kind(hipSuccess)) :: hipGraphAddKernelNode_opt
+      type(c_ptr) :: pGraphNode
+      type(c_ptr), value :: graph
+      type(c_ptr),optional,target :: pDependencies(*)
+      integer(c_size_t) :: numDependencies
+      type(hipKernelNodeParams) :: pNodeParams
+      type(c_ptr) :: pDependencies__p
+      !
+      pDependencies__p = c_null_ptr
+      if (present(pDependencies)) pDependencies__p = c_loc(pDependencies(1))
+      hipGraphAddKernelNode_opt = hipGraphAddKernelNode_(pGraphNode,graph,pDependencies__p, &
+        numDependencies,pNodeParams)
+    end function
+
+    function hipDrvGraphAddMemcpyNode_opt(phGraphNode,hGraph,dependencies,numDependencies, &
+        copyParams,ctx)
+      implicit none
+      integer(kind(hipSuccess)) :: hipDrvGraphAddMemcpyNode_opt
+      type(c_ptr) :: phGraphNode
+      type(c_ptr), value :: hGraph
+      type(c_ptr),optional,target :: dependencies(*)
+      integer(c_size_t) :: numDependencies
+      type(HIP_MEMCPY3D) :: copyParams
+      type(c_ptr), value :: ctx
+      type(c_ptr) :: dependencies__p
+      !
+      dependencies__p = c_null_ptr
+      if (present(dependencies)) dependencies__p = c_loc(dependencies(1))
+      hipDrvGraphAddMemcpyNode_opt = hipDrvGraphAddMemcpyNode_(phGraphNode,hGraph,dependencies__p, &
+        numDependencies,copyParams,ctx)
+    end function
+
+    function hipGraphAddMemcpyNode_opt(pGraphNode,graph,pDependencies,numDependencies,pCopyParams)
+      implicit none
+      integer(kind(hipSuccess)) :: hipGraphAddMemcpyNode_opt
+      type(c_ptr) :: pGraphNode
+      type(c_ptr), value :: graph
+      type(c_ptr),optional,target :: pDependencies(*)
+      integer(c_size_t) :: numDependencies
+      type(hipMemcpy3DParms) :: pCopyParams
+      type(c_ptr) :: pDependencies__p
+      !
+      pDependencies__p = c_null_ptr
+      if (present(pDependencies)) pDependencies__p = c_loc(pDependencies(1))
+      hipGraphAddMemcpyNode_opt = hipGraphAddMemcpyNode_(pGraphNode,graph,pDependencies__p, &
+        numDependencies,pCopyParams)
+    end function
+
+    function hipGraphAddMemcpyNode1D_opt(pGraphNode,graph,pDependencies,numDependencies,dst,src, &
+        count,myKind)
+      implicit none
+      integer(kind(hipSuccess)) :: hipGraphAddMemcpyNode1D_opt
+      type(c_ptr) :: pGraphNode
+      type(c_ptr), value :: graph
+      type(c_ptr),optional,target :: pDependencies(*)
+      integer(c_size_t) :: numDependencies
+      type(c_ptr), value :: dst
+      type(c_ptr), value :: src
+      integer(c_size_t) :: count
+      integer(kind(hipMemcpyHostToHost)) :: myKind
+      type(c_ptr) :: pDependencies__p
+      !
+      pDependencies__p = c_null_ptr
+      if (present(pDependencies)) pDependencies__p = c_loc(pDependencies(1))
+      hipGraphAddMemcpyNode1D_opt = hipGraphAddMemcpyNode1D_(pGraphNode,graph,pDependencies__p, &
+        numDependencies,dst,src,count,myKind)
+    end function
+
+    function hipGraphAddMemcpyNodeFromSymbol_opt(pGraphNode,graph,pDependencies,numDependencies, &
+        dst,symbol,count,offset,myKind)
+      implicit none
+      integer(kind(hipSuccess)) :: hipGraphAddMemcpyNodeFromSymbol_opt
+      type(c_ptr) :: pGraphNode
+      type(c_ptr), value :: graph
+      type(c_ptr),optional,target :: pDependencies(*)
+      integer(c_size_t) :: numDependencies
+      type(c_ptr), value :: dst
+      type(c_ptr), value :: symbol
+      integer(c_size_t) :: count
+      integer(c_size_t) :: offset
+      integer(kind(hipMemcpyHostToHost)) :: myKind
+      type(c_ptr) :: pDependencies__p
+      !
+      pDependencies__p = c_null_ptr
+      if (present(pDependencies)) pDependencies__p = c_loc(pDependencies(1))
+      hipGraphAddMemcpyNodeFromSymbol_opt = hipGraphAddMemcpyNodeFromSymbol_(pGraphNode,graph, &
+        pDependencies__p,numDependencies,dst,symbol,count,offset,myKind)
+    end function
+
+    function hipGraphAddMemcpyNodeToSymbol_opt(pGraphNode,graph,pDependencies,numDependencies, &
+        symbol,src,count,offset,myKind)
+      implicit none
+      integer(kind(hipSuccess)) :: hipGraphAddMemcpyNodeToSymbol_opt
+      type(c_ptr) :: pGraphNode
+      type(c_ptr), value :: graph
+      type(c_ptr),optional,target :: pDependencies(*)
+      integer(c_size_t) :: numDependencies
+      type(c_ptr), value :: symbol
+      type(c_ptr), value :: src
+      integer(c_size_t) :: count
+      integer(c_size_t) :: offset
+      integer(kind(hipMemcpyHostToHost)) :: myKind
+      type(c_ptr) :: pDependencies__p
+      !
+      pDependencies__p = c_null_ptr
+      if (present(pDependencies)) pDependencies__p = c_loc(pDependencies(1))
+      hipGraphAddMemcpyNodeToSymbol_opt = hipGraphAddMemcpyNodeToSymbol_(pGraphNode,graph, &
+        pDependencies__p,numDependencies,symbol,src,count,offset,myKind)
+    end function
+
+    function hipGraphAddMemsetNode_opt(pGraphNode,graph,pDependencies,numDependencies,pMemsetParams)
+      implicit none
+      integer(kind(hipSuccess)) :: hipGraphAddMemsetNode_opt
+      type(c_ptr) :: pGraphNode
+      type(c_ptr), value :: graph
+      type(c_ptr),optional,target :: pDependencies(*)
+      integer(c_size_t) :: numDependencies
+      type(hipMemsetParams) :: pMemsetParams
+      type(c_ptr) :: pDependencies__p
+      !
+      pDependencies__p = c_null_ptr
+      if (present(pDependencies)) pDependencies__p = c_loc(pDependencies(1))
+      hipGraphAddMemsetNode_opt = hipGraphAddMemsetNode_(pGraphNode,graph,pDependencies__p, &
+        numDependencies,pMemsetParams)
+    end function
+
+    function hipGraphAddHostNode_opt(pGraphNode,graph,pDependencies,numDependencies,pNodeParams)
+      implicit none
+      integer(kind(hipSuccess)) :: hipGraphAddHostNode_opt
+      type(c_ptr) :: pGraphNode
+      type(c_ptr), value :: graph
+      type(c_ptr),optional,target :: pDependencies(*)
+      integer(c_size_t) :: numDependencies
+      type(hipHostNodeParams) :: pNodeParams
+      type(c_ptr) :: pDependencies__p
+      !
+      pDependencies__p = c_null_ptr
+      if (present(pDependencies)) pDependencies__p = c_loc(pDependencies(1))
+      hipGraphAddHostNode_opt = hipGraphAddHostNode_(pGraphNode,graph,pDependencies__p, &
+        numDependencies,pNodeParams)
+    end function
+
+    function hipGraphAddChildGraphNode_opt(pGraphNode,graph,pDependencies,numDependencies, &
+        childGraph)
+      implicit none
+      integer(kind(hipSuccess)) :: hipGraphAddChildGraphNode_opt
+      type(c_ptr) :: pGraphNode
+      type(c_ptr), value :: graph
+      type(c_ptr),optional,target :: pDependencies(*)
+      integer(c_size_t) :: numDependencies
+      type(c_ptr), value :: childGraph
+      type(c_ptr) :: pDependencies__p
+      !
+      pDependencies__p = c_null_ptr
+      if (present(pDependencies)) pDependencies__p = c_loc(pDependencies(1))
+      hipGraphAddChildGraphNode_opt = hipGraphAddChildGraphNode_(pGraphNode,graph, &
+        pDependencies__p,numDependencies,childGraph)
+    end function
+
+    function hipGraphAddEmptyNode_opt(pGraphNode,graph,pDependencies,numDependencies)
+      implicit none
+      integer(kind(hipSuccess)) :: hipGraphAddEmptyNode_opt
+      type(c_ptr) :: pGraphNode
+      type(c_ptr), value :: graph
+      type(c_ptr),optional,target :: pDependencies(*)
+      integer(c_size_t) :: numDependencies
+      type(c_ptr) :: pDependencies__p
+      !
+      pDependencies__p = c_null_ptr
+      if (present(pDependencies)) pDependencies__p = c_loc(pDependencies(1))
+      hipGraphAddEmptyNode_opt = hipGraphAddEmptyNode_(pGraphNode,graph,pDependencies__p, &
+        numDependencies)
+    end function
+
+    function hipGraphAddEventRecordNode_opt(pGraphNode,graph,pDependencies,numDependencies,event)
+      implicit none
+      integer(kind(hipSuccess)) :: hipGraphAddEventRecordNode_opt
+      type(c_ptr) :: pGraphNode
+      type(c_ptr), value :: graph
+      type(c_ptr),optional,target :: pDependencies(*)
+      integer(c_size_t) :: numDependencies
+      type(c_ptr), value :: event
+      type(c_ptr) :: pDependencies__p
+      !
+      pDependencies__p = c_null_ptr
+      if (present(pDependencies)) pDependencies__p = c_loc(pDependencies(1))
+      hipGraphAddEventRecordNode_opt = hipGraphAddEventRecordNode_(pGraphNode,graph, &
+        pDependencies__p,numDependencies,event)
+    end function
+
+    function hipGraphAddEventWaitNode_opt(pGraphNode,graph,pDependencies,numDependencies,event)
+      implicit none
+      integer(kind(hipSuccess)) :: hipGraphAddEventWaitNode_opt
+      type(c_ptr) :: pGraphNode
+      type(c_ptr), value :: graph
+      type(c_ptr),optional,target :: pDependencies(*)
+      integer(c_size_t) :: numDependencies
+      type(c_ptr), value :: event
+      type(c_ptr) :: pDependencies__p
+      !
+      pDependencies__p = c_null_ptr
+      if (present(pDependencies)) pDependencies__p = c_loc(pDependencies(1))
+      hipGraphAddEventWaitNode_opt = hipGraphAddEventWaitNode_(pGraphNode,graph,pDependencies__p, &
+        numDependencies,event)
+    end function
+
+    function hipGraphAddMemAllocNode_opt(pGraphNode,graph,pDependencies,numDependencies,pNodeParams)
+      implicit none
+      integer(kind(hipSuccess)) :: hipGraphAddMemAllocNode_opt
+      type(c_ptr) :: pGraphNode
+      type(c_ptr), value :: graph
+      type(c_ptr),optional,target :: pDependencies(*)
+      integer(c_size_t) :: numDependencies
+      type(hipMemAllocNodeParams) :: pNodeParams
+      type(c_ptr) :: pDependencies__p
+      !
+      pDependencies__p = c_null_ptr
+      if (present(pDependencies)) pDependencies__p = c_loc(pDependencies(1))
+      hipGraphAddMemAllocNode_opt = hipGraphAddMemAllocNode_(pGraphNode,graph,pDependencies__p, &
+        numDependencies,pNodeParams)
+    end function
+
+    function hipGraphAddMemFreeNode_opt(pGraphNode,graph,pDependencies,numDependencies,dev_ptr)
+      implicit none
+      integer(kind(hipSuccess)) :: hipGraphAddMemFreeNode_opt
+      type(c_ptr) :: pGraphNode
+      type(c_ptr), value :: graph
+      type(c_ptr),optional,target :: pDependencies(*)
+      integer(c_size_t) :: numDependencies
+      type(c_ptr), value :: dev_ptr
+      type(c_ptr) :: pDependencies__p
+      !
+      pDependencies__p = c_null_ptr
+      if (present(pDependencies)) pDependencies__p = c_loc(pDependencies(1))
+      hipGraphAddMemFreeNode_opt = hipGraphAddMemFreeNode_(pGraphNode,graph,pDependencies__p, &
+        numDependencies,dev_ptr)
+    end function
+
     function hipGraphNodeGetEnabled_typed(hGraphExec,hNode,isEnabled)
       implicit none
       integer(kind(hipSuccess)) :: hipGraphNodeGetEnabled_typed
@@ -11720,6 +12630,74 @@ module hip
       integer(c_int),target :: isEnabled
       !
       hipGraphNodeGetEnabled_typed = hipGraphNodeGetEnabled_(hGraphExec,hNode,c_loc(isEnabled))
+    end function
+
+    function hipGraphAddExternalSemaphoresWaitNode_opt(pGraphNode,graph,pDependencies, &
+        numDependencies,nodeParams)
+      implicit none
+      integer(kind(hipSuccess)) :: hipGraphAddExternalSemaphoresWaitNode_opt
+      type(c_ptr) :: pGraphNode
+      type(c_ptr), value :: graph
+      type(c_ptr),optional,target :: pDependencies(*)
+      integer(c_size_t) :: numDependencies
+      type(hipExternalSemaphoreWaitNodeParams) :: nodeParams
+      type(c_ptr) :: pDependencies__p
+      !
+      pDependencies__p = c_null_ptr
+      if (present(pDependencies)) pDependencies__p = c_loc(pDependencies(1))
+      hipGraphAddExternalSemaphoresWaitNode_opt = hipGraphAddExternalSemaphoresWaitNode_( &
+        pGraphNode,graph,pDependencies__p,numDependencies,nodeParams)
+    end function
+
+    function hipGraphAddExternalSemaphoresSignalNode_opt(pGraphNode,graph,pDependencies, &
+        numDependencies,nodeParams)
+      implicit none
+      integer(kind(hipSuccess)) :: hipGraphAddExternalSemaphoresSignalNode_opt
+      type(c_ptr) :: pGraphNode
+      type(c_ptr), value :: graph
+      type(c_ptr),optional,target :: pDependencies(*)
+      integer(c_size_t) :: numDependencies
+      type(hipExternalSemaphoreSignalNodeParams) :: nodeParams
+      type(c_ptr) :: pDependencies__p
+      !
+      pDependencies__p = c_null_ptr
+      if (present(pDependencies)) pDependencies__p = c_loc(pDependencies(1))
+      hipGraphAddExternalSemaphoresSignalNode_opt = hipGraphAddExternalSemaphoresSignalNode_( &
+        pGraphNode,graph,pDependencies__p,numDependencies,nodeParams)
+    end function
+
+    function hipDrvGraphAddMemsetNode_opt(phGraphNode,hGraph,dependencies,numDependencies, &
+        memsetParams,ctx)
+      implicit none
+      integer(kind(hipSuccess)) :: hipDrvGraphAddMemsetNode_opt
+      type(c_ptr) :: phGraphNode
+      type(c_ptr), value :: hGraph
+      type(c_ptr),optional,target :: dependencies(*)
+      integer(c_size_t) :: numDependencies
+      type(hipMemsetParams) :: memsetParams
+      type(c_ptr), value :: ctx
+      type(c_ptr) :: dependencies__p
+      !
+      dependencies__p = c_null_ptr
+      if (present(dependencies)) dependencies__p = c_loc(dependencies(1))
+      hipDrvGraphAddMemsetNode_opt = hipDrvGraphAddMemsetNode_(phGraphNode,hGraph,dependencies__p, &
+        numDependencies,memsetParams,ctx)
+    end function
+
+    function hipDrvGraphAddMemFreeNode_opt(phGraphNode,hGraph,dependencies,numDependencies,dptr)
+      implicit none
+      integer(kind(hipSuccess)) :: hipDrvGraphAddMemFreeNode_opt
+      type(c_ptr) :: phGraphNode
+      type(c_ptr), value :: hGraph
+      type(c_ptr),optional,target :: dependencies(*)
+      integer(c_size_t) :: numDependencies
+      type(c_ptr), value :: dptr
+      type(c_ptr) :: dependencies__p
+      !
+      dependencies__p = c_null_ptr
+      if (present(dependencies)) dependencies__p = c_loc(dependencies(1))
+      hipDrvGraphAddMemFreeNode_opt = hipDrvGraphAddMemFreeNode_(phGraphNode,hGraph, &
+        dependencies__p,numDependencies,dptr)
     end function
 
     function hipMemGetAccess_typed(flags,location,ptr)
@@ -11770,6 +12748,42 @@ module hip
       integer(c_int),target :: flags
       !
       hipStreamGetFlags_spt_typed = hipStreamGetFlags_spt_(stream,c_loc(flags))
+    end function
+
+    function hipLaunchCooperativeKernel_spt_opt(f,gridDim,blockDim,kernelParams,sharedMemBytes, &
+        hStream)
+      implicit none
+      integer(kind(hipSuccess)) :: hipLaunchCooperativeKernel_spt_opt
+      type(c_ptr), value :: f
+      type(dim3) :: gridDim
+      type(dim3) :: blockDim
+      type(c_ptr),optional,target :: kernelParams(*)
+      integer(c_int32_t) :: sharedMemBytes
+      type(c_ptr), value :: hStream
+      type(c_ptr) :: kernelParams__p
+      !
+      kernelParams__p = c_null_ptr
+      if (present(kernelParams)) kernelParams__p = c_loc(kernelParams(1))
+      hipLaunchCooperativeKernel_spt_opt = hipLaunchCooperativeKernel_spt_(f,gridDim,blockDim, &
+        kernelParams__p,sharedMemBytes,hStream)
+    end function
+
+    function hipLaunchKernel_spt_opt(function_address,numBlocks,dimBlocks,args,sharedMemBytes, &
+        stream)
+      implicit none
+      integer(kind(hipSuccess)) :: hipLaunchKernel_spt_opt
+      type(c_ptr), value :: function_address
+      type(dim3) :: numBlocks
+      type(dim3) :: dimBlocks
+      type(c_ptr),optional,target :: args(*)
+      integer(c_size_t) :: sharedMemBytes
+      type(c_ptr), value :: stream
+      type(c_ptr) :: args__p
+      !
+      args__p = c_null_ptr
+      if (present(args)) args__p = c_loc(args(1))
+      hipLaunchKernel_spt_opt = hipLaunchKernel_spt_(function_address,numBlocks,dimBlocks,args__p, &
+        sharedMemBytes,stream)
     end function
 
     function hipStreamIsCapturing_spt_typed(stream,pCaptureStatus)
@@ -12003,7 +13017,7 @@ module hip
       integer(kind(hipSuccess)) :: hipDrvPointerGetAttributes_assumed_rank
       integer(c_int) :: numAttributes
       integer(kind(HIP_POINTER_ATTRIBUTE_CONTEXT)),target,dimension(..) :: attributes
-      type(c_ptr) :: myData
+      type(c_ptr) :: myData(*)
       type(c_ptr), value :: ptr
       !
       hipDrvPointerGetAttributes_assumed_rank = hipDrvPointerGetAttributes_(numAttributes, &
@@ -12016,7 +13030,7 @@ module hip
       integer(kind(hipSuccess)) :: hipDrvPointerGetAttributes_rank_0
       integer(c_int) :: numAttributes
       integer(kind(HIP_POINTER_ATTRIBUTE_CONTEXT)),target :: attributes
-      type(c_ptr) :: myData
+      type(c_ptr) :: myData(*)
       type(c_ptr), value :: ptr
       !
       hipDrvPointerGetAttributes_rank_0 = hipDrvPointerGetAttributes_(numAttributes, &
@@ -12028,7 +13042,7 @@ module hip
       integer(kind(hipSuccess)) :: hipDrvPointerGetAttributes_rank_1
       integer(c_int) :: numAttributes
       integer(kind(HIP_POINTER_ATTRIBUTE_CONTEXT)),target,dimension(:) :: attributes
-      type(c_ptr) :: myData
+      type(c_ptr) :: myData(*)
       type(c_ptr), value :: ptr
       !
       hipDrvPointerGetAttributes_rank_1 = hipDrvPointerGetAttributes_(numAttributes, &
@@ -12041,10 +13055,10 @@ module hip
         prefetch_loc_idxs,num_prefetch_locs,flags,stream)
       implicit none
       integer(kind(hipSuccess)) :: hipMemPrefetchBatchAsync_assumed_rank
-      type(c_ptr) :: dev_ptrs
+      type(c_ptr) :: dev_ptrs(*)
       integer(c_size_t),target,dimension(..) :: sizes
       integer(c_size_t) :: count
-      type(hipMemLocation) :: prefetch_locs
+      type(hipMemLocation) :: prefetch_locs(*)
       integer(c_size_t),target,dimension(..) :: prefetch_loc_idxs
       integer(c_size_t) :: num_prefetch_locs
       integer(c_int64_t) :: flags
@@ -12059,10 +13073,10 @@ module hip
         num_prefetch_locs,flags,stream)
       implicit none
       integer(kind(hipSuccess)) :: hipMemPrefetchBatchAsync_rank_0
-      type(c_ptr) :: dev_ptrs
+      type(c_ptr) :: dev_ptrs(*)
       integer(c_size_t),target :: sizes
       integer(c_size_t) :: count
-      type(hipMemLocation) :: prefetch_locs
+      type(hipMemLocation) :: prefetch_locs(*)
       integer(c_size_t),target :: prefetch_loc_idxs
       integer(c_size_t) :: num_prefetch_locs
       integer(c_int64_t) :: flags
@@ -12076,10 +13090,10 @@ module hip
         num_prefetch_locs,flags,stream)
       implicit none
       integer(kind(hipSuccess)) :: hipMemPrefetchBatchAsync_rank_1
-      type(c_ptr) :: dev_ptrs
+      type(c_ptr) :: dev_ptrs(*)
       integer(c_size_t),target,dimension(:) :: sizes
       integer(c_size_t) :: count
-      type(hipMemLocation) :: prefetch_locs
+      type(hipMemLocation) :: prefetch_locs(*)
       integer(c_size_t),target,dimension(:) :: prefetch_loc_idxs
       integer(c_size_t) :: num_prefetch_locs
       integer(c_int64_t) :: flags
@@ -12094,7 +13108,7 @@ module hip
     function hipMemDiscardBatchAsync_assumed_rank(dev_ptrs,sizes,count,flags,stream)
       implicit none
       integer(kind(hipSuccess)) :: hipMemDiscardBatchAsync_assumed_rank
-      type(c_ptr) :: dev_ptrs
+      type(c_ptr) :: dev_ptrs(*)
       integer(c_size_t),target,dimension(..) :: sizes
       integer(c_size_t) :: count
       integer(c_int64_t) :: flags
@@ -12108,7 +13122,7 @@ module hip
     function hipMemDiscardBatchAsync_rank_0(dev_ptrs,sizes,count,flags,stream)
       implicit none
       integer(kind(hipSuccess)) :: hipMemDiscardBatchAsync_rank_0
-      type(c_ptr) :: dev_ptrs
+      type(c_ptr) :: dev_ptrs(*)
       integer(c_size_t),target :: sizes
       integer(c_size_t) :: count
       integer(c_int64_t) :: flags
@@ -12121,7 +13135,7 @@ module hip
     function hipMemDiscardBatchAsync_rank_1(dev_ptrs,sizes,count,flags,stream)
       implicit none
       integer(kind(hipSuccess)) :: hipMemDiscardBatchAsync_rank_1
-      type(c_ptr) :: dev_ptrs
+      type(c_ptr) :: dev_ptrs(*)
       integer(c_size_t),target,dimension(:) :: sizes
       integer(c_size_t) :: count
       integer(c_int64_t) :: flags
@@ -12136,7 +13150,7 @@ module hip
     function hipDrvMemDiscardBatchAsync_assumed_rank(dptrs,sizes,count,flags,stream)
       implicit none
       integer(kind(hipSuccess)) :: hipDrvMemDiscardBatchAsync_assumed_rank
-      type(c_ptr) :: dptrs
+      type(c_ptr) :: dptrs(*)
       integer(c_size_t),target,dimension(..) :: sizes
       integer(c_size_t) :: count
       integer(c_int64_t) :: flags
@@ -12150,7 +13164,7 @@ module hip
     function hipDrvMemDiscardBatchAsync_rank_0(dptrs,sizes,count,flags,stream)
       implicit none
       integer(kind(hipSuccess)) :: hipDrvMemDiscardBatchAsync_rank_0
-      type(c_ptr) :: dptrs
+      type(c_ptr) :: dptrs(*)
       integer(c_size_t),target :: sizes
       integer(c_size_t) :: count
       integer(c_int64_t) :: flags
@@ -12163,7 +13177,7 @@ module hip
     function hipDrvMemDiscardBatchAsync_rank_1(dptrs,sizes,count,flags,stream)
       implicit none
       integer(kind(hipSuccess)) :: hipDrvMemDiscardBatchAsync_rank_1
-      type(c_ptr) :: dptrs
+      type(c_ptr) :: dptrs(*)
       integer(c_size_t),target,dimension(:) :: sizes
       integer(c_size_t) :: count
       integer(c_int64_t) :: flags
@@ -12179,10 +13193,10 @@ module hip
         prefetchLocIdxs,numPrefetchLocs,flags,stream)
       implicit none
       integer(kind(hipSuccess)) :: hipMemDiscardAndPrefetchBatchAsync_assumed_rank
-      type(c_ptr) :: dptrs
+      type(c_ptr) :: dptrs(*)
       integer(c_size_t),target,dimension(..) :: sizes
       integer(c_size_t) :: count
-      type(hipMemLocation) :: prefetchLocs
+      type(hipMemLocation) :: prefetchLocs(*)
       integer(c_size_t),target,dimension(..) :: prefetchLocIdxs
       integer(c_size_t) :: numPrefetchLocs
       integer(c_int64_t) :: flags
@@ -12197,10 +13211,10 @@ module hip
         prefetchLocIdxs,numPrefetchLocs,flags,stream)
       implicit none
       integer(kind(hipSuccess)) :: hipMemDiscardAndPrefetchBatchAsync_rank_0
-      type(c_ptr) :: dptrs
+      type(c_ptr) :: dptrs(*)
       integer(c_size_t),target :: sizes
       integer(c_size_t) :: count
-      type(hipMemLocation) :: prefetchLocs
+      type(hipMemLocation) :: prefetchLocs(*)
       integer(c_size_t),target :: prefetchLocIdxs
       integer(c_size_t) :: numPrefetchLocs
       integer(c_int64_t) :: flags
@@ -12214,10 +13228,10 @@ module hip
         prefetchLocIdxs,numPrefetchLocs,flags,stream)
       implicit none
       integer(kind(hipSuccess)) :: hipMemDiscardAndPrefetchBatchAsync_rank_1
-      type(c_ptr) :: dptrs
+      type(c_ptr) :: dptrs(*)
       integer(c_size_t),target,dimension(:) :: sizes
       integer(c_size_t) :: count
-      type(hipMemLocation) :: prefetchLocs
+      type(hipMemLocation) :: prefetchLocs(*)
       integer(c_size_t),target,dimension(:) :: prefetchLocIdxs
       integer(c_size_t) :: numPrefetchLocs
       integer(c_int64_t) :: flags
@@ -12233,10 +13247,10 @@ module hip
         prefetchLocIdxs,numPrefetchLocs,flags,stream)
       implicit none
       integer(kind(hipSuccess)) :: hipDrvMemDiscardAndPrefetchBatchAsync_assumed_rank
-      type(c_ptr) :: dptrs
+      type(c_ptr) :: dptrs(*)
       integer(c_size_t),target,dimension(..) :: sizes
       integer(c_size_t) :: count
-      type(hipMemLocation) :: prefetchLocs
+      type(hipMemLocation) :: prefetchLocs(*)
       integer(c_size_t),target,dimension(..) :: prefetchLocIdxs
       integer(c_size_t) :: numPrefetchLocs
       integer(c_int64_t) :: flags
@@ -12251,10 +13265,10 @@ module hip
         prefetchLocIdxs,numPrefetchLocs,flags,stream)
       implicit none
       integer(kind(hipSuccess)) :: hipDrvMemDiscardAndPrefetchBatchAsync_rank_0
-      type(c_ptr) :: dptrs
+      type(c_ptr) :: dptrs(*)
       integer(c_size_t),target :: sizes
       integer(c_size_t) :: count
-      type(hipMemLocation) :: prefetchLocs
+      type(hipMemLocation) :: prefetchLocs(*)
       integer(c_size_t),target :: prefetchLocIdxs
       integer(c_size_t) :: numPrefetchLocs
       integer(c_int64_t) :: flags
@@ -12268,10 +13282,10 @@ module hip
         prefetchLocIdxs,numPrefetchLocs,flags,stream)
       implicit none
       integer(kind(hipSuccess)) :: hipDrvMemDiscardAndPrefetchBatchAsync_rank_1
-      type(c_ptr) :: dptrs
+      type(c_ptr) :: dptrs(*)
       integer(c_size_t),target,dimension(:) :: sizes
       integer(c_size_t) :: count
-      type(hipMemLocation) :: prefetchLocs
+      type(hipMemLocation) :: prefetchLocs(*)
       integer(c_size_t),target,dimension(:) :: prefetchLocIdxs
       integer(c_size_t) :: numPrefetchLocs
       integer(c_int64_t) :: flags
@@ -12287,7 +13301,7 @@ module hip
         dev_ptr,count)
       implicit none
       integer(kind(hipSuccess)) :: hipMemRangeGetAttributes_assumed_rank
-      type(c_ptr) :: myData
+      type(c_ptr) :: myData(*)
       integer(c_size_t),target,dimension(..) :: data_sizes
       integer(kind(hipMemRangeAttributeReadMostly)),target,dimension(..) :: attributes
       integer(c_size_t) :: num_attributes
@@ -12303,7 +13317,7 @@ module hip
         count)
       implicit none
       integer(kind(hipSuccess)) :: hipMemRangeGetAttributes_rank_0
-      type(c_ptr) :: myData
+      type(c_ptr) :: myData(*)
       integer(c_size_t),target :: data_sizes
       integer(kind(hipMemRangeAttributeReadMostly)),target :: attributes
       integer(c_size_t) :: num_attributes
@@ -12318,7 +13332,7 @@ module hip
         count)
       implicit none
       integer(kind(hipSuccess)) :: hipMemRangeGetAttributes_rank_1
-      type(c_ptr) :: myData
+      type(c_ptr) :: myData(*)
       integer(c_size_t),target,dimension(:) :: data_sizes
       integer(kind(hipMemRangeAttributeReadMostly)),target,dimension(:) :: attributes
       integer(c_size_t) :: num_attributes
@@ -12335,11 +13349,11 @@ module hip
         failIdx,stream)
       implicit none
       integer(kind(hipSuccess)) :: hipMemcpyBatchAsync_assumed_rank
-      type(c_ptr) :: dsts
-      type(c_ptr) :: srcs
+      type(c_ptr) :: dsts(*)
+      type(c_ptr) :: srcs(*)
       integer(c_size_t),target,dimension(..) :: sizes
       integer(c_size_t) :: count
-      type(hipMemcpyAttributes) :: attrs
+      type(hipMemcpyAttributes) :: attrs(*)
       integer(c_size_t),target,dimension(..) :: attrsIdxs
       integer(c_size_t) :: numAttrs
       integer(c_size_t),target :: failIdx
@@ -12354,11 +13368,11 @@ module hip
         stream)
       implicit none
       integer(kind(hipSuccess)) :: hipMemcpyBatchAsync_rank_0
-      type(c_ptr) :: dsts
-      type(c_ptr) :: srcs
+      type(c_ptr) :: dsts(*)
+      type(c_ptr) :: srcs(*)
       integer(c_size_t),target :: sizes
       integer(c_size_t) :: count
-      type(hipMemcpyAttributes) :: attrs
+      type(hipMemcpyAttributes) :: attrs(*)
       integer(c_size_t),target :: attrsIdxs
       integer(c_size_t) :: numAttrs
       integer(c_size_t),target :: failIdx
@@ -12372,11 +13386,11 @@ module hip
         stream)
       implicit none
       integer(kind(hipSuccess)) :: hipMemcpyBatchAsync_rank_1
-      type(c_ptr) :: dsts
-      type(c_ptr) :: srcs
+      type(c_ptr) :: dsts(*)
+      type(c_ptr) :: srcs(*)
       integer(c_size_t),target,dimension(:) :: sizes
       integer(c_size_t) :: count
-      type(hipMemcpyAttributes) :: attrs
+      type(hipMemcpyAttributes) :: attrs(*)
       integer(c_size_t),target,dimension(:) :: attrsIdxs
       integer(c_size_t) :: numAttrs
       integer(c_size_t),target :: failIdx
@@ -12392,20 +13406,26 @@ module hip
         attrs,attrsIdxs,numAttrs,stream)
       implicit none
       integer(kind(hipSuccess)) :: hipExtMemcpyBatchAsync_assumed_rank
-      type(c_ptr) :: dsts
-      type(c_ptr) :: srcs
+      type(c_ptr) :: dsts(*)
+      type(c_ptr) :: srcs(*)
       integer(c_size_t),target,dimension(..) :: sizes
       integer(c_size_t),target,dimension(..) :: sizesDst
-      type(hipExtMemcpyWait) :: waits
-      type(hipExtMemcpySignal) :: signals
+      type(hipExtMemcpyWait),optional,target :: waits(*)
+      type(hipExtMemcpySignal),optional,target :: signals(*)
       integer(c_size_t) :: count
-      type(hipExtMemcpyAttributes) :: attrs
+      type(hipExtMemcpyAttributes) :: attrs(*)
       integer(c_size_t),target,dimension(..) :: attrsIdxs
       integer(c_size_t) :: numAttrs
       type(c_ptr), value :: stream
+      type(c_ptr) :: waits__p
+      type(c_ptr) :: signals__p
       !
+      waits__p = c_null_ptr
+      if (present(waits)) waits__p = c_loc(waits(1))
+      signals__p = c_null_ptr
+      if (present(signals)) signals__p = c_loc(signals(1))
       hipExtMemcpyBatchAsync_assumed_rank = hipExtMemcpyBatchAsync_(dsts,srcs,c_loc(sizes), &
-        c_loc(sizesDst),waits,signals,count,attrs,c_loc(attrsIdxs),numAttrs,stream)
+        c_loc(sizesDst),waits__p,signals__p,count,attrs,c_loc(attrsIdxs),numAttrs,stream)
     end function
 
 #else
@@ -12413,40 +13433,52 @@ module hip
         attrsIdxs,numAttrs,stream)
       implicit none
       integer(kind(hipSuccess)) :: hipExtMemcpyBatchAsync_rank_0
-      type(c_ptr) :: dsts
-      type(c_ptr) :: srcs
+      type(c_ptr) :: dsts(*)
+      type(c_ptr) :: srcs(*)
       integer(c_size_t),target :: sizes
       integer(c_size_t),target :: sizesDst
-      type(hipExtMemcpyWait) :: waits
-      type(hipExtMemcpySignal) :: signals
+      type(hipExtMemcpyWait),optional,target :: waits(*)
+      type(hipExtMemcpySignal),optional,target :: signals(*)
       integer(c_size_t) :: count
-      type(hipExtMemcpyAttributes) :: attrs
+      type(hipExtMemcpyAttributes) :: attrs(*)
       integer(c_size_t),target :: attrsIdxs
       integer(c_size_t) :: numAttrs
       type(c_ptr), value :: stream
+      type(c_ptr) :: waits__p
+      type(c_ptr) :: signals__p
       !
+      waits__p = c_null_ptr
+      if (present(waits)) waits__p = c_loc(waits(1))
+      signals__p = c_null_ptr
+      if (present(signals)) signals__p = c_loc(signals(1))
       hipExtMemcpyBatchAsync_rank_0 = hipExtMemcpyBatchAsync_(dsts,srcs,c_loc(sizes), &
-        c_loc(sizesDst),waits,signals,count,attrs,c_loc(attrsIdxs),numAttrs,stream)
+        c_loc(sizesDst),waits__p,signals__p,count,attrs,c_loc(attrsIdxs),numAttrs,stream)
     end function
 
     function hipExtMemcpyBatchAsync_rank_1(dsts,srcs,sizes,sizesDst,waits,signals,count,attrs, &
         attrsIdxs,numAttrs,stream)
       implicit none
       integer(kind(hipSuccess)) :: hipExtMemcpyBatchAsync_rank_1
-      type(c_ptr) :: dsts
-      type(c_ptr) :: srcs
+      type(c_ptr) :: dsts(*)
+      type(c_ptr) :: srcs(*)
       integer(c_size_t),target,dimension(:) :: sizes
       integer(c_size_t),target,dimension(:) :: sizesDst
-      type(hipExtMemcpyWait) :: waits
-      type(hipExtMemcpySignal) :: signals
+      type(hipExtMemcpyWait),optional,target :: waits(*)
+      type(hipExtMemcpySignal),optional,target :: signals(*)
       integer(c_size_t) :: count
-      type(hipExtMemcpyAttributes) :: attrs
+      type(hipExtMemcpyAttributes) :: attrs(*)
       integer(c_size_t),target,dimension(:) :: attrsIdxs
       integer(c_size_t) :: numAttrs
       type(c_ptr), value :: stream
+      type(c_ptr) :: waits__p
+      type(c_ptr) :: signals__p
       !
+      waits__p = c_null_ptr
+      if (present(waits)) waits__p = c_loc(waits(1))
+      signals__p = c_null_ptr
+      if (present(signals)) signals__p = c_loc(signals(1))
       hipExtMemcpyBatchAsync_rank_1 = hipExtMemcpyBatchAsync_(dsts,srcs,c_loc(sizes), &
-        c_loc(sizesDst),waits,signals,count,attrs,c_loc(attrsIdxs),numAttrs,stream)
+        c_loc(sizesDst),waits__p,signals__p,count,attrs,c_loc(attrsIdxs),numAttrs,stream)
     end function
 
 #endif
@@ -12458,14 +13490,21 @@ module hip
       type(c_ptr) :: library
       type(c_ptr), value :: code
       integer(kind(hipJitOptionMaxRegisters)),target,dimension(..) :: jitOptions
-      type(c_ptr) :: jitOptionsValues
+      type(c_ptr),optional,target :: jitOptionsValues(*)
       integer(c_int) :: numJitOptions
       integer(kind(hipLibraryHostUniversalFunctionAndDataTable)),target,dimension(..) :: libraryOptions
-      type(c_ptr) :: libraryOptionValues
+      type(c_ptr),optional,target :: libraryOptionValues(*)
       integer(c_int) :: numLibraryOptions
+      type(c_ptr) :: jitOptionsValues__p
+      type(c_ptr) :: libraryOptionValues__p
       !
+      jitOptionsValues__p = c_null_ptr
+      if (present(jitOptionsValues)) jitOptionsValues__p = c_loc(jitOptionsValues(1))
+      libraryOptionValues__p = c_null_ptr
+      if (present(libraryOptionValues)) libraryOptionValues__p = c_loc(libraryOptionValues(1))
       hipLibraryLoadData_assumed_rank = hipLibraryLoadData_(library,code,c_loc(jitOptions), &
-        jitOptionsValues,numJitOptions,c_loc(libraryOptions),libraryOptionValues,numLibraryOptions)
+        jitOptionsValues__p,numJitOptions,c_loc(libraryOptions),libraryOptionValues__p, &
+        numLibraryOptions)
     end function
 
 #else
@@ -12476,14 +13515,21 @@ module hip
       type(c_ptr) :: library
       type(c_ptr), value :: code
       integer(kind(hipJitOptionMaxRegisters)),target :: jitOptions
-      type(c_ptr) :: jitOptionsValues
+      type(c_ptr),optional,target :: jitOptionsValues(*)
       integer(c_int) :: numJitOptions
       integer(kind(hipLibraryHostUniversalFunctionAndDataTable)),target :: libraryOptions
-      type(c_ptr) :: libraryOptionValues
+      type(c_ptr),optional,target :: libraryOptionValues(*)
       integer(c_int) :: numLibraryOptions
+      type(c_ptr) :: jitOptionsValues__p
+      type(c_ptr) :: libraryOptionValues__p
       !
+      jitOptionsValues__p = c_null_ptr
+      if (present(jitOptionsValues)) jitOptionsValues__p = c_loc(jitOptionsValues(1))
+      libraryOptionValues__p = c_null_ptr
+      if (present(libraryOptionValues)) libraryOptionValues__p = c_loc(libraryOptionValues(1))
       hipLibraryLoadData_rank_0 = hipLibraryLoadData_(library,code,c_loc(jitOptions), &
-        jitOptionsValues,numJitOptions,c_loc(libraryOptions),libraryOptionValues,numLibraryOptions)
+        jitOptionsValues__p,numJitOptions,c_loc(libraryOptions),libraryOptionValues__p, &
+        numLibraryOptions)
     end function
 
     function hipLibraryLoadData_rank_1(library,code,jitOptions,jitOptionsValues,numJitOptions, &
@@ -12493,14 +13539,21 @@ module hip
       type(c_ptr) :: library
       type(c_ptr), value :: code
       integer(kind(hipJitOptionMaxRegisters)),target,dimension(:) :: jitOptions
-      type(c_ptr) :: jitOptionsValues
+      type(c_ptr),optional,target :: jitOptionsValues(*)
       integer(c_int) :: numJitOptions
       integer(kind(hipLibraryHostUniversalFunctionAndDataTable)),target,dimension(:) :: libraryOptions
-      type(c_ptr) :: libraryOptionValues
+      type(c_ptr),optional,target :: libraryOptionValues(*)
       integer(c_int) :: numLibraryOptions
+      type(c_ptr) :: jitOptionsValues__p
+      type(c_ptr) :: libraryOptionValues__p
       !
+      jitOptionsValues__p = c_null_ptr
+      if (present(jitOptionsValues)) jitOptionsValues__p = c_loc(jitOptionsValues(1))
+      libraryOptionValues__p = c_null_ptr
+      if (present(libraryOptionValues)) libraryOptionValues__p = c_loc(libraryOptionValues(1))
       hipLibraryLoadData_rank_1 = hipLibraryLoadData_(library,code,c_loc(jitOptions), &
-        jitOptionsValues,numJitOptions,c_loc(libraryOptions),libraryOptionValues,numLibraryOptions)
+        jitOptionsValues__p,numJitOptions,c_loc(libraryOptions),libraryOptionValues__p, &
+        numLibraryOptions)
     end function
 
 #endif
@@ -12512,15 +13565,21 @@ module hip
       type(c_ptr) :: library
       type(c_ptr), value :: fileName
       integer(kind(hipJitOptionMaxRegisters)),target,dimension(..) :: jitOptions
-      type(c_ptr) :: jitOptionsValues
+      type(c_ptr),optional,target :: jitOptionsValues(*)
       integer(c_int) :: numJitOptions
       integer(kind(hipLibraryHostUniversalFunctionAndDataTable)),target,dimension(..) :: libraryOptions
-      type(c_ptr) :: libraryOptionValues
+      type(c_ptr),optional,target :: libraryOptionValues(*)
       integer(c_int) :: numLibraryOptions
+      type(c_ptr) :: jitOptionsValues__p
+      type(c_ptr) :: libraryOptionValues__p
       !
+      jitOptionsValues__p = c_null_ptr
+      if (present(jitOptionsValues)) jitOptionsValues__p = c_loc(jitOptionsValues(1))
+      libraryOptionValues__p = c_null_ptr
+      if (present(libraryOptionValues)) libraryOptionValues__p = c_loc(libraryOptionValues(1))
       hipLibraryLoadFromFile_assumed_rank = hipLibraryLoadFromFile_(library,fileName, &
-        c_loc(jitOptions),jitOptionsValues,numJitOptions,c_loc(libraryOptions), &
-        libraryOptionValues,numLibraryOptions)
+        c_loc(jitOptions),jitOptionsValues__p,numJitOptions,c_loc(libraryOptions), &
+        libraryOptionValues__p,numLibraryOptions)
     end function
 
 #else
@@ -12531,14 +13590,21 @@ module hip
       type(c_ptr) :: library
       type(c_ptr), value :: fileName
       integer(kind(hipJitOptionMaxRegisters)),target :: jitOptions
-      type(c_ptr) :: jitOptionsValues
+      type(c_ptr),optional,target :: jitOptionsValues(*)
       integer(c_int) :: numJitOptions
       integer(kind(hipLibraryHostUniversalFunctionAndDataTable)),target :: libraryOptions
-      type(c_ptr) :: libraryOptionValues
+      type(c_ptr),optional,target :: libraryOptionValues(*)
       integer(c_int) :: numLibraryOptions
+      type(c_ptr) :: jitOptionsValues__p
+      type(c_ptr) :: libraryOptionValues__p
       !
+      jitOptionsValues__p = c_null_ptr
+      if (present(jitOptionsValues)) jitOptionsValues__p = c_loc(jitOptionsValues(1))
+      libraryOptionValues__p = c_null_ptr
+      if (present(libraryOptionValues)) libraryOptionValues__p = c_loc(libraryOptionValues(1))
       hipLibraryLoadFromFile_rank_0 = hipLibraryLoadFromFile_(library,fileName,c_loc(jitOptions), &
-        jitOptionsValues,numJitOptions,c_loc(libraryOptions),libraryOptionValues,numLibraryOptions)
+        jitOptionsValues__p,numJitOptions,c_loc(libraryOptions),libraryOptionValues__p, &
+        numLibraryOptions)
     end function
 
     function hipLibraryLoadFromFile_rank_1(library,fileName,jitOptions,jitOptionsValues, &
@@ -12548,14 +13614,21 @@ module hip
       type(c_ptr) :: library
       type(c_ptr), value :: fileName
       integer(kind(hipJitOptionMaxRegisters)),target,dimension(:) :: jitOptions
-      type(c_ptr) :: jitOptionsValues
+      type(c_ptr),optional,target :: jitOptionsValues(*)
       integer(c_int) :: numJitOptions
       integer(kind(hipLibraryHostUniversalFunctionAndDataTable)),target,dimension(:) :: libraryOptions
-      type(c_ptr) :: libraryOptionValues
+      type(c_ptr),optional,target :: libraryOptionValues(*)
       integer(c_int) :: numLibraryOptions
+      type(c_ptr) :: jitOptionsValues__p
+      type(c_ptr) :: libraryOptionValues__p
       !
+      jitOptionsValues__p = c_null_ptr
+      if (present(jitOptionsValues)) jitOptionsValues__p = c_loc(jitOptionsValues(1))
+      libraryOptionValues__p = c_null_ptr
+      if (present(libraryOptionValues)) libraryOptionValues__p = c_loc(libraryOptionValues(1))
       hipLibraryLoadFromFile_rank_1 = hipLibraryLoadFromFile_(library,fileName,c_loc(jitOptions), &
-        jitOptionsValues,numJitOptions,c_loc(libraryOptions),libraryOptionValues,numLibraryOptions)
+        jitOptionsValues__p,numJitOptions,c_loc(libraryOptions),libraryOptionValues__p, &
+        numLibraryOptions)
     end function
 
 #endif
@@ -12567,10 +13640,13 @@ module hip
       type(c_ptr), value :: image
       integer(c_int) :: numOptions
       integer(kind(hipJitOptionMaxRegisters)),target,dimension(..) :: options
-      type(c_ptr) :: optionValues
+      type(c_ptr),optional,target :: optionValues(*)
+      type(c_ptr) :: optionValues__p
       !
+      optionValues__p = c_null_ptr
+      if (present(optionValues)) optionValues__p = c_loc(optionValues(1))
       hipModuleLoadDataEx_assumed_rank = hipModuleLoadDataEx_(myModule,image,numOptions, &
-        c_loc(options),optionValues)
+        c_loc(options),optionValues__p)
     end function
 
 #else
@@ -12581,10 +13657,13 @@ module hip
       type(c_ptr), value :: image
       integer(c_int) :: numOptions
       integer(kind(hipJitOptionMaxRegisters)),target :: options
-      type(c_ptr) :: optionValues
+      type(c_ptr),optional,target :: optionValues(*)
+      type(c_ptr) :: optionValues__p
       !
+      optionValues__p = c_null_ptr
+      if (present(optionValues)) optionValues__p = c_loc(optionValues(1))
       hipModuleLoadDataEx_rank_0 = hipModuleLoadDataEx_(myModule,image,numOptions,c_loc(options), &
-        optionValues)
+        optionValues__p)
     end function
 
     function hipModuleLoadDataEx_rank_1(myModule,image,numOptions,options,optionValues)
@@ -12594,10 +13673,13 @@ module hip
       type(c_ptr), value :: image
       integer(c_int) :: numOptions
       integer(kind(hipJitOptionMaxRegisters)),target,dimension(:) :: options
-      type(c_ptr) :: optionValues
+      type(c_ptr),optional,target :: optionValues(*)
+      type(c_ptr) :: optionValues__p
       !
+      optionValues__p = c_null_ptr
+      if (present(optionValues)) optionValues__p = c_loc(optionValues(1))
       hipModuleLoadDataEx_rank_1 = hipModuleLoadDataEx_(myModule,image,numOptions,c_loc(options), &
-        optionValues)
+        optionValues__p)
     end function
 
 #endif
@@ -12613,10 +13695,13 @@ module hip
       type(c_ptr), value :: name
       integer(c_int) :: numOptions
       integer(kind(hipJitOptionMaxRegisters)),target,dimension(..) :: options
-      type(c_ptr) :: optionValues
+      type(c_ptr),optional,target :: optionValues(*)
+      type(c_ptr) :: optionValues__p
       !
+      optionValues__p = c_null_ptr
+      if (present(optionValues)) optionValues__p = c_loc(optionValues(1))
       hipLinkAddData_assumed_rank = hipLinkAddData_(state,myType,myData,mySize,name,numOptions, &
-        c_loc(options),optionValues)
+        c_loc(options),optionValues__p)
     end function
 
 #else
@@ -12630,10 +13715,13 @@ module hip
       type(c_ptr), value :: name
       integer(c_int) :: numOptions
       integer(kind(hipJitOptionMaxRegisters)),target :: options
-      type(c_ptr) :: optionValues
+      type(c_ptr),optional,target :: optionValues(*)
+      type(c_ptr) :: optionValues__p
       !
+      optionValues__p = c_null_ptr
+      if (present(optionValues)) optionValues__p = c_loc(optionValues(1))
       hipLinkAddData_rank_0 = hipLinkAddData_(state,myType,myData,mySize,name,numOptions, &
-        c_loc(options),optionValues)
+        c_loc(options),optionValues__p)
     end function
 
     function hipLinkAddData_rank_1(state,myType,myData,mySize,name,numOptions,options,optionValues)
@@ -12646,10 +13734,13 @@ module hip
       type(c_ptr), value :: name
       integer(c_int) :: numOptions
       integer(kind(hipJitOptionMaxRegisters)),target,dimension(:) :: options
-      type(c_ptr) :: optionValues
+      type(c_ptr),optional,target :: optionValues(*)
+      type(c_ptr) :: optionValues__p
       !
+      optionValues__p = c_null_ptr
+      if (present(optionValues)) optionValues__p = c_loc(optionValues(1))
       hipLinkAddData_rank_1 = hipLinkAddData_(state,myType,myData,mySize,name,numOptions, &
-        c_loc(options),optionValues)
+        c_loc(options),optionValues__p)
     end function
 
 #endif
@@ -12662,10 +13753,13 @@ module hip
       type(c_ptr), value :: path
       integer(c_int) :: numOptions
       integer(kind(hipJitOptionMaxRegisters)),target,dimension(..) :: options
-      type(c_ptr) :: optionValues
+      type(c_ptr),optional,target :: optionValues(*)
+      type(c_ptr) :: optionValues__p
       !
+      optionValues__p = c_null_ptr
+      if (present(optionValues)) optionValues__p = c_loc(optionValues(1))
       hipLinkAddFile_assumed_rank = hipLinkAddFile_(state,myType,path,numOptions,c_loc(options), &
-        optionValues)
+        optionValues__p)
     end function
 
 #else
@@ -12677,10 +13771,13 @@ module hip
       type(c_ptr), value :: path
       integer(c_int) :: numOptions
       integer(kind(hipJitOptionMaxRegisters)),target :: options
-      type(c_ptr) :: optionValues
+      type(c_ptr),optional,target :: optionValues(*)
+      type(c_ptr) :: optionValues__p
       !
+      optionValues__p = c_null_ptr
+      if (present(optionValues)) optionValues__p = c_loc(optionValues(1))
       hipLinkAddFile_rank_0 = hipLinkAddFile_(state,myType,path,numOptions,c_loc(options), &
-        optionValues)
+        optionValues__p)
     end function
 
     function hipLinkAddFile_rank_1(state,myType,path,numOptions,options,optionValues)
@@ -12691,10 +13788,13 @@ module hip
       type(c_ptr), value :: path
       integer(c_int) :: numOptions
       integer(kind(hipJitOptionMaxRegisters)),target,dimension(:) :: options
-      type(c_ptr) :: optionValues
+      type(c_ptr),optional,target :: optionValues(*)
+      type(c_ptr) :: optionValues__p
       !
+      optionValues__p = c_null_ptr
+      if (present(optionValues)) optionValues__p = c_loc(optionValues(1))
       hipLinkAddFile_rank_1 = hipLinkAddFile_(state,myType,path,numOptions,c_loc(options), &
-        optionValues)
+        optionValues__p)
     end function
 
 #endif
@@ -12704,10 +13804,14 @@ module hip
       integer(kind(hipSuccess)) :: hipLinkCreate_assumed_rank
       integer(c_int) :: numOptions
       integer(kind(hipJitOptionMaxRegisters)),target,dimension(..) :: options
-      type(c_ptr) :: optionValues
+      type(c_ptr),optional,target :: optionValues(*)
       type(c_ptr) :: stateOut
+      type(c_ptr) :: optionValues__p
       !
-      hipLinkCreate_assumed_rank = hipLinkCreate_(numOptions,c_loc(options),optionValues,stateOut)
+      optionValues__p = c_null_ptr
+      if (present(optionValues)) optionValues__p = c_loc(optionValues(1))
+      hipLinkCreate_assumed_rank = hipLinkCreate_(numOptions,c_loc(options),optionValues__p, &
+        stateOut)
     end function
 
 #else
@@ -12716,10 +13820,13 @@ module hip
       integer(kind(hipSuccess)) :: hipLinkCreate_rank_0
       integer(c_int) :: numOptions
       integer(kind(hipJitOptionMaxRegisters)),target :: options
-      type(c_ptr) :: optionValues
+      type(c_ptr),optional,target :: optionValues(*)
       type(c_ptr) :: stateOut
+      type(c_ptr) :: optionValues__p
       !
-      hipLinkCreate_rank_0 = hipLinkCreate_(numOptions,c_loc(options),optionValues,stateOut)
+      optionValues__p = c_null_ptr
+      if (present(optionValues)) optionValues__p = c_loc(optionValues(1))
+      hipLinkCreate_rank_0 = hipLinkCreate_(numOptions,c_loc(options),optionValues__p,stateOut)
     end function
 
     function hipLinkCreate_rank_1(numOptions,options,optionValues,stateOut)
@@ -12727,10 +13834,13 @@ module hip
       integer(kind(hipSuccess)) :: hipLinkCreate_rank_1
       integer(c_int) :: numOptions
       integer(kind(hipJitOptionMaxRegisters)),target,dimension(:) :: options
-      type(c_ptr) :: optionValues
+      type(c_ptr),optional,target :: optionValues(*)
       type(c_ptr) :: stateOut
+      type(c_ptr) :: optionValues__p
       !
-      hipLinkCreate_rank_1 = hipLinkCreate_(numOptions,c_loc(options),optionValues,stateOut)
+      optionValues__p = c_null_ptr
+      if (present(optionValues)) optionValues__p = c_loc(optionValues(1))
+      hipLinkCreate_rank_1 = hipLinkCreate_(numOptions,c_loc(options),optionValues__p,stateOut)
     end function
 
 #endif
