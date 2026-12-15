@@ -134,6 +134,9 @@ void Device::AddSafeStream(Stream* event_stream, Stream* wait_stream) {
 void Device::Reset() {
   // Free any deferred IPC-event signals before tearing the device down.
   DrainDeferredIpcSignals();
+  // Release any streams whose destruction was deferred by hipStreamDestroy.
+  // Their queued work must finish before the device is reset, so this waits.
+  DrainAllDeferredStreamDestroys();
   {
     std::scoped_lock lock(lock_);
     auto pools_to_delete = std::exchange(mem_pools_, {});
@@ -310,6 +313,9 @@ void Device::SyncAllStreams(bool cpu_wait, bool wait_blocking_streams_only) {
   // All of this device's work has been waited on, so the deferred IPC signals' barriers are
   // complete; freeing them here won't block.
   DrainDeferredIpcSignals();
+  // Streams whose destruction was deferred by hipStreamDestroy have also
+  // finished their queued work by now; release them without waiting.
+  DrainDeferredStreamDestroys();
 }
 
 // ================================================================================================
@@ -391,6 +397,71 @@ void Device::DrainDeferredIpcSignals() {
 }
 
 // ================================================================================================
+// Parks an unregistered stream on this device's pending-destroy reaper. Called
+// from Stream::DestroyDeferred (API thread) before the deferred-destroy marker
+// is armed; the stream's creation reference is transferred to the reaper, which
+// performs the final release from a safe thread once the queued work has
+// drained.
+void Device::EnqueueDeferredStreamDestroy(Stream* stream) {
+  std::scoped_lock lock(deferredStreamDestroyLock_);
+  deferredStreamDestroys_.push_back(stream);
+}
+
+// ================================================================================================
+// Non-blocking reaper pass: release every parked stream whose last queued
+// command has reached CL_COMPLETE. Streams whose work is still running are
+// moved to a keep list and left for a later drain, so this never waits on the
+// GPU. Safe to call from any API thread, including the stream's own callback
+// thread, because it never runs HostQueue::terminate() on a live queue.
+void Device::DrainDeferredStreamDestroys() {
+  std::vector<Stream*> pending;
+  {
+    std::scoped_lock lock(deferredStreamDestroyLock_);
+    pending.swap(deferredStreamDestroys_);
+  }
+
+  std::vector<Stream*> keep;
+  for (Stream* stream : pending) {
+    amd::Command* last = stream->getLastQueuedCommand(/*retain=*/true);
+    const bool complete = (last == nullptr) || (last->status() == CL_COMPLETE);
+    if (last != nullptr) {
+      last->release();
+    }
+    if (complete) {
+      // Queued work has drained: drop the creation reference. terminate()
+      // runs here, on this (API) thread, which is safe.
+      stream->release();
+    } else {
+      keep.push_back(stream);
+    }
+  }
+
+  if (!keep.empty()) {
+    std::scoped_lock lock(deferredStreamDestroyLock_);
+    // Re-park incomplete streams ahead of anything enqueued during this pass.
+    deferredStreamDestroys_.insert(deferredStreamDestroys_.begin(), keep.begin(), keep.end());
+  }
+}
+
+// ================================================================================================
+// Blocking reaper pass used at teardown: release every parked stream, waiting
+// for each one's queued work to finish first. Called when the device or the
+// runtime is going away, so no stream can outlive its owner.
+void Device::DrainAllDeferredStreamDestroys() {
+  std::vector<Stream*> pending;
+  {
+    std::scoped_lock lock(deferredStreamDestroyLock_);
+    pending.swap(deferredStreamDestroys_);
+  }
+  for (Stream* stream : pending) {
+    // finish() waits for the stream's queued work and releases the queue's
+    // bookkeeping; the subsequent release() then runs terminate() cleanly.
+    stream->finish(/*cpu_wait=*/true);
+    stream->release();
+  }
+}
+
+// ================================================================================================
 bool Device::StreamCaptureBlocking() {
   std::shared_lock lock(streamSetLock_);
   for (auto* stream : streamSet_) {
@@ -454,6 +525,9 @@ Device::~Device() {
   // Free any IPC signals still queued for deferred cleanup (e.g. events destroyed without a
   // subsequent device sync) so they don't leak when the device goes away.
   DrainDeferredIpcSignals();
+  // Release any streams whose destruction was deferred by hipStreamDestroy,
+  // waiting for their queued work, so they don't outlive the device.
+  DrainAllDeferredStreamDestroys();
 
   if ((IS_LINUX || !DEBUG_HIP_MEM_POOL_VMHEAP) && (default_mem_pool_ != nullptr)) {
     default_mem_pool_->release();

@@ -14,6 +14,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
   `ROC_P2P_SDMA_SIZE=0` no longer sends P2P and IPC copies up to 1 MB to SDMA; use
   `GPU_FORCE_BLIT_COPY_SIZE=0` instead. It also sends host copies of 16 KB or less to SDMA, which
   stay on the shader by default; larger copies already use SDMA by default.
+* `hipStreamDestroy` now returns immediately instead of blocking until the stream's queued work completes, matching CUDA semantics. The stream handle is invalidated and removed from synchronization bookkeeping before the call returns; queued work continues to run and the stream's resources are released once it drains by a background device reaper. Callers that depend on completion must synchronize explicitly (for example with `hipStreamSynchronize` or an event recorded on the stream) before destroying the stream.
 
 ### Resolved issues
 

@@ -88,5 +88,65 @@ HIP_TEST_CASE(Unit_hipStreamDestroy_WithPendingWork) {
   checkDataSet<numDataPoints>(deviceData);
   HIP_CHECK(hipFree(deviceData));
 }
+
+// hipStreamDestroy must return before the queued work finishes, and the work
+// must still complete: the deferred destroy path releases the stream only once
+// its queue has drained, without blocking the calling thread.
+HIP_TEST_CASE(Unit_hipStreamDestroy_ReturnsBeforePendingWorkCompletes) {
+  hipStream_t stream{};
+  HIP_CHECK(hipStreamCreate(&stream));
+
+  constexpr auto kDelay = std::chrono::milliseconds(isQuickLevel() ? 100 : 1000);
+  LaunchDelayKernel(kDelay, stream);
+
+  const auto start = std::chrono::steady_clock::now();
+  HIP_CHECK(hipStreamDestroy(stream));
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+
+  // The destroy call must not have waited for the delay kernel to finish.
+  // Allow a generous margin for scheduling noise, but far below the kernel's
+  // duration so a blocking implementation would fail this check.
+  REQUIRE(elapsed < kDelay / 2);
+
+  // The queued work still runs to completion after the stream is destroyed.
+  HIP_CHECK(hipDeviceSynchronize());
+}
+
+// A create -> launch -> hipStreamDestroy loop with pending work must not
+// exhaust HW queues or leak stream resources: each destroyed stream is
+// unregistered immediately and reaped once its work drains.
+HIP_TEST_CASE(Unit_hipStreamDestroy_DestroyLoopWithPendingWork) {
+  constexpr int iterations = isQuickLevel() ? 20 : 200;
+  for (int i = 0; i < iterations; ++i) {
+    hipStream_t stream{};
+    HIP_CHECK(hipStreamCreate(&stream));
+    LaunchDelayKernel(std::chrono::milliseconds(isQuickLevel() ? 5 : 20), stream);
+    HIP_CHECK(hipStreamDestroy(stream));
+  }
+  // Everything queued above must complete cleanly.
+  HIP_CHECK(hipDeviceSynchronize());
+}
+
+// Destroying a stream with pending work immediately followed by hipDeviceReset
+// must not hang or crash: the reset waits for the deferred destroys to drain.
+HIP_TEST_CASE(Unit_hipStreamDestroy_PendingWorkThenDeviceReset) {
+  hipStream_t stream{};
+  HIP_CHECK(hipStreamCreate(&stream));
+  LaunchDelayKernel(std::chrono::milliseconds(isQuickLevel() ? 50 : 500), stream);
+  HIP_CHECK(hipStreamDestroy(stream));
+  HIP_CHECK(hipDeviceReset());
+}
+
+// After hipStreamDestroy returns, the handle is no longer valid, even while
+// the stream's queued work is still draining.
+HIP_TEST_CASE(Unit_hipStreamDestroy_HandleInvalidAfterDestroy) {
+  hipStream_t stream{};
+  HIP_CHECK(hipStreamCreate(&stream));
+  LaunchDelayKernel(std::chrono::milliseconds(isQuickLevel() ? 50 : 500), stream);
+  HIP_CHECK(hipStreamDestroy(stream));
+  HIP_CHECK_ERROR(hipStreamDestroy(stream), hipErrorInvalidHandle);
+  HIP_CHECK_ERROR(hipStreamSynchronize(stream), hipErrorInvalidHandle);
+  HIP_CHECK(hipDeviceSynchronize());
+}
 #endif
 }  // namespace hipStreamDestroyTests
