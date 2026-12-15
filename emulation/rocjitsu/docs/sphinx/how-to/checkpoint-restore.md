@@ -155,7 +155,8 @@ saved LDS window and the CU's saved LDS contents. A zero-length window and an
 empty backing record represent a wave with no LDS allocation. Earlier writers
 could produce identical files for an empty window and a live allocation. Restore
 returns `ROCJITSU_STATUS_INVALID_FILE` for an active wave missing these records.
-Idle checkpoints from these writers remain usable.
+The LDS requirement applies only to active waves. An idle or active checkpoint
+can also be rejected because of its [saved arithmetic policy](../../configuration.md#cpu-arithmetic-policy).
 
 ## Save periodic checkpoints during a long simulation
 

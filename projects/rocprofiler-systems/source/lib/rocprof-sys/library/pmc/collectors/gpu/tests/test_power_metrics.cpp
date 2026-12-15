@@ -6,7 +6,7 @@
 // library/pmc/collectors/gpu/types.hpp.
 //
 // These helpers are the single source of truth used by the replay paths
-// (perfetto_processor.cpp / rocpd_processor.cpp), so exercising them here covers all
+// (perfetto_processor.cpp / rocpd_processor.hpp), so exercising them here covers all
 // output formats.
 //
 

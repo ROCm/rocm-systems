@@ -448,7 +448,8 @@ struct DispatchEntry {
   uint32_t completed_wgs = 0;
 
   uint64_t completion_signal = 0;
-  /// @brief GPU reference-clock timestamp from gpu_timestamp() when the CP accepted this dispatch.
+  /// @brief GPU reference-clock timestamp from CommandProcessor::profiling_timestamp()
+  /// when the CP accepted this dispatch.
   ///
   /// @details ROCR's `hsa_amd_profiling_get_dispatch_time` reads dispatch
   /// timestamps from the completion signal after the packet retires. Real CP

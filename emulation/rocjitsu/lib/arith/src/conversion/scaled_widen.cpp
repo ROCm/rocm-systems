@@ -41,13 +41,19 @@ template <Source Format> float decode(uint32_t code) {
 template <int Lanes, Source Src, Destination Dst, bool Packed>
 int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
             const uint32_t *const *a, const uint32_t *const *b) {
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   constexpr uint64_t selectors =
       Packed && Src != Source::Fp4 ? RJ_ARITH_ALU_HIGH_A : RJ_ARITH_CVT_BYTE_3;
   constexpr uint64_t modifiers =
       selectors | (!Packed && Dst == Destination::F16 ? RJ_ARITH_ALU_HIGH_D : 0);
   if (int error = validate(flags, mode & ~modifiers, RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
     return error;
+  }
+  // MI350X Wave 4A: F32/F16 scaled widening latches OVERFLOW/UNDERFLOW/INEXACT in TRAPSTS,
+  // whereas BF16 scaled widening leaves TRAPSTS unchanged across all 8 guest MODE presets.
+  if constexpr (Dst != Destination::Bf16) {
+    if (reports_fp_status(flags)) {
+      return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    }
   }
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;

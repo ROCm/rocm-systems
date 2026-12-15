@@ -8,9 +8,9 @@
 
 #include "rocjitsu/isa/arch/amdgpu/shared/instruction_metadata.h"
 #include "rocjitsu/vm/amdgpu/atomic_op.h"
-#include "rocjitsu/vm/amdgpu/lds_allocation.h"
+#include "rocjitsu/vm/amdgpu/cu/lds_allocation.h"
+#include "rocjitsu/vm/amdgpu/cu/wait_counters.h"
 #include "rocjitsu/vm/amdgpu/mtype.h"
-#include "rocjitsu/vm/amdgpu/wait_counters.h"
 
 #include <algorithm>
 #include <cstdint>

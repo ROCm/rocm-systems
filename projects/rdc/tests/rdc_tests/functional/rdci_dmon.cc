@@ -93,10 +93,10 @@ void TestRdciDmon::Run(void) {
   ASSERT_EQ(result, RDC_ST_OK);
 
   result = rdc_group_gpu_get_info(rdc_handle, group_id, NULL);
-  ASSERT_EQ(result, RDC_ST_INVALID_HANDLER);
+  ASSERT_EQ(result, RDC_ST_BAD_PARAMETER);
 
   result = rdc_group_gpu_get_info(rdc_handle, -1, NULL);
-  ASSERT_EQ(result, RDC_ST_INVALID_HANDLER);
+  ASSERT_EQ(result, RDC_ST_BAD_PARAMETER);
 
   result = rdc_group_gpu_get_info(rdc_handle, group_id, &group_info);
   ASSERT_EQ(result, RDC_ST_OK);
