@@ -2423,6 +2423,20 @@ AqlSlotReservation VirtualGPU::ReserveAqlSlots(size_t packet_count) {
     const uint64_t observed_write_index = Hsa::queue_cas_write_index_screlease(
         gpu_queue_, write_index, write_index + packet_count);
     if (observed_write_index == write_index) {
+      if (DEBUG_CLR_INVALIDATE_AQL_SLOTS) {
+        // CLR normally trusts the CP to leave INVALID behind when it consumes a slot;
+        // nontemporalCopyAQL skips the first 4 bytes for that reason. Write it ourselves so a
+        // doorbell from another producer cannot expose a stale valid packet in a reserved slot.
+        const uint64_t queue_mask = gpu_queue_->size - 1;
+        auto* base = static_cast<char*>(gpu_queue_->base_address);
+        for (size_t i = 0; i < packet_count; ++i) {
+          const uint64_t slot = (write_index + i) & queue_mask;
+          packet_store_release(
+              reinterpret_cast<uint32_t*>(base + slot * sizeof(hsa_kernel_dispatch_packet_t)),
+              kInvalidAql, uint16_t{0});
+        }
+        amd::nontemporalStoreFence();
+      }
       return {write_index, packet_count, barrier_bit_slot_before_reservation};
     }
     write_index = observed_write_index;

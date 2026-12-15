@@ -302,6 +302,8 @@ release(bool, DEBUG_CLR_DIRECT_DOORBELL, false,                               \
 release(uint, DEBUG_CLR_AQL_DEV_QUEUE, 1,                                     \
         "Device-memory AQL ring buffer for supported asics "                  \
         "(1=enabled (default), 0=force system mem)")                          \
+release(bool, DEBUG_CLR_INVALIDATE_AQL_SLOTS, false,                          \
+        "Write INVALID headers into reserved AQL slots (0=off, 1=on)")        \
 release(bool, DEBUG_CLR_SERIALIZE_AQL_DOORBELL, false,                        \
         "Serialize AQL doorbell rings per HSA queue (0=off, 1=on)")           \
 release(uint, DEBUG_CLR_USE_MOVDIR64B, 1,                                     \
