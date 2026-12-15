@@ -17,7 +17,7 @@ struct GMemApertureNtTag {}; // Like GMemApertureTag, but loads are non-temporal
 // Qualifies the pointee of a GMemApertureTag access. A generic pointer compiles to flat instructions, which
 // may reach LDS, so each wait on them also waits for the LDS counter. Limited to gfx1250, the only target
 // the hierarchical kernels run on; elsewhere the access stays generic.
-#if IS_GFX125X
+#if RCCL_IS_GFX125X()
 #define NCCL_SYMK_GMEM_APERTURE __attribute__((address_space(1)))
 #else
 #define NCCL_SYMK_GMEM_APERTURE

@@ -59,7 +59,7 @@
 
 // LL and LL128 step barriers order LDS only instead of waiting for the step's stores to the peer
 // (see storeFreeStepBarrier()). Configure with -DENABLE_STORE_FREE_STEP_BARRIER=OFF to keep the full-fence barriers.
-#if IS_GFX125X && !defined(RCCL_DISABLE_STORE_FREE_STEP_BARRIER)
+#if RCCL_IS_GFX125X() && !defined(RCCL_DISABLE_STORE_FREE_STEP_BARRIER)
 #define RCCL_STORE_FREE_STEP_BARRIER 1
 #else
 #define RCCL_STORE_FREE_STEP_BARRIER 0
@@ -67,7 +67,7 @@
 
 // gfx1250 Simple's start-of-step barrier orders LDS only (stepStartBarrier()). Needs system-scope slot loads, no TDM.
 // -DENABLE_SIMPLE_STORE_FREE_STEP_START=OFF keeps the full-fence barrier.
-#if IS_GFX125X && !defined(RCCL_DISABLE_SIMPLE_STORE_FREE_STEP_START) && \
+#if RCCL_IS_GFX125X() && !defined(RCCL_DISABLE_SIMPLE_STORE_FREE_STEP_START) && \
   !(defined(ENABLE_TDM_SIMPLE) && ENABLE_TDM_SIMPLE) && RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS
 #define RCCL_SIMPLE_STORE_FREE_STEP_START 1
 #else

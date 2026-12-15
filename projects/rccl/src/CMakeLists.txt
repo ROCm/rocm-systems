@@ -1011,7 +1011,7 @@ if (gen_py_result)
   message(SEND_ERROR "Error: ${gen_py_error}")
   message(FATAL_ERROR "${RCCL_SOURCE_DIR}/src/device/generate.py failed")
 endif()
-# generate.py expands IS_GFX125X from this header into the guards it writes.
+# generate.py reads its gfx125x guard from this header.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
              ${RCCL_SOURCE_DIR}/src/include/nccl_device/rccl_arch.h)
 

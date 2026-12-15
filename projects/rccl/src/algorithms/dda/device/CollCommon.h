@@ -9,7 +9,6 @@
 
 #pragma once
 
-#include "../../../include/nccl_device/rccl_arch.h"
 #include <algorithm>
 #include <cstdint>
 #include <utility>
@@ -34,6 +33,7 @@ using bf16 = __nv_bfloat16;
 using bf162 = __nv_bfloat162;
 #endif
 
+#include "../../../include/nccl_device/rccl_arch.h"
 #include "algorithms/dda/device/dda_kernel_params.h"
 #include "bitops.h"
 #include "nccl_device/rccl_ptr.h"
@@ -644,7 +644,7 @@ static_assert((kDdaLLPrefetchThreadsPerLine & (kDdaLLPrefetchThreadsPerLine - 1)
 // L2-prefetches send packets first + k * step (k < count, below limit) before the LL epoch barrier; gfx1250 only.
 __device__ __forceinline__ void ddaLLPrefetchSend(const void* sendbuff, size_t first, size_t step, int count,
                                                   size_t limit) {
-#if IS_GFX125X && __has_builtin(__builtin_amdgcn_global_prefetch)
+#if RCCL_IS_GFX125X() && __has_builtin(__builtin_amdgcn_global_prefetch)
   if (threadIdx.x % kDdaLLPrefetchThreadsPerLine != 0) {
     return;
   }
@@ -775,7 +775,7 @@ __device__ __forceinline__ bool ddaLLWaitLineFlagsBatched(const uint32_t* const 
 
 // Workgroup barrier for LDS only: on gfx1250 __syncthreads() would also wait for every remote store in flight.
 __device__ __forceinline__ void ddaLLSpreadLdsBarrier() {
-#if IS_GFX125X
+#if RCCL_IS_GFX125X()
   __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup", "local");
   __builtin_amdgcn_s_barrier();
   __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup", "local");
@@ -821,7 +821,7 @@ __device__ __forceinline__ void ddaGridCopy16B(const void* src, void* dst, size_
 
 // Workgroup barrier for LDS only: on gfx1250 __syncthreads() would also wait for every remote store in flight.
 __device__ __forceinline__ void ddaLdsBarrier() {
-#if IS_GFX125X
+#if RCCL_IS_GFX125X()
   __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup", "local");
   __builtin_amdgcn_s_barrier();
   __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup", "local");

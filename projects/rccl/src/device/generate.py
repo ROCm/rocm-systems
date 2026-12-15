@@ -6,16 +6,16 @@ import subprocess
 from dataclasses import dataclass
 import shutil
 
-# The arch macros IS_GFX125X covers, read from the header that defines it. Guards
-# written here spell them out instead of using IS_GFX125X, because
-# cmake/DeviceLinker.cmake picks each kernel's targets from the __gfx*__ tokens.
+# The arch macros RCCL_IS_GFX125X() covers, read from the header that defines it.
+# Guards written here spell them out, because cmake/DeviceLinker.cmake picks each
+# kernel's targets from the __gfx*__ tokens.
 def read_gfx125x_guard():
   path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                       "..", "include", "nccl_device", "rccl_arch.h")
   with open(path) as f:
-    m = re.search(r"^#if (.+)\n#define IS_GFX125X 1$", f.read(), re.M)
+    m = re.search(r"^#if (.+)\n#define RCCL_IS_GFX125X\(\) 1$", f.read(), re.M)
   if not m:
-    sys.exit("generate.py: no '#define IS_GFX125X 1' block in %s" % path)
+    sys.exit("generate.py: no '#define RCCL_IS_GFX125X() 1' block in %s" % path)
   macros = re.findall(r"defined\((__\w+__)\)", m.group(1))
   return "(" + " || ".join("defined(%s)" % mac for mac in macros) + ")"
 

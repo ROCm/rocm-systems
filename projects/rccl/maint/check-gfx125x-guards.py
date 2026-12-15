@@ -1,14 +1,7 @@
 #!/usr/bin/env python3
 #
-# check-gfx125x-guards.py — Keep gfx125x arch guards on IS_GFX125X.
-#
-# gfx125x code is guarded with IS_GFX125X from src/include/nccl_device/rccl_arch.h,
-# so that adding a family member is a one-line change there. This check fails if:
-#
-#   1. code outside the allowlist names a __gfx125*__ macro directly, or
-#   2. a file uses IS_GFX125X without including rccl_arch.h before the first use.
-#      An undefined identifier in #if evaluates to 0, so a missing include would
-#      silently compile the gfx125x path out instead of failing the build.
+# check-gfx125x-guards.py — Fail if code names a __gfx125*__ macro directly
+# instead of using RCCL_IS_GFX125X() from src/include/nccl_device/rccl_arch.h.
 #
 # Comments are ignored. Run with file arguments (as pre-commit does) to check
 # those files, or with none to check every file under projects/rccl.
@@ -20,12 +13,14 @@ import sys
 RCCL_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 HEADER = "src/include/nccl_device/rccl_arch.h"
 
-# Files that must spell the macros out: the definition itself, tests that
-# assert on the guard text generate.py writes for cmake/DeviceLinker.cmake, and
-# a test stub that must match rocSHMEM's src/sdma/sdma_opcodes.h, which keys
-# SDMA_IS_OSS7 on the SDMA generation rather than the gfx125x family.
+# Files that must spell the macros out: the definition itself, this check's
+# tests, tests that assert on the guard text generate.py writes for
+# cmake/DeviceLinker.cmake, and a test stub that must match rocSHMEM's
+# src/sdma/sdma_opcodes.h, which keys SDMA_IS_OSS7 on the SDMA generation
+# rather than the gfx125x family.
 ALLOWLIST = {
     HEADER,
+    "test/test_check_gfx125x_guards.py",
     "src/device/test_generate_device_table.py",
     "test/kernel-count/tests/test_kernel_counts.py",
     "test/device/sdma/sdma_opcodes.h",
@@ -36,14 +31,16 @@ PY_EXTS = {".py"}
 SKIP_DIRS = {".git", "external", "build"}
 
 FAMILY_MACRO = re.compile(r"__gfx125[0-9a-z_]*__")
-USE = re.compile(r"\bIS_GFX125X\b")
-INCLUDE = re.compile(r'^\s*#\s*include\s+"([^"]*/)?rccl_arch\.h"')
+
+# Comments and literals in one pass, so whichever starts first wins: a "/*"
+# inside a // comment or a string does not open a block comment.
+C_TOKEN = re.compile(r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'""", re.S)
 
 
 def strip_c_comments(text):
-    # Keep newlines so line numbers survive.
-    text = re.sub(r"/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), text, flags=re.S)
-    return re.sub(r"//[^\n]*", "", text)
+    # Blank comments but keep their newlines, so line numbers survive.
+    return C_TOKEN.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)) if m.group(0)[0] == "/" else m.group(0),
+                       text)
 
 
 def strip_py_comments(text):
@@ -51,25 +48,13 @@ def strip_py_comments(text):
 
 
 def check(rel, text):
+    if rel in ALLOWLIST:
+        return []
     ext = os.path.splitext(rel)[1]
     code = strip_py_comments(text) if ext in PY_EXTS else strip_c_comments(text)
-    lines = code.split("\n")
-    errors = []
-
-    if rel not in ALLOWLIST:
-        for n, line in enumerate(lines, 1):
-            for macro in FAMILY_MACRO.findall(line):
-                errors.append("%s:%d: names %s directly; use IS_GFX125X from %s"
-                              % (rel, n, macro, HEADER))
-
-    if ext in C_EXTS and rel != HEADER:
-        first_use = next((n for n, l in enumerate(lines, 1) if USE.search(l)), None)
-        if first_use:
-            inc = next((n for n, l in enumerate(lines, 1) if INCLUDE.match(l)), None)
-            if inc is None or inc > first_use:
-                errors.append("%s:%d: uses IS_GFX125X without including rccl_arch.h first; "
-                              "#if IS_GFX125X would silently be 0" % (rel, first_use))
-    return errors
+    return ["%s:%d: names %s directly; use RCCL_IS_GFX125X() from %s" % (rel, n, macro, HEADER)
+            for n, line in enumerate(code.split("\n"), 1)
+            for macro in FAMILY_MACRO.findall(line)]
 
 
 def candidates(args):

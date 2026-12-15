@@ -12,7 +12,7 @@
 
 namespace {
 template <typename T, typename RedOp, typename Proto, bool isNetOffload = false>
-#if defined(USE_INDIRECT_FUNCTION_CALL) && !defined(__gfx942__) && !defined(__gfx950__) && !IS_GFX125X
+#if defined(USE_INDIRECT_FUNCTION_CALL) && !defined(__gfx942__) && !defined(__gfx950__) && !RCCL_IS_GFX125X()
 __device__ void runRing(int tid, int nthreads, struct ncclDevWorkColl* work) {
 #else
 __device__ __attribute__((noinline)) void runRing(int tid, int nthreads, struct ncclDevWorkColl* work) {
@@ -112,7 +112,7 @@ __device__ __attribute__((noinline)) void runRing(int tid, int nthreads, struct 
 } // namespace
 
 // Use a single slice per simple primitive for a single node on gfx942 and gfx1250.
-#if defined(__gfx942__) || IS_GFX125X
+#if defined(__gfx942__) || RCCL_IS_GFX125X()
 #define rcclAllGatherRunRingSimpleProtoImpl(tid, nthreads, work) \
   if (work->rcclUseOneSlice) { \
     runRing<T, RedOp, \

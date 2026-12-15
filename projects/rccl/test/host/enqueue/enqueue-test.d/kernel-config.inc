@@ -174,6 +174,25 @@ TEST_F(EnqueueMicrotest, ShmemScratchWarpSize_Ll128TermDominatesAtGfx1250) {
   EXPECT_EQ(32, rcclLL128ShmemElemsPerThread(1250));
 }
 
+TEST_F(EnqueueMicrotest, LL128GeometryFromArch_MatchesDeviceGfx125xFamily) {
+  // device.h picks 128-byte lines and 32 shmem elems/thread under RCCL_IS_GFX125X(), which covers
+  // gfx1251 and gfx1250-strict as well; the host helpers must agree or LL128 flags and data disagree.
+  for (char const* arch : {"gfx1250", "gfx1250-strict", "gfx1251", "gfx1251:sramecc+:xnack-"}) {
+    EXPECT_TRUE(rcclIsGfx125x(arch)) << arch;
+    EXPECT_EQ(16, rcclLL128LineElemsFromArch(arch)) << arch;
+    EXPECT_EQ(15, rcclLL128DataElemsFromArch(arch)) << arch;
+    EXPECT_EQ(8 * 15, rcclLL128ElemsPerThreadFromArch(arch)) << arch;
+    EXPECT_EQ(32, rcclLL128ShmemElemsPerThreadFromArch(arch)) << arch;
+  }
+  for (char const* arch : {"gfx942", "gfx950", "gfx1200", "gfx1260"}) {
+    EXPECT_FALSE(rcclIsGfx125x(arch)) << arch;
+    EXPECT_EQ(8, rcclLL128LineElemsFromArch(arch)) << arch;
+    EXPECT_EQ(4 * 7, rcclLL128ElemsPerThreadFromArch(arch)) << arch;
+    EXPECT_EQ(8, rcclLL128ShmemElemsPerThreadFromArch(arch)) << arch;
+  }
+  EXPECT_FALSE(rcclIsGfx125x(nullptr));
+}
+
 TEST_F(EnqueueMicrotest, ShmemScratchWarpSize_NvlsTermNeverWins) {
   // HONEST SCOPE: :66 gates the NVLS term on `cudaArch >= 900`, but that gate is
   // an EQUIVALENT MUTANT today. ncclNvlsUnrollBytes is the constant 4*16 for

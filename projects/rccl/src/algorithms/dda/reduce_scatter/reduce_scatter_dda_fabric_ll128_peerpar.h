@@ -12,12 +12,12 @@
 
 #pragma once
 
-#include "../../../include/nccl_device/rccl_arch.h"
 #include <cstddef>
 #include <cstdint>
 
 #include <hip/hip_runtime.h>
 
+#include "../../../include/nccl_device/rccl_arch.h"
 #include "algorithms/dda/device/CollCommon.h"
 #include "algorithms/dda/device/CollCommon_ll128.h"
 #include "algorithms/dda/reduce_scatter/reduce_scatter_dda_fabric_ll128.h"
@@ -76,7 +76,7 @@ __device__ __forceinline__ DdaLL128RsPeerPos ddaLL128RsPeerPos(int nRanks) {
   DdaLL128RsPeerPos p;
   const int tid = threadIdx.x;
   p.lane = tid % kDdaLL128Warp;
-#if IS_GFX125X
+#if RCCL_IS_GFX125X()
   // Wave32: a warp is one wave, so its index is wave-uniform and the scratch addresses stay scalar.
   p.warp = __builtin_amdgcn_readfirstlane(tid / kDdaLL128Warp);
 #else
