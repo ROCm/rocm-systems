@@ -178,6 +178,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed `amd-smi set --clk-level` accepting one level too many while the GPU is idle**.  
+  - A GPU in deep sleep lists its sleep frequency ahead of the settable levels and it was counted as a level, so the valid range was one level wider while idle (for example `sclk` 0-2 instead of 0-1 on MI455X). Setting the extra level failed, or was skipped without an error when given with a valid level. The Python `amdsmi_get_clk_freq()` now returns `has_deep_sleep`.
+
 - **Fixed ``amd-smi monitor --gpu-board-temps`` and ``--base-board-temps`` showing temperatures under the wrong sensor**.  
   - The column headers were sorted by name while the values were not, so each temperature appeared under another sensor's name. JSON and CSV output were not affected.
 - **Fixed `amdsmi_get_energy_count()` reporting energy about 0.27% too high**.
