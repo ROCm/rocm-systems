@@ -36,7 +36,7 @@ template <int Lanes, typename Call> void check_relative_move(Call call, Relative
         int source_register = a_offset < 6 ? int(a_offset) : 0;
         for (int lane = 0; lane < Lanes; ++lane) {
           int source = lane;
-          if (!((mode & (RJ_ARITH_DPP8 | RJ_ARITH_DPP16))
+          if (!((mode & (RJ_INTERNAL_ARITH_DPP8 | RJ_INTERNAL_ARITH_DPP16))
                     ? rocjitsu::arith::test::dpp_source(mode, exec_mask, lane, source)
                     : bool((exec_mask >> lane) & 1))) {
             continue;
@@ -46,7 +46,7 @@ template <int Lanes, typename Call> void check_relative_move(Call call, Relative
                                                 input.v[destination][lane], mode, false);
         }
       },
-      RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_ABS_A);
+      RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_ABS_A);
 }
 
 // Check swaps separately: an out-of-bank source suppresses both writes.
@@ -71,7 +71,7 @@ template <int Lanes, typename Call> void check_relative_swap(Call call) {
         int source_register = int(a_offset);
         for (int lane = 0; lane < Lanes; ++lane) {
           int source = lane;
-          if (!((mode & (RJ_ARITH_DPP8 | RJ_ARITH_DPP16))
+          if (!((mode & (RJ_INTERNAL_ARITH_DPP8 | RJ_INTERNAL_ARITH_DPP16))
                     ? rocjitsu::arith::test::dpp_source(mode, exec_mask, lane, source)
                     : bool((exec_mask >> lane) & 1))) {
             continue;
@@ -85,40 +85,44 @@ template <int Lanes, typename Call> void check_relative_swap(Call call) {
 } // namespace
 
 TEST(RegisterVMovrelsB32W32, Arithmetic) {
-  check_relative_move<32>(rj_arith_v_movrels_b32_w32, Relative::Source);
+  check_relative_move<32>(rj_internal_arith_v_movrels_b32_w32, Relative::Source);
 }
 
 TEST(RegisterVMovreldB32W32, Arithmetic) {
-  check_relative_move<32>(rj_arith_v_movreld_b32_w32, Relative::Destination);
+  check_relative_move<32>(rj_internal_arith_v_movreld_b32_w32, Relative::Destination);
 }
 
 TEST(RegisterVMovrelsdB32W32, Arithmetic) {
-  check_relative_move<32>(rj_arith_v_movrelsd_b32_w32, Relative::Both);
+  check_relative_move<32>(rj_internal_arith_v_movrelsd_b32_w32, Relative::Both);
 }
 
 TEST(RegisterVMovrelsd2B32W32, Arithmetic) {
-  check_relative_move<32>(rj_arith_v_movrelsd_2_b32_w32, Relative::Split);
+  check_relative_move<32>(rj_internal_arith_v_movrelsd_2_b32_w32, Relative::Split);
 }
 
-TEST(RegisterVSwaprelB32W32, Arithmetic) { check_relative_swap<32>(rj_arith_v_swaprel_b32_w32); }
+TEST(RegisterVSwaprelB32W32, Arithmetic) {
+  check_relative_swap<32>(rj_internal_arith_v_swaprel_b32_w32);
+}
 
 TEST(RegisterVMovrelsB32W64, Arithmetic) {
-  check_relative_move<64>(rj_arith_v_movrels_b32_w64, Relative::Source);
+  check_relative_move<64>(rj_internal_arith_v_movrels_b32_w64, Relative::Source);
 }
 
 TEST(RegisterVMovreldB32W64, Arithmetic) {
-  check_relative_move<64>(rj_arith_v_movreld_b32_w64, Relative::Destination);
+  check_relative_move<64>(rj_internal_arith_v_movreld_b32_w64, Relative::Destination);
 }
 
 TEST(RegisterVMovrelsdB32W64, Arithmetic) {
-  check_relative_move<64>(rj_arith_v_movrelsd_b32_w64, Relative::Both);
+  check_relative_move<64>(rj_internal_arith_v_movrelsd_b32_w64, Relative::Both);
 }
 
 TEST(RegisterVMovrelsd2B32W64, Arithmetic) {
-  check_relative_move<64>(rj_arith_v_movrelsd_2_b32_w64, Relative::Split);
+  check_relative_move<64>(rj_internal_arith_v_movrelsd_2_b32_w64, Relative::Split);
 }
 
-TEST(RegisterVSwaprelB32W64, Arithmetic) { check_relative_swap<64>(rj_arith_v_swaprel_b32_w64); }
+TEST(RegisterVSwaprelB32W64, Arithmetic) {
+  check_relative_swap<64>(rj_internal_arith_v_swaprel_b32_w64);
+}
 
 // Separate the ISA offset limit from allocation bounds with a bank larger than 256 VGPRs.
 TEST(RegisterRelativeOffsetLimit, Arithmetic) {
@@ -127,11 +131,13 @@ TEST(RegisterRelativeOffsetLimit, Arithmetic) {
   registers.v[255][0] = 20;
   registers.v[256][0] = 30;
   for (uint32_t offset : {255U, 256U}) {
-    ASSERT_EQ(rj_arith_v_movrels_b32_w32(0, 1, 0, registers.v, registers.v, 257, 257, 1, 0, offset),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(rj_internal_arith_v_movrels_b32_w32(0, 1, 0, registers.v, registers.v, 257, 257, 1, 0,
+                                                  offset),
+              RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(registers.v[1][0], offset == 255 ? 20U : 10U);
-    ASSERT_EQ(rj_arith_v_movreld_b32_w32(0, 1, 0, registers.v, registers.v, 257, 257, 0, 0, offset),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(rj_internal_arith_v_movreld_b32_w32(0, 1, 0, registers.v, registers.v, 257, 257, 0, 0,
+                                                  offset),
+              RJ_INTERNAL_ARITH_SUCCESS);
   }
   EXPECT_EQ(registers.v[255][0], 10U);
   EXPECT_EQ(registers.v[256][0], 30U);

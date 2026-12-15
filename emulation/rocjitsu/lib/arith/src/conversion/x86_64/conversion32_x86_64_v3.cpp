@@ -21,8 +21,8 @@ void conversion32_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t mode, u
     if constexpr (Op == Conversion32::FloatToSigned || Op == Conversion32::FloatToUnsigned) {
       // Truncation maps subnormals to zero regardless of the guest flushing policy.
       // Apply source modifiers before selecting saturation and NaN results.
-      raw = (raw & V(mode & RJ_ARITH_ALU_ABS_A ? 0x7fffffffU : 0xffffffffU)) ^
-            V(mode & RJ_ARITH_ALU_NEG_A ? 0x80000000U : 0U);
+      raw = (raw & V(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? 0x7fffffffU : 0xffffffffU)) ^
+            V(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? 0x80000000U : 0U);
       auto value = _mm256_castsi256_ps(raw.bits);
       if constexpr (Op == Conversion32::FloatToSigned) {
         auto bits = _mm256_cvttps_epi32(value);
