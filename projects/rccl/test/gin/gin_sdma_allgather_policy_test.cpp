@@ -529,4 +529,64 @@ TEST(GatherPolicyEnv, ParseGatherCtasEnvHasNoAlias) {
   unsetenv(kName);
 }
 
+// ---- AllGather LL tier: tier choice, grid, slots, arch default, env cap --------
+
+TEST(AllGatherPolicyLL, CapTakesPrecedenceOverThreshold) {
+  EXPECT_EQ(allGatherTier(16384, 32768, 65536, 0, 0), AllGatherTier::LL);
+  EXPECT_EQ(allGatherTier(65536, 32768, 65536, 0, 0), AllGatherTier::LL);    // boundary, above threshold
+  EXPECT_EQ(allGatherTier(65544, 32768, 65536, 0, 0), AllGatherTier::Sdma);
+  EXPECT_EQ(allGatherTier(16392, 32768, 16384, 0, 0), AllGatherTier::Lsa);   // above cap, below threshold
+}
+
+TEST(AllGatherPolicyLL, OffOrIneligibleFallsBackToLsaSdma) {
+  EXPECT_EQ(allGatherTier(1024, 0, 65536, 0, 0), AllGatherTier::Sdma);       // threshold 0 still forces SDMA
+  EXPECT_EQ(allGatherTier(1024, 32768, 0, 0, 0), AllGatherTier::Lsa);        // cap 0: LL off
+  EXPECT_EQ(allGatherTier(0, 32768, 65536, 0, 0), AllGatherTier::Lsa);       // empty chunk
+  EXPECT_EQ(allGatherTier(1028, 32768, 65536, 0, 0), AllGatherTier::Lsa);    // not a multiple of 8 B
+  EXPECT_EQ(allGatherTier(1024, 32768, 65536, 4, 0), AllGatherTier::Lsa);    // unaligned send offset
+  EXPECT_EQ(allGatherTier(1024, 32768, 65536, 0, 12), AllGatherTier::Lsa);   // unaligned recv offset
+}
+
+TEST(AllGatherPolicyLL, OneCtaPer64PacksUpTo16) {
+  EXPECT_EQ(allGatherLLCtas(8, kAllGatherCtasUnset), 1);
+  EXPECT_EQ(allGatherLLCtas(512, kAllGatherCtasUnset), 1);
+  EXPECT_EQ(allGatherLLCtas(520, kAllGatherCtasUnset), 2);
+  EXPECT_EQ(allGatherLLCtas(4096, kAllGatherCtasUnset), 8);
+  EXPECT_EQ(allGatherLLCtas(8192, kAllGatherCtasUnset), kAllGatherCtasLLMax);
+  EXPECT_EQ(allGatherLLCtas(65536, kAllGatherCtasUnset), kAllGatherCtasLLMax);
+}
+
+TEST(AllGatherPolicyLL, EnvPinClampedToLLPool) {
+  EXPECT_EQ(allGatherLLCtas(16384, 2), 2);
+  EXPECT_EQ(allGatherLLCtas(16384, 64), kAllGatherCtasLLMax);
+  EXPECT_EQ(allGatherLLCtas(16384, 0), kAllGatherCtasLLMax);                 // 0 is "not pinned"
+}
+
+TEST(AllGatherPolicyLL, SlotsCoverEveryPeerAtFullBlock) {
+  EXPECT_EQ(allGatherLLSlots(8), 8 * kAllGatherLLThreads);
+  EXPECT_EQ(allGatherLLSlots(32), 32 * kAllGatherLLThreads);
+}
+
+TEST(AllGatherPolicyLL, ArchDefaultOnlyOnGfx1250) {
+  EXPECT_EQ(allGatherArchLLMaxBytes("gfx1250"), kAllGatherLLMaxBytes);
+  EXPECT_EQ(allGatherArchLLMaxBytes("gfx1250-strict"), kAllGatherLLMaxBytes);
+  EXPECT_EQ(allGatherArchLLMaxBytes("gfx950"), 0u);
+  EXPECT_EQ(allGatherArchLLMaxBytes("gfx942:sramecc+:xnack-"), 0u);
+  EXPECT_EQ(allGatherArchLLMaxBytes(nullptr), 0u);
+}
+
+TEST(AllGatherPolicyLL, EnvCapOverridesArchDefaultWithinMax) {
+  EXPECT_STREQ(kAllGatherLLMaxBytesEnv, "NCCL_GIN_ANVIL_ALLGATHER_LL_MAX_BYTES");
+  unsetenv(kAllGatherLLMaxBytesEnv);
+  EXPECT_EQ(resolveLLMaxBytesFromEnv(kAllGatherLLMaxBytes), kAllGatherLLMaxBytes);
+  EXPECT_EQ(resolveLLMaxBytesFromEnv(0), 0u);
+  setenv(kAllGatherLLMaxBytesEnv, "0", 1);
+  EXPECT_EQ(resolveLLMaxBytesFromEnv(kAllGatherLLMaxBytes), 0u);
+  setenv(kAllGatherLLMaxBytesEnv, "8K", 1);
+  EXPECT_EQ(resolveLLMaxBytesFromEnv(0), 8192u);                            // turns LL on off-table
+  setenv(kAllGatherLLMaxBytesEnv, "1M", 1);
+  EXPECT_EQ(resolveLLMaxBytesFromEnv(0), kAllGatherLLMaxBytes);             // capped
+  unsetenv(kAllGatherLLMaxBytesEnv);
+}
+
 }  // namespace
