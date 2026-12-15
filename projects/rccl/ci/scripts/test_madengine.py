@@ -766,7 +766,10 @@ def get_rccl_fingerprint(rccl_lib: Path) -> dict:
         return fp
     resolved = rccl_lib.resolve()
     fp["size"] = resolved.stat().st_size
-    fp["md5"] = hashlib.md5(resolved.read_bytes()).hexdigest()
+    # usedforsecurity=False: this md5 tells one librccl.so from another in the
+    # logs and the A/B report, it guards nothing. Without it the repository's
+    # bandit gate fails the file on B324.
+    fp["md5"] = hashlib.md5(resolved.read_bytes(), usedforsecurity=False).hexdigest()
     try:
         result = subprocess.run(
             ["strings", str(resolved)],
