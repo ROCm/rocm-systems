@@ -2447,8 +2447,9 @@ int rj_arith_v_cmpx_t_f64_w64_gfx1150(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint64_t *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *trapsts);
-// Gfx908/gfx942 floating predicates have the same numeric mask and operand layout as their
-// unsuffixed counterparts, for Wave64 only. No other FP causes are produced. Numeric-only modes
+// Gfx908/gfx90a (CDNA1/CDNA2) floating predicates have the same numeric mask and operand layout as
+// their unsuffixed counterparts, for Wave64 only; gfx942 and gfx950 callers should use the
+// calibrated _gfx950 floating predicates below. No other FP causes are produced. Numeric-only modes
 // leave TRAPSTS untouched. bit_exact_strict_with_fp_status rejects before accessing operands or
 // outputs. Numeric masks and NaN classification complete before output stores; D or TRAPSTS may
 // overlap sources. Otherwise constants and empty EXEC do not read inputs. No new empirical
@@ -3419,6 +3420,7 @@ int rj_arith_v_cmpx_t_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t
                                     uint64_t *d, const uint32_t *const *a, const uint32_t *const *b,
                                     uint32_t *trapsts);
 
+// Calibrated CDNA3/CDNA4 (gfx942/gfx950) floating predicates.
 // RJ_ARITH_FP_DX10_CLAMP_OFF selects guest MODE.DX10_CLAMP == 0: when clear (DX10_CLAMP == 1),
 // TRAPSTS exception reporting is suppressed; when set (DX10_CLAMP == 0), mode 3 accumulates
 // INVALID (signaling NaN, or any NaN with CLAMP) and INPUT_DENORM (unflushed finite subnormal

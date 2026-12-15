@@ -5410,7 +5410,11 @@ TEST(WaitcheckTest, PreGfx12FlatReadsItsAddressBeforeCounterCapacityRetirement) 
     program.push_back((dest << 24) | 0x007F0002u); // v{dest}, v[2:3], off
   }
   const auto flat_offset = program.size() * sizeof(uint32_t);
-  program.insert(program.end(), {0xDC500000u, 0x0000000Cu}); // flat_load_dword v0, v[12:13]
+  auto waited = program;
+  waited.push_back(0xBF8C0070u);                            // vmcnt(0) lgkmcnt(0)
+  constexpr std::array flat_load{0xDC500000u, 0x0000000Cu}; // flat_load_dword v0, v[12:13]
+  append_inst(program, flat_load);
+  append_inst(waited, flat_load);
   for (auto arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
     SCOPED_TRACE(arch);
     const auto report = analyze_waitcnts(program, arch);
@@ -5419,8 +5423,6 @@ TEST(WaitcheckTest, PreGfx12FlatReadsItsAddressBeforeCounterCapacityRetirement) 
     EXPECT_EQ(report.diagnostics.front().counter, WaitCounterKind::Load);
     EXPECT_EQ(report.diagnostics.front().access, WaitcheckAccessKind::Use);
     EXPECT_EQ(report.diagnostics.front().section_offset, flat_offset);
-    auto waited = program;
-    waited.insert(waited.end() - 2, 0xBF8C0070u); // vmcnt(0) lgkmcnt(0)
     const auto safe = analyze_waitcnts(waited, arch);
     ASSERT_TRUE(safe.supported && safe.complete) << safe.analysis_error;
     EXPECT_TRUE(safe.diagnostics.empty()) << diagnostic_summary(safe);

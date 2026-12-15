@@ -140,6 +140,7 @@ jobs:
           ref: 591ab9b6f6ae4b18291fa02505f140dac281267f # 2026-12-11
           sparse-checkout: build_tools/github_actions
           sparse-checkout-cone-mode: true
+          persist-credentials: false
 
       - name: Evaluate workflow results
         env:
