@@ -100,6 +100,24 @@ class BlitSdmaBase : public core::Blit {
   virtual bool PlatformAtomicSupport() const = 0;
   virtual bool IsGfx125Plus() const = 0;
 
+  /// @brief True when a wait on (value, mask) fits one poll packet on this engine.
+  bool MemoryWaitEncodable(uint64_t value, uint64_t mask) const {
+    if (IsGfx125Plus()) return true;
+    bool low_only, high_only;
+    ClassifyMemoryWaitDword(value, mask, &low_only, &high_only);
+    return low_only || high_only;
+  }
+
+ protected:
+  /// @brief Shared with MemoryWaitEncodable so the POLL_REGMEM one-dword rule cannot drift:
+  /// without the GFX12.5 64-bit poll, the masked compare must fit entirely in one 32-bit half.
+  static void ClassifyMemoryWaitDword(uint64_t value, uint64_t mask, bool* low_only,
+                                      bool* high_only) {
+    *low_only = (mask >> 32) == 0 && (value >> 32) == 0;
+    *high_only = static_cast<uint32_t>(mask) == 0 && static_cast<uint32_t>(value) == 0;
+  }
+
+ public:
   /// @brief Largest destination count the multicast packet can describe.  Its
   /// num_of_destination field is 10 bits holding (count - 1), so 1024 is the
   /// most that encodes without truncating the field and corrupting the packet.
