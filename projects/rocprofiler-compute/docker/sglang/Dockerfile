@@ -85,10 +85,8 @@ RUN git clone --filter=blob:none https://github.com/sgl-project/sglang.git /opt/
     /rocm-venv/bin/pip install -c /tmp/keep.txt -e "python[srt_hip]"
 
 COPY projects/rocprofiler-compute/docker/setup-rocprofiler-compute-develop.sh /usr/local/bin/setup-rocprofiler-compute-develop.sh
-COPY projects/rocprofiler-compute/docker/sglang-benchmarks /opt/sglang-benchmarks
 RUN mkdir -p /results /models && \
-    chmod +x /usr/local/bin/setup-rocprofiler-compute-develop.sh \
-        /opt/sglang-benchmarks/profile-sglang.sh
+    chmod +x /usr/local/bin/setup-rocprofiler-compute-develop.sh
 
 WORKDIR /opt/sglang-benchmarks
 ENTRYPOINT ["/usr/local/bin/setup-rocprofiler-compute-develop.sh"]
