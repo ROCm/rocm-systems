@@ -395,10 +395,15 @@ class TestOpenMPInitDeadlock(RocprofsysTest):
     30-second timeout.
     """
 
+    PASS_REGEX = (
+        r"\[openmp-init-deadlock\] omp_get_num_places\(\)=\d+",
+        r"\[openmp-init-deadlock\] omp_get_num_threads\(\)=\d+",
+    )
+
     @pytest.mark.parametrize("mode", ["baseline", "sys_run", "sampling"])
     def test(self, mode, ompt_base_env):
         result = self.run_test(mode, "openmp-init-deadlock", env=ompt_base_env)
-        self.assert_regex(result)
+        self.assert_regex(result, pass_regex=self.PASS_REGEX)
 
 
 # ============================================================================
