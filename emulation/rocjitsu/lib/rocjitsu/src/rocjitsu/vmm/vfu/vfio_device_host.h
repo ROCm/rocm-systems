@@ -169,8 +169,11 @@ public:
   /// client sends its own commands on. Until a client negotiates twin_socket,
   /// a client command can cross the store: QEMU performs the write before
   /// replying, so the crossed store may already have been performed although
-  /// it is reported as a fault, and this host retires the connection, since
-  /// its framing can no longer be trusted. A client that negotiates a transfer
+  /// it is reported as a fault. A crossed command cannot be told from a
+  /// client's refusal, so this host ends the connection after any store that
+  /// is not reported performed, discarding what the client had queued. A
+  /// device that shares a BAR by descriptor is not served again after that:
+  /// see @ref run. A client that negotiates a transfer
   /// limit under the width of a store splits it across that many messages
   /// instead of refusing it; this host cannot see that limit and so cannot
   /// detect or prevent the split.
@@ -242,10 +245,10 @@ public:
   /// about to reply normally is unaffected beyond that: the connection ends
   /// either way once this host is torn down.
   ///
-  /// Also used when a store's reply cannot be trusted to still be framed
-  /// correctly -- a client command that crossed it leaves bytes on the wire
-  /// libvfio-user did not account for -- so the session is retired rather
-  /// than left to misread them as a later command.
+  /// This reaches only the socket the client connected on. A client that
+  /// negotiated twin_socket receives stores on a second socket the library
+  /// does not expose, so a store such a client leaves unanswered is not
+  /// interrupted, and stopping the server waits for it.
   ///
   /// Harmless when no client is connected or none is blocked.
   void force_disconnect() noexcept;
@@ -339,6 +342,12 @@ private:
   [[nodiscard]] bool
   finish_session_reset(simdojo::ResetKind kind,
                        std::shared_ptr<simdojo::PciTransportSession> closing_session);
+  /// @brief End a connection whose message stream can no longer be trusted.
+  /// @details The caller holds @ref vfu_mutex_ and @ref state_mutex_. Shuts
+  /// the socket down and discards everything the client had queued on it, so
+  /// the serving thread's next read is an end-of-file, which the library
+  /// handles as a lost connection. Until then DMA is refused as unavailable.
+  void retire_session_locked();
   [[nodiscard]] bool target_quiesce_drained() const noexcept;
   void end_target_quiesce() noexcept;
 
@@ -402,11 +411,12 @@ private:
   /// @details Independent of @ref vfu_mutex_ and @ref state_mutex_ so @ref
   /// force_disconnect can reach it from any thread, including one blocked
   /// inside the library holding @ref vfu_mutex_. Set after a successful
-  /// attach and cleared with @ref attached_; a stale value past that point
-  /// names a socket this host no longer owns, which @ref force_disconnect
-  /// tolerates (shutdown(2) on a closed or reused descriptor either fails
-  /// harmlessly or reaches something this host no longer cares about).
+  /// attach and cleared when the library reports the connection lost, which
+  /// is before it closes the socket.
   std::atomic<int> connected_fd_{-1};
+
+  /// @brief Set by @ref retire_session_locked until the connection is gone.
+  bool session_retired_ = false;
 
   /// @brief The windows the client has shared, with the host address of each
   ///        one a copy may reach directly.

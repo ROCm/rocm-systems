@@ -506,7 +506,7 @@ int run_vfio_server_impl(const std::string &config_path,
             "vfu: experimental message stores are on. A register store shares the socket with "
             "the client's own commands until the client negotiates twin_socket: one that crosses "
             "a client command is reported as a fault, may already have been performed, and "
-            "ends the connection");
+            "ends the connection, as does any store the client refuses");
       }
       if (!hosts.back()->build()) {
         status = 1;

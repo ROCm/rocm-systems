@@ -60,7 +60,14 @@ constexpr std::chrono::seconds kDeadline{30};
 // specification lays them out.
 constexpr uint16_t kCmdVersion = 1;
 constexpr uint16_t kCmdDmaMap = 2;
+constexpr uint16_t kCmdRegionRead = 9;
 constexpr uint16_t kCmdDmaWrite = 12;
+/// @brief The region index of PCI configuration space.
+constexpr uint32_t kConfigRegion = 7;
+
+/// @brief Ordinary guest RAM, which a client shares with a descriptor.
+constexpr uint64_t kGuestRam = 0x100000;
+constexpr uint64_t kGuestRamLength = 0x1000;
 constexpr uint32_t kFlagReply = 0x1;
 constexpr uint32_t kFlagError = 0x20;
 constexpr uint32_t kDmaRegionRead = 1U << 0;
@@ -86,6 +93,12 @@ struct [[gnu::packed]] DmaMap {
   uint64_t offset;
   uint64_t addr;
   uint64_t size;
+};
+
+struct [[gnu::packed]] RegionAccess {
+  uint64_t offset;
+  uint32_t region;
+  uint32_t count;
 };
 
 struct [[gnu::packed]] DmaAccess {
@@ -133,12 +146,10 @@ public:
   }
 
   /// @brief Announce [@p addr, @p addr + @p size) with no descriptor behind it.
-  [[nodiscard]] testing::AssertionResult announce(uint64_t addr, uint64_t size) {
-    const DmaMap map{.argsz = sizeof(DmaMap),
-                     .flags = kDmaRegionRead | kDmaRegionWrite,
-                     .offset = 0,
-                     .addr = addr,
-                     .size = size};
+  [[nodiscard]] testing::AssertionResult
+  announce(uint64_t addr, uint64_t size, uint32_t flags = kDmaRegionRead | kDmaRegionWrite) {
+    const DmaMap map{
+        .argsz = sizeof(DmaMap), .flags = flags, .offset = 0, .addr = addr, .size = size};
     return command(kCmdDmaMap, std::as_bytes(std::span(&map, 1)));
   }
 
@@ -173,6 +184,20 @@ public:
 
   /// @brief Close the connection on the next store instead of answering it.
   void hang_up_on_stores() { hanging_up_.store(true, std::memory_order_release); }
+
+  /// @brief Answer the next store correctly, but only after a guest RAM map
+  /// that carries a descriptor, and follow the reply with a config read.
+  /// @details What QEMU does when the guest maps RAM while a doorbell is
+  /// rung. The server reads the map's header in place of the reply, and the
+  /// map's body, the reply and the read are left queued behind it.
+  void bury_reply_under_commands() { burying_.store(true, std::memory_order_release); }
+
+  /// @brief How many bytes the server sent after the buried reply, once it
+  /// has closed the connection; nothing until then.
+  [[nodiscard]] std::optional<std::size_t> sent_after_buried_reply() const {
+    const std::lock_guard lock(mutex_);
+    return sent_after_buried_reply_;
+  }
 
   /// @brief Receive the next store and never answer it or close the
   /// connection, as a client that paused (not disconnected) would.
@@ -263,8 +288,8 @@ private:
     return reply_to(cmd, header.msg_id);
   }
 
-  [[nodiscard]] testing::AssertionResult command_with_fd(uint16_t cmd, std::span<const std::byte> body,
-                                                         int fd) {
+  [[nodiscard]] testing::AssertionResult command_with_fd(uint16_t cmd,
+                                                         std::span<const std::byte> body, int fd) {
     const Header header{.msg_id = next_id_++,
                         .cmd = cmd,
                         .msg_size = static_cast<uint32_t>(sizeof(Header) + body.size()),
@@ -351,6 +376,10 @@ private:
         (void)send(rogue, {});
         return;
       }
+      if (is_store && burying_.load(std::memory_order_acquire)) {
+        bury(reply, access);
+        return;
+      }
       if (hangs_up) {
         // The descriptor stays open for the destructor to close.
         (void)::shutdown(fd_, SHUT_RDWR);
@@ -367,8 +396,54 @@ private:
     }
   }
 
+  void bury(Header reply, const DmaAccess &access) {
+    const int ram = ::memfd_create("rj-vfu-guest-ram", 0);
+    if (ram < 0 || ::ftruncate(ram, static_cast<off_t>(kGuestRamLength)) != 0) {
+      return;
+    }
+    const DmaMap map{.argsz = sizeof(DmaMap),
+                     .flags = kDmaRegionRead | kDmaRegionWrite,
+                     .offset = 0,
+                     .addr = kGuestRam,
+                     .size = kGuestRamLength};
+    const Header map_header{.msg_id = next_id_++,
+                            .cmd = kCmdDmaMap,
+                            .msg_size = sizeof(Header) + sizeof(DmaMap),
+                            .flags = 0,
+                            .error_no = 0};
+    (void)send_with_fd(map_header, std::as_bytes(std::span(&map, 1)), ram);
+    (void)::close(ram);
+
+    reply.msg_size += sizeof(access);
+    (void)send(reply, std::as_bytes(std::span(&access, 1)));
+
+    const RegionAccess read{.offset = 0, .region = kConfigRegion, .count = 4};
+    const Header read_header{.msg_id = next_id_++,
+                             .cmd = kCmdRegionRead,
+                             .msg_size = sizeof(Header) + sizeof(RegionAccess),
+                             .flags = 0,
+                             .error_no = 0};
+    (void)send(read_header, std::as_bytes(std::span(&read, 1)));
+
+    // Everything the server sends from here on answers something it should
+    // never have dispatched.
+    std::size_t sent = 0;
+    std::array<std::byte, 256> bytes{};
+    while (wait_readable(kDeadline)) {
+      const ssize_t got = ::recv(fd_, bytes.data(), bytes.size(), 0);
+      if (got <= 0) {
+        const std::lock_guard lock(mutex_);
+        sent_after_buried_reply_ = sent;
+        return;
+      }
+      sent += static_cast<std::size_t>(got);
+    }
+  }
+
   int fd_ = -1;
   uint16_t next_id_ = 1;
+  std::atomic<bool> burying_{false};
+  std::optional<std::size_t> sent_after_buried_reply_;
   std::atomic<bool> refusing_{false};
   std::atomic<int> refuse_error_no_{ENODEV};
   std::atomic<bool> hanging_up_{false};
@@ -507,9 +582,17 @@ TEST_F(VfioDeviceHostMessageStore, AStoreOutsideEveryWindowStaysAFault) {
 TEST_F(VfioDeviceHostMessageStore, AStoreTheClientRefusesIsAFault) {
   client_.refuse_stores();
   const uint32_t value = 1;
-  EXPECT_FALSE(store(kDoorbell, std::as_bytes(std::span(&value, 1))));
+  EXPECT_EQ(store_outcome(kDoorbell, std::as_bytes(std::span(&value, 1))),
+            simdojo::DmaAccessOutcome::Faulted);
   EXPECT_EQ(client_.asked(), 1u);
   EXPECT_TRUE(client_.performed().empty());
+
+  // A refusal reads the same as a client command that crossed the reply, so
+  // the connection ends after it and nothing more is sent on it.
+  EXPECT_EQ(store_outcome(kDoorbell, std::as_bytes(std::span(&value, 1))),
+            simdojo::DmaAccessOutcome::Unavailable);
+  EXPECT_EQ(client_.asked(), 1u);
+  EXPECT_TRUE(wait_for([this] { return host_->client_snapshot().completed_disconnects == 1; }));
 }
 
 // The library resets a connection it finds lost while it waits for the reply,
@@ -541,14 +624,57 @@ TEST_F(VfioDeviceHostMessageStore, AClientLostBeforeItsReplyFaultsTheStoreAndIsR
 // lost is a live refusal, not a disconnect, and must stay a terminal fault
 // rather than something a retrying caller treats as transient.
 TEST_F(VfioDeviceHostMessageStore,
-       ALiveRefusalNumberedEnotconnIsFaultedNotUnavailable) {  // # pre-commit: ignore
+       ALiveRefusalNumberedEnotconnIsFaultedNotUnavailable) { // # pre-commit: ignore
   client_.refuse_stores(ENOTCONN);
   const uint32_t value = 1;
   EXPECT_EQ(store_outcome(kDoorbell, std::as_bytes(std::span(&value, 1))),
-           simdojo::DmaAccessOutcome::Faulted);
+            simdojo::DmaAccessOutcome::Faulted);
   EXPECT_EQ(client_.asked(), 1u);
+}
+
+// QEMU maps guest RAM with a descriptor. If that map crosses a store's reply,
+// the server reads the map's header where it expected the reply and the rest
+// stays queued: the map's body, the reply itself, and whatever the client
+// sends next. None of it may be dispatched, or the server answers message
+// IDs taken from the middle of a message.
+TEST_F(VfioDeviceHostMessageStore, NothingBehindACrossedMapIsDispatched) {
+  client_.bury_reply_under_commands();
+  testing::internal::CaptureStderr();
+  const uint32_t value = 1;
+  const simdojo::DmaAccessOutcome outcome =
+      store_outcome(kDoorbell, std::as_bytes(std::span(&value, 1)));
+  const bool client_done =
+      wait_for([this] { return client_.sent_after_buried_reply().has_value(); });
+  const bool disconnected =
+      wait_for([this] { return host_->client_snapshot().completed_disconnects == 1; });
+  const std::string logged = testing::internal::GetCapturedStderr();
+
+  EXPECT_EQ(outcome, simdojo::DmaAccessOutcome::Faulted);
+  ASSERT_TRUE(client_done);
+  EXPECT_EQ(client_.sent_after_buried_reply(), 0u);
+  EXPECT_TRUE(disconnected);
+  // The library names each header it reads and cannot use. The server sends
+  // nothing once its socket is shut down, so this is the only sign that it
+  // read what was queued.
+  EXPECT_EQ(logged.find("vfu: msg"), std::string::npos) << logged;
+}
+
+/// @brief The same host, with the peer BAR announced read-only.
+class VfioDeviceHostMessageStoreReadOnly : public VfioDeviceHostMessageStore {
+protected:
+  void announce_windows() override {
+    ASSERT_TRUE(client_.announce(kPeerBar, kPeerBarLength, kDmaRegionRead));
+  }
+};
+
+// QEMU announces a BAR read-only when a guest IOMMU maps it that way. A store
+// to it is not the client's to perform, so it is never asked.
+TEST_F(VfioDeviceHostMessageStoreReadOnly, AStoreToAReadOnlyWindowStaysAFault) {
+  const uint32_t value = 1;
+  EXPECT_EQ(store_outcome(kDoorbell, std::as_bytes(std::span(&value, 1))),
+            simdojo::DmaAccessOutcome::Faulted);
+  EXPECT_EQ(client_.asked(), 0u);
   EXPECT_TRUE(host_->client_snapshot().attached);
-  EXPECT_EQ(host_->client_snapshot().completed_disconnects, 0u);
 }
 
 // A client command that crosses the reply leaves the byte stream desynced:
@@ -556,11 +682,11 @@ TEST_F(VfioDeviceHostMessageStore,
 // clean loss, ENOMSG or ECONNRESET, does that). The host must retire the
 // session itself, not leave it open for a later read to misparse.
 TEST_F(VfioDeviceHostMessageStore,
-       ACrossedClientCommandRetiresTheSessionInsteadOfDesyncingIt) {  // # pre-commit: ignore
+       ACrossedClientCommandRetiresTheSessionInsteadOfDesyncingIt) { // # pre-commit: ignore
   client_.cross_replies_with_a_command();
   const uint32_t value = 1;
   EXPECT_EQ(store_outcome(kDoorbell, std::as_bytes(std::span(&value, 1))),
-           simdojo::DmaAccessOutcome::Faulted);
+            simdojo::DmaAccessOutcome::Faulted);
 
   ASSERT_TRUE(wait_for([this] { return host_->client_snapshot().completed_disconnects == 1; }));
   EXPECT_FALSE(host_->client_snapshot().attached);
@@ -578,7 +704,7 @@ TEST_F(VfioDeviceHostMessageStore,
 // the lease the blocked writer holds, not wait on a client that may never
 // answer.
 TEST_F(VfioDeviceHostMessageStore,
-       ShutdownInterruptsAStoreAClientNeverAnswers) {  // # pre-commit: ignore
+       ShutdownInterruptsAStoreAClientNeverAnswers) { // # pre-commit: ignore
   client_.stall_on_stores();
   std::atomic<bool> store_returned{false};
   std::jthread writer([this, &store_returned] {
@@ -610,15 +736,17 @@ TEST_F(VfioDeviceHostMessageStore,
     host_->detach();
     detach_returned.store(true, std::memory_order_release);
   });
-  EXPECT_TRUE(wait_for([&detach_returned] { return detach_returned.load(std::memory_order_acquire); }))
-      << "detach() did not return while a message store was outstanding";
-  EXPECT_TRUE(wait_for([&store_returned] { return store_returned.load(std::memory_order_acquire); }));
+  EXPECT_TRUE(wait_for([&detach_returned] {
+    return detach_returned.load(std::memory_order_acquire);
+  })) << "detach() did not return while a message store was outstanding";
+  EXPECT_TRUE(
+      wait_for([&store_returned] { return store_returned.load(std::memory_order_acquire); }));
 }
 
 // Announced before answer_stores() starts (see announce_windows()), since a
 // descriptor rides along with this one and the reply to it must not race the
 // background thread that answers ordinary stores.
-class VfioDeviceHostMessageStoreWithFileIoWindow  // # pre-commit: ignore
+class VfioDeviceHostMessageStoreWithFileIoWindow // # pre-commit: ignore
     : public VfioDeviceHostMessageStore {
 protected:
   void announce_windows() override {
@@ -648,8 +776,8 @@ protected:
 // announced with no descriptor at all. A register-width store to either
 // therefore takes the same path, documented in qemu-vfio.md; this proves it
 // rather than leaving the broadened scope asserted only in prose.
-TEST_F(VfioDeviceHostMessageStoreWithFileIoWindow,  // # pre-commit: ignore
-       ARegisterStoreToAFileIoWindowIsAlsoSentAsAMessage) {  // # pre-commit: ignore
+TEST_F(VfioDeviceHostMessageStoreWithFileIoWindow,          // # pre-commit: ignore
+       ARegisterStoreToAFileIoWindowIsAlsoSentAsAMessage) { // # pre-commit: ignore
   const uint32_t value = 0xfeedfaceU;
   ASSERT_TRUE(store(kFileIoWindow + 0x8, std::as_bytes(std::span(&value, 1))));
 

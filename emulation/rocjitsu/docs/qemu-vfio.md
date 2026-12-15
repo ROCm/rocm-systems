@@ -101,9 +101,13 @@ default every access to it is a fault.
 `x-peer-mmio` is not part of the QEMU 10.1 recipe below: it is a separate,
 experimental, not-yet-upstreamed series (`sbates130272/qemu`, branch
 `feat/vfio-user-peer-mmio-master`), and the results this guide draws on used
-its revision `9ff9d8244030`. Build that revision
-the same way as the recipe below, and add `-global vfio-user-pci.x-peer-mmio=on`
-to the QEMU command line.
+its revision `9ff9d8244030`. From the recipe below, reuse only the `configure`
+and `ninja` steps on a checkout of that revision. Skip
+`scripts/apply-qemu-pcie-fixes.sh`: it exits unless the checkout is the 10.1.0
+commit, and its patches are written against that tree. The branch is based on
+upstream master, which already has the `x-pci-class-code` property the first
+patch adds; the XIO3130 and AtomicOp patches are not ported to it. Then add
+`-global vfio-user-pci.x-peer-mmio=on` to the QEMU command line.
 
 Started with `--vfio-experimental-message-stores`, the host sends a naturally
 aligned store of one, two, four or eight bytes that lies inside such a window
@@ -118,14 +122,32 @@ socket the client sends its own commands on. Separating the two is what the
 protocol's `twin_socket` capability is for, and QEMU's client does not
 negotiate it. If a client command, such as a PCI config read, reaches the
 server while it waits for the reply, the server reads that command in place of
-the reply. The store is then reported as a fault, and the server ends that
-connection rather than keep reading a byte stream it can no longer frame
-correctly: it logs `the client refused a 4-byte store ... Protocol error` and
-QEMU logs `unexpected reply`. A later client can still connect. QEMU performs
-the write before it replies, so a store reported as a fault may already have
-reached the device. This needs no second queue or second kernel: one GPU
-kernel ringing a doorbell while the guest touches the GPU's own registers is
-enough. Treat any run with the option on as able to end a connection this way.
+the reply, and the rest of that command and the reply itself stay queued
+behind it. QEMU performs the write before it replies, so a store reported as a
+fault may already have reached the device. This needs no second queue or
+second kernel: one GPU kernel ringing a doorbell while the guest touches the
+GPU's own registers, or maps memory, is enough.
+
+The server cannot tell that case from a client that refused the store, because
+libvfio-user reports the client's error number the same way as its own. So it
+treats every store the client does not report performed alike: the store is a
+fault, the server discards whatever the client had queued, and it ends the
+connection. That includes a plain refusal, such as QEMU's `EFAULT` for a write
+the target device rejects. The server logs `a 4-byte store to ... was not
+performed` followed by `ending the connection`, and QEMU logs `unexpected
+reply` or loses the device. Treat any run with the option on as able to end
+this way.
+
+After the connection ends, restart rocjitsu before starting QEMU again. A GPU
+shares its VRAM BAR with the client by descriptor, and a function that does so
+serves one client only: the server logs `serving ends here` and stays running,
+but accepts no new connection on that socket.
+
+Stopping the server interrupts a store the client has left unanswered by
+shutting down the socket the client connected on. A client that negotiates
+`twin_socket` receives stores on a second socket that libvfio-user does not
+expose, so with such a client an unanswered store is not interrupted and the
+server does not stop until the client answers or closes that socket.
 
 Two more limits come from what this host cannot see, rather than from sharing
 one socket. Upstream libvfio-user gives the host no way to tell a window the
