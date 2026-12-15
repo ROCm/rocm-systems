@@ -12,9 +12,9 @@ services:
       - seccomp:unconfined
     ipc: host
     volumes:
-      - ${BENCHMARK_RESULTS:-../benchmark-results}:/results
-      - ${MODELS:-../models}:/models
-      - ${VLLM_CACHE:-../vllm-cache}:/root/.cache
+      - ${MODELS_HOST}:/models
+      - ${RESULTS_HOST}:/results
+      - ${CACHE_HOST}:/root/.cache
       - ../../sample/vllm:/opt/vllm-benchmarks
       - ${ROCPROFILER_COMPUTE_INSTALL:-../rocprofiler-compute-install}:/opt/rocprofiler-compute
       - ${ROCPROFILER_COMPUTE_SRC:-../rocprofiler-compute-src}:/src/rocm-systems
