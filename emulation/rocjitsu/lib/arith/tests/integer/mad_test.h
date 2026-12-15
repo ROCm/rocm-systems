@@ -21,9 +21,10 @@ template <int Lanes, int Operands, typename Call> void check_mad(Call call, Mad 
       [=]([[maybe_unused]] uint32_t a, [[maybe_unused]] uint32_t b, [[maybe_unused]] uint32_t c,
           [[maybe_unused]] uint32_t d, [[maybe_unused]] uint32_t mode,
           [[maybe_unused]] int lane) { return integer_mad_reference(operation, a, b, c, mode); },
-      RJ_ARITH_ALU_CLAMP | (operation == Mad::U16 || operation == Mad::I16
-                                ? RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B
-                                : 0),
+      RJ_INTERNAL_ARITH_ALU_CLAMP |
+          (operation == Mad::U16 || operation == Mad::I16
+               ? RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_B
+               : 0),
       false);
 }
 

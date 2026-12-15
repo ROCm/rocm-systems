@@ -22,7 +22,7 @@ template <int K, int ABlockLanes>
 bool mfma_reduce_bf16_batch4(uint64_t controls, uint32_t *const *d, const uint32_t (*left)[64],
                              const uint32_t (*right)[64], const uint32_t *const *c,
                              uint64_t flags) {
-  const bool clamp_overflow = (flags & RJ_ARITH_FP16_OVFL) != 0;
+  const bool clamp_overflow = (flags & RJ_INTERNAL_ARITH_FP16_OVFL) != 0;
 
   constexpr int pair_planes = K / 2;
   __m512 acc[4][4];
@@ -85,7 +85,7 @@ bool mfma_reduce_bf16_batch4(uint64_t controls, uint32_t *const *d, const uint32
 template <int K, int ABlockLanes>
 bool mfma_reduce_bf16_16x16(uint64_t controls, uint32_t *const *d, const uint32_t (*left)[64],
                             const uint32_t (*right)[64], const uint32_t *const *c, uint64_t flags) {
-  const bool clamp_overflow = (flags & RJ_ARITH_FP16_OVFL) != 0;
+  const bool clamp_overflow = (flags & RJ_INTERNAL_ARITH_FP16_OVFL) != 0;
 
   constexpr int pair_planes = K / 8;
   __m512 acc[16];
@@ -153,7 +153,7 @@ bool mfma_reduce_bf16_16x16(uint64_t controls, uint32_t *const *d, const uint32_
 template <int M, int K, int Batch, int ABlockLanes>
 bool mfma_reduce_bf16_tiled(uint64_t controls, uint32_t *const *d, const uint32_t (*left)[64],
                             const uint32_t (*right)[64], const uint32_t *const *c, uint64_t flags) {
-  const bool clamp_overflow = (flags & RJ_ARITH_FP16_OVFL) != 0;
+  const bool clamp_overflow = (flags & RJ_INTERNAL_ARITH_FP16_OVFL) != 0;
 
   constexpr int registers = M * M * Batch / 64;
   constexpr int per_lane = K / (64 / (M * Batch));

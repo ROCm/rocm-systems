@@ -123,20 +123,22 @@ Mask float_compare_x86_64_v3(uint32_t mode, bool flush, const uint32_t *const *a
   for (int lane = 0; lane < int(sizeof(Mask) * 8); lane += lanes) {
     auto av = L::load(a, lane), bv = L::load(b, lane);
     if constexpr (Bits == 16) {
-      av = L::band(_mm256_srl_epi32(av, _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0)),
-                   L::set(65535));
-      bv = L::band(_mm256_srl_epi32(bv, _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_B ? 16 : 0)),
-                   L::set(65535));
+      av = L::band(
+          _mm256_srl_epi32(av, _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0)),
+          L::set(65535));
+      bv = L::band(
+          _mm256_srl_epi32(bv, _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0)),
+          L::set(65535));
     }
     if constexpr (Predicate == CompareOrdered || Predicate == CompareUnordered) {
       // Classify raw encodings: sign and denormal controls cannot change NaN-ness.
       result |= Mask(L::mask(L::gt(L::band(av, mag), inf)) | L::mask(L::gt(L::band(bv, mag), inf)))
                 << lane;
     } else {
-      av = L::band(av, L::set(mode & RJ_ARITH_ALU_ABS_A ? magnitude : UINT64_MAX));
-      bv = L::band(bv, L::set(mode & RJ_ARITH_ALU_ABS_B ? magnitude : UINT64_MAX));
-      av = L::bxor(av, L::set(mode & RJ_ARITH_ALU_NEG_A ? sign : 0));
-      bv = L::bxor(bv, L::set(mode & RJ_ARITH_ALU_NEG_B ? sign : 0));
+      av = L::band(av, L::set(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? magnitude : UINT64_MAX));
+      bv = L::band(bv, L::set(mode & RJ_INTERNAL_ARITH_ALU_ABS_B ? magnitude : UINT64_MAX));
+      av = L::bxor(av, L::set(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? sign : 0));
+      bv = L::bxor(bv, L::set(mode & RJ_INTERNAL_ARITH_ALU_NEG_B ? sign : 0));
       if (flush) {
         av = L::select(L::eq(L::band(av, inf), zero), av, L::band(av, sign_bit));
         bv = L::select(L::eq(L::band(bv, inf), zero), bv, L::band(bv, sign_bit));

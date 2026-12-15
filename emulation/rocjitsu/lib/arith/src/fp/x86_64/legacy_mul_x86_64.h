@@ -40,10 +40,12 @@ inline __m256 scale_omod(__m256 value, uint32_t instruction_flags, unsigned roun
 // Apply source sign controls and the guest input-denormal policy.
 inline __m256 legacy_mul_input(const uint32_t *p, uint32_t mode, uint64_t flags) {
   auto bits = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(p));
-  bits = _mm256_and_si256(bits, _mm256_set1_epi32(mode & RJ_ARITH_ALU_ABS_A ? INT32_MAX : -1));
-  bits = _mm256_xor_si256(bits, _mm256_set1_epi32(mode & RJ_ARITH_ALU_NEG_A ? INT32_MIN : 0));
+  bits = _mm256_and_si256(bits,
+                          _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? INT32_MAX : -1));
+  bits =
+      _mm256_xor_si256(bits, _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? INT32_MIN : 0));
   auto value = _mm256_castsi256_ps(bits);
-  return flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS ? flush_denorm_f32(value) : value;
+  return flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS ? flush_denorm_f32(value) : value;
 }
 
 // Finish a rounded product, preserving the legacy zero-product and OMOD rules.
@@ -53,14 +55,14 @@ inline __m256i legacy_mul_finish(__m256 value, __m256 x, __m256 y, uint64_t flag
   auto zero = _mm256_or_ps(_mm256_cmp_ps(x, _mm256_setzero_ps(), _CMP_EQ_OQ),
                            _mm256_cmp_ps(y, _mm256_setzero_ps(), _CMP_EQ_OQ));
   value = _mm256_andnot_ps(zero, value);
-  if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+  if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
     value = flush_denorm_f32(value);
   }
-  if (mode & RJ_ARITH_ALU_OMOD_MASK) {
-    value = scale_omod(value, mode, unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24));
+  if (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) {
+    value = scale_omod(value, mode, unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24));
   }
-  if (mode & RJ_ARITH_ALU_CLAMP) {
-    value = clamp_f32(value, flags & RJ_ARITH_FP_DX10_CLAMP_OFF);
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
+    value = clamp_f32(value, flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
   }
   auto abs_mask = _mm256_set1_epi32(INT32_MAX);
   auto ax = _mm256_and_si256(_mm256_castps_si256(x), abs_mask);

@@ -23,6 +23,9 @@ THE SOFTWARE.
 
 #include "rocdecode_api_negative_tests.h"
 
+#include <cstdint>
+#include <cstdio>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -626,33 +629,43 @@ int RocDecodeApiNegativeTests::TestinvalidGetVideoFrame() {
 
 int RocDecodeApiNegativeTests::TestinvalidGetErrorName(){
     std::cout << "info: Executing negative test cases for the rocDecGetErrorName API" << std::endl;
-    // Scenario 1: Pass an invalid error code
-    rocDecStatus invalid_status = static_cast<rocDecStatus>(-999); // Invalid error code
-    const char *error_name = rocDecGetErrorName(invalid_status);
-    if (error_name == nullptr) {
-        std::cerr << "Expected a valid error but got nullptr" << std::endl;
-        return EXIT_FAILURE;
-    }
-
-    // Scenario 2: Pass a valid error code and ensure it returns a non-null name
-    for (int i = 0; i >= -8; i--) {
-        rocDecStatus valid_status = static_cast<rocDecStatus>(i);;
-        error_name = rocDecGetErrorName(valid_status);
-        if (error_name == nullptr) {
-            std::cerr << "Expected a valid error but got nullptr" << std::endl;
-            return EXIT_FAILURE;
+    int result = EXIT_SUCCESS;
+    // Scenario 1: Every rocDecStatus code, including ROCDEC_SUCCESS, returns its own name
+    const struct {
+        rocDecStatus status;
+        const char *name;
+    } status_names[] = {
+        {ROCDEC_SUCCESS, "ROCDEC_SUCCESS"},
+        {ROCDEC_DEVICE_INVALID, "ROCDEC_DEVICE_INVALID"},
+        {ROCDEC_CONTEXT_INVALID, "ROCDEC_CONTEXT_INVALID"},
+        {ROCDEC_RUNTIME_ERROR, "ROCDEC_RUNTIME_ERROR"},
+        {ROCDEC_OUTOF_MEMORY, "ROCDEC_OUTOF_MEMORY"},
+        {ROCDEC_INVALID_PARAMETER, "ROCDEC_INVALID_PARAMETER"},
+        {ROCDEC_NOT_IMPLEMENTED, "ROCDEC_NOT_IMPLEMENTED"},
+        {ROCDEC_NOT_INITIALIZED, "ROCDEC_NOT_INITIALIZED"},
+        {ROCDEC_NOT_SUPPORTED, "ROCDEC_NOT_SUPPORTED"},
+    };
+    for (const auto &entry : status_names) {
+        const char *error_name = rocDecGetErrorName(entry.status);
+        if (error_name == nullptr || strcmp(error_name, entry.name) != 0) {
+            std::cerr << "Expected " << entry.name << " from rocDecGetErrorName(" << static_cast<int>(entry.status) << ") but got "
+                      << (error_name ? error_name : "nullptr") << std::endl;
+            result = EXIT_FAILURE;
         }
     }
 
-    // Scenario 3: Pass a boundary value (e.g., maximum enum value + 1)
-    rocDecStatus boundary_status = static_cast<rocDecStatus>(ROCDEC_SUCCESS + 1);
-    error_name = rocDecGetErrorName(boundary_status);
-    if (error_name == nullptr) {
-        std::cerr << "Expected a valid error but got nullptr" << std::endl;
-        return EXIT_FAILURE;
+    // Scenario 2: Values that aren't rocDecStatus codes, -999 and ROCDEC_SUCCESS + 1, return UNKNOWN_ERROR
+    const int unknown_values[] = {-999, ROCDEC_SUCCESS + 1};
+    for (int value : unknown_values) {
+        const char *error_name = rocDecGetErrorName(static_cast<rocDecStatus>(value));
+        if (error_name == nullptr || strcmp(error_name, "UNKNOWN_ERROR") != 0) {
+            std::cerr << "Expected UNKNOWN_ERROR from rocDecGetErrorName(" << value << ") but got "
+                      << (error_name ? error_name : "nullptr") << std::endl;
+            result = EXIT_FAILURE;
+        }
     }
 
-    return EXIT_SUCCESS;
+    return result;
 }
 
 int RocDecodeApiNegativeTests::TestinvalidCreateVideoParser() {
@@ -1035,6 +1048,72 @@ int RocDecodeApiNegativeTests::TestinvalidGetBitstreamPicData() {
     return EXIT_SUCCESS;
 }
 
+int RocDecodeApiNegativeTests::TestBitstreamReaderIvfPts() {
+    std::cout << "info: Executing IVF time stamp test cases for the rocDecGetBitstreamPicData API" << std::endl;
+    // Each frame must be returned with the pts from its IVF frame header. The values use all 8 bytes, the sign bit and
+    // a pts that goes backwards.
+    const int64_t frame_pts[] = {0, 1001, 0x0123456789ABCDEF, -1, 5};
+    const std::vector<uint8_t> vp9_key_frame = {0x82, 0x49, 0x83, 0x42, 0x00, 0xAA, 0xAA, 0xAA};
+    std::vector<uint8_t> ivf = {'D', 'K', 'I', 'F', 0, 0, 32, 0, 'V', 'P', '9', '0', 0x60, 0x01, 0x20, 0x01,
+                                30, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0};
+    auto add_frame = [&](int64_t pts, size_t payload_size) {
+        for (int i = 0; i < 4; i++) {
+            ivf.push_back((vp9_key_frame.size() >> (8 * i)) & 0xFF);
+        }
+        for (int i = 0; i < 8; i++) {
+            ivf.push_back((static_cast<uint64_t>(pts) >> (8 * i)) & 0xFF);
+        }
+        ivf.insert(ivf.end(), vp9_key_frame.begin(), vp9_key_frame.begin() + payload_size);
+    };
+    for (int64_t pts : frame_pts) {
+        add_frame(pts, vp9_key_frame.size());
+    }
+    // A last frame cut short by the end of the file ends the stream, so its pts must not be returned.
+    add_frame(7777, 3);
+    // Written to the working directory with C stdio. The MinGW-built test on the Windows CI fails with C++ library
+    // file I/O.
+    const char *path = "rocdecode_negative_test_vp9_ivf_pts.ivf";
+    FILE *out = fopen(path, "wb");
+    bool written = out && fwrite(ivf.data(), 1, ivf.size(), out) == ivf.size();
+    if (out && fclose(out) != 0) {
+        written = false;
+    }
+    if (!written) {
+        std::cerr << "Failed to write " << path << std::endl;
+        return EXIT_FAILURE;
+    }
+
+    int result = EXIT_SUCCESS;
+    RocdecBitstreamReader bs_reader_handle = nullptr;
+    rocDecStatus rocdecode_status = rocDecCreateBitstreamReader(&bs_reader_handle, path);
+    if (rocdecode_status != ROCDEC_SUCCESS) {
+        std::cerr << "Expected ROCDEC_SUCCESS from rocDecCreateBitstreamReader but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+        result = EXIT_FAILURE;
+    } else {
+        // The last read, of the truncated frame, is the end of the stream: no data and pts 0.
+        for (size_t i = 0; i <= std::size(frame_pts) && result == EXIT_SUCCESS; i++) {
+            bool end_of_stream = i == std::size(frame_pts);
+            int expected_size = end_of_stream ? 0 : static_cast<int>(vp9_key_frame.size());
+            int64_t expected_pts = end_of_stream ? 0 : frame_pts[i];
+            uint8_t *pic_data = nullptr;
+            int pic_size = -1;
+            int64_t pts = -2;
+            rocdecode_status = rocDecGetBitstreamPicData(bs_reader_handle, &pic_data, &pic_size, &pts);
+            if (rocdecode_status != ROCDEC_SUCCESS) {
+                std::cerr << "Read " << i << ": expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+                result = EXIT_FAILURE;
+            } else if (pic_size != expected_size || pts != expected_pts) {
+                std::cerr << "Read " << i << ": expected size " << expected_size << " and pts " << expected_pts << " but got size "
+                          << pic_size << " and pts " << pts << std::endl;
+                result = EXIT_FAILURE;
+            }
+        }
+        rocDecDestroyBitstreamReader(bs_reader_handle);
+    }
+    std::remove(path);
+    return result;
+}
+
 int RocDecodeApiNegativeTests::TestinvalidDestroyBitstreamReader() {
     std::cout << "info: Executing negative test cases for the rocDecDestroyBitstreamReader API" << std::endl;
     // Scenario 1: Pass nullptr for bs_reader_handle
@@ -1046,6 +1125,193 @@ int RocDecodeApiNegativeTests::TestinvalidDestroyBitstreamReader() {
     return EXIT_SUCCESS;
 }
 
+namespace {
+
+// Writes bits most significant first, for building AV1 sequence header payloads.
+class BitWriter {
+    public:
+        void Put(int num_bits, uint64_t value) {
+            for (int i = num_bits - 1; i >= 0; i--) {
+                bits_.push_back((value >> i) & 1);
+            }
+        }
+        void PutZeros(int num_bits) { bits_.insert(bits_.end(), num_bits, 0); }
+        std::vector<uint8_t> Bytes() const {
+            std::vector<uint8_t> bytes((bits_.size() + 7) / 8, 0);
+            for (size_t i = 0; i < bits_.size(); i++) {
+                bytes[i / 8] |= bits_[i] << (7 - i % 8);
+            }
+            return bytes;
+        }
+    private:
+        std::vector<uint8_t> bits_;
+};
+
+enum UvlcForm { kUvlcComplete, kUvlc32LeadingZeros, kUvlcNoTerminator };
+
+// AV1 sequence header OBU payload (profile 0, timing info with equal_picture_interval) whose
+// num_ticks_per_picture_minus_1 uvlc() takes the given form.
+std::vector<uint8_t> Av1SequenceHeader(UvlcForm uvlc) {
+    BitWriter w;
+    w.Put(3, 0);        // seq_profile
+    w.Put(2, 0);        // still_picture, reduced_still_picture_header
+    w.Put(1, 1);        // timing_info_present_flag
+    w.Put(32, 1);       // num_units_in_display_tick
+    w.Put(32, 30);      // time_scale
+    w.Put(1, 1);        // equal_picture_interval
+    if (uvlc == kUvlcNoTerminator) {
+        w.PutZeros(40); // the payload ends inside the leading zeros
+        return w.Bytes();
+    }
+    if (uvlc == kUvlc32LeadingZeros) {
+        w.PutZeros(32);
+        w.Put(1, 1);    // terminator; no value bits follow 32 leading zeros
+    } else {
+        w.PutZeros(2);
+        w.Put(1, 1);
+        w.Put(2, 1);    // value bits
+    }
+    w.Put(1, 0);        // decoder_model_info_present_flag
+    w.Put(1, 0);        // initial_display_delay_present_flag
+    w.Put(5, 0);        // operating_points_cnt_minus_1
+    w.Put(12, 0);       // operating_point_idc[0]
+    w.Put(5, 0);        // seq_level_idx[0]
+    w.Put(4, 15);       // frame_width_bits_minus_1
+    w.Put(4, 15);       // frame_height_bits_minus_1
+    w.Put(16, 351);     // max_frame_width_minus_1
+    w.Put(16, 287);     // max_frame_height_minus_1
+    w.Put(1, 0);        // frame_id_numbers_present_flag
+    w.Put(3, 0);        // use_128x128_superblock, enable_filter_intra, enable_intra_edge_filter
+    w.Put(5, 0);        // enable_interintra_compound .. enable_order_hint
+    w.Put(2, 3);        // seq_choose_screen_content_tools, seq_choose_integer_mv
+    w.Put(3, 0);        // enable_superres, enable_cdef, enable_restoration
+    w.Put(1, 1);        // high_bitdepth
+    w.Put(3, 1);        // mono_chrome, color_description_present_flag, trailing one bit
+    return w.Bytes();
+}
+
+std::vector<uint8_t> Obu(int obu_type, const std::vector<uint8_t> &payload) {
+    std::vector<uint8_t> obu = {static_cast<uint8_t>((obu_type << 3) | 0x2)};  // obu_has_size_field
+    size_t size = payload.size();
+    do {
+        obu.push_back((size & 0x7F) | (size > 0x7F ? 0x80 : 0));
+        size >>= 7;
+    } while (size);
+    obu.insert(obu.end(), payload.begin(), payload.end());
+    return obu;
+}
+
+std::vector<uint8_t> Ivf(const char *fourcc, uint32_t first_frame_size, const std::vector<uint8_t> &frame) {
+    std::vector<uint8_t> ivf = {'D', 'K', 'I', 'F', 0, 0, 32, 0};
+    ivf.insert(ivf.end(), fourcc, fourcc + 4);
+    const uint8_t rest_of_file_header[] = {0x60, 0x01, 0x20, 0x01, 30, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+    ivf.insert(ivf.end(), std::begin(rest_of_file_header), std::end(rest_of_file_header));
+    for (int i = 0; i < 4; i++) {
+        ivf.push_back((first_frame_size >> (8 * i)) & 0xFF);
+    }
+    ivf.insert(ivf.end(), 8, 0);  // timestamp
+    ivf.insert(ivf.end(), frame.begin(), frame.end());
+    return ivf;
+}
+
+std::vector<uint8_t> Concat(std::initializer_list<std::vector<uint8_t>> parts) {
+    std::vector<uint8_t> out;
+    for (const auto &part : parts) {
+        out.insert(out.end(), part.begin(), part.end());
+    }
+    return out;
+}
+
+}  // namespace
+
+int RocDecodeApiNegativeTests::TestMalformedBitstreamFiles() {
+    std::cout << "info: Executing malformed input file test cases for rocDecCreateBitstreamReader" << std::endl;
+    enum { kObuSequenceHeader = 1, kObuTemporalDelimiter = 2, kObuFrameHeader = 3, kObuTileGroup = 4, kObuFrame = 6, kObuPadding = 15 };
+    const std::vector<uint8_t> filler(16, 0xAA);
+    // A temporal unit the AV1 probe recognizes.
+    const std::vector<uint8_t> av1_temporal_unit = Concat({Obu(kObuTemporalDelimiter, {}), Obu(kObuSequenceHeader, Av1SequenceHeader(kUvlcComplete)), Obu(kObuFrame, filler)});
+    // Padding OBUs each claiming about 16 MB: a probe not bounded by the bytes read walks off its buffer.
+    std::vector<uint8_t> av1_long_skips;
+    for (int i = 0; i < 14; i++) {
+        av1_long_skips.insert(av1_long_skips.end(), {(kObuPadding << 3) | 0x2, 0xFF, 0xFF, 0xFF, 0x07});
+    }
+    // Without a temporal delimiter or frame OBU, the sequence header decides whether the AV1 probe score passes.
+    auto seq_header_decides = [&](UvlcForm uvlc) {
+        std::vector<uint8_t> frame = Concat({Obu(kObuSequenceHeader, Av1SequenceHeader(uvlc)), Obu(kObuFrameHeader, filler), Obu(kObuTileGroup, filler)});
+        return Ivf("AV01", static_cast<uint32_t>(frame.size()), frame);
+    };
+    std::vector<uint8_t> short_ivf = Ivf("AV01", static_cast<uint32_t>(av1_temporal_unit.size()), av1_temporal_unit);
+    short_ivf.resize(40);  // shorter than the IVF file and frame headers
+    const std::vector<uint8_t> vp9_key_frame = {0x82, 0x49, 0x83, 0x42, 0x00, 0xAA, 0xAA, 0xAA};
+
+    // A frame size that cannot fit in the reader's bitstream buffer must fail the first rocDecGetBitstreamPicData()
+    // call rather than allocate that much or end the stream silently.
+    struct MalformedFile {
+        const char *name;
+        std::vector<uint8_t> bytes;
+        rocDecVideoCodec expected_codec;
+        rocDecStatus expected_first_read;  // checked only when a codec is detected
+    };
+    const MalformedFile files[] = {
+        {"av1_ivf_frame_size_ffffffff", Ivf("AV01", 0xFFFFFFFF, av1_long_skips), rocDecVideoCodec_NumCodecs, ROCDEC_SUCCESS},
+        {"av1_ivf_frame_size_80000000", Ivf("AV01", 0x80000000, av1_long_skips), rocDecVideoCodec_NumCodecs, ROCDEC_SUCCESS},
+        {"av1_ivf_shorter_than_headers", short_ivf, rocDecVideoCodec_NumCodecs, ROCDEC_SUCCESS},
+        {"av1_ivf_frame_size_ffffffff_valid_frame", Ivf("AV01", 0xFFFFFFFF, av1_temporal_unit), rocDecVideoCodec_AV1, ROCDEC_RUNTIME_ERROR},
+        {"av1_ivf_frame_size_7fffffff_valid_frame", Ivf("AV01", 0x7FFFFFFF, av1_temporal_unit), rocDecVideoCodec_AV1, ROCDEC_RUNTIME_ERROR},
+        {"av1_ivf_frame_size_16mb_valid_frame", Ivf("AV01", 16 * 1024 * 1024, av1_temporal_unit), rocDecVideoCodec_AV1, ROCDEC_RUNTIME_ERROR},
+        {"vp9_ivf_frame_size_ffffffff", Ivf("VP90", 0xFFFFFFFF, vp9_key_frame), rocDecVideoCodec_VP9, ROCDEC_RUNTIME_ERROR},
+        {"av1_seq_header_uvlc_complete", seq_header_decides(kUvlcComplete), rocDecVideoCodec_AV1, ROCDEC_SUCCESS},
+        {"av1_seq_header_uvlc_32_leading_zeros", seq_header_decides(kUvlc32LeadingZeros), rocDecVideoCodec_AV1, ROCDEC_SUCCESS},
+        {"av1_seq_header_uvlc_truncated", seq_header_decides(kUvlcNoTerminator), rocDecVideoCodec_NumCodecs, ROCDEC_SUCCESS},
+    };
+    // rocDecGetErrorName() names only errors.
+    auto status_name = [](rocDecStatus status) { return status == ROCDEC_SUCCESS ? "ROCDEC_SUCCESS" : rocDecGetErrorName(status); };
+
+    int result = EXIT_SUCCESS;
+    for (const auto &file : files) {
+        std::cout << "info: Probing " << file.name << std::endl;
+        // Written to the working directory with C stdio. The MinGW-built test on the Windows CI failed to start with
+        // std::filesystem (STATUS_ENTRYPOINT_NOT_FOUND), so C++ library file I/O is avoided.
+        std::string path = std::string("rocdecode_negative_test_") + file.name + ".ivf";
+        FILE *out = fopen(path.c_str(), "wb");
+        bool written = out && fwrite(file.bytes.data(), 1, file.bytes.size(), out) == file.bytes.size();
+        if (out && fclose(out) != 0) {
+            written = false;
+        }
+        if (!written) {
+            std::cerr << "Failed to write " << path << std::endl;
+            return EXIT_FAILURE;
+        }
+        RocdecBitstreamReader bs_reader_handle = nullptr;
+        rocDecVideoCodec codec = rocDecVideoCodec_NumCodecs;
+        rocDecStatus first_read = ROCDEC_SUCCESS;
+        rocDecStatus rocdecode_status = rocDecCreateBitstreamReader(&bs_reader_handle, path.c_str());
+        if (rocdecode_status == ROCDEC_SUCCESS) {
+            rocdecode_status = rocDecGetBitstreamCodecType(bs_reader_handle, &codec);
+            if (rocdecode_status == ROCDEC_SUCCESS && codec != rocDecVideoCodec_NumCodecs) {
+                uint8_t *pic_data = nullptr;
+                int pic_size = 0;
+                int64_t pts = 0;
+                first_read = rocDecGetBitstreamPicData(bs_reader_handle, &pic_data, &pic_size, &pts);
+            }
+            rocDecDestroyBitstreamReader(bs_reader_handle);
+        }
+        std::remove(path.c_str());
+        if (rocdecode_status != ROCDEC_SUCCESS) {
+            std::cerr << file.name << ": expected ROCDEC_SUCCESS but got " << status_name(rocdecode_status) << std::endl;
+            result = EXIT_FAILURE;
+        } else if (codec != file.expected_codec) {
+            std::cerr << file.name << ": expected codec " << file.expected_codec << " but got " << codec << std::endl;
+            result = EXIT_FAILURE;
+        } else if (first_read != file.expected_first_read) {
+            std::cerr << file.name << ": expected the first rocDecGetBitstreamPicData() to return " << status_name(file.expected_first_read)
+                      << " but got " << status_name(first_read) << std::endl;
+            result = EXIT_FAILURE;
+        }
+    }
+    return result;
+}
+
 int RocDecodeApiNegativeTests::RunTests() {
     if (TestInvalidCreateDecoder() || TestCreateDecoderSizeOutsideCaps() || TestInvalidDestroyDecoder() || TestInvalidGetDecoderCaps() || TestInvalidDecodeFrame() ||
         TestDecodeFrameKeepsPicParams() ||
@@ -1053,7 +1319,7 @@ int RocDecodeApiNegativeTests::RunTests() {
         TestinvalidGetVideoFrame() || TestinvalidGetErrorName() ||
         TestinvalidCreateVideoParser() || TestinvalidParseVideoData() || TestParseVideoDataNotifyEos() || TestinvalidDestroyVideoParser() ||
         TestinvalidCreateBitstreamReader() || TestinvalidGetBitstreamCodecType() || TestinvalidGetBitstreamBitDepth() ||
-        TestinvalidGetBitstreamPicData() || TestinvalidDestroyBitstreamReader()) {
+        TestinvalidGetBitstreamPicData() || TestBitstreamReaderIvfPts() || TestinvalidDestroyBitstreamReader() || TestMalformedBitstreamFiles()) {
             std::cerr << "One or more negative tests failed." << std::endl;
             return EXIT_FAILURE;
         } else {
