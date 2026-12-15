@@ -640,6 +640,65 @@ mi_gpu_spec:
             chip_ids:
               physical: 6402
 
+  # GFX11.7 (gfx117x). A GFX11.5 graphics core with a GFX12 shader processor.
+  # It uses the gfx115x metric library and views: no GFX11.7-versus-GFX11.5
+  # counter additions or removals are established, so the GFX12 counter
+  # changes are not applied.
+  - gpu_series: gfx117x_series
+    gpu_archs:
+      - gpu_arch: gfx1170
+        experimental: true
+        # Medusa gfx1170 health run reported l2_banks=4.
+        l2_banks: 4
+        perfmon_config:
+          SQ: 8
+          TA: 2
+          GRBM: 2
+          CPC: 2
+          GCEA: 2
+          TCP: 4
+          SPI: 6
+          GL1A: 4
+          GL1C: 4
+          GL2A: 4
+          GL2C: 4
+        roofline:
+          bandwidth: [L2, L1, L0, LDS]
+          valu: [FP16, BF16, FP32, FP64, I8, I32, I64]
+          wmma: []  # no WMMA counters to plot against
+        models:
+          - gpu_model: gfx1170
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2"]
+            chip_ids:
+              physical: 6403 # 0x1903
+
+      - gpu_arch: gfx1171
+        experimental: true
+        l2_banks: 4
+        perfmon_config:
+          SQ: 8
+          TA: 2
+          GRBM: 2
+          CPC: 2
+          GCEA: 2
+          TCP: 4
+          SPI: 6
+          GL1A: 4
+          GL1C: 4
+          GL2A: 4
+          GL2C: 4
+        roofline:
+          bandwidth: [L2, L1, L0, LDS]
+          valu: [FP16, BF16, FP32, FP64, I8, I32, I64]
+          wmma: []  # no WMMA counters to plot against
+        models:
+          - gpu_model: gfx1171
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2"]
+            chip_ids:
+              physical: 6411 # 0x190b
+
   # RDNA 4 (gfx120x). Navi 44 and Navi 48 use L2, Infinity Cache, and VRAM.
   - gpu_series: rdna4
     gpu_archs:

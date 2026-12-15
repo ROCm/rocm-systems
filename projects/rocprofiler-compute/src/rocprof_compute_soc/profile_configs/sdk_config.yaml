@@ -15,6 +15,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 25
   - name: CPC_CPC_STAT_IDLE
@@ -31,6 +33,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 26
   - name: CPC_CPC_STAT_STALL
@@ -47,6 +51,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 27
   - name: CPC_CPC_TCIU_BUSY
@@ -63,6 +69,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 28
   - name: CPC_CPC_TCIU_IDLE
@@ -79,6 +87,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 29
   - name: CPC_CPC_UTCL2IU_BUSY
@@ -95,6 +105,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 30
   - name: CPC_CPC_UTCL2IU_IDLE
@@ -111,6 +123,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 31
   - name: CPC_CPC_UTCL2IU_STALL
@@ -127,6 +141,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 32
   - name: CPC_ME1_BUSY_FOR_PACKET_DECODE
@@ -143,6 +159,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 13
   - name: CPC_ME1_DC0_SPI_BUSY
@@ -159,6 +177,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 33
   - name: CPC_UTCL1_STALL_ON_TRANSLATION
@@ -174,6 +194,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 24
   - name: CPC_ALWAYS_COUNT
@@ -187,6 +209,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 0
   - name: GL1C_BUSY
@@ -199,6 +223,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL1C
       event: 1
   - name: GL1C_CYCLE
@@ -211,6 +237,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL1C
       event: 0
   - name: GL1C_GL2_REQ_READ_128B
@@ -226,6 +254,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL1C
       event: 5
   - name: GL1C_GL2_REQ_READ_32B
@@ -238,6 +268,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL1C
       event: 6
   - name: GL1C_GL2_REQ_READ_64B
@@ -250,6 +282,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL1C
       event: 7
   - name: GL1C_GL2_REQ_READ
@@ -262,6 +296,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL1C
       event: 4
   - name: GL1C_GL2_REQ_WRITE_32B
@@ -277,6 +313,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL1C
       event: 10
   - name: GL1C_GL2_REQ_WRITE_64B
@@ -292,6 +330,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL1C
       event: 11
   - name: GL1C_GL2_REQ_WRITE
@@ -307,6 +347,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL1C
       event: 9
   - name: GL1C_REQ_READ
@@ -322,6 +364,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL1C
       event: 21
   - name: GL1C_REQ_WRITE
@@ -337,6 +381,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL1C
       event: 28
   - name: GL1C_REQ
@@ -357,6 +403,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL1C
       event: 14
   - name: GL1C_STARVE
@@ -369,6 +417,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL1C
       event: 2
   - name: GL2C_EA_RDREQ_128B
@@ -384,6 +434,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL2C
       event: 102
   - name: GL2C_EA_RDREQ_32B
@@ -399,6 +451,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL2C
       event: 99
   - name: GL2C_EA_RDREQ_64B
@@ -414,6 +468,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL2C
       event: 100
   - name: GL2C_HIT
@@ -434,6 +490,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL2C
       event: 42
   - name: GL2C_MISS
@@ -454,6 +512,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL2C
       event: 43
   - name: GL2C_ATOMIC
@@ -474,6 +534,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL2C
       event: 8
   - name: GL2C_BUSY
@@ -489,6 +551,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL2C
       event: 2
   - name: GL2C_CYCLE
@@ -504,6 +568,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL2C
       event: 1
   - name: GL2C_EA_RDREQ_DRAM
@@ -524,6 +590,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL2C
       event: 110
   - name: GL2C_EA_WRREQ_DRAM
@@ -544,6 +612,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL2C
       event: 111
   - name: GL2C_READ_128_REQ
@@ -559,6 +629,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL2C
       event: 75
   - name: GL2C_READ_32_REQ
@@ -574,6 +646,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL2C
       event: 73
   - name: GL2C_READ_64_REQ
@@ -589,6 +663,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL2C
       event: 74
   - name: GL2C_READ
@@ -609,6 +685,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL2C
       event: 6
   - name: GL2C_REQ
@@ -622,6 +700,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL2C
       event: 3
     - architectures:
@@ -646,6 +726,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL2C
       event: 7
   - name: GRBM_COUNT
@@ -664,6 +746,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GRBM
       event: 0
   - name: GRBM_CPC_BUSY
@@ -680,6 +764,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GRBM
       event: 30
   - name: GRBM_CPF_BUSY
@@ -695,6 +781,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GRBM
       event: 31
   - name: GRBM_CP_BUSY
@@ -711,6 +799,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GRBM
       event: 3
   - name: GRBM_EA_BUSY
@@ -726,6 +816,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GRBM
       event: 35
   - name: GRBM_GUI_ACTIVE
@@ -744,6 +836,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GRBM
       event: 2
   - name: GRBM_SPI_BUSY
@@ -760,6 +854,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GRBM
       event: 11
   - name: GRBM_TA_BUSY
@@ -775,6 +871,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GRBM
       event: 13
   - name: GRBM_UTCL2_BUSY
@@ -791,6 +889,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GRBM
       event: 34
   - name: SPI_BUSY
@@ -803,6 +903,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SPI
       event: 283
   - name: SPI_CSN_BUSY
@@ -818,6 +920,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SPI
       event: 45
     - architectures:
@@ -840,6 +944,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SPI
       event: 46
     - architectures:
@@ -884,6 +990,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SPI
       event: 44
   - name: SPI_RA_BAR_CU_FULL_CSN
@@ -899,6 +1007,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SPI
       event: 177
     - architectures:
@@ -924,6 +1034,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SPI
       event: 179
   - name: SPI_RA_LDS_CU_FULL_CSN
@@ -936,6 +1048,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SPI
       event: 174
     - architectures:
@@ -955,6 +1069,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SPI
       event: 149
     - architectures:
@@ -980,6 +1096,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SPI
       event: 144
   - name: SPI_RA_RES_STALL_CSN
@@ -998,6 +1116,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SPI
       event: 154
   - name: SPI_RA_TGLIM_CU_FULL_CSN
@@ -1016,6 +1136,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SPI
       event: 181
   - name: SPI_RA_TMP_STALL_CSN
@@ -1028,6 +1150,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SPI
       event: 159
     - architectures:
@@ -1047,6 +1171,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SPI
       event: 169
     - architectures:
@@ -1066,6 +1192,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SPI
       event: 164
     - architectures:
@@ -1091,6 +1219,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SPI
       event: 186
   - name: SQ_ACCUM_PREV
@@ -1107,6 +1237,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 1
   - name: SQ_BUSY_CYCLES
@@ -1125,6 +1257,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 3
   - name: SQ_CYCLES
@@ -1141,6 +1275,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 2
   - name: SQ_INSTS_FLAT
@@ -1177,6 +1313,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 56
   - name: SQ_INSTS_GDS
@@ -1204,6 +1342,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 54
   - name: SQ_INSTS_LDS
@@ -1240,6 +1380,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 57
   - name: SQ_INSTS_SALU
@@ -1276,6 +1418,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 58
   - name: SQ_INSTS_SMEM
@@ -1312,6 +1456,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 59
   - name: SQ_INSTS_TEX_LOAD
@@ -1332,6 +1478,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 66
   - name: SQ_INSTS_TEX_STORE
@@ -1352,6 +1500,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 67
   - name: SQ_INSTS_VALU
@@ -1379,6 +1529,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 62
   - name: SQ_INST_LEVEL_LDS
@@ -1410,6 +1562,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 88
   - name: SQ_INST_LEVEL_SMEM
@@ -1422,6 +1576,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 89
     - architectures:
@@ -1465,6 +1621,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 260
   - name: SQ_LDS_BANK_CONFLICT
@@ -1492,6 +1650,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 256
   - name: SQ_LDS_IDX_ACTIVE
@@ -1519,6 +1679,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 261
   - name: SQ_LDS_MEM_VIOLATIONS
@@ -1546,6 +1708,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 259
   - name: SQ_LDS_UNALIGNED_STALL
@@ -1573,6 +1737,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 258
   - name: SQ_LEVEL_WAVES
@@ -1591,6 +1757,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 7
   - name: SQ_WAIT_ANY
@@ -1603,6 +1771,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 35
     - architectures:
@@ -1650,6 +1820,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 26
   - name: SQ_WAIT_INST_LDS
@@ -1677,6 +1849,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 29
   - name: SQ_WAVES
@@ -1695,6 +1869,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 4
   - name: SQ_WAVE_CYCLES
@@ -1708,6 +1884,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 24
     - architectures:
@@ -1743,6 +1921,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 12
   - name: SQ_INST_CYCLES_LDS
@@ -1758,6 +1938,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 109
   - name: SQ_INST_CYCLES_VALU
@@ -1778,6 +1960,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 103
   - name: SQ_INSTS_ALL
@@ -1798,6 +1982,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 48
   - name: SQ_INSTS_BRANCH
@@ -1825,6 +2011,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 49
   - name: SQ_INSTS_EXP_GDS
@@ -1852,6 +2040,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 53
   - name: SQ_INSTS_EXP
@@ -1867,6 +2057,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 55
   - name: SQ_INSTS_FLAT_LOAD
@@ -1887,6 +2079,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 189
   - name: SQ_INSTS_FLAT_STORE
@@ -1907,6 +2101,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 190
   - name: SQ_INSTS_INTERNAL
@@ -1927,6 +2123,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 69
   - name: SQ_INSTS_LDS_DIRECT_LOAD
@@ -1943,6 +2141,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 171
   - name: SQ_INSTS_LDS_PARAM_LOAD
@@ -1959,6 +2159,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 172
   - name: SQ_INSTS_SENDMSG
@@ -1987,6 +2189,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 61
   - name: SQ_INSTS_SMEM_NORM
@@ -2018,6 +2222,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 60
   - name: SQ_INSTS_TEX
@@ -2038,6 +2244,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 65
   - name: SQ_INSTS_VALU_DP
@@ -2058,6 +2266,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 182
   - name: SQ_INSTS_VALU_TRANS
@@ -2078,6 +2288,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 170
   - name: SQ_ITEMS
@@ -2091,6 +2303,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 8
     - architectures:
@@ -2117,6 +2331,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 42
   - name: SQ_WAIT_CNT_ANY
@@ -2129,6 +2345,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 36
   - name: SQ_WAIT_IFETCH
@@ -2144,6 +2362,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 41
   - name: SQ_WAVES_EQ_64
@@ -2162,6 +2382,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 14
   - name: SQ_WAVES_LT_16
@@ -2180,6 +2402,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 18
   - name: SQ_WAVES_LT_32
@@ -2198,6 +2422,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 17
   - name: SQ_WAVES_LT_48
@@ -2216,6 +2442,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 16
   - name: SQ_WAVES_LT_64
@@ -2234,6 +2462,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 15
   - name: SQ_WAVES_RESTORED
@@ -2261,6 +2491,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 19
   - name: SQ_WAVES_SAVED
@@ -2288,6 +2520,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 20
   - name: SQC_DCACHE_BUSY_CYCLES
@@ -2308,6 +2542,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 292
   - name: SQC_DCACHE_HITS
@@ -2335,6 +2571,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 294
   - name: SQC_DCACHE_INFLIGHT_LEVEL
@@ -2357,6 +2595,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 276
   - name: SQC_ICACHE_TC_INFLIGHT_LEVEL
@@ -2395,6 +2635,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 281
   - name: SQC_DCACHE_MISSES_DUPLICATE
@@ -2417,6 +2659,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 296
   - name: SQC_DCACHE_MISSES
@@ -2439,6 +2683,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 295
   - name: SQC_DCACHE_REQ_READ_1
@@ -2457,6 +2703,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 306
   - name: SQC_DCACHE_REQ_READ_16
@@ -2475,6 +2723,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 310
   - name: SQC_DCACHE_REQ_READ_2
@@ -2493,6 +2743,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 307
   - name: SQC_DCACHE_REQ_READ_4
@@ -2511,6 +2763,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 308
   - name: SQC_DCACHE_REQ_READ_8
@@ -2529,6 +2783,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 309
   - name: SQC_DCACHE_REQ
@@ -2556,6 +2812,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 293
   - name: SQC_ICACHE_BUSY_CYCLES
@@ -2576,6 +2834,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 268
   - name: SQC_ICACHE_HITS
@@ -2603,6 +2863,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 270
   - name: SQC_ICACHE_INFLIGHT_LEVEL
@@ -2625,6 +2887,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 275
   - name: SQC_ICACHE_INPUT_VALID_READYB
@@ -2645,6 +2909,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 280
   - name: SQC_ICACHE_MISSES_DUPLICATE
@@ -2667,6 +2933,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 272
   - name: SQC_ICACHE_MISSES
@@ -2689,6 +2957,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 271
   - name: SQC_ICACHE_REQ
@@ -2716,6 +2986,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 269
   - name: SQC_LDS_BANK_CONFLICT
@@ -2732,6 +3004,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 256
   - name: SQC_LDS_IDX_ACTIVE
@@ -2748,6 +3022,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 261
   - name: SQC_TC_DATA_READ_REQ
@@ -2770,6 +3046,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 284
   - name: SQC_TC_INST_REQ
@@ -2792,6 +3070,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 283
   - name: SQC_TC_REQ
@@ -2814,6 +3094,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 282
   - name: SQC_TC_STALL
@@ -2836,6 +3118,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 285
   - name: TA_TA_BUSY
@@ -2849,6 +3133,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: TA
       event: 15
     - architectures:
@@ -2869,6 +3155,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: TCP
       event: 0
   - name: TCP_GATE_EN2
@@ -2884,6 +3172,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: TCP
       event: 1
   - name: TCP_REQ_MISS
@@ -2897,6 +3187,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: TCP
       event: 17
   - name: TCP_REQ
@@ -2910,6 +3202,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: TCP
       event: 9
   - name: TCP_TCP_LATENCY
@@ -2935,6 +3229,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: TCP
       event: 39
   - name: TCP_TCP_TA_REQ_STALL
@@ -2948,6 +3244,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: TCP
       event: 39
   - name: GRBM_GUI_ACTIVE_sum
@@ -2962,6 +3260,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GRBM_GUI_ACTIVE,sum)
   - name: SQ_BUSY_CYCLES_sum
     description: ''
@@ -2975,6 +3275,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_BUSY_CYCLES,sum)
   - name: SQ_BUSY_CYCLES_avr
     description: SQ_BUSY_CYCLES averaged over SQ (shader engine) instances. The Shader Processor Group (SPG) perf specification exposes this counter per SE; avr matches reduce(SQ_BUSY_CYCLES,avr) for occupancy-style ratios.
@@ -2987,6 +3289,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_BUSY_CYCLES,avr)
   - name: SQ_INSTS_FLAT_sum
     description: ''
@@ -3000,6 +3304,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_INSTS_FLAT,sum)
   - name: SQ_INSTS_LDS_sum
     description: ''
@@ -3013,6 +3319,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_INSTS_LDS,sum)
   - name: SQ_INSTS_SALU_sum
     description: ''
@@ -3026,6 +3334,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_INSTS_SALU,sum)
   - name: SQ_INSTS_SMEM_sum
     description: ''
@@ -3039,6 +3349,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_INSTS_SMEM,sum)
   - name: SQ_INSTS_TEX_LOAD_sum
     description: ''
@@ -3052,6 +3364,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_INSTS_TEX_LOAD,sum)
   - name: SQ_INSTS_TEX_STORE_sum
     description: ''
@@ -3065,6 +3379,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_INSTS_TEX_STORE,sum)
   - name: SQ_INSTS_VALU_sum
     description: ''
@@ -3078,6 +3394,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_INSTS_VALU,sum)
   - name: SQ_WAVE_CYCLES_sum
     description: ''
@@ -3091,6 +3409,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_WAVE_CYCLES,sum)
   - name: GL1C_BUSY_sum
     description: ''
@@ -3102,6 +3422,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL1C_BUSY,sum)
   - name: GL1C_CYCLE_sum
     description: ''
@@ -3113,6 +3435,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL1C_CYCLE,sum)
   - name: GL1C_GL2_REQ_READ_128B_sum
     description: ''
@@ -3124,6 +3448,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL1C_GL2_REQ_READ_128B,sum)
   - name: GL1C_GL2_REQ_READ_32B_sum
     description: ''
@@ -3135,6 +3461,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL1C_GL2_REQ_READ_32B,sum)
   - name: GL1C_GL2_REQ_READ_64B_sum
     description: ''
@@ -3146,6 +3474,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL1C_GL2_REQ_READ_64B,sum)
   - name: GL1C_GL2_REQ_READ_sum
     description: ''
@@ -3157,6 +3487,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL1C_GL2_REQ_READ,sum)
   - name: GL1C_GL2_REQ_WRITE_32B_sum
     description: ''
@@ -3168,6 +3500,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL1C_GL2_REQ_WRITE_32B,sum)
   - name: GL1C_GL2_REQ_WRITE_64B_sum
     description: ''
@@ -3179,6 +3513,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL1C_GL2_REQ_WRITE_64B,sum)
   - name: GL1C_GL2_REQ_WRITE_sum
     description: ''
@@ -3190,6 +3526,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL1C_GL2_REQ_WRITE,sum)
   - name: GL1C_REQ_READ_sum
     description: ''
@@ -3201,6 +3539,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL1C_REQ_READ,sum)
   - name: GL1C_REQ_WRITE_sum
     description: ''
@@ -3212,6 +3552,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL1C_REQ_WRITE,sum)
   - name: GL1C_REQ_sum
     description: ''
@@ -3225,6 +3567,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL1C_REQ,sum)
   - name: GL1C_STARVE_sum
     description: ''
@@ -3236,6 +3580,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL1C_STARVE,sum)
   - name: GL2C_ATOMIC_sum
     description: ''
@@ -3249,6 +3595,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL2C_ATOMIC,sum)
   - name: GL2C_BUSY_sum
     description: ''
@@ -3260,6 +3608,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL2C_BUSY,sum)
   - name: GL2C_CYCLE_sum
     description: ''
@@ -3271,6 +3621,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL2C_CYCLE,sum)
   - name: GL2C_EA_RDREQ_DRAM_sum
     description: ''
@@ -3284,6 +3636,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL2C_EA_RDREQ_DRAM,sum)
   - name: GL2C_EA_WRREQ_DRAM_sum
     description: ''
@@ -3297,6 +3651,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL2C_EA_WRREQ_DRAM,sum)
   - name: GL2C_READ_128_REQ_sum
     description: ''
@@ -3308,6 +3664,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL2C_READ_128_REQ,sum)
   - name: GL2C_READ_32_REQ_sum
     description: ''
@@ -3319,6 +3677,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL2C_READ_32_REQ,sum)
   - name: GL2C_READ_64_REQ_sum
     description: ''
@@ -3330,6 +3690,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL2C_READ_64_REQ,sum)
   - name: GL2C_READ_sum
     description: ''
@@ -3343,6 +3705,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL2C_READ,sum)
   - name: GL2C_REQ_sum
     description: ''
@@ -3356,6 +3720,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL2C_REQ,sum)
   - name: GL2C_WRITE_sum
     description: ''
@@ -3369,6 +3735,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL2C_WRITE,sum)
   - name: SPI_CSN_WAVE_sum
     description: ''
@@ -3380,6 +3748,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SPI_CSN_WAVE,sum)
   - name: SQ_INST_CYCLES_LDS_sum
     description: ''
@@ -3391,6 +3761,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_INST_CYCLES_LDS,sum)
   - name: SQ_INSTS_ALL_sum
     description: ''
@@ -3404,6 +3776,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_INSTS_ALL,sum)
   - name: SQ_INSTS_FLAT_LOAD_sum
     description: ''
@@ -3417,6 +3791,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_INSTS_FLAT_LOAD,sum)
   - name: SQ_INSTS_FLAT_STORE_sum
     description: ''
@@ -3430,6 +3806,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_INSTS_FLAT_STORE,sum)
   - name: SQ_INSTS_INTERNAL_sum
     description: ''
@@ -3443,6 +3821,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_INSTS_INTERNAL,sum)
   - name: SQ_INSTS_LDS_DIRECT_LOAD_sum
     description: ''
@@ -3455,6 +3835,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_INSTS_LDS_DIRECT_LOAD,sum)
   - name: SQ_INSTS_LDS_PARAM_LOAD_sum
     description: ''
@@ -3467,6 +3849,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_INSTS_LDS_PARAM_LOAD,sum)
   - name: SQ_INSTS_TEX_sum
     description: ''
@@ -3480,6 +3864,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_INSTS_TEX,sum)
   - name: SQ_INSTS_VALU_DP_sum
     description: ''
@@ -3493,6 +3879,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_INSTS_VALU_DP,sum)
   - name: SQ_INSTS_VALU_TRANS_sum
     description: ''
@@ -3506,6 +3894,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_INSTS_VALU_TRANS,sum)
   - name: SQ_ITEMS_sum
     description: ''
@@ -3519,6 +3909,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_ITEMS,sum)
   - name: SQC_DCACHE_BUSY_CYCLES_sum
     description: ''
@@ -3530,6 +3922,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQC_DCACHE_BUSY_CYCLES,sum)
   - name: SQC_DCACHE_HITS_sum
     description: ''
@@ -3543,6 +3937,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQC_DCACHE_HITS,sum)
   - name: SQC_DCACHE_INPUT_VALID_READYB_sum
     description: ''
@@ -3554,6 +3950,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQC_DCACHE_INPUT_VALID_READYB,sum)
   - name: SQC_DCACHE_MISSES_sum
     description: ''
@@ -3565,6 +3963,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQC_DCACHE_MISSES,sum)
   - name: SQC_DCACHE_REQ_sum
     description: ''
@@ -3578,6 +3978,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQC_DCACHE_REQ,sum)
   - name: SQC_ICACHE_BUSY_CYCLES_sum
     description: ''
@@ -3589,6 +3991,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQC_ICACHE_BUSY_CYCLES,sum)
   - name: SQC_ICACHE_HITS_sum
     description: ''
@@ -3602,6 +4006,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQC_ICACHE_HITS,sum)
   - name: SQC_ICACHE_INPUT_VALID_READYB_sum
     description: ''
@@ -3613,6 +4019,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQC_ICACHE_INPUT_VALID_READYB,sum)
   - name: SQC_ICACHE_MISSES_sum
     description: ''
@@ -3624,6 +4032,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQC_ICACHE_MISSES,sum)
   - name: SQC_ICACHE_REQ_sum
     description: ''
@@ -3637,6 +4047,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQC_ICACHE_REQ,sum)
   - name: SQC_LDS_BANK_CONFLICT_sum
     description: ''
@@ -3649,6 +4061,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQC_LDS_BANK_CONFLICT,sum)
   - name: SQC_LDS_IDX_ACTIVE_sum
     description: ''
@@ -3661,6 +4075,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQC_LDS_IDX_ACTIVE,sum)
   - name: SQC_TC_DATA_READ_REQ_sum
     description: ''
@@ -3672,6 +4088,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQC_TC_DATA_READ_REQ,sum)
   - name: SQC_TC_INST_REQ_sum
     description: ''
@@ -3683,6 +4101,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQC_TC_INST_REQ,sum)
   - name: TCP_REQ_MISS_sum
     description: ''
@@ -3695,6 +4115,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(TCP_REQ_MISS,sum)
   - name: TCP_REQ_sum
     description: ''
@@ -3707,6 +4129,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(TCP_REQ,sum)
   - name: TCP_TCP_TA_REQ_STALL_sum
     description: ''
@@ -3719,6 +4143,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(TCP_TCP_TA_REQ_STALL,sum)
   - name: GL2C_HIT_sum
     description: Number of cache hits. Sum over GL2C instances.
@@ -3732,6 +4158,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL2C_HIT,sum)
   - name: GL2C_MISS_sum
     description: Number of cache misses. Sum over GL2C instances.
@@ -3745,6 +4173,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL2C_MISS,sum)
   - name: SQ_WAVES_sum
     description: Gives the total number of waves currently enqueued by the application during the collection timeframe (for dispatch profiling this is the timeframe of kernel execution, for agent profiling it is the timeframe between start_context and read counter data). See SQ_WAVES for more details.
@@ -3762,6 +4192,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_WAVES,sum)
   - name: TA_TA_BUSY_sum
     description: TA block is busy. Perf_Windowing not supported for this counter. Sum over TA instances.
@@ -3776,6 +4208,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(TA_TA_BUSY,sum)
   - name: TCP_GATE_EN1_sum
     description: TCP interface clocks are turned on. Not Windowed. Sum over TCP instances.
@@ -3790,6 +4224,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(TCP_GATE_EN1,sum)
   - name: TCP_GATE_EN2_sum
     description: TCP core clocks are turned on. Not Windowed. Sum over TCP instances.
@@ -3804,6 +4240,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(TCP_GATE_EN2,sum)
   - name: TCP_TCP_LATENCY_sum
     description: Total TCP wave latency (from first clock of wave entering to first clock of wave leaving), divide by TA_TCP_STATE_READ to avg wave latency Sum over TCP instances.
@@ -3817,6 +4255,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(TCP_TCP_LATENCY,sum)
   - name: ALUStalledByLDS
     description: 'The percentage of GPUTime ALU units are stalled by the LDS input queue being full or the output queue being not ready. If there are LDS bank conflicts, reduce them. Otherwise, try reducing the number of LDS accesses if possible. Value range: 0% (optimal) to 100% (bad).'
@@ -3829,6 +4269,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: 400*reduce(SQ_WAIT_INST_LDS,sum)/reduce(SQ_WAVES,sum)/reduce(GRBM_GUI_ACTIVE,max)
   - name: AggSysCycles
     description: 'Unit: cycles'
@@ -4066,6 +4508,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: simd_count/simd_per_cu
   - name: SIMD_NUM
     description: SIMD Number
@@ -4080,6 +4524,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: simd_count
   - name: CpUtil
     description: 'Unit: percent'
@@ -4184,6 +4630,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: (GL2C_EA_RDREQ_32B_sum*32+GL2C_EA_RDREQ_64B_sum*64+GL2C_EA_RDREQ_96B_sum*96+GL2C_EA_RDREQ_128B_sum*128)/1024
   - name: BANDWIDTH_EA
     description: Memory Bandwidth measured at the TCC_EA interface. In units of bytes/cycle.
@@ -4235,6 +4683,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_INSTS_GDS,sum)/reduce(SQ_WAVES,sum)
   - name: GL2C_EA_RDREQ
     description: Number of GL2C/EA read requests (either 32-byte, 64-byte, 128-byte or 256-byte) for all clients.
@@ -4285,6 +4735,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: 100*reduce(GRBM_GUI_ACTIVE,max)/reduce(GRBM_COUNT,max)
   - name: GPU_UTIL
     description: Percentage of the time that GUI is active
@@ -4299,6 +4751,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: 100*reduce(GRBM_GUI_ACTIVE,max)/reduce(GRBM_COUNT,max)
   - name: GRBM_TC_BUSY
     description: Any of the Texture Cache Blocks (TCP/TCI/TCA/TCC) are busy.
@@ -4347,6 +4801,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: 100*reduce(GL2C_HIT,sum)/(reduce(GL2C_HIT,sum)+reduce(GL2C_MISS,sum))
   - name: L2CacheTagRamStallRate
     description: 'Unit: percent'
@@ -4370,6 +4826,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: 100*reduce(SQC_LDS_BANK_CONFLICT,sum)/reduce(SQC_LDS_IDX_ACTIVE,sum)
   - name: LDSInsts
     description: The average number of LDS read or LDS write instructions executed per work item (affected by flow control).  Excludes FLAT instructions that read from or write to LDS.
@@ -4400,6 +4858,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(accumulate(SQ_INST_LEVEL_LDS, HIGH_RES),sum)/reduce(SQ_INSTS_LDS,sum)
   - name: LdsPipeIssueUtil
     description: 'Unit: percent'
@@ -4430,6 +4890,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: wave_front_size
   - name: MeanOccupancyPerActiveCU
     description: Mean occupancy per active compute unit.
@@ -4445,6 +4907,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_WAVE_CYCLES,sum)/reduce(SQ_BUSY_CYCLES,sum)
   - name: MeanOccupancyPerCU
     description: Mean occupancy per compute unit.
@@ -4460,6 +4924,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_WAVE_CYCLES,sum)/reduce(GRBM_GUI_ACTIVE,max)/CU_NUM
   - name: OccupancyPercent
     description: GPU Occupancy as % of maximum.
@@ -4475,6 +4941,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: 100*reduce(SQ_WAVE_CYCLES,sum)/reduce(GRBM_GUI_ACTIVE,max)/CU_NUM/32
   - name: MemUnitBusy
     description: 'The percentage of GPUTime the memory unit is active. The result includes the stall time (MemUnitStalled). This is measured with all extra fetches and writes and any cache or memory effects taken into account. Value range: 0% to 100% (fetch-bound).'
@@ -4487,6 +4955,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: 100*reduce(TA_TA_BUSY,max)/reduce(GRBM_GUI_ACTIVE,max)
   - name: MemUnitStalled
     description: 'The percentage of GPUTime the memory unit is stalled. Try reducing the number or size of fetches and writes if possible. Value range: 0% (optimal) to 100% (bad).'
@@ -4583,6 +5053,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_INSTS_SALU,sum)/reduce(SQ_WAVES,sum)
   - name: SE_NUM
     description: SE_NUM
@@ -4597,6 +5069,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: array_count/simd_arrays_per_engine
   - name: SFetchInsts
     description: The average number of scalar fetch instructions from the video memory executed per work-item (affected by flow control).
@@ -4609,6 +5083,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_INSTS_SMEM,sum)/reduce(SQ_WAVES,sum)
   - name: SPI_RA_SGPR_SIMD_FULL_CSN
     description: Sum of SIMD where SGPR can't take csn wave when !fits. Source is RA0
@@ -6510,6 +6986,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(TA_TA_BUSY,avr)
   - name: TA_BUSY_max
     description: TA block is busy. Max over TA instances.
@@ -6524,6 +7002,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(TA_TA_BUSY,max)
   - name: TA_BUSY_min
     description: TA block is busy. Min over TA instances.
@@ -6538,6 +7018,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(TA_TA_BUSY,min)
   - name: TA_DATA_STALLED_BY_TC_CYCLES
     description: Number of cycles data path stalled by TC. Perf_Windowing not supported for this counter.
@@ -10087,6 +10569,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_INSTS_VALU,sum)/reduce(SQ_WAVES,sum)
   - name: VALUUtilization
     description: 'The percentage of active vector ALU threads in a wave. A lower number can mean either more thread divergence in a wave or that the work-group size is not a multiple of 64. Value range: 0% (bad), 100% (ideal - no thread divergence).'
@@ -10190,6 +10674,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: ((GL2C_MC_WRREQ_sum-GL2C_EA_WRREQ_64B_sum)*32+GL2C_EA_WRREQ_64B_sum*64)/1024
   - name: WaveDepWait
     description: 'Unit: percent'
@@ -10232,6 +10718,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_WAVES,sum)
   - name: WriteSize
     description: The total kilobytes written to the video memory. This is measured with all extra fetches and any cache or memory effects taken into account.
@@ -10257,6 +10745,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: 100*GL2C_WRREQ_STALL_max/reduce(GRBM_GUI_ACTIVE,max)
   - name: sL1dCacheHitRate
     description: 'Unit: percent'
@@ -22767,6 +23257,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 25
   - name: CPC_STAT_IDLE
@@ -22778,6 +23270,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 26
   - name: CPC_STAT_STALL
@@ -22789,6 +23283,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 27
   - name: CPC_TCIU_BUSY
@@ -22800,6 +23296,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 28
   - name: CPC_UTCL2IU_BUSY
@@ -22811,6 +23309,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 30
   - name: CPC_GCRIU_BUSY
@@ -22822,6 +23322,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 35
   - name: CPC_GUS_READ_REQUEST_SENT
@@ -22833,6 +23335,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 51
   - name: CPC_GUS_WRITE_REQUEST_SENT
@@ -22844,6 +23348,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 50
   - name: CPC_ME1_STALL_ON_DATA_FROM_ROQ
@@ -22855,6 +23361,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 11
   - name: CPC_ME1_STALL_WAIT_ON_MEM_READ
@@ -22866,6 +23374,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 9
   - name: CPC_ME1_STALL_WAIT_ON_MEM_WRITE
@@ -22877,6 +23387,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 10
   - name: CPC_ME1_STALL_WAIT_ON_RCIU_READY
@@ -22888,6 +23400,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 6
   - name: CPC_MEC_INSTR_CACHE_HIT
@@ -22899,6 +23413,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 43
   - name: CPC_MEC_INSTR_CACHE_MISS
@@ -22910,6 +23426,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 44
   - name: CPC_TCIU_READ_REQUEST_SENT
@@ -22921,6 +23439,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 49
   - name: CPC_TCIU_WRITE_REQUEST_SENT
@@ -22932,6 +23452,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: CPC
       event: 48
   - name: GCEA_ALWAYS_COUNT
@@ -22943,6 +23465,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GCEA
       event: 0
   - name: GCEA_PRB_REQ
@@ -22954,6 +23478,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GCEA
       event: 68
   - name: GCEA_RDRAM_CHAINED_REQ_PER_CLIGRP
@@ -22965,6 +23491,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GCEA
       event: 3
   - name: GCEA_RDRAM_NUM_BANKS_VLD
@@ -22976,6 +23504,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GCEA
       event: 1
   - name: GCEA_RDRAM_REQ_PER_CLIGRP
@@ -22987,6 +23517,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GCEA
       event: 2
   - name: GCEA_RDRAM_SIZE_REQ
@@ -22998,6 +23530,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GCEA
       event: 77
   - name: GCEA_RRET_VLD
@@ -23009,6 +23543,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GCEA
       event: 66
   - name: GCEA_SARB_BUSY
@@ -23020,6 +23556,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GCEA
       event: 62
   - name: GCEA_SARB_DRAM_REQ_PER_VC
@@ -23031,6 +23569,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GCEA
       event: 51
   - name: GCEA_SARB_REQ_PER_VC
@@ -23042,6 +23582,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GCEA
       event: 50
   - name: GCEA_SARB_STALLED
@@ -23053,6 +23595,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GCEA
       event: 63
   - name: GCEA_SARB_STARVING
@@ -23064,6 +23608,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GCEA
       event: 64
   - name: GCEA_WDRAM_CHAINED_REQ_PER_CLIGRP
@@ -23075,6 +23621,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GCEA
       event: 10
   - name: GCEA_WDRAM_NUM_BANKS_VLD
@@ -23086,6 +23634,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GCEA
       event: 8
   - name: GCEA_WDRAM_REQ_PER_CLIGRP
@@ -23097,6 +23647,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GCEA
       event: 9
   - name: GCEA_WDRAM_SIZE_REQ
@@ -23108,6 +23660,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GCEA
       event: 78
   - name: GCEA_WRET_VLD
@@ -23119,6 +23673,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GCEA
       event: 67
   - name: GL1C_GL2_REQ_READ_LATENCY
@@ -23130,6 +23686,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL1C
       event: 8
   - name: GL1C_GL2_REQ_WRITE_LATENCY
@@ -23141,6 +23699,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL1C
       event: 12
   - name: GL1C_REQ_MISS
@@ -23152,6 +23712,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL1C
       event: 18
   - name: GL1C_STALL_GL2_GL1
@@ -23163,6 +23725,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL1C
       event: 31
   - name: GL1C_STALL_LFIFO_FULL
@@ -23174,6 +23738,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL1C
       event: 32
   - name: GL2C_EA_RDREQ_96B
@@ -23185,6 +23751,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL2C
       event: 101
   - name: GL2C_EA_WRREQ_64B
@@ -23196,6 +23764,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL2C
       event: 85
   - name: GL2C_MC_WRREQ
@@ -23207,6 +23777,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL2C
       event: 83
   - name: GL2C_MC_WRREQ_STALL
@@ -23218,6 +23790,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL2C
       event: 88
   - name: GL2C_COMPRESSED_READ_96_REQ
@@ -23229,6 +23803,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL2C
       event: 81
   - name: GRBM_GDS_BUSY
@@ -23240,6 +23816,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GRBM
       event: 25
   - name: GRBM_GL2C_BUSY
@@ -23251,6 +23829,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GRBM
       event: 40
   - name: SQ_INSTS_WAVE32_LDS_PARAM_LOAD
@@ -23262,6 +23842,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 173
   - name: SQ_INSTS_DUAL_VALU_WAVE32
@@ -23273,6 +23855,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 178
   - name: TCP_DATA_FIFO_STALL
@@ -23284,6 +23868,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: TCP
       event: 41
   - name: TCP_GL1_REQ_READ_128B
@@ -23295,6 +23881,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: TCP
       event: 31
   - name: TCP_GL1_REQ_READ
@@ -23306,6 +23894,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: TCP
       event: 30
   - name: TCP_GL1_REQ_WRITE
@@ -23317,6 +23907,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: TCP
       event: 33
   - name: TCP_GL1_TCP_BACK_PRESSURE
@@ -23328,6 +23920,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: TCP
       event: 51
   - name: TCP_REQ_READ
@@ -23339,6 +23933,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: TCP
       event: 10
   - name: TCP_REQ_WRITE
@@ -23350,6 +23946,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: TCP
       event: 14
   - name: SQ_WAIT_INST_LDS_sum
@@ -23361,6 +23959,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_WAIT_INST_LDS,sum)
   - name: CPC_GUS_READ_REQUEST_SENT_sum
     description: ''
@@ -23371,6 +23971,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(CPC_GUS_READ_REQUEST_SENT,sum)
   - name: CPC_GUS_WRITE_REQUEST_SENT_sum
     description: ''
@@ -23381,6 +23983,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(CPC_GUS_WRITE_REQUEST_SENT,sum)
   - name: CPC_MEC_INSTR_CACHE_HIT_sum
     description: ''
@@ -23391,6 +23995,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(CPC_MEC_INSTR_CACHE_HIT,sum)
   - name: CPC_MEC_INSTR_CACHE_MISS_sum
     description: ''
@@ -23401,6 +24007,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(CPC_MEC_INSTR_CACHE_MISS,sum)
   - name: CPC_TCIU_READ_REQUEST_SENT_sum
     description: ''
@@ -23411,6 +24019,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(CPC_TCIU_READ_REQUEST_SENT,sum)
   - name: CPC_TCIU_WRITE_REQUEST_SENT_sum
     description: ''
@@ -23421,6 +24031,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(CPC_TCIU_WRITE_REQUEST_SENT,sum)
   - name: GCEA_ALWAYS_COUNT_sum
     description: ''
@@ -23431,6 +24043,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GCEA_ALWAYS_COUNT,sum)
   - name: GCEA_PRB_REQ_sum
     description: ''
@@ -23441,6 +24055,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GCEA_PRB_REQ,sum)
   - name: GCEA_RDRAM_CHAINED_REQ_PER_CLIGRP_sum
     description: ''
@@ -23451,6 +24067,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GCEA_RDRAM_CHAINED_REQ_PER_CLIGRP,sum)
   - name: GCEA_RDRAM_NUM_BANKS_VLD_sum
     description: ''
@@ -23461,6 +24079,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GCEA_RDRAM_NUM_BANKS_VLD,sum)
   - name: GCEA_RDRAM_REQ_PER_CLIGRP_sum
     description: ''
@@ -23471,6 +24091,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GCEA_RDRAM_REQ_PER_CLIGRP,sum)
   - name: GCEA_RDRAM_SIZE_REQ_sum
     description: ''
@@ -23481,6 +24103,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GCEA_RDRAM_SIZE_REQ,sum)
   - name: GCEA_RRET_VLD_sum
     description: ''
@@ -23491,6 +24115,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GCEA_RRET_VLD,sum)
   - name: GCEA_SARB_BUSY_sum
     description: ''
@@ -23501,6 +24127,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GCEA_SARB_BUSY,sum)
   - name: GCEA_SARB_DRAM_REQ_PER_VC_sum
     description: ''
@@ -23511,6 +24139,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GCEA_SARB_DRAM_REQ_PER_VC,sum)
   - name: GCEA_SARB_REQ_PER_VC_sum
     description: ''
@@ -23521,6 +24151,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GCEA_SARB_REQ_PER_VC,sum)
   - name: GCEA_SARB_STALLED_sum
     description: ''
@@ -23531,6 +24163,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GCEA_SARB_STALLED,sum)
   - name: GCEA_WDRAM_CHAINED_REQ_PER_CLIGRP_sum
     description: ''
@@ -23541,6 +24175,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GCEA_WDRAM_CHAINED_REQ_PER_CLIGRP,sum)
   - name: GCEA_WDRAM_NUM_BANKS_VLD_sum
     description: ''
@@ -23551,6 +24187,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GCEA_WDRAM_NUM_BANKS_VLD,sum)
   - name: GCEA_WDRAM_REQ_PER_CLIGRP_sum
     description: ''
@@ -23561,6 +24199,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GCEA_WDRAM_REQ_PER_CLIGRP,sum)
   - name: GCEA_WDRAM_SIZE_REQ_sum
     description: ''
@@ -23571,6 +24211,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GCEA_WDRAM_SIZE_REQ,sum)
   - name: GCEA_WRET_VLD_sum
     description: ''
@@ -23581,6 +24223,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GCEA_WRET_VLD,sum)
   - name: GL1C_GL2_REQ_READ_LATENCY_sum
     description: ''
@@ -23591,6 +24235,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL1C_GL2_REQ_READ_LATENCY,sum)
   - name: GL1C_GL2_REQ_WRITE_LATENCY_sum
     description: ''
@@ -23601,6 +24247,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL1C_GL2_REQ_WRITE_LATENCY,sum)
   - name: GL1C_REQ_MISS_sum
     description: ''
@@ -23611,6 +24259,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL1C_REQ_MISS,sum)
   - name: GL1C_STALL_GL2_GL1_sum
     description: ''
@@ -23621,6 +24271,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL1C_STALL_GL2_GL1,sum)
   - name: GL1C_STALL_LFIFO_FULL_sum
     description: ''
@@ -23631,6 +24283,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL1C_STALL_LFIFO_FULL,sum)
   - name: GL2C_COMPRESSED_READ_96_REQ_sum
     description: ''
@@ -23641,6 +24295,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL2C_COMPRESSED_READ_96_REQ,sum)
   - name: SQ_INSTS_WAVE32_LDS_PARAM_LOAD_sum
     description: ''
@@ -23651,6 +24307,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_INSTS_WAVE32_LDS_PARAM_LOAD,sum)
   - name: SQ_INSTS_DUAL_VALU_WAVE32_sum
     description: ''
@@ -23661,6 +24319,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_INSTS_DUAL_VALU_WAVE32,sum)
   - name: TCP_DATA_FIFO_STALL_sum
     description: ''
@@ -23671,6 +24331,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(TCP_DATA_FIFO_STALL,sum)
   - name: TCP_GL1_REQ_READ_128B_sum
     description: ''
@@ -23681,6 +24343,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(TCP_GL1_REQ_READ_128B,sum)
   - name: TCP_GL1_REQ_READ_sum
     description: ''
@@ -23691,6 +24355,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(TCP_GL1_REQ_READ,sum)
   - name: TCP_GL1_REQ_WRITE_sum
     description: ''
@@ -23701,6 +24367,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(TCP_GL1_REQ_WRITE,sum)
   - name: TCP_GL1_TCP_BACK_PRESSURE_sum
     description: ''
@@ -23711,6 +24379,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(TCP_GL1_TCP_BACK_PRESSURE,sum)
   - name: TCP_REQ_READ_sum
     description: ''
@@ -23721,6 +24391,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(TCP_REQ_READ,sum)
   - name: TCP_REQ_WRITE_sum
     description: ''
@@ -23731,6 +24403,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(TCP_REQ_WRITE,sum)
   - name: GL2C_EA_RDREQ_128B_sum
     description: Number of 128-byte GL2C/EA read requests. Sum over GL2C instances.
@@ -23741,6 +24415,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL2C_EA_RDREQ_128B,sum)
   - name: GL2C_EA_RDREQ_32B_sum
     description: Number of 32-byte GL2C/EA read requests. Sum over GL2C instances.
@@ -23751,6 +24427,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL2C_EA_RDREQ_32B,sum)
   - name: GL2C_EA_RDREQ_64B_sum
     description: Number of 64-byte GL2C/EA read requests. Sum over GL2C instances.
@@ -23761,6 +24439,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL2C_EA_RDREQ_64B,sum)
   - name: GL2C_EA_RDREQ_96B_sum
     description: Number of 96-byte GL2C/EA read requests. Sum over GL2C instances.
@@ -23771,6 +24451,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL2C_EA_RDREQ_96B,sum)
   - name: GL2C_EA_WRREQ_64B_sum
     description: Number of 64-byte transactions going (64-byte write or CMPSWAP) over the GL2C_EA_wrreq interface. Sum over GL2C instances.
@@ -23781,6 +24463,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL2C_EA_WRREQ_64B,sum)
   - name: GL2C_MC_WRREQ_sum
     description: Number of transactions (either 32-byte or 64-byte) going over the GL2C_MC_wrreq interface. Sum over GL2C instances.
@@ -23791,6 +24475,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL2C_MC_WRREQ,sum)
   - name: SQ_LDS_ATOMIC_RETURN_sum
     description: ''
@@ -23801,6 +24487,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(SQ_LDS_ATOMIC_RETURN,sum)
   - name: GL2C_WRREQ_STALL_max
     description: Number of cycles a write request was stalled. Max over GL2C instances.
@@ -23811,6 +24499,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       expression: reduce(GL2C_MC_WRREQ_STALL,max)
   - name: GL2C_MC_RDREQ
     description: GL2C_MC_RDREQ (gfx11)
@@ -23821,6 +24511,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: GL2C
       event: 96
   - name: SQ_INSTS_WAVE32
@@ -23832,6 +24524,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 70
   - name: SQ_INSTS_WAVE32_LDS
@@ -23843,6 +24537,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 72
   - name: SQ_INSTS_WAVE32_VALU
@@ -23854,6 +24550,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 73
   - name: SQ_INST_LEVEL_GDS
@@ -23865,6 +24563,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 87
   - name: SQ_WAVE32_INSTS
@@ -23876,6 +24576,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 82
   - name: SQ_WAVE64_INSTS
@@ -23887,6 +24589,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: SQ
       event: 83
   - name: TA_BUFFER_LOAD_WAVEFRONTS
@@ -23898,6 +24602,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: TA
       event: 45
   - name: TA_BUFFER_STORE_WAVEFRONTS
@@ -23909,6 +24615,8 @@ rocprofiler-sdk:
       - gfx1101
       - gfx1102
       - gfx1103
+      - gfx1170
+      - gfx1171
       block: TA
       event: 46
   fw-restriction-schema-version: 1

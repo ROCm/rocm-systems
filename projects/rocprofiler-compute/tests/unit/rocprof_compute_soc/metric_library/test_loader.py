@@ -107,6 +107,8 @@ def test_arch_chain_of_real_archs():
     assert loader.arch_chain("gfx1102") == ["gfx110x"]
     assert loader.arch_chain("gfx1103") == ["gfx110x"]
     assert loader.arch_chain("gfx1151") == ["gfx115x"]
+    assert loader.arch_chain("gfx1170") == ["gfx115x"]
+    assert loader.arch_chain("gfx1171") == ["gfx115x"]
     assert loader.arch_chain("gfx1200") == ["gfx120x"]
     assert loader.arch_chain("gfx1201") == ["gfx120x"]
     assert loader.arch_chain("gfx1250") == ["gfx1250"]

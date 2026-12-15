@@ -163,11 +163,12 @@ def test_kw_only_rejects_positional_arguments():
     "series, expected_cls",
     [
         ("RDNA3.5", MachineSpecsRDNA),
+        ("GFX117X_SERIES", MachineSpecsRDNA),
         ("RDNA4", MachineSpecsRDNA),
         ("mi300", MachineSpecsCDNA),
         (None, MachineSpecsCDNA),
     ],
-    ids=["rdna35", "rdna4", "cdna", "unknown"],
+    ids=["rdna35", "gfx117x", "rdna4", "cdna", "unknown"],
 )
 def test_spec_family_for_arch_dispatch(series, expected_cls):
     with patch.object(specs.mi_gpu_specs, "get_gpu_series", return_value=series):

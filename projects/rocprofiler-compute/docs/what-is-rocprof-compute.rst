@@ -274,6 +274,10 @@ Roofline micro-benchmark support varies by :ref:`SoC family <def-soc>` independe
      - ✅
      - ✅
      - Full feature support; roofline benchmarking for gfx1150 and gfx1152 was added in ROCm Compute Profiler 3.7.0, with the gfx1151 (Strix Halo) gap closed in 3.8.0. Uses Wave Matrix Multiply Accumulate (WMMA) in place of MFMA.
+   * - GFX11.7 (gfx1170, gfx1171)
+     - ✅
+     - ✅
+     - Experimental; add ``--experimental`` to every ``profile`` and ``analyze`` command. GFX11.7 is a GFX11.5 base with a GFX12 shader processor, and uses the gfx115x metrics and counter definitions. See :doc:`conceptual/rdna/rdna-performance-model`.
    * - Navi 48 (RDNA4, gfx1201)
      - ✅
      - ✅

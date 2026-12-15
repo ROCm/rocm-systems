@@ -87,6 +87,27 @@ class TestMIGPUSpecs:
                 f"perfmon_config for {arch} is missing or empty in mi_gpu_spec.yaml"
             )
 
+    # -- gfx117x (GFX11.7) ---------------------------------------------------
+
+    @pytest.mark.parametrize(
+        ("gpu_arch", "chip_id"), [("gfx1170", 0x1903), ("gfx1171", 0x190B)]
+    )
+    def test_gfx117x_is_registered_as_experimental(self, gpu_arch, chip_id):
+        assert MIGPUSpecs.get_gpu_series(gpu_arch) == "GFX117X_SERIES"
+        assert gpu_arch in MIGPUSpecs.get_experimental_archs()
+        assert MIGPUSpecs.get_chip_id_dict()[chip_id] == gpu_arch
+        assert MIGPUSpecs.get_memory_levels(gpu_arch) == ["LDS", "L0", "L1", "L2"]
+
+    @pytest.mark.parametrize("gpu_arch", ["gfx1170", "gfx1171"])
+    def test_gfx117x_roofline_matches_gfx115x_without_wmma(self, gpu_arch):
+        assert gpu_arch in MIGPUSpecs.get_roofline_archs()
+        assert MIGPUSpecs.get_roofline_data_types(
+            gpu_arch
+        ) == MIGPUSpecs.get_roofline_data_types("gfx1153")
+        assert MIGPUSpecs.get_roofline_bandwidth(
+            gpu_arch
+        ) == MIGPUSpecs.get_roofline_bandwidth("gfx1153")
+
     # -- is_partition_supported ----------------------------------------------
 
     def test_is_partition_supported_true(self):
@@ -109,6 +130,8 @@ class TestMIGPUSpecs:
             "gfx1151",
             "gfx1152",
             "gfx1153",
+            "gfx1170",
+            "gfx1171",
             "gfx908",
             None,
             "",
@@ -452,6 +475,8 @@ def test_normal_functionality_still_works():
         ("gfx1151", None, 8),
         ("gfx1152", None, 4),
         ("gfx1153", None, 4),
+        ("gfx1170", None, 4),
+        ("gfx1171", None, 4),
         ("gfx1200", None, 16),
         ("gfx1201", None, 32),
         ("gfx1250", None, 24),
@@ -470,6 +495,8 @@ def test_normal_functionality_still_works():
         "gfx1151",
         "gfx1152",
         "gfx1153",
+        "gfx1170",
+        "gfx1171",
         "gfx1200",
         "gfx1201",
         "gfx1250",

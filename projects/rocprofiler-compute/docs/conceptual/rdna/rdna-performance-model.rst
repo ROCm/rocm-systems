@@ -27,6 +27,11 @@ RDNA3.5 and RDNA4 require power-gating changes before profiling. See
    ``rocprof-compute --experimental profile -n <name> -- <app>`` and
    ``rocprof-compute --experimental analyze -p <workload>``.
 
+   GFX11.7 (gfx1170 and gfx1171) support is also experimental. GFX11.7 combines the
+   GFX11.5 base IP with a GFX12 shader processor. It uses the RDNA3.5 (gfx115x)
+   panels, because no GFX11.7-versus-GFX11.5 performance-counter additions or
+   removals are established.
+
 .. note::
 
   * For AMD Instinct™ GPUs (CDNA-CDNA4), see :doc:`../cdna/cdna-performance-model`.

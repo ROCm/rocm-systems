@@ -39,7 +39,7 @@ and tell the user.
 If the table marks the GPU as experimental, add `--experimental` to every
 `rocprof-compute profile` and `rocprof-compute analyze` command.
 
-On gfx115x and gfx120x GPUs, counters can read zero while the performance level
+On gfx115x, gfx117x and gfx120x GPUs, counters can read zero while the performance level
 is `AUTO` (see the [FAQ](../../docs/reference/faq.rst)). Check the level with
 `amd-smi metric --perf-level`. If it reads `AUTO`, ask the user to run
 `sudo amd-smi set --perf-level STABLE_STD` before profiling, and
