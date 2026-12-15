@@ -17,6 +17,12 @@
 
 namespace rocjitsu {
 
+/// Best-effort cleanup of a generated tree. Traversal pins directory
+/// descriptors against application replacement and never follows symlinks.
+void remove_generated_tree(const std::string &path);
+void retry_generated_tree_cleanup();
+std::string make_guest_topology_dir();
+
 /// @brief Generates a sysfs-compatible KFD topology directory for ROCR discovery.
 ///
 /// @details ROCR's libhsakmt reads GPU topology from
@@ -147,6 +153,7 @@ public:
 
   /// @brief Get the generated KFD topology path (empty if not yet generated).
   const std::string &path() const { return topology_dir_; }
+  bool metadata_limited() const { return metadata_limited_; }
 
   /// @brief Get the generated DRM sysfs path (empty if not yet generated).
   const std::string &drm_path() const { return drm_dir_; }
@@ -166,6 +173,7 @@ private:
   GpuInfo gpu_info_{};
   std::vector<BackingFile> pending_files_;
   bool generation_failed_ = false;
+  bool metadata_limited_ = false;
 
   void queue_file(const std::string &path, const std::string &content);
   void make_dir(const std::string &path);

@@ -4592,6 +4592,13 @@ rj_add_test(
 # and PM4 dispatch through the public driver interface.
 add_executable(interposer_dup_test interposer_dup_test.cpp)
 rj_configure_target(interposer_dup_test TEST)
+if(RJ_ENABLE_ASAN)
+    target_compile_definitions(interposer_dup_test PRIVATE RJ_TEST_ASAN)
+endif()
+if(RJ_ENABLE_UBSAN AND RJ_UBSAN_VPTR)
+    # Keep the PRIME readback but leave space for the vptr runtime's pipe.
+    target_compile_definitions(interposer_dup_test PRIVATE RJ_TEST_UBSAN_VPTR)
+endif()
 target_link_libraries(
     interposer_dup_test
     PRIVATE GTest::gtest_main ${CMAKE_DL_LIBS}
@@ -4659,11 +4666,15 @@ endforeach()
 
 set(_rj_maintenance_interposer_cases
     FinalKfdCloseReportsDeferredWritebackFailure
+    FinalKfdStreamCloseReportsDeferredWritebackFailure
     FinalDrmCloseReportsDeferredWritebackFailure
+    FinalDrmStreamCloseReportsDeferredWritebackFailure
     FinalKfdCloseWaitsForSnapshotOnWritebackFailure
     FinalDrmCloseWaitsForSnapshotOnWritebackFailure
 )
 set(_rj_hook_interposer_cases
+    PrivateSourcesCannotEscapeDuringDup
+    HugeRemapsPreserveDoorbellViews
     CancelledMappingReleasesInternalKfdPin
     KfdOverwriteBalancesReferences
     PrivateKfdOverwriteDuringStartupPreservesRouting
@@ -4671,9 +4682,21 @@ set(_rj_hook_interposer_cases
     Dup2WaitingForCloseDefersCancellation
     RouteWaitAllowsThreadExitFromSignal
     FopenOfSameInodeRetiresPendingClose
+    FixedDupTracksReusedSourceAndTarget
+    FixedDupPreservesInstalledSyncFile
+    GuestExportAvoidsPendingTarget
+    ProducersAvoidPendingTargets
+    StartupDuringNativeFifoWait
+    FixedDupObservesFirstPrimeImportOfSource
+    SocketPinSkipsPendingTarget
     SyncFilePublicationSurvivesConcurrentOpenAndReplacement
+    SyncMergeRechecksBothPendingReplacements
     PrimePublicationSurvivesKfdReuseAndRedirectedOpen
     PrivateKfdReopenInAStaleSlotSurvivesClose
+    ReclaimsPrivateBackingAllocatedAfterKernelSwap
+    PrivateCollisionPreservesDuplicateAfterSourceClose
+    PrivateCollisionPreservesReusedEventfd
+    PrivateCollisionPreservesLastVacantSlot
     TimelineWaitAllowsThreadExitFromSignal
     LiveSvmDenialEndsOnHostVmaReplacement
     ${_rj_maintenance_interposer_cases}
@@ -4753,7 +4776,9 @@ set(_rj_interposer_dup_tests
     ClientHostChangesClearOnlyReplacedSvmPolicy
     LiveSvmDenialEndsOnHostVmaReplacement
     FinalKfdCloseReportsDeferredWritebackFailure
+    FinalKfdStreamCloseReportsDeferredWritebackFailure
     FinalDrmCloseReportsDeferredWritebackFailure
+    FinalDrmStreamCloseReportsDeferredWritebackFailure
     FinalKfdCloseWaitsForSnapshotOnWritebackFailure
     FinalDrmCloseWaitsForSnapshotOnWritebackFailure
     DupKeepsKfdRoutingAfterPrimaryClose
@@ -4849,20 +4874,42 @@ set(_rj_interposer_gem_tests
 # UBSan builds by default, and builds with RJ_UBSAN_VPTR=OFF.
 if(NOT (RJ_ENABLE_UBSAN AND RJ_UBSAN_VPTR))
     if(NOT RJ_ENABLE_TSAN)
+        rj_add_interposer_test_suite(
+            InterposerDupTest
+            CONFIG "${RJ_CDNA4_TO_CDNA3_SIM_DBT_CONFIG}"
+            GuestExportAvoidsPendingTarget
+            GuestStartupDuringNativeFifoWait
+            EventWaitAllowsThreadExitFromSignal
+        )
         list(
             APPEND _rj_interposer_dup_tests
+            EventWaitAllowsThreadExitFromSignal
             FopenOfSameInodeRetiresPendingClose
+            FixedDupTracksReusedSourceAndTarget
+            FixedDupPreservesInstalledSyncFile
+            ProducersAvoidPendingTargets
+            StartupDuringNativeFifoWait
+            FixedDupObservesFirstPrimeImportOfSource
+            SocketPinSkipsPendingTarget
             StaleKfdEntryDoesNotSerializeSocketLinger
             OrdinaryOpenCanReuseLingeringSlot
             SyncFilePublicationSurvivesConcurrentOpenAndReplacement
+            SyncMergeRechecksBothPendingReplacements
             PrimePublicationSurvivesKfdReuseAndRedirectedOpen
             PrivateKfdReopenInAStaleSlotSurvivesClose
+            ReclaimsPrivateBackingAllocatedAfterKernelSwap
+            PrivateCollisionPreservesDuplicateAfterSourceClose
+            PrivateCollisionPreservesReusedEventfd
+            PrivateCollisionPreservesLastVacantSlot
+            KfdOpenFallsBackWhenHighSlotsAreFull
             OneVacantSlotPreservesKfdIdentity
+            LegacyProbeSurvivesLoweringLimitToLastPublicSlot
         )
     endif()
     list(
         APPEND _rj_interposer_dup_tests
         FcntlDupfdReplacesStaleDrmTracking
+        RedirectOverIdleDebuggerIdentityKeepsSessionLive
         Dup2PreservesHiddenEventBacking
         Dup3PreservesHiddenEventBacking
         Dup2PreservesHiddenAllocationBacking
@@ -5003,6 +5050,9 @@ set(_rj_interposer_pm4_tests
     PrivateDescriptorsSurviveDup2Replacement
     PrivateDescriptorsSurviveDup3Replacement
 )
+if(NOT RJ_ENABLE_TSAN AND NOT (RJ_ENABLE_UBSAN AND RJ_UBSAN_VPTR))
+    list(APPEND _rj_interposer_pm4_tests PrivateSourcesCannotEscapeDuringDup)
+endif()
 foreach(_config IN ITEMS gfx1100_w7900 gfx1201_r9700)
     foreach(_backing IN ITEMS native token)
         set(_backing_env)
@@ -5098,6 +5148,11 @@ rj_add_interposer_test_suite(
 )
 
 rj_add_interposer_test_suite(InterposerGemTest ${_rj_interposer_gem_tests})
+rj_add_interposer_test_suite(
+    InterposerDrmTest
+    CONFIG "${RJ_CDNA4_TO_CDNA3_SIM_DBT_CONFIG}"
+    GuestKfdImportsRetainMetadata
+)
 
 set(_rj_interposer_syncobj_tests
     VmTimelineWaitObservesSynchronousMapAndUnmap
@@ -6775,6 +6830,15 @@ if(RJ_ENABLE_HIP_TESTS)
         # in regular builds, in both local and daemon mode, to cover transfers
         # and LDS reuse.
         if(NOT RJ_ENABLE_ASAN AND NOT RJ_ENABLE_TSAN)
+            rj_add_test(
+                REQUIRES_INTERPOSER
+                NAME HipMemcpyTest.RegisteredCopyDuringStandardClose
+                COMMAND
+                    $<TARGET_FILE:rocjitsu_test_bin> --config ${RJ_HIP_TEST_CONFIG} --
+                    ${CMAKE_CURRENT_BINARY_DIR}/hip_memcpy_test
+                    --gtest_filter=HipMemcpyTest.RegisteredCopyDuringStandardClose
+                TIMEOUT 120
+            )
             rj_add_hip_test_case(
                 hip_memcpy_test
                 "HipMemcpyTest.MaskedStreamLdsReuse"
@@ -6897,6 +6961,10 @@ if(RJ_ENABLE_HIP_TESTS)
         )
 
         add_executable(daemon_test daemon_test.cpp)
+        target_include_directories(
+            daemon_test
+            PRIVATE ${PROJECT_SOURCE_DIR}/lib/rocjitsu/src
+        )
         target_compile_definitions(
             daemon_test
             PRIVATE RJ_DAEMON_LOGGING_SINK_TOKEN="__RJ_DAEMON_SINK_DIR__"
@@ -6932,6 +7000,7 @@ if(RJ_ENABLE_HIP_TESTS)
         endif()
         set(RJ_DAEMON_HSA_TESTS
             RocjitsuCliDaemon.LaunchesApplicationAfterDaemonIsReady
+            RocjitsuCliDaemon.VacantStandardSlotsRemainVacantOnlyInTheApplication
             DaemonTest.HipVectorAdd
             DaemonTest.HipMemcpyRoundTripFloat
             DaemonTest.HipMemcpyRoundTripInt
@@ -6965,6 +7034,8 @@ if(RJ_ENABLE_HIP_TESTS)
             DaemonTest.InterposerProcMapsNamesRemoteKfdMarker
             DaemonTest.ShortHugeReplacementClearsSvmTail
             DaemonTest.ClientHostChangesClearOnlyReplacedSvmPolicy
+            DaemonTest.InterposerStartupDuringNativeFifoWait
+            DaemonTest.RemoteRenderGrowthPreservesBacking
             DaemonTest.RemotePrimeImportRetainsExportedBacking
             TokenBackingDaemonTest.RemotePrimeImportRetainsExportedBacking
             DaemonTest.RemoteGemVaPartialClearKeepsRemainingRange
@@ -6974,6 +7045,7 @@ if(RJ_ENABLE_HIP_TESTS)
         if(NOT RJ_ENABLE_TSAN)
             list(
                 APPEND RJ_DAEMON_TESTS
+                DaemonTest.InterposerEventWaitThreadExitRemote
                 DaemonTest.InterposerKfdOverwriteRaceRemote
             )
         endif()
@@ -6981,6 +7053,7 @@ if(RJ_ENABLE_HIP_TESTS)
             list(
                 APPEND RJ_DAEMON_TESTS
                 DaemonTest.InterposerKfdExhaustionRemote
+                DaemonTest.InterposerRemoteOpenAvoidsPendingTargets
                 DaemonTest.InterposerKfdOpenReplacesStaleDrmTrackingRemote
             )
         endif()

@@ -40,6 +40,9 @@ enum RpcOpcode : uint16_t {
   RPC_HOST_VMA_REPLACED, ///< Update SVM policy and USERPTR VMA lifetime.
   RPC_GEM_VA,            ///< Update a client process's DRM GEM GPU mappings.
   RPC_QUERY_MTYPE,       ///< Inspect this client's PTE policy for a test assertion.
+  RPC_ACCEPT_ALLOCATION, ///< Backing reply and matching acknowledgement by request ID.
+  RPC_ABORT_ALLOCATION,  ///< Reject the immediately preceding backing reply by request ID.
+  RPC_CHECK_ALLOCATION,  ///< Is this process's uint64_t handle still live? Result 0 or 1.
 };
 
 /// @brief Unified RPC message header (16 bytes, fixed size).
@@ -54,7 +57,7 @@ struct RpcHeader {
 };
 
 /// @brief RPC protocol version. Increment when making breaking changes.
-inline constexpr uint32_t kRpcProtocolVersion = 9;
+inline constexpr uint32_t kRpcProtocolVersion = 10;
 
 /// @brief Largest payload the daemon accepts after an RpcHeader.
 /// @details The daemon rejects — and disconnects — any client whose header
@@ -97,6 +100,10 @@ struct RpcMmapRequest {
 /// @brief mmap response payload (when opcode == RPC_MMAP).
 struct RpcMmapResponse {
   uint64_t mapped_addr; ///< Address the daemon mapped at (informational).
+  // Zero means no check. Otherwise the index is one-based. A published
+  // backing can require a check before acceptance without permitting a copy.
+  static constexpr uint64_t kCheckOnly = uint64_t{1} << 63;
+  uint64_t first_new_page = 0;
 };
 
 /// @brief munmap request payload.
@@ -152,7 +159,7 @@ static_assert(sizeof(RpcGpuInfo) == 328);
 static_assert(sizeof(RpcHandshakeResponse) == 352);
 static_assert(sizeof(RpcIoctlRequest) == 8);
 static_assert(sizeof(RpcMmapRequest) == 32);
-static_assert(sizeof(RpcMmapResponse) == 8);
+static_assert(sizeof(RpcMmapResponse) == 16);
 static_assert(sizeof(RpcMunmapRequest) == 16);
 static_assert(sizeof(RpcHostVmaReplacedRequest) == 24);
 static_assert(sizeof(RpcGemVaRequest) == 40);

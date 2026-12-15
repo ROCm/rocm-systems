@@ -99,6 +99,8 @@ public:
   [[nodiscard]] bool handles_drm_render_minor(uint32_t minor) const override;
 
   /// @brief Return synthetic AMDGPU metadata for the guest render node.
+  /// The guest keeps its execution driver alive for all forwarded ioctls.
+  [[nodiscard]] LinuxKfd *execution_driver() const { return execution_driver_; }
   [[nodiscard]] const Sysfs::GpuInfo *gpu_info_for_render_minor(uint32_t minor) const override;
 
   /// @brief Return the generated KFD topology root.
@@ -230,7 +232,10 @@ private:
   /// adds no allocation of its own. It can still reach a full backend teardown, which
   /// allocates, so callers drop the lease explicitly (WaitLease::release()) rather than
   /// leaving it to the destructor.
-  void release_wait_lease();
+  void release_wait_lease(bool borrowed = false);
+  /// Borrow the hardware descriptor and exclude both displacement and final close.
+  int borrow_host_fd();
+  int host_ioctl(int pinned, unsigned long request, void *arg);
 
   /// @brief RAII holder for acquire_wait_lease()/release_wait_lease().
   /// @details Callers should release() on the normal path. Dropping the LAST lease can
@@ -314,6 +319,7 @@ private:
   std::unique_ptr<TopologyOverlay> overlay_;
   mutable std::mutex mutex_;
   PrivateKfdFd real_kfd_fd_;
+  unsigned native_borrows_ = 0;
   std::atomic<bool> execution_connected_{false};
   /// @brief st_rdev of the device real_kfd_fd_ was opened on, or 0 if unknown.
   /// @details The fd NUMBER is loaded separately from any use of it, so a concurrent
@@ -323,7 +329,8 @@ private:
   /// number fails closed instead of silently receiving driver traffic.
   std::atomic<dev_t> real_kfd_rdev_{0};
   uint32_t open_refs_ = 0;
-  /// @brief Caller-visible WAIT_EVENTS calls currently being served as sliced polls.
+  /// @brief Whole-call waits plus native borrows of real_kfd_fd_. With only
+  /// waiters the descriptor can move. A native borrow also pins its number.
   uint32_t wait_leases_ = 0;
   /// @brief close() found a live wait lease and handed its close off to the drain.
   bool close_deferred_ = false;
