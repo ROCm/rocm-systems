@@ -71,7 +71,9 @@ int main(int argc, char** argv) {
   const int steps = argc > 1 ? std::atoi(argv[1]) : 4;
   const size_t bytes = static_cast<size_t>(kN) * sizeof(float);
 
-  std::vector<float> host_state(kN, 1.0f);
+  // Start away from the update's fixed point (drive / (1 - decay) = 1) so that every extra,
+  // unrestored execution of relax_state changes the checksum.
+  std::vector<float> host_state(kN, 2.0f);
   std::vector<float> host_drive(kN, 0.001f);
 
   float *state = nullptr, *drive = nullptr, *out = nullptr;

@@ -207,22 +207,33 @@ def _expand(path: Path) -> list[Path]:
 
 
 def parse_inputs(paths: list[Path]) -> Report:
-    report = Report()
+    items: list[Path] = []
     for path in paths:
-        for item in _expand(path):
-            loader = load_db if item.suffix == ".db" else load_json
-            if loader(item, report) == 0:
-                raise ValueError(f"{item} has no counter records")
-            report.sources.append(str(item))
+        items.extend(_expand(path))
+    # The same run written as both json and rocpd would be counted twice; keep the JSON, which
+    # carries replay_pass explicitly.
+    json_stems = {(item.parent, item.stem) for item in items if item.suffix != ".db"}
+    report = Report()
+    for item in items:
+        if item.suffix == ".db" and (item.parent, item.stem) in json_stems:
+            continue
+        loader = load_db if item.suffix == ".db" else load_json
+        if loader(item, report) == 0:
+            raise ValueError(f"{item} has no counter records")
+        report.sources.append(str(item))
     return report
 
 
 def spread_allowed(counter: str, high: float) -> float:
+    if counter in ABS_TOLERANCE:
+        # Absolute only, as in the SDK's own validator: a relative band would hide a dropped
+        # hardware instance, which is only a few percent of a large wave count.
+        return ABS_TOLERANCE[counter]
     if counter.startswith(EXACT_COUNTER_PREFIXES):
         rel = EXACT_REL_TOLERANCE
     else:
         rel = DRIFT_REL_TOLERANCE
-    return max(rel * max(abs(high), 1.0), ABS_TOLERANCE.get(counter, 0.0))
+    return rel * max(abs(high), 1.0)
 
 
 @dataclass
@@ -249,6 +260,7 @@ def summarize(report: Report, expected_passes: int | None, kernel_filter: str | 
     unreplayed: list[Dispatch] = []
     short: list[Dispatch] = []
     gapped: list[Dispatch] = []
+    unverified: list[Dispatch] = []
     for dispatch in selected:
         summary = kernels.setdefault(
             dispatch.kernel or "<unknown>", KernelSummary(dispatch.kernel or "<unknown>")
@@ -261,6 +273,12 @@ def summarize(report: Report, expected_passes: int | None, kernel_filter: str | 
             short.append(dispatch)
         if sorted(dispatch.passes) != list(range(len(dispatch.passes))):
             gapped.append(dispatch)
+        if len(dispatch.passes) > 1:
+            shared = set.intersection(
+                *(set(values) for values in dispatch.passes.values())
+            )
+            if not any(not TIMING_COUNTER.search(name) for name in shared):
+                unverified.append(dispatch)
         for counter, values in dispatch.per_counter().items():
             summary.means[counter].append(sum(values) / len(values))
             if len(values) > 1 and not TIMING_COUNTER.search(counter):
@@ -268,7 +286,7 @@ def summarize(report: Report, expected_passes: int | None, kernel_filter: str | 
                 if high - low > spread_allowed(counter, high):
                     ratio = (high - low) / max(abs(high), 1.0)
                     summary.drift[counter] = max(summary.drift.get(counter, 0.0), ratio)
-    return selected, passes, kernels, unreplayed, short, gapped
+    return selected, passes, kernels, unreplayed, short, gapped, unverified
 
 
 def _fmt(value: float) -> str:
@@ -280,7 +298,7 @@ def _fmt(value: float) -> str:
 def render_report(
     report: Report, *, expected_passes: int | None, kernel_filter: str | None, top_n: int
 ) -> str:
-    selected, passes, kernels, unreplayed, short, gapped = summarize(
+    selected, passes, kernels, unreplayed, short, gapped, unverified = summarize(
         report, expected_passes, kernel_filter
     )
     lines = ["# Kernel replay report", ""]
@@ -326,6 +344,13 @@ def render_report(
         findings.append(
             f"**Dispatches with non-contiguous pass indices: {len(gapped)}.** Treat their "
             "counters as incomplete."
+        )
+    if unverified:
+        findings.append(
+            f"**Counter agreement not verified for {len(unverified)} replayed dispatches:** no "
+            "counter other than timing counters was collected in every pass, so nothing shows "
+            "that the passes saw the same inputs. Add a stable counter such as `SQ_WAVES` to "
+            "every `--pmc` group and re-run."
         )
     for summary in kernels.values():
         for counter, ratio in sorted(summary.drift.items(), key=lambda kv: -kv[1]):

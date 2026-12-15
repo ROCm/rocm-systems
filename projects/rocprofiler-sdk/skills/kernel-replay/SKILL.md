@@ -29,7 +29,7 @@ Kernel replay is experimental. It trades application re-runs for host RAM and co
 Check the application's memory and launch behavior before committing. Read `resources/eligibility.md` for the full list. The short version, since a dispatch that cannot be replayed safely silently runs once and reports only the first group:
 
 - Replayable: coarse-grained `hipMalloc` buffers and module-scope `__device__` / `__constant__` variables.
-- Not replayed or not restored: `hipMallocManaged` / unified memory, `hipMallocAsync` pool memory, host and fine-grained memory, HIP graph launches, multi-packet submissions, kernels that participate in inter-process collectives (MPI/RCCL across processes).
+- Not replayed or not restored: `hipMallocManaged` / unified memory, `hipMallocAsync` pool memory, host and fine-grained memory (usually detected when passed directly as a kernel argument, so the dispatch runs once; silently not restored when reached through a pointer the guard misses), HIP graph launches, multi-packet submissions, kernels that participate in inter-process collectives (MPI/RCCL across processes).
 - Cost is about `dispatches x tracked device footprint x passes` bytes copied. Limit the dispatches replayed (see below) for large footprints.
 
 If source is available, grep for `hipMallocManaged`, `hipMallocAsync`, `hipGraph`, and `hipHostMalloc` and tell the user what you found.
@@ -58,7 +58,7 @@ If source is available, grep for `hipMallocManaged`, `hipMallocAsync`, `hipGraph
 
    - `--replay-mode kernel` and `--kernel-replay-beta-enabled` must be given together. The acknowledgement flag alone is rejected.
    - Add `--kernel-include-regex` (and `--kernel-iteration-range`) to replay only the kernels of interest. Kernels that do not match run once, without replay, and cost nothing extra.
-   - Use `--output-format json`: it records `replay_pass` on every counter record. CSV has no pass column, and the default `rocpd` database needs conversion to see passes (the script reads it directly). You may add `rocpd` as a second format.
+   - Use `--output-format json`: it records `replay_pass` on every counter record. CSV has no pass column, and the default `rocpd` database needs conversion to see passes (the script reads it directly). You may add `rocpd` as a second format; the script then uses the JSON and ignores the database of the same run.
    - Do not add `--att`, PC sampling, or `--spm`; the CLI rejects them with `--replay-mode kernel`.
    - Use a short, representative input. Replay multiplies the work of every selected dispatch.
 
@@ -77,7 +77,8 @@ The report first states findings, then per-kernel counter means:
 - **Replay did not engage**: every dispatch has one pass. The run fell back to one group. Look for `kernel replay` or `kernel-replay` warnings in the profiler's stderr and re-check the eligibility list.
 - **Dispatches ran once without replay**: those dispatches only have the first group. Do not combine their counters with replayed ones. Common causes are HIP graphs, multi-packet submissions, and unsupported memory (kernels excluded by the filter have no counter records at all).
 - **Fewer passes than expected**: an agent with fewer collectable groups than the `--pmc` list was replayed fewer times.
-- **Pass-to-pass drift**: a counter collected in several passes (your common `SQ_WAVES`, instruction counts) differs between passes. Passes should see identical inputs, so something was not restored, or another process shared the GPU. Counters from that kernel are unreliable; say so and consider application replay. Time-dependent counters (`GRBM_*`, busy and stall counters, cache hit counters) are expected to differ and are not flagged. A clean drift check does not prove memory was restored when a kernel's instruction counts do not depend on its data, so also compare the application's output with an unprofiled run (see Misc. Tips).
+- **Counter agreement not verified**: no non-timing counter was collected in every pass of a replayed dispatch, so the passes were never compared. Add `SQ_WAVES` to every `--pmc` group and re-run.
+- **Pass-to-pass drift**: a counter collected in several passes (your common `SQ_WAVES`, instruction counts) differs between passes. `SQ_WAVES` may differ by at most 8 waves; instruction counts by 0.5%, other counters by 10%. Passes should see identical inputs, so something was not restored, or another process shared the GPU. Counters from that kernel are unreliable; say so and consider application replay. Time-dependent counters (`GRBM_*`, busy and stall counters, cache hit counters) are expected to differ and are not flagged. A clean drift check does not prove memory was restored when a kernel's instruction counts do not depend on its data, so also compare the application's output with an unprofiled run (see Misc. Tips).
 
 Only when the verification is clean, interpret the counters. Use the rocprofv3 skill's counter-collection reference (bandwidth, L2 hit rate, occupancy, instruction mix, thresholds and advice) to explain memory-bound, latency-bound, or compute-bound behavior, and its `analyze_counters.py` for derived metrics on the database. A counter repeated across groups is reported as the mean of the passes that collected it, not the sum.
 

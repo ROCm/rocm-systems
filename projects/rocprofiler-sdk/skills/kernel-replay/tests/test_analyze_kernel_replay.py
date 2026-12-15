@@ -218,6 +218,48 @@ class ReportTests(unittest.TestCase):
             text = _report_for(_write_json(tmp, records))
         self.assertNotIn("drift in `SQ_WAVES`", text)
 
+    def test_sq_waves_uses_absolute_tolerance_only(self):
+        records = _two_group_records()
+        records[0]["records"] = [{"counter_id": {"handle": 1}, "value": 16000.0}]
+        records[1]["records"][0]["value"] = 15000.0
+        with tempfile.TemporaryDirectory() as tmp:
+            text = _report_for(_write_json(tmp, records))
+        self.assertIn("drift in `SQ_WAVES`", text)
+
+    def test_disjoint_counter_groups_are_reported_as_unverified(self):
+        records = _two_group_records()
+        for record in records:
+            if record["replay_pass"] == 1:
+                record["records"] = [
+                    r
+                    for r in record["records"]
+                    if r["counter_id"]["handle"] == COUNTER_IDS["FETCH_SIZE"]
+                ]
+            else:
+                record["records"] = [
+                    r
+                    for r in record["records"]
+                    if r["counter_id"]["handle"] != COUNTER_IDS["FETCH_SIZE"]
+                    and r["counter_id"]["handle"] != COUNTER_IDS["SQ_WAVES"]
+                ]
+        with tempfile.TemporaryDirectory() as tmp:
+            text = _report_for(_write_json(tmp, records), expected_passes=2)
+        self.assertIn("Counter agreement not verified for 3 replayed dispatches", text)
+        self.assertNotIn("Every dispatch ran all expected passes", text)
+
+    def test_shared_counter_missing_from_one_of_three_passes_is_unverified(self):
+        records = _two_group_records()
+        third = [dict(r, replay_pass=2) for r in records if r["replay_pass"] == 1]
+        for record in third:
+            record["records"] = [
+                r
+                for r in record["records"]
+                if r["counter_id"]["handle"] == COUNTER_IDS["FETCH_SIZE"]
+            ]
+        with tempfile.TemporaryDirectory() as tmp:
+            text = _report_for(_write_json(tmp, records + third), expected_passes=3)
+        self.assertIn("Counter agreement not verified", text)
+
     def test_kernel_filter_limits_the_report(self):
         with tempfile.TemporaryDirectory() as tmp:
             text = _report_for(
@@ -242,6 +284,27 @@ def _make_db(path, rows, *, with_replay_pass=True):
 
 
 class DatabaseTests(unittest.TestCase):
+    def test_json_and_database_of_the_same_run_are_loaded_once(self):
+        rows = [
+            (7, 1, "scale(float*)", "SQ_WAVES", 1000.0, 0),
+            (7, 1, "scale(float*)", "SQ_WAVES", 1000.0, 1),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_json(tmp, _two_group_records())
+            _make_db(Path(tmp) / "run_results.db", rows)
+            report = analyze.parse_inputs([Path(tmp)])
+        self.assertEqual(len(report.dispatches), 3)
+        self.assertEqual(len(report.sources), 1)
+        self.assertTrue(report.sources[0].endswith(".json"))
+
+    def test_database_is_used_when_no_json_of_the_same_run_exists(self):
+        rows = [(7, 1, "scale", "SQ_WAVES", 1000.0, 0)]
+        with tempfile.TemporaryDirectory() as tmp:
+            _make_db(Path(tmp) / "run_results.db", rows)
+            _write_json(tmp, _two_group_records(), name="other_results.json")
+            report = analyze.parse_inputs([Path(tmp)])
+        self.assertEqual(len(report.sources), 2)
+
     def test_pmc_events_rows_group_by_dispatch_and_pass(self):
         rows = [
             (7, 1, "scale", "SQ_WAVES", 500.0, 0),

@@ -16,8 +16,9 @@ page lists what is covered and how to check a program. Details are in the SDK's
 
 | Feature | What happens | What to do |
 | --- | --- | --- |
-| `hipMallocManaged`, unified/SVM memory passed to a kernel | The argument guard usually sees a pointer outside the snapshot and runs the dispatch once, unreplayed | Application replay, or allocate with `hipMalloc` for the profiling run |
-| `hipMallocAsync`, stream-ordered pools, and anything mapped through `hsa_amd_vmem_map` | Invisible to the snapshot: the dispatch is replayed but its writes accumulate across passes, silently. Look for pass-to-pass drift in the report | Application replay, or `hipMalloc` for the profiling run |
+| `hipMallocManaged`, unified/SVM memory passed to a kernel | The argument guard classifies the pointer as outside the snapshot and runs the dispatch once, unreplayed | Application replay, or allocate with `hipMalloc` for the profiling run |
+| `hipMallocAsync`, stream-ordered pools, and anything mapped through `hsa_amd_vmem_map`, passed directly as a kernel argument | Not tracked by the snapshot, but the guard recognizes virtual-memory pointers and runs the dispatch once, unreplayed | Same |
+| The same memory reached through a pointer the guard misses (inside a small struct, off the 8-byte scan stride, behind another pointer, or through a global) | Replayed, but writes are not reverted between passes and accumulate silently. Look for pass-to-pass drift and compare the app's output with an unprofiled run | Same |
 | Host-pinned or fine-grained memory (`hipHostMalloc`, fine-grained pools) written by the kernel | Excluded from the snapshot; the guard runs the dispatch once if it sees the pointer, otherwise writes accumulate | Same |
 | HIP graph launches | Warn once, run un-replayed | Launch the kernels normally for the profiling run |
 | Multi-packet or multi-dispatch submissions | Run un-replayed | Same |
