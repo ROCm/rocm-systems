@@ -216,6 +216,22 @@ void Stream::Destroy(hip::Stream* stream, bool forceDestroy) {
 }
 
 // ================================================================================================
+void Stream::AbandonCapture() {
+  if (GetCaptureStatus() == hipStreamCaptureStatusNone) {
+    return;
+  }
+  if (originStream_) {
+    SetCaptureStatus(hipStreamCaptureStatusInvalidated);
+    // Unregister before EndCapture destroys the graph. Code that scans g_allCapturingStreams
+    // reads each capture's graph under g_streamSetLock, so taking that lock here waits for
+    // any scan in progress, and no later scan can reach a graph about to be destroyed.
+    EraseCaptureTracking(this);
+  }
+  // EndCapture removes a participant from its owner's set itself.
+  (void)EndCapture();
+}
+
+// ================================================================================================
 void Stream::Detach() {
   // Invoked by ~ExecutionCtx() on every stream the destroyed ctx still owns.
   // If this stream still participates in a capture, hipStreamEndCapture's
@@ -581,13 +597,7 @@ hipError_t hipStreamDestroy(hipStream_t stream) {
     HIP_RETURN(hipErrorInvalidHandle);
   }
   hip::Stream* s = reinterpret_cast<hip::Stream*>(stream);
-  if (s->GetCaptureStatus() != hipStreamCaptureStatusNone) {
-    if (s->IsOriginStream()) {
-      s->SetCaptureStatus(hipStreamCaptureStatusInvalidated);
-    }
-    // EndCapture removes a participant from its owner's set itself.
-    (void)s->EndCapture();
-  }
+  s->AbandonCapture();
   s->GetDevice()->RemoveStreamFromPools(s);
 
   // Remove the stream from all capture-tracking lists.
