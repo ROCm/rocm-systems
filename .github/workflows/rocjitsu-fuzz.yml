@@ -101,24 +101,34 @@ jobs:
     steps:
       - name: Install build and fuzzing dependencies
         run: |
-          sudo -n apt-get update
           # Ubuntu Noble's AFL++ compiler wrapper uses Clang 17, so install its
           # matching sanitizer runtime alongside the default Clang package.
-          sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            afl++ \
-            build-essential \
-            ca-certificates \
-            clang \
-            cmake \
-            git \
-            libclang-rt-17-dev \
-            libdrm-dev \
-            libzstd-dev \
-            zlib1g-dev \
-            ninja-build \
-            nodejs \
-            python3-pytest \
-            util-linux
+          # A mirror can be partway through a sync. Retry the update and install
+          # together after a delay so each attempt fetches fresh indexes.
+          for attempt in 1 2 3 4 5; do
+            if sudo -n apt-get -o Acquire::Retries=5 update &&
+              sudo -n DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+                afl++ \
+                build-essential \
+                ca-certificates \
+                clang \
+                cmake \
+                git \
+                libclang-rt-17-dev \
+                libdrm-dev \
+                libzstd-dev \
+                zlib1g-dev \
+                ninja-build \
+                nodejs \
+                python3-pytest \
+                util-linux; then
+              break
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 30))
+          done
 
       - name: Checkout rocm-systems
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3

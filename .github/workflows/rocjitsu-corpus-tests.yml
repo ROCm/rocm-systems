@@ -205,21 +205,31 @@ jobs:
         run: |
           sudo -n chmod 1777 /dev/shm
           df -h /dev/shm
-          sudo -n apt-get -o Acquire::Retries=5 update
-          sudo -n DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
-            build-essential \
-            ca-certificates \
-            curl \
-            git \
-            libclang-rt-dev \
-            libdrm-dev \
-            libfdt1 \
-            libgtest-dev \
-            libzstd-dev \
-            zlib1g-dev \
-            ninja-build \
-            tini \
-            clang
+          # A mirror can be partway through a sync. Retry the update and install
+          # together after a delay so each attempt fetches fresh indexes.
+          for attempt in 1 2 3 4 5; do
+            if sudo -n apt-get -o Acquire::Retries=5 update &&
+              sudo -n DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+                build-essential \
+                ca-certificates \
+                curl \
+                git \
+                libclang-rt-dev \
+                libdrm-dev \
+                libfdt1 \
+                libgtest-dev \
+                libzstd-dev \
+                zlib1g-dev \
+                ninja-build \
+                tini \
+                clang; then
+              break
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 30))
+          done
 
       - name: Checkout rocm-systems
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -1154,12 +1164,23 @@ jobs:
         if: ${{ !cancelled() && matrix.name == 'release' && steps.build_rocjitsu.outcome == 'success' }}
         shell: bash
         run: |
-          sudo -n DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
-            mesa-vulkan-drivers \
-            libvulkan1 \
-            libdrm-amdgpu1 \
-            libpng-dev \
-            pkg-config
+          # A mirror can be partway through a sync. Retry the update and install
+          # together after a delay so each attempt fetches fresh indexes.
+          for attempt in 1 2 3 4 5; do
+            if sudo -n apt-get -o Acquire::Retries=5 update &&
+              sudo -n DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+                mesa-vulkan-drivers \
+                libvulkan1 \
+                libdrm-amdgpu1 \
+                libpng-dev \
+                pkg-config; then
+              break
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 30))
+          done
           # The recorded Vulkan CTS baselines used these versions. Fail here
           # if an old container mirror cannot provide RDNA4-capable userspace.
           dpkg --compare-versions "$(dpkg-query -W -f='${Version}' mesa-vulkan-drivers)" ge 25.2.8
