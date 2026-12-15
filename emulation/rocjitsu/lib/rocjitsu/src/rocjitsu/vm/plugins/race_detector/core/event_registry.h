@@ -29,10 +29,9 @@ namespace rocjitsu::plugins::race_detector {
 /// preserving their IDs and captured instructions until barrier retirement.
 ///
 /// Completed operations retire when their final counter obligation is
-/// satisfied unless they leave LDS bytes or attached LDS source reads, such as
-/// a barrier-cell arrival, for peer waves to check. Those stay WAVE_COMPLETE
-/// until every other live wave acquires them. Only RETIRED entries are
-/// discarded when compacting the dense prefix.
+/// satisfied unless they have an LDS access to order with peer waves.
+/// Such events stay WAVE_COMPLETE until every other live wave acquires
+/// them. Only RETIRED entries are discarded when compacting the dense prefix.
 ///
 /// Trimming is attempted every kTrimAttemptInterval allocations. The
 /// trimmable prefix is scanned and erased only if it covers at least half
@@ -53,7 +52,6 @@ class EventRegistry {
     IntervalSet ldsIntervals;
     // Younger counter-only units in this FIFO, before its next tracked event.
     std::array<uint8_t, amdgpu::MemoryIssueInfo::MAX_COUNTER_OBLIGATIONS> followingUnits{};
-    bool hasLdsSourceReads = false;
     /// The owning wave's barrier epoch when the event's LDS access completed,
     /// or 0 until it has. The wave's next barrier signal or barrier-cell
     /// arrival releases the event to other waves.
@@ -120,8 +118,7 @@ public:
     assert(get(id).status == EventStatus::ACTIVE);
     assert(allWaitCountersSatisfied(id));
     auto &e = get(id);
-    const bool retain_lds = !e.ldsPublished && isLdsInvolved(e.type) &&
-                            (!e.ldsIntervals.empty() || e.hasLdsSourceReads);
+    const bool retain_lds = !e.ldsPublished && isLdsInvolved(e.type) && hasLdsAccess(id);
     e.status = retain_lds ? EventStatus::WAVE_COMPLETE : EventStatus::RETIRED;
   }
 
@@ -274,8 +271,10 @@ public:
     event.ldsIntervals = std::move(intervals);
   }
 
-  void markLdsSourceReads(EventId id) { get(id).hasLdsSourceReads = true; }
-  bool hasLdsSourceReads(EventId id) const { return get(id).hasLdsSourceReads; }
+  void markLdsSourceReads(EventId id) { get(id).ldsAccess.has_access_outside_intervals = true; }
+  bool hasLdsAccess(EventId id) const {
+    return hasLiveLdsIntervals(id) || get(id).ldsAccess.has_access_outside_intervals;
+  }
 
   // -- Test helpers --
 

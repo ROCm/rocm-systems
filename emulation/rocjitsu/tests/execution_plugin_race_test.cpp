@@ -560,6 +560,112 @@ protected:
   }
 };
 
+class Gfx1250DsOrRaceTest : public TensorDmaRaceTest {
+protected:
+  uint32_t base;
+
+  void SetUp() override {
+    ASSERT_NO_FATAL_FAILURE(TensorDmaRaceTest::SetUp());
+    base = fixture.cu()->allocate_lds(256);
+    waves[0]->set_lds_base(base);
+    waves[0]->set_lds_size(256);
+    waves[0]->pc = 0x1000;
+  }
+
+  struct Lane {
+    uint32_t offset;
+    uint32_t operand;
+  };
+
+  void issue_or(std::initializer_list<Lane> lanes, bool returning = false) {
+    auto &wave = *waves[0];
+    ASSERT_LE(lanes.size(), wave.wf_size());
+    wave.pc += 16;
+    wave.set_exec((uint64_t{1} << lanes.size()) - 1);
+    uint32_t lane = 0;
+    for (auto [offset, operand] : lanes) {
+      wave.debug_write_vgpr(0, lane, offset);
+      wave.debug_write_vgpr(1, lane, operand);
+      ++lane;
+    }
+    const auto words = returning ? cdna5::build_vds(cdna5::kDsOrRtnB32Vds, {.data0 = 1, .vdst = 8})
+                                 : cdna5::build_vds(cdna5::kDsOrB32Vds, {.data0 = 1});
+    auto inst = decoder->decode_window(words);
+    ASSERT_TRUE(inst.succeeded());
+    fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(wave.pc, *inst.value(), wave);
+    ASSERT_TRUE(fixture.cu()->execute_instruction(inst.value().get(), wave).succeeded());
+    ASSERT_EQ(test::ComputeUnitTestAccess::route_memory_inst(*fixture.cu(), std::move(inst.value()),
+                                                             wave),
+              VmAccessOutcome::Complete);
+  }
+};
+
+TEST_F(Gfx1250DsOrRaceTest, ZeroDoesNotConflictWithDsOrTensorWritesInEitherOrder) {
+  ASSERT_FALSE(ds_write(1, base));
+  ASSERT_FALSE(tensor_load(1, {{base + 4, 4}}));
+  ASSERT_NO_FATAL_FAILURE(issue_or({{0, 0}, {4, 0}, {8, 0}, {12, 0}}));
+  EXPECT_FALSE(ds_write(1, base + 8));
+  EXPECT_FALSE(tensor_load(1, {{base + 12, 4}}));
+  EXPECT_EQ(sink->str().find("RACE "), std::string::npos) << sink->str();
+}
+
+TEST_F(Gfx1250DsOrRaceTest, OnlyZeroLanesAreIgnored) {
+  ASSERT_FALSE(ds_write(1, base));
+  ASSERT_NO_FATAL_FAILURE(issue_or({{0, 0}, {4, 0x80000000}}));
+  EXPECT_FALSE(ds_read(1, base));
+  ASSERT_EQ(sink->str().find("RACE "), std::string::npos) << sink->str();
+  EXPECT_TRUE(ds_read(1, base + 4));
+
+  ASSERT_FALSE(tensor_load(1, {{base + 8, 8}}));
+  ASSERT_NO_FATAL_FAILURE(issue_or({{8, 0}, {12, 1}}));
+  EXPECT_NE(sink->str().find(std::format("reg={} wave=0 lane=1", base + 12)), std::string::npos)
+      << sink->str();
+}
+
+TEST_F(Gfx1250DsOrRaceTest, ReturningZeroStillReadsInEitherOrder) {
+  ASSERT_FALSE(ds_write(1, base));
+  ASSERT_NO_FATAL_FAILURE(issue_or({{0, 0}}, /*returning=*/true));
+  EXPECT_NE(sink->str().find("read-after-write (RAW)"), std::string::npos) << sink->str();
+  ASSERT_NO_FATAL_FAILURE(issue_or({{4, 0}}, /*returning=*/true));
+  EXPECT_TRUE(tensor_load(1, {{base + 4, 4}}));
+  EXPECT_NE(sink->str().find("write-after-read (WAR)"), std::string::npos) << sink->str();
+}
+
+TEST_F(Gfx1250DsOrRaceTest, ZeroDoesNotHideAnEarlierStoreToTheSameWord) {
+  ASSERT_FALSE(ds_write(0, base));
+  ASSERT_NO_FATAL_FAILURE(issue_or({{0, 0}}));
+  wait_dscnt(0);
+  EXPECT_TRUE(ds_read(1, base));
+  EXPECT_NE(sink->str().find("Conflict: transfer from VGPRs into LDS"), std::string::npos)
+      << sink->str();
+}
+
+TEST_F(Gfx1250DsOrRaceTest, ZeroCompletesAtWaitButIsReleasedToPeersAtBarrier) {
+  const auto &events = detector().events();
+  const EventId id{events.totalAllocated()};
+  ASSERT_NO_FATAL_FAILURE(issue_or({{0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}}));
+  ASSERT_TRUE(events.contains(id));
+  EXPECT_EQ(events.status(id), EventStatus::ACTIVE);
+  EXPECT_EQ(detector().liveLdsReadEvents(), 0u);
+  EXPECT_EQ(detector().liveLdsWriteEvents(), 0u);
+  wait_dscnt(0);
+  ASSERT_TRUE(events.contains(id));
+  EXPECT_EQ(events.status(id), EventStatus::WAVE_COMPLETE);
+  EXPECT_FALSE(ds_write(1, base));
+  barrier();
+  EXPECT_TRUE(!events.contains(id) || events.status(id) == EventStatus::RETIRED);
+}
+
+TEST_F(Gfx1250DsOrRaceTest, ZeroKeepsItsDscntSlotWithoutOrderingOtherAccesses) {
+  ASSERT_FALSE(ds_write(0, base));
+  ASSERT_NO_FATAL_FAILURE(issue_or({{0, 0}}));
+  ASSERT_FALSE(ds_write(0, base + 4));
+  execute_wait(*fixture.plugin_group_, *waves[0], 0xbfc60002u); // s_wait_dscnt 2.
+  barrier();
+  EXPECT_FALSE(ds_read(1, base));
+  EXPECT_TRUE(ds_read(1, base + 4));
+}
+
 // A reported race suppresses later reports involving either instruction, so
 // each retirement check uses a transfer that has not raced yet; the unwaited
 // case is its own test.
