@@ -5,9 +5,11 @@
  */
 
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <sstream>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -396,6 +398,13 @@ void CheckBatch(const MadeBatch& made, hsa_signal_value_t base) {
 
 void SignalBatchTest::ArenasShareBlocks() {
   PrintSubtestHeader("Batches share blocks");
+  // With HSA_DISABLE_FRAGMENT_ALLOCATOR=1 every batch gets an allocation of its own
+  const char* disable_fragment = getenv("HSA_DISABLE_FRAGMENT_ALLOCATOR");
+  if (disable_fragment != nullptr && std::string(disable_fragment) == "1") {
+    std::cout << "[ SKIPPED ] HSA_DISABLE_FRAGMENT_ALLOCATOR=1; batches do not share blocks."
+              << std::endl;
+    return;
+  }
   const std::vector<hsa_agent_t> cpus = Agents(rocrtst::IterateCPUAgents);
   const std::vector<hsa_agent_t> gpus = Agents(rocrtst::IterateGPUAgents);
   ASSERT_GT(cpus.size(), 0u);
