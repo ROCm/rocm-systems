@@ -451,11 +451,14 @@ public:
 
   /// @brief This XCD's shader-engine placement, for checkpointing.
   [[nodiscard]] ShaderEnginePlacement shader_engine_placement() const {
-    ShaderEnginePlacement placement{.next_spi = next_spi_, .cluster_cursors = spi_cluster_cursors_};
+    std::vector<size_t> cu_cursors;
+    cu_cursors.reserve(spis_.size());
     for (const ShaderProcessorInput *spi : spis_) {
-      placement.cu_cursors.push_back(spi->cu_cursor());
+      cu_cursors.push_back(spi->cu_cursor());
     }
-    return placement;
+    return {.next_spi = next_spi_,
+            .cluster_cursors = spi_cluster_cursors_,
+            .cu_cursors = std::move(cu_cursors)};
   }
 
   /// @brief Restore a placement that shader_engine_placement() returned on
