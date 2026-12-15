@@ -574,3 +574,14 @@ void PcSamplingTest::TestStochasticSessionLifecycle() {
     rocrtst::SkipCurrentTest("no GPU agent advertises the stochastic PC sampling method");
   }
 }
+
+void PcSamplingTest::TestRepeatedSessionLifecycle() {
+  bool exercised = false;
+  exercised |= RunSessionLifecycle(HSA_VEN_AMD_PCS_METHOD_HOSTTRAP_V1, "host-trap (1st)");
+  exercised |= RunSessionLifecycle(HSA_VEN_AMD_PCS_METHOD_HOSTTRAP_V1, "host-trap (2nd)");
+  exercised |= RunSessionLifecycle(HSA_VEN_AMD_PCS_METHOD_STOCHASTIC_V1, "stochastic (1st)");
+  exercised |= RunSessionLifecycle(HSA_VEN_AMD_PCS_METHOD_STOCHASTIC_V1, "stochastic (2nd)");
+  if (!exercised) {
+    rocrtst::SkipCurrentTest("no GPU agent advertises either PC sampling method");
+  }
+}

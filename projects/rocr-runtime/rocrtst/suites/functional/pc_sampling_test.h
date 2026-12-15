@@ -44,6 +44,14 @@ class PcSamplingTest : public TestBase {
   // Same lifecycle, for the stochastic sampling method.
   void TestStochasticSessionLifecycle();
 
+  // Runs a full create/start/dispatch/flush/stop/destroy lifecycle for each
+  // method, twice in a row, in the same process. Regression coverage for a
+  // hang where a second session after a torn-down first one never retired
+  // its PM4 drain (AILIROCR; the CI isolated filter runs the host-trap and
+  // stochastic tests back to back in one process, so a second-session defect
+  // in either method is otherwise invisible here).
+  void TestRepeatedSessionLifecycle();
+
  private:
   // Finds the first GPU agent advertising `method` and runs a full
   // create/start/dispatch/flush/stop/destroy session against it.

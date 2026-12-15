@@ -997,6 +997,13 @@ TEST(rocrtstFunc, PcSampling_HostTrapSessionLifecycle) {
     RunCustomTestEpilog(&pcs);
 }
 
+TEST(rocrtstFunc, PcSampling_RepeatedSessionLifecycle) {
+    PcSamplingTest pcs;
+    if (!RunCustomTestProlog(&pcs)) return;
+    pcs.TestRepeatedSessionLifecycle();
+    RunCustomTestEpilog(&pcs);
+}
+
 TEST(rocrtstFunc, PcSampling_StochasticSessionLifecycle) {
     PcSamplingTest pcs;
     if (!RunCustomTestProlog(&pcs)) return;

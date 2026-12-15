@@ -172,6 +172,7 @@ test_categories:
       - "rocrtstFunc.TrapHandler_Generic"
       - "rocrtstFunc.PcSampling_HostTrapSessionLifecycle"
       - "rocrtstFunc.PcSampling_StochasticSessionLifecycle"
+      - "rocrtstFunc.PcSampling_RepeatedSessionLifecycle"
     labels:
       - "standard"
       - "pr"
@@ -189,6 +190,7 @@ test_categories:
       - "rocrtstFunc.TrapHandler_Generic"
       - "rocrtstFunc.PcSampling_HostTrapSessionLifecycle"
       - "rocrtstFunc.PcSampling_StochasticSessionLifecycle"
+      - "rocrtstFunc.PcSampling_RepeatedSessionLifecycle"
     labels:
       - "standard"
       - "pr"
@@ -258,6 +260,7 @@ test_categories:
       - "rocrtstFunc.PcSampling_IterateConfigurations"
       - "rocrtstFunc.PcSampling_HostTrapSessionLifecycle"
       - "rocrtstFunc.PcSampling_StochasticSessionLifecycle"
+      - "rocrtstFunc.PcSampling_RepeatedSessionLifecycle"
       - "rocrtstFunc.FP_Exception_Shutdown"
       - "rocrtstFunc.GL2_PersistingCache_QueryMax"
       - "rocrtstFunc.GL2_PersistingCache_QueryRequest"
@@ -411,6 +414,7 @@ test_categories:
       - "rocrtstFunc.PcSampling_IterateConfigurations"
       - "rocrtstFunc.PcSampling_HostTrapSessionLifecycle"
       - "rocrtstFunc.PcSampling_StochasticSessionLifecycle"
+      - "rocrtstFunc.PcSampling_RepeatedSessionLifecycle"
       - "rocrtstFunc.FP_Exception_Shutdown"
       - "rocrtstFunc.GL2_PersistingCache_QueryMax"
       - "rocrtstFunc.GL2_PersistingCache_QueryRequest"

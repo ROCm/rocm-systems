@@ -4485,6 +4485,23 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
 
   if (is_gfx1250()) pcs_data->use_pm4_fallback = true;
 
+  // The PM4 drain path (PcSamplingFlushDeviceBuffersPerXCC_PM4) never retires its
+  // WAIT_REG_MEM poll for stochastic sampling: measured on a multi-XCC gfx942 agent
+  // forced onto this path, the per-XCC drain thread hangs permanently waiting on the
+  // command processor, with no GPU fault reported, while the identical path for
+  // host-trap sampling completes normally. The counting scheme this path polls for
+  // was built around host-trap's one-trap-per-sample semantics and does not match
+  // stochastic's hardware sampling counters. Refuse up front with a status the
+  // caller already treats as "method unavailable here" rather than hang the
+  // process. Tracked for a real fix; the CPU-atomic (large-BAR) path for
+  // stochastic sampling is unaffected.
+  if (pcs_data->use_pm4_fallback && sampling_method == HSA_VEN_AMD_PCS_METHOD_STOCHASTIC_V1) {
+    debug_print(
+        "PC sampling: stochastic sampling is not currently supported on this agent's "
+        "PM4 drain path (non-large-BAR or gfx1250); refusing instead of hanging.\n");
+    return (hsa_status_t)HSA_STATUS_ERROR_RESOURCE_BUSY;
+  }
+
   // Allocate cache-line aligned per-XCC data array
   // Each per_xcc_pcs_data_t is 64-byte aligned to prevent false sharing between XCCs
   pcs_data->xcc_data = new per_xcc_pcs_data_t[pcs_data->num_xcc]();
