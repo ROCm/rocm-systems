@@ -881,7 +881,7 @@ hipFileGetStatsL3(hipFileStatsLevel3_t *stats)
                 const std::string msg =
                     std::format("Unable to get the UUID of GPU {} for its stats (HIP error {})", gpuId,
                                 static_cast<int>(e.error));
-                Context<Sys>::get()->syslog(LOG_WARNING, msg.c_str());
+                Context<Sys>::get()->syslog(LOG_WARNING, msg);
             }
 
             // Fastpath maps to nvfs; fallback maps to posix
