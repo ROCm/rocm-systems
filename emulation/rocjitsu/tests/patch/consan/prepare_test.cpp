@@ -37,12 +37,17 @@
 namespace rocjitsu::consan {
 namespace {
 
-// Build synthetic version/argument variants without changing fixture files.
+struct KernelMetadataField {
+  std::string_view kernel;
+  std::string_view name;
+  std::span<const uint8_t> encoding;
+};
+
+// Build synthetic metadata variants without changing fixture files.
 std::vector<uint8_t> metadata_variant(const std::vector<uint8_t> &original, uint8_t abi,
                                       uint8_t metadata_minor, bool omit_target = false,
                                       std::string_view address_space = {},
-                                      std::string_view cluster_kernel = {},
-                                      std::span<const uint8_t> cluster_encoding = {}) {
+                                      KernelMetadataField added_field = {}) {
   const FailureOr<amdhsa::MetadataDocument> document = amdhsa::MetadataDocument::parse(original);
   if (document.failed())
     return {};
@@ -88,14 +93,13 @@ std::vector<uint8_t> metadata_variant(const std::vector<uint8_t> &original, uint
       payload.insert(payload.begin() + offset, static_cast<uint8_t>(0xa0u | address_space.size()));
     }
   }
-  if (!cluster_kernel.empty()) {
-    // Cluster cases leave argument encodings unchanged, so parsed offsets
-    // still identify the original kernel map.
+  if (!added_field.kernel.empty()) {
+    // Inserting a field relies on offsets from the original kernel map.
     if (!address_space.empty())
       return {};
     const amdhsa::MetadataValue *entry = nullptr;
     for (const amdhsa::MetadataValue &kernel : kernels->array)
-      if (kernel.text_field_is(".name", cluster_kernel))
+      if (kernel.text_field_is(".name", added_field.kernel))
         entry = &kernel;
     if (entry == nullptr || entry->map.size() >= 65535)
       return {};
@@ -109,8 +113,8 @@ std::vector<uint8_t> metadata_variant(const std::vector<uint8_t> &original, uint
       prefix.push_back(static_cast<uint8_t>(0x80 | fields));
     else
       prefix = {0xde, static_cast<uint8_t>(fields >> 8), static_cast<uint8_t>(fields)};
-    ::rocjitsu::test::append_metadata_text(prefix, ".cluster_dims");
-    prefix.insert(prefix.end(), cluster_encoding.begin(), cluster_encoding.end());
+    ::rocjitsu::test::append_metadata_text(prefix, added_field.name);
+    prefix.insert(prefix.end(), added_field.encoding.begin(), added_field.encoding.end());
     payload.erase(payload.begin() + offset, payload.begin() + offset + header_bytes);
     payload.insert(payload.begin() + offset, prefix.begin(), prefix.end());
   }
@@ -157,6 +161,280 @@ std::vector<uint8_t> metadata_variant(const std::vector<uint8_t> &original, uint
   }
   return image;
 }
+
+#ifdef CONSAN_FIXTURE_DIR
+TEST(ConSanPublication, RequiresPristineReadyWaitReleaseScopeAndLiveAddressPair) {
+  const auto bytes = test::read_fixture(test::target_fixture_path({"gfx1250", 32}, "publication"));
+  const auto &target = *target_profile("gfx1250");
+  InputError error;
+  auto original = build_input_program(bytes, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(original.succeeded()) << error.message;
+  const auto &program = original.value();
+  ASSERT_TRUE(program.publication);
+  ASSERT_EQ(program.publication->possible_stores.size(), 4u);
+  EXPECT_EQ(program.publication->store_base_argument, 8u);
+  EXPECT_EQ(program.publication->store_extent, 31u);
+  // Replace just the first output store's scalar base with s[4:5], the
+  // counter's own pointer. The store PCs still match but the bound is lost.
+  std::vector<uint8_t> alias = bytes;
+  const size_t store = program.text_file_offset + program.publication->possible_stores.front();
+  const uint32_t first_word = *wire::read_u32(alias, store);
+  wire::write_u32(alias, store, (first_word & ~uint32_t{0x7f}) | 4);
+  const FailureOr<InputProgram> ambiguous =
+      build_input_program(alias, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(ambiguous.succeeded()) << error.message;
+  EXPECT_EQ(ambiguous.value().publication->possible_stores, program.publication->possible_stores);
+  EXPECT_EQ(ambiguous.value().publication->store_extent, 0u);
+  // Static qualification only. The second B64 load supplies the output
+  // pointer. Neither a dword-only offset nor low bits discarded by SMEM
+  // identify a naturally aligned pointer slot in the saved argument block.
+  const size_t pointer_offset_word =
+      program.text_file_offset + program.kernel.entry_text_offset + 12;
+  const uint32_t offset_word = *wire::read_u32(bytes, pointer_offset_word);
+  ASSERT_EQ(offset_word & 0xffffffu, 8u);
+  for (uint32_t offset : {4u, 7u}) {
+    std::vector<uint8_t> unaligned = bytes;
+    wire::write_u32(unaligned, pointer_offset_word, (offset_word & 0xff000000u) | offset);
+    const FailureOr<InputProgram> unbounded =
+        build_input_program(unaligned, target, "lds_producer_consumer", error);
+    ASSERT_TRUE(unbounded.succeeded()) << error.message;
+    EXPECT_EQ(unbounded.value().publication->possible_stores, program.publication->possible_stores);
+    EXPECT_EQ(unbounded.value().publication->store_extent, 0u);
+  }
+  const size_t rmw = program.text_file_offset + program.publication->atomic_offset;
+  // The native source uses device scope, separate v5 result / v[2:3] address,
+  // an original ready wait and a release-side device writeback.
+  for (const auto &[displacement, toggled] : std::array<std::pair<int, uint32_t>, 5>{
+           {{12, 1}, {4, 1u << 18}, {4, 5 ^ 2}, {-24, 1u << 18}, {-8, 1}}}) {
+    auto altered = bytes;
+    auto word = wire::read_u32(altered, rmw + displacement);
+    ASSERT_TRUE(word);
+    wire::write_u32(altered, rmw + displacement, *word ^ toggled);
+    EXPECT_TRUE(build_input_program(altered, target, "lds_producer_consumer", error).failed());
+    EXPECT_EQ(error.code, InputErrorCode::UnsupportedSynchronization);
+  }
+}
+
+TEST(ConSanPublication, RequiresMetadataToAdmitACompleteTwoWaveWorkgroup) {
+  const std::vector<uint8_t> original =
+      test::read_fixture(test::target_fixture_path({"gfx1250", 32}, "publication"));
+  ASSERT_FALSE(original.empty());
+  const TargetProfile &target = *target_profile("gfx1250");
+  const std::array<std::string_view, 1> selected = {"lds_producer_consumer"};
+  struct Requirement {
+    uint8_t maximum;
+    uint8_t required_x;
+    bool supported;
+  };
+  for (const Requirement requirement : std::array<Requirement, 5>{{
+           {.maximum = 63, .required_x = 0, .supported = false},
+           {.maximum = 64, .required_x = 32, .supported = false},
+           {.maximum = 96, .required_x = 96, .supported = false},
+           {.maximum = 64, .required_x = 0, .supported = true},
+           {.maximum = 64, .required_x = 64, .supported = true},
+       }}) {
+    SCOPED_TRACE(static_cast<uint32_t>(requirement.maximum));
+    SCOPED_TRACE(static_cast<uint32_t>(requirement.required_x));
+    const std::array<uint8_t, 4> shape = {0x93, requirement.required_x, 1, 1};
+    std::vector<uint8_t> image =
+        requirement.required_x == 0
+            ? original
+            : metadata_variant(
+                  original, ELFABIVERSION_AMDGPU_HSA_V5, 2, false, {},
+                  {.kernel = selected.front(), .name = ".reqd_workgroup_size", .encoding = shape});
+    const FailureOr<amdhsa::MetadataDocument> metadata = amdhsa::MetadataDocument::parse(image);
+    ASSERT_TRUE(metadata.succeeded());
+    const amdhsa::MetadataValue *entries = metadata.value().root().field("amdhsa.kernels");
+    ASSERT_NE(entries, nullptr);
+    ASSERT_EQ(entries->array.size(), 1u);
+    const amdhsa::MetadataValue *maximum = entries->array.front().field(".max_flat_workgroup_size");
+    ASSERT_NE(maximum, nullptr);
+    ASSERT_GT(maximum->integer_bytes, 0u);
+    const size_t payload_offset = metadata.value().payload().data() - image.data();
+    const size_t value_offset = payload_offset + maximum->offset + 1;
+    std::fill_n(image.begin() + value_offset, maximum->integer_bytes, 0);
+    image[value_offset + maximum->integer_bytes - 1] = requirement.maximum;
+
+    InputError error;
+    const FailureOr<PreparedImageArtifact> artifact = prepare_image(image, target, selected, error);
+    if (requirement.supported) {
+      ASSERT_TRUE(artifact.succeeded()) << error.message;
+      ASSERT_TRUE(artifact.value().facts.entries.front().selected);
+      const Manifest &manifest = *artifact.value().facts.entries.front().selected;
+      EXPECT_EQ(manifest.scope, ScopeKind::DevicePublication);
+      EXPECT_TRUE(
+          plan_launch(manifest, {{64, 1, 1}, {64, 1, 1}}, manifest.entry.original_group_bytes, 0)
+              .succeeded());
+    } else {
+      EXPECT_TRUE(artifact.failed());
+      EXPECT_EQ(error.code, InputErrorCode::UnsupportedEntry);
+      EXPECT_EQ(error.message,
+                "device publication requires metadata permitting a 64x1x1 workgroup");
+      const FailureOr<PreparationResult> result =
+          prepare_image_best_effort(image, target, selected, error);
+      ASSERT_TRUE(result.succeeded()) << error.message;
+      EXPECT_FALSE(result.value().artifact);
+      ASSERT_EQ(result.value().entries.size(), 1u);
+      const EntryPreparation &entry = result.value().entries.front();
+      EXPECT_FALSE(entry.instrumented);
+      EXPECT_EQ(entry.stage, PreparationStage::Qualification);
+      EXPECT_EQ(entry.reason.code, InputErrorCode::UnsupportedEntry);
+    }
+  }
+}
+
+TEST(ConSanPublication, EarlierCombinedWaitsCanDrainTheLdsWrite) {
+  const TargetProfile &target = *target_profile("gfx1250");
+  const std::vector<uint8_t> bytes =
+      test::read_fixture(test::target_fixture_path({"gfx1250", 32}, "publication_earlier_ds_wait"));
+  InputError error;
+  const FailureOr<InputProgram> original =
+      build_input_program(bytes, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(original.succeeded()) << error.message;
+  ASSERT_TRUE(original.value().publication);
+  // Change only the earlier LDS drain, leaving the four release-slot NOPs intact.
+  const size_t wait =
+      original.value().text_file_offset + original.value().publication->atomic_offset - 44;
+  ASSERT_EQ(wire::read_u32(bytes, wait), 0xbfc60000u); // s_wait_dscnt 0
+  constexpr std::array<std::pair<uint32_t, PublicationRelease>, 3> waits = {{
+      {0xbfc80100u, PublicationRelease::Unknown}, // LOADcnt=1, DScnt=0
+      {0xbfc90100u, PublicationRelease::Unknown}, // STOREcnt=1, DScnt=0
+      {0xbfc8003fu, PublicationRelease::Absent},  // LOADcnt=0, DScnt=no wait
+  }};
+  for (const auto &[encoding, release] : waits) {
+    SCOPED_TRACE(encoding);
+    std::vector<uint8_t> changed = bytes;
+    wire::write_u32(changed, wait, encoding);
+    const FailureOr<InputProgram> result =
+        build_input_program(changed, target, "lds_producer_consumer", error);
+    ASSERT_TRUE(result.succeeded()) << error.message;
+    ASSERT_TRUE(result.value().publication);
+    EXPECT_EQ(result.value().publication->release, release);
+    EXPECT_EQ(result.value().publication->store_extent, 31u);
+  }
+}
+
+TEST(ConSanPublication, OverwrittenVccCannotProveGlobalStoreBounds) {
+  const TargetProfile &target = *target_profile("gfx1250");
+  const std::vector<uint8_t> bytes =
+      test::read_fixture(test::target_fixture_path({"gfx1250", 32}, "publication_vcc_store"));
+  InputError error;
+  const FailureOr<InputProgram> result =
+      build_input_program(bytes, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(result.succeeded()) << error.message;
+  ASSERT_TRUE(result.value().publication);
+  const PublicationFacts &site = *result.value().publication;
+  ASSERT_EQ(site.possible_stores.size(), 5u);
+  EXPECT_LT(site.possible_stores[0], site.atomic_offset);
+  EXPECT_GT(site.possible_stores[1], site.atomic_offset);
+  EXPECT_EQ(site.store_extent, 0u);
+}
+
+TEST(ConSanPublication, EarlierLdsLoadMustCompleteBeforeTheAddendMove) {
+  const TargetProfile &target = *target_profile("gfx1250");
+  const std::vector<uint8_t> bytes =
+      test::read_fixture(test::target_fixture_path({"gfx1250", 32}, "publication_addend_load"));
+  InputError error;
+  const FailureOr<InputProgram> original =
+      build_input_program(bytes, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(original.succeeded()) << error.message;
+  ASSERT_TRUE(original.value().publication);
+  EXPECT_TRUE(original.value().publication->addend_proven);
+  const size_t wait =
+      original.value().text_file_offset + original.value().publication->atomic_offset - 44;
+  ASSERT_EQ(wire::read_u32(bytes, wait - 8), 0xd8d80000u); // ds_load_b32
+  ASSERT_EQ(wire::read_u32(bytes, wait - 4), 0x04000007u); // v4, v7
+  ASSERT_EQ(wire::read_u32(bytes, wait), 0xbfc60000u);     // s_wait_dscnt 0
+
+  const auto check_addend = [&](std::span<const uint8_t> changed, bool addend_proven) {
+    const FailureOr<InputProgram> result =
+        build_input_program(changed, target, "lds_producer_consumer", error);
+    ASSERT_TRUE(result.succeeded()) << error.message;
+    ASSERT_TRUE(result.value().publication);
+    EXPECT_EQ(result.value().publication->version, kPublicationOutcomeProofVersion);
+    EXPECT_EQ(result.value().publication->addend_proven, addend_proven);
+    EXPECT_EQ(result.value().publication->release, PublicationRelease::Device);
+  };
+  // Leave the canonical release sequence intact. Its DS wait follows the move
+  // and can complete a load too late to preserve the addend.
+  constexpr std::array<std::pair<uint32_t, bool>, 5> waits = {{
+      {0xbf800000u, false}, // s_nop 0
+      {0xbfc60001u, false}, // DScnt=1
+      {0xbfc8003fu, false}, // LOADcnt=0, DScnt=no wait
+      {0xbfc80100u, true},  // LOADcnt=1, DScnt=0
+      {0xbfc90100u, true},  // STOREcnt=1, DScnt=0
+  }};
+  for (const auto &[encoding, addend_proven] : waits) {
+    SCOPED_TRACE(encoding);
+    std::vector<uint8_t> changed = bytes;
+    wire::write_u32(changed, wait, encoding);
+    check_addend(changed, addend_proven);
+  }
+
+  std::vector<uint8_t> independent = bytes;
+  wire::write_u32(independent, wait - 4, 0x06000007u); // ds_load_b32 v6, v7
+  wire::write_u32(independent, wait, 0xbf800000u);
+  check_addend(independent, true);
+}
+
+TEST(ConSanPublication, OverlappingWmmaNeedsValuSpacingBeforeTheAddendMove) {
+  const TargetProfile &target = *target_profile("gfx1250");
+  for (const bool spaced : {false, true}) {
+    SCOPED_TRACE(spaced);
+    const std::vector<uint8_t> bytes = test::read_fixture(test::target_fixture_path(
+        {"gfx1250", 32}, spaced ? "publication_wmma_addend_spaced" : "publication_wmma_addend"));
+    InputError error;
+    const FailureOr<InputProgram> result =
+        build_input_program(bytes, target, "lds_producer_consumer", error);
+    ASSERT_TRUE(result.succeeded()) << error.message;
+    ASSERT_TRUE(result.value().publication);
+    const PublicationFacts &publication = *result.value().publication;
+    EXPECT_EQ(publication.version, kPublicationOutcomeProofVersion);
+    EXPECT_EQ(publication.addend_proven, spaced);
+    EXPECT_TRUE(publication.outcomes_usable);
+    EXPECT_EQ(publication.store_extent, 31u);
+  }
+}
+
+TEST(ConSanPublication, PendingLdsLoadsCanInvalidateAtomicAddressOrReturn) {
+  const TargetProfile &target = *target_profile("gfx1250");
+  const std::vector<uint8_t> bytes =
+      test::read_fixture(test::target_fixture_path({"gfx1250", 32}, "publication_outcome_load"));
+  InputError error;
+  const FailureOr<InputProgram> original =
+      build_input_program(bytes, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(original.succeeded()) << error.message;
+  ASSERT_TRUE(original.value().publication);
+  const size_t wait =
+      original.value().text_file_offset + original.value().publication->atomic_offset - 44;
+  ASSERT_EQ(wire::read_u32(bytes, wait - 8), 0xd8d80000u); // ds_load_b32
+  ASSERT_EQ(wire::read_u32(bytes, wait - 4), 0x02000007u); // v2, v7
+  ASSERT_EQ(wire::read_u32(bytes, wait), 0xbf800000u);     // s_nop 0
+
+  for (uint32_t destination : {2u, 3u, 5u, 6u}) {
+    SCOPED_TRACE(destination);
+    for (const bool drained : {false, true}) {
+      SCOPED_TRACE(drained);
+      std::vector<uint8_t> changed = bytes;
+      wire::write_u32(changed, wait - 4, (destination << 24) | 7);
+      if (drained)
+        wire::write_u32(changed, wait, 0xbfc60000u); // s_wait_dscnt 0
+      const FailureOr<InputProgram> result =
+          build_input_program(changed, target, "lds_producer_consumer", error);
+      ASSERT_TRUE(result.succeeded()) << error.message;
+      ASSERT_TRUE(result.value().publication);
+      const PublicationFacts &publication = *result.value().publication;
+      // The original wait before the load may release the LDS write.
+      // Only a wait after the load can make its destination ready.
+      EXPECT_EQ(publication.release, PublicationRelease::Unknown);
+      EXPECT_EQ(publication.version, kPublicationOutcomeProofVersion);
+      EXPECT_TRUE(publication.addend_proven);
+      EXPECT_EQ(publication.outcomes_usable, drained || destination == 6);
+      EXPECT_EQ(publication.store_extent, 31u);
+    }
+  }
+}
+#endif
 
 #ifdef CONSAN_MULTI_ENTRY_FIXTURE
 class ConSanPrepareImage : public ::testing::Test {
@@ -300,8 +578,9 @@ TEST_F(ConSanPrepareImage, V6ClusterRequirementsFollowSelectedAndNativeCapabilit
     for (const std::string_view name : {"mk_a", "mk_c"}) {
       SCOPED_TRACE(name);
       SCOPED_TRACE(::testing::PrintToString(cluster.encoding));
-      const std::vector<uint8_t> original = metadata_variant(original_, ELFABIVERSION_AMDGPU_HSA_V6,
-                                                             2, false, {}, name, cluster.encoding);
+      const std::vector<uint8_t> original =
+          metadata_variant(original_, ELFABIVERSION_AMDGPU_HSA_V6, 2, false, {},
+                           {.kernel = name, .name = ".cluster_dims", .encoding = cluster.encoding});
       ASSERT_FALSE(original.empty());
       const FailureOr<PreparedImageArtifact> artifact =
           prepare_image(original, *target_profile("gfx1250"), selected, error_, FlatPolicy::Likely,
