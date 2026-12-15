@@ -68,7 +68,7 @@ test_duplicate_callback()
         auto lock = std::lock_guard{registration->mutex};
         registration->queues.clear();
         registration->cb_list.clear();
-        registration->queues.emplace(first_queue, queue_entry_t{agent, nullptr, nullptr});
+        registration->queues.emplace(first_queue, queue_entry_t{agent, nullptr, nullptr, true});
     }
 
     auto status_1 = 0;
@@ -101,6 +101,88 @@ test_duplicate_callback()
 
     std::cerr << "duplicate callback: status_1=" << status_1 << " status_2=" << status_2
               << " callbacks=" << callbacks.size() << " creates=" << create_count.load() << '\n';
+    return false;
+}
+
+auto interceptor_entered = std::atomic<bool>{false};
+auto release_interceptor = std::atomic<bool>{false};
+auto interceptor_status  = HSA_STATUS_SUCCESS;
+
+template <typename EnabledT>
+hsa_status_t
+publication_enable_profiling(hsa_queue_t*, EnabledT)
+{
+    return HSA_STATUS_SUCCESS;
+}
+
+hsa_status_t
+publication_register_interceptor(hsa_queue_t*, hsa_amd_queue_intercept_handler, void*)
+{
+    interceptor_entered.store(true, std::memory_order_release);
+    while(!release_interceptor.load(std::memory_order_acquire))
+        std::this_thread::yield();
+    return interceptor_status;
+}
+
+bool
+test_queue_publication(hsa_status_t install_status)
+{
+    auto* registration      = CHECK_NOTNULL(get_queue_registration());
+    auto  original_enable   = registration->hsa_amd_profiling_set_profiler_enabled_fn;
+    auto  original_register = registration->hsa_amd_queue_intercept_register_fn;
+    {
+        auto lock = std::lock_guard{registration->mutex};
+        registration->queues.clear();
+        registration->cb_list.clear();
+    }
+    registration->hsa_amd_profiling_set_profiler_enabled_fn = publication_enable_profiling;
+    registration->hsa_amd_queue_intercept_register_fn       = publication_register_interceptor;
+    interceptor_status                                      = install_status;
+    interceptor_entered.store(false);
+    release_interceptor.store(false);
+
+    auto* queue  = reinterpret_cast<hsa_queue_t*>(uintptr_t{0x5000});
+    auto  status = HSA_STATUS_ERROR;
+    auto  events = std::atomic<uint64_t>{0};
+    auto  creator =
+        std::thread{[&]() { status = finalize_intercept_queue(hsa_agent_t{0x42}, queue); }};
+    while(!interceptor_entered.load(std::memory_order_acquire))
+        std::this_thread::yield();
+
+    // Subscribe and enumerate while the queue exists internally but setup is incomplete.
+    auto callback_status = add_queue_cb(
+        [](hsa_queue_t*, hsa_agent_t, rocprofiler_attach_queue_phase_t phase, void* data) {
+            if(phase == ROCPROFILER_ATTACH_QUEUE_CREATED)
+                ++*static_cast<std::atomic<uint64_t>*>(data);
+        },
+        &events);
+    auto count_queue = [](hsa_queue_t*, hsa_agent_t, void* data) {
+        ++*static_cast<uint64_t*>(data);
+    };
+    auto pending_count = uint64_t{0};
+    iterate_all_queues(count_queue, &pending_count);
+    auto events_before_publish = events.load();
+
+    release_interceptor.store(true, std::memory_order_release);
+    creator.join();
+    auto published_count = uint64_t{0};
+    iterate_all_queues(count_queue, &published_count);
+    {
+        auto lock = std::lock_guard{registration->mutex};
+        registration->queues.clear();
+        registration->cb_list.clear();
+    }
+    registration->hsa_amd_profiling_set_profiler_enabled_fn = original_enable;
+    registration->hsa_amd_queue_intercept_register_fn       = original_register;
+
+    const auto expected = (install_status == HSA_STATUS_SUCCESS) ? uint64_t{1} : uint64_t{0};
+    if(callback_status == 0 && status == install_status && pending_count == 0 &&
+       events_before_publish == 0 && events.load() == expected && published_count == expected)
+        return true;
+
+    std::cerr << "queue publication: status=" << status << " pending=" << pending_count
+              << " events_before=" << events_before_publish << " events_after=" << events.load()
+              << " published=" << published_count << '\n';
     return false;
 }
 
@@ -153,7 +235,7 @@ test_destroy_queue_notifications()
     auto callback_status               = add_queue_cb(destroy_queue_event, &destroy_state);
     {
         auto lock = std::lock_guard{registration->mutex};
-        registration->queues.emplace(tracked_queue, queue_entry_t{agent, nullptr, nullptr});
+        registration->queues.emplace(tracked_queue, queue_entry_t{agent, nullptr, nullptr, true});
     }
 
     // Registered compute queues notify the SDK before ROCr destruction.
@@ -420,6 +502,8 @@ main()
 {
     auto passed = test_duplicate_callback();
     passed      = test_destroy_queue_notifications() && passed;
+    passed      = test_queue_publication(HSA_STATUS_SUCCESS) && passed;
+    passed      = test_queue_publication(HSA_STATUS_ERROR_INVALID_QUEUE) && passed;
 #if defined(HSA_AMD_EXT_API_TABLE_STEP_VERSION) && HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x10
     passed = test_descriptor_attributes_before_publish() && passed;
     passed = test_descriptor_failure_is_not_published() && passed;

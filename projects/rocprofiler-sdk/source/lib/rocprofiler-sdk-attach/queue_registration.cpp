@@ -47,6 +47,7 @@ struct queue_entry_t
     hsa_agent_t         agent                       = hsa_agent_t{};
     write_interceptor_t user_write_interceptor_func = nullptr;
     void*               user_write_interceptor_data = nullptr;
+    bool                published                   = false;
 };
 
 struct queue_cb_entry_t
@@ -138,7 +139,8 @@ finalize_intercept_queue(hsa_agent_t agent, hsa_queue_t* new_queue)
         new_queue, static_cast<enable_type>(true));
     if(status != HSA_STATUS_SUCCESS) return status;
 
-    // The registry owns the shim data for the lifetime of the published queue.
+    // Store the callback state before installing the interceptor. Enumeration and replay skip this
+    // pending entry until setup completes.
     auto* write_interceptor_data = static_cast<queue_entry_t*>(nullptr);
     {
         std::lock_guard lg(registration->mutex);
@@ -160,7 +162,10 @@ finalize_intercept_queue(hsa_agent_t agent, hsa_queue_t* new_queue)
     auto snapshot = std::vector<queue_cb_entry_t>{};
     {
         std::lock_guard lg(registration->mutex);
-        snapshot = registration->cb_list;
+        // Publish and snapshot subscribers together so a concurrent subscription receives
+        // this queue through either its existing-queue replay or the snapshot, exactly once.
+        snapshot                          = registration->cb_list;
+        write_interceptor_data->published = true;
     }
 
     ROCP_INFO << "created attach queue for HSA agent handle " << agent.handle;
@@ -376,7 +381,7 @@ iterate_all_queues(rocprof_attach_queue_iterator_t func, void* user_data)
     std::lock_guard lg(registration->mutex);
     for(const auto& qr_pair : registration->queues)
     {
-        func(qr_pair.first, qr_pair.second.agent, user_data);
+        if(qr_pair.second.published) func(qr_pair.first, qr_pair.second.agent, user_data);
     }
 
     return ROCPROFILER_STATUS_SUCCESS;
@@ -421,7 +426,7 @@ add_queue_cb(rocprofiler_attach_queue_cb_t cb, void* data)
         registration->cb_list.push_back({cb, data});
         for(const auto& qr_pair : registration->queues)
         {
-            snapshot.emplace_back(qr_pair.first, qr_pair.second.agent);
+            if(qr_pair.second.published) snapshot.emplace_back(qr_pair.first, qr_pair.second.agent);
         }
     }
     for(const auto& [queue, agent] : snapshot)
