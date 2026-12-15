@@ -131,7 +131,7 @@ void CpuAgent::InitRegionList() {
     if (system_props.SizeInBytes == 0) {
       system_props.SizeInBytes = UnreportedSystemMemory(driver(), node_id());
     }
-    
+
     // Fine-Grain Memory
     regions_.push_back(std::make_shared<MemoryRegion>(true, false, is_apu_node, false, true, this, system_props));
 
