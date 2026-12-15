@@ -83,8 +83,8 @@ ncclResult_t ncclRmaCeInit(struct ncclComm* comm) {
 
     // Allocate host per-(sigIdx, rank) sequence counters.
     NCCLCHECKGOTO(ncclCalloc(&ceCtx->signalOpSeqs, signalSlots), ret, fail);
-    // Allocate device staging slots for non-graph signal values, with capacity comm->nRanks.
-    NCCLCHECKGOTO(ncclCudaCalloc(&ceCtx->signalOpSeqsDev, comm->nRanks, comm->memManager), ret, fail);
+    // Independent streams can stage different signals at the same batch index.
+    NCCLCHECKGOTO(ncclCudaCalloc(&ceCtx->signalOpSeqsDev, signalSlots, comm->memManager), ret, fail);
   }
 
   INFO(NCCL_INIT, "Rank %d: finished init RMA CE contexts, numRmaCeCtxs %d", comm->rank, comm->config.numRmaCtx);
@@ -362,7 +362,7 @@ static ncclResult_t ncclRmaCePutLaunchNonPersist(struct ncclComm* comm, struct n
       // Each batch has at most one task per peer, so each signal batch has at
       // most one write to a given peer signal slot.
       if (currentTask->signalMode != NCCL_SIGNAL_NONE) {
-        // Device staging slots hold one signal op per rank in this batch. Each batch processes at
+        // The batch descriptor array holds one signal op per rank. Each batch processes at
         // most one task per active peer, so this should never trip; guard against silent overflow.
         if (nSeqStageOps >= comm->nRanks) {
           WARN("RMA CE: staged signal ops (%d) exceed staging capacity (%d)", nSeqStageOps, comm->nRanks);
@@ -378,11 +378,11 @@ static ncclResult_t ncclRmaCePutLaunchNonPersist(struct ncclComm* comm, struct n
         ceCtx->signalOpSeqs[signalSlot]++;
 
         seqStageOps[nSeqStageOps].writeValue.operation = CU_STREAM_MEM_OP_WRITE_VALUE_64;
-        seqStageOps[nSeqStageOps].writeValue.address = (CUdeviceptr)&ceCtx->signalOpSeqsDev[nSeqStageOps];
+        seqStageOps[nSeqStageOps].writeValue.address = (CUdeviceptr)&ceCtx->signalOpSeqsDev[signalSlot];
         seqStageOps[nSeqStageOps].writeValue.value64 = ceCtx->signalOpSeqs[signalSlot];
         seqStageOps[nSeqStageOps].writeValue.flags = CU_STREAM_WRITE_VALUE_DEFAULT;
 
-        signalParams.srcs[signalParams.numOps] = &ceCtx->signalOpSeqsDev[nSeqStageOps];
+        signalParams.srcs[signalParams.numOps] = &ceCtx->signalOpSeqsDev[signalSlot];
         signalParams.dsts[signalParams.numOps] = peerSignal;
         signalParams.sizes[signalParams.numOps] = sizeof(uint64_t);
         signalParams.numOps++;

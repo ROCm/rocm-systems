@@ -951,13 +951,28 @@ TEST_F(RmaCeNonPersistTest, NonPersist_TasksForDifferentPeers_BatchedIntoOneRoun
   // writes themselves as well as on the copies that read them back.
   ASSERT_EQ(log_[0].kind, Submission::kMemOps);
   ASSERT_EQ(log_[0].memOps.size(), 2u);
-  EXPECT_EQ(log_[0].memOps[0].address, &ceCtx->signalOpSeqsDev[0]);
-  EXPECT_EQ(log_[0].memOps[1].address, &ceCtx->signalOpSeqsDev[1]);
+  EXPECT_EQ(log_[0].memOps[0].address, &ceCtx->signalOpSeqsDev[SignalSlot(0, 3)]);
+  EXPECT_EQ(log_[0].memOps[1].address, &ceCtx->signalOpSeqsDev[SignalSlot(0, 1)]);
   ASSERT_EQ(batches[1].size(), 2u);
-  EXPECT_EQ(batches[1][0].src, &ceCtx->signalOpSeqsDev[0]);
-  EXPECT_EQ(batches[1][1].src, &ceCtx->signalOpSeqsDev[1]);
+  EXPECT_EQ(batches[1][0].src, &ceCtx->signalOpSeqsDev[SignalSlot(0, 3)]);
+  EXPECT_EQ(batches[1][1].src, &ceCtx->signalOpSeqsDev[SignalSlot(0, 1)]);
   EXPECT_EQ(batches[1][0].dst, SelfSlotIn(3, ceCtx->signalOffset));
   EXPECT_EQ(batches[1][1].dst, SelfSlotIn(1, ceCtx->signalOffset));
+}
+
+// Two streams can submit single-peer batches before either signal copy completes.
+TEST_F(RmaCeNonPersistTest, NonPersist_SeparateBatchesDoNotShareSignalStaging) {
+  PushTask(/*peer=*/1, 16, /*signal=*/true);
+  ASSERT_EQ(ncclRmaCePutLaunchUut(comm_.get(), plan_.get(), nullptr), ncclSuccess);
+  args_.nRmaTasksCe = 0;
+  PushTask(/*peer=*/3, 16, /*signal=*/true);
+  ASSERT_EQ(ncclRmaCePutLaunchUut(comm_.get(), plan_.get(), nullptr), ncclSuccess);
+
+  auto batches = Batches();
+  ASSERT_EQ(batches.size(), 4u);
+  ASSERT_EQ(batches[1].size(), 1u);
+  ASSERT_EQ(batches[3].size(), 1u);
+  EXPECT_NE(batches[1][0].src, batches[3][0].src);
 }
 
 // Chunking is requested only for a dense heterogeneous remote batch: every other
@@ -1144,13 +1159,13 @@ TEST_F(RmaCeNonPersistTest, NonPersist_SignallingTask_StagesSequenceBeforeCopyin
   // some other slot; the signal copy below reads exactly this address.
   ASSERT_EQ(log_[0].memOps.size(), 1u);
   EXPECT_EQ(log_[0].memOps[0].operation, hipStreamMemOpWriteValue64);
-  EXPECT_EQ(log_[0].memOps[0].address, &Ctx(0)->signalOpSeqsDev[0]);
+  EXPECT_EQ(log_[0].memOps[0].address, &Ctx(0)->signalOpSeqsDev[SignalSlot(0, 2)]);
   EXPECT_EQ(log_[1].kind, Submission::kBatch);   // data
   EXPECT_EQ(log_[2].kind, Submission::kBatch);   // signal
   ASSERT_EQ(log_[2].ops.size(), 1u);
   EXPECT_EQ(log_[2].ops[0].dst, SelfSlotIn(2, Ctx(0)->signalOffset));
   // Copied from the slot that was just staged, not from a constant.
-  EXPECT_EQ(log_[2].ops[0].src, &Ctx(0)->signalOpSeqsDev[0]);
+  EXPECT_EQ(log_[2].ops[0].src, &Ctx(0)->signalOpSeqsDev[SignalSlot(0, 2)]);
   EXPECT_EQ(log_[2].ops[0].size, sizeof(uint64_t));
 }
 
@@ -1184,7 +1199,7 @@ TEST_F(RmaCeNonPersistTest, NonPersist_TaskNamesSecondContext_SignalsThatContext
   // The staged sequence is bumped on context 1, and context 0 is untouched.
   ASSERT_EQ(log_.size(), 3u);
   ASSERT_EQ(log_[2].ops.size(), 1u);
-  EXPECT_EQ(log_[2].ops[0].src, &Ctx(1)->signalOpSeqsDev[0]);
+  EXPECT_EQ(log_[2].ops[0].src, &Ctx(1)->signalOpSeqsDev[SignalSlot(0, 1)]);
   EXPECT_EQ(Ctx(1)->signalOpSeqs[SignalSlot(0, 1)], 1u);
   EXPECT_EQ(Ctx(0)->signalOpSeqs[SignalSlot(0, 1)], 0u);
 }
@@ -1268,6 +1283,7 @@ TEST_F(RmaCeNonPersistTest, NonPersist_NonZeroSignalIndex_TargetsTheIndexedSlot)
   ASSERT_EQ(log_.size(), 3u);
   ASSERT_EQ(log_[2].ops.size(), 1u);
   EXPECT_EQ(log_[2].ops[0].dst, SelfSlotIn(kPeer, ceCtx->signalOffset, kSigIdx));
+  EXPECT_EQ(log_[2].ops[0].src, &ceCtx->signalOpSeqsDev[SignalSlot(kSigIdx, kPeer)]);
   // And the counter bumped is the one for (kSigIdx, peer), not the one for peer.
   EXPECT_EQ(ceCtx->signalOpSeqs[SignalSlot(kSigIdx, kPeer)], 1u);
   EXPECT_EQ(ceCtx->signalOpSeqs[LsaOf(kPeer)], 0u);   // index 0 is a different slot
