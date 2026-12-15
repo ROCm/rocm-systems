@@ -7,7 +7,9 @@
 #include "addc/detail/format.hpp"
 
 #include <algorithm>
+#include <optional>
 #include <string>
+#include <utility>
 
 namespace addc::cper::sections
 {
@@ -236,6 +238,217 @@ nlohmann::json parseProcErrorInfo(std::span<const uint8_t> body,
     return entry;
 }
 
+// --- Context walk helpers ----------------------------------------------------
+// UEFI and Linux cper-x86.c step each context by ALIGN(16 + size, 16); coreboot
+// pads each context to 16 bytes and keeps the unpadded array size.
+constexpr std::size_t align16(std::size_t n) noexcept
+{
+    return (n + 15U) & ~std::size_t{15U};
+}
+
+std::size_t contextStep(std::size_t arr_size, bool aligned) noexcept
+{
+    return aligned ? align16(16U + arr_size) : 16U + arr_size;
+}
+
+bool allZero(std::span<const uint8_t> body, std::size_t from,
+             std::size_t to) noexcept
+{
+    to = std::min(to, body.size());
+    return from >= to ||
+           std::all_of(body.begin() + static_cast<std::ptrdiff_t>(from),
+                       body.begin() + static_cast<std::ptrdiff_t>(to),
+                       [](uint8_t b) { return b == 0U; });
+}
+
+// A context header with a known type and a non-empty array that fits in the
+// body (UEFI Table N-8 defines types 0-7). With `allow_empty`, the array can be
+// empty (UEFI does not forbid it) when the type or the MSR address is not
+// zero, so that zero bytes (padding or a zero register) do not pass as an
+// empty context. The zero-count recovery cannot tell an empty context from
+// padding, so it does not allow empty contexts.
+bool plausibleContext(std::span<const uint8_t> body, std::size_t offset,
+                      bool allow_empty = false)
+{
+    if (offset + 16U > body.size())
+    {
+        return false;
+    }
+    const uint16_t type = read_u16_le(body, offset);
+    const std::size_t arr_size = read_u16_le(body, offset + 2U);
+    const bool empty_ok =
+        allow_empty && (type != 0U || read_u32_le(body, offset + 4U) != 0U);
+    return type <= 7U && (arr_size != 0U || empty_ok) &&
+           arr_size <= body.size() - offset - 16U;
+}
+
+// The end of `count` plausible contexts from `start`, or std::nullopt when one
+// of them is not plausible. An empty context with a non-zero type or MSR
+// address is plausible here. The end can pass the body end by the padding of
+// the last aligned context. With `cut_last`, the last context can also be cut:
+// its header fits, its type is known and its array is not empty, but the array
+// crosses the body end. The end of a cut last context has no padding, so that
+// the end minus the body size is the number of declared bytes that are not in
+// the body.
+std::optional<std::size_t> plausibleContextWalkEnd(
+    std::span<const uint8_t> body, std::size_t start, int count, bool aligned,
+    bool cut_last = false)
+{
+    std::size_t offset = start;
+    for (int n = 0; n < count; ++n)
+    {
+        const bool cut = cut_last && n + 1 == count &&
+                         offset + 16U <= body.size() &&
+                         read_u16_le(body, offset) <= 7U &&
+                         read_u16_le(body, offset + 2U) != 0U;
+        const bool fits = plausibleContext(body, offset, true);
+        if (!cut && !fits)
+        {
+            return std::nullopt;
+        }
+        offset += contextStep(read_u16_le(body, offset + 2U), aligned && fits);
+    }
+    return offset;
+}
+
+// Recovery for a zero ProcessorErrorInfo count: the run of 64-byte entries with
+// a known error type GUID. One entry when the first is not known but has data;
+// none when the first is zero padding or a plausible context header. Empty
+// (all-zero) error-info slots before a plausible context are counted, so that
+// the context is found.
+int recoverErrorInfoCount(std::span<const uint8_t> body)
+{
+    int count = 0;
+    for (std::size_t offset = 64U; count < 63 && offset + 64U <= body.size();
+         offset += 64U, ++count)
+    {
+        if (ia32x64ErrorTypeName(readGuid(body, offset)) == "Unknown")
+        {
+            break;
+        }
+    }
+    if (count == 0 && body.size() >= 128U && !allZero(body, 64U, 128U) &&
+        !plausibleContext(body, 64U))
+    {
+        count = 1;
+    }
+    const auto ctx_at = [](int k) { return 64U + 64U * std::size_t(k); };
+    if (plausibleContext(body, ctx_at(count)))
+    {
+        return count;
+    }
+    for (int k = count; k < 63 && allZero(body, ctx_at(k), ctx_at(k + 1)) &&
+                        ctx_at(k + 1) + 16U <= body.size();
+         ++k)
+    {
+        if (plausibleContext(body, ctx_at(k + 1)))
+        {
+            return k + 1;
+        }
+    }
+    return count;
+}
+
+struct ContextRun
+{
+    int count = 0;
+    bool aligned = true;
+};
+
+// Recovery for a zero ProcessorContextInfo count: the run of plausible
+// contexts, which ends at a zero header (padding). Walk both the aligned and
+// the packed layout and keep the longer run; a tie keeps the aligned run. The
+// caller uses the walk that gave the count.
+// The last context absorbs the bytes after its declared array, so a context
+// found in those bytes can be register data. After a run of more than one
+// context, the bytes from the first non-zero byte to the body end must be
+// fewer than a context needs (a 16-byte header and a non-empty array).
+// Otherwise the walk is out of step: use the longest shorter run that ends
+// this way, or one context.
+// A header with a known type and a non-empty array that crosses the body end
+// (a cut payload) is one context, also when it ends a run; the parser cuts its
+// array. When both runs have the same count and the aligned run ends with a
+// cut context, keep the packed run when it ends with no cut context, or when
+// its cut array has fewer declared bytes outside the body (a walk out of step
+// reads register data as the header).
+ContextRun recoverContextCount(std::span<const uint8_t> body,
+                               std::size_t start)
+{
+    if (start + 16U <= body.size() && !plausibleContext(body, start) &&
+        read_u16_le(body, start) <= 7U && read_u16_le(body, start + 2U) != 0U)
+    {
+        return ContextRun{1, true};
+    }
+    // The clean count, and the end of the declared array of a cut last
+    // context (zero when the run does not end with a cut context).
+    const auto run = [&](bool aligned) {
+        int count = 0;
+        std::size_t offset = start;
+        int clean_count = 0;
+        for (; count < 63 && plausibleContext(body, offset);)
+        {
+            offset += contextStep(read_u16_le(body, offset + 2U), aligned);
+            ++count;
+            std::size_t tail = std::min(offset, body.size());
+            while (tail < body.size() && body[tail] == 0U)
+            {
+                ++tail;
+            }
+            if (count == 1 || tail + 17U > body.size())
+            {
+                clean_count = count;
+            }
+        }
+        if (count < 63 && offset + 16U <= body.size() &&
+            read_u16_le(body, offset) <= 7U &&
+            read_u16_le(body, offset + 2U) != 0U)
+        {
+            return std::pair{count + 1,
+                             offset + 16U + read_u16_le(body, offset + 2U)};
+        }
+        return std::pair{clean_count, std::size_t{0}};
+    };
+    const auto [aligned_count, aligned_cut_end] = run(true);
+    const auto [packed_count, packed_cut_end] = run(false);
+    const bool packed_cut_shorter = packed_count == aligned_count &&
+                                    aligned_cut_end != 0U &&
+                                    (packed_cut_end == 0U ||
+                                     packed_cut_end < aligned_cut_end);
+    return packed_count > aligned_count || packed_cut_shorter
+               ? ContextRun{packed_count, false}
+               : ContextRun{aligned_count, true};
+}
+
+// Choose the walk for a declared context count. The aligned walk is the
+// default. Use the packed walk when its contexts are all plausible and either
+// the aligned contexts are not, or only the packed walk is followed by zero
+// bytes. Non-zero bytes after the chosen walk do not change the walk.
+// When neither walk is plausible, a cut payload can end the walk inside the
+// last context: use the packed walk when only the packed walk passes with a
+// cut last context, or when both pass and the packed cut array has fewer
+// declared bytes outside the body. A walk out of step reads register data as
+// the last header, which usually declares a much larger array.
+bool alignedWalkForCount(std::span<const uint8_t> body, std::size_t start,
+                         int count)
+{
+    const auto aligned_end = plausibleContextWalkEnd(body, start, count, true);
+    if (aligned_end && allZero(body, *aligned_end, body.size()))
+    {
+        return true;
+    }
+    const auto packed_end = plausibleContextWalkEnd(body, start, count, false);
+    if (!aligned_end && !packed_end)
+    {
+        const auto packed_cut =
+            plausibleContextWalkEnd(body, start, count, false, true);
+        const auto aligned_cut =
+            plausibleContextWalkEnd(body, start, count, true, true);
+        return !(packed_cut && (!aligned_cut || *packed_cut < *aligned_cut));
+    }
+    return !(packed_end && (!aligned_end ||
+                            allZero(body, *packed_end, body.size())));
+}
+
 // --- Build ProcessorContextInfo JSON entry
 // ------------------------------------ Variable-size: 16-byte header +
 // register_array_size bytes. Layout:
@@ -244,8 +457,12 @@ nlohmann::json parseProcErrorInfo(std::span<const uint8_t> body,
 //   offset+ 4: 4-byte MSR address
 //   offset+ 8: 8-byte MM register address
 //   offset+16: register_array_size bytes of register array data
+// A declared array that crosses the body end is cut at the body end. Only the
+// last context absorbs trailing bytes; its alignment padding and trailing zero
+// bytes are not data.
 nlohmann::json parseProcContextInfo(std::span<const uint8_t> body,
-                                    std::size_t offset, ParseContext& context)
+                                    std::size_t offset, ParseContext& context,
+                                    bool last, bool aligned)
 {
     if (offset + 16U > body.size())
     {
@@ -263,8 +480,16 @@ nlohmann::json parseProcContextInfo(std::span<const uint8_t> body,
         (body.size() > offset + 16U) ? (body.size() - offset - 16U) : 0U;
 
     const uint16_t declared_arr_size = arr_size;
-    const auto effective_arr_size = static_cast<uint16_t>(
-        std::min(body_remaining, static_cast<std::size_t>(UINT16_MAX)));
+    const bool padded_last =
+        aligned && contextStep(declared_arr_size, true) == 16U + body_remaining;
+    const bool zero_tail =
+        allZero(body, offset + 16U + declared_arr_size, body.size());
+    const auto effective_arr_size =
+        (declared_arr_size > body_remaining ||
+         (last && !padded_last && !zero_tail))
+            ? static_cast<uint16_t>(std::min(
+                  body_remaining, static_cast<std::size_t>(UINT16_MAX)))
+            : declared_arr_size;
     if (declared_arr_size != effective_arr_size)
     {
         if (!context.repair(
@@ -354,34 +579,64 @@ nlohmann::json parse_ia32x64(
         cpuid_info = {{"eax", 0U}, {"ebx", 0U}, {"ecx", 0U}, {"edx", 0U}};
     }
 
-    // If either count is invalid (< 1), reset both to 1. Some records encode
-    // zero or garbage in the ValidBits error/context count fields; treating
-    // both as 1 recovers the single MCA context entry.
-    const bool fallback = (err_info_num < 1 || ctx_info_num < 1);
-    const int eff_err_num = fallback ? 1 : err_info_num;
-    const int eff_ctx_num = fallback ? 1 : ctx_info_num;
-    if (fallback)
+    // Some records encode zero in a ValidBits count field. Recover only the
+    // zero count, from the structures present in the body. Zero padding
+    // recovers no structure.
+    int eff_err_num =
+        err_info_num < 1 ? recoverErrorInfoCount(body) : err_info_num;
+    // A zero context count can come with a wrong error count (Venice ValidBits
+    // 0x47 and 0x8b give 17 and 34 for one error info). Use the recovered
+    // error count when the declared count hides the contexts that the
+    // recovered count finds.
+    if (ctx_info_num < 1 && err_info_num >= 1)
     {
-        if (err_info_num != eff_err_num &&
-            !context.repair(
-                "processor_error_count_substituted",
-                "processor_error_info_count",
-                static_cast<uint64_t>(err_info_num),
-                static_cast<uint64_t>(eff_err_num),
-                "zero count conflicts with the bounded processor payload"))
+        const auto ctx_at = [](int n) {
+            return 64U + 64U * static_cast<std::size_t>(n);
+        };
+        const int recovered = recoverErrorInfoCount(body);
+        if (recovered < err_info_num &&
+            recoverContextCount(body, ctx_at(err_info_num)).count == 0 &&
+            recoverContextCount(body, ctx_at(recovered)).count > 0)
         {
-            return nullptr;
+            eff_err_num = recovered;
         }
-        if (ctx_info_num != eff_ctx_num &&
-            !context.repair(
-                "processor_context_count_substituted",
-                "processor_context_info_count",
-                static_cast<uint64_t>(ctx_info_num),
-                static_cast<uint64_t>(eff_ctx_num),
-                "zero count conflicts with the bounded processor payload"))
-        {
-            return nullptr;
-        }
+    }
+    const std::size_t ctx_start =
+        64U + static_cast<std::size_t>(eff_err_num) * 64U;
+    ContextRun ctx_run =
+        ctx_info_num < 1
+            ? recoverContextCount(body, ctx_start)
+            : ContextRun{ctx_info_num,
+                         alignedWalkForCount(body, ctx_start, ctx_info_num)};
+    // Non-zero bytes after the error infos with no recovered context are one
+    // context, as origin/main read them, so that the data loss is not silent.
+    if (ctx_run.count == 0 && ctx_start < body.size() &&
+        !allZero(body, ctx_start, body.size()))
+    {
+        ctx_run = ContextRun{1, true};
+    }
+    const int eff_ctx_num = ctx_run.count;
+    if (err_info_num != eff_err_num &&
+        !context.repair(
+            "processor_error_count_substituted",
+            "processor_error_info_count",
+            static_cast<uint64_t>(err_info_num),
+            static_cast<uint64_t>(eff_err_num),
+            err_info_num < 1
+                ? "zero count conflicts with the bounded processor payload"
+                : "declared count hides the processor contexts"))
+    {
+        return nullptr;
+    }
+    if (ctx_info_num != eff_ctx_num &&
+        !context.repair(
+            "processor_context_count_substituted",
+            "processor_context_info_count",
+            static_cast<uint64_t>(ctx_info_num),
+            static_cast<uint64_t>(eff_ctx_num),
+            "zero count conflicts with the bounded processor payload"))
+    {
+        return nullptr;
     }
 
     nlohmann::json proc_err_array = nlohmann::json::array();
@@ -404,19 +659,32 @@ nlohmann::json parse_ia32x64(
         return nullptr;
     }
 
-    std::size_t ctx_offset = 64U + static_cast<std::size_t>(eff_err_num) * 64U;
+    std::size_t ctx_offset = ctx_start;
+
+    // Contexts are 16-byte aligned. Some producers pack them instead; the
+    // context run above selects the walk.
+    const bool aligned = ctx_run.aligned;
+    if (!aligned &&
+        !context.repair("processor_context_alignment_substituted",
+                        "processor_context_alignment", 16U, 1U,
+                        "contexts are packed without the 16-byte alignment"))
+    {
+        return nullptr;
+    }
+
     nlohmann::json proc_ctx_array = nlohmann::json::array();
     for (int n = 0; n < eff_ctx_num; ++n)
     {
-        auto entry = parseProcContextInfo(body, ctx_offset, context);
+        auto entry = parseProcContextInfo(body, ctx_offset, context,
+                                          n + 1 == eff_ctx_num, aligned);
         if (entry.is_null())
         {
             break;
         }
 
-        // Advance offset by this context's total size (16 header + arr_size)
+        // Advance by this context's size (16 header + arr_size, aligned).
         const uint16_t arr_sz = entry["registerArraySize"].get<uint16_t>();
-        ctx_offset += 16U + arr_sz;
+        ctx_offset += contextStep(arr_sz, aligned);
 
         proc_ctx_array.push_back(std::move(entry));
     }

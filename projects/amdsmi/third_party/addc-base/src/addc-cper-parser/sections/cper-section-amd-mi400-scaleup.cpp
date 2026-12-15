@@ -58,11 +58,59 @@ nlohmann::json parseErrorInfo(std::span<const uint8_t> d)
 
 inline constexpr uint16_t kUaloeEvent = 1U;
 inline constexpr uint16_t kUaloeTelemetry = 2U;
-inline constexpr std::size_t kEventSize = 8U;
 inline constexpr std::size_t kTelemetryHeaderSize = 16U;
 
-nlohmann::json parseUaloeEvent(std::span<const uint8_t> b)
+// Event Data Format Version: Major, Minor, Patch, Tweak from the most
+// significant byte. An Error Info without the valid bit is version 2.0.0.0.
+inline constexpr uint32_t kEventFormat2000 = 0x02000000U;
+inline constexpr uint32_t kEventFormat2100 = 0x02010000U;
+
+// The 2-bit states that start at `first_bit` of the event.
+nlohmann::json eventStates(std::span<const uint8_t> b, std::size_t first_bit,
+                           std::size_t count)
 {
+    nlohmann::json states = nlohmann::json::array();
+    for (std::size_t n = 0U; n < count; ++n)
+    {
+        const std::size_t bit = first_bit + 2U * n;
+        states.push_back((b[bit / 8U] >> (bit % 8U)) & 0x3U);
+    }
+    return states;
+}
+
+// Version 2.0.0.0: 16-byte bitmask events.
+nlohmann::json parseUaloeBitmaskEvent(std::span<const uint8_t> b)
+{
+    constexpr std::size_t kEventSize = 16U;
+    constexpr std::size_t kStations = 52U;
+    constexpr std::size_t kNetports = 8U;
+    if (b.size() != kEventSize)
+    {
+        return nullptr;
+    }
+    const uint32_t word0 = read_u32_le(b, 0U);
+    const uint32_t event_id = word0 & 0xFFU;
+    nlohmann::json j = {
+        {"eventId", event_id},
+        {"eventSeq", (word0 >> 8U) & 0xFFU},
+        {"telemetrySeq", (word0 >> 16U) & 0xFFU},
+    };
+    if (event_id == 0U) // STATION bitmask
+    {
+        j["stationStatus"] = eventStates(b, 24U, kStations);
+    }
+    else if (event_id == 1U) // NETPORT bitmask
+    {
+        j["stationId"] = word0 >> 24U;
+        j["netportStatus"] = eventStates(b, 32U, kNetports);
+    }
+    return j;
+}
+
+// Version 2.1.0.0: 8-byte single events.
+nlohmann::json parseUaloeSingleEvent(std::span<const uint8_t> b)
+{
+    constexpr std::size_t kEventSize = 8U;
     if (b.size() != kEventSize)
     {
         return nullptr;
@@ -88,6 +136,20 @@ nlohmann::json parseUaloeEvent(std::span<const uint8_t> b)
         j["prevState"] = (word1 >> 10U) & 0x3U;
     }
     return j;
+}
+
+// The version selects the event format. Other versions are not decoded.
+nlohmann::json parseUaloeEvent(std::span<const uint8_t> b, uint32_t version)
+{
+    switch (version)
+    {
+        case kEventFormat2000:
+            return parseUaloeBitmaskEvent(b);
+        case kEventFormat2100:
+            return parseUaloeSingleEvent(b);
+        default:
+            return nullptr;
+    }
 }
 
 nlohmann::json parseUaloeTelemetry(std::span<const uint8_t> b,
@@ -178,6 +240,14 @@ nlohmann::json parse_amd_mi400_scaleup(std::span<const uint8_t> body,
         return nullptr;
     }
 
+    // Offset 16 = valid bits, bit 8 = version valid; offset 24 = version.
+    uint32_t event_format = kEventFormat2000;
+    if (err_count != 0U && kHeaderSize + kErrorInfoSize <= body.size() &&
+        ((read_u64_le(body, kHeaderSize + 16U) >> 8U) & 0x1U) != 0U)
+    {
+        event_format = read_u32_le(body, kHeaderSize + 24U);
+    }
+
     // Each context structure is zero-padded to a multiple of 16 bytes.
     nlohmann::json contexts = nlohmann::json::array();
     for (uint64_t i = 0U; i < ctx_count; ++i)
@@ -206,7 +276,8 @@ nlohmann::json parse_amd_mi400_scaleup(std::span<const uint8_t> body,
         // Keep "data": the pipeline reads the raw buffer from it.
         if (ctx_type == kUaloeEvent)
         {
-            if (auto event = parseUaloeEvent(buffer); !event.is_null())
+            if (auto event = parseUaloeEvent(buffer, event_format);
+                !event.is_null())
             {
                 ctx["ualoeEvent"] = std::move(event);
             }

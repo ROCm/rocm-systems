@@ -2,7 +2,7 @@ project(
     'addc-base',
     'c',
     'cpp',
-    version: '3.5.0',
+    version: '3.6.0',
     default_options: [
         'cpp_std=c++20',
         'c_std=c11',
@@ -363,6 +363,13 @@ pcie_section_fields_test = executable(
     cpp_args: base_product_cpp_args,
 )
 test('pcie-section-fields', pcie_section_fields_test)
+
+ia32x64_contexts_test = executable(
+    'ia32x64-contexts-test',
+    'tests/ia32x64_contexts.cpp',
+    dependencies: addc_cper_parser_dep,
+)
+test('ia32x64-contexts', ia32x64_contexts_test)
 
 parser_boundary_test = executable(
     'parser-boundary-test',
