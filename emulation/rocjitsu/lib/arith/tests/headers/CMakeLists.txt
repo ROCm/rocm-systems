@@ -79,6 +79,7 @@ foreach(
                     CXX_EXTENSIONS OFF
             )
         endif()
+        target_link_libraries(${target} PRIVATE rj_arith_headers)
         rj_configure_target(${target} WARNINGS)
     endforeach()
 endforeach()

@@ -7,7 +7,6 @@
 #include "mfma/sparse_float.h"
 
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
-
 // Locate a source in the inherited split-halfwave layout (the block size is in elements).
 template <int Bits, int Block> int swmmac1250_input_index(int row, int k) {
   constexpr int per_word = 32 / Bits;
@@ -71,9 +70,7 @@ void swmmac1250_float_kernel(uint64_t flags, uint32_t *const *d, const uint32_t 
         result[row][col] = as_float(d[row % 8][lane]);
       }
     }
-    sparse_float_row<16, K / 2>(values, right, selected, result[row],
-                                (flags & RJ_ARITH_SEMANTICS_MASK) ==
-                                    RJ_ARITH_SEMANTICS_COMPATIBILITY);
+    sparse_float_row<16, K / 2>(values, right, selected, result[row], false);
   }
   for (int reg = 0; reg < (Form == 0 ? 8 : 4); ++reg) {
     for (int lane = 0; lane < 32; ++lane) {

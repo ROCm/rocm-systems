@@ -791,6 +791,19 @@ exit:
         WARN("NET/IB: BY_ORDER matching requested (NCCL_IB_RECEIVER_SIDE_MATCHING_SCHEME=%d):"
              " disabling out-of-order RQ", BY_ORDER);
       }
+      // An unset scheme resolves to BY_INDEX once the scheduler is on, so only an explicit
+      // SCHEME=BY_ORDER gets here with the scheduler still enabled.
+      if (castGlobalQpSchedParms.enable) {
+        WARN("NET/IB: BY_ORDER matching requested (NCCL_IB_RECEIVER_SIDE_MATCHING_SCHEME=%d) but the QP "
+             "scheduler is enabled: unsupported combination; WRR/split-data are no-ops on BY_ORDER comms "
+             "(unset NCCL_IB_RECEIVER_SIDE_MATCHING_SCHEME or set it to %d)",
+             BY_ORDER, BY_INDEX);
+      }
+    } else if (castGlobalQpSchedParms.enable && ncclParamIbCastOooRq()) {
+      INFO(NCCL_INIT | NCCL_NET,
+           "NET/IB : out-of-order RQ uses ID-based matching (%d): the QP scheduler "
+           "skips RTT sampling, so QP weights do not adapt",
+           BY_ID);
     }
     IbCastReportMatchingScheme();
   }

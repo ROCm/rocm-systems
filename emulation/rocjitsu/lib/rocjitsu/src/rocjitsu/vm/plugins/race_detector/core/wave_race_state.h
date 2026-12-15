@@ -6,8 +6,6 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/instruction_snapshot.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/isa/register_set.h"
-#include "rocjitsu/vm/amdgpu/register_allocation.h"
 #include "rocjitsu/vm/plugins/race_detector/core/common_register.h"
 #include "rocjitsu/vm/plugins/race_detector/core/event_registry.h"
 #include "rocjitsu/vm/plugins/race_detector/core/types.h"
@@ -113,18 +111,14 @@ counterCapacitiesForArch(rocjitsu::IsaFamily arch) {
   return capacities;
 }
 
-/// Per-wave race detection state. Owns VGPR event lists, wave-level event
-/// queues, and provides event registration, waitcnt resolution, and VGPR
-/// race checking. Holds a pointer to the workgroup level RaceDetector for
-/// event allocation and lifecycle transitions.
+/// Per-wave counter positions and LDS access history.
 ///
 /// Every event registration method takes the producing instruction as an
 /// InstructionSnapshot; the event's PC comes from the snapshot. The encoding
 /// is decoded only if a plugin report needs its disassembly.
 class WaveRaceState {
 public:
-  WaveRaceState(int vgprCount, int sgprCount, WaveId, RaceDetector *, CounterCapacities);
-  void setSharedVgprs(amdgpu::RegAllocation range) { sharedVgprs = range; }
+  WaveRaceState(WaveId, RaceDetector *, CounterCapacities);
 
   /// A retained unavailable issue blocks the wave until it completes or is
   /// rewound. Keep its changes separate even when the same PC executes again.
@@ -144,64 +138,36 @@ public:
   /// Apply backpressure to every counter incremented by a resolved issue.
   util::Result prepareForMemoryIssue(const amdgpu::MemoryIssueInfo &);
 
-  /// GDS reads its sources at grant. Remember a producer for each lane
-  /// until EXPCNT drains, independently of the LGKMCNT result.
-  void lockGdsVgpr(InstructionSnapshot instruction, int reg, uint64_t lanes);
-  void lockGdsExec(InstructionSnapshot instruction);
-  void checkGdsExecWrite() const;
-
-  /// Register an in-flight memory event that does not involve LDS.
-  /// \param instruction Complete captured encoding and PC of the producing instruction.
-  /// \param type The type of the memory event.
-  /// \param registers The register IDs involved in the event.
-  /// \param execMask The execution mask at the time the event was produced.
-  /// \param byteMask The byte mask of the event, if this event effects only certain bytes offset
-  ///                 register(s). Defaults to 0xF (all bytes).
+  /// Record an issue that occupies counter positions without accessing LDS bytes.
+  void registerEvent(InstructionSnapshot instruction, MemoryEventType type);
   void registerEvent(InstructionSnapshot instruction, MemoryEventType type,
-                     std::vector<uint32_t> registers, uint64_t execMask, uint8_t byteMask = 0xF);
-
-  /// Register an event with its architectural wait-counter obligations.
-  /// A nonzero lastRegisterByteMask overrides byteMask for the last destination.
-  void registerEvent(InstructionSnapshot instruction, MemoryEventType type,
-                     std::vector<uint32_t> registers, uint64_t execMask, uint8_t byteMask,
                      std::span<const amdgpu::MemoryCounterObligation> counterObligations,
-                     VgprWriteOrder writeOrder, uint8_t lastRegisterByteMask = 0,
-                     ConditionalVgprWrite feedback = {});
-
-  /// Register an in-flight scalar load using its architectural destination.
-  void registerScalarLoad(InstructionSnapshot instruction, RegisterRef destination,
-                          uint64_t execMask,
-                          std::span<const amdgpu::MemoryCounterObligation> counterObligations,
-                          MemoryOrderClass memoryOrder);
+                     MemoryOrderClass memoryOrder);
 
   /// Register an in-flight memory event that involves LDS.
   /// The LDS memory involved is defined by `laneBaseAddresses` and `bytesPerLane`. Each active lane
   /// contributes one interval of size `bytesPerLane`.
-  void registerLdsEvent(InstructionSnapshot instruction, MemoryEventType type,
-                        std::vector<uint32_t> registers, uint64_t execMask, int waveSize,
-                        std::span<const uint32_t> laneBaseAddresses, int bytesPerLane,
-                        uint8_t byteMask = 0xF);
+  void registerLdsEvent(InstructionSnapshot instruction, MemoryEventType type, uint64_t execMask,
+                        int waveSize, std::span<const uint32_t> laneBaseAddresses,
+                        int bytesPerLane);
   /// ldsLaneMask restricts LDS intervals to a subset of execMask (for mixed
-  /// FLAT). Register dependencies still use all execMask lanes, and the whole
+  /// FLAT). The whole
   /// instruction occupies one event with one set of counter obligations.
   /// Bits outside execMask are ignored; zero records no LDS intervals.
   /// elementBytes selects the execution granularity at the backing boundary;
   /// zero treats the whole per-lane access as one element.
-  EventId registerLdsEvent(InstructionSnapshot instruction, MemoryEventType type,
-                           std::vector<uint32_t> registers, uint64_t execMask, int waveSize,
-                           std::span<const uint32_t> laneBaseAddresses, int bytesPerLane,
-                           uint8_t byteMask,
+  EventId registerLdsEvent(InstructionSnapshot instruction, MemoryEventType type, uint64_t execMask,
+                           int waveSize, std::span<const uint32_t> laneBaseAddresses,
+                           int bytesPerLane,
                            std::span<const amdgpu::MemoryCounterObligation> counterObligations,
-                           VgprWriteOrder writeOrder, uint64_t ldsLaneMask = ~uint64_t{0},
+                           MemoryOrderClass memoryOrder, uint64_t ldsLaneMask = ~uint64_t{0},
                            int elementBytes = 0, LdsAccess ldsAccess = {});
   /// Register two LDS address sets per lane. elementBytes selects the granularity
   /// of complete elements retained at the backing boundary; zero treats the
   /// whole per-lane access in each address set as one element.
-  EventId registerLdsEvent(InstructionSnapshot instruction, MemoryEventType type,
-                           std::vector<uint32_t> registers, uint64_t execMask, int waveSize,
-                           std::span<const uint32_t> firstLaneBaseAddresses,
+  EventId registerLdsEvent(InstructionSnapshot instruction, MemoryEventType type, uint64_t execMask,
+                           int waveSize, std::span<const uint32_t> firstLaneBaseAddresses,
                            std::span<const uint32_t> secondLaneBaseAddresses, int bytesPerLane,
-                           uint8_t byteMask,
                            std::span<const amdgpu::MemoryCounterObligation> counterObligations,
                            MemoryOrderClass memoryOrder, int elementBytes = 0,
                            LdsAccess ldsAccess = {});
@@ -237,14 +203,12 @@ public:
   /// @details Intervals must contain only accessed bytes within the LDS backing
   /// and, for FLAT, the workgroup allocation, with endpoints that fit in int.
   /// This does not clip ranges or validate conflicts; validate before registering.
-  /// Empty intervals retain the event's register and counter dependencies.
+  /// Empty intervals retain the event's counter positions.
   /// @returns The allocated event ID, or an invalid ID if no event was created.
   EventId registerEventWithIntervals(InstructionSnapshot instruction, MemoryEventType,
-                                     std::vector<uint32_t> registers, uint64_t execMask,
-                                     uint8_t byteMask, IntervalSet ldsIntervals,
+                                     IntervalSet ldsIntervals,
                                      std::span<const amdgpu::MemoryCounterObligation>,
-                                     VgprWriteOrder writeOrder, uint8_t lastRegisterByteMask = 0,
-                                     LdsAccess ldsAccess = {}, ConditionalVgprWrite feedback = {},
+                                     MemoryOrderClass memoryOrder, LdsAccess ldsAccess = {},
                                      bool pendingLdsAccess = false);
 
   /// Dispatch the counter thresholds changed by one wait instruction.
@@ -296,33 +260,6 @@ public:
   /// an async load.
   void handOffPending(BarrierCellArrival kind, uint32_t epoch);
 
-  /// Check a VGPR read by a set of lanes for races. Calls the RaceHandler on violation.
-  void checkVgprReadLanes(int reg, uint64_t laneMask, uint8_t byteMask) const;
-
-  /// GDS source locks and outstanding VMEM results have independent lifetimes.
-  bool needsVgprWriteCheck(int reg) const {
-    return !vgprMemoryEvents[reg].empty() || !gdsVgprLocks.empty();
-  }
-
-  /// Check a VGPR instruction write for conflicts with pending asynchronous
-  /// loads or locked GDS export sources touching the same register bytes and lanes.
-  void checkVgprWriteLanes(int reg, uint64_t laneMask, uint8_t byteMask) const;
-
-  /// Check an asynchronous memory destination write. On supported targets,
-  /// operations in the same non-UNORDERED class cannot overtake one another.
-  void checkVgprWrite(int reg, uint64_t execMask, uint8_t byteMask,
-                      VgprWriteOrder writeOrder) const;
-
-  /// Check a scalar register read for races. Calls the RaceHandler on
-  /// violation (outstanding scalar load targeting the same register).
-  void checkScalarRead(RegisterRef reg) const;
-
-  /// Check a scalar instruction write for conflicts with pending scalar loads.
-  /// A wide write reports each conflicting memory event at most once.
-  void checkScalarWrite(RegisterRef reg) const;
-
-  std::vector<EventId> &getVgprMemoryEvents(int reg) { return vgprMemoryEvents[reg]; }
-
   const std::vector<EventId> &getWaveMemoryEvents() const { return waveMemoryEvents; }
 
   const std::vector<EventId> &getBarrierPendingEvents() const { return barrierPendingEvents; }
@@ -340,11 +277,9 @@ public:
   WaveId getWaveId() const { return waveId; }
 
 private:
-  void retireEventRegisters(EventId);
   /// Keep an event whose LDS access has completed until a barrier orders it
   /// for the other waves, recording the barrier epoch it completed in.
   void queueForBarrier(EventId);
-  void checkScalarAccess(RegisterRef reg, bool isWrite) const;
 
   template <typename Pred>
   void satisfyOldestCounterObligations(int count, amdgpu::WaitCounterType, Pred matches);
@@ -356,28 +291,7 @@ private:
 
   const Instruction *routedInstruction = nullptr;
   int firstRoutedEvent = 0;
-  std::optional<size_t> priorGdsLocks;
-  bool hadGdsExecLock = false;
   EventRegistry::RoutedChanges routedChanges;
-
-  struct GdsVgprLock {
-    int reg;
-    uint64_t lanes;
-    InstructionSnapshot instruction;
-  };
-  std::vector<GdsVgprLock> gdsVgprLocks;
-  std::optional<InstructionSnapshot> gdsExecLock;
-  void checkGdsVgprWrite(int reg, uint64_t lanes) const;
-  void reportGdsSourceWrite(RaceViolation::Space space, int reg, int lane,
-                            const InstructionSnapshot &source) const;
-
-  std::vector<std::vector<EventId>> vgprMemoryEvents;
-  amdgpu::RegAllocation sharedVgprs;
-  uint64_t vgprLanes(int reg, uint64_t lanes) const {
-    return sharedVgprs.contains(reg) ? amdgpu::shared_vgpr_lanes(lanes) : lanes;
-  }
-  std::vector<std::vector<EventId>> sgprMemoryEvents;
-  std::vector<std::vector<EventId>> ttmpMemoryEvents;
 
   std::vector<EventId> waveMemoryEvents;
   std::vector<EventId> barrierPendingEvents;

@@ -18,7 +18,7 @@ struct PreparedArtifact {
 prepare(std::span<const uint8_t> original, const TargetProfile &target, std::string_view entry,
         InputError &error, FlatPolicy flat_policy = FlatPolicy::Likely,
         SiteSelection site_selection = {}, WorkgroupSelection workgroups = {},
-        CellSelection cells = {});
+        CellSelection cells = {}, uint32_t address_groups_per_site = kAddressGroupsPerSite);
 
 struct PreparedImageArtifact {
   ImageFacts facts;
@@ -50,18 +50,19 @@ struct PreparationResult {
 
 /// @brief Prepare one coherent image with explicit selected entry names.
 /// @details Execution tracing records no LDS sites and requires the default flat policy and
-/// selectors.
+/// selectors and quota.
 [[nodiscard]] FailureOr<PreparedImageArtifact>
 prepare_image(std::span<const uint8_t> original, const TargetProfile &target,
               std::span<const std::string_view> entries, InputError &error,
               FlatPolicy flat_policy = FlatPolicy::Likely,
               ScopeKind scope = ScopeKind::NativeLdsNoSynchronization,
               SiteSelection site_selection = {}, WorkgroupSelection workgroups = {},
-              CellSelection cells = {});
+              CellSelection cells = {}, uint32_t address_groups_per_site = kAddressGroupsPerSite);
 
-/// @brief Retain unsupported requested entries as native, with owning reasons.
+/// @brief Qualify every image entry by default, retaining unsupported entries as native.
 /// @details Invalid images/selections, exhausted budgets and failed rewriting
-/// remain errors. Supported entries undergo the same strict transactional
+/// remain errors. Empty entries selects the complete inventory; explicit names
+/// limit the request. Supported entries undergo the same strict transactional
 /// lowering and preservation checks as prepare_image().
 [[nodiscard]] FailureOr<PreparationResult>
 prepare_image_best_effort(std::span<const uint8_t> original, const TargetProfile &target,
@@ -69,7 +70,8 @@ prepare_image_best_effort(std::span<const uint8_t> original, const TargetProfile
                           FlatPolicy flat_policy = FlatPolicy::Likely,
                           ScopeKind scope = ScopeKind::NativeLdsNoSynchronization,
                           SiteSelection site_selection = {}, WorkgroupSelection workgroups = {},
-                          CellSelection cells = {});
+                          CellSelection cells = {},
+                          uint32_t address_groups_per_site = kAddressGroupsPerSite);
 
 /// @brief Render schema-v2 outcomes, or return empty for inconsistent evidence.
 [[nodiscard]] std::string render_preparation_report(const PreparationResult &result);

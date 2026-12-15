@@ -31,6 +31,28 @@ TEST(GraphicsMullitF32W64Gfx12, Arithmetic) {
                                             rocjitsu::arith::test::GraphicsFamily::Mullit, true);
 }
 
+// gfx1010/gfx1030/gfx1036, MODE 0x2f0: max finite times two overflows
+// numerically and preserves every sticky bit. A nonpositive C substitutes -FLT_MAX.
+TEST(Mullit, Gfx10PlainStrictStatusPreservesSeed) {
+  for (auto call : {rj_arith_v_mullit_f32_w64_gfx10, rj_arith_v_mullit_f32_w64_gfx1150}) {
+    uint32_t a[64]{}, b[64]{}, c[64]{}, d[64]{};
+    a[63] = 0x7f7fffff;
+    b[63] = 0x40000000;
+    c[63] = 0x3f800000;
+    d[0] = 0xdeadbeef;
+    const uint32_t *ap = a, *bp = b, *cp = c;
+    uint32_t *dp = d, sticky = 0x55;
+    for (auto policy : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                        RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+      auto flags = policy | RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_DX10_CLAMP_OFF;
+      ASSERT_EQ(call(flags, 1ULL << 63, 0, &dp, &ap, &bp, &cp, &sticky), RJ_ARITH_SUCCESS);
+      EXPECT_EQ(d[63], 0x7f800000u);
+      EXPECT_EQ(d[0], 0xdeadbeefu);
+      EXPECT_EQ(sticky, 0x55u);
+    }
+  }
+}
+
 // gfx1250 keeps the gfx12 model but refuses strict exact until its captures are reviewed.
 TEST(GraphicsMullitF32W32Gfx1250, Arithmetic) {
   rocjitsu::arith::test::check_graphics<32>(rj_arith_v_mullit_f32_w32_gfx1250, 0,
@@ -45,8 +67,6 @@ TEST(GraphicsMullitF32W64Gfx1250, Arithmetic) {
                                             /*loose_only=*/true);
 }
 
-// Selected MODE witnesses from rocjitsu's MULLIT regressions (#13669), in Compatibility and
-// strict exact.
 TEST(GraphicsMullit, GuestMode) {
   using namespace rocjitsu::arith::test;
   constexpr struct {
@@ -85,7 +105,6 @@ TEST(GraphicsMullit, GuestMode) {
 }
 
 namespace {
-
 using rocjitsu::arith::test::CapturedGfx11;
 
 // gfx1201 (RX 9070 XT, rj-valu-audit-local hw, 2026-11-05), dispatch MODE, FP32 denormals
@@ -129,17 +148,14 @@ const CapturedGfx11 mullit_gfx11_lanes[] = {
      0xff800000},
     {"NegMaxClamped", RJ_ARITH_ALU_CLAMP, 0x1f0, 0x7fc00000, 0x3f800000, 0x0, 0x0},
 };
-
 } // namespace
 
-// Compatibility and strict exact reproduce captured gfx1201 MULLIT lanes.
 TEST(GraphicsMullitGfx12, CapturedSpecialsRoundingAndOmod) {
   using rocjitsu::arith::test::check_captured_gfx12_exact;
   check_captured_gfx12_exact<32, 32>(rj_arith_v_mullit_f32_w32_gfx12, mullit_gfx12_lanes);
   check_captured_gfx12_exact<64, 32>(rj_arith_v_mullit_f32_w64_gfx12, mullit_gfx12_lanes);
 }
 
-// Compatibility and strict exact reproduce captured gfx1100 MULLIT lanes.
 TEST(GraphicsMullitGfx11, CapturedRoundingAndOmodGate) {
   using rocjitsu::arith::test::check_captured_gfx11_exact;
   check_captured_gfx11_exact<32, 32>(rj_arith_v_mullit_f32_w32, mullit_gfx11_lanes);

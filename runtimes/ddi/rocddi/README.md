@@ -123,9 +123,56 @@ that operation. `memory::host` owns host allocations and reservations.
   and virtual mappings; `memory/interop/` holds platform sharing interfaces.
 - `os/` provides host services used by the core and the Linux backend.
 
+## Private queues and copy storage
+
+An activated GPU reuses one private AQL queue for executable cache publication.
+Publication waits for both completion and packet consumption before rearming
+the signal. The queue and command page can stay allocated until device teardown.
+This moves some queue destruction time to shutdown.
+
+On Linux x86-64 with GFX1201 and qualified SDMA 7.0.1, default copies
+prefer system-memory KFD rings. Each activated GPU can retain eight idle
+default copy contexts. Four slots can acquire direct rings. Further concurrent
+copies use independent DRM submissions so they can make progress without
+creating and destroying a KFD queue for each transfer. Explicit engines keep
+their separate DRM contexts. A direct slot can use DRM if ring creation
+reports definite unavailability before publication.
+
+A submitted copy is never replayed. The direct GFX12.0 path
+polls for up to 1 ms, then sleeps between checks. If that submission has not
+retired after five seconds, the caller receives a failure with potentially
+live operands. DRM submissions keep their existing native wait policy. See the
+hardware caveat below.
+
+GFX12.0 groups up to 16 contiguous linear packets per row and submission.
+The first and last GPU timestamps occupy separate storage from the command
+bytes on the retained page. A copy context can keep one completed system
+download buffer of at most 1 MiB. Reuse requires proven retirement.
+
 ## Build and verification
 
 See the [workspace instructions](../../README.md) for CMake and Cargo commands.
 The Rust unit and integration tests cover host contracts. The ignored GPU CTS
 cases require a qualified host and do not run in the default suite. The runtime
 is early-access and is not part of the repository's default build or installation.
+
+### GFX1201 KFD queue tests
+
+The SDMA copy and AQL barrier cases require both a GPU completion signal and
+queue consumption. For a local ring, the producer completes posted PCIe writes
+before making commands visible to the engine. Where supported, the tests check
+for a cached GPU VM fault before publishing commands and report fault and
+execution status on timeout. A fault alone establishes neither a device reset
+nor queue retirement. The tests retain the queue and its dependencies when
+retirement is uncertain.
+
+On one GFX1201 host running Linux 6.17, repeated runs alternating SDMA and
+AQL in fresh processes sometimes stalled, including with a system-memory SDMA
+ring. In one diagnostic run with a local AQL ring and global work synchronization,
+`AMDGPU_INFO_GPUVM_FAULT` reported status `0x800830` on GFX hub 0 before
+the producer reserved a slot or rang the doorbell. The reported address
+matched the base of the system-memory queue control page. The ring started
+one 4 KiB page above it and the end-of-pipe buffer one page below it.
+A later run in one process with a readback after local ring initialization
+passed 20 rounds of all six cases. The cause of the fault and any connection
+to the other stalls remain unresolved.

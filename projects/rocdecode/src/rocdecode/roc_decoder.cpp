@@ -20,13 +20,81 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 */
 
+#include <optional>
 #include "../commons.h"
 #include "roc_decoder.h"
 
-RocDecoder::RocDecoder(RocDecoderCreateInfo& decoder_create_info): va_video_decoder_{decoder_create_info}, decoder_create_info_{decoder_create_info} {
+namespace {
+
+// Makes a HIP device current for the scope and restores the calling thread's device on exit.
+// HIP's current device is per thread, so a decoder's HIP calls (importing and freeing the
+// interop memory) must select its device whichever thread calls in.
+class DeviceGuard {
+public:
+    explicit DeviceGuard(int device_id) : device_id_(device_id) {
+        status_ = hipGetDevice(&prev_device_id_);
+        if (status_ == hipSuccess && prev_device_id_ != device_id_) {
+            status_ = hipSetDevice(device_id_);
+            switched_ = status_ == hipSuccess;
+        }
+        if (status_ != hipSuccess) {
+            CriticalLog(g_rocdec_logger, "Failed to make HIP device " + ROCDEC_TOSTR(device_id_) + " current: " + ROCDEC_STR(hipGetErrorName(status_)));
+        }
+    }
+    ~DeviceGuard() {
+        if (switched_) {
+            hipError_t hip_status = hipSetDevice(prev_device_id_);
+            if (hip_status != hipSuccess) {
+                CriticalLog(g_rocdec_logger, "Failed to restore HIP device " + ROCDEC_TOSTR(prev_device_id_) + ": " + ROCDEC_STR(hipGetErrorName(hip_status)));
+            }
+        }
+    }
+    bool Ok() const { return status_ == hipSuccess; }
+    DeviceGuard(const DeviceGuard &) = delete;
+    DeviceGuard &operator=(const DeviceGuard &) = delete;
+
+private:
+    int device_id_;
+    int prev_device_id_ = 0;
+    bool switched_ = false;
+    hipError_t status_ = hipSuccess;
+};
+
+// Scaling to target_width x target_height is not implemented, and rocDecGetVideoFrame returns the whole decoded
+// surface. Accept only a target that asks for no scaling: 0, or the display_rect size (rounded up to even, as
+// the size is documented to be aligned to 2). An empty display_rect stands for the coded width x height.
+bool IsTargetSizeSupported(int16_t left, int16_t top, int16_t right, int16_t bottom, uint32_t width, uint32_t height,
+                           uint32_t target_width, uint32_t target_height) {
+    bool has_display_area = right > left && bottom > top;
+    uint32_t disp_width = has_display_area ? right - left : width;
+    uint32_t disp_height = has_display_area ? bottom - top : height;
+    auto matches = [](uint32_t target, uint32_t disp) { return target == 0 || target == disp || target == ((disp + 1) & ~1u); };
+    if (matches(target_width, disp_width) && matches(target_height, disp_height)) {
+        return true;
+    }
+    CriticalLog(g_rocdec_logger, "Scaling is not supported: target size " + ROCDEC_TOSTR(target_width) + "x" + ROCDEC_TOSTR(target_height) +
+                " differs from the display size " + ROCDEC_TOSTR(disp_width) + "x" + ROCDEC_TOSTR(disp_height) + ".");
+    return false;
+}
+
+}  // namespace
+
+RocDecoder::RocDecoder(RocDecoderCreateInfo& decoder_create_info): va_video_decoder_{decoder_create_info}, decoder_create_info_{decoder_create_info},
+    device_id_{decoder_create_info.device_id} {
 }
 
  RocDecoder::~RocDecoder() {
+    // The interop memory belongs to the decoder's device. Switch only when there is some to free:
+    // a decoder that never imported a frame (or failed to initialize, e.g. on an invalid device)
+    // has none. If the device can't be made current, still try to free it; the guard has logged
+    // the failure.
+    std::optional<DeviceGuard> device_guard;
+    for (const auto &interop : hip_interop_) {
+        if (interop.hip_mapped_device_mem != nullptr || interop.hip_ext_mem != nullptr) {
+            device_guard.emplace(device_id_);
+            break;
+        }
+    }
     // clean up the VA-API/HIP interop memories
     for(auto i = 0; i < hip_interop_.size(); i++) {
         if (hip_interop_[i].hip_mapped_device_mem != nullptr) {
@@ -56,6 +124,12 @@ RocDecoder::RocDecoder(RocDecoderCreateInfo& decoder_create_info): va_video_deco
         CriticalLog(g_rocdec_logger, "Invalid number of decode surfaces.");
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_INVALID_PARAMETER;
+    }
+    const auto &rect = decoder_create_info_.display_rect;
+    if (!IsTargetSizeSupported(rect.left, rect.top, rect.right, rect.bottom, decoder_create_info_.width, decoder_create_info_.height,
+                               decoder_create_info_.target_width, decoder_create_info_.target_height)) {
+        FunctionExitLog(g_rocdec_logger);
+        return ROCDEC_NOT_SUPPORTED;
     }
     hip_interop_.resize(decoder_create_info_.num_decode_surfaces);
     for (auto i = 0; i < hip_interop_.size(); i++) {
@@ -100,6 +174,18 @@ rocDecStatus RocDecoder::ReconfigureDecoder(RocdecReconfigureDecoderInfo *reconf
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_INVALID_PARAMETER;
     }
+    const auto &rect = reconfig_params->display_rect;
+    if (!IsTargetSizeSupported(rect.left, rect.top, rect.right, rect.bottom, reconfig_params->width, reconfig_params->height,
+                               reconfig_params->target_width, reconfig_params->target_height)) {
+        FunctionExitLog(g_rocdec_logger);
+        return ROCDEC_NOT_SUPPORTED;
+    }
+    // Freeing the interop memory below must run on the decoder's device.
+    DeviceGuard device_guard(device_id_);
+    if (!device_guard.Ok()) {
+        FunctionExitLog(g_rocdec_logger);
+        return ROCDEC_RUNTIME_ERROR;
+    }
     rocDecStatus rocdec_status;
     for (int pic_idx = 0; pic_idx < hip_interop_.size(); pic_idx++) {
         rocdec_status = FreeVideoFrame(pic_idx);
@@ -129,6 +215,12 @@ rocDecStatus RocDecoder::GetVideoFrame(int pic_idx, void *dev_mem_ptr[3], uint32
         CriticalLog(g_rocdec_logger, "Invalid parameters.");
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_INVALID_PARAMETER;
+    }
+    // Import the interop memory on the decoder's device, whichever thread calls in.
+    DeviceGuard device_guard(device_id_);
+    if (!device_guard.Ok()) {
+        FunctionExitLog(g_rocdec_logger);
+        return ROCDEC_RUNTIME_ERROR;
     }
     rocDecStatus rocdec_status = ROCDEC_SUCCESS;
 
