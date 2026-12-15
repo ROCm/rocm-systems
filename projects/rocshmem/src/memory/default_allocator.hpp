@@ -119,6 +119,7 @@ static void set_default_allocator() {
 [[maybe_unused]] static void delete_default_allocator() {
   if (default_allocator_ != nullptr) {
     delete default_allocator_;
+    default_allocator_ = nullptr;
   }
 }
 

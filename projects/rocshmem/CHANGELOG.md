@@ -7,6 +7,13 @@
   for addresses outside the symmetric heap and outside buffers registered with `rocshmem_buffer_register_symmetric()`,
   and return the correct peer address for registered buffers. Host `rocshmem_ptr()` now also checks that the library
   is initialized.
+* Fixed `rocshmem_init*` crashing when called again after `rocshmem_finalize()` in the same process. Finalize now
+  resets the library's global state (backend, MPI and bootstrap instances, default heap allocator), and the GDA
+  provider libraries are loaded with `RTLD_NODELETE` so that closing them at finalize does not break the next
+  `ibv_open_device`. Re-initialization requires MPI to remain initialized: if rocSHMEM initialized MPI itself,
+  `rocshmem_finalize()` also finalizes it, so applications that re-initialize and use MPI should call `MPI_Init`
+  before the first `rocshmem_init*`. Unique-ID initialization does not use MPI (unless
+  `ROCSHMEM_UNIQUEID_WITH_MPI` is set or the RO backend is used) and is not affected.
 
 ### Changed
 * **Breaking (device bitcode only):** the `extern "C"` wrappers in `librocshmem_device_<arch>.bc` for alltoall,
