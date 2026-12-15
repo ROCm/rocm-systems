@@ -395,12 +395,16 @@ HIP_TEST_CASE(Unit_hipExecutionCtxRecordEvent_ElapsedTime_MultiStream) {
 
   float ms = -1.0f;
   HIP_CHECK(hipEventElapsedTime(&ms, start, stop));
+  INFO("GPU elapsed time: " << ms << " ms; host interval: " << walltime_ms << " ms");
   REQUIRE(ms > 0.0f);
   REQUIRE(std::isfinite(ms));
   // If the fan-in marker truly waits on every ctx stream, the GPU elapsed
   // time should track wall-time closely. A 0.5x floor leaves slack for
   // kernel-launch overhead and scheduler variance on busy hosts.
   REQUIRE(static_cast<double>(ms) >= 0.5 * walltime_ms);
+  // Device/host clock conversion error can grow with the measured interval.
+  // Keep relative slack as well as 2 ms for correlation and timestamp resolution.
+  REQUIRE(static_cast<double>(ms) <= 1.5 * walltime_ms + 2.0);
 
   for (int i = 0; i < kNumStreams; ++i) {
     HIP_CHECK(hipFree(d_a[i]));
