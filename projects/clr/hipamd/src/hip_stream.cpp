@@ -209,6 +209,11 @@ bool Stream::Create() { return create(); }
 
 // ================================================================================================
 void Stream::Destroy(hip::Stream* stream, bool forceDestroy) {
+  // Some paths destroy a stream that may still be capturing without going through
+  // hipStreamDestroy: a per-thread stream at thread exit, or hipDeviceReset. End the capture
+  // the same way, so a capture graph that a child graph node owns stays with that node rather
+  // than being deleted with the stream, and the stream leaves the capture-tracking lists.
+  stream->AbandonCapture();
   stream->device().removeFromActiveQueues(stream);
   stream->GetDevice()->RemoveStream(stream);
   stream->SetForceDestroy(forceDestroy);
