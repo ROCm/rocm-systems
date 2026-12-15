@@ -788,7 +788,7 @@ TEST_F(category_region_policy_test, cache_stop_pops_only_the_innermost_frame)
     EXPECT_EQ(itr->second.back().start_ts, 100u);
 }
 
-TEST_F(category_region_policy_test, cache_stop_skips_region_when_thread_id_is_zero)
+TEST_F(category_region_policy_test, cache_stop_throws_when_thread_id_is_zero)
 {
     using ::testing::_;
     using ::testing::Return;
@@ -798,7 +798,7 @@ TEST_F(category_region_policy_test, cache_stop_skips_region_when_thread_id_is_ze
     EXPECT_CALL(*test_globals::g_clock_gmock, now())
         .WillOnce(Return(10u))
         .WillOnce(Return(20u));
-    // an unresolved thread id (0) would create a conflicting Perfetto track
+    // thread id 0 would create a Perfetto track conflicting with the process track
     EXPECT_CALL(*test_globals::g_thread_meta_gmock, resolve_current_thread())
         .Times(1)
         .WillOnce(Return(0u));
@@ -806,7 +806,7 @@ TEST_F(category_region_policy_test, cache_stop_skips_region_when_thread_id_is_ze
         .Times(0);
 
     region.cache_start("region", "cat");
-    region.cache_stop("region", "cat");
+    EXPECT_THROW(region.cache_stop("region", "cat"), std::logic_error);
 }
 
 TEST_F(category_region_policy_test, cache_stop_forwards_serialized_args_to_sink)

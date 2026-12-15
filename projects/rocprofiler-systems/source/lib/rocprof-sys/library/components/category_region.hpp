@@ -27,6 +27,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <sys/syscall.h>
 #include <system_error>
 #include <thread>
@@ -588,7 +589,9 @@ private:
     {
         if(thread_id == 0)
         {
-            return;
+            throw std::logic_error(fmt::format(
+                "category_region: region '{}' of category '{}' has thread id 0", name,
+                category));
         }
         sink_.store_region(thread_id, name.c_str(), start_ts, end_ts, category.c_str(),
                            args_str.c_str());
@@ -618,7 +621,7 @@ private:
     {
         if(thread_id == 0)
         {
-            return;
+            throw std::logic_error("category_region: incomplete frames have thread id 0");
         }
 
         static constexpr std::string_view incomplete_suffix{ "incomplete" };
