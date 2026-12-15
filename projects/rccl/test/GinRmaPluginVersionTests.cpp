@@ -7,6 +7,10 @@
 // External GIN v15 / RMA v17 plugins (plugin/gin_rma_latest_plugin.cpp) must load and init, and ncclCommAbort must
 // interrupt a connect() that blocks inside comm init.
 
+#include <gtest/gtest.h>
+#include <rccl/rccl.h>
+#include <hip/hip_runtime.h>
+
 #include <dlfcn.h>
 #include <errno.h>
 #include <semaphore.h>
@@ -21,10 +25,6 @@
 #include <functional>
 #include <string>
 #include <thread>
-
-#include <gtest/gtest.h>
-#include <hip/hip_runtime.h>
-#include <rccl/rccl.h>
 
 #include "common/GpuCountProbe.hpp"
 #include "common/IsolatedChildSkip.hpp"
@@ -205,6 +205,7 @@ class ScopedPlugin {
 };
 
 // One LSA team per rank and cross-NIC reach let both proxies connect through the plugin; the GIN proxy needs cuMem.
+// One GIN connection and proxy thread keep it to one GIN connect per init thread, which the plugin relies on.
 void usePlugin(const ScopedPlugin& plugin) {
   ASSERT_NE(plugin.state(), nullptr) << "could not load " << plugin.path() << ": " << dlerror();
   *plugin.state() = RcclTestGinRmaPluginState{};
@@ -214,6 +215,8 @@ void usePlugin(const ScopedPlugin& plugin) {
   ASSERT_EQ(setenv("NCCL_LSA_TEAM_SIZE", "1", 1), 0);
   ASSERT_EQ(setenv("NCCL_CROSS_NIC", "1", 1), 0);
   ASSERT_EQ(setenv("NCCL_CUMEM_ENABLE", "1", 1), 0);
+  ASSERT_EQ(setenv("NCCL_GIN_NCONNECTIONS", "1", 1), 0);
+  ASSERT_EQ(setenv("NCCL_GIN_PROXY_NTHREADS", "1", 1), 0);
 }
 
 void keepFirstError(ncclResult_t& first, ncclResult_t res) {

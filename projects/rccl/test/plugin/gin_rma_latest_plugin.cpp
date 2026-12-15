@@ -13,10 +13,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-
+#include "nccl_net.h"
 #include "gin/gin_v15.h"
 #include "gin_rma_test_plugin_state.h"
-#include "nccl_net.h"
 #include "rma/rma_v17.h"
 
 #define __hidden __attribute__((visibility("hidden")))

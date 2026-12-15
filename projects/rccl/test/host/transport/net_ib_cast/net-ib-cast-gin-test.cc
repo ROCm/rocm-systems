@@ -53,6 +53,15 @@ namespace {
 using RcclUnitTesting::CaptureLog;
 using RcclUnitTesting::LogHas;
 
+// Frees what a known gin.cc failure exit leaves behind, so TearDown's Clean() check still catches any other leak.
+void ReleaseExpectedLeaks(size_t expected) {
+  EXPECT_EQ(g_hostAllocs.live.size(), expected) << g_hostAllocs.Summary();
+  for (const auto& allocation : g_hostAllocs.live) {
+    std::free(allocation.first);
+  }
+  g_hostAllocs.live.clear();
+}
+
 // One rank's side of the proxy: a send and a recv comm on device 0, a CQ, a QP and a flush QP,
 // all on a fake context; requests come from the comms' own pools the way p2p.cc hands them out.
 class NetIbCastGinMicrotest : public ::testing::Test {
@@ -101,7 +110,7 @@ class NetIbCastGinMicrotest : public ::testing::Test {
     ResetSocketFakes();
     ResetGdrPeermemFakes();
     ResetGdrProbeFakes();
-    EXPECT_EQ(g_hostAllocs.badFrees, 0) << g_hostAllocs.Summary();
+    EXPECT_TRUE(g_hostAllocs.Clean()) << "IB-CAST GIN unit: " << g_hostAllocs.Summary();
     for (const auto& allocation : g_hostAllocs.live) {
       std::free(allocation.first);
     }
@@ -464,6 +473,7 @@ TEST_F(NetIbCastGinRingMicrotest, P2PBarrier_IsAnAllGatherOfOneIntPerRank) {
   if (kAsan) GTEST_SKIP() << "the failed barrier leaks its buffer";
   ScopedHook isend(g_ibCastIsend, [](void*, void*, size_t, int, void*, void*, void**) { return ncclSystemError; });
   EXPECT_EQ(IbCastGinIbP2PBarrier(&cComm_), ncclSystemError);
+  ReleaseExpectedLeaks(1);
 }
 
 
@@ -839,6 +849,7 @@ TEST_F(NetIbCastGinContextMicrotest, CreateContext_AnyStepFails_ReturnsNoContext
     EXPECT_EQ(Create(1, kAllPeers, &ctx), ncclSystemError);  // the barrier
   }
   EXPECT_EQ(ctx, nullptr);
+  ReleaseExpectedLeaks(7);
 }
 
 // Only the context array is freed on failure; the comms already connected stay open.
@@ -861,6 +872,7 @@ TEST_F(NetIbCastGinContextMicrotest, CreateContext_KnownBug_FailureLeavesConnect
   EXPECT_EQ(accept_.calls, 1);
   EXPECT_EQ(closeSend.calls, 0);
   EXPECT_EQ(closeRecv.calls, 0);
+  ReleaseExpectedLeaks(2);
 }
 
 // ncclCommAbort while connecting the per-peer comms: the context build gives up and closes the listener.
@@ -883,10 +895,10 @@ TEST_F(NetIbCastGinContextMicrotest, CreateContext_Aborted_StopsWaitingForAPeer)
   EXPECT_EQ(accepts, 1);
   EXPECT_EQ(closeListen_.calls, 1);
   // Failure exits leave the two peer-comm arrays behind (see the KnownBug test above); the context array is freed.
-  EXPECT_EQ(g_hostAllocs.live.size(), 2u);
   for (const auto& allocation : g_hostAllocs.live) {
     EXPECT_EQ(allocation.second, 4 * sizeof(void*));
   }
+  ReleaseExpectedLeaks(2);
 }
 
 TEST_F(NetIbCastGinContextMicrotest, DestroyContext_ClosesEveryPeerCommOfEveryContext) {
@@ -975,6 +987,7 @@ TEST_F(NetIbCastGinMicrotest, RegMrSym_RegistrationOrExchangeFails_ReturnsTheErr
     ScopedHook reg(g_ibvRegMr, [](struct ibv_mr**, struct ibv_pd*, void*, size_t, int) { return ncclSystemError; });
     EXPECT_EQ(IbCastRmaIbProxyRegMrSym(&cComm_, data, sizeof(data), NCCL_PTR_HOST, 0, &mhandle), ncclSystemError);
   }
+  ReleaseExpectedLeaks(1);
 }
 
 // A failed exchange returns without deregistering, so the MR stays in the device's cache.
@@ -987,6 +1000,7 @@ TEST_F(NetIbCastGinMicrotest, RegMrSym_KnownBug_FailedExchangeLeavesTheMrRegiste
   EXPECT_EQ(IbCastRmaIbProxyRegMrSym(&cComm_, data, sizeof(data), NCCL_PTR_HOST, 0, &mhandle), ncclRemoteError);
   EXPECT_EQ(mhandle, nullptr);
   EXPECT_EQ(IbCastDevs[0].mrCache.population, 1);
+  ReleaseExpectedLeaks(3);
 }
 
 TEST_F(NetIbCastGinMicrotest, DeregMrSym_DeregFails_ReturnsTheError) {
@@ -997,6 +1011,7 @@ TEST_F(NetIbCastGinMicrotest, DeregMrSym_DeregFails_ReturnsTheError) {
   ASSERT_EQ(IbCastRmaIbProxyRegMrSym(&cComm_, data, sizeof(data), NCCL_PTR_HOST, 0, &mhandle), ncclSuccess);
   ScopedHook dereg(g_ibvDeregMr, [](struct ibv_mr*) { return ncclSystemError; });
   EXPECT_EQ(IbCastRmaIbProxyDeregMrSym(&cComm_, mhandle), ncclSystemError);
+  ReleaseExpectedLeaks(3);
 }
 
 
