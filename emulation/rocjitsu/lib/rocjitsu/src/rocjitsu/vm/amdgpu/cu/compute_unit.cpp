@@ -69,6 +69,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -989,7 +990,30 @@ void ComputeUnitCore::free_wavefront_resources(Wavefront &wf) {
   wf.reset();
 }
 
+namespace {
+
+/// Move the notifications @p self is to deliver from @p pending to @p taken, in order.
+template <typename Notice>
+void take_owned_notices(std::vector<Notice> &pending, std::vector<Notice> &taken,
+                        std::thread::id self) {
+  auto kept = pending.begin();
+  for (auto it = pending.begin(); it != pending.end(); ++it) {
+    if (it->owner == self || it->owner == std::thread::id{}) {
+      taken.push_back(std::move(*it));
+    } else {
+      if (kept != it) {
+        *kept = std::move(*it);
+      }
+      ++kept;
+    }
+  }
+  pending.erase(kept, pending.end());
+}
+
+} // namespace
+
 void ComputeUnitCore::flush_execution_notifications() {
+  const std::thread::id self = std::this_thread::get_id();
   // Loops because a notification can retire more work and queue another
   // notification behind it; draining to empty keeps that from waiting for whatever
   // takes the wave-state lock next.
@@ -998,24 +1022,27 @@ void ComputeUnitCore::flush_execution_notifications() {
     std::vector<PendingExecutionFailure> execution_failures;
     std::vector<PendingDispatchFailure> failures;
     std::vector<PendingQueueException> exceptions;
-    std::vector<RetiredWorkgroup> ready;
-    std::vector<RetiredWorkgroup> withdrawn;
+    std::vector<PendingWorkgroupNotice> completions;
+    std::vector<PendingWorkgroupNotice> withdrawn;
     {
       std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
-      if (!has_pending_execution_notifications()) {
-        return;
+      take_owned_notices(pending_dispatch_failures_, failures, self);
+      take_owned_notices(pending_execution_failures_, execution_failures, self);
+      take_owned_notices(pending_queue_exceptions_, exceptions, self);
+      // A queue fault makes the CP abort the queue's other dispatches, which turns
+      // their queued completions into withdrawals. Leave completions queued until
+      // no fault is left to send, so none is reported for a cancelled dispatch.
+      if (failures.empty() && execution_failures.empty() && exceptions.empty()) {
+        take_owned_notices(pending_wg_withdrawals_, withdrawn, self);
+        take_owned_notices(pending_wg_completions_, completions, self);
+        capacity_changed = std::exchange(pending_capacity_change_, false);
+        if (withdrawn.empty() && completions.empty() && !capacity_changed) {
+          return;
+        }
       }
-      failures.swap(pending_dispatch_failures_);
-      execution_failures.swap(pending_execution_failures_);
-      exceptions.swap(pending_queue_exceptions_);
-      ready.swap(pending_wg_completions_);
-      withdrawn.swap(pending_wg_withdrawals_);
-      capacity_changed = std::exchange(pending_capacity_change_, false);
     }
     // The lock is released here, so taking hw_queue_mutex_ below cannot invert
     // against the CP's dispatch path.
-    for (const auto &workgroup : withdrawn)
-      workgroup_withdrawn(workgroup.dispatch_id, workgroup.workgroup_id);
     if (queue_fault_sink_) {
       for (const auto &failure : execution_failures)
         queue_fault_sink_->execution_failure(failure.queue_id, failure.process_id, failure.reason);
@@ -1056,8 +1083,14 @@ void ComputeUnitCore::flush_execution_notifications() {
         }
       }
     }
-    for (const auto &workgroup : ready)
-      workgroup_completed(workgroup.dispatch_id, workgroup.workgroup_id);
+    for (const auto &workgroup : withdrawn)
+      workgroup_withdrawn(workgroup.workgroup.dispatch_id, workgroup.workgroup.workgroup_id);
+    std::vector<RetiredWorkgroup> ready;
+    ready.reserve(completions.size());
+    for (const auto &completion : completions) {
+      workgroup_completed(completion.workgroup.dispatch_id, completion.workgroup.workgroup_id);
+      ready.push_back(completion.workgroup);
+    }
     if (!ready.empty() && retire_)
       retire_(ready);
     if (capacity_changed && capacity_event_ && engine())
@@ -1280,7 +1313,8 @@ void ComputeUnitCore::handle_terminal_vm_fault(Wavefront &wf, VmAccessOutcome ou
   pending_dispatch_failures_.push_back({.queue_id = wf.queue_id(),
                                         .process_id = wf.process_id(),
                                         .dispatch_id = wf.dispatch_id(),
-                                        .vm_outcome = outcome});
+                                        .vm_outcome = outcome,
+                                        .owner = notice_owner()});
   // A revoked snapshot's reporter must not run, and VMID 0 physical memory has
   // none. Cancelling the dispatch alone, or publishing a memory-violation status
   // that waits for a VM fault event, would leave the completion waiter hanging.
@@ -1322,7 +1356,8 @@ void ComputeUnitCore::fail_gws_wait(Wavefront &wf, const char *reason) {
                           QueueExceptionDeliveryPolicy::PublishAndCancel);
   }
   if (queue_fault_sink_) {
-    pending_execution_failures_.push_back({wf.queue_id(), wf.process_id(), std::string(reason)});
+    pending_execution_failures_.push_back(
+        {wf.queue_id(), wf.process_id(), std::string(reason), notice_owner()});
   }
   const InstructionExecutionError prior_error = wf.instruction_execution_error();
   const char *prior_detail = wf.instruction_execution_error_detail();
@@ -1794,7 +1829,7 @@ void ComputeUnitCore::release_wf(uint32_t dispatch_id, uint32_t wg_id,
     // takes in the other order when it dispatches. WaveStateGuard delivers it
     // once the lock is dropped.
     if (retire_ && notice == Wavefront::CpCompletionNotice::Send) {
-      pending_wg_completions_.emplace_back(dispatch_id, wg_id);
+      pending_wg_completions_.push_back({{dispatch_id, wg_id}, notice_owner()});
     }
   }
   // The whole workgroup's per-WG LDS region can be reclaimed once the CU has fully
@@ -1839,7 +1874,8 @@ void ComputeUnitCore::handle_instruction_failure(Wavefront &wf, const std::strin
     pending_dispatch_failures_.push_back({.queue_id = wf.queue_id(),
                                           .process_id = wf.process_id(),
                                           .dispatch_id = wf.dispatch_id(),
-                                          .vm_outcome = std::nullopt});
+                                          .vm_outcome = std::nullopt,
+                                          .owner = notice_owner()});
     if (auto *sim_engine = engine()) {
       sim_engine->request_exit(failure, /*code=*/1);
     }
@@ -1866,14 +1902,15 @@ void ComputeUnitCore::abort_dispatch(uint32_t dispatch_id) {
     if (wg_key_dispatch_id(entry.first) != dispatch_id) {
       return false;
     }
-    pending_wg_withdrawals_.push_back({dispatch_id, static_cast<uint32_t>(entry.first)});
+    pending_wg_withdrawals_.push_back(
+        {{dispatch_id, static_cast<uint32_t>(entry.first)}, notice_owner()});
     return true;
   });
   std::erase_if(barrier_wgs_, [dispatch_id](const auto &entry) {
     return wg_key_dispatch_id(entry.first) == dispatch_id;
   });
   std::erase_if(pending_wg_completions_, [&](const auto &completion) {
-    if (completion.dispatch_id != dispatch_id) {
+    if (completion.workgroup.dispatch_id != dispatch_id) {
       return false;
     }
     pending_wg_withdrawals_.push_back(completion);

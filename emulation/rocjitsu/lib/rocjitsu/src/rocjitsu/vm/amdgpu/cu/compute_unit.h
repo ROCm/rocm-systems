@@ -57,6 +57,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
@@ -347,16 +348,19 @@ public:
   /// @brief Called when a workgroup placed on this CU is freed without finishing.
   /// @details Its waves are freed and HALTED, launch_wave() returns false for
   /// them, and no workgroup_completed() follows. A workgroup whose waves had all
-  /// ended but whose completion was not yet sent is withdrawn too. Called after
-  /// the wave-state lock is released, by whichever path freed the workgroup:
+  /// ended but whose completion was not yet sent is withdrawn too, on the thread
+  /// that would have sent the completion. Otherwise called after the wave-state
+  /// lock is released, by whichever path freed the workgroup:
   /// - Cluster rollback, when a later workgroup of the same cluster cannot be
   ///   placed: on the command processor's engine thread, under its queue lock.
-  /// - Dispatch abort after a wave of this CU fails: on the thread that stepped
-  ///   this CU, a dispatch pool worker when dispatch_threads > 1.
-  /// - Dispatch abort by the command processor, for a queue fault, a fault in
-  ///   another CU, or a queue being closed: under its queue lock, on its engine
-  ///   thread, on the thread that stepped the failing CU, or on the thread that
-  ///   closes the queue, which need not be an engine thread.
+  /// - Dispatch abort after a wave of this CU fails, and the command processor's
+  ///   abort of that queue's other dispatches on this CU: on the thread that
+  ///   stepped this CU, a dispatch pool worker when dispatch_threads > 1, once
+  ///   the command processor has handled the fault.
+  /// - Any other dispatch abort by the command processor, for a queue fault, a
+  ///   fault in another CU, or a queue being closed: under its queue lock, on its
+  ///   engine thread, on the thread that stepped the failing CU, or on the thread
+  ///   that closes the queue, which need not be an engine thread.
   /// Do not call back into the command processor. Off this CU's engine thread,
   /// hand the notice over to that thread rather than scheduling events directly.
   /// A workgroup restored from a checkpoint is withdrawn or completed without
@@ -365,11 +369,14 @@ public:
 
   /// @brief Called when a placed workgroup has finished on this CU.
   /// @details The workgroup's last wave has ended, every wave of it is HALTED
-  /// and has released its slot and registers. Called on the thread that stepped
-  /// the CU, a dispatch pool worker when dispatch_threads > 1, after the
-  /// wave-state lock is released and before the command processor learns of the
-  /// completion. A workgroup freed without finishing, by cluster rollback or by
-  /// an aborted dispatch, gets workgroup_withdrawn() instead.
+  /// and has released its slot and registers. Called on the thread whose step
+  /// ended the workgroup, this CU's engine thread or a dispatch pool worker when
+  /// dispatch_threads > 1, after that thread releases the wave-state lock and
+  /// before the command processor learns of the completion. Another thread that
+  /// takes the lock meanwhile, e.g. to reconfigure an unrelated queue, leaves the
+  /// notice to it. A workgroup freed without finishing, by cluster rollback or by
+  /// an aborted dispatch, gets workgroup_withdrawn() instead, as does one whose
+  /// queue faults in the same step: the fault is handled first.
   virtual void workgroup_completed(uint32_t /*dispatch_id*/, uint32_t /*workgroup_id*/) {}
 
   /// @brief Advance every RUNNING wavefront by one instruction, then report
@@ -2155,7 +2162,7 @@ protected:
     }
     pending_queue_exceptions_.push_back({queue_id, process_id, status, wave,
                                          clear_debug_stop_on_success, retain_failure_for_debugger,
-                                         delivery_policy});
+                                         delivery_policy, notice_owner()});
     return true;
   }
 
@@ -2432,7 +2439,10 @@ protected:
   /// a wave hitting s_endpgm on the engine thread would otherwise close an AB-BA
   /// cycle against a concurrent dispatch or DESTROY_QUEUE. release_wf() therefore
   /// queues its notifications instead of sending them, and the outermost guard
-  /// delivers them here, after the lock is dropped.
+  /// delivers them here, after the lock is dropped. Each thread delivers the
+  /// notifications it queued (see notice_owner()). A guard released while its
+  /// thread is already delivering this CU's notifications leaves the new ones to
+  /// that delivery loop.
   class WaveStateGuard {
   public:
     explicit WaveStateGuard(ComputeUnitCore &cu) : cu_(cu), lock_(cu.wave_state_mutex_) {
@@ -2443,8 +2453,9 @@ protected:
     ~WaveStateGuard() {
       // Inspect while locked. A later producer holds its own outer guard and
       // will flush its notifications; an ordinary instruction has none to send.
-      if (--cu_.wave_state_depth_ == 0 && (cu_.has_pending_execution_notifications() ||
-                                           cu_.notification_flush_hook_for_testing_)) [[unlikely]] {
+      if (--cu_.wave_state_depth_ == 0 &&
+          (cu_.has_pending_execution_notifications() || cu_.notification_flush_hook_for_testing_) &&
+          !cu_.flushing_on_this_thread()) [[unlikely]] {
         unlock_and_flush();
       }
     }
@@ -2452,7 +2463,17 @@ protected:
   private:
     RJ_NOINLINE void unlock_and_flush() {
       auto hook = std::exchange(cu_.notification_flush_hook_for_testing_, {});
+      const std::thread::id self = std::this_thread::get_id();
+      cu_.flushing_threads_.push_back(self);
       lock_.unlock();
+      struct EndFlush {
+        ComputeUnitCore &cu;
+        std::thread::id self;
+        ~EndFlush() {
+          std::lock_guard<std::recursive_mutex> lock(cu.wave_state_mutex_);
+          std::erase(cu.flushing_threads_, self);
+        }
+      } end_flush{cu_, self};
       if (hook) {
         hook();
       }
@@ -2463,9 +2484,28 @@ protected:
     std::unique_lock<std::recursive_mutex> lock_;
   };
 
-  /// @brief Send command-processor notifications queued under the wave-state lock.
+  /// @brief Send the command-processor notifications this thread queued under the
+  /// wave-state lock, and those queued outside any WaveStateGuard.
+  /// @details Sends queue faults first and loops until none are left, so a fault's
+  /// dispatch abort can still turn a completion of the same step into a withdrawal.
+  /// Only then sends withdrawals, completions and the capacity event.
   /// @warning Must be called with that lock released; it takes hw_queue_mutex_.
   void flush_execution_notifications();
+
+  /// @brief The thread to deliver a notification queued now.
+  /// @details The thread holding a WaveStateGuard, which flushes once it releases
+  /// the guard, or no thread, letting any flush send it, when queued without one.
+  /// Call under @ref wave_state_mutex_.
+  std::thread::id notice_owner() const {
+    return wave_state_depth_ > 0 ? std::this_thread::get_id() : std::thread::id{};
+  }
+
+  /// @brief Whether this thread is sending this CU's queued notifications.
+  /// @details Call under @ref wave_state_mutex_.
+  bool flushing_on_this_thread() const {
+    return std::ranges::find(flushing_threads_, std::this_thread::get_id()) !=
+           flushing_threads_.end();
+  }
 
   /// @brief Whether command-processor notifications are pending.
   /// @details Inspected under @ref wave_state_mutex_.
@@ -2483,6 +2523,8 @@ protected:
     bool clear_debug_stop_on_success;
     bool retain_failure_for_debugger;
     QueueExceptionDeliveryPolicy delivery_policy;
+    /// The thread to deliver it; see notice_owner().
+    std::thread::id owner;
   };
 
   bool enter_trap_handler(Wavefront &wave, uint32_t trap_id);
@@ -2519,12 +2561,20 @@ protected:
   /// @details Only ever touched under @ref wave_state_mutex_, so the value
   /// belongs to whichever thread currently owns it.
   unsigned wave_state_depth_ = 0;
+  /// @brief Threads inside unlock_and_flush() for this CU, under @ref wave_state_mutex_.
+  std::vector<std::thread::id> flushing_threads_;
+  struct PendingWorkgroupNotice {
+    RetiredWorkgroup workgroup;
+    /// The thread to deliver it; see notice_owner().
+    std::thread::id owner;
+  };
   /// @brief Workgroups that finished while the wave-state lock was held.
   /// @details Drained by @ref flush_execution_notifications once the lock is dropped.
-  std::vector<RetiredWorkgroup> pending_wg_completions_;
+  std::vector<PendingWorkgroupNotice> pending_wg_completions_;
   /// @brief Placed workgroups a dispatch abort freed while the lock was held.
   /// @details Drained into workgroup_withdrawn() by @ref flush_execution_notifications.
-  std::vector<RetiredWorkgroup> pending_wg_withdrawals_;
+  /// A completion turned into a withdrawal keeps its owner.
+  std::vector<PendingWorkgroupNotice> pending_wg_withdrawals_;
   bool pending_capacity_change_ = false;
   struct PendingDispatchFailure {
     uint32_t queue_id = 0;
@@ -2532,6 +2582,8 @@ protected:
     uint32_t dispatch_id = 0;
     /// Empty for an instruction failure; a value preserves VM-fault reporting.
     std::optional<VmAccessOutcome> vm_outcome;
+    /// The thread to deliver it; see notice_owner().
+    std::thread::id owner;
   };
   /// @brief Dispatch failures deferred until the wave-state lock is dropped.
   /// @details Drained before workgroup completions so the CP marks failed
@@ -2541,6 +2593,8 @@ protected:
     uint32_t queue_id;
     uint32_t process_id;
     std::string reason;
+    /// The thread to deliver it; see notice_owner().
+    std::thread::id owner;
   };
   std::vector<PendingExecutionFailure> pending_execution_failures_;
   /// @brief Runtime queue exceptions raised while the wave-state lock was held.

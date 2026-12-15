@@ -67,6 +67,7 @@ RJ_DIAGNOSTIC_POP
 #include <set>
 #include <span>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -2489,6 +2490,7 @@ struct NoticeLog {
     uint32_t workgroup_id = 0;
     simdojo::Tick tick = 0;
     const amdgpu::ComputeUnitCore *cu = nullptr;
+    std::thread::id thread = std::this_thread::get_id();
   };
 
   std::mutex mutex;
@@ -2524,6 +2526,10 @@ public:
   /// Launch only the waves of workgroup @p workgroup_id, holding every other
   /// placed wave until its workgroup is withdrawn.
   void launch_only(uint32_t workgroup_id) { launch_only_ = workgroup_id; }
+
+  /// Launch each held wave at tick @p tick, or kHold ticks after its placement
+  /// if that is later.
+  void launch_at(simdojo::Tick tick) { launch_at_ = tick; }
 
   /// Run this CU one issue cycle per tick while it has a runnable wave. Call
   /// once the command processor has attached it, with one dispatch thread.
@@ -2565,14 +2571,15 @@ public:
     if (!hold_) {
       return;
     }
+    const simdojo::Tick due = std::max(now + kHold, launch_at_);
     for (amdgpu::Wavefront *wf : workgroup.waves) {
-      held_.push_back({.due = now + kHold,
+      held_.push_back({.due = due,
                        .wave = wf,
                        .generation = wf->dispatch_generation(),
                        .dispatch_id = workgroup.dispatch_id,
                        .workgroup_id = workgroup.workgroup_id});
     }
-    schedule_event(&launch_event_, now + kHold);
+    schedule_event(&launch_event_, due);
   }
 
   void workgroup_withdrawn(uint32_t dispatch_id, uint32_t workgroup_id) override {
@@ -2641,6 +2648,7 @@ private:
   /// Waves launch_only() keeps held.
   std::vector<HeldWave> parked_;
   std::optional<uint32_t> launch_only_;
+  simdojo::Tick launch_at_ = 0;
   bool driving_ = false;
   simdojo::Event launch_event_{
       this, simdojo::EventType::TIMER_CALLBACK,
@@ -2679,12 +2687,11 @@ struct RecordingSocFixture {
               R"(","type":"xcd","children":[{"name":"l2","type":"l2_cache"},)"
               R"({"name":"cp","type":"command_processor"}]})";
     }
-    const std::string json =
-        R"({"config_version":1,"max_ticks":10000000,"num_threads":1,)"
-        R"("vm":{"arch":"cdna5","target":"gfx1250"},)"
-        R"("topology":{"root":{"name":"soc","type":"soc","children":[)"
-        R"({"name":"vram","type":"gpu_memory"},)" +
-        xcds + R"(]},"links":[]}})";
+    const std::string json = R"({"config_version":1,"max_ticks":10000000,"num_threads":1,)"
+                             R"("vm":{"arch":"cdna5","target":"gfx1250"},)"
+                             R"("topology":{"root":{"name":"soc","type":"soc","children":[)"
+                             R"({"name":"vram","type":"gpu_memory"},)" +
+                             xcds + R"(]},"links":[]}})";
     ASSERT_TRUE(test::load_valid_config_from_string(json, loaded));
     soc = loaded.soc();
     memory = loaded.memory();
@@ -2739,9 +2746,9 @@ struct RecordingSocFixture {
     memory->write32(kKernel + sizeof(kernel_descriptor_t), s_endpgm.value());
   }
 
-  /// Submit a one-dimensional dispatch of the kernel that decrements kSignal.
+  /// Submit a one-dimensional dispatch of @p kernel that decrements kSignal.
   void dispatch(test::AqlQueue &queue, uint32_t workgroups, uint16_t workgroup_size,
-                bool barrier = false) {
+                bool barrier = false, uint64_t kernel = kKernel) {
     hsa_kernel_dispatch_packet_t packet{};
     packet.header = HSA_PACKET_TYPE_KERNEL_DISPATCH;
     if (barrier) {
@@ -2752,7 +2759,7 @@ struct RecordingSocFixture {
     packet.workgroup_size_y = packet.workgroup_size_z = 1;
     packet.grid_size_x = workgroups * workgroup_size;
     packet.grid_size_y = packet.grid_size_z = 1;
-    packet.kernel_object = kKernel;
+    packet.kernel_object = kernel;
     packet.completion_signal.handle = kSignal;
     queue.submit(packet);
   }
@@ -3051,6 +3058,90 @@ TEST(HeldWaveLaunchTest, AbortedDispatchWithdrawsUnfinishedWorkgroups) {
   EXPECT_EQ(log.refused_launches, kWorkgroups - 1);
   EXPECT_TRUE(log.completions.empty());
   EXPECT_EQ(fx.signal_value(), 1);
+}
+
+// Two dispatches of one queue share a CU, and their waves start together. The
+// first dispatch's wave ends in the step in which the second's fails, so the
+// queue fault cancels both dispatches before that workgroup's completion is
+// sent. Both workgroups are withdrawn, none completes, and the completion
+// signal is untouched.
+TEST(HeldWaveLaunchTest, QueueFaultWithdrawsWorkgroupEndedInTheSameStep) {
+  using namespace rocjitsu::amdhsa;
+  RecordingSocFixture fx;
+  ASSERT_NO_FATAL_FAILURE(fx.initialize({.cus_per_xcd = 1}));
+  constexpr uint64_t kFailingKernel = 0x60000;
+  kernel_descriptor_t kd{};
+  kd.kernel_code_entry_byte_offset = sizeof(kernel_descriptor_t);
+  fx.memory->load_image(reinterpret_cast<const uint8_t *>(&kd), sizeof(kd), kFailingKernel);
+  fx.memory->write32(kFailingKernel + sizeof(kernel_descriptor_t), test::kUndecodableInstruction);
+  fx.cus.front()->launch_at(2 * RecordingComputeUnit::kHold);
+  fx.set_signal_value(2);
+  test::AqlQueue queue(fx.memory, fx.soc->xcd(0)->command_processor());
+  fx.dispatch(queue, 1, kCdna5WavefrontSize);
+  fx.dispatch(queue, 1, kCdna5WavefrontSize, /*barrier=*/false, kFailingKernel);
+  fx.engine->run();
+
+  const NoticeLog &log = fx.log;
+  ASSERT_EQ(log.placements.size(), 2u);
+  const auto placed = placement_ticks(log);
+  ASSERT_EQ(log.launches.size(), 2u);
+  ASSERT_EQ(log.launches[0].tick, log.launches[1].tick);
+  EXPECT_TRUE(log.completions.empty()) << "a canceled workgroup was reported completed";
+  std::set<WorkgroupKey> withdrawn;
+  for (const auto &withdrawal : log.withdrawals) {
+    EXPECT_TRUE(withdrawn.insert({withdrawal.dispatch_id, withdrawal.workgroup_id}).second)
+        << "workgroup " << withdrawal.workgroup_id << " withdrawn twice";
+  }
+  std::set<WorkgroupKey> placed_keys;
+  for (const auto &[key, tick] : placed) {
+    placed_keys.insert(key);
+  }
+  EXPECT_EQ(withdrawn, placed_keys);
+  EXPECT_EQ(fx.signal_value(), 2);
+}
+
+// A workgroup ends on the thread stepping its CU, which pauses after releasing
+// the wave-state lock and before sending the completion. Another thread then
+// suspends an unrelated queue, which takes and releases that lock on every CU
+// but leaves the completion to the stepping thread.
+TEST(HeldWaveLaunchTest, CompletionIsReportedOnTheSteppingThread) {
+  RecordingSocFixture fx;
+  ASSERT_NO_FATAL_FAILURE(fx.initialize({.cus_per_xcd = 1}));
+  amdgpu::CommandProcessor *cp = fx.soc->xcd(0)->command_processor();
+  test::AqlQueue queue(fx.memory, cp);
+  constexpr uint32_t kIdleQueue = 2;
+  constexpr uint64_t kIdleRing = 0xF1000000;
+  test::AqlQueue idle_queue(fx.memory, cp, kIdleRing, test::AqlQueue::DEFAULT_RING_SIZE,
+                            kIdleRing + 0x10000, kIdleRing + 0x10008, kIdleRing + 0x10010,
+                            /*xcd_fanout=*/false, kIdleQueue);
+  RecordingComputeUnit *cu = fx.cus.front();
+  bool suspended = false;
+  std::thread::id updater_id;
+  std::function<void()> pause = [&] {
+    if (fx.log.launches.empty() || cu->has_active_wfs()) {
+      cu->set_notification_flush_hook_for_testing(pause);
+      return;
+    }
+    std::thread updater([&] {
+      updater_id = std::this_thread::get_id();
+      suspended = cp->update_queue(kIdleQueue, /*process_id=*/0, kIdleRing,
+                                   test::AqlQueue::DEFAULT_RING_SIZE, /*queue_percentage=*/0);
+    });
+    updater.join();
+  };
+  cu->set_notification_flush_hook_for_testing(pause);
+  fx.set_signal_value(1);
+  fx.dispatch(queue, 1, kCdna5WavefrontSize);
+  fx.engine->run();
+
+  const NoticeLog &log = fx.log;
+  EXPECT_TRUE(suspended);
+  EXPECT_NE(updater_id, std::thread::id{}) << "the completion was sent before the pause";
+  ASSERT_EQ(log.launches.size(), 1u);
+  ASSERT_EQ(log.completions.size(), 1u);
+  EXPECT_EQ(log.completions.front().thread, log.launches.front().thread);
+  EXPECT_NE(log.completions.front().thread, updater_id);
+  EXPECT_EQ(fx.signal_value(), 0);
 }
 
 // A clocked driver that runs its CU only while the CU has a runnable wave is
