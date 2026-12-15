@@ -17,7 +17,7 @@ and was run on an MI250 CDNA2 accelerator:
 
 .. code-block:: shell
 
-   $ rocprof-compute profile -n ipc --no-roof -- ./ipc
+   $ rocprof-compute profile -n ipc -b 11 -- ./ipc
 
 The results shown in this section are *generally* applicable to CDNA
 accelerators, but may vary between generations and specific products.
@@ -172,7 +172,7 @@ in the IPC example:
 
 .. code-block:: shell
 
-   $ rocprof-compute analyze -p workloads/ipc/mi200/ --dispatch 9 -b 11.2 --decimal 4
+   $ rocprof-compute analyze -p workloads/ipc/mi200/ --dispatch 9 -b 11.2 --debug-table-decimal 4
    <...>
    --------------------------------------------------------------------------------
    0. Top Stat

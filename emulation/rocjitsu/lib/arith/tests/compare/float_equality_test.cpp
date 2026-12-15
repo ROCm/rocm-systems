@@ -644,3 +644,5 @@ TEST(CompareCmpxNeqF64W64Gfx12, Arithmetic) {
                                                      /*gfx12=*/true,
                                                      [](double a, double b) { return !(a == b); });
 }
+
+// Infinity in B enables cross-half denormal reporting without introducing INVALID.

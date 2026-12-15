@@ -101,16 +101,21 @@ struct Prefix {
     size: u32,
 }
 
-unsafe fn validate_header<T>(
+/// Admits an extensible record before any access beyond its common header.
+/// A shorter supported prefix never grants access to the remainder of T.
+pub(crate) unsafe fn validate_prefix<T>(
     p: *const T,
     kind: u32,
+    minimum: usize,
     allow_next: bool,
 ) -> Result<amdf_input_structure_t, u64> {
     output_pointer(p.cast_mut())?;
     // Only the universal eight-byte prefix is read until its extent is valid.
     // In particular, a short record can safely end at a guard page.
     let prefix = unsafe { p.cast::<Prefix>().read() };
-    if prefix.kind != kind || (prefix.size as usize) < size_of::<T>() {
+    if prefix.kind != kind
+        || (prefix.size as usize) < minimum.max(size_of::<amdf_input_structure_t>())
+    {
         return Err(INVALID);
     }
     // SAFETY: Every typed record has this prefix, now covered by its size.
@@ -122,7 +127,7 @@ unsafe fn validate_header<T>(
 }
 
 unsafe fn validate<T>(p: *const T, kind: u32) -> Result<amdf_input_structure_t, u64> {
-    unsafe { validate_header(p, kind, false) }
+    unsafe { validate_prefix(p, kind, size_of::<T>(), false) }
 }
 
 pub(crate) unsafe fn input<T: Copy>(p: *const T, kind: u32) -> Result<T, u64> {
@@ -154,8 +159,22 @@ pub(crate) unsafe fn output<T>(p: *mut T, kind: u32) -> Result<Output<T>, u64> {
 pub(crate) unsafe fn output_with_next<T>(p: *mut T, kind: u32) -> Result<Output<T>, u64> {
     Ok(Output {
         pointer: p,
-        header: unsafe { validate_header(p, kind, true)? },
+        header: unsafe { validate_prefix(p, kind, size_of::<T>(), true)? },
     })
+}
+
+/// Unknown extension tags need only their discriminator to be readable.
+pub(crate) unsafe fn extension<T>(
+    next: *mut std::ffi::c_void,
+    kind: u32,
+) -> Result<Option<Output<T>>, u64> {
+    if next.is_null() {
+        return Ok(None);
+    }
+    if unsafe { *object(next.cast::<u32>())? } != kind {
+        return Err(UNSUPPORTED);
+    }
+    unsafe { output(next.cast(), kind) }.map(Some)
 }
 
 impl<T> Output<T> {
@@ -218,8 +237,15 @@ pub(crate) fn unregister(counter: &AtomicU64) {
 }
 
 pub(crate) fn native(error: &rocddi::Error) -> u64 {
-    if let Some(code) = error.native_error_code() {
-        return (u64::from(AMDF_STATUS_DOMAIN_ERRNO) << 32) | u64::from(code.unsigned_abs());
+    if let Some(status) = error.native_status() {
+        let domain = match status.domain {
+            rocddi::NativeStatusDomain::Errno => AMDF_STATUS_DOMAIN_ERRNO,
+            rocddi::NativeStatusDomain::Win32 => AMDF_STATUS_DOMAIN_WIN32,
+            rocddi::NativeStatusDomain::NtStatus => AMDF_STATUS_DOMAIN_NTSTATUS,
+            rocddi::NativeStatusDomain::Hresult => AMDF_STATUS_DOMAIN_HRESULT,
+            rocddi::NativeStatusDomain::Firmware => AMDF_STATUS_DOMAIN_FIRMWARE,
+        };
+        return (u64::from(domain) << 32) | u64::from(status.code);
     }
     match error.kind() {
         rocddi::ErrorKind::InvalidArgument => INVALID,
@@ -230,5 +256,41 @@ pub(crate) fn native(error: &rocddi::Error) -> u64 {
         rocddi::ErrorKind::Busy => BUSY,
         rocddi::ErrorKind::DeviceLost => LOST,
         _ => INTERNAL,
+    }
+}
+
+#[cfg(test)]
+mod native_status_tests {
+    use super::*;
+    use rocddi::{Error, ErrorKind, NativeStatus, NativeStatusDomain};
+
+    #[test]
+    fn amdf_preserves_native_namespaces_and_high_bits() {
+        for (domain, abi_domain) in [
+            (NativeStatusDomain::Errno, AMDF_STATUS_DOMAIN_ERRNO),
+            (NativeStatusDomain::Win32, AMDF_STATUS_DOMAIN_WIN32),
+            (NativeStatusDomain::NtStatus, AMDF_STATUS_DOMAIN_NTSTATUS),
+            (NativeStatusDomain::Hresult, AMDF_STATUS_DOMAIN_HRESULT),
+            (NativeStatusDomain::Firmware, AMDF_STATUS_DOMAIN_FIRMWARE),
+        ] {
+            for code in [5, 0x8007_0005, 0xc000_0022, u32::MAX] {
+                let error = Error::DriverOperation {
+                    kind: ErrorKind::PermissionDenied,
+                    operation: "native status test",
+                    status: NativeStatus { domain, code },
+                };
+                assert_eq!(
+                    native(&error),
+                    (u64::from(abi_domain) << 32) | u64::from(code)
+                );
+            }
+        }
+        assert_eq!(
+            native(&Error::Operation {
+                kind: ErrorKind::Unsupported,
+                detail: "missing service"
+            }),
+            UNSUPPORTED
+        );
     }
 }

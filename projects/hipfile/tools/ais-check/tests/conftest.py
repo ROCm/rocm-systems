@@ -13,6 +13,7 @@ session-scoped fixture.
 
 import importlib.util
 import os
+import subprocess
 from importlib.machinery import SourceFileLoader
 
 import pytest
@@ -30,7 +31,29 @@ def _load_ais_check():
     return module
 
 
-@pytest.fixture(scope="session")
-def ais_check():
+# Each fixture's function name differs from the fixture name, so a fixture that
+# requests another one by name doesn't shadow a module-level function.
+@pytest.fixture(scope="session", name="ais_check")
+def ais_check_fixture():
     """The ais-check script loaded as an importable module."""
     return _load_ais_check()
+
+
+@pytest.fixture(name="patch_run")
+def patch_run_fixture(monkeypatch, ais_check):
+    """
+    A setter that replaces subprocess.run with a fake that raises `exc`, or
+    otherwise returns `stdout` and `returncode`. The fake fails the test if the
+    caller didn't pass ais-check's subprocess timeout.
+    """
+
+    def configure(*, stdout="", returncode=0, exc=None):
+        def fake_run(args, **kwargs):
+            assert kwargs["timeout"] == ais_check.SUBPROCESS_TIMEOUT
+            if exc is not None:
+                raise exc
+            return subprocess.CompletedProcess(args, returncode, stdout)
+
+        monkeypatch.setattr(ais_check.subprocess, "run", fake_run)
+
+    return configure
