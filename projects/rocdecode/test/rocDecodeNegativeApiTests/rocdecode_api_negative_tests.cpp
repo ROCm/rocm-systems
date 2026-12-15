@@ -23,6 +23,8 @@ THE SOFTWARE.
 
 #include "rocdecode_api_negative_tests.h"
 
+#include <cstdio>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -1035,6 +1037,72 @@ int RocDecodeApiNegativeTests::TestinvalidGetBitstreamPicData() {
     return EXIT_SUCCESS;
 }
 
+int RocDecodeApiNegativeTests::TestBitstreamReaderIvfPts() {
+    std::cout << "info: Executing IVF time stamp test cases for the rocDecGetBitstreamPicData API" << std::endl;
+    // Each frame must be returned with the pts from its IVF frame header. The values use all 8 bytes, the sign bit and
+    // a pts that goes backwards.
+    const int64_t frame_pts[] = {0, 1001, 0x0123456789ABCDEF, -1, 5};
+    const std::vector<uint8_t> vp9_key_frame = {0x82, 0x49, 0x83, 0x42, 0x00, 0xAA, 0xAA, 0xAA};
+    std::vector<uint8_t> ivf = {'D', 'K', 'I', 'F', 0, 0, 32, 0, 'V', 'P', '9', '0', 0x60, 0x01, 0x20, 0x01,
+                                30, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0};
+    auto add_frame = [&](int64_t pts, size_t payload_size) {
+        for (int i = 0; i < 4; i++) {
+            ivf.push_back((vp9_key_frame.size() >> (8 * i)) & 0xFF);
+        }
+        for (int i = 0; i < 8; i++) {
+            ivf.push_back((static_cast<uint64_t>(pts) >> (8 * i)) & 0xFF);
+        }
+        ivf.insert(ivf.end(), vp9_key_frame.begin(), vp9_key_frame.begin() + payload_size);
+    };
+    for (int64_t pts : frame_pts) {
+        add_frame(pts, vp9_key_frame.size());
+    }
+    // A last frame cut short by the end of the file ends the stream, so its pts must not be returned.
+    add_frame(7777, 3);
+    // Written to the working directory with C stdio. The MinGW-built test on the Windows CI fails with C++ library
+    // file I/O.
+    const char *path = "rocdecode_negative_test_vp9_ivf_pts.ivf";
+    FILE *out = fopen(path, "wb");
+    bool written = out && fwrite(ivf.data(), 1, ivf.size(), out) == ivf.size();
+    if (out && fclose(out) != 0) {
+        written = false;
+    }
+    if (!written) {
+        std::cerr << "Failed to write " << path << std::endl;
+        return EXIT_FAILURE;
+    }
+
+    int result = EXIT_SUCCESS;
+    RocdecBitstreamReader bs_reader_handle = nullptr;
+    rocDecStatus rocdecode_status = rocDecCreateBitstreamReader(&bs_reader_handle, path);
+    if (rocdecode_status != ROCDEC_SUCCESS) {
+        std::cerr << "Expected ROCDEC_SUCCESS from rocDecCreateBitstreamReader but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+        result = EXIT_FAILURE;
+    } else {
+        // The last read, of the truncated frame, is the end of the stream: no data and pts 0.
+        for (size_t i = 0; i <= std::size(frame_pts) && result == EXIT_SUCCESS; i++) {
+            bool end_of_stream = i == std::size(frame_pts);
+            int expected_size = end_of_stream ? 0 : static_cast<int>(vp9_key_frame.size());
+            int64_t expected_pts = end_of_stream ? 0 : frame_pts[i];
+            uint8_t *pic_data = nullptr;
+            int pic_size = -1;
+            int64_t pts = -2;
+            rocdecode_status = rocDecGetBitstreamPicData(bs_reader_handle, &pic_data, &pic_size, &pts);
+            if (rocdecode_status != ROCDEC_SUCCESS) {
+                std::cerr << "Read " << i << ": expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+                result = EXIT_FAILURE;
+            } else if (pic_size != expected_size || pts != expected_pts) {
+                std::cerr << "Read " << i << ": expected size " << expected_size << " and pts " << expected_pts << " but got size "
+                          << pic_size << " and pts " << pts << std::endl;
+                result = EXIT_FAILURE;
+            }
+        }
+        rocDecDestroyBitstreamReader(bs_reader_handle);
+    }
+    std::remove(path);
+    return result;
+}
+
 int RocDecodeApiNegativeTests::TestinvalidDestroyBitstreamReader() {
     std::cout << "info: Executing negative test cases for the rocDecDestroyBitstreamReader API" << std::endl;
     // Scenario 1: Pass nullptr for bs_reader_handle
@@ -1053,7 +1121,7 @@ int RocDecodeApiNegativeTests::RunTests() {
         TestinvalidGetVideoFrame() || TestinvalidGetErrorName() ||
         TestinvalidCreateVideoParser() || TestinvalidParseVideoData() || TestParseVideoDataNotifyEos() || TestinvalidDestroyVideoParser() ||
         TestinvalidCreateBitstreamReader() || TestinvalidGetBitstreamCodecType() || TestinvalidGetBitstreamBitDepth() ||
-        TestinvalidGetBitstreamPicData() || TestinvalidDestroyBitstreamReader()) {
+        TestinvalidGetBitstreamPicData() || TestBitstreamReaderIvfPts() || TestinvalidDestroyBitstreamReader()) {
             std::cerr << "One or more negative tests failed." << std::endl;
             return EXIT_FAILURE;
         } else {

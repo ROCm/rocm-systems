@@ -48,7 +48,7 @@ Include [`rj_arith/rj_arith.h`](include/rj_arith/rj_arith.h). The example uses
 this [RDNA4 Wave32 WMMA entry point](include/rj_arith/detail/rj_arith_wmma.h):
 
 ```c
-int rj_arith_v_wmma_f32_16x16x16_f16_w32_gfx12(
+int rj_internal_arith_v_wmma_f32_16x16x16_f16_w32_gfx12(
     uint64_t flags, uint64_t instruction_flags, uint32_t *const *d,
     const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c);
 ```
@@ -61,13 +61,13 @@ D may overlap the input registers. The call reads inputs and writes the whole
 output wave synchronously; WMMA ignores EXEC and has no execution-mask parameter
 or FP status output.
 
-`flags` combines CPU capabilities from `rj_cpu_init_flags(nullptr)` with the
+`flags` combines CPU capabilities from `rj_internal_cpu_init_flags(nullptr)` with the
 semantics selection. Cache the CPU flags when making repeated calls.
 `instruction_flags = 0` selects unmodified operands. Choose
-`RJ_ARITH_SEMANTICS_LOOSE` for approximate arithmetic or
-`RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT` to require the
+`RJ_INTERNAL_ARITH_SEMANTICS_LOOSE` for approximate arithmetic or
+`RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT` to require the
 bit-exact path. The host FP environment must be in its default state; the
-library never explicitly changes it. The function returns `RJ_ARITH_SUCCESS`
+library never explicitly changes it. The function returns `RJ_INTERNAL_ARITH_SUCCESS`
 (zero) on success and leaves outputs unchanged on error.
 
 The following C/C++ program uses strict bit-exact semantics with FP status
@@ -102,10 +102,10 @@ int main(void) {
     c[i] = c_words[i];
     d[i] = d_words[i];
   }
-  int error = rj_arith_v_wmma_f32_16x16x16_f16_w32_gfx12(
-      rj_cpu_init_flags(nullptr) | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+  int error = rj_internal_arith_v_wmma_f32_16x16x16_f16_w32_gfx12(
+      rj_internal_cpu_init_flags(nullptr) | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
       0, d, a, b, c);
-  if (error != RJ_ARITH_SUCCESS) {
+  if (error != RJ_INTERNAL_ARITH_SUCCESS) {
     fprintf(stderr, "WMMA failed: %d\n", error);
     return 1;
   }

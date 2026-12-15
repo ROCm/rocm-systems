@@ -629,7 +629,7 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
     const uint32_t value = regs.read_vgpr(wf.vgpr_alloc().base + coords[index], lane, bytes);
     return packed ? (value >> (16 * half)) & 0xffffu : value;
   };
-  rj_arith_image_gradients lod_inputs[16]{};
+  rj_internal_arith_image_gradients lod_inputs[16]{};
   for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
     if (!(wf.exec() & (uint64_t{1} << lane))) {
       continue;
@@ -1206,7 +1206,7 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
     alignas(64) uint32_t output[2][64]{};
     uint32_t *destinations[] = {output[0], output[1]};
     const bool anisotropic = !volume && ((min_filter | mag_filter) & 2);
-    const rj_arith_image_lod_controls control{
+    const rj_internal_arith_image_lod_controls control{
         {normalized ? width : 1, normalized ? height : 1,
          normalized ? std::max(1u, resource_depth >> first_level) : 1},
         spatial_components,
@@ -1221,12 +1221,13 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
         perf_mip,
         perf_mod};
     const uint64_t flags = wf.cu().arithmetic_flags();
-    const int status = wf.wf_size() == 32
-                           ? rj_arith_image_get_lod_w32(flags, uint32_t(state.exec_mask), 0,
-                                                        destinations, lod_inputs, &control)
-                           : rj_arith_image_get_lod_w64(flags, state.exec_mask, 0, destinations,
-                                                        lod_inputs, &control);
-    if (status != RJ_ARITH_SUCCESS) {
+    const int status =
+        wf.wf_size() == 32
+            ? rj_internal_arith_image_get_lod_w32(flags, uint32_t(state.exec_mask), 0, destinations,
+                                                  lod_inputs, &control)
+            : rj_internal_arith_image_get_lod_w64(flags, state.exec_mask, 0, destinations,
+                                                  lod_inputs, &control);
+    if (status != RJ_INTERNAL_ARITH_SUCCESS) {
       return unsupported();
     }
     for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {

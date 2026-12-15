@@ -62,7 +62,7 @@ void expect_fp_result(const Registers<10, Lanes> &input, const Registers<10, Lan
     }
     int half = 0;
     if constexpr (Width == 16 && !Packed) {
-      half = bool(instruction_flags & RJ_ARITH_ALU_HIGH_D);
+      half = bool(instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_D);
       EXPECT_EQ(uint16_t(result.v[aliasing_offset][lane] >> (16 * (1 - half))),
                 uint16_t(input.v[aliasing_offset][lane] >> (16 * (1 - half))));
     }

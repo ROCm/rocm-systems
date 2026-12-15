@@ -12,8 +12,8 @@ namespace rocjitsu::amdgpu {
 
 // Constant predicates read operands in status-reporting modes when DX10_CLAMP is clear.
 inline bool rdna_constant_compare_reads_inputs(uint64_t flags, bool dx10_clamp) {
-  return !dx10_clamp &&
-         (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+  return !dx10_clamp && (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==
+                            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
 }
 
 } // namespace rocjitsu::amdgpu
