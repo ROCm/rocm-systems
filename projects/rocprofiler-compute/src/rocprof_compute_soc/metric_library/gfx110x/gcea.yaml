@@ -1,6 +1,6 @@
 gcea.dram_rd_banks_active:
   name: DRAM Read Banks Active
-  formula: SUM(GCEA_RDRAM_NUM_BANKS_VLD_sum) / SUM($denom)
+  formula: AVG(GCEA_RDRAM_NUM_BANKS_VLD_sum)
   unit: Count
   description: >-
     Number of VRAM banks with pending read requests. More active banks enable
@@ -16,7 +16,7 @@ gcea.dram_rd_bw:
     memory-bound workloads.
 gcea.dram_rd_chained_req:
   name: DRAM Read Chained Requests
-  formula: SUM(GCEA_RDRAM_CHAINED_REQ_PER_CLIGRP_sum) / SUM($denom)
+  formula: AVG(GCEA_RDRAM_CHAINED_REQ_PER_CLIGRP_sum)
   unit: Count
   description: >-
     Number of sequential read request chains to VRAM. Chained requests combine
@@ -24,20 +24,20 @@ gcea.dram_rd_chained_req:
     indicate good memory access patterns.
 gcea.dram_rd_req:
   name: DRAM Read Requests
-  formula: SUM(GCEA_RDRAM_REQ_PER_CLIGRP_sum) / SUM($denom)
+  formula: AVG(GCEA_RDRAM_REQ_PER_CLIGRP_sum)
   unit: Count
   description: >-
     Number of read requests sent to VRAM. High read request counts indicate
     memory-intensive workloads that may be bandwidth limited.
 gcea.dram_rd_size_32b_increments:
   name: DRAM Read Size (32B Increments)
-  formula: SUM(GCEA_RDRAM_SIZE_REQ_sum) / SUM($denom)
+  formula: AVG(GCEA_RDRAM_SIZE_REQ_sum)
   unit: Count
   description: >-
     Total volume of read data transferred from VRAM, in 32-byte increments.
 gcea.dram_wr_banks_active:
   name: DRAM Write Banks Active
-  formula: SUM(GCEA_WDRAM_NUM_BANKS_VLD_sum) / SUM($denom)
+  formula: AVG(GCEA_WDRAM_NUM_BANKS_VLD_sum)
   unit: Count
   description: >-
     Number of VRAM banks with pending write requests. Higher bank utilization
@@ -52,7 +52,7 @@ gcea.dram_wr_bw:
     memory traffic between the GPU and VRAM.
 gcea.dram_wr_chained_req:
   name: DRAM Write Chained Requests
-  formula: SUM(GCEA_WDRAM_CHAINED_REQ_PER_CLIGRP_sum) / SUM($denom)
+  formula: AVG(GCEA_WDRAM_CHAINED_REQ_PER_CLIGRP_sum)
   unit: Count
   description: >-
     Number of sequential write request chains to VRAM. Chained writes combine
@@ -60,7 +60,7 @@ gcea.dram_wr_chained_req:
     access patterns.
 gcea.dram_wr_req:
   name: DRAM Write Requests
-  formula: SUM(GCEA_WDRAM_REQ_PER_CLIGRP_sum) / SUM($denom)
+  formula: AVG(GCEA_WDRAM_REQ_PER_CLIGRP_sum)
   unit: Count
   description: >-
     Number of write requests sent to VRAM. High write request counts indicate
@@ -68,14 +68,14 @@ gcea.dram_wr_req:
     traffic.
 gcea.dram_wr_size_32b_increments:
   name: DRAM Write Size (32B Increments)
-  formula: SUM(GCEA_WDRAM_SIZE_REQ_sum) / SUM($denom)
+  formula: AVG(GCEA_WDRAM_SIZE_REQ_sum)
   unit: Count
   description: >-
     Total volume of write data transferred to VRAM, in 32-byte increments. High
     values indicate write-intensive workloads.
 gcea.probe_req:
   name: GCEA Probe Requests
-  formula: SUM(GCEA_PRB_REQ_sum) / SUM($denom)
+  formula: AVG(GCEA_PRB_REQ_sum)
   unit: Count
   description: >-
     Number of cache coherency probe operations. These occur when external agents or
@@ -83,7 +83,7 @@ gcea.probe_req:
     traffic impacting performance.
 gcea.rd_returns:
   name: GCEA Read Returns
-  formula: SUM(GCEA_RRET_VLD_sum) / SUM($denom)
+  formula: AVG(GCEA_RRET_VLD_sum)
   unit: Count
   description: >-
     Number of completed read operations returning data from VRAM. Each return
@@ -99,7 +99,7 @@ gcea.sarb_busy:
     indicator of memory-bound behavior.
 gcea.sarb_dram_req:
   name: SARB DRAM Requests
-  formula: SUM(GCEA_SARB_DRAM_REQ_PER_VC_sum) / SUM($denom)
+  formula: AVG(GCEA_SARB_DRAM_REQ_PER_VC_sum)
   unit: Count
   description: >-
     Memory requests specifically destined for VRAM. This excludes
@@ -122,7 +122,7 @@ gcea.sarb_starving:
     indicates compute-bound workloads or effective caching reducing memory traffic.
 gcea.sarb_total_req:
   name: SARB Total Requests
-  formula: SUM(GCEA_SARB_REQ_PER_VC_sum) / SUM($denom)
+  formula: AVG(GCEA_SARB_REQ_PER_VC_sum)
   unit: Count
   description: >-
     Total memory requests processed by the System Arbiter. This represents all traffic
@@ -143,7 +143,7 @@ gcea.sysarb_util:
     utilization indicates significant off-chip memory activity.
 gcea.wr_returns:
   name: GCEA Write Returns
-  formula: SUM(GCEA_WRET_VLD_sum) / SUM($denom)
+  formula: AVG(GCEA_WRET_VLD_sum)
   unit: Count
   description: >-
     Number of completed write acknowledgements from VRAM. Each return confirms

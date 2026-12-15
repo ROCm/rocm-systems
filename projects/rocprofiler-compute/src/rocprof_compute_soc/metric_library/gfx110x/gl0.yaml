@@ -17,21 +17,21 @@ gl0.bw:
   peak: $cu_per_gpu * 128 * $max_sclk / 1000
 gl0.data_fifo_stall:
   name: GL0 Data FIFO Stall
-  formula: SUM(TCP_DATA_FIFO_STALL_sum) / SUM($denom)
+  formula: AVG(TCP_DATA_FIFO_STALL_sum)
   unit: Cycles
   description: >-
     Cycles the GL0 cache data FIFO was stalled. High stall counts may indicate data path
     congestion or insufficient buffering for high-throughput workloads.
 gl0.gl1_back_pressure:
   name: GL1 Back Pressure
-  formula: SUM(TCP_GL1_TCP_BACK_PRESSURE_sum) / SUM($denom)
+  formula: AVG(TCP_GL1_TCP_BACK_PRESSURE_sum)
   unit: Cycles
   description: >-
     Cycles the GL0 cache was stalled due to backpressure from the GL1 cache. High values
     indicate GL1 cache contention or bandwidth limitations impacting GL0 throughput.
 gl0.gl1_rd_128b_req:
   name: GL1 Read 128B Requests
-  formula: SUM(TCP_GL1_REQ_READ_128B_sum) / SUM($denom)
+  formula: AVG(TCP_GL1_REQ_READ_128B_sum)
   unit: Count
   description: >-
     Number of 128-byte read requests forwarded from GL0 (TCP) to GL1 cache. This
@@ -43,7 +43,7 @@ gl0.gl1_rd_bw:
   description: ''
 gl0.gl1_rd_req:
   name: GL0-GL1 Read Requests
-  formula: SUM(TCP_GL1_REQ_READ_sum) / SUM($denom)
+  formula: AVG(TCP_GL1_REQ_READ_sum)
   unit: Requests
   description: >-
     Number of read requests forwarded from GL0 (TCP) to GL1 cache due to misses. This
@@ -55,7 +55,7 @@ gl0.gl1_wr_bw:
   description: ''
 gl0.gl1_wr_req:
   name: GL0-GL1 Write Requests
-  formula: SUM(TCP_GL1_REQ_WRITE_sum) / SUM($denom)
+  formula: AVG(TCP_GL1_REQ_WRITE_sum)
   unit: Requests
   description: >-
     Number of write requests forwarded from GL0 (TCP) to GL1 cache. This includes
@@ -68,7 +68,7 @@ gl0.hit_rate:
   peak: 100
 gl0.miss_req:
   name: GL0 Miss Requests
-  formula: SUM(TCP_REQ_MISS_sum) / SUM($denom)
+  formula: AVG(TCP_REQ_MISS_sum)
   unit: Count
   description: >-
     Number of GL0 cache requests that missed and required fetching from GL1. High miss
@@ -76,7 +76,7 @@ gl0.miss_req:
     patterns to reduce misses.
 gl0.rd_req:
   name: GL0 Read Requests
-  formula: SUM(TCP_REQ_READ_sum) / SUM($denom)
+  formula: AVG(TCP_REQ_READ_sum)
   unit: Requests
   description: >-
     Number of read requests to the GL0 vector cache. High read counts indicate
@@ -84,7 +84,7 @@ gl0.rd_req:
     effectiveness for read traffic.
 gl0.ta_req_stall:
   name: TA Requests Stall
-  formula: SUM(TCP_TCP_TA_REQ_STALL_sum) / SUM($denom)
+  formula: AVG(TCP_TCP_TA_REQ_STALL_sum)
   unit: Cycles
   description: >-
     Cycles the Texture Addresser was stalled waiting for the GL0 cache to accept
@@ -92,7 +92,7 @@ gl0.ta_req_stall:
     throughput.
 gl0.total_req:
   name: GL0 Total Requests
-  formula: SUM(TCP_REQ_sum) / SUM($denom)
+  formula: AVG(TCP_REQ_sum)
   unit: Requests
   description: >-
     Total number of requests to the GL0 vector cache, including reads, writes, and
@@ -100,7 +100,7 @@ gl0.total_req:
     instructions from the shader cores.
 gl0.wr_req:
   name: GL0 Write Requests
-  formula: SUM(TCP_REQ_WRITE_sum) / SUM($denom)
+  formula: AVG(TCP_REQ_WRITE_sum)
   unit: Requests
   description: >-
     Number of write requests to the GL0 vector cache. Write traffic may include global
