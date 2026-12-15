@@ -336,10 +336,9 @@ int rj_arith_v_mfma_f64_4x4x4_4b_f64_w64(uint64_t flags, uint64_t controls, uint
                                          const uint32_t *const *c);
 
 // MI350X (gfx950) FP64 MFMA: controls bits 0..2 negate A/B/C (BLGP) after bits 3..5 take |A|, |B|,
-// |C| (VOP3P-MAI CBSZ / neg_hi). Loose retains the fast SIMD reduction. With BLGP == 0 and CBSZ <=
-// 4, bit_exact_best_effort and bit_exact_strict use sequential IEEE RNE FMA with canonical -qNaN
-// (0xfff8000000000000) on 0*Inf and Inf-Inf. For other controls, best effort falls back and
-// bit_exact_strict returns UNSUPPORTED_SEMANTICS; bit_exact_strict_with_fp_status returns
+// |C| (VOP3P-MAI CBSZ / neg_hi). Loose retains the fast SIMD reduction. For every CBSZ and BLGP,
+// bit_exact_best_effort and bit_exact_strict use sequential IEEE RNE FMA with canonical -qNaN
+// (0xfff8000000000000) on 0*Inf and Inf-Inf; bit_exact_strict_with_fp_status returns
 // UNSUPPORTED_FP_STATUS without modifying D (CDNA4 DGEMM arithmetic exceptions have no TRAPSTS
 // output here).
 int rj_arith_v_mfma_f64_16x16x4_f64_w64_gfx950(uint64_t flags, uint64_t controls,

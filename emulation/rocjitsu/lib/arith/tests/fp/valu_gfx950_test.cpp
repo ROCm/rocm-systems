@@ -435,3 +435,289 @@ TEST(ValuFpGfx950, LdexpTrigPreopAndUnaryMathContracts) {
     }
   }
 }
+
+namespace {
+using F64Unary32 = decltype(&rj_arith_v_ceil_f64_w32_gfx950);
+using F64Unary64 = decltype(&rj_arith_v_ceil_f64_w64_gfx950);
+using F64Binary32 = decltype(&rj_arith_v_add_f64_w32_gfx950);
+using F64Binary64 = decltype(&rj_arith_v_add_f64_w64_gfx950);
+using F64Fma32 = decltype(&rj_arith_v_fma_f64_w32_gfx950);
+using F64Fma64 = decltype(&rj_arith_v_fma_f64_w64_gfx950);
+
+// Lane 0 is active and lane 1 inactive. D starts as C, so FMAC accumulates C.
+struct F64Lanes {
+  uint32_t a[2][64]{}, b[2][64]{}, c[2][64]{}, d[2][64]{};
+  const uint32_t *pa[2] = {a[0], a[1]}, *pb[2] = {b[0], b[1]}, *pc[2] = {c[0], c[1]};
+  uint32_t *pd[2] = {d[0], d[1]};
+  uint32_t trap = 0x40U;
+
+  F64Lanes(uint64_t x, uint64_t y, uint64_t z) {
+    for (int word = 0; word < 2; ++word) {
+      a[word][0] = uint32_t(x >> (32 * word));
+      b[word][0] = uint32_t(y >> (32 * word));
+      c[word][0] = d[word][0] = uint32_t(z >> (32 * word));
+      d[word][1] = 0xdeadbeefU;
+    }
+  }
+  // Lane-0 result; the inactive lane and the trap status must be untouched.
+  uint64_t result() const {
+    EXPECT_EQ(d[0][1], 0xdeadbeefU);
+    EXPECT_EQ(d[1][1], 0xdeadbeefU);
+    EXPECT_EQ(trap, 0x40U);
+    return uint64_t(d[0][0]) | (uint64_t(d[1][0]) << 32);
+  }
+};
+
+// The gfx942 and gfx950 FP64 core entries: TRUNC, CEIL, RNDNE, FLOOR, FRACT, FREXP_MANT;
+// ADD, MUL, FMAC; FMA.
+struct CdnaF64Entries {
+  F64Unary32 unary32[6];
+  F64Unary64 unary64[6];
+  F64Binary32 binary32[3];
+  F64Binary64 binary64[3];
+  F64Fma32 fma32;
+  F64Fma64 fma64;
+};
+
+const CdnaF64Entries kCdnaF64[] = {
+    {{rj_arith_v_trunc_f64_w32_gfx942, rj_arith_v_ceil_f64_w32_gfx942,
+      rj_arith_v_rndne_f64_w32_gfx942, rj_arith_v_floor_f64_w32_gfx942,
+      rj_arith_v_fract_f64_w32_gfx942, rj_arith_v_frexp_mant_f64_w32_gfx942},
+     {rj_arith_v_trunc_f64_w64_gfx942, rj_arith_v_ceil_f64_w64_gfx942,
+      rj_arith_v_rndne_f64_w64_gfx942, rj_arith_v_floor_f64_w64_gfx942,
+      rj_arith_v_fract_f64_w64_gfx942, rj_arith_v_frexp_mant_f64_w64_gfx942},
+     {rj_arith_v_add_f64_w32_gfx942, rj_arith_v_mul_f64_w32_gfx942, rj_arith_v_fmac_f64_w32_gfx942},
+     {rj_arith_v_add_f64_w64_gfx942, rj_arith_v_mul_f64_w64_gfx942, rj_arith_v_fmac_f64_w64_gfx942},
+     rj_arith_v_fma_f64_w32_gfx942,
+     rj_arith_v_fma_f64_w64_gfx942},
+    {{rj_arith_v_trunc_f64_w32_gfx950, rj_arith_v_ceil_f64_w32_gfx950,
+      rj_arith_v_rndne_f64_w32_gfx950, rj_arith_v_floor_f64_w32_gfx950,
+      rj_arith_v_fract_f64_w32_gfx950, rj_arith_v_frexp_mant_f64_w32_gfx950},
+     {rj_arith_v_trunc_f64_w64_gfx950, rj_arith_v_ceil_f64_w64_gfx950,
+      rj_arith_v_rndne_f64_w64_gfx950, rj_arith_v_floor_f64_w64_gfx950,
+      rj_arith_v_fract_f64_w64_gfx950, rj_arith_v_frexp_mant_f64_w64_gfx950},
+     {rj_arith_v_add_f64_w32_gfx950, rj_arith_v_mul_f64_w32_gfx950, rj_arith_v_fmac_f64_w32_gfx950},
+     {rj_arith_v_add_f64_w64_gfx950, rj_arith_v_mul_f64_w64_gfx950, rj_arith_v_fmac_f64_w64_gfx950},
+     rj_arith_v_fma_f64_w32_gfx950,
+     rj_arith_v_fma_f64_w64_gfx950},
+};
+
+uint64_t run_unary(F64Unary32 w32, F64Unary64 w64, bool wave64, uint64_t flags, uint64_t a) {
+  F64Lanes r(a, 0, 0);
+  EXPECT_EQ(wave64 ? w64(flags, 1ULL, 0, r.pd, r.pa, &r.trap)
+                   : w32(flags, 1U, 0, r.pd, r.pa, &r.trap),
+            RJ_ARITH_SUCCESS);
+  return r.result();
+}
+
+uint64_t run_binary(F64Binary32 w32, F64Binary64 w64, bool wave64, uint64_t flags, uint64_t a,
+                    uint64_t b, uint64_t accumulator, uint64_t modifiers = 0) {
+  F64Lanes r(a, b, accumulator);
+  EXPECT_EQ(wave64 ? w64(flags, 1ULL, modifiers, r.pd, r.pa, r.pb, &r.trap)
+                   : w32(flags, 1U, modifiers, r.pd, r.pa, r.pb, &r.trap),
+            RJ_ARITH_SUCCESS);
+  return r.result();
+}
+
+uint64_t run_fma(F64Fma32 w32, F64Fma64 w64, bool wave64, uint64_t flags, uint64_t a, uint64_t b,
+                 uint64_t c, uint64_t modifiers = 0) {
+  F64Lanes r(a, b, c);
+  EXPECT_EQ(wave64 ? w64(flags, 1ULL, modifiers, r.pd, r.pa, r.pb, r.pc, &r.trap)
+                   : w32(flags, 1U, modifiers, r.pd, r.pa, r.pb, r.pc, &r.trap),
+            RJ_ARITH_SUCCESS);
+  return r.result();
+}
+
+constexpr uint64_t kF64One = 0x3ff0000000000000ULL;
+constexpr uint64_t kF64MinNormal = 0x0010000000000000ULL;
+constexpr uint64_t kF64BelowOne = 0x3fefffffffffffffULL;
+constexpr uint64_t kF64MaxSubnormal = 0x000fffffffffffffULL;
+} // namespace
+
+// MI350X FP-status rows 3 and 4: with MODE.IEEE clear, V_{ADD,MUL,FMA,FMAC,CEIL,FRACT}_F64 keep a
+// signaling NaN source (0x7ff00000_00000001 stays signaling); with IEEE set they quiet it. The
+// gfx942 cores share this model, and so do TRUNC, RNDNE, FLOOR and FREXP_MANT. RCP, RSQ and SQRT
+// also keep it on MI350X.
+TEST(ValuFpGfx950, F64SignalingNanFollowsIeeeMode) {
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (bool wave64 : {false, true}) {
+      for (uint64_t semantics :
+           {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
+        for (uint64_t ieee : {uint64_t(0), RJ_ARITH_FP_IEEE_MODE}) {
+          for (uint64_t snan : {0x7ff0000000000001ULL, 0xfff0000000000005ULL}) {
+            const uint64_t flags = cpu | semantics | ieee;
+            const uint64_t expected = ieee ? snan | 0x0008000000000000ULL : snan;
+            for (const CdnaF64Entries &e : kCdnaF64) {
+              for (int i = 0; i < 6; ++i) {
+                EXPECT_EQ(run_unary(e.unary32[i], e.unary64[i], wave64, flags, snan), expected)
+                    << "unary " << i << " cpu " << cpu << " wave64 " << wave64;
+              }
+              for (int i = 0; i < 3; ++i) {
+                EXPECT_EQ(run_binary(e.binary32[i], e.binary64[i], wave64, flags, snan, kF64One, 0),
+                          expected)
+                    << "binary " << i << " cpu " << cpu << " wave64 " << wave64;
+              }
+              EXPECT_EQ(run_fma(e.fma32, e.fma64, wave64, flags, snan, kF64One, 0), expected)
+                  << "fma cpu " << cpu << " wave64 " << wave64;
+            }
+            const F64Unary32 trans32[] = {rj_arith_v_rcp_f64_w32_gfx950,
+                                          rj_arith_v_rsq_f64_w32_gfx950,
+                                          rj_arith_v_sqrt_f64_w32_gfx950};
+            const F64Unary64 trans64[] = {rj_arith_v_rcp_f64_w64_gfx950,
+                                          rj_arith_v_rsq_f64_w64_gfx950,
+                                          rj_arith_v_sqrt_f64_w64_gfx950};
+            for (int i = 0; i < 3; ++i) {
+              EXPECT_EQ(run_unary(trans32[i], trans64[i], wave64, flags, snan), expected)
+                  << "trans " << i << " cpu " << cpu << " wave64 " << wave64;
+            }
+            // MI300A keeps it in V_{RCP,RSQ,SQRT}_F64 too (VOP1 and VOP3, MODE 0x000/0x0c0/0x1f0).
+            // These gfx942 forms refuse strict semantics, so check them under best effort.
+            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
+              const F64Unary32 gfx942_trans32[] = {rj_arith_v_rcp_f64_w32_gfx942,
+                                                   rj_arith_v_rsq_f64_w32_gfx942,
+                                                   rj_arith_v_sqrt_f64_w32_gfx942};
+              const F64Unary64 gfx942_trans64[] = {rj_arith_v_rcp_f64_w64_gfx942,
+                                                   rj_arith_v_rsq_f64_w64_gfx942,
+                                                   rj_arith_v_sqrt_f64_w64_gfx942};
+              for (int i = 0; i < 3; ++i) {
+                EXPECT_EQ(run_unary(gfx942_trans32[i], gfx942_trans64[i], wave64, flags, snan),
+                          expected)
+                    << "gfx942 trans " << i << " cpu " << cpu << " wave64 " << wave64;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// MI350X FP-status row 21: 0x3fefffff_ffffffff * 0x00100000_00000000 is tiny after rounding.
+// V_{MUL,FMA,FMAC}_F64 return 0 whenever FP64 output denormals are flushed (MODE d00, d11, d30,
+// IEEE set or clear), the smallest normal under RNE/RUP with denormals kept, and
+// 0x000fffff_ffffffff under RDN/RTZ. gfx1250 keeps its round-then-flush policy.
+TEST(ValuFpGfx950, F64TinyProductFlushesWithOutputDenormals) {
+  constexpr uint64_t kRounding[] = {0, RJ_ARITH_FP_ROUND_UP, RJ_ARITH_FP_ROUND_DOWN,
+                                    RJ_ARITH_FP_ROUND_ZERO};
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (bool wave64 : {false, true}) {
+      for (uint64_t semantics :
+           {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
+        for (uint64_t ieee : {uint64_t(0), RJ_ARITH_FP_IEEE_MODE}) {
+          for (uint64_t denorm :
+               {uint64_t(0), RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS}) {
+            for (uint64_t rounding : kRounding) {
+              const uint64_t flags = cpu | semantics | ieee | denorm | rounding;
+              const uint64_t expected = (denorm & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) ? 0
+                                        : rounding == 0 || rounding == RJ_ARITH_FP_ROUND_UP
+                                            ? kF64MinNormal
+                                            : kF64MaxSubnormal;
+              for (const CdnaF64Entries &e : kCdnaF64) {
+                // MUL and FMAC (D = +0).
+                for (int i = 1; i < 3; ++i) {
+                  EXPECT_EQ(run_binary(e.binary32[i], e.binary64[i], wave64, flags, kF64BelowOne,
+                                       kF64MinNormal, 0),
+                            expected)
+                      << "binary " << i << " cpu " << cpu << " flags " << std::hex << flags;
+                }
+                EXPECT_EQ(run_fma(e.fma32, e.fma64, wave64, flags, kF64BelowOne, kF64MinNormal, 0),
+                          expected)
+                    << "fma cpu " << cpu << " flags " << std::hex << flags;
+              }
+            }
+          }
+        }
+      }
+    }
+    // The same product plus FMA's C or FMAC's initial D = 0x00000000_00000001 sums to
+    // 2^-1022 + 2^-1075, above the smallest normal before rounding, so it is not tiny and RNE
+    // returns the smallest normal even when FP64 outputs flush.
+    for (bool wave64 : {false, true}) {
+      for (uint64_t semantics :
+           {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
+        for (uint64_t ieee : {uint64_t(0), RJ_ARITH_FP_IEEE_MODE}) {
+          for (uint64_t denorm : {uint64_t(0), RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS}) {
+            const uint64_t flags = cpu | semantics | ieee | denorm;
+            for (const CdnaF64Entries &e : kCdnaF64) {
+              EXPECT_EQ(run_binary(e.binary32[2], e.binary64[2], wave64, flags, kF64BelowOne,
+                                   kF64MinNormal, 1),
+                        kF64MinNormal)
+                  << "fmac cpu " << cpu << " wave64 " << wave64 << " flags " << std::hex << flags;
+              EXPECT_EQ(run_fma(e.fma32, e.fma64, wave64, flags, kF64BelowOne, kF64MinNormal, 1),
+                        kF64MinNormal)
+                  << "fma cpu " << cpu << " wave64 " << wave64 << " flags " << std::hex << flags;
+            }
+          }
+        }
+      }
+    }
+    // gfx1250 rounds before flushing, so RNE rescues the smallest normal under output flushing.
+    const uint64_t flags =
+        cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    for (bool wave64 : {false, true}) {
+      EXPECT_EQ(run_binary(rj_arith_v_mul_f64_w32_gfx1250, rj_arith_v_mul_f64_w64_gfx1250, wave64,
+                           flags, kF64BelowOne, kF64MinNormal, 0),
+                kF64MinNormal);
+      EXPECT_EQ(run_fma(rj_arith_v_fma_f64_w32_gfx1250, rj_arith_v_fma_f64_w64_gfx1250, wave64,
+                        flags, kF64BelowOne, kF64MinNormal, 0),
+                kF64MinNormal);
+    }
+    EXPECT_EQ(run_binary(rj_arith_v_fmac_f64_w32_gfx1250, nullptr, false, flags, kF64BelowOne,
+                         kF64MinNormal, 0),
+              kF64MinNormal);
+  }
+}
+
+// MI300X and MI210 corpus (v_fma_f64 / v_fmac_f64 div:2, MODE 0x000/0x050/0x100/0x150 and their
+// directed roundings): with IEEE clear and FP64 output flushing, DIV:2 of a nonzero FMA result
+// below 2^-1021 flushes to a zero of the result's sign, judged before rounding. -1.0 * 2^-1022 + 0
+// returns 0x80000000_00000000, and -1.0 * 2^-1022 + -0x000fffff_ffffffff (0x801fffff_ffffffff
+// before OMOD; input denormals kept) also returns -0 rather than the rounded smallest normal. A
+// result that is already zero, here -0 * 1.0 + -0, still returns +0.
+TEST(ValuFpGfx950, F64FmaDiv2FlushKeepsSign) {
+  constexpr uint64_t kNegOne = 0xbff0000000000000ULL, kNegZero = 0x8000000000000000ULL;
+  constexpr uint64_t kNegMaxSubnormal = 0x800fffffffffffffULL;
+  constexpr uint64_t kRounding[] = {0, RJ_ARITH_FP_ROUND_UP, RJ_ARITH_FP_ROUND_DOWN,
+                                    RJ_ARITH_FP_ROUND_ZERO};
+  struct Case {
+    uint64_t a, b, c, expected;
+    bool keeps_input_denormals;
+  };
+  const Case cases[] = {
+      {kNegOne, kF64MinNormal, 0, kNegZero, false},
+      {kF64MinNormal, kNegOne, kNegZero, kNegZero, false},
+      {kF64One, kF64MinNormal, 0, 0, false},
+      {kNegOne, kF64MinNormal, kNegMaxSubnormal, kNegZero, true},
+      {kNegOne, kNegMaxSubnormal, kF64MinNormal, 0, true},
+      {kNegZero, kF64One, kNegZero, 0, false},
+      // Either side of the -0 range: -1.0 * 2^-1023 + 0 is already subnormal (input denormals
+      // kept) and returns +0; -1.0 * 2^-1021 + 0 halves exactly to the smallest normal.
+      {kNegOne, 0x0008000000000000ULL, 0, 0, true},
+      {kNegOne, 0x0020000000000000ULL, 0, 0x8010000000000000ULL, false},
+  };
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (bool wave64 : {false, true}) {
+      for (uint64_t semantics :
+           {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
+        for (uint64_t rounding : kRounding) {
+          for (const Case &t : cases) {
+            const uint64_t flags =
+                cpu | semantics | rounding | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                (t.keeps_input_denormals ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS);
+            for (const CdnaF64Entries &e : kCdnaF64) {
+              EXPECT_EQ(
+                  run_fma(e.fma32, e.fma64, wave64, flags, t.a, t.b, t.c, RJ_ARITH_ALU_OMOD_HALF),
+                  t.expected)
+                  << "fma cpu " << cpu << " flags " << std::hex << flags << " a " << t.a;
+              EXPECT_EQ(run_binary(e.binary32[2], e.binary64[2], wave64, flags, t.a, t.b, t.c,
+                                   RJ_ARITH_ALU_OMOD_HALF),
+                        t.expected)
+                  << "fmac cpu " << cpu << " flags " << std::hex << flags << " a " << t.a;
+            }
+          }
+        }
+      }
+    }
+  }
+}

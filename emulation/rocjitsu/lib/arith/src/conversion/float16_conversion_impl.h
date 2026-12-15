@@ -155,6 +155,21 @@ inline V narrow_bf16_gfx950(V raw, V seed, bool sr, bool saturate, bool flush_in
   return choose(mag > V(0x7f800000U), nan_res, res);
 }
 
+// MI455X (gfx1250) packed stochastic FP32-to-BF16 narrowing (one half): the MI350X stochastic rule,
+// except that FP16_OVFL saturates only finite overflow. In the MI455X captures
+// `v_cvt_sr_pk_bf16_f32` keeps +Inf as 0x7f80 at MODE = 0x8000f0 while 0x7f7fffff with a nonzero
+// addend saturates to 0x7f7f.
+template <typename V>
+inline V narrow_bf16_sr_pk_gfx1250(V raw, V seed, bool saturate, bool flush_in) {
+  using conversion_model::lane::choose;
+  const V res = narrow_bf16_gfx950(raw, seed, true, saturate, flush_in);
+  if (!saturate) {
+    return res;
+  }
+  const V inf = ((raw >> V(uint32_t{16})) & V(0x8000U)) | V(0x7f80U);
+  return choose((raw & V(0x7fffffffU)) == V(0x7f800000U), inf, res);
+}
+
 // MI350X (gfx950) packed FP32-to-FP16 narrowing: honor guest FP16 rounding, output-denormal
 // flushing, FP16_OVFL finite saturation, and quieted NaN payload preservation.
 template <typename V> inline V narrow_f16_pk_gfx950(V raw, uint64_t flags) {

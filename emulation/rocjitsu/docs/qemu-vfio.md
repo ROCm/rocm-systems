@@ -9,16 +9,16 @@ guest, while rocjitsu supplies the emulated PCI devices and GPU models.
 A VFIO-enabled installation provides the `rocjitsu` server and the
 `run-vfio-guest.py` launcher in its binary directory. In a source checkout,
 the launcher lives at `scripts/run-vfio-guest.py`.
-Check out rocjitsu-test-corpus at `ROCJITSU_VFIO_CORPUS_REF` from Release CI.
-The links below use that revision. Its actions
+Release CI runs the VFIO system CTS from rocjitsu-test-corpus `develop`.
+The corpus actions
 build or restore patched QEMU, the guest kernel and the AMDGPU modules, then pack
 the HIP probe, current RCCL rank binary and pinned guest runtime libraries into
 separate initramfs images. The corpus also publishes qualified guest bundles as
 workflow artifacts. For local runs, follow the
-[guest build recipe](https://github.com/ROCm/rocjitsu-test-corpus/blob/3d534eb5b19f7619ab76ad384d489a23109e27eb/corpus/system-cts/guest/README.md).
-At this revision, omit `--ip-discovery "$IP_DISCOVERY"` from the
-`build_images.py` command. The guest discovers IP blocks over PCI.
-The [four-node VFIO pod controller](https://github.com/ROCm/rocjitsu-test-corpus/blob/3d534eb5b19f7619ab76ad384d489a23109e27eb/corpus/system-cts/launchers/rccl_pod_vfio.py) uses
+[guest build recipe](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/guest/README.md).
+The guest discovers IP blocks over PCI. If an older recipe passes
+`--ip-discovery` to `build_images.py`, omit that argument.
+The [four-node VFIO pod controller](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/launchers/rccl_pod_vfio.py) uses
 `configs/gfx1250_mi455x_kmd_4node_2gpu_if.json` to launch the mixed local
 peer and inter-node NET workload described by that recipe.
 
@@ -29,18 +29,21 @@ grant lifetimes and reset ordering. The standalone corpus exercises the
 installed server over VFIO-user, runs real guest drivers, and checks RCCL
 workloads. From the rocjitsu source directory, build the simulator and run
 the public transport checks against its installation. To reproduce a CI run,
-use the corpus revision recorded by its checkout step.
+set `VFIO_REF` to the commit recorded by **Checkout VFIO system CTS**.
+For a manual workflow run, use the `vfio_corpus_ref` input. Both default
+to corpus `develop`. Keep the resolved `VFIO_COMMIT` for the pod checks.
 
 The standalone CTS requires the GoogleTest CMake package. On Ubuntu, install
 `libgtest-dev`. For a separate GoogleTest installation, add its prefix to
 `CMAKE_PREFIX_PATH`. Rocjitsu does not install its bundled GoogleTest.
 
 ```sh
+set -eu
 CORPUS=$(mktemp -d)
-VFIO_REF=$(awk '$1 == "ROCJITSU_VFIO_CORPUS_REF:" {print $2}' ../../.github/workflows/rocjitsu-corpus-tests.yml)
 git init "$CORPUS"
-git -C "$CORPUS" fetch --depth=1 https://github.com/ROCm/rocjitsu-test-corpus.git "${VFIO_REF:?}"
-git -C "$CORPUS" checkout --detach FETCH_HEAD
+git -C "$CORPUS" fetch --depth=1 https://github.com/ROCm/rocjitsu-test-corpus.git "${VFIO_REF:-develop}"
+VFIO_COMMIT=$(git -C "$CORPUS" rev-parse --verify 'FETCH_HEAD^{commit}')
+git -C "$CORPUS" checkout --detach "$VFIO_COMMIT"
 PREFIX="$PWD/build-vfio/install"
 cmake -S . -B build-vfio -G Ninja -DCMAKE_BUILD_TYPE=Release -DROCJITSU_ENABLE_VFIO=ON
 cmake --build build-vfio
@@ -51,7 +54,7 @@ cmake --build build-vfio/cts
 ctest --test-dir build-vfio/cts -LE workload --no-tests=error --output-on-failure
 ```
 
-The [system CTS guide](https://github.com/ROCm/rocjitsu-test-corpus/blob/3d534eb5b19f7619ab76ad384d489a23109e27eb/corpus/system-cts/README.md) describes the full corpus command,
+The [system CTS guide](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/README.md) describes the full corpus command,
 guest artifact manifest, numerical checks and directed route evidence.
 
 ### Measuring VFIO host overhead
@@ -698,9 +701,8 @@ when `NCCL_SHM_DISABLE=1`; creating it in the staging root before the
 `devtmpfs` mount is insufficient.
 
 The `hip_rccl_gfx1250_test` rank binary supports a two-guest TCP bootstrap.
-Build it with
-`cmake --build build-vfio --target hip_rccl_gfx1250_test_target`, then
-package it with matched `librccl`, its transitive ELF dependencies, and the
+Build it using the [standalone corpus RCCL recipe](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/README.md).
+Package the rank with matched `librccl`, its transitive ELF dependencies, and the
 gfx1250 RCCL code object. Rank 0 uses `--rank=0 --world-size=2` and
 `--bootstrap-listen=GUEST_IP:PORT`; rank 1 uses `--rank=1 --world-size=2` and
 `--bootstrap-connect=RANK0_GUEST_IP:PORT`. Generate a fresh 128-bit
