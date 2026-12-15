@@ -1276,6 +1276,7 @@ if(BUILD_TESTS)
       DdaAlltoAllLLBankMPITests.cpp
       HostHierAllReduceMPITests.cpp
       SymmetricAbortCheckModeMPITests.cpp
+      Fp8WidenedReduceScatterMPITests.cpp
     )
 
     # rccl_ep has no library target by default, so the test binary compiles its

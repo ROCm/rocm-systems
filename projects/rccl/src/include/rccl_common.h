@@ -29,6 +29,11 @@ THE SOFTWARE.
 #include "sym_kernels.h"
 #include "archinfo.h"
 
+#include <algorithm>
+#include <cstdint>
+#include <utility>
+#include <vector>
+
 typedef enum RcclTunableColls {
   RCCL_UNSUPPORTED_TUNABLE = -1,
   RCCL_RS_TUNABLE = 0,    // reduce_scatter index
@@ -101,6 +106,7 @@ typedef enum {
   RCCL_SYMMETRIC_TDM,
   RCCL_AG_GIN_SDMA,     // AllGather via GIN LSA/SDMA
   RCCL_HOST_HIER_ALLREDUCE, // AllReduce as intra-host RS, inter-host AR, intra-host AG on split comms
+  RCCL_FP8_WIDEN_REDUCESCATTER, // fp8 ReduceScatter summed in float and rounded once (rcclFp8WidenedReduceScatter)
   RCCL_ALGO_COUNT
 } rcclAddonAlgos_t;
 
@@ -268,6 +274,14 @@ size_t rcclHierarchicalTempBufferSize(int nNodes, bool allGather, bool reduceSca
 ncclResult_t rcclEnsureHierarchicalComms(struct ncclComm* comm);
 // Allocates the hierarchical temp buffer unless it exists. Local to the calling rank.
 ncclResult_t rcclReserveHierarchicalTempBuffer(struct ncclComm* comm);
+// The fp8 widened ReduceScatter's persistent float scratch (comm->fp8RsWidenScratch). An opted-in communicator
+// allocates it once, at init, before the exchange in which every rank learns whether every rank got it
+// (initTransportsRank), so a call never allocates and no rank can fail alone inside a call while its peers wait.
+// Alloc: allocates `bytes` for this rank. Scratch: the buffer for a call that needs `bytes`; asking for more than the
+// agreed comm->fp8RsWidenScratchMax, the same on every rank, is an error on every rank. Release: frees it.
+ncclResult_t rcclFp8RsWidenAllocScratch(struct ncclComm* comm, size_t bytes);
+ncclResult_t rcclFp8RsWidenScratch(struct ncclComm* comm, size_t bytes, float** scratch);
+ncclResult_t rcclFp8RsWidenReleaseScratch(struct ncclComm* comm);
 // Fills in algo/protocol/channels for a hierarchical AllGather or ReduceScatter.
 ncclResult_t rcclHierarchicalAlgoInfo(struct ncclComm* comm, ncclFunc_t coll, uint64_t count, ncclDataType_t dataType,
                                       int* algo, int* protocol, int* maxChannels);
@@ -343,8 +357,9 @@ bool rcclCollectiveEnqueueWillPlan(struct ncclComm* comm);
 // Direct AllGather sets useDirect, and AlltoAll pivot/GDA enqueue a different
 // ncclInfo, before calling ncclEnqueueCheck. Diverting those drops the algorithm,
 // so they skip the divert. Every other selected path either already enqueues that
-// same info or skips enqueue entirely (DDA, hier, GIN, CE 2-shot). Shared by the
-// divert in collectives.cc and rcclGetCollImplInfo's report of it.
+// same info or skips enqueue entirely (DDA, hier, GIN, CE 2-shot). fp8 widened
+// ReduceScatter enqueues float copies of its info; diverted, it runs the fp8 ring
+// instead. Shared by the divert in collectives.cc and rcclGetCollImplInfo's report of it.
 inline bool rcclEnqueueSetupNeedsSwitch(int algo) {
   switch (algo) {
   case RCCL_DIRECT_ALLGATHER:
@@ -625,6 +640,47 @@ int rcclWarpSpeedComputeNChannels(struct ncclComm* comm, int nc, int channelMult
                                   int adjustedMaxNchannels, bool userUpdatedMaxChannels);
 int rcclWarpSpeedAdjustChannels(struct ncclComm* comm, struct ncclTaskColl* info, int nc);
 #endif
+
+// fp8 widened ReduceScatter (rcclFp8WidenedReduceScatter in collectives.cc). Every rank must make the same widen
+// and chunking decisions, so the two env values are agreed at init from all ranks' values (rankMinRanks(r),
+// rankScratchMb(r)): widening is off if any rank turns it off (0), otherwise the highest rank threshold and the
+// smallest scratch win. Returns false if the ranks disagreed, so the caller can warn.
+RCCL_PARAM_DECLARE(Fp8RsWidenMinRanks);
+RCCL_PARAM_DECLARE(Fp8RsWidenScratchMb);
+template <typename MinRanksAt, typename ScratchMbAt>
+inline bool rcclAgreeFp8RsWiden(int nRanks, MinRanksAt rankMinRanks, ScratchMbAt rankScratchMb, int64_t* minRanks,
+                                size_t* scratchMax) {
+  bool agree = true;
+  int64_t mr = rankMinRanks(0);
+  int64_t mb = rankScratchMb(0);
+  for (int r = 1; r < nRanks; r++) {
+    const int64_t rmr = rankMinRanks(r);
+    const int64_t rmb = rankScratchMb(r);
+    agree = agree && rmr == mr && rmb == mb;
+    mr = (mr <= 0 || rmr <= 0) ? 0 : std::max(mr, rmr);
+    mb = std::min(mb, rmb);
+  }
+  *minRanks = mr <= 0 ? 0 : mr;
+  // At least 1 MiB, and at most 1 TiB so the shift cannot overflow.
+  *scratchMax = (size_t)std::min<int64_t>(std::max<int64_t>(mb, 1), int64_t(1) << 20) << 20;
+  return agree;
+}
+
+// Whether the fp8 ReduceScatter summed in float may use its two-level path (rcclFp8TwoLevelReduceScatter in
+// collectives.cc): every node has the same number of ranks, and no process holds more than one rank. The two-level
+// path is send/recv, whose connections are made on first use; a process that drives several ranks from one thread
+// with ungrouped calls would block in the first rank's connection setup, waiting for ranks it has not called yet.
+// The flat path only uses the collective connections made at init. hostHashAt(r)/pidHashAt(r) identify rank r's
+// process; every rank sees the same values, so every rank decides alike.
+template <typename HostHashAt, typename PidHashAt>
+inline bool rcclFp8RsWidenTwoLevelAllowed(int nRanks, int minLocalRanks, int maxLocalRanks, HostHashAt hostHashAt,
+                                          PidHashAt pidHashAt) {
+  if (minLocalRanks != maxLocalRanks) return false;
+  std::vector<std::pair<uint64_t, uint64_t>> procs(nRanks);
+  for (int r = 0; r < nRanks; r++) procs[r] = {hostHashAt(r), pidHashAt(r)};
+  std::sort(procs.begin(), procs.end());
+  return std::adjacent_find(procs.begin(), procs.end()) == procs.end();
+}
 
 // Ranks at or below this are not penalized. An FP8 ring above it gets 1024 unless exempted.
 constexpr int kFp8RingPenaltyRanks = 8;
