@@ -923,10 +923,11 @@ enum PipeHostStreamId {
   PIPE_HOST_STREAM_SOURCE_PUT,
   PIPE_HOST_STREAM_ROOT_COPY,
   PIPE_HOST_STREAM_RING_PUT,
-  PIPE_HOST_STREAM_ROOT_SIGNAL,
+  // A rank can be both root and follower for the same peer. Ready and done
+  // share signal 0, so their writes must follow the order of the peer waits.
+  PIPE_HOST_STREAM_LSA_SIGNAL,
   PIPE_HOST_STREAM_FOLLOWER_WAIT,
   PIPE_HOST_STREAM_FOLLOWER_UNPACK,
-  PIPE_HOST_STREAM_FOLLOWER_SIGNAL,
   PIPE_HOST_STREAM_ROOT_WAIT,
   PIPE_HOST_STREAM_CREDIT_SIGNAL,
   PIPE_HOST_STREAM_CREDIT_WAIT,
@@ -2364,7 +2365,7 @@ static ncclResult_t launchStagingReshardPipeHostRma(
     useEvent(PIPE_HOST_EVENT_TARGET_PUT_DONE);
   }
   if (rootFanoutStage) {
-    useStream(PIPE_HOST_STREAM_ROOT_SIGNAL);
+    useStream(PIPE_HOST_STREAM_LSA_SIGNAL);
     useStream(PIPE_HOST_STREAM_ROOT_WAIT);
     useEvent(PIPE_HOST_EVENT_ROOT_SIGNAL_DONE);
     useEvent(PIPE_HOST_EVENT_ROOT_FOLLOWERS_DONE);
@@ -2372,7 +2373,7 @@ static ncclResult_t launchStagingReshardPipeHostRma(
   if (followerStage) {
     useStream(PIPE_HOST_STREAM_FOLLOWER_WAIT);
     useStream(PIPE_HOST_STREAM_FOLLOWER_UNPACK);
-    useStream(PIPE_HOST_STREAM_FOLLOWER_SIGNAL);
+    useStream(PIPE_HOST_STREAM_LSA_SIGNAL);
     useEvent(PIPE_HOST_EVENT_FOLLOWER_READY);
     useEvent(PIPE_HOST_EVENT_FOLLOWER_COPY_DONE);
   }
@@ -2494,16 +2495,16 @@ static ncclResult_t launchStagingReshardPipeHostRma(
     if (rootFanoutStage) {
       for (int ch = 0; ch < hostParams->numChannels; ch++) {
         for (int s = 0; s < hostParams->numRdmaSources; s++) {
-          NCCL_M2N_CHECK(pipeline.waitDestEdge(PIPE_HOST_STREAM_ROOT_SIGNAL, PIPE_HOST_EVENT_DEST_EDGE_READY, round, ch,
+          NCCL_M2N_CHECK(pipeline.waitDestEdge(PIPE_HOST_STREAM_LSA_SIGNAL, PIPE_HOST_EVENT_DEST_EDGE_READY, round, ch,
                                                s, rank, "root_signal.wait_source"));
           for (PipeHostCommId commId : kPipeHostCommIds) {
             NCCL_M2N_CHECK(pipeHostRunPutSignalPhase(
-              rma.comms[commId], rank, streamFor(PIPE_HOST_STREAM_ROOT_SIGNAL), "root_signal_followers", [&]() {
+              rma.comms[commId], rank, streamFor(PIPE_HOST_STREAM_LSA_SIGNAL), "root_signal_followers", [&]() {
                 return pipeHostPhasedRootSignalFollowers(hostParams, hostPlan, &rma, commId,
-                                                         streamFor(PIPE_HOST_STREAM_ROOT_SIGNAL), round, ch, s);
+                                                         streamFor(PIPE_HOST_STREAM_LSA_SIGNAL), round, ch, s);
               }));
           }
-          NCCL_M2N_CHECK(pipeline.recordDestEdge(PIPE_HOST_EVENT_ROOT_SIGNAL_DONE, PIPE_HOST_STREAM_ROOT_SIGNAL, round,
+          NCCL_M2N_CHECK(pipeline.recordDestEdge(PIPE_HOST_EVENT_ROOT_SIGNAL_DONE, PIPE_HOST_STREAM_LSA_SIGNAL, round,
                                                  ch, s, rank, "root_signal_done"));
         }
       }
@@ -2528,13 +2529,13 @@ static ncclResult_t launchStagingReshardPipeHostRma(
           NCCL_M2N_CHECK(pipeline.recordFollowerEdge(PIPE_HOST_EVENT_FOLLOWER_COPY_DONE,
                                                      PIPE_HOST_STREAM_FOLLOWER_UNPACK, round, ch, s, rank,
                                                      "follower_copy_done"));
-          NCCL_M2N_CHECK(pipeline.waitFollowerEdge(PIPE_HOST_STREAM_FOLLOWER_SIGNAL, PIPE_HOST_EVENT_FOLLOWER_COPY_DONE,
+          NCCL_M2N_CHECK(pipeline.waitFollowerEdge(PIPE_HOST_STREAM_LSA_SIGNAL, PIPE_HOST_EVENT_FOLLOWER_COPY_DONE,
                                                    round, ch, s, rank, "follower_signal.wait_copy"));
           for (PipeHostCommId commId : kPipeHostCommIds) {
             NCCL_M2N_CHECK(pipeHostRunPutSignalPhase(
-              rma.comms[commId], rank, streamFor(PIPE_HOST_STREAM_FOLLOWER_SIGNAL), "follower_signal_root", [&]() {
+              rma.comms[commId], rank, streamFor(PIPE_HOST_STREAM_LSA_SIGNAL), "follower_signal_root", [&]() {
                 return pipeHostPhasedFollowerDoneSignals(hostParams, hostPlan, &rma, commId,
-                                                         streamFor(PIPE_HOST_STREAM_FOLLOWER_SIGNAL), round, ch, s);
+                                                         streamFor(PIPE_HOST_STREAM_LSA_SIGNAL), round, ch, s);
               }));
           }
         }
