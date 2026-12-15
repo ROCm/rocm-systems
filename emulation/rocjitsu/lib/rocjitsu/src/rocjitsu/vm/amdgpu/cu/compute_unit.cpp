@@ -3422,7 +3422,9 @@ void ComputeUnitCore::poll_gws_waits() {
     if (wave->state() != WfState::GWS_WAIT) {
       // Workgroup barriers cannot progress while all remaining waves are parked.
       // In a cooperative grid, sibling waves wait here for wave 0's GWS arrival.
-      has_other_wave |= wave->state() != WfState::BARRIER;
+      // A wave held in PRE_LAUNCH runs only once an event launches it, which
+      // cannot happen before this CU returns to the event loop.
+      has_other_wave |= wave->state() != WfState::BARRIER && wave->state() != WfState::PRE_LAUNCH;
       continue;
     }
     has_waiter = true;
