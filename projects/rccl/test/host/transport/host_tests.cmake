@@ -104,6 +104,7 @@ set(_MICRO_TRANSPORT_DEFS
   NET_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_tmp.cc"
   NVLS_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/nvls.cc"
   P2P_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/p2p_tmp.cc"
+  SHM_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/shm.cc"
   RMA_SOCKET_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/rma_socket.cc"
   RMA_SOCKET_MEM_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/rma_socket_mem.cc"
   RMA_SOCKET_PROGRESS_RECVER_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/rma_socket_progress_recver.cc"
@@ -746,6 +747,17 @@ rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportP2p p2p-test.cc
     fakes/transport_p2p_prime_fakes.cc  # p2p.cc references ncclP2pPrimeBuffer (p2p_prime.cu)
     ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/misc/utils.cc)
+
+rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportShm shm-test.cc
+  SOURCES
+    fakes/comm_fakes.cc
+    fakes/env_fakes.cc
+    fakes/hip_fakes.cc
+    fakes/nccl_fakes.cc
+    fakes/os_fakes.cc
+    ${RCCL_HOST_HIPIFY_DIR}/src/misc/utils.cc
+  EXTRA_DEFS
+    RCCL_NCCL_FAKES_OMIT_SHM)  # shm-test.cc compiles the real shm.cc
 
 rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportRmaSocketMem rma-socket-mem-test.cc
   SOURCES

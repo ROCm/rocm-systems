@@ -283,6 +283,7 @@ static ncclResult_t DefaultShmImportShareableBuffer(struct ncclComm*, int, ncclS
 }
 std::function<ncclResult_t(struct ncclComm*, int, ncclShmIpcDesc_t*, void**, void**, ncclShmIpcDesc_t*)>
     g_shmImportShareableBuffer = DefaultShmImportShareableBuffer;
+#ifndef RCCL_NCCL_FAKES_OMIT_SHM  // the shm-test binary compiles the real shm.cc
 ncclResult_t ncclShmImportShareableBuffer(struct ncclComm*  comm,
                                           int               proxyRank,
                                           ncclShmIpcDesc_t* desc,
@@ -292,16 +293,19 @@ ncclResult_t ncclShmImportShareableBuffer(struct ncclComm*  comm,
 {
     return g_shmImportShareableBuffer(comm, proxyRank, desc, hptr, dptr, descOut);
 }
+#endif
 
 static ncclResult_t DefaultShmIpcClose(ncclShmIpcDesc_t*)
 {
     return ncclSuccess;
 }
 std::function<ncclResult_t(ncclShmIpcDesc_t*)> g_shmIpcClose = DefaultShmIpcClose;
+#ifndef RCCL_NCCL_FAKES_OMIT_SHM  // the shm-test binary compiles the real shm.cc
 ncclResult_t ncclShmIpcClose(ncclShmIpcDesc_t* desc)
 {
     return g_shmIpcClose(desc);
 }
+#endif
 
 // src/plugin/profiler.cc, which has no fakes file yet. plugin/net.cc only hands its address to a plugin's init.
 ncclResult_t ncclProfilerCallback(void**, int, void*, int64_t, void*)
@@ -420,6 +424,7 @@ static ncclResult_t DefaultShmAllocateShareableBuffer(size_t, bool, void*,
 std::function<ncclResult_t(size_t, bool, void*, void**, void**)>
     g_shmAllocateShareableBuffer = DefaultShmAllocateShareableBuffer;
 
+#ifndef RCCL_NCCL_FAKES_OMIT_SHM  // the shm-test binary compiles the real shm.cc
 ncclResult_t ncclShmAllocateShareableBuffer(size_t            size,
                                             bool              legacy,
                                             ncclShmIpcDesc_t* desc,
@@ -428,6 +433,7 @@ ncclResult_t ncclShmAllocateShareableBuffer(size_t            size,
 {
     return g_shmAllocateShareableBuffer(size, legacy, desc, hptr, dptr);
 }
+#endif
 
 // --- Controllable seam: ncclStrongStreamAcquire ---------------------------
 // Default behaviour preserves the old stub: succeed, hand back a null

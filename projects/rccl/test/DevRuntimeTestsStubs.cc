@@ -142,6 +142,13 @@ int ncclCuMemRuntimeSupported() { return 0; }
 ncclResult_t ncclProxyClientGetFdBlocking(struct ncclComm*, int, void*, int*) { return ncclSuccess; }
 // NCCL 2.32: dev_runtime.cc closes imported fds through ncclIpcFdClose (os/linux_ipcsocket.cc).
 int ncclIpcFdClose(ncclIpcFd fd) { return close(fd); }
+// Defined in rocmwrap.cc in the real build. A plain export stands in for a runtime that mints a fresh fd.
+ncclResult_t ncclCuMemExportPosixFdQuiet(ncclIpcFd* fd, hipMemGenericAllocationHandle_t handle) {
+  *fd = -1;
+  return hipMemExportToShareableHandle(fd, handle, hipMemHandleTypePosixFileDescriptor, 0) == hipSuccess
+           ? ncclSuccess
+           : ncclUnhandledCudaError;
+}
 ncclResult_t ncclMgmtTaskEnqueue(struct ncclAsyncJob*, ncclResult_t (*)(struct ncclAsyncJob*), void (*)(void*),
                                  struct ncclComm*) {
   return ncclSuccess;
