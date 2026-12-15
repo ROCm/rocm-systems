@@ -1510,6 +1510,67 @@ TEST(RdnaDispatchTest, CuModePm4LaunchOnAMixedWidthWgpFailsAtLaunch) {
   }
 }
 
+TEST(RdnaDispatchTest, CuModeAqlSharedVgprsOnAMixedWidthWgpFailBeforeLaunch) {
+  // The WGP's first CU has 128-VGPR blocks and its second 256-VGPR blocks.
+  // CU-mode placement does not check register widths, so a CU-mode kernel
+  // whose private and shared VGPRs exceed the first CU's block is rejected
+  // before launch. A WGP-mode kernel runs on the wide half and reads back its
+  // first shared VGPR.
+  using namespace rocjitsu::amdhsa;
+  constexpr uint64_t kKernel = 0x1000;
+  constexpr uint32_t kSharedVgprs = 8;
+  const auto cu = [](const std::string &name, uint32_t vgprs) {
+    return R"({"name": ")" + name + R"(", "type": "compute_unit", "config": [
+        {"key": "vgprs_per_wf", "value": ")" +
+           std::to_string(vgprs) + R"("}]})";
+  };
+  for (const uint32_t private_vgprs : {128u, 136u}) {
+    for (const bool wgp_mode : {false, true}) {
+      SCOPED_TRACE(testing::Message()
+                   << private_vgprs << " + " << kSharedVgprs << " VGPRs, WGP_MODE=" << wgp_mode);
+      ShaderEngineOutsideAnXcd f;
+      ASSERT_NO_FATAL_FAILURE(f.initialize("rdna2", ShaderEngineOutsideAnXcd::Layout::Root, true,
+                                           cu("cu0", 128) + ", " + cu("cu1", 256)));
+      ASSERT_EQ(f.se->compute_unit(0)->vgpr_allocation_block_size(), 128u);
+      ASSERT_EQ(f.se->compute_unit(1)->vgpr_allocation_block_size(), 256u);
+      kernel_descriptor_t kd{};
+      kd.kernel_code_entry_byte_offset = sizeof(kd);
+      // Wave64 VGPRs are allocated in granules of 4.
+      RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WORKITEM_VGPR_COUNT,
+                         private_vgprs / 4 - 1);
+      RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE, wgp_mode);
+      RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc3, COMPUTE_PGM_RSRC3_GFX10_PLUS_SHARED_VGPR_COUNT,
+                         kSharedVgprs / 8);
+      // The first shared VGPR follows the private ones.
+      const uint8_t shared = static_cast<uint8_t>(private_vgprs);
+      const auto set = rdna2::build_vop1(rdna2::kVMovB32Vop1, {.src0 = 128 + 7, .vdst = shared});
+      const auto copy =
+          rdna2::build_vop1(rdna2::kVMovB32Vop1, {.src0 = uint16_t(256 + shared), .vdst = 1});
+      const uint32_t code[] = {set[0], copy[0], SOPP_S_ENDPGM};
+      f.memory->load_image(reinterpret_cast<const uint8_t *>(&kd), sizeof(kd), kKernel);
+      f.memory->load_image(reinterpret_cast<const uint8_t *>(code), sizeof(code),
+                           kKernel + sizeof(kd));
+      test::AqlQueue queue(f.memory, f.cp);
+      queue.dispatch(kKernel, 64, 64);
+      f.engine->run();
+      EXPECT_EQ(f.cp->queue_faulted_for_test(1, 0), !wgp_mode);
+      if (wgp_mode) {
+        ASSERT_EQ(f.halts->snapshots().size(), 1u);
+        const auto &wave = f.halts->snapshots()[0];
+        EXPECT_EQ(wave.cu_id, f.se->compute_unit(1)->id());
+        EXPECT_EQ(wave.num_vgprs, private_vgprs + kSharedVgprs);
+        for (unsigned lane = 0; lane < 64; ++lane) {
+          EXPECT_EQ(wave.vgpr(0, lane), lane) << lane;
+          EXPECT_EQ(wave.vgpr(1, lane), 7u) << lane;
+        }
+      } else {
+        EXPECT_EQ(f.cp->dispatched_workgroups(), 0u);
+        EXPECT_TRUE(f.halts->snapshots().empty());
+      }
+    }
+  }
+}
+
 TEST(RdnaDispatchTest, RetirementReleasesOnlyTheIssuingShaderEngine) {
   VmFixture f;
   ASSERT_NO_FATAL_FAILURE(f.initialize("rdna4", 2, 10, 64, 128, 256, 2));

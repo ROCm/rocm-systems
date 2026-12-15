@@ -4692,17 +4692,25 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
     return {.status = AqlAdmissionStatus::Unsupported,
             .diagnostic = AqlPacketDiagnostic::UnsupportedKernelWaveSize};
   }
-  // Blocks may differ between CUs. A request is capped at the widest block, and
+  // Blocks may differ between CUs. CU-mode placement does not check register
+  // widths, so a CU-mode request is capped at, and its shared VGPRs bounded by,
+  // the first CU's blocks. A WGP-mode request is capped at the widest block, and
   // placement skips CUs whose blocks are narrower than the capped request. A
-  // fanned-out dispatch may run on any XCD, so its cap, and the bound on its
-  // shared VGPRs, is the widest block on any of them, whichever XCD owns the
-  // queue.
-  uint32_t sgpr_limit = widest_sgpr_block(cus_, 112);
-  uint32_t vgpr_limit = widest_vgpr_block(cus_, 256);
-  if (queue.xcd_fanout) {
-    for (const CommandProcessor *peer : xcd_peers_) {
-      sgpr_limit = std::max(sgpr_limit, widest_sgpr_block(peer->cus_, 0));
-      vgpr_limit = std::max(vgpr_limit, widest_vgpr_block(peer->cus_, 0));
+  // fanned-out WGP-mode dispatch may run on any XCD, so its cap, and the bound
+  // on its shared VGPRs, is the widest block on any of them, whichever XCD owns
+  // the queue.
+  const bool wgp_mode = isa_properties(arch).supports_wgp_mode &&
+                        RJ_AMDHSA_BITS_GET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE) != 0;
+  uint32_t sgpr_limit = cus_.empty() ? 112 : cus_[0]->sgpr_allocation_block_size();
+  uint32_t vgpr_limit = cus_.empty() ? 256 : cus_[0]->vgpr_allocation_block_size();
+  if (wgp_mode) {
+    sgpr_limit = widest_sgpr_block(cus_, sgpr_limit);
+    vgpr_limit = widest_vgpr_block(cus_, vgpr_limit);
+    if (queue.xcd_fanout) {
+      for (const CommandProcessor *peer : xcd_peers_) {
+        sgpr_limit = std::max(sgpr_limit, widest_sgpr_block(peer->cus_, 0));
+        vgpr_limit = std::max(vgpr_limit, widest_vgpr_block(peer->cus_, 0));
+      }
     }
   }
   uint32_t vgprs = (vgpr_gran + 1) * *vgpr_granularity;
@@ -5016,8 +5024,7 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   dp.scratch_wave_bytes = scratch_wave_bytes;
   dp.group_segment_fixed_size = std::max(kd.group_segment_fixed_size, pkt.group_segment_size);
   dp.scratch_use_once = scratch_use_once;
-  dp.wgp_mode = isa_properties(arch).supports_wgp_mode &&
-                RJ_AMDHSA_BITS_GET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE) != 0;
+  dp.wgp_mode = wgp_mode;
   dp.workgroup_id_offset = workgroup_id_offset_;
   dp.grid_size_x = pkt.grid_size_x;
   dp.grid_size_y = (num_dims >= 2) ? pkt.grid_size_y : 1;
