@@ -1279,6 +1279,11 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
         ? std::max(sizes_a[i], sizes_b[i]) : sizes_a[i];
     chunks[i] = is_indirect ? 1
         : static_cast<uint32_t>((entry_size + max_copy_size - 1) / max_copy_size);
+    // Backstop only: DmaCopyFanOutOp refuses zero-size entries before any
+    // engine submits. A zero-chunk entry writes nothing in the body loop
+    // below, but its wait/signal dwords would still be reserved and left
+    // holding stale ring content, so never reserve for one on this ring.
+    if (chunks[i] == 0) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
     total_chunks += chunks[i];
     total_bytes += entry_size;
   }
@@ -1529,6 +1534,11 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
         return HSA_STATUS_ERROR_INVALID_ARGUMENT;
       chunks[i] = is_indirect ? 1
           : static_cast<uint32_t>((entry_size + max_copy_size - 1) / max_copy_size);
+      // Backstop only: DmaCopyFanOutOp refuses zero-size entries before any
+      // engine submits. A zero-chunk entry writes nothing in the body loop
+      // below, but its wait/signal dwords would still be reserved and left
+      // holding stale ring content, so never reserve for one on this ring.
+      if (chunks[i] == 0) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
       total_chunks += chunks[i];
       total_bytes += entry_size;
     }
