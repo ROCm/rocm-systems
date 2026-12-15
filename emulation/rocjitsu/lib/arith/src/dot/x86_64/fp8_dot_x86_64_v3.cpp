@@ -20,8 +20,10 @@ namespace {
 template <bool Bf8A, bool Bf8B>
 void dot(uint32_t exec_mask, uint32_t instruction_flags, uint32_t *d, const uint32_t *a,
          const uint32_t *b, const uint32_t *c) {
-  const auto keep = _mm256_set1_epi32(instruction_flags & RJ_ARITH_DOT_ABS_C ? 0x7fffffff : -1);
-  const auto flip = _mm256_set1_epi32(instruction_flags & RJ_ARITH_DOT_NEG_C ? INT32_MIN : 0);
+  const auto keep =
+      _mm256_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_DOT_ABS_C ? 0x7fffffff : -1);
+  const auto flip =
+      _mm256_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_C ? INT32_MIN : 0);
   for (int lane = 0; lane < 32; lane += 8) {
     auto va = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane));
     auto vb = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + lane));

@@ -108,6 +108,12 @@ kernel:
   Unit_hipExtDynDataPrefetch_TemporalHints:
     <<: *level_default
     tags: [launch, P1]
+  Unit_hipExtDynDataPrefetch_AqlLog_ChildWorkload:
+    <<: *level_default
+    tags: [launch]
+  Unit_hipExtDynDataPrefetch_GraphCaptureKeepsLaunchDescriptor:
+    <<: *level_default
+    tags: [launch, graph, P1]
   Unit_KernelStackSize:
     <<: *level_default
     unsupported:
@@ -121,9 +127,15 @@ kernel:
     <<: *level_default
   Unit_hipGridLaunch_MaxGridDim_DeviceProperties:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-2744 - gfx12/gfx13: boundary test, timeout on FFM; needs to be re-triaged."
     tags: [launch]
   Unit_hipGridLaunch_MaxGridDim_GetDeviceAttribute:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-2744 - gfx12/gfx13: boundary test, timeout on FFM; needs to be re-triaged."
     tags: [launch]
   Unit_hipLaunchParmFunctor_kernel_arg_prefetch:
     <<: *level_default

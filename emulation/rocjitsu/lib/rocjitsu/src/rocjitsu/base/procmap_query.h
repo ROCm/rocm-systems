@@ -19,4 +19,6 @@ struct procmap_query {
 #define PROCMAP_QUERY _IOWR('f', 17, struct procmap_query)
 constexpr uint64_t PROCMAP_QUERY_VMA_READABLE = 1;
 constexpr uint64_t PROCMAP_QUERY_VMA_WRITABLE = 2;
+constexpr uint64_t PROCMAP_QUERY_VMA_SHARED = 8;
+constexpr uint64_t PROCMAP_QUERY_COVERING_OR_NEXT_VMA = 16;
 #endif

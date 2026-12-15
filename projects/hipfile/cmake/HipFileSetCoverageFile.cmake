@@ -2,6 +2,8 @@
 #
 # SPDX-License-Identifier: MIT
 
+include_guard(GLOBAL)
+
 function(hipfile_set_coverage_file test_list_name directory)
     set(test_counter 0)
     set(test_list "${${test_list_name}}")

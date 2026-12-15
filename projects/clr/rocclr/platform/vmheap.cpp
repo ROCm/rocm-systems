@@ -290,7 +290,7 @@ HeapBlock* VmHeap::AllocBlock(size_t un_size) {
       InsertBlock(&busy_list_, walk);
       free_size_ -= size;
       if (!MapPhysMemory(walk->Offset(), size)) {
-        free(walk);
+        FreeBlock(walk);
         return nullptr;
       }
       return walk;
@@ -306,7 +306,7 @@ HeapBlock* VmHeap::AllocBlock(size_t un_size) {
     InsertBlock(&busy_list_, newblock);
     free_size_ -= size;
     if (!MapPhysMemory(newblock->Offset(), size)) {
-      free(newblock);
+      FreeBlock(newblock);
       return nullptr;
     }
     return newblock;
