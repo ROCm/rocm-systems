@@ -1975,17 +1975,18 @@ threshold table introduced for gfx1250.
         | Controls the hierarchical DDA ``ncclAllGather`` on the gfx1250 fabric
           path in DPX mode. It handles unregistered buffers on communicators whose
           ranks form two or more devices of consecutive ranks, and does not need
-          symmetric memory window registration. It runs ahead of the DDA LL128
-          tier inside the size window of the per-architecture table: from 32 MiB
+          symmetric memory window registration. It is off by default. When enabled,
+          it runs ahead of the DDA LL128 tier inside the size window of the
+          per-architecture table: from 32 MiB
           of total receive on communicators of up to 16 ranks and from 16 MiB
           above that, up to 1 GiB on communicators of fewer than 4 nodes and up
           to 512 MiB on 4 or more nodes. Messages outside the window use the other
           tiers. Setting ``RCCL_DDA_THRESHOLD``, ``RCCL_DDA_LL_THRESHOLD`` or
           ``RCCL_DDA_LL128_THRESHOLD`` also turns it off, so those thresholds keep
           their meaning. Has no effect when ``RCCL_DDA_ENABLE=0``.
-      - | ``1``: Enabled inside the arch table window (default).
-        | ``0``: Disabled; ``ncclAllGather`` uses the other DDA tiers or its
-          non-DDA path.
+      - | ``0``: Disabled; ``ncclAllGather`` uses the other DDA tiers or its
+          non-DDA path (default).
+        | ``1``: Enabled inside the arch table window.
 
     * - | ``RCCL_DDA_AG_HIER_BLOCKS``
         | Number of blocks (workgroups) the hierarchical DDA ``ncclAllGather``

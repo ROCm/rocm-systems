@@ -23,9 +23,9 @@
 #include <cstdint>
 #include <utility>
 
-// RCCL_DDA_AG_HIER: 1 (default) lets the selector take the hierarchical fabric AllGather inside the arch table's
-// ddaAgHier window; 0 turns it off.
-RCCL_PARAM(DdaAgHier, "DDA_AG_HIER", 1);
+// RCCL_DDA_AG_HIER: 0 (default) leaves the hierarchical fabric AllGather off. 1 lets the selector take it inside
+// the arch table's ddaAgHier window.
+RCCL_PARAM(DdaAgHier, "DDA_AG_HIER", 0);
 // RCCL_DDA_AG_HIER_BLOCKS: grid size, at most the init block cap. 0 (default) = 72 up to 32 MiB of total message
 // size, 96 above.
 // Must be the same on every rank.

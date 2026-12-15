@@ -20,8 +20,18 @@
 #include "rccl_common.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 RCCL_PARAM_DECLARE(DdaAgHier);
+
+namespace {
+// Off unless RCCL_DDA_AG_HIER=1, and the value is cached on the first read. These cases cover eligibility, so turn
+// it on when unset before any test reads it. An explicit 0 still skips. This binary shares that cache.
+struct EnableHierAllGatherUnlessSet {
+    EnableHierAllGatherUnlessSet() { setenv("RCCL_DDA_AG_HIER", "1", /*overwrite=*/0); }
+};
+const EnableHierAllGatherUnlessSet kEnableHierAllGatherUnlessSet;
+} // namespace
 
 namespace RcclUnitTesting
 {
