@@ -389,25 +389,6 @@ __device__ ATTR_NO_INLINE int rocshmem_ctx_size_alltoall_wave(rocshmem_ctx_t ctx
 __device__ ATTR_NO_INLINE int rocshmem_ctx_ptrdiff_alltoall_wave(
     rocshmem_ctx_t ctx, rocshmem_team_t team, ptrdiff_t* dest, const ptrdiff_t* source, int nelems);
 
-/**
- * @name ROCSHMEM_ALLTOALLMEM_WAVE
- * @brief Exchanges a fixed amount of contiguous data blocks between all pairs
- * of PEs participating in the collective routine.
- *
- * This function must be called as a wave collective.
- *
- * @param[in] ctx          The ROCSHMEM context associated with this operation.
- * @param[in] team         The team participating in the collective.
- * @param[in] dest         Destination address. Must be an address on the
- *                         symmetric heap.
- * @param[in] source       Source address. Must be an address on the symmetric
- *                         heap.
- * @param[in] nelems       Number of data blocks transferred per pair of PEs.
- *
- * @return int; zero on success, non-zero otherwise
- */
-__device__ int rocshmem_ctx_alltoallmem_wave(rocshmem_ctx_t ctx, rocshmem_team_t team, void* dest,
-                                             const void* source, int nelems);
 __device__ ATTR_NO_INLINE int rocshmem_float_alltoall_wave(rocshmem_team_t team, float* dest,
                                                            const float* source, int nelems);
 
@@ -663,6 +644,8 @@ __device__ ATTR_NO_INLINE void rocshmem_ptrdiff_alltoallv_wg(
  * @param[in] PE_size      Number PEs participating in the reduction.
  * @param[in] pSync        Temporary sync buffer provided to ROCSHMEM. Must
  *                         be of size at least ROCSHMEM_REDUCE_SYNC_SIZE.
+ *
+ * @return void
  */
 __device__ ATTR_NO_INLINE void rocshmem_ctx_float_broadcast_wg(rocshmem_ctx_t ctx,
                                                                rocshmem_team_t team, float* dest,

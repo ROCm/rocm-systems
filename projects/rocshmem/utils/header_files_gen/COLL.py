@@ -186,27 +186,6 @@ def generate_alltoall_wave_api():
  */\n"""
     for type_, tname_ in types:
         expanded_code += alltoall_wave_api(type_, tname_)
-    expanded_code += """/**
- * @name ROCSHMEM_ALLTOALLMEM_WAVE
- * @brief Exchanges a fixed amount of contiguous data blocks between all pairs
- * of PEs participating in the collective routine.
- *
- * This function must be called as a wave collective.
- *
- * @param[in] ctx          The ROCSHMEM context associated with this operation.
- * @param[in] team         The team participating in the collective.
- * @param[in] dest         Destination address. Must be an address on the
- *                         symmetric heap.
- * @param[in] source       Source address. Must be an address on the symmetric
- *                         heap.
- * @param[in] nelems       Number of data blocks transferred per pair of PEs.
- *
- * @return int; zero on success, non-zero otherwise
- */
-__device__ int rocshmem_ctx_alltoallmem_wave(rocshmem_ctx_t ctx,
-    rocshmem_team_t team, void *dest, const void *source, int nelems);
-"""
-
     for type_, tname_ in types:
         expanded_code += alltoall_wave_non_ctx_api(type_, tname_)
 

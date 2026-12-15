@@ -271,12 +271,6 @@ def generate_p_api():
  */\n"""
     for type_, tname_ in types:
         expanded_code += p_api(type_, tname_)
-    expanded_code += """__device__ ATTR_NO_INLINE void rocshmem_ctx_int64_p(
-    rocshmem_ctx_t ctx, int64_t *dest, int64_t value,
-    int pe);
-__device__ ATTR_NO_INLINE void rocshmem_int64_p(
-    int64_t *dest, int64_t value, int pe);
-"""
     return expanded_code
 
 

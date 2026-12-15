@@ -489,10 +489,6 @@ __device__ ATTR_NO_INLINE void rocshmem_ptrdiff_p(ptrdiff_t* dest, ptrdiff_t val
 __host__ void rocshmem_ctx_ptrdiff_p(rocshmem_ctx_t ctx, ptrdiff_t* dest, ptrdiff_t value, int pe);
 __host__ void rocshmem_ptrdiff_p(ptrdiff_t* dest, ptrdiff_t value, int pe);
 
-__device__ ATTR_NO_INLINE void rocshmem_ctx_int64_p(rocshmem_ctx_t ctx, int64_t* dest,
-                                                    int64_t value, int pe);
-__device__ ATTR_NO_INLINE void rocshmem_int64_p(int64_t* dest, int64_t value, int pe);
-
 /**
  * @name SHMEM_GET
  * @brief Reads contiguous data of \p nelems elements from \p source on \p pe
