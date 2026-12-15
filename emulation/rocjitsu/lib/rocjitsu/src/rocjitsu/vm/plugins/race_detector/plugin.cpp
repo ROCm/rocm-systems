@@ -504,8 +504,6 @@ std::string codeBaseField(uint64_t code_base) {
   return code_base == 0 ? std::string() : std::format(" code_base={:#x}", code_base);
 }
 
-} // namespace
-
 std::string_view ldsHazard(const RaceViolation &v) {
   switch (v.hazard) {
   case LdsHazard::ReadAfterWrite:
@@ -517,6 +515,14 @@ std::string_view ldsHazard(const RaceViolation &v) {
   }
   return "unknown";
 }
+
+std::string_view hazardDescription(std::string_view conflict) {
+  return conflict == "RAW"   ? "read-after-write (RAW)"
+         : conflict == "WAR" ? "write-after-read (WAR)"
+                             : "write-after-write (WAW)";
+}
+
+} // namespace
 
 util::FailureOr<std::string> formatRaceDescription(const RaceViolation &v,
                                                    const EventRegistry &events, uint64_t access_pc,
@@ -531,17 +537,6 @@ util::FailureOr<std::string> formatRaceDescription(const RaceViolation &v,
     return diagnostic.emit() << "race report has an unsupported architecture";
   }
   const EventId event = v.conflictingEvent;
-  const char *hazard = [&] {
-    switch (v.hazard) {
-    case LdsHazard::ReadAfterWrite:
-      return "read-after-write (RAW)";
-    case LdsHazard::WriteAfterRead:
-      return "write-after-read (WAR)";
-    case LdsHazard::WriteAfterWrite:
-      return "write-after-write (WAW)";
-    }
-    return "unknown hazard";
-  }();
   std::ostringstream oss;
   oss << "Race on LDS byte " << v.index;
   oss << " [workgroup (" << v.workgroupId.x << ", " << v.workgroupId.y << ", " << v.workgroupId.z
@@ -549,7 +544,7 @@ util::FailureOr<std::string> formatRaceDescription(const RaceViolation &v,
   if (v.lane >= 0) {
     oss << ", lane " << v.lane;
   }
-  oss << "]: " << hazard << ".\n";
+  oss << "]: " << hazardDescription(ldsHazard(v)) << ".\n";
   oss << "  Current access: " << (v.isWrite ? "write" : "read") << " at PC "
       << formatCodePc(access_pc, code_base) << ".\n";
   std::string_view description;
@@ -915,9 +910,6 @@ void RaceDetectorPlugin::flushRegisterHazards(const amdgpu::Wavefront &wf) {
   const std::string_view conflict = !hazard.write                                   ? "RAW"
                                     : hazard.dependency == Dependency::MemoryResult ? "WAW"
                                                                                     : "WAR";
-  const auto direction = conflict == "RAW"   ? "read-after-write (RAW)"
-                         : conflict == "WAW" ? "write-after-write (WAW)"
-                                             : "write-after-read (WAR)";
   const auto previous = hazard.dependency == Dependency::GdsSource      ? "GDS source read"
                         : hazard.dependency == Dependency::ExportSource ? "export source read"
                                                                         : "pending register result";
@@ -950,15 +942,16 @@ void RaceDetectorPlugin::flushRegisterHazards(const amdgpu::Wavefront &wf) {
       "width={} lanes={:#x} bytes={:#x} registers={}{}",
       hazard.producer_pc, hazard.consumer_pc, counter, hazard.required_wait, hazard.reg.width,
       hazard.lane_mask, hazard.byte_mask, registers, codeBaseField(code_base));
-  const auto description = std::format(
-      "Race on {} [workgroup ({}, {}, {}), wave {}{}]: {}.\n"
-      "  Current access: {} at PC {}.\n  Conflict: {} at PC {}, wave {}.\n"
-      "  Completion for wave {} is not guaranteed; pending counters: {}. Required "
-      "threshold: <= {}.\n{}{}",
-      target, wg[0], wg[1], wg[2], wave, lane < 0 ? "" : std::format(", lane {}", lane), direction,
-      hazard.write ? "write" : "read", formatCodePc(hazard.consumer_pc, code_base), previous,
-      formatCodePc(hazard.producer_pc, code_base), wave, wave, counter, hazard.required_wait,
-      others, details.value());
+  const auto description =
+      std::format("Race on {} [workgroup ({}, {}, {}), wave {}{}]: {}.\n"
+                  "  Current access: {} at PC {}.\n  Conflict: {} at PC {}, wave {}.\n"
+                  "  Completion for wave {} is not guaranteed; pending counters: {}. Required "
+                  "threshold: <= {}.\n{}{}",
+                  target, wg[0], wg[1], wg[2], wave, lane < 0 ? "" : std::format(", lane {}", lane),
+                  hazardDescription(conflict), hazard.write ? "write" : "read",
+                  formatCodePc(hazard.consumer_pc, code_base), previous,
+                  formatCodePc(hazard.producer_pc, code_base), wave, wave, counter,
+                  hazard.required_wait, others, details.value());
   std::lock_guard lock(report_mutex_);
   auto &reports = dispatch_reports_[dispatch];
   if (!reports.register_sites.insert(RegisterSite{hazard.consumer_pc, hazard.write}).second) {
