@@ -2017,18 +2017,50 @@ static int calcP2pChannelCount(size_t totalSize, int minChannels, int maxChannel
   return nChannels;
 }
 
+// Parts one task can place, bounded the way addP2pToPlan bounds them: the task's own part count, or the
+// whole stride when a large network message replaces its copy-engine connector.
+static int rcclP2pTaskReservationParts(struct ncclComm* comm, struct ncclTaskP2p* task) {
+  int parts = rcclP2pTaskParts(comm, task->collAPI, task->root);
+  if (comm->p2pNet && task->bytes > rcclParamP2pNetThreshold() && rcclP2pTaskUsesCe(comm, task->collAPI, task->root))
+    parts = comm->p2pnChannelsPerPeer;
+  return parts;
+}
+
 static int rcclP2pReservationChannels(struct ncclComm* comm, struct ncclTaskP2p* recv, struct ncclTaskP2p* send) {
   int channels = 1;
   struct ncclTaskP2p* tasks[2] = {recv, send};
   for (int dir = 0; dir < 2; dir++) {
     if (tasks[dir] == nullptr) continue;
-    int taskChannels = rcclP2pTaskParts(comm, tasks[dir]->collAPI, tasks[dir]->root);
-    if (comm->p2pNet && tasks[dir]->bytes > rcclParamP2pNetThreshold() &&
-        rcclP2pTaskUsesCe(comm, tasks[dir]->collAPI, tasks[dir]->root))
-      taskChannels = comm->p2pnChannelsPerPeer;
-    channels = std::max(channels, taskChannels);
+    channels = std::max(channels, rcclP2pTaskReservationParts(comm, tasks[dir]));
   }
   return channels;
+}
+
+// Worst-case number of channels, and so of new work batches, one pair adds to a plan. The two directions
+// of a pair run on the union of their channel blocks (addP2pToPlan). The blocks coincide unless the
+// directions belong to collectives with different base scales (gather next to scatter or alltoall on a
+// halved comm), in which case they can be disjoint and the union is larger than either direction.
+// A self pair runs both directions on one block of the smaller part count.
+static int rcclP2pPairReservationChannels(struct ncclComm* comm, struct ncclTaskP2p* recv, struct ncclTaskP2p* send,
+                                          int p2pRound, int pairChannelsMax, bool selfPair) {
+  struct ncclTaskP2p* p2pTasks[2] = {recv, send};
+  int parts[2] = {0, 0};
+  for (int dir = 0; dir < 2; dir++) {
+    if (p2pTasks[dir]) parts[dir] = std::min(pairChannelsMax, rcclP2pTaskReservationParts(comm, p2pTasks[dir]));
+  }
+  if (selfPair && recv && send) {
+    return std::max(1, std::min(parts[0], parts[1]));
+  }
+  struct channelMasks channelMask = {};
+  for (int dir = 0; dir < 2; dir++) {
+    uint8_t base = rcclP2pWorkBase(comm, p2pRound, p2pTasks, dir);
+    for (int part = 0; part < parts[dir]; part++) {
+      int channelId = ncclP2pChannelForPart(comm->p2pnChannels, base, part, comm->p2pnChannelsPerPeer, comm->nNodes,
+                                            comm->p2pChannelShiftSize);
+      channelMask.masks[channelId / 64] |= uint64_t(1) << (channelId % 64);
+    }
+  }
+  return std::max(1, countOneBits(channelMask));
 }
 
 static ncclResult_t scheduleP2pTasksToPlan(struct ncclComm* comm, int* p2pEpoch, int* p2pRound,
@@ -2124,24 +2156,11 @@ static ncclResult_t scheduleP2pTasksToPlan(struct ncclComm* comm, int* p2pEpoch,
           // The cap covers the union across peers, not just each peer's stripe.
           if (countOneBits(channelMask) > maxCTAs) return ncclSuccess;
         }
-        // Ensure room for worst case of one new batch per channel. Cap by both the round's
+        // Ensure room for worst case of one new batch per channel. Each direction is capped by both the round's
         // maxCTAs-derived pairChannelsMax and the CE-connector-aware per-task channel policy.
-        int reservationChannels = std::min(pairChannelsMax, taskChannels);
-        if (recv != nullptr && send != nullptr && sendRank != comm->rank &&
-            rcclP2pWorkBase(comm, *p2pRound, p2pTasks, 0) != rcclP2pWorkBase(comm, *p2pRound, p2pTasks, 1)) {
-          struct channelMasks reservationMask = {};
-          for (int dir = 0; dir < 2; dir++) {
-            int dirChannels = rcclP2pReservationChannels(comm, dir == 0 ? recv : nullptr,
-                                                         dir == 1 ? send : nullptr);
-            uint8_t base = rcclP2pWorkBase(comm, *p2pRound, p2pTasks, dir);
-            for (int part = 0; part < std::min(pairChannelsMax, dirChannels); part++) {
-              int channelId = ncclP2pChannelForPart(comm->p2pnChannels, base, part, comm->p2pnChannelsPerPeer,
-                                                    comm->nNodes, comm->p2pChannelShiftSize);
-              reservationMask.masks[channelId / 64] |= uint64_t(1) << (channelId % 64);
-            }
-          }
-          reservationChannels = countOneBits(reservationMask);
-        }
+        // A mixed pair places work on the union of its two directions' blocks, so reserve that union.
+        int reservationChannels = rcclP2pPairReservationChannels(comm, recv, send, *p2pRound, pairChannelsMax,
+                                                                 /*selfPair=*/sendRank == comm->rank);
         if (!ncclTestBudget(budget, plan->nWorkBatches + reservationChannels,
                             plan->workBytes + sizeof(struct ncclDevWorkP2p))) {
           if (plan->nWorkBatches == 0) {
