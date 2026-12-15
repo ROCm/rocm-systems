@@ -338,8 +338,7 @@ TEST(thread_trace, resource_mode_without_code_objects)
     EXPECT_EQ(params.resource_mode, ROCPROFILER_THREAD_TRACE_PARAMETER_RESOURCE_MODE_CODE_OBJECT);
 
     // An unmapped agent is intentional: none of these operations should touch GPU resources.
-    thread_trace::ThreadTracerAgent tracer(
-        params, rocprofiler_agent_id_t{0}, thread_trace::trace_mode::device);
+    thread_trace::ThreadTracerAgent tracer(params, rocprofiler_agent_id_t{0});
     auto flag = std::make_shared<std::atomic<int>>(thread_trace::WORKER_FLAG_RUNNING);
     EXPECT_EQ(tracer.factory, nullptr);
     EXPECT_EQ(tracer.get_start_packet(), nullptr);
@@ -368,9 +367,8 @@ TEST(thread_trace, resource_mode_deferred_start)
         ++*static_cast<size_t*>(data.ptr);
     };
 
-    thread_trace::ThreadTracerAgent tracer(params, agent_id, thread_trace::trace_mode::device);
-    thread_trace::ThreadTracerAgent unused(
-        params, rocprofiler_agent_id_t{0}, thread_trace::trace_mode::device);
+    thread_trace::ThreadTracerAgent tracer(params, agent_id);
+    thread_trace::ThreadTracerAgent unused(params, rocprofiler_agent_id_t{0});
     auto flag = std::make_shared<std::atomic<int>>(thread_trace::WORKER_FLAG_RUNNING);
 
     ASSERT_EQ(tracer.factory, nullptr);
@@ -447,8 +445,7 @@ TEST(thread_trace, resource_mode_cancel_deferred_start)
     auto params          = thread_trace::thread_trace_parameter_pack{};
     params.resource_mode = ROCPROFILER_THREAD_TRACE_PARAMETER_RESOURCE_MODE_CODE_OBJECT;
     params.buffer_size   = 0x1000000;
-    thread_trace::ThreadTracerAgent tracer(
-        params, agents.begin()->second.get_rocp_agent()->id, thread_trace::trace_mode::device);
+    thread_trace::ThreadTracerAgent tracer(params, agents.begin()->second.get_rocp_agent()->id);
     auto flag = std::make_shared<std::atomic<int>>(thread_trace::WORKER_FLAG_RUNNING);
 
     EXPECT_EQ(tracer.start_thread_trace(flag), nullptr);
@@ -640,7 +637,7 @@ TEST(thread_trace, perfcounters_aql_options_test)
                 _params.perfcounters.push_back({std::atoi(metric.event().c_str()), simd_mask});
     _params.perfcounter_ctrl = 2;
     auto new_tracer          = std::make_unique<thread_trace::ThreadTracerAgent>(
-        _params, begin(agents)->second.get_rocp_agent()->id, thread_trace::trace_mode::device);
+        _params, begin(agents)->second.get_rocp_agent()->id);
 
     new_tracer->load_codeobj(1, 0x1000, 0x1000);
     ASSERT_NE(new_tracer->factory, nullptr);

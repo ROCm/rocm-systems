@@ -145,11 +145,9 @@ thread_trace_parameter_pack::are_params_valid() const
 }
 
 ThreadTracerAgent::ThreadTracerAgent(thread_trace_parameter_pack _params,
-                                     rocprofiler_agent_id_t      cache,
-                                     trace_mode                  _mode)
+                                     rocprofiler_agent_id_t      cache)
 : params(std::move(_params))
 , agent_id(cache)
-, mode(_mode)
 {
     if(params.resource_mode != ROCPROFILER_THREAD_TRACE_PARAMETER_RESOURCE_MODE_CODE_OBJECT)
         initialize_resources();
@@ -211,22 +209,7 @@ ThreadTracerAgent::initialize_resources()
 
 ThreadTracerAgent::~ThreadTracerAgent()
 {
-    if(active_traces.load() > 0)
-        if(auto flag = worker_flag) flag->store(WORKER_FLAG_DESTRUCTOR);
     codeobj_reg.reset();
-    signal_ptr_t completion;
-
-    // A dispatch carries its own start and stop packets. A pending dispatch may not have
-    // started on the GPU, so submitting another stop here can wait forever for FINISH_DONE.
-    if(mode == trace_mode::device && active_traces.load() > 0)
-    {
-        completion = stop_thread_trace();
-        if(completion)
-        {
-            signal_wait(*completion);
-            iterate_data();
-        }
-    }
     // Packet/marker destructors share the pool. Close the engines while all
     // command, signal and trace allocations are still owned.
     if(queue && queue->kfd_copy_queue) queue->kfd_copy_queue->close();
@@ -524,8 +507,7 @@ DispatchThreadTracer::resource_init()
                                rocp_agent->name);
             continue;
         }
-        agents[rocp_agent->id] =
-            std::make_unique<ThreadTracerAgent>(it->second, rocp_agent->id, trace_mode::dispatch);
+        agents[rocp_agent->id] = std::make_unique<ThreadTracerAgent>(it->second, rocp_agent->id);
     }
 }
 
@@ -726,14 +708,15 @@ DeviceThreadTracer::resource_init()
             continue;
         }
 
-        agents[it->first] =
-            std::make_unique<ThreadTracerAgent>(it->second, rocp_agent->id, trace_mode::device);
+        agents[it->first] = std::make_unique<ThreadTracerAgent>(it->second, rocp_agent->id);
     }
 }
 
 void
 DeviceThreadTracer::resource_deinit()
 {
+    stop_context();
+
     ROCP_TRACE << "Clearing agents";
     std::unique_lock<std::mutex> lk(agent_mut);
     agents.clear();
