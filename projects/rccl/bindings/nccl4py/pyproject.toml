@@ -125,7 +125,8 @@ markers = [
 ]
 
 [tool.cibuildwheel]
-build = "cp310-* cp311-* cp312-* cp313-* cp314-* cp314t-*"
+# No free-threaded (cp3xxt) builds: hip-python's rocm-bindings-* deps ship no free-threaded wheels.
+build = "cp310-* cp311-* cp312-* cp313-* cp314-*"
 skip = "*-musllinux_*"
 build-verbosity = 1
 
