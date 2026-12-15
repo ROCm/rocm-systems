@@ -832,6 +832,12 @@ hipError_t hipModuleLaunchKernel(hipFunction_t f, uint32_t gridDimX, uint32_t gr
     HIP_RETURN(hipErrorInvalidValue);
   }
 
+  // Device-reported limits, the values hipDeviceAttributeMaxGridDim* returns.
+  if (gridDimX > device->info().maxGridDim_[0] || gridDimY > device->info().maxGridDim_[1] ||
+      gridDimZ > device->info().maxGridDim_[2]) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
+
   if (sharedMemBytes > device->info().localMemSizePerCU_) {
     HIP_RETURN(hipErrorInvalidValue);
   }
