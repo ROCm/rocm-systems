@@ -497,7 +497,8 @@ class GDAContext : public Context {
                                        size_t element_size, int pe, int worker_id,
                                        int worker_count);
 
-  __device__ void internal_quiet(ActiveWFInfo& wf_info);
+  template <WFCollectivity C>
+  __device__ void internal_quiet(PostGroup<C> dist_group);
 
   template <typename T>
   __device__ void internal_amo_add(void* dst, T value, int pe, int qp_index, ActiveWFInfo& wf_info);
@@ -512,7 +513,17 @@ class GDAContext : public Context {
   /**
    * @brief Get the Queue Pair index to use for a given PE
    */
-  __device__ __forceinline__ uint32_t get_qp_index(int pe, ActiveWFInfo wf_info);
+  template <WFCollectivity C>
+  __device__ __forceinline__ uint32_t get_qp_index(int pe, PostGroup<C> post_group);
+
+  template <WFCollectivity C>
+  struct QPSelection {
+    PostGroup<C> post_group;
+    uint32_t qp_index;
+  };
+
+  template <WFCollectivity C>
+  __device__ __forceinline__ QPSelection<C> select_qp(int pe);
 
   // Temporary scratchpad memory used by internal barrier algorithms.
   int64_t* barrier_sync{nullptr};
