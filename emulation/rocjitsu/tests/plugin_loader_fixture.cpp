@@ -5,8 +5,7 @@
 
 #include <cstdio>
 #include <cstdlib>
-#include <stdexcept>
-#include <string_view>
+#include <format>
 
 #ifndef PLUGIN_FIXTURE_NAME
 #error "PLUGIN_FIXTURE_NAME must be defined"
@@ -16,8 +15,9 @@ namespace {
 
 void trace(const char *event) {
   const char *path = std::getenv("ROCJITSU_PLUGIN_TEST_TRACE");
-  if (!path)
+  if (!path) {
     return;
+  }
   if (FILE *file = std::fopen(path, "a")) {
     std::fprintf(file, "%s:%s\n", PLUGIN_FIXTURE_NAME, event);
     std::fclose(file);
@@ -44,17 +44,32 @@ public:
 
   void onInit() override {
     trace("init");
-    if (const char *failure = std::getenv("ROCJITSU_PLUGIN_TEST_THROW_INIT")) {
-      if (std::string_view(failure) == "standard")
-        throw std::runtime_error("fixture initialization failed");
-      throw 42;
-    }
     sink().write("boundary:init\n");
   }
 
 private:
   bool long_shutdown_;
 };
+
+#ifdef PLUGIN_FIXTURE_HAZARDS
+class HazardProbe final : public rocjitsu::ExecutionPlugin,
+                          public rocjitsu::AmdgpuRegisterHazardObserver {
+public:
+  HazardProbe() : ExecutionPlugin("hazards") {}
+  bool supports_async_instructions() const override { return true; }
+
+  void onAmdgpuRegisterHazard(const rocjitsu::amdgpu::RegisterHazardObservation &hazard,
+                              const rocjitsu::amdgpu::Wavefront &wave) override {
+    const auto &wg = wave.wg_coord();
+    // The side-by-side corpus comparison uses issue/access PCs and per-wave register coverage.
+    sink().write(std::format("{} {:#x} {:#x} {} {} {} {:#x} {:#x} {} {} {} {} {} {}\n",
+                             wave.dispatch_id(), hazard.producer_pc, hazard.consumer_pc,
+                             static_cast<unsigned>(hazard.reg.cls), hazard.reg.index, hazard.write,
+                             hazard.lane_mask, hazard.byte_mask, hazard.required_wait, wg[0], wg[1],
+                             wg[2], hazard.reg.width, wave.wave_in_group()));
+  }
+};
+#endif
 
 __attribute__((destructor)) void on_unload() { trace("unload"); }
 
@@ -67,7 +82,11 @@ extern "C" ROCJITSU_PLUGIN_EXPORT const rocjitsu::PluginMetadata *rocjitsu_plugi
 }
 
 extern "C" ROCJITSU_PLUGIN_EXPORT rocjitsu::PluginHandle rocjitsu_plugin_create(const char *) {
+#ifdef PLUGIN_FIXTURE_HAZARDS
+  return new HazardProbe();
+#else
   return new BoundaryPlugin();
+#endif
 }
 
 #ifndef PLUGIN_FIXTURE_MISSING_DESTROY

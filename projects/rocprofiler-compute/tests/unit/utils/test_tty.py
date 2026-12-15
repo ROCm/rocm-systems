@@ -12,51 +12,26 @@ from typing import Optional
 import pandas as pd
 import pytest
 
-import config
 from membw_analysis.models import BottleneckNode, MemBwAnalysisResult
 from utils.tty import (
     _render_membw_guidance,
-    build_continuation_indent,
     convert_time_columns,
-    format_args_variant_lines,
-    format_duration,
-    format_node_args,
-    format_node_stats,
     format_table_output,
     has_time_data,
-    print_operator_node,
-    resolve_hidden_columns,
     show_all,
-    show_call_tree,
-    show_operator_summary,
-)
-from utils.utils_analysis import (
-    CallTreeNode,
-    KernelStats,
-    rollup_node_stats,
 )
 from utils.utils_common import strip_ansi
 
 TIME_UNITS = {"s": 10**9, "ms": 10**6, "us": 10**3, "ns": 1}
 
-_OPERATOR_SUMMARY_COLUMNS = [
-    "Operator",
-    "Location",
-    "Calls",
-    "Dispatches",
-    "Dispatches_Per_Call",
-    "Total_GPU",
-    "Pct_Total_GPU",
-    "Mean_Per_Call",
-    "Mean_Per_Dispatch",
-    "Min_Dispatch",
-    "Max_Dispatch",
-]
-
 
 def make_args(**overrides) -> argparse.Namespace:
     """Minimal args for the plain-table render path, plus any overrides."""
-    defaults = {"decimal": 2, "view": None, "normal_unit": "per_wave"}
+    defaults = {
+        "debug_table_decimal": 2,
+        "debug_table_view": False,
+        "normal_unit": "per_wave",
+    }
     return argparse.Namespace(**{**defaults, **overrides})
 
 
@@ -101,7 +76,6 @@ def make_roofline_panel(*, html_path: Optional[str] = None) -> SimpleNamespace:
     table_config = {
         "id": 401,
         "title": "Roofline Performance Rates",
-        "cli_style": "Roofline",
         "header": {"metric": "Metric", "value": "Value"},
     }
     arch_configs = SimpleNamespace(
@@ -126,17 +100,16 @@ def make_roofline_panel(*, html_path: Optional[str] = None) -> SimpleNamespace:
     )
 
 
-def render_roofline_panel(panel: SimpleNamespace, view: Optional[str]) -> str:
+def render_roofline_panel(panel: SimpleNamespace, debug_table_view: bool) -> str:
     """Run show_all over a make_roofline_panel fixture and return its output."""
     rendered_output = StringIO()
     show_all(
         make_args(
             filter_metrics=None,
-            include_cols=None,
             membw_analysis=False,
             path=[["fixture"]],
             time_unit="ns",
-            view=view,
+            debug_table_view=debug_table_view,
         ),
         panel.runs,
         panel.arch_configs,
@@ -163,39 +136,6 @@ def original_ns_values() -> dict[str, float]:
     return {"Avg": 3446.64, "Min": 1769.25, "Max": 12532.12}
 
 
-@pytest.mark.parametrize(
-    ("include_cols", "expected"),
-    [
-        pytest.param(None, ["Description", "Unit", "Count"], id="defaults"),
-        pytest.param(["Description"], ["Unit", "Count"], id="include-description"),
-        pytest.param(["Avg"], ["Description", "Unit", "Count"], id="include-avg"),
-    ],
-)
-def test_resolve_hidden_columns(
-    monkeypatch: pytest.MonkeyPatch,
-    include_cols: list[str] | None,
-    expected: list[str],
-) -> None:
-    """Explicitly included columns are removed from the hidden columns."""
-    hidden_columns = ["Description", "Unit", "Count"]
-    monkeypatch.setattr(config, "HIDDEN_COLUMNS_CLI", hidden_columns)
-
-    assert resolve_hidden_columns(make_args(include_cols=include_cols)) == expected
-
-
-def test_resolve_hidden_columns_does_not_modify_config(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Mutating resolved columns does not change the configured hidden columns."""
-    hidden_columns = ["Description", "Unit", "Count"]
-    monkeypatch.setattr(config, "HIDDEN_COLUMNS_CLI", hidden_columns)
-
-    resolved = resolve_hidden_columns(make_args(include_cols=None))
-    resolved.append("Avg")
-
-    assert config.HIDDEN_COLUMNS_CLI == ["Description", "Unit", "Count"]
-
-
 def test_format_table_output_suppresses_empty_column() -> None:
     """A non-PC-sampling table with an all-'N/A' column is suppressed."""
     df = pd.DataFrame({"Metric": ["a", "b"], "Value": ["N/A", "N/A"]})
@@ -210,11 +150,11 @@ def test_format_table_output_suppresses_empty_column() -> None:
 
 
 def test_format_table_output_keeps_pc_sampling_table_21_1() -> None:
-    """PC sampling table 21.1 is shown even with an all-'N/A' source column."""
+    """PC sampling table 21.1 is shown even with an all-'N/A' percentage column."""
     df = pd.DataFrame({
-        "source_line": ["N/A", "N/A"],
-        "instruction": ["v_mov", "v_add"],
+        "Kernel_Name": ["vecCopy", "vecAdd"],
         "count": [3, 1],
+        "wave_occupancy_percent": ["N/A", "N/A"],
     })
     content = format_table_output(
         make_args(),
@@ -224,8 +164,8 @@ def test_format_table_output_keeps_pc_sampling_table_21_1() -> None:
         runs={"only": object()},
     )
     assert content != ""
-    assert "v_mov" in content
-    assert content.index("Stall reason definitions:") < content.index("v_mov")
+    assert "vecCopy" in content
+    assert content.index("Stall reason definitions:") < content.index("vecCopy")
 
 
 def test_format_table_output_scales_bytes_per_second() -> None:
@@ -391,7 +331,7 @@ def test_mathematical_correctness_all_units() -> None:
 
 def test_integration_conversion_flow() -> None:
     """has_time_data gates convert_time_columns in the show_all flow."""
-    args = argparse.Namespace(time_unit="ms", decimal=2)
+    args = argparse.Namespace(time_unit="ms", debug_table_decimal=2)
 
     sample_df = pd.DataFrame({
         "Metric_ID": ["7.2.0"],
@@ -445,13 +385,12 @@ def test_show_all_membw_analysis_panel_gate(
 ) -> None:
     """Panel 3000 is rendered only when its table was built."""
     args = argparse.Namespace(
-        decimal=2,
+        debug_table_decimal=2,
         filter_metrics=None,
-        include_cols=None,
         normal_unit="per_wave",
         path=[["fixture"]],
         time_unit="ns",
-        view=None,
+        debug_table_view=False,
     )
     metric_dataframe = pd.DataFrame({
         "Metric": ["EA read request fraction - HBM"],
@@ -517,27 +456,30 @@ def test_show_all_membw_analysis_panel_gate(
 def test_show_all_draws_the_memory_chart_from_raw_values_and_config_units(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The chart gets the evaluated values, not the table values rounded for display."""
     args = argparse.Namespace(
-        decimal=2,
+        debug_table_decimal=2,
         filter_metrics=None,
-        include_cols=None,
         membw_analysis=False,
         normal_unit="per_wave",
         path=[["fixture"]],
         time_unit="ns",
-        view=None,
+        debug_table_view=False,
     )
     metric_dataframe = pd.DataFrame({
-        "Metric": ["DRAM Read Bandwidth"],
-        "Value": [512e9],
-        "Unit": ["Bytes/s"],
-    })
+        "Metric_ID": ["3.1.0", "3.1.1"],
+        "Metric": ["DRAM Read Bandwidth", "L2 Hit"],
+        "Value": [512e9, 34.2468],
+        "Unit": ["Bytes/s", "Percent"],
+    }).set_index("Metric_ID")
     table_config = {
         "id": 301,
         "title": "Instruction Cache",
-        "cli_style": "mem_chart",
         "header": {"metric": "Metric", "value": "Value", "unit": "Unit"},
-        "metric": {"DRAM Read Bandwidth": {"value": "X", "unit": "Bytes/s"}},
+        "metric": {
+            "DRAM Read Bandwidth": {"value": "X", "unit": "Bytes/s"},
+            "L2 Hit": {"value": "Y", "unit": "Percent"},
+        },
     }
     arch_configs = SimpleNamespace(
         panel_configs={
@@ -556,11 +498,6 @@ def test_show_all_draws_the_memory_chart_from_raw_values_and_config_units(
     }
     calls: list[tuple[dict, str, str, dict]] = []
 
-    monkeypatch.setattr(
-        "utils.tty.process_table_data",
-        lambda *_args, **_kwargs: metric_dataframe,
-    )
-
     def chart_stub(
         mem_data: dict, *, chart_title: str, gpu_arch: str, units: dict, membw=None
     ) -> str:
@@ -578,13 +515,13 @@ def test_show_all_draws_the_memory_chart_from_raw_values_and_config_units(
         profiling_config={"filter_blocks": []},
     )
 
-    # Values are unscaled Bytes/s; units are the config's, not the display's
+    # Values are unscaled and unrounded; units are the config's, not the display's
     assert calls == [
         (
-            {"DRAM Read Bandwidth": 512e9},
+            {"3.1.0": 512e9, "3.1.1": 34.2468},
             "3. Memory Chart (Normalization: per_wave)",
             "gfx1250",
-            {"DRAM Read Bandwidth": "Bytes/s"},
+            {"3.1.0": "Bytes/s", "3.1.1": "Percent"},
         )
     ]
     assert "rendered gfx1250 memory chart" in rendered_output.getvalue()
@@ -596,7 +533,6 @@ def test_show_all_renders_identically_to_file_and_stdout(
     """A report is the same whether analyze writes it to a .txt file or stdout."""
     args = make_args(
         filter_metrics=None,
-        include_cols=None,
         membw_analysis=True,
         path=[["fixture"]],
         time_unit="ns",
@@ -651,330 +587,30 @@ def test_edge_cases_and_error_handling() -> None:
     assert result.loc[1, "Unit"] == "ms"
 
 
-def test_format_duration_microseconds_below_threshold():
-    assert format_duration(0.005) == "5.00 us"
-
-
-def test_format_duration_milliseconds_above_threshold():
-    assert format_duration(1.5) == "1.50 ms"
-
-
-def test_format_duration_boundary_value_is_milliseconds():
-    assert format_duration(0.01) == "0.01 ms"
-
-
-def test_format_duration_none_renders_na():
-    assert format_duration(None) == "N/A"
-
-
-def test_format_duration_nan_renders_na():
-    assert format_duration(float("nan")) == "N/A"
-
-
-def test_format_node_stats_omits_calls_when_no_invocation_ids():
-    node = CallTreeNode(name="x")
-    node.kernel_launches = 1
-    node.total_duration_ms = 1.0
-    node.mean_dispatch_ns = 1_000_000.0
-    node.min_dispatch_ns = 1_000_000.0
-    node.max_dispatch_ns = 1_000_000.0
-    rendered = format_node_stats(node)
-    assert "calls:" not in rendered
-    assert "dispatches: 1" in rendered
-    assert "total: 1.00 ms" in rendered
-
-
-def test_format_node_stats_includes_calls_when_invocation_ids_present():
-    node = CallTreeNode(name="x")
-    node.invocation_ids.add("ctx1")
-    node.invocation_ids.add("ctx2")
-    node.kernel_launches = 4
-    node.total_duration_ms = 2.0
-    node.mean_dispatch_ns = 500_000.0
-    node.min_dispatch_ns = 500_000.0
-    node.max_dispatch_ns = 500_000.0
-    rendered = format_node_stats(node)
-    assert "calls: 2" in rendered
-    assert "dispatches: 4" in rendered
-
-
-def test_format_node_stats_renders_na_when_dispatch_stats_missing():
-    node = CallTreeNode(name="x")
-    node.kernel_launches = 0
-    rendered = format_node_stats(node)
-    assert "dispatch_mean: N/A" in rendered
-    assert "dispatch_min: N/A" in rendered
-    assert "dispatch_max: N/A" in rendered
-
-
-def test_print_operator_node_branching_shows_stats(capsys):
-    node = CallTreeNode(name="branch")
-    node.kernel_launches = 2
-    node.total_duration_ms = 5.0
-    node.kernels["k1"] = KernelStats(launches=1, total_duration_ns=2_500_000.0)
-    node.kernels["k2"] = KernelStats(launches=1, total_duration_ns=2_500_000.0)
-    print_operator_node(node)
-    output = capsys.readouterr().out
-    assert "dispatches: 2" in output
-    assert "k1" in output
-    assert "k2" in output
-
-
-def test_print_operator_node_non_branching_omits_stats(capsys):
-    node = CallTreeNode(name="single")
-    node.kernel_launches = 1
-    node.total_duration_ms = 1.0
-    node.kernels["k1"] = KernelStats(launches=1, total_duration_ns=1_000_000.0)
-    print_operator_node(node)
-    output = capsys.readouterr().out
-    lines = output.strip().split("\n")
-    assert "└─ single" in lines[0]
-    assert "dispatches" not in lines[0]
-
-
-def test_print_operator_node_long_kernel_wraps(capsys):
-    node = CallTreeNode(name="single")
-    node.kernel_launches = 1
-    node.total_duration_ms = 1.0
-    long_kernel_name = "K" * 220
-    node.kernels[long_kernel_name] = KernelStats(
-        launches=1,
-        total_duration_ns=1_000_000.0,
-        kernel_id=7,
-    )
-    print_operator_node(node)
-    output_lines = capsys.readouterr().out.splitlines()
-    assert any("└─ single" in line for line in output_lines)
-    kernel_lines = [
-        line for line in output_lines if "(id 7)" in line or line.startswith("   ")
-    ]
-    assert any(line.startswith("   └─ ") for line in kernel_lines)
-    wrapped_kernel_lines = [
-        line
-        for line in kernel_lines
-        if line.startswith("   ") and not line.startswith("   └─ ")
-    ]
-    assert wrapped_kernel_lines
-    assert not any(line.strip().startswith("(id 7)") for line in output_lines)
-
-
-def test_print_operator_node_folds_identical_children(capsys):
-    first = CallTreeNode(name="aten::addmm", file_name="net.py", line_number=10)
-    first.invocation_ids.add("1")
-    first.kernels["addmm"] = KernelStats(
-        launches=1,
-        total_duration_ns=2_000_000.0,
-        min_duration_ns=2_000_000.0,
-        max_duration_ns=2_000_000.0,
-    )
-    second = CallTreeNode(name="aten::addmm", file_name="net.py", line_number=10)
-    second.invocation_ids.add("2")
-    second.kernels["addmm"] = KernelStats(
-        launches=1,
-        total_duration_ns=3_000_000.0,
-        min_duration_ns=3_000_000.0,
-        max_duration_ns=3_000_000.0,
-    )
-    parent = CallTreeNode(name="forward")
-    parent.invocation_ids.add("0")
-    parent.children = [first, second]
-    rollup_node_stats(first)
-    rollup_node_stats(second)
-    rollup_node_stats(parent)
-    print_operator_node(parent)
-    output = capsys.readouterr().out
-    assert output.count("aten::addmm") == 1
-    assert "calls: 2" in output
-    assert parent.children == [first, second]
-
-
-def test_show_call_tree_folds_identical_sibling_leaves(capsys):
-    first = CallTreeNode(name="aten::addmm", file_name="net.py", line_number=10)
-    first.invocation_ids.add("1")
-    first.kernels["addmm"] = KernelStats(
-        launches=1,
-        total_duration_ns=2_000_000.0,
-        min_duration_ns=2_000_000.0,
-        max_duration_ns=2_000_000.0,
-    )
-    second = CallTreeNode(name="aten::addmm", file_name="net.py", line_number=10)
-    second.invocation_ids.add("2")
-    second.kernels["addmm"] = KernelStats(
-        launches=1,
-        total_duration_ns=3_000_000.0,
-        min_duration_ns=3_000_000.0,
-        max_duration_ns=3_000_000.0,
-    )
-    parent = CallTreeNode(name="forward")
-    parent.invocation_ids.add("0")
-    parent.children = [first, second]
-    rollup_node_stats(first)
-    rollup_node_stats(second)
-    rollup_node_stats(parent)
-    show_call_tree({"1": [parent]})
-    output = capsys.readouterr().out
-    assert output.count("aten::addmm") == 1
-    assert "calls: 2" in output
-    assert parent.children == [first, second]
-
-
-def test_format_node_args_present() -> None:
-    node = CallTreeNode(
-        name="aten::mm",
-        args_invocations={"(self=float32[2x2])": {"1@m.py:1", "2@m.py:1"}},
-    )
-    assert format_node_args(node) == " args=(self=float32[2x2])"
-
-
-def test_format_node_args_absent() -> None:
-    assert format_node_args(CallTreeNode(name="aten::mm")) == ""
-    empty_parens = CallTreeNode(name="aten::mm", args_invocations={"()": set()})
-    assert format_node_args(empty_parens) == ""
-
-
-def test_format_args_variant_lines_orders_by_call_count() -> None:
-    node = CallTreeNode(
-        name="aten::mm",
-        args_invocations={
-            "(self=float32[2x2])": {"1@m.py:1"},
-            "(self=float32[4x4])": {"2@m.py:1", "3@m.py:1"},
-        },
-    )
-    assert format_args_variant_lines(node) == [
-        "args variants:",
-        "  2 calls  (self=float32[4x4])",
-        "  1 call   (self=float32[2x2])",
-    ]
-
-
-def test_format_args_variant_lines_empty_below_two_variants() -> None:
-    assert format_args_variant_lines(CallTreeNode(name="aten::mm")) == []
-    single = CallTreeNode(
-        name="aten::mm", args_invocations={"(self=float32[2x2])": {"1@m.py:1"}}
-    )
-    assert format_args_variant_lines(single) == []
-
-
-def test_format_args_variant_lines_caps_variant_count() -> None:
-    node = CallTreeNode(
-        name="aten::mm",
-        args_invocations={
-            f"(self=float32[{index}x{index}])": {str(index)} for index in range(7)
-        },
-    )
-    lines = format_args_variant_lines(node)
-    assert lines[0] == "args variants:"
-    assert len(lines) == 7
-    assert lines[-1] == "  ... 2 more variants"
-
-
-def test_format_args_variant_lines_omits_counts_without_invocation_ids() -> None:
-    node = CallTreeNode(
-        name="aten::mm",
-        args_invocations={
-            "(self=float32[2x2])": set(),
-            "(self=float32[4x4])": set(),
-        },
-    )
-    assert format_args_variant_lines(node) == [
-        "args variants:",
-        "    (self=float32[2x2])",
-        "    (self=float32[4x4])",
-    ]
-
-
-def test_print_operator_node_shows_args(capsys) -> None:
-    node = CallTreeNode(
-        name="aten::mm", args_invocations={"(self=float32[2x2])": {"1@m.py:1"}}
-    )
-    node.kernels["kernel_gemm"] = KernelStats(launches=1, total_duration_ns=1000.0)
-    print_operator_node(node)
-    output = capsys.readouterr().out
-    assert "aten::mm" in output
-    assert "args=(self=float32[2x2])" in output
-
-
-def test_print_operator_node_shows_args_variants_block(capsys) -> None:
-    node = CallTreeNode(
-        name="aten::mm",
-        args_invocations={
-            "(self=float32[2x2])": {"1@m.py:1"},
-            "(self=float32[4x4])": {"2@m.py:1", "3@m.py:1"},
-        },
-    )
-    node.kernels["kernel_gemm"] = KernelStats(launches=1, total_duration_ns=1000.0)
-    print_operator_node(node)
-    output = capsys.readouterr().out
-    assert "args=" not in output
-    assert "args variants:" in output
-    assert "2 calls  (self=float32[4x4])" in output
-    assert "1 call   (self=float32[2x2])" in output
-
-
-def test_build_continuation_indent_keeps_pipes() -> None:
-    assert build_continuation_indent("   |  └─ ", "   |  ") == "   |     "
-    assert build_continuation_indent("   |  ", "   |  ") == "   |  "
-    assert build_continuation_indent("└─ ", "") == "   "
-
-
-def test_show_call_tree_does_not_fold_roots_across_threads(capsys):
-    first = CallTreeNode(name="aten::addmm", file_name="net.py", line_number=10)
-    first.invocation_ids.add("1")
-    first.kernels["addmm"] = KernelStats(
-        launches=1,
-        total_duration_ns=2_000_000.0,
-        min_duration_ns=2_000_000.0,
-        max_duration_ns=2_000_000.0,
-    )
-    second = CallTreeNode(name="aten::addmm", file_name="net.py", line_number=10)
-    second.invocation_ids.add("2")
-    second.kernels["addmm"] = KernelStats(
-        launches=1,
-        total_duration_ns=3_000_000.0,
-        min_duration_ns=3_000_000.0,
-        max_duration_ns=3_000_000.0,
-    )
-    rollup_node_stats(first)
-    rollup_node_stats(second)
-    show_call_tree({"1": [first], "2": [second]})
-    output = capsys.readouterr().out
-    assert output.count("aten::addmm") == 2
-
-
 # ---------------------------------------------------------------------------
-# show_operator_summary
-# ---------------------------------------------------------------------------
-
-
-def test_show_operator_summary_empty_prints_no_dispatches_message(capsys):
-    show_operator_summary(pd.DataFrame(columns=_OPERATOR_SUMMARY_COLUMNS))
-    output = capsys.readouterr().out
-    assert "no operators with recorded dispatches" in output
-
-
-# ---------------------------------------------------------------------------
-# --view table
+# --debug-table-view
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    "view,gpu_arch,expect_chart",
+    "debug_table_view,gpu_arch,expect_chart",
     [
-        pytest.param(None, "gfx950", True, id="default"),
-        pytest.param("table", "gfx950", False, id="view_table"),
-        pytest.param(None, "gfx1030", False, id="arch_without_layout"),
+        pytest.param(False, "gfx950", True, id="default"),
+        pytest.param(True, "gfx950", False, id="debug_table_view"),
+        pytest.param(False, "gfx1030", False, id="arch_without_layout"),
     ],
 )
-def test_show_all_view_table_replaces_memory_chart_panel(
+def test_show_all_debug_table_view_replaces_memory_chart_panel(
     monkeypatch: pytest.MonkeyPatch,
-    view,
+    debug_table_view: bool,
     gpu_arch: str,
     expect_chart: bool,
 ) -> None:
-    """A mem-chart-only panel emits the merged chart, or tables under --view table
-    or on an architecture without a chart layout."""
+    """A mem-chart-only panel emits the merged chart, or tables under
+    --debug-table-view or on an architecture without a chart layout."""
     mem_chart_marker = "rendered memory chart"
-    df = pd.DataFrame({"Metric": ["Metric A"], "Value": [1]})
+    df = pd.DataFrame({"Metric_ID": ["3.1.0"], "Metric": ["Metric A"], "Value": [1]})
+    df = df.set_index("Metric_ID")
     monkeypatch.setattr("utils.tty.process_table_data", lambda *_a, **_k: df)
     monkeypatch.setattr(
         "utils.tty.plot_mem_chart",
@@ -992,7 +628,6 @@ def test_show_all_view_table_replaces_memory_chart_panel(
                         "metric_table": {
                             "id": 301,
                             "title": "Memory Chart",
-                            "cli_style": "mem_chart",
                             "header": {"metric": "Metric", "value": "Value"},
                         }
                     }
@@ -1010,11 +645,10 @@ def test_show_all_view_table_replaces_memory_chart_panel(
     show_all(
         make_args(
             filter_metrics=None,
-            include_cols=None,
             membw_analysis=False,
             path=[["fixture"]],
             time_unit="ns",
-            view=view,
+            debug_table_view=debug_table_view,
         ),
         runs,
         arch_configs,
@@ -1028,45 +662,46 @@ def test_show_all_view_table_replaces_memory_chart_panel(
 
 
 @pytest.mark.parametrize(
-    "view,expect_roofline_called",
+    "debug_table_view,expect_roofline_called",
     [
-        pytest.param(None, True, id="default"),
-        pytest.param("table", False, id="view_table"),
+        pytest.param(False, True, id="default"),
+        pytest.param(True, False, id="debug_table_view"),
     ],
 )
-def test_show_all_view_table_skips_per_kernel_roofline_layout(
+def test_show_all_debug_table_view_skips_per_kernel_roofline_layout(
     monkeypatch: pytest.MonkeyPatch,
-    view,
+    debug_table_view: bool,
     expect_roofline_called: bool,
 ) -> None:
-    """--view table prints the roofline tables as plain tables instead of the
+    """--debug-table-view prints the roofline tables as plain tables instead of the
     per-kernel layout."""
     roofline_called = False
 
-    def _spy(*_a, **_k) -> bool:
+    def _spy(*_a, **_k) -> None:
         nonlocal roofline_called
         roofline_called = True
-        return False
 
-    monkeypatch.setattr("utils.tty.is_roofline_shown", _spy)
+    monkeypatch.setattr("utils.tty.show_roofline", _spy)
     panel = make_roofline_panel()
     monkeypatch.setattr(
         "utils.tty.process_table_data", lambda *_a, **_k: panel.metric_dataframe
     )
 
-    output = render_roofline_panel(panel, view)
+    output = render_roofline_panel(panel, debug_table_view)
 
     assert roofline_called is expect_roofline_called
-    if view == "table":
+    if debug_table_view:
         assert "4.1 Roofline Performance Rates" in output
         assert "Metric A" in output
 
 
-@pytest.mark.parametrize("view", [None, "table"], ids=["default", "view_table"])
+@pytest.mark.parametrize(
+    "debug_table_view", [False, True], ids=["default", "debug_table_view"]
+)
 @pytest.mark.parametrize("html_path", [None, "wl/empirRoof_gpu-0.html"])
 def test_show_all_prints_roofline_html_path_under_heading(
     monkeypatch: pytest.MonkeyPatch,
-    view: Optional[str],
+    debug_table_view: bool,
     html_path: Optional[str],
 ) -> None:
     """Both views name the saved roofline HTML right under the block heading."""
@@ -1075,7 +710,7 @@ def test_show_all_prints_roofline_html_path_under_heading(
         "utils.tty.process_table_data", lambda *_a, **_k: panel.metric_dataframe
     )
 
-    output = render_roofline_panel(panel, view)
+    output = render_roofline_panel(panel, debug_table_view)
 
     if html_path:
         assert (
@@ -1184,33 +819,3 @@ class TestRenderMembwGuidance:
         output = _render_membw_guidance(result)
         assert "No bottlenecks detected" not in output
         assert "Bottlenecks detected" in output
-
-
-def test_show_call_tree_prints_file_line_sort_and_kernel_id(capsys):
-    """Constructed nodes: file:line, duration order, and kernel_id print."""
-    longer = CallTreeNode(name="nn.Module.SimpleModel.forward")
-    longer.total_duration_ms = 8.0
-    longer.invocation_ids.add("0")
-    child = CallTreeNode(
-        name="nn.Module.Linear.forward",
-        file_name="simple_torch_code.py",
-        line_number=19,
-    )
-    child.total_duration_ms = 5.0
-    child.invocation_ids.add("10")
-    child.kernels["addmm_kernel"] = KernelStats(
-        launches=1,
-        total_duration_ns=5_000_000.0,
-        kernel_id=4,
-    )
-    longer.children = [child]
-    shorter = CallTreeNode(name="aten::relu")
-    shorter.total_duration_ms = 1.0
-    shorter.invocation_ids.add("90")
-    show_call_tree({"1": [longer], "2": [shorter]})
-    output = capsys.readouterr().out
-    assert "Thread_Id" not in output
-    assert output.index("nn.Module.SimpleModel.forward") < output.index("aten::relu")
-    assert "nn.Module.Linear.forward simple_torch_code.py:19" in output
-    assert "aten::relu simple_torch_code.py" not in output
-    assert "(id 4)" in output

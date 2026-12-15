@@ -25,6 +25,7 @@ ASLR off: `setarch "$(uname -m)" -R ./abce_unit_tests`.
 |---|---|
 | `harness/abce_test_harness.hpp` | ISA table, frame walker, fake ring (plain memory, instant or manual engine, mapped-words or queue-ops backend), `Mapper` (builder + orchestrator + rings) |
 | `unit/device_test.cpp` | Device submitter on host-memory rings |
+| `unit/hsa_test.cpp` | HSA queue-ring adapter over a stubbed queue table |
 | `unit/packet_fields_test.cpp` | Packet bit-field regressions |
 | `unit/validation_test.cpp` | Request validation and plan lifecycle |
 | `unit/profiling_test.cpp` | Timestamp ordering for profiled copies |
@@ -72,9 +73,10 @@ fan-out), placement thresholds, and two ISA-wide invariants: **sizing matches em
 frame decodes to exactly its reserved bytes) and **submit matches map** (ring bytes identical to
 the mapped frames), both across gfx90a/942/950/1030/1100/1201/1250.
 
-### T5. Known defects (done, disabled)
-`KnownDefects.DISABLED_*` encodes a failing expectation for each open bug so a fix flips it on.
-Currently: gfx90a large multicast with several engines returns `NO_LEGAL_ENGINE`.
+### T5. Engine eligibility (done)
+The large gfx90a host-to-device multicast test registers one, two or four engines.
+Each plan must reuse SDMA0 for every destination. The sizing and emission tests
+also cover this multicast.
 
 ### T6. Planned: property/fuzz (GPU-free)
 - Randomised request batches over all ISAs; invariants: map either fails cleanly or yields a frame
@@ -85,9 +87,12 @@ Currently: gfx90a large multicast with several engines returns `NO_LEGAL_ENGINE`
 - libFuzzer on `abce_decode.h` against truncated/garbage streams: must terminate, never read past
   the end.
 
-### T7. Planned: C++ and HSA wrappers (GPU-free)
-`abce_cxx.h` RAII/ownership and error mapping; `abce_hsa.h` with a stubbed HSA table (queue
-creation, signal handling, pinned-memory lock failure paths).
+### T7. C++ and HSA wrappers (GPU-free; started)
+Done: `unit/hsa_test.cpp` runs `abce_hsa.h`'s queue-ring adapter over a stubbed queue table; a
+failed direct-word query leaves the adapter uninitialized (null ring, `drain()` refused), and it
+initializes once every query succeeds.
+Planned: `abce_cxx.h` RAII/ownership and error mapping; the rest of `abce_hsa.h` (queue creation,
+signal handling, pinned-memory lock failure paths).
 
 ### T8. Device submitter (done)
 `unit/device_test.cpp` runs `abce_device.h`'s single-lane path on the host against plain-memory

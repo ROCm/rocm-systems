@@ -4,16 +4,18 @@
 //! `ROCr` tool ABI tables and dispatch ownership.
 //!
 //! Each public HSA symbol jumps through an atomic function slot. The
-//! registrar layer uses stable bridges into retained C tables so existing
-//! late attachment remains visible. Legacy `OnLoad` edits are snapshotted
-//! after its callback returns, and its staging tables remain pinned.
+//! registrar uses generation-leased update transactions and immutable snapshots.
+//! Legacy `OnLoad` edits are snapshotted after its callback returns; staging
+//! storage and published snapshots remain pinned for process lifetime.
 
+use crate::platform::tooling;
+use rocddi::host::module::ResidentModule;
 use std::collections::HashSet;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::mem::size_of;
 use std::ptr::NonNull;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 /// Generated support for this frontend.
 mod generated {
@@ -85,39 +87,38 @@ struct RootTable {
     pc_sampling_ext: *mut ApiTable<{ generated::PC_SAMPLING_EXT_COUNT }>,
 }
 
-/// Pinned storage for the root and every concrete API function table.
+/// Storage for the root and every concrete API function table.
 struct ApiTables {
-    /// Points into the table fields of this same pinned allocation.
+    /// Linked to the child tables only when passed to a tool.
     root: RootTable,
-    /// Pinned table of core HSA function pointers.
+    /// Core HSA function pointers.
     core: ApiTable<{ generated::CORE_COUNT }>,
-    /// Pinned table of AMD extension function pointers.
+    /// AMD extension function pointers.
     amd_ext: ApiTable<{ generated::AMD_EXT_COUNT }>,
-    /// Pinned table of finalizer extension pointers.
+    /// Finalizer extension pointers.
     finalizer_ext: ApiTable<{ generated::FINALIZER_EXT_COUNT }>,
-    /// Pinned table of image extension pointers.
+    /// Image extension pointers.
     image_ext: ApiTable<{ generated::IMAGE_EXT_COUNT }>,
-    /// Pinned table of tool support function pointers.
+    /// Tool support function pointers.
     tools: ApiTable<{ generated::TOOLS_COUNT }>,
-    /// Pinned table of PC sampling extension pointers.
+    /// PC sampling extension pointers.
     pc_sampling_ext: ApiTable<{ generated::PC_SAMPLING_EXT_COUNT }>,
 }
 
-// SAFETY: Root pointers refer only to fields within the pinned Box<ApiTables>.
-// The process tool mutex owns Rust-side mutation of private and legacy
-// tables. Legacy tools must finish their edits before OnLoad returns;
-// afterward the staging table is retained for tool-owned pointers.
+// SAFETY: Movable private tables have null child pointers and contain
+// function addresses in resident modules. The tool and profiler mutexes
+// serialize their respective updates. Exposed tables never move.
 unsafe impl Send for ApiTables {}
 
 impl ApiTables {
-    /// Allocates the root table and all child tables at stable addresses.
+    /// Allocates the original private function tables.
     fn new() -> Box<Self> {
         Self::from_functions(&generated::initial_functions())
     }
 
-    /// Creates a private staging table from the last published functions.
+    /// Creates a private table from a function snapshot.
     fn from_functions(functions: &generated::InitialFunctions) -> Box<Self> {
-        let mut tables = Box::new(Self {
+        Box::new(Self {
             root: RootTable {
                 version: ApiTableVersion::new(3, size_of::<RootTable>(), 1),
                 core: std::ptr::null_mut(),
@@ -130,17 +131,33 @@ impl ApiTables {
             core: ApiTable::new(2, 0, functions.core),
             amd_ext: ApiTable::new(2, generated::AMD_EXT_STEP, functions.amd_ext),
             finalizer_ext: ApiTable::new(2, 0, functions.finalizer_ext),
-            image_ext: ApiTable::new(2, 1, functions.image_ext),
+            image_ext: ApiTable::new(2, generated::IMAGE_EXT_STEP, functions.image_ext),
             tools: ApiTable::new(1, 0, functions.tools),
             pc_sampling_ext: ApiTable::new(1, 0, functions.pc_sampling_ext),
-        });
+        })
+    }
+
+    /// Lets a tool edit staging synchronously. Tools may retain the root and
+    /// children for reads even after a failed callback or unload.
+    fn edit(
+        self: Box<Self>,
+        callback: impl FnOnce(*mut RootTable) -> bool,
+    ) -> Option<&'static Self> {
+        // Moving a Box after deriving child pointers can invalidate their
+        // borrow permissions. Link only after relinquishing the Box, and
+        // never borrow the whole table mutably again.
+        let tables = Box::leak(self);
         tables.root.core = &raw mut tables.core;
         tables.root.amd_ext = &raw mut tables.amd_ext;
         tables.root.finalizer_ext = &raw mut tables.finalizer_ext;
         tables.root.image_ext = &raw mut tables.image_ext;
         tables.root.tools = &raw mut tables.tools;
         tables.root.pc_sampling_ext = &raw mut tables.pc_sampling_ext;
-        tables
+        if callback(&raw mut tables.root) {
+            Some(tables)
+        } else {
+            None
+        }
     }
 
     /// Snapshots the functions in every API table.
@@ -166,58 +183,30 @@ impl ApiTables {
     }
 }
 
-/// Leaked table allocation retained by the registrar across HSA generations.
-struct ProfilerTable(NonNull<ApiTables>);
-
-// SAFETY: Rust never dereferences these allocations after registration. The
-// registrar can rewrite their fields, and assembly bridges read them under
-// the existing HSA tool ABI. Moving the pointer does not touch those fields.
-unsafe impl Send for ProfilerTable {}
-
-/// Owned `dlopen` reference whose code stays mapped through process exit.
-struct ToolLibrary(usize);
+/// Tool module whose exported code remains resident through process exit.
+struct ToolLibrary(ResidentModule);
 
 impl ToolLibrary {
-    /// Opens a named tool library and takes ownership of its handle.
+    /// Acquires a named tool using the qualified frontend naming convention.
     fn open(name: &CStr) -> Option<Self> {
-        // RTLD_NODELETE retains code until process exit: a shutdown wrapper
-        // may still be returning through this library after OnUnload.
-        // SAFETY: name is NUL terminated and dlopen owns its returned handle.
-        let handle = unsafe {
-            libc::dlopen(
-                name.as_ptr(),
-                libc::RTLD_NOW | libc::RTLD_LOCAL | libc::RTLD_NODELETE,
-            )
-        };
-        (!handle.is_null()).then_some(Self(handle as usize))
+        // SAFETY: HSA tool configuration opts into the named foreign tool ABI.
+        unsafe { tooling::acquire(name, false) }.map(Self)
     }
 
-    /// Finds an already-loaded tool library without loading it again.
+    /// Retains a candidate from an already-loaded image snapshot.
     fn open_loaded(name: &CStr) -> Option<Self> {
-        // SAFETY: RTLD_NOLOAD resolves only an existing process mapping and
-        // takes one reference when it succeeds.
-        let handle = unsafe {
-            libc::dlopen(
-                name.as_ptr(),
-                libc::RTLD_NOLOAD | libc::RTLD_NOW | libc::RTLD_LOCAL | libc::RTLD_NODELETE,
-            )
-        };
-        (!handle.is_null()).then_some(Self(handle as usize))
+        // SAFETY: The existing HSA tool ABI permits already-loaded candidates.
+        unsafe { tooling::acquire(name, true) }.map(Self)
     }
 
-    /// Looks up a symbol in an opened tool library.
+    /// Looks up an untyped tool symbol; each caller checks its exact C ABI.
     fn symbol(&self, name: &CStr) -> *mut c_void {
-        // SAFETY: The handle remains owned by this ToolLibrary.
-        unsafe { libc::dlsym(self.0 as *mut c_void, name.as_ptr()) }
-    }
-}
-
-impl Drop for ToolLibrary {
-    /// Releases the library reference while `RTLD_NODELETE` keeps code mapped.
-    fn drop(&mut self) {
-        // SAFETY: This closes one owned dlopen reference. RTLD_NODELETE keeps
-        // code mapped while a tool wrapper can still be on the call stack.
-        unsafe { libc::dlclose(self.0 as *mut c_void) };
+        // SAFETY: Tool acquisition accepts foreign resolver execution. The
+        // native owner pins code before any table can retain the address.
+        unsafe { self.0.symbol(name) }
+            .ok()
+            .flatten()
+            .map_or(std::ptr::null_mut(), NonNull::as_ptr)
     }
 }
 
@@ -225,13 +214,8 @@ impl Drop for ToolLibrary {
 struct ToolState {
     /// Private source for the last published function snapshot.
     tables: Box<ApiTables>,
-    /// Each registration stays pinned because the registrar can retain and
-    /// rewrite its C table after the corresponding HSA generation ends.
-    profiler_tables: Vec<ProfilerTable>,
-    /// A tool can retain a table pointer after `OnUnload`; keep every staging
-    /// table alive until process exit, including failed attachment attempts.
-    #[allow(clippy::vec_box, reason = "each C table needs a stable address")]
-    legacy_tables: Vec<Box<ApiTables>>,
+    /// One process registration reused across all HSA generations.
+    profiler_id: Option<u64>,
     /// Libraries whose callbacks may still be in flight.
     libraries: Vec<ToolLibrary>,
     /// Keeps the registrar mapped while it retains any HSA table pointer.
@@ -299,15 +283,111 @@ type OnLoad = unsafe extern "C" fn(*mut RootTable, u64, u64, *const *const c_cha
 type OnUnload = unsafe extern "C" fn();
 /// rocprofiler import-registration entry point.
 type RegisterImport = extern "C" fn() -> u32;
-/// Existing rocprofiler-register C ABI for one root API table.
+/// Synchronous mutator supplied by the versioned registrar. It may retain
+/// staging addresses for reads, but all writes finish before it returns.
+type ProfilerUpdater = unsafe extern "C" fn(*mut c_void, *mut *mut c_void, u64, u64) -> i32;
+/// Runtime-owned transaction entry point used by registrar ABI version 2.
+type ProfilerTransaction = unsafe extern "C" fn(*mut c_void, ProfilerUpdater, *mut c_void) -> u32;
+/// Executes a worker's bounded synchronous native work under its generation.
+type ProfilerCleanup = unsafe extern "C" fn(
+    *mut c_void,
+    u64,
+    unsafe extern "C" fn(*mut c_void) -> i32,
+    *mut c_void,
+) -> u32;
+
+/// ABI shared with rocprofiler-register's v2 provider header.
+#[repr(C)]
+struct ProfilerProvider {
+    /// Extensible structure byte size.
+    size: usize,
+    /// Publication protocol version, independently of the HSA table version.
+    version: u64,
+    /// Process-lived provider context; this runtime uses static state.
+    data: *mut c_void,
+    /// Runs an updater inside admission and publishes its complete result.
+    update: ProfilerTransaction,
+    /// Admits bounded worker operations while active or preparing retirement.
+    run_cleanup: ProfilerCleanup,
+}
+
+/// Registers the process-owned version 2 provider.
 type Register = unsafe extern "C" fn(
     *const c_char,
     RegisterImport,
     u32,
-    *mut *mut c_void,
-    u64,
+    *const ProfilerProvider,
     *mut u64,
 ) -> u32;
+/// Refreshes or quiesces one process registration identifier.
+type Refresh = unsafe extern "C" fn(u64) -> u32;
+/// Prepares SDK worker retirement while native callback services remain usable.
+type Prepare = unsafe extern "C" fn(u64, u64) -> u32;
+
+/// Last profiler layer, protected independently of legacy attachment. This
+/// mutex is never acquired while the HSA lifecycle mutex is held.
+static PROFILER: Mutex<Option<Box<ApiTables>>> = Mutex::new(None);
+/// Tool cleanup may use a private native-call lease after public admission
+/// closes. That lease must never authorize another table update.
+static PROFILER_QUIESCING: AtomicBool = AtomicBool::new(true);
+
+/// Runs bounded native work without permitting a worker to carry its lease
+/// into another callback or runtime generation.
+unsafe extern "C" fn profiler_cleanup(
+    _: *mut c_void,
+    generation: u64,
+    work: unsafe extern "C" fn(*mut c_void) -> i32,
+    data: *mut c_void,
+) -> u32 {
+    let Ok(token) = crate::lifecycle::enter_delegated_tool_cleanup(generation) else {
+        return 9; // ROCP_REG_ATTACHMENT_NOT_AVAILABLE
+    };
+    // SAFETY: The v2 callback is synchronous and must not unwind or retain the
+    // supplied native-call lease beyond this call.
+    crate::admission::ApiLeaseScope::run(token, || if unsafe { work(data) } == 0 { 0 } else { 6 })
+}
+
+/// Executes a versioned foreign update without exposing its mutable table to
+/// dispatch readers. Closing process admission fences this transaction against
+/// final shutdown, including native calls made synchronously by the updater.
+unsafe extern "C" fn profiler_update(
+    _: *mut c_void,
+    updater: ProfilerUpdater,
+    data: *mut c_void,
+) -> u32 {
+    const INVALID_ARGUMENT: u32 = 8;
+    const INACTIVE: u32 = 9;
+    if PROFILER_QUIESCING.load(Ordering::Acquire) {
+        return INACTIVE;
+    }
+    let Some(token) = crate::admission::process_admission().enter() else {
+        return INACTIVE;
+    };
+    let generation = token.generation();
+    crate::admission::ApiLeaseScope::run(token, || {
+        // Registrar serializes its calls and rejects recursive updates. The
+        // independent mutex also protects the retained seed across generations.
+        let Ok(mut profiler) = PROFILER.lock() else {
+            return INVALID_ARGUMENT;
+        };
+        let staging = profiler.as_ref().map_or_else(ApiTables::new, |tables| {
+            ApiTables::from_functions(&tables.functions())
+        });
+        let staging = staging.edit(|root| {
+            let mut root = root.cast::<c_void>();
+            // SAFETY: The registrar must finish all writes before returning.
+            unsafe { updater(data, &raw mut root, 1, generation) == 0 }
+        });
+        let Some(staging) = staging.filter(|tables| generated::valid(tables)) else {
+            return 6; // ROCP_REG_ROCPROFILER_ERROR
+        };
+        let snapshot = ApiTables::from_functions(&staging.functions());
+        generated::publish_profiler(&snapshot);
+        *profiler = Some(snapshot);
+        0
+    })
+}
+
 /// ABI version value for HSA register.
 const HSA_REGISTER_VERSION: u32 = 12_100;
 
@@ -315,16 +395,6 @@ const HSA_REGISTER_VERSION: u32 = 12_100;
 /// Reports the HSA import registration version to rocprofiler.
 pub extern "C" fn rocprofiler_register_import_hsa() -> u32 {
     HSA_REGISTER_VERSION
-}
-
-/// Checks whether the process is running in a secure execution mode.
-fn secure_execution() -> bool {
-    // SAFETY: These libc queries have no pointer arguments or retained state.
-    unsafe {
-        libc::geteuid() != libc::getuid()
-            || libc::getegid() != libc::getgid()
-            || libc::getauxval(libc::AT_SECURE) != 0
-    }
 }
 
 /// Splits and validates the configured list of tool library names.
@@ -358,85 +428,64 @@ fn parse_tool_names(names: &str) -> Vec<String> {
     parsed
 }
 
-/// Registers a retained table through the existing rocprofiler ABI.
-///
-/// The registrar can rewrite this table after the call returns. Bridges read
-/// those fields to preserve late attachment; the C ABI provides no update
-/// callback or synchronization with those reads.
+/// Registers one process provider, or refreshes its existing generation.
+/// The old retained-mutable-table ABI is deliberately not called: it has no
+/// writer fence. Synchronous legacy `OnLoad` tools remain available below.
 fn register_profiler(state: &mut ToolState) -> bool {
-    let Some(library) = ToolLibrary::open(c"librocprofiler-register.so.0") else {
+    if state.registration.is_none() {
+        state.registration = ToolLibrary::open(tooling::REGISTRAR);
+    }
+    let Some(library) = state.registration.as_ref() else {
         return false;
     };
-    let symbol = library.symbol(c"rocprofiler_register_library_api_table");
-    if symbol.is_null() || state.profiler_tables.try_reserve(1).is_err() {
+    let register = library.symbol(c"rocprofiler_register_library_api_table_v2");
+    let refresh = library.symbol(c"rocprofiler_register_refresh_library_api_table_v2");
+    let quiesce = library.symbol(c"rocprofiler_register_quiesce_library_api_table_v2");
+    let prepare = library.symbol(c"rocprofiler_register_prepare_library_api_table_v2");
+    if register.is_null() || refresh.is_null() || quiesce.is_null() || prepare.is_null() {
         return false;
     }
-    // SAFETY: The symbol has the public rocprofiler-register C signature.
-    let register: Register = unsafe { std::mem::transmute(symbol) };
-    // The registrar has no unregister API. Leak this allocation into process
-    // ownership before handing its address to C, including failure paths.
-    let tables = ProfilerTable(NonNull::from(Box::leak(ApiTables::new())));
-    // SAFETY: The allocation remains valid for the process lifetime, and
-    // forming a raw field address does not read a concurrently changed slot.
-    let mut root = unsafe { &raw mut (*tables.0.as_ptr()).root }.cast::<c_void>();
-    let mut identifier = 0u64;
-    let tables_ptr = tables.0.as_ptr();
-    state.profiler_tables.push(tables);
-    // SAFETY: The root and child tables are pinned by the process allocation
-    // even if registration fails after retaining their addresses.
-    let status = unsafe {
-        register(
-            c"hsa".as_ptr(),
-            rocprofiler_register_import_hsa,
-            HSA_REGISTER_VERSION,
-            &raw mut root,
-            1,
-            &raw mut identifier,
-        )
+    // SAFETY: Symbol names select the exact v2 C signatures defined above.
+    let register: Register = unsafe { std::mem::transmute(register) };
+    let refresh: Refresh = unsafe { std::mem::transmute(refresh) };
+    let status = if let Some(identifier) = state.profiler_id {
+        unsafe { refresh(identifier) }
+    } else {
+        let provider = ProfilerProvider {
+            size: size_of::<ProfilerProvider>(),
+            version: 2,
+            data: std::ptr::null_mut(),
+            update: profiler_update,
+            run_cleanup: profiler_cleanup,
+        };
+        let mut identifier = u64::MAX;
+        // SAFETY: Registrar copies the descriptor synchronously. Its callback
+        // and context remain valid through process exit, including failure.
+        let status = unsafe {
+            register(
+                c"hsa".as_ptr(),
+                rocprofiler_register_import_hsa,
+                HSA_REGISTER_VERSION,
+                &raw const provider,
+                &raw mut identifier,
+            )
+        };
+        if identifier != u64::MAX {
+            state.profiler_id = Some(identifier);
+        }
+        status
     };
-    state.registration = Some(library);
     if status > 1 {
         return false;
     }
-    // SAFETY: The pointer still names the leaked table. The generated helper
-    // computes field addresses only; it does not read registrar-owned values.
-    unsafe { generated::publish_profiler(tables_ptr) };
     state.tables.restore(&generated::bridge_functions());
     publish(&state.tables);
-    // NO_TOOLS (1) may still have installed the attachment queue shim. The
-    // bridge remains live while legacy tools are attached after this call.
     status == 0
-}
-
-/// Collects the name of a loaded library during linker iteration.
-unsafe extern "C" fn collect_loaded_library(
-    info: *mut libc::dl_phdr_info,
-    _size: usize,
-    data: *mut c_void,
-) -> libc::c_int {
-    if info.is_null() || data.is_null() {
-        return 0;
-    }
-    // SAFETY: dl_iterate_phdr passes a live info record and our Vec pointer
-    // synchronously. Copy each name before the callback returns.
-    let name = unsafe { (*info).dlpi_name };
-    if !name.is_null() {
-        let name = unsafe { CStr::from_ptr(name) };
-        if !name.is_empty() {
-            let names = unsafe { &mut *data.cast::<Vec<CString>>() };
-            names.push(name.to_owned());
-        }
-    }
-    0
 }
 
 /// Combines environment and already-loaded libraries into tool candidates.
 fn loaded_tool_candidates(env_count: usize) -> Vec<ToolCandidate> {
-    let mut loaded = Vec::<CString>::new();
-    // SAFETY: The callback borrows loaded only during this synchronous call.
-    unsafe {
-        libc::dl_iterate_phdr(Some(collect_loaded_library), (&raw mut loaded).cast());
-    }
+    let loaded = tooling::loaded_names();
     let mut candidates = Vec::new();
     for name in loaded {
         let Some(library) = ToolLibrary::open_loaded(&name) else {
@@ -460,7 +509,7 @@ fn loaded_tool_candidates(env_count: usize) -> Vec<ToolCandidate> {
 
 /// Attaches configured legacy tools and lets each modify the API tables.
 fn load_legacy_tools(state: &mut ToolState) {
-    let names = if secure_execution() {
+    let names = if tooling::secure_execution() {
         Vec::new()
     } else {
         std::env::var_os("HSA_TOOLS_LIB")
@@ -487,7 +536,7 @@ fn load_legacy_tools(state: &mut ToolState) {
     let mut seen = HashSet::new();
     for candidate in candidates {
         let ToolCandidate { library, name, .. } = candidate;
-        if !seen.insert(library.0) {
+        if !seen.insert(library.0.id()) {
             continue;
         }
         let symbol = library.symbol(c"OnLoad");
@@ -495,7 +544,7 @@ fn load_legacy_tools(state: &mut ToolState) {
             failed.push(name);
             continue;
         }
-        if state.libraries.try_reserve(1).is_err() || state.legacy_tables.try_reserve(1).is_err() {
+        if state.libraries.try_reserve(1).is_err() {
             failed.push(name);
             continue;
         }
@@ -503,25 +552,18 @@ fn load_legacy_tools(state: &mut ToolState) {
         // and its edits must finish before OnLoad returns; the tool-loader
         // mutex keeps runtime-side table publication serialized.
         let on_load: OnLoad = unsafe { std::mem::transmute(symbol) };
-        let mut staging = ApiTables::from_functions(&state.tables.functions());
+        let staging = ApiTables::from_functions(&state.tables.functions());
+        let major = u64::from(staging.root.version.major_id);
         let failed_names = failed.iter().map(|name| name.as_ptr()).collect::<Vec<_>>();
         let failed_ptr = if failed_names.is_empty() {
             std::ptr::null()
         } else {
             failed_names.as_ptr()
         };
-        let success = unsafe {
-            on_load(
-                &raw mut staging.root,
-                u64::from(staging.root.version.major_id),
-                failed_names.len() as u64,
-                failed_ptr,
-            )
-        };
-        // A tool can retain the root and child tables after OnUnload. Keep the
-        // storage pinned even when OnLoad fails or supplies an invalid table.
-        if success {
-            if generated::valid(&staging) {
+        let staging = staging
+            .edit(|root| unsafe { on_load(root, major, failed_names.len() as u64, failed_ptr) });
+        if let Some(staging) = staging {
+            if generated::valid(staging) {
                 state.tables.restore(&staging.functions());
                 publish(&state.tables);
             } else {
@@ -534,7 +576,6 @@ fn load_legacy_tools(state: &mut ToolState) {
         } else {
             failed.push(name);
         }
-        state.legacy_tables.push(staging);
     }
 }
 
@@ -546,8 +587,7 @@ pub(crate) fn load() {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let state = guard.get_or_insert_with(|| ToolState {
             tables: ApiTables::new(),
-            profiler_tables: Vec::new(),
-            legacy_tables: Vec::new(),
+            profiler_id: None,
             libraries: Vec::new(),
             registration: None,
             phase: ToolPhase::Inactive,
@@ -556,6 +596,7 @@ pub(crate) fn load() {
             return;
         }
         state.phase = ToolPhase::Loading;
+        PROFILER_QUIESCING.store(false, Ordering::Release);
     }
     let mut guard = STATE
         .lock()
@@ -563,6 +604,12 @@ pub(crate) fn load() {
     let Some(state) = guard.as_mut() else {
         return;
     };
+    // A generation is built from native functions. The registrar reinstalls
+    // the attachment layer before the SDK; feeding the previous SDK wrappers
+    // back into its initializer could make their downstream calls recursive.
+    *PROFILER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     let registered = register_profiler(state);
     let v1_requested = std::env::var("HSA_TOOLS_ROCPROFILER_V1_TOOLS")
         .is_ok_and(|value| !matches!(value.as_str(), "0" | "off" | "false" | "no"));
@@ -572,8 +619,36 @@ pub(crate) fn load() {
     state.phase = ToolPhase::Active;
 }
 
-/// Detaches loaded tools and restores original API function pointers.
-pub(crate) fn unload() {
+/// Stops existing SDK work while the runtime's explicit cleanup window permits
+/// its workers to finish native operations. Public table updates stay closed.
+pub(crate) fn prepare_shutdown(generation: u64) -> crate::ffi::Status {
+    PROFILER_QUIESCING.store(true, Ordering::Release);
+    let guard = STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(state) = guard
+        .as_ref()
+        .filter(|state| state.phase == ToolPhase::Active)
+    else {
+        return crate::ffi::SUCCESS;
+    };
+    if let (Some(library), Some(identifier)) = (&state.registration, state.profiler_id) {
+        let symbol = library.symbol(c"rocprofiler_register_prepare_library_api_table_v2");
+        if symbol.is_null() {
+            return crate::ffi::ERROR;
+        }
+        // SAFETY: The named versioned symbol has the two-identifier C signature.
+        let prepare: Prepare = unsafe { std::mem::transmute(symbol) };
+        if unsafe { prepare(identifier, generation) } > 1 {
+            return crate::ffi::ERROR;
+        }
+    }
+    crate::ffi::SUCCESS
+}
+
+/// Retires the SDK after native queues and callback producers have stopped.
+pub(crate) fn retire_profiler() -> crate::ffi::Status {
+    PROFILER_QUIESCING.store(true, Ordering::Release);
     let mut guard = STATE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -581,7 +656,35 @@ pub(crate) fn unload() {
         .as_mut()
         .filter(|state| state.phase == ToolPhase::Active)
     else {
-        return;
+        return crate::ffi::SUCCESS;
+    };
+    // The lifecycle owner supplies a synchronous native cleanup lease through
+    // retirement and legacy unload, after prepare and native stop succeed.
+    if let (Some(library), Some(identifier)) = (&state.registration, state.profiler_id) {
+        let symbol = library.symbol(c"rocprofiler_register_quiesce_library_api_table_v2");
+        if symbol.is_null() {
+            return crate::ffi::ERROR;
+        }
+        // SAFETY: The v2 symbol uses the same one-identifier C signature.
+        let quiesce: Refresh = unsafe { std::mem::transmute(symbol) };
+        if unsafe { quiesce(identifier) } > 1 {
+            return crate::ffi::ERROR;
+        }
+    }
+    crate::ffi::SUCCESS
+}
+
+/// Detaches loaded tools and restores original API function pointers.
+pub(crate) fn unload() -> crate::ffi::Status {
+    PROFILER_QUIESCING.store(true, Ordering::Release);
+    let mut guard = STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(state) = guard
+        .as_mut()
+        .filter(|state| state.phase == ToolPhase::Active)
+    else {
+        return crate::ffi::SUCCESS;
     };
     for library in state.libraries.iter().rev() {
         let symbol = library.symbol(c"OnUnload");
@@ -600,11 +703,12 @@ pub(crate) fn unload() {
     state.tables.restore(&generated::initial_functions());
     state.libraries.clear();
     state.phase = ToolPhase::Inactive;
+    crate::ffi::SUCCESS
 }
 
 /// The v1 image extension has a different field order from the tool trace
 /// table. Return public trampolines in the extension's own ABI order.
-pub(crate) fn image_extension_table() -> [usize; 14] {
+pub(crate) fn image_extension_table() -> [usize; 15] {
     [
         "hsa_ext_image_get_capability",
         "hsa_ext_image_data_get_info",
@@ -620,12 +724,13 @@ pub(crate) fn image_extension_table() -> [usize; 14] {
         "hsa_ext_image_data_get_info_with_layout",
         "hsa_ext_image_create_with_layout",
         "hsa_ext_sampler_create_v2",
+        "hsa_ext_sampler_create_v3",
     ]
     .map(|name| generated::public_address(name).unwrap_or(0))
 }
 
 /// Returns the AMD loader extension function table.
-pub(crate) fn loader_extension_table() -> [usize; 7] {
+pub(crate) fn loader_extension_table() -> [usize; 9] {
     [
         "hsa_ven_amd_loader_query_host_address",
         "hsa_ven_amd_loader_query_segment_descriptors",
@@ -634,6 +739,8 @@ pub(crate) fn loader_extension_table() -> [usize; 7] {
         "hsa_ven_amd_loader_loaded_code_object_get_info",
         "hsa_ven_amd_loader_code_object_reader_create_from_file_with_offset_size",
         "hsa_ven_amd_loader_iterate_executables",
+        "hsa_ven_amd_loader_code_object_reader_get_load_size",
+        "hsa_ven_amd_loader_executable_load_agent_code_object_at_address",
     ]
     .map(|name| generated::public_address(name).unwrap_or(0))
 }

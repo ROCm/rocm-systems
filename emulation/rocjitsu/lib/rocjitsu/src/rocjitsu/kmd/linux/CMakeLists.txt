@@ -4,7 +4,10 @@
 rj_add_object_library(rocjitsu_kmd
     cwsr.cpp
     events.cpp
+    gpu_alias_ingress.cpp
     guest_kfd.cpp
+    host_calls.cpp
+    host_signal_wait.cpp
     legacy_gpu_vm.cpp
     libc_passthrough.cpp
     linux_kfd.cpp

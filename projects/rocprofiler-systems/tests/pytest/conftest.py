@@ -44,6 +44,7 @@ from rocprofsys import (
     SysRunRunner,
     TestResult,
     ValidationResult,
+    deny_perf_events_supported,
     detect_gpu,
     discover_build_config,
     environment,
@@ -708,6 +709,7 @@ def pytest_runtest_makereport(item, call):
 
     =========================================
     Command: <command>
+    Exit status: <exit code, or the signal that killed the process>
     Environment:
     <environment>
     =========================================
@@ -733,6 +735,9 @@ def pytest_runtest_makereport(item, call):
     if cmd:
         report_output.append(f"{'='*70}")
         report_output.append(f"Command: {cmd}")
+    exit_description = getattr(test_result, "exit_description", None)
+    if exit_description:
+        report_output.append(f"Exit status: {exit_description}")
     test_env = getattr(test_result, "environment", None)
     if isinstance(test_env, environment.TestEnvironment):
         env_lines = test_env.format_layers()
@@ -2581,6 +2586,9 @@ def run_test(
         fail_on_not_found: If True, pytest.fail when binary not found (default: False = skip)
         fail_message: Custom failure message (default: "{runner_type} test failed: {output}")
         no_base_env: If true, don't use the base environment (default: False)
+        deny_perf_events: If true, perf_event_open() fails with EPERM for the launched
+                          processes (seccomp filter), regardless of the host's
+                          perf_event_paranoid. Skips if unsupported (default: False)
         **kwargs: Additional runner-specific arguments (see _FUNCTION_ALLOWED_KWARGS for valid kwargs)
 
     Returns:
@@ -2602,6 +2610,7 @@ def run_test(
         fail_on_not_found: bool = False,
         fail_message: str | None = None,
         no_base_env: bool = False,
+        deny_perf_events: bool = False,
         **kwargs,
     ) -> TestResult:
         filtered_kwargs = _filter_kwargs("run_test", runner_type, **kwargs)
@@ -2611,6 +2620,9 @@ def run_test(
                 f"num_procs={num_procs} was provided but no launcher was set. "
                 f"Pass launcher='<launcher_name>' alongside num_procs."
             )
+
+        if deny_perf_events and not deny_perf_events_supported():
+            pytest.skip("Cannot deny perf_event_open() with seccomp on this system")
 
         if runner_type == "causal" and "causal_mode" not in filtered_kwargs:
             pytest.exit("causal_mode is required for causal tests", returncode=1)
@@ -2672,6 +2684,7 @@ def run_test(
                 num_procs=num_procs,
                 working_directory=working_directory,
                 no_base_env=no_base_env,
+                deny_perf_events=deny_perf_events,
                 **filtered_kwargs,
             )
         except FileNotFoundError:
@@ -2685,6 +2698,8 @@ def run_test(
 
         if not result.success and not fail_on_pass:
             short_msg = fail_message or f"{runner_type} test failed"
+            if result.exit_description:
+                short_msg = f"{short_msg}: {result.exit_description}"
             if skip_on_error:
                 pytest.skip(short_msg)
             else:
@@ -3031,6 +3046,7 @@ def assert_timemory(subtests, tests_dir, request):
         fail_regex: list[str] | None = None,
         skip_on_fail: bool = False,
         fail_message: str | None = None,
+        root: str = "timemory",
     ) -> None:
         with subtests.test(subtest_name):
             timemory_file = result.output_dir / file_name
@@ -3045,6 +3061,7 @@ def assert_timemory(subtests, tests_dir, request):
                 depths=depths,
                 print_output=print_output,
                 timeout=timeout,
+                root=root,
             )
             output = f"Command: {validation.command}\n\n{validation.message}"
             if not validation.is_valid:

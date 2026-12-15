@@ -4,10 +4,10 @@
               CDNA
 
 *****************
-Compute unit (CU)
+Compute Unit (CU)
 *****************
 
-The compute unit (CU) is responsible for executing a user's kernels on
+The Compute Unit (CU) is responsible for executing a user's kernels on
 AMD Instinct™ MI-series GPUs based on CDNA-CDNA4 architectures. All :ref:`wavefronts <desc-wavefront>` of a
 :ref:`workgroup <desc-workgroup>` are scheduled on the same CU.
 

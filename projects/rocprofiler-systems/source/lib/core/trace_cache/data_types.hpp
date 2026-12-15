@@ -17,7 +17,9 @@ class agent_manager;
 namespace rocprofsys::trace_cache
 {
 class metadata_registry;
+template <typename Policy>
 class rocpd_processor_t;
+struct profiler_hub_policy;
 class perfetto_processor_t;
 class unified_memory_processor_t;
 }  // namespace rocprofsys::trace_cache
@@ -40,7 +42,8 @@ enum class format_kind
 {
     rocpd,
     perfetto,
-    unified_memory
+    unified_memory,
+    wall_clock
 };
 
 struct format_t
@@ -66,6 +69,7 @@ struct enabled_formats_t
     [[nodiscard]] bool              is_rocpd_enabled() const;
     [[nodiscard]] bool              is_perfetto_enabled() const;
     [[nodiscard]] bool              is_unified_memory_enabled() const;
+    [[nodiscard]] bool              is_wall_clock_enabled() const;
     [[nodiscard]] std::string       names() const;
 };
 
@@ -84,9 +88,9 @@ struct processor_config_t
 
 struct processor_storage_t
 {
-    std::shared_ptr<rocpd_processor_t>          rocpd_processor;
-    std::shared_ptr<perfetto_processor_t>       perfetto_processor;
-    std::shared_ptr<unified_memory_processor_t> unified_memory_processor;
+    std::shared_ptr<rocpd_processor_t<profiler_hub_policy>> rocpd_processor;
+    std::shared_ptr<perfetto_processor_t>                   perfetto_processor;
+    std::shared_ptr<unified_memory_processor_t>             unified_memory_processor;
 };
 
 using directory_files_t    = std::vector<std::string>;

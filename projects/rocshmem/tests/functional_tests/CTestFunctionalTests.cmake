@@ -191,6 +191,7 @@ set(TEST_signalset 172)
 set(TEST_signalwaituntil 173)
 set(TEST_qp_putnbi_poll 174)
 set(TEST_sdma_putnbi_poll 175)
+set(TEST_signal_ops_on_stream 176)
 set(TEST_tile_put_rowmajor_start_coord 177)
 set(TEST_tile_get_rowmajor_start_coord 178)
 set(TEST_tile_put_wave_rowmajor_start_coord 179)
@@ -209,7 +210,20 @@ set(TEST_tile_put_wave_3d 191)
 set(TEST_tile_get_wave_3d 192)
 set(TEST_tile_put_wave_4d 193)
 set(TEST_tile_get_wave_4d 194)
-set(TEST_signal_ops_on_stream 195)
+set(TEST_tile_put_3d_strided 195)
+set(TEST_tile_get_3d_strided 196)
+set(TEST_tile_put_wg_3d_strided 197)
+set(TEST_tile_get_wg_3d_strided 198)
+set(TEST_tile_put_wave_3d_strided 199)
+set(TEST_tile_get_wave_3d_strided 200)
+set(TEST_tile_put_4d_strided 201)
+set(TEST_tile_get_4d_strided 202)
+set(TEST_tile_put_wg_4d_strided 203)
+set(TEST_tile_get_wg_4d_strided 204)
+set(TEST_tile_put_wave_4d_strided 205)
+set(TEST_tile_get_wave_4d_strided 206)
+set(TEST_host_putmem_signal 207)
+set(TEST_host_putmem_signal_add 208)
 
 # MPI should already be found by the parent CMakeLists.txt
 # Use standard CMake MPI variables set by find_package(MPI)
@@ -1128,12 +1142,16 @@ function(add_coll_tests)
         add_rocshmem_functional_test(NAME alltoall RANKS 2 WORKGROUPS 1 THREADS 64 MAX_MSG_SIZE 512)
         add_rocshmem_functional_test(NAME alltoall RANKS 3 WORKGROUPS 1 THREADS 64 MAX_MSG_SIZE 512)
         add_rocshmem_functional_test(NAME alltoall RANKS 5 WORKGROUPS 1 THREADS 64 MAX_MSG_SIZE 512)
+        # Strided team test to validate team-relative pSync indexing
+        add_rocshmem_functional_test(NAME alltoall RANKS 4 WORKGROUPS 1 THREADS 64 MAX_MSG_SIZE 512 STRIDE 2)
         add_rocshmem_functional_test(NAME teambroadcast RANKS 2 WORKGROUPS 1 THREADS 64 MAX_MSG_SIZE 32768)
         add_rocshmem_functional_test(NAME teambroadcast RANKS 3 WORKGROUPS 1 THREADS 64 MAX_MSG_SIZE 32768)
         add_rocshmem_functional_test(NAME teambroadcast RANKS 5 WORKGROUPS 1 THREADS 64 MAX_MSG_SIZE 32768)
         add_rocshmem_functional_test(NAME fcollect RANKS 2 WORKGROUPS 1 THREADS 64 MAX_MSG_SIZE 32768)
         add_rocshmem_functional_test(NAME fcollect RANKS 3 WORKGROUPS 1 THREADS 64 MAX_MSG_SIZE 32768)
         add_rocshmem_functional_test(NAME fcollect RANKS 5 WORKGROUPS 1 THREADS 64 MAX_MSG_SIZE 32768)
+        # Strided team test to validate team-relative pSync indexing
+        add_rocshmem_functional_test(NAME fcollect RANKS 4 WORKGROUPS 1 THREADS 64 MAX_MSG_SIZE 32768 STRIDE 2)
         add_rocshmem_functional_test(NAME teamreduction RANKS 2 WORKGROUPS 1 THREADS 64 MAX_MSG_SIZE 32768)
         add_rocshmem_functional_test(NAME teamreducescatter RANKS 2 WORKGROUPS 1 THREADS 64 MAX_MSG_SIZE 32768)
     end_test_group()
@@ -1153,6 +1171,11 @@ function(add_coll_tests)
         add_rocshmem_functional_test(NAME reducescatter_wave RANKS 2 WORKGROUPS 1 MAX_MSG_SIZE 32768 NUM_WF 1)
         add_rocshmem_functional_test(NAME reducescatter_wave RANKS 4 WORKGROUPS 1 MAX_MSG_SIZE 32768 NUM_WF 1)
         add_rocshmem_functional_test(NAME reducescatter_wave RANKS 8 WORKGROUPS 1 MAX_MSG_SIZE 32768 NUM_WF 1)
+        # Multi-wave tests (NUM_WF 4) to exercise multi-wave code paths
+        add_rocshmem_functional_test(NAME broadcast_wave RANKS 2 WORKGROUPS 1 MAX_MSG_SIZE 32768 NUM_WF 4)
+        add_rocshmem_functional_test(NAME alltoall_wave RANKS 2 WORKGROUPS 1 MAX_MSG_SIZE 512 NUM_WF 4)
+        add_rocshmem_functional_test(NAME fcollect_wave RANKS 2 WORKGROUPS 1 MAX_MSG_SIZE 32768 NUM_WF 4)
+        add_rocshmem_functional_test(NAME reduce_wave RANKS 2 WORKGROUPS 1 MAX_MSG_SIZE 32768 NUM_WF 4)
     end_test_group()
 endfunction()
 
@@ -1304,8 +1327,8 @@ function(add_other_tests)
             ENV_VARS "ROCSHMEM_MAX_NUM_CONTEXTS=1024")
     end_test_group()
 
-    # Fence tests - don't work with RO backend (AIROCSHMEM-418)
-    begin_test_group(CATEGORY "FENCE" TIER full BACKENDS "ipc;gda" GPUS "all")
+    # Fence tests
+    begin_test_group(CATEGORY "FENCE" TIER full BACKENDS "all" GPUS "all")
         add_rocshmem_functional_test(NAME fence_putwavesignal RANKS 2 WORKGROUPS 1 NUM_WF 1 MAX_MSG_SIZE 1048576)
         add_rocshmem_functional_test(NAME fence_putwavesignal RANKS 2 WORKGROUPS 8 THREADS 256 MAX_MSG_SIZE 1048576)
         add_rocshmem_functional_test(NAME fence_putwavesignal RANKS 2 WORKGROUPS 32 THREADS 1024 MAX_MSG_SIZE 65536)
@@ -1431,6 +1454,23 @@ function(add_tile_tests)
         add_rocshmem_functional_test(NAME tile_get_wave_4d RANKS 2 WORKGROUPS 1 NUM_WF 4)
     end_test_group()
 
+    # 3D and 4D strided tile RMA tests: 3D pads rows and planes (contiguous
+    # runs), 4D uses an innermost stride of 2 (element-wise transfers)
+    begin_test_group(CATEGORY "TILE;RMA;ND" TIER comprehensive BACKENDS "ipc;gda" GPUS "all")
+        add_rocshmem_functional_test(NAME tile_put_3d_strided      RANKS 2 WORKGROUPS 1 THREADS 1)
+        add_rocshmem_functional_test(NAME tile_get_3d_strided      RANKS 2 WORKGROUPS 1 THREADS 1)
+        add_rocshmem_functional_test(NAME tile_put_wg_3d_strided   RANKS 2 WORKGROUPS 4 NUM_WF 16)
+        add_rocshmem_functional_test(NAME tile_get_wg_3d_strided   RANKS 2 WORKGROUPS 4 NUM_WF 16)
+        add_rocshmem_functional_test(NAME tile_put_wave_3d_strided RANKS 2 WORKGROUPS 1 NUM_WF 4)
+        add_rocshmem_functional_test(NAME tile_get_wave_3d_strided RANKS 2 WORKGROUPS 1 NUM_WF 4)
+        add_rocshmem_functional_test(NAME tile_put_4d_strided      RANKS 2 WORKGROUPS 1 THREADS 1)
+        add_rocshmem_functional_test(NAME tile_get_4d_strided      RANKS 2 WORKGROUPS 1 THREADS 1)
+        add_rocshmem_functional_test(NAME tile_put_wg_4d_strided   RANKS 2 WORKGROUPS 4 NUM_WF 16)
+        add_rocshmem_functional_test(NAME tile_get_wg_4d_strided   RANKS 2 WORKGROUPS 4 NUM_WF 16)
+        add_rocshmem_functional_test(NAME tile_put_wave_4d_strided RANKS 2 WORKGROUPS 1 NUM_WF 4)
+        add_rocshmem_functional_test(NAME tile_get_wave_4d_strided RANKS 2 WORKGROUPS 1 NUM_WF 4)
+    end_test_group()
+
     # Tile collective tests (broadcast and allgather)
     # NUM_WF 1: wg_size is set at runtime to 1 * GPU's wave-front size
     begin_test_group(CATEGORY "TILE;COLLECTIVE;BROADCAST" TIER comprehensive BACKENDS "ipc;gda" GPUS "all")
@@ -1531,6 +1571,20 @@ function(add_host_tests)
         add_rocshmem_functional_test(NAME host_wait_until_some_status RANKS 2 WORKGROUPS 1 THREADS 1
             ENV_VARS "ROCSHMEM_TEST_UUID=1")
     end_test_group()
+
+    # Host put-with-signal - verbs host transport only. putmem_signal, signal
+    # set/add and signal query are implemented only on the verbs host path (see
+    # HostInterface::putmem_signal), so these run over the GDA backend with
+    # ROCSHMEM_HOST_TRANSPORT=verbs and require a USE_HOST_VERBS build and an
+    # RDMA-capable NIC.
+    if(USE_HOST_VERBS)
+        begin_test_group(CATEGORY "HOST;SIGNAL" TIER comprehensive BACKENDS "gda" GPUS "all")
+            add_rocshmem_functional_test(NAME host_putmem_signal     RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 65536
+                ENV_VARS "ROCSHMEM_TEST_UUID=1;ROCSHMEM_HOST_TRANSPORT=verbs")
+            add_rocshmem_functional_test(NAME host_putmem_signal_add RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 65536
+                ENV_VARS "ROCSHMEM_TEST_UUID=1;ROCSHMEM_HOST_TRANSPORT=verbs")
+        end_test_group()
+    endif()
 endfunction()
 
 ###############################################################################

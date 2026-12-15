@@ -766,10 +766,10 @@ def test_load_pc_sampling_data_missing_or_empty_sources_return_empty() -> None:
     """Absent tool data and empty buffer records both yield empty frames."""
     workload = SimpleNamespace(filter_kernel_ids=[])
 
-    assert load_pc_sampling_data(workload, "count", None).empty
+    assert load_pc_sampling_data(workload, None).empty
 
     workload.filter_kernel_ids = [0, 1, 2]
-    assert load_pc_sampling_data(workload, "count", None).empty
+    assert load_pc_sampling_data(workload, None).empty
 
     empty_records = load_pc_sample_records({
         "buffer_records": {
@@ -792,275 +792,12 @@ def test_load_pc_sampling_data_out_of_bounds_kernel_warns(monkeypatch) -> None:
     }
 
     workload.filter_kernel_ids = [99]
-    result = load_pc_sampling_data(workload, "count", [tool_data])
+    result = load_pc_sampling_data(workload, [tool_data])
 
     mock_warning.assert_called()
     call_args_str = str(mock_warning.call_args)
     assert "out of bounds" in call_args_str or "99" in call_args_str
     assert result.empty
-
-
-# ---------------------------------------------------------------------------
-# Torch operator pattern matching (fnmatch glob)
-# ---------------------------------------------------------------------------
-
-H3 = "nn.Module.Net.forward/torch.nn.functional.relu/torch.relu"
-H2 = "nn.Module.Net.forward/torch.nn.functional.conv2d"
-H1 = "torch.relu"
-
-
-def test_all_keyword():
-    """'all' maps to '**' and matches every hierarchy."""
-    from utils.parser import torch_operator_pattern_matches as m
-
-    assert m("all", H3)
-    assert m("all", H2)
-    assert m("all", H1)
-    assert not m("all", "")
-
-
-def test_bare_pattern_requires_exact_match():
-    """A pattern without wildcards matches only when equal to the full target."""
-    from utils.parser import torch_operator_pattern_matches as m
-
-    assert m("torch.relu", H1)
-    assert not m("torch.relu", H3)
-    assert not m("torch.nn.functional.conv2d", H2)
-    assert not m("relu", H3)
-    assert not m("forward", H3)
-    assert not m("sigmoid", H3)
-
-
-def test_substring_wildcard_pattern():
-    """``*`` matches any run of characters, including ``/``."""
-    from utils.parser import torch_operator_pattern_matches as m
-
-    assert m("*torch.relu", H3)
-    assert m("*torch.*", H3)
-    assert m("*relu", H3)
-    assert m("*conv*", H2)
-    assert m("*relu*", H3)
-    assert not m("conv*", H2)
-    assert not m("sigm*", H3)
-
-
-def test_hierarchy_glob():
-    """Patterns with '/' match across multiple hierarchy components."""
-    from utils.parser import torch_operator_pattern_matches as m
-
-    assert m("nn.Module.Net.forward/*/torch.relu", H3)
-    assert m("*/torch.nn.functional.conv2d", H2)
-    assert not m("nn.Module.Net.forward/torch.relu", H3)
-
-
-def test_leading_slash_is_cosmetic():
-    """A leading ``/`` in the pattern is stripped before matching."""
-    from utils.parser import torch_operator_pattern_matches as m
-
-    assert m("/nn.Module.Net.forward/*/torch.relu", H3)
-    assert m("/torch.relu", H1)
-
-
-def test_trailing_slash_is_cosmetic():
-    """A trailing ``/`` in the pattern is stripped before matching."""
-    from utils.parser import torch_operator_pattern_matches as m
-
-    assert not m("nn.Module.Net.forward/", H3)
-    assert m("torch.relu/", H1)
-
-
-def test_regex_not_supported():
-    """Regex syntax has no special meaning; treated as literal glob text."""
-    from utils.parser import torch_operator_pattern_matches as m
-
-    assert not m("relu|conv2d", H3)
-    assert not m("^torch\\.relu$", H3)
-    assert not m("not:relu", H3)
-    assert not m("2:functional", H3)
-
-
-def test_empty_inputs():
-    """Empty pattern or operator_name returns False."""
-    from utils.parser import torch_operator_pattern_matches as m
-
-    assert not m("", H3)
-    assert not m("relu", "")
-    assert not m("", "")
-
-
-def test_slash_only_markers():
-    """Scope-marker-only tokens should not match any hierarchy."""
-    from utils.parser import torch_operator_pattern_matches as m
-
-    assert not m("/", H3)
-    assert not m("//", H3)
-
-
-# -- Additional coverage (xuchen #26) ----------------------------------------
-
-
-def test_double_star_explicit():
-    """'**' matches any hierarchy depth."""
-    from utils.parser import torch_operator_pattern_matches as m
-
-    assert m("**", H3)
-    assert m("**", H2)
-    assert m("**", H1)
-    assert m("**", "a/b/c/d/e")
-    assert not m("**", "")
-
-
-def test_single_char_wildcard():
-    """``?`` matches exactly one character."""
-    from utils.parser import torch_operator_pattern_matches as m
-
-    assert m("*torch.rel?", H3)
-    assert m("*torch.?elu", H3)
-    assert not m("torch.?", H3)
-    assert not m("?", H1)
-    assert m("*torch.nn.functional.conv?d", H2)
-
-
-def test_long_hierarchy():
-    """Patterns apply to deeply nested hierarchies."""
-    from utils.parser import torch_operator_pattern_matches as m
-
-    deep = "/".join([f"level{i}" for i in range(20)])
-    assert m("*level19", deep)
-    assert m("*19", deep)
-    assert m("*/level19", deep)
-    assert m("all", deep)
-    assert not m("level0", deep)
-    assert m("*level0*", deep)
-
-
-def test_long_component_names():
-    """Patterns apply to components with long names."""
-    from utils.parser import torch_operator_pattern_matches as m
-
-    long_name = "a" * 500
-    hierarchy = f"root/{long_name}"
-    assert m(f"*{long_name}", hierarchy)
-    assert m("*a*", hierarchy)
-    assert not m("a*", hierarchy)
-    assert not m("b*", hierarchy)
-
-
-def test_special_characters_in_names():
-    """Dots and underscores are treated literally."""
-    from utils.parser import torch_operator_pattern_matches as m
-
-    h = "nn.Module._internal/torch.nn.functional.conv2d"
-    assert m("*torch.nn.functional.conv2d", h)
-    assert m("*conv2d", h)
-    assert m("nn.Module._internal/*", h)
-    assert not m("nn_Module._internal/*", h)
-
-
-def test_bracket_glob_pattern():
-    """Character classes ``[abc]`` are supported."""
-    from utils.parser import torch_operator_pattern_matches as m
-
-    assert m("*torch.rel[uv]", H3)
-    assert not m("*torch.rel[ab]", H3)
-
-
-def test_single_component_hierarchy():
-    """A single-component target matches an equal bare pattern."""
-    from utils.parser import torch_operator_pattern_matches as m
-
-    assert m("torch.relu", "torch.relu")
-    assert m("*relu", "torch.relu")
-    assert m("torch.*", "torch.relu")
-    assert not m("*/torch.relu", "torch.relu")
-
-
-def test_whitespace_only_pattern():
-    """Whitespace-only patterns normalize to empty and return False."""
-    from utils.parser import torch_operator_pattern_matches as m
-
-    assert not m("   ", H3)
-    assert not m("\t", H3)
-
-
-def test_star_pattern_matches_all():
-    """``*`` matches any non-empty target."""
-    from utils.parser import torch_operator_pattern_matches as m
-
-    assert m("*", H3)
-    assert m("*", H2)
-    assert m("*", H1)
-    assert m("*", "a/b/c/d/e")
-    assert not m("*", "")
-
-
-def test_star_normalize_equivalence():
-    """``"all"`` and ``"*"`` both match any non-empty target."""
-    from utils.parser import torch_operator_pattern_matches as m
-
-    assert m("all", H3)
-    assert m("*", H3)
-
-
-def test_case_sensitivity():
-    """Pattern matching is case-sensitive."""
-    from utils.parser import torch_operator_pattern_matches as m
-
-    assert not m("Torch.Relu", H3)
-    assert not m("TORCH.RELU", H3)
-    assert not m("ALL", H3)
-    assert m("all", H3)
-
-
-def test_all_keyword_case_sensitive():
-    """The ``"all"`` alias is case-sensitive; other casings are literal."""
-    from utils.parser import torch_operator_pattern_matches as m
-
-    assert m("all", H3)
-    assert not m("ALL", H3)
-    assert not m("All", H3)
-
-
-def test_consecutive_slashes_in_target():
-    """Consecutive slashes in the target are treated literally."""
-    from utils.parser import torch_operator_pattern_matches as m
-
-    h = "a//b///torch.relu"
-    assert m("*torch.relu", h)
-    assert m("*relu", h)
-
-
-def test_dots_in_patterns():
-    """Dots are treated literally, not as regex wildcards."""
-    from utils.parser import torch_operator_pattern_matches as m
-
-    assert m("*torch.relu", H3)
-    assert not m("*torchXrelu", H3)
-    h = "root/torchXrelu"
-    assert not m("*torch.relu", h)
-    assert m("*torchXrelu", h)
-
-
-def test_pattern_with_spaces():
-    """Spaces are treated literally."""
-    from utils.parser import torch_operator_pattern_matches as m
-
-    h = "module/ spaced op /torch.relu"
-    assert m("*torch.relu", h)
-    assert not m(" spaced op ", h)
-    assert m("* spaced op */*", h)
-
-
-def test_colons_in_operator_names():
-    """Colons are treated literally."""
-    from utils.parser import torch_operator_pattern_matches as m
-
-    h = "nn.Module/aten::relu_"
-    assert m("*aten::relu_", h)
-    assert m("*relu_", h)
-    assert m("*aten::*", h)
-    assert not m("*relu", h)
-    assert not m("*torch.relu", h)
 
 
 # =============================================================================
@@ -1074,16 +811,16 @@ class TestCorrectSysInfo:
     def test_single_pair_overrides_spec(self, monkeypatch) -> None:
         """One name:value pair updates the spec object and the returned frame."""
         mspec = make_mi350_machine_specs(monkeypatch)
-        sys_info = correct_sys_info(mspec, "num_xcd:4")
+        sys_info = correct_sys_info(mspec, ["num_xcd:4"])
 
         assert mspec.num_xcd == "4"
         assert len(sys_info) == 1
         assert sys_info["num_xcd"].item() == "4"
 
     def test_multiple_pairs_override_every_spec(self, monkeypatch) -> None:
-        """Comma-separated pairs are all applied."""
+        """Every pair is applied."""
         mspec = make_mi350_machine_specs(monkeypatch)
-        sys_info = correct_sys_info(mspec, "num_xcd:4,cu_per_gpu:64")
+        sys_info = correct_sys_info(mspec, ["num_xcd:4", "cu_per_gpu:64"])
 
         assert sys_info["num_xcd"].item() == "4"
         assert sys_info["cu_per_gpu"].item() == "64"
@@ -1091,7 +828,7 @@ class TestCorrectSysInfo:
     def test_surrounding_whitespace_is_stripped(self, monkeypatch) -> None:
         """Spaces around names and values do not break the override."""
         sys_info = correct_sys_info(
-            make_mi350_machine_specs(monkeypatch), " num_xcd : 4 , cu_per_gpu:64 "
+            make_mi350_machine_specs(monkeypatch), [" num_xcd : 4 ", "cu_per_gpu:64"]
         )
 
         assert sys_info["num_xcd"].item() == "4"
@@ -1104,31 +841,21 @@ class TestCorrectSysInfo:
         analysis_base.initalize_runs() reads sys_info["ip_blocks"] straight
         after the correction, so dropping columns here would break analysis.
         """
-        sys_info = correct_sys_info(make_mi350_machine_specs(monkeypatch), "num_xcd:4")
+        mspec = make_mi350_machine_specs(monkeypatch)
+        sys_info = correct_sys_info(mspec, ["num_xcd:4"])
 
         assert sys_info["ip_blocks"].item().startswith("SQ|LDS|")
         assert sys_info["gpu_arch"].item() == "gfx950"
         assert sys_info["gpu_model"].item() == "MI350"
         assert sys_info["total_l2_chan"].item() == "128"
 
-    def test_fragment_without_separator_is_ignored(self, monkeypatch) -> None:
-        """A fragment with no ':' is skipped; valid pairs still apply."""
-        mspec = make_mi350_machine_specs(monkeypatch)
-        sys_info = correct_sys_info(mspec, "num_xcd:4,garbage")
-
-        assert sys_info["num_xcd"].item() == "4"
-        assert sys_info["cu_per_gpu"].item() == "256"
-
-    def test_value_keeps_everything_after_the_first_colon(self, monkeypatch) -> None:
-        """Only the first ':' separates name from value."""
-        sys_info = correct_sys_info(
-            make_mi350_machine_specs(monkeypatch), "command:./vcopy -n 1:2"
-        )
-
-        assert sys_info["command"].item() == "./vcopy -n 1:2"
-
-    def test_unknown_spec_name_errors_and_exits(self, monkeypatch) -> None:
-        """An unknown spec name reports the name and aborts."""
+    @pytest.mark.parametrize(
+        "pair",
+        ["not_a_spec:1", "num_xcd", "num_xcd:4,cu_per_gpu:64"],
+        ids=["unknown_name", "no_colon", "comma_separated_pairs"],
+    )
+    def test_invalid_pair_errors_and_exits(self, monkeypatch, pair) -> None:
+        """A pair without exactly one ':' or with an unknown name aborts."""
         error_calls = []
 
         def record_and_exit(*args, **_kwargs):
@@ -1140,7 +867,7 @@ class TestCorrectSysInfo:
         )
 
         with pytest.raises(SystemExit):
-            correct_sys_info(make_mi350_machine_specs(monkeypatch), "not_a_spec:1")
+            correct_sys_info(make_mi350_machine_specs(monkeypatch), [pair])
 
-        assert "not_a_spec" in str(error_calls[0])
-        assert "--specs" in str(error_calls[0])
+        assert pair in str(error_calls[0])
+        assert "sysinfo.csv" in str(error_calls[0])

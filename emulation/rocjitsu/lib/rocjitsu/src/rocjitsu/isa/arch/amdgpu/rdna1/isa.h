@@ -7,6 +7,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/decoder.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/operand_types.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rdna_isa_base.h"
+#include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/isa_traits.h"
 #include "util/bitfield.h"
 
@@ -81,16 +82,14 @@ struct Isa : amdgpu::RdnaIsaBase {
   using OperandType = rdna1::OperandType;
   using StatusReg = rdna1::StatusReg;
 
-  // SIMD fast-path traits — consumed by AmdgpuIsaOperand<Isa> in
-  // rocjitsu/isa/isa_operand_simd_inl.h. Definitions live in this arch's
-  // operand.cpp; bodies forward to the anonymous-namespace helpers.
+  // Classify decoded operands for direct VGPR and bulk lane access.
   static std::optional<uint32_t> resolved_vgpr_offset(OperandType opr_type, int ev);
-  static bool simd_capable_value(OperandType opr_type, int ev);
+  static bool supports_bulk_access_value(OperandType opr_type, int ev);
 };
 
 } // namespace rdna1
 
-template <> struct IsaTrait<ROCJITSU_CODE_ARCH_RDNA1> {
+template <> struct IsaTrait<rocjitsu::IsaFamily::Rdna1> {
   using type = rdna1::Isa;
 };
 

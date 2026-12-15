@@ -57,13 +57,16 @@ HIPFILE_API void hipFileStatsCloseContext(hipFileStatsContext_t *context);
 HIPFILE_API hipFileStatsError_t hipFileStatsConnectToTargetProcess(hipFileStatsContext_t *context);
 
 /**
- * @brief Poll the target process for updated statistics
+ * @brief Check whether the target process has exited
  * @param[in] context Stats context handle
- * @param[in] block Whether to block until the target process completes
- * @return #hipFileStatsSuccess on success, error code otherwise
+ * @param[in] block Whether to wait until the target process exits
+ * @return #hipFileStatsSuccess if the target process has exited, error code
+ *         otherwise
  *
- * Polls the target process for completion.
- * If block is true, waits indefinitely.
+ * If block is true, waits indefinitely for the target process to exit. If
+ * block is false, returns immediately, with
+ * #hipFileStatsTargetProcessNotAccessible if the target process is still
+ * running.
  */
 HIPFILE_API hipFileStatsError_t hipFileStatsPollTargetProcess(const hipFileStatsContext_t *context,
                                                               bool                         block);
