@@ -9,6 +9,8 @@ native bindings) to be built, and don't spawn a subprocess.
 
 import importlib.util
 import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -277,3 +279,48 @@ def test_parse_args_combined_flags():
     assert opts.label == ["args", "line"]
     assert opts.function_include == ["foo", "bar"]
     assert opts.trace_c is False
+
+
+# =============================================================================
+# exit status of the profiled script
+# =============================================================================
+
+
+@pytest.mark.parametrize(
+    "code, expected",
+    [(None, 0), (0, 0), (3, 3), ("fatal message", 1)],
+)
+def test_exit_status_follows_interpreter_rules(code, expected, capsys):
+    assert rocprofsys_main.exit_status(SystemExit(code)) == expected
+    assert ("fatal message" in capsys.readouterr().err) == isinstance(code, str)
+
+
+@pytest.fixture
+def rocprof_sys_python():
+    exe = shutil.which("rocprof-sys-python")
+    if exe is None:
+        pytest.skip("rocprof-sys-python is not on PATH")
+    return exe
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        ("pass", 0),
+        ("import sys; sys.exit(3)", 3),
+        ("raise RuntimeError('boom')", 1),
+    ],
+)
+def test_script_exit_status_is_propagated(rocprof_sys_python, tmp_path, body, expected):
+    script = tmp_path / "script.py"
+    script.write_text(body + "\n")
+    result = subprocess.run(
+        [rocprof_sys_python, "--", str(script)],
+        check=False,
+        cwd=tmp_path,
+        env={**os.environ, "ROCPROFSYS_OUTPUT_PATH": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert result.returncode == expected, result.stdout + result.stderr
