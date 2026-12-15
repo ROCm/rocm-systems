@@ -38,6 +38,9 @@ extern int g_envCtaPolicy;  // UNDRIVEN
 extern std::function<ncclResult_t(const ncclComm_t, int*)> g_commCount;
 extern std::function<ncclResult_t(const ncclComm_t, int*)> g_commUserRank;
 
+// rcclFp8RsWidenScratch (init.cc): the fp8 widened ReduceScatter's persistent scratch. Fails loudly by default.
+extern std::function<ncclResult_t(struct ncclComm*, size_t, float**)> g_rcclFp8RsWidenScratch;
+
 // Restore every comm_fakes seam to its default. Call from a fixture TearDown.
 void ResetCommFakes();
 
