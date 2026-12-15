@@ -10,14 +10,29 @@
 #include "util/dynamic_loader.h"
 
 #include <cassert>
+#include <cerrno>
 #include <dlfcn.h>
+#include <sys/mman.h>
 
 namespace rocjitsu {
 
-void LibcPassthrough::resolve() {
-  if (initialized_)
-    return;
+auto resolve_host_realpath() -> decltype(LibcPassthrough::realpath_fn) {
+#if defined(__GLIBC__)
+  // On older glibc, unversioned RTLD_NEXT can return the compatibility ABI
+  // that rejects a null output buffer. Newer architectures have a later base
+  // version and only one realpath implementation.
+  if (auto *symbol = dlvsym(RTLD_NEXT, "realpath", "GLIBC_2.3")) {
+    return reinterpret_cast<decltype(LibcPassthrough::realpath_fn)>(symbol);
+  }
+#endif
+  return util::lookup_symbol<decltype(LibcPassthrough::realpath_fn)>(RTLD_NEXT, "realpath");
+}
 
+void LibcPassthrough::resolve() {
+  std::call_once(initialization_once_, &LibcPassthrough::resolve_once, this);
+}
+
+void LibcPassthrough::resolve_once() {
   auto *handle = RTLD_NEXT;
   openat = util::lookup_symbol<decltype(openat)>(handle, "openat");
   close = util::lookup_symbol<decltype(close)>(handle, "close");
@@ -68,33 +83,39 @@ void LibcPassthrough::resolve() {
   constexpr int stat_version = 0;
 #endif
 #if defined(_STAT_VER) || defined(__x86_64__) || defined(__aarch64__)
-  if (!stat && xstat_fn)
+  if (!stat && xstat_fn) {
     stat = [](const char *path, struct stat *buf) {
       return libc_passthrough().xstat_fn(stat_version, path, buf);
     };
-  if (!lstat && lxstat_fn)
+  }
+  if (!lstat && lxstat_fn) {
     lstat = [](const char *path, struct stat *buf) {
       return libc_passthrough().lxstat_fn(stat_version, path, buf);
     };
-  if (!fstat_fn && fxstat_fn)
+  }
+  if (!fstat_fn && fxstat_fn) {
     fstat_fn = [](int fd, struct stat *buf) {
       return libc_passthrough().fxstat_fn(stat_version, fd, buf);
     };
-  if (!stat64_fn && xstat64_fn)
+  }
+  if (!stat64_fn && xstat64_fn) {
     stat64_fn = [](const char *path, struct stat64 *buf) {
       return libc_passthrough().xstat64_fn(stat_version, path, buf);
     };
-  if (!lstat64_fn && lxstat64_fn)
+  }
+  if (!lstat64_fn && lxstat64_fn) {
     lstat64_fn = [](const char *path, struct stat64 *buf) {
       return libc_passthrough().lxstat64_fn(stat_version, path, buf);
     };
-  if (!fstat64_fn && fxstat64_fn)
+  }
+  if (!fstat64_fn && fxstat64_fn) {
     fstat64_fn = [](int fd, struct stat64 *buf) {
       return libc_passthrough().fxstat64_fn(stat_version, fd, buf);
     };
+  }
 #endif
   readlink_fn = util::lookup_symbol<decltype(readlink_fn)>(handle, "readlink");
-  realpath_fn = util::lookup_symbol<decltype(realpath_fn)>(handle, "realpath");
+  realpath_fn = resolve_host_realpath();
   realpath_chk_fn = util::lookup_symbol<decltype(realpath_chk_fn)>(handle, "__realpath_chk");
   fork = util::lookup_symbol<decltype(fork)>(handle, "fork");
   getsockname = util::lookup_symbol<decltype(getsockname)>(handle, "getsockname");
@@ -135,7 +156,7 @@ void LibcPassthrough::resolve() {
   // resolved. In release builds the asserts disappear, so the boolean must not
   // claim readiness while any later call would dereference a null function
   // pointer.
-  initialized_ =
+  const bool initialized =
       openat && close && read && write && ioctl && syscall && mmap && munmap && mprotect &&
       madvise && memfd_create && dup && dup2 && dup3 && fcntl && fopen && freopen && opendir &&
       readdir && closedir && stat && lstat && access && fstat_fn && readlink_fn && realpath_fn &&
@@ -143,7 +164,8 @@ void LibcPassthrough::resolve() {
       getrandom && prlimit && ftruncate && fallocate && socketpair && bind && epoll_ctl && prctl &&
       epoll_create1 && eventfd && epoll_wait && accept4 && getsockopt && setsockopt && socket &&
       connect && listen && execve && setsid && waitpid && poll && clone && exit_immediately;
-  assert(initialized_);
+  initialized_.store(initialized, std::memory_order_release);
+  assert(initialized);
 }
 
 LibcPassthrough &libc_passthrough() {
@@ -151,18 +173,32 @@ LibcPassthrough &libc_passthrough() {
   return real;
 }
 
-int host_pidfd_open(pid_t pid, unsigned int flags) {
+int create_scratch_fd(const char *name) {
   const auto &host = libc_passthrough();
-  if (host.pidfd_open)
-    return host.pidfd_open(pid, flags);
-  auto call = host.syscall ? host.syscall : ::syscall;
-  return call(SYS_pidfd_open, static_cast<long>(pid), static_cast<unsigned long>(flags));
+  const int fd = host_call(host.memfd_create, ::memfd_create, name, MFD_CLOEXEC);
+  if (fd >= 0 || errno != ENOSYS) {
+    return fd;
+  }
+  // Lease files, DRM handles and proc snapshots only need a private regular
+  // file. O_EXCL prevents even a holder from linking the unnamed inode.
+  const int scratch = host_call(host.openat, ::openat, AT_FDCWD, "/dev/shm",
+                                O_TMPFILE | O_EXCL | O_RDWR | O_CLOEXEC, 0600);
+  // The owner reopens the lease through /proc/self/fd. Restore owner access
+  // even if the application masks it during creation.
+  if (scratch >= 0 && fchmod(scratch, 0600) < 0) {
+    const int error = errno;
+    host_close_fd(scratch);
+    errno = error;
+    return -1;
+  }
+  return scratch;
 }
 
 int host_close_range(unsigned int first, unsigned int last, int flags) {
   const auto &host = libc_passthrough();
-  if (host.close_range)
+  if (host.close_range) {
     return host.close_range(first, last, flags);
+  }
   auto call = host.syscall ? host.syscall : ::syscall;
   return call(SYS_close_range, static_cast<unsigned long>(first), static_cast<unsigned long>(last),
               static_cast<long>(flags));
@@ -170,8 +206,9 @@ int host_close_range(unsigned int first, unsigned int last, int flags) {
 
 ssize_t host_getdents64(int fd, void *buffer, size_t size) {
   const auto &host = libc_passthrough();
-  if (host.getdents64)
+  if (host.getdents64) {
     return host.getdents64(fd, buffer, size);
+  }
   auto call = host.syscall ? host.syscall : ::syscall;
   return call(SYS_getdents64, static_cast<long>(fd), buffer, size);
 }

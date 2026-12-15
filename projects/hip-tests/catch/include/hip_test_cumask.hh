@@ -23,23 +23,9 @@
 
 namespace HipTest {
 
-// Queue-level CU mask enforcement is not supported on all targets.
-// gfx1250/gfx1251: CP firmware does not load COMPUTE_STATIC_THREAD_MGMT_SEn
-// from MQD, so hipExtStreamCreateWithCUMask has no hardware effect.
-// TODO(SWDEV-XXXXXX): track gfx1250/gfx1251 queue-level CU mask limitation
-inline bool isCuMaskEnforcementSupported(int device = -1) {
-#if HT_NVIDIA
-  return false;
-#elif HT_AMD
-  if (device < 0) {
-    HIP_CHECK(hipGetDevice(&device));
-  }
-  hipDeviceProp_t props{};
-  HIP_CHECK(hipGetDeviceProperties(&props, device));
-  std::string arch(props.gcnArchName);
-  auto pos = arch.find(':');
-  if (pos != std::string::npos) arch.resize(pos);
-  if (arch == "gfx1250" || arch == "gfx1251") return false;
+// Queue-level CU mask enforcement is only available on the AMD platform.
+inline bool isCuMaskEnforcementSupported() {
+#if HT_AMD
   return true;
 #else
   return false;
@@ -147,8 +133,8 @@ struct SmidTopology {
     uint32_t sa = rem / cus_per_sa;
     uint32_t wgp = rem % cus_per_sa;
 
-    // gfx1250 packing: xcc(4) << 9 | se(4) << 5 | sa(1) << 4 | wgp(4)
-    // Other architectures will need their own encoding added here.
+    // Placeholder packing: xcc(4) << 9 | se(4) << 5 | sa(1) << 4 | wgp(4)
+    // Each architecture needs its own measured encoding added here.
     return (xcc << 9) | (se << 5) | (sa << 4) | wgp;
   }
 
@@ -166,35 +152,22 @@ struct SmidTopology {
   }
 };
 
-// Returns topology for the current device, or nullopt if the architecture's
-// SMID encoding is not yet characterized.
+// Returns topology for the given device, or nullopt if the architecture's
+// SMID encoding is not yet characterized. Callers fall back to probing.
+//
+// No architecture is characterized yet. gfx1250 was measured and does not fit
+// the linear model above:
+//  - __smid() is (se << 5) | (sa << 4) | wgp with no XCC field, wgp in 0..8.
+//  - The driver maps mask bits CU-major and interleaved across XCCs
+//    (bit i -> XCC i % 8, then SE, then SH, then CU), not XCC-major.
+//  - Harvested CUs are placed by the hardware, so a logical CU index can be a
+//    different physical WGP on different XCCs.
+//  - An SE whose mask is all zero on an XCC runs unrestricted on that XCC.
+// TODO: Add encodings for gfx942, gfx950, gfx1100, gfx1101, gfx1250
+// after running smid_decode probes on those targets.
 inline std::optional<SmidTopology> getSmidTopology(int device = -1) {
-#if HT_AMD
-  if (device < 0) {
-    HIP_CHECK(hipGetDevice(&device));
-  }
-  hipDeviceProp_t props{};
-  HIP_CHECK(hipGetDeviceProperties(&props, device));
-  std::string arch(props.gcnArchName);
-  auto pos = arch.find(':');
-  if (pos != std::string::npos) arch.resize(pos);
-
-  // gfx1250: 8 XCC, 2 SE/XCC, 2 SA/SE, 8 WGP/SA (some harvested)
-  // SMID packing: xcc(4)<<9 | se(4)<<5 | sa(1)<<4 | wgp(4)
-  if (arch == "gfx1250") {
-    int totalCUs = props.multiProcessorCount;
-    int wgp_per_sa = totalCUs / (8 * 2 * 2);
-    if (wgp_per_sa < 1) wgp_per_sa = 8;
-    return SmidTopology{8, 2, 2, wgp_per_sa};
-  }
-
-  // TODO: Add encodings for gfx942, gfx950, gfx1100, gfx1101
-  // after running smid_decode probes on those targets.
-
+  static_cast<void>(device);
   return std::nullopt;
-#else
-  return std::nullopt;
-#endif
 }
 
 }  // namespace CuMask

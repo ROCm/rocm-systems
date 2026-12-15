@@ -13,7 +13,7 @@
  *
  * Tests:
  *   1. HalfMask       — first half of CUs produces fewer unique SMIDs
- *   2. DisjointHalves — first/second half produce zero-overlap SMID sets
+ *   2. DisjointRanges — first/last quarter produce zero-overlap SMID sets
  *   3. QuarterMask    — quarter of CUs produces proportionally fewer SMIDs
  *   4. NoLeak         — masked stream doesn't affect default stream
  *   5. PerThreadAudit — 1M threads, every one checked against allowed set
@@ -86,16 +86,22 @@ TEST_CASE("StreamCUMask_Enforcement_HalfMask") {
 }
 
 // ============================================================================
-// Test 2: Disjoint halves — zero overlap between first and second half
+// Test 2: Disjoint ranges — zero overlap between first and last quarter
 // ============================================================================
-TEST_CASE("StreamCUMask_Enforcement_DisjointHalves") {
-  CHECK_CU_MASK_ENFORCEMENT_SUPPORT(2);
+// The two ranges are deliberately not adjacent. The driver maps mask bits to
+// logical CUs per XCC and the hardware places harvested CUs itself, so the same
+// logical CU can be a different physical WGP on different XCCs. __smid() carries
+// no XCC id, so the SMID sets of adjacent ranges can share a boundary WGP even
+// when the mask is enforced correctly (seen on gfx1250: both halves report
+// WGP 4). Leaving half of the CUs between the ranges keeps them apart.
+TEST_CASE("StreamCUMask_Enforcement_DisjointRanges") {
+  CHECK_CU_MASK_ENFORCEMENT_SUPPORT(4);
 
   TestResources res;
-  const int half = res.numCUs / 2;
+  const int quarter = res.numCUs / 4;
 
-  auto maskA = HipTest::CuMask::buildRangeMask(res.numCUs, 0, half);
-  auto maskB = HipTest::CuMask::buildRangeMask(res.numCUs, half, res.numCUs - half);
+  auto maskA = HipTest::CuMask::buildRangeMask(res.numCUs, 0, quarter);
+  auto maskB = HipTest::CuMask::buildRangeMask(res.numCUs, res.numCUs - quarter, quarter);
 
   HipTest::CuMaskStreamGuard sA(maskA);
   HipTest::CuMaskStreamGuard sB(maskB);
@@ -107,7 +113,7 @@ TEST_CASE("StreamCUMask_Enforcement_DisjointHalves") {
   for (auto a : obsA)
     if (obsB.count(a)) overlap++;
 
-  CAPTURE(obsA.size(), obsB.size(), overlap);
+  CAPTURE(obsA.size(), obsB.size(), overlap, res.numCUs, quarter);
   CHECK(!obsA.empty());
   CHECK(!obsB.empty());
   CHECK(overlap == 0);
@@ -155,9 +161,7 @@ TEST_CASE("StreamCUMask_Enforcement_NoLeak") {
   auto afterObs = res.probe(nullptr, 5);
 
   // After destroying the masked stream, the default stream must still reach
-  // CUs outside the mask. Check that afterObs contains at least one SMID
-  // that the half-mask would not have produced.
-  auto halfMaskSmids = res.probe(nullptr);  // just reuse baseline
+  // every CU it reached before the masked stream existed.
   CAPTURE(baseline.size(), afterObs.size());
   CHECK(afterObs.size() >= baseline.size());
 }

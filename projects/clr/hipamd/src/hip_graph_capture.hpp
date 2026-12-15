@@ -5,6 +5,9 @@
  */
 
 #pragma once
+namespace amd {
+struct DynDataPrefetchConfig;
+}
 namespace hip {
 // forward declaration of capture methods
 
@@ -13,7 +16,8 @@ namespace hip {
 hipError_t capturehipLaunchKernelCommon(hipStream_t& stream, const void*& hostFunction,
                                         dim3& gridDim, dim3& blockDim, void**& args,
                                         size_t& sharedMemBytes, dim3& clusterDim,
-                                        bool& clusterDimsSpecified);
+                                        bool& clusterDimsSpecified,
+                                        const amd::DynDataPrefetchConfig* dynDataPrefetchConfig = nullptr);
 
 hipError_t capturehipExtModuleLaunchKernel(hipStream_t& stream, hipFunction_t& f,
                                            uint32_t& globalWorkSizeX, uint32_t& globalWorkSizeY,
@@ -90,6 +94,16 @@ hipError_t capturehipMemcpyFromSymbolAsync(hipStream_t& stream, void*& dst, cons
 
 hipError_t capturehipMemcpyToSymbolAsync(hipStream_t& stream, const void*& symbol, const void*& src,
                                          size_t& sizeBytes, size_t& offset, hipMemcpyKind& kind);
+
+hipError_t capturehipMemcpyBatchAsync(hipStream_t& stream, void**& dsts, void**& srcs,
+                                      size_t*& sizes, size_t& count, hipMemcpyAttributes*& attrs,
+                                      size_t*& attrsIdxs, size_t& numAttrs, size_t*& failIdx);
+
+hipError_t capturehipExtMemcpyBatchAsync(hipStream_t& stream, void**& dsts, void**& srcs,
+                                         size_t*& sizes, size_t*& sizesDst,
+                                         hipExtMemcpyWait*& waits, hipExtMemcpySignal*& signals,
+                                         size_t& count, hipExtMemcpyAttributes*& attrs,
+                                         size_t*& attrsIdxs, size_t& numAttrs);
 
 hipError_t capturehipMemsetAsync(hipStream_t& stream, void*& dst, int& value, size_t& valueSize,
                                  size_t& sizeBytes);

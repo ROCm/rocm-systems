@@ -5,6 +5,8 @@
 
 #include <fmt/format.h>
 
+#include <stdexcept>
+
 #if !defined(TIMEMORY_USE_BFD)
 #    error "BFD support not enabled"
 #endif
@@ -101,8 +103,8 @@ symbol::operator<(const symbol& _rhs) const
     }
 
     return std::tie(address, base_type::binding, base_type::visibility, base_type::name) <
-           std::tie(_rhs.address, _rhs.base_type::binding, base_type::visibility,
-                    base_type::name);
+           std::tie(_rhs.address, _rhs.base_type::binding, _rhs.base_type::visibility,
+                    _rhs.base_type::name);
 }
 
 bool
@@ -137,7 +139,7 @@ symbol::operator+=(const symbol& _rhs)
     }
     else
     {
-        throw exception<std::runtime_error>("incompatible symbol+=");
+        throw std::runtime_error("incompatible symbol+=");
     }
 
     return *this;

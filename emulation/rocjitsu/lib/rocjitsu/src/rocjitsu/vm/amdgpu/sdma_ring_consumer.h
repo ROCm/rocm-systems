@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <stop_token>
 #include <vector>
 
 namespace rocjitsu::amdgpu {
@@ -77,12 +78,18 @@ public:
   void reset();
   /// @brief Cancel deferred packet work when its queue is force-closed.
   void cancel_in_flight() noexcept;
-  /// @brief Convert an escaped packet callback into durable terminal queue state.
-  void latch_callback_failure() noexcept;
 
   [[nodiscard]] bool in_flight() const;
+  /// Permanent destruction can discard a saved COND_EXE decision and finished
+  /// indirect children. Only a partially committed operation or cursor must drain.
+  [[nodiscard]] bool can_destroy() const {
+    return !continuation_.has_partial_effects() && !publication_pending();
+  }
   [[nodiscard]] bool publication_pending() const { return cursor_journal_.publication_pending(); }
   [[nodiscard]] uint64_t cursor() const { return cursor_journal_.cursor(); }
+  [[nodiscard]] std::optional<uint64_t> initialized_cursor() const {
+    return cursor_journal_.initialized() ? std::optional{cursor()} : std::nullopt;
+  }
   [[nodiscard]] std::optional<Status> terminal() const { return terminal_; }
   [[nodiscard]] const Config &config() const { return config_; }
 
@@ -102,6 +109,7 @@ private:
   CircularRingReader ring_reader_;
   ConsumerCursorJournal cursor_journal_;
   SdmaMemoryIngressHandler ingress_handler_;
+  std::stop_token stop_;
   SdmaPacketProcessor packet_processor_;
   SdmaPacketContinuation continuation_;
   std::optional<GpuVmAccess> access_;

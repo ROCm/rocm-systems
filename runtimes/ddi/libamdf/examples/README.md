@@ -3,16 +3,24 @@
 
 # GFX1201 GPU execution examples
 
-`sdma-copy.c`, `sdma-local-round-trip.c`, `pm4-local-round-trip.c`,
-`sdma-registered-copy.c`, `aql-copy-add.c`, and `device-producer.c` are
-execution-qualified AMDF consumers. They negotiate the v12 core table and use
-GPU-v1 extension slots, create fresh queues, publish directly
-to mapped rings, distinguish application completion from queue consumption,
-validate results, and release every public child before its parent.
-`sdma-dmabuf-copy.c` exercises the qualified SYSTEM DMA-BUF import capability.
+Run `bash run_gfx1201.sh /path/to/build/lib` for the non-faulting examples
+against a staged shared image. The runner uses `CC` (default `cc`) and
+LLVM under `ROCM_PATH` (default `/opt/rocm`). It generates kernels in a
+temporary directory, checks the resolved library and exercises process
+and instance lifetimes. Run on a qualified GFX1201 with KFD and DRM access.
 
-The unmodified upstream `Pm4QueueTest` qualifies PM4 SYSTEM copies.
-`pm4-local-round-trip.c` qualifies LOCAL memory using the same type-3
+`sdma-copy.c`, `sdma-local-round-trip.c`, `pm4-local-round-trip.c`,
+`sdma-registered-copy.c`, `aql-copy-add.c`, and `device-producer.c`
+negotiate **core ABI v20 and GPU extension v1**. They create fresh queues,
+publish directly to mapped rings, check application completion separately
+from queue consumption, validate results, and release children before parents.
+`sdma-dmabuf-copy.c` exercises SYSTEM DMA-BUF import. See the
+[API support map](../docs/api-support.md) for later GPU extension versions.
+
+The run counts and hardware results below refer to earlier GFX1201 runs.
+Rebuild these examples against the v20 headers and provider before use.
+The upstream `Pm4QueueTest` exercises PM4 SYSTEM copies.
+`pm4-local-round-trip.c` tests LOCAL memory using the same type-3
 COPY_DATA, WRITE_DATA, EVENT_WRITE, ACQUIRE_MEM, and NOP packet forms through
 a fixed 4 KiB native KFD COMPUTE ring.
 
@@ -34,10 +42,9 @@ publish a sticky `DEVICE_LOST` queue state and advance the device reset epoch.
 The process retains all potentially referenced objects until exit. A healthy
 SDMA workload runs after each fault process to verify system-wide availability.
 
-Every publication
-has a five-second deadline. A timeout retains the queue and all potentially
-referenced memory until process teardown; the examples do not infer retirement
-from failure or attempt a device reset.
+Every publication has a five-second deadline. A timeout retains the queue
+and all potentially referenced memory until process teardown. The examples
+do not infer retirement from failure or attempt a device reset.
 
 ## SDMA copy
 
@@ -51,8 +58,8 @@ follows ROCr's GFX12 `BlitSdmaV5` path at
 3. `SDMA_PKT_GCR` with the release fields used after a system-memory write.
 4. `SDMA_PKT_FENCE` to a separate uncached/coherent SYSTEM allocation.
 
-This path is advertised only on Linux x86-64 when discovery reports GFX1201 and
-SDMA IP 7.0.1. Each SDMA example requires the reported GCR and explicit-system
+These examples target Linux x86-64, GFX1201 and SDMA IP 7.0.1.
+Each SDMA example requires the user GCR and explicit-system
 FENCE format features, then verifies that the same exact mask propagates from
 the selected family through queue and producer-mapping information. The fixed
 stream does not claim compatibility with a different feature combination.
@@ -76,13 +83,13 @@ Both modes require exact GPU read/write access and verify LOCAL placement,
 addressability, completion, consumed indices, results, untouched tails, active
 queue status, and cleanup. Private LOCAL rejects host mapping while preserving
 the caller's output pointer. Public LOCAL requires the advertised host-visible
-profile, verifies its WC host mapping and both prospective and concrete
+profile, verifies its host mapping and both prospective and concrete
 host/device cache-pair recipes, and uses explicit host cache transitions. Each
 of 64 iterations checks CPU reads of SDMA-written VRAM and SDMA reads of
 CPU-written VRAM. The private path wraps its 1 KiB ring eight times; the
-public path wraps it 16 times. All four modes passed on the current GFX1201
-source. The cache-pair claim covers one owner and this SDMA family; LOCAL peers
-need separate qualification. AQL and PM4 LOCAL execution are covered below.
+public path wraps it 16 times. All four modes passed on the recorded GFX1201
+host. LOCAL peers need separate qualification. AQL and PM4 LOCAL execution
+are covered below.
 
 ## PM4 LOCAL round trip
 
@@ -101,12 +108,20 @@ LD_LIBRARY_PATH=/tmp/rocddi-cmake/lib /tmp/pm4-local-round-trip public instance
 
 The private path verifies GPU copies through unmappable LOCAL storage. The
 public path also verifies prospective and concrete directional cache pairs,
-reads PM4-written VRAM through a WC host mapping, and copies CPU-written VRAM
+reads PM4-written VRAM through a host mapping, and copies CPU-written VRAM
 with PM4. Both use explicit host cache transitions and conservative PM4 GCR
 barriers. Sixteen checked iterations and four or eight ring wraps passed in
-each driver context lifetime. Queue consumption and application completion are
-checked separately. This qualifies only one owner on GFX1201; LOCAL peers remain
-unqualified on this host.
+each driver context lifetime. Each copy checks its completion token, waits
+for consumption and compares the raw read position and reported indices
+with the expected producer. Two further wraps exercise 1,016 and 8 dword
+NOP batches in both orders on the 1,024 dword ring.
+
+These four runs passed on one GFX1201 owner. They exercise a producer that
+keeps every publication strictly less than one ring ahead of confirmed
+writeback. They do not establish a hardware bound on writeback latency.
+See the [direct PM4 limitation](../README.md) before reusing space based on
+completion alone. Repeat these tests on each deployment GPU, firmware and
+kernel combination. LOCAL peers need separate qualification.
 
 ## SDMA registered-host copy
 
@@ -116,7 +131,9 @@ Run it with no argument for PROCESS or with `instance` for INSTANCE. It verifies
 the selected lifetime's feature reporting, REGISTER profile limits,
 logical and page-cover lengths, source offsets, common host/GPU alignment,
 unknown physical identity, preserved host pointers, independent GPU addresses,
-write-back mappings, and directional SYSTEM-memory cache pairs.
+and directional SYSTEM-memory cache pairs. Registration declares the profile's
+`registered_host_properties`. The host view must report cached reads and
+write-back stores.
 
 The workload performs 64 checked copies with lengths from 1 through 65,535
 bytes and wraps its 1 KiB ring eight times. Source, target, and completion ranges
@@ -134,9 +151,13 @@ page-aligned DMA-BUF source offsets and cross-process transport. It exports the
 middle page of a three-page shareable allocation, imports it with exact READ
 GPU permission, and checks physical identity, native extent, host mapping, and
 move-on-success descriptor release. Invalid offsets, descriptors, and backing
-identity preserve the external value and output. A child process imports the
-same exported page through a fresh AMDF instance and checks every byte. Run
-without arguments for PROCESS lifetime or with `instance` for INSTANCE.
+identity preserve the external value and output.
+
+This example requires Linux with glibc 2.34 or newer. It uses `posix_spawn`
+on `/proc/self/exe` to start the importer with fresh runtime state, passing
+the DMA-BUF descriptor and backing identity. The child creates a PROCESS
+instance, imports the page and checks every byte. Run without arguments for
+a PROCESS parent or with `instance` for an INSTANCE parent.
 
 The parent destroys the original allocation while its imported attachment
 remains usable, re-exports independent descriptors, and copies the imported
@@ -152,12 +173,14 @@ on each of fresh normal-, low-, and high-priority queues, then 128 dispatches on
 a fresh normal-priority multiple-producer queue. Each 1 KiB queue wraps eight
 times. The example allocates executable code, kernarg, source, target,
 completion, and fixed scratch storage in coherent SYSTEM memory. The generated
-descriptor declares 36 private bytes per workitem; queue construction rounds
-its accepted maximum to 40 bytes and supplies 5,120 bytes for one wave on each
-of four shader engines. It also verifies that queue ownership blocks early
+descriptor declares 36 private bytes per workitem. The example rounds
+the accepted maximum to 40 bytes and provides a 3,072-byte slot for every
+physical scratch wave, including shader-engine padding. The tested GFX1201
+has 2,048 slots and needs 6 MiB. The example verifies that queue ownership blocks early
 scratch-memory destruction and that queue information reports the requested
-producer mode and priority. The selected family, queue, and mapping all report
-the AQL format-v1 baseline feature mask of zero.
+producer mode and priority. The example checks that the AQL v1 format features
+reported by the selected family propagate to the queue and mapping. The
+family can advertise dispatch timestamps without the example enabling them.
 
 Each standard 64-byte AQL packet uses system acquire/release scopes and declares
 the descriptor's private-segment size. One work-item adds an iteration-specific
@@ -212,18 +235,19 @@ The generated include keeps this example independent of a runtime code-object
 loader while it exercises executable AMDF allocation, kernarg access, kernel
 loads/stores, scratch loads/stores, and completion visibility. The native AQL
 queue owns executable EOP and context-save backing as required by KFD. The
-recorded GFX1201 run passed 50 fresh dynamic SYSTEM runs in each lifetime. The LOCAL mode passed one fresh run in each lifetime with CPU-mapped
-WC source and target VRAM, explicit host cache transitions, prospective and
+recorded GFX1201 run passed 50 fresh SYSTEM runs in each lifetime. The
+LOCAL mode passed one fresh run in each lifetime with CPU-mapped
+source and target VRAM, explicit host cache transitions, prospective and
 concrete cache-pair checks, and 516 completed dispatches. INSTANCE uses
 coherent GTT ring backing because secondary KFD VMs reject USERPTR allocation.
 
-This path is advertised only on Linux x86-64 GFX1201. It qualifies low, normal,
+This kernel targets Linux x86-64 GFX1201. The example checks low, normal,
 and high single-host-producer queues plus a normal-priority four-thread multiple-
-producer queue with fixed caller-supplied scratch. This confirms queue creation,
-reported priority, execution, completion, and cleanup; it does not claim a
-relative scheduling rate, fairness, or latency bound. Dependency-bearing
-barriers, barrier-OR, and dynamic scratch growth need separate support or
-qualification. Isolated SDMA fault observation is described below.
+producer queue with fixed caller-supplied scratch. The checks cover queue
+creation, reported priority, execution, completion and cleanup. They do not
+measure scheduling fairness or latency, or exercise dependency-bearing
+barriers, barrier-OR or caller-serviced scratch growth. Isolated SDMA fault
+observation is described below.
 
 ## GPU-produced AQL and SDMA queues
 
@@ -257,8 +281,8 @@ LD_LIBRARY_PATH=/tmp/rocddi-cmake/lib /tmp/device-producer sdma instance
 LD_LIBRARY_PATH=/tmp/rocddi-cmake/lib /tmp/device-producer aql instance
 ```
 
-Each mode passed five fresh runs of 64 published packets on the current
-GFX1201 source. SDMA reused its target ring eight times and AQL four times.
+Each mode passed five fresh runs of 64 published packets on the recorded
+GFX1201 host. SDMA reused its target ring eight times and AQL four times.
 This qualifies same-device device production under both driver context
 lifetimes; peer-device publication still needs a second GPU and a qualified
 route.
@@ -280,9 +304,9 @@ LD_LIBRARY_PATH=/tmp/rocddi-cmake/lib /tmp/sdma-readonly-fault instance
 LD_LIBRARY_PATH=/tmp/rocddi-cmake/lib /tmp/device-producer sdma instance
 ```
 
-On the current GFX1201 source, both fault processes reported sticky
-`DEVICE_LOST` and reset epoch 2; the healthy workloads completed afterward.
-This is a fault-event observation, not a live reset or hot-unplug test.
+In the recorded GFX1201 runs, both fault processes reported sticky
+`DEVICE_LOST` and reset epoch 2. The healthy workloads completed afterward.
+These runs did not test live reset or hot-unplug recovery.
 
 ## Qualification boundary
 
@@ -294,8 +318,9 @@ the running distribution kernel has not been established.
 
 Packet construction remains caller-owned. AMDF advertises queue formats and
 semantic release/acquire operations; the provider does not expose packet
-builders or silently insert cache commands. The PM4 LOCAL example adds WC
-VRAM coverage to the upstream SYSTEM test.
+builders or silently insert cache commands. The public LOCAL examples check
+that the range release uses HOST_API and the acquire uses CLFLUSH. Those
+transitions remain valid if the driver moves a VRAM allocation to cached GTT.
 These examples do not qualify multi-device SYSTEM or
 LOCAL/VRAM peer execution, foreign or LOCAL external memory, reset or
 hot-unplug recovery, AArch64, additional GPU targets, or a latency/jitter

@@ -278,10 +278,6 @@ class AqlQueue : public core::Queue, private core::LocalSignal, public core::Doo
   /// @brief Frees the queue's packet ring buffer and its queue struct.
   void FreeQueueMemory();
 
-  /// @brief Abstracts the file handle use for double mapping queues.
-  void CloseRingBufferFD(const char* ring_buf_shm_path, int fd) const;
-  int CreateRingBufferFD(const char* ring_buf_shm_path, uint32_t ring_buf_phys_size_bytes) const;
-
   /// @brief Define the Scratch Buffer Descriptor and related parameters
   /// that enable kernel access scratch memory
   void InitScratchSRD();
@@ -293,10 +289,11 @@ class AqlQueue : public core::Queue, private core::LocalSignal, public core::Doo
   void FillBufRsrcWord3_Gfx10();
   void FillBufRsrcWord3_Gfx11();
   void FillBufRsrcWord3_Gfx12();
+  void FillBufRsrcWords_Gfx13();
   void FillComputeTmpRingSize();
   void FillAltComputeTmpRingSize();
   void FillComputeTmpRingSize_Gfx11();
-  void FillComputeTmpRingSize_Gfx12();
+  void FillComputeTmpRingSize_Gfx12_Gfx13();
 
   void FreeMainScratchSpace();
   void FreeAltScratchSpace();

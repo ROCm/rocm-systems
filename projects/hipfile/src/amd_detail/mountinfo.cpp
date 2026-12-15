@@ -4,9 +4,9 @@
  */
 
 #include "context.h"
+#include "hipfile-span.h"
 #include "mountinfo.h"
 
-#include <cstring>
 #include <libmount/libmount.h>
 #include <stdexcept>
 #include <string_view>
@@ -89,26 +89,35 @@ LibMountHelper::getMountInfo(dev_t dev) const
 
     MountInfo mountinfo{};
 
-    const char *fstype{libmount->mnt_fs_get_fstype(mnt_fs)};
-    if (fstype && !strcmp(fstype, "ext4")) {
+    const char            *fstype_str{libmount->mnt_fs_get_fstype(mnt_fs)};
+    const std::string_view fstype{fstype_str ? fstype_str : ""};
+    if (fstype == "ext4") {
         mountinfo.type = FilesystemType::ext4;
 
-        char *value;
-        switch (libmount->mnt_fs_get_option(mnt_fs, "data", &value, nullptr)) {
-            case 0: // option found
-                if (value && !strcmp(value, "ordered")) {
+        // libmount returns a pointer into the options string, so the value isn't
+        // NUL-terminated when other options follow it. Only its length is reliable.
+        char  *value{};
+        size_t length{};
+        switch (libmount->mnt_fs_get_option(mnt_fs, "data", &value, &length)) {
+            case 0: { // option found
+                std::string_view mode{};
+                if (value) {
+                    mode = asStringView(spanFromPointer(value, length));
+                }
+                if (mode == "ordered") {
                     mountinfo.options.ext4.journaling_mode = ExtJournalingMode::ordered;
                 }
-                else if (value && !strcmp(value, "journal")) {
+                else if (mode == "journal") {
                     mountinfo.options.ext4.journaling_mode = ExtJournalingMode::journal;
                 }
-                else if (value && !strcmp(value, "writeback")) {
+                else if (mode == "writeback") {
                     mountinfo.options.ext4.journaling_mode = ExtJournalingMode::writeback;
                 }
                 else {
                     mountinfo.options.ext4.journaling_mode = ExtJournalingMode::unknown;
                 }
                 break;
+            }
             case 1: // option not found
                 mountinfo.options.ext4.journaling_mode = ExtJournalingMode::ordered;
                 break;
@@ -117,10 +126,10 @@ LibMountHelper::getMountInfo(dev_t dev) const
                 throw std::runtime_error("libmount: Could not get mount option: data");
         }
     }
-    else if (fstype && !strcmp(fstype, "xfs")) {
+    else if (fstype == "xfs") {
         mountinfo.type = FilesystemType::xfs;
     }
-    else if (fstype && (!strcmp(fstype, "nfs") || !strcmp(fstype, "nfs4"))) {
+    else if (fstype == "nfs" || fstype == "nfs4") {
         mountinfo.type        = FilesystemType::nfs;
         mountinfo.options.nfs = {NfsProto::unknown};
 
@@ -132,7 +141,7 @@ LibMountHelper::getMountInfo(dev_t dev) const
             throw std::runtime_error("libmount: Could not get mount option: proto");
         }
         if (result == 0 && value) {
-            std::string_view proto(value, length);
+            const std::string_view proto{asStringView(spanFromPointer(value, length))};
             if (proto == "tcp") {
                 mountinfo.options.nfs.proto = NfsProto::tcp;
             }
