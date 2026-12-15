@@ -57,8 +57,18 @@ jobs:
 
       - name: Install test tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y bash git jq
+          # A mirror can be partway through a sync. Retry the update and install
+          # together after a delay so each attempt fetches fresh indexes.
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get -o Acquire::Retries=5 update &&
+              sudo apt-get -o Acquire::Retries=5 install -y bash git jq; then
+              break
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 30))
+          done
 
       - name: Install Python test dependencies
         run: python -m pip install -r scripts/dashboard-data/requirements-test.txt
