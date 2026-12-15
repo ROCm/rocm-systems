@@ -3638,9 +3638,18 @@ bool Analyzer::tracks_short_trans_overwrite(const PendingEvent &event, const Ins
          is_exec_masked_lane_access(consumer, reg);
 }
 
-bool Analyzer::should_emit_cfg_diagnostic(const PendingEvent &event, const Instruction &consumer,
-                                          RegisterRef reg, WaitcheckAccessKind access,
-                                          uint64_t consumer_offset, rocjitsu::IsaFamily arch) {
+Analyzer::CfgDiagnosticDecision
+Analyzer::cfg_diagnostic_decision(const PendingEvent &event, const Instruction &consumer,
+                                  RegisterRef reg, WaitcheckAccessKind access,
+                                  uint64_t consumer_offset, rocjitsu::IsaFamily arch) {
+  // An unfinished search is reported, but marked so that callers can tell it
+  // apart from a path the search found.
+  auto decide = [](std::optional<bool> reaches) {
+    if (!reaches) {
+      return CfgDiagnosticDecision::ReportIncompleteSearch;
+    }
+    return *reaches ? CfgDiagnosticDecision::Report : CfgDiagnosticDecision::Suppress;
+  };
   const auto lane_operand = guarded_lane_operand(event, consumer, reg, access, arch);
   const bool trans_overwrite_candidate =
       tracks_short_trans_overwrite(event, consumer, reg, access, arch);
@@ -3648,11 +3657,11 @@ bool Analyzer::should_emit_cfg_diagnostic(const PendingEvent &event, const Instr
   if (reg.cls == RegClass::VGPR && event.counter == WaitCounterKind::Load &&
       wave64_guarded_loads_.contains(event.section_offset) &&
       is_exec_masked_lane_access(consumer, reg)) {
-    return false;
+    return CfgDiagnosticDecision::Suppress;
   }
   if (reg.cls == RegClass::VGPR && is_exec_masked_lane_access(consumer, reg) &&
       consumer_exec_proves_flat_wait(event, consumer, arch)) {
-    return false;
+    return CfgDiagnosticDecision::Suppress;
   }
   // An SGPR relative-wait selector is consumed before this instruction's drain.
   const bool before_wait = relative_wait_operand(consumer, arch) != nullptr;
@@ -3661,17 +3670,16 @@ bool Analyzer::should_emit_cfg_diagnostic(const PendingEvent &event, const Instr
                                       lane_operand, false, false, {}, {}, access);
   if (reaches != false && active && !before_wait &&
       cdna5_guarded_va_drain(event, consumer, reg, arch)) {
-    return false;
+    return CfgDiagnosticDecision::Suppress;
   }
   if (reaches || !active || cfg_has_unknown_successor_ || !is_completion_counter(event.counter)) {
-    return reaches.value_or(true);
+    return decide(reaches);
   }
   // A lane search may exceed its bound even if scalar branches force every
   // producer-to-consumer path through a full drain. Ignore lane facts and
   // partial waits in this independent, conservative disproof.
-  return has_cfg_path_with_event_pending(event, consumer_offset, arch, false, false, 0, {}, {},
-                                         /*scalar_full_drains_only=*/true)
-      .value_or(true);
+  return decide(has_cfg_path_with_event_pending(event, consumer_offset, arch, false, false, 0, {},
+                                                {}, /*scalar_full_drains_only=*/true));
 }
 
 bool Analyzer::event_can_reach_wait(const PendingEvent &event, uint64_t wait_offset,

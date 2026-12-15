@@ -148,6 +148,10 @@ typedef struct rj_experimental_waitcheck_diagnostic_s {
   const char *message;
   /// @brief Machine-readable diagnostic code.
   rj_experimental_waitcheck_diagnostic_code_t code;
+  /// @brief Nonzero when the path search for this diagnostic reached its
+  /// state limit before finding or ruling out a path. Such diagnostics are
+  /// reported conservatively. Read only when struct_size covers this field.
+  uint32_t path_search_incomplete;
 } rj_experimental_waitcheck_diagnostic_t;
 
 /// @brief Receives one wait-hazard diagnostic during a synchronous analysis call.
