@@ -572,7 +572,8 @@ LDS absence certificate in its image facts. Selected LDS entries may use
 different no-synchronization, barrier, and barrier-loop scopes in one image.
 Mixing selected LDS and execution trace scopes is rejected before publication.
 The shared contract retains LDS scopes 1 (no synchronization), 2 (workgroup
-barrier), and 3 (bounded barrier loop), with execution trace assigned scope 4.
+barrier), and 3 (bounded barrier loop), with execution trace assigned scope 4
+and device publication assigned scope 5.
 Readers interpret each scope's row fields independently. Trace counters do not
 record barrier completions.
 
@@ -609,6 +610,30 @@ This observation contributes no ordering edge. Other atomic and barrier forms
 require their own qualification. Exact
 conditions are defined by [compiler qualification](../lib/rocjitsu/src/rocjitsu/code/patch/consan/lds_race.cpp)
 and [runtime admission](../lib/rocjitsu/src/rocjitsu/hooks/consan/hsa_plugin.cpp).
+
+On gfx1250 wave32, the device-publication profile admits one returning
+`global_atomic_add_u32` of one at device scope in the entry block, within
+the original release writeback, LDS drain, return-ready wait and acquire
+invalidate sequence. A single `[64, 1, 1]` workgroup runs in one dispatch.
+Preparation requires a maximum workgroup size of at least 64 and accepts
+an absent required shape or `[64, 1, 1]`. This profile records native LDS
+accesses. Each wave must execute the atomic with only lane 0 active
+(`EXEC_LO == 1`).
+The probe records the runtime mask. A mask such as `3` can pass preparation.
+Replay marks the recorded outcome invalid when the mask differs from `1`.
+
+Each wave has one outcome slot independent of LDS sampling. Replay reports
+the lane-zero address, old and new value, wave-local sequence and possible
+global store sites. Replay checks that retained pre-atomic accesses have
+sequence numbers at or below the saved boundary and that post-atomic
+accesses have higher sequence numbers. A contradiction invalidates that
+wave's outcome. Use `--sampling-preset=max` to record the LDS accesses.
+The default preset skips workgroup 0 on dispatch serial 1, so a default
+capture of this profile can show both counter transitions and no LDS pair.
+A missing, malformed or repeated observation leaves a coverage gap. A
+conflict across the atomic's position remains ordering-unresolved. Conflicts
+on the same side retain the usual verdict. The capture does not establish
+host or foreign writer exclusion.
 
 Entries in one image must have disjoint, closed scopes and the same target/wave
 mode. Shared code, cross-entry control flow, calls and unknown ownership reject
@@ -844,6 +869,17 @@ block before its next memory operation, synchronization or block exit.
 That wait completes the DMA. A kernel that prepares store input with a DS
 producer must separately ensure the input is ready at issue, for example
 with a guest DS drain after a same-wave write.
+
+For a three-wave pipeline, wave 0 can load a dword into LDS at byte 32 and
+wait for TENSORcnt. After all three waves complete a workgroup barrier,
+wave 1 can read that dword, add to it and write the result at byte 64.
+A second workgroup barrier, with its original zero DS drain before the
+signal, publishes that write to wave 2's tensor store. The store's own
+TENSORcnt wait completes its transfer to global memory. Removing either
+barrier leaves the corresponding sampled pair unordered when the remaining
+journal is complete. A missing completion on any required wave leaves a
+pair unresolved when that barrier is its only ordering witness. Both the
+DMA and the barrier completion callback operate with empty guest EXEC.
 
 The callback runs at issue even with empty guest EXEC. It reads the element
 width (1, 2, 4 or 8 bytes), tile dimensions and LDS base from the guest descriptor.
@@ -1189,8 +1225,17 @@ not establish that unobserved accesses were safe.
 
 This example runs a **gfx1250 wave32** assembly fixture with 64 threads in one
 workgroup through the rocjitsu simulator; no physical gfx1250 GPU is required.
-The AMDHSA code-object-v5 image, entry, target, and wave mode must match the
+The AMDHSA code-object image, entry, target, and wave mode must match the
 simulator configuration. A runner option does not change an image's wave mode.
+
+ConSan preserves code-object V3 through V6 images with their corresponding
+metadata versions (1.0 for V3, 1.1 for V4, 1.2 for V5/V6), matching shared BI's
+modern kernel-descriptor family. V3 resolves its target from the ELF machine;
+an explicit metadata target must still agree. These use the same concrete target
+profiles and entry/resource checks. V6 selected entries support no cluster
+requirement or unit clusters; nonunit cluster requirements remain native-only.
+Generic processor targets require target resolution that is not provided by
+the concrete profiles. Legacy V2 and unknown versions remain unsupported.
 
 The [controlled HSA runner](../tests/patch/consan/consan_hsa_runner.cpp) supplies this
 fixture's argument bindings, controlled queue, nonoverlapping bounded 1D

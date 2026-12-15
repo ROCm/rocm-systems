@@ -33,6 +33,17 @@ THE SOFTWARE.
 #include "rdc_lib/RdcException.h"
 #include "rdc_lib/RdcTelemetryLibInterface.h"
 
+namespace {
+
+// HSA_TOOLS_LIB, which rocprofiler-v1 needed (librocprofiler64.so.1), makes HSA load that library
+// next to rocprofiler-sdk, which breaks the SDK. RDC removes it once, when librdc.so loads: the
+// bootstrap loads it under the lock that every rdc_start_embedded() takes first, so no handle is
+// starting then. unsetenv() moves the entries of the environment, so a getenv() on another thread
+// can miss a variable, and the starts of other handles call getenv().
+__attribute__((constructor)) void unset_hsa_tools_lib() { unsetenv("HSA_TOOLS_LIB"); }
+
+}  // namespace
+
 namespace amd {
 namespace rdc {
 
@@ -44,9 +55,6 @@ RdcRocpLib::RdcRocpLib()
       telemetry_fields_unwatch_(nullptr),
       rdc_module_init_(nullptr),
       rdc_module_destroy_(nullptr) {
-  // must happen before library is loaded
-  rdc_unset_hsa_tools_lib();
-
   // Load with RTLD_GLOBAL so that rocprofiler_configure (defined in librdc_rocp.so)
   // is visible globally. This is required for rocprofiler-sdk tool registration:
   // when hsa_init() is called later, rocprofiler searches for the rocprofiler_configure
@@ -158,13 +166,6 @@ rdc_status_t RdcRocpLib::rdc_telemetry_fields_unwatch(rdc_gpu_field_t* fields,
   }
 
   return telemetry_fields_unwatch_(fields, fields_count);
-}
-
-void RdcRocpLib::rdc_unset_hsa_tools_lib() {
-  int status = unsetenv("HSA_TOOLS_LIB");
-  if (status != 0) {
-    RDC_LOG(RDC_ERROR, "Failed to unset HSA_TOOLS_LIB environment variable.");
-  }
 }
 
 }  // namespace rdc

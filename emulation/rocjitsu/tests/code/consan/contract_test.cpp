@@ -146,6 +146,19 @@ Manifest barrier_example(const TargetProfile &target, uint32_t wave_size, ScopeK
   return manifest;
 }
 
+Manifest publication_example() {
+  Manifest manifest = example();
+  manifest.target = 1250;
+  manifest.scope = ScopeKind::DevicePublication;
+  manifest.original_text_bytes = 160;
+  manifest.entry.original_descriptor_offset = 192;
+  manifest.entry.workgroup_id_scalar = kWorkgroupIdTtmp9Selector;
+  manifest.sites.resize(1);
+  manifest.sites.front().original_offset = 32;
+  manifest.publication = PublicationFacts{.atomic_offset = 100};
+  return manifest;
+}
+
 TEST(ConSanBoundedLaunch, FourCompleteGroupsKeepAllPartialWaves) {
   Manifest manifest = example();
   manifest.target = 1250;
@@ -546,6 +559,31 @@ TEST_F(ConSanContract, OwningFactsRoundTripIsCanonicalAndLittleEndian) {
   EXPECT_EQ(decoded.value(), original);
 }
 
+TEST_F(ConSanContract, SemanticCodeObjectVersionsRoundTripWithoutElfAbiBytes) {
+  for (const uint32_t abi : {3u, 4u, 5u, 6u}) {
+    SCOPED_TRACE(abi);
+    Manifest manifest = example();
+    manifest.code_object_abi = abi;
+    const FailureOr<std::vector<uint8_t>> encoded = encode_manifest(manifest, error_.emitter());
+    ASSERT_TRUE(encoded.succeeded()) << error_.message();
+    const FailureOr<Manifest> decoded = decode_manifest(encoded.value(), error_.emitter());
+    ASSERT_TRUE(decoded.succeeded()) << error_.message();
+    EXPECT_EQ(decoded.value(), manifest);
+    EXPECT_EQ(decoded.value().code_object_abi, abi);
+  }
+  for (const uint32_t abi : {0u, 2u, 7u, UINT32_MAX}) {
+    SCOPED_TRACE(abi);
+    Manifest manifest = example();
+    manifest.code_object_abi = abi;
+    EXPECT_TRUE(validate_manifest(manifest, error_.emitter()).failed());
+    EXPECT_TRUE(encode_manifest(manifest, error_.emitter()).failed());
+    // Two image identities, options, target and wave precede the ABI field.
+    put32(kHeader + 120, abi);
+    rehash();
+    EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
+  }
+}
+
 TEST_F(ConSanContract, RequiredWorkgroupShapeSurvivesEncodingAndConstrainsLaunches) {
   Manifest manifest = example();
   manifest.entry.required_workgroup_size = {64, 1, 1};
@@ -562,6 +600,74 @@ TEST_F(ConSanContract, RequiredWorkgroupShapeSurvivesEncodingAndConstrainsLaunch
     EXPECT_TRUE(validate_manifest(manifest, error_.emitter()).failed());
     EXPECT_TRUE(encode_manifest(manifest, error_.emitter()).failed());
   }
+}
+
+TEST_F(ConSanContract, PublicationWorkgroupMetadataMustPermitOneComplete64ThreadGroup) {
+  Manifest manifest = publication_example();
+  manifest.entry.maximum_workgroup_size = 64;
+  for (const std::array<uint32_t, 3> &shape : {std::array<uint32_t, 3>{}, {64, 1, 1}}) {
+    manifest.entry.required_workgroup_size = shape;
+    const FailureOr<std::vector<uint8_t>> encoded = encode_manifest(manifest, error_.emitter());
+    ASSERT_TRUE(encoded.succeeded()) << error_.message();
+    const FailureOr<Manifest> decoded = decode_manifest(encoded.value(), error_.emitter());
+    ASSERT_TRUE(decoded.succeeded()) << error_.message();
+    EXPECT_EQ(decoded.value(), manifest);
+    EXPECT_TRUE(plan_launch(decoded.value(), {{64, 1, 1}, {64, 1, 1}}, 8, 0).succeeded());
+  }
+  manifest.entry.required_workgroup_size = {};
+  const FailureOr<std::vector<uint8_t>> encoded = encode_manifest(manifest, error_.emitter());
+  ASSERT_TRUE(encoded.succeeded()) << error_.message();
+
+  struct Case {
+    uint32_t maximum;
+    std::array<uint32_t, 3> required;
+  };
+  for (const Case &test : {Case{32, {}}, Case{128, {128, 1, 1}}, Case{64, {32, 2, 1}}}) {
+    SCOPED_TRACE(test.maximum);
+    manifest.entry.maximum_workgroup_size = test.maximum;
+    manifest.entry.required_workgroup_size = test.required;
+    EXPECT_TRUE(validate_manifest(manifest, error_.emitter()).failed());
+    EXPECT_EQ(error_.message(),
+              "device publication requires metadata permitting a 64x1x1 workgroup");
+    EXPECT_TRUE(encode_manifest(manifest, error_.emitter()).failed());
+    bytes_ = encoded.value();
+    put32(quota_offset() - 5 * sizeof(uint32_t), test.maximum);
+    for (size_t axis = 0; axis < test.required.size(); ++axis)
+      put32(quota_offset() - (3 - axis) * sizeof(uint32_t), test.required[axis]);
+    rehash();
+    EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
+    EXPECT_EQ(error_.message(),
+              "device publication requires metadata permitting a 64x1x1 workgroup");
+  }
+}
+
+TEST_F(ConSanContract, PublicationRejectsTransferIssuedBeforeTheAtomicAndCompletedAfterIt) {
+  Manifest manifest = publication_example();
+  const FailureOr<std::vector<uint8_t>> native = encode_manifest(manifest, error_.emitter());
+  ASSERT_TRUE(native.succeeded()) << error_.message();
+  ASSERT_TRUE(decode_manifest(native.value(), error_.emitter()).succeeded()) << error_.message();
+
+  SiteFacts &site = manifest.sites.front();
+  site.origin = AccessOrigin::AsyncToLds;
+  site.original_size = site.prepared_guest_size = 12;
+  site.original_completion_wait = 140;
+  EXPECT_TRUE(validate_manifest(manifest, error_.emitter()).failed());
+  EXPECT_EQ(error_.message(), "device publication requires native LDS sites");
+  EXPECT_TRUE(encode_manifest(manifest, error_.emitter()).failed());
+
+  const uint64_t atomic_offset = manifest.publication->atomic_offset;
+  manifest.scope = ScopeKind::NativeLdsNoSynchronization;
+  manifest.publication.reset();
+  const FailureOr<std::vector<uint8_t>> ordinary = encode_manifest(manifest, error_.emitter());
+  ASSERT_TRUE(ordinary.succeeded()) << error_.message();
+  bytes_ = ordinary.value();
+  put32(kHeader + 124, static_cast<uint32_t>(ScopeKind::DevicePublication));
+  const size_t table = bytes_.size();
+  bytes_.resize(table + 12);
+  ASSERT_TRUE(wire::write_u64(bytes_, table, atomic_offset));
+  reframe();
+  EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
+  EXPECT_EQ(error_.message(), "device publication requires native LDS sites");
 }
 
 TEST_F(ConSanContract, EveryTruncatedPrefixAndTrailingBytesAreRejected) {
@@ -751,6 +857,32 @@ TEST_F(ConSanContract, BarrierGroupsCanEndExactlyAtTheOriginalTextBoundary) {
       const FailureOr<Manifest> decoded = decode_manifest(encoded.value(), error_.emitter());
       ASSERT_TRUE(decoded.succeeded()) << error_.message();
       EXPECT_EQ(decoded.value(), manifest);
+    }
+  }
+}
+
+TEST_F(ConSanContract, TransferCompletionCanShareOnlyALegacyBarrierDrain) {
+  for (const auto origin : {AccessOrigin::TensorToLds, AccessOrigin::TensorFromLds,
+                            AccessOrigin::AsyncToLds, AccessOrigin::DirectToLds}) {
+    SCOPED_TRACE(static_cast<unsigned>(origin));
+    const bool legacy = origin == AccessOrigin::DirectToLds;
+    Manifest manifest = barrier_example(*target_profile(legacy ? 950 : 1250), legacy ? 64 : 32,
+                                        ScopeKind::NativeLdsWorkgroupBarrier);
+    BarrierFacts &group = manifest.barriers.front();
+    group.original_drain = 16;
+    group.original_signal = 20;
+    group.original_wait = legacy ? 20 : 24;
+    SiteFacts &site = manifest.sites.front();
+    site.origin = origin;
+    site.access = origin == AccessOrigin::TensorFromLds ? AccessKind::Read : AccessKind::Write;
+    site.width = is_tensor_transfer(origin) ? 0 : 4;
+    site.original_size = site.prepared_guest_size = legacy ? 8 : 12;
+    site.original_completion_wait = 12;
+    ASSERT_TRUE(validate_manifest(manifest, error_.emitter()).succeeded()) << error_.message();
+    site.original_completion_wait = group.original_drain;
+    EXPECT_EQ(validate_manifest(manifest, error_.emitter()).succeeded(), legacy);
+    if (!legacy) {
+      EXPECT_EQ(error_.message(), "transfer and split barrier require distinct original drains");
     }
   }
 }
@@ -1393,7 +1525,7 @@ TEST_F(ConSanContract, UnsupportedTargetAbiAndOptionsAreRejected) {
   manifest.wave_size = 16;
   EXPECT_TRUE(validate_manifest(manifest, error_.emitter()).failed());
   manifest = example();
-  manifest.code_object_abi = 6;
+  manifest.code_object_abi = 7;
   EXPECT_TRUE(validate_manifest(manifest, error_.emitter()).failed());
   manifest = example();
   manifest.options[0] ^= 1;

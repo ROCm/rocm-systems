@@ -19,6 +19,7 @@ from group_flat_width_oracle import (
 from consan_runtime_e2e import (
     Driver,
     HardwareUnavailable,
+    PUBLICATION_CASES,
     REPEATED_RECORDING_SECOND_LANES,
     SITE_SELECTION,
     TENSOR_TILES,
@@ -200,6 +201,40 @@ class AnalysisDriver(Driver):
         assert not (self.directory / 'artifact').exists()
         assert not (self.directory / 'original.hsaco').exists()
         case = self.args.case
+        if case in PUBLICATION_CASES:
+            command = [self.args.analyze, capture]
+            first = self.run('analyze', command)
+            assert first == self.run('analyze-replay', command)
+            (execution,) = json.loads(first)['executions']
+            sampled_out = case == 'publication_sampled_out'
+            assert execution['cross_wave_pairs'] == execution['ordered_pairs'] == 0
+            assert execution['ordering_unresolved_pairs'] == (0 if sampled_out else 1)
+            assert len(execution['possible_token_stores']) == 4
+            if sampled_out:
+                assert execution['workgroup_selection'] == {
+                    'stride': 2,
+                    'offset': 0,
+                    'selected_x': [],
+                    'observed_x': [],
+                }
+            (observed,) = json.loads((self.directory / 'inspect.stdout').read_text())[
+                'executions'
+            ]
+            expected_by_wave = {
+                row['wave']: tuple(row['publication'][2:6]) for row in observed['rows']
+            }
+            outcomes = execution['publication_outcomes']
+            assert len(outcomes) == len(expected_by_wave)
+            assert {
+                event['wave']: (
+                    event['address'],
+                    event['old'],
+                    event['new'],
+                    event['preceding_sequence'],
+                )
+                for event in outcomes
+            } == expected_by_wave
+            return
         quota = self.args.address_groups_per_site or 4
         second_lane = REPEATED_RECORDING_SECOND_LANES.get(case)
         repeated_recording = second_lane is not None
@@ -263,10 +298,11 @@ class AnalysisDriver(Driver):
             pairs = transfer_count * {'racy': self.args.wave_size, 'overlap': 1}.get(
                 scenario, 0
             )
+        pipeline = case.startswith('tensor_pipeline_')
         tensor = case.startswith('tensor_')
         tensor_two_writers = case == 'tensor_load_b32_two_writers'
         if tensor:
-            pairs = int(case.endswith('_overlap'))
+            pairs = int(case.endswith(('_overlap', '_no_a', '_no_b')))
         if case.startswith('uniform_'):
             pairs = collisions = 1
         if case.startswith('atomic_') and case.endswith(('_read', '_write')):
@@ -453,7 +489,43 @@ class AnalysisDriver(Driver):
             )
             assert analyzed['cross_wave_pairs'] == per_launch_pairs
             assert analyzed['collision_groups'] == collisions
-            if tensor:
+            if pipeline:
+                assert analyzed['tensor_element_sampling'] and not analyzed['issues']
+                assert (
+                    analyzed['required_barrier_waves']
+                    == analyzed['completed_barrier_waves']
+                    == 3
+                )
+                assert analyzed['ordered_pairs'] == 2 - pairs
+                assert (
+                    analyzed['ordering_unresolved_pairs']
+                    == analyzed['synchronization_loss']
+                    == 0
+                )
+                for offset, missing in (
+                    (32, case.endswith('_no_a')),
+                    (64, case.endswith('_no_b')),
+                ):
+                    examples = analyzed[
+                        'cross_wave_examples' if missing else 'ordered_examples'
+                    ]
+                    (edge,) = [
+                        item for item in examples if item['first']['offset'] == offset
+                    ]
+                    assert edge['ordering'] == ('unordered' if missing else 'ordered')
+                    first, second = edge['first'], edge['second']
+                    assert first['offset'] == second['offset'] == offset
+                    assert first['width'] == second['width'] == 4
+                    assert (first['access'], second['access']) == ('write', 'read')
+                    assert (first['wave'], second['wave']) == (
+                        (0, 1) if offset == 32 else (1, 2)
+                    )
+                    dma = first if offset == 32 else second
+                    assert dma['origin'] == (
+                        'tensor_to_lds' if offset == 32 else 'tensor_from_lds'
+                    )
+                    assert dma['mask_role'] == 'tensor_samples'
+            elif tensor:
                 if case == 'tensor_load_b32_extent':
                     assert not analyzed.get('tensor_element_sampling')
                     assert [i['reason'] for i in analyzed['issues']] == [

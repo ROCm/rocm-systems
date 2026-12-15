@@ -53,6 +53,7 @@
 #include "suites/functional/memory_basic.h"
 #include "suites/functional/memory_access.h"
 #include "suites/functional/ipc.h"
+#include "suites/functional/ipc_extended.h"
 #include "suites/functional/memory_alignment.h"
 #include "suites/functional/memory_atomics.h"
 #include "suites/functional/memory_allocation.h"
@@ -60,6 +61,7 @@
 #include "suites/functional/device_mem_no_host_access.h"
 #include "suites/functional/memory_fill.h"
 #include "suites/functional/memory_copy_engine.h"
+#include "suites/functional/batch_copy_dep_signal_limit_test.h"
 #include "suites/functional/scratch_memory.h"
 #include "suites/functional/deallocation_notifier.h"
 #include "suites/functional/virtual_memory.h"
@@ -87,7 +89,9 @@
 #include "suites/functional/concurrent_init.h"
 #include "suites/functional/concurrent_init_shutdown.h"
 #include "suites/functional/concurrent_shutdown.h"
+#include "suites/functional/concurrent_async_copy.h"
 #include "suites/functional/reference_count.h"
+#include "suites/functional/pc_sampling_extension_table_test.h"
 #include "suites/functional/signal_concurrent.h"
 #include "suites/functional/signal_allocation_validation.h"
 #include "suites/functional/signal_wait_multi.h"
@@ -108,6 +112,7 @@
 #include "suites/functional/counted_queues.h"
 #include "suites/functional/queue_create.h"
 #include "suites/functional/cuid.h"
+#include "suites/functional/pc_sampling_test.h"
 #include "suites/functional/trap_handler_test.h"
 #include "common/os.h"
 #include "common/platform_filter.h"
@@ -253,11 +258,65 @@ TEST(rocrtstFunc, Concurrent_Shutdown) {
   RunCustomTestEpilog(&cs);
 }
 
+TEST(rocrtstFunc, SDMA_Doorbell_Race) {
+  ConcurrentAsyncCopy sdr;
+  if (!RunCustomTestProlog(&sdr)) return;
+  sdr.TestSdmaDoorbellRace();
+  RunCustomTestEpilog(&sdr);
+}
+
+TEST(rocrtstFunc, SDMA_Engine_Exhaustion) {
+  ConcurrentAsyncCopy see;
+  if (!RunCustomTestProlog(&see)) return;
+  see.TestSdmaEngineExhaustion();
+  RunCustomTestEpilog(&see);
+}
+
+TEST(rocrtstFunc, Concurrent_Copy_Signal_Completion_Race) {
+  ConcurrentAsyncCopy scr;
+  if (!RunCustomTestProlog(&scr)) return;
+  scr.TestSignalCompletionRace();
+  RunCustomTestEpilog(&scr);
+}
+
+TEST(rocrtstFunc, Concurrent_Copy_Size_Stress) {
+  ConcurrentAsyncCopy vcss;
+  if (!RunCustomTestProlog(&vcss)) return;
+  vcss.TestVaryingCopySizeStress();
+  RunCustomTestEpilog(&vcss);
+}
+
+TEST(rocrtstFunc, Concurrent_Copy_And_Kernel_Dispatch) {
+  ConcurrentAsyncCopy cckd;
+  if (!RunCustomTestProlog(&cckd)) return;
+  cckd.TestConcurrentCopyAndKernelDispatch();
+  RunCustomTestEpilog(&cckd);
+}
+
+TEST(rocrtstFunc, Basic_Memory_Copy_Test) {
+  ConcurrentAsyncCopy bmc;
+  if (!RunCustomTestProlog(&bmc)) return;
+  bmc.TestBasicMemoryCopy();
+  RunCustomTestEpilog(&bmc);
+}
+
+TEST(rocrtstStress, Multithreaded_Memory_Copy_Test) {
+  ConcurrentAsyncCopy mmc;
+  if (!RunCustomTestProlog(&mmc)) return;
+  mmc.TestMultithreadedMemoryCopy();
+  RunCustomTestEpilog(&mmc);
+}
+
 TEST(rocrtstFunc, Reference_Count) {
   ReferenceCountTest rc(true, false);
   if (!RunCustomTestProlog(&rc)) return;
   rc.TestReferenceCount();
   RunCustomTestEpilog(&rc);
+}
+
+TEST(rocrtstFunc, PcSamplingExtensionTable) {
+  PcSamplingExtensionTableTest test;
+  RunGenericTest(&test);
 }
 
 TEST(rocrtstFunc, Max_Reference_Count) {
@@ -362,6 +421,21 @@ TEST(rocrtstFunc, IPC) {
     RunGenericTest(&ipc);
 }
 
+TEST(rocrtstFunc, IPC_ServerRestart) {
+  IPCServerRestartTest test;
+  RunGenericTest(&test);
+}
+
+TEST(rocrtstFunc, IPC_FreeBeforeDetach) {
+  IPCFreeBeforeDetachTest test;
+  RunGenericTest(&test);
+}
+
+TEST(rocrtstFunc, IPC_RepeatedHandle) {
+  IPCRepeatedHandleTest test;
+  RunGenericTest(&test);
+}
+
 TEST(rocrtstFunc, DISABLED_Signal_Kernel_Set) {
     SignalKernelTest sk(SET);
     if (!RunCustomTestProlog(&sk)) return;
@@ -446,6 +520,20 @@ TEST(rocrtstFunc, MemoryCopyEngine_Peer) {
     if (!RunCustomTestProlog(&ce)) return;
     ce.PeerCopyTest();
     RunCustomTestEpilog(&ce);
+}
+
+TEST(rocrtstFunc, BatchCopyDepSignalLimit_ManyDepSignals) {
+    BatchCopyDepSignalLimitTest dt;
+    if (!RunCustomTestProlog(&dt)) return;
+    dt.ManyDepSignalsTest();
+    RunCustomTestEpilog(&dt);
+}
+
+TEST(rocrtstFunc, BatchCopyDepSignalLimit_ManyDepSignalsMultiEntry) {
+    BatchCopyDepSignalLimitTest dt;
+    if (!RunCustomTestProlog(&dt)) return;
+    dt.ManyDepSignalsMultiEntryTest();
+    RunCustomTestEpilog(&dt);
 }
 
 TEST(rocrtstFunc, Scratch_Dynamic_Growth_Test) {
@@ -891,6 +979,31 @@ TEST(rocrtstFunc, DISABLED_TrapHandler_ApertureViolation) {
     RunCustomTestEpilog(&th);
 }
 
+// PC Sampling Tests (AILIROCR-176)
+// Coverage for the hsa_ven_amd_pcs_* extension. Skips cleanly on agents that
+// do not advertise PC sampling support rather than failing.
+
+TEST(rocrtstFunc, PcSampling_IterateConfigurations) {
+    PcSamplingTest pcs;
+    if (!RunCustomTestProlog(&pcs)) return;
+    pcs.TestIterateConfigurations();
+    RunCustomTestEpilog(&pcs);
+}
+
+TEST(rocrtstFunc, PcSampling_HostTrapSessionLifecycle) {
+    PcSamplingTest pcs;
+    if (!RunCustomTestProlog(&pcs)) return;
+    pcs.TestHostTrapSessionLifecycle();
+    RunCustomTestEpilog(&pcs);
+}
+
+TEST(rocrtstFunc, PcSampling_StochasticSessionLifecycle) {
+    PcSamplingTest pcs;
+    if (!RunCustomTestProlog(&pcs)) return;
+    pcs.TestStochasticSessionLifecycle();
+    RunCustomTestEpilog(&pcs);
+}
+
 TEST(rocrtstFunc, Memory_Alignment_Test) {
     MemoryAlignmentTest ma;
     if (!RunCustomTestProlog(&ma)) return;
@@ -1285,7 +1398,25 @@ TEST(rocrtstStress, Queue_LoadStore_Write_Index_ConcurrentTest) {
     RunCustomTestEpilog(&Qw);
 }
 
+// Memory_Async_Copy_Blit repeats Memory_Async_Copy with HSA_ENABLE_SDMA=0 so
+// the copies go through the blit kernels. If the caller already exported
+// HSA_ENABLE_SDMA=0, the plain test is a blit run too, so the Blit test is
+// skipped once the plain test has run in this process.
+//
+// There is no Blit variant of Memory_Async_Copy_On_Engine: with SDMA disabled
+// the runtime forces every on-engine copy onto the device-to-device blit, so
+// the engine selection that test exercises has no effect.
+static bool sAsyncCopyRan = false;
+
+static bool SkipBlitDuplicate(bool plain_test_ran) {
+  const char* sdma = rocrtst::GetEnv("HSA_ENABLE_SDMA");
+  if (!plain_test_ran || sdma == nullptr || std::string(sdma) != "0") return false;
+  return rocrtst::SkipCurrentTest("HSA_ENABLE_SDMA=0 is already exported and the "
+                                  "non-Blit test already ran");
+}
+
 TEST(rocrtstPerf, Memory_Async_Copy) {
+  sAsyncCopyRan = true;
   MemoryAsyncCopy mac;
   // To do full test, uncomment this:
   //  mac.set_full_test(true);
@@ -1297,9 +1428,35 @@ TEST(rocrtstPerf, Memory_Async_Copy) {
   RunGenericTest(&mac);
 }
 
+TEST(rocrtstPerf, Memory_Async_Copy_Blit) {
+  if (SkipBlitDuplicate(sAsyncCopyRan)) return;
+  // Declared before the test object so the variable is restored after Close().
+  RestoreEnvironmentVariable restore_sdma("HSA_ENABLE_SDMA");
+  rocrtst::SetEnv("HSA_ENABLE_SDMA", "0");
+  MemoryAsyncCopy mac;
+  RunGenericTest(&mac);
+}
+
 TEST(rocrtstPerf, Memory_Async_Copy_On_Engine) {
     MemoryAsyncCopyOnEngine mac;
     RunGenericTest(&mac);
+}
+
+// concurrent async copy tests using MemoryAsyncCopy infrastructure
+TEST(rocrtstPerf, Memory_Async_Copy_Concurrent) {
+  MemoryAsyncCopy mac;
+  mac.set_skip_benchmark_run(true);  // Run() should stay minimal; see memory_async_copy.h
+  if (!RunCustomTestProlog(&mac)) return;
+  mac.TestConcurrentAsyncCopy();
+  RunCustomTestEpilog(&mac);
+}
+
+TEST(rocrtstPerf, Memory_Async_Copy_Multi_GPU_P2P) {
+  MemoryAsyncCopy mac;
+  mac.set_skip_benchmark_run(true);  // Run() should stay minimal; see memory_async_copy.h
+  if (!RunCustomTestProlog(&mac)) return;
+  mac.TestMultiGpuP2P();
+  RunCustomTestEpilog(&mac);
 }
 
 TEST(rocrtstPerf, ENQUEUE_LATENCY) {
