@@ -61,7 +61,7 @@ D may overlap the input registers. The call reads inputs and writes the whole
 output wave synchronously; WMMA ignores EXEC and has no execution-mask parameter
 or FP status output.
 
-`flags` combines CPU capabilities from `rj_cpu_init_flags()` with the
+`flags` combines CPU capabilities from `rj_cpu_init_flags(nullptr)` with the
 semantics selection. Cache the CPU flags when making repeated calls.
 `instruction_flags = 0` selects unmodified operands. Choose
 `RJ_ARITH_SEMANTICS_LOOSE` for approximate arithmetic or
@@ -103,7 +103,7 @@ int main(void) {
     d[i] = d_words[i];
   }
   int error = rj_arith_v_wmma_f32_16x16x16_f16_w32_gfx12(
-      rj_cpu_init_flags() | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+      rj_cpu_init_flags(nullptr) | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
       0, d, a, b, c);
   if (error != RJ_ARITH_SUCCESS) {
     fprintf(stderr, "WMMA failed: %d\n", error);

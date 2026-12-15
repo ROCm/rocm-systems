@@ -100,4 +100,45 @@ inline const Dot2Case gfx12_bf16_cases[] = {
 };
 // clang-format on
 
+// Empirical RX 6800 XT (gfx1030) V_DOT2_F32_F16 / V_DOT2C_F32_F16 capture vectors.
+// Provenance: hw2-gfx1030/v_dot2_f32_f16__e64.{in,out} (MODE=0x0..0x8000ff, 84 modes, IEEE=0/1;
+// outputs are identical across all 84 MODEs and both IEEE=0 and IEEE=1).
+// Index 2 uses identical halves in A and B so check_exact_dot2 half-selector scenarios match.
+// clang-format off
+inline const Dot2Case gfx1030_f16_cases[] = {
+  // lane 3268: diff_e=127 sticky bit breaks half-ULP tie (plain double gives 0x4004f50a).
+  {0xa62c848cU, 0xd59063afU, 0x8090c2a7U, 0x4004f509U},
+  // lane 3996: diff_e=115 sticky bit breaks half-ULP tie upward (plain double gives 0x4a4ace2c).
+  {0xdd5557f6U, 0x5ef676a9U, 0x10e1957cU, 0x4a4ace2dU},
+  // Equal halves (1*1 + 1*1 + (-2.0) = +0.0); verifies exact zero sign and half-selector invariance.
+  {0x3c003c00U, 0x3c003c00U, 0xc0000000U, 0x00000000U},
+  // lane 4159: diff_e=134 sticky bit breaks tie downward (plain double gives 0x43dbd9b0).
+  {0x2c4c5a66U, 0x56e54039U, 0x80d73ebeU, 0x43dbd9afU},
+  // lane 7677: diff_e=64 sticky bit breaks tie (plain double gives 0xbed5e058).
+  {0x22b00128U, 0x31adf5d0U, 0x9ebb516cU, 0xbed5e059U},
+  // lane 3050: subnormal FP32 c flushed to zero on input (unflushed exact gives 0x4293164f).
+  {0xbcbad580U, 0xd3c910b3U, 0x8052bb49U, 0x42931650U},
+  // lane 7734: positive subnormal FP32 c flushed to zero (unflushed exact gives 0x4070ced9).
+  {0x51c8cf3eU, 0x2d159a5eU, 0x0063f4e4U, 0x4070ced8U},
+  // lane 2893: single-rounded dot differs from pair-sum and 2-step FMA (both give 0xbddb795d).
+  {0x8a7425cbU, 0x3fd2c4b8U, 0xb4fe165eU, 0xbddb795cU},
+  // lane 2905: single-rounded dot differs from pair-sum and 2-step FMA (both give 0x42e14da0).
+  {0x51602f28U, 0x4e62875bU, 0xc4764c4cU, 0x42e14d9eU},
+  // lane 820: subnormal FP16 factor preserved (flushing FP16 subnormals gives 0x3f400000).
+  {0x3e007bffU, 0x38000001U, 0x00800000U, 0x3f40ffe0U},
+  // lane 5184: a0 QNaN payload widened and beats b1 SNaN.
+  {0xd1147f91U, 0xfc6fbd9cU, 0x81026e88U, 0x7ff22000U},
+  // lane 6319: b0 QNaN payload widened and beats b1 QNaN.
+  {0x012cbebdU, 0xfe537ec4U, 0xfd44c538U, 0x7fd88000U},
+  // lane 91: a1 SNaN widened/quieted and beats b1 QNaN.
+  {0x7c013800U, 0x7e00bc00U, 0x00000000U, 0x7fc02000U},
+  // lane 2254: b1 SNaN widened/quieted and beats c QNaN.
+  {0x3c000000U, 0x7c013800U, 0x7fc00000U, 0x7fc02000U},
+  // lane 2361: c SNaN quieted and beats invalid product 0 * Inf (a0=Inf, b0=0).
+  {0x80017c00U, 0x3c000000U, 0x7f800001U, 0x7fc00001U},
+  // lane 1802: (-Inf) + (+Inf) without NaN yields canonical -qNaN (0xffc00000).
+  {0x03fffc00U, 0x38000001U, 0x7f800000U, 0xffc00000U},
+};
+// clang-format on
+
 } // namespace rocjitsu::arith::test

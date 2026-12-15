@@ -8,12 +8,12 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/vop3p.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/dot_packed16.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_dense_matrix_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vector_exec.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
 #include "util/except.h"
 #include <algorithm>
@@ -364,7 +364,7 @@ void VMadMixF32Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_mixed_fma(wf, rj_arith_v_mad_mix_f32_w32_gfx908,
                                    rj_arith_v_mad_mix_f32_w64_gfx908, wf.cu().arithmetic_flags(),
                                    modifiers, vdst, src0, src1, src2, narrow_sources, 0xF, true,
-                                   false, true);
+                                   true);
 }
 
 void VMadMixloF16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
@@ -385,7 +385,7 @@ void VMadMixloF16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_mixed_fma(wf, rj_arith_v_mad_mixlo_f16_w32_gfx908,
                                    rj_arith_v_mad_mixlo_f16_w64_gfx908, wf.cu().arithmetic_flags(),
                                    modifiers, vdst, src0, src1, src2, narrow_sources, 0x3, true,
-                                   false, true);
+                                   true);
 }
 
 void VMadMixhiF16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
@@ -406,7 +406,7 @@ void VMadMixhiF16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_mixed_fma(wf, rj_arith_v_mad_mixhi_f16_w32_gfx908,
                                    rj_arith_v_mad_mixhi_f16_w64_gfx908, wf.cu().arithmetic_flags(),
                                    modifiers, vdst, src0, src1, src2, narrow_sources, 0xC, true,
-                                   false, true);
+                                   true);
 }
 
 void VDot2F32F16Vop3p::execute_impl(amdgpu::Wavefront &wf) {

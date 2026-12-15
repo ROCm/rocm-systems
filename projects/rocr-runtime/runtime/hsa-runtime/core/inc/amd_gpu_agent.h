@@ -257,6 +257,10 @@ class GpuAgent : public GpuAgentInt {
   void AssembleShader(const char* func_name, AssembleTarget assemble_target, void*& code_buf,
                       size_t& code_buf_size) const;
 
+  // @brief Whether a precompiled shader named func_name exists for this agent's ISA.
+  // @param [in] func_name Name of the shader, as passed to AssembleShader.
+  bool IsShaderAvailable(const char* func_name) const;
+
   // @brief Frees code object created by AssembleShader.
   //
   // @param [in] code_buf Code object buffer.
@@ -306,6 +310,10 @@ class GpuAgent : public GpuAgentInt {
   hsa_status_t DmaPreferredEngine(core::Agent& dst_agent, core::Agent& src_agent,
                                   uint32_t* recommended_ids_mask) override;
 
+  // @brief Override from core::Agent.
+  hsa_status_t QueryPreferredEngine(core::Agent& dst_agent, core::Agent& src_agent,
+                                    uint32_t* recommended_ids_mask) override;
+
   // @brief Pick the k-th engine (wrapping) from a preferred-engine mask.
   // Returns a blit object index (1-indexed, suitable for GetBlitObject), or 0
   // if mask is empty. Rotation is driven by the caller-supplied index (e.g. the
@@ -321,10 +329,23 @@ class GpuAgent : public GpuAgentInt {
     return rocr::os::Ffs(m);
   }
 
+  // @brief First idle engine in a preferred-engine mask, else 0.
+  inline uint32_t FirstFreeSdmaEngine(uint32_t engine_mask) {
+    for (uint32_t m = engine_mask; m; m &= m - 1) {
+      const uint32_t idx = rocr::os::Ffs(m);
+      if (DmaEngineIsFree(idx)) return idx;
+    }
+    return 0;
+  }
+
   // @brief Override from core::Agent.
   hsa_status_t DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
                             uint32_t num_ops,
                             std::vector<core::Signal*>& dep_signals) override;
+
+  // @brief Override from core::Agent.
+  hsa_status_t PlanDmaCopyBatch(const hsa_amd_memory_copy_op_t* ops, uint32_t num_ops,
+                                std::vector<core::Signal*>& dep_signals) override;
 
   // @brief Override from core::Agent.
   // @p peer_agent, if not null, is the GPU every rect is copied to; a copy with a peer in the
@@ -661,6 +682,30 @@ class GpuAgent : public GpuAgentInt {
   // conversions establish the offset too.
   int64_t ClockEpochOffsetLocked(uint64_t raw_tick);
 
+  // @brief Packet-clock epoch offset to subtract from @p tick before
+  // interpolation, resolving it from the platform's detection path.  Assumes
+  // ::t1_lock_ is held.
+  int64_t EpochOffsetForTickLocked(uint64_t tick);
+
+  // @brief Re-synchronize the correlated clock pair if @p tick lies beyond the
+  // bound within which extrapolation from that pair stays accurate.  At most
+  // one re-synchronization is performed: if the tick is still out of bounds
+  // afterwards the GPU tick itself disagrees with the CPU clock, and further
+  // syncing cannot bring it into range.  Assumes ::t1_lock_ is held.
+  void SyncClocksForTick(uint64_t tick);
+
+  // @brief Translate a GPU tick to a system tick using the current correlated
+  // clock pair, without re-synchronizing it.  Assumes ::t1_lock_ is held and
+  // that any packet-clock epoch offset has already been removed from @p tick.
+  // Keeping the pair fixed is what lets two ticks translated back to back share
+  // one calibration, so an interval measured across them cannot invert.
+  uint64_t TranslateTimeLocked(uint64_t tick);
+
+  // @brief Translate a start/end GPU tick pair against a single correlated
+  // clock pair, under one hold of ::t1_lock_.
+  void TranslateTimePair(uint64_t start_tick, uint64_t end_tick, uint64_t& start_out,
+                         uint64_t& end_out);
+
   // @brief Binds the second-level trap handler to this node.
   void BindTrapHandler();
 
@@ -902,17 +947,39 @@ class GpuAgent : public GpuAgentInt {
   hsa_status_t ResolveDmaEngine(core::Agent& dst_agent, core::Agent& src_agent,
                                 bool force_copy_on_sdma, int* engine_offset);
 
-  // SDMA-disabled shader-blit fallback for a single DmaCopyBatch op.  Selects
-  // the blit shader based on op type: plain LINEAR uses the BlitDevToDev linear
-  // copy shader (one entry at a time).  Broadcast/swap/indirect have no shader
-  // equivalent yet and are rejected until those shaders are added.
+  // True when DmaCopyBatch serves @p op through DmaCopyBatchFallback.
+  bool BatchOpUsesShaderFallback(const hsa_amd_memory_copy_op_t& op);
+
+  // True when a swap op with SDMA enabled is still served by the swap shader blit.
+  bool SwapUsesShaderBlit();
+
+  // Plans the swap shader blit of @p op behind @p num_deps dependency signals.
+  hsa_status_t PlanSwapShaderBlit(const hsa_amd_memory_copy_op_t& op, size_t num_deps);
+
+  // Derives the direction and single-peer agent a RECT op would use, the same way
+  // DmaCopyBatch does for the RECT case.
+  void RectOpRoute(const hsa_amd_memory_copy_op_t& op, hsa_amd_copy_direction_t* dir,
+                   core::Agent** peer);
+
+  // Picks the engine DmaCopyRect would use for @p dir / @p peer_agent, creating it if needed.
+  // Called during planning so a blit that falls back to a kernel blit is built before any
+  // op of the batch is reserved.
+  lazy_ptr<core::Blit>& RectBlit(hsa_amd_copy_direction_t dir, core::Agent* peer_agent);
+
+  // Plans DmaCopyBatchFallback for @p op on the engaged blit queue budget. Waits for
+  // @p dep_signals on the host for a LINEAR op, as the fallback does.
+  hsa_status_t PlanDmaCopyBatchFallback(const hsa_amd_memory_copy_op_t& op,
+                                        std::vector<core::Signal*>& dep_signals);
+
+  // SDMA-disabled shader-blit fallback for a single DmaCopyBatch op.  LINEAR and
+  // swap use their own blit shaders; broadcast/indirect/rect have no shader
+  // equivalent and are rejected.
   hsa_status_t DmaCopyBatchFallback(
       const hsa_amd_memory_copy_op_t& op,
       std::vector<core::Signal*>& dep_signals);
 
-  // Linear swap: exchanges the contents of src and dst buffers.
-  // Only supported on gfx94X / gfx95X.  Uses DmaCopyFanOutOp with
-  // HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP.
+  // Linear swap: exchanges the contents of src and dst buffers.  Uses the SDMA
+  // swap sub-op where the engine has one, else the swap shader blit.
   hsa_status_t DmaCopySwap(
       const hsa_amd_memory_copy_op_t& op,
       std::vector<core::Signal*>& dep_signals);

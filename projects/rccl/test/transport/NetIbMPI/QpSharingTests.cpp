@@ -344,7 +344,7 @@ TEST_F(NetIbMPITest, QpShareDataFlushRouting) {
 
     ncclNetProperties_t props;
     ASSERT_EQ(GetDeviceProperties(0, &props), ncclSuccess);
-    if (!(props.ptrSupport & NCCL_PTR_CUDA)) {
+    if (SkipAgreedAcrossRanks(!(props.ptrSupport & NCCL_PTR_CUDA))) {
         // Hardware capability, not a tunable: without GDR there is no flush to
         // route. This is the one thing in the suite a parameter cannot fix.
         GTEST_SKIP() << "GDR not supported on this device, skipping flush routing test";

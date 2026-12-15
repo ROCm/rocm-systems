@@ -108,6 +108,9 @@ contract:
   Contract_Device_HipDeviceGetAttribute_WarpSize_MatchesProperties:
     <<: *level_0
     tags: [device, P0]
+  Contract_Device_HipDeviceGetAttribute_GPUDirectRDMAWithHipVMM_ImpliesGPUDirectRDMA:
+    <<: *level_0
+    tags: [device, P0]
   Contract_Device_HipDeviceFlushGPUDirectRDMAWrites_ToOwner_AcceptedOrUnsupported:
     <<: *level_0
     tags: [device, P0]
@@ -913,6 +916,9 @@ contract:
     <<: *level_0
     tags: [graph_generic_node, P0]
   Contract_GraphGenericNode_HipGraphAddNode_AddMemcpyBatchNode_LaunchesEveryCopy:
+    <<: *level_0
+    tags: [graph_generic_node, P0]
+  Contract_GraphGenericNode_HipGraphAddNode_AddExtMemcpyBatchNode_LaunchesEveryCopy:
     <<: *level_0
     tags: [graph_generic_node, P0]
   Contract_GraphMemcpy3DNode_HipGraphAddMemcpyNode_AddNode_LaunchesCopyThroughGraph:

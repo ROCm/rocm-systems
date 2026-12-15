@@ -11,6 +11,13 @@ project(
 find_package(rocprofiler-sdk REQUIRED)
 find_package(rocdecode)
 
+# Convert the rocpd database to pftrace and otf2 via the rocpd python module
+find_package(Python3 REQUIRED)
+
+set(rocdecode-tracing-rocpd-env
+    "PYTHONPATH=${rocprofiler-sdk_LIB_DIR}/python${Python3_VERSION_MAJOR}.${Python3_VERSION_MINOR}/site-packages"
+    )
+
 rocprofiler_configure_pytest_files(CONFIG pytest.ini COPY validate.py conftest.py)
 
 string(REPLACE "LD_PRELOAD=" "ROCPROF_PRELOAD=" PRELOAD_ENV
@@ -35,8 +42,8 @@ rocprofiler_add_integration_execute_test(
     rocprofv3-test-rocdecode-tracing
     COMMAND
         $<TARGET_FILE:rocprofiler-sdk::rocprofv3> --rocdecode-trace -d
-        ${CMAKE_CURRENT_BINARY_DIR}/%tag%-trace -o out --output-format json csv pftrace
-        otf2 --log-level env --
+        ${CMAKE_CURRENT_BINARY_DIR}/%tag%-trace -o out --output-format json csv rocpd
+        --log-level env --
         $<IF:$<TARGET_EXISTS:rocdecode-demo>,$<TARGET_FILE:rocdecode-demo>,rocdecode-demo>
         -i ${ROCDECODE_VIDEO_FILE}
     DEPENDS rocdecode-demo
@@ -45,6 +52,21 @@ rocprofiler_add_integration_execute_test(
     PRELOAD "${PRELOAD_ENV}"
     FIXTURES_SETUP rocprofv3-test-rocdecode-tracing
     DISABLED "${IS_DISABLED}")
+
+rocprofiler_add_integration_execute_test(
+    rocprofv3-test-rocdecode-tracing-rocpd-convert
+    COMMAND
+        ${Python3_EXECUTABLE} -m rocpd convert -f pftrace otf2 -d
+        ${CMAKE_CURRENT_BINARY_DIR}/rocdecode-demo-trace -o out -i
+        ${CMAKE_CURRENT_BINARY_DIR}/rocdecode-demo-trace/out_results.db
+    DEPENDS rocprofiler-sdk::rocprofv3
+    TIMEOUT 120
+    LABELS "integration-tests"
+    PRELOAD "${ROCPROFILER_MEMCHECK_PRELOAD_ENV_VALUE}"
+    ENVIRONMENT "${rocdecode-tracing-rocpd-env}"
+    DISABLED "${IS_DISABLED}"
+    FIXTURES_REQUIRED rocprofv3-test-rocdecode-tracing
+    FIXTURES_SETUP rocprofv3-test-rocdecode-tracing-rocpd-convert)
 
 rocprofiler_add_integration_validate_test(
     rocprofv3-test-rocdecode-tracing
@@ -62,4 +84,5 @@ rocprofiler_add_integration_validate_test(
     TIMEOUT 45
     LABELS "integration-tests"
     FIXTURES_REQUIRED rocprofv3-test-rocdecode-tracing
+                      rocprofv3-test-rocdecode-tracing-rocpd-convert
     DISABLED "${IS_DISABLED}")
