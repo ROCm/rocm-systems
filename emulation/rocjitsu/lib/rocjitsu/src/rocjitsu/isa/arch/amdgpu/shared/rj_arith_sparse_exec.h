@@ -67,7 +67,7 @@ inline void exec_swmmac(Wavefront &wave, SwmmacFunction function, uint64_t flags
           return function(flags, instruction_flags, d, a.data(), b.data(), index);
         });
     if (status) {
-      if (*status != RJ_ARITH_SUCCESS) {
+      if (*status != RJ_INTERNAL_ARITH_SUCCESS) {
         wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
       }
       return;

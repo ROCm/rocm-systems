@@ -95,6 +95,12 @@ struct InputProgram {
   FlatPolicy flat_policy = FlatPolicy::Likely;
   std::vector<FlatExclusion> flat_exclusions;
   std::vector<BarrierFacts> barriers;
+  std::optional<PublicationFacts> publication = {};
+  uint64_t publication_ready_offset = 0;
+  std::vector<uint64_t> publication_global_offsets;
+  uint8_t publication_address = 0;
+  bool publication_scalar_base = false;
+  uint8_t publication_result = 0;
   bool repeated = false;
   bool has_local_helper = false;
 };

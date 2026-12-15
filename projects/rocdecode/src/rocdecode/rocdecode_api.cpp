@@ -50,8 +50,9 @@ rocDecCreateDecoder(rocDecDecoderHandle *decoder_handle, RocDecoderCreateInfo *d
     rocDecStatus ret = ROCDEC_SUCCESS;
     try {
         // Construct the VaContext singleton (which loads the VA-API libraries and can throw) before
-        // InitializeDecoder. Its codec check goes through rocDecGetDecoderCaps, which catches a loader
-        // failure itself and would report it as ROCDEC_NOT_SUPPORTED instead.
+        // InitializeDecoder, so a loader failure is caught below and the create returns
+        // ROCDEC_NOT_INITIALIZED with no handle, ahead of any error that InitializeDecoder would report
+        // for decoder_create_info.
         VaContext::GetInstance();
         ret = static_cast<DecHandle *>(handle)->roc_decoder_->InitializeDecoder();
     }

@@ -433,7 +433,7 @@ and VOP3 floating-point comparisons.
 | `bit_exact_strict` | 2 | Forbidden | No |
 | `bit_exact_strict_with_fp_status` | 3 | Forbidden | Required |
 
-These names map directly to the corresponding `RJ_ARITH_SEMANTICS_*` constants.
+These names map directly to the corresponding `RJ_INTERNAL_ARITH_SEMANTICS_*` constants.
 Modes 4–7 are reserved and unavailable. For instructions handled by rj-arith, strict requests fail through the
 instruction-execution error mechanism when exact arithmetic or required FP
 status is unavailable for that instruction or guest mode.

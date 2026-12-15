@@ -64,6 +64,7 @@
 #include "suites/functional/batch_copy_dep_signal_limit_test.h"
 #include "suites/functional/scratch_memory.h"
 #include "suites/functional/deallocation_notifier.h"
+#include "suites/functional/self_modifying_code.h"
 #include "suites/functional/virtual_memory.h"
 #include "suites/functional/loader_reserved_address.h"
 #include "suites/functional/svm_memory.h"
@@ -89,6 +90,7 @@
 #include "suites/functional/concurrent_init.h"
 #include "suites/functional/concurrent_init_shutdown.h"
 #include "suites/functional/concurrent_shutdown.h"
+#include "suites/functional/concurrent_async_copy.h"
 #include "suites/functional/reference_count.h"
 #include "suites/functional/pc_sampling_extension_table_test.h"
 #include "suites/functional/signal_concurrent.h"
@@ -255,6 +257,55 @@ TEST(rocrtstFunc, Concurrent_Shutdown) {
   if (!RunCustomTestProlog(&cs)) return;
   cs.TestConcurrentShutdown();
   RunCustomTestEpilog(&cs);
+}
+
+TEST(rocrtstFunc, SDMA_Doorbell_Race) {
+  ConcurrentAsyncCopy sdr;
+  if (!RunCustomTestProlog(&sdr)) return;
+  sdr.TestSdmaDoorbellRace();
+  RunCustomTestEpilog(&sdr);
+}
+
+TEST(rocrtstFunc, SDMA_Engine_Exhaustion) {
+  ConcurrentAsyncCopy see;
+  if (!RunCustomTestProlog(&see)) return;
+  see.TestSdmaEngineExhaustion();
+  RunCustomTestEpilog(&see);
+}
+
+TEST(rocrtstFunc, Concurrent_Copy_Signal_Completion_Race) {
+  ConcurrentAsyncCopy scr;
+  if (!RunCustomTestProlog(&scr)) return;
+  scr.TestSignalCompletionRace();
+  RunCustomTestEpilog(&scr);
+}
+
+TEST(rocrtstFunc, Concurrent_Copy_Size_Stress) {
+  ConcurrentAsyncCopy vcss;
+  if (!RunCustomTestProlog(&vcss)) return;
+  vcss.TestVaryingCopySizeStress();
+  RunCustomTestEpilog(&vcss);
+}
+
+TEST(rocrtstFunc, Concurrent_Copy_And_Kernel_Dispatch) {
+  ConcurrentAsyncCopy cckd;
+  if (!RunCustomTestProlog(&cckd)) return;
+  cckd.TestConcurrentCopyAndKernelDispatch();
+  RunCustomTestEpilog(&cckd);
+}
+
+TEST(rocrtstFunc, Basic_Memory_Copy_Test) {
+  ConcurrentAsyncCopy bmc;
+  if (!RunCustomTestProlog(&bmc)) return;
+  bmc.TestBasicMemoryCopy();
+  RunCustomTestEpilog(&bmc);
+}
+
+TEST(rocrtstStress, Multithreaded_Memory_Copy_Test) {
+  ConcurrentAsyncCopy mmc;
+  if (!RunCustomTestProlog(&mmc)) return;
+  mmc.TestMultithreadedMemoryCopy();
+  RunCustomTestEpilog(&mmc);
 }
 
 TEST(rocrtstFunc, Reference_Count) {
@@ -1130,6 +1181,24 @@ TEST(rocrtstFunc, Loader_ReservedAddress_Test) {
   RunCustomTestEpilog(&lra);
 }
 
+// Self-modifying kernel code (ROCM-35671). The host rewrites one instruction
+// of a loaded kernel between dispatches.
+TEST(rocrtstFunc, SelfModifyingCode_ICacheInv) {
+  SelfModifyingCodeTest smc;
+  if (!RunCustomTestProlog(&smc)) return;
+  smc.TestRewriteWithICacheInv();
+  RunCustomTestEpilog(&smc);
+}
+
+// DISABLED: the kernel skips s_icache_inv, so a GPU that still caches the old
+// instruction fails this. It shows what the enabled test guards against.
+TEST(rocrtstFunc, DISABLED_SelfModifyingCode_NoICacheInv) {
+  SelfModifyingCodeTest smc;
+  if (!RunCustomTestProlog(&smc)) return;
+  smc.TestRewriteWithoutICacheInv();
+  RunCustomTestEpilog(&smc);
+}
+
 TEST(rocrtstFunc, Filter_Devices_Test) {
     FilterDevicesTest fd;
     if (!RunCustomTestProlog(&fd)) return;
@@ -1390,6 +1459,23 @@ TEST(rocrtstPerf, Memory_Async_Copy_Blit) {
 TEST(rocrtstPerf, Memory_Async_Copy_On_Engine) {
     MemoryAsyncCopyOnEngine mac;
     RunGenericTest(&mac);
+}
+
+// concurrent async copy tests using MemoryAsyncCopy infrastructure
+TEST(rocrtstPerf, Memory_Async_Copy_Concurrent) {
+  MemoryAsyncCopy mac;
+  mac.set_skip_benchmark_run(true);  // Run() should stay minimal; see memory_async_copy.h
+  if (!RunCustomTestProlog(&mac)) return;
+  mac.TestConcurrentAsyncCopy();
+  RunCustomTestEpilog(&mac);
+}
+
+TEST(rocrtstPerf, Memory_Async_Copy_Multi_GPU_P2P) {
+  MemoryAsyncCopy mac;
+  mac.set_skip_benchmark_run(true);  // Run() should stay minimal; see memory_async_copy.h
+  if (!RunCustomTestProlog(&mac)) return;
+  mac.TestMultiGpuP2P();
+  RunCustomTestEpilog(&mac);
 }
 
 TEST(rocrtstPerf, ENQUEUE_LATENCY) {

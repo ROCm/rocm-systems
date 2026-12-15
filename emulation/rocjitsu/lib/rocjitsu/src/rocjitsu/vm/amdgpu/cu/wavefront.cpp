@@ -76,6 +76,7 @@ bool Wavefront::memory_destination_out_of_range(const Instruction &inst) const {
 
 void Wavefront::set_process_id(uint32_t id, ProcessIdentityKind kind) {
   process_id_ = id;
+  cu_.last_vmid_.store(id, std::memory_order_relaxed);
   if (const auto apertures = cu_.resolve_shader_apertures(id, kind)) {
     set_apertures(apertures->shared_base, apertures->shared_limit, apertures->private_base,
                   apertures->private_limit, /*override_launch=*/true);

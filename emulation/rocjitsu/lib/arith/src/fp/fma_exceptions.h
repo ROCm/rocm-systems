@@ -28,7 +28,7 @@ namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 // OVERFLOW before and after scaling under the guest rounding mode.
 inline uint32_t fma_exceptions_f32(uint32_t a, uint32_t b, uint32_t c, uint64_t flags,
                                    uint32_t modifiers) {
-  if (modifiers & RJ_ARITH_ALU_CLAMP) {
+  if (modifiers & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     return 0;
   }
   a = alu_input_bits(a, modifiers);
@@ -36,18 +36,18 @@ inline uint32_t fma_exceptions_f32(uint32_t a, uint32_t b, uint32_t c, uint64_t 
   c = alu_input_bits(c, modifiers >> 2);
   uint32_t ma = a & 0x7fffffffU, mb = b & 0x7fffffffU, mc = c & 0x7fffffffU;
   const bool a_nan = ma > 0x7f800000U, b_nan = mb > 0x7f800000U, c_nan = mc > 0x7f800000U;
-  const bool flush_in = flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+  const bool flush_in = flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
   if (a_nan || b_nan || c_nan) {
     const bool signaling = (a_nan && !(ma & 0x00400000U)) || (b_nan && !(mb & 0x00400000U)) ||
                            (c_nan && !(mc & 0x00400000U));
     if (signaling) {
-      return RJ_ARITH_EXCEPTION_INVALID;
+      return RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
     }
     if (!a_nan && !b_nan) {
       const uint32_t fa = flush_in && ma < 0x00800000U ? 0 : ma;
       const uint32_t fb = flush_in && mb < 0x00800000U ? 0 : mb;
       if ((!fa && fb == 0x7f800000U) || (!fb && fa == 0x7f800000U)) {
-        return RJ_ARITH_EXCEPTION_INVALID;
+        return RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
       }
     }
     return 0;
@@ -58,15 +58,15 @@ inline uint32_t fma_exceptions_f32(uint32_t a, uint32_t b, uint32_t c, uint64_t 
     mb = mb < 0x00800000U ? 0 : mb;
     mc = mc < 0x00800000U ? 0 : mc;
   } else if ((ma && ma < 0x00800000U) || (mb && mb < 0x00800000U) || (mc && mc < 0x00800000U)) {
-    causes = RJ_ARITH_EXCEPTION_INPUT_DENORM;
+    causes = RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM;
   }
   const bool a_inf = ma == 0x7f800000U, b_inf = mb == 0x7f800000U, c_inf = mc == 0x7f800000U;
   if ((a_inf && !mb) || (b_inf && !ma)) {
-    return RJ_ARITH_EXCEPTION_INVALID;
+    return RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
   }
   if (a_inf || b_inf) {
     if (c_inf && ((a ^ b ^ c) & 0x80000000U)) {
-      return RJ_ARITH_EXCEPTION_INVALID;
+      return RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
     }
     return causes;
   }
@@ -80,18 +80,19 @@ inline uint32_t fma_exceptions_f32(uint32_t a, uint32_t b, uint32_t c, uint64_t 
   if (!(exact & 0x7fffffffffffffffULL)) {
     return causes;
   }
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
   const unsigned omod = (modifiers >> 6) & 3;
   if (omod) {
-    uint32_t status = rounding_causes<false>(exact, 0, rounding) & RJ_ARITH_EXCEPTION_OVERFLOW;
+    uint32_t status =
+        rounding_causes<false>(exact, 0, rounding) & RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW;
     if (!status && omod != 3) {
       status = rounding_causes<false>(exact + (uint64_t(omod) << 52), 0, rounding) &
-               RJ_ARITH_EXCEPTION_OVERFLOW;
+               RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW;
     }
     return causes | status;
   }
   const uint32_t result =
-      fma_narrow_f32(exact, flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, rounding);
+      fma_narrow_f32(exact, flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, rounding);
   return causes | rounding_causes<false>(exact, result, rounding);
 }
 
@@ -101,7 +102,7 @@ inline uint32_t fma_exceptions_f32(uint32_t a, uint32_t b, uint32_t c, uint64_t 
 template <Binary Op>
 inline uint32_t add_exceptions_f32(uint32_t a, uint32_t b, uint64_t flags, uint32_t modifiers) {
   static_assert(Op == Binary::Add || Op == Binary::Sub || Op == Binary::Subrev);
-  if (modifiers & RJ_ARITH_ALU_CLAMP) {
+  if (modifiers & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     return 0;
   }
   a = alu_input_bits(a, modifiers);
@@ -123,27 +124,27 @@ inline uint32_t add_exceptions_f32(uint32_t a, uint32_t b, uint64_t flags, uint3
     }
     const float nearest = float(sum);
     if ((as_bits(nearest) >> 23 & 255U) - 2U < 250U) {
-      return (modifiers & RJ_ARITH_ALU_OMOD_MASK) || double(nearest) == sum
+      return (modifiers & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) || double(nearest) == sum
                  ? 0
-                 : RJ_ARITH_EXCEPTION_INEXACT;
+                 : RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
     }
   }
   const bool a_nan = ma > 0x7f800000U, b_nan = mb > 0x7f800000U;
   if (a_nan || b_nan) {
     return (a_nan && !(ma & 0x00400000U)) || (b_nan && !(mb & 0x00400000U))
-               ? RJ_ARITH_EXCEPTION_INVALID
+               ? RJ_INTERNAL_ARITH_EXCEPTION_INVALID
                : 0;
   }
   uint32_t causes = 0;
-  if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+  if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
     ma = ma < 0x00800000U ? 0 : ma;
     mb = mb < 0x00800000U ? 0 : mb;
   } else if ((ma && ma < 0x00800000U) || (mb && mb < 0x00800000U)) {
-    causes = RJ_ARITH_EXCEPTION_INPUT_DENORM;
+    causes = RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM;
   }
   const bool a_inf = ma == 0x7f800000U, b_inf = mb == 0x7f800000U;
   if (a_inf && b_inf && ((a ^ b) & 0x80000000U)) {
-    return RJ_ARITH_EXCEPTION_INVALID;
+    return RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
   }
   if (a_inf || b_inf) {
     return causes;
@@ -154,18 +155,19 @@ inline uint32_t add_exceptions_f32(uint32_t a, uint32_t b, uint64_t flags, uint3
   if (!(exact & 0x7fffffffffffffffULL)) {
     return causes;
   }
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
   const unsigned omod = (modifiers >> 6) & 3;
   if (omod) {
-    uint32_t status = rounding_causes<false>(exact, 0, rounding) & RJ_ARITH_EXCEPTION_OVERFLOW;
+    uint32_t status =
+        rounding_causes<false>(exact, 0, rounding) & RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW;
     if (!status && omod != 3) {
       status = rounding_causes<false>(exact + (uint64_t(omod) << 52), 0, rounding) &
-               RJ_ARITH_EXCEPTION_OVERFLOW;
+               RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW;
     }
     return causes | status;
   }
   const uint32_t result =
-      fma_narrow_f32(exact, flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, rounding);
+      fma_narrow_f32(exact, flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, rounding);
   return causes | rounding_causes<false>(exact, result, rounding);
 }
 

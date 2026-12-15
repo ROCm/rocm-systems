@@ -47,7 +47,7 @@ inline void commit_matrix_result(Wavefront &wave, RegisterAccess &registers, uin
   for (uint32_t reg = 0; reg < result_registers; ++reg) {
     d[reg] = results[reg].data();
   }
-  if (invoke(d.data()) != RJ_ARITH_SUCCESS) {
+  if (invoke(d.data()) != RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
@@ -120,7 +120,7 @@ inline void exec_wmma(Wavefront &wave, WmmaFunction function, uint64_t flags,
           return function(flags, instruction_flags, d, a.data(), b.data(), c.data());
         });
     if (status) {
-      if (*status != RJ_ARITH_SUCCESS) {
+      if (*status != RJ_INTERNAL_ARITH_SUCCESS) {
         wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
       }
       return;

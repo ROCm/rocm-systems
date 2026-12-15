@@ -157,7 +157,7 @@ static int IbCastResolveRecvMatchingScheme(bool useCtsOffload) {
   // Order matters here:
   // BY_ORDER -> CTS offload (forced), else AINIC/user request after remaps
   // BY_ID    -> failover / OOO RQ (beats explicit or default BY_ORDER)
-  // BY_INDEX -> default (non-AINIC) or user requested
+  // BY_INDEX -> default (non-AINIC, or AINIC with the QP scheduler on) or user requested
   // Explicit SCHEME=BY_ORDER is not a hard force: same as AINIC default.
 
   if (useCtsOffload) {
@@ -174,7 +174,9 @@ static int IbCastResolveRecvMatchingScheme(bool useCtsOffload) {
 
   int64_t requested = ncclParamIbCastReceiverSideMatchingScheme();
   if (requested == -2) {
-    return IbCastAinicRoce ? BY_ORDER : BY_INDEX;
+    // The scheduler (WRR, split-data, RTT weights) only runs on BY_INDEX comms. It is on
+    // here only when nothing above won and IbCastInit kept it (explicit enable on AINIC).
+    return (IbCastAinicRoce && !castGlobalQpSchedParms.enable) ? BY_ORDER : BY_INDEX;
   }
   return requested;
 }
