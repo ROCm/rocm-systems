@@ -8739,6 +8739,68 @@ TEST(WaitcheckTest, Gfx942RepeatedTestsPreserveProofWhenSearchRunsOutOfStates) {
   EXPECT_TRUE(report.diagnostics.empty()) << diagnostic_summary(report);
 }
 
+TEST(WaitcheckTest, Gfx942RepeatedTestIgnoresUnrelatedPendingScalarLoads) {
+  // Both s4 tests follow the producer, as in the shared-guard case. Each
+  // scalar load between them has its own guard, so the loads can leave any
+  // subset of their destinations pending. Only a pending load into s4 can
+  // make the two tests disagree.
+  for (const bool loads_guard : {false, true}) {
+    SCOPED_TRACE(loads_guard);
+    std::vector<uint32_t> program{
+        0xe05c1000u,
+        0x80040402u, // buffer_load_dwordx4 v[4:7], v2, s[16:19], 0 offen
+    };
+    const uint64_t guard_load_offset = 4 * program.size();
+    if (loads_guard) {
+      program.insert(program.end(), {0xc0020100u, 0u}); // s_load_dword s4, s[0:1], 0
+    }
+    const uint64_t first_test_offset = 4 * program.size();
+    program.insert(program.end(),
+                   {0xbf068104u, // s_cmp_eq_u32 s4, 1
+                    0xbf850002u, // s_cbranch_scc1 +2
+                    0xe05c1000u,
+                    0x80040802u}); // buffer_load_dwordx4 v[8:11], v2, s[16:19], 0 offen
+    for (unsigned flag = 5; flag < 25; ++flag) {
+      const unsigned dest = flag + 27;
+      program.insert(program.end(), {0xbf068100u | flag,        // s_cmp_eq_u32 s[flag], 1
+                                     0xbf850002u,               // s_cbranch_scc1 +2
+                                     0xc0020000u | (dest << 6), // s_load_dword s[dest], s[0:1], 0
+                                     0u});
+    }
+    program.insert(program.end(), {0xbf8cc07fu,   // s_waitcnt lgkmcnt(0)
+                                   0xbf068104u,   // s_cmp_eq_u32 s4, 1
+                                   0xbf850002u}); // s_cbranch_scc1 +2
+    const uint64_t use_offset = 4 * (program.size() + 1);
+    program.insert(program.end(), {0xbf8c0f71u,   // s_waitcnt vmcnt(1)
+                                   0x02280904u,   // v_add_f32 v20, v4, v4
+                                   0xbf8c0f70u,   // s_waitcnt vmcnt(0)
+                                   0xbf810000u}); // s_endpgm
+    const auto image = waitcheck_test::make_gfx_code_object(program, EF_AMDGPU_MACH_AMDGCN_GFX942);
+    const AmdGpuCodeObject object(image.data(), image.size());
+    // Allocate every register used here so none aliases s0.
+    auto kernel = waitcheck_kernels(object).at(0);
+    kernel.min_sgprs = kernel.max_sgprs = 64;
+    const auto report = analyze_waitcnts_for_kernel(object, rocjitsu::IsaFamily::Cdna3, kernel);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    if (!loads_guard) {
+      EXPECT_TRUE(report.diagnostics.empty()) << diagnostic_summary(report);
+      continue;
+    }
+    ASSERT_EQ(report.diagnostics.size(), 2u) << diagnostic_summary(report);
+    EXPECT_TRUE(std::ranges::any_of(report.diagnostics, [&](const auto &diagnostic) {
+      return diagnostic.access == WaitcheckAccessKind::Use &&
+             diagnostic.reg.cls == RegClass::SGPR && diagnostic.reg.index == 4u &&
+             diagnostic.producer_section_offset == guard_load_offset &&
+             diagnostic.section_offset == first_test_offset;
+    }));
+    EXPECT_TRUE(std::ranges::any_of(report.diagnostics, [&](const auto &diagnostic) {
+      return diagnostic.access == WaitcheckAccessKind::Use &&
+             diagnostic.reg.cls == RegClass::VGPR && diagnostic.reg.index == 4u &&
+             diagnostic.producer_section_offset == 0u && diagnostic.section_offset == use_offset;
+    }));
+  }
+}
+
 TEST(WaitcheckTest, Gfx942RepeatedTestCorrelatesLowerAddressSuccessors) {
   for (const bool same_guard : {true, false}) {
     SCOPED_TRACE(same_guard);
