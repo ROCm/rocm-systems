@@ -480,7 +480,8 @@ void MemObjMap::FindMemObjBatchPairs(const void* const* srcs, const void* const*
                                       std::vector<amd::Memory*>& src_memories,
                                       std::vector<amd::Memory*>& dst_memories,
                                       std::vector<size_t>& src_offsets,
-                                      std::vector<size_t>& dst_offsets, Device* dev) {
+                                      std::vector<size_t>& dst_offsets, Device* dev,
+                                      size_t* object_count) {
   if (src_memories.size() != count) {
     src_memories.resize(count);
   }
@@ -576,6 +577,11 @@ void MemObjMap::FindMemObjBatchPairs(const void* const* srcs, const void* const*
     auto dst_result = resolve(dsts[i], last_dst);
     dst_memories[i] = dst_result.memory;
     dst_offsets[i] = dst_result.offset;
+  }
+  if (object_count != nullptr) {
+    // Unknown (0) once the cache is full or gave up: the batch has at least that many objects.
+    *object_count =
+        (cache_active && cache_count < kRangeCacheSize) ? static_cast<size_t>(cache_count) : 0;
   }
   // Once the cache self-disables, finish on the plain path (no probe overhead).
   for (; i < count; ++i) {
