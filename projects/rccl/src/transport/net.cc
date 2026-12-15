@@ -1038,10 +1038,10 @@ static ncclResult_t recvConnect(struct ncclComm* comm, struct ncclConnect* conne
     }
     if (map->mems[NCCL_NET_MAP_SHARED_DEVMEM].size) {
       // One shared receive pool per staging GPU, imported once and kept until the proxy state goes away.
-      // Through a remote proxy that is the pool of that proxy. In this process (RCCL_PXN_RECV=1 with cuMem)
-      // the own proxy holds one pool per staging GPU, and a rank that receives through several NICs has
-      // several of them: key by the pool, not by the proxy.
-      int poolRank = map->sameProcess ? map->sharedPoolRank : recv->proxyConn.tpLocalRank;
+      // Through the proxy of another rank (RCCL_PXN_RECV=2), in this process or not, that is the pool of
+      // that proxy: key by the proxy. The own proxy (RCCL_PXN_RECV=1 with cuMem) holds one pool per staging
+      // GPU, and a rank that receives through several NICs has several of them: key by the pool.
+      int poolRank = recv->proxyConn.rank == comm->rank ? map->sharedPoolRank : recv->proxyConn.tpLocalRank;
       void** sharedDevMemPtr = comm->proxyState->sharedRecvDevMems + poolRank;
       if (*sharedDevMemPtr == NULL) {
         map->mems[NCCL_NET_MAP_SHARED_DEVMEM].gpuPtr = NULL;

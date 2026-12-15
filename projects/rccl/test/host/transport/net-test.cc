@@ -7562,6 +7562,7 @@ TEST_F(NetRecvPxnConnectMicrotest, LocalRelayCuMem_SharedPoolImportedOncePerStag
   ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
   BuildMap(1, /*cudaDev=*/3, /*shared=*/1, /*sharedDevBank=*/true);
   map_.sharedPoolRank = 2;
+  conn_.proxyConn.rank = kMyRank;  // the own proxy answers
   ScopedHook dev(g_ncclP2pImportShareableBuffer, Import(pool_));
 
   ASSERT_EQ(RecvConnect(), ncclSuccess);
@@ -7651,6 +7652,51 @@ TEST_F(NetRecvPxnConnectMicrotest, Remote_SharedPoolImportedOncePerRelayProxy) {
   EXPECT_EQ(dev.calls, 2);
   EXPECT_EQ(imports_.back().first, 0);
   EXPECT_EQ(sharedRecvDevMems_[5], pool_.data());
+}
+
+// RCCL_PXN_RECV=2 with cuMem and the relay ranks in this process (one process drives several GPUs). Every
+// relay proxy holds a pool of its own for this client and names it by the same key, the local rank of the
+// client: the client has to tell the pools apart by the proxy, as it does for a proxy in another process.
+TEST_F(NetRecvPxnConnectMicrotest, SameProcessRelayCuMem_SharedPoolImportedOncePerRelayProxy) {
+  ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
+  ScopedHook peer(g_hipDeviceEnablePeerAccess, [](int, unsigned) { return hipErrorInvalidDevice; });
+  ScopedHook shm(g_shmImportShareableBuffer, [](auto...) { return ncclInternalError; });
+  std::vector<char> poolOfRank2(kSimpleBytes), poolOfRank0(kSimpleBytes);
+  ScopedHook dev(g_ncclP2pImportShareableBuffer, [&](ncclComm*, int rank, size_t size, ncclIpcDesc*, void** ptr,
+                                                     void*, ncclMemType_t) {
+    imports_.push_back({rank, size});
+    *ptr = rank == 2 ? poolOfRank2.data() : poolOfRank0.data();
+    return ncclSuccess;
+  });
+  auto connectThrough = [&](int relayRank, int relaySlot, int relayDev) {
+    Reconnect();
+    BuildMap(/*sameProcess=*/1, relayDev, /*shared=*/1, /*sharedDevBank=*/true);
+    map_.sharedPoolRank = 6;  // the key inside each relay proxy, the local rank of this client
+    conn_.proxyConn.rank = relayRank;
+    conn_.proxyConn.tpLocalRank = relaySlot;
+    return RecvConnect();
+  };
+
+  ASSERT_EQ(connectThrough(/*relayRank=*/2, /*relaySlot=*/1, /*relayDev=*/3), ncclSuccess);
+  EXPECT_EQ(conn_.conn.buffs[NCCL_PROTO_SIMPLE], poolOfRank2.data());
+  EXPECT_EQ(sharedRecvDevMems_[1], poolOfRank2.data());  // keyed by the proxy
+  EXPECT_EQ(sharedRecvDevMems_[6], nullptr);
+
+  // Another relay rank of this process (another NIC): the NIC writes into the pool of that proxy.
+  ASSERT_EQ(connectThrough(/*relayRank=*/0, /*relaySlot=*/5, /*relayDev=*/7), ncclSuccess);
+  EXPECT_EQ(conn_.conn.buffs[NCCL_PROTO_SIMPLE], poolOfRank0.data());
+  EXPECT_EQ(sharedRecvDevMems_[5], poolOfRank0.data());
+  EXPECT_EQ(sharedRecvDevMems_[1], poolOfRank2.data());
+  EXPECT_EQ(sharedRecvDevMems_[6], nullptr);
+
+  // One more connection through each of them: nothing is imported twice.
+  ASSERT_EQ(connectThrough(2, 1, 3), ncclSuccess);
+  EXPECT_EQ(conn_.conn.buffs[NCCL_PROTO_SIMPLE], poolOfRank2.data());
+  ASSERT_EQ(connectThrough(0, 5, 7), ncclSuccess);
+  EXPECT_EQ(conn_.conn.buffs[NCCL_PROTO_SIMPLE], poolOfRank0.data());
+  EXPECT_EQ(imports_, (std::vector<std::pair<int, size_t>>{{2, kSimpleBytes}, {0, kSimpleBytes}}));
+  EXPECT_EQ(peer.calls + shm.calls, 0);
+  EXPECT_EQ(sharedDevMems_[1], nullptr);  // the send pools are a table of their own
 }
 
 TEST_F(NetRecvPxnConnectMicrotest, Remote_ImportFails_ReturnsError) {
