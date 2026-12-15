@@ -32,6 +32,14 @@ class TouchesHostTestsTest(unittest.TestCase):
             detect.touches_host_tests([".github/workflows/rccl-host-unit-tests.yml"])
         )
 
+    def test_workflows_read_by_script_tests_match(self):
+        # projects/rccl/ci/scripts/tests read this workflow.
+        self.assertTrue(
+            detect.touches_host_tests(
+                [".github/workflows/therock-rccl-test-pytorch-distributed.yml"]
+            )
+        )
+
     def test_unrelated_paths_do_not_match(self):
         for path in [
             "projects/rccl-tests/src/all_reduce.cu",

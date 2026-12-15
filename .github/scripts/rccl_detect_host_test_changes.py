@@ -24,6 +24,8 @@ from rccl_change_sets import RCCL_PATTERNS
 HOST_TEST_PATH_PATTERNS = [
     *RCCL_PATTERNS,
     ".github/workflows/rccl-host-unit-tests.yml",
+    # projects/rccl/ci/scripts/tests check its suites, job and artifact names.
+    ".github/workflows/therock-rccl-test-pytorch-distributed.yml",
     # The detector's own scripts are not listed: the `changes` job runs their
     # tests on every PR, and the host build does not exercise them.
 ]
