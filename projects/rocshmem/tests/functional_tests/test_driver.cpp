@@ -293,7 +293,8 @@ int main(int argc, char* argv[]) {
    * Using the arguments we just constructed, call the tester factory
    * method to get the testers (specified by the arguments).
    */
-  std::vector<TesterFactory> tests = Tester::create(args);
+  bool all_types_skipped           = false;
+  std::vector<TesterFactory> tests = Tester::create(args, &all_types_skipped);
 
   /**
    * Run the tests.
@@ -329,5 +330,9 @@ int main(int argc, char* argv[]) {
     finalize_slr();
   }
 
-  return 0;
+  /**
+   * CTest's SKIP_RETURN_CODE: nothing ran because every requested type was
+   * dropped, which is a skip rather than a pass.
+   */
+  return all_types_skipped ? 125 : 0;
 }

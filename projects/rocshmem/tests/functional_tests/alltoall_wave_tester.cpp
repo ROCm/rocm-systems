@@ -22,6 +22,8 @@
  * IN THE SOFTWARE.
  *****************************************************************************/
 
+#include "type_lists.hpp"
+
 /* Declare the template with a generic implementation */
 template <typename T>
 __device__ void alltoall_wave([[maybe_unused]] rocshmem_ctx_t ctx,
@@ -38,22 +40,11 @@ __device__ void alltoall_wave([[maybe_unused]] rocshmem_ctx_t ctx,
     rocshmem_ctx_##TNAME##_alltoall_wave(ctx, team, dest, source, nelems);             \
   }
 
-ALLTOALLWAVEGEN(float, float)
-ALLTOALLWAVEGEN(double, double)
-ALLTOALLWAVEGEN(char, char)
-// ALLTOALLWAVEGEN(long double, longdouble)
-ALLTOALLWAVEGEN(signed char, schar)
-ALLTOALLWAVEGEN(short, short)
-ALLTOALLWAVEGEN(int, int)
-ALLTOALLWAVEGEN(long, long)
-ALLTOALLWAVEGEN(long long, longlong)
-ALLTOALLWAVEGEN(unsigned char, uchar)
-ALLTOALLWAVEGEN(unsigned short, ushort)
-ALLTOALLWAVEGEN(unsigned int, uint)
-ALLTOALLWAVEGEN(unsigned long, ulong)
-ALLTOALLWAVEGEN(unsigned long long, ulonglong)
-ALLTOALLWAVEGEN(__half, half)
-ALLTOALLWAVEGEN(__hip_bfloat16, bfloat16)
+ROCSHMEM_A2AWAVE_TYPES_MINIMAL(ROCSHMEM_DEF_TYPE, ALLTOALLWAVEGEN)
+#if BUILD_FUNCTIONAL_TEST_TYPES
+ROCSHMEM_A2AWAVE_TYPES_EXTENDED(ROCSHMEM_DEF_TYPE, ALLTOALLWAVEGEN)
+ROCSHMEM_A2AWAVE_TYPES_EXTENDED_NONRO(ROCSHMEM_DEF_TYPE, ALLTOALLWAVEGEN)
+#endif
 
 /******************************************************************************
  * DEVICE TEST KERNEL

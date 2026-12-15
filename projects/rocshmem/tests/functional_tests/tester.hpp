@@ -288,7 +288,12 @@ class Tester {
 
   virtual std::string typeName() const { return ""; }
 
-  static std::vector<TesterFactory> create(TesterArguments args);
+  /**
+   * Build the testers selected by args. If every type -types asked for was
+   * dropped (not built, or unsupported on this backend), returns no testers
+   * and sets *all_types_skipped so the driver can report a skip.
+   */
+  static std::vector<TesterFactory> create(TesterArguments args, bool* all_types_skipped = nullptr);
 
   void* alloc_test_buffer(size_t size, enum UserBufType user_buf_type = USER_BUF_TYPE_HEAP);
   void free_test_buffer(void* buffer, enum UserBufType user_buf_type = USER_BUF_TYPE_HEAP);

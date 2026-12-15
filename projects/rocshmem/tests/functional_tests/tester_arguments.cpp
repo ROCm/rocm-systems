@@ -328,6 +328,7 @@ void TesterArguments::show_usage(std::string executable_name) {
   std::cout << "\t-types <minimal|full|type1:type2:...>  Type coverage mode (default: minimal)\n";
   std::cout << "\t    minimal  - run the default type subset for each test\n";
   std::cout << "\t    full     - run all compiled types for each test\n";
+  std::cout << "\t               (non-minimal types need -DBUILD_FUNCTIONAL_TEST_TYPES=ON)\n";
   std::cout << "\t    t1:t2:... - run only the specified types (e.g. -types int:float:char)\n";
   std::cout
       << "\t                multi-word types may use underscores: -types unsigned_int:long_long\n";

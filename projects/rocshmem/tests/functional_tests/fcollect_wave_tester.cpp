@@ -22,6 +22,8 @@
  * IN THE SOFTWARE.
  *****************************************************************************/
 
+#include "type_lists.hpp"
+
 /* Declare the template with a generic implementation */
 template <typename T>
 __device__ int wave_fcollect([[maybe_unused]] rocshmem_ctx_t ctx,
@@ -38,22 +40,11 @@ __device__ int wave_fcollect([[maybe_unused]] rocshmem_ctx_t ctx,
     return rocshmem_ctx_##TNAME##_fcollect_wave(ctx, team, dest, source, nelems);     \
   }
 
-FCOLLECT_WAVE_DEF_GEN(float, float)
-FCOLLECT_WAVE_DEF_GEN(double, double)
-FCOLLECT_WAVE_DEF_GEN(char, char)
-// FCOLLECT_WAVE_DEF_GEN(long double, longdouble)
-FCOLLECT_WAVE_DEF_GEN(signed char, schar)
-FCOLLECT_WAVE_DEF_GEN(short, short)
-FCOLLECT_WAVE_DEF_GEN(int, int)
-FCOLLECT_WAVE_DEF_GEN(long, long)
-FCOLLECT_WAVE_DEF_GEN(long long, longlong)
-FCOLLECT_WAVE_DEF_GEN(unsigned char, uchar)
-FCOLLECT_WAVE_DEF_GEN(unsigned short, ushort)
-FCOLLECT_WAVE_DEF_GEN(unsigned int, uint)
-FCOLLECT_WAVE_DEF_GEN(unsigned long, ulong)
-FCOLLECT_WAVE_DEF_GEN(unsigned long long, ulonglong)
-FCOLLECT_WAVE_DEF_GEN(__half, half)
-FCOLLECT_WAVE_DEF_GEN(__hip_bfloat16, bfloat16)
+ROCSHMEM_BCAST_TYPES_MINIMAL(ROCSHMEM_DEF_TYPE, FCOLLECT_WAVE_DEF_GEN)
+#if BUILD_FUNCTIONAL_TEST_TYPES
+ROCSHMEM_BCAST_TYPES_EXTENDED(ROCSHMEM_DEF_TYPE, FCOLLECT_WAVE_DEF_GEN)
+ROCSHMEM_BCAST_TYPES_EXTENDED_NONRO(ROCSHMEM_DEF_TYPE, FCOLLECT_WAVE_DEF_GEN)
+#endif
 
 /******************************************************************************
  * DEVICE TEST KERNEL

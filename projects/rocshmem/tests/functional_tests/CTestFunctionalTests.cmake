@@ -229,9 +229,9 @@ set(TEST_host_putmem_signal_add 208)
 # Type Coverage
 ###############################################################################
 
-# Tests whose tester honors -types (see Tester::create() in tester.cpp). Every
-# registration of one of these tests also gets a "<name>_typesfull" twin that
-# runs with -types full. The twin takes over the original's comprehensive/full
+# Tests whose tester honors -types (see Tester::create() in tester.cpp). With
+# BUILD_FUNCTIONAL_TEST_TYPES=ON, every registration of one of these tests also
+# gets a "<name>_typesfull" twin that runs with -types full. The twin takes over the original's comprehensive/full
 # tier labels (see split_types_full_tier_labels()), so -L quick/standard run
 # the minimal type set and -L comprehensive/full run every type, each config
 # exactly once per tier.
@@ -670,12 +670,15 @@ function(add_rocshmem_functional_test)
 
         # Full-type twin for typed tests. Perf/heatmap registrations (no
         # verification, no timeout) are skipped: they measure bandwidth, not
-        # per-type correctness.
+        # per-type correctness. Without BUILD_FUNCTIONAL_TEST_TYPES only the
+        # minimal types are compiled, so there is nothing for a twin to add;
+        # the original keeps its comprehensive/full tier labels.
         set(_is_perf_test FALSE)
         if(TEST_NO_VERIFY OR (DEFINED TEST_TIMEOUT AND TEST_TIMEOUT EQUAL 0))
             set(_is_perf_test TRUE)
         endif()
-        if(TEST_NAME IN_LIST ROCSHMEM_TYPED_TESTS AND NOT _is_perf_test)
+        if(BUILD_FUNCTIONAL_TEST_TYPES AND TEST_NAME IN_LIST ROCSHMEM_TYPED_TESTS
+           AND NOT _is_perf_test)
             set(typed_labels ${all_labels} types_full)
             _add_single_rocshmem_test(
                 NAME ${TEST_NAME}

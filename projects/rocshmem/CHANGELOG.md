@@ -60,9 +60,14 @@
   or custom list `<type_1>:<type_2>:...`
     * `full` exercises all types that an API support
     * `minimal` tests a minimal set of types, made for quick rocshmem functionality testing
-    * CTest: every config of a typed functional test also gets a `<name>_typesfull` entry that
-      runs with `-types full`. `quick`/`standard` tiers run the minimal set, `comprehensive`/`full`
-      tiers run the `_typesfull` entries instead (each config runs once per tier).
+    * Only the minimal set is compiled by default. Configure with `-DBUILD_FUNCTIONAL_TEST_TYPES=ON`
+      to build every type; otherwise requesting a non-minimal type reports it as not built.
+    * A test whose requested types are all unavailable (not built, or unsupported on the backend)
+      exits with 125, which CTest reports as skipped.
+    * CTest (with `BUILD_FUNCTIONAL_TEST_TYPES=ON`): every config of a typed functional test also
+      gets a `<name>_typesfull` entry that runs with `-types full`. `quick`/`standard` tiers run the
+      minimal set, `comprehensive`/`full` tiers run the `_typesfull` entries instead (each config
+      runs once per tier).
     * CTest: set `ROCSHMEM_TEST_TYPES=<minimal|full|type_1:type_2:...>` to pass `-types` to tests
       that do not already fix their type coverage.
 

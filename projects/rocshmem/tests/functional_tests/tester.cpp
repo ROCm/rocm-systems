@@ -228,23 +228,100 @@ Tester::~Tester() {
  */
 #define PUSH_TESTER(...) testers.push_back([args]() -> Tester* { return new __VA_ARGS__; })
 
-std::vector<TesterFactory> Tester::create(TesterArguments args) {
+/**
+ * Typed-tester dispatch.
+ *
+ * Callbacks for the type lists in type_lists.hpp; each is invoked as
+ * X(TESTER, T, TNAME, "name"). Minimal-list types run in every coverage mode
+ * that selects them; extended-list types only when -types selects them, and
+ * only if this build compiled them (BUILD_FUNCTIONAL_TEST_TYPES) -- otherwise
+ * they are reported as not built.
+ */
+#define PUSH_MINIMAL_TYPE(TESTER, T, TNAME, name)                             \
+  if (args.type_coverage == TypeCoverage::Minimal || args.type_enabled(name)) \
+    PUSH_TESTER(TESTER<T>(args));
+#define PUSH_EXTENDED_TYPE(TESTER, T, TNAME, name) \
+  if (args.type_enabled(name))                     \
+    PUSH_TESTER(TESTER<T>(args));
+#define PUSH_MINIMAL_REDUCTION(TESTER, T, TNAME, name)                          \
+  if (args.type_coverage == TypeCoverage::Minimal || args.type_enabled(name)) { \
+    ROCSHMEM_PUSH_REDUCTION(TESTER, T, args, testers)                           \
+  }
+#define PUSH_EXTENDED_REDUCTION(TESTER, T, TNAME, name) \
+  if (args.type_enabled(name)) {                        \
+    ROCSHMEM_PUSH_REDUCTION(TESTER, T, args, testers)   \
+  }
+#define NOTE_SKIP_RO(TESTER, T, TNAME, name)   note_skip(name, kSkipRO);
+#define NOTE_SKIP_GDA(TESTER, T, TNAME, name)  note_skip(name, kSkipGDA);
+#define NOTE_NOT_BUILT(TESTER, T, TNAME, name) note_not_built(name);
+
+#if BUILD_FUNCTIONAL_TEST_TYPES
+#define DISPATCH_EXTENDED(LIST, PUSH, TESTER) LIST(PUSH, TESTER)
+#else
+#define DISPATCH_EXTENDED(LIST, PUSH, TESTER) LIST(NOTE_NOT_BUILT, TESTER)
+#endif
+
+// Collectives and typed RMA: FAMILY_{MINIMAL,EXTENDED,EXTENDED_NONRO}
+#define DISPATCH_TYPES_NONRO(FAMILY, TESTER)                                   \
+  FAMILY##_MINIMAL(PUSH_MINIMAL_TYPE, TESTER)                                  \
+      DISPATCH_EXTENDED(FAMILY##_EXTENDED, PUSH_EXTENDED_TYPE,                 \
+                        TESTER) if (BackendType::RO_BACKEND != backend_type) { \
+    DISPATCH_EXTENDED(FAMILY##_EXTENDED_NONRO, PUSH_EXTENDED_TYPE, TESTER)     \
+  }                                                                            \
+  else {                                                                       \
+    FAMILY##_EXTENDED_NONRO(NOTE_SKIP_RO, TESTER)                              \
+  }
+
+// AMOs: FAMILY_{MINIMAL,EXTENDED}[_NONGDA]
+#define DISPATCH_TYPES_NONGDA(FAMILY, TESTER)                                                      \
+  FAMILY##_MINIMAL(PUSH_MINIMAL_TYPE, TESTER)                                                      \
+      DISPATCH_EXTENDED(FAMILY##_EXTENDED, PUSH_EXTENDED_TYPE,                                     \
+                        TESTER) if (BackendType::GDA_BACKEND != backend_type) {                    \
+    FAMILY##_MINIMAL_NONGDA(PUSH_MINIMAL_TYPE, TESTER)                                             \
+        DISPATCH_EXTENDED(FAMILY##_EXTENDED_NONGDA, PUSH_EXTENDED_TYPE, TESTER)                    \
+  }                                                                                                \
+  else {                                                                                           \
+    FAMILY##_MINIMAL_NONGDA(NOTE_SKIP_GDA, TESTER) FAMILY##_EXTENDED_NONGDA(NOTE_SKIP_GDA, TESTER) \
+  }
+
+// Reductions: the ROCSHMEM_REDUCE_* lists
+#define DISPATCH_REDUCTION_TYPES(TESTER)                                                           \
+  ROCSHMEM_REDUCE_FLOAT_TYPES_MINIMAL(PUSH_MINIMAL_REDUCTION, TESTER)                              \
+  DISPATCH_EXTENDED(ROCSHMEM_REDUCE_FLOAT_TYPES_EXTENDED, PUSH_EXTENDED_REDUCTION, TESTER)         \
+  DISPATCH_EXTENDED(ROCSHMEM_REDUCE_INT_TYPES_EXTENDED, PUSH_EXTENDED_REDUCTION, TESTER)           \
+  if (BackendType::RO_BACKEND != backend_type) {                                                   \
+    DISPATCH_EXTENDED(ROCSHMEM_REDUCE_FLOAT_TYPES_EXTENDED_NONRO, PUSH_EXTENDED_REDUCTION, TESTER) \
+  } else {                                                                                         \
+    ROCSHMEM_REDUCE_FLOAT_TYPES_EXTENDED_NONRO(NOTE_SKIP_RO, TESTER)                               \
+  }                                                                                                \
+  if (!ROCSHMEM_BF16_REDUCE_SUPPORTED)                                                             \
+    note_skip("bfloat16", kSkipBf16Reduce);
+
+std::vector<TesterFactory> Tester::create(TesterArguments args, bool* all_types_skipped) {
   int rank = args.myid;
   std::vector<TesterFactory> testers;
   std::string test_name;
 
-  // Types the user asked for (via -types full or -types <types>) that this build or
-  // backend cannot run. Reported under the test header so a skip is visible
-  // rather than silent. Minimal mode never asks for these types, so it never
-  // produces a note.
+  // Types the user asked for (via -types full or -types <types>) that this
+  // build or backend cannot run. Reported under the test header so a skip is
+  // visible rather than silent. Minimal mode never asks for these types, so it
+  // never produces a note.
   std::vector<std::string> skipped_types;
   auto note_skip = [&](const char* name, const char* reason) {
     if (args.type_enabled(name))
       skipped_types.push_back(std::string(name) + " (" + reason + ")");
   };
   static constexpr const char* kSkipRO         = "not supported on the RO backend";
+  static constexpr const char* kSkipGDA        = "not supported on the GDA backend";
   static constexpr const char* kSkipBf16Reduce = "reductions not supported with HIP 7.16/7.17";
-#define NOTE_SKIP_RO(T, name) note_skip(name, kSkipRO);
+
+  // Requested types outside the tester's minimal set when this build was
+  // configured without BUILD_FUNCTIONAL_TEST_TYPES. Reported as one line.
+  std::vector<std::string> unbuilt_types;
+  [[maybe_unused]] auto note_not_built = [&](const char* name) {
+    if (args.type_enabled(name))
+      unbuilt_types.push_back(name);
+  };
 
   BackendType backend_type = rocshmem_query_backend_type();
   TestType type            = (TestType)args.algorithm;
@@ -265,60 +342,24 @@ std::vector<TesterFactory> Tester::create(TesterArguments args) {
   case GetTestType:
     test_name = "Blocking Gets";
     PUSH_TESTER(PrimitiveTester(args));
-// PrimitiveTester goes through the byte-oriented getmem path; the typed
-// entry points come along when the caller selects an element type.
-#define PUSH_TYPED_RMA(T, name)                                            \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(TypedRMATester<T>(args));
-    ROCSHMEM_RMA_TYPES_ALWAYS(PUSH_TYPED_RMA)
-    if (BackendType::RO_BACKEND != backend_type) {  // no half/bfloat16 on RO
-      ROCSHMEM_RMA_TYPES_NONRO(PUSH_TYPED_RMA)
-    } else {
-      ROCSHMEM_RMA_TYPES_NONRO(NOTE_SKIP_RO)
-    }
-#undef PUSH_TYPED_RMA
+    // PrimitiveTester goes through the byte-oriented getmem path; the typed
+    // entry points come along when the caller selects an element type.
+    DISPATCH_TYPES_NONRO(ROCSHMEM_RMA_TYPES, TypedRMATester)
     break;
   case GetNBITestType:
     test_name = "Non-Blocking Gets";
     PUSH_TESTER(PrimitiveTester(args));
-#define PUSH_TYPED_RMA(T, name)                                            \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(TypedRMATester<T>(args));
-    ROCSHMEM_RMA_TYPES_ALWAYS(PUSH_TYPED_RMA)
-    if (BackendType::RO_BACKEND != backend_type) {  // no half/bfloat16 on RO
-      ROCSHMEM_RMA_TYPES_NONRO(PUSH_TYPED_RMA)
-    } else {
-      ROCSHMEM_RMA_TYPES_NONRO(NOTE_SKIP_RO)
-    }
-#undef PUSH_TYPED_RMA
+    DISPATCH_TYPES_NONRO(ROCSHMEM_RMA_TYPES, TypedRMATester)
     break;
   case PutTestType:
     test_name = "Blocking Puts";
     PUSH_TESTER(PrimitiveTester(args));
-#define PUSH_TYPED_RMA(T, name)                                            \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(TypedRMATester<T>(args));
-    ROCSHMEM_RMA_TYPES_ALWAYS(PUSH_TYPED_RMA)
-    if (BackendType::RO_BACKEND != backend_type) {  // no half/bfloat16 on RO
-      ROCSHMEM_RMA_TYPES_NONRO(PUSH_TYPED_RMA)
-    } else {
-      ROCSHMEM_RMA_TYPES_NONRO(NOTE_SKIP_RO)
-    }
-#undef PUSH_TYPED_RMA
+    DISPATCH_TYPES_NONRO(ROCSHMEM_RMA_TYPES, TypedRMATester)
     break;
   case PutNBITestType:
     test_name = "Non-Blocking Puts";
     PUSH_TESTER(PrimitiveTester(args));
-#define PUSH_TYPED_RMA(T, name)                                            \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(TypedRMATester<T>(args));
-    ROCSHMEM_RMA_TYPES_ALWAYS(PUSH_TYPED_RMA)
-    if (BackendType::RO_BACKEND != backend_type) {  // no half/bfloat16 on RO
-      ROCSHMEM_RMA_TYPES_NONRO(PUSH_TYPED_RMA)
-    } else {
-      ROCSHMEM_RMA_TYPES_NONRO(NOTE_SKIP_RO)
-    }
-#undef PUSH_TYPED_RMA
+    DISPATCH_TYPES_NONRO(ROCSHMEM_RMA_TYPES, TypedRMATester)
     break;
   case DefaultCTXGetTestType:
     test_name = "Default context Blocking Gets";
@@ -384,208 +425,53 @@ std::vector<TesterFactory> Tester::create(TesterArguments args) {
   case PTestType:
     test_name = "P Test";
     PUSH_TESTER(PrimitiveTester(args));
-#define PUSH_TYPED_RMA(T, name)                                            \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(TypedRMATester<T>(args));
-    ROCSHMEM_RMA_TYPES_ALWAYS(PUSH_TYPED_RMA)
-    if (BackendType::RO_BACKEND != backend_type) {  // no half/bfloat16 on RO
-      ROCSHMEM_RMA_TYPES_NONRO(PUSH_TYPED_RMA)
-    } else {
-      ROCSHMEM_RMA_TYPES_NONRO(NOTE_SKIP_RO)
-    }
-#undef PUSH_TYPED_RMA
+    DISPATCH_TYPES_NONRO(ROCSHMEM_RMA_TYPES, TypedRMATester)
     break;
   case GTestType:
     test_name = "G Test";
     PUSH_TESTER(PrimitiveTester(args));
-#define PUSH_TYPED_RMA(T, name)                                            \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(TypedRMATester<T>(args));
-    ROCSHMEM_RMA_TYPES_ALWAYS(PUSH_TYPED_RMA)
-    if (BackendType::RO_BACKEND != backend_type) {  // no half/bfloat16 on RO
-      ROCSHMEM_RMA_TYPES_NONRO(PUSH_TYPED_RMA)
-    } else {
-      ROCSHMEM_RMA_TYPES_NONRO(NOTE_SKIP_RO)
-    }
-#undef PUSH_TYPED_RMA
+    DISPATCH_TYPES_NONRO(ROCSHMEM_RMA_TYPES, TypedRMATester)
     break;
   case TeamReductionTestType:
     test_name = "All-to-All Team-based Reduction";
-    if (args.type_coverage == TypeCoverage::Minimal) {
-      ROCSHMEM_PUSH_REDUCTION_FLOAT(TeamReductionTester, float, args, testers)
-    } else {
-      ROCSHMEM_PUSH_REDUCTION_ALWAYS(TeamReductionTester, args, testers)
-      if (BackendType::RO_BACKEND != backend_type) {  // no half/bfloat16 on RO
-        ROCSHMEM_PUSH_REDUCTION_NONRO(TeamReductionTester, args, testers)
-        if (!ROCSHMEM_BF16_REDUCE_SUPPORTED)
-          note_skip("bfloat16", kSkipBf16Reduce);
-      } else {
-        note_skip("half", kSkipRO);
-        note_skip("bfloat16", kSkipRO);
-      }
-    }
+    DISPATCH_REDUCTION_TYPES(TeamReductionTester)
     break;
   case TeamReduceScatterTestType:
     test_name = "Team-based Reduce-Scatter";
-    if (args.type_coverage == TypeCoverage::Minimal) {
-      ROCSHMEM_PUSH_REDUCTION_FLOAT(TeamReduceScatterTester, float, args, testers)
-    } else {
-      ROCSHMEM_PUSH_REDUCTION_ALWAYS(TeamReduceScatterTester, args, testers)
-      if (BackendType::RO_BACKEND != backend_type) {  // no half/bfloat16 on RO
-        ROCSHMEM_PUSH_REDUCTION_NONRO(TeamReduceScatterTester, args, testers)
-        if (!ROCSHMEM_BF16_REDUCE_SUPPORTED)
-          note_skip("bfloat16", kSkipBf16Reduce);
-      } else {
-        note_skip("half", kSkipRO);
-        note_skip("bfloat16", kSkipRO);
-      }
-    }
+    DISPATCH_REDUCTION_TYPES(TeamReduceScatterTester)
     break;
   case ReduceWaveTestType:
     test_name = "Wave-level Reduction";
-    if (args.type_coverage == TypeCoverage::Minimal) {
-      ROCSHMEM_PUSH_REDUCTION_FLOAT(ReduceWaveTester, float, args, testers)
-    } else {
-      ROCSHMEM_PUSH_REDUCTION_ALWAYS(ReduceWaveTester, args, testers)
-      if (BackendType::RO_BACKEND != backend_type) {  // no half/bfloat16 on RO
-        ROCSHMEM_PUSH_REDUCTION_NONRO(ReduceWaveTester, args, testers)
-        if (!ROCSHMEM_BF16_REDUCE_SUPPORTED)
-          note_skip("bfloat16", kSkipBf16Reduce);
-      } else {
-        note_skip("half", kSkipRO);
-        note_skip("bfloat16", kSkipRO);
-      }
-    }
+    DISPATCH_REDUCTION_TYPES(ReduceWaveTester)
     break;
   case TeamReduceScatterWaveTestType:
     test_name = "Team-based Reduce-Scatter Wave";
-    if (args.type_coverage == TypeCoverage::Minimal) {
-      ROCSHMEM_PUSH_REDUCTION_FLOAT(TeamReduceScatterWaveTester, float, args, testers)
-    } else {
-      ROCSHMEM_PUSH_REDUCTION_ALWAYS(TeamReduceScatterWaveTester, args, testers)
-      if (BackendType::RO_BACKEND != backend_type) {  // no half/bfloat16 on RO
-        ROCSHMEM_PUSH_REDUCTION_NONRO(TeamReduceScatterWaveTester, args, testers)
-        if (!ROCSHMEM_BF16_REDUCE_SUPPORTED)
-          note_skip("bfloat16", kSkipBf16Reduce);
-      } else {
-        note_skip("half", kSkipRO);
-        note_skip("bfloat16", kSkipRO);
-      }
-    }
+    DISPATCH_REDUCTION_TYPES(TeamReduceScatterWaveTester)
     break;
   case TeamBroadcastTestType:
-    {
-      test_name = "Team Broadcast Test";
-// Full mode: push all 13 compiled types via the full list.
-// Minimal mode: push the original 7-type subset.
-// Custom mode: push any requested type from the full compiled set.
-#define PUSH_BCAST(T, name)                                                \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(TeamBroadcastTester<T>(args));
-      if (args.type_coverage == TypeCoverage::Minimal) {
-        PUSH_TESTER(TeamBroadcastTester<int64_t>(args));
-        PUSH_TESTER(TeamBroadcastTester<int>(args));
-        PUSH_TESTER(TeamBroadcastTester<long long>(args));
-        PUSH_TESTER(TeamBroadcastTester<float>(args));
-        PUSH_TESTER(TeamBroadcastTester<double>(args));
-        PUSH_TESTER(TeamBroadcastTester<char>(args));
-        PUSH_TESTER(TeamBroadcastTester<unsigned char>(args));
-      } else {
-        ROCSHMEM_COLL_TYPES_ALWAYS(PUSH_BCAST)
-        if (BackendType::RO_BACKEND != backend_type) {  // no half/bfloat16 on RO
-          ROCSHMEM_COLL_TYPES_NONRO(PUSH_BCAST)
-        } else {
-          ROCSHMEM_COLL_TYPES_NONRO(NOTE_SKIP_RO)
-        }
-      }
-#undef PUSH_BCAST
-      break;
-    }
+    test_name = "Team Broadcast Test";
+    DISPATCH_TYPES_NONRO(ROCSHMEM_BCAST_TYPES, TeamBroadcastTester)
+    break;
   case BroadcastWaveTestType:
-    {
-      test_name = "Broadcast Wave Test";
-#define PUSH_BWAVE(T, name)                                                \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(BroadcastWaveTester<T>(args));
-      if (args.type_coverage == TypeCoverage::Minimal) {
-        PUSH_TESTER(BroadcastWaveTester<int>(args));
-        PUSH_TESTER(BroadcastWaveTester<long long>(args));
-        PUSH_TESTER(BroadcastWaveTester<float>(args));
-        PUSH_TESTER(BroadcastWaveTester<double>(args));
-      } else {
-        ROCSHMEM_COLL_TYPES_ALWAYS(PUSH_BWAVE)
-        if (BackendType::RO_BACKEND != backend_type) {  // no half/bfloat16 on RO
-          ROCSHMEM_COLL_TYPES_NONRO(PUSH_BWAVE)
-        } else {
-          ROCSHMEM_COLL_TYPES_NONRO(NOTE_SKIP_RO)
-        }
-      }
-#undef PUSH_BWAVE
-      break;
-    }
+    test_name = "Broadcast Wave Test";
+    DISPATCH_TYPES_NONRO(ROCSHMEM_BWAVE_TYPES, BroadcastWaveTester)
+    break;
   case TeamAllToAllTestType:
-    {
-      test_name = "Alltoall Test";
-#define PUSH_A2A(T, name)                                                  \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(TeamAlltoallTester<T>(args));
-      if (args.type_coverage == TypeCoverage::Minimal) {
-        PUSH_TESTER(TeamAlltoallTester<float>(args));
-      } else {
-        ROCSHMEM_COLL_TYPES_ALWAYS(PUSH_A2A)
-        if (BackendType::RO_BACKEND != backend_type) {  // no half/bfloat16 on RO
-          ROCSHMEM_COLL_TYPES_NONRO(PUSH_A2A)
-        } else {
-          ROCSHMEM_COLL_TYPES_NONRO(NOTE_SKIP_RO)
-        }
-      }
-#undef PUSH_A2A
-      break;
-    }
+    test_name = "Alltoall Test";
+    DISPATCH_TYPES_NONRO(ROCSHMEM_A2A_TYPES, TeamAlltoallTester)
+    break;
   case TeamAllToAllvTestType:
-    {
-      test_name = "Alltoallv Test";
-#define PUSH_A2AV(T, name)                                                 \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(TeamAlltoallvTester<T>(args));
-      if (args.type_coverage == TypeCoverage::Minimal) {
-        PUSH_TESTER(TeamAlltoallvTester<float>(args));
-      } else {
-        ROCSHMEM_COLL_TYPES_ALWAYS(PUSH_A2AV)
-        if (BackendType::RO_BACKEND != backend_type) {  // no half/bfloat16 on RO
-          ROCSHMEM_COLL_TYPES_NONRO(PUSH_A2AV)
-        } else {
-          ROCSHMEM_COLL_TYPES_NONRO(NOTE_SKIP_RO)
-        }
-      }
-#undef PUSH_A2AV
-      break;
-    }
+    test_name = "Alltoallv Test";
+    DISPATCH_TYPES_NONRO(ROCSHMEM_A2A_TYPES, TeamAlltoallvTester)
+    break;
   case TeamAlltoallmemOnStreamTestType:
     test_name = "Alltoallmem_On_Stream";
     PUSH_TESTER(TeamAlltoallmemOnStreamTester(args));
     break;
   case AllToAllWaveTestType:
-    {
-      test_name = "AllToAll Wave Test";
-#define PUSH_A2AWAVE(T, name)                                              \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(AlltoallWaveTester<T>(args));
-      if (args.type_coverage == TypeCoverage::Minimal) {
-        PUSH_TESTER(AlltoallWaveTester<float>(args));
-        PUSH_TESTER(AlltoallWaveTester<char>(args));
-        PUSH_TESTER(AlltoallWaveTester<int>(args));
-      } else {
-        ROCSHMEM_COLL_TYPES_ALWAYS(PUSH_A2AWAVE)
-        if (BackendType::RO_BACKEND != backend_type) {  // no half/bfloat16 on RO
-          ROCSHMEM_COLL_TYPES_NONRO(PUSH_A2AWAVE)
-        } else {
-          ROCSHMEM_COLL_TYPES_NONRO(NOTE_SKIP_RO)
-        }
-      }
-#undef PUSH_A2AWAVE
-      break;
-    }
+    test_name = "AllToAll Wave Test";
+    DISPATCH_TYPES_NONRO(ROCSHMEM_A2AWAVE_TYPES, AlltoallWaveTester)
+    break;
   case BarrierAllOnStreamTestType:
     test_name = "Barrier_All_On_Stream";
     PUSH_TESTER(BarrierAllOnStreamTester(args));
@@ -743,335 +629,69 @@ std::vector<TesterFactory> Tester::create(TesterArguments args) {
     PUSH_TESTER(SignalOpsOnStreamTester(args));
     break;
   case TeamFCollectTestType:
-    {
-      test_name = "Fcollect Test";
-#define PUSH_FCOL(T, name)                                                 \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(TeamFcollectTester<T>(args));
-      if (args.type_coverage == TypeCoverage::Minimal) {
-        PUSH_TESTER(TeamFcollectTester<int64_t>(args));
-        PUSH_TESTER(TeamFcollectTester<int>(args));
-        PUSH_TESTER(TeamFcollectTester<long long>(args));
-        PUSH_TESTER(TeamFcollectTester<float>(args));
-        PUSH_TESTER(TeamFcollectTester<double>(args));
-        PUSH_TESTER(TeamFcollectTester<char>(args));
-        PUSH_TESTER(TeamFcollectTester<unsigned char>(args));
-      } else {
-        ROCSHMEM_COLL_TYPES_ALWAYS(PUSH_FCOL)
-        if (BackendType::RO_BACKEND != backend_type) {  // no half/bfloat16 on RO
-          ROCSHMEM_COLL_TYPES_NONRO(PUSH_FCOL)
-        } else {
-          ROCSHMEM_COLL_TYPES_NONRO(NOTE_SKIP_RO)
-        }
-      }
-#undef PUSH_FCOL
-      break;
-    }
+    test_name = "Fcollect Test";
+    DISPATCH_TYPES_NONRO(ROCSHMEM_BCAST_TYPES, TeamFcollectTester)
+    break;
   case FcollectWaveTestType:
-    {
-      test_name = "Fcollect Wave Test";
-#define PUSH_FWAVE(T, name)                                                \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(FcollectWaveTester<T>(args));
-      if (args.type_coverage == TypeCoverage::Minimal) {
-        PUSH_TESTER(FcollectWaveTester<int64_t>(args));
-        PUSH_TESTER(FcollectWaveTester<int>(args));
-        PUSH_TESTER(FcollectWaveTester<long long>(args));
-        PUSH_TESTER(FcollectWaveTester<float>(args));
-        PUSH_TESTER(FcollectWaveTester<double>(args));
-        PUSH_TESTER(FcollectWaveTester<char>(args));
-        PUSH_TESTER(FcollectWaveTester<unsigned char>(args));
-      } else {
-        ROCSHMEM_COLL_TYPES_ALWAYS(PUSH_FWAVE)
-        if (BackendType::RO_BACKEND != backend_type) {  // no half/bfloat16 on RO
-          ROCSHMEM_COLL_TYPES_NONRO(PUSH_FWAVE)
-        } else {
-          ROCSHMEM_COLL_TYPES_NONRO(NOTE_SKIP_RO)
-        }
-      }
-#undef PUSH_FWAVE
-      break;
-    }
+    test_name = "Fcollect Wave Test";
+    DISPATCH_TYPES_NONRO(ROCSHMEM_BCAST_TYPES, FcollectWaveTester)
+    break;
   case AMO_FAddTestType:
-    {
-      test_name = "AMO Fetch_Add";
-#define PUSH_AMO_STD(T, name)                                              \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(AMOStandardTester<T>(args));
-      if (args.type_coverage == TypeCoverage::Minimal) {
-        PUSH_TESTER(AMOStandardTester<long long>(args));
-        PUSH_TESTER(AMOStandardTester<long>(args));
-        if (BackendType::GDA_BACKEND != backend_type)  // GDA is 64-bit AMO only
-          PUSH_TESTER(AMOStandardTester<int>(args));
-      } else {
-        ROCSHMEM_AMO_STD_TYPES_ALWAYS(PUSH_AMO_STD)
-        if (BackendType::GDA_BACKEND != backend_type) {  // GDA is 64-bit AMO only
-          ROCSHMEM_AMO_STD_TYPES_NONGDA(PUSH_AMO_STD)
-        }
-      }
-#undef PUSH_AMO_STD
-      break;
-    }
+    test_name = "AMO Fetch_Add";
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_STD_TYPES, AMOStandardTester)
+    break;
   case AMO_FIncTestType:
-    {
-      test_name = "AMO Fetch_Inc";
-#define PUSH_AMO_STD(T, name)                                              \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(AMOStandardTester<T>(args));
-      if (args.type_coverage == TypeCoverage::Minimal) {
-        PUSH_TESTER(AMOStandardTester<long long>(args));
-        PUSH_TESTER(AMOStandardTester<long>(args));
-        if (BackendType::GDA_BACKEND != backend_type)  // GDA is 64-bit AMO only
-          PUSH_TESTER(AMOStandardTester<int>(args));
-      } else {
-        ROCSHMEM_AMO_STD_TYPES_ALWAYS(PUSH_AMO_STD)
-        if (BackendType::GDA_BACKEND != backend_type) {  // GDA is 64-bit AMO only
-          ROCSHMEM_AMO_STD_TYPES_NONGDA(PUSH_AMO_STD)
-        }
-      }
-#undef PUSH_AMO_STD
-      break;
-    }
+    test_name = "AMO Fetch_Inc";
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_STD_TYPES, AMOStandardTester)
+    break;
   case AMO_FetchTestType:
-    {
-      test_name = "AMO Fetch";
-#define PUSH_AMO_EXT(T, name)                                              \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(AMOExtendedTester<T>(args));
-      if (args.type_coverage == TypeCoverage::Minimal) {
-        PUSH_TESTER(AMOExtendedTester<long long>(args));
-        PUSH_TESTER(AMOExtendedTester<long>(args));
-        if (BackendType::GDA_BACKEND != backend_type)  // GDA is 64-bit AMO only
-          PUSH_TESTER(AMOExtendedTester<int>(args));
-      } else {
-        ROCSHMEM_AMO_EXT_TYPES_ALWAYS(PUSH_AMO_EXT)
-        if (BackendType::GDA_BACKEND != backend_type) {  // GDA is 64-bit AMO only
-          ROCSHMEM_AMO_EXT_TYPES_NONGDA(PUSH_AMO_EXT)
-        }
-      }
-#undef PUSH_AMO_EXT
-      break;
-    }
+    test_name = "AMO Fetch";
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_EXT_TYPES, AMOExtendedTester)
+    break;
   case AMO_FCswapTestType:
-    {
-      test_name = "AMO Fetch_CSWAP";
-#define PUSH_AMO_STD(T, name)                                              \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(AMOStandardTester<T>(args));
-      if (args.type_coverage == TypeCoverage::Minimal) {
-        PUSH_TESTER(AMOStandardTester<long long>(args));
-        PUSH_TESTER(AMOStandardTester<long>(args));
-        if (BackendType::GDA_BACKEND != backend_type)  // GDA is 64-bit AMO only
-          PUSH_TESTER(AMOStandardTester<int>(args));
-      } else {
-        ROCSHMEM_AMO_STD_TYPES_ALWAYS(PUSH_AMO_STD)
-        if (BackendType::GDA_BACKEND != backend_type) {  // GDA is 64-bit AMO only
-          ROCSHMEM_AMO_STD_TYPES_NONGDA(PUSH_AMO_STD)
-        }
-      }
-#undef PUSH_AMO_STD
-      break;
-    }
+    test_name = "AMO Fetch_CSWAP";
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_STD_TYPES, AMOStandardTester)
+    break;
   case AMO_AddTestType:
-    {
-      test_name = "AMO Add";
-#define PUSH_AMO_STD(T, name)                                              \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(AMOStandardTester<T>(args));
-      if (args.type_coverage == TypeCoverage::Minimal) {
-        PUSH_TESTER(AMOStandardTester<long long>(args));
-        PUSH_TESTER(AMOStandardTester<long>(args));
-        if (BackendType::GDA_BACKEND != backend_type)  // GDA is 64-bit AMO only
-          PUSH_TESTER(AMOStandardTester<int>(args));
-      } else {
-        ROCSHMEM_AMO_STD_TYPES_ALWAYS(PUSH_AMO_STD)
-        if (BackendType::GDA_BACKEND != backend_type) {  // GDA is 64-bit AMO only
-          ROCSHMEM_AMO_STD_TYPES_NONGDA(PUSH_AMO_STD)
-        }
-      }
-#undef PUSH_AMO_STD
-      break;
-    }
+    test_name = "AMO Add";
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_STD_TYPES, AMOStandardTester)
+    break;
   case AMO_SetTestType:
-    {
-      test_name = "AMO Set";
-#define PUSH_AMO_EXT(T, name)                                              \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(AMOExtendedTester<T>(args));
-      if (args.type_coverage == TypeCoverage::Minimal) {
-        PUSH_TESTER(AMOExtendedTester<long long>(args));
-        PUSH_TESTER(AMOExtendedTester<long>(args));
-        if (BackendType::GDA_BACKEND != backend_type)  // GDA is 64-bit AMO only
-          PUSH_TESTER(AMOExtendedTester<int>(args));
-      } else {
-        ROCSHMEM_AMO_EXT_TYPES_ALWAYS(PUSH_AMO_EXT)
-        if (BackendType::GDA_BACKEND != backend_type) {  // GDA is 64-bit AMO only
-          ROCSHMEM_AMO_EXT_TYPES_NONGDA(PUSH_AMO_EXT)
-        }
-      }
-#undef PUSH_AMO_EXT
-      break;
-    }
+    test_name = "AMO Set";
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_EXT_TYPES, AMOExtendedTester)
+    break;
   case AMO_SwapTestType:
-    {
-      test_name = "AMO Swap";
-#define PUSH_AMO_EXT(T, name)                                              \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(AMOExtendedTester<T>(args));
-      if (args.type_coverage == TypeCoverage::Minimal) {
-        PUSH_TESTER(AMOExtendedTester<long long>(args));
-        PUSH_TESTER(AMOExtendedTester<long>(args));
-        if (BackendType::GDA_BACKEND != backend_type)  // GDA is 64-bit AMO only
-          PUSH_TESTER(AMOExtendedTester<int>(args));
-      } else {
-        ROCSHMEM_AMO_EXT_TYPES_ALWAYS(PUSH_AMO_EXT)
-        if (BackendType::GDA_BACKEND != backend_type) {  // GDA is 64-bit AMO only
-          ROCSHMEM_AMO_EXT_TYPES_NONGDA(PUSH_AMO_EXT)
-        }
-      }
-#undef PUSH_AMO_EXT
-      break;
-    }
+    test_name = "AMO Swap";
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_EXT_TYPES, AMOExtendedTester)
+    break;
   case AMO_FetchAndTestType:
-    {
-      test_name = "AMO Fetch And";
-#define PUSH_AMO_BIT(T, name)                                              \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(AMOBitwiseTester<T>(args));
-      if (args.type_coverage == TypeCoverage::Minimal) {
-        PUSH_TESTER(AMOBitwiseTester<unsigned long long>(args));
-        PUSH_TESTER(AMOBitwiseTester<unsigned long>(args));
-        if (BackendType::GDA_BACKEND != backend_type)  // GDA is 64-bit AMO only
-          PUSH_TESTER(AMOBitwiseTester<unsigned int>(args));
-      } else {
-        ROCSHMEM_AMO_BIT_TYPES_ALWAYS(PUSH_AMO_BIT)
-        if (BackendType::GDA_BACKEND != backend_type) {  // GDA is 64-bit AMO only
-          ROCSHMEM_AMO_BIT_TYPES_NONGDA(PUSH_AMO_BIT)
-        }
-      }
-#undef PUSH_AMO_BIT
-      break;
-    }
+    test_name = "AMO Fetch And";
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_BIT_TYPES, AMOBitwiseTester)
+    break;
   case AMO_AndTestType:
-    {
-      test_name = "AMO And";
-#define PUSH_AMO_BIT(T, name)                                              \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(AMOBitwiseTester<T>(args));
-      if (args.type_coverage == TypeCoverage::Minimal) {
-        PUSH_TESTER(AMOBitwiseTester<unsigned long long>(args));
-        PUSH_TESTER(AMOBitwiseTester<unsigned long>(args));
-        if (BackendType::GDA_BACKEND != backend_type)  // GDA is 64-bit AMO only
-          PUSH_TESTER(AMOBitwiseTester<unsigned int>(args));
-      } else {
-        ROCSHMEM_AMO_BIT_TYPES_ALWAYS(PUSH_AMO_BIT)
-        if (BackendType::GDA_BACKEND != backend_type) {  // GDA is 64-bit AMO only
-          ROCSHMEM_AMO_BIT_TYPES_NONGDA(PUSH_AMO_BIT)
-        }
-      }
-#undef PUSH_AMO_BIT
-      break;
-    }
+    test_name = "AMO And";
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_BIT_TYPES, AMOBitwiseTester)
+    break;
   case AMO_FetchOrTestType:
-    {
-      test_name = "AMO Fetch Or";
-#define PUSH_AMO_BIT(T, name)                                              \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(AMOBitwiseTester<T>(args));
-      if (args.type_coverage == TypeCoverage::Minimal) {
-        PUSH_TESTER(AMOBitwiseTester<unsigned long long>(args));
-        PUSH_TESTER(AMOBitwiseTester<unsigned long>(args));
-        if (BackendType::GDA_BACKEND != backend_type)  // GDA is 64-bit AMO only
-          PUSH_TESTER(AMOBitwiseTester<unsigned int>(args));
-      } else {
-        ROCSHMEM_AMO_BIT_TYPES_ALWAYS(PUSH_AMO_BIT)
-        if (BackendType::GDA_BACKEND != backend_type) {  // GDA is 64-bit AMO only
-          ROCSHMEM_AMO_BIT_TYPES_NONGDA(PUSH_AMO_BIT)
-        }
-      }
-#undef PUSH_AMO_BIT
-      break;
-    }
+    test_name = "AMO Fetch Or";
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_BIT_TYPES, AMOBitwiseTester)
+    break;
   case AMO_OrTestType:
-    {
-      test_name = "AMO Or";
-#define PUSH_AMO_BIT(T, name)                                              \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(AMOBitwiseTester<T>(args));
-      if (args.type_coverage == TypeCoverage::Minimal) {
-        PUSH_TESTER(AMOBitwiseTester<unsigned long long>(args));
-        PUSH_TESTER(AMOBitwiseTester<unsigned long>(args));
-        if (BackendType::GDA_BACKEND != backend_type)  // GDA is 64-bit AMO only
-          PUSH_TESTER(AMOBitwiseTester<unsigned int>(args));
-      } else {
-        ROCSHMEM_AMO_BIT_TYPES_ALWAYS(PUSH_AMO_BIT)
-        if (BackendType::GDA_BACKEND != backend_type) {  // GDA is 64-bit AMO only
-          ROCSHMEM_AMO_BIT_TYPES_NONGDA(PUSH_AMO_BIT)
-        }
-      }
-#undef PUSH_AMO_BIT
-      break;
-    }
+    test_name = "AMO Or";
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_BIT_TYPES, AMOBitwiseTester)
+    break;
   case AMO_FetchXorTestType:
-    {
-      test_name = "AMO Fetch Xor";
-#define PUSH_AMO_BIT(T, name)                                              \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(AMOBitwiseTester<T>(args));
-      if (args.type_coverage == TypeCoverage::Minimal) {
-        PUSH_TESTER(AMOBitwiseTester<unsigned long long>(args));
-        PUSH_TESTER(AMOBitwiseTester<unsigned long>(args));
-        if (BackendType::GDA_BACKEND != backend_type)  // GDA is 64-bit AMO only
-          PUSH_TESTER(AMOBitwiseTester<unsigned int>(args));
-      } else {
-        ROCSHMEM_AMO_BIT_TYPES_ALWAYS(PUSH_AMO_BIT)
-        if (BackendType::GDA_BACKEND != backend_type) {  // GDA is 64-bit AMO only
-          ROCSHMEM_AMO_BIT_TYPES_NONGDA(PUSH_AMO_BIT)
-        }
-      }
-#undef PUSH_AMO_BIT
-      break;
-    }
+    test_name = "AMO Fetch Xor";
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_BIT_TYPES, AMOBitwiseTester)
+    break;
   case AMO_XorTestType:
-    {
-      test_name = "AMO Xor";
-#define PUSH_AMO_BIT(T, name)                                              \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(AMOBitwiseTester<T>(args));
-      if (args.type_coverage == TypeCoverage::Minimal) {
-        PUSH_TESTER(AMOBitwiseTester<unsigned long long>(args));
-        PUSH_TESTER(AMOBitwiseTester<unsigned long>(args));
-        if (BackendType::GDA_BACKEND != backend_type)  // GDA is 64-bit AMO only
-          PUSH_TESTER(AMOBitwiseTester<unsigned int>(args));
-      } else {
-        ROCSHMEM_AMO_BIT_TYPES_ALWAYS(PUSH_AMO_BIT)
-        if (BackendType::GDA_BACKEND != backend_type) {  // GDA is 64-bit AMO only
-          ROCSHMEM_AMO_BIT_TYPES_NONGDA(PUSH_AMO_BIT)
-        }
-      }
-#undef PUSH_AMO_BIT
-      break;
-    }
+    test_name = "AMO Xor";
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_BIT_TYPES, AMOBitwiseTester)
+    break;
   case AMO_IncTestType:
-    {
-      test_name = "AMO Inc";
-#define PUSH_AMO_STD(T, name)                                              \
-  if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
-    PUSH_TESTER(AMOStandardTester<T>(args));
-      if (args.type_coverage == TypeCoverage::Minimal) {
-        PUSH_TESTER(AMOStandardTester<long long>(args));
-        PUSH_TESTER(AMOStandardTester<long>(args));
-        if (BackendType::GDA_BACKEND != backend_type)  // GDA is 64-bit AMO only
-          PUSH_TESTER(AMOStandardTester<int>(args));
-      } else {
-        ROCSHMEM_AMO_STD_TYPES_ALWAYS(PUSH_AMO_STD)
-        if (BackendType::GDA_BACKEND != backend_type) {  // GDA is 64-bit AMO only
-          ROCSHMEM_AMO_STD_TYPES_NONGDA(PUSH_AMO_STD)
-        }
-      }
-#undef PUSH_AMO_STD
-      break;
-    }
+    test_name = "AMO Inc";
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_STD_TYPES, AMOStandardTester)
+    break;
   case PingPongTestType:
     test_name = (args.num_wgs > 1) ? "PingPong (W>1: bidir BW)" : "PingPong";
     PUSH_TESTER(PingPongTester(args));
@@ -1655,12 +1275,43 @@ std::vector<TesterFactory> Tester::create(TesterArguments args) {
     for (const auto& skipped : skipped_types) {
       std::cout << "### Skipped type:\t" << skipped << " ###" << std::endl;
     }
+    if (!unbuilt_types.empty()) {
+      std::string names;
+      if (args.type_coverage == TypeCoverage::Full) {
+        names = "all non-minimal types";
+      } else {
+        for (const auto& name : unbuilt_types)
+          names += (names.empty() ? "" : ", ") + name;
+      }
+      std::cout << "### Skipped type:\t" << names
+                << " (not built, reconfigure with"
+                   " -DBUILD_FUNCTIONAL_TEST_TYPES=ON) ###"
+                << std::endl;
+    }
   }
-#undef NOTE_SKIP_RO
+
+  // Every requested type was dropped: report a skip rather than a vacuous pass.
+  bool skipped = testers.empty() && (!skipped_types.empty() || !unbuilt_types.empty());
+  if (skipped && rank == 0) {
+    std::cout << "### No requested types can run, skipping ###" << std::endl;
+  }
+  if (all_types_skipped)
+    *all_types_skipped = skipped;
 
   return testers;
 }
 
+#undef DISPATCH_REDUCTION_TYPES
+#undef DISPATCH_TYPES_NONGDA
+#undef DISPATCH_TYPES_NONRO
+#undef DISPATCH_EXTENDED
+#undef NOTE_NOT_BUILT
+#undef NOTE_SKIP_GDA
+#undef NOTE_SKIP_RO
+#undef PUSH_EXTENDED_REDUCTION
+#undef PUSH_MINIMAL_REDUCTION
+#undef PUSH_EXTENDED_TYPE
+#undef PUSH_MINIMAL_TYPE
 #undef PUSH_TESTER
 
 void Tester::execute() {

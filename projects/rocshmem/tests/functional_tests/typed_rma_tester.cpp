@@ -22,6 +22,8 @@
  * IN THE SOFTWARE.
  *****************************************************************************/
 
+#include "type_lists.hpp"
+
 using namespace rocshmem;
 
 /******************************************************************************
@@ -116,21 +118,11 @@ __device__ T typed_g([[maybe_unused]] rocshmem_ctx_t ctx, [[maybe_unused]] const
   TYPED_PUT_NBI_DEF(T, TNAME)          \
   TYPED_PUT_DEF(T, TNAME)
 
-TYPED_RMA_DEF_TESTER(float, float)
-TYPED_RMA_DEF_TESTER(double, double)
-TYPED_RMA_DEF_TESTER(char, char)
-TYPED_RMA_DEF_TESTER(signed char, schar)
-TYPED_RMA_DEF_TESTER(short, short)
-TYPED_RMA_DEF_TESTER(int, int)
-TYPED_RMA_DEF_TESTER(long, long)
-TYPED_RMA_DEF_TESTER(long long, longlong)
-TYPED_RMA_DEF_TESTER(unsigned char, uchar)
-TYPED_RMA_DEF_TESTER(unsigned short, ushort)
-TYPED_RMA_DEF_TESTER(unsigned int, uint)
-TYPED_RMA_DEF_TESTER(unsigned long, ulong)
-TYPED_RMA_DEF_TESTER(unsigned long long, ulonglong)
-TYPED_RMA_DEF_TESTER(__half, half)
-TYPED_RMA_DEF_TESTER(__hip_bfloat16, bfloat16)
+ROCSHMEM_RMA_TYPES_MINIMAL(ROCSHMEM_DEF_TYPE, TYPED_RMA_DEF_TESTER)
+#if BUILD_FUNCTIONAL_TEST_TYPES
+ROCSHMEM_RMA_TYPES_EXTENDED(ROCSHMEM_DEF_TYPE, TYPED_RMA_DEF_TESTER)
+ROCSHMEM_RMA_TYPES_EXTENDED_NONRO(ROCSHMEM_DEF_TYPE, TYPED_RMA_DEF_TESTER)
+#endif
 
 /******************************************************************************
  * DEVICE TEST KERNEL
@@ -364,19 +356,11 @@ void TypedRMATester<T>::verifyResults(size_t size) {
   }
 }
 
-// Explicit instantiations for the types used in tester.cpp
-template class TypedRMATester<float>;
-template class TypedRMATester<double>;
-template class TypedRMATester<char>;
-template class TypedRMATester<signed char>;
-template class TypedRMATester<short>;
-template class TypedRMATester<int>;
-template class TypedRMATester<long>;
-template class TypedRMATester<long long>;
-template class TypedRMATester<unsigned char>;
-template class TypedRMATester<unsigned short>;
-template class TypedRMATester<unsigned int>;
-template class TypedRMATester<unsigned long>;
-template class TypedRMATester<unsigned long long>;
-template class TypedRMATester<__half>;
-template class TypedRMATester<__hip_bfloat16>;
+// Explicit instantiations: the same lists as the TYPED_RMA_DEF_TESTER block
+#define TYPED_RMA_INSTANTIATE(T, TNAME) template class TypedRMATester<T>;
+ROCSHMEM_RMA_TYPES_MINIMAL(ROCSHMEM_DEF_TYPE, TYPED_RMA_INSTANTIATE)
+#if BUILD_FUNCTIONAL_TEST_TYPES
+ROCSHMEM_RMA_TYPES_EXTENDED(ROCSHMEM_DEF_TYPE, TYPED_RMA_INSTANTIATE)
+ROCSHMEM_RMA_TYPES_EXTENDED_NONRO(ROCSHMEM_DEF_TYPE, TYPED_RMA_INSTANTIATE)
+#endif
+#undef TYPED_RMA_INSTANTIATE

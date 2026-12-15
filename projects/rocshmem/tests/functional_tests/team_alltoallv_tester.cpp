@@ -26,6 +26,8 @@
 
 #include <rocshmem/rocshmem.hpp>
 
+#include "type_lists.hpp"
+
 using namespace rocshmem;
 
 /* Declare the template with a generic implementation */
@@ -49,21 +51,11 @@ __device__ void wg_team_alltoallv([[maybe_unused]] rocshmem_team_t team, [[maybe
                                     source_displs);                                               \
   }
 
-TEAM_ALLTOALLV_DEF_GEN(float, float)
-TEAM_ALLTOALLV_DEF_GEN(double, double)
-TEAM_ALLTOALLV_DEF_GEN(char, char)
-TEAM_ALLTOALLV_DEF_GEN(signed char, schar)
-TEAM_ALLTOALLV_DEF_GEN(short, short)
-TEAM_ALLTOALLV_DEF_GEN(int, int)
-TEAM_ALLTOALLV_DEF_GEN(long, long)
-TEAM_ALLTOALLV_DEF_GEN(long long, longlong)
-TEAM_ALLTOALLV_DEF_GEN(unsigned char, uchar)
-TEAM_ALLTOALLV_DEF_GEN(unsigned short, ushort)
-TEAM_ALLTOALLV_DEF_GEN(unsigned int, uint)
-TEAM_ALLTOALLV_DEF_GEN(unsigned long, ulong)
-TEAM_ALLTOALLV_DEF_GEN(unsigned long long, ulonglong)
-TEAM_ALLTOALLV_DEF_GEN(__half, half)
-TEAM_ALLTOALLV_DEF_GEN(__hip_bfloat16, bfloat16)
+ROCSHMEM_A2A_TYPES_MINIMAL(ROCSHMEM_DEF_TYPE, TEAM_ALLTOALLV_DEF_GEN)
+#if BUILD_FUNCTIONAL_TEST_TYPES
+ROCSHMEM_A2A_TYPES_EXTENDED(ROCSHMEM_DEF_TYPE, TEAM_ALLTOALLV_DEF_GEN)
+ROCSHMEM_A2A_TYPES_EXTENDED_NONRO(ROCSHMEM_DEF_TYPE, TEAM_ALLTOALLV_DEF_GEN)
+#endif
 
 /******************************************************************************
  * DEVICE TEST KERNEL

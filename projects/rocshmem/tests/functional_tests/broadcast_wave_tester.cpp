@@ -22,6 +22,8 @@
  * IN THE SOFTWARE.
  *****************************************************************************/
 
+#include "type_lists.hpp"
+
 template <typename T>
 __device__ void wave_broadcast([[maybe_unused]] rocshmem_ctx_t ctx,
                                [[maybe_unused]] rocshmem_team_t team, [[maybe_unused]] T* dest,
@@ -38,22 +40,11 @@ __device__ void wave_broadcast([[maybe_unused]] rocshmem_ctx_t ctx,
     rocshmem_ctx_##TNAME##_broadcast_wave(ctx, team, dest, source, nelems, pe_root);    \
   }
 
-BROADCAST_WAVE_DEF_GEN(float, float)
-BROADCAST_WAVE_DEF_GEN(double, double)
-BROADCAST_WAVE_DEF_GEN(char, char)
-// BROADCAST_WAVE_DEF_GEN(long double, longdouble)
-BROADCAST_WAVE_DEF_GEN(signed char, schar)
-BROADCAST_WAVE_DEF_GEN(short, short)
-BROADCAST_WAVE_DEF_GEN(int, int)
-BROADCAST_WAVE_DEF_GEN(long, long)
-BROADCAST_WAVE_DEF_GEN(long long, longlong)
-BROADCAST_WAVE_DEF_GEN(unsigned char, uchar)
-BROADCAST_WAVE_DEF_GEN(unsigned short, ushort)
-BROADCAST_WAVE_DEF_GEN(unsigned int, uint)
-BROADCAST_WAVE_DEF_GEN(unsigned long, ulong)
-BROADCAST_WAVE_DEF_GEN(unsigned long long, ulonglong)
-BROADCAST_WAVE_DEF_GEN(__half, half)
-BROADCAST_WAVE_DEF_GEN(__hip_bfloat16, bfloat16)
+ROCSHMEM_BWAVE_TYPES_MINIMAL(ROCSHMEM_DEF_TYPE, BROADCAST_WAVE_DEF_GEN)
+#if BUILD_FUNCTIONAL_TEST_TYPES
+ROCSHMEM_BWAVE_TYPES_EXTENDED(ROCSHMEM_DEF_TYPE, BROADCAST_WAVE_DEF_GEN)
+ROCSHMEM_BWAVE_TYPES_EXTENDED_NONRO(ROCSHMEM_DEF_TYPE, BROADCAST_WAVE_DEF_GEN)
+#endif
 
 /******************************************************************************
  * DEVICE TEST KERNEL
