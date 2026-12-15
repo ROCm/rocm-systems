@@ -1534,6 +1534,19 @@ class StaticCommands:
                         )
                     clk_dict[clk] = freq_dict
 
+                if self.logger.is_csv_format():
+                    # CSV: name the level columns per clock; flattened as nested
+                    # levels, every clock would write to the same "Level N" columns.
+                    csv_clk_dict = {}
+                    for clk, freq_dict in clk_dict.items():
+                        if isinstance(freq_dict, dict):
+                            csv_clk_dict[f"{clk}_current_level"] = freq_dict["current_level"]
+                            for level, freq in enumerate(freq_dict["frequency_levels"].values()):
+                                csv_clk_dict[f"{clk}_level_{level}"] = freq
+                        else:
+                            csv_clk_dict[clk] = freq_dict
+                    clk_dict = csv_clk_dict
+
                 static_dict["clock"] = clk_dict
             else:
                 raise amdsmi_exception.AmdSmiParameterException(args.clock, "list[str]")

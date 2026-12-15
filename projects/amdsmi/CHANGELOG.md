@@ -181,6 +181,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amd-smi set --clk-level` and `amd-smi static --clock` counting the deep-sleep frequency as a clock level**.  
   - A clock in deep sleep lists its sleep frequency ahead of its levels and it was counted as level 0. While the GPU was idle, `static --clock` showed one level too many and `set --clk-level` accepted one level too many (for example `sclk` 0-2 instead of 0-1 on MI455X), which then failed or was skipped without an error. Both now use the same level numbers idle or busy, and `static --clock` reports no current level for a clock in deep sleep (`N/A` in JSON). `amdsmi_get_clk_freq()` now sets `has_deep_sleep` for VCLK and DCLK, and returns it in Python.
 
+- **Fixed `amd-smi static --clock --csv` mixing the frequency levels of different clocks**.  
+  - All clocks shared one set of `Level N` columns, so each column showed only the last clock that has that level. Each clock now has its own columns, such as `sys_level_0` and `mem_level_0`, and the column names are the same whichever clocks are selected.
+
 - **Fixed ``amd-smi monitor --gpu-board-temps`` and ``--base-board-temps`` showing temperatures under the wrong sensor**.  
   - The column headers were sorted by name while the values were not, so each temperature appeared under another sensor's name. JSON and CSV output were not affected.
 - **Fixed `amdsmi_get_energy_count()` reporting energy about 0.27% too high**.

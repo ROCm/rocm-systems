@@ -2,14 +2,19 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-"""``amd-smi static --clock`` level numbering with a deep-sleep row in the table.
+"""``amd-smi static --clock`` level listing.
 
 A clock in deep sleep lists its sleep frequency ahead of its levels. That row is
 not a level, so the listing must be the same asleep or awake and use the level
 numbers ``amd-smi set --clk-level`` takes.
+
+In CSV every clock needs its own level columns, whichever clocks are selected.
 """
 
 import argparse
+import contextlib
+import csv
+import io
 import os
 import unittest
 
@@ -24,6 +29,7 @@ from common.common import (
 
 _CLI_DIR = find_cli_dir(*cli_search_order(os.path.dirname(os.path.abspath(__file__))))
 STATIC_PATH = os.path.join(_CLI_DIR, "subcommands", "static.py") if _CLI_DIR else None
+LOGGER_PATH = os.path.join(_CLI_DIR, "amdsmi_logger.py") if _CLI_DIR else None
 
 _MHZ = 1000000
 _ASLEEP = {
@@ -38,6 +44,12 @@ _AWAKE = {
     "current": 0,
     "frequency": [250 * _MHZ, 2400 * _MHZ],
 }
+_ONE_LEVEL = {"has_deep_sleep": False, "num_supported": 1, "current": 0, "frequency": [1650 * _MHZ]}
+
+
+class _FakeLibraryException(Exception):
+    def get_error_info(self):
+        return str(self)
 
 
 class _FakeAMDSMIHelpers:
@@ -64,7 +76,7 @@ class _FakeLogger:
 
 
 class _FakeHelpers:
-    convert_clock_type = {"sys": 0}
+    convert_clock_type = {"sys": 0, "mem": 1, "dcef": 2}
 
     def handle_gpus(self, args, _logger, _func):
         return False, args.gpu
@@ -99,7 +111,9 @@ class TestCliStaticClockLevels(unittest.TestCase):
                 f"amd-smi CLI static.py not found (looked in {_CLI_DIR or amdsmi_path})"
             )
         cls.interface = fake_module("amdsmi.amdsmi_interface")
-        exception = fake_module("amdsmi.amdsmi_exception", AmdSmiLibraryException=Exception)
+        exception = fake_module(
+            "amdsmi.amdsmi_exception", AmdSmiLibraryException=_FakeLibraryException
+        )
         stub_modules(
             cls,
             {
@@ -115,11 +129,20 @@ class TestCliStaticClockLevels(unittest.TestCase):
             },
         )
         cls.static_module = load_cli_module("static_clock_levels_under_test", STATIC_PATH)
+        cls.logger_module = load_cli_module("logger_for_static_clock_levels", LOGGER_PATH)
 
-    def _sys_clock(self, table, json_format=False):
-        self.interface.amdsmi_get_clk_freq = lambda _gpu, _clk_type: dict(table)
+    def _static_clock(self, logger, tables):
+        """Run ``static --clock`` for the clocks in *tables*; a clock mapped to None is unsupported."""
+        by_type = {_FakeHelpers.convert_clock_type[clk]: table for clk, table in tables.items()}
+
+        def _get_clk_freq(_gpu, clk_type):
+            if by_type[clk_type] is None:
+                raise _FakeLibraryException("mock: clock not supported")
+            return dict(by_type[clk_type])
+
+        self.interface.amdsmi_get_clk_freq = _get_clk_freq
         commands = object.__new__(self.static_module.StaticCommands)
-        commands.logger = _FakeLogger(json_format)
+        commands.logger = logger
         commands.helpers = _FakeHelpers()
         commands.group_check_printed = True
         args = argparse.Namespace(
@@ -133,13 +156,27 @@ class TestCliStaticClockLevels(unittest.TestCase):
             cache=False,
             board=False,
             process_isolation=False,
-            clock=["sys"],
+            clock=list(tables),
             mem_carveout=False,
             partition=False,
             numa=False,
         )
         commands.static_gpu(args)
-        return commands.logger.store_gpu_json_output[0]["clock"]["sys"]
+
+    def _sys_clock(self, table, json_format=False):
+        logger = _FakeLogger(json_format)
+        self._static_clock(logger, {"sys": table})
+        return logger.store_gpu_json_output[0]["clock"]["sys"]
+
+    def _csv(self, tables):
+        """The header and the single data row ``static --clock --csv`` prints."""
+        logger = self.logger_module.AMDSMILogger(format="csv", helpers=_FakeHelpers())
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            self._static_clock(logger, tables)
+        rows = list(csv.reader(io.StringIO(stdout.getvalue().strip())))
+        self.assertEqual(len(rows), 2)
+        return rows[0], rows[1]
 
     def test_sleep_row_is_not_listed_as_a_level(self):
         levels = {"Level 0": "250 MHz", "Level 1": "2400 MHz"}
@@ -163,3 +200,24 @@ class TestCliStaticClockLevels(unittest.TestCase):
         clock = self._sys_clock(table)
         self.assertEqual(clock["current_level"], 1)
         self.assertEqual(clock["frequency_levels"]["Level 1"], "2400 MHz")
+
+    def test_csv_gives_each_clock_its_own_level_columns(self):
+        header, row = self._csv({"sys": _ASLEEP, "mem": _ONE_LEVEL, "dcef": None})
+        self.assertEqual(
+            header,
+            [
+                "gpu",
+                "sys_current_level",
+                "sys_level_0",
+                "sys_level_1",
+                "mem_current_level",
+                "mem_level_0",
+                "dcef",
+            ],
+        )
+        self.assertEqual(row, ["0", "N/A", "250 MHz", "2400 MHz", "0", "1650 MHz", "N/A"])
+
+    def test_csv_columns_are_named_the_same_for_a_single_clock(self):
+        header, row = self._csv({"sys": _AWAKE})
+        self.assertEqual(header, ["gpu", "sys_current_level", "sys_level_0", "sys_level_1"])
+        self.assertEqual(row, ["0", "0", "250 MHz", "2400 MHz"])
