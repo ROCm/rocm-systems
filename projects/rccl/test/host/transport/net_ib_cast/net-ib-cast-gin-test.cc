@@ -853,7 +853,7 @@ TEST_F(NetIbCastGinContextMicrotest, CreateContext_AnyStepFails_ReturnsNoContext
     EXPECT_EQ(Create(1, kAllPeers, &ctx), ncclSystemError);  // the barrier
   }
   EXPECT_EQ(ctx, nullptr);
-  ReleaseExpectedLeaks(7);
+  ReleaseExpectedLeaks(1);  // the failed barrier's buffer
 }
 
 // A failure partway through closes the comms already connected, in both directions, and frees the context
@@ -914,11 +914,7 @@ TEST_F(NetIbCastGinContextMicrotest, CreateContext_Aborted_StopsWaitingForAPeer)
   EXPECT_EQ(ctx, nullptr);
   EXPECT_EQ(accepts, 1);
   EXPECT_EQ(closeListen_.calls, 1);
-  // Failure exits leave the two peer-comm arrays behind (see the KnownBug test above); the context array is freed.
-  for (const auto& allocation : g_hostAllocs.live) {
-    EXPECT_EQ(allocation.second, 4 * sizeof(void*));
-  }
-  ReleaseExpectedLeaks(2);
+  EXPECT_TRUE(g_hostAllocs.live.empty());
 }
 
 TEST_F(NetIbCastGinContextMicrotest, DestroyContext_ClosesEveryPeerCommOfEveryContext) {

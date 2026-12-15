@@ -966,15 +966,7 @@ TEST_F(NetIbGinMicrotest, CreateContext_AbortFlagStopsWaitingForAnAccept) {
   EXPECT_EQ(acceptLate.calls, 1);
   EXPECT_EQ(scene.closeListen.calls, 1);
   EXPECT_EQ(scene.isend.calls, 0);
-  // Failure exits leave the peer-comm arrays behind (see the DISABLED_ tests below); the context array itself is freed.
-  EXPECT_EQ(g_hostAllocs.live.size(), 2u);
-  for (const auto& allocation : g_hostAllocs.live) {
-    EXPECT_EQ(allocation.second, 2 * sizeof(void*));
-  }
-  for (const auto& allocation : g_hostAllocs.live) {
-    std::free(allocation.first);
-  }
-  g_hostAllocs.live.clear();
+  EXPECT_TRUE(g_hostAllocs.live.empty());
 }
 
 // AICOMRCCL-3094: partial context creation must release child arrays allocated
