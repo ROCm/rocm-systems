@@ -6,6 +6,12 @@
 
 #include "hip_graph_internal.hpp"
 
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <system_error>
+#include <thread>
+
 #define CASE_STRING(X, C)                                                                          \
   case X:                                                                                          \
     case_string = #C;                                                                              \
@@ -52,6 +58,205 @@ std::unordered_set<GraphExecBase*> GraphExecBase::graphExecSet_;
 // Guards global exec graph set
 // we have graphExec object as part of child graph and we need recursive lock
 std::recursive_mutex GraphExecBase::graphExecSetLock_;
+
+namespace {
+// Set while OnLaunchComplete drops a launch's reference. Launch completion callbacks normally run
+// on the ROCr async events thread, which must not wait for queue work: on gfx90x (not gfx90a),
+// ROCr submits SDMA copies with pending dependencies from that thread.
+thread_local bool tls_in_launch_complete = false;
+// Set on the deferred-destroy workers.
+thread_local bool tls_in_deferred_destroy = false;
+
+// Per-device state for destroying execs with MemAlloc nodes. Allocated once and never freed, so
+// a worker can't outlive it at exit.
+struct DeviceDestroys {
+  std::mutex lock;
+  std::condition_variable cv;
+  //! Execs whose last reference was dropped by a launch completion callback, destroyed in order
+  //! by worker.
+  std::deque<GraphExecBase*> pending;
+  std::thread worker;
+  //! Execs using this device that hipGraphExecDestroy released and that are not deleted yet,
+  //! including those whose launch is still in flight.
+  size_t destroying = 0;
+  //! Execs using this device that were handed to a worker and are not deleted yet.
+  size_t deferred = 0;
+  bool stopping = false;  //!< Runtime teardown has begun.
+};
+
+std::vector<DeviceDestroys*>& GetDeviceDestroys() {
+  static auto* devices = [] {
+    auto* devices = new std::vector<DeviceDestroys*>();
+    for (size_t i = 0; i < g_devices.size(); ++i) {
+      devices->push_back(new DeviceDestroys());
+    }
+    return devices;
+  }();
+  return *devices;
+}
+
+// Adds the devices whose graph memory pools and null streams the MemAlloc nodes of graph use
+// when they are destroyed, including MemAlloc nodes in child graphs.
+void AddMemAllocDevices(Graph* graph, std::vector<int>* device_ids) {
+  auto add = [device_ids](int id) {
+    if (id >= 0 && static_cast<size_t>(id) < g_devices.size() &&
+        std::find(device_ids->begin(), device_ids->end(), id) == device_ids->end()) {
+      device_ids->push_back(id);
+    }
+  };
+  for (auto* node : graph->GetNodes()) {
+    if (node->GetType() == hipGraphNodeTypeMemAlloc) {
+      if (graph->Device() != nullptr) {
+        add(graph->Device()->deviceId());
+      }
+      hipMemAllocNodeParams params;
+      static_cast<GraphMemAllocNode*>(node)->GetParams(&params);
+      if (params.poolProps.location.type == hipMemLocationTypeDevice) {
+        add(params.poolProps.location.id);
+      }
+    } else if (node->GetType() == hipGraphNodeTypeGraph && node->GetChildGraph() != nullptr) {
+      AddMemAllocDevices(node->GetChildGraph(), device_ids);
+    }
+  }
+}
+
+void DeferredDestroyWorker(DeviceDestroys* destroys) {
+  tls_in_deferred_destroy = true;
+  std::unique_lock lock(destroys->lock);
+  while (true) {
+    destroys->cv.wait(lock, [&] { return destroys->stopping || !destroys->pending.empty(); });
+    if (destroys->pending.empty()) {
+      return;  // Stopping, and nothing is left to destroy.
+    }
+    GraphExecBase* exec = destroys->pending.front();
+    destroys->pending.pop_front();
+    lock.unlock();
+    GraphExecBase::DeleteDestroyed(exec);
+    lock.lock();
+  }
+}
+}  // namespace
+
+// ================================================================================================
+hipError_t GraphExecBase::InitDeferredDestroy() {
+  std::vector<int> device_ids;
+  AddMemAllocDevices(this, &device_ids);
+  if (device_ids.empty()) {
+    return hipSuccess;
+  }
+  // Start the worker that terminate() may hand this exec to here, on an application thread,
+  // where a failure to create it can be returned.
+  auto* destroys = GetDeviceDestroys()[device_ids.front()];
+  std::scoped_lock lock(destroys->lock);
+  if (!destroys->stopping && !destroys->worker.joinable()) {
+    try {
+      destroys->worker = std::thread(DeferredDestroyWorker, destroys);
+    } catch (const std::system_error&) {
+      return hipErrorOutOfMemory;
+    }
+  }
+  mem_alloc_device_ids_ = std::move(device_ids);
+  return hipSuccess;
+}
+
+// ================================================================================================
+void GraphExecBase::BeginDestroy() {
+  destroy_device_ids_ = mem_alloc_device_ids_;
+  auto& devices = GetDeviceDestroys();
+  for (int id : destroy_device_ids_) {
+    std::scoped_lock lock(devices[id]->lock);
+    ++devices[id]->destroying;
+  }
+}
+
+// ================================================================================================
+void GraphExecBase::DeleteDestroyed(GraphExecBase* exec) {
+  // The MemAlloc nodes are deleted by ~Graph(), after ~GraphExecBase(), so count the exec as
+  // deleted only once delete returns. release() left it at reference count 0 without deleting
+  // it, and no reference is taken here: retain() asserts on a count of 0.
+  const std::vector<int> device_ids = std::move(exec->destroy_device_ids_);
+  const bool deferred = tls_in_deferred_destroy;
+  delete exec;
+  auto& devices = GetDeviceDestroys();
+  for (int id : device_ids) {
+    std::scoped_lock lock(devices[id]->lock);
+    --devices[id]->destroying;
+    if (deferred) {
+      --devices[id]->deferred;
+    }
+    devices[id]->cv.notify_all();
+  }
+}
+
+// ================================================================================================
+bool GraphExecBase::terminate() {
+  if (destroy_device_ids_.empty()) {
+    return true;  // No MemAlloc nodes, or not released by hipGraphExecDestroy.
+  }
+  if (!tls_in_launch_complete) {
+    DeleteDestroyed(this);
+    return false;  // Deleted; release() doesn't touch the object again.
+  }
+  // Destroying a MemAlloc node releases its cached VA mapping, which takes the VirtualGPU
+  // execution lock and waits for a barrier. The last reference was a launch's, dropped on the
+  // async events thread, which can be the only thread able to submit the work that barrier waits
+  // for. Hand the exec to the worker of its first device instead, which InitDeferredDestroy()
+  // started.
+  auto& devices = GetDeviceDestroys();
+  for (int id : destroy_device_ids_) {
+    std::scoped_lock lock(devices[id]->lock);
+    ++devices[id]->deferred;
+  }
+  auto* destroys = devices[destroy_device_ids_.front()];
+  std::scoped_lock lock(destroys->lock);
+  if (destroys->stopping) {
+    // The runtime is being torn down; leave the exec, as an exec never destroyed would be.
+    return false;
+  }
+  destroys->pending.push_back(this);
+  destroys->cv.notify_all();
+  return false;
+}
+
+// ================================================================================================
+void GraphExecBase::WaitDestroys(int device_id, bool in_flight) {
+  if (tls_in_launch_complete || tls_in_deferred_destroy) {
+    return;
+  }
+  auto* destroys = GetDeviceDestroys()[device_id];
+  std::unique_lock lock(destroys->lock);
+  destroys->cv.wait(lock, [&] {
+    return destroys->stopping || (in_flight ? destroys->destroying : destroys->deferred) == 0;
+  });
+}
+
+// ================================================================================================
+void GraphExecBase::RegisterDeferredDestroyTeardown() {
+  // On an application thread: RegisterTearDownCallback() isn't synchronized.
+  static const bool registered = [] {
+    amd::RuntimeTearDown::RegisterTearDownCallback("GraphExec deferred destroys",
+                                                    StopDeferredDestroys);
+    return true;
+  }();
+  (void)registered;
+}
+
+// ================================================================================================
+void GraphExecBase::StopDeferredDestroys() {
+  // Each worker destroys the execs already handed to it, then exits. Windows and static builds
+  // skip all runtime teardown, so this doesn't run there and the workers end with the process.
+  for (auto* destroys : GetDeviceDestroys()) {
+    {
+      std::scoped_lock lock(destroys->lock);
+      destroys->stopping = true;
+      destroys->cv.notify_all();
+    }
+    if (destroys->worker.joinable()) {
+      destroys->worker.join();
+    }
+  }
+}
+
 // Serialize the creation of internal streams from multiple threads, ensuring that each stream is
 // mapped to different HSA queues.
 std::recursive_mutex GraphExecBase::graphExecStreamCreateLock_;
@@ -3107,7 +3312,11 @@ void GraphExecBase::OnLaunchComplete(cl_event event, cl_int command_exec_status,
     signal_set.manager->ReleaseSet(signal_set.device, signal_set.signals);
   }
   delete cleanup;
+  // This may be the last reference: hipGraphExecDestroy may have been called while the launch was
+  // in flight. terminate() then hands the exec to a deferred-destroy worker.
+  tls_in_launch_complete = true;
   execBase->release();
+  tls_in_launch_complete = false;
 }
 
 // ================================================================================================

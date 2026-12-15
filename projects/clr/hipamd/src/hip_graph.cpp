@@ -1803,6 +1803,9 @@ hipError_t ihipGraphInstantiate(hip::GraphExecBase** pGraphExec, hip::Graph* gra
     if (initStatus == hipSuccess) {
       initStatus = classicExec->Init();
     }
+    if (initStatus == hipSuccess) {
+      initStatus = classicExec->InitDeferredDestroy();
+    }
     if (initStatus != hipSuccess) {
       delete classicExec;
       return initStatus;
@@ -1814,6 +1817,9 @@ hipError_t ihipGraphInstantiate(hip::GraphExecBase** pGraphExec, hip::Graph* gra
     hipError_t initStatus = validateClonedKernelNodes(static_cast<const hip::Graph*>(segExec));
     if (initStatus == hipSuccess) {
       initStatus = segExec->Init();
+    }
+    if (initStatus == hipSuccess) {
+      initStatus = segExec->InitDeferredDestroy();
     }
     if (initStatus != hipSuccess) {
       delete segExec;
@@ -1920,6 +1926,7 @@ hipError_t hipGraphExecDestroy(hipGraphExec_t pGraphExec) {
     std::scoped_lock lock(hip::GraphExecBase::graphExecSetLock_);
     hip::GraphExecBase::graphExecSet_.erase(ge);
   }
+  ge->BeginDestroy();
   ge->release();
   HIP_RETURN(hipSuccess);
 }
@@ -3353,6 +3360,9 @@ hipError_t hipDeviceGraphMemTrim(int device) {
     HIP_RETURN(hipErrorInvalidDevice);
   }
   auto* pool = g_devices[device]->GetGraphMemoryPool();
+  // Destroyed execs are not in graphExecSet_, so wait for those a deferred-destroy worker holds to
+  // release their mappings first.
+  hip::GraphExecBase::WaitDestroys(device, false);
 
   // Acquire exclusive lock — blocks new GraphExecBase::Run() retain calls.
   std::unique_lock<std::shared_mutex> trim_lock(hip::GraphExecBase::graphExecTrimLock_);

@@ -1197,6 +1197,7 @@ class GraphExecBase : public amd::ReferenceCountedObject, public Graph {
 
   GraphExecBase(uint64_t flags = 0)
       : ReferenceCountedObject(), Graph(hip::getCurrentDevice()), flags_(flags) {
+    RegisterDeferredDestroyTeardown();
     std::scoped_lock lock(graphExecSetLock_);
     graphExecSet_.insert(this);
   }
@@ -1226,6 +1227,18 @@ class GraphExecBase : public amd::ReferenceCountedObject, public Graph {
   // Completion callback for a graph launch: re-arms and returns the launch's
   // pooled signals, then drops the launch's reference on the GraphExecBase.
   static void OnLaunchComplete(cl_event event, cl_int command_exec_status, void* user_data);
+
+  //! Called by hipGraphInstantiate after Init(). Records the devices whose graph memory the
+  //! MemAlloc nodes use, including those in child graphs, and starts the deferred-destroy worker
+  //! this exec may need. Fails if the worker can't be created.
+  hipError_t InitDeferredDestroy();
+  //! Called by hipGraphExecDestroy before it drops the user's reference.
+  void BeginDestroy();
+  //! Waits until the execs using device_id that a deferred-destroy worker holds are deleted, and
+  //! with in_flight also those whose last launch has not completed yet.
+  static void WaitDestroys(int device_id, bool in_flight);
+  //! Deletes an exec released by hipGraphExecDestroy whose reference count reached 0.
+  static void DeleteDestroyed(GraphExecBase* exec);
 
   Node GetClonedNode(Node node) {
     auto it = clonedNodes_.find(node);
@@ -1261,6 +1274,16 @@ class GraphExecBase : public amd::ReferenceCountedObject, public Graph {
   }
 
  protected:
+  //! Runs when the last reference is released. Returns false to defer the destroy.
+  bool terminate() override;
+  //! Stops the deferred-destroy workers at runtime teardown.
+  static void RegisterDeferredDestroyTeardown();
+  static void StopDeferredDestroys();
+  //! Devices whose graph memory the MemAlloc nodes use, set by InitDeferredDestroy().
+  std::vector<int> mem_alloc_device_ids_;
+  //! Copy of mem_alloc_device_ids_ once BeginDestroy() has counted this exec on those devices.
+  std::vector<int> destroy_device_ids_;
+
   uint64_t flags_ = 0;
   bool repeatLaunch_ = false;
   //! MemAlloc nodes of topoOrder_, in order. Filled by TopologicalOrder() at Init time.
