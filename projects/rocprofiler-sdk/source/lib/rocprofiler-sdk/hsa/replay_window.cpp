@@ -182,7 +182,7 @@ agent_submit_epoch(rocprofiler_agent_id_t agent_id)
 void
 replay_drain_or_fatal(const Queue& queue)
 {
-    replay_wait_or_fatal([&]() { return queue.sync(); },
+    replay_wait_or_fatal([&]() { return queue.sync() == 0; },
                          "this queue's async completion handler(s)");
 }
 

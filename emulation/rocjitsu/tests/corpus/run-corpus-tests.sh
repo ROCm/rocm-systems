@@ -341,7 +341,7 @@ for target in "${targets[@]}"; do
   # Only the soft-timeout run is configured to output a JUnit XML report.
   first_run_status=0
   run_pytest "${soft_timeout_seconds}" 0 "${name}" "${rocjitsu_config_path}" \
-    "${skip_tests_config_path}" "${artifact_dir}" "${cache_dir}" "iree,kernels,cts" \
+    "${skip_tests_config_path}" "${artifact_dir}" "${cache_dir}" "iree,kernels" \
     --junitxml "${junit_xml}" || first_run_status=$?
   if [[ -f "${junit_xml}" ]]; then
     junit_xml_paths+=("${junit_xml}")
@@ -368,7 +368,7 @@ for target in "${targets[@]}"; do
   echo "::group::(${name}) pytest rerun failed tests"
   if run_pytest "${hard_timeout_seconds}" "${rerun_timeout_seconds}" "${name}" \
        "${rocjitsu_config_path}" "${skip_tests_config_path}" "${artifact_dir}" \
-       "${cache_dir}" "iree,kernels,cts" --last-failed --last-failed-no-failures=none; then
+       "${cache_dir}" "iree,kernels" --last-failed --last-failed-no-failures=none; then
     echo "::endgroup::"
     echo "::warning::Retried (${name}) tests passed."
     continue

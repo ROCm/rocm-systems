@@ -10,6 +10,7 @@
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_math.h"
 #include "rj_arith/rj_arith.h"
+#include "rj_cpu/rj_cpu.h"
 #include <cstdint>
 #include <gtest/gtest.h>
 #include <random>
@@ -109,15 +110,14 @@ TEST(MathTrans, OutputOverflowIgnoresGuestRounding) {
       {rj_arith_v_rcp_f16_w32_gfx12, 0x0400U, 0x7c00U},
   };
   for (auto cpu : supported_cpu_levels()) {
-    for (auto semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+    {
       for (const auto &test : cases) {
         Registers<2, 32> r;
         r.v[0][0] = test.input;
         r.v[1][0] = 0; // FP16 writes preserve the other half.
         uint32_t status = 0;
-        ASSERT_EQ(test.call(cpu | semantics | RJ_ARITH_FP_ROUND_ZERO, 1, RJ_ARITH_ALU_OMOD_4,
-                            r.v + 1, r.v, &status),
+        ASSERT_EQ(test.call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_ARITH_FP_ROUND_ZERO, 1,
+                            RJ_ARITH_ALU_OMOD_4, r.v + 1, r.v, &status),
                   RJ_ARITH_SUCCESS);
         EXPECT_EQ(r.v[1][0], test.expected);
       }
@@ -134,7 +134,7 @@ TEST(MathExpF32, VectorModelParity) {
   for (bool gfx12 : {false, true}) {
     auto call = gfx12 ? rj_arith_v_exp_f32_w32_gfx12 : rj_arith_v_exp_f32_w32;
     for (uint64_t cpu : supported_cpu_levels()) {
-      if (cpu == RJ_ARITH_CPU_BASELINE) {
+      if (cpu == RJ_CPU_BASELINE) {
         continue;
       }
       std::minstd_rand rng;
@@ -150,7 +150,7 @@ TEST(MathExpF32, VectorModelParity) {
           }
           expected[lane] = actual[lane] = bits;
         }
-        uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+        uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
         if (sample & 2) {
           flags |= RJ_ARITH_FP_IEEE_MODE;
         }
@@ -231,8 +231,8 @@ TEST(MathHalfLogExp, CapturedDigests) {
                                 ? (quiet ? rj_arith_v_log_f16_w32_gfx12 : rj_arith_v_log_f16_w32)
                                 : (quiet ? rj_arith_v_exp_f16_w32_gfx12 : rj_arith_v_exp_f16_w32);
           const uint64_t flags =
-              cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS |
-              (quiet ? RJ_ARITH_FP_IEEE_MODE : 0) | (sample.overflow ? RJ_ARITH_FP16_OVFL : 0) |
+              cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | (quiet ? RJ_ARITH_FP_IEEE_MODE : 0) |
+              (sample.overflow ? RJ_ARITH_FP16_OVFL : 0) |
               ((sample.denorm_mode & 1) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) |
               ((sample.denorm_mode & 2) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
           uint64_t digest = 14695981039346656037ULL;
@@ -252,6 +252,33 @@ TEST(MathHalfLogExp, CapturedDigests) {
           EXPECT_EQ(digest, sample.digest[(logarithm ? 0 : 2) + quiet])
               << "log=" << logarithm << " quiet=" << quiet << " denorm=" << sample.denorm_mode
               << " overflow=" << sample.overflow << " cpu=" << cpu;
+        }
+      }
+    }
+  }
+}
+
+TEST(MathLogF32, SimdMatchesScalarAtIntervalBoundaries) {
+  using namespace rocjitsu::arith::test;
+  const auto levels = supported_cpu_levels();
+  // Around each power of two, sample both neighboring floats and both signs.
+  // Fraction samples also straddle each lookup-table interval.
+  for (auto call : {rj_arith_v_log_f32_w32_gfx12}) {
+    for (unsigned exponent = 1; exponent < 255; ++exponent) {
+      for (unsigned bin = 0; bin < 64; bin += 4) {
+        Registers<3, 32> r{};
+        for (unsigned lane = 0; lane < 32; ++lane) {
+          const uint32_t center = (exponent << 23) + ((bin + lane / 8) << 17);
+          const uint32_t offsets[] = {UINT32_MAX, 0, 1, 0xffff};
+          r.v[0][lane] = (center + offsets[lane % 4]) | ((lane & 4) ? 0x80000000u : 0);
+        }
+        constexpr uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_ARITH_FP_IEEE_MODE;
+        ASSERT_EQ(call(flags, ~0u, 0, r.v + 1, r.v, nullptr), RJ_ARITH_SUCCESS);
+        for (auto cpu : levels) {
+          ASSERT_EQ(call(flags | cpu, ~0u, 0, r.v + 2, r.v, nullptr), RJ_ARITH_SUCCESS);
+          for (unsigned i = 0; i < 32; ++i) {
+            ASSERT_EQ(r.v[2][i], r.v[1][i]) << std::hex << r.v[0][i];
+          }
         }
       }
     }

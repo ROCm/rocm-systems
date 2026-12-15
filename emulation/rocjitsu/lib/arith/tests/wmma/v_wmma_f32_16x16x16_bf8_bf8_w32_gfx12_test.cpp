@@ -126,8 +126,7 @@ TEST(WmmaF32BF8BF8W32Gfx12, Arithmetic) {
         }
       }
       ASSERT_EQ(rj_arith_v_wmma_f32_16x16x16_bf8_bf8_w32_gfx12(
-                    cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, 0, r.v + 12, r.v,
-                    r.v + 2, r.v + 4),
+                    cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, r.v + 12, r.v, r.v + 2, r.v + 4),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(r.v[12][0], sample.expected);
     }

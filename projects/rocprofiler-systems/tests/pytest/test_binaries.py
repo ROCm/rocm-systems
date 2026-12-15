@@ -1132,7 +1132,6 @@ def kitchen_sink_args(
         "--kokkosp-kernel-logger",
         "--kokkosp-name-length-max=1024",
         '--kokkosp-prefix="[kokkos]"',
-        "--merge-perfetto-files",
         "--use-pid",
         "false",
         "--time-output",

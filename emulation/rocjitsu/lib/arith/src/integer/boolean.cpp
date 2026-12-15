@@ -10,11 +10,11 @@
 #include "common/wave_alignment.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_integer.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
 namespace {
-
 // Evaluate wordwise boolean operations for the selected lanes. Reject invalid controls before
 // changing outputs.
 template <rocjitsu::arith::Boolean Op, bool Half>
@@ -47,7 +47,7 @@ int boolean(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
   [[maybe_unused]] const auto level = rocjitsu::arith::wave_cpu_level(
       flags, Half || !light || rocjitsu::arith::aligned_for_512(a[0]));
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (level >= RJ_ARITH_CPU_X86_64_V4) {
+  if (level >= RJ_CPU_X86_64_V4) {
     rocjitsu::arith::boolean_x86_64_v4<Op, Half>(exec_mask, mode, d[0], a[0], bp);
     return RJ_ARITH_SUCCESS;
   }
@@ -56,7 +56,7 @@ int boolean(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
   // Half OR/XOR/NOT are faster as portable half-word operations. Keep the
   // decision opcode-based: half selectors and EXEC do not alter dispatch.
   if constexpr (!Half || Op == rocjitsu::arith::Boolean::And) {
-    if (level >= RJ_ARITH_CPU_X86_64_V3) {
+    if (level >= RJ_CPU_X86_64_V3) {
       rocjitsu::arith::boolean_x86_64_v3<Op, Half>(exec_mask, mode, d[0], a[0], bp);
       return RJ_ARITH_SUCCESS;
     }
@@ -136,15 +136,12 @@ int boolean_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *
   }
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace
 
 // Compute bitwise AND for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_arith_v_and_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -156,8 +153,6 @@ int rj_arith_v_and_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruct
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_arith_v_or_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                           uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -168,8 +163,6 @@ int rj_arith_v_or_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instructi
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_arith_v_xor_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -181,8 +174,6 @@ int rj_arith_v_xor_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruct
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_arith_v_not_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -194,8 +185,6 @@ int rj_arith_v_not_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruct
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_arith_v_and_b16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -206,8 +195,6 @@ int rj_arith_v_and_b16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruct
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_arith_v_or_b16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                           uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -218,8 +205,6 @@ int rj_arith_v_or_b16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instructi
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_arith_v_xor_b16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -230,8 +215,6 @@ int rj_arith_v_xor_b16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruct
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_arith_v_not_b16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -244,8 +227,6 @@ int rj_arith_v_not_b16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruct
 int rj_arith_v_xnor_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                             uint32_t *const *d, const uint32_t *const *a,
                             const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -257,8 +238,6 @@ int rj_arith_v_xnor_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruc
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_arith_v_and_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -270,8 +249,6 @@ int rj_arith_v_and_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruct
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_arith_v_or_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                           uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -283,8 +260,6 @@ int rj_arith_v_or_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instructi
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_arith_v_xor_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -296,8 +271,6 @@ int rj_arith_v_xor_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruct
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_arith_v_not_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -309,8 +282,6 @@ int rj_arith_v_not_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruct
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_arith_v_and_b16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -322,8 +293,6 @@ int rj_arith_v_and_b16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruct
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_arith_v_or_b16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                           uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -335,8 +304,6 @@ int rj_arith_v_or_b16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instructi
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_arith_v_xor_b16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -348,8 +315,6 @@ int rj_arith_v_xor_b16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruct
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_arith_v_not_b16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -362,8 +327,6 @@ int rj_arith_v_not_b16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruct
 int rj_arith_v_xnor_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                             uint32_t *const *d, const uint32_t *const *a,
                             const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -374,8 +337,6 @@ int rj_arith_v_xnor_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruc
 // Advance each active lane by one inherited stochastic-rounding LFSR step.
 int rj_arith_v_prng_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                             uint32_t *const *d, const uint32_t *const *a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -386,8 +347,6 @@ int rj_arith_v_prng_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruc
 // Advance each active lane by one inherited stochastic-rounding LFSR step.
 int rj_arith_v_prng_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                             uint32_t *const *d, const uint32_t *const *a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -427,13 +386,13 @@ int bitop3(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d
     return RJ_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::bitop3_x86_64_v4<Half>(exec_mask, mode, d[0], a[0], b[0], c[0]);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::bitop3_x86_64_v3<Half>(exec_mask, mode, d[0], a[0], b[0], c[0]);
     return RJ_ARITH_SUCCESS;
   }
@@ -490,8 +449,6 @@ int bitop3_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *c
 int rj_arith_v_bitop3_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                               uint32_t *const *d, const uint32_t *const *a,
                               const uint32_t *const *b, const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -502,8 +459,6 @@ int rj_arith_v_bitop3_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instr
 int rj_arith_v_bitop3_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                               uint32_t *const *d, const uint32_t *const *a,
                               const uint32_t *const *b, const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -514,8 +469,6 @@ int rj_arith_v_bitop3_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instr
 int rj_arith_v_bitop3_b16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                               uint32_t *const *d, const uint32_t *const *a,
                               const uint32_t *const *b, const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -526,8 +479,6 @@ int rj_arith_v_bitop3_b16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instr
 int rj_arith_v_bitop3_b16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                               uint32_t *const *d, const uint32_t *const *a,
                               const uint32_t *const *b, const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

@@ -3,7 +3,7 @@
 
 //! HSA memory pool C entry points.
 
-use std::ffi::{c_char, c_void};
+use std::ffi::c_void;
 
 use crate::agent::cache_handles_in_level_order;
 use crate::ffi::*;
@@ -174,9 +174,12 @@ pub unsafe extern "C" fn hsa_cache_get_info(
         unsafe {
             match attribute {
                 CACHE_INFO_NAME_LENGTH => value.cast::<u32>().write((cache.name.len() - 1) as u32),
-                CACHE_INFO_NAME => value
-                    .cast::<*const c_char>()
-                    .write(cache.name.as_ptr().cast()),
+                // Cache names include the trailing NUL in the output buffer.
+                CACHE_INFO_NAME => std::ptr::copy_nonoverlapping(
+                    cache.name.as_ptr(),
+                    value.cast::<u8>(),
+                    cache.name.len(),
+                ),
                 CACHE_INFO_LEVEL => value.cast::<u8>().write(cache.level),
                 CACHE_INFO_SIZE => value.cast::<u32>().write(cache.size),
                 _ => return INVALID_ARGUMENT,
@@ -210,7 +213,7 @@ pub unsafe extern "C" fn hsa_amd_memory_pool_get_info(
             return INVALID_ARGUMENT;
         }
         // SAFETY: The caller provided writable storage for the requested attribute.
-        unsafe { memory_pool_get_info(runtime, pool, attribute, value, INVALID_MEMORY_POOL) }
+        unsafe { memory_pool_get_info(runtime, pool, attribute, value, AllocationApi::Pool) }
     })
 }
 
@@ -252,7 +255,7 @@ pub unsafe extern "C" fn hsa_region_get_info(
         if let Some(pool_attribute) = pool_attribute {
             // SAFETY: The caller provided writable storage for the requested attribute.
             return unsafe {
-                memory_pool_get_info(runtime, pool, pool_attribute, value, INVALID_REGION)
+                memory_pool_get_info(runtime, pool, pool_attribute, value, AllocationApi::Region)
             };
         }
         if runtime.agents.decode_cpu_pool(pool).is_none()

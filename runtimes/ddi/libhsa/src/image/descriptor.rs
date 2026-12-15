@@ -13,7 +13,7 @@ use rocddi::device::gpu::image::{
 };
 
 pub(crate) use hardware::{
-    BUFFER_MAX_ELEMENTS, Format, Generation, Layout, ROW_ALIGNMENT, supported_gpu,
+    BASE_ALIGNMENT, BUFFER_MAX_ELEMENTS, Format, Generation, Layout, ROW_ALIGNMENT, supported_gpu,
 };
 
 /// Minimum byte alignment of a linear texture row on this generation.
@@ -139,7 +139,7 @@ pub(crate) fn layout(
 pub(crate) fn info(layout: Layout) -> HsaExtImageDataInfo {
     HsaExtImageDataInfo {
         size: layout.size,
-        alignment: hardware::BASE_ALIGNMENT,
+        alignment: BASE_ALIGNMENT,
     }
 }
 

@@ -40,6 +40,10 @@ independently. Counter occupancy and register readiness are tracked separately.
 Some targets determine readiness per lane from its return pipeline. See
 [FLAT register readiness](#flat-register-readiness) for the target rules.
 
+On gfx1250, `global_inv` occupies an ordered LOADcnt position alongside ordinary
+loads, even with EXEC zero. A load followed by `global_inv` and `s_wait_loadcnt 1`
+therefore has a ready result.
+
 Scalar memory is unordered: nonzero waits do not prove individual results ready. This
 includes cache operations; their bank-level counter increments are not simulated. Routed
 SMEM transfers use the decoded `MemoryCounterObligation::counter_increment()` for

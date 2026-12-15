@@ -9,15 +9,21 @@
 
 namespace rocjitsu::rdna3_5 {
 
-inline constexpr std::array<std::string_view, 1> kTargetAliases{"gfx1150"};
-inline constexpr std::array<IsaTargetBinding, 1> kModelTargets{{
+inline constexpr std::array<std::string_view, 2> kTargetAliases{"gfx1150", "gfx1151"};
+inline constexpr std::array<IsaTargetBinding, 2> kModelTargets{{
     {ROCJITSU_CODE_TARGET_GFX1150, "gfx1150", EF_AMDGPU_MACH_AMDGCN_GFX1150, 110500},
+    {ROCJITSU_CODE_TARGET_GFX1151, "gfx1151", EF_AMDGPU_MACH_AMDGCN_GFX1151, 110501},
 }};
-inline constexpr std::array<IsaTargetBinding, 1> kExecutionTargets{{
+inline constexpr std::array<IsaTargetBinding, 2> kExecutionTargets{{
     {ROCJITSU_CODE_TARGET_GFX1150,
      "gfx1150",
      EF_AMDGPU_MACH_AMDGCN_GFX1150,
      110500,
+     {.execution_implemented = true}},
+    {ROCJITSU_CODE_TARGET_GFX1151,
+     "gfx1151",
+     EF_AMDGPU_MACH_AMDGCN_GFX1151,
+     110501,
      {.execution_implemented = true}},
 }};
 

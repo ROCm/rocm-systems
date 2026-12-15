@@ -898,7 +898,7 @@ rj_status_t teardown(rj_daemon_t *daemon) {
   }
   remove_owned_socket(daemon);
 
-  rj_vm_request_exit(daemon->vm, "daemon shutdown");
+  rocjitsu::request_vm_shutdown(daemon->vm, "daemon shutdown");
   daemon->engine_thread.request_stop();
   if (daemon->engine_thread.joinable()) {
     daemon->engine_thread.join();

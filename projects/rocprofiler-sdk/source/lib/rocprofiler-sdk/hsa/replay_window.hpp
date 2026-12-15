@@ -175,7 +175,7 @@ replay_wait_until(TryWaitFn&& try_wait, std::string_view what, const replay_dead
 // teardown use (warn once and proceed), a replay pass must NOT proceed while a handler is still
 // running: PASS-EXIT, the tool's continue-decision, restore(), and the next submit would race the
 // handler that is still emitting records, releasing signals, and dropping correlation-id refs.
-// Each sync() call blocks up to one ~5s slice and reports whether the queue drained.
+// Each sync() call blocks up to one ~5s slice and returns the kernels still active (0 = drained).
 void
 replay_drain_or_fatal(const Queue& queue);
 

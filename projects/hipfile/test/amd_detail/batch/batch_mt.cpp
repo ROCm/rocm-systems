@@ -19,6 +19,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <format>
 #include <functional>
 #include <iostream>
 #include <mutex>
@@ -129,7 +130,7 @@ thread_function(int id, BatchContextMap &bcm)
 
     {
         lock_guard<mutex> guard{io_mutex};
-        cout << "Thread " << id << ": DONE (final size: " << to_string(final_size) << ")" << endl;
+        cout << format("Thread {}: DONE (final size: {})", id, final_size) << endl;
     }
 }
 

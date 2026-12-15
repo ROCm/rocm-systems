@@ -5,6 +5,7 @@
 #pragma once
 #include "common/isa.h"
 #include "rj_arith/detail/rj_arith_common.h"
+#include "rj_cpu/rj_cpu.h"
 #include <stdint.h>
 
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
@@ -23,8 +24,8 @@ inline bool aligned_for_512([[maybe_unused]] const uint32_t *first,
 // Select the register width once. Both supported levels then take the same
 // dispatch path when a narrower kernel handles split cache-line accesses.
 inline uint64_t wave_cpu_level(uint64_t flags, bool use_wide) {
-  uint64_t level = flags & RJ_ARITH_CPU_MASK;
-  uint64_t limit = use_wide ? RJ_ARITH_CPU_X86_64_ZEN4 : RJ_ARITH_CPU_X86_64_V3;
+  uint64_t level = flags & RJ_CPU_LEVEL_MASK;
+  uint64_t limit = use_wide ? RJ_CPU_X86_64_ZEN4 : RJ_CPU_X86_64_V3;
   return level < limit ? level : limit;
 }
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE
