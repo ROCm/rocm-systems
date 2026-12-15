@@ -116,7 +116,6 @@
                 "CMAKE_BUILD_TYPE": "Debug",
                 "CMAKE_INSTALL_PREFIX": "/opt/rocprofiler-systems-dev",
                 "ROCPROFSYS_BUILD_CODECOV": "ON",
-                "ROCPROFSYS_BUILD_DEVELOPER": "ON",
                 "ROCPROFSYS_BUILD_ELFUTILS": "OFF",
                 "ROCPROFSYS_BUILD_EXAMPLES": "ON",
                 "ROCPROFSYS_BUILD_GTEST": "ON",
