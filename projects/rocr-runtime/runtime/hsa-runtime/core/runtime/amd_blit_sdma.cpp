@@ -2162,6 +2162,8 @@ char* BlitSdma<useGCR, scopeFields>::AcquireWriteAddress(uint32_t cmd_size, uint
 
 template <bool useGCR, bool scopeFields>
 void BlitSdma<useGCR, scopeFields>::UpdateWriteAndDoorbellRegister(uint64_t curr_index, uint64_t new_index) {
+  constexpr uint32_t kMaxMwaitxSpins = 8;
+  uint32_t mwaitx_spins = 0;
   while (true) {
     // Make sure that the address before ::curr_index is already released.
     // Otherwise the CP may read invalid packets.
@@ -2199,10 +2201,9 @@ void BlitSdma<useGCR, scopeFields>::UpdateWriteAndDoorbellRegister(uint64_t curr
       break;
     }
 
-    // Waiting for another thread to submit preceding commands first.
-    // Use mwaitx to efficiently monitor cached_commit_index_ instead of
-    // burning CPU cycles.
-    if (core::g_use_mwaitx) {
+    // Waiting for another thread to submit preceding commands first. mwaitx does not
+    // give up the CPU, so after a short spin yield to let a descheduled predecessor run.
+    if (core::g_use_mwaitx && mwaitx_spins++ < kMaxMwaitxSpins) {
       timer::DoMwaitx(static_cast<int64_t*>(static_cast<void*>(&cached_commit_index_)),
                       static_cast<int64_t>(commit_index),
                       10000, true);
@@ -2232,8 +2233,9 @@ void BlitSdma<useGCR, scopeFields>::PadRingToEnd(uint64_t curr_index) {
 
   // Check whether the engine has finished using this region.
   if (CanWriteUpto(new_index) == false) {
-    // Engine hasn't freed this region yet.  Pause briefly.
-    cpu_relax();
+    // Engine hasn't freed this region yet. Yield, as the ring-full wait does, so the
+    // producers whose commits move the read pointer can run.
+    os::YieldThread();
     return;
   }
 

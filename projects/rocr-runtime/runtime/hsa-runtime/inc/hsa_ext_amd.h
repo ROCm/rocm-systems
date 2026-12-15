@@ -1087,13 +1087,17 @@ typedef enum hsa_amd_agent_info_s {
    * rejected if the agent's DMA engines cannot be brought up.
    *
    * A broadcast is carried by the agent's DMA engines, either by a dedicated
-   * multicast packet or by per-destination fan-out. Which of the two services
-   * a given copy depends on the transfer size and on how many destinations
-   * the packet can describe, and is not observable here - a request larger
-   * than one routing can take is served by the other rather than rejected.
-   * The reported count therefore holds at every transfer size, and is the
-   * limit of ::hsa_amd_memory_copy_op_t::num_entries itself on any agent able
-   * to service a broadcast at all.
+   * multicast packet or by per-destination fan-out, or, where the DMA engines
+   * are unavailable, by a compute-shader blit. Which of these services a given
+   * copy depends on the agent's configuration, the transfer size and how many
+   * destinations the packet can describe, and is not observable here - a
+   * request larger than one routing can take is split, or served by another
+   * routing, rather than rejected.
+   * The reported count is the limit of ::hsa_amd_memory_copy_op_t::num_entries
+   * itself on any agent able to service a broadcast at all. A broadcast served
+   * by a compute-shader blit with dependency signals or a wait is submitted as
+   * one queue reservation and can be rejected with
+   * ::HSA_STATUS_ERROR_OUT_OF_RESOURCES below that count.
    * The type of this attribute is uint32_t.
    */
   HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS = 0xA12A
@@ -2714,9 +2718,10 @@ typedef struct hsa_amd_memory_copy_op_s {
  * by @c rect_src, @c rect_dst, and @c range_list, each under the requirements of
  * hsa_amd_memory_async_copy_rect, and requires SDMA.
  *
- * A SWAP that is served by a shader blit reports copy profiling timestamps
- * (hsa_amd_profiling_get_async_copy_time) only when it completes in one
- * dispatch.
+ * A SWAP or BROADCAST that is served by a shader blit reports copy profiling
+ * timestamps (hsa_amd_profiling_get_async_copy_time) only when it completes
+ * in one dispatch. A BROADCAST needs more than one dispatch when it has more
+ * than 1024 destinations or copies more than 4 GiB minus 16 bytes to each.
  *
  * A completion signal must not be passed as a dependent signal of another
  * call until the call that owns it has returned.
