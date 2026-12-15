@@ -24,6 +24,7 @@ Full documentation for rocDecode is available at [https://rocm.docs.amd.com/proj
 * Fixed the AV1 display area extending past the decoded picture when a frame header carried a render size larger than the coded frame size, which the specification permits because the render size is only a display hint. The display area is now limited to the coded size, so the surface dimensions and stride derived from it stay within the decoded picture.
 * Fixed an AV1 frame OBU being parsed from an undefined byte offset when a frame header was already open, which lost the frame or decoded it with the earlier header. A frame OBU is now rejected when a frame header is open, and a frame whose header or tile group fails to parse is dropped, so the frames after it decode with their own header.
 * Fixed `rocdecode.dll` on Windows having no version information, so File Explorer showed an empty file description, file version, product name, product version, copyright, language and original file name in the DLL's properties. The DLL now carries a version resource with the rocDecode version.
+* Fixed the tiles parsed for an incomplete AV1 frame being counted towards the frames after it when a temporal delimiter abandoned it, so the tile count never matched the frame's again and no further picture was submitted, while every packet still reported success. A temporal delimiter now drops the frame it abandons together with the tiles parsed for it.
 
 ## rocDecode 1.13.0 for ROCm 10.3.0
 
