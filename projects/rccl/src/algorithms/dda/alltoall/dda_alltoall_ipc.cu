@@ -70,15 +70,20 @@ static ncclResult_t ncclAllToAllDdaIpcTyped(const void* sendbuff, void* recvbuff
   }
   // This rank's instance: aligned when the buffers its kernel touches are; the host copy reads sendbuff at any address.
   const bool aligned = dda::common::ddaUserBuffers16ByteAligned(copyInKernel ? sendbuff : recvbuff, recvbuff);
+  // kInPlace kernels stage through recvbuff (see alltoall_dda.h); after the host copy the kernel never reads sendbuff.
+  const bool inPlace = sendbuff == recvbuff;
   dda::common::ddaPickAligned(aligned, [&](auto a) {
     constexpr bool kAligned = decltype(a)::value;
     if (copyInKernel) {
-      // The kernel stages sendbuff into scratch itself (see alltoall_dda.h): banked whenever it fits a bank.
+      // In-kernel staging of the whole send buffer: banked whenever it fits a bank.
       bool banked = false;
       T** buffs = nccl_dda_detail::ddaIpcStagingTable(barrierState, d_ipcbuffs, totalBytes, &banked);
-      hipExtLaunchKernelGGL((banked ? &dda::common::ddaAllToAllIpc<T, kDdaNranks, false, true, true, kAligned>
-                                    : &dda::common::ddaAllToAllIpc<T, kDdaNranks, false, true, false, kAligned>),
-                            grid, block, 0, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, buffs,
+      auto* const kernel =
+        inPlace ? (banked ? &dda::common::ddaAllToAllIpc<T, kDdaNranks, false, true, true, kAligned, true>
+                          : &dda::common::ddaAllToAllIpc<T, kDdaNranks, false, true, false, kAligned, true>)
+                : (banked ? &dda::common::ddaAllToAllIpc<T, kDdaNranks, false, true, true, kAligned>
+                          : &dda::common::ddaAllToAllIpc<T, kDdaNranks, false, true, false, kAligned>);
+      hipExtLaunchKernelGGL(kernel, grid, block, 0, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, buffs,
                             static_cast<T*>(recvbuff), count, static_cast<const T*>(sendbuff), comm->rank, barrierHost);
     } else {
       hipExtLaunchKernelGGL((dda::common::ddaAllToAllIpc<T, kDdaNranks, false, false, false, kAligned>), grid, block, 0,

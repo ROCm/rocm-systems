@@ -15,16 +15,21 @@
 
 namespace dda::common {
 
-// kCopyInKernel is the host's only staging decision (ddaAlltoAllIpcStaging): false means the host already copied
-// sendbuff into scratch. kBanked (kCopyInKernel only): stage in this call's staging bank, no trailing barrier; ipcbuffs
-// then holds both banks' peer pointers. kAligned as in ddaAllReduceFlatIpc.
-template <typename T, int NRANKS, bool hasAcc, bool kCopyInKernel = false, bool kBanked = false, bool kAligned = true>
+// kStagingCopyInKernel is the host's only staging decision (ddaAlltoAllIpcStaging): false means the host already
+// copied sendbuff into scratch.
+// kBanked (kStagingCopyInKernel only): stage in this call's staging bank, no trailing barrier; ipcbuffs then holds
+// both banks' peer pointers. kAligned as in ddaAllReduceFlatIpc.
+// kInPlace (kStagingCopyInKernel only): sendbuff == recvbuff. The kernel then stages its input through recvbuff and
+// never dereferences sendbuff, so __restrict__ on both pointers holds. A thread overwrites only lines it staged.
+template <typename T, int NRANKS, bool hasAcc, bool kStagingCopyInKernel = false, bool kBanked = false,
+          bool kAligned = true, bool kInPlace = false>
 #if defined(USE_ROCM)
 __launch_bounds__(512)
 #endif
   __global__ void ddaAllToAllIpc(T* const* __restrict__ ipcbuffs, T* __restrict__ recvbuff, size_t count,
                                  const T* __restrict__ sendbuff, int selfRank, const IpcGpuBarrier barrier) {
-  static_assert(kCopyInKernel || !kBanked, "a copy before the launch cannot follow the device-side bank");
+  static_assert(kStagingCopyInKernel || !kBanked, "a copy before the launch cannot follow the device-side bank");
+  static_assert(kStagingCopyInKernel || !kInPlace, "only the in-kernel copy reads sendbuff");
   bool barrierAborted = false; // sticky abort state, see IpcGpuBarrier::syncOnSameBlockIdx
   T* const* bufs = barrier.stagingBuffers<kBanked>(ipcbuffs);
   // use uint4 to do 16-byte loads to maximize memory efficiency
@@ -39,20 +44,20 @@ __launch_bounds__(512)
   const auto idxEnd = countPerRank;
   const auto idxStride = gridDim.x * blockDim.x * countPerThread;
 
-  // kCopyInKernel is the host's only staging decision (ddaAlltoAllIpcStaging).
-  if constexpr (kCopyInKernel) {
-    // Fuse the sendbuff -> scratch copy into the kernel to avoid cudaMemcpyAsync launch overhead on ROCm. Block b
-    // stages the slot indices block b of every peer reads, so the per-block-index barrier publishes them at any grid.
-    stageShards<T, NRANKS, kAligned>(sendbuff, bufs[selfRank], count, idxStart, idxStride);
+  if constexpr (kStagingCopyInKernel) {
+    // Small messages: fuse sendbuff -> scratch copy into the kernel to avoid
+    // cudaMemcpyAsync launch overhead on ROCm. Block b stages the slot indices block b of every peer reads.
+    const T* const src = kInPlace ? recvbuff : sendbuff;
+    stageShards<T, NRANKS, kAligned>(src, bufs[selfRank], count, idxStart, idxStride);
     barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */, kBanked>(
       barrierAborted);
   } else {
-    // The host's stream-ordered cudaMemcpyAsync of the whole sendbuff into ddaScratch precedes this kernel.
+    // Large messages: host enqueues cudaMemcpyAsync into ddaScratch before launch.
     barrier.syncOnSameBlockIdx<false /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
   }
 
   for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
-    if constexpr (kCopyInKernel) {
+    if constexpr (kStagingCopyInKernel) {
       uint4 v[NRANKS];
 #pragma unroll
       for (int r = 0; r < NRANKS; ++r) {

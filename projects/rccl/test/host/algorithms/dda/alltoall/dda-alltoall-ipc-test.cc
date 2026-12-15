@@ -36,14 +36,14 @@ constexpr size_t kSingleBlockFloats = 8192 / 4;
 // Up to 512 KiB per peer the kernel stages the copy itself; above it the host copies into scratch first.
 constexpr size_t kCutoffFloats = (512u << 10) / 4;
 
-template <bool kCopyInKernel = true>
+template <bool kStagingCopyInKernel>
 const void* Kernel() {
-  return KernelPtr(&dda::common::ddaAllToAllIpc<int8_t, 8, false, kCopyInKernel>);
+  return KernelPtr(&dda::common::ddaAllToAllIpc<int8_t, 8, false, kStagingCopyInKernel>);
 }
 
-template <bool kCopyInKernel, bool kBanked, bool kAligned>
+template <bool kStagingCopyInKernel, bool kBanked, bool kAligned, bool kInPlace = false>
 const void* KernelOf() {
-  return KernelPtr(&dda::common::ddaAllToAllIpc<int8_t, 8, false, kCopyInKernel, kBanked, kAligned>);
+  return KernelPtr(&dda::common::ddaAllToAllIpc<int8_t, 8, false, kStagingCopyInKernel, kBanked, kAligned, kInPlace>);
 }
 
 void* Addr(uintptr_t a) { return reinterpret_cast<void*>(a); }
@@ -178,7 +178,7 @@ TEST_F(DdaAlltoallIpcMicrotest, Launch_WholeSendBufferMayFillScratchExactly) {
 TEST_F(DdaAlltoallIpcMicrotest, Launch_SingleBlockPayloadStagesInsideTheKernel) {
   ASSERT_EQ(Run(kSingleBlockFloats - 4), ncclSuccess);
   ASSERT_EQ(g_ddaLaunches.size(), 1u);
-  EXPECT_EQ(g_ddaLaunches[0].kernel, Kernel());
+  EXPECT_EQ(g_ddaLaunches[0].kernel, Kernel<true>());
   EXPECT_EQ(g_ddaLaunches[0].grid.x, 1u);
   EXPECT_TRUE(copies_.empty());
 }
@@ -190,7 +190,7 @@ TEST_F(DdaAlltoallIpcMicrotest, Launch_MultiBlockPayloadAlsoStagesInsideTheKerne
     g_ddaLaunches.clear();
     ASSERT_EQ(Run(count), ncclSuccess);
     ASSERT_EQ(g_ddaLaunches.size(), 1u);
-    EXPECT_EQ(g_ddaLaunches[0].kernel, Kernel()) << "count " << count;
+    EXPECT_EQ(g_ddaLaunches[0].kernel, Kernel<true>()) << "count " << count;
     EXPECT_GT(g_ddaLaunches[0].grid.x, 1u) << "count " << count;
   }
   EXPECT_TRUE(copies_.empty());
@@ -302,6 +302,34 @@ TEST_F(DdaAlltoallIpcMicrotest, Launch_AlignedInstanceFollowsTheBuffersThisRankT
   comm().ddaIpcBarrierState = BankedBarrierState<DdaIpcBarrierState>(8u << 20, kStagingBankPeerPtrsDev);
   EXPECT_EQ(kernelFor(kSendbuff, Addr(0x2004), 4), (KernelOf<true, true, false>()));
   EXPECT_EQ(kernelFor(kSendbuff, kRecvbuff, 4), (KernelOf<true, true, true>()));
+}
+
+// In place, each in-kernel copy instance has a kInPlace twin; the host copy leaves the kernel no sendbuff to read.
+TEST_F(DdaAlltoallIpcMicrotest, Launch_InPlaceInKernelCopyLaunchesTheInPlaceInstance) {
+  const auto kernelFor = [&](const void* send, void* recv, size_t count) {
+    g_ddaLaunches.clear();
+    EXPECT_EQ(ncclAllToAllDdaIpc(send, recv, count, ncclFloat32, mock_.get(), kStream), ncclSuccess);
+    EXPECT_EQ(g_ddaLaunches.size(), 1u);
+    EXPECT_EQ(g_ddaLaunches.at(0).Arg<const int8_t*>(3), send);
+    EXPECT_EQ(g_ddaLaunches.at(0).Arg<int8_t*>(1), recv);
+    return g_ddaLaunches.at(0).kernel;
+  };
+  ASSERT_NE((KernelOf<true, false, true, true>()), (KernelOf<true, false, true>()));
+  for (size_t count : {size_t{4}, kCutoffFloats}) {
+    EXPECT_EQ(kernelFor(kRecvbuff, kRecvbuff, count), (KernelOf<true, false, true, true>())) << count;
+    EXPECT_EQ(kernelFor(Addr(0x2004), Addr(0x2004), count), (KernelOf<true, false, false, true>())) << count;
+    EXPECT_EQ(kernelFor(kSendbuff, kRecvbuff, count), (KernelOf<true, false, true>())) << count;
+    EXPECT_EQ(kernelFor(Addr(0x1004), kRecvbuff, count), (KernelOf<true, false, false>())) << count;
+  }
+  EXPECT_EQ(kernelFor(kRecvbuff, kRecvbuff, kCutoffFloats + 4), (KernelOf<false, false, true>()));
+  EXPECT_EQ(kernelFor(Addr(0x2004), Addr(0x2004), kCutoffFloats + 4), (KernelOf<false, false, false>()));
+  ASSERT_EQ(copies_.size(), 2u);
+  EXPECT_EQ(copies_[0].src, kRecvbuff);
+  comm().ddaIpcBarrierState = BankedBarrierState<DdaIpcBarrierState>(8u << 20, kStagingBankPeerPtrsDev);
+  EXPECT_EQ(kernelFor(kRecvbuff, kRecvbuff, 4), (KernelOf<true, true, true, true>()));
+  EXPECT_EQ(kernelFor(Addr(0x2004), Addr(0x2004), 4), (KernelOf<true, true, false, true>()));
+  EXPECT_EQ(kernelFor(kSendbuff, kRecvbuff, 4), (KernelOf<true, true, true>()));
+  EXPECT_EQ(kernelFor(kSendbuff, Addr(0x2004), 4), (KernelOf<true, true, false>()));
 }
 
 // In-kernel staging is banked at every grid size; the host copy keeps the unbanked scratch and its trailing barrier.
