@@ -20,7 +20,6 @@ services:
     env_file:
       - .env.config
     volumes:
-      - ./.env.config:/opt/framework.env:ro
       - ${MODELS_HOST}:/models
       - ${RESULTS_HOST}:/results
       - ${CACHE_HOST}:/root/.cache
