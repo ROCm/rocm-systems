@@ -331,3 +331,54 @@ class TestCausalOpenFailure(RocprofsysTest):
             pass_regex=[r"Samples:\n\s+\d+ ::"],
             subtest_name="causal experiments contain samples",
         )
+
+
+# ====================================================================================== #
+# Causal empty scope tests
+# ====================================================================================== #
+
+CAUSAL_EMPTY_SCOPE_ERROR = r"No code is eligible for causal experiments"
+
+
+@pytest.mark.build_only
+@pytest.mark.timeout(180)
+@pytest.mark.class_name("causal-empty-scope")
+class TestCausalEmptyScope(RocprofsysTest):
+    @pytest.mark.parametrize(
+        "source_scope, scope_is_empty",
+        [
+            pytest.param("no-such-source-file.cpp", True, id="empty"),
+            pytest.param("causal.cpp", False, id="matching"),
+        ],
+    )
+    def test_source_scope(self, source_scope, scope_is_empty):
+        result = self.run_test(
+            "causal",
+            "causal-cpu-rocprofsys",
+            causal_mode="func",
+            causal_args=["-b", "timer", "-n", "1", "-s", "0", "-S", source_scope],
+            run_args=CAUSAL_CPU_ARGS,
+            fail_on_pass=scope_is_empty,
+            fail_on_not_found=True,
+        )
+        self.assert_regex(
+            result,
+            pass_regex=[CAUSAL_EMPTY_SCOPE_ERROR] if scope_is_empty else None,
+            fail_regex=None if scope_is_empty else [CAUSAL_EMPTY_SCOPE_ERROR],
+            use_abort_fail_regex=not scope_is_empty,
+        )
+
+        experiments = result.output_dir / "causal" / "experiments.json"
+        if scope_is_empty:
+            # Exit code 1 is a clean exit; the uncaught exception aborted (-6).
+            if result.returncode != 1:
+                pytest.fail(f"empty scope should exit 1, got {result.returncode}")
+            if experiments.exists():
+                pytest.fail(f"empty scope still wrote: {experiments}")
+            return
+
+        self.assert_file_exists(
+            [experiments],
+            description="causal profile",
+            subtest_name="causal experiments exist",
+        )

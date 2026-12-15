@@ -29,6 +29,11 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   Kokkos events are attributed to CPU agent 0 so they resolve correctly.
 - Fixed `--export-config` omitting settings whose value matches a `ROCPROFSYS_*` variable
   already set in the calling environment.
+- Fixed `rocprof-sys-causal` failing a HIP application's first kernel launch with
+  `invalid device function`, or aborting a CPU application, when the binary, source and
+  function scopes leave no code eligible for experiments (for example `-m func -S <file>`
+  where the file only defines `main`). The run now stops before the application starts,
+  with an error that names the scopes.
 
 ## ROCm Systems Profiler 1.11.0 for ROCm 10.3 (unreleased)
 
