@@ -8,6 +8,7 @@
 #include "policies/papi_wrapper_policy.hpp"
 
 #include <fmt/format.h>
+#include <sys/types.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -77,7 +78,7 @@ public:
     }
 
     // PAPI_shutdown, only if the constructor initialized PAPI: it also frees what
-    // PAPI_attach left per thread (ADR-013). Every event set must be destroyed first.
+    // PAPI_attach left per thread. Every event set must be destroyed first.
     ~backend()
     {
         if(m_owns_library && !m_abandoned)
@@ -92,29 +93,6 @@ public:
 
     backend(const backend&)            = delete;
     backend& operator=(const backend&) = delete;
-
-    // True when PAPI is initialized with thread support (always, after construction).
-    [[nodiscard]] bool is_initialized() const
-    {
-        return library_initialized() && threads_initialized();
-    }
-
-    // The event as the user sees it. An event PAPI cannot describe gets its name as
-    // title and an empty description. The scope and value kind come from the event's
-    // component (see counted_as); thread and counter if it has none that is counted.
-    [[nodiscard]] event_info describe(const std::string& name) const
-    {
-        int code = 0;
-        if(Wrapper::event_name_to_code(name.c_str(), &code) != Wrapper::k_ok)
-        {
-            return { .name        = name,
-                     .title       = name,
-                     .description = {},
-                     .kind        = kind_of(0),
-                     .scope       = event_scope::thread };
-        }
-        return describe_code(code, name, placement_of(code).value_or(k_thread_counter));
-    }
 
     // Events that can be counted alone on this machine: the available presets, then the
     // natives and named unit masks of the first perf_event component (all per thread),
@@ -167,11 +145,10 @@ public:
     // (the per-thread ones together), so the checks apply per set. Throws
     // std::invalid_argument naming every repeated name, else every name that cannot be
     // counted here, else every event of a component that is not counted, else the first
-    // set with more than k_max_events events, else the first thread set that mixes
-    // presets with perf:: natives (PAPI rejects that on a build with two perf_event
-    // components), else the first event that does not fit in its set with the events
-    // before it; std::runtime_error if PAPI fails. mode is how the per-thread events will
-    // be counted (see start_attached_set); process-wide events are never multiplexed.
+    // set with more than k_max_events events, else the first event that does not fit in
+    // its set with the events before it; std::runtime_error if PAPI fails. mode is how
+    // the per-thread events will be counted (see start_attached_set); process-wide events
+    // are never multiplexed.
     [[nodiscard]] std::vector<event_info> validate_set(
         const std::vector<std::string>& names,
         multiplexing                    mode = multiplexing::off) const
@@ -183,10 +160,6 @@ public:
         for(const auto& set : sets)
         {
             reject_too_many(set);
-            if(set.scope == event_scope::thread)
-            {
-                reject_preset_native_mix(set);
-            }
         }
         for(const auto& set : sets)
         {
@@ -315,17 +288,6 @@ public:
         return Wrapper::read(event_set, values.data());
     }
 
-    // Stops an attached set and returns its final counts; the set is released even when
-    // this throws std::runtime_error. Neither unregisters the thread nor detaches.
-    [[nodiscard]] counter_values stop_attached_set(int event_set) const
-    {
-        counter_values values  = {};
-        const int      stopped = Wrapper::stop(event_set, values.data());
-        release(event_set);
-        check(stopped, "PAPI_stop");
-        return values;
-    }
-
     // Stops and releases an attached set without its counts, from any thread. Failures
     // are logged.
     void release_attached_set(int event_set) const noexcept { release(event_set); }
@@ -337,10 +299,9 @@ private:
     // perf_event is the CPU counter component, counted per thread. The others are read
     // process-wide by any thread (attach == 0); what their raw value means has to be
     // known to offset it, so a component is counted only if it is listed here. appio is
-    // left out (thread-local, ADR-007 P-1), and uncore cannot be counted for one thread.
+    // left out (thread-local counts), and uncore cannot be counted for one thread.
     static constexpr std::string_view k_cpu_component   = "perf_event";
     static constexpr std::string_view k_appio_component = "appio";
-    static constexpr std::string_view k_native_prefix   = "perf::";
     static constexpr std::array<std::pair<std::string_view, value_kind>, 4>
         k_known_components = { {
             { k_cpu_component, value_kind::counter },
@@ -370,7 +331,6 @@ private:
     {
         std::string              component;
         event_scope              scope;
-        std::vector<event_info>  events;
         std::vector<std::string> names;
     };
 
@@ -498,7 +458,7 @@ private:
         if(info.name == k_appio_component)
         {
             return "excluded: its counts are thread-local and cannot be read from "
-                   "another thread (ADR-007 P-1)";
+                   "another thread";
         }
         if(info.attach == 0 && info.num_native_events > 0)
         {
@@ -829,17 +789,15 @@ private:
             {
                 sets.push_back({ .component = event.component,
                                  .scope     = event.info.scope,
-                                 .events    = {},
                                  .names     = {} });
                 found = std::prev(sets.end());
             }
-            found->events.push_back(event.info);
             found->names.push_back(event.info.name);
         }
         return sets;
     }
 
-    // ADR-007 P-3: a set holds at most k_max_events events (the size of counter_values).
+    // A set holds at most k_max_events events, the size of counter_values.
     static void reject_too_many(const event_set_group& set)
     {
         if(set.names.size() > k_max_events)
@@ -847,33 +805,6 @@ private:
             throw std::invalid_argument(fmt::format(
                 "{} events of {} do not fit in one event set of at most {}: {}",
                 set.names.size(), set.component, k_max_events, join(set.names)));
-        }
-    }
-
-    // ADR-007 P-5: with two perf_event components PAPI rejects a set of presets and
-    // perf:: natives (EINVAL in either order).
-    static void reject_preset_native_mix(const event_set_group& set)
-    {
-        std::vector<std::string> presets;
-        std::vector<std::string> natives;
-        for(const auto& event : set.events)
-        {
-            if(event.kind == event_kind::preset)
-            {
-                presets.push_back(event.name);
-            }
-            else if(event.name.starts_with(k_native_prefix))
-            {
-                natives.push_back(event.name);
-            }
-        }
-        if(!presets.empty() && !natives.empty())
-        {
-            throw std::invalid_argument(
-                fmt::format("events cannot be counted together, PAPI rejects presets "
-                            "with {} natives: "
-                            "presets {}; natives {}",
-                            k_native_prefix, join(presets), join(natives)));
         }
     }
 

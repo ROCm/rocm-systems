@@ -217,7 +217,7 @@ TEST(papi_backend, validate_set_counts_the_cap_per_component_set)
     EXPECT_NE(rejection_of(backend, io_names).find("13 events of io"), std::string::npos);
 }
 
-TEST(papi_backend, validate_set_rejects_preset_native_mix)
+TEST(papi_backend, validate_set_accepts_presets_with_native_events)
 {
     const auto papi    = papi_with_components();
     const auto backend = papi.make_backend();
@@ -226,10 +226,11 @@ TEST(papi_backend, validate_set_rejects_preset_native_mix)
         { std::vector<std::string>{ "PAPI_TOT_INS", "perf::CYCLES" },
           std::vector<std::string>{ "perf::CYCLES", "PAPI_TOT_INS" } })
     {
-        const auto message = rejection_of(backend, names);
-        EXPECT_NE(message.find("presets PAPI_TOT_INS; natives perf::CYCLES"),
-                  std::string::npos)
-            << message;
+        const auto events = backend.validate_set(names);
+
+        EXPECT_EQ(names_of(events), names);
+        EXPECT_EQ(events.at(0).scope, event_scope::thread);
+        EXPECT_EQ(events.at(1).scope, event_scope::thread);
     }
 }
 
