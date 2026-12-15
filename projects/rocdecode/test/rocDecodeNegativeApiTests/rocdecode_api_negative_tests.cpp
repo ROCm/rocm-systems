@@ -54,12 +54,28 @@ int RocDecodeApiNegativeTests::TestInvalidCreateDecoder() {
         return EXIT_FAILURE;
     }
 
-    // Scenario 3: Pass invalid device_id in decoder_create_info
+    // Scenario 3: Pass invalid device_id in decoder_create_info. The decode capabilities of a device that doesn't exist can't be
+    // queried, so rocDecCreateDecoder must return the error that rocDecGetDecoderCaps returns for it, ROCDEC_DEVICE_INVALID,
+    // rather than report the codec as unsupported with ROCDEC_NOT_SUPPORTED. The codec config (HEVC 8-bit 4:2:0, 1920x1080) is
+    // valid, so the device_id is the only thing wrong.
     decoder_create_info_.device_id = 255; // Assuming 255 is an invalid device ID
     decoder_create_info_.num_decode_surfaces = 1;
-    rocdecode_status = rocDecCreateDecoder(&decoder_handle_, &decoder_create_info_);
-    if (rocdecode_status != ROCDEC_NOT_SUPPORTED) {
-        std::cerr << "Expected ROCDEC_NOT_SUPPORTED but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+    RocDecoderCreateInfo invalid_device_create_info = decoder_create_info_;
+    invalid_device_create_info.codec_type = rocDecVideoCodec_HEVC;
+    invalid_device_create_info.chroma_format = rocDecVideoChromaFormat_420;
+    invalid_device_create_info.width = 1920;
+    invalid_device_create_info.height = 1080;
+    RocdecDecodeCaps invalid_device_caps = {};
+    invalid_device_caps.device_id = invalid_device_create_info.device_id;
+    invalid_device_caps.codec_type = invalid_device_create_info.codec_type;
+    invalid_device_caps.chroma_format = invalid_device_create_info.chroma_format;
+    invalid_device_caps.bit_depth_minus_8 = invalid_device_create_info.bit_depth_minus_8;
+    rocDecStatus caps_status = rocDecGetDecoderCaps(&invalid_device_caps);
+    rocdecode_status = rocDecCreateDecoder(&decoder_handle_, &invalid_device_create_info);
+    if (caps_status != ROCDEC_DEVICE_INVALID || rocdecode_status != ROCDEC_DEVICE_INVALID) {
+        std::cerr << "Expected ROCDEC_DEVICE_INVALID for device_id 255 but rocDecGetDecoderCaps returned "
+                  << rocDecGetErrorName(caps_status) << " (" << caps_status << ") and rocDecCreateDecoder returned "
+                  << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
         return EXIT_FAILURE;
     }
     rocdecode_status = rocDecDestroyDecoder(decoder_handle_);
