@@ -1912,7 +1912,9 @@ typedef enum hipGraphExecUpdateResult {
       0x5,  ///< The update failed because the parameters changed in a way that is not supported
   hipGraphExecUpdateErrorNotSupported =
       0x6,  ///< The update failed because something about the node is not supported
-  hipGraphExecUpdateErrorUnsupportedFunctionChange = 0x7
+  hipGraphExecUpdateErrorUnsupportedFunctionChange = 0x7,
+  hipGraphExecUpdateErrorAttributesChanged =
+      0x8  ///< The update failed because the attributes changed in a way that is not supported
 } hipGraphExecUpdateResult;
 
 typedef enum hipStreamCaptureMode {

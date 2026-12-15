@@ -7,6 +7,8 @@
 #include <hip_test_common.hh>
 #include <hip_test_kernels.hh>
 
+#include <hip/hip_cooperative_groups.h>
+
 #define THREADS_PER_BLOCK 512
 
 namespace {
@@ -117,6 +119,73 @@ HIP_TEST_CASE(Unit_hipGraphKernelNodeSetAttribute_Positive_Cooperative) {
   HIP_CHECK(hipFree(A_d));
   HIP_CHECK(hipFree(B_d));
   HIP_CHECK(hipFree(C_d));
+}
+
+// Each block publishes a value, the grid synchronizes, then each block reads its neighbour's
+// value. The result is only correct when the launch is cooperative.
+static __global__ void GridSyncNeighbourKernel(int* slots, int* out) {
+  cooperative_groups::grid_group grid = cooperative_groups::this_grid();
+  if (threadIdx.x == 0) {
+    slots[blockIdx.x] = blockIdx.x + 1;
+  }
+  grid.sync();
+  if (threadIdx.x == 0) {
+    out[blockIdx.x] = slots[(blockIdx.x + 1) % gridDim.x];
+  }
+}
+
+// A node marked cooperative after it was added must be launched cooperatively.
+HIP_TEST_CASE(Unit_hipGraphKernelNodeSetAttribute_Cooperative_GridSync) {
+  CHECK_COOPERATIVE_LAUNCH_SUPPORT
+
+  constexpr int kBlocks = 4;
+  constexpr int kThreads = 64;
+  constexpr size_t kBytes = kBlocks * sizeof(int);
+
+  int *slots_d, *out_d;
+  HIP_CHECK(hipMalloc(&slots_d, kBytes));
+  HIP_CHECK(hipMalloc(&out_d, kBytes));
+  HIP_CHECK(hipMemset(slots_d, 0, kBytes));
+  HIP_CHECK(hipMemset(out_d, 0, kBytes));
+
+  hipStream_t stream;
+  HIP_CHECK(hipStreamCreate(&stream));
+
+  hipGraph_t graph;
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+
+  void* kernel_params[] = {&slots_d, &out_d};
+  hipKernelNodeParams node_params{};
+  node_params.func = reinterpret_cast<void*>(GridSyncNeighbourKernel);
+  node_params.gridDim = dim3(kBlocks, 1, 1);
+  node_params.blockDim = dim3(kThreads, 1, 1);
+  node_params.kernelParams = kernel_params;
+
+  hipGraphNode_t graph_node;
+  HIP_CHECK(hipGraphAddKernelNode(&graph_node, graph, nullptr, 0, &node_params));
+
+  hipKernelNodeAttrValue node_attribute{};
+  node_attribute.cooperative = 1;
+  HIP_CHECK(hipGraphKernelNodeSetAttribute(graph_node, hipKernelNodeAttributeCooperative,
+                                           &node_attribute));
+
+  hipGraphExec_t graph_exec;
+  HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+  HIP_CHECK(hipGraphLaunch(graph_exec, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  std::array<int, kBlocks> out_h{};
+  HIP_CHECK(hipMemcpy(out_h.data(), out_d, kBytes, hipMemcpyDeviceToHost));
+  for (int block = 0; block < kBlocks; ++block) {
+    REQUIRE(out_h[block] == ((block + 1) % kBlocks) + 1);
+  }
+
+  HIP_CHECK(hipGraphExecDestroy(graph_exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+  HIP_CHECK(hipStreamDestroy(stream));
+
+  HIP_CHECK(hipFree(slots_d));
+  HIP_CHECK(hipFree(out_d));
 }
 
 // Priority enum: High = -1, Normal = 0, Low = 1. Values outside [-1, 1] are invalid.
