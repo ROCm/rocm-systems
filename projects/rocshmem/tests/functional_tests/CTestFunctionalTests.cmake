@@ -224,6 +224,7 @@ set(TEST_tile_put_wave_4d_strided 205)
 set(TEST_tile_get_wave_4d_strided 206)
 set(TEST_host_putmem_signal 207)
 set(TEST_host_putmem_signal_add 208)
+set(TEST_reinit 209)
 
 # MPI should already be found by the parent CMakeLists.txt
 # Use standard CMake MPI variables set by find_package(MPI)
@@ -1086,6 +1087,10 @@ endfunction()
 function(add_coll_tests)
     begin_test_group(CATEGORY "COLLECTIVE" TIER quick BACKENDS "all" GPUS "all")
         add_rocshmem_functional_test(NAME init RANKS 2 WORKGROUPS 1 THREADS 1)
+        # Several init -> test -> finalize rounds in one process (rocshmem_init*
+        # after rocshmem_finalize); over MPI the test driver owns MPI_Init.
+        add_rocshmem_functional_test(NAME reinit RANKS 2 WORKGROUPS 1 THREADS 1
+                                     ENV_VARS "ROCSHMEM_TEST_INIT_ROUNDS=4")
     end_test_group()
 
     begin_test_group(CATEGORY "COLLECTIVE;SYNC" TIER standard BACKENDS "all" GPUS "all")
