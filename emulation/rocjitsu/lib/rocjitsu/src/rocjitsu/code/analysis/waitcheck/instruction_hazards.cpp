@@ -406,6 +406,62 @@ void add_window(SpacingWindows &dst, const SpacingWindow &window) {
   it->implies_active_exec &= window.implies_active_exec;
 }
 
+// CDNA3 ISA 7.5 and CDNA4 ISA 7.6, result dependencies for dense
+// SGEMM and XDL. For an N-pass SGEMM the window is N+2. For XDL
+// it is N+3, plus one on gfx950 except for the two-pass forms.
+uint8_t mfma_result_wait_states(amdgpu::Operation op, IsaFamily arch) {
+  if (arch != IsaFamily::Cdna3 && arch != IsaFamily::Cdna4)
+    return 0;
+  using enum amdgpu::Operation;
+  switch (op) {
+  case V_MFMA_F32_4X4X1_16B_F32:
+    return 4;
+  case V_MFMA_F32_16X16X1_4B_F32:
+  case V_MFMA_F32_16X16X4_F32:
+    return 10;
+  case V_MFMA_F32_32X32X1_2B_F32:
+  case V_MFMA_F32_32X32X2_F32:
+    return 18;
+  case V_MFMA_F32_4X4X4_16B_F16:
+  case V_MFMA_F32_4X4X4_16B_BF16:
+  case V_MFMA_I32_4X4X4_16B_I8:
+    return 5;
+  case V_MFMA_F32_16X16X8_XF32:
+  case V_MFMA_F32_16X16X16_F16:
+  case V_MFMA_F32_16X16X16_BF16:
+  case V_MFMA_F32_16X16X32_F16:
+  case V_MFMA_F32_16X16X32_BF16:
+  case V_MFMA_F32_16X16X32_FP8_FP8:
+  case V_MFMA_F32_16X16X32_FP8_BF8:
+  case V_MFMA_F32_16X16X32_BF8_FP8:
+  case V_MFMA_F32_16X16X32_BF8_BF8:
+  case V_MFMA_I32_16X16X32_I8:
+  case V_MFMA_I32_16X16X64_I8:
+    return arch == IsaFamily::Cdna3 ? 7 : 8;
+  case V_MFMA_F32_16X16X4_4B_F16:
+  case V_MFMA_F32_16X16X4_4B_BF16:
+  case V_MFMA_I32_16X16X4_4B_I8:
+  case V_MFMA_F32_32X32X4_XF32:
+  case V_MFMA_F32_32X32X8_F16:
+  case V_MFMA_F32_32X32X8_BF16:
+  case V_MFMA_F32_32X32X16_F16:
+  case V_MFMA_F32_32X32X16_BF16:
+  case V_MFMA_F32_32X32X16_FP8_FP8:
+  case V_MFMA_F32_32X32X16_FP8_BF8:
+  case V_MFMA_F32_32X32X16_BF8_FP8:
+  case V_MFMA_F32_32X32X16_BF8_BF8:
+  case V_MFMA_I32_32X32X16_I8:
+  case V_MFMA_I32_32X32X32_I8:
+    return arch == IsaFamily::Cdna3 ? 11 : 12;
+  case V_MFMA_F32_32X32X4_2B_F16:
+  case V_MFMA_F32_32X32X4_2B_BF16:
+  case V_MFMA_I32_32X32X4_2B_I8:
+    return arch == IsaFamily::Cdna3 ? 19 : 20;
+  default:
+    return 0;
+  }
+}
+
 RegisterSet select(const RegisterSet &regs, RegClass cls) {
   RegisterSet out;
   regs.for_each([&](RegisterRef reg) {
@@ -433,8 +489,10 @@ std::string SpacingViolation::message() const {
     os << (remaining == 1 ? " independent VALU slot" : " independent VALU slots")
        << " (v_nop per slot)";
   } else {
-    os << (remaining == 1 ? " wait state" : " wait states") << " (s_nop " << unsigned(remaining - 1)
-       << ")";
+    os << (remaining == 1 ? " wait state" : " wait states") << " (";
+    if (remaining > 16)
+      os << "s_nop 15, ";
+    os << "s_nop " << unsigned((remaining - 1) % 16) << ")";
   }
   os << " before " << (overwrite ? "overwrite" : "read") << " of "
      << InstructionHazards::reg_name(reg);
@@ -475,7 +533,8 @@ InstructionHazards::step_spacing(SpacingWindows &windows, const Instruction &ins
       reads = valu && !trans;
       break;
     case SpacingRule::MfmaResult:
-      reads = writes = valu && !inst.is_mfma();
+      writes = valu && !matrix;
+      reads = writes || (inst.flags() & (VMEM | LDS));
       break;
     case SpacingRule::TransCoexecution:
       reads = writes = valu && !trans;
@@ -575,13 +634,10 @@ InstructionHazards::step_spacing(SpacingWindows &windows, const Instruction &ins
     if (trans)
       add(SpacingRule::TransResult, 1, out);
   }
-  // LLVM checkMAIVALUHazards, 8-pass SMFMA result (gfx942/950).
-  if ((arch == IsaFamily::Cdna3 || arch == IsaFamily::Cdna4) &&
-      inst.mnemonic() == "v_mfma_f32_16x16x4_f32") {
-    // Static operands can name the accumulator bank separately. The
-    // executing wave resolves those operands to its physical VGPR window.
+  if (const uint8_t states = mfma_result_wait_states(op, arch)) {
+    // D can reside in either the ordinary or the accumulator bank.
     const auto result = out | select(defs, RegClass::ACC_VGPR);
-    add(SpacingRule::MfmaResult, 10, result, result);
+    add(SpacingRule::MfmaResult, states, result, result);
   }
   return violation;
 }

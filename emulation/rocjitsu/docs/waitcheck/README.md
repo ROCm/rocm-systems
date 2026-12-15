@@ -16,7 +16,7 @@ slots. The C API returns an invalid counter because no memory counter applies.
 
 | Targets | Examples |
 |---|---|
-| gfx942, gfx950 | VALU to DPP, VALU to VMEM scalar input, VALU to `v_readlane`, TRANS to non-TRANS VALU, and `v_mfma_f32_16x16x4_f32` result read or overwrite by a VALU |
+| gfx942, gfx950 | VALU to DPP, VALU to VMEM scalar input, VALU to `v_readlane`, TRANS to non-TRANS VALU, and dense MFMA result dependencies |
 | gfx1100 | TRANS result read within both the VALU and TRANS forwarding windows |
 | gfx1200, gfx1201 | SGPR pair or VCC read by a VALU, then written and read again. A SALU write requires SA_SDST(0) before a scalar or vector read, including a scalar branch on VCC. |
 | gfx1250, gfx1251 | TRANS result reads and source overwrites, opposite-half writes after a true16 TRANS, and dense 16×16×32 FP16/BF16 WMMA overlaps with an ordinary VALU |
@@ -26,6 +26,15 @@ needs one wait state. Either `s_nop 0` or an independent instruction fills
 it. On gfx1250 a scalar move cannot cover the co-execution slot. Use
 `v_nop` or an independent VALU. An optional `s_delay_alu` scheduling hint
 can issue in zero cycles and does not prove a mandatory wait.
+
+On gfx942 and gfx950 the check covers dense SGEMM and XDL results. It
+reports a VALU read or overwrite and a VMEM or LDS read of any result
+word. For example, a four-pass FP16 MFMA takes seven independent wait
+states on gfx942 and eight on gfx950. An `s_nop N` contributes N + 1
+states, up to 16 per instruction. The windows follow [CDNA3 ISA
+section 7.5](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-mi300-cdna3-instruction-set-architecture.pdf#page=63)
+and [CDNA4 ISA section 7.6](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna4-instruction-set-architecture.pdf#page=75).
+This check excludes matrix-to-matrix, FP64, scaled and sparse forms.
 
 On gfx1250 the WMMA check assumes co-execution is enabled. The
 [CDNA5 ISA, sections 5.7.2 and 7.12.1](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna5-instruction-set-architecture.pdf#page=108)

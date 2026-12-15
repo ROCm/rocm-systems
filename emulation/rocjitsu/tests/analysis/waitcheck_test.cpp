@@ -10656,6 +10656,8 @@ TEST(InstructionHazardTest, StaticSpacing) {
     if (slots) {
       EXPECT_EQ(r.diagnostics.front().kind, rocjitsu::WaitcheckDiagnosticKind::InstructionSpacing);
       EXPECT_EQ(r.diagnostics.front().required_count, slots);
+      if (slots == 18)
+        EXPECT_NE(r.diagnostics.front().message.find("s_nop 15, s_nop 1"), std::string::npos);
     }
   });
 }

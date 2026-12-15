@@ -2178,14 +2178,22 @@ void MemoryWaitScoreboard::check_issue(const Instruction &inst, Wavefront &wf,
   if (arch == IsaFamily::Cdna5 && waitcheck_detail::HalfReads::needed(state.spacing, inst))
     halves.emplace();
   const bool vector_sources =
-      (inst.flags() & VMEM) && std::ranges::any_of(state.spacing, [](const auto &window) {
-        return window.rule == waitcheck_detail::SpacingRule::VmemScalar;
+      (inst.flags() & (VMEM | LDS)) && std::ranges::any_of(state.spacing, [](const auto &window) {
+        return window.rule == waitcheck_detail::SpacingRule::VmemScalar ||
+               window.rule == waitcheck_detail::SpacingRule::MfmaResult;
       });
   if (valu || vector_sources || (rdna4 && !inst.is_memory_op())) {
     visit_registers(
         inst, wf, true, [&](RegisterRef reg, uint64_t lanes, uint8_t bytes, bool write) {
           if (!lanes || !bytes)
             return;
+          // The memory scoreboard packs CDNA3/4 accumulators into its
+          // upper VGPR bank. Use architectural names for spacing reports.
+          if ((arch == IsaFamily::Cdna3 || arch == IsaFamily::Cdna4) && reg.cls == RegClass::VGPR &&
+              reg.index >= ACC_VGPR_OFFSET) {
+            reg.cls = RegClass::ACC_VGPR;
+            reg.index -= ACC_VGPR_OFFSET;
+          }
           (write ? defs : uses).expand(reg);
           if (!valu || reg.cls != RegClass::VGPR)
             return;

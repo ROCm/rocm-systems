@@ -5224,6 +5224,10 @@ Analyzer::advance_spacing(const PendingState &state, SpacingWindows &windows,
     issue.wmma_factors = &*factors;
   }
   auto uses = du.uses;
+  if (state.exec_empty && (inst.flags() & (VMEM | LDS))) {
+    uses.clear_class(RegClass::VGPR);
+    uses.clear_class(RegClass::ACC_VGPR);
+  }
   if (arch == IsaFamily::Cdna5 && cdna5::true16_destination_bytes(inst)) {
     du.defs.for_each([&](RegisterRef ref) {
       if (ref.cls == RegClass::VGPR && !trans_operand_bytes(inst, ref, true, state.vgpr_msb, arch))

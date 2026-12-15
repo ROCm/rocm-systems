@@ -67,6 +67,25 @@ template <typename Check> void check_instruction_spacing_examples(Check check) {
     run({0xd3c58004, 0x02020300, 0x7e0e0287}, 0); // write v7
     run({0xd3c50004, 0x02020300, 0xbf110187, 0x7e000300}, 9);
     run({0xd3c50004, 0x02020300, 0xbf110187, snop + 7, snop, 0x7e000300}, 0);
+
+    // Four-pass XDL needs seven (gfx942) or eight (gfx950) states.
+    // VALU reads and overwrites, VMEM and LDS reads share this window.
+    const unsigned xdl = arch == IsaFamily::Cdna3 ? 7 : 8;
+    constexpr uint32_t f16 = 0xd3cd0004; // v_mfma_f32_16x16x16_f16 v[4:7]
+    constexpr uint32_t ab = 0x02020500;  // v[0:1], v[2:3], 0
+    run({f16, ab, 0x7e0e0287}, xdl);
+    run({f16, ab, snop + xdl - 2, 0x7e100307}, 1); // read v7
+    run({f16, ab, snop + xdl - 1, 0x7e100307}, 0);
+    run({f16, ab, 0xdc708000, 0x007f0700}, xdl); // global_store_dword v[0:1], v7
+    run({f16, ab, 0xd81a0000, 0x00000700}, xdl); // ds_write_b32 v0, v7
+    run({f16, ab, snop + xdl - 1, 0xd81a0000, 0x00000700}, 0);
+    run({f16, ab, 0xbefe0180, 0xd81a0000, 0x00000700}, 0); // EXEC = 0
+    run({0xd3ca0004, ab, 0x7e0e0287}, 5);                  // two-pass XDL
+    run({0xd3e00000, ab, 0x7e1e0287}, xdl + 4);            // eight-pass BF16 XDL
+    run({0xd3c40000, 0x02020300, 0x7e1e0287}, 18);         // sixteen-pass SGEMM
+    run({0xd3c40000, 0x02020300, snop + 15, snop + 1, 0x7e1e0287}, 0);
+    if (arch == IsaFamily::Cdna4)
+      run({0xd3b50004, 0x02021908, 0x7e0e0287}, 8); // 16x16x32 BF16
   }
   for (auto target : {ROCJITSU_CODE_TARGET_GFX1250, ROCJITSU_CODE_TARGET_GFX1251}) {
     const auto run = [&](std::vector<uint32_t> words, unsigned slots) {
