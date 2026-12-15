@@ -467,11 +467,11 @@ Execution tracing rejects LDS-only options, including `--flat-policy`,
 `--address-groups-per-site`, and the sampling controls.
 
 This profile admits the explicitly qualified target/wave combinations below.
-Selected entries require zero private segment, a closed direct CFG, recognizable
+Selected entries require zero private segment, a closed CFG, recognizable
 terminal instructions, an enabled original workgroup-X input, and the shared SBI
-preservation/resource checks. Natural loops and zero LDS are supported. Calls,
-indirect control flow, guest PC introspection and VGPR deallocation remain outside
-this profile. Entry/exit boundary mappings are separate from LDS access sites; a
+preservation/resource checks. Natural loops and zero LDS are supported. Unqualified
+calls, indirect control flow, guest PC introspection and VGPR deallocation remain
+outside this profile. Entry/exit boundary mappings are separate from LDS access sites; a
 trace manifest has no LDS sites.
 
 The target capabilities admit gfx942/gfx950 wave64, gfx1100/gfx1201 wave32 or
@@ -503,6 +503,15 @@ native too. Invalid callbacks, ABI or preservation plans remain hard errors.
 Entry-prologue and callback branches that exceed a representable branch range
 use the same typed capacity fallback as other trampolines; malformed coordinates
 remain hard errors. `--require-all` rejects either coverage gap before publication.
+
+For gfx1250 wave32, a bounded computed-flow path admits
+local get-PC literal chains and finite leaf-call targets. The original chains
+and call bodies retain their instruction locations; every target must remain
+in the same entry's scope, and every acyclic, nonnested callee path must return
+through its unmodified hardware link. This path permits boundary instrumentation
+only and still requires proven zero VGPR banks at callback locations.
+Unresolved or cross-entry transfers, nested or recursive calls, code-address or
+saved-link observations as data, and VGPR deallocation remain outside the profile.
 
 Selected dispatches require complete 1D workgroups, up to 512 groups, and retain
 the original required workgroup shape and metadata flat bound. Extended-format-3
