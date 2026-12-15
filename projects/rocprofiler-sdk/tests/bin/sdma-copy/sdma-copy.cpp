@@ -382,6 +382,22 @@ main(int argc, char** argv)
         check(hsa_shut_down());
         return 77;
     }
+    if(config.profiling && !config.benchmark && !config.blit)
+    {
+        for(size_t index = 0; index < (config.peer ? 2u : 1u); ++index)
+        {
+            char name[64]{};
+            check(hsa_agent_get_info(devices.gpus[index], HSA_AGENT_INFO_NAME, name));
+            if(std::strcmp(name, "gfx1151") == 0)
+            {
+                // Keep this skip until gfx1151 profiling is verified (rocm-systems#16487).
+                std::cerr << "SKIP: SDMA copy profiling is unstable on gfx1151 "
+                             "(ROCm/rocm-systems#16487)\n";
+                check(hsa_shut_down());
+                return 77;
+            }
+        }
+    }
     uint64_t frequency = 0;
     check(hsa_system_get_info(HSA_SYSTEM_INFO_TIMESTAMP_FREQUENCY, &frequency));
     check(hsa_amd_profiling_async_copy_enable(config.profiling));
