@@ -18,5 +18,5 @@ tables:
     max: Max
     unit: Unit
   metrics:
-  - metric: spi.compute_wave_dispatches
+  - metric: spi.dispatched_wavefronts
   - metric: spi.wave_dispatch_rate
