@@ -3936,7 +3936,13 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
   const uint32_t vgpr_limit = wgp_mode
                                   ? widest_vgpr_block(cus_, cus_[0]->vgpr_allocation_block_size())
                                   : cus_[0]->vgpr_allocation_block_size();
-  dp.sgprs_per_wf = std::min(kernel_wave_sgprs(arch, rsrc1), sgpr_limit);
+  const uint32_t sgprs = kernel_wave_sgprs(arch, rsrc1);
+  // WGP placement sees only the capped count, so, as AQL admission does, a
+  // WGP-mode launch that needs more SGPRs than the widest block fails here.
+  if (wgp_mode && sgprs > sgpr_limit) {
+    return emit_error.emit() << "PM4 launch exceeds available SGPRs";
+  }
+  dp.sgprs_per_wf = std::min(sgprs, sgpr_limit);
   const auto granule = descriptor_vgpr_count_granule_for_wavefront(arch, dp.kernel_wave_size);
   if (!granule) {
     return emit_error.emit() << "unsupported PM4 wave size";

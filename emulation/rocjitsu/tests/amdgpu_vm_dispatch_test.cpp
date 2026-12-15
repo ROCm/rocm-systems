@@ -11,6 +11,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/amdgpu/workgroup_processor.h"
@@ -1567,6 +1568,73 @@ TEST(RdnaDispatchTest, CuModeAqlSharedVgprsOnAMixedWidthWgpFailBeforeLaunch) {
         EXPECT_EQ(f.cp->dispatched_workgroups(), 0u);
         EXPECT_TRUE(f.halts->snapshots().empty());
       }
+    }
+  }
+}
+
+TEST(RdnaDispatchTest, WgpModePm4LaunchNeedsAnSgprBlockThatHoldsItsSgprs) {
+  // Both CUs of the WGP have 64-SGPR blocks unless the second has 128, and
+  // only the second has a VGPR block that holds 184 VGPRs. The shader's
+  // implicit 106 SGPRs exceed every 64-SGPR block, so the WGP-mode launch
+  // fails. With a 128-SGPR second CU, it runs there and returns s80 in v1.
+  using namespace rocjitsu::amdhsa;
+  constexpr uint64_t kCode = 0x8000, kIb = 0x4000;
+  constexpr uint32_t kVgprs = 184;
+  const auto cu = [](const std::string &name, uint32_t sgprs, uint32_t vgprs) {
+    return R"({"name": ")" + name + R"(", "type": "compute_unit", "config": [
+        {"key": "sgprs_per_wf", "value": ")" +
+           std::to_string(sgprs) + R"("},
+        {"key": "vgprs_per_wf", "value": ")" +
+           std::to_string(vgprs) + R"("}]})";
+  };
+  for (const uint32_t second_sgprs : {64u, 128u}) {
+    SCOPED_TRACE(second_sgprs);
+    const bool runs = second_sgprs == 128;
+    ShaderEngineOutsideAnXcd f;
+    ASSERT_NO_FATAL_FAILURE(f.initialize("rdna4", ShaderEngineOutsideAnXcd::Layout::Root, true,
+                                         cu("cu0", 64, 128) + ", " + cu("cu1", second_sgprs, 256)));
+    ASSERT_EQ(f.se->compute_unit(0)->sgpr_allocation_block_size(), 64u);
+    ASSERT_EQ(f.se->compute_unit(1)->sgpr_allocation_block_size(), second_sgprs);
+    ASSERT_EQ(f.se->compute_unit(1)->vgpr_allocation_block_size(), 256u);
+    const auto end = build_s_endpgm(rocjitsu::IsaFamily::Rdna4);
+    ASSERT_TRUE(end.succeeded());
+    const auto set = rdna4::build_sop1(rdna4::kSMovB32Sop1, {.ssrc0 = 128 + 7, .sdst = 80});
+    const auto wide = rdna4::build_vop1(rdna4::kVMovB32Vop1, {.src0 = 80, .vdst = 180});
+    const auto copy = rdna4::build_vop1(rdna4::kVMovB32Vop1, {.src0 = 256 + 180, .vdst = 1});
+    const uint32_t code[] = {set[0], wide[0], copy[0], end.value()};
+    f.memory->load_image(reinterpret_cast<const uint8_t *>(code), sizeof(code), kCode);
+    uint32_t rsrc1 = 0;
+    // Wave32 VGPRs are allocated in granules of 8.
+    RJ_AMDHSA_BITS_SET(rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WORKITEM_VGPR_COUNT, kVgprs / 8 - 1);
+    RJ_AMDHSA_BITS_SET(rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE, 1);
+    std::vector<uint32_t> words;
+    append_pm4(words, amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputeNumThreadX, 32, 1, 1});
+    append_pm4(words, amdgpu::Pm4Opcode::SetShReg,
+               {amdgpu::kPm4ComputePgmLo, uint32_t(kCode >> 8), 0});
+    append_pm4(words, amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmRsrc1, rsrc1, 0});
+    append_pm4(words, amdgpu::Pm4Opcode::DispatchDirect, {1, 1, 1, 1u | (1u << 15)});
+    amdgpu::ComputeQueueConfig queue;
+    queue.queue_id = 71;
+    ASSERT_TRUE(f.cp->register_drm_queue(std::move(queue)));
+    f.memory->load_image(reinterpret_cast<const uint8_t *>(words.data()), words.size() * 4, kIb);
+    std::vector<bool> completions;
+    amdgpu::Pm4Submission submission;
+    submission.buffers.push_back({kIb, uint32_t(words.size())});
+    submission.complete = [&](bool ok) { completions.push_back(ok); };
+    ASSERT_TRUE(f.cp->submit_pm4(71, 0, std::move(submission)));
+    f.engine->run();
+    EXPECT_EQ(completions, std::vector<bool>{runs});
+    EXPECT_EQ(f.cp->queue_faulted_for_test(71, 0), !runs);
+    if (runs) {
+      ASSERT_EQ(f.halts->snapshots().size(), 1u);
+      const auto &wave = f.halts->snapshots()[0];
+      EXPECT_EQ(wave.cu_id, f.se->compute_unit(1)->id());
+      for (unsigned lane = 0; lane < 32; ++lane) {
+        EXPECT_EQ(wave.vgpr(1, lane), 7u) << lane;
+      }
+    } else {
+      EXPECT_EQ(f.cp->dispatched_workgroups(), 0u);
+      EXPECT_TRUE(f.halts->snapshots().empty());
     }
   }
 }
