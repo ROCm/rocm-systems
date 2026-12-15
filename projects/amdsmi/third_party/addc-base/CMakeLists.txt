@@ -344,6 +344,8 @@ if(ADDC_ENABLE_TESTS)
     addc_add_test(pcie-section-fields-test pcie-section-fields
         SOURCES tests/pcie_section_fields.cpp
         LIBS addc_cper_parser addc_decoder_base DEFS ${_addc_product_defs})
+    addc_add_test(ia32x64-contexts-test ia32x64-contexts
+        SOURCES tests/ia32x64_contexts.cpp LIBS addc_cper_parser)
     addc_add_test(parser-boundary-test parser-boundary
         SOURCES tests/parser_boundary.cpp LIBS addc_cper_pipeline)
     addc_add_test(allocation-contract-test allocation-contract

@@ -38,6 +38,8 @@ struct HbmLocation
 struct ErrorLocation
 {
     std::optional<uint32_t> socket;
+    // Physical socket ID; null when unknown.
+    std::optional<uint32_t> socket_id;
     std::optional<std::string> die;
     std::optional<CpuLocation> cpu;
     std::optional<HbmLocation> hbm;

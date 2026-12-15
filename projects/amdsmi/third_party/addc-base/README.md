@@ -1,6 +1,6 @@
 # addc-base (vendored)
 
-Snapshot of `AMD-DCTOOLS/addc-base` at commit `cecab09` (version 3.5.0), used only by
+Snapshot of `AMD-DCTOOLS/addc-base` at commit `4f92ff4` (version 3.6.0), used only by
 `libamd_smi` to turn a CPER record into AFIDs and the JSON event report.
 
 Copied from the upstream tree: `CMakeLists.txt`, `cmake/`, `include/`, `LICENSE`, `meson.build` and

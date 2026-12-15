@@ -207,6 +207,9 @@ nlohmann::ordered_json errorLocationToJson(
                              : nlohmann::ordered_json(nullptr);
     j["socket"] = loc.socket.has_value() ? nlohmann::ordered_json(*loc.socket)
                                          : nlohmann::ordered_json(nullptr);
+    j["socket_id"] = loc.socket_id.has_value()
+                         ? nlohmann::ordered_json(*loc.socket_id)
+                         : nlohmann::ordered_json(nullptr);
     j["die"] = loc.die.has_value() ? nlohmann::ordered_json(*loc.die)
                                    : nlohmann::ordered_json(nullptr);
     j["cpu"] = loc.cpu.has_value() ? cpuLocationToJson(*loc.cpu)
@@ -243,6 +246,7 @@ nlohmann::ordered_json to_json(const DecodedMca& d)
                                         ? nlohmann::ordered_json(*d.instance)
                                         : nlohmann::ordered_json(nullptr);
                   loc["socket"] = nullptr;
+                  loc["socket_id"] = nullptr;
                   loc["die"] = nullptr;
                   loc["cpu"] = nullptr;
                   loc["hbm"] = nullptr;

@@ -6,7 +6,6 @@
 #include "addc/cper/amd_section_ids.hpp"
 #include "addc/detail/format.hpp"
 
-#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <ranges>
@@ -44,7 +43,6 @@ namespace
 
 struct PlatformInfo
 {
-    std::vector<int> valid_bits;
     std::string_view amd_custom_reg_name;
 };
 
@@ -63,18 +61,11 @@ struct PlatformInfo
     PlatformInfo info;
     if (is_venice)
     {
-        info.valid_bits = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
         info.amd_custom_reg_name = "pcie_dump_component";
     }
     else if (is_turin)
     {
-        info.valid_bits = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
         info.amd_custom_reg_name = "root_port_instance_id";
-    }
-    else
-    {
-        info.valid_bits = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
-        info.amd_custom_reg_name = {};
     }
     return info;
 }
@@ -96,8 +87,11 @@ struct ValidBitsResult
     bool dpc_info_valid = false;
 };
 
-[[nodiscard]] ValidBitsResult parseValidBits(const std::string& hex_str,
-                                             const std::vector<int>& supported)
+// The flags follow the raw section valid bits on every platform. The parser
+// emits dpcInfo (bit 10) and flitLogging* (bit 11) from the same raw bits with
+// no platform gate, so a platform gate here makes the flags disagree with the
+// data that decode_pcie() emits.
+[[nodiscard]] ValidBitsResult parseValidBits(const std::string& hex_str)
 {
     ValidBitsResult r;
     if (hex_str.empty())
@@ -113,59 +107,19 @@ struct ValidBitsResult
         return r;
     }
 
-    auto is_supported = [&](int bit) {
-        return std::find(supported.begin(), supported.end(), bit) !=
-               supported.end();
-    };
-
-    if (is_supported(0))
-    {
-        r.port_type_valid = (((r.raw >> 0U) & 1U) != 0U);
-    }
-    if (is_supported(1))
-    {
-        r.version_valid = (((r.raw >> 1U) & 1U) != 0U);
-    }
-    if (is_supported(2))
-    {
-        r.command_status_valid = (((r.raw >> 2U) & 1U) != 0U);
-    }
-    if (is_supported(3))
-    {
-        r.device_id_valid = (((r.raw >> 3U) & 1U) != 0U);
-    }
-    if (is_supported(4))
-    {
-        r.device_serial_valid = (((r.raw >> 4U) & 1U) != 0U);
-    }
-    if (is_supported(5))
-    {
-        r.bridge_control_sts_valid = (((r.raw >> 5U) & 1U) != 0U);
-    }
-    if (is_supported(6))
-    {
-        r.capability_struct_valid = (((r.raw >> 6U) & 1U) != 0U);
-    }
-    if (is_supported(7))
-    {
-        r.aer_info_valid = (((r.raw >> 7U) & 1U) != 0U);
-    }
-    if (is_supported(8))
-    {
-        r.device_id_rcrb_valid = (((r.raw >> 8U) & 1U) != 0U);
-    }
-    if (is_supported(9))
-    {
-        r.rcrb_high_address_valid = (((r.raw >> 9U) & 1U) != 0U);
-    }
-    if (is_supported(10))
-    {
-        r.flit_logging_info_valid = (((r.raw >> 11U) & 1U) != 0U);
-    }
-    if (is_supported(11))
-    {
-        r.dpc_info_valid = (((r.raw >> 10U) & 1U) != 0U);
-    }
+    auto bit = [&](unsigned n) { return ((r.raw >> n) & 1U) != 0U; };
+    r.port_type_valid = bit(0U);
+    r.version_valid = bit(1U);
+    r.command_status_valid = bit(2U);
+    r.device_id_valid = bit(3U);
+    r.device_serial_valid = bit(4U);
+    r.bridge_control_sts_valid = bit(5U);
+    r.capability_struct_valid = bit(6U);
+    r.aer_info_valid = bit(7U);
+    r.device_id_rcrb_valid = bit(8U);
+    r.rcrb_high_address_valid = bit(9U);
+    r.dpc_info_valid = bit(10U);
+    r.flit_logging_info_valid = bit(11U);
     return r;
 }
 
@@ -311,7 +265,7 @@ DecodedPcie decode_pcie(const nlohmann::json& pcie_body, uint8_t revision_major)
 
     const auto platform = getPlatformInfo(revision_major);
     const auto valid_bits_str = jsonStr(pcie_body, "sectionValidBits");
-    const auto vb = parseValidBits(valid_bits_str, platform.valid_bits);
+    const auto vb = parseValidBits(valid_bits_str);
 
     // -- Validation ---------------------------------------------------------
     result.validation["validation_bits"] = addc::format("0x{:016x}", vb.raw);
