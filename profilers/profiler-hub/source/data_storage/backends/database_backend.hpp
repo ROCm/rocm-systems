@@ -3,10 +3,10 @@
 
 #pragma once
 
-#include "../../sql_cancel.hpp"
 #include "common/traits.hpp"
 #include "debug.hpp"
 #include "profiler-hub/cpp/version.hpp"
+#include "sql_cancel.hpp"
 
 #include <fmt/format.h>
 
@@ -16,6 +16,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -374,6 +375,21 @@ private:
             });
     }
 
+    void bind_blob(statement_t                stmt,
+                   int                        position,
+                   std::span<const std::byte> val,
+                   const std::string&         query)
+    {
+        LOG_TRACE("bind_blob: position={}, size={}", position, val.size());
+        validate_sqlite3_result(
+            SqlitePolicy::bind_blob(stmt, position, val.data(), val.size()),
+            query.c_str(),
+            [position, size = val.size()] {
+                return fmt::format(
+                    "Failed to bind blob at position {}, size: {}", position, size);
+            });
+    }
+
     void bind_double(statement_t stmt, int position, double val, const std::string& query)
     {
         LOG_TRACE("bind_double: position={}, value={}", position, val);
@@ -438,6 +454,10 @@ private:
         else if constexpr(std::is_same_v<decayed_t, std::string_view>)
         {
             bind_text(stmt, position, value, query);
+        }
+        else if constexpr(std::is_same_v<decayed_t, std::span<const std::byte>>)
+        {
+            bind_blob(stmt, position, value, query);
         }
         else if constexpr(common::traits::is_double_bindable_v<decayed_t>)
         {

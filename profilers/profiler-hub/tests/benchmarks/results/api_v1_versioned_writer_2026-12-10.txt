@@ -1,0 +1,69 @@
+# API v1 writer benchmark
+#
+# Design:  the versioned writer, API v1 (schema 3.0.4), on the working tree of
+#          branch profiler-hub/flat-structure. These changes are not committed.
+#          Base commit: 76880447294.
+# When:    2026-12-10 06:17 -05:00
+# Command: build2411/bin/profiler-hub_benchmarks
+# Sources: tests/benchmarks/writer_bench.cpp
+#          tests/benchmarks/writer_parallel_bench.cpp
+# Machine: 16 x 3800 MHz. CPU scaling was enabled, so the times can be noisy.
+# Each case ran once (iterations: 1).
+#
+# To compare with another design, run the same command on that design and save
+# the output in this folder under a different name.
+
+Running ./bin/profiler-hub_benchmarks
+Run on (16 X 3800 MHz CPU s)
+CPU Caches:
+  L1 Data 32 KiB (x8)
+  L1 Instruction 32 KiB (x8)
+  L2 Unified 512 KiB (x8)
+  L3 Unified 16384 KiB (x1)
+Load Average: 2.87, 1.61, 0.90
+***WARNING*** CPU scaling is enabled, the benchmark real time measurements may be noisy and will incur extra overhead.
+----------------------------------------------------------------------------------------------------------------------------------
+Benchmark                                                                        Time             CPU   Iterations UserCounters...
+----------------------------------------------------------------------------------------------------------------------------------
+registration_fixture/register_threads/10000/iterations:1                     0.054 s         0.023 s             1 items_per_second=443.967k/s
+registration_fixture/register_threads/100000/iterations:1                    0.247 s         0.214 s             1 items_per_second=467.409k/s
+registration_fixture/register_kernel_symbols/10000/iterations:1              0.040 s         0.025 s             1 items_per_second=394.577k/s
+registration_fixture/register_kernel_symbols/100000/iterations:1             0.291 s         0.257 s             1 items_per_second=389.513k/s
+registration_fixture/register_pmc_info/10000/iterations:1                    0.082 s         0.068 s             1 items_per_second=147.216k/s
+registration_fixture/register_pmc_info/100000/iterations:1                   0.770 s         0.735 s             1 items_per_second=135.993k/s
+registration_fixture/register_full_schema/12/100/iterations:1                0.017 s         0.001 s             1 items_per_second=89.1569k/s kernels=100 threads=12
+registration_fixture/register_full_schema/64/1000/iterations:1               0.020 s         0.004 s             1 items_per_second=288.708k/s kernels=1k threads=64
+registration_fixture/register_full_schema/256/10000/iterations:1             0.043 s         0.028 s             1 items_per_second=372.305k/s kernels=10k threads=256
+writer_fixture/kernel_dispatch/10000/iterations:1                            0.046 s         0.031 s             1 items_per_second=318.382k/s  DB: 664.00 KB
+writer_fixture/kernel_dispatch/100000/iterations:1                           0.346 s         0.312 s             1 items_per_second=320.418k/s  DB: 5.31 MB
+writer_fixture/kernel_dispatch/1000000/iterations:1                           3.17 s          3.13 s             1 items_per_second=319.902k/s  DB: 52.30 MB
+writer_fixture/memory_copy/10000/iterations:1                                0.046 s         0.031 s             1 items_per_second=322.497k/s  DB: 640.00 KB
+writer_fixture/memory_copy/100000/iterations:1                               0.338 s         0.303 s             1 items_per_second=329.496k/s  DB: 5.03 MB
+writer_fixture/memory_copy/1000000/iterations:1                               3.16 s          3.12 s             1 items_per_second=320.248k/s  DB: 49.99 MB
+writer_fixture/memory_alloc/10000/iterations:1                               0.081 s         0.066 s             1 items_per_second=150.885k/s  DB: 640.00 KB
+writer_fixture/memory_alloc/100000/iterations:1                              0.688 s         0.654 s             1 items_per_second=152.934k/s  DB: 5.03 MB
+writer_fixture/memory_alloc/1000000/iterations:1                              6.58 s          6.53 s             1 items_per_second=153.066k/s  DB: 49.08 MB
+writer_fixture/region/10000/iterations:1                                     0.041 s         0.027 s             1 items_per_second=375.995k/s  DB: 420.00 KB
+writer_fixture/region/100000/iterations:1                                    0.297 s         0.264 s             1 items_per_second=378.279k/s  DB: 2.91 MB
+writer_fixture/region/1000000/iterations:1                                    2.70 s          2.67 s             1 items_per_second=374.878k/s  DB: 28.08 MB
+writer_fixture/region_with_args/10000/iterations:1                           0.128 s         0.103 s             1 items_per_second=96.6205k/s  DB: 1.59 MB
+writer_fixture/region_with_args/100000/iterations:1                           1.08 s          1.05 s             1 items_per_second=95.461k/s  DB: 15.41 MB
+writer_fixture/region_with_args/1000000/iterations:1                          10.6 s          10.6 s             1 items_per_second=94.7819k/s  DB: 155.94 MB
+writer_fixture/pmc_event/10000/iterations:1                                  0.041 s         0.027 s             1 items_per_second=376.681k/s  DB: 380.00 KB
+writer_fixture/pmc_event/100000/iterations:1                                 0.287 s         0.264 s             1 items_per_second=379.493k/s  DB: 2.38 MB
+writer_fixture/pmc_event/1000000/iterations:1                                 2.68 s          2.63 s             1 items_per_second=379.54k/s  DB: 23.11 MB
+writer_fixture/end_to_end_mixed/10000/iterations:1                           0.045 s         0.031 s             1 items_per_second=324.857k/s kernels=2k memallocs=500 memcopies=500 regions=7k  DB: 496.00 KB
+writer_fixture/end_to_end_mixed/100000/iterations:1                          0.320 s         0.297 s             1 items_per_second=336.163k/s kernels=20k memallocs=5k memcopies=5k regions=70k  DB: 3.54 MB
+writer_fixture/end_to_end_mixed/1000000/iterations:1                          3.03 s          3.00 s             1 items_per_second=333.853k/s kernels=200k memallocs=50k memcopies=50k regions=700k  DB: 34.94 MB
+parallel_writer_fixture/scaling_test/1/10000/iterations:1/manual_time        0.059 s         0.009 s             1 events_per_sec=169.492k items_per_second=169.492k/s total_db_size_mb=0.402344 total_events=10k
+parallel_writer_fixture/scaling_test/2/10000/iterations:1/manual_time        0.103 s         0.017 s             1 events_per_sec=97.0874k items_per_second=97.0874k/s total_db_size_mb=0.804688 total_events=10k
+parallel_writer_fixture/scaling_test/4/10000/iterations:1/manual_time        0.176 s         0.034 s             1 events_per_sec=56.8182k items_per_second=56.8182k/s total_db_size_mb=1.60938 total_events=10k
+parallel_writer_fixture/scaling_test/8/10000/iterations:1/manual_time        0.338 s         0.069 s             1 events_per_sec=29.5858k items_per_second=29.5858k/s total_db_size_mb=3.21875 total_events=10k
+parallel_writer_fixture/scaling_test/1/100000/iterations:1/manual_time       0.301 s         0.022 s             1 events_per_sec=332.226k items_per_second=332.226k/s total_db_size_mb=2.82031 total_events=100k
+parallel_writer_fixture/scaling_test/2/100000/iterations:1/manual_time       0.728 s         0.033 s             1 events_per_sec=137.363k items_per_second=137.363k/s total_db_size_mb=5.64062 total_events=100k
+parallel_writer_fixture/scaling_test/4/100000/iterations:1/manual_time        1.39 s         0.060 s             1 events_per_sec=71.8907k items_per_second=71.8907k/s total_db_size_mb=11.2812 total_events=100k
+parallel_writer_fixture/scaling_test/8/100000/iterations:1/manual_time        3.13 s         0.074 s             1 events_per_sec=31.9591k items_per_second=31.9591k/s total_db_size_mb=22.5625 total_events=100k
+parallel_writer_fixture/scaling_test/1/1000000/iterations:1/manual_time       2.67 s         0.021 s             1 events_per_sec=375.094k items_per_second=375.094k/s total_db_size_mb=27.0273 total_events=1M
+parallel_writer_fixture/scaling_test/2/1000000/iterations:1/manual_time       6.84 s         0.057 s             1 events_per_sec=146.177k items_per_second=146.177k/s total_db_size_mb=54.0547 total_events=1M
+parallel_writer_fixture/scaling_test/4/1000000/iterations:1/manual_time       13.7 s         0.097 s             1 events_per_sec=72.9927k items_per_second=72.9927k/s total_db_size_mb=108.109 total_events=1M
+parallel_writer_fixture/scaling_test/8/1000000/iterations:1/manual_time       31.1 s         0.128 s             1 events_per_sec=32.1864k items_per_second=32.1864k/s total_db_size_mb=216.219 total_events=1M

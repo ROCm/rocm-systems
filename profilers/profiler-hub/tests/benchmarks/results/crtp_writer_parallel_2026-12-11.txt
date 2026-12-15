@@ -1,0 +1,25 @@
+2026-12-11T02:51:21-05:00
+Running /tmp/ph_develop_build/bin/profiler-hub_benchmarks
+Run on (16 X 3800 MHz CPU s)
+CPU Caches:
+  L1 Data 32 KiB (x8)
+  L1 Instruction 32 KiB (x8)
+  L2 Unified 512 KiB (x8)
+  L3 Unified 16384 KiB (x1)
+Load Average: 0.39, 1.26, 1.09
+***WARNING*** CPU scaling is enabled, the benchmark real time measurements may be noisy and will incur extra overhead.
+----------------------------------------------------------------------------------------------------------------------------------
+Benchmark                                                                        Time             CPU   Iterations UserCounters...
+----------------------------------------------------------------------------------------------------------------------------------
+parallel_writer_fixture/scaling_test/1/10000/iterations:1/manual_time        0.056 s         0.014 s             1 events_per_sec=178.571k items_per_second=178.571k/s total_db_size_mb=0.382812 total_events=10k
+parallel_writer_fixture/scaling_test/2/10000/iterations:1/manual_time        0.109 s         0.015 s             1 events_per_sec=91.7431k items_per_second=91.7431k/s total_db_size_mb=0.765625 total_events=10k
+parallel_writer_fixture/scaling_test/4/10000/iterations:1/manual_time        0.185 s         0.030 s             1 events_per_sec=54.0541k items_per_second=54.0541k/s total_db_size_mb=1.53125 total_events=10k
+parallel_writer_fixture/scaling_test/8/10000/iterations:1/manual_time        0.353 s         0.080 s             1 events_per_sec=28.3286k items_per_second=28.3286k/s total_db_size_mb=3.0625 total_events=10k
+parallel_writer_fixture/scaling_test/1/100000/iterations:1/manual_time       0.293 s         0.009 s             1 events_per_sec=341.297k items_per_second=341.297k/s total_db_size_mb=2.80078 total_events=100k
+parallel_writer_fixture/scaling_test/2/100000/iterations:1/manual_time       0.774 s         0.017 s             1 events_per_sec=129.199k items_per_second=129.199k/s total_db_size_mb=5.60156 total_events=100k
+parallel_writer_fixture/scaling_test/4/100000/iterations:1/manual_time        1.44 s         0.056 s             1 events_per_sec=69.3963k items_per_second=69.3963k/s total_db_size_mb=11.2031 total_events=100k
+parallel_writer_fixture/scaling_test/8/100000/iterations:1/manual_time        3.27 s         0.085 s             1 events_per_sec=30.5998k items_per_second=30.5998k/s total_db_size_mb=22.4062 total_events=100k
+parallel_writer_fixture/scaling_test/1/1000000/iterations:1/manual_time       3.07 s         0.016 s             1 events_per_sec=325.521k items_per_second=325.521k/s total_db_size_mb=27.0039 total_events=1M
+parallel_writer_fixture/scaling_test/2/1000000/iterations:1/manual_time       7.81 s         0.030 s             1 events_per_sec=128.074k items_per_second=128.074k/s total_db_size_mb=54.0078 total_events=1M
+parallel_writer_fixture/scaling_test/4/1000000/iterations:1/manual_time       14.4 s         0.079 s             1 events_per_sec=69.3385k items_per_second=69.3385k/s total_db_size_mb=108.016 total_events=1M
+parallel_writer_fixture/scaling_test/8/1000000/iterations:1/manual_time       32.2 s         0.130 s             1 events_per_sec=31.0897k items_per_second=31.0897k/s total_db_size_mb=216.031 total_events=1M

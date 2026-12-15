@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "connection.hpp"
+#include "common/connection.hpp"
 
 #include <concepts>
 #include <condition_variable>

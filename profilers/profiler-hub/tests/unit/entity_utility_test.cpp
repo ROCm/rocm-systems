@@ -1,7 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "entity_utility.hpp"
+#include "writer_impl/entity_utility.hpp"
 
 #include <gtest/gtest.h>
 

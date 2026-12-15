@@ -13,7 +13,7 @@ namespace
 {
 
 using namespace profiler_hub;
-using namespace profiler_hub::shared_types;
+using namespace profiler_hub::api::common;
 using json = nlohmann::json;
 
 // --------------------- Call Stack Tests ---------------------

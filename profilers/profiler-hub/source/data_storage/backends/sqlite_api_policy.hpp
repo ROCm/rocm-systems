@@ -5,6 +5,7 @@
 
 #include <sqlite3.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -161,6 +162,22 @@ struct sqlite_api_policy
     {
         return sqlite3_bind_text(
             stmt, position, value.data(), static_cast<int>(value.size()), SQLITE_STATIC);
+    }
+
+    /// Binds bytes that stay valid until the statement is stepped. An empty blob is a
+    /// zero-length BLOB and not NULL, because sqlite3_bind_blob64 with a null pointer
+    /// binds NULL.
+    static int bind_blob(statement_t stmt,
+                         int         position,
+                         const void* data,
+                         std::size_t size) noexcept
+    {
+        if(size == 0 || data == nullptr)
+        {
+            return sqlite3_bind_zeroblob(stmt, position, 0);
+        }
+        return sqlite3_bind_blob64(
+            stmt, position, data, static_cast<sqlite3_uint64>(size), SQLITE_STATIC);
     }
 
     static int column_type(statement_t stmt, int position) noexcept

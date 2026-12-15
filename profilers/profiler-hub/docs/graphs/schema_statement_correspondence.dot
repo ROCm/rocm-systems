@@ -15,7 +15,7 @@ digraph schema_statements {
         fillcolor="#f0f6ff";
 
         subgraph cluster_v3_insert {
-            label="insert_statements\<Backend\>";
+            label="statement structs\<Backend\>";
             style=filled;
             color="#d0e0f0";
             fillcolor="#e8f0ff";

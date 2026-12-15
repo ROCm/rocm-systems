@@ -3,10 +3,10 @@
 
 #pragma once
 
-#include "database_backend.hpp"
+#include "data_storage/backends/database_backend.hpp"
 #include "debug.hpp"
 #include "directory.hpp"
-#include "embedded_schema.hpp"
+#include "data_storage/backends/embedded_schema.hpp"
 #include "profiler-hub/cpp/version.hpp"
 
 #include <filesystem>
@@ -24,10 +24,16 @@ using rocpd::data_storage::schema::embedded_schema_t;
 using rocpd::data_storage::schema::find_embedded_schema;
 using rocpd::data_storage::schema::latest_schema_version;
 
-// Oldest to newest. version_t{} selects the last entry, which is the newest schema
-// the writer can populate. Add a version here only when a writer exists for it.
-inline constexpr profiler_hub::version_t k_writer_supported_versions[] = { { 3, 0, 0 },
-                                                                           { 3, 0, 1 } };
+// Oldest to newest schema storage can create. API v1 writes 3.0.4 and API v2 writes
+// 3.1.1. The older schemas stay so a file of that schema can still be created.
+inline constexpr profiler_hub::version_t k_writer_supported_versions[] = {
+    { 3, 0, 0 }, { 3, 0, 1 }, { 3, 0, 2 }, { 3, 0, 3 }, { 3, 0, 4 },
+    { 3, 0, 5 }, { 3, 0, 6 }, { 3, 1, 0 }, { 3, 1, 1 }
+};
+
+// The schema version_t{} selects. It is the newest schema of API v1, which is the API a
+// storage opened without a schema version is written through.
+inline constexpr profiler_hub::version_t k_default_writer_version{ 3, 0, 4 };
 
 /**
  * Creates the parent directory of `db_file` when it does not already exist.
@@ -87,16 +93,15 @@ get_schema_query(const char*                    schema_content,
 
 /**
  * Selects the embedded schema the writer is allowed to create.
- * version_t{} (all zero) selects the last entry of k_writer_supported_versions.
+ * version_t{} (all zero) selects k_default_writer_version.
  * A concrete version is accepted only when it is in that list and embedded.
  * @return The matching catalog row, or nullptr when the writer cannot create it.
  */
 [[maybe_unused]] const embedded_schema_t*
 resolve_writable_schema(const profiler_hub::version_t& requested)
 {
-    const auto target = requested == profiler_hub::version_t{}
-                            ? std::rbegin(k_writer_supported_versions)[0]
-                            : requested;
+    const auto target =
+        requested == profiler_hub::version_t{} ? k_default_writer_version : requested;
     for(const auto& version : k_writer_supported_versions)
     {
         if(version == target)
@@ -293,7 +298,7 @@ database_backend<SqlitePolicy>::discover_uuids()
 
 /**
  * Creates the RocPD schema for `schema_version` and marks the database initialized.
- * version_t{} (all zero) uses the newest schema in k_writer_supported_versions.
+ * version_t{} (all zero) uses k_default_writer_version.
  * An already-initialized database throws. Tables, indexes, views,
  * data views, summary views, and metadata are executed in that order, with uuid and
  * version placeholders filled in. A version the writer cannot create throws.

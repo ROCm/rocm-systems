@@ -25,9 +25,9 @@ digraph backend_abstraction {
         color="#e5ddf0";
         fillcolor="#f5f0ff";
 
-        insert_stmts [label="insert_statements<Backend>\n(schema v3)", fillcolor="#ddd0f0"];
+        insert_stmts [label="statement structs<Backend>\n(schema v3)", fillcolor="#ddd0f0"];
         read_stmts [label="read_statements\n(schema v3)", fillcolor="#ddd0f0"];
-        insert_stmts_v4 [label="insert_statements<Backend>\n(schema v4 — future)", fillcolor="#e8e0f0", style="filled,dashed"];
+        insert_stmts_v4 [label="statement structs<Backend>\n(schema v4 — future)", fillcolor="#e8e0f0", style="filled,dashed"];
         read_stmts_v4 [label="read_statements\n(schema v4 — future)", fillcolor="#e8e0f0", style="filled,dashed"];
     }
 

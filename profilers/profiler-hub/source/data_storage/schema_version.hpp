@@ -12,9 +12,6 @@
 namespace profiler_hub::data_storage
 {
 
-struct schema_v3_tag
-{};
-
 /** Which schema-version tags were present, before they are interpreted. */
 struct schema_version_fields_t
 {

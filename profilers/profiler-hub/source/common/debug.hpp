@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "logger.hpp"
+#include "common/logger.hpp"
 
 #if PROFILER_HUB_ENABLE_LOGGING > 0
 

@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "insert_query_builders.hpp"
+#include "queries/insert/insert_query_builders.hpp"
 
 #include <sstream>
 #include <string>

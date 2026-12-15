@@ -1,7 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "rocpd_v3_reader.hpp"
+#include "formats/rocpd_v3/rocpd_v3_reader.hpp"
 #include "catalog_aggregate_store.hpp"
 #include "json_serializers.hpp"
 #include "profiler-hub/cpp/reader.hpp"

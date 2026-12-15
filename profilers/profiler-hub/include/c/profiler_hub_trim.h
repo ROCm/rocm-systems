@@ -3,7 +3,7 @@
  * @brief Trimmer API for libprofiler-hub.
  *
  * Separate from the reader API (profiler_hub.h) and the writer API
- * (profiler-hub/cpp/writer.hpp). A trace is opened with the reader, then
+ * (profiler-hub/cpp/writer/writer_v1.hpp, writer_v2.hpp). A trace is opened with the reader, then
  * trimmed through ph_trim_trace().
  */
 

@@ -3,7 +3,7 @@
 
 #include "event_query.hpp"
 #include "reader_catalog.hpp"
-#include "rocpd_v3_reader.hpp"
+#include "formats/rocpd_v3/rocpd_v3_reader.hpp"
 
 #include "data_storage/backends/database_backend.hpp"
 #include "profiler-hub/c/profiler_hub_types.h"

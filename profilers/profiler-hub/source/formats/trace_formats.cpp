@@ -1,7 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "trace_formats.hpp"
+#include "formats/trace_formats.hpp"
 
 #if PROFILER_HUB_ENABLE_ROCPD_V2
 #    include "formats/rocpd_v2/rocpd_v2_reader.hpp"

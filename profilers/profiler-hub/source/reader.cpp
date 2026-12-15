@@ -5,7 +5,7 @@
 #include "formats/trace_formats.hpp"
 #include "profiler-hub/cpp/storage.hpp"
 #include "reader_impl.hpp"
-#include "storage_impl.hpp"
+#include "data_storage/storage_impl.hpp"
 
 #include <initializer_list>
 #include <memory>

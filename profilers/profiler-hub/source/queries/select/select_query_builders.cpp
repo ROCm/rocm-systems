@@ -1,7 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "select_query_builders.hpp"
+#include "queries/select/select_query_builders.hpp"
 
 namespace profiler_hub::queries::select
 {
