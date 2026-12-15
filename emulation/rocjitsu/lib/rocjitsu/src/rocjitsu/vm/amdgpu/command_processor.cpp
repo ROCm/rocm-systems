@@ -92,10 +92,10 @@ CommandProcessor::CommandProcessor(std::string name, simdojo::ExecMode exec_mode
   // handlerless doorbell_event_ would be silently dropped by the engine.
   doorbell_event_.set_handler(
       [this](simdojo::Tick ts, simdojo::Message *) { handle_doorbell(ts); });
-  // Cross-thread events outrank local ones at the same tick, so this can run
-  // between the quanta of two serially driven CUs due at that tick. Refilling
-  // then would miss the workgroups the later CU retires, which a pooled batch
-  // sees. Requeue behind that CU instead.
+  // Cross-thread events outrank local ones at the same tick, so this and the
+  // stall re-check below can run between the quanta of two serially driven CUs
+  // due at that tick. Refilling then would miss the workgroups the later CU
+  // retires, which a pooled batch sees. Requeue behind that CU instead.
   capacity_event_.set_handler([this](simdojo::Tick ts, simdojo::Message *) {
     if (serial_quantum_due_this_tick()) {
       arm_dispatch_continuation(ts);
@@ -113,6 +113,10 @@ CommandProcessor::CommandProcessor(std::string name, simdojo::ExecMode exec_mode
     }
     stall_recheck_pending_ = false;
     stall_recheck_tick_ = simdojo::kMaxTick;
+    if (serial_quantum_due_this_tick()) {
+      arm_dispatch_continuation(ts);
+      return;
+    }
     handle_doorbell(ts);
   });
   dispatch_continuation_event_.set_handler([this](simdojo::Tick ts, simdojo::Message *message) {

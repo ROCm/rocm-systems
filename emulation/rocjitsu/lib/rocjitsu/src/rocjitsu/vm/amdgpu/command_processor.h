@@ -1067,8 +1067,9 @@ private:
 
   /// @brief Test whether a serially driven CU still has a quantum due this tick.
   /// @details A batch runs every CU due at a tick before it refills any of them.
-  /// A capacity event under the serial driver defers its refill while this
-  /// holds, so that placement sees every workgroup that retires at the tick.
+  /// A capacity event or stall re-check under the serial driver defers its
+  /// refill while this holds, so that placement sees every workgroup that
+  /// retires at the tick.
   [[nodiscard]] bool serial_quantum_due_this_tick() const;
 
   /// @brief Wake the CP-owned functional driver after a batched CU becomes runnable.
@@ -1358,6 +1359,7 @@ private:
   bool stall_recheck_pending_ = false;
   simdojo::Tick stall_recheck_tick_ = simdojo::kMaxTick;
   uintptr_t stall_recheck_generation_ = 0;
+  /// Like capacity_event_, deferred while serial_quantum_due_this_tick() holds.
   simdojo::Event stall_recheck_event_{this, simdojo::EventType::TIMER_CALLBACK};
 
   // Set when a queue stalls on a barrier or another unsatisfied dependency --

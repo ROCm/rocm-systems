@@ -5370,6 +5370,53 @@ TEST(ConfigLoaderTest, DispatchAfterBarrierDoesNotFollowHostThreadCount) {
   }
 }
 
+/// On the two-engine CDNA3 topology, queue A dispatches one single-wave
+/// workgroup, and queue B an empty BarrierAND and then eleven two-wave
+/// workgroups. The kernels are tagged 0 and 1.
+util::FailureOr<TaggedShaderEngines>
+run_two_queue_dispatch_after_barrier(uint32_t dispatch_threads,
+                                     util::DiagnosticEmitter emit_error) {
+  TwoSpiDispatch params;
+  params.dispatch_threads = dispatch_threads;
+  TwoCuSoc two;
+  if (build_two_cu_soc(params, two, emit_error).failed()) {
+    return util::Result::failure();
+  }
+  constexpr uint64_t KD_ADDR = 0x1000;
+  write_tagged_shader_engine_kernels(params, two.soc->memory(), KD_ADDR, 2);
+
+  auto *cp = two.soc->xcd(0)->command_processor();
+  test::AqlQueue queue_a(two.soc->memory(), cp);
+  constexpr uint64_t kRingB = 0xF0200000;
+  test::AqlQueue queue_b(two.soc->memory(), cp, kRingB, test::AqlQueue::DEFAULT_RING_SIZE,
+                         kRingB + 0x10000, kRingB + 0x10008, kRingB + 0x10010,
+                         /*xcd_fanout=*/false, /*queue_id=*/2);
+  queue_a.dispatch(KD_ADDR, 64, 64);
+  queue_b.barrier_and(std::span<const uint64_t>{});
+  queue_b.dispatch(KD_ADDR + 0x100, 11 * 128, 128);
+
+  two.engine->run();
+  return tagged_shader_engines(two);
+}
+
+TEST(ConfigLoaderTest, TwoQueueDispatchAfterEmptyBarrierDoesNotFollowHostThreadCount) {
+  // Queue B's barrier holds its grid back until a stall re-check, which can
+  // fire at the tick a serially run CU still has a quantum due. Queue A's wave
+  // and B's two-wave workgroups overfill both ten-slot engines, so B's last
+  // workgroup is placed only as others retire, and which engine it lands on
+  // must not depend on how many host threads run the CUs.
+  util::StringDiagnostic diagnostic;
+  auto serial = run_two_queue_dispatch_after_barrier(1, diagnostic.emitter());
+  ASSERT_TRUE(serial.succeeded()) << diagnostic.message();
+  ASSERT_EQ(serial.value().size(), 12u);
+  for (uint32_t run = 0; run < 5; ++run) {
+    SCOPED_TRACE(testing::Message() << "run " << run);
+    auto threaded = run_two_queue_dispatch_after_barrier(2, diagnostic.emitter());
+    ASSERT_TRUE(threaded.succeeded()) << diagnostic.message();
+    EXPECT_EQ(threaded.value(), serial.value());
+  }
+}
+
 /// One packet of the sequence run_packet_sequence() submits: a dispatch of
 /// @c workgroups workgroups of @c waves Wave64 waves each, or an empty
 /// BarrierAND when @c workgroups is 0.
