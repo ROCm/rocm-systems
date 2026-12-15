@@ -64,24 +64,29 @@ nlohmann::json
 to_json(const info::process& process)
 {
     nlohmann::json result;
-    result["pid"]     = process.pid;
-    result["ppid"]    = process.ppid;
-    result["command"] = process.command;
-    result["start"]   = process.start;
-    result["end"]     = process.end;
+    result["pid"]               = process.pid;
+    result["ppid"]              = process.ppid;
+    result["command"]           = process.command;
+    result["start_timeline_ns"] = process.start_timeline_ns;
+    result["start_realtime_ns"] = process.start_realtime_ns;
+    result["end_timeline_ns"]   = process.end_timeline_ns;
     return result;
 }
 
 info::process
-from_json_process(const nlohmann::json& _json)
+from_json_process(const nlohmann::json& json)
 {
-    info::process p;
-    p.pid     = _json["pid"].get<pid_t>();
-    p.ppid    = _json["ppid"].get<pid_t>();
-    p.command = _json["command"].get<std::string>();
-    p.start   = _json["start"].get<std::uint64_t>();
-    p.end     = _json["end"].get<std::uint64_t>();
-    return p;
+    info::process process;
+    // metadata_registry.hpp includes <sys/types.h> for pid_t, but <time.h> arrives
+    // earlier through the standard library headers, so glibc defines pid_t there and
+    // clang-tidy reports no direct include.
+    process.pid               = json["pid"].get<pid_t>();  // NOLINT(misc-include-cleaner)
+    process.ppid              = json["ppid"].get<pid_t>();
+    process.command           = json["command"].get<std::string>();
+    process.start_timeline_ns = json["start_timeline_ns"].get<std::uint64_t>();
+    process.start_realtime_ns = json["start_realtime_ns"].get<std::uint64_t>();
+    process.end_timeline_ns   = json["end_timeline_ns"].get<std::uint64_t>();
+    return process;
 }
 
 nlohmann::json

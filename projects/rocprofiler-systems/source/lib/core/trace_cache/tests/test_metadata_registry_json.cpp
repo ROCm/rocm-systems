@@ -27,9 +27,11 @@ using rocprofsys::trace_cache::metadata_registry;
 using rocprofsys::trace_cache::info::thread;
 
 // Above UINT32_MAX, so 32-bit truncation is caught.
-constexpr std::uint64_t k_start = 1'000'000'000'001'000;
-constexpr std::uint64_t k_end   = 1'000'000'000'009'000;
-static_assert(k_start > std::numeric_limits<std::uint32_t>::max());
+constexpr std::uint64_t k_start_timeline_ns = 1'000'000'000'001'000;
+constexpr std::uint64_t k_end_timeline_ns   = 1'000'000'000'009'000;
+static_assert(k_start_timeline_ns > std::numeric_limits<std::uint32_t>::max());
+
+constexpr std::uint64_t k_start_realtime_ns = 1'796'800'000'000'001'000;
 
 // Not a realistic TID (Linux caps TIDs at 2^22). Tests that the JSON keeps 64 bits field
 constexpr std::uint64_t k_thread_id = 5'000'000'300;
@@ -41,13 +43,14 @@ constexpr pid_t k_ppid = 100;
 void
 set_test_process(metadata_registry& registry)
 {
-    registry.set_process({ .pid         = k_pid,
-                           .ppid        = k_ppid,
-                           .command     = "test_binary",
-                           .environment = "{}",
-                           .extdata     = "{}",
-                           .start       = k_start,
-                           .end         = k_end });
+    registry.set_process({ .pid               = k_pid,
+                           .ppid              = k_ppid,
+                           .command           = "test_binary",
+                           .environment       = "{}",
+                           .extdata           = "{}",
+                           .start_timeline_ns = k_start_timeline_ns,
+                           .start_realtime_ns = k_start_realtime_ns,
+                           .end_timeline_ns   = k_end_timeline_ns });
 }
 }  // namespace
 
@@ -85,8 +88,9 @@ TEST_F(metadata_registry_json_test_interface, process_timestamps_survive_round_t
     ASSERT_TRUE(round_trip(saved, loaded));
 
     auto const process = loaded.get_process_info();
-    EXPECT_EQ(process.start, k_start);
-    EXPECT_EQ(process.end, k_end);
+    EXPECT_EQ(process.start_timeline_ns, k_start_timeline_ns);
+    EXPECT_EQ(process.start_realtime_ns, k_start_realtime_ns);
+    EXPECT_EQ(process.end_timeline_ns, k_end_timeline_ns);
 }
 
 TEST_F(metadata_registry_json_test_interface, thread_timestamps_survive_round_trip)
@@ -97,8 +101,8 @@ TEST_F(metadata_registry_json_test_interface, thread_timestamps_survive_round_tr
         return thread{ .parent_process_id = k_ppid,
                        .process_id        = k_pid,
                        .thread_id         = k_thread_id,
-                       .start             = k_start,
-                       .end               = k_end,
+                       .start             = k_start_timeline_ns,
+                       .end               = k_end_timeline_ns,
                        .extdata           = "{}" };
     });
 
@@ -108,8 +112,8 @@ TEST_F(metadata_registry_json_test_interface, thread_timestamps_survive_round_tr
     auto const threads = loaded.get_thread_info_list();
     ASSERT_EQ(threads.size(), 1U);
     EXPECT_EQ(threads[0].thread_id, k_thread_id);
-    EXPECT_EQ(threads[0].start, k_start);
-    EXPECT_EQ(threads[0].end, k_end);
+    EXPECT_EQ(threads[0].start, k_start_timeline_ns);
+    EXPECT_EQ(threads[0].end, k_end_timeline_ns);
 }
 
 TEST_F(metadata_registry_json_test_interface, track_thread_id_survives_round_trip)

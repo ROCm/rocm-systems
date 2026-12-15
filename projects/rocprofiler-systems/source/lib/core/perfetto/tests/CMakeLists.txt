@@ -10,6 +10,24 @@ target_link_libraries(
 
 target_include_directories(packet-framing-tests PRIVATE ${PROJECT_SOURCE_DIR}/source/lib)
 
+add_library(clock-snapshot-packet-tests OBJECT test_clock_snapshot_packet.cpp)
+
+target_link_libraries(
+    clock-snapshot-packet-tests
+    PRIVATE
+        rocprofiler-systems-googletest-library
+        rocprofiler-systems-core-library
+        rocprofiler-systems-logger
+        rocprofiler-systems-headers
+        rocprofiler-systems-timemory
+        rocprofiler-systems::rocprofiler-systems-perfetto
+)
+
+target_include_directories(
+    clock-snapshot-packet-tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/source/lib
+)
+
 add_library(perfetto-engine-tests OBJECT test_perfetto_engine.cpp)
 
 target_link_libraries(
