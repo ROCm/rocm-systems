@@ -34,10 +34,10 @@
 #include "state.h"
 #include "stats.h"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
-#include <cstring>
 #include <format>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -1174,9 +1174,13 @@ TEST_F(HipFileGetStatsL2, SizeHistogramsAreZeroFilled)
 
     hipFileStatsLevel2_t out{};
     ASSERT_EQ(hipFileGetStatsL2(&out), HIPFILE_SUCCESS);
-    for (size_t i = 0; i < 32; ++i) {
-        EXPECT_EQ(out.read_size_kb_hist[i], 0u) << "read_size_kb_hist[" << i << "] should be zero";
-        EXPECT_EQ(out.write_size_kb_hist[i], 0u) << "write_size_kb_hist[" << i << "] should be zero";
+    const std::span read_hist{out.read_size_kb_hist};
+    const std::span write_hist{out.write_size_kb_hist};
+    for (size_t i = 0; i < read_hist.size(); ++i) {
+        EXPECT_EQ(read_hist[i], 0u) << "read_size_kb_hist[" << i << "] should be zero";
+    }
+    for (size_t i = 0; i < write_hist.size(); ++i) {
+        EXPECT_EQ(write_hist[i], 0u) << "write_size_kb_hist[" << i << "] should be zero";
     }
 }
 
@@ -1288,9 +1292,10 @@ TEST_F(HipFileGetStatsL3, FastpathMapsToNvfsAndFallbackMapsToPosix)
 
 TEST_F(HipFileGetStatsL3, PerGpuUuidPopulated)
 {
-    hipUUID uuid{};
-    for (int i{}; i < HIPFILE_GPU_UUID_LEN; ++i) {
-        uuid.bytes[i] = static_cast<char>(i + 1);
+    hipUUID         uuid{};
+    const std::span uuid_bytes{uuid.bytes};
+    for (size_t i{}; i < uuid_bytes.size(); ++i) {
+        uuid_bytes[i] = static_cast<char>(i + 1);
     }
     EXPECT_CALL(mhip, hipDeviceGetUuid(2)).WillOnce(testing::Return(uuid));
 
@@ -1298,7 +1303,7 @@ TEST_F(HipFileGetStatsL3, PerGpuUuidPopulated)
 
     hipFileStatsLevel3_t out{};
     ASSERT_EQ(hipFileGetStatsL3(&out), HIPFILE_SUCCESS);
-    EXPECT_EQ(std::memcmp(out.per_gpu_stats[2].uuid, uuid.bytes, HIPFILE_GPU_UUID_LEN), 0);
+    EXPECT_TRUE(std::ranges::equal(out.per_gpu_stats[2].uuid, uuid.bytes));
 }
 
 TEST_F(HipFileGetStatsL3, PerGpuUuidZeroFilledOnHipError)
@@ -1315,8 +1320,7 @@ TEST_F(HipFileGetStatsL3, PerGpuUuidZeroFilledOnHipError)
 
     hipFileStatsLevel3_t out{};
     ASSERT_EQ(hipFileGetStatsL3(&out), HIPFILE_SUCCESS);
-    const char zero[HIPFILE_GPU_UUID_LEN]{};
-    EXPECT_EQ(std::memcmp(out.per_gpu_stats[0].uuid, zero, HIPFILE_GPU_UUID_LEN), 0);
+    EXPECT_TRUE(std::ranges::all_of(out.per_gpu_stats[0].uuid, [](char c) { return c == 0; }));
 }
 
 TEST_F(HipFileGetStatsL3, PerGpuUnalignedCountsPopulated)

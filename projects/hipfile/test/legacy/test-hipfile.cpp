@@ -9,6 +9,7 @@
  * set up.
  */
 
+#include "hipfile-span.h"
 #include "hipfile.h"
 
 #include <hip/hip_runtime_api.h>
@@ -19,6 +20,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <format>
+#include <iostream>
+#include <span>
+#include <string>
 #include <unistd.h>
 #include <sys/stat.h>
 
@@ -42,19 +47,20 @@ void static print_drv_props(hipFileDriverProps_t hipfile_props)
 int
 main(int argc, char *argv[])
 {
-    hipFileHandle_t fh_in;
-    hipFileHandle_t fh_out;
-    hipFileDescr_t  fd_in;
-    hipFileDescr_t  fd_out;
-    hipFileError_t  err;
-    const char     *fpath_out;
-    const char     *fpath_in;
-    struct stat     fstat_in;
-    size_t          file_size; // hip functions use unsigned parameters
-    ssize_t         bytes_written;
-    ssize_t         bytes_read;
-    void           *dbuf;
-    int             rc = 0;
+    const std::span<char *> args{hipFile::argSpan(argc, argv)};
+    hipFileHandle_t         fh_in;
+    hipFileHandle_t         fh_out;
+    hipFileDescr_t          fd_in{};
+    hipFileDescr_t          fd_out{};
+    hipFileError_t          err;
+    const char             *fpath_out;
+    const char             *fpath_in;
+    struct stat             fstat_in;
+    size_t                  file_size; // hip functions use unsigned parameters
+    ssize_t                 bytes_written;
+    ssize_t                 bytes_read;
+    void                   *dbuf;
+    int                     rc = 0;
 
     // HIP Driver Properties
     int64_t  hipfile_used;
@@ -63,32 +69,30 @@ main(int argc, char *argv[])
     uint64_t start_max_device_cache_size;
     uint64_t start_max_device_pinned_mem_size;
 
-    if (argc != 3) {
-        fprintf(stderr, "Usage: %s FILE_IN FILE_OUT\n", argv[0]);
+    if (args.size() != 3) {
+        std::cerr << std::format("Usage: {} FILE_IN FILE_OUT\n", args.empty() ? "test-hipfile" : args[0]);
         exit(1);
     }
 
-    fpath_in = argv[1];
+    fpath_in = args[1];
     if (stat(fpath_in, &fstat_in)) {
-        fprintf(stderr, "Could not stat %s: %s\n", fpath_in, strerror(errno));
+        std::cerr << std::format("Could not stat {}: {}\n", fpath_in, strerror(errno));
         return 1;
     }
     file_size = static_cast<size_t>(fstat_in.st_size);
 
-    memset(&fd_in, 0, sizeof(hipFileDescr_t));
     fd_in.type      = hipFileHandleTypeOpaqueFD;
     fd_in.handle.fd = open(fpath_in, O_RDONLY | O_DIRECT);
     if (fd_in.handle.fd < 0) {
-        fprintf(stderr, "Could not open %s: %s\n", fpath_in, strerror(errno));
+        std::cerr << std::format("Could not open {}: {}\n", fpath_in, strerror(errno));
         return 1;
     }
 
-    fpath_out = argv[2];
-    memset(&fd_out, 0, sizeof(hipFileDescr_t));
+    fpath_out        = args[2];
     fd_out.type      = hipFileHandleTypeOpaqueFD;
     fd_out.handle.fd = open(fpath_out, O_WRONLY | O_CREAT | O_DIRECT, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
     if (fd_out.handle.fd < 0) {
-        fprintf(stderr, "Could not open %s: %s\n", fpath_out, strerror(errno));
+        std::cerr << std::format("Could not open {}: {}\n", fpath_out, strerror(errno));
         rc = 1;
         goto close_fd_in;
     }
@@ -140,7 +144,7 @@ main(int argc, char *argv[])
     bytes_read = hipFileRead(fh_in, dbuf, file_size, 0, 0);
     if (bytes_read != fstat_in.st_size) {
         fprintf(stderr, "hipFileRead return value: %ld\n", bytes_read);
-        fprintf(stderr, "Errno: %d - %s\n", errno, strerror(errno));
+        std::cerr << std::format("Errno: {} - {}\n", errno, strerror(errno));
         rc = 1;
         goto deregister_dbuf;
     }
@@ -148,7 +152,7 @@ main(int argc, char *argv[])
     bytes_written = hipFileWrite(fh_out, dbuf, file_size, 0, 0);
     if (bytes_written != fstat_in.st_size) {
         fprintf(stderr, "hipFileWrite return value: %ld\n", bytes_written);
-        fprintf(stderr, "Errno: %d - %s\n", errno, strerror(errno));
+        std::cerr << std::format("Errno: {} - {}\n", errno, strerror(errno));
         rc = 1;
         goto deregister_dbuf;
     }
@@ -276,13 +280,13 @@ free_dbuf:
 close_fd_out:
     if (0 != close(fd_out.handle.fd)) {
         rc = 1;
-        fprintf(stderr, "Could not close %s: %s\n", fpath_out, strerror(errno));
+        std::cerr << std::format("Could not close {}: {}\n", fpath_out, strerror(errno));
     }
 
 close_fd_in:
     if (0 != close(fd_in.handle.fd)) {
         rc = 1;
-        fprintf(stderr, "Could not close %s: %s\n", fpath_in, strerror(errno));
+        std::cerr << std::format("Could not close {}: {}\n", fpath_in, strerror(errno));
     }
     return rc;
 }
