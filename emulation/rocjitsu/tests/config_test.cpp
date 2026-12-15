@@ -1665,9 +1665,9 @@ enum class TwoCuLayout {
   /// queue. CU i is on XCD i / 2 and its shader engine i % 2, and takes the
   /// register blocks, LDS and wave slots of index i / 2.
   XcdShaderEngines,
-  /// One XCD whose two shader engines each hold two CUs. CU i is CU i % 2 of
-  /// shader engine i / 2, and takes the register blocks, LDS and wave slots of
-  /// index i / 2.
+  /// One XCD whose two shader engines each hold two CUs in one shader array.
+  /// CU i is CU i % 2 of shader engine i / 2, and takes the register blocks,
+  /// LDS and wave slots of index i / 2.
   ShaderEnginePairs,
 };
 
@@ -1803,9 +1803,15 @@ util::Result build_two_cu_soc(const TwoSpiDispatch &params, TwoCuSoc &out,
              R"(","dst":")" + paths[cu] + R"(.cpl","latency":1,"weight":2},{"src":")" + paths[cu] +
              R"(.req","dst":")" + xcd_path + ".l2.cpl_" + port + R"(","latency":1,"weight":10})";
   }
+  // Shader-array geometry backs the HW_ID CU_ID and WAVE_HW_ID1 WGP_ID reads.
+  // Every shader engine must match it, so only the two-CU engines declare it.
+  const std::string geometry = params.layout == TwoCuLayout::ShaderEnginePairs
+                                   ? R"(,"gpu":{"device":{"num_sdma_engines":0,"num_cu_per_sh":2,)"
+                                     R"("num_shader_arrays_per_engine":1}})"
+                                   : "";
   const std::string json =
       R"({"config_version":1,"max_ticks":100000,"num_threads":1,"vm":{"arch":")" + params.arch +
-      R"("},"topology":{"root":{"name":"soc","type":"soc",
+      R"(")" + geometry + R"(},"topology":{"root":{"name":"soc","type":"soc",
     "children":[{"name":"vram","type":"gpu_memory"},)" +
       xcds + R"(]},"links":[)" + links + "]}}";
 
