@@ -183,6 +183,13 @@ for the other borrowed parts of an `Instruction`.
 
 ### LDS Banks Plugin
 
+The plugin supports gfx950 and gfx1250 only; use a configuration such as
+`configs/gfx950_mi350x.json` or `configs/gfx1250_mi455x.json`. On any other
+target, such as gfx942 or gfx1251, it writes no records and reports no
+warning, so an empty report means either an unsupported target or a kernel
+without DS instructions. Tensor DMA writes to LDS, the main LDS writer in many
+gfx1250 GEMM kernels, are not observed and leave no record.
+
 The LDS banks plugin applies the bank model of a dispatch's code target to
 every DS instruction that addresses LDS in dispatches of gfx950 and gfx1250
 code objects, and reports the cycles each instruction spends at the LDS beyond
@@ -324,6 +331,9 @@ and at 64 dwords apart. On gfx950 the phases and periods come from the
 `SQ_LDS_BANK_CONFLICT` counter, read with `rocprofv3` for one wave64 workgroup
 per dispatch. The counter is nonzero exactly for the pairs that share a phase,
 and also at 32 dwords apart when the period is 32.
+[HipKittens](https://arxiv.org/abs/2511.08083) (Appendix D.2, Table 5) measured
+`ds_read_b64`, `ds_read_b96`, `ds_read_b128` and `ds_write_b64` on MI355X the
+same way; its phases and bank counts agree with the table.
 
 On gfx1250 the per-instruction cost was timed with `s_get_shader_cycles_u64`
 around 256 copies of one DS instruction in each of 16 wave32s. In the lane-pair
