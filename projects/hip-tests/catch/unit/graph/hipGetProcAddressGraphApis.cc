@@ -687,6 +687,8 @@ HIP_TEST_CASE(Unit_hipGetProcAddress_GraphAPIs_KernelNodeSetGetParams) {
  *  - HIP_VERSION >= 6.2
  */
 HIP_TEST_CASE(Unit_hipGetProcAddress_GraphAPIs_KernelNodeSetGetAttribute) {
+  CHECK_COOPERATIVE_LAUNCH_SUPPORT
+
   void* hipGraphKernelNodeSetAttribute_ptr = nullptr;
   void* hipGraphKernelNodeGetAttribute_ptr = nullptr;
 
