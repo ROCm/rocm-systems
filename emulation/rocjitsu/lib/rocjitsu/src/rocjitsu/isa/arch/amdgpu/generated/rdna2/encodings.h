@@ -455,10 +455,7 @@ public:
       modifiers.bank_mask = dpp_bank_mask_;
       modifiers.bound_ctrl = dpp_bound_ctrl_;
       modifiers.fi = dpp_fi_;
-      modifiers.inactive_uses_bound_ctrl =
-          inst_.op == 37 || inst_.op == 39 || (inst_.op >= 42 && inst_.op <= 43) ||
-          inst_.op == 46 || inst_.op == 51 || (inst_.op >= 53 && inst_.op <= 54) ||
-          (inst_.op >= 84 && inst_.op <= 88) || (inst_.op >= 96 && inst_.op <= 97);
+      modifiers.inactive_uses_bound_ctrl = true;
       modifiers.src0 = src_operand(0);
       return;
     }
@@ -494,7 +491,20 @@ public:
                                   sdwa_src1_abs_);
       return;
     }
+    const int dpp_index =
+        int(operand_index) - int(num_dst_ != 0 && src_operands_[0] == dst_operands_[0]);
+    const bool dpp = has_encoded_dpp() && dpp_index >= 0 && dpp_index < 2;
+    const bool absolute = dpp && ((dpp_modifiers_.absolute >> dpp_index) & 1);
+    if (dpp && ((dpp_modifiers_.negate >> dpp_index) & 1)) {
+      out += "-";
+    }
+    if (absolute) {
+      out += "|";
+    }
     Instruction::append_src_operand(out, operand_index);
+    if (absolute) {
+      out += "|";
+    }
   }
   void build_modifiers(std::string &out) const override {
     if (inst_.src0 == amdgpu::SRC_SDWA) {
@@ -557,7 +567,7 @@ public:
       modifiers.bank_mask = dpp_bank_mask_;
       modifiers.bound_ctrl = dpp_bound_ctrl_;
       modifiers.fi = dpp_fi_;
-      modifiers.inactive_uses_bound_ctrl = false;
+      modifiers.inactive_uses_bound_ctrl = true;
       modifiers.src0 = src_operand(0);
       return;
     }
@@ -583,7 +593,20 @@ public:
                                   sdwa_src1_abs_);
       return;
     }
+    const int dpp_index =
+        int(operand_index) - int(num_dst_ != 0 && src_operands_[0] == dst_operands_[0]);
+    const bool dpp = has_encoded_dpp() && dpp_index >= 0 && dpp_index < 2;
+    const bool absolute = dpp && ((dpp_modifiers_.absolute >> dpp_index) & 1);
+    if (dpp && ((dpp_modifiers_.negate >> dpp_index) & 1)) {
+      out += "-";
+    }
+    if (absolute) {
+      out += "|";
+    }
     Instruction::append_src_operand(out, operand_index);
+    if (absolute) {
+      out += "|";
+    }
   }
   void build_modifiers(std::string &out) const override {
     if (inst_.src0 == amdgpu::SRC_SDWA) {
@@ -639,7 +662,7 @@ public:
       modifiers.bank_mask = dpp_bank_mask_;
       modifiers.bound_ctrl = dpp_bound_ctrl_;
       modifiers.fi = dpp_fi_;
-      modifiers.inactive_uses_bound_ctrl = false;
+      modifiers.inactive_uses_bound_ctrl = true;
       modifiers.src0 = src_operand(0);
       return;
     }
@@ -675,7 +698,20 @@ public:
                                   sdwa_src1_abs_);
       return;
     }
+    const int dpp_index =
+        int(operand_index) - int(num_dst_ != 0 && src_operands_[0] == dst_operands_[0]);
+    const bool dpp = has_encoded_dpp() && dpp_index >= 0 && dpp_index < 2;
+    const bool absolute = dpp && ((dpp_modifiers_.absolute >> dpp_index) & 1);
+    if (dpp && ((dpp_modifiers_.negate >> dpp_index) & 1)) {
+      out += "-";
+    }
+    if (absolute) {
+      out += "|";
+    }
     Instruction::append_src_operand(out, operand_index);
+    if (absolute) {
+      out += "|";
+    }
   }
   void build_modifiers(std::string &out) const override {
     if (inst_.src0 == amdgpu::SRC_SDWA) {

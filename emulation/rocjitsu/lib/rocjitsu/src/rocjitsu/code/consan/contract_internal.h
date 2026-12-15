@@ -21,6 +21,9 @@ inline uint64_t selection_bytes(const Manifest &manifest) {
               : 16 + 12 * uint64_t{manifest.excluded_sites.size()});
 }
 
+// Includes the manifest envelope. Call after validating the variable record counts.
+uint64_t manifest_bytes(const Manifest &manifest);
+
 void encode_identity(Encoder &encoder, const ImageIdentity &identity);
 bool decode_identity(Decoder &decoder, ImageIdentity &identity);
 void encode_entry(Encoder &encoder, const EntryFacts &entry);

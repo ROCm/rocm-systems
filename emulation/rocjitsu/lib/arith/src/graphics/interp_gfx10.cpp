@@ -124,12 +124,6 @@ int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32
   if ((flags & RJ_ARITH_FP_INPUT_DENORMALS_F16_MASK) == RJ_ARITH_FP_INPUT_DENORMALS_F16_MASK) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  // gfx1010 FP32 P1/P2 preserve TRAPSTS in the retained Wave32 captures.
-  if constexpr (Qualified && !Unfused && !fused_fp32) {
-    if (reports_fp_status(flags)) {
-      return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-    }
-  }
   // Only P1LV and P2_F16 have an explicit source-2 arithmetic operand.
   // Other stages accept but ignore its otherwise unused modifier fields.
   if constexpr (Op != Stage::P1LV && Op != Stage::P2Half) {

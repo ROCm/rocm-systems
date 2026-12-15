@@ -16,7 +16,7 @@
 
 namespace {
 // Pack one active lane so the existing numerical goldens exercise public APIs.
-// CPU baseline is intentional: SIMD coverage lives in the arithmetic tests.
+// CPU baseline is intentional: CPU-path coverage lives in rj-arith.
 template <typename Float> struct DivisionOperands {
   uint32_t words[4][2][32]{};
   const uint32_t *a[2] = {words[0][0], words[0][1]};

@@ -3,11 +3,9 @@
 
 // Retained MFMA snapshot/observer fixtures now exercise the public integer arithmetic.
 #pragma once
-#include "rj_cpu/rj_cpu.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/mma_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_dense_matrix_exec.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "util/simd_test_hooks.h"
 #include <gtest/gtest.h>
 
 namespace rocjitsu::test {
@@ -22,9 +20,6 @@ void execute(amdgpu::ComputeUnitCore &cu, uint32_t d, uint32_t a, uint32_t b, ui
   auto *wave = cu.wf(0);
   ASSERT_NE(wave, nullptr);
   uint64_t flags = cu.arithmetic_flags() | (clamp ? RJ_ARITH_FP16_OVFL : 0);
-  if (util::force_scalar()) {
-    flags &= ~RJ_CPU_LEVEL_MASK;
-  }
   const unsigned block = cu.arch() == rocjitsu::IsaFamily::Cdna2 ||
                                  (Batch > 1 && (cu.arch() == rocjitsu::IsaFamily::Cdna3 ||
                                                 cu.arch() == rocjitsu::IsaFamily::Cdna4))

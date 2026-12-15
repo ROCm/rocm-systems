@@ -18,12 +18,6 @@ static_assert((uint64_t(ArithmeticSemantics::BitExactStrict) << 16) ==
 static_assert((uint64_t(ArithmeticSemantics::BitExactStrictWithFpStatus) << 16) ==
               RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
 
-// Detect once during CU construction, including construction by static initializers.
-// Instruction execution reads the CU's cached word and never enters this guard.
-uint64_t detected_cpu_flags() {
-  static const uint64_t flags = rj_cpu_init_flags();
-  return flags;
-}
 } // namespace
 
 util::FailureOr<ArithmeticPolicy> parse_arithmetic_policy(std::string_view semantics) {
@@ -52,13 +46,12 @@ const char *arithmetic_semantics_name(ArithmeticSemantics semantics) {
   std::abort();
 }
 
-ArithmeticExecution::ArithmeticExecution(ArithmeticPolicy policy)
-    : flags_(detected_cpu_flags() | (static_cast<uint64_t>(policy.semantics) << 16)) {
-  static_assert(cpu_flags_mask == (RJ_CPU_LEVEL_MASK | RJ_CPU_FEATURES_MASK));
-}
+ArithmeticExecution::ArithmeticExecution(ArithmeticPolicy policy, uint64_t cpu_flags)
+    : configured_cpu_(cpu_flags),
+      flags_(cpu_flags | (static_cast<uint64_t>(policy.semantics) << 16)) {}
 
 void ArithmeticExecution::limit_cpu_level(uint64_t max_level) {
-  flags_ = (flags_ & ~cpu_flags_mask) | rj_arith_limit_cpu_flags(detected_cpu_flags(), max_level);
-  force_scalar_ = max_level == RJ_CPU_BASELINE;
+  flags_ = (flags_ & ~(RJ_CPU_LEVEL_MASK | RJ_CPU_FEATURES_MASK)) |
+           rj_arith_limit_cpu_flags(configured_cpu_, max_level);
 }
 } // namespace rocjitsu::amdgpu

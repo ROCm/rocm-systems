@@ -12,6 +12,7 @@
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/isa_traits.h"
+#include "rocjitsu/vm/amdgpu/cu/instruction_cache.h"
 #include "rocjitsu/vm/amdgpu/cu/instruction_compute_unit_view.h"
 #include "rocjitsu/vm/amdgpu/cu/memory_wait_scoreboard.h"
 #include "rocjitsu/vm/amdgpu/cu/register_allocation.h"
@@ -26,6 +27,7 @@
 #include <array>
 #include <atomic>
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -409,12 +411,17 @@ public:
   void set_drm_shader_addresses(bool enabled) { drm_shader_addresses_ = enabled; }
   /// @brief Address of this instruction in the GPU VM. PM4 indirect branches
   /// leave a raw PC, while DRM maps the high half at sign-extended addresses.
-  uint64_t vm_instruction_pc() const {
-    if (!drm_shader_addresses_ || pc < (uint64_t{1} << 47)) {
-      return pc;
+  uint64_t vm_instruction_pc() const { return vm_instruction_pc(pc); }
+  /// @brief Address in the GPU VM of the instruction at @p instruction_pc of
+  /// this wave, which need not be its current one: a clocked driver fetching
+  /// ahead translates its speculative PCs as the CU's fetch would.
+  uint64_t vm_instruction_pc(uint64_t instruction_pc) const {
+    if (!drm_shader_addresses_ || instruction_pc < (uint64_t{1} << 47)) {
+      return instruction_pc;
     }
     const unsigned bits = cu().arch() == rocjitsu::IsaFamily::Cdna5 ? 57 : 48;
-    return (pc >> (bits - 1)) == 1 ? pc | (~uint64_t{0} << bits) : pc;
+    return (instruction_pc >> (bits - 1)) == 1 ? instruction_pc | (~uint64_t{0} << bits)
+                                               : instruction_pc;
   }
   /// @brief Read nanoseconds from the selected realtime clock.
   uint64_t realtime_timestamp() const;
@@ -807,6 +814,58 @@ public:
   /// Thresholds installed by the current wait instruction.
   const WaitTarget &wait_target() const { return wait_target_; }
 
+  /// @brief Words the encoding of one issued instruction can have: the CU's
+  /// fetch window and the one further word an RDNA1/2 MIMG can need.
+  static constexpr size_t kMaxIssuedEncodingWords =
+      InstructionCache::kFetchBytes / sizeof(uint32_t) + 1;
+
+  /// @brief Start the record of what this wave's next instruction charges
+  /// and executes; see ComputeUnitCore::issue_charges() and
+  /// ComputeUnitCore::issued_instruction().
+  /// @details run_issue_cycle() starts a record for each wave it selects and
+  /// ends it after the cycle. Functional execution starts none, so it copies
+  /// nothing into the record.
+  void begin_issue_record() {
+    recording_issue_ = true;
+    issue_charge_count_ = 0;
+    issued_encoding_words_ = 0;
+  }
+  /// @brief Stop recording, keeping what was recorded.
+  void end_issue_record() { recording_issue_ = false; }
+  /// @brief Whether begin_issue_record() started a record still open.
+  bool recording_issue() const { return recording_issue_; }
+
+  /// @brief The wait counters the memory accesses of this wave's latest
+  /// recorded instruction charged at issue.
+  std::span<const WaitCounterType> issue_charges() const {
+    return {issue_charges_.data(), issue_charge_count_};
+  }
+  /// @brief Record that a memory access of this wave charged @p type at issue.
+  /// @details Does nothing unless a record is open; once full it keeps its
+  /// first entries.
+  void record_issue_charge(WaitCounterType type) {
+    if (recording_issue_ && issue_charge_count_ < issue_charges_.size()) {
+      issue_charges_[issue_charge_count_++] = type;
+    }
+  }
+  /// @brief The PC of this wave's latest recorded instruction; see issued_encoding().
+  uint64_t issued_pc() const { return issued_pc_; }
+  /// @brief The encoding of this wave's latest recorded instruction, as the
+  /// CU's fetch read it at issued_pc().
+  /// @details Empty when the issue stopped before decoding.
+  std::span<const uint32_t> issued_encoding() const {
+    return {issued_encoding_.data(), issued_encoding_words_};
+  }
+  /// @brief Record that the CU decoded @p encoding, fetched at @p instruction_pc,
+  /// to issue it.
+  void record_issued_encoding(uint64_t instruction_pc, std::span<const uint32_t> encoding) {
+    assert(encoding.size() <= issued_encoding_.size() && "an encoding longer than a fetch");
+    issued_pc_ = instruction_pc;
+    issued_encoding_words_ =
+        static_cast<uint8_t>(std::min(encoding.size(), issued_encoding_.size()));
+    std::copy_n(encoding.begin(), issued_encoding_words_, issued_encoding_.begin());
+  }
+
   /// Install the thresholds of the current wait instruction. Unspecified
   /// counters use their no-wait values, even if a previous wait used them.
   void wait_for(WaitTarget target) {
@@ -1142,11 +1201,11 @@ public:
   void complete_flat_memory_violation() {
     trapsts_ |= 1u << 8;
     if ((mode_raw() & (1u << 20)) && !in_trap_handler()) {
-      pending_memory_trap_ = MemoryTrapDelivery::TrapShaderOnly;
+      pending_traps_ |= kMemoryShaderTrap;
     }
   }
   /// A scratch B64 atomic raises an unmaskable aperture violation at VMEM completion.
-  void request_unmaskable_memory_trap() { pending_memory_trap_ = MemoryTrapDelivery::Unmaskable; }
+  void request_unmaskable_memory_trap() { pending_traps_ |= kUnmaskableMemoryTrap; }
 
   /// @brief Write the trap status register.
   void set_trapsts(uint32_t val) { trapsts_ = val; }
@@ -1250,7 +1309,10 @@ public:
   /// on the other waves of the workgroup.
   bool issue_cycle_idle() const;
 
-  bool memory_trap_pending() const { return pending_memory_trap_ != MemoryTrapDelivery::None; }
+  bool alu_trap_pending() const { return pending_traps_ & kAluTrap; }
+  bool memory_trap_pending() const {
+    return pending_traps_ & (kMemoryShaderTrap | kUnmaskableMemoryTrap);
+  }
   bool fatal_exception_pending() const { return fatal_exception_pending_; }
   void set_fatal_exception_pending(bool pending) { fatal_exception_pending_ = pending; }
   bool fatal_exception_cwsr_valid() const { return fatal_exception_cwsr_valid_; }
@@ -1501,7 +1563,7 @@ public:
     pending_alu_causes_ = 0;
     lds_source_read_ = {};
     exec_written_words_ = 0;
-    pending_memory_trap_ = MemoryTrapDelivery::None;
+    pending_traps_ = 0;
     instruction_execution_error_ = InstructionExecutionError::None;
     instruction_execution_error_detail_ = nullptr;
     instruction_execution_error_mnemonic_.clear();
@@ -1543,8 +1605,10 @@ private:
   bool runtime_suspended_ = false;  ///< Queue-suspended by the runtime (queue_percentage 0).
   bool single_step_ = false;        ///< Execute one instruction on resume, then re-stop.
   bool in_trap_handler_ = false;    ///< Executing the configured trap-handler shader.
-  enum class MemoryTrapDelivery : uint8_t { None, TrapShaderOnly, Unmaskable };
-  MemoryTrapDelivery pending_memory_trap_ = MemoryTrapDelivery::None;
+  // A completed ALU operation and an older memory operation can raise traps
+  // before the next instruction issues. The common issue check reads one byte.
+  static constexpr uint8_t kMemoryShaderTrap = 1, kUnmaskableMemoryTrap = 2, kAluTrap = 4;
+  uint8_t pending_traps_ = 0;
   uint8_t prefetch_lines_ = 0;
   uint32_t mode_raw_ = 0;           ///< MODE register state.
   uint32_t pending_alu_causes_ = 0; ///< EXCP causes from the current instruction.
@@ -1758,7 +1822,13 @@ private:
   uint64_t ready_cycle_ = 0;
   uint64_t last_prefetch_line_ = ~uint64_t{0};
   EndReason end_reason_ = EndReason::None;
-  WaitTarget wait_target_; ///< Current s_waitcnt thresholds.
+  WaitTarget wait_target_;                                        ///< Current s_waitcnt thresholds.
+  std::array<WaitCounterType, kMaxIssueCharges> issue_charges_{}; ///< See issue_charges().
+  uint8_t issue_charge_count_ = 0;
+  bool recording_issue_ = false;                                    ///< See begin_issue_record().
+  uint64_t issued_pc_ = 0;                                          ///< See issued_pc().
+  std::array<uint32_t, kMaxIssuedEncodingWords> issued_encoding_{}; ///< See issued_encoding().
+  uint8_t issued_encoding_words_ = 0;
 
   friend class ::rocjitsu::config::Gfx10CheckpointResources;
   friend class ::rocjitsu::config::Gfx10CheckpointScheduler;
