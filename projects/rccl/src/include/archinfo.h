@@ -80,4 +80,10 @@ inline bool rcclFp8DeviceIsFnuz(char const* arch) {
            IsArchMatch(arch, "gfx1201") || IsArchMatch(arch, "gfx1250"));
 }
 
+/* Arches on which the single-node DDA IPC tier (ddaIpcMemHandler) may initialize and be selected:
+ * gfx942 and gfx950, plus gfx120x (Navi4, gfx1200/gfx1201). */
+inline bool rcclDdaIpcArch(char const* arch) {
+  return arch != nullptr && (IsArchMatch(arch, "gfx942") || IsArchMatch(arch, "gfx950") || IsArchMatch(arch, "gfx120"));
+}
+
 #endif // ARCHINFO_H

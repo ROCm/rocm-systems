@@ -1,0 +1,1 @@
+* The single-node DDA IPC tier, which serves AllReduce (Simple and LL one-shot), AllGather, ReduceScatter and AlltoAll for 8-rank, one-process-per-GPU communicators, is now enabled on gfx1200 and gfx1201 (Navi4), as it already was on gfx942 and gfx950. gfx120x uses the gfx942 tuning table until Navi-specific thresholds are measured. No environment variables change.

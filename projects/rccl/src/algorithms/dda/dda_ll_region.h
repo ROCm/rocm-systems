@@ -45,7 +45,7 @@ inline bool ddaLLRegionReady(const ncclComm* comm) {
   if (comm->ddaFabricMemHandler != nullptr) {
     return true;
   }
-  const bool ipcArch = IsArchMatch(comm->archName, "gfx942") || IsArchMatch(comm->archName, "gfx950");
+  const bool ipcArch = rcclDdaIpcArch(comm->archName);
   return ipcArch && comm->ddaIpcMemHandler != nullptr && comm->ddaLLEpochDev != nullptr && comm->ddaLLEpochLen > 0 &&
          comm->nNodes == 1 && comm->nRanks == kDdaNranks;
 }

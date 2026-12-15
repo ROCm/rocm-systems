@@ -1807,7 +1807,7 @@ bool rcclDdaEnabled(const ncclComm* comm, size_t totalBytes, size_t threshold,
   }
   if (IsArchMatch(comm->archName, "gfx1250")) {
     // gfx1250 has no nRanks floor.
-  } else if (IsArchMatch(comm->archName, "gfx942") || IsArchMatch(comm->archName, "gfx950")) {
+  } else if (rcclDdaIpcArch(comm->archName)) {
     if (comm->nRanks < 8) return false;
   } else {
     return false;

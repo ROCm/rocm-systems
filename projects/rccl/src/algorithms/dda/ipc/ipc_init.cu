@@ -53,8 +53,7 @@ bool ddaIpcCommEligible(const ncclComm* comm) {
   if (comm == nullptr) {
     return false;
   }
-  const bool ddaArchSupported =
-    comm->archName != nullptr && (IsArchMatch(comm->archName, "gfx942") || IsArchMatch(comm->archName, "gfx950"));
+  const bool ddaArchSupported = rcclDdaIpcArch(comm->archName);
   return comm->nRanks == kDdaNranks && comm->nNodes == 1 && comm->bootstrap != nullptr && !comm->directMode &&
          !comm->MNNVL && ddaArchSupported;
 }
@@ -68,11 +67,10 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
   // - not using 1 process per GPU
   // - MNNVL (fabric-based P2P)
   // - the arch is not one the DDA algorithm actually runs on. The dispatch path
-  //   (rcclDdaEnabled() in collectives.cc) only enables DDA on gfx942/gfx950; on
-  //   every other arch the algorithm is never selected, so allocating the IPC
-  //   scratch/barrier here is not necessary. On gfx12xx (RDNA4) the
-  //   uncached-memory IPC export fails (hipIpcGetMemHandle -> hipErrorInvalidValue),
-  //   which aborts comm init entirely. Gate init to match dispatch.
+  //   (rcclDdaEnabled() in rccl_wrap.cc) only enables DDA IPC on the arches in
+  //   rcclDdaIpcArch() (archinfo.h); on every other arch the algorithm is never
+  //   selected, so allocating the IPC scratch/barrier here is not necessary.
+  //   Gate init to match dispatch.
   if (!ddaIpcCommEligible(comm)) {
     return ncclSuccess;
   }

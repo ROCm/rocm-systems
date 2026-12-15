@@ -941,5 +941,7 @@ const rcclArchThresholds* rcclGetArchThresholds(const char* gcn, rcclTuningParti
   }
   if (IsArchMatch(gcn, "gfx950")) return &rcclArchThresholds_gfx950;
   if (IsArchMatch(gcn, "gfx942")) return &rcclArchThresholds_gfx942;
+  // gfx120x borrows the gfx942 table until Navi-specific values are tuned.
+  if (IsArchMatch(gcn, "gfx120")) return &rcclArchThresholds_gfx942;
   return nullptr;
 }
