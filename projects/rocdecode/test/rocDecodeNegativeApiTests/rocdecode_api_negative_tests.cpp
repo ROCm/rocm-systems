@@ -634,6 +634,14 @@ int RocDecodeApiNegativeTests::TestInvalidReconfigureDecoder() {
             }
         }
     }
+    // A valid reconfigure must still succeed after the rejected ones. Like any reconfigure, it also releases frame 0.
+    reconfig_params.num_decode_surfaces = decoder_create_info_.num_decode_surfaces;
+    rocdecode_status = rocDecReconfigureDecoder(decoder_handle_, &reconfig_params);
+    if (rocdecode_status != ROCDEC_SUCCESS) {
+        std::cerr << "Reconfigure back to " << decoder_create_info_.num_decode_surfaces << " decode surfaces after the rejected ones: expected ROCDEC_SUCCESS but got "
+                  << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
+        return EXIT_FAILURE;
+    }
 
     return EXIT_SUCCESS;
 }
