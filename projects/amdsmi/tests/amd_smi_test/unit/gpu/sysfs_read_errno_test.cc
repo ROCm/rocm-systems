@@ -33,6 +33,7 @@ constexpr char kFailingReadSource[] = "/proc/self/mem";
 
 // Adds a file to `tree` that opens but fails every read, and returns its path.
 std::string WriteUnreadableFile(const FakeSysfsTree& tree, const std::string& relative_path) {
+  if (tree.root().empty()) return {};  // mkdtemp() failed; do not write into the cwd.
   const fs::path path = fs::path(tree.root()) / relative_path;
   fs::create_directories(path.parent_path());
   fs::create_symlink(kFailingReadSource, path);
@@ -77,12 +78,13 @@ TEST(GpuUnit, ReadSysfsStrReturnsErrnoOfFailedRead) {
   EXPECT_EQ(amd::smi::ReadSysfsStr(path, &value), EIO);
 }
 
-// An empty node is not a failed read.
+// An empty node is not a failed read, even with a stale errno on entry.
 TEST(GpuUnit, ReadSysfsStrReadsEmptyFileAsEmptyString) {
   FakeSysfsTree tree;
   tree.WriteFile("node", "");
 
   std::string value = "unset";
+  errno = EIO;
   EXPECT_EQ(amd::smi::ReadSysfsStr(tree.root() + "/node", &value), 0);
   EXPECT_TRUE(value.empty());
 }
@@ -92,13 +94,16 @@ TEST(GpuUnit, TempMetricReportsErrnoOfFailedSensorRead) {
   FakeGpuWithUnreadableEdgeTemp fake;
 
   int64_t temperature = 0;
-  EXPECT_EQ(amdsmi_get_temp_metric(fake.handle(), AMDSMI_TEMPERATURE_TYPE_EDGE, AMDSMI_TEMP_CURRENT,
-                                   &temperature),
-            amd::smi::rsmi_to_amdsmi_status(amd::smi::ErrnoToRsmiStatus(EIO)));
+  const amdsmi_status_t status = amdsmi_get_temp_metric(fake.handle(), AMDSMI_TEMPERATURE_TYPE_EDGE,
+                                                        AMDSMI_TEMP_CURRENT, &temperature);
+  EXPECT_EQ(status, amd::smi::rsmi_to_amdsmi_status(amd::smi::ErrnoToRsmiStatus(EIO)));
+  EXPECT_NE(status, AMDSMI_STATUS_UNEXPECTED_DATA);
 }
 
 // EOPNOTSUPP, the errno amdgpu answers for a sensor the board lacks, cannot be
 // produced on a plain file, so its status is checked on its own.
 TEST(GpuUnit, UnsupportedSysfsReadErrnoMapsToNotSupported) {
   EXPECT_EQ(amd::smi::ErrnoToRsmiStatus(EOPNOTSUPP), RSMI_STATUS_NOT_SUPPORTED);
+  EXPECT_EQ(amd::smi::rsmi_to_amdsmi_status(RSMI_STATUS_NOT_SUPPORTED),
+            AMDSMI_STATUS_NOT_SUPPORTED);
 }
