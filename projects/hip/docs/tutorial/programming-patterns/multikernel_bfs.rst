@@ -241,13 +241,13 @@ Host-side control loop
         h_over = false;
         hipMemcpy(d_over, &h_over, sizeof(bool), hipMemcpyHostToDevice);
 
-        Kernel1<<<num_blocks, MAX_THREADS_PER_BLOCK>>>(
+        BFS_Kernel<<<num_blocks, MAX_THREADS_PER_BLOCK>>>(
             d_graph_nodes, d_graph_edges, d_graph_mask,
             d_graph_updating_graph_mask, d_graph_visited,
             d_graph_cost, no_of_nodes);
         hipDeviceSynchronize();
 
-        Kernel2<<<num_blocks, MAX_THREADS_PER_BLOCK>>>(
+        BFS_Update<<<num_blocks, MAX_THREADS_PER_BLOCK>>>(
             d_graph_mask, d_graph_updating_graph_mask,
             d_graph_visited, d_over, no_of_nodes);
         hipDeviceSynchronize();
