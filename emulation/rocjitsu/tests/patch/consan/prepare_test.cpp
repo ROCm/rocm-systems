@@ -364,6 +364,47 @@ TEST(ConSanPublication, EarlierRdna4CompatibilityWaitLeavesReleaseUnknown) {
   }
 }
 
+TEST(ConSanPublication, Rdna4KernargStoreBoundsRequireZeroKmThreshold) {
+  const TargetProfile &target = *target_profile("gfx1201");
+  for (const uint32_t wave_size : {32u, 64u}) {
+    SCOPED_TRACE(wave_size);
+    for (const std::string_view fixture : {"publication", "publication_no_release"}) {
+      SCOPED_TRACE(fixture);
+      const std::vector<uint8_t> bytes =
+          test::read_fixture(test::target_fixture_path({"gfx1201", wave_size}, fixture));
+      InputError error;
+      const FailureOr<InputProgram> original =
+          build_input_program(bytes, target, "lds_producer_consumer", error);
+      ASSERT_TRUE(original.succeeded()) << error.message;
+      ASSERT_TRUE(original.value().publication);
+      const InputProgram &program = original.value();
+      const PublicationFacts &publication = *program.publication;
+      ASSERT_EQ(publication.store_base_argument, 8u);
+      ASSERT_EQ(publication.store_extent, 31u);
+      // The entry loads two B64 kernarg pointers before this wait.
+      const size_t wait = program.text_file_offset + program.kernel.entry_text_offset + 16;
+      ASSERT_EQ(wire::read_u32(bytes, wait), 0xbfc70000u); // s_wait_kmcnt 0
+      for (const auto &[encoding, extent] : std::array<std::pair<uint32_t, uint32_t>, 3>{{
+               {0xbf890000u, 31u}, // RDNA4 compatibility s_waitcnt 0 drains KM.
+               {0xbfc70001u, 0u},  // s_wait_kmcnt 1 may leave a load pending.
+               {0xbfc60000u, 0u},  // s_wait_dscnt 0 has no KM field.
+           }}) {
+        SCOPED_TRACE(encoding);
+        std::vector<uint8_t> changed = bytes;
+        wire::write_u32(changed, wait, encoding);
+        const FailureOr<InputProgram> result =
+            build_input_program(changed, target, "lds_producer_consumer", error);
+        ASSERT_TRUE(result.succeeded()) << error.message;
+        ASSERT_TRUE(result.value().publication);
+        EXPECT_EQ(result.value().publication->store_extent, extent);
+        EXPECT_EQ(result.value().publication->store_base_argument, extent ? 8u : 0u);
+        EXPECT_EQ(result.value().publication->possible_stores, publication.possible_stores);
+        EXPECT_EQ(result.value().publication->release, publication.release);
+      }
+    }
+  }
+}
+
 TEST(ConSanPublication, OverwrittenVccCannotProveGlobalStoreBounds) {
   for (const test::TargetMode mode :
        std::array{test::TargetMode{.target = "gfx1250", .wave_size = 32},

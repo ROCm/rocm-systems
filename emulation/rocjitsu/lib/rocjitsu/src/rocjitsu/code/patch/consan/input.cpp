@@ -455,7 +455,7 @@ public:
   RegisterSet defined;
   std::map<unsigned, uint32_t> pending, pointers, offsets;
 
-  void advance(const Instruction &inst, uint32_t wave_size) {
+  void advance(const Instruction &inst, IsaFamily arch, uint32_t wave_size) {
     using namespace cdna5;
     using Op = amdgpu::Operation;
     const InstDefUse effects(inst, wave_size, nullptr, UnknownVgprDefPolicy::ExpandAll);
@@ -489,9 +489,19 @@ public:
                                                           .soffset = OPR_SMEM_OFFSET_NULL})))
         pending[load.sdata] = load.ioffset;
     }
-    if (exact_encoding(inst, build_sopp(kSWaitKmcntSopp))) {
-      pointers.insert(pending.begin(), pending.end());
-      pending.clear();
+    if (!pending.empty()) {
+      bool drains_km = exact_encoding(inst, build_sopp(kSWaitKmcntSopp));
+      if (arch == IsaFamily::Rdna4) {
+        using amdgpu::WaitCounterPolicy;
+        const size_t km_index = WaitCounterPolicy::counter_index(amdgpu::WaitCounterKind::Km);
+        const FailureOr<std::optional<amdgpu::WaitFields>> wait =
+            WaitCounterPolicy::explicit_wait_fields(inst, arch);
+        drains_km = wait.succeeded() && wait.value() && (*wait.value())[km_index] == 0;
+      }
+      if (drains_km) {
+        pointers.insert(pending.begin(), pending.end());
+        pending.clear();
+      }
     }
     kernarg &= !writes(RegClass::SGPR, 0) && !writes(RegClass::SGPR, 1);
     if (inst.num_dst_operands()) {
@@ -1253,7 +1263,7 @@ FailureOr<InputProgram> InputImage::analyze_entry(std::string_view entry, InputE
       for (const Instruction &instruction : block->instructions()) {
         if (instruction.amdgpu_operation() == amdgpu::Operation::GLOBAL_STORE_B32)
           bounded &= state.bound(instruction, argument, extent);
-        state.advance(instruction, program.wave_size);
+        state.advance(instruction, arch, program.wave_size);
         const auto kind = instruction.amdgpu_memory_kind();
         if (kind != amdgpu::MemoryKind::Store && kind != amdgpu::MemoryKind::Atomic)
           continue;

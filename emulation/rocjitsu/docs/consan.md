@@ -668,9 +668,11 @@ It reaches the same consumer branch and retains the peer conflict.
 
 For this profile, preparation can bound B32 global stores whose scalar base
 is an ordinary SGPR pair from a completed B64 load of a naturally aligned kernarg
-pointer slot. The vector byte offset is either
-zero or the initial workitem X shifted right by three (wave32) or four (wave64)
-under lane-zero EXEC. Both halves of wave64 EXEC must identify lane zero alone.
+pointer slot. On gfx1201, any wait with a decoded KM threshold of zero proves
+completion of these loads, including the compatibility `s_waitcnt 0`.
+The vector byte offset is either zero or the initial workitem X shifted right
+by three (wave32) or four (wave64) under lane-zero EXEC. Both halves of wave64
+EXEC must identify lane zero alone.
 Replay checks the aggregate byte range against both observed token addresses
 using the saved pointer argument. An unknown or overlapping range leaves
 the affected cross-phase pair unresolved. Checked nonzero bounds cover at
