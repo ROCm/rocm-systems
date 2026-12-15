@@ -1859,6 +1859,67 @@ TYPED_TEST(CollNetProxyRegBothMicrotest, Reg_CuMemDmaBuf_RegistersByCuMemFdWithF
   EXPECT_EQ(this->net_.regMrs.size(), 1u);
   EXPECT_EQ(this->Tracked().size(), 3u);
 }
+
+// RCCL: a hipMalloc buffer's range export covers its whole buffer object, so offset 0 would register the wrong
+// pages. The HSA export reports the buffer's offset.
+TYPED_TEST(CollNetProxyRegBothMicrotest, Reg_HipMallocBuffer_SkipsTheRangeExport) {
+  ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
+  std::vector<void*> asked;
+  g_ncclIsCuMemPtr = [&asked](void* ptr) {
+    asked.push_back(ptr);
+    return false;
+  };
+  this->UseGdr(/*dmaBuf=*/true);
+  pfn_hsa_amd_portable_export_dmabuf = FakeExportDmaBuf;
+  ASSERT_EQ(this->Reg(), ncclSuccess);
+
+  EXPECT_EQ(asked, std::vector<void*>({this->user_}));
+  EXPECT_TRUE(this->exports_.empty());
+  ASSERT_EQ(this->net_.regMrDmaBufs.size(), 1u);
+  ASSERT_EQ(g_exportedFds.size(), 1u);
+  EXPECT_EQ(this->net_.regMrDmaBufs[0].fd, g_exportedFds[0]);
+  EXPECT_EQ(this->net_.regMrDmaBufs[0].offset, 0x40u);
+  EXPECT_TRUE(this->net_.regMrs.empty());
+  EXPECT_EQ(this->handle_, this->user_);
+}
+
+// RCCL: a cuMem buffer that does not start its mapping skips the range and HSA exports and tries plain regMr, which
+// needs peermem.
+TYPED_TEST(CollNetProxyRegBothMicrotest, Reg_InteriorCuMemBuffer_TriesPlainRegMrOnly) {
+  ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
+  std::vector<std::pair<void*, size_t>> asked;
+  g_ncclCuMemRangeStartsMapping = [&asked](void* ptr, size_t size) {
+    asked.emplace_back(ptr, size);
+    return false;
+  };
+  this->UseGdr(/*dmaBuf=*/true);
+  pfn_hsa_amd_portable_export_dmabuf = FakeExportDmaBuf;
+  ASSERT_EQ(this->Reg(), ncclSuccess);
+
+  EXPECT_EQ(asked, (std::vector<std::pair<void*, size_t>>{{this->user_, sizeof(this->user_)}}));
+  EXPECT_TRUE(this->exports_.empty());
+  EXPECT_TRUE(g_exportedFds.empty());
+  EXPECT_TRUE(this->net_.regMrDmaBufs.empty());
+  ASSERT_EQ(this->net_.regMrs.size(), 1u);
+  EXPECT_EQ(this->net_.regMrs[0].data, this->user_);
+  EXPECT_EQ(this->handle_, this->user_);
+}
+
+// RCCL: when that regMr fails, as without peermem, the buffer stays unregistered and the call still succeeds.
+TYPED_TEST(CollNetProxyRegBothMicrotest, Reg_InteriorCuMemBuffer_RegMrFails_StaysUnregistered) {
+  ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
+  g_ncclCuMemRangeStartsMapping = [](void*, size_t) { return false; };
+  this->UseGdr(/*dmaBuf=*/true);
+  pfn_hsa_amd_portable_export_dmabuf = FakeExportDmaBuf;
+  this->net_.regMrResult = ncclSystemError;
+  ASSERT_EQ(this->Reg(), ncclSuccess);
+
+  EXPECT_TRUE(this->exports_.empty());
+  EXPECT_TRUE(g_exportedFds.empty());
+  EXPECT_EQ(this->net_.regMrs.size(), 1u);
+  EXPECT_EQ(this->handle_, nullptr);
+  EXPECT_TRUE(this->Tracked().empty());
+}
 #endif
 
 TYPED_TEST(CollNetProxyRegBothMicrotest, Dereg_TrackedHandle_DeregistersAndForgetsOnlyIt) {

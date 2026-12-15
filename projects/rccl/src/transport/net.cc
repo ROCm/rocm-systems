@@ -1448,10 +1448,9 @@ static ncclResult_t sendProxyConnect(struct ncclProxyConnection* connection, str
         // memory fails ("Bad address") and corrupts VMM state, so ibv_reg_dmabuf_mr
         // must be used instead.
         if (ncclCuMemEnable()) {
-          CUCHECK(cuMemGetHandleForAddressRange(
-            (void*)&map->mems[NCCL_NET_MAP_DEVMEM].dmaBufFd, (CUdeviceptr)map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr,
-            map->mems[NCCL_NET_MAP_DEVMEM].size, CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
-            getHandleForAddressRangeFlags(resources->useGdr)));
+          CUCHECK(ncclCuMemGetDmaBufFd(
+            &map->mems[NCCL_NET_MAP_DEVMEM].dmaBufFd, (CUdeviceptr)map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr,
+            map->mems[NCCL_NET_MAP_DEVMEM].size, getHandleForAddressRangeFlags(resources->useGdr)));
         }
 #endif
       } else {
@@ -1520,9 +1519,8 @@ static ncclResult_t sendProxyConnect(struct ncclProxyConnection* connection, str
                                                      map->mems[NCCL_NET_MAP_DEVMEM].dmaBufFd, &resources->mhandles[p]));
         } else {
           int dmabuf_fd;
-          CUCHECK(cuMemGetHandleForAddressRange((void*)&dmabuf_fd, (CUdeviceptr)resources->buffers[p],
-                                                resources->buffSizes[p], CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
-                                                getHandleForAddressRangeFlags(resources->useGdr)));
+          CUCHECK(ncclCuMemGetDmaBufFd(&dmabuf_fd, (CUdeviceptr)resources->buffers[p], resources->buffSizes[p],
+                                       getHandleForAddressRangeFlags(resources->useGdr)));
           ncclResult_t dmaBufRegRes =
             proxyState->ncclNet->regMrDmaBuf(resources->netSendComm, resources->buffers[p], resources->buffSizes[p], type,
                                              0ULL, dmabuf_fd, &resources->mhandles[p]);
@@ -1710,10 +1708,9 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
         // Get DMA-BUF fd for cuMem VMM allocations. Required even when DMA-BUF is
         // globally disabled to avoid ibv_reg_mr on VMM memory.
         {
-          CUCHECK(cuMemGetHandleForAddressRange(
-            (void*)&map->mems[NCCL_NET_MAP_DEVMEM].dmaBufFd, (CUdeviceptr)map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr,
-            map->mems[NCCL_NET_MAP_DEVMEM].size, CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
-            getHandleForAddressRangeFlags(resources->useGdr)));
+          CUCHECK(ncclCuMemGetDmaBufFd(
+            &map->mems[NCCL_NET_MAP_DEVMEM].dmaBufFd, (CUdeviceptr)map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr,
+            map->mems[NCCL_NET_MAP_DEVMEM].size, getHandleForAddressRangeFlags(resources->useGdr)));
         }
 #endif
       } else {
@@ -1775,9 +1772,8 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
                                                      map->mems[NCCL_NET_MAP_DEVMEM].dmaBufFd, &resources->mhandles[p]));
         } else {
           int dmabuf_fd;
-          CUCHECK(cuMemGetHandleForAddressRange((void*)&dmabuf_fd, (CUdeviceptr)resources->buffers[p],
-                                                resources->buffSizes[p], CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
-                                                getHandleForAddressRangeFlags(resources->useGdr)));
+          CUCHECK(ncclCuMemGetDmaBufFd(&dmabuf_fd, (CUdeviceptr)resources->buffers[p], resources->buffSizes[p],
+                                       getHandleForAddressRangeFlags(resources->useGdr)));
           ncclResult_t dmaBufRegRes =
             proxyState->ncclNet->regMrDmaBuf(resources->netRecvComm, resources->buffers[p], resources->buffSizes[p], type,
                                              0ULL, dmabuf_fd, &resources->mhandles[p]);
@@ -2693,6 +2689,7 @@ static ncclResult_t sendProxyRegBuffer(struct ncclProxyConnection* connection, s
   // The value of ret is ignored
   ncclResult_t ret;
   bool needReg = true;
+  bool midMapping = false;
 
   if (reqSize != sizeof(struct netRegInfo)) {
     WARN("Invalid NET register request size %d, expected %zu", reqSize, sizeof(struct netRegInfo));
@@ -2711,10 +2708,17 @@ static ncclResult_t sendProxyRegBuffer(struct ncclProxyConnection* connection, s
 #if CUDA_VERSION >= 11070 || NCCL_CUMEM_DMABUF_EXPORT_GATE
   int dmabuf_fd = -1;
   /* DMA-BUF support */
-  if (resources->useDmaBuf && ncclCuMemEnable()) {
-    CUCHECKGOTO(cuMemGetHandleForAddressRange((void*)&dmabuf_fd, (CUdeviceptr)info->buffer, info->size,
-                                              CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
-                                              getHandleForAddressRangeFlags(resources->useGdr)),
+  // A range export covers a whole hipMalloc buffer object or cuMem handle, which offset 0 misreads unless the
+  // buffer starts it. The HSA export below reports a hipMalloc buffer's offset. No export reports an offset into
+  // a cuMem mapping, so such a buffer tries plain registration, which needs peermem, and else stays unregistered.
+  bool cuMemBuffer = resources->useDmaBuf && ncclCuMemEnable() && ncclIsCuMemPtr((CUdeviceptr)info->buffer);
+  midMapping = cuMemBuffer && !ncclCuMemRangeStartsMapping((CUdeviceptr)info->buffer, info->size);
+  if (midMapping) {
+    INFO(NCCL_NET | NCCL_REG, "Buffer %p (size %zu) does not start its cuMem mapping: registering it without DMA-BUF",
+         (void*)info->buffer, info->size);
+  } else if (cuMemBuffer) {
+    CUCHECKGOTO(ncclCuMemGetDmaBufFd(&dmabuf_fd, (CUdeviceptr)info->buffer, info->size,
+                                     getHandleForAddressRangeFlags(resources->useGdr)),
                 ret, peermem);
     NCCLCHECKGOTO(proxyState->ncclNet->regMrDmaBuf(resources->netSendComm, (void*)info->buffer, info->size,
                                                    NCCL_PTR_CUDA, 0ULL, dmabuf_fd, &handle),
@@ -2732,7 +2736,7 @@ peermem:
   }
 #endif
 #if defined(__HIP_PLATFORM_AMD__)
-  if (needReg && resources->useDmaBuf && pfn_hsa_amd_portable_export_dmabuf) {
+  if (needReg && !midMapping && resources->useDmaBuf && pfn_hsa_amd_portable_export_dmabuf) {
     if (ncclHsaRegMrDmaBuf(proxyState->ncclNet->regMrDmaBuf, resources->netSendComm, (void*)info->buffer, info->size,
                            NCCL_PTR_CUDA, &handle)) {
       needReg = false;
@@ -2777,6 +2781,7 @@ static ncclResult_t recvProxyRegBuffer(struct ncclProxyConnection* connection, s
   // The value of ret is ignored
   ncclResult_t ret;
   bool needReg = true;
+  bool midMapping = false;
 
   if (reqSize != sizeof(struct netRegInfo)) {
     WARN("Invalid NET register request size %d, expected %zu", reqSize, sizeof(struct netRegInfo));
@@ -2795,10 +2800,17 @@ static ncclResult_t recvProxyRegBuffer(struct ncclProxyConnection* connection, s
 #if CUDA_VERSION >= 11070 || NCCL_CUMEM_DMABUF_EXPORT_GATE
   int dmabuf_fd = -1;
   /* DMA-BUF support */
-  if (resources->useDmaBuf && ncclCuMemEnable()) {
-    CUCHECKGOTO(cuMemGetHandleForAddressRange((void*)&dmabuf_fd, (CUdeviceptr)info->buffer, info->size,
-                                              CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
-                                              getHandleForAddressRangeFlags(resources->useGdr)),
+  // A range export covers a whole hipMalloc buffer object or cuMem handle, which offset 0 misreads unless the
+  // buffer starts it. The HSA export below reports a hipMalloc buffer's offset. No export reports an offset into
+  // a cuMem mapping, so such a buffer tries plain registration, which needs peermem, and else stays unregistered.
+  bool cuMemBuffer = resources->useDmaBuf && ncclCuMemEnable() && ncclIsCuMemPtr((CUdeviceptr)info->buffer);
+  midMapping = cuMemBuffer && !ncclCuMemRangeStartsMapping((CUdeviceptr)info->buffer, info->size);
+  if (midMapping) {
+    INFO(NCCL_NET | NCCL_REG, "Buffer %p (size %zu) does not start its cuMem mapping: registering it without DMA-BUF",
+         (void*)info->buffer, info->size);
+  } else if (cuMemBuffer) {
+    CUCHECKGOTO(ncclCuMemGetDmaBufFd(&dmabuf_fd, (CUdeviceptr)info->buffer, info->size,
+                                     getHandleForAddressRangeFlags(resources->useGdr)),
                 ret, peermem);
     NCCLCHECKGOTO(proxyState->ncclNet->regMrDmaBuf(resources->netRecvComm, (void*)info->buffer, info->size,
                                                    NCCL_PTR_CUDA, 0ULL, dmabuf_fd, &handle),
@@ -2816,7 +2828,7 @@ peermem:
   }
 #endif
 #if defined(__HIP_PLATFORM_AMD__)
-  if (needReg && resources->useDmaBuf && pfn_hsa_amd_portable_export_dmabuf) {
+  if (needReg && !midMapping && resources->useDmaBuf && pfn_hsa_amd_portable_export_dmabuf) {
     if (ncclHsaRegMrDmaBuf(proxyState->ncclNet->regMrDmaBuf, resources->netRecvComm, (void*)info->buffer, info->size,
                            NCCL_PTR_CUDA, &handle)) {
       needReg = false;

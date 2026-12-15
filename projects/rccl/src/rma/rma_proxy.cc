@@ -126,8 +126,7 @@ static ncclResult_t getDmaBufFd(void* addr, size_t length, int* fd, bool sym_buf
   ALIGN_SIZE(alignedSize, hostPageSize);
 #if NCCL_CUMEM_DMABUF_EXPORT_GATE
   if (ncclCuMemEnable() && sym_buffer) {
-    CUCHECK(cuMemGetHandleForAddressRange((void*)fd, (CUdeviceptr)addr, alignedSize,
-                                          CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD, 0));
+    CUCHECK(ncclCuMemGetDmaBufFd(fd, (CUdeviceptr)addr, alignedSize, 0));
   } else
 #endif
   {

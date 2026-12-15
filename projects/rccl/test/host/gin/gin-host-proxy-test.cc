@@ -139,6 +139,13 @@ gdr_t ncclGdrCopy = nullptr;
 #include "fakes/param_redirect.h"
 // src/misc/rocmwrap.cc's param, which fakes/rocmwrap_fakes.cc does not define yet.
 NCCL_PARAM(DmaBufEnable, "DMABUF_ENABLE", 1);
+#if NCCL_CUMEM_DMABUF_EXPORT_GATE
+// rocmwrap.cc's wrapper as on a runtime with a fresh fd per export: the export's own fd.
+hipError_t ncclCuMemGetDmaBufFd(int* fd, hipDeviceptr_t ptr, size_t size, unsigned long long flags) {
+  *fd = -1;
+  return hipMemGetHandleForAddressRange(fd, ptr, size, hipMemRangeHandleTypeDmaBufFd, flags);
+}
+#endif
 // CreateContext's error paths destroy the partial context; Create() records its host allocations to check that
 // none survives a failure (and to release any that would, so one leak cannot cascade into later tests).
 namespace {

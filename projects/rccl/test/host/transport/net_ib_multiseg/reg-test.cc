@@ -442,6 +442,28 @@ TEST_F(NetIbMsegRegRangeMicrotest, RegMrDmaBuf_ThreeSegmentRangeSizesTheHandleFr
   ExpectEveryFdClosed();
 }
 
+// A segment's fd covers the whole handle mapped at its base, so a range that starts inside a mapping registers its
+// first page at that page's offset in the fd. Later segments start their mappings.
+TEST_F(NetIbMsegRegRangeMicrotest, RegMrDmaBuf_InteriorStartRegistersAtTheOffsetInTheHandle) {
+  constexpr uintptr_t kHead = 0x1100;
+  std::vector<uint64_t> offsets;
+  std::array<ibv_mr, 2> mrs{};
+  ScopedHook reg(g_ibvRegDmabufMr, [&](ibv_mr** out, ibv_pd*, uint64_t offset, size_t, uint64_t, int, int) {
+    *out = &mrs[offsets.size()];
+    offsets.push_back(offset);
+    return ncclSuccess;
+  });
+  ScopedHook dereg(g_ibvDeregMr, [](ibv_mr*) { return ncclSuccess; });
+  void* handle = nullptr;
+
+  ASSERT_EQ(IbMsegRegMrDmaBuf(&comm_, reinterpret_cast<void*>(kRangeBase + kHead), 2 * kRangeSegment - kHead,
+                              NCCL_PTR_CUDA, /*flags=*/0, /*fd=*/-1, &handle),
+            ncclSuccess);
+  EXPECT_EQ(offsets, (std::vector<uint64_t>{0x1000, 0}));
+  EXPECT_EQ(IbMsegDeregMr(&comm_, handle), ncclSuccess);
+  ExpectEveryFdClosed();
+}
+
 // A host VMM range reports base 0, so each segment runs segSize bytes from where the walk stands.
 TEST_F(NetIbMsegRegRangeMicrotest, RegMrDmaBuf_BaseZeroRangeStepsBySegmentSize) {
   ScopedHook<hipError_t(hipDeviceptr_t*, size_t*, hipDeviceptr_t)> hostRange(

@@ -265,6 +265,46 @@ TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_TwoSegments_UsesPublishedOwnerFd) {
   close(ownerFd);
 }
 
+// A segment's fd covers the whole handle mapped at its base, so a window that starts inside a mapping registers
+// its first page at that page's offset in the fd. Later segments start their mappings.
+TEST_F(NetIbMsegGinMicrotest, RegMrSymDmaBuf_InteriorStart_RegistersAtTheOffsetInTheHandle) {
+  constexpr uintptr_t kHead = 0x1100;
+  GinTwoSegmentScene scene;
+  ScopedHook ranges(g_hipMemGetAddressRange, AlignedSegmentRanges());
+  std::vector<uintptr_t> exported;
+  ScopedHook exportFd(g_hipMemGetHandleForAddressRange, [&exported](void* handle, hipDeviceptr_t ptr, size_t,
+                                                                     hipMemRangeHandleType, unsigned long long) {
+    exported.push_back(reinterpret_cast<uintptr_t>(ptr));
+    *static_cast<int*>(handle) = open("/dev/null", O_RDONLY);
+    return hipSuccess;
+  });
+  std::vector<std::pair<uintptr_t, uint64_t>> regs;
+  std::array<ibv_mr, 2> mrs{};
+  std::array<IbMsegMrHandle, 2> ibHandles{};
+  ScopedHook regMrDmaBuf(g_ginRegMrDmaBuf, [&](void*, void* data, size_t, int, uint64_t offset, int, uint64_t,
+                                               void** handle) {
+    const size_t i = regs.size();
+    regs.emplace_back(reinterpret_cast<uintptr_t>(data), offset);
+    ibHandles[i].mrs[0] = &mrs[i];
+    *handle = &ibHandles[i];
+    return ncclSuccess;
+  });
+  ScopedHook gather(g_ginCollAllGather, CopyGather);
+  ScopedHook deregMr(g_ginNetDeregMr, [](void*, void*) { return ncclSuccess; });
+  GinSegLocations locations([](uintptr_t) { return false; });
+  void* handle = nullptr;
+
+  ASSERT_EQ(rcclRmaIbProxyRegMrSymDmaBuf(&scene.coll, reinterpret_cast<void*>(GinTwoSegmentScene::kSegBase + kHead),
+                                         2 * GinTwoSegmentScene::kSegBytes - kHead, NCCL_PTR_CUDA, 0, -1, 0, &handle),
+            ncclSuccess);
+  ASSERT_EQ(regs.size(), 2u);
+  EXPECT_EQ(exported, (std::vector<uintptr_t>{GinTwoSegmentScene::kSegBase + 0x1000,
+                                              GinTwoSegmentScene::kSegBase + GinTwoSegmentScene::kSegBytes}));
+  EXPECT_EQ(regs[0], std::make_pair(GinTwoSegmentScene::kSegBase + kHead, uint64_t{0x1000}));
+  EXPECT_EQ(regs[1], std::make_pair(GinTwoSegmentScene::kSegBase + GinTwoSegmentScene::kSegBytes, uint64_t{0}));
+  ASSERT_EQ(rcclRmaIbProxyDeregMrSym(&scene.coll, handle), ncclSuccess);
+}
+
 // The builder has no segment cap: keys come from the window this transfer touches, bounded by maxWr.
 TEST_F(NetIbMsegGinMicrotest, BuildSegmentedWrs_ResolvesKeysOverTheTouchedWindowOnly) {
   constexpr int kSeg = 24;

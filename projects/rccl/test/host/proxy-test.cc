@@ -2833,7 +2833,10 @@ class ProxyUdsFdServiceMicrotest : public ProxyUdsServiceMicrotest {
 TEST_F(ProxyUdsFdServiceMicrotest, GetFd_ExportsTheHandleAndSendsTheFdBack) {
   Hdr(ncclProxyMsgGetFd, 0xbeef, (void*)0x40);
   g_ipc.recvFd = 12;
+  g_cuMemExportPosixFdCalls = 0;
   ASSERT_EQ(proxyUDSRecvReq(&ps_, 0), ncclSuccess);
+  // Pins the ncclCuMemExportPosixFd wrapper: a direct export would leave this at 0.
+  EXPECT_EQ(g_cuMemExportPosixFdCalls, 1);
   EXPECT_EQ(g_ipc.closedFds, (std::vector<ncclIpcFd>{12, 77}));  // the dummy request fd, then the exported fd
   EXPECT_EQ(g_ipc.lastInitRank, 1);
   EXPECT_EQ(g_ipc.lastInitHash, 0x41u);
@@ -2844,11 +2847,42 @@ TEST_F(ProxyUdsFdServiceMicrotest, GetFd_ExportsTheHandleAndSendsTheFdBack) {
   EXPECT_EQ(g_ipc.closes, 1);
 }
 
+// The requester blocks in recvmsg until a reply, so a failed export still replies, without a descriptor.
+TEST_F(ProxyUdsFdServiceMicrotest, GetFd_FailedExportRepliesWithoutAnFd) {
+  Hdr(ncclProxyMsgGetFd, 0xbeef, (void*)0x40);
+  g_ipc.recvFd = 12;
+  g_cuMemExportPosixFdResult = ncclSystemError;
+  g_cuMemExportPosixFdCalls = 0;
+  EXPECT_EQ(proxyUDSRecvReq(&ps_, 0), ncclSystemError);
+  EXPECT_EQ(g_cuMemExportPosixFdCalls, 1);
+  ASSERT_EQ(g_ipc.sent.size(), 1u);
+  EXPECT_EQ(g_ipc.sent[0].fd, NCCL_INVALID_IPC_FD);
+  EXPECT_EQ(g_ipc.sent[0].rank, 2);
+  EXPECT_EQ(g_ipc.sent[0].hash, 0x40u);
+  EXPECT_EQ(g_ipc.closes, 1);
+  EXPECT_EQ(g_ipc.closedFds, (std::vector<ncclIpcFd>{12}));  // only the dummy request fd
+}
+
+// A cached-fd dup can take the last free fd, so the reply socket must already be open when the export runs.
+TEST_F(ProxyUdsFdServiceMicrotest, GetFd_OpensTheReplySocketBeforeExporting) {
+  Hdr(ncclProxyMsgGetFd, 0xbeef, (void*)0x40);
+  g_ipc.recvFd = 12;
+  ASSERT_EQ(proxyUDSRecvReq(&ps_, 0), ncclSuccess);
+  EXPECT_EQ(g_ipcInitsAtExport, 1);
+
+  g_cuMemExportPosixFdCalls = 0;
+  g_ipc.initResult = ncclSystemError;
+  EXPECT_EQ(proxyUDSRecvReq(&ps_, 0), ncclSystemError);
+  EXPECT_EQ(g_cuMemExportPosixFdCalls, 0) << "no fd may be taken when no reply can be sent";
+}
+
 TEST_F(ProxyUdsFdServiceMicrotest, GetFd_ExportInitSendCloseAndFdCloseFailures) {
   Hdr(ncclProxyMsgGetFd, 1, (void*)0x40);
   g_hipExportResult = hipErrorInvalidValue;
   EXPECT_EQ(proxyUDSRecvReq(&ps_, 0), ncclUnhandledCudaError);
   EXPECT_TRUE(ProxyLogged(NCCL_LOG_WARN, "HIP failure '[hip_fake] stub error'"));
+  ASSERT_EQ(g_ipc.sent.size(), 1u);
+  EXPECT_EQ(g_ipc.sent[0].fd, NCCL_INVALID_IPC_FD);
   g_hipExportResult = hipSuccess;
   g_ipc.initResult = ncclSystemError;
   EXPECT_EQ(proxyUDSRecvReq(&ps_, 0), ncclSystemError);
