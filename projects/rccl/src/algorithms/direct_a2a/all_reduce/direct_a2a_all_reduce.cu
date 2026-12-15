@@ -261,7 +261,9 @@ bool rcclDirectA2aAllReduceEligible(ncclComm* comm, size_t count, ncclDataType_t
   if (comm == nullptr || comm->bootstrap == nullptr || comm->directA2aScratch == nullptr) return false;
   // The standalone path launches its local reduction immediately after the
   // internal P2P group completes, which requires synchronous group completion.
-  if (!comm->config.blocking) return false;
+  // allRanksBlocking, agreed at init, and not the rank-local config.blocking: a blocking rank taking this path
+  // would post send/recv that a non-blocking peer, left on the standard AllReduce, never matches.
+  if (!comm->allRanksBlocking) return false;
   if (!IsArchMatch(comm->archName, "gfx1151")) return false;
   if (comm->nRanks < RCCL_DIRECT_A2A_MIN_RANKS || comm->nRanks > RCCL_DIRECT_A2A_MAX_RANKS ||
       comm->nNodes != comm->nRanks || comm->minLocalRanks != 1 || comm->maxLocalRanks != 1) {

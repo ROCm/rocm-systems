@@ -30,7 +30,7 @@ struct DirectA2aTestComm {
     comm_.bootstrap = &bootstrapPlaceholder_;
     comm_.minLocalRanks = 1;
     comm_.maxLocalRanks = 1;
-    comm_.config.blocking = 1;
+    comm_.allRanksBlocking = true;
     comm_.directA2aScratch = reinterpret_cast<void*>(0x1000);
     setRanks(RCCL_DIRECT_A2A_MAX_RANKS);
   }
@@ -212,8 +212,11 @@ TEST_F(DirectA2aAllReduceEligibilityTest, RejectsWrongArchitecture) {
   EXPECT_FALSE(rcclDirectA2aAllReduceEligible(&comm_, 256, ncclFloat32, ncclSum));
 }
 
+// A rank that is itself blocking still has to stay off the path when any peer is not: allRanksBlocking is the
+// agreed value, config.blocking is only this rank's.
 TEST_F(DirectA2aAllReduceEligibilityTest, RejectsNonBlockingCommunicator) {
-  comm_.config.blocking = 0;
+  comm_.allRanksBlocking = false;
+  comm_.config.blocking = 1;
   EXPECT_FALSE(rcclDirectA2aAllReduceEligible(&comm_, 256, ncclFloat32, ncclSum));
 }
 
