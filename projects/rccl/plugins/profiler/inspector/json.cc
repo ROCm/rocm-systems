@@ -89,10 +89,9 @@ FILE* jsonOpenOutputFile(const char* outfile, bool append) {
   }
 
   if (created) {
-    if (fchmod(fd, 0644) != 0) {
-      jsonCloseKeepingErrno(fd);
-      return NULL;
-    }
+    // O_EXCL already rules out group/other write, so widening to 0644 is
+    // best effort: if it fails the file is only narrower, never wider.
+    if ((st.st_mode & 07777) != 0644) (void)fchmod(fd, 0644);
   } else {
     if (st.st_nlink != 1 || st.st_uid != geteuid()) {
       jsonCloseKeepingErrno(fd);
