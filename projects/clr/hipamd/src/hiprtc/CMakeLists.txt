@@ -16,7 +16,7 @@ if(BUILD_SHARED_LIBS)
   add_library(hiprtc SHARED)
   target_compile_definitions(hiprtc PRIVATE BUILD_SHARED_LIBS)
   # Windows doesn't have a strip utility, so CMAKE_STRIP won't be set.
-  if((CMAKE_BUILD_TYPE STREQUAL "Release") AND NOT ("${CMAKE_STRIP}" STREQUAL ""))
+  if((CMAKE_BUILD_TYPE STREQUAL "Release") AND NOT ("${CMAKE_STRIP}" STREQUAL "") AND NOT BUILD_CODE_COVERAGE)
     add_custom_command(TARGET hiprtc POST_BUILD COMMAND ${CMAKE_STRIP} $<TARGET_FILE:hiprtc>)
   endif()
 else()
