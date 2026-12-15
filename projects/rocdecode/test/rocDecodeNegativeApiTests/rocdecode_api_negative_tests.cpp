@@ -154,6 +154,78 @@ int RocDecodeApiNegativeTests::TestInvalidCreateDecoder() {
         }
     }
 
+    // Scenario 9: num_decode_surfaces must be 1 to 255. A larger count must fail before any surface is created, even
+    // UINT32_MAX; 256 is tried first, so a library without the check fails there instead of allocating UINT32_MAX
+    // surfaces. Creating with 255 and reconfiguring to 255 must succeed. The decoders are HEVC 8-bit 4:2:0 at the minimum
+    // coded size in the caps (at least 64x64), to keep 255 surfaces small; TestInvalidReconfigureDecoder checks that
+    // reconfigure rejects larger counts. The decoders use their own handles, and decoder_handle_ may still hold a handle
+    // destroyed above, so clear it, or the destructor would destroy it again if a check below fails.
+    decoder_handle_ = nullptr;
+    RocdecDecodeCaps decode_caps = {};
+    decode_caps.codec_type = rocDecVideoCodec_HEVC;
+    decode_caps.chroma_format = rocDecVideoChromaFormat_420;
+    decode_caps.bit_depth_minus_8 = 0;
+    rocdecode_status = rocDecGetDecoderCaps(&decode_caps);
+    if (rocdecode_status != ROCDEC_SUCCESS) {
+        std::cerr << "HEVC 8-bit 4:2:0: expected ROCDEC_SUCCESS from rocDecGetDecoderCaps but got " << rocDecGetErrorName(rocdecode_status)
+                  << " (" << rocdecode_status << ")" << std::endl;
+        return EXIT_FAILURE;
+    }
+    if (!decode_caps.is_supported) {
+        std::cout << "info: HEVC 8-bit 4:2:0 is not supported, num_decode_surfaces checks skipped" << std::endl;
+    } else {
+        const uint32_t width = decode_caps.min_width > 64 ? decode_caps.min_width : 64;
+        const uint32_t height = decode_caps.min_height > 64 ? decode_caps.min_height : 64;
+        const std::string config_name = "HEVC 8-bit 4:2:0 " + std::to_string(width) + "x" + std::to_string(height);
+        // Creates a decoder with num_decode_surfaces and, if that succeeds and reconfigure_surfaces isn't 0, reconfigures it to
+        // reconfigure_surfaces. Destroys the handle it gets and returns the create's status, or the reconfigure's if it made one.
+        auto create_decoder = [width, height](uint32_t num_decode_surfaces, uint32_t reconfigure_surfaces = 0) {
+            RocDecoderCreateInfo create_info = {};
+            create_info.codec_type = rocDecVideoCodec_HEVC;
+            create_info.chroma_format = rocDecVideoChromaFormat_420;
+            create_info.width = width;
+            create_info.height = height;
+            create_info.max_width = width;
+            create_info.max_height = height;
+            create_info.num_decode_surfaces = num_decode_surfaces;
+            create_info.num_output_surfaces = 1;
+            create_info.output_format = rocDecVideoSurfaceFormat_Native;
+            rocDecDecoderHandle handle = nullptr;
+            rocDecStatus status = rocDecCreateDecoder(&handle, &create_info);
+            if (status == ROCDEC_SUCCESS && reconfigure_surfaces != 0) {
+                RocdecReconfigureDecoderInfo reconfig_params = {};
+                reconfig_params.width = width;
+                reconfig_params.height = height;
+                reconfig_params.num_decode_surfaces = reconfigure_surfaces;
+                status = rocDecReconfigureDecoder(handle, &reconfig_params);
+            }
+            if (handle != nullptr) {
+                rocDecDestroyDecoder(handle);
+            }
+            return status;
+        };
+        for (uint32_t num_decode_surfaces : {256u, UINT32_MAX}) {
+            rocdecode_status = create_decoder(num_decode_surfaces);
+            if (rocdecode_status != ROCDEC_INVALID_PARAMETER) {
+                std::cerr << config_name << " with " << num_decode_surfaces << " decode surfaces: expected ROCDEC_INVALID_PARAMETER but got "
+                          << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
+                return EXIT_FAILURE;
+            }
+        }
+        rocdecode_status = create_decoder(255);
+        if (rocdecode_status != ROCDEC_SUCCESS) {
+            std::cerr << config_name << " with 255 decode surfaces: expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status)
+                      << " (" << rocdecode_status << ")" << std::endl;
+            return EXIT_FAILURE;
+        }
+        rocdecode_status = create_decoder(1, 255);
+        if (rocdecode_status != ROCDEC_SUCCESS) {
+            std::cerr << config_name << " with 1 decode surface, reconfigured to 255: expected ROCDEC_SUCCESS but got "
+                      << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
+            return EXIT_FAILURE;
+        }
+    }
+
     // Create a valid decoder_handle - This step ensures a valid decoder_handle_ is available for subsequent negative testing of other rocDecode APIs.
     decoder_create_info_.display_rect = {0, 0, 1920, 1080};
     decoder_create_info_.target_width = 1920;
@@ -522,6 +594,45 @@ int RocDecodeApiNegativeTests::TestInvalidReconfigureDecoder() {
     if (rocdecode_status != ROCDEC_NOT_SUPPORTED) {
         std::cerr << "Expected ROCDEC_NOT_SUPPORTED but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
         return EXIT_FAILURE;
+    }
+
+    // Scenario 7: Pass more decode surfaces than the maximum of 255, 256 first and then UINT32_MAX. The call must fail
+    // before it changes the decoder, so the decoder still has its surface afterwards, and frame 0, mapped before the
+    // call, is still mapped. The mapping check is skipped where frame 0 can't be mapped before anything is decoded.
+    reconfig_params.target_width = 0;
+    reconfig_params.target_height = 0;
+    void *dev_mem_ptr[3] = {};
+    uint32_t horizontal_pitch[3] = {};
+    RocdecProcParams vid_postproc_params = {};
+    size_t mapped_size = 0;
+    const bool frame_mapped = rocDecGetVideoFrame(decoder_handle_, 0, dev_mem_ptr, horizontal_pitch, &vid_postproc_params) == ROCDEC_SUCCESS &&
+                              hipMemPtrGetInfo(dev_mem_ptr[0], &mapped_size) == hipSuccess && mapped_size > 0;
+    if (!frame_mapped) {
+        std::cout << "info: frame 0 could not be mapped before decoding, so the mapping check after a rejected reconfigure is skipped" << std::endl;
+    }
+    for (uint32_t num_decode_surfaces : {256u, UINT32_MAX}) {
+        reconfig_params.num_decode_surfaces = num_decode_surfaces;
+        rocdecode_status = rocDecReconfigureDecoder(decoder_handle_, &reconfig_params);
+        if (rocdecode_status != ROCDEC_INVALID_PARAMETER) {
+            std::cerr << "Reconfigure to " << num_decode_surfaces << " decode surfaces: expected ROCDEC_INVALID_PARAMETER but got "
+                      << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
+            return EXIT_FAILURE;
+        }
+        RocdecDecodeStatus decode_status = {};
+        rocdecode_status = rocDecGetDecodeStatus(decoder_handle_, 0, &decode_status);
+        if (rocdecode_status != ROCDEC_SUCCESS) {
+            std::cerr << "rocDecGetDecodeStatus after the rejected reconfigure to " << num_decode_surfaces << " decode surfaces: expected ROCDEC_SUCCESS but got "
+                      << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
+            return EXIT_FAILURE;
+        }
+        if (frame_mapped) {
+            hipError_t hip_status = hipMemPtrGetInfo(dev_mem_ptr[0], &mapped_size);
+            if (hip_status != hipSuccess) {
+                std::cerr << "Frame 0 is no longer mapped after the rejected reconfigure to " << num_decode_surfaces << " decode surfaces: hipMemPtrGetInfo returned "
+                          << hipGetErrorName(hip_status) << " (" << hip_status << ")" << std::endl;
+                return EXIT_FAILURE;
+            }
+        }
     }
 
     return EXIT_SUCCESS;
