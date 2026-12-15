@@ -16,4 +16,6 @@ ROCJITSU_DEFINE_PLUGIN(rocjitsu::plugins::race_detector::RaceDetectorPlugin, "ra
                        "lds_waw":{"type":"boolean","default":false,
                        "description":"Report unordered overlapping LDS writes, regardless of stored values or later reads."},
                        "trace":{"type":"object","optional":true,
-                       "description":"Trace one dispatch and workgroup, with optional event filters."}})")
+                       "description":"Trace one dispatch and workgroup, with optional event filters."},
+                       "lds_flush":{"type":"boolean","default":false,
+                       "description":"On CDNA 5, report a tensor or asynchronous copy of LDS bytes stored by an earlier DS or FLAT write, when no LDS flush is ordered between the write and the copy."}})")

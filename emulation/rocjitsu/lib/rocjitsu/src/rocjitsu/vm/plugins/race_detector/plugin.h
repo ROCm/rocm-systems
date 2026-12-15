@@ -16,6 +16,7 @@
 #include "rocjitsu/vm/plugins/register_hazard_observation.h"
 #include "rocjitsu/vm/plugins/workgroup_trace.h"
 
+#include <atomic>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
@@ -27,6 +28,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -256,6 +258,8 @@ private:
     std::string kernel_symbol{kUnknownKernelIdentity};
     std::set<uint64_t> lds_pcs;
     std::set<RegisterSite> register_sites;
+    /// The kernel's entry address, or 0 when unknown.
+    uint64_t entry_pc = 0;
   };
 
   RaceWavefrontState *get_state(const amdgpu::Wavefront &wf) {
@@ -279,6 +283,24 @@ private:
   std::unordered_map<uint32_t, DispatchReports> dispatch_reports_;
   uint64_t reports_emitted_ = 0;
   uint64_t observations_suppressed_ = 0;
+
+  /// Check gfx1250 copies for a missing LDS flush; set by the "lds_flush" option.
+  bool lds_flush_ = false;
+  /// Set once a workgroup enables the check; only CDNA 5 workgroups do.
+  std::atomic<bool> lds_flush_checked_ = false;
+  uint64_t missing_flush_reports_ = 0;
+  /// (dispatch, copy PC, writer PC) of reported MISSING_FLUSH blocks.
+  std::set<std::tuple<uint32_t, uint64_t, uint64_t>> observed_missing_flush_;
+  /// Report the earlier writes that need a flush before `instruction`, a copy of `bytes`.
+  void check_lds_flush(const amdgpu::Wavefront &wf, const InstructionSnapshot &instruction,
+                       const IntervalSet &bytes);
+  /// Record a DS or FLAT write to LDS for the flush check.
+  ///
+  /// `or_dword` is the dword addressed by all lanes of a DS OR, and `or_lanes` the number of
+  /// lanes; both are unused for another write.
+  void record_lds_flush_write(const amdgpu::Wavefront &wf, const InstructionSnapshot &instruction,
+                              EventId event, const IntervalSet &bytes, bool is_or,
+                              std::optional<int> or_dword, int or_lanes);
 };
 
 } // namespace rocjitsu::plugins::race_detector

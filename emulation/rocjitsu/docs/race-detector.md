@@ -337,6 +337,38 @@ LDS read-after-write and write-after-read checks and register race checks
 remain enabled regardless of this option. The detector continues tracking
 LDS writes for those checks.
 
+## LDS flush reporting
+
+gfx1250 requires an LDS flush between a DS or FLAT store to LDS and a later
+tensor, asynchronous or cluster access to LDS. LLVM inserts the flush before
+each such access under the subtarget feature
+`needs-lds-flush-for-async-lds-access`
+([llvm/llvm-project#250834](https://github.com/llvm/llvm-project/pull/250834)).
+LLVM emits the flush as a `ds_or_b32` of zero from six lanes to one dword,
+followed by `s_wait_dscnt 0`. The check treats a 32-bit DS OR from six or more
+lanes to one dword as a flush once a DS wait has completed it.
+
+With the `lds_flush` option enabled, the plugin reports a tensor or asynchronous copy
+that accesses LDS bytes stored by an earlier DS or FLAT write, when no flush
+is ordered between the write and the copy. A write by the copying wave is
+earlier when it issued before the copy; a write by another wave, when a
+barrier orders it before the copy. A write by another wave that no barrier
+orders before the copy is a race, which the race checks report. A
+flush by the writing wave is ordered after the wave's earlier writes; a flush
+by another wave needs a barrier between the write and the flush. A flush by a
+wave other than the copying wave needs a barrier between the flush and the
+copy. The check applies to CDNA 5. It is off by default; enable it with:
+
+```json
+{ "wait_checking": "on", "require_all_plugins": true, "plugins": { "race": { "lds_flush": true } } }
+```
+
+Each finding is a `MISSING_FLUSH` block ending with `END_MISSING_FLUSH`. Its
+header gives the copy's `pc` and `offset` from the kernel entry, the write's
+`writer_wave`, `writer_pc` and `writer_offset`, and `bytes`, the lowest
+range of bytes shared by the copy and the write. The plugin's summary counts
+the blocks.
+
 ## What this plugin detects
 
 - **VGPR races**: a vector register is read or overwritten by an instruction
@@ -949,6 +981,7 @@ race_detector/
     ├── wave_race_state.h/.cpp  per-wave LDS events and wait-counter resolution
     ├── event_registry.h      append-only event store with prefix trimming
     ├── interval_set.h        half-open byte range tracking for LDS
+    ├── lds_flush.h           LDS writes awaiting a flush before a copy (gfx1250)
     ├── types.h               core enum types and structs
     ├── common_register.h     memory event types and ordering
     └── dim3d.h               3D coordinate helpers
@@ -969,7 +1002,8 @@ Tests are part of the rocjitsu test suite (`emulation/rocjitsu/tests/`):
   for the combined counters before GFX12 and the gfx1250 split counters.
 - `interval_set_tests.cpp` — unit tests for `IntervalSet`.
 - `execution_plugin_race_test.cpp` — drives the plugin's hooks, including
-  tensor DMA transfers, async copies and LDS barrier cells on gfx1250.
+  tensor DMA transfers, async copies, LDS barrier cells and the LDS flush check
+  on gfx1250.
 - `wait_hazard_test.cpp` — wait/readiness tests shared with the core checker.
 - The `race` suite in
   [ROCm/rocjitsu-test-corpus](https://github.com/ROCm/rocjitsu-test-corpus)

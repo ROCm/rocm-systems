@@ -6,6 +6,7 @@
 #include "rocjitsu/vm/plugins/race_detector/core/common_register.h"
 #include "rocjitsu/vm/plugins/race_detector/core/event_registry.h"
 #include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
+#include "rocjitsu/vm/plugins/race_detector/core/lds_flush.h"
 #include "rocjitsu/vm/plugins/race_detector/core/types.h"
 #include "rocjitsu/vm/plugins/race_detector/core/wave_race_state.h"
 #include "util/diagnostic.h"
@@ -271,6 +272,27 @@ public:
   /// Rounds that have not completed, or that a member has yet to wait for.
   size_t openBarrierRounds() const { return openRounds_; }
 
+  // -- LDS flush (gfx1250) --
+
+  /// Track the LDS writes that need a flush before a copy (LdsFlushTracker).
+  void enableLdsFlush() {
+    ldsFlush_.emplace(
+        waveCount(),
+        [this](WaveId accessor, EventId event) { return ldsAccessOrderedBefore(accessor, event); },
+        [this](EventId event) {
+          return !events_.contains(event) || events_.status(event) != EventStatus::ACTIVE;
+        });
+  }
+  /// The flush tracker, or null when enableLdsFlush() was not called.
+  LdsFlushTracker *ldsFlush() { return ldsFlush_ ? &*ldsFlush_ : nullptr; }
+
+  /// Whether the LDS access of `event` is ordered before an access by `accessor`.
+  ///
+  /// For the wave that issued the access, it is ordered once a wait completes it; for another
+  /// wave, once a barrier or an LDS barrier cell orders it. A retired event is ordered for every
+  /// wave.
+  bool ldsAccessOrderedBefore(WaveId accessor, EventId event) const;
+
   /// The most waves a workgroup can have; barrier rounds keep a bit per wave.
   static constexpr int kMaxWaves = 64;
 
@@ -519,6 +541,7 @@ private:
   /// Kept for the life of the workgroup and searched linearly, by each arrival
   /// and by each LDS load once a cell exists: a kernel has a handful.
   std::vector<BarrierCell> cells_;
+  std::optional<LdsFlushTracker> ldsFlush_;
 };
 
 } // namespace rocjitsu::plugins::race_detector
