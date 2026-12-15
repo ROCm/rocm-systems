@@ -1,6 +1,6 @@
 ////////////////////////////////////////////////////////////////////////////////
 //
-// The University of Illinois/NCSA
+// The University of Illinois/NCSa
 // Open Source License (NCSA)
 //
 // Copyright (c) 2014-2026, Advanced Micro Devices, Inc. All rights reserved.
