@@ -433,6 +433,13 @@ GDA provider options
       - ``OFF``
       - Build the AMD Pensando IONIC RDMA provider.
 
+    * - ``GDA_METAROCE``
+      - ``OFF``
+      - Build for the AMD Pensando AINIC in Meta-RoCE mode, which does not
+        support RDMA READ and atomics. Implies ``GDA_IONIC`` and selects the
+        put-only broadcast, alltoall, fcollect and completion barrier. The
+        ``gda_metaroce`` build config sets it.
+
     * - ``GDA_BNXT``
       - ``OFF``
       - Build the Broadcom BNXT RDMA provider.

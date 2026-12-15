@@ -27,6 +27,7 @@
 #cmakedefine BUILD_DEBUG_TRACE_HOST
 #cmakedefine GDA_BNXT
 #cmakedefine GDA_IONIC
+#cmakedefine GDA_METAROCE
 #cmakedefine GDA_MLX5
 #cmakedefine GDA_MUX
 #cmakedefine HAVE_AMDSMI_GPU_FABRIC_INFO
