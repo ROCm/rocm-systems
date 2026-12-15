@@ -627,7 +627,7 @@ FILE* inspectorDumpThread::getOrCreateFileHandle(const char* deviceUuidStr,
   if (needsFlush && deviceFlushEntries[flushIndex].fileHandle) {
     FILE* fp = deviceFlushEntries[flushIndex].fileHandle;
     if (fflush(fp) != 0 || ftruncate(fileno(fp), 0) != 0) {
-      INFO_INSPECTOR("NCCL Inspector: Failed to truncate Prometheus file %s: %s",
+      WARN_INSPECTOR("NCCL Inspector: Failed to truncate Prometheus file %s: %s",
                      filename, strerror(errno));
       fclose(fp);
       deviceFlushEntries[flushIndex].fileHandle = NULL;
@@ -644,7 +644,7 @@ FILE* inspectorDumpThread::getOrCreateFileHandle(const char* deviceUuidStr,
     FILE* file = jsonOpenOutputFile(filename, /*append=*/!needsFlush);
 
     if (!file) {
-      INFO_INSPECTOR("NCCL Inspector: Failed to open Prometheus file %s: %s", filename,
+      WARN_INSPECTOR("NCCL Inspector: Failed to open Prometheus file %s: %s", filename,
                      strerror(errno));
       return NULL;
     }
