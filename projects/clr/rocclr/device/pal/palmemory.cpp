@@ -93,6 +93,20 @@ bool Memory::create(Resource::MemoryType memType, Resource::CreateParams* params
     return false;
   }
 
+  // On an APU PAL accepts more than the KMD can keep resident and the submit fails later.
+  // Fail here instead; the cache counts as free but stays resident, so release it first.
+  if (amd::IS_HIP && dev().settings().apuSystem_ && (memType == Local)) {
+    size_t freeMemory[2] = {};
+    if (dev().globalFreeMemory(freeMemory)) {
+      if (size() + dev().resourceCache().cacheSize() > freeMemory[0] * Ki) {
+        dev().resourceCache().free();
+      }
+      if (size() > freeMemory[0] * Ki) {
+        return false;
+      }
+    }
+  }
+
   do {
     // Assume that allocations will be placed into visible heap when ReBar is enabled
     // Only enable this assumption for small size local buffers
