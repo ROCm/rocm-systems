@@ -4837,7 +4837,11 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
             (arch == rocjitsu::IsaFamily::Cdna5 && provisioned_waves == 0)) {
           return std::nullopt;
         }
-        const uint32_t engines = std::max(scratch_wave_divisor_, scratch_shader_engine_count_);
+        // Waves place their slots with the device's engine count, so one XCC's
+        // share of the ring is divided among that many engines. Each XCC's
+        // slots then stay within the share the runtime sized, whichever XCD
+        // owns the queue.
+        const uint32_t engines = device_scratch_shader_engine_count();
         if (provisioned_waves == 0) {
           return std::nullopt;
         }
@@ -4845,7 +4849,13 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
             arch == rocjitsu::IsaFamily::Cdna5 || arch == rocjitsu::IsaFamily::Rdna3 ||
             arch == rocjitsu::IsaFamily::Rdna3_5 || arch == rocjitsu::IsaFamily::Rdna4;
         if (per_engine) {
-          return provisioned_waves;
+          // WAVES counts the waves of each engine the XCC advertises. With as
+          // many engines as it advertises, each keeps WAVES.
+          const uint64_t waves = uint64_t{provisioned_waves} * scratch_wave_divisor_ / engines;
+          if (waves == 0) {
+            return std::nullopt;
+          }
+          return static_cast<uint32_t>(waves);
         }
         if (provisioned_waves % engines != 0) {
           return std::nullopt;

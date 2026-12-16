@@ -2416,6 +2416,142 @@ TEST(XcdDistributionTest, Cdna5KfdScratchCapIsIndependentOfTheOwningXcd) {
   }
 }
 
+// ROCr sizes a queue's scratch ring for COMPUTE_TMPRING_SIZE.WAVES waves on
+// each XCC, on gfx942, or on each advertised shader engine, on gfx1250. XCD 0
+// here models two shader engines and XCD 1 one, each XCD with two compute
+// units, while each XCC advertises one engine, so a ring of 64 waves of
+// 1 KiB holds 128 KiB. Each XCD runs one wave. Whichever XCD owns the queue,
+// each of the device's two engines takes 32 of each XCC's 64 waves, so XCD
+// 1's first wave starts at 64 KiB. With 64 waves for each of the device's
+// two engines, it would start at 128 KiB, past the ring.
+TEST(XcdDistributionTest, RuntimeScratchStaysInTheRingWhicheverXcdOwnsTheQueue) {
+  for (const IsaFamily arch : {IsaFamily::Cdna3, IsaFamily::Cdna5}) {
+    const bool cdna5 = arch == IsaFamily::Cdna5;
+    SCOPED_TRACE(cdna5 ? "gfx1250" : "gfx942");
+    const std::string compute_unit = R"({"name": "cu0", "type": "compute_unit"})";
+    const std::string json = std::format(
+        R"({{"config_version": 1, "num_threads": 1, "vm": {{"arch": "{1}", "gpu": {{"device":
+      {{"num_sdma_engines": 0}}}}}},
+      "topology": {{"root": {{"name": "soc", "type": "soc", "children": [
+        {{"name": "vram", "type": "gpu_memory"}},
+        {{"name": "xcd0", "type": "xcd", "children": [
+          {{"name": "l2", "type": "l2_cache"}}, {{"name": "cp", "type": "command_processor"}},
+          {{"name": "se0", "type": "shader_engine", "children": [{0}]}},
+          {{"name": "se1", "type": "shader_engine", "children": [{0}]}}]}},
+        {{"name": "xcd1", "type": "xcd", "children": [
+          {{"name": "l2", "type": "l2_cache"}}, {{"name": "cp", "type": "command_processor"}},
+          {{"name": "se0", "type": "shader_engine", "children": [
+            {{"name": "cu[0:2]", "type": "compute_unit"}}]}}]}}]}}, "links": []}}}})",
+        compute_unit, cdna5 ? "cdna5" : "cdna3");
+    const uint32_t wave_size = cdna5 ? kCdna5WavefrontSize : kWavefrontSize;
+    // WAVES, the waves of one XCC and here of its one advertised engine.
+    constexpr uint32_t kWavesPerXcc = 64;
+    constexpr uint32_t kWaveBytes = 1024;
+    constexpr uint32_t kXccs = 2;
+    constexpr size_t kRingBytes = size_t{kXccs} * kWavesPerXcc * kWaveBytes;
+    for (uint32_t owner = 0; owner < kXccs; ++owner) {
+      SCOPED_TRACE(owner);
+      // The fixture's doorbell poller must stop before its backing leaves scope.
+      uint64_t doorbell = 1;
+      XcdDistributionFixture fx;
+      ASSERT_TRUE(test::load_valid_config_from_string(json, fx.loaded, 1));
+      ASSERT_NO_FATAL_FAILURE(fx.initialize_loaded());
+      ASSERT_EQ(fx.soc->num_xcds(), kXccs);
+      ASSERT_EQ(fx.soc->xcd(0)->num_shader_engines(), 2u);
+      ASSERT_EQ(fx.soc->xcd(1)->num_shader_engines(), 1u);
+      for (uint32_t xcd = 0; xcd < kXccs; ++xcd) {
+        fx.soc->xcd(xcd)->command_processor()->set_scratch_wave_divisor(1);
+      }
+      KfdProcess process(7);
+      class Reporter : public amdgpu::MemoryFaultReporter {
+      public:
+        std::atomic_uint faults{0};
+        void report_memory_fault(uint32_t, uint64_t, amdgpu::MemoryFaultCause) override {
+          faults.fetch_add(1, std::memory_order_relaxed);
+        }
+      } reporter;
+      amdgpu::LegacyGpuVmAdapter legacy_vm(fx.soc->gpu_vm(), fx.memory);
+      const amdgpu::AddressSpaceHandle address_space = legacy_vm.register_address_space(
+          process.process_id(), &process.page_table_, &process.page_table_mutex_,
+          process.page_table_generation());
+      ASSERT_TRUE(address_space);
+      ASSERT_TRUE(legacy_vm.set_fault_reporter(address_space, &reporter));
+
+      // Only the ring is mapped; the reservation past it is not.
+      void *const mapping =
+          mmap(nullptr, 2 * kRingBytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      ASSERT_NE(mapping, MAP_FAILED);
+      auto release = [](void *address) { munmap(address, 2 * kRingBytes); };
+      std::unique_ptr<void, decltype(release)> reservation(mapping, release);
+      const uint64_t scratch_va = reinterpret_cast<uint64_t>(reservation.get());
+      std::vector<uint8_t> backing(kRingBytes);
+      process.map_pages(scratch_va, backing.data(), backing.size());
+
+      using namespace rocjitsu::amdhsa;
+      struct alignas(64) Kernel {
+        kernel_descriptor_t kd{};
+        uint32_t endpgm = 0;
+      } kernel;
+      const util::FailureOr<uint32_t> endpgm = build_s_endpgm(arch);
+      ASSERT_TRUE(endpgm.succeeded());
+      kernel.endpgm = endpgm.value();
+      kernel.kd.kernel_code_entry_byte_offset = sizeof(kernel_descriptor_t);
+      kernel.kd.private_segment_fixed_size = kWaveBytes / wave_size;
+      RJ_AMDHSA_BITS_SET(kernel.kd.kernel_code_properties,
+                         KERNEL_CODE_PROPERTY_ENABLE_WAVEFRONT_SIZE32, cdna5);
+      constexpr uint64_t kKernelVa = 0x20000;
+      constexpr uint64_t kRingVa = 0x30000;
+      constexpr uint64_t kQueueVa = 0x40000;
+      alignas(64) std::array<hsa_kernel_dispatch_packet_t, 64> ring{};
+      hsa_kernel_dispatch_packet_t &pkt = ring[0];
+      pkt.header = HSA_PACKET_TYPE_KERNEL_DISPATCH;
+      pkt.setup = 1;
+      pkt.workgroup_size_x = wave_size;
+      pkt.workgroup_size_y = pkt.workgroup_size_z = 1;
+      pkt.grid_size_x = kXccs * wave_size;
+      pkt.grid_size_y = pkt.grid_size_z = 1;
+      pkt.kernel_object = kKernelVa;
+      amd_queue_t queue_desc{};
+      queue_desc.write_dispatch_id = 1;
+      queue_desc.scratch_backing_memory_location = scratch_va;
+      queue_desc.compute_tmpring_size =
+          kWavesPerXcc |
+          ((kWaveBytes / isa_properties(arch).compute_tmpring_wavesize_granule) << 12);
+      process.map_pages(kKernelVa, &kernel, sizeof(kernel));
+      process.map_pages(kRingVa, ring.data(), sizeof(ring));
+      process.map_pages(kQueueVa, &queue_desc, sizeof(queue_desc));
+      amdgpu::ComputeQueueConfig hw{};
+      hw.address_space = address_space;
+      hw.process_id = process.process_id();
+      hw.queue_id = 1;
+      hw.ring_base_va = kRingVa;
+      hw.ring_size = sizeof(ring);
+      hw.read_ptr_va = kQueueVa + offsetof(amd_queue_t, read_dispatch_id);
+      hw.write_ptr_va = kQueueVa + offsetof(amd_queue_t, write_dispatch_id);
+      hw.doorbell_base = &doorbell;
+      hw.doorbell_mode = amdgpu::QueueDoorbellMode::HostPolled;
+      hw.uses_kfd_queue_abi = true;
+      hw.xcd_fanout = true;
+      amdgpu::CommandProcessor *cp = fx.soc->xcd(owner)->command_processor();
+      cp->register_queue(std::move(hw));
+      fx.engine->schedule_event_now(cp->doorbell_event());
+      fx.engine->run();
+
+      EXPECT_EQ(queue_desc.read_dispatch_id, 1u);
+      EXPECT_EQ(reporter.faults.load(std::memory_order_relaxed), 0u);
+      EXPECT_EQ(fx.soc->dispatched_workgroups_per_xcd(), (std::vector<uint64_t>{1, 1}));
+      bool faulted = false;
+      fx.soc->for_each_cp([&](amdgpu::CommandProcessor *xcd_cp) {
+        faulted |= xcd_cp->queue_faulted_for_test(1, process.process_id());
+      });
+      EXPECT_FALSE(faulted);
+      cp->unregister_queue(1, process.process_id());
+      EXPECT_TRUE(legacy_vm.set_fault_reporter(address_space, nullptr));
+      EXPECT_TRUE(legacy_vm.unregister_address_space(address_space));
+    }
+  }
+}
+
 // Model a spill as soon as each wave is admitted, without relying on host
 // scheduling to place the spill before another XCD grows the shared pool.
 TEST(XcdDistributionTest, GrowingScratchPreservesAlreadyAdmittedWaves) {
