@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <new>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -315,6 +317,21 @@ auto fake_json_with_status(addc_context_t*, const uint8_t*, size_t, const char*,
   return g_fake_status;
 }
 
+auto fake_json_throws_bad_alloc(addc_context_t*, const uint8_t*, size_t, const char*, char*,
+                                size_t*, addc_error_info_t*) -> addc_status_t {
+  throw std::bad_alloc{};
+}
+
+auto fake_json_throws_runtime_error(addc_context_t*, const uint8_t*, size_t, const char*, char*,
+                                    size_t*, addc_error_info_t*) -> addc_status_t {
+  throw std::runtime_error{"addc failure"};
+}
+
+auto fake_json_throws_non_exception(addc_context_t*, const uint8_t*, size_t, const char*, char*,
+                                    size_t*, addc_error_info_t*) -> addc_status_t {
+  throw 0;
+}
+
 auto fake_json_larger_than_uint32(addc_context_t*, const uint8_t*, size_t, const char*, char*,
                                   size_t* json_size, addc_error_info_t*) -> addc_status_t {
   *json_size = (size_t{std::numeric_limits<uint32_t>::max()} + 1);
@@ -352,6 +369,22 @@ TEST(GpuUnit, AddcReportOutOfResourcesWithoutAContext) {
   auto json_size = uint32_t{0};
   EXPECT_EQ(cper_get_report_json(record.data(), record.size(), nullptr, &json_size),
             AMDSMI_STATUS_OUT_OF_RESOURCES);
+}
+
+TEST(GpuUnit, AddcReportMapsAnExceptionFromAddcToAStatus) {
+  using DecodeJson_t = decltype(AddcApi_t::decode_json);
+  const std::array<std::pair<DecodeJson_t, amdsmi_status_t>, 3> cases = {{
+      {fake_json_throws_bad_alloc, AMDSMI_STATUS_OUT_OF_RESOURCES},
+      {fake_json_throws_runtime_error, AMDSMI_STATUS_INTERNAL_EXCEPTION},
+      {fake_json_throws_non_exception, AMDSMI_STATUS_INTERNAL_EXCEPTION},
+  }};
+  const auto record = make_record_without_events();
+  for (const auto& [decode_json, expected] : cases) {
+    const auto api = AddcApi_t{fake_context, addc_cper_get_summary_ex, decode_json};
+    const auto scoped_api = ScopedAddcApi_t{&api};
+    auto json_size = uint32_t{0};
+    EXPECT_EQ(cper_get_report_json(record.data(), record.size(), nullptr, &json_size), expected);
+  }
 }
 
 TEST(GpuUnit, AddcReportMapEveryAddcStatus) {
