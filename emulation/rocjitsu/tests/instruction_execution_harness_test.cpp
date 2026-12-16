@@ -4809,8 +4809,8 @@ TEST(PermlaneSwapExecutionTest, UnobservedRoutingMatchesObservedRouting) {
       // or indexes a later one.
       {rocjitsu::IsaFamily::Cdna4, "cdna4", 3},
       {rocjitsu::IsaFamily::Cdna5, "gfx1250", 1024},
-      // Bank 1 is partly allocated, and banks 2 and 3 are not allocated. Their
-      // registers remain backed by the wave's storage block and still swap.
+      // Bank 1 is partly allocated. CDNA5 3.3.2.2 discards the instruction
+      // if either destination lies outside the allocation.
       {rocjitsu::IsaFamily::Cdna5, "gfx1250", 300},
   };
   constexpr uint32_t kDstReg = 2;
@@ -4823,8 +4823,8 @@ TEST(PermlaneSwapExecutionTest, UnobservedRoutingMatchesObservedRouting) {
     // gfx1250 selects a bank per role with S_SET_VGPR_MSB bits: source 0 in
     // bits 1:0 and the destination in bits 7:6. CDNA4 offsets the roles in
     // M0's GPR_IDX mask: source 0 is bit 0 and the destination is bit 3.
-    const std::array<uint32_t, 4> modes = cdna5 ? std::array<uint32_t, 4>{0x00, 0x01, 0x40, 0x81}
-                                                : std::array<uint32_t, 4>{0, 1, 8, 9};
+    const auto modes = cdna5 ? std::vector<uint32_t>{0x00, 0x01, 0x40, 0x81, 0x42}
+                             : std::vector<uint32_t>{0, 1, 8, 9};
     std::vector<uint32_t> regs;
     for (uint32_t bank = 0; bank < (cdna5 ? 4u : 1u); ++bank) {
       for (uint32_t reg = 0; reg < 6; ++reg) {
@@ -4906,9 +4906,10 @@ TEST(PermlaneSwapExecutionTest, UnobservedRoutingMatchesObservedRouting) {
                 // Each role's MSBs select its bank, including one selector in two banks.
                 const uint32_t d = kDstReg + 256 * ((mode >> 6) & 3);
                 const uint32_t a = src_reg + 256 * (mode & 3);
+                const bool fits = d < test_case.allocated && a < test_case.allocated;
                 for (size_t i = 0; i < regs.size(); ++i) {
                   for (uint32_t lane = 0; lane < wave_size; ++lane) {
-                    const bool active = ((exec & write_mask) >> lane) & 1;
+                    const bool active = fits && (((exec & write_mask) >> lane) & 1);
                     const bool upper = (lane & stride) != 0;
                     uint32_t expected = initial(regs[i], lane);
                     if (active && upper && regs[i] == d) {
@@ -11185,41 +11186,68 @@ TEST(HwregHelperTest, ReportsReadWriteResultContracts) {
   }
 }
 
-TEST(HwregHelperTest, Gfx1250PreservesWaveSchedModeHwreg) {
-  amdgpu::GpuMemory gpu_mem("hwreg_helper_gfx1250_wave_sched_mem");
-  amdgpu::L2Cache l2("hwreg_helper_gfx1250_wave_sched_l2");
+TEST(HwregHelperTest, Gfx12WaveSchedModeHwreg) {
+  constexpr uint32_t kFullWrite = 0xA5A55A5Au;
+  constexpr uint32_t kPartialWrite7_4 = 0x3u;
+  struct Gfx12HwregCase {
+    rocjitsu::IsaFamily arch;
+    const char *name;
+    uint32_t read;
+    uint32_t read_after_partial_write;
+  };
 
-  amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = rocjitsu::IsaFamily::Cdna5;
-  cfg.num_wf_slots = 1;
-  cfg.sgprs_per_wf = 106;
-  cfg.vgprs_per_wf = 256;
-  cfg.lds_size_kb = 64;
+  // RDNA4 masking to DEP_MODE [1:0] confirmed on gfx1201 hardware. Whether
+  // CDNA5 does any masking is untested, so it keeps every written bit.
+  const Gfx12HwregCase cases[] = {
+      {rocjitsu::IsaFamily::Rdna4, "rdna4", 0x2u, 0x2u},
+      {rocjitsu::IsaFamily::Cdna5, "cdna5", 0xA5A55A5Au, 0xA5A55A3Au},
+  };
 
-  auto cu = amdgpu::ComputeUnitCore::create("gfx1250", cfg, &gpu_mem, &l2);
-  ASSERT_NE(cu, nullptr);
+  for (const Gfx12HwregCase &arch_case : cases) {
+    SCOPED_TRACE(arch_case.name);
+    amdgpu::GpuMemory gpu_mem(std::string("hwreg_helper_wave_sched_mem_") + arch_case.name);
+    amdgpu::L2Cache l2(std::string("hwreg_helper_wave_sched_l2_") + arch_case.name);
 
-  auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
-  ASSERT_NE(wf, nullptr);
+    amdgpu::ComputeUnitCore::Config cfg{};
+    cfg.arch = arch_case.arch;
+    cfg.num_wf_slots = 1;
+    cfg.sgprs_per_wf = 106;
+    cfg.vgprs_per_wf = 256;
+    cfg.lds_size_kb = 64;
 
-  constexpr uint32_t kWaveSchedMode = 0xA5A55A5Au;
-  uint32_t value = 0;
-  wf->set_wave_sched_mode_raw(kWaveSchedMode);
+    auto cu = amdgpu::ComputeUnitCore::create(arch_case.name, cfg, &gpu_mem, &l2);
+    ASSERT_NE(cu, nullptr);
 
-  EXPECT_STREQ(amdgpu::hwreg_name(*wf, encode_hwreg(26)), "WAVE_SCHED_MODE");
-  EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(26), value),
-            amdgpu::HwregAccessResult::Success);
-  EXPECT_EQ(value, kWaveSchedMode);
-  EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(26, 8, 8), value),
-            amdgpu::HwregAccessResult::Success);
-  EXPECT_EQ(value, 0x5Au);
+    auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+    ASSERT_NE(wf, nullptr);
 
-  EXPECT_EQ(amdgpu::write_hwreg_field(*wf, encode_hwreg(26, 4, 4), 0x3u),
-            amdgpu::HwregAccessResult::Success);
-  EXPECT_EQ(wf->wave_sched_mode_raw(), 0xA5A55A3Au);
+    uint32_t value = 0;
+    EXPECT_STREQ(amdgpu::hwreg_name(*wf, encode_hwreg(26)), "WAVE_SCHED_MODE");
+    EXPECT_EQ(amdgpu::write_hwreg_field(*wf, encode_hwreg(26), kFullWrite),
+              amdgpu::HwregAccessResult::Success);
+    EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(26), value),
+              amdgpu::HwregAccessResult::Success);
+    EXPECT_EQ(value, arch_case.read);
 
-  if (!wf->is_halted()) {
-    wf->halt();
+    EXPECT_EQ(amdgpu::write_hwreg_field(*wf, encode_hwreg(26, 4, 4), kPartialWrite7_4),
+              amdgpu::HwregAccessResult::Success);
+    EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(26), value),
+              amdgpu::HwregAccessResult::Success);
+    EXPECT_EQ(value, arch_case.read_after_partial_write);
+
+    // We have only seen usage or documentation of modes 0 and 2, but just
+    // generally check that dep mode is read back as written.
+    for (uint32_t dep_mode = 0; dep_mode <= 3; ++dep_mode) {
+      EXPECT_EQ(amdgpu::write_hwreg_field(*wf, encode_hwreg(26, 0, 2), dep_mode),
+                amdgpu::HwregAccessResult::Success);
+      EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(26, 0, 2), value),
+                amdgpu::HwregAccessResult::Success);
+      EXPECT_EQ(value, dep_mode);
+    }
+
+    if (!wf->is_halted()) {
+      wf->halt();
+    }
   }
 }
 

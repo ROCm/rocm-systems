@@ -67,6 +67,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - **The `max_keep_samples` and `max_keep_age` limits of `rdc_field_watch()` apply to each new sample and each read.**
   - RDC applied them about once a second, so a field read ten times a second kept up to 15 samples for a limit of 5, and `rdc_field_get_value_since()` returned samples up to a second older than `max_keep_age`.
 
+- **`rdc_start_embedded()` and `rdc_stop_embedded()` can be called from several threads at the same time.**
+  - A program whose threads each started and stopped their own embedded handle crashed, often within a few hundred calls.
+
 - **C API calls check more of their arguments**. `get_field_id_from_name()` returns `RDC_FI_INVALID` for a NULL name instead of crashing. `rdc_is_partition_string()` and `rdc_parse_partition_string()` return `false` for an out-of-range socket or partition number, even if it is too large to convert. Such numbers could crash the process, as could a NULL output to `rdc_parse_partition_string()`, which now returns `false`.
   - `rdc_field_watch()` returns `RDC_ST_BAD_PARAMETER` for a `max_keep_age` that is NaN, infinite or negative; it accepted those values. `rdc_policy_register()` returns `RDC_ST_BAD_PARAMETER` for a NULL callback. Embedded mode accepted the callback and skipped notifications; a client connected to `rdcd` could crash on its first notification.
   - `rdc_group_field_create()` through `rdcd` returns `RDC_ST_MAX_LIMIT` for more than 128 field IDs, as in embedded mode, without reading them; it returned `RDC_ST_CLIENT_ERROR`.
@@ -166,6 +169,8 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
   - `rdci fieldgroup -i` and `-l` show such a field as 0, and `rdci dmon -f` shows it as `INVALID` with `N/A` values.
 
 - With `rdcd`, `rdc_field_get_latest_value()` and `rdc_field_get_value_since()` return `RDC_ST_CLIENT_ERROR` for a value of another field than the one requested.
+
+- `rdc_job_get_stats()` reports how many PCIe link recoveries, NAKs sent and NAKs received a job's GPUs counted while it ran. It always reported 0, as it still does for GPUs that do not report these counts.
 
 - **RDC drops the configuration settings of a destroyed GPU group**. `rdc_config_get()` or `rdc_config_clear()` returns `RDC_ST_GROUP_NOT_FOUND` if it finds and drops the group's cached settings. If another call or the settings monitor has already dropped them, get returns `RDC_ST_NOT_FOUND` and clear returns `RDC_ST_OK`. Previously, get reported the settings as set, and clear failed and kept them.
   - `rdc_config_get()` sets `total_settings` to 0 when it fails. It left the caller's value. A NULL settings pointer now returns `RDC_ST_BAD_PARAMETER`, not `RDC_ST_INVALID_HANDLER`.

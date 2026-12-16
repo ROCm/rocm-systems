@@ -9,6 +9,7 @@ import CompareArrowsRoundedIcon from '@mui/icons-material/CompareArrowsRounded';
 import FiltersBar from './FiltersBar';
 import SurfaceButton from '../shared/SurfaceButton';
 import HoverTooltip from '../shared/HoverTooltip';
+import wordmark from '../../../../../docs/assets/rocjitsu.svg?no-inline';
 import { dashboardPages } from '../../config/dashboardPages';
 
 const pageIcons = { overview: ShowChartRoundedIcon, branch: AccountTreeRoundedIcon, benchmarks: GridViewRoundedIcon, compare: CompareArrowsRoundedIcon };
@@ -76,8 +77,8 @@ export default function DashboardShell({ data, state, loading = false, header, c
       }}>
         <Box sx={{ px: 0, pt: '4px', pb: '16px', display: 'flex', flexDirection: 'column', justifyContent: 'center', mb: '16px', '& > *': { ml: '6px' }, borderBottom: `1px solid ${theme.palette.dashboard.border}` }}>
           <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', height: textStyles.brand.lineHeight }}>
-            <Typography data-testid="dashboard-wordmark"
-              sx={{ ...textStyles.brand, letterSpacing: '-1px', color: 'dashboard.sidebarAccentText' }}>rocjitsu</Typography>
+            <Box component="img" src={wordmark} alt="rocjitsu" data-testid="dashboard-wordmark"
+              sx={{ height: '100%', width: 'auto', colorScheme: theme.palette.mode }} />
             <HoverTooltip title="rocjitsu user guide"><ButtonBase component="a" href="https://rocm.github.io/rocm-systems/rocjitsu/" target="_blank" rel="noopener noreferrer"
               aria-label="rocjitsu user guide (opens in a new tab)" sx={{
                 display: 'grid', placeItems: 'center', width: '30px', height: '30px', flexShrink: 0,

@@ -25,7 +25,7 @@ inline uint64_t evaluate_unary32(Unary32 function, uint64_t flags, uint64_t modi
   const uint32_t *a[] = {source[0], source[1]};
   uint32_t *d[] = {result[0], result[1]};
   uint32_t status = 0;
-  EXPECT_EQ(function(flags, 1, modifiers, d, a, &status), RJ_ARITH_SUCCESS);
+  EXPECT_EQ(function(flags, 1, modifiers, d, a, &status), RJ_INTERNAL_ARITH_SUCCESS);
   if (accumulated) {
     *accumulated |= status;
   }

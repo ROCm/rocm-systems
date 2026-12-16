@@ -19,7 +19,7 @@ inline __m256 selection_omod_round(__m256 before, __m256 scaled, uint64_t flags)
   static_assert(Width == 16 || Width == 32);
   // OMOD must preserve the selected NaN encoding, including signaling NaNs.
   scaled = _mm256_blendv_ps(scaled, before, _mm256_cmp_ps(before, before, _CMP_UNORD_Q));
-  unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
   if (!rounding) {
     return scaled;
   }
@@ -40,7 +40,7 @@ inline __m256 selection_omod_round(__m256 before, __m256 scaled, uint64_t flags)
 inline __m256d selection_omod_round(__m256d before, __m256d scaled, uint64_t flags) {
   // OMOD must preserve the selected NaN encoding, including signaling NaNs.
   scaled = _mm256_blendv_pd(scaled, before, _mm256_cmp_pd(before, before, _CMP_UNORD_Q));
-  unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
   if (!rounding) {
     return scaled;
   }

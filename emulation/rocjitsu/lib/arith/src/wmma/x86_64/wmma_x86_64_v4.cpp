@@ -15,10 +15,10 @@ namespace {
 template <bool Bf16, int Lanes, bool Rdna3, bool Packed, bool Saturate>
 void compute(uint32_t mods, uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
              const uint32_t *const *c) {
-  const auto a_sign = _mm512_set1_epi32((mods & RJ_ARITH_WMMA_NEG_LO_A ? 0x8000 : 0) |
-                                        (mods & RJ_ARITH_WMMA_NEG_HI_A ? INT32_MIN : 0));
-  const auto b_sign = _mm512_set1_epi32((mods & RJ_ARITH_WMMA_NEG_LO_B ? 0x8000 : 0) |
-                                        (mods & RJ_ARITH_WMMA_NEG_HI_B ? INT32_MIN : 0));
+  const auto a_sign = _mm512_set1_epi32((mods & RJ_INTERNAL_ARITH_WMMA_NEG_LO_A ? 0x8000 : 0) |
+                                        (mods & RJ_INTERNAL_ARITH_WMMA_NEG_HI_A ? INT32_MIN : 0));
+  const auto b_sign = _mm512_set1_epi32((mods & RJ_INTERNAL_ARITH_WMMA_NEG_LO_B ? 0x8000 : 0) |
+                                        (mods & RJ_INTERNAL_ARITH_WMMA_NEG_HI_B ? INT32_MIN : 0));
   constexpr int Groups = wmma_groups<Lanes, Rdna3>();
   constexpr int GroupRows = 16 / Groups;
 

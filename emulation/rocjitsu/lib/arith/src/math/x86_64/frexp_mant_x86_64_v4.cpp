@@ -20,10 +20,12 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
   for (int lane = 0; lane < 32; lane += 16) {
 
     auto bits = _mm512_loadu_si512(a[0] + lane);
-    bits = _mm512_and_si512(bits, _mm512_set1_epi32(mode & RJ_ARITH_ALU_ABS_A ? INT32_MAX : -1));
-    bits = _mm512_xor_si512(bits, _mm512_set1_epi32(mode & RJ_ARITH_ALU_NEG_A ? INT32_MIN : 0));
+    bits = _mm512_and_si512(bits,
+                            _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? INT32_MAX : -1));
+    bits = _mm512_xor_si512(bits,
+                            _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? INT32_MIN : 0));
     auto source = _mm512_castsi512_ps(bits);
-    if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+    if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
       source = flush_denorm_f32(source);
     }
     bits = _mm512_castps_si512(source);
@@ -48,11 +50,12 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
                                 _mm512_setzero_si512());
     }
     value = _mm512_castsi512_ps(encoded);
-    if (mode & RJ_ARITH_ALU_CLAMP) {
-      value = clamp_f32(value, flags & RJ_ARITH_FP_DX10_CLAMP_OFF);
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
+      value = clamp_f32(value, flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
     }
     // The gfx11 policy may return a signaling NaN without quieting, including under DX9 CLAMP.
-    if (!quiet_snan && (!(mode & RJ_ARITH_ALU_CLAMP) || (flags & RJ_ARITH_FP_DX10_CLAMP_OFF))) {
+    if (!quiet_snan &&
+        (!(mode & RJ_INTERNAL_ARITH_ALU_CLAMP) || (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF))) {
       value = _mm512_mask_mov_ps(value, nan, _mm512_castsi512_ps(bits));
     }
     _mm512_storeu_si512(result[0] + lane, _mm512_castps_si512(value));

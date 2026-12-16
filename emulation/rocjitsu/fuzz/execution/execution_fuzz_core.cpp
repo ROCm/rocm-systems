@@ -81,8 +81,8 @@ constexpr std::array kArithmeticSemantics = {
     ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus};
 // The generated CDNA5 WMMA prefix supports the first three semantics.
 constexpr size_t kWmmaSemanticsCount = 3;
-constexpr std::array kArithmeticCpuLimits = {RJ_CPU_X86_64_ZEN4, RJ_CPU_BASELINE, RJ_CPU_X86_64_V3,
-                                             RJ_CPU_X86_64_V4};
+constexpr std::array kArithmeticCpuLimits = {RJ_INTERNAL_CPU_X86_64_ZEN4, RJ_INTERNAL_CPU_BASELINE,
+                                             RJ_INTERNAL_CPU_X86_64_V3, RJ_INTERNAL_CPU_X86_64_V4};
 
 struct TargetInfo {
   std::string_view name;

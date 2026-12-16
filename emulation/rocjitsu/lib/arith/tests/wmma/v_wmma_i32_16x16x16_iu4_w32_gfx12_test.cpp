@@ -66,22 +66,24 @@ TEST(WmmaI32Iu4W32Gfx12, Arithmetic) {
   }
 
   rocjitsu::arith::test::expect_matrix_guest_controls<false, false>(
-      rj_arith_v_wmma_i32_16x16x16_iu4_w32_gfx12, input, 11, 0, 1, 2);
+      rj_internal_arith_v_wmma_i32_16x16x16_iu4_w32_gfx12, input, 11, 0, 1, 2);
 
   rocjitsu::arith::test::expect_matrix_invalid_flags(
-      rj_arith_v_wmma_i32_16x16x16_iu4_w32_gfx12, input, 11, 0, 1, 2,
-      RJ_ARITH_WMMA_SIGNED_A | RJ_ARITH_WMMA_SIGNED_B | RJ_ARITH_WMMA_CLAMP);
+      rj_internal_arith_v_wmma_i32_16x16x16_iu4_w32_gfx12, input, 11, 0, 1, 2,
+      RJ_INTERNAL_ARITH_WMMA_SIGNED_A | RJ_INTERNAL_ARITH_WMMA_SIGNED_B |
+          RJ_INTERNAL_ARITH_WMMA_CLAMP);
 
   // A occupies 1 registers, B 1, C/D 8. Reuse the same arithmetic
   // data for overlapping and disjoint destination ranges.
   const uint64_t modes[] = {0,
-                            RJ_ARITH_WMMA_SIGNED_A,
-                            RJ_ARITH_WMMA_SIGNED_B,
-                            RJ_ARITH_WMMA_SIGNED_A | RJ_ARITH_WMMA_SIGNED_B,
-                            RJ_ARITH_WMMA_CLAMP,
-                            RJ_ARITH_WMMA_CLAMP | RJ_ARITH_WMMA_SIGNED_A,
-                            RJ_ARITH_WMMA_CLAMP | RJ_ARITH_WMMA_SIGNED_B,
-                            RJ_ARITH_WMMA_CLAMP | RJ_ARITH_WMMA_SIGNED_A | RJ_ARITH_WMMA_SIGNED_B};
+                            RJ_INTERNAL_ARITH_WMMA_SIGNED_A,
+                            RJ_INTERNAL_ARITH_WMMA_SIGNED_B,
+                            RJ_INTERNAL_ARITH_WMMA_SIGNED_A | RJ_INTERNAL_ARITH_WMMA_SIGNED_B,
+                            RJ_INTERNAL_ARITH_WMMA_CLAMP,
+                            RJ_INTERNAL_ARITH_WMMA_CLAMP | RJ_INTERNAL_ARITH_WMMA_SIGNED_A,
+                            RJ_INTERNAL_ARITH_WMMA_CLAMP | RJ_INTERNAL_ARITH_WMMA_SIGNED_B,
+                            RJ_INTERNAL_ARITH_WMMA_CLAMP | RJ_INTERNAL_ARITH_WMMA_SIGNED_A |
+                                RJ_INTERNAL_ARITH_WMMA_SIGNED_B};
   const auto cpu_levels = rocjitsu::arith::test::supported_cpu_levels();
   for (uint64_t cpu : cpu_levels) {
     for (uint64_t semantics : rocjitsu::arith::test::semantics_modes()) {
@@ -99,21 +101,21 @@ TEST(WmmaI32Iu4W32Gfx12, Arithmetic) {
               for (int stage = 0; stage < 2; ++stage) {
                 for (int i = 0; i < 8; ++i) {
                   int k = 16 * (i / 8) + 8 * stage + i % 8;
-                  acc += rocjitsu::arith::test::extend_bits(a[row][k], 4,
-                                                            mode & RJ_ARITH_WMMA_SIGNED_A) *
+                  acc += rocjitsu::arith::test::extend_bits(
+                             a[row][k], 4, mode & RJ_INTERNAL_ARITH_WMMA_SIGNED_A) *
                          rocjitsu::arith::test::extend_bits(b[k][col], 4,
-                                                            mode & RJ_ARITH_WMMA_SIGNED_B);
+                                                            mode & RJ_INTERNAL_ARITH_WMMA_SIGNED_B);
                 }
-                if (mode & RJ_ARITH_WMMA_CLAMP) {
+                if (mode & RJ_INTERNAL_ARITH_WMMA_CLAMP) {
                   acc = std::clamp(acc, int64_t(-2147483648LL), int64_t(2147483647));
                 }
               }
               expected[row][col] = uint32_t(acc);
             }
           }
-          ASSERT_EQ(rj_arith_v_wmma_i32_16x16x16_iu4_w32_gfx12(
+          ASSERT_EQ(rj_internal_arith_v_wmma_i32_16x16x16_iu4_w32_gfx12(
                         cpu | semantics, mode, r.v + aliasing_offset, r.v, r.v + 1, r.v + 2),
-                    RJ_ARITH_SUCCESS);
+                    RJ_INTERNAL_ARITH_SUCCESS);
           for (int row = 0; row < 16; ++row) {
             for (int col = 0; col < 16; ++col) {
               uint32_t actual = r.v[aliasing_offset + (row % 8)][col + 16 * (row / 8)];
