@@ -4372,7 +4372,8 @@ def amdsmi_get_cper_json(cper_data: bytes) -> str:
 
     Raises:
         AmdSmiParameterException: ``cper_data`` is not bytes.
-        AmdSmiLibraryException: the library returned a non-success status.
+        AmdSmiLibraryException: the library returned a non-success status, or it is older than
+            this call (``AMDSMI_STATUS_NOT_SUPPORTED``).
     """
     if not isinstance(cper_data, bytes):
         raise AmdSmiParameterException(cper_data, bytes)
@@ -4381,15 +4382,16 @@ def amdsmi_get_cper_json(cper_data: bytes) -> str:
     cper_ptr = ctypes.cast(cper_buf, POINTER(ctypes.c_char))
     record_size = ctypes.c_uint32(len(cper_data))
 
+    # A library older than this call has no such symbol: NOT_SUPPORTED, not AttributeError.
+    get_cper_json = _amdsmi_entry_point("amdsmi_get_cper_json")
+
     # A NULL buffer makes the library report the size the JSON needs.
     json_size = ctypes.c_uint32(0)
-    _check_res(
-        amdsmi_wrapper.amdsmi_get_cper_json(cper_ptr, record_size, None, ctypes.byref(json_size))
-    )
+    _check_res(get_cper_json(cper_ptr, record_size, None, ctypes.byref(json_size)))
 
     json_buf = ctypes.create_string_buffer(json_size.value)
     _check_res(
-        amdsmi_wrapper.amdsmi_get_cper_json(
+        get_cper_json(
             cper_ptr,
             record_size,
             ctypes.cast(json_buf, POINTER(ctypes.c_char)),
