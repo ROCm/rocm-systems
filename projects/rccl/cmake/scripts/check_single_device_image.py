@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# Post-build check that librccl.so carries exactly one device image.
+# Post-build check that librccl.so, or the relocatable device-link object archived
+# in librccl.a, carries exactly one device image.
 #
 # Each registered image has one 24-byte fat binary wrapper in
 # .hipFatBinSegment. With the device linker, clang-linker-wrapper links RCCL's
@@ -10,7 +11,7 @@
 #
 # Exit status: 0 one image, 1 none or more than one (or unreadable), 2 bad usage.
 #
-# Usage: check_single_device_image.py <path-to-librccl.so>
+# Usage: check_single_device_image.py <path-to-librccl.so-or-object>
 
 import os
 import struct
@@ -41,7 +42,7 @@ def main(argv):
 
     size = sum(s["size"] for s in sections if s["name"] == SEGMENT)
     images = size // WRAPPER_SIZE
-    if images == 1 and size == WRAPPER_SIZE:
+    if size == WRAPPER_SIZE:
         print(f"{PREFIX} OK (one device image)")
         return 0
     print(f"{PREFIX} FAIL: {SEGMENT} is {size} bytes, {images} fat binary "

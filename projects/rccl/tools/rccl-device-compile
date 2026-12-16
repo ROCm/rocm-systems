@@ -889,7 +889,7 @@ def main():
         do_ir_codegen(args, forwarded_flags)
 
     else:
-        raise SystemExit("ERROR: specify --compile or --link mode")
+        raise SystemExit("ERROR: specify --compile, --link or --ir-codegen mode")
 
 
 if __name__ == '__main__':

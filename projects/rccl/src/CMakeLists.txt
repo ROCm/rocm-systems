@@ -1809,7 +1809,11 @@ if(ENABLE_DEVICE_LINKER)
       OUTPUT  ${_dl_archive_object}
       COMMAND ${_dl_archive_env} ${CMAKE_CXX_COMPILER} ${_dl_archive_cxx_flags} -r
               ${_dl_device_link_flags} ${_dl_archive_link_inputs} -o ${_dl_archive_object}
+      COMMAND ${Python3_EXECUTABLE}
+              ${PROJECT_SOURCE_DIR}/cmake/scripts/check_single_device_image.py
+              ${_dl_archive_object}
       DEPENDS ${_dl_archive_inputs} device_linker_build
+              ${PROJECT_SOURCE_DIR}/cmake/scripts/check_single_device_image.py
       COMMENT "DL relocatable device link for librccl.a"
       VERBATIM
     )
