@@ -30,6 +30,7 @@
 #include <linux/memfd.h>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <poll.h>
 #include <sched.h>
 #include <string>
@@ -307,6 +308,11 @@ std::filesystem::path capture_module_directory() {
   return module.empty() ? std::filesystem::path{} : module.parent_path();
 }
 
+std::optional<std::filesystem::path> &prepared_module_directory() {
+  static std::optional<std::filesystem::path> directory;
+  return directory;
+}
+
 // Explicit hosts own libc entry points, so resolve the loader's exact path
 // while the DSO is initialized. This follows symlinked path components in
 // loader order instead of normalizing them lexically before filesystem lookup.
@@ -315,6 +321,9 @@ const std::filesystem::path kModuleDirectory = capture_module_directory();
 #endif
 
 std::filesystem::path resolve_module_directory() {
+  if (const auto &prepared = prepared_module_directory()) {
+    return *prepared;
+  }
   // The interposer prepares its keeper from an ELF constructor. That can run
   // before this translation unit's dynamic initializers, but still precedes
   // application code and any working-directory change. Resolve its spelling
@@ -329,6 +338,20 @@ std::filesystem::path resolve_module_directory() {
 std::string keeper_path() {
   const std::filesystem::path module_directory = resolve_module_directory();
   if (!module_directory.empty()) {
+    // A configured build output is authoritative. Probe it before any
+    // install-relative candidate, which can escape a private build directory.
+    const char *const build_directories[] = {
+        RJ_MEMORY_KEEPER_BUILD_LIBDIR,
+#ifdef RJ_MEMORY_KEEPER_BUILD_BINDIR
+        RJ_MEMORY_KEEPER_BUILD_BINDIR,
+        RJ_MEMORY_KEEPER_BUILD_TESTDIR,
+#endif
+    };
+    for (const char *directory : build_directories) {
+      if (*directory && module_directory == util::canonical_host_path(directory)) {
+        return RJ_MEMORY_KEEPER_BUILD_PATH;
+      }
+    }
     // Only the regular KMD objects are also linked into the CLI and tests.
     // The embedding image resolves the helper in its own component.
     const char *const installed_paths[] = {
@@ -342,20 +365,6 @@ std::string keeper_path() {
       const auto installed = module_directory / relative;
       if (host_call(libc_passthrough().access, ::access, installed.c_str(), X_OK) == 0) {
         return installed.string();
-      }
-    }
-    // Match actual build output directories, not arbitrary descendants: an
-    // install staging prefix may itself live beneath the build directory.
-    const char *const build_directories[] = {
-        RJ_MEMORY_KEEPER_BUILD_LIBDIR,
-#ifdef RJ_MEMORY_KEEPER_BUILD_BINDIR
-        RJ_MEMORY_KEEPER_BUILD_BINDIR,
-        RJ_MEMORY_KEEPER_BUILD_TESTDIR,
-#endif
-    };
-    for (const char *directory : build_directories) {
-      if (*directory && module_directory == util::canonical_host_path(directory)) {
-        return RJ_MEMORY_KEEPER_BUILD_PATH;
       }
     }
   }
@@ -1249,6 +1258,18 @@ int send_backing_files(int socket, bool &disconnected, std::span<BackingFile> fi
 }
 
 } // namespace
+
+bool prepare_memory_keeper_origin(const char *module_path) {
+  if (!module_path) {
+    return false;
+  }
+  const std::filesystem::path module = util::canonical_host_path(module_path);
+  if (module.empty()) {
+    return false;
+  }
+  prepared_module_directory() = module.parent_path();
+  return true;
+}
 
 int prepare_memory_keeper() {
   // Bootstrap creates several transient channels but returns no descriptor.

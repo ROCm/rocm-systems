@@ -36,6 +36,12 @@ inline constexpr uint32_t kMemoryBackingMappingFlags = MAP_SHARED | MAP_FIXED | 
 
 inline constexpr char kMemoryBackingDefaultName[] = "rocjitsu_backing";
 
+/// @brief Pin private-helper discovery to an authoritative executable path.
+/// @details The CLI passes `/proc/self/exe` before resource discovery so a PATH
+/// launch cannot make a working-directory file look like the executable.
+/// @returns True when @p module_path names an existing object.
+bool prepare_memory_keeper_origin(const char *module_path);
+
 /// @brief Prepare the private memory keeper with the current resource limits.
 /// @details The interposer calls this before application code can lower its
 /// hard limits. It validates the initial handshake or checks an existing lease.

@@ -223,6 +223,28 @@ set_tests_properties(
         PASS_REGULAR_EXPRESSION
             "rocjitsu ${PROJECT_VERSION}[\r\n]+git revision: .+[\r\n]+git commit: .+[\r\n]+config_version: 1[\r\n]*$"
 )
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    file(
+        RELATIVE_PATH
+        _rj_cli_keeper_install_path
+        "${CMAKE_INSTALL_FULL_BINDIR}"
+        "${CMAKE_INSTALL_FULL_LIBEXECDIR}/rocjitsu/rocjitsu-memory"
+    )
+    add_test(
+        NAME RocjitsuCliLoadOrigin
+        COMMAND
+            ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+            "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/cli-load-origin"
+            "-DTEST_HELPER_RELPATH=${_rj_cli_keeper_install_path}"
+            "-DTEST_DECOY_PLUGIN=$<TARGET_FILE:plugin_loader_fixture_missing>"
+            "-DTEST_PLUGIN_NAME=$<TARGET_FILE_NAME:rocjitsu_plugin_instruction-mix_so>"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cli_load_origin_test.cmake
+    )
+    set_tests_properties(
+        RocjitsuCliLoadOrigin
+        PROPERTIES RUN_SERIAL TRUE TIMEOUT 60
+    )
+endif()
 set(_rj_paths_runtime "${CMAKE_CURRENT_BINARY_DIR}/paths-runtime")
 add_test(
     NAME RocjitsuPaths
