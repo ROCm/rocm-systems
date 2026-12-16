@@ -228,6 +228,11 @@ protected:
      */
     ParserResult ParseTileGroupObu(uint8_t *p_stream, size_t size);
 
+    /*! \brief Function to discard the frame a header left open, with any tiles parsed for it
+     * \return None
+     */
+    void DropOpenFrame();
+
     /*! \brief Function to parse color config in sequence header
      * \param [in] p_stream Pointer to the bit stream
      * \param [in] offset Starting bit offset

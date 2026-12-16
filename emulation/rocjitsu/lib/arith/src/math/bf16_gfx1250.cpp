@@ -97,8 +97,7 @@ uint16_t narrow(uint32_t bits, uint32_t mode) {
 
 // Evaluate active lanes with whole-wave alias safety and selected-half writes.
 template <Bf16MathOp Op>
-int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
-        const uint32_t *const *a) {
+int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a) {
   constexpr uint64_t controls = RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A |
                                 RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D |
                                 RJ_INTERNAL_ARITH_ALU_OMOD_MASK | RJ_INTERNAL_ARITH_ALU_CLAMP;
@@ -120,19 +119,19 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
     if constexpr (Op != Bf16MathOp::Sin && Op != Bf16MathOp::Cos) {
-      bf16_math_loose_x86_64_v4<Op>(exec_mask, uint32_t(mode), d[0], a[0]);
+      bf16_math_loose_x86_64_v4<Op>(exec_mask, uint32_t(mode), d, a);
       return RJ_INTERNAL_ARITH_SUCCESS;
     }
-    return bf16_math_x86_64_v4(fp32_core<Op>(), flags, exec_mask, uint32_t(mode), d[0], a[0]);
+    return bf16_math_x86_64_v4(fp32_core<Op>(), flags, exec_mask, uint32_t(mode), d, a);
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
     if constexpr (Op != Bf16MathOp::Sin && Op != Bf16MathOp::Cos) {
-      bf16_math_loose_x86_64_v3<Op>(exec_mask, uint32_t(mode), d[0], a[0]);
+      bf16_math_loose_x86_64_v3<Op>(exec_mask, uint32_t(mode), d, a);
       return RJ_INTERNAL_ARITH_SUCCESS;
     }
-    return bf16_math_x86_64_v3(fp32_core<Op>(), flags, exec_mask, uint32_t(mode), d[0], a[0]);
+    return bf16_math_x86_64_v3(fp32_core<Op>(), flags, exec_mask, uint32_t(mode), d, a);
   }
 #endif
   const int source_shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0;
@@ -140,7 +139,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
   uint16_t result[32]{};
   for (int lane = 0; lane < 32; ++lane) {
     if (exec_mask & (1U << lane)) {
-      uint32_t bits = (a[0][lane] >> source_shift) << 16;
+      uint32_t bits = (a[lane] >> source_shift) << 16;
       if (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) {
         bits &= 0x7fffffffU;
       }
@@ -153,7 +152,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
   for (int lane = 0; lane < 32; ++lane) {
     if (exec_mask & (1U << lane)) {
       const uint32_t keep = ~(0xffffU << destination_shift);
-      d[0][lane] = (d[0][lane] & keep) | (uint32_t(result[lane]) << destination_shift);
+      d[lane] = (d[lane] & keep) | (uint32_t(result[lane]) << destination_shift);
     }
   }
   return RJ_INTERNAL_ARITH_SUCCESS;
@@ -162,64 +161,56 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
 
 // Evaluate inherited BF16 rcp arithmetic; legacy execution produces no FP status.
 int rj_internal_arith_v_rcp_bf16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a,
-                                             uint32_t * /*excp_flag_user*/) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t * /*excp_flag_user*/) {
   return run<Bf16MathOp::Rcp>(flags, exec_mask, instruction_flags, d, a);
 }
 
 // Evaluate inherited BF16 rsq arithmetic; legacy execution produces no FP status.
 int rj_internal_arith_v_rsq_bf16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a,
-                                             uint32_t * /*excp_flag_user*/) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t * /*excp_flag_user*/) {
   return run<Bf16MathOp::Rsq>(flags, exec_mask, instruction_flags, d, a);
 }
 
 // Evaluate inherited BF16 sqrt arithmetic; legacy execution produces no FP status.
 int rj_internal_arith_v_sqrt_bf16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                              uint64_t instruction_flags, uint32_t *const *d,
-                                              const uint32_t *const *a,
-                                              uint32_t * /*excp_flag_user*/) {
+                                              uint64_t instruction_flags, uint32_t *d,
+                                              const uint32_t *a, uint32_t * /*excp_flag_user*/) {
   return run<Bf16MathOp::Sqrt>(flags, exec_mask, instruction_flags, d, a);
 }
 
 // Evaluate inherited BF16 exp arithmetic; legacy execution produces no FP status.
 int rj_internal_arith_v_exp_bf16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a,
-                                             uint32_t * /*excp_flag_user*/) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t * /*excp_flag_user*/) {
   return run<Bf16MathOp::Exp>(flags, exec_mask, instruction_flags, d, a);
 }
 
 // Evaluate inherited BF16 log arithmetic; legacy execution produces no FP status.
 int rj_internal_arith_v_log_bf16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a,
-                                             uint32_t * /*excp_flag_user*/) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t * /*excp_flag_user*/) {
   return run<Bf16MathOp::Log>(flags, exec_mask, instruction_flags, d, a);
 }
 
 // Evaluate inherited BF16 sin arithmetic; legacy execution produces no FP status.
 int rj_internal_arith_v_sin_bf16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a,
-                                             uint32_t * /*excp_flag_user*/) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t * /*excp_flag_user*/) {
   return run<Bf16MathOp::Sin>(flags, exec_mask, instruction_flags, d, a);
 }
 
 // Evaluate inherited BF16 cos arithmetic; legacy execution produces no FP status.
 int rj_internal_arith_v_cos_bf16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a,
-                                             uint32_t * /*excp_flag_user*/) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t * /*excp_flag_user*/) {
   return run<Bf16MathOp::Cos>(flags, exec_mask, instruction_flags, d, a);
 }
 
 // Evaluate inherited BF16 tanh arithmetic; legacy execution produces no FP status.
 int rj_internal_arith_v_tanh_bf16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                              uint64_t instruction_flags, uint32_t *const *d,
-                                              const uint32_t *const *a,
-                                              uint32_t * /*excp_flag_user*/) {
+                                              uint64_t instruction_flags, uint32_t *d,
+                                              const uint32_t *a, uint32_t * /*excp_flag_user*/) {
   return run<Bf16MathOp::Tanh>(flags, exec_mask, instruction_flags, d, a);
 }

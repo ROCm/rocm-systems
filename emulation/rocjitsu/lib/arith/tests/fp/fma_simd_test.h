@@ -35,7 +35,7 @@ template <int Lanes, typename Call> void check_half_fma_directed_flush(Call call
       uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
                        RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
                        (negative ? RJ_INTERNAL_ARITH_FP_ROUND_DOWN : RJ_INTERNAL_ARITH_FP_ROUND_UP);
-      ASSERT_EQ(call(flags, Mask(1), 0, r.v + 6, r.v, r.v + 2, r.v + 4, nullptr),
+      ASSERT_EQ(call(flags, Mask(1), 0, r.v[6], r.v[0], r.v[2], r.v[4], nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[6][0] & 0xffffU, negative ? 0x8400U : 0x0400U);
     }
@@ -63,7 +63,7 @@ void check_fma_simd(Call call, const std::vector<uint64_t> &instruction_flag_cas
       r.v[2][0] = r.v[3][0] = 0;
       ASSERT_EQ(
           call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE | RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS,
-               Mask(1), 0, r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
+               Mask(1), 0, r.v[3], r.v[0], r.v[1], r.v[2], nullptr),
           RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0] & (Width == 16 ? 0xffffU : 0xffffffffU), 0U);
     }
@@ -117,8 +117,8 @@ void check_fma_simd(Call call, const std::vector<uint64_t> &instruction_flag_cas
           Registers<10, Lanes> expected = input;
           uint32_t expected_status = 0x80000000U;
           int error =
-              call(semantics | fp, exec_mask, instruction_flags, expected.v + aliasing_offset,
-                   expected.v, expected.v + 2, expected.v + 4, &expected_status);
+              call(semantics | fp, exec_mask, instruction_flags, expected.v[aliasing_offset],
+                   expected.v[0], expected.v[2], expected.v[4], &expected_status);
           for (uint64_t cpu : cpus) {
             if (cpu == RJ_INTERNAL_CPU_BASELINE) {
               continue;
@@ -128,7 +128,7 @@ void check_fma_simd(Call call, const std::vector<uint64_t> &instruction_flag_cas
             Registers<10, Lanes> actual = input;
             uint32_t status = 0x80000000U;
             ASSERT_EQ(call(cpu | semantics | fp, exec_mask, instruction_flags,
-                           actual.v + aliasing_offset, actual.v, actual.v + 2, actual.v + 4,
+                           actual.v[aliasing_offset], actual.v[0], actual.v[2], actual.v[4],
                            &status),
                       error);
             EXPECT_EQ(status, expected_status);
