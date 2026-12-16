@@ -211,6 +211,48 @@ HIP_TEST_CASE(Unit_hipMalloc_Positive_APU_LargeAllocSpill) {
   HIP_CHECK(hipFree(devMem));
 }
 
+/**
+ * Test Description
+ * ------------------------
+ * - APU-only. Allocates and fills device buffers until hipMalloc fails, then
+ *   runs work on the buffers it kept. The over-commit must be refused by
+ *   hipMalloc with hipErrorOutOfMemory, not accepted and then reported by a
+ *   later launch as hipErrorLaunchFailure.
+ * Test source
+ * ------------------------
+ * - unit/memory/hipMalloc.cc
+ */
+HIP_TEST_CASE(Unit_hipMalloc_Negative_APU_OversubscribeReturnsOutOfMemory) {
+  hipDeviceProp_t prop{};
+  HIP_CHECK(hipGetDeviceProperties(&prop, 0));
+  if (!prop.integrated) {
+    HIP_SKIP_TEST("dGPU --- APU over-commit test does not apply");
+    return;
+  }
+  constexpr size_t chunk = static_cast<size_t>(256) * ONE_MB;
+  const size_t maxChunks = 2 * prop.totalGlobalMem / chunk;
+  std::vector<void*> chunks;
+  hipError_t err = hipSuccess;
+  while (chunks.size() < maxChunks) {
+    void* ptr = nullptr;
+    err = hipMalloc(&ptr, chunk);
+    if (err != hipSuccess) {
+      break;
+    }
+    chunks.push_back(ptr);
+    HIP_CHECK(hipMemset(ptr, 0xCD, chunk));
+    HIP_CHECK(hipDeviceSynchronize());
+  }
+  INFO("Allocated " << chunks.size() << " chunks of 256 MiB");
+  REQUIRE(err == hipErrorOutOfMemory);
+  REQUIRE(!chunks.empty());
+  HIP_CHECK(hipMemset(chunks.front(), 0, chunk));
+  HIP_CHECK(hipDeviceSynchronize());
+  for (void* ptr : chunks) {
+    HIP_CHECK(hipFree(ptr));
+  }
+}
+
 // Commenting this due to defect SWDEV-501675
 #if 0
 /**
