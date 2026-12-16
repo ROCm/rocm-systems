@@ -12,6 +12,15 @@
 #include <string_view>
 #include <vector>
 
+namespace rocjitsu {
+class WaitcheckImage;
+struct WaitcheckOptions;
+struct WaitcheckReport;
+namespace waitcheck_fuzz {
+using Analyze = WaitcheckReport (*)(const WaitcheckImage &, const WaitcheckOptions &);
+}
+} // namespace rocjitsu
+
 namespace rocjitsu::multiplexer_fuzz {
 
 /// @brief Maximum multiplexer input length, including the selector byte.
@@ -23,6 +32,7 @@ enum class FuzzTarget : uint8_t {
   Execution = 1,
   CodeObject = 2,
   ConcurrentDispatch = 3,
+  Waitcheck = 4,
 };
 
 /// @brief One registered multiplexer fuzz destination.
@@ -44,8 +54,10 @@ struct DispatchResult {
 /// @brief Dispatch one input, excluding its selector from the destination payload.
 /// @details Invalid multiplexer sizes and harness failures return failure and emit
 /// a diagnostic. An unassigned selector returns a successful empty optional.
+/// Tests may substitute the static analyzer to exercise mismatch reporting.
 util::FailureOr<std::optional<DispatchResult>> run_input(std::span<const uint8_t> input,
-                                                         util::DiagnosticEmitter diagnostic = {});
+                                                         util::DiagnosticEmitter diagnostic = {},
+                                                         waitcheck_fuzz::Analyze analyze = nullptr);
 /// @brief Structured multiplexer seeds, with at least one for every registered target.
 /// @details Harness setup or generation failures return failure and emit a diagnostic.
 util::FailureOr<std::vector<std::vector<uint8_t>>>

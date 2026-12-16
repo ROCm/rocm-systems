@@ -115,14 +115,18 @@ foreach(
         if(_gpu STREQUAL "gfx942")
             list(APPEND _target_recording_cases recording_full_wave)
         endif()
-        set(_publication_cases)
+        set(_publication_cases
+            publication
+            publication_no_release
+            publication_wrong_token
+            publication_vcc_store
+        )
+        if(_gfx12 OR _legacy)
+            list(APPEND _publication_cases publication_earlier_ds_wait)
+        endif()
         if(_gfx12)
-            set(_publication_cases
-                publication
-                publication_no_release
-                publication_earlier_ds_wait
-                publication_wrong_token
-                publication_vcc_store
+            list(
+                APPEND _publication_cases
                 publication_addend_load
                 publication_outcome_load
             )
@@ -1032,7 +1036,39 @@ foreach(
             5
             6
         )
+        foreach(_version IN ITEMS 4 5 6)
+            list(
+                APPEND _group_cases
+                wg-xyz-v${_version}
+                packed-xyz-v${_version}
+            )
+        endforeach()
+        if(_gpu STREQUAL "gfx1100" AND _wave_size EQUAL 32)
+            list(APPEND _group_cases packed-xyz-v5-user13)
+        endif()
         foreach(_case IN LISTS _group_cases)
+            if(_case MATCHES "^(wg|packed)-xyz-v([456])(-user13)?$")
+                set(_version ${CMAKE_MATCH_2})
+                if(CMAKE_MATCH_1 STREQUAL "packed")
+                    set(_workitem_mode 2)
+                else()
+                    set(_workitem_mode 0)
+                endif()
+                set(_group_options
+                    -mcode-object-version=${_version}
+                    -DCONSAN_CODE_OBJECT_VERSION=${_version}
+                    -DCONSAN_GROUP_CASE=1
+                    -DCONSAN_XYZ_WORKITEM_MODE=${_workitem_mode}
+                )
+                if(CMAKE_MATCH_3)
+                    list(APPEND _group_options -DCONSAN_USER_SGPRS=13)
+                endif()
+            else()
+                set(_group_options
+                    -mcode-object-version=5
+                    -DCONSAN_GROUP_CASE=${_case}
+                )
+            endif()
             set(_object ${_directory}/group-${_case}.o)
             set(_image ${_directory}/group-${_case}.hsaco)
             add_custom_command(
@@ -1040,10 +1076,10 @@ foreach(
                 COMMAND
                     ${CMAKE_CXX_COMPILER_LAUNCHER} ${AMDCXX} -x
                     assembler-with-cpp -P -target amdgcn-amd-amdhsa
-                    -mcpu=${_gpu} -mcode-object-version=5 ${_wave_size_options}
+                    -mcpu=${_gpu} ${_group_options} ${_wave_size_options}
                     -DCONSAN_TARGET="amdgcn-amd-amdhsa--${_gpu}"
                     -DCONSAN_WAVE_SIZE=${_wave_size} -DCONSAN_LEGACY=${_legacy}
-                    -DCONSAN_GFX12=${_gfx12} -DCONSAN_GROUP_CASE=${_case} -c
+                    -DCONSAN_GFX12=${_gfx12} -c
                     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/workgroup_lds.s -o
                     ${_object}
                 DEPENDS fixtures/workgroup_lds.s ${AMDCXX}

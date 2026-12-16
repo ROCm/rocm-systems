@@ -113,11 +113,11 @@ TEST(LdsTest, DenseTransfersRejectAnyLaneOutsideTheWindowOrMaterializedPrefix) {
   }
   for (uint64_t invalid : {uint64_t{63}, boundary - 1, UINT64_MAX}) {
     addresses[17] = invalid;
-    EXPECT_FALSE(lds.try_dense_transfer(RJ_CPU_BASELINE, addresses, 2, 64, lds.size_bytes(),
-                                        bytes.data(), nullptr));
+    EXPECT_FALSE(lds.try_dense_transfer(RJ_INTERNAL_CPU_BASELINE, addresses, 2, 64,
+                                        lds.size_bytes(), bytes.data(), nullptr));
     EXPECT_EQ(bytes, original);
-    EXPECT_FALSE(lds.try_dense_transfer(RJ_CPU_BASELINE, addresses, 2, 64, lds.size_bytes(),
-                                        nullptr, bytes.data()));
+    EXPECT_FALSE(lds.try_dense_transfer(RJ_INTERNAL_CPU_BASELINE, addresses, 2, 64,
+                                        lds.size_bytes(), nullptr, bytes.data()));
     EXPECT_EQ(lds.materialized_size_bytes(), boundary);
     for (uint32_t address = 64; address < 128; address += 2) {
       EXPECT_EQ(lds.read16(address), 0u);
@@ -141,7 +141,7 @@ TEST(LdsTest, DenseWave64StoresRespectAnInteriorByteOverlap) {
   expected[63] = payload[64];
   expected[64] = payload[65];
   expected[65] = 0;
-  for (uint64_t cpu : {RJ_CPU_BASELINE, rj_cpu_init_flags(nullptr)}) {
+  for (uint64_t cpu : {RJ_INTERNAL_CPU_BASELINE, rj_internal_cpu_init_flags(nullptr)}) {
     Lds lds(64);
     lds.materialize_range(base, payload.size());
     ASSERT_TRUE(lds.try_dense_transfer(cpu, addresses, 2, base, base + payload.size(), nullptr,

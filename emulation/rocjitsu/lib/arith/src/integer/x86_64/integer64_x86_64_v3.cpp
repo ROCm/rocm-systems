@@ -33,13 +33,13 @@ __m256i evaluate(int lane, uint32_t mode, const uint32_t *const *a, const uint32
   auto x_biased = _mm256_xor_si256(x, bias), y_biased = _mm256_xor_si256(y, bias);
   if constexpr (Op == Integer64::Add) {
     result = _mm256_add_epi64(x, y);
-    if (mode & RJ_ARITH_ALU_CLAMP) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       auto overflow = _mm256_cmpgt_epi64(x_biased, _mm256_xor_si256(result, bias));
       result = _mm256_or_si256(result, overflow);
     }
   } else if constexpr (Op == Integer64::Sub) {
     result = _mm256_sub_epi64(x, y);
-    if (mode & RJ_ARITH_ALU_CLAMP) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       result = _mm256_andnot_si256(_mm256_cmpgt_epi64(y_biased, x_biased), result);
     }
   } else if constexpr (Op == Integer64::Mul) {

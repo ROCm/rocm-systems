@@ -1,8 +1,8 @@
 # Host CPU capabilities
 
 Link the `rj_cpu` CMake target and include
-[`rj_cpu/rj_cpu.h`](include/rj_cpu/rj_cpu.h). Call `rj_cpu_init_flags(nullptr)`
-during initialization and cache the result. `rj_cpu_name(flags)` returns
+[`rj_cpu/rj_cpu.h`](include/rj_cpu/rj_cpu.h). Call `rj_internal_cpu_init_flags(nullptr)`
+during initialization and cache the result. `rj_internal_cpu_name(flags)` returns
 a printable level name. In a rocjitsu test build, `lib/cpu/tests/rj_cpuinfo`
 prints the detected flags and name.
 

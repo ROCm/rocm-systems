@@ -33,6 +33,13 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   Kokkos events are attributed to CPU agent 0 so they resolve correctly.
 - Fixed `--export-config` omitting settings whose value matches a `ROCPROFSYS_*` variable
   already set in the calling environment.
+- Fixed Perfetto reporting a track that conflicts with the process track for regions
+  recorded by threads past the thread limit. These threads have no thread info and their
+  regions were attributed to thread id 0. They now use the OS thread id.
+- Fixed `rocprof-sys-attach` killing the target with `SIGSEGV` on a second attach to the same
+  process when `ROCPROFSYS_GPU_PERF_COUNTERS` is set. The GPU perf-counter provider now lives
+  as long as the process and every attach session samples through its own collector, so
+  counter sampling also resumes on re-attach.
 
 ## ROCm Systems Profiler 1.11.0 for ROCm 10.3 (unreleased)
 
