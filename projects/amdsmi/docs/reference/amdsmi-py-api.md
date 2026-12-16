@@ -7492,7 +7492,7 @@ Field | Description
 `local_accelerators` | List of local accelerator IDs
 `vpod_active_accelerators` | Active-accelerator bitmap as a list of 32-bit words (bit N set = accelerator ID N is active)
 `addr_mode` | NPA address mode: `SOURCE_ALIASING`, `SOURCE_IDENTIFICATION`, or `UNKNOWN`
-`accel_state` | Accelerator vPoD state: `UNCONFIGURED`, `CONFIGURED`, `READY`, `ACTIVE`, `ERROR`, or `UNKNOWN`
+`accel_state` | Accelerator vPoD state: `UNCONFIGURED`, `CONFIGURED` (configured in a pPoD, not in a vPoD), `VPOD_CONFIGURED` (in a vPoD, configuration not yet complete; driver 66.2.0 or later), `READY`, `ACTIVE`, `ERROR`, or `UNKNOWN`. Compare for equality only; the states are not ordered
 
 Exceptions that can be thrown by `amdsmi_get_gpu_fabric_info` function:
 

@@ -8,6 +8,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Added
 
+- **Added the vPod-configured accelerator state to fabric info**.  
+  - `amd-smi fabric` and `amdsmi_get_gpu_fabric_info()` report `VPOD_CONFIGURED` for an accelerator that is in a vPod but has not finished configuration (driver 66.2.0 or later). `CONFIGURED` now means configured in a pPod only.
+
 - **Added more GPU board and baseboard temperature types**.  
   - `amd-smi metric` and `amd-smi monitor` show the new GPU board node, voltage regulator and baseboard sensors, and `amd-smi node` shows the new baseboard sensors (ABI: AMDSMI_TEMPERATURE_TYPE_GPUBOARD_LAST grows from 175 to 181).
 
@@ -308,6 +311,10 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - Install and upgrade now make the log directory and log writable by root only and remove links, directories and files owned by other users there. A group- or world-writable log from an earlier release is replaced and its current contents are lost (rotated copies are kept). A symlinked log directory is left untouched with a warning and gets no log or rotation setup. A non-root run with `RSMI_LOGGING` set prints its log lines to the console with warnings mixed in.
 
 ### Upcoming Changes
+
+- **Deprecated the `CONFIGURED` fabric accelerator state**.  
+  - `CONFIGURED` is now an alias of `PPOD_CONFIGURED` and is slated for removal in a future ROCm release.
+    Use `PPOD_CONFIGURED` or `VPOD_CONFIGURED` in new code. Python and CLI output still show `CONFIGURED` for this state.
 
 - **`amdsmi_get_gpu_driver_info()` and `amdsmi_driver_info_t` will be removed in a future major release**.  
   - Use `amdsmi_get_gpu_driver_info_v2()` and `amdsmi_driver_info_v2_t` instead; they report the same driver name, version, and date. The Python function emits a `DeprecationWarning`.
