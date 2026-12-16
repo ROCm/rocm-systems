@@ -324,8 +324,8 @@ stores `-1` to its tracked application completion signal, unless pending work
 already owns that signal. Rejected batches also notify tracked AND/OR barrier
 completions with `-1`, preserving signals owned by pending dispatches. Once the
 runtime has failed, it discards later AND/OR barriers with the same notification
-rules. Healthy individual barriers and barrier-only batches pass through.
-Unrecognized packet types are discarded without completion notification, even if
+rules. Healthy barriers retain their original packets and may follow a
+completion gate in the application profile. Unrecognized packet types are discarded without completion notification, even if
 their signals are tracked. Clients must use bounded waits: a discarded barrier with an
 untracked signal can retain its initial value, and a dependency requiring `0`
 is not satisfied by the failure value `-1`.
@@ -362,6 +362,13 @@ cannot substitute for a selected artifact's capture.
 
 This adapter imposes no additional limit on the number of live system-memory
 compute queues; queue creation remains subject to ROCR and system resources.
+For HIP, set `DEBUG_CLR_AQL_DEV_QUEUE=0` and `DEBUG_CLR_DEV_SIGNALS=0` before
+HIP initializes. These select system-memory AQL rings and individually created
+host signals. On systems with a device signal pool and no attached profiler,
+CLR can otherwise allocate stream signals through
+`hsa_amd_signal_batch_create` even with a system-memory ring. Batch signals
+bypass the individual create hooks. Device pools without host atomics also
+cannot support the observer's host decrement.
 Queues created through `hsa_amd_queue_create` before image loading are supported.
 Queue priority and CU mask are retained. Freeze resolves every entry before
 publishing bindings, and kernel objects must be distinct across the admitted
@@ -377,22 +384,30 @@ in their original order, up to the shared 1024-execution budget. Hardware workgr
 limits and required workgroup shapes are checked; the metadata flat bound is
 retained as inventory rather than imposing the selected detector's launch bound
 on native packets. The completion field changes to a fresh runtime-owned
-signal. Header fences, dependency signal, arguments, resources, cluster geometry
-and performance hints are preserved. No barrier or dependency edge is added.
-The private completion publication has a cost; exact timing equivalence is not
-claimed. Extended format 4 remains unsupported.
+signal. Native packet header fences, dependency signal, arguments, resources,
+cluster geometry and performance hints are preserved. Extended format 4 remains
+unsupported.
 
 Multiple launches may remain pending. Each tracked nonzero completion signal
 may belong to one pending dispatch. After observing exactly zero on the private
-signal, the observer performs one release decrement on the original signal and
-releases its lease. A pooled signal may be reset and reused after that
-publication. Destroying a pending signal or sharing it across pending dispatches
+signal, the observer copies the proxy's dispatch timestamps to the original
+host signal, performs one release decrement and releases its lease. The
+original signal can then be reset and reused. The adapter uses the plain
+handle for host operations and preserves supported packet timestamp hints on
+the proxy. Destroying a pending signal or sharing it across pending dispatches
 rejects. Selected arguments and report storage remain owned through the
-independent snapshot; forwarding does not release that storage.
-Original barriers pass through while admission is healthy;
-queue profiling calls use the original API. Queue and executable destruction wait
-for their own launches. Drain waits for the submitted prefix even if a later
-launch completes first.
+independent snapshot.
+
+A packet with the barrier bit set must follow the forwarded completions of
+earlier work on its queue. If any such completion is outstanding at
+submission, the adapter puts a barrier-AND packet ahead of the original
+packet. The observer releases its private dependency after it forwards that
+queue's earlier counters. This preserves the completion order even if the
+observer runs late and leaves independent queues free to progress. Private
+gates remain allocated through queue destruction. Proxy publication and gates
+can affect timing. Queue and executable destruction wait for their own
+launches. Drain waits for the submitted prefix even if a later launch completes
+first.
 Coalesced batches apply the execution budget to dispatches individually, so a
 trailing barrier does not consume an execution slot. If a dispatch exceeds that
 budget, following tracked barrier completions receive failure notification while
@@ -521,12 +536,12 @@ completion never requires rereading application-owned kernargs.
 
 Selected packets retain their representation, dependency signal, cluster
 geometry, performance hints and barrier bit. They replace kernargs/completion and
-strengthen acquire/release fences to SYSTEM for report visibility. ConSan adds
-no barrier packet, dependency edge or per-dispatch host wait. This visibility
-requirement and instrumentation overhead mean timing equivalence is not claimed.
-The initial application profile requires null dispatch completions; no nonexistent
-application signal is forwarded. Saved completion evidence certifies visibility,
-without claiming signal forwarding or single-queue/nonoverlap restrictions.
+strengthen acquire/release fences to SYSTEM for report visibility. The application
+adapter accepts a null completion or a tracked completion counter and forwards
+one release decrement to a tracked counter. Packets with the barrier bit set
+follow earlier forwarded completions on the same queue, as in the native
+application path. Saved completion evidence certifies private completion and
+visibility. It carries no single-queue or nonoverlap guarantee.
 
 The observer copies each completed report into independent owning host bytes
 before permitting storage reuse. A serial-keyed queue lets observation and copy
@@ -560,7 +575,9 @@ selected analysis scope. Controlled execution records the enforced single-queue,
 nonoverlap, profiling-disabled and system fine-grained conditions. It also records
 completion, visibility and successful forwarding to the original application
 signal. Application execution records system fine-grained transport and private
-completion visibility; its original null signal is not forwarded. Both modes
+completion visibility. The adapter forwards a release decrement when the
+application supplies a tracked counter. The capture evidence records private
+completion visibility for either application completion form. Both modes
 require an independent owning snapshot before report storage can be reused.
 
 Readers accept only these two complete execution-condition combinations. Every

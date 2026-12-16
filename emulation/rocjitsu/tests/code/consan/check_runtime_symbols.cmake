@@ -56,7 +56,11 @@ foreach(_variant PLUGIN TEST_PLUGIN)
     endif()
     set(_expected OnLoad OnUnload rj_consan_drain rj_consan_finish)
     if(_variant STREQUAL "TEST_PLUGIN")
-        list(APPEND _expected rj_consan_get_statistics)
+        list(
+            APPEND _expected
+            rj_consan_get_statistics
+            rj_consan_set_before_snapshot
+        )
     endif()
     string(REGEX MATCHALL "[^\n]+" _lines "${_exports}")
     set(_actual)
