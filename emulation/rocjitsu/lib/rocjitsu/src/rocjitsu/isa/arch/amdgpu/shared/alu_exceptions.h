@@ -26,6 +26,15 @@ inline uint32_t alu_exception_trap_enables(const Wavefront &wf) {
              : (wf.mode_raw() & kAluExceptionModeMask) >> kAluExceptionModeShift;
 }
 
+/// @brief Whether any ALU exception trap is enabled for the wave.
+/// @details Cheap enough for every FP instruction: MODE[18:12] only hold trap enables before gfx12,
+/// so the layout check runs only for waves with a bit set in either register.
+inline bool alu_exception_traps_enabled(const Wavefront &wf) {
+  return ((wf.mode_raw() & kAluExceptionModeMask) != 0 ||
+          (wf.gfx12_trap_ctrl_raw() & kAluExceptionTrapstsMask) != 0) &&
+         alu_exception_trap_enables(wf) != 0;
+}
+
 } // namespace rocjitsu::amdgpu
 
 #endif // ROCJITSU_ISA_AMDGPU_SHARED_ALU_EXCEPTIONS_H_

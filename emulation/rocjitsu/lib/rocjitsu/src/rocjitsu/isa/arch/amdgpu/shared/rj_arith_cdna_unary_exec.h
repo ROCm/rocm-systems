@@ -37,6 +37,15 @@ inline void execute_cdna_integral_unary(Inst &inst, Wavefront &wave, FloatUnary3
     return wave.wf_size() == 32 ? wave32(flags, uint32_t(mask), modifiers, d, input.data, &causes)
                                 : wave64(flags, mask, modifiers, d, input.data, &causes);
   };
+  const auto commit = [&] {
+    if constexpr (!Half) {
+      if (wave.instruction_execution_failed()) {
+        return;
+      }
+      wave.set_trapsts(wave.trapsts() | causes);
+      wave.raise_alu_causes(causes);
+    }
+  };
   if constexpr (OldCdna && requires {
                   inst.sdwa_dst_sel_;
                   inst.inst_.src0;
@@ -45,6 +54,9 @@ inline void execute_cdna_integral_unary(Inst &inst, Wavefront &wave, FloatUnary3
       modifiers |= RJ_INTERNAL_ARITH_ALU_SDWA |
                    uint64_t(inst.sdwa_omod_) * RJ_INTERNAL_ARITH_ALU_OMOD_2 |
                    (inst.sdwa_clamp_ ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0U);
+      if constexpr (!Half) {
+        causes = model_alu_causes<32>(wave, exec_mask, flags, modifiers, input.data);
+      }
       uint32_t result[64]{};
       if (invoke(result, exec_mask) != RJ_INTERNAL_ARITH_SUCCESS) {
         wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
@@ -55,16 +67,24 @@ inline void execute_cdna_integral_unary(Inst &inst, Wavefront &wave, FloatUnary3
           sdwa::write_lane(inst, wave, destination, lane, result[lane]);
         }
       }
+      commit();
       return;
     }
   }
+  if constexpr (!Half) {
+    causes = model_alu_causes<32>(wave, exec_mask, flags, modifiers, input.data);
+  }
   // Half outputs use a zero-initialized staging word. The byte mask controls
   // zero extension versus preserving the destination's other half.
-  write_vector32_result(wave, registers, destination, exec_mask, invoke, /*allow_direct=*/!Half,
-                        !Half                                      ? 0xF
-                        : modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 0xC
-                        : OldCdna                                  ? 0xF
-                                                                   : 0x3);
+  const bool success =
+      write_vector32_result(wave, registers, destination, exec_mask, invoke, /*allow_direct=*/!Half,
+                            !Half                                      ? 0xF
+                            : modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 0xC
+                            : OldCdna                                  ? 0xF
+                                                                       : 0x3);
+  if (success) {
+    commit();
+  }
 }
 
 // Stage native FP32 math or integer exponents before SDWA byte placement.

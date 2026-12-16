@@ -6,6 +6,7 @@
 #include "rj_arith/detail/rj_arith_conversion.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 #include "rj_arith/detail/rj_arith_math.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/alu_cause_model.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/alu_exceptions.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/dpp_sdwa_ops.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vector_exec.h"
@@ -462,6 +463,9 @@ inline void execute_dpp_sfu(const Inst &inst, Wavefront &wave, FloatUnary32Funct
   VectorInput32 a(registers, wave, source, route.source_mask, source_bytes);
   const uint64_t stores = route.write_mask & wave.vgpr_write_mask();
   uint32_t causes = 0;
+  if constexpr (Bits == 32) {
+    causes = model_alu_causes<32>(wave, exec, flags, modifiers, a.data);
+  }
   const bool success =
       !wave.instruction_execution_failed() &&
       write_vector32_result(
@@ -504,7 +508,7 @@ inline void execute_dpp_sqrt_f32(const Inst &inst, Wavefront &wave, FloatUnary32
   RegisterAccess registers(wave);
   VectorInput32 a(registers, wave, source, route.source_mask);
   const uint64_t stores = route.write_mask & wave.vgpr_write_mask();
-  uint32_t causes = 0;
+  uint32_t causes = model_alu_causes<32>(wave, exec, flags, modifiers, a.data);
   const bool success = write_vector32_result(
       wave, registers, destination, stores,
       [&](uint32_t *d, uint64_t) {
@@ -536,7 +540,7 @@ inline void execute_float_unary32_with_writer(Wavefront &wave, FloatUnary32Funct
   }
   RegisterAccess registers(wave);
   VectorInput32 a(registers, wave, source, wave.exec());
-  uint32_t causes = 0;
+  uint32_t causes = model_alu_causes<32>(wave, exec_mask, flags, modifiers, a.data);
   const bool success =
       !wave.instruction_execution_failed() &&
       write(exec_mask, [&](uint32_t *d, uint64_t write_mask) {
@@ -607,6 +611,9 @@ inline void execute_dpp_selection(const Inst &inst, Wavefront &wave, W32 wave32,
   const bool success = [&]<size_t... I>(std::index_sequence<I...>) {
     std::array<VectorInput32, sizeof...(Rest)> operands{
         VectorInput32(registers, wave, rest, exec, bytes(RJ_INTERNAL_ARITH_ALU_HIGH_B << I))...};
+    if constexpr (Bits == 32) {
+      causes = model_alu_causes<32>(wave, exec, flags, mode, a.data, operands[I].data...);
+    }
     return !wave.instruction_execution_failed() &&
            write_vector32_result(
                wave, registers, destination, stores,
@@ -640,9 +647,10 @@ inline void execute_float_round_sdwa(Inst &inst, Wavefront &wave, FloatUnary32Fu
     return;
   }
   flags = float32_flags(wave, flags, true);
-  uint32_t result[64]{}, causes = 0;
+  uint32_t result[64]{};
   uint32_t *d = result;
   const uint64_t modifiers = sdwa_float_modifiers(inst);
+  uint32_t causes = model_alu_causes<32>(wave, exec_mask, flags, modifiers, a.data);
   const int error = wave.wf_size() == 32
                         ? wave32(flags, uint32_t(exec_mask), modifiers, d, a.data, &causes)
                         : wave64(flags, exec_mask, modifiers, d, a.data, &causes);
@@ -655,8 +663,10 @@ inline void execute_float_round_sdwa(Inst &inst, Wavefront &wave, FloatUnary32Fu
       sdwa::write_lane(inst, wave, destination, lane, result[lane]);
     }
   }
-  wave.set_trapsts(wave.trapsts() | causes);
-  wave.raise_alu_causes(causes);
+  if (!wave.instruction_execution_failed()) {
+    wave.set_trapsts(wave.trapsts() | causes);
+    wave.raise_alu_causes(causes);
+  }
 }
 
 // Execute FP64 unary operations on low/high VGPR pairs. Integral operations
@@ -682,7 +692,7 @@ inline void execute_float_unary64(Wavefront &wave,
   }
   RegisterAccess registers(wave);
   VectorInput64 a(registers, wave, source, wave.exec());
-  uint32_t causes = 0;
+  uint32_t causes = model_alu_causes<64>(wave, exec_mask, flags, modifiers, a.data.data());
   const auto invoke = [&](Dest output, uint64_t write_mask) {
     uint32_t *state = &causes;
     return wave.wf_size() == 32
@@ -719,7 +729,8 @@ inline void execute_float_binary64(Wavefront &wave, auto wave32, auto wave64, ui
   RegisterAccess registers(wave);
   VectorInput64 a(registers, wave, source, wave.exec());
   VectorInput64 b(registers, wave, rhs, wave.exec());
-  uint32_t causes = 0;
+  uint32_t causes =
+      model_alu_causes<64>(wave, exec_mask, flags, modifiers, a.data.data(), b.data.data());
   const bool success = write_vector64_result(
       wave, registers, destination, exec_mask, [&](uint32_t *const *d, uint64_t write_mask) {
         uint32_t *state = &causes;
@@ -754,7 +765,7 @@ inline void execute_float64_word(Wavefront &wave,
   RegisterAccess registers(wave);
   VectorInput64 a(registers, wave, source, wave.exec());
   VectorInput32 b(registers, wave, integer, wave.exec());
-  uint32_t causes = 0;
+  uint32_t causes = model_alu_causes<64>(wave, exec_mask, flags, modifiers, a.data.data(), b.data);
   const bool success = write_vector64_result(
       wave, registers, destination, exec_mask, [&](uint32_t *const *d, uint64_t write_mask) {
         uint32_t *state = &causes;
@@ -897,7 +908,7 @@ inline void execute_dpp_binary_f32(const Inst &inst, Wavefront &wave, FloatBinar
   }
   VectorInput32 b(registers, wave, rhs, rhs_lanes);
   const uint64_t stores = route.write_mask & wave.vgpr_write_mask();
-  uint32_t causes = 0;
+  uint32_t causes = model_alu_causes<32>(wave, exec, flags, modifiers, a.data, b.data);
   const bool success = write_vector32_result(
       wave, registers, destination, stores,
       [&](uint32_t *d, uint64_t) {
@@ -929,7 +940,7 @@ inline void execute_float_binary32_with_writer(Wavefront &wave, FloatBinary32Fun
   if (wave.instruction_execution_failed()) {
     return;
   }
-  uint32_t causes = 0;
+  uint32_t causes = model_alu_causes<32>(wave, write_mask, flags, modifiers, a.data, b.data);
   auto invoke = [&](uint32_t *d, uint64_t mask) {
     return wave.wf_size() == 32
                ? wave32(flags, uint32_t(mask), modifiers, d, a.data, b.data, &causes)
@@ -980,7 +991,8 @@ inline void execute_float_fma32(Wavefront &wave, Wave32Function wave32, Wave64Fu
   VectorInput32 a(registers, wave, lhs, wave.exec());
   VectorInput32 b(registers, wave, rhs, wave.exec());
   VectorInput32 c(registers, wave, addend, wave.exec());
-  uint32_t causes = 0;
+  uint32_t causes =
+      Dx9 ? 0 : model_alu_causes<32>(wave, exec_mask, flags, modifiers, a.data, b.data, c.data);
   const bool success = write_vector32_result(
       wave, registers, destination, exec_mask, [&](uint32_t *d, uint64_t write_mask) {
         if constexpr (Dx9) {
@@ -1530,8 +1542,14 @@ inline void execute_dpp_float_operands(const Inst &inst, Wavefront &wave, Narrow
   bool success;
   if constexpr (sizeof...(Third)) {
     VectorInput32 c(registers, wave, third..., other_lanes, bytes(RJ_INTERNAL_ARITH_ALU_HIGH_C));
+    if constexpr (!Half) {
+      causes = model_alu_causes<32>(wave, exec, flags, modifiers, a.data, b.data, c.data);
+    }
     success = execute(c.data);
   } else {
+    if constexpr (!Half) {
+      causes = model_alu_causes<32>(wave, exec, flags, modifiers, a.data, b.data);
+    }
     success = execute();
   }
   if (success && !Silent) {
@@ -1658,7 +1676,8 @@ inline void execute_float_ternary64(Wavefront &wave, auto wave32, auto wave64, u
   VectorInput64 a(registers, wave, lhs, wave.exec());
   VectorInput64 b(registers, wave, rhs, wave.exec());
   VectorInput64 c(registers, wave, third, wave.exec());
-  uint32_t causes = 0;
+  uint32_t causes = model_alu_causes<64>(wave, exec_mask, flags, modifiers, a.data.data(),
+                                         b.data.data(), c.data.data());
   const bool success = write_vector64_result(
       wave, registers, destination, exec_mask, [&](uint32_t *const *d, uint64_t write_mask) {
         uint32_t *state = &causes;
@@ -1890,8 +1909,9 @@ inline void execute_exponent_sdwa(Inst &inst, Wavefront &wave, FloatUnary32Funct
     return;
   }
   flags = float32_flags(wave, flags, true) & ~RJ_INTERNAL_ARITH_FP_ROUND_MASK;
-  uint32_t result[64]{}, causes = 0;
+  uint32_t result[64]{};
   uint32_t *d = result;
+  uint32_t causes = model_alu_causes<32>(wave, exec_mask, flags, modifiers, a.data);
   const int error = wave.wf_size() == 32
                         ? wave32(flags, uint32_t(exec_mask), modifiers, d, a.data, &causes)
                         : wave64(flags, exec_mask, modifiers, d, a.data, &causes);
@@ -1924,9 +1944,11 @@ inline void execute_float_unary_sdwa(Inst &inst, Wavefront &wave, FloatUnary32Fu
     return;
   }
   flags = float32_flags(wave, flags, true);
-  uint32_t result[64]{}, causes = 0;
+  uint32_t result[64]{};
   uint32_t *d = result;
   const uint64_t modifiers = RJ_INTERNAL_ARITH_ALU_SDWA | sdwa_float_modifiers(inst);
+  const uint32_t modelled = model_alu_causes<32>(wave, exec_mask, flags, modifiers, a.data);
+  uint32_t causes = 0;
   const int error = wave.wf_size() == 32
                         ? wave32(flags, uint32_t(exec_mask), modifiers, d, a.data, &causes)
                         : wave64(flags, exec_mask, modifiers, d, a.data, &causes);
@@ -1939,11 +1961,11 @@ inline void execute_float_unary_sdwa(Inst &inst, Wavefront &wave, FloatUnary32Fu
       sdwa::write_lane(inst, wave, destination, lane, result[lane]);
     }
   }
-  if constexpr (PublishCauses) {
-    if (!wave.instruction_execution_failed() && causes) {
-      wave.set_trapsts(wave.trapsts() | causes);
-      wave.raise_alu_causes(causes);
-    }
+  // PublishCauses only gates the entry point's own status; modelled causes always publish.
+  const uint32_t published = modelled | (PublishCauses ? causes : 0);
+  if (!wave.instruction_execution_failed() && published) {
+    wave.set_trapsts(wave.trapsts() | published);
+    wave.raise_alu_causes(published);
   }
 }
 

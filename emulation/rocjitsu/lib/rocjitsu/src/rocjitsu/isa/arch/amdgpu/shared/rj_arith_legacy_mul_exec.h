@@ -34,7 +34,8 @@ inline void execute_legacy_multiply32(Inst &inst, Wavefront &wave, FloatBinary32
         modifiers |= uint64_t(inst.sdwa_omod_) * RJ_INTERNAL_ARITH_ALU_OMOD_2;
       }
       modifiers |= inst.sdwa_clamp_ ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0;
-      uint32_t result[64]{}, *d = result, state = 0;
+      uint32_t result[64]{}, *d = result;
+      uint32_t state = model_alu_causes<32>(wave, exec_mask, flags, modifiers, a.data, b.data);
       const int error =
           wave.wf_size() == 32
               ? wave32(flags, uint32_t(exec_mask), modifiers, d, a.data, b.data, &state)
@@ -47,6 +48,10 @@ inline void execute_legacy_multiply32(Inst &inst, Wavefront &wave, FloatBinary32
         if ((exec_mask >> lane) & 1) {
           sdwa::write_lane(inst, wave, destination, lane, result[lane]);
         }
+      }
+      if (!wave.instruction_execution_failed()) {
+        wave.set_trapsts(wave.trapsts() | state);
+        wave.raise_alu_causes(state);
       }
       return;
     }

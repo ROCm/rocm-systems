@@ -511,6 +511,23 @@ ordinary per-lane condition mask in every semantics mode. On observed gfx1201,
 FP8/BF8 DOT4 and FP32-output DOT2 likewise leave FP status unchanged, including
 invalid and inexact cases; mode 3 accepts those instructions.
 
+**ALU exception traps.** A wave with any ALU exception trap enabled (`MODE.EXCP_EN`
+before gfx12, `TRAP_CTRL` from gfx12) also records FP causes in modes 0–2, so a
+debugger or trap handler sees the exception without mode 3. The causes come from
+the RDNA4 model of the same operation on every architecture, while the result of
+the instruction still follows the configured semantics, and a missing model never
+fails the instruction. The modelled FP32 and FP64 families are add, subtract,
+multiply (including DX9/legacy), FMA and FMAC, division helpers (DIV_FIXUP,
+DIV_FMAS), SQRT, RCP, RSQ, RCP_IFLAG, EXP, LOG, SIN and COS (FP32), LDEXP,
+FRACT, FREXP, TRUNC, CEIL, FLOOR, RNDNE and the RDNA4 MIN_NUM, MAX_NUM, MINIMUM
+and MAXIMUM. Not modelled: FP16, packed, conversion and compare instructions,
+MAD and MAC, three-operand min/max/med, MULLIT, TRIG_PREOP, the legacy
+CDNA MIN/MAX and exponent forms, and FMAC_F64 and the literal-operand FMA forms. INEXACT,
+UNDERFLOW and INPUT_DENORM follow RDNA4 rules and can differ on CDNA. Before
+gfx12 a set `MODE.DX10_CLAMP` suppresses every cause. Waves with no trap enabled
+model nothing and leave TRAPSTS unchanged. Mode 3 keeps the instruction's own
+reporting.
+
 Decoding, register
 addressing, memory operations, scheduling, HWREG access and trap delivery remain
 rocjitsu responsibilities.
