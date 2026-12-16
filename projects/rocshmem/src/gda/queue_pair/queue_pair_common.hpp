@@ -154,7 +154,48 @@ class ActiveWFInfo {
         pe_group_logical_lane_id, static_cast<int>(is_pe_group_first), pe_group_first_phys_lane_id,
         static_cast<int>(is_pe_group_last), pe_group_last_phys_lane_id);
   }
+
+  // Lanes sharing this lane's QP. A single-lane group is this lane, whatever the scope.
+  __device__ uint64_t qp_group_mask() const {
+    return num_pe_group_lanes == 1 ? 1ull << __lane_id() : pe_group_mask;
+  }
 };
+
+/**
+ * @brief Runs body once per QP group of the wave, with that group's SQ lock held.
+ *
+ * The groups of one wave may post to different QPs. Spinning on one lock while the wave holds
+ * another deadlocks against a wave that holds them in the opposite order: a SIMT spin loop keeps
+ * the lanes that already won inside it. So leaders only try their lock; the groups that got it
+ * run body, which must release it, and the others retry while holding nothing.
+ *
+ * Every active lane must call this. Cross-lane operations in body only see the lanes of the
+ * groups that won in that round.
+ *
+ * @tparam SleepDelay s_sleep argument between rounds that leave lanes waiting; 0 spins.
+ * @param group    Lanes that share this lane's QP, including this lane.
+ * @param leader   True on the single lane of the group that takes and releases the lock.
+ * @param try_lock Called on leaders; returns true if it acquired the lock.
+ * @param body     Called on every lane of a group whose leader holds the lock.
+ */
+template <int SleepDelay, typename TryLock, typename Body>
+__device__ __forceinline__ void for_each_locked_group(uint64_t group, bool leader,
+                                                      TryLock&& try_lock, Body&& body) {
+  bool pending = true;
+  while (true) {
+    bool won = pending && leader && try_lock();
+    if (pending && (__ballot(won) & group)) {
+      body();
+      pending = false;
+    }
+    if (!__ballot(pending))
+      break;
+    if constexpr (SleepDelay > 0) {
+      // sleep so we don't hammer the memory
+      __builtin_amdgcn_s_sleep(SleepDelay);
+    }
+  }
+}
 
 /*
  * @struct QueuePairTraits<Provider>
