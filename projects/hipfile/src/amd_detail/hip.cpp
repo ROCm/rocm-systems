@@ -189,6 +189,14 @@ Hip::hipDeviceGetAttribute(hipDeviceAttribute_t attr, int device_id) const
     return attr_value;
 }
 
+hipDeviceProp_t
+Hip::hipGetDeviceProperties(int device_id) const
+{
+    hipDeviceProp_t props{};
+    (void)throwOnHipError<Hip::RuntimeError>(::hipGetDeviceProperties(&props, device_id));
+    return props;
+}
+
 hipDevice_t
 Hip::hipStreamGetDevice(hipStream_t stream) const
 {

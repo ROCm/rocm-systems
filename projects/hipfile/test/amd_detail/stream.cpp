@@ -23,8 +23,10 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
+#include <iterator>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 #include <tuple>
 
@@ -53,6 +55,7 @@ expectSignalMemory(StrictMock<MHip> &mhip, uint64_t *storage)
     using ::testing::AnyNumber;
     using ::testing::Return;
     EXPECT_CALL(mhip, hipDeviceGetAttribute).Times(AnyNumber()).WillRepeatedly(Return(1));
+    EXPECT_CALL(mhip, hipGetDeviceProperties).Times(AnyNumber());
     EXPECT_CALL(mhip, hipGetDevice).Times(AnyNumber()).WillRepeatedly(Return(0));
     EXPECT_CALL(mhip, hipExtMallocWithFlags)
         .Times(AnyNumber())
@@ -449,6 +452,45 @@ TEST_F(HipFileStream, registered_stream_without_wait_value_support_has_no_signal
     ASSERT_NE(stream, nullptr);
     EXPECT_FALSE(stream->canUseStreamWaitValue());
     EXPECT_EQ(stream->signalSlot(), nullptr);
+}
+
+static hipDeviceProp_t
+devicePropertiesWithArch(std::string_view arch)
+{
+    hipDeviceProp_t props{};
+    std::ranges::copy(arch, std::begin(props.gcnArchName));
+    return props;
+}
+
+TEST_F(HipFileStream, registered_stream_on_gfx90a_does_not_use_wait_values)
+{
+    EXPECT_CALL(mhip, hipStreamGetDevice);
+    EXPECT_CALL(mhip, hipGetDeviceProperties)
+        .WillOnce(::testing::Return(devicePropertiesWithArch("gfx90a:sramecc+:xnack-")));
+    EXPECT_CALL(mhip, hipExtMallocWithFlags).Times(0);
+    registerStream(nonnull_stream, 0);
+    auto stream = stream_map.findStream(nonnull_stream);
+    ASSERT_NE(stream, nullptr);
+    EXPECT_FALSE(stream->canUseStreamWaitValue());
+    {
+        auto lock = stream->getLock();
+        stream->ensureSignalSlot();
+    }
+    EXPECT_EQ(stream->signalSlot(), nullptr);
+}
+
+TEST_F(HipFileStream, registered_stream_on_other_architectures_uses_wait_values)
+{
+    EXPECT_CALL(mhip, hipStreamGetDevice).Times(2);
+    EXPECT_CALL(mhip, hipGetDeviceProperties)
+        .WillOnce(::testing::Return(devicePropertiesWithArch("gfx942:sramecc+:xnack-")))
+        .WillOnce(::testing::Return(devicePropertiesWithArch("gfx908")));
+    for (auto hip_stream : {nonnull_stream, reinterpret_cast<hipStream_t>(0x2000)}) {
+        registerStream(hip_stream, 0);
+        auto stream = stream_map.findStream(hip_stream);
+        ASSERT_NE(stream, nullptr);
+        EXPECT_TRUE(stream->canUseStreamWaitValue());
+    }
 }
 
 TEST_F(HipFileStream, find_stream_returns_only_registered_streams)

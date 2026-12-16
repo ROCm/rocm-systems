@@ -12,6 +12,7 @@
 #include "context.h"
 #include "../hipfile-data-ops.h"
 #include "hipfile-literals.h"
+#include "hipfile-span.h"
 #include "hipfile-warnings.h"
 #include "hipfile.h"
 #include "test-common.h"
@@ -30,7 +31,9 @@
 #include <hip/hip_runtime_api.h>
 #include <iostream>
 #include <memory>
+#include <span>
 #include <string>
+#include <string_view>
 #include <sys/types.h>
 #include <system_error>
 #include <thread>
@@ -88,6 +91,19 @@ deviceHasStreamWaitValue()
     int attr = 0;
     return hipDeviceGetAttribute(&attr, hipDeviceAttributeCanUseStreamWaitValue, 0) == hipSuccess &&
            attr == 1;
+}
+
+// On gfx90a, streams parked on CLR's default wait values stall every other kernel in the process, the
+// fallback copy included, unless CLR waits in the command processor (GPU_STREAMOPS_CP_WAIT=1).
+bool
+parkedStreamsStallKernels()
+{
+    hipDeviceProp_t props{};
+    if (hipGetDeviceProperties(&props, 0) != hipSuccess) {
+        return false;
+    }
+    const std::string_view arch = cStringView(std::span<const char>{props.gcnArchName});
+    return arch.starts_with("gfx90a") && envOrUnset("GPU_STREAMOPS_CP_WAIT") != "1";
 }
 
 // Streams parked on a wait value until release(). Releasing never needs a hardware queue.
@@ -237,6 +253,9 @@ public:
 // No async path involved: only the bounce copy needs a queue, and the application has parked them all.
 TEST_P(FallbackQueueSharing, synchronousIoFinishesWhileStreamsAreParked)
 {
+    if (parkedStreamsStallKernels()) {
+        GTEST_SKIP() << "On gfx90a, streams parked on wait values stall the fallback copy (known issue)";
+    }
     ASSERT_NO_FATAL_FAILURE(prepareRegions(1));
     ParkedStreams parked;
     ASSERT_NO_FATAL_FAILURE(parked.park(parkedStreamCount()));

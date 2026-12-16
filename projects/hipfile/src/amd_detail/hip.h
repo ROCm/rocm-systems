@@ -72,6 +72,7 @@ struct Hip {
     virtual HipMemAddressRange hipMemGetAddressRange(hipDeviceptr_t dptr) const;
     virtual void               hipLaunchHostFunc(hipStream_t stream, hipHostFn_t fn, void *user_data) const;
     virtual int                hipDeviceGetAttribute(hipDeviceAttribute_t attr, int device_id) const;
+    virtual hipDeviceProp_t    hipGetDeviceProperties(int device_id) const;
     virtual hipDevice_t        hipStreamGetDevice(hipStream_t stream) const;
     virtual void               hipInit() const;
     virtual int                hipGetDevice() const;

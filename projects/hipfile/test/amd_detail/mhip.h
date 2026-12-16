@@ -48,6 +48,7 @@ struct MHip : Hip {
     MOCK_METHOD(void, hipLaunchHostFunc, (hipStream_t stream, hipHostFn_t fn, void *user_data),
                 (const, override));
     MOCK_METHOD(int, hipDeviceGetAttribute, (hipDeviceAttribute_t attr, int device_id), (const, override));
+    MOCK_METHOD(hipDeviceProp_t, hipGetDeviceProperties, (int device_id), (const, override));
     MOCK_METHOD(hipDevice_t, hipStreamGetDevice, (hipStream_t stream), (const, override));
     MOCK_METHOD(void, hipInit, (), (const, override));
     MOCK_METHOD(int, hipGetDevice, (), (const, override));
@@ -73,6 +74,7 @@ struct MHip : Hip {
         MHIP_PASSTHROUGH(hipMemGetAddressRange);
         MHIP_PASSTHROUGH(hipLaunchHostFunc);
         MHIP_PASSTHROUGH(hipDeviceGetAttribute);
+        MHIP_PASSTHROUGH(hipGetDeviceProperties);
         MHIP_PASSTHROUGH(hipStreamGetDevice);
         MHIP_PASSTHROUGH(hipInit);
         MHIP_PASSTHROUGH(hipGetDevice);

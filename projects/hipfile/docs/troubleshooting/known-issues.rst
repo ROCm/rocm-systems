@@ -8,6 +8,32 @@ Known issues
 
 This page documents known issues with hipFile.
 
+.. _hipfile-mi200-wait-values:
+
+Blocked streams can hang fallback I/O on MI200 series GPUs
+==========================================================
+
+On AMD Instinct MI200 series GPUs (``gfx90a``), a HIP stream that is waiting on
+a stream wait value (``hipStreamWaitValue32()`` or ``hipStreamWaitValue64()``)
+keeps a kernel running on the GPU until the wait ends. A few such kernels stop
+every other kernel in the process from running, including the one the fallback
+path copies data with. Transfers of any size are affected.
+
+hipFile doesn't make its own streams wait this way on these GPUs: asynchronous
+I/O on a registered stream uses the same path as an unregistered stream, so
+transfers on different streams run one at a time (see
+:doc:`/reference/api-async`).
+
+An application's own waiting streams can still cause a hang. With two or more
+streams waiting on wait values, a hipFile call that uses the fallback path can
+wait until the application releases them, and hangs if the application is
+waiting for that call first.
+
+To work around this issue, set the ROCm runtime's ``GPU_STREAMOPS_CP_WAIT=1``
+environment variable, which makes these GPUs wait without running a kernel, or
+don't hold more than one stream on a wait value while hipFile I/O that may use
+the fallback path is in progress.
+
 Poor performance with GPU Virtual Functions
 ===========================================
 

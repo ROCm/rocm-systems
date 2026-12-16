@@ -30,7 +30,7 @@ stream to get the faster wait-value-gated path.
 
 How a transfer runs depends on the stream and the device:
 
-Registered streams on devices that support stream wait values
+Registered streams on devices with stream wait values, except MI200 series GPUs
    hipFile hands the transfer to an internal thread pool and makes the stream
    wait for it to finish, so later work on the stream still runs after the
    transfer. Transfers on different streams can run at the same time, and
@@ -41,12 +41,13 @@ Registered streams on devices that support stream wait values
    stream's signal memory, which synchronizes the device and hangs until the
    held stream unblocks.
 
-Unregistered streams, and registered streams on devices without stream wait values
+Unregistered streams, and registered streams on other devices
    The transfer runs in stream order inside a stream host function that waits
    for it to finish. The ROCm runtime runs host functions on a single thread, so
    these transfers run one at a time and delay host functions queued on other
    streams. Register a stream on a wait-value-capable device for the faster path
-   above.
+   above. hipFile also uses this path for registered streams on AMD Instinct
+   MI200 series GPUs (``gfx90a``); see :ref:`hipfile-mi200-wait-values`.
 
 The null stream, ``hipStreamPerThread``, and ``hipStreamLegacy``
    The call runs synchronously: it synchronizes the stream, runs the transfer,

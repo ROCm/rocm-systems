@@ -5,6 +5,7 @@
 #include "context.h"
 #include "device-guard.h"
 #include "hip.h"
+#include "hipfile-span.h"
 #include "hipfile.h"
 #include "passkey.h"
 #include "stream.h"
@@ -15,6 +16,7 @@
 #include <cstdint>
 #include <hip/hip_runtime_api.h>
 #include <mutex>
+#include <span>
 #include <syslog.h>
 #include <stdexcept>
 #include <thread>
@@ -40,6 +42,15 @@ SignalSlotDeleter::operator()(uint64_t *slot) const noexcept
     }
 }
 
+// CLR's default wait value is a kernel that spins until the value changes. On gfx90a (MI200 series) a
+// few running kernels stall every other kernel in the process, the fallback copy included.
+static bool
+waitValuesStallKernels(hipDevice_t device_id)
+{
+    const hipDeviceProp_t props = Context<Hip>::get()->hipGetDeviceProperties(device_id);
+    return cStringView(std::span<const char>{props.gcnArchName}).starts_with("gfx90a");
+}
+
 Stream::Stream(const hipStream_t _hip_stream, uint32_t flags, bool blocking_only, const PassKey<StreamMap> &)
     : hip_stream{_hip_stream}, device_id{0}, can_use_stream_wait_value{false},
       signal_slot{nullptr, SignalSlotDeleter{0}}
@@ -58,7 +69,8 @@ Stream::Stream(const hipStream_t _hip_stream, uint32_t flags, bool blocking_only
     // slot and keeps no persistent per-stream state.
     can_use_stream_wait_value =
         !blocking_only &&
-        Context<Hip>::get()->hipDeviceGetAttribute(hipDeviceAttributeCanUseStreamWaitValue, device_id) != 0;
+        Context<Hip>::get()->hipDeviceGetAttribute(hipDeviceAttributeCanUseStreamWaitValue, device_id) != 0 &&
+        !waitValuesStallKernels(device_id);
 
 #ifdef AIS_TESTING
     // Test hook: force the blocking (non-wait-value) async path even on capable hardware, so system
