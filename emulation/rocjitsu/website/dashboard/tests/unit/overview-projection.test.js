@@ -255,6 +255,22 @@ test('weekly retains repeated SHA attempts without cap and calculates cohort bef
   expect(model.weeklyEligibility).toBe('selected-workloads-succeed');
 });
 
+test('weekly eligibility ignores rows without selected workloads, as in a race-only view of every target and policy', () => {
+  // Like Race Detector, suite fft ('c') runs only on gfx950/default.
+  const v3 = catalog('v3', { 'gfx950/single': ['a'], 'gfx950/default': ['a', 'c'], 'gfx1250/single': ['a'], 'gfx1250/default': ['a'] });
+  const entries = (raceSeconds) => ({ 'gfx950/single': { a: 4 }, 'gfx950/default': { a: 2, c: raceSeconds }, 'gfx1250/single': { a: 4 }, 'gfx1250/default': { a: 2 } });
+  const runs = [run('first', '2026-01-06', v3, entries(6)), run('second', '2026-01-07', v3, entries(3)),
+    run('race-failed', '2026-01-07', v3, entries(null), { sha: 'second', completion: '2026-01-07T13:00:00Z' })];
+  const raceOnly = { targets: ['gfx950', 'gfx1250'], modes: ['single', 'default'], suites: ['fft'] };
+  const model = selectOverviewProjection(data(runs, [v3]), raceOnly, { range: '1W' });
+  expect(model.rows.filter((row) => row.cohortIds.length).map((row) => row.key)).toEqual(['gfx950/default']);
+  expect(Object.fromEntries(model.attempts.map(({ runId, eligible }) => [runId, eligible]))).toEqual({ first: true, second: true, 'race-failed': false });
+  expect(model.latestRun.runId).toBe('second');
+  expect(model.rows.find((row) => row.key === 'gfx950/default').latest).toMatchObject({ durationSeconds: 3, speedup: 2 });
+  const nothingSelected = selectOverviewProjection(data(runs, [v3]), { ...raceOnly, suites: [] }, { range: '1W' });
+  expect(nothingSelected.attempts.some(({ eligible }) => eligible)).toBe(false);
+});
+
 const oneLane = { targets: ['gfx950'], modes: ['single'], suites: ['gemm'] };
 
 test.each(['1W', '1M', '3M', 'ALL', '1D', '6M', 'YTD', 'unknown', null, undefined])(
