@@ -1043,8 +1043,11 @@ foreach(
                 packed-xyz-v${_version}
             )
         endforeach()
+        if(_gpu STREQUAL "gfx1100" AND _wave_size EQUAL 32)
+            list(APPEND _group_cases packed-xyz-v5-user13)
+        endif()
         foreach(_case IN LISTS _group_cases)
-            if(_case MATCHES "^(wg|packed)-xyz-v([456])$")
+            if(_case MATCHES "^(wg|packed)-xyz-v([456])(-user13)?$")
                 set(_version ${CMAKE_MATCH_2})
                 if(CMAKE_MATCH_1 STREQUAL "packed")
                     set(_workitem_mode 2)
@@ -1057,6 +1060,9 @@ foreach(
                     -DCONSAN_GROUP_CASE=1
                     -DCONSAN_XYZ_WORKITEM_MODE=${_workitem_mode}
                 )
+                if(CMAKE_MATCH_3)
+                    list(APPEND _group_options -DCONSAN_USER_SGPRS=13)
+                endif()
             else()
                 set(_group_options
                     -mcode-object-version=5

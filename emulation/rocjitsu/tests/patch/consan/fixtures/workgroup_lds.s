@@ -45,7 +45,14 @@
 #define MASK_AND_SAVE s_and_saveexec_b32
 #define WAVE_SHIFT 5
 #endif
-#if defined(CONSAN_XYZ_WORKITEM_MODE) && !CONSAN_GFX12
+#ifndef CONSAN_USER_SGPRS
+#if defined(CONSAN_XYZ_WORKITEM_MODE) && CONSAN_GFX12
+#define CONSAN_USER_SGPRS 2
+#else
+#define CONSAN_USER_SGPRS 15
+#endif
+#endif
+#if defined(CONSAN_XYZ_WORKITEM_MODE) && !CONSAN_GFX12 && CONSAN_USER_SGPRS == 15
 // Workgroup XYZ follow the 15 user SGPRs in s15:s17.
 #define CONSAN_SGPRS 18
 #else
@@ -79,13 +86,19 @@
 .p2align 8
 CONSAN_KERNEL:
   // Keep an independent guest identity oracle. Earlier targets receive X
-  // in s15; overwrite that input so callbacks must use their entry snapshot.
+  // in the first system SGPR. Overwrite that input so callbacks must use
+  // their entry snapshot.
 #if CONSAN_GFX12
   s_mov_b32 s14, ttmp9
-#else
-  s_mov_b32 s14, s15
-#endif
   s_mov_b32 s15, 99
+#else
+#if CONSAN_USER_SGPRS == 13
+  // Save workgroup Y before reusing s14 for the workgroup X oracle.
+  s_mov_b32 s11, s14
+#endif
+  s_mov_b32 s14, s[CONSAN_USER_SGPRS]
+  s_mov_b32 s[CONSAN_USER_SGPRS], 99
+#endif
   LOAD32 s4, s[0:1], 0
   LOAD32 s5, s[0:1], 4
   LOAD64 s[6:7], s[0:1], 8
@@ -157,6 +170,8 @@ CONSAN_KERNEL:
   // Consume the original workgroup Y/Z inputs after both LDS probes.
 #if CONSAN_GFX12
   s_mov_b32 s11, ttmp7
+#elif CONSAN_USER_SGPRS == 13
+  s_or_b32 s11, s11, s15
 #else
   s_or_b32 s11, s16, s17
 #endif
@@ -182,14 +197,9 @@ CONSAN_KERNEL:
   .amdhsa_private_segment_fixed_size 0
   .amdhsa_kernarg_size 16
   .amdhsa_user_sgpr_kernarg_segment_ptr 1
-  // The kernarg pointer stays at s[0:1]. Earlier targets receive workgroup X
-  // at s15; s14 retains the guest oracle after that entry input is overwritten.
+  // The kernarg pointer stays at s[0:1] with either entry layout.
   .amdhsa_system_sgpr_workgroup_id_x 1
-#if defined(CONSAN_XYZ_WORKITEM_MODE) && CONSAN_GFX12
-  .amdhsa_user_sgpr_count 2
-#else
-  .amdhsa_user_sgpr_count 15
-#endif
+  .amdhsa_user_sgpr_count CONSAN_USER_SGPRS
 #ifdef CONSAN_XYZ_WORKITEM_MODE
   .amdhsa_system_sgpr_workgroup_id_y 1
   .amdhsa_system_sgpr_workgroup_id_z 1

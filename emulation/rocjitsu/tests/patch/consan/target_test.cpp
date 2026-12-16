@@ -6,6 +6,7 @@
 
 #include "rocjitsu/code/amdgpu_code_object.h"
 #include "rocjitsu/code/amdgpu_elf.h"
+#include "rocjitsu/code/amdhsa_metadata.h"
 #include "rocjitsu/code/basic_block.h"
 #include "rocjitsu/code/builders/instruction_builder.h"
 #include "rocjitsu/code/consan/encoding.h"
@@ -1217,10 +1218,27 @@ TEST_P(ConSanTargetStatic, WorkgroupXyzPreservesDescriptorAndRejectsOtherInputMo
         expect_rejected(descriptor);
         EXPECT_EQ(error.message, "gfx1100 wave32 requires input SGPR padding");
       }
+      const FailureOr<kd::MetadataDocument> metadata = kd::MetadataDocument::parse(original);
+      ASSERT_TRUE(metadata.succeeded());
+      const kd::MetadataValue *metadata_version = metadata.value().root().field("amdhsa.version");
+      ASSERT_NE(metadata_version, nullptr);
+      ASSERT_EQ(metadata_version->array.size(), 2u);
+      const kd::MetadataValue &minor = metadata_version->array[1];
+      ASSERT_EQ(minor.kind, kd::MetadataValue::Kind::Integer);
+      ASSERT_EQ(minor.integer_bytes, 0u);
+      const size_t payload_offset = metadata.value().payload().data() - original.data();
+
+      // The assembler no longer emits V3. Keep the synthetic image's ELF ABI
+      // and metadata version consistent so a missing XYZ guard admits it.
       std::vector<uint8_t> v3 = original;
       v3[EI_ABIVERSION] = ELFABIVERSION_AMDGPU_HSA_V3;
-      EXPECT_TRUE(build_input_program(v3, target, entry, error).failed());
+      v3[payload_offset + minor.offset] = 0;
+      const FailureOr<kd::MetadataDocument> v3_metadata = kd::MetadataDocument::parse(v3);
+      ASSERT_TRUE(v3_metadata.succeeded());
+      ASSERT_TRUE(kd::inspect_code_object_version(v3, v3_metadata.value().root()).succeeded());
+      ASSERT_TRUE(build_input_program(v3, target, entry, error).failed());
       EXPECT_EQ(error.code, InputErrorCode::UnsupportedEntry);
+      EXPECT_EQ(error.message, "unsupported workitem or workgroup entry inputs");
     }
   }
 }

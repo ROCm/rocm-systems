@@ -2192,6 +2192,23 @@ TEST_P(ConSanTargetSim, WorkgroupXyzPreservesGuestInputsAndOneDimensionalRows) {
   }
 }
 
+TEST_F(ConSanBootstrapSim, WorkgroupXyzAcceptsExactlySixteenGfx1100Wave32Inputs) {
+  constexpr test::TargetMode target = {"gfx1100", 32};
+  constexpr std::string_view fixture = "group-packed-xyz-v5-user13";
+  RunResult before, after;
+  ASSERT_NO_FATAL_FAILURE(run(fixture, Bootstrap::None, before, target, 64, true, 1, false, 2));
+  ASSERT_NO_FATAL_FAILURE(
+      run(fixture, Bootstrap::Instrumented, after, target, 64, true, 1, false, 2));
+  expect_guest_state(before, after);
+  EXPECT_EQ(after.full_output, (std::vector<uint32_t>{7, 8, 23, 24}));
+  const std::vector<ObservedAccess> records = published_accesses(after);
+  ASSERT_EQ(records.size(), 8u);
+  for (size_t index = 0; index < records.size(); ++index) {
+    EXPECT_EQ(records[index].workgroup, index / 4);
+    EXPECT_EQ(records[index].wave, index / 2 % 2);
+  }
+}
+
 TEST_F(ConSanBootstrapSim, BoundedWorkgroupsPreserveEveryOutputRegisterAndLaunchIdentity) {
   for (const test::TargetMode target : test::kTargetModes) {
     for (const char *fixture : {"group-1", "group-2", "group-5"}) {
