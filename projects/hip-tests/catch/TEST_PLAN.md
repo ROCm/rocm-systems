@@ -13,8 +13,8 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 
 | Tier | Cases | Tagged | Missing `@asserts` |
 |---|---:|---:|---:|
-| `contract` | 667 | 667 | 0 |
-| **total** | **667** | **667** | **0** |
+| `contract` | 668 | 668 | 0 |
+| **total** | **668** | **668** | **0** |
 
 ## Tier: `contract`
 
