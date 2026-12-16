@@ -16,6 +16,9 @@
 #include "gin/gin_host.h"
 #include "gin/gin_signal_batch.h"
 #include "gin_cast.h"
+#ifdef ENABLE_ROCSHMEM_GIN
+#include "gin/gin_anvil_sdma_host_inc.h"
+#endif
 
 const int IBCAST_GIN_IB_ALLGATHER_TAG = 0xa0;
 const int IBCAST_GIN_IB_ALLTOALL_TAG = 0xa1;
@@ -522,6 +525,8 @@ static ncclResult_t IbCastRmaProgressContext(struct IbCastRmaIbProxyCtx* gc);
 static ncclResult_t IbCastRmaSetupWriteOnly(struct IbCastRmaIbProxyCtx* gc, struct CastIbGinCollComm* cComm);
 static void IbCastRmaTeardownWriteOnly(struct IbCastRmaIbProxyCtx* gc);
 static int IbCastSignalMode();
+static void IbCastSigSdmaRefAdd();
+static void IbCastSigSdmaRefRelease();
 static bool IbCastRmaLocalWriteOnly(int mergedDev);
 static bool IbCastRmaLocalReadWorks(int mergedDev);
 static ncclResult_t IbCastRmaAgreeWriteOnly(struct CastIbGinCollComm* cComm, char* handles, bool* writeOnly);
@@ -1129,6 +1134,7 @@ static void IbCastRmaTeardownWriteOnly(struct IbCastRmaIbProxyCtx* gc) {
   }
   free(gc->peers);
   gc->peers = NULL;
+  IbCastSigSdmaRefRelease();
   gc->writeOnly = false;
   gc->readFlush = false;
 }
@@ -1143,6 +1149,7 @@ static ncclResult_t IbCastRmaSetupWriteOnly(struct IbCastRmaIbProxyCtx* gc, stru
   }
   NCCLCHECKGOTO(ncclCalloc(&gc->peers, gc->nranks), ret, fail);
   (void)IbCastSignalMode();  // reports the selected mode once
+  IbCastSigSdmaRefAdd();  // balanced by IbCastRmaTeardownWriteOnly, which frees gc->peers
   NCCLCHECKGOTO(ncclCalloc(&mine, gc->nranks), ret, fail);
   NCCLCHECKGOTO(ncclCalloc(&theirs, gc->nranks), ret, fail);
   for (int p = 0; p < gc->nranks; p++) {
@@ -1252,23 +1259,35 @@ static ncclResult_t IbCastRmaPrivateStream(int dev, cudaStream_t* stream) {
   return ncclSuccess;
 }
 
-// RCCL_IB_WRITE_ONLY_SIGNAL_MODE: 0 copy RMW per signal, 1 batched kernel.
+// RCCL_IB_WRITE_ONLY_SIGNAL_MODE: 0 copy RMW per signal, 1 batched kernel, 2 batched SDMA (falls back to 1).
 RCCL_PARAM(IbCastWriteOnlySignalMode, "IB_WRITE_ONLY_SIGNAL_MODE", 0);
 #define IBCAST_SIGNAL_MODE_COPY 0
 #define IBCAST_SIGNAL_MODE_KERNEL 1
+#define IBCAST_SIGNAL_MODE_SDMA 2
 
-// The selected apply mode. Only 0 and 1 exist: anything else is reported and treated as the default. The first call
-// logs the choice.
+// The selected apply mode. 0, 1 and 2 exist: any other value is reported and treated as the default. Mode 2 without
+// the SDMA build is reported and treated as 1, the kernel it falls back to anyway. The first call logs the choice.
 static int IbCastSignalMode() {
   const int64_t value = rcclParamIbCastWriteOnlySignalMode();
-  const int mode = value == IBCAST_SIGNAL_MODE_KERNEL ? IBCAST_SIGNAL_MODE_KERNEL : IBCAST_SIGNAL_MODE_COPY;
+  int mode = IBCAST_SIGNAL_MODE_COPY;
+  if (value == IBCAST_SIGNAL_MODE_KERNEL || value == IBCAST_SIGNAL_MODE_SDMA) mode = (int)value;
+#ifndef ENABLE_ROCSHMEM_GIN
+  if (mode == IBCAST_SIGNAL_MODE_SDMA) mode = IBCAST_SIGNAL_MODE_KERNEL;
+#endif
   static std::once_flag logged;
   std::call_once(logged, [&]() {
-    if (value != IBCAST_SIGNAL_MODE_COPY && value != IBCAST_SIGNAL_MODE_KERNEL) {
-      WARN("NET/IB/GIN: RCCL_IB_WRITE_ONLY_SIGNAL_MODE=%lld is not 0 or 1, using 0", (long long)value);
+    if (value != IBCAST_SIGNAL_MODE_COPY && value != IBCAST_SIGNAL_MODE_KERNEL && value != IBCAST_SIGNAL_MODE_SDMA) {
+      WARN("NET/IB/GIN: RCCL_IB_WRITE_ONLY_SIGNAL_MODE=%lld is not 0, 1 or 2, using 0", (long long)value);
     }
-    INFO(NCCL_NET, "NET/IB/GIN: write-only signals to GPU memory are applied by %s",
-         mode == IBCAST_SIGNAL_MODE_KERNEL ? "a batched kernel (mode 1)" : "per-signal copies (mode 0)");
+#ifndef ENABLE_ROCSHMEM_GIN
+    if (value == IBCAST_SIGNAL_MODE_SDMA) {
+      WARN("NET/IB/GIN: RCCL_IB_WRITE_ONLY_SIGNAL_MODE=2 needs the --rocshmem-gin build, using 1");
+    }
+#endif
+    const char* what = mode == IBCAST_SIGNAL_MODE_SDMA ? "host-driven SDMA adds (mode 2)"
+                       : mode == IBCAST_SIGNAL_MODE_KERNEL ? "a batched kernel (mode 1)"
+                                                            : "per-signal copies (mode 0)";
+    INFO(NCCL_NET, "NET/IB/GIN: write-only signals to GPU memory are applied by %s", what);
   });
   return mode;
 }
@@ -1287,9 +1306,93 @@ static ncclResult_t IbCastRmaCellDevice(uint64_t cellAddr, int* dev) {
 struct IbCastSigPending { int dev = -1; int n = 0; IbCastSigBatchArgs args; };
 static thread_local IbCastSigPending ibCastSigPending;
 
+#ifdef ENABLE_ROCSHMEM_GIN
+// ibCastSigSdmaMutex guards the maps below and is the only lock the progress thread takes (in IbCastSigSdmaSubmit), so it
+// is never held across a call that can block on the GPU. ibCastSigSdmaCreateMutex serializes create and destroy, which can.
+static std::mutex ibCastSigSdmaMutex;
+static std::mutex ibCastSigSdmaCreateMutex;  // lock order: create mutex, then ibCastSigSdmaMutex
+static std::unordered_map<int, gin_anvil_sdma_host_inc_t> ibCastSigSdmaCtx;  // device -> context
+static std::unordered_map<int, bool> ibCastSigSdmaFailed;                      // device -> create failed once
+static int ibCastSigSdmaRefs = 0;
+
+// Creates the device's SDMA context if it does not exist. Called from context setup, never from the progress thread:
+// the Anvil queue constructor issues a blocking hipMemcpy, which deadlocks against a kernel that is already running on
+// the device and waiting for a signal this thread would apply. The create runs without ibCastSigSdmaMutex for the same
+// reason: another device's progress thread must still be able to submit while it waits.
+static void IbCastSigSdmaEnsure(int dev) {
+  std::lock_guard<std::mutex> createLock(ibCastSigSdmaCreateMutex);
+  {
+    std::lock_guard<std::mutex> lock(ibCastSigSdmaMutex);
+    if (ibCastSigSdmaCtx.count(dev) || ibCastSigSdmaFailed[dev]) return;
+  }
+  gin_anvil_sdma_host_inc_t h = nullptr;
+  const int rc = gin_anvil_sdma_host_inc_create(dev, &h);
+  std::lock_guard<std::mutex> lock(ibCastSigSdmaMutex);
+  if (rc != 0) {
+    ibCastSigSdmaFailed[dev] = true;
+    WARN("NET/IB/GIN: SDMA signal scheme unavailable on device %d, using the kernel scheme", dev);
+    return;
+  }
+  ibCastSigSdmaCtx[dev] = h;
+  INFO(NCCL_NET, "NET/IB/GIN: write-only signals on device %d are applied by host-driven SDMA atomic adds", dev);
+}
+
+static void IbCastSigSdmaRefAdd() {
+  {
+    std::lock_guard<std::mutex> lock(ibCastSigSdmaMutex);
+    ibCastSigSdmaRefs++;
+  }
+  int dev = -1;
+  if (IbCastSignalMode() == IBCAST_SIGNAL_MODE_SDMA && cudaGetDevice(&dev) == cudaSuccess) {
+    IbCastSigSdmaEnsure(dev);
+  }
+}
+
+static void IbCastSigSdmaRefRelease() {
+  std::lock_guard<std::mutex> createLock(ibCastSigSdmaCreateMutex);
+  std::unordered_map<int, gin_anvil_sdma_host_inc_t> doomed;
+  {
+    std::lock_guard<std::mutex> lock(ibCastSigSdmaMutex);
+    if (--ibCastSigSdmaRefs > 0) return;
+    doomed.swap(ibCastSigSdmaCtx);
+    ibCastSigSdmaFailed.clear();
+    ibCastSigSdmaRefs = 0;
+  }
+  for (auto& kv : doomed) gin_anvil_sdma_host_inc_destroy(kv.second);
+}
+
+// Submits the pending batch through the device's SDMA queue. Returns false when the device has no SDMA context or the
+// submit failed before anything was queued, so the caller can fall back to the kernel.
+static bool IbCastSigSdmaSubmit(const IbCastSigPending& p) {
+  gin_anvil_sdma_host_inc_t h = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(ibCastSigSdmaMutex);
+    auto it = ibCastSigSdmaCtx.find(p.dev);
+    if (it == ibCastSigSdmaCtx.end()) return false;
+    h = it->second;
+  }
+  gin_anvil_sdma_inc_t incs[IBCAST_SIG_BATCH_MAX];
+  for (int i = 0; i < p.n; i++) {
+    incs[i].gpu_addr = (uint64_t*)(uintptr_t)p.args.e[i].addr;
+    incs[i].value = p.args.e[i].add;
+  }
+  uint64_t ticket = 0;
+  return gin_anvil_sdma_host_inc_submit(h, incs, (size_t)p.n, &ticket) == 0;
+}
+#else
+static void IbCastSigSdmaRefAdd() {}
+static void IbCastSigSdmaRefRelease() {}
+#endif
+
 static ncclResult_t IbCastRmaFlushSignalBatch() {
   IbCastSigPending& p = ibCastSigPending;
   if (p.n == 0) return ncclSuccess;
+#ifdef ENABLE_ROCSHMEM_GIN
+  if (IbCastSignalMode() == IBCAST_SIGNAL_MODE_SDMA && IbCastSigSdmaSubmit(p)) {
+    p.n = 0;
+    return ncclSuccess;
+  }
+#endif
   int prevDev = -1;
   CUDACHECK(cudaGetDevice(&prevDev));
   if (p.dev != prevDev) CUDACHECK(cudaSetDevice(p.dev));

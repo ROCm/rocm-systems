@@ -13,6 +13,7 @@
 
 #include "gin/gin_anvil_queue_plan.h"
 #include "gin/gin_anvil_sdma_factory.h"
+#include "gin/gin_anvil_sdma_host_inc.h"
 #include "nccl_device/gin/anvil_sdma/gin_anvil_sdma_device_host_common.h"
 #include "sdma/anvil.hpp"
 
@@ -1064,4 +1065,75 @@ TEST_F(GinAnvilSdmaFactoryTest, Create_LocalQueuesHeldForOtherCommunicatorsCount
   destroyOut(&out);
   destroyOut(&local);
   sdma_anvil::anvil.disconnect();
+}
+
+// gin_anvil_sdma_host_inc: host-driven SDMA atomic adds. Skipped without SDMA hardware, like the cases above.
+namespace {
+
+class GinAnvilSdmaHostIncTest : public GinAnvilSdmaFactoryTest {
+ protected:
+  void SetUp() override {
+    GinAnvilSdmaFactoryTest::SetUp();
+    if (gin_anvil_sdma_probe() <= 0) GTEST_SKIP() << "Anvil SDMA probe failed (no GPU or USE_SDMA off)";
+    ASSERT_EQ(hipMalloc(reinterpret_cast<void**>(&cell_), kCells * sizeof(uint64_t)), hipSuccess);
+    ASSERT_EQ(hipMemset(cell_, 0, kCells * sizeof(uint64_t)), hipSuccess);
+    if (gin_anvil_sdma_host_inc_create(0, &ctx_) != 0) GTEST_SKIP() << "cannot create a host-inc SDMA queue";
+  }
+  void TearDown() override {
+    gin_anvil_sdma_host_inc_destroy(ctx_);
+    if (cell_ != nullptr) (void)hipFree(cell_);
+    sdma_anvil::anvil.disconnect();
+  }
+
+  uint64_t Read(size_t i) {
+    uint64_t v = ~0ull;
+    EXPECT_EQ(hipMemcpy(&v, cell_ + i, sizeof(v), hipMemcpyDeviceToHost), hipSuccess);
+    return v;
+  }
+  // Submits and waits for the engine to consume everything.
+  void SubmitAndWait(const std::vector<gin_anvil_sdma_inc_t>& incs) {
+    uint64_t ticket = 0;
+    ASSERT_EQ(gin_anvil_sdma_host_inc_submit(ctx_, incs.data(), incs.size(), &ticket), 0);
+    ASSERT_EQ(gin_anvil_sdma_host_inc_wait(ctx_, ticket, /*timeout_us=*/10'000'000), 0);
+  }
+
+  static constexpr size_t kCells = 4;
+  uint64_t* cell_ = nullptr;
+  gin_anvil_sdma_host_inc_t ctx_ = nullptr;
+};
+
+}  // namespace
+
+TEST_F(GinAnvilSdmaHostIncTest, Create_SecondContextOnTheSameDeviceIsRefused) {
+  gin_anvil_sdma_host_inc_t second = reinterpret_cast<gin_anvil_sdma_host_inc_t>(0x1);
+  EXPECT_EQ(gin_anvil_sdma_host_inc_create(0, &second), -1);
+  EXPECT_EQ(second, nullptr);
+}
+
+TEST_F(GinAnvilSdmaHostIncTest, Submit_AppliesEachAdd) {
+  SubmitAndWait({{cell_ + 0, 5}, {cell_ + 1, 7}, {cell_ + 0, 3}});
+  EXPECT_EQ(Read(0), 8u);
+  EXPECT_EQ(Read(1), 7u);
+}
+
+TEST_F(GinAnvilSdmaHostIncTest, Submit_MisalignedOrNullEntryIsRejectedAndNothingIsQueued) {
+  uint64_t ticket = 0;
+  const char* base = reinterpret_cast<const char*>(cell_);
+  std::vector<gin_anvil_sdma_inc_t> misaligned = {
+      {cell_ + 2, 100}, {reinterpret_cast<uint64_t*>(const_cast<char*>(base) + 4), 1}};
+  EXPECT_EQ(gin_anvil_sdma_host_inc_submit(ctx_, misaligned.data(), misaligned.size(), &ticket), -1);
+  std::vector<gin_anvil_sdma_inc_t> withNull = {{cell_ + 2, 100}, {nullptr, 1}};
+  EXPECT_EQ(gin_anvil_sdma_host_inc_submit(ctx_, withNull.data(), withNull.size(), &ticket), -1);
+  // The valid first entries of the rejected batches must not have been applied.
+  SubmitAndWait({{cell_ + 3, 1}});
+  EXPECT_EQ(Read(2), 0u);
+  EXPECT_EQ(Read(3), 1u);
+}
+
+// More entries than one doorbell chunk (4096): the batch is split and every add still lands.
+TEST_F(GinAnvilSdmaHostIncTest, Submit_BatchLargerThanOneChunkAppliesEveryAdd) {
+  const size_t n = 2 * 4096 + 5;
+  std::vector<gin_anvil_sdma_inc_t> incs(n, gin_anvil_sdma_inc_t{cell_, 1});
+  SubmitAndWait(incs);
+  EXPECT_EQ(Read(0), static_cast<uint64_t>(n));
 }

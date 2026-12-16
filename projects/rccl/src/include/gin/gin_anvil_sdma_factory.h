@@ -92,6 +92,15 @@ uint64_t* gin_anvil_sdma_get_split_peers(gin_anvil_sdma_handle_t handle);
 
 #ifdef __cplusplus
 }
+
+#include <mutex>
+
+/**
+ * Serializes every connect/disconnect of queues on the process-global sdma_anvil::anvil singleton, whose maps
+ * and queue budget are not thread-safe. gin_anvil_sdma_create and the host-increment contexts
+ * (gin_anvil_sdma_host_inc.h) both take it around their Anvil calls.
+ */
+std::mutex& gin_anvil_sdma_anvil_mutex();
 #endif
 
 #endif  // GIN_ANVIL_SDMA_FACTORY_H_
