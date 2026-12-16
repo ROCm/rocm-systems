@@ -2006,26 +2006,32 @@ BarrierRoundId roundId(const BarrierRound &round) {
 
 } // namespace
 
-void RaceDetectorPlugin::onNamedBarrierPlan(const std::shared_ptr<const NamedBarrierPlan> &plan,
-                                            std::span<amdgpu::Wavefront *> waves) {
-  if (!waves.empty()) {
-    if (auto *race = tracked_race_state(*waves.front()))
-      race->getDetector()->setNamedBarrierPlan(plan);
+void RaceDetectorPlugin::onAmdgpuNamedBarrierPlan(
+    const std::shared_ptr<const NamedBarrierPlan> &plan, std::span<amdgpu::Wavefront *> waves) {
+  if (waves.empty()) {
+    return;
+  }
+  if (auto *race = tracked_race_state(*waves.front())) {
+    race->getDetector()->setNamedBarrierPlan(plan);
   }
 }
 
 bool RaceDetectorPlugin::publishNamedRelease(const amdgpu::Wavefront &wf, WaveRaceState &race,
-                                             unsigned id) {
-  if (!race.getDetector()->hasNamedBarrierPlan())
+                                             uint32_t barrier_id) {
+  if (!race.getDetector()->hasNamedBarrierPlan()) {
     return false;
-  if (auto *inst = current_instruction(*get_state(wf), wf))
-    race.getDetector()->namedReleaseAt({wf.wave_in_group(), inst->pc(), id});
+  }
+  if (const auto *inst = current_instruction(*get_state(wf), wf)) {
+    race.getDetector()->namedReleaseAt({wf.wave_in_group(), inst->pc(), barrier_id});
+  }
   return true;
 }
 
-void RaceDetectorPlugin::onNamedBarrierLeave(const amdgpu::Wavefront &wf, unsigned id) {
-  if (auto *race = tracked_race_state(wf))
-    publishNamedRelease(wf, *race, id);
+void RaceDetectorPlugin::onAmdgpuNamedBarrierLeave(const amdgpu::Wavefront &wf,
+                                                   uint32_t barrier_id) {
+  if (auto *race = tracked_race_state(wf)) {
+    publishNamedRelease(wf, *race, barrier_id);
+  }
 }
 
 void RaceDetectorPlugin::onAmdgpuBarrierSignaled(const amdgpu::Wavefront &wf,

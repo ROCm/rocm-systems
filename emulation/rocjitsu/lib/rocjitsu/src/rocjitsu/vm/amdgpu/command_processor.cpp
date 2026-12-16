@@ -3110,8 +3110,9 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
           plugin_group_->onAmdgpuWorkgroupDispatched(
               entry.dispatch_id, global_wg_id, cu->vgpr_allocation_block_size(),
               cu->sgpr_allocation_block_size(), wg_wavefronts);
-          if (entry.named_barrier_plan)
-            plugin_group_->onNamedBarrierPlan(entry.named_barrier_plan, wg_wavefronts);
+          if (entry.named_barrier_plan) {
+            plugin_group_->onAmdgpuNamedBarrierPlan(entry.named_barrier_plan, wg_wavefronts);
+          }
           for (auto *wf : wg_wavefronts) {
             plugin_group_->onAmdgpuWavefrontDispatched(*wf);
           }

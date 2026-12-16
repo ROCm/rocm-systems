@@ -18,7 +18,6 @@
 /// asynchronous plugin writers cannot concurrently enter a configured sink.
 
 #pragma once
-#include "rocjitsu/vm/plugins/named_barrier_observer.h"
 
 #include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
@@ -587,26 +586,32 @@ public:
     });
   }
 
+  /// Whether a plugin implements AmdgpuNamedBarrierObserver, so that a dispatch's named
+  /// barriers are worth analyzing.
   bool observes_named_barrier_plans() const {
     return std::ranges::any_of(plugins_, [](const auto &entry) {
-      return dynamic_cast<NamedBarrierObserver *>(entry.plugin.get()) != nullptr;
+      return dynamic_cast<AmdgpuNamedBarrierObserver *>(entry.plugin.get()) != nullptr;
     });
   }
 
-  void onNamedBarrierPlan(const std::shared_ptr<const NamedBarrierPlan> &plan,
-                          std::span<amdgpu::Wavefront *> waves) {
+  void onAmdgpuNamedBarrierPlan(const std::shared_ptr<const NamedBarrierPlan> &plan,
+                                std::span<amdgpu::Wavefront *> waves) {
     dispatch_with_plugin_lock([&] {
-      for (auto &entry : plugins_)
-        if (auto *observer = dynamic_cast<NamedBarrierObserver *>(entry.plugin.get()))
-          observer->onNamedBarrierPlan(plan, waves);
+      for (auto &entry : plugins_) {
+        if (auto *observer = dynamic_cast<AmdgpuNamedBarrierObserver *>(entry.plugin.get())) {
+          observer->onAmdgpuNamedBarrierPlan(plan, waves);
+        }
+      }
     });
   }
 
-  void onNamedBarrierLeave(const amdgpu::Wavefront &wave, unsigned id) {
+  void onAmdgpuNamedBarrierLeave(const amdgpu::Wavefront &wf, uint32_t barrier_id) {
     dispatch_with_optional_plugin_lock([&] {
-      for (auto &entry : plugins_)
-        if (auto *observer = dynamic_cast<NamedBarrierObserver *>(entry.plugin.get()))
-          observer->onNamedBarrierLeave(wave, id);
+      for (auto &entry : plugins_) {
+        if (auto *observer = dynamic_cast<AmdgpuNamedBarrierObserver *>(entry.plugin.get())) {
+          observer->onAmdgpuNamedBarrierLeave(wf, barrier_id);
+        }
+      }
     });
   }
 

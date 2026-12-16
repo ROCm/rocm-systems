@@ -1832,7 +1832,7 @@ bool ComputeUnitCore::named_barrier_leave(Wavefront &wf) {
   }
   auto &barrier = group->second.named[id];
   barrier.leave();
-  plugin_group_->onNamedBarrierLeave(wf, id);
+  plugin_group_->onAmdgpuNamedBarrierLeave(wf, id);
   if (barrier.reached_threshold()) {
     finish_barrier_round(barrier, wf.dispatch_id(), wf.wg_id(), kNamedBarrierBit, id);
   }

@@ -12,7 +12,6 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vopd.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
-#include "rocjitsu/vm/plugins/named_barrier_observer.h"
 
 #include <algorithm>
 #include <array>
@@ -83,18 +82,18 @@ private:
 };
 
 /// Records the barrier hooks in the order they fire.
-class BarrierHookRecorder final : public ExecutionPlugin, public NamedBarrierObserver {
+class BarrierHookRecorder final : public ExecutionPlugin, public AmdgpuNamedBarrierObserver {
 public:
   BarrierHookRecorder() : ExecutionPlugin("barrier_hook_recorder") {}
 
   enum class Hook { Signaled, Resolved, RoundCompleted, WaitPassed, StateRead };
 
-  void onNamedBarrierPlan(const std::shared_ptr<const NamedBarrierPlan> &,
-                          std::span<amdgpu::Wavefront *>) override {}
+  void onAmdgpuNamedBarrierPlan(const std::shared_ptr<const NamedBarrierPlan> &,
+                                std::span<amdgpu::Wavefront *>) override {}
 
-  void onNamedBarrierLeave(const amdgpu::Wavefront &wave, unsigned id) override {
+  void onAmdgpuNamedBarrierLeave(const amdgpu::Wavefront &wave, uint32_t barrier_id) override {
     std::lock_guard lock(mutex_);
-    leaves_.emplace_back(&wave, id);
+    leaves_.emplace_back(&wave, barrier_id);
   }
 
   auto leaves() const {
@@ -216,7 +215,7 @@ private:
 
   mutable std::mutex mutex_;
   std::vector<Event> events_;
-  std::vector<std::pair<const amdgpu::Wavefront *, unsigned>> leaves_;
+  std::vector<std::pair<const amdgpu::Wavefront *, uint32_t>> leaves_;
 };
 
 void PrintTo(const BarrierHookRecorder::Event &event, std::ostream *os) {
@@ -1282,7 +1281,7 @@ TEST_F(Gfx1250SplitBarrierHookTest, EveryJoinedLeavePublishesItsSite) {
   EXPECT_TRUE(wf0->barrier_leave()); // The threshold is now zero.
   EXPECT_TRUE(wf1->barrier_leave()); // This wave still leaves barrier 1.
   EXPECT_TRUE(wf1->barrier_leave()); // Already unjoined.
-  const std::vector<std::pair<const amdgpu::Wavefront *, unsigned>> expected{{wf0, 1}, {wf1, 1}};
+  const std::vector<std::pair<const amdgpu::Wavefront *, uint32_t>> expected{{wf0, 1}, {wf1, 1}};
   EXPECT_EQ(recorder->leaves(), expected);
 }
 
