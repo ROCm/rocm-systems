@@ -460,15 +460,16 @@ TEST(GpuUnit, DpmMixedDevicesPreservePublicApiErrors) {
   }
 }
 
-// The clock types of interest and the pp_dpm_* node each one needs.
+// Every clock type amdsmi_get_clock_info serves and the pp_dpm_* node it reads.
 struct ClkNode {
   amdsmi_clk_type_t type;
   const char* node;
 };
-constexpr ClkNode kClkNodes[] = {{AMDSMI_CLK_TYPE_GFX, "pp_dpm_sclk"},
-                                 {AMDSMI_CLK_TYPE_DF, "pp_dpm_fclk"},
-                                 {AMDSMI_CLK_TYPE_SOC, "pp_dpm_socclk"},
-                                 {AMDSMI_CLK_TYPE_MEM, "pp_dpm_mclk"}};
+constexpr ClkNode kClkNodes[] = {
+    {AMDSMI_CLK_TYPE_GFX, "pp_dpm_sclk"},   {AMDSMI_CLK_TYPE_DF, "pp_dpm_fclk"},
+    {AMDSMI_CLK_TYPE_SOC, "pp_dpm_socclk"}, {AMDSMI_CLK_TYPE_MEM, "pp_dpm_mclk"},
+    {AMDSMI_CLK_TYPE_VCLK0, "pp_dpm_vclk"}, {AMDSMI_CLK_TYPE_VCLK1, "pp_dpm_vclk1"},
+    {AMDSMI_CLK_TYPE_DCLK0, "pp_dpm_dclk"}, {AMDSMI_CLK_TYPE_DCLK1, "pp_dpm_dclk1"}};
 
 void SetAllDpm(FakeClockHost& host, size_t gpu) {
   for (const ClkNode& clk : kClkNodes) host.SetDpm(gpu, clk.node, kDpmFclkValid);
