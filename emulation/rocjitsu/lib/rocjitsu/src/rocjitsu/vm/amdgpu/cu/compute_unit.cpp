@@ -29,6 +29,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/tensor_dma.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/instruction.h"
+#include "rocjitsu/isa/register_name.h"
 #include "rocjitsu/isa/target_registry.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit_isa.h"
 #include "rocjitsu/vm/amdgpu/cu/hwreg.h"
@@ -2598,31 +2599,7 @@ void ComputeUnitCore::report_memory_wait(void *context,
   const std::string_view counter_name =
       model.succeeded() ? wait_counter_name(hazard.producer.counter, model.value())
                         : wait_counter_name(hazard.producer.counter);
-  const auto register_name = [&] {
-    switch (reg.cls) {
-    case RegClass::VGPR:
-      return std::format("v{}", reg.index);
-    case RegClass::SGPR:
-      return std::format("s{}", reg.index);
-    case RegClass::TTMP:
-      return std::format("ttmp{}", reg.index);
-    case RegClass::ACC_VGPR:
-      return std::format("acc{}", reg.index);
-    case RegClass::EXEC:
-      return std::string("exec");
-    case RegClass::VCC:
-      return std::string("vcc");
-    case RegClass::SCC:
-      return std::string("scc");
-    case RegClass::M0:
-      return std::string("m0");
-    case RegClass::FLAT_SCRATCH:
-      return std::string("flat_scratch");
-    case RegClass::PC:
-      return std::string("pc");
-    }
-    return std::string("unknown register");
-  }();
+  const auto register_name = format_register_name({reg.cls, reg.index});
   if (replay) {
     util::Logger::warn(std::format(
         "xcnt-wait: {} wg={} wave={} pc={:#x}: overwrite of {} before the replay source from "
