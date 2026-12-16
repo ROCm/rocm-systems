@@ -59,6 +59,7 @@ GPU metrics
 * HSA operation tracing
 * rocDecode API tracing
 * rocJPEG API tracing
+* rocSHMEM API tracing
 * System-level sampling (via AMD-SMI)
 
   * Memory usage
@@ -78,12 +79,8 @@ GPU metrics
 Additional data sources
 ========================================
 
-* Unified memory profiling: KFD page-fault and page-migration events. See :doc:`../how-to/unified-memory-profiling`.
 * hipFile storage I/O telemetry: Per-GPU I/O statistics. See :doc:`../how-to/hipfile-telemetry`.
 * AI NIC network statistics (via AMD-SMI). See :doc:`../how-to/nic-profiling`.
-* XGMI, PCIe, and SDMA sampling. See :doc:`../how-to/xgmi-pcie-sdma-sampling`.
-* VCN and JPEG activity sampling. See :doc:`../how-to/vcn-jpeg-sampling`.
-* rocSHMEM API tracing. See :doc:`../how-to/communication-runtime-profiling`.
 
 .. _rocprof-sys-feature-cpu-metrics:
 

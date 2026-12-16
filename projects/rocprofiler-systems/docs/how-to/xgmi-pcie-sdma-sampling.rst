@@ -238,7 +238,7 @@ Tips for effective profiling
 
 1. Multi-GPU workloads: XGMI metrics are most useful when profiling applications that use multiple GPUs and transfer data between them.
 
-2. Sampling frequency: Adjust the sampling frequency using ``ROCPROFSYS_PROCESS_SAMPLING_FREQ`` (default is ``0``, which uses the value of ``ROCPROFSYS_SAMPLING_FREQ``) to capture more or fewer samples based on your analysis needs.
+2. Sampling frequency: Adjust the sampling frequency using ``ROCPROFSYS_PROCESS_SAMPLING_FREQ`` (default is 50Hz) to capture more or fewer samples based on your analysis needs.
 
 3. Focus on specific metrics: If you only need XGMI, PCIe, or SDMA metrics, you can
    specify just those:
