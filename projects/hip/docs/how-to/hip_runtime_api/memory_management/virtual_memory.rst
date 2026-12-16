@@ -178,8 +178,12 @@ devices.
     accessDesc.flags = hipMemAccessFlagsProtReadwrite;
     hipMemSetAccess(ptr, padded_size, &accessDesc, 1);
 
-At this point the memory is allocated, mapped, and ready for use. You can read
-and write to it, just like you would a C style memory allocation.
+The device can now read and write the mapping. This does not grant the CPU
+access to the address. On AMD, a host access descriptor requires the
+corresponding :ref:`host VMM capability <allocate_physical_memory>` even for
+device-backed memory. If the current device lacks that capability,
+:cpp:func:`hipMemSetAccess` returns ``hipErrorNotSupported`` without applying
+any of the requested permissions.
 
 .. _usage_virtual_memory:
 

@@ -11,6 +11,7 @@
 #include <hip/hip_runtime_api.h>
 #include <hip_test_common.hh>
 #include <contract_cleanup.hh>
+#include <resource_guards.hh>
 
 namespace {
 constexpr size_t kElementCount = 128;
@@ -38,21 +39,19 @@ hipMemAllocationProp DeviceAllocationProp() {
   return prop;
 }
 
-bool VmmSupported() {
+bool VmmSupported(hipDeviceAttribute_t attribute) {
   int supported = 0;
-  HIP_CHECK(hipDeviceGetAttribute(&supported, hipDeviceAttributeVirtualMemoryManagementSupported,
-                                  CurrentDevice()));
+  HIP_CHECK(hipDeviceGetAttribute(&supported, attribute, CurrentDevice()));
   return supported != 0;
 }
 
 void SkipIfVmmUnsupported() {
-  if (!VmmSupported()) {
+  if (!VmmSupported(hipDeviceAttributeVirtualMemoryManagementSupported)) {
     HIP_SKIP_TEST("HIP virtual memory management is not supported by this device/runtime path.");
   }
 }
 
-size_t AllocationGranularity() {
-  const auto prop = DeviceAllocationProp();
+size_t AllocationGranularity(const hipMemAllocationProp& prop = DeviceAllocationProp()) {
   size_t granularity = 0;
   HIP_CHECK(hipMemGetAllocationGranularity(&granularity, &prop, hipMemAllocationGranularityMinimum));
   return granularity;
@@ -93,7 +92,7 @@ HIP_TEST_CASE(Contract_Vmm_HipMemAddressReserve_Free_Succeeds) {
   REQUIRE(address != nullptr);
 }
 
-// @asserts: hipMemCreate - creating then releasing a physical allocation handle succeeds when supported
+// @asserts: hipMemCreate - supported allocations succeed and unsupported host locations return hipErrorNotSupported
 HIP_TEST_CASE(Contract_Vmm_HipMemCreate_ReleaseAllocationHandle_SucceedsWhenSupported) {
   SkipIfVmmUnsupported();
   hip::contract::ContractCleanup cleanup;
@@ -104,6 +103,22 @@ HIP_TEST_CASE(Contract_Vmm_HipMemCreate_ReleaseAllocationHandle_SucceedsWhenSupp
     HIP_SKIP_TEST("hipMemCreate is not supported by this device/runtime path.");
   }
   cleanup.Add([handle] { (void)hipMemRelease(handle); });
+
+#if HT_AMD || (defined(CUDA_VERSION) && CUDA_VERSION >= CUDA_13000)
+  hipMemAllocationProp host{};
+  host.type = hipMemAllocationTypePinned;
+  host.location.type = hipMemLocationTypeHost;
+  const size_t hostSize = AllocationGranularity(host);
+  REQUIRE(hostSize > 0);
+  hipMemGenericAllocationHandle_t hostHandle{};
+  if (VmmSupported(hipDeviceAttributeHostVirtualMemoryManagementSupported)) {
+    HIP_CHECK(hipMemCreate(&hostHandle, hostSize, &host, 0));
+    cleanup.Add([hostHandle] { (void)hipMemRelease(hostHandle); });
+  } else {
+    HIP_CHECK_ERROR(hipMemCreate(&hostHandle, hostSize, &host, 0), hipErrorNotSupported);
+    consumeLastError();
+  }
+#endif  // HT_AMD || (defined(CUDA_VERSION) && CUDA_VERSION >= CUDA_13000)
 }
 
 // @asserts: hipMemMap - mapping a handle into a reserved address range succeeds and unmaps cleanly when supported
@@ -130,7 +145,7 @@ HIP_TEST_CASE(Contract_Vmm_HipMemMap_MapUnmap_SucceedsWhenSupported) {
   cleanup.Add([address, size] { (void)hipMemUnmap(address, size); });
 }
 
-// @asserts: hipMemSetAccess - granting read-write access to mapped VMM memory allows a host round-trip through it
+// @asserts: hipMemSetAccess - unsupported host access leaves device permissions unchanged and a device grant allows a round trip
 HIP_TEST_CASE(Contract_Vmm_HipMemSetAccess_Default_AllowsRoundTripWhenSupported) {
   SkipIfVmmUnsupported();
   hip::contract::ContractCleanup cleanup;
@@ -159,6 +174,21 @@ HIP_TEST_CASE(Contract_Vmm_HipMemSetAccess_Default_AllowsRoundTripWhenSupported)
   access.location.type = hipMemLocationTypeDevice;
   access.location.id = CurrentDevice();
   access.flags = hipMemAccessFlagsProtReadWrite;
+#if HT_AMD || (defined(CUDA_VERSION) && CUDA_VERSION >= CUDA_13000)
+  if (!VmmSupported(hipDeviceAttributeHostVirtualMemoryManagementSupported)) {
+    // A later unsupported descriptor must not leave the earlier GPU grant in effect.
+    hipMemAccessDesc host{};
+    host.location.type = hipMemLocationTypeHost;
+    host.flags = hipMemAccessFlagsProtReadWrite;
+    const std::array grants{access, host};
+    HIP_CHECK_ERROR(hipMemSetAccess(address, size, grants.data(), grants.size()),
+                    hipErrorNotSupported);
+    consumeLastError();
+    unsigned long long flags = hipMemAccessFlagsProtReadWrite;
+    HIP_CHECK(hipMemGetAccess(&flags, &access.location, address));
+    REQUIRE(flags == hipMemAccessFlagsProtNone);
+  }
+#endif  // HT_AMD || (defined(CUDA_VERSION) && CUDA_VERSION >= CUDA_13000)
   HIP_CHECK(hipMemSetAccess(address, size, &access, 1));
 
   HIP_CHECK(hipMemcpy(address, src.data(), src.size(), hipMemcpyHostToDevice));

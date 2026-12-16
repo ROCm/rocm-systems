@@ -10707,7 +10707,8 @@ hipError_t hipMemAddressReserve(void** ptr, size_t size, size_t alignment, void*
  * Any other value results in #hipErrorInvalidValue.
  *
  * @note #hipDeviceAttributeVirtualMemoryManagementSupported alone does not imply support for
- * host-backed allocations. Use #hipDeviceGetAttribute on the current device to verify that
+ * host-backed allocations. A valid request for an unsupported host location returns
+ * #hipErrorNotSupported. Use #hipDeviceGetAttribute on the current device to verify that
  * the attribute corresponding to @c prop->location.type is nonzero:
  * - #hipMemLocationTypeHost: #hipDeviceAttributeHostVirtualMemoryManagementSupported.
  * - #hipMemLocationTypeHostNuma or #hipMemLocationTypeHostNumaCurrent:
@@ -10834,6 +10835,11 @@ hipError_t hipMemRetainAllocationHandle(hipMemGenericAllocationHandle_t* handle,
  * @param [in] desc - array of hipMemAccessDesc.
  * @param [in] count - number of hipMemAccessDesc in desc.
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported
+ *
+ * On AMD, a host access descriptor requires support for the corresponding host location
+ * described in #hipMemCreate, even when the allocation is device-backed. If the current
+ * device lacks that support, the call returns #hipErrorNotSupported without changing
+ * permissions for any location in @p desc.
  *
  */
 hipError_t hipMemSetAccess(void* ptr, size_t size, const hipMemAccessDesc* desc, size_t count);

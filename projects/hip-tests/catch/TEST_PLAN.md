@@ -1264,10 +1264,10 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | Case | API | Asserts |
 |---|---|---|
 | `Contract_Vmm_HipMemAddressReserve_Free_Succeeds` | hipMemAddressReserve | reserving a virtual address range yields a non-null address that frees cleanly |
-| `Contract_Vmm_HipMemCreate_ReleaseAllocationHandle_SucceedsWhenSupported` | hipMemCreate | creating then releasing a physical allocation handle succeeds when supported |
+| `Contract_Vmm_HipMemCreate_ReleaseAllocationHandle_SucceedsWhenSupported` | hipMemCreate | supported allocations succeed and unsupported host locations return hipErrorNotSupported |
 | `Contract_Vmm_HipMemGetAllocationGranularity_Default_ReturnsPositiveValue` | hipMemGetAllocationGranularity | reports a positive minimum allocation granularity when VMM is supported |
 | `Contract_Vmm_HipMemMap_MapUnmap_SucceedsWhenSupported` | hipMemMap | mapping a handle into a reserved address range succeeds and unmaps cleanly when supported |
-| `Contract_Vmm_HipMemSetAccess_Default_AllowsRoundTripWhenSupported` | hipMemSetAccess | granting read-write access to mapped VMM memory allows a host round-trip through it |
+| `Contract_Vmm_HipMemSetAccess_Default_AllowsRoundTripWhenSupported` | hipMemSetAccess | unsupported host access leaves device permissions unchanged and a device grant allows a round trip |
 
 ### `vmm_handle` (6 cases)
 

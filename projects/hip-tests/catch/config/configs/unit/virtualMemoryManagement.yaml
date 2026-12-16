@@ -250,9 +250,6 @@ virtualMemoryManagement:
     <<: *level_default
   Unit_hipMemSetAccessHost_devicealloc:
     <<: *level_default
-    disabled:
-      targets: [amd_windows, amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_windows) FAILs with a crash/abort (access violation); gfx1201 (amd_wsl) FAILs 1/1 variants."
   Unit_hipMemGetAllocationPropertiesFromHandle_functional:
     <<: *level_default
   Unit_hipMemGetAllocationPropertiesFromHandle_Negative:
