@@ -7859,6 +7859,7 @@ _FABRIC_ACCEL_STATE_NAMES = {
     3: "ACTIVE",
     4: "ERROR",
     5: "UNKNOWN",
+    6: "VPOD_CONFIGURED",
 }
 
 

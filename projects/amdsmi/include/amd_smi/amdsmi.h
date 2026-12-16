@@ -6439,15 +6439,35 @@ typedef enum {
 /**
  * @brief Fabric accelerator vPoD state
  *
+ * @note The numeric values are identifiers, not an ordered lifecycle. Do not
+ * compare them with <, <=, > or >= (for example "state >= READY"). Compare for
+ * equality against a named value, and treat an unrecognized value as UNKNOWN.
+ * New states may be appended in future releases, so
+ * AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_UNKNOWN is not guaranteed to be the
+ * highest value.
+ *
  * @cond @tag{gpu_bm_linux} @tag{host} @endcond
  */
 typedef enum {
-  AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_UNCONFIGURED,
-  AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_CONFIGURED,
-  AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_READY,
-  AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_ACTIVE,
-  AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_ERROR,
-  AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_UNKNOWN
+  AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_UNCONFIGURED = 0,  //!< Accelerator is not configured
+  AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_PPOD_CONFIGURED =
+      1,  //!< Configured with a validated pPod, not in a vPod
+  /**
+   * @deprecated Alias of AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_PPOD_CONFIGURED, kept for
+   * source compatibility. It does not cover an accelerator that is configured in a vPod,
+   * which reports AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_VPOD_CONFIGURED. Use PPOD_CONFIGURED
+   * or VPOD_CONFIGURED instead.
+   */
+  AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_CONFIGURED =
+      AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_PPOD_CONFIGURED,
+  AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_READY = 2,  //!< In a validated vPod; VF driver not loaded
+  AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_ACTIVE =
+      3,  //!< In a validated vPod and active; VF driver loaded
+  AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_ERROR = 4,    //!< pPod or vPod config validation failed
+  AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_UNKNOWN = 5,  //!< Unrecognized state
+  AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_VPOD_CONFIGURED =
+      6,  //!< In a vPod; ASP has not completed the config sequence.
+          //!< Reported only with driver 66.2.0 or later.
 } amdsmi_fabric_accelerator_vpod_state_t;
 
 /**
@@ -6469,8 +6489,9 @@ typedef struct {
       [AMDSMI_FABRIC_ACTIVE_ACCELERATORS_BITMAP_SIZE];  //!< 1024-bit list (32 x 32-bit words): bit
                                                         //!< N set = accelerator ID N is active
   uint32_t local_accelerators[AMDSMI_FABRIC_MAX_LOCAL_GPUS];  //!< Local Accelerator IDs
-  amdsmi_fabric_npa_address_mode_t addr_mode;          //!< Source aliasing or identification mode
-  amdsmi_fabric_accelerator_vpod_state_t accel_state;  //!< Accelerator vPoD State
+  amdsmi_fabric_npa_address_mode_t addr_mode;  //!< Source aliasing or identification mode
+  amdsmi_fabric_accelerator_vpod_state_t
+      accel_state;  //!< Accelerator vPoD state (identifier, not ordered; compare for equality only)
 } amdsmi_fabric_info_v1_t;
 
 /**
