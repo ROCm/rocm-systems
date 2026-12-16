@@ -30,8 +30,16 @@
 
 namespace rocshmem {
 
+/**
+ * Thread-level collectives (sync, barrier, ...) are single-thread calls by contract. Checks, in
+ * debug builds only, that at most one lane of the calling wavefront is active.
+ */
+[[maybe_unused]] static __device__ __forceinline__ void assert_single_thread_caller() {
+  assert(get_active_lane_count() == 1);
+}
+
 __device__ void GDAContext::internal_direct_barrier(int pe, int PE_start, int stride, int n_pes,
-                                                    int64_t* pSync, ActiveWFInfo& wf_info) {
+                                                    int64_t* pSync) {
   int64_t flag_val{1};
   if (pe == PE_start) {
     // Go through all PE offsets (except current offset = 0)
@@ -48,7 +56,8 @@ __device__ void GDAContext::internal_direct_barrier(int pe, int PE_start, int st
     // Announce to other PEs that all have reached
     for (int i = 1, j = PE_start + stride; i < n_pes; ++i, j += stride) {
       pSync[0] = flag_val;
-      internal_putmem(&pSync[0], &pSync[0], sizeof(*pSync), j, j, wf_info);
+      PostGroup<WFCollectivity::Fanout> post_group{j};
+      internal_putmem(&pSync[0], &pSync[0], sizeof(*pSync), j, j, post_group);
 #if defined(__gfx90a__)
       __threadfence_system();
 #endif /* __gfx90a__ */
@@ -58,8 +67,9 @@ __device__ void GDAContext::internal_direct_barrier(int pe, int PE_start, int st
     // Mark current PE offset as reached
     size_t pe_offset = (pe - PE_start) / stride;
     pSync[pe_offset] = flag_val;
+    PostGroup<WFCollectivity::Fanout> post_group{PE_start};
     internal_putmem(&pSync[pe_offset], &pSync[pe_offset], sizeof(*pSync), PE_start, PE_start,
-                    wf_info);
+                    post_group);
 #if defined(__gfx90a__)
     __threadfence_system();
 #endif /* __gfx90a__ */
@@ -71,54 +81,55 @@ __device__ void GDAContext::internal_direct_barrier(int pe, int PE_start, int st
 }
 
 __device__ void GDAContext::internal_direct_barrier_wg(int pe, int PE_start, int stride, int n_pes,
-                                                       int64_t* pSync, ActiveWFInfo& wf_info) {
+                                                       int64_t* pSync) {
   // Uniform by API contract (see wave_uniform): the root/non-root split
-  // contains barriers, and n_pes/stride bound the wave-cooperative announce
+  // contains barriers, and n_pes/stride bound the cooperative announce
   // loops, which stay scalar loops only if their bounds are uniform.
   pe       = wave_uniform(pe);
   PE_start = wave_uniform(PE_start);
   stride   = wave_uniform(stride);
   n_pes    = wave_uniform(n_pes);
   int64_t flag_val{1};
+  static_assert(QueuePair::can_inline<QueuePair::OpCode::RDMA_WRITE>(sizeof(flag_val)),
+                "internal_direct_barrier_wg flag value must be posted inline");
 
   if (pe == PE_start) {
-    // Same for every lane of a wave: WF_SIZE is the hardware wave size.
-    int wf_id      = wave_uniform(get_flat_block_id() / WF_SIZE);
-    int wf_count   = (int)ceil((double)get_flat_block_size() / (double)WF_SIZE);
-    bool wf_leader = is_first_active_lane();
+    int tid        = get_flat_block_id();
+    int block_size = get_flat_block_size();
 
-    // Go through all PE offsets (except current offset = 0)
-    // and wait until they all reach
-    if (wf_leader) {
-      for (int j = wf_id + 1; j < n_pes; j += wf_count) {
-        wait_until(&pSync[j], ROCSHMEM_CMP_EQ, flag_val);
-        pSync[j] = ROCSHMEM_SYNC_VALUE;
-      }
+    // Go through all PE offsets (except current offset = 0) and wait until they all reach
+    for (int j = tid + 1; j < n_pes; j += block_size) {
+      wait_until(&pSync[j], ROCSHMEM_CMP_EQ, flag_val);
+      pSync[j] = ROCSHMEM_SYNC_VALUE;
     }
 
     __syncthreads();
 
     // Announce to other PEs that all have reached
-    for (int i = wf_id + 1, j = PE_start + stride + wf_id; i < n_pes;
-         i += wf_count, j += (wf_count * stride)) {
-      internal_putmem_nbi_wave(&pSync[0], &flag_val, sizeof(*pSync), j, j, wf_info);
+    for (int i = tid + 1; i < n_pes; i += block_size) {
+      int j = PE_start + i * stride;
+      PostGroup<WFCollectivity::Fanout> post_group{j};
+      internal_putmem_nbi(&pSync[0], &flag_val, sizeof(*pSync), j, j, post_group);
     }
 
-    for (int i = wf_id + 1, j = PE_start + stride + wf_id; i < n_pes;
-         i += wf_count, j += (wf_count * stride)) {
-      qps[j].quiet(wf_info);
+    /* Quiet QPs, when they're used. No need for IPC quiet: sizeof(flag_val) too small for SDMA
+     * and callers (only internal_sync_wg) use __threadfence_system() anyway */
+    for (int i = tid + 1; i < n_pes; i += block_size) {
+      int j = PE_start + i * stride;
+      qps[j].quiet(PostGroup<WFCollectivity::Fanout>{j});
     }
 
     __syncthreads();
 
-    if (is_thread_zero_in_block()) {
+    if (is_scope_leader<APIScope::Workgroup>()) {
       pSync[0] = ROCSHMEM_SYNC_VALUE;
     }
   } else {
-    if (is_thread_zero_in_block()) {
+    if (is_scope_leader<APIScope::Workgroup>()) {
       // Mark current PE offset as reached
       size_t pe_offset = (pe - PE_start) / stride;
-      internal_putmem(&pSync[pe_offset], &flag_val, sizeof(*pSync), PE_start, PE_start, wf_info);
+      PostGroup<WFCollectivity::Fanout> post_group{PE_start};
+      internal_putmem(&pSync[pe_offset], &flag_val, sizeof(*pSync), PE_start, PE_start, post_group);
       wait_until(&pSync[0], ROCSHMEM_CMP_EQ, flag_val);
       pSync[0] = ROCSHMEM_SYNC_VALUE;
       __threadfence_system();
@@ -127,7 +138,7 @@ __device__ void GDAContext::internal_direct_barrier_wg(int pe, int PE_start, int
 }
 
 __device__ void GDAContext::internal_atomic_barrier(int pe, int PE_start, int stride, int n_pes,
-                                                    int64_t* pSync, ActiveWFInfo& wf_info) {
+                                                    int64_t* pSync) {
   int64_t flag_val{1};
   if (pe == PE_start) {
     wait_until(&pSync[0], ROCSHMEM_CMP_EQ, (int64_t)(n_pes - 1));
@@ -136,12 +147,14 @@ __device__ void GDAContext::internal_atomic_barrier(int pe, int PE_start, int st
 
     pSync[0] = flag_val;
     for (int i = 1, j = PE_start + stride; i < n_pes; ++i, j += stride) {
-      internal_putmem_nbi(&pSync[0], &pSync[0], sizeof(*pSync), j, j, wf_info);
+      PostGroup<WFCollectivity::Fanout> post_group{j};
+      internal_putmem_nbi(&pSync[0], &pSync[0], sizeof(*pSync), j, j, post_group);
     }
     quiet();
     pSync[0] = ROCSHMEM_SYNC_VALUE;
   } else {
-    internal_amo_add<int64_t>(&pSync[0], flag_val, PE_start, PE_start, wf_info);
+    PostGroup<WFCollectivity::Fanout> post_group{PE_start};
+    internal_amo_add<int64_t>(&pSync[0], flag_val, PE_start, PE_start, post_group);
     wait_until(&pSync[0], ROCSHMEM_CMP_EQ, flag_val);
     pSync[0] = ROCSHMEM_SYNC_VALUE;
     __threadfence_system();
@@ -149,41 +162,37 @@ __device__ void GDAContext::internal_atomic_barrier(int pe, int PE_start, int st
 }
 
 __device__ void GDAContext::internal_sync(int pe, int PE_start, int stride, int PE_size,
-                                          int64_t* pSync, ActiveWFInfo& wf_info) {
+                                          int64_t* pSync) {
   if (PE_size < 64) {
-    internal_direct_barrier(pe, PE_start, stride, PE_size, pSync, wf_info);
+    internal_direct_barrier(pe, PE_start, stride, PE_size, pSync);
   } else {
-    internal_atomic_barrier(pe, PE_start, stride, PE_size, pSync, wf_info);
+    internal_atomic_barrier(pe, PE_start, stride, PE_size, pSync);
   }
 }
 
 __device__ void GDAContext::internal_sync_wave(int pe, int PE_start, int stride, int PE_size,
-                                               int64_t* pSync, ActiveWFInfo& wf_info) {
+                                               int64_t* pSync) {
   // Uniform by API contract: polled by the barrier's wait_until loops, which
   // otherwise run with a vector address and an exec-mask loop exit. pSync is
   // a symmetric-heap (global) buffer, as wave_uniform requires for pointers.
   pSync = wave_uniform(pSync);
-  if (is_thread_zero_in_wave()) {
-    if (PE_size < 64) {
-      internal_direct_barrier(pe, PE_start, stride, PE_size, pSync, wf_info);
-    } else {
-      internal_atomic_barrier(pe, PE_start, stride, PE_size, pSync, wf_info);
-    }
+  if (is_scope_leader<APIScope::Wavefront>()) {
+    internal_sync(pe, PE_start, stride, PE_size, pSync);
   }
 }
 
 __device__ void GDAContext::internal_sync_wg(int pe, int PE_start, int stride, int PE_size,
-                                             int64_t* pSync, ActiveWFInfo& wf_info) {
+                                             int64_t* pSync) {
   // Uniform by API contract: PE_size picks between paths that contain
   // barriers; pSync as in internal_sync_wave.
   PE_size = wave_uniform(PE_size);
   pSync   = wave_uniform(pSync);
   __syncthreads();
   if (PE_size < 64) {
-    internal_direct_barrier_wg(pe, PE_start, stride, PE_size, pSync, wf_info);
+    internal_direct_barrier_wg(pe, PE_start, stride, PE_size, pSync);
   } else {
-    if (is_thread_zero_in_block()) {
-      internal_atomic_barrier(pe, PE_start, stride, PE_size, pSync, wf_info);
+    if (is_scope_leader<APIScope::Workgroup>()) {
+      internal_atomic_barrier(pe, PE_start, stride, PE_size, pSync);
     }
   }
   __threadfence_system();
@@ -191,6 +200,7 @@ __device__ void GDAContext::internal_sync_wg(int pe, int PE_start, int stride, i
 }
 
 __device__ void GDAContext::sync(rocshmem_team_t team) {
+  assert_single_thread_caller();
   GDATeam* team_obj = reinterpret_cast<GDATeam*>(team);
 
   int pe        = team_obj->my_pe_in_world;
@@ -199,8 +209,7 @@ __device__ void GDAContext::sync(rocshmem_team_t team) {
   int pe_size   = team_obj->num_pes;
   long* p_sync  = team_obj->barrier_pSync;
 
-  ActiveWFInfo wf_info(ctx_id_);
-  internal_sync(pe, pe_start, pe_stride, pe_size, p_sync, wf_info);
+  internal_sync(pe, pe_start, pe_stride, pe_size, p_sync);
 }
 
 __device__ void GDAContext::sync_wave(rocshmem_team_t team) {
@@ -212,8 +221,7 @@ __device__ void GDAContext::sync_wave(rocshmem_team_t team) {
   int pe_size   = team_obj->num_pes;
   long* p_sync  = team_obj->barrier_pSync;
 
-  ActiveWFInfo wf_info(ctx_id_, ThreadScope::wave);
-  internal_sync_wave(pe, pe_start, pe_stride, pe_size, p_sync, wf_info);
+  internal_sync_wave(pe, pe_start, pe_stride, pe_size, p_sync);
 }
 
 __device__ void GDAContext::sync_wg(rocshmem_team_t team) {
@@ -225,26 +233,24 @@ __device__ void GDAContext::sync_wg(rocshmem_team_t team) {
   int pe_size   = team_obj->num_pes;
   long* p_sync  = team_obj->barrier_pSync;
 
-  ActiveWFInfo wf_info(ctx_id_, ThreadScope::wg);
-  internal_sync_wg(pe, pe_start, pe_stride, pe_size, p_sync, wf_info);
+  internal_sync_wg(pe, pe_start, pe_stride, pe_size, p_sync);
 }
 
 __device__ void GDAContext::sync_all() {
-  ActiveWFInfo wf_info(ctx_id_);
-  internal_sync(constmem.my_pe, 0, 1, constmem.num_pes, barrier_sync, wf_info);
+  assert_single_thread_caller();
+  internal_sync(constmem.my_pe, 0, 1, constmem.num_pes, barrier_sync);
 }
 
 __device__ void GDAContext::sync_all_wave() {
-  ActiveWFInfo wf_info(ctx_id_, ThreadScope::wave);
-  internal_sync_wave(constmem.my_pe, 0, 1, constmem.num_pes, barrier_sync, wf_info);
+  internal_sync_wave(constmem.my_pe, 0, 1, constmem.num_pes, barrier_sync);
 }
 
 __device__ void GDAContext::sync_all_wg() {
-  ActiveWFInfo wf_info(ctx_id_, ThreadScope::wg);
-  internal_sync_wg(constmem.my_pe, 0, 1, constmem.num_pes, barrier_sync, wf_info);
+  internal_sync_wg(constmem.my_pe, 0, 1, constmem.num_pes, barrier_sync);
 }
 
 __device__ void GDAContext::barrier_all() {
+  assert_single_thread_caller();
   quiet();
   sync_all();
 }
@@ -263,6 +269,7 @@ __device__ void GDAContext::barrier_all_wg() {
 }
 
 __device__ void GDAContext::barrier(rocshmem_team_t team) {
+  assert_single_thread_caller();
   GDATeam* team_obj = reinterpret_cast<GDATeam*>(team);
 
   int pe        = team_obj->my_pe_in_world;
@@ -271,9 +278,8 @@ __device__ void GDAContext::barrier(rocshmem_team_t team) {
   int pe_size   = team_obj->num_pes;
   long* p_sync  = team_obj->barrier_pSync;
 
-  ActiveWFInfo wf_info(ctx_id_);
-  internal_quiet(wf_info);
-  internal_sync(pe, pe_start, pe_stride, pe_size, p_sync, wf_info);
+  quiet();
+  internal_sync(pe, pe_start, pe_stride, pe_size, p_sync);
 }
 
 __device__ void GDAContext::barrier_wave(rocshmem_team_t team) {
@@ -285,9 +291,8 @@ __device__ void GDAContext::barrier_wave(rocshmem_team_t team) {
   int pe_size   = team_obj->num_pes;
   long* p_sync  = team_obj->barrier_pSync;
 
-  ActiveWFInfo wf_info(ctx_id_, ThreadScope::wave);
-  internal_quiet(wf_info);
-  internal_sync_wave(pe, pe_start, pe_stride, pe_size, p_sync, wf_info);
+  quiet();
+  internal_sync_wave(pe, pe_start, pe_stride, pe_size, p_sync);
 }
 
 __device__ void GDAContext::barrier_wg(rocshmem_team_t team) {
@@ -299,17 +304,16 @@ __device__ void GDAContext::barrier_wg(rocshmem_team_t team) {
   int pe_size   = team_obj->num_pes;
   long* p_sync  = team_obj->barrier_pSync;
 
-  ActiveWFInfo wf_info(ctx_id_, ThreadScope::wg);
   if (is_wave_zero_in_block()) {
-    internal_quiet(wf_info);
+    quiet();
   }
-  internal_sync_wg(pe, pe_start, pe_stride, pe_size, p_sync, wf_info);
+  internal_sync_wg(pe, pe_start, pe_stride, pe_size, p_sync);
   __syncthreads();
 }
 
-__device__ void GDAContext::internal_put_broadcastmem_wave(
-    void* dst, const void* src, int nelems, int pe_root, int pe_start, int stride, int pe_size,
-    ActiveWFInfo& wf_info) {  // NOLINT(runtime/int)
+__device__ void GDAContext::internal_put_broadcastmem_wave(void* dst, const void* src, int nelems,
+                                                           int pe_root, int pe_start, int stride,
+                                                           int pe_size) {  // NOLINT(runtime/int)
   // Uniform by API contract: root selection and a loop of putmem_nbi_wave calls.
   pe_root  = wave_uniform(pe_root);
   pe_start = wave_uniform(pe_start);
@@ -319,20 +323,19 @@ __device__ void GDAContext::internal_put_broadcastmem_wave(
     int finish = pe_start + stride * pe_size;
     for (int i = pe_start; i < finish; i += stride) {
       if (i != constmem.my_pe) {
-        internal_putmem_nbi_wave(dst, src, nelems, i, i, wf_info);
+        internal_putmem_nbi_wave(dst, src, nelems, i, i);
       }
     }
     memcpy_wave<MemcpyKind::Put>(dst, const_cast<void*>(src), nelems);
   }
 }
 
-__device__ void GDAContext::internal_get_broadcastmem_wave(
-    void* dst, const void* src, int nelems, int pe_root,
-    ActiveWFInfo& wf_info) {  // NOLINT(runtime/int)
+__device__ void GDAContext::internal_get_broadcastmem_wave(void* dst, const void* src, int nelems,
+                                                           int pe_root) {  // NOLINT(runtime/int)
   // Uniform by API contract: root selection.
   pe_root = wave_uniform(pe_root);
   if (constmem.my_pe != pe_root) {
-    internal_getmem_wave(dst, src, nelems, pe_root, pe_root, wf_info);
+    internal_getmem_wave(dst, src, nelems, pe_root, pe_root);
   } else {
     memcpy_wave<MemcpyKind::Get>(dst, const_cast<void*>(src), nelems);
   }
@@ -364,21 +367,19 @@ __device__ void GDAContext::internal_broadcastmem_wave(rocshmem_team_t team, voi
   // Passed pe_root is relative to team, convert to world root
   int pe_root_world = team_obj->get_pe_in_world(pe_root);
 
-  ActiveWFInfo wf_info(ctx_id_, ThreadScope::wg);
   if (constmem.num_pes < 4) {  // TODO: optimized for IPC
-    internal_put_broadcastmem_wave(dst, src, nelems, pe_root_world, pe_start, stride, pe_size,
-                                   wf_info);
+    internal_put_broadcastmem_wave(dst, src, nelems, pe_root_world, pe_start, stride, pe_size);
   } else {
-    internal_get_broadcastmem_wave(dst, src, nelems, pe_root_world, wf_info);
+    internal_get_broadcastmem_wave(dst, src, nelems, pe_root_world);
   }
 
   // Synchronize on completion of broadcast
-  internal_sync_wave(constmem.my_pe, pe_start, stride, pe_size, p_sync, wf_info);
+  internal_sync_wave(constmem.my_pe, pe_start, stride, pe_size, p_sync);
 }
 
-__device__ void GDAContext::internal_put_broadcastmem_wg(
-    void* dst, const void* src, int nelems, int pe_root, int pe_start, int stride, int pe_size,
-    ActiveWFInfo& wf_info) {  // NOLINT(runtime/int)
+__device__ void GDAContext::internal_put_broadcastmem_wg(void* dst, const void* src, int nelems,
+                                                         int pe_root, int pe_start, int stride,
+                                                         int pe_size) {  // NOLINT(runtime/int)
   // Uniform by API contract: root selection and a loop of putmem_nbi_wg calls.
   pe_root  = wave_uniform(pe_root);
   pe_start = wave_uniform(pe_start);
@@ -388,20 +389,20 @@ __device__ void GDAContext::internal_put_broadcastmem_wg(
     int finish = pe_start + stride * pe_size;
     for (int i = pe_start; i < finish; i += stride) {
       if (constmem.my_pe != i)
-        internal_putmem_nbi_wg(dst, src, nelems, i, i, wf_info);
+        internal_putmem_nbi_wg(dst, src, nelems, i, i);
     }
     memcpy_wg<MemcpyKind::Put>(dst, const_cast<void*>(src), nelems);
   }
 }
 
 __device__ void GDAContext::internal_get_broadcastmem_wg(void* dst, const void* src, int nelems,
-                                                         int pe_root, ActiveWFInfo& wf_info) {
+                                                         int pe_root) {
   // Uniform by API contract: root selection (getmem_wg can contain a barrier).
   pe_root = wave_uniform(pe_root);
   if (constmem.my_pe == pe_root) {
     memcpy_wg<MemcpyKind::Put>(dst, const_cast<void*>(src), nelems);
   } else {
-    internal_getmem_wg(dst, src, nelems, pe_root, pe_root, wf_info);
+    internal_getmem_wg(dst, src, nelems, pe_root, pe_root);
   }
 }
 
@@ -427,16 +428,14 @@ __device__ void GDAContext::internal_broadcastmem_wg(rocshmem_team_t team, void*
   // Passed pe_root is relative to team, convert to world root
   int pe_root_world = team_obj->get_pe_in_world(pe_root);
 
-  ActiveWFInfo wf_info(ctx_id_, ThreadScope::wg);
   if (constmem.num_pes < 4) {  // TODO: optimized for IPC
-    internal_put_broadcastmem_wg(dst, src, nelems, pe_root_world, pe_start, stride, pe_size,
-                                 wf_info);
+    internal_put_broadcastmem_wg(dst, src, nelems, pe_root_world, pe_start, stride, pe_size);
   } else {
-    internal_get_broadcastmem_wg(dst, src, nelems, pe_root_world, wf_info);
+    internal_get_broadcastmem_wg(dst, src, nelems, pe_root_world);
   }
 
   // Synchronize on completion of broadcast
-  internal_sync_wg(constmem.my_pe, pe_start, stride, pe_size, p_sync, wf_info);
+  internal_sync_wg(constmem.my_pe, pe_start, stride, pe_size, p_sync);
 }
 
 __device__ void GDAContext::broadcastmem_linear_thread_puts_wave(rocshmem_team_t team, void* dst,
@@ -459,14 +458,15 @@ __device__ void GDAContext::broadcastmem_linear_thread_puts_wave(rocshmem_team_t
   if (constmem.my_pe == pe_root_world) {
     for (int j = tid; j < pe_size; j += step_size) {
       int dest_pe = team_obj->get_pe_in_world(j);
-      qps[dest_pe].put_nbi_single(dst, src, nelems, PostOpt{RingDB<false>});
-      qps[dest_pe].atomic_add_single(&pSync[ROCSHMEM_BCAST_SYNC_SIZE - 1], 1);
+      PostGroup<WFCollectivity::Fanout> post_group{dest_pe};
+      qps[dest_pe].put_nbi(dst, src, nelems, post_group, PostOpt{RingDB<false>});
+      qps[dest_pe].atomic_add(&pSync[ROCSHMEM_BCAST_SYNC_SIZE - 1], 1, post_group);
     }
     // Belt and suspenders with the sync_wave(team) below, matching the
     // _wg variant and the alltoall/fcollect _wave variants.
     for (int j = tid; j < pe_size; j += step_size) {
       int dest_pe = team_obj->get_pe_in_world(j);
-      qps[dest_pe].quiet_single();
+      qps[dest_pe].quiet(PostGroup<WFCollectivity::Fanout>{dest_pe});
     }
   }
 
@@ -479,7 +479,7 @@ __device__ void GDAContext::broadcastmem_linear_thread_puts_wave(rocshmem_team_t
   while (uncached_load(sync_flag) < expected) {
   }
 
-  if (is_thread_zero_in_wave()) {
+  if (is_scope_leader<APIScope::Wavefront>()) {
     team_obj->bcast_sequence_number++;
   }
 
@@ -503,20 +503,21 @@ __device__ void GDAContext::broadcastmem_linear_thread_puts_wg(rocshmem_team_t t
   if (constmem.my_pe == pe_root_world) {
     for (int j = tid; j < pe_size; j += step_size) {
       int dest_pe = team_obj->get_pe_in_world(j);
-      qps[dest_pe].put_nbi_single(dst, src, nelems, PostOpt{RingDB<false>});
-      qps[dest_pe].atomic_add_single(&pSync[ROCSHMEM_BCAST_SYNC_SIZE - 1], 1);
+      PostGroup<WFCollectivity::Fanout> post_group{dest_pe};
+      qps[dest_pe].put_nbi(dst, src, nelems, post_group, PostOpt{RingDB<false>});
+      qps[dest_pe].atomic_add(&pSync[ROCSHMEM_BCAST_SYNC_SIZE - 1], 1, post_group);
     }
     // Belt and suspenders with the sync_wg(team) below: quiet each dest
     // PE's QP explicitly here rather than relying solely on sync_wg's own
     // internal completion fence, until that's been evaluated further.
     for (int j = tid; j < pe_size; j += step_size) {
       int dest_pe = team_obj->get_pe_in_world(j);
-      qps[dest_pe].quiet_single();
+      qps[dest_pe].quiet(PostGroup<WFCollectivity::Fanout>{dest_pe});
     }
   }
 
   __syncthreads();
-  if (is_thread_zero_in_block()) {
+  if (is_scope_leader<APIScope::Workgroup>()) {
     long* sync_flag = &pSync[ROCSHMEM_BCAST_SYNC_SIZE - 1];
     while (uncached_load(sync_flag) < expected) {
     }
@@ -549,8 +550,9 @@ __device__ void GDAContext::alltoallmem_linear_thread_puts_wg(rocshmem_team_t te
     int dest_pe           = team_obj->get_pe_in_world(j);
     char* dst_local       = reinterpret_cast<char*>(dst) + my_pe_in_team * nelems;
     const char* src_local = reinterpret_cast<const char*>(src) + j * nelems;
-    qps[dest_pe].put_nbi_single(dst_local, src_local, nelems, PostOpt{RingDB<false>});
-    qps[dest_pe].atomic_add_single(&pSync[alltoall_pSync_offset + my_pe_in_team], 1);
+    PostGroup<WFCollectivity::Fanout> post_group{dest_pe};
+    qps[dest_pe].put_nbi(dst_local, src_local, nelems, post_group, PostOpt{RingDB<false>});
+    qps[dest_pe].atomic_add(&pSync[alltoall_pSync_offset + my_pe_in_team], 1, post_group);
   }
 
   // wait until everyone has obtained their designated data
@@ -561,13 +563,13 @@ __device__ void GDAContext::alltoallmem_linear_thread_puts_wg(rocshmem_team_t te
     while (uncached_load(sync_flags) != 1) {
     }
 
-    qps[dest_pe].quiet_single();
+    qps[dest_pe].quiet(PostGroup<WFCollectivity::Fanout>{dest_pe});
 
     pSync[alltoall_pSync_offset + j] = ROCSHMEM_SYNC_VALUE;
   }
 
   __syncthreads();
-  if (is_thread_zero_in_block()) {
+  if (is_scope_leader<APIScope::Workgroup>()) {
     team_obj->alltoall_sequence_number++;
   }
 
@@ -597,22 +599,23 @@ __device__ void GDAContext::alltoallmem_linear_wave(rocshmem_team_t team, void* 
   int wf_id    = get_flat_block_id() / WF_SIZE;
   int wf_count = (int)ceil((double)get_flat_block_size() / (double)WF_SIZE);
 
-  ActiveWFInfo wf_info(ctx_id_, ThreadScope::wave);
   // Have each PE put their designated data to the other PEs
   for (int j = wf_id; j < pe_size; j += wf_count) {
     int dest_pe = team_obj->get_pe_in_world(j);
     internal_putmem_nbi_wave(reinterpret_cast<char*>(dst) + my_pe_in_team * nelems,
                              reinterpret_cast<const char*>(src) + j * nelems, nelems, dest_pe,
-                             dest_pe, wf_info);
+                             dest_pe);
   }
 
-  for (int j = wf_id; j < pe_size; j += wf_count) {
-    int dest_pe = team_obj->get_pe_in_world(j);
-    qps[dest_pe].quiet(wf_info);
+  if (is_scope_leader<APIScope::Wavefront>()) {
+    for (int j = wf_id; j < pe_size; j += wf_count) {
+      int dest_pe = team_obj->get_pe_in_world(j);
+      qps[dest_pe].quiet(PostGroup<WFCollectivity::Fanout>{dest_pe});
+    }
   }
 
   // wait until everyone has obtained their designated data
-  internal_sync_wave(constmem.my_pe, pe_start, stride, pe_size, pSync, wf_info);
+  internal_sync_wave(constmem.my_pe, pe_start, stride, pe_size, pSync);
 }
 
 __device__ void GDAContext::alltoallmem_linear_thread_puts_wave(rocshmem_team_t team, void* dst,
@@ -633,8 +636,9 @@ __device__ void GDAContext::alltoallmem_linear_thread_puts_wave(rocshmem_team_t 
     int dest_pe           = team_obj->get_pe_in_world(j);
     char* dst_local       = reinterpret_cast<char*>(dst) + my_pe_in_team * nelems;
     const char* src_local = reinterpret_cast<const char*>(src) + j * nelems;
-    qps[dest_pe].put_nbi_single(dst_local, src_local, nelems, PostOpt{RingDB<false>});
-    qps[dest_pe].atomic_add_single(&pSync[alltoall_pSync_offset + my_pe_in_team], 1);
+    PostGroup<WFCollectivity::Fanout> post_group{dest_pe};
+    qps[dest_pe].put_nbi(dst_local, src_local, nelems, post_group, PostOpt{RingDB<false>});
+    qps[dest_pe].atomic_add(&pSync[alltoall_pSync_offset + my_pe_in_team], 1, post_group);
   }
 
   // wait until everyone has obtained their designated data
@@ -645,12 +649,12 @@ __device__ void GDAContext::alltoallmem_linear_thread_puts_wave(rocshmem_team_t 
     while (uncached_load(sync_flags) != 1) {
     }
 
-    qps[dest_pe].quiet_single();
+    qps[dest_pe].quiet(PostGroup<WFCollectivity::Fanout>{dest_pe});
 
     pSync[alltoall_pSync_offset + j] = ROCSHMEM_SYNC_VALUE;
   }
 
-  if (is_thread_zero_in_wave()) {
+  if (is_scope_leader<APIScope::Wavefront>()) {
     team_obj->alltoall_sequence_number++;
   }
 
@@ -681,23 +685,22 @@ __device__ void GDAContext::fcollectmem_linear_wg(rocshmem_team_t team, void* ds
   long* pSync       = team_obj->barrier_pSync;
   int my_pe_in_team = team_obj->my_pe;
 
-  ActiveWFInfo wf_info(ctx_id_, ThreadScope::wg);
   // Have each PE put their designated data to the other PEs
   for (int j = 0; j < pe_size; j++) {
     int dest_pe = team_obj->get_pe_in_world(j);
     internal_putmem_nbi_wg(reinterpret_cast<char*>(dst) + my_pe_in_team * nelems, src, nelems,
-                           dest_pe, dest_pe, wf_info);
+                           dest_pe, dest_pe);
   }
 
-  if (is_thread_zero_in_block()) {
+  if (is_scope_leader<APIScope::Workgroup>()) {
     // Iterate through 0th qp of each PE
     for (int j = 0; j < pe_size; j++) {
       int dest_pe = team_obj->get_pe_in_world(j);
-      qps[dest_pe].quiet(wf_info);
+      qps[dest_pe].quiet(PostGroup<WFCollectivity::Fanout>{dest_pe});
     }
   }
   // wait until everyone has obtained their designated data
-  internal_sync_wg(constmem.my_pe, pe_start, stride, pe_size, pSync, wf_info);
+  internal_sync_wg(constmem.my_pe, pe_start, stride, pe_size, pSync);
 }
 
 __device__ int GDAContext::fcollectmem_wave(rocshmem_team_t team, void* dst, const void* src,
@@ -729,23 +732,22 @@ __device__ void GDAContext::fcollectmem_linear_wave(rocshmem_team_t team, void* 
   long* pSync       = team_obj->barrier_pSync;
   int my_pe_in_team = team_obj->my_pe;
 
-  ActiveWFInfo wf_info(ctx_id_, ThreadScope::wave);
   // Have each PE put their designated data to the other PEs
   for (int j = 0; j < pe_size; j++) {
     int dest_pe = team_obj->get_pe_in_world(j);
     internal_putmem_nbi_wave(reinterpret_cast<char*>(dst) + my_pe_in_team * nelems, src, nelems,
-                             dest_pe, dest_pe, wf_info);
+                             dest_pe, dest_pe);
   }
 
-  if (is_thread_zero_in_wave()) {
+  if (is_scope_leader<APIScope::Wavefront>()) {
     // Iterate through 0th qp of each PE
     for (int j = 0; j < pe_size; j++) {
       int dest_pe = team_obj->get_pe_in_world(j);
-      qps[dest_pe].quiet(wf_info);
+      qps[dest_pe].quiet(PostGroup<WFCollectivity::Fanout>{dest_pe});
     }
   }
   // wait until everyone has obtained their designated data
-  internal_sync_wave(constmem.my_pe, pe_start, stride, pe_size, pSync, wf_info);
+  internal_sync_wave(constmem.my_pe, pe_start, stride, pe_size, pSync);
 }
 
 __device__ void GDAContext::fcollectmem_linear_thread_puts_wave(rocshmem_team_t team, void* dst,
@@ -766,8 +768,9 @@ __device__ void GDAContext::fcollectmem_linear_thread_puts_wave(rocshmem_team_t 
     int dest_pe           = team_obj->get_pe_in_world(j);
     char* dst_local       = reinterpret_cast<char*>(dst) + my_pe_in_team * nelems;
     const char* src_local = reinterpret_cast<const char*>(src);
-    qps[dest_pe].put_nbi_single(dst_local, src_local, nelems, PostOpt{RingDB<false>});
-    qps[dest_pe].atomic_add_single(&pSync[alltoall_pSync_offset + my_pe_in_team], 1);
+    PostGroup<WFCollectivity::Fanout> post_group{dest_pe};
+    qps[dest_pe].put_nbi(dst_local, src_local, nelems, post_group, PostOpt{RingDB<false>});
+    qps[dest_pe].atomic_add(&pSync[alltoall_pSync_offset + my_pe_in_team], 1, post_group);
   }
 
   // wait until everyone has obtained their designated data
@@ -778,12 +781,12 @@ __device__ void GDAContext::fcollectmem_linear_thread_puts_wave(rocshmem_team_t 
     while (uncached_load(sync_flags) != 1) {
     }
 
-    qps[dest_pe].quiet_single();
+    qps[dest_pe].quiet(PostGroup<WFCollectivity::Fanout>{dest_pe});
 
     pSync[alltoall_pSync_offset + j] = ROCSHMEM_SYNC_VALUE;
   }
 
-  if (is_thread_zero_in_wave()) {
+  if (is_scope_leader<APIScope::Wavefront>()) {
     team_obj->alltoall_sequence_number++;
   }
 
@@ -808,8 +811,9 @@ __device__ void GDAContext::fcollectmem_linear_thread_puts_wg(rocshmem_team_t te
     int dest_pe           = team_obj->get_pe_in_world(j);
     char* dst_local       = reinterpret_cast<char*>(dst) + my_pe_in_team * nelems;
     const char* src_local = reinterpret_cast<const char*>(src);
-    qps[dest_pe].put_nbi_single(dst_local, src_local, nelems, PostOpt{RingDB<false>});
-    qps[dest_pe].atomic_add_single(&pSync[alltoall_pSync_offset + my_pe_in_team], 1);
+    PostGroup<WFCollectivity::Fanout> post_group{dest_pe};
+    qps[dest_pe].put_nbi(dst_local, src_local, nelems, post_group, PostOpt{RingDB<false>});
+    qps[dest_pe].atomic_add(&pSync[alltoall_pSync_offset + my_pe_in_team], 1, post_group);
   }
 
   // wait until everyone has obtained their designated data
@@ -820,13 +824,13 @@ __device__ void GDAContext::fcollectmem_linear_thread_puts_wg(rocshmem_team_t te
     while (uncached_load(sync_flags) != 1) {
     }
 
-    qps[dest_pe].quiet_single();
+    qps[dest_pe].quiet(PostGroup<WFCollectivity::Fanout>{dest_pe});
 
     pSync[alltoall_pSync_offset + j] = ROCSHMEM_SYNC_VALUE;
   }
 
   __syncthreads();
-  if (is_thread_zero_in_block()) {
+  if (is_scope_leader<APIScope::Workgroup>()) {
     team_obj->alltoall_sequence_number++;
   }
 
