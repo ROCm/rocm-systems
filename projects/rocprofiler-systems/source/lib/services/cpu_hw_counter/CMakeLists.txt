@@ -21,6 +21,7 @@ if(ROCPROFSYS_USE_PAPI)
             rocprofiler-systems::rocprofiler-systems-papi-backend
             rocprofiler-systems-logger
             rocprofiler-systems::rocprofiler-systems-headers
+            rocprofiler-systems::rocprofiler-systems-compile-definitions
             rocprofiler-systems::rocprofiler-systems-timemory
     )
 endif()
