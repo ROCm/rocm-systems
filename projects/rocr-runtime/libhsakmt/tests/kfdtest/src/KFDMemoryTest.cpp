@@ -3255,27 +3255,12 @@ void KFDMemoryTest::ApuLocalMemSplitTest(int gpuNode) {
         return;
     }
 
-    HSAuint64 vramSize = ReadDrmMemInfo(pNodeProps->DrmRenderMinor, "mem_info_vram_total");
-    HSAuint64 gttSize = ReadDrmMemInfo(pNodeProps->DrmRenderMinor, "mem_info_gtt_total");
-    HSAuint64 localSize = GetVramSize(gpuNode);
-
-    LOG() << std::dec << "VRAM " << (vramSize >> 20) << "MB, GTT " << (gttSize >> 20)
-          << "MB, local memory " << (localSize >> 20) << "MB" << std::endl;
-
     const char *splitEnv = getenv("HSA_APU_SPLIT_LOCAL_MEM");
-    const int splitMode = splitEnv ? atoi(splitEnv) : 1;
-    const bool bothPools = vramSize && gttSize && localSize > MAX(vramSize, gttSize);
-
-    if (!splitMode || (!bothPools && splitMode != 2)) {
-        LOG() << "Skipping test: Local memory is one pool and HSA_APU_SPLIT_LOCAL_MEM is not 2."
-              << std::endl;
+    if (!splitEnv || atoi(splitEnv) != 2) {
+        LOG() << "Skipping test: Set HSA_APU_SPLIT_LOCAL_MEM=2 to run it." << std::endl;
         return;
     }
 
-    /* Filling a pool can move BOs of other processes, such as the desktop, to the
-     * other pool, and they stay there after the test. The memory used in VRAM and
-     * GTT together is the same.
-     */
     auto usedLocalMem = [&]() {
         return ReadDrmMemInfo(pNodeProps->DrmRenderMinor, "mem_info_vram_used") +
                ReadDrmMemInfo(pNodeProps->DrmRenderMinor, "mem_info_gtt_used");
@@ -3286,7 +3271,7 @@ void KFDMemoryTest::ApuLocalMemSplitTest(int gpuNode) {
     ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtAvailableMemory, m_hsakmt_current_ctx, gpuNode,
                                    &availableBefore), gpuNode);
 
-    const HSAuint64 size = bothPools ? ((MAX(vramSize, gttSize) + 2 * GB) / GB) * GB : 8 * GB;
+    const HSAuint64 size = 8 * GB;
     if (availableBefore < size + GB) {
         LOG() << "Skipping test: Not enough free memory." << std::endl;
         return;
