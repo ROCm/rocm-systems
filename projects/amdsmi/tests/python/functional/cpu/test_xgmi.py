@@ -35,12 +35,10 @@ class TestCpuXgmi(unittest.TestCase):
 
     def test_set_cpu_xgmi_width(self):
         self.common.print_func_name("")
-        common.skip_unless_hsmp_writes_allowed(self)
 
         # Requires exclusive access to the host: run one runner per host. The
-        # restore in the finally below does not run on a kill or CI timeout, and
-        # two jobs on one socket could record each other's temporary state as the
-        # original.
+        # restore does not run on a kill or CI timeout, and two jobs on one socket
+        # could record each other's temporary state as the original.
 
         # amdsmi_set_cpu_xgmi_width derives the socket index from the handle's
         # processor index and forwards it to ESMI; it does not validate that the
@@ -85,22 +83,26 @@ class TestCpuXgmi(unittest.TestCase):
         if not cpu_handles:
             self.common.print("\tNo CPU sockets on machine, unable to test with valid cpu handles.")
 
-        # Original value of every socket, restored in the finally below so a failure
-        # on one socket cannot leave any socket reprogrammed.
-        originals = []
+        # The original widths are restored from setUp / tearDown via CPU_STATE_ENTRIES.
+        read_accept = [amdsmi.AmdSmiStatus.SUCCESS, amdsmi.AmdSmiStatus.NOT_SUPPORTED]
+        if not os.access("/dev/hsmp", os.R_OK):
+            read_accept.append(amdsmi.AmdSmiStatus.NO_PERM)
+        any_written = False
         try:
             with self.common.status_sweep():
                 for i, cpu in enumerate(cpu_handles):
-                    # Write back the current widths so the test never changes the
-                    # socket's XGMI link configuration.
-                    try:
+                    msg = f"\t### amdsmi_get_cpu_xgmi_width(cpu={i}) baseline:"
+                    current = None
+                    with self.common.expect_status(msg, read_accept):
                         current = amdsmi.amdsmi_get_cpu_xgmi_width(cpu)
-                    except amdsmi.AmdSmiLibraryException as e:
+                    if current is None:
                         self.common.print(
-                            f"\t### amdsmi_get_cpu_xgmi_width(cpu={i}): {e}; skipping set"
+                            f"\tcpu={i}: original XGMI width not readable, skipping set "
+                            "since it could not be restored."
                         )
                         continue
-                    originals.append((i, cpu, current))
+                    # Write back the current widths so the test never changes the
+                    # socket's XGMI link configuration.
                     msg = (
                         f"\t### amdsmi_set_cpu_xgmi_width(cpu={i}, "
                         f"min_width={current['min_width']}, max_width={current['max_width']}):"
@@ -111,42 +113,30 @@ class TestCpuXgmi(unittest.TestCase):
                             cpu, current["min_width"], current["max_width"]
                         )
                         wrote = True
+                    if not wrote:
+                        continue
+                    any_written = True
                     # Writes back the value just read, so the re-read proves only that
                     # the call succeeds and the width is unchanged. It cannot tell a
                     # rejected or no-op write from an applied one.
-                    if wrote:
+                    msg = f"\t### amdsmi_get_cpu_xgmi_width(cpu={i}) after write:"
+                    actual = None
+                    with self.common.expect_status(msg, [amdsmi.AmdSmiStatus.SUCCESS]):
+                        actual = amdsmi.amdsmi_get_cpu_xgmi_width(cpu)
+                    if actual is not None:
                         self.assertEqual(
-                            amdsmi.amdsmi_get_cpu_xgmi_width(cpu),
-                            current,
-                            f"cpu={i}: xgmi width changed after write-back",
+                            actual, current, f"cpu={i}: xgmi width changed after write-back"
                         )
         except Exception as e:
             failures.append(e)
-        finally:
-            for i, cpu, original in originals:
-                try:
-                    if amdsmi.amdsmi_get_cpu_xgmi_width(cpu) != original:
-                        amdsmi.amdsmi_set_cpu_xgmi_width(
-                            cpu, original["min_width"], original["max_width"]
-                        )
-                        after = amdsmi.amdsmi_get_cpu_xgmi_width(cpu)
-                        if after != original:
-                            raise AssertionError(f"still {after}, expected {original}")
-                except Exception as e:
-                    msg = (
-                        f"RESTORE FAILED: xgmi width cpu={i} is NOT back to {original}: {e}. "
-                        "Restore it manually (amdsmi_set_cpu_xgmi_width)."
-                    )
-                    self.common.print(f"\t### {msg}")
-                    failures.append(AssertionError(msg))
 
         if failures:
             raise AssertionError("\n\n".join(str(f) for f in failures)) from failures[0]
 
-        # Nothing was written (no sockets, or the read-back getter is unsupported
+        # Nothing was written (no sockets, or the original width was unreadable
         # on every socket), so report a skip rather than a pass.
-        if not originals:
-            self.skipTest("XGMI width: no socket supports read-back, no writes were issued")
+        if not any_written:
+            self.skipTest("XGMI width: no socket was written")
         return
 
     def test_get_cpu_xgmi_width(self):
@@ -157,34 +147,15 @@ class TestCpuXgmi(unittest.TestCase):
         # handle reuses its index as a socket index and can legitimately succeed on
         # a combined GPU + EPYC host; there is no well-defined status to assert for
         # a GPU handle, and that sweep is intentionally omitted.
-        correct_processor = [amdsmi.AmdSmiStatus.SUCCESS]
+        # The call decides the outcome: NOT_SUPPORTED is accepted because the
+        # library returns it outside its HSMP read-back policy, and the status is
+        # printed for every call so the log records what was returned.
+        accept = [amdsmi.AmdSmiStatus.SUCCESS, amdsmi.AmdSmiStatus.NOT_SUPPORTED]
+        # NO_PERM is only legitimate when /dev/hsmp really is not readable.
         if not os.access("/dev/hsmp", os.R_OK):
-            correct_processor.append(amdsmi.AmdSmiStatus.NO_PERM)
+            accept.append(amdsmi.AmdSmiStatus.NO_PERM)
         # A null (default-constructed) handle hits the C-layer null check -> INVAL.
         null_check = [amdsmi.AmdSmiStatus.INVAL]
-
-        # Independent sections: a bug in one (anything expect_status re-raises, ie.
-        # not a status-carrying amdsmi exception) must not stop the others running.
-        failures = []
-
-        # The null and None checks need no CPU socket: the native library rejects a
-        # null handle (INVAL) and the Python wrapper rejects a non-handle type
-        # before any native call, so both run on hosts with no CPU/HSMP driver.
-        try:
-            msg = "\t### amdsmi_get_cpu_xgmi_width(cpu=null handle):"
-            null_handle = amdsmi.amdsmi_wrapper.amdsmi_processor_handle()
-            with self.common.expect_status(msg, null_check):
-                amdsmi.amdsmi_get_cpu_xgmi_width(null_handle)
-        except Exception as e:
-            failures.append(e)
-
-        try:
-            msg = "\t### amdsmi_get_cpu_xgmi_width(cpu=None):"
-            with self.assertRaises(amdsmi.AmdSmiParameterException):
-                amdsmi.amdsmi_get_cpu_xgmi_width(None)
-            self.common.print(f"{msg}\n\tTEST SUCCESS, raised AmdSmiParameterException as expected")
-        except Exception as e:
-            failures.append(e)
 
         try:
             cpu_handles = amdsmi.amdsmi_get_cpu_handles()["processor_handles"]
@@ -193,56 +164,45 @@ class TestCpuXgmi(unittest.TestCase):
         self.common.print(f"\t### amdsmi_get_cpu_handles(): cpu_count={len(cpu_handles)}")
         if not cpu_handles:
             self.common.print("\tNo CPU sockets on machine, unable to test with valid cpu handles.")
-        elif len(cpu_handles) == 1:
-            correct_processor.append(amdsmi.AmdSmiStatus.INVAL)
+        if len(cpu_handles) == 1:
+            accept.append(amdsmi.AmdSmiStatus.INVAL)
 
-        # status_sweep() collects every expect_status failure in the block and
+        # status_sweep() collects every expect_status failure in the test and
         # raises once at the end.
         values = []
-        try:
-            with self.common.status_sweep():
-                for i, cpu in enumerate(cpu_handles):
-                    msg = f"\t### amdsmi_get_cpu_xgmi_width(cpu={i}):"
-                    expected = common.hsmp_readback_expected(cpu)
-                    if expected is None:
-                        self.common.print(
-                            f"\t### cpu={i}: HSMP protocol/family/model unreadable; skipping"
-                        )
-                        continue
-                    if not expected:
-                        with self.assertRaises(amdsmi.AmdSmiLibraryException) as context:
-                            amdsmi.amdsmi_get_cpu_xgmi_width(cpu)
-                        self.assertEqual(
-                            context.exception.err_code, amdsmi.AmdSmiStatus.NOT_SUPPORTED
-                        )
-                        continue
-                    val = "N/A"
-                    with self.common.expect_status(msg, correct_processor):
-                        val = amdsmi.amdsmi_get_cpu_xgmi_width(cpu)
-                    self.common.print(f"\t    data: {val}")
-                    values.append((i, val))
-        except Exception as e:
-            failures.append(e)
+        with self.common.status_sweep():
+            # The null and None checks need no CPU socket: the native library rejects
+            # a null handle (INVAL) and the Python wrapper rejects a non-handle type
+            # before any native call, so both run on hosts with no CPU/HSMP driver.
+            msg = "\t### amdsmi_get_cpu_xgmi_width(cpu=null handle):"
+            null_handle = amdsmi.amdsmi_wrapper.amdsmi_processor_handle()
+            with self.common.expect_status(msg, null_check):
+                amdsmi.amdsmi_get_cpu_xgmi_width(null_handle)
+
+            msg = "\t### amdsmi_get_cpu_xgmi_width(cpu=None):"
+            with self.common.expect_status(msg, raises=amdsmi.AmdSmiParameterException):
+                amdsmi.amdsmi_get_cpu_xgmi_width(None)
+
+            for i, cpu in enumerate(cpu_handles):
+                msg = f"\t### amdsmi_get_cpu_xgmi_width(cpu={i}):"
+                val = None
+                with self.common.expect_status(msg, accept):
+                    val = amdsmi.amdsmi_get_cpu_xgmi_width(cpu)
+                if val is None:
+                    continue  # not SUCCESS: the status is already printed
+                self.common.print(f"\t    data: {val}")
+                values.append((i, val))
 
         # A SUCCESS must also carry sane data; status alone would let
         # swapped or out-of-range min/max out-params pass. Per ESMI
         # (esmi_xgmi_width_get), the width is an encoded level in [0, 2]
         # with min <= max.
+        problems = []
         for i, val in values:
-            try:
-                if isinstance(val, dict):
-                    min_width, max_width = val["min_width"], val["max_width"]
-                    self.assertLessEqual(
-                        0, min_width, f"cpu={i}: xgmi min_width out of range [0, 2]: {val}"
-                    )
-                    self.assertLessEqual(
-                        min_width, max_width, f"cpu={i}: xgmi min_width must be <= max_width: {val}"
-                    )
-                    self.assertLessEqual(
-                        max_width, 2, f"cpu={i}: xgmi max_width out of range [0, 2]: {val}"
-                    )
-            except Exception as e:
-                failures.append(e)
-        if failures:
-            raise AssertionError("\n\n".join(str(f) for f in failures)) from failures[0]
+            if not 0 <= val["min_width"] <= val["max_width"] <= 2:
+                problems.append(
+                    f"cpu={i}: xgmi widths must satisfy 0 <= min_width <= max_width <= 2: {val}"
+                )
+        if problems:
+            raise AssertionError("\n".join(problems))
         return

@@ -17,6 +17,7 @@ constexpr uint32_t kSmiHsmpReadbackMinProto = 7;
 
 // True for Family 1Ah Model 50h-5Fh. This range is observed, not documented by
 // ESMI. It gates the HSMP read-back getters and power-efficiency modes 4 and 5.
+// Single place to extend when a newer model is validated on hardware.
 bool smi_hsmp_is_family_1ah_model_50h_5fh(uint32_t family, uint32_t model);
 
 // Pure policy behind the HSMP read-back getters (APB status, XGMI link width,

@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: MIT
 
 import json
+import os
 import statistics
 import time
 import unittest
@@ -103,6 +104,24 @@ class TestCpuBenchmark(unittest.TestCase):
                 amdsmi.amdsmi_shut_down()
         except Exception:
             pass  # Ignore cleanup errors
+
+    def _print_getter_status(self, api_name, cpu_index, getter, processor):
+        """Print the API and its status once, before the timing loop."""
+        accept = [amdsmi.AmdSmiStatus.SUCCESS, amdsmi.AmdSmiStatus.NOT_SUPPORTED]
+        if not os.access("/dev/hsmp", os.R_OK):
+            accept.append(amdsmi.AmdSmiStatus.NO_PERM)
+        with self.common.expect_status(f"\t### {api_name}(cpu={cpu_index}):", accept):
+            getter(processor)
+
+    def _write_allowed(self, state_name, processor, cpu_index):
+        """True when the socket's setting was saved, so the benchmark can write and restore it."""
+        if self.common.cpu_state_saved(state_name, processor):
+            return True
+        self.common.print(
+            f"\tcpu={cpu_index}: {state_name} was not saved (unreadable), skipping write "
+            "since it could not be restored."
+        )
+        return False
 
     def _log_test_start(self, api_name, device_type, device_id, **kwargs):
         """Helper method to log the start of a test."""
@@ -265,7 +284,6 @@ class TestCpuBenchmark(unittest.TestCase):
             return {"api_name": api_name, "error": "No successful measurements"}
 
     def test_performance_cpu_apb_disable(self):
-        common.skip_unless_hsmp_writes_allowed(self)
         self.common.print_func_name("")
         # Use pstate=0 from original test
         pstate = 0
@@ -277,6 +295,9 @@ class TestCpuBenchmark(unittest.TestCase):
             self.common.print("No CPU sockets on machine")
         else:
             for processor in processor_handles:
+                if not self._write_allowed("apb_status", processor, i):
+                    i = i + 1
+                    continue
                 self._log_test_start("amdsmi_cpu_apb_disable", "cpu", i, pstate=pstate)
                 stats = self._measure_api_performance(
                     amdsmi.amdsmi_cpu_apb_disable,
@@ -293,8 +314,8 @@ class TestCpuBenchmark(unittest.TestCase):
                         f"  Processor {i}: All calls failed - "
                         f"{stats['errors'][0]['error_info'] if stats['errors'] else 'Unknown'}"
                     )
-            self._log_test_completion("Processor", i)
-            i = i + 1
+                self._log_test_completion("Processor", i)
+                i = i + 1
         self._log_performance_summary("amdsmi_cpu_apb_disable", "Processors", "cpu_apb_disable")
 
         # No write succeeded on any socket (no sockets, or the API is unsupported),
@@ -303,7 +324,6 @@ class TestCpuBenchmark(unittest.TestCase):
             self.skipTest("no write succeeded on any socket, nothing was exercised")
 
     def test_performance_cpu_apb_enable(self):
-        common.skip_unless_hsmp_writes_allowed(self)
         self.common.print_func_name("")
         i = 0
         any_write_succeeded = False
@@ -314,6 +334,9 @@ class TestCpuBenchmark(unittest.TestCase):
             self.common.print("No CPU sockets on machine")
         else:
             for processor in processor_handles:
+                if not self._write_allowed("apb_status", processor, i):
+                    i = i + 1
+                    continue
                 self._log_test_start("amdsmi_cpu_apb_enable", "cpu", i)
                 stats = self._measure_api_performance(
                     amdsmi.amdsmi_cpu_apb_enable, f"cpu_apb_enable_processor_{i}", processor
@@ -351,6 +374,9 @@ class TestCpuBenchmark(unittest.TestCase):
             self.common.print("No CPU sockets on machine")
         else:
             for processor in processor_handles:
+                self._print_getter_status(
+                    "amdsmi_get_cpu_apb_status", i, amdsmi.amdsmi_get_cpu_apb_status, processor
+                )
                 self._log_test_start("amdsmi_get_cpu_apb_status", "Processor", i)
                 stats = self._measure_api_performance(
                     amdsmi.amdsmi_get_cpu_apb_status, f"get_cpu_apb_status_processor_{i}", processor
@@ -1839,7 +1865,6 @@ class TestCpuBenchmark(unittest.TestCase):
         )
 
     def test_performance_set_cpu_df_pstate_range(self):
-        common.skip_unless_hsmp_writes_allowed(self)
         self.common.print_func_name("")
 
         # Use TODO placeholder values like original test
@@ -1854,6 +1879,9 @@ class TestCpuBenchmark(unittest.TestCase):
             self.common.print("No CPU sockets on machine")
         else:
             for processor in processor_handles:
+                if not self._write_allowed("df_pstate_range", processor, i):
+                    i = i + 1
+                    continue
                 self._log_test_start(
                     "amdsmi_set_cpu_df_pstate_range",
                     "Processor",
@@ -1902,6 +1930,12 @@ class TestCpuBenchmark(unittest.TestCase):
             self.common.print("No CPU sockets on machine")
         else:
             for processor in processor_handles:
+                self._print_getter_status(
+                    "amdsmi_get_cpu_df_pstate_range",
+                    i,
+                    amdsmi.amdsmi_get_cpu_df_pstate_range,
+                    processor,
+                )
                 self._log_test_start("amdsmi_get_cpu_df_pstate_range", "Processor", i)
                 stats = self._measure_api_performance(
                     amdsmi.amdsmi_get_cpu_df_pstate_range,
@@ -2158,7 +2192,6 @@ class TestCpuBenchmark(unittest.TestCase):
         )
 
     def test_performance_set_cpu_xgmi_width(self):
-        common.skip_unless_hsmp_writes_allowed(self)
         self.common.print_func_name("")
 
         # Use TODO placeholder values like original test
@@ -2173,6 +2206,9 @@ class TestCpuBenchmark(unittest.TestCase):
             self.common.print("No CPU sockets on machine")
         else:
             for processor in processor_handles:
+                if not self._write_allowed("xgmi_width", processor, i):
+                    i = i + 1
+                    continue
                 self._log_test_start(
                     "amdsmi_set_cpu_xgmi_width",
                     "Processor",
@@ -2221,6 +2257,9 @@ class TestCpuBenchmark(unittest.TestCase):
             self.common.print("No CPU sockets on machine")
         else:
             for processor in processor_handles:
+                self._print_getter_status(
+                    "amdsmi_get_cpu_xgmi_width", i, amdsmi.amdsmi_get_cpu_xgmi_width, processor
+                )
                 self._log_test_start("amdsmi_get_cpu_xgmi_width", "Processor", i)
                 stats = self._measure_api_performance(
                     amdsmi.amdsmi_get_cpu_xgmi_width, f"get_cpu_xgmi_width_processor_{i}", processor

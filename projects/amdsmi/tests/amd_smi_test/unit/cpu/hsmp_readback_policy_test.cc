@@ -10,6 +10,9 @@
 #include "amd_smi/amdsmi.h"
 #include "amd_smi/impl/amd_smi_hsmp_testing.h"
 
+// The policy helpers are defined inside the ENABLE_ESMI_LIB block of amd_smi.cc.
+#ifdef ENABLE_ESMI_LIB
+
 namespace {
 
 constexpr uint32_t kFamily1Ah = 0x1A;
@@ -45,3 +48,5 @@ TEST(CpuUnit, HsmpFamily1AhModelRangeIsInclusive) {
 }
 
 }  // namespace
+
+#endif  // ENABLE_ESMI_LIB

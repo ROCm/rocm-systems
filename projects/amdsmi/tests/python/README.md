@@ -152,7 +152,6 @@ Notes:
 | `AMDSMI_PATH` | Path to the `amd_smi` share dir; overrides `ROCM_HOME`/`ROCM_PATH`. |
 | `ROCM_HOME` | ROCm install root, used when `AMDSMI_PATH` is unset. |
 | `ROCM_PATH` | Fallback ROCm install root (default `/opt/rocm`). |
-| `AMDSMI_TEST_ALLOW_HSMP_WRITES` | Set to `1` to run CPU tests that issue real HSMP writes (APB enable/disable, DF P-state range set, XGMI width set); skipped otherwise. |
 | `NO_COLOR` | If set, disables ANSI colors in the summary (see <https://no-color.org/>). |
 
 The resolved path must contain the `amdsmi` package. If a system-installed
@@ -304,13 +303,19 @@ before `amdsmi_shut_down()`. `unit/system/test_cpu_state_restore_guard.py` enfor
 this. CLI classes initialize the library only in `setUpClass`, so one that writes
 CPU state must also initialize it in `setUp`.
 
-The restored settings are `CPU_STATE_ENTRIES` in `common/common.py`. A setting
-that does not return to its saved value fails the test with a `RESTORE FAILED`
-line. When a test starts writing a setting that has a getter, add an entry.
+The restored settings are `CPU_STATE_ENTRIES` in `common/common.py`. Settings that
+changed are written back in table order, then every saved setting is re-read, so a
+later write that disturbs an earlier one is caught. A setting that does not return
+to its saved value fails the test with a `RESTORE FAILED` line. When a test starts
+writing a setting that has a getter, add an entry. Order matters: APB status comes
+after the DF P-state range, because APB disable pins a DF P-state.
 
-Not restored: settings without a getter (socket boost limit, DF P-state range,
-GMI3 and xGMI link width, PCIe link rate, APB), LCLK DPM levels on NBIOs other
-than 0, and power-efficiency mode outside family 1Ah model 50h-5Fh. On
+The APB status, DF P-state range and xGMI width getters return `NOT_SUPPORTED`
+below HSMP protocol 7 and outside Family 1Ah Model 50h-5Fh. On those hosts the three
+settings are not saved, and the `test_pstate` / `test_xgmi` write tests skip.
+
+Not restored: settings without a getter (socket boost limit, GMI3 link width,
+PCIe link rate), LCLK DPM levels on NBIOs other than 0, and power-efficiency mode outside family 1Ah model 50h-5Fh. On
 multi-socket hosts, core boost limits on sockets other than 0 need the library
 fix for CPU core routing.
 

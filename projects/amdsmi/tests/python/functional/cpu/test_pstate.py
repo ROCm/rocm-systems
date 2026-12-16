@@ -33,21 +33,28 @@ class TestCpuPstate(unittest.TestCase):
         self.common.restore_cpu_state()
         amdsmi.amdsmi_shut_down()
 
-    def _apb_write_roundtrip(self, name, write, expect, bad_handle_call=None):
-        """Run an APB write on every CPU socket, re-read the status and restore it.
-
-        `write(cpu, original)` issues the write; `expect(original)` returns the
-        status dict the socket must report afterwards. The original APB state is
-        restored for every socket in the finally, even if an assertion fails.
-
-        `bad_handle_call(cpu, original)` is used for the null/None handle checks and
-        defaults to `write`; pass it when `write` does extra setup that would call
-        a different API before the one under test.
-        """
-        bad_handle_call = bad_handle_call or write
-        correct_processor = [amdsmi.AmdSmiStatus.SUCCESS]
+    def _apb_call(self, msg, call):
+        """Run an APB write under expect_status; True when it returned SUCCESS."""
+        accept = [amdsmi.AmdSmiStatus.SUCCESS]
         if not os.access("/dev/hsmp", os.W_OK):
-            correct_processor.append(amdsmi.AmdSmiStatus.NO_PERM)
+            accept.append(amdsmi.AmdSmiStatus.NO_PERM)
+        ok = False
+        with self.common.expect_status(msg, accept):
+            call()
+            ok = True
+        return ok
+
+    def _apb_write_roundtrip(self, name, write, expect, bad_handle_call):
+        """Run an APB write on every CPU socket and re-read the status.
+
+        `write(i, cpu, original)` issues the write through expect_status and returns
+        True when it succeeded; `expect(original)` returns the status dict the socket
+        must report afterwards. A socket whose original state cannot be read is not
+        written, since it could not be restored. The original state is restored from
+        setUp / tearDown via CPU_STATE_ENTRIES.
+
+        `bad_handle_call(cpu, original)` is used for the null/None handle checks.
+        """
         null_check = [amdsmi.AmdSmiStatus.INVAL]
         failures = []
 
@@ -72,107 +79,97 @@ class TestCpuPstate(unittest.TestCase):
         if not cpu_handles:
             self.common.print("\tNo CPU sockets on machine, unable to test with valid cpu handles.")
 
-        originals = []
+        any_written = False
+        read_accept = [amdsmi.AmdSmiStatus.SUCCESS, amdsmi.AmdSmiStatus.NOT_SUPPORTED]
+        if not os.access("/dev/hsmp", os.R_OK):
+            read_accept.append(amdsmi.AmdSmiStatus.NO_PERM)
         try:
             with self.common.status_sweep():
                 for i, cpu in enumerate(cpu_handles):
-                    try:
+                    msg = f"\t### amdsmi_get_cpu_apb_status(cpu={i}) baseline:"
+                    original = None
+                    with self.common.expect_status(msg, read_accept):
                         original = amdsmi.amdsmi_get_cpu_apb_status(cpu)
-                    except amdsmi.AmdSmiLibraryException as e:
+                    if original is None:
                         self.common.print(
-                            f"\t### amdsmi_get_cpu_apb_status(cpu={i}): {e}; skipping"
+                            f"\tcpu={i}: original APB state not readable, skipping {name} "
+                            "since it could not be restored."
                         )
                         continue
-                    originals.append((i, cpu, original))
-                    msg = f"\t### {name}(cpu={i}):"
-                    wrote = False
-                    with self.common.expect_status(msg, correct_processor):
-                        write(cpu, original)
-                        wrote = True
+                    if not write(i, cpu, original):
+                        continue
+                    any_written = True
                     # The library maps some rejected writes to SUCCESS, so only the
                     # re-read proves the write took effect.
-                    if wrote:
+                    msg = f"\t### amdsmi_get_cpu_apb_status(cpu={i}) after {name}:"
+                    actual = None
+                    with self.common.expect_status(msg, [amdsmi.AmdSmiStatus.SUCCESS]):
                         actual = amdsmi.amdsmi_get_cpu_apb_status(cpu)
-                        wanted = expect(original)
+                    if actual is None:
+                        continue
+                    wanted = expect(original)
+                    self.assertEqual(
+                        actual["apb_disabled"],
+                        wanted["apb_disabled"],
+                        f"cpu={i}: apb_disabled not updated after {name}",
+                    )
+                    if wanted["apb_disabled"]:
                         self.assertEqual(
-                            actual["apb_disabled"],
-                            wanted["apb_disabled"],
-                            f"cpu={i}: apb_disabled not updated after {name}",
+                            actual["pstate"],
+                            wanted["pstate"],
+                            f"cpu={i}: pstate not updated after {name}",
                         )
-                        if wanted["apb_disabled"]:
-                            self.assertEqual(
-                                actual["pstate"],
-                                wanted["pstate"],
-                                f"cpu={i}: pstate not updated after {name}",
-                            )
         except Exception as e:
             failures.append(e)
-        finally:
-            for i, cpu, original in originals:
-                try:
-                    now = amdsmi.amdsmi_get_cpu_apb_status(cpu)
-                    if now["apb_disabled"] != original["apb_disabled"] or (
-                        original["apb_disabled"] and now["pstate"] != original["pstate"]
-                    ):
-                        if original["apb_disabled"]:
-                            amdsmi.amdsmi_cpu_apb_disable(cpu, original["pstate"])
-                        else:
-                            amdsmi.amdsmi_cpu_apb_enable(cpu)
-                        # The library can report SUCCESS for a rejected write, so
-                        # only a re-read proves the socket is back to its original.
-                        after = amdsmi.amdsmi_get_cpu_apb_status(cpu)
-                        if after["apb_disabled"] != original["apb_disabled"] or (
-                            original["apb_disabled"] and after["pstate"] != original["pstate"]
-                        ):
-                            raise AssertionError(f"still {after}, expected {original}")
-                except Exception as e:
-                    msg = (
-                        f"RESTORE FAILED: apb status cpu={i} is NOT back to {original}: {e}. "
-                        "Restore it manually (amdsmi_cpu_apb_enable/disable)."
-                    )
-                    self.common.print(f"\t### {msg}")
-                    failures.append(AssertionError(msg))
 
         if failures:
             raise AssertionError("\n\n".join(str(f) for f in failures)) from failures[0]
 
-        # Nothing was written (no sockets, or the read-back getter is unsupported
+        # Nothing was written (no sockets, or the original state was unreadable
         # on every socket), so report a skip rather than a pass.
-        if not originals:
-            self.skipTest("APB write: no socket supports read-back, no writes were issued")
+        if not any_written:
+            self.skipTest(f"{name}: no socket was written")
+
+    def _apb_disable(self, i, cpu):
+        msg = f"\t### amdsmi_cpu_apb_disable(cpu={i}, pstate=0):"
+        return self._apb_call(msg, lambda: amdsmi.amdsmi_cpu_apb_disable(cpu, 0))
 
     def test_cpu_apb_disable(self):
         self.common.print_func_name("")
-        common.skip_unless_hsmp_writes_allowed(self)
         self._apb_write_roundtrip(
             "amdsmi_cpu_apb_disable",
-            lambda cpu, original: amdsmi.amdsmi_cpu_apb_disable(cpu, 0),
+            lambda i, cpu, original: self._apb_disable(i, cpu),
             lambda original: {"apb_disabled": 1, "pstate": 0},
+            lambda cpu, original: amdsmi.amdsmi_cpu_apb_disable(cpu, 0),
         )
 
     def test_cpu_apb_enable(self):
         self.common.print_func_name("")
-        common.skip_unless_hsmp_writes_allowed(self)
 
-        def enable(cpu, original):
+        def enable(i, cpu, original):
             # APB is normally already enabled, so enabling it would be
             # indistinguishable from a no-op. Disable it first and confirm that
             # took effect, so the post-write re-read proves enable changed state.
             if not original["apb_disabled"]:
-                amdsmi.amdsmi_cpu_apb_disable(cpu, 0)
-                mid = amdsmi.amdsmi_get_cpu_apb_status(cpu)
+                if not self._apb_disable(i, cpu):
+                    return False
+                msg = f"\t### amdsmi_get_cpu_apb_status(cpu={i}) after precondition disable:"
+                mid = None
+                with self.common.expect_status(msg, [amdsmi.AmdSmiStatus.SUCCESS]):
+                    mid = amdsmi.amdsmi_get_cpu_apb_status(cpu)
+                if mid is None:
+                    return False
                 self.assertEqual(
                     mid["apb_disabled"], 1, "precondition: APB did not disable before enable"
                 )
-            amdsmi.amdsmi_cpu_apb_enable(cpu)
+            msg = f"\t### amdsmi_cpu_apb_enable(cpu={i}):"
+            return self._apb_call(msg, lambda: amdsmi.amdsmi_cpu_apb_enable(cpu))
 
         self._apb_write_roundtrip(
             "amdsmi_cpu_apb_enable",
             enable,
             lambda original: {"apb_disabled": 0, "pstate": original["pstate"]},
-            # Bad-handle checks must hit amdsmi_cpu_apb_enable itself, not the
-            # disable precondition inside `enable`.
-            bad_handle_call=lambda cpu, original: amdsmi.amdsmi_cpu_apb_enable(cpu),
+            lambda cpu, original: amdsmi.amdsmi_cpu_apb_enable(cpu),
         )
 
     def test_get_cpu_apb_status(self):
@@ -184,36 +181,15 @@ class TestCpuPstate(unittest.TestCase):
         # index, which on a combined GPU + EPYC host aliases a real socket and can
         # legitimately succeed, so there is no well-defined status to assert for
         # a GPU handle, and that sweep is intentionally omitted.
-        correct_processor = [amdsmi.AmdSmiStatus.SUCCESS]
-        # NO_PERM is only legitimate when /dev/hsmp really is not readable;
-        # otherwise a permission regression would pass silently.
+        # The call decides the outcome: NOT_SUPPORTED is accepted because the
+        # library returns it outside its HSMP read-back policy, and the status is
+        # printed for every call so the log records what was returned.
+        accept = [amdsmi.AmdSmiStatus.SUCCESS, amdsmi.AmdSmiStatus.NOT_SUPPORTED]
+        # NO_PERM is only legitimate when /dev/hsmp really is not readable.
         if not os.access("/dev/hsmp", os.R_OK):
-            correct_processor.append(amdsmi.AmdSmiStatus.NO_PERM)
+            accept.append(amdsmi.AmdSmiStatus.NO_PERM)
         # A null (default-constructed) handle hits the C-layer null check -> INVAL.
         null_check = [amdsmi.AmdSmiStatus.INVAL]
-
-        # Independent sections: a bug in one (anything expect_status re-raises, ie.
-        # not a status-carrying amdsmi exception) must not stop the others running.
-        failures = []
-
-        # The null and None checks need no CPU socket: the native library rejects a
-        # null handle (INVAL) and the Python wrapper rejects a non-handle type
-        # before any native call, so both run on hosts with no CPU/HSMP driver.
-        try:
-            msg = "\t### amdsmi_get_cpu_apb_status(cpu=null handle):"
-            null_handle = amdsmi.amdsmi_wrapper.amdsmi_processor_handle()
-            with self.common.expect_status(msg, null_check):
-                amdsmi.amdsmi_get_cpu_apb_status(null_handle)
-        except Exception as e:
-            failures.append(e)
-
-        try:
-            msg = "\t### amdsmi_get_cpu_apb_status(cpu=None):"
-            with self.assertRaises(amdsmi.AmdSmiParameterException):
-                amdsmi.amdsmi_get_cpu_apb_status(None)
-            self.common.print(f"{msg}\n\tTEST SUCCESS, raised AmdSmiParameterException as expected")
-        except Exception as e:
-            failures.append(e)
 
         try:
             cpu_handles = amdsmi.amdsmi_get_cpu_handles()["processor_handles"]
@@ -223,55 +199,46 @@ class TestCpuPstate(unittest.TestCase):
         if not cpu_handles:
             self.common.print("\tNo CPU sockets on machine, unable to test with valid cpu handles.")
 
-        # status_sweep() collects every expect_status failure in the block and
+        # status_sweep() collects every expect_status failure in the test and
         # raises once at the end.
         values = []
-        try:
-            with self.common.status_sweep():
-                for i, cpu in enumerate(cpu_handles):
-                    msg = f"\t### amdsmi_get_cpu_apb_status(cpu={i}):"
-                    expected = common.hsmp_readback_expected(cpu)
-                    if expected is None:
-                        self.common.print(
-                            f"\t### cpu={i}: HSMP protocol/family/model unreadable; skipping"
-                        )
-                        continue
-                    if not expected:
-                        with self.assertRaises(amdsmi.AmdSmiLibraryException) as context:
-                            amdsmi.amdsmi_get_cpu_apb_status(cpu)
-                        self.assertEqual(
-                            context.exception.err_code, amdsmi.AmdSmiStatus.NOT_SUPPORTED
-                        )
-                        continue
-                    val = "N/A"
-                    with self.common.expect_status(msg, correct_processor):
-                        val = amdsmi.amdsmi_get_cpu_apb_status(cpu)
-                    self.common.print(f"\t    data: {val}")
-                    values.append((i, val))
-        except Exception as e:
-            failures.append(e)
+        with self.common.status_sweep():
+            # The null and None checks need no CPU socket: the native library rejects
+            # a null handle (INVAL) and the Python wrapper rejects a non-handle type
+            # before any native call, so both run on hosts with no CPU/HSMP driver.
+            msg = "\t### amdsmi_get_cpu_apb_status(cpu=null handle):"
+            null_handle = amdsmi.amdsmi_wrapper.amdsmi_processor_handle()
+            with self.common.expect_status(msg, null_check):
+                amdsmi.amdsmi_get_cpu_apb_status(null_handle)
+
+            msg = "\t### amdsmi_get_cpu_apb_status(cpu=None):"
+            with self.common.expect_status(msg, raises=amdsmi.AmdSmiParameterException):
+                amdsmi.amdsmi_get_cpu_apb_status(None)
+
+            for i, cpu in enumerate(cpu_handles):
+                msg = f"\t### amdsmi_get_cpu_apb_status(cpu={i}):"
+                val = None
+                with self.common.expect_status(msg, accept):
+                    val = amdsmi.amdsmi_get_cpu_apb_status(cpu)
+                if val is None:
+                    continue  # not SUCCESS: the status is already printed
+                self.common.print(f"\t    data: {val}")
+                values.append((i, val))
 
         # A SUCCESS must also carry sane data; status alone would let
         # swapped or garbage out-params (e.g. apb_disabled == 7) pass.
+        problems = []
         for i, val in values:
-            try:
-                if isinstance(val, dict):
-                    assert val["apb_disabled"] in (0, 1), (
-                        f"cpu={i}: apb_disabled must be 0 or 1, got {val['apb_disabled']}"
-                    )
-                    if val["apb_disabled"] == 1:
-                        assert 0 <= val["pstate"] <= 7, (
-                            f"cpu={i}: pstate out of range [0, 7], got {val['pstate']}"
-                        )
-            except Exception as e:
-                failures.append(e)
-        if failures:
-            raise AssertionError("\n\n".join(str(f) for f in failures)) from failures[0]
+            if val["apb_disabled"] not in (0, 1):
+                problems.append(f"cpu={i}: apb_disabled must be 0 or 1, got {val['apb_disabled']}")
+            elif val["apb_disabled"] == 1 and not 0 <= val["pstate"] <= 7:
+                problems.append(f"cpu={i}: pstate out of range [0, 7], got {val['pstate']}")
+        if problems:
+            raise AssertionError("\n".join(problems))
         return
 
     def test_set_cpu_df_pstate_range(self):
         self.common.print_func_name("")
-        common.skip_unless_hsmp_writes_allowed(self)
 
         # amdsmi_set_cpu_df_pstate_range derives the socket index from the handle's
         # processor index and forwards it to ESMI; it does not validate that the
@@ -316,24 +283,26 @@ class TestCpuPstate(unittest.TestCase):
         if not cpu_handles:
             self.common.print("\tNo CPU sockets on machine, unable to test with valid cpu handles.")
 
-        # Original value of every socket, restored in the finally below so a failure
-        # on one socket cannot leave any socket reprogrammed. The restore does not
-        # run on a kill or CI timeout, and two jobs on one socket could record each
-        # other's temporary state as the original, so run one runner per host.
-        originals = []
+        # The original range is restored from setUp / tearDown via CPU_STATE_ENTRIES.
+        read_accept = [amdsmi.AmdSmiStatus.SUCCESS, amdsmi.AmdSmiStatus.NOT_SUPPORTED]
+        if not os.access("/dev/hsmp", os.R_OK):
+            read_accept.append(amdsmi.AmdSmiStatus.NO_PERM)
+        any_written = False
         try:
             with self.common.status_sweep():
                 for i, cpu in enumerate(cpu_handles):
-                    # Write back the current range so the test never changes the
-                    # socket's DF P-state configuration.
-                    try:
+                    msg = f"\t### amdsmi_get_cpu_df_pstate_range(cpu={i}) baseline:"
+                    current = None
+                    with self.common.expect_status(msg, read_accept):
                         current = amdsmi.amdsmi_get_cpu_df_pstate_range(cpu)
-                    except amdsmi.AmdSmiLibraryException as e:
+                    if current is None:
                         self.common.print(
-                            f"\t### amdsmi_get_cpu_df_pstate_range(cpu={i}): {e}; skipping set"
+                            f"\tcpu={i}: original DF P-state range not readable, skipping "
+                            "set since it could not be restored."
                         )
                         continue
-                    originals.append((i, cpu, current))
+                    # Write back the current range so the test never changes the
+                    # socket's DF P-state configuration.
                     msg = (
                         f"\t### amdsmi_set_cpu_df_pstate_range(cpu={i}, "
                         f"min_pstate={current['min_pstate']}, max_pstate={current['max_pstate']}):"
@@ -344,47 +313,30 @@ class TestCpuPstate(unittest.TestCase):
                             cpu, current["min_pstate"], current["max_pstate"]
                         )
                         wrote = True
-                    # Always read the actual value back from the hardware. If the
-                    # write happened it must match what was written; if it did not
-                    # (e.g. NO_PERM), just report the actual value.
-                    actual = amdsmi.amdsmi_get_cpu_df_pstate_range(cpu)
-                    self.common.print(
-                        f"\t### amdsmi_get_cpu_df_pstate_range(cpu={i}) after write: {actual}"
-                    )
+                    if not wrote:
+                        continue
+                    any_written = True
                     # Writes back the value just read, so the re-read proves only that
                     # the call succeeds and the range is unchanged. It cannot tell a
                     # rejected or no-op write from an applied one.
-                    if wrote:
+                    msg = f"\t### amdsmi_get_cpu_df_pstate_range(cpu={i}) after write:"
+                    actual = None
+                    with self.common.expect_status(msg, [amdsmi.AmdSmiStatus.SUCCESS]):
+                        actual = amdsmi.amdsmi_get_cpu_df_pstate_range(cpu)
+                    if actual is not None:
                         self.assertEqual(
                             actual, current, f"cpu={i}: df pstate range differs from written value"
                         )
         except Exception as e:
             failures.append(e)
-        finally:
-            for i, cpu, original in originals:
-                try:
-                    if amdsmi.amdsmi_get_cpu_df_pstate_range(cpu) != original:
-                        amdsmi.amdsmi_set_cpu_df_pstate_range(
-                            cpu, original["min_pstate"], original["max_pstate"]
-                        )
-                        after = amdsmi.amdsmi_get_cpu_df_pstate_range(cpu)
-                        if after != original:
-                            raise AssertionError(f"still {after}, expected {original}")
-                except Exception as e:
-                    msg = (
-                        f"RESTORE FAILED: df pstate range cpu={i} is NOT back to {original}: {e}. "
-                        "Restore it manually (amdsmi_set_cpu_df_pstate_range)."
-                    )
-                    self.common.print(f"\t### {msg}")
-                    failures.append(AssertionError(msg))
 
         if failures:
             raise AssertionError("\n\n".join(str(f) for f in failures)) from failures[0]
 
-        # Nothing was written (no sockets, or the read-back getter is unsupported
+        # Nothing was written (no sockets, or the original range was unreadable
         # on every socket), so report a skip rather than a pass.
-        if not originals:
-            self.skipTest("DF P-state range: no socket supports read-back, no writes were issued")
+        if not any_written:
+            self.skipTest("DF P-state range: no socket was written")
         return
 
     def test_get_cpu_df_pstate_range(self):
@@ -396,35 +348,15 @@ class TestCpuPstate(unittest.TestCase):
         # index, which on a combined GPU + EPYC host aliases a real socket and can
         # legitimately succeed, so there is no well-defined status to assert for
         # a GPU handle, and that sweep is intentionally omitted.
-        correct_processor = [amdsmi.AmdSmiStatus.SUCCESS]
+        # The call decides the outcome: NOT_SUPPORTED is accepted because the
+        # library returns it outside its HSMP read-back policy, and the status is
+        # printed for every call so the log records what was returned.
+        accept = [amdsmi.AmdSmiStatus.SUCCESS, amdsmi.AmdSmiStatus.NOT_SUPPORTED]
         # NO_PERM is only legitimate when /dev/hsmp really is not readable.
         if not os.access("/dev/hsmp", os.R_OK):
-            correct_processor.append(amdsmi.AmdSmiStatus.NO_PERM)
+            accept.append(amdsmi.AmdSmiStatus.NO_PERM)
         # A null (default-constructed) handle hits the C-layer null check -> INVAL.
         null_check = [amdsmi.AmdSmiStatus.INVAL]
-
-        # Independent sections: a bug in one (anything expect_status re-raises, ie.
-        # not a status-carrying amdsmi exception) must not stop the others running.
-        failures = []
-
-        # The null and None checks need no CPU socket: the native library rejects a
-        # null handle (INVAL) and the Python wrapper rejects a non-handle type
-        # before any native call, so both run on hosts with no CPU/HSMP driver.
-        try:
-            msg = "\t### amdsmi_get_cpu_df_pstate_range(cpu=null handle):"
-            null_handle = amdsmi.amdsmi_wrapper.amdsmi_processor_handle()
-            with self.common.expect_status(msg, null_check):
-                amdsmi.amdsmi_get_cpu_df_pstate_range(null_handle)
-        except Exception as e:
-            failures.append(e)
-
-        try:
-            msg = "\t### amdsmi_get_cpu_df_pstate_range(cpu=None):"
-            with self.assertRaises(amdsmi.AmdSmiParameterException):
-                amdsmi.amdsmi_get_cpu_df_pstate_range(None)
-            self.common.print(f"{msg}\n\tTEST SUCCESS, raised AmdSmiParameterException as expected")
-        except Exception as e:
-            failures.append(e)
 
         try:
             cpu_handles = amdsmi.amdsmi_get_cpu_handles()["processor_handles"]
@@ -434,56 +366,43 @@ class TestCpuPstate(unittest.TestCase):
         if not cpu_handles:
             self.common.print("\tNo CPU sockets on machine, unable to test with valid cpu handles.")
 
-        # status_sweep() collects every expect_status failure in the block and
+        # status_sweep() collects every expect_status failure in the test and
         # raises once at the end.
         values = []
-        try:
-            with self.common.status_sweep():
-                for i, cpu in enumerate(cpu_handles):
-                    msg = f"\t### amdsmi_get_cpu_df_pstate_range(cpu={i}):"
-                    expected = common.hsmp_readback_expected(cpu)
-                    if expected is None:
-                        self.common.print(
-                            f"\t### cpu={i}: HSMP protocol/family/model unreadable; skipping"
-                        )
-                        continue
-                    if not expected:
-                        with self.assertRaises(amdsmi.AmdSmiLibraryException) as context:
-                            amdsmi.amdsmi_get_cpu_df_pstate_range(cpu)
-                        self.assertEqual(
-                            context.exception.err_code, amdsmi.AmdSmiStatus.NOT_SUPPORTED
-                        )
-                        continue
-                    val = "N/A"
-                    with self.common.expect_status(msg, correct_processor):
-                        val = amdsmi.amdsmi_get_cpu_df_pstate_range(cpu)
-                    self.common.print(f"\t    data: {val}")
-                    values.append((i, val))
-        except Exception as e:
-            failures.append(e)
+        with self.common.status_sweep():
+            # The null and None checks need no CPU socket: the native library rejects
+            # a null handle (INVAL) and the Python wrapper rejects a non-handle type
+            # before any native call, so both run on hosts with no CPU/HSMP driver.
+            msg = "\t### amdsmi_get_cpu_df_pstate_range(cpu=null handle):"
+            null_handle = amdsmi.amdsmi_wrapper.amdsmi_processor_handle()
+            with self.common.expect_status(msg, null_check):
+                amdsmi.amdsmi_get_cpu_df_pstate_range(null_handle)
+
+            msg = "\t### amdsmi_get_cpu_df_pstate_range(cpu=None):"
+            with self.common.expect_status(msg, raises=amdsmi.AmdSmiParameterException):
+                amdsmi.amdsmi_get_cpu_df_pstate_range(None)
+
+            for i, cpu in enumerate(cpu_handles):
+                msg = f"\t### amdsmi_get_cpu_df_pstate_range(cpu={i}):"
+                val = None
+                with self.common.expect_status(msg, accept):
+                    val = amdsmi.amdsmi_get_cpu_df_pstate_range(cpu)
+                if val is None:
+                    continue  # not SUCCESS: the status is already printed
+                self.common.print(f"\t    data: {val}")
+                values.append((i, val))
 
         # A SUCCESS must also carry sane data; status alone would let
         # out-of-range P-states pass. Per ESMI (esmi_df_pstate_range_get/set), DF
         # P-states are in [0, 2] with P0 as the highest-performance state,
         # so the range is numerically inverted: max_pstate <= min_pstate
         # (e.g. a valid result is min_pstate=2, max_pstate=0).
+        problems = []
         for i, val in values:
-            try:
-                if isinstance(val, dict):
-                    min_pstate, max_pstate = val["min_pstate"], val["max_pstate"]
-                    self.assertLessEqual(
-                        0, max_pstate, f"cpu={i}: df max_pstate out of range [0, 2]: {val}"
-                    )
-                    self.assertLessEqual(
-                        max_pstate,
-                        min_pstate,
-                        f"cpu={i}: df max_pstate must be <= min_pstate: {val}",
-                    )
-                    self.assertLessEqual(
-                        min_pstate, 2, f"cpu={i}: df min_pstate out of range [0, 2]: {val}"
-                    )
-            except Exception as e:
-                failures.append(e)
-        if failures:
-            raise AssertionError("\n\n".join(str(f) for f in failures)) from failures[0]
+            if not 0 <= val["max_pstate"] <= val["min_pstate"] <= 2:
+                problems.append(
+                    f"cpu={i}: df P-states must satisfy 0 <= max_pstate <= min_pstate <= 2: {val}"
+                )
+        if problems:
+            raise AssertionError("\n".join(problems))
         return

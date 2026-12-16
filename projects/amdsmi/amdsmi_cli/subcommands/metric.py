@@ -2709,6 +2709,15 @@ class MetricCommands:
         cpu_id = self.helpers.get_cpu_id_from_device_handle(args.cpu)
         logging.debug(f"Metric Arg information for CPU {cpu_id} on {self.helpers.os_info()}")
 
+        def log_cpu_getter_failure(what, e):
+            # AmdSmiParameterException (bad handle) carries no get_error_info().
+            logging.debug(
+                "Failed to get %s for cpu %s | %s",
+                what,
+                cpu_id,
+                e.get_error_info() if isinstance(e, amdsmi_exception.AmdSmiLibraryException) else e,
+            )
+
         static_dict = {}
         if self.logger.is_json_format():
             static_dict["cpu"] = int(cpu_id)
@@ -2768,19 +2777,9 @@ class MetricCommands:
                 static_dict["xgmi_link_width"]["min_width"] = link_width["min_width"]
                 static_dict["xgmi_link_width"]["max_width"] = link_width["max_width"]
             except amdsmi_exception.AmdSmiException as e:
-                # AmdSmiParameterException (bad handle) is a sibling of
-                # AmdSmiLibraryException and carries no get_error_info().
                 static_dict["xgmi_link_width"]["min_width"] = "N/A"
                 static_dict["xgmi_link_width"]["max_width"] = "N/A"
-                logging.debug(
-                    "Failed to get xgmi link width for cpu %s | %s",
-                    cpu_id,
-                    (
-                        e.get_error_info()
-                        if isinstance(e, amdsmi_exception.AmdSmiLibraryException)
-                        else e
-                    ),
-                )
+                log_cpu_getter_failure("xgmi link width", e)
         if args.cpu_apb_status:
             static_dict["apb_status"] = {}
             try:
@@ -2792,18 +2791,9 @@ class MetricCommands:
                     static_dict["apb_status"]["status"] = "ENABLED"
                     static_dict["apb_status"]["pstate"] = "N/A"
             except amdsmi_exception.AmdSmiException as e:
-                # See the xgmi_link_width handler: a bad handle is not a library error.
                 static_dict["apb_status"]["status"] = "N/A"
                 static_dict["apb_status"]["pstate"] = "N/A"
-                logging.debug(
-                    "Failed to get APB status for cpu %s | %s",
-                    cpu_id,
-                    (
-                        e.get_error_info()
-                        if isinstance(e, amdsmi_exception.AmdSmiLibraryException)
-                        else e
-                    ),
-                )
+                log_cpu_getter_failure("APB status", e)
         if args.cpu_freq_metrics:
             static_dict["freq_metrics"] = {}
             try:
@@ -2946,18 +2936,9 @@ class MetricCommands:
                 static_dict["df_pstate_range"]["min_pstate"] = pstate_range["min_pstate"]
                 static_dict["df_pstate_range"]["max_pstate"] = pstate_range["max_pstate"]
             except amdsmi_exception.AmdSmiException as e:
-                # See the xgmi_link_width handler: a bad handle is not a library error.
                 static_dict["df_pstate_range"]["min_pstate"] = "N/A"
                 static_dict["df_pstate_range"]["max_pstate"] = "N/A"
-                logging.debug(
-                    "Failed to get df pstate range for cpu %s | %s",
-                    cpu_id,
-                    (
-                        e.get_error_info()
-                        if isinstance(e, amdsmi_exception.AmdSmiLibraryException)
-                        else e
-                    ),
-                )
+                log_cpu_getter_failure("df pstate range", e)
         if args.cpu_metrics_ver:
             static_dict["metric_version"] = {}
             try:
