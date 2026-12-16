@@ -204,9 +204,13 @@ def _run_bcast_gin_sdma(
     force_ring_gin=False,
     sag_chunks=None,
     root=None,
+    extra_env=(),
+    threads=1,
 ):
     if BCAST_NP < 2:
         pytest.skip("need >= 2 ranks/GPUs for GIN-SDMA Broadcast")
+    if BCAST_NP % threads != 0:
+        pytest.skip("{} ranks do not split into -t {}".format(BCAST_NP, threads))
     return run_bcast_with_conn_gate_retry(
         lambda: launch_bcast_gin_sdma(
             request,
@@ -217,6 +221,8 @@ def _run_bcast_gin_sdma(
             force_ring_gin=force_ring_gin,
             sag_chunks=sag_chunks,
             root=root,
+            extra_env=extra_env,
+            threads=threads,
             **_bcast_launch_kwargs(),
         ),
         BCAST_CONN_RETRIES,
@@ -277,6 +283,35 @@ def test_BroadcastGinSdmaPipelinedScatterAllgather(request):
         debug,
         "pipelined SAG 256 MiB + 12 B",
         expect_tier="scatter-allgather-pipelined",
+    )
+
+
+@_bcast_skip
+@pytest.mark.parametrize("threads", [1, 2])
+def test_BroadcastGinSdmaFlowRing(request, threads):
+    """Opt-in flow-ring tier, 1 MiB over one channel with 4 KiB slots.
+
+    That is 256 steps through 8 FIFO slots, so every slot is reused within one
+    launch. With -t 2 only host thread 0 creates the devComms, so this also
+    checks that every thread picks the flow-ring tier rather than hanging.
+    """
+    rc, out, debug = _run_bcast_gin_sdma(
+        request,
+        1 * MiB,
+        "int32",
+        extra_env=[
+            "NCCL_GIN_ANVIL_BCAST_FLOW_MIN_BYTES=1M",
+            "NCCL_GIN_ANVIL_BCAST_FLOW_CTAS=1",
+            "NCCL_GIN_ANVIL_BCAST_FLOW_CHUNK_BYTES=4K",
+        ],
+        threads=threads,
+    )
+    assert_bcast_ok(
+        rc,
+        out,
+        debug,
+        "flow-ring 1 MiB, 4 KiB slots, -t {}".format(threads),
+        expect_tier="flow-ring",
     )
 
 

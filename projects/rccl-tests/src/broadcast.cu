@@ -6,6 +6,7 @@
  ************************************************************************/
 
 #include <atomic>
+#include <mutex>
 
 // The device Flow API (flow-ring tier) is compiled only under this macro, which
 // nvcc sets for --extended-lambda. HIP always supports __device__ lambdas; without
@@ -71,7 +72,8 @@ thread_local ncclDevResourceRequirements g_bcastLLReq = {};
 #endif
 
 #ifdef BC_HAVE_FLOW
-// Flow-ring tier resources, thread_local for the same reason as the LL ones.
+// Flow-ring tier resources, thread_local for the same reason as the LL ones;
+// BroadcastRunTest hands thread 0's copy to threads that created no devComms.
 // g_bcastFlowCtas stays 0 unless the requirements provisioned the FIFO, which is
 // what keeps the tier unselectable otherwise. Channel count and slot size are
 // fixed at requirements time: the persistent connection state is per channel and
@@ -1019,9 +1021,9 @@ struct BcastFlowNoRedOp {};
 // FIFO slot, so a hop waits only on its two neighbours and the kernel needs no
 // team barrier. Each rank writes only its own output; the remote writes land in
 // FIFOs, which close() leaves consistent for the next launch whatever its root.
-// The chunk split depends only on the message size and grid, so every rank
-// drives each connection through the same number of steps. stepBytes (at most
-// slotBytes, see bcastFlowStepBytes) is the chunk size.
+// A chunk is stepBytes (at most one slotBytes FIFO slot, see bcastFlowStepBytes).
+// The split depends only on nBytes, stepBytes and the grid, so every rank drives
+// each connection through the same number of steps.
 __global__ void __launch_bounds__(512) GinFlowRingBroadcastKernel(ncclWindow_t sendwin, size_t sendoffset, ncclWindow_t recvwin, size_t recvoffset, size_t nBytes, int root, struct ncclDevComm devComm, ncclDevResourceHandle fifo, ncclDevResourceHandle state, size_t slotBytes, size_t stepBytes) {
   const ncclTeam world = ncclTeamWorld(devComm);
   const int nRanks = world.nRanks;
@@ -1790,6 +1792,35 @@ testResult_t BroadcastRunTest(struct threadArgs* args, int root, ncclDataType_t 
   for (int i = 0; i < args->nGpus; i++) {
     CUDACHECK(cudaSetDevice(args->gpus[i]));
     TESTCHECK(uploadGinResourceSharingMode());
+  }
+#endif
+#ifdef BC_HAVE_FLOW
+  // Without -p 1 only host thread 0 ran the requirements and created the
+  // devComms, so only it holds the flow-ring state; every rank must pick the
+  // same tier. The handles are offsets ncclDevCommCreate derives from the
+  // requirements list alone, the same for every devComm created from it, so
+  // the other threads take thread 0's copy.
+  if (deviceImpl == 3) {
+    static std::mutex flowStateMutex;
+    static int sharedFlowCtas = 0;
+    static size_t sharedFlowChunkBytes = 0;
+    static ncclDevResourceHandle sharedFlowFifo = {};
+    static ncclDevResourceHandle sharedFlowState = {};
+    if (g_bcastFlowCtas > 0) {
+      std::lock_guard<std::mutex> lock(flowStateMutex);
+      sharedFlowCtas = g_bcastFlowCtas;
+      sharedFlowChunkBytes = g_bcastFlowChunkBytes;
+      sharedFlowFifo = g_bcastFlowFifo;
+      sharedFlowState = g_bcastFlowState;
+    }
+    Barrier(args);
+    if (g_bcastFlowCtas == 0) {
+      std::lock_guard<std::mutex> lock(flowStateMutex);
+      g_bcastFlowCtas = sharedFlowCtas;
+      g_bcastFlowChunkBytes = sharedFlowChunkBytes;
+      g_bcastFlowFifo = sharedFlowFifo;
+      g_bcastFlowState = sharedFlowState;
+    }
   }
 #endif
   ncclDataType_t *run_types;

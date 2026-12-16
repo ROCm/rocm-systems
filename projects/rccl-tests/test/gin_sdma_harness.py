@@ -363,11 +363,15 @@ def launch_bcast_gin_sdma(
     force_ring_gin=False,
     sag_chunks=None,
     root=None,
+    extra_env=(),
+    threads=1,
 ):
     """Launch broadcast_perf -D 3; returns (returncode, stdout, debug_text).
 
     sag_chunks sets NCCL_GIN_ANVIL_BCAST_SAG_CHUNKS (0 = unpipelined SAG kernel).
     root is passed as -r (a rank or "all"); None keeps the rccl-tests default, 0.
+    extra_env adds "K=V" entries ahead of xenv. threads > 1 runs -t threads with
+    np / threads processes, so the rank count stays np.
     """
     size = str(int(msg_bytes))
     debug_dir = tempfile.mkdtemp(prefix="bcast-gin-dbg-")
@@ -393,13 +397,16 @@ def launch_bcast_gin_sdma(
         gin_env += ["NCCL_GIN_ANVIL_BCAST_RING_MIN_BYTES=32M"]
     if sag_chunks is not None:
         gin_env += ["NCCL_GIN_ANVIL_BCAST_SAG_CHUNKS={}".format(int(sag_chunks))]
+    gin_env += list(extra_env)
     gin_env += list(xenv)
 
     extra = ["-A", "1"]
     if root is not None:
         extra += ["-r", str(root)]
+    if threads > 1:
+        extra += ["-t", str(threads)]
     args = (
-        mpi_launch_prefix(request, launcher, np, mpi_opts)
+        mpi_launch_prefix(request, launcher, np // threads, mpi_opts)
         + gin_env_xflags(gin_env)
         + gin_perf_argv(exe, size, dtype, ctas, extra=extra)
     )

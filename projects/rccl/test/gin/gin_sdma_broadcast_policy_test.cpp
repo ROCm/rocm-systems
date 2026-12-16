@@ -270,7 +270,7 @@ TEST(BcastLargeTier, MultiNodeWithRingDisabledStillSelectsScatterAllgather) {
 // ------------------------------- flow ring -----------------------------------
 
 TEST(BcastUseFlow, OffWhenUnsetOrZero) {
-  EXPECT_FALSE(bcastUseFlow(1ull << 30, 8, 8, kThresholdUnset));
+  EXPECT_FALSE(bcastUseFlow(1ull << 30, 8, 8, kUnset));
   EXPECT_FALSE(bcastUseFlow(1ull << 30, 8, 8, 0));
 }
 
@@ -297,7 +297,7 @@ TEST(BcastLargeTier, FlowRingOutranksRingAndScatterAllgatherWhenEnabled) {
 }
 
 TEST(BcastFlowCtas, DefaultAndClamp) {
-  EXPECT_EQ(bcastFlowCtas(kThresholdUnset), kBroadcastFlowCtasDefault);
+  EXPECT_EQ(bcastFlowCtas(kUnset), kBroadcastFlowCtasDefault);
   EXPECT_EQ(bcastFlowCtas(0), kBroadcastFlowCtasDefault);
   EXPECT_EQ(bcastFlowCtas(1), 1);
   EXPECT_EQ(bcastFlowCtas(96), 96);
@@ -305,7 +305,7 @@ TEST(BcastFlowCtas, DefaultAndClamp) {
 }
 
 TEST(BcastFlowChunkBytes, DefaultClampAndAlignment) {
-  EXPECT_EQ(bcastFlowChunkBytes(kThresholdUnset), kBroadcastFlowChunkBytesDefault);
+  EXPECT_EQ(bcastFlowChunkBytes(kUnset), kBroadcastFlowChunkBytesDefault);
   EXPECT_EQ(bcastFlowChunkBytes(0), kBroadcastFlowChunkBytesDefault);
   EXPECT_EQ(bcastFlowChunkBytes(1), kBroadcastFlowChunkBytesMin);
   EXPECT_EQ(bcastFlowChunkBytes(1ull << 30), kBroadcastFlowChunkBytesMax);
