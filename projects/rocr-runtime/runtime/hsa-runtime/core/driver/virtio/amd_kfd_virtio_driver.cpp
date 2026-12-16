@@ -407,6 +407,19 @@ hsa_status_t KfdVirtioDriver::FreeMemory(const core::DriverMemoryHandle& handle)
                                                                       : HSA_STATUS_ERROR;
 }
 
+hsa_status_t KfdVirtioDriver::QueryPointerInfo(const void* ptr,
+                                               const core::MemoryRegion* /*region*/,
+                                               core::MemoryRegion::AllocateFlags /*alloc_flags*/,
+                                               const core::DriverMemoryHandle* /*handle*/,
+                                               HsaPointerInfo* info) const {
+  if (info == nullptr) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  if (vhsaKmtQueryPointerInfo(ptr, info) != HSAKMT_STATUS_SUCCESS ||
+      info->Type == HSA_POINTER_UNKNOWN) {
+    return HSA_STATUS_ERROR_INVALID_ALLOCATION;
+  }
+  return HSA_STATUS_SUCCESS;
+}
+
 hsa_status_t KfdVirtioDriver::AllocateScratchMemory(uint32_t node_id, uint64_t size,
                                                     void** mem) const {
   assert(mem != nullptr);
