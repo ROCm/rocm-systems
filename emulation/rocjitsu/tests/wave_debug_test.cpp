@@ -3309,6 +3309,9 @@ struct ValuTrapOptions {
   std::optional<std::array<uint64_t, 3>> lane1 = std::nullopt; // Sources of a second lane.
   unsigned lane = 0;  // The only active lane: it owns EXEC, VCC, the sources and the result.
   uint32_t round = 0; // MODE.FP_ROUND for FP32 and FP64: nearest even, up, down, toward zero.
+  // MODE.FP_DENORM: FP32 in bits 1:0, FP64 in bits 3:2; in each, bit 0 keeps input and bit 1
+  // output denormals.
+  uint32_t denorm = 0xf;
 };
 
 ValuTrapRun run_valu_with_enables(rocjitsu::IsaFamily arch, amdgpu::ArithmeticSemantics semantics,
@@ -3331,8 +3334,9 @@ ValuTrapRun run_valu_with_enables(rocjitsu::IsaFamily arch, amdgpu::ArithmeticSe
   }
   wave->set_exec(options.lane1 ? 3 : uint64_t{1} << options.lane);
   wave->set_vcc(options.vcc ? uint64_t{1} << options.lane : 0);
-  // Denormals preserved, IEEE mode off, rounding and DX10_CLAMP as requested.
-  const uint32_t mode = 0xf0u | (options.round & 3u) * 0x5u |
+  // IEEE mode off; denormals, rounding and DX10_CLAMP as requested.
+  const uint32_t mode = (options.denorm & 0xfu) << amdgpu::Wavefront::FP_DENORM_SHIFT |
+                        (options.round & 3u) * 0x5u |
                         (options.dx10_clamp ? amdgpu::Wavefront::DX10_CLAMP_BIT : 0u);
   if (wave->uses_separate_trap_ctrl()) {
     wave->set_mode_raw(mode);
@@ -4022,6 +4026,39 @@ TEST(WaveDebugTest, SdwaFixedRoundingCausesIgnoreTheGuestRoundingMode) {
   }
 }
 
+// Only the model of a fixed row drops MODE's rounding. A guest row's causes follow it: adding 1 to
+// max_finite is only INEXACT to nearest but overflows rounding up. The SDWA output of a fixed row
+// follows it too: with OMOD x4, which gfx950 applies only while FP32 output denormals flush,
+// RCP_IFLAG of the smallest normal overflows to +Inf to nearest but stays at max_finite rounding
+// down. Every trap stays enabled so that the model runs beside that output.
+TEST(WaveDebugTest, SdwaGuestRowsAndOutputsKeepTheGuestRoundingMode) {
+  constexpr uint32_t kSdwa2 = 0x06060601u;     // v1 and v2, dword in and out.
+  constexpr uint32_t kSdwaOmod4 = 0x00068601u; // v1, dword in and out, OMOD x4.
+  constexpr uint32_t kMaxFinite = 0x7f7fffffu, kInf = 0x7f800000u, kMinNormal = 0x00800000u;
+  constexpr uint32_t kFlushF32Output = 0xd;
+  const std::array<uint32_t, 2> add{
+      cdna4::build_vop2(cdna4::kVAddF32Vop2, {.src0 = amdgpu::SRC_SDWA, .vsrc1 = 2, .vdst = 0})[0],
+      kSdwa2};
+  for (uint32_t round : {0u, 1u}) {
+    SCOPED_TRACE(round ? "add up" : "add nearest");
+    const auto run =
+        run_valu_with_enables(rocjitsu::IsaFamily::Cdna4, amdgpu::ArithmeticSemantics::Loose, add,
+                              {kMaxFinite, bits(1.0f), 0}, kCauseInexact, {.round = round});
+    EXPECT_EQ(run.traps, 1u);
+    EXPECT_EQ(run.trapsts, round ? kCauseOverflow | kCauseInexact : kCauseInexact);
+  }
+  const std::array<uint32_t, 2> rcp_iflag{
+      cdna4::build_vop1(cdna4::kVRcpIflagF32Vop1, {.src0 = amdgpu::SRC_SDWA, .vdst = 0})[0],
+      kSdwaOmod4};
+  for (uint32_t round : {0u, 2u}) {
+    SCOPED_TRACE(round ? "rcp_iflag down" : "rcp_iflag nearest");
+    const auto run = run_valu_with_enables(
+        rocjitsu::IsaFamily::Cdna4, amdgpu::ArithmeticSemantics::Loose, rcp_iflag,
+        {kMinNormal, 0, 0}, kAllCauses, {.round = round, .denorm = kFlushF32Output});
+    EXPECT_EQ(run.result, round ? kMaxFinite : kInf);
+  }
+}
+
 // A failed instruction publishes no causes, whether the entry point rejects the request (gfx908
 // legacy multiply has no mode 2, and leaves its destination alone) or a register-write hook fails
 // after the arithmetic succeeded. Executing it directly keeps the failed wave's state, which the
@@ -4054,6 +4091,8 @@ TEST(WaveDebugTest, FailedSdwaInstructionsPublishNoModelledCauses) {
   };
   const uint32_t mul_legacy = cdna1::build_vop2(
       cdna1::kVMulLegacyF32Vop2, {.src0 = amdgpu::SRC_SDWA, .vsrc1 = 2, .vdst = 0})[0];
+  const uint32_t mul =
+      cdna1::build_vop2(cdna1::kVMulF32Vop2, {.src0 = amdgpu::SRC_SDWA, .vsrc1 = 2, .vdst = 0})[0];
   const uint32_t trunc1 =
       cdna1::build_vop1(cdna1::kVTruncF32Vop1, {.src0 = amdgpu::SRC_SDWA, .vdst = 0})[0];
   const uint32_t trunc4 =
@@ -4062,6 +4101,9 @@ TEST(WaveDebugTest, FailedSdwaInstructionsPublishNoModelledCauses) {
       {"mul_legacy mode 2", Family::Cdna1, Mode::BitExactStrict, mul_legacy, kSdwa2, false,
        Error::UnsupportedOperandValue},
       {"mul_legacy write hook", Family::Cdna1, Mode::Loose, mul_legacy, kSdwa2, true,
+       Error::PluginFailure},
+      // The shared SDWA binary writer; the loose gfx908 entry reports no status of its own.
+      {"gfx908 mul write hook", Family::Cdna1, Mode::Loose, mul, kSdwa2, true,
        Error::PluginFailure},
       {"gfx908 trunc write hook", Family::Cdna1, Mode::Loose, trunc1, kSdwa, true,
        Error::PluginFailure},
