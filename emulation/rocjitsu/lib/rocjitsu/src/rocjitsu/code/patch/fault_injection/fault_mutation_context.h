@@ -81,6 +81,7 @@ class LdsSelection;
 class AtomicInventory;
 class AtomicSelection;
 class OrdinaryAcquireInventory;
+class OrdinaryAcquireSelection;
 
 /// @brief Own an immutable source snapshot and its selection lifetime.
 /// @details Copies the input once. Independently constructed contexts have distinct
