@@ -18,10 +18,6 @@ target_compile_definitions(rocjitsu_cli_launch_preload PRIVATE _GNU_SOURCE)
 target_link_libraries(rocjitsu_cli_launch_preload PUBLIC ${CMAKE_DL_LIBS})
 rj_configure_target(rocjitsu_cli_launch_preload TOOL)
 
-add_library(rocjitsu_cli_json STATIC json_output.cpp)
-target_include_directories(rocjitsu_cli_json PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-rj_configure_target(rocjitsu_cli_json TOOL)
-
 file(
     GLOB _rj_profile_config_sources
     CONFIGURE_DEPENDS
@@ -46,7 +42,7 @@ add_custom_target(
 )
 
 function(rj_configure_cli target)
-    add_executable(${target} main.cpp)
+    add_executable(${target} main.cpp process_grid.cpp)
     target_include_directories(
         ${target}
         PRIVATE ${GENERATED_DIR} ${RJ_VERSION_INCLUDE_DIR}
@@ -72,6 +68,7 @@ function(rj_configure_cli target)
             simdojo
             rocjitsu_vm
             rocjitsu_vm_amdgpu
+            rocjitsu_cu_execution
             # Plugin loader: rj_vm_load_plugins() dlopen()s plugin modules in
             # daemon mode.
             rocjitsu_plugin_loader

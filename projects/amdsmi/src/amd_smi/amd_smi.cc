@@ -3792,6 +3792,12 @@ amdsmi_status_t amdsmi_topo_get_link_weight(amdsmi_processor_handle processor_ha
   if (r != AMDSMI_STATUS_SUCCESS) return r;
   r = get_gpu_device_from_handle(processor_handle_dst, &dst_device);
   if (r != AMDSMI_STATUS_SUCCESS) return r;
+  if (weight == nullptr) return AMDSMI_STATUS_INVAL;
+  // A device to itself has no link cost; rocm_smi would report it as a PCIe peer.
+  if (src_device->get_gpu_id() == dst_device->get_gpu_id()) {
+    *weight = 0;
+    return AMDSMI_STATUS_SUCCESS;
+  }
   auto rstatus =
       rsmi_topo_get_link_weight(src_device->get_gpu_id(), dst_device->get_gpu_id(), weight);
   return amd::smi::rsmi_to_amdsmi_status(rstatus);
@@ -3971,6 +3977,12 @@ amdsmi_status_t amdsmi_topo_get_link_type(amdsmi_processor_handle processor_hand
     return AMDSMI_STATUS_SUCCESS;
   }
 #endif
+  // A device to itself is internal; rocm_smi would report it as a 2-hop PCIe peer.
+  if (src_device->get_gpu_id() == dst_device->get_gpu_id()) {
+    *hops_out = 0;
+    *type = AMDSMI_LINK_TYPE_INTERNAL;
+    return AMDSMI_STATUS_SUCCESS;
+  }
   auto rstatus = rsmi_topo_get_link_type(src_device->get_gpu_id(), dst_device->get_gpu_id(),
                                          hops_out, reinterpret_cast<RSMI_IO_LINK_TYPE*>(type));
   return amd::smi::rsmi_to_amdsmi_status(rstatus);
@@ -6145,7 +6157,7 @@ amdsmi_status_t amdsmi_get_gpu_total_ecc_count(amdsmi_processor_handle processor
   // The loop below only adds to *ec; without this it returns garbage for any
   // caller whose struct wasn't already zeroed (or is being reused).
   *ec = {};
-
+  amdsmi_status_t first_failure = AMDSMI_STATUS_SUCCESS;
   // Iterate through the ecc blocks
   for (auto block = AMDSMI_GPU_BLOCK_FIRST; block <= AMDSMI_GPU_BLOCK_LAST;
        block = (amdsmi_gpu_block_t)(block * 2)) {
@@ -6161,11 +6173,9 @@ amdsmi_status_t amdsmi_get_gpu_total_ecc_count(amdsmi_processor_handle processor
       ec->uncorrectable_count += block_ec.uncorrectable_count;
       ec->deferred_count += block_ec.deferred_count;
     } else {
-      // Not propagated to the overall return status: AMDSMI_STATUS_NOT_SUPPORTED
-      // here is ambiguous (covers both "block genuinely unsupported" and "GPU
-      // mid-reset," both benign) and any other status would mean *ec below is a
-      // real undercount with no caller-visible signal -- tracked as a follow-up
-      // to properly distinguish and propagate the latter case.
+      // AMDSMI_STATUS_NOT_SUPPORTED is skipped: it covers both "block genuinely
+      // unsupported" and "GPU mid-reset," both benign. Any other status means
+      // *ec is an undercount, so the first such status is returned.
       std::ostringstream ss;
       ss << __PRETTY_FUNCTION__ << " | block 0x" << std::hex << block << std::dec << " ("
          << get_gpu_block_name(block) << ")"
@@ -6176,11 +6186,13 @@ amdsmi_status_t amdsmi_get_gpu_total_ecc_count(amdsmi_processor_handle processor
         LOG_DEBUG(ss);
       } else {
         LOG_ERROR(ss);
+        if (first_failure == AMDSMI_STATUS_SUCCESS) {
+          first_failure = status;
+        }
       }
     }
   }
-
-  return AMDSMI_STATUS_SUCCESS;
+  return first_failure;
 }
 
 amdsmi_status_t amdsmi_get_gpu_cper_entries(amdsmi_processor_handle processor_handle,
@@ -6761,6 +6773,9 @@ amdsmi_status_t amdsmi_get_pcie_info(amdsmi_processor_handle processor_handle,
         break;
       case RSMI_PCIE_SLOT_CEM:
         info->pcie_static.slot_type = AMDSMI_CARD_FORM_FACTOR_CEM;
+        break;
+      case RSMI_PCIE_SLOT_EAM:
+        info->pcie_static.slot_type = AMDSMI_CARD_FORM_FACTOR_EAM;
         break;
       default:
         info->pcie_static.slot_type = AMDSMI_CARD_FORM_FACTOR_UNKNOWN;

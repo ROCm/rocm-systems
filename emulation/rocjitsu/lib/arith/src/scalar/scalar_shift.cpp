@@ -14,14 +14,13 @@
 
 // Shift left.
 // Return errors before changing outputs. SCC is an ordinary instruction result.
-int rj_arith_s_lshl_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
-                        uint32_t b, uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_s_lshl_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                 uint32_t a, uint32_t b, uint32_t *scc) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   if (int error = rocjitsu::arith::validate(flags, instruction_flags)) {
     return error;
@@ -31,19 +30,18 @@ int rj_arith_s_lshl_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
   uint32_t cc = result != 0;
   *d = result;
   __builtin_memcpy(scc, &cc, sizeof(cc));
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Shift left.
 // Return errors before changing outputs. SCC is an ordinary instruction result.
-int rj_arith_s_lshl_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, uint64_t a,
-                        uint32_t b, uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_s_lshl_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
+                                 uint64_t a, uint32_t b, uint32_t *scc) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   if (int error = rocjitsu::arith::validate(flags, instruction_flags)) {
     return error;
@@ -53,19 +51,18 @@ int rj_arith_s_lshl_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
   uint32_t cc = result != 0;
   *d = result;
   __builtin_memcpy(scc, &cc, sizeof(cc));
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Shift right logically.
 // Return errors before changing outputs. SCC is an ordinary instruction result.
-int rj_arith_s_lshr_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
-                        uint32_t b, uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_s_lshr_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                 uint32_t a, uint32_t b, uint32_t *scc) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   if (int error = rocjitsu::arith::validate(flags, instruction_flags)) {
     return error;
@@ -75,19 +72,18 @@ int rj_arith_s_lshr_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
   uint32_t cc = result != 0;
   *d = result;
   __builtin_memcpy(scc, &cc, sizeof(cc));
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Shift right logically.
 // Return errors before changing outputs. SCC is an ordinary instruction result.
-int rj_arith_s_lshr_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, uint64_t a,
-                        uint32_t b, uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_s_lshr_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
+                                 uint64_t a, uint32_t b, uint32_t *scc) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   if (int error = rocjitsu::arith::validate(flags, instruction_flags)) {
     return error;
@@ -97,19 +93,18 @@ int rj_arith_s_lshr_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
   uint32_t cc = result != 0;
   *d = result;
   __builtin_memcpy(scc, &cc, sizeof(cc));
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Shift right arithmetically.
 // Return errors before changing outputs. SCC is an ordinary instruction result.
-int rj_arith_s_ashr_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
-                        uint32_t b, uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_s_ashr_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                 uint32_t a, uint32_t b, uint32_t *scc) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   if (int error = rocjitsu::arith::validate(flags, instruction_flags)) {
     return error;
@@ -120,19 +115,18 @@ int rj_arith_s_ashr_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
   uint32_t cc = result != 0;
   *d = result;
   __builtin_memcpy(scc, &cc, sizeof(cc));
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Shift right arithmetically.
 // Return errors before changing outputs. SCC is an ordinary instruction result.
-int rj_arith_s_ashr_i64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, uint64_t a,
-                        uint32_t b, uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_s_ashr_i64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
+                                 uint64_t a, uint32_t b, uint32_t *scc) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   if (int error = rocjitsu::arith::validate(flags, instruction_flags)) {
     return error;
@@ -143,19 +137,18 @@ int rj_arith_s_ashr_i64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
   uint32_t cc = result != 0;
   *d = result;
   __builtin_memcpy(scc, &cc, sizeof(cc));
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Execute LSHL1_ADD_U32 on scalar values.
 // Return errors before changing outputs. SCC is an ordinary instruction result.
-int rj_arith_s_lshl1_add_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
-                             uint32_t b, uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_s_lshl1_add_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                      uint32_t a, uint32_t b, uint32_t *scc) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   if (int error = rocjitsu::arith::validate(flags, instruction_flags)) {
     return error;
@@ -164,19 +157,18 @@ int rj_arith_s_lshl1_add_u32(uint64_t flags, uint64_t instruction_flags, uint32_
   uint32_t result = uint32_t(wide), cc = wide > UINT32_MAX;
   *d = result;
   __builtin_memcpy(scc, &cc, sizeof(cc));
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Execute LSHL2_ADD_U32 on scalar values.
 // Return errors before changing outputs. SCC is an ordinary instruction result.
-int rj_arith_s_lshl2_add_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
-                             uint32_t b, uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_s_lshl2_add_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                      uint32_t a, uint32_t b, uint32_t *scc) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   if (int error = rocjitsu::arith::validate(flags, instruction_flags)) {
     return error;
@@ -185,19 +177,18 @@ int rj_arith_s_lshl2_add_u32(uint64_t flags, uint64_t instruction_flags, uint32_
   uint32_t result = uint32_t(wide), cc = wide > UINT32_MAX;
   *d = result;
   __builtin_memcpy(scc, &cc, sizeof(cc));
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Execute LSHL3_ADD_U32 on scalar values.
 // Return errors before changing outputs. SCC is an ordinary instruction result.
-int rj_arith_s_lshl3_add_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
-                             uint32_t b, uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_s_lshl3_add_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                      uint32_t a, uint32_t b, uint32_t *scc) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   if (int error = rocjitsu::arith::validate(flags, instruction_flags)) {
     return error;
@@ -206,19 +197,18 @@ int rj_arith_s_lshl3_add_u32(uint64_t flags, uint64_t instruction_flags, uint32_
   uint32_t result = uint32_t(wide), cc = wide > UINT32_MAX;
   *d = result;
   __builtin_memcpy(scc, &cc, sizeof(cc));
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Execute LSHL4_ADD_U32 on scalar values.
 // Return errors before changing outputs. SCC is an ordinary instruction result.
-int rj_arith_s_lshl4_add_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
-                             uint32_t b, uint32_t *scc) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_s_lshl4_add_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
+                                      uint32_t a, uint32_t b, uint32_t *scc) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   if (int error = rocjitsu::arith::validate(flags, instruction_flags)) {
     return error;
@@ -227,5 +217,5 @@ int rj_arith_s_lshl4_add_u32(uint64_t flags, uint64_t instruction_flags, uint32_
   uint32_t result = uint32_t(wide), cc = wide > UINT32_MAX;
   *d = result;
   __builtin_memcpy(scc, &cc, sizeof(cc));
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }

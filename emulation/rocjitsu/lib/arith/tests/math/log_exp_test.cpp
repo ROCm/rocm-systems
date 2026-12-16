@@ -18,107 +18,108 @@
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathExpF32W32Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, false, false>(rj_arith_v_exp_f32_w32, 7);
+  rocjitsu::arith::test::check_unary<32, false, false>(rj_internal_arith_v_exp_f32_w32, 7);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathLogF32W32Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, false, false>(rj_arith_v_log_f32_w32, 8);
+  rocjitsu::arith::test::check_unary<32, false, false>(rj_internal_arith_v_log_f32_w32, 8);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathExpF32W32Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, false, true>(rj_arith_v_exp_f32_w32_gfx12, 7);
+  rocjitsu::arith::test::check_unary<32, false, true>(rj_internal_arith_v_exp_f32_w32_gfx12, 7);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathLogF32W32Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, false, true>(rj_arith_v_log_f32_w32_gfx12, 8);
+  rocjitsu::arith::test::check_unary<32, false, true>(rj_internal_arith_v_log_f32_w32_gfx12, 8);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathExpF32W64Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, false, false>(rj_arith_v_exp_f32_w64, 7);
+  rocjitsu::arith::test::check_unary<64, false, false>(rj_internal_arith_v_exp_f32_w64, 7);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathLogF32W64Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, false, false>(rj_arith_v_log_f32_w64, 8);
+  rocjitsu::arith::test::check_unary<64, false, false>(rj_internal_arith_v_log_f32_w64, 8);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathExpF32W64Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, false, true>(rj_arith_v_exp_f32_w64_gfx12, 7);
+  rocjitsu::arith::test::check_unary<64, false, true>(rj_internal_arith_v_exp_f32_w64_gfx12, 7);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathLogF32W64Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, false, true>(rj_arith_v_log_f32_w64_gfx12, 8);
+  rocjitsu::arith::test::check_unary<64, false, true>(rj_internal_arith_v_log_f32_w64_gfx12, 8);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathExpF16W32Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, true, false>(rj_arith_v_exp_f16_w32, 7);
+  rocjitsu::arith::test::check_unary<32, true, false>(rj_internal_arith_v_exp_f16_w32, 7);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathLogF16W32Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, true, false>(rj_arith_v_log_f16_w32, 8);
+  rocjitsu::arith::test::check_unary<32, true, false>(rj_internal_arith_v_log_f16_w32, 8);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathExpF16W32Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, true, true>(rj_arith_v_exp_f16_w32_gfx12, 7);
+  rocjitsu::arith::test::check_unary<32, true, true>(rj_internal_arith_v_exp_f16_w32_gfx12, 7);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathLogF16W32Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<32, true, true>(rj_arith_v_log_f16_w32_gfx12, 8);
+  rocjitsu::arith::test::check_unary<32, true, true>(rj_internal_arith_v_log_f16_w32_gfx12, 8);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathExpF16W64Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, true, false>(rj_arith_v_exp_f16_w64, 7);
+  rocjitsu::arith::test::check_unary<64, true, false>(rj_internal_arith_v_exp_f16_w64, 7);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathLogF16W64Gfx11, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, true, false>(rj_arith_v_log_f16_w64, 8);
+  rocjitsu::arith::test::check_unary<64, true, false>(rj_internal_arith_v_log_f16_w64, 8);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathExpF16W64Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, true, true>(rj_arith_v_exp_f16_w64_gfx12, 7);
+  rocjitsu::arith::test::check_unary<64, true, true>(rj_internal_arith_v_exp_f16_w64_gfx12, 7);
 }
 
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathLogF16W64Gfx12, Arithmetic) {
-  rocjitsu::arith::test::check_unary<64, true, true>(rj_arith_v_log_f16_w64_gfx12, 8);
+  rocjitsu::arith::test::check_unary<64, true, true>(rj_internal_arith_v_log_f16_w64_gfx12, 8);
 }
 
 // gfx1201 TRANS OMOD overflow ignores ROUND=RTZ (MODE=0xff).
 TEST(MathTrans, OutputOverflowIgnoresGuestRounding) {
   using namespace rocjitsu::arith::test;
   struct Case {
-    decltype(&rj_arith_v_exp_f32_w32_gfx12) call;
+    decltype(&rj_internal_arith_v_exp_f32_w32_gfx12) call;
     uint32_t input, expected;
   };
   const Case cases[] = {
-      {rj_arith_v_exp_f32_w32_gfx12, 0x42fe0000U, 0x7f800000U}, // exp2(127)
-      {rj_arith_v_exp_f16_w32_gfx12, 0x4b80U, 0x7c00U},         // exp2(15)
-      {rj_arith_v_rcp_f32_w32_gfx12, 0x00800000U, 0x7f800000U},
-      {rj_arith_v_rcp_f16_w32_gfx12, 0x0400U, 0x7c00U},
+      {rj_internal_arith_v_exp_f32_w32_gfx12, 0x42fe0000U, 0x7f800000U}, // exp2(127)
+      {rj_internal_arith_v_exp_f16_w32_gfx12, 0x4b80U, 0x7c00U},         // exp2(15)
+      {rj_internal_arith_v_rcp_f32_w32_gfx12, 0x00800000U, 0x7f800000U},
+      {rj_internal_arith_v_rcp_f16_w32_gfx12, 0x0400U, 0x7c00U},
   };
   for (auto cpu : supported_cpu_levels()) {
-    for (auto semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+    {
       for (const auto &test : cases) {
         Registers<2, 32> r;
         r.v[0][0] = test.input;
         r.v[1][0] = 0; // FP16 writes preserve the other half.
         uint32_t status = 0;
-        ASSERT_EQ(test.call(cpu | semantics | RJ_ARITH_FP_ROUND_ZERO, 1, RJ_ARITH_ALU_OMOD_4,
-                            r.v + 1, r.v, &status),
-                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(test.call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                                RJ_INTERNAL_ARITH_FP_ROUND_ZERO,
+                            1, RJ_INTERNAL_ARITH_ALU_OMOD_4, r.v[1], r.v[0], &status),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(r.v[1][0], test.expected);
       }
     }
@@ -129,12 +130,12 @@ TEST(MathExpF32, VectorModelParity) {
   using namespace rocjitsu::arith::test;
   const uint32_t boundaries[] = {0,           1,           0x33800000U, 0x337fffffU, 0x42fc0000U,
                                  0x42fc0001U, 0x43000000U, 0x7f800000U, 0x7f800123U};
-  const uint64_t modes[] = {0, RJ_ARITH_ALU_NEG_A, RJ_ARITH_ALU_OMOD_2,
-                            RJ_ARITH_ALU_OMOD_HALF | RJ_ARITH_ALU_CLAMP};
+  const uint64_t modes[] = {0, RJ_INTERNAL_ARITH_ALU_NEG_A, RJ_INTERNAL_ARITH_ALU_OMOD_2,
+                            RJ_INTERNAL_ARITH_ALU_OMOD_HALF | RJ_INTERNAL_ARITH_ALU_CLAMP};
   for (bool gfx12 : {false, true}) {
-    auto call = gfx12 ? rj_arith_v_exp_f32_w32_gfx12 : rj_arith_v_exp_f32_w32;
+    auto call = gfx12 ? rj_internal_arith_v_exp_f32_w32_gfx12 : rj_internal_arith_v_exp_f32_w32;
     for (uint64_t cpu : supported_cpu_levels()) {
-      if (cpu == RJ_CPU_BASELINE) {
+      if (cpu == RJ_INTERNAL_CPU_BASELINE) {
         continue;
       }
       std::minstd_rand rng;
@@ -150,20 +151,20 @@ TEST(MathExpF32, VectorModelParity) {
           }
           expected[lane] = actual[lane] = bits;
         }
-        uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+        uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
         if (sample & 2) {
-          flags |= RJ_ARITH_FP_IEEE_MODE;
+          flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
         }
         if (!gfx12 && (sample & 4)) {
-          flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+          flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
         }
         const uint32_t exec_mask = sample & 8 ? 0xaaaaaaaaU : 0xffffffffU;
         uint32_t *expected_d = expected, *actual_d = actual;
         const uint32_t *expected_a = expected, *actual_a = actual;
-        ASSERT_EQ(call(flags, exec_mask, modes[sample % 4], &expected_d, &expected_a, nullptr),
-                  RJ_ARITH_SUCCESS);
-        ASSERT_EQ(call(flags | cpu, exec_mask, modes[sample % 4], &actual_d, &actual_a, nullptr),
-                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(call(flags, exec_mask, modes[sample % 4], expected_d, expected_a, nullptr),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        ASSERT_EQ(call(flags | cpu, exec_mask, modes[sample % 4], actual_d, actual_a, nullptr),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 32; ++lane) {
           ASSERT_EQ(actual[lane], expected[lane]) << cpu << ':' << sample << ':' << lane;
         }
@@ -173,10 +174,10 @@ TEST(MathExpF32, VectorModelParity) {
 }
 
 TEST(MathOlderHalfLogExp, Arithmetic) {
-  rocjitsu::arith::test::check_older_half_unary<32>(rj_arith_v_exp_f16_w32_gfx908, 8);
-  rocjitsu::arith::test::check_older_half_unary<64>(rj_arith_v_exp_f16_w64_gfx908, 8);
-  rocjitsu::arith::test::check_older_half_unary<32>(rj_arith_v_log_f16_w32_gfx908, 9);
-  rocjitsu::arith::test::check_older_half_unary<64>(rj_arith_v_log_f16_w64_gfx908, 9);
+  rocjitsu::arith::test::check_older_half_unary<32>(rj_internal_arith_v_exp_f16_w32_gfx908, 8);
+  rocjitsu::arith::test::check_older_half_unary<64>(rj_internal_arith_v_exp_f16_w64_gfx908, 8);
+  rocjitsu::arith::test::check_older_half_unary<32>(rj_internal_arith_v_log_f16_w32_gfx908, 9);
+  rocjitsu::arith::test::check_older_half_unary<64>(rj_internal_arith_v_log_f16_w64_gfx908, 9);
 }
 
 TEST(MathHalfLogExp, CapturedDigests) {
@@ -225,16 +226,18 @@ TEST(MathHalfLogExp, CapturedDigests) {
     for (const auto &sample : captured) {
       for (bool logarithm : {true, false}) {
         for (bool quiet : {false, true}) {
-          using Call = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *,
-                               const uint32_t *const *, uint32_t *);
-          const Call call = logarithm
-                                ? (quiet ? rj_arith_v_log_f16_w32_gfx12 : rj_arith_v_log_f16_w32)
-                                : (quiet ? rj_arith_v_exp_f16_w32_gfx12 : rj_arith_v_exp_f16_w32);
+          using Call =
+              int (*)(uint64_t, uint32_t, uint64_t, uint32_t *, const uint32_t *, uint32_t *);
+          const Call call = logarithm ? (quiet ? rj_internal_arith_v_log_f16_w32_gfx12
+                                               : rj_internal_arith_v_log_f16_w32)
+                                      : (quiet ? rj_internal_arith_v_exp_f16_w32_gfx12
+                                               : rj_internal_arith_v_exp_f16_w32);
           const uint64_t flags =
-              cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | (quiet ? RJ_ARITH_FP_IEEE_MODE : 0) |
-              (sample.overflow ? RJ_ARITH_FP16_OVFL : 0) |
-              ((sample.denorm_mode & 1) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) |
-              ((sample.denorm_mode & 2) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
+              cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+              (quiet ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0) |
+              (sample.overflow ? RJ_INTERNAL_ARITH_FP16_OVFL : 0) |
+              ((sample.denorm_mode & 1) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) |
+              ((sample.denorm_mode & 2) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
           uint64_t digest = 14695981039346656037ULL;
           for (int base = 0; base < 65536; base += 32) {
             uint32_t input[32], output[32];
@@ -244,7 +247,7 @@ TEST(MathHalfLogExp, CapturedDigests) {
             const uint32_t *a = input;
             uint32_t *d = output;
             uint32_t status = 0;
-            ASSERT_EQ(call(flags, UINT32_MAX, 0, &d, &a, &status), RJ_ARITH_SUCCESS);
+            ASSERT_EQ(call(flags, UINT32_MAX, 0, d, a, &status), RJ_INTERNAL_ARITH_SUCCESS);
             for (int lane = 0; lane < 32; ++lane) {
               digest = (digest ^ (output[lane] & 0xffffU)) * 1099511628211ULL;
             }
@@ -252,6 +255,34 @@ TEST(MathHalfLogExp, CapturedDigests) {
           EXPECT_EQ(digest, sample.digest[(logarithm ? 0 : 2) + quiet])
               << "log=" << logarithm << " quiet=" << quiet << " denorm=" << sample.denorm_mode
               << " overflow=" << sample.overflow << " cpu=" << cpu;
+        }
+      }
+    }
+  }
+}
+
+TEST(MathLogF32, SimdMatchesScalarAtIntervalBoundaries) {
+  using namespace rocjitsu::arith::test;
+  const auto levels = supported_cpu_levels();
+  // Around each power of two, sample both neighboring floats and both signs.
+  // Fraction samples also straddle each lookup-table interval.
+  for (auto call : {rj_internal_arith_v_log_f32_w32_gfx12}) {
+    for (unsigned exponent = 1; exponent < 255; ++exponent) {
+      for (unsigned bin = 0; bin < 64; bin += 4) {
+        Registers<3, 32> r{};
+        for (unsigned lane = 0; lane < 32; ++lane) {
+          const uint32_t center = (exponent << 23) + ((bin + lane / 8) << 17);
+          const uint32_t offsets[] = {UINT32_MAX, 0, 1, 0xffff};
+          r.v[0][lane] = (center + offsets[lane % 4]) | ((lane & 4) ? 0x80000000u : 0);
+        }
+        constexpr uint64_t flags =
+            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_INTERNAL_ARITH_FP_IEEE_MODE;
+        ASSERT_EQ(call(flags, ~0u, 0, r.v[1], r.v[0], nullptr), RJ_INTERNAL_ARITH_SUCCESS);
+        for (auto cpu : levels) {
+          ASSERT_EQ(call(flags | cpu, ~0u, 0, r.v[2], r.v[0], nullptr), RJ_INTERNAL_ARITH_SUCCESS);
+          for (unsigned i = 0; i < 32; ++i) {
+            ASSERT_EQ(r.v[2][i], r.v[1][i]) << std::hex << r.v[0][i];
+          }
         }
       }
     }

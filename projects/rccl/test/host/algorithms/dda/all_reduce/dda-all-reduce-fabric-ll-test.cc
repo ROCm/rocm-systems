@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <utility>
 
 #include "../common/DdaFabricTestHelpers.hpp"
 #include "algorithms/dda/DdaCollSeams.h"
@@ -38,6 +39,10 @@ constexpr size_t kSliceWire = 2048;
 template <typename T, int N>
 const void* LLOneShot() {
   return KernelPtr(&dda::common::ddaAllReduceFlatLL<T, N>);
+}
+template <typename T, int N>
+const void* LLOneShotInPlace() {
+  return KernelPtr(&dda::common::ddaAllReduceFlatLL<T, N, true>);
 }
 template <typename T, int N>
 const void* LLTwoShot() {
@@ -121,6 +126,13 @@ class DdaAllReduceFabricLLMicrotest : public ::testing::Test {
 
   ncclResult_t RunLL(size_t count, ncclDataType_t datatype = ncclFloat32, rcclDdaLaunchCap cap = {}) {
     return ncclAllReduceDdaFabricLL(kSendbuff, kRecvbuff, count, datatype, ncclSum, mock_.get(), kStream, cap);
+  }
+
+  const DdaLaunch& RunOneLLOn(const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype) {
+    g_ddaLaunches.clear();
+    EXPECT_EQ(ncclAllReduceDdaFabricLL(sendbuff, recvbuff, count, datatype, ncclSum, mock_.get(), kStream, {}),
+              ncclSuccess);
+    return Only();
   }
 
   ncclResult_t RunLL128(size_t count, ncclDataType_t datatype = ncclFloat32, rcclDdaLaunchCap cap = {}) {
@@ -567,6 +579,28 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_OneShotGridFollowsMessagePackets) {
   comm().ddaFabricMaxBlocks = 0;
   EXPECT_EQ(RunOneLL(1u << 16).grid.x, 1u);
   EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), 1u << 16, ncclFloat32), 1u);
+}
+
+// sendbuff == recvbuff takes the kInPlace one-shot, which reads its input through recvbuff.
+TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_InPlaceTakesTheInPlaceOneShot) {
+  ASSERT_NE((LLOneShot<float, 8>()), (LLOneShotInPlace<float, 8>()));
+  const std::pair<int, std::pair<const void*, const void*>> cases[] = {
+      {4, {LLOneShot<float, 4>(), LLOneShotInPlace<float, 4>()}},
+      {8, {LLOneShot<float, 8>(), LLOneShotInPlace<float, 8>()}},
+      {2, {LLOneShot<float, 0>(), LLOneShotInPlace<float, 0>()}}};
+  for (const auto& [nRanks, kernels] : cases) {
+    comm().nRanks = nRanks;
+    EXPECT_EQ(RunOneLLOn(kRecvbuff, kRecvbuff, 64, ncclFloat32).kernel, kernels.second) << "nRanks " << nRanks;
+    EXPECT_EQ(Only().Arg<float*>(1), kRecvbuff);
+    EXPECT_EQ(Only().Arg<const float*>(2), kRecvbuff);
+    EXPECT_EQ(RunOneLLOn(kSendbuff, kRecvbuff, 64, ncclFloat32).kernel, kernels.first) << "nRanks " << nRanks;
+  }
+  comm().nRanks = 8;
+  EXPECT_EQ(RunOneLLOn(kRecvbuff, kRecvbuff, 128, ncclBfloat16).kernel, (LLOneShotInPlace<bf16, 8>()));
+  EXPECT_EQ(RunOneLLOn(kSendbuff, kRecvbuff, 128, ncclBfloat16).kernel, (LLOneShot<bf16, 8>()));
+  // Overlapping but distinct buffers are not an in-place call.
+  void* shifted = static_cast<char*>(kRecvbuff) + 16;
+  EXPECT_EQ(RunOneLLOn(kRecvbuff, shifted, 64, ncclFloat32).kernel, (LLOneShot<float, 8>()));
 }
 
 // Two-shot LL: a block per 1024 packets of one shard.

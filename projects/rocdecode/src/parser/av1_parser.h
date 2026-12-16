@@ -122,9 +122,6 @@ protected:
     Av1TileGroupDataInfo tile_group_data_;
     std::vector<RocdecAv1SliceParams> tile_param_list_;
 
-    int temporal_id_; //  temporal level of the data contained in the OBU
-    int spatial_id_;  // spatial level of the data contained in the OBU
-
     DecodedPictureBuffer dpb_buffer_;
     Av1Picture curr_pic_;
 
@@ -230,6 +227,11 @@ protected:
      * \return <tt>ParserResult</tt>
      */
     ParserResult ParseTileGroupObu(uint8_t *p_stream, size_t size);
+
+    /*! \brief Function to discard the frame a header left open, with any tiles parsed for it
+     * \return None
+     */
+    void DropOpenFrame();
 
     /*! \brief Function to parse color config in sequence header
      * \param [in] p_stream Pointer to the bit stream

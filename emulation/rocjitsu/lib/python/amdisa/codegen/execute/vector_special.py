@@ -23,12 +23,12 @@ def _move_lanes(dst: str, src: str, is_vop3: bool = False) -> str:
     if not is_vop3:
         return f'  amdgpu::arith::execute_move32(*this, wf, {dst}, {src});'
     modifiers = (
-        '((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) | ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u)'
+        '((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) | ((inst_.neg & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u)'
         if is_vop3
         else '0u'
     )
     return (
-        '  amdgpu::arith::execute_unary32(wf, rj_arith_v_mov_b32_w32, rj_arith_v_mov_b32_w64,\n'
+        '  amdgpu::arith::execute_unary32(wf, rj_internal_arith_v_mov_b32_w32, rj_internal_arith_v_mov_b32_w64,\n'
         f'      wf.cu().arithmetic_flags(), {modifiers},\n'
         f'      {dst}, {src});'
     )

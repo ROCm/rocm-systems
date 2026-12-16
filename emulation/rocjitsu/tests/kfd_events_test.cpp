@@ -37,10 +37,8 @@ protected:
       kfd_ioctl_set_event_args args{};
       args.event_id = id;
       EXPECT_EQ(events.set_event(&args), 0);
-    } else if (source == 1) {
-      events.signal_interrupt(id, false);
     } else {
-      events.notify_idle();
+      events.signal_interrupt(id, false);
     }
   }
 
@@ -132,10 +130,14 @@ TEST_P(KfdEventOrderingTest, AutoResetSignalReachesWaiter) {
   slots.fill(UINT64_MAX);
   events.adopt_page(slots.data(), sizeof(slots));
   const auto id = create();
+  const auto unrelated = create();
   const auto deliver = [&] {
-    if (source == 3) {
+    if (source == 2 || source == 3) {
       std::atomic_ref<uint64_t>(slots[id]).store(id, std::memory_order_release);
-      events.signal_interrupt(id, true);
+      if (source == 2)
+        events.notify_idle();
+      else
+        events.signal_interrupt(id, true);
     } else {
       signal(id, source);
     }
@@ -150,6 +152,9 @@ TEST_P(KfdEventOrderingTest, AutoResetSignalReachesWaiter) {
   }
   wait.complete();
   expect_unsignaled(id);
+  expect_unsignaled(unrelated);
+  Wait age_poll(events, {unrelated}, 1, true, true);
+  EXPECT_EQ(age_poll.args.wait_result, KFD_IOC_WAIT_RESULT_TIMEOUT);
 }
 
 INSTANTIATE_TEST_SUITE_P(SetInterruptIdle, KfdEventOrderingTest,

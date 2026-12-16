@@ -21,6 +21,8 @@ see :ref:`ROCm Core SDK components <rocm:release-components>`.
 - CMake 3.25.2 or later (3.30 or later with ``HIPFILE_CXX_STANDARD=26``)
 - A C++ compiler that matches the ``HIPFILE_CXX_STANDARD`` value you select. The
   default is C++20.
+- A C++ standard library that provides ``<format>``, such as libstdc++ 13
+  (GCC 13) or later
 - HIP and HSA packages from ROCm so CMake can locate ``hip`` and
   ``hsa-runtime64``
 - ``libmount`` from ``util-linux`` for mount metadata parsing

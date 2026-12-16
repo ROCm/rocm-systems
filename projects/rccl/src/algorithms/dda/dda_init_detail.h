@@ -10,15 +10,19 @@
 #include "algorithms/dda/device/CollCommon_ll128.h"
 #include "algorithms/dda/fabric/fabric_gpu_barrier.h"
 #include "algorithms/dda/ipc/ipc_gpu_barrier.h"
+#include "rccl_arch_thresholds.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <memory>
 #include <new>
+#include <utility>
 
 #define DDA_IPC_MAXBLOCKS 24
 #define DDA_IPC_BUFFER_SIZE 268435456
+static_assert(DDA_IPC_MAXBLOCKS <= dda::common::kIpcEpochMaxBlocks, "every IPC barrier block needs an epoch word");
 
 #define DDA_FABRIC_MAXBLOCKS 256
 
@@ -76,11 +80,91 @@ inline size_t ddaFabricScratchSizing(int nRanks, int64_t overrideBytes, int64_t 
   return bytes;
 }
 
+// IPC scratch top down: staging banks 1 and 0 when banked, then the Simple / CE payload.
+constexpr size_t kDdaIpcStagingBankBytes = size_t{8} << 20;  // larger in-kernel staging runs unbanked
+static_assert(DDA_IPC_BUFFER_SIZE > 2 * kDdaIpcStagingBankBytes, "the staging banks must leave IPC payload scratch");
+
+// Device peer table entries: scratch bases, then the bank 0 and bank 1 bases at 240 and 248 MiB.
+constexpr int kDdaIpcStagingBankPeerIndex = kDdaNranks;
+constexpr int kDdaIpcPeerTableEntries = 3 * kDdaNranks;
+
+// What each rank publishes on the first bootstrap gather of fabric DDA init.
+struct DdaFabricInitInfo {
+  uint64_t scratchBytes; // 0: this rank cannot set up the fabric path
+  int32_t blocksCap;     // this rank's block cap (CU-derived, lowered by RCCL_DDA_FABRIC_MAXBLOCKS)
+  int32_t pad;
+};
+
+// The block count every rank launches, or 0 if all ranks must fall back.
+// A rank forces the fallback if it cannot set up the fabric path, publishes a
+// block cap below 1, or sizes its scratch differently from rank 0: peers write
+// into each other's scratch at offsets derived from their own size.
+// Every rank gets the same gathered infos, so every rank returns the same value.
+// *firstBadRank is the first rank that forced the fallback, else -1.
+inline int ddaFabricAgreedBlocks(const DdaFabricInitInfo* infos, int nRanks, int* firstBadRank) {
+  *firstBadRank = -1;
+  int nBlocks = 0;
+  for (int r = 0; r < nRanks; ++r) {
+    const DdaFabricInitInfo& info = infos[r];
+    if (info.scratchBytes == 0 || info.blocksCap < 1 || info.scratchBytes != infos[0].scratchBytes) {
+      *firstBadRank = r;
+      return 0;
+    }
+    if (r == 0 || info.blocksCap < nBlocks) nBlocks = info.blocksCap;
+  }
+  return nBlocks;
+}
+
 // Per-comm IPC barrier state stored in ncclComm::ddaIpcBarrierState.
 struct DdaIpcBarrierState {
   std::unique_ptr<dda::common::IpcGpuBarrierResources> resources;
   dda::common::IpcGpuBarrier barrierHost;
+  size_t scratchAllocBytes = 0;            // the whole IPC scratch, which fini frees
+  size_t stagingBankBytes = 0;             // set with stagingBankPeerPtrsDev, which gates banking
+  void* stagingBankPeerPtrsDev = nullptr;  // bank 0 then bank 1 peer bases inside ncclComm::ddaPeerPtrsDev; not owned
 };
+
+// RCCL_DDA_IPC_BANKED_SCRATCH: unset (-1) follows the arch table, 0 off, any other non-zero value on.
+inline bool ddaIpcBankedScratchWanted(int64_t param, bool archDefault) {
+  return param == -1 ? archDefault : param != 0;
+}
+
+// Simple / CE payload bytes: reserve the staging banks only when every rank agreed to bank.
+inline size_t ddaIpcPayloadBytes(size_t allocBytes, bool banked) {
+  return allocBytes - (banked ? 2 * kDdaIpcStagingBankBytes : 0);
+}
+
+// Base of staging bank 0 or 1, at the top of the scratch.
+inline size_t ddaIpcStagingBankOffset(size_t allocBytes, int bank) {
+  return ddaIpcPayloadBytes(allocBytes, /*banked=*/true) + static_cast<size_t>(bank) * kDdaIpcStagingBankBytes;
+}
+
+// For in-kernel staging only: a copy before the launch cannot read the device-side call count that picks the bank.
+inline bool ddaIpcCallBanked(const DdaIpcBarrierState* state, size_t footprintBytes) {
+  return state != nullptr && state->stagingBankPeerPtrsDev != nullptr && footprintBytes <= state->stagingBankBytes;
+}
+
+// The peer table an in-kernel staged call launches with: the staging bank table when it is banked, else ipcbuffs.
+template <typename T>
+inline T** ddaIpcStagingTable(const DdaIpcBarrierState* state, T** ipcbuffs, size_t footprintBytes, bool* banked) {
+  *banked = ddaIpcCallBanked(state, footprintBytes);
+  return *banked ? static_cast<T**>(state->stagingBankPeerPtrsDev) : ipcbuffs;
+}
+
+// The init ready gather also carries whether a rank wants banked scratch, so every rank banks or none does.
+inline int ddaIpcReadyWord(int ready, bool banked) {
+  return ready | (banked ? 1 << 8 : 0);
+}
+
+// The lowest ready level, and banked only when every rank wants it.
+inline void ddaIpcAgreeReadyWords(const int* words, int nRanks, int* ready, bool* banked) {
+  *ready = words[0] & 0xff;
+  *banked = true;
+  for (int r = 0; r < nRanks; ++r) {
+    *ready = std::min(*ready, words[r] & 0xff);
+    *banked = *banked && (words[r] >> 8) != 0;
+  }
+}
 
 // Per-comm fabric barrier state stored in ncclComm::ddaFabricBarrierState.
 struct DdaFabricBarrierState {
@@ -91,6 +175,26 @@ struct DdaFabricBarrierState {
 inline int ddaMaxNBlocksForScratch() {
   unsigned maxBlocks = DDA_IPC_MAXBLOCKS;
   return static_cast<int>(maxBlocks);
+}
+
+// Grid and block of the IPC Simple kernels for `count` elements of `typeSize` bytes.
+inline std::pair<dim3, dim3> ddaIpcSimpleGeom(size_t count, int typeSize) {
+  return dda::common::getGridAndBlockDims(count, typeSize, ddaMaxNBlocksForScratch());
+}
+
+// IPC Simple grid and block of a func call of totalBytes: the table's ddaIpcGeom rule, else `def`. Every rank derives
+// it from the same table and size, so block b pairs with block b of every peer in the barrier.
+inline std::pair<dim3, dim3> ddaIpcTunedGeom(const rcclArchThresholds* table, ncclFunc_t func, size_t totalBytes,
+                                             std::pair<dim3, dim3> def) {
+  const rcclDdaIpcGeomRule* rule = rcclDdaIpcGeomRuleFor(table, func, totalBytes);
+  if (rule == nullptr) {
+    return def;
+  }
+  const unsigned blocks = std::min<unsigned>(rule->blocks, static_cast<unsigned>(ddaMaxNBlocksForScratch()));
+  const unsigned threads = std::clamp<unsigned>(rule->threads / dda::common::kDdaThreadGranule *
+                                                  dda::common::kDdaThreadGranule,
+                                                dda::common::kDdaThreadGranule, dda::common::kDdaSimpleThreads);
+  return std::make_pair(dim3(blocks), dim3(threads));
 }
 
 struct DdaFabricMaxBlocksOverride {

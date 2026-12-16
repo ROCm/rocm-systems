@@ -22,6 +22,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <exception>
+#include <format>
 #include <functional>
 #include <hip/hip_runtime_api.h>
 #include <iostream>
@@ -115,7 +117,7 @@ static void
 hip_check(hipError_t err, const char *what)
 {
     if (err != hipSuccess) {
-        fatal(string{what} + " failed: " + hipGetErrorString(err));
+        fatal(format("{} failed: {}", what, hipGetErrorString(err)));
     }
 }
 
@@ -292,15 +294,17 @@ thread_function(int id, const SharedPools &pools)
 
     {
         lock_guard<mutex> guard{io_mutex};
-        cout << "Thread " << id << ": DONE (" << stats.submits << " submits, " << stats.submit_ok << " ok, "
-             << stats.completed << " completed, " << stats.bytes << " bytes; " << stats.registers << " reg, "
-             << stats.deregisters << " dereg, " << stats.syncs << " sync)" << endl;
+        cout << format(
+                    "Thread {}: DONE ({} submits, {} ok, {} completed, {} bytes; {} reg, {} dereg, {} sync)",
+                    id, stats.submits, stats.submit_ok, stats.completed, stats.bytes, stats.registers,
+                    stats.deregisters, stats.syncs)
+             << endl;
     }
 }
 
 int
 main()
-{
+try {
     // Security analyzers will be sad if you don't set umask 0077 before
     // creating temporary files.
     (void)umask(S_IRWXG | S_IRWXO);
@@ -380,14 +384,15 @@ main()
         hipFileHandleDeregister(fh);
         if (-1 == close(fd)) {
             lock_guard<mutex> guard{io_mutex};
-            cerr << "close() failed: " << strerror(errno) << endl;
+            cerr << format("close() failed: {}", strerror(errno)) << endl;
         }
     }
     (void)hipFileDriverClose();
 
-    cout << "TOTAL: " << g_submits.load() << " submits, " << g_submit_ok.load() << " ok, "
-         << g_completed.load() << " completed, " << g_bytes.load() << " bytes; " << g_registers.load()
-         << " reg, " << g_deregisters.load() << " dereg, " << g_syncs.load() << " sync" << endl;
+    cout << format("TOTAL: {} submits, {} ok, {} completed, {} bytes; {} reg, {} dereg, {} sync",
+                   g_submits.load(), g_submit_ok.load(), g_completed.load(), g_bytes.load(),
+                   g_registers.load(), g_deregisters.load(), g_syncs.load())
+         << endl;
 
     // Guard against a silent no-op pass: if not a single async op ever completed, the offload path
     // did no work and the run proves nothing.
@@ -398,4 +403,8 @@ main()
 
     cout << "DONE!" << endl;
     return 0;
+}
+catch (const exception &e) {
+    cerr << e.what() << '\n';
+    return EXIT_FAILURE;
 }
