@@ -59,5 +59,7 @@ RUA_GPU_TARGET_CMAKE_VARS="GPU_TARGETS"
 #                  call_tree.txt, dynstack.txt and asm/*.s into <dir> for
 #                  --call-tree; runs only when a commit is built, not for a
 #                  cached one. RUA_CALL_TREE_CMAKE_ARGS are added to that
-#                  build, RUA_CALL_TREE_LEGEND_HTML describes it on the
-#                  dashboard.
+#                  build; they may only make it keep files the call tree
+#                  reads, not change its code (its measurement is cached as
+#                  a plain build's). RUA_CALL_TREE_LEGEND_HTML describes it
+#                  on the dashboard.

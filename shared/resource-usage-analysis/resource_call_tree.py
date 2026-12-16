@@ -64,6 +64,9 @@ import shutil
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from resource_usage_diff import match_key_name  # noqa: E402
+
 ###############################################################################
 # Tools
 ###############################################################################
@@ -254,7 +257,10 @@ class Expr:
             return a >> b if b >= 0 else a << -b
         raise ValueError(f"unknown operator {op!r}")
 
-    def eval(self, resolve, node=None):
+    def eval(self, resolve, node=None, helpers=None):
+        """Value of the expression; resolve(symbol) gives a symbol's value,
+        helpers maps target-dependent function names (e.g. totalnumvgprs)
+        to a callable taking the evaluated arguments."""
         node = self.ast if node is None else node
         t = node[0]
         if t == "n":
@@ -262,12 +268,15 @@ class Expr:
         if t == "s":
             return resolve(node[1])
         if t == "u":
-            v = self.eval(resolve, node[2])
+            v = self.eval(resolve, node[2], helpers)
             return -v if node[1] == "-" else (~v if node[1] == "~" else int(not v))
         if t == "b":
-            a, b = self.eval(resolve, node[2]), self.eval(resolve, node[3])
+            a = self.eval(resolve, node[2], helpers)
+            b = self.eval(resolve, node[3], helpers)
             return self._binop(node[1], a, b)
-        name, args = node[1], [self.eval(resolve, a) for a in node[2]]
+        name, args = node[1], [self.eval(resolve, a, helpers) for a in node[2]]
+        if helpers and name in helpers:
+            return helpers[name](args)
         if name == "max":
             return max(args, default=0)
         if name == "or":
@@ -286,6 +295,10 @@ class Expr:
 ###############################################################################
 
 SET_RE = re.compile(r"^\s*\.set\s+([^,\s]+),\s*(.+?)\s*$")
+# e.g. .amdgcn_target "amdgcn-amd-amdhsa--gfx950:sramecc+:xnack-" or, in
+# newer LLVM, "amdgpu9.50-amd-amdhsa-unknown-gfx950"
+TARGET_RE = re.compile(r'^\s*\.amdgcn_target\s+"([^"]*)"')
+GFX_RE = re.compile(r"\bgfx[0-9a-f]+")
 KD_FIELDS = (
     "next_free_vgpr",
     "next_free_sgpr",
@@ -307,16 +320,51 @@ class AsmModel:
         self.sets = {}  # full symbol -> Expr
         self.funcs = collections.OrderedDict()  # canon fn -> {key: full symbol}
         self.kernels = collections.OrderedDict()  # canon kernel -> {kd field: text}
+        self.target = ""  # .amdgcn_target, if the assembly has one
         self._load()
         self._val = {}
         self._own = {}
+        gfx = GFX_RE.search(self.target)
+        if gfx:
+            # gfx908 is the one target with AGPRs in a bank of their own.
+            self.separate_agprs = gfx.group(0) == "gfx908"
+        else:
+            # Only gfx90a and later kernel descriptors have accum_offset (the
+            # start of the AGPRs in the shared register file); the targets
+            # without it and with AGPRs at all are gfx908.
+            self.separate_agprs = bool(self.kernels) and not any(
+                "accum_offset" in kd for kd in self.kernels.values()
+            )
+        self._helpers = {"totalnumvgprs": self._totalnumvgprs}
+
+    def total_vgprs(self, vgpr, agpr):
+        """VGPRs a wave allocates, which is what limits occupancy (LLVM's
+        getTotalNumVGPRs). From gfx90a on, AGPRs share the register file with
+        the arch VGPRs and start at the next multiple of 4 after them; gfx908
+        has a separate AGPR bank of the same size, so the larger of the two
+        counts."""
+        if not agpr:
+            return vgpr
+        if self.separate_agprs:
+            return max(vgpr, agpr)
+        return -(-vgpr // 4) * 4 + agpr
+
+    def _totalnumvgprs(self, args):
+        # The MC expression is totalnumvgprs(<AGPRs>, <VGPRs>).
+        if len(args) != 2:
+            return max(args, default=0)
+        return self.total_vgprs(args[1], args[0])
 
     def _load(self):
         kd = None
         key_re = re.compile(r"^(.*)\.(" + "|".join(KEYS) + r")$")
         with open(self.path, errors="replace") as f:
             for line in f:
-                if ".set" in line:
+                if ".amdgcn_target" in line:
+                    m = TARGET_RE.match(line)
+                    if m:
+                        self.target = m.group(1)
+                elif ".set" in line:
                     m = SET_RE.match(line)
                     if not m:
                         continue
@@ -354,7 +402,7 @@ class AsmModel:
         e = self.sets.get(sym)
         if e is None or sym in _stack:
             return 0
-        v = e.eval(lambda s: self.value(s, _stack + (sym,)))
+        v = e.eval(lambda s: self.value(s, _stack + (sym,)), helpers=self._helpers)
         self._val[sym] = v
         return v
 
@@ -365,7 +413,7 @@ class AsmModel:
             return 0
         k = (fn, key)
         if k not in self._own:
-            self._own[k] = self.sets[sym].eval(lambda s: 0)
+            self._own[k] = self.sets[sym].eval(lambda s: 0, helpers=self._helpers)
         return self._own[k]
 
     def total(self, fn, key):
@@ -398,15 +446,19 @@ class AsmModel:
         return fn not in self.funcs
 
     def kernel_total_vgpr(self, k):
-        v, a = self.total(k, "num_vgpr"), self.total(k, "num_agpr")
-        return (-(-v // 4) * 4 + a) if a else v
+        """The kernel descriptor's next_free_vgpr (what the hardware
+        allocates), else the same from the kernel's VGPR and AGPR totals."""
+        kd = self.kd_int(k, "next_free_vgpr")
+        if kd is not None:
+            return kd
+        return self.total_vgprs(self.total(k, "num_vgpr"), self.total(k, "num_agpr"))
 
     def kd_int(self, k, field):
         text = self.kernels.get(k, {}).get(field)
         if text is None:
             return None
         try:
-            return Expr(text).eval(lambda s: self.value(s))
+            return Expr(text).eval(lambda s: self.value(s), helpers=self._helpers)
         except ValueError:
             return None
 
@@ -637,22 +689,45 @@ def _kernel_row(m, k):
     }
 
 
+def pair_kernels(ka, kb):
+    """-> ([(name in A, name in B)], only in A, only in B). Kernels match by
+    name without the ".intern.<hash>" suffix internal-linkage kernels get
+    (resource_usage_diff.match_key_name: the hash changes with the build's
+    paths); by their exact name where that is ambiguous."""
+    ga, gb = collections.defaultdict(list), collections.defaultdict(list)
+    for k in ka:
+        ga[match_key_name(k)].append(k)
+    for k in kb:
+        gb[match_key_name(k)].append(k)
+    pairs, only_a, only_b = [], [], []
+    for key in dict.fromkeys(list(ga) + list(gb)):
+        la, lb = ga.get(key, []), gb.get(key, [])
+        if len(la) == 1 and len(lb) == 1:
+            pairs.append((la[0], lb[0]))
+            continue
+        pairs += [(k, k) for k in la if k in lb]
+        only_a += [k for k in la if k not in lb]
+        only_b += [k for k in lb if k not in la]
+    return pairs, only_a, only_b
+
+
 def cmd_diff(a):
     ma, mb = AsmModel(a.asm_a), AsmModel(a.asm_b)
     ka, kb = ma.select_kernels(a.kernel), mb.select_kernels(a.kernel)
-    names = [k for k in ka if k in set(kb)]
-    only_a = [k for k in ka if k not in set(kb)]
-    only_b = [k for k in kb if k not in set(ka)]
+    pairs, only_a, only_b = pair_kernels(ka, kb)
     dem = demangle_all(sorted(set(ka) | set(kb)))
     rows = []
-    for k in names:
-        ra, rb = _kernel_row(ma, k), _kernel_row(mb, k)
-        # Sort by the allocated VGPR file (arch VGPRs aligned to 4 + AGPRs),
-        # which is what limits occupancy: a change that moves registers from
-        # AGPRs to arch VGPRs can raise VGPR while lowering the allocation.
+    for k, k_b in pairs:
+        ra, rb = _kernel_row(ma, k), _kernel_row(mb, k_b)
+        # Sort by the allocated VGPRs (see AsmModel.total_vgprs), which is
+        # what limits occupancy: a change that moves registers from AGPRs to
+        # arch VGPRs can raise VGPR while lowering the allocation.
         rows.append((rb["alloc"] - ra["alloc"], k, ra, rb))
     rows.sort(key=lambda r: (r[0], r[1]))
-    print("dAlloc = change in allocated VGPRs (arch VGPRs aligned to 4 + AGPRs)")
+    print(
+        "dAlloc = change in allocated VGPRs (the kernel descriptor's next_free_vgpr: "
+        "arch VGPRs aligned to 4 + AGPRs from gfx90a on, the larger of the two on gfx908)"
+    )
     print(
         f"{'dAlloc':>6} {'Alloc':>9} {'VGPR':>9} {'AGPR':>7} {'SGPR':>9} {'scratch':>11} {'dyn':>5}  kernel"
     )

@@ -19,9 +19,12 @@ RCCL, whose device linker patches its dispatcher kernels after compiling)
 imports parse_lines()/FIELDS from it in its own collector; see README.md.
 
 Rows are written to --out. If --out already exists, its rows are loaded and
-updated: re-running with the same (arch, build-config, source_file, line,
-mangled_name) tuple replaces the existing row instead of duplicating it, so
-re-generating a build's numbers is idempotent.
+updated: the rows of every (arch, build-config, source_file, line,
+mangled_name) tuple this log has replace the existing rows of that tuple
+instead of being added to them, so re-generating a build's numbers is
+idempotent. Within one log, every occurrence is kept: a kernel defined in a
+header can be emitted by several translation units, each with its own
+resource usage.
 """
 
 import argparse
@@ -80,16 +83,22 @@ _VALID_SYMBOL_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.$]*$")
 # Some compiles (e.g. `--offload-device-only -S`, as RCCL's device linker
 # runs) print remarks with a "remark:" tag and the option name:
 #   <file>:<line>:<col>: remark:     VGPRs: 181 [-Rpass-analysis=kernel-resource-usage]
-# while its full `-x hip -c` objects print the bare form this parser reads:
+# and a compile of LLVM IR (a .bc or .ll input, which has no source manager)
+# puts the tag first:
+#   remark: <file>:<line>:<col>:     VGPRs: 181 [-Rpass-analysis=kernel-resource-usage]
+# while full `-x hip -c` objects print the bare form this parser reads:
 #   <file>:<line>:<col>:     VGPRs: 181
-# _normalize_line() rewrites the first form into the second.
+# _normalize_line() rewrites the first two forms into the third.
 _TAGGED_REMARK = re.compile(
     r"^(?P<loc>.*?:\d+:\d+): remark: (?P<rest>.*?)(?: \[-Rpass-analysis=[\w-]+\])?$"
+)
+_LEADING_TAG_REMARK = re.compile(
+    r"^remark: (?P<loc>.*?:\d+:\d+): (?P<rest>.*?)(?: \[-Rpass-analysis=[\w-]+\])?$"
 )
 
 
 def _normalize_line(line):
-    m = _TAGGED_REMARK.match(line)
+    m = _TAGGED_REMARK.match(line) or _LEADING_TAG_REMARK.match(line)
     return f"{m.group('loc')}: {m.group('rest')}" if m else line
 
 
@@ -221,21 +230,22 @@ def demangle_all(names):
     return dict(zip(names, demangled))
 
 
+def row_identity(r):
+    """What a re-run replaces. Not unique within one log: see the docstring."""
+    return (
+        r["arch"],
+        r["build_config"],
+        r["source_file"],
+        r["line"],
+        r["mangled_name"],
+    )
+
+
 def load_existing(csv_path: Path):
     if not csv_path.exists():
-        return {}
+        return []
     with open(csv_path, newline="") as f:
-        reader = csv.DictReader(f)
-        return {
-            (
-                r["arch"],
-                r["build_config"],
-                r["source_file"],
-                r["line"],
-                r["mangled_name"],
-            ): r
-            for r in reader
-        }
+        return list(csv.DictReader(f))
 
 
 def main():
@@ -283,7 +293,6 @@ def main():
     demangled = demangle_all(sorted({r["mangled_name"] for r in parsed}))
 
     prefixes = sorted({p for p in args.strip_prefix if p}, key=len, reverse=True)
-    existing = load_existing(args.out)
     for r in parsed:
         for prefix in prefixes:
             if r["source_file"].startswith(prefix):
@@ -295,14 +304,11 @@ def main():
         r["demangled_name"] = demangled.get(r["mangled_name"], r["mangled_name"])
         for col in FIELDS:
             r.setdefault(col, "")
-        key = (
-            args.arch,
-            args.build_config,
-            r["source_file"],
-            r["line"],
-            r["mangled_name"],
-        )
-        existing[key] = r
+    # Every occurrence in this log is kept; a re-run replaces the whole group
+    # of rows sharing an identity rather than one row of it (last-write-wins
+    # would keep only one of a header kernel's emissions, in log order).
+    replaced = {row_identity(r) for r in parsed}
+    kept = [r for r in load_existing(args.out) if row_identity(r) not in replaced]
 
     # Sort by demangled_name (not line number) within each source file so that
     # renaming/retyping kernels (e.g. AMOStandardTest<int> -> AMOStandardTest_int<...>)
@@ -310,7 +316,7 @@ def main():
     # so two CSVs from before/after a rename can be opened side-by-side and scrolled
     # in tandem without any cross-CSV matching logic.
     rows = sorted(
-        existing.values(),
+        kept + parsed,
         key=lambda r: (
             r["arch"],
             r["build_config"],

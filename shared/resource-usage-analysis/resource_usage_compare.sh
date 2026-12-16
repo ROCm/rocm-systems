@@ -466,13 +466,51 @@ _cache_key_suffix() {
   echo "-${tag%_}_$hash"
 }
 
-# The compiler cached measurements must have been made with: a ROCm upgrade
-# changes codegen, and would otherwise show up as a difference between a
-# cached base and a freshly built PR.
+# _compiler_id <command or path> -> "<real path> <first line of --version>".
+# The version comes from the command as named: e.g. amdclang++ is a link to
+# a multi-tool binary that only acts as clang++ under that name.
+_compiler_id() {
+  local c
+  c="$(command -v "$1" 2>/dev/null)" || return 0
+  echo "$(realpath "$c") $("$c" --version 2>/dev/null | head -n 1)"
+}
+
+# The compilers cached measurements must have been made with: a ROCm upgrade,
+# or a switch to another installed toolchain, changes codegen and would
+# otherwise show up as a difference between a cached base and a freshly built
+# PR. Which compiler a build ends up with is only known once it has
+# configured, so this covers what selects one: CMake's CC/CXX/HIPCXX, the
+# HIP_* variables hipcc reads, ROCm's clang++ (ROCM_PATH) and the
+# amdclang++/hipcc on PATH. The compilers a build did use are recorded as
+# well (_record_compilers), and a comparison warns when its sides' differ.
 _toolchain_id() {
-  local clangxx
-  clangxx="$(RUA_BUILD_DIR="" rua_find_llvm_tool clang++ 2>/dev/null)" || { echo none; return 0; }
-  echo "$(realpath "$clangxx") $("$clangxx" --version 2>/dev/null | head -n 1)"
+  local var val clangxx cmd
+  for var in CC CXX HIPCXX HIP_PATH HIP_CLANG_PATH; do
+    val="${!var:-}"
+    [[ -n "$val" ]] || continue
+    case "$var" in
+      HIP_*) echo "$var=$val" ;;
+      *)     echo "$var=$val $(_compiler_id "${val%% *}")" ;;
+    esac
+  done
+  if clangxx="$(RUA_BUILD_DIR="" rua_find_llvm_tool clang++ 2>/dev/null)"; then
+    _compiler_id "$clangxx"
+  fi
+  for cmd in amdclang++ hipcc; do
+    _compiler_id "$cmd"
+  done
+}
+
+# _record_compilers <build dir>: the compilers a CMake build was configured
+# with, one "<variable> <real path> <version>" line each.
+_record_compilers() {
+  local cache="$1/CMakeCache.txt" var c
+  [[ -f "$cache" ]] || return 0
+  for var in CMAKE_HIP_COMPILER CMAKE_CXX_COMPILER; do
+    c="$(sed -n -E "s/^$var:[A-Z]+=(.+)$/\\1/p" "$cache" | head -n 1)"
+    [[ -n "$c" ]] && echo "$var $(_compiler_id "$c")"
+  done
+  return 0
 }
 
 # _cache_meta -> what a cached measurement must have been made with.
@@ -532,10 +570,15 @@ _add_worktree() {
 }
 
 # Identifies what a cached call tree was produced from, so a stale one is
-# rejected instead of silently reused.
+# rejected instead of silently reused. RUA_CALL_TREE_CMAKE_ARGS are part of
+# it but not of the cache key: they may only make the build keep files the
+# call tree reads, not change its code, so a --call-tree build measures the
+# same as a plain one and both share one cached measurement.
 _call_tree_fingerprint() {
-  echo "rua-call-tree-1 $GPU_TARGET ${CALL_TREE_MATCH} ${RUA_CALL_TREE_FINGERPRINT}" |
-    sha256sum | cut -d' ' -f1
+  {
+    echo "rua-call-tree-1 $GPU_TARGET ${CALL_TREE_MATCH} ${RUA_CALL_TREE_FINGERPRINT}"
+    printf '%q ' "${RUA_CALL_TREE_CMAKE_ARGS[@]}"
+  } | sha256sum | cut -d' ' -f1
 }
 
 # _call_tree_state <cache_dir> -> "ok", "missing" or "stale"
@@ -556,6 +599,13 @@ call_tree_json() {
   return 0
 }
 
+# _close_lock: in a subshell of measure_commit, close its lock's descriptor,
+# so nothing started from here (e.g. a compiler cache server the build
+# launches) holds the lock after the measurement is done.
+_close_lock() {
+  [[ -z "${lock_fd:-}" ]] || exec {lock_fd}>&-
+}
+
 # measure_commit <commit> <sha> <extra_build_args> -> prints the commit's cache
 # directory (res-<key>.csv and any res-<key>@<variant>.csv are in it).
 measure_commit() {
@@ -565,6 +615,20 @@ measure_commit() {
   local build_dir="$BUILD_CACHE/${GPU_TARGET}-${CONFIG_LABEL}-${key}"
   local cache_dir="$RESULT_CACHE/${GPU_TARGET}-${CONFIG_LABEL}-${key}"
   local csv="$cache_dir/res-${key}.csv"
+
+  # One run at a time per measurement: another run comparing against the
+  # same uncached commit would otherwise build into, and delete, the same
+  # directories. Held until this function's subshell exits; _close_lock
+  # keeps it from processes the build may leave running.
+  local lock_fd=""
+  if command -v flock >/dev/null 2>&1; then
+    mkdir -p "$RESULT_CACHE"
+    exec {lock_fd}>"$RESULT_CACHE/.${GPU_TARGET}-${CONFIG_LABEL}-${key}.lock"
+    if ! flock -n "$lock_fd"; then
+      echo "  [$key] waiting for another run that is measuring it..." >&2
+      flock "$lock_fd"
+    fi
+  fi
 
   if [[ -f "$csv" && "$FORCE_REBUILD" == false ]]; then
     if [[ "$(cat "$cache_dir/meta" 2>/dev/null)" != "$(_cache_meta)" ]]; then
@@ -592,7 +656,7 @@ measure_commit() {
   trap _cleanup_worktree EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  _add_worktree "$worktree" "$commit"
+  ( _close_lock; _add_worktree "$worktree" "$commit" )
   local src="$worktree/$PROJECT_GIT_PREFIX"
   src="${src%/}"
 
@@ -615,6 +679,7 @@ measure_commit() {
   export RUA_BUILD_DIR="$build_dir" RUA_CACHE_DIR="$cache_dir" RUA_CSV="$csv"
   export RUA_BUILD_LOG="$cache_dir/build.log" RUA_SUMMARY_LOG="$cache_dir/resource_usage_summary.log"
   (
+    _close_lock
     cd "$build_dir"
     if declare -F rua_pre_build >/dev/null; then rua_pre_build >&2; fi
     # This function's stdout is captured by the caller -- the build log goes
@@ -635,7 +700,10 @@ measure_commit() {
     echo "         clang only), or was it all up to date from a cache like ccache?" >&2
   fi
 
+  _record_compilers "$build_dir" >"$cache_dir/compilers"
+
   (
+    _close_lock
     cd "$cache_dir"
     if declare -F rua_collect >/dev/null; then rua_collect; else rua_default_collect; fi
   ) >&2
@@ -647,7 +715,7 @@ measure_commit() {
     # Not as an `if` condition: errexit would be off inside the hook.
     local rc=0
     set +e
-    ( set -e; cd "$cache_dir/call-tree"; rua_call_tree "$cache_dir/call-tree" ) >&2
+    ( set -e; _close_lock; cd "$cache_dir/call-tree"; rua_call_tree "$cache_dir/call-tree" ) >&2
     rc=$?
     set -e
     if (( rc == 0 )) && [[ -f "$cache_dir/call-tree/call_tree.json" ]]; then
@@ -799,6 +867,15 @@ KEY_2="${SHA_2}$(_cache_key_suffix "$COMMIT2_EXTRA_ARGS")"
 CSV_2="$CACHE_2/res-${KEY_2}.csv"
 export RUA_KEY_2="$KEY_2" RUA_CACHE_DIR_2="$CACHE_2"
 [[ "$KEY_1" == "$KEY_2" ]] && echo "  note: both sides are the same build ($KEY_1)" >&2
+# The cache key can't see every way a build picks its compiler (see
+# _toolchain_id); what each build recorded can.
+if [[ -s "$CACHE_1/compilers" && -s "$CACHE_2/compilers" ]] &&
+   ! cmp -s "$CACHE_1/compilers" "$CACHE_2/compilers"; then
+  echo "  warning: the two sides were built with different compilers:" >&2
+  diff "$CACHE_1/compilers" "$CACHE_2/compilers" | sed -n 's/^\([<>]\)/    \1/p' >&2 || true
+  echo "  so differences between them can come from the compiler. Unless the extra" >&2
+  echo "  arguments chose them on purpose, --force-rebuild re-measures both sides." >&2
+fi
 
 OUTDIR="${OUTPUT_DIR:-$WORK_ROOT/reports/${GPU_TARGET}-${CONFIG_LABEL}-${KEY_1}-vs-${KEY_2}}"
 _prepare_outdir "$OUTDIR"

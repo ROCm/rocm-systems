@@ -39,6 +39,13 @@ part of NUMERIC_COLS/--sort-by. A baseline<->branch flip is still surfaced
 per kernel in the text report (and counted in the "kernels changed" summary)
 since a kernel gaining a dynamic stack is a real codegen change worth noticing
 even when register/spill counts don't move.
+
+An empty value is unknown, not 0: resource_usage_to_csv.py drops a remark
+field it finds corrupted, and a project's collector may not have every
+column for every kernel. When a kernel present on both sides has a value on
+one side only, its <Column>_delta is empty and the reports say the change is
+unknown. Empty on both sides (e.g. AGPRs on a target without them) is no
+change.
 """
 
 import argparse
@@ -90,6 +97,8 @@ OCC_LABEL = "Occupancy [waves/SIMD]"
 # occurrence). Tracked separately as a flip (False<->True) per kernel instead.
 DYNAMIC_STACK_COL = "DynamicStack"
 
+UNKNOWN_NOTE = "(unknown: no value on one side)"
+
 COLOR_GOOD = "#2ca02c"
 COLOR_BAD = "#d62728"
 COLOR_NEUTRAL = "#9aa5b1"
@@ -104,11 +113,11 @@ COLOR_STRIPE = "#f2f2f2"
 # added-in-branch whenever it recompiles with a different hash -- which was
 # silently excluding most kernels from the diff (and could hide a real
 # regression in one of them). Strip the suffix before using it as the match key.
-_INTERN_SUFFIX_RE = re.compile(r"\.intern\.[0-9a-f]+$")
+INTERN_SUFFIX_RE = re.compile(r"\.intern\.[0-9a-f]+$")
 
 
 def match_key_name(mangled_name):
-    return _INTERN_SUFFIX_RE.sub("", mangled_name)
+    return INTERN_SUFFIX_RE.sub("", mangled_name)
 
 
 def load(path: Path):
@@ -135,8 +144,36 @@ def to_num(v):
         return 0
 
 
-def metric_tuple(r):
-    return tuple(to_num(r[col]) for col in NUMERIC_COLS)
+def num_or_none(v):
+    """int(v), or None for a value the CSV doesn't have."""
+    try:
+        return int(v)
+    except (ValueError, TypeError):
+        return None
+
+
+def delta_of(r, col):
+    """A diff row's <col>_delta as an int, or None when it is unknown."""
+    d = r[f"{col}_delta"]
+    return None if d == "" else int(d)
+
+
+def pairing_key(r):
+    """Orders a name's occurrences for pairing: every metric, then
+    DynamicStack, so identical occurrences pair up whatever their order."""
+    return tuple(to_num(r[col]) for col in NUMERIC_COLS) + (
+        r.get(DYNAMIC_STACK_COL, ""),
+    )
+
+
+def _delta(status, bv, nv):
+    if status != "common":
+        return (nv or 0) - (bv or 0)
+    if bv is None and nv is None:
+        return 0
+    if bv is None or nv is None:
+        return ""  # a value on one side only: unknown
+    return nv - bv
 
 
 def short_commit(commit, sha_len=10):
@@ -169,13 +206,14 @@ def select_pinned(ordered, match_re):
 
 def build_diff_rows(baseline, branch):
     """Compare occurrences of each (arch, build_config, mangled_name) key as a
-    multiset: sort each side's occurrences by their full metric tuple and pair
-    them up positionally. This is order-invariant (unlike matching by emission
-    order/line position, which -fgpu-rdc doesn't guarantee is stable across
-    builds) and, for the common case of a single occurrence, reduces to a plain
-    one-to-one comparison. When occurrence counts differ between baseline and
-    branch, that is surfaced explicitly via count_mismatch/occurrence_count_*
-    rather than silently comparing an arbitrary pair.
+    multiset: sort each side's occurrences by their full metric tuple (then
+    DynamicStack) and pair them up positionally. This is order-invariant
+    (unlike matching by emission order/line position, which -fgpu-rdc doesn't
+    guarantee is stable across builds) and, for the common case of a single
+    occurrence, reduces to a plain one-to-one comparison. When occurrence
+    counts differ between baseline and branch, that is surfaced explicitly via
+    count_mismatch/occurrence_count_* rather than silently comparing an
+    arbitrary pair.
     """
     # Sorted, not a bare set iteration: str hashing is randomized per-process
     # (PYTHONHASHSEED), so iterating a set of string-keyed tuples gives a
@@ -187,8 +225,8 @@ def build_diff_rows(baseline, branch):
     all_keys = sorted(set(baseline) | set(branch))
     diff_rows = []
     for key in all_keys:
-        b_rows = sorted(baseline.get(key, []), key=metric_tuple)
-        n_rows = sorted(branch.get(key, []), key=metric_tuple)
+        b_rows = sorted(baseline.get(key, []), key=pairing_key)
+        n_rows = sorted(branch.get(key, []), key=pairing_key)
         nb, nn = len(b_rows), len(n_rows)
         count_mismatch = nb != nn
         for i in range(max(nb, nn)):
@@ -206,11 +244,11 @@ def build_diff_rows(baseline, branch):
                 "count_mismatch": count_mismatch,
             }
             for col in NUMERIC_COLS:
-                bv = to_num(b[col]) if b else 0
-                nv = to_num(n[col]) if n else 0
-                row[f"{col}_baseline"] = bv if b else ""
-                row[f"{col}_branch"] = nv if n else ""
-                row[f"{col}_delta"] = nv - bv
+                bv = num_or_none(b[col]) if b else None
+                nv = num_or_none(n[col]) if n else None
+                row[f"{col}_baseline"] = "" if bv is None else bv
+                row[f"{col}_branch"] = "" if nv is None else nv
+                row[f"{col}_delta"] = _delta(status, bv, nv)
             ds_baseline = b.get(DYNAMIC_STACK_COL, "") if b else ""
             ds_branch = n.get(DYNAMIC_STACK_COL, "") if n else ""
             row["DynamicStack_baseline"] = ds_baseline
@@ -241,7 +279,9 @@ def write_csv(diff_rows, out_path, sort_by):
         "DynamicStack_changed",
     ]
 
-    ordered = sorted(diff_rows, key=lambda r: abs(r[f"{sort_by}_delta"]), reverse=True)
+    ordered = sorted(
+        diff_rows, key=lambda r: abs(delta_of(r, sort_by) or 0), reverse=True
+    )
     with open(out_path, "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=out_fields)
         writer.writeheader()
@@ -251,8 +291,8 @@ def write_csv(diff_rows, out_path, sort_by):
 
 
 def print_kernel_block(r, sort_by, sort_label):
-    d = r[f"{sort_by}_delta"]
-    sign = "+" if d > 0 else ""
+    d = delta_of(r, sort_by)
+    head = f"{'?':>5}" if d is None else f"{'+' if d > 0 else ''}{d:>5}"
     status_note = f"  [{r['status']} vs baseline]" if r["status"] != "common" else ""
     if r.get("count_mismatch"):
         status_note += (
@@ -261,29 +301,32 @@ def print_kernel_block(r, sort_by, sort_label):
             f"a different number of times, comparison below is a best-effort pairing]"
         )
     print(
-        f"\n  {sign}{d:>5} {sort_label}  {r['arch']}/{r['build_config']}  {r['demangled_name']}{status_note}"
+        f"\n  {head} {sort_label}  {r['arch']}/{r['build_config']}  {r['demangled_name']}{status_note}"
     )
     printed_any = False
     for col in REPORT_COLS:
-        delta = r[f"{col}_delta"]
+        delta = delta_of(r, col)
         if delta == 0:
             continue
         bv, nv = r[f"{col}_baseline"], r[f"{col}_branch"]
         if bv == 0 and nv == 0:
             continue
-        csign = "+" if delta > 0 else ""
         bv_disp = "-" if bv == "" else bv
         nv_disp = "-" if nv == "" else nv
-        print(
-            f"      {RESOURCE_LABELS[col]:22s} {bv_disp:>5} -> {nv_disp:<5} ({csign}{delta})"
+        change = (
+            UNKNOWN_NOTE if delta is None else f"({'+' if delta > 0 else ''}{delta})"
         )
+        print(f"      {RESOURCE_LABELS[col]:22s} {bv_disp:>5} -> {nv_disp:<5} {change}")
         printed_any = True
-    occ_delta = r[f"{OCC_COL}_delta"]
+    occ_delta = delta_of(r, OCC_COL)
     if occ_delta != 0:
         ob, on = r[f"{OCC_COL}_baseline"], r[f"{OCC_COL}_branch"]
         ob_disp = "-" if ob == "" else ob
         on_disp = "-" if on == "" else on
-        direction = "DECREASED (worse)" if occ_delta < 0 else "INCREASED (better)"
+        if occ_delta is None:
+            direction = UNKNOWN_NOTE
+        else:
+            direction = "DECREASED (worse)" if occ_delta < 0 else "INCREASED (better)"
         print(f"      {OCC_LABEL:22s} {ob_disp:>5} -> {on_disp:<5} {direction}")
         printed_any = True
     if r.get("DynamicStack_changed"):
@@ -299,22 +342,20 @@ def print_kernel_block(r, sort_by, sort_label):
 
 def print_report(ordered, sort_by, top_n, match_re=None):
     sort_label = RESOURCE_LABELS.get(sort_by, OCC_LABEL)
-    resource_changed = [
-        r for r in ordered if r["status"] == "common" and r[f"{sort_by}_delta"] != 0
-    ]
+    common = [r for r in ordered if r["status"] == "common"]
+    resource_changed = [r for r in common if delta_of(r, sort_by)]
+    unknown = [r for r in common if delta_of(r, sort_by) is None]
     dynamic_stack_only = [
-        r
-        for r in ordered
-        if r["status"] == "common"
-        and r[f"{sort_by}_delta"] == 0
-        and r.get("DynamicStack_changed")
+        r for r in common if delta_of(r, sort_by) == 0 and r.get("DynamicStack_changed")
     ]
     added = [r for r in ordered if r["status"] == "added"]
     removed = [r for r in ordered if r["status"] == "removed"]
     print(
         f"{len(resource_changed)} kernels changed {sort_label}, "
         f"{len(dynamic_stack_only)} only flipped dynamic-stack usage, "
-        f"{len(added)} added, {len(removed)} removed\n"
+        f"{len(added)} added, {len(removed)} removed"
+        + (f", {len(unknown)} with an unknown {sort_label} change" if unknown else "")
+        + "\n"
     )
 
     print(
@@ -343,14 +384,25 @@ def print_report(ordered, sort_by, top_n, match_re=None):
         for r in remaining[:top_n]:
             print_kernel_block(r, sort_by, sort_label)
     else:
-        print(
-            f"No non-zero {sort_label} deltas found in common kernels; see dynamic-stack summary above if applicable."
-        )
+        print(f"No non-zero {sort_label} deltas found in common kernels.")
 
-    if dynamic_stack_only:
-        print(
-            f"\n{len(dynamic_stack_only)} kernel(s) only flipped dynamic-stack state without a {sort_label} delta."
-        )
+    def more_blocks(rows, title):
+        rows = [r for r in rows if row_key(r) not in pinned_keys]
+        if rows:
+            shown = f"first {top_n} of " if len(rows) > top_n else ""
+            print(f"\n{title} ({shown}{len(rows)}):")
+            for r in rows[:top_n]:
+                print_kernel_block(r, sort_by, sort_label)
+
+    more_blocks(
+        unknown,
+        f"Kernels whose {sort_label} change is unknown, with a value on one side "
+        f"only (a corrupted remark field was dropped, or the collector had none)",
+    )
+    more_blocks(
+        dynamic_stack_only,
+        f"Kernels that flipped dynamic-stack usage without a {sort_label} change",
+    )
 
 
 def wrap_label(row, width=42, pinned=False):
@@ -383,9 +435,7 @@ def make_chart(
     pinned = select_pinned(common, match_re)
     pinned_keys = {row_key(r) for r in pinned}
     remaining = [
-        r
-        for r in common
-        if r[f"{sort_by}_delta"] != 0 and row_key(r) not in pinned_keys
+        r for r in common if delta_of(r, sort_by) and row_key(r) not in pinned_keys
     ]
     changed = pinned + remaining[:top_n]
     if not changed:
@@ -411,7 +461,7 @@ def make_chart(
     # unchanged-but-nonzero resource is still worth showing for it.
     def col_active(c):
         for r in changed:
-            if r[f"{c}_delta"] != 0:
+            if delta_of(r, c) != 0:  # changed, or unknown
                 return True
             if row_key(r) in pinned_keys and (r[f"{c}_baseline"] or r[f"{c}_branch"]):
                 return True
@@ -451,7 +501,15 @@ def make_chart(
     for ax, col in zip(axes, panels):
         bvals = [r[f"{col}_baseline"] or 0 for r in changed]
         nvals = [r[f"{col}_branch"] or 0 for r in changed]
-        deltas = [r[f"{col}_delta"] for r in changed]
+        # An unknown change (a value on one side only) is drawn neutral.
+        deltas = [delta_of(r, col) or 0 for r in changed]
+        shown = [
+            "→".join(
+                "?" if v == "" else str(v)
+                for v in (r[f"{col}_baseline"], r[f"{col}_branch"])
+            )
+            for r in changed
+        ]
         if col == OCC_COL:
             colors = [
                 COLOR_GOOD if d > 0 else COLOR_BAD if d < 0 else COLOR_NEUTRAL
@@ -491,7 +549,7 @@ def make_chart(
             ax.text(
                 max(bv, nv) + xmax * 0.03,
                 i,
-                f"{bv}→{nv}",
+                shown[i],
                 va="center",
                 fontsize=7.5,
                 color="#333333",

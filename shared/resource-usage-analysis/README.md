@@ -94,11 +94,16 @@ arguments, so the same commit built two ways never collides.
 - **Caching:** measurements are cached per (GPU target, build config, commit,
   extra arguments), so comparing a PR against a cached base only builds the
   PR. A cached measurement is redone automatically when it was made with
-  another compiler (e.g. after a ROCm upgrade), another version of these
-  tools, or another `RUA_COLLECT_VERSION`. It is not redone when a build
+  another compiler (e.g. after a ROCm upgrade, or with `CXX`, `HIPCXX`,
+  `ROCM_PATH` or `PATH` pointing at another toolchain), another version of
+  these tools, or another `RUA_COLLECT_VERSION`. Each measurement also
+  records the compilers its CMake build used, and a comparison warns when
+  its two sides' differ. A measurement is not redone when a build
   config script changes; pass `--force-rebuild` after editing one. Also use
   `--force-rebuild` for a real before/after decision when the device code
   goes through LTO, whose codegen can differ slightly from build to build.
+  Runs that need the same uncached measurement at the same time take turns
+  (`flock`): the second waits, then reuses what the first measured.
 
 Requirements: bash, git (2.35+ for sparse worktrees), python3 (standard library; matplotlib only
 for PNG charts), CMake for the default build config, and a ROCm clang that
@@ -163,7 +168,7 @@ command in it stops the run. While it is sourced, `RUA_HOME`,
 | `RUA_SUBMODULES` | `false` | Check out git submodules in each worktree |
 | `RUA_DASHBOARD_NOTES_HTML` | none | HTML fragment added to the dashboard notes |
 | `RUA_COLLECT_VERSION` | none | Bump to invalidate cached measurements after changing the collector |
-| `RUA_CALL_TREE_CMAKE_ARGS` | none | Extra cmake arguments for `--call-tree` builds |
+| `RUA_CALL_TREE_CMAKE_ARGS` | none | Extra cmake arguments for `--call-tree` builds. They may only make the build keep files the call tree reads (e.g. assembly), not change its code: a `--call-tree` build and a plain one share a cached measurement |
 | `RUA_CALL_TREE_FINGERPRINT` | none | Anything else a cached call tree depends on (e.g. a probe file's hash) |
 | `RUA_CALL_TREE_LEGEND_HTML` | generic text | HTML describing the call-tree section |
 

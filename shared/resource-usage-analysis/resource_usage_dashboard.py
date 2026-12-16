@@ -45,6 +45,13 @@ OCC_LABEL = rud.OCC_LABEL
 to_num = rud.to_num
 
 
+def script_json(obj):
+    """JSON to embed in a <script> element. '<' only occurs inside JSON
+    strings, where \\u003c means the same, so no value (e.g. a demangled
+    name from a CSV) can close the element or open a comment in it."""
+    return json.dumps(obj, separators=(",", ":")).replace("<", "\\u003c")
+
+
 def load_kernels(csv_path: Path):
     with open(csv_path, newline="") as f:
         return list(csv.DictReader(f))
@@ -53,7 +60,8 @@ def load_kernels(csv_path: Path):
 def compute_stats(rows):
     stats = {"kernel_count": len(rows)}
     for col in NUMERIC_COLS:
-        vals = [to_num(r.get(col, 0)) for r in rows]
+        # Kernels without a value (see resource_usage_diff.py) are left out.
+        vals = [v for v in (rud.num_or_none(r.get(col)) for r in rows) if v is not None]
         stats[col] = {
             "max": max(vals) if vals else 0,
             "avg": round(sum(vals) / len(vals), 1) if vals else 0,
@@ -229,6 +237,7 @@ const STATS_HTML_BY_COMMIT = {stats_html_by_commit_json};
 const METRICS = {metrics_json};
 const OCC_COL = "{occ_col}";
 const COLOR_GOOD = "{color_good}", COLOR_BAD = "{color_bad}", COLOR_NEUTRAL = "#3a3f44";
+const COLOR_UNKNOWN = "#8a8780";
 const DIFF_ROWS = {diff_rows_json};
 
 function toNum(v) {{ const n = parseInt(v, 10); return isNaN(n) ? 0 : n; }}
@@ -315,15 +324,20 @@ setActiveCommit(activeCommit);
 if (DIFF_ROWS.length) {{
   let diffMetric = METRICS[0].key;
   // diffSort.key: "name" | "status" | "delta:<metric>" (|change|, sign ignored)
+  //               | "dynstack" (flips first)
   let diffSort = {{ key: "delta:" + diffMetric, desc: true }};
   const DIFF_COLUMNS = ["demangled_name", "status"];
   const DIFF_HEAD_LABELS = ["Kernel", "Status"];
-  const DIFF_SORT_KEYS = ["name", "status", ...METRICS.map(m => "delta:" + m.key)];
-  const DIFF_ALL_LABELS = [...DIFF_HEAD_LABELS, ...METRICS.map(m => m.label)];
+  const DIFF_SORT_KEYS = ["name", "status", ...METRICS.map(m => "delta:" + m.key), "dynstack"];
+  const DIFF_ALL_LABELS = [...DIFF_HEAD_LABELS, ...METRICS.map(m => m.label), "Dyn. Stack"];
+  const stackFlipped = r => r.DynamicStack_changed === "True";
+  // A kernel on both sides with this metric on one side only: its change is unknown.
+  const unknownDelta = (r, m) => r.status === "common" && r[m + "_delta"] === "";
 
   function diffSortValue(r, key) {{
     if (key === "name") return r.demangled_name;
     if (key === "status") return r.status;
+    if (key === "dynstack") return stackFlipped(r) ? 1 : 0;
     const [kind, m] = key.split(":");
     return Math.abs(toNum(r[m + "_delta"]));  // magnitude of change, sign ignored
   }}
@@ -348,7 +362,9 @@ if (DIFF_ROWS.length) {{
     DIFF_SORT_KEYS.forEach((key, i) => {{
       const th = document.createElement("th");
       th.textContent = DIFF_ALL_LABELS[i];
-      th.title = i < 2 ? "Click to sort" : "Click to sort by size of change (sign ignored); click again to reverse";
+      th.title = i < 2 ? "Click to sort"
+        : key === "dynstack" ? "Click to sort dynamic-stack changes first; click again to reverse"
+        : "Click to sort by size of change (sign ignored); click again to reverse";
       th.addEventListener("click", () => {{
         if (diffSort.key === key) diffSort.desc = !diffSort.desc;
         else diffSort = {{ key, desc: key !== "name" && key !== "status" ? true : false }};
@@ -369,13 +385,28 @@ if (DIFF_ROWS.length) {{
     }});
 
     const changed = rows.filter(r => r.status === "common" && toNum(r[diffMetric + "_delta"]) !== 0);
+    const flips = rows.filter(stackFlipped);
+    const unknown = rows.filter(r => unknownDelta(r, diffMetric));
     const added = rows.filter(r => r.status === "added");
     const removed = rows.filter(r => r.status === "removed");
     document.getElementById("diffSummary").textContent =
-      `${{changed.length}} changed, ${{added.length}} added, ${{removed.length}} removed (of ${{rows.length}} shown)`;
+      `${{changed.length}} changed, ${{flips.length}} dynamic-stack ` +
+      `${{flips.length === 1 ? "change" : "changes"}}, ${{added.length}} added, ` +
+      `${{removed.length}} removed` +
+      (unknown.length ? `, ${{unknown.length}} unknown (a value on one side only)` : "") +
+      ` (of ${{rows.length}} shown)`;
 
     const tbody = document.querySelector("#diffTable tbody");
     tbody.textContent = "";
+    const cell = (tr, text, title, color) => {{
+      const td = document.createElement("td");
+      td.textContent = text;
+      td.title = title;
+      td.style.backgroundColor = color;
+      td.style.color = "#fff";
+      td.style.fontWeight = "600";
+      tr.appendChild(td);
+    }};
     for (const r of rows) {{
       const tr = document.createElement("tr");
       const nameTd = document.createElement("td"); nameTd.textContent = r.demangled_name; tr.appendChild(nameTd);
@@ -383,15 +414,21 @@ if (DIFF_ROWS.length) {{
       for (const m of METRICS) {{
         const bv = r[m.key + "_baseline"] || "-";
         const nv = r[m.key + "_branch"] || "-";
+        if (unknownDelta(r, m.key)) {{
+          cell(tr, `${{nv}} (?)`, `${{bv}} → ${{nv}}: no value on one side, so the change is unknown`,
+               COLOR_UNKNOWN);
+          continue;
+        }}
         const delta = toNum(r[m.key + "_delta"]);
         const sign = delta > 0 ? "+" : "";
-        const td = document.createElement("td");
-        td.textContent = `${{nv}} (${{sign}}${{delta}})`;
-        td.title = `${{bv}} → ${{nv}}`;
-        td.style.backgroundColor = deltaColor(m.key, delta);
-        td.style.color = "#fff";
-        td.style.fontWeight = "600";
-        tr.appendChild(td);
+        cell(tr, `${{nv}} (${{sign}}${{delta}})`, `${{bv}} → ${{nv}}`, deltaColor(m.key, delta));
+      }}
+      const sb = r.DynamicStack_baseline || "-", sn = r.DynamicStack_branch || "-";
+      if (stackFlipped(r)) {{
+        cell(tr, `${{sb}} → ${{sn}}`, sn === "True" ? "gained a dynamic stack" : "lost its dynamic stack",
+             sn === "True" ? COLOR_BAD : COLOR_GOOD);
+      }} else {{
+        cell(tr, r.status === "removed" ? sb : sn, `${{sb}} → ${{sn}}`, COLOR_NEUTRAL);
       }}
       tbody.appendChild(tr);
     }}
@@ -416,7 +453,7 @@ def render_comparison_section(diff_rows, baseline_commit, branch_commit):
     return f"""
   <section class="comparison-section">
     <h2>Baseline vs Branch &mdash; {html.escape(rud.short_commit(baseline_commit, 12))} &rarr; {html.escape(rud.short_commit(branch_commit, 12))}</h2>
-    <p class="legend">Each cell shows the branch value with &Delta; from baseline; background: green = improved, red = regressed, gray = unchanged (lower is better except Occupancy, where higher is better). Click a column header to sort by the size of that metric's change (branch &minus; baseline, sign ignored, so &minus;8 ranks above +6); a second click reverses the order. The dropdown does the same for the chosen metric.</p>
+    <p class="legend">Each cell shows the branch value with &Delta; from baseline; background: green = improved, red = regressed, gray = unchanged (lower is better except Occupancy, where higher is better). Click a column header to sort by the size of that metric's change (branch &minus; baseline, sign ignored, so &minus;8 ranks above +6); a second click reverses the order. The dropdown does the same for the chosen metric. <strong>Dyn. Stack</strong> is red when a kernel gains a dynamic stack and green when it loses one. <strong>?</strong> marks a metric a kernel has on one side only (the CSV has no value on the other), so its change is unknown.</p>
     <div class="controls">
       <label for="diffMetricPicker">Rank by |&Delta;| of:</label>
       <select id="diffMetricPicker"></select>
@@ -453,9 +490,11 @@ def render_commit_toggle(baseline_commit, branch_commit):
 CALL_TREE_SECTION_HTML = """
   <section class="call-tree-section">
     <h2>Call tree</h2>
-    <p class="legend">__CT_LEGEND__ <strong>Alloc</strong> = arch VGPRs rounded up to 4 + AGPRs, the
-    register-file footprint that limits occupancy, so a kernel can trade AGPRs for VGPRs and still
-    shrink. Click a row to see its call tree and why it needs a dynamic stack.</p>
+    <p class="legend">__CT_LEGEND__ <strong>Alloc</strong> = the VGPRs a wave allocates (the kernel
+    descriptor's next_free_vgpr), which is what limits occupancy: from gfx90a on, AGPRs share the
+    register file, so it is the arch VGPRs rounded up to 4 plus the AGPRs; gfx908 has a separate
+    AGPR bank, so it is the larger of the two. A kernel can move registers between VGPRs and AGPRs
+    and still shrink. Click a row to see its call tree and why it needs a dynamic stack.</p>
     <div id="ctStats"></div>
     <div class="controls">
       <input type="text" id="ctSearchBox" placeholder="Filter by kernel name...">
@@ -532,17 +571,26 @@ const METRICS = [
   {key: "sgpr", label: "SGPR"}, {key: "scratch", label: "Scratch [B]"}, {key: "dyn", label: "Dyn. stack"},
 ];
 
-const KMAP = new Map();   // mangled kernel -> {baseline?: row, branch?: row}
+// Internal-linkage kernels end in ".intern.<hash>", and the hash changes with
+// the build's paths: match the two sides without it (as resource_usage_diff.py
+// does), by the full name only where that is ambiguous. Each side's own name
+// (row.m) is what its funcs/dynstack are keyed by.
+const INTERN_RE = new RegExp(__INTERN_RE__);
+const mkey = m => m.replace(INTERN_RE, "");
+const KMAP = new Map();   // match key -> {baseline?: row, branch?: row}
 const DYN = {};           // side -> mangled kernel -> dynstack entry
 for (const s of SIDES) {
+  const n = new Map();
+  for (const k of CT[s].kernels) n.set(mkey(k.m), (n.get(mkey(k.m)) || 0) + 1);
   for (const k of CT[s].kernels) {
-    if (!KMAP.has(k.m)) KMAP.set(k.m, {});
-    KMAP.get(k.m)[s] = k;
+    const key = n.get(mkey(k.m)) === 1 ? mkey(k.m) : k.m;
+    if (!KMAP.has(key)) KMAP.set(key, {});
+    KMAP.get(key)[s] = k;
   }
   DYN[s] = new Map(CT[s].dynstack.map(e => [e.kernel, e]));
 }
 const dname = (s, m) => (CT[s].funcs[m] || {}).d || m;
-const kname = m => { const e = KMAP.get(m); return dname(e.branch ? "branch" : "baseline", m); };
+const kname = e => e.branch ? dname("branch", e.branch.m) : dname("baseline", e.baseline.m);
 const peakOf = (s, k) => k.peak_path.length > 1 ? dname(s, k.peak_path[k.peak_path.length - 1]) : "(kernel body)";
 const shortName = (n, w) => n.length <= w ? n : n.slice(0, w - 1) + "…";
 function el(tag, cls, text) {
@@ -582,8 +630,8 @@ function statCards() {
 }
 
 // ---- kernel table ----------------------------------------------------------
-const ROWS = [...KMAP.entries()].map(([m, e]) => ({
-  m, name: kname(m), b: e.baseline, n: e.branch,
+const ROWS = [...KMAP.entries()].map(([key, e]) => ({
+  key, name: kname(e), b: e.baseline, n: e.branch,
   status: !TWO ? "single" : e.baseline && e.branch ? "common" : e.branch ? "added" : "removed",
 }));
 const delta = (r, key) => (r.b && r.n) ? r.n[key] - r.b[key] : 0;
@@ -628,7 +676,7 @@ function renderTable() {
   tbody.textContent = "";
   for (const r of rows) {
     const tr = el("tr");
-    if (r.m === selected) tr.classList.add("selected");
+    if (r.key === selected) tr.classList.add("selected");
     const nm = el("td", "", r.name + (r.status === "added" ? "  [added]" : r.status === "removed" ? "  [removed]" : ""));
     tr.append(nm);
     for (const mt of METRICS) {
@@ -652,7 +700,7 @@ function renderTable() {
     const peak = TWO && pa && pn && pa !== pn ? `${pa}  →  ${pn}` : (pn || pa);
     const ptd = el("td", "peak", peak); ptd.title = peak;
     tr.append(ptd);
-    tr.addEventListener("click", () => { selected = r.m; renderTable(); renderDetail(); });
+    tr.addEventListener("click", () => { selected = r.key; renderTable(); renderDetail(); });
     tbody.append(tr);
   }
   document.querySelectorAll("#ctTable thead th").forEach((th, i) => {
@@ -663,6 +711,7 @@ function renderTable() {
 }
 
 // ---- call tree ---------------------------------------------------------------
+// Functions reachable from root, without any .intern.<hash> suffix.
 function reachable(s, root) {
   const seen = new Set(), stack = [root];
   while (stack.length) {
@@ -671,7 +720,7 @@ function reachable(s, root) {
     seen.add(f);
     for (const c of (CT[s].funcs[f] || {c: []}).c) stack.push(c);
   }
-  return seen;
+  return new Set([...seen].map(mkey));
 }
 
 function nodeRow(s, fn, ctx, cyc, hasKids) {
@@ -693,7 +742,7 @@ function nodeRow(s, fn, ctx, cyc, hasKids) {
   const nm = el("span", "nm", f.d);
   nm.title = f.d + "\n" + fn;
   for (const fl of f.fl) nm.append(el("span", "badge " + fl, fl));
-  if (ctx.other && !ctx.other.has(fn)) {
+  if (ctx.other && !ctx.other.has(mkey(fn))) {
     const b = el("span", "badge " + (s === "branch" ? "new" : "gone"), s === "branch" ? "new" : "gone");
     b.title = s === "branch" ? "not called (non-inlined) from this kernel in the baseline"
                              : "no longer called (non-inlined) from this kernel in the branch";
@@ -785,7 +834,7 @@ function renderDetail() {
   if (!selected) return;
   const e = KMAP.get(selected);
   const head = el("div", "ct-detail-head");
-  head.append(el("h3", "", kname(selected)));
+  head.append(el("h3", "", kname(e)));
   const exp = el("button", "", "Expand all");
   exp.addEventListener("click", () => { view.expandAll = true; renderDetail(); view.expandAll = false; });
   const col = el("button", "", "Collapse to peak path");
@@ -804,16 +853,16 @@ function renderDetail() {
     c.append(el("h4", "", `${s === "baseline" ? "Baseline" : "Branch"} (${CT.labels[s]})`));
     if (!k) { c.append(el("div", "why", "kernel not present")); cols.append(c); continue; }
     c.append(el("div", "totals",
-      `Alloc ${k.alloc} (VGPR ${k.vgpr} + AGPR ${k.agpr})  ·  SGPR ${k.sgpr}  ·  ` +
+      `Alloc ${k.alloc} (VGPR ${k.vgpr}, AGPR ${k.agpr})  ·  SGPR ${k.sgpr}  ·  ` +
       `scratch ${k.scratch} B/lane  ·  dynamic stack ${k.dyn ? "yes" : "no"}`));
     if (k.peak_path.length > 1)
       c.append(el("div", "path", "VGPR peak path: " + k.peak_path.map(f => shortName(dname(s, f), 60)).join("  →  ")));
     const other = TWO ? SIDES.find(x => x !== s) : null;
     const ctx = {peak: new Set(k.peak_path), minV: view.minV, expandAll: view.expandAll,
-                 other: other && e[other] ? reachable(other, selected) : null};
+                 other: other && e[other] ? reachable(other, e[other].m) : null};
     const tree = el("div", "ct-tree");
-    tree.append(treeNode(s, selected, 0, new Set(), ctx));
-    c.append(tree, dynPanel(s, selected));
+    tree.append(treeNode(s, k.m, 0, new Set(), ctx));
+    c.append(tree, dynPanel(s, k.m));
     cols.append(c);
   }
   root.append(cols);
@@ -895,10 +944,11 @@ def render_call_tree(args):
         data["branch" if base is not None else "baseline"] = branch
         if base is None:
             data["labels"]["baseline"] = data["labels"]["branch"]
-    # "</" would end the <script> element early.
-    payload = json.dumps(data, separators=(",", ":")).replace("</", "<\\/")
-    js = CALL_TREE_JS.replace("__COLOR_GOOD__", rud.COLOR_GOOD).replace(
-        "__COLOR_BAD__", rud.COLOR_BAD
+    payload = script_json(data)
+    js = (
+        CALL_TREE_JS.replace("__COLOR_GOOD__", rud.COLOR_GOOD)
+        .replace("__COLOR_BAD__", rud.COLOR_BAD)
+        .replace("__INTERN_RE__", script_json(rud.INTERN_SUFFIX_RE.pattern))
     )
     script = CALL_TREE_CSS.replace("__COLOR_BAD__", rud.COLOR_BAD) + js.replace(
         "__CT_DATA__", payload
@@ -970,15 +1020,15 @@ def render_page(args, baseline_rows, branch_rows, diff_rows):
         notes=NOTES_HTML.replace("__PROJECT_NOTES__", _read_html(args.notes_html)),
         call_tree_section=call_tree_section,
         call_tree_script=call_tree_script,
-        kernels_by_commit_json=json.dumps(kernels_by_commit),
-        stats_html_by_commit_json=json.dumps(stats_html_by_commit),
-        metrics_json=json.dumps(metrics),
+        kernels_by_commit_json=script_json(kernels_by_commit),
+        stats_html_by_commit_json=script_json(stats_html_by_commit),
+        metrics_json=script_json(metrics),
         top_n=args.top,
         occ_col=OCC_COL,
         color_good=rud.COLOR_GOOD,
         color_bad=rud.COLOR_BAD,
         color_neutral=rud.COLOR_NEUTRAL,
-        diff_rows_json=json.dumps(diff_rows),
+        diff_rows_json=script_json(diff_rows),
     )
 
 
