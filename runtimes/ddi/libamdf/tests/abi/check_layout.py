@@ -110,9 +110,8 @@ def rust_probe(c_lines: list[str]) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    source = parser.add_mutually_exclusive_group()
-    source.add_argument("--hrx-system", type=Path, help="verify against this HRX System checkout")
-    source.add_argument("--c-probe", type=Path, help="use the C layout probe built by CMake")
+    parser.add_argument("--hrx-system", type=Path, help="verify against this HRX System checkout")
+    parser.add_argument("--c-probe", type=Path, help="use the C layout probe built by CMake")
     args = parser.parse_args()
     headers = HEADERS
     if args.hrx_system:
