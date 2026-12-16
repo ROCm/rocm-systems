@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// RDNA3.5 LDEXP callers use the unsuffixed RDNA3 API under gfx1100 equivalence.
+// RDNA3.5 LDEXP uses the unsuffixed RDNA3 API, checked on gfx1151 in both wave widths.
 
 // IWYU pragma: private, include "rj_arith/rj_arith.h"
 
@@ -1826,7 +1826,7 @@ int rj_internal_arith_v_fma_mixhi_f16_w64_gfx1250(uint64_t flags, uint64_t exec_
 // Floating-point selection. Family contracts apply to all wave variants below.
 // Every supported mode requires the default host FP environment.
 // Directed Wave32 probes qualify the model on gfx1100 and gfx1201 at baseline
-// and AVX2; other chips, Wave64 and DPP are API scope, not measured coverage.
+// and AVX2. The gfx1151 replay covers both wave widths and DPP.
 
 // RDNA3 FP16/FP32/FP64 MIN/MAX return NaN for a signaling NaN with guest IEEE set;
 // otherwise a lone NaN is ignored. Two NaNs produce NaN. OMOD is ignored
@@ -4252,8 +4252,8 @@ int rj_internal_arith_v_pk_fmac_f16_w64_gfx1250(uint64_t flags, uint64_t exec_ma
                                                 uint32_t *excp_flag_user);
 
 // Ordinary RDNA FP16 arithmetic and packed selection of arithmetic operands.
-// _gfx11 is the gfx1010/gfx1036/gfx1100 pre-gfx12 model; gfx115x uses gfx1100
-// as its VALU proxy. _gfx1201 uses independent RDNA4 MODE. Unpacked arithmetic accepts
+// _gfx11 models pre-GFX12 arithmetic. The gfx1151 replay uses default FP16 modifiers.
+// _gfx1201 uses independent RDNA4 MODE. Unpacked arithmetic accepts
 // native DPP8/DPP16; GFX10 binary SDWA accepts selected operands, including raw OMOD and CLAMP.
 // Packed VOP3P arithmetic excludes DPP.
 int rj_internal_arith_v_add_f16_w32_gfx11(uint64_t flags, uint32_t exec_mask,

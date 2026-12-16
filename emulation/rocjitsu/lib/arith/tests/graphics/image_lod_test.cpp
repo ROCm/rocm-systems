@@ -91,6 +91,36 @@ TEST(ImageGetLod, Arithmetic) {
   }
 }
 
+// gfx1151, 64-texel extent and a 0.25 derivative. The last mip is
+// resident at 6.0 and absent one fixed-point step later. Raw LOD stays 3.
+TEST(ImageGetLod, Gfx1151ResidencyBoundary) {
+  for (int lanes : {32, 64}) {
+    const uint64_t mask = uint64_t{1} << (lanes - 1);
+    rj_internal_arith_image_gradients inputs[16]{};
+    inputs[lanes / 4 - 1].dx[0] = 0.25;
+    rj_internal_arith_image_lod_controls control{{64, 64, 1}, 2, 0, 0, 0, 12, 6, 1, 6, 2, 0, 0};
+    for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+      for (uint64_t semantics : rocjitsu::arith::test::semantics_modes()) {
+        for (bool empty : {false, true}) {
+          control.resident_min_lod = empty ? 6.0 + 1.0 / 256 : 6.0;
+          uint32_t selected[64]{}, raw[64]{};
+          selected[lanes - 1] = 0xdeadbeef;
+          uint32_t *dst[] = {selected, raw};
+          const uint64_t flags = cpu | semantics;
+          const int status = lanes == 32 ? rj_internal_arith_image_get_lod_w32_gfx1150(
+                                               flags, uint32_t(mask), 0, dst, inputs, &control)
+                                         : rj_internal_arith_image_get_lod_w64_gfx1150(
+                                               flags, mask, 0, dst, inputs, &control);
+          ASSERT_EQ(status, RJ_INTERNAL_ARITH_SUCCESS);
+          EXPECT_EQ(selected[lanes - 1], std::bit_cast<uint32_t>(empty ? 0.f : 5.f));
+          EXPECT_EQ(raw[lanes - 1], std::bit_cast<uint32_t>(3.f));
+          EXPECT_EQ(raw[lanes - 2], 0u);
+        }
+      }
+    }
+  }
+}
+
 TEST(ImageGetLod, DistinctQuads) {
   rj_internal_arith_image_gradients inputs[8]{};
   // Four successive powers of two give exact LODs 0, 1, 2 and 3.

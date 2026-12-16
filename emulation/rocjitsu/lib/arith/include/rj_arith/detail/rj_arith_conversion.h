@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // RDNA3.5 conversion and packing callers use the unsuffixed RDNA3 entry points.
-// The gfx1100 numeric model is assumed for gfx1150/gfx1151; native captures are absent.
+// Both strict modes are covered by the native gfx1151 arithmetic replay.
 
 // IWYU pragma: private, include "rj_arith/rj_arith.h"
 
