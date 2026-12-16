@@ -431,7 +431,7 @@ private:
   void refreshStaleCoverage();
 
   struct LdsChunkCounts {
-    int bytes = 0;
+    int64_t bytes = 0;
     /// When bytes > 0, a nonnegative owner proves that every counted event
     /// is an ordinary LDS access from this wave. -1 makes no ownership claim.
     /// Removing events preserves a known owner; a mixed chunk stays
@@ -481,7 +481,7 @@ private:
   /// validation. Indexed by byte address / kCountGranularity. Conservative:
   /// may over-report conflicts for sub-chunk accesses. Vectors start empty
   /// and grow only within the CU backing capacity as LDS events arrive.
-  static constexpr int kCountGranularity = 64;
+  static constexpr int kCountGranularity = 16;
   /// Sole-owner tracking avoids rescanning a long loop's own ordered LDS
   /// history, using one wave ID per chunk rather than per-wave counters.
   /// Events remain live for other waves until a barrier retires them.

@@ -703,7 +703,7 @@ void RaceDetector::adjustByteCounts(const IntervalSet &ivs, std::vector<LdsChunk
         chunk.orderedWave = WaveId{-1};
       }
     }
-    chunk.bytes += delta * nBytes;
+    chunk.bytes += static_cast<int64_t>(delta) * nBytes;
   };
   const auto adjustPartial = [&](int c, const Interval &iv) {
     int byteStart = std::max(iv.start, c * kCountGranularity);
