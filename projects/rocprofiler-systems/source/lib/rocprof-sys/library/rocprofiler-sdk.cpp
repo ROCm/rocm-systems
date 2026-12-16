@@ -1419,7 +1419,9 @@ extern "C"
     {
         if(rocprofsys::get_env(rocprofsys::env_vars::USE_OMPT, false) &&
            dlsym(RTLD_DEFAULT, "__tgt_register_lib") != nullptr)
+        {
             rocprofsys::rocprofiler_sdk::setup();
+        }
         return rocprofiler_ompt_start_tool(omp_version, runtime_version);
     }
 #endif  // ROCPROFSYS_SDK_HAS_OMPT_START_TOOL
