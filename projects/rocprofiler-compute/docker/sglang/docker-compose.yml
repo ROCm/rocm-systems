@@ -1,5 +1,5 @@
 services:
-  rocprofiler-compute-sglang:
+  rocprofiler-compute-sglang-<username>: # service name
     build:
       context: ../..
       dockerfile: "docker/sglang/Dockerfile.${IMAGE:-source}"
@@ -12,7 +12,7 @@ services:
         ROCM_DIST_NAME: ${ROCM_DIST_NAME}
         SGLANG_GIT_REF: ${SGLANG_GIT_REF}
         AITER_COMMIT: ${AITER_COMMIT}
-    image: "rocprofiler-compute-sglang:${ROCM_VERSION}-${IMAGE:-source}"
+    image: "rocprofiler-compute-sglang-<username>:${ROCM_VERSION}-${IMAGE:-source}"
     devices:
       - /dev/kfd
       - /dev/dri
