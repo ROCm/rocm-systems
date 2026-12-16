@@ -58,6 +58,7 @@ struct SymbolSpec {
   std::string_view name = {};
   uint8_t type = kElfSymbolTypeNone;
   uint64_t size = 0;
+  uint8_t bind = kElfSymbolBindGlobal;
 };
 
 constexpr uint32_t kRead = 0x4;
@@ -166,7 +167,7 @@ std::vector<uint8_t> make_layout_elf(std::span<const SectionSpec> sections,
 
   for (size_t index = 0; index < symbols.size(); ++index) {
     const Elf64_Sym symbol = {.st_name = symbol_names[index],
-                              .st_info = elf_symbol_info(kElfSymbolBindGlobal, symbols[index].type),
+                              .st_info = elf_symbol_info(symbols[index].bind, symbols[index].type),
                               .st_other = 0,
                               .st_shndx = symbols[index].section,
                               .st_value = symbols[index].value,
@@ -1197,6 +1198,233 @@ TEST(TextGrowthPlan, ReplaceTextLeavesMetadataRelocationOffsetsAlone) {
   const Elf64_Rela after = test_support::read_elf_struct_for_test<Elf64_Rela>(
       std::move(patcher).emit(), relocations.sh_offset);
   EXPECT_EQ(after.r_offset, kDataVaddr);
+}
+
+// The first ElfAssumption @p image does not satisfy, or nullopt when verify() accepts it.
+std::optional<ElfAssumption> broken_assumption(const std::vector<uint8_t> &image) {
+  const AmdGpuCodeObject object(image.data(), image.size());
+  EXPECT_TRUE(object.is_valid());
+  // verify() writes the assumption only on failure.
+  ElfAssumption failed = ElfAssumption::RepairableMovedDescriptors;
+  const FailureOr<RewritableCodeObject> verified = RewritableCodeObject::verify(object, failed);
+  if (verified.failed()) {
+    return failed;
+  }
+  EXPECT_EQ(&verified.value().object(), &object);
+  EXPECT_EQ(failed, ElfAssumption::RepairableMovedDescriptors);
+  return std::nullopt;
+}
+
+Elf64_Rela loader_record(uint64_t place, uint32_t type, uint32_t symbol, int64_t addend) {
+  return {.r_offset = place,
+          .r_info = (static_cast<uint64_t>(symbol) << 32) | type,
+          .r_addend = addend};
+}
+
+// Symbol table indices of storage_symbols(): an absolute value, the old .text end, .data.
+constexpr uint32_t kAbsoluteSymbol = 1;
+constexpr uint32_t kTextEndSymbol = 2;
+constexpr uint32_t kDataSymbol = 3;
+
+TEST(ElfAssumptions, HoldForTheDefaultLayout) {
+  EXPECT_EQ(broken_assumption(make_storage_elf()), std::nullopt);
+  const std::array records = {relative64(kDataVaddr, kTextVaddr + 0x10)};
+  EXPECT_EQ(broken_assumption(make_relocation_elf(records)), std::nullopt);
+}
+
+// .text may be empty, as in data-only objects, but must be the one executable section.
+TEST(ElfAssumptions, RequireOneExecutableSectionNamedText) {
+  struct Case {
+    std::string_view name;
+    std::vector<SectionSpec> sections;
+    std::optional<ElfAssumption> expected;
+  };
+  std::vector<SectionSpec> below = storage_sections();
+  below.push_back({.name = ".text.early",
+                   .flags = SHF_ALLOC | SHF_EXECINSTR,
+                   .vaddr = 0x1100,
+                   .offset = 0x100,
+                   .size = 0x40,
+                   .align = 4});
+  std::vector<SectionSpec> above = storage_sections();
+  above.push_back({.name = ".text.cold",
+                   .flags = SHF_ALLOC | SHF_EXECINSTR,
+                   .vaddr = 0x3500,
+                   .offset = 0x500,
+                   .size = 0x10,
+                   .align = 4});
+  std::vector<SectionSpec> empty = storage_sections();
+  empty[0].size = 0;
+  std::vector<SectionSpec> renamed = storage_sections();
+  renamed[0].name = ".code";
+  const std::array cases = {
+      Case{"executable section below .text", below, ElfAssumption::OneExecutableText},
+      Case{"executable section above .text", above, ElfAssumption::OneExecutableText},
+      Case{"empty .text", empty, std::nullopt},
+      Case{"no .text", renamed, ElfAssumption::OneExecutableText},
+  };
+  for (const Case &test : cases) {
+    SCOPED_TRACE(test.name);
+    EXPECT_EQ(
+        broken_assumption(make_layout_elf(test.sections, storage_segments(), storage_symbols())),
+        test.expected);
+  }
+}
+
+// Every loader write lies in one allocated, non-executable section; a value it stores is neither
+// the old .text end nor in the hole before the first moved byte (kDynamicVaddr).
+TEST(ElfAssumptions, CheckLoaderRelocations) {
+  struct Case {
+    std::string_view name;
+    Elf64_Rela record;
+    RelocationLayout layout;
+    std::optional<ElfAssumption> expected;
+  };
+  const std::array cases = {
+      Case{"write ending at its section end",
+           relative64(kDynamicVaddr + 0x18, kTextVaddr),
+           {},
+           std::nullopt},
+      Case{"4-byte write ending at its section end",
+           loader_record(kDynamicVaddr + 0x1c, R_AMDGPU_ABS32, 0, 0),
+           {},
+           std::nullopt},
+      Case{"write crossing into the next section",
+           relative64(kDataVaddr + 4, kTextVaddr),
+           {},
+           ElfAssumption::LoaderWritesInData},
+      Case{"write no section covers",
+           relative64(kDynamicVaddr + 0x20, kTextVaddr),
+           {.dynamic_load_size = 0x40},
+           ElfAssumption::LoaderWritesInData},
+      Case{"write into .text",
+           relative64(kTextVaddr, kTextVaddr),
+           {},
+           ElfAssumption::LoaderWritesInData},
+      Case{"write of unknown width",
+           loader_record(kDataVaddr, 99, 0, 0),
+           {},
+           ElfAssumption::LoaderWritesInData},
+      Case{"addend inside .text", relative64(kDataVaddr, kTextVaddr + 0x10), {}, std::nullopt},
+      Case{"addend at the old .text end",
+           relative64(kDataVaddr, kTextEnd),
+           {},
+           ElfAssumption::NoPointerAtTextEnd},
+      Case{"addend in the hole",
+           relative64(kDataVaddr, 0x2000),
+           {},
+           ElfAssumption::NoPointerAtTextEnd},
+      Case{"addend at the first moved byte",
+           relative64(kDataVaddr, kDynamicVaddr),
+           {},
+           std::nullopt},
+      Case{"addend at the old end, which is also the first moved byte",
+           relative64(kDataVaddr, kTextEnd),
+           {.dynamic_vaddr = kTextEnd},
+           ElfAssumption::NoPointerAtTextEnd},
+      Case{"symbol in moved storage",
+           loader_record(kDataVaddr, R_AMDGPU_ABS64, kDataSymbol, 0),
+           {},
+           std::nullopt},
+      Case{"symbol at the old .text end",
+           loader_record(kDataVaddr, R_AMDGPU_ABS64, kTextEndSymbol, 0),
+           {},
+           ElfAssumption::NoPointerAtTextEnd},
+      Case{"symbol plus addend in the hole",
+           loader_record(kDataVaddr, R_AMDGPU_ABS64, kDataSymbol,
+                         -static_cast<int64_t>(kDataVaddr - 0x2000)),
+           {},
+           ElfAssumption::NoPointerAtTextEnd},
+      Case{"absolute symbol",
+           loader_record(kDataVaddr, R_AMDGPU_ABS64, kAbsoluteSymbol, 0),
+           {},
+           ElfAssumption::NoAbsoluteSymbolRelocation},
+      Case{"NONE",
+           loader_record(kDataVaddr, R_AMDGPU_NONE, 0, 0),
+           {},
+           ElfAssumption::WellFormedTables},
+      Case{"target that names no section",
+           relative64(kDataVaddr, kTextVaddr),
+           {.relocations_target = 99},
+           ElfAssumption::WellFormedTables},
+  };
+  for (const Case &test : cases) {
+    SCOPED_TRACE(test.name);
+    const std::array records = {test.record};
+    EXPECT_EQ(broken_assumption(make_relocation_elf(records, test.layout)), test.expected);
+  }
+}
+
+// Readers ignore a partial trailing record, so the check does too.
+TEST(ElfAssumptions, IgnoreAPartialTrailingRelocation) {
+  const Elf64_Rela record = relative64(kDataVaddr, kTextVaddr);
+  std::vector<uint8_t> bytes(sizeof(record) + 8, 0);
+  std::memcpy(bytes.data(), &record, sizeof(record));
+  EXPECT_EQ(broken_assumption(make_relocation_elf(bytes, {})), std::nullopt);
+}
+
+// The LOAD at kLeftInPlaceVaddr lies above .text but maps file offset 0, so growth would leave it
+// in place while the storage below it moves up by a page.
+TEST(ElfAssumptions, RefuseALoadAboveTextThatPrecedesItInTheFile) {
+  EXPECT_EQ(broken_assumption(
+                make_relocation_elf(std::span<const Elf64_Rela>{}, {.load_left_in_place = true})),
+            ElfAssumption::MovedLoadsFollowText);
+}
+
+// A descriptor in moved storage must be one the patcher recognizes and repairs; one that stays in
+// place may be anything.
+TEST(ElfAssumptions, RequireMovedDescriptorsThePatcherRepairs) {
+  struct Case {
+    std::string_view name;
+    SymbolSpec symbol;
+    std::optional<ElfAssumption> expected;
+  };
+  const std::array cases = {
+      Case{"global descriptor in moved storage",
+           {.section = kDataIndex,
+            .value = kDataVaddr,
+            .name = "k.kd",
+            .type = kElfSymbolTypeObject,
+            .size = 64},
+           std::nullopt},
+      Case{"weak descriptor in moved storage",
+           {.section = kDataIndex,
+            .value = kDataVaddr,
+            .name = "k.kd",
+            .type = kElfSymbolTypeObject,
+            .size = 64,
+            .bind = kElfSymbolBindWeak},
+           ElfAssumption::RepairableMovedDescriptors},
+      Case{"descriptor of the wrong size in moved storage",
+           {.section = kDataIndex,
+            .value = kDataVaddr,
+            .name = "k.kd",
+            .type = kElfSymbolTypeObject},
+           ElfAssumption::RepairableMovedDescriptors},
+      Case{"weak descriptor that does not move",
+           {.section = kTextIndex,
+            .value = kTextVaddr,
+            .name = "k.kd",
+            .type = kElfSymbolTypeObject,
+            .size = 64,
+            .bind = kElfSymbolBindWeak},
+           std::nullopt},
+      Case{"weak object without the descriptor suffix",
+           {.section = kDataIndex,
+            .value = kDataVaddr,
+            .name = "k.data",
+            .type = kElfSymbolTypeObject,
+            .size = 64,
+            .bind = kElfSymbolBindWeak},
+           std::nullopt},
+  };
+  for (const Case &test : cases) {
+    SCOPED_TRACE(test.name);
+    std::vector<SymbolSpec> symbols = storage_symbols();
+    symbols.push_back(test.symbol);
+    EXPECT_EQ(broken_assumption(make_layout_elf(storage_sections(), storage_segments(), symbols)),
+              test.expected);
+  }
 }
 
 } // namespace

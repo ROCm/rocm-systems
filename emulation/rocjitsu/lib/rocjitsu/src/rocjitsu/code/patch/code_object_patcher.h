@@ -170,6 +170,69 @@ private:
   std::vector<Elf64_Phdr> segments_;
 };
 
+/// @brief An ELF layout assumption that rewriting `.text` relies on.
+///
+/// @details RewritableCodeObject::verify() checks these once on the original image, so the code
+/// that grows or rearranges `.text` relies on them instead of checking each layout again. Each
+/// value names the readers that need it.
+enum class ElfAssumption {
+  /// Exactly one section is named `.text`, exactly one allocated section is executable, and they
+  /// are the same section, which may be empty. Text growth moves every other allocated section
+  /// above `.text` as data, so a branch into a second executable section would not follow it;
+  /// DBT translates and checked edits decode `.text` only.
+  OneExecutableText,
+  /// The section and program header tables lie in the image, every relocation section names a
+  /// valid target, every target-less SHT_RELA holds Elf64_Rela records inside the image, and none
+  /// of those records is R_AMDGPU_NONE, which ROCr rejects there. Every symbol table holds
+  /// Elf64_Sym records inside the image. The readers named below walk these tables directly.
+  WellFormedTables,
+  /// Every record of a target-less SHT_RELA writes all of its bytes inside one allocated,
+  /// non-executable section. The plan moves a write by its address, but the passes that look for
+  /// loader writes find them through sections and skip the rest: DBT's code-pointer remap and
+  /// entry discovery, and the reference collection of checked edits. A loader write into `.text`
+  /// would overwrite rewritten instructions.
+  LoaderWritesInData,
+  /// No RELATIVE64 addend, and no symbol value plus addend of a record that names a symbol, is the
+  /// old `.text` end or lies between it and the first byte that moves. The plan cannot tell
+  /// whether a pointer at the old end names the end of `.text` or the storage after it, and grown
+  /// `.text` takes over the addresses in between.
+  NoPointerAtTextEnd,
+  /// Every nonempty LOAD at or above the old `.text` end follows `.text` in the file. Growth
+  /// inserts file bytes after `.text` and moves only the LOADs whose bytes follow them; a LOAD
+  /// above `.text` whose bytes come first would stay in place while storage moves onto it.
+  MovedLoadsFollowText,
+  /// No record of a target-less SHT_RELA names an SHN_ABS symbol. Growth moves a symbol with its
+  /// section, so ROCr would still compute an absolute symbol's old address.
+  NoAbsoluteSymbolRelocation,
+  /// Every `*.kd` symbol in a section that growth moves names a kernel descriptor the patcher
+  /// recognizes and repairs. A descriptor locates its kernel entry by an offset from itself, so a
+  /// moved descriptor the patcher leaves alone would start its kernel at the wrong address.
+  RepairableMovedDescriptors,
+};
+
+/// @brief Refusal text for @p assumption, naming what the image does instead.
+[[nodiscard]] std::string_view elf_assumption_message(ElfAssumption assumption);
+
+/// @brief An AmdGpuCodeObject whose image satisfies every ElfAssumption.
+///
+/// @details Only verify() constructs one, so holding one shows that the checks passed for this
+/// object. It refers to the object and must not outlive it.
+class RewritableCodeObject {
+public:
+  /// @brief Checks every ElfAssumption on @p obj. @p failed is written only on failure, with the
+  /// first assumption that does not hold.
+  [[nodiscard]] static FailureOr<RewritableCodeObject> verify(const AmdGpuCodeObject &obj,
+                                                              ElfAssumption &failed);
+
+  /// @brief The verified object.
+  [[nodiscard]] const AmdGpuCodeObject &object() const { return *obj_; }
+
+private:
+  explicit RewritableCodeObject(const AmdGpuCodeObject &obj) : obj_(&obj) {}
+
+  const AmdGpuCodeObject *obj_;
+};
+
 class CodeObjectPatcher {
 public:
   explicit CodeObjectPatcher(const AmdGpuCodeObject &obj);
