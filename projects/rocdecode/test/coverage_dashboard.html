@@ -509,19 +509,22 @@ function section(title, color, items, wide) {
     nf.format(T.functions.count - T.functions.covered) + " are never called.",
   ]];
   const gap = lineP - branchP;
+  // The numbers show how many branch outcomes were taken, not which; the cause given
+  // for a large gap is the typical one, so it is worded as such.
   if (gap >= 15) {
     summary.push(["Branch coverage (", { b: fmtPct(branchP) }, ") trails line coverage by ",
       { b: gap.toFixed(1) + " points" }, " and region coverage is " + fmtPct(regionP) +
-      ": most code runs, but mostly along the success path. The error side of many checks " +
-      "(if (error) { ... return; }) is never taken, so error handling is the least-tested part."]);
+      ": many lines run with their decisions going only one way. Typically that is the error " +
+      "side of checks (if (error) { ... return; }), which valid input never triggers; the " +
+      "per-file pages show which outcomes were never taken."]);
   } else {
-    summary.push(["Branch coverage (", { b: fmtPct(branchP) }, ") is close to line coverage, " +
-      "so decisions are generally exercised both ways."]);
+    summary.push(["Branch coverage is ", { b: fmtPct(branchP) }, " against " + fmtPct(lineP) +
+      " line coverage and " + fmtPct(regionP) + " region coverage."]);
   }
-  if (meta.conformance_missing && meta.conformance_missing.length) {
-    summary.push([{ b: "Incomplete conformance: " }, "no " + meta.conformance_missing.join(", ") +
+  for (const [phase, codecs] of Object.entries(meta.conformance_missing || {})) {
+    summary.push([{ b: "Incomplete " + phase + ": " }, "no " + codecs.join(", ") +
       " streams were found under " + (meta.conformance_dir || "ROCDECODE_CONFORMANCE_DIR") +
-      ", so those parsers' coverage and conformance's unique lines are understated. " +
+      ", so those parsers' coverage and this phase's unique lines are understated. " +
       "Point ROCDECODE_CONFORMANCE_DIR at the full stream set and re-run."]);
   }
   assess.append(section("Summary", null, summary, true));
@@ -571,9 +574,12 @@ function section(title, color, items, wide) {
       if (a.name === "Total" || !a.merged) continue;
       D.phases.forEach((p, i) => {
         const share = a.unique[i] / a.merged;
-        if (share >= 0.9) {
-          items.push([{ b: a.name }, ": " + (share >= 0.999 ? "all" : Math.round(share * 100) + "%") +
-            " of its covered lines come only from ", { b: p.name }, ". Nothing else exercises this area."]);
+        if (share === 1) {
+          items.push([{ b: a.name }, ": all of its covered lines come only from ", { b: p.name },
+            ". Nothing else exercises this area."]);
+        } else if (share >= 0.9) {
+          items.push([{ b: a.name }, ": " + Math.floor(share * 100) + "% of its covered lines come only from ",
+            { b: p.name }, "; the other phases add the remaining " + nf.format(a.merged - a.unique[i]) + " lines."]);
         }
       });
     }

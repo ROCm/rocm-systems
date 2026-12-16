@@ -234,7 +234,7 @@ test/code_coverage.py report RUN_DIR [RUN_DIR...] [--out DIR]
 | `--check` | Verify `ROCM_PATH`, `llvm-profdata`/`llvm-cov` and the profile runtime under `$ROCM_PATH/lib/llvm`, and report which conformance stream folders exist under `ROCDECODE_CONFORMANCE_DIR`. |
 | `build` | Instrumented Debug build (`-fprofile-instr-generate -fcoverage-mapping`, host decoder off) in `$ROCDECODE_COVERAGE_DIR/build`, **installed into `ROCM_PATH`**. It replaces the regular library until that is reinstalled (`make install -C build`); don't run `perf_regression.py` meanwhile. |
 | `run` | Run the phases against the installed instrumented library, then report. Phases: `ctest`, then `conformance` (or one `conformance_m<N>` phase per `--mem-type` entry). Each phase is a `validate.sh` run with its own `LLVM_PROFILE_FILE` directory. Refuses to start if the samples would load a different `librocdecode` (e.g. via `LD_LIBRARY_PATH`), or if no conformance streams are found (unless `--skip-conformance`). When only some codecs' streams are found, the conformance phase is marked `INCOMPLETE`, and the report names the missing codecs. |
-| `report` | Merge runs into accumulated coverage. Same-named phases are summed. Runs merge only if they used the same instrumented library (same sha256); a rebuild from changed sources starts a new series. |
+| `report` | Merge runs into accumulated coverage. Same-named phases are summed. `--out` must be a new or empty directory. Runs merge only if they used the same instrumented library (same sha256); a rebuild from changed sources starts a new series. |
 
 Each run writes a directory under `$ROCDECODE_COVERAGE_DIR` (default
 `$HOME/rocDecode_coverage`). It keeps a copy of the instrumented library, so it can be

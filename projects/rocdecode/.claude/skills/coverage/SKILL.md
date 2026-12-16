@@ -46,7 +46,8 @@ Run: `test/code_coverage.py --check`
 Stop and report if it fails (ROCM_PATH wrong, LLVM tools or profile runtime missing).
 
 It also reports which conformance stream folders exist under `ROCDECODE_CONFORMANCE_DIR`.
-Unless only the `ctest` phase was requested, check this BEFORE the multi-minute build:
+Skip this stream check for `merge` (it only reads saved profiles) and when only the
+`ctest` phase was requested. Otherwise check it BEFORE the multi-minute build:
 - No streams found: stop and ask the developer to set `ROCDECODE_CONFORMANCE_DIR` (in
   `~/.profile`; skills do not source `~/.bashrc`), or to run `/coverage ctest`. `run` would
   refuse anyway.

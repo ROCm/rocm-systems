@@ -399,7 +399,11 @@ def cmd_run(args):
         f.write("lib_sha256=%s\n" % lib_sha(lib))
         if not args.skip_conformance:
             f.write("conformance_dir=%s\n" % CONFORMANCE_DIR)
-            f.write("conformance_missing=%s\n" % ",".join(missing))
+        # Per phase, so a merge only lets runs of the same phase fill in codecs
+        # (streams decoded with -m 1 do not complete the -m 0 phase).
+        for name, _ in phases:
+            if name.startswith("conformance"):
+                f.write("missing_%s=%s\n" % (name, ",".join(missing)))
     print("Coverage run directory: %s" % run_dir, flush=True)
 
     statuses = [
@@ -463,7 +467,15 @@ def cmd_report(args):
                 "builds cannot be merged" % r
             )
 
-    out = Path(args.out) if args.out else new_dir("merged_")
+    if args.out:
+        out = Path(args.out)
+        # Leftover profiles in out/profdata would be merged into this report.
+        if out.exists() and (not out.is_dir() or any(out.iterdir())):
+            raise CoverageError(
+                "--out %s exists and is not an empty directory; pass a new or empty one" % out
+            )
+    else:
+        out = new_dir("merged_")
     (out / "profdata").mkdir(parents=True, exist_ok=True)
     shutil.copy2(str(runs[0] / "librocdecode.so"), str(out / "librocdecode.so"))
     with open(str(out / "meta.txt"), "w") as f:
@@ -484,9 +496,8 @@ def cmd_report(args):
                         "git_dirty",
                         "rocm_path",
                         "conformance_dir",
-                        "conformance_missing",
                     )
-                    or line.startswith("phase_")
+                    or line.startswith(("phase_", "missing_"))
                 )
 
     # Same-named phases are summed across runs; the total is the sum of everything.
@@ -814,11 +825,13 @@ def write_dashboard(path, src_dir, summary, contrib, meta):
 
     areas = area_summary(summary, src_dir)
     names = contrib["names"] if contrib else []
-    # Codecs missing from conformance in every run (a run with the streams covers them).
-    missing_sets = [
-        set(v.split(",")) - {""} for v in meta.get("conformance_missing", [])
-    ]
-    missing = sorted(set.intersection(*missing_sets)) if missing_sets else []
+    # Per phase: codecs missing in every run of that phase. A run of the same phase
+    # with the streams fills them in; a run of another phase does not.
+    missing = {}
+    for name in names:
+        sets = [set(v.split(",")) - {""} for v in meta.get("missing_" + name, [])]
+        if sets and set.intersection(*sets):
+            missing[name] = sorted(set.intersection(*sets))
     # Merged phase status: FAILED if any run failed; INCOMPLETE if codecs are still
     # missing after merging; otherwise PASSED.
     phases = []
@@ -828,7 +841,7 @@ def write_dashboard(path, src_dir, summary, contrib, meta):
             status = ""
         elif "FAILED" in results:
             status = "FAILED"
-        elif name.startswith("conformance") and missing:
+        elif name in missing:
             status = "INCOMPLETE"
         else:
             status = "PASSED"
