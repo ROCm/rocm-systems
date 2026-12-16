@@ -836,6 +836,12 @@ auto fake_summary_with_status(addc_context_t*, const uint8_t*, size_t, const cha
   return g_fake_status;
 }
 
+auto fake_summary_throws_non_exception(addc_context_t*, const uint8_t*, size_t, const char*,
+                                       addc_cper_summary_entry_t*, size_t*, addc_error_info_t*)
+    -> addc_status_t {
+  throw 0;
+}
+
 auto fake_json_with_status(addc_context_t*, const uint8_t*, size_t, const char*, char*, size_t*,
                            addc_error_info_t*) -> addc_status_t {
   return g_fake_status;
@@ -922,6 +928,15 @@ TEST(GpuUnit, AddcAfidsMapBadAllocToOutOfResources) {
 TEST(GpuUnit, AddcAfidsMapAnExceptionToInternalException) {
   const auto api =
       AddcApi_t{fake_context, fake_summary_throws_runtime_error, addc_cper_decode_json_ex};
+  const auto scoped_api = ScopedAddcApi_t{&api};
+  const auto record = make_record_without_events();
+  auto afids = std::vector<int>{};
+  EXPECT_EQ(cper_get_afids(record.data(), record.size(), &afids), AMDSMI_STATUS_INTERNAL_EXCEPTION);
+}
+
+TEST(GpuUnit, AddcAfidsMapANonStandardExceptionToInternalException) {
+  const auto api =
+      AddcApi_t{fake_context, fake_summary_throws_non_exception, addc_cper_decode_json_ex};
   const auto scoped_api = ScopedAddcApi_t{&api};
   const auto record = make_record_without_events();
   auto afids = std::vector<int>{};

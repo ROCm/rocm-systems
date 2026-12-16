@@ -168,19 +168,19 @@ auto run_contained(const char* operation, const Operation_t& run) noexcept -> am
 }  // namespace
 
 auto cper_get_afids(const void* cper, size_t size, std::vector<int>* afids) -> amdsmi_status_t {
-  afids->clear();
-  auto record_size = size_t{0};
-  const auto record_status = check_record_size(cper, size, &record_size);
-  if (record_status != AMDSMI_STATUS_SUCCESS) {
-    return record_status;
-  }
-  auto* context = g_addc_api->get_context();
-  if (context == nullptr) {
-    return AMDSMI_STATUS_OUT_OF_RESOURCES;
-  }
+  return run_contained("AFID decode", [&]() -> amdsmi_status_t {
+    afids->clear();
+    auto record_size = size_t{0};
+    const auto record_status = check_record_size(cper, size, &record_size);
+    if (record_status != AMDSMI_STATUS_SUCCESS) {
+      return record_status;
+    }
+    auto* context = g_addc_api->get_context();
+    if (context == nullptr) {
+      return AMDSMI_STATUS_OUT_OF_RESOURCES;
+    }
 
-  const auto* bytes = static_cast<const uint8_t*>(cper);
-  try {
+    const auto* bytes = static_cast<const uint8_t*>(cper);
     // Most records yield a few AFIDs; grow only when addc reports a larger count.
     auto entries = std::vector<addc_cper_summary_entry_t>(kInitialAfidCapacity);
     auto count = entries.size();
@@ -208,16 +208,8 @@ auto cper_get_afids(const void* cper, size_t size, std::vector<int>* afids) -> a
     for (auto i = size_t{0}; i < count; ++i) {
       afids->push_back(entries[i].afid);
     }
-  } catch (const std::bad_alloc&) {
-    // Not logged: formatting a message would allocate again.
-    return AMDSMI_STATUS_OUT_OF_RESOURCES;
-  } catch (const std::exception& error) {
-    auto ss = std::ostringstream{};
-    ss << "[CPER] AFID decode raised an exception: " << error.what() << "\n";
-    LOG_ERROR(ss);
-    return AMDSMI_STATUS_INTERNAL_EXCEPTION;
-  }
-  return AMDSMI_STATUS_SUCCESS;
+    return AMDSMI_STATUS_SUCCESS;
+  });
 }
 
 auto cper_get_report_json(const void* cper, size_t size, char* json, uint32_t* json_size)
