@@ -28,8 +28,6 @@
 #include <cstdlib>
 #include <cstring>
 
-extern int64_t rcclParamPxnRecv(); // transport/net.cc
-
 // Config-option env overrides, defined via NCCL_PARAM in init.cc (external linkage).
 int64_t ncclParamMinCTAs();
 int64_t ncclParamMaxCTAs();
@@ -239,7 +237,7 @@ static ncclResult_t postTuneP2pRegisterBuffer(struct ncclComm* comm, struct nccl
 
   if (network) {
     // Receive-side PXN (RCCL_PXN_RECV) stages every relayed receive, so no end may register.
-    bool pxnUsed = rcclParamPxnRecv() != 0 || (!ncclPxnDisable(comm) && comm->isAllNvlink && comm->maxLocalRanks > 1);
+    bool pxnUsed = comm->pxnRecvUsed || (!ncclPxnDisable(comm) && comm->isAllNvlink && comm->maxLocalRanks > 1);
     if (proxySameProcess && !pxnUsed && (conn->conn.flags & NCCL_DIRECT_NIC)) {
       for (int part = 0; part < comm->p2pnChannelsPerPeer; part++) {
         int partChannelId = ncclP2pChannelForPart(comm->p2pnChannels, base, part, comm->p2pnChannelsPerPeer,

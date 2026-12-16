@@ -859,9 +859,10 @@ TEST_F(EnqueueMicrotest, AddP2pToPlan_SimpleSelected_EmittedChannelsFollowTheSim
 
 // --- Receive-side PXN (RCCL_PXN_RECV): an alltoall over the network registers no user buffer ---
 // A relayed receive lands in a staging buffer of another GPU, and which receives are relayed is decided per
-// connection at setup, so the switch turns user-buffer registration off for both ends of every network
-// send/recv. The scene is one alltoall round between two nodes: rank 0 sends to and receives from rank 1
-// through NET connectors served by a proxy of this process, the layout where registration is otherwise on.
+// connection at setup. The ranks therefore agree during init on whether any of them may relay
+// (comm->pxnRecvUsed); if so, user-buffer registration is off for both ends of every network send/recv. The
+// scene is one alltoall round between two nodes: rank 0 sends to and receives from rank 1 through NET
+// connectors served by a proxy of this process, the layout where registration is otherwise on.
 namespace {
 struct RecvPxnAlltoallRound {
   Gfx94P2pLlScene sc;
@@ -921,33 +922,29 @@ struct RecvPxnAlltoallRound {
 };
 }  // namespace
 
-TEST_F(EnqueueMicrotest, AddP2pToPlan_RecvPxnOff_NetworkAlltoallRegistersBothUserBuffers) {
-  for (int64_t value : {int64_t{-1}, int64_t{0}}) {  // -1: the switch is left at its default
-    SCOPED_TRACE(value);
-    if (value >= 0) SetParam("RCCL_PXN_RECV", value);
-    RecvPxnAlltoallRound round;
-    ASSERT_EQ(ncclSuccess, round.add());
-    EXPECT_EQ((std::vector<struct ncclConnector*>{&round.sc.peers[1].recv[1], &round.sc.peers[1].send[1]}),
-              round.registered);
-    auto* work = round.sc.p2pWork();
-    ASSERT_NE(nullptr, work);
-    EXPECT_EQ(1, work->recvNetReg);
-    EXPECT_EQ(1, work->sendNetReg);
-  }
+// No rank relays (the switch is off, or it is set with one NIC per GPU): both ends register as before.
+TEST_F(EnqueueMicrotest, AddP2pToPlan_NoRankRelaysReceives_NetworkAlltoallRegistersBothUserBuffers) {
+  RecvPxnAlltoallRound round;
+  ASSERT_FALSE(round.sc.bp.c()->pxnRecvUsed);
+  ASSERT_EQ(ncclSuccess, round.add());
+  EXPECT_EQ((std::vector<struct ncclConnector*>{&round.sc.peers[1].recv[1], &round.sc.peers[1].send[1]}),
+            round.registered);
+  auto* work = round.sc.p2pWork();
+  ASSERT_NE(nullptr, work);
+  EXPECT_EQ(1, work->recvNetReg);
+  EXPECT_EQ(1, work->sendNetReg);
 }
 
-TEST_F(EnqueueMicrotest, AddP2pToPlan_RecvPxnOn_NetworkAlltoallRegistersNoUserBuffer) {
-  for (int64_t value : {1, 2}) {
-    SCOPED_TRACE(value);
-    SetParam("RCCL_PXN_RECV", value);
-    RecvPxnAlltoallRound round;
-    ASSERT_EQ(ncclSuccess, round.add());
-    EXPECT_TRUE(round.registered.empty());
-    auto* work = round.sc.p2pWork();
-    ASSERT_NE(nullptr, work);
-    EXPECT_EQ(0, work->recvNetReg);  // the kernel copies out of the staging buffer
-    EXPECT_EQ(0, work->sendNetReg);
-    EXPECT_EQ(0, work->recvProtoLL);
-    EXPECT_EQ(0, work->sendProtoLL);
-  }
+// A rank that may relay, possibly on another node, is enough.
+TEST_F(EnqueueMicrotest, AddP2pToPlan_ARankRelaysReceives_NetworkAlltoallRegistersNoUserBuffer) {
+  RecvPxnAlltoallRound round;
+  round.sc.bp.c()->pxnRecvUsed = true;
+  ASSERT_EQ(ncclSuccess, round.add());
+  EXPECT_TRUE(round.registered.empty());
+  auto* work = round.sc.p2pWork();
+  ASSERT_NE(nullptr, work);
+  EXPECT_EQ(0, work->recvNetReg);  // the kernel copies out of the staging buffer
+  EXPECT_EQ(0, work->sendNetReg);
+  EXPECT_EQ(0, work->recvProtoLL);
+  EXPECT_EQ(0, work->sendProtoLL);
 }

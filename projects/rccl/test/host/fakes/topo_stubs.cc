@@ -176,11 +176,28 @@ ASSERT_HOOK_MATCHES_PROD(g_rcclTopoGetRecvPxnRanks, rcclTopoGetRecvPxnRanks);
 ncclResult_t rcclTopoGetRecvPxnRanks(struct ncclComm* comm, int** relayRanks, int* nranks) {
   return g_rcclTopoGetRecvPxnRanks(comm, relayRanks, nranks);
 }
-// src/graph/paths.cc. Every recvSetup that keeps GDR without a relay asks, switch set or not, so the
-// default answers what the guard answers for a GPU and a NIC of one PCI domain: usable.
-static ncclResult_t DefaultTopoRecvGdrUsable(struct ncclTopoSystem*, int, int64_t, int* usable) {
-  *usable = 1;
-  return ncclSuccess;
+// src/graph/search.cc: initTransportsRank asks with the switch set only. Fail-loud.
+static ncclResult_t DefaultTopoRecvPxnMayRelay(struct ncclComm*, int*) {
+  FailLoudUnfaked("topo_stubs", "rcclTopoRecvPxnMayRelay");
+}
+std::function<ncclResult_t(struct ncclComm*, int*)> g_rcclTopoRecvPxnMayRelay = DefaultTopoRecvPxnMayRelay;
+ASSERT_HOOK_MATCHES_PROD(g_rcclTopoRecvPxnMayRelay, rcclTopoRecvPxnMayRelay);
+ncclResult_t rcclTopoRecvPxnMayRelay(struct ncclComm* comm, int* mayRelay) {
+  return g_rcclTopoRecvPxnMayRelay(comm, mayRelay);
+}
+// src/graph/search.cc: rank 0 asks with RCCL_PXN_RECV=1 only. Fail-loud.
+static ncclResult_t DefaultTopoRecvPxnGpuSharing(struct ncclComm*, int*, int*) {
+  FailLoudUnfaked("topo_stubs", "rcclTopoRecvPxnGpuSharing");
+}
+std::function<ncclResult_t(struct ncclComm*, int*, int*)> g_rcclTopoRecvPxnGpuSharing = DefaultTopoRecvPxnGpuSharing;
+ASSERT_HOOK_MATCHES_PROD(g_rcclTopoRecvPxnGpuSharing, rcclTopoRecvPxnGpuSharing);
+ncclResult_t rcclTopoRecvPxnGpuSharing(struct ncclComm* comm, int* maxProcs, int* relayRank) {
+  return g_rcclTopoRecvPxnGpuSharing(comm, maxProcs, relayRank);
+}
+// src/graph/paths.cc: recvSetup asks only with the guard on (RCCL_PXN_RECV or RCCL_PXN_RECV_GDR_GUARD
+// set), for a receive that keeps GDR without a relay. Fail-loud.
+static ncclResult_t DefaultTopoRecvGdrUsable(struct ncclTopoSystem*, int, int64_t, int*) {
+  FailLoudUnfaked("topo_stubs", "rcclTopoRecvGdrUsable");
 }
 std::function<ncclResult_t(struct ncclTopoSystem*, int, int64_t, int*)> g_rcclTopoRecvGdrUsable =
     DefaultTopoRecvGdrUsable;
@@ -314,5 +331,7 @@ void ResetTopoStubs() {
   g_ncclTopoNeedFlush = DefaultTopoNeedFlush;
   g_rcclTopoGetRecvPxnRank = DefaultTopoGetRecvPxnRank;
   g_rcclTopoGetRecvPxnRanks = DefaultTopoGetRecvPxnRanks;
+  g_rcclTopoRecvPxnMayRelay = DefaultTopoRecvPxnMayRelay;
+  g_rcclTopoRecvPxnGpuSharing = DefaultTopoRecvPxnGpuSharing;
   g_rcclTopoRecvGdrUsable = DefaultTopoRecvGdrUsable;
 }
