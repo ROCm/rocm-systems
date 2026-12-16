@@ -1801,14 +1801,12 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
       (!before_target && event.kind == WaitEventKind::Smem && event.counter != WaitCounterKind::X &&
        current_kernel_ && wavefront_size_ == 32 && cfg_has_mask_branches_);
   // A comparison before a scalar load drains may observe a different value
-  // from a later comparison, even on paths that never change EXEC. Track
-  // this for the repeated tests, leaving the original search unchanged.
-  const bool track_scalar_results = track_masks || added_predicates;
-  // Without mask tracking, a pending destination matters only if a
-  // correlated comparison reads it. Dropping the others keeps unrelated
-  // scalar loads from multiplying the replay states.
+  // from a later comparison, even on paths that never change EXEC. Without
+  // mask tracking, a pending destination matters only if a correlated
+  // comparison reads it. Dropping the others keeps unrelated scalar loads
+  // from multiplying the replay states.
   std::vector<uint16_t> correlated_sgprs;
-  if (track_scalar_results && !track_masks) {
+  if (!track_masks) {
     for (const auto &[kind, reg, value] : relevant_predicates) {
       correlated_sgprs.push_back(reg);
     }
@@ -1819,6 +1817,7 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
     const auto duplicates = std::ranges::unique(correlated_sgprs);
     correlated_sgprs.erase(duplicates.begin(), duplicates.end());
   }
+  const bool track_scalar_results = track_masks || !correlated_sgprs.empty();
   const bool track_exec_source =
       track_masks && wavefront_size_ == 32 &&
       (partial_trans ||
@@ -2753,10 +2752,20 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
     } else if (track_scalar_results &&
                (inst_view.issued_scalar_result_counters ||
                 (state.masks.scalar_pending_counters & inst_view.zero_wait_counters))) {
-      update_path_scalar_results(state.masks, inst_view);
-      std::erase_if(state.masks.scalar_pending_sgprs, [&](uint16_t reg) {
+      auto &masks = state.masks;
+      update_path_scalar_results(masks, inst_view);
+      std::erase_if(masks.scalar_pending_sgprs, [&](uint16_t reg) {
         return !std::ranges::binary_search(correlated_sgprs, reg);
       });
+      // Once no correlated register is pending, the remaining results
+      // cannot change a trusted comparison. Treat them as drained so their
+      // counters do not split the replay states.
+      if (masks.scalar_pending_sgprs.empty() && !masks.scalar_pending_unknown) {
+        masks.scalar_pending_counters = 0;
+        masks.scalar_pending_exec = false;
+        masks.scalar_pending_vcc = false;
+        masks.scalar_pending_scc = false;
+      }
       state.constraint_id.reset();
     }
     if (state.masks.pending_scc_write_counters != pending_scc_write_counters) {
