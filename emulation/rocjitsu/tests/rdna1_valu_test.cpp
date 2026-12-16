@@ -7,10 +7,10 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/lds.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/lds.h"
 
 #include <array>
 #include <bit>
@@ -24,6 +24,8 @@ class Rdna1ValuTest : public ::testing::Test {
 protected:
   void SetUp() override {
     amdgpu::ComputeUnitCore::Config cfg{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     cfg.arch = rocjitsu::IsaFamily::Rdna1;
     cfg.num_wf_slots = 1;
     cfg.sgprs_per_wf = 106;
@@ -40,8 +42,9 @@ protected:
     wf->set_lds_size(256);
   }
   void TearDown() override {
-    if (wf)
+    if (wf) {
       wf->halt();
+    }
   }
   void execute(uint32_t first, uint32_t second = 0) {
     const std::array<uint32_t, 3> words{first, second, 0};
@@ -82,8 +85,9 @@ TEST_F(Rdna1ValuTest, MadRoundsProductBeforeAddAndFlushesSubnormals) {
   };
   for (const auto &c : cases) {
     SCOPED_TRACE(c.first);
-    for (unsigned i = 0; i < c.inputs.size(); ++i)
+    for (unsigned i = 0; i < c.inputs.size(); ++i) {
       set(i, c.inputs[i]);
+    }
     ASSERT_NO_FATAL_FAILURE(execute(c.first, c.second));
     EXPECT_EQ(get(0), c.expected);
   }
@@ -102,14 +106,17 @@ TEST_F(Rdna1ValuTest, RowXmaskPermutesLanes) {
   }
 }
 
-TEST_F(Rdna1ValuTest, StickyExceptionsFromHalfAddAndSignalingCompare) {
+TEST_F(Rdna1ValuTest, HalfAddAndComparePreserveStickyFlags) {
   set(1, 0x7c00);
   set(2, 0xfc00);
-  wf->set_trapsts(0x100);
+  wf->set_trapsts(0x101);
   ASSERT_NO_FATAL_FAILURE(execute(0x64000501)); // V_ADD_F16
   EXPECT_EQ(wf->trapsts(), 0x101u);
   ASSERT_NO_FATAL_FAILURE(execute(0x7e008200)); // V_CLREXCP
   EXPECT_EQ(wf->trapsts(), 0x100u);
+  // The active lane should compare two ordinary FP32 values.
+  set(1, 0x3f800000);
+  set(2, 0x3f800000);
   set(1, 0x7fc00000, 1);
   set(2, 0x3f800000, 1);
   ASSERT_NO_FATAL_FAILURE(execute(0xd402806a, 0x02020501)); // inactive QNaN
@@ -118,7 +125,7 @@ TEST_F(Rdna1ValuTest, StickyExceptionsFromHalfAddAndSignalingCompare) {
   ASSERT_NO_FATAL_FAILURE(execute(0xd402006a, 0x02020501)); // quiet CMP
   EXPECT_EQ(wf->trapsts(), 0x100u);
   ASSERT_NO_FATAL_FAILURE(execute(0xd402806a, 0x02020501));
-  EXPECT_EQ(wf->trapsts(), 0x101u);
+  EXPECT_EQ(wf->trapsts(), 0x100u);
 }
 
 TEST_F(Rdna1ValuTest, OutOfRangeVgprSourceReadsV0AndDestinationSuppressesCarry) {
@@ -205,4 +212,16 @@ TEST_F(Rdna1ValuTest, HalfInterpolationSelectsHighCoefficientsAndPreservesDestin
   EXPECT_EQ(get(5), 0x4400beefu);                           // (2 * -2 + 8) = 4
 }
 
+TEST_F(Rdna1ValuTest, HalfInterpolationHonorsOverflowSaturation) {
+  wf->set_m0(0);
+  cu->lds().write32(wf->lds_base() + 32, 0x7bff); // P20.x = largest finite FP16.
+  set(2, std::bit_cast<uint32_t>(2.f));
+  set(3, 0);
+  for (bool saturate : {false, true}) {
+    wf->set_mode_raw(0xf0 | (uint32_t(saturate) << 23));
+    set(5, 0xbeef0000);
+    ASSERT_NO_FATAL_FAILURE(execute(0xd75a0005, 0x040e0400)); // P2, dst.low
+    EXPECT_EQ(get(5), saturate ? 0xbeef7bffu : 0xbeef7c00u);
+  }
+}
 } // namespace

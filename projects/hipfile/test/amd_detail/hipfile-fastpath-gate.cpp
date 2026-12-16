@@ -27,6 +27,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <hip/hip_runtime_api.h>
 #include <iostream>
 #include <iterator>
@@ -124,7 +125,7 @@ checkFastpath(const std::string &directory, std::span<char *const> command)
         ProbeResources resources;
         if (hipFileHandleRegister(&resources.handle, &descr).err != hipFileSuccess) {
             resources.handle = nullptr;
-            std::cerr << "hipFileHandleRegister failed for a temporary file in " << directory << '\n';
+            std::cerr << std::format("hipFileHandleRegister failed for a temporary file in {}\n", directory);
             return EXIT_FAILURE;
         }
         if (hipMalloc(&resources.buffer, PROBE_BUFFER_SIZE) != hipSuccess) {
@@ -139,9 +140,8 @@ checkFastpath(const std::string &directory, std::span<char *const> command)
             return EXIT_SUCCESS;
         }
         // Keep this marker synchronized with SKIP_REGULAR_EXPRESSION in test/amd_detail/CMakeLists.txt.
-        std::cout << "Fast path is not available on " << directory << ", skipping " << commandText(command)
-                  << '\n'
-                  << capability.report() << '\n';
+        std::cout << std::format("Fast path is not available on {}, skipping {}\n{}\n", directory,
+                                 commandText(command), capability.report());
         return FASTPATH_UNAVAILABLE;
     }
     catch (const std::runtime_error &e) {
@@ -167,7 +167,7 @@ checkFastpathInChild(const std::string &directory, std::span<char *const> comman
     const pid_t pid{fork()};
     if (pid == -1) {
         const int err{errno};
-        std::cerr << "fork failed: " << std::strerror(err) << '\n';
+        std::cerr << std::format("fork failed: {}\n", std::strerror(err));
         return EXIT_FAILURE;
     }
     if (pid == 0) {
@@ -178,7 +178,7 @@ checkFastpathInChild(const std::string &directory, std::span<char *const> comman
     while (waitpid(pid, &status, 0) == -1) {
         if (errno != EINTR) {
             const int err{errno};
-            std::cerr << "waitpid failed: " << std::strerror(err) << '\n';
+            std::cerr << std::format("waitpid failed: {}\n", std::strerror(err));
             return EXIT_FAILURE;
         }
     }
@@ -246,6 +246,6 @@ main(int argc, char **argv)
     std::cerr.flush();
     execvp(exec_arguments.front(), exec_arguments.data());
     const int err{errno};
-    std::cerr << "Unable to run " << exec_arguments.front() << ": " << std::strerror(err) << '\n';
+    std::cerr << std::format("Unable to run {}: {}\n", exec_arguments.front(), std::strerror(err));
     return COMMAND_NOT_RUN;
 }

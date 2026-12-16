@@ -13,24 +13,31 @@ Configuration for hipFile documentation
 """
 
 import re
-
-# Single source of truth for the version is the library's CMakeLists.txt.
-with open("../CMakeLists.txt", encoding="utf-8") as f:
-    _cmake = f.read()
+from pathlib import Path
 
 
-def _cmake_version_part(part):
-    match = re.search(rf"set\(HIPFILE_LIBRARY_{part}\s+(\d+)\)", _cmake)
-    if not match:
-        raise ValueError(f"HIPFILE_LIBRARY_{part} not found in CMakeLists.txt")
-    return match.group(1)
+def _header_version():
+    """Return the version that the HIPFILE_VERSION_* macros in hipfile.h set."""
+    header = (
+        Path(__file__).resolve().parent.parent / "include" / "hipfile.h"
+    ).read_text(encoding="utf-8")
+    parts = []
+    for part in ("MAJOR", "MINOR", "PATCH"):
+        match = re.search(
+            rf"^#define[ \t]+HIPFILE_VERSION_{part}[ \t]+(\d+)[ \t]*$",
+            header,
+            re.MULTILINE,
+        )
+        if not match:
+            raise ValueError(
+                f"HIPFILE_VERSION_{part} isn't defined as a number in hipfile.h"
+            )
+        parts.append(match.group(1))
+    return ".".join(parts)
 
 
-version_number = (
-    f"{_cmake_version_part('MAJOR')}."
-    f"{_cmake_version_part('MINOR')}."
-    f"{_cmake_version_part('PATCH')}"
-)
+# The version, from the public header, which is the only place it's set
+version_number = _header_version()
 
 project = "hipFile"
 author = "Advanced Micro Devices, Inc."
@@ -70,5 +77,9 @@ html_theme_options = {
 
 external_toc_path = "sphinx/_toc.yml"
 external_projects_current_project = "hipfile"
+# rocm_docs points intersphinx at every ROCm project's inventory by default,
+# and some of those inventories don't exist, which Sphinx warns about. Load
+# only the ones the documentation links to.
+external_projects = ["rocm"]
 # Generate llms.txt and llms-full.txt
 rocm_docs_generate_llms = True

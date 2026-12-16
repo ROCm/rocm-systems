@@ -549,10 +549,11 @@ impl HsaLifecycle {
         }
         process_admission().close();
         let old = std::mem::replace(&mut self.state, LifecycleState::Unrecoverable);
-        if let LifecycleState::LoadingTools(session) | LifecycleState::Preparing { session, .. } =
-            old
+        if let LifecycleState::LoadingTools(mut session)
+        | LifecycleState::Preparing { mut session, .. } = old
         {
             session.state.control.request_stop();
+            session.state.memory_state.disconnect_copy_workers();
             self.state = LifecycleState::Retained { _session: session };
         }
         LIFECYCLE_CONDVAR.notify_all();

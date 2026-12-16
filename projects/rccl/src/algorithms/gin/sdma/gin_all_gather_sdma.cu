@@ -15,6 +15,7 @@
 #include "comm.h"
 #include "debug.h"
 #include "dev_runtime.h"
+#include "gin/gin_anvil_reach.h"
 #include "param.h"
 
 // group.h is host-only. The selector and this gate both read the same thread-local.
@@ -191,7 +192,7 @@ bool ncclAllGatherGinSdmaEligible(ncclComm* comm, const void* sendbuff, void* re
   if (!gfx950 && !gfx1250) return false;
   if (gfx1250 && ncclParamGinAllGatherGfx1250Enable() == 0) return false;
   if (ncclGroupDepth != 0 || comm->config.launchOrderImplicit == 1) return false;
-  if (comm->nNodes != 1 || comm->nRanks <= 0 || comm->nRanks > kGinAllGatherMaxRanks || !comm->symmetricSupport ||
+  if (comm->nNodes != 1 || ginAnvilCommSpansHosts(comm) || comm->nRanks <= 0 || comm->nRanks > kGinAllGatherMaxRanks || !comm->symmetricSupport ||
       comm->globalGinSupport != NCCL_GIN_CONNECTION_FULL) {
     return false;
   }

@@ -48,6 +48,13 @@ static ncclResult_t ensureRmaProxyReady(struct ncclComm* comm, int nProxyTasks) 
          "Unset NCCL_RMA_DISABLE to reach this peer.");
     return ncclInvalidUsage;
   }
+  // [RCCL] Also refuse lazy connect if RMA proxy was disabled across the comm (e.g. cross-domain
+  // NIC on gfx1250 cleared globalRmaProxySupport), since ncclRmaProxyConnectOnce is collective.
+  if (!comm->rmaState.rmaProxyState.connected && !comm->globalRmaProxySupport) {
+    WARN("One-sided RMA: invalid usage, a peer outside the LSA team needs the RMA proxy but RMA proxy is disabled "
+         "on this communicator.");
+    return ncclInvalidUsage;
+  }
   NCCLCHECK(ncclRmaProxyConnectOnce(comm));
   if (!comm->rmaState.rmaProxyState.connected || comm->rmaState.rmaProxyState.ncclRma == NULL) {
     WARN("One-sided RMA: proxy path required but the RMA proxy is not connected");

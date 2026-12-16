@@ -40,14 +40,16 @@ TEST(rocprofiler_lib, buffer)
     namespace buffer = ::rocprofiler::buffer;
     namespace common = ::rocprofiler::common;
 
-    ASSERT_EQ(buffer::get_buffers()->size(), 0)
-        << "no buffers should have been created at this point";
-    auto buffer_id = buffer::allocate_buffer();
+    // other tests in this binary may have allocated buffers already: destroying a buffer frees
+    // its slot but does not shrink the registry, so check the change in size
+    const auto initial_size = buffer::get_buffers()->size();
+    auto       buffer_id    = buffer::allocate_buffer();
 
     EXPECT_TRUE(buffer_id) << "failed to allocate buffer";
     EXPECT_GT(buffer_id->handle, 0);
     EXPECT_TRUE(buffer::is_valid_buffer_id(*buffer_id)) << "id=" << buffer_id->handle;
-    ASSERT_EQ(buffer::get_buffers()->size(), 1) << "incorrect number of buffers created";
+    ASSERT_EQ(buffer::get_buffers()->size(), initial_size + 1)
+        << "incorrect number of buffers created";
 
     // get pointer to buffer
     auto* buffer_v = buffer::get_buffer(*buffer_id);
@@ -71,4 +73,27 @@ TEST(rocprofiler_lib, buffer)
 
     auto destroy_status = rocprofiler_destroy_buffer(*buffer_id);
     EXPECT_EQ(destroy_status, ROCPROFILER_STATUS_SUCCESS);
+}
+
+TEST(rocprofiler_lib, buffer_destroy_busy_releases_locks)
+{
+    namespace buffer = ::rocprofiler::buffer;
+
+    auto buffer_id = buffer::allocate_buffer();
+    ASSERT_TRUE(buffer_id);
+    auto* buff = buffer::get_buffer(*buffer_id);
+    ASSERT_NE(buff, nullptr);
+
+    // simulate a flush or writer in progress on half 1
+    buff->syncer.at(1).test_and_set();
+
+    EXPECT_EQ(rocprofiler_destroy_buffer(*buffer_id), ROCPROFILER_STATUS_ERROR_BUFFER_BUSY);
+
+    // destroy must release syncer[0] when it returns BUSY
+    EXPECT_FALSE(buff->syncer.at(0).test_and_set()) << "destroy left syncer[0] locked";
+    buff->syncer.at(0).clear();
+
+    // the in-progress work finishes; a retry must succeed
+    buff->syncer.at(1).clear();
+    EXPECT_EQ(rocprofiler_destroy_buffer(*buffer_id), ROCPROFILER_STATUS_SUCCESS);
 }

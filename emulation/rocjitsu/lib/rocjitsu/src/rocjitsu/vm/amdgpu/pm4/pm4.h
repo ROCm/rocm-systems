@@ -33,6 +33,7 @@ inline constexpr uint32_t kPm4ComputeScratchLo = 0x210;
 inline constexpr uint32_t kPm4ComputeScratchHi = 0x211;
 inline constexpr uint32_t kPm4ComputePgmRsrc1 = 0x212;
 inline constexpr uint32_t kPm4ComputePgmRsrc2 = 0x213;
+inline constexpr uint32_t kPm4ComputePgmRsrc3Gfx10 = 0x228;
 inline constexpr uint32_t kPm4ComputePgmRsrc3Gfx9 = 0x22d;
 inline constexpr uint32_t kPm4ComputeTmpringSize = 0x218;
 inline constexpr uint32_t kPm4ComputePgmRsrc3Gfx90a = kPm4ComputePgmRsrc3Gfx9;
@@ -86,8 +87,9 @@ enum class Pm4Opcode : uint32_t {
 class Pm4ScratchPool : public std::enable_shared_from_this<Pm4ScratchPool> {
 public:
   explicit Pm4ScratchPool(uint32_t slots) {
-    for (uint32_t i = slots; i; --i)
+    for (uint32_t i = slots; i; --i) {
       free_.push_back(i - 1);
+    }
   }
   bool available(uint32_t count) {
     std::lock_guard lock(mutex_);
@@ -95,7 +97,7 @@ public:
   }
   /// @brief Lease one slot until the last shared owner releases it.
   /// @details Exhaustion returns failure without changing existing leases.
-  /// The pool must itself have shared ownership. Allocation failures may still throw.
+  /// The pool must itself have shared ownership.
   /// @param emit_error Destination for failure diagnostics.
   util::FailureOr<std::shared_ptr<uint32_t>> acquire(util::DiagnosticEmitter emit_error = {}) {
     std::unique_ptr<uint32_t> slot;
@@ -139,8 +141,9 @@ struct Pm4FailureState {
   std::function<void()> wake;
   void fail() {
     failed.store(true, std::memory_order_release);
-    if (wake)
+    if (wake) {
       wake();
+    }
   }
 };
 

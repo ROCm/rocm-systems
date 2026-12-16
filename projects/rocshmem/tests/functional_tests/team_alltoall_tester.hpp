@@ -41,22 +41,19 @@ class TeamAlltoallTester : public Tester {
   explicit TeamAlltoallTester(TesterArguments args);
   virtual ~TeamAlltoallTester();
 
-  std::string typeName() const override { return type_name<T1>(); }
-
  protected:
   virtual void resetBuffers(size_t size) override;
 
   virtual void preLaunchKernel() override;
 
-  virtual void launchKernel(dim3 gridSize, dim3 blockSize, int loop,
-                            size_t size) override;
+  virtual void launchKernel(dim3 gridSize, dim3 blockSize, int loop, size_t size) override;
 
   virtual void postLaunchKernel() override;
 
   virtual void verifyResults(size_t size) override;
 
-  T1 *source_buf = nullptr;
-  T1 *dest_buf = nullptr;
+  T1* source_buf = nullptr;
+  T1* dest_buf   = nullptr;
 
  private:
   int my_pe = 0;
@@ -67,7 +64,7 @@ class TeamAlltoallTester : public Tester {
    * The default value for the maximum number of teams is 40.
    */
   int num_teams = 39;
-  rocshmem_team_t *team_alltoall_world_dup;
+  rocshmem_team_t* team_alltoall_world_dup;
 };
 
 #include "team_alltoall_tester.cpp"

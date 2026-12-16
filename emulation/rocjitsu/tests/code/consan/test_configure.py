@@ -23,12 +23,13 @@ def read_cache(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build', type=Path, required=True)
+    parser.add_argument('--cache', type=Path, required=True)
     parser.add_argument('--rocm', type=Path, required=True)
     args = parser.parse_args()
     source = Path(__file__).resolve().parents[3]
     build = args.build.resolve()
-    cache = read_cache(build / 'CMakeCache.txt')
-    assert Path(cache['CMAKE_HOME_DIRECTORY']).resolve() == source
+    cache = read_cache(args.cache)
+    assert Path(cache['rocm_jit_suite_SOURCE_DIR']).resolve() == source
     directory = build / 'Testing' / 'ConSanConfigure'
     directory.mkdir(parents=True, exist_ok=True)
     fresh = Path(tempfile.mkdtemp(prefix='environment-', dir=directory))

@@ -47,7 +47,7 @@ TestPciConfigDecode::TestPciConfigDecode() {
 void TestPciConfigDecode::SetUp() {}
 
 void TestPciConfigDecode::Run() {
-  // VendorID at 0x00. The historic bug: this was byte-swapped after loading,
+  // VendorID at 0x00. Previously byte-swapped after loading,
   // so AMD's 0x1002 was recorded as 0x0210.
   EXPECT_EQ(PciUtil::load_le16(&kHeader[0x00]), 0x1002u);
   EXPECT_NE(PciUtil::load_le16(&kHeader[0x00]), 0x0210u);

@@ -340,9 +340,21 @@ static void initPluginLibsOnceFunc() {
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
   {
     const char* envNet = rcclCanonicalNetName(ncclGetEnv("NCCL_NET"));
-    if ((envNet && strcasecmp(envNet, "IB-CAST") == 0 && !extNetPluginRequested) ||
-        (!envNet && rcclUseAinic() && !extNetPluginRequested)) {
+    const bool useCast = !extNetPluginRequested && (envNet ? strcasecmp(envNet, "IB-CAST") == 0 : rcclUseAinic());
+    // RCCL: the switch only fills the internal IB slot; IB-CAST and a loaded external plugin take priority over it.
+    if (ncclParamMultiSegmentRegister() && useCast) {
+      WARN("NCCL_MULTI_SEGMENT_REGISTER=1: IB-CAST (%s) stays the network plugin and RMA backend, so IB-MSEG is not "
+           "used; set NCCL_NET=IB to use IB-MSEG",
+           envNet ? "NCCL_NET" : "AINIC autodetection");
+    } else if (ncclParamMultiSegmentRegister() && extNetPluginRequested) {
+      INFO(NCCL_INIT | NCCL_NET | NCCL_ENV,
+           "NCCL_MULTI_SEGMENT_REGISTER=1: NCCL_NET_PLUGIN=%s is tried first; IB-MSEG is only the internal fallback",
+           envNetPlugin);
+    }
+    if (useCast) {
       ncclNetPluginRegisterInternal(&pluginCounter, &netIbCast, 0);
+    } else if (rcclIbMsegRequested(envNet)) {
+      ncclNetPluginRegisterInternal(&pluginCounter, &ncclNetIbMseg, 0);
     } else {
 #endif
       ncclNetPluginRegisterInternal(&pluginCounter, &ncclNetIb, 0);
@@ -389,7 +401,13 @@ ncclResult_t ncclNetInit(struct ncclComm* comm) {
     }
 #endif
     if ((netPluginLibs[pluginIndex].ncclNetPluginState >= ncclNetPluginStateInitReady) &&
-        (!comm->config.netName || (strcasecmp(comm->config.netName, netPluginLibs[pluginIndex].ncclNet->name) == 0))) {
+        (!comm->config.netName || (strcasecmp(comm->config.netName, netPluginLibs[pluginIndex].ncclNet->name) == 0)
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+         // RCCL: with NCCL_MULTI_SEGMENT_REGISTER=1, IB-MSEG serves requests for IB.
+         || (netPluginLibs[pluginIndex].ncclNet == &ncclNetIbMseg && ncclParamMultiSegmentRegister() &&
+             strcasecmp(comm->config.netName, "IB") == 0)
+#endif
+             )) {
       // plugin init must be done by all comms to setup the context, therefore we use ">="
       NCCLCHECK(ncclNetPluginInit(comm, &netPluginLibs[pluginIndex]));
       if (netPluginLibs[pluginIndex].ncclNetPluginState == ncclNetPluginStateEnabled) {

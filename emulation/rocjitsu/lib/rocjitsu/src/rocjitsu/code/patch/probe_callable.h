@@ -27,6 +27,12 @@ struct ResolvedProbeSymbol;
 /// @details Includes scaled matrix families without MATRIX_REGISTER_ACCESSES.
 [[nodiscard]] bool may_require_cdna5_valu_spacing(const Instruction &inst);
 
+/// @brief Whether a CDNA5 producer exceeds the bounded callable spacing policy.
+[[nodiscard]] bool is_unsupported_cdna5_valu_producer(const Instruction &inst);
+
+/// @brief Whether a CDNA5 packed permute requires an immediately issuing VALU.
+[[nodiscard]] bool requires_cdna5_valu_follower(const Instruction &inst);
+
 /// @brief The return-link rule a verified probe body conforms to.
 ///
 /// @details Names only how the body returns. The registers a convention
@@ -52,11 +58,9 @@ inline constexpr uint16_t kUnsetLinkPairBase = 1;
 /// convention fills v0 upward through v30 -- v31 is reserved for the packed
 /// workitem id -- so 31 dwords is the most that arrive in registers.
 ///
-/// 16 is an arbitrary cap well inside that: the free-register search would
-/// refuse an argument block near 31 long before the convention did, and only
-/// single-dword integer arguments have been measured. Raising it toward 31
-/// needs no ABI change.
-inline constexpr uint8_t kMaxProbeArgVgprs = 16;
+/// A full tensor descriptor sampling recipe uses 24 single-dword arguments.
+/// The destination kernel must own the entire argument register window.
+inline constexpr uint8_t kMaxProbeArgVgprs = 24;
 
 /// @brief Where the trampoline gets an argument dword it hands the probe.
 ///
@@ -84,6 +88,7 @@ enum class ProbeArgSource {
   EntryVgprLane0, ///< Lane zero of a VGPR, captured once at dispatch entry.
   EntrySgpr,      ///< Original guest SGPR, captured after wrapper restoration.
   EntryTtmp,      ///< Original guest trap-temporary register, indexed from zero.
+  AnchorSgpr,     ///< Ordinary guest SGPR at the selected observation point.
 };
 
 /// @brief One argument dword: where it comes from, and its value when that is a
@@ -109,14 +114,24 @@ struct ProbeArgValue {
   return ProbeArgValue{.source = ProbeArgSource::AnchorVgpr, .register_index = index};
 }
 
+/// @brief Broadcast an ordinary guest SGPR at the observation point to all probe lanes.
+[[nodiscard]] inline constexpr ProbeArgValue probe_arg_sgpr(uint16_t index) {
+  return ProbeArgValue{.source = ProbeArgSource::AnchorSgpr, .register_index = index};
+}
+
 /// @brief Registers an observation requires in addition to the guest's own uses.
-/// @details Callers must validate indices against the kernel's ordinary VGPR
-/// allocation before using the set for resource planning.
+/// @details Callers must validate indices against the kernel's ordinary register
+/// allocations before using the set for resource planning.
 [[nodiscard]] inline RegisterSet probe_argument_registers(std::span<const ProbeArgValue> args) {
   RegisterSet registers;
-  for (const ProbeArgValue &arg : args)
-    if (arg.source == ProbeArgSource::AnchorVgpr && arg.register_index < 256)
+  for (const ProbeArgValue &arg : args) {
+    if (arg.source == ProbeArgSource::AnchorVgpr && arg.register_index < 256) {
       registers.expand(RegisterRef{RegClass::VGPR, arg.register_index, 1});
+    } else if (arg.source == ProbeArgSource::AnchorSgpr &&
+               arg.register_index < REGISTER_SET_MAX_SGPRS) {
+      registers.expand(RegisterRef{RegClass::SGPR, arg.register_index, 1});
+    }
+  }
   return registers;
 }
 
@@ -168,6 +183,7 @@ struct ProbeArgValue {
   case ProbeArgSource::LogBufferPtrLo:
   case ProbeArgSource::LogBufferPtrHi:
   case ProbeArgSource::AnchorVgpr:
+  case ProbeArgSource::AnchorSgpr:
   case ProbeArgSource::EntryVgprLane0:
   case ProbeArgSource::EntrySgpr:
   case ProbeArgSource::EntryTtmp:
@@ -199,8 +215,9 @@ struct ProbeAbi {
 /// convention covers probes of any supported arity.
 [[nodiscard]] inline constexpr std::optional<ProbeAbi>
 derive_probe_abi(ProbeCallingConvention cc, uint8_t num_arg_dwords = 0) {
-  if (num_arg_dwords > kMaxProbeArgVgprs)
+  if (num_arg_dwords > kMaxProbeArgVgprs) {
     return std::nullopt;
+  }
   // No default case: a convention added to the enum should fail the build here
   // rather than silently derive to nullopt. The trailing return keeps a value
   // cast from outside the enumerators from running off the end.
