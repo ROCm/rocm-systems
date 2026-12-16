@@ -6,12 +6,11 @@ services:
       args:
         # Empty: no pip. working-tree: pip deps. CMake /app/projects/rocprofiler-compute.
         COMPUTE: ${COMPUTE:-}
-        ROCM_VERSION: ${ROCM_VERSION:-latest}
+        ROCM_VERSION: ${ROCM_VERSION}
         GFX_ARCH: ${GFX_ARCH:-gfx950}
         TARBALL_NAME: ${TARBALL_NAME}
-        ROCM_DIST_NAME: ${ROCM_DIST_NAME}
         VLLM_BASE_IMAGE: ${VLLM_BASE_IMAGE}
-    image: "rocprofiler-compute-vllm-<username>:${ROCM_VERSION}-${IMAGE:-tarball}"
+    image: "rocprofiler-compute-vllm-<username>:${ROCM_VERSION:-none}-${IMAGE:-tarball}"
     devices:
       - /dev/kfd
       - /dev/dri

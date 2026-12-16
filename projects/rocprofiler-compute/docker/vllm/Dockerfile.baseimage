@@ -3,13 +3,29 @@ ARG VLLM_BASE_IMAGE=rocm/vllm:<tag>
 FROM ${VLLM_BASE_IMAGE}
 
 ARG COMPUTE=
-ARG ROCM_VERSION=10.3.0a20261202
+ARG ROCM_VERSION=latest
 ARG GFX_ARCH=gfx950
 ARG TARBALL_NAME=<tarball_name>
-ARG ROCM_DIST_NAME=<tarball_name>
 ARG VLLM_BASE_IMAGE=rocm/vllm:<tag>
 
-ENV BENCHMARK_RESULTS=/results \
+# Empty ROCM_VERSION: image SDK only. latest: nightly wheels. Else pin that id.
+RUN if [ -z "${ROCM_VERSION}" ]; then \
+        :; \
+    elif [ "${ROCM_VERSION}" = latest ]; then \
+        python3 -m pip install --extra-index-url https://nightly.repo.amd.com/rocm/whl-next/ \
+            "rocm[profiler,devel,libraries,device-${GFX_ARCH}]"; \
+    else \
+        python3 -m pip install --extra-index-url https://nightly.repo.amd.com/rocm/whl-next/ \
+            "rocm[profiler,devel,libraries,device-${GFX_ARCH}]==${ROCM_VERSION}"; \
+    fi
+RUN rocm-sdk init
+
+ENV ROCM_PATH=/usr/local/lib/python3.14/dist-packages/_rocm_sdk_devel \
+    HIP_PATH=/usr/local/lib/python3.14/dist-packages/_rocm_sdk_devel \
+    HIP_DEVICE_LIB_PATH=/usr/local/lib/python3.14/dist-packages/_rocm_sdk_devel/lib/llvm/amdgcn/bitcode \
+    PATH="/usr/local/lib/python3.14/dist-packages/_rocm_sdk_devel/bin:${PATH}" \
+    LD_LIBRARY_PATH="/usr/local/lib/python3.14/dist-packages/_rocm_sdk_devel/lib:/usr/local/lib/python3.14/dist-packages/_rocm_sdk_devel/lib/rocm_sysdeps/lib:${LD_LIBRARY_PATH}" \
+    BENCHMARK_RESULTS=/results \
     HF_HOME=/models \
     TRITON_CACHE_DIR=/root/.cache/triton
 
