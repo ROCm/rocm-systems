@@ -62,8 +62,7 @@ template <int Lanes, bool Older, typename Call> void check(Call call) {
           const uint64_t flags =
               RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | fp | (uint64_t(rounding) << 24);
           uint32_t *out = expected;
-          ASSERT_EQ(call(flags, Mask(-1), mode, &out, &ap, &bp, nullptr),
-                    RJ_INTERNAL_ARITH_SUCCESS);
+          ASSERT_EQ(call(flags, Mask(-1), mode, out, ap, bp, nullptr), RJ_INTERNAL_ARITH_SUCCESS);
           if (!rounding && !fp && !mode) {
             EXPECT_EQ(expected[0], 0U);
             EXPECT_EQ(expected[1], 0x7fc12345U);
@@ -98,7 +97,7 @@ template <int Lanes, bool Older, typename Call> void check(Call call) {
               uint32_t status = 0x12345678U;
               ASSERT_EQ(call((flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) | cpu |
                                  semantics[batch % std::size(semantics)],
-                             exec_mask, mode, &out, &alias, &bp, &status),
+                             exec_mask, mode, out, alias, bp, &status),
                         RJ_INTERNAL_ARITH_SUCCESS);
               EXPECT_EQ(status, 0x12345678U);
               for (int lane = 0; lane < Lanes; ++lane) {
@@ -113,7 +112,7 @@ template <int Lanes, bool Older, typename Call> void check(Call call) {
   uint32_t *out = actual;
   for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
                              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
-    EXPECT_EQ(call(semantics, Mask(-1), 0, &out, &ap, &bp, nullptr),
+    EXPECT_EQ(call(semantics, Mask(-1), 0, out, ap, bp, nullptr),
               RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
   }
 }

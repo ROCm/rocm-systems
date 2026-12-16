@@ -14,14 +14,14 @@ namespace rocjitsu::arith {
 
 // Test floating-point classes.
 // Requires the named CPU features and validated instruction controls.
-template <int Bits>
-uint32_t class_x86_64_v3(uint32_t mode, const uint32_t *const *a, const uint32_t *b) {
+template <int Bits> uint32_t class_x86_64_v3(uint32_t mode, VgprSource<Bits> a, const uint32_t *b) {
   constexpr unsigned fraction_bits = Bits == 16 ? 10 : Bits == 32 ? 23 : 20;
   constexpr uint32_t exponent_mask = Bits == 16 ? 31 : Bits == 32 ? 255 : 2047;
   constexpr uint32_t sign = Bits == 16 ? 0x8000 : 0x80000000;
   uint32_t result = 0;
   for (int lane = 0; lane < 32; lane += 8) {
-    auto high = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a[Bits == 64 ? 1 : 0] + lane));
+    auto high = _mm256_loadu_si256(
+        reinterpret_cast<const __m256i *>(vgpr_word(a, Bits == 64 ? 1 : 0) + lane));
     auto classes = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + lane));
     if constexpr (Bits == 16) {
       high =
@@ -39,7 +39,7 @@ uint32_t class_x86_64_v3(uint32_t mode, const uint32_t *const *a, const uint32_t
     auto fraction = _mm256_and_si256(high, _mm256_set1_epi32((1u << fraction_bits) - 1));
     if constexpr (Bits == 64) {
       fraction = _mm256_or_si256(
-          fraction, _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a[0] + lane)));
+          fraction, _mm256_loadu_si256(reinterpret_cast<const __m256i *>(vgpr_word(a, 0) + lane)));
     }
     auto signed_high = high;
     if constexpr (Bits == 16) {
@@ -64,8 +64,8 @@ uint32_t class_x86_64_v3(uint32_t mode, const uint32_t *const *a, const uint32_t
   return result;
 }
 
-template uint32_t class_x86_64_v3<16>(uint32_t, const uint32_t *const *, const uint32_t *);
-template uint32_t class_x86_64_v3<32>(uint32_t, const uint32_t *const *, const uint32_t *);
+template uint32_t class_x86_64_v3<16>(uint32_t, const uint32_t *, const uint32_t *);
+template uint32_t class_x86_64_v3<32>(uint32_t, const uint32_t *, const uint32_t *);
 template uint32_t class_x86_64_v3<64>(uint32_t, const uint32_t *const *, const uint32_t *);
 
 } // namespace rocjitsu::arith

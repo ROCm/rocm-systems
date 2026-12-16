@@ -15,8 +15,6 @@
 // Provide a complete translation unit for standalone header compilation.
 int main(void) {
   uint32_t words[32] = {0};
-  uint32_t *vgpr = words;
-  const uint32_t *input = words;
-  return rj_internal_arith_v_fma_f32_w32(rj_internal_cpu_init_flags(nullptr), 1, 0, &vgpr, &input,
-                                         &input, &input, NULL) != RJ_INTERNAL_ARITH_SUCCESS;
+  return rj_internal_arith_v_fma_f32_w32(rj_internal_cpu_init_flags(nullptr), 1, 0, words, words,
+                                         words, words, NULL) != RJ_INTERNAL_ARITH_SUCCESS;
 }
