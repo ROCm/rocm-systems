@@ -1184,14 +1184,20 @@ TEST_F(FastpathFailedIoHipError, SyncIoReportsErrnoAndClearsHipError)
 // whose HIP error is set and cleared.
 TEST_F(FastpathFailedIoHipError, AsyncIoOnTheNullStreamClearsHipError)
 {
-    auto    mstream = make_shared<NiceMock<MStream>>();
+    NiceMock<MDriverState> mstate;
+    ON_CALL(mstate, getRefCount).WillByDefault(Return(1));
+    ON_CALL(mstate, getBackends).WillByDefault(Return(backends));
+    ON_CALL(mstate, getFileAndBuffer).WillByDefault(Return(file_buffer_pair{mfile, mbuffer}));
+
     size_t  size{IO_SIZE};
     hoff_t  file_offset{0};
     hoff_t  buffer_offset{0};
     ssize_t bytes_written{0};
 
-    enqueueAsync(fastpath, IoType::Write, mfile, mbuffer, &size, &file_offset, &buffer_offset, &bytes_written,
-                 mstream);
+    ASSERT_EQ(
+        hipFileWriteAsync(mfile.get(), bufptr, &size, &file_offset, &buffer_offset, &bytes_written, nullptr)
+            .err,
+        hipFileSuccess);
     ASSERT_LT(bytes_written, 0);
 }
 

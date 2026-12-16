@@ -400,6 +400,8 @@ fastpathWork(AsyncOp *op)
         op->bytes_transferred_internal = static_cast<ssize_t>(nbytes);
     }
     catch (const std::system_error &sys_err) {
+        // Clear the HIP error the failed IO left on this pool thread, as Fastpath::_io_impl() does.
+        (void)Context<Hip>::get()->hipGetLastError();
         Context<StatsCollection>::get()->error(op->io_type, StatsBackend::Fastpath, size, gpu_id);
         maybeDisableFastpath(sys_err.code().value());
         op->bytes_transferred_internal = -hipFileInternalError;

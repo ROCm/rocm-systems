@@ -2042,6 +2042,8 @@ TEST_P(AsyncFastpathCopyOp, sizeClampedToMaxRwCount)
 
 TEST_P(AsyncFastpathCopyOp, eligibleSystemErrorSetsFallbackNeeded)
 {
+    // The failed IO leaves a HIP error on the thread that ran it, which is cleared by getting it.
+    EXPECT_CALL(mhip, hipGetLastError).WillOnce(Return(hipErrorUnknown));
     op->failover = std::make_shared<AsyncFailoverState>();
     EXPECT_CALL(*mbuffer, getLength).WillOnce(Return(size));
     EXPECT_CALL(*mfile, unbufferedFd).WillOnce(Return(42));
@@ -2059,6 +2061,8 @@ TEST_P(AsyncFastpathCopyOp, eligibleSystemErrorSetsFallbackNeeded)
 
 TEST_P(AsyncFastpathCopyOp, ineligibleSystemErrorLeavesFallbackNotNeeded)
 {
+    // The failed IO leaves a HIP error on the thread that ran it, which is cleared by getting it.
+    EXPECT_CALL(mhip, hipGetLastError).WillOnce(Return(hipErrorUnknown));
     op->failover = std::make_shared<AsyncFailoverState>();
     EXPECT_CALL(*mbuffer, getLength).WillOnce(Return(size));
     EXPECT_CALL(*mfile, unbufferedFd).WillOnce(Return(42));
@@ -2202,6 +2206,8 @@ TEST_P(AsyncFastpathCopyOp, ioRunsOnTheBuffersDevice)
 
 TEST_P(AsyncFastpathCopyOp, missingAisIoctlDisablesFastpathAndRequestsFallback)
 {
+    // The failed IO leaves a HIP error on the thread that ran it, which is cleared by getting it.
+    EXPECT_CALL(mhip, hipGetLastError).WillOnce(Return(hipErrorUnknown));
     op->failover = std::make_shared<AsyncFailoverState>();
     expectIo(Throw(std::system_error(ENOTTY, std::generic_category())));
     EXPECT_CALL(mconfig, fastpath(false));
@@ -2212,6 +2218,8 @@ TEST_P(AsyncFastpathCopyOp, missingAisIoctlDisablesFastpathAndRequestsFallback)
 
 TEST_P(AsyncFastpathCopyOp, otherErrorsLeaveFastpathEnabled)
 {
+    // The failed IO leaves a HIP error on the thread that ran it, which is cleared by getting it.
+    EXPECT_CALL(mhip, hipGetLastError).WillOnce(Return(hipErrorUnknown));
     expectIo(Throw(std::system_error(EIO, std::generic_category())));
     EXPECT_CALL(mconfig, fastpath(false)).Times(0);
     async_fastpath_copy(op.get());
@@ -2239,6 +2247,8 @@ TEST_P(AsyncFastpathCopyOp, transferIsCountedInStats)
 
 TEST_P(AsyncFastpathCopyOp, failedTransferIsCountedAsError)
 {
+    // The failed IO leaves a HIP error on the thread that ran it, which is cleared by getting it.
+    EXPECT_CALL(mhip, hipGetLastError).WillOnce(Return(hipErrorUnknown));
     expectIo(Throw(std::system_error(EIO, std::generic_category())));
     EXPECT_CALL(mstats, addIo).Times(0);
     EXPECT_CALL(mstats, error(io_type, StatsBackend::Fastpath, size, 0));
@@ -2274,6 +2284,8 @@ TEST_P(AsyncFastpathCopyOpSignalSlot, releasesStreamAfterIo)
 
 TEST_P(AsyncFastpathCopyOpSignalSlot, releasesStreamWhenIoFails)
 {
+    // The failed IO leaves a HIP error on the thread that ran it, which is cleared by getting it.
+    EXPECT_CALL(mhip, hipGetLastError).WillOnce(Return(hipErrorUnknown));
     EXPECT_CALL(*mbuffer, getLength).WillOnce(Return(size));
     EXPECT_CALL(*mfile, unbufferedFd).WillOnce(Return(42));
     if (io_type == IoType::Read) {
