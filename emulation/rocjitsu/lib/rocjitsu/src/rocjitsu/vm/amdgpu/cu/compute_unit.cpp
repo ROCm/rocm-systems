@@ -970,6 +970,7 @@ ComputeUnitCore::dispatch_wf_at_locked(uint32_t wf_id, uint32_t wg_id, uint64_t 
 }
 
 bool ComputeUnitCore::launch_wave(Wavefront &wf) {
+  bool wake_now = false;
   {
     std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
     if (wf.state() != WfState::PRE_LAUNCH) {
@@ -977,10 +978,14 @@ bool ComputeUnitCore::launch_wave(Wavefront &wf) {
     }
     wf.set_state(WfState::RUNNING);
     wf.set_ready_cycle(cycle_counter_);
+    wake_now = !defer_dispatch_wakeup();
   }
   // Released first: a pool-driven CU's wakeup takes the command processor's
-  // queue lock, which is acquired before the wave-state lock elsewhere.
-  schedule_work();
+  // queue lock, which is acquired before the wave-state lock elsewhere. Under
+  // an enclosing guard, that guard's flush wakes the CU instead.
+  if (wake_now) {
+    schedule_work();
+  }
   return true;
 }
 

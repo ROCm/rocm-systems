@@ -312,9 +312,11 @@ public:
   /// @details Moves the wave to RUNNING, ready from the current cycle, and wakes
   /// whatever drives this CU, as placing it RUNNING would have. Call on this
   /// CU's engine thread, from an event rather than from inside a step of this
-  /// CU. A wave the debugger or its queue has paused stays paused until resumed.
-  /// A slot freed meanwhile may already hold a later wave, so a caller that
-  /// keeps a wave across events compares its dispatch_generation() first.
+  /// CU. Under with_wave_state_locked(), the wakeup waits until that call
+  /// releases the lock. A wave the debugger or its queue has paused stays
+  /// paused until resumed. A slot freed meanwhile may already hold a later
+  /// wave, so a caller that keeps a wave across events compares its
+  /// dispatch_generation() first.
   /// @returns false, changing nothing, unless @p wf is in PRE_LAUNCH, e.g. when
   ///          its workgroup was withdrawn meanwhile (see workgroup_withdrawn()).
   bool launch_wave(Wavefront &wf);
@@ -2582,7 +2584,7 @@ protected:
            !pending_execution_failures_.empty();
   }
 
-  /// @brief Decide how a dispatch that reserved a wave wakes this CU.
+  /// @brief Decide how a dispatch that reserved a wave, or launch_wave(), wakes this CU.
   /// @details Call under the wave-state lock. When an enclosing WaveStateGuard
   /// of this thread holds the lock, queues the wakeup for that guard's flush,
   /// which delivers it on this thread.

@@ -3617,4 +3617,26 @@ TEST(HeldWaveLaunchTest, LaunchWakesClockedDriver) {
   EXPECT_EQ(fx.signal_value(), 0);
 }
 
+TEST(HeldWaveLaunchTest, LaunchUnderWaveStateLockWakesOnceReleased) {
+  // A pool-driven CU's wakeup takes the command processor's queue lock, which
+  // ranks above the wave-state lock. A model that launches a held wave under
+  // with_wave_state_locked() must therefore not wake the CU until that call
+  // releases the lock, as a dispatch there does not.
+  RecordingSocFixture fx;
+  ASSERT_NO_FATAL_FAILURE(fx.initialize({.cus_per_xcd = 1}));
+  RecordingComputeUnit *cu = fx.cus.at(0);
+  amdgpu::Wavefront *wf = cu->dispatch_wf(0, RecordingSocFixture::kKernel, 128, 256);
+  ASSERT_NE(wf, nullptr);
+  ASSERT_EQ(wf->state(), amdgpu::WfState::PRE_LAUNCH);
+  cu->set_pool_driven(true);
+  uint32_t wakeups = 0;
+  cu->set_on_pool_ready([&] { ++wakeups; });
+  cu->with_wave_state_locked([&] {
+    EXPECT_TRUE(cu->launch_wave(*wf));
+    EXPECT_EQ(wakeups, 0u) << "the launch woke the CU under its wave-state lock";
+  });
+  EXPECT_EQ(wakeups, 1u) << "releasing the lock did not wake the CU";
+  EXPECT_EQ(wf->state(), amdgpu::WfState::RUNNING);
+}
+
 } // namespace
