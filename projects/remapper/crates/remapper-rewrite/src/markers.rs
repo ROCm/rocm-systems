@@ -165,7 +165,7 @@ pub fn build_stubs(
         }
         source.push_str(&format!(
             "\ts_pack_ll_b32_b16 m0, ttmp6, {:#x}\n\ts_ttracedata\n",
-            (tag as u32) << 8 | n as u32
+            ((tag as u32) << 8) | n as u32
         ));
         if let Some(s) = save {
             source.push_str(&format!("\ts_mov_b32 m0, s{s}\n"));

@@ -11,6 +11,7 @@
 #   * `remapper_lint`        — only the clippy and rustfmt checks; not part of `all`
 #
 # Options:
+#   * `BUILD_TESTING`          (ON)      — register Rust and Python tests
 #   * `REMAPPER_LINT_TESTS`    (ON)      — register the clippy and rustfmt checks as ctests
 #   * `REMAPPER_CARGO_PROFILE` (release)
 #   * `REMAPPER_CARGO`         (auto)    — override the cargo binary
@@ -87,17 +88,6 @@ install(
     PATTERN "__pycache__" EXCLUDE
 )
 
-enable_testing()
-
-add_test(
-    NAME remapper_cargo_test
-    COMMAND
-        ${CMAKE_COMMAND} -E env ${_remapper_env} ${REMAPPER_CARGO} test
-        ${_remapper_profile_flag} --locked --workspace
-    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-)
-set_tests_properties(remapper_cargo_test PROPERTIES TIMEOUT 900)
-
 set(_remapper_clippy_cmd
     ${CMAKE_COMMAND}
     -E
@@ -121,6 +111,29 @@ set(_remapper_fmt_cmd
     --check
 )
 
+add_custom_target(
+    remapper_lint
+    COMMAND ${_remapper_fmt_cmd}
+    COMMAND ${_remapper_clippy_cmd}
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    COMMENT "Checking remapper formatting and lints"
+    VERBATIM
+)
+
+include(CTest)
+if(NOT BUILD_TESTING)
+    return()
+endif()
+
+add_test(
+    NAME remapper_cargo_test
+    COMMAND
+        ${CMAKE_COMMAND} -E env ${_remapper_env} ${REMAPPER_CARGO} test
+        ${_remapper_profile_flag} --locked --workspace
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+)
+set_tests_properties(remapper_cargo_test PROPERTIES TIMEOUT 900)
+
 if(REMAPPER_LINT_TESTS)
     add_test(
         NAME remapper_cargo_clippy
@@ -137,35 +150,9 @@ if(REMAPPER_LINT_TESTS)
     set_tests_properties(remapper_cargo_fmt PROPERTIES TIMEOUT 300)
 endif()
 
-find_package(Python3 COMPONENTS Interpreter)
-if(Python3_FOUND)
-    execute_process(
-        COMMAND ${Python3_EXECUTABLE} -c "import pytest, numpy"
-        RESULT_VARIABLE _remapper_pytest
-        OUTPUT_QUIET
-        ERROR_QUIET
-    )
-    if(_remapper_pytest EQUAL 0)
-        add_test(
-            NAME remapper_merge_scripts
-            COMMAND
-                ${Python3_EXECUTABLE} -m pytest -q -p no:cacheprovider
-                scripts/tests
-            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-        )
-    else()
-        message(
-            STATUS
-            "remapper: pytest or numpy not found; skipping the merge script tests"
-        )
-    endif()
-endif()
-
-add_custom_target(
-    remapper_lint
-    COMMAND ${_remapper_fmt_cmd}
-    COMMAND ${_remapper_clippy_cmd}
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(
+    NAME remapper_merge_scripts
+    COMMAND ${Python3_EXECUTABLE} -m pytest -q -p no:cacheprovider scripts/tests
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    COMMENT "Checking remapper formatting and lints"
-    VERBATIM
 )

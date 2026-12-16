@@ -544,7 +544,7 @@ impl<D: Device> Session<D> {
         }
         let mut control = vec![0u8; self.m.control_bytes as usize];
         let words = [
-            mode.code() as u64 | (max_k as u64) << 32,
+            mode.code() as u64 | ((max_k as u64) << 32),
             b.arrival,
             b.table,
             b.counters,

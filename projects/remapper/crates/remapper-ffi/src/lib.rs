@@ -1,5 +1,6 @@
 //! `libremapper.so`: the C ABI in `include/remapper.h`.
 #![allow(non_camel_case_types)]
+#![allow(unsafe_code)] // This crate implements the C ABI.
 
 use std::cell::RefCell;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
@@ -187,21 +188,18 @@ fn init_logging() {
 }
 
 /// # Safety
-/// `p` is NULL or a NUL-terminated string.
+/// `p` is NULL or points to a NUL-terminated string that remains readable and unchanged for `'a`.
 unsafe fn opt_str<'a>(p: *const c_char) -> Result<Option<&'a str>> {
     if p.is_null() {
         return Ok(None);
     }
-    // SAFETY: per the contract above.
-    Ok(Some(
-        unsafe { CStr::from_ptr(p) }
-            .to_str()
-            .context("string is not UTF-8")?,
-    ))
+    // SAFETY: the null case returned above. The caller keeps the C string alive for 'a.
+    let text = unsafe { CStr::from_ptr(p) };
+    Ok(Some(text.to_str().context("string is not UTF-8")?))
 }
 
 /// # Safety
-/// `output_dir` is a NUL-terminated path; `options` is NULL or a NUL-terminated string.
+/// Each non-null argument must be a readable NUL-terminated string for this call.
 #[no_mangle]
 pub unsafe extern "C" fn remapper_create(
     output_dir: *const c_char,
@@ -209,13 +207,13 @@ pub unsafe extern "C" fn remapper_create(
 ) -> *mut remapper_t {
     init_logging();
     guard(std::ptr::null_mut(), || {
-        // SAFETY: per the function contract.
+        // SAFETY: The caller keeps the path readable until PathBuf copies it. opt_str handles NULL.
         let dir = unsafe { opt_str(output_dir) }?.context("output_dir is NULL")?;
         let mut config = Config {
             output_dir: PathBuf::from(dir),
             ..Config::default()
         };
-        // SAFETY: per the function contract.
+        // SAFETY: The options string, if present, is borrowed only while parsing this call.
         if let Some(options) = unsafe { opt_str(options) }? {
             config.apply_options(options)?;
         }
@@ -230,17 +228,17 @@ pub unsafe extern "C" fn remapper_create(
 #[no_mangle]
 pub unsafe extern "C" fn remapper_destroy(remapper: *mut remapper_t) {
     if !remapper.is_null() {
-        // SAFETY: per the function contract.
+        // SAFETY: This non-null handle transfers the original Box from remapper_create back exactly once.
         drop(unsafe { Box::from_raw(remapper) });
     }
 }
 
 /// # Safety
-/// `remapper` came from `remapper_create`.
+/// A non-null `remapper` must be a live handle from `remapper_create` for this call.
 #[no_mangle]
 pub unsafe extern "C" fn remapper_wants_dispatch(remapper: *mut remapper_t) -> c_int {
     guard(0, || {
-        // SAFETY: per the function contract.
+        // SAFETY: The live handle is borrowed only for this call. Its mutex protects the remapper.
         let r = unsafe { remapper.as_ref() }.context("remapper is NULL")?;
         Ok(r.0
             .lock()
@@ -250,17 +248,18 @@ pub unsafe extern "C" fn remapper_wants_dispatch(remapper: *mut remapper_t) -> c
 }
 
 /// # Safety
-/// `remapper` came from `remapper_create`; `kernel` points to a filled `remapper_kernel_t` whose pointers stay valid
-/// for the call.
+/// Non-null handles must be live. A non-null `kernel` must be an initialized record with a
+/// NUL-terminated name and a single readable code object allocation of `code_object_size` bytes
+/// (at most `isize::MAX`). Keep the record and its data unchanged for the call.
 #[no_mangle]
 pub unsafe extern "C" fn remapper_begin_dispatch(
     remapper: *mut remapper_t,
     kernel: *const remapper_kernel_t,
 ) -> *mut remapper_session_t {
     guard(std::ptr::null_mut(), || {
-        // SAFETY: per the function contract.
+        // SAFETY: The caller keeps the handle live. All access to its contents goes through the mutex.
         let r = unsafe { remapper.as_ref() }.context("remapper is NULL")?;
-        // SAFETY: per the function contract.
+        // SAFETY: The caller keeps the initialized kernel record readable and immutable for this call.
         let k = unsafe { kernel.as_ref() }.context("kernel is NULL")?;
         if (k.size as usize) < std::mem::size_of::<remapper_kernel_t>() {
             bail!(
@@ -269,7 +268,7 @@ pub unsafe extern "C" fn remapper_begin_dispatch(
                 std::mem::size_of::<remapper_kernel_t>()
             );
         }
-        // SAFETY: per the function contract.
+        // SAFETY: The kernel record owns or borrows a C string that stays valid through begin_dispatch.
         let name = unsafe { opt_str(k.kernel_name) }?.context("kernel_name is NULL")?;
         if k.code_object.is_null() || k.code_object_size == 0 {
             bail!("no code object bytes for {name}");
@@ -299,7 +298,8 @@ pub unsafe extern "C" fn remapper_begin_dispatch(
 }
 
 /// # Safety
-/// `session` came from `remapper_begin_dispatch`; `plan` points to a `remapper_pass_plan_t` with `size` set.
+/// Non-null arguments must give exclusive access to a live session and an initialized
+/// `remapper_pass_plan_t` with `size` set for the duration of this call.
 #[no_mangle]
 pub unsafe extern "C" fn remapper_pass_enter(
     session: *mut remapper_session_t,
@@ -307,7 +307,7 @@ pub unsafe extern "C" fn remapper_pass_enter(
     plan: *mut remapper_pass_plan_t,
 ) -> c_int {
     guard(-1, || {
-        // SAFETY: per the function contract.
+        // SAFETY: The caller provides exclusive access to the initialized output record for this call.
         let plan = unsafe { plan.as_mut() }.context("plan is NULL")?;
         if (plan.size as usize) < std::mem::size_of::<remapper_pass_plan_t>() {
             bail!(
@@ -320,7 +320,7 @@ pub unsafe extern "C" fn remapper_pass_enter(
             dispatch: None,
             trace: None,
         });
-        // SAFETY: per the function contract.
+        // SAFETY: The caller lends the live session exclusively until this pass plan is returned.
         let s = unsafe { session.as_mut() }.context("session is NULL")?;
         plan.set(&s.session.pass_enter(pass)?);
         Ok(0)
@@ -328,21 +328,21 @@ pub unsafe extern "C" fn remapper_pass_enter(
 }
 
 /// # Safety
-/// `session` came from `remapper_begin_dispatch`.
+/// A non-null `session` must give exclusive access to a live session for this call.
 #[no_mangle]
 pub unsafe extern "C" fn remapper_pass_exit(session: *mut remapper_session_t, pass: u64) -> c_int {
     guard(-1, || {
-        // SAFETY: per the function contract.
+        // SAFETY: The caller lends the live session exclusively while we read results and advance it.
         let s = unsafe { session.as_mut() }.context("session is NULL")?;
         Ok(s.session.pass_exit(pass)? as c_int)
     })
 }
 
 /// # Safety
-/// `session` came from `remapper_begin_dispatch`.
+/// A non-null `session` must stay live and unmodified while the returned path is used.
 #[no_mangle]
 pub unsafe extern "C" fn remapper_session_dir(session: *mut remapper_session_t) -> *const c_char {
-    // SAFETY: per the function contract.
+    // SAFETY: The path belongs to the live session and stays allocated until remapper_end_dispatch.
     match unsafe { session.as_ref() } {
         Some(s) => s.dir.as_ptr(),
         None => c"".as_ptr(),
@@ -356,7 +356,7 @@ pub unsafe extern "C" fn remapper_end_dispatch(session: *mut remapper_session_t)
     if session.is_null() {
         return -1;
     }
-    // SAFETY: per the function contract.
+    // SAFETY: The caller returns sole ownership of the Box created by remapper_begin_dispatch.
     let s = unsafe { Box::from_raw(session) };
     guard(-1, move || {
         Ok(match (s.session.done(), s.session.failed()) {
@@ -410,7 +410,8 @@ mod tests {
 
     #[test]
     fn errors_reach_the_caller_and_null_is_rejected() {
-        // SAFETY: NULL and literal strings only.
+        // SAFETY: NULL is handled as an error. All strings and the plan outlive their calls.
+        // Copy the thread-local error before the next call and destroy the live handle once.
         unsafe {
             assert!(remapper_create(std::ptr::null(), std::ptr::null()).is_null());
             let msg = CStr::from_ptr(remapper_last_error())

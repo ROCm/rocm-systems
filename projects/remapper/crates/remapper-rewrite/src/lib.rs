@@ -15,6 +15,8 @@
 //! - [`sparse_table`]: the sparse launch model (one workgroup per WGP) for launches smaller than the GPU.
 //! - [`mode`]: what the prologue does in a replay, and what a replay left behind.
 
+#![forbid(unsafe_code)]
+
 pub mod analyze;
 pub mod elf;
 pub mod isa;

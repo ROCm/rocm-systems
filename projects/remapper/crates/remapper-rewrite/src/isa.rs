@@ -441,6 +441,17 @@ fn parse_number_or_range(b: &[u8], j: usize) -> Option<(u32, u32, usize)> {
     Some((v, v, k))
 }
 
+/// Give each test instruction a four-byte slot in an objdump-style listing.
+#[cfg(test)]
+pub(crate) fn synthetic_insts(text: &str) -> Vec<Inst> {
+    use std::fmt::Write;
+    let mut listing = String::new();
+    for (i, line) in text.lines().enumerate() {
+        writeln!(listing, "\t{line} // {:012X}: 00000000", i * 4).unwrap();
+    }
+    parse_objdump(&listing)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

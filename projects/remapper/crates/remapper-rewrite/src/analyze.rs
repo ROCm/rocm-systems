@@ -64,10 +64,10 @@ impl KernelDescriptor {
         (self.rsrc2 >> 1) & 0x3f
     }
     pub fn tg_size_enabled(&self) -> bool {
-        self.rsrc2 >> 10 & 1 != 0
+        (self.rsrc2 >> 10) & 1 != 0
     }
     pub fn wave32(&self) -> bool {
-        self.code_properties >> 10 & 1 != 0
+        (self.code_properties >> 10) & 1 != 0
     }
     pub fn preload_length(&self) -> u32 {
         (self.kernarg_preload & 0x7f) as u32
@@ -94,20 +94,20 @@ impl KernelDescriptor {
             "private_segment_size",
         ];
         (0..7)
-            .filter(|b| self.code_properties >> b & 1 != 0)
+            .filter(|b| (self.code_properties >> b) & 1 != 0)
             .map(|b| NAMES[b])
             .collect()
     }
     /// First SGPR of the dispatch packet pointer, after the private segment buffer if that is enabled.
     pub fn dispatch_ptr_sgpr(&self) -> Option<u32> {
-        (self.code_properties >> 1 & 1 != 0).then(|| 4 * (self.code_properties & 1) as u32)
+        ((self.code_properties >> 1) & 1 != 0).then(|| 4 * (self.code_properties & 1) as u32)
     }
     /// First SGPR of the kernarg segment pointer, after the user-SGPR inputs that precede it in hardware order.
     pub fn kernarg_sgpr(&self) -> Option<u32> {
         const WIDTHS: [u32; 3] = [4, 2, 2];
-        (self.code_properties >> 3 & 1 != 0).then(|| {
+        ((self.code_properties >> 3) & 1 != 0).then(|| {
             (0..3)
-                .filter(|b| self.code_properties >> b & 1 != 0)
+                .filter(|b| (self.code_properties >> b) & 1 != 0)
                 .map(|b| WIDTHS[b])
                 .sum()
         })
@@ -641,7 +641,7 @@ mod tests {
             assert_eq!(kd(bits).kernarg_sgpr(), expected);
         }
         let mut wide = kd(0b1000);
-        wide.rsrc2 = 32 << 1 | 1 << 7;
+        wide.rsrc2 = (32 << 1) | (1 << 7);
         assert_eq!(wide.user_sgpr_count(), 32);
     }
     #[test]
@@ -654,12 +654,7 @@ mod tests {
             ("s_lshl_b32 s2, 1, s0\ns_cmp_eq_u32 s0, 1", false),
         ] {
             let text = format!("s_and_b32 s0, ttmp6, 3\n{tail}");
-            let listing = text
-                .lines()
-                .enumerate()
-                .map(|(j, l)| format!("\t{l} // {:012X}: 00000000\n", j * 4))
-                .collect::<String>();
-            let insts = super::super::isa::parse_objdump(&listing);
+            let insts = crate::isa::synthetic_insts(&text);
             let result = classify_rank(&insts, &successors(&insts), 0);
             if expected {
                 assert_eq!(result.unwrap(), RankKind::Multicast);
@@ -682,12 +677,7 @@ mod tests {
                 RankKind::Data,
             ),
         ] {
-            let listing = text
-                .lines()
-                .enumerate()
-                .map(|(j, l)| format!("\t{l} // {:012X}: 00000000\n", j * 4))
-                .collect::<String>();
-            let insts = super::super::isa::parse_objdump(&listing);
+            let insts = crate::isa::synthetic_insts(text);
             assert_eq!(classify_rank(&insts, &successors(&insts), 0).unwrap(), expected);
         }
     }

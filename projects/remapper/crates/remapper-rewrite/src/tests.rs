@@ -677,7 +677,7 @@ fn sparse_probe_assignment_and_placement() {
     assert_eq!(more[5].location, sparse_table::location(2, 0, 1));
     // Multi-dimensional logical ids: ttmp7 = y | z << 16.
     let (md, _) = sparse_table::assign(&locs, [2, 2, 2], 4, 0).unwrap();
-    assert_eq!((md[7].ttmp9, md[7].ttmp7), (1, 1 | 1 << 16));
+    assert_eq!((md[7].ttmp9, md[7].ttmp7), (1, 1 | (1 << 16)));
     assert!(sparse_table::assign(&locs, [9, 1, 1], 4, 0).is_err());
 
     let entries = sparse_table::build_table(1024, &locs, &assignment).unwrap();
@@ -723,12 +723,7 @@ fn sparse_refuses_dispatch_packet_grid_reads() {
     // dispatch_ptr + kernarg_segment_ptr: the dispatch pointer is s[0:1].
     a.kd.code_properties = (a.kd.code_properties & !0x7f) | 0b1010;
     let check = |a: &mut analyze::Analysis, body: &str| {
-        let listing: String = body
-            .lines()
-            .enumerate()
-            .map(|(j, l)| format!("\t{l} // {:012X}: 00000000\n", j * 4))
-            .collect();
-        a.insts = isa::parse_objdump(&listing);
+        a.insts = isa::synthetic_insts(body);
         a.dispatch_packet_grid_problems()
     };
     assert!(check(&mut a, "s_load_b32 s4, s[0:1], 0x4\ns_endpgm").is_empty());
@@ -961,7 +956,7 @@ fn loop_markers_route_barriers_through_stubs_and_keep_every_other_byte() {
                 stub[0].text(),
                 format!(
                     "s_pack_ll_b32_b16 m0, ttmp6, {:#x}",
-                    (s.tag as u32) << 8 | s.index
+                    ((s.tag as u32) << 8) | s.index
                 )
             );
             assert_eq!(stub[1].text(), "s_ttracedata");
@@ -1023,15 +1018,6 @@ fn loop_markers_refuse_kernels_without_sites_or_a_free_sgpr() {
 
 #[test]
 fn m0_readers_are_found_and_payload_free_messages_exempt() {
-    let listing = |text: &str| {
-        isa::parse_objdump(
-            &text
-                .lines()
-                .enumerate()
-                .map(|(j, l)| format!("\t{l} // {:012X}: 00000000\n", j * 4))
-                .collect::<String>(),
-        )
-    };
     for text in [
         "s_mov_b32 m0, s3",
         "s_barrier_signal m0",
@@ -1041,7 +1027,10 @@ fn m0_readers_are_found_and_payload_free_messages_exempt() {
         "s_movrels_b32 s0, s1",
         "s_ttracedata",
     ] {
-        assert!(markers::m0_reader(&listing(text)).is_some(), "{text}");
+        assert!(
+            markers::m0_reader(&isa::synthetic_insts(text)).is_some(),
+            "{text}"
+        );
     }
     for text in [
         "s_sendmsg_rtn_b32 s17, sendmsg(MSG_RTN_GET_SE_AID_ID)",
@@ -1050,7 +1039,10 @@ fn m0_readers_are_found_and_payload_free_messages_exempt() {
         "s_mov_b32 s100, s10",
         "s_ttracedata_imm 0x1",
     ] {
-        assert!(markers::m0_reader(&listing(text)).is_none(), "{text}");
+        assert!(
+            markers::m0_reader(&isa::synthetic_insts(text)).is_none(),
+            "{text}"
+        );
     }
 }
 

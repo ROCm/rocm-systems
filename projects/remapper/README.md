@@ -21,13 +21,23 @@ into one view.
 rewritten code object, `manifest.json`, `report.json` (stage results, or the reason a stage failed) and
 `passes.json` (what each pass ran and traced).
 
-## Building
+## Building and testing
+
+Use **Rust 1.85 or later** with Cargo, Clippy and rustfmt, CMake 3.20 or later, and the ROCm HSA
+runtime. The rewrite tests and the remapper use ROCm LLVM's `llvm-mc` and `llvm-objdump` with
+gfx1250 support. Set `REMAPPER_LLVM_BIN` if they are outside `$ROCM_PATH/llvm/bin`.
+
+From the repository root, run the following with a Python 3 virtual environment active.
 
 ```bash
+rustup component add clippy rustfmt
+python -m pip install pytest numpy
 cmake -S projects/remapper -B build/remapper -DROCM_PATH=/opt/rocm
 cmake --build build/remapper
-ctest --test-dir build/remapper
+ctest --test-dir build/remapper --output-on-failure
 ```
 
-It requires Rust 1.85 or later, the ROCm HSA runtime, and ROCm LLVM's `llvm-mc` and `llvm-objdump` at run
-time (`$REMAPPER_LLVM_BIN`, then `$ROCM_PATH/llvm/bin`). The merge scripts need Python 3 with NumPy.
+[Remapper CI](../../.github/workflows/remapper-ci.yml) tests Rust 1.85.0 and stable without a GPU.
+CTest runs the locked workspace tests, Clippy with warnings as errors, rustfmt and the Python
+merge-script tests. Missing pytest or NumPy fails the Python test. For a build without tests,
+configure with `-DBUILD_TESTING=OFF`.

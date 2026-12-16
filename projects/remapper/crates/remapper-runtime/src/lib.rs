@@ -7,6 +7,7 @@
 //! returns `false`.
 
 pub mod config;
+#[allow(unsafe_code)] // HSA calls and callbacks are confined to this module.
 pub mod device;
 pub mod session;
 pub mod setup;

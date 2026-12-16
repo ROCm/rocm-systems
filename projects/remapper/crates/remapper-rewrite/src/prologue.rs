@@ -163,10 +163,12 @@ pub fn build_prologue(
             vec![]
         };
         // Appended to the preceding line in prologue.s.in, so per-WGP keys render byte-identical source.
-        v.insert(
-            "SIMD_KEY_LINES".into(),
-            lines.iter().map(|l| format!("\n\t{l}")).collect(),
-        );
+        let mut key_lines = String::new();
+        for line in &lines {
+            key_lines.push_str("\n\t");
+            key_lines.push_str(line);
+        }
+        v.insert("SIMD_KEY_LINES".into(), key_lines);
         v.insert("SIMD_KEY".into(), block(lines));
     }
     if admission && cluster {
@@ -443,7 +445,7 @@ pub fn operand_patch_ok(old: &[u8], new: &[u8], subs: &[(u8, u8)]) -> bool {
     if old.len() != new.len() || old.is_empty() || old.len() > 16 {
         return false;
     }
-    let word = |b: &[u8]| b.iter().rev().fold(0u128, |acc, &x| acc << 8 | x as u128);
+    let word = |b: &[u8]| b.iter().rev().fold(0u128, |acc, &x| (acc << 8) | x as u128);
     let (o, w) = (word(old), word(new));
     let mut covered = 0u128;
     for &(from, to) in subs {

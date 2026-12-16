@@ -14,3 +14,6 @@ crate-type = ["cdylib", "rlib"]
 anyhow.workspace = true
 log.workspace = true
 remapper-runtime.workspace = true
+
+[lints]
+workspace = true

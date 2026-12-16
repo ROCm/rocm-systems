@@ -119,7 +119,7 @@ pub fn assign(
         out.push(AssignedWorkgroup {
             location: loc,
             ttmp9: x as u32,
-            ttmp7: (y | z << 16) as u32,
+            ttmp7: (y | (z << 16)) as u32,
         });
     }
     let traced_used = traced.into_iter().take(n as usize).collect();

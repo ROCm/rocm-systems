@@ -27,7 +27,12 @@ remapper-rewrite = { path = "crates/remapper-rewrite" }
 remapper-runtime = { path = "crates/remapper-runtime" }
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# Only the C ABI and HSA boundary may opt out of this default.
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
 
 [profile.release]
 opt-level = 3

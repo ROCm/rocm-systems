@@ -6,3 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 description = "Minimal hand-written bindings to the HSA runtime functions the remapper uses"
 links = "hsa-runtime64"
+
+[lints]
+workspace = true

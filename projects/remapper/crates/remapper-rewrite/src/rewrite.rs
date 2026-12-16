@@ -318,7 +318,7 @@ pub fn rewrite(
                         i.text()
                             == format!(
                                 "s_pack_ll_b32_b16 m0, ttmp6, {:#x}",
-                                (m.tag as u32) << 8 | m.index
+                                ((m.tag as u32) << 8) | m.index
                             )
                     } else {
                         i.text() == *w

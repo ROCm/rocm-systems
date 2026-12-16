@@ -33,9 +33,8 @@ fn check(status: hsa_status_t, what: &str) -> Result<()> {
     }
     let mut text: *const std::ffi::c_char = std::ptr::null();
     // SAFETY: hsa_status_string writes a pointer to a static string or leaves it null.
-    let known =
-        unsafe { hsa_status_string(status, &mut text) } == HSA_STATUS_SUCCESS && !text.is_null();
-    let reason = if known {
+    let result = unsafe { hsa_status_string(status, &mut text) };
+    let reason = if result == HSA_STATUS_SUCCESS && !text.is_null() {
         // SAFETY: non-null and NUL-terminated per the HSA API.
         unsafe { CStr::from_ptr(text) }
             .to_string_lossy()
@@ -48,8 +47,8 @@ fn check(status: hsa_status_t, what: &str) -> Result<()> {
 
 fn agent_info<T: Default>(agent: hsa_agent_t, attribute: hsa_agent_info_t) -> Result<T> {
     let mut v = T::default();
-    // SAFETY: every attribute queried here is a plain integer of type T.
     check(
+        // SAFETY: every attribute queried here is a plain integer of type T.
         unsafe { hsa_agent_get_info(agent, attribute, (&mut v as *mut T).cast()) },
         "hsa_agent_get_info",
     )?;
@@ -65,8 +64,8 @@ pub fn gpu_agent_by_node(node_id: u32) -> Result<hsa_agent_t> {
         HSA_STATUS_SUCCESS
     }
     let mut agents: Vec<hsa_agent_t> = Vec::new();
-    // SAFETY: the callback only appends to `agents`.
     check(
+        // SAFETY: iteration is synchronous and each exclusively borrows agents via the data pointer.
         unsafe { hsa_iterate_agents(each, (&mut agents as *mut Vec<hsa_agent_t>).cast()) },
         "hsa_iterate_agents",
     )?;
@@ -124,7 +123,7 @@ fn coarse_pool(agent: hsa_agent_t) -> Result<hsa_amd_memory_pool_t> {
         HSA_STATUS_SUCCESS
     }
     let mut found: Option<hsa_amd_memory_pool_t> = None;
-    // SAFETY: the callback only writes `found`.
+    // SAFETY: found is exclusively borrowed by the callback until synchronous iteration returns.
     let status = unsafe {
         hsa_amd_agent_iterate_memory_pools(
             agent,
@@ -149,7 +148,8 @@ pub struct HsaDevice {
     code_objects: Vec<Box<[u8]>>,
 }
 
-// SAFETY: the raw pointers are device allocations owned by this struct; HSA calls on them are thread-safe.
+// SAFETY: moving the device transfers sole ownership of its buffers and handles. HSA permits
+// use and destruction on another thread, and the boxed reader storage stays at a stable address.
 unsafe impl Send for HsaDevice {}
 
 impl HsaDevice {
@@ -172,8 +172,8 @@ impl HsaDevice {
         attribute: hsa_executable_symbol_info_t,
     ) -> Result<T> {
         let mut v = T::default();
-        // SAFETY: every attribute queried here is a plain integer of type T.
         check(
+            // SAFETY: every attribute queried here is a plain integer of type T.
             unsafe { hsa_executable_symbol_get_info(symbol, attribute, (&mut v as *mut T).cast()) },
             "hsa_executable_symbol_get_info",
         )?;
@@ -185,14 +185,14 @@ impl Device for HsaDevice {
     fn alloc(&mut self, bytes: u64) -> Result<u64> {
         let bytes = usize::try_from(bytes.max(8))?;
         let mut ptr: *mut c_void = std::ptr::null_mut();
-        // SAFETY: `pool` was discovered on `agent` and allows runtime allocation.
         check(
+            // SAFETY: `pool` was discovered on `agent` and allows runtime allocation.
             unsafe { hsa_amd_memory_pool_allocate(self.pool, bytes, 0, &mut ptr) },
             "hsa_amd_memory_pool_allocate",
         )?;
         self.buffers.push(ptr);
-        // SAFETY: `ptr` is a fresh allocation of `bytes` bytes.
         check(
+            // SAFETY: `ptr` is a fresh allocation of `bytes` bytes.
             unsafe { hsa_amd_agents_allow_access(1, &self.agent, std::ptr::null(), ptr) },
             "hsa_amd_agents_allow_access",
         )?;
@@ -205,8 +205,8 @@ impl Device for HsaDevice {
         if data.is_empty() {
             return Ok(());
         }
-        // SAFETY: `va` addresses a buffer from `alloc` (or another HSA allocation) of at least `data.len()` bytes.
         check(
+            // SAFETY: `va` addresses a buffer from `alloc` (or another HSA allocation) of at least `data.len()` bytes.
             unsafe { hsa_memory_copy(va as *mut c_void, data.as_ptr().cast(), data.len()) },
             "hsa_memory_copy (to device)",
         )
@@ -215,8 +215,8 @@ impl Device for HsaDevice {
     fn read(&mut self, va: u64, len: u64) -> Result<Vec<u8>> {
         let mut out = vec![0u8; usize::try_from(len)?];
         if !out.is_empty() {
-            // SAFETY: `va` addresses at least `len` readable bytes of HSA-visible memory.
             check(
+                // SAFETY: `va` addresses at least `len` readable bytes of HSA-visible memory.
                 unsafe { hsa_memory_copy(out.as_mut_ptr().cast(), va as *const c_void, out.len()) },
                 "hsa_memory_copy (from device)",
             )?;
@@ -231,8 +231,8 @@ impl Device for HsaDevice {
         self.code_objects.push(code.into());
         let code = self.code_objects.last().context("code object")?;
         let mut reader = hsa_code_object_reader_t::default();
-        // SAFETY: `code` is kept in `code_objects` until the reader is destroyed in `drop`.
         check(
+            // SAFETY: `code` is kept in `code_objects` until the reader is destroyed in `drop`.
             unsafe {
                 hsa_code_object_reader_create_from_memory(
                     code.as_ptr().cast(),
@@ -243,8 +243,8 @@ impl Device for HsaDevice {
             "hsa_code_object_reader_create_from_memory",
         )?;
         let mut exe = hsa_executable_t::default();
-        // SAFETY: plain out-parameter.
         if let Err(e) = check(
+            // SAFETY: the agent supplied both enum values, options may be NULL, and exe is writable.
             unsafe { hsa_executable_create_alt(profile, rounding, std::ptr::null(), &mut exe) },
             "hsa_executable_create_alt",
         ) {
@@ -253,8 +253,8 @@ impl Device for HsaDevice {
             return Err(e);
         }
         self.executables.push((exe, reader));
-        // SAFETY: `exe` is unfrozen and `reader` holds a code object for this agent's ISA.
         check(
+            // SAFETY: `exe` is unfrozen and `reader` holds a code object for this agent's ISA.
             unsafe {
                 hsa_executable_load_agent_code_object(
                     exe,
@@ -266,8 +266,8 @@ impl Device for HsaDevice {
             },
             "hsa_executable_load_agent_code_object",
         )?;
-        // SAFETY: `exe` was created above.
         check(
+            // SAFETY: loading succeeded, exe has not been frozen yet, and options may be NULL.
             unsafe { hsa_executable_freeze(exe, std::ptr::null()) },
             "hsa_executable_freeze",
         )?;
@@ -276,8 +276,8 @@ impl Device for HsaDevice {
             symbol.strip_suffix(".kd").unwrap_or(symbol)
         ))?;
         let mut sym = hsa_executable_symbol_t::default();
-        // SAFETY: `name` is NUL-terminated and `exe` is frozen.
         check(
+            // SAFETY: `name` is NUL-terminated and `exe` is frozen.
             unsafe { hsa_executable_get_symbol_by_name(exe, name.as_ptr(), &self.agent, &mut sym) },
             "hsa_executable_get_symbol_by_name",
         )
