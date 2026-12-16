@@ -617,7 +617,8 @@ KD gfx1250_preload_descriptor(uint32_t length = 26, uint32_t offset = 0) {
 
 TEST(BuildDbiEntryPrologue, Gfx1250RestoresExactly26OriginalPreloadWordsBeforeSnapshots) {
   constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna5;
-  const KD desc = gfx1250_preload_descriptor();
+  // Start at byte 72 so the last load ends exactly at the 176-byte extent.
+  const KD desc = gfx1250_preload_descriptor(26, 18);
   const KD original = desc;
   std::string error;
   const std::optional<DbiEntryPrologue> prologue = build_dbi_entry_prologue(
@@ -643,7 +644,7 @@ TEST(BuildDbiEntryPrologue, Gfx1250RestoresExactly26OriginalPreloadWordsBeforeSn
     EXPECT_EQ(address->cls, RegClass::SGPR);
     EXPECT_EQ(address->index, 0u);
     EXPECT_EQ(address->width, 2u);
-    EXPECT_EQ(decoded.value()->src_operand(1)->encoding_value(), 8 * index);
+    EXPECT_EQ(decoded.value()->src_operand(1)->encoding_value(), 72 + 8 * index);
   }
   const util::FailureOr<uint32_t> wait = build_wait_scalar_loads_complete(arch);
   ASSERT_TRUE(wait.succeeded());
