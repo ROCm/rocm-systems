@@ -98,7 +98,13 @@ common = [
     "projects/amdsmi/tests/abi_check/*",
 
     "*/.markdownlint-ci2.yaml",
-    "tools/systems_pr_bot/*",
+
+    # Formatting infrastructure and lightweight tests have their own CI.
+    ".github/workflows/*-formatting.yml",
+    ".github/workflows/rocm-pr-bot-scan.yml",
+    ".github/workflows/unit-tests.yml",
+    ".github/actions/changed-files/*",
+    ".github/workflows/tests/*",
 
     # Documentation files
     "docs/*",

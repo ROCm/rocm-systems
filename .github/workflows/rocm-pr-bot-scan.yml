@@ -13,7 +13,7 @@ on:
   #
   # This is SAFE here ONLY because this workflow:
   #   • NEVER checks out or executes PR head code (see checkout step below),
-  #   • runs the TRUSTED policy_check.py / policy.yml from the base branch, and
+  #   • runs the policy code from the pinned central revision, and
   #   • reads all PR data via the GitHub API.
   # Do NOT add build/test/install steps that run PR-provided code, and do NOT
   # change the checkout to the PR head — that would create a "pwn request".
@@ -69,6 +69,7 @@ jobs:
         github.event.workflow_run.pull_requests[0].base.ref == ''))
     uses: ROCm/TheRock-PR-Bot/.github/workflows/rocm-pr-bot.yml@d47f530f55fdb05d3293bddd509de40e3dc6e977 #2026-12-02
     with:
+      bot_ref: d47f530f55fdb05d3293bddd509de40e3dc6e977
       pr_number_override: ${{ github.event.inputs.pr_number }}
     secrets:
       ROCM_PR_BOT_APPID: ${{ secrets.ROCM_PR_BOT_APPID }}
