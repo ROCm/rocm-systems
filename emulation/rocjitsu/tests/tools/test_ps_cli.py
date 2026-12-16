@@ -58,6 +58,23 @@ class PsCliTest(unittest.TestCase):
             if cwd is not None:
                 os.chdir(previous_cwd)
 
+    def bind_stale_daemon_socket(self, runtime_dir):
+        runtime_dir.mkdir(parents=True, exist_ok=True)
+        bound = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            bound.bind(str(runtime_dir / "daemon.sock"))
+            bound.listen(8)
+        finally:
+            bound.close()
+
+    def assert_peer_credentials(self, entry, *, pid, uid, gid):
+        for key in ("pid", "uid", "gid"):
+            self.assertIn(key, entry)
+        if sys.platform.startswith("linux"):
+            self.assertEqual(entry["pid"], pid, entry)
+            self.assertEqual(entry["uid"], uid, entry)
+            self.assertEqual(entry["gid"], gid, entry)
+
     def run_ps(self, *args, cwd=None, env=None):
         return subprocess.run(
             [self.cli, "ps", *args],
@@ -81,9 +98,10 @@ class PsCliTest(unittest.TestCase):
         self.bind_daemon_socket(self.runtime / "42")
         invocation = self.runtime / "invocations" / "12345"
         self.bind_daemon_socket(invocation)
-        stale = self.runtime / "stale"
-        stale.mkdir(parents=True)
-        (stale / "daemon.sock").write_text("not a socket", encoding="utf-8")
+        stale_file = self.runtime / "stale-file"
+        stale_file.mkdir(parents=True)
+        (stale_file / "daemon.sock").write_text("not a socket", encoding="utf-8")
+        self.bind_stale_daemon_socket(self.runtime / "stale-socket")
 
         result = self.run_ps()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -101,7 +119,8 @@ class PsCliTest(unittest.TestCase):
             result.stdout,
             rf"(?m)^{re.escape(str(invocation))}\s+listening\s+.*{invocation}",
         )
-        self.assertNotIn("stale", result.stdout)
+        self.assertNotIn("stale-file", result.stdout)
+        self.assertNotIn("stale-socket", result.stdout)
 
     def test_json_lists_attach_targets_and_socket_paths(self):
         self.bind_daemon_socket(self.runtime)
@@ -136,10 +155,13 @@ class PsCliTest(unittest.TestCase):
             str(invocation / "daemon.sock"),
         )
         self.assertNotIn("invocations", by_target)
+        expected_pid = os.getpid()
+        expected_uid = os.geteuid()
+        expected_gid = os.getegid()
         for entry in payload:
-            self.assertIn("pid", entry)
-            self.assertIn("uid", entry)
-            self.assertIn("gid", entry)
+            self.assert_peer_credentials(
+                entry, pid=expected_pid, uid=expected_uid, gid=expected_gid
+            )
 
     def test_invocations_directory_itself_is_named_target(self):
         invocation_runtime = self.runtime / "invocations"
@@ -224,6 +246,12 @@ class PsCliTest(unittest.TestCase):
 
             self.assertEqual(payload[0]["target"], "default")
             self.assertEqual(payload[0]["state"], "listening")
+            self.assert_peer_credentials(
+                payload[0],
+                pid=daemon.pid,
+                uid=os.geteuid(),
+                gid=os.getegid(),
+            )
             child = "import os; fd = os.open('/dev/kfd', os.O_RDWR); os.close(fd)"
             attach = subprocess.run(
                 [
