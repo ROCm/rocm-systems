@@ -315,9 +315,9 @@ def _call(mnemonic, arguments, flags='wf.cu().arithmetic_flags()'):
     return [
         '  if (wf.instruction_execution_failed())',
         '    return;',
-        f'  const int status = rj_arith_{mnemonic.lower()}(',
+        f'  const int status = rj_internal_arith_{mnemonic.lower()}(',
         f'      {flags}, 0, {arguments});',
-        '  if (status != RJ_ARITH_SUCCESS) {',
+        '  if (status != RJ_INTERNAL_ARITH_SUCCESS) {',
         '    wf.report_instruction_execution_error(amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
         '    return;',
         '  }',
@@ -392,8 +392,12 @@ def _gen_float(mnemonic, dst, src, *, gfx1250=False, gfx1150=False):
         '  amdgpu::RegisterAccess registers(wf);',
         f'  uint64_t flags = wf.cu().arithmetic_flags();',
     ]
+    if gfx1150:
+        lines.append(
+            '  if (!wf.dx10_clamp()) flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;'
+        )
     if gfx1150 and not comparison:
-        lines.append('  if (wf.ieee_mode()) flags |= RJ_ARITH_FP_IEEE_MODE;')
+        lines.append('  if (wf.ieee_mode()) flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;')
     if mnemonic in (
         'S_ADD_F16',
         'S_SUB_F16',
@@ -401,7 +405,7 @@ def _gen_float(mnemonic, dst, src, *, gfx1250=False, gfx1150=False):
         'S_FMAC_F16',
         'S_CVT_F16_F32',
     ):
-        lines.append('  if (wf.fp16_ovfl()) flags |= RJ_ARITH_FP16_OVFL;')
+        lines.append('  if (wf.fp16_ovfl()) flags |= RJ_INTERNAL_ARITH_FP16_OVFL;')
     for bits, mask, flag in (
         (operation.input_fp_bits, 1, 'INPUT'),
         (operation.output_fp_bits, 2, 'OUTPUT'),
@@ -410,7 +414,7 @@ def _gen_float(mnemonic, dst, src, *, gfx1250=False, gfx1150=False):
             denorm = 'fp_denorm_mode_f32' if bits == 32 else 'fp_denorm_mode_f16_f64'
             lines += [
                 f'  if (!(wf.{denorm}() & {mask}u))',
-                f'    flags |= RJ_ARITH_FP_FLUSH_{flag}_DENORMALS;',
+                f'    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_{flag}_DENORMALS;',
             ]
     # gfx1250 keeps its inherited model, which honors MODE rounding only for FP32 FMA.
     if mnemonic in (GFX1250_ROUNDED_RESULTS if gfx1250 else ROUNDED_RESULTS):
@@ -433,8 +437,7 @@ def _gen_float(mnemonic, dst, src, *, gfx1250=False, gfx1150=False):
     lines += [f'  uint32_t result = {initial};', '  uint32_t causes = 0;']
     arguments = '&result, ' + ', '.join(f'input{i}' for i in range(len(src)))
     lines += _call(
-        api_name
-        + ('_GFX1250' if gfx1250 else '_GFX1150' if gfx1150 and not comparison else ''),
+        api_name + ('_GFX1250' if gfx1250 else '_GFX1150' if gfx1150 else ''),
         arguments + ', &causes',
         'flags',
     )
@@ -443,14 +446,9 @@ def _gen_float(mnemonic, dst, src, *, gfx1250=False, gfx1150=False):
         if comparison
         else f'  registers.write_scalar({dst[0]}, result);'
     )
-    if gfx1150:
-        lines += [
-            '  if (!wf.instruction_execution_failed() && !wf.dx10_clamp()) {',
-            '    wf.set_trapsts(wf.trapsts() | causes);',
-            '    wf.raise_alu_causes(causes);',
-            '  }',
-        ]
-    elif not gfx1250:
+    if gfx1150 and not comparison:
+        lines.append('  if (wf.instruction_execution_failed()) return;')
+    if not gfx1250:
         lines += [
             '  wf.set_trapsts(wf.trapsts() | causes);',
             '  wf.raise_alu_causes(causes);',

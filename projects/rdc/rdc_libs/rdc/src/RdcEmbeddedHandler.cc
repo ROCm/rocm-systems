@@ -26,6 +26,7 @@ THE SOFTWARE.
 
 #include <algorithm>
 #include <atomic>
+#include <vector>
 
 #include "amd_smi/amdsmi.h"
 #include "common/rdc_fields_supported.h"
@@ -167,7 +168,10 @@ rdc_status_t RdcEmbeddedHandler::get_gpu_gauges(rdc_gpu_gauges_t* gpu_gauges) {
     return status;
   }
 
-  // Fetch total memory and current ecc errors
+  // Fetch total memory and the counters whose growth a job's statistics report. The ECC
+  // totals add up the counts of the GPU's blocks; the PCIe counts come from its gpu_metrics,
+  // which one bulk fetch below reads once for all three.
+  std::vector<rdc_gpu_field_t> pcie_counts;
   for (uint32_t i = 0; i < count; i++) {
     rdc_field_value value;
     status = metric_fetcher_->fetch_smi_field(gpu_index_list[i], RDC_FI_GPU_MEMORY_TOTAL, &value);
@@ -181,17 +185,27 @@ rdc_status_t RdcEmbeddedHandler::get_gpu_gauges(rdc_gpu_gauges_t* gpu_gauges) {
     gpu_gauges->insert(
         {{gpu_index_list[i], RDC_FI_GPU_MEMORY_TOTAL}, static_cast<uint64_t>(value.value.l_int)});
 
-    status = metric_fetcher_->fetch_smi_field(gpu_index_list[i], RDC_FI_ECC_CORRECT_TOTAL, &value);
-    if (status == RDC_ST_OK) {
-      gpu_gauges->insert({{gpu_index_list[i], RDC_FI_ECC_CORRECT_TOTAL},
-                          static_cast<uint64_t>(value.value.l_int)});
+    for (const rdc_field_t counter : {RDC_FI_ECC_CORRECT_TOTAL, RDC_FI_ECC_UNCORRECT_TOTAL}) {
+      if (metric_fetcher_->fetch_smi_field(gpu_index_list[i], counter, &value) == RDC_ST_OK) {
+        gpu_gauges->insert(
+            {{gpu_index_list[i], counter}, static_cast<uint64_t>(value.value.l_int)});
+      }
     }
-    status =
-        metric_fetcher_->fetch_smi_field(gpu_index_list[i], RDC_FI_ECC_UNCORRECT_TOTAL, &value);
-    if (status == RDC_ST_OK) {
-      gpu_gauges->insert({{gpu_index_list[i], RDC_FI_ECC_UNCORRECT_TOTAL},
-                          static_cast<uint64_t>(value.value.l_int)});
+    for (const rdc_field_t counter :
+         {RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY, RDC_FI_PCIE_NAK_SENT_COUNT_ACC,
+          RDC_FI_PCIE_NAK_RCVD_COUNT_ACC}) {
+      pcie_counts.push_back({gpu_index_list[i], counter});
     }
+  }
+
+  // A count the bulk fetch leaves out (amd-smi cannot read it, or the GPU's metrics read
+  // failed) has no gauge, as when its own fetch fails.
+  std::vector<rdc_gpu_field_value_t> values;
+  metric_fetcher_->bulk_fetch_smi_fields(pcie_counts.data(),
+                                         static_cast<uint32_t>(pcie_counts.size()), values);
+  for (const rdc_gpu_field_value_t& v : values) {
+    gpu_gauges->insert(
+        {{v.gpu_index, v.field_value.field_id}, static_cast<uint64_t>(v.field_value.value.l_int)});
   }
   return RDC_ST_OK;
 }
