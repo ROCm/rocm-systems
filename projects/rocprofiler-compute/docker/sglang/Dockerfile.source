@@ -80,35 +80,16 @@ RUN git clone --filter=blob:none https://github.com/sgl-project/sglang.git /opt/
     cd /opt/sglang && \
     /rocm-venv/bin/pip install -c /tmp/keep.txt -e "python[srt_hip]"
 
-COPY . /tmp/rocprofiler-compute
+# Pip compute Python deps when COMPUTE=working-tree. CMake the checkout at /app.
+RUN git config --global --add safe.directory /app
+COPY requirements.txt /tmp/rocprofiler-compute-requirements.txt
 RUN mkdir -p /results /models && \
     if [ -n "${COMPUTE}" ] && [ "${COMPUTE}" != "working-tree" ]; then \
         echo "COMPUTE must be empty or working-tree, got '${COMPUTE}'." >&2; \
         exit 1; \
     elif [ "${COMPUTE}" = "working-tree" ]; then \
         /rocm-venv/bin/pip install --upgrade pip && \
-        /rocm-venv/bin/pip install -r /tmp/rocprofiler-compute/requirements.txt && \
-        sdk_config="$(find /opt/rocm \
-            \( -name rocprofiler-sdkConfig.cmake -o -name rocprofiler-sdk-config.cmake \) \
-            -print -quit)" && \
-        if [ -z "${sdk_config}" ]; then \
-            echo "rocprofiler-sdk cmake config not found under /opt/rocm." >&2; \
-            exit 1; \
-        fi && \
-        cmake -S /tmp/rocprofiler-compute -B /tmp/rocprofiler-compute-build \
-            -DPython3_EXECUTABLE=/rocm-venv/bin/python \
-            -DCMAKE_INSTALL_PREFIX=/opt/rocprofiler-compute \
-            -DCMAKE_PREFIX_PATH=/opt/rocm \
-            -Drocprofiler-sdk_DIR="$(dirname "${sdk_config}")" && \
-        cmake --build /tmp/rocprofiler-compute-build -j "$(nproc)" && \
-        cmake --install /tmp/rocprofiler-compute-build && \
-        sed -i "1s|.*|#!/rocm-venv/bin/python|" \
-            /opt/rocprofiler-compute/bin/rocprof-compute && \
-        ln -s /opt/rocprofiler-compute/bin/rocprof-compute /usr/local/bin/rocprof-compute && \
-        printf 'working-tree\n' > /opt/compute.source && \
-        rm -rf /tmp/rocprofiler-compute /tmp/rocprofiler-compute-build; \
-    else \
-        rm -rf /tmp/rocprofiler-compute; \
+        /rocm-venv/bin/pip install -r /tmp/rocprofiler-compute-requirements.txt; \
     fi
 
 WORKDIR /opt/sglang-benchmarks
