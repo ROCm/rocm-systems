@@ -605,6 +605,32 @@ TEST_F(EnqueueMicrotest, LaunchPrepare_CollNetNeverFits_ReturnsErrorInsteadOfSpi
   EXPECT_EQ(1, scene.RemainingTaskCount());
 }
 
+// The profiler posts one ncclProfileKernelCh event per channel in [channelLo, channelHi] and
+// advertises nChannels as the number of them to expect, so a task whose range disagrees with its
+// count makes the two inconsistent. The CollNet branch set the device work's range and the count
+// but not the task's own range, and the task pool is not zero-initialized, so the profiler was
+// handed whatever the slot's previous tenant left there.
+TEST_F(EnqueueMicrotest, ScheduleCollTasks_CollNet_GivesTheTaskAChannelRangeMatchingItsCount) {
+  WarpSpeedScheduleScene scene({false}, {NCCL_ALGO_COLLNET_DIRECT}, /*maxWorkBatches=*/8);
+  scene.bp.c()->nChannels = 4;
+  // CollNet chunking divides by these, so a zeroed channel would fault before the range is set.
+  scene.bp.c()->channels[0].collnetDirect.nHeads = 1;
+  scene.bp.c()->channels[0].collnetDirect.depth = 1;
+  scene.tasks[0].isCollnet = 1;
+  scene.tasks[0].nMaxChannels = 4;
+  // What an unzeroed pool slot looks like; the scheduler has to overwrite both.
+  scene.tasks[0].channelLo = 0xBEEF;
+  scene.tasks[0].channelHi = 0xBEEF;
+
+  EXPECT_EQ(1, scene.ScheduleAndFinish());
+
+  // How many channels the scheduler picks is its business; that the range matches is not.
+  EXPECT_GE(scene.tasks[0].nChannels, 1);
+  EXPECT_EQ(0, scene.tasks[0].channelLo);
+  EXPECT_EQ(scene.tasks[0].nChannels - 1, scene.tasks[0].channelHi)
+      << "the range the profiler walks must cover exactly the channels it is told to expect";
+}
+
 TEST_F(EnqueueMicrotest, WarpSpeedPlanner_MacroOffCoalescesOrdinary58Tasks) {
 #ifdef ENABLE_WARP_SPEED
   GTEST_SKIP() << "Macro-off coverage runs in rccl-UnitTestsMicroEnqueue";
