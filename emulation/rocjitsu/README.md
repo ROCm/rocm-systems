@@ -178,6 +178,7 @@ workers. Scripts, tests, interactive shells, and notebooks use the same library.
 | [Python API](python/README.md) | Configuration presets, callable workers, and sessions |
 | [CLI & Transport](docs/rocjitsu-cli.md) | CLI modes, daemon RPC protocol |
 | [Race Detector](docs/race-detector.md) | Race detection tutorial and internals |
+| [ConSan](docs/consan.md) | Native ISA instrumentation, capture, offline LDS analysis, and [validation suites](docs/consan-validation.md) |
 | [Debugging with ROCgdb](docs/rocgdb-debugging.md) | Debug emulated GPU kernels with ROCgdb: breakpoints, watchpoints, faults, multi-wave |
 
 ### Design

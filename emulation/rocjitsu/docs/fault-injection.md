@@ -352,13 +352,10 @@ destination differently, including later allocated sections and loaded tails.
 Full-text source facts include unreachable references, so discovery may succeed
 while apply rejects the complete Drop batch.
 
-For ConSan use, follow the [fresh-prepare integration contract](consan.md#fault-injection).
-Fresh prepare currently requires a single-kernel image. Sibling-preserving
-multi-kernel mutants cannot use this path; any remaining barriers must satisfy
-ConSan's qualified gfx1250 wave32 workgroup-barrier profile.
-The mutant must also satisfy ConSan's other input restrictions; fresh preparation
-does not establish detector qualification. Mutation admission and detector
-admission are separate decisions.
+For ConSan use, [qualify the mutant separately](#validate-a-mutant-with-consan).
+Mutation admission covers the requested binary edit. ConSan applies its own
+image, entry, instruction, and launch admission to the resulting ELF, including
+any remaining synchronization.
 
 ## Optional compiled corpus regression
 
@@ -526,19 +523,6 @@ with `code=InvalidParameters` before output creation for this 64-bit operation;
 selection never falls back to the ordinal. Adding a future DS address recipe
 will not renumber the global atomic.
 
-For a `gfx1250` Drop mutant that meets ConSan's native LDS admission, fresh
-preparation consumes `mutant.hsaco` as its new original image:
-
-```bash
-emulation/rocjitsu/build/tools/rj_consan_prepare \
-  mutant.hsaco gfx1250 my_kernel mutant-artifact --sampling-preset=max
-```
-
-Preparation requires `RJ_BUILD_CONSAN_COMPILER=ON`. Use the new artifact when
-executing the workload with `mutant.hsaco`, then capture and analyze normally.
-See the [ConSan mutation workflow](consan.md#fault-injection) for fresh artifact
-and capture bindings and links to the existing execution/analysis steps.
-
 `--kernel` requires the exact descriptor-derived spelling. After shared image
 analysis succeeds, an unknown name reports the descriptor entries in its
 diagnostic. Those names do not promise that each entry passes the selected
@@ -639,3 +623,64 @@ ctest --test-dir emulation/rocjitsu/build --show-only \
 ctest --test-dir emulation/rocjitsu/build --output-on-failure --no-tests=error \
   -R 'FaultMutationCli|FaultDropBarrier|FaultLds|FaultAtomic|CheckedTextEdits|B96Lds|ScalarTwoLds|CdnaLds'
 ```
+
+## Validate a mutant with ConSan
+
+First [qualify the pristine workload](consan.md#qualify-a-workload). Choose a
+mutation recipe that matches the operation under test. Verify the emitted
+change, then prepare the mutant as a new original image. Drop uses
+branch-to-NOP trampolines, which can change ELF offsets and CFG boundaries.
+Use the mutant's preparation report, selection profile, and capture path for
+its run. A successful mutation can still produce an image that ConSan rejects
+or leaves native.
+
+This example uses a single selected entry in a gfx1250 wave32 workload with an
+admitted complete workgroup barrier. Reuse the paths and plugin environment
+from [ConSan build and setup](consan.md#build-and-setup). Substitute the
+original image, kernel name, and verified barrier ordinal for your case.
+
+```bash
+consan_mutant="$consan_example/mutant.hsaco"
+export RJ_CONSAN_ARTIFACT_DIR="$consan_example/mutant-artifact"
+export RJ_CONSAN_CAPTURE_PATH="$consan_example/mutant-capture.bin"
+unset RJ_CONSAN_SELECTION_PROFILE
+
+"$consan_build/tools/rj_code_mutate" \
+  --input original.hsaco --kernel my_kernel --kind DropBarrier \
+  --ordinal 0 --output "$consan_mutant" &&
+consan_preparation=$("$consan_prepare" \
+  "$consan_mutant" gfx1250 "$RJ_CONSAN_ARTIFACT_DIR" --entry my_kernel \
+  --require-all --sampling-preset=max) &&
+test -f "$RJ_CONSAN_ARTIFACT_DIR/ready" &&
+RJ_CONSAN_SELECTION_PROFILE=$(printf '%s\n' "$consan_preparation" | \
+  sed -n 's/^selection_profile=//p') &&
+test "${#RJ_CONSAN_SELECTION_PROFILE}" -eq 64 &&
+export RJ_CONSAN_SELECTION_PROFILE
+```
+
+Once the command chain succeeds, confirm that the intended entry is
+`instrumented` in `preparation.json`.
+Load the image at `$consan_mutant` in the workload and follow the
+[execution](consan.md#2-execution-and-capture) and
+[offline diagnosis](consan.md#3-offline-diagnosis) steps with the new
+bindings. Record whether the mutated path executed, the application outcome,
+and which observations and findings the offline report retained. The capture
+of a dispatch identifies the selected entry. For a conditional mutation site,
+use a case-specific oracle or execution evidence to establish that the
+mutated path was reached.
+
+### Compare with prototype validation
+
+Use the [prototype validation guide](https://github.com/ROCm/rocm-systems/blob/d03c6fe410eed62b211d56bb7878dd1f494269fe/emulation/rocjitsu/docs/consan/validation/VALIDATION.md)
+and its target ledgers to select historical cases. Preserve the workload,
+mutation intent, and correctness oracle. Record the source revision,
+toolchain, target, launch geometry, and execution environment for the new run.
+Identify the mutation site in the current binary and record changes in the
+detector profile or evidence model that affect comparability.
+
+Report attempted mutations, emitted and prepared mutants, reached trials, and
+detected trials separately. Compare the observation and finding for each
+matched case, and report unsupported cases with the stage that blocked them.
+Use a historical detection threshold only when the trial population and
+campaign contract match. Keep simulator and physical results in separate
+rows so each comparison identifies the environment that produced it.
