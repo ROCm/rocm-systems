@@ -9,7 +9,8 @@
 #include "common/floating_point.h"
 #include "common/registers.h"
 #include "common/semantics.h"
-#include "rj_arith/rj_arith.h"
+#include "rj_arith/detail/rj_arith_common.h"
+#include "rj_arith/detail/rj_arith_wmma.h"
 #include "wmma/exact_simd.h"
 #include "wmma/helpers.h"
 #include <bit>
@@ -56,12 +57,12 @@ TEST(WmmaBF16BF16W32Gfx11, Arithmetic) {
   Registers input;
   for (int row = 0; row < 16; ++row) {
     for (int k = 0; k < 16; ++k) {
-      rocjitsu::arith::test::set_wmma_gfx11<16, 32>(input.v, row, k, a[row][k]);
+      rocjitsu::arith::test::set_wmma_gfx11_replicated<16, 32>(input.v, row, k, a[row][k]);
     }
   }
   for (int k = 0; k < 16; ++k) {
     for (int col = 0; col < 16; ++col) {
-      rocjitsu::arith::test::set_wmma_gfx11<16, 32>(input.v + 8, col, k, b[k][col]);
+      rocjitsu::arith::test::set_wmma_gfx11_replicated<16, 32>(input.v + 8, col, k, b[k][col]);
     }
   }
   // C/D layout: register and lane select a row/column; packed gfx12
@@ -100,12 +101,12 @@ TEST(WmmaBF16BF16W32Gfx11, Arithmetic) {
   // clang-format on
 
   rocjitsu::arith::test::expect_matrix_invalid_flags(
-      rj_arith_v_wmma_bf16_16x16x16_bf16_w32, input, 25, 0, 8, 16,
-      rocjitsu::arith::test::kFloatingWmmaModifiers | RJ_ARITH_WMMA_HIGH_C_D);
+      rj_internal_arith_v_wmma_bf16_16x16x16_bf16_w32, input, 25, 0, 8, 16,
+      rocjitsu::arith::test::kFloatingWmmaModifiers | RJ_INTERNAL_ARITH_WMMA_HIGH_C_D);
 
   // A occupies 8 registers, B 8, C/D 8. Reuse the same arithmetic
   // data for overlapping and disjoint destination ranges.
-  const uint64_t modes[] = {0, RJ_ARITH_WMMA_HIGH_C_D};
+  const uint64_t modes[] = {0, RJ_INTERNAL_ARITH_WMMA_HIGH_C_D};
   const auto cpu_levels = rocjitsu::arith::test::supported_cpu_levels();
   for (uint64_t cpu : cpu_levels) {
     for (uint64_t semantics : rocjitsu::arith::test::semantics_modes()) {
@@ -114,24 +115,26 @@ TEST(WmmaBF16BF16W32Gfx11, Arithmetic) {
           SCOPED_TRACE(::testing::Message()
                        << cpu << '/' << semantics << '/' << mode << '/' << aliasing_offset);
           Registers r = input;
-          ASSERT_EQ(rj_arith_v_wmma_bf16_16x16x16_bf16_w32(
+          ASSERT_EQ(rj_internal_arith_v_wmma_bf16_16x16x16_bf16_w32(
                         cpu | semantics, mode, r.v + aliasing_offset, r.v, r.v + 8, r.v + 16),
-                    RJ_ARITH_SUCCESS);
+                    RJ_INTERNAL_ARITH_SUCCESS);
           for (int row = 0; row < 16; ++row) {
             for (int col = 0; col < 16; ++col) {
               uint32_t actual = r.v[aliasing_offset + (row / 2)][col + 16 * (row % 2)];
               uint32_t before = input.v[aliasing_offset + (row / 2)][col + 16 * (row % 2)];
-              uint32_t preserved = mode & RJ_ARITH_WMMA_HIGH_C_D ? 0xffffU : 0xffff0000U;
+              uint32_t preserved = mode & RJ_INTERNAL_ARITH_WMMA_HIGH_C_D ? 0xffffU : 0xffff0000U;
               EXPECT_EQ(actual & preserved, before & preserved);
               float value = rocjitsu::arith::test::bf16_value(
-                  uint16_t(actual >> (((mode & RJ_ARITH_WMMA_HIGH_C_D) ? 16 : 0))));
-              if (semantics != RJ_ARITH_SEMANTICS_LOOSE) {
+                  uint16_t(actual >> (((mode & RJ_INTERNAL_ARITH_WMMA_HIGH_C_D) ? 16 : 0))));
+              if (semantics != RJ_INTERNAL_ARITH_SEMANTICS_LOOSE) {
                 EXPECT_EQ(std::bit_cast<uint32_t>(value),
                           std::bit_cast<uint32_t>(golden[row][col]));
               } else {
-                rocjitsu::arith::test::expect_f32(std::bit_cast<uint32_t>(value), golden[row][col],
-                                                  semantics,
-                                                  /*atol=*/2e-4, /*rtol=*/4e-3);
+                float reference =
+                    rocjitsu::arith::test::loose_half_matrix_element<true>(a, b, c, row, col);
+                rocjitsu::arith::test::expect_f32(std::bit_cast<uint32_t>(value), reference,
+                                                  semantics, /*atol=*/2e-5,
+                                                  /*rtol=*/0.008);
               }
             }
           }
@@ -141,11 +144,16 @@ TEST(WmmaBF16BF16W32Gfx11, Arithmetic) {
     }
   }
   rocjitsu::arith::test::expect_matrix_modifiers<true, 32, true, true>(
-      rj_arith_v_wmma_bf16_16x16x16_bf16_w32);
+      rj_internal_arith_v_wmma_bf16_16x16x16_bf16_w32);
   rocjitsu::arith::test::expect_wmma_fixed_controls<true, 32, true, true>(
-      rj_arith_v_wmma_bf16_16x16x16_bf16_w32);
+      rj_internal_arith_v_wmma_bf16_16x16x16_bf16_w32);
   rocjitsu::arith::test::expect_packed_wmma_capture<true, 32, true>(
-      rj_arith_v_wmma_bf16_16x16x16_bf16_w32);
+      rj_internal_arith_v_wmma_bf16_16x16x16_bf16_w32);
   rocjitsu::arith::test::expect_wmma_exact_simd<true, 32, true, true>(
-      rj_arith_v_wmma_bf16_16x16x16_bf16_w32);
+      rj_internal_arith_v_wmma_bf16_16x16x16_bf16_w32);
+}
+
+TEST(WmmaBF16BF16W32Gfx11, GroupOperands) {
+  rocjitsu::arith::test::expect_gfx11_wmma_group_operands_float<true, 32, true>(
+      rj_internal_arith_v_wmma_bf16_16x16x16_bf16_w32);
 }

@@ -1,0 +1,141 @@
+/* Copyright (c) Advanced Micro Devices, Inc. All rights reserved.
+ *
+ * SPDX-License-Identifier: MIT
+ */
+#include "backend/host.h"
+
+#include <hip/hip_runtime_api.h>
+#include <sys/types.h>
+#include <algorithm>
+#include <cerrno>
+#include <cstddef>
+#include <memory>
+#include <span>
+#include <stdexcept>
+#include <system_error>
+
+#include "backend.h"
+#include "buffer.h"
+#include "configuration.h"
+#include "context.h"
+#include "file.h"
+#include "io.h"
+#include "sys.h"
+
+using namespace hipFile;
+
+int
+Host::score(const std::shared_ptr<IFile> &file, const std::shared_ptr<IBuffer> &buffer, size_t size,
+            hoff_t file_offset, hoff_t buffer_offset) const
+{
+    (void)file;
+    (void)size;
+    (void)file_offset;
+    (void)buffer_offset;
+
+    if (!Context<Configuration>::get()->host()) {
+        return -1;
+    }
+    if (buffer->getType() != hipMemoryTypeHost) {
+        return -1;
+    }
+    return 1;
+}
+
+namespace {
+
+template <typename CopyFn> struct CopyOp : CopyFn {
+    CopyOp(IFile &file, std::span<std::byte> region, hoff_t file_offset);
+    size_t run();
+
+private:
+    int                  fd;
+    std::span<std::byte> region;
+    off_t                offset;
+};
+
+struct ReadFileFn {
+    Sys *system = Context<Sys>::get();
+
+    ssize_t run(int fd, std::span<std::byte> host_buf, off_t offset)
+    {
+        return system->pread(fd, host_buf.data(), host_buf.size(), offset);
+    }
+
+    void sync(int /*fd: ignored*/)
+    {
+    }
+};
+
+struct WriteFileFn {
+    Sys *system = Context<Sys>::get();
+
+    ssize_t run(int fd, std::span<std::byte> host_buf, off_t offset)
+    {
+        return system->pwrite(fd, host_buf.data(), host_buf.size(), offset);
+    }
+    void sync(int fd)
+    {
+        system->fdatasync(fd);
+    }
+};
+
+template <typename CopyFn>
+CopyOp<CopyFn>::CopyOp(IFile &file, std::span<std::byte> op_region, hoff_t file_offset)
+    : CopyFn{}, fd{file.bufferedFd()}, region{op_region}, offset{file_offset}
+{
+}
+
+template <typename CopyFn>
+size_t
+CopyOp<CopyFn>::run()
+{
+    size_t  total_io_bytes = 0;
+    ssize_t io_bytes       = 0;
+    do {
+        try {
+            io_bytes =
+                CopyFn::run(fd, region.subspan(total_io_bytes), offset + static_cast<off_t>(total_io_bytes));
+            total_io_bytes += static_cast<size_t>(io_bytes);
+        }
+        catch (const std::system_error &e) {
+            if (e.code().value() == EINTR) {
+                io_bytes = -1; // while condition re-evaluated after continue
+                continue;
+            }
+            throw;
+        }
+        catch (...) {
+            throw;
+        }
+    } while (io_bytes != 0 && total_io_bytes < region.size());
+
+    CopyFn::sync(fd);
+
+    return total_io_bytes;
+}
+
+} // namespace
+
+ssize_t
+Host::_io_impl(IoType type, std::shared_ptr<IFile> file, std::shared_ptr<IBuffer> buffer, size_t size,
+               hoff_t file_offset, hoff_t buffer_offset)
+{
+    if (!Context<Configuration>::get()->host()) {
+        throw BackendDisabled();
+    }
+
+    size = std::min(size, hipFile::getMaxRwCount());
+
+    if (!paramsValid(buffer, size, file_offset, buffer_offset)) {
+        throw std::invalid_argument("The selected file or buffer region is invalid");
+    }
+
+    // paramsValid() has checked that the region is inside the buffer
+    const std::span<std::byte> region{buffer->bytes().subspan(static_cast<size_t>(buffer_offset), size)};
+
+    size_t total_io_bytes = type == IoType::Read ? CopyOp<ReadFileFn>(*file, region, file_offset).run()
+                                                 : CopyOp<WriteFileFn>(*file, region, file_offset).run();
+
+    return static_cast<ssize_t>(total_io_bytes);
+}

@@ -154,6 +154,15 @@ class MemoryAsyncCopy : public TestBase {
   // @Brief: Display information about what this test does
   virtual void DisplayTestInfo(void);
 
+  // @Brief: Concurrent async copy stress tests
+  void TestConcurrentAsyncCopy(void);
+  void TestMultiGpuP2P(void);
+
+  // Skips the full Memory_Async_Copy benchmark loop in Run(), which the
+  // concurrent/P2P stress tests below do not need and would otherwise
+  // re-run on every invocation.
+  void set_skip_benchmark_run(bool skip) {skip_benchmark_run_ = skip;}
+
   // There are 3 levels of testing, from quickest/very specific to
   // longest/most complete:
   // 1. to and from a specified source to a specified target
@@ -202,7 +211,7 @@ class MemoryAsyncCopy : public TestBase {
   };
 
   static const std::vector<Granularity> Granularities;
-  static const int kMaxCopySize;
+  static const size_t kMaxCopySize;
 
   // @Brief: Helper function to initialize Granularities based on emulator mode
   static std::vector<Granularity> initGranularities();
@@ -218,6 +227,16 @@ class MemoryAsyncCopy : public TestBase {
 
   // @Brief: Run for Benchmark mode with verification
   virtual void RunBenchmarkWithVerification(Transaction *t);
+
+  // Bytes the run records and DisplayBenchmark prints. Both must use this
+  // so the table does not read past the recorded samples.
+  hsa_status_t BenchmarkAllocLimit(const Transaction* t, size_t* size) const;
+
+  // Host pool rejected one request, or the machine is out of memory.
+  static bool HostPoolShort(hsa_status_t err) {
+    return err == HSA_STATUS_ERROR_INVALID_ALLOCATION ||
+           err == HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
 
   // @Brief: Dispaly Benchmark result
   void DisplayBenchmark(Transaction *t) const;
@@ -271,6 +290,10 @@ class MemoryAsyncCopy : public TestBase {
   hsa_agent_t gpu_local_agent1_;
   hsa_agent_t gpu_local_agent2_;
   hsa_agent_t gpu_remote_agent_;  // Not associated with cpu_agent_
+
+  // When true, Run() skips the full Memory_Async_Copy benchmark loop.
+  // Used by TestConcurrentAsyncCopy()/TestMultiGpuP2P() callers.
+  bool skip_benchmark_run_ = false;
 };
 
 

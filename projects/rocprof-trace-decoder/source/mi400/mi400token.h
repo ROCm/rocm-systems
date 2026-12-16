@@ -39,7 +39,8 @@ union inst_type
         uint64_t header : 3;
         uint64_t tm     : 3;
         uint64_t tp     : 1;
-        uint64_t wid    : 5;
+        uint64_t wid    : 4;
+        uint64_t _rsvd  : 1;
         uint64_t inst   : 9;
     };
     uint64_t raw;
@@ -171,8 +172,8 @@ union header_type
     std::stringstream print() const
     {
         std::stringstream ss;
-        ss << "TT Version:" << version << "DWGP:" << DWGP << " DSIMD:" << DSIMD << " DSA:" << DSA << " NSA:" << NSA
-           << " UCF:" << UCF << "DPRate:" << DPRate << " WSM:" << WSM;
+        ss << "TT Version:" << version << " DWGP:" << DWGP << " DSIMD:" << DSIMD << " DSA:" << DSA << " NSA:" << NSA
+           << " UCF:" << UCF << " DPRate:" << DPRate << " WSM:" << WSM;
         return ss;
     }
     const char* typestr() const { return "HEADER"; };

@@ -74,7 +74,7 @@ class TestStream:
 
 
 # ---------------------------------------------------------------------------
-# Event (3 tests)
+# Event (4 tests)
 # ---------------------------------------------------------------------------
 
 
@@ -102,6 +102,15 @@ class TestEvent:
             assert get_event_ptr(e) == int(e.handle)
         finally:
             e.close()
+
+    def test_get_event_ptr_rejects_a_closed_event(self):
+        from nccl.core.cuda import get_event_ptr
+
+        Device(0).set_current()
+        e = Device(0).create_event()
+        e.close()
+        with pytest.raises(RuntimeError, match="closed"):
+            get_event_ptr(e)
 
 
 # ---------------------------------------------------------------------------
@@ -138,7 +147,7 @@ class TestBuffer:
 
 
 # ---------------------------------------------------------------------------
-# MemoryResource (3 tests)
+# MemoryResource (4 tests)
 # ---------------------------------------------------------------------------
 
 
@@ -170,6 +179,22 @@ class TestMemoryResource:
 
         mr = _HipMallocResource(0)
         mr.deallocate(0, 0)
+
+    def test_close_calls_keyword_only_deallocate(self):
+        from nccl._hip_compat.cuda_core_shim._memory import _HipMallocResource
+
+        freed = []
+
+        class _KeywordOnlyResource(_HipMallocResource):
+            # Same signature as nccl.core.memory.NcclMemoryResource.deallocate.
+            def deallocate(self, ptr, size, *, stream=None):
+                freed.append((int(ptr), size, stream))
+
+        stream = object()
+        b = Buffer.from_handle(ptr=0xBEEF, size=64, mr=_KeywordOnlyResource(0))
+        b.close(stream)
+        assert freed == [(0xBEEF, 64, stream)]
+        assert int(b.handle) == 0
 
 
 # ---------------------------------------------------------------------------

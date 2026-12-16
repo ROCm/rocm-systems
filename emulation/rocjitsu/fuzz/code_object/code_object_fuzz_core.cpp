@@ -8,12 +8,14 @@
 #include "rocjitsu/code/executable.h"
 #include "rocjitsu/code/kernel_descriptor_scan.h"
 #include "rocjitsu/isa/target_registry.h"
+#include "util/log.h"
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cstddef>
+#include <cstdlib>
 #include <cstring>
-#include <stdexcept>
 #include <string_view>
 
 namespace rocjitsu::code_object_fuzz {
@@ -51,24 +53,27 @@ uint64_t align_up(uint64_t value, uint64_t alignment) {
 }
 
 template <typename T> void write_at(std::vector<uint8_t> &image, uint64_t offset, const T &value) {
-  if (offset > image.size() || sizeof(value) > image.size() - offset)
-    throw std::logic_error("code-object fuzz seed write exceeds image");
+  assert(offset <= image.size() && sizeof(value) <= image.size() - offset &&
+         "code-object fuzz seed write exceeds image");
   std::memcpy(image.data() + offset, &value, sizeof(value));
 }
 
 void write_bytes(std::vector<uint8_t> &image, uint64_t offset, const void *data, std::size_t size) {
-  if (offset > image.size() || size > image.size() - offset)
-    throw std::logic_error("code-object fuzz seed write exceeds image");
-  if (size != 0)
-    std::memcpy(image.data() + offset, data, size);
+  assert(offset <= image.size() && size <= image.size() - offset &&
+         "code-object fuzz seed write exceeds image");
+  if (size != 0) {
+    std::copy_n(static_cast<const uint8_t *>(data), size, image.begin() + offset);
+  }
 }
 
-std::vector<uint8_t> make_device_elf(uint32_t machine_flag) {
+} // namespace
+
+std::vector<uint8_t> make_device_elf(uint32_t machine_flag, std::span<const uint8_t> text,
+                                     const amdhsa::kernel_descriptor_t *kernel) {
   using KernelDescriptor = rocjitsu::amdhsa::kernel_descriptor_t;
   constexpr uint64_t kTextOffset = 0x100;
   constexpr uint64_t kTextAddress = 0x1100;
   constexpr uint64_t kRodataAddress = 0x3000;
-  constexpr std::array<uint32_t, 2> kText = {0xbf800000u, 0xbfb00000u};
 
   std::vector<uint8_t> section_names{'\0'};
   const uint32_t text_name = add_name(section_names, ".text");
@@ -80,8 +85,10 @@ std::vector<uint8_t> make_device_elf(uint32_t machine_flag) {
   std::vector<uint8_t> symbol_names{'\0'};
   const uint32_t kernel_name = add_name(symbol_names, "fuzz_kernel.kd");
 
-  const uint64_t text_size = sizeof(kText);
-  const uint64_t rodata_offset = align_up(kTextOffset + text_size, 8);
+  const uint64_t text_size = text.size();
+  // Match the page offset of kRodataAddress for kernels, keeping the original
+  // loader seeds byte-for-byte stable.
+  const uint64_t rodata_offset = align_up(kTextOffset + text_size, kernel ? 0x1000 : 8);
   const uint64_t strtab_offset = rodata_offset + sizeof(KernelDescriptor);
   const uint64_t symtab_offset = align_up(strtab_offset + symbol_names.size(), 8);
   constexpr uint64_t kSymbolCount = 2;
@@ -96,6 +103,8 @@ std::vector<uint8_t> make_device_elf(uint32_t machine_flag) {
   header.e_ident[EI_DATA] = 1;
   header.e_ident[EI_VERSION] = 1;
   header.e_ident[EI_OSABI] = ELFOSABI_AMDGPU_HSA;
+  header.e_ident[EI_ABIVERSION] =
+      kernel ? ELFABIVERSION_AMDGPU_HSA_V5 : ELFABIVERSION_AMDGPU_HSA_V2;
   header.e_type = ET_DYN;
   header.e_machine = EM_AMDGPU;
   header.e_version = 1;
@@ -128,9 +137,9 @@ std::vector<uint8_t> make_device_elf(uint32_t machine_flag) {
   programs[1].p_memsz = sizeof(KernelDescriptor);
   programs[1].p_align = 0x1000;
   write_bytes(image, header.e_phoff, programs.data(), sizeof(programs));
-  write_bytes(image, kTextOffset, kText.data(), sizeof(kText));
+  write_bytes(image, kTextOffset, text.data(), text_size);
 
-  KernelDescriptor descriptor{};
+  KernelDescriptor descriptor = kernel ? *kernel : KernelDescriptor{};
   descriptor.kernel_code_entry_byte_offset =
       static_cast<int64_t>(kTextAddress) - static_cast<int64_t>(kRodataAddress);
   write_at(image, rodata_offset, descriptor);
@@ -181,6 +190,8 @@ std::vector<uint8_t> make_device_elf(uint32_t machine_flag) {
   write_bytes(image, section_offset, sections.data(), sizeof(sections));
   return image;
 }
+
+namespace {
 
 std::vector<uint8_t> make_host_bundle(std::span<const uint8_t> device, std::string_view bundle_id) {
   constexpr std::string_view kMagic = "__CLANG_OFFLOAD_BUNDLE__";
@@ -247,13 +258,18 @@ std::vector<uint8_t> make_host_bundle(std::span<const uint8_t> device, std::stri
   return image;
 }
 
+[[noreturn]] void invariant_failure(std::string_view message) {
+  util::Logger::warn(message);
+  std::abort();
+}
+
 class LoadSink {
 public:
   explicit LoadSink(std::span<const uint8_t> image) : image_(image) {}
 
   void load_image(const uint8_t *data, std::size_t size, uint64_t address) {
     if (!load_segment_in_bounds(image_, reinterpret_cast<std::uintptr_t>(data), size)) {
-      throw std::logic_error("code object exposed an out-of-bounds load segment");
+      invariant_failure("code object exposed an out-of-bounds load segment");
     }
     if (size != 0) {
       checksum_ ^= data[0];
@@ -273,8 +289,9 @@ private:
 };
 
 void inspect_object(const AmdGpuCodeObject &object, RunStats &stats) {
-  if (!object.is_valid())
+  if (!object.is_valid()) {
     return;
+  }
   ++stats.code_objects_valid;
   stats.sections += object.all_sections().size();
   stats.text_sections += object.text_sections().size();
@@ -290,8 +307,9 @@ void inspect_object(const AmdGpuCodeObject &object, RunStats &stats) {
   // loader campaign.
   const IsaTargetDescriptor *target = default_isa_target_registry().find(object.target_id());
   uint64_t metadata_checksum = object.mem_size();
-  if (target != nullptr)
-    metadata_checksum ^= object.min_kernel_sgpr_count(target->architecture_id).value_or(0);
+  if (target != nullptr) {
+    metadata_checksum ^= object.min_kernel_sgpr_count(target->family).value_or(0);
+  }
   LoadSink sink(image);
   object.load_to_memory(&sink, 0x100000);
   stats.load_segments += sink.loads();
@@ -302,8 +320,9 @@ void inspect_object(const AmdGpuCodeObject &object, RunStats &stats) {
 
 void inspect_executable(std::span<const uint8_t> bytes, RunStats &stats) {
   Executable executable(bytes);
-  if (!executable.is_valid())
+  if (!executable.is_valid()) {
     return;
+  }
   ++stats.executables_valid;
   stats.sections += executable.all_sections().size();
   for (int32_t raw_target = 0; raw_target < ROCJITSU_CODE_TARGET_NUM_TARGETS; ++raw_target) {
@@ -312,29 +331,34 @@ void inspect_executable(std::span<const uint8_t> bytes, RunStats &stats) {
     stats.bundled_code_objects += count;
     for (uint32_t index = 0; index < count; ++index) {
       const AmdGpuCodeObject *object = executable.code_object(target, index);
-      if (object == nullptr || !object->is_valid() || object->target_id() != target)
-        throw std::logic_error("executable exposed an inconsistent code object");
+      if (object == nullptr || !object->is_valid() || object->target_id() != target) {
+        invariant_failure("executable exposed an inconsistent code object");
+      }
       inspect_object(*object, stats);
     }
-    if (executable.code_object(target, count) != nullptr)
-      throw std::logic_error("executable accepted an out-of-range code-object index");
+    if (executable.code_object(target, count) != nullptr) {
+      invariant_failure("executable accepted an out-of-range code-object index");
+    }
   }
   const rj_code_target_id_t invalid_target = ROCJITSU_CODE_TARGET_INVALID;
   const uint32_t invalid_count = executable.num_code_objects(invalid_target);
   stats.bundled_code_objects += invalid_count;
   for (uint32_t index = 0; index < invalid_count; ++index) {
     const AmdGpuCodeObject *object = executable.code_object(invalid_target, index);
-    if (object == nullptr || !object->is_valid() || object->target_id() != invalid_target)
-      throw std::logic_error("executable exposed an inconsistent code object");
+    if (object == nullptr || !object->is_valid() || object->target_id() != invalid_target) {
+      invariant_failure("executable exposed an inconsistent code object");
+    }
     inspect_object(*object, stats);
   }
-  if (executable.code_object(invalid_target, invalid_count) != nullptr)
-    throw std::logic_error("executable accepted an out-of-range code-object index");
+  if (executable.code_object(invalid_target, invalid_count) != nullptr) {
+    invariant_failure("executable accepted an out-of-range code-object index");
+  }
 }
 
 void overwrite_integer(std::vector<uint8_t> &bytes, SplitMix64 &random, std::size_t width) {
-  if (bytes.size() < width)
+  if (bytes.size() < width) {
     return;
+  }
   const std::size_t offset = random.below(bytes.size() - width + 1);
   const uint64_t value = random.next();
   std::memcpy(bytes.data() + offset, &value, width);
@@ -345,12 +369,14 @@ void mutate(std::vector<uint8_t> &bytes, SplitMix64 &random) {
   for (std::size_t edit = 0; edit < edits; ++edit) {
     switch (random.below(8)) {
     case 0:
-      if (!bytes.empty())
+      if (!bytes.empty()) {
         bytes[random.below(bytes.size())] ^= static_cast<uint8_t>(1u << random.below(8));
+      }
       break;
     case 1:
-      if (!bytes.empty())
+      if (!bytes.empty()) {
         bytes[random.below(bytes.size())] = static_cast<uint8_t>(random.next());
+      }
       break;
     case 2:
       overwrite_integer(bytes, random, 2);
@@ -362,8 +388,9 @@ void mutate(std::vector<uint8_t> &bytes, SplitMix64 &random) {
       overwrite_integer(bytes, random, 8);
       break;
     case 5:
-      if (bytes.size() > 1)
+      if (bytes.size() > 1) {
         bytes.resize(1 + random.below(bytes.size()));
+      }
       break;
     case 6: {
       const std::size_t room = kMaxInputSize - bytes.size();
@@ -377,8 +404,9 @@ void mutate(std::vector<uint8_t> &bytes, SplitMix64 &random) {
       if (!bytes.empty()) {
         const std::size_t at = random.below(bytes.size());
         const std::size_t count = std::min<std::size_t>(bytes.size() - at, 1 + random.below(32));
-        for (std::size_t byte = 0; byte < count; ++byte)
+        for (std::size_t byte = 0; byte < count; ++byte) {
           bytes[at + byte] = static_cast<uint8_t>(random.next());
+        }
       }
       break;
     }
@@ -390,8 +418,9 @@ void mutate(std::vector<uint8_t> &bytes, SplitMix64 &random) {
 bool load_segment_in_bounds(std::span<const uint8_t> image, std::uintptr_t data_address,
                             std::size_t size) {
   const std::uintptr_t image_begin = reinterpret_cast<std::uintptr_t>(image.data());
-  if (data_address < image_begin)
+  if (data_address < image_begin) {
     return false;
+  }
   const std::uintptr_t offset = data_address - image_begin;
   return offset <= image.size() && size <= image.size() - offset;
 }
@@ -408,9 +437,11 @@ RunStats &operator+=(RunStats &left, const RunStats &right) {
   return left;
 }
 
-RunStats run_input(std::span<const uint8_t> bytes) {
-  if (bytes.size() > kMaxInputSize)
-    throw std::invalid_argument("code-object fuzz input exceeds size limit");
+util::FailureOr<RunStats> run_input(std::span<const uint8_t> bytes,
+                                    util::DiagnosticEmitter diagnostic) {
+  if (bytes.size() > kMaxInputSize) {
+    return diagnostic.emit() << "code-object fuzz input exceeds size limit";
+  }
   RunStats stats{.inputs = 1};
   AmdGpuCodeObject object(bytes.data(), bytes.size());
   inspect_object(object, stats);
@@ -421,7 +452,9 @@ RunStats run_input(std::span<const uint8_t> bytes) {
 std::vector<std::vector<uint8_t>> seed_corpus() {
   constexpr std::string_view kGfx1250BundleId = "hip-amdgcn-amd-amdhsa--gfx1250";
   std::vector<std::vector<uint8_t>> seeds;
-  seeds.push_back(make_device_elf(EF_AMDGPU_MACH_AMDGCN_GFX1250));
+  // s_nop 0, s_endpgm.
+  constexpr std::array<uint8_t, 8> kText{0, 0, 0x80, 0xbf, 0, 0, 0xb0, 0xbf};
+  seeds.push_back(make_device_elf(EF_AMDGPU_MACH_AMDGCN_GFX1250, kText, nullptr));
   std::vector<uint8_t> host_bundle = make_host_bundle(seeds.front(), kGfx1250BundleId);
   seeds.push_back(host_bundle);
   Elf64_Ehdr header{};
@@ -438,14 +471,16 @@ std::vector<uint8_t> generate_input(uint64_t seed) {
   SplitMix64 random(seed);
   if ((random.next() & 15) == 0) {
     std::vector<uint8_t> bytes(1 + random.below(4096));
-    for (uint8_t &byte : bytes)
+    for (uint8_t &byte : bytes) {
       byte = static_cast<uint8_t>(random.next());
+    }
     return bytes;
   }
   std::vector<std::vector<uint8_t>> seeds = seed_corpus();
   std::vector<uint8_t> bytes = seeds[random.below(seeds.size())];
-  if ((random.next() & 31) != 0)
+  if ((random.next() & 31) != 0) {
     mutate(bytes, random);
+  }
   return bytes;
 }
 

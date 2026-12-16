@@ -222,11 +222,30 @@ private:
    static RocJpegStatus ValidateCropRectangle(const RocJpegDecodeParams &decode_params, const JpegStreamParameters &jpeg_stream_params);
 
    /**
+    * @brief Checks the decode parameters of one image before anything is submitted for it.
+    *
+    * The output format must be a RocJpegOutputFormat value below ROCJPEG_OUTPUT_FORMAT_MAX, and the crop rectangle
+    * must pass ValidateCropRectangle().
+    * @param decode_params The decode parameters to check.
+    * @param jpeg_stream_params The parsed JPEG stream parameters holding the image dimensions.
+    * @return ROCJPEG_STATUS_SUCCESS if the decode parameters are valid, ROCJPEG_STATUS_INVALID_PARAMETER otherwise.
+    */
+   static RocJpegStatus ValidateDecodeParams(const RocJpegDecodeParams &decode_params, const JpegStreamParameters &jpeg_stream_params);
+
+   /**
     * @brief Waits for the submitted surfaces and copies/converts the decoded output.
     *
     * This is the only finalize path; the single-image decoders call it with a batch size of one.
+    * Every surface is released when it returns, whether it succeeds or fails.
     */
    RocJpegStatus FinalizeDecodeBatched(const VASurfaceID *surface_ids, const JpegStreamParameters *jpeg_stream_params, const RocJpegDecodeParams *decode_params, RocJpegImage *destinations, int batch_size);
+
+   /**
+    * @brief Does the work of FinalizeDecodeBatched one sub-batch at a time, releasing each sub-batch's surfaces once
+    *        its output is complete. On failure it returns at once; num_released is the number of leading surfaces
+    *        already released.
+    */
+   RocJpegStatus FinalizeSubBatches(const VASurfaceID *surface_ids, const JpegStreamParameters *jpeg_stream_params, const RocJpegDecodeParams *decode_params, RocJpegImage *destinations, int batch_size, int &num_released);
 
    /**
     * @brief Retrieves the height of the chroma channel.
@@ -250,8 +269,9 @@ private:
 
    // Per-image output producers for the group loop in FinalizeDecodeBatched. Instead of
    // launching a kernel per image, they append params to the per-kernel scratch buffers
-   // below, which LaunchBatchedParams then issues in one launch each. Memcpy-only work
-   // (CopyChannel) is still issued inline.
+   // below, which LaunchBatchedParams then issues in one launch each. Memcpy work
+   // (CopyChannel) is still issued inline, except the repack of a YUY2 crop with an odd
+   // left edge, which CopyChannel appends to b_yuyv_odd_left_.
    RocJpegStatus AccumulateColorConvertToRGB(HipInteropDeviceMem& hip_interop, uint32_t picture_width, uint32_t picture_height, RocJpegImage *destination, const RocJpegDecodeParams *decode_params, bool is_roi_valid);
    RocJpegStatus AccumulateColorConvertToRGBPlanar(HipInteropDeviceMem& hip_interop, uint32_t picture_width, uint32_t picture_height, RocJpegImage *destination, const RocJpegDecodeParams *decode_params, bool is_roi_valid);
    RocJpegStatus AccumulatePlanarYUVOutputFormat(HipInteropDeviceMem& hip_interop, uint32_t picture_width, uint32_t picture_height, uint16_t chroma_height, RocJpegImage *destination, const RocJpegDecodeParams *decode_params, bool is_roi_valid);
@@ -291,6 +311,13 @@ private:
    // NV12/YUV444/YUV440/YUYV/YUV400, selected per image by a surface-layout tag.
    BatchedKernelParams<YUVToRGBBatchParams>            b_yuv_rgb_;
    BatchedKernelParams<YUVToRGBPlanarBatchParams>      b_yuv_rgbp_;
+   // Crops whose left or top edge falls inside a subsampled chroma sample (an odd left edge for YUY2 and NV12, an odd
+   // top edge for NV12 and YUV440) use these buffers instead when adjusting the source offsets is not enough, so that
+   // the common case keeps the plain kernels.
+   BatchedKernelParams<PackedYUYVToPlanarYUVBatchParams>  b_yuyv_yuvp_odd_left_;
+   BatchedKernelParams<YUYVOddLeftBatchParams>            b_yuyv_odd_left_;
+   BatchedKernelParams<YUVToRGBBatchParams>               b_yuv_rgb_odd_crop_;
+   BatchedKernelParams<YUVToRGBPlanarBatchParams>         b_yuv_rgbp_odd_crop_;
 };
 
 #endif //ROC_JPEG_DECODER_H_

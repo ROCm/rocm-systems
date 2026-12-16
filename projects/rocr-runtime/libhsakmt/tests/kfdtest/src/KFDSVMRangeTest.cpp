@@ -1343,7 +1343,7 @@ void KFDSVMRangeTest::MultiThreadMigrationTest(int gpuNode) {
     params.BufferSize = BufferSize;
     params.defaultGPUNode = gpuNode;
 
-    EXPECT_SUCCESS_GPU(sdmaQueue.Create(gpuNode), gpuNode);
+    ASSERT_SUCCESS_GPU(sdmaQueue.Create(gpuNode), gpuNode);
 
     for (HSAuint64 i = 0; i < BufferSize / 8; i++)
         pBuf[i] = i;
@@ -1415,7 +1415,7 @@ void KFDSVMRangeTest::MigrateFileBackedRangeTest(int gpuNode) {
     HsaSVMRange filebackedRange(MmapedFile, size, gpuNode, gpuNode);
 
     SDMAQueue sdmaQueue;
-    EXPECT_SUCCESS(sdmaQueue.Create(gpuNode));
+    ASSERT_SUCCESS(sdmaQueue.Create(gpuNode));
 
     sdmaQueue.PlaceAndSubmitPacket(SDMAFillDataPacket(sdmaQueue.GetFamilyId(),
                     MmapedFile, 0x33333333, size));
@@ -1848,7 +1848,7 @@ void KFDSVMRangeTest::PrefaultPartialRangeTest(int gpuNode) {
     EXPECT_SUCCESS_GPU(SVMRangePrefetchToNode(pBuf, BufSize, gpuNode), gpuNode);
 
     SDMAQueue sdmaQueue;
-    EXPECT_SUCCESS_GPU(sdmaQueue.Create(gpuNode), gpuNode);
+    ASSERT_SUCCESS_GPU(sdmaQueue.Create(gpuNode), gpuNode);
 
     sdmaQueue.PlaceAndSubmitPacket(SDMAFillDataPacket(sdmaQueue.GetFamilyId(),
                        pBuf, 0x01010101, PAGE_SIZE));
@@ -1889,7 +1889,7 @@ TEST_P(KFDSVMRangeTest, VAHighAddr) {
     int defaultGPUNode = m_NodeInfo.HsaDefaultGPUNode();
     ASSERT_GE(defaultGPUNode, 0) << "failed to get default GPU Node";
 
-    if (m_FamilyId < FAMILY_GFX125X) {
+    if (m_FamilyId < FAMILY_GFX125X || m_FamilyId == FAMILY_GFX13) {
         LOG() << std::hex << "Skipping test: 57bit VA does not support on family ID 0x" << m_FamilyId << "." << std::endl;
         return;
     }
@@ -2124,7 +2124,7 @@ TEST_P(KFDSVMRangeTest, MapAllHighAddr) {
     int defaultGPUNode = m_NodeInfo.HsaDefaultGPUNode();
     ASSERT_GE(defaultGPUNode, 0) << "failed to get default GPU Node";
 
-    if (m_FamilyId < FAMILY_GFX125X) {
+    if (m_FamilyId < FAMILY_GFX125X || m_FamilyId == FAMILY_GFX13) {
         LOG() << std::hex << "Skipping test: 57bit VA does not support on family ID 0x" << m_FamilyId << "." << std::endl;
         return;
     }

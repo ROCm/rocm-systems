@@ -85,6 +85,15 @@ rocDecStatus Av1VideoParser::ParseVideoData(RocdecSourceDataPacket *p_data) {
     return ROCDEC_SUCCESS;
 }
 
+void Av1VideoParser::DropOpenFrame() {
+    // ParseTileGroupObu() checks is_received and nothing else, so clearing it rejects the tile
+    // groups of the dropped frame. Only a submitted picture clears tile_group_data_, so any
+    // tiles already parsed have to go with it.
+    seen_frame_header_ = 0;
+    frame_header_.is_received = 0;
+    memset(&tile_group_data_, 0, sizeof(Av1TileGroupDataInfo));
+}
+
 ParserResult Av1VideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t pic_data_size) {
     FunctionEntryLogWithArgs(g_rocdec_logger, RocDecFmtPtr(p_stream) + ", " + ROCDEC_TOSTR(pic_data_size));
     ParserResult ret = PARSER_OK;
@@ -100,7 +109,8 @@ ParserResult Av1VideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
         }
         switch (obu_header_.obu_type) {
             case kObuTemporalDelimiter: {
-                seen_frame_header_ = 0;
+                // A temporal unit boundary abandons any frame still open.
+                DropOpenFrame();
                 break;
             }
             case kObuSequenceHeader: {
@@ -134,8 +144,16 @@ ParserResult Av1VideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
                 break;
             }
             case kObuFrame: {
+                if (seen_frame_header_ != 0) {
+                    ErrorLog(g_rocdec_logger, "If obu_type is equal to OBU_FRAME, it is a requirement of bitstream conformance that SeenFrameHeader is equal to 0.");
+                    // Drop the frame left open, so the next frame OBU parses its own frame header.
+                    DropOpenFrame();
+                    FunctionExitLog(g_rocdec_logger);
+                    return PARSER_INVALID_ARG;
+                }
                 int bytes_parsed;
                 if ((ret = ParseFrameHeaderObu(pic_data_buffer_ptr_ + obu_byte_offset_, obu_size_, &bytes_parsed)) != PARSER_OK) {
+                    FunctionExitLog(g_rocdec_logger);
                     return ret;
                 }
                 obu_byte_offset_ += bytes_parsed;
@@ -143,6 +161,8 @@ ParserResult Av1VideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
                     obu_size_ -= bytes_parsed;
                     if (ParseTileGroupObu(pic_data_buffer_ptr_ + obu_byte_offset_, obu_size_) != PARSER_OK) {
                         ErrorLog(g_rocdec_logger, "Error occurred in ParseTileGroupObu(). Skip this OBU.");
+                        // A frame OBU carries the whole frame, so drop it rather than leave it open.
+                        DropOpenFrame();
                         break;
                     }
                 } else {
@@ -155,6 +175,9 @@ ParserResult Av1VideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
             case kObuTileGroup: {
                 if (ParseTileGroupObu(pic_data_buffer_ptr_ + obu_byte_offset_, obu_size_) != PARSER_OK) {
                     ErrorLog(g_rocdec_logger, "Error occurred in ParseTileGroupObu(). Skip this OBU.");
+                    // The frame can no longer be completed, and leaving it open would reject
+                    // every later frame header until a temporal delimiter or frame OBU arrives.
+                    DropOpenFrame();
                 }
                 break;
             }
@@ -164,6 +187,12 @@ ParserResult Av1VideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
 
         // Init Roc decoder for the first time or reconfigure the existing decoder
         if (new_seq_activated_) {
+            // Display the pending frames first: a reconfigure replaces the decode surfaces
+            // that hold them.
+            if ((ret = FlushDpb()) != PARSER_OK) {
+                FunctionExitLog(g_rocdec_logger);
+                return ret;
+            }
             if ((ret = NotifyNewSequence(&seq_header_, &frame_header_)) != PARSER_OK) {
                 FunctionExitLog(g_rocdec_logger);
                 return ret;
@@ -201,6 +230,7 @@ ParserResult Av1VideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
                 FunctionExitLog(g_rocdec_logger);
                 return ret;
             }
+            CheckAndUpdateDecStatus();
         } else if (tile_group_data_.num_tiles_parsed && tile_group_data_.num_tiles_parsed == tile_group_data_.num_tiles) {
             if ((ret = FindFreeInDecBufPool()) != PARSER_OK) {
                 FunctionExitLog(g_rocdec_logger);
@@ -257,13 +287,15 @@ ParserResult Av1VideoParser::NotifyNewSequence(Av1SequenceHeader *p_seq_header, 
 
     video_format_params_.display_area.left = 0;
     video_format_params_.display_area.top = 0;
-    video_format_params_.display_area.right = p_frame_header->render_size.render_width;
-    video_format_params_.display_area.bottom = p_frame_header->render_size.render_height;
+    // 5.9.6: the render size is a hint and is not bounded by the frame size.
+    video_format_params_.display_area.right = std::min(p_frame_header->render_size.render_width, pic_width_);
+    video_format_params_.display_area.bottom = std::min(p_frame_header->render_size.render_height, pic_height_);
     video_format_params_.bitrate = 0;
 
-    // Display aspect ratio
-    int disp_width = (video_format_params_.display_area.right - video_format_params_.display_area.left);
-    int disp_height = (video_format_params_.display_area.bottom - video_format_params_.display_area.top);
+    // Display aspect ratio. 6.8.6: the render size is the intended display size, so it gives the
+    // ratio even where the rectangle above is bounded by the coded size.
+    int disp_width = p_frame_header->render_size.render_width;
+    int disp_height = p_frame_header->render_size.render_height;
     int gcd = std::gcd(disp_width, disp_height); // greatest common divisor
     if (gcd) {
         video_format_params_.display_aspect_ratio.x = disp_width / gcd;
@@ -568,6 +600,7 @@ void Av1VideoParser::UpdateRefFrames() {
 
 void Av1VideoParser::LoadRefFrame() {
     int ref_idx = frame_header_.frame_to_show_map_idx;
+    curr_pic_ = dpb_buffer_.frame_store[dpb_buffer_.virtual_buffer_index[ref_idx]];
     frame_header_.current_frame_id = dpb_buffer_.ref_frame_id[ref_idx];
     frame_header_.frame_size.upscaled_width = dpb_buffer_.ref_upscaled_width[ref_idx];
     frame_header_.frame_size.frame_width = dpb_buffer_.ref_frame_width[ref_idx];
@@ -765,6 +798,10 @@ ParserResult Av1VideoParser::ParseObuHeader(const uint8_t *p_stream, size_t size
             ErrorLog(g_rocdec_logger, "Syntax error: extension_header_reserved_3bits must be set to 0.");
             return PARSER_INVALID_ARG;
         }
+    } else {
+        // 6.2.3: both are inferred to be 0 when the extension header is absent.
+        obu_header_.temporal_id = 0;
+        obu_header_.spatial_id = 0;
     }
     return PARSER_OK;
 }
@@ -876,10 +913,6 @@ ParserResult Av1VideoParser::ParseSequenceHeaderObu(uint8_t *p_stream, size_t si
                         return PARSER_WRONG_STATE;
                     }
                 }
-            }
-            if (p_seq_header->operating_point_idc[i] && obu_header_.obu_extension_flag != 1) {
-                ErrorLog(g_rocdec_logger, "When operating_point_idc is not 0, obu_extension_flag is required to be 1.");
-                return PARSER_WRONG_STATE;
             }
             p_seq_header->seq_level_idx[i] = Parser::ReadBits(p_stream, offset, 5);
             if (p_seq_header->seq_level_idx[i] > 7) {
@@ -995,12 +1028,20 @@ ParserResult Av1VideoParser::ParseSequenceHeaderObu(uint8_t *p_stream, size_t si
 
 ParserResult Av1VideoParser::ParseFrameHeaderObu(uint8_t *p_stream, size_t size, int *p_bytes_parsed) {
     FunctionEntryLogWithArgs(g_rocdec_logger, RocDecFmtPtr(p_stream) + ", " + ROCDEC_TOSTR(size) + ", " + RocDecFmtPtr(p_bytes_parsed));
+    // Define the count on the two PARSER_OK paths that leave it unset: the frame_header_copy()
+    // branch and the show_existing_frame path of ParseUncompressedHeader(). 0 is not a copy's
+    // length, as a copy repeats the original header's bytes (6.8.1), but only OBU_FRAME uses the
+    // count and it reaches neither path: ParsePictureData() rejects it while SeenFrameHeader is
+    // 1, and ParseUncompressedHeader() rejects show_existing_frame in it.
+    *p_bytes_parsed = 0;
     if (seen_frame_header_ == 1) {
         // frame_header_copy(). Use the existing frame_header_obu
     } else {
         seen_frame_header_ = 1;
         ParserResult ret;
         if ((ret = ParseUncompressedHeader(p_stream, size, p_bytes_parsed)) != PARSER_OK) {
+            // Drop the frame this header opened, so the next frame OBU parses its own.
+            seen_frame_header_ = 0;
             return ret;
         }
         if (frame_header_.show_existing_frame) {
@@ -1148,8 +1189,8 @@ ParserResult Av1VideoParser::ParseUncompressedHeader(uint8_t *p_stream, size_t s
             for (int op_num = 0; op_num <= p_seq_header->operating_points_cnt_minus_1; op_num++) {
                 if (p_seq_header->decoder_model_present_for_this_op[op_num]) {
                     uint32_t op_pt_idc = p_seq_header->operating_point_idc[op_num];
-                    uint32_t in_temporal_layer = (op_pt_idc >> temporal_id_) & 1;
-                    uint32_t in_spatial_layer = (op_pt_idc >> (spatial_id_ + 8)) & 1;
+                    uint32_t in_temporal_layer = (op_pt_idc >> obu_header_.temporal_id) & 1;
+                    uint32_t in_spatial_layer = (op_pt_idc >> (obu_header_.spatial_id + 8)) & 1;
                     if (op_pt_idc == 0 || (in_temporal_layer && in_spatial_layer)) {
                         p_frame_header->buffer_removal_time[op_num] = Parser::ReadBits(p_stream, offset, p_seq_header->decoder_model_info.buffer_removal_time_length_minus_1 + 1);
                     }
@@ -1259,7 +1300,8 @@ ParserResult Av1VideoParser::ParseUncompressedHeader(uint8_t *p_stream, size_t s
         }
     }
 
-    if ( pic_width_ != p_frame_header->frame_size.frame_width || pic_height_ != p_frame_header->frame_size.frame_height) {
+    // pic_width_ holds the upscaled width: with super-resolution, frame_width is smaller on every frame.
+    if (pic_width_ != p_frame_header->frame_size.upscaled_width || pic_height_ != p_frame_header->frame_size.frame_height) {
         pic_width_ = p_frame_header->frame_size.upscaled_width;
         pic_height_ = p_frame_header->frame_size.frame_height;
         new_seq_activated_ = true;
@@ -1409,6 +1451,7 @@ ParserResult Av1VideoParser::ParseTileGroupObu(uint8_t *p_stream, size_t size) {
     }
 
     header_bytes = ((offset + 7) >> 3);
+    CHECK_ALLOWED_MAX("Tile group header bytes", header_bytes, tg_size);
     p_tg_buf += header_bytes;
     tg_size -= header_bytes;
     for (int tile_num = p_tile_group->tg_start; tile_num <= p_tile_group->tg_end; tile_num++) {
@@ -1424,8 +1467,9 @@ ParserResult Av1VideoParser::ParseTileGroupObu(uint8_t *p_stream, size_t size) {
             p_tile_group->tile_data_info[tile_num].tile_offset = p_tg_buf - p_tile_group->buffer_ptr;
         } else {
             uint32_t tile_size_bytes = p_frame_header->tile_info.tile_size_bytes_minus_1 + 1;
+            CHECK_ALLOWED_MAX("Tile size bytes", tile_size_bytes, tg_size);
             uint32_t tile_size = ReadLeBytes(p_tg_buf, tile_size_bytes) + 1;
-            CHECK_ALLOWED_MAX("Tile size", tile_size, tg_size);
+            CHECK_ALLOWED_MAX("Tile size", tile_size, tg_size - tile_size_bytes);
             p_tile_group->tile_data_info[tile_num].tile_size = tile_size;
             p_tile_group->tile_data_info[tile_num].tile_offset = p_tg_buf + tile_size_bytes - p_tile_group->buffer_ptr;
             tg_size -= tile_size + tile_size_bytes;

@@ -10,9 +10,29 @@
 #include "rocjitsu/isa/arch/amdgpu/cdna4/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/encodings.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/operand.h"
+#include <utility>
 
 namespace rocjitsu {
 namespace cdna4 {
+
+enum class InstructionExecutionId : size_t;
+
+class SmemSdataSbaseSoffsetOperands : public Smem {
+protected:
+  SmemSdataSbaseSoffsetOperands(std::in_place_index_t<0>, std::string_view mnemonic,
+                                const MachineInst *inst, InstructionExecutionId id);
+  SmemSdataSbaseSoffsetOperands(std::in_place_index_t<1>, std::string_view mnemonic,
+                                const MachineInst *inst, InstructionExecutionId id);
+  SmemSdataSbaseSoffsetOperands(std::in_place_index_t<2>, std::string_view mnemonic,
+                                const MachineInst *inst, InstructionExecutionId id);
+  SmemSdataSbaseSoffsetOperands(std::in_place_index_t<3>, std::string_view mnemonic,
+                                const MachineInst *inst, InstructionExecutionId id);
+
+public:
+  Operand sdata;
+  Operand sbase;
+  Operand soffset;
+};
 
 class SLoadDwordSmem : public Smem {
 public:
@@ -338,247 +358,278 @@ public:
   Operand soffset;
 };
 
-class SBufferAtomicSwapSmem : public Smem {
+class SBufferAtomicSwapSmem : public SmemSdataSbaseSoffsetOperands {
 public:
   SBufferAtomicSwapSmem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.buffer_resource = &sbase;
+    modifiers.scalar_buffer_words = 3;
+  }
 };
 
 class SBufferAtomicCmpswapSmem : public Smem {
 public:
   SBufferAtomicCmpswapSmem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.buffer_resource = &sbase;
+    modifiers.scalar_buffer_words = 3;
+  }
   Operand sdata;
+  Operand sdata_return;
   Operand sbase;
   Operand soffset;
 };
 
-class SBufferAtomicAddSmem : public Smem {
+class SBufferAtomicAddSmem : public SmemSdataSbaseSoffsetOperands {
 public:
   SBufferAtomicAddSmem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.buffer_resource = &sbase;
+    modifiers.scalar_buffer_words = 3;
+  }
 };
 
-class SBufferAtomicSubSmem : public Smem {
+class SBufferAtomicSubSmem : public SmemSdataSbaseSoffsetOperands {
 public:
   SBufferAtomicSubSmem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.buffer_resource = &sbase;
+    modifiers.scalar_buffer_words = 3;
+  }
 };
 
-class SBufferAtomicSminSmem : public Smem {
+class SBufferAtomicSminSmem : public SmemSdataSbaseSoffsetOperands {
 public:
   SBufferAtomicSminSmem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.buffer_resource = &sbase;
+    modifiers.scalar_buffer_words = 3;
+  }
 };
 
-class SBufferAtomicUminSmem : public Smem {
+class SBufferAtomicUminSmem : public SmemSdataSbaseSoffsetOperands {
 public:
   SBufferAtomicUminSmem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.buffer_resource = &sbase;
+    modifiers.scalar_buffer_words = 3;
+  }
 };
 
-class SBufferAtomicSmaxSmem : public Smem {
+class SBufferAtomicSmaxSmem : public SmemSdataSbaseSoffsetOperands {
 public:
   SBufferAtomicSmaxSmem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.buffer_resource = &sbase;
+    modifiers.scalar_buffer_words = 3;
+  }
 };
 
-class SBufferAtomicUmaxSmem : public Smem {
+class SBufferAtomicUmaxSmem : public SmemSdataSbaseSoffsetOperands {
 public:
   SBufferAtomicUmaxSmem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.buffer_resource = &sbase;
+    modifiers.scalar_buffer_words = 3;
+  }
 };
 
-class SBufferAtomicAndSmem : public Smem {
+class SBufferAtomicAndSmem : public SmemSdataSbaseSoffsetOperands {
 public:
   SBufferAtomicAndSmem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.buffer_resource = &sbase;
+    modifiers.scalar_buffer_words = 3;
+  }
 };
 
-class SBufferAtomicOrSmem : public Smem {
+class SBufferAtomicOrSmem : public SmemSdataSbaseSoffsetOperands {
 public:
   SBufferAtomicOrSmem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.buffer_resource = &sbase;
+    modifiers.scalar_buffer_words = 3;
+  }
 };
 
-class SBufferAtomicXorSmem : public Smem {
+class SBufferAtomicXorSmem : public SmemSdataSbaseSoffsetOperands {
 public:
   SBufferAtomicXorSmem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.buffer_resource = &sbase;
+    modifiers.scalar_buffer_words = 3;
+  }
 };
 
-class SBufferAtomicIncSmem : public Smem {
+class SBufferAtomicIncSmem : public SmemSdataSbaseSoffsetOperands {
 public:
   SBufferAtomicIncSmem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.buffer_resource = &sbase;
+    modifiers.scalar_buffer_words = 3;
+  }
 };
 
-class SBufferAtomicDecSmem : public Smem {
+class SBufferAtomicDecSmem : public SmemSdataSbaseSoffsetOperands {
 public:
   SBufferAtomicDecSmem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.buffer_resource = &sbase;
+    modifiers.scalar_buffer_words = 3;
+  }
 };
 
-class SBufferAtomicSwapX2Smem : public Smem {
+class SBufferAtomicSwapX2Smem : public SmemSdataSbaseSoffsetOperands {
 public:
   SBufferAtomicSwapX2Smem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.buffer_resource = &sbase;
+    modifiers.scalar_buffer_words = 3;
+  }
 };
 
 class SBufferAtomicCmpswapX2Smem : public Smem {
 public:
   SBufferAtomicCmpswapX2Smem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.buffer_resource = &sbase;
+    modifiers.scalar_buffer_words = 3;
+  }
   Operand sdata;
+  Operand sdata_return;
   Operand sbase;
   Operand soffset;
 };
 
-class SBufferAtomicAddX2Smem : public Smem {
+class SBufferAtomicAddX2Smem : public SmemSdataSbaseSoffsetOperands {
 public:
   SBufferAtomicAddX2Smem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.buffer_resource = &sbase;
+    modifiers.scalar_buffer_words = 3;
+  }
 };
 
-class SBufferAtomicSubX2Smem : public Smem {
+class SBufferAtomicSubX2Smem : public SmemSdataSbaseSoffsetOperands {
 public:
   SBufferAtomicSubX2Smem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.buffer_resource = &sbase;
+    modifiers.scalar_buffer_words = 3;
+  }
 };
 
-class SBufferAtomicSminX2Smem : public Smem {
+class SBufferAtomicSminX2Smem : public SmemSdataSbaseSoffsetOperands {
 public:
   SBufferAtomicSminX2Smem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.buffer_resource = &sbase;
+    modifiers.scalar_buffer_words = 3;
+  }
 };
 
-class SBufferAtomicUminX2Smem : public Smem {
+class SBufferAtomicUminX2Smem : public SmemSdataSbaseSoffsetOperands {
 public:
   SBufferAtomicUminX2Smem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.buffer_resource = &sbase;
+    modifiers.scalar_buffer_words = 3;
+  }
 };
 
-class SBufferAtomicSmaxX2Smem : public Smem {
+class SBufferAtomicSmaxX2Smem : public SmemSdataSbaseSoffsetOperands {
 public:
   SBufferAtomicSmaxX2Smem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.buffer_resource = &sbase;
+    modifiers.scalar_buffer_words = 3;
+  }
 };
 
-class SBufferAtomicUmaxX2Smem : public Smem {
+class SBufferAtomicUmaxX2Smem : public SmemSdataSbaseSoffsetOperands {
 public:
   SBufferAtomicUmaxX2Smem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.buffer_resource = &sbase;
+    modifiers.scalar_buffer_words = 3;
+  }
 };
 
-class SBufferAtomicAndX2Smem : public Smem {
+class SBufferAtomicAndX2Smem : public SmemSdataSbaseSoffsetOperands {
 public:
   SBufferAtomicAndX2Smem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.buffer_resource = &sbase;
+    modifiers.scalar_buffer_words = 3;
+  }
 };
 
-class SBufferAtomicOrX2Smem : public Smem {
+class SBufferAtomicOrX2Smem : public SmemSdataSbaseSoffsetOperands {
 public:
   SBufferAtomicOrX2Smem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.buffer_resource = &sbase;
+    modifiers.scalar_buffer_words = 3;
+  }
 };
 
-class SBufferAtomicXorX2Smem : public Smem {
+class SBufferAtomicXorX2Smem : public SmemSdataSbaseSoffsetOperands {
 public:
   SBufferAtomicXorX2Smem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.buffer_resource = &sbase;
+    modifiers.scalar_buffer_words = 3;
+  }
 };
 
-class SBufferAtomicIncX2Smem : public Smem {
+class SBufferAtomicIncX2Smem : public SmemSdataSbaseSoffsetOperands {
 public:
   SBufferAtomicIncX2Smem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.buffer_resource = &sbase;
+    modifiers.scalar_buffer_words = 3;
+  }
 };
 
-class SBufferAtomicDecX2Smem : public Smem {
+class SBufferAtomicDecX2Smem : public SmemSdataSbaseSoffsetOperands {
 public:
   SBufferAtomicDecX2Smem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.buffer_resource = &sbase;
+    modifiers.scalar_buffer_words = 3;
+  }
 };
 
-class SAtomicSwapSmem : public Smem {
+class SAtomicSwapSmem : public SmemSdataSbaseSoffsetOperands {
 public:
   SAtomicSwapSmem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
 };
 
 class SAtomicCmpswapSmem : public Smem {
@@ -591,112 +642,76 @@ public:
   Operand soffset;
 };
 
-class SAtomicAddSmem : public Smem {
+class SAtomicAddSmem : public SmemSdataSbaseSoffsetOperands {
 public:
   SAtomicAddSmem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
 };
 
-class SAtomicSubSmem : public Smem {
+class SAtomicSubSmem : public SmemSdataSbaseSoffsetOperands {
 public:
   SAtomicSubSmem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
 };
 
-class SAtomicSminSmem : public Smem {
+class SAtomicSminSmem : public SmemSdataSbaseSoffsetOperands {
 public:
   SAtomicSminSmem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
 };
 
-class SAtomicUminSmem : public Smem {
+class SAtomicUminSmem : public SmemSdataSbaseSoffsetOperands {
 public:
   SAtomicUminSmem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
 };
 
-class SAtomicSmaxSmem : public Smem {
+class SAtomicSmaxSmem : public SmemSdataSbaseSoffsetOperands {
 public:
   SAtomicSmaxSmem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
 };
 
-class SAtomicUmaxSmem : public Smem {
+class SAtomicUmaxSmem : public SmemSdataSbaseSoffsetOperands {
 public:
   SAtomicUmaxSmem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
 };
 
-class SAtomicAndSmem : public Smem {
+class SAtomicAndSmem : public SmemSdataSbaseSoffsetOperands {
 public:
   SAtomicAndSmem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
 };
 
-class SAtomicOrSmem : public Smem {
+class SAtomicOrSmem : public SmemSdataSbaseSoffsetOperands {
 public:
   SAtomicOrSmem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
 };
 
-class SAtomicXorSmem : public Smem {
+class SAtomicXorSmem : public SmemSdataSbaseSoffsetOperands {
 public:
   SAtomicXorSmem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
 };
 
-class SAtomicIncSmem : public Smem {
+class SAtomicIncSmem : public SmemSdataSbaseSoffsetOperands {
 public:
   SAtomicIncSmem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
 };
 
-class SAtomicDecSmem : public Smem {
+class SAtomicDecSmem : public SmemSdataSbaseSoffsetOperands {
 public:
   SAtomicDecSmem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
 };
 
-class SAtomicSwapX2Smem : public Smem {
+class SAtomicSwapX2Smem : public SmemSdataSbaseSoffsetOperands {
 public:
   SAtomicSwapX2Smem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
 };
 
 class SAtomicCmpswapX2Smem : public Smem {
@@ -709,103 +724,70 @@ public:
   Operand soffset;
 };
 
-class SAtomicAddX2Smem : public Smem {
+class SAtomicAddX2Smem : public SmemSdataSbaseSoffsetOperands {
 public:
   SAtomicAddX2Smem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
 };
 
-class SAtomicSubX2Smem : public Smem {
+class SAtomicSubX2Smem : public SmemSdataSbaseSoffsetOperands {
 public:
   SAtomicSubX2Smem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
 };
 
-class SAtomicSminX2Smem : public Smem {
+class SAtomicSminX2Smem : public SmemSdataSbaseSoffsetOperands {
 public:
   SAtomicSminX2Smem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
 };
 
-class SAtomicUminX2Smem : public Smem {
+class SAtomicUminX2Smem : public SmemSdataSbaseSoffsetOperands {
 public:
   SAtomicUminX2Smem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
 };
 
-class SAtomicSmaxX2Smem : public Smem {
+class SAtomicSmaxX2Smem : public SmemSdataSbaseSoffsetOperands {
 public:
   SAtomicSmaxX2Smem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
 };
 
-class SAtomicUmaxX2Smem : public Smem {
+class SAtomicUmaxX2Smem : public SmemSdataSbaseSoffsetOperands {
 public:
   SAtomicUmaxX2Smem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
 };
 
-class SAtomicAndX2Smem : public Smem {
+class SAtomicAndX2Smem : public SmemSdataSbaseSoffsetOperands {
 public:
   SAtomicAndX2Smem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
 };
 
-class SAtomicOrX2Smem : public Smem {
+class SAtomicOrX2Smem : public SmemSdataSbaseSoffsetOperands {
 public:
   SAtomicOrX2Smem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
 };
 
-class SAtomicXorX2Smem : public Smem {
+class SAtomicXorX2Smem : public SmemSdataSbaseSoffsetOperands {
 public:
   SAtomicXorX2Smem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
 };
 
-class SAtomicIncX2Smem : public Smem {
+class SAtomicIncX2Smem : public SmemSdataSbaseSoffsetOperands {
 public:
   SAtomicIncX2Smem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
 };
 
-class SAtomicDecX2Smem : public Smem {
+class SAtomicDecX2Smem : public SmemSdataSbaseSoffsetOperands {
 public:
   SAtomicDecX2Smem(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdata;
-  Operand sbase;
-  Operand soffset;
 };
 
 } // namespace cdna4

@@ -10,14 +10,48 @@
 #include "rocjitsu/isa/arch/amdgpu/cdna1/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/encodings.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/operand.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/image_address.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/image_address_instruction.h"
+#include <utility>
 
 namespace rocjitsu {
 namespace cdna1 {
+
+enum class InstructionExecutionId : size_t;
+
+class MimgVdataVaddrSrsrcSsampOperands : public Mimg {
+protected:
+  MimgVdataVaddrSrsrcSsampOperands(std::in_place_index_t<0>, std::string_view mnemonic,
+                                   const MachineInst *inst, InstructionExecutionId id);
+  MimgVdataVaddrSrsrcSsampOperands(std::in_place_index_t<1>, std::string_view mnemonic,
+                                   const MachineInst *inst, InstructionExecutionId id);
+
+public:
+  Operand vdata;
+  Operand vaddr;
+  Operand srsrc;
+  Operand ssamp;
+};
 
 class ImageLoadMimg : public Mimg {
 public:
   ImageLoadMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.image_address = &vaddr;
+    modifiers.image_coordinates = amdgpu::contiguous_image_address_registers(inst_.vaddr);
+    modifiers.image_a16 = inst_.a16;
+    modifiers.gfx9_image_tuple.resource_selector = inst_.srsrc * 4;
+    modifiers.gfx9_image_tuple.image_array = inst_.da;
+    modifiers.gfx9_image_tuple.mip = false;
+    modifiers.gfx9_image_tuple.derivatives = false;
+    if (inst_.d16) {
+      modifiers.set_packed_image_result(amdgpu::image_result_components(inst_.dmask, false));
+    }
+  }
+  void implicit_uses(RegisterSet &uses) const override;
+  bool implicit_preservation_uses(RegisterSet &uses) const override;
+  bool tracks_explicit_source(uint8_t operand_index) const override;
   Operand vdata;
   Operand vaddr;
   Operand srsrc;
@@ -27,6 +61,21 @@ class ImageLoadMipMimg : public Mimg {
 public:
   ImageLoadMipMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.image_address = &vaddr;
+    modifiers.image_coordinates = amdgpu::contiguous_image_address_registers(inst_.vaddr);
+    modifiers.image_a16 = inst_.a16;
+    modifiers.gfx9_image_tuple.resource_selector = inst_.srsrc * 4;
+    modifiers.gfx9_image_tuple.image_array = inst_.da;
+    modifiers.gfx9_image_tuple.mip = true;
+    modifiers.gfx9_image_tuple.derivatives = false;
+    if (inst_.d16) {
+      modifiers.set_packed_image_result(amdgpu::image_result_components(inst_.dmask, false));
+    }
+  }
+  void implicit_uses(RegisterSet &uses) const override;
+  bool implicit_preservation_uses(RegisterSet &uses) const override;
+  bool tracks_explicit_source(uint8_t operand_index) const override;
   Operand vdata;
   Operand vaddr;
   Operand srsrc;
@@ -72,6 +121,20 @@ class ImageStoreMimg : public Mimg {
 public:
   ImageStoreMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.image_address = &vaddr;
+    modifiers.image_coordinates = amdgpu::contiguous_image_address_registers(inst_.vaddr);
+    modifiers.image_a16 = inst_.a16;
+    modifiers.gfx9_image_tuple.resource_selector = inst_.srsrc * 4;
+    modifiers.gfx9_image_tuple.image_array = inst_.da;
+    modifiers.gfx9_image_tuple.mip = false;
+    modifiers.gfx9_image_tuple.derivatives = false;
+    if (inst_.d16 && (std::popcount(uint32_t{inst_.dmask}) & 1u)) {
+      modifiers.packed_store_data = &vdata;
+    }
+  }
+  void implicit_uses(RegisterSet &uses) const override;
+  bool tracks_explicit_source(uint8_t operand_index) const override;
   Operand vdata;
   Operand vaddr;
   Operand srsrc;
@@ -81,6 +144,20 @@ class ImageStoreMipMimg : public Mimg {
 public:
   ImageStoreMipMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.image_address = &vaddr;
+    modifiers.image_coordinates = amdgpu::contiguous_image_address_registers(inst_.vaddr);
+    modifiers.image_a16 = inst_.a16;
+    modifiers.gfx9_image_tuple.resource_selector = inst_.srsrc * 4;
+    modifiers.gfx9_image_tuple.image_array = inst_.da;
+    modifiers.gfx9_image_tuple.mip = true;
+    modifiers.gfx9_image_tuple.derivatives = false;
+    if (inst_.d16 && (std::popcount(uint32_t{inst_.dmask}) & 1u)) {
+      modifiers.packed_store_data = &vdata;
+    }
+  }
+  void implicit_uses(RegisterSet &uses) const override;
+  bool tracks_explicit_source(uint8_t operand_index) const override;
   Operand vdata;
   Operand vaddr;
   Operand srsrc;
@@ -104,7 +181,9 @@ public:
   Operand srsrc;
 };
 
-class ImageGetResinfoMimg : public Mimg {
+class ImageGetResinfoMimg
+    : public amdgpu::ImageAddressInstruction<
+          Mimg, false, amdgpu::ImageAddressForm{.kind = amdgpu::ImageAddressKind::ResourceInfo}> {
 public:
   ImageGetResinfoMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -273,6 +352,21 @@ class ImageSampleMimg : public Mimg {
 public:
   ImageSampleMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.image_address = &vaddr;
+    modifiers.image_coordinates = amdgpu::contiguous_image_address_registers(inst_.vaddr);
+    modifiers.image_a16 = inst_.a16;
+    modifiers.gfx9_image_tuple.resource_selector = inst_.srsrc * 4;
+    modifiers.gfx9_image_tuple.image_array = inst_.da;
+    modifiers.gfx9_image_tuple.mip = false;
+    modifiers.gfx9_image_tuple.derivatives = false;
+    if (inst_.d16) {
+      modifiers.set_packed_image_result(amdgpu::image_result_components(inst_.dmask, false));
+    }
+  }
+  void implicit_uses(RegisterSet &uses) const override;
+  bool implicit_preservation_uses(RegisterSet &uses) const override;
+  bool tracks_explicit_source(uint8_t operand_index) const override;
   Operand vdata;
   Operand vaddr;
   Operand srsrc;
@@ -293,6 +387,21 @@ class ImageSampleDMimg : public Mimg {
 public:
   ImageSampleDMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.image_address = &vaddr;
+    modifiers.image_coordinates = amdgpu::contiguous_image_address_registers(inst_.vaddr);
+    modifiers.image_a16 = inst_.a16;
+    modifiers.gfx9_image_tuple.resource_selector = inst_.srsrc * 4;
+    modifiers.gfx9_image_tuple.image_array = inst_.da;
+    modifiers.gfx9_image_tuple.mip = false;
+    modifiers.gfx9_image_tuple.derivatives = true;
+    if (inst_.d16) {
+      modifiers.set_packed_image_result(amdgpu::image_result_components(inst_.dmask, false));
+    }
+  }
+  void implicit_uses(RegisterSet &uses) const override;
+  bool implicit_preservation_uses(RegisterSet &uses) const override;
+  bool tracks_explicit_source(uint8_t operand_index) const override;
   Operand vdata;
   Operand vaddr;
   Operand srsrc;
@@ -313,6 +422,21 @@ class ImageSampleLMimg : public Mimg {
 public:
   ImageSampleLMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.image_address = &vaddr;
+    modifiers.image_coordinates = amdgpu::contiguous_image_address_registers(inst_.vaddr);
+    modifiers.image_a16 = inst_.a16;
+    modifiers.gfx9_image_tuple.resource_selector = inst_.srsrc * 4;
+    modifiers.gfx9_image_tuple.image_array = inst_.da;
+    modifiers.gfx9_image_tuple.mip = true;
+    modifiers.gfx9_image_tuple.derivatives = false;
+    if (inst_.d16) {
+      modifiers.set_packed_image_result(amdgpu::image_result_components(inst_.dmask, false));
+    }
+  }
+  void implicit_uses(RegisterSet &uses) const override;
+  bool implicit_preservation_uses(RegisterSet &uses) const override;
+  bool tracks_explicit_source(uint8_t operand_index) const override;
   Operand vdata;
   Operand vaddr;
   Operand srsrc;
@@ -329,20 +453,31 @@ public:
   Operand ssamp;
 };
 
-class ImageSampleBClMimg : public Mimg {
+class ImageSampleBClMimg : public MimgVdataVaddrSrsrcSsampOperands {
 public:
   ImageSampleBClMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdata;
-  Operand vaddr;
-  Operand srsrc;
-  Operand ssamp;
 };
 
 class ImageSampleLzMimg : public Mimg {
 public:
   ImageSampleLzMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.image_address = &vaddr;
+    modifiers.image_coordinates = amdgpu::contiguous_image_address_registers(inst_.vaddr);
+    modifiers.image_a16 = inst_.a16;
+    modifiers.gfx9_image_tuple.resource_selector = inst_.srsrc * 4;
+    modifiers.gfx9_image_tuple.image_array = inst_.da;
+    modifiers.gfx9_image_tuple.mip = false;
+    modifiers.gfx9_image_tuple.derivatives = false;
+    if (inst_.d16) {
+      modifiers.set_packed_image_result(amdgpu::image_result_components(inst_.dmask, false));
+    }
+  }
+  void implicit_uses(RegisterSet &uses) const override;
+  bool implicit_preservation_uses(RegisterSet &uses) const override;
+  bool tracks_explicit_source(uint8_t operand_index) const override;
   Operand vdata;
   Operand vaddr;
   Operand srsrc;
@@ -359,14 +494,10 @@ public:
   Operand ssamp;
 };
 
-class ImageSampleCClMimg : public Mimg {
+class ImageSampleCClMimg : public MimgVdataVaddrSrsrcSsampOperands {
 public:
   ImageSampleCClMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdata;
-  Operand vaddr;
-  Operand srsrc;
-  Operand ssamp;
 };
 
 class ImageSampleCDMimg : public Mimg {
@@ -389,24 +520,16 @@ public:
   Operand ssamp;
 };
 
-class ImageSampleCLMimg : public Mimg {
+class ImageSampleCLMimg : public MimgVdataVaddrSrsrcSsampOperands {
 public:
   ImageSampleCLMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdata;
-  Operand vaddr;
-  Operand srsrc;
-  Operand ssamp;
 };
 
-class ImageSampleCBMimg : public Mimg {
+class ImageSampleCBMimg : public MimgVdataVaddrSrsrcSsampOperands {
 public:
   ImageSampleCBMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdata;
-  Operand vaddr;
-  Operand srsrc;
-  Operand ssamp;
 };
 
 class ImageSampleCBClMimg : public Mimg {
@@ -439,14 +562,10 @@ public:
   Operand ssamp;
 };
 
-class ImageSampleClOMimg : public Mimg {
+class ImageSampleClOMimg : public MimgVdataVaddrSrsrcSsampOperands {
 public:
   ImageSampleClOMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdata;
-  Operand vaddr;
-  Operand srsrc;
-  Operand ssamp;
 };
 
 class ImageSampleDOMimg : public Mimg {
@@ -469,24 +588,16 @@ public:
   Operand ssamp;
 };
 
-class ImageSampleLOMimg : public Mimg {
+class ImageSampleLOMimg : public MimgVdataVaddrSrsrcSsampOperands {
 public:
   ImageSampleLOMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdata;
-  Operand vaddr;
-  Operand srsrc;
-  Operand ssamp;
 };
 
-class ImageSampleBOMimg : public Mimg {
+class ImageSampleBOMimg : public MimgVdataVaddrSrsrcSsampOperands {
 public:
   ImageSampleBOMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdata;
-  Operand vaddr;
-  Operand srsrc;
-  Operand ssamp;
 };
 
 class ImageSampleBClOMimg : public Mimg {
@@ -509,14 +620,10 @@ public:
   Operand ssamp;
 };
 
-class ImageSampleCOMimg : public Mimg {
+class ImageSampleCOMimg : public MimgVdataVaddrSrsrcSsampOperands {
 public:
   ImageSampleCOMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdata;
-  Operand vaddr;
-  Operand srsrc;
-  Operand ssamp;
 };
 
 class ImageSampleCClOMimg : public Mimg {
@@ -579,14 +686,10 @@ public:
   Operand ssamp;
 };
 
-class ImageSampleCLzOMimg : public Mimg {
+class ImageSampleCLzOMimg : public MimgVdataVaddrSrsrcSsampOperands {
 public:
   ImageSampleCLzOMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdata;
-  Operand vaddr;
-  Operand srsrc;
-  Operand ssamp;
 };
 
 class ImageGather4Mimg : public Mimg {
@@ -639,20 +742,27 @@ public:
   Operand ssamp;
 };
 
-class ImageGather4BClMimg : public Mimg {
+class ImageGather4BClMimg : public MimgVdataVaddrSrsrcSsampOperands {
 public:
   ImageGather4BClMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdata;
-  Operand vaddr;
-  Operand srsrc;
-  Operand ssamp;
 };
 
 class ImageGather4LzMimg : public Mimg {
 public:
   ImageGather4LzMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.image_address = &vaddr;
+    modifiers.image_coordinates = amdgpu::contiguous_image_address_registers(inst_.vaddr);
+    modifiers.image_a16 = inst_.a16;
+    modifiers.gfx9_image_tuple.resource_selector = inst_.srsrc * 4;
+    modifiers.gfx9_image_tuple.image_array = inst_.da;
+    modifiers.gfx9_image_tuple.mip = false;
+    modifiers.gfx9_image_tuple.derivatives = false;
+  }
+  void implicit_uses(RegisterSet &uses) const override;
+  bool tracks_explicit_source(uint8_t operand_index) const override;
   Operand vdata;
   Operand vaddr;
   Operand srsrc;
@@ -669,14 +779,10 @@ public:
   Operand ssamp;
 };
 
-class ImageGather4CClMimg : public Mimg {
+class ImageGather4CClMimg : public MimgVdataVaddrSrsrcSsampOperands {
 public:
   ImageGather4CClMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdata;
-  Operand vaddr;
-  Operand srsrc;
-  Operand ssamp;
 };
 
 class ImageGather4hPckMimg : public Mimg {
@@ -699,24 +805,16 @@ public:
   Operand ssamp;
 };
 
-class ImageGather4CLMimg : public Mimg {
+class ImageGather4CLMimg : public MimgVdataVaddrSrsrcSsampOperands {
 public:
   ImageGather4CLMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdata;
-  Operand vaddr;
-  Operand srsrc;
-  Operand ssamp;
 };
 
-class ImageGather4CBMimg : public Mimg {
+class ImageGather4CBMimg : public MimgVdataVaddrSrsrcSsampOperands {
 public:
   ImageGather4CBMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdata;
-  Operand vaddr;
-  Operand srsrc;
-  Operand ssamp;
 };
 
 class ImageGather4CBClMimg : public Mimg {
@@ -749,34 +847,22 @@ public:
   Operand ssamp;
 };
 
-class ImageGather4ClOMimg : public Mimg {
+class ImageGather4ClOMimg : public MimgVdataVaddrSrsrcSsampOperands {
 public:
   ImageGather4ClOMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdata;
-  Operand vaddr;
-  Operand srsrc;
-  Operand ssamp;
 };
 
-class ImageGather4LOMimg : public Mimg {
+class ImageGather4LOMimg : public MimgVdataVaddrSrsrcSsampOperands {
 public:
   ImageGather4LOMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdata;
-  Operand vaddr;
-  Operand srsrc;
-  Operand ssamp;
 };
 
-class ImageGather4BOMimg : public Mimg {
+class ImageGather4BOMimg : public MimgVdataVaddrSrsrcSsampOperands {
 public:
   ImageGather4BOMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdata;
-  Operand vaddr;
-  Operand srsrc;
-  Operand ssamp;
 };
 
 class ImageGather4BClOMimg : public Mimg {
@@ -799,14 +885,10 @@ public:
   Operand ssamp;
 };
 
-class ImageGather4COMimg : public Mimg {
+class ImageGather4COMimg : public MimgVdataVaddrSrsrcSsampOperands {
 public:
   ImageGather4COMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdata;
-  Operand vaddr;
-  Operand srsrc;
-  Operand ssamp;
 };
 
 class ImageGather4CClOMimg : public Mimg {
@@ -849,14 +931,10 @@ public:
   Operand ssamp;
 };
 
-class ImageGather4CLzOMimg : public Mimg {
+class ImageGather4CLzOMimg : public MimgVdataVaddrSrsrcSsampOperands {
 public:
   ImageGather4CLzOMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand vdata;
-  Operand vaddr;
-  Operand srsrc;
-  Operand ssamp;
 };
 
 class ImageGetLodMimg : public Mimg {

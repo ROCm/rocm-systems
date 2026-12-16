@@ -3,10 +3,14 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include "async.h"
+#include "backend.h"
 #include "backend/fallback.h"
 #include "backend/fastpath.h"
+#include "batch/batch.h"
 #include "hip.h"
 #include "hipfile.h"
+#include "hipfile-private.h"
 #include "hipfile-test.h"
 #include "hipfile-warnings.h"
 #include "io.h"
@@ -15,7 +19,9 @@
 #include "mbackend.h"
 #include "mfile.h"
 #include "mhip.h"
+#include "mstate.h"
 #include "mstats.h"
+#include "mstream.h"
 #include "msys.h"
 
 #include <array>
@@ -26,6 +32,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
+#include <limits>
 #include <linux/stat.h>
 #include <memory>
 #include <stdexcept>
@@ -33,6 +40,7 @@
 #include <system_error>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 using namespace hipFile;
 using namespace testing;
@@ -69,12 +77,13 @@ public:
     static constexpr size_t        DEFAULT_BUFFER_LENGTH{DEFAULT_IO_SIZE +
                                                   static_cast<size_t>(DEFAULT_BUFFER_OFFSET)};
     static constexpr hipMemoryType DEFAULT_BUFFER_TYPE{hipMemoryTypeDevice};
-    static constexpr optional<int> DEFAULT_UNBUFFERED_FD{7};
+    static constexpr int           DEFAULT_UNBUFFERED_FD{7};
     static constexpr off_t         DEFAULT_FILE_OFFSET{8192};
     static constexpr bool          DEFAULT_IS_REGULAR_FILE{true};
     static constexpr bool          DEFAULT_IS_BLOCK_DEVICE{false};
     static constexpr bool          DEFAULT_ON_EXT4_ORDERED{true};
     static constexpr bool          DEFAULT_ON_XFS{false};
+    static constexpr bool          DEFAULT_ON_NFS_RDMA{false};
     static constexpr bool          DEFAULT_UNSUPPORTED_FILE_SYSTEMS{false};
 
     // Buffer and file mocks used to setup expectations
@@ -102,6 +111,7 @@ public:
     optional<bool>          m_is_block_device;
     optional<bool>          m_on_ext4_ordered;
     optional<bool>          m_on_xfs;
+    optional<bool>          m_on_nfs_rdma;
     optional<bool>          m_unsupported_file_systems;
     optional<bool>          m_count_rejection;
 
@@ -166,6 +176,12 @@ public:
         return *this;
     }
 
+    FastpathScoreExpectationsBuilder &onNfsRdma(bool on_nfs_rdma)
+    {
+        m_on_nfs_rdma = on_nfs_rdma;
+        return *this;
+    }
+
     FastpathScoreExpectationsBuilder &countRejection(bool count_rejection)
     {
         m_count_rejection = count_rejection;
@@ -191,6 +207,8 @@ public:
             .WillOnce(Return(builder.m_on_ext4_ordered.value_or(FastpathTestBase::DEFAULT_ON_EXT4_ORDERED)));
         EXPECT_CALL(*builder.m_mfile, onXfs)
             .WillOnce(Return(builder.m_on_xfs.value_or(FastpathTestBase::DEFAULT_ON_XFS)));
+        EXPECT_CALL(*builder.m_mfile, onNfsRdma)
+            .WillOnce(Return(builder.m_on_nfs_rdma.value_or(FastpathTestBase::DEFAULT_ON_NFS_RDMA)));
         EXPECT_CALL(builder.m_mcfg, unsupportedFileSystems)
             .WillOnce(Return(builder.m_unsupported_file_systems.value_or(
                 FastpathTestBase::DEFAULT_UNSUPPORTED_FILE_SYSTEMS)));
@@ -293,6 +311,19 @@ TEST_F(FastpathTest, ScoreRejectsIoIfBufferAddressPlusBufferOffsetIsUnaligned)
               SCORE_REJECT);
 }
 
+TEST_F(FastpathTest, ScoreAcceptsAlignedIoStartingAboveIntptrMax)
+{
+    // The buffer starts below INTPTR_MAX, and the IO starts just above it
+    const uintptr_t io_addr{static_cast<uintptr_t>(numeric_limits<intptr_t>::max()) + 1};
+
+    FastpathScoreExpectationsBuilder(mcfg, mfile, mbuffer, mstats)
+        .bufferAddr(reinterpret_cast<void *>(io_addr - DEFAULT_BUFFER_OFFSET))
+        .build();
+
+    ASSERT_EQ(Fastpath().score(mfile, mbuffer, DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET),
+              SCORE_ACCEPT);
+}
+
 TEST_F(FastpathTest, ScoreAcceptsIoIfFileIsRegularAndOnExt4Ordered)
 {
     FastpathScoreExpectationsBuilder(mcfg, mfile, mbuffer, mstats)
@@ -312,12 +343,26 @@ TEST_F(FastpathTest, ScoreAcceptsIoIfFileIsRegularAndOnXfs)
               SCORE_ACCEPT);
 }
 
-TEST_F(FastpathTest, ScoreRejectsIoIfFileIsRegularAndNotOnExt4OrderedNorXfs)
+TEST_F(FastpathTest, ScoreAcceptsIoIfFileIsRegularAndOnNfsRdma)
 {
     FastpathScoreExpectationsBuilder(mcfg, mfile, mbuffer, mstats)
         .isRegularFile(true)
         .onExt4Ordered(false)
         .onXfs(false)
+        .onNfsRdma(true)
+        .unsupportedFileSystems(false)
+        .build();
+
+    ASSERT_EQ(Fastpath().score(mfile, mbuffer, DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET),
+              SCORE_ACCEPT);
+}
+
+TEST_F(FastpathTest, ScoreRejectsIoIfFileIsNotRegularOnNfsRdma)
+{
+    FastpathScoreExpectationsBuilder(mcfg, mfile, mbuffer, mstats)
+        .isRegularFile(false)
+        .onExt4Ordered(false)
+        .onNfsRdma(true)
         .countRejection(true)
         .build();
 
@@ -325,12 +370,28 @@ TEST_F(FastpathTest, ScoreRejectsIoIfFileIsRegularAndNotOnExt4OrderedNorXfs)
               SCORE_REJECT);
 }
 
-TEST_F(FastpathTest, ScoreAcceptsIoIfFileIsRegularNotOnExt4OrderedNorXfsIfUnsupportedFileSystemsIsTrue)
+TEST_F(FastpathTest, ScoreRejectsIoIfFileIsRegularAndNotOnExt4OrderedNorXfsNorNfsRdma)
 {
     FastpathScoreExpectationsBuilder(mcfg, mfile, mbuffer, mstats)
         .isRegularFile(true)
         .onExt4Ordered(false)
         .onXfs(false)
+        .onNfsRdma(false)
+        .countRejection(true)
+        .build();
+
+    ASSERT_EQ(Fastpath().score(mfile, mbuffer, DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET),
+              SCORE_REJECT);
+}
+
+TEST_F(FastpathTest,
+       ScoreAcceptsIoIfFileIsRegularNotOnExt4OrderedNorXfsNorNfsRdmaIfUnsupportedFileSystemsIsTrue)
+{
+    FastpathScoreExpectationsBuilder(mcfg, mfile, mbuffer, mstats)
+        .isRegularFile(true)
+        .onExt4Ordered(false)
+        .onXfs(false)
+        .onNfsRdma(false)
         .unsupportedFileSystems(true)
         .build();
 
@@ -371,7 +432,8 @@ TEST_P(FastpathSupportedHipMemoryParam, Score)
               SCORE_ACCEPT);
 }
 
-INSTANTIATE_TEST_SUITE_P(FastpathTest, FastpathSupportedHipMemoryParam, ValuesIn(SupportedHipMemoryTypes));
+INSTANTIATE_TEST_SUITE_P(FastpathTest, FastpathSupportedHipMemoryParam,
+                         ValuesIn(SupportedFastpathMemoryTypes));
 
 struct FastpathUnsupportedHipMemoryParam : public FastpathTestBase, public TestWithParam<hipMemoryType> {};
 
@@ -387,7 +449,7 @@ TEST_P(FastpathUnsupportedHipMemoryParam, Score)
 }
 
 INSTANTIATE_TEST_SUITE_P(FastpathTest, FastpathUnsupportedHipMemoryParam,
-                         ValuesIn(UnsupportedHipMemoryTypes));
+                         ValuesIn(set_difference(KnownHipMemoryTypes, SupportedFastpathMemoryTypes)));
 
 struct FastpathAlignedIoSizesParam : public FastpathTestBase, public TestWithParam<size_t> {};
 
@@ -504,6 +566,16 @@ struct FastpathIoParam : public FastpathTestBase, public TestWithParam<IoType> {
         EXPECT_CALL(*mfile, unbufferedFd).WillOnce(Return(DEFAULT_UNBUFFERED_FD));
     }
 
+    // Setup expectations on the mocks called to reject invalid IO arguments.
+    // The buffer's address isn't read for an IO that's rejected.
+    void expect_reject()
+    {
+        EXPECT_CALL(mcfg, fastpath()).WillOnce(Return(DEFAULT_ENABLE));
+        EXPECT_CALL(*mbuffer, getBuffer).Times(0);
+        EXPECT_CALL(*mbuffer, getLength).WillOnce(Return(DEFAULT_BUFFER_LENGTH));
+        EXPECT_CALL(*mfile, unbufferedFd).WillOnce(Return(DEFAULT_UNBUFFERED_FD));
+    }
+
     // Setup expectations on the mocks called to validate IO arguments and
     // the mocks called up to, but not including, hipAmdFileRead/hipAmdFileWrite
     void expect_io()
@@ -536,21 +608,75 @@ TEST_P(FastpathIoParam, IoRejectedIfFastpathDisabled)
     ASSERT_THROW(Fastpath().io(GetParam(), mfile, mbuffer, 0, -1, 0), BackendDisabled);
 }
 
+// Another thread can disable the fastpath between score() and io().
+TEST_P(FastpathIoParam, IoFallsBackIfFastpathDisabledAfterScore)
+{
+    auto backend    = std::make_shared<Fastpath>();
+    auto m_fallback = std::make_shared<StrictMock<MBackend>>();
+    backend->register_fallback_backend(m_fallback);
+
+    FastpathScoreExpectationsBuilder(mcfg, mfile, mbuffer, mstats).build();
+    ASSERT_EQ(backend->score(mfile, mbuffer, DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET),
+              SCORE_ACCEPT);
+
+    EXPECT_CALL(mcfg, fastpath()).WillOnce(Return(false));
+    EXPECT_CALL(*m_fallback,
+                score(Eq(mfile), Eq(mbuffer), DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET))
+        .WillOnce(Return(SCORE_ACCEPT));
+    EXPECT_CALL(*m_fallback, io(GetParam(), Eq(mfile), Eq(mbuffer), DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET,
+                                DEFAULT_BUFFER_OFFSET))
+        .WillOnce(Return(DEFAULT_IO_SIZE));
+
+    ssize_t nbytes =
+        backend->io(GetParam(), mfile, mbuffer, DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET);
+    ASSERT_EQ(nbytes, DEFAULT_IO_SIZE);
+}
+
+// With no usable fallback, the IO still fails with BackendDisabled.
+TEST_P(FastpathIoParam, IoThrowsBackendDisabledIfFallbackRejects)
+{
+    auto backend    = std::make_shared<Fastpath>();
+    auto m_fallback = std::make_shared<StrictMock<MBackend>>();
+    backend->register_fallback_backend(m_fallback);
+
+    EXPECT_CALL(mcfg, fastpath()).WillOnce(Return(false));
+    EXPECT_CALL(*m_fallback,
+                score(Eq(mfile), Eq(mbuffer), DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET))
+        .WillOnce(Return(SCORE_REJECT));
+
+    ASSERT_THROW(
+        backend->io(GetParam(), mfile, mbuffer, DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET),
+        BackendDisabled);
+}
+
+// score() rejects files without an unbuffered fd, so io() only sees one if
+// the IO wasn't scored.
+TEST_P(FastpathIoParam, IoRejectsFileWithoutUnbufferedFd)
+{
+    EXPECT_CALL(mcfg, fastpath()).WillOnce(Return(DEFAULT_ENABLE));
+    EXPECT_CALL(*mfile, unbufferedFd).WillOnce(Return(nullopt));
+    EXPECT_CALL(mhip, hipAmdFileRead).Times(0);
+    EXPECT_CALL(mhip, hipAmdFileWrite).Times(0);
+    ASSERT_THROW(Fastpath().io(GetParam(), mfile, mbuffer, DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET,
+                               DEFAULT_BUFFER_OFFSET),
+                 std::logic_error);
+}
+
 TEST_P(FastpathIoParam, IoRejectsNegativeFileOffset)
 {
-    expect_validate();
+    expect_reject();
     ASSERT_THROW(Fastpath().io(GetParam(), mfile, mbuffer, 0, -1, 0), std::invalid_argument);
 }
 
 TEST_P(FastpathIoParam, IoRejectsNegativeBufferOffset)
 {
-    expect_validate();
+    expect_reject();
     ASSERT_THROW(Fastpath().io(GetParam(), mfile, mbuffer, DEFAULT_IO_SIZE, 0, -1), std::invalid_argument);
 }
 
 TEST_P(FastpathIoParam, IoRejectsBufferOffsetLargerThanBufferLength)
 {
-    expect_validate();
+    expect_reject();
     ASSERT_THROW(Fastpath().io(GetParam(), mfile, mbuffer, DEFAULT_IO_SIZE, 0,
                                static_cast<hoff_t>(DEFAULT_BUFFER_LENGTH) + 1),
                  std::invalid_argument);
@@ -558,14 +684,14 @@ TEST_P(FastpathIoParam, IoRejectsBufferOffsetLargerThanBufferLength)
 
 TEST_P(FastpathIoParam, IoRejectsIoSizeLargerThanBufferLength)
 {
-    expect_validate();
+    expect_reject();
     ASSERT_THROW(Fastpath().io(GetParam(), mfile, mbuffer, DEFAULT_BUFFER_LENGTH + 1, 0, 0),
                  std::invalid_argument);
 }
 
 TEST_P(FastpathIoParam, IoRejectsIoThatCouldOverflowBuffer)
 {
-    expect_validate();
+    expect_reject();
     ASSERT_THROW(Fastpath().io(GetParam(), mfile, mbuffer, DEFAULT_BUFFER_LENGTH, DEFAULT_FILE_OFFSET, 1),
                  std::invalid_argument);
 }
@@ -573,7 +699,7 @@ TEST_P(FastpathIoParam, IoRejectsIoThatCouldOverflowBuffer)
 TEST_P(FastpathIoParam, IoConfiguresHandle)
 {
     hipAmdFileHandle_t handle{};
-    handle.fd = DEFAULT_UNBUFFERED_FD.value();
+    handle.fd = DEFAULT_UNBUFFERED_FD;
 
     expect_io();
     EXPECT_CALL(mstats, addIo).Times(1);
@@ -611,6 +737,29 @@ TEST_P(FastpathIoParam, IoCalculatesCorrectDevicePointer)
     }
 
     Fastpath().io(GetParam(), mfile, mbuffer, DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, buffer_offset);
+}
+
+TEST_P(FastpathIoParam, IoCalculatesCorrectDevicePointerAboveIntptrMax)
+{
+    // The buffer starts below INTPTR_MAX, and the IO starts just above it
+    uintptr_t io_addr{static_cast<uintptr_t>(numeric_limits<intptr_t>::max()) + 1};
+    void     *buffer_addr{reinterpret_cast<void *>(io_addr - DEFAULT_BUFFER_OFFSET)};
+    void     *expected_device_ptr{reinterpret_cast<void *>(io_addr)};
+
+    expect_io(DEFAULT_UNBUFFERED_FD, buffer_addr, DEFAULT_BUFFER_LENGTH);
+    EXPECT_CALL(mstats, addIo).Times(1);
+    switch (GetParam()) {
+        case IoType::Read:
+            EXPECT_CALL(mhip, hipAmdFileRead(_, expected_device_ptr, _, _));
+            break;
+        case IoType::Write:
+            EXPECT_CALL(mhip, hipAmdFileWrite(_, expected_device_ptr, _, _));
+            break;
+        default:
+            FAIL() << "Invalid IoType";
+    }
+
+    Fastpath().io(GetParam(), mfile, mbuffer, DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET);
 }
 
 TEST_P(FastpathIoParam, IoPassesThroughSizeAndFileOffset)
@@ -719,10 +868,11 @@ TEST_P(FastpathIoParam, IoRecordsErrorForBufferGpu)
                  Hip::RuntimeError);
 }
 
-// Ensure hip errors thrown by Hip::hipAmdFileRead/Hip::hipAmdFileWrite are not masked
+// Ensure HIP errors thrown by Hip::hipAmdFileRead/Hip::hipAmdFileWrite are not masked.
 TEST_P(FastpathIoParam, IoDoesNotMaskHipRuntimeError)
 {
     expect_io();
+    EXPECT_CALL(mhip, hipGetLastError).Times(0);
     EXPECT_CALL(mstats, error).Times(1);
     switch (GetParam()) {
         case IoType::Read:
@@ -740,10 +890,12 @@ TEST_P(FastpathIoParam, IoDoesNotMaskHipRuntimeError)
                  Hip::RuntimeError);
 }
 
-// Ensure hip errors thrown by Hip::hipAmdFileRead/Hip::hipAmdFileWrite are not masked
+// Ensure system errors thrown by Hip::hipAmdFileRead/Hip::hipAmdFileWrite are not masked.
+// System/POSIX errors should clear the HIP Runtime error.
 TEST_P(FastpathIoParam, IoDoesNotMaskSystemError)
 {
     expect_io();
+    EXPECT_CALL(mhip, hipGetLastError).WillOnce(Return(hipErrorUnknown));
     EXPECT_CALL(mstats, error).Times(1);
     switch (GetParam()) {
         case IoType::Read:
@@ -792,6 +944,7 @@ TEST_P(FastpathIoParam, IoWithFallbackThrowsAFallbackIneligibleException)
     backend->register_fallback_backend(m_fallback);
 
     expect_io();
+    EXPECT_CALL(mhip, hipGetLastError).Times(1);
     EXPECT_CALL(mstats, error).Times(1);
 
     switch (GetParam()) {
@@ -818,6 +971,7 @@ TEST_P(FastpathIoParam, IoWithFallbackThrowsHipRuntimeException)
     backend->register_fallback_backend(m_fallback);
 
     expect_io();
+    EXPECT_CALL(mhip, hipGetLastError).Times(0);
     EXPECT_CALL(mstats, error).Times(1);
 
     switch (GetParam()) {
@@ -843,6 +997,7 @@ TEST_P(FastpathIoParam, IoThrowsAFallbackEligibleENODEV)
     backend->register_fallback_backend(m_fallback);
 
     expect_io();
+    EXPECT_CALL(mhip, hipGetLastError).Times(1);
     EXPECT_CALL(mstats, error).Times(1);
 
     switch (GetParam()) {
@@ -856,8 +1011,12 @@ TEST_P(FastpathIoParam, IoThrowsAFallbackEligibleENODEV)
             FAIL() << "Invalid IoType";
     }
 
-    EXPECT_CALL(*m_fallback, io).WillOnce(Return(DEFAULT_IO_SIZE));
-    EXPECT_CALL(*m_fallback, score).WillOnce(Return(SCORE_ACCEPT));
+    EXPECT_CALL(*m_fallback, io(GetParam(), Eq(mfile), Eq(mbuffer), DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET,
+                                DEFAULT_BUFFER_OFFSET))
+        .WillOnce(Return(DEFAULT_IO_SIZE));
+    EXPECT_CALL(*m_fallback,
+                score(Eq(mfile), Eq(mbuffer), DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET))
+        .WillOnce(Return(SCORE_ACCEPT));
 
     ssize_t nbytes =
         backend->io(GetParam(), mfile, mbuffer, DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET);
@@ -871,6 +1030,7 @@ TEST_P(FastpathIoParam, IoThrowsAFallbackEligibleEREMOTEIO)
     backend->register_fallback_backend(m_fallback);
 
     expect_io();
+    EXPECT_CALL(mhip, hipGetLastError).Times(1);
     EXPECT_CALL(mstats, error).Times(1);
 
     switch (GetParam()) {
@@ -886,8 +1046,46 @@ TEST_P(FastpathIoParam, IoThrowsAFallbackEligibleEREMOTEIO)
             FAIL() << "Invalid IoType";
     }
 
-    EXPECT_CALL(*m_fallback, io).WillOnce(Return(DEFAULT_IO_SIZE));
-    EXPECT_CALL(*m_fallback, score).WillOnce(Return(SCORE_ACCEPT));
+    EXPECT_CALL(*m_fallback, io(GetParam(), Eq(mfile), Eq(mbuffer), DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET,
+                                DEFAULT_BUFFER_OFFSET))
+        .WillOnce(Return(DEFAULT_IO_SIZE));
+    EXPECT_CALL(*m_fallback,
+                score(Eq(mfile), Eq(mbuffer), DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET))
+        .WillOnce(Return(SCORE_ACCEPT));
+
+    ssize_t nbytes =
+        backend->io(GetParam(), mfile, mbuffer, DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET);
+    ASSERT_EQ(nbytes, DEFAULT_IO_SIZE);
+}
+
+TEST_P(FastpathIoParam, IoThrowsAFallbackEligibleENOTTY)
+{
+    auto backend    = std::make_shared<Fastpath>();
+    auto m_fallback = std::make_shared<StrictMock<MBackend>>();
+    backend->register_fallback_backend(m_fallback);
+
+    expect_io();
+    EXPECT_CALL(mhip, hipGetLastError).Times(1);
+    EXPECT_CALL(mstats, error).Times(1);
+    EXPECT_CALL(mcfg, fastpath(false)).Times(1);
+
+    switch (GetParam()) {
+        case IoType::Read:
+            EXPECT_CALL(mhip, hipAmdFileRead).WillOnce(Throw(std::system_error(ENOTTY, generic_category())));
+            break;
+        case IoType::Write:
+            EXPECT_CALL(mhip, hipAmdFileWrite).WillOnce(Throw(std::system_error(ENOTTY, generic_category())));
+            break;
+        default:
+            FAIL() << "Invalid IoType";
+    }
+
+    EXPECT_CALL(*m_fallback, io(GetParam(), Eq(mfile), Eq(mbuffer), DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET,
+                                DEFAULT_BUFFER_OFFSET))
+        .WillOnce(Return(DEFAULT_IO_SIZE));
+    EXPECT_CALL(*m_fallback,
+                score(Eq(mfile), Eq(mbuffer), DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET))
+        .WillOnce(Return(SCORE_ACCEPT));
 
     ssize_t nbytes =
         backend->io(GetParam(), mfile, mbuffer, DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET);
@@ -905,7 +1103,10 @@ TEST_P(FastpathIoParam, FallbackRejectsIoRequest)
     backend->register_fallback_backend(m_fallback);
 
     expect_io();
-    EXPECT_CALL(*m_fallback, score).WillOnce(Return(SCORE_REJECT));
+    EXPECT_CALL(*m_fallback,
+                score(Eq(mfile), Eq(mbuffer), DEFAULT_IO_SIZE, DEFAULT_FILE_OFFSET, DEFAULT_BUFFER_OFFSET))
+        .WillOnce(Return(SCORE_REJECT));
+    EXPECT_CALL(mhip, hipGetLastError).Times(1);
     EXPECT_CALL(mstats, error).Times(1);
 
     switch (GetParam()) {
@@ -933,5 +1134,86 @@ TEST_P(FastpathIoParam, FallbackRejectsIoRequest)
 }
 
 INSTANTIATE_TEST_SUITE_P(FastpathTest, FastpathIoParam, Values(IoType::Read, IoType::Write));
+
+// Assert that all I/O APIS that run fastpath I/O through Backend::io() clear
+// the HIP Runtime error that is recorded when the kernel fails the I/O, but can
+// be reported as a POSIX/system error.
+// Regression test for the PyTorch `test_gds_async_failure_reported` failure.
+struct FastpathFailedIoHipError : public Test {
+    static constexpr size_t IO_SIZE{1024 * 1024};
+
+    NiceMock<MHip>                mhip;
+    NiceMock<MConfiguration>      mcfg;
+    NiceMock<MStatsCollection>    mstats;
+    shared_ptr<NiceMock<MFile>>   mfile{make_shared<NiceMock<MFile>>()};
+    shared_ptr<NiceMock<MBuffer>> mbuffer{make_shared<NiceMock<MBuffer>>()};
+    void                         *bufptr{reinterpret_cast<void *>(FastpathTestBase::DEFAULT_BUFFER_ADDR)};
+    shared_ptr<Fastpath>          fastpath{make_shared<Fastpath>()};
+    vector<shared_ptr<Backend>>   backends{fastpath};
+
+    void SetUp() override
+    {
+        ON_CALL(mcfg, fastpath()).WillByDefault(Return(true));
+        ON_CALL(*mfile, handle).WillByDefault(Return(mfile.get()));
+        ON_CALL(*mfile, unbufferedFd).WillByDefault(Return(FastpathTestBase::DEFAULT_UNBUFFERED_FD));
+        ON_CALL(*mfile, isRegularFile).WillByDefault(Return(true));
+        ON_CALL(*mfile, onExt4Ordered).WillByDefault(Return(true));
+        ON_CALL(*mfile, dioOffsetAlign).WillByDefault(Return(DEFAULT_OFFSET_ALIGN));
+        ON_CALL(*mfile, dioMemAlign).WillByDefault(Return(DEFAULT_MEM_ALIGN));
+        ON_CALL(*mbuffer, getBuffer).WillByDefault(Return(bufptr));
+        ON_CALL(*mbuffer, getLength).WillByDefault(Return(IO_SIZE));
+        ON_CALL(*mbuffer, getType).WillByDefault(Return(hipMemoryTypeDevice));
+        ON_CALL(*mbuffer, getGpuId).WillByDefault(Return(0));
+
+        // The kernel fails the write, and the HIP error it leaves is cleared
+        // once, by getting it.
+        InSequence seq;
+        EXPECT_CALL(mhip, hipAmdFileWrite).WillOnce(Throw(system_error(EBADF, generic_category())));
+        EXPECT_CALL(mhip, hipGetLastError).WillOnce(Return(hipErrorUnknown));
+    }
+};
+
+TEST_F(FastpathFailedIoHipError, SyncIoReportsErrnoAndClearsHipError)
+{
+    errno = 0;
+    ASSERT_EQ(hipFileIo(IoType::Write, mfile, mbuffer, IO_SIZE, 0, 0, backends), -1);
+    ASSERT_EQ(errno, EBADF);
+}
+
+// The null stream runs the IO on the calling thread, so that is the thread
+// whose HIP error is set and cleared.
+TEST_F(FastpathFailedIoHipError, AsyncIoOnTheNullStreamClearsHipError)
+{
+    auto    mstream = make_shared<NiceMock<MStream>>();
+    size_t  size{IO_SIZE};
+    hoff_t  file_offset{0};
+    hoff_t  buffer_offset{0};
+    ssize_t bytes_written{0};
+
+    enqueueAsync(fastpath, IoType::Write, mfile, mbuffer, &size, &file_offset, &buffer_offset, &bytes_written,
+                 mstream);
+    ASSERT_LT(bytes_written, 0);
+}
+
+TEST_F(FastpathFailedIoHipError, BatchIoReportsNegativeErrnoAndClearsHipError)
+{
+    NiceMock<MDriverState> mstate;
+    ON_CALL(mstate, getBackends).WillByDefault(Return(backends));
+
+    auto params                 = make_unique<hipFileIOParams_t>();
+    params->mode                = hipFileBatch;
+    params->opcode              = hipFileBatchWrite;
+    params->fh                  = mfile.get();
+    params->u.batch.devPtr_base = bufptr;
+    params->u.batch.size        = IO_SIZE;
+
+    BatchOperation op{std::move(params), mbuffer, mfile};
+    op.markPending();
+    op.run();
+
+    hipFileIOEvents_t event = op.event();
+    ASSERT_EQ(event.status, hipFileFailed);
+    ASSERT_EQ(event.ret, static_cast<size_t>(-EBADF));
+}
 
 HIPFILE_WARN_NO_GLOBAL_CTOR_ON

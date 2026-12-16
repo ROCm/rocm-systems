@@ -35,7 +35,10 @@ namespace gfxip
 {
 namespace gfx12
 {
-#if GFX12_VARIANT == GFX12_VARIANT_1250
+#if GFX12_VARIANT == GFX12_VARIANT_1251
+namespace gfx1251
+{
+#elif GFX12_VARIANT == GFX12_VARIANT_1250
 namespace gfx1250
 {
 #else
@@ -50,7 +53,7 @@ public:
     static const bool         SPM_DELAY_PROGRAMMING_REQUIRED = false;
     static const uint32_t     NUMBER_OF_BLOCKS               = LastCounterBlockId + 1;
     static constexpr Register GRBM_GFX_INDEX_ADDR = REG_32B_ADDR(GC, 0, regGRBM_GFX_INDEX);
-#if GFX12_VARIANT == GFX12_VARIANT_1250
+#if GFX12_VARIANT >= GFX12_VARIANT_1250
     static constexpr Register GRBMA_GFX_INDEX_ADDR = REG_32B_ADDR(GC, 8, regGRBMA_GFX_INDEX);
 #else
     static constexpr Register GRBMA_GFX_INDEX_ADDR  = REG_32B_NULL;
@@ -60,7 +63,7 @@ public:
     static constexpr Register RLC_PERFMON_CLK_CNTL_ADDR =
         REG_32B_ADDR(GC, 0, regRLC_PERFMON_CNTL);  // REG_32B_ADDR(GC, 0, regRLC_PERFMON_CLK_CNTL);
     static constexpr Register CP_PERFMON_CNTL_ADDR = REG_32B_ADDR(GC, 0, regCP_PERFMON_CNTL);
-#if GFX12_VARIANT == GFX12_VARIANT_1250
+#if GFX12_VARIANT >= GFX12_VARIANT_1250
     static constexpr Register AID_PERFMON_CNTL_ADDR = REG_32B_ADDR(GC, 8, regAID_PERFMON_CNTL);
 #else
     static constexpr Register AID_PERFMON_CNTL_ADDR = REG_32B_NULL;
@@ -114,11 +117,6 @@ public:
         REG_32B_ADDR(GC, 0, regSQ_THREAD_TRACE_DROPPED_CNTR);
     static constexpr Register SQ_THREAD_TRACE_WPTR_ADDR =
         REG_32B_ADDR(GC, 0, regSQ_THREAD_TRACE_WPTR);
-    static constexpr Register SQ_THREAD_TRACE_STATUS_OFFSET = []() {
-        Register reg = REG_32B_ADDR(GC, 0, regSQ_THREAD_TRACE_STATUS);
-        reg.offset -= UCONFIG_SPACE_START;
-        return reg;
-    }();
     static const uint32_t TT_BUFF_ALIGN_SHIFT = 12;
 
     static const uint32_t SDMA_COUNTER_BLOCK_NUM_INSTANCES = SdmaCounterBlockMaxInstances;
@@ -216,7 +214,7 @@ public:
     static uint32_t grbm_inst_index_value(const uint32_t& instance_index)
     {
         uint32_t instance_index_ = (instance_index & 0xFFFF);
-#if GFX12_VARIANT == GFX12_VARIANT_1250
+#if GFX12_VARIANT >= GFX12_VARIANT_1250
         const uint32_t instance_count_ = instance_index >> 16;
         if(instance_count_)
         {
@@ -595,11 +593,12 @@ public:
 
     // Indicate the different TT messages/tokens that should be enabled/logged
     // Indicate the different TT tokens that specify register operations to be logged
-    static uint32_t sqtt_token_mask_on_value(bool exclude_wait)
+    static uint32_t sqtt_token_mask_on_value(bool exclude_wait, bool trace_exec)
     {
         uint32_t sq_thread_trace_token_mask{0};
         sq_thread_trace_token_mask =
             SET_REG_FIELD_BITS(SQ_THREAD_TRACE_TOKEN_MASK, REG_DETAIL_ALL, 1) |
+            SET_REG_FIELD_BITS(SQ_THREAD_TRACE_TOKEN_MASK, TTRACE_EXEC, trace_exec ? 1 : 0) |
             SET_REG_FIELD_BITS(SQ_THREAD_TRACE_TOKEN_MASK, REG_EXCLUDE, 0x3) |
             SET_REG_FIELD_BITS(SQ_THREAD_TRACE_TOKEN_MASK,
                                REG_INCLUDE,
@@ -734,6 +733,7 @@ public:
             SET_REG_FIELD_BITS(SQ_THREAD_TRACE_CTRL, LOWATER_OFFSET, 3) |
             SET_REG_FIELD_BITS(SQ_THREAD_TRACE_CTRL, GL1X_PREFETCH_PAGE, 13) |
             SET_REG_FIELD_BITS(SQ_THREAD_TRACE_CTRL, AUTO_FLUSH_MODE, 0) |
+            SET_REG_FIELD_BITS(SQ_THREAD_TRACE_CTRL, WAVESTART_MODE, 3) |
             SET_REG_FIELD_BITS(SQ_THREAD_TRACE_CTRL, DOUBLE_BUFFER, double_buffer ? 1 : 0);
         return sq_thread_trace_ctrl;
     }

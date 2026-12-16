@@ -126,7 +126,12 @@ union header_type
         uint64_t UCF       : 1;
         uint64_t DPRate    : 4;
         uint64_t wv20      : 1;
-        uint64_t dp_derate : 3;
+        uint64_t dp_derate : 2;
+        uint64_t padding0  : 7;
+        uint64_t exec      : 1;
+        uint64_t dbl       : 1;
+        uint64_t padding1  : 15;
+        uint64_t exbarw    : 1;
     };
     uint64_t raw;
 
@@ -487,8 +492,23 @@ public:
     std::vector<att_decoder_realtime_t> realtime{};
 
     bool packetlost = false;
+    // Counts every loss. packetlost stays set until the parser reports it, so a
+    // later loss in that window is visible only here.
+    uint64_t packetloss_count = 0;
 
 protected:
+    template <typename Table, typename Info> int64_t advanceTime(Table& table, const Info& info, int64_t& real)
+    {
+        bool lost = false;
+        const int64_t time = table.getTime(info, current, globaltime, lost, real);
+        if (lost)
+        {
+            packetlost = true;
+            ++packetloss_count;
+        }
+        return time;
+    }
+
     inline uint64_t getBuffer() { return buffer[bit_ptr / 8]; };
 
     inline void advance4Bit(uint64_t value)

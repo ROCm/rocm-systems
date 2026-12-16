@@ -413,6 +413,7 @@ hsa_status_t CpuAgent::GetInfo(hsa_agent_info_t attribute, void* value) const {
       ((hsa_agent_t*)value)->handle = 0;
       break;
     case HSA_AMD_AGENT_INFO_MEMORY_PROPERTIES:
+    case HSA_AMD_AGENT_INFO_MEMORY_COPY_PROPERTIES:
       memset(value, 0, sizeof(uint8_t) * 8);
       break;
     case HSA_AMD_AGENT_INFO_AQL_EXTENSIONS:
@@ -427,6 +428,11 @@ hsa_status_t CpuAgent::GetInfo(hsa_agent_info_t attribute, void* value) const {
       break;
     case HSA_AMD_AGENT_INFO_MAX_DATA_PREFETCH_REGIONS:
       *((uint32_t*)value) = 0;
+      break;
+    case HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS:
+      // A broadcast is carried by a GPU agent's DMA engines; a CPU agent has
+      // none and rejects the operation, so it accepts no destinations.
+      *static_cast<uint32_t*>(value) = 0;
       break;
     case HSA_AMD_AGENT_INFO_HOST_ALLOC_DMABUF_SUPPORTED: {
       /* CPU agents support host memory DMA-BUF allocations if:

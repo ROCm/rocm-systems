@@ -1,5 +1,5 @@
 outs:
-- md5: ce96c2abad1a8c7ba2adf75a448675b5
+- md5: f5914ce2f2b1ece4bf33d4bf485237c7
   size: 25922
   hash: md5
   path: stb_sprintf.lib

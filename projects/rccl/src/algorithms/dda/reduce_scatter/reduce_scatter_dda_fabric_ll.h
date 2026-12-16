@@ -31,8 +31,8 @@
 
 namespace dda::common {
 
-// Per-shard payload cap, enforced by eligibility. The slot stride is fixed so
-// every rank addresses the same geometry. One bank is nRanks slots with the
+// Per-shard payload cap, enforced by eligibility. All ranks derive one slot
+// stride (ddaLLRsSlotPkts). One bank is nRanks slots with the
 // 8B payload expanded to 16B: 8 MiB at 1 MiB/rank and 4 ranks.
 constexpr size_t kDdaLLRsMaxBytes = 1ULL*1024*1024;         // 1 MiB per-rank (= 4 MiB total at 4 ranks)
 constexpr size_t kDdaLLRsSlotStridePkts = kDdaLLRsMaxBytes / 8;   // 131072
@@ -40,6 +40,12 @@ constexpr size_t kDdaLLRsSlotStridePkts = kDdaLLRsMaxBytes / 8;   // 131072
 // Bytes in one bank: nRanks slots at the fixed stride.
 constexpr size_t ddaLLRsBankBytes(int nRanks) {
   return (size_t)nRanks * kDdaLLRsSlotStridePkts * sizeof(LLPacket16);
+}
+
+// Per-rank slot stride: the fixed one, or the bank's per-rank share when smaller.
+constexpr size_t ddaLLRsSlotPkts(size_t bankSize, int nRanks) {
+  const size_t bankSlot = ddaLLPeerSlotPkts(bankSize, nRanks);
+  return bankSlot < kDdaLLRsSlotStridePkts ? bankSlot : kDdaLLRsSlotStridePkts;
 }
 
 // Packet offset of this epoch's bank. Odd epochs start at bankSize, where the
@@ -62,7 +68,10 @@ constexpr int kDdaLLRsRecvBatch = 4;
 // (sendbuff[selfRank]), polls its own scratch slot for each other rank (waiting
 // on the flag), and sums those into recvbuff. Flag polling provides cross-rank
 // ordering, so no GPU barrier is used. Scratch is double-buffered: bank = flag & 1.
-template <typename T, int NRANKS_CT>
+//
+// kInPlace: recvbuff is sendbuff's self chunk. The kernel then reads that chunk through recvbuff and only the peer
+// chunks, which nothing writes, through sendbuff, so __restrict__ on both pointers holds.
+template <typename T, int NRANKS_CT, bool kInPlace = false>
 #if defined(USE_ROCM)
 __launch_bounds__(512)
 #endif
@@ -79,9 +88,22 @@ __launch_bounds__(512)
   const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;
   const size_t bytes = recvcount * sizeof(T);
   const size_t nPk = bytes >> 3; // 8 payload bytes per packet
-  const size_t slot = kDdaLLRsSlotStridePkts;
+  const size_t slot = ddaLLRsSlotPkts(bankSize, nRanks);
   const size_t chunkWords = nPk * 2; // uint32 words per shard chunk
 
+#if (defined(__gfx1250__) || defined(__gfx1250_strict__)) && __has_builtin(__builtin_amdgcn_global_prefetch)
+  // Prefetch the send chunks into L2 before the epoch barrier, one 128B line per 16 lanes; th 1 walks page tables.
+  if ((threadIdx.x & 15) == 0 && (size_t)blockIdx.x * blockDim.x + threadIdx.x < nPk) {
+    const size_t lineOff = ((size_t)blockIdx.x * blockDim.x + threadIdx.x) * 8;
+    const char* base = reinterpret_cast<const char*>(sendbuff) + lineOff;
+    const char* selfLine =
+      kInPlace ? reinterpret_cast<const char*>(recvbuff) + lineOff : base + (size_t)selfRank * bytes;
+    for (int r = 0; r < nRanks; ++r) {
+      const char* line = r == selfRank ? selfLine : base + (size_t)r * bytes;
+      __builtin_amdgcn_global_prefetch((const __attribute__((address_space(1))) void*)line, 0x11);
+    }
+  }
+#endif
   const uint32_t flag = ddaGetLLEpochInc(epochDev, blockIdx.x, 1);
   const size_t bankOffsetPkts = ddaLLRsBankOffsetPkts(flag, bankSize);
 
@@ -118,10 +140,10 @@ __launch_bounds__(512)
   }
 
   // Phase 2: seed with my self-chunk, poll my slots for the others, reduce.
-  // The first read of each peer group is issued before any flag is tested, so
-  // those remote reads stay in flight together. A line whose flags already
-  // match is kept; only a stale line is read again.
-  const uint32_t* inSelf = in + (size_t)selfRank * chunkWords;
+  // Each pass issues every read of a peer group before any flag is tested, so
+  // those remote reads stay in flight together. The group is read again until
+  // every line is fresh.
+  const uint32_t* inSelf = kInPlace ? out : in + (size_t)selfRank * chunkWords;
   LLPacket16* myBase = reinterpret_cast<LLPacket16*>(peerScratch[selfRank]) + bankOffsetPkts;
   for (size_t pk = gtid; pk < nPk; pk += stride) {
     uint32_t acc0 = inSelf[2 * pk];
@@ -129,58 +151,62 @@ __launch_bounds__(512)
     for (int base = 1; base < nRanks; base += kDdaLLRsRecvBatch) {
       uint32_t d0[kDdaLLRsRecvBatch], f0[kDdaLLRsRecvBatch];
       uint32_t d1[kDdaLLRsRecvBatch], f1[kDdaLLRsRecvBatch];
+      // Read the batch until every line is fresh; the first pass is the first read, each pass one abort spin tick.
+      int spins = 0;
+      while (true) {
+        // Each pass reads every line, sharing one wait; a fresh line cannot change before this call ends.
 #if RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS
-      v4u got[kDdaLLRsRecvBatch];
+        asm volatile("" ::: "memory");
+        v4u got[kDdaLLRsRecvBatch];
 #pragma unroll
-      for (int i = 0; i < kDdaLLRsRecvBatch; ++i) {
-        const int r = base + i;
-        if (r < nRanks) {
-          const int peer = (selfRank + r) % nRanks;
-          const uint32_t* src = reinterpret_cast<const uint32_t*>(myBase + (size_t)peer * slot + pk);
-          got[i] = __builtin_amdgcn_global_load_b128((v4u_gptr)src, RCCL_SYSTEM_SYNCSCOPE);
+        for (int i = 0; i < kDdaLLRsRecvBatch; ++i) {
+          if (base + i < nRanks) {
+            const int peer = (selfRank + base + i) % nRanks;
+            const uint32_t* src = reinterpret_cast<const uint32_t*>(myBase + (size_t)peer * slot + pk);
+            got[i] = __builtin_amdgcn_global_load_b128((v4u_gptr)src, RCCL_SYSTEM_SYNCSCOPE);
+          }
         }
-      }
-      // Keep every peer load above this point so the flag tests cannot sink
-      // the later loads back between them.
-      asm volatile("" ::: "memory");
+        // Keep every load above this point so the flag tests cannot sink one between them.
+        asm volatile("" ::: "memory");
 #pragma unroll
-      for (int i = 0; i < kDdaLLRsRecvBatch; ++i) {
-        const int r = base + i;
-        if (r < nRanks) {
-          union { v4u v; uint32_t w[4]; } u;
-          u.v = got[i];
-          d0[i] = u.w[0];
-          f0[i] = u.w[1];
-          d1[i] = u.w[2];
-          f1[i] = u.w[3];
+        for (int i = 0; i < kDdaLLRsRecvBatch; ++i) {
+          if (base + i < nRanks) {
+            d0[i] = got[i][0];
+            f0[i] = got[i][1];
+            d1[i] = got[i][2];
+            f1[i] = got[i][3];
+          }
         }
-      }
 #else
 #pragma unroll
-      for (int i = 0; i < kDdaLLRsRecvBatch; ++i) {
-        const int r = base + i;
-        if (r < nRanks) {
-          const int peer = (selfRank + r) % nRanks;
-          const uint32_t* src = reinterpret_cast<const uint32_t*>(myBase + (size_t)peer * slot + pk);
-          ddaLLLoadLineB128(src, d0[i], f0[i], d1[i], f1[i]);
+        for (int i = 0; i < kDdaLLRsRecvBatch; ++i) {
+          if (base + i < nRanks) {
+            const int peer = (selfRank + base + i) % nRanks;
+            const uint32_t* src = reinterpret_cast<const uint32_t*>(myBase + (size_t)peer * slot + pk);
+            ddaLLLoadLineB128(src, d0[i], f0[i], d1[i], f1[i]);
+          }
+        }
+        // Keep every load above this point so none sinks past the flag tests or out of the loop.
+        asm volatile("" ::: "memory");
+#endif
+        bool fresh = true;
+#pragma unroll
+        for (int i = 0; i < kDdaLLRsRecvBatch; ++i) {
+          if (base + i < nRanks && (f0[i] != flag || f1[i] != flag)) {
+            fresh = false;
+          }
+        }
+        if (fresh) {
+          break;
+        }
+        if (params.abortSpinTick(spins)) {
+          ddaSetLLEpoch(epochDev, epochLen, blockIdx.x, gridDim.x, flag);
+          return;
         }
       }
-#endif
 #pragma unroll
       for (int i = 0; i < kDdaLLRsRecvBatch; ++i) {
-        const int r = base + i;
-        if (r < nRanks) {
-          const int peer = (selfRank + r) % nRanks;
-          const uint32_t* src = reinterpret_cast<const uint32_t*>(myBase + (size_t)peer * slot + pk);
-          // A matching first load is kept. A miss polls through the shared
-          // helper so a revoked communicator can leave the spin.
-          if (f0[i] != flag || f1[i] != flag) {
-            if (!ddaLLWaitLineFlags(reinterpret_cast<const volatile LLPacket16*>(src), flag, params, d0[i], f0[i],
-                                    d1[i], f1[i])) {
-              ddaSetLLEpoch(epochDev, epochLen, blockIdx.x, gridDim.x, flag);
-              return;
-            }
-          }
+        if (base + i < nRanks) {
           ddaLLAddPayload<T>(acc0, acc1, d0[i], d1[i]);
         }
       }

@@ -6,7 +6,7 @@
 
 #pragma once
 
-#include "rj_arith/rj_arith.h"
+#include "rj_arith/detail/rj_arith_common.h"
 
 #include <algorithm>
 #include <bit>
@@ -73,22 +73,22 @@ inline uint16_t pack(Number value, bool saturate, unsigned rounding) {
 // Compute the test-side FP16 FMA result with modifiers and guest FP rules.
 inline uint16_t evaluate(uint32_t a, uint32_t b, uint32_t c, uint32_t instruction_flags,
                          bool saturate, uint64_t fp_flags = 0, bool rdna3 = false) {
-  if (rdna3 &&
-      (!(fp_flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) || (fp_flags & RJ_ARITH_FP_IEEE_MODE))) {
-    instruction_flags &= ~RJ_ARITH_ALU_OMOD_MASK;
+  if (rdna3 && (!(fp_flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) ||
+                (fp_flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE))) {
+    instruction_flags &= ~RJ_INTERNAL_ARITH_ALU_OMOD_MASK;
   }
-  unsigned rounding = unsigned((fp_flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  unsigned rounding = unsigned((fp_flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
   uint32_t words[] = {a, b, c};
   uint16_t h[3];
   for (int i = 0; i < 3; ++i) {
-    h[i] = uint16_t(words[i] >> (instruction_flags & (RJ_ARITH_ALU_HIGH_A << i) ? 16 : 0));
-    if (instruction_flags & (RJ_ARITH_ALU_ABS_A << i)) {
+    h[i] = uint16_t(words[i] >> (instruction_flags & (RJ_INTERNAL_ARITH_ALU_HIGH_A << i) ? 16 : 0));
+    if (instruction_flags & (RJ_INTERNAL_ARITH_ALU_ABS_A << i)) {
       h[i] &= 0x7fff;
     }
-    if (instruction_flags & (RJ_ARITH_ALU_NEG_A << i)) {
+    if (instruction_flags & (RJ_INTERNAL_ARITH_ALU_NEG_A << i)) {
       h[i] ^= 0x8000;
     }
-    if ((fp_flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) && (h[i] & 0x7fff) < 0x400) {
+    if ((fp_flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) && (h[i] & 0x7fff) < 0x400) {
       h[i] &= 0x8000;
     }
   }
@@ -100,7 +100,7 @@ inline uint16_t evaluate(uint32_t a, uint32_t b, uint32_t c, uint32_t instructio
     result = (nan(h[0])   ? h[0]
               : nan(h[1]) ? h[1]
                           : h[2]) |
-             ((!rdna3 || (fp_flags & RJ_ARITH_FP_IEEE_MODE)) ? 0x200 : 0);
+             ((!rdna3 || (fp_flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE)) ? 0x200 : 0);
   } else if (ma == 0x7c00 || mb == 0x7c00) {
     result = ((h[0] ^ h[1]) & 0x8000) | 0x7c00;
     if (mc == 0x7c00 && ((result ^ h[2]) & 0x8000)) {
@@ -132,7 +132,7 @@ inline uint16_t evaluate(uint32_t a, uint32_t b, uint32_t c, uint32_t instructio
     double magnitude = std::ldexp(double(sum.magnitude), grid);
     bool tiny = magnitude < threshold || (away && magnitude == threshold);
     unsigned omod = (instruction_flags >> 6) & 3;
-    if (!omod && (fp_flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
+    if (!omod && (fp_flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
       if (tiny) {
         result &= 0x8000;
       }
@@ -150,7 +150,7 @@ inline uint16_t evaluate(uint32_t a, uint32_t b, uint32_t c, uint32_t instructio
       }
     }
   }
-  if (instruction_flags & RJ_ARITH_ALU_CLAMP) {
+  if (instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     result = nan(result) || (result & 0x8000) ? 0 : std::min<uint16_t>(result, 0x3c00);
   }
   return result;

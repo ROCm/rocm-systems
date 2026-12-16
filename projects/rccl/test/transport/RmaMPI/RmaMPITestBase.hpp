@@ -4,7 +4,8 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-#pragma once
+#ifndef RMA_MPI_TEST_BASE_HPP
+#define RMA_MPI_TEST_BASE_HPP
 
 #ifdef MPI_TESTS_ENABLED
 #ifdef RCCL_HAS_RMA_IB_PROXY
@@ -42,10 +43,13 @@
 // internal RMA IB proxy plugin (declared in src/include/rma.h).
 extern ncclRma_t ncclRmaIbProxy;
 extern ncclRma_t IbCastRmaIbProxy;
+extern ncclRma_t IbMsegRmaIbProxy;
 
 // The RMA proxy has no makeVDevice of its own and reads the table these populate.
 extern ncclNet_t ncclNetIb;
 extern ncclNet_t netIbCast;
+extern ncclNet_t ncclNetIbMseg;
+extern int64_t ncclParamMultiSegmentRegister();
 
 namespace RCCLRmaTests
 {
@@ -61,7 +65,10 @@ inline ncclRma_t* GetRmaPlugin()
     if (envNet == nullptr) return nullptr;
 
     if (strcasecmp(envNet, "IB-CAST") == 0) return &IbCastRmaIbProxy;
-    if (strcasecmp(envNet, "IB") == 0) return &ncclRmaIbProxy;
+    if (strcasecmp(envNet, "IB-MSEG") == 0) return &IbMsegRmaIbProxy;
+    // NCCL_MULTI_SEGMENT_REGISTER=1 serves IB with IB-MSEG, as src/plugin/rma.cc does.
+    if (strcasecmp(envNet, "IB") == 0)
+        return ncclParamMultiSegmentRegister() ? &IbMsegRmaIbProxy : &ncclRmaIbProxy;
 
     return nullptr;
 }
@@ -74,6 +81,8 @@ protected:
     // Polling
     static constexpr int kDefaultPollTimeoutMs = 5000;
     static constexpr int kPollSleepUs          = 100;
+    // How long Barrier keeps running rmaProgress after every rank has arrived.
+    static constexpr int kBarrierDrainUs       = 1000;
 
     // Plugin handle table under test (resolved in SetUp from env var).
     ncclRma_t* rma_ = nullptr;
@@ -101,6 +110,9 @@ protected:
     // rma_->devices(), so an override may inspect nDevices_ and build vNICs.
     virtual int SelectDevice() { return 0; }
 
+    // Called before a skip for a missing RMA backend or device; an override may turn it into a failure.
+    virtual void OnMissingRmaPrereq(const char* /*what*/) {}
+
     std::string skipReason_;
 
     // Bail out on every rank at once: a lone return strands the peers in the next
@@ -127,13 +139,103 @@ protected:
                              envNet ? envNet : "<unset>");
                 warned = true;
             }
+            OnMissingRmaPrereq("no RMA backend for the current NCCL_NET");
             GTEST_SKIP() << "No RMA backend available for current NCCL_NET";
             return;
         }
     }
 
+    // main_mpi.cpp silences gtest output on non-zero ranks, so re-raise their failures
+    // on rank 0 at the file and line where they failed.
+    void ForwardPeerFailures()
+    {
+        constexpr int kTagCount = 9640;
+        constexpr int kTagLen   = 9641;
+        constexpr int kTagMsg   = 9642;
+
+        // Each failed part travels as three NUL-terminated fields: file, line, summary.
+        if(worldRank_ != 0)
+        {
+            int         nFailed = 0;
+            std::string msg;
+            const auto* r = ::testing::UnitTest::GetInstance()->current_test_info()->result();
+            for(int i = 0; i < r->total_part_count(); ++i)
+            {
+                const auto& p = r->GetTestPartResult(i);
+                if(!p.failed()) continue;
+                ++nFailed;
+                msg += p.file_name() ? p.file_name() : "unknown";
+                msg += '\0';
+                msg += std::to_string(p.line_number());
+                msg += '\0';
+                msg += p.summary() ? p.summary() : "";
+                msg += '\0';
+            }
+            int len = static_cast<int>(msg.size());
+            MPI_Send(&nFailed, 1, MPI_INT, 0, kTagCount, MPI_COMM_WORLD);
+            MPI_Send(&len, 1, MPI_INT, 0, kTagLen, MPI_COMM_WORLD);
+            if(len > 0) MPI_Send(msg.data(), len, MPI_CHAR, 0, kTagMsg, MPI_COMM_WORLD);
+            return;
+        }
+
+        // Same timeout as MPIEnvironment::TearDown, which a peer stuck in the test body
+        // would otherwise keep rank 0 from ever reaching.
+        int timeoutSec = 60;
+        if(const char* env = std::getenv("RCCL_TEST_TEARDOWN_TIMEOUT_SEC"))
+        {
+            int v = std::atoi(env);
+            if(v > 0) timeoutSec = v;
+        }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSec);
+
+        for(int peer = 1; peer < worldSize_; ++peer)
+        {
+            int arrived = 0;
+            MPI_Iprobe(peer, kTagCount, MPI_COMM_WORLD, &arrived, MPI_STATUS_IGNORE);
+            while(!arrived)
+            {
+                if(std::chrono::steady_clock::now() > deadline)
+                {
+                    ADD_FAILURE() << "rank " << peer << " did not reach TearDown within "
+                                  << timeoutSec << " s (ranks out of sync), forcing abort";
+                    MPI_Abort(MPI_COMM_WORLD, 1);
+                    return;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                MPI_Iprobe(peer, kTagCount, MPI_COMM_WORLD, &arrived, MPI_STATUS_IGNORE);
+            }
+
+            int nFailed = 0, len = 0;
+            MPI_Recv(&nFailed, 1, MPI_INT, peer, kTagCount, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+            MPI_Recv(&len, 1, MPI_INT, peer, kTagLen, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+            if(len <= 0) continue;
+
+            std::string msg(len, '\0');
+            MPI_Recv(msg.data(), len, MPI_CHAR, peer, kTagMsg, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+            size_t pos = 0;
+            auto   nextField = [&msg, &pos]() {
+                const size_t end = msg.find('\0', pos);
+                std::string  field = msg.substr(pos, end - pos);
+                pos = (end == std::string::npos) ? msg.size() : end + 1;
+                return field;
+            };
+            for(int i = 0; i < nFailed && pos < msg.size(); ++i)
+            {
+                const std::string file    = nextField();
+                const int         line    = std::atoi(nextField().c_str());
+                const std::string summary = nextField();
+                ADD_FAILURE_AT(file.c_str(), line) << "[rank " << peer << "] " << summary;
+            }
+        }
+    }
+
     void TearDown() override
     {
+        // Every rank must reach TearDown for the same test; otherwise rank 0 aborts the job
+        // after RCCL_TEST_TEARDOWN_TIMEOUT_SEC. worldSize_ stays 0 until SetUpFixture
+        // passes its world-size checks.
+        if(worldSize_ > 1) ForwardPeerFailures();
+
         if(rma_ != nullptr)
         {
             if(collComm_ != nullptr && rma_->deregMrSym)
@@ -177,7 +279,8 @@ protected:
 
     bool SetUpFixture(int minProcesses = kMinProcessesForMPI,
                       int maxProcesses = kNoProcessLimit,
-                      int minNodes = 1)
+                      int minNodes = 1,
+                      int maxNodes = kNoNodeLimit)
     {
         // SetUp() already recorded the skip + warning when NCCL_NET wasn't
         // ib / ib-cast. Short-circuit so the per-test body doesn't proceed to
@@ -186,7 +289,7 @@ protected:
 
         if(!validateTestPrerequisites(minProcesses, maxProcesses,
                                       kNoPowerOfTwoRequired,
-                                      minNodes, kNoNodeLimit))
+                                      minNodes, maxNodes))
         {
             return false;
         }
@@ -219,6 +322,7 @@ protected:
         }
         if(nDevices_ <= 0)
         {
+            OnMissingRmaPrereq("no IB RMA-capable devices on this host");
             // See comment above on the bool-vs-void GTEST_SKIP wrapping.
             [&]() { GTEST_SKIP() << "No IB RMA-capable devices on this host"; }();
             return false;
@@ -229,6 +333,7 @@ protected:
         int selected = SelectDevice();
         if(AnyRankFailed(selected < 0))
         {
+            OnMissingRmaPrereq("the requested RMA device is unavailable on a rank");
             // See comment above on the bool-vs-void GTEST_SKIP wrapping.
             [&]() {
                 GTEST_SKIP() << (skipReason_.empty() ? "Requested RMA device unavailable on a peer"
@@ -268,7 +373,7 @@ protected:
         // 6. connect (N-way collective)
         r = rma_->connect(pluginCtx_, handlePtrs.data(),
                           worldSize_, worldRank_,
-                          listenComm_, &collComm_);
+                          listenComm_, &collComm_, /*abortFlag=*/nullptr);
         if(r != ncclSuccess)
         {
             ADD_FAILURE() << "rma->connect failed: " << r;
@@ -278,10 +383,14 @@ protected:
         // 7. createContext — number of contexts driven by the parameter.
         // The RMA v14 config is host-only: no signal/counter pools or device
         // handle (those belong to the device-initiated GIN v14 surface).
+        // Fully connected: the v17 peerArray lists every rank (was rankStride = 1).
+        std::vector<int> peers(worldSize_);
+        for(int i = 0; i < worldSize_; ++i) peers[i] = i;
         ncclRmaConfig_t cfg = {};
-        cfg.nContexts    = GetNumContexts();
-        cfg.trafficClass = -1;
-        cfg.rankStride   = 1;  // fully connected; 0 is accepted as 1 in the proxy
+        cfg.nContexts      = GetNumContexts();
+        cfg.trafficClass   = -1;
+        cfg.peerArray      = peers.data();
+        cfg.peerArrayCount = worldSize_;
 
         r = rma_->createContext(collComm_, &cfg, &rmaCtx_);
         if(r != ncclSuccess)
@@ -363,28 +472,62 @@ protected:
     // the request out-param; these functional tests always use the default
     // (non-strong) ordering semantics, so it is fixed to false here.
     ncclResult_t IPut(int context, uint64_t srcOff, void* srcMhandle, size_t size,
-                      uint64_t dstOff, void* dstMhandle, uint32_t rank, void** request)
+                      uint64_t dstOff, void* dstMhandle, uint32_t rank, void** request,
+                      uint32_t optFlags = ncclRmaOptFlagsDefault)
     {
         return rma_->iput(rmaCtx_, context, srcOff, srcMhandle, size, dstOff, dstMhandle,
-                          rank, ncclRmaOptFlagsDefault, request);
+                          rank, optFlags, request);
     }
 
     ncclResult_t IGet(int context, uint64_t remoteOff, void* remoteMhandle, size_t size,
-                      uint64_t localOff, void* localMhandle, uint32_t rank, void** request)
+                      uint64_t localOff, void* localMhandle, uint32_t rank, void** request,
+                      uint32_t optFlags = ncclRmaOptFlagsDefault)
     {
         return rma_->iget(rmaCtx_, context, remoteOff, remoteMhandle, size, localOff,
-                          localMhandle, rank, ncclRmaOptFlagsDefault, request);
+                          localMhandle, rank, optFlags, request);
     }
 
     ncclResult_t IPutSignal(int context, uint64_t srcOff, void* srcMhandle, size_t size,
                             uint64_t dstOff, void* dstMhandle, uint32_t rank,
                             uint64_t signalOff, void* signalMhandle, uint64_t signalValue,
-                            uint32_t signalOp, void** request)
+                            uint32_t signalOp, void** request,
+                            uint32_t optFlags = ncclRmaOptFlagsDefault)
     {
         return rma_->iputSignal(rmaCtx_, context, srcOff, srcMhandle, size, dstOff,
                                 dstMhandle, rank, signalOff, signalMhandle, signalValue,
-                                signalOp, /*isStrongSignal=*/false, ncclRmaOptFlagsDefault,
+                                signalOp, /*isStrongSignal=*/false, optFlags,
                                 request);
+    }
+
+    // A backend that serves its peers from the CPU (IB-CAST write-only: the target answers a Get and applies a
+    // Signal) moves only while rmaProgress runs on the target, as the proxy progress thread runs it in production.
+    // A rank that only waits in MPI would stall every peer that has work queued for it. No-op for backends without
+    // rmaProgress.
+    ncclResult_t DriveProgress()
+    {
+        if(rma_ == nullptr || rma_->rmaProgress == nullptr || rmaCtx_ == nullptr) return ncclSuccess;
+        return rma_->rmaProgress(rmaCtx_);
+    }
+
+    // A single rma->test() call: true iff the request was already complete.
+    bool TestOnce(void* request)
+    {
+        int          done = 0;
+        ncclResult_t r    = rma_->test(collComm_, request, &done);
+        if(r != ncclSuccess)
+        {
+            ADD_FAILURE() << "rma->test failed: " << r;
+            return false;
+        }
+        return done != 0;
+    }
+
+    // Only net_ib and its IB-MSEG copy at the default batch size signal just a batch's tail, so one completion
+    // retires the whole batch.
+    bool RetiresBatchOnTailCompletion() const
+    {
+        return (rma_ == &ncclRmaIbProxy || rma_ == &IbMsegRmaIbProxy) &&
+               std::getenv("NCCL_RMA_IB_WR_BATCHSIZE") == nullptr;
     }
 
     bool PollUntilDone(void* request, int timeoutMs = kDefaultPollTimeoutMs)
@@ -401,6 +544,12 @@ protected:
                               + std::chrono::milliseconds(timeoutMs);
         for(;;)
         {
+            ncclResult_t p = DriveProgress();
+            if(p != ncclSuccess)
+            {
+                ADD_FAILURE() << "rma->rmaProgress failed: " << p;
+                return false;
+            }
             int done = 0;
             ncclResult_t r = rma_->test(collComm_, request, &done);
             if(r != ncclSuccess)
@@ -419,8 +568,39 @@ protected:
         }
     }
 
-    /** MPI barrier across the world communicator. */
-    void Barrier() { MPI_Barrier(MPI_COMM_WORLD); }
+    /** MPI barrier across the world communicator. While it waits, this rank keeps running rmaProgress (see
+     *  DriveProgress), so a peer waiting on it (a Get it must answer) is not stalled. Work a peer finished just
+     *  before entering the barrier can still be in this rank's completion queues when the barrier completes, so
+     *  progress runs for kBarrierDrainUs more: after the barrier, a Signal sent before it has been applied. */
+    void Barrier()
+    {
+        if(rma_ == nullptr || rma_->rmaProgress == nullptr || rmaCtx_ == nullptr)
+        {
+            MPI_Barrier(MPI_COMM_WORLD);
+            return;
+        }
+        // A progress failure stops progress but not the barrier: the other ranks are already in it.
+        bool failed  = false;
+        auto advance = [&] {
+            if(failed) return;
+            ncclResult_t r = DriveProgress();
+            if(r != ncclSuccess)
+            {
+                failed = true;
+                ADD_FAILURE() << "rma->rmaProgress failed: " << r;
+            }
+        };
+        MPI_Request req;
+        MPI_Ibarrier(MPI_COMM_WORLD, &req);
+        for(int done = 0; !done;)
+        {
+            advance();
+            MPI_Test(&req, &done, MPI_STATUS_IGNORE);
+        }
+        const auto drainEnd = std::chrono::steady_clock::now()
+                              + std::chrono::microseconds(kBarrierDrainUs);
+        while(!failed && std::chrono::steady_clock::now() < drainEnd) advance();
+    }
 
     void* AllocBuf(size_t size)
     {
@@ -459,18 +639,51 @@ protected:
         (void)hipDeviceSynchronize();
     }
 
-    /** Return true iff device `buf` matches (seed + i) % 256 for all i. */
-    bool VerifyBuf(const void* buf, size_t size, int seed)
+    /** Check device `buf` against (seed + i) % 256, reporting where a mismatch starts
+     *  and what was read, so a payload that never landed (zeros) stands out. */
+    ::testing::AssertionResult VerifyBuf(const void* buf, size_t size, int seed)
     {
+        constexpr size_t kHexWindow = 16;
+        auto expectedAt = [seed](size_t i) { return static_cast<uint8_t>((seed + i) % 256); };
+
         std::vector<uint8_t> staging(size);
-        if(hipMemcpy(staging.data(), buf, size, hipMemcpyDeviceToHost) != hipSuccess)
-            return false;
+        hipError_t err = hipMemcpy(staging.data(), buf, size, hipMemcpyDeviceToHost);
+        if(err != hipSuccess)
+        {
+            return ::testing::AssertionFailure() << "hipMemcpy D2H failed: " << hipGetErrorString(err);
+        }
         (void)hipDeviceSynchronize();
+
+        size_t nBad = 0, first = 0;
+        bool   allZero = true;
         for(size_t i = 0; i < size; ++i)
         {
-            if(staging[i] != static_cast<uint8_t>((seed + i) % 256)) return false;
+            if(staging[i] == expectedAt(i)) continue;
+            if(nBad++ == 0) first = i;
+            allZero = allZero && staging[i] == 0;
         }
-        return true;
+        if(nBad == 0) return ::testing::AssertionSuccess();
+
+        std::string expectedHex, actualHex;
+        char        hex[4];
+        char        seedHex[16];
+        std::snprintf(seedHex, sizeof(seedHex), "0x%02x", seed);
+        for(size_t i = first; i < size && i < first + kHexWindow; ++i)
+        {
+            std::snprintf(hex, sizeof(hex), " %02x", expectedAt(i));
+            expectedHex += hex;
+            std::snprintf(hex, sizeof(hex), " %02x", staging[i]);
+            actualHex += hex;
+        }
+
+        return ::testing::AssertionFailure()
+               << nBad << " of " << size << " bytes mismatched (seed " << seedHex
+               << "), first at offset " << first
+               << (allZero ? "; all mismatching bytes are 0x00" : "")
+               << "\n  expected @" << first << ":" << expectedHex
+               << "\n  actual   @" << first << ":" << actualHex
+               << "\n  rank " << worldRank_ << ", nContexts " << GetNumContexts() << ", "
+               << (UseDmaBuf() ? "DmaBuf" : "RegMr");
     }
 
     /** Fill device `buf` with a constant byte (sentinel). */
@@ -571,7 +784,8 @@ protected:
         if(cachedVdev >= 0) return cachedVdev;
 
         // Shares net_ib's device table, so the vNIC goes through the net plugin.
-        ncclNet_t* net = (rma_ == &IbCastRmaIbProxy) ? &netIbCast : &ncclNetIb;
+        ncclNet_t* net = (rma_ == &IbCastRmaIbProxy) ? &netIbCast
+                       : (rma_ == &IbMsegRmaIbProxy) ? &ncclNetIbMseg : &ncclNetIb;
 
         if(nDevices_ < 2)
         {
@@ -627,3 +841,5 @@ protected:
 
 #endif // RCCL_HAS_RMA_IB_PROXY
 #endif // MPI_TESTS_ENABLED
+
+#endif // RMA_MPI_TEST_BASE_HPP

@@ -29,6 +29,7 @@
 #include "lib/rocprofiler-sdk/aql/packet_construct.hpp"
 #include "lib/rocprofiler-sdk/context/context.hpp"
 #include "lib/rocprofiler-sdk/counters/dispatch_handlers.hpp"
+#include "lib/rocprofiler-sdk/counters/ioctl.hpp"
 #include "lib/rocprofiler-sdk/counters/queue_hooks.hpp"
 #include "lib/rocprofiler-sdk/counters/sample_processing.hpp"
 #include "lib/rocprofiler-sdk/hsa/queue.hpp"
@@ -185,6 +186,19 @@ start_context(const context::context* ctx)
         return;
     }
 
+    // Request the dispatch-mode perfmon enable (no-op on older Linux kernels that don't support
+    // it); stop_context() doesn't need a release to match: there is no unprivileged "off" ioctl,
+    // and the KFD only clears this when this process's KFD device context is torn down. Scoped to
+    // this context's configured agents (service.collects_on(), empty set == every GPU agent) to
+    // match enable_serialization() above rather than reaching every GPU agent in the process.
+    for(const auto& agent : agent::get_agents())
+    {
+        if(agent->type == ROCPROFILER_AGENT_TYPE_GPU && service.collects_on(agent->id))
+        {
+            counters::counter_collection_dispatch_perfmon_enable(agent);
+        }
+    }
+
     // Counter collection no longer registers a per-queue callback with the queue
     // controller; the HSA write interceptor calls counters::kernel_dispatch_phase_enter_hook /
     // kernel_dispatch_phase_exit_hook directly (see hsa/queue.cpp). Keep the callback thread.
@@ -230,7 +244,7 @@ stop_context(const context::context* ctx)
         // serialized->unserialized transition stays coordinated until disable_serialization() runs
         // below. That ordering is why no separate "draining" flag is needed -- but it only works
         // because the drain happens here, before the slot is cleared.
-        if(!hsa::queue_controller_sync())
+        if(hsa::queue_controller_sync() != 0)
         {
             ROCP_WARNING << fmt::format(
                 "counter collection: queue drain timed out while stopping context {}; in-flight "
