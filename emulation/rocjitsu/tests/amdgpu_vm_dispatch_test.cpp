@@ -1255,11 +1255,14 @@ struct ShaderEngineOutsideAnXcd {
   amdgpu::AddressSpaceHandle address_space;
 
   /// @param cus The two compute units' topology entries.
+  /// @param gpu The VM's "gpu" object, if any.
   void initialize(std::string_view arch, Layout layout, bool declared_wgp,
-                  const std::string &cus = R"({"name": "cu[0:2]", "type": "compute_unit"})") {
+                  const std::string &cus = R"({"name": "cu[0:2]", "type": "compute_unit"})",
+                  std::string_view gpu = {}) {
     const std::string header = R"({"config_version": 1, "max_ticks": 10000, "num_threads": 1,
         "vm": {"arch": ")" + std::string(arch) +
-                               R"("}, "topology": {"root": )";
+                               "\"" + (gpu.empty() ? "" : ", \"gpu\": " + std::string(gpu)) +
+                               R"(}, "topology": {"root": )";
     const std::string se_json =
         R"({"name": "se", "type": "shader_engine", "children": [)" +
         std::string(layout == Layout::L2BesideEngine ? ""
@@ -1377,6 +1380,30 @@ TEST(RdnaDispatchTest, ShaderEngineOutsideAnXcdRunsCuAndWgpModeWorkgroups) {
     EXPECT_FALSE(f.cp->queue_faulted_for_test(1, 0));
     EXPECT_EQ(f.cp->dispatched_workgroups(), 1u);
     EXPECT_EQ(f.memory->read64(test::AqlQueue::DEFAULT_READ_PTR_ADDR), 1u);
+  }
+}
+
+TEST(RdnaDispatchTest, ShaderEngineOutsideAnXcdUsesTheDeviceScratchSlotLimit) {
+  // Each CU has 32 wave slots and the device gives each 4 scratch IDs, so the
+  // second CU's range starts at 4 rather than 32.
+  const std::string cus = R"({"name": "cu[0:2]", "type": "compute_unit", "config": [
+      {"key": "num_wf_slots", "value": "32"}]})";
+  for (unsigned variant = 0; variant < 2 * ShaderEngineOutsideAnXcd::kLayouts.size(); ++variant) {
+    const auto layout = ShaderEngineOutsideAnXcd::kLayouts[variant / 2];
+    const bool declared_wgp = (variant & 1u) != 0;
+    SCOPED_TRACE(declared_wgp);
+    SCOPED_TRACE(ShaderEngineOutsideAnXcd::name(layout));
+    ShaderEngineOutsideAnXcd f;
+    ASSERT_NO_FATAL_FAILURE(
+        f.initialize("rdna4", layout, declared_wgp, cus,
+                     R"({"device": {"num_sdma_engines": 0, "max_slots_scratch_cu": 4}})"));
+    std::vector<uint32_t> bases;
+    for (const auto *cu : f.se->compute_units()) {
+      EXPECT_EQ(cu->num_wf_slots(), 32u);
+      EXPECT_EQ(cu->scratch_slots_per_cu(), 4u);
+      bases.push_back(cu->scratch_scoreboard_base());
+    }
+    EXPECT_EQ(bases, (std::vector<uint32_t>{0, 4}));
   }
 }
 

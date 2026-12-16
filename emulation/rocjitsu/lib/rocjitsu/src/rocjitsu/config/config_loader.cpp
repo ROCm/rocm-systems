@@ -1386,6 +1386,18 @@ void wire_spi_to_cp(simdojo::CompositeComponent *root) {
   }
 }
 
+/// @brief Give every command processor under @p root the device's scratch IDs
+/// per CU, whether its shader engines sit in XCDs or stand alone.
+void set_device_scratch_slots_per_cu(simdojo::CompositeComponent &root, uint32_t slots) {
+  std::vector<simdojo::Component *> all;
+  root.collect_components(all);
+  for (auto *component : all) {
+    if (auto *cp = dynamic_cast<amdgpu::CommandProcessor *>(component)) {
+      cp->set_scratch_slots_per_cu(slots);
+    }
+  }
+}
+
 /// @brief Register a shader engine's compute units, with their declared WGPs,
 /// for its SPI, which pairs them within shader arrays of the advertised
 /// @p cus_per_shader_array compute units, as the KFD CU mask walks them.
@@ -2010,11 +2022,7 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
     }
   }
   if (result.device.present) {
-    if (SoC *soc = result.soc()) {
-      soc->for_each_cp([&](amdgpu::CommandProcessor *cp) {
-        cp->set_scratch_slots_per_cu(result.device.max_slots_scratch_cu);
-      });
-    }
+    set_device_scratch_slots_per_cu(*result.build_result.root, result.device.max_slots_scratch_cu);
   }
 
   // A config that describes no bus still yields usable defaults, so front ends
@@ -2051,11 +2059,8 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
         return util::Result::failure();
       }
       result.extra_gpu_builds.push_back(std::move(extra_build.value()));
-      if (auto *soc = dynamic_cast<SoC *>(result.extra_gpu_builds.back().root.get())) {
-        soc->for_each_cp([&](amdgpu::CommandProcessor *cp) {
-          cp->set_scratch_slots_per_cu(result.device.max_slots_scratch_cu);
-        });
-      }
+      set_device_scratch_slots_per_cu(*result.extra_gpu_builds.back().root,
+                                      result.device.max_slots_scratch_cu);
     }
   }
 
