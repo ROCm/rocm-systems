@@ -12,11 +12,12 @@ ROCm Compute Profiler makes available an extensive list of metrics to better und
 achieved application performance on AMD RDNA architectures including:
 
 * RDNA3 architecture based discrete GPUs (gfx1100, gfx1101 and gfx1102)
+* RDNA3 architecture based Ryzen APUs (gfx1103)
 * RDNA3.5 architecture based APUs (gfx115x)
 * RDNA4 architecture based discrete GPUs (gfx1200 and gfx1201)
 
 These chapters cover RDNA3 (gfx110x), RDNA3.5 (gfx115x) and RDNA4 (gfx1200 and gfx1201).
-Both architectures require power-gating changes before profiling. See
+RDNA3.5 and RDNA4 require power-gating changes before profiling. See
 :ref:`profiling power-gating requirements <profile-rdna-power-gating>`.
 
 .. warning::
@@ -93,7 +94,9 @@ Metric chapters
 ===============
 
 The chapters below cover RDNA3 (gfx110x), RDNA3.5 (gfx115x) and RDNA4 (gfx120x).
-On gfx110x the Memory Chart ends at GCEA toward discrete VRAM.
+On discrete gfx1100, gfx1101 and gfx1102 the Memory Chart ends at GCEA toward
+VRAM. On gfx1103 Ryzen APUs the Memory Chart uses the same system-memory layout
+as gfx115x.
 
 * :doc:`system-speed-of-light`: The top-level metrics and how they count FLOPs and bandwidth.
 
