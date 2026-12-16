@@ -1,13 +1,13 @@
-# rocm/vllm product image. Select writes VLLM_BASE_IMAGE.
-ARG VLLM_BASE_IMAGE=rocm/vllm:rocm10.2.0_ubuntu24.04_py3.14-pytorch_2.14.0_vllm-0.32.0
+# rocm/vllm product image.
+ARG VLLM_BASE_IMAGE=rocm/vllm:<tag>
 FROM ${VLLM_BASE_IMAGE}
 
 ARG COMPUTE=
 ARG ROCM_VERSION=10.3.0a20261202
 ARG GFX_ARCH=gfx950
-ARG TARBALL_NAME=vllm-portable-rocm-device-all-0.34.1.dev0_g62d4bc3c7.d20261202.rocm103-py314-x64.tar.gz
-ARG ROCM_DIST_NAME=therock-dist-linux-gfx950-dcgpu-10.3.0a20261202.tar.gz
-ARG VLLM_BASE_IMAGE=rocm/vllm:rocm10.2.0_ubuntu24.04_py3.14-pytorch_2.14.0_vllm-0.32.0
+ARG TARBALL_NAME=<tarball_name>
+ARG ROCM_DIST_NAME=<tarball_name>
+ARG VLLM_BASE_IMAGE=rocm/vllm:<tag>
 
 ENV BENCHMARK_RESULTS=/results \
     HF_HOME=/models \

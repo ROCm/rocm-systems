@@ -2,16 +2,16 @@ services:
   rocprofiler-compute-vllm:
     build:
       context: ../..
-      dockerfile: docker/vllm/${VLLM_DOCKERFILE:?}
+      dockerfile: "docker/vllm/Dockerfile.${IMAGE:?}"
       args:
-        # Empty: no rocprofiler-compute install. Set COMPUTE=working-tree in .env.config to cmake this checkout.
+        # Empty: no rocprofiler-compute install. Set COMPUTE=working-tree in .env to cmake this checkout.
         COMPUTE: ${COMPUTE:-}
-        ROCM_VERSION: ${ROCM_VERSION:-10.3.0a20261202}
+        ROCM_VERSION: ${ROCM_VERSION:-latest}
         GFX_ARCH: ${GFX_ARCH:-gfx950}
-        TARBALL_NAME: ${TARBALL_NAME:-vllm-portable-rocm-device-all-0.34.1.dev0_g62d4bc3c7.d20261202.rocm103-py314-x64.tar.gz}
-        ROCM_DIST_NAME: ${ROCM_DIST_NAME:-therock-dist-linux-gfx950-dcgpu-10.3.0a20261202.tar.gz}
-        VLLM_BASE_IMAGE: ${VLLM_BASE_IMAGE:-rocm/vllm:rocm10.2.0_ubuntu24.04_py3.14-pytorch_2.14.0_vllm-0.32.0}
-    image: rocprofiler-compute-vllm:${IMAGE_TAG:?}
+        TARBALL_NAME: ${TARBALL_NAME}
+        ROCM_DIST_NAME: ${ROCM_DIST_NAME}
+        VLLM_BASE_IMAGE: ${VLLM_BASE_IMAGE}
+    image: "rocprofiler-compute-vllm:${ROCM_VERSION}-${IMAGE}"
     devices:
       - /dev/kfd
       - /dev/dri
