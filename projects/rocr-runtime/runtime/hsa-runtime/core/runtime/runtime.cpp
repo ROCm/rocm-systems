@@ -1712,11 +1712,11 @@ hsa_status_t Runtime::IPCCreate(void* ptr, size_t len, hsa_amd_ipc_memory_t* han
   // Export the dmabuf then close the file to get the reference to ensure the
   // deferred export will not run into this problem.
   int dmabuf_fd;
-  uint64_t dmabufOffset;
+  uint64_t dmabufOffset = 0;
 
   auto err = HSAKMT_CALL(hsaKmtExportDMABufHandle(ptr, len, &dmabuf_fd, &dmabufOffset));
-  assert(dmabufOffset / pageSize == fragOffset && "DMA Buf inconsistent with pointer offset.");
   if (err != HSAKMT_STATUS_SUCCESS) return HSA_STATUS_ERROR;
+  assert(dmabufOffset / pageSize == fragOffset && "DMA Buf inconsistent with pointer offset.");
 
   if (agent->device_type() == Agent::kAmdGpuDevice) {
     AMD::GpuAgent* agent_ = reinterpret_cast<AMD::GpuAgent*>(agent);
