@@ -114,6 +114,20 @@ inline size_t archSdmaThreshold(const char* gcnArchName, const ArchSdmaThreshold
 // falls back to the size-adaptive ladder when the env value is this sentinel.
 static constexpr size_t kAllGatherCtasUnset = (size_t)-1;
 
+// CTA budget of every -D 3 AllGather launch: NCCL_GIN_ANVIL_ALLGATHER_MAX_CTAS, unset or 0
+// for none. It lowers the grid of every tier (LL, LSA, GIN puts, LL128) and any per-tier
+// pin above it, never raises one, and leaves the tier choice unchanged. Every tier is
+// correct on any grid of at least one CTA; fewer CTAs only move less data in parallel.
+static constexpr const char* kAllGatherMaxCtasEnv = "NCCL_GIN_ANVIL_ALLGATHER_MAX_CTAS";
+
+// The lower of two CTA limits, each kAllGatherCtasUnset or 0 when absent; absent if both are.
+GIN_SDMA_AG_HD inline size_t allGatherMinCtas(size_t a, size_t b) {
+  const bool hasA = a != kAllGatherCtasUnset && a > 0;
+  const bool hasB = b != kAllGatherCtasUnset && b > 0;
+  if (!hasA) return hasB ? b : kAllGatherCtasUnset;
+  return hasB && b < a ? b : a;
+}
+
 // AllGather -D 3 size-adaptive CTA count (decoupled from -V, like the
 // broadcast/reduce rings). Keyed off the SAME tier predicate the kernel
 // evaluates (chunkUsesLsaTier), so the CTA choice tracks the actual tier even when
@@ -259,9 +273,9 @@ inline size_t allGatherArchLL128MaxBytes(const char* gcnArchName) {
                            sizeof(kAllGatherLL128MaxBytesByArch) / sizeof(kAllGatherLL128MaxBytesByArch[0]), 0);
 }
 
-// Every peer's staging slot is reached through LSA, and the grid runs one column per peer.
+// Every peer's staging slot is reached through LSA.
 GIN_SDMA_AG_HD inline bool allGatherLL128Capable(int nRanks, int lsaSize) {
-  return nRanks >= 2 && nRanks - 1 <= kAllGatherLL128CtasMax && lsaSize == nRanks;
+  return nRanks >= 2 && lsaSize == nRanks;
 }
 
 // Slice layout: lane l puts register pair g at wire words g * 32 + 2 * l and + 1, so each
@@ -296,13 +310,15 @@ GIN_SDMA_AG_HD inline size_t allGatherLL128BufferBytes(int nRanks, size_t maxByt
 }
 
 struct AllGatherLL128Config {
+  int peerCtas;
   int blocksPerPeer;
   int threads;
 };
 
-// One warp per slice of the chunk, nRanks - 1 peer columns, at most envCtas (default and
-// ceiling kAllGatherLL128CtasMax) CTAs in all. envThreads pins the block size, a multiple
-// of the warp in [32, 1024].
+// One warp per slice of the chunk on peerCtas columns of blocksPerPeer CTAs, at most
+// envCtas (default and ceiling kAllGatherLL128CtasMax) CTAs in all: one column per peer
+// when the CTAs allow, else every column serves several peers. envThreads pins the
+// block size, a multiple of the warp in [32, 1024].
 GIN_SDMA_AG_HD inline AllGatherLL128Config allGatherLL128Config(int nRanks, size_t chunkBytes_,
                                                                 size_t envCtas = kAllGatherCtasUnset,
                                                                 size_t envThreads = kAllGatherCtasUnset) {
@@ -313,12 +329,13 @@ GIN_SDMA_AG_HD inline AllGatherLL128Config allGatherLL128Config(int nRanks, size
   size_t ctas = kAllGatherLL128CtasMax;
   if (envCtas != kAllGatherCtasUnset && envCtas > 0 && envCtas < ctas) ctas = envCtas;
   const int peers = nRanks > 1 ? nRanks - 1 : 1;
-  const size_t share = ctas / (size_t)peers;
+  const int peerCtas = ctas < (size_t)peers ? (int)ctas : peers;
+  const size_t share = ctas / (size_t)peerCtas;
   const size_t warps = (size_t)(threads / kAllGatherLL128Warp);
   size_t bpp = (allGatherLL128Slices(chunkBytes_) + warps - 1) / warps;
   if (bpp > share) bpp = share;
   if (bpp < 1) bpp = 1;
-  return AllGatherLL128Config{(int)bpp, threads};
+  return AllGatherLL128Config{peerCtas, (int)bpp, threads};
 }
 
 enum class AllGatherTier { LL, LL128, Lsa, Sdma };

@@ -159,7 +159,7 @@ _AG_DEVTIME_TIER_RE = re.compile(r"#\[ag-devtime\].*tier\s+(LL|LSA|SDMA)", re.I)
 
 
 def _launch_ag_gin_sdma(request, total_bytes, dtype, force_sdma_tier=True, device_timing=False,
-                        ll_max_bytes=None, ll128_max_bytes=None, nthreads=1):
+                        ll_max_bytes=None, ll128_max_bytes=None, max_ctas=None, nthreads=1):
     """Launch all_gather_perf -D 3 once at a fixed TOTAL gathered size.
 
     nthreads > 1 runs AG_NP / nthreads processes of nthreads host threads (-t), without
@@ -175,6 +175,8 @@ def _launch_ag_gin_sdma(request, total_bytes, dtype, force_sdma_tier=True, devic
         gin_kv += ["NCCL_GIN_ANVIL_ALLGATHER_LL_MAX_BYTES={}".format(int(ll_max_bytes))]
     if ll128_max_bytes is not None:
         gin_kv += ["NCCL_GIN_ANVIL_ALLGATHER_LL128_MAX_BYTES={}".format(int(ll128_max_bytes))]
+    if max_ctas is not None:
+        gin_kv += ["NCCL_GIN_ANVIL_ALLGATHER_MAX_CTAS={}".format(int(max_ctas))]
 
     extra = ["-A", "1"]
     if nthreads > 1:
@@ -335,6 +337,16 @@ def test_AllGatherGinSdmaLL128DataCheck(request, per_rank_bytes, dtype):
     rc, _ = _run_ag_gin_sdma(request, per_rank_bytes * AG_NP, dtype, force_sdma_tier=False,
                              ll_max_bytes=0, ll128_max_bytes=8 * MiB)
     assert rc == 0, "AllGather LL128 data check failed at {} B/rank, dtype={}".format(per_rank_bytes, dtype)
+
+
+# CTA budget data check: every tier the defaults pick (LL, LL128 on gfx1250, then the
+# LSA or GIN-put tier) on 1 CTA and on fewer CTAs than ranks.
+@_ag_skip
+@pytest.mark.parametrize("per_rank_bytes", [4096, MiB + 16, 32 * MiB])
+@pytest.mark.parametrize("max_ctas", [1, 3])
+def test_AllGatherGinSdmaMaxCtasDataCheck(request, per_rank_bytes, max_ctas):
+    rc, _ = _run_ag_gin_sdma(request, per_rank_bytes * AG_NP, "int32", force_sdma_tier=False, max_ctas=max_ctas)
+    assert rc == 0, "AllGather data check failed at {} B/rank with at most {} CTAs".format(per_rank_bytes, max_ctas)
 
 
 @pytest.mark.parametrize("nthreads, nprocs, ngpus_mpi, byte_range, op, step_factor, datatype",

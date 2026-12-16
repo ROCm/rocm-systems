@@ -685,20 +685,24 @@ TEST(AllGatherPolicyLL128, OffOrIneligibleFallsThrough) {
 
 TEST(AllGatherPolicyLL128, CapableOnlyWhenLsaCoversEveryRank) {
   EXPECT_TRUE(allGatherLL128Capable(2, 2));
-  EXPECT_TRUE(allGatherLL128Capable(kAllGatherLL128CtasMax + 1, kAllGatherLL128CtasMax + 1));
+  EXPECT_TRUE(allGatherLL128Capable(kAllGatherLL128CtasMax + 2, kAllGatherLL128CtasMax + 2));  // columns loop
   EXPECT_FALSE(allGatherLL128Capable(1, 1));
   EXPECT_FALSE(allGatherLL128Capable(16, 4));
-  EXPECT_FALSE(allGatherLL128Capable(kAllGatherLL128CtasMax + 2, kAllGatherLL128CtasMax + 2));
 }
 
 TEST(AllGatherPolicyLL128, ConfigRunsAWarpASliceWithinTheEpochCells) {
-  for (int nRanks : {2, 4, 8, 16, 32, 64, kAllGatherLL128CtasMax + 1}) {
+  for (int nRanks : {2, 4, 8, 16, 32, 64, kAllGatherLL128CtasMax + 1, 2 * kAllGatherLL128CtasMax}) {
     for (size_t bytes = 16; bytes <= kAllGatherLL128MaxBytes; bytes *= 2) {
       for (size_t pin : {kAllGatherCtasUnset, (size_t)1, (size_t)7, (size_t)64, (size_t)1000}) {
         for (size_t thr : {kAllGatherCtasUnset, (size_t)32, (size_t)100, (size_t)1024, (size_t)4096}) {
           const AllGatherLL128Config c = allGatherLL128Config(nRanks, bytes, pin, thr);
+          EXPECT_GE(c.peerCtas, 1);
+          EXPECT_LE(c.peerCtas, nRanks - 1);
           EXPECT_GE(c.blocksPerPeer, 1);
-          EXPECT_LE((nRanks - 1) * c.blocksPerPeer, kAllGatherLL128CtasMax) << nRanks << " " << bytes;
+          EXPECT_LE(c.peerCtas * c.blocksPerPeer, kAllGatherLL128CtasMax) << nRanks << " " << bytes;
+          if (pin != kAllGatherCtasUnset) {
+            EXPECT_LE((size_t)(c.peerCtas * c.blocksPerPeer), pin);
+          }
           EXPECT_EQ(c.threads % kAllGatherLL128Warp, 0);
           EXPECT_GE(c.threads, kAllGatherLL128Warp);
           EXPECT_LE(c.threads, 1024);
@@ -722,6 +726,48 @@ TEST(AllGatherPolicyLL128, OneWarpPerSliceUpToThePool) {
   EXPECT_EQ(allGatherLL128Config(4, 65536, kAllGatherCtasUnset, 512).threads, 512);
   EXPECT_EQ(allGatherLL128Config(4, 65536, kAllGatherCtasUnset, 100).threads, 96);
   EXPECT_EQ(allGatherLL128Config(4, 65536, kAllGatherCtasUnset, 8).threads, 32);
+}
+
+TEST(AllGatherPolicyLL128, FewerCtasThanPeersShareTheColumns) {
+  EXPECT_EQ(allGatherLL128Config(16, 4u << 20).peerCtas, 15);                 // one column per peer
+  EXPECT_EQ(allGatherLL128Config(16, 4u << 20, 8).peerCtas, 8);
+  EXPECT_EQ(allGatherLL128Config(16, 4u << 20, 8).blocksPerPeer, 1);
+  EXPECT_EQ(allGatherLL128Config(16, 4u << 20, 1).peerCtas, 1);
+  EXPECT_EQ(allGatherLL128Config(16, 4u << 20, 31).peerCtas, 15);
+  EXPECT_EQ(allGatherLL128Config(16, 4u << 20, 31).blocksPerPeer, 2);
+  EXPECT_EQ(allGatherLL128Config(600, 4u << 20).peerCtas, kAllGatherLL128CtasMax);
+}
+
+// ---- AllGather CTA budget -------------------------------------------------------
+
+TEST(AllGatherPolicyBudget, MinCtasTakesTheLowerLimit) {
+  EXPECT_STREQ(kAllGatherMaxCtasEnv, "NCCL_GIN_ANVIL_ALLGATHER_MAX_CTAS");
+  EXPECT_EQ(allGatherMinCtas(16, 8), 8u);
+  EXPECT_EQ(allGatherMinCtas(8, 16), 8u);
+  EXPECT_EQ(allGatherMinCtas(16, 0), 16u);                                  // 0: no budget
+  EXPECT_EQ(allGatherMinCtas(16, kAllGatherCtasUnset), 16u);
+  EXPECT_EQ(allGatherMinCtas(kAllGatherCtasUnset, 8), 8u);                  // budget alone
+  EXPECT_EQ(allGatherMinCtas(0, 8), 8u);
+  EXPECT_EQ(allGatherMinCtas(kAllGatherCtasUnset, 0), kAllGatherCtasUnset);
+}
+
+TEST(AllGatherPolicyBudget, CapsEveryTierWithoutRaisingIt) {
+  for (size_t budget : {(size_t)1, (size_t)3, (size_t)16, (size_t)64, (size_t)300}) {
+    for (size_t bytes = 8; bytes <= kAllGatherLLMaxBytes; bytes *= 2)
+      for (int ranks : {4, 8, 16}) {
+        const int def = allGatherLLCtas(bytes, kAllGatherCtasUnset, ranks);
+        const size_t got = allGatherMinCtas((size_t)def, budget);
+        EXPECT_LE(got, budget);
+        EXPECT_LE(got, (size_t)def);
+      }
+    for (size_t bytes = 16; bytes <= kAllGatherLL128MaxBytes; bytes *= 4)
+      for (int ranks : {4, 8, 16, 64}) {
+        const AllGatherLL128Config c = allGatherLL128Config(ranks, bytes, allGatherMinCtas(kAllGatherCtasUnset, budget));
+        EXPECT_LE((size_t)(c.peerCtas * c.blocksPerPeer), budget) << ranks << " " << bytes;
+        const AllGatherLL128Config d = allGatherLL128Config(ranks, bytes);
+        EXPECT_LE(c.peerCtas * c.blocksPerPeer, d.peerCtas * d.blocksPerPeer);
+      }
+  }
 }
 
 TEST(AllGatherPolicyLL128, OnlyOnGfx1250) {

@@ -108,10 +108,11 @@ __device__ __forceinline__ void storeRegs(char* dst, uint64_t (&r)[kWords], int 
 }
 #endif
 
-// AllGather on a (nRanks - 1, blocksPerPeer) grid. Column c serves peer (rank + 1 + c) %
-// nRanks: it pushes this rank's chunk into this rank's slot in that peer's staging buffer,
-// then unpacks the peer's slot in the local buffer into the receive window, a warp a
-// slice. One epoch, kept per CTA in the buffer's cells, flags every line of a launch and
+// AllGather on a (peerCtas, blocksPerPeer) grid. Column c serves peers (rank + 1 + p) %
+// nRanks for p = c, c + peerCtas, ... < nRanks - 1: it pushes this rank's chunk into this
+// rank's slot in each of those peers' staging buffers, then unpacks each peer's slot in
+// the local buffer into the receive window, a warp a slice. Every push precedes every
+// poll, so a column serving several peers never waits on a peer that waits on it. One epoch, kept per CTA in the buffer's cells, flags every line of a launch and
 // picks its bank. Every rank runs the same LL128 launches, so the epochs agree, and the
 // two banks are reuse-safe: a rank reaches launch N + 2 only after receiving launch N + 1
 // from every peer, which each peer sends only after finishing launch N.
@@ -121,7 +122,6 @@ __device__ __forceinline__ void allGatherBody(ncclWindow_t sendwin, size_t sendo
 #if RCCL_HAVE_COOPERATIVE_ATOMIC_BUILTINS
   const int nRanks = devComm.nRanks;
   const int rank = devComm.rank;
-  const int peer = (rank + 1 + (int)blockIdx.x) % nRanks;
   const int lane = (int)threadIdx.x % kWarp;
   const int warp = (int)threadIdx.x / kWarp;
   const int nwarps = (int)blockDim.x / kWarp;
@@ -138,9 +138,6 @@ __device__ __forceinline__ void allGatherBody(ncclWindow_t sendwin, size_t sendo
   const uint64_t flag = ((uint64_t)epoch << 32) | epoch;
   const size_t bank = (size_t)(epoch & 1) * bankBytes;
 
-  uint64_t* scatter =
-    (uint64_t*)((char*)ncclGetResourceBufferLsaPointer(devComm, buf, peer) + bank + (size_t)rank * slotBytes);
-  const uint64_t* gather = (const uint64_t*)(local + bank + (size_t)peer * slotBytes);
   const char* src = (const char*)ncclGetLocalPointer(sendwin, sendoffset);
   char* recv = (char*)ncclGetLocalPointer(recvwin, recvoffset);
 
@@ -152,10 +149,15 @@ __device__ __forceinline__ void allGatherBody(ncclWindow_t sendwin, size_t sendo
     return rem < (size_t)kDataBytesPerSlice ? (int)rem : kDataBytesPerSlice;
   };
 
-  for (size_t s = gwarp; s < slices; s += wstride) {
-    uint64_t r[kWords];
-    loadRegs(r, src + s * kDataBytesPerSlice, sliceBytes(s), lane, flagLane);
-    storeWire(scatter + s * kWireWordsPerSlice + 2 * lane, r, flag, flagLane);
+  for (int p = (int)blockIdx.x; p < nRanks - 1; p += (int)gridDim.x) {
+    const int peer = (rank + 1 + p) % nRanks;
+    uint64_t* scatter =
+      (uint64_t*)((char*)ncclGetResourceBufferLsaPointer(devComm, buf, peer) + bank + (size_t)rank * slotBytes);
+    for (size_t s = gwarp; s < slices; s += wstride) {
+      uint64_t r[kWords];
+      loadRegs(r, src + s * kDataBytesPerSlice, sliceBytes(s), lane, flagLane);
+      storeWire(scatter + s * kWireWordsPerSlice + 2 * lane, r, flag, flagLane);
+    }
   }
 
   char* self = recv + (size_t)rank * chunkBytes;
@@ -165,11 +167,15 @@ __device__ __forceinline__ void allGatherBody(ncclWindow_t sendwin, size_t sendo
       ((uint4*)self)[i] = ((const uint4*)src)[i];
   }
 
-  char* dst = recv + (size_t)peer * chunkBytes;
-  for (size_t s = gwarp; s < slices; s += wstride) {
-    uint64_t v[kWords];
-    pollWire(gather + s * kWireWordsPerSlice + 2 * lane, v, flag, flagLane);
-    storeRegs(dst + s * kDataBytesPerSlice, v, sliceBytes(s), lane, flagLane);
+  for (int p = (int)blockIdx.x; p < nRanks - 1; p += (int)gridDim.x) {
+    const int peer = (rank + 1 + p) % nRanks;
+    const uint64_t* gather = (const uint64_t*)(local + bank + (size_t)peer * slotBytes);
+    char* dst = recv + (size_t)peer * chunkBytes;
+    for (size_t s = gwarp; s < slices; s += wstride) {
+      uint64_t v[kWords];
+      pollWire(gather + s * kWireWordsPerSlice + 2 * lane, v, flag, flagLane);
+      storeRegs(dst + s * kDataBytesPerSlice, v, sliceBytes(s), lane, flagLane);
+    }
   }
 
   asm volatile("s_wait_storecnt 0x0" ::: "memory");
