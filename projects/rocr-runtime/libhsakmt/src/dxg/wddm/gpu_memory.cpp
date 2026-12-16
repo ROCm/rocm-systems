@@ -16,6 +16,18 @@ using namespace std;
 namespace wsl {
 namespace thunk {
 
+// Granularity of GPU VA reservations.
+constexpr gpusize kVaGranularity = 64 * 1024;
+
+// Padding added to a host-access VRAM allocation so a 64 KiB-aligned GPU VA
+// window of the requested size fits inside its Lock2 view. A WSL view is only
+// page aligned; a Windows view is 64 KiB aligned and needs none.
+#if defined(__linux__)
+constexpr gpusize kLock2ViewPadding = kVaGranularity;
+#else
+constexpr gpusize kLock2ViewPadding = 0;
+#endif
+
 // Base-address alignment a tiled surface requires, derived from its swizzle mode.
 //
 // An imported graphics surface keeps whatever tiling the exporting driver chose, and the hardware
@@ -152,6 +164,12 @@ ErrorCode GpuMemory::Init(const GpuMemoryCreateInfo &create_info) {
 
   desc_.flags.is_locked = create_info.flags.locked;
   desc_.size = AdjustSize(desc_.client_size);
+  // The GPU VA window is 64 KiB granular. On WSL, pad by one granule so an
+  // aligned window always fits inside the page-aligned Lock2 view; see
+  // LockVramAtGpuAddress.
+  if (host_access_vram) {
+    desc_.size = rocr::AlignUp(desc_.size, kVaGranularity) + kLock2ViewPadding;
+  }
 
   if (IsUserMemory() || IsSystem())
     desc_.cpu_addr = create_info.user_ptr;
@@ -197,7 +215,11 @@ ErrorCode GpuMemory::Init(const GpuMemoryCreateInfo &create_info) {
     }
   }
 
-  code = MapGpuVirtualAddress(GpuAddress(), Size());
+  if (host_access_vram) {
+    code = MapGpuVirtualAddress(GpuAddress(), fixed_va_size_, fixed_va_offset_);
+  } else {
+    code = MapGpuVirtualAddress(GpuAddress(), Size());
+  }
   if (code != ErrorCode::Success)
     return code;
 
@@ -618,36 +640,42 @@ ErrorCode GpuMemory::LockVramAtGpuAddress() {
   // the base, the allocation fails and CLR falls back to host kernel args.
   const gpusize view_va = reinterpret_cast<gpusize>(args.pData);
 
-  // The view replaces the VA reserved for the request, so it must still meet the
-  // requested alignment (FixedAddress requests are rejected before this point).
-  if (desc_.alignment != 0 && (view_va % desc_.alignment) != 0) {
+  // GPU VA reservations are 64 KiB granular, but a WSL view is only page
+  // aligned. Use the 64 KiB-aligned window inside the view (Init() padded the
+  // allocation by one granule on WSL so it always fits) and map the allocation
+  // into it at the matching offset. The reservation stays strictly inside this
+  // view, so it can't collide with a neighbouring view's reservation. A Windows
+  // view is 64 KiB aligned and unpadded, so the window is the whole view.
+  const gpusize window_va = rocr::AlignUp(view_va, kVaGranularity);
+  const gpusize window_size = desc_.size - kLock2ViewPadding;
+  if (window_va + window_size > view_va + desc_.size) {
     return ErrorCode::UnSupported;
   }
 
-  // GPU VA reservations are 64 KiB granular. A Windows view is 64 KiB aligned,
-  // but on WSL it is only page aligned, so reserve the 64 KiB-aligned range that
-  // covers the view and map the allocation at the view address inside it.
-  constexpr gpusize kVaGranularity = 64 * 1024;
-  const gpusize resv_base = view_va & ~(kVaGranularity - 1);
-  const gpusize resv_end = (view_va + desc_.size + kVaGranularity - 1) & ~(kVaGranularity - 1);
-  const gpusize resv_size = resv_end - resv_base;
+  // The window replaces the VA reserved for the request, so it must still meet
+  // the requested alignment (FixedAddress requests are rejected before this point).
+  if (desc_.alignment != 0 && (window_va % desc_.alignment) != 0) {
+    return ErrorCode::UnSupported;
+  }
+
   gpusize fixed_va = 0;
-  code = d3dthunk::ReserveGpuVirtualAddress(device_->GetAdapter(), resv_size, resv_base,
+  code = d3dthunk::ReserveGpuVirtualAddress(device_->GetAdapter(), window_size, window_va,
                                             &fixed_va);
   if (code != ErrorCode::Success) {
     return code;
   }
-  if (fixed_va != resv_base) {
-    d3dthunk::FreeGpuVirtualAddress(device_->GetAdapter(), fixed_va, resv_size);
+  if (fixed_va != window_va) {
+    d3dthunk::FreeGpuVirtualAddress(device_->GetAdapter(), fixed_va, window_size);
     return ErrorCode::UnSupported;
   }
 
   // Hand the heap VA that Init() reserved back to the local heap.
   dxg_runtime->FreeGpuVirtualAddress(desc_.domain, desc_.gpu_addr, desc_.size);
-  desc_.gpu_addr = view_va;
-  desc_.cpu_addr = args.pData;
-  fixed_va_base_ = resv_base;
-  fixed_va_size_ = resv_size;
+  desc_.gpu_addr = window_va;
+  desc_.cpu_addr = reinterpret_cast<void*>(window_va);
+  fixed_va_base_ = window_va;
+  fixed_va_size_ = window_size;
+  fixed_va_offset_ = window_va - view_va;
 
   return ErrorCode::Success;
 }
@@ -667,6 +695,7 @@ ErrorCode GpuMemory::UnlockVramAtGpuAddress() {
     desc_.gpu_addr = 0;
     fixed_va_base_ = 0;
     fixed_va_size_ = 0;
+    fixed_va_offset_ = 0;
   }
 
   D3DKMT_UNLOCK2 args = {};
