@@ -918,23 +918,7 @@ std::array<uint32_t, 2> make_cdna4_buffer_load_lds_words(uint16_t op, uint8_t va
 }
 
 std::vector<Cdna4ToCdna3SemanticRuleCase> cdna4_to_cdna3_semantic_rule_cases() {
-  const auto integer_ternary = [](const char *name, uint16_t source_opcode,
-                                  uint16_t target_opcode) {
-    return Cdna4ToCdna3SemanticRuleCase{
-        name,
-        cdna4::encoding::kVop3OpHi3,
-        source_opcode,
-        cdna4::build_vop3(source_opcode, {.vdst = 8, .src0 = 256, .src1 = 257, .src2 = 258}),
-        {expect_vop3(target_opcode), expect_vop2(cdna3::kVAndB32Vop2),
-         expect_vop3(cdna3::kVOrB32Vop3)}};
-  };
   return {
-      integer_ternary("VMin3I16", cdna4::kVMin3I16Vop3, cdna3::kVMin3I16Vop3),
-      integer_ternary("VMin3U16", cdna4::kVMin3U16Vop3, cdna3::kVMin3U16Vop3),
-      integer_ternary("VMax3I16", cdna4::kVMax3I16Vop3, cdna3::kVMax3I16Vop3),
-      integer_ternary("VMax3U16", cdna4::kVMax3U16Vop3, cdna3::kVMax3U16Vop3),
-      integer_ternary("VMed3I16", cdna4::kVMed3I16Vop3, cdna3::kVMed3I16Vop3),
-      integer_ternary("VMed3U16", cdna4::kVMed3U16Vop3, cdna3::kVMed3U16Vop3),
       {"VBitop3B16", cdna4::encoding::kVop3OpHi4, cdna4::kVBitop3B16Vop3,
        make_cdna4_bitop3_words(cdna4::kVBitop3B16Vop3, 8), expected_cdna3_bitop3_sequence(true)},
       {"VBitop3B16FastEc", cdna4::encoding::kVop3OpHi4, cdna4::kVBitop3B16Vop3,
@@ -7275,8 +7259,18 @@ TEST(BinaryTranslatorE2E, Cdna4ToCdna3IntegerTernariesPreserveUnselectedHalf) {
       Case{cdna4::kVMed3I16Vop3, 3, 18},          Case{cdna4::kVMed3U16Vop3, 7, 41},
   };
   constexpr uint8_t destination = 8;
+  constexpr uint8_t first_destination = 11;
   constexpr uint32_t initial = 0xdeadbeef;
   constexpr uint32_t inactive = 0xa5a55a5a;
+
+  // A high-half write can leave nonzero bits in a scratch VGPR if the translator
+  // expands the ternaries. The next instruction may reuse that VGPR.
+  constexpr auto first_words =
+      cdna4::build_vop3(cdna4::kVMax3U16Vop3, {.vdst = first_destination,
+                                               .op_sel = 8,
+                                               .src0 = cdna4::OPR_SRC_NOLIT_NEG_INT_MIN,
+                                               .src1 = 265,
+                                               .src2 = 266});
 
   const auto execute = [&](IsaFamily arch, const AmdGpuCodeObject &object,
                            std::array<uint32_t, 2> &result) {
@@ -7305,6 +7299,7 @@ TEST(BinaryTranslatorE2E, Cdna4ToCdna3IntegerTernariesPreserveUnselectedHalf) {
     wave->debug_write_vgpr(destination, 1, inactive);
     wave->debug_write_vgpr(9, 0, 0x00070012);
     wave->debug_write_vgpr(10, 0, 0x00290003);
+    wave->debug_write_vgpr(first_destination, 0, 0x1234);
 
     bool reached_end = false;
     for (size_t offset = 0; offset < word_count;) {
@@ -7321,6 +7316,7 @@ TEST(BinaryTranslatorE2E, Cdna4ToCdna3IntegerTernariesPreserveUnselectedHalf) {
     }
     ASSERT_TRUE(reached_end);
     EXPECT_EQ(wave->exec(), 1u);
+    EXPECT_EQ(wave->debug_read_vgpr(first_destination, 0), 0xffff1234u);
     result = {wave->debug_read_vgpr(destination, 0), wave->debug_read_vgpr(destination, 1)};
     wave->halt();
   };
@@ -7337,8 +7333,9 @@ TEST(BinaryTranslatorE2E, Cdna4ToCdna3IntegerTernariesPreserveUnselectedHalf) {
                                                          .src0 = 256 + destination,
                                                          .src1 = 265,
                                                          .src2 = 266});
-      auto image = test_support::make_minimal_amdgpu_elf_with_descriptor_after_text(
-          {words[0], words[1], 0xbf810000});
+      const std::vector<uint32_t> source_words{first_words[0], first_words[1], words[0], words[1],
+                                               0xbf810000};
+      auto image = test_support::make_minimal_amdgpu_elf_with_descriptor_after_text(source_words);
       AmdGpuCodeObject source(image.data(), image.size());
       ASSERT_TRUE(source.is_valid());
       BinaryTranslator translator(IsaFamily::Cdna4, IsaFamily::Cdna3);
@@ -7356,6 +7353,12 @@ TEST(BinaryTranslatorE2E, Cdna4ToCdna3IntegerTernariesPreserveUnselectedHalf) {
       EXPECT_EQ(interpreted[0], expected);
       EXPECT_EQ(interpreted[1], inactive);
       EXPECT_EQ(lowered, interpreted);
+
+      ASSERT_EQ(translated.text_sections().size(), 1u);
+      const auto *translated_text = translated.text_sections().front();
+      ASSERT_EQ(translated_text->size(), source_words.size() * sizeof(uint32_t));
+      EXPECT_EQ(std::memcmp(translated_text->data(), source_words.data(), translated_text->size()),
+                0);
     }
   }
 }

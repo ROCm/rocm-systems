@@ -478,8 +478,13 @@ void emit_cdna3_mfma_to_vgpr(std::vector<uint32_t> &words, uint16_t op,
 }
 
 [[nodiscard]] std::array<VgprForbiddenRange, 4>
-ternary_spill_forbidden_ranges(uint8_t vdst, const std::array<uint16_t, 3> &src) {
-  // Scratch save and restore must leave all source operands and VDST intact.
+bitop3_spill_forbidden_ranges(uint8_t vdst, const std::array<uint16_t, 3> &src) {
+  // Spill-backed scratch may borrow a live VGPR window and restore it after the
+  // synthesized LUT sequence. That is not safe for source operands, because the
+  // sequence still needs their original values while the scratch window is
+  // clobbered. It is also not safe for VDST, because the final restore would
+  // overwrite the architectural result. Dead-register scratch still uses the
+  // faster liveness-only path below.
   std::array<VgprForbiddenRange, 4> forbidden{};
   forbidden[0] = {static_cast<uint16_t>(vdst), 1};
   size_t next = 1;
@@ -567,7 +572,7 @@ ExpandResult lower_cdna4_bitop3_to_cdna3(const Bitop3Inst &inst, const LivenessA
     uint8_t result = vdst;
     std::optional<SemanticScratchLease> scratch;
     if (is_b16) {
-      const auto forbidden = ternary_spill_forbidden_ranges(vdst, src);
+      const auto forbidden = bitop3_spill_forbidden_ranges(vdst, src);
       auto lease = choose_vgpr_window_or_spill(
           inst, liveness, context, 1, 1, {forbidden[0], forbidden[1], forbidden[2], forbidden[3]});
       if (lease.failed()) {
@@ -602,7 +607,7 @@ ExpandResult lower_cdna4_bitop3_to_cdna3(const Bitop3Inst &inst, const LivenessA
     uint8_t term = vdst;
     std::optional<SemanticScratchLease> scratch_term;
     if (vdst_aliases_any_vgpr_source(vdst, src)) {
-      const auto forbidden = ternary_spill_forbidden_ranges(vdst, src);
+      const auto forbidden = bitop3_spill_forbidden_ranges(vdst, src);
       auto maybe_scratch_term = choose_vgpr_window_or_spill(
           inst, liveness, context, 1, 1, {forbidden[0], forbidden[1], forbidden[2], forbidden[3]});
       if (maybe_scratch_term.failed()) {
@@ -653,7 +658,7 @@ ExpandResult lower_cdna4_bitop3_to_cdna3(const Bitop3Inst &inst, const LivenessA
   uint8_t term = 0;
   std::optional<SemanticScratchLease> scratch_lease;
   if (scratch_count != 0) {
-    const auto forbidden = ternary_spill_forbidden_ranges(vdst, src);
+    const auto forbidden = bitop3_spill_forbidden_ranges(vdst, src);
     auto maybe_scratch_lease =
         choose_vgpr_window_or_spill(inst, liveness, context, scratch_count, 1,
                                     {forbidden[0], forbidden[1], forbidden[2], forbidden[3]});
@@ -1932,68 +1937,6 @@ ExpandResult expand_div_scale_cdna4_to_cdna3(const Instruction &inst, uint32_t, 
   return ExpandResult::success(std::move(words));
 }
 
-ExpandResult expand_integer_ternary16_cdna4_to_cdna3(const Instruction &inst, uint32_t, uint64_t,
-                                                     std::span<const uint8_t>,
-                                                     const LivenessAnalysis &liveness,
-                                                     TranslationContext &context,
-                                                     const LaneLayout *, const LaneLayout *) {
-  const auto *raw = inst.raw_encoding();
-  const size_t bytes = static_cast<size_t>(inst.size());
-  cdna4::Vop3MachineInst fields{};
-  if (!raw || (bytes != sizeof(fields) && bytes != sizeof(fields) + sizeof(uint32_t))) {
-    return failed_existing_expand_rule(inst, "Invalid 16-bit integer ternary encoding", {});
-  }
-  std::memcpy(&fields, raw, sizeof(fields));
-
-  const uint8_t destination = fields.vdst;
-  const std::array<uint16_t, 3> sources{static_cast<uint16_t>(fields.src0),
-                                        static_cast<uint16_t>(fields.src1),
-                                        static_cast<uint16_t>(fields.src2)};
-  const auto forbidden = ternary_spill_forbidden_ranges(destination, sources);
-  const auto scratch_result = choose_vgpr_window_or_spill(
-      inst, liveness, context, 1, 1, {forbidden[0], forbidden[1], forbidden[2], forbidden[3]});
-  if (scratch_result.failed()) {
-    return ExpandResult::liveness_unavailable();
-  }
-  const auto &scratch = scratch_result.value();
-  if (!scratch) {
-    return failed_existing_expand_rule(inst, "No scratch VGPR for 16-bit integer ternary", {});
-  }
-
-  // Compute into the low half of a temporary because CDNA3 clears the high
-  // half on a low-half write. Merge only the selected half back into VDST.
-  constexpr uint8_t kHighDestination = 8;
-  const bool high_destination = (fields.op_sel & kHighDestination) != 0;
-  const uint8_t temporary = scratch->base;
-  const auto ternary = cdna3::build_vop3(
-      inst.opcode(), {.vdst = temporary,
-                      .abs = static_cast<uint8_t>(fields.abs),
-                      .op_sel = static_cast<uint8_t>(fields.op_sel & (kHighDestination - 1)),
-                      .clamp = static_cast<uint8_t>(fields.clamp),
-                      .src0 = sources[0],
-                      .src1 = sources[1],
-                      .src2 = sources[2],
-                      .omod = static_cast<uint8_t>(fields.omod),
-                      .neg = static_cast<uint8_t>(fields.neg)});
-
-  std::vector<uint32_t> words;
-  emit_cdna3_scratch_save(words, *scratch);
-  words.insert(words.end(), ternary.begin(), ternary.end());
-  if (bytes > sizeof(fields)) {
-    words.push_back(raw[sizeof(fields) / sizeof(uint32_t)]);
-  }
-  if (high_destination) {
-    emit_cdna3_vop3(words, cdna3::kVLshlrevB32Vop3, temporary, scalar_positive_inline_u32(16),
-                    vgpr_src(temporary));
-  }
-  emit_cdna3_vop2_literal(words, cdna3::kVAndB32Vop2, destination, destination,
-                          high_destination ? 0x0000ffffu : 0xffff0000u);
-  emit_cdna3_vop3(words, cdna3::kVOrB32Vop3, destination, vgpr_src(destination),
-                  vgpr_src(temporary));
-  emit_cdna3_scratch_restore(words, *scratch);
-  return ExpandResult::success(std::move(words));
-}
-
 ExpandResult expand_mfma_preserving_b_lanes_cdna4_to_cdna3(const Instruction &inst, uint32_t,
                                                            uint64_t, std::span<const uint8_t>,
                                                            const LivenessAnalysis &,
@@ -2047,18 +1990,6 @@ constexpr TranslationRule kExpandRules_cdna4_to_cdna3[] = {
      nullptr, expand_div_scale_cdna4_to_cdna3, nullptr, nullptr},
     {cdna4::encoding::kVop3SdstEncOpHi1, cdna4::kVDivScaleF64Vop3SdstEnc, RuleAction::Expand, 0, 0,
      nullptr, expand_div_scale_cdna4_to_cdna3, nullptr, nullptr},
-    {cdna4::encoding::kVop3OpHi3, cdna4::kVMin3I16Vop3, RuleAction::Expand, 0, 0, nullptr,
-     expand_integer_ternary16_cdna4_to_cdna3, nullptr, nullptr},
-    {cdna4::encoding::kVop3OpHi3, cdna4::kVMin3U16Vop3, RuleAction::Expand, 0, 0, nullptr,
-     expand_integer_ternary16_cdna4_to_cdna3, nullptr, nullptr},
-    {cdna4::encoding::kVop3OpHi3, cdna4::kVMax3I16Vop3, RuleAction::Expand, 0, 0, nullptr,
-     expand_integer_ternary16_cdna4_to_cdna3, nullptr, nullptr},
-    {cdna4::encoding::kVop3OpHi3, cdna4::kVMax3U16Vop3, RuleAction::Expand, 0, 0, nullptr,
-     expand_integer_ternary16_cdna4_to_cdna3, nullptr, nullptr},
-    {cdna4::encoding::kVop3OpHi3, cdna4::kVMed3I16Vop3, RuleAction::Expand, 0, 0, nullptr,
-     expand_integer_ternary16_cdna4_to_cdna3, nullptr, nullptr},
-    {cdna4::encoding::kVop3OpHi3, cdna4::kVMed3U16Vop3, RuleAction::Expand, 0, 0, nullptr,
-     expand_integer_ternary16_cdna4_to_cdna3, nullptr, nullptr},
     {cdna4::encoding::kVop3OpHi4, cdna4::kVBitop3B16Vop3, RuleAction::Expand, 0, 0, nullptr,
      expand_v_bitop3_b16_cdna4_to_cdna3, nullptr, nullptr},
     {cdna4::encoding::kVop3OpHi4, cdna4::kVBitop3B32Vop3, RuleAction::Expand, 0, 0, nullptr,
