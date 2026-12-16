@@ -296,8 +296,11 @@ get_status()
 
 struct attach_status
 {
-    std::atomic<bool> has_attach_table{false};
-    std::atomic<bool> is_attached{false};
+    std::atomic<bool>                    has_attach_table{false};
+    std::atomic<bool>                    is_attached{false};
+    std::atomic<bool>                    hsa_registered{false};
+    std::atomic<bool>                    metadata_connected{false};
+    std::atomic<RocAttachDispatchTable*> attach_table{nullptr};
 };
 
 auto*
@@ -305,6 +308,16 @@ get_attach_status()
 {
     static auto*& _v = common::static_object<attach_status>::construct();
     return _v;
+}
+
+void
+initialize_attachment_metadata(RocAttachDispatchTable* attach_table)
+{
+    rocprofiler::code_object::initialize(attach_table);
+#if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
+    rocprofiler::pc_sampling::code_object::initialize(attach_table);
+#endif
+    rocprofiler::thread_trace::code_object::initialize(attach_table);
 }
 
 auto&
@@ -1208,6 +1221,17 @@ configure_attachment_tools(const char* tool_paths)
         }
     }
 
+    // Preserve the previous cold-attachment ordering: connect helper metadata after ownership is
+    // known but before force-configure replays HSA. Warm replay remains delegated to the separate
+    // late-metadata work.
+    auto* attach_status = get_attach_status();
+    auto* attach_table  = attach_status->attach_table.load(std::memory_order_acquire);
+    auto  expected      = false;
+    if(attach_table && !attach_status->hsa_registered.load(std::memory_order_acquire) &&
+       attach_status->metadata_connected.compare_exchange_strong(
+           expected, true, std::memory_order_acq_rel))
+        initialize_attachment_metadata(attach_table);
+
     for(auto* client : selected)
     {
         if(!*client) return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
@@ -1561,16 +1585,16 @@ rocprofiler_set_api_table(const char* name,
 
     // Queue and code-object modules require the rocattach table before HSA. Other runtime tables
     // may arrive first without taking ownership of those HSA resources.
-    static auto _hsa_registered = std::atomic<bool>{false};
+    auto* attach_status = rocprofiler::registration::get_attach_status();
     if(std::string_view{name} == "rocattach")
     {
-        ROCP_CI_LOG_IF(WARNING, _hsa_registered.load())
+        ROCP_CI_LOG_IF(WARNING, attach_status->hsa_registered.load())
             << "sdk-attach API table was registered after HSA. The attach library must be "
                "registered before HSA for correctness of traced objects.";
     }
     else if(std::string_view{name} == "hsa")
     {
-        _hsa_registered.store(true);
+        attach_status->hsa_registered.store(true, std::memory_order_release);
     }
 
     // pass to ROCTx init
@@ -2223,7 +2247,9 @@ rocprofiler_set_api_table(const char* name,
 
         // Set has_attach_table before other initialization so that supports_attachment()
         // will be correct for any installed interceptions.
-        rocprofiler::registration::get_attach_status()->has_attach_table = true;
+        auto* status = rocprofiler::registration::get_attach_status();
+        status->attach_table.store(rocattach_api, std::memory_order_release);
+        status->has_attach_table = true;
 
         // Queue ownership must be shared from startup so startup and attachment clients can
         // coexist. When a startup SDK already owns code-object interception, keep that ownership;
@@ -2235,13 +2261,11 @@ rocprofiler_set_api_table(const char* name,
             std::any_of(clients->begin(), clients->end(), [](const auto& client) {
                 return client && client->configured_by_attach;
             });
-        if(has_attachment_client)
+        auto expected = false;
+        if(has_attachment_client && status->metadata_connected.compare_exchange_strong(
+                                        expected, true, std::memory_order_acq_rel))
         {
-            rocprofiler::code_object::initialize(rocattach_api);
-#if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
-            rocprofiler::pc_sampling::code_object::initialize(rocattach_api);
-#endif
-            rocprofiler::thread_trace::code_object::initialize(rocattach_api);
+            rocprofiler::registration::initialize_attachment_metadata(rocattach_api);
         }
     }
     else
