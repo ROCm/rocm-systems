@@ -74,6 +74,25 @@ in the following table.
       - | ``0``: RMA proxy enabled (default).
         | ``1``: RMA proxy disabled.
 
+    * - | ``NCCL_CROSS_NIC_PROBE``
+        | Checks whether RDMA can reach a NIC on a different network rail before
+          multi-node GIN or RMA selects full-mesh connections. RCCL runs the
+          check on multi-node communicators when ``NCCL_CROSS_NIC`` is unset or
+          ``2`` (auto), cuMem is enabled, and GIN or RMA is available. If the
+          check fails, RCCL uses rail-connected GIN/RMA, and later communicators
+          in the same process skip the check and use rail-connected mode. Set
+          ``NCCL_CROSS_NIC=0`` to select rail-connected mode without the check.
+      - | ``0``: Disable the check. RCCL keeps full-mesh GIN/RMA; on rail-only
+          fabrics set ``NCCL_CROSS_NIC=0`` instead.
+        | ``1``: Enable the check (default).
+
+    * - | ``NCCL_CROSS_NIC_PROBE_TIMEOUT_MS``
+        | Maximum time in milliseconds for the cross-rail RDMA check. A timeout
+          selects rail-connected GIN/RMA. Used only when
+          ``NCCL_CROSS_NIC_PROBE`` is enabled.
+      - | Integer milliseconds.
+        | Default: ``5000``.
+
     * - | ``NCCL_MIN_CTAS``
         | Minimum number of CTAs (channels) used for a collective. Overrides
           the ``minCTAs`` field of ``ncclConfig_t``. The ``minCTAs`` and
