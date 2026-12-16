@@ -686,13 +686,15 @@ Callback policy is derived from the plugins contained by an
 group divides hooks by frequency and synchronization cost:
 
 - Lifecycle, dispatch, workgroup, wavefront, and barrier-completion callbacks
-  (`onAmdgpuBarrierResolved` and `onAmdgpuBarrierRoundCompleted`) are
+  (`onAmdgpuBarrierResolved` and `onAmdgpuBarrierRoundCompleted`) and the
+  named-barrier plan (`onAmdgpuNamedBarrierPlan`) are
   infrequent. The group takes one recursive mutex before iterating its plugins,
   so two infrequent callbacks cannot overlap across simulation partitions. With
   the default hot-hook policy, an infrequent callback can still overlap a
   high-frequency callback. Recursive acquisition lets a callback synchronously
   read registers and fire register-observation hooks without deadlocking.
-- The barrier signal, state-read and wait callbacks (`onAmdgpuBarrierSignaled`,
+- The barrier signal, leave, state-read and wait callbacks
+  (`onAmdgpuBarrierSignaled`, `onAmdgpuNamedBarrierLeave`,
   `onAmdgpuBarrierStateRead` and `onAmdgpuBarrierWaitPassed`) fire as
   instructions execute. Like the
   high-frequency callbacks below, they take the mutex only when a plugin

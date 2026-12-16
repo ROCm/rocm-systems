@@ -3860,7 +3860,7 @@ TEST(RaceDetectorPluginTest, CancelledWorkgroupReleasesDetector) {
     {
       auto owned = std::make_shared<NamedBarrierPlan>();
       plan = owned;
-      f.plugin_group_->onNamedBarrierPlan(owned, waves);
+      f.plugin_group_->onAmdgpuNamedBarrierPlan(owned, waves);
     }
     EXPECT_FALSE(plan.expired());
     EXPECT_FALSE(detector.expired());

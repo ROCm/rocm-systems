@@ -72,6 +72,19 @@ A plugin that updates ordering only at the wait reports a false race when a
 wave polls the count and then reads LDS that a signalling wave wrote before
 its signal.
 
+A round shows which signals released a wait in this run, not which ones every
+schedule needs. A plugin that implements `AmdgpuNamedBarrierObserver` can
+order named waits by the releases that every legal wave schedule requires.
+When the emulator can analyze a gfx1250 dispatch's named barriers,
+`onAmdgpuNamedBarrierPlan` delivers the plan before each workgroup's waves
+start. For each named wait, the plan lists, for each other wave, the last
+`s_barrier_signal` or `s_barrier_leave` that must execute before the wait can
+pass in every schedule. `onAmdgpuNamedBarrierLeave` reports each joined wave's
+`s_barrier_leave` before the departure can complete a round. The race detector
+publishes a wave's completed accesses at each listed instruction and acquires
+them at the wait in place of the executed round. Dispatches without a plan
+keep the round-based ordering.
+
 ### Waitcnt
 
 Called when a wavefront executes `s_waitcnt` or one of its split-counter

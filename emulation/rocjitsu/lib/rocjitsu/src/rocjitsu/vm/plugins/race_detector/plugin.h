@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 #pragma once
-#include "rocjitsu/vm/plugins/named_barrier_observer.h"
 
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/isa_family.h"
@@ -153,7 +152,7 @@ class RaceDetectorPlugin : public ExecutionPlugin,
                            public AmdgpuRoutedMemoryIssueObserver,
                            public AmdgpuMixedFlatLdsObserver,
                            public AmdgpuMemoryCancellationObserver,
-                           public NamedBarrierObserver {
+                           public AmdgpuNamedBarrierObserver {
 public:
   RaceDetectorPlugin();
   /// @param config_json Plugin JSON with an optional integer trace_context in
@@ -212,9 +211,9 @@ public:
   void onAmdgpuTrapEntered(amdgpu::Wavefront &wf) override;
   void onAmdgpuImplicitMemoryWait(amdgpu::Wavefront &wf, const amdgpu::WaitFields &fields) override;
 
-  void onNamedBarrierPlan(const std::shared_ptr<const NamedBarrierPlan> &plan,
-                          std::span<amdgpu::Wavefront *> waves) override;
-  void onNamedBarrierLeave(const amdgpu::Wavefront &wf, unsigned id) override;
+  void onAmdgpuNamedBarrierPlan(const std::shared_ptr<const NamedBarrierPlan> &plan,
+                                std::span<amdgpu::Wavefront *> waves) override;
+  void onAmdgpuNamedBarrierLeave(const amdgpu::Wavefront &wf, uint32_t barrier_id) override;
   void onAmdgpuBarrierSignaled(const amdgpu::Wavefront &wf, const BarrierRound &round) override;
   void onAmdgpuBarrierStateRead(const amdgpu::Wavefront &wf, const BarrierRound &round) override;
 
@@ -227,7 +226,9 @@ public:
   std::string getSummary() const;
 
 private:
-  bool publishNamedRelease(const amdgpu::Wavefront &wf, WaveRaceState &race, unsigned id);
+  /// With a named-barrier plan, publish @p wf's progress at its current instruction to the
+  /// waits that require it and return true. Without one, return false.
+  bool publishNamedRelease(const amdgpu::Wavefront &wf, WaveRaceState &race, uint32_t barrier_id);
   size_t trace_context_ = kDefaultTraceContext;
   bool initialization_failed_ = false;
   bool lds_waw_ = false;

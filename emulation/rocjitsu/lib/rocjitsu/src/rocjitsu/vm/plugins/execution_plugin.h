@@ -25,10 +25,13 @@
 #include "rocjitsu/vm/plugins/wavefront_state.h"
 
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 
 namespace rocjitsu {
+
+struct NamedBarrierPlan;
 
 /// The kind of barrier passed to ExecutionPlugin::onAmdgpuBarrierResolved.
 enum class BarrierKind : uint8_t {
@@ -111,6 +114,27 @@ class AmdgpuImageFeedbackObserver {
 public:
   virtual ~AmdgpuImageFeedbackObserver() = default;
   virtual void onAmdgpuImageFeedbackQualified(const Instruction &inst, amdgpu::Wavefront &wf) = 0;
+};
+
+/// @brief Receives the named-barrier releases that every legal wave schedule of a dispatch
+/// requires before each named wait.
+/// @details The command processor analyzes a gfx1250 dispatch's named barriers only while a
+/// loaded plugin implements this interface; see analyze_named_barriers() for the supported
+/// kernels. Without a plan, the rounds reported by the split-barrier hooks describe only the
+/// executed schedule.
+class AmdgpuNamedBarrierObserver {
+public:
+  virtual ~AmdgpuNamedBarrierObserver() = default;
+  /// @brief The workgroup of @p waves executes under @p plan.
+  /// @details Fires after ExecutionPlugin::onAmdgpuWorkgroupDispatched() and before the
+  /// workgroup's waves are dispatched. Every workgroup of the dispatch shares the plan; a plugin
+  /// may keep the shared pointer for as long as it needs the plan.
+  virtual void onAmdgpuNamedBarrierPlan(const std::shared_ptr<const NamedBarrierPlan> &plan,
+                                        std::span<amdgpu::Wavefront *> waves) = 0;
+  /// @brief @p wf left named barrier @p barrier_id, which it had joined.
+  /// @details Fires for every joined wave, even when the member count is already zero, before
+  /// the departure can complete a round and wake a waiter.
+  virtual void onAmdgpuNamedBarrierLeave(const amdgpu::Wavefront &wf, uint32_t barrier_id) = 0;
 };
 
 /// One round of one barrier: the signals counted between two completions.
