@@ -287,6 +287,229 @@ protected:
         ASSERT_MPI_TRUE(ok);
     }
 
+    // AllGather_TmaST with RCCL_AG_SYMK_SMALL_SHARD_MAX_BYTES at its default (rule on: shards up to 2 MiB take the
+    // small-shard instance) or 0 (rule off: every shard takes the default kernel). Shards at, below and just above
+    // 2 MiB, one that leaves a partial grid of 16 KiB tiles, user buffers 256 B aligned and only 16 B aligned, then
+    // back-to-back calls that alternate both kernels. Needs gfx1250. The setting is cached at its first read, so each
+    // rule runs in its own mpirun invocation.
+    void runAgTmaSmallShardDataTest(bool ruleOn)
+    {
+        constexpr int kMaxRanks = 8;
+        if(!validateTestPrerequisites(2, kMaxRanks, false, 1, 1))
+        {
+            GTEST_SKIP() << "Need 2 to " << kMaxRanks << " MPI ranks on a single node";
+        }
+        const std::string noArch
+            = mpiCoordinatedSkipReason(!DdaFabricMPI::isGfx1250Device(), "AllGather_TmaST runs on gfx1250 only");
+        if(!noArch.empty())
+        {
+            GTEST_SKIP() << noArch;
+        }
+
+        constexpr size_t kRuleMaxBytes = 2 << 20;  // RCCL_AG_SYMK_SMALL_SHARD_MAX_BYTES default
+        const char*      kernel        = "AllGather_TmaST";
+        forceHierKernels(kernel);
+        // Rule on leaves the setting at its default.
+        std::unique_ptr<MPIHelpers::MpiEnvUnsetGuard> ruleDefault;
+        std::unique_ptr<MPIHelpers::MpiEnvGuard>      ruleOff;
+        if(ruleOn)
+        {
+            ruleDefault = std::make_unique<MPIHelpers::MpiEnvUnsetGuard>("RCCL_AG_SYMK_SMALL_SHARD_MAX_BYTES");
+        }
+        else
+        {
+            ruleOff = std::make_unique<MPIHelpers::MpiEnvGuard>("RCCL_AG_SYMK_SMALL_SHARD_MAX_BYTES", "0");
+        }
+        MPIHelpers::MpiEnvUnsetGuard algoGuard("NCCL_ALGO");
+        MPIHelpers::MpiEnvUnsetGuard protoGuard("NCCL_PROTO");
+        MPIHelpers::MpiEnvGuard      debugGuard("NCCL_DEBUG", "INFO");
+        MPIHelpers::MpiEnvGuard      subsysGuard("NCCL_DEBUG_SUBSYS", "NET,INIT,COLL,TUNING");
+        const int                    worldRank = MPIEnvironment::world_rank;
+        MPIHelpers::TestLogAssertionContext logs(MPIHelpers::makeNcclDebugFileAssertionOptions(worldRank));
+        ASSERT_EQ(ncclSuccess, createTestCommunicator());
+
+        int rank{};
+        int nRanks{};
+        ASSERT_EQ(ncclSuccess, ncclCommUserRank(getActiveCommunicator(), &rank));
+        ASSERT_EQ(ncclSuccess, ncclCommCount(getActiveCommunicator(), &nRanks));
+
+        const std::string skip = hierSkipReason();
+        if(!skip.empty())
+        {
+            GTEST_SKIP() << skip;
+        }
+
+        // Per-rank bytes: the ends tiers, a partial tile grid (37 tiles of 16 KiB plus a tail), around the 2 MiB bound.
+        const std::vector<size_t> counts = {1,       4097,          65539,          16384 * 37 + 777, (1 << 20) + 5,
+                                            kRuleMaxBytes - 16, kRuleMaxBytes, kRuleMaxBytes + 256};
+        const size_t              maxCount = *std::max_element(counts.begin(), counts.end());
+
+        // Offset of both user buffers from their 256 B aligned window bases.
+        struct Placement
+        {
+            size_t      offset;
+            const char* name;
+        };
+        const std::vector<Placement> placements = {{0, "256-byte aligned"}, {16, "16-byte aligned"}};
+        constexpr size_t             kMaxOffset = 16;
+
+        // Back-to-back calls alternate a small-shard and a default-kernel shard (rule on), with no sync between them.
+        constexpr int    kBackToBackCalls = 8;
+        constexpr size_t kSmallShard      = (1 << 20) + 16;
+        constexpr size_t kLargeShard      = kRuleMaxBytes + 256;
+        auto             b2bCount         = [](int call) { return call % 2 == 0 ? kSmallShard : kLargeShard; };
+        size_t           b2bSendBytes     = 0;
+        for(int call = 0; call < kBackToBackCalls; call++)
+        {
+            b2bSendBytes += b2bCount(call);
+        }
+
+        // Window registration is collective, so allocate once and agree on the outcome before any rank can skip.
+        SymBuf            sendSym;
+        SymBuf            recvSym;
+        SymBuf            copySym;
+        const std::string noSym
+            = allocSymBufsSkipReason({{std::max(maxCount + kMaxOffset, b2bSendBytes), &sendSym},
+                                      {(maxCount + kMaxOffset) * nRanks, &recvSym},
+                                      {b2bSendBytes * nRanks, &copySym}});
+        if(!noSym.empty())
+        {
+            GTEST_SKIP() << noSym;
+        }
+
+        const size_t logStart = rank == 0 ? logs.readNcclDebugLog().size() : 0;
+        int          calls    = 0;
+        bool         first    = true;
+        for(size_t count : counts)
+        {
+            for(const Placement& p : placements)
+            {
+                uint8_t* send = static_cast<uint8_t*>(sendSym.ptr) + p.offset;
+                uint8_t* recv = static_cast<uint8_t*>(recvSym.ptr) + p.offset;
+
+                ASSERT_MPI_EQ(hipSuccess, zeroInitializeBuffer<uint8_t>(recv, count * nRanks));
+                ASSERT_MPI_EQ(hipSuccess,
+                              initializeBufferWithPattern<uint8_t>(
+                                  send, count, [rank](size_t i) { return agStValue(rank, i); }));
+
+                // Only the first call may skip on ncclInvalidUsage; agree collectively so diverging verdicts cannot hang.
+                ncclResult_t res = ncclAllGather(send, recv, count, ncclUint8, getActiveCommunicator(), getActiveStream());
+                // Drain before the vote so a skip never leaves a kernel writing a window that ~SymBuf deregisters and frees.
+                hipError_t syncErr = (res == ncclSuccess) ? hipStreamSynchronize(getActiveStream()) : hipSuccess;
+                const std::string ineligible
+                    = mpiCoordinatedSkipReason(res == ncclInvalidUsage && first,
+                                               "AllGather_TmaST symmetric kernel not eligible on this topology");
+                if(!ineligible.empty())
+                {
+                    GTEST_SKIP() << ineligible;
+                }
+                if(first)
+                {
+                    // The comm loads the instance at its symmetric init, so this shows which kernel each shard takes.
+                    const ncclSymkState& symk = getActiveCommunicator()->symkState;
+                    const std::string    otherRule
+                        = mpiCoordinatedSkipReason(symk.agTmaSmallShardMaxBytes != (ruleOn ? kRuleMaxBytes : 0),
+                                                   "RCCL_AG_SYMK_SMALL_SHARD_MAX_BYTES was read earlier in this "
+                                                   "process; run the test in its own mpirun invocation");
+                    if(!otherRule.empty())
+                    {
+                        GTEST_SKIP() << otherRule;
+                    }
+                    ASSERT_MPI_TRUE((symk.agTmaSmallShardKernel != nullptr) == ruleOn);
+                }
+                first = false;
+                ++calls;
+                ASSERT_MPI_EQ(ncclSuccess, res);
+                ASSERT_MPI_EQ(hipSuccess, syncErr);
+
+                size_t  errIdx{};
+                uint8_t expVal{}, actVal{};
+                bool    ok = verifyBufferData<uint8_t>(
+                    recv, count * nRanks,
+                    [count](size_t j) { return agStValue(static_cast<int>(j / count), j % count); },
+                    0, 0, &errIdx, &expVal, &actVal);
+                if(!ok)
+                {
+                    ADD_FAILURE() << kernel << (ruleOn && count <= kRuleMaxBytes ? " small-shard" : " default")
+                                  << " mismatch, " << p.name << ", count=" << count << " index=" << errIdx
+                                  << " (rank " << errIdx / count << ", offset " << errIdx % count << ")"
+                                  << " expected=" << static_cast<int>(expVal) << " got=" << static_cast<int>(actVal);
+                }
+                // Collective so a rank-local mismatch stops every rank instead of leaving peers in the next kernel.
+                ASSERT_MPI_TRUE(ok);
+            }
+        }
+
+        // Each call sends its own slice and its output is copied out on the stream before the next call overwrites
+        // recv, so a launch can overlap a peer's previous one of the other kernel.
+        uint8_t* send   = static_cast<uint8_t*>(sendSym.ptr);
+        uint8_t* recv   = static_cast<uint8_t*>(recvSym.ptr);
+        uint8_t* copies = static_cast<uint8_t*>(copySym.ptr);
+        ASSERT_MPI_EQ(hipSuccess,
+                      initializeBufferWithPattern<uint8_t>(send, b2bSendBytes,
+                                                           [rank](size_t i) { return agStValue(rank, i); }));
+        size_t sendOffset = 0;
+        for(int call = 0; call < kBackToBackCalls; call++)
+        {
+            const size_t count = b2bCount(call);
+            ASSERT_MPI_EQ(ncclSuccess, ncclAllGather(send + sendOffset, recv, count, ncclUint8,
+                                                     getActiveCommunicator(), getActiveStream()));
+            ASSERT_MPI_EQ(hipSuccess, hipMemcpyAsync(copies + sendOffset * nRanks, recv, count * nRanks,
+                                                     hipMemcpyDeviceToDevice, getActiveStream()));
+            sendOffset += count;
+            ++calls;
+        }
+        ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+
+        bool ok = true;
+        sendOffset = 0;
+        for(int call = 0; call < kBackToBackCalls && ok; call++)
+        {
+            const size_t count = b2bCount(call);
+            const size_t base  = sendOffset;
+            size_t       errIdx{};
+            uint8_t      expVal{}, actVal{};
+            ok = verifyBufferData<uint8_t>(
+                copies + base * nRanks, count * nRanks,
+                [count, base](size_t j) { return agStValue(static_cast<int>(j / count), base + j % count); },
+                0, 0, &errIdx, &expVal, &actVal);
+            if(!ok)
+            {
+                ADD_FAILURE() << kernel << " back-to-back mismatch, call=" << call << " count=" << count
+                              << " index=" << errIdx << " expected=" << static_cast<int>(expVal)
+                              << " got=" << static_cast<int>(actVal);
+            }
+            sendOffset += count;
+        }
+        ASSERT_MPI_TRUE(ok);
+
+        // Every call took the forced kernel: both instances log as AllGather_TmaST.
+        bool dispatched = true;
+        if(rank == 0)
+        {
+            const std::string  output = logs.readNcclDebugLog().substr(logStart);
+            std::istringstream lines(output);
+            std::string        line;
+            int                launches = 0;
+            while(std::getline(lines, line))
+            {
+                const std::string selected = RcclUnitTesting::SymmetricKernelOnLine(line, "AllGather");
+                if(!selected.empty())
+                {
+                    ++launches;
+                    dispatched = dispatched && selected == kernel;
+                }
+            }
+            dispatched = dispatched && launches == calls;
+            if(!dispatched)
+            {
+                ADD_FAILURE() << "Expected " << calls << " " << kernel << " launches, got " << launches << ":\n"
+                              << output;
+            }
+        }
+        ASSERT_MPI_TRUE(dispatched);
+    }
+
     void runGroupedChannelBoundaryTest(ncclFunc_t func)
     {
         ASSERT_MPI_TRUE(func == ncclFuncAllGather || func == ncclFuncReduceScatter);
@@ -2019,6 +2242,17 @@ TEST_F(SymmetricKernelCorruptionTest, AllGatherHierLsaST_PositionDependentData)
 TEST_F(SymmetricKernelCorruptionTest, AllGatherHierLsaTmaST_PositionDependentData)
 {
     runHierAllGatherDataTest("AllGather_HierLsaTmaST");
+}
+
+// AllGather_TmaST's small-shard instance (rule on) and the default kernel (rule off) on the same shards.
+TEST_F(SymmetricKernelCorruptionTest, AllGatherTmaST_SmallShardRuleOn_PositionDependentData)
+{
+    runAgTmaSmallShardDataTest(/*ruleOn=*/true);
+}
+
+TEST_F(SymmetricKernelCorruptionTest, AllGatherTmaST_SmallShardRuleOff_PositionDependentData)
+{
+    runAgTmaSmallShardDataTest(/*ruleOn=*/false);
 }
 
 // ReduceScatter_HierLsaLDST (sum only, fp32 and bf16) on gfx1250 partition mode.
