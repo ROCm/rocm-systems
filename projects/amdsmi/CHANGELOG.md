@@ -178,6 +178,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed `amdsmi_get_gpu_event_notification()` crashing the process on a very large `num_elem`**.  
+  - A `num_elem` above `AMDSMI_MAX_EVT_NOTIFICATION_ELEMS` (1024) now returns `AMDSMI_STATUS_INVAL`.
+
 - **Fixed `amdsmi_topo_get_link_type()` and `amdsmi_topo_get_link_weight()` reporting a PCIe link for a GPU to itself**.  
   - A GPU paired with itself now returns `AMDSMI_LINK_TYPE_INTERNAL`, 0 hops and weight 0 instead of 2 hops, PCIe and weight 40.
 
