@@ -154,8 +154,8 @@ line. TDM kernels have ``Tma`` in their name:
 
 In rccl-tests, ``-A 1`` prints the selected algorithm for each size. With
 symmetric registration (``-R 2``), the ``algo`` column shows ``SymTDM`` for sizes
-that use a TDM kernel and ``SYM`` for sizes that use a vector-load symmetric
-kernel:
+that use a TDM kernel, ``SymHier`` for sizes that use a hierarchical kernel, and
+``SYM`` for sizes that use another vector-load symmetric kernel:
 
 .. code-block:: shell
 

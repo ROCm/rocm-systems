@@ -131,10 +131,12 @@ protected:
         int algo = -1, protocol = 0, channels = 0;
         ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, count, ncclFloat32, ncclSum, sendBuf,
                                                        recv.ptr, graph ? 1 : 0, &algo, &protocol, &channels));
-        const int  kSym    = static_cast<int>(rcclAddonAlgos_t::RCCL_SYMMETRIC);
-        const int  kSymTdm = static_cast<int>(rcclAddonAlgos_t::RCCL_SYMMETRIC_TDM);
+        const int  kSym     = static_cast<int>(rcclAddonAlgos_t::RCCL_SYMMETRIC);
+        const int  kSymTdm  = static_cast<int>(rcclAddonAlgos_t::RCCL_SYMMETRIC_TDM);
+        const int  kSymHier = static_cast<int>(rcclAddonAlgos_t::RCCL_SYMMETRIC_HIER);
         const bool pathOk
-            = !checkPath || (expect == Expect::kTdm ? algo == kSymTdm : (algo != kSym && algo != kSymTdm));
+            = !checkPath
+              || (expect == Expect::kTdm ? algo == kSymTdm : (algo != kSym && algo != kSymTdm && algo != kSymHier));
         if(!pathOk)
         {
             ADD_FAILURE() << "Rank " << rank << ": reported algo " << algo;

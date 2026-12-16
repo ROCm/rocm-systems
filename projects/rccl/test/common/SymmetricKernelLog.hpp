@@ -65,7 +65,7 @@ namespace RcclUnitTesting
   // Algorithm names rcclGetAlgoName and rcclSymKGetInfo report for a symmetric kernel.
   inline bool IsSymmetricAlgoName(const std::string& algo)
   {
-    return algo == "SYM" || algo == "SymTDM";
+    return algo == "SYM" || algo == "SymTDM" || algo == "SymHier";
   }
 }  // namespace RcclUnitTesting
 

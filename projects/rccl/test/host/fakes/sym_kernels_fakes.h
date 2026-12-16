@@ -34,6 +34,8 @@ extern std::function<ncclResult_t(struct ncclComm*)> g_symkFinalize;
 extern std::function<bool(struct ncclComm*)> g_symkHierAvailable;
 // Packages of the hierarchical kernels; defaults to 0, so the hierarchical symk window is off.
 extern std::function<int(struct ncclComm*)> g_symkHierGroups;
+// Whether those packages are hosts; defaults to false, so the partition-mode windows apply.
+extern std::function<bool(struct ncclComm*)> g_symkHierByHost;
 extern std::function<bool(struct ncclComm*, enum ncclSymkKernelId, size_t, int, struct ncclSymkHierTuning*)>
     g_symkHierLaunchTuning;
 extern std::function<bool(struct ncclComm*)> g_symkAlltoAllLLForced;

@@ -1009,8 +1009,8 @@ static int symkHostRedOpToDev(ncclRedOp_t op) {
 // picked. Single source shared by rcclSymKGetInfo and the query-mode symmetric
 // reporting in rcclSelectAllReduce/rcclSelectAllGather/rcclSelectReduceScatter.
 // algo is RCCL_SYMMETRIC_TDM when the pick is a Tensor Data Mover kernel, else
-// RCCL_SYMMETRIC. symAligned16B is ncclSymAligned16B for the operands; rcclSymKGetInfo
-// has no buffers and leaves it true.
+// RCCL_SYMMETRIC_HIER when it is hierarchical, else RCCL_SYMMETRIC. symAligned16B is
+// ncclSymAligned16B for the operands; rcclSymKGetInfo has no buffers and leaves it true.
 static bool rcclSymkQuery(struct ncclComm* comm, ncclFunc_t coll, uint64_t count, ncclDataType_t dataType,
                           ncclRedOp_t op, int* algo, int* protocol, int* maxChannels, bool symAligned16B = true) {
   // Symmetric kernels need symmetric-window support (cuMem). Without it the
@@ -1046,8 +1046,9 @@ static bool rcclSymkQuery(struct ncclComm* comm, ncclFunc_t coll, uint64_t count
   ncclSymkKernelId kernelId = (ncclSymkKernelId)bestTuning.symKernelId;
   if (kernelId == ncclSymkKernelId_Count) return false;
   *maxChannels = bestTuning.maxChannels;
-  *algo = rcclSymkKernelIdIsTma((int)kernelId) ? (int)rcclAddonAlgos_t::RCCL_SYMMETRIC_TDM
-                                                : (int)rcclAddonAlgos_t::RCCL_SYMMETRIC;
+  *algo = rcclSymkKernelIdIsTma((int)kernelId)       ? (int)rcclAddonAlgos_t::RCCL_SYMMETRIC_TDM
+          : ncclSymkHierMaxBlocksLimit(kernelId) > 0 ? (int)rcclAddonAlgos_t::RCCL_SYMMETRIC_HIER
+                                                     : (int)rcclAddonAlgos_t::RCCL_SYMMETRIC;
   *protocol = rcclSymkKernelIdIsLL((int)kernelId) ? NCCL_PROTO_LL : NCCL_PROTO_SIMPLE;
   return true;
 }
@@ -1108,6 +1109,9 @@ ncclResult_t rcclGetAlgoName(int algo, const char** algoName) {
       break;
     case rcclAddonAlgos_t::RCCL_SYMMETRIC_TDM:
       *algoName = "SymTDM";
+      break;
+    case rcclAddonAlgos_t::RCCL_SYMMETRIC_HIER:
+      *algoName = "SymHier";
       break;
     case rcclAddonAlgos_t::RCCL_CE_2SHOT:
       *algoName = "CE2";
@@ -1228,7 +1232,7 @@ inline size_t rcclSymMinR2CapTab(const rcclArchThresholds* table, ncclFunc_t fun
 // Where the hierarchical LSA AllGather kernel runs, the table's hierarchical window replaces the
 // AllGather symk bounds in both eager and graph mode. RCCL_SYM_K_MIN_BYTES / RCCL_SYM_K_MAX_BYTES still win.
 inline bool rcclAgHierSymWindow(struct ncclComm* comm, const rcclArchThresholds* table) {
-  return table != nullptr && table->agHierSymMinR2 != 0 && ncclSymkHierGroups(comm) > 0;
+  return table != nullptr && table->agHierSymMinR2 != 0 && ncclSymkHierGroups(comm) > 0 && !ncclSymkHierByHost(comm);
 }
 inline size_t rcclAgSymMaxR2Cap(struct ncclComm* comm, const rcclArchThresholds* table, bool graphMode) {
   if (rcclParamSymKMaxBytes() < 0 && rcclAgHierSymWindow(comm, table)) return table->agHierSymMaxR2;
@@ -1241,18 +1245,20 @@ inline size_t rcclAgSymMinR2Cap(struct ncclComm* comm, const rcclArchThresholds*
 
 // The same for the hierarchical AllReduce, which is built for fp32 and bf16 only.
 inline bool rcclArHierSymWindow(struct ncclComm* comm, const rcclArchThresholds* table, ncclDataType_t datatype) {
-  return table != nullptr && table->arHierSymMinR2 != 0 && ncclSymkHierGroups(comm) > 0 &&
-         (datatype == ncclFloat32 || datatype == ncclBfloat16);
+  return table != nullptr && (ncclSymkHierByHost(comm) ? table->arHierHostSymMinR2 : table->arHierSymMinR2) != 0 &&
+         ncclSymkHierGroups(comm) > 0 && (datatype == ncclFloat32 || datatype == ncclBfloat16);
 }
 inline size_t rcclArSymMaxR2Cap(struct ncclComm* comm, const rcclArchThresholds* table, ncclDataType_t datatype,
                                 bool graphMode) {
-  if (rcclParamSymKMaxBytes() < 0 && rcclArHierSymWindow(comm, table, datatype)) return table->arHierSymMaxR2;
+  if (rcclParamSymKMaxBytes() < 0 && rcclArHierSymWindow(comm, table, datatype)) {
+    return ncclSymkHierByHost(comm) ? table->arHierHostSymMaxR2 : table->arHierSymMaxR2;
+  }
   return rcclArSymMaxR2CapTab(table, graphMode, comm != nullptr ? comm->nRanks : 0, datatype);
 }
 // topo->nHosts, not nNodes: under MNNVL a multi-host comm has nNodes == 1.
 inline size_t rcclArSymMinR2Cap(struct ncclComm* comm, const rcclArchThresholds* table, ncclDataType_t datatype) {
   if (rcclParamSymKMinBytes() < 0 && rcclArHierSymWindow(comm, table, datatype)) {
-    return rcclArHierSymMinR2(table, comm->topo->nHosts > 1);
+    return rcclArHierSymMinR2(table, ncclSymkHierByHost(comm), comm->topo->nHosts > 1);
   }
   return rcclSymMinR2CapTab(table, ncclFuncAllReduce);
 }

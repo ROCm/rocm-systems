@@ -2229,7 +2229,8 @@ threshold table introduced for gfx1250.
           per-block flags and ReduceScatter/AllReduce slots for this many blocks
           when it is created. The AllGather launch can still drop blocks that do
           not fill a package group. Set the same value on every rank; on a
-          partitioned communicator, initialization fails when ranks differ.
+          partitioned communicator, or an SPX communicator across hosts in one
+          scale-up domain, initialization fails when ranks differ.
       - | ``0``: Each kernel's size schedule (default).
         | ``N``: Use ``N`` blocks for every size.
 
@@ -2243,8 +2244,9 @@ threshold table introduced for gfx1250.
           sends each other package per round; ``0`` follows the size schedule,
           and a positive value is aligned down to 4 KiB and capped at what the
           communicator's slots hold, at most 128 KiB. Set the same value on
-          every rank; on a partitioned communicator, initialization fails when
-          ranks differ.
+          every rank; on a partitioned communicator, or an SPX communicator
+          across hosts in one scale-up domain, initialization fails when ranks
+          differ.
       - | ``0``: Each kernel's default (default).
         | ``N`` (bytes): Use ``N``-byte chunks, within each kernel's limit.
 
@@ -2252,7 +2254,8 @@ threshold table introduced for gfx1250.
         | Whether the hierarchical AllReduce (``AllReduce_HierLsaLDST``) splits
           its warps into concurrent roles or runs every role on all warps in
           turn. Set the same value on every rank; on a
-          partitioned communicator, initialization fails when ranks differ.
+          partitioned communicator, or an SPX communicator across hosts in one
+          scale-up domain, initialization fails when ranks differ.
       - | ``-1``: Size schedule, split above 64 MiB (default).
         | ``0``: Every role on all warps in turn.
         | ``1``: Concurrent roles.

@@ -8479,7 +8479,8 @@ TEST_F(GinMPIDeviceTests, ReduceScatter_Symmetric) {
       int algo = -1, proto = -1, nCh = -1;
       ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncReduceScatter, count, dt.type, ncclSum, dSend,
                                                      dRecv, /*graphCapturing=*/0, &algo, &proto, &nCh));
-      ASSERT_MPI_TRUE(algo == static_cast<int>(RCCL_SYMMETRIC) || algo == static_cast<int>(RCCL_SYMMETRIC_TDM));
+      ASSERT_MPI_TRUE(algo == static_cast<int>(RCCL_SYMMETRIC) || algo == static_cast<int>(RCCL_SYMMETRIC_TDM) ||
+                      algo == static_cast<int>(RCCL_SYMMETRIC_HIER));
 
       std::vector<uint8_t> hostSend(sendBytes);
       for (size_t j = 0; j < sendElems; j++)
@@ -8681,7 +8682,8 @@ TEST_F(GinMPIDeviceTests, ReduceScatter_RailA2AChunkRemainder) {
     int algo = -1, proto = -1, nCh = -1;
     ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncReduceScatter, count, ncclFloat32, ncclSum, dSend,
                                                    dRecv, /*graphCapturing=*/0, &algo, &proto, &nCh));
-    ASSERT_MPI_TRUE(algo == static_cast<int>(RCCL_SYMMETRIC) || algo == static_cast<int>(RCCL_SYMMETRIC_TDM));
+    ASSERT_MPI_TRUE(algo == static_cast<int>(RCCL_SYMMETRIC) || algo == static_cast<int>(RCCL_SYMMETRIC_TDM) ||
+                    algo == static_cast<int>(RCCL_SYMMETRIC_HIER));
     // The query initialized the symmetric state. Both vars came from the launch environment, so a mismatch
     // means the accumulator sizing or the CTA override changed and the counts above no longer test chunking.
     ASSERT_MPI_EQ(kAccumBytes, comm->symkState.kcomm.rsGinAccumBytesPerBlock);
