@@ -162,19 +162,18 @@ struct RaceWavefrontState : WavefrontState {
   // An inline image query takes a counter position only after execution succeeds.
   std::optional<amdgpu::WaitCounterType> image_query_counter;
 
-  /// Register hazards found for the instruction the wave is executing. They are
-  /// reported together after it executes, so one missing wait produces one
-  /// report per instruction rather than one per register. Hazards found after
-  /// the instruction finishes are reported at once.
-  std::vector<amdgpu::RegisterHazardObservation> register_hazards;
-  /// The PC of the instruction the wave last finished, until it starts another.
-  std::optional<uint64_t> finished_pc;
+  /// Register hazards of the instruction the wave is executing, one report per
+  /// access direction. Reads and writes can alternate, as in v_swaprel_b32,
+  /// and an image instruction's data or feedback is checked after it executes.
+  std::vector<amdgpu::RegisterHazardObservation> register_reads;
+  std::vector<amdgpu::RegisterHazardObservation> register_writes;
 };
 
 class RaceDetectorPlugin : public ExecutionPlugin,
                            public AmdgpuTrapEntryObserver,
                            public AmdgpuImplicitMemoryWaitObserver,
                            public AmdgpuRegisterHazardObserver,
+                           public AmdgpuImageFeedbackObserver,
                            public AmdgpuRoutedMemoryIssueObserver,
                            public AmdgpuMixedFlatLdsObserver,
                            public AmdgpuMemoryCancellationObserver {
@@ -213,6 +212,7 @@ public:
 
   void onAmdgpuRegisterHazard(const amdgpu::RegisterHazardObservation &hazard,
                               const amdgpu::Wavefront &wf) override;
+  void onAmdgpuImageFeedbackQualified(const Instruction &inst, amdgpu::Wavefront &wf) override;
   void onAmdgpuMixedFlatLdsAccess(const Instruction &inst, amdgpu::Wavefront &wf) override;
   void onAmdgpuMemoryAccessCancelled(const Instruction &inst, amdgpu::Wavefront &wf) override;
   void onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIssue &access, const Instruction &inst,
@@ -297,8 +297,9 @@ private:
     return wf.has_plugin_state(slot_index()) ? get_state(wf)->race_state.get() : nullptr;
   }
   void release_wave_state(amdgpu::Wavefront &wf) { wf.clear_plugin_state(slot_index()); }
-  /// Report the register hazards collected for the wave's current instruction.
-  void flushRegisterHazards(const amdgpu::Wavefront &wf);
+  /// Report and clear the register hazards collected in `pending`.
+  void flushRegisterHazards(const amdgpu::Wavefront &wf,
+                            std::vector<amdgpu::RegisterHazardObservation> &pending);
 
   // The caller holds report_mutex_ while emitting a record and updating the totals.
   void writeReport(uint32_t dispatch, const DispatchReports &reports, std::string_view space,

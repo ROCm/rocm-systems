@@ -6,6 +6,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
+#include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
 
@@ -476,6 +477,26 @@ TEST_F(Gfx1250RegisterCapacityTest, MixedFlatAdvancesLoadcnt) {
   EXPECT_FALSE(vgpr_read(0));
 }
 
+TEST_F(Gfx1250RegisterCapacityTest, SwapGroupsInterleavedReadsAndWrites) {
+  vmem_load(2);
+  vmem_load(3);
+  program.emit(cdna5::build_vop1(cdna5::kVSwaprelB32Vop1, {.src0 = 258, .vdst = 3}));
+  program.emit(cdna5::build_sopp(cdna5::kSEndpgmSopp));
+  harness.run(program.words, 32, 32);
+  const auto output = reports(harness.sink->str());
+  ASSERT_EQ(output.size(), 2u) << harness.sink->str();
+  EXPECT_EQ(output[0].fields.at("access"), "read");
+  EXPECT_EQ(output[0].fields.at("registers"), "v2,v3");
+  EXPECT_EQ(output[1].fields.at("access"), "write");
+  EXPECT_EQ(output[1].fields.at("registers"), "v3,v2");
+  for (const Report &report : output) {
+    EXPECT_EQ(report.fields.at("reg"), "3");
+    EXPECT_EQ(report.fields.at("required_wait"), "0");
+    EXPECT_NE(report.trace.find("    v2: result at PC 0x1044, loadcnt <= 1\n"), std::string::npos)
+        << report.trace;
+  }
+}
+
 TEST_F(Gfx1250RegisterCapacityTest, MixedFlatResultNeedsBothWaitsWhenReadingBothLanes) {
   flat_load(/*vgpr=*/2, FlatRoute::Mixed);
   wait_loadcnt(0);
@@ -746,9 +767,8 @@ TEST(RegisterHazardPluginTest, CompletedDispatchReleasesOnlyItsOwnReportSites) {
   DiagnosticHarness harness;
   ASSERT_NO_FATAL_FAILURE(harness.initialize());
   auto &group = *harness.fixture.plugin_group_;
-  // The waves have moved past the consumer at 0x200, so each finding is reported at once.
-  auto *first = harness.fixture.cu()->dispatch_wf(0, 0x300, 104, 256);
-  auto *other = harness.fixture.cu()->dispatch_wf(1, 0x300, 104, 256);
+  auto *first = harness.fixture.cu()->dispatch_wf(0, 0x200, 104, 256);
+  auto *other = harness.fixture.cu()->dispatch_wf(1, 0x200, 104, 256);
   ASSERT_NE(first, nullptr);
   ASSERT_NE(other, nullptr);
   ASSERT_NE(first, other);
@@ -773,15 +793,19 @@ TEST(RegisterHazardPluginTest, CompletedDispatchReleasesOnlyItsOwnReportSites) {
                                           0,
                                           std::nullopt,
                                           std::nullopt};
+  const auto observe = [&](Wavefront &wave) {
+    group.onAmdgpuRegisterHazard(finding, wave);
+    group.onAmdgpuAfterExecuteInstruction(wave.pc, Instruction("consumer", nullptr), wave);
+  };
   begin_dispatch(*first, 1, "first");
   begin_dispatch(*other, 2, "other");
-  group.onAmdgpuRegisterHazard(finding, *first);
-  group.onAmdgpuRegisterHazard(finding, *other);
+  observe(*first);
+  observe(*other);
   group.onAmdgpuWavefrontHalted(*first);
   group.onAmdgpuDispatchExecutionEnd(1);
   begin_dispatch(*first, 1, "reused");
-  group.onAmdgpuRegisterHazard(finding, *other);
-  group.onAmdgpuRegisterHazard(finding, *first);
+  observe(*other);
+  observe(*first);
   const auto output = reports(harness.sink->str());
   ASSERT_EQ(output.size(), 3u) << harness.sink->str();
   EXPECT_EQ(output[0].fields.at("kernel"), "first");
@@ -841,6 +865,8 @@ TEST(RegisterHazardPluginTest, MissingEvidenceKeepsFindingAndLogicalWaveContext)
                                          std::nullopt,
                                          std::nullopt};
   h.fixture.plugin_group_->onAmdgpuRegisterHazard(hazard, *wave);
+  h.fixture.plugin_group_->onAmdgpuAfterExecuteInstruction(wave->pc,
+                                                           Instruction("consumer", nullptr), *wave);
   const auto output = reports(h.sink->str());
   ASSERT_EQ(output.size(), 1u);
   EXPECT_EQ(output[0].fields.at("kernel"), "racy_kernel");
@@ -916,8 +942,7 @@ TEST(RegisterHazardPluginTest, GroupedReportsNameSpecialRegisters) {
 TEST(RegisterHazardPluginTest, FailedDisassemblyDoesNotSuppressAnotherObservation) {
   DiagnosticHarness harness;
   ASSERT_NO_FATAL_FAILURE(harness.initialize("cdna5"));
-  // The wave has moved past the consumer at 0x200, so each finding is reported at once.
-  auto *wave = harness.fixture.cu()->dispatch_wf(0, 0x300, 128, 256, 32);
+  auto *wave = harness.fixture.cu()->dispatch_wf(0, 0x200, 128, 256, 32);
   ASSERT_NE(wave, nullptr);
   std::array waves{wave};
   harness.fixture.plugin_group_->onAmdgpuWorkgroupDispatched(0, 0, 256, 128, waves);
@@ -934,11 +959,15 @@ TEST(RegisterHazardPluginTest, FailedDisassemblyDoesNotSuppressAnotherObservatio
                                    InstructionSnapshot{0x100, std::span(load).first(1)},
                                    std::nullopt};
   harness.fixture.plugin_group_->onAmdgpuRegisterHazard(hazard, *wave);
+  harness.fixture.plugin_group_->onAmdgpuAfterExecuteInstruction(
+      wave->pc, Instruction("consumer", nullptr), *wave);
   EXPECT_EQ(wave->instruction_execution_error(), InstructionExecutionError::PluginFailure);
   EXPECT_TRUE(reports(harness.sink->str()).empty());
   wave->clear_instruction_execution_error();
   hazard.producer_instruction.emplace(0x100, load);
   harness.fixture.plugin_group_->onAmdgpuRegisterHazard(hazard, *wave);
+  harness.fixture.plugin_group_->onAmdgpuAfterExecuteInstruction(
+      wave->pc, Instruction("consumer", nullptr), *wave);
   EXPECT_EQ(reports(harness.sink->str()).size(), 1u);
 }
 

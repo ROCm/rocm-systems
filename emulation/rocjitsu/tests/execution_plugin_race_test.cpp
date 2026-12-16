@@ -14606,6 +14606,23 @@ TEST(RaceDetectorPluginTest, Gfx11ImageCountersRetireInOrderAcrossWritebackClass
         ASSERT_NO_FATAL_FAILURE(wait(0));
       }
     }
+    // The sample always writes v8, but only a warning writes feedback to v10.
+    for (const bool warning : {false, true}) {
+      wf->debug_write_vgpr(2, 0, std::bit_cast<uint32_t>(warning ? 0.0f : 2.0f));
+      ASSERT_NO_FATAL_FAILURE(issue(image(rdna3_5::kImageLoadMimg, 8)));
+      ASSERT_NO_FATAL_FAILURE(issue(image(rdna3_5::kImageLoadMimg, 10)));
+      const size_t start = sink.str().size();
+      ASSERT_NO_FATAL_FAILURE(issue(
+          rdna3_5::build_mimg(rdna3_5::kImageSampleLMimg,
+                              {.dim = 1, .dmask = 7, .d16 = 1, .vdata = 8, .lwe = 1, .ssamp = 2})));
+      const std::string report = sink.str().substr(start);
+      EXPECT_NE(report.find(warning ? " registers=v8,v10" : " registers=v8\n"), std::string::npos)
+          << report;
+      EXPECT_NE(report.find(warning ? " required_wait=0 " : " required_wait=1 "), std::string::npos)
+          << report;
+      EXPECT_EQ(report.find("RACE ", 1), std::string::npos) << report;
+      ASSERT_NO_FATAL_FAILURE(wait(0));
+    }
     wf->halt();
   }
 }
