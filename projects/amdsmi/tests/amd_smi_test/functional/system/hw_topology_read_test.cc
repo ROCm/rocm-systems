@@ -99,6 +99,15 @@ void TestHWTopologyRead::Run(void) {
     if (null_hops_status == AMDSMI_STATUS_SUCCESS) {
       EXPECT_EQ(null_type, type_with_hops);
     }
+    // A GPU to itself is INTERNAL with no hops and no weight.
+    EXPECT_EQ(with_hops_status, AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(type_with_hops, AMDSMI_LINK_TYPE_INTERNAL);
+    EXPECT_EQ(hops_with_type, 0u);
+    uint64_t self_weight = UINT64_MAX;
+    const auto self_weight_status =
+        amdsmi_topo_get_link_weight(processor_handles_[0], processor_handles_[0], &self_weight);
+    EXPECT_EQ(self_weight_status, AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(self_weight, 0u);
     ASSERT_EQ(amdsmi_topo_get_link_type(processor_handles_[0], processor_handles_[0], &null_hops,
                                         nullptr),
               AMDSMI_STATUS_INVAL);

@@ -46,7 +46,7 @@ TEST(Mullit, Gfx10PlainStrictStatusPreservesSeed) {
     for (auto policy : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
                         RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       auto flags = policy | RJ_INTERNAL_ARITH_FP_IEEE_MODE | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
-      ASSERT_EQ(call(flags, 1ULL << 63, 0, &dp, &ap, &bp, &cp, &sticky), RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(call(flags, 1ULL << 63, 0, dp, ap, bp, cp, &sticky), RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(d[63], 0x7f800000u);
       EXPECT_EQ(d[0], 0xdeadbeefu);
       EXPECT_EQ(sticky, 0x55u);
@@ -95,8 +95,8 @@ TEST(GraphicsMullit, GuestMode) {
           r.v[1][0] = sample.b;
           r.v[2][0] = sample.c;
           uint32_t status = 0x80000000U;
-          ASSERT_EQ(call(cpu | semantics | sample.fp, 1, sample.modifiers, r.v + 3, r.v, r.v + 1,
-                         r.v + 2, &status),
+          ASSERT_EQ(call(cpu | semantics | sample.fp, 1, sample.modifiers, r.v[3], r.v[0], r.v[1],
+                         r.v[2], &status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(r.v[3][0], sample.expected);
           EXPECT_EQ(status, 0x80000000U);

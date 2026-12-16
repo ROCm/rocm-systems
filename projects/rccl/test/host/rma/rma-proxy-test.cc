@@ -174,6 +174,9 @@ struct FakeRma {
     std::vector<int> createPeers;
     int              ndev            = 2;
     int              listenCalls     = 0;
+    // What the last connect was handed; connect then fails, so ConnectOnce stops before its progress thread.
+    int                connectCalls     = 0;
+    volatile uint32_t* connectAbortFlag = nullptr;
 
     const Registration* find(const void* addr) const {
         for (const auto& r : regs) {
@@ -202,6 +205,7 @@ struct FakeRma {
         ncclRma_t v{};
         v.devices        = &FakeRma::TrampDevices;
         v.listen         = &FakeRma::TrampListen;
+        v.connect        = &FakeRma::TrampConnect;
         v.createContext  = &FakeRma::TrampCreateContext;
         v.regMrSym       = &FakeRma::TrampRegMrSym;
         v.regMrSymDmaBuf = &FakeRma::TrampRegMrSymDmaBuf;
@@ -228,6 +232,13 @@ private:
     static ncclResult_t TrampListen(void*, int, void*, void**) {
         if (current) ++current->listenCalls;
         return ncclSuccess;
+    }
+    static ncclResult_t TrampConnect(void*, void**, int, int, void*, void**, volatile uint32_t* abortFlag) {
+        if (current) {
+            ++current->connectCalls;
+            current->connectAbortFlag = abortFlag;
+        }
+        return ncclSystemError;
     }
     static ncclResult_t TrampCreateContext(void* collComm, ncclRmaConfig_t* config, void** rmaCtx) {
         FakeRma* rma      = Rma(collComm);
@@ -819,6 +830,25 @@ TEST_F(RmaProxyAllocGraphTest, ConnectOnce_PeerWithNoUsableNicRejectsAfterAllGat
     EXPECT_EQ(0, rmaNet_.listenCalls);
     EXPECT_FALSE(comm_->rmaState.rmaProxyState.connected);
     EXPECT_FALSE(comm_->globalRmaProxySupport);
+}
+
+// The RMA plugin's connect gets the comm's abort flag, so ncclCommAbort can interrupt a blocked handshake.
+TEST_F(RmaProxyAllocGraphTest, ConnectOnce_HandsTheCommAbortFlagToConnect) {
+    uint32_t abortFlag = 0;
+    uint32_t* const savedAbortFlag = comm_->abortFlag;
+    comm_->abortFlag = &abortFlag;
+    comm_->rank   = 0;
+    comm_->nRanks = 2;
+    comm_->rmaState.rmaProxyState.connected = false;
+    g_localRmaDevCount   = 1;
+    g_rmaAllGatherNRanks = 2;
+    g_peerRmaCommCount   = 1;
+
+    EXPECT_EQ(ncclSystemError, ncclRmaProxyConnectOnce(comm_.get()));
+    EXPECT_EQ(1, rmaNet_.connectCalls);
+    EXPECT_EQ(&abortFlag, rmaNet_.connectAbortFlag);
+    EXPECT_FALSE(comm_->rmaState.rmaProxyState.connected);
+    comm_->abortFlag = savedAbortFlag;
 }
 
 // ---------------------------------------------------------------------------

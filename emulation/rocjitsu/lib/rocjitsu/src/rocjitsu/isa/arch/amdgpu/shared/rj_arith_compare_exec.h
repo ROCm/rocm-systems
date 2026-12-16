@@ -14,10 +14,10 @@
 #include <cstdint>
 
 namespace rocjitsu::amdgpu::arith {
-using Compare32Function = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *, const uint32_t *const *,
-                                  const uint32_t *const *);
-using Compare64Function = int (*)(uint64_t, uint64_t, uint64_t, uint64_t *, const uint32_t *const *,
-                                  const uint32_t *const *);
+using Compare32Function = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *, const uint32_t *,
+                                  const uint32_t *);
+using Compare64Function = int (*)(uint64_t, uint64_t, uint64_t, uint64_t *, const uint32_t *,
+                                  const uint32_t *);
 
 // Keep observed source views alive through the call. Constant predicates and
 // empty EXEC do not observe inputs; rj-arith still validates flags in those cases.
@@ -37,7 +37,7 @@ inline int with_compare_inputs(Wavefront &wave, uint64_t exec_mask, const Operan
       return invoke(a.data.data(), b.data.data());
     } else {
       VectorInput32 b(registers, wave, source_b, exec_mask);
-      return invoke(a.data.data(), &b.data);
+      return invoke(a.data.data(), b.data);
     }
   } else {
     VectorInput32 a(registers, wave, source_a, exec_mask,
@@ -45,7 +45,7 @@ inline int with_compare_inputs(Wavefront &wave, uint64_t exec_mask, const Operan
     VectorInput32 b(registers, wave, source_b, exec_mask,
                     SecondBits == 16 ? (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 0xC : 0x3)
                                      : 0xF);
-    return invoke(&a.data, &b.data);
+    return invoke(a.data, b.data);
   }
 }
 
@@ -54,12 +54,12 @@ inline int with_compare_inputs(Wavefront &wave, uint64_t exec_mask, const Operan
 // still produces a zero mask; constant predicates never observe source registers.
 // CLASS predicates use a one-word class mask even when A spans two VGPRs.
 template <unsigned Bits, unsigned SecondBits = Bits, typename Commit>
-inline void execute_compare(Wavefront &wave, Compare32Function wave32, Compare64Function wave64,
-                            uint64_t flags, uint64_t modifiers, const Operand &source_a,
-                            const Operand &source_b, bool constant, Commit commit) {
+inline void execute_compare(Wavefront &wave, auto wave32, auto wave64, uint64_t flags,
+                            uint64_t modifiers, const Operand &source_a, const Operand &source_b,
+                            bool constant, Commit commit) {
   const uint64_t exec_mask = wave.exec() & (wave.wf_size() == 32 ? 0xffffffffULL : ~0ULL);
   uint64_t result = 0;
-  auto invoke = [&](const uint32_t *const *a, const uint32_t *const *b) {
+  auto invoke = [&](auto a, auto b) {
     if (wave.wf_size() == 64) {
       return wave64(flags, exec_mask, modifiers, &result, a, b);
     }
@@ -95,8 +95,8 @@ inline void execute_routed_class(Wavefront &wave, Compare32Function wave32,
   uint32_t lo = 0;
   uint64_t mask = 0;
   const int rc = wave.wf_size() == 32
-                     ? wave32(flags, uint32_t(wave.exec()), mode, &lo, &a.data, &b.data)
-                     : wave64(flags, wave.exec(), mode, &mask, &a.data, &b.data);
+                     ? wave32(flags, uint32_t(wave.exec()), mode, &lo, a.data, b.data)
+                     : wave64(flags, wave.exec(), mode, &mask, a.data, b.data);
   if (rc != RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -155,12 +155,10 @@ inline void execute_sdwa_class(const Inst &inst, Wavefront &wave, Compare32Funct
                        bytes(inst.sdwa_src1_sel_, false, false), commit);
 }
 
-using FloatCompare32Function = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *,
-                                       const uint32_t *const *, const uint32_t *const *,
-                                       uint32_t *);
-using FloatCompare64Function = int (*)(uint64_t, uint64_t, uint64_t, uint64_t *,
-                                       const uint32_t *const *, const uint32_t *const *,
-                                       uint32_t *);
+using FloatCompare32Function = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *, const uint32_t *,
+                                       const uint32_t *, uint32_t *);
+using FloatCompare64Function = int (*)(uint64_t, uint64_t, uint64_t, uint64_t *, const uint32_t *,
+                                       const uint32_t *, uint32_t *);
 
 // CDNA3/CDNA4 (gfx942/gfx950) constant predicates (F/TRU) read operands when reporting TRAPSTS
 // with DX10_CLAMP == 0.
@@ -174,11 +172,10 @@ inline bool gfx950_constant_compare_reads_inputs(uint64_t flags, bool dx10_clamp
 // Gfx12 observes full EXEC for its signaling policy; older targets may limit
 // source reads to the lanes admitted by DPP.
 template <unsigned Bits, bool Gfx10Signaling = false, typename Commit>
-inline void execute_float_compare(Wavefront &wave, FloatCompare32Function wave32,
-                                  FloatCompare64Function wave64, uint64_t flags, uint64_t modifiers,
-                                  const Operand &source_a, const Operand &source_b, bool constant,
-                                  Commit commit, uint64_t exec_mask = ~0ULL,
-                                  bool observe_full_exec = true) {
+inline void execute_float_compare(Wavefront &wave, auto wave32, auto wave64, uint64_t flags,
+                                  uint64_t modifiers, const Operand &source_a,
+                                  const Operand &source_b, bool constant, Commit commit,
+                                  uint64_t exec_mask = ~0ULL, bool observe_full_exec = true) {
   const uint32_t denorm = Bits == 32 ? wave.fp_denorm_mode_f32() : wave.fp_denorm_mode_f16_f64();
   if (!(denorm & 1)) {
     flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
@@ -189,7 +186,7 @@ inline void execute_float_compare(Wavefront &wave, FloatCompare32Function wave32
   exec_mask &= wave.exec() & (wave.wf_size() == 32 ? 0xffffffffULL : ~0ULL);
   uint64_t result = 0;
   uint32_t causes = 0;
-  auto invoke = [&](const uint32_t *const *a, const uint32_t *const *b) {
+  auto invoke = [&](auto a, auto b) {
     uint32_t *state = &causes;
     // Arithmetic/status policy stays in the selected library entry point.
     if (wave.wf_size() == 64) {
@@ -243,10 +240,10 @@ inline void execute_routed_float_compare(Wavefront &wave, FloatCompare32Function
   uint64_t result = 0;
   int status;
   if (wave.wf_size() == 64) {
-    status = wave64(flags, exec, modifiers, &result, &a.data, &b.data, &causes);
+    status = wave64(flags, exec, modifiers, &result, a.data, b.data, &causes);
   } else {
     uint32_t result32;
-    status = wave32(flags, uint32_t(exec), modifiers, &result32, &a.data, &b.data, &causes);
+    status = wave32(flags, uint32_t(exec), modifiers, &result32, a.data, b.data, &causes);
     if (status == RJ_INTERNAL_ARITH_SUCCESS)
       result = result32;
   }
@@ -319,15 +316,17 @@ inline void execute_sdwa_float_compare(const Inst &inst, Wavefront &wave,
 // Execute a Wave64-only predicate. Unsupported test-CU wave sizes fail before
 // source observation or mask/status commits; ordinary Wave32 bridges are unaffected.
 template <unsigned Bits, typename Commit>
-inline void execute_float_compare_wave64(Wavefront &wave, FloatCompare64Function function,
-                                         uint64_t flags, uint64_t modifiers,
-                                         const Operand &source_a, const Operand &source_b,
-                                         bool constant, Commit commit, uint64_t exec_mask) {
+inline void execute_float_compare_wave64(Wavefront &wave, auto function, uint64_t flags,
+                                         uint64_t modifiers, const Operand &source_a,
+                                         const Operand &source_b, bool constant, Commit commit,
+                                         uint64_t exec_mask) {
   if (wave.wf_size() != 64) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  execute_float_compare<Bits>(wave, nullptr, function, flags, modifiers, source_a, source_b,
+  using Source = std::conditional_t<Bits == 64, const uint32_t *const *, const uint32_t *>;
+  using Wave32 = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *, Source, Source, uint32_t *);
+  execute_float_compare<Bits>(wave, Wave32{}, function, flags, modifiers, source_a, source_b,
                               constant, commit, exec_mask);
 }
 } // namespace rocjitsu::amdgpu::arith

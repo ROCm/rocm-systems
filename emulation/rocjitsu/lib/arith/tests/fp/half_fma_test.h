@@ -76,9 +76,8 @@ void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
   static_assert(Lanes == 32 || Lanes == 64);
   const uint64_t clamp =
       Packed && !Accumulate ? RJ_INTERNAL_ARITH_PK_CLAMP : RJ_INTERNAL_ARITH_ALU_CLAMP;
-  auto call = [&](uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-                  const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
-                  uint32_t *fp_status) {
+  auto call = [&](uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *d,
+                  const uint32_t *a, const uint32_t *b, const uint32_t *c, uint32_t *fp_status) {
     if constexpr (Accumulate) {
       return entry_point(flags, exec_mask, instruction_flags, d, a, b, fp_status);
     } else {
@@ -128,7 +127,7 @@ void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
         r.v[4][lane] = 0x46004500U;
       }
       ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, ~Mask(0),
-                     RJ_INTERNAL_ARITH_PK_NEG_HI_A, r.v + 6, r.v, r.v + 2, r.v + 4, nullptr),
+                     RJ_INTERNAL_ARITH_PK_NEG_HI_A, r.v[6], r.v[0], r.v[2], r.v[4], nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < Lanes; ++lane) {
         EXPECT_EQ(r.v[6][lane], 0xc0004800U) << cpu << '/' << lane;
@@ -146,8 +145,8 @@ void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
         r.v[4][0] = 0x46004500U;
         r.v[6][0] = 0x12340000U;
         ASSERT_EQ(call(cpu | semantics, Mask(1),
-                       RJ_INTERNAL_ARITH_ALU_HIGH_B | RJ_INTERNAL_ARITH_ALU_HIGH_C, r.v + 6, r.v,
-                       r.v + 2, r.v + 4, nullptr),
+                       RJ_INTERNAL_ARITH_ALU_HIGH_B | RJ_INTERNAL_ARITH_ALU_HIGH_C, r.v[6], r.v[0],
+                       r.v[2], r.v[4], nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(r.v[6][0], 0x12344900U);
       }
@@ -160,8 +159,8 @@ void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
         Mask exec_mask = ~Mask(0);
         uint32_t fp_status = 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0;
 
-        int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v, r.v + 2,
-                          r.v + 4, &fp_status);
+        int result = call(flags, exec_mask, instruction_flags, r.v[aliasing_offset], r.v[0], r.v[2],
+                          r.v[4], &fp_status);
         r.expect_preserved(input, 0, 0);
         EXPECT_EQ(fp_status, 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0);
         EXPECT_EQ(call(flags, exec_mask, instruction_flags, nullptr, nullptr, nullptr, nullptr,
@@ -221,7 +220,7 @@ void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
         r.v[4][0] = 0x46004500U;
         uint32_t status = 0;
         ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, Mask(1),
-                       RJ_INTERNAL_ARITH_PK_LO_A_HIGH, r.v + destination, r.v, r.v + 2, r.v + 4,
+                       RJ_INTERNAL_ARITH_PK_LO_A_HIGH, r.v[destination], r.v[0], r.v[2], r.v[4],
                        &status),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(r.v[destination][0], 0x4b004980U);
@@ -243,8 +242,8 @@ void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
             uint64_t flags = cpu | semantics;
             uint32_t fp_status = 0x80000000U;
 
-            int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v,
-                              r.v + 2, r.v + 4, &fp_status);
+            int result = call(flags, exec_mask, instruction_flags, r.v[aliasing_offset], r.v[0],
+                              r.v[2], r.v[4], &fp_status);
             if (!gfx12 &&
                 semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
@@ -299,7 +298,7 @@ void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
           r.v[4][lane] = r.v[6][lane] = 0;
           uint32_t status = 0x80000000U;
           ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                         Mask(1) << lane, 0, r.v + 6, r.v, r.v + 2, r.v + 4, &status),
+                         Mask(1) << lane, 0, r.v[6], r.v[0], r.v[2], r.v[4], &status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(status, 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_INVALID |
                                 (low_overflow ? RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW |
@@ -327,7 +326,7 @@ void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
           Mask exec_mask = Mask(1) << lane;
           uint32_t fp_status = 0x80000000U;
           ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                         exec_mask, instruction_flags, r.v + 6, r.v, r.v + 2, r.v + 4, &fp_status),
+                         exec_mask, instruction_flags, r.v[6], r.v[0], r.v[2], r.v[4], &fp_status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           uint32_t causes = instruction_flags ? 0 : test.causes;
           EXPECT_EQ(fp_status, 0x80000000U | causes);
@@ -337,13 +336,13 @@ void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
             rocjitsu::arith::test::write_fp(r.v + (Accumulate ? 6 : 4), lane, 16, test.c, part);
           }
           ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                         exec_mask, instruction_flags, r.v + 6, r.v, r.v + 2, r.v + 4, &fp_status),
+                         exec_mask, instruction_flags, r.v[6], r.v[0], r.v[2], r.v[4], &fp_status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(fp_status, 0x40000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0 | causes);
           Registers before = r;
           exec_mask = 0;
           ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                         exec_mask, instruction_flags, r.v + 6, r.v, r.v + 2, r.v + 4, &fp_status),
+                         exec_mask, instruction_flags, r.v[6], r.v[0], r.v[2], r.v[4], &fp_status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           r.expect_preserved(before, 0, 0);
           EXPECT_EQ(fp_status, 0x40000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0 | causes);

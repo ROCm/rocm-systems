@@ -68,7 +68,7 @@ template <int Lanes, bool Bf16, typename Call> void check_half_dot_simd(Call cal
             [&](Registers<4, Lanes> &r, WaveMask<Lanes> mask) {
               uint32_t status = 0x80000055U;
               ASSERT_EQ(
-                  call(flags, mask, instruction_flags, r.v + 3, r.v, r.v + 1, r.v + 2, &status),
+                  call(flags, mask, instruction_flags, r.v[3], r.v[0], r.v[1], r.v[2], &status),
                   RJ_INTERNAL_ARITH_SUCCESS);
               EXPECT_EQ(status, 0x80000055U);
             },
@@ -78,8 +78,8 @@ template <int Lanes, bool Bf16, typename Call> void check_half_dot_simd(Call cal
             input,
             [&](Registers<4, Lanes> &r) {
               uint32_t status = 0x80000055U;
-              ASSERT_EQ(call(flags, ~WaveMask<Lanes>(0), instruction_flags, r.v + 3, r.v, r.v + 1,
-                             r.v + 2, &status),
+              ASSERT_EQ(call(flags, ~WaveMask<Lanes>(0), instruction_flags, r.v[3], r.v[0], r.v[1],
+                             r.v[2], &status),
                         RJ_INTERNAL_ARITH_SUCCESS);
             },
             {0, 1, 2}, /*destination=*/3, /*destination_count=*/1);
@@ -104,7 +104,7 @@ template <int Lanes, bool Bf16, bool Gfx11, typename Call> void check_half_dot(C
       }
       uint32_t status = 0x55;
       ASSERT_EQ(
-          call(cpu | semantics, ~WaveMask<Lanes>(0), 0, r.v + 2, r.v, r.v + 1, r.v + 2, &status),
+          call(cpu | semantics, ~WaveMask<Lanes>(0), 0, r.v[2], r.v[0], r.v[1], r.v[2], &status),
           RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(status, 0x55U);
       for (int lane = 0; lane < Lanes; ++lane) {
@@ -139,7 +139,7 @@ template <int Lanes, bool Bf16, bool Gfx11, typename Call> void check_half_dot(C
         uint32_t status = 0x55;
         SCOPED_TRACE(::testing::Message() << cpu << '/' << c.a << '/' << c.b << '/' << c.c);
         ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, ~WaveMask<Lanes>(0), 0,
-                       r.v + 3, r.v, r.v + 1, r.v + 2, &status),
+                       r.v[3], r.v[0], r.v[1], r.v[2], &status),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < Lanes; ++lane) {
           EXPECT_EQ(r.v[3][lane], 0xa5a50000U | c.expected);
@@ -254,15 +254,15 @@ template <int Lanes, bool Bf16, typename Call> void check_half_dot_exact_simd(Ca
       auto reference = input;
       uint32_t status = 0x80000055U;
       ASSERT_EQ((invoke_dot<false, true>(call, flags, exec_mask, instruction_flags,
-                                         reference.v + aliasing_offset, reference.v,
-                                         reference.v + 1, reference.v + 2, &status)),
+                                         reference.v[aliasing_offset], reference.v[0],
+                                         reference.v[1], reference.v[2], &status)),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (uint64_t cpu : cpus) {
         auto actual = input;
         SCOPED_TRACE(::testing::Message() << scenario << '/' << cpu << '/' << overflow);
         ASSERT_EQ((invoke_dot<false, true>(call, cpu | flags, exec_mask, instruction_flags,
-                                           actual.v + aliasing_offset, actual.v, actual.v + 1,
-                                           actual.v + 2, &status)),
+                                           actual.v[aliasing_offset], actual.v[0], actual.v[1],
+                                           actual.v[2], &status)),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < Lanes; ++lane) {
           ASSERT_EQ(actual.v[aliasing_offset][lane], reference.v[aliasing_offset][lane]) << lane;

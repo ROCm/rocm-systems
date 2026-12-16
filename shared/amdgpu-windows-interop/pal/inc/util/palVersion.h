@@ -42,13 +42,13 @@
 ///            backwards compatible code changes in PAL at build time (e.g. new output fields, enums).
 ///
 /// @ingroup LibInit
-#define PAL_INTERFACE_MAJOR_VERSION 1018
+#define PAL_INTERFACE_MAJOR_VERSION 1032
 
 /// Minimum major interface version. This is the minimum interface version PAL supports in order to support backward
 /// compatibility. When it is equal to PAL_INTERFACE_MAJOR_VERSION, only the latest interface version is supported.
 ///
 /// @ingroup LibInit
-#define PAL_MINIMUM_INTERFACE_MAJOR_VERSION 948
+#define PAL_MINIMUM_INTERFACE_MAJOR_VERSION 954
 
 /// Minimum supported major interface version for devdriver library. This is the minimum interface version of the
 /// devdriver library that PAL is backwards compatible to.

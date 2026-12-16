@@ -75,8 +75,8 @@ namespace {
 // Evaluate an FP16 interpolation stage for the selected lanes. Reject invalid controls before
 // changing outputs.
 template <bool P2, bool Rtz>
-int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
-        const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
+int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a,
+        const uint32_t *b, const uint32_t *c) {
   const uint32_t known = RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_NEG_B |
                          RJ_INTERNAL_ARITH_ALU_NEG_C | RJ_INTERNAL_ARITH_ALU_CLAMP |
                          RJ_INTERNAL_ARITH_ALU_HIGH_A |
@@ -100,15 +100,13 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (!rocjitsu::arith::is_exact(flags) &&
       rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
-    rocjitsu::arith::interp16_loose_x86_64_v4<P2, Rtz>(flags, exec_mask, mode, d[0], a[0], b[0],
-                                                       c[0]);
+    rocjitsu::arith::interp16_loose_x86_64_v4<P2, Rtz>(flags, exec_mask, mode, d, a, b, c);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
-    return guest(rocjitsu::arith::interp16_x86_64_v3<P2, Rtz>(flags, exec_mask, mode, d[0], a[0],
-                                                              b[0], c[0]));
+    return guest(rocjitsu::arith::interp16_x86_64_v3<P2, Rtz>(flags, exec_mask, mode, d, a, b, c));
   }
 #endif
   unsigned sa = mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0,
@@ -120,11 +118,11 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
     // remain per-lane.
     unsigned quad = lane & ~3u;
     uint32_t x = rocjitsu::arith::as_bits(
-                 rocjitsu::arith::f16_to_float(uint16_t(a[0][quad + (P2 ? 2 : 1)] >> sa))),
-             y = b[0][lane];
+                 rocjitsu::arith::f16_to_float(uint16_t(a[quad + (P2 ? 2 : 1)] >> sa))),
+             y = b[lane];
     uint32_t z =
-        P2 ? c[0][lane]
-           : rocjitsu::arith::as_bits(rocjitsu::arith::f16_to_float(uint16_t(c[0][quad] >> sc)));
+        P2 ? c[lane]
+           : rocjitsu::arith::as_bits(rocjitsu::arith::f16_to_float(uint16_t(c[quad] >> sc)));
     if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
       x ^= 0x80000000;
     }
@@ -164,7 +162,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
                 : rocjitsu::arith::mixed_fma_half_value(x, y, z, mode & RJ_INTERNAL_ARITH_ALU_CLAMP,
                                                         flags & RJ_INTERNAL_ARITH_FP16_OVFL);
       }
-      result[lane] = (d[0][lane] & ~(65535u << sd)) | (uint32_t(h) << sd);
+      result[lane] = (d[lane] & ~(65535u << sd)) | (uint32_t(h) << sd);
     } else {
       float value = Rtz && rocjitsu::arith::is_exact(flags)
                         ? rocjitsu::arith::interp16_rtz_float(x, y, z)
@@ -179,7 +177,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
   }
   for (int lane = 0; lane < 32; ++lane) {
     if ((exec_mask >> lane) & 1) {
-      d[0][lane] = result[lane];
+      d[lane] = result[lane];
     }
   }
   return RJ_INTERNAL_ARITH_SUCCESS;
@@ -188,8 +186,8 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
 // Evaluate an FP16 interpolation stage for Wave64. Reject invalid controls before changing
 // outputs.
 template <bool P2, bool Rtz>
-int run_wave64(uint64_t flags, uint64_t exec_mask, uint32_t mode, uint32_t *const *d,
-               const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
+int run_wave64(uint64_t flags, uint64_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a,
+               const uint32_t *b, const uint32_t *c) {
   // Validate before either Wave64 half can modify outputs, even when EXEC is empty.
   if (int error = run<P2, Rtz>(flags, 0, mode, nullptr, nullptr, nullptr, nullptr)) {
     return error;
@@ -200,10 +198,10 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint32_t mode, uint32_t *cons
 
   // Quad broadcasts never cross a 32-lane half.
   for (int half = 0; half < 2; ++half) {
-    uint32_t *dest = d[0] + half * 32;
-    const uint32_t *av = a[0] + half * 32, *bv = b[0] + half * 32, *cv = c[0] + half * 32;
+    uint32_t *dest = d + half * 32;
+    const uint32_t *av = a + half * 32, *bv = b + half * 32, *cv = c + half * 32;
     if (int error =
-            run<P2, Rtz>(flags, uint32_t(exec_mask >> (half * 32)), mode, &dest, &av, &bv, &cv)) {
+            run<P2, Rtz>(flags, uint32_t(exec_mask >> (half * 32)), mode, dest, av, bv, cv)) {
       return error;
     }
   }
@@ -214,9 +212,9 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint32_t mode, uint32_t *cons
 // Execute INTERP_P10_F16_F32 for the selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_interp_p10_f16_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
-                                               const uint32_t *const *c) {
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
+                                               const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -229,9 +227,9 @@ int rj_internal_arith_v_interp_p10_f16_f32_w32(uint64_t flags, uint32_t exec_mas
 // Execute INTERP_P2_F16_F32 for the selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_interp_p2_f16_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                              uint64_t instruction_flags, uint32_t *const *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
-                                              const uint32_t *const *c) {
+                                              uint64_t instruction_flags, uint32_t *d,
+                                              const uint32_t *a, const uint32_t *b,
+                                              const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -244,10 +242,9 @@ int rj_internal_arith_v_interp_p2_f16_f32_w32(uint64_t flags, uint32_t exec_mask
 // Execute INTERP_P10_RTZ_F16_F32 for the selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_interp_p10_rtz_f16_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                                   uint64_t instruction_flags, uint32_t *const *d,
-                                                   const uint32_t *const *a,
-                                                   const uint32_t *const *b,
-                                                   const uint32_t *const *c) {
+                                                   uint64_t instruction_flags, uint32_t *d,
+                                                   const uint32_t *a, const uint32_t *b,
+                                                   const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -260,10 +257,9 @@ int rj_internal_arith_v_interp_p10_rtz_f16_f32_w32(uint64_t flags, uint32_t exec
 // Execute INTERP_P2_RTZ_F16_F32 for the selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_interp_p2_rtz_f16_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b,
-                                                  const uint32_t *const *c) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
+                                                  const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -276,9 +272,9 @@ int rj_internal_arith_v_interp_p2_rtz_f16_f32_w32(uint64_t flags, uint32_t exec_
 // Execute INTERP_P10_F16_F32 for the selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_interp_p10_f16_f32_w64(uint64_t flags, uint64_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
-                                               const uint32_t *const *c) {
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
+                                               const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -291,9 +287,9 @@ int rj_internal_arith_v_interp_p10_f16_f32_w64(uint64_t flags, uint64_t exec_mas
 // Execute INTERP_P2_F16_F32 for the selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_interp_p2_f16_f32_w64(uint64_t flags, uint64_t exec_mask,
-                                              uint64_t instruction_flags, uint32_t *const *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
-                                              const uint32_t *const *c) {
+                                              uint64_t instruction_flags, uint32_t *d,
+                                              const uint32_t *a, const uint32_t *b,
+                                              const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -306,10 +302,9 @@ int rj_internal_arith_v_interp_p2_f16_f32_w64(uint64_t flags, uint64_t exec_mask
 // Execute INTERP_P10_RTZ_F16_F32 for the selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_interp_p10_rtz_f16_f32_w64(uint64_t flags, uint64_t exec_mask,
-                                                   uint64_t instruction_flags, uint32_t *const *d,
-                                                   const uint32_t *const *a,
-                                                   const uint32_t *const *b,
-                                                   const uint32_t *const *c) {
+                                                   uint64_t instruction_flags, uint32_t *d,
+                                                   const uint32_t *a, const uint32_t *b,
+                                                   const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -322,10 +317,9 @@ int rj_internal_arith_v_interp_p10_rtz_f16_f32_w64(uint64_t flags, uint64_t exec
 // Execute INTERP_P2_RTZ_F16_F32 for the selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_interp_p2_rtz_f16_f32_w64(uint64_t flags, uint64_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b,
-                                                  const uint32_t *const *c) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
+                                                  const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

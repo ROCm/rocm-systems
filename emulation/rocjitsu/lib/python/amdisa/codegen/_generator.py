@@ -2496,9 +2496,16 @@ class CodeGenerator:
                 '!valu_destinations_in_range(instruction, wf))\n'
                 '                return;'
             )
-        if arch in {'cdna2', 'cdna3', 'cdna4'}:
+        if arch in {'cdna2', 'cdna3', 'cdna4', 'cdna5'}:
+            # Returning atomics with invalid destinations still issue, but
+            # plugins must not observe active source lanes in the callback.
+            check_memory = (
+                'instruction.amdgpu_memory_kind() == amdgpu::MemoryKind::Atomic'
+                if arch == 'cdna5'
+                else 'instruction.is_memory_op()'
+            )
             destination_check += (
-                '\n              if (instruction.is_memory_op() && '
+                f'\n              if ({check_memory} && '
                 'wf.memory_destination_out_of_range(instruction)) [[unlikely]] {\n'
                 '                execute_with_empty_memory_mask(static_cast<Derived &>(instruction), wf);\n'
                 '                return;\n'
@@ -6733,14 +6740,17 @@ class CodeGenerator:
               controls |= uint64_t(scale1_inline_zero ? 0 : matrix_b_scale_fmt) << 10;
               controls |= uint64_t(matrix_a_scale & 1) << 12;
               controls |= uint64_t(matrix_b_scale & 1) << 13;
-              auto entry = wide ? (scale16 ? rj_internal_arith_v_wmma_scale16_f32_32x16x128_f4_w32
-                                           : rj_internal_arith_v_wmma_scale_f32_32x16x128_f4_w32)
-                                : (scale16 ? rj_internal_arith_v_wmma_scale16_f32_16x16x128_f8f6f4_w32
-                                           : rj_internal_arith_v_wmma_scale_f32_16x16x128_f8f6f4_w32);
               auto invoke = [&](uint64_t flags, uint64_t controls, uint32_t *const *d,
                                 const uint32_t *const *a, const uint32_t *const *b,
                                 const uint32_t *const *c) {
-                return entry(flags, controls, d, a, b, c, sa, sb);
+                if (scale16) {
+                  auto entry = wide ? rj_internal_arith_v_wmma_scale16_f32_32x16x128_f4_w32
+                                    : rj_internal_arith_v_wmma_scale16_f32_16x16x128_f8f6f4_w32;
+                  return entry(flags, controls, d, a, b, c, sa, sb);
+                }
+                auto entry = wide ? rj_internal_arith_v_wmma_scale_f32_32x16x128_f4_w32
+                                  : rj_internal_arith_v_wmma_scale_f32_16x16x128_f8f6f4_w32;
+                return entry(flags, controls, d, a, b, c, sa[0], sb[0]);
               };
               auto registers_for = [](uint32_t fmt) { return fmt < 2 ? 16u : fmt < 4 ? 12u : 8u; };
               if (wide) {
@@ -7942,7 +7952,7 @@ class CodeGenerator:
                 '  int32_t barrier_id = amdgpu::barrier_operand_id(source, source_is_m0);'
             )
             L.append(
-                f'  amdgpu::RegisterAccess(wf).write_scalar({dst_ops[0]}, wf.barrier_state(barrier_id));'
+                f'  amdgpu::RegisterAccess(wf).write_scalar({dst_ops[0]}, wf.read_barrier_state(barrier_id));'
             )
             return '\n'.join(L)
 

@@ -54,8 +54,8 @@ TEST(MathRcpIflagF32Gfx11, CapturedOmodWithIeeeClear) {
             for (int lane = 0; lane < 64; ++lane) {
               a[lane] = inputs[lane % 4];
             }
-            uint32_t *dest[] = {d};
-            const uint32_t *source[] = {a};
+            uint32_t *dest = d;
+            const uint32_t *source = a;
             // Translate the F32 denormal fields (the entry point takes no rounding control);
             // the capture leaves DX10_CLAMP and IEEE clear.
             const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
@@ -97,8 +97,8 @@ TEST(MathRcpIflagF32Gfx11, CapturedOmodIgnoredWithIeeeSet) {
             for (int lane = 0; lane < 64; ++lane) {
               a[lane] = inputs[lane % 4];
             }
-            uint32_t *dest[] = {d};
-            const uint32_t *source[] = {a};
+            uint32_t *dest = d;
+            const uint32_t *source = a;
             const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
                                    RJ_INTERNAL_ARITH_FP_IEEE_MODE |
                                    (m & 0x10 ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) |
@@ -129,22 +129,22 @@ TEST(MathRcpIflagF32Gfx11, EncodedOmodAndDppRowMaskSuppressIflag) {
         cpu | semantics | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF | RJ_INTERNAL_ARITH_FP_IEEE_MODE;
     // Zero row mask hides all destination writes. Quad-perm zero routes lane zero to itself.
     const uint64_t dpp = RJ_INTERNAL_ARITH_DPP16 | RJ_INTERNAL_ARITH_DPP_BANK_MASK;
-    ASSERT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32(flags, 1, dpp, &dest, &source, &state),
+    ASSERT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32(flags, 1, dpp, dest, source, &state),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(state, 0x80000001u);
     EXPECT_EQ(output[0], 0xdeadbeefu);
     ASSERT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32(flags, 1, dpp | RJ_INTERNAL_ARITH_DPP_ROW_MASK,
-                                                    &dest, &source, &state),
+                                                    dest, source, &state),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(state, 0x80000041u);
     state = 0x80000001u;
-    ASSERT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32(flags, 1, RJ_INTERNAL_ARITH_ALU_OMOD_2, &dest,
-                                                    &source, &state),
+    ASSERT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32(flags, 1, RJ_INTERNAL_ARITH_ALU_OMOD_2, dest,
+                                                    source, &state),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(state, 0x80000001u);
     EXPECT_EQ(output[0], 0xff800000u);
     ASSERT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32(flags & ~RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF, 1,
-                                                    0, &dest, &source, &state),
+                                                    0, dest, source, &state),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(state, 0x80000001u);
   }
@@ -171,7 +171,7 @@ TEST(MathRcpIflagF32, Dpp16UsesOriginalExecAndQualifyingDestinations) {
             const uint64_t modifiers = route | (fi ? RJ_INTERNAL_ARITH_DPP_FI : 0) |
                                        (bc ? RJ_INTERNAL_ARITH_DPP_BOUND_CTRL : 0);
             ASSERT_EQ(call(flags | (gfx12 ? 0 : RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF), exec,
-                           modifiers, &d, &a, &state),
+                           modifiers, d, a, &state),
                       RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(regs[src], 0x40000000u);
             EXPECT_EQ(regs[dst], active || fi ? 0x3f000000u : bc ? 0x7f800000u : 0u);
@@ -204,8 +204,8 @@ TEST(MathRcpIflagF32Gfx10, BestEffortUsesRdnaModel) {
         uint32_t a[64], d[64], status = 0x80u;
         std::fill_n(a, 64, 0x40000000u);
         std::fill_n(d, 64, 0xdeadbeefu);
-        uint32_t *dest[] = {d};
-        const uint32_t *source[] = {a};
+        uint32_t *dest = d;
+        const uint32_t *source = a;
         const uint64_t flags = cpu | c.semantics | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
         ASSERT_EQ(wide ? rj_internal_arith_v_rcp_iflag_f32_w64_gfx10(
                              flags, 1, RJ_INTERNAL_ARITH_ALU_OMOD_2, dest, source, &status)

@@ -4,6 +4,7 @@
 #include "rocjitsu/code/analysis/waitcheck/target.h"
 #include "rocjitsu/isa/isa_family.h"
 
+#include "rocjitsu/isa/arch/amdgpu/shared/accvgpr_layout.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/memory_issue.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/vgpr_msb.h"
@@ -29,6 +30,35 @@ uint8_t WaitcheckTarget::legacy_scratch_halves(const Operand *op) {
   return selector == amdgpu::kFlatScratchSelectorLast && !op->to_register_ref() ? 2u : 0u;
 }
 
+void WaitcheckTarget::add_cross_bank_use(RegisterSet &uses, RegisterRef ref,
+                                         const Instruction &inst, rocjitsu::IsaFamily arch) {
+  // A malformed wide memory or matrix source can span the boundary between
+  // v255 and acc0. Keep the simulator's contiguous read possible alongside
+  // the out-of-allocation fallback, without using it to prove a wait exact.
+  if (ref.cls == RegClass::VGPR &&
+      (inst.is_memory_op() || (inst.flags() & MATRIX_REGISTER_ACCESSES)) &&
+      (arch == IsaFamily::Cdna3 || arch == IsaFamily::Cdna4) &&
+      ref.index < amdgpu::ACC_VGPR_OFFSET && ref.index + ref.width > amdgpu::ACC_VGPR_OFFSET) {
+    uses.expand({RegClass::ACC_VGPR, 0,
+                 static_cast<uint8_t>(ref.index + ref.width - amdgpu::ACC_VGPR_OFFSET)});
+  }
+}
+
+std::optional<RegisterRef> WaitcheckTarget::source_register(const Instruction &inst, int index,
+                                                            rocjitsu::IsaFamily arch) {
+  const Operand &operand = *inst.src_operand(index);
+  // CDNA matrix A/B inputs are vector-only. Even below the named VGPR
+  // selector range, execution uses the low byte. C accepts constants.
+  if ((inst.flags() & MATRIX_REGISTER_ACCESSES) && index < 2 &&
+      (arch == IsaFamily::Cdna3 || arch == IsaFamily::Cdna4) && operand.is_vgpr() &&
+      !operand.has_register_selector() && !operand.is_fieldless() &&
+      static_cast<uint32_t>(operand.encoding_value()) < amdgpu::ACC_VGPR_OFFSET) {
+    return RegisterRef{RegClass::VGPR, operand.unified_vgpr_index(),
+                       static_cast<uint8_t>(operand.vgpr_count())};
+  }
+  return register_operand(operand, arch);
+}
+
 std::optional<RegisterRef> WaitcheckTarget::register_operand(const Operand &operand,
                                                              rocjitsu::IsaFamily arch) {
   if (const auto ref = operand.to_register_ref()) {
@@ -36,6 +66,14 @@ std::optional<RegisterRef> WaitcheckTarget::register_operand(const Operand &oper
   }
   if (operand.has_register_selector()) {
     const auto selector = static_cast<uint32_t>(operand.encoding_value());
+    // GFX9 names SGPRs 104 and 105 XNACK_MASK and omits them from
+    // ordinary operand refs. Scalar loads can write either word or both.
+    if (arch_uses_legacy_flat_scratch_sgprs(arch) && selector > amdgpu::kFlatScratchSelectorLast &&
+        selector <= amdgpu::kScalarSgprSelectorLast) {
+      const uint8_t width =
+          selector < amdgpu::kScalarSgprSelectorLast && operand.size_bits() >= 64 ? 2 : 1;
+      return RegisterRef{RegClass::SGPR, static_cast<uint16_t>(selector), width};
+    }
     if (selector == amdgpu::kVccSelectorFirst || selector == amdgpu::kVccSelectorLast) {
       const auto half = static_cast<uint16_t>(selector - amdgpu::kVccSelectorFirst);
       const uint8_t width = half == 0 && operand.size_bits() >= 64 ? 2 : 1;
@@ -54,7 +92,8 @@ std::optional<RegisterRef> WaitcheckTarget::register_operand(const Operand &oper
 
 std::optional<uint32_t> WaitcheckTarget::completion_order_kind(WaitCounterKind counter,
                                                                WaitEventKind event_kind,
-                                                               rocjitsu::IsaFamily arch) {
+                                                               rocjitsu::IsaFamily arch,
+                                                               bool ordered_vmcnt) {
   const auto model = amdgpu::waitcnt_model(arch).value();
   const bool legacy_flat =
       model == WaitcntModel::LegacyNoVscnt &&
@@ -81,9 +120,11 @@ std::optional<uint32_t> WaitcheckTarget::completion_order_kind(WaitCounterKind c
                                                     ? WaitEventKind::AsyncLdsStore
                                                     : WaitEventKind::AsyncLdsLoad);
   }
-  // Older RDNA samples and BVH operations share VMcnt, not a completion FIFO.
+  // On GFX11, MEM_ORDERED lets a wait count samples and ordinary loads
+  // in issue order. It does not order their writes to the same VGPR.
   if (model == WaitcntModel::LegacyVscnt && counter == WaitCounterKind::Load &&
-      (event_kind == WaitEventKind::Sample || event_kind == WaitEventKind::Bvh)) {
+      ((event_kind == WaitEventKind::Sample && !ordered_vmcnt) ||
+       event_kind == WaitEventKind::Bvh)) {
     kind = uint32_t{1} << static_cast<unsigned>(event_kind);
   }
   return kind;
@@ -299,10 +340,6 @@ bool WaitcheckTarget::is_async_transfer_kind(WaitEventKind kind) {
     return std::nullopt;
   }
   return (inst.raw_encoding()[0] >> 8u) & 0x7u;
-}
-
-[[nodiscard]] bool WaitcheckTarget::is_dsdir(const Instruction &inst) {
-  return inst.amdgpu_memory_addressing() == MemoryAddressing::DirectLds;
 }
 
 [[nodiscard]] std::optional<uint32_t> WaitcheckTarget::dsdir_wait_va_vdst(const Instruction &inst) {
@@ -632,9 +669,10 @@ std::optional<WaitEventKind> WaitcheckTarget::expert_valu_kind(const Instruction
 }
 
 [[nodiscard]] util::FailureOr<std::vector<ClassifiedEvent>>
-WaitcheckTarget::classify_events(const Instruction &inst, rocjitsu::IsaFamily arch) {
+WaitcheckTarget::classify_events(const Instruction &inst, rocjitsu::IsaFamily arch,
+                                 bool include_expert) {
   std::vector<ClassifiedEvent> events;
-  if (classify_events_into(inst, arch, events).failed()) {
+  if (classify_events_into(inst, arch, events, include_expert).failed()) {
     return util::Result::failure();
   }
   return events;
@@ -671,12 +709,15 @@ std::optional<ClassifiedEvent> WaitcheckTarget::gfx10_scalar_source(const Instru
 
 [[nodiscard]] util::Result
 WaitcheckTarget::classify_events_into(const Instruction &inst, rocjitsu::IsaFamily arch,
-                                      std::vector<ClassifiedEvent> &events) {
-  if (classify_memory_events_into(inst, arch, events).failed()) {
+                                      std::vector<ClassifiedEvent> &events, bool include_expert) {
+  if (classify_memory_events_into(inst, arch, events, include_expert).failed()) {
     return util::Result::failure();
   }
   if (auto source = gfx10_scalar_source(inst, arch)) {
     events.push_back(*source);
+  }
+  if (!include_expert) {
+    return util::Result::success();
   }
   if (const auto kind = expert_valu_kind(inst, arch)) {
     // Separate operand lifetimes share one hardware issue position. The read
@@ -690,7 +731,8 @@ WaitcheckTarget::classify_events_into(const Instruction &inst, rocjitsu::IsaFami
 
 util::Result WaitcheckTarget::classify_memory_events_into(const Instruction &inst,
                                                           rocjitsu::IsaFamily arch,
-                                                          std::vector<ClassifiedEvent> &events) {
+                                                          std::vector<ClassifiedEvent> &events,
+                                                          bool include_expert) {
   events.clear();
   const auto model = amdgpu::waitcnt_model(arch);
   if (model.failed()) {
@@ -705,7 +747,7 @@ util::Result WaitcheckTarget::classify_memory_events_into(const Instruction &ins
     }
     return false;
   };
-  const bool expert = amdgpu::supports_expert_scheduling(arch);
+  const bool expert = include_expert && amdgpu::supports_expert_scheduling(arch);
   const Operation operation = inst.amdgpu_operation();
   const MemoryAddressing addressing = inst.amdgpu_memory_addressing();
   const MemoryKind memory_kind = inst.amdgpu_memory_kind();
@@ -817,9 +859,12 @@ util::Result WaitcheckTarget::classify_memory_events_into(const Instruction &ins
     return util::Result::success();
   }
 
+  // CDNA5 10.7 orders cluster loads to VGPRs with other LOADcnt loads.
+  // The async-to-LDS forms were classified above.
   if ((memory_kind == MemoryKind::Load && !(inst.flags() & SMEM) &&
-       (addressing == MemoryAddressing::Global || addressing == MemoryAddressing::Scratch ||
-        addressing == MemoryAddressing::Buffer || addressing == MemoryAddressing::TypedBuffer ||
+       (addressing == MemoryAddressing::Global || addressing == MemoryAddressing::Cluster ||
+        addressing == MemoryAddressing::Scratch || addressing == MemoryAddressing::Buffer ||
+        addressing == MemoryAddressing::TypedBuffer ||
         (addressing == MemoryAddressing::Image && operation != Operation::IMAGE_MSAA_LOAD))) ||
       operation == Operation::IMAGE_GET_RESINFO) {
     events.push_back({WaitCounterKind::Load, WaitEventKind::VmemNoSamplerLoad});

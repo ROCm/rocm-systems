@@ -113,11 +113,11 @@ inline uint32_t conversion_effective_mode(uint64_t flags, uint32_t mode, bool gf
 template <typename Call, typename Mask, class... Sources>
 int invoke_conversion(Call call, uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d,
                       uint32_t *status, Sources... sources) {
-  if constexpr (std::is_invocable_v<Call, uint64_t, Mask, uint64_t, uint32_t *const *, Sources...,
-                                    uint32_t *>) {
-    return call(flags, exec_mask, mode, d, sources..., status);
+  if constexpr (std::is_invocable_v<Call, uint64_t, Mask, uint64_t, RegisterOperand<uint32_t>,
+                                    decltype(RegisterOperand{sources})..., uint32_t *>) {
+    return call(flags, exec_mask, mode, RegisterOperand{d}, RegisterOperand{sources}..., status);
   } else {
-    return call(flags, exec_mask, mode, d, sources...);
+    return call(flags, exec_mask, mode, RegisterOperand{d}, RegisterOperand{sources}...);
   }
 }
 
@@ -209,12 +209,15 @@ void check_conversion(Call call, const Registers<8, Lanes> &input, Reference ref
   using Mask = WaveMask<Lanes>;
   using Source = const uint32_t *const *;
   constexpr bool status_parameter =
-      Operands == 1 ? std::is_invocable_v<Call, uint64_t, Mask, uint64_t, uint32_t *const *, Source,
-                                          uint32_t *>
-      : Operands == 2 ? std::is_invocable_v<Call, uint64_t, Mask, uint64_t, uint32_t *const *,
-                                            Source, Source, uint32_t *>
-                      : std::is_invocable_v<Call, uint64_t, Mask, uint64_t, uint32_t *const *,
-                                            Source, Source, Source, uint32_t *>;
+      Operands == 1 ? std::is_invocable_v<Call, uint64_t, Mask, uint64_t, RegisterOperand<uint32_t>,
+                                          RegisterOperand<const uint32_t>, uint32_t *>
+      : Operands == 2
+          ? std::is_invocable_v<Call, uint64_t, Mask, uint64_t, RegisterOperand<uint32_t>,
+                                RegisterOperand<const uint32_t>, RegisterOperand<const uint32_t>,
+                                uint32_t *>
+          : std::is_invocable_v<Call, uint64_t, Mask, uint64_t, RegisterOperand<uint32_t>,
+                                RegisterOperand<const uint32_t>, RegisterOperand<const uint32_t>,
+                                RegisterOperand<const uint32_t>, uint32_t *>;
   auto invoke = [&](uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, Source a,
                     Source b, Source c, uint32_t *status) {
     if constexpr (Operands == 1) {

@@ -241,7 +241,7 @@ util::FailureOr<uint32_t> representative_xcd_count(execution_fuzz::FuzzTarget ta
 std::string fuzz_config(execution_fuzz::FuzzTarget target, uint32_t xcd_count) {
   const rocjitsu::IsaFamily arch = execution_fuzz::target_arch(target);
   std::string json =
-      R"({"config_version":1,"max_ticks":100000,"num_threads":1,"async_helper_threads":0,"exec_mode":"functional","vm":{"arch":")";
+      R"({"config_version":1,"num_threads":1,"async_helper_threads":0,"exec_mode":"functional","vm":{"arch":")";
   json += config::arch_to_string(arch);
   json += R"(","target":")";
   json += execution_fuzz::target_name(target);
@@ -252,7 +252,7 @@ std::string fuzz_config(execution_fuzz::FuzzTarget target, uint32_t xcd_count) {
       R"(]","type":"xcd","children":[{"name":"l2","type":"l2_cache"},{"name":"cp","type":"command_processor"},{"name":"se0","type":"shader_engine","children":[{"name":"cu[0:)";
   json += std::to_string(kComputeUnitsPerXcd);
   json +=
-      R"(]","type":"compute_unit","config":[{"key":"num_wf_slots","value":"4"},{"key":"sgprs_per_wf","value":"128"},{"key":"vgprs_per_wf","value":")";
+      R"(]","type":"compute_unit","config":[{"key":"functional_quantum","value":"64"},{"key":"num_wf_slots","value":"4"},{"key":"sgprs_per_wf","value":"128"},{"key":"vgprs_per_wf","value":")";
   json += std::to_string(isa_properties(arch).max_addressable_vgprs_per_wf);
   json += R"("},{"key":"lds_size_kb","value":")";
   json += std::to_string(arch_lds_bytes(arch) / 1024);
@@ -696,6 +696,11 @@ util::FailureOr<ModeResult> run_mode(const Scenario &scenario, const ModeConfig 
           ? amdgpu::clamp_xcd_partition_count(soc, static_cast<uint32_t>(soc->num_xcds()))
           : 1u;
   loaded.engine_config.num_threads = engine_threads;
+  // Allow two serialized dispatches of a 252-word kernel plus a 64-step quantum each.
+  constexpr uint32_t kTicks = 640;
+  // Single-threaded engines run timers at max_ticks. Partitioned engines stop
+  // before that tick. Give every mode the same last eligible tick.
+  loaded.engine_config.max_ticks = engine_threads == 1 ? kTicks - 1 : kTicks;
   auto engine = std::make_unique<simdojo::SimulationEngine>(loaded.engine_config);
   engine->topology().set_root(loaded.take_root());
   if (loaded.wire_links(engine->topology(), detail_diagnostic.emitter()).failed()) {
