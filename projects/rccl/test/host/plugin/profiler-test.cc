@@ -1184,6 +1184,16 @@ TEST_F(ProfilerMicrotest, StartP2pApi_OnlyP2pRelatedBitsStartIt) {
   }
 }
 
+TEST_F(ProfilerMicrotest, StartP2pApi_NoPlugin_LeavesTheActivationMaskAlone) {
+  ASSERT_FALSE(ncclProfilerPluginLoaded());
+  ncclProfilerEventMask = ncclProfileP2pApi;
+  ncclProfilerApiState.eActivationMask = ncclProfileColl;
+  ncclInfo info = MakeInfo(ncclFuncSend);
+  ASSERT_EQ(ncclSuccess, ncclProfilerStartP2pApiEvent(&info, true));
+  EXPECT_EQ(ncclProfilerApiState.eActivationMask, ncclProfileColl);
+  EXPECT_EQ(ncclProfilerApiState.p2pApiEventHandle.h[0], nullptr);
+}
+
 TEST_F(ProfilerMicrotest, StartCollApi_FillsTheDescriptorIncludingRoot) {
   Load(ncclProfileCollApi);
   ncclProfilerApiState.eActivationMask = ncclProfileCollApi;

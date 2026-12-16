@@ -493,6 +493,16 @@ struct ExternalResourceOpenInfo
         DoppDesktopInfo   doppDesktopInfo;      ///< The information of dopp desktop texture.
         DirectCaptureInfo directCaptureInfo;    ///< The information of direct capture resource.
     };
+    /// In rare cases, a single resource handle may correspond to multiple PAL IGpuMemory/IImage objects. This occurs
+    /// when multiple, distinct OS allocations are allocated on the same resource handle. This allocationIndex gives
+    /// the client a way to specify which OS allocation they wish to open. Multiple "Open" calls are expected to open
+    /// all OS allocations into individual PAL objects.
+    ///
+    /// Note that in multi-GPU setups, OS allocations may be specific to individual PAL IDevices. This allocationIndex
+    /// indexes within the subset of OS allocations visible to IDevice that the "Open" call targets.
+    ///
+    /// If none of the above seems relevant to you, just leave this field defaulted to zero.
+    uint32          allocationIndex;
 };
 
 /// Packed pixel display enumeration.
