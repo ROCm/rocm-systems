@@ -220,6 +220,8 @@ WORKLOAD_CONFIGS = {
                 "--expert_tensor_parallel_size 1 "
                 "--recompute_num_layers 36",
         },
+        # EP16 and recompute 36 are for 16 GPUs; another scale is another layout.
+        "required_nodes": 2,
         "slurm_partition": "meta64",
         "gpus_per_node": 8,
         "time_limit": "04:00:00",  # one allocation, two runs, plus image staging

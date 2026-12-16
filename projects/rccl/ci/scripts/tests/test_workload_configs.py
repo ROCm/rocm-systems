@@ -169,7 +169,7 @@ class CheckMadKnobs(unittest.TestCase):
     def test_gpt_oss_layout_spans_both_nodes(self):
         config = tm.WORKLOAD_CONFIGS["gpt-oss-120b-training"]
         args = config["env_vars"]["PRIMUS_EXTRA_ARGS"].split()
-        layout = {k: v for k, v in zip(args[::2], args[1::2])}
+        layout = dict(zip(args[::2], args[1::2]))
         # One EP group of all 16 ranks: the all-to-all has to cross nodes.
         self.assertEqual(layout["--tensor_model_parallel_size"], "1")
         self.assertEqual(layout["--pipeline_model_parallel_size"], "1")
@@ -181,6 +181,8 @@ class CheckMadKnobs(unittest.TestCase):
         self.assertEqual(layout["--recompute_num_layers"], "36")
         # Micro-batch stays with MAD (2 for BF16, 1 for FP8).
         self.assertNotIn("--micro_batch_size", layout)
+        # EP16 only exists on 16 GPUs: a hand dispatch at another size is refused.
+        self.assertEqual(config["required_nodes"], 2)
         # No leftover validation-only settings.
         self.assertEqual(config["env_vars"]["PRIMUS_TRAIN_ITERS"], "15")
         self.assertNotIn("NCCL_DEBUG", config["env_vars"])
