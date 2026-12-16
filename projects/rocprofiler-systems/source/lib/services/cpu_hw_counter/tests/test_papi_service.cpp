@@ -699,4 +699,376 @@ TEST(cpu_hw_counter_papi_service, unregister_of_not_counted_tid_releases_nothing
     EXPECT_TRUE(rig.read_rows().empty());
 }
 
+// Process-wide side.
+
+constexpr long long k_bias_process = 50;
+
+// Values of the first read of the net, io and coretemp events of process_rig_type: net
+// counts from zero and is read as is, io from its first read, coretemp raw; the fake
+// reports value_of(position in the set).
+std::vector<long long>
+first_process_values()
+{
+    return { fake_wrapper::value_of(0), 0, fake_wrapper::value_of(1),
+             fake_wrapper::value_of(0) };
+}
+
+// Adds the three process-wide components to the fake: net (a counter that starts at
+// zero), io (an absolute total) and coretemp (a gauge).
+void
+add_process_components(fake_papi_state& state)
+{
+    state.components.push_back(
+        papi::testing::component("net", { papi::testing::event("net:::lo:rx:byte"),
+                                          papi::testing::event("net:::lo:tx:byte") }));
+    state.components.push_back(
+        papi::testing::component("io", { papi::testing::event("io:::rchar") }));
+    state.components.push_back(papi::testing::component(
+        "coretemp", { papi::testing::event("coretemp:::temp1") }));
+}
+
+// The rig with net, io and coretemp events configured and started.
+struct process_rig_type
+{
+    process_rig_type()
+    {
+        add_process_components(rig.state);
+        rig.service->configure(
+            { "net:::lo:rx:byte", "io:::rchar", "net:::lo:tx:byte", "coretemp:::temp1" },
+            papi::multiplexing::off);
+        rig.service->start();
+    }
+
+    [[nodiscard]] std::vector<long long> read_values() const
+    {
+        std::vector<long long> values;
+        EXPECT_TRUE(rig.service->read_process(values));
+        return values;
+    }
+
+    rig_type rig;
+};
+
+// Whether read_process() threw std::runtime_error; any other exception propagates.
+bool
+read_process_throws_runtime_error(const process_rig_type& process,
+                                  std::vector<long long>& values)
+{
+    try
+    {
+        static_cast<void>(process.rig.service->read_process(values));
+    } catch(const std::runtime_error&)
+    {
+        return true;
+    }
+    return false;
+}
+
+TEST(cpu_hw_counter_papi_service,
+     process_events_keep_configure_order_with_their_value_kinds)
+{
+    const process_rig_type process;
+
+    const auto& events = process.rig.service->process_events();
+
+    EXPECT_EQ(papi::testing::names_of(events),
+              (std::vector<std::string>{ "net:::lo:rx:byte", "io:::rchar",
+                                         "net:::lo:tx:byte", "coretemp:::temp1" }));
+    EXPECT_EQ(events[0].value, papi::value_kind::counter);
+    EXPECT_EQ(events[1].value, papi::value_kind::absolute);
+    EXPECT_EQ(events[3].value, papi::value_kind::gauge);
+    EXPECT_TRUE(process.rig.service->events().empty());
+}
+
+TEST(cpu_hw_counter_papi_service,
+     configure_rejects_more_events_than_one_process_set_holds)
+{
+    const rig_type rig;
+    rig.state.components.push_back(
+        papi::testing::component_with_events("net", papi::k_max_events + 1));
+
+    EXPECT_THROW(rig.service->configure(
+                     papi::testing::numbered_events("net:::e", papi::k_max_events + 1),
+                     papi::multiplexing::off),
+                 std::invalid_argument);
+}
+
+TEST(cpu_hw_counter_papi_service,
+     first_read_creates_one_set_per_component_in_the_reading_thread)
+{
+    const process_rig_type process;
+    EXPECT_TRUE(process.rig.state.event_sets.empty()) << "nothing before the first read";
+
+    const auto values = process.read_values();
+
+    EXPECT_EQ(process.rig.state.event_sets.size(), 3U) << "net, io, coretemp";
+    EXPECT_EQ(process.rig.state.register_thread_calls, 0)
+        << "the reader is never registered with PAPI";
+    EXPECT_EQ(values, first_process_values());
+}
+
+TEST(cpu_hw_counter_papi_service, value_kinds_decide_what_later_reads_report)
+{
+    const process_rig_type process;
+    static_cast<void>(process.read_values());
+
+    process.rig.state.value_bias = k_bias_process;
+    const auto values            = process.read_values();
+
+    EXPECT_EQ(values, (std::vector<long long>{
+                          fake_wrapper::value_of(0) + k_bias_process, k_bias_process,
+                          fake_wrapper::value_of(1) + k_bias_process,
+                          fake_wrapper::value_of(0) + k_bias_process }))
+        << "counter: raw; absolute: since the first read; gauge: raw";
+}
+
+TEST(cpu_hw_counter_papi_service, gauge_is_never_offset_by_a_pause)
+{
+    const process_rig_type process;
+    static_cast<void>(process.read_values());
+    process.rig.service->pause();
+    process.rig.state.value_bias = k_bias_process;
+    process.rig.service->resume();
+
+    const auto values = process.read_values();
+
+    EXPECT_EQ(values[3], fake_wrapper::value_of(0) + k_bias_process)
+        << "the gauge is its current level";
+    EXPECT_EQ(values[0], fake_wrapper::value_of(0))
+        << "the counter leaves the paused interval out";
+    EXPECT_EQ(values[1], 0) << "so does the absolute value";
+}
+
+TEST(cpu_hw_counter_papi_service,
+     read_process_is_false_with_cleared_values_unless_running)
+{
+    const process_rig_type process;
+    std::vector<long long> values(2);
+
+    process.rig.service->pause();
+    EXPECT_FALSE(process.rig.service->read_process(values));
+    EXPECT_TRUE(values.empty());
+    EXPECT_TRUE(process.rig.state.event_sets.empty()) << "no set while paused";
+
+    process.rig.service->resume();
+    EXPECT_TRUE(process.rig.service->read_process(values));
+    process.rig.service->stop();
+    EXPECT_FALSE(process.rig.service->read_process(values));
+    EXPECT_TRUE(values.empty());
+}
+
+TEST(cpu_hw_counter_papi_service, read_process_without_process_events_is_false)
+{
+    const rig_type rig;
+    rig.configure_and_start();
+    std::vector<long long> values(2);
+
+    EXPECT_FALSE(rig.service->read_process(values));
+    EXPECT_TRUE(values.empty());
+    EXPECT_EQ(rig.state.register_thread_calls, 0);
+}
+
+TEST(cpu_hw_counter_papi_service,
+     failed_first_process_read_throws_and_leaves_nothing_registered)
+{
+    const process_rig_type process;
+    process.rig.state.read_result = k_no_event;
+    std::vector<long long> values;
+
+    int        thrown = 0;
+    const auto log    = captured_log([&] {
+        for(int call = 0; call < 2; ++call)
+        {
+            thrown += read_process_throws_runtime_error(process, values) ? 1 : 0;
+        }
+    });
+
+    EXPECT_EQ(thrown, 2) << "every call throws";
+    EXPECT_EQ(count_of(log, "CPU HW counters"), 0U) << log;
+    EXPECT_TRUE(process.rig.state.event_sets.empty());
+    EXPECT_EQ(process.rig.state.unregister_thread_calls, 0);
+    process.rig.state.read_result = fake_wrapper::k_ok;
+    EXPECT_TRUE(process.rig.service->read_process(values)) << "a later read recovers";
+}
+
+TEST(cpu_hw_counter_papi_service,
+     failed_read_of_a_process_set_throws_and_keeps_the_set_for_the_next_read)
+{
+    const process_rig_type process;
+    static_cast<void>(process.read_values());
+    const auto sets_before        = process.rig.state.event_sets;
+    process.rig.state.read_result = k_no_event;
+    std::vector<long long> values(2);
+
+    EXPECT_TRUE(read_process_throws_runtime_error(process, values));
+
+    EXPECT_TRUE(values.empty());
+    EXPECT_EQ(process.rig.state.event_sets, sets_before);
+    process.rig.state.read_result = fake_wrapper::k_ok;
+    EXPECT_TRUE(process.rig.service->read_process(values)) << "a later read retries";
+    EXPECT_EQ(process.rig.state.event_sets, sets_before);
+}
+
+TEST(cpu_hw_counter_papi_service,
+     release_process_counters_destroys_sets_and_never_unregisters_the_reader)
+{
+    const process_rig_type process;
+    static_cast<void>(process.read_values());
+
+    process.rig.service->release_process_counters();
+
+    const auto& state = process.rig.state;
+    EXPECT_TRUE(state.event_sets.empty());
+    EXPECT_EQ(state.unregister_thread_calls, 0)
+        << "unregistering would free the reader's own attached set";
+
+    EXPECT_EQ(process.read_values(), first_process_values())
+        << "a new generation counts from its first read again";
+    EXPECT_EQ(state.register_thread_calls, 0);
+}
+
+TEST(cpu_hw_counter_papi_service, release_process_counters_without_a_reader_does_nothing)
+{
+    const rig_type rig;
+
+    rig.service->release_process_counters();
+
+    EXPECT_EQ(rig.state.unregister_thread_calls, 0);
+}
+
+TEST(cpu_hw_counter_papi_service,
+     teardown_destroys_process_sets_without_unregistering_the_reader)
+{
+    process_rig_type process;
+    static_cast<void>(process.read_values());
+
+    process.rig.service.reset();
+
+    const auto& state = process.rig.state;
+    EXPECT_TRUE(state.event_sets.empty());
+    EXPECT_EQ(state.event_sets_created, state.event_sets_destroyed);
+    EXPECT_EQ(state.unregister_thread_calls, 0);
+    EXPECT_EQ(state.shutdown_calls, 1);
+    EXPECT_LT(last_call(state, "destroy_eventset"), last_call(state, "shutdown"));
+    EXPECT_EQ(state.shutdown_with_live_sets, 0);
+}
+
+TEST(cpu_hw_counter_papi_service,
+     reader_thread_ends_its_generation_before_the_service_goes)
+{
+    process_rig_type process;
+    std::thread      reader([&process] {
+        static_cast<void>(process.read_values());
+        static_cast<void>(process.read_values());
+        process.rig.service->release_process_counters();
+    });
+    reader.join();
+
+    process.rig.service.reset();
+
+    const auto& state = process.rig.state;
+    EXPECT_EQ(state.owner_unregistered_then_read, 0);
+    EXPECT_EQ(state.event_sets_created, state.event_sets_destroyed);
+    EXPECT_EQ(state.shutdown_calls, 1);
+}
+
+constexpr int         k_new_generation     = 25;  // reader polls between releases
+constexpr std::size_t k_process_components = 2;   // net and io
+
+// The one reading thread: both reads, and a new process-wide generation now and then.
+void
+stress_read(const rig_type& rig)
+{
+    std::vector<cpu::thread_row> rows;
+    std::vector<long long>       values;
+    for(int cycle = 0; cycle < k_stress_cycles; ++cycle)
+    {
+        EXPECT_TRUE(rig.service->read(rows));
+        EXPECT_LE(rows.size(), k_worker_tids);
+        EXPECT_TRUE(rig.service->read_process(values));
+        if(cycle % k_new_generation == 0)
+        {
+            rig.service->release_process_counters();
+        }
+    }
+    rig.service->release_process_counters();
+}
+
+// With only the service mutex, registering and unregistering threads while a reader
+// polls both parts and renews its process generation must never run two PAPI calls at
+// once (so a read never sees PAPI's event-set table grow) nor read a set after its
+// creator unregistered.
+TEST(cpu_hw_counter_papi_service, service_stress_register_unregister_read)
+{
+    const rig_type rig;
+    add_process_components(rig.state);
+    rig.service->configure({ "perf::CYCLES", "net:::lo:rx:byte", "io:::rchar" },
+                           papi::multiplexing::off);
+    rig.service->start();
+
+    std::vector<std::thread> threads;
+    threads.reserve(k_workers + 1);
+    for(int worker = 0; worker < k_workers; ++worker)
+    {
+        threads.emplace_back(churn_threads, std::cref(rig), worker, k_stress_cycles);
+    }
+    threads.emplace_back(stress_read, std::cref(rig));
+    for(auto& thread : threads)
+    {
+        thread.join();
+    }
+
+    EXPECT_FALSE(rig.state.calls_overlapped) << "two PAPI calls ran at the same time";
+    EXPECT_EQ(rig.state.table_grown_during_call, 0);
+    EXPECT_EQ(rig.state.owner_unregistered_then_read, 0);
+    EXPECT_LE(rig.state.max_live_event_sets, k_worker_tids + k_process_components);
+    EXPECT_TRUE(rig.state.event_sets.empty());
+}
+
+TEST(cpu_hw_counter_papi_service, register_with_only_process_events_throws_logic_error)
+{
+    const rig_type rig;
+    add_process_components(rig.state);
+    rig.service->configure({ "net:::lo:rx:byte", "io:::rchar" }, papi::multiplexing::off);
+    rig.service->start();
+
+    EXPECT_THROW(rig.service->register_thread(k_first_tid), std::logic_error);
+}
+
+TEST(cpu_hw_counter_papi_service, multiplexed_configure_never_multiplexes_a_process_set)
+{
+    const rig_type rig;
+    add_process_components(rig.state);
+    rig.service->configure({ "perf::CYCLES", "net:::lo:rx:byte" },
+                           papi::multiplexing::on);
+    rig.service->start();
+    rig.service->register_thread(k_first_tid);
+    std::vector<long long> values;
+
+    EXPECT_TRUE(rig.service->read_process(values));
+
+    ASSERT_EQ(rig.state.event_sets.size(), 2U) << "one attached, one process-wide";
+    for(const auto& [event_set, names] : rig.state.event_sets)
+    {
+        EXPECT_EQ(rig.state.multiplexed.contains(event_set),
+                  rig.state.attached.contains(event_set))
+            << event_set;
+    }
+}
+
+TEST(cpu_hw_counter_papi_service, abandoned_service_rejects_process_calls)
+{
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    const process_rig_type process;
+    static_cast<void>(process.read_values());
+    process.rig.service->abandon();
+    const auto             calls_before = process.rig.state.calls.size();
+    std::vector<long long> values;
+
+    EXPECT_THROW(static_cast<void>(process.rig.service->read_process(values)),
+                 std::logic_error);
+    EXPECT_EQ(process.rig.state.calls.size(), calls_before) << "no wrapper call";
+    EXPECT_DEATH(process.rig.service->release_process_counters(), "abandon");
+}
+
 }  // namespace
