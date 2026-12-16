@@ -71,5 +71,6 @@ private:
     VaapiVideoDecoder va_video_decoder_;
     RocDecoderCreateInfo decoder_create_info_;
     std::vector<HipInteropDeviceMem> hip_interop_;
+    int device_id_; // HIP device of this decoder; its HIP calls run there (DeviceGuard in roc_decoder.cpp)
 
 };

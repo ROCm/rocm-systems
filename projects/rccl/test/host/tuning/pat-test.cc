@@ -218,9 +218,22 @@ TEST_F(PatMicrotest, SimMultiRpnReduceScatterNeedsAnNvlsReduction) {
   EXPECT_EQ(1, Sim(ncclFuncReduceScatter, ncclDevSum).valid);
 }
 
-TEST_F(PatMicrotest, SimOneRpnReduceScatterAcceptsAnyReduction) {
+TEST_F(PatMicrotest, SimOneRpnReduceScatterAcceptsReductionsWithoutScaling) {
   comm_->tuningContext.generalBandwidths[ncclFuncReduceScatter][NCCL_ALGO_PAT][NCCL_PROTO_SIMPLE] = 2.0f;
   EXPECT_EQ(1, Sim(ncclFuncReduceScatter, ncclDevProd).valid);
+  EXPECT_EQ(1, Sim(ncclFuncReduceScatter, ncclDevSum).valid);
+}
+
+// PAT ReduceScatter has no avg scaling step: float avg lowers to PreMulSum and int avg to SumPostDiv.
+TEST_F(PatMicrotest, SimOneRpnReduceScatterRejectsAvg) {
+  comm_->tuningContext.generalBandwidths[ncclFuncReduceScatter][NCCL_ALGO_PAT][NCCL_PROTO_SIMPLE] = 2.0f;
+  EXPECT_EQ(0, Sim(ncclFuncReduceScatter, ncclDevPreMulSum).valid);
+  EXPECT_EQ(0, Sim(ncclFuncReduceScatter, ncclDevSumPostDiv).valid);
+}
+
+TEST_F(PatMicrotest, SimAllGatherIgnoresAvgOps) {
+  comm_->tuningContext.generalBandwidths[ncclFuncAllGather][NCCL_ALGO_PAT][NCCL_PROTO_SIMPLE] = 2.0f;
+  EXPECT_EQ(1, Sim(ncclFuncAllGather, ncclDevPreMulSum).valid);
 }
 
 }  // namespace

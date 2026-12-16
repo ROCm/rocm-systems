@@ -43,7 +43,7 @@ uint32_t mad64_x86_64_v4(uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
       // Bit 64 is the sign of the exact sum, including signed-overflow cases.
       auto sign = _mm512_xor_si512(result, overflow);
       output_carry |= uint32_t(_mm512_movepi64_mask(sign)) << lane;
-      if (mode & RJ_ARITH_ALU_CLAMP) {
+      if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
         auto limit = _mm512_mask_set1_epi64(_mm512_set1_epi64(INT64_MAX),
                                             _mm512_movepi64_mask(product), INT64_MIN);
         result = _mm512_mask_mov_epi64(result, _mm512_movepi64_mask(overflow), limit);
@@ -51,7 +51,7 @@ uint32_t mad64_x86_64_v4(uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
     } else {
       auto carry = _mm512_cmplt_epu64_mask(result, product);
       output_carry |= uint32_t(carry) << lane;
-      if (mode & RJ_ARITH_ALU_CLAMP) {
+      if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
         result = _mm512_mask_set1_epi64(result, carry, -1);
       }
     }

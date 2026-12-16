@@ -13,22 +13,21 @@
 #include <stdint.h>
 
 namespace {
-
 // Add/subtract with carry or borrow masks for the selected lanes. Reject invalid controls
 // before changing outputs.
 template <rocjitsu::arith::CarryOp Op, bool WithCarry>
 int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d, uint32_t *carry,
         const uint32_t *const *a, const uint32_t *const *b, uint32_t input_carry) {
-  if ((mode >> 32) &&
-      (!(mode & (RJ_ARITH_DPP8 | RJ_ARITH_DPP16)) || !rocjitsu::arith::valid_dpp(mode))) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  if ((mode >> 32) && (!(mode & (RJ_INTERNAL_ARITH_DPP8 | RJ_INTERNAL_ARITH_DPP16)) ||
+                       !rocjitsu::arith::valid_dpp(mode))) {
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  if (int error = rocjitsu::arith::validate(flags, uint32_t(mode) & ~RJ_ARITH_ALU_CLAMP)) {
+  if (int error = rocjitsu::arith::validate(flags, uint32_t(mode) & ~RJ_INTERNAL_ARITH_ALU_CLAMP)) {
     return error;
   }
   if (!exec_mask) {
     *carry = 0;
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
   if (mode >> 32) {
     uint32_t permuted[32];
@@ -36,7 +35,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d, u
 
     // SUBREV reverses arithmetic operands, so its routed source is B rather than A.
     const uint32_t *input = Op == rocjitsu::arith::CarryOp::Subrev ? b[0] : a[0];
-    if (mode & RJ_ARITH_DPP8) {
+    if (mode & RJ_INTERNAL_ARITH_DPP8) {
       rocjitsu::arith::dpp8_source(flags, exec_mask, mode, permuted, input);
     } else {
       exec_mask = rocjitsu::arith::dpp16_source(flags, exec_mask, mode, permuted, input);
@@ -46,15 +45,15 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d, u
                               Op == rocjitsu::arith::CarryOp::Subrev ? &source : b, input_carry);
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
     *carry = rocjitsu::arith::carry_x86_64_v4<Op, WithCarry>(exec_mask, mode, d, a, b, input_carry);
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
     *carry = rocjitsu::arith::carry_x86_64_v3<Op, WithCarry>(exec_mask, mode, d, a, b, input_carry);
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
   uint32_t result[32], output_carry = 0;
@@ -70,7 +69,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d, u
       wide = bv - av - ci;
     }
     bool co = wide < 0 || wide > UINT32_MAX;
-    result[lane] = (mode & RJ_ARITH_ALU_CLAMP) && co
+    result[lane] = (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) && co
                        ? (Op == rocjitsu::arith::CarryOp::Add ? UINT32_MAX : 0)
                        : uint32_t(wide);
     output_carry |= uint32_t(co) << lane;
@@ -83,7 +82,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d, u
 
   // Inactive destination words are preserved, but their carry-result bits are cleared.
   *carry = output_carry & exec_mask;
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Add/subtract with carry or borrow masks for Wave64. Reject invalid controls before changing
@@ -101,10 +100,10 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *cons
   if (exec_mask) {
     for (int half = 0; half < 2; ++half) {
       uint64_t half_instruction_flags = mode;
-      if (mode & RJ_ARITH_DPP16) {
-        uint64_t rows = (mode & RJ_ARITH_DPP_ROW_MASK) >> RJ_ARITH_DPP_ROW_SHIFT;
-        half_instruction_flags = (mode & ~RJ_ARITH_DPP_ROW_MASK) |
-                                 (((rows >> (half * 2)) & 3) << RJ_ARITH_DPP_ROW_SHIFT);
+      if (mode & RJ_INTERNAL_ARITH_DPP16) {
+        uint64_t rows = (mode & RJ_INTERNAL_ARITH_DPP_ROW_MASK) >> RJ_INTERNAL_ARITH_DPP_ROW_SHIFT;
+        half_instruction_flags = (mode & ~RJ_INTERNAL_ARITH_DPP_ROW_MASK) |
+                                 (((rows >> (half * 2)) & 3) << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT);
       }
       uint32_t *dest = d[0] + half * 32;
       const uint32_t *source_a = a[0] + half * 32, *source_b = b[0] + half * 32;
@@ -121,17 +120,16 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *cons
   // The mask may start at an unaligned byte within aliased VGPR storage.
   // Erase the pointer alignment before the byte copy (also for UBSan).
   __builtin_memcpy(static_cast<void *>(carry), &result, sizeof result);
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
-
 } // namespace
 
 // Add the operands for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_add_co_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                              uint32_t *const *d, uint32_t *carry, const uint32_t *const *a,
-                              const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_v_add_co_u32_w32(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       uint32_t *carry, const uint32_t *const *a,
+                                       const uint32_t *const *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -141,10 +139,10 @@ int rj_arith_v_add_co_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instr
 
 // Subtract B from A for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_sub_co_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                              uint32_t *const *d, uint32_t *carry, const uint32_t *const *a,
-                              const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_v_sub_co_u32_w32(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       uint32_t *carry, const uint32_t *const *a,
+                                       const uint32_t *const *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -154,10 +152,10 @@ int rj_arith_v_sub_co_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instr
 
 // Subtract A from B for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_subrev_co_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                 uint32_t *const *d, uint32_t *carry, const uint32_t *const *a,
-                                 const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_v_subrev_co_u32_w32(uint64_t flags, uint32_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          uint32_t *carry, const uint32_t *const *a,
+                                          const uint32_t *const *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -167,10 +165,10 @@ int rj_arith_v_subrev_co_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t in
 
 // Add the operands for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_add_co_ci_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                 uint32_t *const *d, uint32_t *carry, const uint32_t *const *a,
-                                 const uint32_t *const *b, uint32_t input_carry) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_v_add_co_ci_u32_w32(uint64_t flags, uint32_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          uint32_t *carry, const uint32_t *const *a,
+                                          const uint32_t *const *b, uint32_t input_carry) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -180,10 +178,10 @@ int rj_arith_v_add_co_ci_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t in
 
 // Subtract B from A for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_sub_co_ci_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                 uint32_t *const *d, uint32_t *carry, const uint32_t *const *a,
-                                 const uint32_t *const *b, uint32_t input_carry) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_v_sub_co_ci_u32_w32(uint64_t flags, uint32_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          uint32_t *carry, const uint32_t *const *a,
+                                          const uint32_t *const *b, uint32_t input_carry) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -193,10 +191,10 @@ int rj_arith_v_sub_co_ci_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t in
 
 // Subtract A from B for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_subrev_co_ci_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, uint32_t *carry, const uint32_t *const *a,
-                                    const uint32_t *const *b, uint32_t input_carry) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_v_subrev_co_ci_u32_w32(uint64_t flags, uint32_t exec_mask,
+                                             uint64_t instruction_flags, uint32_t *const *d,
+                                             uint32_t *carry, const uint32_t *const *a,
+                                             const uint32_t *const *b, uint32_t input_carry) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -206,10 +204,10 @@ int rj_arith_v_subrev_co_ci_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 
 // Add the operands for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_add_co_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                              uint32_t *const *d, uint64_t *carry, const uint32_t *const *a,
-                              const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_v_add_co_u32_w64(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       uint64_t *carry, const uint32_t *const *a,
+                                       const uint32_t *const *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -219,10 +217,10 @@ int rj_arith_v_add_co_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instr
 
 // Subtract B from A for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_sub_co_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                              uint32_t *const *d, uint64_t *carry, const uint32_t *const *a,
-                              const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_v_sub_co_u32_w64(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       uint64_t *carry, const uint32_t *const *a,
+                                       const uint32_t *const *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -232,10 +230,10 @@ int rj_arith_v_sub_co_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instr
 
 // Subtract A from B for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_subrev_co_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                 uint32_t *const *d, uint64_t *carry, const uint32_t *const *a,
-                                 const uint32_t *const *b) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_v_subrev_co_u32_w64(uint64_t flags, uint64_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          uint64_t *carry, const uint32_t *const *a,
+                                          const uint32_t *const *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -245,10 +243,10 @@ int rj_arith_v_subrev_co_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t in
 
 // Add the operands for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_add_co_ci_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                 uint32_t *const *d, uint64_t *carry, const uint32_t *const *a,
-                                 const uint32_t *const *b, uint64_t input_carry) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_v_add_co_ci_u32_w64(uint64_t flags, uint64_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          uint64_t *carry, const uint32_t *const *a,
+                                          const uint32_t *const *b, uint64_t input_carry) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -258,10 +256,10 @@ int rj_arith_v_add_co_ci_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t in
 
 // Subtract B from A for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_sub_co_ci_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                 uint32_t *const *d, uint64_t *carry, const uint32_t *const *a,
-                                 const uint32_t *const *b, uint64_t input_carry) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_v_sub_co_ci_u32_w64(uint64_t flags, uint64_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          uint64_t *carry, const uint32_t *const *a,
+                                          const uint32_t *const *b, uint64_t input_carry) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -271,10 +269,10 @@ int rj_arith_v_sub_co_ci_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t in
 
 // Subtract A from B for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_subrev_co_ci_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, uint64_t *carry, const uint32_t *const *a,
-                                    const uint32_t *const *b, uint64_t input_carry) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_v_subrev_co_ci_u32_w64(uint64_t flags, uint64_t exec_mask,
+                                             uint64_t instruction_flags, uint32_t *const *d,
+                                             uint64_t *carry, const uint32_t *const *a,
+                                             const uint32_t *const *b, uint64_t input_carry) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

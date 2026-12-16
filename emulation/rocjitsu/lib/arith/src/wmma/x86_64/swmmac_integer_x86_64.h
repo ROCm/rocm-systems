@@ -42,8 +42,8 @@ inline void compute_integer(uint32_t mode, uint32_t *const *d, const uint32_t *c
                             const uint32_t *const *b, const uint32_t *const *index) {
   constexpr int Parts = 16 / Width;
   const int key = SwmmacIndex<Bits, K, Wave>::shift(mode);
-  const uint32_t sign_a = mode & RJ_ARITH_WMMA_SIGNED_A ? 1u << (Bits - 1) : 0;
-  const uint32_t sign_b = mode & RJ_ARITH_WMMA_SIGNED_B ? 1u << (Bits - 1) : 0;
+  const uint32_t sign_a = mode & RJ_INTERNAL_ARITH_WMMA_SIGNED_A ? 1u << (Bits - 1) : 0;
+  const uint32_t sign_b = mode & RJ_INTERNAL_ARITH_WMMA_SIGNED_B ? 1u << (Bits - 1) : 0;
   constexpr unsigned mask = (1u << Bits) - 1;
   alignas(64) uint32_t left[K / 4][16];
   alignas(64) uint32_t select[K / 4][16];
@@ -103,7 +103,7 @@ inline void compute_integer(uint32_t mode, uint32_t *const *d, const uint32_t *c
           U32 l = U32{} + left[pair][row];
           sum += madd_pairs(l, right[pair][select[pair][row] + p]);
         }
-        acc = stage_add(acc, sum, mode & RJ_ARITH_WMMA_CLAMP);
+        acc = stage_add(acc, sum, mode & RJ_INTERNAL_ARITH_WMMA_CLAMP);
       }
       result[row][p] = acc;
     }

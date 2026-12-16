@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 set -euo pipefail
 
-# Compare one real GFX1201 dispatch through this checkout and installed ROCr.
+# Compare GFX1201 dispatches through this checkout and installed ROCr.
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 workspace_root=$(cd -- "$script_dir/../../../.." && pwd)
 test_dir=$(mktemp -d /tmp/rocddi-hsa-kernel.XXXXXX)
@@ -29,11 +29,16 @@ cc -std=gnu11 -O2 -Wall -Wextra -Werror \
 
 rocddi_result=$(env -u LD_PRELOAD timeout 40s \
   "$test_dir/kernel_dispatch_smoke" "$library" "$test_dir/kernel.hsaco")
+# GFX1201 uses the ordinary reclaim threshold. Exercise the use-once path
+# even though this tiny kernel normally stays below that threshold.
+reclaim_result=$(env -u LD_PRELOAD HSA_NO_SCRATCH_RECLAIM=0 \
+  HSA_SCRATCH_SINGLE_LIMIT=1 timeout 40s \
+  "$test_dir/kernel_dispatch_smoke" "$library" "$test_dir/kernel.hsaco")
 rocr_result=$(env -u LD_PRELOAD timeout 40s \
-  "$test_dir/kernel_dispatch_smoke" "$reference" "$test_dir/kernel.hsaco")
-if [[ "$rocddi_result" != "$rocr_result" ]]; then
-  printf 'HSA workload mismatch: rocddi=%s ROCr=%s\n' \
-    "$rocddi_result" "$rocr_result" >&2
+  "$test_dir/kernel_dispatch_smoke" "$reference" "$test_dir/kernel.hsaco" --reference)
+if [[ "$rocddi_result" != "$rocr_result" || "$reclaim_result" != "$rocr_result" ]]; then
+  printf 'HSA workload mismatch, rocddi=%s reclaim=%s ROCr=%s\n' \
+    "$rocddi_result" "$reclaim_result" "$rocr_result" >&2
   exit 1
 fi
 printf 'rocddi and ROCr: %s\n' "$rocddi_result"

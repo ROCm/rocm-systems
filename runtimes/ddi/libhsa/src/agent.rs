@@ -191,6 +191,8 @@ pub(crate) fn cpu_cache_sizes(caches: &[Cache], agent: HsaAgent) -> [u32; 4] {
 
 /// Activated GPU and its HSA-specific compatibility state.
 pub(crate) struct Gpu {
+    /// One idle private copy queue. Concurrent callers can create their own.
+    pub(crate) copy_dispatch: Option<crate::dispatch::DispatchState>,
     /// Target-resolved scratch allocation and reclamation policy.
     pub(crate) scratch: Arc<crate::queue::ScratchPolicy>,
     /// Process CU restriction after visible-agent reordering.
@@ -351,8 +353,8 @@ impl Agents {
         }
     }
 
-    /// Selects a native GPU allocation path nearest the CPU pool owner.
-    pub(crate) fn gpu_for_cpu(&self, cpu_index: usize) -> usize {
+    /// Selects the nearest native allocation path, if any GPU is visible.
+    pub(crate) fn gpu_for_cpu(&self, cpu_index: usize) -> Option<usize> {
         let cpu_node = self.cpus[cpu_index].node;
         self.gpus
             .iter()
@@ -377,7 +379,7 @@ impl Agents {
                     *index,
                 )
             })
-            .map_or(0, |(index, _)| index)
+            .map(|(index, _)| index)
     }
 
     /// Directed KFD route from the nearest CPU node to a GPU agent.
@@ -472,9 +474,7 @@ impl Agents {
                         || (kind != GpuPoolKind::Group
                             && bank.kind == MemoryBankKind::FrameBufferPrivate))
             });
-        if let Some(bank) = banks.next()
-            && banks.next().is_none()
-        {
+        if let (Some(bank), None) = (banks.next(), banks.next()) {
             return usize::try_from(bank.capacity_bytes).unwrap_or(usize::MAX);
         }
         // The allocation API cannot select a bank ordinal. For multiple

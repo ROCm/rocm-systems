@@ -344,7 +344,7 @@ TEST_F(RocmwrapMicrotest, FunctionalProbe_AllStepsSucceed_ReturnsOneAndUndoesEve
   EXPECT_EQ(ncclCuMemFunctionalProbe(/*dev=*/0, /*devOrdinal=*/3), 1);
   std::vector<std::string> expected = {"granularity", "create",       "reserve",     "map",        "setAccess",
                                        "addressRange", "pointerAttr", "unmap",       "addressFree", "release"};
-#if HIP_VERSION >= ROCM_VER_7_12_60540
+#if NCCL_CUMEM_VERSION_SUPPORTED(HIP_VERSION)
   expected.insert(expected.begin() + 7, "pointerAttr");  // the legacy-IPC capability query
 #endif
 #if NCCL_CUMEM_DMABUF_EXPORT_GATE
@@ -559,7 +559,7 @@ TEST_F(RocmwrapMicrotest, CapabilityCheck_KernelBelow6_8ProbeFailureSkipsTheAdvi
 
 TEST_F(RocmwrapMicrotest, CapabilityCheck_BackportDriverWindowIsAccepted) {
   g_driverGetVersion = [](int* v) {
-    *v = ROCM_VER_7_0_2_2;
+    *v = ROCM_VER_7_0_2_1;
     return hipSuccess;
   };
   VmmLog log;

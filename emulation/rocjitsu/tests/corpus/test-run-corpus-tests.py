@@ -87,9 +87,7 @@ sys.exit(1 if os.getenv("CORPUS_TEST_FAIL") and target == "gfx950" and "--last-f
         result, calls = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(calls), 5)
-        self.assertTrue(
-            all(self.option(c, '--suite') == 'iree,kernels,cts' for c in calls)
-        )
+        self.assertTrue(all(self.option(c, '--suite') == 'iree,kernels' for c in calls))
         self.assertTrue(all('-k' not in c['args'] for c in calls))
 
     def test_ubsan_excludes_slow_simulator_cases_from_every_pass(self):
@@ -192,7 +190,7 @@ sys.exit(1 if os.getenv("CORPUS_TEST_FAIL") and target == "gfx950" and "--last-f
         self.assertEqual(result.returncode, 1, result.stderr)
         retries = [c for c in calls if '--last-failed' in c['args']]
         self.assertEqual(
-            [self.option(c, '--suite') for c in retries], ['iree,kernels,cts', 'race']
+            [self.option(c, '--suite') for c in retries], ['iree,kernels', 'race']
         )
         for call in retries:
             self.assertIn('--last-failed-no-failures=none', call['args'])

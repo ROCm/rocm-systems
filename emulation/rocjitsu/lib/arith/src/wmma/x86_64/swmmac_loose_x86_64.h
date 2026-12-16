@@ -47,8 +47,9 @@ template <bool Bf16, int Wave, bool Packed, bool Saturate>
   alignas(64) uint32_t selected[16][16];
   const int key = SwmmacIndex<16, 32, Wave>::shift(mode);
 
-  const __m512i a_sign = _mm512_set1_epi32((mode & RJ_ARITH_WMMA_NEG_LO_A ? 0x8000 : 0) |
-                                           (mode & RJ_ARITH_WMMA_NEG_HI_A ? INT32_MIN : 0));
+  const __m512i a_sign =
+      _mm512_set1_epi32((mode & RJ_INTERNAL_ARITH_WMMA_NEG_LO_A ? 0x8000 : 0) |
+                        (mode & RJ_INTERNAL_ARITH_WMMA_NEG_HI_A ? INT32_MIN : 0));
   const __m512i mask3 = _mm512_set1_epi32(3);
   for (int p = 0; p < 8; ++p) {
     const int ck = 2 * p;
@@ -78,8 +79,8 @@ template <bool Bf16, int Wave, bool Packed, bool Saturate>
 
   // Snapshot all 16 tied C/D rows into ZMM registers before any stores.
   __m512 acc[16];
-  const __m512i keep = _mm512_set1_epi32((mode & RJ_ARITH_WMMA_ABS_C) ? INT32_MAX : -1);
-  const __m512i sign = _mm512_set1_epi32((mode & RJ_ARITH_WMMA_NEG_C) ? INT32_MIN : 0);
+  const __m512i keep = _mm512_set1_epi32((mode & RJ_INTERNAL_ARITH_WMMA_ABS_C) ? INT32_MAX : -1);
+  const __m512i sign = _mm512_set1_epi32((mode & RJ_INTERNAL_ARITH_WMMA_NEG_C) ? INT32_MIN : 0);
   auto apply_c = [&](__m512i bits) -> __m512 {
     return _mm512_castsi512_ps(_mm512_ternarylogic_epi32(bits, keep, sign, 0x6a));
   };
@@ -100,8 +101,10 @@ template <bool Bf16, int Wave, bool Packed, bool Saturate>
     }
   }
 
-  const __m512i b_flip_lo = _mm512_set1_epi32(((mode & RJ_ARITH_WMMA_NEG_LO_B)) ? INT32_MIN : 0);
-  const __m512i b_flip_hi = _mm512_set1_epi32(((mode & RJ_ARITH_WMMA_NEG_HI_B)) ? INT32_MIN : 0);
+  const __m512i b_flip_lo =
+      _mm512_set1_epi32(((mode & RJ_INTERNAL_ARITH_WMMA_NEG_LO_B)) ? INT32_MIN : 0);
+  const __m512i b_flip_hi =
+      _mm512_set1_epi32(((mode & RJ_INTERNAL_ARITH_WMMA_NEG_HI_B)) ? INT32_MIN : 0);
   RJ_ARITH_UNROLL(1)
   for (int pair = 0; pair < 8; ++pair) {
     swmmac_fma_ck_v4(acc, left, right, selected, 2 * pair, b_flip_lo);
@@ -198,8 +201,9 @@ template <int Bits, bool BfA, bool BfB, int Wave, bool Packed, bool Saturate>
       }
     }
   } else {
-    const __m256i a_sign = _mm256_set1_epi32((mode & RJ_ARITH_WMMA_NEG_LO_A ? 0x8000 : 0) |
-                                             (mode & RJ_ARITH_WMMA_NEG_HI_A ? INT32_MIN : 0));
+    const __m256i a_sign =
+        _mm256_set1_epi32((mode & RJ_INTERNAL_ARITH_WMMA_NEG_LO_A ? 0x8000 : 0) |
+                          (mode & RJ_INTERNAL_ARITH_WMMA_NEG_HI_A ? INT32_MIN : 0));
     const __m256i mask3 = _mm256_set1_epi32(3);
     for (int p = 0; p < 8; ++p) {
       const int ck = 2 * p;
@@ -240,9 +244,9 @@ template <int Bits, bool BfA, bool BfB, int Wave, bool Packed, bool Saturate>
   }
 
   const __m256 keep = _mm256_castsi256_ps(
-      _mm256_set1_epi32(Bits == 16 && (mode & RJ_ARITH_WMMA_ABS_C) ? INT32_MAX : -1));
+      _mm256_set1_epi32(Bits == 16 && (mode & RJ_INTERNAL_ARITH_WMMA_ABS_C) ? INT32_MAX : -1));
   const __m256 sign = _mm256_castsi256_ps(
-      _mm256_set1_epi32(Bits == 16 && (mode & RJ_ARITH_WMMA_NEG_C) ? INT32_MIN : 0));
+      _mm256_set1_epi32(Bits == 16 && (mode & RJ_INTERNAL_ARITH_WMMA_NEG_C) ? INT32_MIN : 0));
   auto apply_c = [&](__m256 v) {
     if constexpr (Bits == 16) {
       return _mm256_xor_ps(_mm256_and_ps(v, keep), sign);
@@ -251,9 +255,9 @@ template <int Bits, bool BfA, bool BfB, int Wave, bool Packed, bool Saturate>
     }
   };
   const __m256 b_flip_lo = _mm256_castsi256_ps(
-      _mm256_set1_epi32(Bits == 16 && (mode & RJ_ARITH_WMMA_NEG_LO_B) ? INT32_MIN : 0));
+      _mm256_set1_epi32(Bits == 16 && (mode & RJ_INTERNAL_ARITH_WMMA_NEG_LO_B) ? INT32_MIN : 0));
   const __m256 b_flip_hi = _mm256_castsi256_ps(
-      _mm256_set1_epi32(Bits == 16 && (mode & RJ_ARITH_WMMA_NEG_HI_B) ? INT32_MIN : 0));
+      _mm256_set1_epi32(Bits == 16 && (mode & RJ_INTERNAL_ARITH_WMMA_NEG_HI_B) ? INT32_MIN : 0));
 
   alignas(32) uint32_t result[Packed ? 4 : 8][32];
   constexpr int Rows = 4;

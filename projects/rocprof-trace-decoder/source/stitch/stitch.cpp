@@ -54,12 +54,11 @@ inline bool is_elaborate_match(int wave, InstCategory line)
 {
     if (is_trivial_match(wave, line)) return true;
 
+    // A branch line matches either a taken (JUMP) or a not-taken (NEXT) token.
     if (line == InstCategory::BRANCH)
-        return wave == WaveInstCategory::JUMP;
+        return wave == WaveInstCategory::JUMP || wave == WaveInstCategory::NEXT;
     else if (wave == WaveInstCategory::IMMED)
         return skippable(line);
-    else if (line == InstCategory::BRANCH)
-        return wave == WaveInstCategory::NEXT;
 
     return false;
 }
@@ -178,7 +177,7 @@ std::pair<size_t, barrier_list_t> Stitcher::stitchWave(class WaveDataInternal& w
                     auto type = 0;
                     auto lookahead = next;
                     // Apply ahead and if we dont match, then we should not exclude this
-                    for (size_t idx = inst_index; idx < wave.instructions.size() && addEntry && lookahead; idx++)
+                    for (size_t idx = inst_index; idx < wave.instructions.size() && addEntry && lookahead;)
                     {
                         auto line2cat = lookahead->cat;
                         auto inst2cat = wave.instructions.at(idx).category;

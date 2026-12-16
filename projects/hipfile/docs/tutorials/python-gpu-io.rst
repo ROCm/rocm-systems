@@ -49,32 +49,36 @@ with CLI arguments. Save it as ``gpu_copy.py``:
    import sys
 
    from hipfile import Buffer, Driver, FileHandle, HipFileException
+   from hipfile.hipMalloc import hipFree, hipMalloc
 
    CHUNK_SIZE = 64 * 1024  # 64 KiB per I/O operation
+
 
    def gpu_copy(src_path: str, dst_path: str) -> None:
        gpu_ptr = hipMalloc(CHUNK_SIZE)
 
-       with Driver():
-           with Buffer.from_ctypes_void_p(gpu_ptr, CHUNK_SIZE, 0) as buf:
-               with FileHandle(
-                   src_path, os.O_RDONLY | os.O_DIRECT
-               ) as src, FileHandle(
-                   dst_path,
-                   os.O_WRONLY | os.O_DIRECT | os.O_CREAT | os.O_TRUNC,
-               ) as dst:
-                   file_offset = 0
-                   while True:
-                       bytes_read = src.read(
-                           buf, CHUNK_SIZE, file_offset, 0
-                       )
-                       if bytes_read == 0:
-                           break
-                       dst.write(buf, bytes_read, file_offset, 0)
-                       file_offset += bytes_read
+       try:
+           with Driver():
+               with Buffer.from_ctypes_void_p(gpu_ptr, CHUNK_SIZE, 0) as buf:
+                   with (
+                       FileHandle(src_path, os.O_RDONLY | os.O_DIRECT) as src,
+                       FileHandle(
+                           dst_path,
+                           os.O_WRONLY | os.O_DIRECT | os.O_CREAT | os.O_TRUNC,
+                       ) as dst,
+                   ):
+                       file_offset = 0
+                       while True:
+                           bytes_read = src.read(buf, CHUNK_SIZE, file_offset, 0)
+                           if bytes_read == 0:
+                               break
+                           dst.write(buf, bytes_read, file_offset, 0)
+                           file_offset += bytes_read
+       finally:
+           hipFree(gpu_ptr)
 
-       hipFree(gpu_ptr)
        print(f"Copied {file_offset} bytes from {src_path} to {dst_path}")
+
 
    if __name__ == "__main__":
        if len(sys.argv) != 3:
@@ -100,9 +104,11 @@ error handling, cleanup through context managers, and freeing GPU memory.
 
       import os
       from hipfile import Buffer, Driver, FileHandle, HipFileException
+      from hipfile.hipMalloc import hipFree, hipMalloc
 
    The Python package name is ``hipfile``. For the full API, see
-   :doc:`/reference/api-python`.
+   :doc:`/reference/api-python`. ``hipfile.hipMalloc`` is a minimal ``ctypes``
+   wrapper around the HIP runtime's ``hipMalloc()`` and ``hipFree()``.
 
 #. **Initialize the driver**
 
@@ -118,8 +124,13 @@ error handling, cleanup through context managers, and freeing GPU memory.
 
    .. code-block:: python
 
-      with FileHandle(src_path, os.O_RDONLY | os.O_DIRECT) as src, \
-           FileHandle(dst_path, os.O_WRONLY | os.O_DIRECT | os.O_CREAT | os.O_TRUNC) as dst:
+      with (
+          FileHandle(src_path, os.O_RDONLY | os.O_DIRECT) as src,
+          FileHandle(
+              dst_path,
+              os.O_WRONLY | os.O_DIRECT | os.O_CREAT | os.O_TRUNC,
+          ) as dst,
+      ):
           ...
 
    ``FileHandle`` takes a file system path and ``os.open()`` flags. Include
@@ -170,8 +181,17 @@ error handling, cleanup through context managers, and freeing GPU memory.
 
 #. **Clean up resources**
 
+   .. code-block:: python
+
+      try:
+          ...
+      finally:
+          hipFree(gpu_ptr)
+
    ``Driver``, ``FileHandle``, and ``Buffer`` are context managers. Call
-   ``hipFree()`` to release the GPU allocation after the ``Buffer`` context exits.
+   ``hipFree()`` to release the GPU allocation after the ``Buffer`` context
+   exits. Calling it in a ``finally`` block releases the allocation even when
+   an I/O raises an exception.
 
 Running the example
 *******************

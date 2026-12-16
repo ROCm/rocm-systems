@@ -4,10 +4,13 @@
 #include "rocjitsu/vm/virtual_machine.h"
 
 #include "rocjitsu/kmd/linux/simulated_kfd.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
 #include "rocjitsu/vm/peer_memory_fabric.h"
+#include "util/log.h"
 
 #include "simdojo/sim/topology.h"
 
+#include <array>
 #include <cassert>
 #include <memory>
 #include <sys/syscall.h>
@@ -77,6 +80,30 @@ VirtualMachine::~VirtualMachine() {
     soc->release_vm_resources();
   }
   finish_statistics();
+}
+
+void VirtualMachine::log_arithmetic_policy() const {
+  if (util::Logger::runtime_level() < util::Logger::Level::INFO)
+    return;
+  std::array<bool, 8> modes{};
+  for (SoC *soc : socs_) {
+    for (auto *cu : soc->all_cus()) {
+      modes[static_cast<unsigned>(cu->config().arithmetic.semantics)] = true;
+    }
+  }
+  std::string semantics;
+  for (unsigned i = 0; i < modes.size(); ++i) {
+    if (modes[i]) {
+      if (!semantics.empty()) {
+        semantics += ", ";
+      }
+      semantics += amdgpu::arithmetic_semantics_name(static_cast<amdgpu::ArithmeticSemantics>(i));
+    }
+  }
+  util::Logger::info(
+      "CPU arithmetic semantics: ", semantics.empty() ? "no compute units" : semantics,
+      ". Use --bit-exact to prefer bit-exact arithmetic with approximate fallback; "
+      "arithmetic.semantics in JSON selects strict modes.");
 }
 
 void VirtualMachine::finish_statistics() {

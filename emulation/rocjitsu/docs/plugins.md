@@ -8,14 +8,16 @@ wavefront dispatches, memory instructions, register reads, barriers, etc.
 
 | Plugin | Location | Description |
 |---|---|---|
-| `RaceDetectorPlugin` | `race_detector/` | Hooks memory instructions, register reads, barriers, and `s_waitcnt` to detect data races. Reports violations with disassembly traces. See [race-detector.md](race-detector.md). |
+| `RaceDetectorPlugin` | `race_detector/` | Reports register hazards from the core wait checker and checks LDS accesses within each workgroup. Reports violations with disassembly traces. See [race-detector.md](race-detector.md). |
 | `KernelLoggingPlugin` | `logging/` | Logs kernel dispatches and detects MMA instruction usage. |
 | `ThroughputPlugin` | `throughput/` | Reports per-dispatch and aggregate wave-instruction MIPS with an exclusive instruction-family breakdown. |
 | `InstructionMixPlugin` | `instruction_mix/` | Records which ISA mnemonics a run executed and how often, per dispatch and in aggregate, for instruction-mix and instruction-coverage reporting. |
 | `PerfsimPlugin` | `perfsim/` | Adapts gfx1250 execution observations to an external Perfsim backend implementing FFM observer APIs v8 through v13. Built only when explicitly enabled. See the [Perfsim adapter README](../lib/rocjitsu/src/rocjitsu/vm/plugins/perfsim/README.md). |
 
-The race detector plugin contains both the core detection algorithm
-(`race_detector/core/`) and the rocjitsu adapter (`race_detector/plugin.h`).
+The race plugin requires ordinary wait checking on every compute unit, with XCNT replay
+checking disabled. Set top-level `"wait_checking": "on"` or pass
+`--wait-checking=on`. The loader checks the effective settings on each compute
+unit, including overrides, and rejects `off` and `all`. [Configuration and launch examples](#examples)
 
 ### Observing register wait hazards
 
@@ -31,8 +33,9 @@ a source held by GDS or export. Instruction snapshots own the available
 encodings. Conditional image feedback is reported when the pipeline knows
 which lanes wrote the result, using the original instruction PC. An outstanding
 dependency can produce findings at successive accesses until retired, including
-after the core reaches its stderr warning limit. The bundled race plugin
-continues to use its existing register and LDS checks.
+after the core reaches its stderr warning limit. The bundled race plugin uses
+these findings for register reports. It tracks LDS byte ranges, counter
+completion and workgroup synchronization itself.
 
 ### Throughput Plugin
 
@@ -211,6 +214,7 @@ plugin's configuration:
 
 ```json
 {
+  "wait_checking": "on",
   "plugins": {
     "race": {},
     "logging": {},
@@ -239,10 +243,10 @@ enables:
 
 ```bash
 # Enable the race detector and the kernel logger for a single run.
-rocjitsu --plugin race --plugin logging -- ./my_app
+rocjitsu --wait-checking=on --plugin race --plugin logging -- ./my_app
 
 # Add a plugin while keeping the selected profile.
-rocjitsu --profile mi350x --plugin race -- ./my_app
+rocjitsu --profile mi350x --wait-checking=on --plugin race -- ./my_app
 ```
 
 Each `--plugin` requires that plugin to load for this launch. If the selected
@@ -326,17 +330,18 @@ own report remains controlled by its `GPUCSIM_*` configuration.
 Interactive use — output goes to stderr (the default):
 
 ```json
-{ "plugins": { "race": {} } }
+{ "wait_checking": "on", "plugins": { "race": {} } }
 ```
 
 ```bash
-rocjitsu --config my_config.json -- ./my_app
+rocjitsu --config my_config.json --wait-checking=on -- ./my_app
 ```
 
 Save race reports to files (for test harnesses):
 
 ```json
 {
+  "wait_checking": "on",
   "plugins": { "race": {} },
   "sinks": { "types": ["file"], "dir": "/tmp/output" }
 }
@@ -351,6 +356,7 @@ Send output to both stderr and a file simultaneously:
 
 ```json
 {
+  "wait_checking": "on",
   "plugins": { "race": {} },
   "sinks": { "types": ["stderr", "file"], "dir": "/tmp/output" }
 }
@@ -404,7 +410,7 @@ and byte masks for masked, sub-dword, and multi-register operands. Internal
 storage operations used to preserve unaffected register state do not produce
 additional architectural callbacks.
 
-Asynchronous memory operations are modeled separately. The race detector
+Asynchronous memory operations are modeled separately. The core memory-wait scoreboard
 records their register dependencies when they are issued. A later completion
 updates storage without emitting the same instruction-level write again.
 Synchronization retires the corresponding outstanding operations using the
@@ -437,8 +443,9 @@ group divides hooks by frequency and synchronization cost:
   the default hot-hook policy, an infrequent callback can still overlap a
   high-frequency callback. Recursive acquisition lets a callback synchronously
   read registers and fire register-observation hooks without deadlocking.
-- The barrier signal and wait callbacks (`onAmdgpuBarrierSignaled` and
-  `onAmdgpuBarrierWaitPassed`) fire as instructions execute. Like the
+- The barrier signal, state-read and wait callbacks (`onAmdgpuBarrierSignaled`,
+  `onAmdgpuBarrierStateRead` and `onAmdgpuBarrierWaitPassed`) fire as
+  instructions execute. Like the
   high-frequency callbacks below, they take the mutex only when a plugin
   requires serial hot hooks, and otherwise can run concurrently across
   simulation partitions, with each other and with every other callback. A
@@ -474,6 +481,12 @@ Plugins can opt out of individual high-frequency hooks by overriding
 `observes_lds_barrier_arrival()`. The group samples these stable flags when the plugin is added and avoids both
 fanout and upstream observation work when no contained plugin consumes a hook.
 
+An after-execute observer can also return an instruction flag mask from
+`after_execute_instruction_flags()`. Matching is per plugin, and the default
+keeps all after-execute callbacks, including instructions without flags.
+`Wavefront::request_plugin_after_execute()` bypasses the flag masks for the
+current instruction, without bypassing the plugin or wave subscriptions.
+
 For finer-grained selection, `observes_hot_hooks_for_wavefront(wf)` controls
 all high-frequency callbacks for one wavefront. After every plugin's
 `onAmdgpuWavefrontDispatched()` callback completes, the group samples and caches
@@ -495,11 +508,18 @@ a quiescent boundary unless they explicitly tolerate both cases.
 
 ### Observing memory accesses
 
-There are two memory hooks, and they see different things.
 `onAmdgpuRouteMemoryInstruction` fires before routing decides anything: the
 instruction still carries the address space it decoded as and the addresses it
-computed. `onAmdgpuMemoryAccessRouted` fires once routing has settled and
-reports the selected pipeline and effective addresses in a `MemoryAccessObservation`.
+computed. Once routing has settled, plugins can observe either the issue for
+dependency tracking or the full memory traffic:
+
+- Implement `AmdgpuRoutedMemoryIssueObserver` to get the route, requesting lanes,
+  and LDS bounds. Use the borrowed instruction to read its effective operands
+  and counter plan. This callback does not require a traffic observation.
+- Subscribe to `onAmdgpuMemoryAccessRouted` to get a `MemoryAccessObservation`
+  with effective addresses and traffic details such as image taps and original
+  FLAT addresses.
+
 The observation's scalar `wait_counter` field identifies the counter for that route. Mixed FLAT
 requests retain their VMEM counter in this field. For the full set of issued
 counters, use `onAmdgpuMemoryAccessRouted(access, inst, wf)`. For generic FLAT,
@@ -561,7 +581,8 @@ changed; when present, both spans have `wavefront_size` entries and only lanes
 in `valid_lane_mask` are meaningful.
 
 Building the observation is real work on the per-instruction path, so it is
-skipped entirely unless a contained plugin asks for it. A plugin that overrides
+skipped unless a plugin subscribed to the wave or a clocked driver asks for it.
+A plugin that overrides
 `onAmdgpuMemoryAccessRouted` must also override `observes_memory_routing()` to
 return `true`; the group samples this policy when each plugin is added, and its
 conservative default is `false`. Overriding the hook alone is silent — the
@@ -580,7 +601,7 @@ callback.
 
 A plugin can also implement `AmdgpuMemoryCancellationObserver` to roll back an
 individual routed issue. The group calls `onAmdgpuMemoryAccessCancelled(inst, wf)`
-only when the plugin enables `observes_memory_routing()` and subscribes to hot
+only when the plugin observes either routed-memory hook and subscribes to hot
 hooks for that wavefront. The instruction and wavefront are borrowed for the
 callback, which runs before the pipeline deletes the instruction. When an entire
 wave is cancelled, release its outstanding issues in `onAmdgpuWavefrontCancelled`
@@ -809,9 +830,9 @@ callbacks may report failures. The CU checks the retained error after the full
 issue callback fanout and drains accepted jobs before cancelling the wave.
 
 Throughput, instruction mix, and kernel logging support this contract. The
-[simulator race detector](race-detector.md) keeps synchronous execution until
-its dependency-event access and diagnostic context support concurrent register
-hooks within one wave. Plugins and the host
+[simulator race detector](race-detector.md) uses synchronous instruction hooks
+to record the wave's trace and maintain its LDS and wait-counter history.
+Plugins and the host
 must be rebuilt together, as for other execution-plugin interface changes.
 
 Sampler instructions, regardless of filter mode, report one `onAmdgpuMemoryAccessRouted` callback per
