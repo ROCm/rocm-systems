@@ -2258,6 +2258,82 @@ class TestSetGpuFanGpuOdExitCodes(unittest.TestCase):
         self.assertFalse(collector.has_errors)
 
 
+class TestSetGpuClkLevelDeepSleep(unittest.TestCase):
+    """``--clk-level`` must offer the same levels whether or not the GPU is idle.
+
+    An idle GPU adds a deep-sleep row to its clock table. That row is not a
+    settable level, so counting it widens the accepted range by one.
+    """
+
+    MHZ = 1_000_000
+    IDLE = {
+        "has_deep_sleep": True,
+        "num_supported": 3,
+        "current": 0,
+        "frequency": [249 * MHZ, 250 * MHZ, 2400 * MHZ],
+    }
+    AWAKE = {
+        "has_deep_sleep": False,
+        "num_supported": 2,
+        "current": 0,
+        "frequency": [250 * MHZ, 2400 * MHZ],
+    }
+
+    def setUp(self):
+        if _CLI_DRIVE_SKIP:
+            self.skipTest(_CLI_DRIVE_SKIP)
+        self.set_value = _load_set_value()
+
+    def _drive_clk_level(self, table, levels):
+        """Run ``set --clk-level sclk <levels>``; return (collector, masks sent, stdout)."""
+        import collections
+        import contextlib
+        import io
+
+        clk_level = collections.namedtuple("ClkLevel", "clk_type perf_levels")("sclk", levels)
+        cmd = _make_set_gpu_cmd(self.set_value)
+        args = _gpu_set_args(self.set_value, clk_level=clk_level)
+        masks = []
+        stdout = io.StringIO()
+        with _patch_amdsmi_interface(
+            self.set_value,
+            amdsmi_get_gpu_device_bdf=_fake_bdf,
+            amdsmi_set_gpu_perf_level=_noop,
+            amdsmi_get_clk_freq=lambda *a, **k: dict(table),
+            amdsmi_set_clk_freq=lambda _gpu, _clk_type, mask: masks.append(mask),
+        ):
+            with contextlib.redirect_stdout(stdout):
+                cmd.set_gpu(args)
+        return cmd.helpers.error_collector, masks, stdout.getvalue()
+
+    def test_level_above_settable_range_is_rejected_in_either_state(self):
+        for state, table in (("idle", self.IDLE), ("awake", self.AWAKE)):
+            with self.subTest(state=state):
+                collector, masks, stdout = self._drive_clk_level(table, [2])
+                self.assertEqual(masks, [], "an out-of-range level reached the library")
+                self.assertIn("Valid levels for sclk: 0-1\n", stdout)
+                self.assertEqual(
+                    collector.resolve_exit_code(),
+                    int(cli_exc.AmdSmiExitCode.INVALID_PARAMETER_VALUE),
+                )
+
+    def test_request_mixing_settable_and_unsettable_levels_is_rejected(self):
+        """The library drops bits it cannot set, so sending the mask would
+        apply level 0 alone and report success for both."""
+        collector, masks, _stdout = self._drive_clk_level(self.IDLE, [0, 2])
+        self.assertEqual(masks, [])
+        self.assertEqual(
+            collector.resolve_exit_code(), int(cli_exc.AmdSmiExitCode.INVALID_PARAMETER_VALUE)
+        )
+
+    def test_settable_levels_are_sent_in_either_state(self):
+        for state, table in (("idle", self.IDLE), ("awake", self.AWAKE)):
+            with self.subTest(state=state):
+                collector, masks, _stdout = self._drive_clk_level(table, [0, 1])
+                self.assertEqual(masks, [0b11])
+                self.assertFalse(collector.has_errors)
+
+
 class TestResetGpuGAllFailureGuards(unittest.TestCase):
     """A per-device GPU `reset` failure must be recorded and must NOT crash."""
 
