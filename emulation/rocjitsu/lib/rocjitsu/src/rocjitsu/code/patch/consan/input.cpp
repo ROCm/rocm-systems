@@ -664,9 +664,6 @@ bool may_have_drained_lds_writes(std::span<const Instruction *const> prefix, Isa
       // track the outstanding LDS requests at the wait.
       if (wait.failed() || (wait.value() && (*wait.value())[ds_index]))
         return true;
-      // A register-dependent RDNA3 LGKM limit can also drain the writer.
-      if (!wait.value() && instruction->amdgpu_operation() == amdgpu::Operation::S_WAITCNT_LGKMCNT)
-        return true;
     }
   }
   return false;
