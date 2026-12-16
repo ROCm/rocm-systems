@@ -71,7 +71,7 @@ uint32_t encode_gfx1250_state_word(uint32_t vgpr_count, uint32_t lds_size) {
 // event nor a state word).
 uint32_t encode_wave_word(const CwsrWaveState &wave) {
   // gfx9.4 wave payload: scratch slot [0:8], shader engine [9:10].
-  uint32_t w = wave.scratch_scoreboard_id & 0x1FFu;
+  uint32_t w = wave.scratch_scoreboard_id & kCwsrGfx94ScratchIdFieldMax;
   w |= (wave.shader_engine_id & 0x3u) << 9;
   if (wave.is_last_in_group) {
     w |= 1u << 16;
@@ -83,7 +83,7 @@ uint32_t encode_wave_word(const CwsrWaveState &wave) {
 }
 
 uint32_t encode_gfx1250_wave_word(const CwsrWaveState &wave) {
-  uint32_t w = wave.scratch_scoreboard_id & 0x3FFu;
+  uint32_t w = wave.scratch_scoreboard_id & kCwsrGfx1250ScratchIdFieldMax;
   if (wave.flat_scratch != 0) {
     w |= 1u << 11;
   }

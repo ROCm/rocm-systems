@@ -52,6 +52,9 @@ inline constexpr uint32_t kCwsrGfx950LdsGranuleBytes = 1280;
 inline constexpr uint32_t kCwsrGfx1250LdsGranuleBytes = 1024;
 inline constexpr uint32_t kCwsrGfx94LdsFieldMax = 0xFFu;
 inline constexpr uint32_t kCwsrGfx1250LdsFieldMax = 0x1FFu;
+// Largest scratch ID the wave word of a save record holds.
+inline constexpr uint32_t kCwsrGfx94ScratchIdFieldMax = 0x1FFu;
+inline constexpr uint32_t kCwsrGfx1250ScratchIdFieldMax = 0x3FFu;
 inline constexpr uint64_t kCwsrPageSize = 4096;
 inline constexpr uint64_t kCwsrMaxAlignedBytes =
     std::numeric_limits<uint32_t>::max() - (kCwsrPageSize - 1);
@@ -163,6 +166,19 @@ constexpr uint32_t cwsr_max_encoded_lds_bytes(rocjitsu::IsaFamily arch) {
     return kCwsrGfx94LdsFieldMax * cwsr_lds_granule_bytes(arch);
   case CwsrLayoutKind::Gfx12_5:
     return kCwsrGfx1250LdsFieldMax * cwsr_lds_granule_bytes(arch);
+  default:
+    return 0;
+  }
+}
+
+/// @brief Largest scratch ID a wave's save record holds.
+/// @returns Zero for unsupported architectures.
+constexpr uint32_t cwsr_max_encoded_scratch_id(rocjitsu::IsaFamily arch) {
+  switch (cwsr_layout_kind(arch)) {
+  case CwsrLayoutKind::Gfx9_4:
+    return kCwsrGfx94ScratchIdFieldMax;
+  case CwsrLayoutKind::Gfx12_5:
+    return kCwsrGfx1250ScratchIdFieldMax;
   default:
     return 0;
   }

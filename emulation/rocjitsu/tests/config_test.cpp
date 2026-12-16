@@ -10011,6 +10011,53 @@ TEST(ConfigLoaderTest, WgpComputeUnitsCountTowardTheAdvertisedCwsrCapacity) {
   }
 }
 
+TEST(ConfigLoaderTest, ScratchIdsMustFitTheCwsrSaveRecord) {
+  // One engine has ten CUs of 32 wave slots, and each CU owns the device's
+  // scratch IDs per CU. A gfx942 save record holds scratch IDs up to 511 and a
+  // gfx1250 record up to 1023, so the last CU's IDs must stay within them.
+  struct Case {
+    const char *arch;
+    uint32_t slots;
+    const char *error;
+  };
+  const Case cases[] = {
+      {"cdna3", 32, nullptr},
+      {"cdna3", 64,
+       "soc.xcd0.se0.cu8 uses scratch IDs up to 543, but a CWSR save record holds scratch IDs "
+       "up to 511; lower device.max_slots_scratch_cu or the compute units per shader engine"},
+      {"cdna5", 64, nullptr},
+      {"cdna5", 128,
+       "soc.xcd0.se0.cu8 uses scratch IDs up to 1055, but a CWSR save record holds scratch IDs "
+       "up to 1023; lower device.max_slots_scratch_cu or the compute units per shader engine"},
+  };
+  for (const Case &test_case : cases) {
+    SCOPED_TRACE(std::string(test_case.arch) + " " + std::to_string(test_case.slots));
+    const std::string json = R"({"config_version":1,"num_threads":1,"vm":{"arch":")" +
+                             std::string(test_case.arch) +
+                             R"(","gpu":{"device":{"num_sdma_engines":0,"max_slots_scratch_cu":)" +
+                             std::to_string(test_case.slots) + R"(}}},
+      "topology":{"root":{"name":"soc","type":"soc","children":[
+        {"name":"vram","type":"gpu_memory"},
+        {"name":"xcd0","type":"xcd","children":[
+          {"name":"l2","type":"l2_cache"},
+          {"name":"cp","type":"command_processor"},
+          {"name":"se0","type":"shader_engine","children":[
+            {"name":"cu[0:10]","type":"compute_unit","config":[
+              {"key":"num_wf_slots","value":"32"}]}]}]}]}}})";
+    util::StringDiagnostic validated;
+    const bool valid = validate_json(json, validated).succeeded();
+    util::StringDiagnostic loaded;
+    const bool loads =
+        config::load_config_from_string(json, kEmbeddedSchema, loaded.emitter()).succeeded();
+    EXPECT_EQ(valid, test_case.error == nullptr) << validated.message();
+    EXPECT_EQ(loads, test_case.error == nullptr) << loaded.message();
+    if (test_case.error != nullptr) {
+      EXPECT_EQ(validated.message(), test_case.error);
+      EXPECT_EQ(loaded.message(), test_case.error);
+    }
+  }
+}
+
 TEST(ConfigLoaderTest, WgpDeclarationErrorsMatchInValidationAndLoading) {
   const std::pair<std::string, std::string> cases[] = {
       {wgp_topology(wgp("wgp0", "cu[1:4]")), "soc.xcd0.se1.wgp0: a wgp holds one or two compute "

@@ -1231,6 +1231,50 @@ template <typename Fn> void for_each_compute_unit(simdojo::CompositeComponent *p
   }
 }
 
+/// @brief Reject compute units whose scratch IDs a save record cannot hold.
+/// @details The wave word of an @p arch save record keeps each wave's scratch
+/// ID in a fixed-width field, so a wave whose ID is wider would restore with
+/// another wave's ID. Each CU of a shader engine owns @p ids_per_cu IDs from
+/// its index in the engine times @p ids_per_cu, or, with zero, as many as the
+/// XCD's largest CU has wave slots, as the command processor lays them out.
+/// Both build modes check the declared topology.
+util::Result validate_cwsr_scratch_ids(SoC *soc, rocjitsu::IsaFamily arch, uint32_t ids_per_cu,
+                                       util::DiagnosticEmitter emit_error) {
+  const uint32_t max_id = kmd::cwsr_max_encoded_scratch_id(arch);
+  if (max_id == 0 || soc == nullptr) {
+    return util::Result::success();
+  }
+  for (auto *xcd : soc->xcds()) {
+    if (!xcd->command_processor()) {
+      continue;
+    }
+    uint32_t ids = ids_per_cu;
+    if (ids == 0) {
+      for_each_compute_unit(xcd, [&](simdojo::Component *component, uint32_t, uint32_t) {
+        ids = std::max(ids, topology_compute_unit_config(component)->num_wf_slots);
+      });
+    }
+    ids = std::max(ids, 1u);
+    const simdojo::Component *widest = nullptr;
+    uint64_t highest = 0;
+    for_each_compute_unit(xcd, [&](simdojo::Component *component, uint32_t, uint32_t cu_index) {
+      const uint32_t slots = std::min(ids, topology_compute_unit_config(component)->num_wf_slots);
+      const uint64_t end = uint64_t{cu_index} * ids + slots;
+      if (widest == nullptr && slots != 0 && end > uint64_t{max_id} + 1) {
+        widest = component;
+        highest = end - 1;
+      }
+    });
+    if (widest != nullptr) {
+      return emit_error.emit()
+             << widest->full_path() << " uses scratch IDs up to " << highest
+             << ", but a CWSR save record holds scratch IDs up to " << max_id
+             << "; lower device.max_slots_scratch_cu or the compute units per shader engine";
+    }
+  }
+  return util::Result::success();
+}
+
 /// Assign each CU its physical shader-engine location. Placement belongs to the
 /// hierarchy, not to the device model: providers without a CommandProcessor
 /// still execute instructions that read these identities and use per-SE scratch.
@@ -2020,6 +2064,12 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
     } else if (const char *error = validate_cwsr(result.device)) {
       return emit_error.emit() << error;
     }
+  }
+  if (validate_cwsr_scratch_ids(
+          result.soc(), arch,
+          result.device.present ? std::max(result.device.max_slots_scratch_cu, 1u) : 0u, emit_error)
+          .failed()) {
+    return util::Result::failure();
   }
   if (result.device.present) {
     set_device_scratch_slots_per_cu(*result.build_result.root, result.device.max_slots_scratch_cu);
