@@ -401,10 +401,11 @@ bool RegionMemory::Freeze() {
 
   const bool isGpuDevice = (agent->device_type() == core::Agent::kAmdGpuDevice);
 
+  // An integrated GPU shares its memory with the host, so the host writes the segment itself
+  // rather than paying for a blit dispatch that would contend for the compute units.
   const bool isIntegratedAndHostVisible =
       isGpuDevice && reinterpret_cast<AMD::GpuAgent*>(agent)->properties().Integrated &&
-      (static_cast<const AMD::MemoryRegion*>(region_)->IsSystem() ||
-       static_cast<const AMD::MemoryRegion*>(region_)->IsPublic());
+      static_cast<const AMD::MemoryRegion*>(region_)->mem_flags().ui32.HostAccess;
 
   // A caller-owned vmem mapping is not writable from the host.
   const bool hostCanWriteDeviceMemory =
