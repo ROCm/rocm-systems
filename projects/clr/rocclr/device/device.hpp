@@ -1557,43 +1557,49 @@ class MemObjMap : public AllStatic {
 
   //!< RAII handle for a retained mem object lookup result. The object is retained
   //!< while AllocatedLock_ is held, so a concurrent removal + release cannot destroy
-  //!< it underneath the caller; release() in the destructor drops the reference.
+  //!< it underneath the caller; the reference is dropped when the handle is reset or
+  //!< destroyed. The destructor, move-assignment and reset() are defined out-of-line
+  //!< in device.cpp, where amd::Memory is a complete type.
+  //!<
+  //!< INVARIANT (#18131): a handle only ever holds an object whose reference count
+  //!< was incremented from a value > 0 under AllocatedLock_, via
+  //!< ReferenceCountedObject::tryRetain(). Because tryRetain() refuses to bump a
+  //!< count that has already reached 0, a lookup racing the free path either keeps
+  //!< a live object alive or returns an empty handle - it can never resurrect an
+  //!< object that is being destroyed.
   class FindMemObjRef {
    public:
     FindMemObjRef() = default;
     FindMemObjRef(FindMemObjRef&& other) noexcept : mem_(other.mem_) { other.mem_ = nullptr; }
-    FindMemObjRef& operator=(FindMemObjRef&& other) noexcept {
-      if (this != &other) {
-        reset();
-        mem_ = other.mem_;
-        other.mem_ = nullptr;
-      }
-      return *this;
-    }
+    FindMemObjRef& operator=(FindMemObjRef&& other) noexcept;
     FindMemObjRef(const FindMemObjRef&) = delete;
     FindMemObjRef& operator=(const FindMemObjRef&) = delete;
 
-    ~FindMemObjRef() {
-      if (mem_ != nullptr) mem_->release();
-    }
+    ~FindMemObjRef();
 
     amd::Memory* get() const { return mem_; }
     explicit operator bool() const { return mem_ != nullptr; }
     amd::Memory* operator->() const { return mem_; }
 
-    void reset() {
-      if (mem_ != nullptr) mem_->release();
-      mem_ = nullptr;
-    }
+    //!< Drop the retained reference, if any.
+    void reset();
+
+    //!< Adopt an already-retained reference to mem (e.g. one obtained from
+    //!< GetArenaMemObj, which returns a retained object on success). The handle
+    //!< takes ownership of that reference and will release() it.
+    void set(amd::Memory* mem) { mem_ = mem; }
 
    private:
     friend class MemObjMap;
-    void set(amd::Memory* mem) { mem_ = mem; }
     amd::Memory* mem_ = nullptr;
   };
 
   //!< Retained variant of FindMemObj: the returned handle keeps the object alive
   //!< until it is destroyed, so the pointer may be used after a concurrent free.
+  //!< @note The object is retained via ReferenceCountedObject::tryRetain() while
+  //!< AllocatedLock_ is held; the retention is safe even if the free path removes
+  //!< the entry and releases its own reference before this lookup runs, because
+  //!< tryRetain() fails once the reference count has reached zero.
   static FindMemObjRef FindMemObjRetained(const void* k, size_t* offset = nullptr,
                                           Device* dev = nullptr);
 
@@ -2615,6 +2621,12 @@ class Device : public RuntimeObject {
 
   void SetActiveWait(bool state) { activeWait_ = state; }
 
+  //! Returns the arena memory object covering ptr, with its offset, if any.
+  //! @note On success the returned object is RETAINED (one extra reference); the
+  //! caller must release() it when done using it. This lets callers that cannot
+  //! guarantee the object's lifetime (e.g. pointer attribute queries racing a
+  //! concurrent free, #18131) hold it safely. On failure returns nullptr and
+  //! takes no reference.
   virtual amd::Memory* GetArenaMemObj(const void* ptr, size_t& offset, size_t size = 0) {
     return nullptr;
   }

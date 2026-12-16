@@ -173,6 +173,15 @@ class ReferenceCountedObject {
 
   uint retain();
   uint release();
+
+  //!< Increment the reference count only if it is still greater than zero.
+  //!< Unlike retain(), this never resurrects (or asserts on) an object whose
+  //!< count has already reached zero, i.e. one that is being (or has been)
+  //!< destroyed. Callers that look up an object which a concurrent free path
+  //!< may release before it can take its own reference should use this to
+  //!< fail safely instead of double-freeing (#18131).
+  //!< @return true if the reference was taken, false if the count was already 0.
+  bool tryRetain();
 };
 
 /*@}*/  // namespace amd

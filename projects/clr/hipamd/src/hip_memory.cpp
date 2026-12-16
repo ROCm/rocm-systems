@@ -64,6 +64,29 @@ amd::Memory* getMemoryObject(hip::Device* device, const void* ptr, size_t& offse
   return memObj;
 }
 
+// ================================================================================================
+void getMemoryObjectRetained(hip::Device* device, const void* ptr, size_t& offset,
+                             amd::MemObjMap::FindMemObjRef& ref, size_t size) {
+  // Retained variant of getMemoryObject for callers that cannot guarantee the
+  // returned object outlives a concurrent free (e.g. pointer attribute queries,
+  // #18131). Preserves getMemoryObject's device-filter and arena-fallback
+  // semantics; ref holds a reference for the caller.
+  amd::Device* currentDev = (device != nullptr) ? device->devices()[0] : nullptr;
+  ref = amd::MemObjMap::FindMemObjRetained(ptr, &offset, currentDev);
+
+  if (!ref) {
+    // Arena fallback: GetArenaMemObj returns a retained reference on success
+    // (or nullptr without one), so adopt it into the handle.
+    if (device != nullptr) {
+      amd::Memory* arenaMem =
+          (device->asContext()->svmDevices()[0])->GetArenaMemObj(ptr, offset, size);
+      if (arenaMem != nullptr) {
+        ref.set(arenaMem);
+      }
+    }
+  }
+}
+
 std::vector<amd::Memory*> getMemoryObjectBatch(hip::Device* device, void* const* ptrs, size_t count,
                                                 std::vector<size_t>& offsets) {
   amd::Device* currentDev = (device != nullptr) ? device->devices()[0] : nullptr;
@@ -4653,15 +4676,13 @@ hipError_t ihipPointerGetAttributes(void* data, hipPointer_attribute attribute,
   // (hipFree/hipFreeAsync/pool trim from another thread), and a query on a freed
   // pointer is a legal call that must report the attributes of a valid object or
   // hipErrorInvalidValue - it must not read destroyed storage (#18131).
+  // getMemoryObjectRetained preserves getMemoryObject's device-filter and arena
+  // fallback semantics while holding a reference for the whole query.
   size_t offset = 0;
   hip::Device* device = hip::getCurrentDevice();
-  amd::Device* currentDev = (device != nullptr) ? device->devices()[0] : nullptr;
-  amd::MemObjMap::FindMemObjRef memRef =
-      amd::MemObjMap::FindMemObjRetained(ptr, &offset, currentDev);
+  amd::MemObjMap::FindMemObjRef memRef;
+  getMemoryObjectRetained(device, ptr, offset, memRef, 0);
   amd::Memory* memObj = memRef.get();
-  if (memObj == nullptr) {
-    applyArenaFallback(device, ptr, memObj, offset, 0);
-  }
   amd::MemObjMap::FindMemObjRef vaddrRef = amd::MemObjMap::FindVirtualMemObjRetained(ptr);
   amd::Memory* vaddr_mem_obj = vaddrRef.get();
 

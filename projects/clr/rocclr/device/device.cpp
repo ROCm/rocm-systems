@@ -401,6 +401,28 @@ MemObjMap::LookupResult MemObjMap::findMemObjNoLock(const void* ptr, Device* dev
   return {nullptr, 0, 0};
 }
 
+// MemObjMap::FindMemObjRef out-of-line definitions. They live here, not in
+// device.hpp, because release() is virtual on amd::Memory and the header only
+// sees an incomplete type.
+
+MemObjMap::FindMemObjRef::~FindMemObjRef() {
+  if (mem_ != nullptr) mem_->release();
+}
+
+MemObjMap::FindMemObjRef& MemObjMap::FindMemObjRef::operator=(FindMemObjRef&& other) noexcept {
+  if (this != &other) {
+    reset();
+    mem_ = other.mem_;
+    other.mem_ = nullptr;
+  }
+  return *this;
+}
+
+void MemObjMap::FindMemObjRef::reset() {
+  if (mem_ != nullptr) mem_->release();
+  mem_ = nullptr;
+}
+
 amd::Memory* MemObjMap::FindMemObj(const void* k, size_t* offset, Device* dev) {
   std::shared_lock lock(AllocatedLock_);
   auto result = findMemObjNoLock(k, dev);
@@ -415,10 +437,14 @@ MemObjMap::FindMemObjRef MemObjMap::FindMemObjRetained(const void* k, size_t* of
   std::shared_lock lock(AllocatedLock_);
   auto result = findMemObjNoLock(k, dev);
   if (result.memory != nullptr) {
-    // Retain under the lock so a concurrent RemoveMemObj + release cannot
-    // destroy the object while the caller still uses it.
-    result.memory->retain();
-    ref.set(result.memory);
+    // Retain under AllocatedLock_ so a concurrent RemoveMemObj + release cannot
+    // destroy the object while the caller still uses it. tryRetain() (rather than
+    // retain()) tolerates the free path having already dropped its reference: if
+    // the count is already 0, the object is being destroyed, so return empty
+    // instead of resurrecting it (#18131).
+    if (result.memory->tryRetain()) {
+      ref.set(result.memory);
+    }
   }
   if (offset != nullptr) {
     *offset = result.offset;
@@ -693,10 +719,14 @@ MemObjMap::FindMemObjRef MemObjMap::FindVirtualMemObjRetained(const void* k) {
   --it;
   amd::Memory* mem = it->second;
   if (key >= it->first && key < (it->first + mem->getSize())) {
-    // Retain under the lock so a concurrent removal + release cannot destroy the
-    // object while the caller still uses it.
-    mem->retain();
-    ref.set(mem);
+    // Retain under AllocatedLock_ so a concurrent removal + release cannot destroy
+    // the object while the caller still uses it. tryRetain() (rather than retain())
+    // tolerates the free path having already dropped its reference: if the count is
+    // already 0, the object is being destroyed, so return empty instead of
+    // resurrecting it (#18131).
+    if (mem->tryRetain()) {
+      ref.set(mem);
+    }
   }
   return ref;
 }

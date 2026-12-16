@@ -796,6 +796,7 @@ class Device : public NullDevice {
 
   static void RegisterBackendErrorCb();
 
+  //! Returns the arena memory object covering ptr (retained: caller must release()).
   virtual amd::Memory* GetArenaMemObj(const void* ptr, size_t& offset, size_t size = 0) override;
 
   virtual uint32_t getPreferredNumaNode() const final { return preferred_numa_node_; }

@@ -18,6 +18,8 @@ Following scenarios are verified for hipPointerGetAttributes API
 #ifdef __linux__
 #include <sys/mman.h>
 #endif
+#include <atomic>
+#include <thread>
 #include <vector>
 #include <iostream>
 #include <string>
@@ -522,6 +524,103 @@ HIP_TEST_CASE(Unit_hipPointerGetAttributes_GpuIter_Unregistered_Memory) {
     free(ptr2);
     free(ptr3);
   }
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Regression stress test for #18131 (use-after-free in pointer attribute
+ *    queries). One thread repeatedly allocates and frees memory (both
+ *    hipMalloc/hipFree and hipMallocAsync/hipFreeAsync + hipMemPoolTrimTo)
+ *    while other threads call hipPointerGetAttribute/hipPointerGetAttributes
+ *    on those pointers. A query on a concurrently freed pointer is a legal
+ *    call: every call must return either hipSuccess or hipErrorInvalidValue
+ *    and must not crash or read destroyed storage.
+ * Test source
+ * ------------------------
+ *  - unit/memory/hipPointerGetAttributes.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 6.0
+ */
+HIP_TEST_CASE(Unit_hipPointerGetAttributes_ConcurrentFreeStress) {
+  HIP_CHECK(hipSetDevice(0));
+
+  hipMemPool_t memPool{nullptr};
+  const bool haveMemPool = (hipDeviceGetDefaultMemPool(&memPool, 0) == hipSuccess);
+
+  constexpr int kAllocIterations = 500;
+  constexpr size_t kAllocSize = 4096;
+  std::atomic<bool> stop{false};
+  std::atomic<int> queryCount{0};
+
+  // Query both pointer-attribute entry points; either may legally fail with
+  // hipErrorInvalidValue if the allocator thread freed the pointer first.
+  auto queryPointer = [&queryCount](void* ptr) {
+    hipPointerAttribute_t attribs{};
+    hipError_t e = hipPointerGetAttributes(&attribs, ptr);
+    ++queryCount;
+    INFO("hipPointerGetAttributes returned an unexpected error");
+    REQUIRE((e == hipSuccess || e == hipErrorInvalidValue));
+
+    uint32_t memType{0};
+    e = hipPointerGetAttribute(&memType, HIP_POINTER_ATTRIBUTE_MEMORY_TYPE,
+                               reinterpret_cast<hipDeviceptr_t>(ptr));
+    ++queryCount;
+    REQUIRE((e == hipSuccess || e == hipErrorInvalidValue));
+  };
+
+  // Allocator thread: churn hipMalloc/hipFree and the mem-pool path while the
+  // querier threads are running.
+  std::thread allocator([&] {
+    hipStream_t stream{nullptr};
+    HIP_CHECK(hipStreamCreate(&stream));
+    for (int i = 0; i < kAllocIterations; ++i) {
+      void* ptr{nullptr};
+      if ((i & 1) == 0) {
+        HIP_CHECK(hipMalloc(&ptr, kAllocSize));
+        queryPointer(ptr);
+        HIP_CHECK(hipFree(ptr));
+      } else {
+        if (!haveMemPool) continue;
+        HIP_CHECK(hipMallocAsync(&ptr, kAllocSize, stream));
+        queryPointer(ptr);
+        HIP_CHECK(hipFreeAsync(ptr, stream));
+        HIP_CHECK(hipStreamSynchronize(stream));
+        // Trim the pool so the freed memory is returned and reused.
+        HIP_CHECK(hipMemPoolTrimTo(memPool, 0));
+      }
+    }
+    HIP_CHECK(hipStreamDestroy(stream));
+    stop = true;
+  });
+
+  // Querier threads: hammer the pointer-attribute APIs on pointers that are
+  // being concurrently allocated and freed by the allocator thread.
+  std::vector<std::thread> queriers;
+  for (int t = 0; t < 4; ++t) {
+    queriers.emplace_back([&] {
+      while (!stop) {
+        void* ptr{nullptr};
+        if (hipMalloc(&ptr, kAllocSize) != hipSuccess) {
+          std::this_thread::yield();
+          continue;
+        }
+        queryPointer(ptr);
+        if (hipFree(ptr) != hipSuccess) {
+          ADD_FAIL("hipFree failed in querier thread");
+        }
+      }
+    });
+  }
+
+  allocator.join();
+  for (auto& t : queriers) {
+    t.join();
+  }
+
+  INFO("pointer attribute queries completed: " << queryCount.load());
+  REQUIRE(queryCount.load() > 0);
 }
 
 /**
