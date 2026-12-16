@@ -60,6 +60,12 @@ struct ReleaseOnExit {
   ~ReleaseOnExit() { *release = 1; }
 };
 
+using Clock = std::chrono::steady_clock;
+
+long long elapsedUs(Clock::time_point since) {
+  return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - since).count();
+}
+
 // Host callback gate for the issue #18128 scenario. The callback blocks stream work behind a
 // host-controlled gate, mirroring the hipLaunchHostFunc gate of the issue's reproducer. The
 // wait is bounded by a timeout so a lost store cannot hang the test: on failure the watchdog
@@ -70,12 +76,6 @@ void gateCallback(void* data) {
   while (*gate == 0 && Clock::now() < deadline) {
     std::this_thread::yield();
   }
-}
-
-using Clock = std::chrono::steady_clock;
-
-long long elapsedUs(Clock::time_point since) {
-  return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - since).count();
 }
 
 }  // namespace
@@ -309,6 +309,8 @@ HIP_TEST_CASE(Unit_hipStreamSynchronize_ConcurrentEventRecord) {
     while (!aboutToSync) {
       std::this_thread::yield();
     }
+    // The 100 ms sleep gives a best-effort overlap with the main thread's runtime wait, so the
+    // record lands inside it without depending on exact thread scheduling.
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
     const auto t0 = Clock::now();
@@ -333,17 +335,19 @@ HIP_TEST_CASE(Unit_hipStreamSynchronize_ConcurrentEventRecord) {
   });
 
   aboutToSync = true;
+  // Store the status rather than HIP_CHECK()ing it here: while the threads below are still
+  // joinable, an assertion would abort the process with them running.
+  hipError_t syncStatus = hipSuccess;
   if (viaEvent) {
-    HIP_CHECK(hipEventSynchronize(waited));
+    syncStatus = hipEventSynchronize(waited);
   } else {
-    HIP_CHECK(hipStreamSynchronize(target));
+    syncStatus = hipStreamSynchronize(target);
   }
+  // Open the gate and join both threads before asserting, so a failing assertion does not leave
+  // them running or leak the streams and events for the rest of the process.
+  flagsHost[0] = 1;
   gateOpener.join();
   recorder.join();
-
-  // Open the gate and release everything before asserting, so a failing assertion does not leak
-  // or hang the rest of the process.
-  flagsHost[0] = 1;
   const hipError_t deviceSyncStatus = hipDeviceSynchronize();
   const long long recordUsResult = recordUs.load();
   const bool watchdogFired = flagsHost[1] != 0;
@@ -361,6 +365,7 @@ HIP_TEST_CASE(Unit_hipStreamSynchronize_ConcurrentEventRecord) {
                               << (viaEvent ? "hipEventSynchronize" : "hipStreamSynchronize"));
   REQUIRE(recordUsResult >= 0);
   REQUIRE(recordUsResult < kMaxCallUs);
+  HIP_CHECK(syncStatus);
   // The gate and the watchdog kernel both completed once the gate opened.
   REQUIRE_FALSE(watchdogFired);
   HIP_CHECK(deviceSyncStatus);
