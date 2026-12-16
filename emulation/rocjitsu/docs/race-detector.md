@@ -210,8 +210,12 @@ report, `registers` lists every pending register, and the description lists
 the other dependencies with their producers and required waits. The completion
 line gives the required threshold for each pending counter, such as
 `vmcnt <= 1, lgkmcnt <= 0`. Waits for different counters are independent, so
-each threshold is needed. Each instruction and access direction is reported
-once per dispatch.
+each threshold is needed.
+
+A register report describes the first racing execution of its instruction in
+the dispatch. Later executions of the same instruction and access direction, by
+any wave or along any path, are suppressed. After fixing a reported wait, rerun
+the kernel to check other paths to the same instruction.
 
 Each trace row is disassembled from its own captured bytes, so code rewrites or
 unmapping do not change the reported instructions. Within the reporting wave,
@@ -259,9 +263,8 @@ operations, and control-flow instructions are always shown individually.
 The installed plugin writes a summary at destruction during VM teardown or
 plugin-group replacement. The loader discards simulation output from rejected
 candidates. The summary counts emitted reports and suppressed observations.
-For register hazards, the detector suppresses repeats within a dispatch for the
-same producer PC, consumer PC, register class and index, access direction,
-dependency kind and counter. A later consumer or the write half of a
+For register hazards, the detector suppresses repeats of a consumer PC and
+access direction within a dispatch. A later consumer or the write half of a
 read-modify-write can report the same pending producer. For LDS hazards, the
 detector suppresses another report when either PC has already been reported in
 that dispatch. The structured `RACE` header and `END_RACE` delimiter let
