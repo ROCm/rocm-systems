@@ -27,29 +27,38 @@ using Path = NamedBarrierPath;
 // Only v0's entry value at lane zero can become a known vector value.
 // Scalar source and destination selectors have different decoded operand types.
 unsigned reg(const Operand *o) {
-  if (!o)
+  if (!o) {
     return unknown;
+  }
   if (auto ref = o->to_register_ref()) {
-    if (ref->cls == RegClass::SGPR && ref->index <= amdgpu::kScalarSgprSelectorLast)
+    if (ref->cls == RegClass::SGPR && ref->index <= amdgpu::kScalarSgprSelectorLast) {
       return ref->index;
-    if (ref->cls == RegClass::VGPR)
+    }
+    if (ref->cls == RegClass::VGPR) {
       return ref->index == 0 ? lane0 : unknown;
-    if (ref->cls == RegClass::EXEC && !ref->index)
+    }
+    if (ref->cls == RegClass::EXEC && !ref->index) {
       return exec;
-    if (ref->cls == RegClass::VCC && !ref->index)
+    }
+    if (ref->cls == RegClass::VCC && !ref->index) {
       return vcc;
+    }
   }
   const auto special = o->to_special_reg_class();
-  if (special == RegClass::EXEC)
+  if (special == RegClass::EXEC) {
     return exec;
-  if (special == RegClass::VCC)
+  }
+  if (special == RegClass::VCC) {
     return vcc;
-  if (special == RegClass::SCC)
+  }
+  if (special == RegClass::SCC) {
     return scc;
+  }
   if (o->has_register_selector()) {
     unsigned sel = o->encoding_value();
-    if (sel == exec || sel == m0 || sel == vcc)
+    if (sel == exec || sel == m0 || sel == vcc) {
       return sel;
+    }
   }
   return unknown;
 }
@@ -65,10 +74,12 @@ struct State {
   Path sync;
 
   Value read(const Operand *o) const {
-    if (!o)
+    if (!o) {
       return {};
-    if (auto c = o->const_value())
+    }
+    if (auto c = o->const_value()) {
       return static_cast<uint32_t>(*c);
+    }
     auto key = reg(o);
     return key == unknown ? Value{} : words[key];
   }
@@ -86,8 +97,9 @@ bool transfer(const Instruction &inst, State &s, std::span<const std::byte> args
 
   if (op == S_WAIT_KMCNT) {
     if (src->encoding_value() == 0) {
-      for (const auto &p : s.pending)
+      for (const auto &p : s.pending) {
         s.words[p.dst] = p.value;
+      }
       s.pending.clear();
     }
     return true;
@@ -96,22 +108,28 @@ bool transfer(const Instruction &inst, State &s, std::span<const std::byte> args
   for (int i = 0; i < inst.num_dst_operands(); ++i) {
     auto *operand = inst.dst_operand(i);
     unsigned first = reg(operand);
-    if (first == unknown)
+    if (first == unknown) {
       continue;
+    }
     unsigned n = first <= amdgpu::kScalarSgprSelectorLast ? (operand->size_bits() + 31) / 32 : 1;
-    if (first <= amdgpu::kScalarSgprSelectorLast && first + n > amdgpu::kScalarSgprSelectorLast + 1)
+    if (first <= amdgpu::kScalarSgprSelectorLast &&
+        first + n > amdgpu::kScalarSgprSelectorLast + 1) {
       return false;
+    }
     for (unsigned j = first; j < first + n; ++j) {
-      if (std::ranges::find(s.pending, j, &State::Pending::dst) != s.pending.end())
+      if (std::ranges::find(s.pending, j, &State::Pending::dst) != s.pending.end()) {
         return false;
+      }
       s.words[j].reset();
-      if (j < 2)
+      if (j < 2) {
         s.kernarg = false;
+      }
     }
   }
   auto assign = [&](Value result) {
-    if (key != unknown)
+    if (key != unknown) {
       s.words[key] = result;
+    }
   };
   Value result;
   switch (op) {
@@ -126,32 +144,37 @@ bool transfer(const Instruction &inst, State &s, std::span<const std::byte> args
     int id = 0;
     unsigned count = 0;
     if (op != S_BARRIER_LEAVE) {
-      if (!a)
+      if (!a) {
         return false;
+      }
       const bool from_m0 = reg(src) == m0;
       id =
           op == S_BARRIER_WAIT ? static_cast<int16_t>(*a) : amdgpu::barrier_operand_id(*a, from_m0);
       if (op == S_BARRIER_INIT || (op == S_BARRIER_SIGNAL && from_m0)) {
-        if (!s.words[m0])
+        if (!s.words[m0]) {
           return false;
+        }
         count = (*s.words[m0] >> 16) & 127;
       }
     }
-    if (s.sync.size() == 64)
+    if (s.sync.size() == 64) {
       return false;
+    }
     s.sync.push_back({op, id, count, inst.src_loc()});
     return true;
   }
   case V_READFIRSTLANE_B32:
-    if (inst.size() == 4 && old_exec == UINT32_MAX)
+    if (inst.size() == 4 && old_exec == UINT32_MAX) {
       assign(a);
+    }
     return true;
   case S_MOV_B32:
     assign(a);
     return true;
   case S_CSELECT_B32:
-    if (old_scc)
+    if (old_scc) {
       assign(*old_scc ? a : b);
+    }
     return true;
   case S_AND_SAVEEXEC_B32:
     assign(old_exec);
@@ -159,72 +182,87 @@ bool transfer(const Instruction &inst, State &s, std::span<const std::byte> args
     s.words[scc] = s.words[exec] ? Value(*s.words[exec] != 0) : Value{};
     return true;
   case S_CMP_GT_U32:
-    if (a && b)
+    if (a && b) {
       result = *a > *b;
+    }
     break;
   case S_CMP_LT_U32:
-    if (a && b)
+    if (a && b) {
       result = *a < *b;
+    }
     break;
   case S_CMP_EQ_U32:
-    if (a && b)
+    if (a && b) {
       result = *a == *b;
+    }
     break;
   case S_CMP_LG_U32:
-    if (a && b)
+    if (a && b) {
       result = *a != *b;
+    }
     break;
   case S_CMP_GT_I32:
-    if (a && b)
+    if (a && b) {
       result = int32_t(*a) > int32_t(*b);
+    }
     break;
   case S_CMP_LT_I32:
-    if (a && b)
+    if (a && b) {
       result = int32_t(*a) < int32_t(*b);
+    }
     break;
   case S_ADD_CO_I32:
-    if (a && b)
+    if (a && b) {
       assign(*a + *b);
+    }
     return true;
   case S_AND_B32:
-    if (a && b)
+    if (a && b) {
       result = *a & *b;
+    }
     break;
   case S_AND_NOT1_B32:
-    if (a && b)
+    if (a && b) {
       result = *a & ~*b;
+    }
     break;
   case S_OR_B32:
-    if (a == UINT32_MAX || b == UINT32_MAX)
+    if (a == UINT32_MAX || b == UINT32_MAX) {
       result = UINT32_MAX;
-    else if (a && b)
+    } else if (a && b) {
       result = *a | *b;
+    }
     break;
   case S_LSHL_B32:
-    if (a && b)
+    if (a && b) {
       result = *a << (*b & 31);
+    }
     break;
   case S_LSHR_B32:
-    if (a && b)
+    if (a && b) {
       result = *a >> (*b & 31);
+    }
     break;
   case S_ASHR_I32:
-    if (a && b)
+    if (a && b) {
       result = int32_t(*a) >> (*b & 31);
+    }
     break;
   case S_GET_BARRIER_STATE:
     // A wave that reads a named barrier's signal count acquires the signals
     // counted so far in this run, which only the observed-round policy tracks.
-    if (!a || amdgpu::barrier_operand_id(*a, reg(src) == m0) > 0)
+    if (!a || amdgpu::barrier_operand_id(*a, reg(src) == m0) > 0) {
       return false;
+    }
     [[fallthrough]];
   case S_LOAD_B32:
   case S_LOAD_B64:
   case S_LOAD_B96:
   case S_LOAD_B128:
   case S_SENDMSG_RTN_B64: {
-    if (key > amdgpu::kScalarSgprSelectorLast)
+    if (key > amdgpu::kScalarSgprSelectorLast) {
       return false;
+    }
     const auto offset = inst.src_operand(1) ? inst.src_operand(1)->const_value() : std::nullopt;
     const bool scalar_arg =
         (op == S_LOAD_B32 || op == S_LOAD_B64 || op == S_LOAD_B96 || op == S_LOAD_B128) &&
@@ -292,8 +330,9 @@ bool decode_program(Decoder &decoder, std::span<const uint32_t> words, uint64_t 
   const auto lookahead = decoder.max_instruction_words();
   for (size_t i = 0; i < words.size();) {
     auto decoded = decoder.decode_window(words.subspan(i), entry + 4 * i);
-    if (decoded.failed())
+    if (decoded.failed()) {
       return false;
+    }
     const auto &inst = *decoded.value();
     const auto width = static_cast<size_t>(inst.size()) / sizeof(uint32_t);
     const auto op = inst.amdgpu_operation();
@@ -314,8 +353,9 @@ bool decode_program(Decoder &decoder, std::span<const uint32_t> words, uint64_t 
   }
   for (size_t i = code.size(); i-- > 0;) {
     auto &word = code[i];
-    if (!word.instruction && word.next && word.next < code.size() && !code[word.next].instruction)
+    if (!word.instruction && word.next && word.next < code.size() && !code[word.next].instruction) {
       word.next = code[word.next].next;
+    }
   }
   return true;
 }
@@ -336,28 +376,33 @@ std::optional<Path> project(std::span<const Word> code, unsigned wave,
     auto [pc, state, visited] = std::move(branches.back());
     branches.pop_back();
     while (true) {
-      if (pc >= code.size() || !code[pc].next || !budget || visited.test(pc))
+      if (pc >= code.size() || !code[pc].next || !budget || visited.test(pc)) {
         return {};
+      }
       visited.set(pc);
       --budget;
       const auto &word = code[pc];
       pc = word.next;
-      if (!word.instruction)
+      if (!word.instruction) {
         continue;
+      }
       const auto &inst = *word.instruction;
       const auto op = inst.amdgpu_operation();
       if (op == S_ENDPGM) {
-        if (answer && *answer != state.sync)
+        if (answer && *answer != state.sync) {
           return {};
+        }
         answer = std::move(state.sync);
         break;
       }
       if (auto delta = inst.branch_offset_bytes()) {
-        if (*delta % 4)
+        if (*delta % 4) {
           return {};
+        }
         const size_t target = static_cast<int64_t>(pc) + *delta / 4;
-        if (target >= code.size() || !code[target].next)
+        if (target >= code.size() || !code[target].next) {
           return {};
+        }
         Value condition;
         bool nonzero = true;
         switch (op) {
@@ -386,13 +431,16 @@ std::optional<Path> project(std::span<const Word> code, unsigned wave,
           return {};
         }
         if (!condition) {
-          if (branches.size() >= 16)
+          if (branches.size() >= 16) {
             return {};
+          }
           branches.push_back({target, state, visited});
-        } else if (bool(*condition) == nonzero)
+        } else if (bool(*condition) == nonzero) {
           pc = target;
-      } else if (!transfer(inst, state, args))
+        }
+      } else if (!transfer(inst, state, args)) {
         return {};
+      }
     }
   }
   return answer;
@@ -405,21 +453,25 @@ std::shared_ptr<const NamedBarrierPlan> analyze_named_barriers(std::span<const u
                                                                unsigned allocated,
                                                                std::span<const std::byte> kernarg) {
   if (words.empty() || words.size() > kMaxNamedBarrierCodeWords || waves < 2 ||
-      waves > kMaxNamedBarrierWaves || !allocated || allocated > 16)
+      waves > kMaxNamedBarrierWaves || !allocated || allocated > 16) {
     return {};
+  }
   auto decoder = Decoder::create(default_isa_target_registry(), ROCJITSU_CODE_TARGET_GFX1250);
-  if (!decoder)
+  if (!decoder) {
     return {};
+  }
   std::vector<Word> code(words.size());
-  if (!decode_program(*decoder, words, entry, code))
+  if (!decode_program(*decoder, words, entry, code)) {
     return {};
+  }
   unsigned budget = 32768;
   std::vector<Path> paths;
   paths.reserve(waves);
   for (unsigned w = 0; w < waves; ++w) {
     auto path = project(code, w, kernarg, budget);
-    if (!path)
+    if (!path) {
       return {};
+    }
     paths.push_back(std::move(*path));
   }
   return analyze_named_barrier_protocol(paths, allocated);

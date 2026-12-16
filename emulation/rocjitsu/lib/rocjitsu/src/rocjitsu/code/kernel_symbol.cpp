@@ -29,15 +29,19 @@ uint64_t executable_function_size(std::string_view name, uint64_t entry, uint64_
     std::memcpy(&fn, symbols + i * sizeof(fn), sizeof(fn));
     if (elf_symbol_type(fn.st_info) != kElfSymbolTypeFunc || !fn.st_shndx || fn.st_value != entry ||
         !fn.st_size || fn.st_size > accessible - entry || fn.st_name >= string_bytes ||
-        string_bytes - fn.st_name <= name.size())
+        string_bytes - fn.st_name <= name.size()) {
       continue;
+    }
     const char *symbol = strings + fn.st_name;
-    if (symbol[name.size()] || name != std::string_view(symbol, name.size()))
+    if (symbol[name.size()] || name != std::string_view(symbol, name.size())) {
       continue;
-    for (const auto &seg : segments)
+    }
+    for (const auto &seg : segments) {
       if (seg.p_type == PT_LOAD && (seg.p_flags & PF_X) && entry >= seg.p_vaddr &&
-          fn.st_size <= seg.p_filesz && entry - seg.p_vaddr <= seg.p_filesz - fn.st_size)
+          fn.st_size <= seg.p_filesz && entry - seg.p_vaddr <= seg.p_filesz - fn.st_size) {
         return fn.st_size;
+      }
+    }
   }
   return 0;
 }
@@ -83,8 +87,9 @@ size_t find_outer_argument_list(std::string_view text) {
 std::string find_kernel_symbol(const uint8_t *kernel_object_ptr, const uint8_t *elf_base,
                                uint64_t elf_accessible, uint64_t entry_offset,
                                uint64_t *function_size) {
-  if (function_size)
+  if (function_size) {
     *function_size = 0;
+  }
   if (!kernel_object_ptr || !elf_base || kernel_object_ptr < elf_base) {
     return {};
   }

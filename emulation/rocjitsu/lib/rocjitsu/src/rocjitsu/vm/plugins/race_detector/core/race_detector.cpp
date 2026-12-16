@@ -221,11 +221,13 @@ void RaceDetector::namedReleaseAt(NamedBarrierSite site) {
   bool published = false;
   for (size_t i = 0; i < namedProgress_->plan->waits.size(); ++i) {
     const auto &releases = namedProgress_->plan->waits[i].releases;
-    if (std::ranges::find(releases, site) == releases.end())
+    if (std::ranges::find(releases, site) == releases.end()) {
       continue;
+    }
     auto &clock = namedProgress_->waitClocks[i];
-    if (clock.empty())
+    if (clock.empty()) {
       clock.resize(clockSize());
+    }
     joinReleased(clock, wave);
     published = true;
   }
@@ -239,11 +241,13 @@ void RaceDetector::namedWaitAt(NamedBarrierSite site) {
   refreshStaleCoverage();
   const auto &waits = namedProgress_->plan->waits;
   const auto found = std::ranges::find(waits, site, &NamedBarrierPlan::Wait::site);
-  if (found == waits.end())
+  if (found == waits.end()) {
     return;
+  }
   auto clock = std::move(namedProgress_->waitClocks[found - waits.begin()]);
-  if (!clock.empty())
+  if (!clock.empty()) {
     acquire(WaveId{static_cast<int>(site.wave)}, clock);
+  }
 }
 
 void RaceDetector::barrierSignaled(WaveId wave, BarrierRoundId round) {

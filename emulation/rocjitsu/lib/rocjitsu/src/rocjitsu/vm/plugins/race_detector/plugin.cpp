@@ -1948,8 +1948,9 @@ void RaceDetectorPlugin::onAmdgpuBarrierWaitPassed(const amdgpu::Wavefront &wf,
     return;
   }
   if (round.kind == BarrierKind::Named && race->getDetector()->hasNamedBarrierPlan()) {
-    if (auto *inst = current_instruction(*get_state(wf), wf))
+    if (auto *inst = current_instruction(*get_state(wf), wf)) {
       race->getDetector()->namedWaitAt({wf.wave_in_group(), inst->pc(), round.named_id});
+    }
     return;
   }
   race->getDetector()->barrierWaitPassed(race->getWaveId(), roundId(round));
