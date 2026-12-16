@@ -185,10 +185,10 @@ for the other borrowed parts of an `Instruction`.
 
 The plugin supports gfx950 and gfx1250 only; use a configuration such as
 `configs/gfx950_mi350x.json` or `configs/gfx1250_mi455x.json`. On any other
-target, such as gfx942 or gfx1251, it writes no records and reports no
-warning, so an empty report means either an unsupported target or a kernel
-without DS instructions. Tensor DMA writes to LDS, the main LDS writer in many
-gfx1250 GEMM kernels, are not observed and leave no record.
+target, such as gfx942 or gfx1251, it writes no records; it logs one warning,
+at the first such dispatch. Tensor DMA instructions, which write most of the
+LDS data in many gfx1250 GEMM kernels, have no bank model: the plugin counts
+them per PC and marks them `unmodelled`.
 
 The LDS banks plugin applies the bank model of a dispatch's code target to
 every DS instruction that addresses LDS in dispatches of gfx950 and gfx1250
@@ -331,9 +331,9 @@ and at 64 dwords apart. On gfx950 the phases and periods come from the
 `SQ_LDS_BANK_CONFLICT` counter, read with `rocprofv3` for one wave64 workgroup
 per dispatch. The counter is nonzero exactly for the pairs that share a phase,
 and also at 32 dwords apart when the period is 32.
-[HipKittens](https://arxiv.org/abs/2511.08083) (Appendix D.2, Table 5) measured
-`ds_read_b64`, `ds_read_b96`, `ds_read_b128` and `ds_write_b64` on MI355X the
-same way; its phases and bank counts agree with the table.
+[HipKittens](https://arxiv.org/abs/2511.08083) (Appendix D.2, Table 5) found the
+phases of `ds_read_b64`, `ds_read_b96`, `ds_read_b128` and `ds_write_b64` on
+MI355X with a lane-pair search; its phases and bank counts agree with the table.
 
 On gfx1250 the per-instruction cost was timed with `s_get_shader_cycles_u64`
 around 256 copies of one DS instruction in each of 16 wave32s. In the lane-pair
@@ -374,14 +374,16 @@ marked `inferred`:
 
 #### Output
 
-Global and buffer loads that write LDS, and stores that read LDS, have no bank
-model; the plugin counts their issues per PC and marks them `unmodelled`. `ds_append` and `ds_consume`,
-which perform one read-modify-write of a counter for the whole wave, count as
-DS issues without a cost and are marked `unmodelled` as well. The plugin does
-not observe tensor DMA. It emits one JSON object per line using the
+Global and buffer loads that write LDS, stores that read LDS, and tensor DMA
+instructions (`tensor_load_to_lds`, `tensor_store_from_lds`) have no bank
+model; the plugin counts their issues per PC and marks them `unmodelled`.
+`ds_append` and `ds_consume`, which perform one read-modify-write of a counter
+for the whole wave, count as DS issues without a cost and are marked
+`unmodelled` as well. The plugin emits one JSON object per line using the
 `rocjitsu.lds_banks.v1` schema: one `"record":"dispatch"` object per dispatch,
 followed by one `"record":"pc"` object per instruction of the dispatched kernel
-that accesses LDS, sorted by extra cycles.
+that accesses LDS, sorted by extra cycles. Only the dispatch record carries
+`kernel_name` and `kernel_symbol`.
 
 A `"record":"dispatch"` object carries `complete`, which is false for a
 dispatch that had not finished at shutdown: a running dispatch (its totals omit
@@ -392,7 +394,8 @@ It also carries the dispatch's DS `issues`, `cycles`
 conflicts), `extra_cycles` (their difference) and `conflicted_issues`. A
 `"record":"pc"` object carries the instruction's `pc`, its `offset` from the
 kernel symbol, its `mnemonic`, the same totals, the `inferred`, `misaligned` and
-`unmodelled` flags, and `worst`: the phase with the most extra cycles over all
+`unmodelled` flags, `ds`, which is true for a DS instruction, whose issues
+count in the dispatch's `issues`, and `worst`: the phase with the most extra cycles over all
 issues, the bank in that phase with the most distinct dwords (`residue`), and up
 to 8 of that bank's lanes with their offsets into the workgroup's LDS
 allocation. The phases of the second address set of a two-address instruction, such as

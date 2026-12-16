@@ -6,6 +6,9 @@
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/plugins/memory_access_observation.h"
+#include "rocjitsu/vm/plugins/tensor_dma_issue_observation.h"
+
+#include "util/log.h"
 
 #include "flatbuffers/util.h"
 
@@ -126,8 +129,14 @@ LdsBanksPlugin::~LdsBanksPlugin() { onShutdown(); }
 
 void LdsBanksPlugin::onAmdgpuDispatchPacketProcessed(const KernelDispatchInfo &info) {
   const auto target = target_of(info);
-  if (!target)
+  if (!target) {
+    if (!unsupported_warned_.exchange(true))
+      util::Logger::warn("plugin 'lds-banks': dispatch ", info.dispatch_id, " (",
+                         info.kernelNameOrUnknown(),
+                         ") is for neither gfx950 nor gfx1250; the plugin reports no dispatch "
+                         "of another target");
     return;
+  }
   std::lock_guard lock(mutex_);
   DispatchState &state = dispatches_[info.dispatch_id];
   state.info = info;
@@ -226,6 +235,19 @@ void LdsBanksPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessObserv
   }
 }
 
+void LdsBanksPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObservation &issue,
+                                             const amdgpu::Wavefront &wf) {
+  if (!wf.has_plugin_state(slot_index()))
+    return;
+  auto *state = static_cast<LdsBanksWavefrontState *>(wf.plugin_state(slot_index()));
+  // The hook runs in the instruction's step, before the wave's PC advances.
+  PcStats &stats = state->pcs[wf.pc];
+  if (stats.mnemonic.empty())
+    stats.mnemonic = issue.is_load ? "tensor_load_to_lds" : "tensor_store_from_lds";
+  stats.unmodelled = true;
+  ++stats.issues;
+}
+
 void LdsBanksPlugin::onAmdgpuWavefrontHalted(amdgpu::Wavefront &wf) {
   if (!wf.has_plugin_state(slot_index()))
     return;
@@ -280,15 +302,14 @@ void LdsBanksPlugin::emit(const DispatchState &state, bool complete) {
     return lhs_extra != rhs_extra ? lhs_extra > rhs_extra : lhs->first < rhs->first;
   });
   const std::string head =
-      std::format("{{\"schema\":\"rocjitsu.lds_banks.v1\",\"dispatch_id\":{},\"kernel_name\":{},"
-                  "\"kernel_symbol\":{}",
-                  info.dispatch_id, json_string(info.kernelNameOrUnknown()),
-                  json_string(info.kernelSymbolOrUnknown()));
+      std::format("{{\"schema\":\"rocjitsu.lds_banks.v1\",\"dispatch_id\":{}", info.dispatch_id);
   sink().write(std::format("{},\"record\":\"dispatch\",\"complete\":{},\"workgroups\":{},"
                            "\"issues\":{},\"cycles\":{},\"ideal_cycles\":{},"
-                           "\"extra_cycles\":{},\"conflicted_issues\":{}}}\n",
+                           "\"extra_cycles\":{},\"conflicted_issues\":{},\"kernel_name\":{},"
+                           "\"kernel_symbol\":{}}}\n",
                            head, complete, info.workgroup_count, issues, cycles, ideal,
-                           cycles - ideal, conflicted));
+                           cycles - ideal, conflicted, json_string(info.kernelNameOrUnknown()),
+                           json_string(info.kernelSymbolOrUnknown())));
   // Offsets are from the kernel symbol, as a disassembler shows it, rather than
   // from the first executed instruction, which can skip a preload prologue.
   const uint64_t code_entry = info.code_entry_pc != 0 ? info.code_entry_pc : info.entry_pc;
@@ -306,14 +327,14 @@ void LdsBanksPlugin::emit(const DispatchState &state, bool complete) {
     sink().write(std::format(
         "{},\"record\":\"pc\",\"pc\":\"0x{:x}\",\"offset\":\"{}0x{:x}\",\"mnemonic\":{},"
         "\"issues\":{},\"cycles\":{},\"ideal_cycles\":{},\"extra_cycles\":{},"
-        "\"conflicted_issues\":{},\"inferred\":{},\"misaligned\":{},\"unmodelled\":{},"
+        "\"conflicted_issues\":{},\"inferred\":{},\"misaligned\":{},\"unmodelled\":{},\"ds\":{},"
         "\"worst\":{{\"extra_cycles\":{},\"phase\":{},\"residue\":{},\"lanes\":[{}],"
         "\"lds_offsets\":[{}]}}}}\n",
         head, item->first, before_entry ? "-" : "",
         before_entry ? code_entry - item->first : item->first - code_entry,
         json_string(stats.mnemonic), stats.issues, stats.cycles, stats.ideal_cycles,
         stats.cycles - stats.ideal_cycles, stats.conflicted_issues, stats.inferred,
-        stats.misaligned, stats.unmodelled, stats.worst.extra_cycles, stats.worst.phase,
+        stats.misaligned, stats.unmodelled, stats.ds, stats.worst.extra_cycles, stats.worst.phase,
         stats.worst.residue, lanes, offsets));
   }
 }

@@ -7,7 +7,8 @@
 /// @details Costs come from bank_model.h for dispatches of gfx950 and gfx1250
 /// code objects; other dispatches are not observed. Global and buffer loads to
 /// LDS and stores from LDS have no bank model: the plugin counts them per PC as
-/// unmodelled. It observes neither FLAT accesses to LDS nor tensor DMA.
+/// unmodelled, as it does tensor DMA instructions. It does not observe FLAT
+/// accesses to LDS.
 
 #pragma once
 
@@ -15,6 +16,7 @@
 #include "rocjitsu/vm/plugins/kernel_dispatch_info.h"
 #include "rocjitsu/vm/plugins/lds_banks/bank_model.h"
 
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <mutex>
@@ -37,7 +39,8 @@ public:
   bool inferred = false;
   bool misaligned = false;
   /// Some issue has no cost or an incomplete one: a load from global memory
-  /// to LDS, ds_append, ds_consume, or an atomic with lanes on one dword.
+  /// to LDS, a tensor DMA instruction, ds_append, ds_consume, or an atomic
+  /// with lanes on one dword.
   bool unmodelled = false;
   ConflictExample worst;
   /// LDS allocation base of the wave that produced @ref worst.
@@ -60,6 +63,7 @@ public:
 
   bool observes_sgpr_reads() const override { return false; }
   bool observes_memory_routing() const override { return true; }
+  bool observes_tensor_dma_issue() const override { return true; }
   bool observes_hot_hooks_for_wavefront(const amdgpu::Wavefront *wf) const override;
   bool observes_before_execute_instruction() const override { return false; }
   bool observes_after_execute_instruction() const override { return false; }
@@ -78,6 +82,8 @@ public:
   void onAmdgpuWavefrontCancelled(amdgpu::Wavefront &wf) override;
   void onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessObservation &access,
                                   const Instruction &inst, amdgpu::Wavefront &wf) override;
+  void onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObservation &issue,
+                               const amdgpu::Wavefront &wf) override;
 
 private:
   struct DispatchState {
@@ -92,6 +98,7 @@ private:
 
   std::mutex mutex_;
   std::map<uint32_t, DispatchState> dispatches_;
+  std::atomic<bool> unsupported_warned_{false};
 };
 
 } // namespace rocjitsu::plugins::lds_banks

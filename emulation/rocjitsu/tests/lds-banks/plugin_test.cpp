@@ -3,6 +3,8 @@
 
 #include "execution_plugin_test_util.h"
 #include "rocjitsu/vm/plugins/lds_banks/plugin.h"
+#include "rocjitsu/vm/plugins/tensor_dma_issue_observation.h"
+#include "util/log.h"
 
 #include <gtest/gtest.h>
 
@@ -125,6 +127,7 @@ TEST_F(LdsBanksPluginTest, Gfx950DispatchReportsConflict) {
   EXPECT_TRUE(reported("\"record\":\"dispatch\",\"complete\":true")) << sink->str();
   EXPECT_TRUE(reported("\"mnemonic\":\"ds_read_b32\",\"issues\":1")) << sink->str();
   EXPECT_TRUE(reported("\"extra_cycles\":1,")) << sink->str();
+  EXPECT_TRUE(reported("\"unmodelled\":false,\"ds\":true,")) << sink->str();
 }
 
 // lds_offsets are relative to the workgroup's LDS allocation.
@@ -172,6 +175,49 @@ TEST_F(LdsBanksPluginTest, Gfx942IsNotObserved) {
   finish();
   fixture.plugin_group_->onShutdown();
   EXPECT_EQ(sink->str(), "");
+}
+
+TEST_F(LdsBanksPluginTest, UnsupportedTargetWarnsOnce) {
+  const auto level = util::Logger::runtime_level();
+  util::Logger::set_runtime_level(util::Logger::Level::WARN);
+  testing::internal::CaptureStderr();
+  ASSERT_NO_FATAL_FAILURE(announce(ROCJITSU_CODE_TARGET_GFX942));
+  KernelDispatchInfo info;
+  info.dispatch_id = kDispatch + 1;
+  info.code_target = ROCJITSU_CODE_TARGET_GFX942;
+  fixture.plugin_group_->onAmdgpuDispatchPacketProcessed(info);
+  const std::string err = testing::internal::GetCapturedStderr();
+  util::Logger::set_runtime_level(level);
+  const std::string_view warning = "is for neither gfx950 nor gfx1250";
+  const auto first = err.find(warning);
+  ASSERT_NE(first, std::string::npos) << err;
+  EXPECT_EQ(err.find(warning, first + 1), std::string::npos) << err;
+}
+
+TEST_F(LdsBanksPluginTest, KernelIdentityIsOnlyInDispatchRecord) {
+  ASSERT_NO_FATAL_FAILURE(start(ROCJITSU_CODE_TARGET_GFX950, "cdna4", 64, "k"));
+  route(read_b32());
+  finish();
+  EXPECT_TRUE(reported("\"kernel_name\":\"?\",\"kernel_symbol\":\"k\"}"))
+      << sink->str();
+  const std::string out = sink->str();
+  const auto pc_record = out.find("\"record\":\"pc\"");
+  ASSERT_NE(pc_record, std::string::npos) << out;
+  EXPECT_EQ(out.find("kernel_", pc_record), std::string::npos) << out;
+}
+
+TEST_F(LdsBanksPluginTest, TensorDmaIsUnmodelled) {
+  ASSERT_NO_FATAL_FAILURE(start(ROCJITSU_CODE_TARGET_GFX1250, "cdna5", 32));
+  wave->pc = kPc;
+  const std::array<amdgpu::TensorDmaLdsRange, 1> ranges{{{.address = 0, .bytes = 256}}};
+  fixture.plugin_group_->onAmdgpuTensorDmaIssued({.is_load = true, .lds_ranges = ranges}, *wave);
+  fixture.plugin_group_->onAmdgpuTensorDmaIssued({.is_load = false, .lds_ranges = ranges}, *wave);
+  finish();
+  EXPECT_TRUE(reported("\"record\":\"dispatch\",") && reported("\"issues\":0,")) << sink->str();
+  EXPECT_TRUE(reported("\"pc\":\"0x1000\",\"offset\":\"0x800\",\"mnemonic\":\"tensor_load_to_lds\","
+                       "\"issues\":2,\"cycles\":0,"))
+      << sink->str();
+  EXPECT_TRUE(reported("\"unmodelled\":true,\"ds\":false")) << sink->str();
 }
 
 // A configuration without a vm target leaves code_target unset.
