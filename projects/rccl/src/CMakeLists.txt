@@ -1565,7 +1565,7 @@ if(ENABLE_DEVICE_LINKER)
   target_compile_definitions(rccl PRIVATE RCCL_DEVICE_LINKER)
   target_compile_options(rccl PRIVATE --offload-host-only)
 else()
-  target_compile_options(rccl PRIVATE -fgpu-rdc)
+  target_compile_options(rccl PRIVATE -fgpu-rdc ${RCCL_GFX1251_COMPILE_OPTIONS})
 endif()
 
 if(QUIET_WARNINGS)

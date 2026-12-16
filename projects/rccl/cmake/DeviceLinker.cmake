@@ -150,28 +150,6 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
-# gfx1251 packed 64-bit VALU ops (ENABLE_GFX1251_PACKED_64BIT_OPS).
-#
-# The compiler uses gfx1251's packed 64-bit ops (v_pk_add_f64, v_pk_fma_f64,
-# v_pk_add_nc_u64, ...) throughout the device code. gfx1250 does not support
-# them: gfx1251 code run on gfx1250 under HSA_OVERRIDE_GFX_VERSION=12.5.1 takes
-# HSA_STATUS_ERROR_ILLEGAL_INSTRUCTION. To enable testing gfx1251 on gfx1250,
-# that path is disabled by default. Disabling a feature the target lacks is a
-# no-op, so the multi-arch fat-object compiles can pass these to every arch;
-# their x86 host compile prints "not a recognized feature" and ignores them.
-# DL_GFX1251_COMPILE_OPTIONS is the target_compile_options() form: SHELL: keeps
-# CMake from de-duplicating the repeated -Xclang.
-# ---------------------------------------------------------------------------
-set(DL_GFX1251_FLAGS "")
-set(DL_GFX1251_COMPILE_OPTIONS "")
-if(NOT ENABLE_GFX1251_PACKED_64BIT_OPS)
-  foreach(_feat packed-fp64-single-sgpr-ops packed-u64-single-sgpr-ops)
-    list(APPEND DL_GFX1251_FLAGS -Xclang -target-feature -Xclang -${_feat})
-    list(APPEND DL_GFX1251_COMPILE_OPTIONS "SHELL:-Xclang -target-feature -Xclang -${_feat}")
-  endforeach()
-endif()
-
-# ---------------------------------------------------------------------------
 # Device-side coverage instrumentation (ENABLE_FULL_COVERAGE).
 #
 # We thread -fprofile-instr-generate / -fcoverage-mapping through every
@@ -387,8 +365,8 @@ foreach(DL_GPU_TARGET ${DL_GPU_TARGETS})
   set(DL_ARCH_FLAGS "")
   set(DL_ARCH_COMPILE_OPTIONS "")
   if(DL_GPU_TARGET STREQUAL "gfx1251")
-    set(DL_ARCH_FLAGS ${DL_GFX1251_FLAGS})
-    set(DL_ARCH_COMPILE_OPTIONS ${DL_GFX1251_COMPILE_OPTIONS})
+    set(DL_ARCH_FLAGS ${RCCL_GFX1251_FLAGS})
+    set(DL_ARCH_COMPILE_OPTIONS ${RCCL_GFX1251_COMPILE_OPTIONS})
   endif()
 
   # Sort CDNA targets first for better build scheduling (see original rationale)
@@ -768,7 +746,7 @@ function(dl_add_fat_object NAME SRC)
     endif()
   endif()
   if("gfx1251" IN_LIST _gpus)
-    list(APPEND _arch_flags ${DL_GFX1251_FLAGS})
+    list(APPEND _arch_flags ${RCCL_GFX1251_FLAGS})
   endif()
   set(_obj "${DEVICE_BUILD_DIR}/${NAME}.o")
   list(TRANSFORM FO_DEFINES PREPEND "-D")
