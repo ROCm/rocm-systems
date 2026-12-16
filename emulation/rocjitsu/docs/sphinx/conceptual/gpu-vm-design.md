@@ -49,7 +49,8 @@ topology declares in it.
 
 On RDNA, a WGP-mode workgroup runs all its waves on one compute unit of
 a pair and uses the pair's combined LDS. A `wgp` of two compute units is
-a pair, and compute units directly in the shader engine pair in order.
+a pair, and compute units directly in the shader engine pair in order,
+starting again at each shader array.
 A `wgp` of one compute unit has no pair: it never pairs with a
 neighboring `wgp` or compute unit. A WGP-mode kernel needs at least one
 pair whose compute units the queue's CU mask enables, with LDS for the

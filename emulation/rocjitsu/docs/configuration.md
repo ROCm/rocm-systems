@@ -407,7 +407,14 @@ default size to support WGP-ID reads.
 
 The topology has no shader-array level. Within each shader engine, the first
 `num_cu_per_sh` CU children form array 0, the next form array 1, and so on.
-The WGP ID is the CU's shader-engine-local index modulo `num_cu_per_sh`.
+On gfx1250, where each `compute_unit` is a WGP, the WGP ID is the CU's
+shader-engine-local index modulo `num_cu_per_sh`. On RDNA3 and RDNA4, CUs `2k`
+and `2k + 1` of an array form WGP `k`, so CU `c` of an array reads
+`HW_ID1.WGP_ID = c / 2`: the CUs of a four-CU array read `0, 0, 1, 1`. A `wgp`
+component must hold exactly such a pair. Any other `wgp`, such as one holding
+CUs 1 and 2 of a four-CU array, still gives the SPI a WGP-mode pair, but leaves
+the shader-array width unknown for the whole GPU, so SIMD_ID, WGP_ID and SA_ID
+reads are unsupported on every CU of the GPU.
 For gfx1250 shader engines, KFD CU-mask bit order varies XCD fastest, followed
 by shader engine, array, and WGP. Within an engine, array `a` and WGP `w` select
 CU child `a * num_cu_per_sh + w`, which reports `WGP_ID = w`. The KFD mask loop
