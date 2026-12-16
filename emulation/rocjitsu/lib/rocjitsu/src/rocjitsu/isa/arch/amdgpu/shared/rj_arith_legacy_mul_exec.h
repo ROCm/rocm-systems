@@ -37,8 +37,8 @@ inline void execute_legacy_multiply32(Inst &inst, Wavefront &wave, FloatBinary32
       uint32_t result[64]{}, *d = result, state = 0;
       const int error =
           wave.wf_size() == 32
-              ? wave32(flags, uint32_t(exec_mask), modifiers, &d, &a.data, &b.data, &state)
-              : wave64(flags, exec_mask, modifiers, &d, &a.data, &b.data, &state);
+              ? wave32(flags, uint32_t(exec_mask), modifiers, d, a.data, b.data, &state)
+              : wave64(flags, exec_mask, modifiers, d, a.data, b.data, &state);
       if (error != RJ_INTERNAL_ARITH_SUCCESS) {
         wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
         return;

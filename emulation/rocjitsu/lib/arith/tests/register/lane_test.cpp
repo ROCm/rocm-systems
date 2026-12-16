@@ -25,7 +25,7 @@ template <int Lanes, typename Call> void check_readlane(Call call) {
         auto actual = input;
         int selected = index % Lanes;
         // The scalar result overlaps a source lane; reads must precede stores.
-        ASSERT_EQ(call(cpu | semantics, 0, actual.v[0], actual.v, 0xffffff00U | uint32_t(index)),
+        ASSERT_EQ(call(cpu | semantics, 0, actual.v[0], actual.v[0], 0xffffff00U | uint32_t(index)),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < Lanes; ++lane) {
           EXPECT_EQ(actual.v[0][lane], lane == 0 ? input.v[0][selected] : input.v[0][lane]);
@@ -51,8 +51,9 @@ template <int Lanes, typename Call> void check_writelane(Call call) {
         auto actual = input;
         int selected = index % Lanes;
         // Writing the selected lane preserves every other lane.
-        ASSERT_EQ(call(cpu | semantics, 0, actual.v, input.v[0][0], 0xffffff00U | uint32_t(index)),
-                  RJ_INTERNAL_ARITH_SUCCESS);
+        ASSERT_EQ(
+            call(cpu | semantics, 0, actual.v[0], input.v[0][0], 0xffffff00U | uint32_t(index)),
+            RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < Lanes; ++lane) {
           EXPECT_EQ(actual.v[0][lane], lane == selected ? input.v[0][0] : input.v[0][lane]);
         }
@@ -79,7 +80,7 @@ template <int Lanes, typename Call> void check_readfirstlane(Call call) {
             rocjitsu::arith::test::WaveMask<Lanes>(index ? (1ULL << (index % Lanes)) : 0);
         int selected = index ? index % Lanes : 0;
         // The scalar result overlaps a source lane; reads must precede stores.
-        ASSERT_EQ(call(cpu | semantics, exec_mask, 0, actual.v[0], actual.v),
+        ASSERT_EQ(call(cpu | semantics, exec_mask, 0, actual.v[0], actual.v[0]),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < Lanes; ++lane) {
           EXPECT_EQ(actual.v[0][lane], lane == 0 ? input.v[0][selected] : input.v[0][lane]);
