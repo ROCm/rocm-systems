@@ -257,10 +257,14 @@ entry must have a closed, disjoint scope. Explicit-entry requests support
 observations; combining them with `ReplaceWithInst` is rejected because a
 replacement could invalidate ownership proved from the original CFG. Replacement
 requests without explicit entries retain their existing support.
-Kernarg-preloaded siblings are rejected:
-their additional firmware entry is outside this bounded ownership model. Validation
-records retain caller insertion order, including a `KernelEntry` callback and an
-ordinary point sharing the same source offset.
+
+CDNA5 (gfx1250 and gfx1251) uses a single descriptor entry for kernarg preload.
+An unselected sibling can keep hardware preload. A selected entry that uses a
+wrapper can restore a [bounded window](#prologue-words) in software. Preload
+descriptors on other targets are rejected in this ownership model. In particular,
+CDNA2–CDNA4 can dispatch at a separate firmware entry 256 bytes past the descriptor
+entry. Validation records retain caller insertion order, including a `KernelEntry`
+callback and an ordinary point sharing the same source offset.
 
 Explicit-entry requests require `.text` to be the sole allocated executable
 section, including unmaterialized executable ranges. Otherwise native code
@@ -985,12 +989,19 @@ The floor is `dbi_entry_storage_floor`: `explicit_ordinary_sgpr_bound` at the ke
 ```
 s_load_dwordx2 s[res  :res+1], s[karg:karg+1], payload_offset
 s_load_dwordx2 s[res+2:res+3], s[karg:karg+1], original_ptr_offset
-s_waitcnt lgkmcnt(0)                  ; s_wait_kmcnt 0 on RDNA4
+s_waitcnt lgkmcnt(0)                  ; s_wait_kmcnt 0 on RDNA4 and CDNA5
 s_mov_b32 s[karg  ], s[res+2]
 s_mov_b32 s[karg+1], s[res+3]
 ```
 
 Both loads precede the restore because the CP delivers a pointer to the rocjitsu wrapper and the restore overwrites it, after which nothing in the wrapper is reachable. The temp pair exists because the second load cannot name the kernarg pair as both destination and address. The wait sits ahead of the **restore**, not merely ahead of the reads below it, because the restore writes the SBASE both loads are still in flight against.
+
+For a qualified CDNA5 preload, the prepared descriptor clears `kernarg_preload`
+and sets `USER_SGPR_COUNT` to two, so the CP supplies the wrapper pointer in
+`s[0:1]`. After restoring the original pointer, the prologue reloads the original
+window into `s[2]` onward and waits for those loads before taking entry snapshots
+or running callbacks. Storage is planned using the original descriptor so it
+avoids the preload destinations. Workgroup IDs still arrive in TTMPs.
 
 The kernarg pair is the loads' address operand while the storage pairs are their destinations, so the two ride different SMEM fields of different widths (`kMaxSmemSbase` 126, `kMaxSmemSdata` 127) and are range-checked against the field each actually occupies.
 
@@ -1084,7 +1095,13 @@ probe clobbers, fixed argument/link registers, and persistent entry storage.
 
 Each aborts the whole patch with its own diagnostic. Those raised while planning the prologue and its stub also name the probe that required it, since nothing in the kernel asked for one and the message would otherwise read as unprompted:
 
-- the kernel preloads kernargs (`kernarg_preload != 0`). A CDNA3/CDNA4 kernel compiled with preloading has two hardware entries 256 bytes apart. Redirecting the descriptor to the stub would put the firmware entry 256 bytes past the stub, inside the cave; supporting it needs a second stub, as DBT's preload launch stubs have. Preloading is opt-in, so no realistic workload pays today
+- the kernel requests a kernarg preload outside the supported CDNA5 protocol.
+  `plan_dbi_kernarg_preload` requires the conventional kernarg pointer as the
+  only user SGPR property, an even window of at most 30 dwords wholly within
+  the original argument extent, and `USER_SGPR_COUNT = 2 + length`. It rejects
+  private frames, private-segment enablement, `WORKGROUP_INFO`, and work-item
+  ID inputs beyond X. A CDNA2–CDNA4 firmware entry would also land 256 bytes
+  past a redirected stub, outside the bootstrap
 - a multi-kernel code object, or no discovered SGPR allocation
 - a descriptor with no `ENABLE_SGPR_KERNARG_SEGMENT_PTR`
 - a kernel entry that does not decode

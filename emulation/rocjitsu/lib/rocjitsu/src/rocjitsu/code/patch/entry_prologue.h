@@ -95,17 +95,18 @@ inline constexpr std::string_view kDbiKernargVariantName = "dbi";
 /// @brief Payload name within that variant's record.
 inline constexpr std::string_view kDbiEntryPayloadName = "dbi-log-buffer";
 
-/// @brief Bounded software restoration of gfx1250 hardware-preloaded arguments.
+/// @brief Bounded software restoration of CDNA5 hardware-preloaded arguments.
 struct DbiKernargPreload {
   uint32_t dwords = 0;
   uint32_t byte_offset = 0;
 };
 
 /// @brief Qualify the preload window restored by the DBI wrapper bootstrap.
-/// @details A nonempty window requires gfx1250, only the conventional kernarg
-/// pointer user property, an even window of at most 30 dwords, and USER_SGPR_COUNT
-/// equal to its two pointer words plus that window. Ordinary system inputs and
-/// private frames are excluded. The source extent must cover every loaded byte.
+/// @details A nonempty window requires a CDNA5 target (gfx1250 or gfx1251), only
+/// the conventional kernarg pointer user property, an even window of at most 30
+/// dwords, and USER_SGPR_COUNT equal to its two pointer words plus that window.
+/// Ordinary system inputs and private frames are excluded. The source extent
+/// must cover every loaded byte.
 [[nodiscard]] std::optional<DbiKernargPreload>
 plan_dbi_kernarg_preload(const amdhsa::kernel_descriptor_t &desc, rocjitsu::IsaFamily arch,
                          uint32_t original_kernarg_size, std::string *error_out = nullptr);
@@ -128,7 +129,7 @@ struct DbiEntryPrologue {
 /// @details Loads the DBI payload pointer into the persistent pair and restores
 /// the guest's original kernarg segment pointer, which the CP replaced with a
 /// pointer to the rocjitsu wrapper. The emitted sequence is laid out in the
-/// implementation. A qualified gfx1250 preload is then restored from the
+/// implementation. A qualified CDNA5 preload is then restored from the
 /// original argument pointer. When prepared_user_sgpr_count is present, callers
 /// must clear descriptor kernarg_preload and install that CP user-input count.
 ///
@@ -160,7 +161,7 @@ struct DbiEntryProloguePlan {
 ///        one if it can.
 ///
 /// @details Composes @ref plan_dbi_entry_storage and @ref build_dbi_entry_prologue
-/// with bounded gfx1250 software preload restoration. Other preload targets
+/// with bounded CDNA5 software preload restoration. Other preload targets
 /// remain unsupported. Placement needs the text rather than the descriptor.
 ///
 /// @param blocks Every block reachable from the kernel entry.
