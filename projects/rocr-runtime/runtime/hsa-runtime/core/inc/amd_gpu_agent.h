@@ -1033,8 +1033,13 @@ class GpuAgent : public GpuAgentInt {
   static constexpr size_t kLinearB2BMinSize = 16 * 1024;
   static constexpr size_t kLinearB2BMaxSize = 64 * 1024;
 
-  // True when every entry of a multi-entry LINEAR op runs linearB2B on BlitHostToDev alone.
+  // True when every entry of a multi-entry LINEAR op runs linearB2B on one engine.
   static bool LinearEntriesUseB2B(const hsa_amd_memory_copy_op_t& op);
+
+  // The blits_ index for a copy that runs on one engine, chosen by its direction and peers;
+  // 0 when that engine has no SDMA blit.
+  uint32_t SingleCopyEngine(hsa_agent_t src_agent, const hsa_agent_t* dst_agent_list,
+                            uint16_t num_entries);
 
   // True when DmaCopyBroadcast can send @p op to per-entry fan-out.
   bool BroadcastMayFanOut(const hsa_amd_memory_copy_op_t& op);
