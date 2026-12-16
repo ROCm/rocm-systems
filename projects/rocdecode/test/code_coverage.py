@@ -69,6 +69,7 @@ REGULAR_BUILD_DIR = PROJECT_ROOT / "build"
 # text from disk, so rendering an old run from an edited or switched checkout would
 # put its hit counts on the wrong lines; reports render from this copy instead.
 SNAPSHOT = "sources"
+SNAPSHOT_SHA = "lib_sha256"
 INSTALLED_LIB = ROCM / "lib" / "librocdecode.so"
 VIDEODECODE = PROJECT_ROOT / "samples" / "videoDecode" / "build" / "videodecode"
 COV_FLAGS = "-fprofile-instr-generate -fcoverage-mapping"
@@ -280,6 +281,10 @@ def cmd_build(args):
     if not is_instrumented(lib):
         raise CoverageError("installed %s is not instrumented" % INSTALLED_LIB)
     snapshot_sources(build_dir / SNAPSHOT)
+    # Ties the snapshot to the library built with it: another build dir may install
+    # a different library into the same ROCM_PATH later.
+    with open(str(build_dir / SNAPSHOT / SNAPSHOT_SHA), "w") as f:
+        f.write(lib_sha(lib) + "\n")
     print("Instrumented librocdecode installed: %s" % lib)
 
 
@@ -391,6 +396,19 @@ def cmd_run(args):
         raise CoverageError(
             "%s is not instrumented (run 'code_coverage.py build' first)" % lib
         )
+    lib_digest = lib_sha(lib)
+    snapshot_sha = build_dir / SNAPSHOT / SNAPSHOT_SHA
+    if snapshot_sha.is_file():
+        built = snapshot_sha.read_text().strip()
+        if built != lib_digest:
+            # The installed library came from another build dir (or a rebuild of this
+            # one from changed sources was not installed): this dir's sources and tests
+            # do not match it.
+            raise CoverageError(
+                "the installed %s was not built from %s (its source snapshot belongs to "
+                "a different library); run 'code_coverage.py build --build-dir %s' first"
+                % (lib, build_dir, build_dir)
+            )
     if os.access(str(VIDEODECODE), os.X_OK):
         check_samples_load(lib)
     elif not args.skip_conformance:
@@ -416,14 +434,16 @@ def cmd_run(args):
     (run_dir / "logs").mkdir()
     (run_dir / "profdata").mkdir()
     shutil.copy2(str(lib), str(run_dir / "librocdecode.so"))
-    if (build_dir / SNAPSHOT / "src").is_dir():
+    if snapshot_sha.is_file() and (build_dir / SNAPSHOT / "src").is_dir():
         shutil.copytree(str(build_dir / SNAPSHOT), str(run_dir / SNAPSHOT))
         snapshot_from = "build"
     else:
-        # A build dir from before snapshots existed: the checkout is the best copy left.
+        # A build dir from before snapshots (or their library digest) existed: the
+        # checkout is the best copy left.
         print(
-            "WARNING: %s has no source snapshot; copying the current src/, which is only "
-            "right if it has not changed since the build" % build_dir,
+            "WARNING: %s has no source snapshot tied to the installed library; copying "
+            "the current src/, which is only right if it has not changed since the "
+            "build" % build_dir,
             file=sys.stderr,
         )
         snapshot_sources(run_dir / SNAPSHOT)
@@ -443,7 +463,7 @@ def cmd_run(args):
         f.write("git_head=%s\n" % head)
         f.write("git_dirty=%s\n" % dirty)
         f.write("rocm_path=%s\n" % ROCM)
-        f.write("lib_sha256=%s\n" % lib_sha(lib))
+        f.write("lib_sha256=%s\n" % lib_digest)
         if not args.skip_conformance:
             f.write("conformance_dir=%s\n" % CONFORMANCE_DIR)
         # Per phase, so a merge only lets runs of the same phase fill in codecs
