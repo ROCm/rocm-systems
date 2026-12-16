@@ -137,6 +137,23 @@ HIP_TEST_CASE(Unit_hip_linker_spirv_input) {
     delete[] A_h;
 }
 
+#ifdef HIP_TEST_FUNCTION_VARIANTS
+HIP_TEST_CASE(Unit_hipLinkComplete_UnsupportedSpirv) {
+  std::vector<char> spirv;
+  REQUIRE(load_co_from_file("functionVariants.spv", spirv));
+  hipLinkState_t state;
+  HIP_CHECK(hipLinkCreate(0, nullptr, nullptr, &state));
+  HIP_CHECK(hipLinkAddData(state, hipJitInputSpirv, spirv.data(), spirv.size(), "functionVariants",
+                           0, nullptr, nullptr));
+
+  void* binary = nullptr;
+  size_t size = 0;
+  hipError_t status = hipLinkComplete(state, &binary, &size);
+  HIP_CHECK(hipLinkDestroy(state));
+  HIP_CHECK_ERROR(status, hipErrorInvalidImage);
+}
+#endif
+
 /**
  * Test Description
  * ------------------------
