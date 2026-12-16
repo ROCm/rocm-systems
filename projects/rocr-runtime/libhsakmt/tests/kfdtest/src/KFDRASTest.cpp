@@ -44,19 +44,16 @@ static bool s_rasResetAttempted = false;
 
 // Uncorrectable UMC error injection through the amdgpu RAS debugfs control file:
 //   inject <block> <type> <sub-block> <address> <method> [instance-mask]
-// The numeric fields must be either all 0x-hex or all decimal. UMC method 1 is
-// SINGLE_SHOT, a non-address method, so the address is U64_MAX (ignored by the
-// kernel). The 5th field is the injection method, and U64_MAX is the no-address
-// sentinel only on the unified RAS-manager path (MI300-class and newer). On
-// legacy RAS parts this command is invalid by construction (the address fails
-// the bad-page check). The instance mask is explicit because, unlike
-// GFX/SDMA/VCN, the kernel passes the UMC mask to the RAS TA unchanged, so a 0
-// mask selects no instance.
-// UNCONFIRMED: the method and instance mask still need RAS-team confirmation for
-// MI350-class parts (the kernel only defines the method values to match the RAS
-// TA). With this command, and also with no mask, the TA currently rejects the
-// injection on such a part, so the write fails with EINVAL.
-static const char kUmcUeInjectCmd[] = "inject umc ue 0x0 0xffffffffffffffff 0x1 0x1";
+// The numeric fields must be either all 0x-hex or all decimal. In the RAS TA's
+// injection table, method 1 (SINGLE_SHOT) is offered on UMC sub-block 4
+// (address/command parity); the kernel's method enum itself is flat. SINGLE_SHOT
+// is a non-address method, so the address is U64_MAX, which the unified
+// RAS-manager path (MI300-class and newer) treats as "no address". The instance
+// mask is explicit because the kernel passes the UMC mask to the RAS TA
+// unchanged, and a 0 mask selects no instance.
+// UNCONFIRMED: not yet verified on hardware; the RAS team should confirm the
+// sub-block, method and mask for MI350-class parts.
+static const char kUmcUeInjectCmd[] = "inject umc ue 0x4 0xffffffffffffffff 0x1 0x1";
 // The kernel parses at most this many bytes of a RAS control command.
 static const size_t kRasCtrlMaxCmdLen = 64;
 
@@ -192,8 +189,9 @@ bool KFDRASTest::InjectRasError(const char* cmd) {
     errno = 0;
     if (fwrite(cmd, 1, len, m_pFile) != len) {
         ADD_FAILURE() << "RAS inject \"" << cmd << "\" rejected: " << strerror(errno ? errno : EIO)
-                      << " (see dmesg); on legacy (non-unified) RAS parts this command is invalid, "
-                         "check dmesg for 'input address ... is invalid'";
+                      << ". Check dmesg: 'ras status = 0x...' means the RAS TA refused it (unsupported"
+                         " sub-block/method, or injection unavailable on this board/firmware); 'input"
+                         " address ... is invalid' means a legacy (non-unified) RAS part";
         return false;
     }
     errno = 0;
