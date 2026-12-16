@@ -1704,7 +1704,8 @@ typedef struct _RocdecProcParams {
 /*****************************************************************************************************/
 //! \fn rocDecStatus ROCDECAPI rocDecCreateDecoder(rocDecDecoderHandle *decoder_handle, RocDecoderCreateInfo *decoder_create_info)
 //! \ingroup group_amd_rocdecode
-//! Create the decoder object based on decoder_create_info. A handle to the created decoder is returned
+//! Create the decoder object based on decoder_create_info. A handle to the created decoder is returned in
+//! *decoder_handle; if the call fails and decoder_handle isn't NULL, *decoder_handle is set to NULL instead.
 //! Returns ROCDEC_NOT_SUPPORTED if target_width/target_height request scaling, which is not supported yet. Otherwise,
 //! if querying the decode capabilities of device_id fails, for example because device_id doesn't exist or no GPU is
 //! visible, returns the error status that rocDecGetDecoderCaps returns rather than ROCDEC_NOT_SUPPORTED.
@@ -1714,8 +1715,8 @@ extern rocDecStatus ROCDECAPI rocDecCreateDecoder(rocDecDecoderHandle *decoder_h
 /*****************************************************************************************************/
 //! \fn rocDecStatus ROCDECAPI rocDecDestroyDecoder(rocDecDecoderHandle decoder_handle)
 //! \ingroup group_amd_rocdecode
-//! Destroy the decoder object. Only a successful rocDecCreateDecoder call returns one: a failed call leaves the
-//! caller's handle variable unchanged, so there is nothing to destroy.
+//! Destroy the decoder object. Only a successful rocDecCreateDecoder call returns one: a failed call sets the
+//! caller's handle variable to NULL, so there is nothing to destroy.
 /*****************************************************************************************************/
 extern rocDecStatus ROCDECAPI rocDecDestroyDecoder(rocDecDecoderHandle decoder_handle);
 

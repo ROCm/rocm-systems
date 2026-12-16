@@ -31,6 +31,11 @@ THE SOFTWARE.
 rocDecStatus ROCDECAPI
 rocDecCreateDecoderHost(rocDecDecoderHandle *decoder_handle, RocDecoderHostCreateInfo *decoder_create_info) {
     FunctionEntryLogWithArgs(g_rocdec_logger, RocDecFmtPtr(decoder_handle) + ", " + RocDecFmtPtr(decoder_create_info));
+    // A failed create returns NULL in *decoder_handle. Clearing it first covers every failure below, so a caller that
+    // destroys the handle after a failed create can't destroy a stale handle left in its variable.
+    if (decoder_handle != nullptr) {
+        *decoder_handle = nullptr;
+    }
     if (decoder_handle == nullptr || decoder_create_info == nullptr) {
         CriticalLog(g_rocdec_logger, "Null pointer");
         FunctionExitLog(g_rocdec_logger);
