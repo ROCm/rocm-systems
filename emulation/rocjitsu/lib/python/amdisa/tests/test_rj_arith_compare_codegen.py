@@ -299,9 +299,9 @@ def test_cdna_float_compare_reuses_numeric_model_without_gfx12_status(
         )
     )
     suffix = (
-        '_gfx908'
-        if arch == 'cdna3' and generator is gen_float_compare
-        else '_gfx950' if arch == 'cdna4' and generator is gen_float_compare else ''
+        '_gfx950'
+        if arch in ('cdna3', 'cdna4') and generator is gen_float_compare
+        else ''
     )
     assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w64' + suffix)
     assert '_gfx12' not in body
@@ -356,6 +356,7 @@ def test_gfx1150_comparison_bindings_own_signaling_policy(name):
             assert 'wf.set_vcc_mask' not in body
 
 
+@pytest.mark.parametrize('arch', ('cdna3', 'cdna4'))
 @pytest.mark.parametrize(
     'name',
     [
@@ -366,13 +367,13 @@ def test_gfx1150_comparison_bindings_own_signaling_policy(name):
         and not n.endswith('_T_F64')
     ],
 )
-def test_gfx950_comparison_bindings_own_dx10_clamp_and_mode3_status(name):
+def test_gfx950_comparison_bindings_own_dx10_clamp_and_mode3_status(arch, name):
     bits, constant = FLOAT_COMPARISONS[name]
     api = 'rj_arith_' + name.lower().replace('_tru_', '_t_')
     for vop3 in (False, True):
         body = gen_float_compare(
             context(
-                'cdna4',
+                arch,
                 name,
                 ['dst'] if vop3 else [],
                 ['a', 'b'],
