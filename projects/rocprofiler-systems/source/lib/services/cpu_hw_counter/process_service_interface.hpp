@@ -39,9 +39,9 @@ public:
      * @p values is resized to process_events().size(); entry i belongs to
      * process_events()[i] and is counted as its value_kind says. Each counter group
      * (one per counter-library component) holds at most backends::papi::k_max_events
-     * events. The first call creates the counters in the calling thread. Every call must
-     * come from that one thread, and that thread must stay registered with the counter
-     * library until release_process_counters().
+     * events. The first call creates the counters. Every call must come from that one
+     * thread; the service never registers it with, or unregisters it from, the counter
+     * library, so that thread may also be a counted thread.
      *
      * @return false, with @p values cleared, while collection is stopped or paused, or
      *         when there are no process-wide events.
@@ -51,10 +51,9 @@ public:
     [[nodiscard]] virtual bool read_process(std::vector<long long>& values) = 0;
 
     /**
-     * @brief Ends the reading thread's use of the process-wide events: destroys their
-     * counters and unregisters the calling thread from the counter library, which must
-     * be the thread that called read_process(). The next read_process() counts from
-     * its first read again. Does nothing without process-wide counters.
+     * @brief Destroys the process-wide counters, from any thread. The next
+     * read_process() counts from its first read again. Does nothing without
+     * process-wide counters.
      *
      * A call after the service is abandoned is a contract violation: it throws
      * std::logic_error, which in this noexcept function calls std::terminate.
