@@ -228,9 +228,11 @@ def _get_name_value(num, data) -> List[Dict[str, int]]:
     """
     version = _library_version()
     if version is None or version < _NAME_VALUE_RECORDS_SINCE:
-        data = ctypes.cast(data, ctypes.POINTER(_RsmiNameValue))
+        records = ctypes.cast(data, ctypes.POINTER(_RsmiNameValue))
+    else:
+        records = data
     return [
-        {"name": data[i].name.decode("utf-8", errors="replace"), "value": data[i].value}
+        {"name": records[i].name.decode("utf-8", errors="replace"), "value": records[i].value}
         for i in range(num.value)
     ]
 
