@@ -1355,21 +1355,10 @@ class StaticCommands:
                 if self.logger.is_json_format():
                     # JSON: version sits alongside profiles, per spec's
                     # "ampp": {"version": ..., "profiles": [...]} shape.
-                    # Field "name" is rewritten to the display name (matching
-                    # the human-readable view) for overridden fields; "value"/
-                    # "unit"/limits stay raw so --ampp-configure @<path> can
-                    # round-trip real numbers. Copied rather than mutated in
-                    # place to avoid altering the library-returned field dicts.
-                    json_profiles = []
-                    for profile_entry in ampp_profile_list:
-                        json_entry = dict(profile_entry)
-                        if isinstance(json_entry.get("fields"), list):
-                            json_entry["fields"] = [
-                                {**field, "name": self.helpers.ampp_display_name(field["name"])}
-                                for field in json_entry["fields"]
-                            ]
-                        json_profiles.append(json_entry)
-                    static_dict["ampp"] = {"version": ampp_version, "profiles": json_profiles}
+                    # Fields stay fully raw (library-returned names/values
+                    # untouched) -- display renaming/decoding is human-readable
+                    # output only; see format_ampp_field below.
+                    static_dict["ampp"] = {"version": ampp_version, "profiles": ampp_profile_list}
                 elif self.logger.is_csv_format():
                     # CSV: flatten completely to avoid an unparsable
                     # repr() dump, following this file's established

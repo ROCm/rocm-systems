@@ -982,6 +982,92 @@ class TestSetGpuAmppConfigureFromFile(unittest.TestCase):
         results = logger.last_output("ampp_configure")
         self.assertIn("Malformed 'fields' entry", results[0])
 
+    def test_field_entry_not_a_dict_reports_malformed(self):
+        # A hand-edited file could carry a bare string/int/null in place of a
+        # {"name": ..., "value": ...} field dict; this must be rejected
+        # before reaching resolve_ampp_field_key()/int(field["value"]),
+        # neither of which tolerate a non-dict argument.
+        file_path = self._write_json(
+            {
+                "gpu_data": [
+                    {
+                        "gpu": 0,
+                        "ampp": {
+                            "version": "1.0",
+                            "profiles": [
+                                {
+                                    "name": "profile_5",
+                                    "is_writable": True,
+                                    "fields": ["PPT0_Limit=300"],
+                                }
+                            ],
+                        },
+                    }
+                ]
+            }
+        )
+        logger = self._run_set_gpu(file_path)
+        results = logger.last_output("ampp_configure")
+        self.assertIn("Malformed 'fields' entry", results[0])
+
+    def test_field_name_not_a_string_reports_malformed(self):
+        # A "name" that isn't a string (e.g. copy/paste produced an int or a
+        # list) must be rejected rather than crashing inside
+        # resolve_ampp_field_key()'s str.strip()/lower()/replace() chain.
+        file_path = self._write_json(
+            {
+                "gpu_data": [
+                    {
+                        "gpu": 0,
+                        "ampp": {
+                            "version": "1.0",
+                            "profiles": [
+                                {
+                                    "name": "profile_5",
+                                    "is_writable": True,
+                                    "fields": [{"name": 5, "value": 300}],
+                                }
+                            ],
+                        },
+                    }
+                ]
+            }
+        )
+        logger = self._run_set_gpu(file_path)
+        results = logger.last_output("ampp_configure")
+        self.assertIn("Malformed 'fields' entry", results[0])
+
+    def test_restore_success_message_shows_display_name_for_renamed_field(self):
+        # The confirmation message for a renamed field should echo the same
+        # display name `static --ampp` shows, not the raw key the restore
+        # resolved it to internally.
+        self.interface.amdsmi_configure_ampp_profile = lambda gpu, name, fields=None: None
+        file_path = self._write_json(
+            {
+                "gpu_data": [
+                    {
+                        "gpu": 0,
+                        "ampp": {
+                            "version": "1.0",
+                            "profiles": [
+                                {
+                                    "name": "profile_5",
+                                    "is_writable": True,
+                                    "fields": [{"name": "node_power_balancing_mode", "value": 2}],
+                                }
+                            ],
+                        },
+                    }
+                ]
+            }
+        )
+        logger = self._run_set_gpu(file_path)
+        results = logger.last_output("ampp_configure")
+        self.assertIn(
+            "profile_5: Successfully configured (node_power_management_balancing_mode=2)",
+            results[0],
+        )
+
     def test_profile_name_with_lone_surrogate_reports_malformed_name(self):
         # A crafted JSON restore file can carry a lone UTF-16 surrogate;
         # amdsmi_configure_ampp_profile()'s name.encode() would raise an

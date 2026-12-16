@@ -10,15 +10,26 @@ the NOT_SUPPORTED fallback. Follows the same load-from-source-tree / stub the
 """
 
 import copy
+import importlib.util
 import os
+import sys
+import types
 import unittest
 from argparse import Namespace
 
-from common.common import cli_search_order, fake_module, find_cli_dir, load_cli_module, stub_modules
+from common.common import (
+    cli_search_order,
+    fake_module,
+    find_cli_dir,
+    load_cli_module,
+    stub_modules,
+    stub_modules_at_import,
+)
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 _CLI_DIR = find_cli_dir(*cli_search_order(_THIS_DIR))
 STATIC_PATH = os.path.join(_CLI_DIR, "subcommands", "static.py") if _CLI_DIR else ""
+HELPERS_PATH = os.path.join(_CLI_DIR, "amdsmi_helpers.py") if _CLI_DIR else ""
 
 _STATUS_NOT_SUPPORTED = 2
 _STATUS_NO_DATA = 40
@@ -75,6 +86,92 @@ class _FakeLibraryException(Exception):
 
     def get_error_info(self, detailed=True):
         return self._message
+
+
+class _FakeInitFlagsForHelpersImport:
+    INIT_ALL_PROCESSORS = 0xFFFFFFFF
+    INIT_AMD_GPUS = 1
+    INIT_AMD_CPUS = 2
+    INIT_AMD_NICS = 4
+
+
+class _FakeClkTypeForHelpersImport:
+    """Enough ``AmdSmiClkType`` members for ``amdsmi_helpers`` to import."""
+
+    SYS = "SYS"
+    MEM = "MEM"
+    DF = "DF"
+    SOC = "SOC"
+    DCEF = "DCEF"
+    VCLK0 = "VCLK0"
+    VCLK1 = "VCLK1"
+    DCLK0 = "DCLK0"
+    DCLK1 = "DCLK1"
+
+
+def _import_real_amdsmi_helpers():
+    """Load the REAL ``AMDSMIHelpers`` class so ``_FakeHelpers`` below can
+    delegate ``format_ampp_field``/``ampp_display_name`` to it instead of
+    hand-duplicating ``AMPP_FIELD_DISPLAY_OVERRIDES`` -- otherwise this
+    file's copy could silently drift from the shipped table/formatting.
+    Same pattern as ``test_cli_ampp_configure.py``'s
+    ``_import_real_amdsmi_helpers()``.
+    """
+    if not HELPERS_PATH:
+        return None
+
+    wrapper = fake_module(
+        "amdsmi.amdsmi_wrapper",
+        AMDSMI_STATUS_INVAL=1,
+        AMDSMI_STATUS_UNEXPECTED_SIZE=2,
+        AMDSMI_STATUS_UNEXPECTED_DATA=3,
+        AMDSMI_STATUS_NOT_SUPPORTED=_STATUS_NOT_SUPPORTED,
+    )
+    interface = fake_module(
+        "amdsmi.amdsmi_interface",
+        amdsmi_wrapper=wrapper,
+        AmdSmiInitFlags=_FakeInitFlagsForHelpersImport,
+        AmdSmiClkType=_FakeClkTypeForHelpersImport,
+        AmdSmiLibraryException=_FakeLibraryException,
+        AmdSmiParameterException=_FakeLibraryException,
+        AMDSMI_MAX_STRING_LENGTH=256,
+        amdsmi_init=lambda _flag: None,
+        amdsmi_shut_down=lambda: None,
+        amdsmi_get_processor_handles=lambda: [],
+        amdsmi_get_socket_handles=lambda: [object()],
+        amdsmi_get_processor_handles_by_type=lambda _socket, _type: {
+            "processor_handles": [object()]
+        },
+        AmdSmiProcessorType=types.SimpleNamespace(AMD_AINIC="AMD_AINIC"),
+    )
+    exception = fake_module(
+        "amdsmi.amdsmi_exception",
+        AmdSmiException=_FakeLibraryException,
+        AmdSmiLibraryException=_FakeLibraryException,
+        AmdSmiParameterException=_FakeLibraryException,
+    )
+    amdsmi_pkg = fake_module("amdsmi", amdsmi_interface=interface, amdsmi_exception=exception)
+
+    restore = stub_modules_at_import(
+        {
+            "amdsmi": amdsmi_pkg,
+            "amdsmi.amdsmi_interface": interface,
+            "amdsmi.amdsmi_exception": exception,
+            "amdsmi_init": None,
+        }
+    )
+    try:
+        spec = importlib.util.spec_from_file_location("_real_amdsmi_helpers", HELPERS_PATH)
+        module = importlib.util.module_from_spec(spec)
+        if _CLI_DIR not in sys.path:
+            sys.path.insert(0, _CLI_DIR)
+        spec.loader.exec_module(module)
+        return module.AMDSMIHelpers
+    finally:
+        restore()
+
+
+_RealAMDSMIHelpers = _import_real_amdsmi_helpers()
 
 
 def _build_fake_modules(holder):
@@ -155,48 +252,19 @@ class _FakeLogger:
 
 
 class _FakeHelpers:
-    """Minimal helpers stub for the single-GPU ampp path."""
+    """Minimal helpers stub for the single-GPU ampp path.
 
-    # Mirrors AMDSMIHelpers.AMPP_FIELD_DISPLAY_OVERRIDES/format_ampp_field --
-    # duplicated here since this test stubs out the real amdsmi_helpers module.
-    AMPP_FIELD_DISPLAY_OVERRIDES = {
-        "boost_mode": {"display_name": None, "value_labels": {0: "No Boost", 1: "Boost"}},
-        "node_power_balancing_mode": {
-            "display_name": "node_power_management_balancing_mode",
-            "value_labels": {1: "Frequency", 2: "Power"},
-        },
-        "node_power_boost_mode": {
-            "display_name": "node_power_management_boost_mode",
-            "value_labels": {0: "No Boost", 1: "Boost"},
-        },
-        "node_power_limit": {"display_name": "node_power_management_limit", "value_labels": {}},
-        "max_ucie_dpm_level": {"display_name": None, "value_labels": {0: "lower", 1: "higher"}},
-        "min_ucie_dpm_level": {"display_name": None, "value_labels": {0: "lower", 1: "higher"}},
-    }
+    ``ampp_display_name``/``format_ampp_field`` delegate to the real
+    ``AMDSMIHelpers`` (loaded by ``_import_real_amdsmi_helpers()`` above)
+    instead of a hand-duplicated copy of ``AMPP_FIELD_DISPLAY_OVERRIDES``, so
+    this test can't silently pass against a stale table.
+    """
 
     def ampp_display_name(self, raw_name):
-        lookup_name = raw_name.strip().lower().replace(" ", "_")
-        override = self.AMPP_FIELD_DISPLAY_OVERRIDES.get(lookup_name)
-        return (override["display_name"] if override else None) or raw_name
+        return _RealAMDSMIHelpers.ampp_display_name(raw_name)
 
     def format_ampp_field(self, field):
-        lookup_name = field["name"].strip().lower().replace(" ", "_")
-        override = self.AMPP_FIELD_DISPLAY_OVERRIDES.get(lookup_name)
-        display_name = self.ampp_display_name(field["name"])
-        current_label = None
-        if override:
-            current_label = override["value_labels"].get(field["value"])
-
-        if override and current_label is not None:
-            legend = ", ".join(
-                f"{value}={label}" for value, label in sorted(override["value_labels"].items())
-            )
-            return display_name, f"{field['value']} ({legend})"
-
-        value_str = f"{field['value']} {field['unit']}"
-        if field["has_limits"]:
-            value_str += f" (min={field['limit_min']}, max={field['limit_max']})"
-        return display_name, value_str
+        return _RealAMDSMIHelpers.format_ampp_field(field)
 
     def handle_gpus(self, args, _logger, _func):
         return False, args.gpu
@@ -249,6 +317,8 @@ class TestCliStaticAmpp(unittest.TestCase):
     def setUpClass(cls):
         if not os.path.isfile(STATIC_PATH):
             raise unittest.SkipTest(f"amd-smi CLI static.py not found at {STATIC_PATH}")
+        if _RealAMDSMIHelpers is None:
+            raise unittest.SkipTest(f"amd-smi CLI amdsmi_helpers.py not found at {HELPERS_PATH}")
         cls.holder = {
             "get_profiles": lambda: ("1.0", copy.deepcopy(_PROFILES)),
             "get_fields": lambda name: copy.deepcopy(_FIELDS_BY_PROFILE[name]),
@@ -527,11 +597,10 @@ class TestCliStaticAmpp(unittest.TestCase):
             profile_0["fields"], {"node_power_management_limit": "16000 W (min=8000, max=16000)"}
         )
 
-    def test_json_output_renamed_field_uses_display_name_but_keeps_raw_value(self):
-        # JSON must match the human-readable view's field name for a renamed
-        # override, while value/unit/limits stay raw/undecoded so
-        # --ampp-configure @<path> round-tripping still works with real
-        # numbers, not decoded label strings.
+    def test_json_output_renamed_field_keeps_raw_name_and_value(self):
+        # Display renaming/decoding is human-readable output only; JSON must
+        # keep the field exactly as the library returned it, even for a
+        # field the human-readable view renames.
         self.holder["get_profiles"] = lambda: ("1.0", copy.deepcopy(_PROFILES))
         self.holder["get_fields"] = lambda _name: [
             {
@@ -548,7 +617,7 @@ class TestCliStaticAmpp(unittest.TestCase):
         self.assertEqual(
             field,
             {
-                "name": "node_power_management_balancing_mode",
+                "name": "node_power_balancing_mode",
                 "unit": "-",
                 "value": 2,
                 "limit_min": 1,

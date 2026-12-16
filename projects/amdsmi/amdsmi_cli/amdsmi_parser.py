@@ -1486,9 +1486,8 @@ class AMDSMIParser(argparse.ArgumentParser):
                     # block may be a display name for a renamed field; map it
                     # back to the raw name before validating/sending it.
                     key = AMDSMIHelpers.resolve_ampp_field_key(key)
-                    # Shares its name/value checks with the @<file> JSON
-                    # restore path (set_value.py) via AMDSMIHelpers so the
-                    # two can't drift apart.
+                    # Shares its checks with the @<file> restore path (set_value.py)
+                    # via AMDSMIHelpers so the two can't drift apart.
                     if not AMDSMIHelpers.is_valid_ampp_field_name(key):
                         raise amdsmi_cli_exceptions.AmdSmiInvalidParameterValueException(
                             sys.argv[1],
@@ -3065,8 +3064,8 @@ class AMDSMIParser(argparse.ArgumentParser):
                     "\n\tUse `amd-smi static --ampp` to see writable profiles."
                     "\n\tKEY is matched case-insensitively; it may be the driver's raw "
                     "field name or, for the few fields relabeled by `amd-smi static "
-                    "--ampp`, the name shown in that command's output (JSON or "
-                    "human-readable -- both display the same relabeled name)."
+                    "--ampp`, the name shown in that command's human-readable output "
+                    "(`--ampp --json` always shows the raw name)."
                     "\n\tExample: --ampp-configure profile_2 PPT0_Limit=300"
                     "\n\tAlternatively, pass @<path> to restore every writable profile found "
                     "in a JSON file (as produced by `amd-smi static --ampp --json`)."

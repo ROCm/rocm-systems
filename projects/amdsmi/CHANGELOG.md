@@ -164,8 +164,8 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **`amdsmi_configure_ampp_profile()` / `--ampp-configure` now match field names case-insensitively**.  
   - `amd-smi static --ampp` displays field names uppercased (e.g. `PPT0_LIMIT`) but the driver's own names are typically lowercase (`ppt0_limit`); either casing is now accepted.
 
-- **`amd-smi static --ampp` adds descriptive labels for several mode fields, and renames a few for clarity**.  
-  - `BOOST_MODE`, `NODE_POWER_MANAGEMENT_BOOST_MODE` (was `NODE_POWER_BOOST_MODE`), `NODE_POWER_MANAGEMENT_BALANCING_MODE` (was `NODE_POWER_BALANCING_MODE`), `MAX_UCIE_DPM_LEVEL`, and `MIN_UCIE_DPM_LEVEL` now show their value followed by a decoded legend (e.g. `2 (1=Frequency, 2=Power)`), and `NODE_POWER_LIMIT` is renamed to `NODE_POWER_MANAGEMENT_LIMIT`; this is a CLI-only display change, consistent across `--json` output, and `--ampp-configure` accepts either the renamed or raw driver name as KEY.
+- **`amd-smi static --ampp` adds value legends for mode fields and relabels three fields for clarity**.  
+  - `BOOST_MODE`, `NODE_POWER_MANAGEMENT_BOOST_MODE` (was `NODE_POWER_BOOST_MODE`), `NODE_POWER_MANAGEMENT_BALANCING_MODE` (was `NODE_POWER_BALANCING_MODE`), `MAX_UCIE_DPM_LEVEL`, and `MIN_UCIE_DPM_LEVEL` now show a decoded legend (e.g. `2 (1=Frequency, 2=Power)`); `NODE_POWER_LIMIT` is renamed to `NODE_POWER_MANAGEMENT_LIMIT`. Human-readable display only -- `--json` is unchanged. `--ampp-configure` accepts either the renamed or raw driver name as KEY.
 
 ### Removed
 

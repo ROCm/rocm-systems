@@ -343,6 +343,26 @@ class TestAmppValidators(unittest.TestCase):
         self.assertEqual(self.helpers_cls.resolve_ampp_field_key("PPT0_Limit"), "PPT0_Limit")
         self.assertEqual(self.helpers_cls.resolve_ampp_field_key(""), "")
 
+    def test_ampp_display_name_tolerates_case_and_whitespace_variants(self):
+        for raw_variant in (
+            "node_power_limit",
+            "NODE_POWER_LIMIT",
+            "  Node_Power_Limit  ",
+            "node power limit",
+        ):
+            with self.subTest(raw_variant=raw_variant):
+                self.assertEqual(
+                    self.helpers_cls.ampp_display_name(raw_variant), "node_power_management_limit"
+                )
+
+    def test_ampp_display_name_unknown_name_passes_through_verbatim(self):
+        self.assertEqual(self.helpers_cls.ampp_display_name("PPT0_Limit"), "PPT0_Limit")
+
+    def test_normalize_ampp_field_key_strips_lowercases_and_replaces_spaces(self):
+        self.assertEqual(
+            self.helpers_cls._normalize_ampp_field_key("  Node Power Limit  "), "node_power_limit"
+        )
+
     def test_format_ampp_field_lookup_tolerates_case_and_whitespace_variants(self):
         # The *lookup* must be robust to case/whitespace variation regardless
         # of exact spelling (the legend still decodes correctly); the

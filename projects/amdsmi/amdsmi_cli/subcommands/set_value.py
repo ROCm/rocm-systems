@@ -1012,10 +1012,8 @@ class SetValueCommands:
         available_str = None  # Lazily fetched writable-profile list, shared across failures.
         for profile_entry in writable_profiles:
             profile_name = profile_entry["name"]
-            # A field's "name" may be a renamed field's display name (the
-            # same file could be hand-edited after copying from `static
-            # --ampp`'s FIELDS block); resolve it to the raw name before
-            # validating/sending it, mirroring the argv --ampp-configure path.
+            # A hand-edited file may carry a renamed field's display name;
+            # resolve to the raw name first, mirroring the argv path.
             fields = [
                 {**f, "name": AMDSMIHelpers.resolve_ampp_field_key(f["name"])}
                 if isinstance(f, dict) and isinstance(f.get("name"), str)

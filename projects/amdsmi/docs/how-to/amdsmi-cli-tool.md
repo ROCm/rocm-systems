@@ -809,7 +809,8 @@ Set Arguments:
                                                 more KEY=VALUE fields, then committing them.
                                                 Use `amd-smi static --ampp` to see writable profiles.
                                                 KEY is matched case-insensitively; it may be the driver's raw field name or, for the few
-                                                fields relabeled by `amd-smi static --ampp`, the name shown in that command's output (JSON or human-readable -- both display the same relabeled name).
+                                                fields relabeled by `amd-smi static --ampp`, the name shown in that command's human-readable
+                                                output (`--ampp --json` always shows the raw name).
                                                 Example: --ampp-configure profile_2 PPT0_Limit=300
                                                 Alternatively, pass @<path> to restore every writable profile found
                                                 in a JSON file (as produced by `amd-smi static --ampp --json`).
@@ -2013,10 +2014,9 @@ value (e.g. `BOOST_MODE: 1 (0=No Boost, 1=Boost)`); some of those are also
 shown under a relabeled name (e.g. `NODE_POWER_MANAGEMENT_BALANCING_MODE`,
 labeled from the driver's `node_power_balancing_mode`). A separate field is
 relabeled only, without decoding its value (`NODE_POWER_MANAGEMENT_LIMIT`,
-keeping its normal unit/bounds rendering). Use `--ampp --json` to see each
-field's raw driver name -- `--json` shows the same relabeled name as this
-human-readable view for fields that have one, with the value/unit/bounds
-left undecoded either way.
+keeping its normal unit/bounds rendering). This decoding/relabeling is
+human-readable output only -- `--ampp --json` always shows each field's raw
+driver name, value, unit, and bounds, undecoded.
 
 ```shell-session
 ~$ amd-smi static --gpu 0 --ampp
@@ -2054,8 +2054,7 @@ typically lowercase (`ppt0_limit`) on disk. A small set of fields are
 relabeled in the `FIELDS` block for readability (e.g. the driver's
 `node_power_limit` is displayed as `NODE_POWER_MANAGEMENT_LIMIT`); for
 these, `KEY` may be either the driver's original name or that displayed
-name -- both `static --ampp` and `static --ampp --json` show the same
-relabeled name.
+name -- `static --ampp --json` always shows the raw name.
 
 `--ampp-configure` also accepts `@<path>` in place of `PROFILE_NAME
 KEY=VALUE ...`, restoring every writable profile with staged fields found in
@@ -2063,10 +2062,10 @@ a JSON file for the current GPU in one call. The file must be shaped like
 `amd-smi static --ampp --json`'s output: a top-level `"gpu_data"` list of
 per-GPU objects, each identified by an integer `"gpu"` index and containing
 an `"ampp"."profiles"` list. The path must be a regular file (not a symlink,
-so not `/dev/stdin`) no larger than 1 MiB. Each field's `"name"` may likewise
-be either the driver's raw name or a renamed field's displayed name;
-`static --ampp --json` itself now emits the displayed name for these fields
-(matching the human-readable view), while `"value"` stays raw/undecoded.
+so not `/dev/stdin`) no larger than 1 MiB. Each field's `"name"` is normally
+the driver's raw name (as `static --ampp --json` emits it), but a renamed
+field's displayed name is also accepted, in case the file was hand-edited
+from the human-readable view; `"value"` stays raw/undecoded either way.
 
 ```shell-session
 ~$ sudo amd-smi static --ampp --json --file profiles.json
