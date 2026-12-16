@@ -1293,6 +1293,23 @@ void shift_relocation_offsets_in_moved_sections(std::vector<uint8_t> &image, con
   }
 }
 
+// AMDHSA descriptors are named "<kernel>.kd". An unnamed 64-byte global object is ambiguous, so
+// the ABI suffix is required instead of treating stripped or minimized symbol records as
+// descriptors.
+[[nodiscard]] bool has_kernel_descriptor_name(const Elf64_Sym &symbol, const char *strtab,
+                                              size_t strtab_size) {
+  if (strtab == nullptr || strtab_size == 0 || symbol.st_name == 0) {
+    return false;
+  }
+  if (symbol.st_name >= strtab_size) {
+    return false;
+  }
+
+  const char *name = strtab + symbol.st_name;
+  const size_t len = strnlen(name, strtab_size - symbol.st_name);
+  return len > 3 && std::memcmp(name + len - 3, ".kd", 3) == 0;
+}
+
 [[nodiscard]] bool kernel_descriptor_symbol(const Elf64_Sym &symbol, const char *strtab,
                                             size_t strtab_size) {
   if (symbol.st_size != sizeof(KD)) {
@@ -1305,20 +1322,47 @@ void shift_relocation_offsets_in_moved_sections(std::vector<uint8_t> &image, con
       elf_symbol_bind(symbol.st_info) != kElfSymbolBindGlobal) {
     return false;
   }
+  return has_kernel_descriptor_name(symbol, strtab, strtab_size);
+}
 
-  // AMDHSA descriptors are named "<kernel>.kd". An unnamed 64-byte global
-  // object is ambiguous, so require the ABI suffix instead of treating stripped
-  // or minimized symbol records as descriptors.
-  if (strtab == nullptr || strtab_size == 0 || symbol.st_name == 0) {
-    return false;
+// File offset of the kernel descriptor @p symbol names, when the patcher can repair its entry
+// offset: kernel_descriptor_symbol() holds and the descriptor bytes lie in the image, in the
+// section the symbol names. The ElfAssumption check and the repair both use it, so they recognize
+// the same descriptors.
+[[nodiscard]] std::optional<uint64_t>
+repairable_kernel_descriptor(std::span<const uint8_t> image, std::span<const Elf64_Shdr> shdrs,
+                             const Elf64_Sym &symbol, const char *strtab, size_t strtab_size) {
+  if (!kernel_descriptor_symbol(symbol, strtab, strtab_size) || symbol.st_shndx == SHN_UNDEF ||
+      symbol.st_shndx == SHN_ABS || symbol.st_shndx >= shdrs.size()) {
+    return std::nullopt;
   }
-  if (symbol.st_name >= strtab_size) {
-    return false;
+  const Elf64_Shdr &section = shdrs[symbol.st_shndx];
+  if (symbol.st_value < section.sh_addr ||
+      symbol.st_value - section.sh_addr >
+          std::numeric_limits<uint64_t>::max() - section.sh_offset) {
+    return std::nullopt;
   }
+  const uint64_t file_offset = section.sh_offset + (symbol.st_value - section.sh_addr);
+  if (!image_contains_range(image.size(), file_offset, sizeof(KD))) {
+    return std::nullopt;
+  }
+  return file_offset;
+}
 
-  const char *name = strtab + symbol.st_name;
-  const size_t len = strnlen(name, strtab_size - symbol.st_name);
-  return len > 3 && std::strcmp(name + len - 3, ".kd") == 0;
+// The string table a symbol table links to, or an empty span when the link or its bytes are
+// outside the image.
+[[nodiscard]] std::span<const char> symbol_string_table(std::span<const uint8_t> image,
+                                                        std::span<const Elf64_Shdr> shdrs,
+                                                        const Elf64_Shdr &symtab) {
+  if (symtab.sh_link >= shdrs.size()) {
+    return {};
+  }
+  const Elf64_Shdr &strtab = shdrs[symtab.sh_link];
+  if (!image_contains_range(image.size(), strtab.sh_offset, strtab.sh_size)) {
+    return {};
+  }
+  return {reinterpret_cast<const char *>(image.data() + strtab.sh_offset),
+          static_cast<size_t>(strtab.sh_size)};
 }
 
 void adjust_kernel_descriptor_entry_offsets_in_moved_sections(
@@ -1344,57 +1388,240 @@ void adjust_kernel_descriptor_entry_offsets_in_moved_sections(
       continue;
     }
 
-    const char *strtab = nullptr;
-    size_t strtab_size = 0;
-    if (symtab.sh_link < shdrs.size()) {
-      const Elf64_Shdr &strtab_shdr = shdrs[symtab.sh_link];
-      if (image_contains_range(image.size(), strtab_shdr.sh_offset, strtab_shdr.sh_size)) {
-        strtab = reinterpret_cast<const char *>(image.data() + strtab_shdr.sh_offset);
-        strtab_size = strtab_shdr.sh_size;
-      }
-    }
-
+    const std::span<const char> strtab = symbol_string_table(image, shdrs, symtab);
     const size_t count = symtab.sh_size / sizeof(Elf64_Sym);
     for (size_t i = 0; i < count; ++i) {
       const uint64_t symbol_offset = symtab.sh_offset + i * sizeof(Elf64_Sym);
       Elf64_Sym symbol{};
       std::memcpy(&symbol, image.data() + symbol_offset, sizeof(symbol));
 
-      if (!kernel_descriptor_symbol(symbol, strtab, strtab_size)) {
+      const std::optional<uint64_t> file_offset =
+          repairable_kernel_descriptor(image, shdrs, symbol, strtab.data(), strtab.size());
+      if (!file_offset || !shift_section_vaddr[symbol.st_shndx]) {
         continue;
       }
-      if (symbol.st_shndx == SHN_UNDEF || symbol.st_shndx == SHN_ABS ||
-          symbol.st_shndx >= shdrs.size()) {
-        continue;
-      }
-      if (!shift_section_vaddr[symbol.st_shndx]) {
-        continue;
-      }
-
-      const Elf64_Shdr &section = shdrs[symbol.st_shndx];
-      if (symbol.st_value < section.sh_addr) {
-        continue;
-      }
-
-      const uint64_t file_offset = section.sh_offset + (symbol.st_value - section.sh_addr);
-      if (!image_contains_range(image.size(), file_offset, sizeof(KD))) {
-        continue;
-      }
-      if (!adjusted_file_offsets.insert(file_offset).second) {
+      if (!adjusted_file_offsets.insert(*file_offset).second) {
         continue;
       }
 
       KD desc{};
-      std::memcpy(&desc, image.data() + file_offset, sizeof(desc));
+      std::memcpy(&desc, image.data() + *file_offset, sizeof(desc));
       assert(delta <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) &&
              "kernel descriptor shift too large");
       desc.kernel_code_entry_byte_offset -= static_cast<int64_t>(delta);
-      std::memcpy(image.data() + file_offset, &desc, sizeof(desc));
+      std::memcpy(image.data() + *file_offset, &desc, sizeof(desc));
     }
   }
 }
 
+// Storage that text growth moves: allocated sections at or above the old `.text` end, and
+// segments whose address and file bytes both follow `.text`. The moved range starts at the lowest
+// nonempty one of them.
+struct MovedStorage {
+  std::vector<bool> sections;
+  std::vector<bool> segments;
+  std::optional<uint64_t> start;
+};
+
+[[nodiscard]] MovedStorage moved_storage(std::span<const Elf64_Shdr> shdrs,
+                                         std::span<const Elf64_Phdr> phdrs, size_t text_index,
+                                         uint64_t text_end_vaddr, uint64_t text_end_file) {
+  MovedStorage moved{.sections = std::vector<bool>(shdrs.size(), false),
+                     .segments = std::vector<bool>(phdrs.size(), false),
+                     .start = std::nullopt};
+  const auto include_start = [&](uint64_t vaddr) {
+    moved.start = moved.start ? std::min(*moved.start, vaddr) : vaddr;
+  };
+  for (size_t i = 0; i < shdrs.size(); ++i) {
+    if (i == text_index || shdrs[i].sh_type == SHT_NULL) {
+      continue;
+    }
+    if ((shdrs[i].sh_flags & SHF_ALLOC) != 0 && shdrs[i].sh_addr >= text_end_vaddr) {
+      moved.sections[i] = true;
+      if (shdrs[i].sh_size != 0) {
+        include_start(shdrs[i].sh_addr);
+      }
+    }
+  }
+  for (size_t i = 0; i < phdrs.size(); ++i) {
+    const Elf64_Phdr &segment = phdrs[i];
+    if (segment.p_vaddr >= text_end_vaddr && segment.p_offset >= text_end_file) {
+      moved.segments[i] = true;
+      if (segment.p_type == PT_LOAD && segment.p_memsz != 0) {
+        include_start(segment.p_vaddr);
+      }
+    }
+  }
+  return moved;
+}
+
+// True if [vaddr, vaddr + size) lies inside one allocated, non-executable section.
+[[nodiscard]] bool write_in_one_data_section(std::span<const Elf64_Shdr> shdrs, uint64_t vaddr,
+                                             uint64_t size) {
+  return std::ranges::any_of(shdrs, [&](const Elf64_Shdr &section) {
+    return (section.sh_flags & SHF_ALLOC) != 0 && (section.sh_flags & SHF_EXECINSTR) == 0 &&
+           vaddr >= section.sh_addr && size <= section.sh_size &&
+           vaddr - section.sh_addr <= section.sh_size - size;
+  });
+}
+
+// The first ElfAssumption @p obj does not satisfy.
+[[nodiscard]] std::optional<ElfAssumption> violated_elf_assumption(const AmdGpuCodeObject &obj) {
+  const std::vector<const Section *> &text = obj.text_sections();
+  const std::vector<const Section *> &executable = obj.allocated_executable_sections();
+  if (text.size() != 1 || executable.size() != 1 || text.front() != executable.front() ||
+      !text.front()->sectionHeaderIndex()) {
+    return ElfAssumption::OneExecutableText;
+  }
+
+  const std::span<const uint8_t> image(reinterpret_cast<const uint8_t *>(obj.image_data()),
+                                       obj.image_size());
+  if (image.size() < sizeof(Elf64_Ehdr)) {
+    return ElfAssumption::WellFormedTables;
+  }
+  Elf64_Ehdr header{};
+  std::memcpy(&header, image.data(), sizeof(header));
+  if (header.e_shentsize != sizeof(Elf64_Shdr) ||
+      (header.e_phnum != 0 && header.e_phentsize != sizeof(Elf64_Phdr))) {
+    return ElfAssumption::WellFormedTables;
+  }
+  const std::optional<std::vector<Elf64_Shdr>> shdrs =
+      read_elf_table<Elf64_Shdr>(image, header.e_shoff, header.e_shnum, header.e_shentsize);
+  const std::optional<std::vector<Elf64_Phdr>> phdrs =
+      read_elf_table<Elf64_Phdr>(image, header.e_phoff, header.e_phnum, header.e_phentsize);
+  const size_t text_index = *text.front()->sectionHeaderIndex();
+  if (!shdrs || !phdrs || text_index >= shdrs->size()) {
+    return ElfAssumption::WellFormedTables;
+  }
+  const Elf64_Shdr &text_header = (*shdrs)[text_index];
+  if (text_header.sh_size > std::numeric_limits<uint64_t>::max() - text_header.sh_addr ||
+      text_header.sh_size > std::numeric_limits<uint64_t>::max() - text_header.sh_offset) {
+    return ElfAssumption::WellFormedTables;
+  }
+  const uint64_t text_end_vaddr = text_header.sh_addr + text_header.sh_size;
+  const uint64_t text_end_file = text_header.sh_offset + text_header.sh_size;
+  const MovedStorage moved =
+      moved_storage(*shdrs, *phdrs, text_index, text_end_vaddr, text_end_file);
+
+  for (const Elf64_Phdr &segment : *phdrs) {
+    if (segment.p_type == PT_LOAD && segment.p_memsz != 0 && segment.p_vaddr >= text_end_vaddr &&
+        segment.p_offset < text_end_file) {
+      return ElfAssumption::MovedLoadsFollowText;
+    }
+  }
+
+  const auto in_text_end_gap = [&](uint64_t value) {
+    return value == text_end_vaddr ||
+           (value > text_end_vaddr && (!moved.start || value < *moved.start));
+  };
+  for (const Elf64_Shdr &relocs : *shdrs) {
+    const RocrRelocationSectionMode mode = classify_rocr_relocation_section(header, *shdrs, relocs);
+    if (mode == RocrRelocationSectionMode::Malformed) {
+      return ElfAssumption::WellFormedTables;
+    }
+    if (mode != RocrRelocationSectionMode::Dynamic) {
+      continue;
+    }
+    // A partial trailing record is ignored, as every relocation reader does.
+    const std::optional<std::vector<Elf64_Rela>> records = read_elf_table<Elf64_Rela>(
+        image, relocs.sh_offset, relocs.sh_size / sizeof(Elf64_Rela), relocs.sh_entsize);
+    if (relocs.sh_entsize != sizeof(Elf64_Rela) || !records) {
+      return ElfAssumption::WellFormedTables;
+    }
+    std::optional<std::vector<Elf64_Sym>> symbols;
+    for (const Elf64_Rela &record : *records) {
+      const uint32_t type = elf_reloc_type(record.r_info);
+      if (type == R_AMDGPU_NONE) {
+        return ElfAssumption::WellFormedTables;
+      }
+      const std::optional<uint64_t> write_size = rocr_dynamic_relocation_write_size(type);
+      if (!write_size || !write_in_one_data_section(*shdrs, record.r_offset, *write_size)) {
+        return ElfAssumption::LoaderWritesInData;
+      }
+      std::optional<uint64_t> value;
+      if (type == R_AMDGPU_RELATIVE64 && record.r_addend >= 0) {
+        value = static_cast<uint64_t>(record.r_addend);
+      }
+      const uint32_t symbol_index = elf_reloc_sym(record.r_info);
+      if (rocr_dynamic_relocation_uses_symbol_value(type) && symbol_index != 0) {
+        if (!symbols) {
+          if (relocs.sh_link >= shdrs->size()) {
+            return ElfAssumption::WellFormedTables;
+          }
+          const Elf64_Shdr &symtab = (*shdrs)[relocs.sh_link];
+          symbols = read_elf_table<Elf64_Sym>(
+              image, symtab.sh_offset, symtab.sh_size / sizeof(Elf64_Sym), symtab.sh_entsize);
+        }
+        if (!symbols || symbol_index >= symbols->size()) {
+          return ElfAssumption::WellFormedTables;
+        }
+        const Elf64_Sym &symbol = (*symbols)[symbol_index];
+        if (symbol.st_shndx == SHN_ABS) {
+          return ElfAssumption::NoAbsoluteSymbolRelocation;
+        }
+        // An undefined symbol resolves in another code object.
+        if (symbol.st_shndx != SHN_UNDEF) {
+          value = symbol.st_value + static_cast<uint64_t>(record.r_addend);
+        }
+      }
+      if (value && in_text_end_gap(*value)) {
+        return ElfAssumption::NoPointerAtTextEnd;
+      }
+    }
+  }
+
+  for (const Elf64_Shdr &symtab : *shdrs) {
+    if (symtab.sh_type != SHT_SYMTAB && symtab.sh_type != SHT_DYNSYM) {
+      continue;
+    }
+    const std::optional<std::vector<Elf64_Sym>> symbols = read_elf_table<Elf64_Sym>(
+        image, symtab.sh_offset, symtab.sh_size / sizeof(Elf64_Sym), symtab.sh_entsize);
+    if (symtab.sh_entsize != sizeof(Elf64_Sym) || !symbols) {
+      return ElfAssumption::WellFormedTables;
+    }
+    const std::span<const char> strtab = symbol_string_table(image, *shdrs, symtab);
+    for (const Elf64_Sym &symbol : *symbols) {
+      if (has_kernel_descriptor_name(symbol, strtab.data(), strtab.size()) &&
+          symbol.st_shndx < moved.sections.size() && moved.sections[symbol.st_shndx] &&
+          !repairable_kernel_descriptor(image, *shdrs, symbol, strtab.data(), strtab.size())) {
+        return ElfAssumption::RepairableMovedDescriptors;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
 } // namespace
+
+std::string_view elf_assumption_message(ElfAssumption assumption) {
+  switch (assumption) {
+  case ElfAssumption::OneExecutableText:
+    return "the code object does not have exactly one allocated executable section named .text";
+  case ElfAssumption::WellFormedTables:
+    return "the code object has a header, relocation or symbol table rocjitsu cannot read";
+  case ElfAssumption::LoaderWritesInData:
+    return "a loader relocation writes outside a single allocated non-executable section";
+  case ElfAssumption::NoPointerAtTextEnd:
+    return "a relocation value names the end of .text or the gap after it";
+  case ElfAssumption::MovedLoadsFollowText:
+    return "a LOAD above .text precedes .text in the file";
+  case ElfAssumption::NoAbsoluteSymbolRelocation:
+    return "a loader relocation names an absolute symbol";
+  case ElfAssumption::RepairableMovedDescriptors:
+    return "a kernel descriptor in storage that text growth moves is not one the patcher repairs";
+  }
+  return "the code object does not satisfy an ELF layout assumption";
+}
+
+FailureOr<RewritableCodeObject> RewritableCodeObject::verify(const AmdGpuCodeObject &obj,
+                                                             ElfAssumption &failed) {
+  const std::optional<ElfAssumption> violated = violated_elf_assumption(obj);
+  if (violated) {
+    failed = *violated;
+    return Result::failure();
+  }
+  return RewritableCodeObject(obj);
+}
 
 std::optional<AllocatedDataSectionAddress>
 resolve_allocated_data_section_address(std::span<const Elf64_Shdr> sections, uint64_t vaddr) {
@@ -1861,29 +2088,12 @@ FailureOr<TextGrowthPlan> CodeObjectPatcher::plan_text_growth(uint64_t growth,
   }
   plan.delta_ = *padded;
 
-  const auto include_moved_start = [&](uint64_t vaddr) {
-    plan.moved_vaddr_ = plan.moved_vaddr_ ? std::min(*plan.moved_vaddr_, vaddr) : vaddr;
-  };
-  for (size_t i = 0; i < shdrs.size(); ++i) {
-    if (i == *text_index || shdrs[i].sh_type == SHT_NULL) {
-      continue;
-    }
-    if ((shdrs[i].sh_flags & SHF_ALLOC) != 0 && shdrs[i].sh_addr >= text_end_vaddr) {
-      plan.section_moves_[i] = true;
-      if (shdrs[i].sh_size != 0) {
-        include_moved_start(shdrs[i].sh_addr);
-      }
-    }
-  }
+  MovedStorage moved = moved_storage(shdrs, phdrs, *text_index, text_end_vaddr, text_end_file);
+  plan.section_moves_ = std::move(moved.sections);
+  plan.segment_moves_ = std::move(moved.segments);
+  plan.moved_vaddr_ = moved.start;
   bool appends_over_loaded_tail = false;
-  for (size_t i = 0; i < phdrs.size(); ++i) {
-    const Elf64_Phdr &segment = phdrs[i];
-    if (segment.p_vaddr >= text_end_vaddr && segment.p_offset >= text_end_file) {
-      plan.segment_moves_[i] = true;
-      if (segment.p_type == PT_LOAD && segment.p_memsz != 0) {
-        include_moved_start(segment.p_vaddr);
-      }
-    }
+  for (const Elf64_Phdr &segment : phdrs) {
     if (segment.p_type != PT_LOAD) {
       continue;
     }
