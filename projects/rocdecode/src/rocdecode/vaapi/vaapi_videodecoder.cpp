@@ -1323,6 +1323,16 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_INVALID_PARAMETER;
     }
+    // Clear every OUT field first. Only a supported configuration fills them in, at the end, so every other return
+    // leaves them 0, as documented for an unsupported configuration, instead of the values from an earlier query on
+    // the same struct or whatever an uninitialized struct held.
+    dec_cap->is_supported = 0;
+    dec_cap->num_decoders = 0;
+    dec_cap->output_format_mask = 0;
+    dec_cap->max_width = 0;
+    dec_cap->max_height = 0;
+    dec_cap->min_width = 0;
+    dec_cap->min_height = 0;
     rocDecStatus rocdec_status = ROCDEC_SUCCESS;
     uint32_t va_ctx_id;
     rocdec_status = GetVaContext(dec_cap->device_id, &va_ctx_id);
@@ -1361,18 +1371,10 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
                  ROCDEC_TOSTR(va_contexts_[va_ctx_id].device_id) + " out of " +
                  ROCDEC_TOSTR(va_contexts_[va_ctx_id].num_va_profiles) + " VA profile(s) advertised. "
                  "No capability can be reported; this is not a statement that the GPU lacks a decoder.");
-        dec_cap->is_supported = 0;
-        dec_cap->num_decoders = 0;
-        dec_cap->output_format_mask = 0;
-        dec_cap->max_width = 0;
-        dec_cap->max_height = 0;
-        dec_cap->min_width = 0;
-        dec_cap->min_height = 0;
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_NOT_INITIALIZED;
     }
 
-    dec_cap->is_supported = 1; // init value
     VAProfile va_profile = VAProfileNone;
     switch (dec_cap->codec_type) {
         case rocDecVideoCodec_HEVC: {
@@ -1410,7 +1412,6 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
             break;
         }
         default: {
-            dec_cap->is_supported = 0;
             FunctionExitLog(g_rocdec_logger);
             return ROCDEC_SUCCESS;
         }
@@ -1421,13 +1422,6 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
     // video post-processing entrypoint), so it would pass the profile-list match below and then fail
     // vaCreateConfig() for VAEntrypointVLD. Treat it as an unsupported codec configuration instead.
     if (va_profile == VAProfileNone) {
-        dec_cap->is_supported = 0;
-        dec_cap->num_decoders = 0;
-        dec_cap->output_format_mask = 0;
-        dec_cap->max_width = 0;
-        dec_cap->max_height = 0;
-        dec_cap->min_width = 0;
-        dec_cap->min_height = 0;
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_SUCCESS;
     }
@@ -1440,7 +1434,6 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
         }
     }
     if (i == va_contexts_[va_ctx_id].num_va_profiles) {
-        dec_cap->is_supported = 0;
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_SUCCESS;
     }
@@ -1479,13 +1472,6 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
     {
         auto it = va_contexts_[va_ctx_id].profile_caps.find(va_profile);
         if (it == va_contexts_[va_ctx_id].profile_caps.end()) {
-            dec_cap->is_supported = 0;
-            dec_cap->num_decoders = 0;
-            dec_cap->output_format_mask = 0;
-            dec_cap->max_width = 0;
-            dec_cap->max_height = 0;
-            dec_cap->min_width = 0;
-            dec_cap->min_height = 0;
             FunctionExitLog(g_rocdec_logger);
             return ROCDEC_SUCCESS;
         }
@@ -1503,7 +1489,6 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
     switch (dec_cap->chroma_format) {
         case rocDecVideoChromaFormat_Monochrome: {
             if ((va_contexts_[va_ctx_id].rt_format_attrib & VA_RT_FORMAT_YUV400) == 0) {
-                dec_cap->is_supported = 0;
                 FunctionExitLog(g_rocdec_logger);
                 return ROCDEC_SUCCESS;
             }
@@ -1511,7 +1496,6 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
         }
         case rocDecVideoChromaFormat_420: {
             if ((va_contexts_[va_ctx_id].rt_format_attrib & (VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10 | VA_RT_FORMAT_YUV420_12)) == 0) {
-                dec_cap->is_supported = 0;
                 FunctionExitLog(g_rocdec_logger);
                 return ROCDEC_SUCCESS;
             }
@@ -1519,7 +1503,6 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
         }
         case rocDecVideoChromaFormat_422: {
             if ((va_contexts_[va_ctx_id].rt_format_attrib & (VA_RT_FORMAT_YUV422 | VA_RT_FORMAT_YUV422_10 | VA_RT_FORMAT_YUV422_12)) == 0) {
-                dec_cap->is_supported = 0;
                 FunctionExitLog(g_rocdec_logger);
                 return ROCDEC_SUCCESS;
             }
@@ -1527,14 +1510,12 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
         }
         case rocDecVideoChromaFormat_444: {
             if ((va_contexts_[va_ctx_id].rt_format_attrib & (VA_RT_FORMAT_YUV444 | VA_RT_FORMAT_YUV444_10 | VA_RT_FORMAT_YUV444_12)) == 0) {
-                dec_cap->is_supported = 0;
                 FunctionExitLog(g_rocdec_logger);
                 return ROCDEC_SUCCESS;
             }
             break;
         }
         default: {
-            dec_cap->is_supported = 0;
             FunctionExitLog(g_rocdec_logger);
             return ROCDEC_SUCCESS;
         }
@@ -1543,7 +1524,6 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
     switch (dec_cap->bit_depth_minus_8) {
         case 0: {
             if ((va_contexts_[va_ctx_id].rt_format_attrib & (VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV422 | VA_RT_FORMAT_YUV444 | VA_RT_FORMAT_YUV400)) == 0) {
-                dec_cap->is_supported = 0;
                 FunctionExitLog(g_rocdec_logger);
                 return ROCDEC_SUCCESS;
             }
@@ -1551,7 +1531,6 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
         }
         case 2: {
             if ((va_contexts_[va_ctx_id].rt_format_attrib & (VA_RT_FORMAT_YUV420_10 | VA_RT_FORMAT_YUV422_10 | VA_RT_FORMAT_YUV444_10)) == 0) {
-                dec_cap->is_supported = 0;
                 FunctionExitLog(g_rocdec_logger);
                 return ROCDEC_SUCCESS;
             }
@@ -1559,19 +1538,18 @@ rocDecStatus VaContext::CheckDecCapForCodecType(RocdecDecodeCaps *dec_cap) {
         }
         case 4: {
             if ((va_contexts_[va_ctx_id].rt_format_attrib & (VA_RT_FORMAT_YUV420_12 | VA_RT_FORMAT_YUV422_12 | VA_RT_FORMAT_YUV444_12)) == 0) {
-                dec_cap->is_supported = 0;
                 FunctionExitLog(g_rocdec_logger);
                 return ROCDEC_SUCCESS;
             }
             break;
         }
         default: {
-            dec_cap->is_supported = 0;
             FunctionExitLog(g_rocdec_logger);
             return ROCDEC_SUCCESS;
         }
     }
 
+    dec_cap->is_supported = 1;
     dec_cap->num_decoders = va_contexts_[va_ctx_id].num_dec_engines;
     dec_cap->output_format_mask = va_contexts_[va_ctx_id].output_format_mask;
     // Check to ensure 10-bit output format is not set for an 8-bit stream

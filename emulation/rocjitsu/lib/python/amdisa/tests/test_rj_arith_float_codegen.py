@@ -4718,7 +4718,7 @@ def test_inherited_exponents_preserve_integer_output_and_qualification(arch):
                 qualified and bits == 32 and not vop3
             )
             if bits == 64:
-                assert '/*integer_result=*/true' in body
+                assert 'execute_float_unary64' in body
 
 
 @pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])

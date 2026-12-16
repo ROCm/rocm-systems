@@ -12,7 +12,7 @@ namespace {
 // Validate policy and controls before accessing any operand.
 template <int M, int K, int Bits, bool BfA, bool BfB, bool Fnuz, bool Gfx942 = false>
 int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
-             const uint32_t *const *b, const uint32_t *const *index) {
+             const uint32_t *const *b, const uint32_t *index) {
   using namespace rocjitsu::arith;
 
   if (int error = validate(flags, controls & ~0x7fULL,
@@ -54,12 +54,11 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
   constexpr int set_bits = M * K / 64;
   const int shift = (controls & 3) == 0 ? set_bits * ((controls >> 3) & (32 / set_bits - 1)) : 0;
   uint32_t selected[64];
-  const uint32_t *selected_index[] = {selected};
   if (shift) {
     for (int lane = 0; lane < 64; ++lane) {
-      selected[lane] = index[0][lane] >> shift;
+      selected[lane] = index[lane] >> shift;
     }
-    index = selected_index;
+    index = selected;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
@@ -82,7 +81,7 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
 int rj_internal_arith_v_smfmac_f32_16x16x32_f16_w64(uint64_t flags, uint64_t controls,
                                                     uint32_t *const *d, const uint32_t *const *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index) {
+                                                    const uint32_t *index) {
   return evaluate<16, 32, 16, false, false, false, true>(flags, controls, d, a, b, index);
 }
 
@@ -91,7 +90,7 @@ int rj_internal_arith_v_smfmac_f32_16x16x32_f16_w64_gfx950(uint64_t flags, uint6
                                                            uint32_t *const *d,
                                                            const uint32_t *const *a,
                                                            const uint32_t *const *b,
-                                                           const uint32_t *const *index) {
+                                                           const uint32_t *index) {
   return evaluate<16, 32, 16, false, false, false>(flags, controls, d, a, b, index);
 }
 
@@ -99,7 +98,7 @@ int rj_internal_arith_v_smfmac_f32_16x16x32_f16_w64_gfx950(uint64_t flags, uint6
 int rj_internal_arith_v_smfmac_f32_16x16x32_bf16_w64(uint64_t flags, uint64_t controls,
                                                      uint32_t *const *d, const uint32_t *const *a,
                                                      const uint32_t *const *b,
-                                                     const uint32_t *const *index) {
+                                                     const uint32_t *index) {
   return evaluate<16, 32, 16, true, true, false, true>(flags, controls, d, a, b, index);
 }
 
@@ -108,7 +107,7 @@ int rj_internal_arith_v_smfmac_f32_16x16x32_bf16_w64_gfx950(uint64_t flags, uint
                                                             uint32_t *const *d,
                                                             const uint32_t *const *a,
                                                             const uint32_t *const *b,
-                                                            const uint32_t *const *index) {
+                                                            const uint32_t *index) {
   return evaluate<16, 32, 16, true, true, false>(flags, controls, d, a, b, index);
 }
 
@@ -116,7 +115,7 @@ int rj_internal_arith_v_smfmac_f32_16x16x32_bf16_w64_gfx950(uint64_t flags, uint
 int rj_internal_arith_v_smfmac_f32_32x32x16_f16_w64(uint64_t flags, uint64_t controls,
                                                     uint32_t *const *d, const uint32_t *const *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index) {
+                                                    const uint32_t *index) {
   return evaluate<32, 16, 16, false, false, false, true>(flags, controls, d, a, b, index);
 }
 
@@ -125,7 +124,7 @@ int rj_internal_arith_v_smfmac_f32_32x32x16_f16_w64_gfx950(uint64_t flags, uint6
                                                            uint32_t *const *d,
                                                            const uint32_t *const *a,
                                                            const uint32_t *const *b,
-                                                           const uint32_t *const *index) {
+                                                           const uint32_t *index) {
   return evaluate<32, 16, 16, false, false, false>(flags, controls, d, a, b, index);
 }
 
@@ -133,7 +132,7 @@ int rj_internal_arith_v_smfmac_f32_32x32x16_f16_w64_gfx950(uint64_t flags, uint6
 int rj_internal_arith_v_smfmac_f32_32x32x16_bf16_w64(uint64_t flags, uint64_t controls,
                                                      uint32_t *const *d, const uint32_t *const *a,
                                                      const uint32_t *const *b,
-                                                     const uint32_t *const *index) {
+                                                     const uint32_t *index) {
   return evaluate<32, 16, 16, true, true, false, true>(flags, controls, d, a, b, index);
 }
 
@@ -142,7 +141,7 @@ int rj_internal_arith_v_smfmac_f32_32x32x16_bf16_w64_gfx950(uint64_t flags, uint
                                                             uint32_t *const *d,
                                                             const uint32_t *const *a,
                                                             const uint32_t *const *b,
-                                                            const uint32_t *const *index) {
+                                                            const uint32_t *index) {
   return evaluate<32, 16, 16, true, true, false>(flags, controls, d, a, b, index);
 }
 
@@ -150,7 +149,7 @@ int rj_internal_arith_v_smfmac_f32_32x32x16_bf16_w64_gfx950(uint64_t flags, uint
 int rj_internal_arith_v_smfmac_f32_16x16x64_f16_w64(uint64_t flags, uint64_t controls,
                                                     uint32_t *const *d, const uint32_t *const *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index) {
+                                                    const uint32_t *index) {
   return evaluate<16, 64, 16, false, false, false>(flags, controls, d, a, b, index);
 }
 
@@ -158,7 +157,7 @@ int rj_internal_arith_v_smfmac_f32_16x16x64_f16_w64(uint64_t flags, uint64_t con
 int rj_internal_arith_v_smfmac_f32_16x16x64_bf16_w64(uint64_t flags, uint64_t controls,
                                                      uint32_t *const *d, const uint32_t *const *a,
                                                      const uint32_t *const *b,
-                                                     const uint32_t *const *index) {
+                                                     const uint32_t *index) {
   return evaluate<16, 64, 16, true, true, false>(flags, controls, d, a, b, index);
 }
 
@@ -166,7 +165,7 @@ int rj_internal_arith_v_smfmac_f32_16x16x64_bf16_w64(uint64_t flags, uint64_t co
 int rj_internal_arith_v_smfmac_f32_32x32x32_f16_w64(uint64_t flags, uint64_t controls,
                                                     uint32_t *const *d, const uint32_t *const *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index) {
+                                                    const uint32_t *index) {
   return evaluate<32, 32, 16, false, false, false>(flags, controls, d, a, b, index);
 }
 
@@ -174,7 +173,7 @@ int rj_internal_arith_v_smfmac_f32_32x32x32_f16_w64(uint64_t flags, uint64_t con
 int rj_internal_arith_v_smfmac_f32_32x32x32_bf16_w64(uint64_t flags, uint64_t controls,
                                                      uint32_t *const *d, const uint32_t *const *a,
                                                      const uint32_t *const *b,
-                                                     const uint32_t *const *index) {
+                                                     const uint32_t *index) {
   return evaluate<32, 32, 16, true, true, false>(flags, controls, d, a, b, index);
 }
 
@@ -183,7 +182,7 @@ int rj_internal_arith_v_smfmac_f32_16x16x64_fp8_fp8_w64(uint64_t flags, uint64_t
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index) {
+                                                        const uint32_t *index) {
   return evaluate<16, 64, 8, false, false, true, true>(flags, controls, d, a, b, index);
 }
 
@@ -192,7 +191,7 @@ int rj_internal_arith_v_smfmac_f32_16x16x64_fp8_fp8_w64_gfx950(uint64_t flags, u
                                                                uint32_t *const *d,
                                                                const uint32_t *const *a,
                                                                const uint32_t *const *b,
-                                                               const uint32_t *const *index) {
+                                                               const uint32_t *index) {
   return evaluate<16, 64, 8, false, false, false>(flags, controls, d, a, b, index);
 }
 
@@ -201,7 +200,7 @@ int rj_internal_arith_v_smfmac_f32_16x16x64_fp8_bf8_w64(uint64_t flags, uint64_t
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index) {
+                                                        const uint32_t *index) {
   return evaluate<16, 64, 8, false, true, true, true>(flags, controls, d, a, b, index);
 }
 
@@ -210,7 +209,7 @@ int rj_internal_arith_v_smfmac_f32_16x16x64_fp8_bf8_w64_gfx950(uint64_t flags, u
                                                                uint32_t *const *d,
                                                                const uint32_t *const *a,
                                                                const uint32_t *const *b,
-                                                               const uint32_t *const *index) {
+                                                               const uint32_t *index) {
   return evaluate<16, 64, 8, false, true, false>(flags, controls, d, a, b, index);
 }
 
@@ -219,7 +218,7 @@ int rj_internal_arith_v_smfmac_f32_16x16x64_bf8_fp8_w64(uint64_t flags, uint64_t
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index) {
+                                                        const uint32_t *index) {
   return evaluate<16, 64, 8, true, false, true, true>(flags, controls, d, a, b, index);
 }
 
@@ -228,7 +227,7 @@ int rj_internal_arith_v_smfmac_f32_16x16x64_bf8_fp8_w64_gfx950(uint64_t flags, u
                                                                uint32_t *const *d,
                                                                const uint32_t *const *a,
                                                                const uint32_t *const *b,
-                                                               const uint32_t *const *index) {
+                                                               const uint32_t *index) {
   return evaluate<16, 64, 8, true, false, false>(flags, controls, d, a, b, index);
 }
 
@@ -237,7 +236,7 @@ int rj_internal_arith_v_smfmac_f32_16x16x64_bf8_bf8_w64(uint64_t flags, uint64_t
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index) {
+                                                        const uint32_t *index) {
   return evaluate<16, 64, 8, true, true, true, true>(flags, controls, d, a, b, index);
 }
 
@@ -246,7 +245,7 @@ int rj_internal_arith_v_smfmac_f32_16x16x64_bf8_bf8_w64_gfx950(uint64_t flags, u
                                                                uint32_t *const *d,
                                                                const uint32_t *const *a,
                                                                const uint32_t *const *b,
-                                                               const uint32_t *const *index) {
+                                                               const uint32_t *index) {
   return evaluate<16, 64, 8, true, true, false>(flags, controls, d, a, b, index);
 }
 
@@ -255,7 +254,7 @@ int rj_internal_arith_v_smfmac_f32_32x32x32_fp8_fp8_w64(uint64_t flags, uint64_t
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index) {
+                                                        const uint32_t *index) {
   return evaluate<32, 32, 8, false, false, true, true>(flags, controls, d, a, b, index);
 }
 
@@ -264,7 +263,7 @@ int rj_internal_arith_v_smfmac_f32_32x32x32_fp8_fp8_w64_gfx950(uint64_t flags, u
                                                                uint32_t *const *d,
                                                                const uint32_t *const *a,
                                                                const uint32_t *const *b,
-                                                               const uint32_t *const *index) {
+                                                               const uint32_t *index) {
   return evaluate<32, 32, 8, false, false, false>(flags, controls, d, a, b, index);
 }
 
@@ -273,7 +272,7 @@ int rj_internal_arith_v_smfmac_f32_32x32x32_fp8_bf8_w64(uint64_t flags, uint64_t
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index) {
+                                                        const uint32_t *index) {
   return evaluate<32, 32, 8, false, true, true, true>(flags, controls, d, a, b, index);
 }
 
@@ -282,7 +281,7 @@ int rj_internal_arith_v_smfmac_f32_32x32x32_fp8_bf8_w64_gfx950(uint64_t flags, u
                                                                uint32_t *const *d,
                                                                const uint32_t *const *a,
                                                                const uint32_t *const *b,
-                                                               const uint32_t *const *index) {
+                                                               const uint32_t *index) {
   return evaluate<32, 32, 8, false, true, false>(flags, controls, d, a, b, index);
 }
 
@@ -291,7 +290,7 @@ int rj_internal_arith_v_smfmac_f32_32x32x32_bf8_fp8_w64(uint64_t flags, uint64_t
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index) {
+                                                        const uint32_t *index) {
   return evaluate<32, 32, 8, true, false, true, true>(flags, controls, d, a, b, index);
 }
 
@@ -300,7 +299,7 @@ int rj_internal_arith_v_smfmac_f32_32x32x32_bf8_fp8_w64_gfx950(uint64_t flags, u
                                                                uint32_t *const *d,
                                                                const uint32_t *const *a,
                                                                const uint32_t *const *b,
-                                                               const uint32_t *const *index) {
+                                                               const uint32_t *index) {
   return evaluate<32, 32, 8, true, false, false>(flags, controls, d, a, b, index);
 }
 
@@ -309,7 +308,7 @@ int rj_internal_arith_v_smfmac_f32_32x32x32_bf8_bf8_w64(uint64_t flags, uint64_t
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index) {
+                                                        const uint32_t *index) {
   return evaluate<32, 32, 8, true, true, true, true>(flags, controls, d, a, b, index);
 }
 
@@ -318,7 +317,7 @@ int rj_internal_arith_v_smfmac_f32_32x32x32_bf8_bf8_w64_gfx950(uint64_t flags, u
                                                                uint32_t *const *d,
                                                                const uint32_t *const *a,
                                                                const uint32_t *const *b,
-                                                               const uint32_t *const *index) {
+                                                               const uint32_t *index) {
   return evaluate<32, 32, 8, true, true, false>(flags, controls, d, a, b, index);
 }
 
@@ -327,7 +326,7 @@ int rj_internal_arith_v_smfmac_f32_16x16x128_fp8_fp8_w64(uint64_t flags, uint64_
                                                          uint32_t *const *d,
                                                          const uint32_t *const *a,
                                                          const uint32_t *const *b,
-                                                         const uint32_t *const *index) {
+                                                         const uint32_t *index) {
   return evaluate<16, 128, 8, false, false, false>(flags, controls, d, a, b, index);
 }
 
@@ -336,7 +335,7 @@ int rj_internal_arith_v_smfmac_f32_16x16x128_fp8_bf8_w64(uint64_t flags, uint64_
                                                          uint32_t *const *d,
                                                          const uint32_t *const *a,
                                                          const uint32_t *const *b,
-                                                         const uint32_t *const *index) {
+                                                         const uint32_t *index) {
   return evaluate<16, 128, 8, false, true, false>(flags, controls, d, a, b, index);
 }
 
@@ -345,7 +344,7 @@ int rj_internal_arith_v_smfmac_f32_16x16x128_bf8_fp8_w64(uint64_t flags, uint64_
                                                          uint32_t *const *d,
                                                          const uint32_t *const *a,
                                                          const uint32_t *const *b,
-                                                         const uint32_t *const *index) {
+                                                         const uint32_t *index) {
   return evaluate<16, 128, 8, true, false, false>(flags, controls, d, a, b, index);
 }
 
@@ -354,7 +353,7 @@ int rj_internal_arith_v_smfmac_f32_16x16x128_bf8_bf8_w64(uint64_t flags, uint64_
                                                          uint32_t *const *d,
                                                          const uint32_t *const *a,
                                                          const uint32_t *const *b,
-                                                         const uint32_t *const *index) {
+                                                         const uint32_t *index) {
   return evaluate<16, 128, 8, true, true, false>(flags, controls, d, a, b, index);
 }
 
@@ -363,7 +362,7 @@ int rj_internal_arith_v_smfmac_f32_32x32x64_fp8_fp8_w64(uint64_t flags, uint64_t
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index) {
+                                                        const uint32_t *index) {
   return evaluate<32, 64, 8, false, false, false>(flags, controls, d, a, b, index);
 }
 
@@ -372,7 +371,7 @@ int rj_internal_arith_v_smfmac_f32_32x32x64_fp8_bf8_w64(uint64_t flags, uint64_t
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index) {
+                                                        const uint32_t *index) {
   return evaluate<32, 64, 8, false, true, false>(flags, controls, d, a, b, index);
 }
 
@@ -381,7 +380,7 @@ int rj_internal_arith_v_smfmac_f32_32x32x64_bf8_fp8_w64(uint64_t flags, uint64_t
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index) {
+                                                        const uint32_t *index) {
   return evaluate<32, 64, 8, true, false, false>(flags, controls, d, a, b, index);
 }
 
@@ -390,6 +389,6 @@ int rj_internal_arith_v_smfmac_f32_32x32x64_bf8_bf8_w64(uint64_t flags, uint64_t
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index) {
+                                                        const uint32_t *index) {
   return evaluate<32, 64, 8, true, true, false>(flags, controls, d, a, b, index);
 }

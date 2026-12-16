@@ -54,8 +54,11 @@ void check_div_fmas_omod_gfx11(Fn fn, const DivOmodGfx11 (&lanes)[N]) {
         const uint64_t flags = cpu | semantics | gfx11_division_flags<Width>(c.mode);
         const WaveMask<Lanes> condition = c.condition ? ~WaveMask<Lanes>(0) : WaveMask<Lanes>(0);
         uint32_t status = 0x80000000U;
-        ASSERT_EQ(fn(flags, ~WaveMask<Lanes>(0), c.modifiers, r.v + 6, r.v, r.v + 2, r.v + 4,
-                     condition, &status),
+        ASSERT_EQ(fn(flags, ~WaveMask<Lanes>(0), c.modifiers,
+                     r.template operand < Width == 64 ? 2 : 1 > (6),
+                     r.template operand < Width == 64 ? 2 : 1 > (0),
+                     r.template operand < Width == 64 ? 2 : 1 > (2),
+                     r.template operand < Width == 64 ? 2 : 1 > (4), condition, &status),
                   RJ_INTERNAL_ARITH_SUCCESS)
             << std::hex << cpu << '/' << semantics;
         EXPECT_EQ(status, 0x80000000U);
@@ -86,7 +89,7 @@ void check_div_fixup_f16_omod_gfx11(Fn fn, const DivOmodGfx11 (&lanes)[N]) {
         const uint64_t flags = cpu | semantics | gfx11_division_flags<16>(c.mode);
         uint32_t status = 0x80000000U;
         ASSERT_EQ(
-            fn(flags, ~WaveMask<Lanes>(0), c.modifiers, r.v + 3, r.v, r.v + 1, r.v + 2, &status),
+            fn(flags, ~WaveMask<Lanes>(0), c.modifiers, r.v[3], r.v[0], r.v[1], r.v[2], &status),
             RJ_INTERNAL_ARITH_SUCCESS)
             << std::hex << cpu << '/' << semantics;
         EXPECT_EQ(status, 0x80000000U);
@@ -117,9 +120,12 @@ void check_div_scale_omod_gfx11(Fn fn, const DivOmodGfx11 (&lanes)[N]) {
         }
         const uint64_t flags = cpu | semantics | gfx11_division_flags<Width>(c.mode);
         WaveMask<Lanes> condition = 0;
-        ASSERT_EQ(
-            fn(flags, ~WaveMask<Lanes>(0), c.modifiers, r.v + 6, &condition, r.v, r.v + 2, r.v + 4),
-            RJ_INTERNAL_ARITH_SUCCESS)
+        ASSERT_EQ(fn(flags, ~WaveMask<Lanes>(0), c.modifiers,
+                     r.template operand < Width == 64 ? 2 : 1 > (6), &condition,
+                     r.template operand < Width == 64 ? 2 : 1 > (0),
+                     r.template operand < Width == 64 ? 2 : 1 > (2),
+                     r.template operand < Width == 64 ? 2 : 1 > (4)),
+                  RJ_INTERNAL_ARITH_SUCCESS)
             << std::hex << cpu << '/' << semantics;
         EXPECT_EQ(condition, c.condition ? ~WaveMask<Lanes>(0) : WaveMask<Lanes>(0));
         for (int lane = 0; lane < Lanes; ++lane) {

@@ -12,6 +12,7 @@ set(_MICRO_DDA_DIR ${RCCL_HOST_HIPIFY_DIR}/src/algorithms/dda)
 # hipify renames .cu to .cu.cpp
 set(_MICRO_DDA_DEFS
   DDA_ALL_GATHER_FABRIC_CC_PATH="${_MICRO_DDA_DIR}/all_gather/dda_all_gather_fabric.cu.cpp"
+  DDA_ALL_GATHER_FABRIC_HIER_CC_PATH="${_MICRO_DDA_DIR}/all_gather/dda_all_gather_fabric_hier.cu.cpp"
   DDA_ALL_GATHER_FABRIC_LL_CC_PATH="${_MICRO_DDA_DIR}/all_gather/dda_all_gather_fabric_ll.cu.cpp"
   DDA_ALL_GATHER_FABRIC_LL128_CC_PATH="${_MICRO_DDA_DIR}/all_gather/dda_all_gather_fabric_ll128.cu.cpp"
   DDA_ALL_GATHER_IPC_CC_PATH="${_MICRO_DDA_DIR}/all_gather/dda_all_gather_ipc.cu.cpp"
@@ -63,6 +64,10 @@ set(_MICRO_DDA_COLL_SOURCES
   fakes/nccl_fakes.cc)
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllGatherFabric all_gather/dda-all-gather-fabric-test.cc
+  KERNELS
+  SOURCES ${_MICRO_DDA_COLL_SOURCES})
+
+rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllGatherFabricHier all_gather/dda-all-gather-fabric-hier-test.cc
   KERNELS
   SOURCES ${_MICRO_DDA_COLL_SOURCES})
 

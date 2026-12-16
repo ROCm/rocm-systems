@@ -40,12 +40,11 @@ void check_graphics(Call call, int op, GraphicsFamily family, bool gfx12 = true,
                                                                  : 0;
   const bool lighting = family == GraphicsFamily::Mullit;
   // Lighting has an FP-status output; the other call shapes are identical.
-  auto invoke = [&](uint64_t flags, WaveMask<Lanes> exec_mask, uint64_t mode, uint32_t *const *d,
-                    const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
-                    uint32_t *status) {
-    if constexpr (std::is_invocable_v<Call, uint64_t, WaveMask<Lanes>, uint64_t, uint32_t *const *,
-                                      const uint32_t *const *, const uint32_t *const *,
-                                      const uint32_t *const *, uint32_t *>) {
+  auto invoke = [&](uint64_t flags, WaveMask<Lanes> exec_mask, uint64_t mode, uint32_t *d,
+                    const uint32_t *a, const uint32_t *b, const uint32_t *c, uint32_t *status) {
+    if constexpr (std::is_invocable_v<Call, uint64_t, WaveMask<Lanes>, uint64_t, uint32_t *,
+                                      const uint32_t *, const uint32_t *, const uint32_t *,
+                                      uint32_t *>) {
       return call(flags, exec_mask, mode, d, a, b, c, status);
     } else {
       return call(flags, exec_mask, mode, d, a, b, c);
@@ -79,7 +78,7 @@ void check_graphics(Call call, int op, GraphicsFamily family, bool gfx12 = true,
       r.v[3][0] = 0;
       uint32_t status = 0;
       ASSERT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | fp,
-                       WaveMask<Lanes>(1), 0, r.v + 3, r.v, r.v + 1, r.v + 2, &status),
+                       WaveMask<Lanes>(1), 0, r.v[3], r.v[0], r.v[1], r.v[2], &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0], expected);
     }
@@ -133,8 +132,8 @@ void check_graphics(Call call, int op, GraphicsFamily family, bool gfx12 = true,
                                                    : 0) |
               (scenario % 3 == 1 ? RJ_INTERNAL_ARITH_FP16_OVFL : 0);
           uint32_t status = 0x80000000U;
-          int error = invoke(cpu | semantics | guest, exec_mask, mode, actual.v + d, actual.v,
-                             actual.v + 1, actual.v + 2, &status);
+          int error = invoke(cpu | semantics | guest, exec_mask, mode, actual.v[d], actual.v[0],
+                             actual.v[1], actual.v[2], &status);
           int expected_error = RJ_INTERNAL_ARITH_SUCCESS;
           if (lighting && loose_only && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
             expected_error = RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
@@ -196,8 +195,8 @@ void check_graphics(Call call, int op, GraphicsFamily family, bool gfx12 = true,
   auto unchanged = input;
   auto invalid = [&](uint64_t flags, uint64_t mode) {
     uint32_t status = 0x80000000U;
-    int result = invoke(flags, WaveMask<Lanes>(~WaveMask<Lanes>(0)), mode, unchanged.v + 3,
-                        unchanged.v, unchanged.v + 1, unchanged.v + 2, &status);
+    int result = invoke(flags, WaveMask<Lanes>(~WaveMask<Lanes>(0)), mode, unchanged.v[3],
+                        unchanged.v[0], unchanged.v[1], unchanged.v[2], &status);
     unchanged.expect_preserved(input, 0, 0);
     EXPECT_EQ(status, 0x80000000U);
     return result;

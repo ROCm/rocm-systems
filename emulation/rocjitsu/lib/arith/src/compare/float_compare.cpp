@@ -19,6 +19,8 @@
 #include <utility>
 
 namespace {
+using rocjitsu::arith::vgpr_word;
+using rocjitsu::arith::VgprSource;
 // Validate floating-point comparison controls without accessing operands or outputs.
 template <int Bits> int validate_compare(uint64_t flags, uint64_t mode) {
   if (mode >> 32) {
@@ -45,8 +47,8 @@ template <int Bits> int validate_compare(uint64_t flags, uint64_t mode) {
 
 // Read one operand's selected IEEE encoding, independently of source modifiers.
 template <int Bits>
-uint64_t compare_input(const uint32_t *const *source, int lane, uint64_t mode, uint32_t high) {
-  uint64_t bits = source[0][lane];
+uint64_t compare_input(VgprSource<Bits> source, int lane, uint64_t mode, uint32_t high) {
+  uint64_t bits = vgpr_word(source, 0)[lane];
   if constexpr (Bits == 64) {
     bits |= uint64_t(source[1][lane]) << 32;
   }
@@ -59,7 +61,7 @@ uint64_t compare_input(const uint32_t *const *source, int lane, uint64_t mode, u
 // Evaluate prevalidated floating-point controls for one Wave32 or half of a Wave64.
 template <int Bits, unsigned Predicate>
 int evaluate_wave32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d,
-                    const uint32_t *const *a, const uint32_t *const *b, uint32_t *excp_flag_user) {
+                    VgprSource<Bits> a, VgprSource<Bits> b, uint32_t *excp_flag_user) {
   if (!exec_mask) {
     *d = 0;
     return RJ_INTERNAL_ARITH_SUCCESS;
@@ -67,13 +69,12 @@ int evaluate_wave32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t 
   if constexpr (Bits != 64) {
     if (mode >> 32) {
       uint32_t permuted[32];
-      const uint32_t *source = permuted;
       if (mode & RJ_INTERNAL_ARITH_DPP8) {
-        rocjitsu::arith::dpp8_source(flags, exec_mask, mode, permuted, a[0]);
+        rocjitsu::arith::dpp8_source(flags, exec_mask, mode, permuted, a);
       } else {
-        exec_mask = rocjitsu::arith::dpp16_source(flags, exec_mask, mode, permuted, a[0]);
+        exec_mask = rocjitsu::arith::dpp16_source(flags, exec_mask, mode, permuted, a);
       }
-      return evaluate_wave32<Bits, Predicate>(flags, exec_mask, uint32_t(mode), d, &source, b,
+      return evaluate_wave32<Bits, Predicate>(flags, exec_mask, uint32_t(mode), d, permuted, b,
                                               excp_flag_user);
     }
   }
@@ -161,7 +162,7 @@ int evaluate_wave32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t 
 // Validate controls before evaluating a public Wave32 comparison.
 template <int Bits, unsigned Predicate>
 int compare_wave32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d,
-                   const uint32_t *const *a, const uint32_t *const *b, uint32_t *excp_flag_user) {
+                   VgprSource<Bits> a, VgprSource<Bits> b, uint32_t *excp_flag_user) {
   if (exec_mask && rocjitsu::arith::reports_fp_status(flags) && !excp_flag_user) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -175,7 +176,7 @@ int compare_wave32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *
 // outputs.
 template <int Bits, unsigned Predicate>
 int compare_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint64_t *d,
-                   const uint32_t *const *a, const uint32_t *const *b, uint32_t *excp_flag_user) {
+                   VgprSource<Bits> a, VgprSource<Bits> b, uint32_t *excp_flag_user) {
   if (exec_mask && rocjitsu::arith::reports_fp_status(flags) && !excp_flag_user) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -226,12 +227,13 @@ int compare_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint64_t *
       constexpr int words = Bits == 64 ? 2 : 1;
       const uint32_t *source_a[words], *source_b[words];
       for (int word = 0; word < words; ++word) {
-        source_a[word] = a[word] + half * 32;
-        source_b[word] = b[word] + half * 32;
+        source_a[word] = vgpr_word(a, word) + half * 32;
+        source_b[word] = vgpr_word(b, word) + half * 32;
       }
       if (int error = evaluate_wave32<Bits, Predicate>(
               flags, uint32_t(exec_mask >> (half * 32)), half_instruction_flags, masks + half,
-              source_a, source_b, report ? &exceptions : nullptr)) {
+              rocjitsu::arith::vgpr_operand<words>(source_a),
+              rocjitsu::arith::vgpr_operand<words>(source_b), report ? &exceptions : nullptr)) {
         return error;
       }
     }
@@ -261,8 +263,8 @@ auto compare_function(unsigned predicate, std::index_sequence<P...>) {
 }
 
 template <int Bits, typename Mask>
-int sdwa_compare(uint64_t flags, Mask exec, uint64_t mode, Mask *result, const uint32_t *const *a,
-                 const uint32_t *const *b, uint32_t *status) {
+int sdwa_compare(uint64_t flags, Mask exec, uint64_t mode, Mask *result, const uint32_t *a,
+                 const uint32_t *b, uint32_t *status) {
   constexpr uint32_t signs = RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_ABS_B |
                              RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_NEG_B;
   constexpr uint32_t fields = (15u << RJ_INTERNAL_ARITH_CMP_SDWA_PRED_SHIFT) |
@@ -286,7 +288,7 @@ int sdwa_compare(uint64_t flags, Mask exec, uint64_t mode, Mask *result, const u
     __builtin_memcpy(static_cast<void *>(result), &value, sizeof value);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
-  if (!a || !b || !a[0] || !b[0]) {
+  if (!a || !b) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   const auto function = compare_function<Bits, Mask>(pred, std::make_index_sequence<16>{});
@@ -303,38 +305,37 @@ int sdwa_compare(uint64_t flags, Mask exec, uint64_t mode, Mask *result, const u
   }
   uint32_t left[sizeof(Mask) * 8]{}, right[sizeof(Mask) * 8]{};
   for (unsigned lane = 0; lane < sizeof(Mask) * 8; ++lane) {
-    left[lane] = rocjitsu::arith::compare_sdwa_word(a[0][lane], sel_a,
+    left[lane] = rocjitsu::arith::compare_sdwa_word(a[lane], sel_a,
                                                     mode & RJ_INTERNAL_ARITH_CMP_SDWA_SEXT_A);
-    right[lane] = rocjitsu::arith::compare_sdwa_word(b[0][lane], sel_b,
+    right[lane] = rocjitsu::arith::compare_sdwa_word(b[lane], sel_b,
                                                      mode & RJ_INTERNAL_ARITH_CMP_SDWA_SEXT_B);
   }
-  const uint32_t *pa = left, *pb = right;
-  return function(flags, exec, mode & signs, result, &pa, &pb, status);
+  return function(flags, exec, mode & signs, result, left, right, status);
 }
 
 } // namespace
 
 int rj_internal_arith_v_cmp_sdwa_f16_w32_gfx10(uint64_t flags, uint32_t exec, uint64_t modifiers,
-                                               uint32_t *result, const uint32_t *const *a,
-                                               const uint32_t *const *b, uint32_t *status) {
+                                               uint32_t *result, const uint32_t *a,
+                                               const uint32_t *b, uint32_t *status) {
   return sdwa_compare<16>(flags, exec, modifiers, result, a, b, status);
 }
 
 int rj_internal_arith_v_cmp_sdwa_f16_w64_gfx10(uint64_t flags, uint64_t exec, uint64_t modifiers,
-                                               uint64_t *result, const uint32_t *const *a,
-                                               const uint32_t *const *b, uint32_t *status) {
+                                               uint64_t *result, const uint32_t *a,
+                                               const uint32_t *b, uint32_t *status) {
   return sdwa_compare<16>(flags, exec, modifiers, result, a, b, status);
 }
 
 int rj_internal_arith_v_cmp_sdwa_f32_w32_gfx10(uint64_t flags, uint32_t exec, uint64_t modifiers,
-                                               uint32_t *result, const uint32_t *const *a,
-                                               const uint32_t *const *b, uint32_t *status) {
+                                               uint32_t *result, const uint32_t *a,
+                                               const uint32_t *b, uint32_t *status) {
   return sdwa_compare<32>(flags, exec, modifiers, result, a, b, status);
 }
 
 int rj_internal_arith_v_cmp_sdwa_f32_w64_gfx10(uint64_t flags, uint64_t exec, uint64_t modifiers,
-                                               uint64_t *result, const uint32_t *const *a,
-                                               const uint32_t *const *b, uint32_t *status) {
+                                               uint64_t *result, const uint32_t *a,
+                                               const uint32_t *b, uint32_t *status) {
   return sdwa_compare<32>(flags, exec, modifiers, result, a, b, status);
 }
 
@@ -342,8 +343,7 @@ namespace rocjitsu::arith {
 
 template <int Bits, bool Truth, typename Mask>
 int rdna_constant_compare_status(uint64_t flags, Mask exec, uint64_t mode, Mask *result,
-                                 const uint32_t *const *a, const uint32_t *const *b,
-                                 uint32_t *status) {
+                                 VgprSource<Bits> a, VgprSource<Bits> b, uint32_t *status) {
   constexpr unsigned predicate = Truth ? CompareTrue : CompareFalse;
   if constexpr (sizeof(Mask) == 4) {
     return compare_wave32<Bits, predicate>(flags, exec, mode, result, a, b, status);
@@ -353,29 +353,29 @@ int rdna_constant_compare_status(uint64_t flags, Mask exec, uint64_t mode, Mask 
 }
 
 template int rdna_constant_compare_status<16, false, uint32_t>(uint64_t, uint32_t, uint64_t,
-                                                               uint32_t *, const uint32_t *const *,
-                                                               const uint32_t *const *, uint32_t *);
+                                                               uint32_t *, const uint32_t *,
+                                                               const uint32_t *, uint32_t *);
 template int rdna_constant_compare_status<16, false, uint64_t>(uint64_t, uint64_t, uint64_t,
-                                                               uint64_t *, const uint32_t *const *,
-                                                               const uint32_t *const *, uint32_t *);
+                                                               uint64_t *, const uint32_t *,
+                                                               const uint32_t *, uint32_t *);
 template int rdna_constant_compare_status<16, true, uint32_t>(uint64_t, uint32_t, uint64_t,
-                                                              uint32_t *, const uint32_t *const *,
-                                                              const uint32_t *const *, uint32_t *);
+                                                              uint32_t *, const uint32_t *,
+                                                              const uint32_t *, uint32_t *);
 template int rdna_constant_compare_status<16, true, uint64_t>(uint64_t, uint64_t, uint64_t,
-                                                              uint64_t *, const uint32_t *const *,
-                                                              const uint32_t *const *, uint32_t *);
+                                                              uint64_t *, const uint32_t *,
+                                                              const uint32_t *, uint32_t *);
 template int rdna_constant_compare_status<32, false, uint32_t>(uint64_t, uint32_t, uint64_t,
-                                                               uint32_t *, const uint32_t *const *,
-                                                               const uint32_t *const *, uint32_t *);
+                                                               uint32_t *, const uint32_t *,
+                                                               const uint32_t *, uint32_t *);
 template int rdna_constant_compare_status<32, false, uint64_t>(uint64_t, uint64_t, uint64_t,
-                                                               uint64_t *, const uint32_t *const *,
-                                                               const uint32_t *const *, uint32_t *);
+                                                               uint64_t *, const uint32_t *,
+                                                               const uint32_t *, uint32_t *);
 template int rdna_constant_compare_status<32, true, uint32_t>(uint64_t, uint32_t, uint64_t,
-                                                              uint32_t *, const uint32_t *const *,
-                                                              const uint32_t *const *, uint32_t *);
+                                                              uint32_t *, const uint32_t *,
+                                                              const uint32_t *, uint32_t *);
 template int rdna_constant_compare_status<32, true, uint64_t>(uint64_t, uint64_t, uint64_t,
-                                                              uint64_t *, const uint32_t *const *,
-                                                              const uint32_t *const *, uint32_t *);
+                                                              uint64_t *, const uint32_t *,
+                                                              const uint32_t *, uint32_t *);
 template int rdna_constant_compare_status<64, false, uint32_t>(uint64_t, uint32_t, uint64_t,
                                                                uint32_t *, const uint32_t *const *,
                                                                const uint32_t *const *, uint32_t *);
@@ -396,7 +396,7 @@ template int rdna_constant_compare_status<64, true, uint64_t>(uint64_t, uint64_t
 // reporting.
 int rj_internal_arith_v_cmp_lt_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareLess>(flags, exec_mask, instruction_flags, d, a,
                                                           b, excp_flag_user);
@@ -407,7 +407,7 @@ int rj_internal_arith_v_cmp_lt_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_eq_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareEqual>(flags, exec_mask, instruction_flags, d,
                                                            a, b, excp_flag_user);
@@ -418,7 +418,7 @@ int rj_internal_arith_v_cmp_eq_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_le_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareLessEqual>(flags, exec_mask, instruction_flags,
                                                                d, a, b, excp_flag_user);
@@ -429,7 +429,7 @@ int rj_internal_arith_v_cmp_le_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_gt_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareGreater>(flags, exec_mask, instruction_flags, d,
                                                              a, b, excp_flag_user);
@@ -440,7 +440,7 @@ int rj_internal_arith_v_cmp_gt_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_lg_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareNotEqual>(flags, exec_mask, instruction_flags,
                                                               d, a, b, excp_flag_user);
@@ -451,7 +451,7 @@ int rj_internal_arith_v_cmp_lg_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_ge_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareGreaterEqual>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -462,7 +462,7 @@ int rj_internal_arith_v_cmp_ge_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_o_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *d,
-                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            const uint32_t *a, const uint32_t *b,
                                             uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareOrdered>(flags, exec_mask, instruction_flags, d,
                                                              a, b, excp_flag_user);
@@ -473,7 +473,7 @@ int rj_internal_arith_v_cmp_o_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_u_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *d,
-                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            const uint32_t *a, const uint32_t *b,
                                             uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareUnordered>(flags, exec_mask, instruction_flags,
                                                                d, a, b, excp_flag_user);
@@ -484,7 +484,7 @@ int rj_internal_arith_v_cmp_u_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_nge_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareNotGreaterEqual>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -495,7 +495,7 @@ int rj_internal_arith_v_cmp_nge_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmp_nlg_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareNotLessGreater>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -506,7 +506,7 @@ int rj_internal_arith_v_cmp_nlg_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmp_ngt_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareNotGreater>(flags, exec_mask, instruction_flags,
                                                                 d, a, b, excp_flag_user);
@@ -517,7 +517,7 @@ int rj_internal_arith_v_cmp_ngt_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmp_nle_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareNotLessEqual>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -528,7 +528,7 @@ int rj_internal_arith_v_cmp_nle_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmp_neq_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareNotEqualUnordered>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -539,7 +539,7 @@ int rj_internal_arith_v_cmp_neq_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmp_nlt_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareNotLess>(flags, exec_mask, instruction_flags, d,
                                                              a, b, excp_flag_user);
@@ -550,7 +550,7 @@ int rj_internal_arith_v_cmp_nlt_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_lt_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareLess>(flags, exec_mask, instruction_flags, d, a,
                                                           b, excp_flag_user);
@@ -561,7 +561,7 @@ int rj_internal_arith_v_cmpx_lt_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_eq_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareEqual>(flags, exec_mask, instruction_flags, d,
                                                            a, b, excp_flag_user);
@@ -572,7 +572,7 @@ int rj_internal_arith_v_cmpx_eq_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_le_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareLessEqual>(flags, exec_mask, instruction_flags,
                                                                d, a, b, excp_flag_user);
@@ -583,7 +583,7 @@ int rj_internal_arith_v_cmpx_le_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_gt_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareGreater>(flags, exec_mask, instruction_flags, d,
                                                              a, b, excp_flag_user);
@@ -594,7 +594,7 @@ int rj_internal_arith_v_cmpx_gt_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_lg_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareNotEqual>(flags, exec_mask, instruction_flags,
                                                               d, a, b, excp_flag_user);
@@ -605,7 +605,7 @@ int rj_internal_arith_v_cmpx_lg_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_ge_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareGreaterEqual>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -616,7 +616,7 @@ int rj_internal_arith_v_cmpx_ge_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_o_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareOrdered>(flags, exec_mask, instruction_flags, d,
                                                              a, b, excp_flag_user);
@@ -627,7 +627,7 @@ int rj_internal_arith_v_cmpx_o_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmpx_u_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareUnordered>(flags, exec_mask, instruction_flags,
                                                                d, a, b, excp_flag_user);
@@ -638,7 +638,7 @@ int rj_internal_arith_v_cmpx_u_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmpx_nge_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareNotGreaterEqual>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -649,7 +649,7 @@ int rj_internal_arith_v_cmpx_nge_f16_w32_gfx12(uint64_t flags, uint32_t exec_mas
 // reporting.
 int rj_internal_arith_v_cmpx_nlg_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareNotLessGreater>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -660,7 +660,7 @@ int rj_internal_arith_v_cmpx_nlg_f16_w32_gfx12(uint64_t flags, uint32_t exec_mas
 // reporting.
 int rj_internal_arith_v_cmpx_ngt_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareNotGreater>(flags, exec_mask, instruction_flags,
                                                                 d, a, b, excp_flag_user);
@@ -671,7 +671,7 @@ int rj_internal_arith_v_cmpx_ngt_f16_w32_gfx12(uint64_t flags, uint32_t exec_mas
 // reporting.
 int rj_internal_arith_v_cmpx_nle_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareNotLessEqual>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -682,7 +682,7 @@ int rj_internal_arith_v_cmpx_nle_f16_w32_gfx12(uint64_t flags, uint32_t exec_mas
 // reporting.
 int rj_internal_arith_v_cmpx_neq_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareNotEqualUnordered>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -693,7 +693,7 @@ int rj_internal_arith_v_cmpx_neq_f16_w32_gfx12(uint64_t flags, uint32_t exec_mas
 // reporting.
 int rj_internal_arith_v_cmpx_nlt_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   return compare_wave32<16, rocjitsu::arith::CompareNotLess>(flags, exec_mask, instruction_flags, d,
                                                              a, b, excp_flag_user);
@@ -704,7 +704,7 @@ int rj_internal_arith_v_cmpx_nlt_f16_w32_gfx12(uint64_t flags, uint32_t exec_mas
 // reporting.
 int rj_internal_arith_v_cmp_lt_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareLess>(flags, exec_mask, instruction_flags, d, a,
                                                           b, excp_flag_user);
@@ -715,7 +715,7 @@ int rj_internal_arith_v_cmp_lt_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_eq_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareEqual>(flags, exec_mask, instruction_flags, d,
                                                            a, b, excp_flag_user);
@@ -726,7 +726,7 @@ int rj_internal_arith_v_cmp_eq_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_le_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareLessEqual>(flags, exec_mask, instruction_flags,
                                                                d, a, b, excp_flag_user);
@@ -737,7 +737,7 @@ int rj_internal_arith_v_cmp_le_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_gt_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareGreater>(flags, exec_mask, instruction_flags, d,
                                                              a, b, excp_flag_user);
@@ -748,7 +748,7 @@ int rj_internal_arith_v_cmp_gt_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_lg_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareNotEqual>(flags, exec_mask, instruction_flags,
                                                               d, a, b, excp_flag_user);
@@ -759,7 +759,7 @@ int rj_internal_arith_v_cmp_lg_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_ge_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareGreaterEqual>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -770,7 +770,7 @@ int rj_internal_arith_v_cmp_ge_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_o_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *d,
-                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            const uint32_t *a, const uint32_t *b,
                                             uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareOrdered>(flags, exec_mask, instruction_flags, d,
                                                              a, b, excp_flag_user);
@@ -781,7 +781,7 @@ int rj_internal_arith_v_cmp_o_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_u_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *d,
-                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            const uint32_t *a, const uint32_t *b,
                                             uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareUnordered>(flags, exec_mask, instruction_flags,
                                                                d, a, b, excp_flag_user);
@@ -792,7 +792,7 @@ int rj_internal_arith_v_cmp_u_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_nge_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareNotGreaterEqual>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -803,7 +803,7 @@ int rj_internal_arith_v_cmp_nge_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmp_nlg_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareNotLessGreater>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -814,7 +814,7 @@ int rj_internal_arith_v_cmp_nlg_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmp_ngt_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareNotGreater>(flags, exec_mask, instruction_flags,
                                                                 d, a, b, excp_flag_user);
@@ -825,7 +825,7 @@ int rj_internal_arith_v_cmp_ngt_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmp_nle_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareNotLessEqual>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -836,7 +836,7 @@ int rj_internal_arith_v_cmp_nle_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmp_neq_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareNotEqualUnordered>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -847,7 +847,7 @@ int rj_internal_arith_v_cmp_neq_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmp_nlt_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareNotLess>(flags, exec_mask, instruction_flags, d,
                                                              a, b, excp_flag_user);
@@ -858,7 +858,7 @@ int rj_internal_arith_v_cmp_nlt_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_lt_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareLess>(flags, exec_mask, instruction_flags, d, a,
                                                           b, excp_flag_user);
@@ -869,7 +869,7 @@ int rj_internal_arith_v_cmpx_lt_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_eq_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareEqual>(flags, exec_mask, instruction_flags, d,
                                                            a, b, excp_flag_user);
@@ -880,7 +880,7 @@ int rj_internal_arith_v_cmpx_eq_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_le_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareLessEqual>(flags, exec_mask, instruction_flags,
                                                                d, a, b, excp_flag_user);
@@ -891,7 +891,7 @@ int rj_internal_arith_v_cmpx_le_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_gt_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareGreater>(flags, exec_mask, instruction_flags, d,
                                                              a, b, excp_flag_user);
@@ -902,7 +902,7 @@ int rj_internal_arith_v_cmpx_gt_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_lg_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareNotEqual>(flags, exec_mask, instruction_flags,
                                                               d, a, b, excp_flag_user);
@@ -913,7 +913,7 @@ int rj_internal_arith_v_cmpx_lg_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_ge_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareGreaterEqual>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -924,7 +924,7 @@ int rj_internal_arith_v_cmpx_ge_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_o_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareOrdered>(flags, exec_mask, instruction_flags, d,
                                                              a, b, excp_flag_user);
@@ -935,7 +935,7 @@ int rj_internal_arith_v_cmpx_o_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmpx_u_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareUnordered>(flags, exec_mask, instruction_flags,
                                                                d, a, b, excp_flag_user);
@@ -946,7 +946,7 @@ int rj_internal_arith_v_cmpx_u_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmpx_nge_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareNotGreaterEqual>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -957,7 +957,7 @@ int rj_internal_arith_v_cmpx_nge_f32_w32_gfx12(uint64_t flags, uint32_t exec_mas
 // reporting.
 int rj_internal_arith_v_cmpx_nlg_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareNotLessGreater>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -968,7 +968,7 @@ int rj_internal_arith_v_cmpx_nlg_f32_w32_gfx12(uint64_t flags, uint32_t exec_mas
 // reporting.
 int rj_internal_arith_v_cmpx_ngt_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareNotGreater>(flags, exec_mask, instruction_flags,
                                                                 d, a, b, excp_flag_user);
@@ -979,7 +979,7 @@ int rj_internal_arith_v_cmpx_ngt_f32_w32_gfx12(uint64_t flags, uint32_t exec_mas
 // reporting.
 int rj_internal_arith_v_cmpx_nle_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareNotLessEqual>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -990,7 +990,7 @@ int rj_internal_arith_v_cmpx_nle_f32_w32_gfx12(uint64_t flags, uint32_t exec_mas
 // reporting.
 int rj_internal_arith_v_cmpx_neq_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareNotEqualUnordered>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -1001,7 +1001,7 @@ int rj_internal_arith_v_cmpx_neq_f32_w32_gfx12(uint64_t flags, uint32_t exec_mas
 // reporting.
 int rj_internal_arith_v_cmpx_nlt_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   return compare_wave32<32, rocjitsu::arith::CompareNotLess>(flags, exec_mask, instruction_flags, d,
                                                              a, b, excp_flag_user);
@@ -1320,7 +1320,7 @@ int rj_internal_arith_v_cmpx_nlt_f64_w32_gfx12(uint64_t flags, uint32_t exec_mas
 // reporting.
 int rj_internal_arith_v_cmp_lt_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint64_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareLess>(flags, exec_mask, instruction_flags, d, a,
                                                           b, excp_flag_user);
@@ -1331,7 +1331,7 @@ int rj_internal_arith_v_cmp_lt_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_eq_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint64_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareEqual>(flags, exec_mask, instruction_flags, d,
                                                            a, b, excp_flag_user);
@@ -1342,7 +1342,7 @@ int rj_internal_arith_v_cmp_eq_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_le_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint64_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareLessEqual>(flags, exec_mask, instruction_flags,
                                                                d, a, b, excp_flag_user);
@@ -1353,7 +1353,7 @@ int rj_internal_arith_v_cmp_le_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_gt_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint64_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareGreater>(flags, exec_mask, instruction_flags, d,
                                                              a, b, excp_flag_user);
@@ -1364,7 +1364,7 @@ int rj_internal_arith_v_cmp_gt_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_lg_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint64_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareNotEqual>(flags, exec_mask, instruction_flags,
                                                               d, a, b, excp_flag_user);
@@ -1375,7 +1375,7 @@ int rj_internal_arith_v_cmp_lg_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_ge_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint64_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareGreaterEqual>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -1386,7 +1386,7 @@ int rj_internal_arith_v_cmp_ge_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_o_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                             uint64_t instruction_flags, uint64_t *d,
-                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            const uint32_t *a, const uint32_t *b,
                                             uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareOrdered>(flags, exec_mask, instruction_flags, d,
                                                              a, b, excp_flag_user);
@@ -1397,7 +1397,7 @@ int rj_internal_arith_v_cmp_o_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_u_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                             uint64_t instruction_flags, uint64_t *d,
-                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            const uint32_t *a, const uint32_t *b,
                                             uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareUnordered>(flags, exec_mask, instruction_flags,
                                                                d, a, b, excp_flag_user);
@@ -1408,7 +1408,7 @@ int rj_internal_arith_v_cmp_u_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_nge_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareNotGreaterEqual>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -1419,7 +1419,7 @@ int rj_internal_arith_v_cmp_nge_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmp_nlg_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareNotLessGreater>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -1430,7 +1430,7 @@ int rj_internal_arith_v_cmp_nlg_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmp_ngt_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareNotGreater>(flags, exec_mask, instruction_flags,
                                                                 d, a, b, excp_flag_user);
@@ -1441,7 +1441,7 @@ int rj_internal_arith_v_cmp_ngt_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmp_nle_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareNotLessEqual>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -1452,7 +1452,7 @@ int rj_internal_arith_v_cmp_nle_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmp_neq_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareNotEqualUnordered>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -1463,7 +1463,7 @@ int rj_internal_arith_v_cmp_neq_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmp_nlt_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareNotLess>(flags, exec_mask, instruction_flags, d,
                                                              a, b, excp_flag_user);
@@ -1474,7 +1474,7 @@ int rj_internal_arith_v_cmp_nlt_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_lt_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareLess>(flags, exec_mask, instruction_flags, d, a,
                                                           b, excp_flag_user);
@@ -1485,7 +1485,7 @@ int rj_internal_arith_v_cmpx_lt_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_eq_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareEqual>(flags, exec_mask, instruction_flags, d,
                                                            a, b, excp_flag_user);
@@ -1496,7 +1496,7 @@ int rj_internal_arith_v_cmpx_eq_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_le_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareLessEqual>(flags, exec_mask, instruction_flags,
                                                                d, a, b, excp_flag_user);
@@ -1507,7 +1507,7 @@ int rj_internal_arith_v_cmpx_le_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_gt_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareGreater>(flags, exec_mask, instruction_flags, d,
                                                              a, b, excp_flag_user);
@@ -1518,7 +1518,7 @@ int rj_internal_arith_v_cmpx_gt_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_lg_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareNotEqual>(flags, exec_mask, instruction_flags,
                                                               d, a, b, excp_flag_user);
@@ -1529,7 +1529,7 @@ int rj_internal_arith_v_cmpx_lg_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_ge_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareGreaterEqual>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -1540,7 +1540,7 @@ int rj_internal_arith_v_cmpx_ge_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_o_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint64_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareOrdered>(flags, exec_mask, instruction_flags, d,
                                                              a, b, excp_flag_user);
@@ -1551,7 +1551,7 @@ int rj_internal_arith_v_cmpx_o_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmpx_u_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint64_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareUnordered>(flags, exec_mask, instruction_flags,
                                                                d, a, b, excp_flag_user);
@@ -1562,7 +1562,7 @@ int rj_internal_arith_v_cmpx_u_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmpx_nge_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareNotGreaterEqual>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -1573,7 +1573,7 @@ int rj_internal_arith_v_cmpx_nge_f16_w64_gfx12(uint64_t flags, uint64_t exec_mas
 // reporting.
 int rj_internal_arith_v_cmpx_nlg_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareNotLessGreater>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -1584,7 +1584,7 @@ int rj_internal_arith_v_cmpx_nlg_f16_w64_gfx12(uint64_t flags, uint64_t exec_mas
 // reporting.
 int rj_internal_arith_v_cmpx_ngt_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareNotGreater>(flags, exec_mask, instruction_flags,
                                                                 d, a, b, excp_flag_user);
@@ -1595,7 +1595,7 @@ int rj_internal_arith_v_cmpx_ngt_f16_w64_gfx12(uint64_t flags, uint64_t exec_mas
 // reporting.
 int rj_internal_arith_v_cmpx_nle_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareNotLessEqual>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -1606,7 +1606,7 @@ int rj_internal_arith_v_cmpx_nle_f16_w64_gfx12(uint64_t flags, uint64_t exec_mas
 // reporting.
 int rj_internal_arith_v_cmpx_neq_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareNotEqualUnordered>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -1617,7 +1617,7 @@ int rj_internal_arith_v_cmpx_neq_f16_w64_gfx12(uint64_t flags, uint64_t exec_mas
 // reporting.
 int rj_internal_arith_v_cmpx_nlt_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   return compare_wave64<16, rocjitsu::arith::CompareNotLess>(flags, exec_mask, instruction_flags, d,
                                                              a, b, excp_flag_user);
@@ -1628,7 +1628,7 @@ int rj_internal_arith_v_cmpx_nlt_f16_w64_gfx12(uint64_t flags, uint64_t exec_mas
 // reporting.
 int rj_internal_arith_v_cmp_lt_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint64_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareLess>(flags, exec_mask, instruction_flags, d, a,
                                                           b, excp_flag_user);
@@ -1639,7 +1639,7 @@ int rj_internal_arith_v_cmp_lt_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_eq_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint64_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareEqual>(flags, exec_mask, instruction_flags, d,
                                                            a, b, excp_flag_user);
@@ -1650,7 +1650,7 @@ int rj_internal_arith_v_cmp_eq_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_le_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint64_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareLessEqual>(flags, exec_mask, instruction_flags,
                                                                d, a, b, excp_flag_user);
@@ -1661,7 +1661,7 @@ int rj_internal_arith_v_cmp_le_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_gt_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint64_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareGreater>(flags, exec_mask, instruction_flags, d,
                                                              a, b, excp_flag_user);
@@ -1672,7 +1672,7 @@ int rj_internal_arith_v_cmp_gt_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_lg_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint64_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareNotEqual>(flags, exec_mask, instruction_flags,
                                                               d, a, b, excp_flag_user);
@@ -1683,7 +1683,7 @@ int rj_internal_arith_v_cmp_lg_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_ge_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint64_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareGreaterEqual>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -1694,7 +1694,7 @@ int rj_internal_arith_v_cmp_ge_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_o_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                             uint64_t instruction_flags, uint64_t *d,
-                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            const uint32_t *a, const uint32_t *b,
                                             uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareOrdered>(flags, exec_mask, instruction_flags, d,
                                                              a, b, excp_flag_user);
@@ -1705,7 +1705,7 @@ int rj_internal_arith_v_cmp_o_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_u_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                             uint64_t instruction_flags, uint64_t *d,
-                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            const uint32_t *a, const uint32_t *b,
                                             uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareUnordered>(flags, exec_mask, instruction_flags,
                                                                d, a, b, excp_flag_user);
@@ -1716,7 +1716,7 @@ int rj_internal_arith_v_cmp_u_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmp_nge_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareNotGreaterEqual>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -1727,7 +1727,7 @@ int rj_internal_arith_v_cmp_nge_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmp_nlg_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareNotLessGreater>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -1738,7 +1738,7 @@ int rj_internal_arith_v_cmp_nlg_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmp_ngt_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareNotGreater>(flags, exec_mask, instruction_flags,
                                                                 d, a, b, excp_flag_user);
@@ -1749,7 +1749,7 @@ int rj_internal_arith_v_cmp_ngt_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmp_nle_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareNotLessEqual>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -1760,7 +1760,7 @@ int rj_internal_arith_v_cmp_nle_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmp_neq_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareNotEqualUnordered>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -1771,7 +1771,7 @@ int rj_internal_arith_v_cmp_neq_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmp_nlt_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareNotLess>(flags, exec_mask, instruction_flags, d,
                                                              a, b, excp_flag_user);
@@ -1782,7 +1782,7 @@ int rj_internal_arith_v_cmp_nlt_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_lt_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareLess>(flags, exec_mask, instruction_flags, d, a,
                                                           b, excp_flag_user);
@@ -1793,7 +1793,7 @@ int rj_internal_arith_v_cmpx_lt_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_eq_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareEqual>(flags, exec_mask, instruction_flags, d,
                                                            a, b, excp_flag_user);
@@ -1804,7 +1804,7 @@ int rj_internal_arith_v_cmpx_eq_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_le_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareLessEqual>(flags, exec_mask, instruction_flags,
                                                                d, a, b, excp_flag_user);
@@ -1815,7 +1815,7 @@ int rj_internal_arith_v_cmpx_le_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_gt_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareGreater>(flags, exec_mask, instruction_flags, d,
                                                              a, b, excp_flag_user);
@@ -1826,7 +1826,7 @@ int rj_internal_arith_v_cmpx_gt_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_lg_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareNotEqual>(flags, exec_mask, instruction_flags,
                                                               d, a, b, excp_flag_user);
@@ -1837,7 +1837,7 @@ int rj_internal_arith_v_cmpx_lg_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_ge_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareGreaterEqual>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -1848,7 +1848,7 @@ int rj_internal_arith_v_cmpx_ge_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask
 // reporting.
 int rj_internal_arith_v_cmpx_o_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint64_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareOrdered>(flags, exec_mask, instruction_flags, d,
                                                              a, b, excp_flag_user);
@@ -1859,7 +1859,7 @@ int rj_internal_arith_v_cmpx_o_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmpx_u_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint64_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareUnordered>(flags, exec_mask, instruction_flags,
                                                                d, a, b, excp_flag_user);
@@ -1870,7 +1870,7 @@ int rj_internal_arith_v_cmpx_u_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // reporting.
 int rj_internal_arith_v_cmpx_nge_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareNotGreaterEqual>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -1881,7 +1881,7 @@ int rj_internal_arith_v_cmpx_nge_f32_w64_gfx12(uint64_t flags, uint64_t exec_mas
 // reporting.
 int rj_internal_arith_v_cmpx_nlg_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareNotLessGreater>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -1892,7 +1892,7 @@ int rj_internal_arith_v_cmpx_nlg_f32_w64_gfx12(uint64_t flags, uint64_t exec_mas
 // reporting.
 int rj_internal_arith_v_cmpx_ngt_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareNotGreater>(flags, exec_mask, instruction_flags,
                                                                 d, a, b, excp_flag_user);
@@ -1903,7 +1903,7 @@ int rj_internal_arith_v_cmpx_ngt_f32_w64_gfx12(uint64_t flags, uint64_t exec_mas
 // reporting.
 int rj_internal_arith_v_cmpx_nle_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareNotLessEqual>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -1914,7 +1914,7 @@ int rj_internal_arith_v_cmpx_nle_f32_w64_gfx12(uint64_t flags, uint64_t exec_mas
 // reporting.
 int rj_internal_arith_v_cmpx_neq_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareNotEqualUnordered>(
       flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
@@ -1925,7 +1925,7 @@ int rj_internal_arith_v_cmpx_neq_f32_w64_gfx12(uint64_t flags, uint64_t exec_mas
 // reporting.
 int rj_internal_arith_v_cmpx_nlt_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   return compare_wave64<32, rocjitsu::arith::CompareNotLess>(flags, exec_mask, instruction_flags, d,
                                                              a, b, excp_flag_user);
@@ -2242,8 +2242,7 @@ int rj_internal_arith_v_cmpx_nlt_f64_w64_gfx12(uint64_t flags, uint64_t exec_mas
 // Write the Wave32 mask for a < b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_lt_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                       uint32_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint32_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2257,8 +2256,7 @@ int rj_internal_arith_v_cmp_lt_f16_w32(uint64_t flags, uint32_t exec_mask, uint6
 // Write the Wave32 mask for a == b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_eq_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                       uint32_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint32_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2272,8 +2270,7 @@ int rj_internal_arith_v_cmp_eq_f16_w32(uint64_t flags, uint32_t exec_mask, uint6
 // Write the Wave32 mask for a <= b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_le_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                       uint32_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint32_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2287,8 +2284,7 @@ int rj_internal_arith_v_cmp_le_f16_w32(uint64_t flags, uint32_t exec_mask, uint6
 // Write the Wave32 mask for a > b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_gt_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                       uint32_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint32_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2302,8 +2298,7 @@ int rj_internal_arith_v_cmp_gt_f16_w32(uint64_t flags, uint32_t exec_mask, uint6
 // Write the Wave32 mask for ordered and a != b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_lg_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                       uint32_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint32_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2317,8 +2312,7 @@ int rj_internal_arith_v_cmp_lg_f16_w32(uint64_t flags, uint32_t exec_mask, uint6
 // Write the Wave32 mask for a >= b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_ge_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                       uint32_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint32_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2332,8 +2326,7 @@ int rj_internal_arith_v_cmp_ge_f16_w32(uint64_t flags, uint32_t exec_mask, uint6
 // Write the Wave32 mask for both operands ordered; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_o_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                      uint32_t *d, const uint32_t *const *a,
-                                      const uint32_t *const *b,
+                                      uint32_t *d, const uint32_t *a, const uint32_t *b,
                                       [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2347,8 +2340,7 @@ int rj_internal_arith_v_cmp_o_f16_w32(uint64_t flags, uint32_t exec_mask, uint64
 // Write the Wave32 mask for either operand NaN; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_u_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                      uint32_t *d, const uint32_t *const *a,
-                                      const uint32_t *const *b,
+                                      uint32_t *d, const uint32_t *a, const uint32_t *b,
                                       [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2362,8 +2354,7 @@ int rj_internal_arith_v_cmp_u_f16_w32(uint64_t flags, uint32_t exec_mask, uint64
 // Write the Wave32 mask for not (a >= b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_nge_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2377,8 +2368,7 @@ int rj_internal_arith_v_cmp_nge_f16_w32(uint64_t flags, uint32_t exec_mask, uint
 // Write the Wave32 mask for unordered or a == b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_nlg_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2392,8 +2382,7 @@ int rj_internal_arith_v_cmp_nlg_f16_w32(uint64_t flags, uint32_t exec_mask, uint
 // Write the Wave32 mask for not (a > b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_ngt_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2407,8 +2396,7 @@ int rj_internal_arith_v_cmp_ngt_f16_w32(uint64_t flags, uint32_t exec_mask, uint
 // Write the Wave32 mask for not (a <= b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_nle_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2422,8 +2410,7 @@ int rj_internal_arith_v_cmp_nle_f16_w32(uint64_t flags, uint32_t exec_mask, uint
 // Write the Wave32 mask for unordered or a != b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_neq_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2437,8 +2424,7 @@ int rj_internal_arith_v_cmp_neq_f16_w32(uint64_t flags, uint32_t exec_mask, uint
 // Write the Wave32 mask for not (a < b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_nlt_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2452,8 +2438,7 @@ int rj_internal_arith_v_cmp_nlt_f16_w32(uint64_t flags, uint32_t exec_mask, uint
 // Write the Wave32 mask for a < b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_lt_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2467,8 +2452,7 @@ int rj_internal_arith_v_cmpx_lt_f16_w32(uint64_t flags, uint32_t exec_mask, uint
 // Write the Wave32 mask for a == b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_eq_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2482,8 +2466,7 @@ int rj_internal_arith_v_cmpx_eq_f16_w32(uint64_t flags, uint32_t exec_mask, uint
 // Write the Wave32 mask for a <= b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_le_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2497,8 +2480,7 @@ int rj_internal_arith_v_cmpx_le_f16_w32(uint64_t flags, uint32_t exec_mask, uint
 // Write the Wave32 mask for a > b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_gt_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2512,8 +2494,7 @@ int rj_internal_arith_v_cmpx_gt_f16_w32(uint64_t flags, uint32_t exec_mask, uint
 // Write the Wave32 mask for ordered and a != b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_lg_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2527,8 +2508,7 @@ int rj_internal_arith_v_cmpx_lg_f16_w32(uint64_t flags, uint32_t exec_mask, uint
 // Write the Wave32 mask for a >= b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_ge_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2542,8 +2522,7 @@ int rj_internal_arith_v_cmpx_ge_f16_w32(uint64_t flags, uint32_t exec_mask, uint
 // Write the Wave32 mask for both operands ordered; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_o_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                       uint32_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint32_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2557,8 +2536,7 @@ int rj_internal_arith_v_cmpx_o_f16_w32(uint64_t flags, uint32_t exec_mask, uint6
 // Write the Wave32 mask for either operand NaN; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_u_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                       uint32_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint32_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2572,8 +2550,7 @@ int rj_internal_arith_v_cmpx_u_f16_w32(uint64_t flags, uint32_t exec_mask, uint6
 // Write the Wave32 mask for not (a >= b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_nge_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                         uint32_t *d, const uint32_t *const *a,
-                                         const uint32_t *const *b,
+                                         uint32_t *d, const uint32_t *a, const uint32_t *b,
                                          [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2587,8 +2564,7 @@ int rj_internal_arith_v_cmpx_nge_f16_w32(uint64_t flags, uint32_t exec_mask, uin
 // Write the Wave32 mask for unordered or a == b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_nlg_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                         uint32_t *d, const uint32_t *const *a,
-                                         const uint32_t *const *b,
+                                         uint32_t *d, const uint32_t *a, const uint32_t *b,
                                          [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2602,8 +2578,7 @@ int rj_internal_arith_v_cmpx_nlg_f16_w32(uint64_t flags, uint32_t exec_mask, uin
 // Write the Wave32 mask for not (a > b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_ngt_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                         uint32_t *d, const uint32_t *const *a,
-                                         const uint32_t *const *b,
+                                         uint32_t *d, const uint32_t *a, const uint32_t *b,
                                          [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2617,8 +2592,7 @@ int rj_internal_arith_v_cmpx_ngt_f16_w32(uint64_t flags, uint32_t exec_mask, uin
 // Write the Wave32 mask for not (a <= b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_nle_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                         uint32_t *d, const uint32_t *const *a,
-                                         const uint32_t *const *b,
+                                         uint32_t *d, const uint32_t *a, const uint32_t *b,
                                          [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2632,8 +2606,7 @@ int rj_internal_arith_v_cmpx_nle_f16_w32(uint64_t flags, uint32_t exec_mask, uin
 // Write the Wave32 mask for unordered or a != b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_neq_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                         uint32_t *d, const uint32_t *const *a,
-                                         const uint32_t *const *b,
+                                         uint32_t *d, const uint32_t *a, const uint32_t *b,
                                          [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2647,8 +2620,7 @@ int rj_internal_arith_v_cmpx_neq_f16_w32(uint64_t flags, uint32_t exec_mask, uin
 // Write the Wave32 mask for not (a < b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_nlt_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                         uint32_t *d, const uint32_t *const *a,
-                                         const uint32_t *const *b,
+                                         uint32_t *d, const uint32_t *a, const uint32_t *b,
                                          [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2662,8 +2634,7 @@ int rj_internal_arith_v_cmpx_nlt_f16_w32(uint64_t flags, uint32_t exec_mask, uin
 // Write the Wave32 mask for a < b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_lt_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                       uint32_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint32_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2677,8 +2648,7 @@ int rj_internal_arith_v_cmp_lt_f32_w32(uint64_t flags, uint32_t exec_mask, uint6
 // Write the Wave32 mask for a == b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_eq_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                       uint32_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint32_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2692,8 +2662,7 @@ int rj_internal_arith_v_cmp_eq_f32_w32(uint64_t flags, uint32_t exec_mask, uint6
 // Write the Wave32 mask for a <= b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_le_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                       uint32_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint32_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2707,8 +2676,7 @@ int rj_internal_arith_v_cmp_le_f32_w32(uint64_t flags, uint32_t exec_mask, uint6
 // Write the Wave32 mask for a > b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_gt_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                       uint32_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint32_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2722,8 +2690,7 @@ int rj_internal_arith_v_cmp_gt_f32_w32(uint64_t flags, uint32_t exec_mask, uint6
 // Write the Wave32 mask for ordered and a != b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_lg_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                       uint32_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint32_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2737,8 +2704,7 @@ int rj_internal_arith_v_cmp_lg_f32_w32(uint64_t flags, uint32_t exec_mask, uint6
 // Write the Wave32 mask for a >= b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_ge_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                       uint32_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint32_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2752,8 +2718,7 @@ int rj_internal_arith_v_cmp_ge_f32_w32(uint64_t flags, uint32_t exec_mask, uint6
 // Write the Wave32 mask for both operands ordered; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_o_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                      uint32_t *d, const uint32_t *const *a,
-                                      const uint32_t *const *b,
+                                      uint32_t *d, const uint32_t *a, const uint32_t *b,
                                       [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2767,8 +2732,7 @@ int rj_internal_arith_v_cmp_o_f32_w32(uint64_t flags, uint32_t exec_mask, uint64
 // Write the Wave32 mask for either operand NaN; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_u_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                      uint32_t *d, const uint32_t *const *a,
-                                      const uint32_t *const *b,
+                                      uint32_t *d, const uint32_t *a, const uint32_t *b,
                                       [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2782,8 +2746,7 @@ int rj_internal_arith_v_cmp_u_f32_w32(uint64_t flags, uint32_t exec_mask, uint64
 // Write the Wave32 mask for not (a >= b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_nge_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2797,8 +2760,7 @@ int rj_internal_arith_v_cmp_nge_f32_w32(uint64_t flags, uint32_t exec_mask, uint
 // Write the Wave32 mask for unordered or a == b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_nlg_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2812,8 +2774,7 @@ int rj_internal_arith_v_cmp_nlg_f32_w32(uint64_t flags, uint32_t exec_mask, uint
 // Write the Wave32 mask for not (a > b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_ngt_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2827,8 +2788,7 @@ int rj_internal_arith_v_cmp_ngt_f32_w32(uint64_t flags, uint32_t exec_mask, uint
 // Write the Wave32 mask for not (a <= b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_nle_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2842,8 +2802,7 @@ int rj_internal_arith_v_cmp_nle_f32_w32(uint64_t flags, uint32_t exec_mask, uint
 // Write the Wave32 mask for unordered or a != b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_neq_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2857,8 +2816,7 @@ int rj_internal_arith_v_cmp_neq_f32_w32(uint64_t flags, uint32_t exec_mask, uint
 // Write the Wave32 mask for not (a < b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_nlt_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2872,8 +2830,7 @@ int rj_internal_arith_v_cmp_nlt_f32_w32(uint64_t flags, uint32_t exec_mask, uint
 // Write the Wave32 mask for a < b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_lt_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2887,8 +2844,7 @@ int rj_internal_arith_v_cmpx_lt_f32_w32(uint64_t flags, uint32_t exec_mask, uint
 // Write the Wave32 mask for a == b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_eq_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2902,8 +2858,7 @@ int rj_internal_arith_v_cmpx_eq_f32_w32(uint64_t flags, uint32_t exec_mask, uint
 // Write the Wave32 mask for a <= b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_le_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2917,8 +2872,7 @@ int rj_internal_arith_v_cmpx_le_f32_w32(uint64_t flags, uint32_t exec_mask, uint
 // Write the Wave32 mask for a > b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_gt_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2932,8 +2886,7 @@ int rj_internal_arith_v_cmpx_gt_f32_w32(uint64_t flags, uint32_t exec_mask, uint
 // Write the Wave32 mask for ordered and a != b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_lg_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2947,8 +2900,7 @@ int rj_internal_arith_v_cmpx_lg_f32_w32(uint64_t flags, uint32_t exec_mask, uint
 // Write the Wave32 mask for a >= b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_ge_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                        uint32_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint32_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2962,8 +2914,7 @@ int rj_internal_arith_v_cmpx_ge_f32_w32(uint64_t flags, uint32_t exec_mask, uint
 // Write the Wave32 mask for both operands ordered; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_o_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                       uint32_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint32_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2977,8 +2928,7 @@ int rj_internal_arith_v_cmpx_o_f32_w32(uint64_t flags, uint32_t exec_mask, uint6
 // Write the Wave32 mask for either operand NaN; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_u_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                       uint32_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint32_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -2992,8 +2942,7 @@ int rj_internal_arith_v_cmpx_u_f32_w32(uint64_t flags, uint32_t exec_mask, uint6
 // Write the Wave32 mask for not (a >= b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_nge_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                         uint32_t *d, const uint32_t *const *a,
-                                         const uint32_t *const *b,
+                                         uint32_t *d, const uint32_t *a, const uint32_t *b,
                                          [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3007,8 +2956,7 @@ int rj_internal_arith_v_cmpx_nge_f32_w32(uint64_t flags, uint32_t exec_mask, uin
 // Write the Wave32 mask for unordered or a == b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_nlg_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                         uint32_t *d, const uint32_t *const *a,
-                                         const uint32_t *const *b,
+                                         uint32_t *d, const uint32_t *a, const uint32_t *b,
                                          [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3022,8 +2970,7 @@ int rj_internal_arith_v_cmpx_nlg_f32_w32(uint64_t flags, uint32_t exec_mask, uin
 // Write the Wave32 mask for not (a > b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_ngt_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                         uint32_t *d, const uint32_t *const *a,
-                                         const uint32_t *const *b,
+                                         uint32_t *d, const uint32_t *a, const uint32_t *b,
                                          [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3037,8 +2984,7 @@ int rj_internal_arith_v_cmpx_ngt_f32_w32(uint64_t flags, uint32_t exec_mask, uin
 // Write the Wave32 mask for not (a <= b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_nle_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                         uint32_t *d, const uint32_t *const *a,
-                                         const uint32_t *const *b,
+                                         uint32_t *d, const uint32_t *a, const uint32_t *b,
                                          [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3052,8 +2998,7 @@ int rj_internal_arith_v_cmpx_nle_f32_w32(uint64_t flags, uint32_t exec_mask, uin
 // Write the Wave32 mask for unordered or a != b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_neq_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                         uint32_t *d, const uint32_t *const *a,
-                                         const uint32_t *const *b,
+                                         uint32_t *d, const uint32_t *a, const uint32_t *b,
                                          [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3067,8 +3012,7 @@ int rj_internal_arith_v_cmpx_neq_f32_w32(uint64_t flags, uint32_t exec_mask, uin
 // Write the Wave32 mask for not (a < b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_nlt_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                         uint32_t *d, const uint32_t *const *a,
-                                         const uint32_t *const *b,
+                                         uint32_t *d, const uint32_t *a, const uint32_t *b,
                                          [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3502,8 +3446,7 @@ int rj_internal_arith_v_cmpx_nlt_f64_w32(uint64_t flags, uint32_t exec_mask, uin
 // Write the Wave64 mask for a < b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_lt_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                       uint64_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint64_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3517,8 +3460,7 @@ int rj_internal_arith_v_cmp_lt_f16_w64(uint64_t flags, uint64_t exec_mask, uint6
 // Write the Wave64 mask for a == b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_eq_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                       uint64_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint64_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3532,8 +3474,7 @@ int rj_internal_arith_v_cmp_eq_f16_w64(uint64_t flags, uint64_t exec_mask, uint6
 // Write the Wave64 mask for a <= b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_le_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                       uint64_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint64_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3547,8 +3488,7 @@ int rj_internal_arith_v_cmp_le_f16_w64(uint64_t flags, uint64_t exec_mask, uint6
 // Write the Wave64 mask for a > b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_gt_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                       uint64_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint64_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3562,8 +3502,7 @@ int rj_internal_arith_v_cmp_gt_f16_w64(uint64_t flags, uint64_t exec_mask, uint6
 // Write the Wave64 mask for ordered and a != b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_lg_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                       uint64_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint64_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3577,8 +3516,7 @@ int rj_internal_arith_v_cmp_lg_f16_w64(uint64_t flags, uint64_t exec_mask, uint6
 // Write the Wave64 mask for a >= b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_ge_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                       uint64_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint64_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3592,8 +3530,7 @@ int rj_internal_arith_v_cmp_ge_f16_w64(uint64_t flags, uint64_t exec_mask, uint6
 // Write the Wave64 mask for both operands ordered; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_o_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                      uint64_t *d, const uint32_t *const *a,
-                                      const uint32_t *const *b,
+                                      uint64_t *d, const uint32_t *a, const uint32_t *b,
                                       [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3607,8 +3544,7 @@ int rj_internal_arith_v_cmp_o_f16_w64(uint64_t flags, uint64_t exec_mask, uint64
 // Write the Wave64 mask for either operand NaN; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_u_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                      uint64_t *d, const uint32_t *const *a,
-                                      const uint32_t *const *b,
+                                      uint64_t *d, const uint32_t *a, const uint32_t *b,
                                       [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3622,8 +3558,7 @@ int rj_internal_arith_v_cmp_u_f16_w64(uint64_t flags, uint64_t exec_mask, uint64
 // Write the Wave64 mask for not (a >= b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_nge_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                        uint64_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint64_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3637,8 +3572,7 @@ int rj_internal_arith_v_cmp_nge_f16_w64(uint64_t flags, uint64_t exec_mask, uint
 // Write the Wave64 mask for unordered or a == b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_nlg_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                        uint64_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint64_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3652,8 +3586,7 @@ int rj_internal_arith_v_cmp_nlg_f16_w64(uint64_t flags, uint64_t exec_mask, uint
 // Write the Wave64 mask for not (a > b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_ngt_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                        uint64_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint64_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3667,8 +3600,7 @@ int rj_internal_arith_v_cmp_ngt_f16_w64(uint64_t flags, uint64_t exec_mask, uint
 // Write the Wave64 mask for not (a <= b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_nle_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                        uint64_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint64_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3682,8 +3614,7 @@ int rj_internal_arith_v_cmp_nle_f16_w64(uint64_t flags, uint64_t exec_mask, uint
 // Write the Wave64 mask for unordered or a != b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_neq_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                        uint64_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint64_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3697,8 +3628,7 @@ int rj_internal_arith_v_cmp_neq_f16_w64(uint64_t flags, uint64_t exec_mask, uint
 // Write the Wave64 mask for not (a < b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_nlt_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                        uint64_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint64_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3712,8 +3642,7 @@ int rj_internal_arith_v_cmp_nlt_f16_w64(uint64_t flags, uint64_t exec_mask, uint
 // Write the Wave64 mask for a < b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_lt_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                        uint64_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint64_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3727,8 +3656,7 @@ int rj_internal_arith_v_cmpx_lt_f16_w64(uint64_t flags, uint64_t exec_mask, uint
 // Write the Wave64 mask for a == b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_eq_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                        uint64_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint64_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3742,8 +3670,7 @@ int rj_internal_arith_v_cmpx_eq_f16_w64(uint64_t flags, uint64_t exec_mask, uint
 // Write the Wave64 mask for a <= b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_le_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                        uint64_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint64_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3757,8 +3684,7 @@ int rj_internal_arith_v_cmpx_le_f16_w64(uint64_t flags, uint64_t exec_mask, uint
 // Write the Wave64 mask for a > b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_gt_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                        uint64_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint64_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3772,8 +3698,7 @@ int rj_internal_arith_v_cmpx_gt_f16_w64(uint64_t flags, uint64_t exec_mask, uint
 // Write the Wave64 mask for ordered and a != b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_lg_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                        uint64_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint64_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3787,8 +3712,7 @@ int rj_internal_arith_v_cmpx_lg_f16_w64(uint64_t flags, uint64_t exec_mask, uint
 // Write the Wave64 mask for a >= b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_ge_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                        uint64_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint64_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3802,8 +3726,7 @@ int rj_internal_arith_v_cmpx_ge_f16_w64(uint64_t flags, uint64_t exec_mask, uint
 // Write the Wave64 mask for both operands ordered; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_o_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                       uint64_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint64_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3817,8 +3740,7 @@ int rj_internal_arith_v_cmpx_o_f16_w64(uint64_t flags, uint64_t exec_mask, uint6
 // Write the Wave64 mask for either operand NaN; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_u_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                       uint64_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint64_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3832,8 +3754,7 @@ int rj_internal_arith_v_cmpx_u_f16_w64(uint64_t flags, uint64_t exec_mask, uint6
 // Write the Wave64 mask for not (a >= b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_nge_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                         uint64_t *d, const uint32_t *const *a,
-                                         const uint32_t *const *b,
+                                         uint64_t *d, const uint32_t *a, const uint32_t *b,
                                          [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3847,8 +3768,7 @@ int rj_internal_arith_v_cmpx_nge_f16_w64(uint64_t flags, uint64_t exec_mask, uin
 // Write the Wave64 mask for unordered or a == b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_nlg_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                         uint64_t *d, const uint32_t *const *a,
-                                         const uint32_t *const *b,
+                                         uint64_t *d, const uint32_t *a, const uint32_t *b,
                                          [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3862,8 +3782,7 @@ int rj_internal_arith_v_cmpx_nlg_f16_w64(uint64_t flags, uint64_t exec_mask, uin
 // Write the Wave64 mask for not (a > b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_ngt_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                         uint64_t *d, const uint32_t *const *a,
-                                         const uint32_t *const *b,
+                                         uint64_t *d, const uint32_t *a, const uint32_t *b,
                                          [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3877,8 +3796,7 @@ int rj_internal_arith_v_cmpx_ngt_f16_w64(uint64_t flags, uint64_t exec_mask, uin
 // Write the Wave64 mask for not (a <= b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_nle_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                         uint64_t *d, const uint32_t *const *a,
-                                         const uint32_t *const *b,
+                                         uint64_t *d, const uint32_t *a, const uint32_t *b,
                                          [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3892,8 +3810,7 @@ int rj_internal_arith_v_cmpx_nle_f16_w64(uint64_t flags, uint64_t exec_mask, uin
 // Write the Wave64 mask for unordered or a != b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_neq_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                         uint64_t *d, const uint32_t *const *a,
-                                         const uint32_t *const *b,
+                                         uint64_t *d, const uint32_t *a, const uint32_t *b,
                                          [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3907,8 +3824,7 @@ int rj_internal_arith_v_cmpx_neq_f16_w64(uint64_t flags, uint64_t exec_mask, uin
 // Write the Wave64 mask for not (a < b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_nlt_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                         uint64_t *d, const uint32_t *const *a,
-                                         const uint32_t *const *b,
+                                         uint64_t *d, const uint32_t *a, const uint32_t *b,
                                          [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3922,8 +3838,7 @@ int rj_internal_arith_v_cmpx_nlt_f16_w64(uint64_t flags, uint64_t exec_mask, uin
 // Write the Wave64 mask for a < b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_lt_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                       uint64_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint64_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3937,8 +3852,7 @@ int rj_internal_arith_v_cmp_lt_f32_w64(uint64_t flags, uint64_t exec_mask, uint6
 // Write the Wave64 mask for a == b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_eq_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                       uint64_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint64_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3952,8 +3866,7 @@ int rj_internal_arith_v_cmp_eq_f32_w64(uint64_t flags, uint64_t exec_mask, uint6
 // Write the Wave64 mask for a <= b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_le_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                       uint64_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint64_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3967,8 +3880,7 @@ int rj_internal_arith_v_cmp_le_f32_w64(uint64_t flags, uint64_t exec_mask, uint6
 // Write the Wave64 mask for a > b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_gt_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                       uint64_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint64_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3982,8 +3894,7 @@ int rj_internal_arith_v_cmp_gt_f32_w64(uint64_t flags, uint64_t exec_mask, uint6
 // Write the Wave64 mask for ordered and a != b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_lg_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                       uint64_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint64_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -3997,8 +3908,7 @@ int rj_internal_arith_v_cmp_lg_f32_w64(uint64_t flags, uint64_t exec_mask, uint6
 // Write the Wave64 mask for a >= b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_ge_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                       uint64_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint64_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -4012,8 +3922,7 @@ int rj_internal_arith_v_cmp_ge_f32_w64(uint64_t flags, uint64_t exec_mask, uint6
 // Write the Wave64 mask for both operands ordered; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_o_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                      uint64_t *d, const uint32_t *const *a,
-                                      const uint32_t *const *b,
+                                      uint64_t *d, const uint32_t *a, const uint32_t *b,
                                       [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -4027,8 +3936,7 @@ int rj_internal_arith_v_cmp_o_f32_w64(uint64_t flags, uint64_t exec_mask, uint64
 // Write the Wave64 mask for either operand NaN; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_u_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                      uint64_t *d, const uint32_t *const *a,
-                                      const uint32_t *const *b,
+                                      uint64_t *d, const uint32_t *a, const uint32_t *b,
                                       [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -4042,8 +3950,7 @@ int rj_internal_arith_v_cmp_u_f32_w64(uint64_t flags, uint64_t exec_mask, uint64
 // Write the Wave64 mask for not (a >= b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_nge_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                        uint64_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint64_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -4057,8 +3964,7 @@ int rj_internal_arith_v_cmp_nge_f32_w64(uint64_t flags, uint64_t exec_mask, uint
 // Write the Wave64 mask for unordered or a == b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_nlg_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                        uint64_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint64_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -4072,8 +3978,7 @@ int rj_internal_arith_v_cmp_nlg_f32_w64(uint64_t flags, uint64_t exec_mask, uint
 // Write the Wave64 mask for not (a > b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_ngt_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                        uint64_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint64_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -4087,8 +3992,7 @@ int rj_internal_arith_v_cmp_ngt_f32_w64(uint64_t flags, uint64_t exec_mask, uint
 // Write the Wave64 mask for not (a <= b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_nle_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                        uint64_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint64_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -4102,8 +4006,7 @@ int rj_internal_arith_v_cmp_nle_f32_w64(uint64_t flags, uint64_t exec_mask, uint
 // Write the Wave64 mask for unordered or a != b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_neq_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                        uint64_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint64_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -4117,8 +4020,7 @@ int rj_internal_arith_v_cmp_neq_f32_w64(uint64_t flags, uint64_t exec_mask, uint
 // Write the Wave64 mask for not (a < b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmp_nlt_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                        uint64_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint64_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -4132,8 +4034,7 @@ int rj_internal_arith_v_cmp_nlt_f32_w64(uint64_t flags, uint64_t exec_mask, uint
 // Write the Wave64 mask for a < b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_lt_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                        uint64_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint64_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -4147,8 +4048,7 @@ int rj_internal_arith_v_cmpx_lt_f32_w64(uint64_t flags, uint64_t exec_mask, uint
 // Write the Wave64 mask for a == b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_eq_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                        uint64_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint64_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -4162,8 +4062,7 @@ int rj_internal_arith_v_cmpx_eq_f32_w64(uint64_t flags, uint64_t exec_mask, uint
 // Write the Wave64 mask for a <= b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_le_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                        uint64_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint64_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -4177,8 +4076,7 @@ int rj_internal_arith_v_cmpx_le_f32_w64(uint64_t flags, uint64_t exec_mask, uint
 // Write the Wave64 mask for a > b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_gt_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                        uint64_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint64_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -4192,8 +4090,7 @@ int rj_internal_arith_v_cmpx_gt_f32_w64(uint64_t flags, uint64_t exec_mask, uint
 // Write the Wave64 mask for ordered and a != b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_lg_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                        uint64_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint64_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -4207,8 +4104,7 @@ int rj_internal_arith_v_cmpx_lg_f32_w64(uint64_t flags, uint64_t exec_mask, uint
 // Write the Wave64 mask for a >= b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_ge_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                        uint64_t *d, const uint32_t *const *a,
-                                        const uint32_t *const *b,
+                                        uint64_t *d, const uint32_t *a, const uint32_t *b,
                                         [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -4222,8 +4118,7 @@ int rj_internal_arith_v_cmpx_ge_f32_w64(uint64_t flags, uint64_t exec_mask, uint
 // Write the Wave64 mask for both operands ordered; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_o_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                       uint64_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint64_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -4237,8 +4132,7 @@ int rj_internal_arith_v_cmpx_o_f32_w64(uint64_t flags, uint64_t exec_mask, uint6
 // Write the Wave64 mask for either operand NaN; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_u_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                       uint64_t *d, const uint32_t *const *a,
-                                       const uint32_t *const *b,
+                                       uint64_t *d, const uint32_t *a, const uint32_t *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -4252,8 +4146,7 @@ int rj_internal_arith_v_cmpx_u_f32_w64(uint64_t flags, uint64_t exec_mask, uint6
 // Write the Wave64 mask for not (a >= b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_nge_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                         uint64_t *d, const uint32_t *const *a,
-                                         const uint32_t *const *b,
+                                         uint64_t *d, const uint32_t *a, const uint32_t *b,
                                          [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -4267,8 +4160,7 @@ int rj_internal_arith_v_cmpx_nge_f32_w64(uint64_t flags, uint64_t exec_mask, uin
 // Write the Wave64 mask for unordered or a == b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_nlg_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                         uint64_t *d, const uint32_t *const *a,
-                                         const uint32_t *const *b,
+                                         uint64_t *d, const uint32_t *a, const uint32_t *b,
                                          [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -4282,8 +4174,7 @@ int rj_internal_arith_v_cmpx_nlg_f32_w64(uint64_t flags, uint64_t exec_mask, uin
 // Write the Wave64 mask for not (a > b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_ngt_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                         uint64_t *d, const uint32_t *const *a,
-                                         const uint32_t *const *b,
+                                         uint64_t *d, const uint32_t *a, const uint32_t *b,
                                          [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -4297,8 +4188,7 @@ int rj_internal_arith_v_cmpx_ngt_f32_w64(uint64_t flags, uint64_t exec_mask, uin
 // Write the Wave64 mask for not (a <= b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_nle_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                         uint64_t *d, const uint32_t *const *a,
-                                         const uint32_t *const *b,
+                                         uint64_t *d, const uint32_t *a, const uint32_t *b,
                                          [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -4312,8 +4202,7 @@ int rj_internal_arith_v_cmpx_nle_f32_w64(uint64_t flags, uint64_t exec_mask, uin
 // Write the Wave64 mask for unordered or a != b; inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_neq_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                         uint64_t *d, const uint32_t *const *a,
-                                         const uint32_t *const *b,
+                                         uint64_t *d, const uint32_t *a, const uint32_t *b,
                                          [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -4327,8 +4216,7 @@ int rj_internal_arith_v_cmpx_neq_f32_w64(uint64_t flags, uint64_t exec_mask, uin
 // Write the Wave64 mask for not (a < b); inactive lane bits are zero.
 // Errors preserve outputs.
 int rj_internal_arith_v_cmpx_nlt_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                         uint64_t *d, const uint32_t *const *a,
-                                         const uint32_t *const *b,
+                                         uint64_t *d, const uint32_t *a, const uint32_t *b,
                                          [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;

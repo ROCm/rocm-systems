@@ -18,7 +18,7 @@ namespace {
 // Reject strict requests before any destination or FP-status access.
 template <typename Call, typename Mask>
 int inherited_math(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_flags,
-                   uint32_t *const *d, const uint32_t *const *a, uint32_t *state) {
+                   uint32_t *d, const uint32_t *a, uint32_t *state) {
   const uint64_t semantics = flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -33,8 +33,8 @@ int inherited_math(Call call, uint64_t flags, Mask exec_mask, uint64_t instructi
 // Native SDWA arithmetic uses nearest rounding; output follows its separate inherited policy.
 // The underlying call owns qualification and status before output scaling and clamp.
 template <rocjitsu::arith::SdwaOutput Output, typename Call, typename Mask>
-int sdwa_math(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_flags,
-              uint32_t *const *d, const uint32_t *const *a, uint32_t *state) {
+int sdwa_math(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *d,
+              const uint32_t *a, uint32_t *state) {
   const uint64_t core_flags = instruction_flags & RJ_INTERNAL_ARITH_ALU_SDWA
                                   ? flags & ~RJ_INTERNAL_ARITH_FP_ROUND_MASK
                                   : flags;
@@ -48,8 +48,8 @@ int sdwa_math(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_fl
 // effective OMOD in mode 2 and fall back in mode 1.
 template <bool RegisterOmodCaptured, bool SdwaOmodCaptured, bool DenormGatesOmod,
           bool RejectExplicitStatus, typename Call, typename Mask>
-int gfx950_math(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_flags,
-                uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
+int gfx950_math(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *d,
+                const uint32_t *a, uint32_t *trapsts) {
   const uint64_t semantics = flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
   const bool omod_captured =
       (instruction_flags & RJ_INTERNAL_ARITH_ALU_SDWA)
@@ -97,8 +97,8 @@ int gfx950_math(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_
 
 // Evaluate the inherited rcp model for the selected lanes, preserving inactive outputs.
 int rj_internal_arith_v_rcp_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   return sdwa_math<rocjitsu::arith::SdwaOutput::F32Nearest>(
       rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_rcp_f32_w32>, flags, exec_mask,
       instruction_flags, d, a, trapsts);
@@ -106,8 +106,8 @@ int rj_internal_arith_v_rcp_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
 
 // Evaluate the inherited rcp model for the selected lanes, preserving inactive outputs.
 int rj_internal_arith_v_rcp_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   return sdwa_math<rocjitsu::arith::SdwaOutput::F32Nearest>(
       rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_rcp_f32_w64>, flags, exec_mask,
       instruction_flags, d, a, trapsts);
@@ -115,16 +115,16 @@ int rj_internal_arith_v_rcp_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
 
 // Evaluate the inherited rcp model for the selected lanes, preserving inactive outputs.
 int rj_internal_arith_v_rcp_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *excp_flag_user) {
   return inherited_math(rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_rcp_f32_w32_gfx12>,
                         flags, exec_mask, instruction_flags, d, a, excp_flag_user);
 }
 
 // Evaluate the inherited rsq model for the selected lanes, preserving inactive outputs.
 int rj_internal_arith_v_rsq_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   return sdwa_math<rocjitsu::arith::SdwaOutput::F32Nearest>(
       rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_rsq_f32_w32>, flags, exec_mask,
       instruction_flags, d, a, trapsts);
@@ -132,8 +132,8 @@ int rj_internal_arith_v_rsq_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
 
 // Evaluate the inherited rsq model for the selected lanes, preserving inactive outputs.
 int rj_internal_arith_v_rsq_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   return sdwa_math<rocjitsu::arith::SdwaOutput::F32Nearest>(
       rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_rsq_f32_w64>, flags, exec_mask,
       instruction_flags, d, a, trapsts);
@@ -141,40 +141,40 @@ int rj_internal_arith_v_rsq_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
 
 // Evaluate the inherited rsq model for the selected lanes, preserving inactive outputs.
 int rj_internal_arith_v_rsq_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *excp_flag_user) {
   return inherited_math(rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_rsq_f32_w32_gfx12>,
                         flags, exec_mask, instruction_flags, d, a, excp_flag_user);
 }
 
 // Evaluate the inherited sqrt model for the selected lanes, preserving inactive outputs.
 int rj_internal_arith_v_sqrt_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint32_t *trapsts) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *trapsts) {
   return sdwa_math<rocjitsu::arith::SdwaOutput::F32Nearest>(
       rj_internal_arith_v_sqrt_f32_w32, flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 // Evaluate the inherited sqrt model for the selected lanes, preserving inactive outputs.
 int rj_internal_arith_v_sqrt_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint32_t *trapsts) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *trapsts) {
   return sdwa_math<rocjitsu::arith::SdwaOutput::F32Nearest>(
       rj_internal_arith_v_sqrt_f32_w64, flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 // Evaluate the inherited sqrt model for the selected lanes, preserving inactive outputs.
 int rj_internal_arith_v_sqrt_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t *excp_flag_user) {
   return inherited_math(rj_internal_arith_v_sqrt_f32_w32_gfx12, flags, exec_mask, instruction_flags,
                         d, a, excp_flag_user);
 }
 
 // Evaluate the inherited exp model for the selected lanes, preserving inactive outputs.
 int rj_internal_arith_v_exp_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   return sdwa_math<rocjitsu::arith::SdwaOutput::F32Nearest>(
       rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_exp_f32_w32>, flags, exec_mask,
       instruction_flags, d, a, trapsts);
@@ -182,8 +182,8 @@ int rj_internal_arith_v_exp_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
 
 // Evaluate the inherited exp model for the selected lanes, preserving inactive outputs.
 int rj_internal_arith_v_exp_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   return sdwa_math<rocjitsu::arith::SdwaOutput::F32Nearest>(
       rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_exp_f32_w64>, flags, exec_mask,
       instruction_flags, d, a, trapsts);
@@ -191,16 +191,16 @@ int rj_internal_arith_v_exp_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
 
 // Evaluate the inherited exp model for the selected lanes, preserving inactive outputs.
 int rj_internal_arith_v_exp_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *excp_flag_user) {
   return inherited_math(rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_exp_f32_w32_gfx12>,
                         flags, exec_mask, instruction_flags, d, a, excp_flag_user);
 }
 
 // Evaluate the inherited log model for the selected lanes, preserving inactive outputs.
 int rj_internal_arith_v_log_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   return sdwa_math<rocjitsu::arith::SdwaOutput::F32Nearest>(
       rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_log_f32_w32>, flags, exec_mask,
       instruction_flags, d, a, trapsts);
@@ -208,8 +208,8 @@ int rj_internal_arith_v_log_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
 
 // Evaluate the inherited log model for the selected lanes, preserving inactive outputs.
 int rj_internal_arith_v_log_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   return sdwa_math<rocjitsu::arith::SdwaOutput::F32Nearest>(
       rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_log_f32_w64>, flags, exec_mask,
       instruction_flags, d, a, trapsts);
@@ -217,16 +217,16 @@ int rj_internal_arith_v_log_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
 
 // Evaluate the inherited log model for the selected lanes, preserving inactive outputs.
 int rj_internal_arith_v_log_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *excp_flag_user) {
   return inherited_math(rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_log_f32_w32_gfx12>,
                         flags, exec_mask, instruction_flags, d, a, excp_flag_user);
 }
 
 // Evaluate the inherited sin model for the selected lanes, preserving inactive outputs.
 int rj_internal_arith_v_sin_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   return sdwa_math<rocjitsu::arith::SdwaOutput::F32Mode>(
       rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_sin_f32_w32>, flags, exec_mask,
       instruction_flags, d, a, trapsts);
@@ -234,8 +234,8 @@ int rj_internal_arith_v_sin_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
 
 // Evaluate the inherited sin model for the selected lanes, preserving inactive outputs.
 int rj_internal_arith_v_sin_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   return sdwa_math<rocjitsu::arith::SdwaOutput::F32Mode>(
       rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_sin_f32_w64>, flags, exec_mask,
       instruction_flags, d, a, trapsts);
@@ -243,16 +243,16 @@ int rj_internal_arith_v_sin_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
 
 // Evaluate the inherited sin model for the selected lanes, preserving inactive outputs.
 int rj_internal_arith_v_sin_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *excp_flag_user) {
   return inherited_math(rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_sin_f32_w32_gfx12>,
                         flags, exec_mask, instruction_flags, d, a, excp_flag_user);
 }
 
 // Evaluate the inherited cos model for the selected lanes, preserving inactive outputs.
 int rj_internal_arith_v_cos_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   return sdwa_math<rocjitsu::arith::SdwaOutput::F32Nearest>(
       rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_cos_f32_w32>, flags, exec_mask,
       instruction_flags, d, a, trapsts);
@@ -260,8 +260,8 @@ int rj_internal_arith_v_cos_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
 
 // Evaluate the inherited cos model for the selected lanes, preserving inactive outputs.
 int rj_internal_arith_v_cos_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   return sdwa_math<rocjitsu::arith::SdwaOutput::F32Nearest>(
       rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_cos_f32_w64>, flags, exec_mask,
       instruction_flags, d, a, trapsts);
@@ -269,42 +269,42 @@ int rj_internal_arith_v_cos_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
 
 // Evaluate the inherited cos model for the selected lanes, preserving inactive outputs.
 int rj_internal_arith_v_cos_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint32_t *excp_flag_user) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *excp_flag_user) {
   return inherited_math(rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_cos_f32_w32_gfx12>,
                         flags, exec_mask, instruction_flags, d, a, excp_flag_user);
 }
 
 // Older CDNA1/CDNA2 legacy encodings retain the ordinary inherited CDNA exp/log model.
 int rj_internal_arith_v_exp_legacy_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a, uint32_t *trapsts) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, uint32_t *trapsts) {
   return rj_internal_arith_v_exp_f32_w32_gfx942(flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_exp_legacy_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a, uint32_t *trapsts) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, uint32_t *trapsts) {
   return rj_internal_arith_v_exp_f32_w64_gfx942(flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_log_legacy_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a, uint32_t *trapsts) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, uint32_t *trapsts) {
   return rj_internal_arith_v_log_f32_w32_gfx942(flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_log_legacy_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a, uint32_t *trapsts) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, uint32_t *trapsts) {
   return rj_internal_arith_v_log_f32_w64_gfx942(flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 namespace {
 
 template <int Lanes, bool RejectRowShareStrict = false, typename Mask>
-int cdna_legacy_sfu_f32(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d,
-                        const uint32_t *const *a, uint32_t *trapsts) {
+int cdna_legacy_sfu_f32(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *d,
+                        const uint32_t *a, uint32_t *trapsts) {
   using namespace rocjitsu::arith;
   const bool dx10_clamp_off = (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) != 0;
   if (int error = validate_semantics(flags)) {
@@ -346,29 +346,29 @@ int cdna_legacy_sfu_f32(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t 
     }
     if constexpr (Lanes == 32) {
       return execute_dpp(without_fp_status(flags), exec_mask, mode, a,
-                         [&](uint32_t m, const uint32_t *const *src) {
+                         [&](uint32_t m, const uint32_t *src) {
                            return cdna_legacy_sfu_f32<32>(without_fp_status(flags), m,
                                                           uint32_t(mode), d, src, nullptr);
                          });
     } else {
       uint32_t out[64];
       for (int half = 0; half < 2; ++half) {
-        const uint32_t *ah = a[0] + 32 * half;
+        const uint32_t *ah = a + 32 * half;
         uint32_t *dh = out + 32 * half;
         if (exec_mask >> (32 * half)) {
           for (int l = 0; l < 32; ++l) {
-            dh[l] = d[0][32 * half + l];
+            dh[l] = d[32 * half + l];
           }
         }
         if (int err = cdna_legacy_sfu_f32<32>(
                 without_fp_status(flags), uint32_t(exec_mask >> (32 * half)),
-                dpp_half_wave_instruction_flags(mode, half), &dh, &ah, nullptr)) {
+                dpp_half_wave_instruction_flags(mode, half), dh, ah, nullptr)) {
           return err;
         }
       }
       for (int l = 0; l < 64; ++l) {
         if ((exec_mask >> l) & 1U) {
-          d[0][l] = out[l];
+          d[l] = out[l];
         }
       }
       return RJ_INTERNAL_ARITH_SUCCESS;
@@ -389,7 +389,7 @@ int cdna_legacy_sfu_f32(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t 
     if (!((exec_mask >> lane) & 1U)) {
       continue;
     }
-    uint32_t x = a[0][lane];
+    uint32_t x = a[lane];
     if (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) {
       x &= 0x7fffffffU;
     }
@@ -410,7 +410,7 @@ int cdna_legacy_sfu_f32(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t 
   }
   for (int lane = 0; lane < Lanes; ++lane) {
     if ((exec_mask >> lane) & 1U) {
-      d[0][lane] = staged[lane];
+      d[lane] = staged[lane];
     }
   }
   if (exceptions) {
@@ -424,159 +424,159 @@ int cdna_legacy_sfu_f32(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t 
 // CDNA3 (gfx942) and CDNA4 (gfx950) retired the graphics legacy exp/log SFU polynomial:
 // finite and +-Inf inputs return signed zero while NaN and TRAPSTS follow IEEE/DX10_CLAMP.
 int rj_internal_arith_v_exp_legacy_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a, uint32_t *trapsts) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, uint32_t *trapsts) {
   return cdna_legacy_sfu_f32<32>(flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_exp_legacy_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a, uint32_t *trapsts) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, uint32_t *trapsts) {
   return cdna_legacy_sfu_f32<64>(flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_log_legacy_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a, uint32_t *trapsts) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, uint32_t *trapsts) {
   return cdna_legacy_sfu_f32<32>(flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_log_legacy_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a, uint32_t *trapsts) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, uint32_t *trapsts) {
   return cdna_legacy_sfu_f32<64>(flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_exp_legacy_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a, uint32_t *trapsts) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, uint32_t *trapsts) {
   return cdna_legacy_sfu_f32<32, true>(flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_exp_legacy_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a, uint32_t *trapsts) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, uint32_t *trapsts) {
   return cdna_legacy_sfu_f32<64, true>(flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_log_legacy_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a, uint32_t *trapsts) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, uint32_t *trapsts) {
   return cdna_legacy_sfu_f32<32, true>(flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_log_legacy_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a, uint32_t *trapsts) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, uint32_t *trapsts) {
   return cdna_legacy_sfu_f32<64, true>(flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 // MI350X (gfx950) calibrated FP32 SFU entry points.
 int rj_internal_arith_v_rcp_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   return gfx950_math<true, true, false, false>(
       rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_rcp_f32_w32>, flags, exec_mask,
       instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_rcp_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   return gfx950_math<true, true, false, false>(
       rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_rcp_f32_w64>, flags, exec_mask,
       instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_rsq_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   return gfx950_math<false, true, false, false>(
       rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_rsq_f32_w32>, flags, exec_mask,
       instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_rsq_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   return gfx950_math<false, true, false, false>(
       rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_rsq_f32_w64>, flags, exec_mask,
       instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_sqrt_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint32_t *trapsts) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *trapsts) {
   return gfx950_math<false, false, false, true>(rj_internal_arith_v_sqrt_f32_w32, flags, exec_mask,
                                                 instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_sqrt_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint32_t *trapsts) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint32_t *trapsts) {
   return gfx950_math<false, false, false, true>(rj_internal_arith_v_sqrt_f32_w64, flags, exec_mask,
                                                 instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_exp_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   return gfx950_math<true, false, false, false>(
       rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_exp_f32_w32>, flags, exec_mask,
       instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_exp_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   return gfx950_math<true, false, false, false>(
       rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_exp_f32_w64>, flags, exec_mask,
       instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_log_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   return gfx950_math<false, false, false, false>(
       rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_log_f32_w32>, flags, exec_mask,
       instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_log_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   return gfx950_math<false, false, false, false>(
       rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_log_f32_w64>, flags, exec_mask,
       instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_sin_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   return gfx950_math<false, false, true, false>(
       rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_sin_f32_w32>, flags, exec_mask,
       instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_sin_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   return gfx950_math<false, false, true, false>(
       rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_sin_f32_w64>, flags, exec_mask,
       instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_cos_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   return gfx950_math<false, false, false, false>(
       rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_cos_f32_w32>, flags, exec_mask,
       instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_cos_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t *trapsts) {
   return gfx950_math<false, false, false, false>(
       rocjitsu::arith::cdna_numeric_sfu<rj_internal_arith_v_cos_f32_w64>, flags, exec_mask,
       instruction_flags, d, a, trapsts);

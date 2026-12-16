@@ -1295,7 +1295,7 @@ TEST(ArithBridgeTest, PendingRegisterErrorPreventsVectorEvaluationAndWrites) {
         InstructionExecutionError::InvalidRegisterAccess);
     rdna4::Operand destination(32, rdna4::OperandType::OPR_VGPR, 16);
     bool invoked = false;
-    auto invoke = [&](uint32_t *const *, uint64_t) {
+    auto invoke = [&](auto *, uint64_t) {
       invoked = true;
       return RJ_INTERNAL_ARITH_SUCCESS;
     };
@@ -15099,7 +15099,7 @@ TEST(ArithBridgeTest, DualPairCommitsFirstSlotCausesOnlyWithSecondSlot) {
           }
           static constexpr uint32_t a[32] = {0x7f7fffffU}, b[32] = {0x40000000U};
           const uint32_t *lhs = a, *rhs = b;
-          return rj_internal_arith_v_dual_mul_f32_w32_gfx12(flags, exec, 0, &result, &lhs, &rhs,
+          return rj_internal_arith_v_dual_mul_f32_w32_gfx12(flags, exec, 0, result, lhs, rhs,
                                                             causes);
         });
     EXPECT_EQ(y_saw, 0x28U);
@@ -22153,8 +22153,7 @@ TEST(ArithBridgeTest, Gfx1250TanhDpp) {
 }
 
 TEST(ArithBridgeTest, Gfx1250Bf16Math) {
-  using Call =
-      int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *, uint32_t *);
+  using Call = decltype(&rj_internal_arith_v_rcp_bf16_w32_gfx1250);
   struct Operation {
     uint16_t vop1;
     uint16_t vop3;
@@ -22193,11 +22192,9 @@ TEST(ArithBridgeTest, Gfx1250Bf16Math) {
                   ? RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_OMOD_2 |
                         (high ? RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D : 0)
                   : 0;
-          uint32_t *d[] = {output.data()};
-          const uint32_t *a[] = {input.data()};
           uint32_t status = 0;
           ASSERT_EQ(operation.call(fixture.cu->arithmetic_flags(), uint32_t(wave.exec()), modifiers,
-                                   d, a, &status),
+                                   output.data(), input.data(), &status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           std::array<uint32_t, 2> words{};
           if (encoding) {
@@ -22286,7 +22283,7 @@ TEST(ArithBridgeTest, CdnaFp16Math) {
                   rj_internal_arith_v_sqrt_f16_w64_gfx942, rj_internal_arith_v_exp_f16_w64_gfx942,
                   rj_internal_arith_v_log_f16_w64_gfx942,  rj_internal_arith_v_sin_f16_w64_gfx942,
                   rj_internal_arith_v_cos_f16_w64_gfx942};
-              ASSERT_EQ(calls[op](flags, exec_mask, modifiers, &d, &a, &state),
+              ASSERT_EQ(calls[op](flags, exec_mask, modifiers, d, a, &state),
                         RJ_INTERNAL_ARITH_SUCCESS);
               if (vop3) {
                 words = cdna3::build_vop3(
@@ -22309,7 +22306,7 @@ TEST(ArithBridgeTest, CdnaFp16Math) {
                   rj_internal_arith_v_sqrt_f16_w64_gfx950, rj_internal_arith_v_exp_f16_w64_gfx950,
                   rj_internal_arith_v_log_f16_w64_gfx950,  rj_internal_arith_v_sin_f16_w64_gfx950,
                   rj_internal_arith_v_cos_f16_w64_gfx950};
-              ASSERT_EQ(calls[op](flags, exec_mask, modifiers, &d, &a, &state),
+              ASSERT_EQ(calls[op](flags, exec_mask, modifiers, d, a, &state),
                         RJ_INTERNAL_ARITH_SUCCESS);
               if (vop3) {
                 words = cdna4::build_vop3(
@@ -22332,7 +22329,7 @@ TEST(ArithBridgeTest, CdnaFp16Math) {
                   rj_internal_arith_v_sqrt_f16_w32_gfx1250, rj_internal_arith_v_exp_f16_w32_gfx1250,
                   rj_internal_arith_v_log_f16_w32_gfx1250,  rj_internal_arith_v_sin_f16_w32_gfx1250,
                   rj_internal_arith_v_cos_f16_w32_gfx1250};
-              ASSERT_EQ(calls[op](flags, uint32_t(exec_mask), modifiers, &d, &a, &state),
+              ASSERT_EQ(calls[op](flags, uint32_t(exec_mask), modifiers, d, a, &state),
                         RJ_INTERNAL_ARITH_SUCCESS);
               if (vop3) {
                 words = cdna5::build_vop3(
@@ -22562,9 +22559,9 @@ TEST(ArithBridgeTest, CdnaFp64Math) {
               uint32_t *d_ptrs[] = {lo.data(), hi.data()};
               const uint32_t *a_ptrs[] = {lo.data(), hi.data()};
               uint32_t ref_state = 0x10u;
-              const arith::FloatUnary64Function calls[] = {rj_internal_arith_v_rcp_f64_w64_gfx950,
-                                                           rj_internal_arith_v_rsq_f64_w64_gfx950,
-                                                           rj_internal_arith_v_sqrt_f64_w64_gfx950};
+              const decltype(&rj_internal_arith_v_rcp_f64_w64_gfx950) calls[] = {
+                  rj_internal_arith_v_rcp_f64_w64_gfx950, rj_internal_arith_v_rsq_f64_w64_gfx950,
+                  rj_internal_arith_v_sqrt_f64_w64_gfx950};
               const uint64_t ref_flags =
                   arith::float16_f64_flags(*f.wave, f.cu->arithmetic_flags(), true);
               ASSERT_EQ(calls[op](ref_flags, exec_mask, vop3 ? RJ_INTERNAL_ARITH_ALU_OMOD_2 : 0,
@@ -22658,7 +22655,7 @@ TEST(ArithBridgeTest, CdnaFp32Math) {
                 rj_internal_arith_v_cos_f32_w64_gfx942,
                 rj_internal_arith_v_exp_legacy_f32_w64_gfx942,
                 rj_internal_arith_v_log_legacy_f32_w64_gfx942};
-            ASSERT_EQ(calls[op](flags, exec_mask, modifiers, &d, &a, &state),
+            ASSERT_EQ(calls[op](flags, exec_mask, modifiers, d, a, &state),
                       RJ_INTERNAL_ARITH_SUCCESS);
             if (vop3) {
               words =
@@ -22688,7 +22685,7 @@ TEST(ArithBridgeTest, CdnaFp32Math) {
                 rj_internal_arith_v_cos_f32_w64_gfx950,
                 rj_internal_arith_v_exp_legacy_f32_w64_gfx950,
                 rj_internal_arith_v_log_legacy_f32_w64_gfx950};
-            ASSERT_EQ(calls[op](flags, exec_mask, modifiers, &d, &a, &state),
+            ASSERT_EQ(calls[op](flags, exec_mask, modifiers, d, a, &state),
                       RJ_INTERNAL_ARITH_SUCCESS);
             if (vop3) {
               words =
@@ -22714,7 +22711,7 @@ TEST(ArithBridgeTest, CdnaFp32Math) {
                 rj_internal_arith_v_log_f32_w32_gfx1250,
                 rj_internal_arith_v_sin_f32_w32_gfx1250,
                 rj_internal_arith_v_cos_f32_w32_gfx1250};
-            ASSERT_EQ(calls[op](flags, uint32_t(exec_mask), modifiers, &d, &a, &state),
+            ASSERT_EQ(calls[op](flags, uint32_t(exec_mask), modifiers, d, a, &state),
                       RJ_INTERNAL_ARITH_SUCCESS);
             if (vop3) {
               words =
@@ -23041,9 +23038,9 @@ TEST(ArithBridgeTest, CdnaNativeF64ModeBoundaries) {
             hi[0] = 0x00080000U;
             uint32_t *d_ptrs[] = {lo.data(), hi.data()};
             const uint32_t *a_ptrs[] = {lo.data(), hi.data()};
-            const arith::FloatUnary64Function calls[] = {rj_internal_arith_v_rcp_f64_w64_gfx950,
-                                                         rj_internal_arith_v_rsq_f64_w64_gfx950,
-                                                         rj_internal_arith_v_sqrt_f64_w64_gfx950};
+            const decltype(&rj_internal_arith_v_rcp_f64_w64_gfx950) calls[] = {
+                rj_internal_arith_v_rcp_f64_w64_gfx950, rj_internal_arith_v_rsq_f64_w64_gfx950,
+                rj_internal_arith_v_sqrt_f64_w64_gfx950};
             const uint64_t ref_flags =
                 arith::float16_f64_flags(*f.wave, f.cu->arithmetic_flags(), true);
             ASSERT_EQ(calls[op](ref_flags, 1ULL, 0, d_ptrs, a_ptrs, nullptr),

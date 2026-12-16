@@ -121,7 +121,7 @@ TEST(ConversionCvtF32U32, RdnaIntegerRoundingAndStickyStatus) {
         lanes[31] = 0x01000001;
         ASSERT_EQ(call(cpu | semantics | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF |
                            RJ_INTERNAL_ARITH_FP_ROUND_UP,
-                       1u << 31, 0, &d, &a, &status),
+                       1u << 31, 0, d, a, &status),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(lanes[31], 0x4b800001u);
         EXPECT_EQ(status,
@@ -158,7 +158,7 @@ TEST(ConversionCvtU32F32, ClassifiesOriginalAliasedHighWave64Lane) {
           lanes[63] = sample.input;
           uint32_t status = 0x80000000;
           ASSERT_EQ(call(cpu | semantics | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF, uint64_t{1} << 63,
-                         sample.control, &dest, &source, &status),
+                         sample.control, dest, source, &status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(lanes[63], sample.result);
           EXPECT_EQ(lanes[0], 0x7f800001u);
@@ -667,7 +667,7 @@ TEST(ConversionCvtF32IntGfx12, StatusRules) {
       uint32_t status = 0x80U;
       auto fn = sample.is_unsigned ? rj_internal_arith_v_cvt_f32_u32_w32_gfx12
                                    : rj_internal_arith_v_cvt_f32_i32_w32_gfx12;
-      ASSERT_EQ(fn(cpu | semantics, 1U, sample.mode, r.v + 1, r.v, &status),
+      ASSERT_EQ(fn(cpu | semantics, 1U, sample.mode, r.v[1], r.v[0], &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(status, 0x80U | sample.causes);
     }
@@ -682,8 +682,8 @@ TEST(ConversionCvtF32I32W64Gfx12, Lane63Status) {
     Registers<2, 64> r;
     r.v[0][63] = 0x01000001U;
     uint32_t status = 0x80U;
-    ASSERT_EQ(rj_internal_arith_v_cvt_f32_i32_w64_gfx12(cpu | semantics, 1ULL << 63, 0, r.v + 1,
-                                                        r.v, &status),
+    ASSERT_EQ(rj_internal_arith_v_cvt_f32_i32_w64_gfx12(cpu | semantics, 1ULL << 63, 0, r.v[1],
+                                                        r.v[0], &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(r.v[1][63], 0x4b800000U);
     EXPECT_EQ(status, 0xa0U);
