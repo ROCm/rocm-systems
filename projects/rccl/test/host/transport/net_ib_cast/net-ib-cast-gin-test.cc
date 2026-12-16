@@ -1025,7 +1025,7 @@ TEST_F(NetIbCastGinMicrotest, RegMrSym_KnownBug_FailedExchangeLeavesTheMrRegiste
   EXPECT_EQ(IbCastRmaIbProxyRegMrSym(&cComm_, data, sizeof(data), NCCL_PTR_HOST, 0, &mhandle), ncclRemoteError);
   EXPECT_EQ(mhandle, nullptr);
   EXPECT_EQ(IbCastDevs[0].mrCache.population, 1);
-  ReleaseExpectedLeaks(3);
+  ReleaseExpectedLeaks(4);  // the handle and its base_vas, rkeys and lkeys
 }
 
 TEST_F(NetIbCastGinMicrotest, DeregMrSym_DeregFails_ReturnsTheError) {
@@ -1036,7 +1036,7 @@ TEST_F(NetIbCastGinMicrotest, DeregMrSym_DeregFails_ReturnsTheError) {
   ASSERT_EQ(IbCastRmaIbProxyRegMrSym(&cComm_, data, sizeof(data), NCCL_PTR_HOST, 0, &mhandle), ncclSuccess);
   ScopedHook dereg(g_ibvDeregMr, [](struct ibv_mr*) { return ncclSystemError; });
   EXPECT_EQ(IbCastRmaIbProxyDeregMrSym(&cComm_, mhandle), ncclSystemError);
-  ReleaseExpectedLeaks(3);
+  ReleaseExpectedLeaks(4);  // the handle and its base_vas, rkeys and lkeys
 }
 
 
@@ -1569,7 +1569,7 @@ class NetIbCastGinWriteOnlyMicrotest : public NetIbCastGinDataMicrotest {
     pollCalls_ = 0;
   }
   void TearDown() override {
-    for (auto& peer : peers_) free(peer.queue);
+    for (auto& peer : peers_) g_hostAllocs.Free(peer.queue);
     proxyCtx_[0].peers = nullptr;
     IbCastRmaBindNative();
     NetIbCastGinDataMicrotest::TearDown();
@@ -3006,6 +3006,7 @@ TEST_F(NetIbCastGinContextMicrotest, DestroyContext_WriteOnly_DeregistersEveryRe
 }
 
 // Setup fails part-way: every registration that did succeed is released, and the ones that did not are not.
+// The failed create also leaks a P2P barrier's buffer (AICOMRCCL-3094).
 TEST_F(NetIbCastGinContextMicrotest, CreateContext_WriteOnly_RegistrationFailsMidway_ReleasesTheOnesThatSucceeded) {
   params_.Set("RCCL_IB_WRITE_ONLY", 1);
   cComm_.allGather = HandleAllGather;
@@ -3040,6 +3041,7 @@ TEST_F(NetIbCastGinContextMicrotest, CreateContext_WriteOnly_RegistrationFailsMi
     return v;
   };
   EXPECT_EQ(sorted(released), sorted(issued));
+  ReleaseExpectedLeaks(1);  // the barrier's buffer
 }
 
 }  // namespace
