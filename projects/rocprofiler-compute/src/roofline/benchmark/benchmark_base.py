@@ -400,12 +400,24 @@ class Bench_base(ABC):
     # Benchmarking kernel methods
     # -----------------------------------------------------------------------------
 
+    def launch_parallel_units(self, device: int) -> int:
+        """Units used to size the launch grid.
+
+        Uses ``workgroups_per_parallel_unit`` workgroups per unit. Defaults to HIP
+        ``multiProcessorCount``. RDNA gfx11 overrides return physical CUs (WGP×2).
+        """
+        return hip.hipGetDeviceProperties(device).multiProcessorCount
+
+    def workgroups_per_parallel_unit(self) -> int:
+        """Workgroups launched per ``launch_parallel_units`` entry."""
+        return 128
+
     # Device-memory bandwidth benchmark
     def device_memory_bw_benchmark(self, device: int) -> float:
         num_experiments = DEFAULT_NUM_EXPERIMENTS
         hip.hipSetDevice(device)
 
-        cus = hip.hipGetDeviceProperties(device).multiProcessorCount
+        cus = self.launch_parallel_units(device)
 
         prog = self.Program(self.device_memory_bw_src)
         func = prog.get_kernel("HBM_bw")
@@ -415,7 +427,7 @@ class Bench_base(ABC):
         elem_size = 16  # sizeof(__uint128_t)
 
         dataset_bytes = 4 * 1024 * 1024 * 1024  # 4 GB
-        workgroups = 128 * cus
+        workgroups = self.workgroups_per_parallel_unit() * cus
         elems_per_step = workgroups * workgroup_size * unroll
         total_elems = dataset_bytes // elem_size
         num_steps = (total_elems + elems_per_step - 1) // elems_per_step
@@ -469,7 +481,7 @@ class Bench_base(ABC):
         num_experiments = DEFAULT_NUM_EXPERIMENTS
         workgroup_size = DEFAULT_WORKGROUP_SIZE
 
-        cus = hip.hipGetDeviceProperties(device).multiProcessorCount
+        cus = self.launch_parallel_units(device)
 
         cache_size = self.cache_sizes[type]
 
@@ -480,7 +492,7 @@ class Bench_base(ABC):
         prog = self.Program(self.cache_bw_src, [kernel_name])
         func = prog.get_kernel(kernel_name)
 
-        workgroups = 128 * cus
+        workgroups = self.workgroups_per_parallel_unit() * cus
         total_bytes = workgroups * iters * cache_size
 
         self.launch_kernel(
@@ -538,11 +550,11 @@ class Bench_base(ABC):
         num_experiments = DEFAULT_NUM_EXPERIMENTS
         workgroup_size = DEFAULT_WORKGROUP_SIZE
 
-        cus = hip.hipGetDeviceProperties(device).multiProcessorCount
+        cus = self.launch_parallel_units(device)
 
         iters = 2000
 
-        workgroups = 128 * cus
+        workgroups = self.workgroups_per_parallel_unit() * cus
         total_bytes = workgroups * workgroup_size * iters * sizeof(c_float)
 
         dummy = hip.hipMalloc(workgroup_size * sizeof(c_float))
@@ -584,9 +596,9 @@ class Bench_base(ABC):
     def flops_bench(self, device: int, type: str, unit: str, rate: int) -> float:
         num_experiments = DEFAULT_NUM_EXPERIMENTS
         workgroup_size = DEFAULT_WORKGROUP_SIZE
-        cus = hip.hipGetDeviceProperties(device).multiProcessorCount
+        cus = self.launch_parallel_units(device)
 
-        workgroups = 128 * cus
+        workgroups = self.workgroups_per_parallel_unit() * cus
         threads = workgroups * workgroup_size
 
         kernel_name = self.flops_kernel_selector[type][0]
@@ -649,9 +661,9 @@ class Bench_base(ABC):
         experiments = DEFAULT_NUM_EXPERIMENTS
         iters = 2000
 
-        cus = hip.hipGetDeviceProperties(device).multiProcessorCount
+        cus = self.launch_parallel_units(device)
 
-        workgroups = 128 * cus
+        workgroups = self.workgroups_per_parallel_unit() * cus
         workgroup_size = DEFAULT_WORKGROUP_SIZE
 
         total_flops = (
@@ -767,7 +779,7 @@ class Bench_base(ABC):
         with self.gpu_benchmark_lock(device):
             metrics_dict = {}
 
-            cus = hip.hipGetDeviceProperties(device).multiProcessorCount
+            cus = self.launch_parallel_units(device)
 
             print(f"GPU Device {device} ({gpu_arch}) with {cus} CUs: Profiling...")
 

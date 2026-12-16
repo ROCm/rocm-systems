@@ -27,6 +27,9 @@ L2_WORKING_SET_BYTES = 4 * 1024 * 1024
 # =============================================================================
 class Bench_gfx1100(benchmark_gfx11_base.Bench_gfx11):
     DEVICE_MEMORY_LABEL = "VRAM"
+    CACHE_WORKGROUPS_PER_CU = CACHE_WORKGROUPS_PER_CU
+    L0_WORKING_SET_BYTES = L0_WORKING_SET_BYTES
+    L2_WORKING_SET_BYTES = L2_WORKING_SET_BYTES
 
     def __init__(self, device_id: int, cache_sizes: dict, gpu_arch: str) -> None:
         super().__init__(device_id, cache_sizes)
@@ -51,8 +54,8 @@ class Bench_gfx1100(benchmark_gfx11_base.Bench_gfx11):
         hip.hipSetDevice(device)
         num_experiments = benchmark_base.DEFAULT_NUM_EXPERIMENTS
         workgroup_size = benchmark_base.DEFAULT_WORKGROUP_SIZE
-        cus = hip.hipGetDeviceProperties(device).multiProcessorCount
-        workgroups = CACHE_WORKGROUPS_PER_CU * cus
+        cus = self.launch_parallel_units(device)
+        workgroups = type(self).CACHE_WORKGROUPS_PER_CU * cus
         per_pass_bytes = workgroups * working_set_bytes
         iters = max(1, CACHE_TRAFFIC_BYTES // per_pass_bytes)
         total_bytes = iters * per_pass_bytes
@@ -87,13 +90,13 @@ class Bench_gfx1100(benchmark_gfx11_base.Bench_gfx11):
     def l0_bw_bench(self, device: int) -> float:
         """Measure GL0 read bandwidth with a GL0-sized resident buffer."""
         return self._resident_cache_bw_bench(
-            device, "L0", L0_WORKING_SET_BYTES, self.l0_bw_src
+            device, "L0", type(self).L0_WORKING_SET_BYTES, self.l0_bw_src
         )
 
     def l2_bw_bench(self, device: int) -> float:
         """Measure L2 read bandwidth with an L2-resident buffer above L1."""
         return self._resident_cache_bw_bench(
-            device, "L2", L2_WORKING_SET_BYTES, self.l2_bw_src
+            device, "L2", type(self).L2_WORKING_SET_BYTES, self.l2_bw_src
         )
 
     def set_kernel_source(self) -> None:

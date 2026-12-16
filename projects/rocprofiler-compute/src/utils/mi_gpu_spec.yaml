@@ -514,6 +514,11 @@ mi_gpu_spec:
       # Ryzen APU (gfx1103). Unified memory; no MALL/VRAM.
       - gpu_arch: gfx1103
         l2_banks: 8
+        roofline:
+          # Unified memory; cache ceilings only (no discrete VRAM roof).
+          bandwidth: [L2, L1, L0, LDS]
+          valu: [FP16, BF16, FP32, FP64]
+          wmma: []  # no Navi3 WMMA counters; do not enable WMMA benches
         perfmon_config:
           SQ: 8
           TA: 2
