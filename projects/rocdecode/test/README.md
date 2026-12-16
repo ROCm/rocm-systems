@@ -239,8 +239,9 @@ test/code_coverage.py report RUN_DIR [RUN_DIR...] [--out DIR]
 | `report` | Merge runs into accumulated coverage. Same-named phases are summed. `--out` must be a new or empty directory. Runs merge only if they used the same instrumented library (same sha256); a rebuild from changed sources starts a new series. |
 
 Each run writes a directory under `$ROCDECODE_COVERAGE_DIR` (default
-`$HOME/rocDecode_coverage`). It keeps a copy of the instrumented library, so it can be
-reported on or merged later:
+`$HOME/rocDecode_coverage`). It keeps a copy of the instrumented library and of the sources it was compiled from
+(`sources/`, snapshotted by `build`), so it can be reported on or merged later, even after
+the checkout changes:
 
 | File | Contents |
 | --- | --- |

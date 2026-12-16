@@ -65,6 +65,10 @@ COV_BASE = Path(
 )
 DEFAULT_BUILD_DIR = COV_BASE / "build"
 REGULAR_BUILD_DIR = PROJECT_ROOT / "build"
+# Copy of src/ as compiled into the instrumented library. llvm-cov show reads source
+# text from disk, so rendering an old run from an edited or switched checkout would
+# put its hit counts on the wrong lines; reports render from this copy instead.
+SNAPSHOT = "sources"
 INSTALLED_LIB = ROCM / "lib" / "librocdecode.so"
 VIDEODECODE = PROJECT_ROOT / "samples" / "videoDecode" / "build" / "videodecode"
 COV_FLAGS = "-fprofile-instr-generate -fcoverage-mapping"
@@ -275,7 +279,14 @@ def cmd_build(args):
     lib = INSTALLED_LIB.resolve()
     if not is_instrumented(lib):
         raise CoverageError("installed %s is not instrumented" % INSTALLED_LIB)
+    snapshot_sources(build_dir / SNAPSHOT)
     print("Instrumented librocdecode installed: %s" % lib)
+
+
+def snapshot_sources(dest):
+    if dest.exists():
+        shutil.rmtree(str(dest))
+    shutil.copytree(str(PROJECT_ROOT / "src"), str(dest / "src"))
 
 
 def cmd_restore(args):
@@ -405,6 +416,18 @@ def cmd_run(args):
     (run_dir / "logs").mkdir()
     (run_dir / "profdata").mkdir()
     shutil.copy2(str(lib), str(run_dir / "librocdecode.so"))
+    if (build_dir / SNAPSHOT / "src").is_dir():
+        shutil.copytree(str(build_dir / SNAPSHOT), str(run_dir / SNAPSHOT))
+        snapshot_from = "build"
+    else:
+        # A build dir from before snapshots existed: the checkout is the best copy left.
+        print(
+            "WARNING: %s has no source snapshot; copying the current src/, which is only "
+            "right if it has not changed since the build" % build_dir,
+            file=sys.stderr,
+        )
+        snapshot_sources(run_dir / SNAPSHOT)
+        snapshot_from = "run"
     git = ["git", "-C", PROJECT_ROOT]
     try:
         head = run_output(git + ["rev-parse", "HEAD"]).strip()
@@ -416,6 +439,7 @@ def cmd_run(args):
     with open(str(run_dir / "meta.txt"), "w") as f:
         f.write("date=%s\n" % datetime.datetime.now().isoformat(timespec="seconds"))
         f.write("source_root=%s\n" % PROJECT_ROOT)
+        f.write("source_snapshot=%s\n" % snapshot_from)
         f.write("git_head=%s\n" % head)
         f.write("git_dirty=%s\n" % dirty)
         f.write("rocm_path=%s\n" % ROCM)
@@ -502,6 +526,9 @@ def cmd_report(args):
         out = new_dir("merged_")
     (out / "profdata").mkdir(parents=True, exist_ok=True)
     shutil.copy2(str(runs[0] / "librocdecode.so"), str(out / "librocdecode.so"))
+    # Runs with the same library were compiled from the same sources.
+    if (runs[0] / SNAPSHOT / "src").is_dir():
+        shutil.copytree(str(runs[0] / SNAPSHOT), str(out / SNAPSHOT))
     with open(str(out / "meta.txt"), "w") as f:
         for r in runs:
             f.write("merged_run=%s\n" % r)
@@ -564,10 +591,23 @@ def phase_key(name):
 
 def generate_report(out, lib, total, phase_dir, src_root):
     """Writes summary.txt, dashboard.html, html/, rocdecode.lcov and phase_contribution.csv into OUT."""
+    # src: the paths recorded in the library, used for grouping and file links.
+    # cov: the llvm-cov arguments that select those files and read their text from the
+    # run's snapshot (reported file names keep the recorded paths).
     src = Path(src_root) / "src"
+    snapshot = out / SNAPSHOT
+    if (snapshot / "src").is_dir():
+        cov = ["-path-equivalence=%s,%s" % (src_root, snapshot), snapshot / "src"]
+    else:
+        print(
+            "WARNING: %s has no source snapshot; the HTML line view uses the current "
+            "checkout, which is wrong if the sources changed since the run" % out,
+            file=sys.stderr,
+        )
+        cov = [src]
     profile = "-instr-profile=%s" % total
     run_to_file(
-        [LLVM_COV, "export", "-summary-only", profile, lib, src],
+        [LLVM_COV, "export", "-summary-only", profile, lib] + cov,
         out / "total_summary.json",
     )
     # Per-line data for each phase, to work out what each phase covers that no other does.
@@ -575,7 +615,7 @@ def generate_report(out, lib, total, phase_dir, src_root):
     for p in sorted(phase_dir.glob("*.profdata"), key=lambda q: phase_key(q.stem)):
         lcov = phase_dir / (p.stem + ".lcov")
         run_to_file(
-            [LLVM_COV, "export", "-format=lcov", "-instr-profile=%s" % p, lib, src],
+            [LLVM_COV, "export", "-format=lcov", "-instr-profile=%s" % p, lib] + cov,
             lcov,
         )
         phase_lcovs.append((p.stem, lcov))
@@ -587,13 +627,15 @@ def generate_report(out, lib, total, phase_dir, src_root):
             "-show-branches=count",
             profile,
             lib,
-            src,
+        ]
+        + cov
+        + [
             "-output-dir=%s" % (out / "html"),
             "-project-title=rocDecode",
         ]
     )
     run_to_file(
-        [LLVM_COV, "export", "-format=lcov", profile, lib, src], out / "rocdecode.lcov"
+        [LLVM_COV, "export", "-format=lcov", profile, lib] + cov, out / "rocdecode.lcov"
     )
 
     with open(str(out / "total_summary.json")) as f:
