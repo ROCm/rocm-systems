@@ -10,7 +10,6 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 ### Resolved issues
 
-* `hipMemCreate` and `hipMemSetAccess` now return `hipErrorNotSupported` for unsupported host locations. On Windows, `hipMemSetAccess` previously reported success without making the address CPU-accessible. On WSL2, the two APIs reported out of memory and invalid argument, respectively.
 * Fixed an issue where calling `hiprtcCompileProgram` more than once on the same `hiprtcProgram` failed with `HIPRTC_ERROR_COMPILATION` due to duplicate symbol linker errors. Repeated compilation of the same program is now supported as expected.
 * Fixed excessive VRAM usage by `hipGraphExec_t` objects, where each instantiated graph executable consumed approximately 2 MiB of VRAM regardless of graph size. This change significantly reduces memory overhead for workloads that create large numbers of HIP graphs.
 

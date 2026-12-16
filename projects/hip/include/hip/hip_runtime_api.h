@@ -10707,8 +10707,7 @@ hipError_t hipMemAddressReserve(void** ptr, size_t size, size_t alignment, void*
  * Any other value results in #hipErrorInvalidValue.
  *
  * @note #hipDeviceAttributeVirtualMemoryManagementSupported alone does not imply support for
- * host-backed allocations. A valid request for an unsupported host location returns
- * #hipErrorNotSupported. Use #hipDeviceGetAttribute on the current device to verify that
+ * host-backed allocations. Use #hipDeviceGetAttribute on the current device to verify that
  * the attribute corresponding to @c prop->location.type is nonzero:
  * - #hipMemLocationTypeHost: #hipDeviceAttributeHostVirtualMemoryManagementSupported.
  * - #hipMemLocationTypeHostNuma or #hipMemLocationTypeHostNumaCurrent:

@@ -36,9 +36,7 @@ static_assert(static_cast<uint32_t>(hipMemLocationTypeHostNumaCurrent) ==
 namespace {
 bool IsValidHostVmmLocation(const hipMemLocation& location, const amd::Device& device) {
   if (location.type == hipMemLocationTypeHostNuma) {
-    // As in cuMemCreate, node 0 is the only valid ID without a NUMA topology.
-    return location.id == 0 ||
-           (location.id > 0 && static_cast<uint32_t>(location.id) < device.numHostNumaNodes());
+    return location.id >= 0 && static_cast<uint32_t>(location.id) < device.numHostNumaNodes();
   }
   return location.type == hipMemLocationTypeHost ||
          location.type == hipMemLocationTypeHostNumaCurrent;
@@ -113,13 +111,12 @@ hipError_t hipMemCreate(hipMemGenericAllocationHandle_t* handle, size_t size,
   }
 
   hip::Device* dev = hip::getCurrentDevice();
-  const bool isHostMemBacked = prop->location.type != hipMemLocationTypeDevice;
-  if (isHostMemBacked) {
-    if (!IsValidHostVmmLocation(prop->location, *dev->devices()[0])) {
-      HIP_RETURN(hipErrorInvalidValue);
+  if (prop->location.type == hipMemLocationTypeDevice) {
+    if (prop->location.id < 0 || static_cast<size_t>(prop->location.id) >= g_devices.size()) {
+      HIP_RETURN(hipErrorInvalidDevice);
     }
-  } else if (prop->location.id < 0 || static_cast<size_t>(prop->location.id) >= g_devices.size()) {
-    HIP_RETURN(hipErrorInvalidDevice);
+  } else if (!IsValidHostVmmLocation(prop->location, *dev->devices()[0])) {
+    HIP_RETURN(hipErrorInvalidValue);
   }
 
   if (prop->requestedHandleTypes != hipMemHandleTypeNone &&
@@ -134,6 +131,9 @@ hipError_t hipMemCreate(hipMemGenericAllocationHandle_t* handle, size_t size,
     ihipFlags |= CL_MEM_SVM_ATOMICS | ROCCLR_MEM_HSA_UNCACHED;
   }
 
+  const bool isHostMemBacked = (prop->location.type == hipMemLocationTypeHost ||
+                                prop->location.type == hipMemLocationTypeHostNuma ||
+                                prop->location.type == hipMemLocationTypeHostNumaCurrent);
   // NUMA node selector handed to ROCclr: explicit node for HostNuma; -1 (resolve current) for 
   // HostNumaCurrent; -2 (default) for Host.
   int numaNode = -2;

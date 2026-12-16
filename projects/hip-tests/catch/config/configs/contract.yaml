@@ -1398,6 +1398,9 @@ contract:
   Contract_Vmm_HipMemSetAccess_Default_AllowsRoundTripWhenSupported:
     <<: *level_0
     tags: [vmm, P0]
+  Contract_Vmm_HipMemCreate_HostAllocation_SucceedsWhenSupported:
+    <<: *level_0
+    tags: [vmm, P0]
   Contract_VmmHandle_HipMemRetainAllocationHandle_ByAddress_Succeeds:
     <<: *level_0
     tags: [vmm_handle, P0]

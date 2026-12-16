@@ -1572,10 +1572,12 @@ HIP_TEST_CASE(Unit_hipMemSetAccessHostDevice_hostalloc) {
 /**
  * Test Description
  * ------------------------
- *  - Checks that a rejected host access request leaves device permissions unchanged.
- *  - On AMD, `hipMemSetAccess` must allow CPU writes to device-backed memory with host
- *    VMM support and return `hipErrorNotSupported` without it.
- *  - On NVIDIA, `hipMemSetAccess` must return `hipErrorNotSupported`.
+ *  - Checks `hipMemSetAccess` when requesting host read-write access
+ *    to a device-backed allocation.
+ *  - On AMD, `hipMemSetAccess` must return `hipSuccess` and allow CPU writes.
+ *  - On NVIDIA, `hipMemSetAccess` returns `hipErrorNotSupported` and
+ *    `hipMemGetAccess` must still report `hipMemAccessFlagsProtNone`
+ *    for the device.
  *
  * BACKEND-DIFF: AMD supports host access to device-backed mappings (SWDEV-563752).
  * CUDA restricts host access to host-backed mappings.
@@ -1585,17 +1587,13 @@ HIP_TEST_CASE(Unit_hipMemSetAccessHostDevice_hostalloc) {
  * Test requirements
  * ------------------------
  *  - HIP_VERSION >= 7.19
+ *  - Host VMM support.
  */
 HIP_TEST_CASE(Unit_hipMemSetAccessHost_devicealloc) {
   constexpr int device = 0;
   HIP_CHECK(hipSetDevice(device));
   checkVMMSupported(device);
-
-  int hostAccessSupported = 0;
-#if HT_AMD
-  HIP_CHECK(hipDeviceGetAttribute(&hostAccessSupported,
-                                  hipDeviceAttributeHostVirtualMemoryManagementSupported, device));
-#endif  // HT_AMD
+  checkHostVMMSupported(device);
 
   hipMemAllocationProp prop{};
   prop.type = hipMemAllocationTypePinned;
@@ -1622,20 +1620,20 @@ HIP_TEST_CASE(Unit_hipMemSetAccessHost_devicealloc) {
   accHost.flags = hipMemAccessFlagsProtReadWrite;
   accHost.location.type = hipMemLocationTypeHost;
 
-  if (hostAccessSupported) {
-    HIP_CHECK(hipMemSetAccess(addr, mapSize, &accHost, 1));
-    auto* hostPtr = static_cast<int*>(addr);
-    for (size_t i = 0; i < N; ++i) {
-      hostPtr[i] = static_cast<int>(i);
-    }
-  } else {
-    HIP_CHECK_ERROR(hipMemSetAccess(addr, mapSize, &accHost, 1), hipErrorNotSupported);
-    consumeLastError();
-
-    unsigned long long flags = hipMemAccessFlagsProtReadWrite;
-    HIP_CHECK(hipMemGetAccess(&flags, &prop.location, addr));
-    REQUIRE(flags == hipMemAccessFlagsProtNone);
+#if HT_AMD
+  HIP_CHECK(hipMemSetAccess(addr, mapSize, &accHost, 1));
+  auto* hostPtr = static_cast<int*>(addr);
+  for (size_t i = 0; i < N; ++i) {
+    hostPtr[i] = static_cast<int>(i);
   }
+#else
+  HIP_CHECK_ERROR(hipMemSetAccess(addr, mapSize, &accHost, 1), hipErrorNotSupported);
+  consumeLastError();
+
+  unsigned long long flags = hipMemAccessFlagsProtReadWrite;
+  HIP_CHECK(hipMemGetAccess(&flags, &prop.location, addr));
+  REQUIRE(flags == hipMemAccessFlagsProtNone);
+#endif  // HT_AMD
 
   HIP_CHECK(hipMemUnmap(addr, mapSize));
   HIP_CHECK(hipMemAddressFree(addr, mapSize));

@@ -13,8 +13,8 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 
 | Tier | Cases | Tagged | Missing `@asserts` |
 |---|---:|---:|---:|
-| `contract` | 662 | 662 | 0 |
-| **total** | **662** | **662** | **0** |
+| `contract` | 663 | 663 | 0 |
+| **total** | **663** | **663** | **0** |
 
 ## Tier: `contract`
 
@@ -1259,15 +1259,16 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_Transfer_HipMemcpy_InvalidDirection_ReturnsInvalidMemcpyDirection` | hipMemcpy | an invalid memcpy kind is rejected with hipErrorInvalidMemcpyDirection |
 | `Contract_Transfer_HipMemcpy_ZeroBytes_Succeeds` | hipMemcpy | a zero-byte copy succeeds and leaves the destination unmodified |
 
-### `vmm` (5 cases)
+### `vmm` (6 cases)
 
 | Case | API | Asserts |
 |---|---|---|
 | `Contract_Vmm_HipMemAddressReserve_Free_Succeeds` | hipMemAddressReserve | reserving a virtual address range yields a non-null address that frees cleanly |
-| `Contract_Vmm_HipMemCreate_ReleaseAllocationHandle_SucceedsWhenSupported` | hipMemCreate | supported allocations succeed and unsupported host locations return hipErrorNotSupported |
+| `Contract_Vmm_HipMemCreate_HostAllocation_SucceedsWhenSupported` | hipMemCreate | host allocations succeed if supported, else return hipErrorNotSupported |
+| `Contract_Vmm_HipMemCreate_ReleaseAllocationHandle_SucceedsWhenSupported` | hipMemCreate | creating then releasing a physical allocation handle succeeds when supported |
 | `Contract_Vmm_HipMemGetAllocationGranularity_Default_ReturnsPositiveValue` | hipMemGetAllocationGranularity | reports a positive minimum allocation granularity when VMM is supported |
 | `Contract_Vmm_HipMemMap_MapUnmap_SucceedsWhenSupported` | hipMemMap | mapping a handle into a reserved address range succeeds and unmaps cleanly when supported |
-| `Contract_Vmm_HipMemSetAccess_Default_AllowsRoundTripWhenSupported` | hipMemSetAccess | unsupported host access leaves device permissions unchanged and a device grant allows a round trip |
+| `Contract_Vmm_HipMemSetAccess_Default_AllowsRoundTripWhenSupported` | hipMemSetAccess | granting read-write access to mapped VMM memory allows a host round-trip through it |
 
 ### `vmm_handle` (6 cases)
 
