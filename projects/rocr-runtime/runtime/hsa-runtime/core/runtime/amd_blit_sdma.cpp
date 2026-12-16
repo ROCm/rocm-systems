@@ -2094,8 +2094,11 @@ void BlitSdma<useGCR, scopeFields>::UpdateWriteAndDoorbellRegister(uint64_t curr
       }
 
       // The SDMA packets must be visible to the engine before the write
-      // pointer that covers them.
+      // pointer that covers them. x86 orders these stores in hardware;
+      // weakly-ordered CPUs need the explicit fence.
+#if !defined(_MSC_VER) && !defined(__x86_64__) && !defined(__i386__)
       store_fence();
+#endif
 
       // Update write pointer and doorbell register.
       *queue_wptr_ = new_index;
@@ -2103,9 +2106,11 @@ void BlitSdma<useGCR, scopeFields>::UpdateWriteAndDoorbellRegister(uint64_t curr
       // The packets and the write pointer are stores to normal memory; the
       // doorbell is a store to device memory. Release semantics alone do not
       // order the two on every CPU (a release fence is lwsync on POWER), so
-      // fence explicitly. On x86 the uncached doorbell store already orders
-      // earlier stores, so this sfence is redundant there but cheap.
+      // fence explicitly on weakly-ordered CPUs. On x86 the uncached doorbell
+      // store already orders earlier stores, so no fence is needed there.
+#if !defined(_MSC_VER) && !defined(__x86_64__) && !defined(__i386__)
       store_fence();
+#endif
 
       // Atomic write to prevent TSAN race when multiple threads ring doorbell
       atomic::Store(queue_doorbell_, new_index, std::memory_order_release);
