@@ -4441,6 +4441,55 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 register_observer_abi_test $<TARGET_FILE:rocjitsu_embed>
                 $<TARGET_FILE:register_observer_probe>
         )
+
+        # Model a plugin that resolves register-read observers from the
+        # embedding image. Its DT_NEEDED edge reproduces the loader cycle that
+        # explicit-host plugin ownership must break before dlclose.
+        add_library(
+            register_reader_plugin
+            MODULE
+            register_reader_plugin_test.cpp
+        )
+        set_target_properties(
+            register_reader_plugin
+            PROPERTIES OUTPUT_NAME rocjitsu_plugin_register-reader
+        )
+        target_link_libraries(
+            register_reader_plugin
+            PRIVATE
+                rocjitsu_embed
+                util
+                simdojo_headers
+                rj_arith_headers
+                rocjitsu_host_arrays
+        )
+        rj_configure_target(register_reader_plugin LIB)
+
+        add_executable(
+            vm_embedding_plugin_lifecycle_test
+            vm_embedding_plugin_lifecycle_test.cpp
+        )
+        target_link_libraries(
+            vm_embedding_plugin_lifecycle_test
+            PRIVATE ${CMAKE_DL_LIBS}
+        )
+        target_include_directories(
+            vm_embedding_plugin_lifecycle_test
+            PRIVATE ${PROJECT_SOURCE_DIR}/lib/rocjitsu/include
+        )
+        rj_configure_target(vm_embedding_plugin_lifecycle_test TEST)
+        add_dependencies(
+            vm_embedding_plugin_lifecycle_test
+            register_reader_plugin
+            rocjitsu_embed
+        )
+        add_test(
+            NAME VmEmbeddingApi.RegisterReaderPluginLifecycle
+            COMMAND
+                vm_embedding_plugin_lifecycle_test $<TARGET_FILE:rocjitsu_embed>
+                $<TARGET_FILE:register_reader_plugin>
+                ${CMAKE_CURRENT_SOURCE_DIR}/race-detector/race_test_config.json
+        )
     endif()
 
     # Compile as C and link only the shared library's public ABI.

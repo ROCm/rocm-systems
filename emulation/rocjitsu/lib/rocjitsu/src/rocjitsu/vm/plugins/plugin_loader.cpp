@@ -96,20 +96,9 @@ std::string existing_plugin_path(const std::filesystem::path &candidate) {
 
 using PluginLibrary = std::shared_ptr<void>;
 
+#if !defined(RJ_DISABLE_INTERPOSER)
 class PluginLibraryTable {
 public:
-  ~PluginLibraryTable() {
-    std::vector<PluginLibrary> libraries;
-    {
-      std::lock_guard lock(mutex_);
-      libraries.swap(libraries_);
-    }
-    // Plugin finalizers run outside the table lock and in reverse load order.
-    for (auto iterator = libraries.rbegin(); iterator != libraries.rend(); ++iterator) {
-      iterator->reset();
-    }
-  }
-
   void retain(const PluginLibrary &library) {
     std::lock_guard lock(mutex_);
     libraries_.push_back(library);
@@ -123,18 +112,12 @@ private:
 };
 
 PluginLibraryTable &plugin_libraries() {
-#if defined(RJ_DISABLE_INTERPOSER)
-  // Explicit hosts destroy every VM before unloading the embedding library, so
-  // the table can close its references during library finalization.
-  static PluginLibraryTable table;
-  return table;
-#else
   // Runtime finalizers can retain plugin objects beyond DSO finalization. Keep
   // their code mapped through process teardown.
   static auto *table = new PluginLibraryTable();
   return *table;
-#endif
 }
+#endif
 
 struct PluginLoadResult {
   int count = 0;
@@ -316,10 +299,13 @@ bool load_one(const std::string &name, const flexbuffers::Reference &user_cfg,
     return false;
   }
 
-  // Only publication of the owning reference is shared. Plugin construction,
-  // group mutation, callbacks, and eventual dlclose finalizers stay outside
-  // the table lock.
+  // Explicit hosts release the final library reference with the owning plugin,
+  // before unloading the embedding image on the same thread. A preloaded image
+  // can have process finalizers retain plugin objects after DSO finalization,
+  // so only that policy keeps an additional process-lifetime reference.
+#if !defined(RJ_DISABLE_INTERPOSER)
   plugin_libraries().retain(library);
+#endif
   util::Logger::plugins("plugin '", name, "' loaded");
   return true;
 }
