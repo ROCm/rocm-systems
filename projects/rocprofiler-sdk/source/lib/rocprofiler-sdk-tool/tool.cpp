@@ -1971,21 +1971,25 @@ att_shader_data_callback(rocprofiler_thread_trace_shader_data_t shader_data,
 
     // --att-remap traces one replay pass at a time through a device thread trace context, so the
     // trace belongs to the pass the agent is tracing.
-    const auto replay =
-        tool::att_remap::enabled() ? tool::att_remap::traced_pass_on(agent) : std::nullopt;
-    if(replay) dispatch_id = replay->dispatch_id;
-    const auto replay_pass = replay ? std::optional<uint64_t>{replay->pass} : std::nullopt;
+    auto replay = std::optional<tool::att_remap::traced_pass>{};
+    if(tool::att_remap::enabled()) replay = tool::att_remap::traced_pass_on(agent);
+    uint64_t replay_pass = 0;
     // The decoder reads the shader engine from the last two '_'-separated fields, so the replay
     // pass goes before them.
     filename << agent.handle;
-    if(replay_pass) filename << fmt::format("_pass_{}", *replay_pass);
+    if(replay)
+    {
+        dispatch_id = replay->dispatch_id;
+        replay_pass = replay->pass;
+        filename << fmt::format("_pass_{}", replay_pass);
+    }
     filename << fmt::format("_shader_engine_{}_{}", se_id, dispatch_id);
 
     auto        output_stream   = get_output_stream(tool::get_config(), filename.str(), ".att");
     std::string output_filename = get_output_filename(tool::get_config(), filename.str(), ".att");
 
     output_stream.stream->write(reinterpret_cast<char*>(shader_data.data), shader_data.data_size);
-    auto key = tool::att_dispatch_agent_key_t{dispatch_id, agent.handle, replay_pass.value_or(0)};
+    auto key = tool::att_dispatch_agent_key_t{dispatch_id, agent.handle, replay_pass};
     tool_metadata->att_filenames[key].emplace_back(output_filename);
     if(replay)
     {
@@ -4625,7 +4629,8 @@ generate_output(cleanup_mode _cleanup_mode, bool skip_output = false)
                                       {"replay_pass", replay_pass},
                                       {"target_cu", target_cu},
                                       {"simd_select", simd_select},
-                                      {"shader_engine_mask", shader_engine_mask}} << '\n';
+                                      {"shader_engine_mask", shader_engine_mask}}
+                    << '\n';
             }
         }
     }

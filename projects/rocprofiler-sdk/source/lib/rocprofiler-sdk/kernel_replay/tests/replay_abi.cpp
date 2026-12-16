@@ -176,9 +176,8 @@ TEST(kernel_replay_abi, members_do_not_overlap_and_fit)
     EXPECT_GE(
         offsetof(replay_data_t, replay_options),
         offsetof(replay_data_t, replay_stop_context) + sizeof(replay_data_t{}.replay_stop_context));
-    EXPECT_GE(
-        offsetof(replay_data_t, app_dispatch),
-        offsetof(replay_data_t, replay_options) + sizeof(replay_data_t{}.replay_options));
+    EXPECT_GE(offsetof(replay_data_t, app_dispatch),
+              offsetof(replay_data_t, replay_options) + sizeof(replay_data_t{}.replay_options));
     EXPECT_GE(offsetof(replay_data_t, replay_set_dispatch),
               offsetof(replay_data_t, app_dispatch) + sizeof(replay_data_t{}.app_dispatch));
     EXPECT_GE(

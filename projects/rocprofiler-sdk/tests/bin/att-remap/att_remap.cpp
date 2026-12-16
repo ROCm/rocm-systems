@@ -50,10 +50,9 @@ constexpr int block_size = 256;
 #if __has_attribute(no_cluster)
 __attribute__((no_cluster))
 #endif
-__global__
-__launch_bounds__(block_size) void tiled_k_loop(const float* __restrict__ in,
-                                                float* __restrict__ out,
-                                                int ktiles)
+__global__ __launch_bounds__(block_size) void tiled_k_loop(const float* __restrict__ in,
+                                                           float* __restrict__ out,
+                                                           int ktiles)
 {
     __shared__ float tile[block_size];
     const int        row = static_cast<int>(blockIdx.x);

@@ -63,11 +63,11 @@ typedef rocprofiler_status_t (*rocprofiler_kernel_replay_context_cb_t)(
  */
 typedef enum rocprofiler_kernel_replay_option_flag_t
 {
-    ROCPROFILER_KERNEL_REPLAY_OPTION_NONE                   = 0,         ///< The SDK's defaults
-    ROCPROFILER_KERNEL_REPLAY_OPTION_SNAPSHOT_DEVICE        = (1 << 0),  ///< Device memory
-    ROCPROFILER_KERNEL_REPLAY_OPTION_SNAPSHOT_HOST_PINNED   = (1 << 1),  ///< Pinned host memory
-    ROCPROFILER_KERNEL_REPLAY_OPTION_SNAPSHOT_HOST_PAGEABLE = (1 << 2),  ///< Not supported yet
-    ROCPROFILER_KERNEL_REPLAY_OPTION_SNAPSHOT_DISK          = (1 << 3),  ///< Not supported yet
+    ROCPROFILER_KERNEL_REPLAY_OPTION_NONE                      = 0,         ///< The SDK's defaults
+    ROCPROFILER_KERNEL_REPLAY_OPTION_SNAPSHOT_DEVICE           = (1 << 0),  ///< Device memory
+    ROCPROFILER_KERNEL_REPLAY_OPTION_SNAPSHOT_HOST_PINNED      = (1 << 1),  ///< Pinned host memory
+    ROCPROFILER_KERNEL_REPLAY_OPTION_SNAPSHOT_HOST_PAGEABLE    = (1 << 2),  ///< Not supported yet
+    ROCPROFILER_KERNEL_REPLAY_OPTION_SNAPSHOT_DISK             = (1 << 3),  ///< Not supported yet
     ROCPROFILER_KERNEL_REPLAY_OPTION_RESTORE_BEFORE_PASS_ENTER = (1 << 4),
 } rocprofiler_kernel_replay_option_flag_t;
 
@@ -93,12 +93,12 @@ typedef enum rocprofiler_kernel_replay_option_flag_t
  * @ref ROCPROFILER_KERNEL_REPLAY_OPTION_SNAPSHOT_DISK name pageable host memory and a file on disk.
  * This SDK cannot keep a snapshot in either yet, so options that set one of them are not honored.
  *
- * With snapshot flags set, the SDK sets no limit of its own on how much of that memory the snapshot uses,
- * beyond the device reserve above. It frees that memory when the replay ends, including memory it
- * kept there from earlier replays, so a tool that switches flags between dispatches makes it
- * allocate again. A replay limited to pinned host memory also frees device memory kept by earlier
- * replays. If the snapshot does not fit in the memory allowed, the dispatch is not replayed: it
- * runs once, as when @c replay_pass_count returns 1.
+ * With snapshot flags set, the SDK sets no limit of its own on how much of that memory the snapshot
+ * uses, beyond the device reserve above. It frees that memory when the replay ends, including
+ * memory it kept there from earlier replays, so a tool that switches flags between dispatches makes
+ * it allocate again. A replay limited to pinned host memory also frees device memory kept by
+ * earlier replays. If the snapshot does not fit in the memory allowed, the dispatch is not
+ * replayed: it runs once, as when @c replay_pass_count returns 1.
  *
  * @ref ROCPROFILER_KERNEL_REPLAY_OPTION_RESTORE_BEFORE_PASS_ENTER waits for the restore
  * between passes to finish before calling PASS @ref ROCPROFILER_CALLBACK_PHASE_ENTER. Set it
