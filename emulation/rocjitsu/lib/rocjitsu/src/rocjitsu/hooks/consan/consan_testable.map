@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-# Test-only variant: production lifecycle interfaces plus counter inspection.
+# Test-only variant: production lifecycle interfaces plus test hooks.
 {
   global:
     OnLoad;
@@ -9,6 +9,7 @@
     rj_consan_drain;
     rj_consan_finish;
     rj_consan_get_statistics;
+    rj_consan_set_before_snapshot;
   local:
     *;
 };
