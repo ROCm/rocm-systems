@@ -1313,9 +1313,10 @@ protected:
   }
 };
 
-// bf16 flat one-shot AllReduce at 1 KiB to 256 KiB: fp32 accumulation, one round, bit-identical on every rank.
+// bf16 AllReduce from 1 KiB to 256 KiB (flat one-shot) and at 5 MiB (host-copied tree): fp32 accumulation, one
+// round, bit-identical on every rank.
 TEST_F(DdaIpcMPI_Numerics, AllReduceBf16) {
-  for (size_t count : {size_t{512}, size_t{2048}, size_t{16384}, size_t{131072}}) {
+  for (size_t count : {size_t{512}, size_t{2048}, size_t{16384}, size_t{131072}, size_t{2621440}}) {
     for (bool inPlace : {false, true}) {
       checkReduce(ncclFuncAllReduce, ncclBfloat16, count, inPlace);
       if (HasFailure() || IsSkipped()) {
@@ -1325,9 +1326,10 @@ TEST_F(DdaIpcMPI_Numerics, AllReduceBf16) {
   }
 }
 
-// bf16 ReduceScatter totals of 1 KiB to 512 KiB.
+// bf16 ReduceScatter totals of 1 KiB to 512 KiB (kernel staging) and 8 MiB (1 MiB shards, host pre-copy).
 TEST_F(DdaIpcMPI_Numerics, ReduceScatterBf16) {
-  for (size_t count : {size_t{64}, size_t{256}, size_t{2048}, size_t{4096}, size_t{16384}, size_t{32768}}) {
+  for (size_t count :
+       {size_t{64}, size_t{256}, size_t{2048}, size_t{4096}, size_t{16384}, size_t{32768}, size_t{524288}}) {
     for (bool inPlace : {false, true}) {
       checkReduce(ncclFuncReduceScatter, ncclBfloat16, count, inPlace);
       if (HasFailure() || IsSkipped()) {

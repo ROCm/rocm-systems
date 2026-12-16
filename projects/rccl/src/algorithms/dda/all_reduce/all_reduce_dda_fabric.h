@@ -44,7 +44,8 @@ __launch_bounds__(512)
   // pattern=2: full reduce into recvbuff (one-shot). The unified helper folds
   // nRanks to NRANKS_CT (full unroll) when specialized, else uses the runtime
   // nRanks with an 8-wide partial unroll.
-  reduceScatter<T, NRANKS_CT, hasAcc>(ipcbuffs, recvbuff, acc, selfRank, nRanks, idxStart, idxEnd, idxStride, 2);
+  reduceScatter<T, NRANKS_CT, hasAcc, /*kBatchPeers=*/(NRANKS_CT > 0)>(ipcbuffs, recvbuff, acc, selfRank, nRanks,
+                                                                       idxStart, idxEnd, idxStride, 2);
 
   barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, false /* hasSubsequentMemAccess */>();
 }
@@ -72,8 +73,8 @@ __launch_bounds__(512)
   // Two-shot: reduce-scatter this rank's shard, then all-gather. The unified
   // helpers fold nRanks to NRANKS_CT (full unroll) when specialized, else use
   // the runtime nRanks with an 8-wide partial unroll.
-  reduceScatter<T, NRANKS_CT, hasAcc>(ipcbuffs, ipcbuffs[selfRank], acc, selfRank, nRanks, idxStart, idxEnd, idxStride,
-                                      1);
+  reduceScatter<T, NRANKS_CT, hasAcc, /*kBatchPeers=*/(NRANKS_CT > 0)>(ipcbuffs, ipcbuffs[selfRank], acc, selfRank,
+                                                                       nRanks, idxStart, idxEnd, idxStride, 1);
 
   barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>();
 
