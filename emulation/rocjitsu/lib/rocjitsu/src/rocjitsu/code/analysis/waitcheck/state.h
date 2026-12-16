@@ -47,16 +47,21 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/vgpr_msb.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "util/intrusive_shared_ptr.h"
 
 #include <array>
 #include <bitset>
+#include <compare>
 #include <cstdint>
+#include <iterator>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace rocjitsu::waitcheck_detail {
@@ -88,13 +93,13 @@ struct PartialRegisterAccess {
   uint8_t mask = kVgprFull32Mask;
 };
 
-/// A possibly outstanding operation on one wait counter, identified by its static
-/// instruction location, event kind, register payload and hazard-check flags.
-/// One instruction can have multiple counter facets. regs describes the affected
-/// physical registers. Age and path coverage are dataflow facts, excluded from
-/// static identity. PendingState stores events sorted by that identity, with at
-/// most one event for each identity per counter.
-struct PendingEvent {
+// Pending states are private to one analysis thread. Copies share immutable
+// payloads and diagnostics own any text returned to the caller.
+template <typename T>
+using EventStorage = util::IntrusiveSharedPtr<util::RefCountedNonAtomic<const T>>;
+
+/// All operand details are fixed at issue and participate in event identity.
+struct EventOperands {
   RegisterSet regs;
   // An allocation alias or block mask may capture only some of regs.
   // Zero means all are eligible to witness implicit VMEM ordering.
@@ -112,6 +117,107 @@ struct PendingEvent {
   uint8_t partial_reg_mask = kVgprFull32Mask;
   std::optional<RegisterRef> special_reg;
   std::optional<int64_t> barrier_id;
+
+  bool operator==(const EventOperands &) const = default;
+};
+
+/// Retain one set of operand details across all copies of an event and
+/// reserve no storage when all fields have their default values.
+class EventRegisters {
+public:
+  EventRegisters() = default;
+  explicit EventRegisters(const EventOperands &operands) {
+    if (operands != empty_) {
+      operands_ = EventStorage<EventOperands>::make(operands);
+    }
+  }
+
+  [[nodiscard]] const EventOperands &operands() const {
+    return operands_ ? operands_->value : empty_;
+  }
+  [[nodiscard]] const RegisterSet &get() const { return operands().regs; }
+  [[nodiscard]] bool none() const { return get().none(); }
+  [[nodiscard]] bool contains(RegisterRef reg) const { return get().contains(reg); }
+  [[nodiscard]] bool may_overlap(const RegisterSet &regs) const {
+    if (!operands_) {
+      return false;
+    }
+    // Mask operands can overlap through implicit VCC or EXEC accesses. All
+    // other conflicts require a shared register before any subregister checks.
+    const auto &pending = operands_->value;
+    return pending.vcc_halves || pending.exec_halves || pending.regs.intersects(regs);
+  }
+
+  void expand(RegisterRef reg) {
+    auto extended = operands();
+    extended.regs.expand(reg);
+    *this = EventRegisters(extended);
+  }
+
+  bool operator==(const EventRegisters &other) const {
+    return operands_ == other.operands_ || operands() == other.operands();
+  }
+
+private:
+  inline static const EventOperands empty_{};
+  EventStorage<EventOperands> operands_;
+};
+
+/// CFG instructions outlive all analysis states derived from them. Defer
+/// formatting these witnesses until needed. Streams decode into temporary
+/// instructions, so retain their text across state copies instead.
+class ProducerText {
+public:
+  using Formatter = std::string (*)(const Instruction &);
+
+  ProducerText() = default;
+  ProducerText(const Instruction &inst, Formatter format)
+      : source_(EventStorage<Source>::make(&inst, format, std::nullopt)) {}
+  ProducerText(std::string text)
+      : source_(EventStorage<Source>::make(nullptr, nullptr, std::move(text))) {}
+  ProducerText(const char *text) : ProducerText(std::string(text)) {}
+
+  [[nodiscard]] const std::string &str() const {
+    if (!source_) {
+      static const std::string empty;
+      return empty;
+    }
+    const auto &source = source_->value;
+    if (!source.text) {
+      // Scheduling checks on different paths can consult the same witness.
+      source.text = source.format(*source.inst);
+    }
+    return *source.text;
+  }
+
+  std::strong_ordering operator<=>(const ProducerText &other) const {
+    if (source_ == other.source_ || (source_ && other.source_ && source_->value.inst &&
+                                     source_->value.inst == other.source_->value.inst &&
+                                     source_->value.format == other.source_->value.format)) {
+      return std::strong_ordering::equal;
+    }
+    return str() <=> other.str();
+  }
+  bool operator==(const ProducerText &other) const { return (*this <=> other) == 0; }
+
+private:
+  struct Source {
+    const Instruction *inst;
+    Formatter format;
+    mutable std::optional<std::string> text;
+  };
+  EventStorage<Source> source_;
+};
+
+/// A possibly outstanding operation on one wait counter, identified by its static
+/// instruction location, event kind, register payload and hazard-check flags.
+/// One instruction can have multiple counter facets. regs describes the affected
+/// physical registers. Age and path coverage are dataflow facts, excluded from
+/// static identity. PendingState stores events sorted by that identity, with at
+/// most one event for each identity per counter.
+template <typename Registers, typename Section, typename Text> struct BasicPendingEvent {
+  Registers regs;
+  [[nodiscard]] const EventOperands &operands() const { return regs.operands(); }
   // A newly issued event is pending on every path reaching that instruction.
   // Joins clear this must fact when any incoming path lacks the event. It is
   // state information, not part of the static event identity.
@@ -119,6 +225,11 @@ struct PendingEvent {
   // If this GFX11 LDS result or expert memory-source read is pending,
   // its issuing EXEC was nonempty until the mask is overwritten.
   bool implies_active_exec = false;
+  // For an XCNT or dedicated VM_VSRC store source, guaranteed younger primary FIFO credits.
+  // A CDNA5 FLAT translation has two possible completion FIFOs. Track
+  // their ages independently, with kNoPendingEventAge for a completed route.
+  uint8_t min_younger_primary = 0;
+  uint8_t min_younger_ds = 0;
   // GFX10 scalar sources can retire when the same primary operation completes.
   // A generic FLAT load also requires its matching LGKM position.
   WaitEventKind gfx10_vmem_primary = WaitEventKind::Unknown;
@@ -128,6 +239,8 @@ struct PendingEvent {
   bool crossed_exec_expansion = false;
   // Every outstanding tensor store represented here disabled the LDS atomic arrival.
   bool tensor_store_reads_lds_only = false;
+  // Every async transfer represented here issued without an active lane.
+  bool async_exec_empty = false;
   // While this source is still live, a younger active same-FIFO source
   // cannot have completed its primary operation before reading its operands.
   uint8_t younger_source_primaries = 0;
@@ -137,10 +250,10 @@ struct PendingEvent {
   // A synthetic witness from the CDNA5 TRANS issue window is independent
   // of expert scheduling and takes no VA completion queue position.
   bool partial_trans_write = false;
-  std::string section_name;
+  Section section_name;
   uint64_t section_offset = 0;
   uint64_t file_offset = 0;
-  std::string instruction;
+  Text instruction;
   WaitEventKind kind = WaitEventKind::Unknown;
   // Lower bound on younger requests issued on this counter, independent of the
   // event's canonical vector position. Matching events join by minimum. Use the
@@ -148,12 +261,10 @@ struct PendingEvent {
   uint32_t min_younger = 0;
   WaitCounterKind counter = WaitCounterKind::Load;
   bool vmem_atomic = false;
+  bool point_sample_accel = false;
   bool check_memory_order = false;
   bool check_program_end = false;
   bool check_counter_parity_order = false;
-  // For an XCNT or dedicated VM_VSRC store source, guaranteed younger primary FIFO credits.
-  // For FLAT, count only same-family credits guaranteed on both possible routes.
-  uint8_t min_younger_primary = 0;
   // Core progress past this window proves a CDNA5 WMMA complete.
   // Earlier TRANS/DP events can inherit the window of a later ordered WMMA.
   uint8_t wmma_wait_states = 0;
@@ -162,20 +273,26 @@ struct PendingEvent {
   uint8_t min_younger_core = 0;
   DenseWmmaOperands wmma_operands;
 
-  bool operator==(const PendingEvent &) const = default;
+  bool operator==(const BasicPendingEvent &) const = default;
 };
+
+// The stream or CFG section label and the analyzer's post-wait label outlive
+// all states in that analysis. Diagnostics copy the label before returning.
+using PendingEvent = BasicPendingEvent<EventRegisters, std::string_view, ProducerText>;
 
 /// A representative instruction location used to explain a scheduling hazard.
 /// Joins can retain either incoming witness for the same hazard; the chosen
 /// location affects diagnostics, not the hazard's completion guarantee.
-struct SgprHazardProducer {
-  std::string section_name;
+template <typename Section, typename Text> struct BasicSgprHazardProducer {
+  Section section_name;
   uint64_t section_offset = 0;
   uint64_t file_offset = 0;
-  std::string instruction;
+  Text instruction;
 
-  auto operator<=>(const SgprHazardProducer &) const = default;
+  auto operator<=>(const BasicSgprHazardProducer &) const = default;
 };
+
+using SgprHazardProducer = BasicSgprHazardProducer<std::string_view, ProducerText>;
 
 constexpr uint8_t kSgprHazardSalu = 1u << 0u;
 constexpr uint8_t kSgprHazardValu = 1u << 1u;
@@ -296,6 +413,68 @@ struct GprIndexState {
   bool operator==(const GprIndexState &) const = default;
 };
 
+/// Snapshots retained at block boundaries or waits can share each unchanged counter's
+/// sorted events. Mutable vectors remain private to the working state.
+class PendingQueues {
+  using Events = std::vector<PendingEvent>;
+  std::array<Events, kCounterCount> owned_;
+  std::array<EventStorage<Events>, kCounterCount> shared_;
+
+public:
+  size_t size() const { return owned_.size(); }
+
+  const Events &operator[](size_t i) const { return shared_[i] ? shared_[i]->value : owned_[i]; }
+
+  // Mutable access always returns private storage. Only freeze() publishes it.
+  Events &operator[](size_t i) {
+    if (shared_[i]) {
+      owned_[i] = shared_[i]->value;
+      shared_[i].reset();
+    }
+    return owned_[i];
+  }
+
+  auto all() const {
+    return std::views::iota(size_t{0}, size()) |
+           std::views::transform([this](size_t i) -> const Events & { return (*this)[i]; });
+  }
+
+  bool operator==(const PendingQueues &other) const {
+    for (size_t i = 0; i < size(); ++i) {
+      const auto &lhs = (*this)[i];
+      const auto &rhs = other[i];
+      if (&lhs != &rhs && lhs != rhs) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Keep an immutable snapshot. For block accounting return the capacity
+  /// retained by independent vectors, including storage cleared by waits.
+  /// An untouched shared queue would have been copied with no spare capacity.
+  size_t freeze() {
+    size_t count = 0;
+    for (size_t i = 0; i < size(); ++i) {
+      if (shared_[i]) {
+        count += shared_[i]->value.size();
+        continue;
+      }
+      auto &events = owned_[i];
+      count += events.capacity();
+      if (events.size() != events.capacity()) {
+        // libstdc++ may ignore shrink_to_fit in builds without exceptions.
+        events =
+            Events(std::make_move_iterator(events.begin()), std::make_move_iterator(events.end()));
+      }
+      if (!events.empty()) {
+        shared_[i] = EventStorage<Events>::make(std::move(events));
+      }
+    }
+    return count;
+  }
+};
+
 /// Dataflow facts at an instruction or block boundary on an initialized path.
 /// Counter-indexed events/ages and auxiliary hazards describe possible pending
 /// work; readiness, progress and known modes describe guarantees. The default
@@ -304,7 +483,7 @@ struct GprIndexState {
 struct PendingState {
   // Vectors stay sorted by static event identity so CFG equality is stable.
   // min_younger, rather than vector position, represents hardware issue order.
-  std::array<std::vector<PendingEvent>, kCounterCount> pending;
+  PendingQueues pending;
   // LLVM keeps the newest score for every hardware-event kind, including
   // counter-only operations with no register or ordering payload.  Their
   // presence determines whether a counter may retire out of order.  Store the
@@ -322,6 +501,8 @@ struct PendingState {
   GprIndexState gpr_index;
   ScalarOffsetValues m0;
   std::unordered_map<uint16_t, ScalarOffsetValues> sgpr_offsets;
+  /// Ordinary scalar registers holding the high word of SRC_PRIVATE_BASE.
+  std::bitset<amdgpu::kVccSelectorFirst> private_hi;
   std::optional<bool> prefetch_enabled;
   std::optional<bool> vector_skip = false;
   bool expert_exec_empty = false; ///< All lanes are known inactive for expert memory sources.
@@ -377,13 +558,12 @@ struct WaitcheckStateOps : WaitcheckTarget {
   static void age_events(PendingState &state, const PendingEvent &event, rocjitsu::IsaFamily arch,
                          uint32_t maximum_wait, uint32_t units = 1,
                          bool expanded_source_issues = false, bool results_allocated = true,
-                         bool ordered_xdl = false);
+                         bool ordered_xdl = false, bool ordered_vmcnt = false);
 
   [[nodiscard]] static bool is_completion_counter(WaitCounterKind counter);
-  [[nodiscard]] static std::optional<uint32_t> guaranteed_issue_order(WaitCounterKind counter,
-                                                                      WaitEventKind kind,
-                                                                      rocjitsu::IsaFamily arch,
-                                                                      bool exec_nonzero);
+  [[nodiscard]] static std::optional<uint32_t>
+  guaranteed_issue_order(WaitCounterKind counter, WaitEventKind kind, rocjitsu::IsaFamily arch,
+                         bool exec_nonzero, bool ordered_vmcnt = false);
   static void apply_admission(PendingState &state, const Instruction &inst,
                               std::span<const ClassifiedEvent> events, rocjitsu::IsaFamily arch,
                               bool after_source_reads);
@@ -392,8 +572,6 @@ struct WaitcheckStateOps : WaitcheckTarget {
                                         rocjitsu::IsaFamily arch);
 
   [[nodiscard]] static bool same_event_identity(const PendingEvent &lhs, const PendingEvent &rhs);
-
-  [[nodiscard]] static bool register_set_less(const RegisterSet &lhs, const RegisterSet &rhs);
 
   [[nodiscard]] static bool event_identity_less(const PendingEvent &lhs, const PendingEvent &rhs);
 
@@ -494,8 +672,6 @@ private:
   // hazard flags. Location, instruction and event kind identify their operation.
   [[nodiscard]] static bool same_operation(const PendingEvent &lhs, const PendingEvent &rhs);
 
-  [[nodiscard]] static auto register_ref_key(const std::optional<RegisterRef> &ref);
-
   template <typename Predicate>
   static void retire_event_kind_ages(PendingState &state, WaitCounterKind counter,
                                      Predicate belongs_to_group, uint32_t minimum_age = 0);
@@ -503,9 +679,6 @@ private:
   template <typename Predicate>
   static void apply_filtered_vm_vsrc_wait(PendingState &state, Predicate is_implied,
                                           uint32_t count);
-
-  template <typename Predicate>
-  [[nodiscard]] static bool has_xcnt_event(const PendingState &state, Predicate predicate);
 
   template <typename Predicate>
   static void retire_completed_xcnt(PendingState &state, Predicate completed);

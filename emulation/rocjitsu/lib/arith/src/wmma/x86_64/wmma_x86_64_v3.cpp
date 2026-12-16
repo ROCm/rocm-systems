@@ -81,20 +81,22 @@ template <bool Bf16, int Lanes, bool Rdna3, bool Packed, bool Saturate, bool Dir
   constexpr int Groups = wmma_groups<Lanes, Rdna3>();
   constexpr int GroupRows = 16 / Groups;
   alignas(32) float left[Groups][16][16], right[Groups][16][16];
-  const __m256i a_signs = _mm256_set1_epi32((mods & RJ_ARITH_WMMA_NEG_LO_A ? 0x8000 : 0) |
-                                            (mods & RJ_ARITH_WMMA_NEG_HI_A ? INT32_MIN : 0));
-  const __m256i b_signs = _mm256_set1_epi32((mods & RJ_ARITH_WMMA_NEG_LO_B ? 0x8000 : 0) |
-                                            (mods & RJ_ARITH_WMMA_NEG_HI_B ? INT32_MIN : 0));
+  const __m256i a_signs =
+      _mm256_set1_epi32((mods & RJ_INTERNAL_ARITH_WMMA_NEG_LO_A ? 0x8000 : 0) |
+                        (mods & RJ_INTERNAL_ARITH_WMMA_NEG_HI_A ? INT32_MIN : 0));
+  const __m256i b_signs =
+      _mm256_set1_epi32((mods & RJ_INTERNAL_ARITH_WMMA_NEG_LO_B ? 0x8000 : 0) |
+                        (mods & RJ_INTERNAL_ARITH_WMMA_NEG_HI_B ? INT32_MIN : 0));
   for (int group = 0; group < Groups; ++group) {
     decode<Bf16, Lanes, Rdna3, Packed>(left[group], a, a_signs, group);
     decode<Bf16, Lanes, Rdna3, Packed>(right[group], b, b_signs, group);
   }
 
   const __m256 keep =
-      _mm256_castsi256_ps(_mm256_set1_epi32(mods & RJ_ARITH_WMMA_ABS_C ? INT32_MAX : -1));
+      _mm256_castsi256_ps(_mm256_set1_epi32(mods & RJ_INTERNAL_ARITH_WMMA_ABS_C ? INT32_MAX : -1));
   const __m256 sign =
-      _mm256_castsi256_ps(_mm256_set1_epi32(mods & RJ_ARITH_WMMA_NEG_C ? INT32_MIN : 0));
-  const bool high_half = (mods & RJ_ARITH_WMMA_HIGH_C_D) != 0;
+      _mm256_castsi256_ps(_mm256_set1_epi32(mods & RJ_INTERNAL_ARITH_WMMA_NEG_C ? INT32_MIN : 0));
+  const bool high_half = (mods & RJ_INTERNAL_ARITH_WMMA_HIGH_C_D) != 0;
   auto apply_c_mod = [&](__m256 v) { return _mm256_xor_ps(_mm256_and_ps(v, keep), sign); };
 
   alignas(32) uint32_t result[DirectStore ? 1 : DestinationRegs][DirectStore ? 1 : Lanes];

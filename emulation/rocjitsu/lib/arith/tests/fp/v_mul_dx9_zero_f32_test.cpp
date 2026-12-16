@@ -32,10 +32,11 @@ void compute_expected(const rocjitsu::arith::test::Registers<10, Lanes> &input, 
       continue;
     }
     // DPP8 reverses each group; FI controls reads from inactive sources.
-    int source_lane = instruction_flags & RJ_ARITH_DPP8 ? (lane & ~7) + 7 - (lane & 7) : lane;
+    int source_lane =
+        instruction_flags & RJ_INTERNAL_ARITH_DPP8 ? (lane & ~7) + 7 - (lane & 7) : lane;
     uint64_t a = rocjitsu::arith::test::read_fp(input.v, source_lane, 32, 0);
-    if ((instruction_flags & RJ_ARITH_DPP8) && !(instruction_flags & RJ_ARITH_DPP_FI) &&
-        !((exec_mask >> source_lane) & 1)) {
+    if ((instruction_flags & RJ_INTERNAL_ARITH_DPP8) &&
+        !(instruction_flags & RJ_INTERNAL_ARITH_DPP_FI) && !((exec_mask >> source_lane) & 1)) {
       a = 0;
     }
     uint64_t b = rocjitsu::arith::test::read_fp(input.v + 2, lane, 32, 0);
@@ -48,7 +49,7 @@ void compute_expected(const rocjitsu::arith::test::Registers<10, Lanes> &input, 
     if (x == 0 || y == 0) {
       value = 0;
     }
-    if (instruction_flags & RJ_ARITH_ALU_CLAMP) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       value = !(value > 0) ? 0 : std::min(value, 1.0);
     }
     uint64_t expected = rocjitsu::arith::test::fp_bits(value, 32);
@@ -75,7 +76,7 @@ template <int Lanes, typename Call> void check_instruction(Call call) {
     uint32_t fp_status = 0x80000000U;
 
     int result =
-        call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v, r.v + 2, &fp_status);
+        call(flags, exec_mask, instruction_flags, r.v[aliasing_offset], r.v[0], r.v[2], &fp_status);
     r.expect_preserved(input, 0, 0);
     EXPECT_EQ(fp_status, 0x80000000U);
     EXPECT_EQ(call(flags, exec_mask, instruction_flags, nullptr, nullptr, nullptr, &fp_status),
@@ -90,10 +91,11 @@ template <int Lanes, typename Call> void check_instruction(Call call) {
   for (uint64_t cpu : cpu_levels) {
     for (uint64_t semantics : rocjitsu::arith::test::semantics_modes()) {
       for (uint64_t instruction_flags :
-           {uint64_t(0), uint64_t(RJ_ARITH_ALU_NEG_A), uint64_t(RJ_ARITH_ALU_CLAMP),
-            uint64_t(RJ_ARITH_DPP8 | (0x53977ULL << RJ_ARITH_DPP8_SELECT_SHIFT)),
-            uint64_t(RJ_ARITH_DPP8 | (0x53977ULL << RJ_ARITH_DPP8_SELECT_SHIFT) | RJ_ARITH_DPP_FI |
-                     RJ_ARITH_ALU_NEG_A)}) {
+           {uint64_t(0), uint64_t(RJ_INTERNAL_ARITH_ALU_NEG_A),
+            uint64_t(RJ_INTERNAL_ARITH_ALU_CLAMP),
+            uint64_t(RJ_INTERNAL_ARITH_DPP8 | (0x53977ULL << RJ_INTERNAL_ARITH_DPP8_SELECT_SHIFT)),
+            uint64_t(RJ_INTERNAL_ARITH_DPP8 | (0x53977ULL << RJ_INTERNAL_ARITH_DPP8_SELECT_SHIFT) |
+                     RJ_INTERNAL_ARITH_DPP_FI | RJ_INTERNAL_ARITH_ALU_NEG_A)}) {
         for (Mask exec_mask :
              {Mask(0), ~Mask(0), Mask(0xaaaaaaaaaaaaaaaaULL), Mask(1) << (Lanes - 1)}) {
           for (int aliasing_offset : {6, 0, 2}) {
@@ -103,10 +105,11 @@ template <int Lanes, typename Call> void check_instruction(Call call) {
             uint64_t flags = cpu | semantics;
             uint32_t fp_status = 0x80000000U;
 
-            int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v,
-                              r.v + 2, &fp_status);
-            ASSERT_EQ(result, RJ_ARITH_SUCCESS);
-            const bool reporting = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+            int result = call(flags, exec_mask, instruction_flags, r.v[aliasing_offset], r.v[0],
+                              r.v[2], &fp_status);
+            ASSERT_EQ(result, RJ_INTERNAL_ARITH_SUCCESS);
+            const bool reporting =
+                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
             if (reporting && exec_mask) {
               EXPECT_EQ(fp_status & 0x80000000U, 0x80000000U);
             } else {
@@ -140,9 +143,10 @@ template <typename Call> void check_zero_lanes(Call call) {
     b[lane] = others[lane % 5];
   }
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    for (uint64_t flush : {uint64_t(0), uint64_t(RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)}) {
-      for (uint64_t instruction_flags : {uint64_t(0), uint64_t(RJ_ARITH_ALU_NEG_A),
-                                         uint64_t(RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_CLAMP)}) {
+    for (uint64_t flush : {uint64_t(0), uint64_t(RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS)}) {
+      for (uint64_t instruction_flags :
+           {uint64_t(0), uint64_t(RJ_INTERNAL_ARITH_ALU_NEG_A),
+            uint64_t(RJ_INTERNAL_ARITH_ALU_NEG_B | RJ_INTERNAL_ARITH_ALU_CLAMP)}) {
         SCOPED_TRACE(::testing::Message() << cpu << '/' << flush << '/' << instruction_flags);
         uint32_t x[32], y[32], d[32];
         std::copy(a, a + 32, x);
@@ -153,24 +157,23 @@ template <typename Call> void check_zero_lanes(Call call) {
           x[7] = 0x7f800000U;
         }
         const uint32_t *ap[] = {x}, *bp[] = {y};
-        uint32_t *dp[] = {d};
         uint32_t fp_status = 0;
-        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | flush, ~0U, instruction_flags,
-                       dp, ap, bp, &fp_status),
-                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | flush, ~0U,
+                       instruction_flags, d, ap[0], bp[0], &fp_status),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 32; ++lane) {
           if (lane % 4 == 3) {
             EXPECT_EQ(d[lane], 0U) << lane;
             continue;
           }
           double value = double(std::bit_cast<float>(x[lane])) * std::bit_cast<float>(y[lane]);
-          if (instruction_flags & RJ_ARITH_ALU_NEG_A) {
+          if (instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_A) {
             value = -value;
           }
-          if (instruction_flags & RJ_ARITH_ALU_NEG_B) {
+          if (instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_B) {
             value = -value;
           }
-          if (instruction_flags & RJ_ARITH_ALU_CLAMP) {
+          if (instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) {
             value = !(value > 0) ? 0 : std::min(value, 1.0);
           }
           EXPECT_EQ(d[lane], std::bit_cast<uint32_t>(float(value))) << lane;
@@ -192,15 +195,14 @@ template <typename Call> void check_subnormal_lane(Call call) {
   a[subnormal_lane] = 0x007fffffU;
   b[subnormal_lane] = 0x40000000U;
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    for (uint64_t flush : {uint64_t(0), uint64_t(RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)}) {
+    for (uint64_t flush : {uint64_t(0), uint64_t(RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS)}) {
       SCOPED_TRACE(::testing::Message() << cpu << '/' << flush);
       uint32_t d[32];
       const uint32_t *ap[] = {a}, *bp[] = {b};
-      uint32_t *dp[] = {d};
       uint32_t fp_status = 0;
-      ASSERT_EQ(
-          call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | flush, ~0U, 0, dp, ap, bp, &fp_status),
-          RJ_ARITH_SUCCESS);
+      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | flush, ~0U, 0, d, ap[0],
+                     bp[0], &fp_status),
+                RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < 32; ++lane) {
         uint32_t expected =
             lane != subnormal_lane
@@ -218,50 +220,50 @@ template <typename Call> void check_subnormal_lane(Call call) {
 
 // Check FP32 multiplication with DX9 zero-product rules.
 TEST(FpMulDx9ZeroF32W32Gfx12, SubnormalLaneFollowsInputFlushing) {
-  check_subnormal_lane(rj_arith_v_mul_dx9_zero_f32_w32_gfx12);
+  check_subnormal_lane(rj_internal_arith_v_mul_dx9_zero_f32_w32_gfx12);
 }
 
 // Check FP32 multiplication with DX9 zero-product rules.
 TEST(FpMulDx9ZeroF32W32Gfx11, SubnormalLaneFollowsInputFlushing) {
-  check_subnormal_lane(rj_arith_v_mul_dx9_zero_f32_w32);
+  check_subnormal_lane(rj_internal_arith_v_mul_dx9_zero_f32_w32);
 }
 
 // Check FP32 multiplication with DX9 zero-product rules.
 TEST(FpMulDx9ZeroF32W32Gfx12, ZeroLanesInNormalWave) {
-  check_zero_lanes(rj_arith_v_mul_dx9_zero_f32_w32_gfx12);
+  check_zero_lanes(rj_internal_arith_v_mul_dx9_zero_f32_w32_gfx12);
 }
 
 // Check FP32 multiplication with DX9 zero-product rules.
 TEST(FpMulDx9ZeroF32W32Gfx11, ZeroLanesInNormalWave) {
-  check_zero_lanes(rj_arith_v_mul_dx9_zero_f32_w32);
+  check_zero_lanes(rj_internal_arith_v_mul_dx9_zero_f32_w32);
 }
 
 // Check FP32 multiplication with DX9 zero-product rules.
 TEST(FpMulDx9ZeroF32W32Gfx12, Arithmetic) {
-  check_instruction<32>(rj_arith_v_mul_dx9_zero_f32_w32_gfx12);
+  check_instruction<32>(rj_internal_arith_v_mul_dx9_zero_f32_w32_gfx12);
 }
 
 // Check FP32 multiplication with DX9 zero-product rules.
 TEST(FpMulDx9ZeroF32W32Gfx11, Arithmetic) {
-  check_instruction<32>(rj_arith_v_mul_dx9_zero_f32_w32);
+  check_instruction<32>(rj_internal_arith_v_mul_dx9_zero_f32_w32);
 }
 
 // Check FP32 multiplication with DX9 zero-product rules.
 TEST(FpMulDx9ZeroF32W64Gfx12, Arithmetic) {
-  check_instruction<64>(rj_arith_v_mul_dx9_zero_f32_w64_gfx12);
+  check_instruction<64>(rj_internal_arith_v_mul_dx9_zero_f32_w64_gfx12);
 }
 
 // Check FP32 multiplication with DX9 zero-product rules.
 TEST(FpMulDx9ZeroF32W64Gfx11, Arithmetic) {
-  check_instruction<64>(rj_arith_v_mul_dx9_zero_f32_w64);
+  check_instruction<64>(rj_internal_arith_v_mul_dx9_zero_f32_w64);
 }
 
 TEST(RdnaDx9Multiply, ZeroProductRetainsSelectedOperandCauses) {
   for (bool legacy : {false, true}) {
-    const auto op =
-        legacy ? rj_arith_v_mul_dx9_zero_f32_w64_gfx11 : rj_arith_v_mul_dx9_zero_f32_w64_gfx1201;
-    const uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                           (legacy ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
+    const auto op = legacy ? rj_internal_arith_v_mul_dx9_zero_f32_w64_gfx11
+                           : rj_internal_arith_v_mul_dx9_zero_f32_w64_gfx1201;
+    const uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                           (legacy ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0);
     struct Case {
       uint32_t rhs, state;
     };
@@ -271,7 +273,7 @@ TEST(RdnaDx9Multiply, ZeroProductRetainsSelectedOperandCauses) {
       const uint32_t *a = lhs, *b = input;
       uint32_t *d = input;
       uint32_t status = 0x40;
-      ASSERT_EQ(op(flags, 1ULL << 63, 0, &d, &a, &b, &status), RJ_ARITH_SUCCESS);
+      ASSERT_EQ(op(flags, 1ULL << 63, 0, d, a, b, &status), RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(input[63], 0u);
       EXPECT_EQ(status, state);
     }
@@ -284,7 +286,8 @@ template <int Lanes, typename Call> void check_dx9_storage(Call operation, bool 
   constexpr Mask last = Mask{1} << (Lanes - 1);
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (uint64_t semantics : rocjitsu::arith::test::semantics_modes()) {
-      const uint64_t flags = cpu | semantics | (pre_gfx12 ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
+      const uint64_t flags =
+          cpu | semantics | (pre_gfx12 ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0);
       SCOPED_TRACE(::testing::Message()
                    << Lanes << '/' << cpu << '/' << semantics << '/' << pre_gfx12);
       uint32_t x[Lanes]{}, y[Lanes]{}, output[Lanes]{};
@@ -294,14 +297,17 @@ template <int Lanes, typename Call> void check_dx9_storage(Call operation, bool 
       uint32_t *d = output;
       output[0] = 0xfeed1234;
       output[Lanes - 1] = 0xdeadbeef;
-      ASSERT_EQ(operation(flags, Mask{0}, 0, nullptr, nullptr, nullptr, nullptr), RJ_ARITH_SUCCESS);
-      const int null_error = operation(flags, last, 0, &d, &a, &b, nullptr);
-      const bool required = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
-      EXPECT_EQ(null_error, required ? RJ_ARITH_ERROR_INVALID_FLAGS : RJ_ARITH_SUCCESS);
+      ASSERT_EQ(operation(flags, Mask{0}, 0, nullptr, nullptr, nullptr, nullptr),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      const int null_error = operation(flags, last, 0, d, a, b, nullptr);
+      const bool required =
+          semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      EXPECT_EQ(null_error,
+                required ? RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS : RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(output[Lanes - 1], required ? 0xdeadbeefu : 0u);
       uint32_t sticky = 0x42;
       for (int repeat = 0; repeat < 2; ++repeat) {
-        ASSERT_EQ(operation(flags, last, 0, &d, &a, &b, &sticky), RJ_ARITH_SUCCESS);
+        ASSERT_EQ(operation(flags, last, 0, d, a, b, &sticky), RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(sticky, required ? 0x43u : 0x42u);
         EXPECT_EQ(output[Lanes - 1], 0u);
         EXPECT_EQ(output[0], 0xfeed1234u);
@@ -312,10 +318,10 @@ template <int Lanes, typename Call> void check_dx9_storage(Call operation, bool 
 } // namespace
 
 TEST(RdnaDx9Multiply, HistoricPublicEntriesPreserveZeroOverrideAndReportRawSignalingNan) {
-  check_dx9_storage<32>(rj_arith_v_mul_dx9_zero_f32_w32, true);
-  check_dx9_storage<64>(rj_arith_v_mul_dx9_zero_f32_w64, true);
-  check_dx9_storage<32>(rj_arith_v_mul_dx9_zero_f32_w32_gfx12, false);
-  check_dx9_storage<64>(rj_arith_v_mul_dx9_zero_f32_w64_gfx12, false);
-  check_dx9_storage<32>(rj_arith_v_dual_mul_dx9_zero_f32_w32, true);
-  check_dx9_storage<32>(rj_arith_v_dual_mul_dx9_zero_f32_w32_gfx12, false);
+  check_dx9_storage<32>(rj_internal_arith_v_mul_dx9_zero_f32_w32, true);
+  check_dx9_storage<64>(rj_internal_arith_v_mul_dx9_zero_f32_w64, true);
+  check_dx9_storage<32>(rj_internal_arith_v_mul_dx9_zero_f32_w32_gfx12, false);
+  check_dx9_storage<64>(rj_internal_arith_v_mul_dx9_zero_f32_w64_gfx12, false);
+  check_dx9_storage<32>(rj_internal_arith_v_dual_mul_dx9_zero_f32_w32, true);
+  check_dx9_storage<32>(rj_internal_arith_v_dual_mul_dx9_zero_f32_w32_gfx12, false);
 }

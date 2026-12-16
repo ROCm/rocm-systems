@@ -7,11 +7,18 @@
 #include "rocjitsu/code/consan/transfer_wait.h"
 #include "rocjitsu/code/patch/consan/local_helper.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/operand_types.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna4/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna4/machine_insts.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/operand_types.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/operand_types.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna3/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna3/machine_insts.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna3/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna3/operand_types.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/gfx12_cache_flags.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
@@ -79,7 +86,7 @@ Result validate_image_header(std::span<const uint8_t> image, const TargetProfile
 }
 
 Result validate_entry_abi(const kd::kernel_descriptor_t &descriptor, const TargetProfile &target,
-                          InputError &error) {
+                          ScopeKind scope, uint8_t code_object_abi, InputError &error) {
   constexpr uint32_t kProperties = kd::KERNEL_CODE_PROPERTY_ENABLE_SGPR_KERNARG_SEGMENT_PTR |
                                    kd::KERNEL_CODE_PROPERTY_ENABLE_WAVEFRONT_SIZE32;
   if ((descriptor.kernel_code_properties & ~kProperties) != 0) {
@@ -109,21 +116,28 @@ Result validate_entry_abi(const kd::kernel_descriptor_t &descriptor, const Targe
 
   // The shared bootstrap restores a conventional argument pointer; preload
   // and private-frame setup are outside this entry protocol.
-  if (kernarg_preload_length(descriptor) != 0 || descriptor.private_segment_fixed_size != 0 ||
-      descriptor.kernarg_size == 0) {
+  if (kernarg_preload_length(descriptor) != 0 || descriptor.private_segment_fixed_size != 0) {
     return reject(error, InputErrorCode::UnsupportedEntry,
                   "entry requires nonempty kernargs, no preload and no private frame");
   }
-  if (RJ_AMDHSA_BITS_GET(descriptor.compute_pgm_rsrc2,
-                         kd::COMPUTE_PGM_RSRC2_ENABLE_VGPR_WORKITEM_ID) != 0 ||
-      RJ_AMDHSA_BITS_GET(descriptor.compute_pgm_rsrc2,
-                         kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Y) != 0 ||
-      RJ_AMDHSA_BITS_GET(descriptor.compute_pgm_rsrc2,
-                         kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Z) != 0 ||
-      RJ_AMDHSA_BITS_GET(descriptor.compute_pgm_rsrc2,
-                         kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_INFO) != 0) {
+  const uint32_t rsrc2 = descriptor.compute_pgm_rsrc2;
+  const uint32_t workitem =
+      RJ_AMDHSA_BITS_GET(rsrc2, kd::COMPUTE_PGM_RSRC2_ENABLE_VGPR_WORKITEM_ID);
+  constexpr uint32_t kWorkgroupYZ = kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Y |
+                                    kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Z;
+  constexpr uint32_t kWorkgroupXYZ =
+      kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X | kWorkgroupYZ;
+  const bool x_only = workitem == 0 && !(rsrc2 & kWorkgroupYZ);
+  // In a complete 1D dispatch packed v0 has zero Y/Z, so the existing
+  // snapshot of lane zero gives the wave's first local X for either mode.
+  // Enabling the other workgroup IDs does not move the workgroup X input.
+  const bool lds_xyz = scope == ScopeKind::NativeLdsNoSynchronization &&
+                       code_object_abi >= ELFABIVERSION_AMDGPU_HSA_V4 &&
+                       code_object_abi <= ELFABIVERSION_AMDGPU_HSA_V6 &&
+                       (workitem == 0 || workitem == 2) && (rsrc2 & kWorkgroupXYZ) == kWorkgroupXYZ;
+  if ((rsrc2 & kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_INFO) || (!x_only && !lds_xyz)) {
     return reject(error, InputErrorCode::UnsupportedEntry,
-                  "entry supports workitem X and optional workgroup X only");
+                  "unsupported workitem or workgroup entry inputs");
   }
   return Result::success();
 }
@@ -455,7 +469,9 @@ public:
   RegisterSet defined;
   std::map<unsigned, uint32_t> pending, pointers, offsets;
 
-  void advance(const Instruction &inst, IsaFamily arch, uint32_t wave_size) {
+  void advance(const Instruction &inst, uint32_t wave_size, const TargetProfile &target) {
+    const bool cdna = publication_uses_cdna_recipe(target.id);
+    const bool rdna = target.id == 1100;
     using namespace cdna5;
     using Op = amdgpu::Operation;
     const InstDefUse effects(inst, wave_size, nullptr, UnknownVgprDefPolicy::ExpandAll);
@@ -477,7 +493,7 @@ public:
     const auto fresh_sgpr_pair = [&](uint16_t first, uint16_t last_sgpr) {
       return first % 2 == 0 && first < last_sgpr && !defined.intersects({RegClass::SGPR, first, 2});
     };
-    if (kernarg && inst.amdgpu_operation() == Op::S_LOAD_B64 &&
+    if (!rdna && kernarg && inst.amdgpu_operation() == Op::S_LOAD_B64 &&
         inst.size() == sizeof(SmemMachineInst)) {
       SmemMachineInst load;
       std::memcpy(&load, inst.raw_encoding(), sizeof(load));
@@ -489,16 +505,46 @@ public:
                                                           .soffset = OPR_SMEM_OFFSET_NULL})))
         pending[load.sdata] = load.ioffset;
     }
+    if (rdna && kernarg && inst.amdgpu_operation() == Op::S_LOAD_B64 &&
+        inst.size() == sizeof(rdna3::SmemMachineInst)) {
+      rdna3::SmemMachineInst load;
+      std::memcpy(&load, inst.raw_encoding(), sizeof(load));
+      if (load.offset < (1u << 20) && load.offset % 8 == 0 &&
+          fresh_sgpr_pair(load.sdata, rdna3::OPR_SDST_SGPR_MAX) &&
+          exact_encoding(inst, rdna3::build_smem(rdna3::kSLoadB64Smem,
+                                                 {.sdata = uint8_t(load.sdata),
+                                                  .offset = load.offset,
+                                                  .soffset = rdna3::OPR_SMEM_OFFSET_NULL})))
+        pending[load.sdata] = load.offset;
+    }
+    if (cdna && kernarg && inst.amdgpu_operation() == Op::S_LOAD_DWORDX2 &&
+        inst.size() == sizeof(cdna4::SmemMachineInst)) {
+      cdna4::SmemMachineInst load;
+      std::memcpy(&load, inst.raw_encoding(), sizeof(load));
+      if (load.offset % 8 == 0 && fresh_sgpr_pair(load.sdata, cdna4::OPR_SDST_SGPR_MAX) &&
+          exact_encoding(
+              inst,
+              cdna4::build_smem(cdna4::kSLoadDwordx2Smem,
+                                {.sdata = uint8_t(load.sdata), .imm = 1, .offset = load.offset})))
+        pending[load.sdata] = load.offset;
+    }
     if (!pending.empty()) {
-      bool drains_km = exact_encoding(inst, build_sopp(kSWaitKmcntSopp));
-      if (arch == IsaFamily::Rdna4) {
+      bool drains_kernarg = false;
+      if (cdna || rdna) {
+        drains_kernarg =
+            inst.amdgpu_operation() == Op::S_WAITCNT &&
+            amdgpu::decode_legacy_waitcnt(inst.raw_encoding()[0] & 0xffff, target.arch).lgkmcnt ==
+                0;
+      } else if (target.arch == IsaFamily::Rdna4) {
         using amdgpu::WaitCounterPolicy;
         const size_t km_index = WaitCounterPolicy::counter_index(amdgpu::WaitCounterKind::Km);
         const FailureOr<std::optional<amdgpu::WaitFields>> wait =
-            WaitCounterPolicy::explicit_wait_fields(inst, arch);
-        drains_km = wait.succeeded() && wait.value() && (*wait.value())[km_index] == 0;
+            WaitCounterPolicy::explicit_wait_fields(inst, target.arch);
+        drains_kernarg = wait.succeeded() && wait.value() && (*wait.value())[km_index] == 0;
+      } else {
+        drains_kernarg = exact_encoding(inst, build_sopp(kSWaitKmcntSopp));
       }
-      if (drains_km) {
+      if (drains_kernarg) {
         pointers.insert(pending.begin(), pending.end());
         pending.clear();
       }
@@ -509,15 +555,20 @@ public:
       if (dst && dst->cls == RegClass::VGPR && dst->index <= UINT8_MAX && lane_zero &&
           !defined.contains(*dst)) {
         const uint8_t reg = static_cast<uint8_t>(dst->index);
+        // The e32 move, shift and SOP1 EXEC move use the same field layout;
+        // CDNA3 and CDNA4 assign a different opcode to the logical shift.
         if (exact_encoding(inst,
                            build_vop1(kVMovB32Vop1, {.src0 = OPR_SSRC_POS_INT_MIN, .vdst = reg})))
           offsets[reg] = 0;
         const uint8_t shift = wave_size == 64 ? 4 : 3;
+        const uint16_t shift_op = rdna   ? rdna3::kVLshrrevB32Vop2
+                                  : cdna ? cdna4::kVLshrrevB32Vop2
+                                         : kVLshrrevB32Vop2;
         if (initial_x &&
-            exact_encoding(
-                inst, build_vop2(kVLshrrevB32Vop2, {.src0 = uint16_t(OPR_SSRC_POS_INT_MIN + shift),
-                                                    .vsrc1 = 0,
-                                                    .vdst = reg})))
+            exact_encoding(inst,
+                           build_vop2(shift_op, {.src0 = uint16_t(OPR_SSRC_POS_INT_MIN + shift),
+                                                 .vsrc1 = 0,
+                                                 .vdst = reg})))
           offsets[reg] = (2 * wave_size - 1) >> shift;
       }
     }
@@ -539,23 +590,67 @@ public:
     }
   }
 
-  bool bound(const Instruction &inst, uint32_t &argument, uint32_t &extent) const {
+  bool bound(const Instruction &inst, uint32_t &argument, uint32_t &extent, uint32_t target) const {
     using namespace cdna5;
-    if (!lane_zero || inst.size() != sizeof(VglobalMachineInst))
+    if (!lane_zero)
       return false;
-    VglobalMachineInst store;
-    std::memcpy(&store, inst.raw_encoding(), sizeof(store));
-    const auto base = pointers.find(store.saddr), index = offsets.find(store.vaddr);
-    if (base == pointers.end() || index == offsets.end() || store.ioffset >= (1u << 23) ||
-        !exact_encoding(inst, build_vglobal(kGlobalStoreB32Vglobal, {.saddr = uint8_t(store.saddr),
-                                                                     .vsrc = uint8_t(store.vsrc),
-                                                                     .vaddr = uint8_t(store.vaddr),
-                                                                     .ioffset = store.ioffset})))
+    unsigned saddr, vaddr, offset;
+    if (inst.amdgpu_operation() == amdgpu::Operation::GLOBAL_STORE_DWORD) {
+      cdna4::FlatMachineInst store;
+      if (inst.size() != sizeof(store))
+        return false;
+      std::memcpy(&store, inst.raw_encoding(), sizeof(store));
+      // Native GLOBAL has a signed 13-bit displacement. The FLAT builder
+      // leaves bit 12 clear, so the exact match admits only nonnegative offsets.
+      if (!exact_encoding(
+              inst, cdna4::build_flat(cdna4::kFlatStoreDwordFlat, {.offset = uint16_t(store.offset),
+                                                                   .seg = 2,
+                                                                   .addr = uint8_t(store.addr),
+                                                                   .data = uint8_t(store.data),
+                                                                   .saddr = uint8_t(store.saddr)})))
+        return false;
+      saddr = store.saddr;
+      vaddr = store.addr;
+      offset = store.offset;
+    } else if (target == 1100) {
+      rdna3::FlatMachineInst store;
+      if (inst.size() != sizeof(store))
+        return false;
+      std::memcpy(&store, inst.raw_encoding(), sizeof(store));
+      if (store.offset >= (1u << 12) ||
+          !exact_encoding(
+              inst, rdna3::build_flat(rdna3::kFlatStoreB32Flat, {.offset = uint16_t(store.offset),
+                                                                 .seg = 2,
+                                                                 .addr = uint8_t(store.addr),
+                                                                 .data = uint8_t(store.data),
+                                                                 .saddr = uint8_t(store.saddr)})))
+        return false;
+      saddr = store.saddr;
+      vaddr = store.addr;
+      offset = store.offset;
+    } else {
+      VglobalMachineInst store;
+      if (inst.size() != sizeof(store))
+        return false;
+      std::memcpy(&store, inst.raw_encoding(), sizeof(store));
+      if (store.ioffset >= (1u << 23) ||
+          !exact_encoding(inst,
+                          build_vglobal(kGlobalStoreB32Vglobal, {.saddr = uint8_t(store.saddr),
+                                                                 .vsrc = uint8_t(store.vsrc),
+                                                                 .vaddr = uint8_t(store.vaddr),
+                                                                 .ioffset = store.ioffset})))
+        return false;
+      saddr = store.saddr;
+      vaddr = store.vaddr;
+      offset = store.ioffset;
+    }
+    const auto base = pointers.find(saddr), index = offsets.find(vaddr);
+    if (base == pointers.end() || index == offsets.end())
       return false;
     if (extent && argument != base->second)
       return false;
     argument = base->second;
-    extent = std::max(extent, store.ioffset + index->second + 4);
+    extent = std::max(extent, offset + index->second + 4);
     return true;
   }
 };
@@ -653,7 +748,9 @@ Result qualify_publication(const BasicBlock &block, InputProgram &program, Input
   using Op = amdgpu::Operation;
   const auto &code = block.instructions();
   for (const Instruction &inst : code) {
-    if (inst.amdgpu_operation() != Op::GLOBAL_ATOMIC_ADD_U32)
+    const bool cdna = publication_uses_cdna_recipe(program.target->id);
+    const bool rdna = program.target->id == 1100;
+    if (inst.amdgpu_operation() != (cdna ? Op::GLOBAL_ATOMIC_ADD : Op::GLOBAL_ATOMIC_ADD_U32))
       continue;
     const auto fail = [&] {
       return reject(
@@ -662,7 +759,8 @@ Result qualify_publication(const BasicBlock &block, InputProgram &program, Input
           inst.src_loc());
     };
     if (program.publication || !supports_publication(program.target->id, program.wave_size) ||
-        block.start_offset() != program.kernel.entry_text_offset || inst.size() != 12)
+        block.start_offset() != program.kernel.entry_text_offset ||
+        inst.size() != (cdna || rdna ? 8 : 12))
       return fail();
     std::vector<const Instruction *> sequence;
     for (const Instruction &instruction : code)
@@ -670,6 +768,130 @@ Result qualify_publication(const BasicBlock &block, InputProgram &program, Input
     const size_t index = std::ranges::find(sequence, &inst) - sequence.begin();
     if (index < 3 || index + 2 >= sequence.size())
       return fail();
+    const auto matches = [&](int distance, const auto &encoding) {
+      const Instruction &instruction = *sequence[index + distance];
+      return exact_encoding(instruction, encoding);
+    };
+    const auto release_evidence = [&](bool device_release) {
+      if (device_release)
+        return PublicationRelease::Device;
+      // A workgroup release can drain LDS earlier in the entry block and use
+      // the retained waits before the device-scope atomic.
+      return may_have_drained_lds_writes(std::span(sequence).first(index), program.target->arch)
+                 ? PublicationRelease::Unknown
+                 : PublicationRelease::Absent;
+    };
+    const auto record = [&](PublicationRelease release, uint8_t address, uint8_t result,
+                            bool addend_proven, bool outcomes_usable) {
+      program.publication.emplace().atomic_offset = inst.src_loc();
+      program.publication->version = kPublicationOutcomeProofVersion;
+      program.publication->addend_proven = addend_proven;
+      program.publication->outcomes_usable = outcomes_usable;
+      program.publication->release = release;
+      program.publication_ready_offset = sequence[index + 1]->src_loc();
+      program.publication_global_offsets.push_back(inst.src_loc());
+      program.publication_global_offsets.push_back(sequence[index + 2]->src_loc());
+      program.publication_address = address;
+      program.publication_result = result;
+    };
+    const auto pending_operand = [&](size_t end, uint8_t base, uint8_t offset, uint8_t addend) {
+      // Earlier asynchronous writes to the observed operands could complete
+      // across the literal moves or between issue and the return-ready probe.
+      RegisterSet observed;
+      observed.expand({RegClass::SGPR, base, 2});
+      observed.expand({RegClass::VGPR, offset, 1});
+      observed.expand({RegClass::VGPR, addend, 1});
+      for (size_t prior = 0; prior < end; ++prior) {
+        const Instruction &instruction = *sequence[prior];
+        const amdgpu::MemoryKind kind = instruction.amdgpu_memory_kind();
+        if (kind != amdgpu::MemoryKind::Load && kind != amdgpu::MemoryKind::Atomic)
+          continue;
+        InstDefUse effects(instruction, program.wave_size, nullptr,
+                           UnknownVgprDefPolicy::ExpandAll);
+        if (effects.conditional_vgpr_def)
+          effects.defs.expand(*effects.conditional_vgpr_def);
+        if (effects.defs.intersects(observed))
+          return true;
+      }
+      return false;
+    };
+    if (rdna) {
+      if (index < 4 || index + 3 >= sequence.size())
+        return fail();
+      rdna3::FlatMachineInst atomic;
+      std::memcpy(&atomic, inst.raw_encoding(), sizeof(atomic));
+      const uint8_t base = atomic.saddr, offset = atomic.addr, addend = atomic.data;
+      const bool release = matches(-1, rdna3::build_sopp(rdna3::kSWaitcntSopp, {.simm16 = 0xfc07}));
+      const PublicationRelease evidence = release_evidence(release);
+      if (base % 2 || base + 1u > rdna3::OPR_SDST_SGPR_MAX || base + 1u >= program.original_sgprs ||
+          offset >= program.original_vgprs || addend >= program.original_vgprs ||
+          offset == addend ||
+          !matches(-4, rdna3::build_vop1(rdna3::kVMovB32Vop1,
+                                         {.src0 = rdna3::OPR_SSRC_POS_INT_MIN, .vdst = offset})) ||
+          !matches(-3,
+                   rdna3::build_vop1(rdna3::kVMovB32Vop1,
+                                     {.src0 = rdna3::OPR_SSRC_POS_INT_MIN + 1, .vdst = addend})) ||
+          !matches(-2,
+                   rdna3::build_sopk(rdna3::kSWaitcntVscntSopk, {.sdst = rdna3::OPR_SDST_NULL})) ||
+          (!release && !matches(-1, rdna3::build_sopp(rdna3::kSNopSopp))) ||
+          !matches(0, rdna3::build_flat(rdna3::kFlatAtomicAddU32Flat, {.glc = 1,
+                                                                       .seg = 2,
+                                                                       .addr = offset,
+                                                                       .data = addend,
+                                                                       .saddr = base,
+                                                                       .vdst = offset})) ||
+          !matches(1, rdna3::build_sopp(rdna3::kSWaitcntSopp, {.simm16 = 0x03f7})) ||
+          !matches(2, rdna3::build_mubuf(rdna3::kBufferGl1InvMubuf)) ||
+          !matches(3, rdna3::build_mubuf(rdna3::kBufferGl0InvMubuf)) ||
+          pending_operand(index - 4, base, offset, addend) ||
+          evidence == PublicationRelease::Unknown)
+        return fail();
+      program.publication_global_offsets.push_back(sequence[index + 3]->src_loc());
+      program.publication_scalar_base = true;
+      record(evidence, base, offset, true, true);
+      continue;
+    }
+    if (cdna) {
+      cdna4::FlatMachineInst atomic;
+      std::memcpy(&atomic, inst.raw_encoding(), sizeof(atomic));
+      const uint8_t base = atomic.saddr, offset = atomic.addr, addend = atomic.data;
+      if (base % 2 || base + 1u > cdna4::OPR_SDST_SGPR_MAX || base + 1u >= program.original_sgprs ||
+          offset >= program.original_vgprs || addend >= program.original_vgprs ||
+          offset == addend ||
+          !matches(0, cdna4::build_flat(cdna4::kFlatAtomicAddFlat, {.seg = 2,
+                                                                    .sc0 = 1,
+                                                                    .addr = offset,
+                                                                    .data = addend,
+                                                                    .saddr = base,
+                                                                    .vdst = offset})))
+        return fail();
+      const auto wb = cdna4::build_mubuf(cdna4::kBufferWbl2Mubuf, {.sc1 = 1});
+      const auto inv = cdna4::build_mubuf(cdna4::kBufferInvMubuf, {.sc1 = 1});
+      const auto vm_ready = cdna4::build_sopp(cdna4::kSWaitcntSopp, {.simm16 = 0x0f70});
+      const auto vm_lds = cdna4::build_sopp(cdna4::kSWaitcntSopp, {.simm16 = 0x0070});
+      const auto nop = cdna4::build_sopp(cdna4::kSNopSopp);
+      const bool release = matches(-2, wb) && matches(-1, vm_lds);
+      const int prefix = release ? -5 : -6;
+      // The RMW overwrites its zero vector offset. Its observed address is the
+      // unchanged scalar base, including when the returned counter is nonzero.
+      if (index < size_t(-prefix) ||
+          (!release && !(matches(-3, nop) && matches(-2, nop) && matches(-1, nop))) ||
+          !matches(prefix, cdna4::build_vop1(cdna4::kVMovB32Vop1,
+                                             {.src0 = OPR_SSRC_POS_INT_MIN, .vdst = offset})) ||
+          !matches(prefix + 1, vm_ready) ||
+          !matches(prefix + 2,
+                   cdna4::build_vop1(cdna4::kVMovB32Vop1,
+                                     {.src0 = OPR_SSRC_POS_INT_MIN + 1, .vdst = addend})) ||
+          !matches(1, vm_ready) || !matches(2, inv))
+        return fail();
+      if (pending_operand(index + prefix, base, offset, addend))
+        return fail();
+      if (release)
+        program.publication_global_offsets.push_back(sequence[index - 2]->src_loc());
+      program.publication_scalar_base = true;
+      record(release_evidence(release), base, offset, true, true);
+      continue;
+    }
     VglobalMachineInst atomic;
     std::memcpy(&atomic, inst.raw_encoding(), sizeof(atomic));
     const uint8_t address = atomic.vaddr, addend = atomic.vsrc, result = atomic.vdst;
@@ -677,11 +899,6 @@ Result qualify_publication(const BasicBlock &block, InputProgram &program, Input
         addend >= program.original_vgprs || address == addend || address + 1 == addend ||
         address == result || address + 1 == result)
       return fail();
-    const auto matches = [&](int distance, const auto &encoding) {
-      const Instruction &instruction = *sequence[index + distance];
-      return instruction.size() == sizeof(encoding) &&
-             std::memcmp(instruction.raw_encoding(), encoding.data(), sizeof(encoding)) == 0;
-    };
     constexpr VglobalBuilderFields cache{.saddr = OPR_SREG_NULL, .scope = 2};
     constexpr auto load = build_sopp(kSWaitLoadcntSopp);
     constexpr auto store = build_sopp(kSWaitStorecntSopp);
@@ -744,22 +961,7 @@ Result qualify_publication(const BasicBlock &block, InputProgram &program, Input
           error, InputErrorCode::UnsupportedSynchronization,
           "cannot prove publication address and return registers are ready before the atomic",
           inst.src_loc());
-    program.publication.emplace().atomic_offset = inst.src_loc();
-    program.publication->version = kPublicationOutcomeProofVersion;
-    program.publication->addend_proven = addend_proven;
-    program.publication->outcomes_usable = outcomes_usable;
-    if (!release) {
-      // A workgroup release can drain LDS earlier in the entry block and use
-      // the retained load/store waits before the device-scope atomic.
-      program.publication->release = may_have_drained_lds_writes(atomic_prefix, arch)
-                                         ? PublicationRelease::Unknown
-                                         : PublicationRelease::Absent;
-    }
-    program.publication_ready_offset = sequence[index + 1]->src_loc();
-    program.publication_global_offsets.push_back(inst.src_loc());
-    program.publication_global_offsets.push_back(sequence[index + 2]->src_loc());
-    program.publication_address = address;
-    program.publication_result = result;
+    record(release_evidence(release), address, result, addend_proven, outcomes_usable);
   }
   return Result::success();
 }
@@ -1129,7 +1331,8 @@ FailureOr<InputProgram> InputImage::analyze_entry(std::string_view entry, InputE
         error, InputErrorCode::UnsupportedEntry,
         "execution trace requires a qualified target/wave and original workgroup-X input");
   }
-  if (validate_entry_abi(kernel.descriptor, target_, error).failed()) {
+  if (validate_entry_abi(kernel.descriptor, target_, requested_scope, bytes()[EI_ABIVERSION], error)
+          .failed()) {
     return Result::failure();
   }
   InputProgram program;
@@ -1155,6 +1358,10 @@ FailureOr<InputProgram> InputImage::analyze_entry(std::string_view entry, InputE
   if (metadata.failed()) {
     return reject(error, InputErrorCode::UnsupportedEntry, metadata_error);
   }
+  if (metadata.value().kernarg_bytes == 0) {
+    return reject(error, InputErrorCode::UnsupportedEntry,
+                  "entry requires nonempty kernargs, no preload and no private frame");
+  }
   if (metadata.value().uses_dynamic_stack) {
     return reject(error, InputErrorCode::UnsupportedEntry,
                   "selected entry requires a statically bounded private frame");
@@ -1165,6 +1372,7 @@ FailureOr<InputProgram> InputImage::analyze_entry(std::string_view entry, InputE
                   "selected entry requires a 1D workgroup shape");
   }
   program.code_object_abi = metadata.value().code_object_abi;
+  program.original_kernarg_bytes = metadata.value().kernarg_bytes;
   program.original_sgprs = metadata.value().sgprs;
   program.maximum_workgroup_size = metadata.value().maximum_workgroup_size;
   program.kernarg_alignment = metadata.value().kernarg_alignment;
@@ -1261,16 +1469,20 @@ FailureOr<InputProgram> InputImage::analyze_entry(std::string_view entry, InputE
           return reject(error, InputErrorCode::UnsupportedFlow,
                         "publication needs forward local order");
       for (const Instruction &instruction : block->instructions()) {
-        if (instruction.amdgpu_operation() == amdgpu::Operation::GLOBAL_STORE_B32)
-          bounded &= state.bound(instruction, argument, extent);
-        state.advance(instruction, arch, program.wave_size);
+        const bool scalar_store =
+            instruction.amdgpu_operation() == (publication_uses_cdna_recipe(program.target->id)
+                                                   ? amdgpu::Operation::GLOBAL_STORE_DWORD
+                                                   : amdgpu::Operation::GLOBAL_STORE_B32);
+        if (scalar_store)
+          bounded &= state.bound(instruction, argument, extent, program.target->id);
+        state.advance(instruction, program.wave_size, *program.target);
         const auto kind = instruction.amdgpu_memory_kind();
         if (kind != amdgpu::MemoryKind::Store && kind != amdgpu::MemoryKind::Atomic)
           continue;
         if (instruction.amdgpu_memory_addressing() == amdgpu::MemoryAddressing::Lds ||
             instruction.src_loc() == program.publication->atomic_offset)
           continue;
-        if (instruction.amdgpu_operation() != amdgpu::Operation::GLOBAL_STORE_B32)
+        if (!scalar_store)
           return reject(error, InputErrorCode::UnsupportedSynchronization,
                         "unknown possible token modifier", instruction.src_loc());
         program.publication->possible_stores.push_back(instruction.src_loc());
@@ -1278,7 +1490,7 @@ FailureOr<InputProgram> InputImage::analyze_entry(std::string_view entry, InputE
       outgoing.emplace(block, std::move(state));
     }
     if (bounded && extent &&
-        util::is_range_in_bounds(argument, 8, program.kernel.descriptor.kernarg_size)) {
+        util::is_range_in_bounds(argument, 8, program.original_kernarg_bytes)) {
       program.publication->store_base_argument = argument;
       program.publication->store_extent = extent;
     }
