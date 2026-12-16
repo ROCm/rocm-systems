@@ -35,8 +35,8 @@ struct SmiAmdgpuClkRanges {
   int max_freq = 0;
   int min_freq = -1;
   int num_dpm = 0;
-  // The "S:" row is the current ("*") level. amdgpu only prints that row while
-  // the clock is in deep sleep.
+  // The current ("*") row is the "S:" row or, on drivers that print no "S:" row,
+  // is below half of the first level.
   bool in_deep_sleep = false;
 };
 

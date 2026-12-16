@@ -477,6 +477,13 @@ constexpr char kDpmSclkInDeepSleep[] =
     "1: 500Mhz \n"
     "2: 2100Mhz \n";
 
+// The same state as the MI300 family prints it: the numbered levels after the
+// "S:" row still start at 0 and carry no marker.
+constexpr char kDpmSclkInDeepSleepLevelsFromZero[] =
+    "S: 30Mhz *\n"
+    "0: 500Mhz\n"
+    "1: 2100Mhz\n";
+
 TEST(GpuUnit, DpmRangesDeepSleepFollowsCurrentSleepRow) {
   struct Case {
     const char* dpm;
@@ -484,6 +491,7 @@ TEST(GpuUnit, DpmRangesDeepSleepFollowsCurrentSleepRow) {
   };
   const Case cases[] = {
       {kDpmSclkInDeepSleep, true},
+      {kDpmSclkInDeepSleepLevelsFromZero, true},
       {kDpmSclkNoSleep, false},
       {kDpmSclkWithSleep, false},  // "S:" row listed, but another level is current
       {"", false},
@@ -496,6 +504,37 @@ TEST(GpuUnit, DpmRangesDeepSleepFollowsCurrentSleepRow) {
     ranges.in_deep_sleep = !c.in_deep_sleep;
     ASSERT_EQ(smi_amdgpu_parse_dpm_ranges(dpm, od_range, ranges), AMDSMI_STATUS_SUCCESS);
     EXPECT_EQ(ranges.in_deep_sleep, c.in_deep_sleep);
+  }
+}
+
+// Drivers that print no "S:" row list a deep-sleep clock as the current row,
+// below half of the first level. A current row that is a real level never is.
+TEST(GpuUnit, DpmRangesDeepSleepWithoutSleepRow) {
+  struct Case {
+    const char* dpm;
+    bool in_deep_sleep;
+  };
+  const Case cases[] = {
+      {"0: 500Mhz\n1: 42Mhz *\n2: 2025Mhz\n", true},
+      {"0: 500Mhz\n1: 0Mhz *\n2: 2025Mhz\n", true},
+      {"0: 500Mhz\n1: 249Mhz *\n2: 2025Mhz\n", true},
+      {"0: 500Mhz\n1: 250Mhz *\n2: 2025Mhz\n", false},  // exactly half is not deep sleep
+      {"0: 500Mhz *\n1: 2025Mhz\n", false},
+      {"0: 300Mhz *\n1: 1000Mhz\n2: 2000Mhz\n", false},
+      {"0: 96Mhz *\n", false},
+      {"0: 500Mhz\n1: 2025Mhz\n", false},  // no current row
+  };
+  for (const Case& c : cases) {
+    for (const SmiAmdgpuOdClkRange& od_range :
+         {SmiAmdgpuOdClkRange{}, SmiAmdgpuOdClkRange{true, 2100u, 500u}}) {
+      SCOPED_TRACE(::testing::Message() << ::testing::PrintToString(std::string(c.dpm))
+                                        << ", od range present " << od_range.present);
+      std::istringstream dpm(c.dpm);
+      SmiAmdgpuClkRanges ranges;
+      ranges.in_deep_sleep = !c.in_deep_sleep;
+      ASSERT_EQ(smi_amdgpu_parse_dpm_ranges(dpm, od_range, ranges), AMDSMI_STATUS_SUCCESS);
+      EXPECT_EQ(ranges.in_deep_sleep, c.in_deep_sleep);
+    }
   }
 }
 
@@ -512,8 +551,11 @@ TEST(GpuUnit, DpmClockInfoDeepSleepIsBoolean) {
       {"S: 150Mhz *\n1: 1300Mhz \n2: 1800Mhz \n", 1},
       {"S: 255Mhz *\n1: 1300Mhz \n2: 1800Mhz \n", 1},
       {"S: 256Mhz *\n1: 1300Mhz \n2: 1800Mhz \n", 1},
+      {"S: 30Mhz *\n0: 1300Mhz\n1: 1800Mhz\n", 1},
+      {"0: 1300Mhz\n1: 42Mhz *\n2: 1800Mhz\n", 1},
       {kDpmFclkValid, 0},
       {"S: 100Mhz\n0: 1300Mhz *\n1: 1800Mhz\n", 0},
+      {"0: 96Mhz *\n", 0},
   };
   FakeClockHost host;
   const auto gpu = host.AddGpu(kOdNoFclk);
