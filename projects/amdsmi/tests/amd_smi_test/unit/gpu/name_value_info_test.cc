@@ -68,7 +68,7 @@ class FakeGpu {
 
 // A version 4 PM metrics image, the only version the parser reads (the drivers checked publish
 // versions 13 to 21). The image fills the parser's read buffer, so the whole table fits, and its
-// bytes vary so that neighbouring records hold different values.
+// bytes vary so that neighboring records hold different values.
 std::vector<uint8_t> PmMetricsImage() {
   std::vector<uint8_t> image(kPmMetricsReadSize);
   for (size_t i = 0; i < image.size(); ++i) {
@@ -126,7 +126,7 @@ TEST(GpuUnit, PmMetricsInfoReturnsDocumentedRecords) {
   MallocPtr<rsmi_name_value_t> parsed(raw_parsed);
   ASSERT_EQ(parse_status, 0);
   // More records than the parser's first block of 64, so some come from its realloc() growth,
-  // and neighbouring values differ, so a record read at the wrong offset shows.
+  // and neighboring values differ, so a record read at the wrong offset shows.
   ASSERT_GT(parsed_count, 64u);
   EXPECT_NE(parsed.get()[0].value, parsed.get()[1].value);
 
