@@ -621,13 +621,7 @@ LOAD_ERROR:
 #else
       HSAKMT_PFN(hsaKmtQueryDmaBufInfo) = (HSAKMT_DEF(hsaKmtQueryDmaBufInfo)*)(&hsaKmtQueryDmaBufInfo);
 #endif
-#if defined(_WIN32)
-      // Statically linked DXG thunk on Windows. KFD's libhsakmt has no such entry
-      // point, so a static Linux KFD build must keep this null.
       HSAKMT_PFN(hsaKmtHostAccessVramSupported) = (HSAKMT_DEF(hsaKmtHostAccessVramSupported)*)(&hsaKmtHostAccessVramSupported);
-#else
-      HSAKMT_PFN(hsaKmtHostAccessVramSupported) = nullptr;
-#endif
       HSAKMT_PFN(hsaKmtImportExternalSemaphore) = (HSAKMT_DEF(hsaKmtImportExternalSemaphore)*)(&hsaKmtImportExternalSemaphore);
       HSAKMT_PFN(hsaKmtDestroyExternalSemaphore) = (HSAKMT_DEF(hsaKmtDestroyExternalSemaphore)*)(&hsaKmtDestroyExternalSemaphore);
       HSAKMT_PFN(hsaKmtQueueSignalExternalSemaphore) = (HSAKMT_DEF(hsaKmtQueueSignalExternalSemaphore)*)(&hsaKmtQueueSignalExternalSemaphore);
