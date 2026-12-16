@@ -547,20 +547,45 @@ TEST(AllGatherPolicyLL, OffOrIneligibleFallsBackToLsaSdma) {
   EXPECT_EQ(allGatherTier(1024, 32768, 65536, 0, 12), AllGatherTier::Lsa);   // unaligned recv offset
 }
 
-TEST(AllGatherPolicyLL, OneCtaPer64PacksUpTo64) {
-  EXPECT_EQ(allGatherLLCtas(8, kAllGatherCtasUnset), 1);
-  EXPECT_EQ(allGatherLLCtas(512, kAllGatherCtasUnset), 1);
-  EXPECT_EQ(allGatherLLCtas(520, kAllGatherCtasUnset), 2);
-  EXPECT_EQ(allGatherLLCtas(4096, kAllGatherCtasUnset), 8);
-  EXPECT_EQ(allGatherLLCtas(16384, kAllGatherCtasUnset), 32);
-  EXPECT_EQ(allGatherLLCtas(32768, kAllGatherCtasUnset), kAllGatherCtasLLMax);
-  EXPECT_EQ(allGatherLLCtas(65536, kAllGatherCtasUnset), kAllGatherCtasLLMax);
+TEST(AllGatherPolicyLL, PacksPerCtaShrinkWithTheRanks) {
+  EXPECT_EQ(allGatherLLPacksPerCta(2), kAllGatherLLPacksPerCta);
+  EXPECT_EQ(allGatherLLPacksPerCta(4), 32);
+  EXPECT_EQ(allGatherLLPacksPerCta(8), 16);
+  EXPECT_EQ(allGatherLLPacksPerCta(16), 8);
+  EXPECT_EQ(allGatherLLPacksPerCta(1000), 1);                                 // at least one pack
+  EXPECT_EQ(allGatherLLPacksPerCta(1), kAllGatherLLPacksPerCta);              // at most the old grid
+  EXPECT_EQ(allGatherLLPacksPerCta(0), kAllGatherLLPacksPerCta);              // degenerate team
+}
+
+TEST(AllGatherPolicyLL, OneCtaPerPacksPerCtaUpTo64) {
+  EXPECT_EQ(allGatherLLCtas(8, kAllGatherCtasUnset, 2), 1);
+  EXPECT_EQ(allGatherLLCtas(512, kAllGatherCtasUnset, 2), 1);
+  EXPECT_EQ(allGatherLLCtas(520, kAllGatherCtasUnset, 2), 2);
+  EXPECT_EQ(allGatherLLCtas(4096, kAllGatherCtasUnset, 2), 8);
+  EXPECT_EQ(allGatherLLCtas(16384, kAllGatherCtasUnset, 2), 32);
+  EXPECT_EQ(allGatherLLCtas(32768, kAllGatherCtasUnset, 2), kAllGatherCtasLLMax);
+  EXPECT_EQ(allGatherLLCtas(65536, kAllGatherCtasUnset, 2), kAllGatherCtasLLMax);
+  EXPECT_EQ(allGatherLLCtas(1024, kAllGatherCtasUnset, 4), 4);
+  EXPECT_EQ(allGatherLLCtas(1024, kAllGatherCtasUnset, 8), 8);
+  EXPECT_EQ(allGatherLLCtas(512, kAllGatherCtasUnset, 16), 8);
+  EXPECT_EQ(allGatherLLCtas(4096, kAllGatherCtasUnset, 16), kAllGatherCtasLLMax);
+}
+
+TEST(AllGatherPolicyLL, OneCtaUpTo32PacksAtAnyRankCount) {
+  for (int ranks : {2, 4, 8, 16, 64}) {
+    EXPECT_EQ(allGatherLLCtas(8, kAllGatherCtasUnset, ranks), 1) << "ranks=" << ranks;
+    EXPECT_EQ(allGatherLLCtas(256, kAllGatherCtasUnset, ranks), 1) << "ranks=" << ranks;
+  }
+  EXPECT_EQ(allGatherLLCtas(264, kAllGatherCtasUnset, 16), 5);                 // 33 packs, 8 per CTA
+  EXPECT_EQ(allGatherLLCtas(264, kAllGatherCtasUnset, 8), 3);
+  EXPECT_EQ(allGatherLLCtas(264, kAllGatherCtasUnset, 4), 2);
+  EXPECT_EQ(allGatherLLCtas(256, 4, 16), 4);                                  // a pin still wins
 }
 
 TEST(AllGatherPolicyLL, EnvPinClampedToLLPool) {
-  EXPECT_EQ(allGatherLLCtas(16384, 2), 2);
-  EXPECT_EQ(allGatherLLCtas(16384, 1000), kAllGatherCtasLLMax);
-  EXPECT_EQ(allGatherLLCtas(16384, 0), 32);                                  // 0 is "not pinned"
+  EXPECT_EQ(allGatherLLCtas(16384, 2, 16), 2);
+  EXPECT_EQ(allGatherLLCtas(16384, 1000, 16), kAllGatherCtasLLMax);
+  EXPECT_EQ(allGatherLLCtas(16384, 0, 2), 32);                               // 0 is "not pinned"
 }
 
 TEST(AllGatherPolicyLL, EpochSplitsEvenlyUpToTheSlotCount) {
@@ -572,10 +597,12 @@ TEST(AllGatherPolicyLL, EpochSplitsEvenlyUpToTheSlotCount) {
 }
 
 TEST(AllGatherPolicyLL, DefaultGridRunsOneEpochUpToTheCap) {
-  for (size_t bytes = 8; bytes <= kAllGatherLLMaxBytes; bytes *= 2) {
-    const int nPacks = (int)(bytes / 8);
-    const int ctas = allGatherLLCtas(bytes, kAllGatherCtasUnset);
-    EXPECT_GE(allGatherLLPacksPerEpoch(nPacks, ctas) * ctas, nPacks) << "bytes=" << bytes;
+  for (int ranks : {2, 4, 8, 16, 64}) {
+    for (size_t bytes = 8; bytes <= kAllGatherLLMaxBytes; bytes *= 2) {
+      const int nPacks = (int)(bytes / 8);
+      const int ctas = allGatherLLCtas(bytes, kAllGatherCtasUnset, ranks);
+      EXPECT_GE(allGatherLLPacksPerEpoch(nPacks, ctas) * ctas, nPacks) << "ranks=" << ranks << " bytes=" << bytes;
+    }
   }
 }
 

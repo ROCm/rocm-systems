@@ -132,10 +132,10 @@ static inline size_t AllGatherResolveSdmaThreshold() {
 // Launched grid for the tier the kernel will pick from the same inputs. The LL tier
 // indexes its LL buffer by blockIdx.x, the other tiers their barrier/signal pools.
 static inline int AllGatherLaunchCtas(size_t chunkBytes, size_t sdmaThreshold, size_t llMaxBytes,
-                                      size_t sendoffset, size_t recvoffset) {
+                                      size_t sendoffset, size_t recvoffset, int lsaRanks) {
   if (gin_sdma_allgather::allGatherTier(chunkBytes, sdmaThreshold, llMaxBytes, sendoffset, recvoffset) ==
       gin_sdma_allgather::AllGatherTier::LL)
-    return gin_sdma_allgather::allGatherLLCtas(chunkBytes, ginSdmaResolveCtasEnv<AllGatherSdmaColl>());
+    return gin_sdma_allgather::allGatherLLCtas(chunkBytes, ginSdmaResolveCtasEnv<AllGatherSdmaColl>(), lsaRanks);
   return ginSdmaResolveLaunchCtas<AllGatherSdmaColl>(chunkBytes, sdmaThreshold);
 }
 
@@ -305,17 +305,19 @@ testResult_t AllGatherRunColl(void* sendbuff, size_t sendoffset, void* recvbuff,
 #if defined(ENABLE_DEVICE_API) && NCCL_VERSION_CODE >= NCCL_VERSION(2,28,7)
       case 3: {
         // Size-adaptive CTA count (decoupled from -V), keyed off the same tier
-        // predicate the kernel evaluates: one CTA per 64 packs for the LL tier,
+        // predicate the kernel evaluates: allGatherLLCtas (packs per CTA shrink with the
+        // LSA ranks) for the LL tier,
         // ~16 CTAs for the direct-store LSA tier, few (4) for the GIN-put/SDMA tier
         // where only nRanks threads issue the puts and extra CTAs are pure barrier
         // overhead. NCCL_GIN_ANVIL_SDMA_ALLGATHER_CTAS pins a fixed count (diagnostic).
         const size_t agSdmaThreshold = AllGatherResolveSdmaThreshold();
         const size_t agLLMaxBytes = AllGatherLLMaxBytes();
         const size_t agChunkBytes = gin_sdma_allgather::chunkBytes(count, (size_t)wordSize(type));
-        const int agGridCtas = AllGatherLaunchCtas(agChunkBytes, agSdmaThreshold, agLLMaxBytes, sendoffset, recvoffset);
+        ncclDevComm* devComm = (ncclDevComm*)comm;
+        const int agGridCtas = AllGatherLaunchCtas(agChunkBytes, agSdmaThreshold, agLLMaxBytes, sendoffset, recvoffset,
+                                                   devComm->lsaSize);
         auto kernel = SPECIALIZE_KERNEL(GinHybridAllGatherKernel, type, op);
         if (kernel == nullptr) return testNotImplemented;
-        ncclDevComm* devComm = (ncclDevComm*)comm;
         kernel<<<agGridCtas, gin_sdma_allgather::kAllGatherLLThreads, 0, stream>>>((ncclWindow_t)sendbuff, sendoffset,
             (ncclWindow_t)recvbuff, recvoffset, count, root, agSdmaThreshold, *devComm, g_agLLHandle, agLLMaxBytes);
         return testSuccess;
@@ -362,7 +364,7 @@ testResult_t AllGatherDeviceTime(struct threadArgs* args, ncclDataType_t type, n
   // both placements resolve the same tier and grid as out-of-place (offsets 0).
   const gin_sdma_allgather::AllGatherTier tier =
       gin_sdma_allgather::allGatherTier(chunkBytes, sdmaThreshold, llMaxBytes, 0, 0);
-  const int gridCtas = AllGatherLaunchCtas(chunkBytes, sdmaThreshold, llMaxBytes, 0, 0);
+  const int gridCtas = AllGatherLaunchCtas(chunkBytes, sdmaThreshold, llMaxBytes, 0, 0, testDevComms(args, 0)->lsaSize);
   double devUs = 0.0;
   TESTCHECK(gin_devtime::measure(args, gridCtas, loop,
       [&](int i, long long* d_start, long long* d_end) {

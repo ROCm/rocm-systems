@@ -177,9 +177,18 @@ static constexpr size_t kAllGatherLLMaxBytes = 64u << 10;
 static constexpr const char* kAllGatherLLMaxBytesEnv = "NCCL_GIN_ANVIL_ALLGATHER_LL_MAX_BYTES";
 static constexpr int kAllGatherLLThreads = 512;
 static constexpr int kAllGatherCtasLLMax = 64;
-// Packs per rank each LL CTA moves. A CTA's remote-store rate bounds LL, so the grid
-// grows with the chunk (measured on 4x and 8x MI455X).
+// Most packs per rank each LL CTA moves. A CTA's remote-store rate bounds LL, so the
+// grid grows with the chunk (measured on 4x and 8x MI455X).
 static constexpr int kAllGatherLLPacksPerCta = 64;
+// Lines each LL CTA broadcasts (its packs times the LSA ranks) in the default grid, so
+// the packs per CTA shrink as the ranks grow. On 16x MI455X (4 hosts) 64 packs per CTA
+// ran 1.2-1.5x the host-initiated AllGather from 512 B to 16 KiB per rank and 8 packs
+// per CTA 0.86-1.15x; 16 packs per CTA beat 64 by up to a fifth from 1 to 4 KiB per
+// rank on 8x, and 32 matched or beat 64 on 4x.
+static constexpr int kAllGatherLLLinesPerCta = 128;
+// Chunks of at most this many packs run on one CTA whatever the ranks: on 16x MI455X one
+// CTA beat 2-4 by 1-1.5 us up to 256 B per rank, and 8 CTAs beat one from 512 B.
+static constexpr int kAllGatherLLOneCtaPacks = 32;
 // Most packs per rank one CTA moves per epoch, sized for the default grid at the cap. A
 // pin to fewer CTAs runs more epochs per launch.
 static constexpr int kAllGatherLLPacksPerEpoch = 128;
@@ -211,13 +220,23 @@ GIN_SDMA_AG_HD inline AllGatherTier allGatherTier(size_t chunkBytes_, size_t sdm
   return chunkUsesLsaTier(chunkBytes_, sdmaThreshold) ? AllGatherTier::Lsa : AllGatherTier::Sdma;
 }
 
-// LL grid: one CTA per kAllGatherLLPacksPerCta packs, at most kAllGatherCtasLLMax. A
-// CTA-count pin is honored, clamped to the LL buffer's CTA count.
-GIN_SDMA_AG_HD inline int allGatherLLCtas(size_t chunkBytes_, size_t envCtas) {
+// Packs per rank per CTA of the default LL grid: kAllGatherLLLinesPerCta / lsaRanks, in
+// [1, kAllGatherLLPacksPerCta].
+GIN_SDMA_AG_HD inline int allGatherLLPacksPerCta(int lsaRanks) {
+  const int packs = lsaRanks > 0 ? kAllGatherLLLinesPerCta / lsaRanks : kAllGatherLLPacksPerCta;
+  return packs < 1 ? 1 : (packs > kAllGatherLLPacksPerCta ? kAllGatherLLPacksPerCta : packs);
+}
+
+// LL grid: one CTA up to kAllGatherLLOneCtaPacks packs, else one CTA per
+// allGatherLLPacksPerCta(lsaRanks) packs, at most kAllGatherCtasLLMax. A CTA-count pin
+// is honored, clamped to the LL buffer's CTA count.
+GIN_SDMA_AG_HD inline int allGatherLLCtas(size_t chunkBytes_, size_t envCtas, int lsaRanks) {
   if (envCtas != kAllGatherCtasUnset && envCtas > 0)
     return (envCtas > (size_t)kAllGatherCtasLLMax) ? kAllGatherCtasLLMax : (int)envCtas;
   const size_t packs = chunkBytes_ / 8;
-  size_t ctas = (packs + kAllGatherLLPacksPerCta - 1) / kAllGatherLLPacksPerCta;
+  if (packs <= (size_t)kAllGatherLLOneCtaPacks) return 1;
+  const size_t perCta = (size_t)allGatherLLPacksPerCta(lsaRanks);
+  size_t ctas = (packs + perCta - 1) / perCta;
   if (ctas < 1) ctas = 1;
   return (ctas > (size_t)kAllGatherCtasLLMax) ? kAllGatherCtasLLMax : (int)ctas;
 }
