@@ -5861,6 +5861,57 @@
         }
       ]
     },
+    "pxn_recv": {
+      "extends": "perf_bf16_base",
+      "binary": "${RCCL_TESTS_DIR:-$PWD/rccl-tests}/build/alltoall_perf",
+      "num_ranks": 16,
+      "num_nodes": 2,
+      "env_variables": {
+        "NCCL_IB_HCA": "bnxt_re0,bnxt_re2,bnxt_re4,bnxt_re6",
+        "NCCL_WIN_ENABLE": "0"
+      },
+      "tests": [
+        {
+          "name": "PxnRecv_Off_AlltoAll",
+          "description": "Baseline for the RCCL_PXN_RECV cases: two nodes, one NIC for every two GPUs, receive-side PXN off",
+          "env_variables": {
+            "RCCL_PXN_RECV": "0"
+          }
+        },
+        {
+          "name": "PxnRecv_Local_AlltoAll",
+          "description": "RCCL_PXN_RECV=1: a GPU without a NIC stages its receives on the GPU next to the NIC, from its own proxy",
+          "env_variables": {
+            "RCCL_PXN_RECV": "1"
+          }
+        },
+        {
+          "name": "PxnRecv_Proxy_AlltoAll",
+          "description": "RCCL_PXN_RECV=2: a GPU without a NIC receives through the proxy of the rank next to the NIC",
+          "env_variables": {
+            "RCCL_PXN_RECV": "2"
+          }
+        },
+        {
+          "name": "PxnRecv_Local_AllReduce_SendPxn",
+          "description": "RCCL_PXN_RECV=1 with send-side PXN (NCCL_PXN_DISABLE=0): ring and tree receives are relayed too",
+          "binary": "${RCCL_TESTS_DIR:-$PWD/rccl-tests}/build/all_reduce_perf",
+          "env_variables": {
+            "RCCL_PXN_RECV": "1",
+            "NCCL_PXN_DISABLE": "0"
+          }
+        },
+        {
+          "name": "PxnRecv_Proxy_AllReduce_SendPxn",
+          "description": "RCCL_PXN_RECV=2 with send-side PXN (NCCL_PXN_DISABLE=0): ring and tree receives are relayed too",
+          "binary": "${RCCL_TESTS_DIR:-$PWD/rccl-tests}/build/all_reduce_perf",
+          "env_variables": {
+            "RCCL_PXN_RECV": "2",
+            "NCCL_PXN_DISABLE": "0"
+          }
+        }
+      ]
+    },
     "model_matching": {
       "extends": "perf_bf16_base",
       "tests": [
@@ -8368,6 +8419,12 @@
       "name": "rccl-tests - Paths / Topology",
       "description": "rccl-tests perf sweep of NCCL_NET_GDR_LEVEL, NCCL_PXN_DISABLE, NCCL_NET_DISABLE_INTRA, NCCL_NET_GDR_READ, NCCL_NVB_DISABLE, NCCL_IGNORE_DISABLED_P2P, NCCL_CROSS_NIC, NCCL_P2P_PXN_LEVEL",
       "config": "paths_topo",
+      "enabled": true
+    },
+    {
+      "name": "rccl-tests - Receive-side PXN",
+      "description": "rccl-tests on two nodes with one NIC for every two GPUs: RCCL_PXN_RECV 0, 1 and 2 for AlltoAll, 1 and 2 with send-side PXN for AllReduce",
+      "config": "pxn_recv",
       "enabled": true
     },
     {
