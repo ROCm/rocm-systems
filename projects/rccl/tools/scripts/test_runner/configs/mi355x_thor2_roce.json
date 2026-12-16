@@ -1893,6 +1893,16 @@
           "name": "GinRmaPluginVersion.CommAbortInterruptsAConnectBlockedInTheRmaProxy",
           "description": "NCCL 2.32.6 plugin connect abort flag: ncclCommAbort interrupts an RMA v17 plugin connect() blocked in RCCL's RMA proxy during comm init (2 GPUs, cuMem; skips without cuMem)",
           "test_filter": "GinRmaPluginVersion.CommAbortInterruptsAConnectBlockedInTheRmaProxy"
+        },
+        {
+          "name": "Nccl4pyVersion.BindingsMatchLibrary",
+          "description": "Every version the generated nccl4py bindings record equals ncclGetVersion() of librccl",
+          "test_filter": "Nccl4pyVersion.BindingsMatchLibrary"
+        },
+        {
+          "name": "Nccl4pyVersion.RecordsAtLeast_2_32_6",
+          "description": "The generated nccl4py bindings and librccl record NCCL 2.32.6 or later",
+          "test_filter": "Nccl4pyVersion.RecordsAtLeast_2_32_6"
         }
       ]
     },
