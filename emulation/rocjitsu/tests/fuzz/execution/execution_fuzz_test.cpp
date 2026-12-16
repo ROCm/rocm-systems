@@ -52,8 +52,8 @@ util::FailureOr<std::optional<uint64_t>> find_generated_kernel_seed(FuzzTarget t
 
 TEST(ExecutionFuzzTargetTest, NamesCoverEveryExecutionTarget) {
   constexpr std::array<std::string_view, static_cast<size_t>(FuzzTarget::Count)> expected = {
-      "gfx908",  "gfx90a",  "gfx942",  "gfx950",  "gfx1010", "gfx1030",
-      "gfx1100", "gfx1150", "gfx1200", "gfx1201", "gfx1250", "gfx1251"};
+      "gfx908",  "gfx90a",  "gfx942",  "gfx950",  "gfx1010", "gfx1030", "gfx1100",
+      "gfx1150", "gfx1200", "gfx1201", "gfx1250", "gfx1251", "gfx1151"};
   for (uint8_t index = 0; index < static_cast<uint8_t>(FuzzTarget::Count); ++index) {
     const FuzzTarget target = *indexed_target(index);
     EXPECT_EQ(target_name(target), expected[index]);
@@ -299,12 +299,14 @@ TEST(ExecutionFuzzInputTest, GeneratedInputsRespectEverySizeAndTarget) {
 }
 
 TEST(ExecutionFuzzInputTest, ReplaySelectsArithmeticSemanticsAndCompatibleCpuTiers) {
-  constexpr std::array semantics = {
-      RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-      RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS};
-  constexpr std::array levels = {RJ_CPU_X86_64_ZEN4, RJ_CPU_BASELINE, RJ_CPU_X86_64_V3,
-                                 RJ_CPU_X86_64_V4};
-  const uint64_t detected = rj_cpu_init_flags(nullptr);
+  constexpr std::array semantics = {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
+                                    RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
+                                    RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                                    RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                    RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS};
+  constexpr std::array levels = {RJ_INTERNAL_CPU_X86_64_ZEN4, RJ_INTERNAL_CPU_BASELINE,
+                                 RJ_INTERNAL_CPU_X86_64_V3, RJ_INTERNAL_CPU_X86_64_V4};
+  const uint64_t detected = rj_internal_cpu_init_flags(nullptr);
   for (size_t mode = 0; mode < semantics.size(); ++mode) {
     for (size_t cpu = 0; cpu < levels.size(); ++cpu) {
       SCOPED_TRACE(mode);
@@ -317,11 +319,11 @@ TEST(ExecutionFuzzInputTest, ReplaySelectsArithmeticSemanticsAndCompatibleCpuTie
       ASSERT_TRUE(maybe_stats.succeeded());
       const RunStats &stats = maybe_stats.value();
       EXPECT_EQ(stats.executed, 2u);
-      EXPECT_EQ(stats.arithmetic_flags & RJ_ARITH_SEMANTICS_MASK, semantics[mode]);
-      const uint64_t expected_cpu = rj_arith_limit_cpu_flags(detected, levels[cpu]);
-      const uint64_t actual_cpu = stats.arithmetic_flags & RJ_CPU_LEVEL_MASK;
+      EXPECT_EQ(stats.arithmetic_flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK, semantics[mode]);
+      const uint64_t expected_cpu = rj_internal_arith_limit_cpu_flags(detected, levels[cpu]);
+      const uint64_t actual_cpu = stats.arithmetic_flags & RJ_INTERNAL_CPU_LEVEL_MASK;
       EXPECT_EQ(actual_cpu, expected_cpu);
-      EXPECT_LE(actual_cpu, detected & RJ_CPU_LEVEL_MASK);
+      EXPECT_LE(actual_cpu, detected & RJ_INTERNAL_CPU_LEVEL_MASK);
     }
   }
 }

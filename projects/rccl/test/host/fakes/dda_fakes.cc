@@ -67,10 +67,12 @@ DEFINE_DDA_ALLGATHER_ELIGIBLE(allGatherDdaIpcEligible, ncclAllGatherDdaIpcEligib
 DEFINE_DDA_ALLGATHER_ELIGIBLE(allGatherDdaFabricEligible, ncclAllGatherDdaFabricEligible)
 DEFINE_DDA_ALLGATHER_ELIGIBLE(allGatherDdaFabricLLEligible, ncclAllGatherDdaFabricLLEligible)
 DEFINE_DDA_ALLGATHER_ELIGIBLE(allGatherDdaFabricLL128Eligible, ncclAllGatherDdaFabricLL128Eligible)
+DEFINE_DDA_ALLGATHER_ELIGIBLE(allGatherDdaFabricHierEligible, ncclAllGatherDdaFabricHierEligible)
 DEFINE_DDA_BLOCKS(allGatherDdaIpcBlocks, ncclAllGatherDdaIpcBlocks, 121)
 DEFINE_DDA_BLOCKS(allGatherDdaFabricBlocks, ncclAllGatherDdaFabricBlocks, 122)
 DEFINE_DDA_BLOCKS(allGatherDdaFabricLLBlocks, ncclAllGatherDdaFabricLLBlocks, 123)
 DEFINE_DDA_BLOCKS(allGatherDdaFabricLL128Blocks, ncclAllGatherDdaFabricLL128Blocks, 124)
+DEFINE_DDA_BLOCKS(allGatherDdaFabricHierBlocks, ncclAllGatherDdaFabricHierBlocks, 125)
 
 // AlltoAll takes the same operand shape as AllGather (no reduction op), so it
 // reuses that macro.
@@ -93,8 +95,10 @@ DEFINE_DDA_BLOCKS(reduceScatterDdaFabricBlocks, ncclReduceScatterDdaFabricBlocks
 DEFINE_DDA_BLOCKS(reduceScatterDdaFabricLLBlocks, ncclReduceScatterDdaFabricLLBlocks, 133)
 DEFINE_DDA_BLOCKS(reduceScatterDdaFabricLL128Blocks, ncclReduceScatterDdaFabricLL128Blocks, 134)
 
+DEFINE_DDA_BROADCAST_ELIGIBLE(broadcastDdaIpcEligible, ncclBroadcastDdaIpcEligible)
 DEFINE_DDA_BROADCAST_ELIGIBLE(broadcastDdaFabricLLEligible, ncclBroadcastDdaFabricLLEligible)
 DEFINE_DDA_BROADCAST_ELIGIBLE(broadcastDdaFabricLL128Eligible, ncclBroadcastDdaFabricLL128Eligible)
+DEFINE_DDA_BLOCKS(broadcastDdaIpcBlocks, ncclBroadcastDdaIpcBlocks, 154)
 DEFINE_DDA_BLOCKS(broadcastDdaFabricLLBlocks, ncclBroadcastDdaFabricLLBlocks, 151)
 DEFINE_DDA_BLOCKS(broadcastDdaFabricLL128Blocks, ncclBroadcastDdaFabricLL128Blocks, 152)
 
@@ -140,6 +144,7 @@ DEFINE_DDA_LAUNCH(allGatherDdaIpc, ncclAllGatherDdaIpc)
 DEFINE_DDA_LAUNCH(allGatherDdaFabric, ncclAllGatherDdaFabric)
 DEFINE_DDA_LAUNCH(allGatherDdaFabricLL, ncclAllGatherDdaFabricLL)
 DEFINE_DDA_LAUNCH(allGatherDdaFabricLL128, ncclAllGatherDdaFabricLL128)
+DEFINE_DDA_LAUNCH(allGatherDdaFabricHier, ncclAllGatherDdaFabricHier)
 DEFINE_DDA_LAUNCH(allToAllDdaIpc, ncclAllToAllDdaIpc)
 DEFINE_DDA_LAUNCH(allToAllDdaFabric, ncclAllToAllDdaFabric)
 DEFINE_DDA_LAUNCH(allToAllDdaFabricLL, ncclAllToAllDdaFabricLL)
@@ -152,6 +157,7 @@ DEFINE_DDA_REDUCE_LAUNCH(reduceScatterDdaIpc, ncclReduceScatterDdaIpc)
 DEFINE_DDA_REDUCE_LAUNCH(reduceScatterDdaFabric, ncclReduceScatterDdaFabric)
 DEFINE_DDA_REDUCE_LAUNCH(reduceScatterDdaFabricLL, ncclReduceScatterDdaFabricLL)
 DEFINE_DDA_REDUCE_LAUNCH(reduceScatterDdaFabricLL128, ncclReduceScatterDdaFabricLL128)
+DEFINE_DDA_ROOT_LAUNCH(broadcastDdaIpc, ncclBroadcastDdaIpc)
 DEFINE_DDA_ROOT_LAUNCH(broadcastDdaFabricLL, ncclBroadcastDdaFabricLL)
 DEFINE_DDA_ROOT_LAUNCH(broadcastDdaFabricLL128, ncclBroadcastDdaFabricLL128)
 

@@ -4,14 +4,13 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// Suites B–E: device IPC resolve, flat copy, detail helpers, and template IPC paths.
+// Suites C–E: device IPC flat copy, detail helpers, and template IPC paths.
 
 #include "DeviceTestBase.hpp"
 
 #include "nccl_device/coop.h"
 #include "nccl_device/gin/gin_device_host_common.h"
 #include "nccl_device/gin/gin_device_common.h"
-#include "nccl_device/gin/anvil_sdma/gin_anvil_ipc_table_device.h"
 #include "nccl_device/gin/anvil_sdma/gin_anvil_ipc_copy.h"
 #include "nccl_device/gin/anvil_sdma/gin_anvil_sdma_device_host_common.h"
 
@@ -26,75 +25,6 @@ namespace RcclUnitTesting
 {
 
 class GinAnvilIpcDeviceTest : public DeviceTestBase {};
-
-using nccl::gin::anvil::detail::ginAnvilResolvePeerVa;
-
-// ---------------------------------------------------------------------------
-// Suite B: ginAnvilResolvePeerVa
-// ---------------------------------------------------------------------------
-
-struct ResolveCase {
-  void* localAddr;
-  int peer;
-  int count;
-  bool expectHit;
-  uintptr_t expectRemote;
-};
-
-__global__ void kernelResolvePeerVa(const ncclGinAnvilIpcBufEntry* table, const ResolveCase* cases,
-                                    void** out, int n) {
-  int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i >= n) return;
-  const ResolveCase& c = cases[i];
-  out[i] = ginAnvilResolvePeerVa(c.localAddr, c.peer, table, c.count);
-}
-
-TEST_F(GinAnvilIpcDeviceTest, ResolvePeerVa_AllCases) {
-  ncclGinAnvilIpcBufEntry entry{};
-  entry.local_base = 0x50000000ULL;
-  entry.length = 0x1000;
-  for (int pe = 0; pe < 4; ++pe) {
-    entry.remote_bases[pe] = 0x60000000ULL + static_cast<uintptr_t>(pe) * 0x1000;
-  }
-
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_table(1);
-  d_table.upload(entry);
-
-  std::vector<ResolveCase> cases = {
-      {reinterpret_cast<void*>(0x50000100ULL), 2, 1, true, 0x60002000ULL + 0x100},
-      {reinterpret_cast<void*>(0x50000FFFULL), 0, 1, true, 0x60000FFFULL},  // last byte in range → hit
-      {reinterpret_cast<void*>(0x50001000ULL), 0, 1, false, 0},  // one past end → miss
-      {reinterpret_cast<void*>(0x40000000ULL), 0, 1, false, 0},  // before base
-      {reinterpret_cast<void*>(0x50000000ULL), -1, 1, false, 0},
-      {reinterpret_cast<void*>(0x50000000ULL), NCCL_GIN_ANVIL_IPC_MAX_RANKS, 1, false, 0},
-      {reinterpret_cast<void*>(0x50000000ULL), 0, 0, false, 0},
-  };
-
-  DeviceBuffer<ResolveCase> d_cases(static_cast<size_t>(cases.size()));
-  DeviceBuffer<void*> d_out(cases.size());
-  d_cases.copyFrom(cases);
-  d_out.zero();
-
-  kernelResolvePeerVa<<<gridFor(cases.size()), kDefaultBlockSize>>>(d_table.ptr, d_cases.ptr,
-                                                                     d_out.ptr,
-                                                                     static_cast<int>(cases.size()));
-  syncAndCheck();
-
-  auto results = d_out.copyTo();
-  for (size_t i = 0; i < cases.size(); ++i) {
-    if (cases[i].expectHit) {
-      EXPECT_EQ(reinterpret_cast<uintptr_t>(results[i]), cases[i].expectRemote) << "case " << i;
-    } else {
-      EXPECT_EQ(results[i], nullptr) << "case " << i;
-    }
-  }
-
-  // Null table branch.
-  DeviceBuffer<void*> d_nullOut(1);
-  d_nullOut.zero();
-  kernelResolvePeerVa<<<1, 1>>>(nullptr, d_cases.ptr, d_nullOut.ptr, 0);
-  syncAndCheck();
-}
 
 // ---------------------------------------------------------------------------
 // Suite C: ipcPut / ipcPutScalar / ipcPutRemainder
@@ -301,7 +231,6 @@ struct PutHarness {
   ncclGinAnvilSdmaGPUContext ctx;
   ncclGinAnvilSdmaMemHandle dstMh;
   ncclGinAnvilSdmaMemHandle srcMh;
-  ncclGinAnvilIpcBufEntry ipcEntry;
 };
 
 __global__ void kernelPutIpcSmall(PutHarness* h, uint8_t* src, uint8_t* dst, int nbytes) {
@@ -337,14 +266,10 @@ TEST_F(GinAnvilIpcDeviceTest, Put_IpcSmallMessage) {
   host.ctx.numChannels = 1;
   host.ctx.queueHandles = nullptr;  // forces IPC for large; small uses IPC anyway
 
-  host.ipcEntry.local_base = reinterpret_cast<uintptr_t>(d_dst.ptr);
-  host.ipcEntry.length = kBytes;
-  host.ipcEntry.remote_bases[1] = reinterpret_cast<uintptr_t>(d_dst.ptr);
-
-  DeviceBuffer<ncclGinAnvilIpcBufEntry> d_entry(1);
-  d_entry.upload(host.ipcEntry);
-  host.ctx.ipcTable = d_entry.ptr;
-  host.ctx.ipcTableCount = 1;
+  // Peer 1's copy of the dst window is the local dst buffer.
+  DeviceBuffer<uintptr_t> d_remoteVas(2);
+  d_remoteVas.copyFrom(std::vector<uintptr_t>{0, reinterpret_cast<uintptr_t>(d_dst.ptr)});
+  host.dstMh.remote_vas = d_remoteVas.ptr;
 
   host.dstMh.baseAddr = reinterpret_cast<uintptr_t>(d_dst.ptr);
   host.srcMh.baseAddr = reinterpret_cast<uintptr_t>(d_src.ptr);

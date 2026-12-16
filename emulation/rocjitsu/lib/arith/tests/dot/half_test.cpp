@@ -21,10 +21,10 @@ using namespace rocjitsu::arith::test;
 
 // Decode FP16/BF16 dot input bits with source modifiers and the format's denormal policy.
 template <bool Bf16> double half_dot_input(uint16_t bits, uint32_t instruction_flags) {
-  if (instruction_flags & RJ_ARITH_ALU_ABS_A) {
+  if (instruction_flags & RJ_INTERNAL_ARITH_ALU_ABS_A) {
     bits &= 0x7fff;
   }
-  if (instruction_flags & RJ_ARITH_ALU_NEG_A) {
+  if (instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_A) {
     bits ^= 0x8000;
   }
   if constexpr (Bf16) {
@@ -44,24 +44,22 @@ template <bool Bf16> double half_dot_input(uint16_t bits, uint32_t instruction_f
 // source lane at a time on fully non-uniform operands and require every other
 // lane to stay bit-identical, at every semantics mode and CPU level.
 template <int Lanes, bool Bf16, typename Call> void check_half_dot_simd(Call call) {
-  constexpr uint32_t modifiers = RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_ABS_C |
-                                 RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_NEG_C |
-                                 RJ_ARITH_ALU_HIGH_C | RJ_ARITH_ALU_HIGH_D;
+  constexpr uint32_t modifiers = RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_ABS_B |
+                                 RJ_INTERNAL_ARITH_ALU_ABS_C | RJ_INTERNAL_ARITH_ALU_NEG_A |
+                                 RJ_INTERNAL_ARITH_ALU_NEG_B | RJ_INTERNAL_ARITH_ALU_NEG_C |
+                                 RJ_INTERNAL_ARITH_ALU_HIGH_C | RJ_INTERNAL_ARITH_ALU_HIGH_D;
   const std::vector<uint64_t> flag_cases = dot_instruction_flag_cases(modifiers);
   int sample = 0;
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : semantics_modes()) {
       for (uint64_t instruction_flags : flag_cases) {
         // Skip the DPP cases: routed sources deliberately cross lanes.
-        if (instruction_flags & (RJ_ARITH_DPP8 | RJ_ARITH_DPP16)) {
+        if (instruction_flags & (RJ_INTERNAL_ARITH_DPP8 | RJ_INTERNAL_ARITH_DPP16)) {
           continue;
         }
         ++sample;
         Registers<4, Lanes> input = nonuniform_dot_inputs<16, Bf16, true, Lanes>(sample);
-        uint64_t flags = cpu | semantics | (sample % 2 ? RJ_ARITH_FP16_OVFL : 0);
-        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-          continue; // Reports FP status, which these entry points do not offer.
-        }
+        uint64_t flags = cpu | semantics | (sample % 2 ? RJ_INTERNAL_ARITH_FP16_OVFL : 0);
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << instruction_flags);
         // Irregular masks: no 16-lane group and no wave64 half repeats another.
         const auto exec_mask = WaveMask<Lanes>(nonuniform_exec_mask<Lanes>(sample));
@@ -70,8 +68,8 @@ template <int Lanes, bool Bf16, typename Call> void check_half_dot_simd(Call cal
             [&](Registers<4, Lanes> &r, WaveMask<Lanes> mask) {
               uint32_t status = 0x80000055U;
               ASSERT_EQ(
-                  call(flags, mask, instruction_flags, r.v + 3, r.v, r.v + 1, r.v + 2, &status),
-                  RJ_ARITH_SUCCESS);
+                  call(flags, mask, instruction_flags, r.v[3], r.v[0], r.v[1], r.v[2], &status),
+                  RJ_INTERNAL_ARITH_SUCCESS);
               EXPECT_EQ(status, 0x80000055U);
             },
             3);
@@ -80,9 +78,9 @@ template <int Lanes, bool Bf16, typename Call> void check_half_dot_simd(Call cal
             input,
             [&](Registers<4, Lanes> &r) {
               uint32_t status = 0x80000055U;
-              ASSERT_EQ(call(flags, ~WaveMask<Lanes>(0), instruction_flags, r.v + 3, r.v, r.v + 1,
-                             r.v + 2, &status),
-                        RJ_ARITH_SUCCESS);
+              ASSERT_EQ(call(flags, ~WaveMask<Lanes>(0), instruction_flags, r.v[3], r.v[0], r.v[1],
+                             r.v[2], &status),
+                        RJ_INTERNAL_ARITH_SUCCESS);
             },
             {0, 1, 2}, /*destination=*/3, /*destination_count=*/1);
       }
@@ -96,8 +94,8 @@ template <int Lanes, bool Bf16, bool Gfx11, typename Call> void check_half_dot(C
   // Selected gfx1100/gfx1201 witnesses from rocjitsu #13691 distinguish
   // the two accumulator floors without a large fixture corpus.
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+    for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                               RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       Registers<4, Lanes> r;
       for (int lane = 0; lane < Lanes; ++lane) {
         r.v[0][lane] = Bf16 ? 0x0cca8580U : 0x3e006400U;
@@ -106,8 +104,8 @@ template <int Lanes, bool Bf16, bool Gfx11, typename Call> void check_half_dot(C
       }
       uint32_t status = 0x55;
       ASSERT_EQ(
-          call(cpu | semantics, ~WaveMask<Lanes>(0), 0, r.v + 2, r.v, r.v + 1, r.v + 2, &status),
-          RJ_ARITH_SUCCESS);
+          call(cpu | semantics, ~WaveMask<Lanes>(0), 0, r.v[2], r.v[0], r.v[1], r.v[2], &status),
+          RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(status, 0x55U);
       for (int lane = 0; lane < Lanes; ++lane) {
         EXPECT_EQ(r.v[2][lane], Bf16 ? (Gfx11 ? 0x0b80U : 0x0b7fU) : (Gfx11 ? 0x6402U : 0x6401U));
@@ -140,9 +138,9 @@ template <int Lanes, bool Bf16, bool Gfx11, typename Call> void check_half_dot(C
         }
         uint32_t status = 0x55;
         SCOPED_TRACE(::testing::Message() << cpu << '/' << c.a << '/' << c.b << '/' << c.c);
-        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, ~WaveMask<Lanes>(0), 0, r.v + 3,
-                       r.v, r.v + 1, r.v + 2, &status),
-                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, ~WaveMask<Lanes>(0), 0,
+                       r.v[3], r.v[0], r.v[1], r.v[2], &status),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < Lanes; ++lane) {
           EXPECT_EQ(r.v[3][lane], 0xa5a50000U | c.expected);
         }
@@ -179,12 +177,12 @@ template <int Lanes, bool Bf16, bool Gfx11, typename Call> void check_half_dot(C
       call, input,
       [](uint32_t actual, uint32_t a, uint32_t b, uint32_t c, uint32_t old, uint64_t flags,
          uint32_t instruction_flags) {
-        int shift = instruction_flags & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+        int shift = instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
         uint32_t keep = ~(0xffffU << shift);
         EXPECT_EQ(actual & keep, old & keep);
-        double sum =
-            half_dot_input<Bf16>(uint16_t(c >> (instruction_flags & RJ_ARITH_ALU_HIGH_C ? 16 : 0)),
-                                 instruction_flags >> 2);
+        double sum = half_dot_input<Bf16>(
+            uint16_t(c >> (instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_C ? 16 : 0)),
+            instruction_flags >> 2);
         for (int half = 0; half < 2; ++half) {
           sum += half_dot_input<Bf16>(uint16_t(a >> (16 * half)), instruction_flags) *
                  half_dot_input<Bf16>(uint16_t(b >> (16 * half)), instruction_flags >> 1);
@@ -204,24 +202,26 @@ template <int Lanes, bool Bf16, bool Gfx11, typename Call> void check_half_dot(C
           }
           expected = bf16_value(rounded);
         } else {
-          expected = float(half_value(half_bits(sum, flags & RJ_ARITH_FP16_OVFL)));
+          expected = float(half_value(half_bits(sum, flags & RJ_INTERNAL_ARITH_FP16_OVFL)));
         }
         float value =
             Bf16 ? bf16_value(uint16_t(actual >> shift)) : f16_value(uint16_t(actual >> shift));
-        expect_f32(std::bit_cast<uint32_t>(value), expected, RJ_ARITH_SEMANTICS_LOOSE,
+        expect_f32(std::bit_cast<uint32_t>(value), expected, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
                    /*atol=*/Bf16 ? 0x1p-126 : 0x1p-24, /*rtol=*/Bf16 ? 4e-3 : 1e-3);
       },
-      RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_ABS_C | RJ_ARITH_ALU_NEG_A |
-          RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_NEG_C | RJ_ARITH_ALU_HIGH_C | RJ_ARITH_ALU_HIGH_D,
+      RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_ABS_B | RJ_INTERNAL_ARITH_ALU_ABS_C |
+          RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_NEG_B | RJ_INTERNAL_ARITH_ALU_NEG_C |
+          RJ_INTERNAL_ARITH_ALU_HIGH_C | RJ_INTERNAL_ARITH_ALU_HIGH_D,
       true,
-      RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
-          RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
+      RJ_INTERNAL_ARITH_FP_IEEE_MODE | RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
+          RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
 }
 
 // Every modifier the packed DOT2 entry points accept.
-constexpr uint32_t half_dot_modifiers =
-    RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_ABS_C | RJ_ARITH_ALU_NEG_A |
-    RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_NEG_C | RJ_ARITH_ALU_HIGH_C | RJ_ARITH_ALU_HIGH_D;
+constexpr uint32_t half_dot_modifiers = RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_ABS_B |
+                                        RJ_INTERNAL_ARITH_ALU_ABS_C | RJ_INTERNAL_ARITH_ALU_NEG_A |
+                                        RJ_INTERNAL_ARITH_ALU_NEG_B | RJ_INTERNAL_ARITH_ALU_NEG_C |
+                                        RJ_INTERNAL_ARITH_ALU_HIGH_C | RJ_INTERNAL_ARITH_ALU_HIGH_D;
 
 // Differential coverage of the packed SIMD kernels against the unchanged
 // inherited scalar model; the stored witnesses above remain the oracle.
@@ -249,21 +249,21 @@ template <int Lanes, bool Bf16, typename Call> void check_half_dot_exact_simd(Ca
     }
     auto exec_mask = exec_mask_for_case<Lanes>(scenario % 5);
     int aliasing_offset = scenario % 4;
-    for (uint64_t overflow : {uint64_t(0), uint64_t(RJ_ARITH_FP16_OVFL)}) {
-      uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | overflow;
+    for (uint64_t overflow : {uint64_t(0), uint64_t(RJ_INTERNAL_ARITH_FP16_OVFL)}) {
+      uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | overflow;
       auto reference = input;
       uint32_t status = 0x80000055U;
       ASSERT_EQ((invoke_dot<false, true>(call, flags, exec_mask, instruction_flags,
-                                         reference.v + aliasing_offset, reference.v,
-                                         reference.v + 1, reference.v + 2, &status)),
-                RJ_ARITH_SUCCESS);
+                                         reference.v[aliasing_offset], reference.v[0],
+                                         reference.v[1], reference.v[2], &status)),
+                RJ_INTERNAL_ARITH_SUCCESS);
       for (uint64_t cpu : cpus) {
         auto actual = input;
         SCOPED_TRACE(::testing::Message() << scenario << '/' << cpu << '/' << overflow);
         ASSERT_EQ((invoke_dot<false, true>(call, cpu | flags, exec_mask, instruction_flags,
-                                           actual.v + aliasing_offset, actual.v, actual.v + 1,
-                                           actual.v + 2, &status)),
-                  RJ_ARITH_SUCCESS);
+                                           actual.v[aliasing_offset], actual.v[0], actual.v[1],
+                                           actual.v[2], &status)),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < Lanes; ++lane) {
           ASSERT_EQ(actual.v[aliasing_offset][lane], reference.v[aliasing_offset][lane]) << lane;
         }
@@ -278,48 +278,48 @@ template <int Lanes, bool Bf16, typename Call> void check_half_dot_exact_simd(Ca
 
 // Check 16-bit dot accumulation, packing, and source modifiers.
 TEST(Dot2F16F16W32Gfx11, Arithmetic) {
-  check_half_dot<32, false, true>(rj_arith_v_dot2_f16_f16_w32);
-  check_half_dot_exact_simd<32, false>(rj_arith_v_dot2_f16_f16_w32);
+  check_half_dot<32, false, true>(rj_internal_arith_v_dot2_f16_f16_w32);
+  check_half_dot_exact_simd<32, false>(rj_internal_arith_v_dot2_f16_f16_w32);
 }
 
 // Check 16-bit dot accumulation, packing, and source modifiers.
 TEST(Dot2F16F16W32Gfx12, Arithmetic) {
-  check_half_dot<32, false, false>(rj_arith_v_dot2_f16_f16_w32_gfx12);
-  check_half_dot_exact_simd<32, false>(rj_arith_v_dot2_f16_f16_w32_gfx12);
+  check_half_dot<32, false, false>(rj_internal_arith_v_dot2_f16_f16_w32_gfx12);
+  check_half_dot_exact_simd<32, false>(rj_internal_arith_v_dot2_f16_f16_w32_gfx12);
 }
 
 // Check 16-bit dot accumulation, packing, and source modifiers.
 TEST(Dot2Bf16Bf16W32Gfx11, Arithmetic) {
-  check_half_dot<32, true, true>(rj_arith_v_dot2_bf16_bf16_w32);
-  check_half_dot_exact_simd<32, true>(rj_arith_v_dot2_bf16_bf16_w32);
+  check_half_dot<32, true, true>(rj_internal_arith_v_dot2_bf16_bf16_w32);
+  check_half_dot_exact_simd<32, true>(rj_internal_arith_v_dot2_bf16_bf16_w32);
 }
 
 // Check 16-bit dot accumulation, packing, and source modifiers.
 TEST(Dot2Bf16Bf16W32Gfx12, Arithmetic) {
-  check_half_dot<32, true, false>(rj_arith_v_dot2_bf16_bf16_w32_gfx12);
-  check_half_dot_exact_simd<32, true>(rj_arith_v_dot2_bf16_bf16_w32_gfx12);
+  check_half_dot<32, true, false>(rj_internal_arith_v_dot2_bf16_bf16_w32_gfx12);
+  check_half_dot_exact_simd<32, true>(rj_internal_arith_v_dot2_bf16_bf16_w32_gfx12);
 }
 
 // Check 16-bit dot accumulation, packing, and source modifiers.
 TEST(Dot2F16F16W64Gfx11, Arithmetic) {
-  check_half_dot<64, false, true>(rj_arith_v_dot2_f16_f16_w64);
-  check_half_dot_exact_simd<64, false>(rj_arith_v_dot2_f16_f16_w64);
+  check_half_dot<64, false, true>(rj_internal_arith_v_dot2_f16_f16_w64);
+  check_half_dot_exact_simd<64, false>(rj_internal_arith_v_dot2_f16_f16_w64);
 }
 
 // Check 16-bit dot accumulation, packing, and source modifiers.
 TEST(Dot2F16F16W64Gfx12, Arithmetic) {
-  check_half_dot<64, false, false>(rj_arith_v_dot2_f16_f16_w64_gfx12);
-  check_half_dot_exact_simd<64, false>(rj_arith_v_dot2_f16_f16_w64_gfx12);
+  check_half_dot<64, false, false>(rj_internal_arith_v_dot2_f16_f16_w64_gfx12);
+  check_half_dot_exact_simd<64, false>(rj_internal_arith_v_dot2_f16_f16_w64_gfx12);
 }
 
 // Check 16-bit dot accumulation, packing, and source modifiers.
 TEST(Dot2Bf16Bf16W64Gfx11, Arithmetic) {
-  check_half_dot<64, true, true>(rj_arith_v_dot2_bf16_bf16_w64);
-  check_half_dot_exact_simd<64, true>(rj_arith_v_dot2_bf16_bf16_w64);
+  check_half_dot<64, true, true>(rj_internal_arith_v_dot2_bf16_bf16_w64);
+  check_half_dot_exact_simd<64, true>(rj_internal_arith_v_dot2_bf16_bf16_w64);
 }
 
 // Check 16-bit dot accumulation, packing, and source modifiers.
 TEST(Dot2Bf16Bf16W64Gfx12, Arithmetic) {
-  check_half_dot<64, true, false>(rj_arith_v_dot2_bf16_bf16_w64_gfx12);
-  check_half_dot_exact_simd<64, true>(rj_arith_v_dot2_bf16_bf16_w64_gfx12);
+  check_half_dot<64, true, false>(rj_internal_arith_v_dot2_bf16_bf16_w64_gfx12);
+  check_half_dot_exact_simd<64, true>(rj_internal_arith_v_dot2_bf16_bf16_w64_gfx12);
 }

@@ -5,25 +5,21 @@
 #include "backend/host.h"
 
 #include <hip/hip_runtime_api.h>
-#include <stdint.h>
 #include <sys/types.h>
-#include <syslog.h>
 #include <algorithm>
 #include <cerrno>
-#include <cstring>
+#include <cstddef>
 #include <memory>
-#include <new>
+#include <span>
 #include <stdexcept>
 #include <system_error>
 
-#include "async.h"
 #include "backend.h"
 #include "buffer.h"
 #include "configuration.h"
 #include "context.h"
 #include "file.h"
 #include "io.h"
-#include "stream.h"
 #include "sys.h"
 
 using namespace hipFile;
@@ -49,25 +45,21 @@ Host::score(const std::shared_ptr<IFile> &file, const std::shared_ptr<IBuffer> &
 namespace {
 
 template <typename CopyFn> struct CopyOp : CopyFn {
-    CopyOp(IFile &file, IBuffer &buffer, size_t size, hoff_t file_offset, hoff_t buffer_offset);
+    CopyOp(IFile &file, std::span<std::byte> region, hoff_t file_offset);
     size_t run();
 
 private:
-    using host_buff_t = CopyFn::host_buff_t;
-
-    int         fd;
-    host_buff_t host_buf;
-    size_t      size;
-    off_t       offset;
+    int                  fd;
+    std::span<std::byte> region;
+    off_t                offset;
 };
 
 struct ReadFileFn {
-    using host_buff_t = uint8_t *;
-    Sys *system       = Context<Sys>::get();
+    Sys *system = Context<Sys>::get();
 
-    ssize_t run(int fd, host_buff_t host_buf, size_t size, off_t offset)
+    ssize_t run(int fd, std::span<std::byte> host_buf, off_t offset)
     {
-        return system->pread(fd, host_buf, size, offset);
+        return system->pread(fd, host_buf.data(), host_buf.size(), offset);
     }
 
     void sync(int /*fd: ignored*/)
@@ -76,12 +68,11 @@ struct ReadFileFn {
 };
 
 struct WriteFileFn {
-    using host_buff_t = const uint8_t *;
-    Sys *system       = Context<Sys>::get();
+    Sys *system = Context<Sys>::get();
 
-    ssize_t run(int fd, host_buff_t host_buf, size_t size, off_t offset)
+    ssize_t run(int fd, std::span<std::byte> host_buf, off_t offset)
     {
-        return system->pwrite(fd, const_cast<uint8_t *>(host_buf), size, offset);
+        return system->pwrite(fd, host_buf.data(), host_buf.size(), offset);
     }
     void sync(int fd)
     {
@@ -90,9 +81,8 @@ struct WriteFileFn {
 };
 
 template <typename CopyFn>
-CopyOp<CopyFn>::CopyOp(IFile &file, IBuffer &buffer, size_t op_size, hoff_t file_offset, hoff_t buffer_offset)
-    : CopyFn{}, fd{file.bufferedFd()}, host_buf{static_cast<host_buff_t>(buffer.getBuffer()) + buffer_offset},
-      size{op_size}, offset{file_offset}
+CopyOp<CopyFn>::CopyOp(IFile &file, std::span<std::byte> op_region, hoff_t file_offset)
+    : CopyFn{}, fd{file.bufferedFd()}, region{op_region}, offset{file_offset}
 {
 }
 
@@ -104,8 +94,8 @@ CopyOp<CopyFn>::run()
     ssize_t io_bytes       = 0;
     do {
         try {
-            io_bytes = CopyFn::run(fd, host_buf + total_io_bytes, size - total_io_bytes,
-                                   offset + static_cast<off_t>(total_io_bytes));
+            io_bytes =
+                CopyFn::run(fd, region.subspan(total_io_bytes), offset + static_cast<off_t>(total_io_bytes));
             total_io_bytes += static_cast<size_t>(io_bytes);
         }
         catch (const std::system_error &e) {
@@ -118,7 +108,7 @@ CopyOp<CopyFn>::run()
         catch (...) {
             throw;
         }
-    } while (io_bytes != 0 && total_io_bytes < size);
+    } while (io_bytes != 0 && total_io_bytes < region.size());
 
     CopyFn::sync(fd);
 
@@ -141,9 +131,11 @@ Host::_io_impl(IoType type, std::shared_ptr<IFile> file, std::shared_ptr<IBuffer
         throw std::invalid_argument("The selected file or buffer region is invalid");
     }
 
-    size_t total_io_bytes = type == IoType::Read
-                                ? CopyOp<ReadFileFn>(*file, *buffer, size, file_offset, buffer_offset).run()
-                                : CopyOp<WriteFileFn>(*file, *buffer, size, file_offset, buffer_offset).run();
+    // paramsValid() has checked that the region is inside the buffer
+    const std::span<std::byte> region{buffer->bytes().subspan(static_cast<size_t>(buffer_offset), size)};
+
+    size_t total_io_bytes = type == IoType::Read ? CopyOp<ReadFileFn>(*file, region, file_offset).run()
+                                                 : CopyOp<WriteFileFn>(*file, region, file_offset).run();
 
     return static_cast<ssize_t>(total_io_bytes);
 }

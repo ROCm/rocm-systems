@@ -36,17 +36,22 @@ def context(arch, name, vop3=False):
 def test_integral_unary_policy_and_operands(arch, name, vop3):
     body = gen_cdna_integral_unary(context(arch, name, vop3))
     suffix = 'gfx12' if arch == 'cdna5' else 'gfx950' if arch == 'cdna4' else 'gfx942'
-    if arch == 'cdna5' and name in ('V_FRACT_F16', 'V_FRACT_F32'):
+    if arch == 'cdna5' and (
+        name.split('_')[1] in ('CEIL', 'FLOOR', 'RNDNE', 'TRUNC', 'FREXP')
+        or name in ('V_FRACT_F16', 'V_FRACT_F32')
+    ):
         suffix = 'gfx1250'
-    assert_routes_to(body, f'rj_arith_{name.lower()}', f'_{suffix}')
+    assert_routes_to(body, f'rj_internal_arith_{name.lower()}', f'_{suffix}')
     # Unqualified strict requests (mode 3, and uncaptured DPP/SDWA mode 2 on CDNA4) reject first.
-    guard = body.index('RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT')
+    guard = body.index('RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT')
     reject = body.index('return;', guard)
     execute = body.index('execute_cdna_integral_unary')
     assert guard < reject < execute
     assert (
         (
-            re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body[guard:reject])
+            re.search(
+                r'\bRJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body[guard:reject]
+            )
             is not None
         )
     ) == (arch != 'cdna4' or not vop3)
@@ -54,12 +59,12 @@ def test_integral_unary_policy_and_operands(arch, name, vop3):
         assert 'amdgpu::dpp::ROW_SHARE_BASE' in body[guard:reject]
     assert 'wf.cu().arithmetic_flags()' in body
     assert 'dst, src' in body
-    assert ('RJ_ARITH_ALU_OMOD_2' in body) == vop3
-    assert ('RJ_ARITH_ALU_ABS_A' in body) == vop3
-    assert ('RJ_ARITH_ALU_NEG_A' in body) == vop3
-    assert ('RJ_ARITH_ALU_CLAMP' in body) == vop3
-    assert ('RJ_ARITH_ALU_HIGH_A' in body) == (vop3 and name.endswith('F16'))
-    assert ('RJ_ARITH_ALU_HIGH_D' in body) == (vop3 and name.endswith('F16'))
+    assert ('RJ_INTERNAL_ARITH_ALU_OMOD_2' in body) == vop3
+    assert ('RJ_INTERNAL_ARITH_ALU_ABS_A' in body) == vop3
+    assert ('RJ_INTERNAL_ARITH_ALU_NEG_A' in body) == vop3
+    assert ('RJ_INTERNAL_ARITH_ALU_CLAMP' in body) == vop3
+    assert ('RJ_INTERNAL_ARITH_ALU_HIGH_A' in body) == (vop3 and name.endswith('F16'))
+    assert ('RJ_INTERNAL_ARITH_ALU_HIGH_D' in body) == (vop3 and name.endswith('F16'))
 
 
 @pytest.mark.parametrize('arch', ['rdna3', 'rdna4', 'cdna1', 'cdna2'])

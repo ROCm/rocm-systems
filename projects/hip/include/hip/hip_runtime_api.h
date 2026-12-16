@@ -587,8 +587,8 @@ typedef enum hipDeviceAttribute_t {
                                             ///< or -1 when NUMA isn't supported
   hipDeviceAttributeDmaBufSupported,  ///< Device supports DMABuf buffer sharing
   hipDeviceAttributeGPUDirectRDMAWithHipVMMSupported,  ///< GPU Direct RDMA with HIP VMM is supported
-                                                       ///< (requires DMA-Buf and HIP virtual memory
-                                                       ///< management)
+                                                       ///< (requires DMA-Buf, HIP virtual memory
+                                                       ///< management and GPUDirect RDMA support)
   hipDeviceAttributeHandleTypeFabricSupported,   ///< Device supports exporting memory to a fabric handle
   hipDeviceAttributeHostAllocDmaBufSupported,  ///< Device supports host-allocated DMABuf buffer sharing
   hipDeviceAttributeGPUDirectRDMASupported,  ///< Device supports GPUDirect RDMA APIs. When set,
@@ -5269,7 +5269,7 @@ hipError_t hipHostGetFlags(unsigned int* flagsPtr, void* hostPtr);
 /**
  *  @brief Register host memory so it can be accessed from the current device.
  *
- *  @param[out] hostPtr Pointer to host memory to be registered.
+ *  @param[in] hostPtr Pointer to host memory to be registered.
  *  @param[in] sizeBytes Size of the host memory
  *  @param[in] flags  See below.
  *

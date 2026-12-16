@@ -16,7 +16,18 @@
 
 namespace rocjitsu::consan {
 
-inline std::array<uint32_t, 3> dense_tensor_issue(AccessOrigin origin, uint8_t d0, uint8_t d1) {
+inline bool valid_tensor_groups(uint8_t d0, uint8_t d1, uint8_t d2, uint8_t d3,
+                                uint32_t declared_sgprs) {
+  const auto ordinary = [declared_sgprs](uint8_t base, unsigned size) {
+    return base + size <= 106u && base + size <= declared_sgprs;
+  };
+  // CDNA5 ISA 10.11.1 requires VADDR2 and VADDR3 to use the same form.
+  const bool short_form = d2 == amdgpu::kModernNullSelector && d3 == amdgpu::kModernNullSelector;
+  return ordinary(d0, 4) && ordinary(d1, 8) && (short_form || (ordinary(d2, 4) && ordinary(d3, 4)));
+}
+
+inline std::array<uint32_t, 3> tensor_issue(AccessOrigin origin, uint8_t d0, uint8_t d1, uint8_t d2,
+                                            uint8_t d3) {
   constexpr uint8_t null = amdgpu::kModernNullSelector;
   return cdna5::build_vimage(origin == AccessOrigin::TensorFromLds
                                  ? cdna5::kTensorStoreFromLdsVimage
@@ -26,8 +37,8 @@ inline std::array<uint32_t, 3> dense_tensor_issue(AccessOrigin origin, uint8_t d
                               .vaddr4 = null,
                               .vaddr0 = d0,
                               .vaddr1 = d1,
-                              .vaddr2 = null,
-                              .vaddr3 = null});
+                              .vaddr2 = d2,
+                              .vaddr3 = d3});
 }
 
 // Use the same exact guest encoding during preparation and artifact verification.

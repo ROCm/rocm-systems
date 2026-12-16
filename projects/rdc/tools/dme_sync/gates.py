@@ -162,11 +162,12 @@ DANGEROUS_BASE_FUNCTIONS = {
     "test": {
         "run_fake",
         "with_armed_fake",
-        # The Counters tests remove their RDC_FAKE_LOG files themselves.
+        # These tests remove their RDC_FAKE_LOG files themselves.
         "Counters_ACounterThatFailsToStartIsReleased_Test::TestBody",
         "Counters_ACounterThatStartsWithoutTheCapabilityDropIsReleased_Test::TestBody",
         "Counters_ACounterThatFailsToStopIsReleased_Test::TestBody",
         "Counters_AnUnwatchReportsTheStopBeforeTheDestroy_Test::TestBody",
+        "FieldStatus_TheBulkFetchReadsAGpusPcieCountsFromOneMetricsRead_Test::TestBody",
     },
     "fetcher": set(),
 }
