@@ -23,6 +23,7 @@
 #include <mutex>
 #include <sstream>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -128,12 +129,16 @@ uint32_t CountFromEnvironment(const char* name, uint32_t fallback) {
   return static_cast<uint32_t>(parsed);
 }
 
-// Releases a dependency signal if the guarded call has not returned within the wait budget, so a
-// call that blocks on its own dependency fails the test instead of hanging the device.
+// Releases dependency signals if the guarded call has not returned within the wait budget, so a
+// call that blocks on its own dependency fails the test instead of hanging the device. Pass every
+// signal that can hold the call up: a call stalled behind another call's dependency is only
+// unblocked by releasing that one too.
 class ReleaseDependencyOnTimeout {
  public:
   explicit ReleaseDependencyOnTimeout(hsa_signal_t dep)
-      : dep_(dep), thread_([this]() { Watch(); }) {}
+      : ReleaseDependencyOnTimeout(std::vector<hsa_signal_t>{dep}) {}
+  explicit ReleaseDependencyOnTimeout(std::vector<hsa_signal_t> deps)
+      : deps_(std::move(deps)), thread_([this]() { Watch(); }) {}
   ~ReleaseDependencyOnTimeout() { Returned(); }
 
   ReleaseDependencyOnTimeout(const ReleaseDependencyOnTimeout&) = delete;
@@ -157,10 +162,10 @@ class ReleaseDependencyOnTimeout {
                      [this]() { return returned_; }))
       return;
     fired_.store(true);
-    hsa_signal_store_screlease(dep_, 0);
+    for (hsa_signal_t dep : deps_) hsa_signal_store_screlease(dep, 0);
   }
 
-  hsa_signal_t dep_;
+  std::vector<hsa_signal_t> deps_;
   std::mutex mutex_;
   std::condition_variable cv_;
   bool returned_ = false;
@@ -1163,6 +1168,12 @@ TEST_F(SwapDeviceSignalRaceRegression, SecondGatedCallDoesNotDeadlockBehindCompe
   hsa_signal_t done1 = {0};
   ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_signal_create(1, 0, nullptr, &dep1));
   ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_signal_create(num_ops, 0, nullptr, &done1));
+  // The second call's signals are created here, before the competitor thread exists: an ASSERT
+  // that returns while that thread is joinable would end in std::terminate.
+  hsa_signal_t dep2 = {0};
+  hsa_signal_t done2 = {0};
+  ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_signal_create(1, 0, nullptr, &dep2));
+  ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_signal_create(1, 0, nullptr, &done2));
   std::vector<hsa_amd_memory_copy_op_t> ops_x;
   for (uint32_t i = 0; i < num_ops; ++i)
     ops_x.push_back(
@@ -1212,13 +1223,12 @@ TEST_F(SwapDeviceSignalRaceRegression, SecondGatedCallDoesNotDeadlockBehindCompe
 
   // Second gated call on the same agent, while dep1 is still unreleased: must return a definite
   // status without blocking, never hang behind the competitor's own stalled wait.
-  hsa_signal_t dep2 = {0};
-  hsa_signal_t done2 = {0};
-  ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_signal_create(1, 0, nullptr, &dep2));
-  ASSERT_EQ(HSA_STATUS_SUCCESS, hsa_signal_create(1, 0, nullptr, &done2));
   hsa_amd_memory_copy_op_t op_y = ScalarSwapOp(ctx_.gpu_agent, y_a, y_b, kOpBytes, done2);
 
-  ReleaseDependencyOnTimeout watchdog2(dep2);
+  // A regressed runtime stalls this call on ring room held behind dep1, which only this test
+  // releases, so the watchdog releases dep1 as well; otherwise the call would hang instead of
+  // failing with y_blocked.
+  ReleaseDependencyOnTimeout watchdog2({dep2, dep1});
   const hsa_status_t status_y = hsa_amd_memory_async_batch_copy(&op_y, 1, 1, &dep2);
   watchdog2.Returned();
   const bool y_blocked = watchdog2.Fired();

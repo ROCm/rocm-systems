@@ -206,8 +206,9 @@ inline bool AgentHasNativeSwap(hsa_agent_t agent) {
 }
 
 // Whether the compute-shader blit that serves a swap when the DMA engine
-// cannot is built for this agent's ISA, per the runtime's own availability
-// table rather than the build's target list.
+// cannot is built for this agent's ISA. Mirrors the runtime's compiled_shaders
+// table for "SwapCopy" (gfx9 through gfx12, including gfx1250) in
+// amd_gpu_agent.cpp rather than the build's target list.
 inline bool SwapShaderBuiltForAgent(hsa_agent_t agent) {
   char name[64] = {0};
   if (hsa_agent_get_info(agent, HSA_AGENT_INFO_NAME, name) != HSA_STATUS_SUCCESS) {
@@ -263,7 +264,8 @@ inline bool PoolReachableOverXgmi(hsa_agent_t accessing_agent, hsa_amd_memory_po
 }
 
 // Whether the compute-shader blit that serves a broadcast is built for this
-// agent's ISA, per the runtime's own availability table.
+// agent's ISA. Mirrors the runtime's compiled_shaders table for "BroadcastCopy"
+// (gfx9 through gfx12, including gfx1250) in amd_gpu_agent.cpp.
 inline bool BroadcastShaderBuiltForAgent(hsa_agent_t agent) {
   char name[64] = {0};
   if (hsa_agent_get_info(agent, HSA_AGENT_INFO_NAME, name) != HSA_STATUS_SUCCESS) {

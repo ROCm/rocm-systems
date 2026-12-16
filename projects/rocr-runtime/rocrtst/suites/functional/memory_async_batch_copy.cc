@@ -41,6 +41,17 @@ constexpr size_t kPage = 4096;
 // Target capabilities
 // -----------------------------------------------------------------------------
 
+// The runtime polls the full 64 bits only on gfx1250+; everywhere else a wait is
+// encodable only when (value, mask) fits entirely in one 32-bit half.
+bool IsGfx125Plus(hsa_agent_t gpu) {
+  char name[64] = {0};
+  if (hsa_agent_get_info(gpu, HSA_AGENT_INFO_NAME, name) != HSA_STATUS_SUCCESS) return false;
+  int major = 0;
+  int minor = 0;
+  if (!ParseGfxVersion(name, &major, &minor)) return false;
+  return major == 12 && minor >= 5;
+}
+
 // What the runtime is expected to accept on this system. The linear operation
 // types fall back to a shader blit when SDMA is off. Everything else needs SDMA.
 struct Ctx {
@@ -52,7 +63,34 @@ struct Ctx {
   bool rect;      // HSA_AMD_MEMORY_COPY_OP_RECT
   bool swap;      // HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP
   bool indirect;  // HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_*
+  // HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST, served by SDMA or by the shader-blit fallback.
+  bool broadcast;
+  // Multi-entry LINEAR ops and broadcasts above 256 KiB fan out across SDMA engines, which
+  // gfx125+ refuses without 64-bit atomics on the CPU link. Always true without SDMA.
+  bool fanout;
 };
+
+// False when the fan-out SDMA path is refused: gfx125+ with a link to the CPU that lacks 64-bit
+// platform atomics. The runtime applies the same condition when it reports PROPERTY_SWAP and
+// PROPERTY_INDIRECT. An unreadable link counts as available, so the test fails instead of
+// skipping.
+bool SdmaFanOutAvailable(hsa_agent_t gpu, hsa_amd_memory_pool_t cpu_pool) {
+  if (!IsGfx125Plus(gpu)) return true;
+  uint32_t num_hops = 0;
+  if (hsa_amd_agent_memory_pool_get_info(gpu, cpu_pool, HSA_AMD_AGENT_MEMORY_POOL_INFO_NUM_LINK_HOPS,
+                                         &num_hops) != HSA_STATUS_SUCCESS || num_hops == 0) {
+    return true;
+  }
+  std::vector<hsa_amd_memory_pool_link_info_t> hops(num_hops);
+  if (hsa_amd_agent_memory_pool_get_info(gpu, cpu_pool, HSA_AMD_AGENT_MEMORY_POOL_INFO_LINK_INFO,
+                                         hops.data()) != HSA_STATUS_SUCCESS) {
+    return true;
+  }
+  for (const hsa_amd_memory_pool_link_info_t& hop : hops) {
+    if (!hop.atomic_support_64bit) return false;
+  }
+  return true;
+}
 
 Ctx MakeCtx(rocrtst::BaseRocR* test) {
   Ctx c;
@@ -77,12 +115,24 @@ Ctx MakeCtx(rocrtst::BaseRocR* test) {
   // Operation types without a shader fallback need SDMA, and RECT is supported on every agent that
   // copies with SDMA, so its bit tells whether SDMA is in use (HSA_ENABLE_SDMA, full profile).
   c.sdma_ops = c.rect;
+
+  // The broadcast limit is nonzero where SDMA or the shader-blit fallback can serve it.
+  uint32_t max_broadcast = 0;
+  if (hsa_agent_get_info(c.gpu,
+                         static_cast<hsa_agent_info_t>(HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS),
+                         &max_broadcast) != HSA_STATUS_SUCCESS) {
+    max_broadcast = 0;
+  }
+  c.broadcast = max_broadcast > 0;
+  c.fanout = !c.sdma_ops || SdmaFanOutAvailable(c.gpu, c.cpu_pool);
   return c;
 }
 
-// A shader serves swap where the DMA engine has no swap packet and the shader is built.
-bool SwapIsShaderBlit(hsa_agent_t gpu) {
-  return !AgentHasNativeSwap(gpu) && SwapShaderBuiltForAgent(gpu);
+// A shader serves swap where SDMA is off, or the DMA engine has no swap packet, and the shader
+// is built.
+bool SwapIsShaderBlit(const Ctx& c) {
+  if (!SwapShaderBuiltForAgent(c.gpu)) return false;
+  return !c.sdma_ops || !AgentHasNativeSwap(c.gpu);
 }
 
 // The runtime refuses an SDMA memory wait on GFX9.0 parts other than gfx90a.
@@ -93,17 +143,6 @@ bool SdmaMemoryWaitSupported(hsa_agent_t gpu) {
   int minor = 0;
   if (!ParseGfxVersion(name, &major, &minor)) return false;
   return !(major == 9 && minor == 0 && strncmp(name, "gfx90a", 6) != 0);
-}
-
-// The runtime polls the full 64 bits only on gfx1250+; everywhere else a wait is
-// encodable only when (value, mask) fits entirely in one 32-bit half.
-bool IsGfx125Plus(hsa_agent_t gpu) {
-  char name[64] = {0};
-  if (hsa_agent_get_info(gpu, HSA_AGENT_INFO_NAME, name) != HSA_STATUS_SUCCESS) return false;
-  int major = 0;
-  int minor = 0;
-  if (!ParseGfxVersion(name, &major, &minor)) return false;
-  return major == 12 && minor >= 5;
 }
 
 // This process's SDMA queues on gpu_id (KFD types SDMA, SDMA_XGMI, SDMA_BY_ENG_ID), or -1
@@ -534,6 +573,11 @@ void MemoryAsyncBatchCopy::LinearSingleTest() {
 void MemoryAsyncBatchCopy::LinearMultiTest() {
   Banner("linear, multiple entries per op");
   const Ctx c = MakeCtx(this);
+  if (!c.fanout) {
+    rocrtst::SkipCurrentTest("multi-entry LINEAR fans out over SDMA, which needs 64-bit atomics "
+                             "on the GPU-to-CPU link");
+    return;
+  }
 
   // Slots are page aligned and larger than the largest entry, so a copy that
   // runs past its size lands in the poison between entries.
@@ -699,7 +743,11 @@ void MemoryAsyncBatchCopy::LinearPeerTest() {
       ASSERT_TRUE(Stage(res, h_dst, c.cpu, dst, b, total));
       ASSERT_TRUE(SameBytes(h_dst, h_src, total, tag + " single"));
 
-      // Multiple entries.
+      // Multiple entries fan out over SDMA, which gfx125+ refuses without 64-bit atomics.
+      if (!c.fanout) {
+        ++pairs_run;
+        continue;
+      }
       memset(h_dst, kPoison, total);
       ASSERT_TRUE(Stage(res, dst, b, h_dst, c.cpu, total));  // poison the destination
       ASSERT_TRUE(NewSignal(res, 1, &done));
@@ -731,8 +779,9 @@ void MemoryAsyncBatchCopy::LinearPeerTest() {
 void MemoryAsyncBatchCopy::BroadcastTest() {
   Banner("broadcast");
   const Ctx c = MakeCtx(this);
-  if (!c.sdma_ops) {
-    rocrtst::SkipCurrentTest("broadcast needs SDMA (HSA_ENABLE_SDMA=0 or a full-profile agent)");
+  // SDMA serves a broadcast, or the shader-blit fallback does when SDMA is off.
+  if (!c.broadcast) {
+    rocrtst::SkipCurrentTest("the agent reports no broadcast destinations");
     return;
   }
 
@@ -742,6 +791,12 @@ void MemoryAsyncBatchCopy::BroadcastTest() {
   const uint32_t counts[] = {2, 3, 5};
 
   for (const size_t size : sizes) {
+    // Above 256 KiB an SDMA broadcast fans out per destination, which gfx125+ refuses without
+    // 64-bit atomics on the CPU link.
+    if (size > 262144 && !c.fanout) {
+      Notice("broadcast above 256 KiB skipped: SDMA fan-out needs 64-bit atomics on the CPU link");
+      continue;
+    }
     for (const uint32_t n : counts) {
       Resources res;
       // One extra page after rounding keeps a poisoned tail of at least a page
@@ -1065,12 +1120,10 @@ void MemoryAsyncBatchCopy::BroadcastShaderBlitTest() {
 void MemoryAsyncBatchCopy::SwapTest() {
   Banner("swap");
   const Ctx c = MakeCtx(this);
-  // PROPERTY_SWAP currently reports only the native SDMA swap, and this runtime has no
-  // shader-blit fallback for LINEAR_SWAP, so c.swap is the right capability predicate here. A
-  // runtime that adds a shader-blit swap must also report PROPERTY_SWAP for it, so this guard
-  // needs no change when that lands.
-  if (!c.swap) {
-    rocrtst::SkipCurrentTest("the agent reports no swap support (SDMA and shader blit both absent)");
+  // PROPERTY_SWAP reports only a native SDMA swap. A shader blit serves LINEAR_SWAP wherever SDMA
+  // is off or has no swap packet, and it does not set the property.
+  if (!c.swap && !SwapIsShaderBlit(c)) {
+    rocrtst::SkipCurrentTest("neither a native SDMA swap nor the shader-blit swap serves this agent");
     return;
   }
 
@@ -1110,10 +1163,10 @@ void MemoryAsyncBatchCopy::SwapTest() {
     const std::string tag = "swap size " + std::to_string(size);
     const hsa_status_t st = Submit(res, &op, 1);
     if (st != HSA_STATUS_SUCCESS) {
-      // Reaching here means c.swap was already true (the guard above returned otherwise), so a
+      // The guard above returned unless a native or shader-blit swap serves this agent, so a
       // submission failure here is a genuine regression, not an unsupported-target skip.
       ADD_FAILURE() << tag << ": batch copy returned " << StatusStr(st)
-                    << " on a target that reports PROPERTY_SWAP";
+                    << " on a target with a swap engine";
       return;
     }
     ASSERT_TRUE(WaitDone(res, done, tag.c_str()));
@@ -1377,9 +1430,10 @@ void MemoryAsyncBatchCopy::SwapTest() {
     op.dst_size = kSize;
     ASSERT_EQ(HSA_STATUS_SUCCESS, Submit(res, &op, 1, 1, &gate));
 
-    // Without SDMA the runtime may wait for the dependency inside the call, so
-    // this check only applies when the gate was still closed when it ran.
-    if (hsa_signal_load_scacquire(gate) != 0) {
+    // The shader-blit ring also carries every other copy of the agent when SDMA is off, so the
+    // readback would queue behind the gated swap and could not finish until the gate opens.
+    // The check needs a swap served by an SDMA engine, and a gate that is still closed.
+    if (!SwapIsShaderBlit(c) && hsa_signal_load_scacquire(gate) != 0) {
       ASSERT_TRUE(Stage(res, h_out, c.cpu, dev_a, c.gpu, kSize));
       EXPECT_TRUE(SameBytes(h_out, h_a, kSize, "swap behind a dependency: unreleased"));
     }
@@ -1431,7 +1485,7 @@ void MemoryAsyncBatchCopy::SwapTest() {
             << "single-dispatch swap must report a real profiling window";
         EXPECT_NE(0u, time.start) << "profiling window start was never populated";
         EXPECT_GT(time.end, time.start) << "profiling window did not advance";
-      } else if (SwapIsShaderBlit(c.gpu)) {
+      } else if (SwapIsShaderBlit(c)) {
         // Only the shader-blit path completes a multi-dispatch swap via a trailing barrier
         // that does not time the copy; native SDMA swap always reports a real window here,
         // since it records the profiling agent up front for the whole fan-out.
@@ -1559,7 +1613,7 @@ void MemoryAsyncBatchCopy::SwapTest() {
     ASSERT_TRUE(WaitDone(res, done, "signal reuse: second (multi-dispatch) swap"));
     hsa_amd_profiling_async_copy_time_t time2 = {0, 0};
     const hsa_status_t time2_status = hsa_amd_profiling_get_async_copy_time(done, &time2);
-    if (SwapIsShaderBlit(c.gpu)) {
+    if (SwapIsShaderBlit(c)) {
       // Only the shader-blit path's multi-dispatch swap has no real window to report; native
       // SDMA swap always reports one, since every submission clears and re-writes the signal's
       // raw timestamps (CopyPrep) before the copy engine completes.
@@ -1578,8 +1632,9 @@ void MemoryAsyncBatchCopy::SwapTest() {
   }
 
   // An address that is not aligned for the SDMA swap packet is rejected before
-  // anything is queued.
-  {
+  // anything is queued. The shader blit swaps unaligned ranges, so this applies only where an
+  // SDMA engine serves the swap.
+  if (!SwapIsShaderBlit(c)) {
     Resources res;
     void* dev_a = AllocDev(res, c, 2 * kPage);
     if (!dev_a) return;
@@ -1606,7 +1661,7 @@ void MemoryAsyncBatchCopy::SwapTest() {
 void MemoryAsyncBatchCopy::SwapWaitProfilingTest() {
   Banner("swap with a wait reports honest profiling timestamps");
   const Ctx c = MakeCtx(this);
-  if (!c.sdma_ops || !SwapIsShaderBlit(c.gpu) || !SdmaMemoryWaitSupported(c.gpu)) {
+  if (!c.sdma_ops || !SwapIsShaderBlit(c) || !SdmaMemoryWaitSupported(c.gpu)) {
     rocrtst::SkipCurrentTest("needs an SDMA memory wait and a shader-blit swap");
     return;
   }
@@ -1704,7 +1759,7 @@ void MemoryAsyncBatchCopy::SwapWaitProfilingTest() {
 void MemoryAsyncBatchCopy::SwapWaitGatesUngatedSwapTest() {
   Banner("a wait-gated call reserves its other, ungated shader-blit ops");
   const Ctx c = MakeCtx(this);
-  if (!c.sdma_ops || !SwapIsShaderBlit(c.gpu) || !SdmaMemoryWaitSupported(c.gpu)) {
+  if (!c.sdma_ops || !SwapIsShaderBlit(c) || !SdmaMemoryWaitSupported(c.gpu)) {
     rocrtst::SkipCurrentTest("needs an SDMA memory wait and a shader-blit swap");
     return;
   }
@@ -2047,6 +2102,11 @@ void MemoryAsyncBatchCopy::DependencyTest() {
 void MemoryAsyncBatchCopy::MixedOpsTest() {
   Banner("mixed operation types in one batch");
   const Ctx c = MakeCtx(this);
+  if (!c.fanout) {
+    rocrtst::SkipCurrentTest("the multi-entry LINEAR op fans out over SDMA, which needs 64-bit "
+                             "atomics on the GPU-to-CPU link");
+    return;
+  }
 
   Resources res;
 
@@ -2108,7 +2168,7 @@ void MemoryAsyncBatchCopy::MixedOpsTest() {
   memcpy(h_rect_dst, rect_poison.data(), RectJob::kDstBytes);
   ASSERT_TRUE(Stage(res, dev_rect_dst, c.gpu, h_rect_dst, c.cpu, RectJob::kDstBytes));
 
-  const bool with_bcast = c.sdma_ops;
+  const bool with_bcast = c.broadcast;
   const bool with_rect = c.rect;
   const uint32_t num_ops = 2 + (with_bcast ? 1 : 0) + (with_rect ? 1 : 0);
 
@@ -2166,7 +2226,7 @@ void MemoryAsyncBatchCopy::MixedOpsTest() {
                             "mixed: broadcast destination " + std::to_string(d)));
     }
   } else {
-    Notice("broadcast not part of this batch (needs SDMA)");
+    Notice("broadcast not part of this batch (the agent reports no broadcast destinations)");
   }
 
   if (with_rect) {
@@ -2529,7 +2589,7 @@ void MemoryAsyncBatchCopy::GatedBatchEngineCountTest() {
   }
   // PROPERTY_SWAP reports only the native SDMA swap, so it is never set where a shader serves
   // the swap; key on the ISA instead, as the other shader-swap tests in this file do.
-  if (!SwapIsShaderBlit(c.gpu)) {
+  if (!SwapIsShaderBlit(c)) {
     rocrtst::SkipCurrentTest("swap is not served by the shader blit on this ISA");
     return;
   }

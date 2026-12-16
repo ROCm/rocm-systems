@@ -222,12 +222,18 @@ test_categories:
       HSA_ENABLE_SDMA=0 is set. Stress loop lengths are overridable with
       ROCRTST_SWAP_NONOWNER_ITERS, ROCRTST_SWAP_PEER_WAITER_ITERS and
       ROCRTST_SWAP_COMPETING_ITERS. MemoryBatchCopy_Broadcast_ShaderBlit is
-      listed here because it only runs with SDMA disabled.
+      listed here because it only runs with SDMA disabled. MemoryBatchCopy_Swap,
+      _Broadcast and _Mixed_Ops are listed again because with SDMA disabled
+      they run their swap and broadcast cases on the shader blit; the default
+      category runs them on SDMA.
     test_patterns:
       - "SwapDeviceSignalRaceRegression.*"
       - "BroadcastDeviceSignalRaceRegression.*"
       - "KernargClaimRaceRegression.*"
       - "rocrtstFunc.MemoryBatchCopy_Broadcast_ShaderBlit"
+      - "rocrtstFunc.MemoryBatchCopy_Swap"
+      - "rocrtstFunc.MemoryBatchCopy_Broadcast"
+      - "rocrtstFunc.MemoryBatchCopy_Mixed_Ops"
     env_variables:
       - "HSA_ENABLE_SDMA=0"
     labels:
