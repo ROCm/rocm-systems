@@ -684,6 +684,32 @@ TEST_F(RecorderMicrotest, Binary_TrailingArraysFollowTheirRecord) {
   EXPECT_EQ(gotDevs[1], 1);
 }
 
+TEST_F(RecorderMicrotest, Binary_CommInitAllNonPositiveNdev_NoDevlistAndNullSendbuff) {
+  // The replayer reads ndev ints after a CommInitAll record whose sendbuff is set; for ndev <= 0
+  // the record must carry no devlist and a null sendbuff, and later records must still be written.
+  Recorder& r = StartBinary();
+  ncclComm_t comms[1];
+  int devs[1] = {7};
+
+  r.record(comms, 0, devs);
+  r.record(comms, -1, devs);
+  r.record(comms, 1, devs);
+
+  std::string bytes = ReadFile(path_);
+  ASSERT_EQ(bytes.size(), 3 * sizeof(rcclApiCall) + sizeof(int));
+  rcclApiCall c[3];
+  std::memcpy(static_cast<void*>(c), bytes.data(), sizeof(c));
+  EXPECT_EQ(c[0].root, 0);
+  EXPECT_EQ(c[0].sendbuff, nullptr);
+  EXPECT_EQ(c[1].root, -1);
+  EXPECT_EQ(c[1].sendbuff, nullptr);
+  EXPECT_EQ(c[2].root, 1);
+  EXPECT_EQ(c[2].sendbuff, static_cast<const void*>(devs));
+  int gotDev;
+  std::memcpy(&gotDev, bytes.data() + sizeof(c), sizeof(gotDev));
+  EXPECT_EQ(gotDev, 7);
+}
+
 TEST_F(RecorderMicrotest, Binary_RecordFieldsPerOverload) {
   Recorder& r = StartBinary();
   ncclUniqueId id = {};
