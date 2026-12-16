@@ -538,6 +538,33 @@ inline bool mpiAllRanks(bool local)
  */
 #define ASSERT_MPI_FALSE(condition) ASSERT_MPI_TRUE(!(condition))
 
+// True once the running test recorded a GTEST_SKIP. Test::IsSkipped() turns false when the test also has a failure,
+// so a rank with an earlier EXPECT failure would miss the skip another rank's ASSERT_MPI_* failure gave it.
+inline bool rcclTestSkipRecorded()
+{
+    const ::testing::TestInfo* info = ::testing::UnitTest::GetInstance()->current_test_info();
+    if(info == nullptr) return false;
+    const ::testing::TestResult* result = info->result();
+    for(int i = 0; i < result->total_part_count(); i++)
+    {
+        if(result->GetTestPartResult(i).skipped()) return true;
+    }
+    return false;
+}
+
+/**
+ * @def ASSERT_MPI_HELPER
+ * @brief ASSERT_NO_FATAL_FAILURE for a helper that uses ASSERT_MPI_*. The ranks that only skipped return here
+ *        too, instead of entering the next collective without the failing rank.
+ */
+#define ASSERT_MPI_HELPER(statement)                                                         \
+    do                                                                                        \
+    {                                                                                         \
+        ASSERT_NO_FATAL_FAILURE(statement);                                                   \
+        if(rcclTestSkipRecorded()) return;                                                    \
+    }                                                                                         \
+    while(0)
+
 /**
  * @def ASSERT_MPI_EQ
  * @brief MPI-aware version of ASSERT_EQ

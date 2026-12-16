@@ -32,7 +32,8 @@ bool mfma_fp8_x86_64_v4_bf16(uint64_t controls, uint32_t *const *d, const uint32
       _mm512_store_si512(right[2 * reg + 1] + lane, _mm512_rol_epi32(b1, 16));
     }
   }
-  return mfma_reduce_bf16_pairs<M, K, 1>(controls, d, left, right, c, RJ_ARITH_SEMANTICS_LOOSE);
+  return mfma_reduce_bf16_pairs<M, K, 1>(controls, d, left, right, c,
+                                         RJ_INTERNAL_ARITH_SEMANTICS_LOOSE);
 }
 
 template bool mfma_fp8_x86_64_v4_bf16<16, 32, false, false, true>(uint64_t, uint32_t *const *,

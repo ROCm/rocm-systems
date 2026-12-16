@@ -50,7 +50,9 @@ void L1ScalarCache::set_l2(L2Cache *l2) {
 }
 
 void L1ScalarCache::set_gpu_vm(GpuVm *gpu_vm) {
-  auto l1_access = DeviceCacheCoherence::acquire_l1_exclusive(registered_domain_.get());
+  // The shared gate excludes scoped maintenance. Only this L1 changes,
+  // and all its VM accesses hold maintenance_mutex_.
+  auto l1_access = DeviceCacheCoherence::acquire_l1_access(registered_domain_.get());
   std::lock_guard lock(maintenance_mutex_);
   invalidate_all_lines();
   gpu_vm_ = gpu_vm;
@@ -254,6 +256,8 @@ VmAccessOutcome L1ScalarCache::ensure_line(uint64_t addr, uint32_t vmid,
 }
 
 void L1ScalarCache::prefetch_resident(uint64_t addr, uint32_t vmid) {
+  auto l1_access = DeviceCacheCoherence::acquire_l1_access(registered_domain_.get());
+  std::lock_guard lock(maintenance_mutex_);
   synchronize_epoch();
   if (!l2_) {
     return;

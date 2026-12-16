@@ -24,17 +24,21 @@ template <bool Signed, int Lanes, typename Call> void check(Call call) {
                                      Signed ? int64_t(127) : int64_t(255))) &
                  255;
         };
-        int shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+        int shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
         return (d & ~(0xffffU << shift)) | ((byte(a) | (byte(b) << 8)) << shift);
       },
-      RJ_ARITH_ALU_HIGH_D | RJ_ARITH_ALU_CLAMP);
+      RJ_INTERNAL_ARITH_ALU_HIGH_D | RJ_INTERNAL_ARITH_ALU_CLAMP);
 }
 } // namespace
 
-TEST(IntegerAshrPkU8I32W32, Arithmetic) { check<false, 32>(rj_arith_v_ashr_pk_u8_i32_w32); }
+TEST(IntegerAshrPkU8I32W32, Arithmetic) {
+  check<false, 32>(rj_internal_arith_v_ashr_pk_u8_i32_w32);
+}
 
-TEST(IntegerAshrPkI8I32W32, Arithmetic) { check<true, 32>(rj_arith_v_ashr_pk_i8_i32_w32); }
+TEST(IntegerAshrPkI8I32W32, Arithmetic) { check<true, 32>(rj_internal_arith_v_ashr_pk_i8_i32_w32); }
 
-TEST(IntegerAshrPkU8I32W64, Arithmetic) { check<false, 64>(rj_arith_v_ashr_pk_u8_i32_w64); }
+TEST(IntegerAshrPkU8I32W64, Arithmetic) {
+  check<false, 64>(rj_internal_arith_v_ashr_pk_u8_i32_w64);
+}
 
-TEST(IntegerAshrPkI8I32W64, Arithmetic) { check<true, 64>(rj_arith_v_ashr_pk_i8_i32_w64); }
+TEST(IntegerAshrPkI8I32W64, Arithmetic) { check<true, 64>(rj_internal_arith_v_ashr_pk_i8_i32_w64); }

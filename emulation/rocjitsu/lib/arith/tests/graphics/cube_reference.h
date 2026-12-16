@@ -19,10 +19,10 @@ inline uint32_t cube_reference(int op, uint32_t a, uint32_t b, uint32_t c, uint3
   uint32_t raw[] = {a, b, c};
   float compare[3];
   for (int i = 0; i < 3; ++i) {
-    if (mode & (RJ_ARITH_ALU_ABS_A << i)) {
+    if (mode & (RJ_INTERNAL_ARITH_ALU_ABS_A << i)) {
       raw[i] &= 0x7fffffff;
     }
-    if (mode & (RJ_ARITH_ALU_NEG_A << i)) {
+    if (mode & (RJ_INTERNAL_ARITH_ALU_NEG_A << i)) {
       raw[i] ^= 0x80000000;
     }
     compare[i] = std::bit_cast<float>(raw[i]);
@@ -76,7 +76,7 @@ inline uint32_t cube_reference(int op, uint32_t a, uint32_t b, uint32_t c, uint3
       result = std::bit_cast<uint32_t>(float(output));
     }
   }
-  if (mode & RJ_ARITH_ALU_CLAMP) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     float value = std::bit_cast<float>(result);
     if (!(value > 0)) {
       result = 0;

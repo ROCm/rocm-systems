@@ -24,7 +24,7 @@ any architecture suffix, following Clang's AMDGPU builtins where they distinguis
 the same operations. Scalar instructions omit the wave width. Architectures can
 share an entry point when they share its contract. See [coverage by architecture](../lib/arith/COVERAGE.md).
 
-For example, `rj_arith_v_wmma_f32_16x16x16_f16_w32_gfx12` computes a 16×16
+For example, `rj_internal_arith_v_wmma_f32_16x16x16_f16_w32_gfx12` computes a 16×16
 matrix product plus an accumulator for a gfx12 Wave32. A and B each occupy
 four VGPRs of packed FP16 inputs. C and D each occupy eight VGPRs of FP32
 values. The ISA ignores EXEC for this instruction, so its signature has no
@@ -51,7 +51,7 @@ read-only storage. Conflicting accesses require caller synchronization.
 
 The separate `instruction_flags` parameter encodes decoded
 modifiers such as negation, clamping and source-lane selection. A call returns
-`RJ_ARITH_SUCCESS` or an error distinguishing invalid controls, unsupported
+`RJ_INTERNAL_ARITH_SUCCESS` or an error distinguishing invalid controls, unsupported
 numerical semantics and unavailable FP status reporting. Errors leave
 **all outputs unchanged**.
 Reserved semantics are rejected even for an empty EXEC mask. Supplying valid
@@ -66,7 +66,7 @@ guest FP status. The [common header](../lib/arith/include/rj_arith/detail/rj_ari
 defines the shifted constants. The [configuration guide](configuration.md#cpu-arithmetic-policy)
 gives their JSON spellings and the simulator default.
 
-| Mode | `RJ_ARITH_SEMANTICS_` suffix | Numerical result | Guest FP status |
+| Mode | `RJ_INTERNAL_ARITH_SEMANTICS_` suffix | Numerical result | Guest FP status |
 |---:|---|---|---|
 | 0 | `LOOSE` | Approximations allowed | Unused |
 | 1 | `BIT_EXACT_BEST_EFFORT` | Bit-exact where supported, otherwise Loose | Unused |
@@ -96,6 +96,11 @@ access that pointer. A reporting mode requires valid storage without a null
 check. An instruction with no applicable FP status needs no extra pointer in
 mode 3. Comparison masks, SCC, EXEC and explicit register writes remain
 ordinary instruction results in every mode.
+
+RDNA special functions (F16/F32 RCP, RSQ, EXP, LOG, SIN and COS, F16 SQRT,
+FP64 RCP, RSQ and SQRT) and gfx1030 FP32 interpolation report causes in mode 3.
+Unlike the general contract, these entries check for null storage and return
+`RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS` before any write. Their gfx1250 forms do not inherit this reporting.
 
 ## Implementing an instruction
 

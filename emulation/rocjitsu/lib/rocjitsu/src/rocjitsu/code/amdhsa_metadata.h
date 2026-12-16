@@ -17,6 +17,15 @@
 
 namespace rocjitsu::amdhsa {
 
+/// @brief Code-object version and its AMDHSA metadata minor version.
+struct CodeObjectVersion {
+  uint32_t number;
+  uint32_t metadata_minor;
+};
+
+/// @brief Decode the ELF ABI byte for descriptor-based AMDHSA V3 through V6.
+[[nodiscard]] std::optional<CodeObjectVersion> code_object_version(uint8_t elf_abi);
+
 /// @brief One bounded MessagePack value from an AMDHSA metadata note.
 /// @details Strings borrow the input image. Offsets retain the existing integer
 /// encoding so resource edits can be validated before any bytes are changed.
@@ -36,6 +45,13 @@ public:
   [[nodiscard]] bool text_field_is(std::string_view name, std::string_view expected) const;
 };
 
+/// @brief Check a bounded AMDHSA ELF header and its metadata version together.
+/// @details Target, resources, arguments, and instrumentation admission remain
+/// consumer policies. Unknown versions and inconsistent metadata are rejected.
+[[nodiscard]] FailureOr<CodeObjectVersion>
+inspect_code_object_version(std::span<const uint8_t> image, const MetadataValue &root,
+                            std::string *error = nullptr);
+
 /// @brief Parsed AMDHSA note whose container nodes own their storage.
 /// @details Payload and string views borrow the image, which must remain alive
 /// and at the same address while this document is inspected. Consumers retain
@@ -53,11 +69,12 @@ private:
 };
 
 /// @brief Update one kernel's numeric resources within its existing note extent.
-/// @details Only the named kernel in supported v1.2 metadata is edited. Integer
-/// encodings may grow into existing descriptor alignment padding; no ELF extent
-/// or load address moves. Missing fields, ambiguous entries, descriptor overlap,
-/// or insufficient padding fail before any writes. Kernarg and private-segment sizes come from the
-/// new descriptor. Absent register counts retain their original fields.
+/// @details Only the named kernel in coherent V3 through V6 metadata is edited.
+/// Integer encodings may grow into existing descriptor alignment padding; no
+/// ELF extent or load address moves. Missing fields, ambiguous entries,
+/// descriptor overlap, or insufficient padding fail before any writes. Kernarg
+/// and private-segment sizes come from the new descriptor. Absent register
+/// counts retain their original fields.
 [[nodiscard]] Result
 update_resource_metadata(std::span<uint8_t> image, const KernelDescriptorInfo &kernel,
                          const kernel_descriptor_t &descriptor, std::optional<uint32_t> sgprs,
