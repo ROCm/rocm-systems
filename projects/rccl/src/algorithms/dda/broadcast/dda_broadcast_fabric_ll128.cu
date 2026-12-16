@@ -143,8 +143,9 @@ bool ncclBroadcastDdaFabricLL128Eligible(ncclComm* comm, size_t count, ncclDataT
   if (bytes < kDdaLL128BcTwoShotMin) {
     // One-shot path checks
     if (bytes > rcclDdaLL128Threshold(comm, ncclFuncBroadcast)) return false;
+    const DdaLL128BcArch arch = ddaLL128BcArch(comm);
     if (ddaLL128BcSlices(comm, bytes) >
-        ddaLL128BcSlotSlices(bank, comm->nRanks, ddaLL128BcArch(comm).sliceWords)) {
+        ddaLL128BcSlotSlices(bank, comm->nRanks, arch.lineBytes / sizeof(uint64_t), arch.sliceWords)) {
       return false;
     }
     // Both the root and the non-root grid must fit the epoch cells.

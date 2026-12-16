@@ -362,15 +362,17 @@ TEST_F(DdaBroadcastFabricLL128Microtest, Eligible_UpToBroadcastLL128Threshold) {
 }
 
 TEST_F(DdaBroadcastFabricLL128Microtest, Eligible_SlicesMustFitBankAfterTokenRegion) {
-  // 256-word slices; 8 rank tokens pad to one slice, so a 528-word bank leaves one (two if unpadded).
+  // 256-word slices, one 16-word line per rank token; 8 rank tokens pad to one slice, so a 640-word bank leaves one
+  // (two if unpadded).
   SetArch("gfx1250");
-  comm().ddaRegionLL128.bytes = 2 * 528 * 8;
+  comm().ddaRegionLL128.bytes = 2 * 640 * 8;
   EXPECT_TRUE(Eligible(kGfx1250Slice));
   EXPECT_FALSE(Eligible(kGfx1250Slice + 16));
-  // 144 rank tokens pad to two slices: none left in a 528-word bank, one in a 768-word bank.
+  // 144 rank tokens fill nine slices: none left in a 2544-word bank, one in a 2560-word bank.
   comm().nRanks = 144;
+  comm().ddaRegionLL128.bytes = 2 * 2544 * 8;
   EXPECT_FALSE(Eligible(16));
-  comm().ddaRegionLL128.bytes = 2 * 768 * 8;
+  comm().ddaRegionLL128.bytes = 2 * 2560 * 8;
   EXPECT_TRUE(Eligible(kGfx1250Slice));
   EXPECT_FALSE(Eligible(kGfx1250Slice + 16));
 }
@@ -379,9 +381,12 @@ TEST_F(DdaBroadcastFabricLL128Microtest, Eligible_TokenRegionKeepsDataSliceAndLi
   for (const char* arch : {"gfx1250", "gfx950"}) {
     SetArch(arch);
     const size_t sliceBytes = ddaLL128BcArch(mock_.get()).sliceWords * sizeof(uint64_t);
+    const size_t lineBytes = (size_t)ddaLL128BcArch(mock_.get()).lineBytes;
     for (int nRanks = 2; nRanks <= 144; ++nRanks) {
-      const size_t offset = dda::common::ddaLL128BcTokenWords(nRanks, sliceBytes / sizeof(uint64_t)) * sizeof(uint64_t);
-      EXPECT_GE(offset, 16u * nRanks) << arch << " nRanks " << nRanks;
+      const size_t offset =
+        dda::common::ddaLL128BcTokenWords(nRanks, lineBytes / sizeof(uint64_t), sliceBytes / sizeof(uint64_t)) *
+        sizeof(uint64_t);
+      EXPECT_GE(offset, lineBytes * nRanks) << arch << " nRanks " << nRanks;
       EXPECT_EQ(offset % 128, 0u) << arch << " nRanks " << nRanks;
       EXPECT_EQ(offset % sliceBytes, 0u) << arch << " nRanks " << nRanks;
     }
