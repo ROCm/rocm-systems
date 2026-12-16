@@ -63,11 +63,14 @@ public:
     }
     QueueCuSelection selected(std::in_place);
     const size_t count = std::min<size_t>(mask.words.size() * 32, mask.active_cus);
+    const auto enabled = [&mask](size_t index) {
+      return ((mask.words[index / 32] >> (index % 32)) & 1u) != 0;
+    };
     const uint32_t step = mask.paired ? 2 : 1;
     size_t bit = 0;
     // KFD interleaves XCC, SE and SH before advancing the CU index.
-    // On RDNA the two sibling CUs of a WGP stay adjacent.
-    for (uint32_t cu = 0; cu < mask.cus_per_array && bit < count; cu += step) {
+    // On RDNA the two sibling CUs of a WGP stay adjacent, in one shader array.
+    for (uint32_t cu = 0; uint64_t{cu} + step <= mask.cus_per_array && bit < count; cu += step) {
       for (uint32_t sh = 0; sh < mask.arrays_per_engine; ++sh) {
         for (uint32_t se = 0; se < mask.shader_engines; ++se) {
           for (auto *xcd : xcds_) {
@@ -79,7 +82,7 @@ public:
             if (local + step > shader->num_compute_units()) {
               continue;
             }
-            if (bit < count && ((mask.words[bit / 32] >> (bit % 32)) & 1u)) {
+            if (bit < count && enabled(bit)) {
               for (uint32_t half = 0; half < step; ++half) {
                 selected->push_back(shader->compute_unit(local + half));
               }
@@ -89,8 +92,18 @@ public:
         }
       }
     }
-    if (mask.paired && splits_wgp_pairs(*selected)) {
-      return QueueCuSelectionStatus::Invalid;
+    if (mask.paired) {
+      // Active bits past the walk belong to CUs that it cannot select as a
+      // pair, such as the last CU of an odd-sized shader array. Reject them
+      // rather than leave those CUs, or the whole queue, without work.
+      for (size_t index = bit; index < count; ++index) {
+        if (enabled(index)) {
+          return QueueCuSelectionStatus::Invalid;
+        }
+      }
+      if (splits_wgp_pairs(*selected)) {
+        return QueueCuSelectionStatus::Invalid;
+      }
     }
     return command_processor_.set_registered_queue_cu_selection(registration_id_, selected);
   }

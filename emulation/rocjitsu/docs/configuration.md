@@ -421,6 +421,11 @@ mask enables and that can hold one of its workgroups, even when it requests no
 LDS. Otherwise admission rejects it with `WgpTopologyUnavailable`, so a
 topology of only one-CU `wgp` components cannot run WGP-mode kernels.
 
+The RDNA KFD CU mask enables compute units two at a time, walking each shader
+array in pairs. `AMDKFD_IOC_SET_CU_MASK` fails with `EINVAL` and keeps the
+queue's previous mask if the new mask sets a bit past that walk, such as one
+for the last compute unit of an odd-sized shader array.
+
 ### CPU arithmetic policy
 
 The optional top-level `arithmetic` object selects one semantics mode for
