@@ -378,6 +378,13 @@ header gives the copy's `pc` and `offset` from the kernel entry, the write's
 bytes shared by the copy and the write. The plugin reports each pair of copy and
 write instructions once per dispatch. Its summary counts the blocks.
 
+The race checks treat a flush's `ds_or_b32` as an atomic update of LDS, whether
+or not `lds_flush` is enabled. A copy that accesses the flush's dword and is not
+ordered after the flush is reported as a `RACE` with the flush. The race checks
+report an LDS race only if neither of its PCs has been reported in the dispatch.
+After a copy's race with a flush, a later race of the copy with an unordered
+store to other bytes is therefore not reported.
+
 ## What this plugin detects
 
 - **VGPR races**: a vector register is read or overwritten by an instruction
