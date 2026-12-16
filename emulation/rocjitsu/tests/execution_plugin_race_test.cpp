@@ -25,6 +25,7 @@
 #include "rocjitsu/vm/amdgpu/cu/memory_wait_scoreboard.h"
 #include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory_access.h"
+#include "rocjitsu/vm/amdgpu/named_barrier_plan.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
@@ -3056,6 +3057,107 @@ TEST_F(BarrierStateReadRaceTest, CountReadBeforeTheSignalRaces) {
   wait_dscnt(0);
   EXPECT_EQ(read_signal_count(1), 0u);
   signal_named(0);
+  EXPECT_TRUE(ds_read(1, 64));
+}
+
+// Both waves join named barrier 1 with member count two. Wave 1 signals once
+// and waits, so its wait can pass only after wave 0 leaves and lowers the count
+// to one. The plan names that LEAVE as the release wave 1's wait requires. The
+// barrier instructions run through the compute unit at their own PCs, which
+// identify them in the plan.
+class NamedBarrierPlanRaceTest : public TensorDmaRaceTest {
+protected:
+  static constexpr uint64_t kSignalPc = 0x3000;
+  static constexpr uint64_t kWaitPc = 0x3100;
+  static constexpr uint64_t kLeavePc = 0x3200;
+
+  void SetUp() override {
+    ASSERT_NO_FATAL_FAILURE(TensorDmaRaceTest::SetUp());
+    // Plans identify waves by their position in the workgroup, which dispatch sets.
+    for (uint32_t wave = 0; wave < waves.size(); ++wave) {
+      waves[wave]->set_wave_in_group(wave);
+    }
+    fixture.cu()->begin_workgroup(waves[0]->dispatch_id(), /*wg_id=*/0, /*wf_count=*/2,
+                                  /*num_named_barriers=*/1);
+    waves[0]->barrier_init(1, 2);
+    for (auto *wave : waves) {
+      wave->barrier_join(1);
+    }
+  }
+
+  /// Give the workgroup a plan in which wave 1's wait requires `releases`.
+  void plan_wait_releases(std::vector<NamedBarrierSite> releases) {
+    auto plan = std::make_shared<NamedBarrierPlan>();
+    plan->waits.push_back({.site = {1, kWaitPc, 1}, .releases = std::move(releases)});
+    fixture.plugin_group_->onAmdgpuNamedBarrierPlan(plan, waves);
+  }
+
+  /// Report the instruction to the plugins at `pc`, as execution does, then execute it.
+  void execute_at(int wave, uint64_t pc, uint32_t word) {
+    std::unique_ptr<Instruction> inst(decode_valid(*decoder, &word));
+    ASSERT_NE(inst, nullptr);
+    waves[wave]->pc = pc;
+    fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(pc, *inst, *waves[wave]);
+    ASSERT_TRUE(fixture.cu()->execute_instruction(inst.get(), *waves[wave]).succeeded());
+  }
+
+  void signal_named(int wave) { execute_at(wave, kSignalPc, 0xbe804e81u); } // s_barrier_signal 1
+  void wait_named(int wave) { execute_at(wave, kWaitPc, 0xbf940001u); }     // s_barrier_wait 1
+  void leave_named(int wave) { execute_at(wave, kLeavePc, 0xbf950000u); }   // s_barrier_leave
+
+  /// Wave 0 completes a store and leaves. Report whether wave 1's later read of
+  /// it races. Wave 1's wait passes at once when wave 0 has already left, and is
+  /// otherwise woken by the LEAVE that completes the round.
+  bool read_after_leave_races(bool leave_first) {
+    plan_wait_releases({{0, kLeavePc, 1}});
+    EXPECT_FALSE(ds_write(0, 64));
+    wait_dscnt(0);
+    if (leave_first) {
+      leave_named(0);
+      signal_named(1);
+      wait_named(1);
+    } else {
+      signal_named(1);
+      wait_named(1);
+      EXPECT_EQ(waves[1]->state(), WfState::BARRIER);
+      leave_named(0);
+    }
+    EXPECT_NE(waves[1]->state(), WfState::BARRIER);
+    return ds_read(1, 64);
+  }
+};
+
+TEST_F(NamedBarrierPlanRaceTest, RequiredLeaveBeforeTheSignalOrdersTheStore) {
+  EXPECT_FALSE(read_after_leave_races(/*leave_first=*/true));
+}
+
+TEST_F(NamedBarrierPlanRaceTest, RequiredLeaveAfterTheSignalOrdersTheStore) {
+  EXPECT_FALSE(read_after_leave_races(/*leave_first=*/false));
+}
+
+// The LEAVE publishes only the accesses wave 0 completed before it.
+TEST_F(NamedBarrierPlanRaceTest, StoreCompletedAfterTheLeaveRaces) {
+  plan_wait_releases({{0, kLeavePc, 1}});
+  EXPECT_FALSE(ds_write(0, 64));
+  leave_named(0);
+  wait_dscnt(0);
+  signal_named(1);
+  wait_named(1);
+  EXPECT_TRUE(ds_read(1, 64));
+}
+
+// With a plan, a named wait acquires the releases the plan requires rather
+// than the round that passed it in this run. Here wave 0's signal completes the
+// round before wave 1 waits, but the plan requires no release from wave 0, as
+// when another wave could signal in its place.
+TEST_F(NamedBarrierPlanRaceTest, PlanReplacesTheExecutedRound) {
+  plan_wait_releases({});
+  waves[0]->barrier_init(1, 1);
+  EXPECT_FALSE(ds_write(0, 64));
+  wait_dscnt(0);
+  signal_named(0);
+  wait_named(1);
+  EXPECT_NE(waves[1]->state(), WfState::BARRIER);
   EXPECT_TRUE(ds_read(1, 64));
 }
 
