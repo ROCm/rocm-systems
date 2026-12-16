@@ -668,6 +668,16 @@ def upgrade_setuptools(cfg: "RunnerConfig") -> None:
         )
         return
 
+    if cfg.package_manager == "zypper":
+        # SLES images can ship a python3 newer than libexpat1, which breaks
+        # pyexpat (undefined XML_GetCurrentByteIndex64) and with it every pip call.
+        run_command(
+            ["zypper", "--non-interactive", "update", "libexpat1"],
+            name="zypper-update-libexpat",
+            retries=cfg.retries,
+            log_dir=cfg.log_dir,
+        )
+
     run_command(
         ["python3", "-m", "pip", "install", "--upgrade", "pip", "setuptools", "wheel"],
         name="pip-upgrade",
