@@ -1925,6 +1925,43 @@ TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_AtomicSlotOnACudaCell_AppliesWit
   EXPECT_EQ(peers_[1].readPos, 1u);
 }
 
+// Only 0 and 1 exist. Any other value is reported and behaves as the default, mode 0: copies, no kernel.
+TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_UnknownSignalMode_UsesCopiesNotTheKernel) {
+  params_.Set("RCCL_IB_WRITE_ONLY_SIGNAL_MODE", 7);
+  uint64_t cell = 10;  // stands in for device memory: the fake copies are host copies
+  ScopedHook mkStream(g_hipStreamCreateWithFlags, [](hipStream_t* s, unsigned) {
+    *s = reinterpret_cast<hipStream_t>(0x7e57);
+    return hipSuccess;
+  });
+  ScopedHook launch(g_hipLaunchKernel, [&](const void*, dim3, dim3, void**, size_t, hipStream_t) {
+    ADD_FAILURE() << "an unknown mode must not launch the signal kernel";
+    return hipSuccess;
+  });
+  ScopedHook copy(g_hipMemcpyAsync, [&](void* d, const void* s, size_t n, hipMemcpyKind, hipStream_t) {
+    memcpy(d, s, n);
+    return hipSuccess;
+  });
+  ScopedHook sync(g_hipStreamSynchronize, [](hipStream_t) { return hipSuccess; });
+  IbCastGinMailboxSlot rx[IBCAST_GIN_MAILBOX_DEPTH] {};
+  rx[0].op = IBCAST_GIN_OP_ATOMIC;
+  rx[0].cellAddr = (uint64_t)(uintptr_t)&cell;
+  rx[0].addend = 3;
+  rx[0].isCuda = 1;
+  peers_[1].rxMailbox = rx;
+  ScopedHook poll(g_fakePollCq, [&](struct ibv_cq*, int, struct ibv_wc* wc) {
+    if (pollCalls_++) return 0;
+    memset(wc, 0, sizeof(*wc));
+    wc->status = IBV_WC_SUCCESS;
+    wc->opcode = IBV_WC_RECV_RDMA_WITH_IMM;
+    wc->imm_data = htobe32(IBCAST_GIN_IMM_DUMMY);
+    wc->wr_id = NCCL_IB_RECV_WR_ID_DUMMY;
+    return 1;
+  });
+  ASSERT_EQ(IbCastRmaIbProxy.rmaProgress(proxyCtx_), ncclSuccess);
+  EXPECT_EQ(cell, 13u);
+  EXPECT_EQ(copy.calls, 2);
+}
+
 // Signals to the same cell within one pass are summed into one entry; other cells keep their own, in arrival order. The
 // whole pass is one launch.
 TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_AtomicSlotsOnACudaCell_SameCellSummedIntoOneEntryPerLaunch) {
@@ -1932,7 +1969,8 @@ TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_AtomicSlotsOnACudaCell_SameCellS
   std::vector<SigLaunch> launches;
   ScopedHook launch(g_hipLaunchKernel, [&](const void* fn, dim3 grid, dim3 block, void** args, size_t,
                                            hipStream_t st) {
-    launches.push_back({fn, grid.x, block.x, st, *static_cast<int*>(args[1]), *static_cast<IbCastSigBatchArgs*>(args[0])});
+    launches.push_back(
+        {fn, grid.x, block.x, st, *static_cast<int*>(args[1]), *static_cast<IbCastSigBatchArgs*>(args[0])});
     return hipSuccess;
   });
   uint64_t cellA = 0, cellB = 0;
@@ -2003,9 +2041,9 @@ TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_NoGpuSignal_NoLaunch_FailedLaunc
   EXPECT_EQ(launches, 1);
 }
 
-// A batch holds IBCAST_SIG_BATCH_MAX entries. The 32nd distinct cell fills it and flushes it at once, so the 33rd starts
-// the next batch instead of writing past the end of the first. A cell on another device also ends the batch: one launch
-// runs on one device.
+// A batch holds IBCAST_SIG_BATCH_MAX entries. The 32nd distinct cell fills it and flushes it at once, so the 33rd
+// starts the next batch instead of writing past the end of the first. A cell on another device also ends the batch:
+// one launch runs on one device.
 TEST_F(NetIbCastGinWriteOnlyMicrotest, BatchSignal_FullBatchFlushesAtOnceAndTheNextCellStartsANewBatch) {
   params_.Set("RCCL_IB_WRITE_ONLY_SIGNAL_MODE", 1);
   ScopedHook mkStream(g_hipStreamCreateWithFlags, [](hipStream_t* s, unsigned) {
@@ -2015,7 +2053,8 @@ TEST_F(NetIbCastGinWriteOnlyMicrotest, BatchSignal_FullBatchFlushesAtOnceAndTheN
   std::vector<SigLaunch> launches;
   ScopedHook launch(g_hipLaunchKernel, [&](const void* fn, dim3 grid, dim3 block, void** args, size_t,
                                            hipStream_t st) {
-    launches.push_back({fn, grid.x, block.x, st, *static_cast<int*>(args[1]), *static_cast<IbCastSigBatchArgs*>(args[0])});
+    launches.push_back(
+        {fn, grid.x, block.x, st, *static_cast<int*>(args[1]), *static_cast<IbCastSigBatchArgs*>(args[0])});
     return hipSuccess;
   });
   const int total = IBCAST_SIG_BATCH_MAX + 1;

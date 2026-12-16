@@ -1201,6 +1201,11 @@ internal slot.
         | ``1``: Batch. The target's progress thread collects the signals of
           one progress pass, sums those for the same cell, and applies them
           with one small kernel on a private stream, without waiting for it.
+          The kernel needs a free compute unit, so use this mode only when
+          the kernels that wait for the signals leave one free: if they fill
+          every compute unit, the apply kernel is never scheduled and they
+          wait forever.
+        | Any other value is reported with a warning and treated as ``0``.
         | Default: ``0``
 
     * - | ``NCCL_GIN_ALLGATHER_ENABLE``

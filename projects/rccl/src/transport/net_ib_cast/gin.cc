@@ -521,6 +521,7 @@ ncclResult_t IbCastRmaIbProxyDestroyContext(void* ginCtx);
 static ncclResult_t IbCastRmaProgressContext(struct IbCastRmaIbProxyCtx* gc);
 static ncclResult_t IbCastRmaSetupWriteOnly(struct IbCastRmaIbProxyCtx* gc, struct CastIbGinCollComm* cComm);
 static void IbCastRmaTeardownWriteOnly(struct IbCastRmaIbProxyCtx* gc);
+static int IbCastSignalMode();
 static bool IbCastRmaLocalWriteOnly(int mergedDev);
 static bool IbCastRmaLocalReadWorks(int mergedDev);
 static ncclResult_t IbCastRmaAgreeWriteOnly(struct CastIbGinCollComm* cComm, char* handles, bool* writeOnly);
@@ -1141,6 +1142,7 @@ static ncclResult_t IbCastRmaSetupWriteOnly(struct IbCastRmaIbProxyCtx* gc, stru
     return ncclInternalError;
   }
   NCCLCHECKGOTO(ncclCalloc(&gc->peers, gc->nranks), ret, fail);
+  (void)IbCastSignalMode();  // reports the selected mode once
   NCCLCHECKGOTO(ncclCalloc(&mine, gc->nranks), ret, fail);
   NCCLCHECKGOTO(ncclCalloc(&theirs, gc->nranks), ret, fail);
   for (int p = 0; p < gc->nranks; p++) {
@@ -1254,6 +1256,34 @@ static ncclResult_t IbCastRmaPrivateStream(int dev, cudaStream_t* stream) {
 RCCL_PARAM(IbCastWriteOnlySignalMode, "IB_WRITE_ONLY_SIGNAL_MODE", 0);
 #define IBCAST_SIGNAL_MODE_COPY 0
 #define IBCAST_SIGNAL_MODE_KERNEL 1
+
+// The selected apply mode. Only 0 and 1 exist: anything else is reported and treated as the default. The first call
+// logs the choice.
+static int IbCastSignalMode() {
+  const int64_t value = rcclParamIbCastWriteOnlySignalMode();
+  const int mode = value == IBCAST_SIGNAL_MODE_KERNEL ? IBCAST_SIGNAL_MODE_KERNEL : IBCAST_SIGNAL_MODE_COPY;
+  static std::once_flag logged;
+  std::call_once(logged, [&]() {
+    if (value != IBCAST_SIGNAL_MODE_COPY && value != IBCAST_SIGNAL_MODE_KERNEL) {
+      WARN("NET/IB/GIN: RCCL_IB_WRITE_ONLY_SIGNAL_MODE=%lld is not 0 or 1, using 0", (long long)value);
+    }
+    INFO(NCCL_NET, "NET/IB/GIN: write-only signals to GPU memory are applied by %s",
+         mode == IBCAST_SIGNAL_MODE_KERNEL ? "a batched kernel (mode 1)" : "per-signal copies (mode 0)");
+  });
+  return mode;
+}
+
+// Device that owns the cell, or the calling thread's device if HIP does not know the pointer.
+static ncclResult_t IbCastRmaCellDevice(uint64_t cellAddr, int* dev) {
+  cudaPointerAttributes attr;
+  if (cudaPointerGetAttributes(&attr, (void*)(uintptr_t)cellAddr) == cudaSuccess) {
+    *dev = attr.device;
+  } else {
+    (void)cudaGetLastError();
+    CUDACHECK(cudaGetDevice(dev));
+  }
+  return ncclSuccess;
+}
 struct IbCastSigPending { int dev = -1; int n = 0; IbCastSigBatchArgs args; };
 static thread_local IbCastSigPending ibCastSigPending;
 
@@ -1281,13 +1311,7 @@ restore:
 static ncclResult_t IbCastRmaBatchSignal(uint64_t cellAddr, uint64_t addend) {
   IbCastSigPending& p = ibCastSigPending;
   int dev = -1;
-  cudaPointerAttributes attr;
-  if (cudaPointerGetAttributes(&attr, (void*)(uintptr_t)cellAddr) == cudaSuccess) {
-    dev = attr.device;
-  } else {
-    (void)cudaGetLastError();
-    CUDACHECK(cudaGetDevice(&dev));
-  }
+  NCCLCHECK(IbCastRmaCellDevice(cellAddr, &dev));
   if (p.n > 0 && p.dev != dev) NCCLCHECK(IbCastRmaFlushSignalBatch());
   p.dev = dev;
   // The same cell signalled again within the batch: sum the values into the existing entry.
@@ -1314,12 +1338,7 @@ static ncclResult_t IbCastRmaCopySignalAdd(uint64_t cellAddr, uint64_t addend) {
   CUDACHECK(cudaGetDevice(&prevDev));
   // The progress thread has no device of its own; use the one that owns the cell.
   int dev = prevDev;
-  cudaPointerAttributes attr;
-  if (cudaPointerGetAttributes(&attr, cell) == cudaSuccess) {
-    dev = attr.device;
-  } else {
-    (void)cudaGetLastError();
-  }
+  NCCLCHECK(IbCastRmaCellDevice(cellAddr, &dev));
   if (dev != prevDev) CUDACHECK(cudaSetDevice(dev));
 
   ncclResult_t res = ncclSuccess;
@@ -1340,7 +1359,7 @@ restore:
 
 static ncclResult_t IbCastRmaCpuSignalAdd(uint64_t cellAddr, uint64_t addend, uint32_t isCuda) {
   if (isCuda) {
-    if (rcclParamIbCastWriteOnlySignalMode() == IBCAST_SIGNAL_MODE_COPY) return IbCastRmaCopySignalAdd(cellAddr, addend);
+    if (IbCastSignalMode() == IBCAST_SIGNAL_MODE_COPY) return IbCastRmaCopySignalAdd(cellAddr, addend);
     return IbCastRmaBatchSignal(cellAddr, addend);
   }
   COMPILER_ATOMIC_FETCH_ADD((uint64_t*)(uintptr_t)cellAddr, addend, std::memory_order_release);
