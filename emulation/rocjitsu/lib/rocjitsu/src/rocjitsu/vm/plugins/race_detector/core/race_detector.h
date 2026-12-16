@@ -228,9 +228,16 @@ public:
 
   // -- Barrier ordering --
 
+  /// Order this workgroup's named waits by `plan` instead of by the named
+  /// rounds that execute. Named signals then release only into the planned
+  /// waits that require them.
   void setNamedBarrierPlan(std::shared_ptr<const NamedBarrierPlan> plan);
   bool hasNamedBarrierPlan() const { return bool(namedProgress_); }
+  /// The wave at `site` signalled or left a named barrier: release everything
+  /// it has completed or acquired into each planned wait that requires the site.
   void namedReleaseAt(NamedBarrierSite site);
+  /// The wave at `site` passed a named wait: acquire what the wait's required
+  /// releases published. A wait the plan does not list acquires nothing.
   void namedWaitAt(NamedBarrierSite site);
 
   /// `wave`'s signal was counted toward `round`: release into the round
@@ -536,6 +543,8 @@ private:
   int liveWaves_ = 0;
   /// The join of the clocks of the waves that ended.
   std::vector<uint32_t> exitClock_;
+  /// The workgroup's named-barrier plan and the clock released so far into
+  /// each of its waits, in the plan's order.
   struct NamedProgress {
     std::shared_ptr<const NamedBarrierPlan> plan;
     std::vector<std::vector<uint32_t>> waitClocks;

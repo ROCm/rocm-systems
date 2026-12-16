@@ -543,31 +543,35 @@ uint32_t initial_ib_sts2_gfx11(uint32_t rsrc1, rocjitsu::IsaFamily arch) {
 bool copy_mapped(const GpuVmAccess &access, uint64_t address, std::span<std::byte> out) {
   while (!out.empty()) {
     constexpr auto page = IdentityAddressSpaceTranslator::kPageSize;
-    const size_t n =
+    const size_t chunk_bytes =
         std::min<size_t>({out.size(), page - (address % page), GpuVmAccess::kMaxContiguousBytes});
-    if (!access.try_read_contiguous(address, out.first(n))) {
+    if (!access.try_read_contiguous(address, out.first(chunk_bytes))) {
       return false;
     }
-    address += n;
-    out = out.subspan(n);
+    address += chunk_bytes;
+    out = out.subspan(chunk_bytes);
   }
   return true;
 }
 
-std::shared_ptr<const NamedBarrierPlan>
-dispatch_named_barrier_plan(const GpuVmAccess &access, const DispatchEntry &dp, size_t size) {
+std::shared_ptr<const NamedBarrierPlan> dispatch_named_barrier_plan(const GpuVmAccess &access,
+                                                                    const DispatchEntry &dp,
+                                                                    size_t function_bytes) {
   using namespace rocjitsu::amdhsa;
-  if (size > kMaxNamedBarrierCodeWords * sizeof(uint32_t) || size % sizeof(uint32_t) ||
-      access.query_access(dp.kernel_entry_pc, size, VmAccessKind::Execute) !=
+  // The analysis reads at most this prefix of the kernel arguments.
+  constexpr size_t kKernargPrefixBytes = 256;
+  if (function_bytes > kMaxNamedBarrierCodeWords * sizeof(uint32_t) ||
+      function_bytes % sizeof(uint32_t) ||
+      access.query_access(dp.kernel_entry_pc, function_bytes, VmAccessKind::Execute) !=
           VmAccessOutcome::Complete) {
     return {};
   }
   std::array<uint32_t, kMaxNamedBarrierCodeWords> text;
-  auto code = std::span(text).first(size / sizeof(uint32_t));
+  auto code = std::span(text).first(function_bytes / sizeof(uint32_t));
   if (!copy_mapped(access, dp.kernel_entry_pc, std::as_writable_bytes(code))) {
     return {};
   }
-  std::array<std::byte, 256> storage;
+  std::array<std::byte, kKernargPrefixBytes> storage;
   std::span<const std::byte> args;
   // Only s[0:1] at entry may identify the immutable AQL argument buffer.
   const auto props = dp.kernel_code_properties;
@@ -5263,11 +5267,13 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
             dp.workgroup_size_y == 1 && dp.workgroup_size_z == 1 &&
             pkt.grid_size_x % dp.workgroup_size_x == 0 && entry_pc >= code_load_bias &&
             plugin_group_->observes_named_barrier_plans();
-        uint64_t size = 0;
-        kernel_symbol = find_kernel_symbol(kernel_object_host_ptr, elf_base, elf_accessible,
-                                           entry_pc - code_load_bias, analyze ? &size : nullptr);
-        if (size) {
-          dp.named_barrier_plan = dispatch_named_barrier_plan(transaction_access, dp, size);
+        uint64_t function_bytes = 0;
+        kernel_symbol =
+            find_kernel_symbol(kernel_object_host_ptr, elf_base, elf_accessible,
+                               entry_pc - code_load_bias, analyze ? &function_bytes : nullptr);
+        if (function_bytes) {
+          dp.named_barrier_plan =
+              dispatch_named_barrier_plan(transaction_access, dp, function_bytes);
         }
       }
     }

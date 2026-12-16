@@ -11,32 +11,51 @@
 namespace rocjitsu {
 namespace {
 using enum amdgpu::Operation;
-constexpr unsigned barrier_slots = 17;
-using Counts = std::array<unsigned, barrier_slots>;
+/// Per-barrier state is indexed by named barrier ID; slot zero is unused.
+constexpr unsigned kBarrierSlots = kMaxNamedBarrierId + 1;
+/// Member and signal counts are seven-bit fields.
+constexpr unsigned kMaxCount = 0x7f;
+/// Larger than any member count a wave can assign.
+constexpr unsigned kNoAssignment = kMaxCount + 1;
+/// Changes to one counter in an interval whose orders are enumerated exactly.
+constexpr size_t kMaxOrderedChanges = 4;
+/// Counter transitions the exact enumeration may take across a dispatch.
+constexpr unsigned kCounterTransitionBudget = 4096;
+using Counts = std::array<unsigned, kBarrierSlots>;
+/// The barrier instructions of one wave between two workgroup rendezvous.
 using Phase = std::span<const NamedBarrierAction>;
 
-struct Counter {
+/// The range of a named barrier's member count and counted signals that some
+/// schedule can produce at an interval boundary.
+struct CounterBounds {
   unsigned min_threshold = 0;
   unsigned max_threshold = 0;
   unsigned min_arrivals = 0;
   unsigned max_arrivals = 0;
 };
 
+/// What an interval can assume about the state earlier intervals left behind.
 struct Entry {
-  std::array<Counter, barrier_slots> counters{};
+  std::array<CounterBounds, kBarrierSlots> counters{};
+  /// The joined barrier whose earlier notification a wave may not have consumed, or zero.
   std::array<unsigned, kMaxNamedBarrierWaves> pending_barrier{};
 };
 
+/// A counter change: the wave that made it and its one-based position in the wave's phase.
 struct CounterSite {
   unsigned wave;
   unsigned step;
 };
-constexpr CounterSite any_writer{kMaxNamedBarrierWaves, 0};
+/// The last notification can come from more than one wave.
+constexpr CounterSite kAnyWriter{kMaxNamedBarrierWaves, 0};
 
 struct CounterResult {
-  Counter state;
+  CounterBounds state;
+  /// The most notifications any order of the changes produces.
   unsigned notifications = 0;
-  CounterSite last = any_writer;
+  /// When one wave made the last notifying change in every order that notifies,
+  /// its latest such change; otherwise kAnyWriter.
+  CounterSite last = kAnyWriter;
 };
 
 struct Change {
@@ -45,29 +64,30 @@ struct Change {
   CounterSite site;
 };
 
+/// One order of counter changes, replayed with the compute unit's transitions.
 struct CounterExecution {
   amdgpu::BarrierCounter counter;
   unsigned notifications = 0;
-  CounterSite last = any_writer;
-
-  void apply(const Change &change) {
-    if (change.op == S_BARRIER_INIT) {
-      counter.initialize(change.count);
-      return;
-    }
-    if (change.op == S_BARRIER_SIGNAL && !counter.signal(change.count)) {
-      return;
-    }
-    if (change.op == S_BARRIER_LEAVE) {
-      counter.leave();
-    }
-    if (counter.reached_threshold()) {
-      ++notifications;
-      last = change.site;
-      counter.complete_round();
-    }
-  }
+  CounterSite last = kAnyWriter;
 };
+
+void apply_change(CounterExecution &execution, const Change &change) {
+  if (change.op == S_BARRIER_INIT) {
+    execution.counter.initialize(change.count);
+    return;
+  }
+  if (change.op == S_BARRIER_SIGNAL && !execution.counter.signal(change.count)) {
+    return;
+  }
+  if (change.op == S_BARRIER_LEAVE) {
+    execution.counter.leave();
+  }
+  if (execution.counter.reached_threshold()) {
+    ++execution.notifications;
+    execution.last = change.site;
+    execution.counter.complete_round();
+  }
+}
 
 unsigned subtract_leaves(unsigned threshold, unsigned leaves) {
   return threshold - std::min(threshold, leaves);
@@ -75,28 +95,29 @@ unsigned subtract_leaves(unsigned threshold, unsigned leaves) {
 
 // At a rendezvous every wave has finished its path. Only a wave's last assignment
 // can set the final threshold. Only signals after its last INIT can remain as arrivals.
-Counter bound_final_counter(std::span<const Phase> paths, unsigned id, const Counter &entry) {
-  unsigned lowest_assignment = 128, highest_after_own_leaves = 0;
+CounterBounds bound_final_counter(std::span<const Phase> paths, unsigned id,
+                                  const CounterBounds &entry) {
+  unsigned lowest_assignment = kNoAssignment, highest_after_own_leaves = 0;
   unsigned possible_leaves = 0, possible_signals = 0;
   bool reset = false;
-  for (auto path : paths) {
+  for (const Phase path : paths) {
     unsigned assignment = 0, leaves = 0, signals = 0;
-    for (const auto &s : path) {
-      if (unsigned(s.id) != id) {
+    for (const NamedBarrierAction &action : path) {
+      if (static_cast<unsigned>(action.id) != id) {
         continue;
       }
-      if (s.op == S_BARRIER_INIT || s.op == S_BARRIER_SIGNAL) {
-        if (s.count) {
-          assignment = s.count;
+      if (action.op == S_BARRIER_INIT || action.op == S_BARRIER_SIGNAL) {
+        if (action.count) {
+          assignment = action.count;
           leaves = 0;
         }
-        if (s.op == S_BARRIER_INIT) {
+        if (action.op == S_BARRIER_INIT) {
           reset = true;
           signals = 0;
         } else {
           ++signals;
         }
-      } else if (s.op == S_BARRIER_LEAVE) {
+      } else if (action.op == S_BARRIER_LEAVE) {
         ++leaves;
       }
     }
@@ -110,7 +131,7 @@ Counter bound_final_counter(std::span<const Phase> paths, unsigned id, const Cou
   }
   // The winning wave's later leaves must run. Other waves' suffix leaves may
   // run on either side of the winning assignment.
-  const bool assigned = lowest_assignment != 128;
+  const bool assigned = lowest_assignment != kNoAssignment;
   const unsigned low =
       subtract_leaves(assigned ? lowest_assignment : entry.min_threshold, possible_leaves);
   const unsigned high =
@@ -123,11 +144,11 @@ Counter bound_final_counter(std::span<const Phase> paths, unsigned id, const Cou
 // retain program order. Ignoring waits and lost notifications can only add orders.
 class CounterHistory {
 public:
-  void append(CounterSite site, const NamedBarrierAction &s, const Counter &entry) {
-    if (s.op == S_BARRIER_WAIT || s.op == S_BARRIER_JOIN) {
+  void append(CounterSite site, const NamedBarrierAction &action, const CounterBounds &entry) {
+    if (action.op == S_BARRIER_WAIT || action.op == S_BARRIER_JOIN) {
       return;
     }
-    Change change{s.op, s.count, site};
+    const Change change{action.op, action.count, site};
     if (!length_ && entry.min_threshold == entry.max_threshold &&
         entry.min_arrivals == entry.max_arrivals) {
       serial_ = CounterExecution{{entry.min_threshold, entry.min_arrivals}};
@@ -136,49 +157,50 @@ public:
       serial_.reset();
     }
     if (serial_) {
-      serial_->apply(change);
+      apply_change(*serial_, change);
     }
     if (length_ < changes_.size()) {
       changes_[length_] = change;
     }
     ++length_;
-    signals_ += s.op == S_BARRIER_SIGNAL;
-    leaves_ += s.op == S_BARRIER_LEAVE;
-    reset_ |= s.op == S_BARRIER_INIT;
-    if (s.count) {
-      smallest_assignment_ = std::min(smallest_assignment_, s.count);
-      largest_assignment_ = std::max(largest_assignment_, s.count);
+    signals_ += action.op == S_BARRIER_SIGNAL;
+    leaves_ += action.op == S_BARRIER_LEAVE;
+    reset_ |= action.op == S_BARRIER_INIT;
+    if (action.count) {
+      smallest_assignment_ = std::min(smallest_assignment_, action.count);
+      largest_assignment_ = std::max(largest_assignment_, action.count);
     }
   }
 
-  unsigned max_notifications(const Counter &entry, unsigned &budget) const {
-    if (auto result = ordered_result(entry, budget)) {
+  unsigned max_notifications(const CounterBounds &entry, unsigned &budget) const {
+    if (const std::optional<CounterResult> result = ordered_result(entry, budget)) {
       return result->notifications;
     }
     return notification_bound(entry);
   }
 
-  CounterResult after_phase(const Counter &entry, unsigned &budget, std::span<const Phase> paths,
-                            unsigned id) const {
-    if (auto result = ordered_result(entry, budget)) {
+  CounterResult after_phase(const CounterBounds &entry, unsigned &budget,
+                            std::span<const Phase> paths, unsigned id) const {
+    if (const std::optional<CounterResult> result = ordered_result(entry, budget)) {
       return *result;
     }
     return {bound_final_counter(paths, id, entry), notification_bound(entry)};
   }
 
 private:
-  std::optional<CounterResult> ordered_result(const Counter &entry, unsigned &budget) const {
+  std::optional<CounterResult> ordered_result(const CounterBounds &entry, unsigned &budget) const {
     if (!length_) {
       return CounterResult{entry};
     }
     if (serial_) {
-      const auto &c = serial_->counter;
-      return CounterResult{{c.member_count(), c.member_count(), c.signal_count(), c.signal_count()},
+      const amdgpu::BarrierCounter &counter = serial_->counter;
+      return CounterResult{{counter.member_count(), counter.member_count(), counter.signal_count(),
+                            counter.signal_count()},
                            serial_->notifications,
                            serial_->last};
     }
 
-    const auto [low, high, first, last] = entry;
+    const auto [low, high, fewest_arrivals, most_arrivals] = entry;
     // Ordinary signals commute. Dividing the arrivals by the threshold gives
     // the number of completions and the number of arrivals left in the next round.
     if (!reset_ && !leaves_ && low == high &&
@@ -186,18 +208,19 @@ private:
       if (!low) {
         return CounterResult{entry};
       }
-      const unsigned notifications = (last + signals_) / low;
-      const bool one_round = (first + signals_) / low == notifications;
-      return CounterResult{{low, high, one_round ? (first + signals_) % low : 0,
-                            one_round ? (last + signals_) % low : low - 1},
+      const unsigned notifications = (most_arrivals + signals_) / low;
+      const bool one_round = (fewest_arrivals + signals_) / low == notifications;
+      return CounterResult{{low, high, one_round ? (fewest_arrivals + signals_) % low : 0,
+                            one_round ? (most_arrivals + signals_) % low : low - 1},
                            notifications};
     }
 
     if (length_ <= changes_.size() && budget) {
-      CounterResult exact{{127, 0, 127, 0}};
+      CounterResult exact{{kMaxCount, 0, kMaxCount, 0}};
       bool complete = true;
       for (unsigned threshold = low; threshold <= high && complete; ++threshold) {
-        for (unsigned arrivals = first; arrivals <= last && complete; ++arrivals) {
+        for (unsigned arrivals = fewest_arrivals; arrivals <= most_arrivals && complete;
+             ++arrivals) {
           complete = enumerate(0, {{threshold, arrivals}}, exact, budget);
         }
       }
@@ -209,7 +232,7 @@ private:
     return std::nullopt;
   }
 
-  unsigned notification_bound(const Counter &entry) const {
+  unsigned notification_bound(const CounterBounds &entry) const {
     // A threshold that gets overwritten can still produce a notification before
     // the next assignment. Keeping arrivals discarded by INIT can only add rounds.
     const unsigned minimum =
@@ -221,16 +244,16 @@ private:
   bool enumerate(unsigned executed, CounterExecution value, CounterResult &out,
                  unsigned &budget) const {
     if (executed == (1u << length_) - 1) {
-      const auto &c = value.counter;
-      out.state.min_threshold = std::min(out.state.min_threshold, c.member_count());
-      out.state.max_threshold = std::max(out.state.max_threshold, c.member_count());
-      out.state.min_arrivals = std::min(out.state.min_arrivals, c.signal_count());
-      out.state.max_arrivals = std::max(out.state.max_arrivals, c.signal_count());
+      const amdgpu::BarrierCounter &counter = value.counter;
+      out.state.min_threshold = std::min(out.state.min_threshold, counter.member_count());
+      out.state.max_threshold = std::max(out.state.max_threshold, counter.member_count());
+      out.state.min_arrivals = std::min(out.state.min_arrivals, counter.signal_count());
+      out.state.max_arrivals = std::max(out.state.max_arrivals, counter.signal_count());
       if (value.notifications) {
         if (!out.notifications) {
           out.last = value.last;
         } else if (out.last.wave != value.last.wave) {
-          out.last = any_writer;
+          out.last = kAnyWriter;
         } else {
           out.last.step = std::max(out.last.step, value.last.step);
         }
@@ -250,8 +273,8 @@ private:
         return false;
       }
       --budget;
-      auto next = value;
-      next.apply(changes_[i]);
+      CounterExecution next = value;
+      apply_change(next, changes_[i]);
       if (!enumerate(executed | bit, next, out, budget)) {
         return false;
       }
@@ -259,10 +282,10 @@ private:
     return true;
   }
 
-  std::array<Change, 4> changes_;
+  std::array<Change, kMaxOrderedChanges> changes_;
   unsigned length_ = 0;
   unsigned signals_ = 0, leaves_ = 0;
-  unsigned smallest_assignment_ = 128, largest_assignment_ = 0;
+  unsigned smallest_assignment_ = kNoAssignment, largest_assignment_ = 0;
   bool reset_ = false;
   std::optional<CounterExecution> serial_;
 };
@@ -272,39 +295,39 @@ private:
 std::optional<Phase> next_phase(std::span<NamedBarrierAction> &path, unsigned &joined,
                                 unsigned allocated) {
   for (size_t i = 0; i < path.size(); ++i) {
-    auto &s = path[i];
-    if (s.id == -1) {
-      if (s.op != S_BARRIER_SIGNAL || i + 1 >= path.size() || path[i + 1].op != S_BARRIER_WAIT ||
-          path[i + 1].id != -1 || s.count) {
+    NamedBarrierAction &action = path[i];
+    if (action.id == -1) {
+      if (action.op != S_BARRIER_SIGNAL || i + 1 >= path.size() ||
+          path[i + 1].op != S_BARRIER_WAIT || path[i + 1].id != -1 || action.count) {
         return {};
       }
-      Phase phase = path.first(i);
+      const Phase phase = path.first(i);
       path = path.subspan(i + 2);
       return phase;
     }
-    if (s.id < 0 || s.count > 127) {
+    if (action.id < 0 || action.count > kMaxCount) {
       return {};
     }
-    switch (s.op) {
+    switch (action.op) {
     case S_BARRIER_WAIT:
     case S_BARRIER_LEAVE:
       if (!joined) {
         return {};
       }
-      s.id = static_cast<int>(joined);
-      if (s.op == S_BARRIER_LEAVE) {
+      action.id = static_cast<int>(joined);
+      if (action.op == S_BARRIER_LEAVE) {
         joined = 0;
       }
       break;
     case S_BARRIER_JOIN:
-      if (unsigned(s.id) > allocated) {
+      if (static_cast<unsigned>(action.id) > allocated) {
         return {};
       }
-      joined = s.id;
+      joined = action.id;
       break;
     case S_BARRIER_INIT:
     case S_BARRIER_SIGNAL:
-      if (s.id == 0 || unsigned(s.id) > allocated) {
+      if (action.id == 0 || static_cast<unsigned>(action.id) > allocated) {
         return {};
       }
       break;
@@ -321,58 +344,62 @@ std::optional<Phase> next_phase(std::span<NamedBarrierAction> &path, unsigned &j
 bool required_releases(NamedBarrierPlan &plan, std::span<const Phase> paths, const Entry &entry,
                        unsigned &budget) {
   const size_t first_wait = plan.waits.size();
-  for (unsigned w = 0; w < paths.size(); ++w) {
-    for (const auto &s : paths[w]) {
-      if (s.op == S_BARRIER_WAIT) {
-        plan.waits.push_back({{w, s.pc, unsigned(s.id)}, {}});
+  for (unsigned wave = 0; wave < paths.size(); ++wave) {
+    for (const NamedBarrierAction &action : paths[wave]) {
+      if (action.op == S_BARRIER_WAIT) {
+        plan.waits.push_back({{wave, action.pc, static_cast<unsigned>(action.id)}, {}});
       }
     }
   }
-  auto waits = std::span(plan.waits).subspan(first_wait);
+  const std::span<NamedBarrierPlan::Wait> waits = std::span(plan.waits).subspan(first_wait);
   if (waits.empty()) {
     return true;
   }
 
   for (unsigned source = 0; source < paths.size(); ++source) {
-    if (std::ranges::none_of(paths[source], [](const auto &s) {
-          return s.op == S_BARRIER_SIGNAL || s.op == S_BARRIER_LEAVE;
+    if (std::ranges::none_of(paths[source], [](const NamedBarrierAction &action) {
+          return action.op == S_BARRIER_SIGNAL || action.op == S_BARRIER_LEAVE;
         })) {
       continue;
     }
-    std::array<CounterHistory, barrier_slots> histories;
-    std::array<size_t, kMaxNamedBarrierWaves> pos{};
+    std::array<CounterHistory, kBarrierSlots> histories;
+    std::array<size_t, kMaxNamedBarrierWaves> positions{};
     std::array<Counts, kMaxNamedBarrierWaves> consumed{};
-    std::optional<NamedBarrierSite> last;
-    auto step = [&](unsigned w) {
-      if (pos[w] == paths[w].size()) {
+    std::optional<NamedBarrierSite> last_release;
+    // Advance `wave` past its next action, unless that action is a wait the
+    // possible notifications cannot yet satisfy.
+    auto step = [&](unsigned wave) {
+      if (positions[wave] == paths[wave].size()) {
         return false;
       }
-      const auto &s = paths[w][pos[w]];
-      const unsigned id = s.id;
-      NamedBarrierSite site{w, s.pc, id};
-      if (s.op == S_BARRIER_WAIT) {
-        const unsigned needed = 1 + consumed[w][id] - (entry.pending_barrier[w] == id);
+      const NamedBarrierAction &action = paths[wave][positions[wave]];
+      const unsigned id = action.id;
+      const NamedBarrierSite site{wave, action.pc, id};
+      if (action.op == S_BARRIER_WAIT) {
+        const unsigned needed = 1 + consumed[wave][id] - (entry.pending_barrier[wave] == id);
         if (needed && histories[id].max_notifications(entry.counters[id], budget) < needed) {
           return false;
         }
-        ++consumed[w][id];
-        if (last && w != source) {
-          std::ranges::find(waits, site, &NamedBarrierPlan::Wait::site)->releases.push_back(*last);
+        ++consumed[wave][id];
+        if (last_release && wave != source) {
+          std::ranges::find(waits, site, &NamedBarrierPlan::Wait::site)
+              ->releases.push_back(*last_release);
         }
       } else {
-        histories[id].append({w, unsigned(pos[w] + 1)}, s, entry.counters[id]);
+        histories[id].append({wave, static_cast<unsigned>(positions[wave] + 1)}, action,
+                             entry.counters[id]);
       }
-      if (w == source && (s.op == S_BARRIER_SIGNAL || s.op == S_BARRIER_LEAVE)) {
-        last = site;
+      if (wave == source && (action.op == S_BARRIER_SIGNAL || action.op == S_BARRIER_LEAVE)) {
+        last_release = site;
       }
-      ++pos[w];
+      ++positions[wave];
       return true;
     };
     while (true) {
       bool advanced = false;
-      for (unsigned w = 0; w < paths.size(); ++w) {
-        if (w != source) {
-          while (step(w)) {
+      for (unsigned wave = 0; wave < paths.size(); ++wave) {
+        if (wave != source) {
+          while (step(wave)) {
             advanced = true;
           }
         }
@@ -381,8 +408,8 @@ bool required_releases(NamedBarrierPlan &plan, std::span<const Phase> paths, con
         break;
       }
     }
-    for (unsigned w = 0; w < paths.size(); ++w) {
-      if (pos[w] != paths[w].size()) {
+    for (unsigned wave = 0; wave < paths.size(); ++wave) {
+      if (positions[wave] != paths[wave].size()) {
         return false;
       }
     }
@@ -390,37 +417,41 @@ bool required_releases(NamedBarrierPlan &plan, std::span<const Phase> paths, con
   return true;
 }
 
+// Bound each counter and each wave's unconsumed notification at the rendezvous
+// that ends these phases.
 void next_entry(Entry &entry, std::span<const Phase> paths, std::span<const unsigned> joined,
                 unsigned allocated, unsigned &budget) {
-  std::array<CounterHistory, barrier_slots> histories;
+  std::array<CounterHistory, kBarrierSlots> histories;
   std::array<Counts, kMaxNamedBarrierWaves> consumed{};
   std::array<unsigned, kMaxNamedBarrierWaves> last_clear{};
-  for (unsigned w = 0; w < paths.size(); ++w) {
+  for (unsigned wave = 0; wave < paths.size(); ++wave) {
     unsigned step = 0;
-    for (const auto &s : paths[w]) {
+    for (const NamedBarrierAction &action : paths[wave]) {
       ++step;
-      histories[s.id].append({w, step}, s, entry.counters[s.id]);
-      consumed[w][s.id] += s.op == S_BARRIER_WAIT;
-      if (s.op == S_BARRIER_JOIN || s.op == S_BARRIER_LEAVE || s.op == S_BARRIER_WAIT) {
-        last_clear[w] = step;
+      histories[action.id].append({wave, step}, action, entry.counters[action.id]);
+      consumed[wave][action.id] += action.op == S_BARRIER_WAIT;
+      if (action.op == S_BARRIER_JOIN || action.op == S_BARRIER_LEAVE ||
+          action.op == S_BARRIER_WAIT) {
+        last_clear[wave] = step;
       }
     }
   }
-  std::array<CounterResult, barrier_slots> results{};
+  std::array<CounterResult, kBarrierSlots> results{};
   for (unsigned id = 1; id <= allocated; ++id) {
     results[id] = histories[id].after_phase(entry.counters[id], budget, paths, id);
     entry.counters[id] = results[id].state;
   }
-  for (unsigned w = 0; w < paths.size(); ++w) {
-    const unsigned id = joined[w];
-    const auto &result = results[id];
-    const bool incoming = entry.pending_barrier[w] == id;
-    const bool unconsumed = consumed[w][id] < result.notifications + incoming;
+  for (unsigned wave = 0; wave < paths.size(); ++wave) {
+    const unsigned id = joined[wave];
+    const CounterResult &result = results[id];
+    const bool incoming = entry.pending_barrier[wave] == id;
+    const bool unconsumed = consumed[wave][id] < result.notifications + incoming;
     // A LEAVE clears membership before it can notify. When every possible last
     // notification was issued by this listener, its own last clear orders the two.
     const bool can_latch =
-        result.notifications && (result.last.wave != w || result.last.step > last_clear[w]);
-    entry.pending_barrier[w] = unconsumed && (can_latch || (incoming && !last_clear[w])) ? id : 0;
+        result.notifications && (result.last.wave != wave || result.last.step > last_clear[wave]);
+    entry.pending_barrier[wave] =
+        unconsumed && (can_latch || (incoming && !last_clear[wave])) ? id : 0;
   }
 }
 } // namespace
@@ -428,30 +459,30 @@ void next_entry(Entry &entry, std::span<const Phase> paths, std::span<const unsi
 std::shared_ptr<const NamedBarrierPlan>
 analyze_named_barrier_protocol(std::span<NamedBarrierPath> paths, unsigned allocated) {
   if (paths.size() < 2 || paths.size() > kMaxNamedBarrierWaves || !allocated ||
-      allocated >= barrier_slots) {
+      allocated >= kBarrierSlots) {
     return {};
   }
   std::vector<std::span<NamedBarrierAction>> remaining(paths.begin(), paths.end());
   std::vector<Phase> phases(paths.size());
   std::array<unsigned, kMaxNamedBarrierWaves> joined{};
   Entry entry;
-  unsigned counter_steps = 4096;
+  unsigned counter_steps = kCounterTransitionBudget;
   auto plan = std::make_shared<NamedBarrierPlan>();
   while (true) {
-    for (unsigned w = 0; w < paths.size(); ++w) {
-      auto phase = next_phase(remaining[w], joined[w], allocated);
+    for (unsigned wave = 0; wave < paths.size(); ++wave) {
+      const std::optional<Phase> phase = next_phase(remaining[wave], joined[wave], allocated);
       if (!phase) {
         return {};
       }
-      phases[w] = *phase;
-      if (entry.pending_barrier[w]) {
+      phases[wave] = *phase;
+      if (entry.pending_barrier[wave]) {
         // Joining or leaving before the first wait discards the incoming bit.
-        for (const auto &s : *phase) {
-          if (s.op == S_BARRIER_WAIT) {
+        for (const NamedBarrierAction &action : *phase) {
+          if (action.op == S_BARRIER_WAIT) {
             break;
           }
-          if (s.op == S_BARRIER_JOIN || s.op == S_BARRIER_LEAVE) {
-            entry.pending_barrier[w] = 0;
+          if (action.op == S_BARRIER_JOIN || action.op == S_BARRIER_LEAVE) {
+            entry.pending_barrier[wave] = 0;
             break;
           }
         }
@@ -460,7 +491,8 @@ analyze_named_barrier_protocol(std::span<NamedBarrierPath> paths, unsigned alloc
     if (!required_releases(*plan, phases, entry, counter_steps)) {
       return {};
     }
-    if (std::ranges::all_of(remaining, [](auto p) { return p.empty(); })) {
+    if (std::ranges::all_of(remaining,
+                            [](std::span<NamedBarrierAction> path) { return path.empty(); })) {
       return plan;
     }
     next_entry(entry, phases, joined, allocated, counter_steps);
