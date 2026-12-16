@@ -430,16 +430,20 @@ public:
   }
 
   /// @brief The largest paired-WGP LDS among the pairs whose compute units the
-  /// queue of @p entry allows, or zero without such a pair.
-  uint32_t max_wgp_lds_bytes(const DispatchEntry &entry) const {
-    uint64_t max_bytes = 0;
+  /// queue of @p entry allows.
+  /// @returns std::nullopt without such a pair. A pair without LDS gives zero.
+  std::optional<uint32_t> max_wgp_lds_bytes(const DispatchEntry &entry) const {
+    std::optional<uint64_t> max_bytes;
     for (const auto &wgp : wgps_) {
       if (entry.allows_cu(wgp->cu0) && entry.allows_cu(wgp->cu1)) {
-        max_bytes = std::max(max_bytes, static_cast<uint64_t>(wgp->lds.size_bytes()));
+        max_bytes = std::max(max_bytes.value_or(0), static_cast<uint64_t>(wgp->lds.size_bytes()));
       }
     }
+    if (!max_bytes) {
+      return std::nullopt;
+    }
     return static_cast<uint32_t>(
-        std::min<uint64_t>(max_bytes, std::numeric_limits<uint32_t>::max()));
+        std::min<uint64_t>(*max_bytes, std::numeric_limits<uint32_t>::max()));
   }
 
   /// @brief Whether a WGP of this SPI could hold one WGP-mode workgroup of

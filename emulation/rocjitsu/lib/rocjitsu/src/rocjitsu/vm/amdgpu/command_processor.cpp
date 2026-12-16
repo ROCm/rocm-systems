@@ -5072,6 +5072,8 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
                            : cluster_shape.count_z;
 
   uint64_t lds_capacity = 0;
+  // Whether the queue allows a pair, which may have no LDS.
+  bool wgp_pair_allowed = false;
   bool wgp_placeable = false;
   if (dp.wgp_mode) {
     // A fanned-out WGP-mode dispatch runs on the XCDs with a pair that can hold
@@ -5081,7 +5083,10 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
     for (const CommandProcessor *xcd :
          fans_out ? std::span<CommandProcessor *const>(xcd_peers_) : std::span(&self, 1)) {
       for (const auto *spi : xcd->spis_) {
-        lds_capacity = std::max<uint64_t>(lds_capacity, spi->max_wgp_lds_bytes(dp));
+        if (const std::optional<uint32_t> pair_lds = spi->max_wgp_lds_bytes(dp)) {
+          wgp_pair_allowed = true;
+          lds_capacity = std::max<uint64_t>(lds_capacity, *pair_lds);
+        }
         wgp_placeable = wgp_placeable || spi->can_place_wgp_workgroups(dp);
       }
     }
@@ -5092,7 +5097,7 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
     }
   }
   const uint64_t aligned_lds = lds_allocation_bytes(arch, dp.group_segment_fixed_size);
-  if (dp.wgp_mode && lds_capacity == 0) {
+  if (dp.wgp_mode && !wgp_pair_allowed) {
     return {.status = AqlAdmissionStatus::Unsupported,
             .diagnostic = AqlPacketDiagnostic::WgpTopologyUnavailable};
   }

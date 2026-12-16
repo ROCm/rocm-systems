@@ -2823,6 +2823,19 @@ TEST_F(KfdWgpShaderArrayPairTest, MaskSelectsADirectPairInTheSecondArray) {
   }
 }
 
+TEST_F(KfdWgpShaderArrayPairTest, MaskSelectsAPairWithoutLdsForWorkgroupsWithoutLds) {
+  // Compute units 0 and 1 of each XCD form a pair without LDS, which holds a
+  // workgroup that needs none. Bits 0 and 1 select that pair of XCD 0 and
+  // bits 4 and 5 a pair with LDS.
+  const std::string children =
+      wgp("pair", cu("cu[0:2]", 32, 256, /*lds_kb=*/0)) + ", " + cu("cu[2:6]");
+  ASSERT_NO_FATAL_FAILURE(SetUpArrays(children, children));
+  for (const uint32_t mask : {0x03u, 0x30u}) {
+    SCOPED_TRACE(mask);
+    ExpectCompletes({.workgroups = 2, .cu_masks = {{mask, 0}}}, {2, 0});
+  }
+}
+
 TEST_F(KfdWgpShaderArrayPairTest, ConflictingWgpOnOneXcdKeepsTheArraysOfTheOther) {
   // XCD 1 declares compute units 0 and 1, a hardware WGP, as two single-CU
   // WGPs. That leaves the hardware geometry of every compute unit unknown, but
