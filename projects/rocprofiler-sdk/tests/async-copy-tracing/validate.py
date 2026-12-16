@@ -494,20 +494,22 @@ def test_hip_memcpy_batch_async(input_data):
 
     hsa_amdext_kind, hsa_amdext_ops = get_operation(buffer_records, "HSA_AMD_EXT_API")
     assert hsa_amdext_kind is not None, "HSA_AMD_EXT_API kind missing"
-    hsa_batch_copy_op = None
+    hsa_batch_copy_ops = []
     for oidx, oname in enumerate(hsa_amdext_ops):
-        if oname == "hsa_amd_memory_async_batch_copy":
-            hsa_batch_copy_op = oidx
-            break
+        if oname in (
+            "hsa_amd_memory_async_batch_copy",
+            "hsa_amd_memory_async_batch_copy_v2",
+        ):
+            hsa_batch_copy_ops.append(oidx)
     assert (
-        hsa_batch_copy_op is not None
-    ), "rocprofiler-sdk does not expose hsa_amd_memory_async_batch_copy"
+        hsa_batch_copy_ops
+    ), "rocprofiler-sdk does not expose hsa_amd_memory_async_batch_copy or its v2"
 
     hip_batch_records = [
         x for x in buffer_records.hip_api_traces if x.operation == hip_memcopy_batch_id
     ]
     hsa_batch_records = [
-        x for x in buffer_records.hsa_api_traces if x.operation == hsa_batch_copy_op
+        x for x in buffer_records.hsa_api_traces if x.operation in hsa_batch_copy_ops
     ]
 
     # Two threads each issue kCopiesPerDirection (4) H2D + kCopiesPerDirection (4) D2H grouped copies.
@@ -541,7 +543,7 @@ def test_hip_memcpy_batch_async(input_data):
         if cid not in hsa_records_by_corr:
             continue
         hsa_parent = hsa_records_by_corr[cid]
-        if hsa_parent.operation != hsa_batch_copy_op:
+        if hsa_parent.operation not in hsa_batch_copy_ops:
             continue
         if hsa_parent.correlation_id.ancestor not in hip_batch_ids:
             continue

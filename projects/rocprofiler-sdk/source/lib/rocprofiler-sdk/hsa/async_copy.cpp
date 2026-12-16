@@ -903,6 +903,9 @@ enum async_copy_id
 #if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x0A
     async_batch_copy_id = ROCPROFILER_HSA_AMD_EXT_API_ID_hsa_amd_memory_async_batch_copy,
 #endif
+#if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x18
+    async_batch_copy_v2_id = ROCPROFILER_HSA_AMD_EXT_API_ID_hsa_amd_memory_async_batch_copy_v2,
+#endif
 };
 
 template <size_t TableIdx, size_t OpIdx>
@@ -1129,17 +1132,18 @@ append_batch_traced_copy_data(traced_copy_data_vec_t& _traced_copies,
 /**
  * @brief Expands a batch descriptor into the logical copy records rocprofiler can represent.
  */
+template <typename CopyOpT>
 void
-populate_batch_traced_copy_data(traced_copy_data_vec_t&         _traced_copies,
-                                const hsa_amd_memory_copy_op_t& _copy_op,
-                                std::string_view                _name)
+populate_batch_traced_copy_data(traced_copy_data_vec_t& _traced_copies,
+                                const CopyOpT&          _copy_op,
+                                std::string_view        _name)
 {
     switch(_copy_op.type)
     {
         case HSA_AMD_MEMORY_COPY_OP_LINEAR:
             if(_copy_op.num_entries > 0)
             {
-                for(uint32_t i = 0; i < _copy_op.num_entries; ++i)
+                for(size_t i = 0; i < _copy_op.num_entries; ++i)
                 {
                     append_batch_traced_copy_data(_traced_copies,
                                                   _copy_op.dst_agent_list[i],
@@ -1164,7 +1168,7 @@ populate_batch_traced_copy_data(traced_copy_data_vec_t&         _traced_copies,
             }
             break;
         case HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST:
-            for(uint32_t i = 0; i < _copy_op.num_entries; ++i)
+            for(size_t i = 0; i < _copy_op.num_entries; ++i)
             {
                 append_batch_traced_copy_data(_traced_copies,
                                               _copy_op.dst_agent_list[i],
@@ -1179,7 +1183,7 @@ populate_batch_traced_copy_data(traced_copy_data_vec_t&         _traced_copies,
         case HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP:
             if(_copy_op.num_entries > 0)
             {
-                for(uint32_t i = 0; i < _copy_op.num_entries; ++i)
+                for(size_t i = 0; i < _copy_op.num_entries; ++i)
                 {
                     append_batch_traced_copy_data(_traced_copies,
                                                   _copy_op.dst_agent_list[i],
@@ -1365,6 +1369,151 @@ async_batch_copy_impl(const hsa_amd_memory_copy_op_t* copy_ops,
 
     return _status;
 }
+
+#    if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x18
+/**
+ * @brief Intercepts v2 batch copy submission; on a post-validation failure, only the
+ * entries after fail_index were never queued, so only those are cleaned up here.
+ */
+template <size_t TableIdx, size_t OpIdx>
+hsa_status_t
+async_batch_copy_v2_impl(const hsa_amd_memory_copy_op_v2_t* copy_ops,
+                         uint32_t                           num_copy_ops,
+                         uint32_t                           num_dep_signals,
+                         const hsa_signal_t*                dep_signals,
+                         size_t*                            fail_index)
+{
+    using meta_type        = hsa_api_meta<TableIdx, OpIdx>;
+    using intercept_data_t = std::pair<uint32_t, async_copy_data*>;
+    using intercept_lock_t = std::unique_ptr<std::unique_lock<std::mutex>>;
+
+    auto& _dispatch = get_next_dispatch<TableIdx, OpIdx>();
+
+    if(copy_ops == nullptr || num_copy_ops == 0)
+        return _dispatch(copy_ops, num_copy_ops, num_dep_signals, dep_signals, fail_index);
+
+    auto _submit_runtime_batch = [&]() {
+        return _dispatch(copy_ops, num_copy_ops, num_dep_signals, dep_signals, fail_index);
+    };
+
+    auto _intercept_data  = std::vector<intercept_data_t>{};
+    auto _intercept_locks = std::vector<intercept_lock_t>{};
+
+    _intercept_data.reserve(num_copy_ops);
+    _intercept_locks.reserve(num_copy_ops);
+
+    for(uint32_t i = 0; i < num_copy_ops; ++i)
+    {
+        auto _traced_copies = traced_copy_data_vec_t{};
+        populate_batch_traced_copy_data(_traced_copies, copy_ops[i], meta_type::name);
+
+        if(_traced_copies.empty()) continue;
+
+        auto* _data          = new async_copy_data{};
+        _data->traced_copies = std::move(_traced_copies);
+
+        if(!create_async_copy_signal(_data))
+        {
+            destroy_async_copy_data(_data);
+            continue;
+        }
+
+        _intercept_data.emplace_back(i, _data);
+    }
+
+    if(_intercept_data.empty()) return _submit_runtime_batch();
+
+    auto _wrapped_copy_ops =
+        std::vector<hsa_amd_memory_copy_op_v2_t>{copy_ops, copy_ops + num_copy_ops};
+
+    // Only entries at an index greater than the reported fail_index were never queued by
+    // the runtime; entries at or below it either completed or were already submitted (the
+    // entry at fail_index itself may be partially queued, so its rocprofiler signal must
+    // still be allowed to be decremented by the runtime and is not torn down here).
+    // _reported_index < 0 means the runtime never wrote fail_index (validation failed
+    // before anything was queued), so every intercepted entry is cleaned up.
+    auto _cleanup_after = [&_intercept_data](int64_t _reported_index) {
+        for(auto& [_idx, _data] : _intercept_data)
+        {
+            if(_data == nullptr) continue;
+            if(_reported_index >= 0 && static_cast<int64_t>(_idx) <= _reported_index) continue;
+
+            auto* _corr_id = _data->correlation_id;
+            if(_corr_id) _corr_id->sub_ref_count();
+
+            destroy_async_copy_data(_data);
+            _data = nullptr;
+
+            if(get_active_signals()) get_active_signals()->fetch_sub(1);
+        }
+    };
+
+    auto*                    _corr_id     = context::get_latest_correlation_id();
+    context::correlation_id* _corr_id_pop = nullptr;
+
+    if(!_corr_id)
+    {
+        constexpr auto ref_count = 1;
+        _corr_id                 = context::correlation_tracing_service::construct(ref_count);
+        _corr_id_pop             = _corr_id;
+    }
+
+    if(!_corr_id)
+    {
+        _cleanup_after(-1);
+        return _submit_runtime_batch();
+    }
+
+    for(auto& [_idx, _data] : _intercept_data)
+    {
+        _intercept_locks.emplace_back(_data->get_lock());
+        _data->correlation_id = _corr_id;
+        _data->correlation_id->add_ref_count();
+
+        auto& _completion_signal = _wrapped_copy_ops.at(_idx).completion_signal;
+        auto  _original_value = get_core_table()->hsa_signal_load_scacquire_fn(_completion_signal);
+
+        _data->orig_signal = _completion_signal;
+        _completion_signal = _data->rocp_signal;
+
+        ROCP_TRACE << "Memcpy Batch v2 Original Signal " << std::hex << _data->orig_signal.handle
+                   << std::dec << ": " << _original_value << " | Replacement Signal: " << std::hex
+                   << _completion_signal.handle << std::dec << ": 1";
+
+        CHECK_NOTNULL(get_active_signals())->fetch_add(1);
+    }
+
+    auto _start_ts = common::timestamp_ns();
+    for(auto& [_idx, _data] : _intercept_data)
+    {
+        _data->start_ts = _start_ts;
+        initialize_async_copy_tracing(_data);
+    }
+
+    size_t _local_fail_index = std::numeric_limits<size_t>::max();
+    auto   _status           = _dispatch(
+        _wrapped_copy_ops.data(), num_copy_ops, num_dep_signals, dep_signals, &_local_fail_index);
+
+    if(_corr_id_pop)
+    {
+        context::pop_latest_correlation_id(_corr_id_pop);
+        _corr_id_pop->sub_ref_count();
+    }
+
+    if(_status != HSA_STATUS_SUCCESS)
+    {
+        const bool _fail_index_written = (_local_fail_index != std::numeric_limits<size_t>::max());
+        if(fail_index != nullptr && _fail_index_written) *fail_index = _local_fail_index;
+        _intercept_locks.clear();
+        _cleanup_after(_fail_index_written ? static_cast<int64_t>(_local_fail_index) : -1);
+        return _status;
+    }
+
+    _intercept_locks.clear();
+
+    return _status;
+}
+#    endif
 #endif
 
 template <size_t TableIdx, size_t OpIdx, typename... Args>
@@ -1484,12 +1633,21 @@ async_copy_impl(Args... args)
 template <size_t TableIdx, size_t OpIdx, typename RetT, typename... Args>
 auto get_async_copy_impl(RetT (*)(Args...))
 {
-#if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x0A
-    if constexpr(OpIdx == async_batch_copy_id)
-        return &async_batch_copy_impl<TableIdx, OpIdx>;
+#if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x18
+    if constexpr(OpIdx == async_batch_copy_v2_id)
+    {
+        return &async_batch_copy_v2_impl<TableIdx, OpIdx>;
+    }
     else
 #endif
-        return &async_copy_impl<TableIdx, OpIdx, Args...>;
+    {
+#if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x0A
+        if constexpr(OpIdx == async_batch_copy_id)
+            return &async_batch_copy_impl<TableIdx, OpIdx>;
+        else
+#endif
+            return &async_copy_impl<TableIdx, OpIdx, Args...>;
+    }
 }
 
 template <size_t TableIdx, size_t... OpIdx>
@@ -1537,6 +1695,10 @@ using async_copy_index_seq_t = std::index_sequence<async_copy_id,
 #if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x0A
                                                    ,
                                                    async_batch_copy_id
+#endif
+#if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x18
+                                                   ,
+                                                   async_batch_copy_v2_id
 #endif
                                                    >;
 }  // namespace

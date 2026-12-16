@@ -45,6 +45,8 @@
 
 #include <mutex>
 #include <stdint.h>
+#include <initializer_list>
+#include <utility>
 #include <vector>
 
 #include "core/inc/amd_gpu_agent.h"
@@ -172,11 +174,14 @@ class BlitSdmaBase : public core::Blit {
   ///     (bodies WAIT on deps themselves).
   ///   Classic packets or profiling: dep polls + HDP flush +
   ///     [start timestamp] + GCR + dec.
+  /// A size check queues nothing and reports, through @p reserve_bytes, the
+  /// largest reservation the submission can take: every dependency polled.
   virtual hsa_status_t SubmitPrologue(
       const std::vector<core::Signal*>& dep_signals,
       core::Signal& out_signal,
       core::Signal& prologue_signal,
-      bool fused_bodies) = 0;
+      bool fused_bodies, bool size_check_only = false,
+      uint64_t* reserve_bytes = nullptr) = 0;
 
   /// @brief Unified epilogue: drain the engine groups, GCR writeback, end
   /// timestamp (if profiling), a single decrement of @p out_signal, mailbox +
@@ -187,9 +192,13 @@ class BlitSdmaBase : public core::Blit {
   ///   it is one signal per group, each fenced to 0 by its group. It is never
   ///   the caller's completion signal: that signal may be shared with other
   ///   operations of the same batch, so the epilogue only decrements it, once.
+  /// A size check queues nothing and reports, through @p reserve_bytes, the
+  /// largest reservation the submission can take.
+  /// @return HSA_STATUS_ERROR_INVALID_ARGUMENT if rendezvous_signals is empty.
   virtual hsa_status_t SubmitEpilogue(
       core::Signal& out_signal,
-      const std::vector<core::Signal*>& rendezvous_signals) = 0;
+      const std::vector<core::Signal*>& rendezvous_signals, bool size_check_only = false,
+      uint64_t* reserve_bytes = nullptr) = 0;
 
   /// @brief True when the fused coordinator must emit a trailing epilogue
   /// section after its body packets - a cache writeback, a profiling end
@@ -223,6 +232,8 @@ class BlitSdmaBase : public core::Blit {
   /// @param body_deps  Dependencies for the body WaitSignal packets on this ring.
   ///   When prologue is on the same ring, these are satisfied in-order (the wait
   ///   resolves immediately), but are still encoded for packet correctness.
+  /// @param size_check_only  Only report whether the submission fits the ring; queue nothing.
+  /// @param reserve_bytes  If non-null on a size check, receives the ring bytes it would reserve.
   virtual hsa_status_t SubmitFusedCoordinator(
       const std::vector<core::Signal*>& dep_signals,
       core::Signal& out_signal,
@@ -235,7 +246,8 @@ class BlitSdmaBase : public core::Blit {
       const std::vector<size_t>& sizes_a,
       const std::vector<size_t>& sizes_b,
       bool indirect_src, bool indirect_dst,
-      const std::vector<core::Signal*>& body_deps) = 0;
+      const std::vector<core::Signal*>& body_deps, bool size_check_only = false,
+      uint64_t* reserve_bytes = nullptr) = 0;
 
   /// @brief Unified body submission: one ring reservation (one doorbell) for all
   /// entries in an engine group.  Dispatches internally to copy / swap / indirect
@@ -260,6 +272,8 @@ class BlitSdmaBase : public core::Blit {
   ///   the body fences this signal to 0 on completion instead of atomic-
   ///   decrementing out_signal.  Caller allocates one per engine group.
   /// @param dst_size_list  Optional per-entry dst-side swap sizes (null = symmetric).
+  /// @param size_check_only  Only report whether the submission fits the ring; queue nothing.
+  /// @param reserve_bytes  If non-null on a size check, receives the ring bytes it would reserve.
   virtual hsa_status_t SubmitBodies(
       hsa_amd_memory_copy_op_type_t op,
       void* const* dst_list,
@@ -270,7 +284,8 @@ class BlitSdmaBase : public core::Blit {
       const std::vector<core::Signal*>& dep_signals,
       core::Signal& out_signal,
       core::Signal* body_signal = nullptr,
-      const size_t* dst_size_list = nullptr) = 0;
+      const size_t* dst_size_list = nullptr, bool size_check_only = false,
+      uint64_t* reserve_bytes = nullptr) = 0;
 
   /// @brief Poll user memory until (*addr & mask) <function> value holds, after
   /// @p dep_signals; decrements @p out_signal when satisfied.
@@ -282,10 +297,19 @@ class BlitSdmaBase : public core::Blit {
   /// @brief 64-bit write/add/sub of @p data to user memory after @p dep_signals;
   /// decrements @p out_signal when done. SIGNAL_NONE skips the memory update.
   /// When profiling, @p ts_src's start timestamp becomes @p out_signal's.
+  /// A non-null @p reserve_bytes takes an upper bound of its ring reservation
+  /// instead, and nothing is submitted.
   virtual hsa_status_t SubmitMemorySignal(void* addr, uint32_t operation, uint64_t data,
                                           const std::vector<core::Signal*>& dep_signals,
                                           core::Signal& out_signal,
-                                          core::Signal* ts_src = nullptr) = 0;
+                                          core::Signal* ts_src = nullptr,
+                                          uint64_t* reserve_bytes = nullptr) = 0;
+
+  /// @brief Upper bound of the ring bytes SubmitCommand reserves for @p cmd_size
+  /// bytes of commands after @p num_dep_signals dependencies.
+  virtual uint64_t CommandReserveBound(size_t cmd_size, size_t num_dep_signals,
+                                       const core::Signal& out_signal,
+                                       size_t num_gang_signals = 0) = 0;
 
   /// @brief Wait, linear copy and signal in one submission after @p dep_signals;
   /// decrements @p out_signal when done. Function/operation 0 skips that step.
@@ -302,6 +326,57 @@ class BlitSdmaBase : public core::Blit {
   virtual bool NativeAsymmetricSwapSupported() const = 0;
   virtual bool IndirectCopySupported() const = 0;
   virtual bool UsesGCR() const = 0;
+};
+
+/// @brief SDMA ring space one batch copy call may take while it carries
+/// dependencies. Engaged on the calling thread for the call's duration;
+/// every SDMA ring reservation of the call is charged against it.
+class SdmaRingBudget {
+ public:
+  explicit SdmaRingBudget(bool engaged);
+  ~SdmaRingBudget();
+  SdmaRingBudget(const SdmaRingBudget&) = delete;
+  SdmaRingBudget& operator=(const SdmaRingBudget&) = delete;
+
+  /// @brief The budget engaged on the calling thread, or nullptr.
+  static SdmaRingBudget* Current();
+
+  /// @brief Charges one reservation of @p bytes on @p ring. Returns false and
+  /// charges nothing if the reservation could wait on this call's own POLL.
+  bool Charge(const BlitSdmaBase* ring, uint64_t bytes) noexcept;
+
+  /// @brief Charges every reservation of one op before any is taken, so a
+  /// refused op queues nothing. Those reservations then draw on this charge.
+  bool Admit(const std::vector<std::pair<const BlitSdmaBase*, uint64_t>>& reservations) noexcept;
+
+  /// @brief Returns the admitted bytes an op's reservations did not draw.
+  void Settle() noexcept;
+
+  /// @brief Charges reservations a later step of the call takes on @p ring, so
+  /// every reservation before that step is checked with them counted.
+  bool Hold(const BlitSdmaBase* ring, std::initializer_list<uint64_t> reservations) noexcept;
+
+  /// @brief While @p on, reservations draw on the bytes Hold charged.
+  void DrawHeld(bool on) noexcept { draw_held_ = on; }
+
+  /// @brief Returns the held bytes on @p ring that no reservation drew.
+  void ReleaseHeld(const BlitSdmaBase* ring) noexcept;
+
+ private:
+  struct Ring {
+    const BlitSdmaBase* ring;
+    uint64_t sum;      // Bytes charged, prepaid included.
+    uint64_t max;      // Largest single reservation.
+    uint64_t count;    // Reservations charged.
+    uint64_t prepaid;  // Admitted bytes not yet drawn.
+    uint64_t held;     // Held bytes not yet drawn.
+  };
+  static bool Fits(const Ring& r);
+
+  SdmaRingBudget* prev_;
+  bool engaged_;
+  bool draw_held_ = false;
+  std::vector<Ring> rings_;
 };
 
 template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
@@ -411,11 +486,13 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
       const std::vector<core::Signal*>& dep_signals,
       core::Signal& out_signal,
       core::Signal& prologue_signal,
-      bool fused_bodies) override;
+      bool fused_bodies, bool size_check_only = false,
+      uint64_t* reserve_bytes = nullptr) override;
 
   hsa_status_t SubmitEpilogue(
       core::Signal& out_signal,
-      const std::vector<core::Signal*>& rendezvous_signals) override;
+      const std::vector<core::Signal*>& rendezvous_signals, bool size_check_only = false,
+      uint64_t* reserve_bytes = nullptr) override;
 
   bool FanOutEpilogueRequired(const core::Signal& out_signal) const override;
 
@@ -431,7 +508,8 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
       const std::vector<size_t>& sizes_a,
       const std::vector<size_t>& sizes_b,
       bool indirect_src, bool indirect_dst,
-      const std::vector<core::Signal*>& body_deps) override;
+      const std::vector<core::Signal*>& body_deps, bool size_check_only = false,
+      uint64_t* reserve_bytes = nullptr) override;
 
   hsa_status_t SubmitBodies(
       hsa_amd_memory_copy_op_type_t op,
@@ -443,7 +521,8 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
       const std::vector<core::Signal*>& dep_signals,
       core::Signal& out_signal,
       core::Signal* body_signal = nullptr,
-      const size_t* dst_size_list = nullptr) override;
+      const size_t* dst_size_list = nullptr, bool size_check_only = false,
+      uint64_t* reserve_bytes = nullptr) override;
 
   hsa_status_t SubmitMemoryWait(void* addr, uint32_t function, uint64_t value, uint64_t mask,
                                 const std::vector<core::Signal*>& dep_signals,
@@ -451,8 +530,12 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
 
   hsa_status_t SubmitMemorySignal(void* addr, uint32_t operation, uint64_t data,
                                   const std::vector<core::Signal*>& dep_signals,
-                                  core::Signal& out_signal,
-                                  core::Signal* ts_src = nullptr) override;
+                                  core::Signal& out_signal, core::Signal* ts_src = nullptr,
+                                  uint64_t* reserve_bytes = nullptr) override;
+
+  uint64_t CommandReserveBound(size_t cmd_size, size_t num_dep_signals,
+                               const core::Signal& out_signal,
+                               size_t num_gang_signals = 0) override;
 
   hsa_status_t SubmitLinearCopyWaitSignal(void* dst, const void* src, size_t size, void* wait_addr,
                                           uint32_t wait_function, uint64_t wait_value,
