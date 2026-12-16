@@ -16,7 +16,8 @@
 
 namespace RcclUnitTesting
 {
-  // Skips here, or writes the reason to the file named by envVar, since an isolated child's skip scores as a pass.
+  // Skips here, or writes the reason to the file named by envVar for the parent to skip with. A new test can call
+  // GTEST_SKIP in the isolated child instead: the runner reports that skip to the parent.
   inline void SkipOrHandToParent(const char* envVar, const std::string& reason)
   {
     const char* path = std::getenv(envVar);

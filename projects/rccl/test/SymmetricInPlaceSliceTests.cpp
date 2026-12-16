@@ -71,7 +71,7 @@ namespace RcclUnitTesting
       return static_cast<float>(nRanks * (nRanks + 1)) / 2.0f + static_cast<float>(nRanks) * (idx % kPeriod);
     }
 
-    // EnvVars reports 0 GPUs in a re-exec'd child, and a skipped child scores as a pass, so gate in the parent.
+    // EnvVars reports 0 GPUs in a re-exec'd child, so gate in the parent.
     bool TooFewGpus(int minGpus = 2)
     {
       if (std::getenv(ProcessIsolatedTestRunner::kReexecMarkerEnvVar) != nullptr)

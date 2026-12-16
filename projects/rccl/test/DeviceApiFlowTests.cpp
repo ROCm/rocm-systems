@@ -699,8 +699,8 @@ bool firstGpusShareP2p(int nRanks)
     return true;
 }
 
-// The gate runs in the child too, which may see other GPUs. The child hands every skip to the parent,
-// since its own skip scores as a pass.
+// The gate runs in the child too, which may see other GPUs. The child hands every skip to the parent
+// through the skip file, and the parent skips with that reason.
 void runIsolatedFlowTest(char const* name, int nRanks, std::function<void()> const& body)
 {
     int         gpuCount = 0;

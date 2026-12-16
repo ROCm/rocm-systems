@@ -56,6 +56,9 @@ public:
     /// Env var set before execv(); its presence in a re-exec'd child selects the test to run.
     static constexpr const char* kReexecMarkerEnvVar = "RCCL_PIT_REEXEC_TEST";
 
+    /// Env var naming the pipe fd a re-exec'd child sends its skip reasons on.
+    static constexpr const char* kSkipFdEnvVar = "RCCL_PIT_SKIP_FD";
+
     /// Special value for captureProcessOutput timeout: no deadline, wait indefinitely.
     static constexpr int kNoTimeoutSeconds = 0;
 
@@ -70,7 +73,10 @@ public:
         int                                          exitCode;     ///< Process exit code
         pid_t                                        processId;    ///< Process ID that ran the test
         std::chrono::milliseconds                    duration;     ///< Test execution duration
-        std::string                                  errorMessage; ///< Error message if test failed
+        std::string                                  errorMessage; ///< Why the test failed or skipped
+        std::string                                  skipReason;   ///< The child's skip message, if it skipped
+        std::string                                  skipFile;     ///< Source file of the child's first skip
+        int                                          skipLine;     ///< Source line of the child's first skip
         std::unordered_map<std::string, std::string> environment;  ///< Environment variables used
 
         /**
@@ -166,6 +172,41 @@ public:
          * @brief Default constructor with sensible defaults
          */
         ExecutionOptions();
+    };
+
+    /**
+     * @brief Outcome of one executeAllTestsWithSummary() call.
+     *
+     * Result of a child, as the parent sees it (a failure always beats a skip):
+     *  - failed:  the child failed a check, threw, timed out, crashed or could not be started.
+     *  - skipped: the child skipped and had no failed check. A child whose checks passed before it skipped is
+     *             skipped, as gtest scores that body; so is one that skipped before reaching its isolated body.
+     *  - passed:  the child ran to the end without a failed check or a skip.
+     *
+     * Result of the group, which the parent's gtest test must report as one result:
+     *  - any failed child fails it, and no skip is recorded, as gtest does for a test with a failed check;
+     *  - else any skipped child skips it, though other children passed (their results stay in the log);
+     *  - else it passes.
+     */
+    struct Summary
+    {
+        /// A skipped child, with the first skip it reported.
+        struct Skip
+        {
+            std::string testName; ///< Name the child was registered under
+            std::string reason;   ///< The child's skip message(s)
+            std::string file;     ///< Source file of the child's first skip
+            int         line = 0; ///< Source line of the child's first skip
+        };
+
+        size_t            passed      = 0;     ///< Children that passed
+        size_t            failed      = 0;     ///< Children that failed
+        size_t            skipped     = 0;     ///< Children that skipped
+        bool              setupFailed = false; ///< The runner could not start (no gtest test, no GPU pool)
+        std::vector<Skip> skips;               ///< One entry per skipped child, in registration order
+
+        /// True when nothing failed; skipped children do not fail the group.
+        bool ok() const { return failed == 0 && !setupFailed; }
     };
 
 private:
@@ -283,9 +324,9 @@ private:
      * @param options          Execution options used for the test run
      * @param totalRegistered  Total number of tests registered (may differ from
      *                         the number run when stopOnFirstFailure is active)
-     * @return True if no tests failed
+     * @return Counts of passed, failed and skipped tests, and the skips with their reasons
      */
-    static bool generateReport(const ExecutionOptions& options, size_t totalRegistered);
+    static Summary generateReport(const ExecutionOptions& options, size_t totalRegistered);
 
 public:
     /**
@@ -321,12 +362,26 @@ public:
 
     /**
      * @brief Execute all registered tests (sequentially or in parallel)
+     *
+     * A child that skips (GTEST_SKIP in its body) is not a failure, so this still returns true for it. But it also
+     * makes the calling gtest test report a skip, with the child's message and source line, unless a child failed.
+     * See Summary for the rule when children differ. Callers that must not skip the calling test use
+     * executeAllTestsWithSummary() instead.
+     *
      * @param options Execution options (defaults to sequential, continue on failure)
-     * @return True if all tests passed, false if any failed or the GPU pool could not be detected
+     * @return True if no test failed (skipped tests do not fail) and the GPU pool could be detected
      * @note This method automatically clears all test registrations and results
      *       after execution, ensuring a clean state for the next test suite.
      */
     static bool executeAllTests(const ExecutionOptions& options = ExecutionOptions());
+
+    /**
+     * @brief Execute all registered tests and return what happened, without recording a skip in gtest
+     *
+     * Same as executeAllTests() except that a skipped child is only counted in the returned Summary. A failure of
+     * the runner itself (no GPU pool for a parallel run) is still reported to gtest as a failure.
+     */
+    static Summary executeAllTestsWithSummary(const ExecutionOptions& options = ExecutionOptions());
 
     /**
      * @brief Get detailed test results (thread-safe)

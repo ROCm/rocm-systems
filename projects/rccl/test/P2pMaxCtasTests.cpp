@@ -35,7 +35,7 @@ constexpr int    kMinGpus = 4;  // enough rounds to spread one peer per channel 
 constexpr size_t kCount   = 256 * 1024;  // floats per peer
 constexpr int    kNoCap   = 1 << 30;
 constexpr int    kTimeoutSeconds = 180;
-// The parent scores a GTEST_SKIP in its isolated child as a pass, so the child hands its skip back through this file.
+// Names the file the isolated child writes its skip reason to; the parent skips with that reason.
 constexpr char kSkipFileEnv[] = "RCCL_UT_P2P_MAXCTAS_SKIP_FILE";
 
 enum class P2pMode { Exchange, ScatterGather, AlltoAll };

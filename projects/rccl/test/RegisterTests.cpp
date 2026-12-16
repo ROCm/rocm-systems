@@ -759,7 +759,7 @@ static constexpr const char* kGinOnlySkipFileEnv = "RCCL_UT_GIN_ONLY_SKIP_FILE";
  *        and answers them.
  */
 static void testWindowRegisterGinOnly(bool ginOnly) {
-    // A skip in this isolated child scores as a pass, so hand it to the parent instead.
+    // Skip here when run directly, or hand the reason to the isolated parent through the skip file.
     if (!hasGpuAvailable()) {
         SkipOrHandToParent(kGinOnlySkipFileEnv, "This test requires at least 1 GPU device.");
         return;
@@ -867,7 +867,7 @@ static void testCommRegisterHostBufferNullHandle() {
         if (res == ncclSuccess) NCCLCHECK(ncclCommDeregister(comm, regHandle));
         HIPCALL(hipHostFree(hostBuffer));
         NCCLCHECK(ncclCommDestroy(comm));
-        // A skip in this isolated child scores as a pass, so hand it to the parent instead.
+        // Skip here when run directly, or hand the reason to the isolated parent through the skip file.
         SkipOrHandToParent(kHandleOutputSkipFileEnv, std::string("Host buffer was not skipped as CPU-backed (result ") +
                                                          ncclGetErrorString(res) +
                                                          "); the sysmem-skip path is not reached here.");

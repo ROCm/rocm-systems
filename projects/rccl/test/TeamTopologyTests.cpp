@@ -183,7 +183,7 @@ void runRankToLsaNoBoundsCheckTest() {
 // computes 1 / lsaSize and truncates to an empty team. This is intended on AMD; the test keeps its name so its CI
 // history stays attached.
 void runCftHierLsaMultiRankTest() {
-  // Never add a GTEST_SKIP() to this body: the harness scores a skipped isolated child as a passed parent test.
+  // Never add a GTEST_SKIP() to this body: a skip would silently drop the check of this intended AMD behavior.
   CommResources resources(kDualRank);
   ASSERT_EQ(ncclCommInitAll(resources.comms.data(), kDualRank, nullptr), ncclSuccess);
 
@@ -247,7 +247,7 @@ TEST(TeamTopologyTests, RankToLsa_NoBoundsCheck_ExtrapolatesOutOfRange) {
                                             []() { runRankToLsaNoBoundsCheckTest(); }, kSingleRank));
 }
 
-// Gate in the parent only: EnvVars reports 0 GPUs in a re-exec'd child, and a skipped child is scored as a pass.
+// Gate in the parent only: EnvVars reports 0 GPUs in a re-exec'd child.
 TEST(TeamTopologyTests, Cft_HierLsa_MultiRank_ReturnsEmptyTeam_PinsKnownDefect) {
   if (!isIsolatedChild() && getDetectedGpuCount() < kDualRank) {
     // CI sets the strictness variable so this coverage cannot vanish into a green run on a 1-GPU node.

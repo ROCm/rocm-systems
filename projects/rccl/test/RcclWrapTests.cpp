@@ -2623,8 +2623,7 @@ static constexpr size_t kCeAllReduceCount = 4096;
 TEST(Rcclwrap, RcclUseCeAllReduce_BiasBuffer)
 {
     // Without CE support rcclUseCeAr2Shot refuses every call, so the bias case
-    // would pass without the bias check. Skip here, not in the children: a child
-    // skip is not reported as a skip of this test.
+    // would pass without the bias check. Skip here, before any child starts.
     if(!ncclCeImplemented(ncclFuncAllReduce, ncclDevSum, ncclFloat32))
     {
         GTEST_SKIP() << "CE not supported on this runtime driver "

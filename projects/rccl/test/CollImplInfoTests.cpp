@@ -278,7 +278,7 @@ namespace RcclUnitTesting
       bool ceAllReduce = false;  // force CE AllReduce; registers recv only so symk cannot claim it
     };
 
-    // Names the file a child writes its skip reason to, since a GTEST_SKIP in an isolated child scores as a pass.
+    // Names the file a child writes its skip reason to; the parent skips with that reason.
     constexpr char kSkipFileEnv[] = "RCCL_UT_COLLIMPL_SKIP_FILE";
 
     // Skips here, or hands the reason to the parent when it asked for one via kSkipFileEnv.

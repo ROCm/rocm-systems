@@ -259,9 +259,24 @@ struct TestResult {
   pid_t processId;                    // Process ID that ran the test
   std::chrono::milliseconds duration; // Execution duration
   std::string errorMessage;           // Error message if failed
+  std::string skipReason;             // The child's GTEST_SKIP message, if it skipped
+  std::string skipFile;               // Source file of the child's first skip
+  int skipLine;                       // Source line of the child's first skip
   std::unordered_map<std::string, std::string> environment;  // Env used
 };
 ```
+
+#### Skipped children
+
+A child that calls `GTEST_SKIP()` exits with `RCCL_TEST_SKIPPED` and sends its skip message to the parent. `executeAllTests()` then records a skip, with that message and source line, in the calling gtest test, so the test is reported SKIPPED and not PASSED. The skip does not return from the calling test, so the rest of its body still runs. One result is reported for the whole group, and a failure always beats a skip:
+
+| Children | Parent gtest test |
+|---|---|
+| any child failed, timed out or crashed | FAILED, no skip recorded (gtest scores a body with a failed check as failed) |
+| none failed, any skipped | SKIPPED, even if other children passed (their results stay in the log) |
+| all passed | PASSED |
+
+A single child whose checks passed before it called `GTEST_SKIP()` is skipped, as gtest scores that body. A child that failed a check and then skipped has failed. A child that skips before it reaches its isolated body, in the re-run TEST body or a fixture's `SetUp()`, is reported the same way. The child sends its skip messages on a pipe of its own (named by `RCCL_PIT_SKIP_FD`), not on stdout, so redirecting stdout in the child does not lose them; each message is cut to 2048 bytes. `executeAllTests()` still returns `true` when children only skipped; use `executeAllTestsWithSummary()` to get the counts and skip reasons without recording a skip in gtest.
 
 ---
 
@@ -478,7 +493,7 @@ static bool executeAllTests(
 );
 ```
 
-**Returns:** `true` if all tests passed, `false` if any failed.
+**Returns:** `true` if no test failed, `false` if any failed. Skipped children do not fail, but they skip the calling gtest test (see "Skipped children"). `executeAllTestsWithSummary()` takes the same options and returns a `Summary` (passed, failed, skipped counts and each skip's name, reason and source line) without recording a skip.
 
 **Execution mode** is controlled by `ExecutionOptions::maxParallelJobs`:
 - `1` (default) — sequential, one test at a time

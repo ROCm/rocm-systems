@@ -55,7 +55,7 @@ constexpr char kProtoEnv[] = "Simple";
 constexpr char kExpectedAlgo[] = "RING";
 constexpr char kExpectedProto[] = "SIMPLE";
 
-// Names the file a child writes its skip reason to, since a GTEST_SKIP in an isolated child scores as a pass.
+// Names the file a child writes its skip reason to; the parent skips with that reason.
 constexpr char kSkipFileEnv[] = "RCCL_UT_INSPECTOR_ALGO_SKIP_FILE";
 
 // One Inspector run: the "coll_perf" lines it wrote, and whether it got far enough
