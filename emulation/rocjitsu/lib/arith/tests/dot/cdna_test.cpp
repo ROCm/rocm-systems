@@ -33,18 +33,18 @@ template <int Lanes, bool Bf16, bool Accumulate, typename Call> void check(Call 
             auto regs = input;
             uint32_t status = 0x123U;
             const int expected_error =
-                (mode & ~(Accumulate ? 0ULL : 0x7ffULL)) ? RJ_ARITH_ERROR_INVALID_FLAGS
-                : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                    ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
-                    : RJ_ARITH_SUCCESS;
-            const uint64_t flags = cpu | semantics | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
-                                   RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_ROUND_MASK |
-                                   RJ_ARITH_FP16_OVFL;
+                (mode & ~(Accumulate ? 0ULL : 0x7ffULL)) ? RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS
+                : semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                        semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                    ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
+                    : RJ_INTERNAL_ARITH_SUCCESS;
+            const uint64_t flags = cpu | semantics | RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                                   RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                                   RJ_INTERNAL_ARITH_FP_ROUND_MASK | RJ_INTERNAL_ARITH_FP16_OVFL;
             ASSERT_EQ((invoke_dot<Accumulate, true>(
-                          call, flags, exec_mask, mode, exec_mask ? regs.v + destination : nullptr,
-                          exec_mask ? regs.v : nullptr, exec_mask ? regs.v + 1 : nullptr,
-                          exec_mask ? regs.v + 2 : nullptr, &status)),
+                          call, flags, exec_mask, mode, exec_mask ? regs.v[destination] : nullptr,
+                          exec_mask ? regs.v[0] : nullptr, exec_mask ? regs.v[1] : nullptr,
+                          exec_mask ? regs.v[2] : nullptr, &status)),
                       expected_error);
             EXPECT_EQ(status, 0x123U);
             if (expected_error) {
@@ -62,17 +62,19 @@ template <int Lanes, bool Bf16, bool Accumulate, typename Call> void check(Call 
                 bits ^= negate ? 0x8000U : 0;
                 return Bf16 ? bf16_value(bits) : f16_value(bits);
               };
-              const float low =
-                  factor(0, mode & RJ_ARITH_DOT_LO_A_HIGH, mode & RJ_ARITH_DOT_NEG_LO_A) *
-                  factor(1, mode & RJ_ARITH_DOT_LO_B_HIGH, mode & RJ_ARITH_DOT_NEG_LO_B);
-              const float high =
-                  factor(0, !(mode & RJ_ARITH_DOT_HI_A_LOW), mode & RJ_ARITH_DOT_NEG_HI_A) *
-                  factor(1, !(mode & RJ_ARITH_DOT_HI_B_LOW), mode & RJ_ARITH_DOT_NEG_HI_B);
+              const float low = factor(0, mode & RJ_INTERNAL_ARITH_DOT_LO_A_HIGH,
+                                       mode & RJ_INTERNAL_ARITH_DOT_NEG_LO_A) *
+                                factor(1, mode & RJ_INTERNAL_ARITH_DOT_LO_B_HIGH,
+                                       mode & RJ_INTERNAL_ARITH_DOT_NEG_LO_B);
+              const float high = factor(0, !(mode & RJ_INTERNAL_ARITH_DOT_HI_A_LOW),
+                                        mode & RJ_INTERNAL_ARITH_DOT_NEG_HI_A) *
+                                 factor(1, !(mode & RJ_INTERNAL_ARITH_DOT_HI_B_LOW),
+                                        mode & RJ_INTERNAL_ARITH_DOT_NEG_HI_B);
               uint32_t acc = input.v[Accumulate ? destination : 2][lane];
-              acc = (acc & (mode & RJ_ARITH_DOT_ABS_C ? 0x7fffffffU : ~0U)) ^
-                    (mode & RJ_ARITH_DOT_NEG_C ? 0x80000000U : 0U);
+              acc = (acc & (mode & RJ_INTERNAL_ARITH_DOT_ABS_C ? 0x7fffffffU : ~0U)) ^
+                    (mode & RJ_INTERNAL_ARITH_DOT_NEG_C ? 0x80000000U : 0U);
               expect_f32(regs.v[destination][lane], (low + high) + std::bit_cast<float>(acc),
-                         RJ_ARITH_SEMANTICS_LOOSE, /*atol=*/1e-6, /*rtol=*/1e-6);
+                         RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, /*atol=*/1e-6, /*rtol=*/1e-6);
               // Native Loose may round each update. CLAMP remains ignored in both modes.
             }
           }
@@ -85,32 +87,32 @@ template <int Lanes, bool Bf16, bool Accumulate, typename Call> void check(Call 
 
 // Check this instruction form with shared inputs and contract checks.
 TEST(Dot2F32F16W32Gfx942, Arithmetic) {
-  check<32, false, false>(rj_arith_v_dot2_f32_f16_w32_gfx942);
+  check<32, false, false>(rj_internal_arith_v_dot2_f32_f16_w32_gfx942);
 }
 
 // Check this instruction form with shared inputs and contract checks.
 TEST(Dot2F32F16W64Gfx942, Arithmetic) {
-  check<64, false, false>(rj_arith_v_dot2_f32_f16_w64_gfx942);
+  check<64, false, false>(rj_internal_arith_v_dot2_f32_f16_w64_gfx942);
 }
 
 // Check this instruction form with shared inputs and contract checks.
 TEST(Dot2CF32F16W32Gfx942, Arithmetic) {
-  check<32, false, true>(rj_arith_v_dot2c_f32_f16_w32_gfx942);
+  check<32, false, true>(rj_internal_arith_v_dot2c_f32_f16_w32_gfx942);
 }
 
 // Check this instruction form with shared inputs and contract checks.
 TEST(Dot2CF32F16W64Gfx942, Arithmetic) {
-  check<64, false, true>(rj_arith_v_dot2c_f32_f16_w64_gfx942);
+  check<64, false, true>(rj_internal_arith_v_dot2c_f32_f16_w64_gfx942);
 }
 
 // Check this instruction form with shared inputs and contract checks.
 TEST(Dot2F32Bf16W32Gfx950, Arithmetic) {
-  check<32, true, false>(rj_arith_v_dot2_f32_bf16_w32_gfx950);
+  check<32, true, false>(rj_internal_arith_v_dot2_f32_bf16_w32_gfx950);
 }
 
 // Check this instruction form with shared inputs and contract checks.
 TEST(Dot2F32Bf16W64Gfx950, Arithmetic) {
-  check<64, true, false>(rj_arith_v_dot2_f32_bf16_w64_gfx950);
+  check<64, true, false>(rj_internal_arith_v_dot2_f32_bf16_w64_gfx950);
 }
 
 TEST(Dot2F32Bf16Gfx950, HardwareRoundingOverflowAndSubnormals) {
@@ -128,12 +130,10 @@ TEST(Dot2F32Bf16Gfx950, HardwareRoundingOverflowAndSubnormals) {
     if constexpr (Accumulate) {
       std::copy_n(c, Lanes, d);
     }
-    const uint32_t *av[] = {a}, *bv[] = {b}, *cv[] = {c};
-    uint32_t *dv[] = {d};
     constexpr WaveMask<Lanes> exec_mask = (WaveMask<Lanes>{1} << rounding_lane) | 0x3f;
-    ASSERT_EQ((invoke_dot<Accumulate, true>(call, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                                            exec_mask, 0, dv, av, bv, cv, nullptr)),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ((invoke_dot<Accumulate, true>(call, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                                            exec_mask, 0, d, a, b, c, nullptr)),
+              RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[rounding_lane], 0x4a000002U);
     constexpr uint32_t expected[] = {0,           0x7f800000U, 0xffc00000U,
                                      0x7f800000U, 0x00400000U, 0x00400000U};
@@ -141,20 +141,20 @@ TEST(Dot2F32Bf16Gfx950, HardwareRoundingOverflowAndSubnormals) {
       EXPECT_EQ(d[lane], expected[lane]) << lane;
     }
   };
-  check_captured.operator()<32, false>(rj_arith_v_dot2_f32_bf16_w32_gfx950);
-  check_captured.operator()<64, false>(rj_arith_v_dot2_f32_bf16_w64_gfx950);
-  check_captured.operator()<32, true>(rj_arith_v_dot2c_f32_bf16_w32_gfx950);
-  check_captured.operator()<64, true>(rj_arith_v_dot2c_f32_bf16_w64_gfx950);
+  check_captured.operator()<32, false>(rj_internal_arith_v_dot2_f32_bf16_w32_gfx950);
+  check_captured.operator()<64, false>(rj_internal_arith_v_dot2_f32_bf16_w64_gfx950);
+  check_captured.operator()<32, true>(rj_internal_arith_v_dot2c_f32_bf16_w32_gfx950);
+  check_captured.operator()<64, true>(rj_internal_arith_v_dot2c_f32_bf16_w64_gfx950);
 }
 
 // Check this instruction form with shared inputs and contract checks.
 TEST(Dot2CF32Bf16W32Gfx950, Arithmetic) {
-  check<32, true, true>(rj_arith_v_dot2c_f32_bf16_w32_gfx950);
+  check<32, true, true>(rj_internal_arith_v_dot2c_f32_bf16_w32_gfx950);
 }
 
 // Check this instruction form with shared inputs and contract checks.
 TEST(Dot2CF32Bf16W64Gfx950, Arithmetic) {
-  check<64, true, true>(rj_arith_v_dot2c_f32_bf16_w64_gfx950);
+  check<64, true, true>(rj_internal_arith_v_dot2c_f32_bf16_w64_gfx950);
 }
 
 TEST(Dot2F32F16Gfx950, ExactArithmeticAndContracts) {
@@ -203,18 +203,19 @@ TEST(Dot2F32F16Gfx950, ExactArithmeticAndContracts) {
     input.v[2][8] = input.v[3][8] = 0xa1800000U;
     for (uint64_t cpu : supported_cpu_levels()) {
       for (uint64_t semantics : semantics_modes()) {
-        for (uint64_t mode : {uint64_t(0), uint64_t(RJ_ARITH_DOT_CLAMP), uint64_t(1) << 40}) {
+        for (uint64_t mode :
+             {uint64_t(0), uint64_t(RJ_INTERNAL_ARITH_DOT_CLAMP), uint64_t(1) << 40}) {
           for (uint32_t init_status : {0U, 0x55aaU}) {
             auto regs = input;
             uint32_t status = init_status;
             const int expected_error = (mode & ~(Accumulate ? 0ULL : 0x7ffULL))
-                                           ? RJ_ARITH_ERROR_INVALID_FLAGS
-                                           : RJ_ARITH_SUCCESS;
-            const uint64_t flags = cpu | semantics | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
-                                   RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_ROUND_MASK |
-                                   RJ_ARITH_FP16_OVFL;
-            ASSERT_EQ((invoke_dot<Accumulate, true>(call, flags, ~Mask(0), mode, regs.v + 3, regs.v,
-                                                    regs.v + 1, regs.v + 2, &status)),
+                                           ? RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS
+                                           : RJ_INTERNAL_ARITH_SUCCESS;
+            const uint64_t flags = cpu | semantics | RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                                   RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                                   RJ_INTERNAL_ARITH_FP_ROUND_MASK | RJ_INTERNAL_ARITH_FP16_OVFL;
+            ASSERT_EQ((invoke_dot<Accumulate, true>(call, flags, ~Mask(0), mode, regs.v[3],
+                                                    regs.v[0], regs.v[1], regs.v[2], &status)),
                       expected_error);
             EXPECT_EQ(status, init_status);
             if (expected_error) {
@@ -222,7 +223,7 @@ TEST(Dot2F32F16Gfx950, ExactArithmeticAndContracts) {
               continue;
             }
             EXPECT_EQ(regs.v[3][0], 0x4b800001U);
-            if (semantics != RJ_ARITH_SEMANTICS_LOOSE) {
+            if (semantics != RJ_INTERNAL_ARITH_SEMANTICS_LOOSE) {
               EXPECT_EQ(regs.v[3][1], 0xffc00000U);
               EXPECT_EQ(regs.v[3][2], 0x34000000U);
               EXPECT_EQ(regs.v[3][3], 0x4087ffc9U);
@@ -237,8 +238,8 @@ TEST(Dot2F32F16Gfx950, ExactArithmeticAndContracts) {
       }
     }
   };
-  check_gfx950.template operator()<32, false>(rj_arith_v_dot2_f32_f16_w32_gfx950);
-  check_gfx950.template operator()<64, false>(rj_arith_v_dot2_f32_f16_w64_gfx950);
-  check_gfx950.template operator()<32, true>(rj_arith_v_dot2c_f32_f16_w32_gfx950);
-  check_gfx950.template operator()<64, true>(rj_arith_v_dot2c_f32_f16_w64_gfx950);
+  check_gfx950.template operator()<32, false>(rj_internal_arith_v_dot2_f32_f16_w32_gfx950);
+  check_gfx950.template operator()<64, false>(rj_internal_arith_v_dot2_f32_f16_w64_gfx950);
+  check_gfx950.template operator()<32, true>(rj_internal_arith_v_dot2c_f32_f16_w32_gfx950);
+  check_gfx950.template operator()<64, true>(rj_internal_arith_v_dot2c_f32_f16_w64_gfx950);
 }

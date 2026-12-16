@@ -25,9 +25,10 @@
 namespace rocjitsu::arith::test {
 
 // Floating WMMA and SWMMAC expose these six independent source modifiers.
-inline constexpr uint64_t kFloatingWmmaModifiers = RJ_ARITH_WMMA_NEG_LO_A | RJ_ARITH_WMMA_NEG_LO_B |
-                                                   RJ_ARITH_WMMA_NEG_C | RJ_ARITH_WMMA_NEG_HI_A |
-                                                   RJ_ARITH_WMMA_NEG_HI_B | RJ_ARITH_WMMA_ABS_C;
+inline constexpr uint64_t kFloatingWmmaModifiers =
+    RJ_INTERNAL_ARITH_WMMA_NEG_LO_A | RJ_INTERNAL_ARITH_WMMA_NEG_LO_B |
+    RJ_INTERNAL_ARITH_WMMA_NEG_C | RJ_INTERNAL_ARITH_WMMA_NEG_HI_A |
+    RJ_INTERNAL_ARITH_WMMA_NEG_HI_B | RJ_INTERNAL_ARITH_WMMA_ABS_C;
 
 // Check invalid flags with real storage (all preserved) and null operands
 // (rejected before access). The last offset denotes C for WMMA or sparse
@@ -35,17 +36,19 @@ inline constexpr uint64_t kFloatingWmmaModifiers = RJ_ARITH_WMMA_NEG_LO_A | RJ_A
 template <typename Call, int RegistersCount, int Lanes>
 void expect_matrix_invalid_flags(Call call, const Registers<RegistersCount, Lanes> &input, int d,
                                  int a, int b, int c_or_indices, uint64_t supported_modifiers) {
-  for (uint64_t invalid :
-       {RJ_ARITH_FP_FLUSH_INPUT_DENORMALS_F16, RJ_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16}) {
-    EXPECT_EQ(call(invalid, 0, nullptr, nullptr, nullptr, nullptr), RJ_ARITH_ERROR_INVALID_FLAGS);
+  for (uint64_t invalid : {RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS_F16,
+                           RJ_INTERNAL_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16}) {
+    EXPECT_EQ(call(invalid, 0, nullptr, nullptr, nullptr, nullptr),
+              RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
   }
   expect_invalid_flags(
       [&](uint64_t flags, uint64_t modifiers) {
         auto r = input;
-        int result = call(flags, modifiers, r.v + d, r.v + a, r.v + b, r.v + c_or_indices);
+        int result = call(flags, modifiers, r.v + d, RegisterOperand{r.v + a},
+                          RegisterOperand{r.v + b}, RegisterOperand{r.v + c_or_indices});
         r.expect_preserved(input, 0, 0);
         EXPECT_EQ(call(flags, modifiers, nullptr, nullptr, nullptr, nullptr),
-                  RJ_ARITH_ERROR_INVALID_FLAGS);
+                  RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
         return result;
       },
       supported_modifiers);
@@ -77,28 +80,29 @@ void expect_matrix_guest_controls(Call call, const Registers<RegistersCount, Lan
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : semantics_modes()) {
       auto reference = input;
-      ASSERT_EQ(call(cpu | semantics, 0, reference.v + d, reference.v + a, reference.v + b,
-                     reference.v + c),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(call(cpu | semantics, 0, reference.v + d, RegisterOperand{reference.v + a},
+                     RegisterOperand{reference.v + b}, RegisterOperand{reference.v + c}),
+                RJ_INTERNAL_ARITH_SUCCESS);
       for (uint64_t guest :
-           {RJ_ARITH_FP_ROUND_UP, RJ_ARITH_FP_ROUND_DOWN, RJ_ARITH_FP_ROUND_ZERO,
-            RJ_ARITH_FP_DX10_CLAMP_OFF, RJ_ARITH_FP_IEEE_MODE, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS,
-            RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, RJ_ARITH_FP16_OVFL}) {
+           {RJ_INTERNAL_ARITH_FP_ROUND_UP, RJ_INTERNAL_ARITH_FP_ROUND_DOWN,
+            RJ_INTERNAL_ARITH_FP_ROUND_ZERO, RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
+            RJ_INTERNAL_ARITH_FP_IEEE_MODE, RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS,
+            RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, RJ_INTERNAL_ARITH_FP16_OVFL}) {
         // Only FP16-output forms use finite-overflow saturation.
-        if (Fp16Output && guest == RJ_ARITH_FP16_OVFL) {
+        if (Fp16Output && guest == RJ_INTERNAL_ARITH_FP16_OVFL) {
           continue;
         }
         SCOPED_TRACE(testing::Message() << cpu << '/' << semantics << '/' << guest);
         auto actual = input;
-        const bool accepted =
-            Floating ? (Gfx11 || guest != RJ_ARITH_FP_DX10_CLAMP_OFF) : guest == RJ_ARITH_FP16_OVFL;
-        EXPECT_EQ(call(cpu | semantics | guest, 0, actual.v + d, actual.v + a, actual.v + b,
-                       actual.v + c),
-                  accepted ? RJ_ARITH_SUCCESS : RJ_ARITH_ERROR_INVALID_FLAGS);
+        const bool accepted = Floating ? (Gfx11 || guest != RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)
+                                       : guest == RJ_INTERNAL_ARITH_FP16_OVFL;
+        EXPECT_EQ(call(cpu | semantics | guest, 0, actual.v + d, RegisterOperand{actual.v + a},
+                       RegisterOperand{actual.v + b}, RegisterOperand{actual.v + c}),
+                  accepted ? RJ_INTERNAL_ARITH_SUCCESS : RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
         actual.expect_preserved(accepted ? reference : input, 0, 0);
         if (!accepted) {
           EXPECT_EQ(call(cpu | semantics | guest, 0, nullptr, nullptr, nullptr, nullptr),
-                    RJ_ARITH_ERROR_INVALID_FLAGS);
+                    RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
         }
       }
     }
@@ -235,15 +239,16 @@ void set_swmmac_indices(uint32_t *index, const int (&selected)[16][CompressedK])
 inline constexpr struct {
   uint64_t instruction_flags;
   float negative_c, positive_c;
-} kMatrixModifierCases[] = {{0, 70, 74},
-                            {RJ_ARITH_WMMA_NEG_LO_A, 54, 58},
-                            {RJ_ARITH_WMMA_NEG_HI_A, -58, -54},
-                            {RJ_ARITH_WMMA_NEG_LO_B, 54, 58},
-                            {RJ_ARITH_WMMA_NEG_HI_B, -58, -54},
-                            {RJ_ARITH_WMMA_NEG_LO_A | RJ_ARITH_WMMA_NEG_HI_A, -74, -70},
-                            {RJ_ARITH_WMMA_NEG_C, 74, 70},
-                            {RJ_ARITH_WMMA_ABS_C, 74, 74},
-                            {RJ_ARITH_WMMA_ABS_C | RJ_ARITH_WMMA_NEG_C, 70, 70}};
+} kMatrixModifierCases[] = {
+    {0, 70, 74},
+    {RJ_INTERNAL_ARITH_WMMA_NEG_LO_A, 54, 58},
+    {RJ_INTERNAL_ARITH_WMMA_NEG_HI_A, -58, -54},
+    {RJ_INTERNAL_ARITH_WMMA_NEG_LO_B, 54, 58},
+    {RJ_INTERNAL_ARITH_WMMA_NEG_HI_B, -58, -54},
+    {RJ_INTERNAL_ARITH_WMMA_NEG_LO_A | RJ_INTERNAL_ARITH_WMMA_NEG_HI_A, -74, -70},
+    {RJ_INTERNAL_ARITH_WMMA_NEG_C, 74, 70},
+    {RJ_INTERNAL_ARITH_WMMA_ABS_C, 74, 74},
+    {RJ_INTERNAL_ARITH_WMMA_ABS_C | RJ_INTERNAL_ARITH_WMMA_NEG_C, 70, 70}};
 
 // Isolate each factor-half sign and accumulator modifier with exactly representable
 // arithmetic. These cases supplement the varied-input per-instruction goldens.
@@ -277,11 +282,11 @@ void expect_matrix_modifiers(Call call) {
           SCOPED_TRACE(testing::Message()
                        << cpu << '/' << semantics << '/' << test.instruction_flags);
           for (int selector = 0; selector < (Gfx11 && Packed ? 2 : 1); ++selector) {
-            uint64_t high = selector ? RJ_ARITH_WMMA_HIGH_C_D : 0;
+            uint64_t high = selector ? RJ_INTERNAL_ARITH_WMMA_HIGH_C_D : 0;
             auto r = input;
             ASSERT_EQ(call(cpu | semantics, test.instruction_flags | high, r.v + 24, r.v,
                            r.v + factors, r.v + 16),
-                      RJ_ARITH_SUCCESS);
+                      RJ_INTERNAL_ARITH_SUCCESS);
             // gfx11 selects one accumulator half; keep the halves distinct.
             float selected_accumulator = Gfx11 && Packed && selector ? -accumulator : accumulator;
             float expected = selected_accumulator < 0 ? test.negative_c : test.positive_c;
@@ -320,12 +325,12 @@ void expect_matrix_modifiers(Call call) {
     for (int reg = 16; reg < 16 + outputs; ++reg) {
       std::fill_n(input.v[reg], Lanes, 0x3f800000U);
     }
-    for (uint64_t rounding :
-         {uint64_t(0), RJ_ARITH_FP_ROUND_UP, RJ_ARITH_FP_ROUND_DOWN, RJ_ARITH_FP_ROUND_ZERO}) {
+    for (uint64_t rounding : {uint64_t(0), RJ_INTERNAL_ARITH_FP_ROUND_UP,
+                              RJ_INTERNAL_ARITH_FP_ROUND_DOWN, RJ_INTERNAL_ARITH_FP_ROUND_ZERO}) {
       auto actual = input;
-      ASSERT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | rounding, 0, actual.v + 24, actual.v,
-                     actual.v + 8, actual.v + 16),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | rounding, 0, actual.v + 24,
+                     actual.v, actual.v + 8, actual.v + 16),
+                RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(actual.v[24][0], 0x3f800001U);
     }
   }
@@ -338,8 +343,8 @@ void expect_sparse_destination_order(Call call, const Registers<RegistersCount, 
                                      int index) {
   static_assert(RegistersCount >= 56);
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+    for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
+                               RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics);
       auto reference = input, actual = input;
       uint32_t shared[48]{};
@@ -348,10 +353,11 @@ void expect_sparse_destination_order(Call call, const Registers<RegistersCount, 
       std::fill_n(reference.v[48], 32, 0u);
       std::fill_n(reference.v[49], 32, 0u);
       ASSERT_EQ(call(cpu | semantics, 0, reference.v + 48, reference.v, reference.v + b,
-                     reference.v + index),
-                RJ_ARITH_SUCCESS);
-      ASSERT_EQ(call(cpu | semantics, 0, actual.v + 48, actual.v, actual.v + b, actual.v + index),
-                RJ_ARITH_SUCCESS);
+                     RegisterOperand{reference.v + index}),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(call(cpu | semantics, 0, actual.v + 48, actual.v, actual.v + b,
+                     RegisterOperand{actual.v + index}),
+                RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < 48; ++lane) {
         EXPECT_EQ(shared[lane], lane < 16 ? reference.v[48][lane] : reference.v[49][lane - 16]);
       }
@@ -368,8 +374,8 @@ void expect_sparse_aliasing(Call call, const Registers<RegistersCount, Lanes> &i
                             const std::vector<uint64_t> &cpu_levels) {
   static_assert(RegistersCount >= 56);
   for (uint64_t cpu : cpu_levels) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+    for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
+                               RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       for (int aliasing_offset : offsets) {
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << aliasing_offset);
         auto r = input, reference = input;
@@ -378,11 +384,12 @@ void expect_sparse_aliasing(Call call, const Registers<RegistersCount, Lanes> &i
             reference.v[48 + reg][lane] = r.v[aliasing_offset + reg][lane];
           }
         }
-        ASSERT_EQ(call(cpu | semantics, 0, reference.v + 48, reference.v, reference.v + b,
-                       reference.v + index),
-                  RJ_ARITH_SUCCESS);
-        ASSERT_EQ(call(cpu | semantics, 0, r.v + aliasing_offset, r.v, r.v + b, r.v + index),
-                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(call(cpu | semantics, 0, reference.v + 48, RegisterOperand{reference.v + 0},
+                       reference.v + b, RegisterOperand{reference.v + index}),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        ASSERT_EQ(call(cpu | semantics, 0, r.v + aliasing_offset, RegisterOperand{r.v + 0}, r.v + b,
+                       RegisterOperand{r.v + index}),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         for (int reg = 0; reg < outputs; ++reg) {
           for (int lane = 0; lane < Lanes; ++lane) {
             EXPECT_EQ(r.v[aliasing_offset + reg][lane], reference.v[48 + reg][lane]);
@@ -400,8 +407,8 @@ template <int Lanes, int Width = Lanes == 64 ? 8 : 16>
 void isolate_sparse_selector(uint32_t *index, uint64_t instruction_flags) {
   static_assert(Width == 8 || Width == 16);
   constexpr int width = Width;
-  int key = ((instruction_flags & RJ_ARITH_SWMMAC_INDEX_KEY_1) ? 1 : 0) |
-            ((instruction_flags & RJ_ARITH_SWMMAC_INDEX_KEY_2) ? 2 : 0);
+  int key = ((instruction_flags & RJ_INTERNAL_ARITH_SWMMAC_INDEX_KEY_1) ? 1 : 0) |
+            ((instruction_flags & RJ_INTERNAL_ARITH_SWMMAC_INDEX_KEY_2) ? 2 : 0);
   key &= 32 / Width - 1;
   uint32_t mask = ((1U << width) - 1) << (width * key);
   for (int lane = 0; lane < Lanes; ++lane) {
@@ -426,7 +433,8 @@ template <int K> void make_sparse_indices(std::minstd_rand &random, int (&select
 // Exact saturates each FP16 stage; Loose saturates once, preserving input infinities.
 template <int WaveSize, typename Call> void expect_sparse_half_overflow(Call call) {
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+    for (uint64_t semantics :
+         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       for (bool saturate : {false, true}) {
         for (bool infinity : {false, true}) {
           Registers<32, WaveSize> r;
@@ -446,12 +454,12 @@ template <int WaveSize, typename Call> void expect_sparse_half_overflow(Call cal
             }
           }
           std::fill_n(r.v[16], WaveSize, 0x44444444U);
-          ASSERT_EQ(call(cpu | semantics | (saturate ? RJ_ARITH_FP16_OVFL : 0), 0, r.v + 24, r.v,
-                         r.v + 8, r.v + 16),
-                    RJ_ARITH_SUCCESS);
+          ASSERT_EQ(call(cpu | semantics | (saturate ? RJ_INTERNAL_ARITH_FP16_OVFL : 0), 0,
+                         r.v + 24, r.v, r.v + 8, RegisterOperand{r.v + 16}),
+                    RJ_INTERNAL_ARITH_SUCCESS);
           uint32_t expected =
               saturate && !infinity
-                  ? (semantics == RJ_ARITH_SEMANTICS_LOOSE ? 0x7bff7bffU : 0x7bdf7bdfU)
+                  ? (semantics == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE ? 0x7bff7bffU : 0x7bdf7bdfU)
                   : 0x7c007c00U;
           for (int reg = 24; reg < 24 + 128 / WaveSize; ++reg) {
             for (int lane = 0; lane < WaveSize; ++lane) {
@@ -491,8 +499,8 @@ void expect_sparse_modifiers(Call call) {
                         Packed ? (c < 0 ? 0xc000c000U : 0x40004000U) : std::bit_cast<uint32_t>(c));
           }
           ASSERT_EQ(call(cpu | semantics, test.instruction_flags, actual.v + 24, actual.v,
-                         actual.v + 8, actual.v + 16),
-                    RJ_ARITH_SUCCESS);
+                         actual.v + 8, RegisterOperand{actual.v + 16}),
+                    RJ_INTERNAL_ARITH_SUCCESS);
           float expected = c < 0 ? test.negative_c : test.positive_c;
           for (int reg = 24; reg < 24 + outputs; ++reg) {
             for (int lane = 0; lane < WaveSize; ++lane) {
@@ -534,8 +542,9 @@ void expect_wmma_fp8_subnormals(Call call) {
         set_wmma_gfx12_small<8, Lanes>(r.v, 0, 0, subnormal_a ? (sign | 1) : (Bf8A ? 0x3c : 0x38));
         set_wmma_gfx12_small<8, Lanes>(r.v + 2, 0, 0,
                                        subnormal_a ? (Bf8B ? 0x3c : 0x38) : (sign | 1));
-        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_LOOSE, 0, r.v + 12, r.v, r.v + 2, r.v + 4),
-                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 0, r.v + 12,
+                       RegisterOperand{r.v + 0}, RegisterOperand{r.v + 2}, r.v + 4),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         float expected = (subnormal_a ? Bf8A : Bf8B) ? 0x1p-16f : 0x1p-9f;
         EXPECT_EQ(wmma_gfx12_acc<Lanes>(r.v + 12, 0, 0),
                   std::bit_cast<uint32_t>(sign ? -expected : expected));
@@ -552,17 +561,17 @@ void expect_wmma_fp8_subnormals(Call call) {
     set_wmma_gfx12_small<8, Lanes>(order.v, 0, 1, Bf8A ? 0xdc : 0xf8);
     set_wmma_gfx12_small<8, Lanes>(order.v + 2, 0, 1, Bf8B ? 0x5c : 0x78);
     wmma_gfx12_acc<Lanes>(order.v + 4, 0, 0) = 0x47800000;
-    ASSERT_EQ(
-        call(cpu | RJ_ARITH_SEMANTICS_LOOSE, 0, order.v + 12, order.v, order.v + 2, order.v + 4),
-        RJ_ARITH_SUCCESS);
+    ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 0, order.v + 12,
+                   RegisterOperand{order.v + 0}, RegisterOperand{order.v + 2}, order.v + 4),
+              RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(wmma_gfx12_acc<Lanes>(order.v + 12, 0, 0), 0U);
 
     // Native BF16 may flush the tiniest C. Both outcomes are permitted in
     // Loose, including in the last lane and with C and D aliased.
     wmma_gfx12_acc<Lanes>(order.v + 4, 15, 15) = 0x80000001U;
-    ASSERT_EQ(
-        call(cpu | RJ_ARITH_SEMANTICS_LOOSE, 0, order.v + 4, order.v, order.v + 2, order.v + 4),
-        RJ_ARITH_SUCCESS);
+    ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 0, order.v + 4,
+                   RegisterOperand{order.v + 0}, RegisterOperand{order.v + 2}, order.v + 4),
+              RJ_INTERNAL_ARITH_SUCCESS);
     auto tiny = wmma_gfx12_acc<Lanes>(order.v + 4, 15, 15);
     EXPECT_TRUE(tiny == 0x80000001U || (tiny & 0x7fffffffU) == 0);
   }
@@ -603,10 +612,10 @@ void expect_wmma_fixed_controls(Call call) {
         for (int reg = 16; reg < 24; ++reg) {
           std::fill_n(r.v[reg], Lanes, Packed ? c * 0x10001U : c);
         }
-        uint64_t instruction_flags = half ? RJ_ARITH_WMMA_HIGH_C_D : 0;
-        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | guest, instruction_flags,
-                       r.v + 24, r.v, r.v + 8, r.v + 16),
-                  RJ_ARITH_SUCCESS);
+        uint64_t instruction_flags = half ? RJ_INTERNAL_ARITH_WMMA_HIGH_C_D : 0;
+        ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | guest,
+                       instruction_flags, r.v + 24, r.v, r.v + 8, r.v + 16),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         uint32_t actual = Packed ? uint16_t(r.v[24][0] >> (16 * half)) : r.v[24][0];
         EXPECT_EQ(actual, expected) << cpu << '/' << guest << '/' << half;
       }
@@ -615,43 +624,43 @@ void expect_wmma_fixed_controls(Call call) {
   // Ignored input flushing must retain tiny factors and accumulators.
   if constexpr (!Bf16) {
     if constexpr (Packed) {
-      check(0x0200, 0, 0x4000, 0, 0x0400, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS);
+      check(0x0200, 0, 0x4000, 0, 0x0400, RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS);
     } else {
-      check(0x0001, 0, 0x3c00, 0, 0x33800000, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS);
+      check(0x0001, 0, 0x3c00, 0, 0x33800000, RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS);
     }
   } else if constexpr (Packed && !Gfx11) {
-    check(0x0040, 0, 0x4000, 0, 0x0080, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS);
+    check(0x0040, 0, 0x4000, 0, 0x0080, RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS);
   }
   if constexpr (!Gfx11 || (Packed && !Bf16)) {
-    check(0, 0, 0, 1, 1, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS);
+    check(0, 0, 0, 1, 1, RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS);
   }
   if constexpr (Bf16 && Gfx11) {
     // Inherited-model witnesses; no hardware capture is claimed for these rows.
     if constexpr (Packed) {
-      check(0x3b80, 0x3b00, 0x3f80, 0x3f80, 0x3f80, RJ_ARITH_FP_ROUND_UP);
+      check(0x3b80, 0x3b00, 0x3f80, 0x3f80, 0x3f80, RJ_INTERNAL_ARITH_FP_ROUND_UP);
     } else {
-      for (uint64_t rounding : {RJ_ARITH_FP_ROUND_ZERO, RJ_ARITH_FP_ROUND_DOWN}) {
+      for (uint64_t rounding : {RJ_INTERNAL_ARITH_FP_ROUND_ZERO, RJ_INTERNAL_ARITH_FP_ROUND_DOWN}) {
         check(0x3380, 0x3300, 0x3f80, 0x3f800000, 0x3f800001, rounding);
       }
     }
   }
   if constexpr (Bf16 && Packed) {
     for (uint16_t sign : {uint16_t(0), uint16_t(0x8000)}) {
-      check(sign | 0x7f7f, 0, 0x3f80, 0, sign | 0x7f80, RJ_ARITH_FP16_OVFL, true);
+      check(sign | 0x7f7f, 0, 0x3f80, 0, sign | 0x7f80, RJ_INTERNAL_ARITH_FP16_OVFL, true);
     }
   }
   if constexpr (Packed && !Bf16) {
     for (uint16_t sign : {uint16_t(0), uint16_t(0x8000)}) {
       check(sign | 0x7bff, 0, 0x3c00, 0, sign | 0x7c00, 0, true);
-      check(sign | 0x7bff, 0, 0x3c00, 0, sign | 0x7bff, RJ_ARITH_FP16_OVFL, true);
+      check(sign | 0x7bff, 0, 0x3c00, 0, sign | 0x7bff, RJ_INTERNAL_ARITH_FP16_OVFL, true);
     }
-    check(0x0400, 0, 0x3800, 0, 0x0200, RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
-    check(0x1000, 0x0c00, 0x3c00, 0x3c00, 0x3c01, RJ_ARITH_FP_ROUND_ZERO);
+    check(0x0400, 0, 0x3800, 0, 0x0200, RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
+    check(0x1000, 0x0c00, 0x3c00, 0x3c00, 0x3c01, RJ_INTERNAL_ARITH_FP_ROUND_ZERO);
   } else if constexpr (!Gfx11) {
     // Selected accumulator subnormals distinguish ignored output flushing.
-    check(0, 0, 0, 1, 1, RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
+    check(0, 0, 0, 1, 1, RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
     if constexpr (Bf16 && Packed) {
-      check(0x0080, 0, 0x3f00, 0, 0x0040, RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
+      check(0x0080, 0, 0x3f00, 0, 0x0040, RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
     }
   }
 }
@@ -696,8 +705,9 @@ void expect_packed_wmma_capture(Call call) {
     for (int reg = 16; reg < 24; ++reg) {
       std::fill_n(r.v[reg], Lanes, uint32_t(sample.c) * 0x10001U);
     }
-    ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, r.v + 24, r.v, r.v + 8, r.v + 16),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, r.v + 24, r.v, r.v + 8,
+                   r.v + 16),
+              RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(uint16_t(r.v[24][0]), sample.expected[!Gfx11][Lanes == 64]);
   }
 }
@@ -713,8 +723,9 @@ void expect_f8_wmma_capture(Call call, uint32_t a, uint32_t b, uint32_t expected
       std::fill_n(r.v[reg + 8], Lanes, b);
       std::fill_n(r.v[reg + 16], Lanes, 0xbf000000U);
     }
-    ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, r.v + 24, r.v, r.v + 8, r.v + 16),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, r.v + 24,
+                   RegisterOperand{r.v + 0}, RegisterOperand{r.v + 8}, r.v + 16),
+              RJ_INTERNAL_ARITH_SUCCESS);
     for (int reg = 24; reg < 24 + 256 / Lanes; ++reg) {
       for (int lane = 0; lane < Lanes; ++lane) {
         EXPECT_EQ(r.v[reg][lane], expected);
@@ -740,8 +751,9 @@ template <int Lanes, typename Call> void expect_bf16_tiny_accumulator(Call call)
         wmma_gfx12_acc<Lanes>(r.v + 8, row, col) = 0x8000082dU;
       }
     }
-    ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, r.v + 8, r.v, r.v + 4, r.v + 8),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(
+        call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, r.v + 8, r.v, r.v + 4, r.v + 8),
+        RJ_INTERNAL_ARITH_SUCCESS);
     for (int row = 0; row < 16; ++row) {
       for (int col = 0; col < 16; ++col) {
         EXPECT_EQ(wmma_gfx12_acc<Lanes>(r.v + 8, row, col), 0x0bffffffU);
@@ -768,8 +780,9 @@ template <int Lanes, bool Gfx11, typename Call> void expect_bf16_loose_subnormal
         set_wmma_gfx12_half<Lanes>(r.v + factors, coordinate, 0, 0x7f00);
       }
     }
-    ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_LOOSE, 0, r.v + 24, r.v, r.v + factors, r.v + 16),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(
+        call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 0, r.v + 24, r.v, r.v + factors, r.v + 16),
+        RJ_INTERNAL_ARITH_SUCCESS);
     for (int row = 0; row < 16; ++row) {
       for (int col = 0; col < 16; ++col) {
         uint32_t actual = Gfx11 ? wmma_gfx11_acc<Lanes>(r.v + 24, row, col)
@@ -794,8 +807,8 @@ template <int Lanes, typename Call> void expect_gfx11_bf16_denormal(Call call) {
                             {0, 0x0080, 0xbf80, 0x00000001, 0x80800000},
                             {15, 0x0080, 0x3f80, 0x80c00000, 0x00000000}};
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+    for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                               RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       for (const auto &sample : cases) {
         SCOPED_TRACE(testing::Message() << cpu << '/' << semantics << "/K=" << sample.k);
         Registers<32, Lanes> r;
@@ -809,7 +822,8 @@ template <int Lanes, typename Call> void expect_gfx11_bf16_denormal(Call call) {
             wmma_gfx11_acc<Lanes>(r.v + 16, coordinate, col) = sample.c;
           }
         }
-        ASSERT_EQ(call(cpu | semantics, 0, r.v + 24, r.v, r.v + 8, r.v + 16), RJ_ARITH_SUCCESS);
+        ASSERT_EQ(call(cpu | semantics, 0, r.v + 24, r.v, r.v + 8, r.v + 16),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         for (int row = 0; row < 16; ++row) {
           for (int col = 0; col < 16; ++col) {
             EXPECT_EQ(wmma_gfx11_acc<Lanes>(r.v + 24, row, col), sample.expected);
@@ -838,12 +852,12 @@ void expect_wmma_f32_arithmetic(Call call, const Registers<RegistersCount, Lanes
           auto r = input;
           ASSERT_EQ(call(cpu | semantics | fp_flags, 0, r.v + aliasing_offset, r.v, r.v + factors,
                          r.v + 2 * factors),
-                    RJ_ARITH_SUCCESS);
+                    RJ_INTERNAL_ARITH_SUCCESS);
           for (int row = 0; row < 16; ++row) {
             for (int col = 0; col < 16; ++col) {
               uint32_t actual = Gfx11 ? wmma_gfx11_acc<Lanes>(r.v + aliasing_offset, row, col)
                                       : wmma_gfx12_acc<Lanes>(r.v + aliasing_offset, row, col);
-              if (semantics == RJ_ARITH_SEMANTICS_LOOSE) {
+              if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE) {
                 expect_f32(actual, golden[row][col], semantics, /*atol=*/1e-5, /*rtol=*/1e-5);
               } else {
                 EXPECT_EQ(actual, std::bit_cast<uint32_t>(golden[row][col]));
@@ -885,7 +899,7 @@ void expect_gfx11_wmma_group_operands_float(Call call) {
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : semantics_modes()) {
       for (int half = 0; half < (Packed ? 2 : 1); ++half) {
-        const uint64_t high = half ? RJ_ARITH_WMMA_HIGH_C_D : 0;
+        const uint64_t high = half ? RJ_INTERNAL_ARITH_WMMA_HIGH_C_D : 0;
         const int shift = half ? 16 : 0;
         SCOPED_TRACE(testing::Message() << cpu << '/' << semantics << '/' << half);
 
@@ -918,7 +932,7 @@ void expect_gfx11_wmma_group_operands_float(Call call) {
             }
           }
           ASSERT_EQ(call(cpu | semantics, high, r.v + 24, r.v, r.v + 8, r.v + 16),
-                    RJ_ARITH_SUCCESS);
+                    RJ_INTERNAL_ARITH_SUCCESS);
           for (int row = 0; row < 16; ++row) {
             int g = row % Groups;
             for (int col = 0; col < 16; ++col) {
@@ -951,7 +965,7 @@ void expect_gfx11_wmma_group_operands_float(Call call) {
             }
           }
           ASSERT_EQ(call(cpu | semantics, high, r.v + 24, r.v, r.v + 8, r.v + 16),
-                    RJ_ARITH_SUCCESS);
+                    RJ_INTERNAL_ARITH_SUCCESS);
           for (int row = 0; row < 16; ++row) {
             int g = row % Groups;
             for (int col = 0; col < 16; ++col) {
@@ -996,7 +1010,7 @@ void expect_gfx11_wmma_group_operands_float(Call call) {
           Registers<32, Lanes> out_base = base;
           ASSERT_EQ(call(cpu | semantics, high, out_base.v + 24, out_base.v, out_base.v + 8,
                          out_base.v + 16),
-                    RJ_ARITH_SUCCESS);
+                    RJ_INTERNAL_ARITH_SUCCESS);
 
           Registers<32, Lanes> swapped = base;
           for (int reg = 0; reg < 24 + Outputs; ++reg) {
@@ -1009,7 +1023,7 @@ void expect_gfx11_wmma_group_operands_float(Call call) {
           }
           ASSERT_EQ(
               call(cpu | semantics, high, swapped.v + 24, swapped.v, swapped.v + 8, swapped.v + 16),
-              RJ_ARITH_SUCCESS);
+              RJ_INTERNAL_ARITH_SUCCESS);
           for (int reg = 0; reg < Outputs; ++reg) {
             for (int g = 0; g < Groups; ++g) {
               int dst_g = (g + 1) % Groups;
@@ -1027,7 +1041,7 @@ void expect_gfx11_wmma_group_operands_float(Call call) {
           }
           ASSERT_EQ(
               call(cpu | semantics, high, zero_g0.v + 24, zero_g0.v, zero_g0.v + 8, zero_g0.v + 16),
-              RJ_ARITH_SUCCESS);
+              RJ_INTERNAL_ARITH_SUCCESS);
           for (int reg = 0; reg < Outputs; ++reg) {
             for (int g = 1; g < Groups; ++g) {
               for (int col = 0; col < 16; ++col) {
@@ -1043,7 +1057,7 @@ void expect_gfx11_wmma_group_operands_float(Call call) {
           }
           ASSERT_EQ(
               call(cpu | semantics, high, zero_hi.v + 24, zero_hi.v, zero_hi.v + 8, zero_hi.v + 16),
-              RJ_ARITH_SUCCESS);
+              RJ_INTERNAL_ARITH_SUCCESS);
           for (int reg = 0; reg < Outputs; ++reg) {
             for (int col = 0; col < 16; ++col) {
               EXPECT_EQ(zero_hi.v[24 + reg][col], out_base.v[24 + reg][col]);
@@ -1065,13 +1079,14 @@ template <int Bits, int Lanes, typename Call> void expect_gfx11_wmma_group_opera
   constexpr int Groups = Lanes / 16, Outputs = 256 / Lanes, FactorRegs = 16 * Bits / 32;
   constexpr int kB = FactorRegs, kC = 2 * FactorRegs, kD = 16;
   const uint64_t modes[] = {0,
-                            RJ_ARITH_WMMA_SIGNED_A,
-                            RJ_ARITH_WMMA_SIGNED_B,
-                            RJ_ARITH_WMMA_SIGNED_A | RJ_ARITH_WMMA_SIGNED_B,
-                            RJ_ARITH_WMMA_CLAMP,
-                            RJ_ARITH_WMMA_CLAMP | RJ_ARITH_WMMA_SIGNED_A,
-                            RJ_ARITH_WMMA_CLAMP | RJ_ARITH_WMMA_SIGNED_B,
-                            RJ_ARITH_WMMA_CLAMP | RJ_ARITH_WMMA_SIGNED_A | RJ_ARITH_WMMA_SIGNED_B};
+                            RJ_INTERNAL_ARITH_WMMA_SIGNED_A,
+                            RJ_INTERNAL_ARITH_WMMA_SIGNED_B,
+                            RJ_INTERNAL_ARITH_WMMA_SIGNED_A | RJ_INTERNAL_ARITH_WMMA_SIGNED_B,
+                            RJ_INTERNAL_ARITH_WMMA_CLAMP,
+                            RJ_INTERNAL_ARITH_WMMA_CLAMP | RJ_INTERNAL_ARITH_WMMA_SIGNED_A,
+                            RJ_INTERNAL_ARITH_WMMA_CLAMP | RJ_INTERNAL_ARITH_WMMA_SIGNED_B,
+                            RJ_INTERNAL_ARITH_WMMA_CLAMP | RJ_INTERNAL_ARITH_WMMA_SIGNED_A |
+                                RJ_INTERNAL_ARITH_WMMA_SIGNED_B};
 
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : semantics_modes()) {
@@ -1096,7 +1111,7 @@ template <int Bits, int Lanes, typename Call> void expect_gfx11_wmma_group_opera
             }
           }
           ASSERT_EQ(call(cpu | semantics, mode, r.v + kD, r.v, r.v + kB, r.v + kC),
-                    RJ_ARITH_SUCCESS);
+                    RJ_INTERNAL_ARITH_SUCCESS);
           for (int row = 0; row < 16; ++row) {
             int g = row % Groups;
             for (int col = 0; col < 16; ++col) {
@@ -1123,7 +1138,7 @@ template <int Bits, int Lanes, typename Call> void expect_gfx11_wmma_group_opera
             }
           }
           ASSERT_EQ(call(cpu | semantics, mode, r.v + kD, r.v, r.v + kB, r.v + kC),
-                    RJ_ARITH_SUCCESS);
+                    RJ_INTERNAL_ARITH_SUCCESS);
           for (int row = 0; row < 16; ++row) {
             int g = row % Groups;
             for (int col = 0; col < 16; ++col) {
@@ -1165,7 +1180,7 @@ template <int Bits, int Lanes, typename Call> void expect_gfx11_wmma_group_opera
           Registers<32, Lanes> out_base = base;
           ASSERT_EQ(call(cpu | semantics, mode, out_base.v + kD, out_base.v, out_base.v + kB,
                          out_base.v + kC),
-                    RJ_ARITH_SUCCESS);
+                    RJ_INTERNAL_ARITH_SUCCESS);
 
           Registers<32, Lanes> swapped = base;
           for (int reg = 0; reg < kC + Outputs; ++reg) {
@@ -1178,7 +1193,7 @@ template <int Bits, int Lanes, typename Call> void expect_gfx11_wmma_group_opera
           }
           ASSERT_EQ(call(cpu | semantics, mode, swapped.v + kD, swapped.v, swapped.v + kB,
                          swapped.v + kC),
-                    RJ_ARITH_SUCCESS);
+                    RJ_INTERNAL_ARITH_SUCCESS);
           for (int reg = 0; reg < Outputs; ++reg) {
             for (int g = 0; g < Groups; ++g) {
               int dst_g = (g + 1) % Groups;
@@ -1195,7 +1210,7 @@ template <int Bits, int Lanes, typename Call> void expect_gfx11_wmma_group_opera
           }
           ASSERT_EQ(call(cpu | semantics, mode, zero_g0.v + kD, zero_g0.v, zero_g0.v + kB,
                          zero_g0.v + kC),
-                    RJ_ARITH_SUCCESS);
+                    RJ_INTERNAL_ARITH_SUCCESS);
           for (int reg = 0; reg < Outputs; ++reg) {
             for (int g = 1; g < Groups; ++g) {
               for (int col = 0; col < 16; ++col) {
@@ -1210,7 +1225,7 @@ template <int Bits, int Lanes, typename Call> void expect_gfx11_wmma_group_opera
           }
           ASSERT_EQ(call(cpu | semantics, mode, zero_hi.v + kD, zero_hi.v, zero_hi.v + kB,
                          zero_hi.v + kC),
-                    RJ_ARITH_SUCCESS);
+                    RJ_INTERNAL_ARITH_SUCCESS);
           for (int reg = 0; reg < Outputs; ++reg) {
             for (int col = 0; col < 16; ++col) {
               EXPECT_EQ(zero_hi.v[kD + reg][col], out_base.v[kD + reg][col]);
@@ -1239,15 +1254,15 @@ template <int Bits, int Lanes, typename Call> void expect_gfx11_wmma_group_opera
   }
   for (uint64_t mode : modes) {
     Registers<32, Lanes> reference = input;
-    ASSERT_EQ(call(RJ_CPU_BASELINE | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, mode, reference.v + kD,
-                   reference.v, reference.v + kB, reference.v + kC),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(call(RJ_INTERNAL_CPU_BASELINE | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, mode,
+                   reference.v + kD, reference.v, reference.v + kB, reference.v + kC),
+              RJ_INTERNAL_ARITH_SUCCESS);
     for (uint64_t cpu : supported_cpu_levels()) {
       SCOPED_TRACE(testing::Message() << "diff/" << cpu << '/' << mode);
       Registers<32, Lanes> actual = input;
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, mode, actual.v + kD, actual.v,
-                     actual.v + kB, actual.v + kC),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, mode, actual.v + kD,
+                     actual.v, actual.v + kB, actual.v + kC),
+                RJ_INTERNAL_ARITH_SUCCESS);
       for (int reg = 0; reg < Outputs; ++reg) {
         for (int lane = 0; lane < Lanes; ++lane) {
           EXPECT_EQ(actual.v[kD + reg][lane], reference.v[kD + reg][lane]);
@@ -1265,13 +1280,13 @@ template <int Bits, int Lanes, typename Call> void expect_gfx11_wmma_group_opera
           aliased_reference.v[kD + reg] = aliased_reference.v[base + reg % FactorRegs];
           aliased.v[kD + reg] = aliased.v[base + reg % FactorRegs];
         }
-        ASSERT_EQ(call(RJ_CPU_BASELINE | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, mode,
-                       aliased_reference.v + kD, aliased_reference.v, aliased_reference.v + kB,
-                       aliased_reference.v + kC),
-                  RJ_ARITH_SUCCESS);
-        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, mode, aliased.v + kD, aliased.v,
-                       aliased.v + kB, aliased.v + kC),
-                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(call(RJ_INTERNAL_CPU_BASELINE | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                       mode, aliased_reference.v + kD, aliased_reference.v,
+                       aliased_reference.v + kB, aliased_reference.v + kC),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, mode, aliased.v + kD,
+                       aliased.v, aliased.v + kB, aliased.v + kC),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         SCOPED_TRACE(testing::Message() << "alias/" << (source ? "b" : "a"));
         for (int reg = 0; reg < FactorRegs; ++reg) {
           for (int lane = 0; lane < Lanes; ++lane) {

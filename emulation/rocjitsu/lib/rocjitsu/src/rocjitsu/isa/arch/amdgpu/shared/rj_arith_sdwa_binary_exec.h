@@ -19,12 +19,12 @@ inline void execute_sdwa_binary32(Inst &inst, Wavefront &wave, FloatBinary32Func
     execute_float_binary32(wave, wave32, wave64, flags, modifiers, destination, lhs, rhs, rdna3);
     return;
   }
-  modifiers |= RJ_ARITH_ALU_SDWA | sdwa_float_modifiers(inst);
+  modifiers |= RJ_INTERNAL_ARITH_ALU_SDWA | sdwa_float_modifiers(inst);
   execute_float_binary32_with_writer(
       wave, wave32, wave64, flags, modifiers, lhs, rhs, rdna3, [&](auto invoke) {
-        uint32_t results[64]{}, *d = results;
+        uint32_t results[64]{};
         const uint64_t exec_mask = wave.exec() & wave.vgpr_write_mask();
-        if (invoke(&d, exec_mask) != RJ_ARITH_SUCCESS) {
+        if (invoke(results, exec_mask) != RJ_INTERNAL_ARITH_SUCCESS) {
           wave.report_instruction_execution_error(
               InstructionExecutionError::UnsupportedOperandValue);
           return false;

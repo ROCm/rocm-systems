@@ -20,13 +20,13 @@ template <bool Half, int Lanes>
 void cndmask_x86_64_v3(ExecMask<Lanes> exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a,
                        const uint32_t *b, ExecMask<Lanes> condition) {
   const uint32_t sign = Half ? 0x8000 : 0x80000000;
-  const unsigned sa = Half && (mode & RJ_ARITH_ALU_HIGH_A) ? 16 : 0;
-  const unsigned sb = Half && (mode & RJ_ARITH_ALU_HIGH_B) ? 16 : 0;
-  const unsigned sd = Half && (mode & RJ_ARITH_ALU_HIGH_D) ? 16 : 0;
-  auto clear_a = _mm256_set1_epi32(int(mode & RJ_ARITH_ALU_ABS_A ? ~sign : UINT32_MAX));
-  auto clear_b = _mm256_set1_epi32(int(mode & RJ_ARITH_ALU_ABS_B ? ~sign : UINT32_MAX));
-  auto flip_a = _mm256_set1_epi32(int(mode & RJ_ARITH_ALU_NEG_A ? sign : 0));
-  auto flip_b = _mm256_set1_epi32(int(mode & RJ_ARITH_ALU_NEG_B ? sign : 0));
+  const unsigned sa = Half && (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 16 : 0;
+  const unsigned sb = Half && (mode & RJ_INTERNAL_ARITH_ALU_HIGH_B) ? 16 : 0;
+  const unsigned sd = Half && (mode & RJ_INTERNAL_ARITH_ALU_HIGH_D) ? 16 : 0;
+  auto clear_a = _mm256_set1_epi32(int(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? ~sign : UINT32_MAX));
+  auto clear_b = _mm256_set1_epi32(int(mode & RJ_INTERNAL_ARITH_ALU_ABS_B ? ~sign : UINT32_MAX));
+  auto flip_a = _mm256_set1_epi32(int(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? sign : 0));
+  auto flip_b = _mm256_set1_epi32(int(mode & RJ_INTERNAL_ARITH_ALU_NEG_B ? sign : 0));
   RJ_ARITH_UNROLL(8)
   for (int lane = 0; lane < Lanes; lane += 8) {
     auto x = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane));

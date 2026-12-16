@@ -19,9 +19,9 @@ inline uint32_t boolean_reference(Boolean operation, uint32_t a, uint32_t b, uin
                                   uint32_t mode) {
   int op = int(operation);
   uint32_t result = (op < 4 || op == 8) ? 0 : d;
-  unsigned sa = mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0;
-  unsigned sb = mode & RJ_ARITH_ALU_HIGH_B ? 16 : 0;
-  unsigned sd = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  unsigned sa = mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0;
+  unsigned sb = mode & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0;
+  unsigned sd = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   for (int bit = 0; bit < ((op < 4 || op == 8) ? 32 : 16); ++bit) {
     bool x = (a >> (sa + bit)) & 1, y = (b >> (sb + bit)) & 1;
     bool value = false;
