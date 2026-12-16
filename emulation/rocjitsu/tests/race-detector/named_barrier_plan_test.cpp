@@ -3,13 +3,16 @@
 
 #include "rocjitsu/vm/amdgpu/named_barrier_protocol.h"
 #include <array>
+#include <cstdint>
 #include <gtest/gtest.h>
+#include <span>
+#include <vector>
 
 namespace rocjitsu {
 namespace {
-constexpr uint64_t entry = 0x1000;
-constexpr uint32_t signal = 0xbe804e81;
-constexpr std::array<uint32_t, 22> phase{
+constexpr uint64_t kEntry = 0x1000;
+constexpr uint32_t kSignal = 0xbe804e81;
+constexpr std::array<uint32_t, 22> kKernel{
     0x7e080500,                         // v_readfirstlane_b32 s4, v0
     0xbf068004,                         // s_cmp_eq_u32 s4, 0
     0xbfa10003,                         // s_cbranch_scc0 join
@@ -22,35 +25,35 @@ constexpr std::array<uint32_t, 22> phase{
     0xbf06a004, 0xbfa20002,             // if lane zero's x == 32, go to leave
     0xbf940001, 0xbfa00003,             // wait, then go to done
     0xbf950000, 0xbfa00001,             // leave, then go to done
-    signal,     0xbe804ec1, 0xbf94ffff, // done: workgroup rendezvous
+    kSignal,    0xbe804ec1, 0xbf94ffff, // done: workgroup rendezvous
     0xbfb00000,                         // s_endpgm
 };
 
 TEST(NamedBarrierPlanTest, ThresholdNeedsSignalAndLeave) {
-  auto plan = analyze_named_barriers(phase, entry, 3, 4, {});
+  auto plan = analyze_named_barriers(kKernel, kEntry, 3, 4, {});
   ASSERT_TRUE(plan);
   ASSERT_EQ(plan->waits.size(), 1u);
-  EXPECT_EQ(plan->waits[0].site, (NamedBarrierSite{2, entry + 14 * 4, 1}));
+  EXPECT_EQ(plan->waits[0].site, (NamedBarrierSite{2, kEntry + 14 * 4, 1}));
   EXPECT_EQ(plan->waits[0].releases,
-            (std::vector<NamedBarrierSite>{{0, entry + 18 * 4, 1}, {1, entry + 16 * 4, 1}}));
+            (std::vector<NamedBarrierSite>{{0, kEntry + 18 * 4, 1}, {1, kEntry + 16 * 4, 1}}));
 }
 
 TEST(NamedBarrierPlanTest, EitherSignalCanReleaseTheWait) {
-  auto code = phase;
+  auto code = kKernel;
   code[4] = 0x10001;
-  code[16] = signal;
-  auto plan = analyze_named_barriers(code, entry, 3, 4, {});
+  code[16] = kSignal;
+  auto plan = analyze_named_barriers(code, kEntry, 3, 4, {});
   ASSERT_TRUE(plan);
   ASSERT_EQ(plan->waits.size(), 1u);
   EXPECT_TRUE(plan->waits[0].releases.empty());
 }
 
 TEST(NamedBarrierPlanTest, DeclinesTruncationAndCycles) {
-  EXPECT_FALSE(analyze_named_barriers(std::span(phase).first(21), entry, 3, 4, {}));
-  EXPECT_FALSE(analyze_named_barriers(std::span(phase).first(3), entry, 3, 4, {}));
-  auto code = phase;
+  EXPECT_FALSE(analyze_named_barriers(std::span(kKernel).first(21), kEntry, 3, 4, {}));
+  EXPECT_FALSE(analyze_named_barriers(std::span(kKernel).first(3), kEntry, 3, 4, {}));
+  auto code = kKernel;
   code[15] = 0xbfa0ffff; // s_branch to itself
-  EXPECT_FALSE(analyze_named_barriers(code, entry, 3, 4, {}));
+  EXPECT_FALSE(analyze_named_barriers(code, kEntry, 3, 4, {}));
 }
 
 // A read of a named barrier's signal count is acquired from the rounds the
@@ -59,35 +62,36 @@ TEST(NamedBarrierPlanTest, DeclinesTruncationAndCycles) {
 TEST(NamedBarrierPlanTest, DeclinesReadsOfANamedBarriersCount) {
   auto with_read = [](uint32_t read) {
     std::vector<uint32_t> code = {read};
-    code.insert(code.end(), phase.begin(), phase.end());
-    return analyze_named_barriers(code, entry, 3, 4, {});
+    code.insert(code.end(), kKernel.begin(), kKernel.end());
+    return analyze_named_barriers(code, kEntry, 3, 4, {});
   };
   EXPECT_FALSE(with_read(0xbe865081)); // s_get_barrier_state s6, 1
   EXPECT_TRUE(with_read(0xbe8650c1));  // s_get_barrier_state s6, -1
 }
+
 TEST(NamedBarrierPlanTest, BranchIntoSkippedInstructionsKeepsItsTarget) {
-  auto code = std::vector<uint32_t>(phase.begin(), phase.end());
+  auto code = std::vector<uint32_t>(kKernel.begin(), kKernel.end());
   // Every wave branches into the middle of the leading NOPs before running the original program.
   code.insert(code.begin(), {0xbfa00002, 0xbf800000, 0xbf800000, 0xbf800000, 0xbf800000});
-  auto plan = analyze_named_barriers(code, entry, 3, 4, {});
+  auto plan = analyze_named_barriers(code, kEntry, 3, 4, {});
   ASSERT_TRUE(plan);
   ASSERT_EQ(plan->waits.size(), 1u);
   EXPECT_EQ(plan->waits[0].releases,
-            (std::vector<NamedBarrierSite>{{0, entry + 23 * 4, 1}, {1, entry + 21 * 4, 1}}));
+            (std::vector<NamedBarrierSite>{{0, kEntry + 23 * 4, 1}, {1, kEntry + 21 * 4, 1}}));
   code[0] = 0xbfa00008; // Branch into the literal in s_mov_b32 m0.
-  EXPECT_FALSE(analyze_named_barriers(code, entry, 3, 4, {}));
+  EXPECT_FALSE(analyze_named_barriers(code, kEntry, 3, 4, {}));
   code[0] = 0xbfa00002;
   code[4] = 0xbfa0fffe; // Return to a NOP which falls through to this branch.
-  EXPECT_FALSE(analyze_named_barriers(code, entry, 3, 4, {}));
+  EXPECT_FALSE(analyze_named_barriers(code, kEntry, 3, 4, {}));
 }
 
 TEST(NamedBarrierPlanTest, VectorCompareInvalidatesItsActualDestination) {
   auto check = [](std::initializer_list<uint32_t> compare, uint32_t branch) {
     std::vector<uint32_t> code = {0xbeea00c1}; // s_mov_b32 vcc_lo, -1
     code.insert(code.end(), compare);
-    code.insert(code.end(), {branch, signal, 0xbefe00c1}); // Skip an extra signal, restore EXEC.
-    code.insert(code.end(), phase.begin(), phase.end());
-    return analyze_named_barriers(code, entry, 3, 4, {});
+    code.insert(code.end(), {branch, kSignal, 0xbefe00c1}); // Skip an extra signal, restore EXEC.
+    code.insert(code.end(), kKernel.begin(), kKernel.end());
+    return analyze_named_barriers(code, kEntry, 3, 4, {});
   };
   constexpr uint32_t vcc_nonzero = 0xbfa40001, exec_nonzero = 0xbfa60001;
   EXPECT_TRUE(check({0xd44a0005, 0x02020280}, vcc_nonzero));  // v_cmp_eq_u32_e64 s5, 0, v1
@@ -98,15 +102,15 @@ TEST(NamedBarrierPlanTest, VectorCompareInvalidatesItsActualDestination) {
 }
 
 TEST(NamedBarrierPlanTest, MemoryClausePreservesTheBarrierPath) {
-  auto code = std::vector<uint32_t>(phase.begin(), phase.end());
+  auto code = std::vector<uint32_t>(kKernel.begin(), kKernel.end());
   code.insert(code.begin(), {0xbf850001,                           // s_clause 1
                              0xee068004, 0x01010000, 0x00000001,   // global_store_b32
                              0xee06c006, 0x02010000, 0x00080001}); // global_store_b64
-  auto plan = analyze_named_barriers(code, entry, 3, 4, {});
+  auto plan = analyze_named_barriers(code, kEntry, 3, 4, {});
   ASSERT_TRUE(plan);
   ASSERT_EQ(plan->waits.size(), 1u);
   EXPECT_EQ(plan->waits.front().releases,
-            (std::vector<NamedBarrierSite>{{0, entry + 25 * 4, 1}, {1, entry + 23 * 4, 1}}));
+            (std::vector<NamedBarrierSite>{{0, kEntry + 25 * 4, 1}, {1, kEntry + 23 * 4, 1}}));
 }
 
 using enum amdgpu::Operation;
@@ -118,8 +122,9 @@ void rendezvous(std::span<NamedBarrierPath> paths) {
   }
 }
 
-template <size_t N = 3> std::array<NamedBarrierPath, N> initialized_paths(unsigned threshold = 2) {
-  std::array<NamedBarrierPath, N> paths;
+template <size_t WaveCount = 3>
+std::array<NamedBarrierPath, WaveCount> initialized_paths(unsigned threshold = 2) {
+  std::array<NamedBarrierPath, WaveCount> paths;
   paths[0].push_back({S_BARRIER_INIT, 1, threshold, 4});
   for (auto &path : paths) {
     path.push_back({S_BARRIER_JOIN, 1, 0, 8});
