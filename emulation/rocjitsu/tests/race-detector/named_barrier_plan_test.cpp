@@ -121,8 +121,9 @@ void rendezvous(std::span<NamedBarrierPath> paths) {
 template <size_t N = 3> std::array<NamedBarrierPath, N> initialized_paths(unsigned threshold = 2) {
   std::array<NamedBarrierPath, N> paths;
   paths[0].push_back({S_BARRIER_INIT, 1, threshold, 4});
-  for (auto &path : paths)
+  for (auto &path : paths) {
     path.push_back({S_BARRIER_JOIN, 1, 0, 8});
+  }
   rendezvous(paths);
   return paths;
 }
@@ -139,8 +140,9 @@ TEST(NamedBarrierProtocolTest, ReplacingThresholdAppliesBeforeItsSignal) {
     ASSERT_TRUE(plan);
     ASSERT_EQ(plan->waits.size(), 1u);
     std::vector<NamedBarrierSite> expected;
-    if (replacement == 3)
+    if (replacement == 3) {
       expected.push_back({0, 16, 1});
+    }
     EXPECT_EQ(plan->waits.front().releases, expected) << replacement;
   }
 }
@@ -148,14 +150,17 @@ TEST(NamedBarrierProtocolTest, ReplacingThresholdAppliesBeforeItsSignal) {
 TEST(NamedBarrierProtocolTest, PartialArrivalsAndLatchedNotificationsCrossARendezvous) {
   for (unsigned signals = 0; signals <= 4; ++signals) {
     for (auto action : {S_NOP, S_BARRIER_WAIT, S_BARRIER_JOIN}) {
-      if (action == S_BARRIER_WAIT && signals < 2)
+      if (action == S_BARRIER_WAIT && signals < 2) {
         continue;
+      }
       auto paths = initialized_paths();
-      for (unsigned i = 0; i < signals; ++i)
+      for (unsigned i = 0; i < signals; ++i) {
         paths[0].push_back({S_BARRIER_SIGNAL, 1, 0, 16 + 4 * i});
+      }
       rendezvous(paths);
-      if (action != S_NOP)
+      if (action != S_NOP) {
         paths[2].push_back({action, 1, 0, 40});
+      }
       rendezvous(paths);
       paths[0].push_back({S_BARRIER_SIGNAL, 1, 0, 48});
       paths[1].push_back({S_BARRIER_LEAVE, 0, 0, 52});
@@ -167,8 +172,9 @@ TEST(NamedBarrierProtocolTest, PartialArrivalsAndLatchedNotificationsCrossARende
       const bool partial_arrival = signals % 2;
       const bool pending_notification = signals >= 2 && action == S_NOP;
       std::vector<NamedBarrierSite> expected;
-      if (!partial_arrival && !pending_notification)
+      if (!partial_arrival && !pending_notification) {
         expected = {{0, 48, 1}, {1, 52, 1}};
+      }
       EXPECT_EQ(plan->waits.back().releases, expected) << signals << " prior signals";
     }
   }
@@ -206,8 +212,9 @@ void expect_four_wave_handoff(std::array<NamedBarrierPath, 4> paths, bool requir
   ASSERT_TRUE(plan);
   ASSERT_EQ(plan->waits.size(), 1u);
   std::vector<NamedBarrierSite> expected;
-  if (requires_a)
+  if (requires_a) {
     expected.push_back({0, 48, 1});
+  }
   EXPECT_EQ(plan->waits[0].releases, expected);
 }
 
@@ -234,11 +241,13 @@ TEST(NamedBarrierProtocolTest, OnlyLeavesAfterTheLastAssignmentCanLowerIt) {
     paths[0].insert(paths[0].end(), {{S_BARRIER_INIT, 1, 2, 16}, {S_BARRIER_INIT, 1, 3, 20}});
     paths[1].insert(paths[1].end(), 2, {S_BARRIER_INIT, 1, 0, 24});
     NamedBarrierAction leave{S_BARRIER_LEAVE, 0, 0, 28};
-    if (!leave_last)
+    if (!leave_last) {
       paths[2].push_back(leave);
+    }
     paths[2].push_back({S_BARRIER_INIT, 1, 3, 32});
-    if (leave_last)
+    if (leave_last) {
       paths[2].push_back(leave);
+    }
     expect_four_wave_handoff(std::move(paths), !leave_last);
   }
 }

@@ -545,8 +545,9 @@ bool copy_mapped(const GpuVmAccess &access, uint64_t address, std::span<std::byt
     constexpr auto page = IdentityAddressSpaceTranslator::kPageSize;
     const size_t n =
         std::min<size_t>({out.size(), page - (address % page), GpuVmAccess::kMaxContiguousBytes});
-    if (!access.try_read_contiguous(address, out.first(n)))
+    if (!access.try_read_contiguous(address, out.first(n))) {
       return false;
+    }
     address += n;
     out = out.subspan(n);
   }
@@ -558,12 +559,14 @@ dispatch_named_barrier_plan(const GpuVmAccess &access, const DispatchEntry &dp, 
   using namespace rocjitsu::amdhsa;
   if (size > kMaxNamedBarrierCodeWords * sizeof(uint32_t) || size % sizeof(uint32_t) ||
       access.query_access(dp.kernel_entry_pc, size, VmAccessKind::Execute) !=
-          VmAccessOutcome::Complete)
+          VmAccessOutcome::Complete) {
     return {};
+  }
   std::array<uint32_t, kMaxNamedBarrierCodeWords> text;
   auto code = std::span(text).first(size / sizeof(uint32_t));
-  if (!copy_mapped(access, dp.kernel_entry_pc, std::as_writable_bytes(code)))
+  if (!copy_mapped(access, dp.kernel_entry_pc, std::as_writable_bytes(code))) {
     return {};
+  }
   std::array<std::byte, 256> storage;
   std::span<const std::byte> args;
   // Only s[0:1] at entry may identify the immutable AQL argument buffer.
@@ -574,8 +577,9 @@ dispatch_named_barrier_plan(const GpuVmAccess &access, const DispatchEntry &dp, 
       !RJ_AMDHSA_BITS_GET(props, KERNEL_CODE_PROPERTY_ENABLE_SGPR_QUEUE_PTR) && dp.kernarg_size &&
       dp.kernarg_addr && dp.kernarg_addr % sizeof(uint32_t) == 0) {
     auto prefix = std::span(storage).first(std::min<size_t>(dp.kernarg_size, storage.size()));
-    if (copy_mapped(access, dp.kernarg_addr, prefix))
+    if (copy_mapped(access, dp.kernarg_addr, prefix)) {
       args = prefix;
+    }
   }
   return analyze_named_barriers(code, dp.kernel_entry_pc, dp.wfs_per_workgroup,
                                 dp.num_named_barriers, args);
@@ -5262,8 +5266,9 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
         uint64_t size = 0;
         kernel_symbol = find_kernel_symbol(kernel_object_host_ptr, elf_base, elf_accessible,
                                            entry_pc - code_load_bias, analyze ? &size : nullptr);
-        if (size)
+        if (size) {
           dp.named_barrier_plan = dispatch_named_barrier_plan(transaction_access, dp, size);
+        }
       }
     }
   }
