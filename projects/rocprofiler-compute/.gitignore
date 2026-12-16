@@ -12,6 +12,10 @@ __pycache__
 /.venv
 /workloads
 /models
+/benchmark-results
+/vllm-cache
+/sglang-cache
+/rocprofiler-compute-install*
 .coverage
 saved_analysis
 pmc_kernel_top.csv
