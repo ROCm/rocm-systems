@@ -3326,7 +3326,7 @@ TEST(ConfigLoaderTest, MissingDbtGuestDeviceLeavesDeviceAbsent) {
   auto dbt = std::move(dbt_result).value();
 
   EXPECT_TRUE(dbt.enabled);
-  EXPECT_EQ(dbt.host_cpu_flags, RJ_CPU_BASELINE);
+  EXPECT_EQ(dbt.host_cpu_flags, RJ_INTERNAL_CPU_BASELINE);
   EXPECT_EQ(dbt.guest_isa, "gfx950");
   EXPECT_EQ(dbt.host.isa, "gfx1201");
   EXPECT_FALSE(dbt.guest_device.present);

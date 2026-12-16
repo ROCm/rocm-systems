@@ -24,13 +24,16 @@ uint32_t class_x86_64_v3(uint32_t mode, const uint32_t *const *a, const uint32_t
     auto high = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a[Bits == 64 ? 1 : 0] + lane));
     auto classes = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + lane));
     if constexpr (Bits == 16) {
-      high = _mm256_srl_epi32(high, _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0));
+      high =
+          _mm256_srl_epi32(high, _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0));
       high = _mm256_and_si256(high, _mm256_set1_epi32(65535));
-      classes = _mm256_srl_epi32(classes, _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_B ? 16 : 0));
+      classes = _mm256_srl_epi32(classes,
+                                 _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0));
     }
-    high = _mm256_and_si256(high,
-                            _mm256_set1_epi32(int(mode & RJ_ARITH_ALU_ABS_A ? ~sign : UINT32_MAX)));
-    high = _mm256_xor_si256(high, _mm256_set1_epi32(int(mode & RJ_ARITH_ALU_NEG_A ? sign : 0)));
+    high = _mm256_and_si256(
+        high, _mm256_set1_epi32(int(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? ~sign : UINT32_MAX)));
+    high = _mm256_xor_si256(high,
+                            _mm256_set1_epi32(int(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? sign : 0)));
     auto exponent =
         _mm256_and_si256(_mm256_srli_epi32(high, fraction_bits), _mm256_set1_epi32(exponent_mask));
     auto fraction = _mm256_and_si256(high, _mm256_set1_epi32((1u << fraction_bits) - 1));

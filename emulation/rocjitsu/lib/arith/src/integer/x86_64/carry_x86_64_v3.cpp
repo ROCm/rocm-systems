@@ -56,7 +56,7 @@ uint32_t carry_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
       }
     }
     output_carry |= uint32_t(_mm256_movemask_ps(_mm256_castsi256_ps(co))) << lane;
-    if (mode & RJ_ARITH_ALU_CLAMP) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       auto limit = _mm256_set1_epi32(Op == CarryOp::Add ? -1 : 0);
       result = _mm256_blendv_epi8(result, limit, co);
     }

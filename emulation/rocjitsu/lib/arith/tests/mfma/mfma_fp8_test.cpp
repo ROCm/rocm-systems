@@ -16,7 +16,7 @@
 
 namespace {
 using namespace rocjitsu::arith::test;
-using Entry = decltype(&rj_arith_v_mfma_f32_16x16x32_fp8_fp8_w64);
+using Entry = decltype(&rj_internal_arith_v_mfma_f32_16x16x32_fp8_fp8_w64);
 
 // Numeric decoder independent of the implementation's scalar/SIMD bit construction.
 float decode(uint8_t code, bool bf8, bool fnuz) {
@@ -99,7 +99,7 @@ template <int M, bool Bf8A, bool Bf8B, bool Fnuz> void arithmetic(Entry entry) {
       for (uint64_t semantics : semantics_modes()) {
         // gfx942's qualified exact cases have captured expectations in gfx942_exact_test.
         if constexpr (Fnuz) {
-          if (!controls && semantics != RJ_ARITH_SEMANTICS_LOOSE) {
+          if (!controls && semantics != RJ_INTERNAL_ARITH_SEMANTICS_LOOSE) {
             continue;
           }
         }
@@ -116,16 +116,17 @@ template <int M, bool Bf8A, bool Bf8B, bool Fnuz> void arithmetic(Entry entry) {
             d[reg] = storage[aliasing_offset + reg].data();
           }
           int status = entry(cpu | semantics, controls, d, a, b, c);
-          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-            ASSERT_EQ(status, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+          if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            ASSERT_EQ(status, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
             EXPECT_EQ(storage, input);
             continue;
           }
-          ASSERT_EQ(status, RJ_ARITH_SUCCESS);
+          ASSERT_EQ(status, RJ_INTERNAL_ARITH_SUCCESS);
           for (int reg = 0; reg < Outputs; ++reg) {
             for (int lane = 0; lane < 64; ++lane) {
-              expect_f32(d[reg][lane], expected[reg][lane], RJ_ARITH_SEMANTICS_LOOSE, /*atol=*/1e-5,
+              expect_f32(d[reg][lane], expected[reg][lane], RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
+                         /*atol=*/1e-5,
                          /*rtol=*/1e-5);
             }
           }
@@ -133,56 +134,57 @@ template <int M, bool Bf8A, bool Bf8B, bool Fnuz> void arithmetic(Entry entry) {
       }
     }
   }
-  EXPECT_EQ(entry(RJ_ARITH_SEMANTICS_LOOSE, 1ULL << 63, nullptr, nullptr, nullptr, nullptr),
-            RJ_ARITH_ERROR_INVALID_FLAGS);
+  EXPECT_EQ(
+      entry(RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 1ULL << 63, nullptr, nullptr, nullptr, nullptr),
+      RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
 }
 TEST(MfmaFp8, mfma_f32_16x16x32_fp8_fp8_w64) {
-  arithmetic<16, false, false, true>(rj_arith_v_mfma_f32_16x16x32_fp8_fp8_w64);
+  arithmetic<16, false, false, true>(rj_internal_arith_v_mfma_f32_16x16x32_fp8_fp8_w64);
 }
 TEST(MfmaFp8, mfma_f32_16x16x32_fp8_fp8_w64_gfx950) {
-  arithmetic<16, false, false, false>(rj_arith_v_mfma_f32_16x16x32_fp8_fp8_w64_gfx950);
+  arithmetic<16, false, false, false>(rj_internal_arith_v_mfma_f32_16x16x32_fp8_fp8_w64_gfx950);
 }
 TEST(MfmaFp8, mfma_f32_16x16x32_fp8_bf8_w64) {
-  arithmetic<16, false, true, true>(rj_arith_v_mfma_f32_16x16x32_fp8_bf8_w64);
+  arithmetic<16, false, true, true>(rj_internal_arith_v_mfma_f32_16x16x32_fp8_bf8_w64);
 }
 TEST(MfmaFp8, mfma_f32_16x16x32_fp8_bf8_w64_gfx950) {
-  arithmetic<16, false, true, false>(rj_arith_v_mfma_f32_16x16x32_fp8_bf8_w64_gfx950);
+  arithmetic<16, false, true, false>(rj_internal_arith_v_mfma_f32_16x16x32_fp8_bf8_w64_gfx950);
 }
 TEST(MfmaFp8, mfma_f32_16x16x32_bf8_fp8_w64) {
-  arithmetic<16, true, false, true>(rj_arith_v_mfma_f32_16x16x32_bf8_fp8_w64);
+  arithmetic<16, true, false, true>(rj_internal_arith_v_mfma_f32_16x16x32_bf8_fp8_w64);
 }
 TEST(MfmaFp8, mfma_f32_16x16x32_bf8_fp8_w64_gfx950) {
-  arithmetic<16, true, false, false>(rj_arith_v_mfma_f32_16x16x32_bf8_fp8_w64_gfx950);
+  arithmetic<16, true, false, false>(rj_internal_arith_v_mfma_f32_16x16x32_bf8_fp8_w64_gfx950);
 }
 TEST(MfmaFp8, mfma_f32_16x16x32_bf8_bf8_w64) {
-  arithmetic<16, true, true, true>(rj_arith_v_mfma_f32_16x16x32_bf8_bf8_w64);
+  arithmetic<16, true, true, true>(rj_internal_arith_v_mfma_f32_16x16x32_bf8_bf8_w64);
 }
 TEST(MfmaFp8, mfma_f32_16x16x32_bf8_bf8_w64_gfx950) {
-  arithmetic<16, true, true, false>(rj_arith_v_mfma_f32_16x16x32_bf8_bf8_w64_gfx950);
+  arithmetic<16, true, true, false>(rj_internal_arith_v_mfma_f32_16x16x32_bf8_bf8_w64_gfx950);
 }
 TEST(MfmaFp8, mfma_f32_32x32x16_fp8_fp8_w64) {
-  arithmetic<32, false, false, true>(rj_arith_v_mfma_f32_32x32x16_fp8_fp8_w64);
+  arithmetic<32, false, false, true>(rj_internal_arith_v_mfma_f32_32x32x16_fp8_fp8_w64);
 }
 TEST(MfmaFp8, mfma_f32_32x32x16_fp8_fp8_w64_gfx950) {
-  arithmetic<32, false, false, false>(rj_arith_v_mfma_f32_32x32x16_fp8_fp8_w64_gfx950);
+  arithmetic<32, false, false, false>(rj_internal_arith_v_mfma_f32_32x32x16_fp8_fp8_w64_gfx950);
 }
 TEST(MfmaFp8, mfma_f32_32x32x16_fp8_bf8_w64) {
-  arithmetic<32, false, true, true>(rj_arith_v_mfma_f32_32x32x16_fp8_bf8_w64);
+  arithmetic<32, false, true, true>(rj_internal_arith_v_mfma_f32_32x32x16_fp8_bf8_w64);
 }
 TEST(MfmaFp8, mfma_f32_32x32x16_fp8_bf8_w64_gfx950) {
-  arithmetic<32, false, true, false>(rj_arith_v_mfma_f32_32x32x16_fp8_bf8_w64_gfx950);
+  arithmetic<32, false, true, false>(rj_internal_arith_v_mfma_f32_32x32x16_fp8_bf8_w64_gfx950);
 }
 TEST(MfmaFp8, mfma_f32_32x32x16_bf8_fp8_w64) {
-  arithmetic<32, true, false, true>(rj_arith_v_mfma_f32_32x32x16_bf8_fp8_w64);
+  arithmetic<32, true, false, true>(rj_internal_arith_v_mfma_f32_32x32x16_bf8_fp8_w64);
 }
 TEST(MfmaFp8, mfma_f32_32x32x16_bf8_fp8_w64_gfx950) {
-  arithmetic<32, true, false, false>(rj_arith_v_mfma_f32_32x32x16_bf8_fp8_w64_gfx950);
+  arithmetic<32, true, false, false>(rj_internal_arith_v_mfma_f32_32x32x16_bf8_fp8_w64_gfx950);
 }
 TEST(MfmaFp8, mfma_f32_32x32x16_bf8_bf8_w64) {
-  arithmetic<32, true, true, true>(rj_arith_v_mfma_f32_32x32x16_bf8_bf8_w64);
+  arithmetic<32, true, true, true>(rj_internal_arith_v_mfma_f32_32x32x16_bf8_bf8_w64);
 }
 TEST(MfmaFp8, mfma_f32_32x32x16_bf8_bf8_w64_gfx950) {
-  arithmetic<32, true, true, false>(rj_arith_v_mfma_f32_32x32x16_bf8_bf8_w64_gfx950);
+  arithmetic<32, true, true, false>(rj_internal_arith_v_mfma_f32_32x32x16_bf8_bf8_w64_gfx950);
 }
 
 TEST(MfmaFp8, ExhaustiveByteDecodeAndSubnormalCFallback) {
@@ -193,10 +195,10 @@ TEST(MfmaFp8, ExhaustiveByteDecodeAndSubnormalCFallback) {
     bool bf8, fnuz;
   };
   const Variant variants[] = {
-      {rj_arith_v_mfma_f32_16x16x32_fp8_fp8_w64, false, true},
-      {rj_arith_v_mfma_f32_16x16x32_bf8_bf8_w64, true, true},
-      {rj_arith_v_mfma_f32_16x16x32_fp8_fp8_w64_gfx950, false, false},
-      {rj_arith_v_mfma_f32_16x16x32_bf8_bf8_w64_gfx950, true, false},
+      {rj_internal_arith_v_mfma_f32_16x16x32_fp8_fp8_w64, false, true},
+      {rj_internal_arith_v_mfma_f32_16x16x32_bf8_bf8_w64, true, true},
+      {rj_internal_arith_v_mfma_f32_16x16x32_fp8_fp8_w64_gfx950, false, false},
+      {rj_internal_arith_v_mfma_f32_16x16x32_bf8_bf8_w64_gfx950, true, false},
   };
   for (const Variant v : variants) {
     const uint8_t one_code = v.bf8 ? (v.fnuz ? 0x40 : 0x3c) : (v.fnuz ? 0x40 : 0x38);
@@ -231,11 +233,13 @@ TEST(MfmaFp8, ExhaustiveByteDecodeAndSubnormalCFallback) {
       for (uint64_t cpu : supported_cpu_levels()) {
         std::array<std::array<uint32_t, 64>, 4> out{};
         uint32_t *d_ptrs[] = {out[0].data(), out[1].data(), out[2].data(), out[3].data()};
-        ASSERT_EQ(v.entry(cpu | RJ_ARITH_SEMANTICS_LOOSE, 0, d_ptrs, a_ptrs, b_ptrs, c_ptrs),
-                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(
+            v.entry(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 0, d_ptrs, a_ptrs, b_ptrs, c_ptrs),
+            RJ_INTERNAL_ARITH_SUCCESS);
         for (int r = 0; r < 4; ++r) {
           for (int lane = 0; lane < 64; ++lane) {
-            expect_f32(out[r][lane], expected[r][lane], RJ_ARITH_SEMANTICS_LOOSE, /*atol=*/1e-5,
+            expect_f32(out[r][lane], expected[r][lane], RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
+                       /*atol=*/1e-5,
                        /*rtol=*/1e-5);
           }
         }
@@ -255,12 +259,13 @@ TEST(MfmaFp8, ExhaustiveByteDecodeAndSubnormalCFallback) {
       for (uint64_t cpu : supported_cpu_levels()) {
         std::array<std::array<uint32_t, 64>, 4> out{};
         uint32_t *d_ptrs[] = {out[0].data(), out[1].data(), out[2].data(), out[3].data()};
-        ASSERT_EQ(v.entry(cpu | RJ_ARITH_SEMANTICS_LOOSE, 0, d_ptrs, z_ptrs, z_ptrs, c_ptrs),
-                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(
+            v.entry(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 0, d_ptrs, z_ptrs, z_ptrs, c_ptrs),
+            RJ_INTERNAL_ARITH_SUCCESS);
         for (int reg = 0; reg < 4; ++reg) {
           for (int lane = 0; lane < 64; ++lane) {
             expect_f32(out[reg][lane], std::bit_cast<float>(c_buf[reg][lane]),
-                       RJ_ARITH_SEMANTICS_LOOSE,
+                       RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
                        /*atol=*/1e-37f, /*rtol=*/1e-5f);
           }
         }

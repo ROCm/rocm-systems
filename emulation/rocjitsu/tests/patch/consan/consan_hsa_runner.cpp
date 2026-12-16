@@ -218,6 +218,12 @@ int run(int argc, char **argv) {
       mode == "tensor_load_b32_padding" || mode == "tensor_load_b32_gather" ||
       mode == "tensor_store_b32_scatter" || mode == "tensor_load_b32_iterate" ||
       mode == "tensor_store_b32_iterate" || tensor_iterate_alias;
+  const bool wrong_token = mode == "publication_wrong_token";
+  const bool upper_exec = mode == "publication_upper_exec";
+  const bool two_tokens = wrong_token || upper_exec;
+  const bool publication = mode == "publication" || mode == "publication_no_release" ||
+                           mode == "publication_earlier_ds_wait" || two_tokens;
+  const bool pipeline = mode.starts_with("tensor_pipeline_");
   const bool tensor_extent = mode == "tensor_load_b32_extent";
   const bool tensor_multi = mode == "tensor_load_multi";
   const bool tensor_two_writers = mode == "tensor_load_b32_two_writers";
@@ -253,7 +259,7 @@ int run(int argc, char **argv) {
                                                                                                : 0;
   if (!uniform_subword && !flat_width && !flat_half && !atomic_wide && !atomic_cas && !defined &&
       !synchronized && !grouped && wide_width == 0 && !d16 && !transpose_bits && !direct_lds &&
-      !async_transfer && !tensor_width && mode != "observe") {
+      !async_transfer && !tensor_width && !pipeline && !publication && mode != "observe") {
     return 3;
   }
   std::string_view target = "gfx1100";
@@ -310,18 +316,25 @@ int run(int argc, char **argv) {
       threads > 1024 || workgroups == 0 || workgroups > 32 || dynamic_group_bytes > 65536) {
     return 3;
   }
+  if (publication && (launches != 1 || workgroups != 1 || threads != wave_size * 2 ||
+                      !rocjitsu::consan::supports_publication(profile->id, wave_size)))
+    return 3;
+  if (upper_exec && (target != "gfx1201" || wave_size != 64))
+    return 3;
   if (direct_lds && (threads != 128 || wave_size != 64 || workgroups != 1))
     return 3;
-  if ((async_transfer || tensor_width) &&
-      (target != "gfx1250" || threads != 64 || wave_size != 32 || workgroups != 1))
+  if ((async_transfer || tensor_width || pipeline) &&
+      (target != "gfx1250" || threads != (pipeline ? 96u : 64u) || wave_size != 32 ||
+       workgroups != 1))
     return 3;
   const uint32_t transfer_words = async_transfer ? 256u : (target == "gfx942" ? 64u : 320u);
   const uint32_t wave_count = (threads + wave_size - 1) / wave_size;
   const uint32_t tensor_state_word = tensor_two_writers ? 128u : 8u;
   const uint32_t output_words =
-      tensor_iterate_alias             ? kTensorAliasGlobalIncrementWords + 2
+      publication                      ? 7
+      : tensor_iterate_alias           ? kTensorAliasGlobalIncrementWords + 2
       : tensor_layout                  ? 80
-      : tensor_width                   ? tensor_state_word + threads
+      : (tensor_width || pipeline)     ? tensor_state_word + threads
       : (async_transfer || direct_lds) ? 2 * transfer_words + threads
       : uniform_subword                ? 4u
       : transpose_bits                 ? 4u * threads * workgroups
@@ -388,6 +401,7 @@ int run(int argc, char **argv) {
   hsa_signal_t barrier_signal{};
   hsa_signal_value_t barrier_completion = 1;
   void *arguments = nullptr, *output = nullptr;
+  void *counter = nullptr;
   int result = 0;
   uint32_t completed = 0;
   size_t output_allocation_bytes = 0;
@@ -460,6 +474,12 @@ int run(int argc, char **argv) {
       output_allocation_bytes = output_info.sizeInBytes;
     }
   }
+  if (result == 0 && publication &&
+      (!require(
+           hsa_amd_memory_pool_allocate(pool, (two_tokens ? 2 : 1) * sizeof(uint32_t), 0, &counter),
+           "counter allocation") ||
+       !require(hsa_amd_agents_allow_access(1, &hardware.gpu, nullptr, counter), "counter access")))
+    result = 20;
   if (result == 0 && profiling) {
     profiling_status = hsa_amd_profiling_set_profiler_enabled(queue, 1);
     if (profiling_status == HSA_STATUS_SUCCESS) {
@@ -494,6 +514,29 @@ int run(int argc, char **argv) {
     std::memcpy(static_cast<uint8_t *>(arguments) + 4, &wave_count, 4);
     std::memcpy(static_cast<uint8_t *>(arguments) + 8, &output, 8);
     std::memset(output, 0, output_bytes);
+    if (publication) {
+      // Only this launch accesses the private allocations, from initialization
+      // through the completion wait. Each allocation has one virtual mapping.
+      if (setenv("RJ_CONSAN_PUBLICATION_ISOLATION", "exclusive-unaliased-dispatch", 1) != 0) {
+        result = 20;
+        break;
+      }
+      *static_cast<uint32_t *>(counter) = 0;
+      if (two_tokens) {
+        if (reinterpret_cast<uintptr_t>(counter) % 8) {
+          result = 20;
+          break;
+        }
+        static_cast<uint32_t *>(counter)[1] = wrong_token ? 1 : 0;
+      }
+      std::memcpy(arguments, &counter, sizeof(counter));
+      std::memset(output, 0xff, output_bytes);
+    }
+    if (pipeline) {
+      auto *words = static_cast<uint32_t *>(output);
+      words[0] = 0x1250d001;
+      words[1] = words[2] = words[3] = 0xcccccccc;
+    }
     if (tensor_width) {
       auto *words = static_cast<uint32_t *>(output);
       if (tensor_layout) {
@@ -616,6 +659,44 @@ int run(int argc, char **argv) {
     std::memcpy(last_output.data(), output, output_bytes);
     std::cout << "launch=" << index + 1 << " input=" << input << " output=" << last_output[0] << ','
               << last_output[1] << '\n';
+    if (publication) {
+      const uint32_t *counter_words = static_cast<const uint32_t *>(counter);
+      const uint32_t total = counter_words[0];
+      std::cout << "counter_address=" << reinterpret_cast<uintptr_t>(counter)
+                << " counter=" << total << " sum=" << last_output[2] << '\n';
+      const bool valid_counter = wrong_token
+                                     ? total == 1 && counter_words[1] == 2 && last_output[0] == 0
+                                     : total == 2 && (!upper_exec || counter_words[1] == 2);
+      if (!valid_counter || last_output[0] > 1 || last_output[1] != 1 - last_output[0] ||
+          ((mode == "publication" || upper_exec) && last_output[2] != 20 + wave_size) ||
+          last_output[3] != 0x12500001 || last_output[4] != 0x12500001 || last_output[5] != 1 ||
+          last_output[6] != 1)
+        result = 23;
+    }
+    if (pipeline) {
+      const bool no_a = mode == "tensor_pipeline_no_a";
+      const bool no_b = mode == "tensor_pipeline_no_b";
+      const bool loop = mode == "tensor_pipeline_loop";
+      const uint32_t payload = last_output[0] + 7;
+      if (last_output[0] != 0x1250d001 || last_output[3] != 0xcccccccc ||
+          (!no_a && last_output[2] != payload) ||
+          (!no_b && last_output[1] != (loop ? 0x1250cafe : last_output[2]))) {
+        std::cerr << mode << " pipeline payload mismatch\n";
+        result = 23;
+      }
+      const uint32_t exec = mode == "tensor_pipeline_full"      ? ~0u
+                            : mode == "tensor_pipeline_partial" ? 0x81000009u
+                                                                : 0;
+      for (uint32_t tid = 0; tid < threads; ++tid) {
+        const uint32_t checkpoints = 2u - no_a - no_b + (tid / wave_size != 1);
+        const uint32_t update = 0x81000009u + ((exec >> (tid % wave_size)) & 1);
+        if (last_output[8 + tid] != 0x1250c000u + tid + checkpoints * update) {
+          std::cerr << mode << " pipeline state mismatch at thread " << tid << '\n';
+          result = 23;
+          break;
+        }
+      }
+    }
     if (tensor_width) {
       const uint32_t mask = tensor_width == 1 ? 0xffu : tensor_width == 2 ? 0xffffu : ~0u;
       if (tensor_layout) {
@@ -847,6 +928,8 @@ int run(int argc, char **argv) {
       result == 0) {
     result = 22;
   }
+  if (counter && !require(hsa_amd_memory_pool_free(counter), "counter cleanup") && result == 0)
+    result = 22;
   if (output && !require(hsa_amd_memory_pool_free(output), "output cleanup") && result == 0) {
     result = 22;
   }

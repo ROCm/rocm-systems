@@ -313,5 +313,24 @@ class BuildWheelTests(unittest.TestCase):
         self.assertIn("make-package", commands)
 
 
+class UpgradeSetuptoolsTests(unittest.TestCase):
+    def _run(self, package_manager):
+        cfg = SimpleNamespace(
+            package_manager=package_manager, retries=1, log_dir=Path("/tmp"), refresh_apt=False
+        )
+        names = []
+        with mock.patch.object(
+            rab, "run_command", lambda cmd, *, name, **_kw: names.append(name)
+        ), mock.patch.object(rab, "is_externally_managed", return_value=False):
+            rab.upgrade_setuptools(cfg)
+        return names
+
+    def test_zypper_updates_libexpat_before_pip(self):
+        self.assertEqual(self._run("zypper"), ["zypper-update-libexpat", "pip-upgrade"])
+
+    def test_other_managers_skip_libexpat_update(self):
+        self.assertEqual(self._run("dnf"), ["pip-upgrade"])
+
+
 if __name__ == "__main__":
     unittest.main()

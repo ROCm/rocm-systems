@@ -3054,6 +3054,11 @@
           "test_filter": "DdaAlltoAllInPlaceMPI.OffsetsStayOnDda"
         },
         {
+          "name": "DdaAlltoAllInPlace_LL128UpTo64MiBKeepsData_8rank",
+          "description": "AlltoAll at 24, 32 and 64 MiB total takes DDA LL128 on the gfx1250 SPX table with exact data (8 ranks)",
+          "test_filter": "DdaAlltoAllInPlaceMPI.LL128UpTo64MiBKeepsData"
+        },
+        {
           "name": "DdaAlltoAllPeerColumns_ColumnsServeSeveralPeers_8rank",
           "description": "AlltoAll LL128 with RCCL_DDA_FABRIC_MAXBLOCKS=2, so each block column serves several peers, with exact data (8 ranks)",
           "test_filter": "DdaAlltoAllPeerColumnsMPI.ColumnsServeSeveralPeers"

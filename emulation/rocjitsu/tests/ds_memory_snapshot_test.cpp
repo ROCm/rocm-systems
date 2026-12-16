@@ -167,6 +167,7 @@ struct StoreTarget {
   rocjitsu::IsaFamily arch;
   std::array<uint32_t, 2> wave_sizes;
   std::array<uint16_t, 4> opcodes;
+  std::array<uint16_t, 4> subword_opcodes;
   std::array<uint32_t, 2> (*encode)(uint16_t, uint8_t, uint8_t);
   std::optional<uint16_t> addtid_opcode;
 };
@@ -176,60 +177,80 @@ constexpr std::array kStoreTargets = {
         rocjitsu::IsaFamily::Cdna1,
         {64, 0},
         {cdna1::kDsWriteB32Ds, cdna1::kDsWriteB64Ds, cdna1::kDsWriteB96Ds, cdna1::kDsWriteB128Ds},
+        {cdna1::kDsWriteB8Ds, cdna1::kDsWriteB16Ds, cdna1::kDsWriteB8D16HiDs,
+         cdna1::kDsWriteB16D16HiDs},
         encode_store<cdna1::DsBuilderFields, cdna1::build_ds>,
         cdna1::kDsWriteAddtidB32Ds},
     StoreTarget{
         rocjitsu::IsaFamily::Cdna2,
         {64, 0},
         {cdna2::kDsWriteB32Ds, cdna2::kDsWriteB64Ds, cdna2::kDsWriteB96Ds, cdna2::kDsWriteB128Ds},
+        {cdna2::kDsWriteB8Ds, cdna2::kDsWriteB16Ds, cdna2::kDsWriteB8D16HiDs,
+         cdna2::kDsWriteB16D16HiDs},
         encode_store<cdna2::DsBuilderFields, cdna2::build_ds>,
         cdna2::kDsWriteAddtidB32Ds},
     StoreTarget{
         rocjitsu::IsaFamily::Cdna3,
         {64, 0},
         {cdna3::kDsWriteB32Ds, cdna3::kDsWriteB64Ds, cdna3::kDsWriteB96Ds, cdna3::kDsWriteB128Ds},
+        {cdna3::kDsWriteB8Ds, cdna3::kDsWriteB16Ds, cdna3::kDsWriteB8D16HiDs,
+         cdna3::kDsWriteB16D16HiDs},
         encode_store<cdna3::DsBuilderFields, cdna3::build_ds>,
         cdna3::kDsWriteAddtidB32Ds},
     StoreTarget{
         rocjitsu::IsaFamily::Cdna4,
         {64, 0},
         {cdna4::kDsWriteB32Ds, cdna4::kDsWriteB64Ds, cdna4::kDsWriteB96Ds, cdna4::kDsWriteB128Ds},
+        {cdna4::kDsWriteB8Ds, cdna4::kDsWriteB16Ds, cdna4::kDsWriteB8D16HiDs,
+         cdna4::kDsWriteB16D16HiDs},
         encode_store<cdna4::DsBuilderFields, cdna4::build_ds>,
         cdna4::kDsWriteAddtidB32Ds},
     StoreTarget{rocjitsu::IsaFamily::Cdna5,
                 {32, 0},
                 {cdna5::kDsStoreB32Vds, cdna5::kDsStoreB64Vds, cdna5::kDsStoreB96Vds,
                  cdna5::kDsStoreB128Vds},
+                {cdna5::kDsStoreB8Vds, cdna5::kDsStoreB16Vds, cdna5::kDsStoreB8D16HiVds,
+                 cdna5::kDsStoreB16D16HiVds},
                 encode_store<cdna5::VdsBuilderFields, cdna5::build_vds>,
                 std::nullopt},
     StoreTarget{
         rocjitsu::IsaFamily::Rdna1,
         {32, 64},
         {rdna1::kDsWriteB32Ds, rdna1::kDsWriteB64Ds, rdna1::kDsWriteB96Ds, rdna1::kDsWriteB128Ds},
+        {rdna1::kDsWriteB8Ds, rdna1::kDsWriteB16Ds, rdna1::kDsWriteB8D16HiDs,
+         rdna1::kDsWriteB16D16HiDs},
         encode_store<rdna1::DsBuilderFields, rdna1::build_ds>,
         rdna1::kDsWriteAddtidB32Ds},
     StoreTarget{
         rocjitsu::IsaFamily::Rdna2,
         {32, 64},
         {rdna2::kDsWriteB32Ds, rdna2::kDsWriteB64Ds, rdna2::kDsWriteB96Ds, rdna2::kDsWriteB128Ds},
+        {rdna2::kDsWriteB8Ds, rdna2::kDsWriteB16Ds, rdna2::kDsWriteB8D16HiDs,
+         rdna2::kDsWriteB16D16HiDs},
         encode_store<rdna2::DsBuilderFields, rdna2::build_ds>,
         rdna2::kDsWriteAddtidB32Ds},
     StoreTarget{
         rocjitsu::IsaFamily::Rdna3,
         {32, 64},
         {rdna3::kDsStoreB32Ds, rdna3::kDsStoreB64Ds, rdna3::kDsStoreB96Ds, rdna3::kDsStoreB128Ds},
+        {rdna3::kDsStoreB8Ds, rdna3::kDsStoreB16Ds, rdna3::kDsStoreB8D16HiDs,
+         rdna3::kDsStoreB16D16HiDs},
         encode_store<rdna3::DsBuilderFields, rdna3::build_ds>,
         rdna3::kDsStoreAddtidB32Ds},
     StoreTarget{rocjitsu::IsaFamily::Rdna3_5,
                 {32, 64},
                 {rdna3_5::kDsStoreB32Ds, rdna3_5::kDsStoreB64Ds, rdna3_5::kDsStoreB96Ds,
                  rdna3_5::kDsStoreB128Ds},
+                {rdna3_5::kDsStoreB8Ds, rdna3_5::kDsStoreB16Ds, rdna3_5::kDsStoreB8D16HiDs,
+                 rdna3_5::kDsStoreB16D16HiDs},
                 encode_store<rdna3_5::DsBuilderFields, rdna3_5::build_ds>,
                 rdna3_5::kDsStoreAddtidB32Ds},
     StoreTarget{rocjitsu::IsaFamily::Rdna4,
                 {32, 64},
                 {rdna4::kDsStoreB32Vds, rdna4::kDsStoreB64Vds, rdna4::kDsStoreB96Vds,
                  rdna4::kDsStoreB128Vds},
+                {rdna4::kDsStoreB8Vds, rdna4::kDsStoreB16Vds, rdna4::kDsStoreB8D16HiVds,
+                 rdna4::kDsStoreB16D16HiVds},
                 encode_store<rdna4::VdsBuilderFields, rdna4::build_vds>,
                 rdna4::kDsStoreAddtidB32Vds},
 };
@@ -526,6 +547,38 @@ TEST(DsMemorySnapshot, Cdna4DualOffsetsRespectAllocationAndCoincidentAddresses) 
   EXPECT_EQ(fx.wf->lds().read32(1020), 29u);
   EXPECT_EQ(fx.cu->read_vgpr(base + 4, 0), 17u);
   EXPECT_EQ(fx.cu->read_vgpr(base + 5, 0), 17u);
+}
+
+TEST(DsMemorySnapshot, Cdna5BankedAddressesWrapBeforeRelocation) {
+  SnapshotFixture fx(32, rocjitsu::IsaFamily::Cdna5);
+  ASSERT_NE(fx.wf, nullptr);
+  fx.wf->set_lds_base(128);
+  fx.wf->set_vgpr_msb_mode(1); // SRC0 selects v256-v511.
+  const auto words = cdna5::build_vds(
+      cdna5::kDsLoadB32Vds, {.offset0 = kOffset & 0xff, .offset1 = kOffset >> 8, .addr = 1});
+  for (uint32_t lane = 0; lane < 32; ++lane) {
+    fx.cu->write_vgpr(fx.wf->vgpr_alloc().base + 257, lane, 4u * lane - 64u - kOffset);
+  }
+  for (bool observed : {false, true}) {
+    fx.cu->set_plugin_group(observed ? fx.group : nullptr);
+    for (uint32_t exec : {0u, 0x80010001u, UINT32_MAX}) {
+      fx.wf->set_exec(exec);
+      fx.observer->callbacks.clear();
+      auto inst = fx.issue_encoded(words);
+      ASSERT_NE(inst, nullptr);
+      const auto *state = inst->data_as<VectorMemState>();
+      ASSERT_NE(state, nullptr);
+      for (uint32_t lane = 0; lane < 32; ++lane) {
+        const uint64_t address = 128u + uint64_t{4u * lane - 64u};
+        EXPECT_EQ(state->per_lane_addr[lane], (exec & (1u << lane)) ? address : 0u);
+      }
+      std::vector<ReadCallback> expected;
+      if (observed && exec) {
+        expected.emplace_back(257, exec, ExecutionPlugin::kFullByteMask);
+      }
+      EXPECT_EQ(fx.observer->callbacks, expected);
+    }
+  }
 }
 
 TEST(DsMemorySnapshot, DsOffsetsWrapBeforeRelocation) {
@@ -1040,12 +1093,104 @@ TEST(DsMemorySnapshot, OutstandingLogicalZeroPayloadSurvivesLaterIssue) {
       const auto addresses = first->data_as<VectorMemState>()->per_lane_addr;
       EXPECT_TRUE(std::ranges::all_of(payload, [](uint8_t byte) { return byte == 0; }));
       fx.seed();
-      auto second = fx.issue_encoded(words);
-      ASSERT_NE(second, nullptr);
-      EXPECT_NE(second->data_as<VectorMemState>()->store_data, payload);
+      const uint64_t full = fx.wf->exec();
+      fx.wf->set_lds_base(1024);
+      fx.cu->write_vgpr(fx.wf->vgpr_alloc().base, wave_size - 1, 0u - kOffset);
+      for (uint64_t mask : {full, full >> (wave_size / 2), full & uint64_t{0x8000000180000001}}) {
+        fx.wf->set_exec(mask);
+        auto second = fx.issue_encoded(words);
+        ASSERT_NE(second, nullptr);
+        const auto *state = second->data_as<VectorMemState>();
+        ASSERT_NE(state, nullptr);
+        EXPECT_NE(state->store_data, payload);
+        for (uint32_t lane = 0; lane < wave_size; ++lane) {
+          const uint32_t relative =
+              lane + 1 == wave_size ? 0u : SnapshotFixture::word(0, lane) + kOffset;
+          const uint64_t address = uint64_t{fx.wf->lds_base()} + relative;
+          EXPECT_EQ(state->per_lane_addr[lane], (mask & (uint64_t{1} << lane)) ? address : 0u);
+        }
+      }
       EXPECT_EQ(first->data_as<VectorMemState>()->store_data, payload);
       EXPECT_EQ(first->data_as<VectorMemState>()->per_lane_addr, addresses);
     }
+  }
+}
+
+TEST(DsMemorySnapshot, SubwordStoresPreservePayloadAndPerLaneObservations) {
+  constexpr uint8_t address = 3, data = 11;
+  constexpr uint8_t masks[] = {0x1, 0x3, 0x4, 0xc};
+  for (const auto &target : kStoreTargets) {
+    for (uint32_t width : target.wave_sizes) {
+      if (!width) {
+        continue;
+      }
+      SnapshotFixture fx(width, target.arch, 256);
+      ASSERT_NE(fx.wf, nullptr);
+      for (uint32_t lane = 0; lane < width; ++lane) {
+        fx.cu->write_vgpr(fx.wf->vgpr_alloc().base + data, lane, SnapshotFixture::word(data, lane));
+      }
+      for (bool observed : {false, true}) {
+        fx.cu->set_plugin_group(observed ? fx.group : nullptr);
+        for (size_t i = 0; i < target.subword_opcodes.size(); ++i) {
+          const auto words = target.encode(target.subword_opcodes[i], data, address);
+          const unsigned bytes = i % 2 + 1;
+          const unsigned shift = i < 2 ? 0 : 16;
+          for (uint64_t exec :
+               {uint64_t{0}, uint64_t{0x8001000180010001}, uint64_t{UINT32_MAX}, ~uint64_t{0}}) {
+            exec &= width == 32 ? UINT32_MAX : UINT64_MAX;
+            SCOPED_TRACE(testing::Message() << target.arch << " width=" << width << " exec=" << exec
+                                            << " observed=" << observed << " mask=" << +masks[i]);
+            fx.wf->set_exec(exec);
+            fx.observer->callbacks.clear();
+            auto inst = fx.issue_encoded(words);
+            ASSERT_NE(inst, nullptr);
+            const auto *state = inst->data_as<VectorMemState>();
+            ASSERT_NE(state, nullptr);
+            ASSERT_EQ(state->store_data.size(), width * bytes);
+            std::vector<ReadCallback> expected;
+            if (observed && exec) {
+              expected.emplace_back(address, exec, ExecutionPlugin::kFullByteMask);
+            }
+            for (uint32_t lane = 0; lane < width; ++lane) {
+              const auto bit = uint64_t{1} << lane;
+              const uint32_t word = exec & bit ? SnapshotFixture::word(data, lane) : 0;
+              uint32_t actual = 0;
+              std::memcpy(&actual, state->store_data.data() + lane * bytes, bytes);
+              EXPECT_EQ(actual, (word >> shift) & (bytes == 1 ? 0xffu : 0xffffu));
+              if (observed && (exec & bit)) {
+                expected.emplace_back(data, bit, masks[i]);
+              }
+            }
+            EXPECT_EQ(fx.observer->callbacks, expected);
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST(DsMemorySnapshot, BankedSubwordStoreCannotReadTheNextWave) {
+  SnapshotFixture fx(32, rocjitsu::IsaFamily::Cdna5, 256, 2);
+  ASSERT_NE(fx.wf, nullptr);
+  auto *neighbor = fx.cu->dispatch_wf(1, 0, 104, 256, 32);
+  ASSERT_NE(neighbor, nullptr);
+  ASSERT_EQ(neighbor->vgpr_alloc().base, fx.wf->vgpr_alloc().base + 256);
+  fx.cu->write_vgpr(neighbor->vgpr_alloc().base, 31, 0xaabbccdd);
+  fx.wf->set_vgpr_msb_mode(1u << 2); // SRC1 selects v256.
+  fx.wf->set_exec(UINT32_MAX);
+  for (bool observed : {false, true}) {
+    fx.cu->set_plugin_group(observed ? fx.group : nullptr);
+    fx.observer->callbacks.clear();
+    auto inst = fx.issue_encoded(cdna5::build_vds(cdna5::kDsStoreB16Vds, {.addr = 7, .data0 = 0}));
+    ASSERT_NE(inst, nullptr);
+    const auto *state = inst->data_as<VectorMemState>();
+    ASSERT_NE(state, nullptr);
+    EXPECT_EQ(state->store_data, std::vector<uint8_t>(32 * 2));
+    std::vector<ReadCallback> expected;
+    if (observed) {
+      expected.emplace_back(7, UINT32_MAX, ExecutionPlugin::kFullByteMask);
+    }
+    EXPECT_EQ(fx.observer->callbacks, expected);
   }
 }
 

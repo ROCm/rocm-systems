@@ -25,6 +25,7 @@ set(_MICRO_DDA_DEFS
   DDA_ALLTOALL_IPC_CC_PATH="${_MICRO_DDA_DIR}/alltoall/dda_alltoall_ipc.cu.cpp"
   DDA_BROADCAST_FABRIC_LL_CC_PATH="${_MICRO_DDA_DIR}/broadcast/dda_broadcast_fabric_ll.cu.cpp"
   DDA_BROADCAST_FABRIC_LL128_CC_PATH="${_MICRO_DDA_DIR}/broadcast/dda_broadcast_fabric_ll128.cu.cpp"
+  DDA_BROADCAST_IPC_CC_PATH="${_MICRO_DDA_DIR}/broadcast/dda_broadcast_ipc.cu.cpp"
   DDA_IPC_GPU_BARRIER_CU_PATH="${_MICRO_DDA_DIR}/ipc/ipc_gpu_barrier.cu.cpp"
   DDA_IPC_INIT_CU_PATH="${_MICRO_DDA_DIR}/ipc/ipc_init.cu.cpp"
   DDA_IPC_MEM_HANDLER_CC_PATH="${_MICRO_DDA_DIR}/ipc/ipc_mem_handler.cc"
@@ -75,9 +76,14 @@ rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllGatherFabricLl128 all_gather/
     ${_MICRO_DDA_COLL_SOURCES}
     ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc)
 
+# The IPC launcher tests with the shipped launch rules link the arch tables.
+set(_MICRO_DDA_ARCH_TABLE_SOURCES
+  ${RCCL_HOST_HIPIFY_DIR}/src/rccl_arch_thresholds.cc
+  ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc)
+
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllGatherIpc all_gather/dda-all-gather-ipc-test.cc
   KERNELS
-  SOURCES ${_MICRO_DDA_COLL_SOURCES})
+  SOURCES ${_MICRO_DDA_COLL_SOURCES} ${_MICRO_DDA_ARCH_TABLE_SOURCES})
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaAllReduceFabric all_reduce/dda-all-reduce-fabric-test.cc
   KERNELS
@@ -119,6 +125,10 @@ rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaBroadcastFabricLl broadcast/dda-
   KERNELS
   SOURCES ${_MICRO_DDA_COLL_SOURCES})
 
+rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaBroadcastIpc broadcast/dda-broadcast-ipc-test.cc
+  KERNELS
+  SOURCES ${_MICRO_DDA_COLL_SOURCES} ${_MICRO_DDA_ARCH_TABLE_SOURCES})
+
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaBroadcastFabricLl128 broadcast/dda-broadcast-fabric-ll128-test.cc
   KERNELS
   SOURCES
@@ -143,7 +153,7 @@ rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaReduceScatterFabricLl128
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaReduceScatterIpc reduce_scatter/dda-reduce-scatter-ipc-test.cc
   KERNELS
-  SOURCES ${_MICRO_DDA_COLL_SOURCES})
+  SOURCES ${_MICRO_DDA_COLL_SOURCES} ${_MICRO_DDA_ARCH_TABLE_SOURCES})
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaFabricGpuBarrier fabric/fabric-gpu-barrier-test.cc
   SOURCES
