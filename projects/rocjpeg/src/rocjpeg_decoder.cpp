@@ -942,13 +942,28 @@ RocJpegStatus RocJpegDecoder::CheckKernelDestinations() {
                 info.agentOwner.handle == agent.handle) {
                 continue;
             }
-            // A successful query that lists no agents means that no agent can access the memory.
+            // Only memory that another GPU owns is checked.
+            hsa_device_type_t owner_type = HSA_DEVICE_TYPE_CPU;
+            if (hsa_agent_get_info(info.agentOwner, HSA_AGENT_INFO_DEVICE, &owner_type) != HSA_STATUS_SUCCESS ||
+                owner_type != HSA_DEVICE_TYPE_GPU) {
+                continue;
+            }
+            // Without the list of agents that can access the memory, the channel cannot be checked, and a kernel that
+            // writes it could fault the GPU, so the decode fails instead. The query above, without the list, succeeded,
+            // so a failure here is most likely the runtime failing to allocate the list.
             uint32_t num_agents = 0;
             hsa_agent_t *agents = nullptr;
-            bool writable = hsa_amd_pointer_info(channel, &info, malloc, &num_agents, &agents) != HSA_STATUS_SUCCESS ||
-                            std::any_of(agents, agents + num_agents, [agent](const hsa_agent_t &accessible_agent) {
-                                return accessible_agent.handle == agent.handle;
-                            });
+            const hsa_status_t list_status = hsa_amd_pointer_info(channel, &info, malloc, &num_agents, &agents);
+            if (list_status != HSA_STATUS_SUCCESS) {
+                free(agents);
+                ErrorLog(g_rocjpeg_logger, "Failed to find which devices can access destination channel " + ROCJPEG_TOSTR(c) +
+                                           ", hsa_amd_pointer_info returned " + ROCJPEG_TOSTR(static_cast<int>(list_status)));
+                return list_status == HSA_STATUS_ERROR_OUT_OF_RESOURCES ? ROCJPEG_STATUS_OUTOF_MEMORY : ROCJPEG_STATUS_RUNTIME_ERROR;
+            }
+            // A successful query that lists no agents means that no agent can access the memory.
+            bool writable = std::any_of(agents, agents + num_agents, [agent](const hsa_agent_t &accessible_agent) {
+                return accessible_agent.handle == agent.handle;
+            });
             free(agents);
             // Memory that the runtime maps with its virtual memory functions can be mapped read-only for device_id_.
             hsa_access_permission_t permissions = HSA_ACCESS_PERMISSION_RW;
@@ -957,9 +972,7 @@ RocJpegStatus RocJpegDecoder::CheckKernelDestinations() {
                 (permissions & HSA_ACCESS_PERMISSION_WO) == 0) {
                 writable = false;
             }
-            hsa_device_type_t owner_type = HSA_DEVICE_TYPE_CPU;
-            if (writable || hsa_agent_get_info(info.agentOwner, HSA_AGENT_INFO_DEVICE, &owner_type) != HSA_STATUS_SUCCESS ||
-                owner_type != HSA_DEVICE_TYPE_GPU) {
+            if (writable) {
                 continue;
             }
             // Name the device for the log, unless the application has a HIP error that it has not read yet, which a HIP

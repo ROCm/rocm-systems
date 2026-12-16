@@ -281,8 +281,9 @@ private:
    /**
     * @brief Checks that device_id_ can write the destination channels recorded for the current group.
     * @return ROCJPEG_STATUS_INVALID_PARAMETER if a recorded channel is in device memory of another device that the
-    *         runtime reports device_id_ cannot write, ROCJPEG_STATUS_SUCCESS otherwise, including for memory that is
-    *         not checked.
+    *         runtime reports device_id_ cannot write; ROCJPEG_STATUS_OUTOF_MEMORY, or ROCJPEG_STATUS_RUNTIME_ERROR, if
+    *         the runtime cannot list the devices that can access such a channel because it ran out of memory, or for
+    *         another reason; ROCJPEG_STATUS_SUCCESS otherwise, including for memory that is not checked.
     */
    RocJpegStatus CheckKernelDestinations();
 
