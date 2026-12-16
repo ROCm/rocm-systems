@@ -5625,15 +5625,14 @@ amdsmi_status_t amdsmi_get_gpu_partition_metrics_info(amdsmi_processor_handle pr
  *  @details Given a device handle @p processor_handle, @p pm_metrics pointer,
  *  and @p num_of_metrics pointer,
  *  this function will write the pm metrics name value pair
- *  to the array at @p pm_metrics and the number of metrics retrieved to @p num_of_metrics
- *  Note: the library allocated memory for pm_metrics, and user must call
- *  free(pm_metrics) to free it after use.
+ *  to the array at @p pm_metrics and the number of metrics retrieved to @p num_of_metrics.
  *
  *  @param[in] processor_handle a processor handle
  *
- *  @param[out] pm_metrics A pointer to an array to hold multiple PM metrics. On success,
- *  the library will allocate memory of pm_metrics and write metrics to this array.
- *  The caller must free this memory after usage to avoid memory leak.
+ *  @param[out] pm_metrics On success, receives a library-allocated array of
+ *  @p num_of_metrics PM metrics, which the caller releases with free(). Left unchanged
+ *  on failure. Must not be NULL when @p num_of_metrics is not NULL, or the function
+ *  returns ::AMDSMI_STATUS_INVAL.
  *
  *  @param[out] num_of_metrics a pointer to uint32_t to which the number of metrics
  *  retrieved is written, or 0 on failure. If this parameter is NULL, this function
@@ -5662,17 +5661,16 @@ amdsmi_status_t amdsmi_get_gpu_pm_metrics_info(amdsmi_processor_handle processor
  *  @details Given a device handle @p processor_handle, @p reg_type, @p reg_metrics pointer,
  *  and @p num_of_metrics pointer,
  *  this function will write the register metrics name value pair
- *  to the array at @p reg_metrics and the number of metrics retrieved to @p num_of_metrics
- *  Note: the library allocated memory for reg_metrics, and user must call
- *  free(reg_metrics) to free it after use.
+ *  to the array at @p reg_metrics and the number of metrics retrieved to @p num_of_metrics.
  *
  *  @param[in] processor_handle a processor handle
  *
  *  @param[in] reg_type The register type
  *
- *  @param[out] reg_metrics A pointer to an array to hold multiple register metrics. On success,
- *  the library will allocate memory of reg_metrics and write metrics to this array.
- *  The caller must free this memory after usage to avoid memory leak.
+ *  @param[out] reg_metrics On success, receives a library-allocated array of
+ *  @p num_of_metrics register metrics, which the caller releases with free(). Left
+ *  unchanged on failure. Must not be NULL when @p num_of_metrics is not NULL, or the
+ *  function returns ::AMDSMI_STATUS_INVAL.
  *
  *  @param[out] num_of_metrics a pointer to uint32_t to which the number of metrics
  *  retrieved is written, or 0 on failure. If this parameter is NULL, this function
