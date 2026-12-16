@@ -61,6 +61,7 @@
 #include "suites/functional/device_mem_no_host_access.h"
 #include "suites/functional/memory_fill.h"
 #include "suites/functional/memory_copy_engine.h"
+#include "suites/functional/batch_copy_b2b_direction_test.h"
 #include "suites/functional/batch_copy_dep_signal_limit_test.h"
 #include "suites/functional/concurrent_first_copy.h"
 #include "suites/functional/scratch_memory.h"
@@ -537,6 +538,41 @@ TEST(rocrtstFunc, BatchCopyDepSignalLimit_ManyDepSignalsMultiEntry) {
     if (!RunCustomTestProlog(&dt)) return;
     dt.ManyDepSignalsMultiEntryTest();
     RunCustomTestEpilog(&dt);
+}
+
+TEST(rocrtstFunc, BatchCopyB2BDirection_D2HAllB2BWindow) {
+    BatchCopyB2BDirectionTest bd;
+    if (!RunCustomTestProlog(&bd)) return;
+    bd.D2HAllB2BWindowTest();
+    RunCustomTestEpilog(&bd);
+}
+
+TEST(rocrtstFunc, BatchCopyB2BDirection_H2DAllB2BWindow) {
+    BatchCopyB2BDirectionTest bd;
+    if (!RunCustomTestProlog(&bd)) return;
+    bd.H2DAllB2BWindowTest();
+    RunCustomTestEpilog(&bd);
+}
+
+TEST(rocrtstFunc, BatchCopyB2BDirection_PeerAndHostAllB2BWindow) {
+    BatchCopyB2BDirectionTest bd;
+    if (!RunCustomTestProlog(&bd)) return;
+    bd.PeerAndHostAllB2BWindowTest();
+    RunCustomTestEpilog(&bd);
+}
+
+TEST(rocrtstFunc, BatchCopyB2BDirection_D2HBroadcastPacket) {
+    BatchCopyB2BDirectionTest bd;
+    if (!RunCustomTestProlog(&bd)) return;
+    bd.D2HBroadcastPacketTest();
+    RunCustomTestEpilog(&bd);
+}
+
+TEST(rocrtstFunc, BatchCopyB2BDirection_D2HBroadcastB2BWindow) {
+    BatchCopyB2BDirectionTest bd;
+    if (!RunCustomTestProlog(&bd)) return;
+    bd.D2HBroadcastB2BWindowTest();
+    RunCustomTestEpilog(&bd);
 }
 
 // Named in the MemoryCopyEngine_ family so that the tier lists and the platform block
