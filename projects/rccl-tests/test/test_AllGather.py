@@ -159,8 +159,11 @@ _AG_DEVTIME_TIER_RE = re.compile(r"#\[ag-devtime\].*tier\s+(LL|LSA|SDMA)", re.I)
 
 
 def _launch_ag_gin_sdma(request, total_bytes, dtype, force_sdma_tier=True, device_timing=False,
-                        ll_max_bytes=None):
-    """Launch all_gather_perf -D 3 once at a fixed TOTAL gathered size."""
+                        ll_max_bytes=None, nthreads=1):
+    """Launch all_gather_perf -D 3 once at a fixed TOTAL gathered size.
+
+    nthreads > 1 runs AG_NP / nthreads processes of nthreads host threads (-t), without
+    -p 1, so only host thread 0 of each process creates the devComms."""
     size = str(int(total_bytes))
     gin_kv = ["NCCL_GIN_ENABLE=1", "NCCL_GIN_TYPE=7"] + AG_XENV
     if force_sdma_tier:
@@ -172,8 +175,10 @@ def _launch_ag_gin_sdma(request, total_bytes, dtype, force_sdma_tier=True, devic
         gin_kv += ["NCCL_GIN_ANVIL_ALLGATHER_LL_MAX_BYTES={}".format(int(ll_max_bytes))]
 
     extra = ["-A", "1"]
+    if nthreads > 1:
+        extra += ["-t", str(nthreads)]
     args = (
-        mpi_launch_prefix(request, AG_LAUNCHER, AG_NP, AG_MPI_OPTS)
+        mpi_launch_prefix(request, AG_LAUNCHER, AG_NP // nthreads, AG_MPI_OPTS)
         + gin_env_xflags(gin_kv)
         + gin_perf_argv(AG_EXE, size, dtype, AG_CTAS, extra=extra)
     )
@@ -254,6 +259,20 @@ def test_AllGatherGinSdmaLLTier(request):
         (AG_NP * 32 * 1024, "LSA"),   # above the cap, <= 32 KiB default
         (AG_NP * 64 * 1024, "SDMA"),  # > 32 KiB default
     ], ll_max_bytes=16 * 1024)
+
+
+# -t 2 without -p 1: the second host thread's ranks must take thread 0's LL buffer and
+# cap, or they pick the LSA tier while thread 0's ranks wait in LL, and the ranks hang.
+# 1 and 16 KiB/rank take LL under the 16 KiB cap; 32 KiB/rank takes LSA on every rank.
+@_ag_skip
+@pytest.mark.parametrize("per_rank_kib", [1, 16, 32])
+def test_AllGatherGinSdmaLLThreads(request, per_rank_kib):
+    if AG_NP % 2:
+        pytest.skip("-t 2 needs an even rank count")
+    rc, _ = _run_ag_gin_sdma(
+        request, AG_NP * per_rank_kib * 1024, "int32", force_sdma_tier=False,
+        ll_max_bytes=16 * 1024, nthreads=2)
+    assert rc == 0, "AllGather -t 2 data check failed at {} KiB/rank".format(per_rank_kib)
 
 
 @pytest.mark.parametrize("nthreads, nprocs, ngpus_mpi, byte_range, op, step_factor, datatype",

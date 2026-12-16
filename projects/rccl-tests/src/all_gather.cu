@@ -7,6 +7,7 @@
  ************************************************************************/
 
 #include <cstdlib>
+#include <mutex>
 #include "cuda_runtime.h"
 #include "common.h"
 #include "gin_sdma_allgather_policy.h"
@@ -73,8 +74,9 @@ void AllGatherGetBw(size_t count, size_t typesize, double sec, double* algBw, do
 #define AG_HAVE_LL 1
 // LL buffer of the -D 3 LL tier. bufHandle is assigned during ncclDevCommCreate and
 // nSlots by ncclLLA2ACreateRequirement; nSlots == 0 means no LL buffer, so the kernel
-// never takes the LL tier. thread_local for the same reason as Broadcast's: with -t N
-// each host thread links its own requirement node into its own requirements list.
+// never takes the LL tier. thread_local because with -p 1 each host thread links its own
+// requirement node into its own requirements list. Without -p 1 only thread 0 fills
+// these, and AllGatherRunTest copies its handle and cap to the other threads.
 thread_local size_t g_agLLMaxBytes = 0;
 thread_local ncclLLA2AHandle g_agLLHandle = {};
 thread_local ncclDevResourceRequirements g_agLLReq = {};
@@ -450,6 +452,37 @@ testResult_t AllGatherRunTest(struct threadArgs* args, int root, ncclDataType_t 
   for (int i = 0; i < args->nGpus; i++) {
     CUDACHECK(cudaSetDevice(args->gpus[i]));
     TESTCHECK(uploadGinResourceSharingMode());
+  }
+#endif
+#if defined(AG_HAVE_LL) && NCCL_VERSION_CODE >= NCCL_VERSION(2,29,0)
+  // Without -p 1 only host thread 0 created the devComms, so only it holds the LL
+  // buffer and its cap. The handle is an offset ncclDevCommCreate derives from the
+  // requirements list alone, the same for every devComm created from that list, so the
+  // other threads take thread 0's copy. The cap comes from per-process environment;
+  // MIN across threads and MPI ranks agrees it, since every rank must pick the same tier.
+  if (deviceImpl == 3) {
+    struct Shared {
+      ncclLLA2AHandle llHandle;
+      size_t llMaxBytes;
+    };
+    static std::mutex sharedMutex;
+    static Shared shared = {};
+    if (args->thread == 0) {
+      std::lock_guard<std::mutex> lock(sharedMutex);
+      shared.llHandle = g_agLLHandle;
+      shared.llMaxBytes = g_agLLMaxBytes;
+    }
+    Barrier(args);
+    if (args->thread != 0) {
+      std::lock_guard<std::mutex> lock(sharedMutex);
+      if (g_agLLHandle.nSlots == 0) {
+        g_agLLHandle = shared.llHandle;
+        g_agLLMaxBytes = shared.llMaxBytes;
+      }
+    }
+    long long llMax = (long long)AllGatherLLMaxBytes();
+    Allreduce(args, &llMax, /*min*/2);
+    g_agLLMaxBytes = (size_t)llMax;
   }
 #endif
   ncclDataType_t *run_types;
