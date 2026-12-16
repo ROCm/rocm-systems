@@ -6,6 +6,13 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 
 ## ROCm Systems Profiler 1.12.0 for ROCm 10.4 (unreleased)
 
+### Changed
+
+- Builds without `ROCPROFSYS_BUILD_ELFUTILS` or `ROCPROFSYS_BUILD_LIBIBERTY` now prefer the
+  elfutils (`libdw`, `libelf`) and libiberty shipped in the ROCm install under
+  `lib/rocm_sysdeps` over the system copies. This also fixes configure failing when no system
+  libiberty is installed. Installs without `rocm_sysdeps` still use the system copies.
+
 ### Resolved issues
 
 - Fixed `rocprof-sys-python` always exiting with code 0 regardless of the profiled
