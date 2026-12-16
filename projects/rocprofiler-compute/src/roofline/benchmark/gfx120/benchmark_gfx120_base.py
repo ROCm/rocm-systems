@@ -1,19 +1,11 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-# -----------------------------------------------------------------------------
-# benchmark_gfx1201.py
-#
-# Benchmarking class for gfx1201 products: Navi 48 (RDNA4).
-#
-# The gfx1250 WMMA builtins are replaced here with the wave32 16x16x16
-# builtins this class supplies.
-# -----------------------------------------------------------------------------
+"""Benchmark setup and kernels shared by the gfx120 archs."""
 
 import utils.hip_interface as hip
 
-from .. import benchmark_base
-from . import benchmark_gfx12_base
+from .. import benchmark_base, benchmark_gfx12_base
 
 # The L0 test reads one GL0-sized buffer (32 KB) of 16-byte elements. The
 # traffic is large enough that kernel launch is a small part of the timed
@@ -23,30 +15,17 @@ L0_WORKING_SET_BYTES = 32 * 1024
 L0_TRAFFIC_BYTES = 64 * 1024 * 1024 * 1024
 L0_WORKGROUPS_PER_CU = 128
 
-# One 16x16x16 WMMA does 16**3 multiply-adds, which are 2 FLOPs each. Each
-# kernel below runs WMMA_ACC independent accumulator chains per iteration so
-# the WMMA unit stays saturated and the measured ceiling is stable.
+# Each WMMA kernel below runs WMMA_ACC independent accumulator chains per
+# iteration so the WMMA unit stays saturated and the measured ceiling is stable.
 WMMA_ACC = 8
-WMMA_FLOPS_PER_INSTRUCTION = 2 * 16**3
 
 
-# =============================================================================
-# Bench_gfx1201 Class
-# =============================================================================
-class Bench_gfx1201(benchmark_gfx12_base.Bench_gfx12):
-    DEVICE_MEMORY_LABEL = "VRAM"
+class Bench_gfx120(benchmark_gfx12_base.Bench_gfx12):
+    """Set up the benchmarks of the gfx120 archs."""
 
     def __init__(self, device_id: int, cache_sizes: dict, gpu_arch: str) -> None:
-        super().__init__(device_id, cache_sizes)
+        super().__init__(device_id, cache_sizes, gpu_arch)
 
-        # VRAM takes the place of the gfx12 base's HBM test, so VRAMBw stays
-        # the first roofline.csv column.
-        self.tests = {
-            ("VRAM" if name == "HBM" else name): func
-            for name, func in self.tests.items()
-        }
-        # The gfx12 base bound the generic cache test to L0.
-        self.tests["L0"] = self.l0_bw_bench
         self.matrix_kernel_selector = {
             "F8": "wmma_fp8",
             "F16": "wmma_f16",
@@ -58,16 +37,13 @@ class Bench_gfx1201(benchmark_gfx12_base.Bench_gfx12):
 
         # FLOPs per wave per inner iteration, accounting for the WMMA_ACC chains.
         self.matrix_ops = {
-            "F8": WMMA_FLOPS_PER_INSTRUCTION * WMMA_ACC,
-            "F16": WMMA_FLOPS_PER_INSTRUCTION * WMMA_ACC,
-            "BF16": WMMA_FLOPS_PER_INSTRUCTION * WMMA_ACC,
+            "F8": benchmark_gfx12_base.wmma_ops(16) * WMMA_ACC,
+            "F16": benchmark_gfx12_base.wmma_ops(16) * WMMA_ACC,
+            "BF16": benchmark_gfx12_base.wmma_ops(16) * WMMA_ACC,
         }
 
-    # -----------------------------------------------------------------------------
-    # Benchmarking kernel methods
-    # -----------------------------------------------------------------------------
     def l0_bw_bench(self, device: int) -> float:
-        """Measure GL0 read bandwidth with repeated reads of one GL0-sized buffer."""
+        """Return peak GL0 read bandwidth in GB/s for one GL0-sized buffer."""
         hip.hipSetDevice(device)
         num_experiments = benchmark_base.DEFAULT_NUM_EXPERIMENTS
         workgroup_size = benchmark_base.DEFAULT_WORKGROUP_SIZE
@@ -103,9 +79,6 @@ class Bench_gfx1201(benchmark_gfx12_base.Bench_gfx12):
         )
         return peak
 
-    # -----------------------------------------------------------------------------
-    # Benchmarking kernel source
-    # -----------------------------------------------------------------------------
     def set_kernel_source(self) -> None:
         super().set_kernel_source()
 
@@ -144,8 +117,8 @@ class Bench_gfx1201(benchmark_gfx12_base.Bench_gfx12):
             }
             """
 
-        # Matrix paths absent on RDNA4; blanked so a stray call fails loudly at
-        # compile time rather than silently benchmarking a gfx1250 kernel.
+        # The GPU specification skips these matrix tests, so their empty sources
+        # are never compiled.
         self.matrix_f32_src = ""
         self.matrix_f64_src = ""
         self.matrix_i8_src = ""
