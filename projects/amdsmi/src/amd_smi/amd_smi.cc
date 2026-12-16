@@ -5220,64 +5220,56 @@ static amdsmi_status_t copy_rsmi_name_values(const rsmi_name_value_t* rsmi_pairs
   return AMDSMI_STATUS_SUCCESS;
 }
 
-amdsmi_status_t amdsmi_get_gpu_pm_metrics_info(amdsmi_processor_handle processor_handle,
-                                               amdsmi_name_value_t** pm_metrics,
-                                               uint32_t* num_of_metrics) {
-  if (num_of_metrics != nullptr) {
-    *num_of_metrics = 0;  // Stays 0 unless the call succeeds.
+// Shared by the PM metrics and register table getters, so both keep the same rules.
+// rsmi_get(kv, kvnum) makes the rocm_smi call.
+template <typename RsmiGet>
+static amdsmi_status_t get_name_values(RsmiGet&& rsmi_get, amdsmi_name_value_t** pairs,
+                                       uint32_t* num_pairs) {
+  if (num_pairs != nullptr) {
+    *num_pairs = 0;  // Stays 0 unless the call succeeds.
   }
   AMDSMI_CHECK_INIT();
   // A NULL array with a count to fill in is invalid. A NULL count goes on to rocm_smi, which
   // reports whether the device supports the call.
-  if (pm_metrics == nullptr && num_of_metrics != nullptr) {
+  if (pairs == nullptr && num_pairs != nullptr) {
     return AMDSMI_STATUS_INVAL;
   }
 
   // rocm_smi's parser can fail after allocating the array and counting part of it, so its
   // count goes to a local and its array is freed on every path.
-  rsmi_name_value_t* rsmi_metrics = nullptr;
+  rsmi_name_value_t* rsmi_pairs = nullptr;
   uint32_t count = 0;
-  auto status = rsmi_wrapper(rsmi_dev_pm_metrics_info_get, processor_handle, 0, &rsmi_metrics,
-                             num_of_metrics != nullptr ? &count : nullptr);
+  auto status = rsmi_get(&rsmi_pairs, num_pairs != nullptr ? &count : nullptr);
   if (status == AMDSMI_STATUS_SUCCESS) {
-    status = copy_rsmi_name_values(rsmi_metrics, count, pm_metrics);
+    status = copy_rsmi_name_values(rsmi_pairs, count, pairs);
     if (status == AMDSMI_STATUS_SUCCESS) {
-      *num_of_metrics = count;  // Not NULL here: rocm_smi fails a NULL count.
+      *num_pairs = count;  // Not NULL here: rocm_smi fails a NULL count.
     }
   }
-  free(rsmi_metrics);
+  free(rsmi_pairs);
   return status;
+}
+
+amdsmi_status_t amdsmi_get_gpu_pm_metrics_info(amdsmi_processor_handle processor_handle,
+                                               amdsmi_name_value_t** pm_metrics,
+                                               uint32_t* num_of_metrics) {
+  return get_name_values(
+      [&](rsmi_name_value_t** kv, uint32_t* kvnum) {
+        return rsmi_wrapper(rsmi_dev_pm_metrics_info_get, processor_handle, 0, kv, kvnum);
+      },
+      pm_metrics, num_of_metrics);
 }
 
 amdsmi_status_t amdsmi_get_gpu_reg_table_info(amdsmi_processor_handle processor_handle,
                                               amdsmi_reg_type_t reg_type,
                                               amdsmi_name_value_t** reg_metrics,
                                               uint32_t* num_of_metrics) {
-  if (num_of_metrics != nullptr) {
-    *num_of_metrics = 0;  // Stays 0 unless the call succeeds.
-  }
-  AMDSMI_CHECK_INIT();
-  // A NULL array with a count to fill in is invalid. A NULL count goes on to rocm_smi, which
-  // reports whether the device supports the call.
-  if (reg_metrics == nullptr && num_of_metrics != nullptr) {
-    return AMDSMI_STATUS_INVAL;
-  }
-
-  // rocm_smi's parser can fail after allocating the array and counting part of it, so its
-  // count goes to a local and its array is freed on every path.
-  rsmi_name_value_t* rsmi_metrics = nullptr;
-  uint32_t count = 0;
-  auto status = rsmi_wrapper(rsmi_dev_reg_table_info_get, processor_handle, 0,
-                             static_cast<rsmi_reg_type_t>(reg_type), &rsmi_metrics,
-                             num_of_metrics != nullptr ? &count : nullptr);
-  if (status == AMDSMI_STATUS_SUCCESS) {
-    status = copy_rsmi_name_values(rsmi_metrics, count, reg_metrics);
-    if (status == AMDSMI_STATUS_SUCCESS) {
-      *num_of_metrics = count;  // Not NULL here: rocm_smi fails a NULL count.
-    }
-  }
-  free(rsmi_metrics);
-  return status;
+  return get_name_values(
+      [&](rsmi_name_value_t** kv, uint32_t* kvnum) {
+        return rsmi_wrapper(rsmi_dev_reg_table_info_get, processor_handle, 0,
+                            static_cast<rsmi_reg_type_t>(reg_type), kv, kvnum);
+      },
+      reg_metrics, num_of_metrics);
 }
 
 void amdsmi_free_name_value_pairs(void* p) {
