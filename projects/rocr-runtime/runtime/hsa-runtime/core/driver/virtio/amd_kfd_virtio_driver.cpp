@@ -50,6 +50,7 @@
 #include "core/inc/amd_gpu_agent.h"
 #include "core/inc/amd_memory_region.h"
 #include "core/inc/runtime.h"
+#include "core/util/os.h"
 
 extern r_debug _amdgpu_r_debug;
 
@@ -494,9 +495,9 @@ hsa_status_t KfdVirtioDriver::ExportMemoryHandle(const core::Agent& agent,
   case core::ShareType::DMABUF_FD: {
     int dmabuf_fd_res = -1;
     size_t offset_res = 0;
+    void* mem = handle.vaddr ? handle.vaddr : reinterpret_cast<void*>(handle.handle);
     HSAKMT_STATUS status =
-        vhsaKmtExportDMABufHandle(const_cast<void*>(reinterpret_cast<const void*>(&handle)), handle.size,
-                                  &dmabuf_fd_res, &offset_res);
+        vhsaKmtExportDMABufHandle(mem, handle.size, &dmabuf_fd_res, &offset_res);
     if (status != HSAKMT_STATUS_SUCCESS) {
       if (status == HSAKMT_STATUS_INVALID_PARAMETER) {
         return HSA_STATUS_ERROR_INVALID_ARGUMENT;
@@ -555,6 +556,18 @@ hsa_status_t KfdVirtioDriver::Map(const core::DriverMemoryHandle& handle, void* 
                        drm_perm(perms), AMDGPU_VA_OP_MAP) != 0)
     return HSA_STATUS_ERROR;
 
+  // Back the reserved guest VA with the physical allocation on the CPU side.
+  // virtio-gpu guests reach host device memory through a mappable blob; map the
+  // owning allocation's blob at the reserved VA (MAP_FIXED) so CPU accesses to
+  // VMM-mapped memory (e.g. the HIP memory-pool / VmHeap sub-allocator) resolve,
+  // mirroring the GPU-side amdgpu VA mapping established above.
+  if (vhsaKmtVirtioMapHandleToVA(reinterpret_cast<void*>(handle.handle), mem, size) !=
+      HSAKMT_STATUS_SUCCESS) {
+    vamdgpu_bo_va_op(ldrm_bo, offset, size, reinterpret_cast<uint64_t>(mem), 0,
+                     AMDGPU_VA_OP_UNMAP);
+    return HSA_STATUS_ERROR;
+  }
+
   return HSA_STATUS_SUCCESS;
 }
 
@@ -563,6 +576,9 @@ hsa_status_t KfdVirtioDriver::Unmap(const core::DriverMemoryHandle& handle, void
   const auto ldrm_bo = reinterpret_cast<amdgpu_bo_handle>(handle.handle);
   if (!ldrm_bo)
     return HSA_STATUS_ERROR;
+
+  // Tear down the CPU-side blob mapping established in Map().
+  vhsaKmtVirtioUnmapHandleFromVA(mem, size);
 
   if (vamdgpu_bo_va_op(ldrm_bo, offset, size, reinterpret_cast<uint64_t>(mem), 0,
                       AMDGPU_VA_OP_UNMAP) != 0)
@@ -573,20 +589,59 @@ hsa_status_t KfdVirtioDriver::Unmap(const core::DriverMemoryHandle& handle, void
 
 hsa_status_t KfdVirtioDriver::CreateShareableHandle(core::DriverMemoryHandle* handle,
                                                     const core::Agent& agent, uint64_t* offset) {
-  return HSA_STATUS_ERROR;
+  if (handle == nullptr) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+
+  void* mem = reinterpret_cast<void*>(handle->handle);
+  const size_t size = handle->size;
+  if (!mem || !size) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+
+  int source_fd = -1;
+  uint64_t export_offset = 0;
+  if (vhsaKmtExportDMABufHandle(mem, size, &source_fd, &export_offset) != HSAKMT_STATUS_SUCCESS)
+    return HSA_STATUS_ERROR;
+  if (offset) *offset = export_offset;
+
+  core::DriverMemoryHandle source_handle = {};
+  source_handle.dmabuf_fd = source_fd;
+  core::DriverMemoryHandle target_handle = {};
+  hsa_status_t ret =
+      ImportMemoryHandle(agent, &target_handle, core::ShareType::DMABUF_FD, &source_handle, mem);
+  rocr::os::DmaBufClose(&source_fd);
+  if (ret != HSA_STATUS_SUCCESS) return ret;
+
+  // Keep the owning allocation alive until the shareable handle is destroyed,
+  // matching the KfdDriver CreateShareableHandle/DestroyMemoryHandle contract.
+  handle->vaddr = mem;
+  handle->handle = target_handle.handle;
+  handle->size = target_handle.size ? target_handle.size : size;
+  handle->dmabuf_fd = -1;
+  handle->owner = this;
+  handle->owns_allocation = true;
+  return HSA_STATUS_SUCCESS;
 }
 
 hsa_status_t KfdVirtioDriver::DestroyMemoryHandle(core::DriverMemoryHandle* handle) {
+  if (handle == nullptr) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+
+  hsa_status_t status = HSA_STATUS_SUCCESS;
+  if (handle->dmabuf_fd >= 0) {
+    if (rocr::os::DmaBufClose(&handle->dmabuf_fd) != HSA_STATUS_SUCCESS)
+      status = HSA_STATUS_ERROR;
+  }
+
   const auto ldrm_bo = reinterpret_cast<amdgpu_bo_handle>(handle->handle);
-  if (!ldrm_bo)
-    return HSA_STATUS_ERROR;
+  if (ldrm_bo) {
+    if (vamdgpu_bo_free(ldrm_bo))
+      status = HSA_STATUS_ERROR;
+  }
 
-  const auto ret = vamdgpu_bo_free(ldrm_bo);
-  if (ret)
-    return HSA_STATUS_ERROR;
+  if (handle->vaddr != nullptr) {
+    if (vhsaKmtFreeMemory(handle->vaddr, handle->size) != HSAKMT_STATUS_SUCCESS)
+      status = HSA_STATUS_ERROR;
+  }
 
-  handle = {};
-  return HSA_STATUS_SUCCESS;
+  *handle = {};
+  return status;
 }
 
 hsa_status_t KfdVirtioDriver::GetTileConfig(uint32_t node_id, HsaGpuTileConfig* config) const {
