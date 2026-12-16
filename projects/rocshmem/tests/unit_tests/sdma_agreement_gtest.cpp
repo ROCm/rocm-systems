@@ -29,11 +29,13 @@
 
 using rocshmem::agreeSdmaStatus;
 using rocshmem::applyForcedFailure;
-using rocshmem::parseForcedFailureLocalRank;
-using rocshmem::SdmaDecision;
+using rocshmem::initialSdmaStatus;
+using rocshmem::kSdmaBadChannels;
 using rocshmem::kSdmaConnectFailed;
 using rocshmem::kSdmaDisabledByEnv;
 using rocshmem::kSdmaReady;
+using rocshmem::parseForcedFailureLocalRank;
+using rocshmem::SdmaDecision;
 
 namespace {
 
@@ -93,6 +95,41 @@ TEST(SdmaAgreement, UnknownStatusCountsAsFailedConnect) {
   EXPECT_EQ(a.ranks, "1,3");
 }
 
+TEST(SdmaAgreement, BadChannelsOnOneRankAbortsEveryRank) {
+  // A rank that aborted alone would leave its peers waiting in the exchange.
+  const auto a = agree({kSdmaReady, kSdmaReady, kSdmaBadChannels, kSdmaReady});
+  EXPECT_EQ(a.decision, SdmaDecision::kAbortBadChannels);
+  EXPECT_EQ(a.ranks, "2");
+}
+
+TEST(SdmaAgreement, BadChannelsOutranksEveryOtherStatus) {
+  const auto a =
+      agree({kSdmaConnectFailed, kSdmaBadChannels, kSdmaDisabledByEnv, kSdmaBadChannels});
+  EXPECT_EQ(a.decision, SdmaDecision::kAbortBadChannels);
+  EXPECT_EQ(a.ranks, "1,3");
+  EXPECT_EQ(agree({kSdmaDisabledByEnv, kSdmaBadChannels}).decision,
+            SdmaDecision::kAbortBadChannels);
+}
+
+TEST(SdmaAgreement, InitialStatusAcceptsOneToEightChannels) {
+  EXPECT_EQ(initialSdmaStatus(true, 1), kSdmaReady);
+  EXPECT_EQ(initialSdmaStatus(true, 8), kSdmaReady);
+  EXPECT_EQ(initialSdmaStatus(false, 1), kSdmaDisabledByEnv);
+  EXPECT_EQ(initialSdmaStatus(false, 8), kSdmaDisabledByEnv);
+}
+
+TEST(SdmaAgreement, InitialStatusReportsBadChannelsEvenWithSdmaOff) {
+  EXPECT_EQ(initialSdmaStatus(true, 0), kSdmaBadChannels);
+  EXPECT_EQ(initialSdmaStatus(true, 9), kSdmaBadChannels);
+  EXPECT_EQ(initialSdmaStatus(false, 0), kSdmaBadChannels);
+  EXPECT_EQ(initialSdmaStatus(false, 9), kSdmaBadChannels);
+  EXPECT_EQ(initialSdmaStatus(true, -1), kSdmaBadChannels);
+}
+
+TEST(SdmaAgreement, ForcedFailureLeavesBadChannelsAlone) {
+  EXPECT_EQ(applyForcedFailure(kSdmaBadChannels, 1, 1), kSdmaBadChannels);
+}
+
 TEST(SdmaAgreement, ParsesForcedFailureLocalRank) {
   EXPECT_EQ(parseForcedFailureLocalRank(nullptr), -1);
   EXPECT_EQ(parseForcedFailureLocalRank(""), -1);
@@ -114,7 +151,8 @@ TEST(SdmaAgreement, ForcedFailureOnlyTurnsTheNamedReadyRankFailed) {
 
 TEST(SdmaAgreement, ForcedFailureFallsBackEveryRank) {
   std::vector<int> statuses;
-  for (int rank = 0; rank < 4; ++rank) statuses.push_back(applyForcedFailure(kSdmaReady, rank, 2));
+  for (int rank = 0; rank < 4; ++rank)
+    statuses.push_back(applyForcedFailure(kSdmaReady, rank, 2));
   const auto a = agree(statuses);
   EXPECT_EQ(a.decision, SdmaDecision::kFallbackConnectFailed);
   EXPECT_EQ(a.ranks, "2");

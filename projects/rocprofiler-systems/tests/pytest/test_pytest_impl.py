@@ -7,6 +7,7 @@ Unit tests for GPU-specific test counter selection.
 
 from __future__ import annotations
 
+import errno
 import getpass
 import os
 import tempfile
@@ -23,6 +24,10 @@ from conftest import (
 )
 from rocprofsys import GPUInfo, ValidationResult, cache
 from rocprofsys import TestResult as RocprofsysTestResult
+from rocprofsys.capabilities import (
+    deny_perf_events_supported,
+    make_deny_perf_events_hook,
+)
 from rocprofsys.gpu import GFX_XXXX_PATTERN, ROCMINFO_NAME_GFX_PATTERN
 from rocprofsys.runners import (
     BinaryRewriteRunner,
@@ -213,6 +218,33 @@ class TestTestResult(RocprofsysTest):
         result = RocprofsysTestResult(0, "", tmp_path, [], {})
 
         assert result.rocpd_files == [lower_pid_db, higher_pid_db]
+
+    @pytest.mark.parametrize(
+        ("returncode", "has_exit_status", "expected"),
+        [
+            (0, True, "exit code 0"),
+            (2, True, "exit code 2"),
+            (-11, True, "killed by signal 11 (SIGSEGV)"),
+            (-9, True, "killed by signal 9 (SIGKILL)"),
+            (-1, True, "killed by signal 1 (SIGHUP)"),
+            (-200, True, "killed by signal 200 (unknown signal)"),
+            (-1, False, None),
+        ],
+    )
+    def test_exit_description_names_exit_code_or_signal(
+        self,
+        tmp_path: Path,
+        returncode: int,
+        has_exit_status: bool,
+        expected: str | None,
+    ) -> None:
+        result = RocprofsysTestResult(
+            returncode, "", tmp_path, [], {}, has_exit_status=has_exit_status
+        )
+
+        description = result.exit_description
+
+        assert description == expected
 
     def test_rocpd_candidates_accepts_later_valid_candidate(
         self,
@@ -673,3 +705,38 @@ class TestHostCountersExpected:
     def test_passthrough_without_frequency(self, monkeypatch):
         monkeypatch.setattr("conftest.cpu_frequency_available", lambda: False)
         assert host_counters_expected(["Load (S)"]) == ["Load (S)"]
+
+
+# ---------------------------------------------------------------------------
+# deny_perf_events (seccomp filter used by the causal open-failure tests)
+# ---------------------------------------------------------------------------
+class TestDenyPerfEvents:
+    # perf_event_open() with a NULL attr never succeeds; the exit code is the errno.
+    PROBE = (
+        "import ctypes, platform, sys\n"
+        "nr = {'x86_64': 298, 'aarch64': 241}[platform.machine()]\n"
+        "libc = ctypes.CDLL(None, use_errno=True)\n"
+        "libc.syscall(nr, None, 0, -1, -1, 0)\n"
+        "sys.exit(ctypes.get_errno())\n"
+    )
+
+    @pytest.fixture(autouse=True)
+    def _require_support(self):
+        if not deny_perf_events_supported():
+            pytest.skip("seccomp perf_event_open filter is not supported here")
+        if self._probe_errno() == errno.EPERM:
+            pytest.skip(
+                "perf_event_open() already fails with EPERM, so the filter's "
+                "effect cannot be observed"
+            )
+
+    def _probe_errno(self, **kwargs) -> int:
+        import subprocess
+        import sys
+
+        return subprocess.run(
+            [sys.executable, "-c", self.PROBE], check=False, **kwargs
+        ).returncode
+
+    def test_hook_returns_eperm(self):
+        assert self._probe_errno(preexec_fn=make_deny_perf_events_hook()) == errno.EPERM

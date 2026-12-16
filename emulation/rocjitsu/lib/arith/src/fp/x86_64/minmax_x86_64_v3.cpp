@@ -7,7 +7,7 @@
 #include "fp/x86_64/minmax_x86_64_v3.h"
 #include "common/x86_64/alu_x86_64_v3.h"
 #include "fp/minmax_impl.h"
-#include "rj_arith/rj_arith.h"
+#include "rj_arith/detail/rj_arith_fp.h"
 
 #include <immintrin.h>
 #include <stdint.h>
@@ -24,21 +24,21 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d, const u
   constexpr bool FirstMaximum = Policy::first_maximum;
   constexpr bool SecondMaximum = Policy::second_maximum;
   constexpr bool PropagateNaN = Policy::propagate_nan;
-  constexpr bool Rdna3 = Policy::rdna3;
+  constexpr bool Legacy = Policy::legacy;
   constexpr bool Median = Policy::median;
 
   // Dispatch the guest input-denormal policy once, outside the four SIMD chunks.
   if constexpr (!FlushInput) {
-    if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+    if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
       return run<Op, true>(flags, exec_mask, mode, d, a, b, c);
     }
   }
-  const auto ka = _mm256_set1_epi32(mode & RJ_ARITH_ALU_ABS_A ? INT32_MAX : -1);
-  const auto kb = _mm256_set1_epi32(mode & RJ_ARITH_ALU_ABS_B ? INT32_MAX : -1);
-  const auto kc = _mm256_set1_epi32(mode & RJ_ARITH_ALU_ABS_C ? INT32_MAX : -1);
-  const auto na = _mm256_set1_epi32(mode & RJ_ARITH_ALU_NEG_A ? INT32_MIN : 0);
-  const auto nb = _mm256_set1_epi32(mode & RJ_ARITH_ALU_NEG_B ? INT32_MIN : 0);
-  const auto nc = _mm256_set1_epi32(mode & RJ_ARITH_ALU_NEG_C ? INT32_MIN : 0);
+  const auto ka = _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? INT32_MAX : -1);
+  const auto kb = _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_B ? INT32_MAX : -1);
+  const auto kc = _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_C ? INT32_MAX : -1);
+  const auto na = _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? INT32_MIN : 0);
+  const auto nb = _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_B ? INT32_MIN : 0);
+  const auto nc = _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_C ? INT32_MIN : 0);
   const float scales[] = {1, 2, 4, 0.5f};
   const auto scale = _mm256_set1_ps(scales[(mode >> 6) & 3]);
   for (int lane = 0; lane < 32; lane += 8) {
@@ -54,19 +54,28 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d, const u
       z = flush_denorm_f32(z);
     }
     __m256 value;
-    if constexpr (Rdna3) {
-      value = minmax3_rdna3<FirstMaximum, SecondMaximum, Median>(x, y, z,
-                                                                 flags & RJ_ARITH_FP_IEEE_MODE);
+    if constexpr (Legacy) {
+      value = minmax3_legacy<FirstMaximum, SecondMaximum, Median, !Policy::cdna>(
+          x, y, z, flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE);
     } else {
       value = minmax3_value<FirstMaximum, SecondMaximum, PropagateNaN, Median>(x, y, z);
     }
-    if (mode & RJ_ARITH_ALU_OMOD_HALF) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_OMOD_HALF) {
       value = prepare_omod_f32(value, mode);
       value = selection_omod_round<32>(value, _mm256_mul_ps(value, scale), flags);
+      if constexpr (Legacy && !Policy::cdna) {
+        // Non-IEEE legacy selection retains the first payload when all inputs are NaNs.
+        if (!(flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE)) {
+          auto all_nan = _mm256_and_ps(
+              _mm256_cmp_ps(x, x, _CMP_UNORD_Q),
+              _mm256_and_ps(_mm256_cmp_ps(y, y, _CMP_UNORD_Q), _mm256_cmp_ps(z, z, _CMP_UNORD_Q)));
+          value = _mm256_blendv_ps(value, x, all_nan);
+        }
+      }
     }
-    if (mode & RJ_ARITH_ALU_CLAMP) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       auto clamped = _mm256_min_ps(_mm256_max_ps(value, _mm256_setzero_ps()), _mm256_set1_ps(1));
-      value = Rdna3 && (flags & RJ_ARITH_FP_DX10_CLAMP_OFF)
+      value = (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)
                   ? _mm256_blendv_ps(clamped, value, _mm256_cmp_ps(value, value, _CMP_UNORD_Q))
                   : clamped;
     }
@@ -84,6 +93,12 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d, const u
 void minmax3_x86_64_v3(Minmax3 op, uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
                        const uint32_t *a, const uint32_t *b, const uint32_t *c) {
   switch (op) {
+  case Minmax3::Min3Cdna:
+    return run<Minmax3::Min3Cdna>(flags, exec_mask, mode, d, a, b, c);
+  case Minmax3::Max3Cdna:
+    return run<Minmax3::Max3Cdna>(flags, exec_mask, mode, d, a, b, c);
+  case Minmax3::MedianCdna:
+    return run<Minmax3::MedianCdna>(flags, exec_mask, mode, d, a, b, c);
   case Minmax3::Min3Legacy:
     return run<Minmax3::Min3Legacy>(flags, exec_mask, mode, d, a, b, c);
   case Minmax3::Max3Legacy:

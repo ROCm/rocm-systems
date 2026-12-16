@@ -9,7 +9,8 @@
 #include "common/floating_point.h"
 #include "common/registers.h"
 #include "common/semantics.h"
-#include "rj_arith/rj_arith.h"
+#include "rj_arith/detail/rj_arith_common.h"
+#include "rj_arith/detail/rj_arith_wmma.h"
 #include "wmma/bf16_boundaries.h"
 #include "wmma/exact_simd.h"
 #include "wmma/helpers.h"
@@ -30,16 +31,16 @@ using Registers = rocjitsu::arith::test::Registers<64, 64>;
 // and semantics.
 TEST(WmmaF32BF16W64Gfx12, Arithmetic) {
   rocjitsu::arith::test::expect_bf16_loose_subnormal<64, false>(
-      rj_arith_v_wmma_f32_16x16x16_bf16_w64_gfx12);
+      rj_internal_arith_v_wmma_f32_16x16x16_bf16_w64_gfx12);
   rocjitsu::arith::test::expect_bf16_tiny_accumulator<64>(
-      rj_arith_v_wmma_f32_16x16x16_bf16_w64_gfx12);
+      rj_internal_arith_v_wmma_f32_16x16x16_bf16_w64_gfx12);
   rocjitsu::arith::test::expect_wmma_exact_simd<true, 64, false, false>(
-      rj_arith_v_wmma_f32_16x16x16_bf16_w64_gfx12);
+      rj_internal_arith_v_wmma_f32_16x16x16_bf16_w64_gfx12);
 
   rocjitsu::arith::test::expect_matrix_modifiers<true, 64, false>(
-      rj_arith_v_wmma_f32_16x16x16_bf16_w64_gfx12);
+      rj_internal_arith_v_wmma_f32_16x16x16_bf16_w64_gfx12);
   rocjitsu::arith::test::expect_wmma_fixed_controls<true, 64, false, false>(
-      rj_arith_v_wmma_f32_16x16x16_bf16_w64_gfx12);
+      rj_internal_arith_v_wmma_f32_16x16x16_bf16_w64_gfx12);
 
   std::minstd_rand random;
   uint32_t a[16][16], b[16][16], c[16][16];
@@ -111,25 +112,26 @@ TEST(WmmaF32BF16W64Gfx12, Arithmetic) {
   };
   // clang-format on
 
-  rocjitsu::arith::test::expect_matrix_invalid_flags(rj_arith_v_wmma_f32_16x16x16_bf16_w64_gfx12,
-                                                     input, 9, 0, 2, 4,
-                                                     rocjitsu::arith::test::kFloatingWmmaModifiers);
+  rocjitsu::arith::test::expect_matrix_invalid_flags(
+      rj_internal_arith_v_wmma_f32_16x16x16_bf16_w64_gfx12, input, 9, 0, 2, 4,
+      rocjitsu::arith::test::kFloatingWmmaModifiers);
 
   // A occupies 2 registers, B 2, C/D 4. Reuse the same arithmetic
   // data for overlapping and disjoint destination ranges.
   rocjitsu::arith::test::expect_wmma_f32_arithmetic</*Gfx11=*/false>(
-      rj_arith_v_wmma_f32_16x16x16_bf16_w64_gfx12, input, golden, {0, 1, 2, 3, 4, 9},
-      {0, RJ_ARITH_FP16_OVFL});
+      rj_internal_arith_v_wmma_f32_16x16x16_bf16_w64_gfx12, input, golden, {0, 1, 2, 3, 4, 9},
+      {0, RJ_INTERNAL_ARITH_FP16_OVFL});
 }
 
 // Check selected finite overflow cancellation and exponent-gap boundaries.
 TEST(WmmaF32BF16W64Gfx12, ExactIntermediateOverflowCancellation) {
   rocjitsu::arith::test::expect_bf16_overflow_cancellation<64>(
-      rj_arith_v_wmma_f32_16x16x16_bf16_w64_gfx12);
+      rj_internal_arith_v_wmma_f32_16x16x16_bf16_w64_gfx12);
 }
 
 TEST(WmmaF32BF16W64Gfx12, ExactExponentGaps) {
-  rocjitsu::arith::test::expect_bf16_exponent_gaps<64>(rj_arith_v_wmma_f32_16x16x16_bf16_w64_gfx12);
+  rocjitsu::arith::test::expect_bf16_exponent_gaps<64>(
+      rj_internal_arith_v_wmma_f32_16x16x16_bf16_w64_gfx12);
 }
 
 // Reject unsupported guest controls before operand access.

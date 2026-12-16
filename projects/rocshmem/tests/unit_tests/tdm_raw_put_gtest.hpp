@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: MIT
  *****************************************************************************/
 
-// Phase 1: raw byte-array put tests exercising memcpy_wg_tdm via ipcCopy_wg.
+// Phase 1: raw byte-array put tests exercising memcpy_wg_lds_stage via ipcCopy_wg.
 // Requires 2 MPI ranks: PE 0 sends to PE 1.
 //
 // Build: cmake -DUSE_TDM=ON -DUSE_IPC=ON -DAMDGPU_TARGETS=gfx1250 ...
@@ -45,35 +45,32 @@ static constexpr size_t TEST_TDM_PUT_THRESHOLD = 16384;
 
 // PE 1 validator: spins on a signal word, then checks data.
 template <typename NotifierT>
-__global__
-void tdm_raw_validator(bool* error, const uint8_t* golden, const uint8_t* dest,
-                       size_t bytes, NotifierT* notifier) {
+__global__ void tdm_raw_validator(bool* error, const uint8_t* golden, const uint8_t* dest,
+                                  size_t bytes, NotifierT* notifier) {
   if (!get_flat_id()) {
-    uint32_t* sig = reinterpret_cast<uint32_t*>(
-        const_cast<uint8_t*>(dest) + TDM_RAW_SIGNAL_OFFSET);
+    uint32_t* sig = reinterpret_cast<uint32_t*>(const_cast<uint8_t*>(dest) + TDM_RAW_SIGNAL_OFFSET);
     while (detail::atomic::load<detail::atomic::memory_scope::system,
-                                detail::atomic::memory_order::acquire>(sig) == 0) {}
+                                detail::atomic::memory_order::acquire>(sig) == 0) {
+    }
   }
   notifier->sync();
   for (size_t i = get_flat_id(); i < bytes; i += get_flat_grid_size()) {
     if (golden[i] != dest[i]) {
-      printf("mismatch@%zu exp=%u got=%u\n", i, (unsigned)golden[i],
-             (unsigned)dest[i]);
+      printf("mismatch@%zu exp=%u got=%u\n", i, (unsigned)golden[i], (unsigned)dest[i]);
       *error = true;
     }
   }
 }
 
-// PE 0 sender: calls the real library path (memcpy_wg_tdm via ipcCopy_wg).
+// PE 0 sender: calls the real library path (memcpy_wg_lds_stage via ipcCopy_wg).
 template <typename IpcImplT>
-__global__
-void tdm_raw_put_kernel(IpcImplT* ipc_impl, const uint8_t* src,
-                        uint8_t* remote_dst, size_t bytes) {
+__global__ void tdm_raw_put_kernel(IpcImplT* ipc_impl, const uint8_t* src, uint8_t* remote_dst,
+                                   size_t bytes) {
   extern __shared__ uint8_t tdm_lds[];
-  rocshmem_set_tdm_lds(tdm_lds, rocshmem_query_tdm_lds_bytes());
+  rocshmem_set_lds_stage(tdm_lds, rocshmem_query_lds_stage_bytes());
 
-  ipc_impl->template ipcCopy_wg<MemcpyKind::PutBlocking>(
-      remote_dst, const_cast<uint8_t*>(src), bytes, /*local_pe=*/0);
+  ipc_impl->template ipcCopy_wg<MemcpyKind::PutBlocking>(remote_dst, const_cast<uint8_t*>(src),
+                                                         bytes, /*local_pe=*/0);
 
   if (is_thread_zero_in_block()) {
     ipc_impl->ipcFence();
@@ -87,7 +84,7 @@ void tdm_raw_put_kernel(IpcImplT* ipc_impl, const uint8_t* src,
 // ---------------------------------------------------------------------------
 
 class TdmRawPutFixture : public ::testing::TestWithParam<size_t> {
-  using IpcImplT       = IpcImpl;   // whatever IpcImpl is (IpcOnImpl when USE_IPC)
+  using IpcImplT       = IpcImpl;  // whatever IpcImpl is (IpcOnImpl when USE_IPC)
   using MPI_T          = RemoteHeapInfo<CommunicatorMPI>;
   using NotifierT      = Notifier<detail::atomic::memory_scope::device>;
   using NotifierProxyT = NotifierProxy<detail::atomic::memory_scope::device>;
@@ -96,14 +93,14 @@ class TdmRawPutFixture : public ::testing::TestWithParam<size_t> {
   TdmRawPutFixture() {
     MPIInstance::mpilib_dl_init();
     hip_allocator_ = get_default_allocator();
-    heap_mem_ = new HeapMemoryType(*hip_allocator_, envvar::heap_size.get_value());
+    heap_mem_      = new HeapMemoryType(*hip_allocator_, envvar::heap_size.get_value());
     assert(heap_mem_);
     mpi_ = new MPI_T(heap_mem_->get_ptr(), heap_mem_->get_size(), MPI_COMM_WORLD);
     ipc_impl_.ipcHostInit(mpi_->my_pe(), mpi_->get_heap_bases(), MPI_COMM_WORLD);
     // Force a known tile size so the parameterized sizes land where intended.
     uint32_t tile_bytes = TEST_TDM_TILE_BYTES;
     CHECK_HIP(hipMemcpyToSymbol(HIP_SYMBOL(constmem), &tile_bytes, sizeof(tile_bytes),
-                                offsetof(constmem_t, tdm_tile_bytes)));
+                                offsetof(constmem_t, lds_stage_tile_bytes)));
     // Force SDMA off: this fixture never sets up an SDMA channel.
     size_t sdma_threshold = SDMA_THRESHOLD_DISABLED;
     CHECK_HIP(hipMemcpyToSymbol(HIP_SYMBOL(constmem), &sdma_threshold, sizeof(sdma_threshold),
@@ -111,18 +108,20 @@ class TdmRawPutFixture : public ::testing::TestWithParam<size_t> {
     // Force a known put threshold so the parameterized sizes land where intended.
     size_t put_threshold = TEST_TDM_PUT_THRESHOLD;
     CHECK_HIP(hipMemcpyToSymbol(HIP_SYMBOL(constmem), &put_threshold, sizeof(put_threshold),
-                                offsetof(constmem_t, tdm_put_threshold)));
+                                offsetof(constmem_t, lds_stage_put_threshold)));
     hip_allocator_->allocate((void**)&ipc_impl_dptr_, sizeof(IpcImplT));
-    CHECK_HIP(hipMemcpy(ipc_impl_dptr_, &ipc_impl_, sizeof(IpcImplT),
-                        hipMemcpyHostToDevice));
+    CHECK_HIP(hipMemcpy(ipc_impl_dptr_, &ipc_impl_, sizeof(IpcImplT), hipMemcpyHostToDevice));
     hip_allocator_->allocate((void**)&error_dptr_, sizeof(bool));
     CHECK_HIP(hipMemset(error_dptr_, 0, sizeof(bool)));
   }
 
   ~TdmRawPutFixture() override {
-    if (ipc_impl_dptr_) hip_allocator_->deallocate(ipc_impl_dptr_);
-    if (error_dptr_)    hip_allocator_->deallocate(error_dptr_);
-    if (golden_dptr_)   hip_allocator_->deallocate(golden_dptr_);
+    if (ipc_impl_dptr_)
+      hip_allocator_->deallocate(ipc_impl_dptr_);
+    if (error_dptr_)
+      hip_allocator_->deallocate(error_dptr_);
+    if (golden_dptr_)
+      hip_allocator_->deallocate(golden_dptr_);
     ipc_impl_.ipcHostStop();
     delete mpi_;
     delete heap_mem_;
@@ -130,8 +129,7 @@ class TdmRawPutFixture : public ::testing::TestWithParam<size_t> {
   }
 
   void run_put(size_t bytes) {
-    assert(bytes + TDM_RAW_SIGNAL_OFFSET + sizeof(uint32_t) <=
-           heap_mem_->get_size());
+    assert(bytes + TDM_RAW_SIGNAL_OFFSET + sizeof(uint32_t) <= heap_mem_->get_size());
 
     // Varies per tile, unlike plain iota, so reordered/duplicated tiles
     // are detected.
@@ -155,19 +153,17 @@ class TdmRawPutFixture : public ::testing::TestWithParam<size_t> {
     // Block size: full wavefront for TDM to have at least 1 wave.
     const dim3 block(WF_SIZE);
     // Backend-free: compute LDS size from the forced tile size directly.
-    const size_t smem = tdm::lds_bytes_for_tile(TEST_TDM_TILE_BYTES);
+    const size_t smem = lds_stage::lds_bytes_for_tile(TEST_TDM_TILE_BYTES);
 
     if (my_pe == 0) {
       auto* src  = reinterpret_cast<const uint8_t*>(ipc_impl_.ipc_bases[0]);
       auto* rdst = reinterpret_cast<uint8_t*>(ipc_impl_.ipc_bases[1]);
-      tdm_raw_put_kernel<IpcImplT>
-          <<<dim3(1), block, smem>>>(ipc_impl_dptr_, src, rdst, bytes);
+      tdm_raw_put_kernel<IpcImplT><<<dim3(1), block, smem>>>(ipc_impl_dptr_, src, rdst, bytes);
       CHECK_HIP(hipStreamSynchronize(nullptr));
     } else {
       auto* dest = reinterpret_cast<const uint8_t*>(ipc_impl_.ipc_bases[1]);
       tdm_raw_validator<NotifierT>
-          <<<dim3(1), dim3(64)>>>(error_dptr_, golden_dptr_, dest, bytes,
-                                  notifier_.get());
+          <<<dim3(1), dim3(64)>>>(error_dptr_, golden_dptr_, dest, bytes, notifier_.get());
       CHECK_HIP(hipStreamSynchronize(nullptr));
     }
 
@@ -175,21 +171,20 @@ class TdmRawPutFixture : public ::testing::TestWithParam<size_t> {
 
     if (my_pe == 1) {
       bool host_error = false;
-      CHECK_HIP(hipMemcpy(&host_error, error_dptr_, sizeof(bool),
-                          hipMemcpyDeviceToHost));
+      CHECK_HIP(hipMemcpy(&host_error, error_dptr_, sizeof(bool), hipMemcpyDeviceToHost));
       ASSERT_EQ(host_error, false);
     }
   }
 
  private:
-  HIPAllocator*    hip_allocator_{nullptr};
-  NotifierProxyT   notifier_{};
-  HeapMemoryType*  heap_mem_{nullptr};
-  MPI_T*           mpi_{nullptr};
-  IpcImplT         ipc_impl_{};
-  IpcImplT*        ipc_impl_dptr_{nullptr};
-  bool*            error_dptr_{nullptr};
-  uint8_t*         golden_dptr_{nullptr};
+  HIPAllocator* hip_allocator_{nullptr};
+  NotifierProxyT notifier_{};
+  HeapMemoryType* heap_mem_{nullptr};
+  MPI_T* mpi_{nullptr};
+  IpcImplT ipc_impl_{};
+  IpcImplT* ipc_impl_dptr_{nullptr};
+  bool* error_dptr_{nullptr};
+  uint8_t* golden_dptr_{nullptr};
 };
 
 }  // namespace rocshmem

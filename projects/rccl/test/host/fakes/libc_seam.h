@@ -42,6 +42,12 @@
 #include <netdb.h>
 #include <fcntl.h>
 #include <sys/ioctl.h>
+#include <ifaddrs.h>
+#include <poll.h>
+#include <sched.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -52,6 +58,7 @@
 extern "C" {
 ssize_t micro_write(int, const void*, size_t);
 ssize_t micro_read(int, void*, size_t);
+off_t micro_lseek(int, off_t, int);
 int micro_close(int);
 int micro_socket(int, int, int);
 int micro_connect(int, const struct sockaddr*, socklen_t);
@@ -82,16 +89,37 @@ DIR* micro_opendir(const char*);
 struct dirent* micro_readdir(DIR*);
 int micro_closedir(DIR*);
 ssize_t micro_readlink(const char*, char*, size_t);
+ssize_t micro_readlinkat(int, const char*, char*, size_t);
 int micro_ioctl(int, unsigned long, ...);
 int micro_atexit(void (*)(void));
 int micro_clock_gettime(clockid_t, struct timespec*);
 int micro_posix_memalign(void**, size_t, size_t);
 int micro_pthread_create(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
 int micro_nanosleep(const struct timespec*, struct timespec*);
+int micro_poll(struct pollfd*, nfds_t, int);
+int micro_getsockopt(int, int, int, void*, socklen_t*);
+int micro_getsockname(int, struct sockaddr*, socklen_t*);
+int micro_shutdown(int, int);
+ssize_t micro_recvmsg(int, struct msghdr*, int);
+ssize_t micro_sendmsg(int, const struct msghdr*, int);
+int micro_pipe(int*);
+int micro_getifaddrs(struct ifaddrs**);
+void micro_freeifaddrs(struct ifaddrs*);
+int micro_getrlimit(int, struct rlimit*);
+int micro_setrlimit(int, const struct rlimit*);
+int micro_sched_getaffinity(pid_t, size_t, cpu_set_t*);
+char* micro_realpath(const char*, char*);
+int micro_mkstemp(char*);
+int micro_fallocate(int, int, off_t, off_t);
+void* micro_mmap(void*, size_t, int, int, int, off_t);
+int micro_munmap(void*, size_t);
+int micro_unlink(const char*);
+sighandler_t micro_signal(int, sighandler_t);
 }  // extern "C"
 
 #define write micro_write
 #define read micro_read
+#define lseek micro_lseek
 #define close micro_close
 #define socket micro_socket
 #define connect micro_connect
@@ -99,8 +127,9 @@ int micro_nanosleep(const struct timespec*, struct timespec*);
 #define listen micro_listen
 #define accept micro_accept
 #define fcntl micro_fcntl
-#define recv micro_recv
-#define send micro_send
+// Function-like so a struct member named send/recv (ncclProxyArgs::send, ncclConnector's recv, ...) is left alone.
+#define recv(...) micro_recv(__VA_ARGS__)
+#define send(...) micro_send(__VA_ARGS__)
 #define setsockopt micro_setsockopt
 #define getaddrinfo micro_getaddrinfo
 #define freeaddrinfo micro_freeaddrinfo
@@ -122,9 +151,29 @@ int micro_nanosleep(const struct timespec*, struct timespec*);
 #define readdir micro_readdir
 #define closedir micro_closedir
 #define readlink micro_readlink
+#define readlinkat micro_readlinkat
 #define ioctl micro_ioctl
 #define atexit micro_atexit
 #define clock_gettime micro_clock_gettime
 #define posix_memalign micro_posix_memalign
 #define pthread_create micro_pthread_create
 #define nanosleep micro_nanosleep
+#define poll micro_poll
+#define getsockopt micro_getsockopt
+#define getsockname micro_getsockname
+#define shutdown micro_shutdown
+#define recvmsg micro_recvmsg
+#define sendmsg micro_sendmsg
+#define pipe micro_pipe
+#define getifaddrs micro_getifaddrs
+#define freeifaddrs micro_freeifaddrs
+#define getrlimit micro_getrlimit
+#define setrlimit micro_setrlimit
+#define sched_getaffinity micro_sched_getaffinity
+#define realpath micro_realpath
+#define mkstemp micro_mkstemp
+#define fallocate micro_fallocate
+#define mmap micro_mmap
+#define munmap micro_munmap
+#define unlink micro_unlink
+#define signal micro_signal

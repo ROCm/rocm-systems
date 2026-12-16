@@ -8,10 +8,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <memory>
 
 #include "algorithms/gin/gin_alltoall.h"
 #include "comm.h"
 #include "dev_runtime.h"
+#include "dev_runtime_internal.h"
+#include "graph/topo.h"
 #include "gtest/gtest.h"
 
 namespace RcclUnitTesting
@@ -45,8 +48,8 @@ struct GinAlltoAllMockComm
         comm.globalGinSupport = NCCL_GIN_CONNECTION_FULL;
 
         comm.devrState.bigSize = 1;
-        comm.devrState.lsaSize = comm.nRanks;
-        comm.devrState.lsaSelf = comm.rank;
+        comm.devrState.lsaTeamSize = comm.nRanks;
+        comm.devrState.lsaTeamSelf = comm.rank;
 
         // One window spanning both buffers is enough for ncclDevrFindWindow.
         window.userPtr                = reinterpret_cast<void*>(kSendAddr);
@@ -62,8 +65,8 @@ struct GinAlltoAllMockComm
     void setBackends(std::initializer_list<ncclGinType_t> types)
     {
         int n = 0;
-        for (ncclGinType_t type : types) sharedRes.ginState.backends[n++].ginType = type;
-        sharedRes.ginState.numActiveBackends = n;
+        for (ncclGinType_t type : types) comm.ginState.backends[n++].ginType = type;
+        comm.ginState.numActiveBackends = n;
     }
 
     ncclComm* get() { return &comm; }
@@ -130,12 +133,25 @@ TEST_F(GinAlltoAllEligibilityTest, MultiNode)
     EXPECT_FALSE(eligible(kCount));
 }
 
+// MNNVL folds a fabric pod to one node, so the host count has to reject it.
+TEST_F(GinAlltoAllEligibilityTest, PodAcrossHosts)
+{
+    if (paramRejectsAll()) GTEST_SKIP() << "a pinned param rejects every size";
+    auto topo                = std::make_unique<ncclTopoSystem>();
+    mockComm_.comm.topo      = topo.get();
+    topo->nHosts             = 1;
+    EXPECT_TRUE(eligible(kCount));
+    topo->nHosts = 2;
+    EXPECT_FALSE(eligible(kCount));
+    mockComm_.comm.topo = nullptr;
+}
+
 // markSdmaDirty packs (peer, channel) into a 64-bit mask, which caps the path at
 // kGinA2AMaxRanks (16) in gin_alltoall_sdma.cu.
 TEST_F(GinAlltoAllEligibilityTest, TooManyRanks)
 {
     mockComm_.comm.nRanks            = 32;
-    mockComm_.comm.devrState.lsaSize = mockComm_.comm.nRanks;
+    mockComm_.comm.devrState.lsaTeamSize = mockComm_.comm.nRanks;
     EXPECT_FALSE(eligible(kCount));
 }
 
@@ -159,7 +175,7 @@ TEST_F(GinAlltoAllEligibilityTest, PartialGinConnectivity)
 // with stores, so the alltoall has to fall back even on one node.
 TEST_F(GinAlltoAllEligibilityTest, LsaTeamSmallerThanComm)
 {
-    mockComm_.comm.devrState.lsaSize = mockComm_.comm.nRanks / 2;
+    mockComm_.comm.devrState.lsaTeamSize = mockComm_.comm.nRanks / 2;
     EXPECT_FALSE(eligible(kCount));
 }
 
@@ -190,7 +206,20 @@ TEST_F(GinAlltoAllEligibilityTest, SdmaActiveButNotDefault)
 // A finalized backend list is kept only for plugin teardown and must not be selected.
 TEST_F(GinAlltoAllEligibilityTest, GinFinalized)
 {
-    mockComm_.sharedRes.ginState.finalized = true;
+    mockComm_.comm.ginState.finalized = true;
+    EXPECT_FALSE(eligible(kCount));
+}
+
+// HIP leaves GPU-only multi-segment windows unregistered with GIN, so this gate
+// is what keeps them off the kernel.
+TEST_F(GinAlltoAllEligibilityTest, GpuOnlyMultiSegment)
+{
+    if (paramRejectsAll()) GTEST_SKIP() << "a pinned param rejects every size";
+    ncclDevrMemory mem{};
+    mem.maxGlobalNumSegments = 1;
+    mockComm_.window.memory = &mem;
+    EXPECT_TRUE(eligible(kCount));
+    mem.maxGlobalNumSegments = 2;
     EXPECT_FALSE(eligible(kCount));
 }
 

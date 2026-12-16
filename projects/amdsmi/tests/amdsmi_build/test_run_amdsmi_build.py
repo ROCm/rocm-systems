@@ -5,7 +5,8 @@
 
 These tests deliberately avoid anything that requires root, a build env, or
 network access -- they cover argument parsing, /etc/os-release detection,
-package-manager/format inference, package globbing, and the summarize step.
+package-manager/format inference, package globbing, the wheel build command
+and the summarize step.
 
 Run with:  python3 -m unittest discover -s projects/amdsmi/tests/amdsmi_build
 """
@@ -18,6 +19,8 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 
 def _load_module():
@@ -225,6 +228,18 @@ class SummarizeTests(unittest.TestCase):
             self.assertIn("cli test (exit 1)", text)
             self.assertIn("Example amd_smi_nodrm_ex", text)
 
+    def test_nic_suite_exit_code_fails_the_summary(self):
+        with tempfile.TemporaryDirectory() as td:
+            results = Path(td)
+            (results / "test_nic_vpd_suite.log").write_text("20 tests run, 0 failed\n")
+            (results / "test_nic_stats_suite.log").write_text("175 tests run, 1 failed\nExit code: 1\n")
+            summary = results / "summary.md"
+            n = rab.summarize_results(results, "TestOS", summary)
+            text = summary.read_text()
+            self.assertEqual(n, 1)
+            self.assertIn("test_nic_stats_suite (exit 1)", text)
+            self.assertNotIn("test_nic_vpd_suite", text)
+
     def test_cli_test_failures_are_counted(self):
         with tempfile.TemporaryDirectory() as td:
             results = Path(td)
@@ -239,6 +254,63 @@ class SummarizeTests(unittest.TestCase):
             summary = results / "summary.md"
             self.assertEqual(rab.summarize_results(results, "TestOS", summary), 1)
             self.assertIn("unit test (exit 1)", summary.read_text())
+
+
+class BuildWheelTests(unittest.TestCase):
+    def _build_commands(self, version_info, setuptools_major=84):
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        tmp = Path(tmpdir.name)
+        cfg = rab.RunnerConfig(
+            project_dir=tmp / "amdsmi",
+            build_dir=tmp / "build",
+            package_manager="apt",
+            package_format="deb",
+            log_dir=tmp / "logs",
+            test_results_dir=tmp / "results",
+            retries=1,
+            build_type="Release",
+            jobs=1,
+            os_label="Test",
+            refresh_apt=False,
+            skip_setuptools_upgrade=False,
+            install_more_itertools=False,
+            qa_rpaths=False,
+            skip_build=False,
+            skip_install=False,
+            upgrade_from=None,
+            python_interpreters=None,
+        )
+        commands = {}
+
+        def record(cmd, *, name, **_kwargs):
+            commands[name] = list(cmd)
+
+        for patcher in (
+            mock.patch.object(rab, "run_command", record),
+            mock.patch.object(rab, "_mark_safe_git_dir"),
+            mock.patch.object(rab, "setuptools_major", return_value=setuptools_major),
+            mock.patch.object(rab, "sys", SimpleNamespace(version_info=version_info)),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        rab.build_amdsmi(cfg)
+        return commands
+
+    def test_wheel_build_uses_new_enough_installed_setuptools(self):
+        wheel_cmd = self._build_commands((3, 12, 0), setuptools_major=84)["python-wheel"]
+        self.assertIn("--no-build-isolation", wheel_cmd)
+
+    def test_wheel_build_lets_pip_install_newer_setuptools(self):
+        # The distro setuptools on Debian 12 and Azure Linux 3 is older than
+        # the version pyproject.toml requires.
+        wheel_cmd = self._build_commands((3, 11, 2), setuptools_major=66)["python-wheel"]
+        self.assertNotIn("--no-build-isolation", wheel_cmd)
+
+    def test_wheel_build_skipped_on_python_38(self):
+        commands = self._build_commands((3, 8, 10))
+        self.assertNotIn("python-wheel", commands)
+        self.assertIn("make-package", commands)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,9 @@
+# Formatters for the DME sync agent's format gate (x86_64 Linux wheels only).
+# Versions match projects/rdc/.pre-commit-config.yaml; a test checks that they do.
+# pip install --require-hashes --no-deps --only-binary=:all: -r requirements-format.txt
+clang-format==22.1.0 \
+    --hash=sha256:ae07624f13f404b4405a2a20bfaffa33ada5602dc75dea6f9c9ab5ecfe6e07b3
+ruff==0.15.4 \
+    --hash=sha256:451a2e224151729b3b6c9ffb36aed9091b2996fe4bdbd11f47e27d8f2e8888ec
+codespell==2.4.2 \
+    --hash=sha256:97e0c1060cf46bd1d5db89a936c98db8c2b804e1fdd4b5c645e82a1ec6b1f886

@@ -5,7 +5,7 @@
 
 #pragma once
 
-#include "rj_arith/rj_arith.h"
+#include "rj_arith/detail/rj_arith_common.h"
 
 #include <algorithm>
 #include <array>
@@ -113,9 +113,9 @@ struct Number {
 // Decode a selected FP16/FP32 operand with modifiers and optional flushing/NaN quieting.
 inline Number decode(uint32_t raw, uint32_t instruction_flags, int operand,
                      bool flush_input = false, bool quiet_nan = true) {
-  bool half = instruction_flags & (RJ_ARITH_MIX_F16_A << operand);
+  bool half = instruction_flags & (RJ_INTERNAL_ARITH_MIX_F16_A << operand);
   if (half) {
-    raw = uint16_t(raw >> (instruction_flags & (RJ_ARITH_ALU_HIGH_A << operand) ? 16 : 0));
+    raw = uint16_t(raw >> (instruction_flags & (RJ_INTERNAL_ARITH_ALU_HIGH_A << operand) ? 16 : 0));
   }
   unsigned fraction_bits = half ? 10 : 23, exponent_bits = half ? 5 : 8;
   uint32_t fraction = raw & ((uint32_t(1) << fraction_bits) - 1);
@@ -124,10 +124,10 @@ inline Number decode(uint32_t raw, uint32_t instruction_flags, int operand,
     fraction = 0;
   }
   bool negative = (raw >> (half ? 15 : 31)) & 1;
-  if (instruction_flags & (RJ_ARITH_ALU_ABS_A << operand)) {
+  if (instruction_flags & (RJ_INTERNAL_ARITH_ALU_ABS_A << operand)) {
     negative = false;
   }
-  if (instruction_flags & (RJ_ARITH_ALU_NEG_A << operand)) {
+  if (instruction_flags & (RJ_INTERNAL_ARITH_ALU_NEG_A << operand)) {
     negative = !negative;
   }
   bool special = exponent == ((1u << exponent_bits) - 1);
@@ -143,8 +143,8 @@ inline Number decode(uint32_t raw, uint32_t instruction_flags, int operand,
 inline uint32_t evaluate(int output, uint32_t a, uint32_t b, uint32_t c, uint32_t before,
                          uint32_t instruction_flags, bool saturate, bool rtz = false,
                          uint64_t fp_flags = 0, bool rdna3 = false) {
-  bool flush_input = fp_flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
-  bool quiet_nan = output || !rdna3 || (fp_flags & RJ_ARITH_FP_IEEE_MODE);
+  bool flush_input = fp_flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
+  bool quiet_nan = output || !rdna3 || (fp_flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE);
   auto x = decode(a, instruction_flags, 0, flush_input, quiet_nan),
        y = decode(b, instruction_flags, 1, flush_input, quiet_nan),
        z = decode(c, instruction_flags, 2, flush_input, quiet_nan);
@@ -181,9 +181,9 @@ inline uint32_t evaluate(int output, uint32_t a, uint32_t b, uint32_t c, uint32_
       sum = add(addend, product, true);
     }
     result = pack(sum, negative, output != 0, saturate, rtz,
-                  fp_flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
+                  fp_flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
   }
-  if (instruction_flags & RJ_ARITH_ALU_CLAMP) {
+  if (instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     uint32_t sign = output ? 0x8000 : 0x80000000;
     uint32_t infinity = output ? 0x7c00 : 0x7f800000, one = output ? 0x3c00 : 0x3f800000;
     result = (result & sign) || (result & ~sign) > infinity ? 0 : std::min(result, one);
@@ -197,8 +197,8 @@ inline uint32_t evaluate(int output, uint32_t a, uint32_t b, uint32_t c, uint32_
 
 // Map a compact test index to mixed-precision operand and output modifiers.
 inline uint32_t instruction_flags(int index) {
-  return (index & 63) | ((index & 64) ? RJ_ARITH_ALU_CLAMP : 0) | (((index >> 7) & 7) << 9) |
-         (((index >> 10) & 7) << 13);
+  return (index & 63) | ((index & 64) ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0) |
+         (((index >> 7) & 7) << 9) | (((index >> 10) & 7) << 13);
 }
 
 } // namespace rocjitsu::arith::test::mixed_fma_reference

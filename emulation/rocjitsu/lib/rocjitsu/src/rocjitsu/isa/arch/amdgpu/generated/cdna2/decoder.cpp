@@ -8,7 +8,6 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/decode_tables.inc"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/vop3p.h"
 #include <bit>
-#include <format>
 
 namespace rocjitsu {
 namespace cdna2 {
@@ -79,7 +78,7 @@ DecodeResult DecoderImpl::decode(const MachineInst *opcode, const DecodeErrorEmi
 
 DecodeResult DecoderImpl::decodeInvalid(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
-  return emit_error.emit() << "Invalid instruction opcode: " << std::format("{:X}", *opcode);
+  return invalid_instruction_opcode(*opcode, emit_error);
 }
 
 DecodeResult DecoderImpl::subDecodeVopc(const MachineInst *opcode,
@@ -206,9 +205,9 @@ DecodeResult DecoderImpl::subDecodeMimg(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Mimg::OpEncoding op = *reinterpret_cast<const decltype(op) *>(opcode);
 #if RJ_HOST_HAS_X86_64_ELF_REL32
-  return sub_decode_mimg[op.op](opcode, emit_error);
+  return sub_decode_mimg[op.op | (op.opm << 7)](opcode, emit_error);
 #else
-  switch (static_cast<unsigned>(op.op)) { RJ_SUB_DECODE_MIMG_ROWS }
+  switch (static_cast<unsigned>(op.op | (op.opm << 7))) { RJ_SUB_DECODE_MIMG_ROWS }
 #endif
 }
 

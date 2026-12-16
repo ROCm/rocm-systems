@@ -38,6 +38,7 @@
 #include <xf86drm.h>
 
 #include "fmm.h"
+#include "hsakmt/hsakmtmodel.h"
 
 HSAKMT_STATUS HSAKMTAPI hsaKmtSetMemoryPolicyCtx(HsaKFDContext *ctx,
 						  HSAuint32 Node,
@@ -1349,7 +1350,13 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryGetCpuAddr(HsaAMDGPUDeviceHandle DeviceHandl
 						HSAuint64* cpu_addr)
 {
 	CHECK_KFD_OPEN();
-	int renderFd = hsakmt_fn_amdgpu_device_get_fd((amdgpu_device_handle)DeviceHandle);
+	int renderFd;
+
+	/* Model mode has no libdrm device; the offset must match the fd hsaKmtGetAmdGPUDeviceFd returns. */
+	if (hsakmt_use_model)
+		renderFd = hsakmt_primary_kfd_ctx.fd;
+	else
+		renderFd = hsakmt_fn_amdgpu_device_get_fd((amdgpu_device_handle)DeviceHandle);
 
 	if (renderFd < 0) {
 		pr_err("amdgpu_device_get_fd failed: %d\n", renderFd);
@@ -1357,7 +1364,7 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryGetCpuAddr(HsaAMDGPUDeviceHandle DeviceHandl
 	}
 
   	uint32_t gem_handle = 0;
-  	int ret = amdgpu_bo_export((amdgpu_bo_handle)MemoryHandle, amdgpu_bo_handle_type_kms, &gem_handle);
+  	int ret = hsakmt_amdgpu_bo_export((amdgpu_bo_handle)MemoryHandle, amdgpu_bo_handle_type_kms, &gem_handle);
   	if (ret)  return HSAKMT_STATUS_ERROR;
 
   	union drm_amdgpu_gem_mmap args;
@@ -1366,7 +1373,7 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryGetCpuAddr(HsaAMDGPUDeviceHandle DeviceHandl
   	/* Query the buffer address (args.addr_ptr).
   	 * The kernel driver ignores the offset and size parameters. */
   	args.in.handle = gem_handle;
-  	ret = drmCommandWriteRead(renderFd, DRM_AMDGPU_GEM_MMAP, &args, sizeof(args));
+  	ret = hsakmt_drm_command_write_read(renderFd, DRM_AMDGPU_GEM_MMAP, &args, sizeof(args));
   	if (ret) return HSAKMT_STATUS_ERROR;
 
   	*cpu_addr = (HSAuint64)args.out.addr_ptr;
@@ -1401,7 +1408,12 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtSetSigbusDelay(HSAuint32 NodeId, HSAuint32 DelayMs
 }
 HSAKMT_STATUS HSAKMTAPI hsaKmtGetAmdGPUDeviceFd(HsaAMDGPUDeviceHandle DeviceHandle, int *fd) {
 	CHECK_KFD_OPEN();
-	int renderFd = hsakmt_fn_amdgpu_device_get_fd((amdgpu_device_handle)DeviceHandle);
+	int renderFd;
+
+	if (hsakmt_use_model)
+		renderFd = hsakmt_primary_kfd_ctx.fd;
+	else
+		renderFd = hsakmt_fn_amdgpu_device_get_fd((amdgpu_device_handle)DeviceHandle);
 	if (renderFd < 0) return HSAKMT_STATUS_ERROR;
 
 	*fd = renderFd;

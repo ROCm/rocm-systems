@@ -40,9 +40,13 @@ typedef struct {
 
 // __cplusplus < 201103L || (!defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__))
 #elif HIP_VERSION >= 60300000 && (!__HIP_DEVICE_COMPILE__ || defined(__gfx942__) || defined(__gfx950__) || \
-                                  defined(__gfx1200__) || defined(__gfx1201__) || (defined(__gfx1250__) || defined(__gfx1250_strict__)))
+                                  defined(__gfx1170__) || defined(__gfx1171__) || defined(__gfx1200__) ||    \
+                                  defined(__gfx1201__) || (defined(__gfx1250__) || defined(__gfx1250_strict__)))
 
 #include <hip/hip_fp8.h>
+// rccl_float8 and rccl_bfloat8 are HIP's fp8 types in this compilation pass (host, or a device arch with fp8), so
+// HIP's fp8 conversions (__hip_cvt_float_to_fp8 and friends) are available.
+#define RCCL_FLOAT8_IS_HIP_FP8 1
 
 // rcclFp8DeviceIsFnuz() in archinfo.h mirrors this selection for host code.
 #if __HIP_DEVICE_COMPILE__ && (defined(__gfx942__))

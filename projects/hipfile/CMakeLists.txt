@@ -4,35 +4,67 @@
 
 # Top-level CMake file for hipFile
 
-# CMake version according to latest ROCm platform requirements
-cmake_minimum_required(VERSION 3.21)
+# TheRock requires 3.25. 3.25.0 and 3.25.1 pass FetchContent_Declare()'s
+# SYSTEM on to ExternalProject_Add() as part of the previous option's
+# value, which breaks the download.
+cmake_minimum_required(VERSION 3.25.2)
 
-# Set the default CMake build type
-#
-# NOTE: This has to be done BEFORE the project is declared!
-if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
-    set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type")
-endif()
-
-# Set the library version in a variable so we can use
-# it in *.in files and avoid version mismatch.
-set(HIPFILE_LIBRARY_MAJOR 0)
-set(HIPFILE_LIBRARY_MINOR 7)
-set(HIPFILE_LIBRARY_PATCH 0)
-set(HIPFILE_LIBRARY_VERSION "${HIPFILE_LIBRARY_MAJOR}.${HIPFILE_LIBRARY_MINOR}.${HIPFILE_LIBRARY_PATCH}")
+# The version is set only in include/hipfile.h, by the
+# HIPFILE_VERSION_* macros, and read from there. docs/conf.py reads the
+# same lines.
+set(HIPFILE_VERSION_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/include/hipfile.h")
+file(STRINGS "${HIPFILE_VERSION_HEADER}" HIPFILE_VERSION_LINES
+    REGEX "^#define[ \t]+HIPFILE_VERSION_(MAJOR|MINOR|PATCH)[ \t]")
+foreach(part IN ITEMS MAJOR MINOR PATCH)
+    string(REGEX MATCH
+        "#define[ \t]+HIPFILE_VERSION_${part}[ \t]+([0-9]+)[ \t]*(;|$)"
+        match "${HIPFILE_VERSION_LINES}")
+    # Not if(NOT CMAKE_MATCH_1): CMake treats a version number of 0 as false
+    if(match STREQUAL "")
+        message(FATAL_ERROR
+            "HIPFILE_VERSION_${part} isn't defined as a number in "
+            "${HIPFILE_VERSION_HEADER}")
+    endif()
+    set(HIPFILE_VERSION_${part} "${CMAKE_MATCH_1}")
+endforeach()
+# Reconfigure when the header changes, so that a new version takes
+# effect without anyone having to rerun CMake
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${HIPFILE_VERSION_HEADER}")
+set(HIPFILE_LIBRARY_VERSION
+    "${HIPFILE_VERSION_MAJOR}.${HIPFILE_VERSION_MINOR}.${HIPFILE_VERSION_PATCH}")
 
 # Set the SOVERSION to the major library version (this is the default
 # but we set it explicitly to convey intent).
 #
 # Changes to minor and patch releases must NEVER break the ABI. This
 # includes things like reordering struct fields that don't break the API.
-set(HIPFILE_LIBRARY_SOVERSION "${HIPFILE_LIBRARY_MAJOR}")
+set(HIPFILE_LIBRARY_SOVERSION "${HIPFILE_VERSION_MAJOR}")
 
 project("hipfile"
     VERSION ${HIPFILE_LIBRARY_VERSION}
     DESCRIPTION "Direct-to-GPU IO for AMD's ROCm platform"
     LANGUAGES C CXX HIP
 )
+
+# Default to a RelWithDebInfo build, and set the list of build types for
+# ccmake/CMake GUI, which turns the build type box into a multi-select so
+# you don't have to enter the names manually. "None" sets nothing, so it's
+# easier to override -O flags, etc.
+#
+# This has to come after project(), since that's where CMake decides
+# whether the generator is multi-config. Multi-config generators (Ninja
+# Multi-Config, etc.) pick the configuration at build time and don't use
+# CMAKE_BUILD_TYPE. For single-config generators, project() creates an
+# empty cache entry, so FORCE is needed to replace it. When hipFile is a
+# subproject, the build type is the superproject's to choose.
+get_property(HIPFILE_IS_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(PROJECT_IS_TOP_LEVEL AND NOT HIPFILE_IS_MULTI_CONFIG)
+    if(NOT CMAKE_BUILD_TYPE)
+        set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
+    endif()
+    set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS "Debug" "Release" "RelWithDebInfo" "MinSizeRel" "None")
+endif()
 
 # Switch between building static and shared libraries
 option(BUILD_SHARED_LIBS "Build using shared libraries" ON)
@@ -56,13 +88,15 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/HipFileDeprecatedAISOptions.cmake")
 set(HIPFILE_CXX_STANDARD "20" CACHE STRING "C++ standard to build with")
 set_property(CACHE HIPFILE_CXX_STANDARD PROPERTY STRINGS "20" "23" "26")
 
-# Set the list of build types for ccmake/CMake GUI
-#
-# This turns the build type box into a multi-select so you don't have to
-# enter the names manually
-#
-# "None" sets nothing, so it's easier to override -O flags, etc.
-set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS "Debug" "Release" "RelWithDebInfo" "MinSizeRel" "None")
+# The cxx_std_26 compile feature, which the hipfile_add_* helpers ask for,
+# only works from CMake 3.30 on, with both GCC and Clang. Older versions
+# fail with an error about the feature that doesn't mention
+# HIPFILE_CXX_STANDARD, so check here and say what's needed.
+if(HIPFILE_CXX_STANDARD STREQUAL "26" AND CMAKE_VERSION VERSION_LESS 3.30)
+    message(FATAL_ERROR
+        "HIPFILE_CXX_STANDARD=26 needs CMake 3.30 or later, but this is "
+        "CMake ${CMAKE_VERSION}")
+endif()
 
 # Enable CTest (the include line automatically calls enable_testing())
 include(CTest)
@@ -115,11 +149,38 @@ set(CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake" ${CMAKE_MODULE_PATH})
 # 2) Environment Variables
 # 3) Default Values
 #
+# An empty ROCM_VERSION, in either the cache or the environment, counts as
+# unset.
+#
 # Note: project(... LANGUAGES HIP) only looks at $ENV{ROCM_PATH} and will ignore
 #       ROCM_PATH set as a CMake Argument.
 #-----------------------------------------------------------------------------
+
+# Split a ROCm version into its major and minor numbers
+#
+# Fails if the version isn't in MAJOR.MINOR[.PATCH] form.
+#
+# Parameters:
+#   version     The ROCm version
+#   major_var   Variable to set to the major number
+#   minor_var   Variable to set to the minor number
+function(hipfile_split_rocm_version version major_var minor_var)
+    if(NOT version MATCHES "^([0-9]+)\\.([0-9]+)(\\.[0-9]+)?$")
+        message(FATAL_ERROR
+            "ROCM_VERSION='${version}' does not match the expected "
+            "MAJOR.MINOR[.PATCH] form (e.g., 7.13.0).")
+    endif()
+    set(${major_var} "${CMAKE_MATCH_1}" PARENT_SCOPE)
+    set(${minor_var} "${CMAKE_MATCH_2}" PARENT_SCOPE)
+endfunction()
+
+if("${ROCM_VERSION}" STREQUAL "")
+    unset(ROCM_VERSION CACHE)
+    unset(ROCM_VERSION)
+endif()
+
 # If ROCM_VERSION was set in the environment, seed it with that
-if(NOT DEFINED ROCM_VERSION AND DEFINED ENV{ROCM_VERSION})
+if(NOT DEFINED ROCM_VERSION AND NOT "$ENV{ROCM_VERSION}" STREQUAL "")
     set(ROCM_VERSION "$ENV{ROCM_VERSION}")
 endif()
 
@@ -129,15 +190,8 @@ if(DEFINED ENV{ROCM_PATH})
 elseif(DEFINED ROCM_VERSION)
     # ROCm 7.11+ installs to /opt/rocm/core-MAJOR.MINOR (new repo.amd.com layout);
     # earlier releases install to /opt/rocm-MAJOR.MINOR.PATCH.
-    string(REGEX MATCH "^([0-9]+)\\.([0-9]+)" _rocm_mm "${ROCM_VERSION}")
-    if(NOT _rocm_mm)
-        message(FATAL_ERROR
-            "ROCM_VERSION='${ROCM_VERSION}' does not match the expected "
-            "MAJOR.MINOR[.PATCH] form (e.g., 7.13.0).")
-    endif()
-    set(_rocm_major "${CMAKE_MATCH_1}")
-    set(_rocm_minor "${CMAKE_MATCH_2}")
-    if(_rocm_major GREATER 7 OR (_rocm_major EQUAL 7 AND _rocm_minor GREATER_EQUAL 11))
+    hipfile_split_rocm_version("${ROCM_VERSION}" _rocm_major _rocm_minor)
+    if(ROCM_VERSION VERSION_GREATER_EQUAL 7.11)
         set(ROCM_INITIAL_PATH "/opt/rocm/core-${_rocm_major}.${_rocm_minor}")
     else()
         set(ROCM_INITIAL_PATH "/opt/rocm-${ROCM_VERSION}")
@@ -154,11 +208,32 @@ set(ROCM_PATH "${ROCM_INITIAL_PATH}" CACHE PATH "The path to the ROCm installati
 
 # Fallback if ROCM_VERSION not specified. Get from version file in ROCM_PATH
 if(NOT DEFINED ROCM_VERSION)
-    file(READ "${ROCM_PATH}/.info/version" _rocm_version_file)
-    string(REGEX MATCH "^([0-9]+\\.[0-9]+\\.[0-9]+)" _matched_rocm_version "${_rocm_version_file}")
-    set(ROCM_VERSION "${_matched_rocm_version}")
+    # In the ROCm 7.11+ layout, /opt/rocm only holds links into the installed
+    # versions and has no .info directory. The version file is in
+    # /opt/rocm/core, which links to the selected version.
+    if(EXISTS "${ROCM_PATH}/.info/version")
+        set(_rocm_version_path "${ROCM_PATH}/.info/version")
+    elseif(EXISTS "${ROCM_PATH}/core/.info/version")
+        set(_rocm_version_path "${ROCM_PATH}/core/.info/version")
+    else()
+        message(FATAL_ERROR
+            "Can't determine the ROCm version: neither "
+            "${ROCM_PATH}/.info/version nor ${ROCM_PATH}/core/.info/version "
+            "exists. Set ROCM_PATH to the ROCm installation, or set "
+            "ROCM_VERSION.")
+    endif()
+    file(READ "${_rocm_version_path}" _rocm_version_file)
+    string(REGEX MATCH "^[0-9]+\\.[0-9]+\\.[0-9]+" ROCM_VERSION "${_rocm_version_file}")
+    if("${ROCM_VERSION}" STREQUAL "")
+        message(FATAL_ERROR
+            "Can't determine the ROCm version: ${_rocm_version_path} doesn't "
+            "start with a MAJOR.MINOR.PATCH version. Set ROCM_VERSION.")
+    endif()
 endif()
 set(ROCM_VERSION "${ROCM_VERSION}" CACHE STRING "The version of ROCm to build with")
+
+# HipFileInstall.cmake picks the package dependencies with these
+hipfile_split_rocm_version("${ROCM_VERSION}" HIPFILE_ROCM_VERSION_MAJOR HIPFILE_ROCM_VERSION_MINOR)
 
 message(STATUS "Using ROCM_VERSION: ${ROCM_VERSION}")
 message(STATUS "ROCM_PATH set to: ${ROCM_PATH}")
@@ -214,22 +289,19 @@ include(HipFileAddLibraries)
 #-----------------------------------------------------------------------------
 # Code coverage (via llvm-cov)
 #
-# To use with the hipFile library:
-#   - Build with HIPFILE_USE_CODE_COVERAGE set to ON
-#   - Run `ctest .`
-#
-#   This should create a default.profraw file in each test directory
-#
-# In each test directory:
-#   - Run `llvm-profdata merge -output=<hipfile, etc.>.profdata default.profraw`
-#
-# The show command gives line-by-line coverage, report gives a summary
-#   - Run `llvm-cov <show|report> -instr-profile=<hipfile, etc.>.profdata`
-#
-# You can export the data to lcov or json
-#   - Run `llvm-cov export -instr-profile=ais.profdata -format=<json|lcov> > coverage.<lcov|json>`
+# Configure with Clang and HIPFILE_USE_CODE_COVERAGE set to ON, and run the
+# tests. Each test writes its own .profraw file under the build directory.
+# Then run `util/llvm-coverage.sh -b <build dir>`, with ROCm's llvm-profdata
+# and llvm-cov (in /opt/rocm/llvm/bin) on PATH. It merges the .profraw files
+# and writes coverage-report.txt (per file) and coverage-lines.txt (per
+# line) in the build directory.
 #-----------------------------------------------------------------------------
 option(HIPFILE_USE_CODE_COVERAGE "Build with code coverage flags (llvm C++ only)" OFF)
+
+if(HIPFILE_USE_CODE_COVERAGE AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    message(FATAL_ERROR
+        "HIPFILE_USE_CODE_COVERAGE requires Clang as the C++ compiler (CMAKE_CXX_COMPILER)")
+endif()
 
 #----------------------------------------------
 # Clang "safe buffer" warnings and suggestions

@@ -25,6 +25,7 @@ struct FakeGinVtable {
   int getPropertiesCalls = 0;
   int listenCalls = 0;
   int connectCalls = 0;
+  volatile uint32_t* connectAbortFlag = nullptr;  // last abortFlag connect() was given
   int createContextCalls = 0;
   int regMrSymCalls = 0;
   int regMrSymDmaBufCalls = 0;
@@ -58,6 +59,7 @@ struct FakeGinVtable {
   // initNullFn is set.
   int ndev = 0;
   int netDeviceType = 0;  // reported by getProperties()
+  ncclGinBarrierOptions_t barrierOptions = NCCL_GIN_BARRIER_DEFAULT;  // reported by getGinProperties()
   void* lastCtx = nullptr;
   bool initNullFn = false;
   bool lastError = false;
@@ -103,7 +105,10 @@ struct FakeGinVtable {
   static ncclResult_t GetGinProperties(ncclGinProperties_t* props) {
     FakeGinVtable& self = current();
     ++self.getGinPropertiesCalls;
-    if (self.getGinPropertiesResult == ncclSuccess && props) std::memset(props, 0, sizeof(*props));
+    if (self.getGinPropertiesResult == ncclSuccess && props) {
+      std::memset(props, 0, sizeof(*props));
+      props->barrierOptions = self.barrierOptions;
+    }
     return self.getGinPropertiesResult;
   }
 
@@ -126,8 +131,9 @@ struct FakeGinVtable {
   }
 
   static ncclResult_t Connect(void* /*ctx*/, void* /*handles*/[], int /*nranks*/, int /*rank*/,
-                              void* /*listenComm*/, void** collComm) {
+                              void* /*listenComm*/, void** collComm, volatile uint32_t* abortFlag) {
     FakeGinVtable& self = current();
+    self.connectAbortFlag = abortFlag;
     if (++self.connectCalls == self.connectFailOnCall) return ncclSystemError;
     if (self.connectResult != ncclSuccess) return self.connectResult;
     if (collComm) *collComm = reinterpret_cast<void*>(self.nextCollComm++);
