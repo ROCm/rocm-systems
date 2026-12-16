@@ -64,6 +64,11 @@ if(BUILD_TESTING)
             add_library(hsa_fork_tool MODULE tests/abi/fork_tool.cpp)
             target_compile_features(hsa_fork_tool PRIVATE cxx_std_17)
             target_link_libraries(hsa_fork_tool PRIVATE rocm_runtime::runtime_headers)
+            # The HSA tool list needs a stable ASCII filename for this fixture.
+            string(TOUPPER "${CMAKE_BUILD_TYPE}" fork_tool_config)
+            set_target_properties(hsa_fork_tool PROPERTIES
+                PREFIX "lib" SUFFIX ".so" "${fork_tool_config}_POSTFIX" ""
+            )
             add_dependencies(hsa_fork_smoke hsa_fork_tool)
             add_test(NAME hsa.fork_tool_smoke COMMAND hsa_fork_smoke tool)
             set_tests_properties(
@@ -71,7 +76,8 @@ if(BUILD_TESTING)
                 PROPERTIES
                     LABELS "host;abi"
                     SKIP_RETURN_CODE 77
-                    ENVIRONMENT "ROCR_VISIBLE_DEVICES=;HSA_TOOLS_LIB=$<TARGET_FILE:hsa_fork_tool>"
+                    WORKING_DIRECTORY "$<TARGET_FILE_DIR:hsa_fork_tool>"
+                    ENVIRONMENT "ROCR_VISIBLE_DEVICES=;HSA_TOOLS_ROCPROFILER_V1_TOOLS=1;HSA_TOOLS_LIB=./$<TARGET_FILE_NAME:hsa_fork_tool>"
             )
         endif()
     endif()
