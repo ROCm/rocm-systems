@@ -317,8 +317,8 @@ inline void execute_normalized_sdwa(Inst &inst, Wavefront &wave, Narrow wave32, 
   }
   uint32_t result[64]{};
   uint32_t *d = result;
-  const uint64_t exec_mask = wave.exec() & wave.vgpr_write_mask();
   uint32_t causes = 0;
+  const uint64_t exec_mask = wave.exec() & wave.vgpr_write_mask();
   auto convert = [&](auto function, auto active) {
     if constexpr (requires { function(flags, active, 0, d, a.data, &causes); }) {
       return function(flags, active, sdwa_float_modifiers(inst), d, a.data, &causes);

@@ -205,7 +205,7 @@ void check_conversion(Call call, const Registers<8, Lanes> &input, Reference ref
                       uint64_t separately_tested_modifiers = 0, bool status_free = true,
                       bool status_noop_exact = false, bool reports_status = false,
                       bool reports_silent = false, bool sample_dpp = Dpp,
-                      uint64_t status_unsupported_modifiers = 0) {
+                      uint64_t status_unsupported_modifiers = 0, bool dpp_status = true) {
   using Mask = WaveMask<Lanes>;
   using Source = const uint32_t *const *;
   constexpr bool status_parameter =
@@ -271,7 +271,7 @@ void check_conversion(Call call, const Registers<8, Lanes> &input, Reference ref
                                                                                        : 3);
         const bool dpp_mode = (mode & (RJ_INTERNAL_ARITH_DPP8 | RJ_INTERNAL_ARITH_DPP16)) != 0;
         const bool status_supported =
-            reports_status ||
+            (reports_status && (dpp_status || !dpp_mode)) ||
             (status_noop_exact
                  ? (!dpp_mode && !(mode & status_unsupported_modifiers))
                  : ((!status_parameter || reports_silent) && (!exact || status_free)));

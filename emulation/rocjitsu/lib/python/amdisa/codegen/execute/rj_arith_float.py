@@ -1637,18 +1637,34 @@ def gen_normalized(ctx: ExecuteContext) -> str | None:
     if arch != 'rdna3' and arch != 'rdna4':
         func += CONVERSION_ARCH_SUFFIX[arch]
     lines = ['  uint64_t flags = wf.cu().arithmetic_flags();']
+    cdna_unary_status = not packed and arch in ('cdna3', 'cdna4')
     if half:
         lines += [
             '  if (!(wf.fp_denorm_mode_f16_f64() & 1)) flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;'
         ]
-    if not packed and arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5'):
+    if not packed and (
+        arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5') or cdna_unary_status
+    ):
         lines.append(
             '  if (!wf.dx10_clamp()) flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;'
         )
     flags_end = len(lines)
     if not packed and not is_vop3 and legacy_e32:
+        sdwa_guard = (
+            [
+                '    if (wf.exec() && (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==',
+                '            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {',
+                '      wf.report_instruction_execution_error(',
+                '          amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
+                '      return;',
+                '    }',
+            ]
+            if cdna_unary_status
+            else []
+        )
         lines += [
             '  if (inst_.src0 == amdgpu::SRC_SDWA) {',
+            *sdwa_guard,
             '    amdgpu::arith::execute_normalized_sdwa(*this, wf,',
             f'        {wave_api(func, 32)}, {wave_api(func, 64)}, flags, {dst[0]}, {src[0]});',
             '    return;',
@@ -1659,10 +1675,11 @@ def gen_normalized(ctx: ExecuteContext) -> str | None:
     if is_vop3:
         if half:
             lines += ['  const uint32_t opsel = amdgpu::vop3_opsel(inst_);']
-        if packed or arch.startswith('rdna'):
+        if packed or arch.startswith('rdna') or cdna_unary_status:
             terms += ['(inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u)']
-        if not packed and arch.startswith('rdna'):
-            # OMOD has no numeric effect, but suppresses unary FP status before gfx12.
+        if not packed and (arch.startswith('rdna') or cdna_unary_status):
+            # OMOD has no numeric effect, but suppresses unary FP status before gfx12
+            # and gates status reporting on CDNA3/4.
             terms += ['(uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2)']
         for i, operand in enumerate('AB' if packed else 'A'):
             terms += [
@@ -1701,7 +1718,7 @@ def gen_normalized(ctx: ExecuteContext) -> str | None:
             f'  const uint8_t destination_bytes = {destination_bytes};',
         ]
         lines += byte_masks
-        if arch.startswith('rdna'):
+        if arch.startswith('rdna') or cdna_unary_status:
             lines += [
                 f'  amdgpu::arith::execute_float_conversion(wf, {wave_api(func, 32)}, {wave_api(func, 64)}, flags, modifiers,',
                 f'      {destination_operand}, {source_operand}, source_bytes, destination_bytes);',
@@ -1736,6 +1753,16 @@ def gen_normalized(ctx: ExecuteContext) -> str | None:
                 f'      flags, modifiers, {destination_operand}, {source_operand}, source_bytes, destination_bytes);',
             ]
         body.native_dpp = '\n'.join(route_lines) + '\n'
+    elif cdna_unary_status and not is_vop3:
+        body.dpp_prefix = (
+            '  if (inst_.src0 == amdgpu::SRC_DPP && wf.exec() &&\n'
+            '      (wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==\n'
+            '          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {\n'
+            '    wf.report_instruction_execution_error(\n'
+            '        amdgpu::InstructionExecutionError::UnsupportedOperandValue);\n'
+            '    return;\n'
+            '  }\n'
+        )
     return body
 
 
@@ -1785,8 +1812,13 @@ def gen_conversion16(ctx: ExecuteContext) -> str | None:
             '    }',
             '  }',
         ] + lines
-    if arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5') or (
-        arch not in ('rdna4', 'cdna5') and output.startswith('F')
+    cdna_f16_to_int16 = (
+        arch in ('cdna3', 'cdna4') and source == 'F16' and output in ('I16', 'U16')
+    )
+    if (
+        arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5')
+        or cdna_f16_to_int16
+        or (arch not in ('rdna4', 'cdna5') and output.startswith('F'))
     ):
         lines += [
             '  if (!wf.dx10_clamp()) flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;'
@@ -1810,9 +1842,22 @@ def gen_conversion16(ctx: ExecuteContext) -> str | None:
         # gfx1010 captures: SDWA CLAMP adds truncation INEXACT exactly as in VOP3.
         if result_format == 'NONE' and arch in ('rdna1', 'rdna2'):
             result_format += ', true'
+        sdwa_guard = (
+            [
+                '    if (wf.exec() && (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==',
+                '            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {',
+                '      wf.report_instruction_execution_error(',
+                '          amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
+                '      return;',
+                '    }',
+            ]
+            if cdna_f16_to_int16
+            else []
+        )
         # SDWA owns placement after conversion, so use the whole-result variant.
         lines += [
             '  if (inst_.src0 == amdgpu::SRC_SDWA) {',
+            *sdwa_guard,
             f'    amdgpu::arith::execute_conversion16_sdwa<amdgpu::sdwa::ResultFormat::{result_format}>(*this, wf,',
             f'        {wave_api(func, 32)}, {wave_api(func, 64)}, flags, {dst[0]}, {src[0]});',
             '    return;',
@@ -1894,6 +1939,16 @@ def gen_conversion16(ctx: ExecuteContext) -> str | None:
                 ]
             )
             + '\n'
+        )
+    elif cdna_f16_to_int16 and not is_vop3:
+        body.dpp_prefix = (
+            '  if (inst_.src0 == amdgpu::SRC_DPP && wf.exec() &&\n'
+            '      (wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==\n'
+            '          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {\n'
+            '    wf.report_instruction_execution_error(\n'
+            '        amdgpu::InstructionExecutionError::UnsupportedOperandValue);\n'
+            '    return;\n'
+            '  }\n'
         )
     return body
 

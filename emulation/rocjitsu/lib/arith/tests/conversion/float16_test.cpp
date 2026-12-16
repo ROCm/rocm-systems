@@ -99,7 +99,8 @@ TEST(ConversionCvtF16F32, Gfx12DistinguishesConversionAndScaleOverflow) {
 
 // Check FP16 conversion results, modifiers, and aliasing for the supplied entry point.
 // Exact is false for entry points that stay loose-only until their captures are reviewed.
-template <int Lanes, bool Gfx12, bool Cdna = false, bool Exact = true, typename Call>
+template <int Lanes, bool Gfx12, bool Cdna = false, bool Exact = true, bool CdnaStatus = false,
+          typename Call>
 void check_float16(Call call, Conversion16 operation, bool reports = false) {
   int op = int(operation);
   auto input = conversion_inputs<Lanes>(op == 4 ? 32 : 16);
@@ -111,10 +112,10 @@ void check_float16(Call call, Conversion16 operation, bool reports = false) {
       input.v[0][16 + lane] = edges[lane];
     }
   }
-  uint64_t modifiers = RJ_INTERNAL_ARITH_ALU_OMOD_HALF | RJ_INTERNAL_ARITH_ALU_CLAMP |
-                       (op < 2 ? 0 : RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A) |
-                       (op == 4 ? 0 : RJ_INTERNAL_ARITH_ALU_HIGH_A) |
-                       (op == 5 ? 0 : RJ_INTERNAL_ARITH_ALU_HIGH_D);
+  uint64_t modifiers =
+      (CdnaStatus ? 0 : RJ_INTERNAL_ARITH_ALU_OMOD_HALF | RJ_INTERNAL_ARITH_ALU_CLAMP) |
+      (op < 2 ? 0 : RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A) |
+      (op == 4 ? 0 : RJ_INTERNAL_ARITH_ALU_HIGH_A) | (op == 5 ? 0 : RJ_INTERNAL_ARITH_ALU_HIGH_D);
   check_conversion<Lanes, 1, 1, 1, true>(
       call, input,
       [=](uint64_t a, uint32_t, uint32_t, uint32_t old, uint64_t flags, uint32_t mode) {
@@ -178,10 +179,14 @@ void check_float16(Call call, Conversion16 operation, bool reports = false) {
       modifiers, Exact,
       RJ_INTERNAL_ARITH_FP_IEEE_MODE | RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
           RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
-          ((reports || (op == 5 && !Gfx12)) ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0),
-      (Cdna && (op < 2 || op == 4)) || (!Gfx12 && op == 5) ? RJ_INTERNAL_ARITH_CVT_SDWA : 0,
+          ((reports || CdnaStatus || (op == 5 && !Gfx12)) ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF
+                                                          : 0),
+      ((Cdna && (op < 2 || op == 4)) || (!Gfx12 && op == 5) ? RJ_INTERNAL_ARITH_CVT_SDWA : 0) |
+          (CdnaStatus ? RJ_INTERNAL_ARITH_ALU_OMOD_MASK | RJ_INTERNAL_ARITH_ALU_CLAMP : 0),
       /*status_free=*/true, /*status_noop_exact=*/false,
-      /*reports_status=*/reports || (Gfx12 && Exact && (op == 0 || op == 1)));
+      /*reports_status=*/reports || CdnaStatus || (Gfx12 && Exact && (op == 0 || op == 1)),
+      /*reports_silent=*/false, /*sample_dpp=*/true, /*status_unsupported_modifiers=*/0,
+      /*dpp_status=*/!CdnaStatus);
 }
 
 // Probe 1A, 2026-12-03, RX 5700 XT gfx1010 and RX 6800 XT gfx1030:
@@ -375,23 +380,23 @@ TEST(ConversionCvtF16U16W64Gfx942, Arithmetic) {
 }
 
 TEST(ConversionCvtI16F16W32Gfx942, Arithmetic) {
-  check_float16<32, false, true, true>(rj_internal_arith_v_cvt_i16_f16_w32_gfx942,
-                                       Conversion16::HalfToSigned);
+  check_float16<32, false, true, true, true>(rj_internal_arith_v_cvt_i16_f16_w32_gfx942,
+                                             Conversion16::HalfToSigned);
 }
 
 TEST(ConversionCvtI16F16W64Gfx942, Arithmetic) {
-  check_float16<64, false, true, true>(rj_internal_arith_v_cvt_i16_f16_w64_gfx942,
-                                       Conversion16::HalfToSigned);
+  check_float16<64, false, true, true, true>(rj_internal_arith_v_cvt_i16_f16_w64_gfx942,
+                                             Conversion16::HalfToSigned);
 }
 
 TEST(ConversionCvtU16F16W32Gfx942, Arithmetic) {
-  check_float16<32, false, true, true>(rj_internal_arith_v_cvt_u16_f16_w32_gfx942,
-                                       Conversion16::HalfToUnsigned);
+  check_float16<32, false, true, true, true>(rj_internal_arith_v_cvt_u16_f16_w32_gfx942,
+                                             Conversion16::HalfToUnsigned);
 }
 
 TEST(ConversionCvtU16F16W64Gfx942, Arithmetic) {
-  check_float16<64, false, true, true>(rj_internal_arith_v_cvt_u16_f16_w64_gfx942,
-                                       Conversion16::HalfToUnsigned);
+  check_float16<64, false, true, true, true>(rj_internal_arith_v_cvt_u16_f16_w64_gfx942,
+                                             Conversion16::HalfToUnsigned);
 }
 
 TEST(ConversionCvtF16F32W32Gfx942, Arithmetic) {
@@ -621,23 +626,23 @@ TEST(ConversionCvtF16U16W64Gfx950, Arithmetic) {
 }
 
 TEST(ConversionCvtI16F16W32Gfx950, Arithmetic) {
-  check_float16<32, false, true, true>(rj_internal_arith_v_cvt_i16_f16_w32_gfx950,
-                                       Conversion16::HalfToSigned);
+  check_float16<32, false, true, true, true>(rj_internal_arith_v_cvt_i16_f16_w32_gfx950,
+                                             Conversion16::HalfToSigned);
 }
 
 TEST(ConversionCvtI16F16W64Gfx950, Arithmetic) {
-  check_float16<64, false, true, true>(rj_internal_arith_v_cvt_i16_f16_w64_gfx950,
-                                       Conversion16::HalfToSigned);
+  check_float16<64, false, true, true, true>(rj_internal_arith_v_cvt_i16_f16_w64_gfx950,
+                                             Conversion16::HalfToSigned);
 }
 
 TEST(ConversionCvtU16F16W32Gfx950, Arithmetic) {
-  check_float16<32, false, true, true>(rj_internal_arith_v_cvt_u16_f16_w32_gfx950,
-                                       Conversion16::HalfToUnsigned);
+  check_float16<32, false, true, true, true>(rj_internal_arith_v_cvt_u16_f16_w32_gfx950,
+                                             Conversion16::HalfToUnsigned);
 }
 
 TEST(ConversionCvtU16F16W64Gfx950, Arithmetic) {
-  check_float16<64, false, true, true>(rj_internal_arith_v_cvt_u16_f16_w64_gfx950,
-                                       Conversion16::HalfToUnsigned);
+  check_float16<64, false, true, true, true>(rj_internal_arith_v_cvt_u16_f16_w64_gfx950,
+                                             Conversion16::HalfToUnsigned);
 }
 
 TEST(ConversionCvtF16F32W32Gfx950, Arithmetic) {
@@ -970,5 +975,147 @@ TEST(ConversionCvtF16IntGfx12, StatusRules) {
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(status, 0x80U | sample.causes);
     }
+  }
+}
+
+// Check all 65,536 FP16 encodings against the TRAPSTS model calibrated on MI300X (gfx942, m300_w3a)
+// and MI350X (gfx950, w4a + w5_p3) across 2,048 sampled inputs x 8 MODE presets per GPU:
+// DX10_CLAMP == 1 suppresses TRAPSTS; otherwise V_CVT_{I16,U16}_F16 raise only INVALID (0x01)
+// and INPUT_DENORM (0x02), with negative unflushed subnormals raising 0x01 and suppressing 0x02
+// on V_CVT_U16_F16.
+TEST(ConversionCvtInt16F16Cdna, TrapstsMatchesCalibratedModelAcrossAllHalfEncodings) {
+  using namespace rocjitsu::arith::test;
+  auto expected_causes = [](bool is_unsigned, uint16_t h, bool dx10_off, bool flush_in) {
+    if (!dx10_off) {
+      return uint32_t{0};
+    }
+    const uint16_t exp = (h >> 10) & 0x1fU;
+    const uint16_t mant = h & 0x3ffU;
+    const bool neg = (h & 0x8000U) != 0;
+    const bool sub = exp == 0 && mant != 0;
+    uint32_t ts = 0;
+    if (!is_unsigned) {
+      if (exp == 0x1fU || (!neg && h >= 0x7800U) || (neg && h > 0xf800U)) {
+        ts |= RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
+      }
+      if (!flush_in && sub) {
+        ts |= RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM;
+      }
+    } else {
+      if (exp == 0x1fU || (neg && (exp > 0 || (!flush_in && sub)))) {
+        ts |= RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
+      }
+      if (!flush_in && sub && !neg) {
+        ts |= RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM;
+      }
+    }
+    return ts;
+  };
+
+  for (uint64_t cpu : supported_cpu_levels()) {
+    const uint64_t sem = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    for (bool dx10_off : {false, true}) {
+      for (bool flush_in : {false, true}) {
+        const uint64_t flags = sem | (dx10_off ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0) |
+                               (flush_in ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0);
+        for (int base = 0; base < 65536; base += 64) {
+          uint32_t src[64], dst[64];
+          const uint32_t *a = src;
+          uint32_t *d = dst;
+          for (int i = 0; i < 64; ++i) {
+            src[i] = uint32_t(base + i);
+          }
+          for (int is_u = 0; is_u < 2; ++is_u) {
+            uint32_t want = 0x80U;
+            for (int i = 0; i < 64; ++i) {
+              want |= expected_causes(is_u != 0, uint16_t(base + i), dx10_off, flush_in);
+            }
+            uint32_t ts942 = 0x80U, ts950 = 0x80U;
+            auto fn942 = is_u ? rj_internal_arith_v_cvt_u16_f16_w64_gfx942
+                              : rj_internal_arith_v_cvt_i16_f16_w64_gfx942;
+            auto fn950 = is_u ? rj_internal_arith_v_cvt_u16_f16_w64_gfx950
+                              : rj_internal_arith_v_cvt_i16_f16_w64_gfx950;
+            ASSERT_EQ(fn942(flags, ~0ULL, 0, d, a, &ts942), RJ_INTERNAL_ARITH_SUCCESS);
+            ASSERT_EQ(fn950(flags, ~0ULL, 0, d, a, &ts950), RJ_INTERNAL_ARITH_SUCCESS);
+            ASSERT_EQ(ts942, want) << "base=" << base << " u=" << is_u;
+            ASSERT_EQ(ts950, want) << "base=" << base << " u=" << is_u;
+          }
+        }
+        // Pin individual boundary encodings with a single active lane (lane 0 and lane 63, while
+        // all inactive lanes hold sNaN 0x7c01) so OR-ing adjacent lanes cannot mask boundary bugs
+        // on 0.5 (0x3800), -32768 (0xf800), -32784 (0xf801), +32768 (0x7800), -1 (0xbc00), etc.
+        const uint16_t kBoundaries[] = {
+            0x0000U, 0x8000U, 0x0001U, 0x8001U, 0x03ffU, 0x83ffU, 0x0400U, 0x8400U, 0x3800U,
+            0xb800U, 0x3c00U, 0xbc00U, 0x77ffU, 0x7800U, 0xf7ffU, 0xf800U, 0xf801U, 0x7bffU,
+            0xfbffU, 0x7c00U, 0xfc00U, 0x7c01U, 0xfc01U, 0x7e00U, 0xfe00U,
+        };
+        for (uint16_t h : kBoundaries) {
+          for (int active_lane : {0, 63}) {
+            uint32_t src64[64], dst64[64];
+            for (int i = 0; i < 64; ++i) {
+              src64[i] = 0x7c01U; // Inactive lanes hold sNaN.
+              dst64[i] = 0xdeadbeefU;
+            }
+            src64[active_lane] = h;
+            const uint32_t *a64 = src64;
+            uint32_t *d64 = dst64;
+            const uint64_t mask = 1ULL << active_lane;
+            for (int is_u = 0; is_u < 2; ++is_u) {
+              const uint32_t want = expected_causes(is_u != 0, h, dx10_off, flush_in);
+              uint32_t ts942 = 0U, ts950 = 0U;
+              auto fn942 = is_u ? rj_internal_arith_v_cvt_u16_f16_w64_gfx942
+                                : rj_internal_arith_v_cvt_i16_f16_w64_gfx942;
+              auto fn950 = is_u ? rj_internal_arith_v_cvt_u16_f16_w64_gfx950
+                                : rj_internal_arith_v_cvt_i16_f16_w64_gfx950;
+              ASSERT_EQ(fn942(flags, mask, 0, d64, a64, &ts942), RJ_INTERNAL_ARITH_SUCCESS);
+              ASSERT_EQ(fn950(flags, mask, 0, d64, a64, &ts950), RJ_INTERNAL_ARITH_SUCCESS);
+              ASSERT_EQ(ts942, want)
+                  << "h=0x" << std::hex << h << " lane=" << active_lane << " u=" << is_u;
+              ASSERT_EQ(ts950, want)
+                  << "h=0x" << std::hex << h << " lane=" << active_lane << " u=" << is_u;
+            }
+          }
+        }
+      }
+    }
+    // Check HIGH_A, ABS_A, NEG_A on single lanes, plus CLAMP/OMOD/DPP rejection and missing status.
+    uint32_t src[32]{0x80010000U}, dst[32]{0xdeadbeefU};
+    const uint32_t *a = src;
+    uint32_t *d = dst;
+    uint32_t ts = 0;
+    ASSERT_EQ(rj_internal_arith_v_cvt_u16_f16_w32_gfx942(sem | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
+                                                         1U, RJ_INTERNAL_ARITH_ALU_HIGH_A, d, a,
+                                                         &ts),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(ts, uint32_t(RJ_INTERNAL_ARITH_EXCEPTION_INVALID));
+    ts = 0;
+    ASSERT_EQ(rj_internal_arith_v_cvt_u16_f16_w32_gfx942(
+                  sem | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF, 1U,
+                  RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_ABS_A, d, a, &ts),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(ts, uint32_t(RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM));
+    ts = 0;
+    ASSERT_EQ(rj_internal_arith_v_cvt_u16_f16_w32_gfx950(
+                  sem | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF, 1U,
+                  RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_ABS_A |
+                      RJ_INTERNAL_ARITH_ALU_NEG_A,
+                  d, a, &ts),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(ts, uint32_t(RJ_INTERNAL_ARITH_EXCEPTION_INVALID));
+
+    for (uint64_t bad_mod :
+         {uint64_t(RJ_INTERNAL_ARITH_ALU_CLAMP), uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_2),
+          uint64_t(RJ_INTERNAL_ARITH_DPP8)}) {
+      dst[0] = 0xdeadbeefU;
+      ts = 0x55U;
+      EXPECT_EQ(rj_internal_arith_v_cvt_i16_f16_w32_gfx942(sem, 1U, bad_mod, d, a, &ts),
+                RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+      EXPECT_EQ(dst[0], 0xdeadbeefU);
+      EXPECT_EQ(ts, 0x55U);
+    }
+    EXPECT_EQ(rj_internal_arith_v_cvt_i16_f16_w32_gfx942(sem, 1U, 0, d, a, nullptr),
+              RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
+    EXPECT_EQ(rj_internal_arith_v_cvt_i16_f16_w32_gfx942(sem, 0U, 0, nullptr, nullptr, nullptr),
+              RJ_INTERNAL_ARITH_SUCCESS);
   }
 }

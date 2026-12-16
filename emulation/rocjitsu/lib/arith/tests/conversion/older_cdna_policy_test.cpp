@@ -451,7 +451,7 @@ TEST(OlderCdnaConversionPolicy, v_cvt_norm_i16_f16_w32_gfx9) {
         return rj_internal_arith_v_cvt_norm_i16_f16_w32_gfx9(flags, mask, 0, d, a);
       },
       [](uint64_t flags, uint64_t mask, Output d, Input a, [[maybe_unused]] uint32_t *status) {
-        return rj_internal_arith_v_cvt_norm_i16_f16_w32_gfx942(flags, mask, 0, d, a);
+        return rj_internal_arith_v_cvt_norm_i16_f16_w32_gfx942(flags, mask, 0, d, a, nullptr);
       },
       false);
 }
@@ -461,7 +461,7 @@ TEST(OlderCdnaConversionPolicy, v_cvt_norm_i16_f16_w64_gfx9) {
         return rj_internal_arith_v_cvt_norm_i16_f16_w64_gfx9(flags, mask, 0, d, a);
       },
       [](uint64_t flags, uint64_t mask, Output d, Input a, [[maybe_unused]] uint32_t *status) {
-        return rj_internal_arith_v_cvt_norm_i16_f16_w64_gfx942(flags, mask, 0, d, a);
+        return rj_internal_arith_v_cvt_norm_i16_f16_w64_gfx942(flags, mask, 0, d, a, nullptr);
       },
       false);
 }
@@ -471,7 +471,7 @@ TEST(OlderCdnaConversionPolicy, v_cvt_norm_u16_f16_w32_gfx9) {
         return rj_internal_arith_v_cvt_norm_u16_f16_w32_gfx9(flags, mask, 0, d, a);
       },
       [](uint64_t flags, uint64_t mask, Output d, Input a, [[maybe_unused]] uint32_t *status) {
-        return rj_internal_arith_v_cvt_norm_u16_f16_w32_gfx942(flags, mask, 0, d, a);
+        return rj_internal_arith_v_cvt_norm_u16_f16_w32_gfx942(flags, mask, 0, d, a, nullptr);
       },
       false);
 }
@@ -481,7 +481,7 @@ TEST(OlderCdnaConversionPolicy, v_cvt_norm_u16_f16_w64_gfx9) {
         return rj_internal_arith_v_cvt_norm_u16_f16_w64_gfx9(flags, mask, 0, d, a);
       },
       [](uint64_t flags, uint64_t mask, Output d, Input a, [[maybe_unused]] uint32_t *status) {
-        return rj_internal_arith_v_cvt_norm_u16_f16_w64_gfx942(flags, mask, 0, d, a);
+        return rj_internal_arith_v_cvt_norm_u16_f16_w64_gfx942(flags, mask, 0, d, a, nullptr);
       },
       false);
 }
@@ -663,5 +663,33 @@ TEST(OlderCdnaConversionPolicy, RejectsDx10ClampOffPackB32F16W32) {
 TEST(OlderCdnaConversionPolicy, RejectsDx10ClampOffPackB32F16W64) {
   check_pack_rejects_dx10_clamp_off(rj_internal_arith_v_pack_b32_f16_w64_gfx9,
                                     0x8000000180000001ULL);
+}
+
+template <typename Call, typename Mask>
+void check_unary_norm_rejects_dx10_clamp_off(Call call, Mask active_mask) {
+  uint32_t input[64] = {};
+  uint32_t output[64];
+  for (uint64_t semantics : {uint64_t(RJ_INTERNAL_ARITH_SEMANTICS_LOOSE),
+                             uint64_t(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT)}) {
+    for (Mask mask : {Mask(0), active_mask}) {
+      std::fill_n(output, 64, 0x12345678U);
+      EXPECT_EQ(call(semantics | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF, mask, 0, output, input),
+                RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
+      for (uint32_t value : output) {
+        EXPECT_EQ(value, 0x12345678U);
+      }
+    }
+  }
+}
+
+TEST(OlderCdnaConversionPolicy, RejectsDx10ClampOffUnaryNormF16) {
+  check_unary_norm_rejects_dx10_clamp_off(rj_internal_arith_v_cvt_norm_i16_f16_w32_gfx9,
+                                          0x80000001U);
+  check_unary_norm_rejects_dx10_clamp_off(rj_internal_arith_v_cvt_norm_i16_f16_w64_gfx9,
+                                          0x8000000180000001ULL);
+  check_unary_norm_rejects_dx10_clamp_off(rj_internal_arith_v_cvt_norm_u16_f16_w32_gfx9,
+                                          0x80000001U);
+  check_unary_norm_rejects_dx10_clamp_off(rj_internal_arith_v_cvt_norm_u16_f16_w64_gfx9,
+                                          0x8000000180000001ULL);
 }
 } // namespace

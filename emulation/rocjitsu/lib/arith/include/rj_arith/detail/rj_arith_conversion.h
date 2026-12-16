@@ -2133,8 +2133,10 @@ int rj_internal_arith_v_cvt_sr_pk_bf16_f32_w64_gfx1250(uint64_t flags, uint64_t 
 
 // gfx942/gfx950 conversions: a low-half destination zero-extends into its VGPR;
 // HIGH_D preserves the low half. Conversions to FP16 additionally accept CVT_SDWA
-// for inherited scale-before-rounding arithmetic. Both support bit-exact
-// without FP status (excluding CVT_SDWA prescaling).
+// for inherited scale-before-rounding arithmetic. All forms support bit_exact_strict
+// (excluding CVT_SDWA prescaling); non-DPP v_cvt_{i16,u16}_f16_w{32,64}_gfx{942,950}
+// without CLAMP/OMOD also support bit_exact_strict_with_fp_status and report
+// DX10_CLAMP-gated INVALID (0x01) and INPUT_DENORM (0x02) into trapsts.
 int rj_internal_arith_v_cvt_f16_i16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
                                                const uint32_t *a, uint32_t *trapsts);
@@ -2241,31 +2243,33 @@ int rj_internal_arith_v_cvt_f32_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask
 
 // gfx942/gfx950 normalized FP16 conversions zero-extend low-half destinations;
 // HIGH_D preserves the low half. Guest input flushing applies; rounding is nearest-even.
-// Both support bit-exact without FP status.
+// Non-DPP forms without CLAMP/OMOD support both bit_exact_strict and
+// bit_exact_strict_with_fp_status, reporting DX10_CLAMP-gated sNaN INVALID (0x01) and
+// unflushed subnormal INPUT_DENORM (0x02) into trapsts.
 int rj_internal_arith_v_cvt_norm_i16_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                                     uint64_t instruction_flags, uint32_t *d,
-                                                    const uint32_t *a);
+                                                    const uint32_t *a, uint32_t *trapsts);
 int rj_internal_arith_v_cvt_norm_i16_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                                     uint64_t instruction_flags, uint32_t *d,
-                                                    const uint32_t *a);
+                                                    const uint32_t *a, uint32_t *trapsts);
 int rj_internal_arith_v_cvt_norm_u16_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                                     uint64_t instruction_flags, uint32_t *d,
-                                                    const uint32_t *a);
+                                                    const uint32_t *a, uint32_t *trapsts);
 int rj_internal_arith_v_cvt_norm_u16_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                                     uint64_t instruction_flags, uint32_t *d,
-                                                    const uint32_t *a);
+                                                    const uint32_t *a, uint32_t *trapsts);
 int rj_internal_arith_v_cvt_norm_i16_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                     uint64_t instruction_flags, uint32_t *d,
-                                                    const uint32_t *a);
+                                                    const uint32_t *a, uint32_t *trapsts);
 int rj_internal_arith_v_cvt_norm_i16_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                     uint64_t instruction_flags, uint32_t *d,
-                                                    const uint32_t *a);
+                                                    const uint32_t *a, uint32_t *trapsts);
 int rj_internal_arith_v_cvt_norm_u16_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                     uint64_t instruction_flags, uint32_t *d,
-                                                    const uint32_t *a);
+                                                    const uint32_t *a, uint32_t *trapsts);
 int rj_internal_arith_v_cvt_norm_u16_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                     uint64_t instruction_flags, uint32_t *d,
-                                                    const uint32_t *a);
+                                                    const uint32_t *a, uint32_t *trapsts);
 
 // RDNA1/2 unary normalized conversions accept numeric modes 2 and 3. Low-half results are
 // zero-extended here; decoded RDNA instructions mask destination bytes. CDNA1/2

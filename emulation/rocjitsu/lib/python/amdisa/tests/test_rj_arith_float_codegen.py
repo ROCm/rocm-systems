@@ -1314,8 +1314,30 @@ def test_normalized_conversion_layouts_and_state_contract(arch):
                 else '_gfx12' if half and arch == 'rdna4' else ''
             )
             assert_routes_to(body, 'rj_internal_arith_' + name.lower(), arch_suffix)
+            cdna_unary_status = not packed and arch in ('cdna3', 'cdna4')
             assert 'arithmetic_flags()' in body
             assert 'arithmetic_reports_fp_status' not in body
+            assert ('execute_float_conversion' in body) == (
+                not packed and (arch.startswith('rdna') or cdna_unary_status)
+            )
+            assert ('RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF' in body) == (
+                not packed
+                and (
+                    arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5') or cdna_unary_status
+                )
+            )
+            assert (getattr(body, 'dpp_prefix', '') != '') == (
+                cdna_unary_status and not vop3
+            )
+            if cdna_unary_status and not vop3:
+                assert (
+                    'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS'
+                    in body.dpp_prefix
+                )
+                assert (
+                    'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS'
+                    in body[body.index('SRC_SDWA') :]
+                )
             assert ('RJ_INTERNAL_ARITH_ALU_HIGH_A' in body) == (
                 half and (vop3 or not packed)
             )
@@ -1325,12 +1347,12 @@ def test_normalized_conversion_layouts_and_state_contract(arch):
             assert ('RJ_INTERNAL_ARITH_ALU_HIGH_D' in body) == (
                 not packed or (vop3 and half and arch in ('rdna3', 'rdna4'))
             )
-            # Unary RDNA VOP3 forwards OMOD for its pre-gfx12 status suppression.
+            # Unary RDNA and CDNA3/4 VOP3 forward OMOD/CLAMP to gate FP status reporting.
             assert ('RJ_INTERNAL_ARITH_ALU_OMOD_2' in body) == (
-                vop3 and not packed and arch.startswith('rdna')
+                vop3 and not packed and (arch.startswith('rdna') or cdna_unary_status)
             )
             assert ('RJ_INTERNAL_ARITH_ALU_CLAMP' in body) == (
-                vop3 and (packed or arch.startswith('rdna'))
+                vop3 and (packed or arch.startswith('rdna') or cdna_unary_status)
             )
             assert 'fp_round_mode' not in body
         if packed and arch in ('cdna3', 'cdna4'):
@@ -2147,6 +2169,25 @@ def test_cdna_half_conversion_layout_and_sdwa(arch):
             assert ('amdgpu::dpp::ROW_SHARE_BASE' in body) == (
                 arch == 'cdna4' and not vop3
             )
+            cdna_int_status = arch in ('cdna3', 'cdna4') and name in (
+                'V_CVT_I16_F16',
+                'V_CVT_U16_F16',
+            )
+            assert ('RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF' in body) == (
+                arch != 'cdna5' and (output.startswith('F') or cdna_int_status)
+            )
+            assert (getattr(body, 'dpp_prefix', '') != '') == (
+                cdna_int_status and not vop3
+            )
+            if cdna_int_status and not vop3:
+                assert (
+                    'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS'
+                    in body.dpp_prefix
+                )
+                assert (
+                    'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS'
+                    in body[body.index('SRC_SDWA') :]
+                )
             if arch != 'cdna5' and output != 'F32':
                 assert 'RJ_INTERNAL_ARITH_ALU_HIGH_D) ? 0xC : 0xF' in body
 
