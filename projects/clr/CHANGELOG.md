@@ -4,6 +4,10 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 ## HIP 7.19.0 for ROCm 10.4.0
 
+### Added
+
+* `hipPointerGetAttribute` and `hipDrvPointerGetAttributes` support `HIP_POINTER_ATTRIBUTE_MEMPOOL_HANDLE`. It returns the memory pool of a live stream-ordered allocation and `nullptr` for memory not allocated from a pool. A pointer freed back to its pool returns `hipErrorInvalidValue`, as in CUDA.
+
 ### Resolved issues
 
 * Fixed an issue where calling `hiprtcCompileProgram` more than once on the same `hiprtcProgram` failed with `HIPRTC_ERROR_COMPILATION` due to duplicate symbol linker errors. Repeated compilation of the same program is now supported as expected.
