@@ -105,6 +105,7 @@ test_categories:
       - "RcclEpWaveTest.*"
       - "RcclEpLayoutTest.*"
       - "DeviceApi.RejectedCreate*"
+      - "CoopLanesDeviceTest.*"
       - "DeviceApiFlow.*"
       - "GinDeviceTest.*"
       - "GinBackendMaskDispatchTest.*"
