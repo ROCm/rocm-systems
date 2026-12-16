@@ -2,3 +2,4 @@
 # SPDX-License-Identifier: MIT
 
 add_subdirectory(threads)
+add_subdirectory(cpu_hw_counter)
