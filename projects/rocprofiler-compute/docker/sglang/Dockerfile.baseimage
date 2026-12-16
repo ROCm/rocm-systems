@@ -1,0 +1,52 @@
+# rocm/sgl-dev product image. Select writes SGLANG_BASE_IMAGE.
+ARG SGLANG_BASE_IMAGE=rocm/sgl-dev:v0.5.15.post1-ubuntu24.04-py3.14-rocm10.0.0
+FROM ${SGLANG_BASE_IMAGE}
+
+ARG COMPUTE=
+ARG ROCM_VERSION=10.3.0a20261202
+ARG GFX_ARCH=gfx950
+ARG SGLANG_BASE_IMAGE=rocm/sgl-dev:v0.5.15.post1-ubuntu24.04-py3.14-rocm10.0.0
+ARG ROCM_DIST_NAME=therock-dist-linux-gfx950-dcgpu-10.3.0a20261202.tar.gz
+ARG SGLANG_GIT_REF=37b34bee50ed714fae7cd419b68051ba65c4c335
+ARG AITER_COMMIT=581579ab51ca26ddd4a08a6aa6aa983a78aaf276
+
+ENV BENCHMARK_RESULTS=/results \
+    HF_HOME=/models \
+    TRITON_CACHE_DIR=/root/.cache/triton
+
+COPY . /tmp/rocprofiler-compute
+RUN mkdir -p /results /models && \
+    if [ -n "${COMPUTE}" ] && [ "${COMPUTE}" != "working-tree" ]; then \
+        echo "COMPUTE must be empty or working-tree, got '${COMPUTE}'." >&2; \
+        exit 1; \
+    elif [ "${COMPUTE}" = "working-tree" ]; then \
+        apt-get update && apt-get install -y --no-install-recommends \
+            libdw-dev libsqlite3-dev && \
+        rm -rf /var/lib/apt/lists/* && \
+        /opt/venv/bin/python3 -m venv /opt/rocprofiler-compute-venv && \
+        /opt/rocprofiler-compute-venv/bin/pip install --upgrade pip && \
+        /opt/rocprofiler-compute-venv/bin/pip install -r /tmp/rocprofiler-compute/requirements.txt && \
+        sdk_config="$(find /opt/venv/lib/python3.14/site-packages/_rocm_sdk_devel \
+            \( -name rocprofiler-sdkConfig.cmake -o -name rocprofiler-sdk-config.cmake \) \
+            -print -quit)" && \
+        if [ -z "${sdk_config}" ]; then \
+            echo "rocprofiler-sdk cmake config not found under ROCM_HOME." >&2; \
+            exit 1; \
+        fi && \
+        cmake -S /tmp/rocprofiler-compute -B /tmp/rocprofiler-compute-build \
+            -DPython3_EXECUTABLE=/opt/rocprofiler-compute-venv/bin/python \
+            -DCMAKE_INSTALL_PREFIX=/opt/rocprofiler-compute \
+            -DCMAKE_PREFIX_PATH=/opt/venv/lib/python3.14/site-packages/_rocm_sdk_devel \
+            -Drocprofiler-sdk_DIR="$(dirname "${sdk_config}")" && \
+        cmake --build /tmp/rocprofiler-compute-build -j "$(nproc)" && \
+        cmake --install /tmp/rocprofiler-compute-build && \
+        sed -i "1s|.*|#!/opt/rocprofiler-compute-venv/bin/python|" \
+            /opt/rocprofiler-compute/bin/rocprof-compute && \
+        ln -s /opt/rocprofiler-compute/bin/rocprof-compute /usr/local/bin/rocprof-compute && \
+        printf 'working-tree\n' > /opt/compute.source && \
+        rm -rf /tmp/rocprofiler-compute /tmp/rocprofiler-compute-build; \
+    else \
+        rm -rf /tmp/rocprofiler-compute; \
+    fi
+
+CMD ["/bin/bash"]

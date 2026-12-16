@@ -4,6 +4,14 @@
 # Override ROCM_DIST_NAME for another GPU. The dist is for cmake only. It is not on PATH.
 FROM ubuntu:24.04
 
+ARG COMPUTE=
+ARG ROCM_VERSION=10.3.0a20261202
+ARG GFX_ARCH=gfx950
+ARG SGLANG_BASE_IMAGE=rocm/sgl-dev:v0.5.15.post1-ubuntu24.04-py3.14-rocm10.0.0
+ARG ROCM_DIST_NAME=therock-dist-linux-gfx950-dcgpu-10.3.0a20261202.tar.gz
+ARG SGLANG_GIT_REF=37b34bee50ed714fae7cd419b68051ba65c4c335
+ARG AITER_COMMIT=581579ab51ca26ddd4a08a6aa6aa983a78aaf276
+
 RUN apt-get update && apt-get install -y \
     curl ca-certificates git locales libnuma1 libsqlite3-dev \
     python3.12 python3.12-venv python3.12-dev python3-pip \
@@ -15,14 +23,8 @@ RUN apt-get update && apt-get install -y \
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
 ENV PATH="/root/.cargo/bin:${PATH}"
 
-# Same TheRock nightly as Dockerfile.therock.tarball.vllm (d20261202 / 10.3.0a20261202).
-ARG ROCM_VERSION=10.3.0a20261202
-ARG GFX_ARCH=gfx950
-# Pin a tag or SHA. Rebuilds stay on this revision; bump ARG to move.
-ARG SGLANG_GIT_REF=37b34bee50ed714fae7cd419b68051ba65c4c335
 # AITER pin from sgl-project/sglang docker/rocm.Dockerfile (gfx950 ROCm 10 flavor).
 ARG AITER_REPO=https://github.com/ROCm/aiter.git
-ARG AITER_COMMIT=581579ab51ca26ddd4a08a6aa6aa983a78aaf276
 
 RUN python3.12 -m venv /rocm-venv && \
     /rocm-venv/bin/pip install --upgrade pip && \
@@ -37,9 +39,9 @@ RUN /rocm-venv/bin/rocm-sdk init
 
 # Matching dist: cmake packages and headers for the native tool. Not on PATH.
 ARG ROCM_DIST_URL=https://nightly.repo.amd.com/rocm/core/tarball
-ARG ROCM_DIST_NAME=therock-dist-linux-gfx950-dcgpu-10.3.0a20261202.tar.gz
 RUN mkdir -p /opt/rocm && \
-    curl -fL "${ROCM_DIST_URL}/${ROCM_DIST_NAME}" | tar -xz -C /opt/rocm
+    curl -fL "${ROCM_DIST_URL}/${ROCM_DIST_NAME}" | tar -xz -C /opt/rocm && \
+    printf '%s\n' "${ROCM_VERSION}" > /opt/rocm.version
 
 ENV VIRTUAL_ENV=/rocm-venv \
     PATH="/opt/sglang-benchmarks:/rocm-venv/bin:/rocm-venv/lib/python3.12/site-packages/_rocm_sdk_devel/bin:${PATH}" \
@@ -79,7 +81,6 @@ RUN git clone --filter=blob:none https://github.com/sgl-project/sglang.git /opt/
     cd /opt/sglang && \
     /rocm-venv/bin/pip install -c /tmp/keep.txt -e "python[srt_hip]"
 
-ARG COMPUTE=
 COPY . /tmp/rocprofiler-compute
 RUN mkdir -p /results /models && \
     if [ -n "${COMPUTE}" ] && [ "${COMPUTE}" != "working-tree" ]; then \
