@@ -73,7 +73,9 @@ MemoryRegion::MemoryRegion(bool fine_grain, bool kernarg, bool full_profile,
       mem_props_(mem_props),
       max_single_alloc_size_(0),
       virtual_size_(0),
-      fragment_allocator_(BlockAllocator(*this)) {
+      fragment_allocator_(BlockAllocator(*this)),
+      signal_fragment_allocator_(BlockAllocator(
+          *this, core::MemoryRegion::AllocateNonPaged | core::MemoryRegion::AllocateUncached)) {
   virtual_size_ = GetPhysicalSize();
 
   // extended_scope_fine_grain and fine_grain memory regions are mutually exclusive
@@ -142,7 +144,11 @@ MemoryRegion::MemoryRegion(bool fine_grain, bool kernarg, bool full_profile,
   assert(IsMultipleOf(max_single_alloc_size_, GetPageSize()));
 }
 
-MemoryRegion::~MemoryRegion() {}
+MemoryRegion::~MemoryRegion() {
+  // Free the cached blocks while both heaps exist: a block freed in one heap's destructor goes
+  // through FreeImpl, which also looks up the other heap
+  Trim();
+}
 
 hsa_status_t MemoryRegion::Allocate(size_t& size, AllocateFlags alloc_flags, uint32_t agent_node_id,
                                     core::DriverMemoryHandle* handle) const {
@@ -187,7 +193,10 @@ hsa_status_t MemoryRegion::FreeImpl(const core::DriverMemoryHandle& handle) cons
   // The fragment allocator (KFD/virtio only) keys on the allocation's virtual
   // address, which is the driver handle word for those backends. Other drivers, e.g., XDNA, do not
   // use the fragment allocator.
-  if (fragment_allocator_.free(reinterpret_cast<void*>(handle.handle))) return HSA_STATUS_SUCCESS;
+  void* const address = reinterpret_cast<void*>(handle.handle);
+  if (fragment_allocator_.free(address) || signal_fragment_allocator_.free(address)) {
+    return HSA_STATUS_SUCCESS;
+  }
 
   return owner()->driver().FreeMemory(handle);
 }
@@ -713,7 +722,10 @@ hsa_status_t MemoryRegion::AssignAgent(void* ptr, size_t size,
   return HSA_STATUS_SUCCESS;
 }
 
-void MemoryRegion::Trim() const { fragment_allocator_.trim(); }
+void MemoryRegion::Trim() const {
+  fragment_allocator_.trim();
+  signal_fragment_allocator_.trim();
+}
 
 void* MemoryRegion::BlockAllocator::alloc(size_t request_size, size_t& allocated_size) const {
   size_t bsize = AlignUp(request_size, block_size());
@@ -721,7 +733,7 @@ void* MemoryRegion::BlockAllocator::alloc(size_t request_size, size_t& allocated
   // The block's driver identity is reconstructed from base address and length
   // on free (see BlockAllocator::free), so the handle is not retained here.
   core::DriverMemoryHandle handle{};
-  core::MemoryRegion::AllocateFlags flags = core::MemoryRegion::AllocateDirect;
+  core::MemoryRegion::AllocateFlags flags = core::MemoryRegion::AllocateDirect | flags_;
   if (region_.IsLocalMemory()) flags |= core::MemoryRegion::AllocateRestrict;
 
   hsa_status_t err = region_.AllocateImpl(bsize, flags, 0, &handle);
