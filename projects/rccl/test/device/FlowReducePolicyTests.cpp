@@ -219,6 +219,7 @@ __global__ void kSelfLoopProcessor(ncclDevComm comm, ncclFlowConfig<Mask> config
                                    uint8_t const* b, uint8_t* out, int nElts, uint64_t opArg)
 {
   using T = EltT<Ty>;
+  ncclCoopNamedBarrierInit();
   __shared__ ncclFlowShmem shmem;
   int const peers[1] = {0};
   ncclFlowProcessor<Mask, SlicesPerChunk, MaxPeers, Protocol, Ops> flow(ops, comm, config, peers, 1, peers, 1,

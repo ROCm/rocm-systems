@@ -365,6 +365,15 @@ enum class FlowE2EWait {
 class FlowE2EWorld {
 public:
   ~FlowE2EWorld() {
+    // Kernels that ignored the abort still run on these buffers, and syncing them would block until the runner's
+    // timeout. Leave them to the isolated child's exit.
+    if (stuck) {
+      for (RCCLTestHelpers::SymBuf& window : windows) {
+        window.win = nullptr;
+        window.ptr = nullptr;
+      }
+      return;
+    }
     for (size_t r = 0; r < ranks.size(); r++) {
       FlowE2ERank& rank = ranks[r];
       (void)hipSetDevice((int)r);
@@ -490,6 +499,7 @@ public:
       }
       if (aborted && now > deadline + kAbortGrace) {
         ADD_FAILURE() << what << ": kernels still running " << kAbortGrace.count() << " s after the abort";
+        stuck = true;
         return FlowE2EWait::kStuck;
       }
       std::this_thread::sleep_for(std::chrono::microseconds(200));
@@ -504,6 +514,7 @@ public:
   uint32_t* abortFlag = nullptr;
   uint64_t recvDelayTicks = 0;
   int warpSize = 0;
+  bool stuck = false;
 };
 
 std::string caseName(FlowConnCase const& c) {
@@ -589,6 +600,9 @@ std::vector<FlowConnCase> switchCases() {
     for (int protocolB : {kSimple, kLL}) {
       for (int nA : {1, 2, 4, 8}) {
         for (int nB : {1, 2, 4, 8}) {
+          // LL selects its slice by llStep % nSlices, not by step, so a new LL depth on the same FIFO can overwrite
+          // slices the receiver has not read, whatever the credit. Genk keeps LL at ncclFlowFifoSlots slices.
+          if (protocolA == kLL && protocolB == kLL && nA != nB) continue;
           int const eltsA = (3 * nA + 1) * connSliceElts(protocolA, nA) - 3;
           int const eltsB = (3 * nB + 1) * connSliceElts(protocolB, nB) - 1;
           int const eltsC = 3 * nA * connSliceElts(protocolA, nA) + 1;

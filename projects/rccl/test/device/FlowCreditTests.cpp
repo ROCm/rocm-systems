@@ -4,11 +4,8 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// Flow credit scaling (NCCL 2.32.6, "Flow: scale credits across FIFO depths"): protocols sharing one
-// ncclFlowConnState count credits in a common ncclFlowFifoSlots-step window. A 4-slice Simple connection
-// advances two steps per slice, so the 8-step grant of an LL receiver authorizes only four Simple sends,
-// and a Simple connection resuming from an odd LL step aligns up to a slice boundary and republishes credit.
-// The connections loop back to rank 0 through a fake window whose peer pointer is the local pointer.
+// Flow credit scaling (NCCL 2.32.6, "Flow: scale credits across FIFO depths"): ncclLsaFlowConn credit carry between
+// LL and 4-slice Simple on one ncclFlowConnState, via a self-loop fake window.
 
 #include "DeviceTestBase.hpp"
 
