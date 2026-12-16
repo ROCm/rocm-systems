@@ -14,6 +14,7 @@
 
 #include "mma_test_util.h"
 #include "race-detector/race_test_instruction.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/image_address.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/mma_exec.h"
 #include "rocjitsu/isa/decode_result.h"
@@ -11120,7 +11121,9 @@ TEST(RaceDetectorPluginTest, FlatResultsRequireTargetCompletionCounters) {
             f.plugin_group_->onInit();
 
             constexpr uint64_t kShared = 0x0001'0000'0000'0000ULL;
-            constexpr uint64_t kPrivate = 0x0002'0000'0000'0000ULL;
+            // CDNA5 matches a pointer's top bits against the private aperture tag.
+            const uint64_t kPrivate =
+                arch == "cdna5" ? 0x1000'0000'0000'0000ULL : 0x0002'0000'0000'0000ULL;
             constexpr uint64_t kGlobal = 0x400000;
             constexpr uint64_t kScratch = 0x800000;
             constexpr uint32_t kCanary = 0xBAD0BAD0;
@@ -11143,7 +11146,10 @@ TEST(RaceDetectorPluginTest, FlatResultsRequireTargetCompletionCounters) {
               // CDNA5 embeds the lane in the pointer; older targets use the
               // private aperture and obtain the lane from the issuing thread.
               const uint64_t private_address =
-                  arch == "cdna5" ? kScratch + (uint64_t{lane} << 52) + 0x20 : kPrivate + 0x20;
+                  arch == "cdna5"
+                      ? amdgpu::encode_flat_scratch_base(kPrivate, kScratch, wave_size) +
+                            (uint64_t{lane} << 52) + 0x20
+                      : kPrivate + 0x20;
               const uint64_t address = space == Space::Lds ? kShared + lane * 16
                                        : scratch           ? private_address
                                                            : kGlobal + lane * 16;

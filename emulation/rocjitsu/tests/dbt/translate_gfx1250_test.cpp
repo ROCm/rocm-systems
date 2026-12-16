@@ -42,6 +42,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
@@ -16078,7 +16079,8 @@ TEST(BinaryTranslatorE2E, Gfx1250StagesFlatScratchBaseInDestinationWhenSgprsAreL
 // that physical bank, rather than merely agreeing in the encoded low byte.
 TEST(BinaryTranslatorE2E, Gfx1250DestinationStagingExecutesInMatchingNonzeroBank) {
   constexpr uint8_t kMatchingBankOneMode = 0x41;
-  constexpr uint64_t kScratchBase = 0x1122334455667788ull;
+  constexpr uint64_t kScratchBase = 0x0122334455667700ull;
+  constexpr uint64_t kPrivateBase = 0x1000'0000'0000'0000ull;
   constexpr uint32_t kGfx1250SEndpgm = 0xBFB00000u;
   const auto set_vgpr_msb =
       cdna5::build_sopp(cdna5::kSSetVgprMsbSopp, {.simm16 = kMatchingBankOneMode});
@@ -16122,6 +16124,7 @@ TEST(BinaryTranslatorE2E, Gfx1250DestinationStagingExecutesInMatchingNonzeroBank
   ASSERT_NE(wf, nullptr);
   wf->set_exec(1u);
   wf->set_scratch_base(kScratchBase);
+  wf->set_apertures(0, 0, kPrivateBase, kPrivateBase + 0xffff, /*override_launch=*/true);
   const uint32_t vb = wf->vgpr_alloc().base;
   cu->write_vgpr(vb + 2, 0, 0u);
   cu->write_vgpr(vb + 3, 0, 0u);
@@ -16138,8 +16141,11 @@ TEST(BinaryTranslatorE2E, Gfx1250DestinationStagingExecutesInMatchingNonzeroBank
     offset += static_cast<size_t>(inst->size()) / sizeof(uint32_t);
   }
 
-  EXPECT_EQ(cu->read_vgpr(vb + 256, 0), static_cast<uint32_t>(kScratchBase));
-  EXPECT_EQ(cu->read_vgpr(vb + 257, 0), static_cast<uint32_t>(kScratchBase >> 32));
+  // The staged value is what a source operand reads for SRC_FLAT_SCRATCH_BASE.
+  const uint64_t expected =
+      rocjitsu::amdgpu::encode_flat_scratch_base(kPrivateBase, kScratchBase, 32);
+  EXPECT_EQ(cu->read_vgpr(vb + 256, 0), static_cast<uint32_t>(expected));
+  EXPECT_EQ(cu->read_vgpr(vb + 257, 0), static_cast<uint32_t>(expected >> 32));
   EXPECT_EQ(wf->vgpr_msb_mode(), kMatchingBankOneMode);
 }
 

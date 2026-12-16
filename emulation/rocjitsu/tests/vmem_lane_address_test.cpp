@@ -409,14 +409,19 @@ TEST(VmemLaneAddressTest, Cdna5GlobalAndFlatMatchPerLaneLoop) {
   auto &wf = *m.wf;
   const uint32_t wave = wf.wf_size();
   const unsigned shift = wave == 64 ? 51 : 52;
-  const uint64_t lane_bits = uint64_t{wave - 1} << shift;
   int private_rounds = 0;
   for (int round = 0; round < 3000; ++round) {
     m.randomize_vgprs(rng);
     m.set_exec(rng);
-    const uint64_t scratch_base = (0x7000'0000'0000ull + (rng() % (1ull << 40))) & ~lane_bits;
+    // The backing is 256-byte aligned, so SRC_FLAT_SCRATCH_BASE keeps all of its bits.
+    const uint64_t scratch_base = (0x7000'0000'0000ull + (rng() % (1ull << 40))) & ~uint64_t{0xff};
+    constexpr uint64_t kPrivateBase = 0x1000'0000'0000'0000ull;
     wf.set_scratch_base(scratch_base);
     wf.set_scratch_lane_size(rng() % 4 ? 0x400 : 0);
+    wf.set_apertures(0, 0, kPrivateBase, kPrivateBase + (uint64_t{1} << 57) - 1,
+                     /*override_launch=*/true);
+    const uint64_t flat_scratch_base =
+        amdgpu::encode_flat_scratch_base(kPrivateBase, scratch_base, wave);
     const bool flat = rng() % 2;
     // FLAT lanes encoded as private addresses: base + offset with a lane number
     // in the lane bits. GLOBAL must not use that encoding.
@@ -424,7 +429,7 @@ TEST(VmemLaneAddressTest, Cdna5GlobalAndFlatMatchPerLaneLoop) {
       if (rng() % 2) {
         continue;
       }
-      const uint64_t encoded = (scratch_base + rng() % (uint64_t{1} << 33) - (1ull << 31)) |
+      const uint64_t encoded = (flat_scratch_base + rng() % (uint64_t{1} << 33) - (1ull << 31)) +
                                (uint64_t{rng() % wave} << shift);
       m.set_vgpr(0, lane, static_cast<uint32_t>(encoded));
       m.set_vgpr(1, lane, static_cast<uint32_t>(encoded >> 32));
