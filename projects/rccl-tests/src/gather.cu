@@ -11,6 +11,7 @@
 #include "gin_sdma_allgather_reqs.h"
 #if defined(ENABLE_DEVICE_API) && NCCL_VERSION_CODE >= NCCL_VERSION(2,28,0)
 #include "nccl_device.h"
+#include "rccl_tests_arch.h"
 #endif
 
 void GatherGetCollByteCount(size_t *sendcount, size_t *recvcount, size_t *paramcount, size_t *sendInplaceOffset, size_t *recvInplaceOffset, size_t count, size_t eltSize, int nranks) {
@@ -97,7 +98,7 @@ __device__ void GatherLsaDirect(ncclWindow_t sendwin, size_t sendoffset, ncclWin
     // in flight per thread (about 2x LSA-tier bandwidth on gfx1250). The tail stays in
     // the batched loop: a plain one-load remainder loop is as slow as no unrolling.
     // On gfx942 and gfx950 the copy is xGMI-bound and the unrolled loop is 5 to 8% slower.
-#if defined(__gfx1250__) || defined(__gfx1250_strict__)
+#if RCCL_IS_GFX125X()
     constexpr int kUnroll = 8;
 #else
     constexpr int kUnroll = 1;

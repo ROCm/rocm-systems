@@ -67,6 +67,24 @@ class CheckTest(unittest.TestCase):
                     self.assertEqual(guards.main(["check-gfx125x-guards.py"]), expected, name)
                 self.assertEqual(name in out.getvalue(), bool(expected), name)
 
+    def test_rccl_tests_are_scanned(self):
+        # rccl-tests beside rccl is scanned, with its own header allowlisted; other siblings are not.
+        with tempfile.TemporaryDirectory() as top:
+            files = {"rccl-tests/src/x.cu": 1, "rccl-tests/src/rccl_tests_arch.h": 0, "other/y.h": 0}
+            for name in files:
+                os.makedirs(os.path.dirname(os.path.join(top, name)), exist_ok=True)
+                with open(os.path.join(top, name), "w") as f:
+                    f.write("#if defined(__gfx1251__)\n")
+            os.mkdir(os.path.join(top, "rccl"))
+            for args in ([], [os.path.join(top, name) for name in files]):
+                out = io.StringIO()
+                with mock.patch.object(guards, "RCCL_ROOT", os.path.join(top, "rccl")), \
+                        contextlib.redirect_stdout(out):
+                    self.assertEqual(guards.main(["check-gfx125x-guards.py"] + args), 1, args)
+                self.assertEqual(out.getvalue(),
+                                 "../rccl-tests/src/x.cu:1: names __gfx1251__ directly; "
+                                 "use RCCL_IS_GFX125X() from ../rccl-tests/src/rccl_tests_arch.h\n")
+
 
 class HostDeviceListTest(unittest.TestCase):
     """RCCL_IS_GFX125X() and RCCL_GFX125X_ARCH_NAMES in rccl_arch.h must name the same arches.
@@ -95,6 +113,31 @@ class HostDeviceListTest(unittest.TestCase):
         for name in self.names:
             self.assertIn(name, self.arches,
                           "%s is in RCCL_GFX125X_ARCH_NAMES but not in RCCL_IS_GFX125X()" % name)
+
+
+class RcclTestsFallbackTest(unittest.TestCase):
+    """rccl-tests' fallback RCCL_IS_GFX125X(), for RCCL installs without rccl_arch.h, must match it."""
+
+    def run_main(self, fallback_if):
+        with tempfile.TemporaryDirectory() as top:
+            root = os.path.join(top, "rccl")
+            for rel, if_line in ((guards.HEADER, "defined(__gfx1250__) || defined(__gfx1251__)"),
+                                 (guards.TESTS_HEADER, fallback_if)):
+                path = os.path.normpath(os.path.join(root, rel))
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w") as f:
+                    f.write("#if %s\n#define RCCL_IS_GFX125X() 1\n#endif\n" % if_line)
+            out = io.StringIO()
+            with mock.patch.object(guards, "RCCL_ROOT", root), contextlib.redirect_stdout(out):
+                return guards.main(["check-gfx125x-guards.py"]), out.getvalue()
+
+    def test_match_passes(self):
+        self.assertEqual(self.run_main("defined(__gfx1250__) || defined(__gfx1251__)"), (0, ""))
+
+    def test_mismatch_fails(self):
+        rc, out = self.run_main("defined(__gfx1250__)")
+        self.assertEqual(rc, 1)
+        self.assertIn("must match", out)
 
 
 class TreeTest(unittest.TestCase):

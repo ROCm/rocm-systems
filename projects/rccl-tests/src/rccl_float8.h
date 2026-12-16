@@ -28,6 +28,7 @@
 #include <ostream>
 #include <type_traits>
 #include <hip/hip_version.h>
+#include "rccl_tests_arch.h"
 
 #if __cplusplus < 201103L || (!defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__))
 /*! \brief Struct to represent a 8 bit floating-point number. */
@@ -50,7 +51,7 @@ typedef struct
        defined(__gfx1100__) || defined(__gfx1101__) || \
        defined(__gfx1170__) || defined(__gfx1171__) || \
        defined(__gfx1200__) || defined(__gfx1201__) || \
-       defined(__gfx1250__) || defined(__gfx1250_strict__))
+       RCCL_IS_GFX125X())
 
 #include <hip/hip_fp8.h>
 
