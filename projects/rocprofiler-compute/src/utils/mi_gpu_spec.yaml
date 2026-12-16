@@ -430,7 +430,7 @@ mi_gpu_spec:
               # SKU discriminator is available. Uses the gfx1100 arch default.
               memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
             chip_ids:
-              physical: 29772  # 0x744C  RX 7900 XTX / XT / GRE
+              physical: 29772  # 0x744C  RX 7900 XTX / XT / GRE, RX 7900M
           - gpu_model: navi31_6
             design:
               memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
@@ -470,7 +470,7 @@ mi_gpu_spec:
               # confirmed value yet, so there is no design.l2_banks override.
               memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
             chip_ids:
-              physical: 29822  # 0x747E  RX 7800 XT / 7700 XT
+              physical: 29822  # 0x747E  RX 7800 XT / 7700 XT, RX 7800M
       - gpu_arch: gfx1102
         # Confirmed for RX 7600 XT. Per-SKU design.l2_banks overrides when set.
         l2_banks: 8

@@ -126,8 +126,8 @@ compute.valu_flops:
   unit: GFLOP/s
   description: >-
     Floating-point operations per second on the VALU. Peak is based on FP32 FMA
-    single-issue (128 FLOPs/CU/cycle). VOPD dual-issue doubles throughput: FP32 to 256,
-    FP16 packed to 512 FLOPs/CU/cycle. Uses aggregate instruction counter.
+    single-issue (128 FLOPs/CU/cycle). VOPD dual-issue doubles throughput (FP32 to 256,
+    FP16 packed to 512 FLOPs/CU/cycle). Uses aggregate instruction counter.
   peak: $max_sclk * $cu_per_gpu * 128 / 1000
 compute.valu_flops_f64:
   name: VALU FLOPs (F64)
