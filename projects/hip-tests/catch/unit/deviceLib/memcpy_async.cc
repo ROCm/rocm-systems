@@ -95,7 +95,8 @@ HIP_TEST_CASE(Unit_device_memcpy_async) {
 
   const bool should_run = std::any_of(
       supported_arch.begin(), supported_arch.end(),
-      [&arch_name](const std::string_view& in) { return in.find(arch_name) != std::string::npos; });
+      // gcnArchName carries suffixes (e.g. "gfx1250-strict:sramecc+:xnack-"), so match the prefix.
+      [&arch_name](const std::string_view& in) { return arch_name.rfind(in, 0) == 0; });
 
   if (should_run) {
     SECTION("bytes copy") {
@@ -336,6 +337,29 @@ __global__ void cross_wave_visibility_kernel(float* out, const float* in, size_t
   out[threadIdx.x] = smem[blockDim.x - 1 - threadIdx.x];
 }
 
+// memcpy_async with a type-erased thread_group: the whole block, or tiles of 16 from the runtime
+// tiled_partition. Each group copies its chunk to LDS, doubles it and copies it back out.
+template <bool Tiled>
+__global__ void thread_group_kernel(float* out, const float* in, size_t per_group_elems) {
+  namespace cg = cooperative_groups;
+  extern __shared__ float smem[];
+  auto tb = cg::this_thread_block();
+  cg::thread_group group = Tiled ? cg::tiled_partition(tb, 16) : cg::thread_group(tb);
+  const unsigned int id = threadIdx.x / group.size();
+  const size_t bytes = per_group_elems * sizeof(float);
+  float* chunk = smem + id * per_group_elems;
+
+  cg::memcpy_async(group, chunk, in + id * per_group_elems, bytes);
+  group.sync();
+  for (size_t i = group.thread_rank(); i < per_group_elems; i += group.size()) {
+    chunk[i] *= 2.0f;
+  }
+  group.sync();
+  // Copy out with the layout overload so both overloads are instantiated for thread_group.
+  cg::memcpy_async(group, out + id * per_group_elems, per_group_elems, chunk, per_group_elems);
+  group.sync();
+}
+
 // The hardware async path only implements global<->LDS. A global->global copy has to fall back to
 // the traditional path rather than silently moving nothing.
 __global__ void global_to_global_kernel(float* out, const float* in, size_t bytes) {
@@ -343,6 +367,50 @@ __global__ void global_to_global_kernel(float* out, const float* in, size_t byte
   auto tb = cg::this_thread_block();
   cg::memcpy_async(tb, out, in, bytes);
   tb.sync();
+}
+
+// Guard values around the copied range in LDS and in the global destination, so an overrun or an
+// underrun shows up as a changed canary.
+constexpr unsigned char kLdsCanary = 0x5A;
+constexpr unsigned char kOutCanary = 0xA5;
+enum RoundtripGroup : int {
+  kRoundtripBlock = 0,
+  kRoundtripTile4 = 1,
+  kRoundtripCoalescedHoles = 2
+};
+
+template <class Group> __device__ void roundtrip(const Group& g, unsigned char* lds,
+                                                 unsigned char* out, const unsigned char* in,
+                                                 size_t bytes) {
+  namespace cg = cooperative_groups;
+  cg::memcpy_async(g, lds, in, bytes);  // global -> LDS
+  g.sync();
+  cg::memcpy_async(g, out, lds, bytes);  // LDS -> global
+  g.sync();
+}
+
+// Copies `bytes` from `in + goff` to LDS at `loff` and back to `out + goff`, then dumps LDS. Global
+// offsets that are not 256B-aligned exercise the partial first unit of the async fast path, and an
+// LDS offset that differs from the global one mod 16 exercises misaligned LDS accesses.
+__global__ void offset_roundtrip_kernel(unsigned char* out, unsigned char* lds_dump,
+                                        const unsigned char* in, size_t goff, size_t loff,
+                                        size_t bytes, size_t smem_bytes, int kind) {
+  namespace cg = cooperative_groups;
+  extern __shared__ unsigned char smem_u8[];
+  auto tb = cg::this_thread_block();
+  for (size_t i = threadIdx.x; i < smem_bytes; i += blockDim.x) smem_u8[i] = kLdsCanary;
+  tb.sync();
+  if (kind == kRoundtripBlock) {
+    roundtrip(tb, smem_u8 + loff, out + goff, in + goff, bytes);
+  } else if (kind == kRoundtripTile4) {
+    auto tile = cg::tiled_partition<4>(tb);
+    if (threadIdx.x < 4) roundtrip(tile, smem_u8 + loff, out + goff, in + goff, bytes);
+  } else if (threadIdx.x % 3 != 0) {
+    // Leaves holes in the wave, so thread_rank() is compacted rather than equal to the lane id.
+    roundtrip(cg::coalesced_threads(), smem_u8 + loff, out + goff, in + goff, bytes);
+  }
+  tb.sync();
+  for (size_t i = threadIdx.x; i < smem_bytes; i += blockDim.x) lds_dump[i] = smem_u8[i];
 }
 
 }  // namespace
@@ -603,6 +671,44 @@ HIP_TEST_CASE(Unit_coop_memcpy_async_CrossWaveVisibility) {
   }
 }
 
+// memcpy_async must accept a type-erased thread_group on every target. On targets with the async
+// LDS copy instructions this used to fail to compile.
+HIP_TEST_CASE(Unit_coop_memcpy_async_ThreadGroup) {
+  constexpr unsigned int threads = 64;
+  constexpr size_t per_group_elems = 37;  // not a multiple of the group size
+
+  for (const bool tiled : {false, true}) {
+    const unsigned int groups = tiled ? threads / 16 : 1;
+    const size_t total = groups * per_group_elems;
+    const size_t bytes = total * sizeof(float);
+
+    float *d_in, *d_out;
+    HIP_CHECK(hipMalloc(&d_in, bytes));
+    HIP_CHECK(hipMalloc(&d_out, bytes));
+
+    std::vector<float> in(total), out(total, 0.0f);
+    for (size_t i = 0; i < total; i++) in[i] = static_cast<float>(i + 1);
+    HIP_CHECK(hipMemcpy(d_in, in.data(), bytes, hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemset(d_out, 0, bytes));
+
+    INFO("tiled " << tiled);
+    if (tiled) {
+      thread_group_kernel<true><<<1, threads, bytes>>>(d_out, d_in, per_group_elems);
+    } else {
+      thread_group_kernel<false><<<1, threads, bytes>>>(d_out, d_in, per_group_elems);
+    }
+    HIP_CHECK(hipGetLastError());
+    HIP_CHECK(hipMemcpy(out.data(), d_out, bytes, hipMemcpyDeviceToHost));
+    HIP_CHECK(hipFree(d_in));
+    HIP_CHECK(hipFree(d_out));
+
+    for (size_t i = 0; i < total; i++) {
+      INFO("idx " << i);
+      REQUIRE(out[i] == Catch::Approx(2.0f * in[i]));
+    }
+  }
+}
+
 // A copy that is not global<->LDS must still move the data.
 HIP_TEST_CASE(Unit_coop_memcpy_async_GlobalToGlobal) {
   for (const size_t elems : {32u, 129u}) {
@@ -627,6 +733,77 @@ HIP_TEST_CASE(Unit_coop_memcpy_async_GlobalToGlobal) {
     for (size_t i = 0; i < elems; i++) {
       INFO("idx " << i);
       REQUIRE(out[i] == Catch::Approx(in[i]));
+    }
+  }
+}
+
+// Runs offset_roundtrip_kernel and checks the copied bytes in LDS and in global memory, plus the
+// canaries on both sides of each range.
+static void check_offset_roundtrip(int kind, unsigned int threads, size_t goff, size_t loff,
+                                   size_t bytes) {
+  const size_t gbytes = goff + bytes + 32;
+  const size_t smem_bytes = loff + bytes + 32;
+
+  // The pattern does not repeat every 256 bytes, so data shifted by a whole unit is detected.
+  std::vector<unsigned char> in(gbytes), out(gbytes), dump(smem_bytes);
+  for (size_t i = 0; i < gbytes; i++) {
+    in[i] = static_cast<unsigned char>((i * 131 + (i >> 8) * 17 + 1) & 0xff);
+  }
+
+  unsigned char *d_in, *d_out, *d_dump;
+  HIP_CHECK(hipMalloc(&d_in, gbytes));
+  HIP_CHECK(hipMalloc(&d_out, gbytes));
+  HIP_CHECK(hipMalloc(&d_dump, smem_bytes));
+  HIP_CHECK(hipMemcpy(d_in, in.data(), gbytes, hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemset(d_out, kOutCanary, gbytes));
+
+  offset_roundtrip_kernel<<<1, threads, smem_bytes>>>(d_out, d_dump, d_in, goff, loff, bytes,
+                                                      smem_bytes, kind);
+  HIP_CHECK(hipGetLastError());
+  HIP_CHECK(hipMemcpy(out.data(), d_out, gbytes, hipMemcpyDeviceToHost));
+  HIP_CHECK(hipMemcpy(dump.data(), d_dump, smem_bytes, hipMemcpyDeviceToHost));
+  HIP_CHECK(hipFree(d_in));
+  HIP_CHECK(hipFree(d_out));
+  HIP_CHECK(hipFree(d_dump));
+
+  INFO("group " << kind << " threads " << threads << " global offset " << goff << " LDS offset "
+                << loff << " bytes " << bytes);
+  for (size_t i = 0; i < smem_bytes; i++) {
+    INFO("LDS byte " << i);
+    const bool copied = i >= loff && i < loff + bytes;
+    REQUIRE(static_cast<int>(dump[i]) ==
+            static_cast<int>(copied ? in[goff + (i - loff)] : kLdsCanary));
+  }
+  for (size_t i = 0; i < gbytes; i++) {
+    INFO("global byte " << i);
+    const bool copied = i >= goff && i < goff + bytes;
+    REQUIRE(static_cast<int>(out[i]) == static_cast<int>(copied ? in[i] : kOutCanary));
+  }
+}
+
+// Global pointers that are not 256B- or even 16B-aligned, sizes around the 16B unit and sizes that
+// need several units per thread, in both directions. With 64 threads, 3200 bytes sends some threads
+// through the four-units-per-trip main loop and the rest only through the remainder loop.
+HIP_TEST_CASE(Unit_coop_memcpy_async_GlobalOffsets) {
+  for (const size_t bytes : {1u, 15u, 16u, 17u, 255u, 257u, 3200u, 4100u}) {
+    for (const size_t goff : {0u, 1u, 15u, 16u, 200u, 255u}) {
+      for (const size_t loff : {0u, 3u}) {
+        check_offset_roundtrip(kRoundtripBlock, 64, goff, loff, bytes);
+      }
+    }
+  }
+}
+
+// Groups smaller than a wave: a tile of 4 (many units per thread, several main-loop trips at 600
+// bytes) and a coalesced group whose ranks are compacted around inactive lanes. Global offsets of
+// 200 and 255 put whole units before the pointer, which the copy clamps onto the first unit.
+HIP_TEST_CASE(Unit_coop_memcpy_async_SmallGroups) {
+  for (const int kind :
+       {static_cast<int>(kRoundtripTile4), static_cast<int>(kRoundtripCoalescedHoles)}) {
+    for (const size_t bytes : {15u, 17u, 300u, 600u}) {
+      for (const size_t goff : {0u, 5u, 200u, 255u}) {
+        check_offset_roundtrip(kind, 32, goff, 0, bytes);
+      }
     }
   }
 }
