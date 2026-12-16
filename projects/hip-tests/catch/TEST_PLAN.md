@@ -13,8 +13,8 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 
 | Tier | Cases | Tagged | Missing `@asserts` |
 |---|---:|---:|---:|
-| `contract` | 662 | 662 | 0 |
-| **total** | **662** | **662** | **0** |
+| `contract` | 663 | 663 | 0 |
+| **total** | **663** | **663** | **0** |
 
 ## Tier: `contract`
 
@@ -1245,7 +1245,7 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_TextureReferenceSymbol_HipBindTexture_BindUnbindLinearMemory_Succeeds` | hipBindTexture | binds/unbinds linear memory to a registered 1D texture symbol with a zero alignment offset |
 | `Contract_TextureReferenceSymbol_HipGetTextureReference_Default_ResolvesSymbol` | hipGetTextureReference | resolves a registered file-scope texture symbol to a non-null reference handle |
 | `Contract_TextureReferenceSymbol_HipGetTextureReference_NvidiaUnsupported_IsSkipped` | hipGetTextureReference | NVIDIA backend does not expose this API family; the contract is skipped until backend parity exists |
-| `Contract_TextureReferenceSymbol_HipTexRefGetMipmapFilterMode_MipmapParameterGetters_ReturnInvalidValue` | hipTexRefGetMipmapFilterMode | mipmap-parameter getters return hipErrorInvalidValue on this backend regardless of set value |
+| `Contract_TextureReferenceSymbol_HipTexRefGetMipmapFilterMode_MipmapParameterGetters_ReturnSuccess` | hipTexRefGetMipmapFilterMode | mipmap parameter getters succeed on a registered texture reference |
 | `Contract_TextureReferenceSymbol_HipTexRefSetAddress2D_ModuleTexRefSetAddress2D_IsAccepted` | hipTexRefSetAddress2D | binds a pitched 2D allocation to a module-backed texref and records the base device address |
 | `Contract_TextureReferenceSymbol_HipTexRefSetAddress_ModuleTexRef_AddressAndArrayRoundTrip` | hipTexRefSetAddress | module-backed texref round-trips a bound device address and HIP array through set/get |
 | `Contract_TextureReferenceSymbol_HipTexRefSetMipmapFilterMode_MipmapParameterSetters_WriteAndReject` | hipTexRefSetMipmapFilterMode | mipmap-parameter setters write values observable via getters and reject a null reference |

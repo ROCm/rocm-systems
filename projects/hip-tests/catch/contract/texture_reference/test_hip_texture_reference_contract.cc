@@ -21,10 +21,9 @@
 // AMD backend (address mode, filter mode, flags, format, max anisotropy). The
 // bound-resource and bind-texture entry points require a texture bound to a
 // device texture symbol rather than a stack reference (they return
-// hipErrorInvalidSymbol on a stack reference), and the border-color and
-// mipmap-parameter getters do not read the value back on this backend, so those
-// are intentionally not covered here. Each test also treats hipErrorNotSupported
-// at its key call as a graceful skip.
+// hipErrorInvalidSymbol on a stack reference). The texture_reference_symbol
+// suite covers mipmap parameters. Border-color state is unavailable on AMD.
+// Each test treats hipErrorNotSupported at its key call as a graceful skip.
 
 // BACKEND-DIFF: The deprecated hipTexRef* texture-reference API is AMD-only on
 // this HIP release. On the NVIDIA backend these map to the CUDA driver texref

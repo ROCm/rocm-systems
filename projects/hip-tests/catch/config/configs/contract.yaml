@@ -1560,7 +1560,7 @@ contract:
   Contract_TextureReferenceSymbol_HipTexRefSetAddress_ModuleTexRef_AddressAndArrayRoundTrip:
     <<: *level_0
     tags: [texture_reference_symbol, image, P0]
-  Contract_TextureReferenceSymbol_HipTexRefGetMipmapFilterMode_MipmapParameterGetters_ReturnInvalidValue:
+  Contract_TextureReferenceSymbol_HipTexRefGetMipmapFilterMode_MipmapParameterGetters_ReturnSuccess:
     <<: *level_0
     tags: [texture_reference_symbol, image, P0]
   Contract_TextureReferenceSymbol_HipTexRefSetMipmapFilterMode_MipmapParameterSetters_WriteAndReject:

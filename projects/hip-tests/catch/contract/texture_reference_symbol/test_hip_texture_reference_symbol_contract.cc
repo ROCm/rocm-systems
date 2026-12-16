@@ -294,9 +294,7 @@ HIP_TEST_CASE(Contract_TextureReferenceSymbol_HipTexRefSetAddress_ModuleTexRef_A
 }
 
 // ---------------------------------------------------------------------------
-// Deprecated-stub contracts: the mipmap-parameter getters do not read back their
-// set value on the AMD backend by design. The contract is the documented stub
-// behavior, not a CUDA-style round-trip.
+// Mipmap parameters on legacy texture references.
 //
 // hipTexRefSetBorderColor/hipTexRefGetBorderColor are intentionally NOT tested:
 // the AMD runtime implements both with an unconditional assert(false) after the
@@ -305,10 +303,8 @@ HIP_TEST_CASE(Contract_TextureReferenceSymbol_HipTexRefSetAddress_ModuleTexRef_A
 // to assert until the runtime stores border-color state on the reference.
 // ---------------------------------------------------------------------------
 
-// The mipmap-parameter getters are stubbed to report hipErrorInvalidValue on this
-// backend regardless of any set value. The contract is this documented rejection.
-// @asserts: hipTexRefGetMipmapFilterMode - mipmap-parameter getters return hipErrorInvalidValue on this backend regardless of set value
-HIP_TEST_CASE(Contract_TextureReferenceSymbol_HipTexRefGetMipmapFilterMode_MipmapParameterGetters_ReturnInvalidValue) {
+// @asserts: hipTexRefGetMipmapFilterMode - mipmap parameter getters succeed on a registered texture reference
+HIP_TEST_CASE(Contract_TextureReferenceSymbol_HipTexRefGetMipmapFilterMode_MipmapParameterGetters_ReturnSuccess) {
   CHECK_IMAGE_SUPPORT;
 
   hipTextureFilterMode filter_mode = hipFilterModePoint;
@@ -317,30 +313,18 @@ HIP_TEST_CASE(Contract_TextureReferenceSymbol_HipTexRefGetMipmapFilterMode_Mipma
     (void)hipGetLastError();
     HIP_SKIP_TEST("hipTexRefGetMipmapFilterMode is not supported by this runtime path.");
   }
-  REQUIRE(filter_status == hipErrorInvalidValue);
-  (void)hipGetLastError();
+  REQUIRE(filter_status == hipSuccess);
 
   float bias = -1.0f;
-  const hipError_t bias_status = hipTexRefGetMipmapLevelBias(&bias, &g_tex_ref_symbol_1d);
-  REQUIRE(bias_status == hipErrorInvalidValue);
-  (void)hipGetLastError();
+  HIP_CHECK(hipTexRefGetMipmapLevelBias(&bias, &g_tex_ref_symbol_1d));
 
   float min_clamp = -1.0f;
   float max_clamp = -1.0f;
-  const hipError_t clamp_status = hipTexRefGetMipmapLevelClamp(&min_clamp, &max_clamp, &g_tex_ref_symbol_1d);
-  REQUIRE(clamp_status == hipErrorInvalidValue);
-  (void)hipGetLastError();
+  HIP_CHECK(hipTexRefGetMipmapLevelClamp(&min_clamp, &max_clamp, &g_tex_ref_symbol_1d));
 }
 
-// The mipmap-parameter setters write their value into the textureReference and
-// report success on an image-capable device. Unlike the bind/array entry points,
-// these operate on a bare stack reference (no registered device symbol needed):
-// the runtime writes the field directly (clr/hipamd/src/hip_texture.cpp) after
-// the image-support gate. The value is observable through the matching getter's
-// out-parameter, which the runtime populates before returning its documented
-// hipErrorInvalidValue sentinel, so the set value round-trips even though the
-// getter's return code is the stub error. A null reference is rejected with
-// hipErrorInvalidValue before the image gate, so that check is backend-neutral.
+// The scalar setters also support a stack reference without a registered symbol.
+// Check that each getter returns the stored value and reports success.
 // @asserts: hipTexRefSetMipmapFilterMode - mipmap-parameter setters write values observable via getters and reject a null reference
 HIP_TEST_CASE(Contract_TextureReferenceSymbol_HipTexRefSetMipmapFilterMode_MipmapParameterSetters_WriteAndReject) {
   // Null-reference rejection is checked first because it does not depend on image
@@ -362,18 +346,14 @@ HIP_TEST_CASE(Contract_TextureReferenceSymbol_HipTexRefSetMipmapFilterMode_Mipma
     HIP_SKIP_TEST("hipTexRefSetMipmapFilterMode is not supported by this runtime path.");
   }
   REQUIRE(filter_set == hipSuccess);
-  // The getter writes the stored value into the out-parameter before returning
-  // its documented hipErrorInvalidValue, so the set value is observable here.
   hipTextureFilterMode read_filter = hipFilterModePoint;
-  (void)hipTexRefGetMipmapFilterMode(&read_filter, &reference);
-  (void)hipGetLastError();
+  HIP_CHECK(hipTexRefGetMipmapFilterMode(&read_filter, &reference));
   REQUIRE(read_filter == hipFilterModeLinear);
 
   constexpr float kBias = 2.5f;
   REQUIRE(hipTexRefSetMipmapLevelBias(&reference, kBias) == hipSuccess);
   float read_bias = -1.0f;
-  (void)hipTexRefGetMipmapLevelBias(&read_bias, &reference);
-  (void)hipGetLastError();
+  HIP_CHECK(hipTexRefGetMipmapLevelBias(&read_bias, &reference));
   REQUIRE(read_bias == kBias);
 
   constexpr float kMinClamp = 1.0f;
@@ -381,8 +361,7 @@ HIP_TEST_CASE(Contract_TextureReferenceSymbol_HipTexRefSetMipmapFilterMode_Mipma
   REQUIRE(hipTexRefSetMipmapLevelClamp(&reference, kMinClamp, kMaxClamp) == hipSuccess);
   float read_min = -1.0f;
   float read_max = -1.0f;
-  (void)hipTexRefGetMipmapLevelClamp(&read_min, &read_max, &reference);
-  (void)hipGetLastError();
+  HIP_CHECK(hipTexRefGetMipmapLevelClamp(&read_min, &read_max, &reference));
   REQUIRE(read_min == kMinClamp);
   REQUIRE(read_max == kMaxClamp);
 }

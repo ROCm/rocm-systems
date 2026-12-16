@@ -8997,7 +8997,7 @@ hipError_t hipTexRefGetMaxAnisotropy(int* pmaxAnsio, const textureReference* tex
  * @param [out] pfm  Pointer of the mipmap filter mode.
  * @param [in] texRef  Pointer of texture reference.
  *
- * @returns #hipErrorInvalidValue, #hipErrorNotSupported
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported
  *
  * @warning This API is deprecated.
  *
@@ -9011,7 +9011,7 @@ hipError_t hipTexRefGetMipmapFilterMode(enum hipTextureFilterMode* pfm,
  * @param [out] pbias  Pointer of the mipmap level bias.
  * @param [in] texRef  Pointer of texture reference.
  *
- * @returns #hipErrorInvalidValue, #hipErrorNotSupported
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported
  *
  * @warning This API is deprecated.
  *
@@ -9025,7 +9025,7 @@ hipError_t hipTexRefGetMipmapLevelBias(float* pbias, const textureReference* tex
  * @param [out] pmaxMipmapLevelClamp  Pointer of the maximum mipmap level clamp.
  * @param [in] texRef  Pointer of texture reference.
  *
- * @returns #hipErrorInvalidValue, #hipErrorNotSupported
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported
  *
  * @warning This API is deprecated.
  *
