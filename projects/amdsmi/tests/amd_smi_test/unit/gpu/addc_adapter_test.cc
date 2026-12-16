@@ -11,6 +11,7 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <regex>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -20,6 +21,7 @@
 #include "amd_smi/impl/amd_smi_addc.h"
 #include "amd_smi/impl/amd_smi_addc_testing.h"
 #include "amd_smi/impl/amd_smi_cper.h"
+#include "test_fixture_utils.h"
 
 namespace {
 
@@ -436,39 +438,29 @@ TEST(GpuUnit, AddcReportSizeQueryPassesNoCapacityToAddc) {
   EXPECT_EQ(size, kFakeReportSize);
 }
 
-// The public wrappers need an initialised library; a host that cannot initialise it skips.
-namespace {
-class LibraryInit_t {
- public:
-  LibraryInit_t() : m_status(amdsmi_init(AMDSMI_INIT_AMD_GPUS)) {}
-  ~LibraryInit_t() {
-    if (is_ready()) {
-      amdsmi_shut_down();
-    }
-  }
-  LibraryInit_t(const LibraryInit_t&) = delete;
-  auto operator=(const LibraryInit_t&) -> LibraryInit_t& = delete;
-
-  auto is_ready() const -> bool { return (m_status == AMDSMI_STATUS_SUCCESS); }
-  auto status() const -> amdsmi_status_t { return m_status; }
-
- private:
-  amdsmi_status_t m_status;
-};
-}  // namespace
+// The public wrappers need an initialized library. Decoding a record needs no hardware, so
+// ScopedAmdsmiInit initializes it without GPU discovery and nothing here skips without a GPU.
 
 TEST(GpuUnit, AddcPublicJsonSizeQueryThenFill) {
-  const auto library = LibraryInit_t{};
-  if (!library.is_ready()) {
-    GTEST_SKIP() << "amdsmi_init status " << library.status();
-  }
+  ScopedAmdsmiInit init;
   auto record = make_mi300_crashdump_record();
   auto* bytes = reinterpret_cast<char*>(record.data());
   const auto size = static_cast<uint32_t>(record.size());
   auto json_size = uint32_t{0};
   ASSERT_EQ(amdsmi_get_cper_json(bytes, size, nullptr, &json_size), AMDSMI_STATUS_SUCCESS);
   ASSERT_GT(json_size, 1u);
-  auto json = std::string(json_size, '\0');
+  // A non-NUL sentinel, so a fill call that writes nothing cannot pass.
+  auto json = std::string(json_size, 'x');
   EXPECT_EQ(amdsmi_get_cper_json(bytes, size, json.data(), &json_size), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(json_size, json.size());
   EXPECT_EQ(json.back(), '\0');
+  const auto text = std::string(json.c_str());
+  EXPECT_EQ(text.size() + 1, json.size());
+  EXPECT_EQ(text.rfind("{", 0), 0u) << text;
+  // The report names its schema and carries the record's one event, AFID 28.
+  EXPECT_TRUE(
+      std::regex_search(text, std::regex{R"("schema_version":\s*"[0-9]+\.[0-9]+\.[0-9]+")"}))
+      << text;
+  EXPECT_TRUE(std::regex_search(text, std::regex{R"("events":\s*\[)"})) << text;
+  EXPECT_TRUE(std::regex_search(text, std::regex{R"("afid":\s*\[\s*28\s*\])"})) << text;
 }
