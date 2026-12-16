@@ -83,8 +83,11 @@ THE SOFTWARE.
  * must still succeed with the right output. Once peer access is enabled,
  * every decode must, and a decode into memory from a new memory pool or
  * mapped with hipMemMap must fail with ROCJPEG_STATUS_INVALID_PARAMETER or
- * succeed with the right output until the handle's GPU is given access, and
- * succeed with it after. Both directions run, as in TestCrossDeviceDecode.
+ * succeed with the right output until the handle's GPU is given read-write
+ * access, even with read-only access, and succeed with it after. A decode into
+ * a mapping that no GPU can access yet must fail with
+ * ROCJPEG_STATUS_INVALID_PARAMETER. Both directions run, as in
+ * TestCrossDeviceDecode.
  * The decodes run in a child process of the test, because a kernel writing
  * memory that its GPU cannot access can fault the GPU, which loses the HIP
  * context of the process, or hang; the test fails if the child fails, is
@@ -130,8 +133,9 @@ class RocJpegApiNegativeTests {
          * cores, for another image of the same batch, must then match the reference without peer access. Once peer
          * access is enabled, every output must match the reference, and a decode into memory from a new memory pool
          * or mapped with hipMemMap must fail with ROCJPEG_STATUS_INVALID_PARAMETER or match the reference until
-         * handle_device is given access, and match it after. No decode after the reference decodes may leave a HIP
-         * error pending.
+         * handle_device is given read-write access, even with read-only access, and match it after. A decode into a
+         * mapping that no device can access yet must fail with ROCJPEG_STATUS_INVALID_PARAMETER. No decode after the
+         * reference decodes may leave a HIP error pending.
          *
          * @param handle_device The device the decoder handle is created on.
          * @param destination_device The device the output buffers are allocated on.

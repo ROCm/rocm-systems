@@ -279,9 +279,9 @@ private:
    }
 
    /**
-    * @brief Checks that device_id_ can access the destination channels recorded for the current group.
+    * @brief Checks that device_id_ can write the destination channels recorded for the current group.
     * @return ROCJPEG_STATUS_INVALID_PARAMETER if a recorded channel is in device memory of another device that the
-    *         runtime reports device_id_ cannot access, ROCJPEG_STATUS_SUCCESS otherwise, including for memory that is
+    *         runtime reports device_id_ cannot write, ROCJPEG_STATUS_SUCCESS otherwise, including for memory that is
     *         not checked.
     */
    RocJpegStatus CheckKernelDestinations();

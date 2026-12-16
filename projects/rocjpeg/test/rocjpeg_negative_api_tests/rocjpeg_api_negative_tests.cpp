@@ -4347,14 +4347,14 @@ int RocJpegApiNegativeTests::RunInaccessibleDestinationChild(int handle_device, 
     // Enabling peer access does not give handle_device access to memory that the runtime maps afterwards with its
     // virtual memory functions: memory from a new memory pool, by default, and memory mapped with hipMemMap. A decode
     // into such memory must fail with ROCJPEG_STATUS_INVALID_PARAMETER or match the reference, and once handle_device is
-    // given access, it must match. check_access_grant runs these decodes into the memory at buffer, and gives
-    // handle_device access with grant_access, which makes the HIP call named grant_call.
+    // given read-write access, it must match. check_access_grant runs these decodes into the memory at buffer, and gives
+    // handle_device read-write access with grant_access, which makes the HIP call named grant_call.
     auto check_access_grant = [&](const std::string &memory, void *buffer, const char *grant_call, const auto &grant_access) {
         RocJpegImage image = {};
         image.channel[0] = static_cast<uint8_t *>(buffer);
         image.pitch[0] = outputs[kRgb].planes[0].first;
         const std::string label = "Decoding " + outputs[kRgb].name + " " + direction + " " + memory + ", with peer access, ";
-        const std::string access = std::string(grant_call) + " gives device " + std::to_string(handle_device) + " access";
+        const std::string access = std::string(grant_call) + " gives device " + std::to_string(handle_device) + " read-write access";
         int num_access_rejected = 0;
         for (int api = 0; api < kNumApis; api++) {
             bool rejected = false;
@@ -4480,14 +4480,49 @@ int RocJpegApiNegativeTests::RunInaccessibleDestinationChild(int handle_device, 
             hip_status = hipMemMap(vmm_address, vmm_size, 0, vmm_handle, 0);
             vmm_mapped = hip_status == hipSuccess;
         }
+        // No device has access to the mapping yet, not even destination_device, so its buffers cannot be filled or read
+        // back. A decode into it must fail with ROCJPEG_STATUS_INVALID_PARAMETER, as no kernel can write it.
+        if (hip_status == hipSuccess) {
+            RocJpegImage unmapped_image = {};
+            unmapped_image.channel[0] = static_cast<uint8_t *>(vmm_address);
+            unmapped_image.pitch[0] = outputs[kRgb].planes[0].first;
+            const RocJpegDecodeParams decode_params = decode_params_of(outputs[kRgb]);
+            for (int api = 0; api < kNumApis; api++) {
+                const std::string label = "Decoding " + outputs[kRgb].name + " " + direction +
+                                          " mapped with hipMemMap, before any device has access, with " + api_names[api];
+                if (!parse(outputs[kRgb], stream_handle)) {
+                    return EXIT_FAILURE;
+                }
+                (void)hipGetLastError();
+                const RocJpegStatus status = decode_with(api, decode_params, unmapped_image);
+                if (status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+                    std::cerr << label << ": Expected ROCJPEG_STATUS_INVALID_PARAMETER but got " << rocJpegGetErrorName(status) << " ("
+                              << status << ")" << std::endl;
+                    return EXIT_FAILURE;
+                }
+                if (!check_no_pending_hip_error(label, status)) {
+                    return EXIT_FAILURE;
+                }
+            }
+            std::cout << "info: With peer access, " << kNumApis << " decodes " << direction
+                      << " mapped with hipMemMap, before any device had access, failed with ROCJPEG_STATUS_INVALID_PARAMETER" << std::endl;
+        }
         if (hip_status == hipSuccess) {
             vmm_call = "hipMemSetAccess";
             hip_status = hipMemSetAccess(vmm_address, vmm_size, &destination_device_access, 1);
         }
+        // Read-only access for handle_device is not enough either.
+        hipMemAccessDesc handle_device_read_access = handle_device_access;
+        handle_device_read_access.flags = hipMemAccessFlagsProtRead;
+        if (hip_status == hipSuccess) {
+            vmm_call = "hipMemSetAccess, for read-only access of the handle's device,";
+            hip_status = hipMemSetAccess(vmm_address, vmm_size, &handle_device_read_access, 1);
+        }
         if (hip_status != hipSuccess) {
             std::cout << "info: Skipping the decodes " << direction << " mapped with hipMemMap, as setting it up failed: "
                       << hip_failure(vmm_call, hip_status) << std::endl;
-        } else if (!check_access_grant("mapped with hipMemMap", vmm_address, "hipMemSetAccess",
+        } else if (!check_access_grant("mapped with hipMemMap, read-only for device " + std::to_string(handle_device), vmm_address,
+                                       "hipMemSetAccess",
                                        [&]() { return hipMemSetAccess(vmm_address, vmm_size, &handle_device_access, 1); })) {
             return EXIT_FAILURE;
         }

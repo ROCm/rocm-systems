@@ -904,17 +904,18 @@ hsa_agent_t RocJpegDecoder::GetHsaAgent() {
 }
 
 /**
- * @brief Checks that device_id_ can access the destination channels recorded for the current group.
+ * @brief Checks that device_id_ can write the destination channels recorded for the current group.
  *
  * A kernel on device_id_ that writes memory of another device that is not mapped for device_id_ faults the GPU, which
  * loses the HIP context, or its writes are lost. Memory allocated with hipMalloc is mapped for device_id_ once peer
  * access to its device is enabled. Memory that the runtime maps with its virtual memory functions, as it does by
  * default for memory pools and always for hipMemMap, is mapped for the devices given access with hipMemPoolSetAccess or
- * hipMemSetAccess, and enabling peer access maps only such memory that exists by then. When the devices are peers, a
- * copy into the memory, or into other memory in the same allocation block, can map it too. As whether it is mapped depends on this history, the runtime is asked which agents can access
- * each channel in memory of another device, instead of rejecting all of them. Only device memory that the runtime
- * allocated is checked, at the start of each channel. Other memory, and all memory if the agent of device_id_ cannot
- * be found, is left to the kernels.
+ * hipMemSetAccess, possibly read-only, and enabling peer access maps only such memory that exists by then. When the
+ * devices are peers, a copy into the memory, or into other memory in the same allocation block, can map it too. As
+ * whether it is mapped depends on this history, the runtime is asked which agents can access each channel in memory of
+ * another device and, for memory that it maps with its virtual memory functions, whether device_id_ may write it,
+ * instead of rejecting all of them. Only device memory that the runtime allocated is checked, at the start of each
+ * channel. Other memory, and all memory if the agent of device_id_ cannot be found, is left to the kernels.
  */
 RocJpegStatus RocJpegDecoder::CheckKernelDestinations() {
     // With a single device, no destination can be in memory of another device.
@@ -941,16 +942,23 @@ RocJpegStatus RocJpegDecoder::CheckKernelDestinations() {
                 info.agentOwner.handle == agent.handle) {
                 continue;
             }
+            // A successful query that lists no agents means that no agent can access the memory.
             uint32_t num_agents = 0;
             hsa_agent_t *agents = nullptr;
-            bool accessible = hsa_amd_pointer_info(channel, &info, malloc, &num_agents, &agents) != HSA_STATUS_SUCCESS ||
-                              num_agents == 0 ||
-                              std::any_of(agents, agents + num_agents, [agent](const hsa_agent_t &accessible_agent) {
-                                  return accessible_agent.handle == agent.handle;
-                              });
+            bool writable = hsa_amd_pointer_info(channel, &info, malloc, &num_agents, &agents) != HSA_STATUS_SUCCESS ||
+                            std::any_of(agents, agents + num_agents, [agent](const hsa_agent_t &accessible_agent) {
+                                return accessible_agent.handle == agent.handle;
+                            });
             free(agents);
+            // Memory that the runtime maps with its virtual memory functions can be mapped read-only for device_id_.
+            hsa_access_permission_t permissions = HSA_ACCESS_PERMISSION_RW;
+            if (writable && info.type == HSA_EXT_POINTER_TYPE_HSA_VMEM &&
+                hsa_amd_vmem_get_access(const_cast<void *>(channel), &permissions, agent) == HSA_STATUS_SUCCESS &&
+                (permissions & HSA_ACCESS_PERMISSION_WO) == 0) {
+                writable = false;
+            }
             hsa_device_type_t owner_type = HSA_DEVICE_TYPE_CPU;
-            if (accessible || hsa_agent_get_info(info.agentOwner, HSA_AGENT_INFO_DEVICE, &owner_type) != HSA_STATUS_SUCCESS ||
+            if (writable || hsa_agent_get_info(info.agentOwner, HSA_AGENT_INFO_DEVICE, &owner_type) != HSA_STATUS_SUCCESS ||
                 owner_type != HSA_DEVICE_TYPE_GPU) {
                 continue;
             }
@@ -974,12 +982,13 @@ RocJpegStatus RocJpegDecoder::CheckKernelDestinations() {
             const std::string handle_device = "device " + ROCJPEG_TOSTR(device_id_);
             std::string message = "Destination channel " + ROCJPEG_TOSTR(c) + " is in memory of " +
                                   (owner_device >= 0 ? "device " + ROCJPEG_TOSTR(owner_device) : std::string("another device")) +
-                                  ", which " + handle_device + " of this decoder cannot access. ";
+                                  ", which " + handle_device + " of this decoder cannot write. ";
             if (!can_access_peer) {
                 message += "Allocate the destination on " + handle_device;
             } else if (info.type == HSA_EXT_POINTER_TYPE_HSA_VMEM) {
-                message += "Give " + handle_device + " access to it with hipMemPoolSetAccess() if it is from a memory pool, or with " +
-                           "hipMemSetAccess() if it is mapped with hipMemMap(), or allocate the destination on " + handle_device;
+                message += "Give " + handle_device + " read-write access to it with hipMemPoolSetAccess() if it is from a " +
+                           "memory pool, or with hipMemSetAccess() if it is mapped with hipMemMap(), or allocate the " +
+                           "destination on " + handle_device;
             } else {
                 message += "Call hipDeviceEnablePeerAccess(" + ROCJPEG_TOSTR(owner_device) + ", 0) with " + handle_device +
                            " current, or allocate the destination on " + handle_device;
