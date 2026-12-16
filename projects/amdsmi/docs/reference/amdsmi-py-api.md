@@ -5888,8 +5888,8 @@ Output:  Dictionary with fields:
 
 Field | Description
 ---|---
-`hops` | Number of hops. Not meaningful when either processor is a NIC; it reads `UINT64_MAX` then
-`type` | The connection type as an int. This should be translated according to the enum amdsmi_link_type_t. For a NIC pair it is `AMDSMI_LINK_TYPE_PCIE` (same PCIe switch), `AMDSMI_LINK_TYPE_NUMA` (same NUMA node, different switch), `AMDSMI_LINK_TYPE_XNUMA` (different NUMA nodes) or `AMDSMI_LINK_TYPE_UNKNOWN`. Refer to the example below for more details.
+`hops` | Number of hops. 0 when both handles are the same GPU. Not meaningful when either processor is a NIC; it reads `UINT64_MAX` then
+`type` | The connection type as an int. This should be translated according to the enum amdsmi_link_type_t. For the same GPU it is `AMDSMI_LINK_TYPE_INTERNAL`. For a NIC pair it is `AMDSMI_LINK_TYPE_PCIE` (same PCIe switch), `AMDSMI_LINK_TYPE_NUMA` (same NUMA node, different switch), `AMDSMI_LINK_TYPE_XNUMA` (different NUMA nodes) or `AMDSMI_LINK_TYPE_UNKNOWN`. Refer to the example below for more details.
 
 Exceptions that can be thrown by `amdsmi_topo_get_link_type` function:
 

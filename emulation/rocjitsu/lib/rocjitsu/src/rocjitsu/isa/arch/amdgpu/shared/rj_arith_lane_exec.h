@@ -116,8 +116,51 @@ inline bool try_swap_gfx1150_packed_halves(Wavefront &wave, RegisterAccess &regi
   return true;
 }
 
-// Snapshot both read/write operands before either commit. VOP1 half operands
-// already resolve their encoded halves; commit only their logical low halves.
+// A plain word in the ordinary VGPR bank has the same physical address for
+// reads and writes. CDNA5 can select an extended bank separately per operand.
+inline std::optional<uint32_t> swap_vgpr(const Wavefront &wave, const Operand &operand) {
+  const auto reg = operand.decoded_whole_vgpr();
+  if (!reg || operand.size_bits() != 32) {
+    return std::nullopt;
+  }
+  uint32_t index = *reg;
+  if (wave.vgpr_msb_mode() && wave.cu().arch() == rocjitsu::IsaFamily::Cdna5) {
+    index += wave.vgpr_msb_for_role(operand.vgpr_msb_role()) << 8;
+  } else if (wave.vgpr_msb_mode() || !wave.vgpr_bank(false).contains(index)) {
+    return std::nullopt;
+  }
+  return wave.vgpr_alloc().base + index;
+}
+
+// Acquire both writable registers before touching either. Observation, indexing
+// and special register mappings retain the logical operand path.
+template <typename Swap>
+inline bool try_swap_in_place(Wavefront &wave, RegisterAccess &registers,
+                              const Operand &destination, const Operand &source, uint64_t d_write,
+                              uint64_t a_write, Swap swap) {
+  if (wave.gpr_idx_en() || wave.instruction_execution_failed()) {
+    return false;
+  }
+  const auto d_reg = swap_vgpr(wave, destination), a_reg = swap_vgpr(wave, source);
+  if (!d_reg || !a_reg) {
+    return false;
+  }
+  auto status =
+      registers.try_masked_bulk_write_vgprs<1>(*d_reg, d_write, [&](uint32_t *const *d, uint64_t) {
+        return registers.try_masked_bulk_write_vgprs<1>(
+            *a_reg, a_write,
+            [&](uint32_t *const *a, uint64_t) -> std::optional<int> { return swap(d, a); });
+      });
+  if (!status) {
+    return false;
+  }
+  if (*status != RJ_INTERNAL_ARITH_SUCCESS) {
+    wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
+  }
+  return true;
+}
+
+// Exchange active lanes. Logical subword operands commit only the selected halves.
 template <bool Half>
 inline void execute_swap(Wavefront &wave, uint64_t flags, const Operand &destination,
                          const Operand &source) {
@@ -131,6 +174,22 @@ inline void execute_swap(Wavefront &wave, uint64_t flags, const Operand &destina
       return;
     }
   }
+  const auto swap = [&](uint32_t *const *d, uint32_t *const *a) {
+    if constexpr (Half) {
+      return wave.wf_size() == 32
+                 ? rj_internal_arith_v_swap_b16_w32(flags, uint32_t(exec_mask), 0, d, a)
+                 : rj_internal_arith_v_swap_b16_w64(flags, exec_mask, 0, d, a);
+    } else {
+      return wave.wf_size() == 32
+                 ? rj_internal_arith_v_swap_b32_w32(flags, uint32_t(exec_mask), 0, d, a)
+                 : rj_internal_arith_v_swap_b32_w64(flags, exec_mask, 0, d, a);
+    }
+  };
+  if constexpr (!Half) {
+    if (try_swap_in_place(wave, registers, destination, source, exec_mask, exec_mask, swap)) {
+      return;
+    }
+  }
   constexpr uint8_t bytes = Half ? 0x3 : 0xf;
   VectorInput32 old_d(registers, wave, destination, exec_mask, bytes);
   VectorInput32 old_a(registers, wave, source, exec_mask, bytes);
@@ -141,16 +200,7 @@ inline void execute_swap(Wavefront &wave, uint64_t flags, const Operand &destina
   std::copy_n(old_d.data, wave.wf_size(), d_values.data());
   std::copy_n(old_a.data, wave.wf_size(), a_values.data());
   uint32_t *d = d_values.data(), *a = a_values.data();
-  int status;
-  if constexpr (Half) {
-    status = wave.wf_size() == 32
-                 ? rj_internal_arith_v_swap_b16_w32(flags, uint32_t(exec_mask), 0, &d, &a)
-                 : rj_internal_arith_v_swap_b16_w64(flags, exec_mask, 0, &d, &a);
-  } else {
-    status = wave.wf_size() == 32
-                 ? rj_internal_arith_v_swap_b32_w32(flags, uint32_t(exec_mask), 0, &d, &a)
-                 : rj_internal_arith_v_swap_b32_w64(flags, exec_mask, 0, &d, &a);
-  }
+  const int status = swap(&d, &a);
   if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -177,31 +227,6 @@ inline void execute_swap(Wavefront &wave, uint64_t flags, const Operand &destina
   }
 }
 
-// The physical register that both reads and writes of a plain 32-bit VGPR
-// swap operand use while GPR indexing is off. CDNA5 selects the bank with the
-// operand role's MODE MSBs. CDNA4 reads v0 for a register outside the ordinary
-// bank, so that operand has no single register.
-inline std::optional<uint32_t> permlane_swap_vgpr(const Wavefront &wave, const Operand &operand) {
-  const auto reg = operand.decoded_vgpr();
-  if (!reg || operand.delegate() || operand.size_bits() != 32) {
-    return std::nullopt;
-  }
-  uint32_t index = reg->index;
-  switch (wave.cu().arch()) {
-  case rocjitsu::IsaFamily::Cdna5:
-    index += wave.vgpr_msb_for_role(operand.vgpr_msb_role()) << 8;
-    break;
-  case rocjitsu::IsaFamily::Cdna4:
-    if (!wave.vgpr_bank(false).contains(index)) {
-      return std::nullopt;
-    }
-    break;
-  default:
-    return std::nullopt;
-  }
-  return wave.vgpr_alloc().base + index;
-}
-
 // Exchange adjacent rows without requiring the source lane to be active.
 // Read both operands before publishing either output; observation masks cover
 // the opposite row consumed by each active destination.
@@ -222,28 +247,8 @@ inline void execute_active_permlane_swap(Wavefront &wave, uint64_t flags,
       return rj_internal_arith_v_permlane32_swap_b32_w64(flags, exec_mask, 0, d, a);
     }
   };
-  // Plain VGPR operands swap in their own storage without operand views. The
-  // bulk writer declines observed or unowned registers, so no access event is due.
-  if (!wave.gpr_idx_en() && !wave.instruction_execution_failed()) {
-    const auto d_reg = permlane_swap_vgpr(wave, destination);
-    const auto a_reg = permlane_swap_vgpr(wave, source);
-    const auto in_place =
-        d_reg && a_reg
-            ? registers.try_masked_bulk_write_vgprs<1>(
-                  *d_reg, d_write,
-                  [&](uint32_t *const *d, uint64_t) {
-                    return registers.try_masked_bulk_write_vgprs<1>(
-                        *a_reg, a_write, [&](uint32_t *const *a, uint64_t) -> std::optional<int> {
-                          return swap_rows(d, a);
-                        });
-                  })
-            : std::nullopt;
-    if (in_place) {
-      if (*in_place != RJ_INTERNAL_ARITH_SUCCESS) {
-        wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
-      }
-      return;
-    }
+  if (try_swap_in_place(wave, registers, destination, source, d_write, a_write, swap_rows)) {
+    return;
   }
   VectorInput32 old_a(registers, wave, source, d_write >> Stride);
   VectorInput32 old_d(registers, wave, destination, a_write << Stride);

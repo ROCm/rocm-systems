@@ -620,22 +620,20 @@ TEST(InterposerDupTest, ClientHostChangesClearOnlyReplacedSvmPolicy) {
   const long page_size = sysconf(_SC_PAGESIZE);
   ASSERT_GT(page_size, 0);
   const auto page = static_cast<size_t>(page_size);
-  auto *base = static_cast<std::byte *>(
-      mmap(nullptr, 3 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
-  ASSERT_NE(base, MAP_FAILED);
-
   alignas(kfd_ioctl_svm_args)
       std::array<std::byte, sizeof(kfd_ioctl_svm_args) + sizeof(kfd_ioctl_svm_attribute)>
           buffer{};
   auto *svm = reinterpret_cast<kfd_ioctl_svm_args *>(buffer.data());
   const unsigned long request =
       (AMDKFD_IOC_SVM & ~(_IOC_SIZEMASK << _IOC_SIZESHIFT)) | (buffer.size() << _IOC_SIZESHIFT);
-  svm->start_addr = reinterpret_cast<uintptr_t>(base);
-  svm->size = 3 * page;
-  svm->op = KFD_IOCTL_SVM_OP_SET_ATTR;
   svm->nattr = 1;
-  svm->attrs[0] = {KFD_IOCTL_SVM_ATTR_NO_ACCESS, gpu_id};
-  ASSERT_EQ(ioctl(kfd, request, svm), 0);
+  const auto deny_access = [&](std::byte *address, size_t size) {
+    svm->start_addr = reinterpret_cast<uintptr_t>(address);
+    svm->size = size;
+    svm->op = KFD_IOCTL_SVM_OP_SET_ATTR;
+    svm->attrs[0] = {KFD_IOCTL_SVM_ATTR_NO_ACCESS, gpu_id};
+    return ioctl(kfd, request, svm);
+  };
   const auto expect_access = [&](std::byte *address, uint32_t expected) {
     svm->start_addr = reinterpret_cast<uintptr_t>(address);
     svm->size = page;
@@ -644,18 +642,33 @@ TEST(InterposerDupTest, ClientHostChangesClearOnlyReplacedSvmPolicy) {
     ASSERT_EQ(ioctl(kfd, request, svm), 0);
     EXPECT_EQ(svm->attrs[0].type, expected);
   };
+
+  // Another thread can claim the middle page between munmap and mremap.
+  // On ENOMEM, release only the pages we still own and try a fresh range.
+  std::byte *base = nullptr;
+  for (int attempt = 0; attempt < 8; ++attempt) {
+    auto *range = static_cast<std::byte *>(
+        mmap(nullptr, 3 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    ASSERT_NE(range, MAP_FAILED);
+    ASSERT_EQ(deny_access(range, 3 * page), 0);
+    expect_access(range, KFD_IOCTL_SVM_ATTR_NO_ACCESS);
+    ASSERT_EQ(munmap(range + page, page), 0);
+    void *grown = mremap(range, page, 2 * page, 0);
+    if (grown == MAP_FAILED && errno == ENOMEM) {
+      ASSERT_EQ(munmap(range, page), 0);
+      ASSERT_EQ(munmap(range + 2 * page, page), 0);
+      continue;
+    }
+    ASSERT_EQ(grown, range) << strerror(errno);
+    base = range;
+    break;
+  }
+  ASSERT_NE(base, nullptr) << "mremap repeatedly returned ENOMEM during in-place expansion";
   expect_access(base, KFD_IOCTL_SVM_ATTR_NO_ACCESS);
-  ASSERT_EQ(munmap(base + page, page), 0);
-  ASSERT_EQ(mremap(base, page, 2 * page, 0), base);
-  expect_access(base, KFD_IOCTL_SVM_ATTR_NO_ACCESS);
-  svm->start_addr = reinterpret_cast<uintptr_t>(base + page);
-  svm->op = KFD_IOCTL_SVM_OP_SET_ATTR;
-  svm->attrs[0] = {KFD_IOCTL_SVM_ATTR_NO_ACCESS, gpu_id};
-  ASSERT_EQ(ioctl(kfd, request, svm), 0);
+  expect_access(base + page, KFD_IOCTL_SVM_ATTR_ACCESS);
+  ASSERT_EQ(deny_access(base + page, page), 0);
   ASSERT_EQ(munmap(base, 1), 0);
-  ASSERT_EQ(mmap(base, page, PROT_READ | PROT_WRITE,
-                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0),
-            base);
+  // Query the policy by address without reclaiming the freed page.
   expect_access(base, KFD_IOCTL_SVM_ATTR_ACCESS);
   expect_access(base + page, KFD_IOCTL_SVM_ATTR_NO_ACCESS);
   const int id = shmget(IPC_PRIVATE, 1, 0600);
@@ -672,7 +685,6 @@ TEST(InterposerDupTest, ClientHostChangesClearOnlyReplacedSvmPolicy) {
   expect_access(base + 2 * page, KFD_IOCTL_SVM_ATTR_NO_ACCESS);
   EXPECT_EQ(shmdt(target), 0);
   EXPECT_EQ(shmdt(keep), 0);
-  EXPECT_EQ(munmap(base, page), 0);
   EXPECT_EQ(munmap(base + 2 * page, page), 0);
   EXPECT_EQ(close(kfd), 0);
 }
