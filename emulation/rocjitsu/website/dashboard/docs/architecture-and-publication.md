@@ -67,6 +67,9 @@ Until the user chooses a scope, filters select every target, thread policy and
 suite except suites whose workloads all record a `plugin_profile`, such as
 `Race Detector`. Overview totals and their 1W eligibility therefore follow the
 plain emulator; selecting the suite adds its workloads to them.
+Branch runs starts its suite filter from the same default suites, so its
+configuration matrix also compares the plain emulator until the suite is
+selected.
 
 ## Preparing and publishing measurements
 

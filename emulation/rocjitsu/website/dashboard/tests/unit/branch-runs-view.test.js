@@ -183,3 +183,16 @@ test('partial failures leave a matched-subset card and expose failed workloads i
   const unavailable = render({ ...data, allRuns: [base, allFailed], runs: [base] });
   expect(unavailable.includes('No matched completed benchmarks')).toBe(true);
 });
+
+test('plugin-only suites start unselected so a faster plugin run cannot hide a plain slowdown', () => {
+  const base = { ...baseline, tests: [testResult('plain', 10), testResult('race', 20, 'gfx1250', 'single', 'Race Detector')] };
+  const next = { ...candidate, tests: [testResult('plain', 12), testResult('race', 10, 'gfx1250', 'single', 'Race Detector')] };
+  const source = { ...data, allRuns: [base, next], runs: [base], suites: ['Fictional suite', 'Race Detector'] };
+  const card = (html) => html.match(/<button[^>]*data-testid="branch-config-gfx1250-single"[^>]*>/)?.[0];
+  const plain = render({ ...source, defaultSuites: ['Fictional suite'] });
+  expect(card(plain)).toContain('+20.0%, More time, 1 matched benchmarks');
+  expect(plain).not.toContain('branch-result-gfx1250/single:race');
+  expect(plain).not.toContain('Clear filters');
+  // Data without defaultSuites keeps every suite selected.
+  expect(card(render(source))).toContain('-26.7%, Less time, 2 matched benchmarks');
+});

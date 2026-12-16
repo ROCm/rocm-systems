@@ -40,10 +40,11 @@ function ExcludedResults({ rows, candidate, reference, target, mode }) {
   </Disclosure>;
 }
 
-export default function BenchmarkDifferences({ comparison, summary, candidate, reference, selection, suites, suiteOptions, query, sort, onSuites, onQuery, onSort, onClear, onOpenComparison, children }) {
+export default function BenchmarkDifferences({ comparison, summary, candidate, reference, selection, suites, suiteOptions, initialSuites = suiteOptions, query, sort, onSuites, onQuery, onSort, onClear, onOpenComparison, children }) {
   const sortKey = sort?.key ?? sort ?? 'seconds';
   const sortDirection = sort?.direction ?? 'desc';
   const groups = groupComparisonRows(comparison.comparable, sortKey, sortDirection);
+  const suitesChanged = suites.length !== initialSuites.length || initialSuites.some((suite) => !suites.includes(suite));
   const sortLabel = (key, mobile = false) => <TableSortLabel active={sortKey === key} direction={sortKey === key ? sortDirection : 'desc'}
     data-testid={`branch-${mobile ? 'mobile-' : ''}sort-${key}`} aria-label={`${key === 'seconds' ? 'Abs change' : 'Pct change'}${mobile ? ', sort benchmarks' : ''}`}
     onClick={() => onSort({ key, direction: sortKey === key && sortDirection === 'desc' ? 'asc' : 'desc' })}
@@ -67,7 +68,7 @@ export default function BenchmarkDifferences({ comparison, summary, candidate, r
         </AnchoredSelect>
       </FormControl>
       <TextField size="small" type="search" label="Search benchmarks" value={query} onChange={(event) => onQuery(event.target.value)} sx={{ flex: '1 1 200px', ...tallSearchFieldSx }} />
-      {(query || suites.length !== suiteOptions.length) && <ActionButton onClick={onClear}>Clear filters</ActionButton>}
+      {(query || suitesChanged) && <ActionButton onClick={onClear}>Clear filters</ActionButton>}
     </Box>
     {!summary.available && <Typography variant="body2" sx={{ py: 2 }}>{summary.reason}. Choose another reference or configuration, or adjust suites and search.</Typography>}
     {summary.available && <>
