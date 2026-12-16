@@ -14,10 +14,10 @@ void check_permlane16(Call call, bool cross_row) {
   rocjitsu::arith::test::check_register<Lanes>(
       [=](auto flags, auto exec_mask, auto mode, auto &registers, int destination, int) {
         if constexpr (Variable) {
-          return call(flags, exec_mask, mode, registers.v + destination, registers.v,
-                      registers.v + 1);
+          return call(flags, exec_mask, mode, registers.v[destination], registers.v[0],
+                      registers.v[1]);
         } else {
-          return call(flags, exec_mask, mode, registers.v + destination, registers.v, 0x75310246U,
+          return call(flags, exec_mask, mode, registers.v[destination], registers.v[0], 0x75310246U,
                       0xfedcba98U);
         }
       },
@@ -62,7 +62,7 @@ TEST(RegisterVPermlanex16VarB32W32, Arithmetic) {
 TEST(RegisterVPermlane64B32W32, Arithmetic) {
   rocjitsu::arith::test::check_register<32>(
       [](auto f, auto, auto m, auto &r, int d, int) {
-        return rj_internal_arith_v_permlane64_b32_w32(f, m, r.v + d, r.v);
+        return rj_internal_arith_v_permlane64_b32_w32(f, m, r.v[d], r.v[0]);
       },
       [](auto &, const auto &, auto, auto, int, int) {
         // Wave32 is an unconditional no-op.
@@ -88,7 +88,7 @@ TEST(RegisterVPermlanex16VarB32W64, Arithmetic) {
 TEST(RegisterVPermlane64B32W64, Arithmetic) {
   rocjitsu::arith::test::check_register<64>(
       [](auto f, auto e, auto m, auto &r, int d, int) {
-        return rj_internal_arith_v_permlane64_b32_w64(f, e, m, r.v + d, r.v);
+        return rj_internal_arith_v_permlane64_b32_w64(f, e, m, r.v[d], r.v[0]);
       },
       [](auto &out, const auto &in, auto e, auto, int d, int) {
         for (int lane = 0; lane < 64; ++lane) {
@@ -110,7 +110,7 @@ template <int Lanes, GroupOp Op, typename Call> void check_group_permutation(Cal
   rocjitsu::arith::test::check_register<Lanes>(
       [&](auto f, auto e, auto m, auto &r, int d, int scenario) {
         const uint32_t *a = r.v[0];
-        return call(f, e, m, r.v + d, &a, selectors[scenario % 8], widths[scenario % 10]);
+        return call(f, e, m, r.v[d], a, selectors[scenario % 8], widths[scenario % 10]);
       },
       [&](auto &out, const auto &in, auto e, auto, int d, int scenario) {
         uint32_t width = widths[scenario % 10], selector = selectors[scenario % 8];
@@ -181,7 +181,7 @@ template <int Lanes, typename Call> void check_index_generation(Call call) {
   constexpr uint32_t widths[] = {1, 2, 8, 16, 32, 64, 128};
   rocjitsu::arith::test::check_register<Lanes>(
       [&](auto flags, auto exec_mask, auto mode, auto &registers, int destination, int scenario) {
-        return call(flags, exec_mask, mode, registers.v + destination, registers.v,
+        return call(flags, exec_mask, mode, registers.v[destination], registers.v[0],
                     widths[scenario % 7]);
       },
       [&](auto &expected, const auto &input, auto exec_mask, auto, int destination, int scenario) {

@@ -384,6 +384,30 @@ public:
         }
     }
 
+    void BuildWriteMemoryPacket(CmdBuffer* cmdbuf, const void* dst_addr, uint32_t value, bool wait)
+    {
+        uint32_t header = MakePacket3Header(PACKET3_WRITE_DATA, 5 * sizeof(uint32_t));
+        uint32_t dword2 =
+            PACKET3_WRITE_DATA__DST_SEL(PACKET3_WRITE_DATA__DST_SEL__MEMORY) |
+            PACKET3_WRITE_DATA__ADDR_INCR(PACKET3_WRITE_DATA__ADDR_INCR__DO_NOT_INCREMENT_ADDRESS) |
+            (wait ? PACKET3_WRITE_DATA__WR_CONFIRM(
+                        PACKET3_WRITE_DATA__WR_CONFIRM__WAIT_FOR_WRITE_CONFIRMATION)
+                  : PACKET3_WRITE_DATA__WR_CONFIRM(
+                        PACKET3_WRITE_DATA__WR_CONFIRM__DO_NOT_WAIT_FOR_WRITE_CONFIRMATION));
+        uint32_t dword3    = PACKET3_WRITE_DATA__DST_MEM_ADDR_LO((PtrLow32(dst_addr) >> 2));
+        uint32_t dword4    = PACKET3_WRITE_DATA__DST_MEM_ADDR_HI(PtrHigh32(dst_addr));
+        uint32_t packet[5] = {header, dword2, dword3, dword4, value};
+        APPEND_COMMAND_WRAPPER(cmdbuf, packet);
+        BuildNopPacket(cmdbuf, 1);
+    }
+
+    void BuildCondExecPacket(CmdBuffer* cmdbuf, const void* cond_addr, uint32_t exec_count)
+    {
+        uint32_t header    = MakePacket3Header(PACKET3_COND_EXEC, 5 * sizeof(uint32_t));
+        uint32_t packet[5] = {header, PtrLow32(cond_addr), PtrHigh32(cond_addr), 0, exec_count};
+        APPEND_COMMAND_WRAPPER(cmdbuf, packet);
+    }
+
     void BuildNopPacket(CmdBuffer* cmdbuf, uint32_t num_dwords)
     {
         uint32_t header = MakePacket3Header(PACKET3_NOP, num_dwords * sizeof(uint32_t));

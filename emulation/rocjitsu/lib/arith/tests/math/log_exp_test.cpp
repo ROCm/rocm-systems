@@ -118,7 +118,7 @@ TEST(MathTrans, OutputOverflowIgnoresGuestRounding) {
         uint32_t status = 0;
         ASSERT_EQ(test.call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
                                 RJ_INTERNAL_ARITH_FP_ROUND_ZERO,
-                            1, RJ_INTERNAL_ARITH_ALU_OMOD_4, r.v + 1, r.v, &status),
+                            1, RJ_INTERNAL_ARITH_ALU_OMOD_4, r.v[1], r.v[0], &status),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(r.v[1][0], test.expected);
       }
@@ -161,9 +161,9 @@ TEST(MathExpF32, VectorModelParity) {
         const uint32_t exec_mask = sample & 8 ? 0xaaaaaaaaU : 0xffffffffU;
         uint32_t *expected_d = expected, *actual_d = actual;
         const uint32_t *expected_a = expected, *actual_a = actual;
-        ASSERT_EQ(call(flags, exec_mask, modes[sample % 4], &expected_d, &expected_a, nullptr),
+        ASSERT_EQ(call(flags, exec_mask, modes[sample % 4], expected_d, expected_a, nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
-        ASSERT_EQ(call(flags | cpu, exec_mask, modes[sample % 4], &actual_d, &actual_a, nullptr),
+        ASSERT_EQ(call(flags | cpu, exec_mask, modes[sample % 4], actual_d, actual_a, nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 32; ++lane) {
           ASSERT_EQ(actual[lane], expected[lane]) << cpu << ':' << sample << ':' << lane;
@@ -226,8 +226,8 @@ TEST(MathHalfLogExp, CapturedDigests) {
     for (const auto &sample : captured) {
       for (bool logarithm : {true, false}) {
         for (bool quiet : {false, true}) {
-          using Call = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *,
-                               const uint32_t *const *, uint32_t *);
+          using Call =
+              int (*)(uint64_t, uint32_t, uint64_t, uint32_t *, const uint32_t *, uint32_t *);
           const Call call = logarithm ? (quiet ? rj_internal_arith_v_log_f16_w32_gfx12
                                                : rj_internal_arith_v_log_f16_w32)
                                       : (quiet ? rj_internal_arith_v_exp_f16_w32_gfx12
@@ -247,7 +247,7 @@ TEST(MathHalfLogExp, CapturedDigests) {
             const uint32_t *a = input;
             uint32_t *d = output;
             uint32_t status = 0;
-            ASSERT_EQ(call(flags, UINT32_MAX, 0, &d, &a, &status), RJ_INTERNAL_ARITH_SUCCESS);
+            ASSERT_EQ(call(flags, UINT32_MAX, 0, d, a, &status), RJ_INTERNAL_ARITH_SUCCESS);
             for (int lane = 0; lane < 32; ++lane) {
               digest = (digest ^ (output[lane] & 0xffffU)) * 1099511628211ULL;
             }
@@ -277,9 +277,9 @@ TEST(MathLogF32, SimdMatchesScalarAtIntervalBoundaries) {
         }
         constexpr uint64_t flags =
             RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_INTERNAL_ARITH_FP_IEEE_MODE;
-        ASSERT_EQ(call(flags, ~0u, 0, r.v + 1, r.v, nullptr), RJ_INTERNAL_ARITH_SUCCESS);
+        ASSERT_EQ(call(flags, ~0u, 0, r.v[1], r.v[0], nullptr), RJ_INTERNAL_ARITH_SUCCESS);
         for (auto cpu : levels) {
-          ASSERT_EQ(call(flags | cpu, ~0u, 0, r.v + 2, r.v, nullptr), RJ_INTERNAL_ARITH_SUCCESS);
+          ASSERT_EQ(call(flags | cpu, ~0u, 0, r.v[2], r.v[0], nullptr), RJ_INTERNAL_ARITH_SUCCESS);
           for (unsigned i = 0; i < 32; ++i) {
             ASSERT_EQ(r.v[2][i], r.v[1][i]) << std::hex << r.v[0][i];
           }

@@ -452,7 +452,7 @@ inline void mfma_gfx942_exact_dense_v3(uint32_t *const *d, const uint32_t *const
 template <MfmaGfx942Format Format, int M, int K>
 inline void smfmac_gfx942_exact_kernel_v3(uint64_t controls, uint32_t *const *d,
                                           const uint32_t *const *a, const uint32_t *const *b,
-                                          const uint32_t *const *index) {
+                                          const uint32_t *index) {
   constexpr bool half = Format == MfmaGfx942Format::F16 || Format == MfmaGfx942Format::Bf16;
   constexpr SmfmacLayout layout = half ? SmfmacLayout::Cdna3F16 : SmfmacLayout::Cdna3Fp8;
   constexpr Gfx942Elem elem_a = gfx942_elem_a<Format>();
@@ -472,14 +472,14 @@ inline void smfmac_gfx942_exact_kernel_v3(uint64_t controls, uint32_t *const *d,
   if (shift == 0) {
     for (int lane = 0; lane < 64; lane += 8) {
       _mm256_store_si256(reinterpret_cast<__m256i *>(&selected_index[lane]),
-                         _mm256_loadu_si256(reinterpret_cast<const __m256i *>(&index[0][lane])));
+                         _mm256_loadu_si256(reinterpret_cast<const __m256i *>(&index[lane])));
     }
   } else {
     const __m128i sh = _mm_cvtsi32_si128(shift);
     for (int lane = 0; lane < 64; lane += 8) {
       _mm256_store_si256(
           reinterpret_cast<__m256i *>(&selected_index[lane]),
-          _mm256_srl_epi32(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(&index[0][lane])),
+          _mm256_srl_epi32(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(&index[lane])),
                            sh));
     }
   }
@@ -667,7 +667,7 @@ void mfma_gfx942_exact_x86_64_v3(uint32_t *const *d, const uint32_t *const *a,
 
 template <MfmaGfx942Format Format, int M, int K>
 void smfmac_gfx942_exact_x86_64_v3(uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b, const uint32_t *const *index) {
+                                   const uint32_t *const *b, const uint32_t *index) {
   smfmac_gfx942_exact_kernel_v3<Format, M, K>(controls, d, a, b, index);
 }
 
@@ -730,41 +730,45 @@ template void smfmac_gfx942_exact_x86_64_v3<MfmaGfx942Format::F16, 16, 32>(uint6
                                                                            uint32_t *const *,
                                                                            const uint32_t *const *,
                                                                            const uint32_t *const *,
-                                                                           const uint32_t *const *);
-template void smfmac_gfx942_exact_x86_64_v3<MfmaGfx942Format::Bf16, 16, 32>(
-    uint64_t, uint32_t *const *, const uint32_t *const *, const uint32_t *const *,
-    const uint32_t *const *);
+                                                                           const uint32_t *);
+template void smfmac_gfx942_exact_x86_64_v3<MfmaGfx942Format::Bf16, 16, 32>(uint64_t,
+                                                                            uint32_t *const *,
+                                                                            const uint32_t *const *,
+                                                                            const uint32_t *const *,
+                                                                            const uint32_t *);
 template void smfmac_gfx942_exact_x86_64_v3<MfmaGfx942Format::F16, 32, 16>(uint64_t,
                                                                            uint32_t *const *,
                                                                            const uint32_t *const *,
                                                                            const uint32_t *const *,
-                                                                           const uint32_t *const *);
-template void smfmac_gfx942_exact_x86_64_v3<MfmaGfx942Format::Bf16, 32, 16>(
-    uint64_t, uint32_t *const *, const uint32_t *const *, const uint32_t *const *,
-    const uint32_t *const *);
+                                                                           const uint32_t *);
+template void smfmac_gfx942_exact_x86_64_v3<MfmaGfx942Format::Bf16, 32, 16>(uint64_t,
+                                                                            uint32_t *const *,
+                                                                            const uint32_t *const *,
+                                                                            const uint32_t *const *,
+                                                                            const uint32_t *);
 template void smfmac_gfx942_exact_x86_64_v3<MfmaGfx942Format::Fp8Fp8, 16, 64>(
     uint64_t, uint32_t *const *, const uint32_t *const *, const uint32_t *const *,
-    const uint32_t *const *);
+    const uint32_t *);
 template void smfmac_gfx942_exact_x86_64_v3<MfmaGfx942Format::Fp8Bf8, 16, 64>(
     uint64_t, uint32_t *const *, const uint32_t *const *, const uint32_t *const *,
-    const uint32_t *const *);
+    const uint32_t *);
 template void smfmac_gfx942_exact_x86_64_v3<MfmaGfx942Format::Bf8Fp8, 16, 64>(
     uint64_t, uint32_t *const *, const uint32_t *const *, const uint32_t *const *,
-    const uint32_t *const *);
+    const uint32_t *);
 template void smfmac_gfx942_exact_x86_64_v3<MfmaGfx942Format::Bf8Bf8, 16, 64>(
     uint64_t, uint32_t *const *, const uint32_t *const *, const uint32_t *const *,
-    const uint32_t *const *);
+    const uint32_t *);
 template void smfmac_gfx942_exact_x86_64_v3<MfmaGfx942Format::Fp8Fp8, 32, 32>(
     uint64_t, uint32_t *const *, const uint32_t *const *, const uint32_t *const *,
-    const uint32_t *const *);
+    const uint32_t *);
 template void smfmac_gfx942_exact_x86_64_v3<MfmaGfx942Format::Fp8Bf8, 32, 32>(
     uint64_t, uint32_t *const *, const uint32_t *const *, const uint32_t *const *,
-    const uint32_t *const *);
+    const uint32_t *);
 template void smfmac_gfx942_exact_x86_64_v3<MfmaGfx942Format::Bf8Fp8, 32, 32>(
     uint64_t, uint32_t *const *, const uint32_t *const *, const uint32_t *const *,
-    const uint32_t *const *);
+    const uint32_t *);
 template void smfmac_gfx942_exact_x86_64_v3<MfmaGfx942Format::Bf8Bf8, 32, 32>(
     uint64_t, uint32_t *const *, const uint32_t *const *, const uint32_t *const *,
-    const uint32_t *const *);
+    const uint32_t *);
 
 } // namespace rocjitsu::arith
