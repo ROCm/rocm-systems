@@ -713,7 +713,7 @@ void RaceDetectorPlugin::onAmdgpuRegisterHazard(const amdgpu::RegisterHazardObse
   // An instruction can read the same pending register through two operands.
   const auto same = [&](const amdgpu::RegisterHazardObservation &other) {
     return other.producer_pc == hazard.producer_pc && other.reg.cls == hazard.reg.cls &&
-           other.reg.index == hazard.reg.index;
+           other.reg.index == hazard.reg.index && other.counter == hazard.counter;
   };
   {
     std::lock_guard lock(report_mutex_);
@@ -774,11 +774,17 @@ void RaceDetectorPlugin::flushRegisterHazards(
   auto *state = get_state(wf);
   assert(state && state->race_state);
   const auto hazards = std::exchange(pending, {});
-  // The register with the strictest required wait names the report; a wait
-  // that satisfies it also satisfies the others.
-  const auto primary = std::ranges::min_element(
-      hazards, {}, [](const amdgpu::RegisterHazardObservation &h) { return h.required_wait; });
-  const amdgpu::RegisterHazardObservation &hazard = *primary;
+  // The dependency with the lowest threshold names the report. Thresholds of
+  // different counters are independent, so the description gives each one.
+  using Hazard = amdgpu::RegisterHazardObservation;
+  const Hazard &hazard = *std::ranges::min_element(hazards, {}, &Hazard::required_wait);
+  std::array<const Hazard *, amdgpu::kWaitCounterCount> strictest{};
+  for (const Hazard &other : hazards) {
+    const Hazard *&current = strictest[amdgpu::WaitCounterPolicy::counter_index(other.counter)];
+    if (!current || other.required_wait < current->required_wait) {
+      current = &other;
+    }
+  }
   const uint32_t dispatch = wf.dispatch_id();
   const int wave = state->race_state->getWaveId().value;
   const bool vector = hazard.reg.cls == RegClass::VGPR || hazard.reg.cls == RegClass::ACC_VGPR;
@@ -848,10 +854,22 @@ void RaceDetectorPlugin::flushRegisterHazards(
     return;
   }
   const auto counter = amdgpu::wait_counter_name(hazard.counter, model.value());
+  std::string waits;
+  for (const Hazard *required : strictest) {
+    if (required) {
+      waits += std::format("{}{} <= {}", waits.empty() ? "" : ", ",
+                           amdgpu::wait_counter_name(required->counter, model.value()),
+                           required->required_wait);
+    }
+  }
   std::string registers;
+  std::vector<RegisterRef> listed;
   std::string others;
-  for (const amdgpu::RegisterHazardObservation &other : hazards) {
-    registers += std::format("{}{}", registers.empty() ? "" : ",", register_name(other.reg));
+  for (const Hazard &other : hazards) {
+    if (std::ranges::find(listed, other.reg) == listed.end()) {
+      registers += std::format("{}{}", registers.empty() ? "" : ",", register_name(other.reg));
+      listed.push_back(other.reg);
+    }
     if (&other == &hazard) {
       continue;
     }
@@ -864,23 +882,21 @@ void RaceDetectorPlugin::flushRegisterHazards(
                     amdgpu::wait_counter_name(other.counter, model.value()), other.required_wait);
   }
   if (!others.empty()) {
-    others = "  The same instruction also accesses:\n" + others;
+    others = "  The access also depends on:\n" + others;
   }
   const auto fields = std::format(
       " producer_pc={:#x} consumer_pc={:#x} checker=core counter={} required_wait={} "
       "width={} lanes={:#x} bytes={:#x} registers={}{}",
       hazard.producer_pc, hazard.consumer_pc, counter, hazard.required_wait, hazard.reg.width,
       hazard.lane_mask, hazard.byte_mask, registers, codeBaseField(code_base));
-  const auto description =
-      std::format("Race on {} [workgroup ({}, {}, {}), wave {}{}]: {}.\n"
-                  "  Current access: {} at PC {}.\n  Conflict: {} at PC {}, wave {}.\n"
-                  "  Completion for wave {} is not guaranteed; pending counters: {}. Required "
-                  "threshold: <= {}.\n{}{}",
-                  target, wg[0], wg[1], wg[2], wave, lane < 0 ? "" : std::format(", lane {}", lane),
-                  hazardDescription(conflict), hazard.write ? "write" : "read",
-                  formatCodePc(hazard.consumer_pc, code_base), previous,
-                  formatCodePc(hazard.producer_pc, code_base), wave, wave, counter,
-                  hazard.required_wait, others, details.value());
+  const auto description = std::format(
+      "Race on {} [workgroup ({}, {}, {}), wave {}{}]: {}.\n"
+      "  Current access: {} at PC {}.\n  Conflict: {} at PC {}, wave {}.\n"
+      "  Completion for wave {} is not guaranteed; pending counters: {}.\n{}{}",
+      target, wg[0], wg[1], wg[2], wave, lane < 0 ? "" : std::format(", lane {}", lane),
+      hazardDescription(conflict), hazard.write ? "write" : "read",
+      formatCodePc(hazard.consumer_pc, code_base), previous,
+      formatCodePc(hazard.producer_pc, code_base), wave, wave, waits, others, details.value());
   std::lock_guard lock(report_mutex_);
   auto &reports = dispatch_reports_[dispatch];
   if (!reports.register_sites.insert(RegisterSite{hazard.consumer_pc, hazard.write}).second) {

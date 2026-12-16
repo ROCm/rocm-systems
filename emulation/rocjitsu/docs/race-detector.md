@@ -204,11 +204,14 @@ length in 32-bit register words, and `lanes` and `bytes` are overlap masks.
 immediately before the consumer executes. Earlier waits may need a lower
 threshold because additional operations can issue before the consumer.
 
-An instruction that accesses several pending registers produces one report.
-The register with the strictest required wait names it, `registers` lists every
-register, and the description lists the other registers with their producers
-and required waits. Each instruction and access direction is reported once per
-dispatch.
+An instruction's pending register reads produce one report, and its pending
+writes produce another. The dependency with the lowest required wait names the
+report, `registers` lists every pending register, and the description lists
+the other dependencies with their producers and required waits. The completion
+line gives the required threshold for each pending counter, such as
+`vmcnt <= 1, lgkmcnt <= 0`. Waits for different counters are independent, so
+each threshold is needed. Each instruction and access direction is reported
+once per dispatch.
 
 Each trace row is disassembled from its own captured bytes, so code rewrites or
 unmapping do not change the reported instructions. Within the reporting wave,

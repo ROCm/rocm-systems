@@ -4223,7 +4223,7 @@ TEST(RaceDetectorPluginTest, Gfx10GwsProtectsTheConsumedVgprAndExecUntilExpcnt) 
         if (!waited) {
           EXPECT_NE(output.find("write-after-read (WAR)."), std::string::npos) << output;
           EXPECT_NE(output.find("Conflict: GDS source read at PC "), std::string::npos) << output;
-          EXPECT_NE(output.find("pending counters: expcnt."), std::string::npos) << output;
+          EXPECT_NE(output.find("pending counters: expcnt <= 0."), std::string::npos) << output;
           EXPECT_EQ(output.find("lane -1"), std::string::npos) << output;
         }
       }
@@ -8926,7 +8926,7 @@ TEST(RaceDetectorPluginTest, ScalarLoadsDoNotInferTheirSourceMemorySpace) {
     EXPECT_NE(sink.str().find("  Conflict: pending register result at PC 0x100, wave 0.\n"),
               std::string::npos)
         << sink.str();
-    EXPECT_NE(sink.str().find("pending counters: lgkmcnt."), std::string::npos) << sink.str();
+    EXPECT_NE(sink.str().find("pending counters: lgkmcnt <= 0."), std::string::npos) << sink.str();
     EXPECT_NE(sink.str().find(load.value()->disassemble()), std::string::npos) << sink.str();
     const std::string completed = sink.str();
     ASSERT_NO_FATAL_FAILURE(advance(0x114));
@@ -13893,7 +13893,7 @@ TEST(RaceDetectorPluginOutputTest, CountsReportsInsteadOfTheirTwoPcsAndCountsSup
             std::string::npos);
   const std::string report = sink.str();
   EXPECT_NE(report.find("read-after-write (RAW)"), std::string::npos);
-  EXPECT_NE(report.find("pending counters: vmcnt."), std::string::npos);
+  EXPECT_NE(report.find("pending counters: vmcnt <= 0."), std::string::npos);
   EXPECT_NE(report.find("RACE kernel=? symbol=? dispatch=1 type=VGPR access=read reg=2"),
             std::string::npos);
   const size_t first = report.find("END_RACE\n");
