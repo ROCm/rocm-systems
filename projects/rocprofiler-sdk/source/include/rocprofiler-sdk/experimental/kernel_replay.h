@@ -302,12 +302,16 @@ typedef struct rocprofiler_callback_tracing_kernel_replay_data_t
     /// @var replay_set_dispatch
     /// @brief [PASS] Replace the dispatch the current pass submits. The SDK populates this
     /// function pointer before each PASS @ref ROCPROFILER_CALLBACK_PHASE_ENTER. Semantics:
-    ///  - Only valid to call during PASS @ref ROCPROFILER_CALLBACK_PHASE_ENTER; otherwise it
-    ///    returns @ref ROCPROFILER_STATUS_ERROR_CONTEXT_ERROR.
+    ///  - Only valid on the thread executing PASS @ref ROCPROFILER_CALLBACK_PHASE_ENTER.
+    ///    Other calls return @ref ROCPROFILER_STATUS_ERROR_CONTEXT_ERROR.
     ///  - Applies to the current pass only. A pass that does not call it submits the
     ///    application's dispatch; @c NULL clears a replacement made earlier in the same callback.
-    ///  - The SDK copies @p dispatch. The memory at @c kernarg_address must stay valid and
-    ///    unchanged until the pass's @ref ROCPROFILER_CALLBACK_PHASE_EXIT.
+    ///  - The SDK copies the dispatch record only. The tool must provide a suitably aligned,
+    ///    agent-accessible kernarg segment of the replacement kernel's required size and keep
+    ///    it valid and unchanged through PASS @ref ROCPROFILER_CALLBACK_PHASE_EXIT. The SDK
+    ///    checks for a required non-null address but cannot validate the allocation. Tool-owned
+    ///    buffers may be outside the application snapshot. The tool manages their contents
+    ///    between passes and must keep the replacement executable loaded through the pass.
     ///  - The packet keeps the application's packet type, header and fences: an ordinary
     ///    dispatch packet needs @c cluster_size {0, 0, 0}, and an extended dispatch packet needs a
     ///    nonzero @c cluster_size with a grid that is a whole number of clusters. Start from

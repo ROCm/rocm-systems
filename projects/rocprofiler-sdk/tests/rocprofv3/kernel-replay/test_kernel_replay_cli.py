@@ -387,7 +387,7 @@ def test_att_conflicts_with_replay():
     assert service_conflicts(advanced_thread_trace=True) == ["--att without --att-remap"]
 
 
-def test_att_remap_is_the_one_att_mode_replay_accepts():
+def test_att_remap_excludes_counters_and_device_modes():
     # The remapper chooses each pass's dispatch and thread trace target.
     assert service_conflicts(advanced_thread_trace=True, att_remap=True) == []
     assert service_conflicts(
@@ -591,6 +591,67 @@ def test_att_remap_rejects_what_the_remapper_decides_or_cannot_do():
     )
 
 
+def test_att_remap_requires_att_and_owns_pass_selection():
+    module = rocprofv3()
+    options = dict(
+        replay_mode="kernel",
+        kernel_replay_beta_enabled=True,
+        advanced_thread_trace=True,
+        att_remap=True,
+        att_consecutive_kernels="0",
+    )
+
+    def validate(**overrides):
+        module.validate_kernel_replay_configuration(
+            argparse.Namespace(**{**options, **overrides})
+        )
+
+    validate()
+    assert rejected(lambda: validate(advanced_thread_trace=False))
+    assert rejected(lambda: validate(att_replay_pass=0))
+    assert rejected(lambda: validate(att_replay_pass=["last"]))
+    assert rejected(lambda: validate(pmc_groups=[["SQ_WAVES"]]))
+    assert rejected(lambda: validate(selected_regions=True))
+    assert rejected(lambda: validate(collection_period="1:2:3"))
+
+
+def test_att_remap_merge_failure_preserves_application_exit_code():
+    module = rocprofv3()
+    saved = (module.run, module.find_remapper_scripts)
+    with tempfile.TemporaryDirectory() as tmp:
+
+        def run(app_args, args, **kwargs):
+            with open(args.att_remap_index, "w") as stream:
+                stream.write(
+                    json.dumps({"dispatch_dir": tmp, "trace_dir": tmp + "/raw"}) + "\n"
+                )
+            return app_status
+
+        module.run = run
+        module.find_remapper_scripts = lambda: tmp
+        try:
+            with open(os.path.join(tmp, "layout.py"), "w") as script:
+                script.write("raise SystemExit(3)")
+            for app_status in (0, 42):
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    status = module.main(
+                        [
+                            "--att",
+                            "--att-remap",
+                            "--replay-mode",
+                            "kernel",
+                            "--kernel-replay-beta-enabled",
+                            "--",
+                            "/bin/true",
+                        ]
+                    )
+                assert status == app_status
+                assert tmp + "/raw" in stderr.getvalue()
+        finally:
+            module.run, module.find_remapper_scripts = saved
+
+
 def test_att_remap_runs_the_application_then_merges():
     module = rocprofv3()
     calls = []
@@ -647,7 +708,7 @@ def test_att_remap_merge_runs_layout_for_each_remapped_dispatch():
                 with open(os.path.join(d, "merged")) as ifs:
                     assert ifs.read() == f"{tmp} --merge"
             assert not os.path.exists(index)
-            # Nothing remapped is reported as a failure of the run.
+            # An empty index fails postprocessing only.
             assert module.merge_att_remap(index) == 1
         finally:
             module.find_remapper_scripts = saved

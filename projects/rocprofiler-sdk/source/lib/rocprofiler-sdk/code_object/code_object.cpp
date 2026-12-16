@@ -665,8 +665,11 @@ executable_iterate_agent_symbols_load_callback(hsa_executable_t        executabl
                 object_map[_kern_obj] = std::move(locator);
             },
             data.kernel_object,
-            kernel_locator_t{
-                data.kernel_id, static_cast<size_t>(data.kernarg_segment_size), symbol_v.name});
+            kernel_locator_t{data.kernel_id,
+                             static_cast<size_t>(data.kernarg_segment_size),
+                             symbol_v.name,
+                             {},
+                             code_obj_v->rocp_data.rocp_agent});
 
     code_obj_v->symbols.emplace_back(std::make_unique<hsa::kernel_symbol>(std::move(symbol_v)));
 

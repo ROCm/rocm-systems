@@ -256,6 +256,31 @@ TEST(kernel_replay_dispatch_override, cluster_replacement_recomputes_cluster_cou
     EXPECT_EQ(dimensions(e.setup), 2);
 }
 
+TEST(kernel_replay_dispatch_override, extended_grid_checks_each_axis_and_keeps_wide_x)
+{
+    auto  app         = cluster_app_packet();
+    auto& e           = app.ext_kernel_dispatch;
+    e.cluster_count_x = 70000;
+    e.setup |= 0x80;
+    auto d   = described(app);
+    auto out = hsa::rocprofiler_packet{};
+    ASSERT_EQ(kr::build_dispatch_packet(app, d, out), ROCPROFILER_STATUS_SUCCESS);
+    EXPECT_EQ(out.ext_kernel_dispatch.cluster_count_x, 70000u);
+    EXPECT_EQ(out.ext_kernel_dispatch.setup, e.setup);
+
+    e.cluster_count_x = UINT32_MAX;
+    EXPECT_FALSE(kr::describe_dispatch(app));
+    e.cluster_count_x  = 1;
+    e.cluster_count_y  = UINT16_MAX;
+    e.workgroup_size_y = UINT16_MAX;
+    EXPECT_FALSE(kr::describe_dispatch(app));
+    e.cluster_count_y  = 1;
+    e.cluster_count_z  = UINT16_MAX;
+    e.cluster_size_z   = 2;
+    e.workgroup_size_z = UINT16_MAX;
+    EXPECT_FALSE(kr::describe_dispatch(app));
+}
+
 TEST(kernel_replay_dispatch_override, rejects_cluster_dispatches_the_packet_cannot_hold)
 {
     const auto app  = cluster_app_packet();
@@ -263,6 +288,8 @@ TEST(kernel_replay_dispatch_override, rejects_cluster_dispatches_the_packet_cann
     auto       out  = hsa::rocprofiler_packet{};
 
     auto d         = base;
+    d.cluster_size = {1, 0, 1};
+    EXPECT_EQ(kr::build_dispatch_packet(app, d, out), ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT);
     d.cluster_size = {0, 0, 0};
     EXPECT_EQ(kr::build_dispatch_packet(app, d, out), ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT)
         << "a cluster dispatch needs a cluster size";

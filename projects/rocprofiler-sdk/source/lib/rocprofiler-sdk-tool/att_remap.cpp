@@ -29,69 +29,19 @@
 #include <rocprofiler-sdk/experimental/thread_trace.h>
 
 #include <fmt/format.h>
+#include <remapper.h>
+#include <nlohmann/json.hpp>
 
 #include <dlfcn.h>
-#include <fcntl.h>
-#include <sys/stat.h>
 #include <unistd.h>
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cerrno>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <string_view>
 #include <unordered_map>
-
-// The declarations of projects/remapper/include/remapper.h this tool uses. The library reports its
-// REMAPPER_ABI_VERSION, which must match.
-extern "C" {
-struct remapper_t;
-struct remapper_session_t;
-
-struct remapper_dim3_t
-{
-    uint32_t x;
-    uint32_t y;
-    uint32_t z;
-};
-
-struct remapper_dispatch_t
-{
-    uint64_t        kernel_object;
-    uint64_t        kernarg_address;
-    remapper_dim3_t workgroup_size;
-    remapper_dim3_t grid_size;
-    remapper_dim3_t cluster_size;
-    uint32_t        group_segment_size;
-    uint32_t        private_segment_size;
-};
-
-struct remapper_kernel_t
-{
-    uint64_t            size;
-    uint64_t            dispatch_id;
-    const char*         kernel_name;
-    const void*         code_object;
-    uint64_t            code_object_size;
-    uint32_t            agent_node_id;
-    uint32_t            reserved;
-    remapper_dispatch_t dispatch;
-};
-
-struct remapper_pass_plan_t
-{
-    uint64_t            size;
-    int32_t             replace_dispatch;
-    int32_t             trace;
-    remapper_dispatch_t dispatch;
-    uint32_t            target_cu;
-    uint32_t            simd;
-    uint64_t            shader_engine_mask;
-};
-}
 
 namespace rocprofiler
 {
@@ -101,24 +51,18 @@ namespace att_remap
 {
 namespace
 {
-constexpr uint32_t remapper_abi_version = 1;
-
-static_assert(sizeof(remapper_dispatch_t) == 64, "remapper.h layout");
-static_assert(offsetof(remapper_kernel_t, dispatch) == 48, "remapper.h layout");
-static_assert(sizeof(remapper_pass_plan_t) == 96, "remapper.h layout");
-
 struct library_t
 {
-    uint32_t (*abi_version)()                                                    = nullptr;
-    remapper_t* (*create)(const char*, const char*)                              = nullptr;
-    void (*destroy)(remapper_t*)                                                 = nullptr;
-    int (*wants_dispatch)(remapper_t*)                                           = nullptr;
-    remapper_session_t* (*begin_dispatch)(remapper_t*, const remapper_kernel_t*) = nullptr;
-    int (*pass_enter)(remapper_session_t*, uint64_t, remapper_pass_plan_t*)      = nullptr;
-    int (*pass_exit)(remapper_session_t*, uint64_t)                              = nullptr;
-    const char* (*session_dir)(remapper_session_t*)                              = nullptr;
-    int (*end_dispatch)(remapper_session_t*)                                     = nullptr;
-    const char* (*last_error)()                                                  = nullptr;
+    decltype(&remapper_abi_version)    abi_version    = nullptr;
+    decltype(&remapper_create)         create         = nullptr;
+    decltype(&remapper_destroy)        destroy        = nullptr;
+    decltype(&remapper_wants_dispatch) wants_dispatch = nullptr;
+    decltype(&remapper_begin_dispatch) begin_dispatch = nullptr;
+    decltype(&remapper_pass_enter)     pass_enter     = nullptr;
+    decltype(&remapper_pass_exit)      pass_exit      = nullptr;
+    decltype(&remapper_session_dir)    session_dir    = nullptr;
+    decltype(&remapper_end_dispatch)   end_dispatch   = nullptr;
+    decltype(&remapper_last_error)     last_error     = nullptr;
 
     remapper_t* remapper = nullptr;
 };
@@ -138,6 +82,7 @@ struct session_t
     rocprofiler_agent_id_t   agent         = {};
     int                      last_exit     = 0;
     bool                     traced        = false;
+    bool                     incomplete    = false;
     rocprofiler_context_id_t trace_context = {};
 };
 
@@ -195,40 +140,6 @@ from_dim3(remapper_dim3_t v)
     return {v.x, v.y, v.z};
 }
 
-std::string
-json_string(const std::string& s)
-{
-    auto out = std::string{"\""};
-    for(char c : s)
-    {
-        if(c == '"' || c == '\\')
-            out += fmt::format("\\{}", c);
-        else if(static_cast<unsigned char>(c) < 0x20)
-            out += fmt::format("\\u{:04x}", static_cast<unsigned>(c));
-        else
-            out += c;
-    }
-    return out + "\"";
-}
-
-std::string
-percent_decode(const std::string& s)
-{
-    auto out = std::string{};
-    for(size_t i = 0; i < s.size(); ++i)
-    {
-        if(s[i] == '%' && i + 2 < s.size() && std::isxdigit(s[i + 1]) != 0 &&
-           std::isxdigit(s[i + 2]) != 0)
-        {
-            out += static_cast<char>(std::stoi(s.substr(i + 1, 2), nullptr, 16));
-            i += 2;
-        }
-        else
-            out += s[i];
-    }
-    return out;
-}
-
 // Stop the thread trace context `s` started for its current pass. The pass has completed, and the
 // stop delivers its trace to the shader data callback before returning.
 void
@@ -237,6 +148,7 @@ stop_trace(session_t& s, uint64_t pass)
     if(!s.traced) return;
     s.traced          = false;
     const auto status = rocprofiler_stop_context(s.trace_context);
+    if(status != ROCPROFILER_STATUS_SUCCESS) s.incomplete = true;
     ROCP_ERROR_IF(status != ROCPROFILER_STATUS_SUCCESS)
         << "--att-remap: dispatch " << s.dispatch_id << " pass " << pass
         << ": stopping thread trace failed: " << rocprofiler_get_status_string(status);
@@ -281,9 +193,9 @@ init(const std::string& output_path)
                           resolve(handle, "remapper_last_error", lib.last_error);
     ROCP_FATAL_IF(!resolved) << "--att-remap: " << cfg.att_remap_library
                              << " is not a remapper library: " << dlerror();
-    ROCP_FATAL_IF(lib.abi_version() != remapper_abi_version)
+    ROCP_FATAL_IF(lib.abi_version() != REMAPPER_ABI_VERSION)
         << "--att-remap: " << cfg.att_remap_library << " has remapper ABI version "
-        << lib.abi_version() << "; this rocprofv3 needs version " << remapper_abi_version;
+        << lib.abi_version() << "; this rocprofv3 needs version " << REMAPPER_ABI_VERSION;
 
     // Processes sharing an output path (MPI ranks, repeated runs) each get their own directory.
     auto output  = cfg.att_remap_output.empty()
@@ -312,9 +224,8 @@ fini(const std::string& trace_path)
         }
         for(const auto& dir : dirs)
         {
-            auto line = fmt::format("{{\"dispatch_dir\": {}, \"trace_dir\": {}}}\n",
-                                    json_string(dir),
-                                    json_string(trace_path));
+            const auto line =
+                nlohmann::json{{"dispatch_dir", dir}, {"trace_dir", trace_path}}.dump() + "\n";
             std::fwrite(line.data(), 1, line.size(), file);
             std::fflush(file);
         }
@@ -408,8 +319,7 @@ begin(rocprofiler_callback_tracing_kernel_replay_data_t* payload,
     const auto& info = payload->dispatch_info;
     if(payload->size < setter_end || payload->replay_options == nullptr ||
        payload->replay_options->size < sizeof(rocprofiler_kernel_replay_options_t) ||
-       payload->app_dispatch == nullptr ||
-       payload->app_dispatch->size < app_dispatch_end)
+       payload->app_dispatch == nullptr || payload->app_dispatch->size < app_dispatch_end)
     {
         ROCP_ERROR << "--att-remap: dispatch " << info.dispatch_id
                    << " not remapped: this rocprofiler-sdk cannot replace a replay pass's dispatch";
@@ -516,6 +426,7 @@ pass_enter(rocprofiler_callback_tracing_kernel_replay_data_t* payload,
         auto status            = (payload->replay_set_dispatch != nullptr)
                                      ? payload->replay_set_dispatch(&d)
                                      : ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
+        if(status != ROCPROFILER_STATUS_SUCCESS) s->incomplete = true;
         // The remapper reads this pass's logs at PASS_EXIT and fails the stage on missing ones.
         ROCP_ERROR_IF(status != ROCPROFILER_STATUS_SUCCESS)
             << "--att-remap: dispatch " << s->dispatch_id << " pass " << pass
@@ -541,14 +452,24 @@ pass_enter(rocprofiler_callback_tracing_kernel_replay_data_t* payload,
             target);
 
         auto status = ROCPROFILER_STATUS_ERROR_CONTEXT_NOT_FOUND;
+        // The replay writer lock serializes passes on this agent. Never displace an
+        // existing owner, even if the caller violates that invariant.
+        bool owns_slot = false;
         if(context)
         {
-            traced_passes.wlock(
+            owns_slot = traced_passes.wlock(
                 [](auto& _passes, uint64_t _handle, const traced_pass& _pass) {
-                    _passes[_handle] = _pass;
+                    return _passes.emplace(_handle, _pass).second;
                 },
                 s->agent.handle,
                 traced_pass{s->dispatch_id, pass, target});
+            if(!owns_slot)
+            {
+                s->incomplete = true;
+                ROCP_ERROR << "--att-remap: dispatch " << s->dispatch_id << " pass " << pass
+                           << " cannot trace: agent " << s->agent.handle << " already tracing";
+                return;
+            }
             status = rocprofiler_start_context(*context);
         }
         s->traced = (status == ROCPROFILER_STATUS_SUCCESS);
@@ -558,8 +479,10 @@ pass_enter(rocprofiler_callback_tracing_kernel_replay_data_t* payload,
         }
         else
         {
-            traced_passes.wlock([](auto& _passes, uint64_t _handle) { _passes.erase(_handle); },
-                                s->agent.handle);
+            s->incomplete = true;
+            if(owns_slot)
+                traced_passes.wlock([](auto& _passes, uint64_t _handle) { _passes.erase(_handle); },
+                                    s->agent.handle);
             ROCP_ERROR << fmt::format(
                 "--att-remap: dispatch {} pass {} is not traced (target_cu={}, simd_select={}, "
                 "shader_engine_mask={:#x}): {}",
@@ -604,12 +527,21 @@ end(rocprofiler_user_data_t user_data)
     switch(lib.end_dispatch(s->handle))
     {
         case 0:
+            if(s->incomplete)
+            {
+                ROCP_WARNING << "--att-remap: dispatch " << s->dispatch_id
+                             << " has incomplete traces. Skipping merge for " << dir;
+                break;
+            }
             ROCP_INFO << "--att-remap: dispatch " << s->dispatch_id << " remapped: " << dir;
+            finished.wlock(
+                [](auto& _dirs, std::string&& _dir) { _dirs.emplace_back(std::move(_dir)); },
+                std::move(dir));
             break;
         case 1:
             ROCP_WARNING << "--att-remap: dispatch " << s->dispatch_id
-                         << " ran with its own kernel after the remap failed; see " << dir
-                         << "/report.json";
+                         << " ran with its own kernel after the remap failed: " << last_error()
+                         << ". See " << dir << "/report.json";
             break;
         default:
             ROCP_ERROR << "--att-remap: dispatch " << s->dispatch_id
@@ -617,8 +549,6 @@ end(rocprofiler_user_data_t user_data)
                        << "/report.json";
             break;
     }
-    finished.wlock([](auto& _dirs, std::string&& _dir) { _dirs.emplace_back(std::move(_dir)); },
-                   std::move(dir));
     if(tl_session == s) tl_session = nullptr;
     delete s;
 }
@@ -634,80 +564,6 @@ traced_pass_on(rocprofiler_agent_id_t agent)
         agent.handle);
 }
 
-std::optional<std::vector<uint8_t>>
-code_object_bytes(const rocprofiler_callback_tracing_code_object_load_data_t& code_object)
-{
-    if(code_object.storage_type == ROCPROFILER_CODE_OBJECT_STORAGE_TYPE_MEMORY)
-    {
-        if(code_object.memory_base == 0 || code_object.memory_size == 0) return std::nullopt;
-        // NOLINTNEXTLINE(performance-no-int-to-ptr)
-        const auto* begin = reinterpret_cast<const uint8_t*>(code_object.memory_base);
-        return std::vector<uint8_t>(begin, begin + code_object.memory_size);
-    }
-    if(code_object.storage_type != ROCPROFILER_CODE_OBJECT_STORAGE_TYPE_FILE) return std::nullopt;
-
-    constexpr auto prefix = std::string_view{"file://"};
-    auto           text   = std::string{(code_object.uri != nullptr) ? code_object.uri : ""};
-    if(text.compare(0, prefix.size(), prefix) != 0) return std::nullopt;
-    text = text.substr(prefix.size());
-
-    uint64_t offset = 0;
-    uint64_t size   = 0;
-    if(auto hash = text.find('#'); hash != std::string::npos)
-    {
-        auto fragment = text.substr(hash + 1);
-        text          = text.substr(0, hash);
-        for(size_t pos = 0; pos <= fragment.size();)
-        {
-            auto end   = std::min(fragment.find('&', pos), fragment.size());
-            auto field = fragment.substr(pos, end - pos);
-            auto eq    = field.find('=');
-            if(eq != std::string::npos)
-            {
-                auto key   = field.substr(0, eq);
-                auto value = std::strtoull(field.c_str() + eq + 1, nullptr, 0);
-                if(key == "offset") offset = value;
-                if(key == "size") size = value;
-            }
-            pos = end + 1;
-        }
-    }
-
-    auto        fd    = code_object.storage_file;
-    auto        owned = false;
-    struct stat st    = {};
-    if(fd < 0 || fstat(fd, &st) != 0)
-    {
-        fd    = open(percent_decode(text).c_str(), O_RDONLY | O_CLOEXEC);
-        owned = true;
-        if(fd < 0 || fstat(fd, &st) != 0)
-        {
-            if(fd >= 0) close(fd);
-            return std::nullopt;
-        }
-    }
-    const auto file_size = static_cast<uint64_t>(st.st_size);
-    auto       bytes     = std::optional<std::vector<uint8_t>>{};
-    if(offset <= file_size)
-    {
-        if(size == 0) size = file_size - offset;
-        if(size <= file_size - offset)
-        {
-            bytes = std::vector<uint8_t>(size);
-            for(uint64_t done = 0; bytes && done < size;)
-            {
-                auto n =
-                    pread(fd, bytes->data() + done, size - done, static_cast<off_t>(offset + done));
-                if(n <= 0)
-                    bytes.reset();
-                else
-                    done += static_cast<uint64_t>(n);
-            }
-        }
-    }
-    if(owned) close(fd);
-    return bytes;
-}
 }  // namespace att_remap
 }  // namespace tool
 }  // namespace rocprofiler

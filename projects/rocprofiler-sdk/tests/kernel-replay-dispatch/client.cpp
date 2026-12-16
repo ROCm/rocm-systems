@@ -55,6 +55,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -399,7 +400,18 @@ pass_enter(rocprofiler_callback_tracing_kernel_replay_data_t* p)
     }
     if(p->current_pass != kSubstitutePass) return;
 
-    auto bad          = *p->app_dispatch;
+    // Another thread cannot use the setter even while this callback is active.
+    auto        other_status = ROCPROFILER_STATUS_SUCCESS;
+    std::thread worker{[&] { other_status = p->replay_set_dispatch(nullptr); }};
+    worker.join();
+    expect_status("setter on another thread", other_status, ROCPROFILER_STATUS_ERROR_CONTEXT_ERROR);
+
+    auto bad = *p->app_dispatch;
+    bad.size = sizeof(bad.size);
+    expect_status("truncated dispatch",
+                  p->replay_set_dispatch(&bad),
+                  ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT);
+    bad               = *p->app_dispatch;
     bad.kernel_object = 0x1234;
     expect_status("replacing with an unknown kernel",
                   p->replay_set_dispatch(&bad),

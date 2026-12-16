@@ -46,9 +46,11 @@ namespace
 {
 constexpr int block_size = 256;
 
-// The remapper does not rewrite gfx1250 kernels compiled for cluster launches, whose workgroup id
-// reads the cluster rank: a no_cluster kernel reads the workgroup id alone.
-__global__ __attribute__((no_cluster))
+// Exercise the non-cluster launch model. Other targets may lack this attribute.
+#if __has_attribute(no_cluster)
+__attribute__((no_cluster))
+#endif
+__global__
 __launch_bounds__(block_size) void tiled_k_loop(const float* __restrict__ in,
                                                 float* __restrict__ out,
                                                 int ktiles)

@@ -129,9 +129,9 @@ void
 release_replay_service_claim();
 
 rocprofiler_kernel_dispatch_info_t
-make_dispatch_info(const hsa::Queue&              queue,
-                   const hsa::rocprofiler_packet& pkt,
-                   rocprofiler_dispatch_id_t      dispatch_id);
+make_dispatch_info(const hsa::Queue&                           queue,
+                   const rocprofiler_kernel_replay_dispatch_t& dispatch,
+                   rocprofiler_dispatch_id_t                   dispatch_id);
 
 replay_plan_t
 execute_config_phase_enter(const hsa::Queue&              queue,

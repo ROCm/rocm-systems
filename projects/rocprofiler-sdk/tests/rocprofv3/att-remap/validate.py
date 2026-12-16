@@ -86,6 +86,15 @@ def test_every_traced_pass_was_decoded_on_its_planned_simd(output_dir, passes):
         ui = pass_dir(output_dir, passes["dispatch_id"], p["pass"])
         with open(os.path.join(ui, "replay_target.json")) as ifs:
             target = json.load(ifs)
+        assert target["dispatch_id"] == passes["dispatch_id"]
+        assert target["replay_pass"] == p["pass"]
+        raw = glob.glob(
+            os.path.join(
+                output_dir,
+                f"*{target['agent']}_pass_{p['pass']}_shader_engine_*_{passes['dispatch_id']}.att",
+            )
+        )
+        assert raw, f"missing raw trace for {target}"
         assert target["simd_select"] == p["trace"]["simd"], (p, target)
         assert target["target_cu"] == p["trace"]["target_cu"], (p, target)
         assert target["shader_engine_mask"] == p["trace"]["shader_engine_mask"], (

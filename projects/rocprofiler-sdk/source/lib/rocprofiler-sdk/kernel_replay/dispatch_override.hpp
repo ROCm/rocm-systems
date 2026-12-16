@@ -39,7 +39,7 @@ namespace rocprofiler
 namespace kernel_replay
 {
 // The dispatch `pkt` submits, or std::nullopt when it is not a kernel dispatch (plain or gfx1250
-// extended).
+// extended) or its grid cannot be represented by rocprofiler_dim3_t.
 std::optional<rocprofiler_kernel_replay_dispatch_t>
 describe_dispatch(const hsa::rocprofiler_packet& pkt);
 

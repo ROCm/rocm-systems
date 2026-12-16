@@ -7,6 +7,7 @@ rocprofiler_activate_clang_tidy()
 set(TOOL_HEADERS
     att_no_intercept.hpp
     att_no_intercept_impl.hpp
+    att_code_object.hpp
     att_remap.hpp
     config.hpp
     execution_profile.hpp
@@ -17,22 +18,32 @@ set(TOOL_HEADERS
     kernel_iteration_filter.hpp
     stream_stack.hpp)
 
-set(TOOL_SOURCES
-    att_no_intercept.cpp
-    att_remap.cpp
-    config.cpp
-    graph_stack.cpp
-    kernel_filter_range.cpp
-    kernel_iteration_filter.cpp
-    main.c
-    stream_stack.cpp
-    tool.cpp)
+set(TOOL_SOURCES att_no_intercept.cpp config.cpp graph_stack.cpp kernel_filter_range.cpp
+                 kernel_iteration_filter.cpp main.c stream_stack.cpp tool.cpp)
 
 if(rocprof-trace-decoder_FOUND)
     list(APPEND TOOL_SOURCES att_no_intercept_quick_scan.cpp)
 endif()
 
+# Use the actual ABI declarations. A monorepo build needs only the sibling header.
+# Standalone SDK packages may supply it via the remapper install prefix.
+find_path(
+    remapper_INCLUDE_DIR
+    NAMES remapper.h
+    HINTS ${remapper_ROOT}/include/remapper
+          ${CMAKE_CURRENT_SOURCE_DIR}/../../../../remapper/include
+          ${ROCM_PATH}/include/remapper
+    PATH_SUFFIXES remapper)
+mark_as_advanced(remapper_INCLUDE_DIR)
+
 add_library(rocprofiler-sdk-tool SHARED)
+if(remapper_INCLUDE_DIR)
+    target_sources(rocprofiler-sdk-tool PRIVATE att_remap.cpp)
+    target_include_directories(rocprofiler-sdk-tool PRIVATE ${remapper_INCLUDE_DIR})
+else()
+    message(STATUS "Building rocprofv3 without --att-remap (remapper.h not found)")
+    target_sources(rocprofiler-sdk-tool PRIVATE att_remap_unavailable.cpp)
+endif()
 target_sources(rocprofiler-sdk-tool PRIVATE ${TOOL_SOURCES} ${TOOL_HEADERS})
 
 target_link_libraries(
@@ -43,6 +54,7 @@ target_link_libraries(
             rocprofiler-sdk::rocprofiler-sdk-memcheck
             rocprofiler-sdk::rocprofiler-sdk-common-library
             rocprofiler-sdk::rocprofiler-sdk-output-library
+            rocprofiler-sdk::rocprofiler-sdk-json
             rocprofiler-sdk::rocprofiler-sdk-cereal
             rocprofiler-sdk::rocprofiler-sdk-perfetto
             rocprofiler-sdk::rocprofiler-sdk-otf2

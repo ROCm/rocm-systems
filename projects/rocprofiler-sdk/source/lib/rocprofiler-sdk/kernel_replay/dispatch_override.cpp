@@ -52,14 +52,18 @@ kind_of(const hsa::rocprofiler_packet& pkt)
     if(type == HSA_PACKET_TYPE_KERNEL_DISPATCH) return packet_kind::dispatch;
 #if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x0D
     if(type == HSA_PACKET_TYPE_VENDOR_SPECIFIC &&
-       pkt.ext_kernel_dispatch.amd_format == HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH)
+       (pkt.ext_kernel_dispatch.amd_format == HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH
+#    if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x18
+        || pkt.ext_kernel_dispatch.amd_format == HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH_LD
+#    endif
+        ))
         return packet_kind::ext_dispatch;
 #endif
     return packet_kind::other;
 }
 
 bool
-nonzero(const rocprofiler_dim3_t& v)
+all_nonzero(const rocprofiler_dim3_t& v)
 {
     return v.x != 0 && v.y != 0 && v.z != 0;
 }
@@ -125,10 +129,13 @@ describe_dispatch(const hsa::rocprofiler_packet& pkt)
             dispatch.kernarg_address = e.kernarg_address;
             dispatch.workgroup_size  = {e.workgroup_size_x, e.workgroup_size_y, e.workgroup_size_z};
             dispatch.cluster_size    = {e.cluster_size_x, e.cluster_size_y, e.cluster_size_z};
-            dispatch.grid_size       = {
-                static_cast<uint32_t>(e.cluster_count_x) * e.cluster_size_x * e.workgroup_size_x,
-                static_cast<uint32_t>(e.cluster_count_y) * e.cluster_size_y * e.workgroup_size_y,
-                static_cast<uint32_t>(e.cluster_count_z) * e.cluster_size_z * e.workgroup_size_z};
+            const uint64_t x = uint64_t{e.cluster_count_x} * e.cluster_size_x * e.workgroup_size_x;
+            const uint64_t y = uint64_t{e.cluster_count_y} * e.cluster_size_y * e.workgroup_size_y;
+            const uint64_t z = uint64_t{e.cluster_count_z} * e.cluster_size_z * e.workgroup_size_z;
+            constexpr auto max = std::numeric_limits<uint32_t>::max();
+            if(x == 0 || y == 0 || z == 0 || x > max || y > max || z > max) return std::nullopt;
+            dispatch.grid_size = {
+                static_cast<uint32_t>(x), static_cast<uint32_t>(y), static_cast<uint32_t>(z)};
             dispatch.group_segment_size   = e.group_segment_size;
             dispatch.private_segment_size = e.private_segment_size;
             return dispatch;
@@ -153,7 +160,7 @@ build_dispatch_packet(const hsa::rocprofiler_packet&              app,
         sizeof(rocprofiler_kernel_replay_dispatch_t{}.private_segment_size);
     if(dispatch.size < required_size) return invalid;
     if(dispatch.kernel_object == 0) return invalid;
-    if(!nonzero(dispatch.workgroup_size) || !nonzero(dispatch.grid_size)) return invalid;
+    if(!all_nonzero(dispatch.workgroup_size) || !all_nonzero(dispatch.grid_size)) return invalid;
     if(!fits_u16(dispatch.workgroup_size)) return invalid;
 
     auto pkt = app;
@@ -183,7 +190,7 @@ build_dispatch_packet(const hsa::rocprofiler_packet&              app,
             const auto& cs = dispatch.cluster_size;
             const auto& wg = dispatch.workgroup_size;
             const auto& gs = dispatch.grid_size;
-            if(!nonzero(cs)) return invalid;
+            if(!all_nonzero(cs)) return invalid;
             constexpr uint32_t max_u8 = std::numeric_limits<uint8_t>::max();
             if(cs.x > max_u8 || cs.y > max_u8 || cs.z > max_u8) return invalid;
 
@@ -197,10 +204,16 @@ build_dispatch_packet(const hsa::rocprofiler_packet&              app,
             const uint64_t     count_y = gs.y / cy;
             const uint64_t     count_z = gs.z / cz;
             constexpr uint64_t max_u16 = std::numeric_limits<uint16_t>::max();
-            if(count_y > max_u16 || count_z > max_u16) return invalid;
+            // X has 32 bits, Y and Z have 16. Check each against its packet field.
+            if(count_x > std::numeric_limits<uint32_t>::max() || count_y > max_u16 ||
+               count_z > max_u16)
+                return invalid;
 
-            auto& e                = pkt.ext_kernel_dispatch;
-            e.setup                = static_cast<uint8_t>(setup_with_dimensions(e.setup, dispatch));
+            auto& e = pkt.ext_kernel_dispatch;
+            // setup_with_dimensions preserves all but the dimension bits of this byte.
+            const auto setup = setup_with_dimensions(e.setup, dispatch);
+            if(setup > max_u8) return invalid;
+            e.setup                = static_cast<uint8_t>(setup);
             e.workgroup_size_x     = static_cast<uint16_t>(wg.x);
             e.workgroup_size_y     = static_cast<uint16_t>(wg.y);
             e.workgroup_size_z     = static_cast<uint16_t>(wg.z);

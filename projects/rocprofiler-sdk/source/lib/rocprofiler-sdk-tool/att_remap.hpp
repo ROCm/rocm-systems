@@ -121,11 +121,6 @@ struct traced_pass
 std::optional<traced_pass>
 traced_pass_on(rocprofiler_agent_id_t agent);
 
-/// The bytes of a loaded code object: the memory it was loaded from, or, for a file-backed one, the
-/// range its `file://PATH#offset=N&size=M` URI names, read through `file_descriptor` (the file
-/// at PATH when the descriptor cannot be read).
-std::optional<std::vector<uint8_t>>
-code_object_bytes(const rocprofiler_callback_tracing_code_object_load_data_t& code_object);
 }  // namespace att_remap
 }  // namespace tool
 }  // namespace rocprofiler

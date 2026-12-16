@@ -112,13 +112,43 @@ work in every pass:
    rocprofv3 --att --att-remap --att-target-cu 0 --kernel-include-regex <kernel> \
        --replay-mode kernel --kernel-replay-beta-enabled -- <application_path>
 
+Build and install the standalone remapper before configuring the SDK. From the repository
+root, with ROCm installed in ``/opt/rocm`` and a Python virtual environment active, run:
+
+.. code-block:: bash
+
+   rustup component add clippy rustfmt
+   python -m pip install pytest numpy
+   cmake -S projects/remapper -B build/remapper -DROCM_PATH=/opt/rocm
+   cmake --build build/remapper
+   ctest --test-dir build/remapper --output-on-failure
+   cmake --install build/remapper --prefix "$HOME/rocm"
+
+Add ``-Dremapper_ROOT="$HOME/rocm"`` to the SDK configuration and install the SDK into
+the same prefix. The SDK uses the installed ``remapper.h`` or the sibling project's header.
+Without either header the SDK still builds, but requesting ``--att-remap`` fails at startup.
+Only this mode loads ``libremapper.so`` at runtime.
+
+The standalone CI workflow (``.github/workflows/remapper-ci.yml``) installs Rust 1.85.0
+and stable in separate jobs, plus Clippy, rustfmt, pytest, NumPy, the HSA runtime and ROCm
+LLVM with gfx1250 support. It builds the library and runs Cargo tests, Clippy, formatting
+checks and Python merge tests on CPU runners. For a local build use Rust 1.85 or later.
+The SDK's ``ctest -R att-remap`` integration tests require the library, the trace decoder
+and a gfx1250 as the first visible GPU. CMake reports missing prerequisites and registers
+the tests as skipped.
+
 The remapper rewrites the kernel so each workgroup takes its tile from a placement table keyed by
 where it landed, loads the rewritten code object through HSA, and runs the replay loop. It records
 placement until several passes agree, builds the table and checks it, then traces SIMD 0 to 3 of
 the target WGP on every shader engine: with the table, at the natural placement, and the
-application's own kernel. The last pass always runs the application's dispatch, untraced, so the
-application keeps its own results. If any stage fails, the loop goes straight to that pass and
-the dispatch's ``report.json`` says why.
+application's own kernel. The schedule ends with the application's untraced
+dispatch so the application keeps its own results. A failed placement check switches to that
+final pass. The tool logs the dispatch ID and the reason recorded in ``report.json``.
+
+Failure to load or configure the remapper is fatal at startup. If the remapper declines a
+dispatch, it runs once without replay. A failed trace start or stop is logged and the loop
+continues, but the tool excludes that incomplete dispatch from the merge. A remapper error
+on pass exit stops the loop for that dispatch.
 
 ``--att-target-cu`` picks the WGP; the remapper picks each pass's SIMD and shader engines, so
 ``--att-simd-select`` and ``--att-shader-engine-mask`` are rejected, as is ``--pmc``.
@@ -136,7 +166,13 @@ Each remapped dispatch writes ``att_remap/<pid>/dispatch-<id>/`` under the outpu
 rewritten code object, ``manifest.json``, ``report.json`` and ``passes.json``, which says what
 each pass ran and traced. After the application exits, ``rocprofv3`` runs the remapper's merge,
 which arranges the per-pass traces and writes merged views and audits to
-``dispatch-<id>/analysis/``. ``--att-remap-merge False`` skips it.
+``dispatch-<id>/analysis/``. ``--att-remap-merge False`` skips it. A merge failure reports
+the raw trace directory and preserves the application's exit status.
+
+Raw files include ``<agent>_pass_<pass>_shader_engine_<se>_<dispatch>.att``. In
+rocprof-compute-viewer, open one decoded ``ui_output_agent_<agent>_dispatch_<id>_pass_<pass>``
+directory at a time. The raw file picker does not distinguish passes of the same dispatch.
+Each decoded directory includes ``replay_target.json`` with the SIMD, WGP and shader engine mask.
 
 The remapper supports gfx1250 wave32 kernels. It does not rewrite kernels compiled for cluster
 launches when they are launched without clusters (their workgroup id reads the cluster rank);

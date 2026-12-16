@@ -23,6 +23,7 @@
 #define _GNU_SOURCE     1
 #define _DEFAULT_SOURCE 1
 
+#include "att_code_object.hpp"
 #include "att_no_intercept.hpp"
 #include "att_remap.hpp"
 #include "config.hpp"
@@ -91,6 +92,7 @@
 
 #include <fmt/format.h>
 #include <fmt/ranges.h>
+#include <nlohmann/json.hpp>
 
 #include <pthread.h>
 #include <time.h>
@@ -4618,15 +4620,12 @@ generate_output(cleanup_mode _cleanup_mode, bool skip_output = false)
                 const auto& [target_cu, simd_select, shader_engine_mask] = replay_target->second;
                 fs::create_directories(out_path);
                 auto ofs = std::ofstream{fmt::format("{}/replay_target.json", out_path)};
-                ofs << fmt::format("{{\"dispatch_id\": {}, \"agent\": {}, \"replay_pass\": {}, "
-                                   "\"target_cu\": {}, \"simd_select\": {}, "
-                                   "\"shader_engine_mask\": {}}}\n",
-                                   dispatch_id,
-                                   agent_handle,
-                                   replay_pass,
-                                   target_cu,
-                                   simd_select,
-                                   shader_engine_mask);
+                ofs << nlohmann::json{{"dispatch_id", dispatch_id},
+                                      {"agent", agent_handle},
+                                      {"replay_pass", replay_pass},
+                                      {"target_cu", target_cu},
+                                      {"simd_select", simd_select},
+                                      {"shader_engine_mask", shader_engine_mask}} << '\n';
             }
         }
     }

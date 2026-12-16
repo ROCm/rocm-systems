@@ -189,6 +189,13 @@ application's dispatch and change what the pass needs:
     dispatch.kernarg_address = my_kernargs;
     payload->replay_set_dispatch(&dispatch);
 
+Call ``replay_set_dispatch`` on the thread running ``PASS`` ``PHASE_ENTER`` and check its return
+status. The SDK copies the record and checks that the kernel is registered on the same agent.
+The tool owns the replacement argument buffer. Supply the size and alignment required by the
+kernel, ensure the agent can read it and keep it unchanged until ``PASS`` ``PHASE_EXIT``. The SDK
+cannot verify that the pointer refers to valid memory. Tool allocations can fall outside the
+application snapshot, so initialize their contents as needed on each pass.
+
 Passes that do not call it submit the application's dispatch, and the application keeps the output
 of the last pass, so end the loop with an original pass. Read results the replacement produced in
 ``PASS`` ``PHASE_EXIT``, before the restore, using host reads or ``hsa_memory_copy``; never launch
