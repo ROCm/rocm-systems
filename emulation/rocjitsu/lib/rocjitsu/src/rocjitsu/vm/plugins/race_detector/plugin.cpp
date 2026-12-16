@@ -835,11 +835,7 @@ void RaceDetectorPlugin::flushRegisterHazards(
   const auto space = register_space(hazard.reg.cls);
   std::string target(space);
   if (vector || hazard.reg.cls == RegClass::SGPR || hazard.reg.cls == RegClass::TTMP) {
-    const auto prefix = hazard.reg.cls == RegClass::VGPR   ? "v"
-                        : hazard.reg.cls == RegClass::SGPR ? "s"
-                        : hazard.reg.cls == RegClass::TTMP ? "ttmp"
-                                                           : "acc";
-    target += std::format(" {}{}", prefix, hazard.reg.index);
+    target += " " + register_name({hazard.reg.cls, hazard.reg.index});
   }
   using Dependency = amdgpu::RegisterHazardObservation::Dependency;
   const std::string_view conflict = !hazard.write                                   ? "RAW"
