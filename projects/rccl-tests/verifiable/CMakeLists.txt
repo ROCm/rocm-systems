@@ -5,6 +5,9 @@
 # See LICENSE.txt for license information
 #
 
+# Device code here must run on gfx1250 under the gfx1251 override too (ENABLE_GFX1251_PACKED_64BIT_OPS).
+add_compile_options(${RCCL_GFX1251_COMPILE_OPTIONS})
+
 if(TARGET roc::rccl)
   find_program(HIPIFY_PERL_EXECUTABLE hipify-perl)
   if(NOT HIPIFY_PERL_EXECUTABLE)
