@@ -3,6 +3,7 @@
 
 #include "rocjitsu/code/analysis/waitcheck/analyzer.h"
 
+#include "rocjitsu/code/analysis/def_use_chain.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/accvgpr_layout.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/vgpr_msb.h"
 
@@ -250,7 +251,7 @@ Analyzer::indexed_move_bounds(const std::vector<BasicBlock *> &blocks,
 
 // Indexing uses the low eight bits of M0 for an offset and bits 15:12 to
 // select the VALU operands. The enable resides in MODE, independent of M0.
-void Analyzer::update_gpr_index(PendingState &state, const Instruction &inst, const InstDefUse &du,
+void Analyzer::update_gpr_index(PendingState &state, const Instruction &inst, const WaitDefUse &du,
                                 rocjitsu::IsaFamily arch) {
   auto &index = state.gpr_index;
   const auto source = [&]() -> std::optional<uint32_t> {
@@ -341,7 +342,7 @@ bool Analyzer::uncertain_indexed_access(const Instruction &inst, RegisterRef reg
   return false;
 }
 
-bool Analyzer::add_indexed_access(InstDefUse &du, const Instruction &inst, RegisterRef reg,
+bool Analyzer::add_indexed_access(WaitDefUse &du, const Instruction &inst, RegisterRef reg,
                                   const Operand &op, const GprIndexState &index, bool writes,
                                   rocjitsu::IsaFamily arch) const {
   if (index.enabled == false || !(inst.flags() & VALU) || reg.cls != RegClass::VGPR ||
@@ -363,7 +364,6 @@ bool Analyzer::add_indexed_access(InstDefUse &du, const Instruction &inst, Regis
       if (base < limit) {
         du.defs.expand({RegClass::VGPR, static_cast<uint16_t>(base),
                         static_cast<uint8_t>(std::min<unsigned>(reg.width, limit - base))});
-        du.has_exec_masked_vector_def = true;
       }
     } else if (base >= limit) {
       du.uses.expand({RegClass::VGPR, 0, 1});

@@ -1485,9 +1485,15 @@ class GraphExecSegmented : public GraphExecBase {
     // Restore flat_packet pointers in patch_list back to flatPacketData when
     // all nodes are re-enabled (disabledNodeCount == 0).
     void restorePatchListPointers(std::vector<amd::Device::HwEventPatch>& patch_list);
+    // Point |patch| at slot |idx| of a flat packet buffer and of its index-aligned metadata
+    // buffer, which ApplyHwEventPatches patches at launch.
+    static void pointPatchAtSlot(amd::Device::HwEventPatch& patch,
+                                 amd::AlignedVector64<uint8_t>& flatData,
+                                 std::vector<uint8_t>& flatMetadata, size_t idx);
     // Append one 64-byte AQL packet to a flat buffer: copies the body, saves the
     // full_header dword, and invalidates the header. Zeroes completion_signal
-    // (ApplyHwEventPatches re-patches it directly via flat_packet pointers at launch).
+    // (ApplyHwEventPatches re-patches it directly via flat_packet pointers at launch, and the
+    // metadata event_id via flat_metadata).
     // Also appends the matching kMetadataPktSize metadata packet to flatMetadata,
     // keeping it index-aligned with flatData. |metadata_raw| may be nullptr, in
     // which case an invalid metadata slot is appended.

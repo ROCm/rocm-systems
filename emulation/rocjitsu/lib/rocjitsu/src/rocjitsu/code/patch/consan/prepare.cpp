@@ -126,7 +126,7 @@ Result finish_manifest(const InputProgram &program, std::span<const uint8_t> ima
                     .prepared_descriptor_offset = kernel.descriptor_file_offset,
                     .original_entry_offset = program.kernel.entry_text_offset,
                     .prepared_entry_offset = kernel.entry_text_offset,
-                    .original_kernarg_bytes = program.kernel.descriptor.kernarg_size,
+                    .original_kernarg_bytes = program.original_kernarg_bytes,
                     .kernarg_alignment = program.kernarg_alignment,
                     .original_group_bytes = program.kernel.descriptor.group_segment_fixed_size,
                     .prepared_group_bytes = program.kernel.descriptor.group_segment_fixed_size,
@@ -239,12 +239,15 @@ void add_program_points(Instrumentor &instrumentor, const InputProgram &program,
   }
   if (program.publication) {
     auto args = context_args;
-    args.push_back(probe_arg_vgpr(program.publication_address));
-    args.push_back(probe_arg_vgpr(program.publication_address + 1));
+    const auto address_arg = program.publication_scalar_base ? probe_arg_sgpr : probe_arg_vgpr;
+    args.push_back(address_arg(program.publication_address));
+    args.push_back(address_arg(program.publication_address + 1));
     args.push_back(probe_arg_vgpr(program.publication_result));
     args.push_back({ProbeArgSource::AnchorExecLo});
-    add(program.publication->atomic_offset + 12, InstrumentationKind::AfterInst,
-        "rj_consan_publication", std::move(args));
+    args.push_back(program.wave_size == 64 ? ProbeArgValue{ProbeArgSource::AnchorExecHi}
+                                           : probe_arg_imm(0));
+    add(program.publication_ready_offset, InstrumentationKind::AfterInst, "rj_consan_publication",
+        std::move(args));
   }
   // Advance phase only after the unchanged guest wait completes. Recording at
   // the signal or before the wait could certify ordering before synchronization.
@@ -299,7 +302,7 @@ Result append_program_facts(const InputProgram &program, const std::vector<Instr
   if (program.publication) {
     const auto mapping = std::ranges::find_if(sites, [&](const InstrumentedSite &site) {
       return site.kind == InstrumentationKind::AfterInst &&
-             site.original_offset == program.publication->atomic_offset + 12;
+             site.original_offset == program.publication_ready_offset;
     });
     if (mapping == sites.end() || mapping->guest_size != 4 ||
         mapping->instrumentation_offset != mapping->guest_offset + 4 ||
@@ -696,7 +699,7 @@ lower_image(std::span<const uint8_t> original, const TargetProfile &target,
                      .prepared_descriptor_offset = final_kernel->descriptor_file_offset,
                      .original_entry_offset = kernel.entry_text_offset,
                      .prepared_entry_offset = final_kernel->entry_text_offset,
-                     .original_kernarg_bytes = kernel.descriptor.kernarg_size,
+                     .original_kernarg_bytes = metadata.value().kernarg_bytes,
                      .kernarg_alignment = metadata.value().kernarg_alignment,
                      .original_group_bytes = kernel.descriptor.group_segment_fixed_size,
                      .prepared_group_bytes = final_kernel->descriptor.group_segment_fixed_size,

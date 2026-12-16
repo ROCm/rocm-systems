@@ -58,8 +58,10 @@ void conversion64_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t mode, u
       auto high = _mm_loadu_si128(reinterpret_cast<const __m128i *>(a[1] + lane));
       auto raw = _mm256_or_si256(_mm256_cvtepu32_epi64(low),
                                  _mm256_slli_epi64(_mm256_cvtepu32_epi64(high), 32));
-      raw = _mm256_and_si256(raw, _mm256_set1_epi64x(mode & RJ_ARITH_ALU_ABS_A ? INT64_MAX : -1));
-      raw = _mm256_xor_si256(raw, _mm256_set1_epi64x(mode & RJ_ARITH_ALU_NEG_A ? INT64_MIN : 0));
+      raw = _mm256_and_si256(
+          raw, _mm256_set1_epi64x(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? INT64_MAX : -1));
+      raw = _mm256_xor_si256(
+          raw, _mm256_set1_epi64x(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? INT64_MIN : 0));
       auto value = _mm256_castsi256_pd(raw);
       __m128i output;
       if constexpr (Op == Conversion64::DoubleToSigned) {

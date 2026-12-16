@@ -115,7 +115,25 @@ foreach(
         if(_gpu STREQUAL "gfx942")
             list(APPEND _target_recording_cases recording_full_wave)
         endif()
-        set(_publication_cases)
+        set(_publication_cases
+            publication
+            publication_no_release
+            publication_wrong_token
+            publication_vcc_store
+        )
+        if(_gfx12 OR _legacy)
+            list(APPEND _publication_cases publication_earlier_ds_wait)
+        endif()
+        if(_gfx12)
+            list(
+                APPEND _publication_cases
+                publication_addend_load
+                publication_outcome_load
+            )
+        endif()
+        if(_gpu STREQUAL "gfx1201" AND _wave_size EQUAL 64)
+            list(APPEND _publication_cases publication_upper_exec)
+        endif()
         set(_pipeline_cases)
         set(_tensor_cases)
         set(_transfer_cases)
@@ -127,16 +145,10 @@ foreach(
                 direct_lds_adjacent
             )
         elseif(_gpu STREQUAL "gfx1250")
-            set(_publication_cases
-                publication
-                publication_no_release
-                publication_earlier_ds_wait
-                publication_wrong_token
-                publication_vcc_store
-                publication_addend_load
+            list(
+                APPEND _publication_cases
                 publication_wmma_addend
                 publication_wmma_addend_spaced
-                publication_outcome_load
             )
             set(_pipeline_cases
                 tensor_pipeline_full
@@ -253,6 +265,8 @@ foreach(
                     set(_case_number 8)
                 elseif(_case STREQUAL "publication_outcome_load")
                     set(_case_number 9)
+                elseif(_case STREQUAL "publication_upper_exec")
+                    set(_case_number 10)
                 endif()
             elseif(_case IN_LIST _pipeline_cases)
                 set(_case_number 1)

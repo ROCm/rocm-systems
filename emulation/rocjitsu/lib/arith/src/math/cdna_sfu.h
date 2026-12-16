@@ -13,7 +13,7 @@ template <auto Numeric>
 constexpr auto cdna_numeric_sfu = [](uint64_t flags, auto mask, uint64_t mode, uint32_t *const *d,
                                      const uint32_t *const *a, uint32_t *) {
   if (reports_fp_status(flags)) {
-    return int(RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+    return int(RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
   }
   return Numeric(flags, mask, mode, d, a, nullptr);
 };
