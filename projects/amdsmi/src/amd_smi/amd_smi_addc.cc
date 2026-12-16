@@ -3,9 +3,11 @@
 
 #include "amd_smi/impl/amd_smi_addc.h"
 
+#include <atomic>
 #include <exception>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <sstream>
 
@@ -22,15 +24,29 @@ using Context_t = std::unique_ptr<addc_context_t, ContextDeleter_t>;
 
 // Strict mode rejects a record that would need repair, so a malformed record
 // never yields an AFID it did not carry. The context is read-only after
-// creation and safe to share across threads.
+// creation and safe to share across threads. Only a created context is kept:
+// after a failed creation (addc returns NULL when it runs out of memory) a
+// later call tries again.
+std::mutex g_context_mutex;
+Context_t g_context_owner;
+std::atomic<addc_context_t*> g_context{nullptr};
+
 auto get_context() -> addc_context_t* {
-  static const auto context = []() {
+  auto* context = g_context.load(std::memory_order_acquire);
+  if (context != nullptr) {
+    return context;
+  }
+  const auto lock = std::lock_guard<std::mutex>{g_context_mutex};
+  context = g_context.load(std::memory_order_relaxed);
+  if (context == nullptr) {
     auto options = addc_context_options_t{};
     options.struct_size = sizeof(options);
     options.parse_mode = ADDC_PARSE_MODE_STRICT;
-    return Context_t{addc_context_create_with_options(&options)};
-  }();
-  return context.get();
+    g_context_owner.reset(addc_context_create_with_options(&options));
+    context = g_context_owner.get();
+    g_context.store(context, std::memory_order_release);
+  }
+  return context;
 }
 
 const AddcApi_t kRealAddcApi = {get_context, addc_cper_get_summary_ex, addc_cper_decode_json_ex};
