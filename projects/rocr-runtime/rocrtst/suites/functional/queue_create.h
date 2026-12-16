@@ -28,6 +28,10 @@ class QueueCreateTest : public TestBase {
   /// flag and verify kernel dispatch works correctly.
   void DeviceMemRingBufQueueTest();
 
+  /// @brief Stream batched and single packets on a device-memory AQL ring, ringing the
+  /// doorbell per packet as an external HSA client does, and check each completes once.
+  void DeviceMemRingBufDoorbellStressTest();
+
   /// @brief Batch-create multiple queues with different flag combinations
   /// in a single hsa_amd_queue_create call.
   void BatchQueueCreateTest();

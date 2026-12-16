@@ -493,6 +493,24 @@ class GpuAgent : public GpuAgentInt {
   /// @brief This GPU's memory is reached over PCIe, so stores to it pass through HDP and need
   /// a flush.
   __forceinline bool PcieStoresNeedFlush() const { return !xgmi_cpu_gpu_; }
+  /// @brief Requests an HDP write-buffer flush on this GPU, ahead of a later doorbell store, for
+  /// earlier host stores reached over PCIe. Callers gate this on
+  /// PcieStoresNeedFlush(); a no-op when the MMIO remap is unavailable (see
+  /// WarnIfHdpFlushUnavailable()). No posting read follows: the doorbell is a later uncached
+  /// posted write to the same PCIe function, so it reaches the GPU after the flush request. The
+  /// kernel driver's CPU flush posts its write by reading a different register because reading
+  /// the remapped flush register misbehaves on some platforms; that read only ensures the write
+  /// has arrived, it does not wait for the flush to complete.
+  __forceinline void FlushHdp() const {
+    if (HDP_flush_.HDP_MEM_FLUSH_CNTL == nullptr) return;
+    store_fence();
+    *const_cast<volatile uint32_t*>(HDP_flush_.HDP_MEM_FLUSH_CNTL) = 1;
+    store_fence();
+  }
+  /// @brief Warns once per agent when a ring buffer is placed in this GPU's memory over PCIe
+  /// but the HDP flush register is not mapped (SR-IOV VF, host pages larger than 4 KiB), so
+  /// FlushHdp() cannot order packet stores before the doorbell.
+  void WarnIfHdpFlushUnavailable() const;
   /// @brief Host atomics on this GPU's memory are atomic with respect to the GPU.
   __forceinline bool HostAtomicsSupported() const { return xgmi_cpu_gpu_; }
   /// @brief The CP firmware consumes completion signal handle hints.
@@ -870,6 +888,9 @@ class GpuAgent : public GpuAgentInt {
 
   // @brief HDP flush registers
   hsa_amd_hdp_flush_t HDP_flush_ = {nullptr, nullptr};
+
+  // @brief Set once WarnIfHdpFlushUnavailable() has warned for this agent.
+  mutable std::atomic<bool> hdp_flush_warned_{false};
 
  private:
   // @brief Query the driver to get the region list owned by this agent.

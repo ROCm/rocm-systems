@@ -94,6 +94,7 @@ hsa_status_t SdmaQueue::AllocateQueueBuffer() {
     if (!gpu_agent()->LargeBarEnabled()) {
       return HSA_STATUS_ERROR_INVALID_QUEUE_CREATION;
     }
+    gpu_agent()->WarnIfHdpFlushUnavailable();
     queue_start_addr_ = reinterpret_cast<char*>(gpu_agent()->coarsegrain_allocator()(
         queue_size_,
         core::MemoryRegion::AllocateExecutable | core::MemoryRegion::AllocateUncached));
@@ -256,6 +257,11 @@ hsa_status_t SdmaQueue::RingDoorbell(uint64_t write_index) {
   // canonical write pointer and packet stores are visible before the doorbell.
   atomic::Store(queue_wptr_, write_index, std::memory_order_release);
   std::atomic_thread_fence(std::memory_order_release);
+  if (IsDeviceMemRingBuf() && gpu_agent()->PcieStoresNeedFlush()) {
+    // A device-memory ring's packet stores only reach the GPU's HDP buffer; flush
+    // before the doorbell so the engine does not fetch a stale packet.
+    gpu_agent()->FlushHdp();
+  }
   *queue_doorbell_ = write_index;
 
   if (core::Runtime::runtime_singleton_->thunkLoader()->IsDXG() ||
