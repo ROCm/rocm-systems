@@ -200,6 +200,10 @@ TEST_F(DdaAlltoallFabricLL128Microtest, Launch_OneKernelForEveryRankCount) {
 }
 
 TEST_F(DdaAlltoallFabricLL128Microtest, Launch_PassesBuffersSlicesBankAndAbortFlag) {
+  // Each region its own size, so a bank taken from another region's size fails the literal check.
+  comm().ddaScratchBytes = size_t{64} << 20;
+  comm().ddaRegionLL.bytes = size_t{6} << 20;
+  comm().ddaRegionLL128.bytes = size_t{10} << 20;
   ASSERT_EQ(Run(8, ncclBfloat16), ncclSuccess);
   ASSERT_EQ(g_ddaLaunches.size(), 1u);
   const DdaLaunch& launch = g_ddaLaunches[0];
@@ -219,7 +223,7 @@ TEST_F(DdaAlltoallFabricLL128Microtest, Launch_PassesBuffersSlicesBankAndAbortFl
   EXPECT_EQ(launch.Arg<uint32_t*>(6), comm().ddaLLEpochDev);
   EXPECT_EQ(launch.Arg<int>(7), comm().ddaLLEpochLen);
   EXPECT_EQ(launch.Arg<size_t>(8), 1u);
-  EXPECT_EQ(launch.Arg<size_t>(9), dda::common::ddaBankSize(comm().ddaRegionLL128.bytes));
+  EXPECT_EQ(launch.Arg<size_t>(9), size_t{5} << 20);
   EXPECT_EQ(launch.Arg<dda::common::DdaKernelParams>(10).flag, comm().abortFlagDev);
 }
 

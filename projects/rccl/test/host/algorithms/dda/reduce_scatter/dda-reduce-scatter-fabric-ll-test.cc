@@ -28,6 +28,11 @@ void* const kSendbuff = reinterpret_cast<void*>(0x1000);
 void* const kRecvbuff = reinterpret_cast<void*>(0x2000);
 const hipStream_t kStream = reinterpret_cast<hipStream_t>(0x88);
 const hipEvent_t kStopEvent = reinterpret_cast<hipEvent_t>(0x77);
+// Launch tests give each region its own size, so a bank taken from another region's size fails the literal check.
+constexpr size_t kSimpleBytes = size_t{64} << 20;
+constexpr size_t kLLBytes = size_t{6} << 20;
+constexpr size_t kLL128Bytes = size_t{10} << 20;
+constexpr size_t kLLBank = size_t{3} << 20;
 
 template <typename T, int N>
 const void* Kernel() {
@@ -94,7 +99,7 @@ class DdaReduceScatterFabricLLMicrotest : public ::testing::Test {
     EXPECT_EQ(launch.Arg<int>(5), comm().nRanks);
     EXPECT_EQ(launch.Arg<uint32_t*>(6), comm().ddaLLEpochDev);
     EXPECT_EQ(launch.Arg<int>(7), comm().ddaLLEpochLen);
-    EXPECT_EQ(launch.Arg<size_t>(8), dda::common::ddaBankSize(comm().ddaRegionLL.bytes));
+    EXPECT_EQ(launch.Arg<size_t>(8), kLLBank);
     EXPECT_EQ(launch.Arg<dda::common::DdaKernelParams>(9).flag, comm().abortFlagDev);
   }
 
@@ -199,6 +204,9 @@ TEST_F(DdaReduceScatterFabricLLMicrotest, Launch_UnsupportedDatatypeReturnsInval
 }
 
 TEST_F(DdaReduceScatterFabricLLMicrotest, Launch_EachDatatypeLaunchesItsOwnKernel) {
+  comm().ddaScratchBytes = kSimpleBytes;
+  comm().ddaRegionLL.bytes = kLLBytes;
+  comm().ddaRegionLL128.bytes = kLL128Bytes;
   ExpectLaunchOf<float>(RunOne(16, ncclFloat32), Kernel<float, 8>(), 16);
   ExpectLaunchOf<half>(RunOne(16, ncclFloat16), Kernel<half, 8>(), 16);
   ExpectLaunchOf<bf16>(RunOne(16, ncclBfloat16), Kernel<bf16, 8>(), 16);

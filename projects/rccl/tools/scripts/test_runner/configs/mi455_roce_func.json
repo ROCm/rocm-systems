@@ -6374,6 +6374,12 @@
       "enabled": true
     },
     {
+      "name": "DDA Scratch Regions - 8-Rank (gfx1250 per-protocol scratch)",
+      "description": "gfx1250 AllReduce DDA LL after an LL128 call whose payload words equal the LL epoch keeps exact sums: LL and LL128 stage through separate fabric scratch regions, single node",
+      "config": "dda_scratch_regions_mpi_8rank",
+      "enabled": true
+    },
+    {
       "name": "UBR Tests - Multi Node",
       "description": "User Buffer Registration tests on multi-node (requires 2+ nodes)",
       "config": "ubr_multi_node",
