@@ -81,9 +81,7 @@ RUN git clone --filter=blob:none https://github.com/sgl-project/sglang.git /opt/
 
 ARG COMPUTE=
 COPY . /tmp/rocprofiler-compute
-COPY docker/setup-rocprofiler-compute-develop.sh /usr/local/bin/setup-rocprofiler-compute-develop.sh
 RUN mkdir -p /results /models && \
-    chmod +x /usr/local/bin/setup-rocprofiler-compute-develop.sh && \
     if [ -n "${COMPUTE}" ] && [ "${COMPUTE}" != "working-tree" ]; then \
         echo "COMPUTE must be empty or working-tree, got '${COMPUTE}'." >&2; \
         exit 1; \
@@ -113,5 +111,4 @@ RUN mkdir -p /results /models && \
     fi
 
 WORKDIR /opt/sglang-benchmarks
-ENTRYPOINT ["/usr/local/bin/setup-rocprofiler-compute-develop.sh"]
 CMD ["/bin/bash"]
