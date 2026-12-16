@@ -47,6 +47,7 @@
 #include <hip/hip_fp16.h>
 #include <cmath>
 #include <array>
+#include <iterator>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -8343,6 +8344,9 @@ struct RsSymDtype {
   int maxExactSum;
 };
 
+// The final small call checks scratch reuse after the large call.
+constexpr size_t kRsSymCounts[] = {1, 1024, size_t{1} << 16, 1};
+
 const RsSymDtype kRsSymDtypes[] = {
     {ncclFloat32, "f32", 0},
 #ifndef RCCL_TEST_GIN_RS_DEBUG
@@ -8405,16 +8409,10 @@ float rsSymDecode(ncclDataType_t type, const uint8_t* in, bool fp8Fnuz) {
   }
 }
 
-// gfx1250's arch table withdraws symmetric RS below 2 MiB (SPX symMaxR2 = 0, SPX/DPX symMinR2 = 2 MiB),
-// so the symmetric RS tests run there only with the window lifted; the mi455 suites set both vars.
-// Collective: every rank must call it.
-std::string gfx1250SymRsSkipReason(ncclComm_t comm, size_t maxBytes) {
-  const bool gfx1250 = comm->archName != nullptr && std::strstr(comm->archName, "gfx1250") != nullptr;
-  const bool lifted  = rcclParamSymKMinBytes() == 0 && rcclParamSymKMaxBytes() >= static_cast<int64_t>(maxBytes);
-  return mpiCoordinatedSkipReason(gfx1250 && !lifted,
-                                  "Symmetric ReduceScatter is withdrawn on gfx1250 at these sizes; set "
-                                  "RCCL_SYM_K_MIN_BYTES=0 and RCCL_SYM_K_MAX_BYTES=9223372036854775807 in the "
-                                  "launch environment");
+std::string railA2AReduceScatterWindowSkipReason(ncclComm_t comm, size_t maximumBytes) {
+  const auto reason = ginReduceScatterWindowSkipReason(
+      comm->archName, rcclParamSymKMinBytes(), rcclParamSymKMaxBytes(), maximumBytes);
+  return mpiCoordinatedSkipReason(!reason.empty(), reason.c_str());
 }
 
 }  // namespace
@@ -8469,12 +8467,8 @@ void GinMPIDeviceTests::runSymmetricReduceScatter(ncclRedOp_t op) {
   ASSERT_GE(nRanks, 2);
   ASSERT_LE(nRanks, 8);
   const bool fp8Fnuz = rcclFp8DeviceIsFnuz(comm->archName);
-  // The final small call checks scratch reuse after the large call.
-  const std::vector<size_t> counts = {1, 1024, size_t{1} << 16, 1};
-  const size_t maximumBytes = *std::max_element(counts.begin(), counts.end()) * nRanks * sizeof(float);
-  const auto windowReason = ginReduceScatterWindowSkipReason(
-      comm->archName, rcclParamSymKMinBytes(), rcclParamSymKMaxBytes(), maximumBytes);
-  if (auto reason = mpiCoordinatedSkipReason(!windowReason.empty(), windowReason.c_str()); !reason.empty())
+  const size_t maxCount = *std::max_element(std::begin(kRsSymCounts), std::end(kRsSymCounts));
+  if (auto reason = railA2AReduceScatterWindowSkipReason(comm, maxCount * nRanks * sizeof(float)); !reason.empty())
     GTEST_SKIP() << reason;
 
   for (const RsSymDtype& dt : kRsSymDtypes) {
@@ -8491,7 +8485,7 @@ void GinMPIDeviceTests::runSymmetricReduceScatter(ncclRedOp_t op) {
       return period == 0 ? static_cast<double>(j + source)
                          : static_cast<double>((j / (source + 1) + source) % period);
     };
-    for (size_t count : counts) {
+    for (size_t count : kRsSymCounts) {
       SCOPED_TRACE(::testing::Message() << "dtype=" << dt.name << " count=" << count << " op=" << op);
       const size_t sendElems = count * static_cast<size_t>(nRanks);
       const size_t sendBytes = sendElems * eltSize;
@@ -8593,8 +8587,9 @@ class GinMPIDeviceProfiledTests : public GinMPIDeviceTests {
     const std::string reason = recorder_.NotLoadedOnAnyRank();
     ASSERT_MPI_EQ(std::string{}, reason);
     const int lsaRanks = ncclTeamLsa(getActiveCommunicator()).nRanks;
-    const size_t expectedCalls = 4 * std::count_if(std::begin(kRsSymDtypes), std::end(kRsSymDtypes),
-        [&](const RsSymDtype& dtype) { return rsSymDtypeSupported(dtype.type, op, lsaRanks); });
+    const size_t expectedCalls = std::size(kRsSymCounts) *
+        std::count_if(std::begin(kRsSymDtypes), std::end(kRsSymDtypes),
+            [&](const RsSymDtype& dtype) { return rsSymDtypeSupported(dtype.type, op, lsaRanks); });
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     size_t recordedCalls = 0;
     bool drained = false;
@@ -8680,7 +8675,7 @@ TEST_F(GinMPIDeviceTests, ReduceScatter_RailA2AChunkRemainder) {
   // Full chunks plus a remainder; 2065 and 7145 also leave a non-16-byte tail.
   const std::vector<size_t> counts = {2 * kMaxChunkElts + 1000, kMaxChunkElts + 17, 3 * kMaxChunkElts + 1001};
   const size_t maxCount = *std::max_element(counts.begin(), counts.end());
-  if (auto reason = gfx1250SymRsSkipReason(comm, maxCount * nRanks * sizeof(float)); !reason.empty())
+  if (auto reason = railA2AReduceScatterWindowSkipReason(comm, maxCount * nRanks * sizeof(float)); !reason.empty())
     GTEST_SKIP() << reason;
   constexpr size_t kGuardElems = 64;
   constexpr float kGuard = -7777.0f;
