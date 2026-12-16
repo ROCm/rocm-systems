@@ -727,6 +727,61 @@ def _mark_safe_git_dir(path: Path) -> None:
     )
 
 
+# libamd_smi links addc-base, which is C++20 and uses <span>; GCC 10 is the first
+# release whose libstdc++ has it.
+CXX20_MIN_GCC = 10
+
+
+def default_gcc_major() -> Optional[int]:
+    """Major version of the GCC that `c++` (or $CXX) runs; None for clang or no compiler."""
+    cxx = os.environ.get("CXX") or "c++"
+    try:
+        out = subprocess.run(
+            [cxx, "-dM", "-E", "-x", "c++", "-"],
+            input="",
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    macros = {}
+    for line in out.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[0] == "#define":
+            macros[parts[1]] = parts[2]
+    if "__clang__" in macros or "__GNUC__" not in macros:
+        return None
+    return int(macros["__GNUC__"])
+
+
+def cxx20_compiler_env(cfg: "RunnerConfig") -> dict:
+    """Environment that selects a C++20-capable GCC where the image's default is older.
+
+    Ubuntu 20.04 defaults to GCC 9, whose libstdc++ has no <span>; the g++-10 package
+    in focal-updates does. Its libstdc++ runtime is the one focal already ships, so
+    the built package needs no new runtime dependency.
+    """
+    if cfg.package_manager != "apt":
+        return {}
+    major = default_gcc_major()
+    if major is None or major >= CXX20_MIN_GCC:
+        return {}
+    print(f"Default GCC is {major}; selecting g++-{CXX20_MIN_GCC} for addc-base (C++20)")
+    if cfg.refresh_apt:
+        run_command(
+            ["apt-get", "update"], name="apt-update-gxx", retries=cfg.retries, log_dir=cfg.log_dir
+        )
+    run_command(
+        ["apt-get", "install", "-y", "--no-install-recommends", f"g++-{CXX20_MIN_GCC}"],
+        name="apt-install-gxx",
+        retries=cfg.retries,
+        log_dir=cfg.log_dir,
+    )
+    return {"CC": f"gcc-{CXX20_MIN_GCC}", "CXX": f"g++-{CXX20_MIN_GCC}"}
+
+
 def build_amdsmi(cfg: "RunnerConfig") -> None:
     if cfg.build_dir.exists():
         shutil.rmtree(cfg.build_dir)
@@ -747,6 +802,8 @@ def build_amdsmi(cfg: "RunnerConfig") -> None:
     if cfg.qa_rpaths:
         env["QA_RPATHS"] = str(0x0010 | 0x0002)
         print(f"QA_RPATHS set to {env['QA_RPATHS']}")
+
+    env.update(cxx20_compiler_env(cfg))
 
     cmake_args = ["cmake", str(cfg.project_dir), "-DBUILD_TESTS=ON", "-DENABLE_ESMI_LIB=ON"]
     run_command(

@@ -127,7 +127,8 @@ To build the AMD SMI library, the following components are required. Note that t
 during development; earlier versions are not guaranteed to work.
 
 * CMake (v3.20.0 or later) -- `python3 -m pip install cmake`
-* g++ (v5.4.0 or later)
+* g++ (v10.0.0 or later) -- the bundled addc-base decoder is C++20 and needs `<span>`; on Ubuntu 20.04 install
+  `g++-10` and build with `CC=gcc-10 CXX=g++-10`
 * libdrm-dev (for Ubuntu and Debian)
 * libssl-dev (for Ubuntu and Debian)
 * libdrm-devel (for RPM-based distributions)
