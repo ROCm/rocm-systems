@@ -66,10 +66,10 @@ void gfx1250_mixed_kernel(uint64_t controls, uint32_t *const *d, const uint32_t 
   for (int row = 0; row < M; ++row) {
     for (int col = 0; col < 16; ++col) {
       uint32_t initial = c[8 * (row / 16) + row % 8][col + 16 * (row % 16 / 8)];
-      if (controls & RJ_ARITH_WMMA_MIXED_ABS_C) {
+      if (controls & RJ_INTERNAL_ARITH_WMMA_MIXED_ABS_C) {
         initial &= 0x7fffffffU;
       }
-      if (controls & RJ_ARITH_WMMA_MIXED_NEG_C) {
+      if (controls & RJ_INTERNAL_ARITH_WMMA_MIXED_NEG_C) {
         initial ^= 0x80000000U;
       }
       result[row][col] = as_float(initial);

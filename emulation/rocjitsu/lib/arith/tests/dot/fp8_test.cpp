@@ -27,16 +27,16 @@ using namespace rocjitsu::arith::test;
 // could pass. Perturb one source lane at a time on operands whose lanes and
 // byte slots all differ, and require every other lane to stay bit-identical.
 template <int Lanes, bool Bf8A, bool Bf8B, typename Call> void check_fp8_dot_simd(Call call) {
-  constexpr uint32_t modifiers = RJ_ARITH_DOT_ABS_C | RJ_ARITH_DOT_NEG_C | RJ_ARITH_DOT_LO_A_HIGH |
-                                 RJ_ARITH_DOT_LO_B_HIGH | RJ_ARITH_DOT_HI_A_LOW |
-                                 RJ_ARITH_DOT_HI_B_LOW;
+  constexpr uint32_t modifiers = RJ_INTERNAL_ARITH_DOT_ABS_C | RJ_INTERNAL_ARITH_DOT_NEG_C |
+                                 RJ_INTERNAL_ARITH_DOT_LO_A_HIGH | RJ_INTERNAL_ARITH_DOT_LO_B_HIGH |
+                                 RJ_INTERNAL_ARITH_DOT_HI_A_LOW | RJ_INTERNAL_ARITH_DOT_HI_B_LOW;
   const std::vector<uint64_t> flag_cases = dot_instruction_flag_cases(modifiers);
   int sample = 0;
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : semantics_modes()) {
       for (uint64_t instruction_flags : flag_cases) {
         // Skip the DPP cases: routed sources deliberately cross lanes.
-        if (instruction_flags & (RJ_ARITH_DPP8 | RJ_ARITH_DPP16)) {
+        if (instruction_flags & (RJ_INTERNAL_ARITH_DPP8 | RJ_INTERNAL_ARITH_DPP16)) {
           continue;
         }
         ++sample;
@@ -47,17 +47,17 @@ template <int Lanes, bool Bf8A, bool Bf8B, typename Call> void check_fp8_dot_sim
             input, exec_mask,
             [&](Registers<4, Lanes> &r, WaveMask<Lanes> mask) {
               ASSERT_EQ(
-                  call(cpu | semantics, mask, instruction_flags, r.v + 3, r.v, r.v + 1, r.v + 2),
-                  RJ_ARITH_SUCCESS);
+                  call(cpu | semantics, mask, instruction_flags, r.v[3], r.v[0], r.v[1], r.v[2]),
+                  RJ_INTERNAL_ARITH_SUCCESS);
             },
             3);
         // Isolate every lane; irregular EXEC coverage is checked separately above.
         expect_lane_isolation(
             input,
             [&](Registers<4, Lanes> &r) {
-              ASSERT_EQ(call(cpu | semantics, ~WaveMask<Lanes>(0), instruction_flags, r.v + 3, r.v,
-                             r.v + 1, r.v + 2),
-                        RJ_ARITH_SUCCESS);
+              ASSERT_EQ(call(cpu | semantics, ~WaveMask<Lanes>(0), instruction_flags, r.v[3],
+                             r.v[0], r.v[1], r.v[2]),
+                        RJ_INTERNAL_ARITH_SUCCESS);
             },
             {0, 1, 2}, /*destination=*/3, /*destination_count=*/1);
       }
@@ -78,7 +78,7 @@ template <int Lanes, bool Bf8A, bool Bf8B, typename Call> void check_fp8_dot(Cal
       Bf8A ? (Bf8B ? 0xcc743e9bU : 0xc5184000U) : (Bf8B ? 0xffc00a3dU : 0xccb0092bU);
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : semantics_modes()) {
-      if (semantics == RJ_ARITH_SEMANTICS_LOOSE) {
+      if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE) {
         continue;
       }
       Registers<4, Lanes> r;
@@ -87,8 +87,8 @@ template <int Lanes, bool Bf8A, bool Bf8B, typename Call> void check_fp8_dot(Cal
         r.v[1][lane] = b;
         r.v[2][lane] = c;
       }
-      ASSERT_EQ(call(cpu | semantics, ~WaveMask<Lanes>(0), 0, r.v + 2, r.v, r.v + 1, r.v + 2),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(call(cpu | semantics, ~WaveMask<Lanes>(0), 0, r.v[2], r.v[0], r.v[1], r.v[2]),
+                RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < Lanes; ++lane) {
         EXPECT_EQ(r.v[2][lane], expected);
       }
@@ -100,10 +100,10 @@ template <int Lanes, bool Bf8A, bool Bf8B, typename Call> void check_fp8_dot(Cal
     // fraction bits, so random lanes never produce an infinite C for resolve().
     for (uint64_t cpu : supported_cpu_levels()) {
       for (uint64_t semantics : semantics_modes()) {
-        if (semantics == RJ_ARITH_SEMANTICS_LOOSE) {
+        if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE) {
           continue;
         }
-        for (uint64_t modifier : {uint64_t(0), uint64_t(RJ_ARITH_DOT_NEG_C)}) {
+        for (uint64_t modifier : {uint64_t(0), uint64_t(RJ_INTERNAL_ARITH_DOT_NEG_C)}) {
           Registers<4, Lanes> r;
           for (int lane = 0; lane < Lanes; ++lane) {
             r.v[0][lane] = 0x0000003cU;
@@ -113,8 +113,8 @@ template <int Lanes, bool Bf8A, bool Bf8B, typename Call> void check_fp8_dot(Cal
           }
           SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << modifier);
           ASSERT_EQ(
-              call(cpu | semantics, ~WaveMask<Lanes>(0), modifier, r.v + 3, r.v, r.v + 1, r.v + 2),
-              RJ_ARITH_SUCCESS);
+              call(cpu | semantics, ~WaveMask<Lanes>(0), modifier, r.v[3], r.v[0], r.v[1], r.v[2]),
+              RJ_INTERNAL_ARITH_SUCCESS);
           const uint32_t want = modifier ? 0xffc00a3dU : 0x7f800000U;
           for (int lane = 0; lane < Lanes; ++lane) {
             EXPECT_EQ(r.v[3][lane], want) << lane;
@@ -136,8 +136,8 @@ template <int Lanes, bool Bf8A, bool Bf8B, typename Call> void check_fp8_dot(Cal
         r.v[1][lane] = tiny_a ? (Bf8B ? 0x3cU : 0x38U) : 1U;
         r.v[2][lane] = 0;
       }
-      ASSERT_EQ(call(cpu | semantics, ~WaveMask<Lanes>(0), 0, r.v + 3, r.v, r.v + 1, r.v + 2),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(call(cpu | semantics, ~WaveMask<Lanes>(0), 0, r.v[3], r.v[0], r.v[1], r.v[2]),
+                RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < Lanes; ++lane) {
         // E4M3FN: 2^-9; E5M2: 2^-16. Alternate the subnormal operand and sign.
         uint32_t expected = (lane & 1 ? Bf8A : Bf8B) ? 0x37800000U : 0x3b000000U;
@@ -184,14 +184,14 @@ template <int Lanes, bool Bf8A, bool Bf8B, typename Call> void check_fp8_dot(Cal
       call, input,
       [](uint32_t actual, uint32_t a, uint32_t b, uint32_t c, uint32_t, uint64_t,
          uint32_t instruction_flags) {
-        a = ((a >> (instruction_flags & RJ_ARITH_DOT_LO_A_HIGH ? 16 : 0)) & 0xffffU) |
-            ((a >> (instruction_flags & RJ_ARITH_DOT_HI_A_LOW ? 0 : 16)) << 16);
-        b = ((b >> (instruction_flags & RJ_ARITH_DOT_LO_B_HIGH ? 16 : 0)) & 0xffffU) |
-            ((b >> (instruction_flags & RJ_ARITH_DOT_HI_B_LOW ? 0 : 16)) << 16);
-        if (instruction_flags & RJ_ARITH_DOT_ABS_C) {
+        a = ((a >> (instruction_flags & RJ_INTERNAL_ARITH_DOT_LO_A_HIGH ? 16 : 0)) & 0xffffU) |
+            ((a >> (instruction_flags & RJ_INTERNAL_ARITH_DOT_HI_A_LOW ? 0 : 16)) << 16);
+        b = ((b >> (instruction_flags & RJ_INTERNAL_ARITH_DOT_LO_B_HIGH ? 16 : 0)) & 0xffffU) |
+            ((b >> (instruction_flags & RJ_INTERNAL_ARITH_DOT_HI_B_LOW ? 0 : 16)) << 16);
+        if (instruction_flags & RJ_INTERNAL_ARITH_DOT_ABS_C) {
           c &= 0x7fffffffU;
         }
-        if (instruction_flags & RJ_ARITH_DOT_NEG_C) {
+        if (instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_C) {
           c ^= 0x80000000U;
         }
         double sum = std::bit_cast<float>(c);
@@ -203,17 +203,20 @@ template <int Lanes, bool Bf8A, bool Bf8B, typename Call> void check_fp8_dot(Cal
                   std::bit_cast<float>(fp8_conversion_reference(Bf8B, uint8_t(b >> (8 * byte)))));
         }
         // Inherited bounded-factor DOT4 tolerance, also checked by this sample.
-        expect_f32(actual, float(sum), RJ_ARITH_SEMANTICS_LOOSE, /*atol=*/4e-6, /*rtol=*/2e-7);
+        expect_f32(actual, float(sum), RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, /*atol=*/4e-6,
+                   /*rtol=*/2e-7);
       },
-      RJ_ARITH_DOT_ABS_C | RJ_ARITH_DOT_NEG_C | RJ_ARITH_DOT_LO_A_HIGH | RJ_ARITH_DOT_LO_B_HIGH |
-          RJ_ARITH_DOT_HI_A_LOW | RJ_ARITH_DOT_HI_B_LOW,
+      RJ_INTERNAL_ARITH_DOT_ABS_C | RJ_INTERNAL_ARITH_DOT_NEG_C | RJ_INTERNAL_ARITH_DOT_LO_A_HIGH |
+          RJ_INTERNAL_ARITH_DOT_LO_B_HIGH | RJ_INTERNAL_ARITH_DOT_HI_A_LOW |
+          RJ_INTERNAL_ARITH_DOT_HI_B_LOW,
       true);
 }
 
 // Every modifier the DOT4 entry points accept.
-constexpr uint32_t fp8_dot_modifiers = RJ_ARITH_DOT_ABS_C | RJ_ARITH_DOT_NEG_C |
-                                       RJ_ARITH_DOT_LO_A_HIGH | RJ_ARITH_DOT_LO_B_HIGH |
-                                       RJ_ARITH_DOT_HI_A_LOW | RJ_ARITH_DOT_HI_B_LOW;
+constexpr uint32_t fp8_dot_modifiers =
+    RJ_INTERNAL_ARITH_DOT_ABS_C | RJ_INTERNAL_ARITH_DOT_NEG_C | RJ_INTERNAL_ARITH_DOT_LO_A_HIGH |
+    RJ_INTERNAL_ARITH_DOT_LO_B_HIGH | RJ_INTERNAL_ARITH_DOT_HI_A_LOW |
+    RJ_INTERNAL_ARITH_DOT_HI_B_LOW;
 
 // Differential coverage of the exact SIMD kernels against the unchanged
 // inherited scalar model; the captured witnesses above remain the oracle.
@@ -238,19 +241,19 @@ template <int Lanes, typename Call> void check_fp8_dot_exact_simd(Call call) {
     }
     auto exec_mask = exec_mask_for_case<Lanes>(scenario % 5);
     int aliasing_offset = scenario % 4;
-    uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+    uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
     auto reference = input;
     ASSERT_EQ((invoke_dot<false, false>(call, flags, exec_mask, instruction_flags,
-                                        reference.v + aliasing_offset, reference.v, reference.v + 1,
-                                        reference.v + 2, nullptr)),
-              RJ_ARITH_SUCCESS);
+                                        reference.v[aliasing_offset], reference.v[0],
+                                        reference.v[1], reference.v[2], nullptr)),
+              RJ_INTERNAL_ARITH_SUCCESS);
     for (uint64_t cpu : cpus) {
       auto actual = input;
       SCOPED_TRACE(::testing::Message() << scenario << '/' << cpu);
       ASSERT_EQ((invoke_dot<false, false>(call, cpu | flags, exec_mask, instruction_flags,
-                                          actual.v + aliasing_offset, actual.v, actual.v + 1,
-                                          actual.v + 2, nullptr)),
-                RJ_ARITH_SUCCESS);
+                                          actual.v[aliasing_offset], actual.v[0], actual.v[1],
+                                          actual.v[2], nullptr)),
+                RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < Lanes; ++lane) {
         ASSERT_EQ(actual.v[aliasing_offset][lane], reference.v[aliasing_offset][lane]) << lane;
       }
@@ -263,48 +266,48 @@ template <int Lanes, typename Call> void check_fp8_dot_exact_simd(Call call) {
 
 // Check FP8/BF8 dot arithmetic, modifiers, and aliasing.
 TEST(Dot4F32Fp8Fp8W32, Arithmetic) {
-  check_fp8_dot<32, false, false>(rj_arith_v_dot4_f32_fp8_fp8_w32);
-  check_fp8_dot_exact_simd<32>(rj_arith_v_dot4_f32_fp8_fp8_w32);
+  check_fp8_dot<32, false, false>(rj_internal_arith_v_dot4_f32_fp8_fp8_w32);
+  check_fp8_dot_exact_simd<32>(rj_internal_arith_v_dot4_f32_fp8_fp8_w32);
 }
 
 // Check FP8/BF8 dot arithmetic, modifiers, and aliasing.
 TEST(Dot4F32Fp8Bf8W32, Arithmetic) {
-  check_fp8_dot<32, false, true>(rj_arith_v_dot4_f32_fp8_bf8_w32);
-  check_fp8_dot_exact_simd<32>(rj_arith_v_dot4_f32_fp8_bf8_w32);
+  check_fp8_dot<32, false, true>(rj_internal_arith_v_dot4_f32_fp8_bf8_w32);
+  check_fp8_dot_exact_simd<32>(rj_internal_arith_v_dot4_f32_fp8_bf8_w32);
 }
 
 // Check FP8/BF8 dot arithmetic, modifiers, and aliasing.
 TEST(Dot4F32Bf8Fp8W32, Arithmetic) {
-  check_fp8_dot<32, true, false>(rj_arith_v_dot4_f32_bf8_fp8_w32);
-  check_fp8_dot_exact_simd<32>(rj_arith_v_dot4_f32_bf8_fp8_w32);
+  check_fp8_dot<32, true, false>(rj_internal_arith_v_dot4_f32_bf8_fp8_w32);
+  check_fp8_dot_exact_simd<32>(rj_internal_arith_v_dot4_f32_bf8_fp8_w32);
 }
 
 // Check FP8/BF8 dot arithmetic, modifiers, and aliasing.
 TEST(Dot4F32Bf8Bf8W32, Arithmetic) {
-  check_fp8_dot<32, true, true>(rj_arith_v_dot4_f32_bf8_bf8_w32);
-  check_fp8_dot_exact_simd<32>(rj_arith_v_dot4_f32_bf8_bf8_w32);
+  check_fp8_dot<32, true, true>(rj_internal_arith_v_dot4_f32_bf8_bf8_w32);
+  check_fp8_dot_exact_simd<32>(rj_internal_arith_v_dot4_f32_bf8_bf8_w32);
 }
 
 // Check FP8/BF8 dot arithmetic, modifiers, and aliasing.
 TEST(Dot4F32Fp8Fp8W64, Arithmetic) {
-  check_fp8_dot<64, false, false>(rj_arith_v_dot4_f32_fp8_fp8_w64);
-  check_fp8_dot_exact_simd<64>(rj_arith_v_dot4_f32_fp8_fp8_w64);
+  check_fp8_dot<64, false, false>(rj_internal_arith_v_dot4_f32_fp8_fp8_w64);
+  check_fp8_dot_exact_simd<64>(rj_internal_arith_v_dot4_f32_fp8_fp8_w64);
 }
 
 // Check FP8/BF8 dot arithmetic, modifiers, and aliasing.
 TEST(Dot4F32Fp8Bf8W64, Arithmetic) {
-  check_fp8_dot<64, false, true>(rj_arith_v_dot4_f32_fp8_bf8_w64);
-  check_fp8_dot_exact_simd<64>(rj_arith_v_dot4_f32_fp8_bf8_w64);
+  check_fp8_dot<64, false, true>(rj_internal_arith_v_dot4_f32_fp8_bf8_w64);
+  check_fp8_dot_exact_simd<64>(rj_internal_arith_v_dot4_f32_fp8_bf8_w64);
 }
 
 // Check FP8/BF8 dot arithmetic, modifiers, and aliasing.
 TEST(Dot4F32Bf8Fp8W64, Arithmetic) {
-  check_fp8_dot<64, true, false>(rj_arith_v_dot4_f32_bf8_fp8_w64);
-  check_fp8_dot_exact_simd<64>(rj_arith_v_dot4_f32_bf8_fp8_w64);
+  check_fp8_dot<64, true, false>(rj_internal_arith_v_dot4_f32_bf8_fp8_w64);
+  check_fp8_dot_exact_simd<64>(rj_internal_arith_v_dot4_f32_bf8_fp8_w64);
 }
 
 // Check FP8/BF8 dot arithmetic, modifiers, and aliasing.
 TEST(Dot4F32Bf8Bf8W64, Arithmetic) {
-  check_fp8_dot<64, true, true>(rj_arith_v_dot4_f32_bf8_bf8_w64);
-  check_fp8_dot_exact_simd<64>(rj_arith_v_dot4_f32_bf8_bf8_w64);
+  check_fp8_dot<64, true, true>(rj_internal_arith_v_dot4_f32_bf8_bf8_w64);
+  check_fp8_dot_exact_simd<64>(rj_internal_arith_v_dot4_f32_bf8_bf8_w64);
 }

@@ -40,8 +40,8 @@ inline void lane_addresses_u32(uint64_t cpu_flags, std::span<const uint32_t> off
                                uint32_t wf_size, uint64_t bias, uint64_t *out) {
   assert(offsets.size() >= wf_size);
   assert(wf_size <= 64);
-  rj_array_lane_addresses_u32(cpu_flags, out, offsets.data(), static_cast<int>(wf_size), exec,
-                              bias);
+  rj_internal_array_lane_addresses_u32(cpu_flags, out, offsets.data(), static_cast<int>(wf_size),
+                                       exec, bias);
 }
 
 /// @brief out[l] = bias + int32(offsets[l]) * scale for lanes in @p exec; inactive lanes kept.
@@ -51,8 +51,8 @@ inline void lane_addresses_s32(uint64_t cpu_flags, std::span<const uint32_t> off
   assert(offsets.size() >= wf_size);
   assert(wf_size <= 64);
   assert(scale <= INT32_MAX);
-  rj_array_lane_addresses_s32(cpu_flags, out, offsets.data(), static_cast<int>(wf_size), exec, bias,
-                              scale);
+  rj_internal_array_lane_addresses_s32(cpu_flags, out, offsets.data(), static_cast<int>(wf_size),
+                                       exec, bias, scale);
 }
 
 /// @brief out[l] = bias + (hi[l] << 32 | lo[l]) for lanes in @p exec; inactive lanes kept.
@@ -61,8 +61,8 @@ inline void lane_addresses_u64(uint64_t cpu_flags, std::span<const uint32_t> lo,
                                uint64_t bias, uint64_t *out) {
   assert(lo.size() >= wf_size && hi.size() >= wf_size);
   assert(wf_size <= 64);
-  rj_array_lane_addresses_u64(cpu_flags, out, lo.data(), hi.data(), static_cast<int>(wf_size), exec,
-                              bias);
+  rj_internal_array_lane_addresses_u64(cpu_flags, out, lo.data(), hi.data(),
+                                       static_cast<int>(wf_size), exec, bias);
 }
 
 /// @brief Lanes of @p lanes whose (address & keep) - base, modulo 2^64, is below 2^32.
@@ -72,8 +72,8 @@ inline void lane_addresses_u64(uint64_t cpu_flags, std::span<const uint32_t> lo,
 inline uint64_t lanes_in_window(uint64_t cpu_flags, const uint64_t *addresses, uint64_t lanes,
                                 uint32_t wf_size, uint64_t keep, uint64_t base) {
   assert(wf_size <= 64);
-  return rj_array_lanes_in_window_u64(cpu_flags, addresses, static_cast<int>(wf_size), lanes, keep,
-                                      base);
+  return rj_internal_array_lanes_in_window_u64(cpu_flags, addresses, static_cast<int>(wf_size),
+                                               lanes, keep, base);
 }
 
 } // namespace addr_calc

@@ -19,12 +19,12 @@ TEST(DualGfx1150, Dx9PostRoundFlushing) {
       {0x80000000, 0x7f800123, {0, 0, 0, 0}},
       {0x7f800123, 0x3f800000, {0x7fc00123, 0x7fc00123, 0x7fc00123, 0x7fc00123}},
   };
-  for (uint64_t semantics :
-       {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+  for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                             RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
     uint32_t status = 0x100;
-    EXPECT_EQ(rj_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150(semantics, 0, 0, nullptr, nullptr,
-                                                           nullptr, &status),
-              RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+    EXPECT_EQ(rj_internal_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150(semantics, 0, 0, nullptr,
+                                                                    nullptr, nullptr, &status),
+              RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
     EXPECT_EQ(status, 0x100U);
   }
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
@@ -39,11 +39,12 @@ TEST(DualGfx1150, Dx9PostRoundFlushing) {
             }
             auto before = input;
             uint32_t status = 0x100;
-            ASSERT_EQ(rj_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150(
-                          cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
-                              RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | (uint64_t(rounding) << 24),
-                          exec_mask, 0, input.v + aliasing_offset, input.v, input.v + 1, &status),
-                      RJ_ARITH_SUCCESS);
+            ASSERT_EQ(rj_internal_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150(
+                          cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
+                              RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                              (uint64_t(rounding) << 24),
+                          exec_mask, 0, input.v[aliasing_offset], input.v[0], input.v[1], &status),
+                      RJ_INTERNAL_ARITH_SUCCESS);
             for (int lane = 0; lane < 32; ++lane) {
               EXPECT_EQ(input.v[aliasing_offset][lane], (exec_mask & (1U << lane))
                                                             ? test.expected[rounding]
@@ -71,10 +72,11 @@ TEST(DualGfx1150, LooseDx9OutputFlushing) {
       for (int aliasing_offset : {0, 1, 3}) {
         auto actual = input;
         uint32_t status = 0x100;
-        ASSERT_EQ(rj_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150(
-                      cpu | RJ_ARITH_SEMANTICS_LOOSE | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                      exec_mask, 0, actual.v + aliasing_offset, actual.v, actual.v + 1, &status),
-                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(rj_internal_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150(
+                      cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE |
+                          RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                      exec_mask, 0, actual.v[aliasing_offset], actual.v[0], actual.v[1], &status),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 32; ++lane) {
           EXPECT_EQ(actual.v[aliasing_offset][lane],
                     (exec_mask & (1U << lane))

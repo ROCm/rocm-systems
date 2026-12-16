@@ -108,3 +108,40 @@ function(hipfile_add_gcc_sanitizers target)
 
     set_target_properties(${target} PROPERTIES LINKER_LANGUAGE CXX)
 endfunction()
+
+# Sets out_var to the ENVIRONMENT_MODIFICATION entries that give a test the
+# sanitizer runtime options for this build, or to an empty list when no
+# sanitizer is on. The suppression files cover the ROCm runtime.
+#
+# Each entry puts these options ahead of any that are already in the
+# environment, so a user's own options are kept, and win where both set the
+# same option. The sanitizers skip empty options, so the trailing ':' is
+# harmless when the variable isn't set. The suppression file paths are
+# quoted in case they contain a space or ':', which separate options.
+function(hipfile_get_sanitizer_test_environment out_var)
+    set(environment)
+    if(HIPFILE_USE_SANITIZERS)
+        list(APPEND environment
+            "ASAN_OPTIONS=string_prepend:check_initialization_order=1:strict_init_order=1:"
+            "LSAN_OPTIONS=string_prepend:suppressions=\"${CMAKE_CURRENT_FUNCTION_LIST_DIR}/lsan-suppressions.supp\":"
+            "UBSAN_OPTIONS=string_prepend:print_stacktrace=1:"
+        )
+    endif()
+    if(HIPFILE_USE_THREAD_SANITIZER)
+        list(APPEND environment
+            "TSAN_OPTIONS=string_prepend:suppressions=\"${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tsan-suppressions.supp\":second_deadlock_stack=1:"
+        )
+    endif()
+    set(${out_var} "${environment}" PARENT_SCOPE)
+endfunction()
+
+# Gives each test named in the arguments the sanitizer runtime options for
+# this build. Call it for every test registered with add_test() that runs a
+# hipFile program. hipfile_gtest_discover_tests() does this for the
+# GoogleTest cases.
+function(hipfile_set_sanitizer_test_environment)
+    hipfile_get_sanitizer_test_environment(environment)
+    if(environment)
+        set_property(TEST ${ARGN} APPEND PROPERTY ENVIRONMENT_MODIFICATION ${environment})
+    endif()
+endfunction()

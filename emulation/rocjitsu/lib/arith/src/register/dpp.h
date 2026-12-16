@@ -52,24 +52,26 @@ namespace RJ_ARITH_IMPL_NAMESPACE {
 
 // Restrict a Wave64 DPP16 row mask to one 32-lane half-wave (half is 0 or 1).
 inline uint64_t dpp_half_wave_instruction_flags(uint64_t instruction_flags, int half) {
-  if (!(instruction_flags & RJ_ARITH_DPP16)) {
+  if (!(instruction_flags & RJ_INTERNAL_ARITH_DPP16)) {
     return instruction_flags;
   }
-  uint64_t rows = (instruction_flags & RJ_ARITH_DPP_ROW_MASK) >> RJ_ARITH_DPP_ROW_SHIFT;
-  return (instruction_flags & ~RJ_ARITH_DPP_ROW_MASK) |
-         (((rows >> (half * 2)) & 3) << RJ_ARITH_DPP_ROW_SHIFT);
+  uint64_t rows =
+      (instruction_flags & RJ_INTERNAL_ARITH_DPP_ROW_MASK) >> RJ_INTERNAL_ARITH_DPP_ROW_SHIFT;
+  return (instruction_flags & ~RJ_INTERNAL_ARITH_DPP_ROW_MASK) |
+         (((rows >> (half * 2)) & 3) << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT);
 }
 
 // Applies DPP to one 32-bit source VGPR, then executes vector-only arithmetic.
 // Only the CPU field of flags selects routing; FP policy belongs to execute.
 // execute(exec_mask, source_a) must validate flags before touching operands, leave all
-// state unchanged for zero EXEC, and support a temporary source pointer array.
+// state unchanged for zero EXEC, and support a temporary lane buffer.
 // The zero-EXEC call validates the instruction's own flags before source access.
 template <typename Execute>
-int execute_dpp(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                const uint32_t *const *a, Execute execute) {
-  if (!(instruction_flags & (RJ_ARITH_DPP8 | RJ_ARITH_DPP16)) || !valid_dpp(instruction_flags)) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+int execute_dpp(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, const uint32_t *a,
+                Execute execute) {
+  if (!(instruction_flags & (RJ_INTERNAL_ARITH_DPP8 | RJ_INTERNAL_ARITH_DPP16)) ||
+      !valid_dpp(instruction_flags)) {
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
 
   // Validate the underlying operation before routing can read operands or change outputs.
@@ -77,41 +79,41 @@ int execute_dpp(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
   if (error || !exec_mask) {
     return error;
   }
-  if ((instruction_flags & RJ_ARITH_DPP16) && (!(instruction_flags & RJ_ARITH_DPP_ROW_MASK) ||
-                                               !(instruction_flags & RJ_ARITH_DPP_BANK_MASK))) {
-    return RJ_ARITH_SUCCESS;
+  if ((instruction_flags & RJ_INTERNAL_ARITH_DPP16) &&
+      (!(instruction_flags & RJ_INTERNAL_ARITH_DPP_ROW_MASK) ||
+       !(instruction_flags & RJ_INTERNAL_ARITH_DPP_BANK_MASK))) {
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
   uint32_t permuted[32];
-  const uint32_t *source = permuted;
-  if (instruction_flags & RJ_ARITH_DPP8) {
-    dpp8_source(flags, exec_mask, instruction_flags, permuted, a[0]);
+  if (instruction_flags & RJ_INTERNAL_ARITH_DPP8) {
+    dpp8_source(flags, exec_mask, instruction_flags, permuted, a);
   } else {
-    exec_mask = dpp16_source(flags, exec_mask, instruction_flags, permuted, a[0]);
+    exec_mask = dpp16_source(flags, exec_mask, instruction_flags, permuted, a);
   }
-  return execute(exec_mask, &source);
+  return execute(exec_mask, permuted);
 }
 
 // A reporting instruction must classify the very same routed source words and
 // destination lanes used for its numeric result. Snapshot both halves before
 // handing control to an arbitrary aliased Wave32/Wave64 arithmetic operation.
 template <typename Mask, typename Execute>
-int execute_routed_wave(uint64_t flags, Mask exec, uint64_t descriptor, const uint32_t *const *a,
+int execute_routed_wave(uint64_t flags, Mask exec, uint64_t descriptor, const uint32_t *a,
                         uint32_t *status, Execute execute) {
   if (!valid_dpp(descriptor)) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   if (int error = execute(Mask{0}, nullptr)) {
     return error;
   }
   if (!exec) {
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
   if (reports_fp_status(flags) && !status) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  if ((descriptor & RJ_ARITH_DPP16) &&
-      (!(descriptor & RJ_ARITH_DPP_ROW_MASK) || !(descriptor & RJ_ARITH_DPP_BANK_MASK))) {
-    return RJ_ARITH_SUCCESS;
+  if ((descriptor & RJ_INTERNAL_ARITH_DPP16) && (!(descriptor & RJ_INTERNAL_ARITH_DPP_ROW_MASK) ||
+                                                 !(descriptor & RJ_INTERNAL_ARITH_DPP_BANK_MASK))) {
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
   uint32_t routed[sizeof(Mask) * 8]{};
   Mask writes = 0;
@@ -121,16 +123,15 @@ int execute_routed_wave(uint64_t flags, Mask exec, uint64_t descriptor, const ui
     if (!lanes) {
       continue;
     }
-    if (descriptor & RJ_ARITH_DPP8) {
-      dpp8_source(flags, lanes, descriptor, routed + offset, a[0] + offset);
+    if (descriptor & RJ_INTERNAL_ARITH_DPP8) {
+      dpp8_source(flags, lanes, descriptor, routed + offset, a + offset);
     } else {
       lanes = dpp16_source(flags, lanes, dpp_half_wave_instruction_flags(descriptor, half),
-                           routed + offset, a[0] + offset);
+                           routed + offset, a + offset);
     }
     writes |= Mask(lanes) << offset;
   }
-  const uint32_t *source = routed;
-  return execute(writes, &source);
+  return execute(writes, routed);
 }
 
 } // namespace RJ_ARITH_IMPL_NAMESPACE

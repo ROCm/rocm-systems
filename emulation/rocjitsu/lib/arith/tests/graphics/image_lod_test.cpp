@@ -12,7 +12,7 @@
 namespace {
 TEST(ImageGetLod, Arithmetic) {
   struct Case {
-    rj_arith_image_gradients gradients;
+    rj_internal_arith_image_gradients gradients;
     uint32_t extents[3], dimensions;
     float raw;
   };
@@ -38,11 +38,11 @@ TEST(ImageGetLod, Arithmetic) {
           for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
             SCOPED_TRACE(testing::Message() << test.dimensions << ":" << gfx10 << ":" << lanes
                                             << ":" << semantics << ":" << cpu);
-            rj_arith_image_gradients inputs[16]{};
+            rj_internal_arith_image_gradients inputs[16]{};
             for (int i = 0; i < 16; ++i) {
               inputs[i] = test.gradients;
             }
-            const rj_arith_image_lod_controls control{
+            const rj_internal_arith_image_lod_controls control{
                 {test.extents[0], test.extents[1], test.extents[2]},
                 test.dimensions,
                 0,
@@ -61,15 +61,18 @@ TEST(ImageGetLod, Arithmetic) {
             }
             uint32_t *d[] = {output[0], output[1]};
             const uint64_t exec_mask = (1ULL << (lanes - 1)) | 2;
-            const auto w32 = gfx10 ? rj_arith_image_get_lod_w32_gfx10 : rj_arith_image_get_lod_w32;
-            const auto w64 = gfx10 ? rj_arith_image_get_lod_w64_gfx10 : rj_arith_image_get_lod_w64;
+            const auto w32 = gfx10 ? rj_internal_arith_image_get_lod_w32_gfx10
+                                   : rj_internal_arith_image_get_lod_w32;
+            const auto w64 = gfx10 ? rj_internal_arith_image_get_lod_w64_gfx10
+                                   : rj_internal_arith_image_get_lod_w64;
             const int status =
                 lanes == 32 ? w32(cpu | semantics, uint32_t(exec_mask), 0, d, inputs, &control)
                             : w64(cpu | semantics, exec_mask, 0, d, inputs, &control);
             const bool supported =
-                semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
-                semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
-            ASSERT_EQ(status, supported ? RJ_ARITH_SUCCESS : RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+                semantics != RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
+                semantics != RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+            ASSERT_EQ(status, supported ? RJ_INTERNAL_ARITH_SUCCESS
+                                        : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
             for (int i = 0; i < 2; ++i) {
               for (int lane = 0; lane < lanes; ++lane) {
                 float expected = test.raw;
@@ -89,12 +92,12 @@ TEST(ImageGetLod, Arithmetic) {
 }
 
 TEST(ImageGetLod, DistinctQuads) {
-  rj_arith_image_gradients inputs[8]{};
+  rj_internal_arith_image_gradients inputs[8]{};
   // Four successive powers of two give exact LODs 0, 1, 2 and 3.
   for (int quad = 0; quad < 4; ++quad) {
     inputs[quad].dx[0] = float(1 << quad);
   }
-  const rj_arith_image_lod_controls control{{1, 1, 1}, 2, 0, 0, 0, 12, 0, 0, 12, 2, 0, 0};
+  const rj_internal_arith_image_lod_controls control{{1, 1, 1}, 2, 0, 0, 0, 12, 0, 0, 12, 2, 0, 0};
   constexpr uint32_t exec_mask = 0x8421; // One active lane at a different position in each quad.
   for (uint64_t semantics : rocjitsu::arith::test::semantics_modes()) {
     for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
@@ -104,10 +107,12 @@ TEST(ImageGetLod, DistinctQuads) {
         std::fill_n(row, 32, 0xdeadbeef);
       }
       uint32_t *d[] = {output[0], output[1]};
-      const bool supported = semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
-                             semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
-      ASSERT_EQ(rj_arith_image_get_lod_w32(cpu | semantics, exec_mask, 0, d, inputs, &control),
-                supported ? RJ_ARITH_SUCCESS : RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+      const bool supported =
+          semantics != RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
+          semantics != RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+      ASSERT_EQ(
+          rj_internal_arith_image_get_lod_w32(cpu | semantics, exec_mask, 0, d, inputs, &control),
+          supported ? RJ_INTERNAL_ARITH_SUCCESS : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
       for (const auto &row : output) {
         for (int lane = 0; lane < 32; ++lane) {
           EXPECT_EQ(row[lane], supported && ((exec_mask >> lane) & 1)

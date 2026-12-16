@@ -18,12 +18,13 @@
 #include <vector>
 namespace {
 using namespace rocjitsu::arith::test;
-using Entry = decltype(&rj_arith_v_mfma_i32_16x16x32_i8_w64);
+using SingleFactorEntry = decltype(&rj_internal_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a);
+using Entry = decltype(&rj_internal_arith_v_mfma_i32_16x16x32_i8_w64);
 
 // Use an independent scalar int64 reference for the established integer model.
 template <int M, int K, int Batch, bool Wmma = false, int ABlockLanes = 0,
           bool IgnoreSaturation = false, bool Gfx950 = false, int PassK = K>
-void arithmetic(Entry entry, bool saturate_mfma = false) {
+void arithmetic(auto entry, bool saturate_mfma = false) {
   SCOPED_TRACE(::testing::Message() << M << 'x' << M << 'x' << K << " batches=" << Batch
                                     << " MFMA saturation=" << saturate_mfma);
   constexpr int Lanes = Wmma ? 32 : 64;
@@ -53,7 +54,8 @@ void arithmetic(Entry entry, bool saturate_mfma = false) {
       }
     }
   }
-  const uint64_t overflow_mode = (saturate_mfma || IgnoreSaturation) ? RJ_ARITH_FP16_OVFL : 0;
+  const uint64_t overflow_mode =
+      (saturate_mfma || IgnoreSaturation) ? RJ_INTERNAL_ARITH_FP16_OVFL : 0;
   const std::vector<uint64_t> levels = supported_cpu_levels();
   std::array<uint64_t, 8> controls_set = Wmma ? std::array<uint64_t, 8>{0, 1, 2, 3, 64, 65, 66, 67}
                                               : std::array<uint64_t, 8>{0,
@@ -125,7 +127,7 @@ void arithmetic(Entry entry, bool saturate_mfma = false) {
               sum = saturate(sum);
             }
           }
-          if (saturate_mfma || (Wmma && (controls & RJ_ARITH_WMMA_CLAMP))) {
+          if (saturate_mfma || (Wmma && (controls & RJ_INTERNAL_ARITH_WMMA_CLAMP))) {
             sum = saturate(sum);
           }
           expected[reg][lane] = uint32_t(sum);
@@ -146,7 +148,9 @@ void arithmetic(Entry entry, bool saturate_mfma = false) {
             c[reg] = storage[2 * Inputs + reg].data();
             d[reg] = storage[aliasing_offset + reg].data();
           }
-          ASSERT_EQ(entry(cpu | semantics | overflow_mode, controls, d, a, b, c), RJ_ARITH_SUCCESS);
+          ASSERT_EQ(entry(cpu | semantics | overflow_mode, controls, d, RegisterOperand{a},
+                          RegisterOperand{b}, c),
+                    RJ_INTERNAL_ARITH_SUCCESS);
           for (int reg = 0; reg < Outputs; ++reg) {
             for (int lane = 0; lane < Lanes; ++lane) {
               ASSERT_EQ(d[reg][lane], expected[reg][lane])
@@ -158,8 +162,9 @@ void arithmetic(Entry entry, bool saturate_mfma = false) {
       }
     }
   }
-  EXPECT_EQ(entry(RJ_ARITH_SEMANTICS_LOOSE, 1ULL << 63, nullptr, nullptr, nullptr, nullptr),
-            RJ_ARITH_ERROR_INVALID_FLAGS);
+  EXPECT_EQ(
+      entry(RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 1ULL << 63, nullptr, nullptr, nullptr, nullptr),
+      RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
 }
 TEST(DenseIntegerMatrix, MfmaOverflowModeSaturatesSignedResults) {
   std::array<uint32_t, 64> a, b;
@@ -187,11 +192,11 @@ TEST(DenseIntegerMatrix, MfmaOverflowModeSaturatesSignedResults) {
           for (auto &reg : result) {
             reg.fill(test.initial);
           }
-          const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                                 (saturate ? RJ_ARITH_FP16_OVFL : 0);
-          Entry fn = gfx950 ? rj_arith_v_mfma_i32_16x16x32_i8_w64_gfx950
-                            : rj_arith_v_mfma_i32_16x16x32_i8_w64;
-          ASSERT_EQ(fn(flags, 0, dst, src_a, src_b, acc), RJ_ARITH_SUCCESS);
+          const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                                 (saturate ? RJ_INTERNAL_ARITH_FP16_OVFL : 0);
+          Entry fn = gfx950 ? rj_internal_arith_v_mfma_i32_16x16x32_i8_w64_gfx950
+                            : rj_internal_arith_v_mfma_i32_16x16x32_i8_w64;
+          ASSERT_EQ(fn(flags, 0, dst, src_a, src_b, acc), RJ_INTERNAL_ARITH_SUCCESS);
           const uint32_t expected = saturate ? test.saturated : test.wrapped;
           for (const auto &reg : result) {
             for (uint32_t value : reg) {
@@ -210,21 +215,20 @@ TEST(DenseIntegerMatrix, MfmaOverflowModeSaturatesSignedResults) {
 // near-limit inputs match. With FP16_OVFL=0 the same inputs wrap.
 TEST(DenseIntegerMatrix, Gfx90aOverflowModeSaturatesHardwareWitness) {
   struct Form {
-    Entry entry;
+    SingleFactorEntry entry;
     int outputs;
     uint32_t wrapped;
   };
   for (const Form form : {
-           Form{rj_arith_v_mfma_i32_32x32x4_2b_i8_w64_gfx90a, 32, 0x8000fbe4u},
-           Form{rj_arith_v_mfma_i32_16x16x4_4b_i8_w64_gfx90a, 16, 0x8000fbe4u},
-           Form{rj_arith_v_mfma_i32_4x4x4_16b_i8_w64_gfx90a, 4, 0x8000fbe4u},
-           Form{rj_arith_v_mfma_i32_32x32x8_i8_w64_gfx90a, 16, 0x8001f7e8u},
-           Form{rj_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a, 4, 0x8003eff0u},
+           Form{rj_internal_arith_v_mfma_i32_32x32x4_2b_i8_w64_gfx90a, 32, 0x8000fbe4u},
+           Form{rj_internal_arith_v_mfma_i32_16x16x4_4b_i8_w64_gfx90a, 16, 0x8000fbe4u},
+           Form{rj_internal_arith_v_mfma_i32_4x4x4_16b_i8_w64_gfx90a, 4, 0x8000fbe4u},
+           Form{rj_internal_arith_v_mfma_i32_32x32x8_i8_w64_gfx90a, 16, 0x8001f7e8u},
+           Form{rj_internal_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a, 4, 0x8003eff0u},
        }) {
     std::array<uint32_t, 64> ab;
     ab.fill(0x7f7f7f7fu);
     std::vector<std::array<uint32_t, 64>> acc_storage(form.outputs);
-    const uint32_t *src[] = {ab.data()};
     std::vector<const uint32_t *> acc(form.outputs);
     std::vector<uint32_t *> dst(form.outputs);
     for (int reg = 0; reg < form.outputs; ++reg) {
@@ -236,9 +240,10 @@ TEST(DenseIntegerMatrix, Gfx90aOverflowModeSaturatesHardwareWitness) {
         for (auto &reg : acc_storage) {
           reg.fill(0x7fffffe0u);
         }
-        const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                               (saturate ? RJ_ARITH_FP16_OVFL : 0);
-        ASSERT_EQ(form.entry(flags, 0, dst.data(), src, src, acc.data()), RJ_ARITH_SUCCESS);
+        const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                               (saturate ? RJ_INTERNAL_ARITH_FP16_OVFL : 0);
+        ASSERT_EQ(form.entry(flags, 0, dst.data(), ab.data(), ab.data(), acc.data()),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         const uint32_t expected = saturate ? 0x7fffffffu : form.wrapped;
         for (const auto &reg : acc_storage) {
           for (uint32_t value : reg) {
@@ -256,26 +261,17 @@ TEST(DenseIntegerMatrix, Gfx90aOverflowModeSaturatesHardwareWitness) {
 // every 4-element K pass and MI300A (gfx942) after every 16, so the first pass clamps to
 // 0x7fffffff and the later negative passes count down from there.
 TEST(DenseIntegerMatrix, OverflowModeSaturatesEachHardwarePassWitness) {
-  struct Form {
-    Entry entry;
-    int inputs, outputs;
-    uint32_t saturated;
-  };
-  for (const Form form : {
-           Form{rj_arith_v_mfma_i32_32x32x8_i8_w64_gfx90a, 1, 16, 0x7fff03fbu},
-           Form{rj_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a, 1, 4, 0x7ffe07f7u},
-           Form{rj_arith_v_mfma_i32_16x16x32_i8_w64, 2, 4, 0x7ffc0fefu},
-       }) {
+  auto check = [&](auto entry, int outputs, uint32_t saturated) {
     std::array<uint32_t, 64> a, b;
     a.fill(0x7f7f7f7fu);
     for (int lane = 0; lane < 64; ++lane) {
       b[lane] = lane < 32 ? 0x7f7f7f7fu : 0x81818181u;
     }
     const uint32_t *src_a[] = {a.data(), a.data()}, *src_b[] = {b.data(), b.data()};
-    std::vector<std::array<uint32_t, 64>> acc_storage(form.outputs);
-    std::vector<const uint32_t *> acc(form.outputs);
-    std::vector<uint32_t *> dst(form.outputs);
-    for (int reg = 0; reg < form.outputs; ++reg) {
+    std::vector<std::array<uint32_t, 64>> acc_storage(outputs);
+    std::vector<const uint32_t *> acc(outputs);
+    std::vector<uint32_t *> dst(outputs);
+    for (int reg = 0; reg < outputs; ++reg) {
       dst[reg] = acc_storage[reg].data();
       acc[reg] = dst[reg];
     }
@@ -284,10 +280,12 @@ TEST(DenseIntegerMatrix, OverflowModeSaturatesEachHardwarePassWitness) {
         for (auto &reg : acc_storage) {
           reg.fill(0x7ffffc17u);
         }
-        const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                               (saturate ? RJ_ARITH_FP16_OVFL : 0);
-        ASSERT_EQ(form.entry(flags, 0, dst.data(), src_a, src_b, acc.data()), RJ_ARITH_SUCCESS);
-        const uint32_t expected = saturate ? form.saturated : 0x7ffffc17u;
+        const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                               (saturate ? RJ_INTERNAL_ARITH_FP16_OVFL : 0);
+        ASSERT_EQ(
+            entry(flags, 0, dst.data(), RegisterOperand{src_a}, RegisterOperand{src_b}, acc.data()),
+            RJ_INTERNAL_ARITH_SUCCESS);
+        const uint32_t expected = saturate ? saturated : 0x7ffffc17u;
         for (const auto &reg : acc_storage) {
           for (uint32_t value : reg) {
             ASSERT_EQ(value, expected) << "CPU " << cpu << " saturate " << saturate;
@@ -295,7 +293,10 @@ TEST(DenseIntegerMatrix, OverflowModeSaturatesEachHardwarePassWitness) {
         }
       }
     }
-  }
+  };
+  check(rj_internal_arith_v_mfma_i32_32x32x8_i8_w64_gfx90a, 16, 0x7fff03fbu);
+  check(rj_internal_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a, 4, 0x7ffe07f7u);
+  check(rj_internal_arith_v_mfma_i32_16x16x32_i8_w64, 4, 0x7ffc0fefu);
 }
 
 TEST(DenseIntegerMatrix, SingleBatchBlgpBroadcastPreservedOnGfx942Only) {
@@ -313,35 +314,38 @@ TEST(DenseIntegerMatrix, SingleBatchBlgpBroadcastPreservedOnGfx942Only) {
   const uint32_t *src_a[] = {a0.data(), a1.data()}, *src_b[] = {b0.data(), b1.data()};
   const uint32_t *acc[] = {c0.data(), c0.data(), c0.data(), c0.data()};
   uint32_t *dst[] = {result[0].data(), result[1].data(), result[2].data(), result[3].data()};
-  constexpr uint64_t blgp4 = 4ULL << RJ_ARITH_MFMA_BLGP_SHIFT;
+  constexpr uint64_t blgp4 = 4ULL << RJ_INTERNAL_ARITH_MFMA_BLGP_SHIFT;
   for (uint64_t cpu : supported_cpu_levels()) {
-    const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
-    ASSERT_EQ(rj_arith_v_mfma_i32_16x16x32_i8_w64(flags, blgp4, dst, src_a, src_b, acc),
-              RJ_ARITH_SUCCESS);
+    const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    ASSERT_EQ(rj_internal_arith_v_mfma_i32_16x16x32_i8_w64(flags, blgp4, dst, src_a, src_b, acc),
+              RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(result[0][0], 32u);
-    ASSERT_EQ(rj_arith_v_mfma_i32_16x16x32_i8_w64_gfx950(flags, blgp4, dst, src_a, src_b, acc),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(
+        rj_internal_arith_v_mfma_i32_16x16x32_i8_w64_gfx950(flags, blgp4, dst, src_a, src_b, acc),
+        RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(result[0][0], 8u);
   }
 }
 
 TEST(DenseIntegerMatrix, MfmaK4OverflowModeSaturatesSignedResults) {
-  arithmetic<32, 4, 2, false, 32>(rj_arith_v_mfma_i32_32x32x4_2b_i8_w64, /*saturate_mfma=*/true);
-  arithmetic<16, 4, 4, false, 16>(rj_arith_v_mfma_i32_16x16x4_4b_i8_w64, /*saturate_mfma=*/true);
-  arithmetic<4, 4, 16, false, 4>(rj_arith_v_mfma_i32_4x4x4_16b_i8_w64, /*saturate_mfma=*/true);
+  arithmetic<32, 4, 2, false, 32>(rj_internal_arith_v_mfma_i32_32x32x4_2b_i8_w64,
+                                  /*saturate_mfma=*/true);
+  arithmetic<16, 4, 4, false, 16>(rj_internal_arith_v_mfma_i32_16x16x4_4b_i8_w64,
+                                  /*saturate_mfma=*/true);
+  arithmetic<4, 4, 16, false, 4>(rj_internal_arith_v_mfma_i32_4x4x4_16b_i8_w64,
+                                 /*saturate_mfma=*/true);
 }
 
 TEST(DenseIntegerMatrix, MfmaK4PreservesPartiallyOverlappingAccumulators) {
   constexpr int Lanes = 64;
   constexpr int MaxRegisters = 32;
   struct Shape {
-    Entry entry;
+    SingleFactorEntry entry;
     int registers;
   };
-  constexpr Shape shapes[] = {{rj_arith_v_mfma_i32_32x32x4_2b_i8_w64, 32},
-                              {rj_arith_v_mfma_i32_16x16x4_4b_i8_w64, 16}};
+  constexpr Shape shapes[] = {{rj_internal_arith_v_mfma_i32_32x32x4_2b_i8_w64, 32},
+                              {rj_internal_arith_v_mfma_i32_16x16x4_4b_i8_w64, 16}};
   const std::array<uint32_t, Lanes> zero{};
-  const std::array<const uint32_t *, 1> inputs{zero.data()};
   for (const Shape &shape : shapes) {
     const int adjacent = (shape.registers - 1) * Lanes + 16;
     const int layouts[][3] = {{0, adjacent, Lanes}, {adjacent, 0, Lanes}, {0, 0, Lanes - 16}};
@@ -364,9 +368,9 @@ TEST(DenseIntegerMatrix, MfmaK4PreservesPartiallyOverlappingAccumulators) {
             expected[d_start + reg * stride + lane] = c[reg][lane];
           }
         }
-        ASSERT_EQ(shape.entry(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, d.data(),
-                              inputs.data(), inputs.data(), c.data()),
-                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(shape.entry(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0,
+                              d.data(), zero.data(), zero.data(), c.data()),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(actual, expected);
       }
     }
@@ -397,9 +401,10 @@ TEST(DenseIntegerMatrix, MfmaGfx950PerPassSaturationWideShapes) {
       ref_c[r] = ref[r].data();
     }
     const uint64_t base_flags =
-        RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP16_OVFL;
-    ASSERT_EQ(fn(RJ_CPU_BASELINE | base_flags, 0, ref_d.data(), src_a, src_b, ref_c.data()),
-              RJ_ARITH_SUCCESS);
+        RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_INTERNAL_ARITH_FP16_OVFL;
+    ASSERT_EQ(
+        fn(RJ_INTERNAL_CPU_BASELINE | base_flags, 0, ref_d.data(), src_a, src_b, ref_c.data()),
+        RJ_INTERNAL_ARITH_SUCCESS);
     for (uint64_t cpu : supported_cpu_levels()) {
       std::array<std::array<uint32_t, 64>, OutputRegs> out;
       std::array<uint32_t *, OutputRegs> out_d;
@@ -410,94 +415,97 @@ TEST(DenseIntegerMatrix, MfmaGfx950PerPassSaturationWideShapes) {
         out_c[r] = out[r].data();
       }
       ASSERT_EQ(fn(cpu | base_flags, 0, out_d.data(), src_a, src_b, out_c.data()),
-                RJ_ARITH_SUCCESS);
+                RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(out, ref) << "cpu=" << cpu;
     }
   };
-  check.template operator()<4>(rj_arith_v_mfma_i32_16x16x64_i8_w64);
-  check.template operator()<16>(rj_arith_v_mfma_i32_32x32x32_i8_w64);
+  check.template operator()<4>(rj_internal_arith_v_mfma_i32_16x16x64_i8_w64);
+  check.template operator()<16>(rj_internal_arith_v_mfma_i32_32x32x32_i8_w64);
 }
 
 TEST(DenseIntegerMatrix, mfma_i32_32x32x4_2b_i8_w64) {
-  arithmetic<32, 4, 2, false, 32>(rj_arith_v_mfma_i32_32x32x4_2b_i8_w64);
+  arithmetic<32, 4, 2, false, 32>(rj_internal_arith_v_mfma_i32_32x32x4_2b_i8_w64);
 }
 TEST(DenseIntegerMatrix, mfma_i32_16x16x4_4b_i8_w64) {
-  arithmetic<16, 4, 4, false, 16>(rj_arith_v_mfma_i32_16x16x4_4b_i8_w64);
+  arithmetic<16, 4, 4, false, 16>(rj_internal_arith_v_mfma_i32_16x16x4_4b_i8_w64);
 }
 TEST(DenseIntegerMatrix, mfma_i32_4x4x4_16b_i8_w64) {
-  arithmetic<4, 4, 16, false, 4>(rj_arith_v_mfma_i32_4x4x4_16b_i8_w64);
+  arithmetic<4, 4, 16, false, 4>(rj_internal_arith_v_mfma_i32_4x4x4_16b_i8_w64);
 }
 TEST(DenseIntegerMatrix, mfma_i32_32x32x16_i8_w64) {
-  arithmetic<32, 16, 1>(rj_arith_v_mfma_i32_32x32x16_i8_w64);
-  arithmetic<32, 16, 1>(rj_arith_v_mfma_i32_32x32x16_i8_w64, /*saturate_mfma=*/true);
+  arithmetic<32, 16, 1>(rj_internal_arith_v_mfma_i32_32x32x16_i8_w64);
+  arithmetic<32, 16, 1>(rj_internal_arith_v_mfma_i32_32x32x16_i8_w64, /*saturate_mfma=*/true);
 }
 TEST(DenseIntegerMatrix, mfma_i32_32x32x16_i8_w64_gfx950) {
-  arithmetic<32, 16, 1, false, 0, false, true>(rj_arith_v_mfma_i32_32x32x16_i8_w64_gfx950);
+  arithmetic<32, 16, 1, false, 0, false, true>(rj_internal_arith_v_mfma_i32_32x32x16_i8_w64_gfx950);
 }
 TEST(DenseIntegerMatrix, mfma_i32_16x16x32_i8_w64) {
-  arithmetic<16, 32, 1>(rj_arith_v_mfma_i32_16x16x32_i8_w64);
-  arithmetic<16, 32, 1, false, 0, false, false, 16>(rj_arith_v_mfma_i32_16x16x32_i8_w64,
+  arithmetic<16, 32, 1>(rj_internal_arith_v_mfma_i32_16x16x32_i8_w64);
+  arithmetic<16, 32, 1, false, 0, false, false, 16>(rj_internal_arith_v_mfma_i32_16x16x32_i8_w64,
                                                     /*saturate_mfma=*/true);
 }
 TEST(DenseIntegerMatrix, mfma_i32_16x16x32_i8_w64_gfx950) {
-  arithmetic<16, 32, 1, false, 0, false, true>(rj_arith_v_mfma_i32_16x16x32_i8_w64_gfx950);
-  arithmetic<16, 32, 1, false, 0, false, true, 16>(rj_arith_v_mfma_i32_16x16x32_i8_w64_gfx950,
-                                                   /*saturate_mfma=*/true);
+  arithmetic<16, 32, 1, false, 0, false, true>(rj_internal_arith_v_mfma_i32_16x16x32_i8_w64_gfx950);
+  arithmetic<16, 32, 1, false, 0, false, true, 16>(
+      rj_internal_arith_v_mfma_i32_16x16x32_i8_w64_gfx950,
+      /*saturate_mfma=*/true);
 }
 TEST(DenseIntegerMatrix, mfma_i32_16x16x64_i8_w64) {
-  arithmetic<16, 64, 1, false, 0, false, true>(rj_arith_v_mfma_i32_16x16x64_i8_w64);
+  arithmetic<16, 64, 1, false, 0, false, true>(rj_internal_arith_v_mfma_i32_16x16x64_i8_w64);
 }
 TEST(DenseIntegerMatrix, mfma_i32_32x32x32_i8_w64) {
-  arithmetic<32, 32, 1, false, 0, false, true>(rj_arith_v_mfma_i32_32x32x32_i8_w64);
+  arithmetic<32, 32, 1, false, 0, false, true>(rj_internal_arith_v_mfma_i32_32x32x32_i8_w64);
 }
 TEST(DenseIntegerMatrix, wmma_i32_16x16x64_iu8_w32) {
-  arithmetic<16, 64, 1, true>(rj_arith_v_wmma_i32_16x16x64_iu8_w32);
+  arithmetic<16, 64, 1, true>(rj_internal_arith_v_wmma_i32_16x16x64_iu8_w32);
 }
 TEST(DenseIntegerMatrix, mfma_i32_32x32x4_2b_i8_w64_gfx908) {
-  arithmetic<32, 4, 2, false, 0, true>(rj_arith_v_mfma_i32_32x32x4_2b_i8_w64_gfx908);
+  arithmetic<32, 4, 2, false, 0, true>(rj_internal_arith_v_mfma_i32_32x32x4_2b_i8_w64_gfx908);
 }
 TEST(DenseIntegerMatrix, mfma_i32_16x16x4_4b_i8_w64_gfx908) {
-  arithmetic<16, 4, 4, false, 0, true>(rj_arith_v_mfma_i32_16x16x4_4b_i8_w64_gfx908);
+  arithmetic<16, 4, 4, false, 0, true>(rj_internal_arith_v_mfma_i32_16x16x4_4b_i8_w64_gfx908);
 }
 TEST(DenseIntegerMatrix, mfma_i32_4x4x4_16b_i8_w64_gfx908) {
-  arithmetic<4, 4, 16, false, 0, true>(rj_arith_v_mfma_i32_4x4x4_16b_i8_w64_gfx908);
+  arithmetic<4, 4, 16, false, 0, true>(rj_internal_arith_v_mfma_i32_4x4x4_16b_i8_w64_gfx908);
 }
 TEST(DenseIntegerMatrix, mfma_i32_32x32x8_i8_w64_gfx908) {
-  arithmetic<32, 8, 1, false, 0, true>(rj_arith_v_mfma_i32_32x32x8_i8_w64_gfx908);
+  arithmetic<32, 8, 1, false, 0, true>(rj_internal_arith_v_mfma_i32_32x32x8_i8_w64_gfx908);
 }
 TEST(DenseIntegerMatrix, mfma_i32_16x16x16_i8_w64_gfx908) {
-  arithmetic<16, 16, 1, false, 0, true>(rj_arith_v_mfma_i32_16x16x16_i8_w64_gfx908);
+  arithmetic<16, 16, 1, false, 0, true>(rj_internal_arith_v_mfma_i32_16x16x16_i8_w64_gfx908);
 }
 TEST(DenseIntegerMatrix, mfma_i32_32x32x4_2b_i8_w64_gfx90a) {
-  arithmetic<32, 4, 2, false, 32>(rj_arith_v_mfma_i32_32x32x4_2b_i8_w64_gfx90a);
-  arithmetic<32, 4, 2, false, 32>(rj_arith_v_mfma_i32_32x32x4_2b_i8_w64_gfx90a,
+  arithmetic<32, 4, 2, false, 32>(rj_internal_arith_v_mfma_i32_32x32x4_2b_i8_w64_gfx90a);
+  arithmetic<32, 4, 2, false, 32>(rj_internal_arith_v_mfma_i32_32x32x4_2b_i8_w64_gfx90a,
                                   /*saturate_mfma=*/true);
 }
 TEST(DenseIntegerMatrix, mfma_i32_16x16x4_4b_i8_w64_gfx90a) {
-  arithmetic<16, 4, 4, false, 16>(rj_arith_v_mfma_i32_16x16x4_4b_i8_w64_gfx90a);
-  arithmetic<16, 4, 4, false, 16>(rj_arith_v_mfma_i32_16x16x4_4b_i8_w64_gfx90a,
+  arithmetic<16, 4, 4, false, 16>(rj_internal_arith_v_mfma_i32_16x16x4_4b_i8_w64_gfx90a);
+  arithmetic<16, 4, 4, false, 16>(rj_internal_arith_v_mfma_i32_16x16x4_4b_i8_w64_gfx90a,
                                   /*saturate_mfma=*/true);
 }
 TEST(DenseIntegerMatrix, mfma_i32_4x4x4_16b_i8_w64_gfx90a) {
-  arithmetic<4, 4, 16, false, 4>(rj_arith_v_mfma_i32_4x4x4_16b_i8_w64_gfx90a);
-  arithmetic<4, 4, 16, false, 4>(rj_arith_v_mfma_i32_4x4x4_16b_i8_w64_gfx90a,
+  arithmetic<4, 4, 16, false, 4>(rj_internal_arith_v_mfma_i32_4x4x4_16b_i8_w64_gfx90a);
+  arithmetic<4, 4, 16, false, 4>(rj_internal_arith_v_mfma_i32_4x4x4_16b_i8_w64_gfx90a,
                                  /*saturate_mfma=*/true);
 }
 TEST(DenseIntegerMatrix, mfma_i32_32x32x8_i8_w64_gfx90a) {
-  arithmetic<32, 8, 1, false, 32>(rj_arith_v_mfma_i32_32x32x8_i8_w64_gfx90a);
-  arithmetic<32, 8, 1, false, 32, false, false, 4>(rj_arith_v_mfma_i32_32x32x8_i8_w64_gfx90a,
-                                                   /*saturate_mfma=*/true);
+  arithmetic<32, 8, 1, false, 32>(rj_internal_arith_v_mfma_i32_32x32x8_i8_w64_gfx90a);
+  arithmetic<32, 8, 1, false, 32, false, false, 4>(
+      rj_internal_arith_v_mfma_i32_32x32x8_i8_w64_gfx90a,
+      /*saturate_mfma=*/true);
 }
 TEST(DenseIntegerMatrix, mfma_i32_16x16x16_i8_w64_gfx90a) {
-  arithmetic<16, 16, 1, false, 16>(rj_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a);
-  arithmetic<16, 16, 1, false, 16, false, false, 4>(rj_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a,
-                                                    /*saturate_mfma=*/true);
+  arithmetic<16, 16, 1, false, 16>(rj_internal_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a);
+  arithmetic<16, 16, 1, false, 16, false, false, 4>(
+      rj_internal_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a,
+      /*saturate_mfma=*/true);
 }
 } // namespace
 
 TEST(MfmaBroadcast, I8HardwareCapture) {
   const auto encode = [](int value) { return uint32_t(value) * 0x01010101u; };
-  expect_hardware_broadcast<4, 4, 8, true>(rj_arith_v_mfma_i32_4x4x4_16b_i8_w64, encode);
-  expect_hardware_broadcast<16, 4, 8, true>(rj_arith_v_mfma_i32_16x16x4_4b_i8_w64, encode);
-  expect_hardware_broadcast<32, 4, 8, true>(rj_arith_v_mfma_i32_32x32x4_2b_i8_w64, encode);
+  expect_hardware_broadcast<4, 4, 8, true>(rj_internal_arith_v_mfma_i32_4x4x4_16b_i8_w64, encode);
+  expect_hardware_broadcast<16, 4, 8, true>(rj_internal_arith_v_mfma_i32_16x16x4_4b_i8_w64, encode);
+  expect_hardware_broadcast<32, 4, 8, true>(rj_internal_arith_v_mfma_i32_32x32x4_2b_i8_w64, encode);
 }

@@ -17,11 +17,11 @@ namespace rocjitsu::arith {
 template <Boolean Op, bool Half>
 void boolean_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a,
                        const uint32_t *b) {
-  auto sa = _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0);
-  auto sb = _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_B ? 16 : 0);
-  auto sd = _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0);
+  auto sa = _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0);
+  auto sb = _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0);
+  auto sd = _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0);
   auto destination_mask =
-      _mm256_set1_epi32(int(uint32_t(65535) << (mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0)));
+      _mm256_set1_epi32(int(uint32_t(65535) << (mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0)));
   for (int lane = 0; lane < 32; lane += 8) {
     __m256i x;
     x = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane));
@@ -88,11 +88,12 @@ template void boolean_x86_64_v3<Boolean::Prng, false>(uint32_t, uint32_t, uint32
 template <bool Half>
 void bitop3_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a,
                       const uint32_t *b, const uint32_t *c) {
-  auto sa = _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0);
-  auto sb = _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_B ? 16 : 0);
-  auto sc = _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_C ? 16 : 0);
-  auto sd = _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0);
-  auto destination_mask = _mm256_set1_epi32(int(0xffffU << (mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0)));
+  auto sa = _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0);
+  auto sb = _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_B ? 16 : 0);
+  auto sc = _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_C ? 16 : 0);
+  auto sd = _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0);
+  auto destination_mask =
+      _mm256_set1_epi32(int(0xffffU << (mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0)));
   auto bit = [mode](int i) { return _mm256_set1_epi32(-int((mode >> i) & 1)); };
   auto choose = [](__m256i mask, __m256i yes, __m256i no) {
     return _mm256_or_si256(_mm256_and_si256(mask, yes), _mm256_andnot_si256(mask, no));
