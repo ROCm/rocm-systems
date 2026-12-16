@@ -10,6 +10,15 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 * Fixed excessive VRAM usage by `hipGraphExec_t` objects, where each instantiated graph executable consumed approximately 2 MiB of VRAM regardless of graph size. This change significantly reduces memory overhead for workloads that create large numbers of HIP graphs.
 * `hipDeviceAttributeGPUDirectRDMAWithHipVMMSupported` is now reported only when `hipDeviceAttributeGPUDirectRDMASupported` is set, as with CUDA's `CU_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_WITH_CUDA_VMM_SUPPORTED`. Devices without a large BAR, such as APUs, previously reported GPUDirect RDMA with VMM while reporting no GPUDirect RDMA support.
 
+### Optimized
+
+* `cooperative_groups::memcpy_async` copies between global memory and LDS faster on gfx1250. Threads now copy interleaved 16-byte pieces lined up with memory, which lets large copies bypass the WGP cache and issue fewer instructions.
+
+### Changed
+
+* `cooperative_groups::memcpy_async` accepts a `thread_group` on every target. It previously failed to compile on gfx1250.
+* `cooperative_groups::memcpy_async` no longer accepts `grid_group`, `multi_grid_group` or `cluster_group`. Their threads span several workgroups and do not share one LDS, and copying into LDS with them produced wrong results. Passing one is now a compile-time error, and a `thread_group` that holds a grid traps at run time.
+
 ## HIP 7.18.0 for ROCm 10.3.0
 
 ### Added
