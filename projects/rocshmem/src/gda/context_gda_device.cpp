@@ -362,7 +362,7 @@ __device__ void GDAContext::putmem_signal_wg(void* dest, const void* source, siz
                                              int pe) {
   if (is_scope_leader<APIScope::Workgroup>()) {
     auto [post_group, qp_index] = select_qp<WFCollectivity::Fanout>(pe);
-    internal_putmem_wg(dest, source, nelems, pe, qp_index, post_group);
+    internal_putmem_wg(dest, source, nelems, pe, qp_index);
     qps[qp_index].quiet(post_group);
     switch (sig_op) {
     case ROCSHMEM_SIGNAL_SET:
@@ -384,7 +384,7 @@ __device__ void GDAContext::putmem_signal_wave(void* dest, const void* source, s
                                                int pe) {
   if (is_scope_leader<APIScope::Wavefront>()) {
     auto [post_group, qp_index] = select_qp<WFCollectivity::Fanout>(pe);
-    internal_putmem_wave(dest, source, nelems, pe, qp_index, post_group);
+    internal_putmem_wave(dest, source, nelems, pe, qp_index);
     qps[qp_index].quiet(post_group);
     switch (sig_op) {
     case ROCSHMEM_SIGNAL_SET:
