@@ -53,8 +53,9 @@ namespace {
 using RcclUnitTesting::CaptureLog;
 using RcclUnitTesting::LogHas;
 
-// Frees what a known gin.cc failure exit leaves behind, so TearDown's Clean() check still catches any other leak.
-void ReleaseExpectedLeaks(size_t expected) {
+// Checks the exact count a known gin.cc failure exit leaks (AICOMRCCL-3094), then frees it so TearDown's Clean() check
+// still catches any other leak. A fix changes the count, so the pinning test fails.
+void ReleaseKnownLeaks(size_t expected) {
   EXPECT_EQ(g_hostAllocs.live.size(), expected) << g_hostAllocs.Summary();
   for (const auto& allocation : g_hostAllocs.live) {
     std::free(allocation.first);
@@ -474,10 +475,15 @@ TEST_F(NetIbCastGinRingMicrotest, P2PBarrier_IsAnAllGatherOfOneIntPerRank) {
   ASSERT_EQ(IbCastGinIbP2PBarrier(&cComm_), ncclSuccess);
   ASSERT_EQ(sends_.size(), 2u);
   EXPECT_EQ(sends_[0].size, sizeof(int));
+}
+
+// A failed all-gather returns before the barrier frees its buffer.
+// Pins AICOMRCCL-3094; a fix flips this pin.
+TEST_F(NetIbCastGinRingMicrotest, P2PBarrier_KnownBug_FailedAllGatherLeaksItsBuffer) {
   if (kAsan) GTEST_SKIP() << "the failed barrier leaks its buffer";
   ScopedHook isend(g_ibCastIsend, [](void*, void*, size_t, int, void*, void*, void**) { return ncclSystemError; });
   EXPECT_EQ(IbCastGinIbP2PBarrier(&cComm_), ncclSystemError);
-  ReleaseExpectedLeaks(1);
+  ReleaseKnownLeaks(1);
 }
 
 
@@ -852,13 +858,22 @@ TEST_F(NetIbCastGinContextMicrotest, CreateContext_AnyStepFails_ReturnsNoContext
     EXPECT_EQ(Create(1, kAllPeers, &ctx), ncclSystemError);
   }
   EXPECT_EQ(ctx, nullptr);
+}
+
+// A failed barrier fails the create, and the barrier leaks its buffer on the way out.
+// Pins AICOMRCCL-3094; a fix flips this pin.
+TEST_F(NetIbCastGinContextMicrotest, CreateContext_KnownBug_FailedBarrierLeaksItsBuffer) {
   if (kAsan) GTEST_SKIP() << "the failed barrier leaks its buffer";
-  {
-    ScopedHook fails(g_ibCastIsend, [](void*, void*, size_t, int, void*, void*, void**) { return ncclSystemError; });
-    EXPECT_EQ(Create(1, kAllPeers, &ctx), ncclSystemError);  // the barrier
-  }
+  cComm_.allGather = HandleAllGather;
+  char ring[4 * sizeof(int)];
+  base_ = ring;
+  ScopedHook closeSend(g_ibCastCloseSend, [](void*) { return ncclSuccess; });
+  ScopedHook closeRecv(g_ibCastCloseRecv, [](void*) { return ncclSuccess; });
+  ScopedHook fails(g_ibCastIsend, [](void*, void*, size_t, int, void*, void*, void**) { return ncclSystemError; });
+  void* ctx = reinterpret_cast<void*>(0x1);
+  EXPECT_EQ(Create(1, kAllPeers, &ctx), ncclSystemError);
   EXPECT_EQ(ctx, nullptr);
-  ReleaseExpectedLeaks(1);  // the failed barrier's buffer
+  ReleaseKnownLeaks(1);
 }
 
 // A failure partway through closes the comms already connected, in both directions, and frees the context
@@ -1004,7 +1019,9 @@ TEST_F(NetIbCastGinMicrotest, RegMrSymDmaBuf_PassesTheFdThrough) {
   ASSERT_EQ(IbCastRmaIbProxyDeregMrSym(&cComm_, mhandle), ncclSuccess);
 }
 
-TEST_F(NetIbCastGinMicrotest, RegMrSym_RegistrationOrExchangeFails_ReturnsTheError) {
+// A failed registration returns without freeing the handle it allocated.
+// Pins AICOMRCCL-3094; a fix flips this pin.
+TEST_F(NetIbCastGinMicrotest, RegMrSym_KnownBug_FailedRegistrationLeaksTheHandle) {
   if (kAsan) GTEST_SKIP() << "the failed registration leaks the MR handle";
   char data[64];
   void* mhandle = nullptr;
@@ -1012,7 +1029,7 @@ TEST_F(NetIbCastGinMicrotest, RegMrSym_RegistrationOrExchangeFails_ReturnsTheErr
     ScopedHook reg(g_ibvRegMr, [](struct ibv_mr**, struct ibv_pd*, void*, size_t, int) { return ncclSystemError; });
     EXPECT_EQ(IbCastRmaIbProxyRegMrSym(&cComm_, data, sizeof(data), NCCL_PTR_HOST, 0, &mhandle), ncclSystemError);
   }
-  ReleaseExpectedLeaks(1);
+  ReleaseKnownLeaks(1);
 }
 
 // A failed exchange returns without deregistering, so the MR stays in the device's cache.
@@ -1025,10 +1042,12 @@ TEST_F(NetIbCastGinMicrotest, RegMrSym_KnownBug_FailedExchangeLeavesTheMrRegiste
   EXPECT_EQ(IbCastRmaIbProxyRegMrSym(&cComm_, data, sizeof(data), NCCL_PTR_HOST, 0, &mhandle), ncclRemoteError);
   EXPECT_EQ(mhandle, nullptr);
   EXPECT_EQ(IbCastDevs[0].mrCache.population, 1);
-  ReleaseExpectedLeaks(4);  // the handle and its base_vas, rkeys and lkeys
+  ReleaseKnownLeaks(4);  // the handle and its base_vas, rkeys and lkeys
 }
 
-TEST_F(NetIbCastGinMicrotest, DeregMrSym_DeregFails_ReturnsTheError) {
+// A failed deregistration returns before freeing the handle and its arrays.
+// Pins AICOMRCCL-3094; a fix flips this pin.
+TEST_F(NetIbCastGinMicrotest, DeregMrSym_KnownBug_FailedDeregistrationLeaksTheHandle) {
   if (kAsan) GTEST_SKIP() << "the failed deregistration leaks the MR handle";
   cComm_.allGather = MrAllGather;
   char data[64];
@@ -1036,7 +1055,7 @@ TEST_F(NetIbCastGinMicrotest, DeregMrSym_DeregFails_ReturnsTheError) {
   ASSERT_EQ(IbCastRmaIbProxyRegMrSym(&cComm_, data, sizeof(data), NCCL_PTR_HOST, 0, &mhandle), ncclSuccess);
   ScopedHook dereg(g_ibvDeregMr, [](struct ibv_mr*) { return ncclSystemError; });
   EXPECT_EQ(IbCastRmaIbProxyDeregMrSym(&cComm_, mhandle), ncclSystemError);
-  ReleaseExpectedLeaks(4);  // the handle and its base_vas, rkeys and lkeys
+  ReleaseKnownLeaks(4);  // the handle and its base_vas, rkeys and lkeys
 }
 
 
@@ -3006,8 +3025,8 @@ TEST_F(NetIbCastGinContextMicrotest, DestroyContext_WriteOnly_DeregistersEveryRe
 }
 
 // Setup fails part-way: every registration that did succeed is released, and the ones that did not are not.
-// The failed create also leaks a P2P barrier's buffer (AICOMRCCL-3094).
-TEST_F(NetIbCastGinContextMicrotest, CreateContext_WriteOnly_RegistrationFailsMidway_ReleasesTheOnesThatSucceeded) {
+// The failed create also leaks a P2P barrier's buffer. Pins AICOMRCCL-3094; a fix flips this pin.
+TEST_F(NetIbCastGinContextMicrotest, CreateContext_WriteOnly_KnownBug_RegistrationFailsMidway_LeaksABarrierBuffer) {
   params_.Set("RCCL_IB_WRITE_ONLY", 1);
   cComm_.allGather = HandleAllGather;
   cComm_.allToAll = FakeAllToAll;
@@ -3041,7 +3060,7 @@ TEST_F(NetIbCastGinContextMicrotest, CreateContext_WriteOnly_RegistrationFailsMi
     return v;
   };
   EXPECT_EQ(sorted(released), sorted(issued));
-  ReleaseExpectedLeaks(1);  // the barrier's buffer
+  ReleaseKnownLeaks(1);  // the barrier's buffer
 }
 
 }  // namespace
