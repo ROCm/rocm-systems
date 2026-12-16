@@ -2,10 +2,6 @@
 stress:
   Stress_hipMemMixedAllocation_Recovery: *level_stress
   Stress_hipMemMixedAllocation_InjectedFailure: *level_stress
-  Stress_hipMalloc_APU_OverCommit_ReturnsOutOfMemory: *level_stress
-  Stress_hipHostMalloc_APU_OverCommit_ReturnsOutOfMemory: *level_stress
-  Stress_hipHostRegister_APU_OverCommit_ReturnsOutOfMemory: *level_stress
-  Stress_hipMalloc_APU_OverCommit_CachedMemory_ReturnsOutOfMemory: *level_stress
   Stress_deviceAllocation_malloc_Even: *level_stress
   Stress_deviceAllocation_malloc_Odd: *level_stress
   Stress_deviceAllocation_new_Even: *level_stress
@@ -32,6 +28,8 @@ stress:
   Stress_hipHostMalloc_MaxAllocation_AllGpu: *level_default
   Stress_hipHostRegister_Oversubscription: *level_default
   Stress_hipMalloc_HighSizeAlloc: *level_default
+  Stress_hipMalloc_Exhaust_ReturnsOOM: *level_default
+  Stress_hipHostMalloc_Exhaust_ReturnsOOM: *level_default
   Stress_HMM_OverSubscriptionTst: *level_default
   Stress_hipModuleLoadUnload: *level_default
   Stress_printf_ComplexKernelMultStream: *level_default
