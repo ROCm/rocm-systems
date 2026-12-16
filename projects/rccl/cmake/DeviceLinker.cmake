@@ -181,9 +181,10 @@ set(DL_RELEASE_OPT_FLAGS -O3)
 if(ENABLE_FULL_COVERAGE)
   # Drop DWARF (-g0) even under --debug. LLVM source-based coverage lives in
   # __llvm_covfun/__llvm_covmap + __llvm_prf_*, not DWARF, so llvm-cov needs
-  # only device.elf + .profdata. With thousands of specialized kernels, keeping
-  # debug info pushes the per-arch device.elf past the ~2 GB (INT32_MAX) HIP
-  # fat-binary unbundling limit, after which every kernel launch fails.
+  # only each target's device.o (device-<arch>.elf) + .profdata. With thousands
+  # of specialized kernels, keeping debug info pushes each target's device image
+  # past the ~2 GB (INT32_MAX) HIP fat-binary unbundling limit, after which every
+  # kernel launch fails.
   set(DL_OPT_FLAGS -O1 -g0)
 elseif(CMAKE_BUILD_TYPE MATCHES "Debug")
   set(DL_OPT_FLAGS -O1 -g)
@@ -202,7 +203,7 @@ endif()
 # survive extraction because the extractor only strips the amdhsa_kernel /
 # amdgpu_metadata ranges.
 #
-# For the per-arch device.elf to link cleanly we must also resolve the
+# For the per-arch device.o to link cleanly we must also resolve the
 # `__llvm_profile_runtime` reference emitted by each instrumented TU. We
 # locate the per-arch device profile runtime archive (libclang_rt.profile.a
 # under the amdgcn-amd-amdhsa resource sub-directory) and pass it to the
@@ -262,12 +263,12 @@ if(DL_DEVICE_PROFILE_RT)
 endif()
 
 # ---------------------------------------------------------------------------
-# Main-module coverage: the host common.cu.cpp compile emits no profile shadow (-fuse-cuid=none), so the HSA drain copies all of device.elf.
-# A host shadow drains only its own kernels' entry counters, then marks device.elf drained, and every device function record is lost.
+# Main-module coverage: the host common.cu.cpp compile emits no profile shadow (-fuse-cuid=none), so the HSA drain copies all of the device image.
+# A host shadow drains only its own kernels' entry counters, then marks the device image drained, and every device function record is lost.
 set(DL_MAIN_MODULE_HOST_CUID_FLAGS "")
 if(ENABLE_FULL_COVERAGE)
   set(DL_MAIN_MODULE_HOST_CUID_FLAGS -fuse-cuid=none)
-  message(STATUS "Device Linker: main-module host shadow disabled; device.elf drains via HSA")
+  message(STATUS "Device Linker: main-module host shadow disabled; the device image drains via HSA")
 endif()
 
 # ---------------------------------------------------------------------------
@@ -366,14 +367,18 @@ function(dl_tu_flags OUT_VAR)
 endfunction()
 dl_tu_flags(DL_TU_FLAGS)
 
+# Flags of both halves of every fat object, and those only the device half adds. The device half
+# is self-contained, so it internalizes; codegen is a separate step, see ir_codegen_cmd. Without
+# -fno-offload-lto, a -fgpu-rdc device-only compile writes LLVM IR, not an object or assembly.
+set(DL_FAT_OBJECT_FLAGS ${DL_HIP_COMPILER_FLAGS} --offload-new-driver -fgpu-rdc)
+set(DL_FAT_OBJECT_DEVICE_FLAGS -fno-offload-lto -mllvm -amdgpu-internalize-symbols)
+
 # For test/isa_counts/isa_counts.py, which adds -x hip, the arch, --offload-device-only, -S and the files:
 # fat_object_flags.txt holds a fat object's compile flags with RELEASE, one per line, and fat_object_toolchain.txt
 # the compiler and ROCm they were configured for. file(GENERATE) expands generator expressions as
 # add_custom_command does.
 dl_tu_flags(_fo_flags RELEASE)
-# -fno-offload-lto: a -fgpu-rdc device-only -S writes LLVM IR otherwise. The internalize flag matches the device half.
-set(_fo_flags ${DL_HIP_COMPILER_FLAGS} --offload-new-driver -fgpu-rdc -fno-offload-lto
-  -mllvm -amdgpu-internalize-symbols ${_fo_flags})
+set(_fo_flags ${DL_FAT_OBJECT_FLAGS} ${DL_FAT_OBJECT_DEVICE_FLAGS} ${_fo_flags})
 string(REPLACE ";" "\n" _fo_flags "${_fo_flags}")
 file(GENERATE OUTPUT "${DEVICE_BUILD_DIR}/fat_object_flags.txt" CONTENT "${_fo_flags}\n")
 set(_fo_rocm_version "")
@@ -466,7 +471,7 @@ function(dl_add_fat_object NAME SRC)
     endif()
   endif()
   list(TRANSFORM FO_DEFINES PREPEND "-D")
-  set(_flags ${DL_HIP_COMPILER_FLAGS} --offload-new-driver -fgpu-rdc -cuid=${NAME}
+  set(_flags ${DL_FAT_OBJECT_FLAGS} -cuid=${NAME}
     ${FO_DEFINES} ${DL_TU_FLAGS} ${FO_EXTRA_FLAGS})
   if(FO_SUPPRESS_WARNINGS)
     list(APPEND _flags -w)
@@ -481,9 +486,8 @@ function(dl_add_fat_object NAME SRC)
     else()
       set(_obj "${DEVICE_BUILD_DIR}/${_half}/${NAME}.o")
       file(MAKE_DIRECTORY "${DEVICE_BUILD_DIR}/${_half}")
-      # Self-contained on the device, so internalize; codegen is a separate step, see ir_codegen_cmd.
       set(_half_flags --offload-device-only --offload-arch=${DL_TARGET_ID_${_half}}
-        -fno-offload-lto -mllvm -amdgpu-internalize-symbols -emit-llvm)
+        ${DL_FAT_OBJECT_DEVICE_FLAGS} -emit-llvm)
       set(_out "${_obj}.bc")
       set(_codegen COMMAND ${CMAKE_RCCLDEV_COMPILER} --ir-codegen --arch=${_half}
         --target-id=${DL_TARGET_ID_${_half}} --clang=${DL_CLANG}
