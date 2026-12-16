@@ -19,6 +19,7 @@
 #include "simdojo/sim/message.h"
 
 #include "util/diagnostic.h"
+#include "util/hash.h"
 
 #include <algorithm>
 #include <array>
@@ -27,13 +28,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -83,6 +84,7 @@ class RequestMtypeResolver;
 /// several separate backing transactions under one shared set lock.
 ///
 /// Whole-cache maintenance takes admission exclusively and drains all sets.
+/// Overlapping GLOBAL_INV requests can share one successful exclusive flush.
 /// Device atomics and domain-wide maintenance exclude every L2 in the coherence
 /// domain. Multi-line requests can observe changes between transactions.
 ///
@@ -697,6 +699,8 @@ private:
   std::shared_lock<MaintenanceMutex> acquire_cache_access();
   std::shared_lock<MaintenanceMutex> try_acquire_peer_cache_access();
   std::unique_lock<MaintenanceMutex> acquire_cache_maintenance();
+  static constexpr uint32_t kScopePending = 1;
+  VmAccessOutcome finish_scope_invalidation(uint32_t state);
   void synchronize_epoch_locked();
   /// Discard every line and its dirty bytes; no line is SHARED afterwards.
   /// @pre The caller holds cache maintenance.
@@ -723,6 +727,7 @@ private:
   [[nodiscard]] bool retain_admitted_dirty_bytes(uint64_t line_addr, const simdojo::CacheTag &tag);
   VmAccessOutcome flush_line_locked(uint64_t addr, uint32_t vmid = 0);
   VmAccessOutcome flush_line_locked(uint64_t addr, uint32_t vmid, CacheStore::Allocation line);
+  VmAccessOutcome flush_all_locked();
   VmAccessOutcome flush_dirty_locked(std::optional<uint32_t> vmid = std::nullopt);
   [[nodiscard]] VmAccessOutcome flush_dirty_to_legacy_backing_locked();
   using DirtyMask = std::array<uint64_t, LINE_SIZE / 64>;
@@ -773,7 +778,7 @@ private:
   std::shared_ptr<DeviceCacheCoherence> coherence_;
   uint64_t coherence_epoch_ = 0;
   std::mutex dirty_bytes_mutex_;
-  std::map<std::pair<uint32_t, uint64_t>, DirtyMask> dirty_bytes_;
+  std::unordered_map<std::pair<uint32_t, uint64_t>, DirtyMask, util::PairHash> dirty_bytes_;
   std::atomic<bool> has_dirty_lines_{false};
   // Scoped invalidation must preserve SHARED lines. If none can remain
   // after writeback, it can use whole-cache invalidation.
@@ -813,6 +818,10 @@ private:
   // Accounting has no cache/coherence role and never shares a dirty-state line.
   std::array<DiagnosticCounters, kDiagnosticShards> diagnostics_{};
   CacheStatistics statistics_;
+
+  // GLOBAL_INV counts successful flushes in the upper bits. The low bit
+  // reserves the next flush. Other maintenance always takes its own admission.
+  std::atomic<uint32_t> scope_invalidation_{0};
 };
 
 } // namespace amdgpu

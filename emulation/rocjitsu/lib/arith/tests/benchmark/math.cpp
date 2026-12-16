@@ -10,6 +10,18 @@ namespace rocjitsu::arith::test {
 
 // Append MATH workloads and their supported CPU/semantics variants.
 void add_math(std::vector<Benchmark> &cases) {
+  add(cases, "math", "v_exp_legacy_f32_w32_gfx908", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_exp_legacy_f32_w32_gfx908(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_exp_legacy_f32_w64_gfx908", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_exp_legacy_f32_w64_gfx908(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_log_legacy_f32_w32_gfx908", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_log_legacy_f32_w32_gfx908(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_log_legacy_f32_w64_gfx908", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_log_legacy_f32_w64_gfx908(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
   add(cases, "math", "v_exp_legacy_f32_w32_gfx942", [](Operands &r, uint64_t flags) {
     return rj_arith_v_exp_legacy_f32_w32_gfx942(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
   });
@@ -21,6 +33,18 @@ void add_math(std::vector<Benchmark> &cases) {
   });
   add(cases, "math", "v_log_legacy_f32_w64_gfx942", [](Operands &r, uint64_t flags) {
     return rj_arith_v_log_legacy_f32_w64_gfx942(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_exp_legacy_f32_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_exp_legacy_f32_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_exp_legacy_f32_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_exp_legacy_f32_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_log_legacy_f32_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_log_legacy_f32_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_log_legacy_f32_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_log_legacy_f32_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
   });
   add(cases, "math", "v_trig_preop_f64_w32_gfx942", [](Operands &r, uint64_t flags) {
     return rj_arith_v_trig_preop_f64_w32_gfx942(flags, UINT32_MAX, 0, r.d, r.a, r.b, &r.status);

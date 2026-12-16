@@ -6,6 +6,7 @@
 /// admission and one completion per cycle, and latency counted from admission.
 
 #include "simdojo/components/bounded_pipe.h"
+#include "simdojo/sim/sim_types.h"
 
 #include <gtest/gtest.h>
 
@@ -83,7 +84,7 @@ TEST(BoundedPipeTest, CompletesOneRequestPerTickAfterSkippedCycles) {
 
 TEST(BoundedPipeTest, NextEventCycleIsTheNextTickThatDoesAnything) {
   BoundedPipe<int> pipe(4, 4);
-  EXPECT_EQ(pipe.next_event_cycle(0), UINT64_MAX);
+  EXPECT_EQ(pipe.next_event_cycle(0), kMaxCycle);
   send(pipe, 1);
   send(pipe, 2);
   // Queued requests are admitted on the next tick.
@@ -101,7 +102,7 @@ TEST(BoundedPipeTest, NextEventCycleIsTheNextTickThatDoesAnything) {
   // An owner that skipped past a completion ticks it on the next cycle.
   EXPECT_EQ(pipe.next_event_cycle(9), 10u);
   EXPECT_EQ(pipe.tick(10), std::optional<int>(2));
-  EXPECT_EQ(pipe.next_event_cycle(10), UINT64_MAX);
+  EXPECT_EQ(pipe.next_event_cycle(10), kMaxCycle);
 }
 
 TEST(BoundedPipeTest, ReservedSpaceCountsAgainstTheDepth) {

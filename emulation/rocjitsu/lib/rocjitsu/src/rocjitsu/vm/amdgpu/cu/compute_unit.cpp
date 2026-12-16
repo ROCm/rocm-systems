@@ -878,6 +878,8 @@ ComputeUnitCore::dispatch_wf_at_locked(uint32_t wf_id, uint32_t wg_id, uint64_t 
   wf->wf_size_ = dispatched_wave_size;
   wf->wg_id_ = wg_id;
   wf->pc = pc;
+  last_entry_pc_.store(pc, std::memory_order_relaxed);
+  last_vmid_.store(wf->process_id(), std::memory_order_relaxed);
   wf->sgpr_alloc_ = {static_cast<uint32_t>(sgpr_base), num_sgprs};
   wf->vgpr_alloc_ = {static_cast<uint32_t>(vgpr_base), num_vgprs};
   const uint32_t backed_sgprs = arch_is_cdna_4_or_lower(arch())
@@ -2034,6 +2036,21 @@ void ComputeUnitCore::qualify_gfx11_memory(Instruction &inst, const Wavefront &w
   // so a suppressed read writes zeros even for the second destination of a dual load.
   if (d.tag() == LOCAL_MEM && !d.lds_stack_inputs) {
     const uint32_t bytes = d.elem_size * d.num_elems;
+    // Dense non-atomic requests can validate a whole address array without
+    // iterating set bits. Keep lane-specific suppression for any failed check.
+    if (d.atomic_op == AtomicOp::NONE && (d.lane_mask == UINT32_MAX || d.lane_mask == UINT64_MAX)) {
+      const unsigned count = d.lane_mask == UINT32_MAX ? 32 : 64;
+      const auto all_in_bounds = [&](const auto &addresses) {
+        bool valid = true;
+        for (unsigned lane = 0; lane < count; ++lane) {
+          valid &= wf.contains_lds_range(addresses[lane], bytes);
+        }
+        return valid;
+      };
+      if (all_in_bounds(d.per_lane_addr) && (!d.ds2_active || all_in_bounds(d.ds2_per_lane_addr))) {
+        return;
+      }
+    }
     for (uint64_t lanes = d.lane_mask; lanes; lanes &= lanes - 1) {
       const unsigned lane = std::countr_zero(lanes);
       if (d.atomic_op != AtomicOp::NONE && d.elem_size != 0 &&
@@ -2518,7 +2535,21 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
     const bool lds = completion == MemoryCompletionClass::LDS;
     const bool unordered = completion == MemoryCompletionClass::UNORDERED;
     const bool vmem = completion == MemoryCompletionClass::VMEM;
-    const bool load = (inst.flags() & SIMPLE_MEMORY_RESULT) && (lds || unordered || vmem);
+    // SRAM ECC makes a packed D16 buffer load write full DWORDs. For a
+    // built-in, single-FIFO load with one ordinary VGPR result, the usual
+    // conditional lane and allocation checks suffice.
+    constexpr auto packed = D16_MEMORY_DATA | DIRECT_REGISTER_ACCESSES | CONDITIONAL_MEMORY_LANES;
+    constexpr auto excluded = SIMPLE_MEMORY_RESULT | MEMORY_TO_LDS | CONDITIONAL_LAST_VGPR_DEF;
+    const bool ecc_buffer_load = (inst.flags() & (packed | excluded)) == packed && sram_ecc() &&
+                                 vmem && inst.has_builtin_operands(config_.arch) &&
+                                 info->exec_masked && !info->counts_with_empty_exec &&
+                                 obligation.wait_counter_type() == WaitCounterType::LOADCNT &&
+                                 inst.amdgpu_memory_kind() == MemoryKind::Load &&
+                                 inst.amdgpu_memory_addressing() == MemoryAddressing::Buffer &&
+                                 inst.num_dst_operands() == 1 &&
+                                 inst.dst_operand(0)->decoded_whole_vgpr();
+    const bool load =
+        ((inst.flags() & SIMPLE_MEMORY_RESULT) && (lds || unordered || vmem)) || ecc_buffer_load;
     // A fixed-domain store with only a memory destination advances one FIFO.
     // GDS source locks, FLAT and additional DMA counters need full classification.
     const bool store = inst.amdgpu_memory_kind() == MemoryKind::Store &&
@@ -2561,7 +2592,7 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
           return;
         }
       }
-      if (store && wf.instruction_execution_failed()) [[unlikely]] {
+      if ((store || ecc_buffer_load) && wf.instruction_execution_failed()) [[unlikely]] {
         return;
       }
       // Legacy VM stores share the load FIFO. Split VM stores have a dedicated
@@ -3456,6 +3487,24 @@ void ComputeUnitCore::issue_async_instruction(Wavefront *active, MmaAdmissionCac
   }
 }
 
+constinit thread_local WorkerDecodeCacheScope *WorkerDecodeCacheScope::current_ = nullptr;
+
+void ComputeUnitCore::InstructionFetchScope::borrow_worker_cache() {
+  const auto &cu = *snapshot_.compute_unit;
+  auto *scope = WorkerDecodeCacheScope::current_;
+  if (scope && cu.uses_registry_decoder_ && cu.arch() != IsaFamily::Invalid) {
+    snapshot_.worker_cache = scope->borrow({cu.arch(), cu.config_.target,
+                                            cu.last_entry_pc_.load(std::memory_order_relaxed),
+                                            cu.last_vmid_.load(std::memory_order_relaxed)});
+  }
+}
+
+ComputeUnitCore::InstructionFetchScope::~InstructionFetchScope() {
+  if (snapshot_.worker_cache) {
+    WorkerDecodeCacheScope::current_ = snapshot_.worker_cache;
+  }
+}
+
 constinit thread_local ComputeUnitCore::InstructionVmSnapshot
     *ComputeUnitCore::instruction_vm_snapshot_ = nullptr;
 
@@ -3706,8 +3755,12 @@ template <bool EnableAsync, bool RetainedSync>
   }
 
   const bool reuse_decoded = !debugger_active;
-  DecodeResult decoded = decoded_inst_cache_.decode(*decoder_, active->pc, vmid, words,
-                                                    decode_error_.emitter(), reuse_decoded);
+  auto &cache =
+      snapshot && snapshot->compute_unit == this && snapshot->worker_cache && uses_registry_decoder_
+          ? snapshot->worker_cache->cache_
+          : decoded_inst_cache_;
+  DecodeResult decoded =
+      cache.decode(*decoder_, active->pc, vmid, words, decode_error_.emitter(), reuse_decoded);
   if (decoded.failed()) [[unlikely]] {
     ++active->trace_inst_count_;
     drain_async_window();
@@ -3742,7 +3795,7 @@ template <bool EnableAsync, bool RetainedSync>
   // Avoid building a closure of references to the decode key on every issue.
   const auto finish_issue = [&](IssueOutcome outcome) __attribute__((always_inline)) {
     if (reuse_decoded) {
-      decoded_inst_cache_.return_completed(instruction_pc, vmid, words, decoded);
+      cache.return_completed(instruction_pc, vmid, words, decoded);
     }
     return outcome;
   };
