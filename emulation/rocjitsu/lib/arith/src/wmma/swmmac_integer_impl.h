@@ -18,7 +18,7 @@ namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 template <int Bits, int K, int WaveSize = 32>
 inline void swmmac_integer_prepare(SwmmacIntegerInputs &input, uint32_t mode, uint32_t *const *d,
                                    const uint32_t *const *a, const uint32_t *const *b,
-                                   const uint32_t *const *index) {
+                                   const uint32_t *index) {
   // Interpret one extracted Bits-wide value with the operand's signedness.
   auto extend = [](uint32_t x, bool sign) {
     return int32_t(x) - (sign && (x & (1u << (Bits - 1))) ? int32_t(1u << Bits) : 0);
@@ -28,15 +28,15 @@ inline void swmmac_integer_prepare(SwmmacIntegerInputs &input, uint32_t mode, ui
     for (int ck = 0; ck < K / 2; ++ck) {
       if constexpr (Bits == 8) {
         auto field = swmmac_a_field<8, WaveSize>(row, ck);
-        input.a[row][ck] = extend(uint8_t(field.read(a)), mode & RJ_ARITH_WMMA_SIGNED_A);
+        input.a[row][ck] = extend(uint8_t(field.read(a)), mode & RJ_INTERNAL_ARITH_WMMA_SIGNED_A);
         input.selected[row][ck] = uint8_t(swmmac_selected_k<8, WaveSize>(index, row, ck, key));
       } else {
         auto field = swmmac4_a_field<K, WaveSize>(row, ck);
-        input.a[row][ck] = extend(field.read(a) & 15, mode & RJ_ARITH_WMMA_SIGNED_A);
+        input.a[row][ck] = extend(field.read(a) & 15, mode & RJ_INTERNAL_ARITH_WMMA_SIGNED_A);
         int position = swmmac4_position<K, WaveSize>(ck);
         int local = swmmac4_index_slot<K, WaveSize>(ck);
         input.selected[row][ck] =
-            uint8_t(4 * (position / 2) + ((index[0][field.lane] >> (key + 2 * local)) & 3));
+            uint8_t(4 * (position / 2) + ((index[field.lane] >> (key + 2 * local)) & 3));
       }
     }
   }
@@ -46,10 +46,10 @@ inline void swmmac_integer_prepare(SwmmacIntegerInputs &input, uint32_t mode, ui
     for (int col = 0; col < 16; ++col) {
       if constexpr (Bits == 8) {
         input.b[k][col] =
-            extend(swmmac_b_bits<8, WaveSize>(b, col, k), mode & RJ_ARITH_WMMA_SIGNED_B);
+            extend(swmmac_b_bits<8, WaveSize>(b, col, k), mode & RJ_INTERNAL_ARITH_WMMA_SIGNED_B);
       } else {
         input.b[k][col] = extend(swmmac4_b_field<K, WaveSize>(col, k).read(b) & 15,
-                                 mode & RJ_ARITH_WMMA_SIGNED_B);
+                                 mode & RJ_INTERNAL_ARITH_WMMA_SIGNED_B);
       }
     }
   }

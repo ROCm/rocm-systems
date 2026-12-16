@@ -23,8 +23,9 @@ void check_packed_ternary(Call call, bool sign, PackedTernary operation = Packed
           [[maybe_unused]] uint32_t d, [[maybe_unused]] uint32_t mode, [[maybe_unused]] int lane) {
         return packed_ternary_reference(sign, a, b, c, mode, operation);
       },
-      RJ_ARITH_PK_CLAMP | RJ_ARITH_PK_LO_A_HIGH | RJ_ARITH_PK_LO_B_HIGH | RJ_ARITH_PK_LO_C_HIGH |
-          RJ_ARITH_PK_HI_A_LOW | RJ_ARITH_PK_HI_B_LOW | RJ_ARITH_PK_HI_C_LOW,
+      RJ_INTERNAL_ARITH_PK_CLAMP | RJ_INTERNAL_ARITH_PK_LO_A_HIGH | RJ_INTERNAL_ARITH_PK_LO_B_HIGH |
+          RJ_INTERNAL_ARITH_PK_LO_C_HIGH | RJ_INTERNAL_ARITH_PK_HI_A_LOW |
+          RJ_INTERNAL_ARITH_PK_HI_B_LOW | RJ_INTERNAL_ARITH_PK_HI_C_LOW,
       false);
 }
 

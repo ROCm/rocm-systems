@@ -21,7 +21,8 @@ THE SOFTWARE.
 */
 
 // A link-time fake of the rocprofiler-sdk and HSA functions the ROCp module calls (controls
-// in fake_rocprofiler.h). Single-threaded, as the tests that use it.
+// in fake_rocprofiler.h). Not thread-safe. The tests with threads go through the module's API,
+// which makes every call into it under one lock (rocp_read_mutex).
 #include "fake_rocprofiler.h"
 
 #include <hsa/hsa.h>
@@ -79,6 +80,7 @@ struct State {
   uint32_t hsa_inits = 0;
   uint32_t hsa_shut_downs = 0;
   bool registered = false;
+  std::function<void()> on_hsa_shut_down;
 };
 
 State& state() {
@@ -164,6 +166,8 @@ uint32_t hsa_inits() { return state().hsa_inits; }
 uint32_t hsa_shut_downs() { return state().hsa_shut_downs; }
 
 void register_again() { register_tool(); }
+
+void on_hsa_shut_down(std::function<void()> hook) { state().on_hsa_shut_down = std::move(hook); }
 
 void start_registered_contexts() {
   std::vector<uint64_t> handles;
@@ -360,6 +364,7 @@ hsa_status_t hsa_init() {
 hsa_status_t hsa_shut_down() {
   State& s = state();
   ++s.hsa_shut_downs;
+  if (s.on_hsa_shut_down) s.on_hsa_shut_down();
   if (s.hsa_refs == 0) return HSA_STATUS_ERROR_NOT_INITIALIZED;
   --s.hsa_refs;
   return HSA_STATUS_SUCCESS;
