@@ -27,7 +27,12 @@ ${HIPIFY_DIR}/rccl_float8.h: $(TEST_VERIFIABLE_SRCDIR)/../src/rccl_float8.h
 	@mkdir -p ${HIPIFY_DIR}
 	${HIPIFY_PL_EXE} ${HIPIFY_PL_FLAGS} $< > $@
 
-$(TEST_VERIFIABLE_BUILDDIR)/verifiable.o: $(HIPIFY_DIR)/verifiable.cu.cpp $(HIPIFY_DIR)/verifiable.h $(HIPIFY_DIR)/rccl_float8.h
+${HIPIFY_DIR}/rccl_tests_arch.h: $(TEST_VERIFIABLE_SRCDIR)/../src/rccl_tests_arch.h
+	@printf "Hipifying  %-35s > %s\n" $< $@
+	@mkdir -p ${HIPIFY_DIR}
+	${HIPIFY_PL_EXE} ${HIPIFY_PL_FLAGS} $< > $@
+
+$(TEST_VERIFIABLE_BUILDDIR)/verifiable.o: $(HIPIFY_DIR)/verifiable.cu.cpp $(HIPIFY_DIR)/verifiable.h $(HIPIFY_DIR)/rccl_float8.h $(HIPIFY_DIR)/rccl_tests_arch.h
 	@printf "Compiling %s\n" $@
 	@mkdir -p $(TEST_VERIFIABLE_BUILDDIR)
 	echo " $(HIPCC) -fPIC -o $@ $(HIPCUFLAGS) -c $<"

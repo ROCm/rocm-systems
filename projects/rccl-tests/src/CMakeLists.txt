@@ -85,6 +85,7 @@ set(COMMON_FILES
   nccl1_compat.h
   rccl_compat.h
   rccl_float8.h
+  rccl_tests_arch.h
   rccl_vector_types.h
   multimem_ops.h
   timer.h
