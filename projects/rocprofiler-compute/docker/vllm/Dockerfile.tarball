@@ -1,7 +1,7 @@
 # ROCm 10.3 vLLM image from the portable nightly tarball.
 # Tarball index: https://rocm.frameworks-nightlies.amd.com/whl-multi-arch-staging/vllm/tarball/
-# Build from the rocm-systems root. COPY paths are relative to that context:
-#   docker build -f projects/rocprofiler-compute/docker/vllm/Dockerfile.tarball .
+# Build from the rocprofiler-compute project root. COPY paths are relative to that context:
+#   docker build -f docker/vllm/Dockerfile.tarball .
 FROM ubuntu:24.04
 
 RUN apt-get update && apt-get install -y \
@@ -35,7 +35,7 @@ RUN mkdir -p /opt/rocm && \
     curl -fL "${ROCM_DIST_URL}/${ROCM_DIST_NAME}" | tar -xz -C /opt/rocm
 
 ENV VIRTUAL_ENV=/rocm-venv \
-    PATH="/opt/vllm-benchmarks:/opt/rocprofiler-compute/bin:/rocm-venv/bin:${PATH}" \
+    PATH="/opt/vllm-benchmarks:/rocm-venv/bin:${PATH}" \
     LD_LIBRARY_PATH="/rocm-venv/lib/python3.14/site-packages/_rocm_sdk_core/lib:/rocm-venv/lib/python3.14/site-packages/_rocm_sdk_libraries/lib" \
     ROCM_PATH=/rocm-venv/lib/python3.14/site-packages/_rocm_sdk_core \
     BENCHMARK_RESULTS=/results \
@@ -43,9 +43,38 @@ ENV VIRTUAL_ENV=/rocm-venv \
     TRITON_CACHE_DIR=/root/.cache/triton \
     FLASH_ATTENTION_TRITON_AMD_ENABLE=TRUE
 
-COPY projects/rocprofiler-compute/docker/setup-rocprofiler-compute-develop.sh /usr/local/bin/setup-rocprofiler-compute-develop.sh
+ARG COMPUTE=
+COPY . /tmp/rocprofiler-compute
+COPY docker/setup-rocprofiler-compute-develop.sh /usr/local/bin/setup-rocprofiler-compute-develop.sh
 RUN mkdir -p /results /models && \
-    chmod +x /usr/local/bin/setup-rocprofiler-compute-develop.sh
+    chmod +x /usr/local/bin/setup-rocprofiler-compute-develop.sh && \
+    if [ -n "${COMPUTE}" ] && [ "${COMPUTE}" != "working-tree" ]; then \
+        echo "COMPUTE must be empty or working-tree, got '${COMPUTE}'." >&2; \
+        exit 1; \
+    elif [ "${COMPUTE}" = "working-tree" ]; then \
+        python3 -m venv /opt/rocprofiler-compute-venv && \
+        /opt/rocprofiler-compute-venv/bin/pip install --upgrade pip && \
+        /opt/rocprofiler-compute-venv/bin/pip install -r /tmp/rocprofiler-compute/requirements.txt && \
+        sdk_config="$(find /opt/rocm -name rocprofiler-sdkConfig.cmake -print -quit)" && \
+        if [ -z "${sdk_config}" ]; then \
+            echo "rocprofiler-sdkConfig.cmake not found under /opt/rocm." >&2; \
+            exit 1; \
+        fi && \
+        cmake -S /tmp/rocprofiler-compute -B /tmp/rocprofiler-compute-build \
+            -DPython3_EXECUTABLE=/opt/rocprofiler-compute-venv/bin/python \
+            -DCMAKE_INSTALL_PREFIX=/opt/rocprofiler-compute \
+            -DCMAKE_PREFIX_PATH=/opt/rocm \
+            -Drocprofiler-sdk_DIR="$(dirname "${sdk_config}")" && \
+        cmake --build /tmp/rocprofiler-compute-build -j "$(nproc)" && \
+        cmake --install /tmp/rocprofiler-compute-build && \
+        sed -i "1s|.*|#!/opt/rocprofiler-compute-venv/bin/python|" \
+            /opt/rocprofiler-compute/bin/rocprof-compute && \
+        ln -s /opt/rocprofiler-compute/bin/rocprof-compute /usr/local/bin/rocprof-compute && \
+        printf 'working-tree\n' > /opt/compute.source && \
+        rm -rf /tmp/rocprofiler-compute /tmp/rocprofiler-compute-build; \
+    else \
+        rm -rf /tmp/rocprofiler-compute; \
+    fi
 
 WORKDIR /opt/vllm-benchmarks
 ENTRYPOINT ["/usr/local/bin/setup-rocprofiler-compute-develop.sh"]

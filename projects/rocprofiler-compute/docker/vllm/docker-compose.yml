@@ -1,9 +1,12 @@
 services:
   rocprofiler-compute-therock-tarball-vllm:
     build:
-      # Context is the rocm-systems root so COPY projects/rocprofiler-compute/docker/... resolves.
-      context: ../../../
-      dockerfile: projects/rocprofiler-compute/docker/vllm/Dockerfile.tarball
+      # Context is the rocprofiler-compute project root so COPY docker/... and COPY . resolve.
+      context: ../..
+      dockerfile: docker/vllm/Dockerfile.tarball
+      args:
+        # Empty: no rocprofiler-compute install. Set COMPUTE=working-tree in .env.config to cmake this checkout.
+        COMPUTE: ${COMPUTE:-}
     image: rocprofiler-compute-therock-tarball-vllm
     devices:
       - /dev/kfd
