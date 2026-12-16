@@ -239,9 +239,10 @@ NCCL_DEVICE_INLINE ncclWindow_t ncclFindWindow(Coop coop, ncclDevComm const& com
       }
       index += coalesced.size();
     }
-    uint32_t mask = __ballot_sync(ncclCoopGetLaneMask(coalesced), found);
+    // RCCL: keep the ballot in ncclCoopMask_t. On wave64 a uint32_t mask drops lanes 32-63.
+    ncclCoopMask_t mask = __ballot_sync(ncclCoopGetLaneMask(coalesced), found);
     if (mask != 0) {
-      int source = __popc(mask - 1);
+      int source = ncclCoopPopc(mask - 1);
       index = __shfl_sync(ncclCoopGetLaneMask(coalesced), index, source);
       return loadConst(&t->entries[index].window);
     }
