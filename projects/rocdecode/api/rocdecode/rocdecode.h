@@ -187,7 +187,9 @@ typedef struct _RocDecoderCreateInfo {
                                                 bit_depth_minus_8 */
     uint32_t height;                       /**< IN: Coded sequence height in pixels. Same rule as width, against
                                                 RocdecDecodeCaps::min_height and max_height */
-    uint32_t num_decode_surfaces;          /**< IN: Maximum number of internal decode surfaces */
+    uint32_t num_decode_surfaces;          /**< IN: Maximum number of internal decode surfaces, 1 to 255 (the largest value of
+                                                RocdecVideoFormat::min_num_decode_surfaces). rocDecCreateDecoder returns
+                                                ROCDEC_INVALID_PARAMETER for any other value */
     rocDecVideoCodec codec_type;           /**< IN: rocDecVideoCodec_XXX */
     rocDecVideoChromaFormat chroma_format; /**< IN: rocDecVideoChromaFormat_XXX */
     uint32_t bit_depth_minus_8;            /**< IN: The value "BitDepth minus 8" */
@@ -247,7 +249,9 @@ typedef struct _RocdecReconfigureDecoderInfo {
     uint32_t target_width;        /**< IN: Post processed output width. Same rule as RocDecoderCreateInfo::target_width,
                                        otherwise rocDecReconfigureDecoder returns ROCDEC_NOT_SUPPORTED */
     uint32_t target_height;       /**< IN: Post Processed output height. Same rule as RocDecoderCreateInfo::target_height */
-    uint32_t num_decode_surfaces; /**< IN: Maximum number of internal decode surfaces */
+    uint32_t num_decode_surfaces; /**< IN: Maximum number of internal decode surfaces. Same rule as
+                                       RocDecoderCreateInfo::num_decode_surfaces, otherwise rocDecReconfigureDecoder
+                                       returns ROCDEC_INVALID_PARAMETER */
     uint32_t bit_depth_minus_8;   /**< IN: The Value "BitDepth minus 8" */
     uint32_t reserved_1[11];      /**< Reserved for future use. Set to Zero */
     struct {
