@@ -58,16 +58,53 @@ Profiles (always put an outer timeout around the run):
   reset_nocwsr  *_NoCwsr tests; needs cwsr_enable=0             sudo timeout 30m ./run_kfdtest.sh -p reset_nocwsr -n <node>
   ras           RAS injection (the tests are DISABLED_, add      sudo timeout 30m ./run_kfdtest.sh -p ras -n <node>
                 --gtest_also_run_disabled_tests to run them)
+  reset_full_cycle  CycleNoLeakFullReset, once per kfdtest      sudo timeout 60m ./run_kfdtest.sh -p reset_full_cycle -n <node>
+                process, KFDTEST_FULL_RESET_RUNS times
+                (default 10); the first failure stops
+                the whole profile (no later run or
+                node); HWS or MES
 
 or directly:
 
   sudo env KFDTEST_RESET_LANE=1 timeout 30m ./kfdtest --node=<node> --gtest_filter='KFDReset*-*_HwsOnly*:*_NoCwsr*:*FullReset*'
 
 Today reset_hws selects the same tests as reset: its only extra test, the
-_HwsOnly one, is a full-reset test, and those are left out of every profile.
+_HwsOnly one, is a full-reset test, and those are left out of the multi-test
+profiles.
 
-Full-reset tests (named *FullReset*) are not part of any profile. Run each in
-its own kfdtest invocation, on an otherwise idle box:
+KFDResetTest.CycleNoLeak (in reset and reset_hws) runs KFDTEST_RESET_CYCLES
+per-queue reset cycles: default 50, minimum 20 (the test fails on a smaller
+value or anything that is not a number). Expect about 9 s per cycle with
+the default 9 s preemption timeout (measured: 50 cycles and 6 probes took 442 s
+on a gfx950), so the default 50 cycles adds about 8 minutes to the profile; the
+30m timeout above covers it. Raise the outer timeout when you raise
+KFDTEST_RESET_CYCLES (allow about 9 s per cycle with the default preemption
+timeout).
+
+Both cycle tests probe the device from a fresh process: the probe creates
+SDMA queues (up to 256) and then compute queues (up to 128) until creation
+fails (the per-process queue limit, 127 on most parts, is shared by all queue
+types, so the compute count is whatever remains), completes a packet on each and
+destroys them. The reference probe must create at least one SDMA queue. CycleNoLeak probes once
+before the first reset and after every 10 cycles; CycleNoLeakFullReset probes
+before and after its full reset. Every later probe must reach the same compute
+and SDMA queue counts as the probe taken before any reset. The SDMA pool size
+the topology implies is logged for reference only. CycleNoLeak also checks the
+kernel log after every cycle, so a long run does not overflow the log ring.
+
+sudo's env_reset drops variables set in your shell, so pass them through env:
+
+  sudo env KFDTEST_RESET_CYCLES=100 timeout 60m ./run_kfdtest.sh -p reset -n <node>
+  sudo env KFDTEST_FULL_RESET_RUNS=20 timeout 120m ./run_kfdtest.sh -p reset_full_cycle -n <node>
+
+The outer timeout must grow with the count (more cycles or more full-reset runs).
+Without -n, run_kfdtest.sh repeats the reset_full_cycle runs on every GPU node in
+turn (each node gets its own full resets).
+
+Full-reset tests (named *FullReset*) are not part of the multi-test profiles.
+reset_full_cycle runs KFDResetTest.CycleNoLeakFullReset repeatedly, one
+kfdtest process per run (with -d, -c or -t it runs once). Run any other one
+in its own kfdtest invocation, on an otherwise idle box:
 
   sudo env KFDTEST_RESET_LANE=1 timeout 30m ./kfdtest --node=<N> --gtest_filter=KFDResetTest.SmokeGpuRecoverFullReset
   sudo env KFDTEST_RESET_LANE=1 timeout 30m ./kfdtest --node=<N> --gtest_filter=KFDResetTest.SmokeHangHwsFullReset_HwsOnly   (HWS only)

@@ -287,6 +287,29 @@ runKfdTest() {
                 fi
                 echo "++++ Finished parallel testing on $TESTNODENUM node(s) ++++"
                 exit $aggregate_fail;
+            elif [ "$PLATFORM" == "reset_full_cycle" ]; then
+                # One full reset per kfdtest process: run FULL_RESET_RUNS separate
+                # processes. The first failing run stops the whole profile, not just
+                # this node: a failed full reset can wedge reset domains other nodes
+                # share, so no later node is tested.
+                echo ""
+                echo "++++ Starting testing node $hsaNode ($nodeName) ++++"
+                runs=$FULL_RESET_RUNS
+                if [ -n "$GDB" ] && [ "$runs" -gt 1 ]; then
+                    echo "Note: -g given, running reset_full_cycle once instead of $runs times"
+                    runs=1
+                fi
+                for ((run = 1; run <= runs; run++)); do
+                    echo "++++ Node $hsaNode: run $run/$runs ++++"
+                    $GDB $KFDTEST "--node=$hsaNode" $gtestFilter $GTEST_ARGS
+                    if [ "$?" != "0" ]; then
+                        echo "Run $run/$runs failed on node $hsaNode, stopping"
+                        ((aggregate_fail+=1))
+                        # Leave the run loop and the node loop
+                        break 2
+                    fi
+                done
+                echo "---- Finished testing node $hsaNode ($nodeName) ----"
             else
                 echo ""
                 echo "++++ Starting testing node $hsaNode ($nodeName) ++++"
@@ -366,4 +389,16 @@ export HSA_DEBUG=1
 case "$PLATFORM" in
     reset*) export KFDTEST_RESET_LANE=1 ;;
 esac
+
+# reset_full_cycle repeats its single full-reset test KFDTEST_FULL_RESET_RUNS
+# times (default 10) per node, each in its own kfdtest process, and stops the
+# whole profile at the first failing run. Only the normal per-node path repeats;
+# -d, -c and -t run it once.
+if [ "$PLATFORM" == "reset_full_cycle" ]; then
+    FULL_RESET_RUNS=${KFDTEST_FULL_RESET_RUNS-10}
+    if ! [[ "$FULL_RESET_RUNS" =~ ^[1-9][0-9]{0,5}$ ]]; then
+        echo "Error: KFDTEST_FULL_RESET_RUNS must be a positive integer, got '$FULL_RESET_RUNS'"
+        exit 1
+    fi
+fi
 runKfdTest
