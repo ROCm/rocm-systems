@@ -1,8 +1,8 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-"""Compare the LLVM pipeline of each sampled instruction with its hardware
-instruction type.
+"""Compare the LLVM instruction type of each sampled instruction with its
+hardware instruction type.
 
 Both sides use the pipeline names of the hardware instruction type. EXP and NONE
 come only from the LLVM side.
@@ -21,9 +21,9 @@ from pc_sampling.pc_sampling_analysis import (
 )
 from utils.logger import console_warning
 
-PIPELINE_COMPARISON_FILE_NAME = "debug_pc_sampling_instruction_types.csv"
-# The name of each LLVM pipeline in the hardware instruction type names
-HARDWARE_NAME_BY_LLVM_PIPELINE = {
+INSTRUCTION_TYPE_COMPARISON_FILE_NAME = "debug_pc_sampling_instruction_types.csv"
+# The name of each LLVM instruction type in the hardware instruction type names
+HARDWARE_NAME_BY_LLVM_INSTRUCTION_TYPE = {
     "VALU": "VALU",
     "MATRIX": "MATRIX",
     "SCALAR": "SCALAR",
@@ -35,27 +35,27 @@ HARDWARE_NAME_BY_LLVM_PIPELINE = {
     "EXP": "EXP",
     "INTERNAL": "NONE",
 }
-# Names the LLVM pipeline of a mnemonic without a matching prefix
-UNKNOWN_PIPELINE = "UNKNOWN"
+# Names the LLVM instruction type of a mnemonic without a matching prefix
+UNKNOWN_INSTRUCTION_TYPE = "UNKNOWN"
 COMPARISON_COLUMNS = [
     "pid",
     *INSTRUCTION_KEY,
     "instruction",
-    "llvm_pipeline",
+    "llvm_instruction_type",
     "hardware_instruction_type",
 ]
 
 
-def compare_pipelines(
+def compare_instruction_types(
     pc_samples: List[PcSamples], gpu_arch: Optional[str]
 ) -> pd.DataFrame:
     """Return one row per instruction that has a hardware instruction type.
 
-    Each row holds the LLVM pipeline and the hardware instruction type of one
-    instruction of one process.
+    Each row holds the LLVM instruction type and the hardware instruction type
+    of one instruction of one process.
     """
     comparisons = [
-        _compare_process_pipelines(process_samples, gpu_arch)
+        _compare_process_instruction_types(process_samples, gpu_arch)
         for process_samples in pc_samples
     ]
     if not comparisons:
@@ -63,19 +63,19 @@ def compare_pipelines(
     return pd.concat(comparisons, ignore_index=True)
 
 
-def write_pipeline_comparison(
+def write_instruction_type_comparison(
     workload_path: Path, pc_samples: List[PcSamples], gpu_arch: Optional[str]
 ) -> None:
-    """Write the pipeline comparison of a workload into its folder."""
-    comparison_path = workload_path / PIPELINE_COMPARISON_FILE_NAME
-    compare_pipelines(pc_samples, gpu_arch).to_csv(comparison_path, index=False)
+    """Write the instruction type comparison of a workload into its folder."""
+    comparison_path = workload_path / INSTRUCTION_TYPE_COMPARISON_FILE_NAME
+    compare_instruction_types(pc_samples, gpu_arch).to_csv(comparison_path, index=False)
     console_warning(f"Created file: {comparison_path}")
 
 
-def _compare_process_pipelines(
+def _compare_process_instruction_types(
     process_samples: PcSamples, gpu_arch: Optional[str]
 ) -> pd.DataFrame:
-    """Return the pipeline comparison of the instructions of one process."""
+    """Return the instruction type comparison of the instructions of one process."""
     samples = process_samples.samples.assign(
         hardware_instruction_type=pick_hardware_instruction_types(
             process_samples.samples
@@ -102,8 +102,8 @@ def _compare_process_pipelines(
             "code_object_id": instructions["code_object_id"].to_numpy(),
             "code_object_offset": instructions["code_object_offset"].to_numpy(),
             "instruction": instruction_texts,
-            "llvm_pipeline": [
-                _llvm_pipeline(instruction_text, gpu_arch)
+            "llvm_instruction_type": [
+                _llvm_instruction_type(instruction_text, gpu_arch)
                 for instruction_text in instruction_texts
             ],
             "hardware_instruction_type": instructions[
@@ -114,7 +114,9 @@ def _compare_process_pipelines(
     )
 
 
-def _llvm_pipeline(instruction: Optional[str], gpu_arch: Optional[str]) -> str:
-    """Return the LLVM pipeline of an instruction in the hardware names."""
-    llvm_pipeline = InstructionPipelines.lookup(instruction, gpu_arch)
-    return HARDWARE_NAME_BY_LLVM_PIPELINE.get(llvm_pipeline, UNKNOWN_PIPELINE)
+def _llvm_instruction_type(instruction: Optional[str], gpu_arch: Optional[str]) -> str:
+    """Return the LLVM instruction type of an instruction in the hardware names."""
+    llvm_instruction_type = InstructionPipelines.lookup(instruction, gpu_arch)
+    return HARDWARE_NAME_BY_LLVM_INSTRUCTION_TYPE.get(
+        llvm_instruction_type, UNKNOWN_INSTRUCTION_TYPE
+    )

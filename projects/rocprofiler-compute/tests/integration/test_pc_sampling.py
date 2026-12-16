@@ -10,9 +10,11 @@ import common
 import pandas as pd
 import pytest
 
+from pc_sampling.instruction_type_comparison import (
+    INSTRUCTION_TYPE_COMPARISON_FILE_NAME,
+)
 from pc_sampling.per_kernel_isa_export import PER_KERNEL_DIRECTORY_NAME
 from pc_sampling.per_source_line_export import SOURCE_LINE_FILE_SUFFIX
-from pc_sampling.pipeline_comparison import PIPELINE_COMPARISON_FILE_NAME
 from tests.integration import common as integration_common
 
 config = {}
@@ -193,9 +195,11 @@ def assert_stochastic_terminal_output(
     pc_sampling_output = output.split("PC Sampling", maxsplit=1)[1]
     for column in STOCHASTIC_KERNEL_COLUMNS:
         assert column in pc_sampling_output
-    pipelines = pd.read_csv(workload_path / PIPELINE_COMPARISON_FILE_NAME)
-    assert pipelines["hardware_instruction_type"].notna().all()
-    assert pipelines["llvm_pipeline"].notna().all()
+    instruction_types = pd.read_csv(
+        workload_path / INSTRUCTION_TYPE_COMPARISON_FILE_NAME
+    )
+    assert instruction_types["hardware_instruction_type"].notna().all()
+    assert instruction_types["llvm_instruction_type"].notna().all()
 
     assert analyze(["analyze", "--path", str(workload_path), "--kernel", "0"]) == 0
     pc_sampling_output = capsys.readouterr().out.split("PC Sampling", maxsplit=1)[1]

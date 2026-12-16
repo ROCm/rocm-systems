@@ -12,12 +12,14 @@ from typing import Any, List, Optional, Set, TextIO
 
 import pandas as pd
 
+from pc_sampling.instruction_type_comparison import (
+    write_instruction_type_comparison,
+)
 from pc_sampling.pc_samples import (
     PcSamples,
     load_pc_samples,
     process_pc_sampling_kernel_traces,
 )
-from pc_sampling.pipeline_comparison import write_pipeline_comparison
 from rocprof_compute_soc.metric_views.analysis_views import arch_panel_configs
 from rocprof_compute_soc.soc_base import OmniSoC_Base
 from utils import file_io, parser, schema
@@ -109,15 +111,15 @@ class OmniAnalyze_Base:
     def load_collected_pc_samples(self, workload_path: str) -> List[PcSamples]:
         """Return the PC samples of a workload, or none if not collected.
 
-        With --debug-pc-sampling-instruction-types, also writes their pipeline
-        comparison.
+        With --debug-pc-sampling-instruction-types, also writes their instruction
+        type comparison.
         """
         if not self.pc_sampling_collected():
             return []
         gpu_arch = self._runs[workload_path].sys_info.iloc[0]["gpu_arch"]
         pc_samples = load_pc_samples(str(workload_path), gpu_arch)
         if self.get_args().debug_pc_sampling_instruction_types:
-            write_pipeline_comparison(Path(workload_path), pc_samples, gpu_arch)
+            write_instruction_type_comparison(Path(workload_path), pc_samples, gpu_arch)
         return pc_samples
 
     def build_pc_sampling_only_workload(

@@ -765,8 +765,8 @@ Examples:
         debug_enabled=debug_enabled,
         help=(
             "Write debug_pc_sampling_instruction_types.csv into the workload folder.\n"
-            "It compares the LLVM pipeline and the hardware instruction type of each\n"
-            "sampled instruction."
+            "It compares the LLVM and the hardware instruction type of each sampled\n"
+            "instruction."
         ),
     )
     analyze_debug_group.add_argument(

@@ -833,11 +833,11 @@ add_test(
 )
 
 add_test(
-    NAME test_pipeline_comparison
+    NAME test_instruction_type_comparison
     COMMAND
-        ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_pipeline_comparison.xml
-        ${COV_OPTION} tests/unit/pc_sampling/test_pipeline_comparison.py
-        ${WORKING_DIR_OPTION}
+        ${PYTHON_TEST_COMMAND} -m pytest
+        --junitxml=tests/test_instruction_type_comparison.xml ${COV_OPTION}
+        tests/unit/pc_sampling/test_instruction_type_comparison.py ${WORKING_DIR_OPTION}
 )
 
 # -----------------------------------
@@ -1492,7 +1492,7 @@ if(${ENABLE_COVERAGE})
         test_per_source_line_export
         test_pc_sampling_csv_export
         test_gfx942_sample_classifier
-        test_pipeline_comparison
+        test_instruction_type_comparison
         test_metrics_common
         test_metric_validation
         test_native_tool_finder
