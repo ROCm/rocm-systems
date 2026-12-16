@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -2201,6 +2202,182 @@ HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_D2D_BroadcastsWithShaderCopy) {
     requireBufferEquals(dst, expected, LinearAllocs::hipMalloc);
     requireBufferEquals(shaderDst, shaderValues, LinearAllocs::hipMalloc);
   }
+}
+
+namespace {
+
+// The consumer waits for the flag that the producer writes. `release` is only the test's way out
+// when the batch call or a stream does not complete.
+__global__ void WaitForFlagKernel(volatile int* flag, volatile int* release) {
+  while (*flag == 0 && *release == 0) {
+  }
+}
+
+__global__ void SetFlagKernel(volatile int* flag) {
+  *flag = 1;
+  __threadfence_system();
+}
+
+// Frees the consumer kernel through `release` when the test has not finished after `timeout_ms`,
+// so that a call or a stream that does not complete fails the test instead of hanging it. Finish()
+// (also run by the destructor) stops the watchdog and frees the consumer in any case.
+class ReleaseWatchdog {
+ public:
+  ReleaseWatchdog(volatile int* release, int timeout_ms)
+      : release_(release), thread_([this, timeout_ms] {
+          for (int waited = 0; waited < timeout_ms && !done_; waited += 10) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+          }
+          if (!done_) {
+            timed_out_ = true;
+            *release_ = 1;
+          }
+        }) {}
+  ~ReleaseWatchdog() { Finish(); }
+  void Finish() {
+    done_ = true;
+    if (thread_.joinable()) {
+      thread_.join();
+    }
+    *release_ = 1;
+  }
+  bool timed_out() const { return timed_out_; }
+
+ private:
+  volatile int* release_;
+  std::atomic<bool> done_{false};
+  std::atomic<bool> timed_out_{false};
+  std::thread thread_;
+};
+
+}  // namespace
+
+/**
+ * Test Description
+ * ------------------------
+ * - Verifies that a batch of more SDMA operations than the device-memory signal ring holds
+ *   (16 x ROC_SIGNAL_POOL_SIZE) returns while its stream is blocked behind a kernel. The kernel
+ *   waits for a flag that a second kernel writes, and the same thread launches that second kernel
+ *   after the batch call, so a call that waits inside the API for a signal of the blocked stream
+ *   never returns. A watchdog thread covers the batch call and the drain of both streams: it
+ *   frees the first kernel after a timeout and the test fails. Each source is copied to two
+ *   destinations, so every source is its own broadcast operation.
+ * - The batch returns because the ROCr batch copy shares one completion signal per chunk of
+ *   operations, which needs SDMA to decrement it atomically. The test is skipped where that path is
+ *   not used: without PCIe atomics, with DEBUG_CLR_BATCH_SHARED_SIGNAL=0, and under queue profiling
+ *   (GPU_FORCE_QUEUE_PROFILING, a profiler tool library), where every operation keeps its own
+ *   signal. It is also skipped with a single hardware queue (GPU_MAX_HW_QUEUES=1), where the
+ *   producer kernel would queue behind the consumer on the same queue, and when the launch of a
+ *   kernel waits for it (AMD_SERIALIZE_KERNEL=2 or 3, HIP_LAUNCH_BLOCKING).
+ * Test source
+ * ------------------------
+ * - catch/unit/memory/hipMemcpyBatchAsync.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.1
+ *  - PCIe atomics
+ */
+HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_D2D_ManyBroadcasts_BehindBlockedStream) {
+  if (!HipTest::isPcieAtomicSupported()) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kPcieAtomicUnsupported);
+  }
+  auto envSet = [](const char* name) {
+    const char* value = std::getenv(name);
+    return value != nullptr && value[0] != '\0' && std::strcmp(value, "0") != 0;
+  };
+  const char* sharedSignal = std::getenv("DEBUG_CLR_BATCH_SHARED_SIGNAL");
+  if (sharedSignal != nullptr && std::strcmp(sharedSignal, "0") == 0) {
+    HIP_SKIP_TEST("DEBUG_CLR_BATCH_SHARED_SIGNAL=0 disables the shared completion signal.");
+  }
+  if (envSet("GPU_FORCE_QUEUE_PROFILING") || envSet("ROCP_TOOL_LIBRARIES")) {
+    HIP_SKIP_TEST("queue profiling gives every operation its own completion signal.");
+  }
+  // Bit 1 of AMD_SERIALIZE_KERNEL waits for each kernel after launching it, like
+  // HIP_LAUNCH_BLOCKING.
+  const char* serialize = std::getenv("AMD_SERIALIZE_KERNEL");
+  if ((serialize != nullptr && (std::strtoul(serialize, nullptr, 10) & 2) != 0) ||
+      envSet("HIP_LAUNCH_BLOCKING")) {
+    HIP_SKIP_TEST("kernel serialization makes the launch of the consumer kernel wait for it.");
+  }
+  const char* hwQueues = std::getenv("GPU_MAX_HW_QUEUES");
+  if (hwQueues != nullptr && hwQueues[0] != '\0' && std::strtoul(hwQueues, nullptr, 10) < 2) {
+    HIP_SKIP_TEST("a single hardware queue puts the producer kernel behind the consumer.");
+  }
+
+  // Four times the ring's 16 x ROC_SIGNAL_POOL_SIZE signals (RetiringSignalTracker::max_signals_)
+  const char* poolEnv = std::getenv("ROC_SIGNAL_POOL_SIZE");
+  const size_t pool =
+      poolEnv != nullptr ? std::clamp<size_t>(std::strtoul(poolEnv, nullptr, 10), 1, 1024) : 64;
+  const size_t kSources = 4 * 16 * pool;
+  constexpr size_t kDstsPerSource = 2;
+  const size_t kCopyCount = kSources * kDstsPerSource;
+  constexpr size_t kCopySize = 64;
+  constexpr int kTimeoutMs = 10000;
+
+  StreamGuard consumer_guard(Streams::created);
+  StreamGuard producer_guard(Streams::created);
+  std::vector<unsigned char> srcValues(kSources * kCopySize);
+  std::vector<unsigned char> dstValues(kCopyCount * kCopySize);
+  for (size_t i = 0; i < kSources; ++i) {
+    std::fill_n(srcValues.begin() + i * kCopySize, kCopySize,
+                static_cast<unsigned char>(i % 251 + 1));
+  }
+  for (size_t i = 0; i < kCopyCount; ++i) {
+    std::copy_n(srcValues.begin() + i / kDstsPerSource * kCopySize, kCopySize,
+                dstValues.begin() + i * kCopySize);
+  }
+  std::vector<LinearAllocGuard<unsigned char>> allocations;
+  char* src = static_cast<char*>(addBuffer(allocations, srcValues, LinearAllocs::hipMalloc));
+  char* dst = static_cast<char*>(addBuffer(
+      allocations, std::vector<unsigned char>(dstValues.size(), 0), LinearAllocs::hipMalloc));
+
+  std::vector<void*> srcPtrs(kCopyCount);
+  std::vector<void*> dstPtrs(kCopyCount);
+  std::vector<size_t> sizes(kCopyCount, kCopySize);
+  for (size_t i = 0; i < kCopyCount; ++i) {
+    srcPtrs[i] = src + i / kDstsPerSource * kCopySize;
+    dstPtrs[i] = dst + i * kCopySize;
+  }
+  // PreferCE keeps the same-device copies on SDMA, where equal sources become broadcasts.
+  hipMemcpyAttributes attr{hipMemcpySrcAccessOrderStream, {}, {}, hipMemcpyFlagExtPreferCE};
+  size_t attrsIdx = 0;
+
+  int* flag = nullptr;
+  HIP_CHECK(hipMalloc(&flag, sizeof(int)));
+  HIP_CHECK(hipMemset(flag, 0, sizeof(int)));
+  int* release_host = nullptr;
+  HIP_CHECK(hipHostMalloc(&release_host, sizeof(int), hipHostMallocCoherent));
+  *release_host = 0;
+  int* release_device = nullptr;
+  HIP_CHECK(hipHostGetDevicePointer(reinterpret_cast<void**>(&release_device), release_host, 0));
+
+  // Covers the launch of the consumer, the batch call and the drain of both streams.
+  ReleaseWatchdog watchdog(release_host, kTimeoutMs);
+
+  // The consumer runs before the batch is issued, so the copies queue behind it.
+  hipLaunchKernelGGL(WaitForFlagKernel, dim3(1), dim3(1), 0, consumer_guard.stream(),
+                     static_cast<volatile int*>(flag), static_cast<volatile int*>(release_device));
+  HIP_CHECK(hipGetLastError());
+
+  const hipError_t batch_status =
+      hipMemcpyBatchAsync(dstPtrs.data(), srcPtrs.data(), sizes.data(), kCopyCount, &attr,
+                          &attrsIdx, 1, nullptr, consumer_guard.stream());
+
+  // The producer is launched by the thread that issued the batch, after the call.
+  hipLaunchKernelGGL(SetFlagKernel, dim3(1), dim3(1), 0, producer_guard.stream(),
+                     static_cast<volatile int*>(flag));
+  HIP_CHECK(hipGetLastError());
+  HIP_CHECK(hipStreamSynchronize(producer_guard.stream()));
+  HIP_CHECK(hipStreamSynchronize(consumer_guard.stream()));
+  watchdog.Finish();
+  HIP_CHECK(hipFree(flag));
+  HIP_CHECK(hipHostFree(release_host));
+
+  INFO("the consumer launch, the batch call and the drain of the streams did not finish within "
+       << kTimeoutMs << " ms while the consumer kernel waited for a kernel launched later");
+  REQUIRE_FALSE(watchdog.timed_out());
+  HIP_CHECK(batch_status);
+  requireBufferEquals(dst, dstValues, LinearAllocs::hipMalloc);
 }
 #endif
 
