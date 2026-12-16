@@ -3,7 +3,6 @@
 
 #include "library/components/pthread_create_gotcha.hpp"
 #include "common/clocks.hpp"
-#include "common/spin_mutex.hpp"
 #include "core/config.hpp"
 #include "core/state.hpp"
 #include "core/utility.hpp"
@@ -47,11 +46,6 @@ constexpr std::string_view k_pthread_create_region = "pthread_create";
 
 auto* is_shutdown   = new bool{ false };  // intentional data leak
 auto  shutdown_dtor = scope::destructor{ []() { pthread_create_gotcha::shutdown(); } };
-
-using native_handle_set_t = std::set<pthread_create_gotcha::native_handle_t>;
-
-auto native_handles         = native_handle_set_t{};
-auto g_native_handles_mutex = spin_mutex{};
 
 // Shared across the parent interceptor and the child wrapper so the thread-limit
 // warning is emitted exactly once per process, regardless of which gate trips first.
@@ -246,37 +240,11 @@ pthread_create_gotcha::wrapper::wrap(void* _arg)
         return nullptr;
     }
 
-    auto const _self = pthread_self();
-
     // convert the argument
     wrapper const* _wrapper = static_cast<wrapper*>(_arg);
 
-    // store the handle
-    {
-        auto const handles_lock = std::lock_guard{ g_native_handles_mutex };
-        native_handles.emplace(_self);
-    }
-
-    static thread_local auto const _remover = scope::destructor{ []() {
-        if(state::process::get() >= rocprofsys::state::process::Finalized)
-        {
-            return;
-        }
-        // remove the handle even if original function aborts
-        auto const                 handles_lock = std::lock_guard{ g_native_handles_mutex };
-        native_handles.erase(pthread_self());
-    } };
-    (void) _remover;
-
     // execute the original function
     void* _ret = (*_wrapper)();
-
-    // remove the handle
-    if(::pthread_equal(_self, pthread_self()) == 0)
-    {
-        auto const handles_lock = std::lock_guard{ g_native_handles_mutex };
-        native_handles.erase(_self);
-    }
 
     // eliminate memory leak
     if(_ret != _arg)
@@ -330,13 +298,6 @@ void
 pthread_create_gotcha::set_data(wrappee_t _v)
 {
     m_wrappee = _v;
-}
-
-std::set<pthread_create_gotcha::native_handle_t>
-pthread_create_gotcha::get_native_handles()
-{
-    auto _v = native_handles;
-    return _v;
 }
 
 namespace
