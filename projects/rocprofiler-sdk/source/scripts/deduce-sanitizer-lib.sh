@@ -20,7 +20,7 @@ main(int argc, char** argv)
 }
 EOF
 
-"$@" "${TEST_SOURCE}" -o "${TEST_BINARY}" > /dev/stderr 2>&1
+"$@" "${TEST_SOURCE}" -o "${TEST_BINARY}" >&2
 
 ldd ${TEST_BINARY} | grep ${LIBNAME} | sed -E 's/.* => //g' | awk '{print $1}' > ${TEST_RESULT}
 cat ${TEST_RESULT}
