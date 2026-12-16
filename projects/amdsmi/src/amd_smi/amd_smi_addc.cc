@@ -120,7 +120,8 @@ auto cper_get_report_json(const void* cper, size_t size, char* json, uint32_t* j
     return AMDSMI_STATUS_OUT_OF_RESOURCES;
   }
 
-  auto capacity = static_cast<size_t>(*json_size);
+  // A size query passes no buffer; its *json_size is output only and may be uninitialized.
+  auto capacity = (json != nullptr) ? static_cast<size_t>(*json_size) : size_t{0};
   auto info = make_error_info();
   const auto status = g_addc_api->decode_json(context, static_cast<const uint8_t*>(cper),
                                               record_size, nullptr, json, &capacity, &info);

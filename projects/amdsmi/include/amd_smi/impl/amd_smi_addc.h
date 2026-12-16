@@ -13,7 +13,7 @@
 // problem is UNEXPECTED_SIZE, and a null or empty buffer is INVAL. Nothing is decoded partly.
 
 // Two-call contract: with json == nullptr, *json_size receives the byte count
-// needed (trailing NUL included). A buffer that is too small returns
+// needed (trailing NUL included); its input value is not read. A buffer that is too small returns
 // AMDSMI_STATUS_INSUFFICIENT_SIZE and writes the needed count back.
 auto cper_get_report_json(const void* cper, size_t size, char* json, uint32_t* json_size)
     -> amdsmi_status_t;

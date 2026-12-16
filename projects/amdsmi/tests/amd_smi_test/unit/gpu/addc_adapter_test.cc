@@ -321,6 +321,16 @@ auto fake_json_larger_than_uint32(addc_context_t*, const uint8_t*, size_t, const
   return ADDC_STATUS_SUCCESS;
 }
 
+// Records the capacity the adapter hands to addc, then answers like a size query.
+constexpr size_t kFakeReportSize = 3;
+auto g_seen_capacity = size_t{0};
+auto fake_json_recording_capacity(addc_context_t*, const uint8_t*, size_t, const char*, char*,
+                                  size_t* json_size, addc_error_info_t*) -> addc_status_t {
+  g_seen_capacity = *json_size;
+  *json_size = kFakeReportSize;
+  return ADDC_STATUS_SUCCESS;
+}
+
 // Maps each addc status to the amdsmi status the public API documents.
 const std::array<std::pair<addc_status_t, amdsmi_status_t>, 8> kStatusMap = {{
     {ADDC_STATUS_INVALID_ARGUMENT, AMDSMI_STATUS_INVAL},
@@ -367,6 +377,30 @@ TEST(GpuUnit, AddcReportRejectsASizeThatDoesNotFitUint32) {
   EXPECT_EQ(cper_get_report_json(record.data(), record.size(), nullptr, &json_size),
             AMDSMI_STATUS_OUT_OF_RESOURCES);
   EXPECT_EQ(json_size, 0u);
+}
+
+// A size query passes no buffer, so whatever the caller left in *json_size is not a capacity.
+TEST(GpuUnit, AddcReportSizeQueryIgnoresTheInputSize) {
+  const auto record = make_record_without_events();
+  auto required = uint32_t{0};
+  ASSERT_EQ(cper_get_report_json(record.data(), record.size(), nullptr, &required),
+            AMDSMI_STATUS_SUCCESS);
+  auto size = std::numeric_limits<uint32_t>::max();
+  EXPECT_EQ(cper_get_report_json(record.data(), record.size(), nullptr, &size),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(size, required);
+}
+
+TEST(GpuUnit, AddcReportSizeQueryPassesNoCapacityToAddc) {
+  const auto api = AddcApi_t{fake_context, addc_cper_get_summary_ex, fake_json_recording_capacity};
+  const auto scoped_api = ScopedAddcApi_t{&api};
+  const auto record = make_record_without_events();
+  g_seen_capacity = 1;
+  auto size = std::numeric_limits<uint32_t>::max();
+  EXPECT_EQ(cper_get_report_json(record.data(), record.size(), nullptr, &size),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(g_seen_capacity, 0u);
+  EXPECT_EQ(size, kFakeReportSize);
 }
 
 // The public wrappers need an initialised library; a host that cannot initialise it skips.
