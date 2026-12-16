@@ -1196,14 +1196,25 @@ class Runtime {
                                          const hsa_amd_memory_access_desc_t* desc,
                                          const size_t desc_cnt);
 
-  /* WSL/DXG host access, defined in runtime_host_migration.cpp and reached only under
-     IsWslDxg(). Placing the CPU view itself is the thunk's job. */
+  /// @brief Applies @p desc to @p mappedHandle, exporting a dmabuf fd for the duration when the
+  /// handle carries none. Split out of VMemorySetAccessPerHandle so a caller that has already
+  /// settled the backing store can re-grant without re-entering the host-access check above it.
+  /// Caller holds memory_lock_.
+  hsa_status_t VMemoryApplyAccessDescs(void* va, MappedHandle& mappedHandle,
+                                       const hsa_amd_memory_access_desc_t* desc,
+                                       const size_t desc_cnt);
 
-  // Pre-builds every GPU blit before memory_lock_ is taken, so a copy under the lock cannot
-  // allocate and retake it.
+  /// @brief Allocates a VMM backing store and makes it shareable, without creating the
+  /// MemoryHandle that owns it. On success @p alloc_flags and @p drm_owner report what the
+  /// allocation actually used, which the owning MemoryHandle must record; on failure nothing
+  /// is left allocated. Caller holds memory_lock_.
+  hsa_status_t VMemoryCreateBackingStore(const MemoryRegion* region, size_t size,
+                                         MemoryRegion::AllocateFlags& alloc_flags,
+                                         DriverMemoryHandle* driver_handle, Agent** drm_owner);
 
-  // Rebuilds a device-local handle CPU-mappable, keeping its contents and grants. Needs the lock.
-  hsa_status_t MigrateHandleToHostAccess(MemoryHandle* memHandle);
+  /// @brief Ensures @p handle carries a dmabuf fd, exporting one through @p exportAgent when it
+  /// has none. Sets @p created when this call produced the fd, so the caller knows to close it.
+  hsa_status_t EnsureDmaBufFd(Agent& exportAgent, DriverMemoryHandle& handle, bool* created);
 
   void InitIPCDmaBufSupport();
   bool ipc_dmabuf_supported_;
