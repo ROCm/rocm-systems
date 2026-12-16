@@ -85,6 +85,15 @@ rocDecStatus Av1VideoParser::ParseVideoData(RocdecSourceDataPacket *p_data) {
     return ROCDEC_SUCCESS;
 }
 
+void Av1VideoParser::DropOpenFrame() {
+    // ParseTileGroupObu() checks is_received and nothing else, so clearing it rejects the tile
+    // groups of the dropped frame. Only a submitted picture clears tile_group_data_, so any
+    // tiles already parsed have to go with it.
+    seen_frame_header_ = 0;
+    frame_header_.is_received = 0;
+    memset(&tile_group_data_, 0, sizeof(Av1TileGroupDataInfo));
+}
+
 ParserResult Av1VideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t pic_data_size) {
     FunctionEntryLogWithArgs(g_rocdec_logger, RocDecFmtPtr(p_stream) + ", " + ROCDEC_TOSTR(pic_data_size));
     ParserResult ret = PARSER_OK;
@@ -100,7 +109,8 @@ ParserResult Av1VideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
         }
         switch (obu_header_.obu_type) {
             case kObuTemporalDelimiter: {
-                seen_frame_header_ = 0;
+                // A temporal unit boundary abandons any frame still open.
+                DropOpenFrame();
                 break;
             }
             case kObuSequenceHeader: {
@@ -134,8 +144,16 @@ ParserResult Av1VideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
                 break;
             }
             case kObuFrame: {
+                if (seen_frame_header_ != 0) {
+                    ErrorLog(g_rocdec_logger, "If obu_type is equal to OBU_FRAME, it is a requirement of bitstream conformance that SeenFrameHeader is equal to 0.");
+                    // Drop the frame left open, so the next frame OBU parses its own frame header.
+                    DropOpenFrame();
+                    FunctionExitLog(g_rocdec_logger);
+                    return PARSER_INVALID_ARG;
+                }
                 int bytes_parsed;
                 if ((ret = ParseFrameHeaderObu(pic_data_buffer_ptr_ + obu_byte_offset_, obu_size_, &bytes_parsed)) != PARSER_OK) {
+                    FunctionExitLog(g_rocdec_logger);
                     return ret;
                 }
                 obu_byte_offset_ += bytes_parsed;
@@ -143,6 +161,8 @@ ParserResult Av1VideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
                     obu_size_ -= bytes_parsed;
                     if (ParseTileGroupObu(pic_data_buffer_ptr_ + obu_byte_offset_, obu_size_) != PARSER_OK) {
                         ErrorLog(g_rocdec_logger, "Error occurred in ParseTileGroupObu(). Skip this OBU.");
+                        // A frame OBU carries the whole frame, so drop it rather than leave it open.
+                        DropOpenFrame();
                         break;
                     }
                 } else {
@@ -155,6 +175,9 @@ ParserResult Av1VideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
             case kObuTileGroup: {
                 if (ParseTileGroupObu(pic_data_buffer_ptr_ + obu_byte_offset_, obu_size_) != PARSER_OK) {
                     ErrorLog(g_rocdec_logger, "Error occurred in ParseTileGroupObu(). Skip this OBU.");
+                    // The frame can no longer be completed, and leaving it open would reject
+                    // every later frame header until a temporal delimiter or frame OBU arrives.
+                    DropOpenFrame();
                 }
                 break;
             }
@@ -1005,12 +1028,20 @@ ParserResult Av1VideoParser::ParseSequenceHeaderObu(uint8_t *p_stream, size_t si
 
 ParserResult Av1VideoParser::ParseFrameHeaderObu(uint8_t *p_stream, size_t size, int *p_bytes_parsed) {
     FunctionEntryLogWithArgs(g_rocdec_logger, RocDecFmtPtr(p_stream) + ", " + ROCDEC_TOSTR(size) + ", " + RocDecFmtPtr(p_bytes_parsed));
+    // Define the count on the two PARSER_OK paths that leave it unset: the frame_header_copy()
+    // branch and the show_existing_frame path of ParseUncompressedHeader(). 0 is not a copy's
+    // length, as a copy repeats the original header's bytes (6.8.1), but only OBU_FRAME uses the
+    // count and it reaches neither path: ParsePictureData() rejects it while SeenFrameHeader is
+    // 1, and ParseUncompressedHeader() rejects show_existing_frame in it.
+    *p_bytes_parsed = 0;
     if (seen_frame_header_ == 1) {
         // frame_header_copy(). Use the existing frame_header_obu
     } else {
         seen_frame_header_ = 1;
         ParserResult ret;
         if ((ret = ParseUncompressedHeader(p_stream, size, p_bytes_parsed)) != PARSER_OK) {
+            // Drop the frame this header opened, so the next frame OBU parses its own.
+            seen_frame_header_ = 0;
             return ret;
         }
         if (frame_header_.show_existing_frame) {

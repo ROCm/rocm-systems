@@ -2492,6 +2492,16 @@
           "name": "GinRmaPluginVersion.LoadsLegacyRmaPluginV13",
           "description": "An external RMA plugin exporting only the v13 symbol still loads through the compatibility path",
           "test_filter": "GinRmaPluginVersion.LoadsLegacyRmaPluginV13"
+        },
+        {
+          "name": "Nccl4pyVersion.BindingsMatchLibrary",
+          "description": "Every version the generated nccl4py bindings record equals ncclGetVersion() of librccl",
+          "test_filter": "Nccl4pyVersion.BindingsMatchLibrary"
+        },
+        {
+          "name": "Nccl4pyVersion.RecordsAtLeast_2_32_6",
+          "description": "The generated nccl4py bindings and librccl record NCCL 2.32.6 or later",
+          "test_filter": "Nccl4pyVersion.RecordsAtLeast_2_32_6"
         }
       ]
     },
