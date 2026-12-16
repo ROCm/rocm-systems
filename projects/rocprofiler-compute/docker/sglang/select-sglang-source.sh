@@ -19,6 +19,7 @@ env_arch="${GFX_ARCH-}"
 config_rocm=""
 config_arch=""
 COMPUTE=""
+IMAGE=""
 while IFS= read -r line || [[ -n "${line}" ]]; do
     [[ -z "${line}" || "${line}" == \#* ]] && continue
     key="${line%%=*}"
@@ -27,11 +28,17 @@ while IFS= read -r line || [[ -n "${line}" ]]; do
         ROCM_VERSION) config_rocm="${val}" ;;
         GFX_ARCH) config_arch="${val}" ;;
         COMPUTE) COMPUTE="${val}" ;;
+        IMAGE) IMAGE="${val}" ;;
     esac
 done < "${CONFIG}"
 
 if [[ -n "${COMPUTE}" && "${COMPUTE}" != "working-tree" ]]; then
     echo "COMPUTE must be empty or working-tree, got '${COMPUTE}'." >&2
+    exit 2
+fi
+
+if [[ -n "${IMAGE}" && "${IMAGE}" != "source" && "${IMAGE}" != "baseimage" ]]; then
+    echo "IMAGE must be empty, source, or baseimage, got '${IMAGE}'." >&2
     exit 2
 fi
 
@@ -65,14 +72,24 @@ ROCM="${cli:-${env_rocm:-${config_rocm}}}"
 GFX_ARCH="${env_arch:-${config_arch:-gfx950}}"
 
 no_dist() {
-    echo "No nightly dist for ROCM_VERSION=${1} GFX_ARCH=${GFX_ARCH} at ${DIST}/." >&2
+    local msg="No nightly dist for ROCM_VERSION=${1} GFX_ARCH=${GFX_ARCH} at ${DIST}/."
+    if [[ "${IMAGE}" == "source" ]]; then
+        msg="${msg} Set IMAGE=baseimage in .env.config and re-run select."
+    fi
+    echo "${msg}" >&2
+    exit 2
+}
+
+not_series() {
+    echo "ROCM_VERSION=${ROCM} is not a product series. Set IMAGE=source in .env.config and re-run select." >&2
     exit 2
 }
 
 write_env() {
     local resolved="$1" dockerfile="$2" base="$3" dist_name="$4"
     local tag="${resolved}"
-    [[ "${COMPUTE}" == "working-tree" ]] && tag="${resolved}-working-tree"
+    [[ -n "${IMAGE}" ]] && tag="${resolved}-${IMAGE}"
+    [[ "${COMPUTE}" == "working-tree" ]] && tag="${tag}-working-tree"
     {
         while IFS= read -r line || [[ -n "${line}" ]]; do
             if [[ "${line}" == ROCM_VERSION=* ]]; then
@@ -134,22 +151,33 @@ PY
 [[ -n "${ROCM}" ]] || unrecognized
 
 if [[ "${ROCM}" == "latest" ]]; then
+    [[ "${IMAGE}" == "baseimage" ]] && not_series
     source_from_prefix "10.3.0"
 elif [[ "${ROCM}" =~ ^[0-9]+\.[0-9]+\.[0-9]+a[0-9]{8}$ ]]; then
+    [[ "${IMAGE}" == "baseimage" ]] && not_series
     source_from_id "${ROCM}"
 elif [[ "${ROCM}" =~ ^[0-9]+\.[0-9]+$ || "${ROCM}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     padded="${ROCM}"
     [[ "${ROCM}" =~ ^[0-9]+\.[0-9]+$ ]] && padded="${ROCM}.0"
-    st=0
-    tag="$(hub_tag "rocm${padded}")" || st=$?
-    if [[ "${st}" -ne 0 ]]; then
-        echo "Failed to list rocm/sgl-dev tags from Docker Hub." >&2
-        exit 2
+    if [[ "${IMAGE}" != "source" ]]; then
+        needle="rocm${padded}"
+        st=0
+        tag="$(hub_tag "${needle}")" || st=$?
+        if [[ "${st}" -ne 0 ]]; then
+            echo "Failed to list rocm/sgl-dev tags from Docker Hub." >&2
+            exit 2
+        fi
+        if [[ -n "${tag}" ]]; then
+            ver="$(echo "${tag}" | grep -oE 'rocm[0-9]+\.[0-9]+\.[0-9]+' | tail -n 1)"
+            write_env "${ver#rocm}" "Dockerfile.baseimage" "rocm/sgl-dev:${tag}" ""
+            exit 0
+        fi
+        if [[ "${IMAGE}" == "baseimage" ]]; then
+            echo "No rocm/sgl-dev tag matching ${needle}. Set IMAGE=source in .env.config and re-run select." >&2
+            exit 2
+        fi
     fi
-    if [[ -n "${tag}" ]]; then
-        ver="$(echo "${tag}" | grep -oE 'rocm[0-9]+\.[0-9]+\.[0-9]+' | tail -n 1)"
-        write_env "${ver#rocm}" "Dockerfile.baseimage" "rocm/sgl-dev:${tag}" ""
-    else
+    if [[ "${IMAGE}" != "baseimage" ]]; then
         source_from_prefix "${padded}"
     fi
 else
