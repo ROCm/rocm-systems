@@ -88,9 +88,11 @@ RUN mkdir -p /results /models && \
     elif [ "${COMPUTE}" = "working-tree" ]; then \
         /rocm-venv/bin/pip install --upgrade pip && \
         /rocm-venv/bin/pip install -r /tmp/rocprofiler-compute/requirements.txt && \
-        sdk_config="$(find /opt/rocm -name rocprofiler-sdkConfig.cmake -print -quit)" && \
+        sdk_config="$(find /opt/rocm \
+            \( -name rocprofiler-sdkConfig.cmake -o -name rocprofiler-sdk-config.cmake \) \
+            -print -quit)" && \
         if [ -z "${sdk_config}" ]; then \
-            echo "rocprofiler-sdkConfig.cmake not found under /opt/rocm." >&2; \
+            echo "rocprofiler-sdk cmake config not found under /opt/rocm." >&2; \
             exit 1; \
         fi && \
         cmake -S /tmp/rocprofiler-compute -B /tmp/rocprofiler-compute-build \
