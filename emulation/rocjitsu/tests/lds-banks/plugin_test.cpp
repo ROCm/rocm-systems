@@ -198,8 +198,7 @@ TEST_F(LdsBanksPluginTest, KernelIdentityIsOnlyInDispatchRecord) {
   ASSERT_NO_FATAL_FAILURE(start(ROCJITSU_CODE_TARGET_GFX950, "cdna4", 64, "k"));
   route(read_b32());
   finish();
-  EXPECT_TRUE(reported("\"kernel_name\":\"?\",\"kernel_symbol\":\"k\"}"))
-      << sink->str();
+  EXPECT_TRUE(reported("\"kernel_name\":\"?\",\"kernel_symbol\":\"k\"}")) << sink->str();
   const std::string out = sink->str();
   const auto pc_record = out.find("\"record\":\"pc\"");
   ASSERT_NE(pc_record, std::string::npos) << out;
