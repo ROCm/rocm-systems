@@ -81,6 +81,7 @@ static vhsakmt_device_handle vhsakmt_device_init(void) {
 
   dev = calloc(1, sizeof(struct vhsakmt_device));
   if (!dev) goto open_failed;
+  dev->owner_pid = getpid();
 
   dev->vgdev = virtio_gpu_init(fd, 0);
   if (!dev->vgdev) goto malloc_failed;
@@ -119,6 +120,9 @@ static void vhsakmt_init_vars_from_env(void) {
 HSAKMT_STATUS HSAKMTAPI vhsaKmtOpenKFD(void) {
   vhsakmt_device_handle dev;
 
+  if (dev_list) {
+    CHECK_VIRTIO_KFD_OPEN();
+  }
   dev = vhsakmt_device_init();
   if (!dev) return HSAKMT_STATUS_ERROR;
 
@@ -143,6 +147,7 @@ static void vhsakmt_device_destroy(struct vhsakmt_device* dev) {
 }
 
 HSAKMT_STATUS HSAKMTAPI vhsaKmtCloseKFD(void) {
+  CHECK_VIRTIO_KFD_OPEN();
   vhsakmt_device_handle dev = vhsakmt_dev();
   pthread_mutex_lock(&dev_mutex);
   if (vhsakmt_atomic_dec_return(&dev->refcount) <= 0) vhsakmt_device_destroy(dev);
