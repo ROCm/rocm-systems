@@ -765,7 +765,8 @@ TEST(DeviceHandle, AnUnknownRequestKindIsRefused) {
   abce_device_request_t request =
       abce_device_linear_request(FakeAddress(0x20000000), FakeAddress(0x40000000), 4096, nullptr,
                                  nullptr, 0);
-  request.kind = static_cast<abce_device_submit_kind_t>(7);
+  // The unfixed C++ enum spans 0..3. Value 3 is representable and unnamed.
+  request.kind = static_cast<abce_device_submit_kind_t>(3);
   EXPECT_EQ(abce_device_submit(view.handle(), &request, false), ABCE_STATUS_INVALID_ARGUMENT);
   EXPECT_EQ(view.write_index(0), 0u);
 }

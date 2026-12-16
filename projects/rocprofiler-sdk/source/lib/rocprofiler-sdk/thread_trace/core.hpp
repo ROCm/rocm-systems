@@ -68,7 +68,7 @@ struct thread_trace_parameter_pack
     rocprofiler_user_data_t                         callback_userdata{};
 
     // Parameters
-    uint8_t  target_cu          = 1;
+    int64_t  target_cu          = 1;  // negative: select automatically
     uint8_t  simd_select        = DEFAULT_SIMD;
     uint8_t  perfcounter_ctrl   = 0;
     uint64_t shader_engine_mask = DEFAULT_SE_MASK;
@@ -238,11 +238,20 @@ public:
 
     const auto& get_agents() const { return agents; }
 
+    std::unordered_set<rocprofiler_agent_id_t> configured_agents() const
+    {
+        std::unique_lock<std::mutex> lk(agent_mut);
+        auto                         result = std::unordered_set<rocprofiler_agent_id_t>{};
+        for(const auto& [agent_id, _] : params)
+            result.insert(agent_id);
+        return result;
+    }
+
 private:
     std::map<rocprofiler_agent_id_t, std::unique_ptr<ThreadTracerAgent>> agents{};
     std::map<rocprofiler_agent_id_t, thread_trace_parameter_pack>        params{};
 
-    std::mutex                        agent_mut;
+    mutable std::mutex                agent_mut;
     std::shared_ptr<std::atomic<int>> worker_flag{nullptr};
 };
 

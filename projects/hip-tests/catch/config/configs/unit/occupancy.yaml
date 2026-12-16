@@ -76,7 +76,11 @@ occupancy:
     <<: *level_default
   Unit_hipOccupancyMaxActiveClusters_Negative_Parameters: *level_default
   Unit_hipOccupancyMaxActiveClusters_Negative_Zero_Cluster: *level_default
-  Unit_hipOccupancyMaxActiveClusters_Positive_RangeValidation: *level_default
+  Unit_hipOccupancyMaxActiveClusters_Positive_RangeValidation:
+    <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-2744 - FFM topologies report num_xcc 1. AMD-GFX-Modeling/ffm#5537; needs to be re-triaged."
   Unit_hipOccupancyMaxPotentialClusterSize_Negative_Parameters: *level_default
   Unit_hipOccupancyMaxPotentialClusterSize_Positive_RangeValidation:
     <<: *level_default
@@ -96,6 +100,11 @@ occupancy:
     disabled:
       targets: [nvidia]
       reason: "AIRUNTIME-2744 - AMD-specific LDS/occupancy consistency check; not applicable on the NVIDIA platform. Needs re-triage."
+  Unit_hipOccupancy_Positive_WgpModeDoublesLdsPool:
+    <<: *level_default
+    disabled:
+      targets: [nvidia]
+      reason: "AIRUNTIME-2744 - AMD-specific WGP LDS pool check; not built for the NVIDIA platform. Needs re-triage."
   Unit_hipOccupancy_Positive_MonotoneInVgprCount:
     <<: *level_default
     disabled:

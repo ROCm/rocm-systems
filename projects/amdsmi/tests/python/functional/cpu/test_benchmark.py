@@ -83,6 +83,9 @@ class TestCpuBenchmark(unittest.TestCase):
         # machines without a CPU/ESMI driver.
         try:
             self.common.amdsmi_smart_init()
+            # This test shuts the library down, so nothing could be restored after it.
+            if self._testMethodName != "test_performance_shutdown":
+                self.common.save_cpu_state(self)
             self.processors = (
                 amdsmi.amdsmi_get_processor_handles()
                 if hasattr(amdsmi, "amdsmi_get_processor_handles")
@@ -95,6 +98,7 @@ class TestCpuBenchmark(unittest.TestCase):
     def tearDown(self):
         """Cleanup after performance tests."""
         try:
+            self.common.restore_cpu_state()
             if hasattr(amdsmi, "amdsmi_shut_down"):
                 amdsmi.amdsmi_shut_down()
         except Exception:

@@ -64,7 +64,7 @@ union LibraryCreateFlags
                                                   ///  unconditionally enabled: the DebugBreak() shader intrinsic always
                                                   ///  triggers and code guarded by IsDebuggingEnabled() runs,
                                                   ///  regardless of whether a debugger is attached (work-graph node
-                                                  ///  compute).
+                                                  ///  compute, and graphics shader libraries).
         uint32 reserved                     : 29; ///< Reserved for future use.
     };
     uint32 u32All;                  ///< Flags packed as 32-bit uint.
@@ -238,6 +238,14 @@ public:
         return GetCodeObjects(pCount, reinterpret_cast<Util::Span<Util::ConstByteSpan>*>(pCodeObjects));
     }
 #endif
+
+    /// Returns the singleton libraries contained in an archive library. If this is not an archive library, returns
+    /// a single-entry span pointing to this same IShaderLibrary, consistent with IPipeline::GetPipelines().
+    /// The contents remain valid until this IShaderLibrary is destroyed.
+    ///
+    /// @returns The contained singleton libraries, or a single-entry span referring to this object if it is not an
+    ///          archive library.
+    virtual Util::Span<const IShaderLibrary* const> GetShaderLibraries() const = 0;
 
     /// Obtains the ICodeObjects used to create this shader library.
     ///

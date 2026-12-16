@@ -168,12 +168,14 @@ class OneModule : public amd::rdc::RdcModuleMgr {
 class NoEvents : public amd::rdc::RdcNotification {
  public:
   bool is_notification_event(rdc_field_t) const override { return false; }
-  rdc_status_t set_listen_events(const std::vector<RdcFieldKey>) override { return RDC_ST_OK; }
+  rdc_status_t add_event_listeners(const std::vector<RdcFieldKey>&) override { return RDC_ST_OK; }
+  rdc_status_t remove_event_listeners(const std::vector<RdcFieldKey>&) override {
+    return RDC_ST_OK;
+  }
   rdc_status_t listen(amd::rdc::rdc_evnt_notification_t*, uint32_t* num_events, uint32_t) override {
     *num_events = 0;
     return RDC_ST_OK;
   }
-  rdc_status_t stop_listening(uint32_t) override { return RDC_ST_OK; }
 };
 
 // When asked, holds the next job start right after the cache entered the job,
@@ -325,6 +327,35 @@ TEST_F(JobRace, RemoveDuringAStartLeavesTheIdUsable) {
       ASSERT_EQ(start(2, "job"), RDC_ST_OK) << "round " << round << (all ? " (all)" : "");
       remove("job");
     }
+  }
+}
+
+// While its start runs, a job is not found: the start can still fail. A reader got
+// RDC_ST_OK, and empty statistics, for a start that then failed.
+TEST_F(JobRace, AJobIsNotFoundUntilItsStartHasWorked) {
+  for (int round = 0; round < 10; ++round) {
+    cache().held = false;
+    cache().go = false;
+    cache().hold_next_start = true;
+    rdc_status_t started = RDC_ST_UNKNOWN_ERROR;
+    std::atomic<bool> start_done{false};
+    std::thread starter([&] {
+      started = start(1, "job");
+      start_done = true;
+    });
+    // The read comes while the start holds between the cache and the watch table.
+    while (!cache().held && !start_done) {
+      std::this_thread::yield();
+    }
+    const bool raced = !start_done;
+    const rdc_status_t during = get("job");
+    cache().go = true;
+    starter.join();
+    ASSERT_TRUE(raced) << "round " << round;
+    ASSERT_EQ(during, RDC_ST_NOT_FOUND) << "round " << round;
+    ASSERT_EQ(started, RDC_ST_OK) << "round " << round;
+    ASSERT_EQ(get("job"), RDC_ST_OK) << "round " << round;
+    remove("job");
   }
 }
 

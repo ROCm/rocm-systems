@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -93,6 +94,21 @@ public:
     /// @details FullSection additionally preserves its historical implicit first external entry.
     /// Unlike these options, the legacy build() wrapper defaults to InferPredecessorless.
     ExternalEntryPolicy entry_policy = ExternalEntryPolicy::ExplicitOnly;
+
+    /// Width for wave-size-dependent destinations. Zero preserves the decoder's width.
+    uint8_t wave_size = 0;
+
+    /// In a candidate closed CFG, preserve a known-zero VGPR bank state through calls.
+    /// The caller must prove the image preserves zero and discard a CFG with unknown exits.
+    bool verify_closed_zero_bank_calls = false;
+
+    /// Keep trap-2 fallthrough when no terminating handler contract is known.
+    /// Existing callers retain the ROCr-oriented CFG behavior by default.
+    bool trap_two_may_resume = false;
+
+    /// Minimum ordinary register counts across descriptors sharing these entries.
+    /// Omit for structural CFG recovery without a dispatch allocation contract.
+    std::optional<IndirectRegisterBounds> register_bounds = std::nullopt;
   };
 
   /// @brief First missing successor, or control flow requiring indirect analysis.
@@ -320,7 +336,8 @@ private:
              DecodeErrorEmitter emit_error, std::span<const uint64_t> extra_leaders,
              ExternalEntryPolicy entry_policy, std::span<const uint64_t> extra_split_points,
              DecodedSection *prepared, std::span<const CodeRange> permitted_ranges,
-             rj_code_target_id_t target);
+             rj_code_target_id_t target, uint8_t wave_size, bool trap_two_may_resume,
+             std::optional<IndirectRegisterBounds> register_bounds);
 
   void note_successor_issue(SuccessorIssue issue) {
     if (successor_issue_ == SuccessorIssue::None) {
@@ -328,7 +345,7 @@ private:
     }
   }
 
-  void add_instruction(std::unique_ptr<Instruction> inst);
+  void add_instruction(std::unique_ptr<Instruction> inst, bool terminates);
   void add_successor(BasicBlock &successor);
   /// Remove one proven-dead edge while preserving the inverse predecessor list.
   [[nodiscard]] bool remove_successor(BasicBlock &successor);

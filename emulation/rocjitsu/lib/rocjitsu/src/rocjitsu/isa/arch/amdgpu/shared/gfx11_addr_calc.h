@@ -6,10 +6,10 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/addr_calc_flat.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/addr_calc_scalar.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
 #include <cstdint>
 #include <optional>
@@ -127,21 +127,11 @@ void gfx11_flat_calculate_addresses(const Encoding &inst, Wavefront &wf, VectorM
   }
   uint32_t vbase = wf.vgpr_alloc().base + inst.addr;
   auto vaddr_region = regs.read_vgpr_region(vbase, gfx11_has_saddr(inst.saddr) ? 1 : 2, exec);
-  for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-    if (!(exec & (1ULL << lane))) {
-      continue;
-    }
-    uint64_t vaddr;
-    if (gfx11_has_saddr(inst.saddr)) {
-      vaddr = vaddr_region.lane(0, lane);
-    } else {
-      vaddr = vaddr_region.lane64(0, lane);
-    }
-    uint64_t addr = saddr_val + vaddr + offset;
-    if (inst.seg == 0) {
-      addr = capture_flat_private_address(wf, d, saddr_val + vaddr, lane, d.flat_aperture_offset);
-    }
-    d.per_lane_addr[lane] = addr;
+  if (inst.seg == 0) {
+    capture_vector_addresses<true>(wf, d, vaddr_region, saddr_val, d.flat_aperture_offset, exec);
+  } else {
+    capture_vector_addresses<false>(wf, d, vaddr_region, saddr_val, static_cast<int32_t>(offset),
+                                    exec);
   }
 }
 

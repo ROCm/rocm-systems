@@ -174,24 +174,6 @@ static std::pair<dim3, dim3> ddaArLLOneShotTierGeom(ncclComm* comm, size_t bytes
   return *spread ? spreadGeom : ddaArLLOneShotGeom(comm, bytes, cap);
 }
 
-// The LDS-staged writers need gfx1250's async LDS stores (ASYNC_COPY_SUPPORTED) and one LL128 warp per wave.
-static bool ddaArLL128StagedWireOk(const ncclComm* comm) {
-  return comm->archName != nullptr && IsArchMatch(comm->archName, "gfx1250") && comm->WarpSize == kDdaLL128Warp;
-}
-
-// Calls pick(std::integral_constant<int, N>{}): NRANKS_CT 4/8 unroll the peer loops, 0 is the runtime fallback.
-template <typename Pick>
-static auto ddaArPickRanksCt(int nRanks, Pick pick) {
-  switch (nRanks) {
-  case 4:
-    return pick(std::integral_constant<int, 4>{});
-  case 8:
-    return pick(std::integral_constant<int, 8>{});
-  default:
-    return pick(std::integral_constant<int, 0>{});
-  }
-}
-
 template <typename T>
 static ncclResult_t ncclAllReduceDdaFabricLLTyped(const void* sendbuff, void* recvbuff, size_t count, ncclComm* comm,
                                                   cudaStream_t stream, rcclDdaLaunchCap cap) {
@@ -243,25 +225,23 @@ static ncclResult_t ncclAllReduceDdaFabricLLTyped(const void* sendbuff, void* re
        block.x);
 
   const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
-  // NRANKS_CT 4/8: unrolled reduce loop; 0: runtime fallback (up to
-  // kDdaMaxNranks).
-  switch (nRanks) {
-  case 4:
-    hipExtLaunchKernelGGL((dda::common::ddaAllReduceFlatLL<T, 4>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          count, comm->rank, nRanks, epochDev, epochLen, bankSize, params);
-    break;
-  case 8:
-    hipExtLaunchKernelGGL((dda::common::ddaAllReduceFlatLL<T, 8>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          count, comm->rank, nRanks, epochDev, epochLen, bankSize, params);
-    break;
-  default:
-    hipExtLaunchKernelGGL((dda::common::ddaAllReduceFlatLL<T, 0>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          count, comm->rank, nRanks, epochDev, epochLen, bankSize, params);
-    break;
-  }
+  // Every instance takes the same arguments; only NRANKS_CT and kInPlace differ.
+  auto launch = [&](auto kernel) {
+    hipExtLaunchKernelGGL(kernel, grid, block, 0, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers,
+                          static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff), count, comm->rank, nRanks,
+                          epochDev, epochLen, bankSize, params);
+  };
+  // In place, the kInPlace instance reads its input through recvbuff (all_reduce_dda_ll.h).
+  const bool inPlace = sendbuff == recvbuff;
+  // NRANKS_CT 4/8: unrolled reduce loop; 0: runtime fallback (up to kDdaMaxNranks).
+  dda::common::ddaPickRanksCt(nRanks, [&](auto n) {
+    constexpr int kN = decltype(n)::value;
+    if (inPlace) {
+      launch(dda::common::ddaAllReduceFlatLL<T, kN, true>);
+    } else {
+      launch(dda::common::ddaAllReduceFlatLL<T, kN>);
+    }
+  });
 
   CUDACHECK(cudaGetLastError());
 
@@ -271,15 +251,16 @@ static ncclResult_t ncclAllReduceDdaFabricLLTyped(const void* sendbuff, void* re
 // Smallest per-rank shard whose LL128 two-shot takes the staged writer: enough slices per warp to pay off.
 constexpr size_t kDdaArLL128AsyncMinShardBytes = 2 * 1024 * 1024;
 
-// Writer of an LL128 two-shot launch: staged from kDdaArLL128AsyncMinShardBytes where ddaArLL128StagedWireOk.
+// Writer of an LL128 two-shot launch: staged from kDdaArLL128AsyncMinShardBytes where ddaLL128StagedWireOk.
 // Opt-in with RCCL_DDA_LL128_ASYNC_WIRE=1; at 0 (default) every launch takes the cooperative writer and no dynamic LDS.
 static int ddaArLL128Wire(const ncclComm* comm, size_t bytes) {
   if (rcclParamDdaLL128AsyncWire() == 0) {
     return dda::common::kDdaLL128WireCoop;
   }
   const size_t shard = bytes / (size_t)std::max(comm->nRanks, 1);
-  return ddaArLL128StagedWireOk(comm) && shard >= kDdaArLL128AsyncMinShardBytes ? dda::common::kDdaLL128WireAsync
-                                                                                  : dda::common::kDdaLL128WireCoop;
+  return dda::common::ddaLL128StagedWireOk(comm->archName, comm->WarpSize) && shard >= kDdaArLL128AsyncMinShardBytes
+           ? dda::common::kDdaLL128WireAsync
+           : dda::common::kDdaLL128WireCoop;
 }
 
 // Dynamic LDS of an LL128 launch: the peer-parallel fold's slice per warp, or the staged writer's two windows per warp.
@@ -318,31 +299,38 @@ static std::pair<dim3, dim3> ddaArLL128Geom(const ncclComm* comm, size_t bytes, 
 }
 
 template <typename T>
-static DdaArLL128Kernel<T> ddaArLL128OneShotKernel(int nRanks) {
-  return ddaArPickRanksCt(nRanks, [](auto n) -> DdaArLL128Kernel<T> {
-    constexpr int kN = decltype(n)::value;
-    return &dda::common::ddaAllReduceFlatLL128<T, kN>;
+static DdaArLL128Kernel<T> ddaArLL128OneShotKernel(int nRanks, bool aligned) {
+  return dda::common::ddaPickAligned(aligned, [nRanks](auto a) {
+    return dda::common::ddaPickRanksCt(nRanks, [](auto n) -> DdaArLL128Kernel<T> {
+      constexpr int kN = decltype(n)::value;
+      return &dda::common::ddaAllReduceFlatLL128<T, kN, decltype(a)::value>;
+    });
   });
 }
 
 template <typename T>
-static DdaArLL128Kernel<T> ddaArLL128OneShotPeerParKernel(int nRanks) {
-  return ddaArPickRanksCt(nRanks, [](auto n) -> DdaArLL128Kernel<T> {
-    constexpr int kN = decltype(n)::value;
-    return &dda::common::ddaAllReduceFlatLL128PeerPar<T, kN>;
+static DdaArLL128Kernel<T> ddaArLL128OneShotPeerParKernel(int nRanks, bool aligned) {
+  return dda::common::ddaPickAligned(aligned, [nRanks](auto a) {
+    return dda::common::ddaPickRanksCt(nRanks, [](auto n) -> DdaArLL128Kernel<T> {
+      constexpr int kN = decltype(n)::value;
+      return &dda::common::ddaAllReduceFlatLL128PeerPar<T, kN, decltype(a)::value>;
+    });
   });
 }
 
 template <typename T>
-static DdaArLL128Kernel<T> ddaArLL128TwoShotKernel(int nRanks, int wire, bool peerPar) {
-  return ddaArPickRanksCt(nRanks, [wire, peerPar](auto n) -> DdaArLL128Kernel<T> {
-    constexpr int kN = decltype(n)::value;
-    if (peerPar) {
-      return &dda::common::ddaAllReduceTwoShotLL128PeerPar<T, kN>;
-    }
-    return wire == dda::common::kDdaLL128WireAsync
-             ? &dda::common::ddaAllReduceTwoShotLL128<T, kN, dda::common::kDdaLL128WireAsync>
-             : &dda::common::ddaAllReduceTwoShotLL128<T, kN, dda::common::kDdaLL128WireCoop>;
+static DdaArLL128Kernel<T> ddaArLL128TwoShotKernel(int nRanks, int wire, bool peerPar, bool aligned) {
+  return dda::common::ddaPickAligned(aligned, [nRanks, wire, peerPar](auto a) {
+    return dda::common::ddaPickRanksCt(nRanks, [wire, peerPar](auto n) -> DdaArLL128Kernel<T> {
+      constexpr int kN = decltype(n)::value;
+      constexpr bool kAligned = decltype(a)::value;
+      if (peerPar) {
+        return &dda::common::ddaAllReduceTwoShotLL128PeerPar<T, kN, kAligned>;
+      }
+      return wire == dda::common::kDdaLL128WireAsync ?
+               &dda::common::ddaAllReduceTwoShotLL128<T, kN, dda::common::kDdaLL128WireAsync, kAligned> :
+               &dda::common::ddaAllReduceTwoShotLL128<T, kN, dda::common::kDdaLL128WireCoop, kAligned>;
+    });
   });
 }
 
@@ -369,16 +357,17 @@ static ncclResult_t ncclAllReduceDdaFabricLL128OneShotTyped(const void* sendbuff
   uint32_t* epochDev = comm->ddaLLEpochDev;
   const int epochLen = comm->ddaLLEpochLen;
 
+  const bool aligned = dda::common::ddaUserBuffers16ByteAligned(sendbuff, recvbuff);
   INFO(NCCL_COLL,
-       "DDA fabric AllReduce LL128 one-shot: nRanks=%d bytes=%zu slices=%zu grid=%u block=%u peerPar=%d "
+       "DDA fabric AllReduce LL128 one-shot: nRanks=%d bytes=%zu slices=%zu grid=%u block=%u peerPar=%d aligned=%d "
        "(bankSize=%zu)",
-       nRanks, bytes, slices, grid.x, block.x, (int)peerPar, bankSize);
+       nRanks, bytes, slices, grid.x, block.x, (int)peerPar, (int)aligned, bankSize);
 
   const size_t lds = ddaArLL128SharedBytes(dda::common::kDdaLL128WireCoop, peerPar, block.x);
   const dda::common::DdaKernelParams params{comm->abortFlagDev};
   const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
   const DdaArLL128Kernel<T> kernel =
-    peerPar ? ddaArLL128OneShotPeerParKernel<T>(nRanks) : ddaArLL128OneShotKernel<T>(nRanks);
+    peerPar ? ddaArLL128OneShotPeerParKernel<T>(nRanks, aligned) : ddaArLL128OneShotKernel<T>(nRanks, aligned);
   hipExtLaunchKernelGGL(kernel, grid, block, lds, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers,
                         static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff), bytes, comm->rank, nRanks,
                         epochDev, epochLen, slices, bankSize, params);
@@ -412,14 +401,15 @@ static ncclResult_t ncclAllReduceDdaFabricLL128TwoShotTyped(const void* sendbuff
 
   const size_t lds = ddaArLL128SharedBytes(wire, peerPar, block.x);
 
+  const bool aligned = dda::common::ddaUserBuffers16ByteAligned(sendbuff, recvbuff);
   INFO(NCCL_COLL,
        "DDA fabric AllReduce LL128 two-shot: nRanks=%d bytes=%zu shardBytes=%zu slices=%zu grid=%u block=%u wire=%d "
-       "lds=%zu peerPar=%d (bankSize=%zu)",
-       nRanks, bytes, shardBytes, slices, grid.x, block.x, wire, lds, (int)peerPar, bankSize);
+       "lds=%zu peerPar=%d aligned=%d (bankSize=%zu)",
+       nRanks, bytes, shardBytes, slices, grid.x, block.x, wire, lds, (int)peerPar, (int)aligned, bankSize);
 
   const dda::common::DdaKernelParams params{comm->abortFlagDev};
   const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
-  hipExtLaunchKernelGGL(ddaArLL128TwoShotKernel<T>(nRanks, wire, peerPar), grid, block, lds, stream,
+  hipExtLaunchKernelGGL(ddaArLL128TwoShotKernel<T>(nRanks, wire, peerPar, aligned), grid, block, lds, stream,
                         /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff),
                         static_cast<const T*>(sendbuff), shardBytes, comm->rank, nRanks, epochDev, epochLen, slices,
                         bankSize, params);
@@ -617,12 +607,9 @@ static bool ddaLL128ArOneShotEligibleCapped(ncclComm* comm, const void* sendbuff
   const size_t bytes = count * ncclTypeSize(datatype);
 
   // The LL128 line format packs 16B-aligned data with no chunk straddling a
-  // line, so a partial 16B chunk has nowhere to go, and the 16B wire accesses
-  // need both user buffers aligned to match.
+  // line, so a partial 16B chunk has nowhere to go. Buffer alignment is not
+  // checked: it differs between ranks, and every rank has to pick the same tier.
   if (bytes % 16 != 0) {
-    return false;
-  }
-  if ((reinterpret_cast<uintptr_t>(sendbuff) % 16) != 0 || (reinterpret_cast<uintptr_t>(recvbuff) % 16) != 0) {
     return false;
   }
   // can the bank hold the data in the slot
@@ -642,6 +629,8 @@ bool ddaLL128ArOneShotEligible(ncclComm* comm, const void* sendbuff, void* recvb
 // Shape/resource eligibility for the LL128 two-shot variant.
 bool ddaLL128ArTwoShotEligible(ncclComm* comm, const void* sendbuff, void* recvbuff, size_t count,
                                ncclDataType_t datatype, ncclRedOp_t op) {
+  (void)sendbuff;
+  (void)recvbuff;
   if (count * ncclTypeSize(datatype) > rcclDdaLL128TwoShotThreshold(comm)) {
     return false;
   }
@@ -672,7 +661,7 @@ bool ddaLL128ArTwoShotEligible(ncclComm* comm, const void* sendbuff, void* recvb
 
   // Every rank owns exactly one shard, and the LL128 line format packs 16B-aligned
   // data with no chunk straddling a line, so the shard itself must be a whole
-  // number of 16B chunks.
+  // number of 16B chunks. As in the one-shot, buffer alignment is not checked.
   if (bytes % (size_t)comm->nRanks != 0) {
     return false;
   }
@@ -680,9 +669,6 @@ bool ddaLL128ArTwoShotEligible(ncclComm* comm, const void* sendbuff, void* recvb
   const size_t shardBytes = bytes / (size_t)comm->nRanks;
 
   if (shardBytes % 16 != 0) {
-    return false;
-  }
-  if ((reinterpret_cast<uintptr_t>(sendbuff) % 16) != 0 || (reinterpret_cast<uintptr_t>(recvbuff) % 16) != 0) {
     return false;
   }
 
@@ -718,7 +704,8 @@ ncclResult_t ncclAllReduceDdaFabricLL(const void* sendbuff, void* recvbuff, size
   const size_t bytes = count * ncclTypeSize(datatype);
 
   if (ddaLLArOneShotEligible(comm, sendbuff, recvbuff, count, datatype, op)) {
-    INFO(NCCL_COLL, "AllReduce: taking DDA fabric LL one-shot path: nRanks=%d nNodes=%d count=%zu datatype=%d bytes=%zu",
+    INFO(NCCL_COLL,
+         "AllReduce: taking DDA fabric LL one-shot path: nRanks=%d nNodes=%d count=%zu datatype=%d bytes=%zu",
          comm->nRanks, comm->nNodes, count, (int)datatype, bytes);
     (void)op;
     switch (datatype) {
@@ -738,7 +725,8 @@ ncclResult_t ncclAllReduceDdaFabricLL(const void* sendbuff, void* recvbuff, size
   }
 
   if (ddaLLArTwoShotEligible(comm, sendbuff, recvbuff, count, datatype, op)) {
-    INFO(NCCL_COLL, "AllReduce: taking DDA fabric LL two-shot path: nRanks=%d nNodes=%d count=%zu datatype=%d bytes=%zu",
+    INFO(NCCL_COLL,
+         "AllReduce: taking DDA fabric LL two-shot path: nRanks=%d nNodes=%d count=%zu datatype=%d bytes=%zu",
          comm->nRanks, comm->nNodes, count, (int)datatype, bytes);
     switch (datatype) {
     case ncclFloat32:

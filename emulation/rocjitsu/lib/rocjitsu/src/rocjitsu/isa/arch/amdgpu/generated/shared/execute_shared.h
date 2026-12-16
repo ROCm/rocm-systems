@@ -10,13 +10,13 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/addr_calc_scalar.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/alu_exceptions.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/lds_direct.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_f16_source.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
 #include "util/except.h"
 #include "util/log.h"
@@ -34,18 +34,12 @@ template <typename Inst>
 inline void execute_buffer_gl0_inv_mubuf([[maybe_unused]] Inst &inst,
                                          [[maybe_unused]] Wavefront &wf) {
   wf.cu().l1_vector().invalidate_all();
-  if (auto *l2 = wf.cu().l2()) {
-    l2->flush_all(wf.process_id());
-  }
 }
 
 template <typename Inst>
 inline void execute_buffer_gl1_inv_mubuf([[maybe_unused]] Inst &inst,
                                          [[maybe_unused]] Wavefront &wf) {
   wf.cu().l1_vector().invalidate_all();
-  if (auto *l2 = wf.cu().l2()) {
-    l2->flush_all(wf.process_id());
-  }
 }
 
 template <typename Inst>
@@ -330,15 +324,12 @@ inline void execute_s_get_barrier_state_sop1([[maybe_unused]] Inst &inst,
   bool source_is_m0 = static_cast<uint32_t>(inst.ssrc0.encoding_value()) ==
                       amdgpu::scalar_m0_selector(wf.cu().arch());
   int32_t barrier_id = amdgpu::barrier_operand_id(source, source_is_m0);
-  amdgpu::RegisterAccess(wf).write_scalar(inst.sdst, wf.barrier_state(barrier_id));
+  amdgpu::RegisterAccess(wf).write_scalar(inst.sdst, wf.read_barrier_state(barrier_id));
 }
 
 template <typename Inst>
 inline void execute_s_gl1_inv_smem([[maybe_unused]] Inst &inst, [[maybe_unused]] Wavefront &wf) {
   wf.cu().l1_vector().invalidate_all();
-  if (auto *l2 = wf.cu().l2()) {
-    l2->flush_all(wf.process_id());
-  }
 }
 
 template <typename Inst>

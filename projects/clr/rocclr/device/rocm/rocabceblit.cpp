@@ -329,6 +329,7 @@ AbceBlitManager::CopyResult AbceBlitManager::submitCopy(
     metadata.timestamps.start_value = &completion_signal->start_ts;
     metadata.timestamps.end_value = &completion_signal->end_ts;
   }
+  metadata.rank_engine_choices = AMD_LOG_LEVEL >= amd::LOG_DETAIL_DEBUG;
   abce::Plan plan;
   const abce_status_t map_status = orchestrator.MapCopy(&copy, 1, metadata, &plan);
   if (!abce::IsOk(map_status)) {

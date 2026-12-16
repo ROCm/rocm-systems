@@ -456,16 +456,18 @@ public:
     }
   }
   void implicit_uses(RegisterSet &uses) const override;
-  void append_src_operand(std::string &out, uint8_t index) const override {
-    const bool dpp = has_encoded_dpp() && index < 2;
-    const bool absolute = dpp && ((dpp_modifiers_.absolute >> index) & 1);
-    if (dpp && ((dpp_modifiers_.negate >> index) & 1)) {
+  void append_src_operand(std::string &out, uint8_t operand_index) const override {
+    const int dpp_index =
+        int(operand_index) - int(num_dst_ != 0 && src_operands_[0] == dst_operands_[0]);
+    const bool dpp = has_encoded_dpp() && dpp_index >= 0 && dpp_index < 2;
+    const bool absolute = dpp && ((dpp_modifiers_.absolute >> dpp_index) & 1);
+    if (dpp && ((dpp_modifiers_.negate >> dpp_index) & 1)) {
       out += "-";
     }
     if (absolute) {
       out += "|";
     }
-    Instruction::append_src_operand(out, index);
+    Instruction::append_src_operand(out, operand_index);
     if (absolute) {
       out += "|";
     }
@@ -535,16 +537,18 @@ public:
       amdgpu::dpp::append_dpp8_disassembly(out, dpp8_lane_sel_, dpp_fi_);
     }
   }
-  void append_src_operand(std::string &out, uint8_t index) const override {
-    const bool dpp = has_encoded_dpp() && index < 2;
-    const bool absolute = dpp && ((dpp_modifiers_.absolute >> index) & 1);
-    if (dpp && ((dpp_modifiers_.negate >> index) & 1)) {
+  void append_src_operand(std::string &out, uint8_t operand_index) const override {
+    const int dpp_index =
+        int(operand_index) - int(num_dst_ != 0 && src_operands_[0] == dst_operands_[0]);
+    const bool dpp = has_encoded_dpp() && dpp_index >= 0 && dpp_index < 2;
+    const bool absolute = dpp && ((dpp_modifiers_.absolute >> dpp_index) & 1);
+    if (dpp && ((dpp_modifiers_.negate >> dpp_index) & 1)) {
       out += "-";
     }
     if (absolute) {
       out += "|";
     }
-    Instruction::append_src_operand(out, index);
+    Instruction::append_src_operand(out, operand_index);
     if (absolute) {
       out += "|";
     }
@@ -614,16 +618,18 @@ public:
     }
   }
   void implicit_uses(RegisterSet &uses) const override;
-  void append_src_operand(std::string &out, uint8_t index) const override {
-    const bool dpp = has_encoded_dpp() && index < 2;
-    const bool absolute = dpp && ((dpp_modifiers_.absolute >> index) & 1);
-    if (dpp && ((dpp_modifiers_.negate >> index) & 1)) {
+  void append_src_operand(std::string &out, uint8_t operand_index) const override {
+    const int dpp_index =
+        int(operand_index) - int(num_dst_ != 0 && src_operands_[0] == dst_operands_[0]);
+    const bool dpp = has_encoded_dpp() && dpp_index >= 0 && dpp_index < 2;
+    const bool absolute = dpp && ((dpp_modifiers_.absolute >> dpp_index) & 1);
+    if (dpp && ((dpp_modifiers_.negate >> dpp_index) & 1)) {
       out += "-";
     }
     if (absolute) {
       out += "|";
     }
-    Instruction::append_src_operand(out, index);
+    Instruction::append_src_operand(out, operand_index);
     if (absolute) {
       out += "|";
     }

@@ -28,6 +28,7 @@
 #include <sys/syscall.h>
 #include <sys/utsname.h>
 #include <unistd.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -93,6 +94,19 @@ timestamp_ns()
 
     if(ROCPROFILER_LIKELY(_clk_period == 1)) return get_ticks(_clk);
     return get_ticks(_clk) / _clk_period;
+}
+
+// Longest wait a timeout is honored for. A larger budget is indistinguishable from it to a
+// caller, and the cap keeps now() + budget inside the clock's signed range, where a wrapped
+// deadline would read as already expired.
+constexpr auto max_wait_budget = std::chrono::hours{24 * 365 * 100};
+
+inline std::chrono::steady_clock::time_point
+get_wait_deadline(uint64_t budget_ns)
+{
+    constexpr auto _cap = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(max_wait_budget).count());
+    return std::chrono::steady_clock::now() + std::chrono::nanoseconds{std::min(budget_ns, _cap)};
 }
 
 // returns the process start time (in CLOCK_BOOTTIME nanoseconds) via /proc/<pid>/stat
