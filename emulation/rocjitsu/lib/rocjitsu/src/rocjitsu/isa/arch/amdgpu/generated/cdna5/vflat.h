@@ -10,9 +10,28 @@
 #include "rocjitsu/isa/arch/amdgpu/cdna5/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/encodings.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/operand.h"
+#include <utility>
 
 namespace rocjitsu {
 namespace cdna5 {
+
+enum class InstructionExecutionId : size_t;
+
+class VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands : public Vflat {
+protected:
+  VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands(std::in_place_index_t<0>, std::string_view mnemonic,
+                                                const MachineInst *inst, InstructionExecutionId id);
+  VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands(std::in_place_index_t<1>, std::string_view mnemonic,
+                                                const MachineInst *inst, InstructionExecutionId id);
+
+public:
+  Operand vdst;
+  Operand vaddr;
+  Operand vsrc;
+  Operand saddr;
+  Operand gpumem;
+  Operand gpumem_in;
+};
 
 class FlatLoadU8Vflat : public Vflat {
 public:
@@ -416,7 +435,7 @@ public:
   Operand gpumem;
 };
 
-class FlatAtomicSwapB32Vflat : public Vflat {
+class FlatAtomicSwapB32Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicSwapB32Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -428,12 +447,6 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 4 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
 class FlatAtomicCmpswapB32Vflat : public Vflat {
@@ -456,7 +469,7 @@ public:
   Operand gpumem_in;
 };
 
-class FlatAtomicAddU32Vflat : public Vflat {
+class FlatAtomicAddU32Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicAddU32Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -468,15 +481,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 4 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicSubU32Vflat : public Vflat {
+class FlatAtomicSubU32Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicSubU32Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -488,15 +495,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 4 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicSubClampU32Vflat : public Vflat {
+class FlatAtomicSubClampU32Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicSubClampU32Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -508,15 +509,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 4 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicMinI32Vflat : public Vflat {
+class FlatAtomicMinI32Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicMinI32Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -528,15 +523,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 4 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicMinU32Vflat : public Vflat {
+class FlatAtomicMinU32Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicMinU32Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -548,15 +537,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 4 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicMaxI32Vflat : public Vflat {
+class FlatAtomicMaxI32Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicMaxI32Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -568,15 +551,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 4 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicMaxU32Vflat : public Vflat {
+class FlatAtomicMaxU32Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicMaxU32Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -588,15 +565,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 4 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicAndB32Vflat : public Vflat {
+class FlatAtomicAndB32Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicAndB32Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -608,15 +579,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 4 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicOrB32Vflat : public Vflat {
+class FlatAtomicOrB32Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicOrB32Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -628,15 +593,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 4 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicXorB32Vflat : public Vflat {
+class FlatAtomicXorB32Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicXorB32Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -648,15 +607,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 4 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicIncU32Vflat : public Vflat {
+class FlatAtomicIncU32Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicIncU32Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -668,15 +621,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 4 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicDecU32Vflat : public Vflat {
+class FlatAtomicDecU32Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicDecU32Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -688,15 +635,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 4 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicSwapB64Vflat : public Vflat {
+class FlatAtomicSwapB64Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicSwapB64Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -708,12 +649,6 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 16 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
 class FlatAtomicCmpswapB64Vflat : public Vflat {
@@ -736,7 +671,7 @@ public:
   Operand gpumem_in;
 };
 
-class FlatAtomicAddU64Vflat : public Vflat {
+class FlatAtomicAddU64Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicAddU64Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -748,15 +683,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 16 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicSubU64Vflat : public Vflat {
+class FlatAtomicSubU64Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicSubU64Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -768,15 +697,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 16 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicMinI64Vflat : public Vflat {
+class FlatAtomicMinI64Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicMinI64Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -788,15 +711,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 16 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicMinU64Vflat : public Vflat {
+class FlatAtomicMinU64Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicMinU64Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -808,15 +725,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 16 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicMaxI64Vflat : public Vflat {
+class FlatAtomicMaxI64Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicMaxI64Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -828,15 +739,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 16 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicMaxU64Vflat : public Vflat {
+class FlatAtomicMaxU64Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicMaxU64Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -848,15 +753,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 16 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicAndB64Vflat : public Vflat {
+class FlatAtomicAndB64Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicAndB64Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -868,15 +767,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 16 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicOrB64Vflat : public Vflat {
+class FlatAtomicOrB64Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicOrB64Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -888,15 +781,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 16 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicXorB64Vflat : public Vflat {
+class FlatAtomicXorB64Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicXorB64Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -908,15 +795,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 16 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicIncU64Vflat : public Vflat {
+class FlatAtomicIncU64Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicIncU64Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -928,15 +809,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 16 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicDecU64Vflat : public Vflat {
+class FlatAtomicDecU64Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicDecU64Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -948,15 +823,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 16 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicCondSubU32Vflat : public Vflat {
+class FlatAtomicCondSubU32Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicCondSubU32Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -968,15 +837,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 4 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicMinNumF32Vflat : public Vflat {
+class FlatAtomicMinNumF32Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicMinNumF32Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -988,15 +851,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 4 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicMaxNumF32Vflat : public Vflat {
+class FlatAtomicMaxNumF32Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicMaxNumF32Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -1008,15 +865,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 4 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicAddF64Vflat : public Vflat {
+class FlatAtomicAddF64Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicAddF64Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -1028,15 +879,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 16 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicAddF32Vflat : public Vflat {
+class FlatAtomicAddF32Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicAddF32Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -1048,15 +893,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 4 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicPkAddF16Vflat : public Vflat {
+class FlatAtomicPkAddF16Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicPkAddF16Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -1068,15 +907,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 4 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicPkAddBf16Vflat : public Vflat {
+class FlatAtomicPkAddBf16Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicPkAddBf16Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -1088,15 +921,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 4 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicMinNumF64Vflat : public Vflat {
+class FlatAtomicMinNumF64Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicMinNumF64Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -1108,15 +935,9 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 16 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
-class FlatAtomicMaxNumF64Vflat : public Vflat {
+class FlatAtomicMaxNumF64Vflat : public VflatVdstVaddrVsrcSaddrGpumemGpumemInOperands {
 public:
   FlatAtomicMaxNumF64Vflat(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
@@ -1128,12 +949,6 @@ public:
     modifiers.flat_offset = static_cast<int32_t>(inst_.ioffset << 8) >> 8;
     modifiers.flat_scale = inst_.scale_offset ? 16 : 1;
   }
-  Operand vdst;
-  Operand vaddr;
-  Operand vsrc;
-  Operand saddr;
-  Operand gpumem;
-  Operand gpumem_in;
 };
 
 class FlatPrefetchB8Vflat : public Vflat {

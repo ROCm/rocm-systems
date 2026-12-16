@@ -36,7 +36,7 @@ namespace Multi
 rocprofiler_client_id_t* client_id = nullptr;
 
 rocprofiler_thread_trace_control_flags_t
-dispatch_callback(rocprofiler_agent_id_t /* agent */,
+dispatch_callback(rocprofiler_agent_id_t agent,
                   rocprofiler_queue_id_t /* queue_id  */,
                   rocprofiler_async_correlation_id_t /* correlation_id  */,
                   rocprofiler_kernel_id_t /* kernel_id */,
@@ -50,6 +50,7 @@ dispatch_callback(rocprofiler_agent_id_t /* agent */,
     assert(dispatch_userdata && "Dispatch callback passed null!");
     dispatch_userdata->ptr = userdata;
 
+    Callbacks::add_traced_agent(agent);
     return ROCPROFILER_THREAD_TRACE_CONTROL_START_AND_STOP;
 }
 
@@ -72,6 +73,8 @@ tool_init(rocprofiler_client_finalize_t /* fini_func */, void* /* tool_data */)
         "code object tracing service configure");
 
     auto parameters = std::vector<rocprofiler_thread_trace_parameter_t>{};
+    parameters.push_back(
+        {ROCPROFILER_THREAD_TRACE_PARAMETER_TARGET_CU, {static_cast<uint64_t>(-1)}});
     parameters.push_back({ROCPROFILER_THREAD_TRACE_PARAMETER_SERIALIZE_ALL, {1}});
     parameters.push_back({ROCPROFILER_THREAD_TRACE_PARAMETER_SHADER_ENGINE_MASK, {0x3}});
 

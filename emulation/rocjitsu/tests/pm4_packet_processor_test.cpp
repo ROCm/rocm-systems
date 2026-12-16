@@ -227,6 +227,34 @@ TEST_F(Pm4PacketProcessorTest, ProcessesRegisterWriteAcrossNativeRingWrap) {
   EXPECT_EQ(memory->load<uint32_t>(kReadPointer), 3u);
 }
 
+TEST_F(Pm4PacketProcessorTest, ClearStateRestoresGfx10ContextImage) {
+  constexpr uint32_t dirty = 0xdeadbeef;
+  for (auto arch : {IsaFamily::Rdna1, IsaFamily::Rdna2}) {
+    context.arch = arch;
+    SCOPED_TRACE(arch);
+    for (uint32_t command : {0u, 3u}) {
+      SCOPED_TRACE(command);
+      auto &regs = queue.commands.context_registers;
+      regs.fill(dirty);
+      submit(std::array{0xc0001200u, command});
+      queue.commands.submissions.front().graphics_engine = true;
+      ASSERT_EQ(service(), Pm4TestStatus::Ready);
+      EXPECT_EQ(regs[0x00d], 0x40004000u); // PA_SC_SCREEN_SCISSOR_BR
+      EXPECT_EQ(regs[0x100], 0xffffffffu); // VGT_MAX_VTX_INDX
+      EXPECT_EQ(regs[0x295], 0x100u);      // VGT_GS_PER_ES
+      EXPECT_EQ(regs[0x317], 0x20u);       // VGT_OUT_DEALLOC_CNTL
+      EXPECT_EQ(regs[0x3bf], 0u);          // CB_COLOR7_ATTRIB3
+      EXPECT_EQ(regs[0x1e8], dirty);       // Outside the GFX10 clear-state image.
+      if (command == 3) {
+        submit(std::array{0xc0001200u, 2u});
+        queue.commands.submissions.front().graphics_engine = true;
+        ASSERT_EQ(service(), Pm4TestStatus::Ready);
+        EXPECT_TRUE(std::ranges::all_of(regs, [=](auto value) { return value == dirty; }));
+      }
+    }
+  }
+}
+
 TEST_F(Pm4PacketProcessorTest, LoadsHighRegisterAddressesInTheQueueAddressSpace) {
   constexpr uint64_t raw = 0x0000800012340000;
   constexpr uint64_t canonical = 0xffff800012340000;

@@ -65,7 +65,8 @@ extern "C"
     ph_result_t ph_ctx_create(ph_ctx_t* ctx, const char* file_path, ph_future_t future);
 
     /**
-     * @brief One SQLite file and the GUID of the tables read from it.
+     * @brief One trace file and the GUID of the tables read from it. guid is
+     *        empty for a format that has none.
      * @note path and guid point into the context that produced them. They
      *       stay valid until that context is freed.
      */
@@ -77,8 +78,8 @@ extern "C"
 
     /**
      * @brief Opens every trace file and creates one context for all of them.
-     * @param paths SQLite trace files. A file with several rocpd metadata
-     *        tables becomes one source per GUID. Must not be null.
+     * @param paths Trace files of any supported format. A rocpd file with
+     *        several metadata tables becomes one source per GUID. Must not be null.
      * @param path_count Number of entries in @p paths. Must be greater than zero.
      * @param future Same contract as ph_ctx_create().
      * @return Same status values as ph_ctx_create().
@@ -567,9 +568,9 @@ extern "C"
      * @note Cancellation is cooperative and does not require the future to be
      *       attached. A synchronous call such as ph_event_query_read observes
      *       the stop without attaching the future, so the same future can be
-     *       reused. The SQLite statement that call is running is interrupted.
+     *       reused. The read that call is running is interrupted.
      *       An asynchronous operation that has not started is skipped. A
-     *       running one stops at its next check, or when its statement is
+     *       running one stops at its next check, or when its read is
      *       interrupted, and ends with PH_FUTURE_CANCELLED. Cancelling an
      *       operation that already ended does not change its result.
      */
@@ -585,10 +586,13 @@ extern "C"
     ph_result_t ph_future_result(ph_future_t future, ph_result_t* result);
 
     /**
-     * @brief Releases @p future.
+     * @brief Releases @p future. Call it exactly once for each future created
+     *        by ph_future_create(). Calling it again on the same handle, or
+     *        using the handle afterwards, is undefined behavior: once the
+     *        operation has ended, the first call may already have freed it.
      * @param future Future to release.
      * @return PH_RESULT_SUCCESS on success, PH_RESULT_INVALID_ARGUMENT if
-     *         @p future is null or was already released.
+     *         @p future is null.
      * @note Does not wait for the operation. A running operation keeps the
      *       future alive until its on_finished callback has returned.
      */
@@ -627,8 +631,12 @@ extern "C"
      * @param query Query from ph_event_query_create().
      * @param event_type ph_event_type_t value. A type the query does not list
      *        yields a successful empty page.
-     * @param after_id Return rows whose id is greater than this. Pass 0 to
-     *        start. Pass the last returned id to continue.
+     * @param after_id Pass 0 to start at the first row, including a row whose
+     *        id is 0 (the profiler-hub writer numbers rows from 0). Any other
+     *        value returns rows whose id is greater than it, so pass the last
+     *        returned id to continue. A page of one row that starts at 0 could
+     *        end on id 0 and could not be continued, so @p capacity must be at
+     *        least 2 when @p after_id is 0.
      * @param last_id Return rows whose id is not greater than this. Pass
      *        UINT64_MAX for no upper bound. Ranges from
      *        ph_event_query_id_span() let several threads read one table.
@@ -640,9 +648,10 @@ extern "C"
      * @param future Optional cancellation source. This synchronous call does
      *        not attach or complete it, so the same future can be reused.
      *        ph_future_cancel requests the stop this call observes and
-     *        interrupts the SQLite statement reading the page.
+     *        interrupts the read of the page.
      * @return PH_RESULT_SUCCESS on success, PH_RESULT_INVALID_ARGUMENT if a
-     *         pointer is null, @p capacity is 0, or @p event_type is unknown,
+     *         pointer is null, @p capacity is 0, @p capacity is 1 and
+     *         @p after_id is 0, or @p event_type is unknown,
      *         PH_RESULT_INVALID_CONTEXT if the query has no trace,
      *         PH_RESULT_CANCELLED if @p future was cancelled.
      */
@@ -662,7 +671,7 @@ extern "C"
      * @param last_id Out parameter. Set to 0 if the table is empty.
      * @param future Optional cancellation source. This synchronous call does
      *        not attach or complete it. ph_future_cancel requests the stop
-     *        this call observes and interrupts its SQLite statement.
+     *        this call observes and interrupts its read.
      * @return PH_RESULT_SUCCESS on success, PH_RESULT_INVALID_ARGUMENT if a
      *         pointer is null or @p event_type is unknown,
      *         PH_RESULT_INVALID_CONTEXT if the query has no trace,
@@ -690,11 +699,11 @@ extern "C"
         void*                             user_data);
 
     /**
-     * @brief Aggregates matching events by display name inside SQLite.
+     * @brief Aggregates matching events by display name.
      *        Durations are end minus start, in trace ticks.
      * @param future Optional cancellation source. This synchronous call does
      *        not attach or complete it. ph_future_cancel requests the stop
-     *        this call observes and interrupts its SQLite statement.
+     *        this call observes and interrupts its read.
      * @return PH_RESULT_SUCCESS on success, PH_RESULT_INVALID_ARGUMENT if a
      *         pointer is null or @p event_type is unknown,
      *         PH_RESULT_INVALID_CONTEXT if the query has no trace,

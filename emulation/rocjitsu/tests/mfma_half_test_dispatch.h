@@ -6,7 +6,6 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/mma_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_dense_matrix_exec.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "util/simd_test_hooks.h"
 #include <gtest/gtest.h>
 
 namespace rocjitsu::test {
@@ -18,141 +17,142 @@ void execute_mfma_half_shape(amdgpu::ComputeUnitCore &cu, uint32_t d, uint32_t a
   static_assert(M == N);
   auto *wave = cu.wf(0);
   ASSERT_NE(wave, nullptr);
-  using Entry = decltype(&rj_arith_v_mfma_f32_16x16x16_f16_w64);
+  using Entry = decltype(&rj_internal_arith_v_mfma_f32_16x16x16_f16_w64);
   Entry entry = nullptr;
   if constexpr (M == 32 && K == 4 && Batch == 2) {
     if constexpr (!Bf16) {
       if (cu.arch() == rocjitsu::IsaFamily::Cdna2) {
-        entry = rj_arith_v_mfma_f32_32x32x4_2b_f16_w64_gfx90a;
+        entry = rj_internal_arith_v_mfma_f32_32x32x4_2b_f16_w64_gfx90a;
       } else {
-        entry = rj_arith_v_mfma_f32_32x32x4_2b_f16_w64;
+        entry = rj_internal_arith_v_mfma_f32_32x32x4_2b_f16_w64;
       }
     } else if constexpr (Bf16) {
       if (cu.arch() == rocjitsu::IsaFamily::Cdna2) {
-        entry = rj_arith_v_mfma_f32_32x32x4_2b_bf16_w64_gfx90a;
+        entry = rj_internal_arith_v_mfma_f32_32x32x4_2b_bf16_w64_gfx90a;
       } else {
-        entry = rj_arith_v_mfma_f32_32x32x4_2b_bf16_w64;
+        entry = rj_internal_arith_v_mfma_f32_32x32x4_2b_bf16_w64;
       }
     }
   } else if constexpr (M == 16 && K == 4 && Batch == 4) {
     if constexpr (!Bf16) {
       if (cu.arch() == rocjitsu::IsaFamily::Cdna2) {
-        entry = rj_arith_v_mfma_f32_16x16x4_4b_f16_w64_gfx90a;
+        entry = rj_internal_arith_v_mfma_f32_16x16x4_4b_f16_w64_gfx90a;
       } else {
-        entry = rj_arith_v_mfma_f32_16x16x4_4b_f16_w64;
+        entry = rj_internal_arith_v_mfma_f32_16x16x4_4b_f16_w64;
       }
     } else if constexpr (Bf16) {
       if (cu.arch() == rocjitsu::IsaFamily::Cdna2) {
-        entry = rj_arith_v_mfma_f32_16x16x4_4b_bf16_w64_gfx90a;
+        entry = rj_internal_arith_v_mfma_f32_16x16x4_4b_bf16_w64_gfx90a;
       } else {
-        entry = rj_arith_v_mfma_f32_16x16x4_4b_bf16_w64;
+        entry = rj_internal_arith_v_mfma_f32_16x16x4_4b_bf16_w64;
       }
     }
   } else if constexpr (M == 4 && K == 4 && Batch == 16) {
     if constexpr (!Bf16) {
       if (cu.arch() == rocjitsu::IsaFamily::Cdna2) {
-        entry = rj_arith_v_mfma_f32_4x4x4_16b_f16_w64_gfx90a;
+        entry = rj_internal_arith_v_mfma_f32_4x4x4_16b_f16_w64_gfx90a;
       } else {
-        entry = rj_arith_v_mfma_f32_4x4x4_16b_f16_w64;
+        entry = rj_internal_arith_v_mfma_f32_4x4x4_16b_f16_w64;
       }
     } else if constexpr (Bf16) {
       if (cu.arch() == rocjitsu::IsaFamily::Cdna2) {
-        entry = rj_arith_v_mfma_f32_4x4x4_16b_bf16_w64_gfx90a;
+        entry = rj_internal_arith_v_mfma_f32_4x4x4_16b_bf16_w64_gfx90a;
       } else {
-        entry = rj_arith_v_mfma_f32_4x4x4_16b_bf16_w64;
+        entry = rj_internal_arith_v_mfma_f32_4x4x4_16b_bf16_w64;
       }
     }
   } else if constexpr (M == 32 && K == 8 && Batch == 1) {
     if constexpr (!Bf16) {
       if (cu.arch() == rocjitsu::IsaFamily::Cdna2) {
-        entry = rj_arith_v_mfma_f32_32x32x8_f16_w64_gfx90a;
+        entry = rj_internal_arith_v_mfma_f32_32x32x8_f16_w64_gfx90a;
       } else {
-        entry = rj_arith_v_mfma_f32_32x32x8_f16_w64;
+        entry = rj_internal_arith_v_mfma_f32_32x32x8_f16_w64;
       }
     } else if constexpr (Bf16) {
       if (cu.arch() == rocjitsu::IsaFamily::Cdna2) {
-        entry = rj_arith_v_mfma_f32_32x32x8_bf16_w64_gfx90a;
+        entry = rj_internal_arith_v_mfma_f32_32x32x8_bf16_w64_gfx90a;
       } else {
-        entry = rj_arith_v_mfma_f32_32x32x8_bf16_w64;
+        entry = rj_internal_arith_v_mfma_f32_32x32x8_bf16_w64;
       }
     }
   } else if constexpr (M == 16 && K == 16 && Batch == 1) {
     if constexpr (!Bf16) {
       if (cu.arch() == rocjitsu::IsaFamily::Cdna2) {
-        entry = rj_arith_v_mfma_f32_16x16x16_f16_w64_gfx90a;
+        entry = rj_internal_arith_v_mfma_f32_16x16x16_f16_w64_gfx90a;
       } else {
-        entry = rj_arith_v_mfma_f32_16x16x16_f16_w64;
+        entry = rj_internal_arith_v_mfma_f32_16x16x16_f16_w64;
       }
     } else if constexpr (Bf16) {
       if (cu.arch() == rocjitsu::IsaFamily::Cdna2) {
-        entry = rj_arith_v_mfma_f32_16x16x16_bf16_w64_gfx90a;
+        entry = rj_internal_arith_v_mfma_f32_16x16x16_bf16_w64_gfx90a;
       } else {
-        entry = rj_arith_v_mfma_f32_16x16x16_bf16_w64;
+        entry = rj_internal_arith_v_mfma_f32_16x16x16_bf16_w64;
       }
     }
   } else if constexpr (M == 16 && K == 32 && Batch == 1) {
     if constexpr (!Bf16) {
       {
-        entry = rj_arith_v_mfma_f32_16x16x32_f16_w64;
+        entry = rj_internal_arith_v_mfma_f32_16x16x32_f16_w64;
       }
     } else if constexpr (Bf16) {
-      { entry = rj_arith_v_mfma_f32_16x16x32_bf16_w64; }
+      { entry = rj_internal_arith_v_mfma_f32_16x16x32_bf16_w64; }
     }
   } else if constexpr (M == 32 && K == 16 && Batch == 1) {
     if constexpr (!Bf16) {
       {
-        entry = rj_arith_v_mfma_f32_32x32x16_f16_w64;
+        entry = rj_internal_arith_v_mfma_f32_32x32x16_f16_w64;
       }
     } else if constexpr (Bf16) {
-      { entry = rj_arith_v_mfma_f32_32x32x16_bf16_w64; }
+      { entry = rj_internal_arith_v_mfma_f32_32x32x16_bf16_w64; }
     }
   } else if constexpr (M == 32 && K == 2 && Batch == 2 && Bf16) {
     if constexpr (Bf16) {
       if (cu.arch() == rocjitsu::IsaFamily::Cdna2) {
-        entry = rj_arith_v_mfma_f32_32x32x2_2b_bf16_w64_gfx90a;
+        entry = rj_internal_arith_v_mfma_f32_32x32x2_2b_bf16_w64_gfx90a;
       } else if (cu.arch() == rocjitsu::IsaFamily::Cdna1) {
-        entry = rj_arith_v_mfma_f32_32x32x2_2b_bf16_w64_gfx908;
+        entry = rj_internal_arith_v_mfma_f32_32x32x2_2b_bf16_w64_gfx908;
       }
     }
   } else if constexpr (M == 16 && K == 2 && Batch == 4 && Bf16) {
     if constexpr (Bf16) {
       if (cu.arch() == rocjitsu::IsaFamily::Cdna2) {
-        entry = rj_arith_v_mfma_f32_16x16x2_4b_bf16_w64_gfx90a;
+        entry = rj_internal_arith_v_mfma_f32_16x16x2_4b_bf16_w64_gfx90a;
       } else if (cu.arch() == rocjitsu::IsaFamily::Cdna1) {
-        entry = rj_arith_v_mfma_f32_16x16x2_4b_bf16_w64_gfx908;
+        entry = rj_internal_arith_v_mfma_f32_16x16x2_4b_bf16_w64_gfx908;
       }
     }
   } else if constexpr (M == 4 && K == 2 && Batch == 16 && Bf16) {
     if constexpr (Bf16) {
       if (cu.arch() == rocjitsu::IsaFamily::Cdna2) {
-        entry = rj_arith_v_mfma_f32_4x4x2_16b_bf16_w64_gfx90a;
+        entry = rj_internal_arith_v_mfma_f32_4x4x2_16b_bf16_w64_gfx90a;
       } else if (cu.arch() == rocjitsu::IsaFamily::Cdna1) {
-        entry = rj_arith_v_mfma_f32_4x4x2_16b_bf16_w64_gfx908;
+        entry = rj_internal_arith_v_mfma_f32_4x4x2_16b_bf16_w64_gfx908;
       }
     }
   } else if constexpr (M == 32 && K == 4 && Batch == 1 && Bf16) {
     if constexpr (Bf16) {
       if (cu.arch() == rocjitsu::IsaFamily::Cdna2) {
-        entry = rj_arith_v_mfma_f32_32x32x4_bf16_w64_gfx90a;
+        entry = rj_internal_arith_v_mfma_f32_32x32x4_bf16_w64_gfx90a;
       } else if (cu.arch() == rocjitsu::IsaFamily::Cdna1) {
-        entry = rj_arith_v_mfma_f32_32x32x4_bf16_w64_gfx908;
+        entry = rj_internal_arith_v_mfma_f32_32x32x4_bf16_w64_gfx908;
       }
     }
   } else if constexpr (M == 16 && K == 8 && Batch == 1 && Bf16) {
     if constexpr (Bf16) {
       if (cu.arch() == rocjitsu::IsaFamily::Cdna2) {
-        entry = rj_arith_v_mfma_f32_16x16x8_bf16_w64_gfx90a;
+        entry = rj_internal_arith_v_mfma_f32_16x16x8_bf16_w64_gfx90a;
       } else if (cu.arch() == rocjitsu::IsaFamily::Cdna1) {
-        entry = rj_arith_v_mfma_f32_16x16x8_bf16_w64_gfx908;
+        entry = rj_internal_arith_v_mfma_f32_16x16x8_bf16_w64_gfx908;
       }
     }
   }
   ASSERT_NE(entry, nullptr);
   uint64_t flags = cu.arithmetic_flags();
-  if (util::force_scalar()) {
-    flags &= ~RJ_ARITH_CPU_MASK;
-  }
-  const unsigned block = cu.arch() == rocjitsu::IsaFamily::Cdna2 ? M : 0;
+  const unsigned block = cu.arch() == rocjitsu::IsaFamily::Cdna2 ||
+                                 (Batch > 1 && (cu.arch() == rocjitsu::IsaFamily::Cdna3 ||
+                                                cu.arch() == rocjitsu::IsaFamily::Cdna4))
+                             ? M
+                             : 0;
   const uint64_t a_lanes = amdgpu::mfma_permuted_lane_mask(
       [&](uint32_t lane) { return amdgpu::permute_a_lane(lane, cbsz, abid, block); });
   const uint64_t b_lanes = amdgpu::mfma_permuted_lane_mask(

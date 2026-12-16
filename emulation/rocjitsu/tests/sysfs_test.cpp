@@ -25,7 +25,7 @@
 #include "rocjitsu/kmd/linux/memory_backing.h"
 #include "rocjitsu/kmd/linux/memory_keeper.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/pci/gpu_pci_device.h"
 #include "rocjitsu/vm/amdgpu/pci/gpu_pci_device_spec.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
@@ -450,6 +450,25 @@ TEST(SysfsTopologyDeathTest, MultiGpuTopologyBatchesNonemptyFilesOnOneConnection
       ::testing::ExitedWithCode(0), "");
 }
 
+TEST(SysfsTopologyTest, CardAndRenderNodesShareTheirPciDevice) {
+  auto first = make_gpu_info(90500);
+  first.drm_render_minor = 132;
+  auto second = first;
+  second.gpu_id = 2;
+  second.drm_render_minor = 128;
+  second.location_id = 0x0400;
+
+  Sysfs sysfs;
+  ASSERT_FALSE(sysfs.generate({first, second}).empty());
+  const std::filesystem::path drm = sysfs.drm_path();
+  EXPECT_TRUE(std::filesystem::equivalent(drm / "card0/device", drm / "renderD132/device"));
+  EXPECT_TRUE(std::filesystem::equivalent(drm / "card1/device", drm / "renderD128/device"));
+  EXPECT_FALSE(std::filesystem::equivalent(drm / "card0/device", drm / "card1/device"));
+  EXPECT_FALSE(std::filesystem::equivalent(drm / "dev_dri/card0", drm / "dev_dri/renderD132"));
+  EXPECT_NE(read_sysfs_file((drm / "card0/device/uevent").string()),
+            read_sysfs_file((drm / "card1/device/uevent").string()));
+}
+
 TEST(SysfsTopologyTest, W7900PublishesComputeIpDiscoveryVersions) {
   Sysfs sysfs;
   util::StringDiagnostic diagnostic;
@@ -539,7 +558,7 @@ TEST(SysfsTopologyTest, CdnaAndRdna35PublishComputeIpDiscoveryVersions) {
 TEST(SysfsTopologyTest, IpDiscoveryUsesOwnedConfigVersions) {
   util::StringDiagnostic diagnostic;
   const auto device = config::with_parsed_simulation_config_json(
-      R"({"vm":{"gpu":{"device":{
+      R"({"config_version":1,"vm":{"gpu":{"device":{
         "gfx_target_version":110000, "num_sdma_engines":0,
         "ip_versions":[{"hardware_id":11,"major":11,"minor":0,"revision":7}]
       }}}})",
@@ -581,10 +600,10 @@ TEST(SysfsTopologyTest, RejectsInvalidIpVersionsInVmAndGuestConfigs) {
     for (bool guest : {false, true}) {
       SCOPED_TRACE(guest);
       const std::string json_path = guest ? "dbt_guest.guest_device" : "vm.gpu.device";
-      const std::string json =
-          (guest ? R"({"dbt_guest":{"guest_device":)" : R"({"vm":{"gpu":{"device":)") +
-          std::string(R"({"num_sdma_engines":0,"ip_versions":[)") + invalid.entries +
-          (guest ? "]}}}" : "]}}}}");
+      const std::string json = (guest ? R"({"config_version":1,"dbt_guest":{"guest_device":)"
+                                      : R"({"config_version":1,"vm":{"gpu":{"device":)") +
+                               std::string(R"({"num_sdma_engines":0,"ip_versions":[)") +
+                               invalid.entries + (guest ? "]}}}" : "]}}}}");
       util::StringDiagnostic diagnostic;
       auto result = config::with_parsed_simulation_config_json(
           json, kEmbeddedSchema, diagnostic.emitter(),
@@ -972,9 +991,7 @@ TEST(SysfsTopologyIdentityTest, Mi455xUsesPublishedPhysicalDeviceId) {
 //
 // num_shader_engines is the per-XCC shader-engine count, so it has to equal the
 // SoC's own se[] count -- KFD's array_count is derived from it, not stored in
-// it. And the CU geometry the topology advertises has to multiply back out to
-// the declared simd_count, or a runtime sizing scratch and CWSR from the
-// reported CU count provisions for a machine the simulator does not have.
+// it. On a harvested GPU the shader arrays can hold more CUs than are active.
 //
 // simd_count itself can only be bounded here, not derived -- the shortfall on a
 // harvested part is a fact about the silicon. What can be checked is that every
@@ -1050,13 +1067,14 @@ TEST(SysfsTopologyGeometryTest, ShippedConfigsMatchTheSimulatedSoC) {
         soc_cus += xcd->shader_engine(se_index)->num_compute_units();
       }
     }
-    EXPECT_EQ(cus, soc_cus) << "the advertised CU geometry is not the machine the simulator runs: "
-                            << cus << " advertised vs " << soc_cus << " instantiated";
-
-    // Harvested parts ship with fewer active CUs than the array geometry holds
-    // (MI300X reports 304 of 320), so the advertised simd_count may be lower --
-    // never higher, which would mean SIMDs with nowhere to live.
+    // The MI300X topology instantiates every CU position. The RX 6800 XT
+    // topology instantiates only the 72 active CUs in its 80 positions.
+    ASSERT_NE(loaded.device.simd_per_cu, 0u);
     const uint64_t simds = soc_cus * loaded.device.simd_per_cu;
+    EXPECT_LE(soc_cus, cus);
+    EXPECT_TRUE(soc_cus == cus || simds == loaded.device.simd_count)
+        << soc_cus << " instantiated CUs must match either the array capacity (" << cus
+        << " CUs) or the active count (" << loaded.device.simd_count << " SIMDs)";
     EXPECT_LE(loaded.device.simd_count, simds)
         << "simd_count exceeds the simulated CU geometry: " << soc_cus << " CUs * "
         << loaded.device.simd_per_cu << " SIMDs";

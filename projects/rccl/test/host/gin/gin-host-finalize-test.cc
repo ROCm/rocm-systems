@@ -54,9 +54,12 @@ static int64_t g_loadParam(const char*, int64_t deftVal) { return deftVal; }
 
 #include GIN_HOST_CC_PATH
 
-// Link seams for ncclGinConnectOnce / ncclGinDevCommSetup. A single-rank comm
-// makes every AllGather a no-op.
+// Link seams for ncclGinConnectOnce / ncclGinDevCommSetup. The count AllGather
+// reports usable NICs for peer ranks; the handle AllGather stays a no-op.
 static int g_localGinDevCount = 2;
+static int g_allGatherNRanks = 1;
+static int g_peerGinCommCount = 2;
+static int g_lastSentGinCommCount = -1;
 
 int64_t ncclParamGinType() { return NCCL_GIN_TYPE_NONE; }
 
@@ -68,8 +71,13 @@ ncclResult_t ncclTopoGetLocalGinDevs(struct ncclComm*, int* localGinDevs, int* l
 
 // Counted so a test can check that a rejected comm ran no collective.
 static int g_allGatherCalls = 0;
-ncclResult_t bootstrapAllGather(void*, void*, int) {
+ncclResult_t bootstrapAllGather(void*, void* allData, int size) {
   g_allGatherCalls++;
+  if (size == static_cast<int>(sizeof(int))) {
+    int* counts = static_cast<int*>(allData);
+    g_lastSentGinCommCount = counts[0];
+    for (int r = 1; r < g_allGatherNRanks; r++) counts[r] = g_peerGinCommCount;
+  }
   return ncclSuccess;
 }
 
@@ -78,6 +86,8 @@ ncclTeam_t ncclTeamRail(ncclComm_t comm) { return {comm->nRanks, comm->rank, 1};
 int ncclTeamRankToWorld(ncclComm_t, ncclTeam_t team, int rank) { return rank * team.stride; }
 
 void ncclSetThreadName(std::thread&, const char*, ...) {}
+
+void rcclGinProxySetMultiSeg(void*, bool) {}
 
 // ncclGinDevCommSetup sizes NCCL's barrier requirements through src/dev_runtime.cc. These tests pass no
 // barrier requirements (nBarrierReqs == 0), so reaching this seam is a bug.
@@ -109,6 +119,9 @@ class GinHostFinalizeTest : public ::testing::Test {
     gin_ = fake_.vtable();
     g_localGinDevCount = 2;
     g_allGatherCalls = 0;
+    g_allGatherNRanks = 1;
+    g_peerGinCommCount = 2;
+    g_lastSentGinCommCount = -1;
     // Both are already value-initialized (make_unique, and `ncclComm comm_{}`);
     // do not memset either. ginState embeds std::thread / mutex / atomic, and
     // ncclComm embeds ncclRmaState, which holds a thread, mutex and condvar.
@@ -339,6 +352,7 @@ class GinHostSplitShareTest : public GinHostFinalizeTest {
     child_->sharedRes = sharedRes_.get();
     child_->rank = 0;
     child_->nRanks = static_cast<int>(childTopParentRanks_.size());
+    g_allGatherNRanks = child_->nRanks;
     child_->topParentRanks = childTopParentRanks_.data();
     child_->contiguousRanksPerHost = 1;
     child_->symmetricSupport = true;
@@ -365,17 +379,13 @@ class GinHostSplitShareTest : public GinHostFinalizeTest {
     EXPECT_FALSE(ncclGinTypeActive(child_.get(), NCCL_GIN_TYPE_ANVIL_SDMA));
   }
 
-  // bootstrapAllGather is a no-op here, so a multi-rank child reads 0 for its
-  // peers' ginCommCount and opens no connection. Only a 1-rank child gets far
-  // enough to listen.
+  // A valid peer count lets the child open connections even when it has multiple ranks.
   void expectConnectsThroughOwnerContext() {
     EXPECT_EQ(ncclGinConnectOnce(child_.get()), ncclSuccess);
     EXPECT_TRUE(childGinState()->connected);
     EXPECT_EQ(childGinState()->backends[0].ginInstance, ginInstance_);
-    if (child_->nRanks == 1) {
-      EXPECT_GT(fake_.listenCalls, 0);
-      EXPECT_NE(childGinState()->backends[0].ginComms[0], nullptr);
-    }
+    EXPECT_GT(fake_.listenCalls, 0);
+    EXPECT_NE(childGinState()->backends[0].ginComms[0], nullptr);
   }
 
   void expectOwnerConnectionsUntouched() {
@@ -420,6 +430,34 @@ TEST_F(GinHostSplitShareTest, Anvil_FullRankSetChildConnects) {
   expectOwnerConnectionsUntouched();
 }
 
+TEST_F(GinHostSplitShareTest, Anvil_PeerWithNoUsableNicRejectsAfterAllGather) {
+  useAnvil();
+  makeChild(/*ownerNRanks=*/2, {0, 1});
+  g_peerGinCommCount = 0;
+
+  EXPECT_EQ(ncclGinConnectOnce(child_.get()), ncclInvalidUsage);
+  EXPECT_EQ(g_allGatherCalls, 1);
+  EXPECT_EQ(g_lastSentGinCommCount, 2);
+  EXPECT_EQ(fake_.listenCalls, 0);
+  EXPECT_FALSE(childGinState()->connected);
+  EXPECT_EQ(child_->globalGinSupport, NCCL_GIN_CONNECTION_NONE);
+  expectOwnerConnectionsUntouched();
+}
+
+TEST_F(GinHostSplitShareTest, Anvil_LocalWithNoUsableNicRejectsAfterAllGather) {
+  useAnvil();
+  makeChild(/*ownerNRanks=*/2, {0, 1});
+  g_localGinDevCount = 0;
+
+  EXPECT_EQ(ncclGinConnectOnce(child_.get()), ncclInvalidUsage);
+  EXPECT_EQ(g_allGatherCalls, 1);
+  EXPECT_EQ(g_lastSentGinCommCount, 0);
+  EXPECT_EQ(fake_.listenCalls, 0);
+  EXPECT_FALSE(childGinState()->connected);
+  EXPECT_EQ(child_->globalGinSupport, NCCL_GIN_CONNECTION_NONE);
+  expectOwnerConnectionsUntouched();
+}
+
 // ncclSymkInitOnce reaches ncclGinConnectOnce from ncclCommSplit for a
 // multi-node child, so rejecting here would fail the split itself.
 TEST_F(GinHostSplitShareTest, OtherBackend_SubsetChildConnects) {
@@ -438,6 +476,31 @@ TEST_F(GinHostFinalizeTest, AlreadyDisconnectedIsNoOp) {
   EXPECT_FALSE(backend()->closed);
   EXPECT_FALSE(ginState()->finalized);
   EXPECT_EQ(backend()->ginComms[0], ginComm0_);
+}
+
+// NCCL 2.32.6 (b3314a2d): a splitShare=1 child connects its own GIN comms rather than reusing its parent's.
+TEST_F(GinHostSplitShareTest, SplitShareChild_ConnectsItsOwnGinComms) {
+  makeChild(/*ownerNRanks=*/1, {0});
+  const int connectsBefore = fake_.connectCalls;
+
+  ASSERT_EQ(ncclGinConnectOnce(child_.get()), ncclSuccess);
+
+  EXPECT_GT(fake_.connectCalls, connectsBefore) << "child reused the parent's GIN connections";
+  EXPECT_NE(childGinState()->backends[0].ginComms[0], ginComm0_);
+  EXPECT_NE(childGinState()->backends[0].ginComms[0], nullptr);
+  expectOwnerConnectionsUntouched();
+}
+
+// Control: a fresh comm with its own sharedRes connects.
+TEST_F(GinHostFinalizeTest, NonSharedComm_ConnectsOnce) {
+  ginState()->connected = false;
+  backend()->ginComms[0] = nullptr;
+  backend()->ginComms[1] = nullptr;
+
+  ASSERT_EQ(ncclGinConnectOnce(&comm_), ncclSuccess);
+  EXPECT_GT(fake_.connectCalls, 0);
+  EXPECT_TRUE(ginState()->connected);
+  EXPECT_NE(backend()->ginComms[0], nullptr);
 }
 
 }  // namespace

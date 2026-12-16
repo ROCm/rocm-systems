@@ -90,6 +90,25 @@ class ScopedPowerStabilizationRestore {
   int64_t restore_value_;
 };
 
+// amdsmi_get_node_handle() succeeds only for the node's primary GPU.
+bool IsNodePrimaryGpu(amdsmi_processor_handle processor_handle) {
+  amdsmi_node_handle node_handle = nullptr;
+  return amdsmi_get_node_handle(processor_handle, &node_handle) == AMDSMI_STATUS_SUCCESS;
+}
+
+bool NpmEnabled(amdsmi_processor_handle* processor_handles, uint32_t count) {
+  for (uint32_t i = 0; i < count; ++i) {
+    amdsmi_node_handle node_handle = nullptr;
+    amdsmi_npm_info_t npm_info = {};
+    if (amdsmi_get_node_handle(processor_handles[i], &node_handle) == AMDSMI_STATUS_SUCCESS &&
+        amdsmi_get_npm_info(node_handle, &npm_info) == AMDSMI_STATUS_SUCCESS &&
+        npm_info.status == AMDSMI_NPM_STATUS_ENABLED) {
+      return true;
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 TestPowerStabilizationReadWrite::TestPowerStabilizationReadWrite() : TestBase() {
@@ -131,6 +150,8 @@ void TestPowerStabilizationReadWrite::Run(void) {
     std::cout << "** SetUp Failed for this test. Skipping.**" << std::endl;
     return;
   }
+
+  const bool npm_enabled = NpmEnabled(processor_handles_, num_monitor_devs());
 
   for (uint32_t dv_ind = 0; dv_ind < num_monitor_devs(); ++dv_ind) {
     PrintDeviceHeader(processor_handles_[dv_ind]);
@@ -184,6 +205,15 @@ void TestPowerStabilizationReadWrite::Run(void) {
         static_cast<amdsmi_power_stabilization_param_id_t>(invalid_param_id), 1);
     ASSERT_EQ(ret, AMDSMI_STATUS_INVAL);
 
+    // With NPM enabled the params are node-wide: a write to a non-primary GPU
+    // succeeds but reads keep returning the node's value, so the round trips
+    // below only hold on the primary GPU.
+    if (npm_enabled && !IsNodePrimaryGpu(processor_handles_[dv_ind])) {
+      std::cout << "\tNPM is enabled and this is not the node's primary GPU. "
+                << "Skipping set/read-back." << std::endl;
+      continue;
+    }
+
     // Set + read-back ENABLE, restoring the original value afterward. The
     // restore guard is constructed before the mutating write so it is live
     // for the whole round trip: if CHK_ERR_ASRT/ASSERT_EQ below returns out
@@ -232,9 +262,18 @@ void TestPowerStabilizationReadWrite::Run(void) {
       DISPLAY_AMDSMI_STATUS(VERB(STANDARD), __FILE__, __LINE__, ret, AMDSMI_STATUS_SUCCESS);
       CHK_ERR_ASRT(ret)
 
+      // The driver commits power_floor to PMFW asynchronously: an immediate
+      // read often still returns the old value for ~1ms, so poll briefly.
       DISPLAY_AMDSMI_API("amdsmi_get_power_stabilization_info", "gpu=" + std::to_string(dv_ind),
                          VERB(STANDARD));
-      ret = amdsmi_get_power_stabilization_info(processor_handles_[dv_ind], &info);
+      for (int attempt = 0; attempt < 100; ++attempt) {
+        ret = amdsmi_get_power_stabilization_info(processor_handles_[dv_ind], &info);
+        if (ret != AMDSMI_STATUS_SUCCESS ||
+            info.power_floor == static_cast<uint32_t>(new_power_floor)) {
+          break;
+        }
+        usleep(5000);
+      }
       DISPLAY_AMDSMI_STATUS(VERB(STANDARD), __FILE__, __LINE__, ret, AMDSMI_STATUS_SUCCESS);
       CHK_ERR_ASRT(ret)
       ASSERT_EQ(info.power_floor, static_cast<uint32_t>(new_power_floor));
@@ -323,8 +362,8 @@ void TestPowerStabilizationReadWrite::Run(void) {
                                             restore_ramp_up);
 
       // Toggle between two known-valid points rather than unconditionally
-      // adding 5, which would write an out-of-range value (ramp rates'
-      // documented max is 100) if orig_ramp_up is already near the top.
+      // adding 5, which would hit the disable value (1000, in tenths of
+      // %PL/sec) if orig_ramp_up is already near the top.
       int64_t new_ramp_up = static_cast<int64_t>(orig_ramp_up) + (orig_ramp_up >= 50 ? -5 : 5);
 
       DISPLAY_AMDSMI_API("amdsmi_set_power_stabilization_param", "gpu=" + std::to_string(dv_ind),
@@ -350,8 +389,8 @@ void TestPowerStabilizationReadWrite::Run(void) {
           restore_ramp_down);
 
       // Toggle between two known-valid points rather than unconditionally
-      // adding 5, which would write an out-of-range value (ramp rates'
-      // documented max is 100) if orig_ramp_down is already near the top.
+      // adding 5, which would hit the disable value (1000, in tenths of
+      // %PL/sec) if orig_ramp_down is already near the top.
       int64_t new_ramp_down =
           static_cast<int64_t>(orig_ramp_down) + (orig_ramp_down >= 50 ? -5 : 5);
 

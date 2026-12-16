@@ -6,8 +6,8 @@
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_exec.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
 #include <algorithm>
 #include <array>
@@ -67,7 +67,7 @@ inline void exec_swmmac(Wavefront &wave, SwmmacFunction function, uint64_t flags
           return function(flags, instruction_flags, d, a.data(), b.data(), index);
         });
     if (status) {
-      if (*status != RJ_ARITH_SUCCESS) {
+      if (*status != RJ_INTERNAL_ARITH_SUCCESS) {
         wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
       }
       return;

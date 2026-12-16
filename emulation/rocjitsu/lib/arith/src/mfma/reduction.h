@@ -22,7 +22,8 @@ template <int M, int K, int Batch, int PerWord, bool Bf16 = false,
 void mfma_reduce_scalar(uint64_t instruction_flags, uint32_t *const *d, const float *left,
                         const float *right, const uint32_t *const *c, bool clamp_overflow = false,
                         uint64_t fp_flags = 0) {
-  constexpr int ABlockLanes = Model == MfmaF32Model::Gfx90a ? M : 0;
+  constexpr int ABlockLanes =
+      Model == MfmaF32Model::Gfx90a || (Model == MfmaF32Model::Default && Batch > 1) ? M : 0;
   constexpr int Regs = M * M * Batch / 64;
   uint32_t result[Regs][64];
   for (int batch = 0; batch < Batch; ++batch) {
@@ -31,7 +32,7 @@ void mfma_reduce_scalar(uint64_t instruction_flags, uint32_t *const *d, const fl
         auto out = mfma_output<M, Batch>(row, col, batch);
         float acc = as_float(c[out.reg][out.lane]);
         if constexpr (Model == MfmaF32Model::Gfx90a) {
-          if (fp_flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+          if (fp_flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
             acc = mfma_flush_f32(acc);
           }
         }
@@ -56,7 +57,7 @@ void mfma_reduce_scalar(uint64_t instruction_flags, uint32_t *const *d, const fl
           }
         }
         if constexpr (Model == MfmaF32Model::Gfx90a) {
-          if (fp_flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+          if (fp_flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
             acc = mfma_flush_f32(acc);
           }
         }

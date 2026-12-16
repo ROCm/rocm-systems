@@ -62,7 +62,7 @@ private:
   /// @brief Min timestamp of outgoing cross-partition events in this epoch.
   /// @details Only accessed by the owning worker thread during event processing
   /// and at the end of each epoch.
-  Tick local_min_outgoing = TICK_MAX;
+  Tick local_min_outgoing = kMaxTick;
 
   /// @brief Incoming cross-partition events. One CrossPartitionQueue per source partition.
   std::vector<std::unique_ptr<CrossPartitionQueue>> incoming;
@@ -71,7 +71,7 @@ private:
   /// @details Set to min(event_queue.next_event_time(), local_min_outgoing) before
   /// arriving at the barrier. The barrier completion function reads all partitions'
   /// local_next values to compute the new global LBTS.
-  std::atomic<Tick> local_next{TICK_MAX};
+  std::atomic<Tick> local_next{kMaxTick};
 
   /// @brief Engine-wide idle publication flag, stored on context zero.
   /// @details Producers exchange true with release ordering. Only the single
@@ -200,6 +200,15 @@ public:
   /// @returns An ExitStatus describing why the simulation stopped.
   ExitStatus run();
 
+  /// @brief Run with one WorkerScope on the stack of each partition thread.
+  /// For a single partition the calling thread runs the worker loop.
+  template <typename WorkerScope> ExitStatus run_with_worker_scope() {
+    return run_workers([](SimulationEngine &engine, PartitionID id) {
+      WorkerScope scope;
+      engine.worker_loop(id);
+    });
+  }
+
   /// @brief Block until run() (or step()'s first call) has completed component
   /// startup.
   ///
@@ -309,7 +318,7 @@ public:
   /// idle engine but must not repeatedly outrank already-scheduled local work at
   /// the following tick. External causality events such as a new doorbell should
   /// continue to use @ref schedule_event_now. The timestamp saturates at
-  /// @ref TICK_MAX rather than wrapping to zero.
+  /// @ref kMaxTick rather than wrapping to zero.
   /// @param event Reusable event descriptor.
   /// @param message Optional message payload (ownership transferred).
   void schedule_event_next_tick(Event *event, std::unique_ptr<Message> message = nullptr);
@@ -361,6 +370,8 @@ public:
   void schedule_event(Event *event, Tick timestamp, std::unique_ptr<Message> message = nullptr);
 
 private:
+  ExitStatus run_workers(void (*run_worker)(SimulationEngine &, PartitionID));
+
   /// @brief Worker loop executed by each partition thread.
   void worker_loop(PartitionID partition_id);
 
@@ -375,7 +386,7 @@ private:
   /// updates current_time_, runs service callbacks, and checks termination.
   void barrier_completion();
 
-  /// @brief Wait out an epoch in which every partition published TICK_MAX.
+  /// @brief Wait out an epoch in which every partition published kMaxTick.
   ///
   /// @details Called from @ref barrier_completion, so every other worker is
   /// parked in the barrier for its duration. Returns when async work, a primary
@@ -400,7 +411,9 @@ private:
   /// see the corresponding result. A fresh create() resets both flags.
   void latch_startup(bool failed) {
     startup_failed_.store(failed, std::memory_order_release);
-    startup_complete_.store(true, std::memory_order_release);
+    // seq_cst orders the store before notify_all()'s waiter-count check; see
+    // util::Spinlock for the lost wakeup a release store allows.
+    startup_complete_.store(true, std::memory_order_seq_cst);
     startup_complete_.notify_all();
   }
 

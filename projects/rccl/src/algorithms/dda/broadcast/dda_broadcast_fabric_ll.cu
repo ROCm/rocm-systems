@@ -75,14 +75,28 @@ size_t ncclBroadcastDdaBlockBudget(const ncclComm* comm) {
 }
 
 bool ncclBroadcastDdaFabricLLEligible(ncclComm* comm, size_t count, ncclDataType_t datatype) {
-  if (comm == nullptr || comm->ddaScratch == nullptr || comm->ddaPeerPtrsDev == nullptr) return false;
-  if (comm->ddaFabricMemHandler == nullptr && comm->ddaIpcMemHandler == nullptr) return false;
-  if (comm->nRanks < 2 || comm->nRanks > dda::common::kDdaMaxNranks) return false;
-  if (count == 0) return false;
+  if (comm == nullptr || comm->ddaScratch == nullptr || comm->ddaPeerPtrsDev == nullptr) {
+    return false;
+  }
+  if (comm->ddaFabricMemHandler == nullptr && comm->ddaIpcMemHandler == nullptr) {
+    return false;
+  }
+  if (comm->nRanks < 2 || comm->nRanks > dda::common::kDdaMaxNranks) {
+    return false;
+  }
+  if (count == 0) {
+    return false;
+  }
   const size_t bytes = count * ncclTypeSize(datatype);
-  if (bytes % 16 != 0) return false;
-  if (bytes > rcclDdaLLThreshold(comm, ncclFuncBroadcast)) return false;
-  if ((bytes >> 3) > ddaLLBcSlotPkts(ddaBankSize(comm->ddaScratchBytes), comm->nRanks)) return false;
+  if (bytes % 16 != 0) {
+    return false;
+  }
+  if (bytes > rcclDdaLLThreshold(comm, ncclFuncBroadcast)) {
+    return false;
+  }
+  if ((bytes >> 3) > ddaLLBcSlotPkts(ddaBankSize(comm->ddaScratchBytes), comm->nRanks)) {
+    return false;
+  }
   // Both the root and the non-root grid must fit the epoch cells.
   const dim3 r = ddaLLBcGrid(comm, /*isRoot=*/true, bytes);
   const dim3 n = ddaLLBcGrid(comm, /*isRoot=*/false, bytes);
