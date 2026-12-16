@@ -1380,6 +1380,189 @@ TEST_F(QueueInterpositionConsumerTransitionConcurrent, nested_claim_while_stop_s
     EXPECT_EQ(g_stub_hw_wdid, 3u);
     EXPECT_EQ(q.state->virtual_wptr.load(), 3u);
 }
+
+// HIP ReserveAqlSlots shape: CAS from a previously loaded write index until the CAS observes it.
+uint64_t
+hip_like_cas_reserve(const CoreApiTable& table,
+                     const hsa_queue_t*  queue,
+                     uint64_t            write_index,
+                     uint64_t            count)
+{
+    while(true)
+    {
+        const uint64_t observed =
+            table.hsa_queue_cas_write_index_screlease_fn(queue, write_index, write_index + count);
+        if(observed == write_index) return write_index;
+        write_index = observed;
+    }
+}
+
+uint64_t
+hip_like_reserve(const CoreApiTable& table, const hsa_queue_t* queue, uint64_t count)
+{
+    return hip_like_cas_reserve(
+        table, queue, table.hsa_queue_load_write_index_relaxed_fn(queue), count);
+}
+
+// A HIP reservation that loaded its write index under tracing and CASes after the last stop must
+// not win a slot another producer claimed on shadow before the stop, nor may a fresh one.
+TEST_F(QueueInterpositionConsumerTransitionConcurrent,
+       stop_with_pending_claim_hip_reservation_skips_claimed_slot)
+{
+    auto q   = stub_doorbell_queue{};
+    auto ctx = rocprofiler::context::context{};
+    make_dispatch_tracing_context(ctx);
+
+    notify_queue_interposition_consumer_context_started(&ctx);
+    const uint64_t stale_index = core_table_.hsa_queue_load_write_index_relaxed_fn(&q.queue);
+    const uint64_t claimed     = hip_like_reserve(core_table_, &q.queue, 1);
+    notify_queue_interposition_consumer_context_stopped(&ctx);
+
+    ASSERT_EQ(stale_index, 0u);
+    ASSERT_EQ(claimed, 0u);
+    ASSERT_EQ(q.state->virtual_wptr.load(), 1u) << "tracing did not intercept the claim";
+    ASSERT_EQ(g_stub_hw_wdid, 0u);
+
+    const uint64_t resumed = hip_like_cas_reserve(core_table_, &q.queue, stale_index, 1);
+    EXPECT_EQ(resumed, 1u) << "stale HIP CAS reused the unpublished shadow slot";
+    const uint64_t fresh = hip_like_reserve(core_table_, &q.queue, 1);
+    EXPECT_EQ(fresh, 2u) << "HIP reservation reused an unpublished shadow slot";
+
+    for(uint64_t i = 0; i < 3; ++i)
+        q.write_packet(i, 0x100 + i);
+    core_table_.hsa_signal_store_screlease_fn(q.doorbell, static_cast<hsa_signal_value_t>(claimed));
+    core_table_.hsa_signal_store_screlease_fn(q.doorbell, static_cast<hsa_signal_value_t>(fresh));
+
+    EXPECT_EQ(g_stub_hw_wdid, 3u);
+    EXPECT_EQ(q.state->virtual_wptr.load(), 3u);
+    for(auto value : g_stub_doorbells)
+        EXPECT_LT(static_cast<uint64_t>(value), g_stub_hw_wdid) << "doorbell past published slots";
+    for(uint64_t i = 0; i < 3; ++i)
+        EXPECT_EQ(get_pkt(q.ring, i, q.k_ring_size - 1)->kernel_object, 0x100 + i);
+
+    // Caught up: HIP reservations return to the raw write index.
+    EXPECT_EQ(hip_like_reserve(core_table_, &q.queue, 1), 3u);
+    EXPECT_EQ(g_stub_hw_wdid, 4u);
+    EXPECT_EQ(q.state->virtual_wptr.load(), 3u);
+}
+
+// Claims pending across a stop and a restart are published by a doorbell after the restart, in
+// order with a reservation made under the restarted tracing.
+TEST_F(QueueInterpositionConsumerTransitionConcurrent,
+       restart_with_pending_hip_reservations_publishes_in_order)
+{
+    auto q   = stub_doorbell_queue{};
+    auto ctx = rocprofiler::context::context{};
+    make_dispatch_tracing_context(ctx);
+
+    notify_queue_interposition_consumer_context_started(&ctx);
+    const uint64_t slot0 = hip_like_reserve(core_table_, &q.queue, 1);
+    notify_queue_interposition_consumer_context_stopped(&ctx);
+    ASSERT_EQ(slot0, 0u);
+    ASSERT_EQ(q.state->virtual_wptr.load(), 1u) << "tracing did not intercept the claim";
+
+    const uint64_t slot1 = hip_like_reserve(core_table_, &q.queue, 1);
+    EXPECT_EQ(slot1, 1u) << "HIP reservation after stop reused an unpublished shadow slot";
+
+    notify_queue_interposition_consumer_context_started(&ctx);
+    EXPECT_EQ(q.state->virtual_wptr.load(), 2u) << "restart resynced pending claims away";
+    const uint64_t slot2 = hip_like_reserve(core_table_, &q.queue, 1);
+    EXPECT_EQ(slot2, 2u);
+
+    for(uint64_t i = 0; i < 3; ++i)
+        q.write_packet(i, 0x200 + i);
+    core_table_.hsa_signal_store_relaxed_fn(q.doorbell, static_cast<hsa_signal_value_t>(slot2));
+    notify_queue_interposition_consumer_context_stopped(&ctx);
+
+    EXPECT_EQ(g_stub_hw_wdid, 3u);
+    EXPECT_EQ(q.state->virtual_wptr.load(), 3u);
+    for(uint64_t i = 0; i < 3; ++i)
+        EXPECT_EQ(get_pkt(q.ring, i, q.k_ring_size - 1)->kernel_object, 0x200 + i);
+    EXPECT_EQ(hip_like_reserve(core_table_, &q.queue, 1), 3u);
+    EXPECT_EQ(g_stub_hw_wdid, 4u);
+}
+
+// After a last stop that left no unpublished claim, raw write-index wrappers and tracked doorbells
+// must not wait on the queue registry lock.
+TEST_F(QueueInterpositionConsumerTransitionConcurrent, clean_stop_bypass_skips_queue_registry)
+{
+    auto q   = stub_doorbell_queue{};
+    auto ctx = rocprofiler::context::context{};
+    make_dispatch_tracing_context(ctx);
+
+    notify_queue_interposition_consumer_context_started(&ctx);
+    const uint64_t slot0 = core_table_.hsa_queue_add_write_index_relaxed_fn(&q.queue, 1);
+    q.write_packet(slot0, 0x300);
+    core_table_.hsa_signal_store_relaxed_fn(q.doorbell, static_cast<hsa_signal_value_t>(slot0));
+    notify_queue_interposition_consumer_context_stopped(&ctx);
+    ASSERT_EQ(slot0, 0u);
+    ASSERT_EQ(g_stub_hw_wdid, 1u);
+    ASSERT_EQ(q.state->virtual_wptr.load(), 1u);
+
+    std::atomic<int>  completed{0};
+    uint64_t          added    = ~uint64_t{0};
+    uint64_t          reserved = ~uint64_t{0};
+    uint64_t          loaded   = ~uint64_t{0};
+    std::future<void> worker;
+
+    // The future outlives the lock, so a blocked worker finishes once it is released.
+    get_queue_registry().wlock([&](auto&) {
+        // Each step is counted so a timeout names the first wrapper that waited on the registry.
+        worker = std::async(std::launch::async, [&]() {
+            added = core_table_.hsa_queue_add_write_index_relaxed_fn(&q.queue, 1);
+            completed.store(1);
+            reserved = hip_like_reserve(core_table_, &q.queue, 1);
+            completed.store(2);
+            core_table_.hsa_queue_store_write_index_screlease_fn(&q.queue, 4);
+            completed.store(3);
+            loaded = core_table_.hsa_queue_load_write_index_scacquire_fn(&q.queue);
+            completed.store(4);
+            core_table_.hsa_signal_store_relaxed_fn(q.doorbell, 3);
+            completed.store(5);
+        });
+        EXPECT_EQ(worker.wait_for(std::chrono::seconds{10}), std::future_status::ready)
+            << "clean bypass waited on the queue registry lock after " << completed.load()
+            << " of 5 steps (add, HIP load+CAS, store, load, doorbell)";
+    });
+    worker.get();
+
+    EXPECT_EQ(added, 1u);
+    EXPECT_EQ(reserved, 2u);
+    EXPECT_EQ(loaded, 4u);
+    EXPECT_EQ(g_stub_hw_wdid, 4u);
+    EXPECT_EQ(q.state->virtual_wptr.load(), 1u);
+    ASSERT_FALSE(g_stub_doorbells.empty());
+    EXPECT_EQ(g_stub_doorbells.back(), 3);
+}
+
+// The last stop must judge pending claims from SDK-owned state only: here the runtime index reads
+// as caught up during the stop (as stale or reused queue memory might), yet the claim is unscanned.
+TEST_F(QueueInterpositionConsumerTransitionConcurrent,
+       stop_keeps_pending_claim_despite_caught_up_runtime_index)
+{
+    auto q   = stub_doorbell_queue{};
+    auto ctx = rocprofiler::context::context{};
+    make_dispatch_tracing_context(ctx);
+
+    notify_queue_interposition_consumer_context_started(&ctx);
+    const uint64_t slot0 = core_table_.hsa_queue_add_write_index_relaxed_fn(&q.queue, 1);
+    ASSERT_EQ(slot0, 0u);
+    ASSERT_EQ(q.state->virtual_wptr.load(), 1u) << "tracing did not intercept the claim";
+
+    g_stub_hw_wdid = 1;
+    notify_queue_interposition_consumer_context_stopped(&ctx);
+    g_stub_hw_wdid = 0;
+
+    EXPECT_EQ(core_table_.hsa_queue_add_write_index_relaxed_fn(&q.queue, 1), 1u)
+        << "raw claim reused the unscanned shadow slot";
+    EXPECT_EQ(g_stub_hw_wdid, 0u);
+
+    q.write_packet(0, 0x400);
+    q.write_packet(1, 0x401);
+    core_table_.hsa_signal_store_relaxed_fn(q.doorbell, 1);
+    EXPECT_EQ(g_stub_hw_wdid, 2u);
+    EXPECT_EQ(q.state->virtual_wptr.load(), 2u);
+}
 }  // namespace
 }  // namespace queue_interposition
 }  // namespace hsa

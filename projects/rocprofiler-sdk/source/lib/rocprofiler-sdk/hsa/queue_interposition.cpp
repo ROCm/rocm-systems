@@ -103,6 +103,10 @@ auto s_intercept_dynamic   = std::atomic<bool>{false};  // dynamically add queue
 // teardown flags can still turn a running root's later calls to bypass.
 constexpr uint64_t root_admission_sealed = uint64_t{1} << 63;
 auto               s_root_admission      = std::atomic<uint64_t>{0};
+// Conservative: true whenever a consumer is active and after a last stop that found unscanned
+// shadow claims. Cleared only by a sealed last stop that found none, so false means bypass can
+// skip the registry: no queue holds a shadow claim its doorbells have not yet scanned.
+auto s_shadow_claims_maybe_pending = std::atomic<bool>{false};
 
 bool
 has_active_queue_interposition_consumers()
@@ -2112,12 +2116,13 @@ has_unflushed_intercept_writes(const QueueState* state)
     return shadow > __atomic_load_n(state->real_wdid, __ATOMIC_SEQ_CST);
 }
 
-// Terminal checks that must pass before a bypass path touches the registry or a queue state.
+// Checks that must pass before a bypass path touches the registry or a queue state. Without
+// possibly pending shadow claims every tracked queue is caught up, so bypass stays raw.
 bool
 tracked_queue_state_usable()
 {
-    return s_intercept_installed.load() && registration::get_fini_status() == 0 &&
-           !internal_threading::fork_stale();
+    return s_shadow_claims_maybe_pending.load() && s_intercept_installed.load() &&
+           registration::get_fini_status() == 0 && !internal_threading::fork_stale();
 }
 
 // Lookup of an already-tracked queue; never creates one, never runs in teardown.
@@ -2258,7 +2263,8 @@ ROCP_QUEUE_LOAD_WRITE_INDEX(scacquire, std::memory_order_acquire)
 // signal stores: void(hsa_signal_t, hsa_signal_value_t); NAME selects hsa_signal_<NAME>_fn.
 // Only a tracked doorbell is admitted as a root: any other store, and whatever its tracing
 // callbacks do (e.g. stop a context), runs outside admission. In bypass, a doorbell for unflushed
-// shadow claims goes through process_doorbell_impl, which publishes them uninstrumented.
+// shadow claims goes through process_doorbell_impl, which publishes them uninstrumented. With no
+// pending claims a doorbell is forwarded unadmitted: its slot is already in the real write index.
 #define ROCP_SIGNAL_STORE(NAME)                                                                    \
     void signal_##NAME(hsa_signal_t sig, hsa_signal_value_t val)                                   \
     {                                                                                              \
@@ -2352,6 +2358,21 @@ resync_all_queue_shadow_states()
     for(const auto& [queue, state] : states)
         resync_queue_shadow_state(queue, state);
 }
+
+// SDK-owned fields only (runtime queue memory may be gone). The seal and transition mutex exclude
+// every writer of both fields; the registry read lock excludes publication of a new state.
+bool
+any_unscanned_shadow_claims()
+{
+    return get_queue_registry().rlock([](const auto& registry) {
+        for(const auto& entry : registry)
+        {
+            const auto& state = entry.second;
+            if(state && state->virtual_wptr.load() != state->next_scan_pos) return true;
+        }
+        return false;
+    });
+}
 }  // namespace
 
 void
@@ -2363,12 +2384,20 @@ notify_queue_interposition_consumer_context_started(const context::context* ctx)
     while(true)
     {
         // First consumer: shadow is resynced and intercept engaged only while roots are sealed out,
-        // so no producer can select a mode or claim a slot across the cutover.
-        if(cur == 0 && s_intercept_installed.load())
+        // so no producer can select a mode or claim a slot across the cutover. Every 0→1 sets the
+        // pending flag under the mutex a last stop clears it under, so a nonzero count implies it.
+        if(cur == 0)
         {
             auto lk = std::lock_guard<std::mutex>{s_consumer_transition_mutex};
             if(s_active_queue_interposition_consumers.load() == 0)
             {
+                if(!s_intercept_installed.load())
+                {
+                    s_shadow_claims_maybe_pending.store(true);
+                    s_active_queue_interposition_consumers.fetch_add(1);
+                    return;
+                }
+
                 // Admission stays open while doorbell workers and completion handlers drain.
                 fence_all_queue_gates();
                 interposition_sync();
@@ -2377,6 +2406,7 @@ notify_queue_interposition_consumer_context_started(const context::context* ctx)
                 auto sealed = common::scope_destructor{[]() { unseal_root_admission(); },
                                                        []() { seal_root_admission(); }};
                 resync_all_queue_shadow_states();
+                s_shadow_claims_maybe_pending.store(true);
                 s_active_queue_interposition_consumers.fetch_add(1);
                 return;
             }
@@ -2404,10 +2434,18 @@ notify_queue_interposition_consumer_context_stopped(const context::context* ctx)
             if(cur == 0) return;
             if(cur == 1)
             {
-                seal_root_admission();
-                const bool last =
-                    s_active_queue_interposition_consumers.compare_exchange_strong(cur, cur - 1);
-                unseal_root_admission();
+                bool last = false;
+                {
+                    // The scan's registry lock can throw; never leave every root sealed out.
+                    auto sealed = common::scope_destructor{[]() { unseal_root_admission(); },
+                                                           []() { seal_root_admission(); }};
+                    last = s_active_queue_interposition_consumers.compare_exchange_strong(cur,
+                                                                                          cur - 1);
+                    // Cleared only after zero consumers is published, so an unadmitted load that
+                    // sees zero also sees the flag set until the scan proves every queue caught up.
+                    if(last && tracked_queue_state_usable() && !any_unscanned_shadow_claims())
+                        s_shadow_claims_maybe_pending.store(false);
+                }
                 if(last) return;
                 continue;
             }
