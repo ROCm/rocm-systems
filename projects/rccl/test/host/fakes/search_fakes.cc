@@ -21,6 +21,7 @@ ncclResult_t ncclTopoCheckCrossNicSupport(bool* supported) {
   if (supported) *supported = false;
   return ncclSuccess;
 }
+bool ncclTopoCrossNicIsAuto() { return false; }
 
 ncclResult_t g_ncclTopoSearchInitResult = ncclSuccess;
 ncclResult_t ncclTopoSearchInit(struct ncclTopoSystem* system) { return g_ncclTopoSearchInitResult; }
