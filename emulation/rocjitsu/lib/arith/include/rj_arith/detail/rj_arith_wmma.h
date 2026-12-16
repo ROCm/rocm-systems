@@ -98,17 +98,17 @@ constexpr uint32_t RJ_INTERNAL_ARITH_SWMMAC_INDEX_KEY_2 = 1U << 8;
 int rj_internal_arith_v_swmmac_i32_16x16x32_iu8_w32(uint64_t flags, uint64_t instruction_flags,
                                                     uint32_t *const *d, const uint32_t *const *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index);
+                                                    const uint32_t *index);
 
 int rj_internal_arith_v_swmmac_i32_16x16x32_iu4_w32(uint64_t flags, uint64_t instruction_flags,
-                                                    uint32_t *const *d, const uint32_t *const *a,
+                                                    uint32_t *const *d, const uint32_t *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index);
+                                                    const uint32_t *index);
 
 int rj_internal_arith_v_swmmac_i32_16x16x64_iu4_w32(uint64_t flags, uint64_t instruction_flags,
                                                     uint32_t *const *d, const uint32_t *const *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index);
+                                                    const uint32_t *index);
 
 // Wave64 integer SWMMAC: A one VGPR, B two (one for K=32 IU4), D four,
 // index one. IU8 selects four metadata bytes with KEY_1/KEY_2; IU4 selects
@@ -116,19 +116,18 @@ int rj_internal_arith_v_swmmac_i32_16x16x64_iu4_w32(uint64_t flags, uint64_t ins
 // Saturation applies after the first and second halves of compressed K.
 // Both semantics and the Wave32 alias/error guarantees are preserved.
 int rj_internal_arith_v_swmmac_i32_16x16x32_iu8_w64(uint64_t flags, uint64_t instruction_flags,
-                                                    uint32_t *const *d, const uint32_t *const *a,
+                                                    uint32_t *const *d, const uint32_t *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index);
+                                                    const uint32_t *index);
 
 int rj_internal_arith_v_swmmac_i32_16x16x32_iu4_w64(uint64_t flags, uint64_t instruction_flags,
-                                                    uint32_t *const *d, const uint32_t *const *a,
-                                                    const uint32_t *const *b,
-                                                    const uint32_t *const *index);
+                                                    uint32_t *const *d, const uint32_t *a,
+                                                    const uint32_t *b, const uint32_t *index);
 
 int rj_internal_arith_v_swmmac_i32_16x16x64_iu4_w64(uint64_t flags, uint64_t instruction_flags,
-                                                    uint32_t *const *d, const uint32_t *const *a,
+                                                    uint32_t *const *d, const uint32_t *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index);
+                                                    const uint32_t *index);
 
 // Sparse FP8/BF8 2:4 matrix multiply-accumulate into FP32 D. A uses two
 // VGPRs, B four, index one, and in/out D eight. FP8 is E4M3FN; BF8 is E5M2.
@@ -145,53 +144,49 @@ int rj_internal_arith_v_swmmac_f32_16x16x32_fp8_fp8_w32(uint64_t flags, uint64_t
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index);
+                                                        const uint32_t *index);
 
 int rj_internal_arith_v_swmmac_f32_16x16x32_fp8_bf8_w32(uint64_t flags, uint64_t instruction_flags,
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index);
+                                                        const uint32_t *index);
 
 int rj_internal_arith_v_swmmac_f32_16x16x32_bf8_fp8_w32(uint64_t flags, uint64_t instruction_flags,
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index);
+                                                        const uint32_t *index);
 
 int rj_internal_arith_v_swmmac_f32_16x16x32_bf8_bf8_w32(uint64_t flags, uint64_t instruction_flags,
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index);
+                                                        const uint32_t *index);
 
 // Wave64 FP8/BF8 SWMMAC: A one VGPR, B two, D four, index one.
 // KEY_1/KEY_2 combine to select one of four consecutive metadata bytes per
 // lane. Four compressed elements use four 2-bit indices from that byte.
 // Both semantics and alias/error guarantees match the Wave32 forms.
 int rj_internal_arith_v_swmmac_f32_16x16x32_fp8_fp8_w64(uint64_t flags, uint64_t instruction_flags,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
+                                                        uint32_t *const *d, const uint32_t *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index);
+                                                        const uint32_t *index);
 
 int rj_internal_arith_v_swmmac_f32_16x16x32_fp8_bf8_w64(uint64_t flags, uint64_t instruction_flags,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
+                                                        uint32_t *const *d, const uint32_t *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index);
+                                                        const uint32_t *index);
 
 int rj_internal_arith_v_swmmac_f32_16x16x32_bf8_fp8_w64(uint64_t flags, uint64_t instruction_flags,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
+                                                        uint32_t *const *d, const uint32_t *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index);
+                                                        const uint32_t *index);
 
 int rj_internal_arith_v_swmmac_f32_16x16x32_bf8_bf8_w64(uint64_t flags, uint64_t instruction_flags,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
+                                                        uint32_t *const *d, const uint32_t *a,
                                                         const uint32_t *const *b,
-                                                        const uint32_t *const *index);
+                                                        const uint32_t *index);
 
 // Sparse 2:4 matrix multiply-accumulate. D is both the initial accumulator and
 // destination; A holds 16 compressed elements per row, B the dense 32x16 matrix,
@@ -214,22 +209,22 @@ int rj_internal_arith_v_swmmac_f32_16x16x32_bf8_bf8_w64(uint64_t flags, uint64_t
 int rj_internal_arith_v_swmmac_f32_16x16x32_f16_w32(uint64_t flags, uint64_t instruction_flags,
                                                     uint32_t *const *d, const uint32_t *const *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index);
+                                                    const uint32_t *index);
 
 int rj_internal_arith_v_swmmac_f32_16x16x32_bf16_w32(uint64_t flags, uint64_t instruction_flags,
                                                      uint32_t *const *d, const uint32_t *const *a,
                                                      const uint32_t *const *b,
-                                                     const uint32_t *const *index);
+                                                     const uint32_t *index);
 
 int rj_internal_arith_v_swmmac_f16_16x16x32_f16_w32(uint64_t flags, uint64_t instruction_flags,
                                                     uint32_t *const *d, const uint32_t *const *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index);
+                                                    const uint32_t *index);
 
 int rj_internal_arith_v_swmmac_bf16_16x16x32_bf16_w32(uint64_t flags, uint64_t instruction_flags,
                                                       uint32_t *const *d, const uint32_t *const *a,
                                                       const uint32_t *const *b,
-                                                      const uint32_t *const *index);
+                                                      const uint32_t *index);
 
 // Wave64 FP16/BF16 SWMMAC: A two VGPRs, B four, index one. D holds
 // four VGPRs for FP32 or two for packed FP16/BF16. KEY_1/KEY_2 select one
@@ -238,22 +233,22 @@ int rj_internal_arith_v_swmmac_bf16_16x16x32_bf16_w32(uint64_t flags, uint64_t i
 int rj_internal_arith_v_swmmac_f32_16x16x32_f16_w64(uint64_t flags, uint64_t instruction_flags,
                                                     uint32_t *const *d, const uint32_t *const *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index);
+                                                    const uint32_t *index);
 
 int rj_internal_arith_v_swmmac_f32_16x16x32_bf16_w64(uint64_t flags, uint64_t instruction_flags,
                                                      uint32_t *const *d, const uint32_t *const *a,
                                                      const uint32_t *const *b,
-                                                     const uint32_t *const *index);
+                                                     const uint32_t *index);
 
 int rj_internal_arith_v_swmmac_f16_16x16x32_f16_w64(uint64_t flags, uint64_t instruction_flags,
                                                     uint32_t *const *d, const uint32_t *const *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index);
+                                                    const uint32_t *index);
 
 int rj_internal_arith_v_swmmac_bf16_16x16x32_bf16_w64(uint64_t flags, uint64_t instruction_flags,
                                                       uint32_t *const *d, const uint32_t *const *a,
                                                       const uint32_t *const *b,
-                                                      const uint32_t *const *index);
+                                                      const uint32_t *index);
 
 // Floating WMMA and SWMMAC accept but ignore guest rounding, input/output denormal flush, and IEEE
 // controls in all semantics. DX10_CLAMP_OFF is accepted and ignored only on gfx11; gfx12 rejects
@@ -457,21 +452,29 @@ int rj_internal_arith_v_wmma_f32_16x16x16_bf8_bf8_w32_gfx12(
 // K groups 0, 8, 4, 12 occupy successive groups of 16 source lanes.
 // C/D rows 0..3, 8..11, 4..7, 12..15 occupy those lane groups.
 // Modifiers and semantics match the Wave32 forms above.
-int rj_internal_arith_v_wmma_f32_16x16x16_fp8_fp8_w64_gfx12(
-    uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const uint32_t *const *a,
-    const uint32_t *const *b, const uint32_t *const *c);
+int rj_internal_arith_v_wmma_f32_16x16x16_fp8_fp8_w64_gfx12(uint64_t flags,
+                                                            uint64_t instruction_flags,
+                                                            uint32_t *const *d, const uint32_t *a,
+                                                            const uint32_t *b,
+                                                            const uint32_t *const *c);
 
-int rj_internal_arith_v_wmma_f32_16x16x16_fp8_bf8_w64_gfx12(
-    uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const uint32_t *const *a,
-    const uint32_t *const *b, const uint32_t *const *c);
+int rj_internal_arith_v_wmma_f32_16x16x16_fp8_bf8_w64_gfx12(uint64_t flags,
+                                                            uint64_t instruction_flags,
+                                                            uint32_t *const *d, const uint32_t *a,
+                                                            const uint32_t *b,
+                                                            const uint32_t *const *c);
 
-int rj_internal_arith_v_wmma_f32_16x16x16_bf8_fp8_w64_gfx12(
-    uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const uint32_t *const *a,
-    const uint32_t *const *b, const uint32_t *const *c);
+int rj_internal_arith_v_wmma_f32_16x16x16_bf8_fp8_w64_gfx12(uint64_t flags,
+                                                            uint64_t instruction_flags,
+                                                            uint32_t *const *d, const uint32_t *a,
+                                                            const uint32_t *b,
+                                                            const uint32_t *const *c);
 
-int rj_internal_arith_v_wmma_f32_16x16x16_bf8_bf8_w64_gfx12(
-    uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const uint32_t *const *a,
-    const uint32_t *const *b, const uint32_t *const *c);
+int rj_internal_arith_v_wmma_f32_16x16x16_bf8_bf8_w64_gfx12(uint64_t flags,
+                                                            uint64_t instruction_flags,
+                                                            uint32_t *const *d, const uint32_t *a,
+                                                            const uint32_t *b,
+                                                            const uint32_t *const *c);
 
 // Wave32 integer WMMA: C/D each hold 8 VGPRs. A/B each hold 2 VGPRs for
 // IU8 and K=32 IU4, or 1 VGPR for K=16 IU4. Supports loose and exact semantics,
@@ -486,9 +489,8 @@ int rj_internal_arith_v_wmma_i32_16x16x16_iu8_w32_gfx12(uint64_t flags, uint64_t
                                                         const uint32_t *const *c);
 
 int rj_internal_arith_v_wmma_i32_16x16x16_iu4_w32_gfx12(uint64_t flags, uint64_t instruction_flags,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
-                                                        const uint32_t *const *b,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
                                                         const uint32_t *const *c);
 
 int rj_internal_arith_v_wmma_i32_16x16x32_iu4_w32_gfx12(uint64_t flags, uint64_t instruction_flags,
@@ -503,21 +505,18 @@ int rj_internal_arith_v_wmma_i32_16x16x32_iu4_w32_gfx12(uint64_t flags, uint64_t
 // before the second. C/D layout matches the Wave64 FP8 forms. Both semantics,
 // signedness flags and whole-VGPR aliases are supported.
 int rj_internal_arith_v_wmma_i32_16x16x16_iu8_w64_gfx12(uint64_t flags, uint64_t instruction_flags,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
-                                                        const uint32_t *const *b,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
                                                         const uint32_t *const *c);
 
 int rj_internal_arith_v_wmma_i32_16x16x16_iu4_w64_gfx12(uint64_t flags, uint64_t instruction_flags,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
-                                                        const uint32_t *const *b,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
                                                         const uint32_t *const *c);
 
 int rj_internal_arith_v_wmma_i32_16x16x32_iu4_w64_gfx12(uint64_t flags, uint64_t instruction_flags,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
-                                                        const uint32_t *const *b,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
                                                         const uint32_t *const *c);
 
 // gfx1250 OCP FP8/BF8 Wave32 WMMA: A/B each consume K/8 VGPRs. FP32 C/D consume eight VGPRs; packed
@@ -639,16 +638,16 @@ constexpr uint64_t RJ_INTERNAL_ARITH_WMMA_SCALE_ROW_B = 1ULL << 13;
 // is multiplied by scale A then scale B before addition to C. Scale storage may alias D.
 int rj_internal_arith_v_wmma_scale_f32_16x16x128_f8f6f4_w32(
     uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
-    const uint32_t *const *b, const uint32_t *const *c, const uint32_t *const *scale_a,
-    const uint32_t *const *scale_b);
+    const uint32_t *const *b, const uint32_t *const *c, const uint32_t *scale_a,
+    const uint32_t *scale_b);
 int rj_internal_arith_v_wmma_scale16_f32_16x16x128_f8f6f4_w32(
     uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
     const uint32_t *const *b, const uint32_t *const *c, const uint32_t *const *scale_a,
     const uint32_t *const *scale_b);
 int rj_internal_arith_v_wmma_scale_f32_32x16x128_f4_w32(
     uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
-    const uint32_t *const *b, const uint32_t *const *c, const uint32_t *const *scale_a,
-    const uint32_t *const *scale_b);
+    const uint32_t *const *b, const uint32_t *const *c, const uint32_t *scale_a,
+    const uint32_t *scale_b);
 int rj_internal_arith_v_wmma_scale16_f32_32x16x128_f4_w32(
     uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
     const uint32_t *const *b, const uint32_t *const *c, const uint32_t *const *scale_a,
@@ -665,24 +664,24 @@ int rj_internal_arith_v_wmma_scale16_f32_32x16x128_f4_w32(
 int rj_internal_arith_v_swmmac_f32_16x16x64_f16_w32(uint64_t flags, uint64_t controls,
                                                     uint32_t *const *d, const uint32_t *const *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index);
+                                                    const uint32_t *index);
 int rj_internal_arith_v_swmmac_f32_16x16x64_bf16_w32(uint64_t flags, uint64_t controls,
                                                      uint32_t *const *d, const uint32_t *const *a,
                                                      const uint32_t *const *b,
-                                                     const uint32_t *const *index);
+                                                     const uint32_t *index);
 int rj_internal_arith_v_swmmac_f16_16x16x64_f16_w32(uint64_t flags, uint64_t controls,
                                                     uint32_t *const *d, const uint32_t *const *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index);
+                                                    const uint32_t *index);
 int rj_internal_arith_v_swmmac_bf16_16x16x64_bf16_w32(uint64_t flags, uint64_t controls,
                                                       uint32_t *const *d, const uint32_t *const *a,
                                                       const uint32_t *const *b,
-                                                      const uint32_t *const *index);
+                                                      const uint32_t *index);
 int rj_internal_arith_v_swmmac_bf16f32_16x16x64_bf16_w32(uint64_t flags, uint64_t controls,
                                                          uint32_t *const *d,
                                                          const uint32_t *const *a,
                                                          const uint32_t *const *b,
-                                                         const uint32_t *const *index);
+                                                         const uint32_t *index);
 int rj_internal_arith_v_swmmac_f32_16x16x128_fp8_fp8_w32(uint64_t flags, uint64_t controls,
                                                          uint32_t *const *d,
                                                          const uint32_t *const *a,

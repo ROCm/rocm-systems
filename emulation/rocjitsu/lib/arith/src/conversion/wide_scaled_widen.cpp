@@ -39,7 +39,7 @@ template <ScaledSource Src> float decode(uint32_t code) {
 // ByteScale selects gfx1250 PK8/PK16 E8M0; otherwise use gfx950 PK32/FP32 scales.
 template <int Lanes, ScaledSource Src, ScaledDestination Dst, bool ByteScale = false>
 int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
-            const uint32_t *const *a, const uint32_t *const *b) {
+            const uint32_t *const *a, const uint32_t *b) {
   constexpr uint64_t allowed_mode = ByteScale ? RJ_INTERNAL_ARITH_CVT_BYTE_3 : 0;
   constexpr uint64_t allowed_flags = ByteScale ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   if (int error = validate(flags, mode & ~allowed_mode, allowed_flags)) {
@@ -70,14 +70,14 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if ((exec_mask & (exec_mask - 1)) && cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
     wide_scaled_widen_x86_64_v4<Src, ByteScale>(Lanes, exec_mask, Dst, saturate, flush_output,
-                                                scale_shift, d, a, b[0]);
+                                                scale_shift, d, a, b);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
     wide_scaled_widen_x86_64_v3<Src, ByteScale>(Lanes, exec_mask, Dst, saturate, flush_output,
-                                                scale_shift, d, a, b[0]);
+                                                scale_shift, d, a, b);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
@@ -89,7 +89,7 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
     if (!((exec_mask >> lane) & 1)) {
       continue;
     }
-    uint32_t exponent = (b[0][lane] >> scale_shift) & 255;
+    uint32_t exponent = (b[lane] >> scale_shift) & 255;
     float scale = as_float(exponent == 255 ? nan_bits : exponent ? exponent << 23 : 0x00400000U);
     for (int element = 0; element < elements; ++element) {
       uint32_t code = 0;
@@ -129,7 +129,7 @@ int rj_internal_arith_v_cvt_scalef32_pk32_f32_fp6_w32_gfx950(uint64_t flags, uin
                                                              uint64_t instruction_flags,
                                                              uint32_t *const *d,
                                                              const uint32_t *const *a,
-                                                             const uint32_t *const *b) {
+                                                             const uint32_t *b) {
   return convert<32, ScaledSource::Fp6, ScaledDestination::F32>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
@@ -139,7 +139,7 @@ int rj_internal_arith_v_cvt_scalef32_pk32_f32_fp6_w64_gfx950(uint64_t flags, uin
                                                              uint64_t instruction_flags,
                                                              uint32_t *const *d,
                                                              const uint32_t *const *a,
-                                                             const uint32_t *const *b) {
+                                                             const uint32_t *b) {
   return convert<64, ScaledSource::Fp6, ScaledDestination::F32>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
@@ -149,7 +149,7 @@ int rj_internal_arith_v_cvt_scalef32_pk32_f16_fp6_w32_gfx950(uint64_t flags, uin
                                                              uint64_t instruction_flags,
                                                              uint32_t *const *d,
                                                              const uint32_t *const *a,
-                                                             const uint32_t *const *b) {
+                                                             const uint32_t *b) {
   return convert<32, ScaledSource::Fp6, ScaledDestination::F16>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
@@ -159,7 +159,7 @@ int rj_internal_arith_v_cvt_scalef32_pk32_f16_fp6_w64_gfx950(uint64_t flags, uin
                                                              uint64_t instruction_flags,
                                                              uint32_t *const *d,
                                                              const uint32_t *const *a,
-                                                             const uint32_t *const *b) {
+                                                             const uint32_t *b) {
   return convert<64, ScaledSource::Fp6, ScaledDestination::F16>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
@@ -169,7 +169,7 @@ int rj_internal_arith_v_cvt_scalef32_pk32_bf16_fp6_w32_gfx950(uint64_t flags, ui
                                                               uint64_t instruction_flags,
                                                               uint32_t *const *d,
                                                               const uint32_t *const *a,
-                                                              const uint32_t *const *b) {
+                                                              const uint32_t *b) {
   return convert<32, ScaledSource::Fp6, ScaledDestination::Bf16>(flags, exec_mask,
                                                                  instruction_flags, d, a, b);
 }
@@ -179,7 +179,7 @@ int rj_internal_arith_v_cvt_scalef32_pk32_bf16_fp6_w64_gfx950(uint64_t flags, ui
                                                               uint64_t instruction_flags,
                                                               uint32_t *const *d,
                                                               const uint32_t *const *a,
-                                                              const uint32_t *const *b) {
+                                                              const uint32_t *b) {
   return convert<64, ScaledSource::Fp6, ScaledDestination::Bf16>(flags, exec_mask,
                                                                  instruction_flags, d, a, b);
 }
@@ -189,7 +189,7 @@ int rj_internal_arith_v_cvt_scalef32_pk32_f32_bf6_w32_gfx950(uint64_t flags, uin
                                                              uint64_t instruction_flags,
                                                              uint32_t *const *d,
                                                              const uint32_t *const *a,
-                                                             const uint32_t *const *b) {
+                                                             const uint32_t *b) {
   return convert<32, ScaledSource::Bf6, ScaledDestination::F32>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
@@ -199,7 +199,7 @@ int rj_internal_arith_v_cvt_scalef32_pk32_f32_bf6_w64_gfx950(uint64_t flags, uin
                                                              uint64_t instruction_flags,
                                                              uint32_t *const *d,
                                                              const uint32_t *const *a,
-                                                             const uint32_t *const *b) {
+                                                             const uint32_t *b) {
   return convert<64, ScaledSource::Bf6, ScaledDestination::F32>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
@@ -209,7 +209,7 @@ int rj_internal_arith_v_cvt_scalef32_pk32_f16_bf6_w32_gfx950(uint64_t flags, uin
                                                              uint64_t instruction_flags,
                                                              uint32_t *const *d,
                                                              const uint32_t *const *a,
-                                                             const uint32_t *const *b) {
+                                                             const uint32_t *b) {
   return convert<32, ScaledSource::Bf6, ScaledDestination::F16>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
@@ -219,7 +219,7 @@ int rj_internal_arith_v_cvt_scalef32_pk32_f16_bf6_w64_gfx950(uint64_t flags, uin
                                                              uint64_t instruction_flags,
                                                              uint32_t *const *d,
                                                              const uint32_t *const *a,
-                                                             const uint32_t *const *b) {
+                                                             const uint32_t *b) {
   return convert<64, ScaledSource::Bf6, ScaledDestination::F16>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
@@ -229,7 +229,7 @@ int rj_internal_arith_v_cvt_scalef32_pk32_bf16_bf6_w32_gfx950(uint64_t flags, ui
                                                               uint64_t instruction_flags,
                                                               uint32_t *const *d,
                                                               const uint32_t *const *a,
-                                                              const uint32_t *const *b) {
+                                                              const uint32_t *b) {
   return convert<32, ScaledSource::Bf6, ScaledDestination::Bf16>(flags, exec_mask,
                                                                  instruction_flags, d, a, b);
 }
@@ -239,7 +239,7 @@ int rj_internal_arith_v_cvt_scalef32_pk32_bf16_bf6_w64_gfx950(uint64_t flags, ui
                                                               uint64_t instruction_flags,
                                                               uint32_t *const *d,
                                                               const uint32_t *const *a,
-                                                              const uint32_t *const *b) {
+                                                              const uint32_t *b) {
   return convert<64, ScaledSource::Bf6, ScaledDestination::Bf16>(flags, exec_mask,
                                                                  instruction_flags, d, a, b);
 }
@@ -249,7 +249,7 @@ int rj_internal_arith_v_cvt_scale_pk16_f32_fp6_w32_gfx1250(uint64_t flags, uint3
                                                            uint64_t instruction_flags,
                                                            uint32_t *const *d,
                                                            const uint32_t *const *a,
-                                                           const uint32_t *const *b) {
+                                                           const uint32_t *b) {
   return convert<32, ScaledSource::Fp6, ScaledDestination::F32, true>(flags, exec_mask,
                                                                       instruction_flags, d, a, b);
 }
@@ -259,7 +259,7 @@ int rj_internal_arith_v_cvt_scale_pk16_f16_fp6_w32_gfx1250(uint64_t flags, uint3
                                                            uint64_t instruction_flags,
                                                            uint32_t *const *d,
                                                            const uint32_t *const *a,
-                                                           const uint32_t *const *b) {
+                                                           const uint32_t *b) {
   return convert<32, ScaledSource::Fp6, ScaledDestination::F16, true>(flags, exec_mask,
                                                                       instruction_flags, d, a, b);
 }
@@ -269,7 +269,7 @@ int rj_internal_arith_v_cvt_scale_pk16_bf16_fp6_w32_gfx1250(uint64_t flags, uint
                                                             uint64_t instruction_flags,
                                                             uint32_t *const *d,
                                                             const uint32_t *const *a,
-                                                            const uint32_t *const *b) {
+                                                            const uint32_t *b) {
   return convert<32, ScaledSource::Fp6, ScaledDestination::Bf16, true>(flags, exec_mask,
                                                                        instruction_flags, d, a, b);
 }
@@ -279,7 +279,7 @@ int rj_internal_arith_v_cvt_scale_pk16_f32_bf6_w32_gfx1250(uint64_t flags, uint3
                                                            uint64_t instruction_flags,
                                                            uint32_t *const *d,
                                                            const uint32_t *const *a,
-                                                           const uint32_t *const *b) {
+                                                           const uint32_t *b) {
   return convert<32, ScaledSource::Bf6, ScaledDestination::F32, true>(flags, exec_mask,
                                                                       instruction_flags, d, a, b);
 }
@@ -289,7 +289,7 @@ int rj_internal_arith_v_cvt_scale_pk16_f16_bf6_w32_gfx1250(uint64_t flags, uint3
                                                            uint64_t instruction_flags,
                                                            uint32_t *const *d,
                                                            const uint32_t *const *a,
-                                                           const uint32_t *const *b) {
+                                                           const uint32_t *b) {
   return convert<32, ScaledSource::Bf6, ScaledDestination::F16, true>(flags, exec_mask,
                                                                       instruction_flags, d, a, b);
 }
@@ -299,7 +299,7 @@ int rj_internal_arith_v_cvt_scale_pk16_bf16_bf6_w32_gfx1250(uint64_t flags, uint
                                                             uint64_t instruction_flags,
                                                             uint32_t *const *d,
                                                             const uint32_t *const *a,
-                                                            const uint32_t *const *b) {
+                                                            const uint32_t *b) {
   return convert<32, ScaledSource::Bf6, ScaledDestination::Bf16, true>(flags, exec_mask,
                                                                        instruction_flags, d, a, b);
 }
@@ -307,31 +307,28 @@ int rj_internal_arith_v_cvt_scale_pk16_bf16_bf6_w32_gfx1250(uint64_t flags, uint
 // Widen eight packed FP4 values using the selected E8M0 scale byte.
 int rj_internal_arith_v_cvt_scale_pk8_f32_fp4_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                                           uint64_t instruction_flags,
-                                                          uint32_t *const *d,
-                                                          const uint32_t *const *a,
-                                                          const uint32_t *const *b) {
+                                                          uint32_t *const *d, const uint32_t *a,
+                                                          const uint32_t *b) {
   return convert<32, ScaledSource::Fp4, ScaledDestination::F32, true>(flags, exec_mask,
-                                                                      instruction_flags, d, a, b);
+                                                                      instruction_flags, d, &a, b);
 }
 
 // Widen eight packed FP4 values using the selected E8M0 scale byte.
 int rj_internal_arith_v_cvt_scale_pk8_f16_fp4_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                                           uint64_t instruction_flags,
-                                                          uint32_t *const *d,
-                                                          const uint32_t *const *a,
-                                                          const uint32_t *const *b) {
+                                                          uint32_t *const *d, const uint32_t *a,
+                                                          const uint32_t *b) {
   return convert<32, ScaledSource::Fp4, ScaledDestination::F16, true>(flags, exec_mask,
-                                                                      instruction_flags, d, a, b);
+                                                                      instruction_flags, d, &a, b);
 }
 
 // Widen eight packed FP4 values using the selected E8M0 scale byte.
 int rj_internal_arith_v_cvt_scale_pk8_bf16_fp4_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                                            uint64_t instruction_flags,
-                                                           uint32_t *const *d,
-                                                           const uint32_t *const *a,
-                                                           const uint32_t *const *b) {
+                                                           uint32_t *const *d, const uint32_t *a,
+                                                           const uint32_t *b) {
   return convert<32, ScaledSource::Fp4, ScaledDestination::Bf16, true>(flags, exec_mask,
-                                                                       instruction_flags, d, a, b);
+                                                                       instruction_flags, d, &a, b);
 }
 
 // Widen eight packed FP8 values using the selected E8M0 scale byte.
@@ -339,7 +336,7 @@ int rj_internal_arith_v_cvt_scale_pk8_f32_fp8_w32_gfx1250(uint64_t flags, uint32
                                                           uint64_t instruction_flags,
                                                           uint32_t *const *d,
                                                           const uint32_t *const *a,
-                                                          const uint32_t *const *b) {
+                                                          const uint32_t *b) {
   return convert<32, ScaledSource::Fp8, ScaledDestination::F32, true>(flags, exec_mask,
                                                                       instruction_flags, d, a, b);
 }
@@ -349,7 +346,7 @@ int rj_internal_arith_v_cvt_scale_pk8_f16_fp8_w32_gfx1250(uint64_t flags, uint32
                                                           uint64_t instruction_flags,
                                                           uint32_t *const *d,
                                                           const uint32_t *const *a,
-                                                          const uint32_t *const *b) {
+                                                          const uint32_t *b) {
   return convert<32, ScaledSource::Fp8, ScaledDestination::F16, true>(flags, exec_mask,
                                                                       instruction_flags, d, a, b);
 }
@@ -359,7 +356,7 @@ int rj_internal_arith_v_cvt_scale_pk8_bf16_fp8_w32_gfx1250(uint64_t flags, uint3
                                                            uint64_t instruction_flags,
                                                            uint32_t *const *d,
                                                            const uint32_t *const *a,
-                                                           const uint32_t *const *b) {
+                                                           const uint32_t *b) {
   return convert<32, ScaledSource::Fp8, ScaledDestination::Bf16, true>(flags, exec_mask,
                                                                        instruction_flags, d, a, b);
 }
@@ -369,7 +366,7 @@ int rj_internal_arith_v_cvt_scale_pk8_f32_bf8_w32_gfx1250(uint64_t flags, uint32
                                                           uint64_t instruction_flags,
                                                           uint32_t *const *d,
                                                           const uint32_t *const *a,
-                                                          const uint32_t *const *b) {
+                                                          const uint32_t *b) {
   return convert<32, ScaledSource::Bf8, ScaledDestination::F32, true>(flags, exec_mask,
                                                                       instruction_flags, d, a, b);
 }
@@ -379,7 +376,7 @@ int rj_internal_arith_v_cvt_scale_pk8_f16_bf8_w32_gfx1250(uint64_t flags, uint32
                                                           uint64_t instruction_flags,
                                                           uint32_t *const *d,
                                                           const uint32_t *const *a,
-                                                          const uint32_t *const *b) {
+                                                          const uint32_t *b) {
   return convert<32, ScaledSource::Bf8, ScaledDestination::F16, true>(flags, exec_mask,
                                                                       instruction_flags, d, a, b);
 }
@@ -389,7 +386,7 @@ int rj_internal_arith_v_cvt_scale_pk8_bf16_bf8_w32_gfx1250(uint64_t flags, uint3
                                                            uint64_t instruction_flags,
                                                            uint32_t *const *d,
                                                            const uint32_t *const *a,
-                                                           const uint32_t *const *b) {
+                                                           const uint32_t *b) {
   return convert<32, ScaledSource::Bf8, ScaledDestination::Bf16, true>(flags, exec_mask,
                                                                        instruction_flags, d, a, b);
 }

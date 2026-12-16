@@ -38,7 +38,7 @@ template <int Lanes, class Call> void check_older_half_unary(Call call, int op) 
       const auto exec_mask = WaveMask<Lanes>(0x8000000380000005ULL);
       const int error =
           call(cpu | semantics, exec_mask,
-               RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D, &d, &a, &status);
+               RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D, d, a, &status);
       const bool strict = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
                           semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
       EXPECT_EQ(error == RJ_INTERNAL_ARITH_SUCCESS, !strict);
@@ -73,7 +73,7 @@ template <int Lanes, class Call> void check_half_fract_rounding(Call call) {
       uint32_t *d = output;
       uint32_t status = 0x1234;
       ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | rounding,
-                     WaveMask<Lanes>(1), 0, &d, &a, &status),
+                     WaveMask<Lanes>(1), 0, d, a, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(output[0], rounding <= RJ_INTERNAL_ARITH_FP_ROUND_UP ? 0x3a00U : 0x39ffU);
       EXPECT_EQ(status, 0x1234U);
