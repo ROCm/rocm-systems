@@ -504,7 +504,6 @@ TEST(MfmaGfx942Exact, Fp16OvflSanitizesEachStepOutput) {
     idx_buf.fill(0x44444444U);
     const uint32_t *a[] = {a_buf[0].data(), a_buf[1].data()};
     const uint32_t *b[] = {b_buf[0].data(), b_buf[1].data(), b_buf[2].data(), b_buf[3].data()};
-    const uint32_t *index[] = {idx_buf.data()};
     uint32_t *d[] = {d_buf[0].data(), d_buf[1].data(), d_buf[2].data(), d_buf[3].data()};
     // t=0 (q=0, s=0 -> A reg 0 low lane 0, B depth 0 -> reg 0 low lane 0): 2^64 * 2^64.
     // t=8 (q=4, s=0 -> A reg 0 low lane 32, B depth 16 -> reg 0 low lane 32): -2^64 * 2^63.
@@ -516,7 +515,7 @@ TEST(MfmaGfx942Exact, Fp16OvflSanitizesEachStepOutput) {
       SCOPED_TRACE(cpu);
       const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                              RJ_INTERNAL_ARITH_FP16_OVFL;
-      ASSERT_EQ(rj_internal_arith_v_smfmac_f32_16x16x32_bf16_w64(flags, 0, d, a, b, index),
+      ASSERT_EQ(rj_internal_arith_v_smfmac_f32_16x16x32_bf16_w64(flags, 0, d, a, b, idx_buf.data()),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(d_buf[0][0], 0x7efffffeU);
     }
@@ -613,7 +612,7 @@ void captured_sparse_wave(const SparseForm &form, int row, int col) {
         const uint32_t *a[] = {storage[0].data(), storage[1].data()};
         const uint32_t *b[] = {storage[2].data(), storage[3].data(), storage[4].data(),
                                storage[5].data()};
-        const uint32_t *index[] = {storage[6].data()};
+        const uint32_t *index = storage[6].data();
         uint32_t *d[16];
         for (int reg = 0; reg < outputs; ++reg) {
           d[reg] = storage[7 + reg].data();

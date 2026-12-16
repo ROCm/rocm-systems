@@ -32,15 +32,16 @@ template <int Bits, bool Masked> uint32_t difference(uint32_t a, uint32_t b) {
 // changing outputs.
 template <rocjitsu::arith::Sad Op>
 int sad(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
-        const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
+        const uint32_t *const *a, const uint32_t *b, const uint32_t *const *c) {
   if (mode >> 32) {
     if constexpr (rocjitsu::arith::sad_quad(Op)) {
       return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
     } else {
-      return rocjitsu::arith::execute_dpp(
-          flags, exec_mask, mode, a, [&](uint32_t exec_mask, const uint32_t *const *source) {
-            return sad<Op>(flags, exec_mask, uint32_t(mode), d, source, b, c);
-          });
+      return rocjitsu::arith::execute_dpp(flags, exec_mask, mode, a && exec_mask ? a[0] : nullptr,
+                                          [&](uint32_t exec_mask, const uint32_t *source) {
+                                            return sad<Op>(flags, exec_mask, uint32_t(mode), d,
+                                                           &source, b, c);
+                                          });
     }
   }
   if (int error = rocjitsu::arith::validate(flags, mode & ~RJ_INTERNAL_ARITH_ALU_CLAMP)) {
@@ -55,13 +56,13 @@ int sad(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
                                                  rocjitsu::arith::aligned_for_512(a[0]));
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (level >= RJ_INTERNAL_CPU_X86_64_V4) {
-    rocjitsu::arith::sad_x86_64_v4<Op>(exec_mask, clamp, d, a, b[0], c);
+    rocjitsu::arith::sad_x86_64_v4<Op>(exec_mask, clamp, d, a, b, c);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (level >= RJ_INTERNAL_CPU_X86_64_V3) {
-    rocjitsu::arith::sad_x86_64_v3<Op>(exec_mask, clamp, d, a, b[0], c);
+    rocjitsu::arith::sad_x86_64_v3<Op>(exec_mask, clamp, d, a, b, c);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
@@ -81,7 +82,7 @@ int sad(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
     // into halfwords.
     for (int window = 0; window < windows; ++window) {
       uint32_t sum = difference<bits, rocjitsu::arith::sad_masked(Op)>(
-          uint32_t(source >> (8 * window)), b[0][lane]);
+          uint32_t(source >> (8 * window)), b[lane]);
       if constexpr (Op == rocjitsu::arith::Sad::HighU8) {
         sum <<= 16;
       }
@@ -110,7 +111,7 @@ int sad(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
 // Accumulate absolute differences for Wave64. Reject invalid controls before changing outputs.
 template <rocjitsu::arith::Sad Op>
 int sad_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
-               const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
+               const uint32_t *const *a, const uint32_t *b, const uint32_t *const *c) {
   // Validate before either Wave64 half can modify outputs, even when EXEC is empty.
   if (int error = sad<Op>(flags, 0, mode, nullptr, nullptr, nullptr, nullptr)) {
     return error;
@@ -128,7 +129,7 @@ int sad_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *cons
       half_instruction_flags = (mode & ~RJ_INTERNAL_ARITH_DPP_ROW_MASK) |
                                (((rows >> (half * 2)) & 3) << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT);
     }
-    const uint32_t *source_a[inputs], *source_b = b[0] + half * 32, *source_c[outputs];
+    const uint32_t *source_a[inputs], *source_b = b + half * 32, *source_c[outputs];
     uint32_t *dest[outputs];
     for (int reg = 0; reg < inputs; ++reg) {
       source_a[reg] = a[reg] + half * 32;
@@ -138,7 +139,7 @@ int sad_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *cons
       dest[reg] = d[reg] + half * 32;
     }
     if (int error = sad<Op>(flags, uint32_t(exec_mask >> (half * 32)), half_instruction_flags, dest,
-                            source_a, &source_b, source_c)) {
+                            source_a, source_b, source_c)) {
       return error;
     }
   }
@@ -148,64 +149,60 @@ int sad_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *cons
 
 // Accumulate absolute differences for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_internal_arith_v_sad_u8_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_sad_u8_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d,
+                                   const uint32_t *a, const uint32_t *b, const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return sad<rocjitsu::arith::Sad::U8>(flags, exec_mask, mode, d, a, b, c);
+  return sad<rocjitsu::arith::Sad::U8>(flags, exec_mask, mode, &d, &a, b, &c);
 }
 
 // Accumulate absolute differences for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_sad_hi_u8_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                      uint32_t *const *d, const uint32_t *const *a,
-                                      const uint32_t *const *b, const uint32_t *const *c) {
+                                      uint32_t *d, const uint32_t *a, const uint32_t *b,
+                                      const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return sad<rocjitsu::arith::Sad::HighU8>(flags, exec_mask, mode, d, a, b, c);
+  return sad<rocjitsu::arith::Sad::HighU8>(flags, exec_mask, mode, &d, &a, b, &c);
 }
 
 // Accumulate absolute differences for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_internal_arith_v_sad_u16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_sad_u16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d,
+                                    const uint32_t *a, const uint32_t *b, const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return sad<rocjitsu::arith::Sad::U16>(flags, exec_mask, mode, d, a, b, c);
+  return sad<rocjitsu::arith::Sad::U16>(flags, exec_mask, mode, &d, &a, b, &c);
 }
 
 // Accumulate absolute differences for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_internal_arith_v_sad_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_sad_u32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d,
+                                    const uint32_t *a, const uint32_t *b, const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return sad<rocjitsu::arith::Sad::U32>(flags, exec_mask, mode, d, a, b, c);
+  return sad<rocjitsu::arith::Sad::U32>(flags, exec_mask, mode, &d, &a, b, &c);
 }
 
 // Accumulate masked byte absolute differences for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_internal_arith_v_msad_u8_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_msad_u8_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d,
+                                    const uint32_t *a, const uint32_t *b, const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return sad<rocjitsu::arith::Sad::MaskedU8>(flags, exec_mask, mode, d, a, b, c);
+  return sad<rocjitsu::arith::Sad::MaskedU8>(flags, exec_mask, mode, &d, &a, b, &c);
 }
 
 // Accumulate quad absolute differences with packed elements for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_qsad_pk_u16_u8_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                            uint32_t *const *d, const uint32_t *const *a,
-                                           const uint32_t *const *b, const uint32_t *const *c) {
+                                           const uint32_t *b, const uint32_t *const *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -216,7 +213,7 @@ int rj_internal_arith_v_qsad_pk_u16_u8_w32(uint64_t flags, uint32_t exec_mask, u
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_mqsad_pk_u16_u8_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                             uint32_t *const *d, const uint32_t *const *a,
-                                            const uint32_t *const *b, const uint32_t *const *c) {
+                                            const uint32_t *b, const uint32_t *const *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -227,7 +224,7 @@ int rj_internal_arith_v_mqsad_pk_u16_u8_w32(uint64_t flags, uint32_t exec_mask, 
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_mqsad_u32_u8_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                          uint32_t *const *d, const uint32_t *const *a,
-                                         const uint32_t *const *b, const uint32_t *const *c) {
+                                         const uint32_t *b, const uint32_t *const *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -236,64 +233,60 @@ int rj_internal_arith_v_mqsad_u32_u8_w32(uint64_t flags, uint32_t exec_mask, uin
 
 // Accumulate absolute differences for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_internal_arith_v_sad_u8_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_sad_u8_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
+                                   const uint32_t *a, const uint32_t *b, const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return sad_wave64<rocjitsu::arith::Sad::U8>(flags, exec_mask, mode, d, a, b, c);
+  return sad_wave64<rocjitsu::arith::Sad::U8>(flags, exec_mask, mode, &d, &a, b, &c);
 }
 
 // Accumulate absolute differences for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_sad_hi_u8_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                      uint32_t *const *d, const uint32_t *const *a,
-                                      const uint32_t *const *b, const uint32_t *const *c) {
+                                      uint32_t *d, const uint32_t *a, const uint32_t *b,
+                                      const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return sad_wave64<rocjitsu::arith::Sad::HighU8>(flags, exec_mask, mode, d, a, b, c);
+  return sad_wave64<rocjitsu::arith::Sad::HighU8>(flags, exec_mask, mode, &d, &a, b, &c);
 }
 
 // Accumulate absolute differences for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_internal_arith_v_sad_u16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_sad_u16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
+                                    const uint32_t *a, const uint32_t *b, const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return sad_wave64<rocjitsu::arith::Sad::U16>(flags, exec_mask, mode, d, a, b, c);
+  return sad_wave64<rocjitsu::arith::Sad::U16>(flags, exec_mask, mode, &d, &a, b, &c);
 }
 
 // Accumulate absolute differences for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_internal_arith_v_sad_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_sad_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
+                                    const uint32_t *a, const uint32_t *b, const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return sad_wave64<rocjitsu::arith::Sad::U32>(flags, exec_mask, mode, d, a, b, c);
+  return sad_wave64<rocjitsu::arith::Sad::U32>(flags, exec_mask, mode, &d, &a, b, &c);
 }
 
 // Accumulate masked byte absolute differences for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_internal_arith_v_msad_u8_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_msad_u8_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
+                                    const uint32_t *a, const uint32_t *b, const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return sad_wave64<rocjitsu::arith::Sad::MaskedU8>(flags, exec_mask, mode, d, a, b, c);
+  return sad_wave64<rocjitsu::arith::Sad::MaskedU8>(flags, exec_mask, mode, &d, &a, b, &c);
 }
 
 // Accumulate quad absolute differences with packed elements for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_qsad_pk_u16_u8_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                            uint32_t *const *d, const uint32_t *const *a,
-                                           const uint32_t *const *b, const uint32_t *const *c) {
+                                           const uint32_t *b, const uint32_t *const *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -304,7 +297,7 @@ int rj_internal_arith_v_qsad_pk_u16_u8_w64(uint64_t flags, uint64_t exec_mask, u
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_mqsad_pk_u16_u8_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                             uint32_t *const *d, const uint32_t *const *a,
-                                            const uint32_t *const *b, const uint32_t *const *c) {
+                                            const uint32_t *b, const uint32_t *const *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -315,7 +308,7 @@ int rj_internal_arith_v_mqsad_pk_u16_u8_w64(uint64_t flags, uint64_t exec_mask, 
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_mqsad_u32_u8_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                          uint32_t *const *d, const uint32_t *const *a,
-                                         const uint32_t *const *b, const uint32_t *const *c) {
+                                         const uint32_t *b, const uint32_t *const *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

@@ -217,24 +217,25 @@ TEST(ConversionBf16Unsuffixed, StrictModesRejectInheritedNanRules) {
         }
       };
       reset(0x7f81U, 0);
-      EXPECT_EQ(rj_internal_arith_v_cvt_f32_bf16_w32(flags, ~0U, 0, w32.v, w32.v + 1),
+      EXPECT_EQ(rj_internal_arith_v_cvt_f32_bf16_w32(flags, ~0U, 0, w32.v[0], w32.v[1]),
                 expected_error);
-      EXPECT_EQ(rj_internal_arith_v_cvt_f32_bf16_w64(flags, ~0ULL, 0, w64.v, w64.v + 1),
+      EXPECT_EQ(rj_internal_arith_v_cvt_f32_bf16_w64(flags, ~0ULL, 0, w64.v[0], w64.v[1]),
                 expected_error);
       expect(0x7f810000U);
       reset(0x7f800001U, 0);
-      EXPECT_EQ(rj_internal_arith_v_cvt_pk_bf16_f32_w32(flags, ~0U, 0, w32.v, w32.v + 1, w32.v + 2),
-                expected_error);
       EXPECT_EQ(
-          rj_internal_arith_v_cvt_pk_bf16_f32_w64(flags, ~0ULL, 0, w64.v, w64.v + 1, w64.v + 2),
+          rj_internal_arith_v_cvt_pk_bf16_f32_w32(flags, ~0U, 0, w32.v[0], w32.v[1], w32.v[2]),
+          expected_error);
+      EXPECT_EQ(
+          rj_internal_arith_v_cvt_pk_bf16_f32_w64(flags, ~0ULL, 0, w64.v[0], w64.v[1], w64.v[2]),
           expected_error);
       expect(0x7f81U);
       reset(0x7f800002U, 0);
-      EXPECT_EQ(rj_internal_arith_v_cvt_sr_pk_bf16_f32_w32(flags, ~0U, 0, w32.v, w32.v + 1,
-                                                           w32.v + 2, w32.v + 3),
+      EXPECT_EQ(rj_internal_arith_v_cvt_sr_pk_bf16_f32_w32(flags, ~0U, 0, w32.v[0], w32.v[1],
+                                                           w32.v[2], w32.v[3]),
                 expected_error);
-      EXPECT_EQ(rj_internal_arith_v_cvt_sr_pk_bf16_f32_w64(flags, ~0ULL, 0, w64.v, w64.v + 1,
-                                                           w64.v + 2, w64.v + 3),
+      EXPECT_EQ(rj_internal_arith_v_cvt_sr_pk_bf16_f32_w64(flags, ~0ULL, 0, w64.v[0], w64.v[1],
+                                                           w64.v[2], w64.v[3]),
                 expected_error);
       expect(0x7fffU);
     }
@@ -256,7 +257,7 @@ TEST(ConversionBf16WidenW64, SdwaOutput) {
       const uint64_t flags = cpu | semantics | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
       const uint64_t mode = RJ_INTERNAL_ARITH_CVT_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2;
       const int error =
-          rj_internal_arith_v_cvt_f32_bf16_w64(flags, ~0ULL, mode, values.v + 1, values.v);
+          rj_internal_arith_v_cvt_f32_bf16_w64(flags, ~0ULL, mode, values.v[1], values.v[0]);
       if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
           semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
         EXPECT_EQ(error, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
@@ -349,10 +350,10 @@ TEST(ConversionBf16WidenGfx950, SdwaOutputIgnoresOmodAndAcceptsFpStatus) {
             const uint64_t mode = RJ_INTERNAL_ARITH_CVT_SDWA | RJ_INTERNAL_ARITH_ALU_HIGH_A | omod |
                                   (clamped ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0U);
             ASSERT_EQ(rj_internal_arith_v_cvt_f32_bf16_w32_gfx950(flags, 0x800000ffU, mode,
-                                                                  w32_vals.v + 1, w32_vals.v),
+                                                                  w32_vals.v[1], w32_vals.v[0]),
                       RJ_INTERNAL_ARITH_SUCCESS);
-            ASSERT_EQ(rj_internal_arith_v_cvt_f32_bf16_w64_gfx950(flags, 0x80000003000000ffULL,
-                                                                  mode, w64_vals.v + 1, w64_vals.v),
+            ASSERT_EQ(rj_internal_arith_v_cvt_f32_bf16_w64_gfx950(
+                          flags, 0x80000003000000ffULL, mode, w64_vals.v[1], w64_vals.v[0]),
                       RJ_INTERNAL_ARITH_SUCCESS);
             for (int lane = 0; lane < 64; ++lane) {
               const uint32_t expected = widen_gfx950_reference(
@@ -387,10 +388,10 @@ TEST(ConversionBf16WidenGfx950, SdwaOutputIgnoresOmodAndAcceptsFpStatus) {
         const uint64_t mode = RJ_INTERNAL_ARITH_CVT_SDWA | RJ_INTERNAL_ARITH_ALU_HIGH_A |
                               RJ_INTERNAL_ARITH_ALU_OMOD_2 | src_mod;
         ASSERT_EQ(rj_internal_arith_v_cvt_f32_bf16_w32_gfx950(active_omod_flags, 0x3U, mode,
-                                                              w32_src.v + 1, w32_src.v),
+                                                              w32_src.v[1], w32_src.v[0]),
                   RJ_INTERNAL_ARITH_SUCCESS);
         ASSERT_EQ(rj_internal_arith_v_cvt_f32_bf16_w64_gfx950(
-                      active_omod_flags, 1ULL | (1ULL << 63), mode, w64_src.v + 1, w64_src.v),
+                      active_omod_flags, 1ULL | (1ULL << 63), mode, w64_src.v[1], w64_src.v[0]),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(w32_src.v[1][0], expected_inf);
         EXPECT_EQ(w32_src.v[1][1], expected_two);
@@ -428,11 +429,11 @@ TEST(ConversionBf16WidenGfx950, SubnormalInputFlushOnlyFollowsOutputControl) {
           w64_vals.v[0][lane] = input[lane % 2];
         }
         const uint64_t flags = cpu | semantics | c.policy;
-        ASSERT_EQ(
-            rj_internal_arith_v_cvt_f32_bf16_w32_gfx950(flags, ~0U, 0, w32_vals.v + 1, w32_vals.v),
-            RJ_INTERNAL_ARITH_SUCCESS);
-        ASSERT_EQ(rj_internal_arith_v_cvt_f32_bf16_w64_gfx950(flags, ~0ULL, 0, w64_vals.v + 1,
-                                                              w64_vals.v),
+        ASSERT_EQ(rj_internal_arith_v_cvt_f32_bf16_w32_gfx950(flags, ~0U, 0, w32_vals.v[1],
+                                                              w32_vals.v[0]),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        ASSERT_EQ(rj_internal_arith_v_cvt_f32_bf16_w64_gfx950(flags, ~0ULL, 0, w64_vals.v[1],
+                                                              w64_vals.v[0]),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 64; ++lane) {
           if (lane < 32) {
@@ -482,11 +483,11 @@ TEST(ConversionBf16StochasticPackGfx1250, Mi455xWitnesses) {
             semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                 ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                 : RJ_INTERNAL_ARITH_SUCCESS;
-        ASSERT_EQ(rj_internal_arith_v_cvt_sr_pk_bf16_f32_w32_gfx1250(
-                      flags, ~0U, 0, w32.v, w32.v + 1, w32.v + 2, w32.v + 3),
+        ASSERT_EQ(rj_internal_arith_v_cvt_sr_pk_bf16_f32_w32_gfx1250(flags, ~0U, 0, w32.v[0],
+                                                                     w32.v[1], w32.v[2], w32.v[3]),
                   expected_status);
-        ASSERT_EQ(rj_internal_arith_v_cvt_sr_pk_bf16_f32_w64_gfx1250(
-                      flags, ~0ULL, 0, w64.v, w64.v + 1, w64.v + 2, w64.v + 3),
+        ASSERT_EQ(rj_internal_arith_v_cvt_sr_pk_bf16_f32_w64_gfx1250(flags, ~0ULL, 0, w64.v[0],
+                                                                     w64.v[1], w64.v[2], w64.v[3]),
                   expected_status);
         if (expected_status != RJ_INTERNAL_ARITH_SUCCESS) {
           continue;
@@ -513,12 +514,12 @@ TEST(ConversionBf16StochasticPackGfx1250, ControlsMaskAndAlias) {
   }
   const uint64_t strict = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
   EXPECT_EQ(rj_internal_arith_v_cvt_sr_pk_bf16_f32_w32_gfx1250(
-                strict | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, ~0U, 0, regs.v + 2, regs.v,
-                regs.v + 1, regs.v + 2),
+                strict | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, ~0U, 0, regs.v[2], regs.v[0],
+                regs.v[1], regs.v[2]),
             RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
   // D aliases C; lane 1 is inactive. Each 0xffff addend carries the one-ULP tail into BF16 bit 0.
-  ASSERT_EQ(rj_internal_arith_v_cvt_sr_pk_bf16_f32_w64_gfx1250(strict, ~2ULL, 0, regs.v + 2, regs.v,
-                                                               regs.v + 1, regs.v + 2),
+  ASSERT_EQ(rj_internal_arith_v_cvt_sr_pk_bf16_f32_w64_gfx1250(strict, ~2ULL, 0, regs.v[2],
+                                                               regs.v[0], regs.v[1], regs.v[2]),
             RJ_INTERNAL_ARITH_SUCCESS);
   EXPECT_EQ(regs.v[2][0], 0x40013f81U);
   EXPECT_EQ(regs.v[2][1], 0xffffffffU);
@@ -549,10 +550,10 @@ TEST(ConversionBf16StochasticPackGfx1250, StrictModesRefuseSourceSigns) {
         const int expected_error =
             strict ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_INTERNAL_ARITH_SUCCESS;
         EXPECT_EQ(rj_internal_arith_v_cvt_sr_pk_bf16_f32_w32_gfx1250(
-                      cpu | semantics, ~0U, mode, w32.v, w32.v + 1, w32.v + 2, w32.v + 3),
+                      cpu | semantics, ~0U, mode, w32.v[0], w32.v[1], w32.v[2], w32.v[3]),
                   expected_error);
         EXPECT_EQ(rj_internal_arith_v_cvt_sr_pk_bf16_f32_w64_gfx1250(
-                      cpu | semantics, ~0ULL, mode, w64.v, w64.v + 1, w64.v + 2, w64.v + 3),
+                      cpu | semantics, ~0ULL, mode, w64.v[0], w64.v[1], w64.v[2], w64.v[3]),
                   expected_error);
         const uint32_t expected = strict ? 0xdeadbeefU : 0xc0003f80U;
         for (int lane = 0; lane < 64; ++lane) {
@@ -571,8 +572,8 @@ TEST(ConversionBf16StochasticPackGfx1250, StrictModesRefuseSourceSigns) {
     }
     ASSERT_EQ(rj_internal_arith_v_cvt_sr_pk_bf16_f32_w32_gfx1250(
                   cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, ~0U,
-                  RJ_INTERNAL_ARITH_ALU_ABS_C | RJ_INTERNAL_ARITH_ALU_NEG_C, seed.v, seed.v + 1,
-                  seed.v + 2, seed.v + 3),
+                  RJ_INTERNAL_ARITH_ALU_ABS_C | RJ_INTERNAL_ARITH_ALU_NEG_C, seed.v[0], seed.v[1],
+                  seed.v[2], seed.v[3]),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(seed.v[0][0], 0xc0003f80U);
     EXPECT_EQ(seed.v[0][31], 0xc0003f80U);
@@ -610,8 +611,8 @@ TEST(ConversionBf16StochasticPackGfx1250, CpuLevelsMatchReference) {
       SCOPED_TRACE(::testing::Message() << "cpu=" << cpu << " policy=" << policy);
       auto regs = input;
       ASSERT_EQ(rj_internal_arith_v_cvt_sr_pk_bf16_f32_w64_gfx1250(
-                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | policy, ~0ULL, 0, regs.v,
-                    regs.v + 1, regs.v + 2, regs.v + 3),
+                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | policy, ~0ULL, 0,
+                    regs.v[0], regs.v[1], regs.v[2], regs.v[3]),
                 RJ_INTERNAL_ARITH_SUCCESS);
       const bool saturate = policy & RJ_INTERNAL_ARITH_FP16_OVFL;
       const bool flush_in = policy & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;

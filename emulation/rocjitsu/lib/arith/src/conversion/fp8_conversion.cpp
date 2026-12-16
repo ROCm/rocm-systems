@@ -20,13 +20,13 @@ using rocjitsu::arith::Fp8WidenPolicy;
 // changing outputs.
 template <bool Bf8, bool Packed, bool Half = false>
 int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
-            const uint32_t *const *a, Fp8WidenPolicy policy = Fp8WidenPolicy::Gfx12) {
+            const uint32_t *a, Fp8WidenPolicy policy = Fp8WidenPolicy::Gfx12) {
   if (mode >> 32) {
     if constexpr (Packed) {
       return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
     } else {
       return rocjitsu::arith::execute_dpp(
-          flags, exec_mask, mode, a, [&](uint32_t exec_mask, const uint32_t *const *source) {
+          flags, exec_mask, mode, a, [&](uint32_t exec_mask, const uint32_t *source) {
             return convert<Bf8, Packed, Half>(flags, exec_mask, uint32_t(mode), d, source, policy);
           });
     }
@@ -60,21 +60,21 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
   unsigned shift = Packed ? (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0) : 8 * ((mode >> 16) & 3);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
-    rocjitsu::arith::fp8_conversion_x86_64_v4<Bf8, Packed, Half>(exec_mask, shift, d, a[0], policy,
+    rocjitsu::arith::fp8_conversion_x86_64_v4<Bf8, Packed, Half>(exec_mask, shift, d, a, policy,
                                                                  flags, uint32_t(mode));
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
-    rocjitsu::arith::fp8_conversion_x86_64_v3<Bf8, Packed, Half>(exec_mask, shift, d, a[0], policy,
+    rocjitsu::arith::fp8_conversion_x86_64_v3<Bf8, Packed, Half>(exec_mask, shift, d, a, policy,
                                                                  flags, uint32_t(mode));
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
   uint32_t result[Packed && !Half ? 2 : 1][32];
   for (int lane = 0; lane < 32; ++lane) {
-    uint32_t raw = a[0][lane] >> shift;
+    uint32_t raw = a[lane] >> shift;
 
     // RX 9070, MI350X and MI455X widening canonicalize either NaN sign to the negative quiet NaN.
     auto widen = [policy](uint8_t code) {
@@ -134,7 +134,7 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
 // Widen FP8/BF8 factors to FP32/FP16 for Wave64. Reject invalid controls before changing outputs.
 template <bool Bf8, bool Packed, bool Half = false>
 int convert_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
-                   const uint32_t *const *a, Fp8WidenPolicy policy = Fp8WidenPolicy::Gfx12) {
+                   const uint32_t *a, Fp8WidenPolicy policy = Fp8WidenPolicy::Gfx12) {
   // Validate before either Wave64 half can modify outputs, even when EXEC is empty.
   if (int error = convert<Bf8, Packed, Half>(flags, 0, mode, nullptr, nullptr, policy)) {
     return error;
@@ -148,9 +148,9 @@ int convert_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *
     for (int reg = 0; reg < (Packed && !Half ? 2 : 1); ++reg) {
       dest[reg] = d[reg] + half * 32;
     }
-    const uint32_t *source = a[0] + half * 32;
+    const uint32_t *source = a + half * 32;
     if (int error = convert<Bf8, Packed, Half>(flags, uint32_t(exec_mask >> (half * 32)),
-                                               half_instruction_flags, dest, &source, policy)) {
+                                               half_instruction_flags, dest, source, policy)) {
       return error;
     }
   }
@@ -161,30 +161,30 @@ int convert_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *
 // Convert FP8 to F32 for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_cvt_f32_fp8_w32(uint64_t flags, uint32_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a) {
+                                        uint64_t instruction_flags, uint32_t *d,
+                                        const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return convert<false, false>(flags, exec_mask, instruction_flags, d, a);
+  return convert<false, false>(flags, exec_mask, instruction_flags, &d, a);
 }
 
 // Convert BF8 to F32 for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_cvt_f32_bf8_w32(uint64_t flags, uint32_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a) {
+                                        uint64_t instruction_flags, uint32_t *d,
+                                        const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return convert<true, false>(flags, exec_mask, instruction_flags, d, a);
+  return convert<true, false>(flags, exec_mask, instruction_flags, &d, a);
 }
 
 // Convert FP8 to F32 and pack results with packed elements for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_cvt_pk_f32_fp8_w32(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a) {
+                                           const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -195,7 +195,7 @@ int rj_internal_arith_v_cvt_pk_f32_fp8_w32(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_cvt_pk_f32_bf8_w32(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a) {
+                                           const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -205,30 +205,30 @@ int rj_internal_arith_v_cvt_pk_f32_bf8_w32(uint64_t flags, uint32_t exec_mask,
 // Convert FP8 to F32 for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_cvt_f32_fp8_w64(uint64_t flags, uint64_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a) {
+                                        uint64_t instruction_flags, uint32_t *d,
+                                        const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return convert_wave64<false, false>(flags, exec_mask, instruction_flags, d, a);
+  return convert_wave64<false, false>(flags, exec_mask, instruction_flags, &d, a);
 }
 
 // Convert BF8 to F32 for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_cvt_f32_bf8_w64(uint64_t flags, uint64_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a) {
+                                        uint64_t instruction_flags, uint32_t *d,
+                                        const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return convert_wave64<true, false>(flags, exec_mask, instruction_flags, d, a);
+  return convert_wave64<true, false>(flags, exec_mask, instruction_flags, &d, a);
 }
 
 // Convert FP8 to F32 and pack results with packed elements for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_cvt_pk_f32_fp8_w64(uint64_t flags, uint64_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a) {
+                                           const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -239,7 +239,7 @@ int rj_internal_arith_v_cvt_pk_f32_fp8_w64(uint64_t flags, uint64_t exec_mask,
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_cvt_pk_f32_bf8_w64(uint64_t flags, uint64_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a) {
+                                           const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -248,50 +248,50 @@ int rj_internal_arith_v_cvt_pk_f32_bf8_w64(uint64_t flags, uint64_t exec_mask,
 
 // Widen with the inherited gfx942 format/NaN policy, retaining masked destination lanes.
 int rj_internal_arith_v_cvt_f32_fp8_w32_gfx942(uint64_t flags, uint32_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a) {
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return convert<false, false>(flags, exec_mask, instruction_flags, d, a, Fp8WidenPolicy::Gfx942);
+  return convert<false, false>(flags, exec_mask, instruction_flags, &d, a, Fp8WidenPolicy::Gfx942);
 }
 
 // Widen with the inherited gfx942 format/NaN policy, retaining masked destination lanes.
 int rj_internal_arith_v_cvt_f32_fp8_w64_gfx942(uint64_t flags, uint64_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a) {
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return convert_wave64<false, false>(flags, exec_mask, instruction_flags, d, a,
+  return convert_wave64<false, false>(flags, exec_mask, instruction_flags, &d, a,
                                       Fp8WidenPolicy::Gfx942);
 }
 
 // Widen with the inherited gfx942 format/NaN policy, retaining masked destination lanes.
 int rj_internal_arith_v_cvt_f32_bf8_w32_gfx942(uint64_t flags, uint32_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a) {
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return convert<true, false>(flags, exec_mask, instruction_flags, d, a, Fp8WidenPolicy::Gfx942);
+  return convert<true, false>(flags, exec_mask, instruction_flags, &d, a, Fp8WidenPolicy::Gfx942);
 }
 
 // Widen with the inherited gfx942 format/NaN policy, retaining masked destination lanes.
 int rj_internal_arith_v_cvt_f32_bf8_w64_gfx942(uint64_t flags, uint64_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a) {
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return convert_wave64<true, false>(flags, exec_mask, instruction_flags, d, a,
+  return convert_wave64<true, false>(flags, exec_mask, instruction_flags, &d, a,
                                      Fp8WidenPolicy::Gfx942);
 }
 
 // Widen with the inherited gfx942 format/NaN policy, retaining masked destination lanes.
 int rj_internal_arith_v_cvt_pk_f32_fp8_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                                   uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a) {
+                                                  const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -301,7 +301,7 @@ int rj_internal_arith_v_cvt_pk_f32_fp8_w32_gfx942(uint64_t flags, uint32_t exec_
 // Widen with the inherited gfx942 format/NaN policy, retaining masked destination lanes.
 int rj_internal_arith_v_cvt_pk_f32_fp8_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                                   uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a) {
+                                                  const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -312,7 +312,7 @@ int rj_internal_arith_v_cvt_pk_f32_fp8_w64_gfx942(uint64_t flags, uint64_t exec_
 // Widen with the inherited gfx942 format/NaN policy, retaining masked destination lanes.
 int rj_internal_arith_v_cvt_pk_f32_bf8_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                                   uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a) {
+                                                  const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -322,7 +322,7 @@ int rj_internal_arith_v_cvt_pk_f32_bf8_w32_gfx942(uint64_t flags, uint32_t exec_
 // Widen with the inherited gfx942 format/NaN policy, retaining masked destination lanes.
 int rj_internal_arith_v_cvt_pk_f32_bf8_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                                   uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a) {
+                                                  const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -332,50 +332,50 @@ int rj_internal_arith_v_cvt_pk_f32_bf8_w64_gfx942(uint64_t flags, uint64_t exec_
 
 // Widen with the inherited gfx950 format/NaN policy, retaining masked destination lanes.
 int rj_internal_arith_v_cvt_f32_fp8_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a) {
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return convert<false, false>(flags, exec_mask, instruction_flags, d, a, Fp8WidenPolicy::Gfx950);
+  return convert<false, false>(flags, exec_mask, instruction_flags, &d, a, Fp8WidenPolicy::Gfx950);
 }
 
 // Widen with the inherited gfx950 format/NaN policy, retaining masked destination lanes.
 int rj_internal_arith_v_cvt_f32_fp8_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a) {
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return convert_wave64<false, false>(flags, exec_mask, instruction_flags, d, a,
+  return convert_wave64<false, false>(flags, exec_mask, instruction_flags, &d, a,
                                       Fp8WidenPolicy::Gfx950);
 }
 
 // Widen with the inherited gfx950 format/NaN policy, retaining masked destination lanes.
 int rj_internal_arith_v_cvt_f32_bf8_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a) {
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return convert<true, false>(flags, exec_mask, instruction_flags, d, a, Fp8WidenPolicy::Gfx950);
+  return convert<true, false>(flags, exec_mask, instruction_flags, &d, a, Fp8WidenPolicy::Gfx950);
 }
 
 // Widen with the inherited gfx950 format/NaN policy, retaining masked destination lanes.
 int rj_internal_arith_v_cvt_f32_bf8_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a) {
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return convert_wave64<true, false>(flags, exec_mask, instruction_flags, d, a,
+  return convert_wave64<true, false>(flags, exec_mask, instruction_flags, &d, a,
                                      Fp8WidenPolicy::Gfx950);
 }
 
 // Widen with the inherited gfx950 format/NaN policy, retaining masked destination lanes.
 int rj_internal_arith_v_cvt_pk_f32_fp8_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                   uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a) {
+                                                  const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -385,7 +385,7 @@ int rj_internal_arith_v_cvt_pk_f32_fp8_w32_gfx950(uint64_t flags, uint32_t exec_
 // Widen with the inherited gfx950 format/NaN policy, retaining masked destination lanes.
 int rj_internal_arith_v_cvt_pk_f32_fp8_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                   uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a) {
+                                                  const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -396,7 +396,7 @@ int rj_internal_arith_v_cvt_pk_f32_fp8_w64_gfx950(uint64_t flags, uint64_t exec_
 // Widen with the inherited gfx950 format/NaN policy, retaining masked destination lanes.
 int rj_internal_arith_v_cvt_pk_f32_bf8_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                   uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a) {
+                                                  const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -406,7 +406,7 @@ int rj_internal_arith_v_cvt_pk_f32_bf8_w32_gfx950(uint64_t flags, uint32_t exec_
 // Widen with the inherited gfx950 format/NaN policy, retaining masked destination lanes.
 int rj_internal_arith_v_cvt_pk_f32_bf8_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                   uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a) {
+                                                  const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -416,50 +416,50 @@ int rj_internal_arith_v_cvt_pk_f32_bf8_w64_gfx950(uint64_t flags, uint64_t exec_
 
 // Widen OCP E4M3FN, or unsigned E5M3 when the format-select CLAMP bit is set.
 int rj_internal_arith_v_cvt_f32_fp8_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                uint64_t instruction_flags, uint32_t *const *d,
-                                                const uint32_t *const *a) {
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return convert<false, false>(flags, exec_mask, instruction_flags, d, a, Fp8WidenPolicy::Gfx1250);
+  return convert<false, false>(flags, exec_mask, instruction_flags, &d, a, Fp8WidenPolicy::Gfx1250);
 }
 
 // Widen OCP E4M3FN, or unsigned E5M3 when the format-select CLAMP bit is set.
 int rj_internal_arith_v_cvt_f32_fp8_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                                uint64_t instruction_flags, uint32_t *const *d,
-                                                const uint32_t *const *a) {
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return convert_wave64<false, false>(flags, exec_mask, instruction_flags, d, a,
+  return convert_wave64<false, false>(flags, exec_mask, instruction_flags, &d, a,
                                       Fp8WidenPolicy::Gfx1250);
 }
 
 // Widen OCP E4M3FN/E5M2 with the negative canonical NaN, retaining masked destination lanes.
 int rj_internal_arith_v_cvt_f32_bf8_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                uint64_t instruction_flags, uint32_t *const *d,
-                                                const uint32_t *const *a) {
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
-  return convert<true, false>(flags, exec_mask, instruction_flags, d, a, Fp8WidenPolicy::Gfx12);
+  return convert<true, false>(flags, exec_mask, instruction_flags, &d, a, Fp8WidenPolicy::Gfx12);
 }
 
 // Widen OCP E4M3FN/E5M2 with the negative canonical NaN, retaining masked destination lanes.
 int rj_internal_arith_v_cvt_f32_bf8_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                                uint64_t instruction_flags, uint32_t *const *d,
-                                                const uint32_t *const *a) {
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
-  return convert_wave64<true, false>(flags, exec_mask, instruction_flags, d, a,
+  return convert_wave64<true, false>(flags, exec_mask, instruction_flags, &d, a,
                                      Fp8WidenPolicy::Gfx12);
 }
 
 // Widen OCP E4M3FN/E5M2 with the negative canonical NaN, retaining masked destination lanes.
 int rj_internal_arith_v_cvt_pk_f32_fp8_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                                    uint64_t instruction_flags, uint32_t *const *d,
-                                                   const uint32_t *const *a) {
+                                                   const uint32_t *a) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
@@ -469,7 +469,7 @@ int rj_internal_arith_v_cvt_pk_f32_fp8_w32_gfx1250(uint64_t flags, uint32_t exec
 // Widen OCP E4M3FN/E5M2 with the negative canonical NaN, retaining masked destination lanes.
 int rj_internal_arith_v_cvt_pk_f32_fp8_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                                    uint64_t instruction_flags, uint32_t *const *d,
-                                                   const uint32_t *const *a) {
+                                                   const uint32_t *a) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
@@ -480,7 +480,7 @@ int rj_internal_arith_v_cvt_pk_f32_fp8_w64_gfx1250(uint64_t flags, uint64_t exec
 // Widen OCP E4M3FN/E5M2 with the negative canonical NaN, retaining masked destination lanes.
 int rj_internal_arith_v_cvt_pk_f32_bf8_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                                    uint64_t instruction_flags, uint32_t *const *d,
-                                                   const uint32_t *const *a) {
+                                                   const uint32_t *a) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
@@ -490,7 +490,7 @@ int rj_internal_arith_v_cvt_pk_f32_bf8_w32_gfx1250(uint64_t flags, uint32_t exec
 // Widen OCP E4M3FN/E5M2 with the negative canonical NaN, retaining masked destination lanes.
 int rj_internal_arith_v_cvt_pk_f32_bf8_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                                    uint64_t instruction_flags, uint32_t *const *d,
-                                                   const uint32_t *const *a) {
+                                                   const uint32_t *a) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
@@ -500,88 +500,88 @@ int rj_internal_arith_v_cvt_pk_f32_bf8_w64_gfx1250(uint64_t flags, uint64_t exec
 
 // Decode one selected byte to FP16; preserve inactive lanes; preserve the other destination half.
 int rj_internal_arith_v_cvt_f16_fp8_w32(uint64_t flags, uint32_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a) {
+                                        uint64_t instruction_flags, uint32_t *d,
+                                        const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return convert<false, false, true>(flags, exec_mask, instruction_flags, d, a,
+  return convert<false, false, true>(flags, exec_mask, instruction_flags, &d, a,
                                      Fp8WidenPolicy::Gfx1250);
 }
 
 // Decode one selected byte to FP16; preserve inactive lanes; preserve the other destination half.
 int rj_internal_arith_v_cvt_f16_fp8_w64(uint64_t flags, uint64_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a) {
+                                        uint64_t instruction_flags, uint32_t *d,
+                                        const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return convert_wave64<false, false, true>(flags, exec_mask, instruction_flags, d, a,
+  return convert_wave64<false, false, true>(flags, exec_mask, instruction_flags, &d, a,
                                             Fp8WidenPolicy::Gfx1250);
 }
 
 // Decode two selected bytes to FP16; preserve inactive lanes.
 int rj_internal_arith_v_cvt_pk_f16_fp8_w32(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return convert<false, true, true>(flags, exec_mask, instruction_flags, d, a,
+  return convert<false, true, true>(flags, exec_mask, instruction_flags, &d, a,
                                     Fp8WidenPolicy::Gfx12);
 }
 
 // Decode two selected bytes to FP16; preserve inactive lanes.
 int rj_internal_arith_v_cvt_pk_f16_fp8_w64(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return convert_wave64<false, true, true>(flags, exec_mask, instruction_flags, d, a,
+  return convert_wave64<false, true, true>(flags, exec_mask, instruction_flags, &d, a,
                                            Fp8WidenPolicy::Gfx12);
 }
 
 // Decode one selected byte to FP16; preserve inactive lanes; preserve the other destination half.
 int rj_internal_arith_v_cvt_f16_bf8_w32(uint64_t flags, uint32_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a) {
+                                        uint64_t instruction_flags, uint32_t *d,
+                                        const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return convert<true, false, true>(flags, exec_mask, instruction_flags, d, a,
+  return convert<true, false, true>(flags, exec_mask, instruction_flags, &d, a,
                                     Fp8WidenPolicy::Gfx12);
 }
 
 // Decode one selected byte to FP16; preserve inactive lanes; preserve the other destination half.
 int rj_internal_arith_v_cvt_f16_bf8_w64(uint64_t flags, uint64_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a) {
+                                        uint64_t instruction_flags, uint32_t *d,
+                                        const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return convert_wave64<true, false, true>(flags, exec_mask, instruction_flags, d, a,
+  return convert_wave64<true, false, true>(flags, exec_mask, instruction_flags, &d, a,
                                            Fp8WidenPolicy::Gfx12);
 }
 
 // Decode two selected bytes to FP16; preserve inactive lanes.
 int rj_internal_arith_v_cvt_pk_f16_bf8_w32(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return convert<true, true, true>(flags, exec_mask, instruction_flags, d, a,
+  return convert<true, true, true>(flags, exec_mask, instruction_flags, &d, a,
                                    Fp8WidenPolicy::Gfx12);
 }
 
 // Decode two selected bytes to FP16; preserve inactive lanes.
 int rj_internal_arith_v_cvt_pk_f16_bf8_w64(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return convert_wave64<true, true, true>(flags, exec_mask, instruction_flags, d, a,
+  return convert_wave64<true, true, true>(flags, exec_mask, instruction_flags, &d, a,
                                           Fp8WidenPolicy::Gfx12);
 }
