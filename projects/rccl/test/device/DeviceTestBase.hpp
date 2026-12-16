@@ -140,6 +140,15 @@ protected:
     if (hipGetDeviceProperties(&prop, device) != hipSuccess) return false;
     return std::string(prop.gcnArchName).rfind("gfx1250", 0) == 0;
   }
+
+  // The arches device code compiles for under RCCL_IS_GFX125X(). Use this, not isGfx1250(), when
+  // checking a device-side macro; isGfx1250() matches host policy, which still keys on gfx1250.
+  static bool isGfx125x(int device = 0) {
+    hipDeviceProp_t prop{};
+    if (hipGetDeviceProperties(&prop, device) != hipSuccess) return false;
+    const std::string arch(prop.gcnArchName);
+    return arch.rfind("gfx1250", 0) == 0 || arch.rfind("gfx1251", 0) == 0;
+  }
 };
 
 } // namespace RcclUnitTesting

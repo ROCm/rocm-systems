@@ -153,17 +153,21 @@ __host__ __device__ inline bool IsTdmCopySupported(int deviceId = 0) {
   hipDeviceProp_t prop;
   if (hipGetDeviceProperties(&prop, deviceId) != hipSuccess) return false;
     // gcnArchName looks like "gfx1250:sramecc+:xnack-"; match the arch prefix.
-    // Keep this list in sync with the TDM_SUPPORTED arch condition above.
-  const char* arch = prop.gcnArchName;
-  const char* p = "gfx1250";
-  while (*p && *arch == *p) {
-    ++arch;
-    ++p;
+    // Keep this list in sync with RCCL_IS_GFX125X() (rccl_arch.h), which TDM_SUPPORTED keys on.
+  const char* const tdmArches[] = {"gfx1250", "gfx1251"};
+  bool archMatch = false;
+  for (const char* p : tdmArches) {
+    const char* arch = prop.gcnArchName;
+    while (*p && *arch == *p) {
+      ++arch;
+      ++p;
+    }
+    archMatch |= (*p == '\0');
   }
     // Require BOTH a TDM-capable arch AND a toolchain that actually built TDM
     // (otherwise the device pass emitted a no-op stub and enabling the path here
     // would silently produce wrong results).
-  return TDM_TOOLCHAIN_AVAILABLE && (*p == '\0');
+  return TDM_TOOLCHAIN_AVAILABLE && archMatch;
 #endif
 }
 

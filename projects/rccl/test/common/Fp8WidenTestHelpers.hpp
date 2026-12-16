@@ -27,7 +27,7 @@ namespace Fp8WidenTest
 // (archinfo.h), as in common/VerifiableFp8.cpp, since librccl does not export IsArchMatch.
 inline bool deviceIsFnuz(const char* gcnArchName)
 {
-    for(const char* ocpArch : {"gfx950", "gfx1170", "gfx1171", "gfx1200", "gfx1201", "gfx1250"})
+    for(const char* ocpArch : {"gfx950", "gfx1170", "gfx1171", "gfx1200", "gfx1201", "gfx1250", "gfx1251"})
     {
         if(std::strncmp(gcnArchName, ocpArch, std::strlen(ocpArch)) == 0)
             return false;
@@ -40,7 +40,7 @@ inline bool deviceIsFnuz(const char* gcnArchName)
 // RCCL's software fp8 types clip to the largest finite value.
 inline bool deviceNarrowsWithoutSaturation(const char* gcnArchName)
 {
-    for(const char* arch : {"gfx942", "gfx950", "gfx1170", "gfx1171", "gfx1200", "gfx1201", "gfx1250"})
+    for(const char* arch : {"gfx942", "gfx950", "gfx1170", "gfx1171", "gfx1200", "gfx1201", "gfx1250", "gfx1251"})
     {
         if(std::strncmp(gcnArchName, arch, std::strlen(arch)) == 0)
             return true;

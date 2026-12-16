@@ -517,13 +517,18 @@ __host__ __device__ inline bool IsTdmCopySupported(int deviceId = 0) {
   hipDeviceProp_t prop;
   if (hipGetDeviceProperties(&prop, deviceId) != hipSuccess) return false;
     // gcnArchName looks like "gfx1250:sramecc+:xnack-"; match the arch prefix.
-  const char* arch = prop.gcnArchName;
-  const char* p = "gfx1250";
-  while (*p && *arch == *p) {
-    ++arch;
-    ++p;
+    // Keep this list in sync with RCCL_IS_GFX125X() (rccl_arch.h), which ASYNC_COPY_SUPPORTED keys on.
+  const char* const asyncArches[] = {"gfx1250", "gfx1251"};
+  bool archMatch = false;
+  for (const char* p : asyncArches) {
+    const char* arch = prop.gcnArchName;
+    while (*p && *arch == *p) {
+      ++arch;
+      ++p;
+    }
+    archMatch |= (*p == '\0');
   }
-  return (*p == '\0');
+  return archMatch;
 #endif
 }
 
