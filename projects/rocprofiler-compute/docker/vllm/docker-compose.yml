@@ -2,16 +2,16 @@ services:
   rocprofiler-compute-vllm:
     build:
       context: ../..
-      dockerfile: "docker/vllm/Dockerfile.${IMAGE:?}"
+      dockerfile: "docker/vllm/Dockerfile.${IMAGE:-tarball}"
       args:
-        # Empty: no rocprofiler-compute install. Set COMPUTE=working-tree in .env to cmake this checkout.
+        # Empty: no install. Use working-tree to install from this checkout.
         COMPUTE: ${COMPUTE:-}
         ROCM_VERSION: ${ROCM_VERSION:-latest}
         GFX_ARCH: ${GFX_ARCH:-gfx950}
         TARBALL_NAME: ${TARBALL_NAME}
         ROCM_DIST_NAME: ${ROCM_DIST_NAME}
         VLLM_BASE_IMAGE: ${VLLM_BASE_IMAGE}
-    image: "rocprofiler-compute-vllm:${ROCM_VERSION}-${IMAGE}"
+    image: "rocprofiler-compute-vllm:${ROCM_VERSION}-${IMAGE:-tarball}"
     devices:
       - /dev/kfd
       - /dev/dri

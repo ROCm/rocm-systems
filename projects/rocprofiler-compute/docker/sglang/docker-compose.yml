@@ -2,9 +2,9 @@ services:
   rocprofiler-compute-sglang:
     build:
       context: ../..
-      dockerfile: "docker/sglang/Dockerfile.${IMAGE:?}"
+      dockerfile: "docker/sglang/Dockerfile.${IMAGE:-source}"
       args:
-        # Empty: no rocprofiler-compute install. Set COMPUTE=working-tree in .env to cmake this checkout.
+        # Empty: no install. Use working-tree to install from this checkout.
         COMPUTE: ${COMPUTE:-}
         ROCM_VERSION: ${ROCM_VERSION:-latest}
         GFX_ARCH: ${GFX_ARCH:-gfx950}
@@ -12,7 +12,7 @@ services:
         ROCM_DIST_NAME: ${ROCM_DIST_NAME}
         SGLANG_GIT_REF: ${SGLANG_GIT_REF}
         AITER_COMMIT: ${AITER_COMMIT}
-    image: "rocprofiler-compute-sglang:${ROCM_VERSION}-${IMAGE}"
+    image: "rocprofiler-compute-sglang:${ROCM_VERSION}-${IMAGE:-source}"
     devices:
       - /dev/kfd
       - /dev/dri
