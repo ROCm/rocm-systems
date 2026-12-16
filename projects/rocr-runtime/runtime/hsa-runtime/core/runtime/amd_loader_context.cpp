@@ -401,7 +401,7 @@ bool RegionMemory::Freeze() {
 
   const bool isGpuDevice = (agent->device_type() == core::Agent::kAmdGpuDevice);
 
-  // An integrated GPU shares its memory with the host, so the host writes the segment itself
+  // An integrated GPU shares its memory with the host, so the host can write the segment itself
   // rather than paying for a blit dispatch that would contend for the compute units.
   const bool isIntegratedAndHostVisible =
       isGpuDevice && reinterpret_cast<AMD::GpuAgent*>(agent)->properties().Integrated &&
@@ -412,9 +412,9 @@ bool RegionMemory::Freeze() {
       isGpuDevice && !external_ &&
       (reinterpret_cast<AMD::GpuAgent*>(agent)->LargeBarEnabled() || isIntegratedAndHostVisible);
 
-  // code_object_dmacopy_size trades a host write across PCIe for a blit kernel once the segment
-  // is large enough to pay for the dispatch.
-  const bool exceedsDmaCopySize = size_ > code_object_dmacopy_size && !isIntegratedAndHostVisible;
+  // code_object_dmacopy_size trades a host write for a blit kernel once the segment is large
+  // enough to pay for the dispatch.
+  const bool exceedsDmaCopySize = size_ > code_object_dmacopy_size;
 
   const bool shouldDmaCopy = isGpuDevice && (!hostCanWriteDeviceMemory || exceedsDmaCopySize);
 
