@@ -209,7 +209,7 @@ def test_rdna35_finalize_soc_fields(
     ), patch.object(specs, "totall2_banks", return_value="32"):
         spec.finalize_soc_fields(gpu_info)
 
-    assert spec.num_xcd == "1"
+    assert not hasattr(spec, "num_xcd")
     assert spec.num_gl1c == expected_gl1c
     assert spec.num_memory_channels == expected_channels
     assert spec.perf_level == "AUTO"
@@ -288,7 +288,7 @@ def test_reconstruct_specs_from_sysinfo_warns_on_another_version(monkeypatch):
 
 def test_resolve_l2_banks_from_yaml():
     assert specs.resolve_l2_banks("gfx1100", "navi31_1") == "24"
-    assert specs.resolve_l2_banks("gfx1101", "navi32_4") == "16"
+    assert specs.resolve_l2_banks("gfx1101", "navi32_3") == "16"
 
 
 @pytest.mark.misc

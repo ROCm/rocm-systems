@@ -446,7 +446,7 @@ def test_normal_functionality_still_works():
         ("gfx1100", "navi31_1", 24),
         ("gfx1101", "navi32_1", 16),
         ("gfx1102", "navi33_1", 8),
-        ("gfx1103", "phoenix_hawkpoint", 8),
+        ("gfx1103", "ryzen_apu_1", 8),
         ("GFX1100", "NAVI31_5", 24),
         ("gfx1150", None, 8),
         ("gfx1151", None, 8),

@@ -11,10 +11,10 @@
  *   - gfx90a  (MI250/CDNA2)
  *   - gfx942  (MI300/CDNA3)
  *   - gfx950  (MI350/CDNA4)
- *   - gfx1100 (Navi 31 / RDNA3)
- *   - gfx1101 (Navi 32 / RDNA3)
- *   - gfx1102 (Navi 33 / RDNA3)
- *   - gfx1103 (Phoenix / Hawk Point / RDNA3)
+ *   - gfx1100 (RDNA3)
+ *   - gfx1101 (RDNA3)
+ *   - gfx1102 (RDNA3)
+ *   - gfx1103 (RDNA3 Ryzen APU)
  *   - gfx1150 (Strix Point / RDNA 3.5)
  *   - gfx1151 (Strix Halo / RDNA 3.5)
  *   - gfx1152 (Krackan / RDNA 3.5)
@@ -992,9 +992,9 @@ main(int argc, char** argv)
             printf("  - Async LDS, WGP architecture\n");
             break;
 
-        case 8:  // gfx110x (RDNA3 dGPU + Phoenix / Hawk Point iGPU)
-            printf("  - RDNA3 gfx110x: Navi 31 (gfx1100) / Navi 32 (gfx1101) / "
-                   "Navi 33 (gfx1102) / Phoenix-Hawk Point iGPU (gfx1103)\n");
+        case 8:  // gfx110x (RDNA3 dGPU + Ryzen APU)
+            printf("  - RDNA3 gfx110x: gfx1100 / gfx1101 / gfx1102 dGPU, "
+                   "gfx1103 Ryzen APU\n");
             printf("  - Wave32 native, WGP architecture\n");
             printf("  - No gfx110x-specific code path yet; generic tests only\n");
             break;

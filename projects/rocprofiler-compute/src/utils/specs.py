@@ -143,7 +143,7 @@ def resolve_l2_banks(
     gpu_arch: Optional[str],
     gpu_model: Optional[str],
 ) -> Optional[str]:
-    """Resolve GL2C channels per XCD from mi_gpu_spec.yaml."""
+    """Resolve GL2C channels from mi_gpu_spec.yaml."""
     looked_up = mi_gpu_specs.get_l2_banks(gpu_arch, gpu_model)
     if looked_up is not None:
         return str(looked_up)
@@ -850,7 +850,7 @@ class MachineSpecs:
         default=None,
         metadata={
             "doc": (
-                "GL2C channels per XCD from mi_gpu_spec.yaml "
+                "GL2C channels from mi_gpu_spec.yaml "
                 "(design.l2_banks, else the arch default)."
             ),
             "name": "L2 Banks",
@@ -1098,11 +1098,6 @@ class MachineSpecsRDNA(MachineSpecs):
     They also hold the number of GL1 caches and of GDDR channels.
     """
 
-    num_xcd: Optional[str] = field(
-        default=None,
-        metadata={"name": "Num XCDs", "unit": "XCDs", "show_in_table": True},
-    )
-
     num_gl1c: Optional[str] = field(
         default=None,
         metadata={
@@ -1129,8 +1124,6 @@ class MachineSpecsRDNA(MachineSpecs):
     )
 
     def finalize_soc_fields(self, gpu_info: Dict[str, Any]) -> None:
-        self.num_xcd = str(mi_gpu_specs.get_num_xcds(self.gpu_arch, self.gpu_model))
-
         if self.se_per_gpu is None or self.sa_per_se is None:
             self.num_gl1c = None
         else:

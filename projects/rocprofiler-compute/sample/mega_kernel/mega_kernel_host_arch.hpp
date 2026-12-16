@@ -62,7 +62,7 @@ arch_description(int arch_type)
             return "Strix/Strix Halo/Krackan (RDNA3.5/gfx115x APU)";
         case 7: return "gfx1250";
         case 8:
-            return "RDNA3/gfx110x (Navi 31/32/33 dGPU, Phoenix/Hawk Point iGPU)";
+            return "RDNA3/gfx110x (dGPU + Ryzen APU)";
         default: return "Unknown Architecture";
     }
 }

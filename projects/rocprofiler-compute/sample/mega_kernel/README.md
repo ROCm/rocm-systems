@@ -21,10 +21,10 @@
 
 | GPU Series | Architecture | GFXIP | Key Features |
 |------------|--------------|-------|--------------|
-| **Navi 31** | RDNA3 | gfx1100 | Wave32; shared `gfx110x` metrics / Memory Chart |
-| **Navi 32** | RDNA3 | gfx1101 | Same as gfx1100 |
-| **Navi 33** | RDNA3 | gfx1102 | Same as gfx1100 |
-| **Phoenix / Hawk Point** | RDNA3 | gfx1103 | iGPU; same shared `gfx110x` configs |
+| **gfx1100** | RDNA3 | gfx1100 | Wave32; shared `gfx110x` metrics / Memory Chart |
+| **gfx1101** | RDNA3 | gfx1101 | Same as gfx1100 |
+| **gfx1102** | RDNA3 | gfx1102 | Same as gfx1100 |
+| **gfx1103** | RDNA3 | gfx1103 | Ryzen APU; same shared `gfx110x` configs |
 
 ### RDNA 3.5(gfx115x-class APU)
 
@@ -57,10 +57,10 @@ make
 make gfx950      # MI350/MI355X (CDNA4)
 make gfx942      # MI300/MI300X/MI325X (CDNA3)
 make gfx90a      # MI250/MI250X (CDNA2)
-make gfx1100     # Navi 31 (RDNA3)
-make gfx1101     # Navi 32 (RDNA3)
-make gfx1102     # Navi 33 (RDNA3)
-make gfx1103     # Phoenix / Hawk Point (RDNA3 iGPU)
+make gfx1100     # gfx1100 (RDNA3)
+make gfx1101     # gfx1101 (RDNA3)
+make gfx1102     # gfx1102 (RDNA3)
+make gfx1103     # gfx1103 (RDNA3 Ryzen APU)
 make gfx1150     # Strix Point (RDNA 3.5)
 make gfx1151     # Strix Halo (RDNA 3.5)
 make gfx1152     # Krackan (RDNA 3.5)

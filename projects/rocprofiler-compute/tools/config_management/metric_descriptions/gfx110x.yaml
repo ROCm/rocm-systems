@@ -25,8 +25,8 @@ Compute Throughput:
     rst: 'Floating-point operations per second on the VALU. Peak is based on FP32 FMA single-issue (128 FLOPs/CU/cycle). VOPD dual-issue doubles throughput: FP32 to 256, FP16 packed to 512 FLOPs/CU/cycle. Uses aggregate instruction counter.'
     unit: GFLOP/s
   VALU FLOPs (F64):
-    plain: 64-bit floating-point operations per second on the VALU. Peak is 4 FLOPs/CU/cycle (FP32 FMA rate / 32). Uses dedicated FP64 instruction counter (SQ_INSTS_VALU_DP_sum). FP64 is 1/32 rate of FP32 on RDNA.
-    rst: 64-bit floating-point operations per second on the VALU. Peak is 4 FLOPs/CU/cycle (FP32 FMA rate / 32). Uses dedicated FP64 instruction counter (SQ_INSTS_VALU_DP_sum). FP64 is 1/32 rate of FP32 on RDNA.
+    plain: 64-bit floating-point operations per second on the VALU. Peak is 4 FLOPs/CU/cycle (FP32 FMA rate / 32). Uses dedicated FP64 instruction counter (SQ_INSTS_VALU_DP_sum). FP64 is 1/32 rate of FP32 on RDNA3 (GFX11).
+    rst: 64-bit floating-point operations per second on the VALU. Peak is 4 FLOPs/CU/cycle (FP32 FMA rate / 32). Uses dedicated FP64 instruction counter (SQ_INSTS_VALU_DP_sum). FP64 is 1/32 rate of FP32 on RDNA3 (GFX11).
     unit: GFLOP/s
   IPC:
     plain: Average number of instructions per active WGP cycle.
@@ -79,11 +79,11 @@ Memory Throughput:
     unit: GB/s
   sL1D Hit Rate (Excluding Duplicate Misses):
     plain: Percentage of sL1D requests that hit on a previously loaded line in the cache. Calculated as the number of sL1D hits over the number of hits and misses, excluding duplicate misses.
-    rst: Percentage of sL1D requests that hit on a previously loaded line in the cache. Calculated as the number of sL1D hits over the number of hits and misses, excluding duplicate misses.
+    rst: Percentage of scalar data cache (sL1D) requests that hit on a previously loaded line in the cache. Calculated as the number of sL1D hits over the number of hits and misses, excluding duplicate misses.
     unit: Percent
   L1I Hit Rate (Excluding Duplicate Misses):
     plain: Percentage of L1I requests that hit on a previously loaded line in the cache. Calculated as the number of L1I hits over the number of hits and misses, excluding duplicate misses.
-    rst: Percentage of L1I requests that hit on a previously loaded line in the cache. Calculated as the number of L1I hits over the number of hits and misses, excluding duplicate misses.
+    rst: Percentage of instruction cache (L1I) requests that hit on a previously loaded line in the cache. Calculated as the number of L1I hits over the number of hits and misses, excluding duplicate misses.
     unit: Percent
   TA Busy:
     plain: Percentage of GPU active time the Texture Addresser was busy processing memory address calculations. High TA busy indicates active texture or buffer memory operations. This reflects the address generation workload for memory requests.
@@ -104,7 +104,7 @@ Memory chart - Instruction Cache:
     unit: Requests
   L1I Hit Rate (Excluding Duplicate Misses):
     plain: Percentage of L1I requests that hit on a previously loaded line in the cache. Calculated as the number of L1I hits over the number of hits and misses, excluding duplicate misses.
-    rst: Percentage of L1I requests that hit on a previously loaded line in the cache. Calculated as the number of L1I hits over the number of hits and misses, excluding duplicate misses.
+    rst: Percentage of instruction cache (L1I) requests that hit on a previously loaded line in the cache. Calculated as the number of L1I hits over the number of hits and misses, excluding duplicate misses.
     unit: Percent
   L1I-GL1 Read Bandwidth:
     plain: The number of bytes per second the instruction cache (L1I) requests from the GL1 cache. High values may indicate instruction cache pressure from large kernels or frequent instruction cache misses.
@@ -117,7 +117,7 @@ Memory chart - Scalar Data Cache:
     unit: Requests
   sL1D Hit Rate (Excluding Duplicate Misses):
     plain: Percentage of sL1D requests that hit on a previously loaded line in the cache. Calculated as the number of sL1D hits over the number of hits and misses, excluding duplicate misses.
-    rst: Percentage of sL1D requests that hit on a previously loaded line in the cache. Calculated as the number of sL1D hits over the number of hits and misses, excluding duplicate misses.
+    rst: Percentage of scalar data cache (sL1D) requests that hit on a previously loaded line in the cache. Calculated as the number of sL1D hits over the number of hits and misses, excluding duplicate misses.
     unit: Percent
   sL1D-GL1 Read Bandwidth:
     plain: The number of bytes per second the scalar data cache (sL1D) reads from the GL1 cache. Scalar operations load uniform data shared across all threads in a wavefront, making efficient caching critical for performance.
@@ -263,7 +263,7 @@ CPC Utilization:
 CPC Interface Utilization:
   TCIU Busy:
     plain: Percentage of time the Texture Cache Interface Unit is busy handling command processor memory requests. High utilization indicates significant memory traffic from command processing activities.
-    rst: Percentage of time the Texture Cache Interface Unit is busy handling command processor memory requests. High utilization indicates significant memory traffic from command processing activities.
+    rst: Percentage of time the Texture Cache Interface Unit is busy handling Command Processor memory requests. High utilization indicates significant memory traffic from command processing activities.
     unit: Percent
   UTCL2 Busy:
     plain: Percentage of time the Unified Translation Cache L2 interface is busy handling address translation requests. High utilization may indicate heavy virtual memory activity or TLB pressure.
@@ -293,15 +293,15 @@ MEC Stall Cycles:
 CPC Memory Requests:
   TCIU Read Requests:
     plain: Number of read requests issued by the command processor through the texture cache interface. These requests fetch command buffer data and kernel arguments.
-    rst: Number of read requests issued by the command processor through the texture cache interface. These requests fetch command buffer data and kernel arguments.
+    rst: Number of read requests issued by the Command Processor through the Texture Cache Interface. These requests fetch command buffer data and kernel arguments.
     unit: Count
   TCIU Write Requests:
     plain: Number of write requests issued by the command processor through the texture cache interface. These handle completion signals and status updates.
-    rst: Number of write requests issued by the command processor through the texture cache interface. These handle completion signals and status updates.
+    rst: Number of write requests issued by the Command Processor through the Texture Cache Interface. These handle completion signals and status updates.
     unit: Count
   GUS Read Requests:
     plain: Number of read requests to the Global Unified Shader memory interface. This path handles direct memory access for command processor operations.
-    rst: Number of read requests to the Global Unified Shader memory interface. This path handles direct memory access for command processor operations.
+    rst: Number of read requests to the Global Unified Shader memory interface. This path handles direct memory access for Command Processor operations.
     unit: Count
   GUS Write Requests:
     plain: Number of write requests to the Global Unified Shader memory interface. High write counts may indicate frequent state updates or completion notifications.
@@ -469,12 +469,12 @@ Wait State Analysis:
 Instruction Cache:
   L1I Hit Rate (Excluding Duplicate Misses):
     plain: Percentage of L1I requests that hit on a previously loaded line in the cache. Calculated as the number of L1I hits over the number of hits and misses, excluding duplicate misses.
-    rst: Percentage of L1I requests that hit on a previously loaded line in the cache. Calculated as the number of L1I hits over the number of hits and misses, excluding duplicate misses.
+    rst: Percentage of instruction cache (L1I) requests that hit on a previously loaded line in the cache. Calculated as the number of L1I hits over the number of hits and misses, excluding duplicate misses.
     unit: Percent
 Scalar Data Cache:
   sL1D Hit Rate (Excluding Duplicate Misses):
     plain: Percentage of sL1D requests that hit on a previously loaded line in the cache. Calculated as the number of sL1D hits over the number of hits and misses, excluding duplicate misses.
-    rst: Percentage of sL1D requests that hit on a previously loaded line in the cache. Calculated as the number of sL1D hits over the number of hits and misses, excluding duplicate misses.
+    rst: Percentage of scalar data cache (sL1D) requests that hit on a previously loaded line in the cache. Calculated as the number of sL1D hits over the number of hits and misses, excluding duplicate misses.
     unit: Percent
 GL0 Utilization:
   GL0 Busy (TCP):

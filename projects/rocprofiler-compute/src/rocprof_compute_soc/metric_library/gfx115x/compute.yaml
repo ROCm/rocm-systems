@@ -137,7 +137,7 @@ compute.valu_flops_f64:
   description: >-
     64-bit floating-point operations per second on the VALU. Peak is 4 FLOPs/CU/cycle
     (FP32 FMA rate / 32). Uses dedicated FP64 instruction counter
-    (SQ_INSTS_VALU_DP_sum). FP64 is 1/32 rate of FP32 on RDNA.
+    (SQ_INSTS_VALU_DP_sum). FP64 is 1/32 rate of FP32 on RDNA3 (GFX11).
   peak: $max_sclk * $cu_per_gpu * 4 / 1000
   peak_empirical: $FP64Flops_empirical_peak
 compute.wave32_lds_parameter_load_insts:

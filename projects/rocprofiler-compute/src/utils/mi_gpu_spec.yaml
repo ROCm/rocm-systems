@@ -10,7 +10,7 @@
 #   |-- series: the specific series; mi50, mi100, mi200, mi300
 #       |-- architecture: currently, only mi300 gpus hold different architectures
 #           |-- perfmon_config, copy from aqlprofile from gfxip/gfx<version>/gfx<version>_block_info.h block counter registers
-#           |-- l2_banks # GL2C channels per XCD; arch default when a model has no override
+#           |-- l2_banks # GL2C channels; arch default when a model has no override
 #           |-- gpu model
 #           |-- chip_ids: chip id is specific to the environment the gpu is being used on
 #               | -- physical
@@ -380,8 +380,8 @@ mi_gpu_spec:
               virtual: 30136
 
   #########################################################
-  # RDNA 3 family (gfx110x). Navi 31, 32, and 33 are dGPUs with L2, Infinity Cache,
-  # and VRAM.
+  # RDNA 3 family (gfx110x). gfx1100–gfx1102 are dGPUs with L2, Infinity Cache,
+  # and VRAM. gfx1103 is a Ryzen APU with unified memory.
   - gpu_series: rdna3
     gpu_archs:
       - gpu_arch: gfx1100
@@ -458,17 +458,13 @@ mi_gpu_spec:
               memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
             chip_ids:
               physical: 29792  # 0x7460  Radeon PRO V710
+              virtual: 29793   # 0x7461  Radeon PRO V710 MxGPU
           - gpu_model: navi32_2
             design:
               memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
             chip_ids:
-              physical: 29793  # 0x7461  Radeon PRO V710
-          - gpu_model: navi32_3
-            design:
-              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
-            chip_ids:
               physical: 29808  # 0x7470  Radeon PRO W7700
-          - gpu_model: navi32_4
+          - gpu_model: navi32_3
             design:
               # Confirmed for RX 7800 XT (16). RX 7700 XT on this chip ID has no
               # confirmed value yet, so there is no design.l2_banks override.
@@ -497,7 +493,7 @@ mi_gpu_spec:
               memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
             chip_ids:
               physical: 29824  # 0x7480  RX 7600
-      # Phoenix / Hawk Point iGPU (Radeon 780M). Unified memory; no MALL/VRAM.
+      # Ryzen APU (gfx1103). Unified memory; no MALL/VRAM.
       - gpu_arch: gfx1103
         l2_banks: 8
         perfmon_config:
@@ -514,11 +510,26 @@ mi_gpu_spec:
           GL2C: 4
           GCEA: 2
         models:
-          - gpu_model: phoenix_hawkpoint
+          - gpu_model: ryzen_apu_1
             design:
               memory_levels: ["LDS", "L0", "L1", "L2"]
             chip_ids:
-              physical: 6400  # 0x1900  Ryzen AI / Hawk Point Radeon 780M
+              physical: 6400  # 0x1900  Ryzen AI / Hawk Point
+          - gpu_model: ryzen_apu_2
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2"]
+            chip_ids:
+              physical: 6401  # 0x1901  Ryzen AI / Hawk Point
+          - gpu_model: ryzen_apu_3
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2"]
+            chip_ids:
+              physical: 5567  # 0x15BF  Ryzen APU
+          - gpu_model: ryzen_apu_4
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2"]
+            chip_ids:
+              physical: 5576  # 0x15C8  Ryzen APU
 
   #########################################################
   # RDNA 3.5 family (gfx115x)

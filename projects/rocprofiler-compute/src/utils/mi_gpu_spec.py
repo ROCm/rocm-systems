@@ -54,7 +54,7 @@ class MIGPUSpecs:
     _num_xcds_dict: Dict[str, Dict[str, int]] = {}  # key: gpu_model
     _chip_id_dict: Dict[int, str] = {}  # key: chip_id (int)
     _perfmon_config: Dict[str, Any] = {}  # key: gpu_arch
-    # key: gpu_arch, GL2C channels per XCD (arch default)
+    # key: gpu_arch, GL2C channels (arch default)
     _l2_banks_dict: Dict[str, int] = {}
 
     # key: gpu_model, identifies die specs, and allows for reverse search of gpu arch
@@ -122,7 +122,7 @@ class MIGPUSpecs:
         |-- series
             |-- architecture (list)
                     |-- perfmon_config
-                    |-- l2_banks (GL2C channels per XCD; arch default)
+                    |-- l2_banks (GL2C channels; arch default)
                     |-- gpu model
                     |-- chip_ids
                         | -- physical
@@ -467,7 +467,7 @@ class MIGPUSpecs:
     def get_l2_banks(
         cls, gpu_arch: Optional[str], gpu_model: Optional[str]
     ) -> Optional[int]:
-        """Return GL2C channels per XCD from mi_gpu_spec.yaml.
+        """Return GL2C channels from mi_gpu_spec.yaml.
 
         Prefers design.l2_banks on the model. Falls back to the arch default.
         """
