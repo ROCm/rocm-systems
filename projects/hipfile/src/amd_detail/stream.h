@@ -18,13 +18,6 @@ namespace hipFile {
 /// @brief True for the null stream, hipStreamPerThread, and hipStreamLegacy, which are never registered
 bool isDefaultStream(hipStream_t hip_stream);
 
-/// @brief The stream is at the device's greatest priority, which hipFile reserves for its fallback IO streams
-struct ReservedStreamPriority : public std::invalid_argument {
-    ReservedStreamPriority() : std::invalid_argument("Stream priority is reserved for fallback IO")
-    {
-    }
-};
-
 class IStream {
 public:
     virtual ~IStream() = default;
@@ -116,7 +109,6 @@ public:
     /// @param flags Stream flags
     /// @return The stream, or null for a default stream, which is never registered
     /// @throws std::invalid_argument if the flags are invalid
-    /// @throws ReservedStreamPriority if the stream has the priority reserved for fallback IO
     /// @note This makes HIP calls, so call it without holding a lock
     static std::shared_ptr<IStream> makeRegisteredStream(hipStream_t hip_stream, uint32_t flags);
 

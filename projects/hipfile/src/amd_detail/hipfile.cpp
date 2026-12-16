@@ -585,9 +585,6 @@ try {
 
     return {hipFileSuccess, hipSuccess};
 }
-catch (const ReservedStreamPriority &) {
-    return {.err = hipFileAsyncNotSupported, .hip_drv_err = hipSuccess};
-}
 catch (const AsyncHostBufferNotSupported &) {
     return {.err = hipFileAsyncNotSupported, .hip_drv_err = hipSuccess};
 }

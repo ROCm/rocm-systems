@@ -25,6 +25,7 @@ set(HIPFILE_SOURCES
     hipfile-stats.cpp
     io.cpp
     mountinfo.cpp
+    rocr.cpp
     state.cpp
     stats.cpp
     stream.cpp
@@ -42,6 +43,9 @@ hipfile_add_libraries(
     INCLS    ${HIPFILE_AMD_SOURCE_PATH}
     SYSINCLS ${HIPFILE_THIRD_PARTY_PATH}
 )
+
+# The fallback backend copies with ROCr directly, not only through HIP.
+target_link_libraries(hipfile PRIVATE hsa-runtime64::hsa-runtime64)
 
 # There are some warnings that appear while compiling thread-pool.cpp due
 # to inlining from Taskflow, so we see these warnings even with third-party

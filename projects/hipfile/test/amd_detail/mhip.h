@@ -27,15 +27,7 @@ struct MHip : Hip {
     MOCK_METHOD(hipPointerAttribute_t, hipPointerGetAttributes, (const void *ptr), (const override));
     MOCK_METHOD(void, hipMemcpy, (void *dst, const void *src, size_t sizeBytes, hipMemcpyKind kind),
                 (const, override));
-    MOCK_METHOD(void, hipMemcpyWithStream,
-                (void *dst, const void *src, size_t sizeBytes, hipMemcpyKind kind, hipStream_t stream),
-                (const, override));
     MOCK_METHOD(void, hipStreamSynchronize, (hipStream_t stream), (const, override));
-    MOCK_METHOD(hipStream_t, hipStreamCreateWithPriority, (unsigned int flags, int priority),
-                (const, override));
-    MOCK_METHOD(HipStreamPriorityRange, hipDeviceGetStreamPriorityRange, (), (const, override));
-    MOCK_METHOD(int, hipStreamGetPriority, (hipStream_t stream), (const, override));
-    MOCK_METHOD(void, hipStreamDestroy, (hipStream_t stream), (const, override));
     MOCK_METHOD(void, hipStreamWaitValue64,
                 (hipStream_t stream, uint64_t *ptr, uint64_t value, unsigned int flags, uint64_t mask),
                 (const, override));
@@ -70,12 +62,7 @@ struct MHip : Hip {
     {
         MHIP_PASSTHROUGH(hipPointerGetAttributes);
         MHIP_PASSTHROUGH(hipMemcpy);
-        MHIP_PASSTHROUGH(hipMemcpyWithStream);
         MHIP_PASSTHROUGH(hipStreamSynchronize);
-        MHIP_PASSTHROUGH(hipStreamCreateWithPriority);
-        MHIP_PASSTHROUGH(hipDeviceGetStreamPriorityRange);
-        MHIP_PASSTHROUGH(hipStreamGetPriority);
-        MHIP_PASSTHROUGH(hipStreamDestroy);
         MHIP_PASSTHROUGH(hipStreamWaitValue64);
         MHIP_PASSTHROUGH(hipExtMallocWithFlags);
         MHIP_PASSTHROUGH(hipFree);

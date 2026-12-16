@@ -19,18 +19,18 @@
 #include "mfile.h"
 #include "mhip.h"
 #include "mmountinfo.h"
+#include "mrocr.h"
 #include "mstats.h"
 #include "msys.h"
+#include "rocr.h"
 #include "state.h"
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cassert>
 #include <cerrno>
 #include <climits>
 #include <cstdint>
-#include <future>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
@@ -39,8 +39,8 @@
 #include <stdexcept>
 #include <string>
 #include <sys/mman.h>
+#include <syslog.h>
 #include <system_error>
-#include <thread>
 #include <sys/types.h>
 #include <vector>
 
@@ -52,18 +52,13 @@ using namespace std;
 // warnings
 HIPFILE_WARN_NO_GLOBAL_CTOR_OFF
 
+// Any nonzero hsa_status_t
+static constexpr int rocr_error{1};
+
 static void
-expect_bounce_stream_pool(MHip &mhip, MConfiguration &mcfg)
+expect_caller_on_device_zero(MHip &mhip)
 {
     EXPECT_CALL(mhip, hipGetDevice).Times(AnyNumber()).WillRepeatedly(Return(0));
-    EXPECT_CALL(mhip, hipDeviceGetStreamPriorityRange)
-        .Times(AnyNumber())
-        .WillRepeatedly(Return(HipStreamPriorityRange{1, -1}));
-    EXPECT_CALL(mhip, hipStreamCreateWithPriority)
-        .Times(AnyNumber())
-        .WillRepeatedly(Return(reinterpret_cast<hipStream_t>(0x1234)));
-    EXPECT_CALL(mhip, hipStreamDestroy).Times(AnyNumber());
-    EXPECT_CALL(mcfg, deviceStreamPoolSize()).WillRepeatedly(Return(32));
 }
 
 static void
@@ -91,6 +86,7 @@ struct FallbackIo : public HipFileOpened {
     void                *nonnull_ptr{reinterpret_cast<void *>(0x1)};
 
     StrictMock<MHip>             mhip;
+    StrictMock<MRocr>            mrocr;
     StrictMock<MSys>             msys;
     StrictMock<MLibMountHelper>  mlibmounthelper;
     StrictMock<MConfiguration>   mcfg{};
@@ -98,7 +94,7 @@ struct FallbackIo : public HipFileOpened {
 
     FallbackIo() : buffer_data(1024 * 1024)
     {
-        expect_bounce_stream_pool(mhip, mcfg);
+        expect_caller_on_device_zero(mhip);
 
         expect_buffer_registration(mhip, mcfg, hipMemoryTypeDevice);
         Context<DriverState>::get()->registerBuffer(buffer_data.data(), buffer_data.size(), 0);
@@ -114,14 +110,10 @@ struct FallbackIo : public HipFileOpened {
         file.reset();
     }
 
-    hipError_t fake_hipMemcpy(void *dst, const void *src, size_t count, hipMemcpyKind kind,
-                              hipStream_t stream)
+    void fake_copy(void *dst, const void *src, size_t count)
     {
-        (void)kind;
-        (void)stream;
         std::ranges::copy(spanFromPointer(static_cast<const uint8_t *>(src), count),
                           spanFromPointer(static_cast<uint8_t *>(dst), count).begin());
-        return hipSuccess;
     }
 };
 
@@ -164,6 +156,7 @@ struct FallbackParam : ::testing::TestWithParam<IoType> {
     shared_ptr<IFile>   file{};
 
     StrictMock<MHip>             mhip{};
+    StrictMock<MRocr>            mrocr{};
     StrictMock<MSys>             msys{};
     StrictMock<MLibMountHelper>  mlibmounthelper{};
     StrictMock<MConfiguration>   mcfg{};
@@ -174,7 +167,7 @@ struct FallbackParam : ::testing::TestWithParam<IoType> {
     {
         assert(hipFileDriverOpen() == HIPFILE_SUCCESS);
 
-        expect_bounce_stream_pool(mhip, mcfg);
+        expect_caller_on_device_zero(mhip);
 
         expect_buffer_registration(mhip, mcfg, hipMemoryTypeDevice);
         void *buf{reinterpret_cast<void *>(0xFEFEFEFE)};
@@ -257,12 +250,10 @@ TEST_P(FallbackParam, FallbackIoTruncatesSizeToMAX_RW_COUNT)
                 .WillRepeatedly(testing::Invoke([](int, void *, size_t count, hoff_t) -> ssize_t {
                     return static_cast<ssize_t>(count);
                 }));
-            EXPECT_CALL(mhip, hipMemcpyWithStream).WillRepeatedly(testing::Return());
-            EXPECT_CALL(mhip, hipStreamSynchronize).WillRepeatedly(testing::Return());
+            EXPECT_CALL(mrocr, hsa_memory_copy).WillRepeatedly(testing::Return());
             break;
         case IoType::Write:
-            EXPECT_CALL(mhip, hipMemcpyWithStream).WillRepeatedly(testing::Return());
-            EXPECT_CALL(mhip, hipStreamSynchronize).WillRepeatedly(testing::Return());
+            EXPECT_CALL(mrocr, hsa_memory_copy).WillRepeatedly(testing::Return());
             EXPECT_CALL(msys, pwrite)
                 .WillRepeatedly(testing::Invoke([](int, void *, size_t count, hoff_t) -> ssize_t {
                     return static_cast<ssize_t>(count);
@@ -299,8 +290,7 @@ TEST_P(FallbackParam, FallbackIoAllocatesChunkSizedHostBounceBuffer)
             EXPECT_CALL(msys, pread).WillOnce(testing::Return(0));
             break;
         case IoType::Write:
-            EXPECT_CALL(mhip, hipMemcpyWithStream);
-            EXPECT_CALL(mhip, hipStreamSynchronize);
+            EXPECT_CALL(mrocr, hsa_memory_copy);
             EXPECT_CALL(msys, pwrite).WillOnce(testing::Return(0));
             EXPECT_CALL(msys, fdatasync);
             break;
@@ -342,9 +332,7 @@ struct FallbackWrite : public FallbackIo {
     {
         EXPECT_CALL(mcfg, fallback()).WillOnce(testing::Return(true));
         EXPECT_CALL(msys, mmap).WillOnce(testing::Invoke(::mmap));
-        EXPECT_CALL(mhip, hipMemcpyWithStream)
-            .WillRepeatedly(testing::Invoke(this, &FallbackWrite::fake_hipMemcpy));
-        EXPECT_CALL(mhip, hipStreamSynchronize).WillRepeatedly(testing::Return());
+        EXPECT_CALL(mrocr, hsa_memory_copy).WillRepeatedly(testing::Invoke(this, &FallbackWrite::fake_copy));
         EXPECT_CALL(msys, pwrite).WillRepeatedly(testing::Invoke(this, &FallbackWrite::fake_pwrite));
         EXPECT_CALL(msys, munmap).WillOnce(testing::Invoke(::munmap));
         EXPECT_CALL(msys, fdatasync).Times(AnyNumber());
@@ -373,8 +361,7 @@ TEST_F(FallbackWrite, FallbackWriteThrowsOnPwriteException)
 {
     EXPECT_CALL(mcfg, fallback()).WillOnce(testing::Return(true));
     EXPECT_CALL(msys, mmap).WillOnce(testing::Invoke(::mmap));
-    EXPECT_CALL(mhip, hipMemcpyWithStream);
-    EXPECT_CALL(mhip, hipStreamSynchronize);
+    EXPECT_CALL(mrocr, hsa_memory_copy);
     EXPECT_CALL(msys, pwrite).WillOnce(testing::Throw(std::system_error(EIO, std::generic_category())));
     EXPECT_CALL(msys, munmap).WillOnce(testing::Invoke(::munmap));
     EXPECT_CALL(mstats, error).Times(1);
@@ -382,27 +369,16 @@ TEST_F(FallbackWrite, FallbackWriteThrowsOnPwriteException)
     ASSERT_THROW(Fallback().io(IoType::Write, file, buffer, buffer->getLength(), 0, 0), std::system_error);
 }
 
-TEST_F(FallbackWrite, FallbackWriteThrowsOnHipmemcpyFailure)
+TEST_F(FallbackWrite, FallbackWriteThrowsOnDeviceCopyFailure)
 {
     EXPECT_CALL(mcfg, fallback()).WillOnce(testing::Return(true));
     EXPECT_CALL(msys, mmap).WillOnce(testing::Invoke(::mmap));
-    EXPECT_CALL(mhip, hipMemcpyWithStream).WillOnce(testing::Throw(Hip::RuntimeError(hipErrorUnknown)));
+    EXPECT_CALL(mrocr, hsa_memory_copy).WillOnce(testing::Throw(Rocr::RuntimeError(rocr_error)));
+    EXPECT_CALL(msys, syslog(LOG_ERR, testing::_));
     EXPECT_CALL(msys, munmap).WillOnce(testing::Invoke(::munmap));
     EXPECT_CALL(mstats, error).Times(1);
 
-    ASSERT_THROW(Fallback().io(IoType::Write, file, buffer, buffer->getLength(), 0, 0), Hip::RuntimeError);
-}
-
-TEST_F(FallbackWrite, FallbackWriteThrowsOnHipStreamSynchronizeError)
-{
-    EXPECT_CALL(mcfg, fallback()).WillOnce(testing::Return(true));
-    EXPECT_CALL(msys, mmap).WillOnce(testing::Invoke(::mmap));
-    EXPECT_CALL(mhip, hipMemcpyWithStream);
-    EXPECT_CALL(mhip, hipStreamSynchronize).WillOnce(testing::Throw(Hip::RuntimeError(hipErrorUnknown)));
-    EXPECT_CALL(msys, munmap).WillOnce(testing::Invoke(::munmap));
-    EXPECT_CALL(mstats, error).Times(1);
-
-    ASSERT_THROW(Fallback().io(IoType::Write, file, buffer, buffer->getLength(), 0, 0), Hip::RuntimeError);
+    ASSERT_THROW(Fallback().io(IoType::Write, file, buffer, buffer->getLength(), 0, 0), Rocr::RuntimeError);
 }
 
 TEST_F(FallbackWrite, FallbackWriteToEmptyFile)
@@ -493,26 +469,39 @@ TEST_F(FallbackWrite, FallbackWriteAppendNonEmptySmallFile)
     ASSERT_TRUE(file_contains_expected_data(file_offset, 0, size));
 }
 
-TEST_F(FallbackWrite, WriteCopiesAndSynchronizesOnPooledStream)
+// Each chunk is one copy from its part of the device buffer into the bounce buffer.
+TEST_F(FallbackWrite, WriteCopiesEachChunkFromTheDeviceBuffer)
 {
-    size_t size{4096};
-    auto   stream = reinterpret_cast<hipStream_t>(0xBEEF);
+    const size_t chunk_size{4096};
+    const size_t size{2 * chunk_size};
+    const hoff_t buffer_offset{1024};
     randomize_device_buffer();
 
-    EXPECT_CALL(mhip, hipStreamCreateWithPriority(hipStreamNonBlocking, testing::_))
-        .WillRepeatedly(testing::Return(stream));
+    void *bounce{nullptr};
     EXPECT_CALL(mcfg, fallback()).WillOnce(testing::Return(true));
-    EXPECT_CALL(msys, mmap).WillOnce(testing::Invoke(::mmap));
-    EXPECT_CALL(mhip, hipMemcpyWithStream(testing::_, testing::_, testing::_, hipMemcpyDeviceToHost, stream))
-        .WillRepeatedly(testing::Invoke(this, &FallbackWrite::fake_hipMemcpy));
-    EXPECT_CALL(mhip, hipStreamSynchronize(stream)).WillRepeatedly(testing::Return());
+    EXPECT_CALL(msys, mmap)
+        .WillOnce(testing::Invoke([&](void *addr, size_t length, int prot, int flags, int fd, off_t offset) {
+            bounce = ::mmap(addr, length, prot, flags, fd, offset);
+            return bounce;
+        }));
+    const std::span device{buffer_data};
+    {
+        InSequence chunks;
+        EXPECT_CALL(mrocr, hsa_memory_copy(testing::_, device.subspan(1024).data(), chunk_size))
+            .WillOnce(testing::Invoke(this, &FallbackWrite::fake_copy));
+        EXPECT_CALL(mrocr, hsa_memory_copy(testing::_, device.subspan(1024 + chunk_size).data(), chunk_size))
+            .WillOnce(testing::Invoke([&](void *dst, const void *src, size_t count) {
+                EXPECT_EQ(bounce, dst);
+                fake_copy(dst, src, count);
+            }));
+    }
     EXPECT_CALL(msys, pwrite).WillRepeatedly(testing::Invoke(this, &FallbackWrite::fake_pwrite));
     EXPECT_CALL(msys, munmap).WillOnce(testing::Invoke(::munmap));
     EXPECT_CALL(msys, fdatasync).Times(AnyNumber());
     EXPECT_CALL(mstats, addIo).Times(1);
 
-    ASSERT_EQ(size, Fallback().io(IoType::Write, file, buffer, size, 0, 0, size));
-    ASSERT_TRUE(file_contains_expected_data(0, 0, size));
+    ASSERT_EQ(size, Fallback().io(IoType::Write, file, buffer, size, 0, buffer_offset, chunk_size));
+    ASSERT_TRUE(file_contains_expected_data(0, buffer_offset, size));
 }
 
 struct FallbackRead : public FallbackIo {
@@ -567,9 +556,7 @@ struct FallbackRead : public FallbackIo {
         EXPECT_CALL(mcfg, fallback()).WillOnce(testing::Return(true));
         EXPECT_CALL(msys, mmap).WillOnce(testing::Invoke(::mmap));
         EXPECT_CALL(msys, pread).WillRepeatedly(testing::Invoke(this, &FallbackRead::fake_pread));
-        EXPECT_CALL(mhip, hipMemcpyWithStream)
-            .WillRepeatedly(testing::Invoke(this, &FallbackRead::fake_hipMemcpy));
-        EXPECT_CALL(mhip, hipStreamSynchronize).WillRepeatedly(testing::Return());
+        EXPECT_CALL(mrocr, hsa_memory_copy).WillRepeatedly(testing::Invoke(this, &FallbackRead::fake_copy));
         EXPECT_CALL(msys, munmap).WillOnce(testing::Invoke(::munmap));
         EXPECT_CALL(mstats, addIo).Times(1);
     }
@@ -608,7 +595,7 @@ TEST_F(FallbackRead, FallbackReadThrowsOnPreadException)
     ASSERT_THROW(Fallback().io(IoType::Read, file, buffer, 4096, 0, 0), std::system_error);
 }
 
-TEST_F(FallbackRead, FallbackReadThrowsOnHipmemcpyFailure)
+TEST_F(FallbackRead, FallbackReadThrowsOnDeviceCopyFailure)
 {
     size_t file_length{buffer->getLength()};
     init_file(file_length);
@@ -616,11 +603,12 @@ TEST_F(FallbackRead, FallbackReadThrowsOnHipmemcpyFailure)
     EXPECT_CALL(mcfg, fallback()).WillOnce(testing::Return(true));
     EXPECT_CALL(msys, mmap).WillOnce(testing::Invoke(::mmap));
     EXPECT_CALL(msys, pread).WillRepeatedly(testing::Invoke(this, &FallbackRead::fake_pread));
-    EXPECT_CALL(mhip, hipMemcpyWithStream).WillOnce(testing::Throw(Hip::RuntimeError(hipErrorUnknown)));
+    EXPECT_CALL(mrocr, hsa_memory_copy).WillOnce(testing::Throw(Rocr::RuntimeError(rocr_error)));
+    EXPECT_CALL(msys, syslog(LOG_ERR, testing::_));
     EXPECT_CALL(msys, munmap).WillOnce(testing::Invoke(::munmap));
     EXPECT_CALL(mstats, error).Times(1);
 
-    ASSERT_THROW(Fallback().io(IoType::Read, file, buffer, file_length, 0, 0), Hip::RuntimeError);
+    ASSERT_THROW(Fallback().io(IoType::Read, file, buffer, file_length, 0, 0), Rocr::RuntimeError);
 }
 
 TEST_F(FallbackRead, FallbackReadHandlesEmptyFile)
@@ -651,9 +639,7 @@ TEST_F(FallbackRead, FallbackReadHandlesShortPreads)
         .WillRepeatedly(testing::Invoke([this](int fd, void *buf, size_t count, hoff_t offset) -> ssize_t {
             return this->fake_pread(fd, buf, count, offset);
         }));
-    EXPECT_CALL(mhip, hipMemcpyWithStream)
-        .WillRepeatedly(testing::Invoke(this, &FallbackRead::fake_hipMemcpy));
-    EXPECT_CALL(mhip, hipStreamSynchronize).WillRepeatedly(testing::Return());
+    EXPECT_CALL(mrocr, hsa_memory_copy).WillRepeatedly(testing::Invoke(this, &FallbackRead::fake_copy));
     EXPECT_CALL(msys, munmap).WillOnce(testing::Invoke(::munmap));
     EXPECT_CALL(mstats, addIo).Times(1);
     ASSERT_EQ(file_length, Fallback().io(IoType::Read, file, buffer, buffer->getLength(), 0, 0));
@@ -672,9 +658,7 @@ TEST_F(FallbackRead, FallbackReadHandlesInterruptedPread)
         .WillRepeatedly(testing::Invoke([this](int fd, void *buf, size_t count, hoff_t offset) -> ssize_t {
             return this->fake_pread(fd, buf, count, offset);
         }));
-    EXPECT_CALL(mhip, hipMemcpyWithStream)
-        .WillRepeatedly(testing::Invoke(this, &FallbackRead::fake_hipMemcpy));
-    EXPECT_CALL(mhip, hipStreamSynchronize).WillRepeatedly(testing::Return());
+    EXPECT_CALL(mrocr, hsa_memory_copy).WillRepeatedly(testing::Invoke(this, &FallbackRead::fake_copy));
     EXPECT_CALL(msys, munmap).WillOnce(testing::Invoke(::munmap));
     EXPECT_CALL(mstats, addIo).Times(1);
     ASSERT_EQ(file_length, Fallback().io(IoType::Read, file, buffer, buffer->getLength(), 0, 0));
@@ -827,72 +811,40 @@ TEST_F(FallbackRead, FallbackReadWithNonZeroBufferOffsetAndFileOffset)
     ASSERT_TRUE(device_buffer_contains_expected_data(file_offset, buffer_offset, read_size));
 }
 
-TEST_F(FallbackRead, ReadCopiesAndSynchronizesOnPooledStream)
+// Each chunk is one copy from the bounce buffer into its part of the device buffer, of only the bytes
+// that were read.
+TEST_F(FallbackRead, ReadCopiesEachChunkIntoTheDeviceBuffer)
 {
-    size_t file_length{buffer->getLength()};
+    const size_t chunk_size{4096};
+    const size_t file_length{chunk_size + 1000};
+    const hoff_t buffer_offset{1024};
     init_file(file_length);
-    auto stream = reinterpret_cast<hipStream_t>(0xBEEF);
 
-    EXPECT_CALL(mhip, hipStreamCreateWithPriority(hipStreamNonBlocking, testing::_))
-        .WillRepeatedly(testing::Return(stream));
+    void *bounce{nullptr};
     EXPECT_CALL(mcfg, fallback()).WillOnce(testing::Return(true));
-    EXPECT_CALL(msys, mmap).WillOnce(testing::Invoke(::mmap));
+    EXPECT_CALL(msys, mmap)
+        .WillOnce(testing::Invoke([&](void *addr, size_t length, int prot, int flags, int fd, off_t offset) {
+            bounce = ::mmap(addr, length, prot, flags, fd, offset);
+            return bounce;
+        }));
     EXPECT_CALL(msys, pread).WillRepeatedly(testing::Invoke(this, &FallbackRead::fake_pread));
-    EXPECT_CALL(mhip, hipMemcpyWithStream(testing::_, testing::_, testing::_, hipMemcpyHostToDevice, stream))
-        .WillRepeatedly(testing::Invoke(this, &FallbackRead::fake_hipMemcpy));
-    EXPECT_CALL(mhip, hipStreamSynchronize(stream)).WillRepeatedly(testing::Return());
+    const std::span device{buffer_data};
+    {
+        InSequence chunks;
+        EXPECT_CALL(mrocr, hsa_memory_copy(device.subspan(1024).data(), testing::_, chunk_size))
+            .WillOnce(testing::Invoke(this, &FallbackRead::fake_copy));
+        EXPECT_CALL(mrocr, hsa_memory_copy(device.subspan(1024 + chunk_size).data(), testing::_, 1000))
+            .WillOnce(testing::Invoke([&](void *dst, const void *src, size_t count) {
+                EXPECT_EQ(bounce, src);
+                fake_copy(dst, src, count);
+            }));
+    }
     EXPECT_CALL(msys, munmap).WillOnce(testing::Invoke(::munmap));
     EXPECT_CALL(mstats, addIo).Times(1);
 
-    ASSERT_EQ(file_length, Fallback().io(IoType::Read, file, buffer, buffer->getLength(), 0, 0));
-    ASSERT_TRUE(device_buffer_contains_expected_data(0, 0, file_length));
-}
-
-TEST_F(FallbackRead, PooledStreamSurvivesDriverTeardownDuringInFlightRead)
-{
-    size_t io_size{4096};
-    auto   stream = reinterpret_cast<hipStream_t>(0xBEEF);
-
-    std::atomic<bool>  stream_live{false};
-    std::promise<void> pread_entered;
-    std::promise<void> resume_pread;
-    auto               pread_entered_fut = pread_entered.get_future();
-    auto               resume_pread_fut  = resume_pread.get_future();
-
-    EXPECT_CALL(mhip, hipStreamCreateWithPriority(hipStreamNonBlocking, testing::_))
-        .WillRepeatedly(testing::InvokeWithoutArgs([&]() -> hipStream_t {
-            stream_live = true;
-            return stream;
-        }));
-    EXPECT_CALL(mhip, hipStreamDestroy).WillRepeatedly(testing::Invoke([&](hipStream_t) {
-        stream_live = false;
-    }));
-    EXPECT_CALL(mcfg, fallback()).WillRepeatedly(testing::Return(true));
-    EXPECT_CALL(msys, mmap).WillOnce(testing::Invoke(::mmap));
-    EXPECT_CALL(msys, pread).WillOnce(testing::Invoke([&](int, void *, size_t count, hoff_t) -> ssize_t {
-        pread_entered.set_value();
-        resume_pread_fut.wait();
-        return static_cast<ssize_t>(count);
-    }));
-    EXPECT_CALL(mhip, hipMemcpyWithStream)
-        .WillOnce(testing::Invoke([&](void *, const void *, size_t, hipMemcpyKind, hipStream_t) {
-            EXPECT_TRUE(stream_live.load());
-        }));
-    EXPECT_CALL(mhip, hipStreamSynchronize).WillRepeatedly(testing::Return());
-    EXPECT_CALL(msys, munmap).WillOnce(testing::Invoke(::munmap));
-    EXPECT_CALL(mstats, addIo).Times(1);
-
-    Fallback    fallback;
-    ssize_t     result{0};
-    std::thread io_thread([&] { result = fallback.io(IoType::Read, file, buffer, io_size, 0, 0, io_size); });
-
-    pread_entered_fut.wait();
-    fallback.driver_state_teardown();
-    resume_pread.set_value();
-    io_thread.join();
-
-    EXPECT_EQ(static_cast<ssize_t>(io_size), result);
-    EXPECT_FALSE(stream_live.load());
+    ASSERT_EQ(file_length,
+              Fallback().io(IoType::Read, file, buffer, 2 * chunk_size, 0, buffer_offset, chunk_size));
+    ASSERT_TRUE(device_buffer_contains_expected_data(0, buffer_offset, file_length));
 }
 
 // Exercises the device-switch scope guard in _io_impl: when the buffer's GPU differs from the
@@ -939,10 +891,9 @@ TEST_F(FallbackDeviceSwitch, WriteSwitchesToBufferDeviceBeforeCopyAndRestoresAft
 
     EXPECT_CALL(mcfg, fallback()).WillOnce(testing::Return(true));
     EXPECT_CALL(msys, mmap).WillOnce(testing::Invoke(::mmap));
-    EXPECT_CALL(mhip, hipMemcpyWithStream).WillOnce(testing::InvokeWithoutArgs([this] {
+    EXPECT_CALL(mrocr, hsa_memory_copy).WillOnce(testing::InvokeWithoutArgs([this] {
         EXPECT_EQ(kBufferDevice, current_device);
     }));
-    EXPECT_CALL(mhip, hipStreamSynchronize);
     EXPECT_CALL(msys, pwrite).WillOnce(testing::Return(static_cast<ssize_t>(kIoSize)));
     EXPECT_CALL(msys, fdatasync).Times(AnyNumber());
     EXPECT_CALL(msys, munmap).WillOnce(testing::Invoke(::munmap));
@@ -960,10 +911,9 @@ TEST_F(FallbackDeviceSwitch, ReadSwitchesToBufferDeviceBeforeCopyAndRestoresAfte
     EXPECT_CALL(mcfg, fallback()).WillOnce(testing::Return(true));
     EXPECT_CALL(msys, mmap).WillOnce(testing::Invoke(::mmap));
     EXPECT_CALL(msys, pread).WillOnce(testing::Return(static_cast<ssize_t>(kIoSize)));
-    EXPECT_CALL(mhip, hipMemcpyWithStream).WillOnce(testing::InvokeWithoutArgs([this] {
+    EXPECT_CALL(mrocr, hsa_memory_copy).WillOnce(testing::InvokeWithoutArgs([this] {
         EXPECT_EQ(kBufferDevice, current_device);
     }));
-    EXPECT_CALL(mhip, hipStreamSynchronize);
     EXPECT_CALL(msys, munmap).WillOnce(testing::Invoke(::munmap));
     EXPECT_CALL(mstats, addIo).Times(1);
 
@@ -978,16 +928,17 @@ TEST_F(FallbackDeviceSwitch, RestoresCallerDeviceWhenCopyThrows)
 
     EXPECT_CALL(mcfg, fallback()).WillOnce(testing::Return(true));
     EXPECT_CALL(msys, mmap).WillOnce(testing::Invoke(::mmap));
-    EXPECT_CALL(mhip, hipMemcpyWithStream).WillOnce(testing::InvokeWithoutArgs([this] {
+    EXPECT_CALL(mrocr, hsa_memory_copy).WillOnce(testing::InvokeWithoutArgs([this] {
         EXPECT_EQ(kBufferDevice, current_device);
-        throw Hip::RuntimeError(hipErrorUnknown);
+        throw Rocr::RuntimeError(rocr_error);
     }));
+    EXPECT_CALL(msys, syslog(LOG_ERR, testing::_));
     EXPECT_CALL(msys, munmap).WillOnce(testing::Invoke(::munmap));
     EXPECT_CALL(mstats, error).Times(1);
 
     Fallback fallback;
     ASSERT_THROW(fallback.io(IoType::Write, file, other_device_buffer, kIoSize, 0, 0, kIoSize),
-                 Hip::RuntimeError);
+                 Rocr::RuntimeError);
     EXPECT_EQ(kCallerDevice, current_device);
 }
 
@@ -997,172 +948,13 @@ TEST_F(FallbackDeviceSwitch, DoesNotSwitchWhenBufferIsOnCallerDevice)
     // the guard must not call hipSetDevice at all. StrictMock<MHip> fails if it does.
     EXPECT_CALL(mcfg, fallback()).WillOnce(testing::Return(true));
     EXPECT_CALL(msys, mmap).WillOnce(testing::Invoke(::mmap));
-    EXPECT_CALL(mhip, hipMemcpyWithStream);
-    EXPECT_CALL(mhip, hipStreamSynchronize);
+    EXPECT_CALL(mrocr, hsa_memory_copy);
     EXPECT_CALL(msys, pwrite).WillOnce(testing::Return(static_cast<ssize_t>(kIoSize)));
     EXPECT_CALL(msys, fdatasync).Times(AnyNumber());
     EXPECT_CALL(msys, munmap).WillOnce(testing::Invoke(::munmap));
     EXPECT_CALL(mstats, addIo).Times(1);
 
     ASSERT_EQ(kIoSize, Fallback().io(IoType::Write, file, buffer, kIoSize, 0, 0, kIoSize));
-}
-
-struct BounceStreamPoolTest : public testing::Test {
-    StrictMock<MHip>           mhip{};
-    StrictMock<MSys>           msys{};
-    StrictMock<MConfiguration> mcfg{};
-
-    int       current_device{0};
-    uintptr_t next_handle{0x1000};
-    size_t    pool_size{4};
-
-    BounceStreamPoolTest()
-    {
-        expect_device_query(mhip, current_device);
-        expect_device_updates(mhip, current_device);
-        EXPECT_CALL(mhip, hipDeviceGetStreamPriorityRange)
-            .Times(AnyNumber())
-            .WillRepeatedly(testing::Return(HipStreamPriorityRange{1, -1}));
-        EXPECT_CALL(mhip, hipStreamDestroy).Times(AnyNumber());
-        EXPECT_CALL(mcfg, deviceStreamPoolSize()).WillRepeatedly(testing::Return(pool_size));
-    }
-
-    hipStream_t make_handle()
-    {
-        return reinterpret_cast<hipStream_t>(next_handle++);
-    }
-};
-
-TEST_F(BounceStreamPoolTest, LazilyCreatesNonBlockingStreamOnFirstUse)
-{
-    auto handle = reinterpret_cast<hipStream_t>(0x1234);
-    EXPECT_CALL(mhip, hipStreamCreateWithPriority(hipStreamNonBlocking, testing::_))
-        .WillOnce(testing::Return(handle));
-
-    BounceStreamPool pool;
-    EXPECT_EQ(handle, pool.getStream(0)->stream);
-}
-
-TEST_F(BounceStreamPoolTest, CreatesStreamsAtGreatestPriority)
-{
-    EXPECT_CALL(mhip, hipDeviceGetStreamPriorityRange)
-        .WillOnce(testing::Return(HipStreamPriorityRange{3, -7}));
-    EXPECT_CALL(mhip, hipStreamCreateWithPriority(hipStreamNonBlocking, -7))
-        .WillOnce(testing::Return(make_handle()));
-
-    BounceStreamPool pool;
-    pool.getStream(0);
-}
-
-TEST_F(BounceStreamPoolTest, CreatesOneStreamPerRingSlotOverAFullRotation)
-{
-    EXPECT_CALL(mhip, hipStreamCreateWithPriority(hipStreamNonBlocking, testing::_))
-        .Times(static_cast<int>(pool_size))
-        .WillRepeatedly(testing::InvokeWithoutArgs([this] { return make_handle(); }));
-
-    BounceStreamPool         pool;
-    std::vector<hipStream_t> streams;
-    std::vector<hipStream_t> expected;
-    for (size_t i = 0; i < pool_size; ++i) {
-        streams.push_back(pool.getStream(0)->stream);
-        expected.push_back(reinterpret_cast<hipStream_t>(0x1000 + i));
-    }
-
-    EXPECT_EQ(expected, streams);
-}
-
-TEST_F(BounceStreamPoolTest, ReusesStreamsInOrderAfterFullRotation)
-{
-    EXPECT_CALL(mhip, hipStreamCreateWithPriority(hipStreamNonBlocking, testing::_))
-        .Times(static_cast<int>(pool_size))
-        .WillRepeatedly(testing::InvokeWithoutArgs([this] { return make_handle(); }));
-
-    BounceStreamPool         pool;
-    std::vector<hipStream_t> first_pass;
-    std::vector<hipStream_t> second_pass;
-    for (size_t i = 0; i < pool_size; ++i) {
-        first_pass.push_back(pool.getStream(0)->stream);
-    }
-    for (size_t i = 0; i < pool_size; ++i) {
-        second_pass.push_back(pool.getStream(0)->stream);
-    }
-
-    EXPECT_EQ(first_pass, second_pass);
-}
-
-TEST_F(BounceStreamPoolTest, MaintainsSeparateRingsPerDevice)
-{
-    EXPECT_CALL(mhip, hipStreamCreateWithPriority(hipStreamNonBlocking, testing::_))
-        .WillRepeatedly(testing::InvokeWithoutArgs([this] { return make_handle(); }));
-
-    BounceStreamPool pool;
-
-    // Fill device 0's ring completely before touching device 1.
-    std::vector<hipStream_t> dev0_streams;
-    for (size_t i = 0; i < pool_size; ++i) {
-        dev0_streams.push_back(pool.getStream(0)->stream);
-    }
-
-    // Now fill device 1's ring; it must create its own new streams, not share
-    // device 0's.
-    std::vector<hipStream_t> dev1_streams;
-    for (size_t i = 0; i < pool_size; ++i) {
-        dev1_streams.push_back(pool.getStream(1)->stream);
-    }
-
-    for (auto s0 : dev0_streams) {
-        for (auto s1 : dev1_streams) {
-            EXPECT_NE(s0, s1);
-        }
-    }
-
-    // After wrapping, each device returns its own first stream, not the other
-    // device's.
-    EXPECT_EQ(dev0_streams[0], pool.getStream(0)->stream);
-    EXPECT_EQ(dev1_streams[0], pool.getStream(1)->stream);
-}
-
-TEST_F(BounceStreamPoolTest, CreatesStreamOnRequestedDeviceThenRestoresCaller)
-{
-    EXPECT_CALL(mhip, hipStreamCreateWithPriority(hipStreamNonBlocking, testing::_))
-        .WillOnce(testing::InvokeWithoutArgs([this] {
-            EXPECT_EQ(5, current_device);
-            return make_handle();
-        }));
-
-    BounceStreamPool pool;
-    pool.getStream(5);
-    EXPECT_EQ(0, current_device);
-}
-
-TEST_F(BounceStreamPoolTest, ClearDestroysOnlyCreatedStreamsThenResetsPool)
-{
-    std::vector<hipStream_t> created;
-    std::vector<hipStream_t> destroyed;
-
-    EXPECT_CALL(mhip, hipStreamCreateWithPriority(hipStreamNonBlocking, testing::_))
-        .WillRepeatedly(testing::InvokeWithoutArgs([&] {
-            auto stream = make_handle();
-            created.push_back(stream);
-            return stream;
-        }));
-    EXPECT_CALL(mhip, hipStreamDestroy).WillRepeatedly(testing::Invoke([&](hipStream_t stream) {
-        destroyed.push_back(stream);
-    }));
-
-    BounceStreamPool pool;
-    pool.getStream(0);
-    pool.getStream(0);
-    pool.getStream(0);
-    ASSERT_EQ(3u, created.size());
-
-    pool.clear();
-
-    EXPECT_EQ(created, destroyed);
-
-    created.clear();
-    pool.getStream(0);
-    EXPECT_EQ(1u, created.size());
 }
 
 HIPFILE_WARN_NO_GLOBAL_CTOR_ON

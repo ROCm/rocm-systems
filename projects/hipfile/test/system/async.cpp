@@ -801,26 +801,24 @@ INSTANTIATE_TEST_SUITE_P(HipAsyncUnregistered, HipAsyncUnregisteredStream, ::tes
                              return param_info.param.name;
                          });
 
-// The greatest priority is reserved for the fallback path's bounce streams.
-TEST_F(HipAsync, reservedPriorityStreamIsRejected)
+// hipFile once reserved the greatest priority for its fallback path. Streams at it work like any other.
+TEST_F(HipAsync, greatestPriorityStreamIsAccepted)
 {
     int least{};
     int greatest{};
     ASSERT_EQ(hipDeviceGetStreamPriorityRange(&least, &greatest), hipSuccess);
-    if (least == greatest) {
-        GTEST_SKIP() << "Device has a single stream priority";
-    }
     hipStream_t stream{};
     ASSERT_EQ(hipStreamCreateWithPriority(&stream, hipStreamNonBlocking, greatest), hipSuccess);
+    HipFileDataOps::zeroMemoryRegion(dev_ptr, 0, buffer_size);
 
-    EXPECT_EQ(hipFileStreamRegister(stream, 0), HipFileOpError(hipFileInvalidValue));
-    for (const auto &fn : asyncIOFns) {
-        EXPECT_EQ(
-            fn.function(fh, dev_ptr, &io_size, &file_offset, &buffer_offset, &bytes_transferred, stream),
-            HipFileOpError(hipFileAsyncNotSupported))
-            << fn.name;
-    }
-    EXPECT_EQ(hipFileStreamDeregister(stream), HipFileOpError(hipFileInvalidValue));
+    ASSERT_EQ(hipFileStreamRegister(stream, 0), HIPFILE_SUCCESS);
+    ASSERT_EQ(
+        hipFileReadAsync(fh, dev_ptr, &io_size, &file_offset, &buffer_offset, &bytes_transferred, stream),
+        HIPFILE_SUCCESS);
+    ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
+    EXPECT_EQ(bytes_transferred, io_size);
+    HipFileDataOps::assertFileAndMemoryRegionsMatch(dev_ptr, buffer_offset, tf.fd, file_offset, io_size);
+    ASSERT_EQ(hipFileStreamDeregister(stream), HIPFILE_SUCCESS);
     ASSERT_EQ(hipStreamDestroy(stream), hipSuccess);
 }
 

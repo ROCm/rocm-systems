@@ -140,12 +140,6 @@ struct HipFileConfiguration : public Test {
         EXPECT_CALL(msys, getenv(StrEq(hipFile::Environment::HOST)))
             .WillOnce(Return(const_cast<char *>(hipfile_host)));
     }
-
-    void expect_configuration_device_stream_pool_size(const char *hipfile_device_stream_pool_size)
-    {
-        EXPECT_CALL(msys, getenv(StrEq(hipFile::Environment::DEVICE_STREAM_POOL_SIZE)))
-            .WillOnce(Return(const_cast<char *>(hipfile_device_stream_pool_size)));
-    }
 };
 
 TEST_F(HipFileConfiguration, FastpathEnabledIfForceCompatModeEnvironmentVariableIsNotSet)
@@ -437,30 +431,6 @@ TEST_F(HipFileConfiguration, HostOverrideCanBeWrittenWhileRead)
     read_while_writing([&config] { return config.host(); },
                        [&config](bool enabled) { config.host(enabled); });
     ASSERT_FALSE(config.host());
-}
-
-TEST_F(HipFileConfiguration, DeviceStreamPoolSizeEnvironmentVariableIsNotSet)
-{
-    expect_configuration_device_stream_pool_size(nullptr);
-    ASSERT_EQ(4, Configuration().deviceStreamPoolSize());
-}
-
-TEST_F(HipFileConfiguration, DeviceStreamPoolSizeEnvironmentVariableIsInvalid)
-{
-    expect_configuration_device_stream_pool_size("not-a-number");
-    ASSERT_EQ(4, Configuration().deviceStreamPoolSize());
-}
-
-TEST_F(HipFileConfiguration, DeviceStreamPoolSizeEnvironmentVariableIsSet)
-{
-    expect_configuration_device_stream_pool_size("64");
-    ASSERT_EQ(64, Configuration().deviceStreamPoolSize());
-}
-
-TEST_F(HipFileConfiguration, DeviceStreamPoolSizeEnvironmentVariableIsZero)
-{
-    expect_configuration_device_stream_pool_size("0");
-    ASSERT_EQ(4, Configuration().deviceStreamPoolSize());
 }
 
 HIPFILE_WARN_NO_GLOBAL_CTOR_ON

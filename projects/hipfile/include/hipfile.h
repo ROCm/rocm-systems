@@ -908,9 +908,6 @@ void hipFileBatchIODestroy(hipFileBatchHandle_t batch_idp);
  * @note `hipStreamPerThread` and `hipStreamLegacy` are synchronous too. Async I/O on any other
  *       unregistered stream runs without registering it; registering a stream with
  *       `hipFileStreamRegister()` is optional and only improves performance.
- * @note hipFile reserves the device's greatest stream priority for its fallback
- *       I/O. A stream created at that priority returns `hipFileAsyncNotSupported`,
- *       unless the device has only one priority level.
  * @note `buffer_base` must be device memory. A buffer registered from host
  *       memory returns `hipFileAsyncNotSupported`; use `hipFileRead()` or
  *       `hipFileWrite()` for host buffers.
@@ -943,9 +940,6 @@ hipFileError_t hipFileReadAsync(hipFileHandle_t fh, void *buffer_base, size_t *s
  * @note `hipStreamPerThread` and `hipStreamLegacy` are synchronous too. Async I/O on any other
  *       unregistered stream runs without registering it; registering a stream with
  *       `hipFileStreamRegister()` is optional and only improves performance.
- * @note hipFile reserves the device's greatest stream priority for its fallback
- *       I/O. A stream created at that priority returns `hipFileAsyncNotSupported`,
- *       unless the device has only one priority level.
  * @note `buffer_base` must be device memory. A buffer registered from host
  *       memory returns `hipFileAsyncNotSupported`; use `hipFileRead()` or
  *       `hipFileWrite()` for host buffers.
@@ -968,9 +962,6 @@ hipFileError_t hipFileWriteAsync(hipFileHandle_t fh, void *buffer_base, size_t *
  *       unregistered stream runs without registering it, on a slower path.
  *       Registering the default stream (a NULL handle, `hipStreamPerThread`, or
  *       `hipStreamLegacy`) does nothing and returns success.
- * @note hipFile reserves the device's greatest stream priority for its fallback
- *       I/O. Registering a stream created at that priority returns
- *       `hipFileInvalidValue`, unless the device has only one priority level.
  *
  * @return \hipfile_error_return
  */

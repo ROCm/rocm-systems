@@ -29,12 +29,6 @@ struct HipMemAddressRange {
     size_t         size;
 };
 
-/// @brief Stream priority bounds; lower numbers are higher priorities
-struct HipStreamPriorityRange {
-    int least;
-    int greatest;
-};
-
 /// @brief Platform independent handle to an open file
 ///
 /// This definition must stay in sync with the one defined in
@@ -61,14 +55,8 @@ hipAmdFileWrite_t getHipAmdFileWritePtr();
 struct Hip {
     virtual ~Hip() = default;
     virtual hipPointerAttribute_t hipPointerGetAttributes(const void *ptr) const;
-    virtual void        hipMemcpy(void *dst, const void *src, size_t sizeBytes, hipMemcpyKind kind) const;
-    virtual void        hipMemcpyWithStream(void *dst, const void *src, size_t sizeBytes, hipMemcpyKind kind,
-                                            hipStream_t stream) const;
-    virtual void        hipStreamSynchronize(hipStream_t stream) const;
-    virtual hipStream_t hipStreamCreateWithPriority(unsigned int flags, int priority) const;
-    virtual HipStreamPriorityRange hipDeviceGetStreamPriorityRange() const;
-    virtual int                    hipStreamGetPriority(hipStream_t stream) const;
-    virtual void                   hipStreamDestroy(hipStream_t stream) const;
+    virtual void  hipMemcpy(void *dst, const void *src, size_t sizeBytes, hipMemcpyKind kind) const;
+    virtual void  hipStreamSynchronize(hipStream_t stream) const;
     virtual void  hipStreamWaitValue64(hipStream_t stream, uint64_t *ptr, uint64_t value, unsigned int flags,
                                        uint64_t mask) const;
     virtual void *hipExtMallocWithFlags(size_t size, unsigned int flags) const;

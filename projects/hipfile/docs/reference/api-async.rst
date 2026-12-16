@@ -68,15 +68,6 @@ call will hang until that stream unblocks.
 A stream you used for asynchronous I/O without registering it holds no hipFile
 state and needs no deregistration.
 
-hipFile reserves the device's greatest stream priority for the streams its
-fallback path copies data on. A stream at that priority could hold up those
-copies while it waits for a transfer, so hipFile rejects it:
-``hipFileStreamRegister()`` returns ``hipFileInvalidValue``, and
-``hipFileReadAsync()`` and ``hipFileWriteAsync()`` return
-``hipFileAsyncNotSupported``. Use a lower priority for streams you use for
-asynchronous I/O. A device with only one stream priority level has no reserved
-priority. See :ref:`hipfile-greatest-priority-streams` for a related case.
-
 Asynchronous I/O accepts only device memory. ``hipFileReadAsync()`` and
 ``hipFileWriteAsync()`` return ``hipFileAsyncNotSupported`` for a buffer
 registered from host memory; use the synchronous ``hipFileRead()`` and

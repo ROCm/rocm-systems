@@ -54,16 +54,6 @@ Stream::Stream(const hipStream_t _hip_stream, uint32_t flags, bool blocking_only
         return;
     }
 
-    // Fallback bounce copies run at the greatest priority; parking a stream there could queue them behind it.
-    {
-        DeviceGuard guard{device_id};
-        auto        priorities = Context<Hip>::get()->hipDeviceGetStreamPriorityRange();
-        if (priorities.least != priorities.greatest &&
-            Context<Hip>::get()->hipStreamGetPriority(hip_stream) == priorities.greatest) {
-            throw ReservedStreamPriority();
-        }
-    }
-
     // A transient (unregistered) stream always uses the blocking offload path, so it needs no signal
     // slot and keeps no persistent per-stream state.
     can_use_stream_wait_value =

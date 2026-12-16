@@ -10,17 +10,17 @@
 #include "device-guard.h"
 #include "fallback.h"
 #include "file.h"
-#include "hip.h"
 #include "hipfile.h"
 #include "io.h"
+#include "rocr.h"
 #include "stats.h"
 #include "sys.h"
-#include "stream.h"
 #include "util.h"
 
 #include <algorithm>
 #include <cerrno>
 #include <cstdint>
+#include <format>
 #include <hip/hip_runtime_api.h>
 #include <memory>
 #include <stdexcept>
@@ -35,60 +35,6 @@ using namespace hipFile;
 using std::min;
 using std::shared_ptr;
 using std::unique_ptr;
-
-BounceStream::BounceStream(int _device_id, hipStream_t _stream) : device_id{_device_id}, stream{_stream}
-{
-}
-
-BounceStream::~BounceStream()
-{
-    if (!stream) {
-        return;
-    }
-    try {
-        Context<Hip>::get()->hipStreamDestroy(stream);
-    }
-    catch (...) {
-        Context<Sys>::get()->syslog(LOG_CRIT, "Unable to destroy fallback bounce stream");
-    }
-}
-
-BounceStreamPool::~BounceStreamPool()
-{
-    clear();
-}
-
-void
-BounceStreamPool::clear()
-{
-    std::lock_guard<std::mutex> lock(mtx);
-    stream_rings.clear();
-}
-
-std::shared_ptr<BounceStream>
-BounceStreamPool::getStream(int device_id)
-{
-    std::lock_guard<std::mutex> lock(mtx);
-
-    auto [it, inserted] = stream_rings.try_emplace(device_id, StreamRing{});
-
-    auto &ring = it->second;
-
-    if (inserted || ring.streams.empty()) {
-        ring.streams.assign(Context<Configuration>::get()->deviceStreamPoolSize(), nullptr);
-    }
-    auto &slot   = ring.streams[ring.current];
-    ring.current = (ring.current + 1) % ring.streams.size();
-    if (!slot) {
-        DeviceGuard device_guard{device_id};
-        // HIP pools hardware queues per stream priority. A priority callers rarely use keeps bounce copies
-        // off queues where caller streams can be parked on stream waits or host functions.
-        auto priority = Context<Hip>::get()->hipDeviceGetStreamPriorityRange().greatest;
-        slot          = std::make_shared<BounceStream>(
-            device_id, Context<Hip>::get()->hipStreamCreateWithPriority(hipStreamNonBlocking, priority));
-    }
-    return slot;
-}
 
 int
 Fallback::score(const std::shared_ptr<IFile> &file, const std::shared_ptr<IBuffer> &buffer, size_t size,
@@ -139,8 +85,6 @@ Fallback::_io_impl(IoType type, std::shared_ptr<IFile> file, std::shared_ptr<IBu
                                              MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     auto deleter = [&](void *addr) { Context<Sys>::get()->munmap(addr, chunk_size); };
     unique_ptr<void, decltype(deleter)> bounce_buffer{ptr, deleter};
-    auto                                stream_holder = bounce_stream_pool.getStream(buffer->getGpuId());
-    hipStream_t                         stream        = stream_holder->stream;
 
     ssize_t total_io_bytes = 0;
     do {
@@ -156,16 +100,12 @@ Fallback::_io_impl(IoType type, std::shared_ptr<IFile> file, std::shared_ptr<IBu
                     io_bytes =
                         Context<Sys>::get()->pread(file->bufferedFd(), bounce_buffer.get(), count, offset);
                     if (io_bytes > 0) {
-                        Context<Hip>::get()->hipMemcpyWithStream(device_buffer_position, bounce_buffer.get(),
-                                                                 static_cast<size_t>(io_bytes),
-                                                                 hipMemcpyHostToDevice, stream);
-                        Context<Hip>::get()->hipStreamSynchronize(stream);
+                        Context<Rocr>::get()->hsa_memory_copy(device_buffer_position, bounce_buffer.get(),
+                                                              static_cast<size_t>(io_bytes));
                     }
                     break;
                 case IoType::Write:
-                    Context<Hip>::get()->hipMemcpyWithStream(bounce_buffer.get(), device_buffer_position,
-                                                             count, hipMemcpyDeviceToHost, stream);
-                    Context<Hip>::get()->hipStreamSynchronize(stream);
+                    Context<Rocr>::get()->hsa_memory_copy(bounce_buffer.get(), device_buffer_position, count);
                     io_bytes =
                         Context<Sys>::get()->pwrite(file->bufferedFd(), bounce_buffer.get(), count, offset);
                     Context<Sys>::get()->fdatasync(file->bufferedFd());
@@ -178,6 +118,14 @@ Fallback::_io_impl(IoType type, std::shared_ptr<IFile> file, std::shared_ptr<IBu
             if (e.code().value() == EINTR) {
                 continue;
             }
+            Context<StatsCollection>::get()->error(type, StatsBackend::Fallback, size, buffer->getGpuId());
+            throw;
+        }
+        catch (const Rocr::RuntimeError &e) {
+            Context<Sys>::get()->syslog(
+                LOG_ERR,
+                std::format("Fallback IO: copying to or from device memory failed with ROCr status {}",
+                            e.status));
             Context<StatsCollection>::get()->error(type, StatsBackend::Fallback, size, buffer->getGpuId());
             throw;
         }
@@ -195,10 +143,4 @@ Fallback::_io_impl(IoType type, std::shared_ptr<IFile> file, std::shared_ptr<IBu
     ioTracker.complete(static_cast<size_t>(total_io_bytes));
 
     return total_io_bytes;
-}
-
-void
-Fallback::driver_state_teardown()
-{
-    bounce_stream_pool.clear();
 }
