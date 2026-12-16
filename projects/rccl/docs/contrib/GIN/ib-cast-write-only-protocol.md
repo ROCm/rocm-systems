@@ -67,11 +67,7 @@ and WRITEs it with IMM. Target consumes `rxMailbox[readPos % N]` from the
 `RECV_RDMA_WITH_IMM` CQE (RC delivers IMM CQEs in QP order).
 
 Flow control is a published **readPos** (MVAPICH sender tail), not a credit
-count. Canonical paper: Jiuxing Liu et al., *High Performance RDMA-Based MPI
-Implementation over InfiniBand*, ICS 2003, §4.1 / §4.4
-([10.1145/782814.782855](https://dl.acm.org/doi/10.1145/782814.782855),
-[PDF](https://mvapich.cse.ohio-state.edu/static/media/publications/abstract/liuj-ics03.pdf)).
-They piggyback a credit *count*; we WRITE the tail itself.
+count. They piggyback a credit *count*; we WRITE the tail itself.
 
 - Origin `writePos` — next slot to fill.
 - Target `readPos` — next slot to consume; increment after handler **and**
