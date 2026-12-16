@@ -445,6 +445,7 @@ std::string GetAdjacentThunkLibraryPath(const std::string& library_name) {
       // Optional: a missing export leaves the pfn null (KfdDriver guards
       // each call) instead of failing the whole table load.
       HSAKMT_PFN(hsaKmtQueryDmaBufInfo) = (HSAKMT_DEF(hsaKmtQueryDmaBufInfo)*)rocr::os::GetExportAddress(thunk_handle, "hsaKmtQueryDmaBufInfo");
+      HSAKMT_PFN(hsaKmtHostAccessVramSupported) = (HSAKMT_DEF(hsaKmtHostAccessVramSupported)*)rocr::os::GetExportAddress(thunk_handle, "hsaKmtHostAccessVramSupported");
       HSAKMT_PFN(hsaKmtImportExternalSemaphore) = (HSAKMT_DEF(hsaKmtImportExternalSemaphore)*)rocr::os::GetExportAddress(thunk_handle, "hsaKmtImportExternalSemaphore");
       HSAKMT_PFN(hsaKmtDestroyExternalSemaphore) = (HSAKMT_DEF(hsaKmtDestroyExternalSemaphore)*)rocr::os::GetExportAddress(thunk_handle, "hsaKmtDestroyExternalSemaphore");
       HSAKMT_PFN(hsaKmtQueueSignalExternalSemaphore) = (HSAKMT_DEF(hsaKmtQueueSignalExternalSemaphore)*)rocr::os::GetExportAddress(thunk_handle, "hsaKmtQueueSignalExternalSemaphore");
@@ -620,6 +621,7 @@ LOAD_ERROR:
 #else
       HSAKMT_PFN(hsaKmtQueryDmaBufInfo) = (HSAKMT_DEF(hsaKmtQueryDmaBufInfo)*)(&hsaKmtQueryDmaBufInfo);
 #endif
+      HSAKMT_PFN(hsaKmtHostAccessVramSupported) = nullptr;
       HSAKMT_PFN(hsaKmtImportExternalSemaphore) = (HSAKMT_DEF(hsaKmtImportExternalSemaphore)*)(&hsaKmtImportExternalSemaphore);
       HSAKMT_PFN(hsaKmtDestroyExternalSemaphore) = (HSAKMT_DEF(hsaKmtDestroyExternalSemaphore)*)(&hsaKmtDestroyExternalSemaphore);
       HSAKMT_PFN(hsaKmtQueueSignalExternalSemaphore) = (HSAKMT_DEF(hsaKmtQueueSignalExternalSemaphore)*)(&hsaKmtQueueSignalExternalSemaphore);

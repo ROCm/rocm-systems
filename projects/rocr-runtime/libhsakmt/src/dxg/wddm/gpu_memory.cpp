@@ -7,6 +7,9 @@
 #include <sys/stat.h>
 #include <cinttypes>
 #include <cassert>
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
 #include "impl/wddm/gpu_memory.h"
 #include "impl/wddm/device.h"
 #include "util/utils.h"
@@ -116,6 +119,7 @@ GpuMemory::~GpuMemory() {
   // Release the Lock2 pin before tearing down the allocation handles, since
   // DestroyAllocation invalidates the handles Unlock2 needs.
   UnlockSystemMemory();
+  UnlockVramAtGpuAddress();
   // A peer view maps the owner's VA. The owner frees that reservation.
   if (owner_ == nullptr) {
     FreeGpuVirtualAddress(GpuAddress(), Size());
@@ -126,6 +130,7 @@ GpuMemory::~GpuMemory() {
 }
 
 ErrorCode GpuMemory::Init(const GpuMemoryCreateInfo &create_info) {
+  const bool host_access_vram = create_info.flags.host_access_vram == 1;
   desc_.domain = create_info.domain;
   desc_.adapter_luid = device_->GetLuid();
   desc_.client_size = create_info.size;
@@ -143,8 +148,9 @@ ErrorCode GpuMemory::Init(const GpuMemoryCreateInfo &create_info) {
   /* we can't tell the allocation is regular vmm or ipc mem at creation stage,
      they share same creation parameters, so forcing all vram allocations to
      sharable to support IPC mem */
+  // lockable vram can't be created shared
   if (create_info.flags.interprocess ||
-      desc_.domain == Wkmi::AllocDomain::kLocal)
+      ((desc_.domain == Wkmi::AllocDomain::kLocal) && !host_access_vram))
     desc_.flags.is_shared = true;
 
   desc_.flags.is_locked = create_info.flags.locked;
@@ -172,6 +178,7 @@ ErrorCode GpuMemory::Init(const GpuMemoryCreateInfo &create_info) {
 
   auto guard = rocr::MakeScopeGuard([this, &code]() {
     if (code != ErrorCode::Success) {
+      UnlockVramAtGpuAddress();
 
       if (is_phymem_created) {
         FreePhysicalMemory();
@@ -184,6 +191,14 @@ ErrorCode GpuMemory::Init(const GpuMemoryCreateInfo &create_info) {
   code = CreatePhysicalMemory();
   if (code != ErrorCode::Success)
     return code;
+
+  // has to be locked before the gpu mapping
+  if (host_access_vram) {
+    code = LockVramAtGpuAddress();
+    if (code != ErrorCode::Success) {
+      return code;
+    }
+  }
 
   code = MapGpuVirtualAddress(GpuAddress(), Size());
   if (code != ErrorCode::Success)
@@ -573,6 +588,54 @@ ErrorCode GpuMemory::UnlockSystemMemory() {
 
   is_sysmem_locked_ = false;
   return final_code;
+}
+
+ErrorCode GpuMemory::LockVramAtGpuAddress() {
+  D3DKMT_LOCK2 args = {};
+  args.hDevice = device_->DeviceHandle();
+  args.hAllocation = GetAllocationHandle(0);
+  ErrorCode code = d3dthunk::Lock2(&args);
+
+  if (code != ErrorCode::Success) {
+    return code;
+  }
+
+  is_vram_locked_ = true;
+
+#if defined(__linux__)
+  // move the cpu mapping onto the gpu address
+  void* target = reinterpret_cast<void*>(desc_.gpu_addr);
+  if (mremap(args.pData, desc_.size, desc_.size, MREMAP_MAYMOVE | MREMAP_FIXED, target) != target) {
+    return ErrorCode::SyscallFail;
+  }
+
+  // dxgkrnl unmaps the old address on unlock, keep it reserved
+  mmap(args.pData, desc_.size, PROT_NONE,
+       MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+
+  desc_.cpu_addr = target;
+#endif
+
+  return ErrorCode::Success;
+}
+
+ErrorCode GpuMemory::UnlockVramAtGpuAddress() {
+  if (is_vram_locked_ == false) {
+    return ErrorCode::Success;
+  }
+
+#if defined(__linux__)
+  // put the reservation back at the gpu address
+  mmap(reinterpret_cast<void*>(desc_.gpu_addr), desc_.size, PROT_NONE,
+       MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+#endif
+
+  D3DKMT_UNLOCK2 args = {};
+  args.hDevice = device_->DeviceHandle();
+  args.hAllocation = GetAllocationHandle(0);
+  is_vram_locked_ = false;
+  desc_.cpu_addr = nullptr;
+  return d3dthunk::Unlock2(&args);
 }
 
 ErrorCode GpuMemory::Evict() {

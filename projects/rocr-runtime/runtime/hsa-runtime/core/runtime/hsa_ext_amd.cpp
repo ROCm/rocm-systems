@@ -1528,6 +1528,18 @@ hsa_status_t hsa_amd_memory_pool_allocate(hsa_amd_memory_pool_t memory_pool, siz
   MemoryRegion::AllocateFlags alloc_flag =
       core::MemoryRegion::AllocateRestrict | MemoryPoolFlagsToAllocateFlags(flags);
 
+  if ((flags & HSA_AMD_MEMORY_POOL_HOST_ACCESS_FLAG) != 0) {
+    const AMD::MemoryRegion* amd_region = AMD::MemoryRegion::Convert(region);
+    // System memory is host accessible already
+    if (amd_region->IsLocalMemory() == true) {
+      if (amd_region->HostAccessAllocSupported() == false) {
+        return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+      }
+
+      alloc_flag |= core::MemoryRegion::AllocateHostAccess;
+    }
+  }
+
 #ifdef SANITIZER_AMDGPU
   if (mem_region->owner()->device_type() == core::Agent::kAmdGpuDevice)
     alloc_flag |= core::MemoryRegion::AllocateAsan;
