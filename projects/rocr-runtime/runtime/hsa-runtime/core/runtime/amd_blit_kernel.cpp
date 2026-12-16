@@ -1408,29 +1408,10 @@ bool BlitKernel::TryAcquireWriteIndex(uint32_t num_packet, uint64_t* write_index
   while (index + num_packet - read <= queue_size) {
     const uint64_t prev = queue_->CasWriteIndexAcqRel(index, index + num_packet);
     if (prev == index) {
-      // The packet processor may still write the INVALID header of the packet
-      // that previously occupied a slot after it advanced the read index past
-      // it. If we published a packet into the slot before that, the late write
-      // would turn our packet's header back into INVALID, and the packet
-      // processor would wait on it forever. So also wait until the previous
-      // occupant of each reserved slot has been invalidated. This wait depends
-      // only on the packet processor, never on another caller, so it is safe
-      // while holding reservation_lock_ and the unwritten range.
-      // This wait terminates: the room check above guarantees that the packet
-      // processor consumed the previous occupant, so only its INVALID header
-      // write can be outstanding. Slots that were never used hold the INVALID
-      // header written when the queue was created.
-      hsa_barrier_and_packet_t* queue_buffer =
-          reinterpret_cast<hsa_barrier_and_packet_t*>(queue_->public_handle()->base_address);
-      for (uint32_t i = 0; i < num_packet; ++i) {
-        uint16_t* header = &queue_buffer[(index + i) & queue_bitmask_].header;
-        // The acquire pairs with the packet processor's INVALID header write,
-        // not with a CPU-side release.
-        while (((atomic::Load(header, std::memory_order_acquire) >> HSA_PACKET_HEADER_TYPE) &
-                ((1 << HSA_PACKET_HEADER_WIDTH_TYPE) - 1)) != HSA_PACKET_TYPE_INVALID) {
-          os::YieldThread();
-        }
-      }
+      // This wait depends only on the packet processor, never on another
+      // caller, so it is safe while holding reservation_lock_ and the
+      // unwritten range.
+      queue_->WaitForSlotsInvalidated(index, num_packet);
       *write_index = index;
       return true;
     }

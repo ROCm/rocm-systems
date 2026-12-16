@@ -445,6 +445,30 @@ class Queue : public Checked<0xFA3906A679F9DB49> {
                           hsa_fence_scope_t releaseFence = HSA_FENCE_SCOPE_NONE,
                           hsa_signal_t* signal = NULL) = 0;
 
+  /// @brief Waits until slots [@p index, @p index + @p count) hold INVALID headers.
+  ///
+  /// The packet processor may still write the INVALID header of a slot's previous
+  /// occupant after it advanced the read index past it. A packet published into the
+  /// slot before that would have its header turned back into INVALID, and the packet
+  /// processor would wait on it forever. Call after reserving the slots and before
+  /// publishing into them. The caller must have checked that the read index passed
+  /// every previous occupant, so only their INVALID header writes can be outstanding
+  /// and the wait terminates. Slots that were never used hold the INVALID header
+  /// written when the queue was created.
+  void WaitForSlotsInvalidated(uint64_t index, uint64_t count) const {
+    auto* ring = reinterpret_cast<hsa_barrier_and_packet_t*>(public_handle_->base_address);
+    const uint64_t mask = public_handle_->size - 1;
+    for (uint64_t i = 0; i < count; ++i) {
+      uint16_t* header = &ring[(index + i) & mask].header;
+      // The acquire pairs with the packet processor's INVALID header write, not
+      // with a CPU-side release.
+      while (((atomic::Load(header, std::memory_order_acquire) >> HSA_PACKET_HEADER_TYPE) &
+              ((1 << HSA_PACKET_HEADER_WIDTH_TYPE) - 1)) != HSA_PACKET_TYPE_INVALID) {
+        os::YieldThread();
+      }
+    }
+  }
+
   virtual void SetProfiling(bool enabled) {
     AMD_HSA_BITS_SET(amd_queue_.queue_properties, AMD_QUEUE_PROPERTIES_ENABLE_PROFILING,
                      (enabled != 0));
