@@ -3307,7 +3307,8 @@ struct ValuTrapOptions {
   bool vcc = false;
   uint8_t vgpr_msb = 0; // gfx12+: nonzero VGPR banks, which share MODE bits with pre-gfx12 enables.
   std::optional<std::array<uint64_t, 3>> lane1 = std::nullopt; // Sources of a second lane.
-  unsigned lane = 0; // The only active lane: it owns EXEC, VCC, the sources and the result.
+  unsigned lane = 0;  // The only active lane: it owns EXEC, VCC, the sources and the result.
+  uint32_t round = 0; // MODE.FP_ROUND for FP32 and FP64: nearest even, up, down, toward zero.
 };
 
 ValuTrapRun run_valu_with_enables(rocjitsu::IsaFamily arch, amdgpu::ArithmeticSemantics semantics,
@@ -3330,8 +3331,9 @@ ValuTrapRun run_valu_with_enables(rocjitsu::IsaFamily arch, amdgpu::ArithmeticSe
   }
   wave->set_exec(options.lane1 ? 3 : uint64_t{1} << options.lane);
   wave->set_vcc(options.vcc ? uint64_t{1} << options.lane : 0);
-  // Denormals preserved, IEEE mode off, DX10_CLAMP as requested.
-  const uint32_t mode = 0xf0u | (options.dx10_clamp ? amdgpu::Wavefront::DX10_CLAMP_BIT : 0u);
+  // Denormals preserved, IEEE mode off, rounding and DX10_CLAMP as requested.
+  const uint32_t mode = 0xf0u | (options.round & 3u) * 0x5u |
+                        (options.dx10_clamp ? amdgpu::Wavefront::DX10_CLAMP_BIT : 0u);
   if (wave->uses_separate_trap_ctrl()) {
     wave->set_mode_raw(mode);
     wave->set_gfx12_trap_ctrl_raw(enables);
@@ -3907,6 +3909,7 @@ TEST(WaveDebugTest, NativeDppAdaptersReportLikeStrictFpStatus) {
 TEST(WaveDebugTest, SdwaPathsPublishModelledCauses) {
   constexpr uint32_t kSdwa = 0x00060601u;  // v1, dword in and out.
   constexpr uint32_t kSdwa2 = 0x06060601u; // Also a dword src1.
+  constexpr float kInf = std::numeric_limits<float>::infinity();
   struct Case {
     const char *name;
     rocjitsu::IsaFamily arch;
@@ -3961,6 +3964,17 @@ TEST(WaveDebugTest, SdwaPathsPublishModelledCauses) {
                          {.src0 = amdgpu::SRC_SDWA, .vsrc1 = 2, .vdst = 0})[0],
        kSdwa2,
        {0x7fa00000u, bits(1.0f), 0}},
+      // execute_cdna1_binary32, whose loose gfx908 entry reports no status of its own.
+      {"gfx908 mul",
+       rocjitsu::IsaFamily::Cdna1,
+       cdna1::build_vop2(cdna1::kVMulF32Vop2, {.src0 = amdgpu::SRC_SDWA, .vsrc1 = 2, .vdst = 0})[0],
+       kSdwa2,
+       {bits(kInf), bits(0.0f), 0}},
+      {"gfx908 add",
+       rocjitsu::IsaFamily::Cdna1,
+       cdna1::build_vop2(cdna1::kVAddF32Vop2, {.src0 = amdgpu::SRC_SDWA, .vsrc1 = 2, .vdst = 0})[0],
+       kSdwa2,
+       {bits(kInf), bits(-kInf), 0}},
   };
   for (const auto &c : cases) {
     SCOPED_TRACE(c.name);
@@ -3969,6 +3983,42 @@ TEST(WaveDebugTest, SdwaPathsPublishModelledCauses) {
                                            c.sources, kCauseInvalid);
     EXPECT_EQ(run.traps, 1u);
     EXPECT_EQ(run.trapsts, kCauseInvalid);
+  }
+}
+
+// SDWA passes MODE's rounding through for its output. The model of a fixed-rounding core must drop
+// it, because the RDNA4 entries of RCP_IFLAG, SIN and COS reject any other rounding mode.
+TEST(WaveDebugTest, SdwaFixedRoundingCausesIgnoreTheGuestRoundingMode) {
+  constexpr uint32_t kSdwa = 0x00060601u; // v1, dword in and out.
+  constexpr float kInf = std::numeric_limits<float>::infinity();
+  struct Case {
+    const char *name;
+    rocjitsu::IsaFamily arch;
+    uint32_t first;
+    uint32_t source;
+    uint32_t causes;
+  };
+  const Case cases[] = {
+      {"gfx950 rcp_iflag(+0)", rocjitsu::IsaFamily::Cdna4,
+       cdna4::build_vop1(cdna4::kVRcpIflagF32Vop1, {.src0 = amdgpu::SRC_SDWA, .vdst = 0})[0],
+       bits(0.0f), kCauseIntDiv0},
+      {"gfx950 sin(+inf)", rocjitsu::IsaFamily::Cdna4,
+       cdna4::build_vop1(cdna4::kVSinF32Vop1, {.src0 = amdgpu::SRC_SDWA, .vdst = 0})[0], bits(kInf),
+       kCauseInvalid},
+      {"gfx950 cos(+inf)", rocjitsu::IsaFamily::Cdna4,
+       cdna4::build_vop1(cdna4::kVCosF32Vop1, {.src0 = amdgpu::SRC_SDWA, .vdst = 0})[0], bits(kInf),
+       kCauseInvalid},
+      {"gfx10 sin(+inf)", rocjitsu::IsaFamily::Rdna1,
+       rdna1::build_vop1(rdna1::kVSinF32Vop1, {.src0 = amdgpu::SRC_SDWA, .vdst = 0})[0], bits(kInf),
+       kCauseInvalid},
+  };
+  for (const auto &c : cases) {
+    SCOPED_TRACE(c.name);
+    const std::array<uint32_t, 2> words{c.first, kSdwa};
+    const auto run = run_valu_with_enables(c.arch, amdgpu::ArithmeticSemantics::Loose, words,
+                                           {c.source, 0, 0}, c.causes, {.round = 1});
+    EXPECT_EQ(run.traps, 1u);
+    EXPECT_EQ(run.trapsts, c.causes);
   }
 }
 
