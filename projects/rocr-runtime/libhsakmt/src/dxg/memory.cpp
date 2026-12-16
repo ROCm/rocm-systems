@@ -292,6 +292,11 @@ HSAKMT_STATUS hsaKmtAllocMemoryAlignInternal(HSAuint32 PreferredNode,
       PreferredNode >= CpuNodes() &&
       MemFlags.ui32.HostAccess == true &&
       MemFlags.ui32.Scratch == false) {
+    // The allocation lives at its Lock2 view address (GpuMemory::LockVramAtGpuAddress),
+    // which the caller can't choose.
+    if (MemFlags.ui32.FixedAddress) {
+      return HSAKMT_STATUS_INVALID_PARAMETER;
+    }
     create_info.flags.host_access_vram = 1;
     create_info.mem_flags |= Wkmi::kLockableVram;
     SkipSubAlloc = true;
@@ -371,9 +376,8 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtHostAccessVramSupported(HSAuint32 NodeId, bool *Su
 
   *Supported = false;
 
-  // Linux (WSL) moves the Lock2 view onto the GPU VA with mremap; Windows
-  // reserves the GPU VA at the Lock2 view instead (GpuMemory::LockVramAtGpuAddress).
-  // Either way CPU and GPU end up at one address, so both are supported.
+  // WSL and Windows both reserve the GPU VA at the Lock2 view
+  // (GpuMemory::LockVramAtGpuAddress), so CPU and GPU see one address.
   wsl::thunk::WDDMDevice *dev = get_wddmdev(NodeId);
 
   if (dev == nullptr) {
