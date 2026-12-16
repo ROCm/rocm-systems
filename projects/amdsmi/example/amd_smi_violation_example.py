@@ -59,7 +59,7 @@ def main() -> None:
 
             # -- Metadata --
             print(f"  reference_timestamp (us since epoch): {v['reference_timestamp']}")
-            print(f"  violation_timestamp (ns):             {v['violation_timestamp']}")
+            print(f"  violation_timestamp (10-ns counts):   {v['violation_timestamp']}")
             print(f"  acc_counter:                          {v['acc_counter']}")
 
             # -- Accumulated counters --

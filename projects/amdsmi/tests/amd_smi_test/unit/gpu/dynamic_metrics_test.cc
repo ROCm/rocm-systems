@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "amd_smi/impl/amd_smi_test_overrides.h"
 #include "amd_smi/impl/amd_smi_utils.h"
 #include "rocm_smi/rocm_smi_device.h"
 #include "rocm_smi/rocm_smi_gpu_metrics.h"
@@ -657,6 +658,119 @@ TEST(GpuUnit, GPUMetricsV18TableSizeMatchesSelectedTable) {
   EXPECT_LT(sizeof(amd::smi::AMDGpuMetrics_v18_Partition_v1_0_t),
             sizeof(amd::smi::AMDGpuMetrics_v18_t))
       << "the partition table is the smaller of the two, so a size mismatch overruns it";
+}
+
+TEST(GpuUnit, FirmwareTimestampPreservesRawCountsAcrossFixedMetricsVersions) {
+  using namespace amd::smi;
+  auto check = [](auto& metrics, auto* table) {
+    *table = {};
+    constexpr uint64_t kSystemClockNs = 9876543210;
+    for (const uint64_t ticks : {uint64_t{123456789}, uint64_t{0}, UINT64_MAX}) {
+      SCOPED_TRACE(::testing::Message() << "ticks=" << ticks);
+      table->m_firmware_timestamp = ticks;
+      table->m_system_clock_counter = kSystemClockNs;
+      // Re-population must not rescale either timestamp or the unsupported sentinel.
+      for (int read = 0; read < 2; ++read) {
+        ASSERT_EQ(metrics.populate_metrics_dynamic_tbl(), RSMI_STATUS_SUCCESS);
+        const auto [status, out] = metrics.copy_internal_to_external_metrics();
+        ASSERT_EQ(status, RSMI_STATUS_SUCCESS);
+        EXPECT_EQ(out.firmware_timestamp, ticks);
+        EXPECT_EQ(out.system_clock_counter, kSystemClockNs);
+      }
+    }
+  };
+  auto check_version = [&](auto metrics, auto table) {
+    SCOPED_TRACE(::testing::Message()
+                 << "version=" << static_cast<int>(metrics.get_gpu_metrics_version_used()));
+    check(metrics, static_cast<decltype(table)*>(metrics.get_metrics_table().get()));
+  };
+  check_version(GpuMetricsBase_v12_t{}, AMDGpuMetrics_v12_t{});
+  check_version(GpuMetricsBase_v13_t{}, AMDGpuMetrics_v13_t{});
+  check_version(GpuMetricsBase_v14_t{}, AMDGpuMetrics_v14_t{});
+  check_version(GpuMetricsBase_v15_t{}, AMDGpuMetrics_v15_t{});
+  check_version(GpuMetricsBase_v16_t{}, AMDGpuMetrics_v16_t{});
+  check_version(GpuMetricsBase_v17_t{}, AMDGpuMetrics_v17_t{});
+  check_version(GpuMetricsBase_v18_t{}, AMDGpuMetrics_v18_t{});
+}
+
+TEST(GpuUnit, FirmwareTimestampPreservesRawCountsInDynamicMetrics) {
+  for (const uint64_t ticks : {uint64_t{123456789}, uint64_t{0}, UINT64_MAX}) {
+    SCOPED_TRACE(testing::Message() << "ticks=" << ticks);
+    const auto out = ToPublicMetrics(BuildDynamicBlob(
+        {{AttrId::FIRMWARE_TIMESTAMP, {ticks}}, {AttrId::SYSTEM_CLOCK_COUNTER, {9876543210}}}));
+    EXPECT_EQ(out.firmware_timestamp, ticks);
+    EXPECT_EQ(out.system_clock_counter, uint64_t{9876543210});
+  }
+}
+
+TEST(GpuUnit, ViolationTimestampUsesRawCountsWithUnchangedCounters) {
+  using namespace amd::smi;
+  FakeSysfsTree tree;
+  WriteGpuNode(tree, 0, 0, 1234);
+  AMDGpuMetrics_v17_t table{};
+  table.m_common_header = {static_cast<uint16_t>(sizeof(table)), 1, 7};
+  table.m_firmware_timestamp = 123456789;
+  table.m_accumulation_counter = 1000;
+  table.m_ppt_residency_acc = 250;
+  tree.WriteFile("card0/device/gpu_metrics",
+                 std::string(reinterpret_cast<const char*>(&table), sizeof(table)));
+  FakeKfdTopology topology(tree);
+  const auto handle = topology.handle(0);
+
+  amdsmi_gpu_metrics_t metrics{};
+  ASSERT_EQ(amdsmi_get_gpu_metrics_info(handle, &metrics), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(metrics.firmware_timestamp, table.m_firmware_timestamp);
+
+  amdsmi_violation_status_t violation{};
+  ASSERT_EQ(amdsmi_get_violation_status(handle, &violation), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(violation.violation_timestamp, table.m_firmware_timestamp);
+  EXPECT_EQ(violation.acc_counter, table.m_accumulation_counter);
+  EXPECT_EQ(violation.acc_ppt_pwr, table.m_ppt_residency_acc);
+  // No accumulator delta means no percentage can be calculated, regardless of timestamp units.
+  EXPECT_EQ(violation.per_ppt_pwr, UINT64_MAX);
+  EXPECT_EQ(violation.per_socket_thrm, UINT64_MAX);
+}
+
+TEST(GpuUnit, ViolationPercentagesUseCounterDeltasAndSecondRawTimestamp) {
+  using namespace amd::smi;
+  FakeSysfsTree tree;
+  WriteGpuNode(tree, 0, 0, 1234);
+  AMDGpuMetrics_v17_t first{};
+  first.m_common_header = {static_cast<uint16_t>(sizeof(first)), 1, 7};
+  first.m_firmware_timestamp = 123456789;
+  first.m_accumulation_counter = 1000;
+  first.m_ppt_residency_acc = 250;
+  first.m_socket_thm_residency_acc = 50;
+  first.m_xcp_stats[0].gfx_below_host_limit_acc[0] = 20;
+  tree.WriteFile("card0/device/gpu_metrics",
+                 std::string(reinterpret_cast<const char*>(&first), sizeof(first)));
+  FakeKfdTopology topology(tree);
+
+  auto second = first;
+  second.m_firmware_timestamp += 10000000;
+  second.m_accumulation_counter += 100;
+  second.m_ppt_residency_acc += 25;
+  second.m_xcp_stats[0].gfx_below_host_limit_acc[0] += 40;
+  int publications = 0;
+  amd::smi::testing::ScopedOverride<std::function<void()>> snapshot_guard(
+      test_hooks::BeforeViolationWait, test_hooks::SetBeforeViolationWait, [&]() {
+        tree.WriteFile("card0/device/gpu_metrics",
+                       std::string(reinterpret_cast<const char*>(&second), sizeof(second)));
+        ++publications;
+      });
+
+  amdsmi_violation_status_t violation{};
+  ASSERT_EQ(amdsmi_get_violation_status(topology.handle(0), &violation), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(publications, 1);
+  EXPECT_EQ(violation.violation_timestamp, second.m_firmware_timestamp);
+  EXPECT_EQ(violation.acc_counter, second.m_accumulation_counter);
+  EXPECT_EQ(violation.acc_ppt_pwr, second.m_ppt_residency_acc);
+  EXPECT_EQ(violation.per_ppt_pwr, uint64_t{25});
+  EXPECT_EQ(violation.active_ppt_pwr, uint8_t{1});
+  EXPECT_EQ(violation.per_socket_thrm, uint64_t{0});
+  EXPECT_EQ(violation.active_socket_thrm, uint8_t{0});
+  EXPECT_EQ(violation.per_gfx_clk_below_host_limit, uint64_t{40});
+  EXPECT_EQ(violation.active_gfx_clk_below_host_limit, uint8_t{1});
 }
 
 // A revision we cannot model has no table to build, and the public entry points

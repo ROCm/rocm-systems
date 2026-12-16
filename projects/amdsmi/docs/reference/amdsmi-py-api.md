@@ -1541,7 +1541,7 @@ Output: Dictionary with fields
 Field | Description
 ---|---
 `reference_timestamp` |  CPU Time Since Epoch in Microseconds
-`violation_timestamp` |  Time of Violation in Nanoseconds
+`violation_timestamp` | Violation time in raw 10-ns counts (bare metal Linux; multiply by 10 for nanoseconds) or milliseconds (host)
 `acc_counter` |  Current Accumulated Counter
 `acc_prochot_thrm` |  Current Accumulated Processor Hot Violation Count
 `acc_ppt_pwr` |  Current Accumulated Package Power Tracking (PPT) PVIOL
@@ -4149,7 +4149,7 @@ Output: Dictionary with fields
 `gfx_activity_acc` | gfx activity accumulated | %
 `mem_activity_acc` | Memory activity accumulated | %
 `temperature_hbm` | list of hbm temperatures | Celsius (C)
-`firmware_timestamp` | timestamp from PMFW (10ns resolution) | ns
+`firmware_timestamp` | Raw timestamp from PMFW for all supported table versions; multiply by 10 for nanoseconds | counts (10 ns/count)
 `voltage_soc` | soc voltage | mV
 `voltage_gfx` | gfx voltage | mV
 `voltage_mem` | mem voltage | mV
