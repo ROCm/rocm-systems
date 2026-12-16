@@ -315,6 +315,9 @@ release(bool, DEBUG_CLR_DEV_SIGNALS, true,                                    \
         "Place queue signals in device memory when ROCr reports a "           \
         "signal-capable device pool, the device has a large BAR, and no "     \
         "profiler tool is attached")                                          \
+release(bool, DEBUG_CLR_SIGNAL_HINTS, true,                                   \
+        "Set signal hints on completion signals when the CP firmware "        \
+        "supports them (0 = disable regardless of firmware caps)")            \
 release(bool, DEBUG_CLR_GRAPH_FAST_LAUNCH, true,                             \
         "Graph launches on several streams: end markers that complete a "    \
         "signal without interrupt for the other queues, fork waits without "  \

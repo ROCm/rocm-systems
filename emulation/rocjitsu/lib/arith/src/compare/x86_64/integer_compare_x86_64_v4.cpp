@@ -34,8 +34,8 @@ uint64_t integer_compare_x86_64_v4(int lanes, uint32_t mode, const uint32_t *con
           auto top = high ? bits : _mm512_slli_epi32(bits, 16);
           return Signed ? _mm512_srai_epi32(top, 16) : _mm512_srli_epi32(top, 16);
         };
-        x = extend(x, mode & RJ_ARITH_ALU_HIGH_A);
-        y = extend(y, mode & RJ_ARITH_ALU_HIGH_B);
+        x = extend(x, mode & RJ_INTERNAL_ARITH_ALU_HIGH_A);
+        y = extend(y, mode & RJ_INTERNAL_ARITH_ALU_HIGH_B);
       }
       __mmask16 selected;
       if constexpr (Bits != 64) {

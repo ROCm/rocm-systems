@@ -1705,7 +1705,9 @@ typedef struct _RocdecProcParams {
 //! \fn rocDecStatus ROCDECAPI rocDecCreateDecoder(rocDecDecoderHandle *decoder_handle, RocDecoderCreateInfo *decoder_create_info)
 //! \ingroup group_amd_rocdecode
 //! Create the decoder object based on decoder_create_info. A handle to the created decoder is returned
-//! Returns ROCDEC_NOT_SUPPORTED if target_width/target_height request scaling, which is not supported yet.
+//! Returns ROCDEC_NOT_SUPPORTED if target_width/target_height request scaling, which is not supported yet. Otherwise,
+//! if querying the decode capabilities of device_id fails, for example because device_id doesn't exist or no GPU is
+//! visible, returns the error status that rocDecGetDecoderCaps returns rather than ROCDEC_NOT_SUPPORTED.
 /*****************************************************************************************************/
 extern rocDecStatus ROCDECAPI rocDecCreateDecoder(rocDecDecoderHandle *decoder_handle, RocDecoderCreateInfo *decoder_create_info);
 
@@ -1779,7 +1781,8 @@ extern rocDecStatus ROCDECAPI rocDecGetVideoFrame(rocDecDecoderHandle decoder_ha
 /*****************************************************************************************************/
 //! \fn const char* ROCDECAPI rocDecGetErrorName(rocDecStatus rocdec_status)
 //! \ingroup group_amd_rocdecode
-//! Return name of the specified error code in text form.
+//! Return name of the specified status code in text form, for example "ROCDEC_SUCCESS" for ROCDEC_SUCCESS.
+//! Returns "UNKNOWN_ERROR" for a value that isn't a rocDecStatus code.
 /*****************************************************************************************************/
 extern const char *ROCDECAPI rocDecGetErrorName(rocDecStatus rocdec_status);
 

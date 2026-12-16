@@ -4266,11 +4266,6 @@
           "test_filter": "DdaIpcMPI_IndexData.ReduceScatter*"
         },
         {
-          "name": "DDA_IpcAlltoAllIndexData_8Ranks",
-          "description": "DDA IPC AlltoAll with pair- and index-dependent data, out-of-place and in-place, at every size up to the arch's DDA cap, each followed by a DDA IPC AllReduce",
-          "test_filter": "DdaIpcMPI_IndexData.AlltoAll*"
-        },
-        {
           "name": "DDA_IpcBroadcastIndexData_8Ranks",
           "description": "DDA Broadcast Simple one-shot over IPC at the arch table cap, a late rank in the IPC barrier, and no LL epoch cells on an IPC comm",
           "test_filter": "DdaIpcMPI_IndexData.Broadcast:DdaIpcMPI_IndexData.LateRankSimple:DdaIpcMPI_IndexData.InitAllocatesNoLLEpochCells"
@@ -4287,6 +4282,11 @@
           "name": "DDA_IpcSimpleOneShots_8Ranks",
           "description": "DDA IPC Simple one-shots at the tuned grids, interleaved collectives on grids of 1 to 24 blocks, graph replays, and bf16 fp32 accumulation with bit-identical results on every rank",
           "test_filter": "DdaIpcMPI_Simple.*:DdaIpcMPI_Numerics.*"
+        },
+        {
+          "name": "DDA_IpcAlltoAllIndexData_8Ranks",
+          "description": "DDA IPC AlltoAll from one block to multi-pass grids, with in-kernel staging and, past 512 KiB per peer under a lifted table cap, the host pre-copy; fp32/bf16, out-of-place and in-place, three back-to-back calls with new data each, every word checked on every rank; then every size on both sides of the arch's default DDA cap, each followed by a DDA IPC AllReduce",
+          "test_filter": "DdaIpcMPI_IndexData.AlltoAll*"
         },
         {
           "name": "DDA_IpcCommLifecycle_8Ranks",

@@ -55,8 +55,8 @@ void mfma_decode_mixed(const uint32_t *const *input, int format, float output[M]
 inline bool mfma_extract_e8m0_scales(uint64_t controls, const uint32_t *scale_a,
                                      const uint32_t *scale_b, uint32_t (&ea)[64],
                                      uint32_t (&eb)[64], int extra_shift = 0) {
-  const int a_shift = mfma_scale_byte_shift(controls, RJ_ARITH_MFMA_SCALE_A_BYTE_SHIFT);
-  const int b_shift = mfma_scale_byte_shift(controls, RJ_ARITH_MFMA_SCALE_B_BYTE_SHIFT);
+  const int a_shift = mfma_scale_byte_shift(controls, RJ_INTERNAL_ARITH_MFMA_SCALE_A_BYTE_SHIFT);
+  const int b_shift = mfma_scale_byte_shift(controls, RJ_INTERNAL_ARITH_MFMA_SCALE_B_BYTE_SHIFT);
   uint32_t ea_min = 255, ea_max = 0, eb_min = 255, eb_max = 0;
   for (int i = 0; i < 64; ++i) {
     const uint32_t a = (scale_a[i] >> a_shift) & 255u;
@@ -142,8 +142,9 @@ void mfma_mixed_reduce_simd(uint64_t controls, uint32_t *const *d, const float (
                             const uint32_t *scale_a, const uint32_t *scale_b, bool clamp_overflow) {
   constexpr int registers = M * M / 64;
   const uint32_t abs_mask =
-      (Scaled && (controls & RJ_ARITH_MFMA_SCALE_ABS_C)) ? 0x7fffffffU : 0xffffffffU;
-  const uint32_t neg_mask = (Scaled && (controls & RJ_ARITH_MFMA_SCALE_NEG_C)) ? 0x80000000U : 0U;
+      (Scaled && (controls & RJ_INTERNAL_ARITH_MFMA_SCALE_ABS_C)) ? 0x7fffffffU : 0xffffffffU;
+  const uint32_t neg_mask =
+      (Scaled && (controls & RJ_INTERNAL_ARITH_MFMA_SCALE_NEG_C)) ? 0x80000000U : 0U;
   alignas(64) uint32_t ea[64], eb[64];
   bool plain_scales = false;
   if constexpr (Scaled) {
@@ -441,9 +442,11 @@ void mfma_mixed_kernel(uint64_t controls, uint32_t *const *d, const uint32_t *co
   alignas(64) float result[M][M];
   alignas(64) int32_t a_exponents[64], b_exponents[64];
   if constexpr (Scaled) {
-    mfma_scale_exponents(scale_a, mfma_scale_byte_shift(controls, RJ_ARITH_MFMA_SCALE_A_BYTE_SHIFT),
+    mfma_scale_exponents(scale_a,
+                         mfma_scale_byte_shift(controls, RJ_INTERNAL_ARITH_MFMA_SCALE_A_BYTE_SHIFT),
                          a_exponents);
-    mfma_scale_exponents(scale_b, mfma_scale_byte_shift(controls, RJ_ARITH_MFMA_SCALE_B_BYTE_SHIFT),
+    mfma_scale_exponents(scale_b,
+                         mfma_scale_byte_shift(controls, RJ_INTERNAL_ARITH_MFMA_SCALE_B_BYTE_SHIFT),
                          b_exponents);
   }
   alignas(64) float left[M][K], right_rows[M][K], right[K][M];
@@ -460,10 +463,10 @@ void mfma_mixed_kernel(uint64_t controls, uint32_t *const *d, const uint32_t *co
     for (int col = 0; col < M; ++col) {
       uint32_t initial = c[out.reg][out.lane + col];
       if constexpr (Scaled) {
-        if (controls & RJ_ARITH_MFMA_SCALE_ABS_C) {
+        if (controls & RJ_INTERNAL_ARITH_MFMA_SCALE_ABS_C) {
           initial &= kFp32Magnitude;
         }
-        if (controls & RJ_ARITH_MFMA_SCALE_NEG_C) {
+        if (controls & RJ_INTERNAL_ARITH_MFMA_SCALE_NEG_C) {
           initial ^= kFp32Sign;
         }
         clamp[col] = clamp_overflow && __builtin_isfinite(as_float(initial));
