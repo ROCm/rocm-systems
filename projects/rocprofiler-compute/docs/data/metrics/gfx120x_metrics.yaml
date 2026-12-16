@@ -16,7 +16,7 @@ GPU Speed-of-Light:
     unit: Percent
 Compute Throughput:
   VALU FLOPs:
-    rst: Estimated floating-point operations on the vector ALU, excluding Wave Matrix Multiply Accumulate. Each vector ALU instruction counts as wavefront-size floating- point operations.
+    rst: Estimated vector ALU operations per second, excluding Wave Matrix Multiply Accumulate. Each vector ALU instruction counts as wavefront-size operations, for all data types, not only FP32. Integer work makes the value higher than the floating-point rate.
     unit: GFLOP/s
   WMMA FLOPs (F16->F32 16x16x16):
     rst: Estimated matrix floating-point operations from Wave Matrix Multiply Accumulate instructions of every data type (FP16, BF16, FP8, and BF8). Each instruction counts as 8192 floating-point operations. This is not an FP16-only count.
@@ -124,7 +124,7 @@ Memory chart - Workgroup Processors (WGPs):
     unit: Workgroups per WGP
 Roofline Performance Rates:
   VALU FLOPs:
-    rst: Estimated floating-point operations on the vector ALU, excluding Wave Matrix Multiply Accumulate. Each vector ALU instruction counts as wavefront-size floating- point operations.
+    rst: Estimated vector ALU operations per second, excluding Wave Matrix Multiply Accumulate. Each vector ALU instruction counts as wavefront-size operations, for all data types, not only FP32. Integer work makes the value higher than the floating-point rate.
     unit: GFLOP/s
   WMMA FLOPs (FP16):
     rst: Estimated matrix floating-point operations from Wave Matrix Multiply Accumulate instructions of every data type (FP16, BF16, FP8, and BF8). Each instruction counts as 8192 floating-point operations. This is not an FP16-only count.

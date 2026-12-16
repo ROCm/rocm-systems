@@ -100,9 +100,10 @@ compute.valu_flops:
   formula: SUM($wave_size * (SQ_INSTS_VALU_sum - SQ_WMMA_VALU_INSTS_sum)) / SUM(End_Timestamp - Start_Timestamp)
   unit: GFLOP/s
   description: >-
-    Estimated floating-point operations on the vector ALU, excluding Wave Matrix
-    Multiply Accumulate. Each vector ALU instruction counts as wavefront-size floating-
-    point operations.
+    Estimated vector ALU operations per second, excluding Wave Matrix Multiply
+    Accumulate. Each vector ALU instruction counts as wavefront-size operations, for
+    all data types, not only FP32. Integer work makes the value higher than the
+    floating-point rate.
   peak_empirical: $FP32Flops_empirical_peak
 compute.valu_flops_f64:
   name: VALU FLOPs (F64)
