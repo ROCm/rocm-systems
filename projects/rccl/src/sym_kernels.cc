@@ -436,7 +436,8 @@ RCCL_PARAM(AgSymkSmallShardMaxBytes, "AG_SYMK_SMALL_SHARD_MAX_BYTES", 2097152);
 // stores once per tile and takes the 16 KiB tiers from one chunk, which wins on small shards and loses on large ones,
 // so the rule keys on the shard alone. Its dynamic LDS limit is set to the default kernel's, which is what the launch
 // passes. Mixed kernels across ranks stay correct (same barriers, same bytes to the same places), so a rank that
-// cannot load it falls back to the default.
+// cannot load it falls back to the default. A failed probe is tolerated and its sticky HIP error is cleared, so the
+// next hipGetLastError check does not report it.
 static void ncclSymkAgTmaSmallShardInit(struct ncclComm* comm) {
   struct ncclSymkState* symk = &comm->symkState;
   symk->agTmaSmallShardKernel = nullptr;
@@ -453,12 +454,12 @@ static void ncclSymkAgTmaSmallShardInit(struct ncclComm* comm) {
     return;
   }
   const int dynSmem = ncclSymkKernelMaxDynamicSmem[kernelIndex];
-  if (cudaFuncSetAttribute(fn, cudaFuncAttributeMaxDynamicSharedMemorySize, dynSmem) != cudaSuccess) {
+  if (!CUDASUCCESS(cudaFuncSetAttribute(fn, cudaFuncAttributeMaxDynamicSharedMemorySize, dynSmem))) {
     INFO(NCCL_INIT, "AllGather_TmaST small-shard instance not available, default kernel");
     return;
   }
   if (fnProfile != nullptr &&
-      cudaFuncSetAttribute(fnProfile, cudaFuncAttributeMaxDynamicSharedMemorySize, dynSmem) != cudaSuccess) {
+      !CUDASUCCESS(cudaFuncSetAttribute(fnProfile, cudaFuncAttributeMaxDynamicSharedMemorySize, dynSmem))) {
     fnProfile = nullptr;
   }
   symk->agTmaSmallShardKernel = fn;

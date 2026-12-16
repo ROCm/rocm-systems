@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "ScopedHook.h"
+#include "StickyHipLastError.h"
 #include "fakes/devcomm_fakes.h"
 #include "fakes/gin_fakes.h"
 #include "fakes/hip_fakes.h"
@@ -757,6 +758,39 @@ TEST_F(SymKernelAgTmaSmallShardTest, ProfileSiblingRejectsTheLdsLimit_LoadsOnlyT
     return fn == profileStub ? hipErrorInvalidValue : hipSuccess;
   });
   ncclSymkAgTmaSmallShardInit(comm_.get());
+  EXPECT_EQ(comm_->symkState.agTmaSmallShardKernel, ExpectedKernel());
+  EXPECT_EQ(comm_->symkState.agTmaSmallShardKernelProfile, nullptr);
+}
+
+// A tolerated probe failure must not stay pending as HIP's last error, or the next hipGetLastError check reports it.
+TEST_F(SymKernelAgTmaSmallShardTest, InstanceRejectsTheLdsLimit_ClearsTheStickyError) {
+  StickyHipLastError lastError;
+  int probes = 0;
+  ScopedHook funcSetAttribute(g_hipFuncSetAttribute, [&](const void*, hipFuncAttribute, int) {
+    ++probes;
+    return lastError.Fail(hipErrorInvalidValue);
+  });
+  ncclSymkAgTmaSmallShardInit(comm_.get());
+  EXPECT_EQ(probes, TmaKernelIndex() >= 0 ? 1 : 0);
+  EXPECT_EQ(lastError.pending, hipSuccess);
+  EXPECT_EQ(comm_->symkState.agTmaSmallShardKernel, nullptr);
+  EXPECT_EQ(comm_->symkState.agTmaSmallShardKernelProfile, nullptr);
+}
+
+TEST_F(SymKernelAgTmaSmallShardTest, ProfileSiblingRejectsTheLdsLimit_ClearsTheStickyError) {
+  StickyHipLastError lastError;
+  const void* profileStub = &profileStub_;
+  int profileProbes = 0;
+  ScopedHook funcSetAttribute(g_hipFuncSetAttribute, [&](const void* fn, hipFuncAttribute, int) {
+    if (fn != profileStub) {
+      return hipSuccess;
+    }
+    ++profileProbes;
+    return lastError.Fail(hipErrorInvalidValue);
+  });
+  ncclSymkAgTmaSmallShardInit(comm_.get());
+  EXPECT_EQ(profileProbes, TmaKernelIndex() >= 0 ? 1 : 0);
+  EXPECT_EQ(lastError.pending, hipSuccess);
   EXPECT_EQ(comm_->symkState.agTmaSmallShardKernel, ExpectedKernel());
   EXPECT_EQ(comm_->symkState.agTmaSmallShardKernelProfile, nullptr);
 }
