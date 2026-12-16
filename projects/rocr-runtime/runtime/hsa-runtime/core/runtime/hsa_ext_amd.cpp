@@ -1530,8 +1530,8 @@ hsa_status_t hsa_amd_memory_pool_allocate(hsa_amd_memory_pool_t memory_pool, siz
 
   if ((flags & HSA_AMD_MEMORY_POOL_HOST_ACCESS_FLAG) != 0) {
     const AMD::MemoryRegion* amd_region = AMD::MemoryRegion::Convert(region);
-    // System memory is host accessible already
-    if (amd_region->IsLocalMemory() == true) {
+    // System memory, and device memory behind a large BAR, are host accessible already
+    if (amd_region->IsLocalMemory() == true && amd_region->mem_flags().ui32.HostAccess == 0) {
       if (amd_region->HostAccessAllocSupported() == false) {
         return HSA_STATUS_ERROR_INVALID_ARGUMENT;
       }
