@@ -116,9 +116,45 @@ enum vhsakmt_ccmd_query_type {
   VHSAKMT_CCMD_QUERY_SPM_ACQUIRE,
   VHSAKMT_CCMD_QUERY_SPM_RELEASE,
   VHSAKMT_CCMD_QUERY_SPM_SET_DST_BUFFER,
+  VHSAKMT_CCMD_QUERY_DRM_DEVICE,
+  VHSAKMT_CCMD_QUERY_DRM_COMMAND,
+  VHSAKMT_CCMD_QUERY_POINTER_INFO_V2,
 };
 
 #define QUERY_PTR_INFO_MAX_MAPPED_NODES 3
+#define VHSAKMT_DRM_PROTOCOL_VERSION 2
+#define VHSAKMT_DRM_COMMAND_INFO (1u << 0)
+#define VHSAKMT_DRM_INFO_MAX_SIZE (64u * 1024u)
+#define VHSAKMT_WIRE_FEATURE_POINTERS_V2 (1ull << 0)
+#define VHSAKMT_WIRE_FEATURE_USERPTR_LIFETIME (1ull << 1)
+
+typedef struct _query_drm_device_args {
+  uint32_t NodeId;
+  uint32_t version;
+  uint64_t reserved;
+} query_drm_device_args;
+VHSAKMT_STATIC_ASSERT_SIZE(_query_drm_device_args)
+
+typedef struct _query_drm_command_args {
+  uint64_t device_id;
+  uint32_t version;
+  uint32_t command;
+} query_drm_command_args;
+VHSAKMT_STATIC_ASSERT_SIZE(_query_drm_command_args)
+
+typedef struct _query_drm_device_rsp {
+  uint64_t device_id;
+  uint32_t version;
+  uint32_t commands;
+} query_drm_device_rsp;
+VHSAKMT_STATIC_ASSERT_SIZE(_query_drm_device_rsp)
+
+typedef struct _query_pointer_info_args {
+  uint64_t address;
+  uint32_t res_id;
+  uint32_t reserved;
+} query_pointer_info_args;
+VHSAKMT_STATIC_ASSERT_SIZE(_query_pointer_info_args)
 
 typedef struct _query_req_run_time_enable_args {
   /* void*     rDebug, bypassed by payload */
@@ -216,6 +252,8 @@ struct vhsakmt_ccmd_query_info_req {
     query_tile_config tile_config_args;
     query_open_kfd_args open_kfd_args;
     query_drm_cmd_write_read_args drm_cmd_write_read_args;
+    query_drm_device_args drm_device_args;
+    query_drm_command_args drm_command_args;
     query_spm_set_dst_buffer_args spm_set_dst_buffer_args;
     HSAint32 xnack_mode;
   };
@@ -245,6 +283,7 @@ struct vhsakmt_ccmd_query_info_rsp {
     int32_t xnack_mode;
     HsaClockCounters clock_counters;
     query_device_handle_rsp device_handle_rsp;
+    query_drm_device_rsp drm_device_rsp;
     query_spm_set_dst_buffer_rsp spm_set_dst_buffer_rsp;
     uint32_t caps;
     uint64_t pad[9];
@@ -422,7 +461,7 @@ typedef struct _memory_reg_mem_with_flag {
 VHSAKMT_STATIC_ASSERT_SIZE(_memory_reg_mem_with_flag)
 
 typedef struct _memory_amdgpu_import_args {
-  int64_t dev;
+  uint64_t device_id;
   uint32_t type;
   uint32_t shared_handle;
 } memory_amdgpu_import_args;

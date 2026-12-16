@@ -95,12 +95,14 @@ struct vhsakmt_node {
   uint64_t scratch_start;
   uint64_t scratch_size;
   HsaAMDGPUDeviceHandle amdgpu_device_handle;
+  uint64_t drm_device_id;
   int amdgpu_fd;
 };
 
 struct vhsakmt_device {
   struct virtio_gpu_device* vgdev;
-  int refcount;
+  pid_t owner_pid;
+  _Atomic int refcount;
   pthread_mutex_t bo_handles_mutex;
   rbtree_t bo_rbt;
   interval_tree_t userptr_tree;
