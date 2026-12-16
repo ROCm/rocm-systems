@@ -10318,6 +10318,36 @@ TEST(ConfigLoaderTest, WgpComputeUnitsCountTowardDispatchCapacity) {
   EXPECT_EQ(applied[1], applied[0]);
 }
 
+TEST(ConfigLoaderTest, WgpComputeUnitsUseTheirL2WhicheverIsDeclaredFirst) {
+  // The XCD declares its L2 before the shader engine, so the WGP builds its
+  // compute units on it, or after, so the loader wires it once it is built.
+  const std::string engine =
+      R"({"name":"se0","type":"shader_engine","children":[)" + wgp("wgp0", "cu[0:2]") + "]}";
+  const std::string l2 = R"({"name":"l2","type":"l2_cache"})";
+  for (const bool l2_first : {true, false}) {
+    SCOPED_TRACE(l2_first);
+    const std::string json =
+        R"({"config_version":1,"num_threads":1,"vm":{"arch":"rdna4"},
+        "topology":{"root":{"name":"soc","type":"soc","children":[
+          {"name":"vram","type":"gpu_memory"},
+          {"name":"xcd0","type":"xcd","children":[
+            {"name":"cp","type":"command_processor"},)" +
+        (l2_first ? l2 + "," + engine : engine + "," + l2) + "]}]}}}";
+    config::LoadedConfig loaded;
+    ASSERT_TRUE(test::load_valid_config_from_string(json, loaded));
+    amdgpu::Xcd *xcd = loaded.soc()->xcd(0);
+    ASSERT_NE(xcd->l2_cache(), nullptr);
+    const auto &cus = xcd->command_processor()->compute_units();
+    ASSERT_EQ(cus.size(), 2u);
+    for (amdgpu::ComputeUnitCore *cu : cus) {
+      ASSERT_NE(dynamic_cast<const amdgpu::WorkgroupProcessor *>(cu->parent()), nullptr);
+      EXPECT_EQ(cu->l2(), xcd->l2_cache()) << cu->full_path();
+      EXPECT_EQ(cu->instruction_cache().coherence_domain(), xcd->l2_cache()->coherence_domain())
+          << cu->full_path();
+    }
+  }
+}
+
 TEST(ConfigLoaderTest, ComputeUnitsOutsideAWgpDoNotCountTowardDispatchCapacity) {
   // The CP dispatches only to a shader engine's direct compute units and those
   // of its WGPs, so three compute units in an ordinary group add no capacity.

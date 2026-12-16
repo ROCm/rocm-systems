@@ -1150,7 +1150,7 @@ build_children(simdojo::CompositeComponent *parent,
         if (cu_config.failed()) {
           return util::Result::failure();
         }
-        comp = wgp->make_compute_unit(n, cu_config.value(), mem, mode, emit_error);
+        comp = wgp->make_compute_unit(n, cu_config.value(), mem, l2, mode, emit_error);
         if (!comp) {
           return util::Result::failure();
         }

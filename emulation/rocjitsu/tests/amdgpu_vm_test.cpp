@@ -461,6 +461,32 @@ TEST(ComputeUnitConfigTest, DirectFactoryAcceptsExecutionEnabledConcreteTarget) 
   EXPECT_EQ(compute_unit->arch(), rocjitsu::IsaFamily::Cdna5);
 }
 
+TEST(ComputeUnitConfigTest, WorkgroupProcessorBuildsComputeUnitsOnTheL2ItIsGiven) {
+  // A compute unit built with an L2 joins that L2's coherence domain at once;
+  // one built before its L2 exists keeps a private domain until it is wired.
+  rocjitsu::test::LegacyGpuMemoryFixture memory("memory");
+  amdgpu::L2Cache l2("l2");
+  const amdgpu::ComputeUnitCore::Config config{
+      .arch = rocjitsu::IsaFamily::Rdna4,
+      .num_wf_slots = 16,
+      .sgprs_per_wf = 128,
+      .vgprs_per_wf = 256,
+      .lds_size_kb = 64,
+  };
+  amdgpu::WorkgroupProcessor wgp("wgp0");
+  util::StringDiagnostic diagnostic;
+  auto bound = wgp.make_compute_unit("cu0", config, &memory, &l2, simdojo::ExecMode::FUNCTIONAL,
+                                     diagnostic.emitter());
+  ASSERT_NE(bound, nullptr) << diagnostic.message();
+  EXPECT_EQ(bound->l2(), &l2);
+  EXPECT_EQ(bound->instruction_cache().coherence_domain(), l2.coherence_domain());
+  auto unbound = wgp.make_compute_unit("cu1", config, &memory, nullptr,
+                                       simdojo::ExecMode::FUNCTIONAL, diagnostic.emitter());
+  ASSERT_NE(unbound, nullptr) << diagnostic.message();
+  EXPECT_EQ(unbound->l2(), nullptr);
+  EXPECT_NE(unbound->instruction_cache().coherence_domain(), l2.coherence_domain());
+}
+
 TEST(ComputeUnitConfigTest, VectorCacheInheritsBackingTransactionPolicy) {
   for (auto policy :
        {amdgpu::MemoryTransactionPolicy{}, amdgpu::MemoryTransactionPolicy::unqualified_64()}) {
