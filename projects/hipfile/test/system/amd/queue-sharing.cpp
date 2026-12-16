@@ -17,6 +17,7 @@
 #include "test-common.h"
 #include "test-options.h"
 
+#include <algorithm>
 #include <atomic>
 #include <charconv>
 #include <chrono>
@@ -123,23 +124,28 @@ public:
 
     void park(size_t count, unsigned int stream_flags, ParkKind kind)
     {
-        if (kind == ParkKind::WaitValue && gate == nullptr) {
+        for (size_t i = 0; i < count; ++i) {
+            hipStream_t stream{};
+            ASSERT_EQ(hipStreamCreateWithFlags(&stream, stream_flags), hipSuccess);
+            streams.push_back(stream);
+            ASSERT_NO_FATAL_FAILURE(hold(stream, kind));
+        }
+    }
+
+    // Parks a stream the caller owns and destroys.
+    void hold(hipStream_t stream, ParkKind kind)
+    {
+        if (kind == ParkKind::HostFunction) {
+            ASSERT_EQ(hipLaunchHostFunc(stream, blockUntilReleased, &released), hipSuccess);
+            return;
+        }
+        if (gate == nullptr) {
             ASSERT_EQ(hipExtMallocWithFlags(reinterpret_cast<void **>(&gate), sizeof(uint64_t),
                                             hipMallocSignalMemory),
                       hipSuccess);
             *gate = 0;
         }
-        for (size_t i = 0; i < count; ++i) {
-            hipStream_t stream{};
-            ASSERT_EQ(hipStreamCreateWithFlags(&stream, stream_flags), hipSuccess);
-            streams.push_back(stream);
-            if (kind == ParkKind::WaitValue) {
-                ASSERT_EQ(hipStreamWaitValue64(stream, gate, 1, hipStreamWaitValueGte), hipSuccess);
-            }
-            else {
-                ASSERT_EQ(hipLaunchHostFunc(stream, blockUntilReleased, &released), hipSuccess);
-            }
-        }
+        ASSERT_EQ(hipStreamWaitValue64(stream, gate, 1, hipStreamWaitValueGte), hipSuccess);
     }
 
     void release()
@@ -157,13 +163,14 @@ private:
     std::atomic<bool>        released{false};
 };
 
-// True if the stream ran everything queued on it before the deadline.
+// True if every stream ran everything queued on it before the deadline.
 bool
-streamDrainsBeforeDeadline(hipStream_t stream)
+streamsDrainBeforeDeadline(const std::vector<hipStream_t> &streams)
 {
     const auto deadline = std::chrono::steady_clock::now() + hang_deadline;
     while (std::chrono::steady_clock::now() < deadline) {
-        if (hipStreamQuery(stream) == hipSuccess) {
+        if (std::ranges::all_of(streams,
+                                [](hipStream_t stream) { return hipStreamQuery(stream) == hipSuccess; })) {
             return true;
         }
         std::this_thread::sleep_for(poll_interval);
@@ -369,10 +376,11 @@ enum class IoDirection {
     Write,
 };
 
-// hipFile fallback IO while every pooled hardware queue holds a parked stream.
-class FallbackWithParkedQueues : public ::testing::TestWithParam<IoDirection> {
+// hipFile fallback IO. CLR copies of GPU_FORCE_BLIT_COPY_SIZE (16 KiB) or less with a blit kernel on the
+// stream's hardware queue and larger ones with SDMA, so each test runs at a size on either side.
+class FallbackQueueSharing : public ::testing::TestWithParam<std::tuple<IoDirection, size_t>> {
 public:
-    FallbackWithParkedQueues() : tf{test_env.ais_capable_dir}
+    FallbackQueueSharing() : tf{test_env.ais_capable_dir}
     {
     }
 
@@ -382,24 +390,12 @@ public:
         if (!deviceHasStreamWaitValue()) {
             GTEST_SKIP() << "Device doesn't support stream wait values";
         }
+        direction = std::get<0>(GetParam());
+        io_size   = std::get<1>(GetParam());
         ASSERT_EQ(hipFileDriverOpen(), HIPFILE_SUCCESS);
         driver_open = true;
         Context<Configuration>::get()->fastpath(false);
         Context<Configuration>::get()->fallback(true);
-
-        ASSERT_EQ(hipMalloc(&dev_ptr, io_size), hipSuccess);
-        if (GetParam() == IoDirection::Read) {
-            HipFileDataOps::zeroMemoryRegion(dev_ptr, 0, io_size);
-            HipFileDataOps::randomizeFileRegion(tf.fd, io_size);
-        }
-        else {
-            HipFileDataOps::zeroFileRegion(tf.fd, io_size);
-            HipFileDataOps::randomizeMemoryRegion(dev_ptr, 0, io_size);
-        }
-        ASSERT_EQ(hipFileBufRegister(dev_ptr, io_size, 0), HIPFILE_SUCCESS);
-        hipFileDescr_t d{hipFileHandleTypeOpaqueFD, {tf.fd}, nullptr};
-        ASSERT_EQ(hipFileHandleRegister(&fh, &d), HIPFILE_SUCCESS);
-        ASSERT_EQ(hipStreamCreateWithFlags(&io_stream, hipStreamNonBlocking), hipSuccess);
     }
 
     void TearDown() override
@@ -407,84 +403,107 @@ public:
         if (!driver_open) {
             return;
         }
-        if (io_stream != nullptr) {
-            EXPECT_EQ(hipStreamDestroy(io_stream), hipSuccess);
-        }
         Context<Configuration>::get()->fastpath(true);
-        EXPECT_EQ(hipFree(dev_ptr), hipSuccess);
+        if (dev_ptr != nullptr) {
+            EXPECT_EQ(hipFree(dev_ptr), hipSuccess);
+        }
     }
 
-    hipFileError_t submitAsync()
+    // One region of io_size per IO, in both the file and the device buffer.
+    void prepareRegions(size_t io_count)
     {
-        return GetParam() == IoDirection::Read
-                   ? hipFileReadAsync(fh, dev_ptr, &io_size, &file_offset, &buffer_offset, &bytes_transferred,
-                                      io_stream)
-                   : hipFileWriteAsync(fh, dev_ptr, &io_size, &file_offset, &buffer_offset,
-                                       &bytes_transferred, io_stream);
-    }
-
-    // Queues the async IO, then reports whether it finished before the parked streams were released.
-    void runAsyncWhileParked()
-    {
-        ParkedStreams parked;
-        ASSERT_NO_FATAL_FAILURE(parked.park(parkedStreamCount(), hipStreamNonBlocking, ParkKind::WaitValue));
-
-        ASSERT_EQ(submitAsync(), HIPFILE_SUCCESS);
-        const bool finished = streamDrainsBeforeDeadline(io_stream);
-        parked.release();
-
-        ASSERT_EQ(hipStreamSynchronize(io_stream), hipSuccess);
-        EXPECT_TRUE(finished) << "The async IO waited for the parked streams";
-        EXPECT_EQ(bytes_transferred, io_size);
-        HipFileDataOps::assertFileAndMemoryRegionsMatch(dev_ptr, buffer_offset, tf.fd, file_offset, io_size);
+        total_size = io_count * io_size;
+        ASSERT_EQ(hipMalloc(&dev_ptr, total_size), hipSuccess);
+        if (direction == IoDirection::Read) {
+            HipFileDataOps::zeroMemoryRegion(dev_ptr, 0, total_size);
+            HipFileDataOps::randomizeFileRegion(tf.fd, total_size);
+        }
+        else {
+            HipFileDataOps::zeroFileRegion(tf.fd, total_size);
+            HipFileDataOps::randomizeMemoryRegion(dev_ptr, 0, total_size);
+        }
+        ASSERT_EQ(hipFileBufRegister(dev_ptr, total_size, 0), HIPFILE_SUCCESS);
+        hipFileDescr_t d{hipFileHandleTypeOpaqueFD, {tf.fd}, nullptr};
+        ASSERT_EQ(hipFileHandleRegister(&fh, &d), HIPFILE_SUCCESS);
     }
 
     Tmpfile         tf;
     hipFileHandle_t fh{};
-    hipStream_t     io_stream{nullptr};
     void           *dev_ptr{nullptr};
-    size_t          io_size{1_MiB};
-    hoff_t          file_offset{0};
-    hoff_t          buffer_offset{0};
-    ssize_t         bytes_transferred{0};
+    IoDirection     direction{IoDirection::Read};
+    size_t          io_size{0};
+    size_t          total_size{0};
     bool            driver_open{false};
 };
 
-// A registered stream is gated on a wait value until the IO finishes.
-TEST_P(FallbackWithParkedQueues, asyncOnRegisteredStreamFinishes)
+// No async path involved: only the bounce copy needs a queue, and the application has parked them all.
+TEST_P(FallbackQueueSharing, synchronousIoFinishesWhileStreamsAreParked)
 {
-    ASSERT_EQ(hipFileStreamRegister(io_stream, 0xf), HIPFILE_SUCCESS);
-    runAsyncWhileParked();
-    EXPECT_EQ(hipFileStreamDeregister(io_stream), HIPFILE_SUCCESS);
-}
-
-// An unregistered stream runs a host function that blocks until the IO finishes.
-TEST_P(FallbackWithParkedQueues, asyncOnUnregisteredStreamFinishes)
-{
-    runAsyncWhileParked();
-}
-
-// No async path involved: only the bounce copy needs a queue.
-TEST_P(FallbackWithParkedQueues, synchronousIoFinishes)
-{
+    ASSERT_NO_FATAL_FAILURE(prepareRegions(1));
     ParkedStreams parked;
     ASSERT_NO_FATAL_FAILURE(parked.park(parkedStreamCount(), hipStreamNonBlocking, ParkKind::WaitValue));
 
     auto       io       = std::async(std::launch::async, [&]() {
-        return GetParam() == IoDirection::Read
-                               ? hipFileRead(fh, dev_ptr, io_size, file_offset, buffer_offset)
-                               : hipFileWrite(fh, dev_ptr, io_size, file_offset, buffer_offset);
+        return direction == IoDirection::Read ? hipFileRead(fh, dev_ptr, io_size, 0, 0)
+                                                          : hipFileWrite(fh, dev_ptr, io_size, 0, 0);
     });
     const bool finished = finishesBeforeDeadline(io);
     parked.release();
 
     EXPECT_EQ(io.get(), io_size);
     EXPECT_TRUE(finished) << "The IO waited for the parked streams";
-    HipFileDataOps::assertFileAndMemoryRegionsMatch(dev_ptr, buffer_offset, tf.fd, file_offset, io_size);
+    HipFileDataOps::assertFileAndMemoryRegionsMatch(dev_ptr, 0, tf.fd, 0, io_size);
 }
 
-INSTANTIATE_TEST_SUITE_P(QueueSharing, FallbackWithParkedQueues,
-                         ::testing::Values(IoDirection::Read, IoDirection::Write),
-                         [](const testing::TestParamInfo<FallbackWithParkedQueues::ParamType> &param_info) {
-                             return param_info.param == IoDirection::Read ? "Read" : "Write";
+// Nothing but hipFile parks a stream here. Each registered stream gets one async IO and is gated on it,
+// so every pooled queue holds a gated stream while the bounce copies for those same IOs look for a queue.
+// The streams are held until all the IOs are queued, so that the IOs start together.
+TEST_P(FallbackQueueSharing, concurrentAsyncIoOnManyStreamsFinishes)
+{
+    const size_t stream_count = parkedStreamCount();
+    ASSERT_NO_FATAL_FAILURE(prepareRegions(stream_count));
+
+    std::vector<hipStream_t> streams(stream_count);
+    std::vector<size_t>      sizes(stream_count, io_size);
+    std::vector<hoff_t>      file_offsets(stream_count);
+    std::vector<hoff_t>      buffer_offsets(stream_count);
+    std::vector<ssize_t>     transferred(stream_count, 0);
+    ParkedStreams            held;
+    for (size_t i = 0; i < stream_count; ++i) {
+        file_offsets.at(i)   = static_cast<hoff_t>(i * io_size);
+        buffer_offsets.at(i) = static_cast<hoff_t>(i * io_size);
+        ASSERT_EQ(hipStreamCreateWithFlags(&streams.at(i), hipStreamNonBlocking), hipSuccess);
+        ASSERT_EQ(hipFileStreamRegister(streams.at(i), 0xf), HIPFILE_SUCCESS);
+        ASSERT_NO_FATAL_FAILURE(held.hold(streams.at(i), ParkKind::WaitValue));
+    }
+    for (size_t i = 0; i < stream_count; ++i) {
+        const auto submit = direction == IoDirection::Read ? hipFileReadAsync : hipFileWriteAsync;
+        ASSERT_EQ(submit(fh, dev_ptr, &sizes.at(i), &file_offsets.at(i), &buffer_offsets.at(i),
+                         &transferred.at(i), streams.at(i)),
+                  HIPFILE_SUCCESS);
+    }
+    held.release();
+
+    if (!streamsDrainBeforeDeadline(streams)) {
+        // hipFile's own gates hold the streams, so nothing here can release them.
+        std::cout << "FAILED: the async IOs deadlocked; exiting without cleaning up\n" << std::flush;
+        std::_Exit(EXIT_FAILURE);
+    }
+
+    for (size_t i = 0; i < stream_count; ++i) {
+        EXPECT_EQ(transferred.at(i), io_size);
+        EXPECT_EQ(hipFileStreamDeregister(streams.at(i)), HIPFILE_SUCCESS);
+        EXPECT_EQ(hipStreamDestroy(streams.at(i)), hipSuccess);
+    }
+    HipFileDataOps::assertFileAndMemoryRegionsMatch(dev_ptr, 0, tf.fd, 0, total_size);
+}
+
+INSTANTIATE_TEST_SUITE_P(QueueSharing, FallbackQueueSharing,
+                         ::testing::Combine(::testing::Values(IoDirection::Read, IoDirection::Write),
+                                            ::testing::Values(4_KiB, 1_MiB)),
+                         [](const testing::TestParamInfo<FallbackQueueSharing::ParamType> &param_info) {
+                             return std::format("{}_{}",
+                                                std::get<0>(param_info.param) == IoDirection::Read ? "Read"
+                                                                                                   : "Write",
+                                                std::get<1>(param_info.param));
                          });
