@@ -22,6 +22,8 @@
  * IN THE SOFTWARE.
  *****************************************************************************/
 
+#include "type_lists.hpp"
+
 template <typename T>
 __device__ void wave_broadcast([[maybe_unused]] rocshmem_ctx_t ctx,
                                [[maybe_unused]] rocshmem_team_t team, [[maybe_unused]] T* dest,
@@ -38,14 +40,11 @@ __device__ void wave_broadcast([[maybe_unused]] rocshmem_ctx_t ctx,
     rocshmem_ctx_##TNAME##_broadcast_wave(ctx, team, dest, source, nelems, pe_root);    \
   }
 
-BROADCAST_WAVE_DEF_GEN(float, float)
-BROADCAST_WAVE_DEF_GEN(double, double)
-BROADCAST_WAVE_DEF_GEN(short, short)
-BROADCAST_WAVE_DEF_GEN(int, int)
-BROADCAST_WAVE_DEF_GEN(long, long)
-BROADCAST_WAVE_DEF_GEN(long long, longlong)
-BROADCAST_WAVE_DEF_GEN(__half, half)
-BROADCAST_WAVE_DEF_GEN(__hip_bfloat16, bfloat16)
+ROCSHMEM_BWAVE_TYPES_MINIMAL(ROCSHMEM_DEF_TYPE, BROADCAST_WAVE_DEF_GEN)
+#if BUILD_FUNCTIONAL_TEST_TYPES
+ROCSHMEM_BWAVE_TYPES_EXTENDED(ROCSHMEM_DEF_TYPE, BROADCAST_WAVE_DEF_GEN)
+ROCSHMEM_BWAVE_TYPES_EXTENDED_NONRO(ROCSHMEM_DEF_TYPE, BROADCAST_WAVE_DEF_GEN)
+#endif
 
 /******************************************************************************
  * DEVICE TEST KERNEL
@@ -184,8 +183,8 @@ void BroadcastWaveTester<T1>::resetBuffers(size_t size) {
     for (int i = 0; i < num_elems; i++) {
       int idx = wave_id * num_elems + i;
       if constexpr (std::is_same<T1, __half>::value || std::is_same<T1, __hip_bfloat16>::value) {
-        source_buf[idx] = static_cast<T1>(3.14f + n_pes + wave_id);
-        dest_buf[idx]   = static_cast<T1>(3.14f + wave_id);
+        source_buf[idx] = static_cast<T1>(3.5f + n_pes + wave_id);
+        dest_buf[idx]   = static_cast<T1>(3.5f + wave_id);
       } else if constexpr (std::is_floating_point<T1>::value) {
         source_buf[idx] = static_cast<T1>(3.14 + n_pes + wave_id);
         dest_buf[idx]   = static_cast<T1>(3.14 + wave_id);
@@ -207,7 +206,7 @@ void BroadcastWaveTester<T1>::verifyResults(size_t size) {
       int idx = wave_id * num_elems + i;
       T1 expected;
       if constexpr (std::is_same<T1, __half>::value || std::is_same<T1, __hip_bfloat16>::value) {
-        expected = static_cast<T1>(3.14f + wave_id + n_pes);
+        expected = static_cast<T1>(3.5f + wave_id + n_pes);
       } else if constexpr (std::is_floating_point<T1>::value) {
         expected = static_cast<T1>(3.14 + wave_id + n_pes);
       } else {

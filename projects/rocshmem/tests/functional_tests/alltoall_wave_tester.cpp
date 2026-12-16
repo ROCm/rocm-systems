@@ -22,6 +22,8 @@
  * IN THE SOFTWARE.
  *****************************************************************************/
 
+#include "type_lists.hpp"
+
 /* Declare the template with a generic implementation */
 template <typename T>
 __device__ void alltoall_wave([[maybe_unused]] rocshmem_ctx_t ctx,
@@ -38,16 +40,11 @@ __device__ void alltoall_wave([[maybe_unused]] rocshmem_ctx_t ctx,
     rocshmem_ctx_##TNAME##_alltoall_wave(ctx, team, dest, source, nelems);             \
   }
 
-ALLTOALLWAVEGEN(float, float)
-ALLTOALLWAVEGEN(double, double)
-
-ALLTOALLWAVEGEN(short, short)
-ALLTOALLWAVEGEN(int, int)
-ALLTOALLWAVEGEN(long, long)
-ALLTOALLWAVEGEN(long long, longlong)
-ALLTOALLWAVEGEN(char, char)
-ALLTOALLWAVEGEN(__half, half)
-ALLTOALLWAVEGEN(__hip_bfloat16, bfloat16)
+ROCSHMEM_A2AWAVE_TYPES_MINIMAL(ROCSHMEM_DEF_TYPE, ALLTOALLWAVEGEN)
+#if BUILD_FUNCTIONAL_TEST_TYPES
+ROCSHMEM_A2AWAVE_TYPES_EXTENDED(ROCSHMEM_DEF_TYPE, ALLTOALLWAVEGEN)
+ROCSHMEM_A2AWAVE_TYPES_EXTENDED_NONRO(ROCSHMEM_DEF_TYPE, ALLTOALLWAVEGEN)
+#endif
 
 /******************************************************************************
  * DEVICE TEST KERNEL
@@ -189,7 +186,7 @@ void AlltoallWaveTester<T1>::resetBuffers(size_t size) {
       for (int i = 0; i < num_elems; i++) {
         int idx = (wave_id * n_pes + pe) * num_elems + i;
         if constexpr (std::is_same<T1, __half>::value || std::is_same<T1, __hip_bfloat16>::value) {
-          source_buf[idx] = static_cast<T1>(3.14f + my_pe + pe + wave_id);
+          source_buf[idx] = static_cast<T1>(3.5f + my_pe + pe + wave_id);
         } else if constexpr (std::is_floating_point<T1>::value) {
           source_buf[idx] = static_cast<T1>(3.14 + my_pe + pe + wave_id);
         } else {
@@ -216,7 +213,7 @@ void AlltoallWaveTester<T1>::verifyResults(size_t size) {
         int idx = (wave_id * n_pes + pe) * num_elems + i;
         T1 expected;
         if constexpr (std::is_same<T1, __half>::value || std::is_same<T1, __hip_bfloat16>::value) {
-          expected = static_cast<T1>(3.14f + pe + my_pe + wave_id);
+          expected = static_cast<T1>(3.5f + pe + my_pe + wave_id);
         } else if constexpr (std::is_floating_point<T1>::value) {
           expected = static_cast<T1>(3.14 + pe + my_pe + wave_id);
         } else {

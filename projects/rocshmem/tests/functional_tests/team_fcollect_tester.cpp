@@ -22,6 +22,8 @@
  * IN THE SOFTWARE.
  *****************************************************************************/
 
+#include "type_lists.hpp"
+
 /* Declare the template with a generic implementation */
 template <typename T>
 __device__ void wg_team_fcollect([[maybe_unused]] rocshmem_ctx_t ctx,
@@ -38,22 +40,11 @@ __device__ void wg_team_fcollect([[maybe_unused]] rocshmem_ctx_t ctx,
     rocshmem_ctx_##TNAME##_fcollect_wg(ctx, team, dest, source, nelems);                  \
   }
 
-TEAM_FCOLLECT_DEF_GEN(float, float)
-TEAM_FCOLLECT_DEF_GEN(double, double)
-TEAM_FCOLLECT_DEF_GEN(char, char)
-// TEAM_FCOLLECT_DEF_GEN(long double, longdouble)
-TEAM_FCOLLECT_DEF_GEN(signed char, schar)
-TEAM_FCOLLECT_DEF_GEN(short, short)
-TEAM_FCOLLECT_DEF_GEN(int, int)
-TEAM_FCOLLECT_DEF_GEN(long, long)
-TEAM_FCOLLECT_DEF_GEN(long long, longlong)
-TEAM_FCOLLECT_DEF_GEN(unsigned char, uchar)
-TEAM_FCOLLECT_DEF_GEN(unsigned short, ushort)
-TEAM_FCOLLECT_DEF_GEN(unsigned int, uint)
-TEAM_FCOLLECT_DEF_GEN(unsigned long, ulong)
-TEAM_FCOLLECT_DEF_GEN(unsigned long long, ulonglong)
-TEAM_FCOLLECT_DEF_GEN(__half, half)
-TEAM_FCOLLECT_DEF_GEN(__hip_bfloat16, bfloat16)
+ROCSHMEM_BCAST_TYPES_MINIMAL(ROCSHMEM_DEF_TYPE, TEAM_FCOLLECT_DEF_GEN)
+#if BUILD_FUNCTIONAL_TEST_TYPES
+ROCSHMEM_BCAST_TYPES_EXTENDED(ROCSHMEM_DEF_TYPE, TEAM_FCOLLECT_DEF_GEN)
+ROCSHMEM_BCAST_TYPES_EXTENDED_NONRO(ROCSHMEM_DEF_TYPE, TEAM_FCOLLECT_DEF_GEN)
+#endif
 
 /******************************************************************************
  * DEVICE TEST KERNEL
@@ -118,7 +109,7 @@ TeamFcollectTester<T1>::TeamFcollectTester(TesterArguments args) : Tester(args) 
     }
   } else if constexpr (std::is_same<T1, __half>::value || std::is_same<T1, __hip_bfloat16>::value) {
     for (int i = 0; i < total_elems; ++i) {
-      source_buf[i] = static_cast<T1>(3.14f + my_pe);
+      source_buf[i] = static_cast<T1>(3.5f + my_pe);
     }
   } else if constexpr (std::is_floating_point<T1>::value) {
     for (int i = 0; i < total_elems; ++i) {
@@ -207,7 +198,7 @@ void TeamFcollectTester<T1>::verifyResults(size_t size) {
           expected = static_cast<T1>('a' + pe);
         } else if constexpr (std::is_same<T1, __half>::value ||
                              std::is_same<T1, __hip_bfloat16>::value) {
-          expected = static_cast<T1>(3.14f + pe);
+          expected = static_cast<T1>(3.5f + pe);
         } else if constexpr (std::is_floating_point<T1>::value) {
           expected = static_cast<T1>(3.14 + pe);
         } else if constexpr (std::is_integral<T1>::value) {

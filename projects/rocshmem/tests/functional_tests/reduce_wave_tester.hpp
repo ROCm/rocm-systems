@@ -42,6 +42,8 @@ class ReduceWaveTester : public Tester {
                             std::function<std::pair<bool, std::string>(const T1&, const T1&)> f2);
   virtual ~ReduceWaveTester();
 
+  std::string typeName() const override { return type_name<T1>(); }
+
  protected:
   virtual void resetBuffers(size_t size) override;
 

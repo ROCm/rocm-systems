@@ -23,6 +23,7 @@
  *****************************************************************************/
 
 #include "tester.hpp"
+#include "type_lists.hpp"
 
 #include <hip/hip_runtime.h>
 
@@ -218,10 +219,109 @@ Tester::~Tester() {
   CHECK_HIP(hipFree(verification_error));
 }
 
-std::vector<Tester*> Tester::create(TesterArguments args) {
+/**
+ * Queue a tester for deferred construction.
+ *
+ * `args` is captured by value at the point of the push, so cases that tweak
+ * args (team_type, wg_size) before queuing keep those tweaks.  Variadic so
+ * template arguments containing commas pass through intact.
+ */
+#define PUSH_TESTER(...) testers.push_back([args]() -> Tester* { return new __VA_ARGS__; })
+
+/**
+ * Typed-tester dispatch.
+ *
+ * Callbacks for the type lists in type_lists.hpp; each is invoked as
+ * X(TESTER, T, TNAME, "name"). Minimal-list types run in every coverage mode
+ * that selects them; extended-list types only when -types selects them, and
+ * only if this build compiled them (BUILD_FUNCTIONAL_TEST_TYPES) -- otherwise
+ * they are reported as not built.
+ */
+#define PUSH_MINIMAL_TYPE(TESTER, T, TNAME, name)                             \
+  if (args.type_coverage == TypeCoverage::Minimal || args.type_enabled(name)) \
+    PUSH_TESTER(TESTER<T>(args));
+#define PUSH_EXTENDED_TYPE(TESTER, T, TNAME, name) \
+  if (args.type_enabled(name))                     \
+    PUSH_TESTER(TESTER<T>(args));
+#define PUSH_MINIMAL_REDUCTION(TESTER, T, TNAME, name)                          \
+  if (args.type_coverage == TypeCoverage::Minimal || args.type_enabled(name)) { \
+    ROCSHMEM_PUSH_REDUCTION(TESTER, T, args, testers)                           \
+  }
+#define PUSH_EXTENDED_REDUCTION(TESTER, T, TNAME, name) \
+  if (args.type_enabled(name)) {                        \
+    ROCSHMEM_PUSH_REDUCTION(TESTER, T, args, testers)   \
+  }
+#define NOTE_SKIP_RO(TESTER, T, TNAME, name)   note_skip(name, kSkipRO);
+#define NOTE_SKIP_GDA(TESTER, T, TNAME, name)  note_skip(name, kSkipGDA);
+#define NOTE_NOT_BUILT(TESTER, T, TNAME, name) note_not_built(name);
+
+#if BUILD_FUNCTIONAL_TEST_TYPES
+#define DISPATCH_EXTENDED(LIST, PUSH, TESTER) LIST(PUSH, TESTER)
+#else
+#define DISPATCH_EXTENDED(LIST, PUSH, TESTER) LIST(NOTE_NOT_BUILT, TESTER)
+#endif
+
+// Collectives and typed RMA: FAMILY_{MINIMAL,EXTENDED,EXTENDED_NONRO}
+#define DISPATCH_TYPES_NONRO(FAMILY, TESTER)                                   \
+  FAMILY##_MINIMAL(PUSH_MINIMAL_TYPE, TESTER)                                  \
+      DISPATCH_EXTENDED(FAMILY##_EXTENDED, PUSH_EXTENDED_TYPE,                 \
+                        TESTER) if (BackendType::RO_BACKEND != backend_type) { \
+    DISPATCH_EXTENDED(FAMILY##_EXTENDED_NONRO, PUSH_EXTENDED_TYPE, TESTER)     \
+  }                                                                            \
+  else {                                                                       \
+    FAMILY##_EXTENDED_NONRO(NOTE_SKIP_RO, TESTER)                              \
+  }
+
+// AMOs: FAMILY_{MINIMAL,EXTENDED}[_NONGDA]
+#define DISPATCH_TYPES_NONGDA(FAMILY, TESTER)                                                      \
+  FAMILY##_MINIMAL(PUSH_MINIMAL_TYPE, TESTER)                                                      \
+      DISPATCH_EXTENDED(FAMILY##_EXTENDED, PUSH_EXTENDED_TYPE,                                     \
+                        TESTER) if (BackendType::GDA_BACKEND != backend_type) {                    \
+    FAMILY##_MINIMAL_NONGDA(PUSH_MINIMAL_TYPE, TESTER)                                             \
+        DISPATCH_EXTENDED(FAMILY##_EXTENDED_NONGDA, PUSH_EXTENDED_TYPE, TESTER)                    \
+  }                                                                                                \
+  else {                                                                                           \
+    FAMILY##_MINIMAL_NONGDA(NOTE_SKIP_GDA, TESTER) FAMILY##_EXTENDED_NONGDA(NOTE_SKIP_GDA, TESTER) \
+  }
+
+// Reductions: the ROCSHMEM_REDUCE_* lists
+#define DISPATCH_REDUCTION_TYPES(TESTER)                                                           \
+  ROCSHMEM_REDUCE_FLOAT_TYPES_MINIMAL(PUSH_MINIMAL_REDUCTION, TESTER)                              \
+  DISPATCH_EXTENDED(ROCSHMEM_REDUCE_FLOAT_TYPES_EXTENDED, PUSH_EXTENDED_REDUCTION, TESTER)         \
+  DISPATCH_EXTENDED(ROCSHMEM_REDUCE_INT_TYPES_EXTENDED, PUSH_EXTENDED_REDUCTION, TESTER)           \
+  if (BackendType::RO_BACKEND != backend_type) {                                                   \
+    DISPATCH_EXTENDED(ROCSHMEM_REDUCE_FLOAT_TYPES_EXTENDED_NONRO, PUSH_EXTENDED_REDUCTION, TESTER) \
+  } else {                                                                                         \
+    ROCSHMEM_REDUCE_FLOAT_TYPES_EXTENDED_NONRO(NOTE_SKIP_RO, TESTER)                               \
+  }                                                                                                \
+  if (!ROCSHMEM_BF16_REDUCE_SUPPORTED)                                                             \
+    note_skip("bfloat16", kSkipBf16Reduce);
+
+std::vector<TesterFactory> Tester::create(TesterArguments args, bool* all_types_skipped) {
   int rank = args.myid;
-  std::vector<Tester*> testers;
+  std::vector<TesterFactory> testers;
   std::string test_name;
+
+  // Types the user asked for (via -types full or -types <types>) that this
+  // build or backend cannot run. Reported under the test header so a skip is
+  // visible rather than silent. Minimal mode never asks for these types, so it
+  // never produces a note.
+  std::vector<std::string> skipped_types;
+  auto note_skip = [&](const char* name, const char* reason) {
+    if (args.type_enabled(name))
+      skipped_types.push_back(std::string(name) + " (" + reason + ")");
+  };
+  static constexpr const char* kSkipRO         = "not supported on the RO backend";
+  static constexpr const char* kSkipGDA        = "not supported on the GDA backend";
+  static constexpr const char* kSkipBf16Reduce = "reductions not supported with HIP 7.16/7.17";
+
+  // Requested types outside the tester's minimal set when this build was
+  // configured without BUILD_FUNCTIONAL_TEST_TYPES. Reported as one line.
+  std::vector<std::string> unbuilt_types;
+  [[maybe_unused]] auto note_not_built = [&](const char* name) {
+    if (args.type_enabled(name))
+      unbuilt_types.push_back(name);
+  };
 
   BackendType backend_type = rocshmem_query_backend_type();
   TestType type            = (TestType)args.algorithm;
@@ -237,1050 +337,832 @@ std::vector<Tester*> Tester::create(TesterArguments args) {
   switch (type) {
   case InitTestType:
     test_name = "Init";
-    testers.push_back(new EmptyTester(args));
+    PUSH_TESTER(EmptyTester(args));
     break;
   case GetTestType:
     test_name = "Blocking Gets";
-    testers.push_back(new PrimitiveTester(args));
+    PUSH_TESTER(PrimitiveTester(args));
+    // PrimitiveTester goes through the byte-oriented getmem path; the typed
+    // entry points come along when the caller selects an element type.
+    DISPATCH_TYPES_NONRO(ROCSHMEM_RMA_TYPES, TypedRMATester)
     break;
   case GetNBITestType:
     test_name = "Non-Blocking Gets";
-    testers.push_back(new PrimitiveTester(args));
+    PUSH_TESTER(PrimitiveTester(args));
+    DISPATCH_TYPES_NONRO(ROCSHMEM_RMA_TYPES, TypedRMATester)
     break;
   case PutTestType:
     test_name = "Blocking Puts";
-    testers.push_back(new PrimitiveTester(args));
+    PUSH_TESTER(PrimitiveTester(args));
+    DISPATCH_TYPES_NONRO(ROCSHMEM_RMA_TYPES, TypedRMATester)
     break;
   case PutNBITestType:
     test_name = "Non-Blocking Puts";
-    testers.push_back(new PrimitiveTester(args));
+    PUSH_TESTER(PrimitiveTester(args));
+    DISPATCH_TYPES_NONRO(ROCSHMEM_RMA_TYPES, TypedRMATester)
     break;
   case DefaultCTXGetTestType:
     test_name = "Default context Blocking Gets";
-    testers.push_back(new DefaultCTXPrimitiveTester(args));
+    PUSH_TESTER(DefaultCTXPrimitiveTester(args));
     break;
   case DefaultCTXGetNBITestType:
     test_name = "Default context Non-Blocking Gets";
-    testers.push_back(new DefaultCTXPrimitiveTester(args));
+    PUSH_TESTER(DefaultCTXPrimitiveTester(args));
     break;
   case DefaultCTXPutTestType:
     test_name = "Default context Blocking Puts";
-    testers.push_back(new DefaultCTXPrimitiveTester(args));
+    PUSH_TESTER(DefaultCTXPrimitiveTester(args));
     break;
   case DefaultCTXPutNBITestType:
     test_name = "Default context Non-Blocking Puts";
-    testers.push_back(new DefaultCTXPrimitiveTester(args));
+    PUSH_TESTER(DefaultCTXPrimitiveTester(args));
     break;
   case TeamCtxInfraTestType:
     test_name = "Team Ctx Infra test";
-    testers.push_back(new TeamCtxInfraTester(args));
+    PUSH_TESTER(TeamCtxInfraTester(args));
     break;
   case TeamCtxInfraSingleTestType:
     test_name      = "Team Ctx Infra Single test";
     args.team_type = ROCSHMEM_TEST_TEAM_SINGLE;
-    testers.push_back(new TeamCtxInfraTester(args));
+    PUSH_TESTER(TeamCtxInfraTester(args));
     break;
   case TeamCtxInfraBlockTestType:
     test_name      = "Team Ctx Infra Block test";
     args.team_type = ROCSHMEM_TEST_TEAM_BLOCK;
-    testers.push_back(new TeamCtxInfraTester(args));
+    PUSH_TESTER(TeamCtxInfraTester(args));
     break;
   case TeamCtxInfraOddEvenTestType:
     test_name      = "Team Ctx Infra Odd-Even test";
     args.team_type = ROCSHMEM_TEST_TEAM_ODDEVEN;
-    testers.push_back(new TeamCtxInfraTester(args));
+    PUSH_TESTER(TeamCtxInfraTester(args));
     break;
   case TeamCtxSharedInfraTestType:
     test_name      = "Team Ctx Infra Shared test";
     args.team_type = ROCSHMEM_TEST_TEAM_SHARED;
-    testers.push_back(new TeamCtxInfraTester(args));
+    PUSH_TESTER(TeamCtxInfraTester(args));
     break;
   case TeamCtxSubsetParentInfraTestType:
     test_name      = "Team Ctx Infra Subset Parent test";
     args.team_type = ROCSHMEM_TEST_TEAM_SUBSET_PARENT;
-    testers.push_back(new TeamCtxInfraTester(args));
+    PUSH_TESTER(TeamCtxInfraTester(args));
     break;
   case TeamCtxGetTestType:
     test_name = "Blocking Team Ctx Gets";
-    testers.push_back(new TeamCtxPrimitiveTester(args));
+    PUSH_TESTER(TeamCtxPrimitiveTester(args));
     break;
   case TeamCtxGetNBITestType:
     test_name = "Non-Blocking Team Ctx Gets";
-    testers.push_back(new TeamCtxPrimitiveTester(args));
+    PUSH_TESTER(TeamCtxPrimitiveTester(args));
     break;
   case TeamCtxPutTestType:
     test_name = "Blocking Team Ctx Puts";
-    testers.push_back(new TeamCtxPrimitiveTester(args));
+    PUSH_TESTER(TeamCtxPrimitiveTester(args));
     break;
   case TeamCtxPutNBITestType:
     test_name = "Non-Blocking Team Ctx Puts";
-    testers.push_back(new TeamCtxPrimitiveTester(args));
+    PUSH_TESTER(TeamCtxPrimitiveTester(args));
     break;
   case PTestType:
     test_name = "P Test";
-    testers.push_back(new PrimitiveTester(args));
+    PUSH_TESTER(PrimitiveTester(args));
+    DISPATCH_TYPES_NONRO(ROCSHMEM_RMA_TYPES, TypedRMATester)
     break;
   case GTestType:
     test_name = "G Test";
-    testers.push_back(new PrimitiveTester(args));
+    PUSH_TESTER(PrimitiveTester(args));
+    DISPATCH_TYPES_NONRO(ROCSHMEM_RMA_TYPES, TypedRMATester)
     break;
   case TeamReductionTestType:
-    test_name = "Team-based Reduction";
-    testers.push_back(new TeamReductionTester<float, ROCSHMEM_SUM>(
-        args,
-        [](float& f1, float& f2) {
-          f1 = 1;
-          f2 = 1;
-        },
-        [](float v, float n_pes) {
-          return (v == n_pes) ? std::make_pair(true, "")
-                              : std::make_pair(false, "Got " + std::to_string(v) + ", Expect " +
-                                                          std::to_string(n_pes));
-        }));
+    test_name = "All-to-All Team-based Reduction";
+    DISPATCH_REDUCTION_TYPES(TeamReductionTester)
     break;
   case TeamReduceScatterTestType:
     test_name = "Team-based Reduce-Scatter";
-    testers.push_back(new TeamReduceScatterTester<float, ROCSHMEM_SUM>(
-        args,
-        [](float& f1, float& f2) {
-          f1 = 1;
-          f2 = 0;
-        },
-        [](float v, float n_pes) {
-          return (v == n_pes) ? std::make_pair(true, "")
-                              : std::make_pair(false, "Got " + std::to_string(v) + ", Expect " +
-                                                          std::to_string(n_pes));
-        }));
+    DISPATCH_REDUCTION_TYPES(TeamReduceScatterTester)
     break;
   case ReduceWaveTestType:
     test_name = "Wave-level Reduction";
-    testers.push_back(new ReduceWaveTester<char, ROCSHMEM_SUM>(
-        args,
-        [](char& f1, char& f2) {
-          f1 = 1;
-          f2 = 1;
-        },
-        [](char v, char n_pes) {
-          return (v == n_pes) ? std::make_pair(true, "")
-                              : std::make_pair(false, "Got " + std::to_string(v) + ", Expect " +
-                                                          std::to_string(n_pes));
-        }));
-    testers.push_back(new ReduceWaveTester<signed char, ROCSHMEM_SUM>(
-        args,
-        [](signed char& f1, signed char& f2) {
-          f1 = 1;
-          f2 = 1;
-        },
-        [](signed char v, signed char n_pes) {
-          return (v == n_pes) ? std::make_pair(true, "")
-                              : std::make_pair(false, "Got " + std::to_string(v) + ", Expect " +
-                                                          std::to_string(n_pes));
-        }));
-    testers.push_back(new ReduceWaveTester<unsigned char, ROCSHMEM_SUM>(
-        args,
-        [](unsigned char& f1, unsigned char& f2) {
-          f1 = 1;
-          f2 = 1;
-        },
-        [](unsigned char v, unsigned char n_pes) {
-          return (v == n_pes) ? std::make_pair(true, "")
-                              : std::make_pair(false, "Got " + std::to_string(v) + ", Expect " +
-                                                          std::to_string(n_pes));
-        }));
-    testers.push_back(new ReduceWaveTester<short, ROCSHMEM_SUM>(
-        args,
-        [](short& f1, short& f2) {
-          f1 = 1;
-          f2 = 1;
-        },
-        [](short v, short n_pes) {
-          return (v == n_pes) ? std::make_pair(true, "")
-                              : std::make_pair(false, "Got " + std::to_string(v) + ", Expect " +
-                                                          std::to_string(n_pes));
-        }));
-    testers.push_back(new ReduceWaveTester<unsigned short, ROCSHMEM_SUM>(
-        args,
-        [](unsigned short& f1, unsigned short& f2) {
-          f1 = 1;
-          f2 = 1;
-        },
-        [](unsigned short v, unsigned short n_pes) {
-          return (v == n_pes) ? std::make_pair(true, "")
-                              : std::make_pair(false, "Got " + std::to_string(v) + ", Expect " +
-                                                          std::to_string(n_pes));
-        }));
-    testers.push_back(new ReduceWaveTester<int, ROCSHMEM_SUM>(
-        args,
-        [](int& f1, int& f2) {
-          f1 = 1;
-          f2 = 1;
-        },
-        [](int v, int n_pes) {
-          return (v == n_pes) ? std::make_pair(true, "")
-                              : std::make_pair(false, "Got " + std::to_string(v) + ", Expect " +
-                                                          std::to_string(n_pes));
-        }));
-    testers.push_back(new ReduceWaveTester<unsigned int, ROCSHMEM_SUM>(
-        args,
-        [](unsigned int& f1, unsigned int& f2) {
-          f1 = 1;
-          f2 = 1;
-        },
-        [](unsigned int v, unsigned int n_pes) {
-          return (v == n_pes) ? std::make_pair(true, "")
-                              : std::make_pair(false, "Got " + std::to_string(v) + ", Expect " +
-                                                          std::to_string(n_pes));
-        }));
-    testers.push_back(new ReduceWaveTester<long, ROCSHMEM_SUM>(
-        args,
-        [](long& f1, long& f2) {
-          f1 = 1;
-          f2 = 1;
-        },
-        [](long v, long n_pes) {
-          return (v == n_pes) ? std::make_pair(true, "")
-                              : std::make_pair(false, "Got " + std::to_string(v) + ", Expect " +
-                                                          std::to_string(n_pes));
-        }));
-    testers.push_back(new ReduceWaveTester<unsigned long, ROCSHMEM_SUM>(
-        args,
-        [](unsigned long& f1, unsigned long& f2) {
-          f1 = 1;
-          f2 = 1;
-        },
-        [](unsigned long v, unsigned long n_pes) {
-          return (v == n_pes) ? std::make_pair(true, "")
-                              : std::make_pair(false, "Got " + std::to_string(v) + ", Expect " +
-                                                          std::to_string(n_pes));
-        }));
-    testers.push_back(new ReduceWaveTester<long long, ROCSHMEM_SUM>(
-        args,
-        [](long long& f1, long long& f2) {
-          f1 = 1;
-          f2 = 1;
-        },
-        [](long long v, long long n_pes) {
-          return (v == n_pes) ? std::make_pair(true, "")
-                              : std::make_pair(false, "Got " + std::to_string(v) + ", Expect " +
-                                                          std::to_string(n_pes));
-        }));
-    testers.push_back(new ReduceWaveTester<unsigned long long, ROCSHMEM_SUM>(
-        args,
-        [](unsigned long long& f1, unsigned long long& f2) {
-          f1 = 1;
-          f2 = 1;
-        },
-        [](unsigned long long v, unsigned long long n_pes) {
-          return (v == n_pes) ? std::make_pair(true, "")
-                              : std::make_pair(false, "Got " + std::to_string(v) + ", Expect " +
-                                                          std::to_string(n_pes));
-        }));
-    testers.push_back(new ReduceWaveTester<float, ROCSHMEM_SUM>(
-        args,
-        [](float& f1, float& f2) {
-          f1 = 1;
-          f2 = 1;
-        },
-        [](float v, float n_pes) {
-          return (v == n_pes) ? std::make_pair(true, "")
-                              : std::make_pair(false, "Got " + std::to_string(v) + ", Expect " +
-                                                          std::to_string(n_pes));
-        }));
+    DISPATCH_REDUCTION_TYPES(ReduceWaveTester)
     break;
   case TeamReduceScatterWaveTestType:
     test_name = "Team-based Reduce-Scatter Wave";
-    testers.push_back(new TeamReduceScatterWaveTester<float, ROCSHMEM_SUM>(
-        args,
-        [](float& f1, float& f2) {
-          f1 = 1;
-          f2 = 0;
-        },
-        [](float v, float n_pes) {
-          return (v == n_pes) ? std::make_pair(true, "")
-                              : std::make_pair(false, "Got " + std::to_string(v) + ", Expect " +
-                                                          std::to_string(n_pes));
-        }));
+    DISPATCH_REDUCTION_TYPES(TeamReduceScatterWaveTester)
     break;
   case TeamBroadcastTestType:
     test_name = "Team Broadcast Test";
-    testers.push_back(new TeamBroadcastTester<int64_t>(args));
-    testers.push_back(new TeamBroadcastTester<int>(args));
-    testers.push_back(new TeamBroadcastTester<long long>(args));
-    testers.push_back(new TeamBroadcastTester<float>(args));
-    testers.push_back(new TeamBroadcastTester<double>(args));
-    testers.push_back(new TeamBroadcastTester<char>(args));
-    testers.push_back(new TeamBroadcastTester<unsigned char>(args));
+    DISPATCH_TYPES_NONRO(ROCSHMEM_BCAST_TYPES, TeamBroadcastTester)
     break;
   case BroadcastWaveTestType:
     test_name = "Broadcast Wave Test";
-    testers.push_back(new BroadcastWaveTester<int>(args));
-    testers.push_back(new BroadcastWaveTester<long long>(args));
-    testers.push_back(new BroadcastWaveTester<float>(args));
-    testers.push_back(new BroadcastWaveTester<double>(args));
+    DISPATCH_TYPES_NONRO(ROCSHMEM_BWAVE_TYPES, BroadcastWaveTester)
     break;
   case TeamAllToAllTestType:
     test_name = "Alltoall Test";
-    testers.push_back(new TeamAlltoallTester<float>(args));
+    DISPATCH_TYPES_NONRO(ROCSHMEM_A2A_TYPES, TeamAlltoallTester)
     break;
   case TeamAllToAllvTestType:
     test_name = "Alltoallv Test";
-    testers.push_back(new TeamAlltoallvTester<float>(args));
+    DISPATCH_TYPES_NONRO(ROCSHMEM_A2A_TYPES, TeamAlltoallvTester)
     break;
   case TeamAlltoallmemOnStreamTestType:
     test_name = "Alltoallmem_On_Stream";
-    testers.push_back(new TeamAlltoallmemOnStreamTester(args));
+    PUSH_TESTER(TeamAlltoallmemOnStreamTester(args));
     break;
   case AllToAllWaveTestType:
     test_name = "AllToAll Wave Test";
-    testers.push_back(new AlltoallWaveTester<float>(args));
-    testers.push_back(new AlltoallWaveTester<char>(args));
-    testers.push_back(new AlltoallWaveTester<int>(args));
+    DISPATCH_TYPES_NONRO(ROCSHMEM_A2AWAVE_TYPES, AlltoallWaveTester)
     break;
   case BarrierAllOnStreamTestType:
     test_name = "Barrier_All_On_Stream";
-    testers.push_back(new BarrierAllOnStreamTester(args));
+    PUSH_TESTER(BarrierAllOnStreamTester(args));
     break;
   case QuietOnStreamTestType:
     test_name = "Quiet_On_Stream";
-    testers.push_back(new QuietOnStreamTester(args));
+    PUSH_TESTER(QuietOnStreamTester(args));
     break;
   case SyncAllOnStreamTestType:
     test_name = "Sync_All_On_Stream";
-    testers.push_back(new BarrierAllOnStreamTester(args, SYNC_ALL_OP));
+    PUSH_TESTER(BarrierAllOnStreamTester(args, SYNC_ALL_OP));
     break;
   case TeamBroadcastmemOnStreamTestType:
     test_name = "Broadcastmem_On_Stream";
-    testers.push_back(new TeamBroadcastmemOnStreamTester(args));
+    PUSH_TESTER(TeamBroadcastmemOnStreamTester(args));
     break;
   case GetmemOnStreamTestType:
     test_name = "Getmem_On_Stream";
-    testers.push_back(new GetmemOnStreamTester(args));
+    PUSH_TESTER(GetmemOnStreamTester(args));
     break;
   case PutmemOnStreamTestType:
     test_name = "Putmem_On_Stream";
-    testers.push_back(new PutmemOnStreamTester(args));
+    PUSH_TESTER(PutmemOnStreamTester(args));
     break;
   case HostPutmemTestType:
     test_name = "Host_Putmem";
     if (BackendType::IPC_BACKEND == backend_type || BackendType::GDA_BACKEND == backend_type)
-      testers.push_back(new HostRmaTester(args));
+      PUSH_TESTER(HostRmaTester(args));
     break;
   case HostGetmemTestType:
     test_name = "Host_Getmem";
     if (BackendType::IPC_BACKEND == backend_type || BackendType::GDA_BACKEND == backend_type)
-      testers.push_back(new HostRmaTester(args));
+      PUSH_TESTER(HostRmaTester(args));
     break;
   case HostAmoFAddTestType:
     test_name = "Host_Amo_FAdd";
-    if (BackendType::IPC_BACKEND == backend_type || BackendType::GDA_BACKEND == backend_type)
-      testers.push_back(new HostRmaTester(args));
+    if (BackendType::IPC_BACKEND == backend_type)
+      PUSH_TESTER(HostRmaTester(args));
     break;
   case HostAmoFCswapTestType:
     test_name = "Host_Amo_FCswap";
-    if (BackendType::IPC_BACKEND == backend_type || BackendType::GDA_BACKEND == backend_type)
-      testers.push_back(new HostRmaTester(args));
+    if (BackendType::IPC_BACKEND == backend_type)
+      PUSH_TESTER(HostRmaTester(args));
     break;
   case HostPutmemSignalTestType:
     test_name = "Host_Putmem_Signal";
     if (BackendType::GDA_BACKEND == backend_type)
-      testers.push_back(new HostRmaTester(args));
+      PUSH_TESTER(HostRmaTester(args));
     break;
   case HostPutmemSignalAddTestType:
     test_name = "Host_Putmem_Signal_Add";
     if (BackendType::GDA_BACKEND == backend_type)
-      testers.push_back(new HostRmaTester(args));
+      PUSH_TESTER(HostRmaTester(args));
     break;
   case HostCtxPutmemTestType:
     test_name = "Host_Ctx_Putmem";
     if (BackendType::IPC_BACKEND == backend_type)
-      testers.push_back(new HostRmaTester(args));
+      PUSH_TESTER(HostRmaTester(args));
     break;
   case HostCtxGetmemTestType:
     test_name = "Host_Ctx_Getmem";
     if (BackendType::IPC_BACKEND == backend_type)
-      testers.push_back(new HostRmaTester(args));
+      PUSH_TESTER(HostRmaTester(args));
     break;
   case HostIntAmoFAddTestType:
     test_name = "Host_Int_Amo_FAdd";
     if (BackendType::IPC_BACKEND == backend_type)
-      testers.push_back(new HostRmaTester(args));
+      PUSH_TESTER(HostRmaTester(args));
     break;
   case HostIntAmoFCswapTestType:
     test_name = "Host_Int_Amo_FCswap";
     if (BackendType::IPC_BACKEND == backend_type)
-      testers.push_back(new HostRmaTester(args));
+      PUSH_TESTER(HostRmaTester(args));
     break;
   case HostAmoAllPesTestType:
     test_name = "Host_Amo_AllPes";
     if (BackendType::IPC_BACKEND == backend_type)
-      testers.push_back(new HostRmaTester(args));
+      PUSH_TESTER(HostRmaTester(args));
     break;
   case HostAmoSelfTestType:
     test_name = "Host_Amo_Self";
     if (BackendType::IPC_BACKEND == backend_type)
-      testers.push_back(new HostRmaTester(args));
+      PUSH_TESTER(HostRmaTester(args));
     break;
   case HostAmoAddTestType:
     test_name = "Host_Amo_Add";
     if (BackendType::IPC_BACKEND == backend_type)
-      testers.push_back(new HostRmaTester(args));
+      PUSH_TESTER(HostRmaTester(args));
     break;
   case HostWaitUntilTestType:
     test_name = "Host_Wait_Until";
     if (BackendType::IPC_BACKEND == backend_type)
-      testers.push_back(new HostRmaTester(args));
+      PUSH_TESTER(HostRmaTester(args));
     break;
   case HostTestTestType:
     test_name = "Host_Test";
     if (BackendType::IPC_BACKEND == backend_type)
-      testers.push_back(new HostRmaTester(args));
+      PUSH_TESTER(HostRmaTester(args));
     break;
   case HostWaitUntilAllTestType:
     test_name = "Host_Wait_Until_All";
     if (BackendType::IPC_BACKEND == backend_type)
-      testers.push_back(new HostRmaTester(args));
+      PUSH_TESTER(HostRmaTester(args));
     break;
   case HostWaitUntilAnyTestType:
     test_name = "Host_Wait_Until_Any";
     if (BackendType::IPC_BACKEND == backend_type)
-      testers.push_back(new HostRmaTester(args));
+      PUSH_TESTER(HostRmaTester(args));
     break;
   case HostWaitUntilSomeTestType:
     test_name = "Host_Wait_Until_Some";
     if (BackendType::IPC_BACKEND == backend_type)
-      testers.push_back(new HostRmaTester(args));
+      PUSH_TESTER(HostRmaTester(args));
     break;
   case HostWaitUntilAllVectorTestType:
     test_name = "Host_Wait_Until_All_Vector";
     if (BackendType::IPC_BACKEND == backend_type)
-      testers.push_back(new HostRmaTester(args));
+      PUSH_TESTER(HostRmaTester(args));
     break;
   case HostWaitUntilAnyVectorTestType:
     test_name = "Host_Wait_Until_Any_Vector";
     if (BackendType::IPC_BACKEND == backend_type)
-      testers.push_back(new HostRmaTester(args));
+      PUSH_TESTER(HostRmaTester(args));
     break;
   case HostWaitUntilSomeVectorTestType:
     test_name = "Host_Wait_Until_Some_Vector";
     if (BackendType::IPC_BACKEND == backend_type)
-      testers.push_back(new HostRmaTester(args));
+      PUSH_TESTER(HostRmaTester(args));
     break;
   case HostWaitUntilAllStatusTestType:
     test_name = "Host_Wait_Until_All_Status";
     if (BackendType::IPC_BACKEND == backend_type)
-      testers.push_back(new HostRmaTester(args));
+      PUSH_TESTER(HostRmaTester(args));
     break;
   case HostWaitUntilAnyStatusTestType:
     test_name = "Host_Wait_Until_Any_Status";
     if (BackendType::IPC_BACKEND == backend_type)
-      testers.push_back(new HostRmaTester(args));
+      PUSH_TESTER(HostRmaTester(args));
     break;
   case HostWaitUntilSomeStatusTestType:
     test_name = "Host_Wait_Until_Some_Status";
     if (BackendType::IPC_BACKEND == backend_type)
-      testers.push_back(new HostRmaTester(args));
+      PUSH_TESTER(HostRmaTester(args));
     break;
   case PutmemSignalOnStreamTestType:
     test_name = "Putmem_Signal_On_Stream";
-    testers.push_back(new PutmemSignalOnStreamTester(args));
+    PUSH_TESTER(PutmemSignalOnStreamTester(args));
     break;
   case SignalWaitUntilOnStreamTestType:
     test_name = "Signal_Wait_Until_On_Stream";
-    testers.push_back(new SignalWaitUntilOnStreamTester(args));
+    PUSH_TESTER(SignalWaitUntilOnStreamTester(args));
     break;
   case SignalOpsOnStreamTestType:
     test_name = "Signal_Ops_On_Stream";
-    testers.push_back(new SignalOpsOnStreamTester(args));
+    PUSH_TESTER(SignalOpsOnStreamTester(args));
     break;
   case TeamFCollectTestType:
     test_name = "Fcollect Test";
-    testers.push_back(new TeamFcollectTester<int64_t>(args));
-    testers.push_back(new TeamFcollectTester<int>(args));
-    testers.push_back(new TeamFcollectTester<long long>(args));
-    testers.push_back(new TeamFcollectTester<float>(args));
-    testers.push_back(new TeamFcollectTester<double>(args));
-    testers.push_back(new TeamFcollectTester<char>(args));
-    testers.push_back(new TeamFcollectTester<unsigned char>(args));
+    DISPATCH_TYPES_NONRO(ROCSHMEM_BCAST_TYPES, TeamFcollectTester)
     break;
   case FcollectWaveTestType:
     test_name = "Fcollect Wave Test";
-    testers.push_back(new FcollectWaveTester<int64_t>(args));
-    testers.push_back(new FcollectWaveTester<int>(args));
-    testers.push_back(new FcollectWaveTester<long long>(args));
-    testers.push_back(new FcollectWaveTester<float>(args));
-    testers.push_back(new FcollectWaveTester<double>(args));
-    testers.push_back(new FcollectWaveTester<char>(args));
-    testers.push_back(new FcollectWaveTester<unsigned char>(args));
+    DISPATCH_TYPES_NONRO(ROCSHMEM_BCAST_TYPES, FcollectWaveTester)
     break;
   case AMO_FAddTestType:
     test_name = "AMO Fetch_Add";
-    testers.push_back(new AMOStandardTester<long long>(args));
-    testers.push_back(new AMOStandardTester<long>(args));
-    if (BackendType::GDA_BACKEND != backend_type)  // not implemented for GDA
-      testers.push_back(new AMOStandardTester<int>(args));
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_STD_TYPES, AMOStandardTester)
     break;
   case AMO_FIncTestType:
     test_name = "AMO Fetch_Inc";
-    testers.push_back(new AMOStandardTester<long long>(args));
-    testers.push_back(new AMOStandardTester<long>(args));
-    if (BackendType::GDA_BACKEND != backend_type)  // not implemented for GDA
-      testers.push_back(new AMOStandardTester<int>(args));
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_STD_TYPES, AMOStandardTester)
     break;
   case AMO_FetchTestType:
     test_name = "AMO Fetch";
-    testers.push_back(new AMOExtendedTester<long long>(args));
-    testers.push_back(new AMOExtendedTester<long>(args));
-    if (BackendType::GDA_BACKEND != backend_type)  // not implemented for GDA
-      testers.push_back(new AMOExtendedTester<int>(args));
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_EXT_TYPES, AMOExtendedTester)
     break;
   case AMO_FCswapTestType:
     test_name = "AMO Fetch_CSWAP";
-    testers.push_back(new AMOStandardTester<long long>(args));
-    testers.push_back(new AMOStandardTester<long>(args));
-    if (BackendType::GDA_BACKEND != backend_type)  // not implemented for GDA
-      testers.push_back(new AMOStandardTester<int>(args));
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_STD_TYPES, AMOStandardTester)
     break;
   case AMO_AddTestType:
     test_name = "AMO Add";
-    testers.push_back(new AMOStandardTester<long long>(args));
-    testers.push_back(new AMOStandardTester<long>(args));
-    if (BackendType::GDA_BACKEND != backend_type)  // not implemented for GDA
-      testers.push_back(new AMOStandardTester<int>(args));
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_STD_TYPES, AMOStandardTester)
     break;
   case AMO_SetTestType:
     test_name = "AMO Set";
-    testers.push_back(new AMOExtendedTester<long long>(args));
-    testers.push_back(new AMOExtendedTester<long>(args));
-    if (BackendType::GDA_BACKEND != backend_type)  // not implemented for GDA
-      testers.push_back(new AMOExtendedTester<int>(args));
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_EXT_TYPES, AMOExtendedTester)
     break;
   case AMO_SwapTestType:
     test_name = "AMO Swap";
-    testers.push_back(new AMOExtendedTester<long long>(args));
-    testers.push_back(new AMOExtendedTester<long>(args));
-    if (BackendType::GDA_BACKEND != backend_type)  // not implemented for GDA
-      testers.push_back(new AMOExtendedTester<int>(args));
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_EXT_TYPES, AMOExtendedTester)
     break;
   case AMO_FetchAndTestType:
     test_name = "AMO Fetch And";
-    testers.push_back(new AMOBitwiseTester<unsigned long long>(args));
-    testers.push_back(new AMOBitwiseTester<unsigned long>(args));
-    if (BackendType::GDA_BACKEND != backend_type)  // not implemented for GDA
-      testers.push_back(new AMOBitwiseTester<unsigned int>(args));
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_BIT_TYPES, AMOBitwiseTester)
     break;
   case AMO_AndTestType:
     test_name = "AMO And";
-    testers.push_back(new AMOBitwiseTester<unsigned long long>(args));
-    testers.push_back(new AMOBitwiseTester<unsigned long>(args));
-    if (BackendType::GDA_BACKEND != backend_type)  // not implemented for GDA
-      testers.push_back(new AMOBitwiseTester<unsigned int>(args));
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_BIT_TYPES, AMOBitwiseTester)
     break;
   case AMO_FetchOrTestType:
     test_name = "AMO Fetch Or";
-    testers.push_back(new AMOBitwiseTester<unsigned long long>(args));
-    testers.push_back(new AMOBitwiseTester<unsigned long>(args));
-    if (BackendType::GDA_BACKEND != backend_type)  // not implemented for GDA
-      testers.push_back(new AMOBitwiseTester<unsigned int>(args));
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_BIT_TYPES, AMOBitwiseTester)
     break;
   case AMO_OrTestType:
     test_name = "AMO Or";
-    testers.push_back(new AMOBitwiseTester<unsigned long long>(args));
-    testers.push_back(new AMOBitwiseTester<unsigned long>(args));
-    if (BackendType::GDA_BACKEND != backend_type)  // not implemented for GDA
-      testers.push_back(new AMOBitwiseTester<unsigned int>(args));
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_BIT_TYPES, AMOBitwiseTester)
     break;
   case AMO_FetchXorTestType:
     test_name = "AMO Fetch Xor";
-    testers.push_back(new AMOBitwiseTester<unsigned long long>(args));
-    testers.push_back(new AMOBitwiseTester<unsigned long>(args));
-    if (BackendType::GDA_BACKEND != backend_type)  // not implemented for GDA
-      testers.push_back(new AMOBitwiseTester<unsigned int>(args));
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_BIT_TYPES, AMOBitwiseTester)
     break;
   case AMO_XorTestType:
     test_name = "AMO Xor";
-    testers.push_back(new AMOBitwiseTester<unsigned long long>(args));
-    testers.push_back(new AMOBitwiseTester<unsigned long>(args));
-    if (BackendType::GDA_BACKEND != backend_type)  // not implemented for GDA
-      testers.push_back(new AMOBitwiseTester<unsigned int>(args));
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_BIT_TYPES, AMOBitwiseTester)
     break;
   case AMO_IncTestType:
     test_name = "AMO Inc";
-    testers.push_back(new AMOStandardTester<long long>(args));
-    testers.push_back(new AMOStandardTester<long>(args));
-    if (BackendType::GDA_BACKEND != backend_type)  // not implemented for GDA
-      testers.push_back(new AMOStandardTester<int>(args));
+    DISPATCH_TYPES_NONGDA(ROCSHMEM_AMO_STD_TYPES, AMOStandardTester)
     break;
   case PingPongTestType:
     test_name = (args.num_wgs > 1) ? "PingPong (W>1: bidir BW)" : "PingPong";
-    testers.push_back(new PingPongTester(args));
+    PUSH_TESTER(PingPongTester(args));
     break;
   case PingAllTestType:
     test_name = "PingAll";
-    testers.push_back(new PingAllTester(args));
+    PUSH_TESTER(PingAllTester(args));
     break;
   case BarrierAllTestType:
     test_name = "Barrier_All";
-    testers.push_back(new BarrierAllTester(args));
+    PUSH_TESTER(BarrierAllTester(args));
     break;
   case WAVEBarrierAllTestType:
     test_name = "WAVE Barrier_All";
-    testers.push_back(new BarrierAllTester(args));
+    PUSH_TESTER(BarrierAllTester(args));
     break;
   case WGBarrierAllTestType:
     test_name = "WG Barrier_All";
-    testers.push_back(new BarrierAllTester(args));
+    PUSH_TESTER(BarrierAllTester(args));
     break;
   case TeamBarrierTestType:
     test_name = "Team Barrier Test";
-    testers.push_back(new TeamBarrierTester(args));
+    PUSH_TESTER(TeamBarrierTester(args));
     break;
   case TeamWAVEBarrierTestType:
     test_name = "Team WAVE Barrier Test";
-    testers.push_back(new TeamBarrierTester(args));
+    PUSH_TESTER(TeamBarrierTester(args));
     break;
   case TeamWGBarrierTestType:
     test_name = "Team WG Barrier Test";
-    testers.push_back(new TeamBarrierTester(args));
+    PUSH_TESTER(TeamBarrierTester(args));
     break;
   case SyncAllTestType:
     test_name = "SyncAll";
-    testers.push_back(new SyncAllTester(args));
+    PUSH_TESTER(SyncAllTester(args));
     break;
   case WAVESyncAllTestType:
     test_name = "WAVE SyncAll";
-    testers.push_back(new SyncAllTester(args));
+    PUSH_TESTER(SyncAllTester(args));
     break;
   case WGSyncAllTestType:
     test_name = "WG SyncAll";
-    testers.push_back(new SyncAllTester(args));
+    PUSH_TESTER(SyncAllTester(args));
     break;
   case TeamSyncTestType:
     test_name = "Team Sync";
-    testers.push_back(new TeamSyncTester(args));
+    PUSH_TESTER(TeamSyncTester(args));
     break;
   case TeamWAVESyncTestType:
     test_name = "Team WAVE Sync";
-    testers.push_back(new TeamSyncTester(args));
+    PUSH_TESTER(TeamSyncTester(args));
     break;
   case TeamWGSyncTestType:
     test_name = "Team WG Sync";
-    testers.push_back(new TeamSyncTester(args));
+    PUSH_TESTER(TeamSyncTester(args));
     break;
   case RandomAccessTestType:
     test_name = "Random_Access";
-    testers.push_back(new RandomAccessTester(args));
+    PUSH_TESTER(RandomAccessTester(args));
     break;
   case ShmemPtrTestType:
     test_name = "Shmem_Ptr";
-    testers.push_back(new ShmemPtrTester(args));
+    PUSH_TESTER(ShmemPtrTester(args));
     break;
   case WGGetTestType:
     test_name = "Blocking WG level Gets";
-    testers.push_back(new WorkGroupPrimitiveTester(args));
+    PUSH_TESTER(WorkGroupPrimitiveTester(args));
     break;
   case WGGetNBITestType:
     test_name = "Non-Blocking WG level Gets";
-    testers.push_back(new WorkGroupPrimitiveTester(args));
+    PUSH_TESTER(WorkGroupPrimitiveTester(args));
     break;
   case WGPutTestType:
     test_name = "Blocking WG level Puts";
-    testers.push_back(new WorkGroupPrimitiveTester(args));
+    PUSH_TESTER(WorkGroupPrimitiveTester(args));
     break;
   case WGPutNBITestType:
     test_name = "Non-Blocking WG level Puts";
-    testers.push_back(new WorkGroupPrimitiveTester(args));
+    PUSH_TESTER(WorkGroupPrimitiveTester(args));
     break;
   case WAVEGetTestType:
     test_name = "Blocking WAVE level Gets";
-    testers.push_back(new WaveFrontPrimitiveTester(args));
+    PUSH_TESTER(WaveFrontPrimitiveTester(args));
     break;
   case WAVEGetNBITestType:
     test_name = "Non-Blocking WAVE level Gets";
-    testers.push_back(new WaveFrontPrimitiveTester(args));
+    PUSH_TESTER(WaveFrontPrimitiveTester(args));
     break;
   case WAVEPutTestType:
     test_name = "Blocking WAVE level Puts";
-    testers.push_back(new WaveFrontPrimitiveTester(args));
+    PUSH_TESTER(WaveFrontPrimitiveTester(args));
     break;
   case WAVEPutNBITestType:
     test_name = "Non-Blocking WAVE level Puts";
-    testers.push_back(new WaveFrontPrimitiveTester(args));
+    PUSH_TESTER(WaveFrontPrimitiveTester(args));
     break;
   case PutSignalTestType:
     test_name = "Putmem Signal";
-    testers.push_back(new SignalingOperationsTester(args, ROCSHMEM_SIGNAL_SET));
-    testers.push_back(new SignalingOperationsTester(args, ROCSHMEM_SIGNAL_ADD));
+    PUSH_TESTER(SignalingOperationsTester(args, ROCSHMEM_SIGNAL_SET));
+    PUSH_TESTER(SignalingOperationsTester(args, ROCSHMEM_SIGNAL_ADD));
     break;
   case WGPutSignalTestType:
     test_name = "WG Putmem Signal";
-    testers.push_back(new SignalingOperationsTester(args, ROCSHMEM_SIGNAL_SET));
-    testers.push_back(new SignalingOperationsTester(args, ROCSHMEM_SIGNAL_ADD));
+    PUSH_TESTER(SignalingOperationsTester(args, ROCSHMEM_SIGNAL_SET));
+    PUSH_TESTER(SignalingOperationsTester(args, ROCSHMEM_SIGNAL_ADD));
     break;
   case WAVEPutSignalTestType:
     test_name = "Wave Putmem Signal";
-    testers.push_back(new SignalingOperationsTester(args, ROCSHMEM_SIGNAL_SET));
-    testers.push_back(new SignalingOperationsTester(args, ROCSHMEM_SIGNAL_ADD));
+    PUSH_TESTER(SignalingOperationsTester(args, ROCSHMEM_SIGNAL_SET));
+    PUSH_TESTER(SignalingOperationsTester(args, ROCSHMEM_SIGNAL_ADD));
     break;
   case PutSignalNBITestType:
     test_name = "Non-Blocking Putmem Signal";
-    testers.push_back(new SignalingOperationsTester(args, ROCSHMEM_SIGNAL_SET));
-    testers.push_back(new SignalingOperationsTester(args, ROCSHMEM_SIGNAL_ADD));
+    PUSH_TESTER(SignalingOperationsTester(args, ROCSHMEM_SIGNAL_SET));
+    PUSH_TESTER(SignalingOperationsTester(args, ROCSHMEM_SIGNAL_ADD));
     break;
   case WGPutSignalNBITestType:
     test_name = "Non-Blocking WG Putmem Signal";
-    testers.push_back(new SignalingOperationsTester(args, ROCSHMEM_SIGNAL_SET));
-    testers.push_back(new SignalingOperationsTester(args, ROCSHMEM_SIGNAL_ADD));
+    PUSH_TESTER(SignalingOperationsTester(args, ROCSHMEM_SIGNAL_SET));
+    PUSH_TESTER(SignalingOperationsTester(args, ROCSHMEM_SIGNAL_ADD));
     break;
   case WAVEPutSignalNBITestType:
     test_name = "Non-Blocking Wave Putmem Signal";
-    testers.push_back(new SignalingOperationsTester(args, ROCSHMEM_SIGNAL_SET));
-    testers.push_back(new SignalingOperationsTester(args, ROCSHMEM_SIGNAL_ADD));
+    PUSH_TESTER(SignalingOperationsTester(args, ROCSHMEM_SIGNAL_SET));
+    PUSH_TESTER(SignalingOperationsTester(args, ROCSHMEM_SIGNAL_ADD));
     break;
   case SignalFetchTestType:
     test_name = "Signal Fetch";
-    testers.push_back(new SignalingOperationsTester(args));
+    PUSH_TESTER(SignalingOperationsTester(args));
     break;
   case WGSignalFetchTestType:
     test_name = "WG Signal Fetch";
-    testers.push_back(new SignalingOperationsTester(args));
+    PUSH_TESTER(SignalingOperationsTester(args));
     break;
   case WAVESignalFetchTestType:
     test_name = "Wave Signal Fetch";
-    testers.push_back(new SignalingOperationsTester(args));
+    PUSH_TESTER(SignalingOperationsTester(args));
     break;
   case SignalAddTestType:
     test_name = "Signal Add";
-    testers.push_back(new SignalingOperationsTester(args));
+    PUSH_TESTER(SignalingOperationsTester(args));
     break;
   case SignalSetTestType:
     test_name = "Signal Set";
-    testers.push_back(new SignalingOperationsTester(args));
+    PUSH_TESTER(SignalingOperationsTester(args));
     break;
   case SignalWaitUntilTestType:
     test_name = "Signal Wait Until";
-    testers.push_back(new SignalingOperationsTester(args));
+    PUSH_TESTER(SignalingOperationsTester(args));
     break;
   case FloodPutTestType:
     test_name = "Flood Put (multidirectional)";
-    testers.push_back(new FloodTester(args));
+    PUSH_TESTER(FloodTester(args));
     break;
   case FloodPutNBITestType:
     test_name = "Flood Non-Blocking Put (multidirectional)";
-    testers.push_back(new FloodTester(args));
+    PUSH_TESTER(FloodTester(args));
     break;
   case FloodPTestType:
     test_name = "Flood P (multidirectional)";
-    testers.push_back(new FloodTester(args));
+    PUSH_TESTER(FloodTester(args));
     break;
   case FloodGetTestType:
     test_name = "Flood Get (multidirectional)";
-    testers.push_back(new FloodTester(args));
+    PUSH_TESTER(FloodTester(args));
     break;
   case FloodGetNBITestType:
     test_name = "Flood Non-Blocking Get (multidirectional)";
-    testers.push_back(new FloodTester(args));
+    PUSH_TESTER(FloodTester(args));
     break;
   case FloodGTestType:
     test_name = "Flood G (multidirectional)";
-    testers.push_back(new FloodTester(args));
+    PUSH_TESTER(FloodTester(args));
     break;
   case HipModuleInitTestType:
     test_name = "HIP Module Init Test";
-    testers.push_back(new HipModuleInitTester(args));
+    PUSH_TESTER(HipModuleInitTester(args));
     break;
   case FloodAddTestType:
     test_name = "Flood Add (multidirectional)";
-    testers.push_back(new FloodAmoTester(args));
+    PUSH_TESTER(FloodAmoTester(args));
     break;
   case FloodFAddTestType:
     test_name = "Flood FAdd (multidirectional)";
-    testers.push_back(new FloodAmoTester(args));
+    PUSH_TESTER(FloodAmoTester(args));
     break;
   case FloodWaitAmoTestType:
     test_name = "Flood WaitAdd (multidirectional)";
-    testers.push_back(new FloodAmoTester(args));
+    PUSH_TESTER(FloodAmoTester(args));
     break;
   case DeviceBitcodeTestType:
     test_name = "Device Bitcode Test";
-    testers.push_back(new DeviceBitcodeTester(args));
+    PUSH_TESTER(DeviceBitcodeTester(args));
     break;
   case LibraryInfoTestType:
     test_name = "Library Info Test";
-    testers.push_back(new LibraryInfoTester(args));
+    PUSH_TESTER(LibraryInfoTester(args));
     break;
   case BufferRegisterSymmetricTestType:
     test_name = "Buffer Register Symmetric Test";
-    testers.push_back(new BufferRegisterSymmetricTester(args));
+    PUSH_TESTER(BufferRegisterSymmetricTester(args));
     break;
   case FenceOrderPutWaveSignalTestType:
     test_name = "Fence PutWaveSignal Ordering";
-    testers.push_back(new FenceOrderingTester(args));
+    PUSH_TESTER(FenceOrderingTester(args));
     break;
   case FenceOrderPutLargeSmallTestType:
     test_name = "Fence PutLargeSmall Ordering";
-    testers.push_back(new FenceOrderingTester(args));
+    PUSH_TESTER(FenceOrderingTester(args));
     break;
   case FenceOrderFanoutTestType:
     test_name = "Fence Fanout Ordering";
-    testers.push_back(new FenceOrderingTester(args));
+    PUSH_TESTER(FenceOrderingTester(args));
     break;
   case FenceOrderPutWaveNbiChunksTestType:
     test_name = "Fence PutWaveNbiChunks Ordering";
-    testers.push_back(new FenceOrderingTester(args));
+    PUSH_TESTER(FenceOrderingTester(args));
     break;
   case TilePutContiguousTestType:
     test_name = "Tile Put Contiguous";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TilePutRowMajorTestType:
     test_name = "Tile Put Row-Major";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TilePutColumnMajorTestType:
     test_name = "Tile Put Column-Major";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TilePutArbitraryTestType:
     test_name = "Tile Put Arbitrary Strides";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TilePutWaveContiguousTestType:
     test_name = "Tile Put Wave-Collective Contiguous";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TilePutWGContiguousTestType:
     test_name = "Tile Put Workgroup-Collective Contiguous";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TileGetContiguousTestType:
     test_name = "Tile Get Contiguous";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TileGetWGContiguousTestType:
     test_name = "Tile Get Workgroup-Collective Contiguous";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TilePut1DTestType:
     test_name = "Tile Put 1D Tensor";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TileGet1DTestType:
     test_name = "Tile Get 1D Tensor";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TileGetWaveContiguousTestType:
     test_name = "Tile Get Wave-Collective Contiguous";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TileGetRowMajorTestType:
     test_name = "Tile Get Row-Major";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TileGetColumnMajorTestType:
     test_name = "Tile Get Column-Major";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TileGetArbitraryTestType:
     test_name = "Tile Get Arbitrary Strides";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TilePutWaveRowMajorTestType:
     test_name = "Tile Put Wave Row-Major";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TilePutWaveColumnMajorTestType:
     test_name = "Tile Put Wave Column-Major";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TileGetWaveRowMajorTestType:
     test_name = "Tile Get Wave Row-Major";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TileGetWaveColumnMajorTestType:
     test_name = "Tile Get Wave Column-Major";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TilePutWGRowMajorTestType:
     test_name = "Tile Put WG Row-Major";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TilePutWGColumnMajorTestType:
     test_name = "Tile Put WG Column-Major";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TileGetWGRowMajorTestType:
     test_name = "Tile Get WG Row-Major";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TileGetWGColumnMajorTestType:
     test_name = "Tile Get WG Column-Major";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TilePutRowMajorStartCoordTestType:
     test_name = "Tile Put Row-Major (non-zero start_coord)";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TileGetRowMajorStartCoordTestType:
     test_name = "Tile Get Row-Major (non-zero start_coord)";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TilePutWaveRowMajorStartCoordTestType:
     test_name = "Tile Put Wave Row-Major (non-zero start_coord)";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TileGetWaveRowMajorStartCoordTestType:
     test_name = "Tile Get Wave Row-Major (non-zero start_coord)";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TilePutWGRowMajorStartCoordTestType:
     test_name = "Tile Put WG Row-Major (non-zero start_coord)";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TileGetWGRowMajorStartCoordTestType:
     test_name = "Tile Get WG Row-Major (non-zero start_coord)";
-    testers.push_back(new TileRMATester(args));
+    PUSH_TESTER(TileRMATester(args));
     break;
   case TilePut3DTestType:
     test_name = "Tile Put 3D Contiguous";
-    testers.push_back(new TileNDRMATester(args));
+    PUSH_TESTER(TileNDRMATester(args));
     break;
   case TileGet3DTestType:
     test_name = "Tile Get 3D Contiguous";
-    testers.push_back(new TileNDRMATester(args));
+    PUSH_TESTER(TileNDRMATester(args));
     break;
   case TilePutWG3DTestType:
     test_name = "Tile Put WG 3D Contiguous";
-    testers.push_back(new TileNDRMATester(args));
+    PUSH_TESTER(TileNDRMATester(args));
     break;
   case TileGetWG3DTestType:
     test_name = "Tile Get WG 3D Contiguous";
-    testers.push_back(new TileNDRMATester(args));
+    PUSH_TESTER(TileNDRMATester(args));
     break;
   case TilePut4DTestType:
     test_name = "Tile Put 4D Contiguous";
-    testers.push_back(new TileNDRMATester(args));
+    PUSH_TESTER(TileNDRMATester(args));
     break;
   case TileGet4DTestType:
     test_name = "Tile Get 4D Contiguous";
-    testers.push_back(new TileNDRMATester(args));
+    PUSH_TESTER(TileNDRMATester(args));
     break;
   case TilePutWG4DTestType:
     test_name = "Tile Put WG 4D Contiguous";
-    testers.push_back(new TileNDRMATester(args));
+    PUSH_TESTER(TileNDRMATester(args));
     break;
   case TileGetWG4DTestType:
     test_name = "Tile Get WG 4D Contiguous";
-    testers.push_back(new TileNDRMATester(args));
+    PUSH_TESTER(TileNDRMATester(args));
     break;
   case TilePutWave3DTestType:
     test_name = "Tile Put Wave 3D Contiguous";
-    testers.push_back(new TileNDRMATester(args));
+    PUSH_TESTER(TileNDRMATester(args));
     break;
   case TileGetWave3DTestType:
     test_name = "Tile Get Wave 3D Contiguous";
-    testers.push_back(new TileNDRMATester(args));
+    PUSH_TESTER(TileNDRMATester(args));
     break;
   case TilePutWave4DTestType:
     test_name = "Tile Put Wave 4D Contiguous";
-    testers.push_back(new TileNDRMATester(args));
+    PUSH_TESTER(TileNDRMATester(args));
     break;
   case TileGetWave4DTestType:
     test_name = "Tile Get Wave 4D Contiguous";
-    testers.push_back(new TileNDRMATester(args));
+    PUSH_TESTER(TileNDRMATester(args));
     break;
   case TilePut3DStridedTestType:
     test_name = "Tile Put 3D Strided";
-    testers.push_back(new TileNDRMATester(args));
+    PUSH_TESTER(TileNDRMATester(args));
     break;
   case TileGet3DStridedTestType:
     test_name = "Tile Get 3D Strided";
-    testers.push_back(new TileNDRMATester(args));
+    PUSH_TESTER(TileNDRMATester(args));
     break;
   case TilePutWG3DStridedTestType:
     test_name = "Tile Put WG 3D Strided";
-    testers.push_back(new TileNDRMATester(args));
+    PUSH_TESTER(TileNDRMATester(args));
     break;
   case TileGetWG3DStridedTestType:
     test_name = "Tile Get WG 3D Strided";
-    testers.push_back(new TileNDRMATester(args));
+    PUSH_TESTER(TileNDRMATester(args));
     break;
   case TilePutWave3DStridedTestType:
     test_name = "Tile Put Wave 3D Strided";
-    testers.push_back(new TileNDRMATester(args));
+    PUSH_TESTER(TileNDRMATester(args));
     break;
   case TileGetWave3DStridedTestType:
     test_name = "Tile Get Wave 3D Strided";
-    testers.push_back(new TileNDRMATester(args));
+    PUSH_TESTER(TileNDRMATester(args));
     break;
   case TilePut4DStridedTestType:
     test_name = "Tile Put 4D Strided";
-    testers.push_back(new TileNDRMATester(args));
+    PUSH_TESTER(TileNDRMATester(args));
     break;
   case TileGet4DStridedTestType:
     test_name = "Tile Get 4D Strided";
-    testers.push_back(new TileNDRMATester(args));
+    PUSH_TESTER(TileNDRMATester(args));
     break;
   case TilePutWG4DStridedTestType:
     test_name = "Tile Put WG 4D Strided";
-    testers.push_back(new TileNDRMATester(args));
+    PUSH_TESTER(TileNDRMATester(args));
     break;
   case TileGetWG4DStridedTestType:
     test_name = "Tile Get WG 4D Strided";
-    testers.push_back(new TileNDRMATester(args));
+    PUSH_TESTER(TileNDRMATester(args));
     break;
   case TilePutWave4DStridedTestType:
     test_name = "Tile Put Wave 4D Strided";
-    testers.push_back(new TileNDRMATester(args));
+    PUSH_TESTER(TileNDRMATester(args));
     break;
   case TileGetWave4DStridedTestType:
     test_name = "Tile Get Wave 4D Strided";
-    testers.push_back(new TileNDRMATester(args));
+    PUSH_TESTER(TileNDRMATester(args));
     break;
   case HostTeamSyncBarrierTestType:
     test_name = "Host Team Sync/Barrier";
-    testers.push_back(new HostTeamSyncBarrierTester(args));
+    PUSH_TESTER(HostTeamSyncBarrierTester(args));
     break;
   case ReduceOnStreamTestType:
     test_name = "Reduce On Stream";
-    testers.push_back(new ReduceOnStreamTester<int>(args));
+    PUSH_TESTER(ReduceOnStreamTester<int>(args));
     break;
   case HostCtxCreateTestType:
     test_name = "Host CTX Create";
-    testers.push_back(new HostCtxCreateTester(args));
+    PUSH_TESTER(HostCtxCreateTester(args));
     break;
   case TeamSplit2DTestType:
     test_name = "Team Split 2D";
-    testers.push_back(new TeamSplit2DTester(args));
+    PUSH_TESTER(TeamSplit2DTester(args));
     break;
   case TileBroadcastTestType:
     test_name = "Tile Broadcast";
-    testers.push_back(new TileBroadcastTester(args));
+    PUSH_TESTER(TileBroadcastTester(args));
     break;
   case TileBroadcastWaveTestType:
     test_name = "Tile Broadcast Wave-Collective";
-    testers.push_back(new TileBroadcastTester(args));
+    PUSH_TESTER(TileBroadcastTester(args));
     break;
   case TileBroadcastWGTestType:
     test_name = "Tile Broadcast Workgroup-Collective";
-    testers.push_back(new TileBroadcastTester(args));
+    PUSH_TESTER(TileBroadcastTester(args));
     break;
   case TileAllgatherTestType:
     test_name = "Tile Allgather";
-    testers.push_back(new TileAllgatherTester(args));
+    PUSH_TESTER(TileAllgatherTester(args));
     break;
   case TileAllgatherWaveTestType:
     test_name = "Tile Allgather Wave-Collective";
-    testers.push_back(new TileAllgatherTester(args));
+    PUSH_TESTER(TileAllgatherTester(args));
     break;
   case TileAllgatherWGTestType:
     test_name = "Tile Allgather Workgroup-Collective";
-    testers.push_back(new TileAllgatherTester(args));
+    PUSH_TESTER(TileAllgatherTester(args));
     break;
   case TileReduceTestType:
     test_name = "Tile Reduce";
     // float, short, int, long × SUM, MAX, MIN
 #define TILE_REDUCE_PUSH(T, OP, INIT_S, INIT_R, VERIFY) \
-  testers.push_back(new TileReduceTester<T, OP>(        \
+  PUSH_TESTER(TileReduceTester<T, OP>(                  \
       args,                                             \
       [](T& s, T& r) {                                  \
         s = INIT_S;                                     \
@@ -1304,7 +1186,7 @@ std::vector<Tester*> Tester::create(TesterArguments args) {
   case TileReduceWaveTestType:
     test_name = "Tile Reduce Wave-Collective";
 #define TILE_REDUCE_PUSH(T, OP, INIT_S, INIT_R, VERIFY) \
-  testers.push_back(new TileReduceTester<T, OP>(        \
+  PUSH_TESTER(TileReduceTester<T, OP>(                  \
       args,                                             \
       [](T& s, T& r) {                                  \
         s = INIT_S;                                     \
@@ -1328,7 +1210,7 @@ std::vector<Tester*> Tester::create(TesterArguments args) {
   case TileReduceWGTestType:
     test_name = "Tile Reduce Workgroup-Collective";
 #define TILE_REDUCE_PUSH(T, OP, INIT_S, INIT_R, VERIFY) \
-  testers.push_back(new TileReduceTester<T, OP>(        \
+  PUSH_TESTER(TileReduceTester<T, OP>(                  \
       args,                                             \
       [](T& s, T& r) {                                  \
         s = INIT_S;                                     \
@@ -1352,30 +1234,30 @@ std::vector<Tester*> Tester::create(TesterArguments args) {
 #if defined(USE_GDA)
   case QpPingPongTestType:
     test_name = (args.num_wgs > 1) ? "QP-Direct PingPong (W>1: bidir BW)" : "QP-Direct PingPong";
-    testers.push_back(new QpPingPongTester(args));
+    PUSH_TESTER(QpPingPongTester(args));
     break;
   case QpPutNbiTestType:
     test_name = "QP-Direct Put NBI";
-    testers.push_back(new QpPutNbiTester(args));
+    PUSH_TESTER(QpPutNbiTester(args));
     break;
   case QpPutNbiPollTestType:
     test_name = "QP-Direct Put NBI Poll";
-    testers.push_back(new QpPutNbiTester(args));
+    PUSH_TESTER(QpPutNbiTester(args));
     break;
 #endif
 #if defined(USE_SDMA)
   case SdmaPingPongTestType:
     test_name =
         (args.num_wgs > 1) ? "SDMA-Direct PingPong (W>1: bidir BW)" : "SDMA-Direct PingPong";
-    testers.push_back(new SdmaPingPongTester(args));
+    PUSH_TESTER(SdmaPingPongTester(args));
     break;
   case SdmaPutNbiTestType:
     test_name = "SDMA-Direct Put NBI";
-    testers.push_back(new SdmaPutNbiTester(args));
+    PUSH_TESTER(SdmaPutNbiTester(args));
     break;
   case SdmaPutNbiPollTestType:
     test_name = "SDMA-Direct Put NBI Poll";
-    testers.push_back(new SdmaPutNbiTester(args));
+    PUSH_TESTER(SdmaPutNbiTester(args));
     break;
 #endif
   default:
@@ -1390,10 +1272,47 @@ std::vector<Tester*> Tester::create(TesterArguments args) {
     std::cout << "### Creating Test:\t" << test_name << "\tB=" << backend_str
               << " PE=" << args.numprocs << " W=" << args.num_wgs << " Z=" << args.wg_size << " ###"
               << std::endl;
+    for (const auto& skipped : skipped_types) {
+      std::cout << "### Skipped type:\t" << skipped << " ###" << std::endl;
+    }
+    if (!unbuilt_types.empty()) {
+      std::string names;
+      if (args.type_coverage == TypeCoverage::Full) {
+        names = "all non-minimal types";
+      } else {
+        for (const auto& name : unbuilt_types)
+          names += (names.empty() ? "" : ", ") + name;
+      }
+      std::cout << "### Skipped type:\t" << names
+                << " (not built, reconfigure with"
+                   " -DBUILD_FUNCTIONAL_TEST_TYPES=ON) ###"
+                << std::endl;
+    }
   }
+
+  // Every requested type was dropped: report a skip rather than a vacuous pass.
+  bool skipped = testers.empty() && (!skipped_types.empty() || !unbuilt_types.empty());
+  if (skipped && rank == 0) {
+    std::cout << "### No requested types can run, skipping ###" << std::endl;
+  }
+  if (all_types_skipped)
+    *all_types_skipped = skipped;
 
   return testers;
 }
+
+#undef DISPATCH_REDUCTION_TYPES
+#undef DISPATCH_TYPES_NONGDA
+#undef DISPATCH_TYPES_NONRO
+#undef DISPATCH_EXTENDED
+#undef NOTE_NOT_BUILT
+#undef NOTE_SKIP_GDA
+#undef NOTE_SKIP_RO
+#undef PUSH_EXTENDED_REDUCTION
+#undef PUSH_MINIMAL_REDUCTION
+#undef PUSH_EXTENDED_TYPE
+#undef PUSH_MINIMAL_TYPE
+#undef PUSH_TESTER
 
 void Tester::execute() {
   if (_type == InitTestType)
@@ -1615,9 +1534,14 @@ void Tester::print(uint64_t size) {
   int float_precision = 2;
 
   if (_print_header) {
-    printf("%-*s%-*s%-*s%*s%*s%*s", 15, "# Volume (B)", 15, "Msg Size (B)", 15, "# of timed Msgs",
-           field_width, "Latency (us)", field_width, "Bandwidth (GiB/s)", field_width + 1,
-           "Msg Rate (Msg/s)\n");
+    const std::string tname = typeName();
+    std::string type_header = "";
+    if (!tname.empty()) {
+      type_header = "   Type: " + tname;
+    }
+    printf("%-*s%-*s%-*s%*s%*s%*s%s\n", 15, "# Volume (B)", 15, "Msg Size (B)", 15,
+           "# of timed Msgs", field_width, "Latency (us)", field_width, "Bandwidth (GiB/s)",
+           field_width + 1, "Msg Rate (Msg/s)", type_header.c_str());
     _print_header = 0;
   }
 
@@ -1695,8 +1619,9 @@ void* Tester::alloc_test_buffer(size_t size, enum UserBufType user_buf_type) {
   default:
     buffer = rocshmem_malloc(size);
     if (buffer == nullptr) {
-      std::cerr << "Error allocating memory from symmetric heap" << std::endl;
-      std::cerr << "buffer: " << (uintptr_t)buffer << std::endl;
+      std::cerr << "Error allocating memory from symmetric heap: requested " << size << " bytes"
+                << std::endl;
+      std::cerr << "Raise ROCSHMEM_HEAP_SIZE, or lower -v / -w / -z / -b" << std::endl;
       exit(-1);
     }
     return buffer;

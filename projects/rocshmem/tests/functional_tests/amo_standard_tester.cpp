@@ -28,6 +28,8 @@
 #include <iostream>
 #include <rocshmem/rocshmem.hpp>
 
+#include "type_lists.hpp"
+
 using namespace rocshmem;
 
 template <class T>
@@ -305,9 +307,9 @@ void AMOStandardTester<T>::verifyResults([[maybe_unused]] size_t size) {
   }                                                                                          \
   template class AMOStandardTester<T>;
 
-AMO_STANDARD_DEF_GEN(int, int)
-AMO_STANDARD_DEF_GEN(long, long)
-AMO_STANDARD_DEF_GEN(long long, longlong)
-AMO_STANDARD_DEF_GEN(unsigned int, uint)
-AMO_STANDARD_DEF_GEN(unsigned long, ulong)
-AMO_STANDARD_DEF_GEN(unsigned long long, ulonglong)
+ROCSHMEM_AMO_STD_TYPES_MINIMAL(ROCSHMEM_DEF_TYPE, AMO_STANDARD_DEF_GEN)
+ROCSHMEM_AMO_STD_TYPES_MINIMAL_NONGDA(ROCSHMEM_DEF_TYPE, AMO_STANDARD_DEF_GEN)
+#if BUILD_FUNCTIONAL_TEST_TYPES
+ROCSHMEM_AMO_STD_TYPES_EXTENDED(ROCSHMEM_DEF_TYPE, AMO_STANDARD_DEF_GEN)
+ROCSHMEM_AMO_STD_TYPES_EXTENDED_NONGDA(ROCSHMEM_DEF_TYPE, AMO_STANDARD_DEF_GEN)
+#endif

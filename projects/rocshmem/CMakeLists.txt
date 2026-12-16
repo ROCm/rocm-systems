@@ -61,6 +61,7 @@ option(USE_HDP_FLUSH_HOST_SIDE "Use a polling thread to flush the HDP cache on t
 option(USE_ROCPROFILER_REGISTER "Register rocSHMEM API tables with rocprofiler-register so rocprofiler-sdk tools can trace host-stream APIs." ON)
 
 option(BUILD_FUNCTIONAL_TESTS "Build the functional tests (uses MPI if available, otherwise SLR)" OFF)
+option(BUILD_FUNCTIONAL_TEST_TYPES "Build functional test kernels for every element type -types can select, not just each test's minimal set" OFF)
 option(BUILD_EXAMPLES "Build the examples" OFF)
 option(BUILD_UNIT_TESTS "Build the unit tests (Requires MPI)" OFF)
 option(BUILD_TESTS_ONLY "Build only tests. Used to link against rocSHMEM in a ROCm Release" OFF)

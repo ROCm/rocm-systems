@@ -27,6 +27,8 @@
 #include <iostream>
 #include <rocshmem/rocshmem.hpp>
 
+#include "type_lists.hpp"
+
 using namespace rocshmem;
 
 template <class T>
@@ -257,11 +259,9 @@ void AMOExtendedTester<T>::verifyResults(size_t /*size*/) {
   }                                                                                         \
   template class AMOExtendedTester<T>;
 
-AMO_EXTENDED_DEF_GEN(float, float)
-AMO_EXTENDED_DEF_GEN(double, double)
-AMO_EXTENDED_DEF_GEN(int, int)
-AMO_EXTENDED_DEF_GEN(long, long)
-AMO_EXTENDED_DEF_GEN(long long, longlong)
-AMO_EXTENDED_DEF_GEN(unsigned int, uint)
-AMO_EXTENDED_DEF_GEN(unsigned long, ulong)
-AMO_EXTENDED_DEF_GEN(unsigned long long, ulonglong)
+ROCSHMEM_AMO_EXT_TYPES_MINIMAL(ROCSHMEM_DEF_TYPE, AMO_EXTENDED_DEF_GEN)
+ROCSHMEM_AMO_EXT_TYPES_MINIMAL_NONGDA(ROCSHMEM_DEF_TYPE, AMO_EXTENDED_DEF_GEN)
+#if BUILD_FUNCTIONAL_TEST_TYPES
+ROCSHMEM_AMO_EXT_TYPES_EXTENDED(ROCSHMEM_DEF_TYPE, AMO_EXTENDED_DEF_GEN)
+ROCSHMEM_AMO_EXT_TYPES_EXTENDED_NONGDA(ROCSHMEM_DEF_TYPE, AMO_EXTENDED_DEF_GEN)
+#endif

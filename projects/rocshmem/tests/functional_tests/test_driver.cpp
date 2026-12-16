@@ -291,19 +291,28 @@ int main(int argc, char* argv[]) {
 
   /**
    * Using the arguments we just constructed, call the tester factory
-   * method to get the tester (specified by the arguments).
+   * method to get the testers (specified by the arguments).
    */
-  std::vector<Tester*> tests = Tester::create(args);
+  bool all_types_skipped           = false;
+  std::vector<TesterFactory> tests = Tester::create(args, &all_types_skipped);
 
   /**
-   * Run the tests
+   * Run the tests.
+   *
+   * Each tester is constructed, run, and destroyed before moving to the next
+   * one. Testers allocate their symmetric buffers in their constructors, so
+   * building them all up front would keep every tester's buffers resident at
+   * once -- which overruns the symmetric heap once a test type expands into a
+   * dozen or more per-type testers (-types full).
    */
-  for (auto test : tests) {
+  for (auto& make_test : tests) {
+    Tester* test = make_test();
+
     test->execute();
 
     /**
-     * The tester factory method news the tester to create it so we clean
-     * up the memory here.
+     * The factory news the tester to create it so we clean up the memory
+     * here, releasing its buffers before the next tester allocates.
      */
     delete test;
   }
@@ -321,5 +330,9 @@ int main(int argc, char* argv[]) {
     finalize_slr();
   }
 
-  return 0;
+  /**
+   * CTest's SKIP_RETURN_CODE: nothing ran because every requested type was
+   * dropped, which is a skip rather than a pass.
+   */
+  return all_types_skipped ? 125 : 0;
 }

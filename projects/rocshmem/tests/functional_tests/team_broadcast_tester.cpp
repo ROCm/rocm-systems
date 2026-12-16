@@ -22,6 +22,8 @@
  * IN THE SOFTWARE.
  *****************************************************************************/
 
+#include "type_lists.hpp"
+
 /* Declare the template with a generic implementation */
 template <typename T>
 __device__ void wg_team_broadcast([[maybe_unused]] rocshmem_ctx_t ctx,
@@ -39,22 +41,11 @@ __device__ void wg_team_broadcast([[maybe_unused]] rocshmem_ctx_t ctx,
     rocshmem_ctx_##TNAME##_broadcast_wg(ctx, team, dest, source, nelems, pe_root);         \
   }
 
-TEAM_BROADCAST_DEF_GEN(float, float)
-TEAM_BROADCAST_DEF_GEN(double, double)
-TEAM_BROADCAST_DEF_GEN(char, char)
-// TEAM_BROADCAST_DEF_GEN(long double, longdouble)
-TEAM_BROADCAST_DEF_GEN(signed char, schar)
-TEAM_BROADCAST_DEF_GEN(short, short)
-TEAM_BROADCAST_DEF_GEN(int, int)
-TEAM_BROADCAST_DEF_GEN(long, long)
-TEAM_BROADCAST_DEF_GEN(long long, longlong)
-TEAM_BROADCAST_DEF_GEN(unsigned char, uchar)
-TEAM_BROADCAST_DEF_GEN(unsigned short, ushort)
-TEAM_BROADCAST_DEF_GEN(unsigned int, uint)
-TEAM_BROADCAST_DEF_GEN(unsigned long, ulong)
-TEAM_BROADCAST_DEF_GEN(unsigned long long, ulonglong)
-TEAM_BROADCAST_DEF_GEN(__half, half)
-TEAM_BROADCAST_DEF_GEN(__hip_bfloat16, bfloat16)
+ROCSHMEM_BCAST_TYPES_MINIMAL(ROCSHMEM_DEF_TYPE, TEAM_BROADCAST_DEF_GEN)
+#if BUILD_FUNCTIONAL_TEST_TYPES
+ROCSHMEM_BCAST_TYPES_EXTENDED(ROCSHMEM_DEF_TYPE, TEAM_BROADCAST_DEF_GEN)
+ROCSHMEM_BCAST_TYPES_EXTENDED_NONRO(ROCSHMEM_DEF_TYPE, TEAM_BROADCAST_DEF_GEN)
+#endif
 
 rocshmem_team_t team_bcast_world_dup;
 
@@ -182,8 +173,8 @@ void TeamBroadcastTester<T1>::resetBuffers(size_t size) {
         dest_buf[idx]   = static_cast<T1>('a' + wg_id);
       } else if constexpr (std::is_same<T1, __half>::value ||
                            std::is_same<T1, __hip_bfloat16>::value) {
-        source_buf[idx] = static_cast<T1>(3.14f + n_pes + wg_id);
-        dest_buf[idx]   = static_cast<T1>(3.14f + wg_id);
+        source_buf[idx] = static_cast<T1>(3.5f + n_pes + wg_id);
+        dest_buf[idx]   = static_cast<T1>(3.5f + wg_id);
       } else if constexpr (std::is_floating_point<T1>::value) {
         source_buf[idx] = static_cast<T1>(3.14 + n_pes + wg_id + my_pe);
         dest_buf[idx]   = static_cast<T1>(3.14 + wg_id);
@@ -211,7 +202,7 @@ void TeamBroadcastTester<T1>::verifyResults(size_t size) {
         expected = static_cast<T1>('a' + wg_id + n_pes);
       } else if constexpr (std::is_same<T1, __half>::value ||
                            std::is_same<T1, __hip_bfloat16>::value) {
-        expected = static_cast<T1>(3.14f + wg_id + n_pes);
+        expected = static_cast<T1>(3.5f + wg_id + n_pes);
       } else if constexpr (std::is_floating_point<T1>::value) {
         expected = static_cast<T1>(3.14 + wg_id + n_pes);
       } else if constexpr (std::is_integral<T1>::value) {

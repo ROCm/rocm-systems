@@ -110,6 +110,7 @@ target_compile_definitions(
   ${PROJECT_NAME}
   PRIVATE
     $<$<TARGET_EXISTS:PMIx::pmix>:HAVE_PMIX=1>
+    BUILD_FUNCTIONAL_TEST_TYPES=$<BOOL:${BUILD_FUNCTIONAL_TEST_TYPES}>
     CMAKE_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
     CMAKE_BINARY_DIR="${CMAKE_BINARY_DIR}"
 )
@@ -217,6 +218,8 @@ if(BUILD_CTESTS)
         if(COMMAND apply_ctest_category_labels AND EXISTS "${_test_categories_yaml}")
             # Apply tier labels to build-time tests
             apply_ctest_category_labels("${_test_categories_yaml}")
+            # Hand comprehensive/full tiers of typed tests to their _typesfull twins
+            split_types_full_tier_labels()
         endif()
 
         # Apply tier labels to install-time CTest file

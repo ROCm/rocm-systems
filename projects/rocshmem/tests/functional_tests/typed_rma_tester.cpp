@@ -22,6 +22,8 @@
  * IN THE SOFTWARE.
  *****************************************************************************/
 
+#include "type_lists.hpp"
+
 using namespace rocshmem;
 
 /******************************************************************************
@@ -45,9 +47,6 @@ __device__ void typed_put([[maybe_unused]] rocshmem_ctx_t ctx, [[maybe_unused]] 
     rocshmem_ctx_##TNAME##_put(ctx, dest, source, nelems, pe);                               \
   }
 
-TYPED_PUT_DEF(__half, half)
-TYPED_PUT_DEF(__hip_bfloat16, bfloat16)
-
 /* --- put_nbi --- */
 template <typename T>
 __device__ void typed_put_nbi([[maybe_unused]] rocshmem_ctx_t ctx, [[maybe_unused]] T* dest,
@@ -60,9 +59,6 @@ __device__ void typed_put_nbi([[maybe_unused]] rocshmem_ctx_t ctx, [[maybe_unuse
                                    int pe) {                                                     \
     rocshmem_ctx_##TNAME##_put_nbi(ctx, dest, source, nelems, pe);                               \
   }
-
-TYPED_PUT_NBI_DEF(__half, half)
-TYPED_PUT_NBI_DEF(__hip_bfloat16, bfloat16)
 
 /* --- get --- */
 template <typename T>
@@ -77,9 +73,6 @@ __device__ void typed_get([[maybe_unused]] rocshmem_ctx_t ctx, [[maybe_unused]] 
     rocshmem_ctx_##TNAME##_get(ctx, dest, source, nelems, pe);                               \
   }
 
-TYPED_GET_DEF(__half, half)
-TYPED_GET_DEF(__hip_bfloat16, bfloat16)
-
 /* --- get_nbi --- */
 template <typename T>
 __device__ void typed_get_nbi([[maybe_unused]] rocshmem_ctx_t ctx, [[maybe_unused]] T* dest,
@@ -93,9 +86,6 @@ __device__ void typed_get_nbi([[maybe_unused]] rocshmem_ctx_t ctx, [[maybe_unuse
     rocshmem_ctx_##TNAME##_get_nbi(ctx, dest, source, nelems, pe);                               \
   }
 
-TYPED_GET_NBI_DEF(__half, half)
-TYPED_GET_NBI_DEF(__hip_bfloat16, bfloat16)
-
 /* --- p (scalar put) --- */
 template <typename T>
 __device__ void typed_p([[maybe_unused]] rocshmem_ctx_t ctx, [[maybe_unused]] T* dest,
@@ -106,9 +96,6 @@ __device__ void typed_p([[maybe_unused]] rocshmem_ctx_t ctx, [[maybe_unused]] T*
   __device__ void typed_p<T>(rocshmem_ctx_t ctx, T * dest, T value, int pe) { \
     rocshmem_ctx_##TNAME##_p(ctx, dest, value, pe);                           \
   }
-
-TYPED_P_DEF(__half, half)
-TYPED_P_DEF(__hip_bfloat16, bfloat16)
 
 /* --- g (scalar get) --- */
 template <typename T>
@@ -123,8 +110,19 @@ __device__ T typed_g([[maybe_unused]] rocshmem_ctx_t ctx, [[maybe_unused]] const
     return rocshmem_ctx_##TNAME##_g(ctx, source, pe);                    \
   }
 
-TYPED_G_DEF(__half, half)
-TYPED_G_DEF(__hip_bfloat16, bfloat16)
+#define TYPED_RMA_DEF_TESTER(T, TNAME) \
+  TYPED_G_DEF(T, TNAME)                \
+  TYPED_P_DEF(T, TNAME)                \
+  TYPED_GET_NBI_DEF(T, TNAME)          \
+  TYPED_GET_DEF(T, TNAME)              \
+  TYPED_PUT_NBI_DEF(T, TNAME)          \
+  TYPED_PUT_DEF(T, TNAME)
+
+ROCSHMEM_RMA_TYPES_MINIMAL(ROCSHMEM_DEF_TYPE, TYPED_RMA_DEF_TESTER)
+#if BUILD_FUNCTIONAL_TEST_TYPES
+ROCSHMEM_RMA_TYPES_EXTENDED(ROCSHMEM_DEF_TYPE, TYPED_RMA_DEF_TESTER)
+ROCSHMEM_RMA_TYPES_EXTENDED_NONRO(ROCSHMEM_DEF_TYPE, TYPED_RMA_DEF_TESTER)
+#endif
 
 /******************************************************************************
  * DEVICE TEST KERNEL
@@ -241,7 +239,7 @@ TypedRMATester<T>::TypedRMATester(TesterArguments args) : Tester(args) {
     break;
   }
 
-  T init_val = static_cast<T>(3.14f);
+  T init_val = static_cast<T>(3.5f);
   for (size_t i = 0; i < elem_count; i++)
     source[i] = init_val;
 }
@@ -339,7 +337,7 @@ void TypedRMATester<T>::verifyResults(size_t size) {
   int start_slot     = (batch_size - (args.skip % batch_size)) % batch_size;
   int verify_iters   = std::min(batch_size, num_loops + args.skip);
   size_t concurrency = args.wg_size * args.num_wgs;
-  T expected         = static_cast<T>(3.14f);
+  T expected         = static_cast<T>(3.5f);
 
   for (size_t b = 0; b < concurrency; b++) {
     for (int iter = 0; iter < verify_iters; iter++) {
@@ -358,6 +356,11 @@ void TypedRMATester<T>::verifyResults(size_t size) {
   }
 }
 
-// Explicit instantiations for the types used in tester.cpp
-template class TypedRMATester<__half>;
-template class TypedRMATester<__hip_bfloat16>;
+// Explicit instantiations: the same lists as the TYPED_RMA_DEF_TESTER block
+#define TYPED_RMA_INSTANTIATE(T, TNAME) template class TypedRMATester<T>;
+ROCSHMEM_RMA_TYPES_MINIMAL(ROCSHMEM_DEF_TYPE, TYPED_RMA_INSTANTIATE)
+#if BUILD_FUNCTIONAL_TEST_TYPES
+ROCSHMEM_RMA_TYPES_EXTENDED(ROCSHMEM_DEF_TYPE, TYPED_RMA_INSTANTIATE)
+ROCSHMEM_RMA_TYPES_EXTENDED_NONRO(ROCSHMEM_DEF_TYPE, TYPED_RMA_INSTANTIATE)
+#endif
+#undef TYPED_RMA_INSTANTIATE

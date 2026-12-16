@@ -22,7 +22,7 @@
  * IN THE SOFTWARE.
  *****************************************************************************/
 
-#include <hip/hip_version.h>
+#include "type_lists.hpp"
 
 using namespace rocshmem;
 
@@ -59,15 +59,11 @@ __device__ int wg_team_reduce([[maybe_unused]] rocshmem_ctx_t ctx, [[maybe_unuse
 
 #define TEAM_FLOAT_REDUCTION_DEF_GEN(T, TNAME) TEAM_ARITH_REDUCTION_DEF_GEN(T, TNAME)
 
-TEAM_INT_REDUCTION_DEF_GEN(int, int)
-TEAM_INT_REDUCTION_DEF_GEN(short, short)
-TEAM_INT_REDUCTION_DEF_GEN(long, long)
-TEAM_INT_REDUCTION_DEF_GEN(long long, longlong)
-TEAM_FLOAT_REDUCTION_DEF_GEN(float, float)
-TEAM_FLOAT_REDUCTION_DEF_GEN(double, double)
-TEAM_FLOAT_REDUCTION_DEF_GEN(__half, half)
-#if !(HIP_VERSION_MAJOR == 7 && (HIP_VERSION_MINOR == 16 || HIP_VERSION_MINOR == 17))
-TEAM_FLOAT_REDUCTION_DEF_GEN(__hip_bfloat16, bfloat16)
+ROCSHMEM_REDUCE_FLOAT_TYPES_MINIMAL(ROCSHMEM_DEF_TYPE, TEAM_FLOAT_REDUCTION_DEF_GEN)
+#if BUILD_FUNCTIONAL_TEST_TYPES
+ROCSHMEM_REDUCE_FLOAT_TYPES_EXTENDED(ROCSHMEM_DEF_TYPE, TEAM_FLOAT_REDUCTION_DEF_GEN)
+ROCSHMEM_REDUCE_INT_TYPES_EXTENDED(ROCSHMEM_DEF_TYPE, TEAM_INT_REDUCTION_DEF_GEN)
+ROCSHMEM_REDUCE_FLOAT_TYPES_EXTENDED_NONRO(ROCSHMEM_DEF_TYPE, TEAM_FLOAT_REDUCTION_DEF_GEN)
 #endif
 // long double reduction fails. hipcc/device may not support long double.
 // so disable it for now.

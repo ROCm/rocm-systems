@@ -27,6 +27,8 @@
 #include <iostream>
 #include <rocshmem/rocshmem.hpp>
 
+#include "type_lists.hpp"
+
 using namespace rocshmem;
 
 template <class T>
@@ -307,8 +309,9 @@ void AMOBitwiseTester<T>::verifyResults([[maybe_unused]] size_t size) {
   }                                                                                           \
   template class AMOBitwiseTester<T>;
 
-AMO_BITWISE_DEF_GEN(unsigned int, uint)
-AMO_BITWISE_DEF_GEN(unsigned long, ulong)
-AMO_BITWISE_DEF_GEN(unsigned long long, ulonglong)
-AMO_BITWISE_DEF_GEN(int32_t, int32)
-AMO_BITWISE_DEF_GEN(int64_t, int64)
+ROCSHMEM_AMO_BIT_TYPES_MINIMAL(ROCSHMEM_DEF_TYPE, AMO_BITWISE_DEF_GEN)
+ROCSHMEM_AMO_BIT_TYPES_MINIMAL_NONGDA(ROCSHMEM_DEF_TYPE, AMO_BITWISE_DEF_GEN)
+#if BUILD_FUNCTIONAL_TEST_TYPES
+ROCSHMEM_AMO_BIT_TYPES_EXTENDED(ROCSHMEM_DEF_TYPE, AMO_BITWISE_DEF_GEN)
+ROCSHMEM_AMO_BIT_TYPES_EXTENDED_NONGDA(ROCSHMEM_DEF_TYPE, AMO_BITWISE_DEF_GEN)
+#endif
