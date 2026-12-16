@@ -14890,7 +14890,7 @@ TEST(RaceDetectorPluginTest, DecodedDirectLdsLoadsDetectConflictingWaveStores) {
 /// The race plugin's LDS flush check (option lds_flush) on gfx1250: a copy of
 /// LDS bytes stored by an earlier DS or FLAT write needs an LDS flush ordered
 /// between the write and the copy.
-class LdsFlushTest : public Gfx1250CounterCapacityRaceTest {
+class LdsFlushTest : public LdsBarrierCellRaceTest {
 protected:
   using TensorDmaRaceTest::async_store;
 
@@ -14908,8 +14908,12 @@ protected:
   }
 
   /// A DS atomic `op` of `bytes` bytes from the lanes of `exec`, lane i at addresses[i].
+  ///
+  /// A `mnemonic` that starts with `flat_` makes it a FLAT atomic.
+  /// With `cancel`, the issue is cancelled after it is routed.
   void ds_or(int wave, uint64_t exec, std::span<const uint32_t> addresses,
-             uint32_t bytes = sizeof(uint32_t), AtomicOp op = AtomicOp::OR) {
+             uint32_t bytes = sizeof(uint32_t), AtomicOp op = AtomicOp::OR,
+             std::string_view mnemonic = "test_mem", bool cancel = false) {
     waves[wave]->pc += 16;
     auto state = std::make_unique<VectorMemState>(LOCAL_MEM);
     state->elem_size = bytes;
@@ -14922,9 +14926,13 @@ protected:
     for (size_t lane = 0; lane < addresses.size(); ++lane)
       state->per_lane_addr[lane] = addresses[lane];
     TestMemoryInstruction inst(std::move(state),
-                               {{WaitCounterType::DSCNT, MemoryCompletionClass::LDS}});
+                               {{WaitCounterType::DSCNT, MemoryCompletionClass::LDS}},
+                               /*exec_masked=*/true, mnemonic);
     fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(waves[wave]->pc, inst, *waves[wave]);
     fixture.plugin_group_->onAmdgpuMemoryAccessRouted(local_access(exec), inst, *waves[wave]);
+    if (cancel) {
+      fixture.plugin_group_->onAmdgpuMemoryAccessCancelled(inst, *waves[wave]);
+    }
   }
 
   /// A flush as LLVM emits it: `lanes` lanes OR zero into one dword, then s_wait_dscnt 0.
@@ -14932,6 +14940,64 @@ protected:
     const std::vector<uint32_t> addresses(static_cast<size_t>(lanes), kFlushAddress);
     ds_or(wave, (uint64_t{1} << lanes) - 1, addresses);
     wait_dscnt(wave);
+  }
+
+  /// Wave 0 issues a FLAT store with one global lane and one LDS lane.
+  ///
+  /// If `flush`, it then issues a flush before `onAmdgpuMixedFlatLdsAccess`
+  /// records the store's LDS write. It waits on STORECNT and DSCNT, then copies the stored bytes.
+  void mixed_flat_store_then_copy(bool flush) {
+    waves[0]->pc += 16;
+    constexpr uint64_t kExec = 0x3;
+    auto state = std::make_unique<VectorMemState>(GLOBAL_MEM);
+    state->elem_size = sizeof(uint32_t);
+    state->num_elems = 1;
+    state->is_load = false;
+    state->wf_size = waves[0]->wf_size();
+    state->exec_mask = kExec;
+    state->lane_mask = kExec;
+    state->per_lane_addr[0] = kFlatLdsAddress;
+    state->per_lane_addr[1] = kFlatLdsAddress;
+    state->store_data.resize(2 * sizeof(uint32_t));
+    TestMemoryInstruction store(std::move(state),
+                                {{WaitCounterType::STORECNT, MemoryCompletionClass::VMEM},
+                                 {WaitCounterType::DSCNT, MemoryCompletionClass::LDS}},
+                                /*exec_masked=*/true, "flat_store_b32");
+    store.data_as<VectorMemState>()->routed_issue_info = *store.amdgpu_memory_issue_info();
+    MemoryAccessObservation access{};
+    access.route = MemoryRoute::GLOBAL;
+    access.decoded_space = DecodedMemorySpace::FLAT;
+    access.request_lane_mask = kExec;
+    access.flat_local_lane_mask = 0x2;
+    issue(0, store, access, kExec);
+    if (flush) {
+      const std::vector<uint32_t> addresses(6, kFlushAddress);
+      ds_or(0, 0x3f, addresses);
+    }
+    fixture.plugin_group_->onAmdgpuMixedFlatLdsAccess(store, *waves[0]);
+    wait_storecnt(0, 0);
+    wait_dscnt(0);
+    tensor_store(0, {{.address = kFlatLdsAddress, .bytes = 4}});
+  }
+
+  /// Wave 0 stores to LDS tile `kTile`, then, if `flush`, issues a flush, and
+  /// arrives at barrier cell `kCell`; wave 1 polls the cell and copies the
+  /// tile. Wave 0's DS wait follows the arrive if `wait_before_the_copy`, and
+  /// otherwise follows the copy.
+  void handoff_then_copy(bool flush, bool wait_before_the_copy) {
+    ds_write(0, kTile);
+    wait_dscnt(0);
+    if (flush) {
+      const std::vector<uint32_t> addresses(6, kFlushAddress);
+      ds_or(0, 0x3f, addresses);
+    }
+    arrive(0, Source::DsAtomic);
+    if (wait_before_the_copy) {
+      wait_dscnt(0);
+    }
+    poll(1);
+    tensor_store(1, {{.address = kTile, .bytes = 16}});
+    wait_dscnt(0);
   }
 
   static constexpr uint32_t kFlushAddress = 0x3fc;
@@ -15033,36 +15099,77 @@ TEST_F(LdsFlushTest, SixLane64BitAtomicIsNotAFlush) {
 // possibly after a later flush issues and before the flush's wait returns; the
 // flush covers it.
 TEST_F(LdsFlushTest, FlushCoversAnEarlierMixedFlatStore) {
-  waves[0]->pc += 16;
-  constexpr uint64_t kExec = 0x3;
-  auto state = std::make_unique<VectorMemState>(GLOBAL_MEM);
-  state->elem_size = sizeof(uint32_t);
-  state->num_elems = 1;
-  state->is_load = false;
-  state->wf_size = waves[0]->wf_size();
-  state->exec_mask = kExec;
-  state->lane_mask = kExec;
-  state->per_lane_addr[0] = kFlatLdsAddress;
-  state->per_lane_addr[1] = kFlatLdsAddress;
-  state->store_data.resize(2 * sizeof(uint32_t));
-  TestMemoryInstruction store(std::move(state),
-                              {{WaitCounterType::STORECNT, MemoryCompletionClass::VMEM},
-                               {WaitCounterType::DSCNT, MemoryCompletionClass::LDS}},
-                              /*exec_masked=*/true, "flat_store_b32");
-  store.data_as<VectorMemState>()->routed_issue_info = *store.amdgpu_memory_issue_info();
-  MemoryAccessObservation access{};
-  access.route = MemoryRoute::GLOBAL;
-  access.decoded_space = DecodedMemorySpace::FLAT;
-  access.request_lane_mask = kExec;
-  access.flat_local_lane_mask = 0x2;
-  issue(0, store, access, kExec);
-  const std::vector<uint32_t> addresses(6, kFlushAddress);
-  ds_or(0, 0x3f, addresses);
-  fixture.plugin_group_->onAmdgpuMixedFlatLdsAccess(store, *waves[0]);
-  wait_storecnt(0, 0);
-  wait_dscnt(0);
-  tensor_store(0, {{.address = kFlatLdsAddress, .bytes = 4}});
+  mixed_flat_store_then_copy(/*flush=*/true);
   EXPECT_EQ(reports(0), 0u);
+}
+
+TEST_F(LdsFlushTest, MixedFlatStoreWithoutAFlushNeedsOne) {
+  mixed_flat_store_then_copy(/*flush=*/false);
+  EXPECT_EQ(reports(0), 1u);
+}
+
+TEST_F(LdsFlushTest, SixLaneFlatOrIsNotAFlush) {
+  ds_write(0, 32);
+  wait_dscnt(0);
+  const std::vector<uint32_t> addresses(6, kFlushAddress);
+  ds_or(0, 0x3f, addresses, sizeof(uint32_t), AtomicOp::OR, "flat_atomic_or_b32");
+  wait_dscnt(0);
+  tensor_store(0, {{.address = 32, .bytes = 16}});
+  EXPECT_EQ(reports(0), 1u);
+}
+
+TEST_F(LdsFlushTest, CancelledOrIsNotAFlush) {
+  ds_write(0, 32);
+  wait_dscnt(0);
+  const std::vector<uint32_t> addresses(6, kFlushAddress);
+  ds_or(0, 0x3f, addresses, sizeof(uint32_t), AtomicOp::OR, "test_mem", /*cancel=*/true);
+  wait_dscnt(0);
+  tensor_store(0, {{.address = 32, .bytes = 16}});
+  EXPECT_EQ(reports(0), 1u);
+}
+
+TEST_F(LdsFlushTest, CancelledAtomicNeedsNoFlush) {
+  const std::array<uint32_t, 1> address{32};
+  ds_or(0, 0x1, address, sizeof(uint32_t), AtomicOp::ADD, "test_mem", /*cancel=*/true);
+  wait_dscnt(0);
+  tensor_store(0, {{.address = 32, .bytes = 16}});
+  EXPECT_EQ(reports(0), 0u);
+}
+
+// The returning arrive orders the flush and the store before the polling wave's
+// copy, so the flush covers the store whether or not wave 0 waits first.
+TEST_F(LdsFlushTest, FlushHandedOffThroughABarrierCellCovers) {
+  handoff_then_copy(/*flush=*/true, /*wait_before_the_copy=*/false);
+  EXPECT_EQ(reports(0), 0u);
+}
+
+TEST_F(LdsFlushTest, WaitedFlushHandedOffThroughABarrierCellCovers) {
+  handoff_then_copy(/*flush=*/true, /*wait_before_the_copy=*/true);
+  EXPECT_EQ(reports(0), 0u);
+}
+
+TEST_F(LdsFlushTest, StoreHandedOffThroughABarrierCellNeedsAFlush) {
+  handoff_then_copy(/*flush=*/false, /*wait_before_the_copy=*/true);
+  EXPECT_EQ(reports(0), 1u);
+}
+
+// The plugin reports each pair of copy and store once per dispatch, and again
+// when a dispatch ID is reused after its dispatch ends.
+TEST_F(LdsFlushTest, ReusedDispatchIdReportsAgain) {
+  const uint64_t start = waves[0]->pc;
+  const auto store_then_copy = [&](int wave, uint32_t dispatch) {
+    waves[wave]->set_dispatch_id(dispatch);
+    waves[wave]->pc = start;
+    ds_write(wave, 32);
+    wait_dscnt(wave);
+    tensor_load(wave, {{.address = 32, .bytes = 16}});
+  };
+  store_then_copy(0, 1);
+  store_then_copy(0, 1);
+  store_then_copy(1, 2);
+  fixture.plugin_group_->onAmdgpuDispatchExecutionEnd(1);
+  store_then_copy(0, 1);
+  EXPECT_EQ(reports(0), 3u);
 }
 
 TEST_F(LdsFlushTest, DisjointBytesNeedNoFlush) {
@@ -15117,7 +15224,8 @@ TEST_F(LdsFlushTest, FlushNotOrderedBeforeTheCopyDoesNotCover) {
   EXPECT_EQ(reports(0), 1u);
 }
 
-// The copy races the later store and needs a flush after the first store.
+// The later store overwrites the first, so only the later store is checked,
+// and the copy races with it.
 TEST_F(LdsFlushTest, CopyBeforeALaterStoreIsARace) {
   ds_write(1, 32);
   wait_dscnt(1);
@@ -15125,18 +15233,7 @@ TEST_F(LdsFlushTest, CopyBeforeALaterStoreIsARace) {
   ds_write(1, 32);
   tensor_store(0, {{.address = 32, .bytes = 16}});
   EXPECT_NE(sink->str().find("RACE "), std::string::npos);
-  EXPECT_EQ(reports(0), 1u);
-}
-
-// Without lds_waw, the plugin reports no race between the load and the later
-// store; the first store still needs a flush.
-TEST_F(LdsFlushTest, TensorLoadBeforeALaterStoreNeedsFlushAfterTheEarlierOne) {
-  ds_write(1, 32);
-  wait_dscnt(1);
-  barrier();
-  ds_write(1, 32);
-  tensor_load(0, {{.address = 32, .bytes = 16}});
-  EXPECT_EQ(reports(0), 1u);
+  EXPECT_EQ(reports(0), 0u);
 }
 
 TEST_F(LdsFlushTest, OwnStoreWithoutWaitNeedsFlush) {

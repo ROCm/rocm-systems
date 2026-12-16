@@ -28,7 +28,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -258,6 +257,8 @@ private:
     std::string kernel_symbol{kUnknownKernelIdentity};
     std::set<uint64_t> lds_pcs;
     std::set<RegisterSite> register_sites;
+    /// (copy PC, writer PC) of reported MISSING_FLUSH blocks.
+    std::set<std::pair<uint64_t, uint64_t>> missing_flush_sites;
     /// The kernel's entry address, or 0 when unknown.
     uint64_t entry_pc = 0;
   };
@@ -289,8 +290,6 @@ private:
   /// Set once a workgroup enables the check; only CDNA 5 workgroups do.
   std::atomic<bool> lds_flush_checked_ = false;
   uint64_t missing_flush_reports_ = 0;
-  /// (dispatch, copy PC, writer PC) of reported MISSING_FLUSH blocks.
-  std::set<std::tuple<uint32_t, uint64_t, uint64_t>> observed_missing_flush_;
   /// Report the earlier writes that need a flush before `instruction`, a copy of `bytes`.
   void check_lds_flush(const amdgpu::Wavefront &wf, const InstructionSnapshot &instruction,
                        const IntervalSet &bytes);

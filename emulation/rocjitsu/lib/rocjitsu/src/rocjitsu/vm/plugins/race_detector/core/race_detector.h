@@ -276,12 +276,9 @@ public:
 
   /// Track the LDS writes that need a flush before a copy (LdsFlushTracker).
   void enableLdsFlush() {
-    ldsFlush_.emplace(
-        waveCount(),
-        [this](WaveId accessor, EventId event) { return ldsAccessOrderedBefore(accessor, event); },
-        [this](EventId event) {
-          return !events_.contains(event) || events_.status(event) != EventStatus::ACTIVE;
-        });
+    ldsFlush_.emplace(waveCount(), [this](WaveId accessor, EventId event) {
+      return ldsAccessOrderedBefore(accessor, event);
+    });
   }
   /// The flush tracker, or null when enableLdsFlush() was not called.
   LdsFlushTracker *ldsFlush() { return ldsFlush_ ? &*ldsFlush_ : nullptr; }

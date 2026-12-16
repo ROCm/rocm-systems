@@ -1333,7 +1333,7 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
     if (flush_write) {
       // The aligned dword updated by every lane of a DS atomic, if all update one dword.
       std::optional<int> dword;
-      bool one_dword = numAddressSets == 1 && inst.data()->tag() == amdgpu::LOCAL_MEM;
+      bool one_dword = native_ds && numAddressSets == 1 && inst.data()->tag() == amdgpu::LOCAL_MEM;
       int lanes = 0;
       for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
         if (laneBytes[0][lane] == 0) {
@@ -1688,11 +1688,11 @@ void RaceDetectorPlugin::check_lds_flush(const amdgpu::Wavefront &wf,
     uint64_t entry_pc = 0;
     {
       std::lock_guard<std::mutex> lock(report_mutex_);
-      if (!observed_missing_flush_.emplace(dispatch_id, instruction.pc(), writer_pc).second) {
+      DispatchReports &reports = dispatch_reports_[dispatch_id];
+      if (!reports.missing_flush_sites.emplace(instruction.pc(), writer_pc).second) {
         continue;
       }
       ++missing_flush_reports_;
-      const DispatchReports &reports = dispatch_reports_[dispatch_id];
       kernel_name = reports.kernel_name;
       kernel_symbol = reports.kernel_symbol;
       entry_pc = reports.entry_pc;

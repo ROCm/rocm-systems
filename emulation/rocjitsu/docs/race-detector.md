@@ -346,18 +346,24 @@ each such access under the subtarget feature
 ([llvm/llvm-project#250834](https://github.com/llvm/llvm-project/pull/250834)).
 LLVM emits the flush as a `ds_or_b32` of zero from six lanes to one dword,
 followed by `s_wait_dscnt 0`. The check treats a 32-bit DS OR from six or more
-lanes to one dword as a flush once a DS wait has completed it.
+lanes to one dword as a flush; a FLAT atomic is not a flush.
 
-With the `lds_flush` option enabled, the plugin reports a tensor or asynchronous copy
-that accesses LDS bytes stored by an earlier DS or FLAT write, when no flush
-is ordered between the write and the copy. A write by the copying wave is
-earlier when it issued before the copy; a write by another wave, when a
-barrier orders it before the copy. A write by another wave that no barrier
-orders before the copy is a race, which the race checks report. A
-flush by the writing wave is ordered after the wave's earlier writes; a flush
-by another wave needs a barrier between the write and the flush. A flush by a
-wave other than the copying wave needs a barrier between the flush and the
-copy. The check applies to CDNA 5. It is off by default; enable it with:
+With the `lds_flush` option enabled, the plugin reports a tensor or asynchronous
+copy that accesses LDS bytes stored by an earlier DS or FLAT write, when no
+flush is ordered between the write and the copy. A write by the copying wave is
+earlier when it issued before the copy; a write by another wave, when a barrier
+or an LDS barrier cell orders it before the copy. A write by another wave that
+no barrier or barrier cell orders before the copy is a race, which the race
+checks report. A flush by the writing wave is ordered after the wave's earlier
+writes; a flush by another wave needs a barrier or barrier cell between the
+write and the flush. A flush is ordered before a copy by the flushing wave once
+a DS wait completes it, and before a copy by another wave once a barrier or
+barrier cell orders it. A write whose bytes a later write of the same wave
+covers entirely is not checked. A copy ordered after the earlier write and not
+after the later one races with the later write. The race checks report that
+race, except a write-after-write race with a tensor or asynchronous load, which
+they report only with `lds_waw` enabled. The check applies to CDNA 5. It is off
+by default; enable it with:
 
 ```json
 { "wait_checking": "on", "require_all_plugins": true, "plugins": { "race": { "lds_flush": true } } }
@@ -365,9 +371,9 @@ copy. The check applies to CDNA 5. It is off by default; enable it with:
 
 Each finding is a `MISSING_FLUSH` block ending with `END_MISSING_FLUSH`. Its
 header gives the copy's `pc` and `offset` from the kernel entry, the write's
-`writer_wave`, `writer_pc` and `writer_offset`, and `bytes`, the lowest
-range of bytes shared by the copy and the write. The plugin's summary counts
-the blocks.
+`writer_wave`, `writer_pc` and `writer_offset`, and `bytes`, the lowest range of
+bytes shared by the copy and the write. The plugin reports each pair of copy and
+write instructions once per dispatch. Its summary counts the blocks.
 
 ## What this plugin detects
 
@@ -1001,6 +1007,8 @@ Tests are part of the rocjitsu test suite (`emulation/rocjitsu/tests/`):
 - `race_detector_counter_capacity_tests.cpp` — counter-capacity backpressure,
   for the combined counters before GFX12 and the gfx1250 split counters.
 - `interval_set_tests.cpp` — unit tests for `IntervalSet`.
+- `lds_flush_tests.cpp` — unit tests for `LdsFlushTracker`: which writes and
+  flushes it retains, and the number of calls to its `OrderedBefore` function.
 - `execution_plugin_race_test.cpp` — drives the plugin's hooks, including
   tensor DMA transfers, async copies, LDS barrier cells and the LDS flush check
   on gfx1250.
