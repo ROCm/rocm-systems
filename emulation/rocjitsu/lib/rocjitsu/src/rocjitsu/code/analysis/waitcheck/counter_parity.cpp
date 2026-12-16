@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstring>
 #include <deque>
 #include <functional>
@@ -109,43 +110,25 @@ bool Analyzer::has_counter_parity_candidate(const PendingState &state, WaitCount
   // LOADCNT/KMCNT may imply an X_CNT wait. A future dependency can justify
   // the current wait only when one of those events already existed before
   // the wait. Events issued after it cannot retroactively make it useful.
-  switch (counter) {
-  case WaitCounterKind::Load:
-  case WaitCounterKind::Store:
-  case WaitCounterKind::Ds:
-  case WaitCounterKind::Sample:
-  case WaitCounterKind::Bvh:
-    return !state.pending[counter_index(WaitCounterKind::VmVsrc)].empty() ||
-           !state.pending[counter_index(WaitCounterKind::X)].empty();
-  case WaitCounterKind::Km:
-  case WaitCounterKind::Async:
-    return !state.pending[counter_index(WaitCounterKind::X)].empty();
-  case WaitCounterKind::Exp:
-  case WaitCounterKind::X:
-  case WaitCounterKind::Tensor:
-  case WaitCounterKind::VmVsrc:
-  case WaitCounterKind::VaVdst:
-  case WaitCounterKind::Depctr:
-  case WaitCounterKind::Count:
-    return false;
+  for (auto companion : {WaitCounterKind::VmVsrc, WaitCounterKind::X}) {
+    if (counter_may_retire_event(counter, companion) &&
+        !state.pending[counter_index(companion)].empty()) {
+      return true;
+    }
   }
   return false;
 }
 
 bool Analyzer::counter_may_retire_event(WaitCounterKind emitted_counter,
-                                        const PendingEvent &event) {
-  if (event.counter == emitted_counter) {
+                                        WaitCounterKind pending_counter) {
+  if (pending_counter == emitted_counter) {
     return true;
   }
-  if (event.counter == WaitCounterKind::VmVsrc) {
-    return emitted_counter == WaitCounterKind::Load || emitted_counter == WaitCounterKind::Store ||
-           emitted_counter == WaitCounterKind::Ds || emitted_counter == WaitCounterKind::Sample ||
-           emitted_counter == WaitCounterKind::Bvh;
+  if (pending_counter == WaitCounterKind::VmVsrc) {
+    return is_vm_vsrc_primary_counter(emitted_counter);
   }
-  return event.counter == WaitCounterKind::X &&
-         (emitted_counter == WaitCounterKind::Load || emitted_counter == WaitCounterKind::Store ||
-          emitted_counter == WaitCounterKind::Ds || emitted_counter == WaitCounterKind::Sample ||
-          emitted_counter == WaitCounterKind::Bvh || emitted_counter == WaitCounterKind::Km ||
+  return pending_counter == WaitCounterKind::X &&
+         (is_vm_vsrc_primary_counter(emitted_counter) || emitted_counter == WaitCounterKind::Km ||
           emitted_counter == WaitCounterKind::Async);
 }
 
@@ -155,7 +138,7 @@ std::optional<uint32_t> Analyzer::implied_counter_requirement(const PendingState
                                                               rocjitsu::IsaFamily arch) {
   const auto no_wait = counter_no_wait_value(arch, emitted_counter).value();
   if (!no_wait || event.counter == emitted_counter ||
-      !counter_may_retire_event(emitted_counter, event)) {
+      !counter_may_retire_event(emitted_counter, event.counter)) {
     return std::nullopt;
   }
 
@@ -351,7 +334,7 @@ bool Analyzer::legacy_buffer_wbl2_wait_matches(const PendingWaitGroup &group,
   return std::ranges::any_of(group.state_before.pending[counter_index(counter)],
                              [&](const PendingEvent &event) {
                                return event.kind == WaitEventKind::GlobalWb &&
-                                      event.instruction.starts_with("buffer_wbl2") &&
+                                      event.instruction.str().starts_with("buffer_wbl2") &&
                                       event_can_reach_wait(event, group.section_offset, arch);
                              });
 }
@@ -442,18 +425,14 @@ bool Analyzer::needs_constant_overwrite_parity_path(const CounterParityRequireme
 }
 
 void Analyzer::collect_counter_parity_requirements(
-    const PendingWaitGroup &group, const Instruction &consumer, const InstDefUse &du,
+    const PendingWaitGroup &group, const Instruction &consumer, const WaitDefUse &du,
     uint64_t consumer_section_offset, uint64_t consumer_file_offset, rocjitsu::IsaFamily arch,
     std::array<std::optional<CounterParityRequirement>, kCounterCount> &requirements,
     std::optional<WaitCounterKind> drained, bool forward_search,
     CounterParityAlternatives *alternatives, const GprIndexState &lookahead_index) {
   const PendingState *requirement_state = &group.state_before;
   const auto &gpr_index = forward_search ? lookahead_index : requirement_state->gpr_index;
-  auto current_events = effective_events(consumer, requirement_state->vgpr_msb, arch);
-  if (!expert_waits_enabled(*requirement_state)) {
-    std::erase_if(current_events,
-                  [](const ClassifiedEvent &event) { return event.requires_expert_scheduling(); });
-  }
+  const auto current_events = issued_events(consumer, *requirement_state, arch);
   const bool prefetch = arch == rocjitsu::IsaFamily::Cdna5 && is_scalar_prefetch(consumer);
   if (prefetch && requirement_state->prefetch_enabled == false) {
     return;
@@ -511,6 +490,25 @@ void Analyzer::collect_counter_parity_requirements(
                                                   *group.emitted_counts[index], arch);
     };
     can_improve |= can_retain_equal(event.counter, required_count);
+    // No other field can retire a VA_VDST event. If this count cannot
+    // improve its own field, skip the reachability replay. Preserve the first
+    // cached proof when contexts or WMMA operands can differ at one offset.
+    if (!can_improve && event.counter == WaitCounterKind::VaVdst &&
+        !has_shared_cfg_contexts(group.section_offset)) {
+      if (!event.wmma_wait_states) {
+        return;
+      }
+      // A wait group's snapshot belongs to one section. All events at a
+      // producer offset are adjacent, including those from different banks.
+      const auto &queue = group.state_before.pending[counter_index(event.counter)];
+      const auto peers =
+          std::ranges::equal_range(queue, event.section_offset, {}, &PendingEvent::section_offset);
+      if (std::ranges::all_of(peers, [&](const PendingEvent &peer) {
+            return peer.wmma_operands == event.wmma_operands;
+          })) {
+        return;
+      }
+    }
     for (size_t counter_idx = 0; !can_improve && counter_idx < group.emitted_counts.size();
          ++counter_idx) {
       if (!group.emitted_counts[counter_idx]) {
@@ -518,7 +516,7 @@ void Analyzer::collect_counter_parity_requirements(
       }
       const auto emitted_counter = static_cast<WaitCounterKind>(counter_idx);
       const auto &current = requirements[counter_idx];
-      can_improve = counter_may_retire_event(emitted_counter, event) &&
+      can_improve = counter_may_retire_event(emitted_counter, event.counter) &&
                     (!current || current->required_count != 0);
     }
     if (!can_improve) {
@@ -780,20 +778,20 @@ std::optional<CounterParityRequirement> Analyzer::find_forward_counter_parity_re
   bool may_require_memory_order = false;
   bool may_require_program_end = false;
   bool may_require_counter_order = false;
-  for (const auto &events : group.state_before.pending) {
+  for (const auto &events : group.state_before.pending.all()) {
     for (const PendingEvent &event : events) {
-      if (!counter_may_retire_event(counter, event)) {
+      if (!counter_may_retire_event(counter, event.counter)) {
         continue;
       }
       if (event.check_uses) {
-        possible_uses |= event.regs;
+        possible_uses |= event.regs.get();
       }
       if (event.check_defs) {
-        possible_defs |= event.regs;
+        possible_defs |= event.regs.get();
       }
       may_define_exec |= event.check_exec_defs;
-      may_use_special |= event.check_uses && event.special_reg.has_value();
-      may_define_special |= event.check_defs && event.special_reg.has_value();
+      may_use_special |= event.check_uses && event.operands().special_reg.has_value();
+      may_define_special |= event.check_defs && event.operands().special_reg.has_value();
       may_require_memory_order |= event.check_memory_order;
       may_require_program_end |= event.check_program_end;
       may_require_counter_order |= event.check_counter_parity_order;
@@ -899,7 +897,7 @@ std::optional<CounterParityRequirement> Analyzer::find_forward_counter_parity_re
       const auto offset = indexed_alias ? relative_cfg_m0_.find({block_index, &instruction})
                                         : relative_cfg_m0_.end();
       const auto selected_index = index == indexed_cfg_.end() ? GprIndexState{} : index->second;
-      const InstDefUse du = inst_def_use_for_waitcheck(
+      const WaitDefUse du = inst_def_use_for_waitcheck(
           instruction, view.vgpr_msb, arch, wavefront_size_,
           offset == relative_cfg_m0_.end() ? ScalarOffsetValues{} : offset->second, selected_index);
       const auto may_depend_on_mask = [&](RegClass cls) {
@@ -982,7 +980,7 @@ bool Analyzer::tracks_partial_forwarding(rocjitsu::IsaFamily arch) const {
 // writers or EXEC from different predecessors would produce a false hazard.
 std::optional<CounterParityRequirement>
 Analyzer::partial_forwarding_requirement(const Instruction &consumer, uint64_t section_offset,
-                                         uint64_t file_offset, const std::string &section_name,
+                                         uint64_t file_offset, std::string_view section_name,
                                          rocjitsu::IsaFamily arch, size_t consumer_block,
                                          const PendingWaitGroup *wait) {
   if (!tracks_partial_forwarding(arch) || !cfg_has_salu_exec_write_ || !is_vector_alu(consumer)) {
@@ -1079,7 +1077,7 @@ Analyzer::partial_forwarding_requirement(const Instruction &consumer, uint64_t s
         producer.section_name = section_name;
         producer.section_offset = entry.section_offset;
         producer.file_offset = file_offset - section_offset + entry.section_offset;
-        producer.instruction = inst.disassemble();
+        producer.instruction = producer_text(inst);
         return CounterParityRequirement{
             std::move(producer), sources[i].reg, WaitcheckAccessKind::Use, 0, &consumer,
             section_offset,      file_offset};
@@ -1308,8 +1306,7 @@ std::optional<CounterParityRequirement> Analyzer::find_staged_counter_parity_req
   const bool actual = mode == StagedWait::ApplyField;
   // Mark later issues from backedges separately from requests that crossed
   // the wait. Their counter credits and all companion facets remain live.
-  const std::string issued_after_wait =
-      actual ? group.section_name + " (after wait)" : group.section_name;
+  const std::string_view issued_after_wait = actual ? after_wait_section_ : group.section_name;
   const bool staged_vm_vsrc = counter == WaitCounterKind::VmVsrc && group.vm_vsrc_without_field;
   PendingState initial_state = staged_vm_vsrc ? *group.vm_vsrc_without_field : group.state_before;
   if (!staged_vm_vsrc) {
@@ -1327,21 +1324,22 @@ std::optional<CounterParityRequirement> Analyzer::find_staged_counter_parity_req
     field[counter_index(counter)] = group.emitted_counts[counter_index(counter)];
     (void)apply_wait_fields(initial_state, field, arch);
   }
-  const auto &translations = initial_state.pending[counter_index(WaitCounterKind::X)];
+  const auto &initial_queues = initial_state.pending;
   const bool prefetch_companion = cfg_has_scalar_prefetch_ && counter != WaitCounterKind::X &&
-                                  std::ranges::any_of(translations, [&](const auto &e) {
-                                    return counter_may_retire_event(counter, e);
-                                  });
+                                  counter_may_retire_event(counter, WaitCounterKind::X) &&
+                                  !initial_queues[counter_index(WaitCounterKind::X)].empty();
   auto eligible = [&](const PendingEvent &event) {
-    return event.counter == counter ||
-           ((actual || (prefetch_companion && event.counter == WaitCounterKind::X)) &&
-            counter_may_retire_event(counter, event));
+    if (actual) {
+      return event.section_name != issued_after_wait &&
+             counter_may_retire_event(counter, event.counter);
+    }
+    return event.counter == counter || (prefetch_companion && event.counter == WaitCounterKind::X);
   };
   auto original_event = [&](const PendingEvent &event) -> const PendingEvent * {
     if (!eligible(event)) {
       return nullptr;
     }
-    const auto &originals = initial_state.pending[counter_index(event.counter)];
+    const auto &originals = initial_queues[counter_index(event.counter)];
     auto it = find_event(originals, event);
     return it == originals.end() ? nullptr : &*it;
   };
@@ -1351,7 +1349,12 @@ std::optional<CounterParityRequirement> Analyzer::find_staged_counter_parity_req
       return true;
     }
     for (auto kind : {counter, WaitCounterKind::X, WaitCounterKind::VmVsrc}) {
-      if (std::ranges::any_of(state.pending[counter_index(kind)], original_event)) {
+      // In the actual replay, originals sort before issues marked "(after wait)".
+      // Within each section eligibility depends only on the counter. Without
+      // the marker, a loop can reissue an original and needs the identity lookup.
+      const auto &queue = state.pending[counter_index(kind)];
+      if (actual ? !queue.empty() && eligible(queue.front())
+                 : std::ranges::any_of(queue, original_event)) {
         return true;
       }
     }
@@ -1366,7 +1369,7 @@ std::optional<CounterParityRequirement> Analyzer::find_staged_counter_parity_req
   if (!stream) {
     if (!current_cfg_view_index_ || *current_cfg_view_index_ >= cfg_views_.size() ||
         (counter == WaitCounterKind::VaVdst && !actual &&
-         initial_state.pending[counter_index(counter)].empty() &&
+         initial_queues[counter_index(counter)].empty() &&
          initial_state.trans_result_hazards.empty())) {
       if (weakened_flat_count || mode != StagedWait::OmitField) {
         complete = false;
@@ -1391,40 +1394,62 @@ std::optional<CounterParityRequirement> Analyzer::find_staged_counter_parity_req
       }
     }
   }
+  // Only original event identities can justify the field. Their register
+  // sets remain fixed, even across loops. Check individual events for
+  // implicit accesses and ordering, including X dependencies of VMEM atomics.
+  RegisterSet original_registers;
+  bool implicit_accesses = false;
+  for (const auto &queue : initial_queues.all()) {
+    for (const auto &event : queue) {
+      if (!eligible(event)) {
+        continue;
+      }
+      const auto &operands = event.operands();
+      original_registers |= operands.regs;
+      implicit_accesses |= operands.special_reg || operands.exec_halves || operands.vcc_halves ||
+                           event.check_exec_defs || event.check_memory_order ||
+                           event.check_program_end || event.counter == WaitCounterKind::X;
+    }
+  }
+
   // Interior instructions have a single predecessor. Carry their state forward
   // and retain it only at CFG entries, where incoming paths can meet again.
   std::map<Position, PendingState> states;
   std::vector<Position> worklist;
-  std::optional<std::pair<Position, PendingState>> linear;
-  if (stream || start_position.second != 0) {
-    linear.emplace(start_position, initial_state);
-  } else {
+  if (!stream && start_position.second == 0) {
     states.emplace(start_position, initial_state);
-    worklist.push_back(start_position);
   }
   std::optional<CounterParityRequirement> strongest;
   size_t steps = 0;
+  std::unique_ptr<StrictWaitTail> tail;
 
+  // Reuse the event buffers for change detection when revisiting block entries.
+  PendingState previous;
   auto enqueue = [&](Position position, const PendingState &state) {
     auto [it, inserted] = states.try_emplace(position, state);
     if (inserted) {
       worklist.push_back(position);
       return;
     }
-    PendingState merged = it->second;
-    merge_into(merged, state);
-    if (merged != it->second) {
-      it->second = std::move(merged);
+    previous = it->second;
+    merge_into(it->second, state);
+    if (it->second != previous) {
+      // Only allocate the bounded operand cache when a join forces a revisit.
+      if (staged_effects_.empty()) {
+        constexpr size_t kMaxSlots = 4096;
+        const auto words = current_kernel_ ? current_kernel_->code_size / sizeof(uint32_t) : 0;
+        staged_effects_.resize(words && words < kMaxSlots ? std::bit_ceil(words) : kMaxSlots);
+      }
       worklist.push_back(position);
     }
   };
 
+  PendingState state = initial_state;
+  std::optional<Position> linear = start_position;
   while ((linear || !worklist.empty()) && steps++ < step_limit) {
     Position position;
-    PendingState state;
     if (linear) {
-      position = linear->first;
-      state = std::move(linear->second);
+      position = *linear;
       linear.reset();
     } else {
       position = worklist.back();
@@ -1433,38 +1458,58 @@ std::optional<CounterParityRequirement> Analyzer::find_staged_counter_parity_req
     }
     const auto [block_index, instruction_index] = position;
     std::unique_ptr<Instruction> decoded;
-    CfgInstructionView view;
+    CfgInstructionView decoded_view;
     Position next{block_index, instruction_index + 1};
     if (stream) {
       if (instruction_index >= stream_words_.size()) {
         continue;
       }
-      view.section_offset = instruction_index * sizeof(uint32_t);
-      auto result =
-          decoder_->decode_window(stream_words_.subspan(instruction_index), view.section_offset);
+      decoded_view.section_offset = instruction_index * sizeof(uint32_t);
+      auto result = decoder_->decode_window(stream_words_.subspan(instruction_index),
+                                            decoded_view.section_offset);
       if (result.failed() || !(decoded = std::move(result).value()) || decoded->size() <= 0) {
         complete = false;
         continue;
       }
-      view.instruction = decoded.get();
+      decoded_view.instruction = decoded.get();
       next.second = instruction_index + static_cast<size_t>(decoded->size()) / sizeof(uint32_t);
     } else {
       const CfgBlockView &block = cfg_views_[block_index];
       if (instruction_index >= block.instructions.size()) {
+        // Consecutive strict checks can reach the same first block exit. With
+        // an empty worklist and no saved joins, the entire continuation then
+        // starts from this state. The section marker distinguishes original
+        // requests from later issues, even through backedges. Original ages
+        // only matter if a dependency on an original request is observed.
+        // VA_VDST also consults separate producer maps from the initial state.
+        if (actual && counter != WaitCounterKind::VaVdst && complete && !strongest &&
+            block_index == start_position.first && states.empty() && worklist.empty() &&
+            !block.successors.empty()) {
+          if (strict_wait_tail_ && strict_wait_tail_->block == block_index &&
+              strict_wait_tail_->counter == counter &&
+              strict_wait_tail_->prefetch_companion == prefetch_companion &&
+              strict_wait_tail_->steps <= step_limit - steps &&
+              strict_wait_tail_->at_exit == state) {
+            return std::nullopt;
+          }
+          tail = std::make_unique<StrictWaitTail>(state, block_index, counter, prefetch_companion,
+                                                  steps);
+        }
         for (size_t successor : block.successors) {
           enqueue({successor, 0}, state);
         }
         continue;
       }
-      view = block.instructions[instruction_index];
     }
+    const auto &view =
+        stream ? decoded_view : cfg_views_[block_index].instructions[instruction_index];
     const Instruction &instruction = *view.instruction;
     if (instruction.is_vskip_affected() && state.vector_skip != false) {
       if (!state.vector_skip.has_value()) {
         complete = false;
         return std::nullopt;
       }
-      linear.emplace(next, std::move(state));
+      linear = next;
       continue;
     }
     if (!actual && view.section_offset == group.section_offset && position != start_position &&
@@ -1474,25 +1519,31 @@ std::optional<CounterParityRequirement> Analyzer::find_staged_counter_parity_req
       // the backedge. The path query applies each actual field and its
       // companions on every visit before admitting a consumer.
       if (weakened_flat_count || mode == StagedWait::CheckQueueAdmission) {
-        linear.emplace(next, std::move(state));
+        linear = next;
       }
       continue;
     }
 
-    if (actual) {
+    if (actual && may_apply_embedded_wait(instruction, arch)) {
       // Embedded fields retire their requests before this instruction uses its operands.
       (void)apply_embedded_waitcnt(state, instruction, arch);
     }
     const PendingState *dependency_state = &state;
-    const InstDefUse du =
-        inst_def_use_for_waitcheck(instruction, dependency_state->vgpr_msb, arch, wavefront_size_,
-                                   dependency_state->m0, dependency_state->gpr_index);
-    auto current_events = effective_events(instruction, state.vgpr_msb, arch);
-    if (!expert_waits_enabled(*dependency_state)) {
-      std::erase_if(current_events, [](const ClassifiedEvent &event) {
-        return event.requires_expert_scheduling();
-      });
+    // Decoded instructions and allocation bounds are stable within this CFG.
+    // Require matching banks and scheduling mode. Always recompute indexed
+    // operands, known M0 values and transient stream instructions.
+    std::optional<InstructionEffects> local;
+    const bool cache =
+        !stream && !staged_effects_.empty() && !state.m0.count && state.gpr_index.enabled == false;
+    const size_t word = view.section_offset / sizeof(uint32_t);
+    auto &slot = cache ? staged_effects_[word & (staged_effects_.size() - 1)] : local;
+    if (!slot || slot->instruction != &instruction || slot->banks != state.vgpr_msb ||
+        slot->expert != expert_waits_enabled(state)) {
+      slot.emplace(*this, state, instruction, arch);
     }
+    const auto &effects = *slot;
+    const auto &du = effects.registers;
+    const auto &current_events = effects.events;
     if (mode != StagedWait::OmitField) {
       apply_admission(state, instruction, current_events, arch, false);
     }
@@ -1501,7 +1552,7 @@ std::optional<CounterParityRequirement> Analyzer::find_staged_counter_parity_req
       analyze_instruction(state, instruction, issued_after_wait, view.section_offset,
                           group.file_offset - group.section_offset + view.section_offset, arch,
                           /*emit_diagnostics=*/false);
-      linear.emplace(next, std::move(state));
+      linear = next;
       continue;
     }
     std::optional<PendingState> xcnt_adjusted_state;
@@ -1559,6 +1610,9 @@ std::optional<CounterParityRequirement> Analyzer::find_staged_counter_parity_req
     auto record_if_original = [&](const PendingEvent &event, RegisterRef reg,
                                   WaitcheckAccessKind access) {
       const PendingEvent *original = original_event(event);
+      if (original) {
+        tail.reset();
+      }
       if (!original || (actual && reg.cls == RegClass::VGPR &&
                         scratch_access_excludes_flat_result(event, instruction, arch))) {
         return;
@@ -1636,15 +1690,20 @@ std::optional<CounterParityRequirement> Analyzer::find_staged_counter_parity_req
         record_if_original(event, {RegClass::PC, 0, 1}, WaitcheckAccessKind::MemoryOrder);
       }
     }
-    visit_dependencies(
-        *dependency_state, instruction, du, current_events, arch,
-        [&](const PendingEvent &event, RegisterRef reg, WaitcheckAccessKind access, uint32_t) {
-          if ((actual || event.counter == counter) &&
-              !(event.counter == WaitCounterKind::X && arch == rocjitsu::IsaFamily::Cdna5 &&
-                is_xcnt_drain(instruction, state.vgpr_msb_setreg_hazard))) {
-            record_if_original(event, reg, access);
-          }
-        });
+    // MOVREL dependencies can additionally replay instructions on incoming edges.
+    const bool relative_load = instruction.mnemonic().starts_with("v_movrel");
+    if (relative_load || implicit_accesses || original_registers.intersects(du.uses) ||
+        original_registers.intersects(du.defs)) {
+      visit_dependencies(
+          *dependency_state, instruction, du, current_events, arch,
+          [&](const PendingEvent &event, RegisterRef reg, WaitcheckAccessKind access, uint32_t) {
+            if ((actual || event.counter == counter) &&
+                !(event.counter == WaitCounterKind::X && arch == rocjitsu::IsaFamily::Cdna5 &&
+                  is_xcnt_drain(instruction, state.vgpr_msb_setreg_hazard))) {
+              record_if_original(event, reg, access);
+            }
+          });
+    }
 
     // Compiler barrier/fence policy can explain the strength of an adjacent wait.
     // It does not create a later operand use of each outstanding register result.
@@ -1679,7 +1738,7 @@ std::optional<CounterParityRequirement> Analyzer::find_staged_counter_parity_req
     }
     analyze_instruction(state, instruction, issued_after_wait, view.section_offset,
                         group.file_offset - group.section_offset + view.section_offset, arch,
-                        /*emit_diagnostics=*/false);
+                        /*emit_diagnostics=*/false, nullptr, &effects);
     if (is_program_end(instruction.mnemonic())) {
       continue;
     }
@@ -1711,10 +1770,14 @@ std::optional<CounterParityRequirement> Analyzer::find_staged_counter_parity_req
       complete = false;
       continue;
     }
-    linear.emplace(next, std::move(state));
+    linear = next;
   }
   if (linear || !worklist.empty()) {
     complete = false;
+  }
+  if (tail && complete) {
+    tail->steps = steps - tail->steps;
+    strict_wait_tail_ = std::move(tail);
   }
   return strongest;
 }
@@ -1791,7 +1854,7 @@ bool Analyzer::producer_skips_masked_parity_wait(const PendingWaitGroup &group,
            inst.mnemonic().starts_with("s_movrel");
   };
   const auto writes_input = [&](const CfgInstructionView &view) {
-    const auto &defs = path_scalar_defs_.at(view.instruction);
+    const auto defs = path_scalar_defs(view);
     return std::ranges::find(defs, input->index) != defs.end();
   };
   if (std::ranges::any_of(guard.instructions, clobbers) ||
@@ -1948,7 +2011,7 @@ std::optional<bool> Analyzer::cross_lane_parity_witness(const PendingWaitGroup &
 
 bool Analyzer::has_guarded_scratch_result(const PendingEvent &event) const {
   return cfg_has_scratch_zero_exit_ && event.counter == WaitCounterKind::Load &&
-         event.instruction.starts_with("scratch_load");
+         event.instruction.str().starts_with("scratch_load");
 }
 
 bool Analyzer::prolog_flat_lacks_zero_witness(const PendingWaitGroup &group,
@@ -2083,15 +2146,26 @@ bool Analyzer::excludes_load_overwrite_dependencies(const PendingWaitGroup &grou
     // present at the wait. Prove that none can reach it from an active
     // issue. The wait itself can execute even with empty EXEC.
     constexpr size_t kMaxConditionalLoads = 16;
-    return !loads.empty() && loads.size() <= kMaxConditionalLoads &&
-           state.pending[counter_index(WaitCounterKind::VmVsrc)].empty() &&
-           state.pending[counter_index(WaitCounterKind::X)].empty() &&
-           std::ranges::all_of(loads, [&](const PendingEvent &event) {
-             return !event.present_on_all_paths &&
-                    has_cfg_path_with_event_pending(event, group.section_offset, arch,
-                                                    /*before_target=*/true,
-                                                    /*requires_active_lane=*/true) == false;
-           });
+    if (loads.empty() || loads.size() > kMaxConditionalLoads ||
+        !state.pending[counter_index(WaitCounterKind::VmVsrc)].empty() ||
+        !state.pending[counter_index(WaitCounterKind::X)].empty()) {
+      return false;
+    }
+    const auto excluded = [&](const PendingEvent &event) {
+      return !event.present_on_all_paths &&
+             has_cfg_path_with_event_pending(event, group.section_offset, arch,
+                                             /*before_target=*/true,
+                                             /*requires_active_lane=*/true) == false;
+    };
+    // Dominance proofs can depend on the caller. Keep the original order
+    // if multiple CFG views can share the cached result for this wait.
+    if (loads.size() == 1 || has_shared_cfg_contexts(group.section_offset)) {
+      return std::ranges::all_of(loads, excluded);
+    }
+    // Try later instructions first. Their requests often survive earlier
+    // drains, and any live or unresolved request rules out the exclusion.
+    return std::ranges::none_of(loads, &PendingEvent::present_on_all_paths) &&
+           std::ranges::all_of(loads | std::views::reverse, excluded);
   }
   const WaitRange omitted{group.section_offset, group.last_wait_section_offset,
                           *counter_no_wait_value(arch, counter).value()};
@@ -2104,7 +2178,7 @@ bool Analyzer::excludes_load_overwrite_dependencies(const PendingWaitGroup &grou
     visit_dependencies(
         state, instruction, du, {}, arch,
         [&](const PendingEvent &event, RegisterRef reg, WaitcheckAccessKind access, uint32_t) {
-          if (unresolved || !counter_may_retire_event(counter, event)) {
+          if (unresolved || !counter_may_retire_event(counter, event.counter)) {
             return;
           }
           // An implied source wait or any different operand keeps the field
@@ -2123,11 +2197,7 @@ bool Analyzer::excludes_load_overwrite_dependencies(const PendingWaitGroup &grou
 }
 
 bool Analyzer::has_shared_wait_contexts(uint64_t field_offset) const {
-  if (defer_shared_parity_finalization_) {
-    return true;
-  }
-  const auto start = path_query_starts_.find(field_offset);
-  return start != path_query_starts_.end() && start->second.contexts > 1;
+  return defer_shared_parity_finalization_ || has_shared_cfg_contexts(field_offset);
 }
 
 void Analyzer::record_indeterminate_wait_group(const PendingWaitGroup &group) {
@@ -2151,6 +2221,8 @@ void Analyzer::audit_counter_parity_group(PendingWaitGroup &group, const Instruc
     record_indeterminate_wait_group(group);
     return;
   }
+  // Searches that omit or adjust a wait can share the other counters.
+  group.state_before.pending.freeze();
   // Only direct VM_VSRC attribution uses the state with its field omitted.
   // Apply the primary waits in encoded order to preserve FLAT route checks.
   if (group.emitted_counts[counter_index(WaitCounterKind::VmVsrc)] &&
@@ -2163,7 +2235,7 @@ void Analyzer::audit_counter_parity_group(PendingWaitGroup &group, const Instruc
 
   std::array<std::optional<CounterParityRequirement>, kCounterCount> strongest_requirements;
   CounterParityAlternatives alternatives;
-  const InstDefUse du =
+  const WaitDefUse du =
       inst_def_use_for_waitcheck(consumer, group.state_before.vgpr_msb, arch, wavefront_size_,
                                  group.state_before.m0, group.state_before.gpr_index);
   collect_counter_parity_requirements(group, consumer, du, consumer_section_offset,
@@ -2283,9 +2355,8 @@ void Analyzer::audit_counter_parity_group(PendingWaitGroup &group, const Instruc
                            !boundary_policy_fallback;
       const bool prefetch_companion =
           cfg_has_scalar_prefetch_ && !track_translations &&
-          std::ranges::any_of(
-              group.state_before.pending[counter_index(WaitCounterKind::X)],
-              [&](const PendingEvent &e) { return counter_may_retire_event(counter, e); });
+          counter_may_retire_event(counter, WaitCounterKind::X) &&
+          !group.state_before.pending[counter_index(WaitCounterKind::X)].empty();
       if (!track_translations &&
           (!function_boundary_policy ||
            ((requirement || guarded_prolog_partial) && !boundary_policy_fallback)) &&
@@ -2553,7 +2624,7 @@ void Analyzer::audit_counter_parity_group(PendingWaitGroup &group, const Instruc
       diag.reg = requirement->reg;
       diag.producer_section_offset = requirement->event.section_offset;
       diag.producer_file_offset = requirement->event.file_offset;
-      diag.producer_instruction = requirement->event.instruction;
+      diag.producer_instruction = requirement->event.instruction.str();
     } else {
       diag.reg = RegisterRef{RegClass::PC, 0, 1};
     }
@@ -2605,9 +2676,12 @@ void Analyzer::audit_counter_parity_group(PendingWaitGroup &group, const Instruc
 
 void Analyzer::update_counter_parity_group(std::optional<PendingWaitGroup> &pending_group,
                                            const PendingState &state, const Instruction &inst,
-                                           const std::string &section_name, uint64_t section_offset,
+                                           std::string_view section_name, uint64_t section_offset,
                                            uint64_t file_offset, rocjitsu::IsaFamily arch) {
   if (!options_.check_counter_parity) {
+    return;
+  }
+  if (!pending_group && !inst.is_waitcnt() && !may_apply_embedded_wait(inst, arch)) {
     return;
   }
   if (inst.is_vskip_affected() && state.vector_skip == true) {

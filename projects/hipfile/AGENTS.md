@@ -599,7 +599,13 @@ warnings have their own suppression mechanism, described under
   ThreadSanitizer suppressions in
   [`cmake/tsan-suppressions.supp`](cmake/tsan-suppressions.supp) cover only
   the ROCm runtime; don't add suppressions for hipFile's own code. Don't add
-  sanitizer flags anywhere but `HipFileSanitizers.cmake`. CI:
+  sanitizer flags or runtime options anywhere but `HipFileSanitizers.cmake`.
+  Tests get the runtime options, suppressions included, through the
+  environment: `hipfile_gtest_discover_tests()` sets them on the GoogleTest
+  cases, and a test registered with `add_test()` that runs a hipFile program
+  needs a call to `hipfile_set_sanitizer_test_environment()`. They're added
+  ahead of any options already in the environment, so you can override them
+  with `ASAN_OPTIONS`, `TSAN_OPTIONS`, and the rest. CI:
   [hipfile-sanitizers.yml](../../.github/workflows/hipfile-sanitizers.yml),
   with `amdclang++` and `g++`, which also runs the `batch_mt` stress test
   under ThreadSanitizer with both, and the `state_mt` stress test with

@@ -602,42 +602,60 @@ TEST_F(ConSanContract, RequiredWorkgroupShapeSurvivesEncodingAndConstrainsLaunch
   }
 }
 
-TEST_F(ConSanContract, PublicationWorkgroupMetadataMustPermitOneComplete64ThreadGroup) {
-  Manifest manifest = publication_example();
-  manifest.entry.maximum_workgroup_size = 64;
-  for (const std::array<uint32_t, 3> &shape : {std::array<uint32_t, 3>{}, {64, 1, 1}}) {
-    manifest.entry.required_workgroup_size = shape;
+TEST_F(ConSanContract, PublicationWorkgroupMetadataMustPermitOneCompleteTwoWaveGroup) {
+  for (const uint32_t wave_size : {32u, 64u}) {
+    SCOPED_TRACE(wave_size);
+    Manifest manifest = publication_example();
+    manifest.wave_size = wave_size;
+    if (wave_size == 64) {
+      manifest.target = 1201;
+      manifest.publication->version = 1;
+    }
+    const uint32_t threads = 2 * wave_size;
+    manifest.entry.maximum_workgroup_size = threads;
+    const std::array<uint32_t, 3> workgroup = {threads, 1, 1};
+    const LaunchDimensions launch = {.grid = workgroup, .workgroup = workgroup};
+    for (const std::array<uint32_t, 3> &shape : {std::array<uint32_t, 3>{}, workgroup}) {
+      manifest.entry.required_workgroup_size = shape;
+      const FailureOr<std::vector<uint8_t>> encoded = encode_manifest(manifest, error_.emitter());
+      ASSERT_TRUE(encoded.succeeded()) << error_.message();
+      const FailureOr<Manifest> decoded = decode_manifest(encoded.value(), error_.emitter());
+      ASSERT_TRUE(decoded.succeeded()) << error_.message();
+      EXPECT_EQ(decoded.value(), manifest);
+      const FailureOr<LaunchLayout> layout = plan_launch(decoded.value(), launch, 8, 0);
+      ASSERT_TRUE(layout.succeeded());
+      EXPECT_EQ(layout.value().wave_count, 2u);
+    }
+
+    manifest.entry.required_workgroup_size = {};
+    EXPECT_TRUE(plan_launch(manifest, {{wave_size, 1, 1}, {wave_size, 1, 1}}, 8, 0).failed());
+    EXPECT_TRUE(plan_launch(manifest, {{2 * threads, 1, 1}, workgroup}, 8, 0).failed());
     const FailureOr<std::vector<uint8_t>> encoded = encode_manifest(manifest, error_.emitter());
     ASSERT_TRUE(encoded.succeeded()) << error_.message();
-    const FailureOr<Manifest> decoded = decode_manifest(encoded.value(), error_.emitter());
-    ASSERT_TRUE(decoded.succeeded()) << error_.message();
-    EXPECT_EQ(decoded.value(), manifest);
-    EXPECT_TRUE(plan_launch(decoded.value(), {{64, 1, 1}, {64, 1, 1}}, 8, 0).succeeded());
-  }
-  manifest.entry.required_workgroup_size = {};
-  const FailureOr<std::vector<uint8_t>> encoded = encode_manifest(manifest, error_.emitter());
-  ASSERT_TRUE(encoded.succeeded()) << error_.message();
 
-  struct Case {
-    uint32_t maximum;
-    std::array<uint32_t, 3> required;
-  };
-  for (const Case &test : {Case{32, {}}, Case{128, {128, 1, 1}}, Case{64, {32, 2, 1}}}) {
-    SCOPED_TRACE(test.maximum);
-    manifest.entry.maximum_workgroup_size = test.maximum;
-    manifest.entry.required_workgroup_size = test.required;
-    EXPECT_TRUE(validate_manifest(manifest, error_.emitter()).failed());
-    EXPECT_EQ(error_.message(),
-              "device publication requires metadata permitting a 64x1x1 workgroup");
-    EXPECT_TRUE(encode_manifest(manifest, error_.emitter()).failed());
-    bytes_ = encoded.value();
-    put32(quota_offset() - 5 * sizeof(uint32_t), test.maximum);
-    for (size_t axis = 0; axis < test.required.size(); ++axis)
-      put32(quota_offset() - (3 - axis) * sizeof(uint32_t), test.required[axis]);
-    rehash();
-    EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
-    EXPECT_EQ(error_.message(),
-              "device publication requires metadata permitting a 64x1x1 workgroup");
+    struct Case {
+      uint32_t maximum;
+      std::array<uint32_t, 3> required;
+    };
+    const std::string wrong_geometry = "device publication requires metadata permitting a " +
+                                       std::to_string(threads) + "x1x1 workgroup";
+    for (const Case &test : {Case{.maximum = wave_size, .required = {}},
+                             Case{.maximum = 2 * threads, .required = {2 * threads, 1, 1}},
+                             Case{.maximum = threads, .required = {wave_size, 2, 1}}}) {
+      SCOPED_TRACE(test.maximum);
+      manifest.entry.maximum_workgroup_size = test.maximum;
+      manifest.entry.required_workgroup_size = test.required;
+      EXPECT_TRUE(validate_manifest(manifest, error_.emitter()).failed());
+      EXPECT_EQ(error_.message(), wrong_geometry);
+      EXPECT_TRUE(encode_manifest(manifest, error_.emitter()).failed());
+      bytes_ = encoded.value();
+      put32(quota_offset() - 5 * sizeof(uint32_t), test.maximum);
+      for (size_t axis = 0; axis < test.required.size(); ++axis)
+        put32(quota_offset() - (3 - axis) * sizeof(uint32_t), test.required[axis]);
+      rehash();
+      EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
+      EXPECT_EQ(error_.message(), wrong_geometry);
+    }
   }
 }
 
