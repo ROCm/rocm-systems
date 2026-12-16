@@ -43,9 +43,12 @@
 #include "core/inc/thunk_loader.h"
 #include "core/inc/runtime.h"
 #include "core/runtime/thunk_loader_platform.h"
-
 #include <core/util/os.h>
 #include <iostream>
+#if defined(HSAKMT_VIRTIO_ENABLED) && defined(__linux__)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace rocr {
 namespace core {
@@ -60,11 +63,29 @@ std::string GetAdjacentThunkLibraryPath(const std::string& library_name) {
 }  // namespace
 
   std::string ThunkLoader::whoami() {
-    is_dtif_ = is_dxg_ = false;
+    is_dtif_ = is_dxg_ = is_virtio_ = false;
     if (core::Runtime::runtime_singleton_->flag().enable_dtif()) {
       is_dtif_ = true;
       return GetDtifLibraryName();
     }
+
+#if defined(HSAKMT_VIRTIO_ENABLED) && defined(__linux__)
+    {
+      const std::string vv = core::Runtime::runtime_singleton_->flag().enable_virtio();
+      if (vv == "1") {
+        is_virtio_ = true;                 // force virtio
+      } else if (vv == "0") {
+        is_virtio_ = false;                // force native KFD
+      } else {
+        // Auto: KFD has priority over virtio. Use virtio only when the
+        // native /dev/kfd node is unavailable (e.g. virtio-gpu guest).
+        int kfd_fd = open("/dev/kfd", O_RDWR);
+        if (kfd_fd >= 0) { close(kfd_fd); is_virtio_ = false; }
+        else { is_virtio_ = true; }
+      }
+      if (is_virtio_) debug_print("ThunkLoader: virtio-gpu backend selected.\n");
+    }
+#endif
 
     is_dxg_ = DetectDxgDriver();
     if (!is_dxg_) {
@@ -646,6 +667,9 @@ LOAD_ERROR:
       DRM_PFN(amdgpu_bo_set_metadata) = (DRM_DEF(amdgpu_bo_set_metadata)*)(&amdgpu_bo_set_metadata);
 
       BindPlatformStaticApis(this);
+#if defined(HSAKMT_VIRTIO_ENABLED) && defined(__linux__)
+      if (is_virtio_) BindVirtioStaticApis(this);
+#endif
     }
   }
 

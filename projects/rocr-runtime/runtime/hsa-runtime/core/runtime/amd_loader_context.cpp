@@ -401,9 +401,10 @@ bool RegionMemory::Freeze() {
 
   const bool isGpuDevice = (agent->device_type() == core::Agent::kAmdGpuDevice);
   const bool isLargeBarDisabled = isGpuDevice && !reinterpret_cast<AMD::GpuAgent*>(agent)->LargeBarEnabled();
+  const bool isVirtio = core::Runtime::runtime_singleton_->thunkLoader()->IsVirtio();
   // A caller-owned vmem mapping is not writable from the host.
   const bool shouldDmaCopy =
-      isGpuDevice && (external_ || isLargeBarDisabled || size_ > code_object_dmacopy_size);
+      isGpuDevice && (isVirtio || external_ || isLargeBarDisabled || size_ > code_object_dmacopy_size);
 
   if (shouldDmaCopy) {
     if (HSA_STATUS_SUCCESS != agent->DmaCopy(ptr_, host_ptr_, size_)) return false;

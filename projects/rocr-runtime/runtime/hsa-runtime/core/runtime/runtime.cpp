@@ -4832,6 +4832,12 @@ hsa_status_t Runtime::MappedHandleAllowedAgent::EnableAccess(hsa_access_permissi
     // Map imported dma-bufs through the fd so the exporting device services CPU faults.
     // A render-node offset from any other device SIGBUSes on first access.
     if (memHandle->imported && !memHandle->is_fabric_handle) {
+#ifdef HSAKMT_VIRTIO_ENABLED
+      if (core::Runtime::runtime_singleton_->thunkLoader()->IsVirtio()) {
+        permissions = perms;
+        return HSA_STATUS_SUCCESS;
+      }
+#endif
       if (!rocr::os::MapMemory(va, size, PermissionsToMemProt(perms),
                                memHandle->driver_handle.dmabuf_fd, mappedHandle->offset)) {
         return HSA_STATUS_ERROR;
@@ -4860,6 +4866,15 @@ hsa_status_t Runtime::MappedHandleAllowedAgent::EnableAccess(hsa_access_permissi
       memHandle->drm_owner = defaultDrm;
     }
 
+#ifdef HSAKMT_VIRTIO_ENABLED
+    // virtio-gpu guests cannot mmap the host BO into the guest address space
+    // without guest-kernel support, so skip the CPU-side mapping for the virtio
+    // driver. GPU-side access is still established via the driver Map() path below.
+    if (core::Runtime::runtime_singleton_->thunkLoader()->IsVirtio()) {
+      permissions = perms;
+      return HSA_STATUS_SUCCESS;
+    }
+#endif
     core::Agent* agent = memHandle->drmAgent();
     int mmap_fd = -1;
     agent->driver().GetDeviceFd(agent->node_id(), &mmap_fd);

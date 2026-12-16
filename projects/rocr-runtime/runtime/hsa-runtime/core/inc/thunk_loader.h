@@ -472,6 +472,7 @@ class ThunkLoader {
     bool IsWslDxg() const { return false; }
 #endif
     bool IsDTIF() const { return is_dtif_; }
+    bool IsVirtio() const { return is_virtio_; }
     bool IsSharedLibraryLoaded() const { return is_loaded_; }
     void* ThunkHandle() const { return thunk_handle; }
 
@@ -612,6 +613,7 @@ class ThunkLoader {
     std::string library_name;
     bool is_dxg_;
     bool is_dtif_;
+    bool is_virtio_;
     bool is_loaded_;
 };
 

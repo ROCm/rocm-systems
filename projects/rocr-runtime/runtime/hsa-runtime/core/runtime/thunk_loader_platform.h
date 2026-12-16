@@ -39,6 +39,11 @@ bool LoadPlatformDynamicApis(ThunkLoader* loader, void* thunk_handle);
 // Called when IsSharedLibraryLoaded() is false
 void BindPlatformStaticApis(ThunkLoader* loader);
 
+#if defined(HSAKMT_VIRTIO_ENABLED) && defined(__linux__)
+// Redirect the static thunk API table to the virtio thunk implementation
+void BindVirtioStaticApis(ThunkLoader* loader);
+#endif
+
 }  // namespace core
 }  // namespace rocr
 

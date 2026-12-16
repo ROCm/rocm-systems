@@ -443,6 +443,11 @@ hsa_amd_memory_pool_access_t MemoryRegion::GetAccessInfo(
   // guaranteed to be HSA_HEAPTYPE_FRAME_BUFFER_PUBLIC
 
   if (IsLocalMemory()) {
+    if (agent.device_type() == core::Agent::kAmdCpuDevice &&
+        core::Runtime::runtime_singleton_->thunkLoader()->IsVirtio()) {
+      return HSA_AMD_MEMORY_POOL_ACCESS_NEVER_ALLOWED;
+    }
+
     // HSA_DEVICE_MEM_NO_HOST_ACCESS: CPU can never access device-local memory.
     if (core::Runtime::runtime_singleton_->flag().device_mem_no_host_access() &&
         agent.device_type() == core::Agent::kAmdCpuDevice) {
