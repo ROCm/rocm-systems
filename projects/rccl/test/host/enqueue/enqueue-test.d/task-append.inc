@@ -756,26 +756,12 @@ TEST_F(EnqueueMicrotest, PlannerSetCapturingGraph_StreamsFromDifferentGraphs_Are
 }
 
 // ===========================================================================
-// graphUsageMode warning -- collTaskAppend and p2pTaskAppend log it, profiler.cc does not
+// graphUsageMode warning -- collTaskAppend, p2pTaskAppend and ceCollTaskAppend log it, profiler.cc does not
 // ===========================================================================
 
 namespace {
 const hipStream_t kGraphUsageCapturedStream = reinterpret_cast<hipStream_t>(0xC1);
 const hipStream_t kGraphUsagePlainStream = reinterpret_cast<hipStream_t>(0xC2);
-
-// INFO is gated off in the host fakes (ncclDebugLevelMask = 0), so a "not logged" check is only meaningful with it on.
-struct InfoLogScope {
-  uint32_t savedLevel = ncclDebugLevelMask;
-  uint64_t savedMask = ncclDebugMask;
-  InfoLogScope() {
-    ncclDebugLevelMask = RcclUnitTesting::DebugLevelToMask(NCCL_LOG_INFO);
-    ncclDebugMask = ~0ULL;
-  }
-  ~InfoLogScope() {
-    ncclDebugLevelMask = savedLevel;
-    ncclDebugMask = savedMask;
-  }
-};
 
 size_t CountOccurrences(const std::string& log, const std::string& needle) {
   size_t n = 0;
@@ -783,7 +769,18 @@ size_t CountOccurrences(const std::string& log, const std::string& needle) {
   return n;
 }
 
-enum class GraphUsageApi { Coll, P2p };
+enum class GraphUsageApi { Coll, P2p, CeColl };
+
+const GraphUsageApi kGraphUsageApis[] = {GraphUsageApi::Coll, GraphUsageApi::P2p, GraphUsageApi::CeColl};
+
+const char* GraphUsageApiName(GraphUsageApi api) {
+  switch (api) {
+  case GraphUsageApi::Coll: return "collTaskAppend";
+  case GraphUsageApi::P2p: return "p2pTaskAppend";
+  case GraphUsageApi::CeColl: return "ceCollTaskAppend";
+  }
+  return "";
+}
 
 // Runs one API-level append on a comm configured with `mode` and returns what it logged.
 std::string AppendUnderGraphUsageMode(GraphUsageApi api, int mode, bool captured) {
@@ -795,34 +792,45 @@ std::string AppendUnderGraphUsageMode(GraphUsageApi api, int mode, bool captured
     }
     return ncclSuccess;
   });
-  CollTaskComm cc;
-  ncclComm* comm = cc.get();
+  CollTaskComm plain;
+  CeAppendScene ce;  // ceCollTaskAppend needs CE initialized and the comm out of every group
+  ncclComm* comm = api == GraphUsageApi::CeColl ? ce.cc.get() : plain.get();
   comm->config.graphUsageMode = mode;
   std::vector<ncclKernelPlanner::Peer> peers(comm->nRanks);
   comm->planner.peers = peers.data();  // rank == peer below, so only the send queue is touched
   ncclInfo info = MakeCollInfo(comm, /*decisionValid=*/false, NCCL_ALGO_RING);
   info.stream = captured ? kGraphUsageCapturedStream : kGraphUsagePlainStream;
-  const InfoLogScope infoOn;
+  const RcclUnitTesting::ScopedDebugLogging infoOn(NCCL_LOG_INFO, ~0ULL);
   ncclResult_t rc = ncclInternalError;
   const std::string log = RcclUnitTesting::CaptureLog([&] {
-    if (api == GraphUsageApi::Coll) {
-      rc = collTaskAppend(comm, &info, ncclDevRedOpFull{});
-    } else {
+    switch (api) {
+    case GraphUsageApi::Coll: rc = collTaskAppend(comm, &info, ncclDevRedOpFull{}); break;
+    case GraphUsageApi::P2p: {
       float buf = 0;
       rc = p2pTaskAppend(comm, &info, ncclFuncSend, ncclFuncSend, &buf, 1, ncclFloat32, /*peer=*/comm->rank,
                          /*allowUB=*/false);
+      break;
+    }
+    case GraphUsageApi::CeColl:
+      info.coll = ncclFuncAllGather;
+      rc = ceCollTaskAppend(comm, &info, nullptr, nullptr, nullptr, nullptr, ncclDevRedOpFull{});
+      break;
     }
   });
   EXPECT_EQ(ncclSuccess, rc);
-  EXPECT_EQ(1, api == GraphUsageApi::Coll ? comm->planner.nTasksColl : comm->planner.nTasksP2p);  // the append ran
+  switch (api) {
+  case GraphUsageApi::Coll: EXPECT_EQ(1, comm->planner.nTasksColl); break;
+  case GraphUsageApi::P2p: EXPECT_EQ(1, comm->planner.nTasksP2p); break;
+  case GraphUsageApi::CeColl: EXPECT_FALSE(ncclIntruQueueEmpty(&comm->planner.collCeTaskQueue)); break;
+  }
   EXPECT_EQ(captured, ncclCudaGraphValid(comm->planner.capturingGraph));
   return log;
 }
 }  // namespace
 
 TEST_F(EnqueueMicrotest, TaskAppend_CapturedGraphWithGraphUsageModeZero_LogsTheViolationOnce) {
-  for (GraphUsageApi api : {GraphUsageApi::Coll, GraphUsageApi::P2p}) {
-    SCOPED_TRACE(api == GraphUsageApi::Coll ? "collTaskAppend" : "p2pTaskAppend");
+  for (GraphUsageApi api : kGraphUsageApis) {
+    SCOPED_TRACE(GraphUsageApiName(api));
     const std::string log = AppendUnderGraphUsageMode(api, /*mode=*/0, /*captured=*/true);
     EXPECT_EQ(1u, CountOccurrences(log, "graphUsageMode is set to 0 but the user is capturing graphs")) << log;
   }
@@ -833,10 +841,9 @@ TEST_F(EnqueueMicrotest, TaskAppend_GraphUsageModeNonZeroOrNoCapture_LogsNoViola
     int mode;
     bool captured;
   };
-  for (GraphUsageApi api : {GraphUsageApi::Coll, GraphUsageApi::P2p}) {
+  for (GraphUsageApi api : kGraphUsageApis) {
     for (Case c : {Case{1, true}, Case{2, true}, Case{0, false}}) {
-      SCOPED_TRACE(::testing::Message() << (api == GraphUsageApi::Coll ? "collTaskAppend" : "p2pTaskAppend")
-                                        << " mode=" << c.mode << " captured=" << c.captured);
+      SCOPED_TRACE(::testing::Message() << GraphUsageApiName(api) << " mode=" << c.mode << " captured=" << c.captured);
       const std::string log = AppendUnderGraphUsageMode(api, c.mode, c.captured);
       EXPECT_FALSE(RcclUnitTesting::LogHas(log, "graphUsageMode")) << log;
     }

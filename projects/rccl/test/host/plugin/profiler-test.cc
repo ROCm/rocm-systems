@@ -1184,7 +1184,6 @@ TEST_F(ProfilerMicrotest, StartP2pApi_OnlyP2pRelatedBitsStartIt) {
   }
 }
 
-// No plugin: the P2P API hook returns before snapshotting the event mask (the group API hook still snapshots it).
 TEST_F(ProfilerMicrotest, StartP2pApi_NoPlugin_LeavesTheActivationMaskAlone) {
   ASSERT_FALSE(ncclProfilerPluginLoaded());
   ncclProfilerEventMask = ncclProfileP2pApi;
