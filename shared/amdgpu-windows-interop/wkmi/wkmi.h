@@ -27,6 +27,7 @@ enum MemFlag {
   kKernarg      = (1ULL << 1),  ///< Kernel argument memory (uncached)
   kQueueObject  = (1ULL << 2),  ///< Queue object memory (AQL queue support)
   kAqlCwsr      = (1ULL << 3),  ///< AQL queue CWSR allocation for HSA event signaling
+  kLockableVram = (1ULL << 4),  ///< Visible VRAM, lockable
 };
 
 /// @brief GPU engine type flags

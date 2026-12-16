@@ -4156,13 +4156,27 @@ void GraphSignalManager::ReleaseSet(amd::Device* device, std::vector<void*>& set
 // ================================================================================================
 bool GraphKernelArgManager::AllocGraphKernargPool(size_t pool_size, amd::Device* device) {
   assert(pool_size > 0);
-  address graph_kernarg_base;
-  if (device->info().largeBar_) {
+  const bool large_bar = device->info().largeBar_;
+  const bool host_access = large_bar == false &&
+                           device->info().hostAccessAllocSupported_ == true &&
+                           device->settings().kernel_arg_impl_ != KernelArgImpl::HostKernelArgs;
+
+  address graph_kernarg_base = nullptr;
+  bool in_device_memory = false;
+
+  if (large_bar || host_access) {
     amd::Device::AllocationFlags flags = {};
     flags.executable_ = true;
+    flags.host_access_ = host_access;
     graph_kernarg_base = reinterpret_cast<address>(device->deviceLocalAlloc(pool_size, flags));
-    device_kernarg_pool_ = true;
-  } else {
+
+    if (graph_kernarg_base != nullptr) {
+      in_device_memory = true;
+      device_kernarg_pool_ = true;
+    }
+  }
+
+  if (graph_kernarg_base == nullptr && !large_bar) {
     graph_kernarg_base = reinterpret_cast<address>(
         device->hostAlloc(pool_size, 0, amd::Device::MemorySegment::kKernArg));
   }
@@ -4170,7 +4184,8 @@ bool GraphKernelArgManager::AllocGraphKernargPool(size_t pool_size, amd::Device*
   if (graph_kernarg_base == nullptr) {
     return false;
   }
-  kernarg_graph_[device].push_back(KernelArgPoolGraph(graph_kernarg_base, pool_size));
+  kernarg_graph_[device].push_back(
+      KernelArgPoolGraph(graph_kernarg_base, pool_size, in_device_memory));
   return true;
 }
 
@@ -4217,13 +4232,20 @@ void GraphKernelArgManager::ReadBackOrFlush() {
     const auto kernArgImpl = kernarg.first->settings().kernel_arg_impl_;
 
     if (kernArgImpl == KernelArgImpl::DeviceKernelArgsReadback) {
-      const auto& pool = kernarg.second.back();
-      if (pool.kernarg_pool_addr_ == 0) {
+      // Read back from VRAM, a host pool read doesn't flush
+      const KernelArgPoolGraph* pool = nullptr;
+      for (auto it = kernarg.second.rbegin(); it != kernarg.second.rend(); ++it) {
+        if (it->in_device_memory_) {
+          pool = &*it;
+          break;
+        }
+      }
+      if (pool == nullptr || pool->kernarg_pool_addr_ == 0) {
         continue;
       }
 
       // Perform readback operation on the last byte of the pool
-      address dev_ptr = pool.kernarg_pool_addr_ + pool.kernarg_pool_size_;
+      address dev_ptr = pool->kernarg_pool_addr_ + pool->kernarg_pool_size_;
       volatile unsigned char* sentinel_ptr = reinterpret_cast<volatile unsigned char*>(dev_ptr - 1);
 
       // Read-modify-write sequence with memory barriers

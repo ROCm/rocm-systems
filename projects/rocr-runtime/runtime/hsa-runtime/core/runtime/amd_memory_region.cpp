@@ -363,6 +363,16 @@ bool MemoryRegion::SignalCapable() const {
   }
 }
 
+bool MemoryRegion::HostAccessAllocSupported() const {
+  if (IsGeneralCoarseLocal() == false) return false;
+  if (core::Runtime::runtime_singleton_->flag().device_mem_no_host_access() == true) return false;
+  if (HSAKMT_CALL(hsaKmtHostAccessVramSupported) == nullptr) return false;
+
+  bool supported = false;
+  HSAKMT_CALL(hsaKmtHostAccessVramSupported(owner()->node_id(), &supported));
+  return supported;
+}
+
 hsa_status_t MemoryRegion::GetPoolInfo(hsa_amd_memory_pool_info_t attribute,
                                        void* value) const {
   switch (attribute) {
@@ -409,6 +419,9 @@ hsa_status_t MemoryRegion::GetPoolInfo(hsa_amd_memory_pool_info_t attribute,
       break;
     case HSA_AMD_MEMORY_POOL_INFO_SIGNAL_CAPABLE:
       *((bool*)value) = SignalCapable();
+      break;
+    case HSA_AMD_MEMORY_POOL_INFO_HOST_ACCESS_ALLOC_SUPPORTED:
+      *((bool*)value) = HostAccessAllocSupported();
       break;
     default:
       return HSA_STATUS_ERROR_INVALID_ARGUMENT;

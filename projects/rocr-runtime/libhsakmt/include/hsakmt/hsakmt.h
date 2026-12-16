@@ -1541,6 +1541,13 @@ hsaKmtSetPersistingCacheSize(
     HSAuint64 CacheSize
     );
 
+HSAKMT_STATUS
+HSAKMTAPI
+hsaKmtHostAccessVramSupported(
+    HSAuint32 NodeId,  //IN
+    bool *Supported    //OUT
+    );
+
 #ifdef __cplusplus
 }   //extern "C"
 #endif

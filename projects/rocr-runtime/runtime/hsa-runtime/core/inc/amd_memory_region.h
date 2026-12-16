@@ -144,6 +144,9 @@ class MemoryRegion : public core::MemoryRegion {
   /// memory, or device memory where every queue's CP sees a completion.
   bool SignalCapable() const;
 
+  /// @brief Whether HSA_AMD_MEMORY_POOL_HOST_ACCESS_FLAG works on this pool.
+  bool HostAccessAllocSupported() const;
+
   __forceinline bool IsPublic() const {
     return (mem_props_.HeapType == HSA_HEAPTYPE_FRAME_BUFFER_PUBLIC);
   }
