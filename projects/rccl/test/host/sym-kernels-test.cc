@@ -68,19 +68,10 @@ ncclResult_t ncclGinOutboxCreateRequirement(int, int, ncclGinOutboxHandle*,
   *req = {};
   return ncclSuccess;
 }
-hipError_t hipGetDevice(int* dev) {
-  *dev = 0;
-  return hipSuccess;
-}
-hipError_t hipDeviceGetAttribute(int* val, hipDeviceAttribute_t, int) {
-  *val = 104;
-  return hipSuccess;
-}
 hipError_t hipOccupancyMaxActiveBlocksPerMultiprocessor(int* numBlocks, const void*, int, size_t) {
   *numBlocks = 4;
   return hipSuccess;
 }
-const char* hipGetErrorString(hipError_t) { return "hipError"; }
 }
 
 static struct {
@@ -128,6 +119,12 @@ class SymKernelMicrotest : public ::testing::Test {
   }
 
   std::unique_ptr<ncclComm> comm_;
+  // The device attribute sym_kernels.cc reads, the CU count behind the resident CTA bound, is 104.
+  HookOf<decltype(g_hipDeviceGetAttribute)> deviceAttribute_{g_hipDeviceGetAttribute,
+                                                             [](int* val, hipDeviceAttribute_t, int) {
+                                                               *val = 104;
+                                                               return hipSuccess;
+                                                             }};
 };
 
 // ---- ncclSymkMaxChunkElts: kernelMask_AR|kernelMask_RS bit test (isReduce) + eltSize/accMult arithmetic ----
