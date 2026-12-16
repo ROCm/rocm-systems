@@ -180,9 +180,10 @@ template <int Lanes, typename Call> void check_gfx950(Call call, Call reference)
   input.v[0][1] = 0xfc007c00U;
   input.v[0][2] = 0x80010001U;
   input.v[0][3] = 0x80000000U;
-  const uint64_t modes[] = {0, RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D,
-                            RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_OMOD_2 |
-                                RJ_INTERNAL_ARITH_ALU_CLAMP};
+  const uint64_t modes[] = {
+      0, RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D,
+      RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_OMOD_2 | RJ_INTERNAL_ARITH_ALU_CLAMP,
+      RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2, RJ_INTERNAL_ARITH_ALU_OMOD_HALF};
   const uint64_t fp_modes[] = {
       0, RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
       RJ_INTERNAL_ARITH_FP_IEEE_MODE | RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
@@ -196,27 +197,39 @@ template <int Lanes, typename Call> void check_gfx950(Call call, Call reference)
           const uint64_t flags = cpu | semantics | fp;
           const Mask exec_mask = Mask(0xaaaaaaaaaaaaaaaaULL) | 1;
           const int result = call(flags, exec_mask, mode, actual.v[1], actual.v[0], &state);
-          const bool active_omod = (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) &&
-                                   (fp & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
-                                   !(fp & RJ_INTERNAL_ARITH_FP_IEEE_MODE);
+          const uint64_t omod = mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK;
+          const bool uncaptured_active_omod = omod != 0 && omod != RJ_INTERNAL_ARITH_ALU_OMOD_2 &&
+                                              (fp & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
+                                              !(fp & RJ_INTERNAL_ARITH_FP_IEEE_MODE);
           if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
             EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
             actual.expect_preserved(input, 0, 0);
             EXPECT_EQ(state, expected_state);
             continue;
           }
-          if (active_omod && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+          if (uncaptured_active_omod && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
             EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
             actual.expect_preserved(input, 0, 0);
             EXPECT_EQ(state, expected_state);
             continue;
           }
           const uint64_t ref_flags =
-              active_omod && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT
+              uncaptured_active_omod &&
+                      semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT
                   ? (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE
                   : flags;
-          ASSERT_EQ(result, reference(ref_flags, exec_mask, mode, expected.v[1], expected.v[0],
-                                      &expected_state));
+          ASSERT_EQ(result,
+                    reference(ref_flags, exec_mask, mode & ~uint64_t(RJ_INTERNAL_ARITH_ALU_SDWA),
+                              expected.v[1], expected.v[0], &expected_state));
+          if ((mode & RJ_INTERNAL_ARITH_ALU_SDWA) && (omod == RJ_INTERNAL_ARITH_ALU_OMOD_2) &&
+              (fp & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
+              !(fp & RJ_INTERNAL_ARITH_FP_IEEE_MODE)) {
+            for (int lane = 0; lane < Lanes; ++lane) {
+              if (((exec_mask >> lane) & 1U) && !(expected.v[1][lane] & 0x7c00U)) {
+                expected.v[1][lane] &= 0xffff0000U;
+              }
+            }
+          }
           EXPECT_EQ(state, expected_state);
           for (int lane = 0; lane < Lanes; ++lane) {
             EXPECT_EQ(actual.v[1][lane], expected.v[1][lane]);
