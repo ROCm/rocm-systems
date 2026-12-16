@@ -1012,10 +1012,18 @@ ncclResult_t ncclBroadcast_impl(const void* sendbuff, void* recvbuff, size_t cou
 
   switch (decision.algo) {
   case RCCL_DDA_IPC:
-    INFO(NCCL_COLL, "Broadcast: taking DDA IPC Simple path: nRanks=%d root=%d count=%zu datatype=%d bytes=%zu",
+    // rcclSelectBroadcast picked the kernel with the same predicate: the Simple one-shot, else the two-phase kernel.
+    if (rcclBroadcastDdaIpcOneShot(comm, count, datatype)) {
+      INFO(NCCL_COLL, "Broadcast: taking DDA IPC Simple path: nRanks=%d root=%d count=%zu datatype=%d bytes=%zu",
+           comm->nRanks, root, count, (int)datatype, count * ncclTypeSize(datatype));
+      return rcclAddonLaunch(info, [&] {
+        return ncclBroadcastDdaIpc(sendbuff, recvbuff, count, datatype, root, comm, stream);
+      });
+    }
+    INFO(NCCL_COLL, "Broadcast: taking DDA IPC 2-phase path: nRanks=%d root=%d count=%zu datatype=%d bytes=%zu",
          comm->nRanks, root, count, (int)datatype, count * ncclTypeSize(datatype));
     return rcclAddonLaunch(info, [&] {
-      return ncclBroadcastDdaIpc(sendbuff, recvbuff, count, datatype, root, comm, stream);
+      return ncclBroadcastDdaIpc2Phase(sendbuff, recvbuff, count, datatype, root, comm, stream);
     });
   case RCCL_DDA_FABRIC_LL:
     INFO(NCCL_COLL, "Broadcast: taking DDA LL path: nRanks=%d root=%d count=%zu datatype=%d bytes=%zu", comm->nRanks,

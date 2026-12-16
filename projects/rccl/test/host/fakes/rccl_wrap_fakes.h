@@ -145,6 +145,8 @@ extern std::function<ncclResult_t(struct ncclComm*, const void*, void*, size_t, 
     g_rcclSelectAlltoAll;
 extern std::function<ncclResult_t(struct ncclComm*, size_t, ncclDataType_t, int, bool, struct rcclCollDecision*)>
     g_rcclSelectBroadcast;
+// rcclBroadcastDdaIpcOneShot: true (the Simple one-shot) by default.
+extern std::function<bool(struct ncclComm*, size_t, ncclDataType_t)> g_rcclBroadcastDdaIpcOneShot;
 extern std::function<bool(const struct ncclComm*, size_t, size_t, bool, const char*)> g_rcclDdaEnabled;
 extern std::function<size_t(const struct ncclComm*, ncclFunc_t)> g_rcclDdaEntryThreshold;
 extern std::function<ncclResult_t(int, const char**)> g_rcclGetAlgoName;

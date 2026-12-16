@@ -255,6 +255,13 @@ ncclResult_t rcclSelectBroadcast(struct ncclComm* comm, size_t count, ncclDataTy
   return g_rcclSelectBroadcast(comm, count, datatype, root, query, decision);
 }
 
+static bool DefaultBroadcastDdaIpcOneShot(struct ncclComm*, size_t, ncclDataType_t) { return true; }
+std::function<bool(struct ncclComm*, size_t, ncclDataType_t)> g_rcclBroadcastDdaIpcOneShot =
+    DefaultBroadcastDdaIpcOneShot;
+bool rcclBroadcastDdaIpcOneShot(struct ncclComm* comm, size_t count, ncclDataType_t datatype) {
+  return g_rcclBroadcastDdaIpcOneShot(comm, count, datatype);
+}
+
 static ncclResult_t DefaultSelectReduceScatter(struct ncclComm*, const void*, void*, size_t, ncclDataType_t,
                                                ncclRedOp_t, bool, struct rcclCollDecision*, bool) {
   FailLoudUnfaked("rccl_wrap_fakes", "rcclSelectReduceScatter");
@@ -430,6 +437,7 @@ void ResetRcclWrapFakes() {
   g_rcclSelectReduceScatter = DefaultSelectReduceScatter;
   g_rcclSelectAlltoAll = DefaultSelectAlltoAll;
   g_rcclSelectBroadcast = DefaultSelectBroadcast;
+  g_rcclBroadcastDdaIpcOneShot = DefaultBroadcastDdaIpcOneShot;
   g_rcclDdaEnabled = DefaultDdaEnabled;
   g_rcclDdaEntryThreshold = DefaultDdaEntryThreshold;
   g_rcclGetAlgoName = DefaultGetAlgoName;

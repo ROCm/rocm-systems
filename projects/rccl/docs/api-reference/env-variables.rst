@@ -1838,9 +1838,13 @@ threshold table introduced for gfx1250.
           from the per-architecture table (``ddaVmmMax`` field). Set
           ``RCCL_IGNORE_ARCH_TABLE=0`` for the table to take effect.
       - | ``-1``: Resolved from the per-arch table at runtime (default).
-        | ``0``: Disable the DDA VMM tier for all collectives.
+        | ``0``: Disable the DDA VMM tier for all collectives, and the two-phase
+          IPC ``ncclBroadcast`` (see ``RCCL_DDA_BC_IPC_MAX_BYTES``).
         | ``N`` (bytes): Use ``N`` as the VMM tier ceiling for all collectives,
-          overriding the table. Pre-table default: ``134217728`` (128 MiB).
+          overriding the table, and cap the top of the two-phase IPC
+          ``ncclBroadcast`` window. This does not raise that window above its
+          table or ``RCCL_DDA_BC_IPC_MAX_BYTES`` limit. A cap below the window's
+          minimum disables the two-phase path. Pre-table default: ``134217728`` (128 MiB).
 
     * - | ``RCCL_DDA_LL_THRESHOLD``
         | Upper bound in bytes for the DDA LL (low-latency) tier. Messages at or
@@ -1962,7 +1966,9 @@ threshold table introduced for gfx1250.
         | Controls DDA ``ncclBroadcast`` on the gfx1250 fabric path, which runs the
           LL and LL128 one-shots, and on the single-node 8-rank IPC path on gfx950
           and gfx942, which runs the DDA Simple one-shot up to 256 KiB on messages of
-          whole 16-byte lines. The tier ceilings always apply. On the fabric path
+          whole 16-byte lines and the two-phase IPC kernel above it inside its window
+          (``RCCL_DDA_BC_IPC_MIN_BYTES``): up to 8 MiB on gfx950 and 4 MiB on gfx942.
+          The tier ceilings always apply. On the fabric path
           ``RCCL_DDA_LL_THRESHOLD`` and ``RCCL_DDA_LL128_THRESHOLD`` set the
           ceilings; on the IPC path ``RCCL_DDA_THRESHOLD`` sets it, and the LL and
           LL128 thresholds do not apply. These variables apply to every collective:
@@ -1976,6 +1982,29 @@ threshold table introduced for gfx1250.
         | ``1`` (or any positive value): Enable DDA Broadcast, subject to the tier
           ceilings and eligibility checks.
 
+    * - | ``RCCL_DDA_BC_IPC_MIN_BYTES``
+        | Smallest ``ncclBroadcast``, in total bytes, that takes the two-phase DDA
+          IPC kernel on a single-node 8-rank gfx950 or gfx942 communicator: the
+          root scatters eighths of the message and the ranks then gather them from
+          each other. The DDA Simple one-shot keeps the sizes up to its cap
+          (256 KiB, ``RCCL_DDA_THRESHOLD``) inside the window. A size the two-phase
+          kernel declines (not a multiple of 128 bytes, or larger than the IPC
+          scratch) takes the ring. When ``-1`` (default), resolved from
+          ``ddaBcIpcMinBytes`` in the arch table: 256 KiB on gfx950 and gfx942.
+          ``RCCL_DDA_BC`` still gates it. A ``MIN`` above ``MAX`` turns it off.
+      - | ``-1``: Resolved from the per-arch table at runtime (default).
+        | ``0``: Start the window at the smallest eligible size (128 bytes); the
+          one-shot still takes the sizes up to its cap.
+        | ``N`` (bytes): Use ``N`` as the lower edge of the window, overriding the table.
+
+    * - | ``RCCL_DDA_BC_IPC_MAX_BYTES``
+        | Largest ``ncclBroadcast``, in total bytes, that takes the two-phase DDA IPC
+          kernel (see ``RCCL_DDA_BC_IPC_MIN_BYTES``). When ``-1`` (default), resolved
+          from ``ddaBcIpcMaxBytes`` in the arch table: 8 MiB on gfx950, 4 MiB on gfx942
+          and off on gfx1250. A set ``RCCL_DDA_THRESHOLD`` caps it, so ``0`` turns it off.
+      - | ``-1``: Resolved from the per-arch table at runtime (default).
+        | ``0``: Disable the two-phase DDA IPC Broadcast.
+        | ``N`` (bytes): Use ``N`` as the upper edge of the window, overriding the table.
     * - | ``RCCL_DDA_LL128_A2A_THREADS``
         | Threads per block for the gfx1250 DDA fabric LL128 ``ncclAlltoAll`` kernel.
           When ``0`` (default), resolved from ``ddaA2aLL128Threads`` in the arch

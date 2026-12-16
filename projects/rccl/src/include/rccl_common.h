@@ -245,11 +245,14 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
 ncclResult_t rcclSelectAlltoAll(struct ncclComm* comm, const void* sendbuff, void* recvbuff, size_t count,
                                 ncclDataType_t datatype, cudaStream_t stream, bool query, bool graphCapturingHint,
                                 struct rcclCollDecision* decision);
-// Broadcast selection: DDA LL -> LL128 on fabric, the DDA Simple one-shot on single-node IPC,
-// else a native-algo placeholder (enqueue unchanged).
+// Broadcast selection: DDA LL -> LL128 on fabric, the DDA Simple one-shot then the two-phase kernel on single-node
+// IPC, else a native-algo placeholder (enqueue unchanged).
 // root is checked only when query=false.
 ncclResult_t rcclSelectBroadcast(struct ncclComm* comm, size_t count, ncclDataType_t datatype, int root, bool query,
                                  struct rcclCollDecision* decision);
+// For a Broadcast that took RCCL_DDA_IPC: true runs the Simple one-shot (ncclBroadcastDdaIpc), false the two-phase
+// kernel (ncclBroadcastDdaIpc2Phase).
+bool rcclBroadcastDdaIpcOneShot(struct ncclComm* comm, size_t count, ncclDataType_t datatype);
 // Selection helpers shared between collectives.cc and the wrapped decision logic.
 // (rcclDdaEnabled is declared below, next to the DDA param decls.)
 bool isSymmetricKernelRequested(struct ncclComm* comm, ncclFunc_t coll, int symkOp, ncclDataType_t datatype,
@@ -440,6 +443,8 @@ constexpr size_t  kDdaVmmBaseDefault  = 134217728;  // 128 MiB
 size_t rcclDdaLLThreshold(const ncclComm* comm, ncclFunc_t func);
 size_t rcclDdaLL128Threshold(const ncclComm* comm, ncclFunc_t func);
 size_t rcclDdaVmmThreshold(const ncclComm* comm, ncclFunc_t func);
+// The two-phase IPC Broadcast window [*minBytes, *maxBytes] in total bytes; *maxBytes == 0 means off.
+void rcclDdaBcIpcWindow(const ncclComm* comm, size_t* minBytes, size_t* maxBytes);
 // Ceiling for the DDA LL128 two-shot AllReduce: RCCL_DDA_LL128_TWOSHOT_THRESHOLD
 // when set, else the AllReduce LL128 tier cap where the arch table has that tier,
 // else the env var's default.

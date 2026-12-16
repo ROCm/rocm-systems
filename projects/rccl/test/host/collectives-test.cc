@@ -635,6 +635,8 @@ struct SharedHooks {
   ADDON_OP_HOOK(reduceScatterDdaIpc, "ncclReduceScatterDdaIpc")
   ADDON_ROOT_HOOK(broadcastDdaFabricLL, "ncclBroadcastDdaFabricLL")
   ADDON_ROOT_HOOK(broadcastDdaFabricLL128, "ncclBroadcastDdaFabricLL128")
+  ADDON_ROOT_HOOK(broadcastDdaIpc, "ncclBroadcastDdaIpc")
+  ADDON_ROOT_HOOK(broadcastDdaIpc2Phase, "ncclBroadcastDdaIpc2Phase")
 
   // src/hier_host.cc
   ADDON_OP_HOOK(hostHierAllReduce, "rcclHostHierAllReduce")
@@ -1528,7 +1530,8 @@ TEST_F(CollectivesMicrotest, AllGather_CheckModeDivertsAddonsButKeepsDirect) {
 
 TEST_F(CollectivesMicrotest, Broadcast_DdaArmsLaunchAsAddons) {
   ExpectAddonArms({{RCCL_DDA_FABRIC_LL, "ncclBroadcastDdaFabricLL"},
-                   {RCCL_DDA_FABRIC_LL128, "ncclBroadcastDdaFabricLL128"}},
+                   {RCCL_DDA_FABRIC_LL128, "ncclBroadcastDdaFabricLL128"},
+                   {RCCL_DDA_IPC, "ncclBroadcastDdaIpc"}},
                   [&] { return Broadcast(); }, ncclNumOps, "Broadcast");
 }
 
@@ -1539,8 +1542,19 @@ TEST_F(CollectivesMicrotest, Broadcast_DdaArmsRunInsideAProfilerEvent) {
                   [&] { return Broadcast(); }, ncclNumOps, "Broadcast");
 }
 
+// RCCL_DDA_IPC runs the Simple one-shot when rcclBroadcastDdaIpcOneShot says so, else the two-phase kernel.
+TEST_F(CollectivesMicrotest, Broadcast_DdaIpcAboveTheOneShotRunsTwoPhase) {
+  ScopedHook<bool(ncclComm*, size_t, ncclDataType_t)> oneShot{g_rcclBroadcastDdaIpcOneShot,
+                                                              [](ncclComm*, size_t, ncclDataType_t) { return false; }};
+  Decide(RCCL_DDA_IPC);
+  EXPECT_EQ(ncclSuccess, Broadcast(/*root=*/2));
+  ASSERT_EQ(1u, fake.addons.size());
+  EXPECT_EQ("ncclBroadcastDdaIpc2Phase", fake.addons[0].fn);
+  EXPECT_EQ(2, fake.addons[0].root);
+}
+
 TEST_F(CollectivesMicrotest, Broadcast_DdaLaunchReceivesRoot) {
-  for (int algo : {RCCL_DDA_FABRIC_LL, RCCL_DDA_FABRIC_LL128}) {
+  for (int algo : {RCCL_DDA_FABRIC_LL, RCCL_DDA_FABRIC_LL128, RCCL_DDA_IPC}) {
     SCOPED_TRACE(algo);
     Decide(algo);
     fake.addons.clear();

@@ -1124,6 +1124,13 @@ TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcAlltoAll)
     runIncompleteDdaRevokeShrink(*this, {ncclFuncAlltoAll, 1024, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
 }
 
+// 512 KiB is inside the default two-phase window on gfx942 and gfx950 (ddaBroadcastIpc2Phase).
+TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcBroadcastTwoPhase)
+{
+    runIncompleteDdaRevokeShrink(*this,
+                                 {ncclFuncBroadcast, 131072, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
+}
+
 /** DDA IPC Simple one-shots under ncclCommAbort: the launched ranks leave the epoch barrier on the abort flag. */
 class AbortDdaIpcMPITest : public AbortDdaMPITest
 {

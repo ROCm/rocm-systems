@@ -42,7 +42,8 @@ bool rcclWindowFits(size_t totalBytes, size_t minBytes, size_t maxBytes);
 
 struct rcclArchThresholds {
   // DDA tier upper bounds, per collective.  gfx1250 uses fabric LL/LL128/VMM;
-  // gfx942/gfx950 use ddaVmmMax as the DDA-IPC cap (LL/LL128 unused, stay 0).
+  // gfx942/gfx950 use ddaVmmMax as the DDA-IPC cap (LL/LL128 unused, stay 0); Broadcast adds the
+  // ddaBcIpc*Bytes window.
   // All arrays are indexed by ncclFunc_t; 0 disables that tier for that coll.
   // All collectives compare total message bytes against the table values.
   size_t ddaLLMax[RCCL_DDA_FUNC_COUNT];     // DDA LL tier:    0 .. ddaLLMax[func]
@@ -286,6 +287,11 @@ struct rcclArchThresholds {
   bool ddaIpcBankedScratch;
   // DDA IPC Simple launch rules per collective, in ascending maxBytes; the first that covers the total bytes wins.
   rcclDdaIpcGeomRule ddaIpcGeom[RCCL_DDA_FUNC_COUNT][RCCL_DDA_IPC_GEOM_RULES];
+  // Two-phase IPC Broadcast (single node, 8 ranks), total bytes, inclusive window. The IPC Simple one-shot
+  // (ddaVmmMax[Broadcast]) keeps the sizes up to its cap; the two-phase kernel takes the rest of the window.
+  // 0 max = off; a table that leaves these out gets 0.
+  size_t ddaBcIpcMinBytes;
+  size_t ddaBcIpcMaxBytes;
   // DDA IPC AllReduce tree: largest message whose kernel copies sendbuff into scratch.
   // 0 always copies before the launch.
   size_t ddaArTreeKernelCopyMaxBytes;

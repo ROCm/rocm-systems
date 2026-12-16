@@ -12729,6 +12729,235 @@ TEST(WrapMicrotestIsolated, SelectBroadcast_BcUnsetIpcCapTurnsIpcBroadcastOn) {
   });
 }
 
+// ---- Two-phase IPC Broadcast window (ddaBcIpc{Min,Max}Bytes, RCCL_DDA_BC_IPC_*_BYTES) above the Simple one-shot ----
+
+namespace {
+// RCCL_DDA_BC and the tier caps unset, and the two-phase window edges (-1 leaves one unset).
+auto Bc2PhaseParams(int64_t ipcMin, int64_t ipcMax, int64_t vmmMax = -1) {
+  const auto base = BroadcastDdaParams(-1, -1, /*ddaEnable=*/1, /*ddaBc=*/-1, vmmMax);
+  return [=](const char* env, int64_t def) -> int64_t {
+    if (std::strcmp(env, "RCCL_DDA_BC_IPC_MIN_BYTES") == 0) {
+      return ipcMin;
+    }
+    if (std::strcmp(env, "RCCL_DDA_BC_IPC_MAX_BYTES") == 0) {
+      return ipcMax;
+    }
+    return base(env, def);
+  };
+}
+
+// The path a Broadcast takes, told apart by the block sentinels of the fakes (dda_fakes.cc).
+enum BcPath { kBcRing, kBcOneShot, kBcTwoPhase, kBcOther };
+constexpr uint32_t kBcOneShotBlocks = 154;  // ncclBroadcastDdaIpcBlocks
+constexpr uint32_t kBcTwoPhaseBlocks = 153;  // ncclBroadcastDdaIpc2PhaseBlocks
+
+BcPath BroadcastPath(ncclComm* comm, size_t bytes) {
+  rcclCollDecision d = PoisonedDecision();
+  EXPECT_EQ(ncclSuccess, rcclSelectBroadcast(comm, bytes, ncclInt8, 0, false, &d));
+  if (d.algo == NCCL_ALGO_RING) {
+    return kBcRing;
+  }
+  if (d.algo != (int)rcclAddonAlgos_t::RCCL_DDA_IPC) {
+    return kBcOther;
+  }
+  EXPECT_EQ(rcclBroadcastDdaIpcOneShot(comm, bytes, ncclInt8), d.nMaxChannels == kBcOneShotBlocks) << bytes;
+  return d.nMaxChannels == kBcOneShotBlocks ? kBcOneShot : d.nMaxChannels == kBcTwoPhaseBlocks ? kBcTwoPhase : kBcOther;
+}
+
+// The one-shot takes whole 16 B lines, two-phase whole granules, as the production checks do inside their caps.
+struct Bc2PhaseHooks {
+  HookOf<decltype(g_broadcastDdaIpcEligible)> oneShot{
+    g_broadcastDdaIpcEligible, [](ncclComm*, size_t n, ncclDataType_t) { return n % 16 == 0; }};
+  HookOf<decltype(g_broadcastDdaIpc2PhaseEligible)> twoPhase{
+    g_broadcastDdaIpc2PhaseEligible,
+    [](ncclComm*, size_t n, ncclDataType_t) { return n % kDdaBcIpcGranuleBytes == 0; }};
+};
+}  // namespace
+
+// The gfx950 and gfx942 tables keep the Simple one-shot up to 256 KiB, then two-phase from the next granule, though
+// their windows start at 256 KiB; RCCL_DDA_BC=0 turns both off.
+TEST(WrapMicrotestIsolated, SelectBroadcast_Gfx950AndGfx942TablesHandOneShotToTwoPhaseAbove256KiB) {
+  RUN_ISOLATED_TEST("Wrap_SelectBroadcast_Gfx950AndGfx942TablesHandOneShotToTwoPhaseAbove256KiB", []() {
+    Bc2PhaseHooks hooks;
+    const size_t kCap = 256 * kKiB;
+    for (const char* arch : {"gfx950", "gfx942"}) {
+      SCOPED_TRACE(arch);
+      g_loadParam = Bc2PhaseParams(-1, -1);
+      ncclComm* comm = MakeBroadcastComm(arch, /*ipc=*/true);
+      ASSERT_EQ(kCap, comm->archThresholds->ddaBcIpcMinBytes);
+      EXPECT_EQ(kBcOneShot, BroadcastPath(comm, kCap - kDdaBcIpcGranuleBytes));
+      EXPECT_EQ(kBcOneShot, BroadcastPath(comm, kCap));
+      EXPECT_EQ(kBcTwoPhase, BroadcastPath(comm, kCap + kDdaBcIpcGranuleBytes));
+      EXPECT_EQ(kBcRing, BroadcastPath(comm, kCap + 16));
+
+      g_loadParam = BroadcastDdaParams(-1, -1, /*ddaEnable=*/1, /*ddaBc=*/0);
+      EXPECT_EQ(kBcRing, BroadcastPath(comm, 2048));
+      EXPECT_EQ(kBcRing, BroadcastPath(comm, kCap));
+      EXPECT_EQ(kBcRing, BroadcastPath(comm, comm->archThresholds->ddaBcIpcMaxBytes));
+      comm->ddaIpcMemHandler = nullptr;
+      DeleteCommWithArch(comm);
+    }
+  });
+}
+
+// gfx950: two-phase to 8 MiB, the ring above; gfx942 to 4 MiB. The hand-off from the one-shot is pinned above.
+TEST(WrapMicrotestIsolated, SelectBroadcast_Gfx950TableRunsTwoPhaseInItsWindow) {
+  RUN_ISOLATED_TEST("Wrap_SelectBroadcast_Gfx950TableRunsTwoPhaseInItsWindow", []() {
+    g_loadParam = Bc2PhaseParams(-1, -1);
+    Bc2PhaseHooks hooks;
+    ncclComm* comm = MakeBroadcastComm("gfx950", /*ipc=*/true);
+    const std::pair<size_t, BcPath> cases[] = {
+      {kMiB + 1152, kBcTwoPhase}, {8 * kMiB, kBcTwoPhase}, {8 * kMiB + kDdaBcIpcGranuleBytes, kBcRing}};
+    for (const auto& [bytes, path] : cases) {
+      EXPECT_EQ(path, BroadcastPath(comm, bytes)) << bytes;
+    }
+    rcclCollDecision d = PoisonedDecision();
+    EXPECT_EQ(ncclSuccess, rcclSelectBroadcast(comm, kMiB, ncclInt8, 0, false, &d));
+    EXPECT_EQ(NCCL_PROTO_SIMPLE, d.protocol);
+    EXPECT_EQ(kBcTwoPhaseBlocks, d.nMaxChannels);
+    EXPECT_EQ(8 * kMiB, rcclDdaEntryThreshold(comm, ncclFuncBroadcast));
+
+    // The window alone turns Broadcast DDA on with RCCL_DDA_BC unset.
+    rcclArchThresholds table = *comm->archThresholds;
+    table.ddaVmmMax[ncclFuncBroadcast] = 0;
+    comm->archThresholds = &table;
+    EXPECT_EQ(kBcTwoPhase, BroadcastPath(comm, kMiB));
+
+    // Never on a fabric comm, where it is not even asked.
+    comm->ddaFabricMemHandler = reinterpret_cast<ncclFabricMemHandler*>(0x1);
+    const int asked = hooks.twoPhase.calls;
+    EXPECT_EQ(kBcRing, BroadcastPath(comm, kMiB));
+    EXPECT_EQ(asked, hooks.twoPhase.calls);
+    comm->ddaFabricMemHandler = nullptr;
+    comm->ddaIpcMemHandler = nullptr;
+    DeleteCommWithArch(comm);
+
+    ncclComm* gfx942 = MakeBroadcastComm("gfx942", /*ipc=*/true);
+    EXPECT_EQ(kBcTwoPhase, BroadcastPath(gfx942, 4 * kMiB));
+    EXPECT_EQ(kBcRing, BroadcastPath(gfx942, 4 * kMiB + kDdaBcIpcGranuleBytes));
+    gfx942->ddaIpcMemHandler = nullptr;
+    DeleteCommWithArch(gfx942);
+  });
+}
+
+// Each RCCL_DDA_BC_IPC_* edge replaces the table's; MAX 0, MIN > MAX or RCCL_DDA_THRESHOLD=0 (or < -1) turns it off,
+// and a nonzero RCCL_DDA_THRESHOLD caps the top. The one-shot keeps the sizes up to its cap inside the window.
+TEST(WrapMicrotestIsolated, SelectBroadcast_TwoPhaseWindowEnvOverrides) {
+  RUN_ISOLATED_TEST("Wrap_SelectBroadcast_TwoPhaseWindowEnvOverrides", []() {
+    Bc2PhaseHooks hooks;
+    ncclComm* comm = MakeBroadcastComm("gfx950", /*ipc=*/true);
+    g_loadParam = Bc2PhaseParams(128 * kKiB, 512 * kKiB);
+    EXPECT_EQ(kBcOneShot, BroadcastPath(comm, 128 * kKiB));
+    EXPECT_EQ(kBcTwoPhase, BroadcastPath(comm, 512 * kKiB));
+    EXPECT_EQ(kBcRing, BroadcastPath(comm, kMiB));
+    size_t lo = 0;
+    size_t hi = 0;
+    rcclDdaBcIpcWindow(comm, &lo, &hi);
+    EXPECT_EQ(128 * kKiB, lo);
+    EXPECT_EQ(512 * kKiB, hi);
+
+    // A negative MIN other than -1 is 0.
+    g_loadParam = Bc2PhaseParams(-5, -1);
+    rcclDdaBcIpcWindow(comm, &lo, &hi);
+    EXPECT_EQ(0u, lo);
+    for (const auto& params : {Bc2PhaseParams(-1, 0), Bc2PhaseParams(2 * kMiB, kMiB)}) {
+      g_loadParam = params;
+      EXPECT_EQ(kBcRing, BroadcastPath(comm, kMiB));
+      EXPECT_EQ(kBcOneShot, BroadcastPath(comm, 256 * kKiB));
+    }
+    // RCCL_DDA_THRESHOLD=0 turns off the one-shot and the window together.
+    g_loadParam = Bc2PhaseParams(-1, -1, 0);
+    EXPECT_EQ(kBcRing, BroadcastPath(comm, kMiB));
+    EXPECT_EQ(kBcRing, BroadcastPath(comm, 256 * kKiB));
+    // RCCL_DDA_THRESHOLD below -1 reads as 0, as it does for the VMM tier.
+    g_loadParam = [base = Bc2PhaseParams(-1, -1)](const char* env, int64_t def) -> int64_t {
+      return std::strcmp(env, "RCCL_DDA_THRESHOLD") == 0 ? -5 : base(env, def);
+    };
+    EXPECT_EQ(kBcRing, BroadcastPath(comm, kMiB));
+    // RCCL_DDA_THRESHOLD=1 MiB caps the table's 8 MiB top and an explicit MAX above it; the one-shot now reaches 1 MiB.
+    for (const auto& params : {Bc2PhaseParams(-1, -1, kMiB), Bc2PhaseParams(-1, 8 * kMiB, kMiB)}) {
+      g_loadParam = params;
+      EXPECT_EQ(kBcOneShot, BroadcastPath(comm, kMiB));
+      EXPECT_EQ(kBcRing, BroadcastPath(comm, 4 * kMiB));
+      rcclDdaBcIpcWindow(comm, &lo, &hi);
+      EXPECT_EQ(kMiB, hi);
+    }
+    comm->ddaIpcMemHandler = nullptr;
+    DeleteCommWithArch(comm);
+
+    // One edge set keeps the table's other edge.
+    ncclComm* gfx942 = MakeBroadcastComm("gfx942", /*ipc=*/true);
+    g_loadParam = Bc2PhaseParams(-1, 8 * kMiB);
+    EXPECT_EQ(kBcOneShot, BroadcastPath(gfx942, 128 * kKiB));
+    EXPECT_EQ(kBcTwoPhase, BroadcastPath(gfx942, 8 * kMiB));
+    gfx942->ddaIpcMemHandler = nullptr;
+    DeleteCommWithArch(gfx942);
+  });
+}
+
+TEST(WrapMicrotestIsolated, SelectBroadcast_GlobalCapBelowTwoPhaseMinimumDisablesItsWindow) {
+  RUN_ISOLATED_TEST("Wrap_SelectBroadcast_GlobalCapBelowTwoPhaseMinimumDisablesItsWindow", []() {
+    for (const char* arch : {"gfx942", "gfx950"}) {
+      ncclComm* comm = MakeBroadcastComm(arch, /*ipc=*/true);
+      const size_t tableMinimum = comm->archThresholds->ddaBcIpcMinBytes;
+      const size_t tableMaximum = comm->archThresholds->ddaBcIpcMaxBytes;
+      for (size_t cap : {size_t(64 * kKiB), tableMinimum - 1, tableMinimum,
+                         tableMinimum + kDdaBcIpcGranuleBytes, size_t(16 * kMiB)}) {
+        g_loadParam = Bc2PhaseParams(-1, -1, static_cast<int64_t>(cap));
+        size_t minimum = 0;
+        size_t maximum = 0;
+        rcclDdaBcIpcWindow(comm, &minimum, &maximum);
+        EXPECT_EQ(tableMinimum, minimum);
+        EXPECT_EQ(cap < tableMinimum ? 0 : std::min(cap, tableMaximum), maximum);
+        if (cap < tableMinimum) {
+          const std::string log = RcclUnitTesting::CaptureLog([&]() {
+            EXPECT_FALSE(rcclWindowFits(cap, minimum, maximum));
+          });
+          EXPECT_TRUE(log.empty()) << log;
+        }
+      }
+      g_loadParam = Bc2PhaseParams(2 * kMiB, kMiB, 16 * kMiB);
+      size_t minimum = 0;
+      size_t maximum = 0;
+      rcclDdaBcIpcWindow(comm, &minimum, &maximum);
+      EXPECT_EQ(2 * kMiB, minimum);
+      EXPECT_EQ(kMiB, maximum);
+      comm->ddaIpcMemHandler = nullptr;
+      DeleteCommWithArch(comm);
+    }
+  });
+}
+
+// DDA LL does not run over IPC, so neither RCCL_DDA_LL nor RCCL_DDA_LL_THRESHOLD moves the window or the one-shot.
+TEST(WrapMicrotestIsolated, SelectBroadcast_LLEnvDoesNotMoveTheTwoPhaseWindow) {
+  RUN_ISOLATED_TEST("Wrap_SelectBroadcast_LLEnvDoesNotMoveTheTwoPhaseWindow", []() {
+    Bc2PhaseHooks hooks;
+    for (int64_t ll : {int64_t(0), int64_t(1)}) {
+      for (int64_t llCap : {int64_t(128 * kKiB), int64_t(kMiB), INT64_MAX}) {
+        g_loadParam = [base = Bc2PhaseParams(-1, -1), ll, llCap](const char* env, int64_t def) -> int64_t {
+          if (std::strcmp(env, "RCCL_DDA_LL") == 0) return ll;
+          if (std::strcmp(env, "RCCL_DDA_LL_THRESHOLD") == 0) return llCap;
+          return base(env, def);
+        };
+        for (const char* arch : {"gfx942", "gfx950"}) {
+          SCOPED_TRACE(arch);
+          ncclComm* comm = MakeBroadcastComm(arch, /*ipc=*/true);
+          size_t minimum = 0;
+          size_t maximum = 0;
+          rcclDdaBcIpcWindow(comm, &minimum, &maximum);
+          EXPECT_EQ(comm->archThresholds->ddaBcIpcMinBytes, minimum) << "LL " << ll << " cap " << llCap;
+          EXPECT_EQ(comm->archThresholds->ddaBcIpcMaxBytes, maximum) << "LL " << ll << " cap " << llCap;
+          EXPECT_EQ(kBcOneShot, BroadcastPath(comm, 128 * kKiB));
+          EXPECT_EQ(kBcTwoPhase, BroadcastPath(comm, 512 * kKiB));
+          EXPECT_EQ(kBcTwoPhase, BroadcastPath(comm, kMiB));
+          comm->ddaIpcMemHandler = nullptr;
+          DeleteCommWithArch(comm);
+        }
+      }
+    }
+  });
+}
+
 // Two nodes of 8 ranks: DDA IPC is never set up, so Broadcast keeps Ring on the gfx950 and gfx942 tables without asking
 // any DDA eligibility, at every size of the IPC window.
 TEST(WrapMicrotestIsolated, SelectBroadcast_MultiNodeNoDdaHandler_KeepsRing) {
@@ -15149,7 +15378,15 @@ TEST(WrapMicrotestIsolated, DdaLLThreshold_IpcTablesHaveNoLLTier) {
       for (ncclFunc_t func : {ncclFuncBroadcast, ncclFuncAllGather, ncclFuncReduceScatter, ncclFuncAllReduce,
                               ncclFuncAlltoAll}) {
         EXPECT_EQ(0u, rcclDdaLLThreshold(comm, func)) << "func " << func;
-        EXPECT_EQ(rcclDdaVmmThreshold(comm, func), rcclDdaEntryThreshold(comm, func)) << "func " << func;
+        // Broadcast's entry gate also admits the top of its two-phase IPC window.
+        size_t entry = rcclDdaVmmThreshold(comm, func);
+        if (func == ncclFuncBroadcast) {
+          size_t lo = 0;
+          size_t hi = 0;
+          rcclDdaBcIpcWindow(comm, &lo, &hi);
+          entry = std::max(entry, hi);
+        }
+        EXPECT_EQ(entry, rcclDdaEntryThreshold(comm, func)) << "func " << func;
       }
       comm->ddaIpcMemHandler = nullptr;
       DeleteCommWithArch(comm);

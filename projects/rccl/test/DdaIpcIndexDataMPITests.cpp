@@ -14,7 +14,8 @@
  * runs back to back across the tree's kernel copy cap. AlltoAll runs back to back at one- to multi-pass grids, where
  * each block stages the slice of scratch that the same block index on every peer reads. AlltoAllHostPreCopy lifts the
  * table's AlltoAll cap to run past the per-peer cutoff above which the host copies sendbuff into scratch before the
- * kernel. On gfx950 and gfx942 it also checks DDA Broadcast over IPC.
+ * kernel. On gfx950 and gfx942 it also checks DDA Broadcast over IPC: the Simple one-shot, and the two-phase kernel
+ * where its window starts above it.
  *
  * DdaIpcMPI_Simple: IPC Simple one-shots at the tuned grids, mixed calls with no sync, graph replays (the barrier's
  * per-block epochs across grids of 1 to 24 blocks).
@@ -51,6 +52,7 @@
 #include "MPITestBase.hpp"
 #include "ResourceGuards.hpp"
 #include "TestChecks.hpp"
+#include "algorithms/dda/broadcast/dda_broadcast.h"
 #include "algorithms/dda/dda_init_detail.h"
 #include "algorithms/dda/device/CollCommon.h"
 #include "comm.h"
@@ -351,6 +353,23 @@ protected:
     return rcclDdaVmmThreshold(getActiveCommunicator(), ncclFuncBroadcast);
   }
 
+  // The tier a Broadcast of `bytes` takes: the Simple one-shot up to its cap on whole 16 B lines, then two-phase inside
+  // its window on whole granules that fit the scratch, else a native algorithm (-1). Both come from production, so an
+  // env override moves them too.
+  int bcExpectedAlgo(size_t bytes) {
+    const ncclComm* comm = getActiveCommunicator();
+    if (bytes <= bcDdaMaxBytes() && bytes % 16 == 0) {
+      return static_cast<int>(RCCL_DDA_IPC);
+    }
+    size_t lo = 0;
+    size_t hi = 0;
+    rcclDdaBcIpcWindow(comm, &lo, &hi);
+    if (rcclWindowFits(bytes, lo, hi) && bytes % kDdaBcIpcGranuleBytes == 0 && bytes <= comm->ddaScratchBytes) {
+      return static_cast<int>(RCCL_DDA_IPC);
+    }
+    return -1;
+  }
+
   // Broadcasts count fp32 from root, out of place: the root sends inputValue(root, j), every rank checks it all.
   // rootLast: the non-roots launch first and the root only after an MPI barrier and its stream drains, so the
   // non-roots wait in the barrier before the root stages anything.
@@ -367,9 +386,7 @@ protected:
     ASSERT_MPI_EQ(hipSuccess, fillInput<float>(sendBuf, count, ncclFloat32, root, call));
 
     const std::string tag = "Broadcast count=" + std::to_string(count) + " root=" + std::to_string(root);
-    const bool dda = bytes <= bcDdaMaxBytes() && bytes % 16 == 0;
-    expectAlgo(ncclFuncBroadcast, count, ncclFloat32, sendBuf, recvBuf, dda ? static_cast<int>(RCCL_DDA_IPC) : -1,
-               tag);
+    expectAlgo(ncclFuncBroadcast, count, ncclFloat32, sendBuf, recvBuf, bcExpectedAlgo(bytes), tag);
     if (HasFailure() || IsSkipped()) {
       return;
     }
@@ -606,15 +623,17 @@ TEST_F(DdaIpcMPI_IndexData, ReduceScatter) {
 }
 
 // DDA Broadcast Simple one-shot over IPC: one block of 64 to 512 threads, then 2 to 8 blocks up to the cap, two roots.
-// Just above the cap, and at a size that is not whole 16 B lines, the ring runs.
+// One 128 B granule above the cap the two-phase kernel runs where its window starts; just above the cap off a granule,
+// and at a size that is not whole 16 B lines, the ring runs.
 TEST_F(DdaIpcMPI_IndexData, Broadcast) {
   skipUnlessBcDdaIpc();
   if (IsSkipped()) {
     return;
   }
   const size_t capCount = bcDdaMaxBytes() / sizeof(float);
+  const size_t granuleCount = kDdaBcIpcGranuleBytes / sizeof(float);
   for (size_t count : {size_t{4}, size_t{256}, size_t{2048}, size_t{4096}, size_t{16384}, size_t{32768}, capCount,
-                       size_t{1027}, capCount + 4}) {
+                       size_t{1027}, capCount + 4, capCount + granuleCount}) {
     for (int root : {0, 5}) {
       runBroadcast(count, root);
       if (HasFailure() || IsSkipped()) {
