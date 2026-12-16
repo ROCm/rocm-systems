@@ -4,18 +4,11 @@ use super::{
     *,
 };
 use std::path::Path;
-const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/wgremap");
-fn fixture(name: &str) -> Vec<u8> {
-    std::fs::read(Path::new(FIXTURES).join(format!("{name}.hsaco"))).unwrap()
-}
-fn tools_available() -> bool {
-    if llvm_tool("llvm-objdump").is_err() || llvm_tool("llvm-mc").is_err() {
-        eprintln!("skipping remap fixture tests: ROCm LLVM tools unavailable");
-        false
-    } else {
-        true
-    }
-}
+
+#[path = "../../../tests/fixtures/mod.rs"]
+mod fixtures;
+use fixtures::fixture;
+
 fn options(cluster: bool) -> RewriteOptions {
     RewriteOptions {
         dispatch_index: 0,
@@ -32,23 +25,21 @@ fn options(cluster: bool) -> RewriteOptions {
     }
 }
 #[test]
-fn fixture_analysis_and_prototype_bytes() {
-    if !tools_available() {
-        return;
-    }
-    for name in ["v8", "mxfp", "cluster2x2"] {
+fn fixture_analysis_and_rewritten_descriptor() {
+    for name in ["preload", "grid_2d", "cluster_pressure"] {
         let code = fixture(name);
         let a = analyze::analyze_code_object(&code, None).unwrap();
         a.refusal().unwrap();
         assert_eq!(a.reserved[&9], 105);
-        if name == "v8" {
+        if name == "preload" {
             assert!(a.kd.preload_length() > 0);
             assert!(a.rank_reads.is_empty());
         }
-        if name == "mxfp" {
+        if name == "grid_2d" {
             assert!(a.reads_ttmp(7));
         }
-        if name == "cluster2x2" {
+        if name == "cluster_pressure" {
+            assert_eq!(a.reserved[&6], 32);
             assert!(a
                 .rank_reads
                 .iter()
@@ -61,28 +52,32 @@ fn fixture_analysis_and_prototype_bytes() {
                         && r.kind == analyze::RankKind::Multicast));
             }
         }
-        let mut opts = options(name == "cluster2x2");
-        if name == "mxfp" {
+        let mut opts = options(name == "cluster_pressure");
+        if name == "grid_2d" {
             opts.workgroups = [64, 32, 1];
         }
         let dir = tempfile::tempdir().unwrap();
         let m = rewrite::rewrite(&code, &a.symbol, &opts, dir.path()).unwrap();
         let new = elf::Elf::parse(std::fs::read(dir.path().join(&m.code_object)).unwrap()).unwrap();
-        let golden = elf::Elf::parse(fixture(&format!("{name}-golden"))).unwrap();
-        let p = new.vaddr_to_offset(m.rewrite.prologue_vaddr).unwrap();
-        let q = golden.vaddr_to_offset(m.rewrite.prologue_vaddr).unwrap();
-        assert_eq!(
-            new.data[p..p + m.rewrite.prologue_bytes as usize],
-            golden.data[q..q + m.rewrite.prologue_bytes as usize],
-            "{name} prologue"
-        );
-        let p = new.vaddr_to_offset(a.kernel_vaddr).unwrap();
-        let q = golden.vaddr_to_offset(a.kernel_vaddr).unwrap();
-        assert_eq!(
-            new.data[p..p + a.kernel_size as usize],
-            golden.data[q..q + a.kernel_size as usize],
-            "{name} body"
-        );
+        assert_eq!(m.rewrite.preload_converted, a.kd.preload_length() > 0);
+        assert_eq!(m.rewrite.workgroup_id_sites.len(), a.sites.len());
+        // Check the body independently of the patch list emitted by the rewriter.
+        let rewritten = disassemble_insts(&new.data).unwrap();
+        let body: Vec<_> = rewritten
+            .iter()
+            .filter(|i| i.addr >= a.kernel_vaddr && i.addr < a.kernel_vaddr + a.kernel_size)
+            .collect();
+        assert_eq!(body.len(), a.insts.len());
+        for (old, patched) in a.insts.iter().zip(body) {
+            let mut expected = old.text().replace("ttmp9", "s105").replace("ttmp7", "s104");
+            if expected.ends_with("ttmp6, 15") {
+                expected = expected.replace("ttmp6", "s32");
+            }
+            assert_eq!(patched.text(), expected, "{name} at {:#x}", old.addr);
+            if old.text() == expected {
+                assert_eq!(old.bytes, patched.bytes);
+            }
+        }
         let kd = analyze::KernelDescriptor::parse(&new, a.kd.vaddr).unwrap();
         assert_eq!(kd.entry_vaddr, m.rewrite.prologue_vaddr);
         assert_eq!(kd.kernarg_size as usize, m.control_kernarg_offset + 8);
@@ -93,52 +88,52 @@ fn fixture_analysis_and_prototype_bytes() {
         assert_eq!((b as i64 + 4 + simm * 4) as u64, a.kd.entry_vaddr);
     }
 }
-/// Rewritten code object, prologue source and manifest for each fixture and table-model option set, hashed. These
+/// Rewritten code, descriptor, prologue source and manifest for each fixture and table-model option set, hashed. These
 /// must not change when other launch models are added: the table path is what every validated kernel uses.
 const TABLE_PATH_HASHES: &[(&str, &str)] = &[
     (
-        "v8/per-wave",
-        "8895c3dfa35fa639dd8fdf99fe7ed384a521ba8d7f99419ad4d45d264a602e2e",
+        "preload/per-wave",
+        "afc32442c11ecd9d922fa6555aea6c39fa7f1cb4d22dc73b96abd14cc9cb5cea",
     ),
     (
-        "mxfp/per-wave",
-        "99b56eed5dda2ebc5f6f05266a6df468ec319b810e2ce6b117cc69d31543eaf0",
+        "grid_2d/per-wave",
+        "90019ec37d66c58021152fc08b904310b6aba35c42b55a358ff56e31c4c4d082",
     ),
     (
-        "cluster2x2/per-wave",
-        "5b9cded493ec0112ddda02f15dc4ae3565c69fae1f11973cc84028c86bf36279",
+        "cluster_pressure/per-wave",
+        "6ff8cbb79223bec698ec722fd1c621a7436f30eb0c4ce1b2e64ccf90d5dfba0d",
     ),
     (
-        "v8/wave0",
-        "4aba595b0e900fb85043428c90dd17d2efdeb6c1f3b504202b92b7c12fe7f1e3",
+        "preload/wave0",
+        "f9f83ede756525ad906a438671213b662732014713ae161b2277f3ff3faa0d5e",
     ),
     (
-        "mxfp/wave0",
-        "e0792d189978aefffd62ea1fc6a60f07066c04684955353160b7ffd71c6ab65e",
+        "grid_2d/wave0",
+        "150ceac1b419d4970034364f3242032397432120f24c2fa580c21a6a94e86b49",
     ),
     (
-        "cluster2x2/wave0",
-        "ffb53a36e7ae5d32a8742705dbc001d9b4202c2554d7da25363a415244d96e8d",
+        "cluster_pressure/wave0",
+        "9316b616baa3fe3316f16dac418a880e116ca3b877469db80181865c820470fc",
     ),
     (
-        "v8/none",
-        "6c7d1583e3cd97efc90251441fd06fe08f02e53f41af1a68ceb98a43e9c273ad",
+        "preload/none",
+        "17b3b9860c9209c1e8edcd9b8f69149d62df35ac3c788f08b5d0a1598aac04fa",
     ),
     (
-        "mxfp/none",
-        "f9eac678e94593ec4ef97027734d371202a452ae327b1919d405d6cb54a3ed4e",
+        "grid_2d/none",
+        "e10781fd097975b290e8910a6554acfc028e86005c9a80af0d5b19108a126d2c",
     ),
     (
-        "cluster2x2/none",
-        "f8c72b8098d7838d241cd60e37fcfba1505a91716f765e7dd0908df240439085",
+        "cluster_pressure/none",
+        "7052a7c83e6b74bcd7ed9f6c987da0f033ff6861f38f805a88383ee88eedffdb",
     ),
     (
-        "fp8-4x4/per-wave",
-        "940be06e98afb87d18b4baf6037638a838f9dc03626c47d8797464d8bb4130a0",
+        "cluster_preload/per-wave",
+        "b7e6dd5aa86b70c55c5726988b7d2b5f201d50d6675ec25a21ef400fec77ee79",
     ),
     (
-        "warp-pipeline-b/per-wave",
-        "ef479af8364927bce34a7f49cf7f7991e9e1463964b2b6693e1f6639174939de",
+        "tight_layout/per-wave",
+        "0860f23ccaa4c6f814d3917a0626e10b21fe11f326b43ae5f82923c90a528250",
     ),
 ];
 
@@ -148,23 +143,23 @@ fn table_path_cases() -> Vec<(String, &'static str, RewriteOptions)> {
         let p = prefetch.name();
         let mut o = options(false);
         o.prefetch = prefetch;
-        cases.push((format!("v8/{p}"), "v8", o));
+        cases.push((format!("preload/{p}"), "preload", o));
         let mut o = options(false);
         o.prefetch = prefetch;
         o.workgroups = [64, 32, 1];
-        cases.push((format!("mxfp/{p}"), "mxfp", o));
+        cases.push((format!("grid_2d/{p}"), "grid_2d", o));
         let mut o = options(true);
         o.prefetch = prefetch;
-        cases.push((format!("cluster2x2/{p}"), "cluster2x2", o));
+        cases.push((format!("cluster_pressure/{p}"), "cluster_pressure", o));
     }
     let mut o = options(true);
     o.workgroups = [1024, 1, 1];
     o.cluster_size = 16;
     o.cluster_dims = [16, 1, 1];
-    cases.push(("fp8-4x4/per-wave".into(), "fp8-4x4", o));
+    cases.push(("cluster_preload/per-wave".into(), "cluster_preload", o));
     cases.push((
-        "warp-pipeline-b/per-wave".into(),
-        "warp-pipeline-b",
+        "tight_layout/per-wave".into(),
+        "tight_layout",
         options(false),
     ));
     cases
@@ -172,16 +167,21 @@ fn table_path_cases() -> Vec<(String, &'static str, RewriteOptions)> {
 
 #[test]
 fn table_path_outputs_unchanged() {
-    if !tools_available() {
-        return;
-    }
     let mut got = vec![];
     for (label, name, opts) in table_path_cases() {
         let code = fixture(name);
         let a = analyze::analyze_code_object(&code, None).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let m = rewrite::rewrite(&code, &a.symbol, &opts, dir.path()).unwrap();
-        let mut bytes = std::fs::read(dir.path().join(&m.code_object)).unwrap();
+        // Exclude linker-specific ELF metadata such as the LLD version in .comment.
+        let elf = elf::Elf::parse(std::fs::read(dir.path().join(&m.code_object)).unwrap()).unwrap();
+        let mut bytes = Vec::new();
+        for section_name in [".text", ".rodata"] {
+            let section = elf.section(section_name).unwrap();
+            bytes.extend_from_slice(
+                &elf.data[section.offset as usize..(section.offset + section.size) as usize],
+            );
+        }
         bytes.extend(std::fs::read(dir.path().join("rewrite/prologue.s")).unwrap());
         bytes.extend(serde_json::to_vec(&m).unwrap());
         got.push((label, blake3::hash(&bytes).to_hex().to_string()));
@@ -217,10 +217,7 @@ fn operand_patch_accepts_unaligned_vop3_sources() {
 
 #[test]
 fn few_wave_workgroups_key_by_simd() {
-    if !tools_available() {
-        return;
-    }
-    let code = fixture("warp-pipeline-b");
+    let code = fixture("tight_layout");
     let a = analyze::analyze_code_object(&code, None).unwrap();
     for (waves, keys) in [(2, 4096), (4, 1024)] {
         let mut opts = options(false);
@@ -235,10 +232,7 @@ fn few_wave_workgroups_key_by_simd() {
 
 #[test]
 fn synthetic_unsafe_flow_refuses() {
-    if !tools_available() {
-        return;
-    }
-    let code = fixture("v8");
+    let code = fixture("preload");
     let a = analyze::analyze_code_object(&code, None).unwrap();
     let mut listing = disassemble_bytes(&code).unwrap();
     let first = &a.insts[0];
@@ -265,10 +259,7 @@ fn manifest() -> manifest::Manifest {
 }
 #[test]
 fn ids_the_grid_does_not_vary_become_zero() {
-    if !tools_available() {
-        return;
-    }
-    let code = fixture("mxfp");
+    let code = fixture("grid_2d");
     let a = analyze::analyze_code_object(&code, None).unwrap();
     assert!(a.reads_ttmp(7) && a.reserved.contains_key(&7));
     let mut one_d = a.clone();
@@ -313,17 +304,16 @@ fn ids_the_grid_does_not_vary_become_zero() {
 
 #[test]
 fn isa_table_agrees_with_llvm_on_every_fixture_instruction() {
-    if !tools_available() {
-        return;
-    }
+    let mut decoded_names = std::collections::BTreeSet::new();
     let (mut checked, mut undecided) = (0, 0);
     for name in [
-        "v8",
-        "mxfp",
-        "cluster2x2",
-        "fp8-4x4",
-        "warp-pipeline-b",
-        "gemm-proto-4x4",
+        "preload",
+        "grid_2d",
+        "cluster_pressure",
+        "cluster_preload",
+        "tight_layout",
+        "cluster_2d",
+        "isa",
     ] {
         let code = fixture(name);
         let elf = elf::Elf::parse(code.clone()).unwrap();
@@ -335,6 +325,7 @@ fn isa_table_agrees_with_llvm_on_every_fixture_instruction() {
             match spec::decode(&code[off..code.len().min(off + 16)]) {
                 Some(d) => {
                     checked += 1;
+                    decoded_names.insert(d.name.clone());
                     assert_eq!(
                         d.len as u64,
                         i.size(),
@@ -361,6 +352,12 @@ fn isa_table_agrees_with_llvm_on_every_fixture_instruction() {
             }
         }
     }
+    // Repeated barriers alone must not satisfy the coverage check.
+    assert!(
+        decoded_names.len() >= 120,
+        "{} distinct decoded opcodes",
+        decoded_names.len()
+    );
     // Branches, dual-issue (VOPD) forms and encodings with two matching layouts are left undecided on purpose.
     assert!(
         checked > 5 * undecided,
@@ -421,10 +418,7 @@ fn placement_invariants() {
 
 #[test]
 fn prefetch_variants_and_cluster_preload_render() {
-    if !tools_available() {
-        return;
-    }
-    let code = fixture("cluster2x2");
+    let code = fixture("cluster_pressure");
     let mut a = analyze::analyze_code_object(&code, None).unwrap();
     let mut opts = options(true);
     for prefetch in [Prefetch::PerWave, Prefetch::Wave0, Prefetch::None] {
@@ -511,11 +505,9 @@ fn two_dimensional_cluster_ranks_use_both_fields() {
 }
 
 #[test]
-fn fp8_4x4_data_rank_reads_are_renamed_and_multicast_reads_kept() {
-    if !tools_available() {
-        return;
-    }
-    let a = analyze::analyze_code_object(&fixture("fp8-4x4"), None).unwrap();
+fn cluster_preload_data_rank_reads_are_renamed_and_multicast_reads_kept() {
+    let code = fixture("cluster_preload");
+    let a = analyze::analyze_code_object(&code, None).unwrap();
     a.refusal().unwrap();
     assert!(a.kd.preload_length() > 0);
     for (suffix, kind) in [
@@ -536,17 +528,14 @@ fn fp8_4x4_data_rank_reads_are_renamed_and_multicast_reads_kept() {
     opts.cluster_size = 16;
     opts.cluster_dims = [16, 1, 1];
     let dir = tempfile::tempdir().unwrap();
-    let m = rewrite::rewrite(&fixture("fp8-4x4"), &a.symbol, &opts, dir.path()).unwrap();
+    let m = rewrite::rewrite(&code, &a.symbol, &opts, dir.path()).unwrap();
     assert!(m.rewrite.preload_converted);
     assert_eq!(m.num_log_records, 64);
 }
 
 #[test]
 fn prologue_without_slack_after_text_goes_below_it() {
-    if !tools_available() {
-        return;
-    }
-    let code = fixture("warp-pipeline-b");
+    let code = fixture("tight_layout");
     let original = elf::Elf::parse(code.clone()).unwrap();
     let a = analyze::analyze_code_object(&code, None).unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -716,10 +705,7 @@ fn sparse_probe_assignment_and_placement() {
 
 #[test]
 fn sparse_refuses_dispatch_packet_grid_reads() {
-    if !tools_available() {
-        return;
-    }
-    let mut a = analyze::analyze_code_object(&fixture("v8"), None).unwrap();
+    let mut a = analyze::analyze_code_object(&fixture("preload"), None).unwrap();
     // dispatch_ptr + kernarg_segment_ptr: the dispatch pointer is s[0:1].
     a.kd.code_properties = (a.kd.code_properties & !0x7f) | 0b1010;
     let check = |a: &mut analyze::Analysis, body: &str| {
@@ -742,10 +728,7 @@ fn sparse_refuses_dispatch_packet_grid_reads() {
 
 #[test]
 fn sparse_prologue_assembles_and_cluster_refuses() {
-    if !tools_available() {
-        return;
-    }
-    for name in ["v8", "mxfp", "warp-pipeline-b"] {
+    for name in ["preload", "grid_2d", "tight_layout"] {
         let code = fixture(name);
         let a = analyze::analyze_code_object(&code, None).unwrap();
         let mut opts = options(false);
@@ -801,7 +784,7 @@ fn sparse_prologue_assembles_and_cluster_refuses() {
             "{name}"
         );
     }
-    let code = fixture("cluster2x2");
+    let code = fixture("cluster_pressure");
     let a = analyze::analyze_code_object(&code, None).unwrap();
     let mut opts = options(true);
     opts.launch_model = rewrite::LaunchModel::Sparse;
@@ -847,42 +830,39 @@ fn marked_and_plain(
 
 #[test]
 fn loop_markers_route_barriers_through_stubs_and_keep_every_other_byte() {
-    if !tools_available() {
-        return;
-    }
-    let mut fp8 = options(true);
-    fp8.workgroups = [1024, 1, 1];
-    fp8.cluster_size = 16;
-    fp8.cluster_dims = [16, 1, 1];
-    // gfxjit gemm_proto: 16x16 grid of 4x4 clusters, 4 waves per workgroup.
-    let mut proto = options(true);
-    proto.workgroups = [16, 16, 1];
-    proto.waves_per_workgroup = 4;
-    proto.cluster_size = 16;
-    proto.cluster_dims = [4, 4, 1];
+    let mut preloaded = options(true);
+    preloaded.workgroups = [1024, 1, 1];
+    preloaded.cluster_size = 16;
+    preloaded.cluster_dims = [16, 1, 1];
+    // Two-dimensional dispatch: 16x16 grid of 4x4 clusters, 4 waves per workgroup.
+    let mut two_d = options(true);
+    two_d.workgroups = [16, 16, 1];
+    two_d.waves_per_workgroup = 4;
+    two_d.cluster_size = 16;
+    two_d.cluster_dims = [4, 4, 1];
     let cases = [
+        ("cluster_2d", two_d, markers::LoopMarkers::Cluster, 25usize),
         (
-            "gemm-proto-4x4",
-            proto,
+            "cluster_preload",
+            preloaded,
             markers::LoopMarkers::Cluster,
-            25usize,
+            16usize,
         ),
-        ("fp8-4x4", fp8, markers::LoopMarkers::Cluster, 16usize),
         (
-            "cluster2x2",
+            "cluster_pressure",
             options(true),
             markers::LoopMarkers::Cluster,
             22,
         ),
         (
-            "cluster2x2",
+            "cluster_pressure",
             options(true),
             markers::LoopMarkers::ClusterAndWorkgroup,
             94,
         ),
         // No slack after .text: prologue and stubs go below it.
         (
-            "warp-pipeline-b",
+            "tight_layout",
             options(false),
             markers::LoopMarkers::ClusterAndWorkgroup,
             11,
@@ -890,6 +870,12 @@ fn loop_markers_route_barriers_through_stubs_and_keep_every_other_byte() {
     ];
     for (name, opts, which, expected_sites) in cases {
         let (new, plain, m, pm, a) = marked_and_plain(name, &opts, which);
+        if name == "cluster_2d" {
+            assert!(a
+                .insts
+                .iter()
+                .any(|i| i.mnemonic == "tensor_store_from_lds" && i.size() == 12));
+        }
         assert!(pm.rewrite.loop_markers.is_none());
         assert!(
             !serde_json::to_string(&pm).unwrap().contains("loop_markers"),
@@ -982,10 +968,7 @@ fn loop_markers_route_barriers_through_stubs_and_keep_every_other_byte() {
 
 #[test]
 fn loop_markers_refuse_kernels_without_sites_or_a_free_sgpr() {
-    if !tools_available() {
-        return;
-    }
-    for name in ["v8", "warp-pipeline-b"] {
+    for name in ["preload", "tight_layout"] {
         let code = fixture(name);
         let a = analyze::analyze_code_object(&code, None).unwrap();
         let mut opts = options(false);
@@ -997,8 +980,8 @@ fn loop_markers_refuse_kernels_without_sites_or_a_free_sgpr() {
             "{name}: {err}"
         );
     }
-    // cluster2x2 references every SGPR below the reserved ones: fine while M0 is dead, refused once it may be live.
-    let mut a = analyze::analyze_code_object(&fixture("cluster2x2"), None).unwrap();
+    // cluster_pressure references every SGPR below the reserved ones: fine while M0 is dead, refused once it may be live.
+    let mut a = analyze::analyze_code_object(&fixture("cluster_pressure"), None).unwrap();
     assert_eq!(markers::m0_save(&a).unwrap(), None);
     assert!(markers::save_sgpr(&a).is_err());
     let mut reader = a.insts[0].clone();
@@ -1048,10 +1031,7 @@ fn m0_readers_are_found_and_payload_free_messages_exempt() {
 
 #[test]
 fn saving_stubs_reproduce_the_original_and_branch_back() {
-    if !tools_available() {
-        return;
-    }
-    let a = analyze::analyze_code_object(&fixture("cluster2x2"), None).unwrap();
+    let a = analyze::analyze_code_object(&fixture("cluster_pressure"), None).unwrap();
     let sites = markers::select_sites(&a, markers::LoopMarkers::Cluster).unwrap();
     let base = 0x10000;
     let (code, source, out) = markers::build_stubs(&a, &sites, Some(100), base).unwrap();
@@ -1088,10 +1068,7 @@ fn admission_manifest_is_not_sparse() {
 
 #[test]
 fn admission_prologue_parks_and_manifest_carries_its_buffer() {
-    if !tools_available() {
-        return;
-    }
-    for name in ["v8", "mxfp", "warp-pipeline-b"] {
+    for name in ["preload", "grid_2d", "tight_layout"] {
         let code = fixture(name);
         let a = analyze::analyze_code_object(&code, None).unwrap();
         let mut opts = options(false);
@@ -1122,7 +1099,7 @@ fn admission_prologue_parks_and_manifest_carries_its_buffer() {
         one_d.zero_constant_ids(opts.workgroups);
         assert_eq!(m.rewrite.workgroup_id_sites.len(), one_d.sites.len());
     }
-    let code = fixture("v8");
+    let code = fixture("preload");
     let a = analyze::analyze_code_object(&code, None).unwrap();
     let mut opts = options(false);
     opts.launch_model = rewrite::LaunchModel::Admission;
@@ -1138,7 +1115,7 @@ fn admission_prologue_parks_and_manifest_carries_its_buffer() {
     let source = std::fs::read_to_string(dir.path().join("rewrite/prologue.s")).unwrap();
     assert_eq!(m.num_keys, 4096);
     assert!(source.contains(", 0x20008\n") && source.contains(", 7\n"));
-    let code = fixture("cluster2x2");
+    let code = fixture("cluster_pressure");
     let a = analyze::analyze_code_object(&code, None).unwrap();
     let mut opts = options(true);
     opts.launch_model = rewrite::LaunchModel::Admission;

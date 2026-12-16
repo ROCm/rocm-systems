@@ -3,23 +3,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use anyhow::{Context, Result};
-use remapper_rewrite::{manifest::Manifest, mode::Mode};
+use remapper_rewrite::{llvm_tool, manifest::Manifest, mode::Mode, MCPU};
 
 use super::*;
 
-const FIXTURES: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../remapper-rewrite/tests/fixtures/wgremap"
-);
-
-fn tools_available() -> bool {
-    let ok = remapper_rewrite::llvm_tool("llvm-objdump").is_ok()
-        && remapper_rewrite::llvm_tool("llvm-mc").is_ok();
-    if !ok {
-        eprintln!("skipping session tests: ROCm LLVM tools unavailable");
-    }
-    ok
-}
+#[path = "../../../tests/fixtures/mod.rs"]
+mod fixtures;
+use fixtures::fixture;
 
 /// Device memory plus a model of the remap prologue for ordinary (non-cluster) table-model launches: workgroup `w`
 /// lands on key `placement(w)` and takes the next turn there.
@@ -214,7 +204,7 @@ fn gpu(drift: &[u32]) -> Gpu {
 }
 
 fn begin(cfg: &Config, gpu: &Gpu, workgroups: u32) -> Session<Gpu> {
-    let code = std::fs::read(format!("{FIXTURES}/v8.hsaco")).unwrap();
+    let code = fixture("preload");
     let symbol = remapper_rewrite::analyze::analyze_code_object(&code, None)
         .unwrap()
         .symbol;
@@ -231,9 +221,6 @@ fn begin(cfg: &Config, gpu: &Gpu, workgroups: u32) -> Session<Gpu> {
 
 #[test]
 fn table_schedule_records_checks_traces_and_ends_with_the_application_dispatch() {
-    if !tools_available() {
-        return;
-    }
     let dir = tempfile::tempdir().unwrap();
     let gpu = gpu(&[1, 5]);
     let cfg = config(dir.path());
@@ -311,9 +298,6 @@ fn table_schedule_records_checks_traces_and_ends_with_the_application_dispatch()
 
 #[test]
 fn drifted_att_cells_are_retried_and_the_retry_is_traced_on_the_same_simd() {
-    if !tools_available() {
-        return;
-    }
     let dir = tempfile::tempdir().unwrap();
     let gpu = gpu(&[11]);
     let cfg = Config {
@@ -348,9 +332,6 @@ fn drifted_att_cells_are_retried_and_the_retry_is_traced_on_the_same_simd() {
 
 #[test]
 fn unstable_placement_fails_over_to_the_application_dispatch() {
-    if !tools_available() {
-        return;
-    }
     let dir = tempfile::tempdir().unwrap();
     let gpu = gpu(&[1, 3]);
     let cfg = Config {
@@ -375,9 +356,6 @@ fn unstable_placement_fails_over_to_the_application_dispatch() {
 
 #[test]
 fn passes_must_alternate_enter_and_exit() {
-    if !tools_available() {
-        return;
-    }
     let dir = tempfile::tempdir().unwrap();
     let gpu = gpu(&[]);
     let cfg = config(dir.path());

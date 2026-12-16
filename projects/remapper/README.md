@@ -25,7 +25,8 @@ rewritten code object, `manifest.json`, `report.json` (stage results, or the rea
 
 Use **Rust 1.85 or later** with Cargo, Clippy and rustfmt, CMake 3.20 or later, and the ROCm HSA
 runtime. The rewrite tests and the remapper use ROCm LLVM's `llvm-mc` and `llvm-objdump` with
-gfx1250 support. Set `REMAPPER_LLVM_BIN` if they are outside `$ROCM_PATH/llvm/bin`.
+gfx1250 support. Tests also require `ld.lld` to link the assembly fixtures. Set
+`REMAPPER_LLVM_BIN` if these tools are outside `$ROCM_PATH/llvm/bin`.
 
 From the repository root, run the following with a Python 3 virtual environment active.
 
@@ -41,3 +42,59 @@ ctest --test-dir build/remapper --output-on-failure
 CTest runs the locked workspace tests, Clippy with warnings as errors, rustfmt and the Python
 merge-script tests. Missing pytest or NumPy fails the Python test. For a build without tests,
 configure with `-DBUILD_TESTING=OFF`.
+
+## Test code objects
+
+The [fixture helper](tests/fixtures/mod.rs) assembles and links each source in
+[tests/fixtures](tests/fixtures/) in a temporary directory during `cargo test`.
+The tests inspect and rewrite the resulting AMDGPU ELF code objects (`.hsaco`) on the CPU.
+The runtime tests use a simulated device. None of these inputs are launched on a GPU
+or installed with the library. Missing LLVM tools fail the tests.
+
+| Source | Coverage |
+| --- | --- |
+| `preload.s` | Kernarg preload conversion, X operand patches and replay scheduling |
+| `grid_2d.s` | Independent X and packed Y/Z reads, including dimensions fixed at zero |
+| `cluster_pressure.s` | Register pressure, multicast masks, and 22 cluster and 72 workgroup marker sites |
+| `cluster_preload.s` | Preloaded arguments and separate data and multicast rank reads |
+| `cluster_2d.s` | Two-dimensional clusters, a zero-size function symbol and a tensor encoding for the fallback decoder |
+| `tight_layout.s` | An allocated section after `.text` forces the prologue and marker stubs below the original body |
+| `isa.s` | Individual instruction encodings for comparison with LLVM's disassembler |
+
+To inspect the same inputs manually, run the following from the repository root.
+The six kernels share the descriptor and barrier macros in [common.inc](tests/fixtures/common.inc).
+
+```bash
+llvm=${REMAPPER_LLVM_BIN:-${ROCM_PATH:-/opt/rocm}/llvm/bin}
+src=projects/remapper/tests/fixtures
+out=$(mktemp -d)
+for file in "$src"/*.s; do
+    name=$(basename "$file" .s)
+    "$llvm/llvm-mc" -triple=amdgcn-amd-amdhsa -mcpu=gfx1250 -filetype=obj \
+        -I "$src" "$file" -o "$out/$name.o"
+    "$llvm/ld.lld" -shared "$out/$name.o" -o "$out/$name.hsaco"
+done
+"$llvm/llvm-objdump" -d --mcpu=gfx1250 "$out/preload.hsaco"
+```
+
+The [table rewrite regression test](crates/remapper-rewrite/src/tests.rs) hashes the rewritten
+`.text` and `.rodata`, the prologue assembly and the serialized manifest. This excludes
+linker version strings. After an intentional change, review the output of
+`cargo test -p remapper-rewrite table_path_outputs_unchanged -- --nocapture` from
+`projects/remapper` before updating `TABLE_PATH_HASHES`.
+
+## Regenerating the gfx1250 ISA table
+
+The library embeds [isa_gfx1250.json](crates/remapper-rewrite/src/isa_gfx1250.json) to decode
+instructions LLVM cannot disassemble. Its `source` field records the architecture, XML filename
+and SHA-256 digest. The repository includes the [CDNA 5 XML](../../shared/machine-readable-isa/isa/amdgpu_isa_cdna5.xml)
+and the [GPUOpen archive URL](../../shared/machine-readable-isa/SOURCE).
+
+From the repository root, regenerate the table with Python's standard library.
+
+```bash
+python3 projects/remapper/scripts/gen_isa_table.py \
+    shared/machine-readable-isa/isa/amdgpu_isa_cdna5.xml \
+    projects/remapper/crates/remapper-rewrite/src/isa_gfx1250.json
+git diff -- projects/remapper/crates/remapper-rewrite/src/isa_gfx1250.json
+```
