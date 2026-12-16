@@ -644,8 +644,10 @@ __device__ __forceinline__ void reduceCopy(int thread, int nThreads, uint64_t re
                 "CopyUnroll must reproduce ScalarUnroll.");
 
 #if defined(__gfx1250__) || defined(__gfx1250_strict__)
-  // gfx1250 plain copy/reduce path: size-adaptive hunks (see the tail passes below).
-  constexpr bool kTailLadder = !useAcc && !Pipeline;
+  // gfx1250 pure copy path (one source, one destination, no accumulator): size-adaptive hunks (see the
+  // tail passes below). Reductions are not gated in: they show no gain from the passes and the extra
+  // instantiations would grow the device code by about 50%.
+  constexpr bool kTailLadder = !useAcc && !Pipeline && MinSrcs == 1 && MaxSrcs == 1 && MinDsts == 1 && MaxDsts == 1;
 #else
   constexpr bool kTailLadder = false;
 #endif
