@@ -1373,8 +1373,7 @@ static rsmi_status_t get_power_profiles(
   if (val_vec.size() > RSMI_MAX_NUM_POWER_PROFILES + 1 || val_vec.empty()) {
     return RSMI_STATUS_UNEXPECTED_SIZE;
   }
-  // -1 for the header line, below
-  p->num_profiles = static_cast<uint32_t>(val_vec.size() - 1);
+  p->num_profiles = 0;
   bool current = false;
   p->current = RSMI_PWR_PROF_PRST_INVALID;  // init to an invalid value
   p->available_profiles = 0;
@@ -1393,6 +1392,11 @@ static rsmi_status_t get_power_profiles(
       (*ind_map)[prof] = prof_ind;
     }
 
+    // Newer drivers print extra clock lines under each profile, so count the
+    // profiles, not the lines.
+    if (!(p->available_profiles & prof)) {
+      ++p->num_profiles;
+    }
     p->available_profiles |= prof;
     if (current) {
       // Should only be 1 current profile
