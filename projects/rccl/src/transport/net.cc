@@ -31,6 +31,7 @@
 #include <dirent.h>
 #include <linux/limits.h>
 #include <mutex>
+#include <optional>
 
 static_assert(sizeof(ncclNetHandle_t) <= CONNECT_SIZE, "NET Connect info is too large");
 
@@ -1915,6 +1916,10 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
   // Device of the buffers below: the staging GPU with receive-side PXN.
   map->cudaDev = resources->pxnDev >= 0 ? resources->pxnDev : proxyState->cudaDev;
   map->sharedPoolRank = resources->sharedPoolRank;
+  // A relay allocates for a client in another process, whose connect does not wait for this process: hold the
+  // pooled side stream of this device, which this process could otherwise destroy during the allocations below.
+  std::optional<ncclSideStreamScope> relayStream;
+  if (map->sameProcess == 0) relayStream.emplace(proxyState->cudaDev);
 
   if (resources->shared == 0) { // Only allocate dedicated buffers for ring/tree, not for p2p
     for (int p = 0; p < NCCL_NUM_PROTOCOLS; p++) {
@@ -1993,6 +1998,7 @@ static ncclResult_t recvProxyConnect(struct ncclProxyConnection* connection, str
       map->mems[NCCL_NET_MAP_DEVMEM].cpuPtr = map->mems[NCCL_NET_MAP_DEVMEM].gpuPtr;
     }
   }
+  relayStream.reset();
   // Control structures (head/tail, FIFO, flush sequence) stay with the receiving GPU.
   pxnScope.leave();
   if (map->sameProcess) {
