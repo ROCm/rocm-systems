@@ -13,7 +13,7 @@ contract tier intentionally pins only small, portable semantic guarantees.
 ## Snapshot
 
 <!-- contract-coverage-snapshot
-contract_tests: 662
+contract_tests: 663
 contract_domains: 120
 declared_apis: 516
 covered_apis: 503
@@ -21,9 +21,9 @@ uncovered_allowlisted: 13
 coverage_pct: 97.5
 -->
 
-- Snapshot date: 2026-12-02
-- Snapshot commit: `2188f9b4404`
-- Contract tests: 662
+- Snapshot date: 2026-12-17
+- Snapshot commit: `746047c8296`
+- Contract tests: 663
 - Contract domains: 120
 - Declared HIP runtime APIs parsed from `hip_runtime_api.h`: 516
 - Declared HIP runtime APIs directly exercised by contract tests: 503
@@ -104,8 +104,8 @@ binaries instead of exposing portable state to assert.
 | `context_config` | 6 |
 | `context_mutation` | 5 |
 | `copy3d` | 4 |
-| `device` | 11 |
-| `device_config` | 6 |
+| `device` | 22 |
+| `device_config` | 7 |
 | `device_identity` | 9 |
 | `device_lifecycle` | 7 |
 | `device_reset` | 1 |
@@ -161,16 +161,17 @@ binaries instead of exposing portable state to assert.
 | `kernel` | 4 |
 | `kernel_launch` | 7 |
 | `kernel_name_ref` | 3 |
-| `kernel_object_attributes` | 5 |
-| `library` | 14 |
+| `kernel_object_attributes` | 7 |
+| `library` | 21 |
 | `library_file` | 3 |
 | `logging` | 3 |
 | `managed_memory` | 5 |
 | `mem_advise` | 6 |
 | `mem_advise_v2` | 4 |
-| `mem_batch_copy` | 4 |
+| `mem_batch_copy` | 6 |
 | `mem_batch_copy_3d` | 4 |
 | `mem_batch_discard` | 7 |
+| `mem_copy_with_attributes` | 4 |
 | `mem_location_pool` | 4 |
 | `mem_map_array` | 3 |
 | `memory` | 5 |
