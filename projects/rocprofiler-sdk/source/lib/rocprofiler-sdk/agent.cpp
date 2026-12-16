@@ -36,6 +36,7 @@
 #else
 #    include "lib/rocprofiler-sdk/platform/gnulinux/agent.hpp"
 #    include "lib/rocprofiler-sdk/platform/wsl/agent.hpp"
+#    include "lib/rocprofiler-sdk/platform/virtio/agent.hpp"
 #endif
 
 #include <rocprofiler-sdk/agent.h>
@@ -329,6 +330,7 @@ enum class platform_kind
 {
     gnulinux = 0,
     wsl,
+    virtio,
     windows,
 };
 
@@ -345,6 +347,7 @@ select_platform()
 #ifndef _WIN32
         if(forced == "gnulinux") return platform_kind::gnulinux;
         if(forced == "wsl") return platform_kind::wsl;
+        if(forced == "virtio") return platform_kind::virtio;
 #endif
 #ifdef _WIN32
         if(forced == "windows") return platform_kind::windows;
@@ -358,6 +361,7 @@ select_platform()
 #ifndef _WIN32
     if(platform::gnulinux::is_available()) return platform_kind::gnulinux;
     if(platform::wsl::is_available()) return platform_kind::wsl;
+    if(platform::virtio::is_available()) return platform_kind::virtio;
     return platform_kind::gnulinux;
 #else
     return platform_kind::windows;
@@ -373,6 +377,9 @@ enumerate_platform_agents()
         case platform_kind::wsl:
             ROCP_INFO << "agent topology: selected " << platform::wsl::name;
             return platform::wsl::enumerate();
+        case platform_kind::virtio:
+            ROCP_INFO << "agent topology: selected " << platform::virtio::name;
+            return platform::virtio::enumerate();
         case platform_kind::gnulinux:
         case platform_kind::windows: break;
     }
