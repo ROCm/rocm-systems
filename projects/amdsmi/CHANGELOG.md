@@ -167,6 +167,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **`amdsmi_configure_ampp_profile()` / `--ampp-configure` now match field names case-insensitively**.  
   - `amd-smi static --ampp` displays field names uppercased (e.g. `PPT0_LIMIT`) but the driver's own names are typically lowercase (`ppt0_limit`); either casing is now accepted.
 
+- **`clk_deep_sleep` from `amdsmi_get_clock_info()` is a true/false value again on Linux bare metal** (breaking).  
+  - It is 1 (`True` in Python) while the clock is in deep sleep and 0 (`False`) otherwise. This reverses the ROCm 7.0.0 change that made it return the sleep clock in MHz (255 when there was none).
+
 ### Removed
 
 - **Removed the ``FW`` block from ``amd-smi static --nic``** (breaking).  
@@ -306,8 +309,6 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 - **Fixed the `amd-smi-lib` log directory keeping loose permissions after an upgrade**.  
   - Install and upgrade now make the log directory and log writable by root only and remove links, directories and files owned by other users there. A group- or world-writable log from an earlier release is replaced and its current contents are lost (rotated copies are kept). A symlinked log directory is left untouched with a warning and gets no log or rotation setup. A non-root run with `RSMI_LOGGING` set prints its log lines to the console with warnings mixed in.
-- **Fixed `clk_deep_sleep` from `amdsmi_get_clock_info()` not being a true/false value** (breaking).  
-  - It held 255, or the deep-sleep clock in MHz cut to 8 bits, so it could read as true under load and as false in deep sleep. It is now 1 while the clock is in deep sleep and 0 otherwise (`True` / `False` in Python, which returned a number or `N/A` before).
 
 ### Upcoming Changes
 

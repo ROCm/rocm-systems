@@ -369,7 +369,10 @@ amdsmi_status_t smi_amdgpu_parse_dpm_ranges(std::istream& dpm_stream,
   unsigned int min = od_range.present ? od_range.min : UINT_MAX;
   unsigned int dpm = 0;
   unsigned int current_freq = 0;
-  bool in_deep_sleep = false;
+  bool sleep_row_is_current = false;
+  bool has_level = false;
+  unsigned int first_level_freq = 0;
+  bool current_below_half_first_level = false;
   char str[10];
   char single_char;
   for (std::string line; getline(dpm_stream, line);) {
@@ -381,7 +384,7 @@ amdsmi_status_t smi_amdgpu_parse_dpm_ranges(std::istream& dpm_stream,
       if (sscanf(line.c_str(), "%c: %u%9s", &single_char, &sleep_freq, str) <= 2) {
         return AMDSMI_STATUS_NO_DATA;
       }
-      in_deep_sleep = line.back() == '*';
+      sleep_row_is_current = line.back() == '*';
     } else {
       /**
        * if the first line contains '*', then
@@ -396,9 +399,15 @@ amdsmi_status_t smi_amdgpu_parse_dpm_ranges(std::istream& dpm_stream,
         return AMDSMI_STATUS_IO;
       }
 
+      if (!has_level) {
+        has_level = true;
+        first_level_freq = freq;
+      }
+
       char lastChar = line.back();
       if (lastChar == '*') {
         current_freq = freq;
+        current_below_half_first_level = freq < first_level_freq / 2;
       }
 
       // Domains without an OD range derive min/max from the dpm levels here.
@@ -425,7 +434,9 @@ amdsmi_status_t smi_amdgpu_parse_dpm_ranges(std::istream& dpm_stream,
   ranges.max_freq = static_cast<int>(max);
   ranges.min_freq = static_cast<int>(min);
   ranges.num_dpm = static_cast<int>(dpm);
-  ranges.in_deep_sleep = in_deep_sleep;
+  // Drivers that print no "S:" row list a deep-sleep clock as the current row,
+  // below half of the first level (the threshold amdgpu uses for the "S:" row).
+  ranges.in_deep_sleep = sleep_row_is_current || current_below_half_first_level;
   return AMDSMI_STATUS_SUCCESS;
 }
 
